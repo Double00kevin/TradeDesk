@@ -68,7 +68,7 @@ class CaptureTests(unittest.TestCase):
             directory=Path(temp);store=CaptureStore(directory/'captures.sqlite')
             store.save(results(),START,END);store.close()
             def forbidden(*args,**kwargs):self.fail('export-only touched auth/network')
-            with patch.object(module,'RUNTIME',directory),patch.dict(sys.modules,{'keyring':types.SimpleNamespace(get_password=forbidden)}),patch('socket.socket',side_effect=forbidden),patch.object(sys,'argv',['capture','--export-only']),contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(module,'RUNTIME',directory),patch.object(module,'windows_store',side_effect=forbidden),patch('socket.socket',side_effect=forbidden),patch.object(sys,'argv',['capture','--export-only']),contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(module.main(),0)
     def test_old_retry_and_older_new_receipt_never_regress_latest(self):
         import copy

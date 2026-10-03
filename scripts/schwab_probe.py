@@ -6,6 +6,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from engine.schwab_auth import NEW_SERVICE,TOKEN_ENTRY
+from engine.schwab_oauth import windows_store
 from engine.schwab_rest import MarketDataRest, failure_category, quote_freshness
 
 def history_summary(rows, start, end):
@@ -62,8 +63,8 @@ def main():
             'REST candle completion remains unverified']}
     complete = False
     try:
-        import keyring
-        raw = keyring.get_password(NEW_SERVICE,TOKEN_ENTRY)
+        store = windows_store()
+        raw = store.get_password(NEW_SERVICE,TOKEN_ENTRY)
         stored = json.loads(raw) if raw else {}
         expiry = datetime.fromisoformat(stored['expires_at']) if stored else None
         report['auth'] = {'present': bool(raw), 'expiresAt': expiry.isoformat() if expiry else None}

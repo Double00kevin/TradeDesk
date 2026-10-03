@@ -1,0 +1,47 @@
+"""Explicit operator-only new-project bootstrap/renewal; never logs secrets."""
+import argparse
+import getpass
+import json
+import secrets
+import sys
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from engine.schwab_oauth import validate_config, bootstrap, renew, windows_store
+from engine.schwab_capture import manual_owner
+ROOT=Path(__file__).resolve().parents[1]
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('operation',choices=['bootstrap','renew'])
+    parser.add_argument('--approved',action='store_true',help='Operator has approved this action and its credential writes/provider IO')
+    args=parser.parse_args()
+    if not args.approved:
+        print('Blocked: action-time approval required; no credential read/write or network performed.')
+        return 2
+    try:
+        store=windows_store()
+        with manual_owner(ROOT/'runtime/phase4/ownership'):
+            if args.operation=='bootstrap':
+                print('This creates owned Windows credentials and exchanges one code. No account/order API is called.')
+                print('Confirm app permissions in Schwab Developer Portal. If new terms or unwanted permissions appear, cancel before consent.')
+                if input('Type MARKET-DATA-ONLY to confirm this app permission review: ') != 'MARKET-DATA-ONLY':
+                    raise RuntimeError('permission-review-required')
+                config={'client_id':getpass.getpass('Registered app client ID (hidden): '),
+                    'client_secret':getpass.getpass('Registered app client secret (hidden): '),
+                    'redirect_uri':input('Exact registered HTTPS 127.0.0.1 callback URL: ').strip(),
+                    'scopes':input('Portal-confirmed scope string (blank uses registered app permissions): ').strip()}
+                plan=validate_config(config);state=secrets.token_urlsafe(32)
+                print('No callback listener is started. Open this authorization URL in your browser:')
+                print(plan.authorization_url(state))
+                print('After consent, the loopback page may fail to load. Paste its full address below locally; never into chat.')
+                returned=getpass.getpass('Full returned callback URL (hidden): ')
+                report=bootstrap(config,returned,state,store)
+            else:
+                report=renew(store)
+        # No returned scope or provider fields printed: even malformed/unexpected strings stay private.
+        print(json.dumps({'status':report['status'],'expiresAt':report['expiresAt'],'service':'com.tradedesk.local.schwab'}))
+        return 0
+    except (Exception,KeyboardInterrupt):
+        print('Blocked: auth action failed or cancelled. No retry. Existing token may remain; config can persist after a partial credential-write failure. No secret details retained.')
+        return 2
+if __name__=='__main__':sys.exit(main())

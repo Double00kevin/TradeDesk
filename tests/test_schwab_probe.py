@@ -24,7 +24,7 @@ class ProbeTests(unittest.TestCase):
         fake=types.SimpleNamespace(get_password=lambda *a:json.dumps({'access_token':'SYNTHETIC_ONLY','expires_at':expiry}))
         with tempfile.TemporaryDirectory() as directory:
             module.__file__=str(Path(directory)/'scripts/schwab_probe.py')
-            with patch.dict(sys.modules,{'keyring':fake}),patch.object(module,'MarketDataRest',factory),patch.object(sys,'argv',['probe',*(args or [])]),contextlib.redirect_stdout(io.StringIO()) as printed:
+            with patch.object(module,'windows_store',return_value=fake),patch.object(module,'MarketDataRest',factory),patch.object(sys,'argv',['probe',*(args or [])]),contextlib.redirect_stdout(io.StringIO()) as printed:
                 code=module.main()
             summary=json.loads(printed.getvalue())
             report=json.loads(Path(summary['evidence']).read_text())

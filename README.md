@@ -1,5 +1,7 @@
 # TradeDesk
 
+Current Schwab-only work supersedes the earlier SDK-email stop: owned native-Windows bootstrap/manual renewal is implemented and mocked-tested; real credentials/OAuth/provider execution remains pending action-time approval. Exact owned targets and handoff are in RUNBOOK and docs/SCHWAB_CONNECTION.md. No keyring/legacy environment is needed. User-attested separate-drive backup was not independently inspected here and does not authorize deletion.
+
 Windows offline NQ/ES/QQQ/SPY chart/replay desk with independently installed local tools and owned recorded data.
 
 ## Current verified state and today's stop point - 2026-10-03
