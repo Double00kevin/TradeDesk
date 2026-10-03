@@ -1,0 +1,1 @@
+{ "id": "session-summary", "title": "Session summary", "version": "1.0.0", "apiVersion": 1, "entry": "bundle.js", "delivery": "latest", "settings": [{ "key": "lookback", "label": "Lookback bars", "type": "number", "default": 30, "min": 1, "max": 240 }] }

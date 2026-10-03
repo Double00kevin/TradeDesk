@@ -1,0 +1,11 @@
+export type Bar = { time: number; open: number; high: number; low: number; close: number; volume: number };
+export type Dataset = { id: string; instrument: string; contract: string; kind: 'recorded' | 'synthetic'; source: string; intervalSeconds: number; quality: string; bars: Bar[]; provenance: Record<string, unknown> };
+export type ReplayState = { dataset: Dataset; bars: Bar[]; timeframe: number; cursor: number; playing: boolean; gaps: { after: number; missing: number }[] };
+export type OrderedBarEvent = { delivery: 'ordered'; kind: 'bar'; sequence: number; epoch: number; sourceTime: number; bar: Bar };
+export type StateMessage = { delivery: 'latest'; kind: 'replay-state'; sourceTime: number; state: ReplayState };
+export type ToolContext = { element: HTMLElement; settings: Record<string, string | number | boolean>; getState(): ReplayState; subscribe(callback: (state: ReplayState) => void): () => void; subscribeEvents(callback: (event: OrderedBarEvent) => void): () => void; signal: AbortSignal };
+export type ToolInstance = { destroy(): void };
+export type ToolModule = { mount(context: ToolContext): ToolInstance };
+export type Manifest = { id: string; title: string; version: string; apiVersion: number; entry: string; delivery: 'latest'; settings: { key: string; label: string; type: 'number'; default: number; min: number; max: number }[]; sha256: string };
+export type Catalog = { tools: Manifest[]; rejected: { id: string; reason: string }[] };
+export type Layout = { version: 1; dataset: string; timeframe: number; cursor: number; tools: { instance: string; type: string; settings: Record<string, string | number | boolean> }[] };

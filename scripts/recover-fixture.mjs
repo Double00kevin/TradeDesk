@@ -1,0 +1,14 @@
+import { readdir, readFile, mkdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
+import { validateDataset } from '../src/math.mjs';
+const root = resolve('runtime/fixtures'), destination = resolve('runtime/recovery-check');
+await mkdir(destination, { recursive: true });
+const name = (await readdir(root)).find(n => /^[a-z0-9-]+\.json$/.test(n));
+if (!name) throw Error('No recorded fixture available; recovery not established');
+const bytes = await readFile(resolve(root, name)); validateDataset(JSON.parse(bytes));
+await writeFile(resolve(destination, name), bytes);
+const restored = await readFile(resolve(destination, name)); validateDataset(JSON.parse(restored));
+const hash = data => createHash('sha256').update(data).digest('hex');
+if (hash(bytes) !== hash(restored)) throw Error('Fixture recovery hash mismatch');
+console.log(JSON.stringify({ fixture: name, sha256: hash(bytes), bytes: bytes.length, restored: true }));

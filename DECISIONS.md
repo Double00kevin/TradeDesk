@@ -1,0 +1,17 @@
+# Decisions and provenance
+
+- Independent local Git repository at C:\Users\doubl\Projects\TradeDesk. V2/V3 stay in place; no remotes or cutover.
+- Pin V2 source to 54bfd8178b4249c6d47d4638c5d31fa783601bdc and V3 source to 6be0e858c71ae84c5391f9ca5ec4e761b98ca7b4 (rechecked before implementation).
+- package-lock.json derives exact existing package entries, resolved URLs and integrity hashes from V2's lockfile; new-project root metadata/direct pins changed and unused root @types/node/undici-types entries were removed. New npm ci installs from cached archives rather than copying an environment. No vulnerability audit was performed.
+- Plain TypeScript/Vite + Lightweight Charts 5.2.0. Pin TypeScript 5.9.3 and Vite 8.0.14 from installed V2 dependency versions; package-lock records transitive versions/integrities. Node baseline 22.16.0.
+- The offline hub uses Node standard-library HTTP/file APIs to avoid adding Python/web dependencies. This does not decide the later Python/FastAPI engine architecture.
+- Adapt only V2 frontend/chart/chart-host.ts candle/series ownership and disposal patterns into src/chart-host.ts. Rebuild the narrow wrapper; do not copy its label/indicator/workspace dependencies or monolithic chart-page/runner.
+- Adapt V2 frontend/indicators/sma.ts arithmetic into src/math.mjs; independently verify explicit expected values. Aggregation/gap logic and replay orchestration are new.
+- Adopt V3 named-state/widget lifecycle concepts, not its static registry or conflated every-update path. This phase copies no V3 runtime feed code.
+- Recovery uses one normalized historical fixture from a read-only SQLite transaction. Do not copy/checkpoint/initialize an active source database or claim whole-history recovery.
+- Recorded fixtures reside under runtime/fixtures; provenance includes source path/table/commit, selection, extraction timestamp and normalized-row hash. Synthetic fixtures are clearly labelled.
+- Local catalog manifests declare API version, independent bundle, settings and delivery contract. Refresh loads content-hashed bundles. Trusted same-origin JavaScript is not sandboxed; not a public marketplace.
+- Latest replay state is replaceable. Ordered replay bars carry sequence and epoch; seek resets epoch and clients rebuild from history/state. These are minute-bar events, not original trade events.
+- Runtime lives in this new repository, never the old TradeDesk log directory. No provider dependencies, login commands or live launch flags exist.
+
+Later: external data/AI permission, budgets/retention, live owner handoff and complete-session acceptance still require decisions and authorization.

@@ -1,0 +1,14 @@
+{
+  "name": "tradedesk-local", "version": "0.1.0", "private": true, "type": "module",
+  "engines": { "node": ">=22.12.0" },
+  "scripts": {
+    "build": "vite build", "typecheck": "tsc --noEmit",
+    "start": "node server/hub.mjs", "test": "node --test tests/*.test.mjs",
+    "build:tool": "vite build --config tools/session-summary/vite.config.ts",
+    "install:tool": "node scripts/install-tool.mjs session-summary",
+    "rollback:tool": "node scripts/install-tool.mjs session-summary --rollback",
+    "backup:fixture": "node scripts/recover-fixture.mjs"
+  },
+  "dependencies": { "lightweight-charts": "5.2.0" },
+  "devDependencies": { "typescript": "5.9.3", "vite": "8.0.14" }
+}
