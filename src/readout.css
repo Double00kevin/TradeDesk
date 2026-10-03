@@ -1,0 +1,1 @@
+.bar-readout{display:flex;gap:14px;flex-wrap:wrap;padding:9px 20px;border-bottom:1px solid #27313d;font-size:11px;color:#91a3b3;font-variant-numeric:tabular-nums}.bar-readout strong{color:#dce5ee;font-weight:500;margin-left:4px}@media(max-width:600px){.bar-readout{padding:9px 12px;gap:8px 13px}}

@@ -72,6 +72,31 @@ def http_status(path, method='GET', headers=None, payload=None):
     except urllib.error.HTTPError as error:
         return error.code
 
+def number(page, selector):
+    return float(page.locator(selector).inner_text().replace(',', '').replace(' pt', ''))
+
+def independent_aggregate(bars, seconds):
+    # Independent Python calculation; never calls host aggregation/math functions.
+    result = []
+    for bar in bars:
+        bucket = bar['time'] // seconds * seconds
+        if not result or result[-1]['time'] != bucket:
+            result.append({**bar, 'time': bucket})
+        else:
+            result[-1]['high'] = max(result[-1]['high'], bar['high'])
+            result[-1]['low'] = min(result[-1]['low'], bar['low'])
+            result[-1]['close'] = bar['close']
+            result[-1]['volume'] += bar['volume']
+    return result
+
+def assert_summary(page, dataset, cursor, lookback):
+    bars = dataset['bars'][:cursor][-lookback:]
+    expected = [max(b['high'] for b in bars), min(b['low'] for b in bars), bars[-1]['close'] - bars[0]['open'], sum(b['volume'] for b in bars)]
+    expect(page.locator('.tool-caption')).to_contain_text(f'{len(bars)} minute bars')
+    actual = [float(text.replace(',', '').replace(' pt', '')) for text in page.locator('.summary-grid strong').all_text_contents()]
+    assert len(actual) == 4 and all(abs(a-e) <= .0051 for a,e in zip(actual, expected)), {'actual':actual,'expected':expected,'cursor':cursor,'kind':dataset['kind']}
+    return {'cursor':cursor,'lookback':lookback,'kind':dataset['kind'],'expected':expected}
+
 process = None
 log = None
 manifest_path = ROOT / 'tools/session-summary/manifest.json'
@@ -140,9 +165,17 @@ try:
         passed('Replay step/play/pause/reset/seek')
         page.get_by_label('Timeframe', exact=True).select_option('300')
         expect(page.locator('#sma')).not_to_have_text('Warming up')
+        aggregate_expected = independent_aggregate(fixture['bars'][:80], 300)
+        last_aggregate = aggregate_expected[-1]
+        for field in ['open', 'high', 'low', 'close', 'volume']:
+            assert abs(number(page, '#bar-' + field) - last_aggregate[field]) <= .0051, field
+        sma_expected = sum(bar['close'] for bar in aggregate_expected[-10:]) / 10
+        assert abs(number(page, '#sma') - sma_expected) <= .0051
+        passed('Displayed five-minute OHLCV and SMA match independent recorded calculations', {'cursor':80,'ohlcv':last_aggregate,'sma10':sma_expected})
         page.get_by_role('button', name='Fit chart', exact=True).click()
         page.get_by_label('Timeframe', exact=True).select_option('60')
         page.get_by_label('Dataset', exact=True).select_option('synthetic-nq')
+        synthetic = json.load(urllib.request.urlopen(BASE + '/api/history?dataset=synthetic-nq'))
         expect(page.locator('#provenance')).to_contain_text('Synthetic')
         expect(page.locator('#gaps')).to_have_text('2 missing minute(s)')
         expect(page.locator('#gap-detail')).to_contain_text('not filled')
@@ -171,11 +204,45 @@ try:
         page.reload()
         expect(page.get_by_label('Lookback bars', exact=True)).to_have_value('12')
         expect(page.locator('.summary-grid')).to_be_visible()
+        assert_summary(page, synthetic, 60, 12)
         passed('Independent tool add/configure/save/reload without host rebuild')
         state_before = page.locator('.summary-grid').inner_text()
         page.get_by_role('button', name='Next bar', exact=True).click()
         expect(page.locator('.summary-grid')).not_to_have_text(state_before)
-        passed('Tool responds to existing replay state')
+        summary_step = assert_summary(page, synthetic, 61, 12)
+        page.locator('#cursor').evaluate('(e) => {e.value = "25"; e.dispatchEvent(new Event("input", {bubbles:true})); e.dispatchEvent(new Event("change", {bubbles:true}))}')
+        summary_seek = assert_summary(page, synthetic, 25, 12)
+        page.get_by_label('Dataset', exact=True).select_option('recorded-nq')
+        expect(page.locator('#provenance')).to_contain_text('Recorded')
+        summary_recorded = assert_summary(page, fixture, 60, 12)
+        page.get_by_label('Dataset', exact=True).select_option('synthetic-nq')
+        expect(page.locator('#provenance')).to_contain_text('Synthetic')
+        summary_synthetic = assert_summary(page, synthetic, 60, 12)
+        passed('Summary high/low/net change/volume match independent values after step/seek/source changes', [summary_step,summary_seek,summary_recorded,summary_synthetic])
+        delayed = []
+        epoch_before = page.evaluate('window.tradeDesk.diagnostics().replay.epoch')
+        def delayed_history(route):
+            if 'dataset=recorded-nq' in route.request.url:
+                delayed.append(route)
+            else:
+                route.continue_()
+        page.route('**/api/history?dataset=*', delayed_history)
+        page.get_by_label('Dataset', exact=True).select_option('recorded-nq')
+        page.wait_for_timeout(100)
+        assert delayed, 'Recorded request was not held'
+        page.get_by_label('Dataset', exact=True).select_option('synthetic-nq')
+        page.wait_for_function('(epoch) => window.tradeDesk.diagnostics().replay.epoch > epoch', arg=epoch_before)
+        expect(page.locator('#save-state')).to_have_text('Workspace saved locally')
+        expected_price = synthetic['bars'][59]['close']
+        assert number(page, '#price') == expected_price
+        delayed[0].fulfill(status=200, content_type='application/json', body=json.dumps(fixture))
+        page.wait_for_timeout(150)
+        assert page.get_by_label('Dataset', exact=True).input_value() == 'synthetic-nq'
+        expect(page.locator('#provenance')).to_contain_text('Synthetic')
+        assert number(page, '#price') == expected_price
+        assert_summary(page, synthetic, 60, 12)
+        page.unroute('**/api/history?dataset=*', delayed_history)
+        passed('Delayed out-of-order history response cannot overwrite latest selected source')
         # Different source bundle and manifest, separately built; no host command.
         updated = json.loads(original_manifest)
         updated['version'] = '1.1.0'

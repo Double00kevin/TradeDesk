@@ -1,4 +1,5 @@
 import './style.css';
+import './readout.css';
 import type { Dataset, Layout } from './contracts';
 import { validateDataset, sma, aggregate } from './math.mjs';
 import { Replay } from './replay';
@@ -8,6 +9,7 @@ const app = document.querySelector<HTMLDivElement>('#app')!;
 app.innerHTML = `<header class="desk-header"><div class="brand"><span class="brand-mark">T</span><h1>TradeDesk</h1><span class="mode">Offline replay</span></div><span class="local-note">Local data · no provider connection</span></header>
 <main><section class="workspace"><div class="workspace-heading"><div><h2>NQ <span id="contract"></span></h2><div id="provenance" class="muted"></div></div><div class="price-block"><span>Replay close</span><strong id="price">—</strong></div></div>
 <div class="chart-toolbar"><label>Source <select id="dataset" aria-label="Dataset"></select></label><label>Instrument <select id="symbol" aria-label="Instrument"><option>NQ</option></select></label><label>Timeframe <select id="timeframe" aria-label="Timeframe"><option value="60">1 minute</option><option value="300">5 minutes</option><option value="900">15 minutes</option></select></label><button id="fit">Fit chart</button><span class="legend"><i></i>SMA 10</span></div>
+<div class="bar-readout" aria-label="Displayed bar OHLCV"><span>Displayed bar</span><span>O <strong id="bar-open"></strong></span><span>H <strong id="bar-high"></strong></span><span>L <strong id="bar-low"></strong></span><span>C <strong id="bar-close"></strong></span><span>V <strong id="bar-volume"></strong></span></div>
 <div id="chart" role="img" aria-label="NQ replay candlestick chart with SMA 10 and volume"></div>
 <div class="replay-toolbar"><button id="play">Play</button><button id="step">Next bar</button><button id="reset">Reset</button><label>Speed <select id="speed" aria-label="Replay speed"><option value="1">1×</option><option value="4">4×</option><option value="8">8×</option></select></label><input id="cursor" type="range" aria-label="Replay position" min="1"><output id="position"></output></div>
 <div class="data-state"><div><span>Source time · UTC</span><strong id="time">—</strong></div><div><span>SMA 10 · displayed bars</span><strong id="sma">Warming up</strong></div><div><span>Coverage at cursor</span><strong id="gaps"></strong></div></div><p id="quality" class="quality"></p><p id="gap-detail" class="gap-detail"></p></section>
@@ -15,6 +17,7 @@ app.innerHTML = `<header class="desk-header"><div class="brand"><span class="bra
 <footer><span id="save-state">Loading workspace…</span><span>Historical replay · data-only</span><a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">Charts by TradingView</a></footer>`;
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 let disposed = false; let replay: Replay; let toolHost: ToolHost; let chart: ReturnType<typeof mountChart>; let off: (() => void) | undefined;
+let sourceGeneration = 0;
 let layout: Layout; let saving: Promise<unknown> = Promise.resolve(); let dirty = false;
 const saveState = element('save-state');
 function snapshot(): Layout { return { ...layout, tools: layout.tools.map(t => ({ ...t, settings: { ...t.settings } })), dataset: replay.state.dataset.id, timeframe: replay.state.timeframe, cursor: replay.state.cursor }; }
@@ -48,7 +51,8 @@ async function boot() {
   source.value = dataset.id; element<HTMLSelectElement>('timeframe').value = String(layout.timeframe);
   off = replay.subscribe(state => {
     chart.render(state);
-    const last = state.bars.at(-1)!; const average = sma(aggregate(state.bars, state.timeframe), 10).at(-1);
+    const last = state.bars.at(-1)!; const displayed = aggregate(state.bars, state.timeframe); const displayBar = displayed.at(-1)!; const average = sma(displayed, 10).at(-1);
+    for (const field of ['open', 'high', 'low', 'close', 'volume'] as const) element('bar-' + field).textContent = displayBar[field].toLocaleString('en-US', { minimumFractionDigits: field === 'volume' ? 0 : 2, maximumFractionDigits: 2 });
     element('price').textContent = last.close.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     element('contract').textContent = state.dataset.contract;
     element('provenance').textContent = `${state.dataset.kind === 'recorded' ? 'Recorded' : 'Synthetic'} · ${state.dataset.source}`;
@@ -63,7 +67,18 @@ async function boot() {
     element('play').textContent = state.playing ? 'Pause' : 'Play';
   });
   toolHost = new ToolHost(element('tools'), replay, layout, save); await refresh();
-  source.onchange = async () => { replay.pause(); try { replay.load(validateDataset(await readJSON('/api/history?dataset=' + encodeURIComponent(source.value))) as Dataset); save(); } catch (e) { saveState.textContent = String(e); } };
+  source.onchange = async () => {
+    const generation = ++sourceGeneration; const selectedId = source.value;
+    replay.pause(); saveState.textContent = 'Loading selected source…';
+    try {
+      const next = validateDataset(await readJSON('/api/history?dataset=' + encodeURIComponent(selectedId))) as Dataset;
+      if (disposed || generation !== sourceGeneration || source.value !== selectedId) return;
+      replay.load(next); save();
+    } catch (e) {
+      if (disposed || generation !== sourceGeneration) return;
+      source.value = replay.state.dataset.id; saveState.textContent = `Selected source unavailable: ${String(e)}; previous chart retained`;
+    }
+  };
   element<HTMLSelectElement>('symbol').onchange = () => { chart.fit(); };
   element<HTMLSelectElement>('timeframe').onchange = event => { replay.state.timeframe = Number((event.target as HTMLSelectElement).value); replay.emit(); save(); };
   element('play').onclick = () => { replay.state.playing ? replay.pause() : replay.play(Number(element<HTMLSelectElement>('speed').value)); save(); };
@@ -77,6 +92,6 @@ async function boot() {
   saveState.textContent = stored ? 'Workspace restored locally' : 'Offline workspace ready';
   Object.assign(window, { tradeDesk: { diagnostics: () => ({ ...chartDiagnostics(), replay: replay.diagnostics(), tools: toolHost.diagnostics(), dirty }), dispose } });
 }
-function dispose() { if (disposed) return; disposed = true; toolHost?.destroy(); off?.(); replay?.dispose(); chart?.destroy(); }
+function dispose() { if (disposed) return; disposed = true; sourceGeneration++; toolHost?.destroy(); off?.(); replay?.dispose(); chart?.destroy(); }
 window.addEventListener('pagehide', () => { if (replay && !disposed) { const value = snapshot(); void fetch('/api/layout', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value), keepalive: true }); } dispose(); });
 boot().catch(error => { app.replaceChildren(); const notice = document.createElement('p'); notice.className = 'fatal'; notice.textContent = `Desk unavailable: ${String(error)}. Check the local fixture and hub; no fallback numbers are shown.`; app.append(notice); });

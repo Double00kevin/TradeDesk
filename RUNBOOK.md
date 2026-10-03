@@ -12,7 +12,7 @@ npm.cmd start
 
 Open http://127.0.0.1:8740. This command starts only the offline hub; no providers exist here. Stop this foreground command with Ctrl+C. Never stop processes by broad name. TRADEDESK_PORT can select an unused port. Runtime is fixed to this new repository's runtime/ so the hub, installer, fixture and recovery scripts share one location; it never points to V2/V3.
 
-The default dataset is the recorded slice if installed; otherwise explicitly labelled synthetic. Select source/timeframe, play/pause, step, reset, seek and fit. Source time is historical UTC, not current market freshness. Gaps are counted and marked without invented candles. SMA 10 uses the displayed timeframe's bars, including the current partial aggregation bucket. NQ is the sole current instrument; changing source is not a futures contract roll.
+The default dataset is the recorded slice if installed; otherwise explicitly labelled synthetic. Select source/timeframe, play/pause, step, reset, seek and fit. Source time is historical UTC, not current market freshness. Gaps are counted and marked without invented candles. The OHLCV readout describes the latest displayed bar; SMA 10 uses the displayed timeframe's bars, including the current partial aggregation bucket. Only the latest selected source response can replace the chart. NQ is the sole current instrument; changing source is not a futures contract roll.
 
 ## Consistent recorded fixture and recovery
 
