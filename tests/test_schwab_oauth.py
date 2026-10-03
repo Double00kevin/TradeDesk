@@ -98,7 +98,7 @@ class OAuthTests(unittest.TestCase):
         def hidden(prompt):return returned(prompt) if 'callback' in prompt else next(values)
         def exchange(config,callback,state,credential_store):
             return bootstrap(config,callback,state,credential_store,lambda *_:RESPONSE,NOW)
-        with tempfile.TemporaryDirectory() as directory,patch.object(schwab_auth,'ROOT',__import__('pathlib').Path(directory)),patch.object(schwab_auth,'windows_store',return_value=store),patch.object(schwab_auth,'bootstrap',side_effect=exchange),patch.object(schwab_auth,'hidden_input',side_effect=hidden),patch('builtins.input',side_effect=['MARKET-DATA-ONLY',CONFIG['redirect_uri'],'']),patch('sys.argv',['auth','bootstrap','--approved']),contextlib.redirect_stdout(printed):
+        with tempfile.TemporaryDirectory() as directory,patch.object(schwab_auth,'ROOT',__import__('pathlib').Path(directory)),patch.object(schwab_auth,'windows_store',return_value=store),patch.object(schwab_auth,'bootstrap',side_effect=exchange),patch.object(schwab_auth,'hidden_input',side_effect=hidden),patch('builtins.input',side_effect=['MARKET-DATA-CALLS-ONLY',CONFIG['redirect_uri']]),patch('sys.argv',['auth','bootstrap','--approved']),contextlib.redirect_stdout(printed):
             self.assertEqual(schwab_auth.main(),0)
         for secret in ('mock-secret','mock-code','mock-access','mock-refresh'):
             self.assertNotIn(secret,printed.getvalue())
@@ -170,3 +170,16 @@ class OAuthTests(unittest.TestCase):
         post=__import__('unittest.mock',fromlist=['Mock']).Mock()
         with self.assertRaises(AuthFailure):renew(old,post,NOW)
         post.assert_not_called()
+
+    def test_verified_root_callback_omits_scope_and_accepts_browser_root_slash(self):
+        from urllib.parse import parse_qs,urlsplit
+        config={**CONFIG,'redirect_uri':'https://127.0.0.1:8182','scopes':''}
+        plan=validate_config(config)
+        parameters=parse_qs(urlsplit(plan.authorization_url(STATE)).query)
+        self.assertNotIn('scope',parameters)
+        self.assertEqual(parameters['redirect_uri'],['https://127.0.0.1:8182'])
+        self.assertEqual(plan.token_request(code='mock-code')['redirect_uri'],'https://127.0.0.1:8182')
+        self.assertEqual(callback_code('https://127.0.0.1:8182/?code=mock-code&state='+STATE,config['redirect_uri'],STATE),'mock-code')
+        self.assertEqual(callback_code('https://127.0.0.1:8182?code=mock-code&state='+STATE,config['redirect_uri'],STATE),'mock-code')
+        for url in ['https://127.0.0.1:8183/?code=mock-code&state='+STATE,'https://127.0.0.1:8182/other?code=mock-code&state='+STATE]:
+            with self.assertRaises(AuthFailure):callback_code(url,config['redirect_uri'],STATE)

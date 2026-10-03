@@ -41,7 +41,7 @@ def callback_code(returned, redirect_uri, state):
         q=parse_qs(actual.query,keep_blank_values=True,strict_parsing=True)
     except ValueError:
         raise AuthFailure('invalid-callback') from None
-    if (actual.scheme,actual.netloc,actual.path) != (expected.scheme,expected.netloc,expected.path) or actual.fragment:
+    if (actual.scheme,actual.netloc,actual.path or '/') != (expected.scheme,expected.netloc,expected.path or '/') or actual.fragment:
         raise AuthFailure('callback-mismatch')
     if 'error' in q or set(q)-{'code','state','session'} or len(q.get('code',[]))!=1 or not q['code'][0] or len(q.get('state',[]))!=1:
         raise AuthFailure('callback-refused')

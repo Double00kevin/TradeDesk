@@ -10,6 +10,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from engine.schwab_oauth import validate_config, bootstrap, renew, windows_store
 from engine.schwab_capture import manual_owner
 ROOT=Path(__file__).resolve().parents[1]
+DEFAULT_REDIRECT='https://127.0.0.1:8182'  # User-provided production portal screenshot, nonsecret.
 
 def hidden_input(prompt):
     # getpass can otherwise warn and read echoed stdin. Convert that warning before fallback input.
@@ -32,13 +33,14 @@ def main():
         with manual_owner(ROOT/'runtime/phase4/ownership'):
             if args.operation=='bootstrap':
                 print('This creates owned Windows credentials and exchanges one code. No account/order API is called.')
-                print('Confirm app permissions in Schwab Developer Portal. If new terms or unwanted permissions appear, cancel before consent.')
-                if input('Type MARKET-DATA-ONLY to confirm this app permission review: ') != 'MARKET-DATA-ONLY':
+                print('Existing app products may include Accounts and Trading. This tool calls only market-data and OAuth endpoints; it does not reduce app permissions.')
+                print('Review consent/terms before proceeding; no app-product or scope expansion is requested by this tool.')
+                if input('Type MARKET-DATA-CALLS-ONLY to confirm this tool operation: ') != 'MARKET-DATA-CALLS-ONLY':
                     raise RuntimeError('permission-review-required')
                 config={'client_id':hidden_input('Registered app client ID (hidden): '),
                     'client_secret':hidden_input('Registered app client secret (hidden): '),
-                    'redirect_uri':input('Exact registered HTTPS 127.0.0.1 callback URL: ').strip(),
-                    'scopes':input('Portal-confirmed scope string (blank uses registered app permissions): ').strip()}
+                    'redirect_uri':input('Registered callback [https://127.0.0.1:8182] (Enter keeps verified value): ').strip() or DEFAULT_REDIRECT,
+                    'scopes':''}
                 plan=validate_config(config);state=secrets.token_urlsafe(32)
                 print('No callback listener is started. Open this authorization URL in your browser:')
                 print(plan.authorization_url(state))
