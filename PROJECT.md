@@ -20,3 +20,7 @@ Live provider access, credential access, feed launch/stop/cutover, scheduled tas
 Phase 4 adds provider-schema adapters with injected offline IO and mocked actual Rithmic SDK wiring, a standalone durable ordered recorder/reprocessor, simulated recovery, current options-map definition/recorded-evidence audit and read-only diagnostics. Live transports remain disabled. No credential/provider/ownership handoff authorization is included.
 
 Approved offline consolidation: deterministic manual prep -> local session-review JSON/Markdown, bounded verified cash calendar, one ownership registry in RUNBOOK. Legacy operation is not a prerequisite; preserve source/data. Live and automated/cloud reporting remain disabled.
+
+## Separately authorized connection preparation — 2026-10-03
+
+User approved bounded Schwab REST market-data calls using existing operational authentication and independent adapter/test preparation. This is a finite manual tool, not live hub/feed deployment. All account/order/trading paths, Rithmic, schedules/services, subscriptions, cloud publication and remote Git remain outside scope. Credential refresh/persistence/new grants/migration require action-time operator approval. Existing token is expired; provider calls remain unperformed. Full equity extended hours through 19:00 Central and full futures overnight are requirements, independent of the cash-reference prep calendar.

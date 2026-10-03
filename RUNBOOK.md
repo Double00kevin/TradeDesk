@@ -170,3 +170,19 @@ Reads one bounded SQLite mode=ro/query_only transaction, exact contract/minute w
 Shutdown follow-up: [READONLY-FOLLOWUP.md](runtime/legacy-shutdown/20261003T1629Z/READONLY-FOLLOWUP.md) identifies the forced futures-bar writer, chart relay and dashboard roles. Only the affected futures_bars.sqlite3 immutable main image quick_check passed; WAL was excluded, so WAL-inclusive integrity and final flush remain unverified. Original file hashes/metadata were unchanged. Task exports declare UTF-16 but contain UTF-8 bytes: future separately authorized restore must read as Unicode text or use a correctly encoded derived copy, preserving originals. Nothing automatically restores or restarts tasks.
 
 Future schedules/provider/credential use/cloud publication/live ownership remain disabled and need separate authorization. Legacy source/data remain preserved. Parent independent review is next.
+
+## Authorized manual Schwab REST preparation (2026-10-03)
+
+Owner: new TradeDesk manual probe only, finite foreground execution, no scheduler/persistent feed. The existing legacy registry remains retired; no legacy launch/restore is needed. Current auth gate is expired existing access token. No refresh/storage occurs in this tool.
+
+With the existing isolated interpreter (no source application imports):
+
+```powershell
+& 'C:\Users\doubl\Projects\TTD-V2\.venv\Scripts\python.exe' -B scripts/schwab_probe.py --auth-check
+# Only after the approved operator auth step and confirmation of usable existing grant:
+& 'C:\Users\doubl\Projects\TTD-V2\.venv\Scripts\python.exe' -B scripts/schwab_probe.py
+```
+
+Default probe is exactly QQQ/SPY x quote/history/options, maximum six requests, no retries, with source/receipt timestamps and metadata in unique ignored runtime/schwab evidence. It stops on any request/parser failure. No credentials/raw provider error bodies are printed or retained. It requests two days of unfiltered extended equity minute history; no cash-calendar gate. Results do not install feeds, publish market data, refresh auth, prove full_45d_80 coverage or certify streaming. No recorded raw-response evidence is retained in this slice. Real HTTP failures are sanitized and require independent bounded diagnosis; no automatic reconnect. Rollback is simply do not invoke this manual tool; offline desk is unchanged.
+
+Action-time gate: operator approval and credential handoff required for refresh/persisting replacement token in existing Credential Manager; new OAuth grants, credential copying/new storage and scope expansion require separate approval. Never pass secrets in CLI arguments or chat. Full stock extended-hours through 19:00 Central and futures overnight acceptance remain outstanding.
