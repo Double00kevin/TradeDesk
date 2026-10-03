@@ -14,7 +14,7 @@ class PrepTests(unittest.TestCase):
  def test_early(self):
   a,b=window("2026-11-27");self.assertEqual((b-a).total_seconds(),12600);self.assertEqual(b.hour,18)
  def test_unsupported_roll(self):
-  self.assertIsNone(window("2027-01-04"));self.assertIsNone(window("2026-09-18","ESZ6"))
+  self.assertIsNone(window("2027-01-04"));self.assertIsNone(window("2026-09-18","UNKNOWN"))
   i=self.inp();i["contract"]="ESZ6"
   with self.assertRaises(ValueError):build(i)
  def test_coverage_and_no_lookahead(self):
