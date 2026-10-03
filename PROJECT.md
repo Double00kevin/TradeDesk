@@ -15,7 +15,7 @@ Two or three NQ/ES/equity charts, GEX/options overlays, watchlist/confluence, pe
 
 ## Outside this approval
 
-Live provider access, credential access, feed launch/stop/cutover, scheduled tasks, remote Git operations, paid services, cloud transmission, bulk database migration. Trade-at-price profile, footprint/TPO/DOM/depth history and AI follow later. Current profile is approximate OHLCV allocation. No trading, order routing, or account modification.
+Live provider access, credential access, feed launch/stop/cutover, scheduled tasks, remote Git operations, paid services, cloud transmission, bulk operational ingestion (archive preservation is separately approved below). Trade-at-price profile, footprint/TPO/DOM/depth history and AI follow later. Current profile is approximate OHLCV allocation. No trading, order routing, or account modification.
 
 Phase 4 adds provider-schema adapters with injected offline IO and mocked actual Rithmic SDK wiring, a standalone durable ordered recorder/reprocessor, simulated recovery, current options-map definition/recorded-evidence audit and read-only diagnostics. Live transports remain disabled. No credential/provider/ownership handoff authorization is included.
 
@@ -23,8 +23,29 @@ Approved offline consolidation: deterministic manual prep -> local session-revie
 
 ## Separately authorized connection preparation — 2026-10-03
 
-User approved bounded Schwab REST market-data calls using existing operational authentication and independent adapter/test preparation. This is a finite manual tool, not live hub/feed deployment. All account/order/trading paths, Rithmic, schedules/services, subscriptions, cloud publication and remote Git remain outside scope. Credential refresh/persistence/new grants/migration require action-time operator approval. Existing token is expired; provider calls remain unperformed. Full equity extended hours through 19:00 Central and full futures overnight are requirements, independent of the cash-reference prep calendar.
+User approved bounded Schwab REST market-data calls using existing operational authentication and independent adapter/test preparation. This is a finite manual tool, not live hub/feed deployment. All account/order/trading paths, Rithmic, schedules/services, subscriptions, cloud publication and remote Git remain outside scope. Credential refresh/persistence/new grants/migration require action-time operator approval. Finite REST observations were captured in earlier separately authorized slices; no provider calls occurred in preservation. New-app auth is now unconfigured and has no legacy namespace fallback. Full equity extended hours through 19:00 Central and full futures overnight are requirements, independent of the cash-reference prep calendar.
 
 ## Authorized bounded historical sample - 2026-10-03
 
 One owned NQZ6/ESZ6 September 23-24 archival sample is now separately stored/replayed in TradeDesk. Separate Databento cash/Rithmic overnight observations, source hashes/commit, raw DBN/CSV lineage, overlap/conflicts and explicit missing periods; completion/session/depth truth withheld. No bulk migration, auth/provider calls or legacy deletion authorization. Ordinary startup/export is independent of old directories/environments. docs/HISTORY_SAMPLE.md records runnable instructions, guarded acceptance and remaining full-data/auth preservation blockers.
+
+## Current verified state and today's stop point - 2026-10-03
+
+Offline operation uses TradeDesk-owned code, runtime and independently installed Node/Python. The reviewed chart intake remains a bounded NQZ6/ESZ6 sample (3420 observations); broader market archives are preserved separately and have NOT been bulk-ingested. No continuous/live provider, full CME/session/finality, tick/depth replay or broker/order acceptance is claimed.
+
+Primary archive: `C:\Users\doubl\Projects\TradeDesk\runtime\preservation\archive`. Separate recovery copy: `C:\Users\doubl\Documents\TradeDesk-Backups\2026-10-03`. Each completed manifest contains 6467 entries referencing 6309 unique objects, 57452980674 bytes (57.45 decimal GB): 6325 selected legacy market-data entries, 113 minimal source/commit/tree provenance entries and 29 owned offline-runtime entries. Forty-three legacy SQLite entries plus two owned SQLite stores reopen with recorded table counts; raw objects and both manifests are hash-verified. There are 74 explicitly excluded coordination/empty/nonmarket files inside selected scopes and zero validation refusals. Source config, .env, tokens, credentials, logs, environments, private journal/general report trees and V3 run-health/locks were outside the preservation selection. This is not an unrestricted backup of every old directory.
+
+Both copies are separate ordinary byte copies on the SAME C: physical disk, with no symlinks/hardlinks or old-directory fallback. They survive loss of a legacy directory and primary-directory mistakes, but do not protect against C: disk/host failure. Approximately 182.63 GB remained free at final machine audit. A separately approved other-device/offline backup and independent review remain required before any later deletion decision; legacy deletion is NOT authorized or ready.
+
+The new manual auth target is `com.tradedesk.local.schwab` / `oauth_token` in source code only. No entry/client/redirect/scope/secret was read, created, copied or configured; no fallback to the old Credential Manager namespace remains. `engine/schwab_auth.py` builds only explicit auth plans/forms and refuses execution. Existing saved Schwab export remains offline. Provider use is blocked until separately approved new-app credential/app setup, reviewed renewal IO and action-time authorization; the helper is not a completed live OAuth integration.
+
+User reports the Rithmic SDK request has been sent; awaiting the email reply. Phidias plugin is the preferred integration route to evaluate after the SDK/rights reply, not a deployed/verified integration. Existing async-rithmic 1.6.6 work is offline mock/schema evidence only. STOP for today after documentation, local commit and independent-review handoff. Do not start providers, install feeds/schedules, spend credits, renew credentials, publish/push or delete anything as a follow-up to preservation.
+
+### Next resume checklist
+
+1. Complete independent review of the preservation manifest, WAL-aware snapshots, restore checks, code and documentation; retain originals meanwhile.
+2. Wait for the Rithmic SDK email; inspect license/redistribution rights, supported depth/history/MBO schemas and data-only isolation. Evaluate the user's preferred Phidias route without assuming availability or entitlements.
+3. Decide a different-device/offline recovery destination and explicitly approve its copy; today's C: recovery directory is not disaster protection.
+4. If Schwab access is needed, approve a bounded new-app setup: identify registered client/redirect/scopes, independently install keyring if necessary, decide credential namespace/lifecycle and explicitly authorize secret read/copy/new grant/refresh/persistence. Implement/review IO before any action-time auth call. No such approval or migration occurred today.
+5. Review any further chart ingestion separately by contract, schema, timestamp/units, finality, overlap/conflicts and source completeness. Preserved depth/MBO rows do not automatically enable a DOM or prove a complete session.
+6. Only after preservation/auth/source exclusions and independent review are resolved may the user decide separately about legacy deletion. No deletion step is scheduled or automatic.

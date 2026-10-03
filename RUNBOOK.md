@@ -1,5 +1,41 @@
 # Offline operator and developer runbook
 
+## Current verified state and today's stop point - 2026-10-03
+
+Offline operation uses TradeDesk-owned code, runtime and independently installed Node/Python. The reviewed chart intake remains a bounded NQZ6/ESZ6 sample (3420 observations); broader market archives are preserved separately and have NOT been bulk-ingested. No continuous/live provider, full CME/session/finality, tick/depth replay or broker/order acceptance is claimed.
+
+Primary archive: `C:\Users\doubl\Projects\TradeDesk\runtime\preservation\archive`. Separate recovery copy: `C:\Users\doubl\Documents\TradeDesk-Backups\2026-10-03`. Each completed manifest contains 6467 entries referencing 6309 unique objects, 57452980674 bytes (57.45 decimal GB): 6325 selected legacy market-data entries, 113 minimal source/commit/tree provenance entries and 29 owned offline-runtime entries. Forty-three legacy SQLite entries plus two owned SQLite stores reopen with recorded table counts; raw objects and both manifests are hash-verified. There are 74 explicitly excluded coordination/empty/nonmarket files inside selected scopes and zero validation refusals. Source config, .env, tokens, credentials, logs, environments, private journal/general report trees and V3 run-health/locks were outside the preservation selection. This is not an unrestricted backup of every old directory.
+
+Both copies are separate ordinary byte copies on the SAME C: physical disk, with no symlinks/hardlinks or old-directory fallback. They survive loss of a legacy directory and primary-directory mistakes, but do not protect against C: disk/host failure. Approximately 182.63 GB remained free at final machine audit. A separately approved other-device/offline backup and independent review remain required before any later deletion decision; legacy deletion is NOT authorized or ready.
+
+The new manual auth target is `com.tradedesk.local.schwab` / `oauth_token` in source code only. No entry/client/redirect/scope/secret was read, created, copied or configured; no fallback to the old Credential Manager namespace remains. `engine/schwab_auth.py` builds only explicit auth plans/forms and refuses execution. Existing saved Schwab export remains offline. Provider use is blocked until separately approved new-app credential/app setup, reviewed renewal IO and action-time authorization; the helper is not a completed live OAuth integration.
+
+User reports the Rithmic SDK request has been sent; awaiting the email reply. Phidias plugin is the preferred integration route to evaluate after the SDK/rights reply, not a deployed/verified integration. Existing async-rithmic 1.6.6 work is offline mock/schema evidence only. STOP for today after documentation, local commit and independent-review handoff. Do not start providers, install feeds/schedules, spend credits, renew credentials, publish/push or delete anything as a follow-up to preservation.
+
+## Current owned archive verification and restore
+
+Data preservation is complete within the stated scopes; it is not bulk chart ingestion. Manifest SHA-256 is `2761e94114c0d49eb6d9c8652e00786c5bb93a6e25b2bc7a52cdaa3f119f0218` in both locations. Files remain outside Git. Do not rerun preserve/backup blindly: archive creation refuses an existing manifest/destination; all originals remain intact.
+
+```powershell
+# Ordinary offline chart paths:
+py -B scripts/import_history_sample.py --export-only
+py -B scripts/capture_schwab.py --export-only
+npm.cmd start
+# Finite verification; full archive verification reads about 57 GB and can take minutes:
+py -B scripts/preserve_archives.py verify
+py -B scripts/verify_preservation.py --backup C:\Users\doubl\Documents\TradeDesk-Backups\2026-10-03
+py -B scripts/verify_offline.py --browser
+# Explicit restore from the independent directory; refuses overwriting a destination:
+py -B scripts/preserve_archives.py restore --archive C:\Users\doubl\Documents\TradeDesk-Backups\2026-10-03 --key 'v2:data/forward_capture/rithmic_bars.sqlite3' --destination runtime/restored/rithmic-bars-from-backup.sqlite
+```
+
+The JSON manifest maps `repo:sourcePath` to a canonical SHA-256 object under objects/<prefix>/<hash>.sqlite or .blob; restore accepts slash or backslash logical keys. Source paths/commits are historical metadata, not filesystem fallbacks. Restoring bytes never launches a provider, imports source applications, installs tools or enables schedules. A fresh machine separately needs independently installed pinned build dependencies/Python and appropriate IANA timezone data for calendar features; no old environment is reused.
+
+SQLite snapshots used mode=ro/query_only read transactions and the supported backup API with existing WAL visible. Main/WAL hashes before/after prove byte stability per extraction; SHM reader coordination is not a preservation/integrity claim. Every snapshot passed quick_check and table-count equality. Backup files were independently copied/hash-checked, all SQLite entries reopened/count-checked; redundant full cell checks were not rerun on byte-identical backup copies. Guarded actual restores cover 219039 Rithmic bars (four exact contracts) and 126 V3 trades; trade/MBO/depth backup objects and three original Git commit objects reopen/validate without old paths or provider imports. Quick_check is not a claim of full exchange coverage, final flush, completeness or provider authenticity.
+
+Machine evidence: output/preservation/archive-verification.json and restore-acceptance.json; existing chart evidence output/history-sample/acceptance.json. Legacy logical-job registry below remains historical/retired; this implementation performed no legacy controls or restarts.
+
+
 From C:\Users\doubl\Projects\TradeDesk in PowerShell, with Node 22.12+:
 
 ```powershell
@@ -10,7 +46,7 @@ npm.cmd run build
 npm.cmd start
 ```
 
-Open http://127.0.0.1:8740. This command starts only the offline hub; no providers exist here. Stop this foreground command with Ctrl+C. Never stop processes by broad name. TRADEDESK_PORT can select an unused port. Runtime is fixed to this new repository's runtime/ so the hub, installer, fixture and recovery scripts share one location; it never points to V2/V3.
+Open http://127.0.0.1:8740. This command starts only the offline hub; manual provider code is separate and auth is currently unconfigured. Stop this foreground command with Ctrl+C. Never stop processes by broad name. TRADEDESK_PORT can select an unused port. Runtime is fixed to this new repository's runtime/ so the hub, installer, fixture and recovery scripts share one location; it never points to V2/V3.
 
 The default dataset is the recorded slice if installed; otherwise explicitly labelled synthetic. Select source/timeframe, play/pause, step, reset, seek and fit. Source time is historical UTC, not current market freshness. Gaps are counted and marked without invented candles. The OHLCV readout describes the latest displayed bar; SMA 10 uses the displayed timeframe's bars, including the current partial aggregation bucket. Only the latest selected source response can replace the chart. The primary source and instrument selectors support recorded NQ/ES/QQQ/SPY; changing source is not a futures contract roll.
 
@@ -19,7 +55,8 @@ The default dataset is the recorded slice if installed; otherwise explicitly lab
 Python 3.13 standard library is sufficient (no V2 modules imported):
 
 ```powershell
-py -B scripts/extract_fixture.py --source C:\Users\doubl\Projects\TTD-V2\data\forward_capture\rithmic_bars.sqlite3
+# Historical extraction is already preserved; do not re-extract from legacy paths.
+py -B scripts/preserve_archives.py restore --key 'own:runtime/fixtures/recorded-nq.json' --destination runtime/recovery-check/recorded-nq-from-archive.json
 npm.cmd run backup:fixture
 ```
 
@@ -161,8 +198,9 @@ Macro facts require text, HTTPS sourceUrl, eventTime and receiptTime <=asof. Ope
 Recorded archival cash-reference demonstration (no verified bar finality, recorded EM/projection or receipt-time claim):
 
 ```powershell
-py -B scripts/extract_prep_session.py --source C:\Users\doubl\Projects\TTD-V2\data\forward_capture\rithmic_bars.sqlite3 --session 2026-10-02 --contract NQZ6
-py -B scripts/extract_prep_session.py --source C:\Users\doubl\Projects\TTD-V2\data\forward_capture\rithmic_bars.sqlite3 --session 2026-10-02 --contract ESZ6
+# Prior session artifacts are historical; restore owned archival bars for read-only inspection only:
+py -B scripts/preserve_archives.py restore --key 'v2:data/forward_capture/rithmic_bars.sqlite3' --destination runtime/restored/rithmic-bars.sqlite
+# Do not convert persisted forming/final observations into completed-session facts.
 ```
 
 Reads one bounded SQLite mode=ro/query_only transaction, exact contract/minute window, LIMIT 391; independent SQL count/MAX/MIN verify archival observations. Stored Rithmic forming and final writes share this table with no finality flag, so no completion evidence is inferred from age/persistence. Writes only runtime/briefs/recorded-{contract}-2026-10-02.json with source HEAD/path/table/selection/extraction time and normalized hash. Receipt is inferred at minute close, not observed. It is a recorded archival-observation artifact, with completed-session levels unavailable; converting bars into a useful prep packet requires independently established per-bar completion evidence, sourced actual contract expiry and any desired options/quote inputs. Never infer missing market values from synthetic examples.
@@ -171,7 +209,7 @@ Shutdown follow-up: [READONLY-FOLLOWUP.md](runtime/legacy-shutdown/20261003T1629
 
 Future schedules/provider/credential use/cloud publication/live ownership remain disabled and need separate authorization. Legacy source/data remain preserved. Parent independent review is next.
 
-## Authorized manual Schwab REST preparation (2026-10-03)
+## Historical manual Schwab REST preparation (2026-10-03; current auth blocked)
 
 Owner: new TradeDesk manual probe only, finite foreground execution, no scheduler/persistent feed. The existing legacy registry remains retired; no legacy launch/restore is needed. Current auth gate is expired existing access token. No refresh/storage occurs in this tool.
 
@@ -191,7 +229,7 @@ Probe completion contract: exit 0 requires all six data responses parsed (or an 
 
 Manual Schwab probe ownership observation 2026-10-03 17:54-17:56 UTC: user renewed original auth manually, then TradeDesk finite foreground probe completed twice and exited, 12 bounded market-data requests total, no scheduler/subscription/persistent provider owner. Legacy registry remains unchanged; no task/process controls or restarts. Sanitized runtime/schwab/probe-20261003T175612959795Z.json records successful Saturday REST responses and unverified streaming/session/finality gates. Access expiresAt was 2026-10-03T18:23:12.137442+00:00; later manual calls must check existing token and stop on expiry, never refresh automatically. User mentioned Optimus Futures/possibly Ironbeam for later Rithmic identification; no Rithmic attempt yet.
 
-## Finite Schwab capture and disconnected charts
+## Finite Schwab capture and disconnected charts (saved export usable; new capture blocked)
 
 Owner: scripts/capture_schwab.py, foreground/manual only. It takes the same OS lifetime runtime/phase4/ownership/schwab.lock as cooperating new-app recorders, before auth/calls; lock releases at exit. Observed 2026-10-03 18:07:27-18:07:31 UTC finite capture completed/exited. There is no scheduler/service/subscription or persistent provider owner; legacy retired registry unchanged.
 
@@ -213,4 +251,4 @@ Capture review corrections: duplicate capture retries do not update latest/recei
 
 See docs/HISTORY_SAMPLE.md for owned storage, exact bounds/counts, guarded independence acceptance, rollback and deletion blockers. Current offline start/export uses only this repository. `py -B scripts/import_history_sample.py --export-only`; `npm.cmd run build`; `npm.cmd start` (127.0.0.1:8740). `py -B scripts/verify_offline.py --browser` uses independent Python/Node/installed Edge; no old environments or source databases.
 
-Legacy-path extraction examples above are historical explicit reference operations, not prerequisites. Optional source audits now require explicit --source/--source-data or --v2/--v3 arguments. New SDK checks require independently installed async-rithmic==1.6.6 and explicit --sdk; Python Playwright suites require an independent installation. Current manual Schwab paths still name the existing Credential Manager entry; no secret/config/new persistent access was migrated. Action-time authorization remains required for renewal/migration/provider calls. Do not invoke auth-check/capture during offline independence verification.
+Legacy-path extraction examples above are historical explicit reference operations, not prerequisites. Optional source audits now require explicit --source/--source-data or --v2/--v3 arguments. New SDK checks require independently installed async-rithmic==1.6.6 and explicit --sdk; Python Playwright suites require an independent installation. Manual Schwab paths now target the unconfigured new-app namespace; no secret/config/new persistent access was migrated, and provider work is blocked. Action-time authorization remains required for renewal/migration/provider calls. Do not invoke auth-check/capture during offline independence verification.

@@ -3,6 +3,7 @@ import argparse,json,sys
 from pathlib import Path
 from datetime import datetime,timezone,timedelta
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from engine.schwab_auth import NEW_SERVICE,TOKEN_ENTRY
 from engine.schwab_rest import MarketDataRest,SafeFailure,failure_category
 from engine.schwab_capture import CaptureStore,reopen_export,manual_owner
 ROOT=Path(__file__).resolve().parents[1];RUNTIME=ROOT/'runtime/schwab'
@@ -14,7 +15,7 @@ def main():
         else:
             with manual_owner(ROOT/'runtime/phase4/ownership'):
                 import keyring
-                stored=json.loads(keyring.get_password('com.kevinhillis.trade-desk-v2.schwab','oauth_token') or '{}')
+                stored=json.loads(keyring.get_password(NEW_SERVICE,TOKEN_ENTRY) or '{}')
                 if not stored or datetime.fromisoformat(stored['expires_at'])<=datetime.now(timezone.utc)+timedelta(seconds=60):raise SafeFailure('auth')
                 client=MarketDataRest(stored['access_token']);end=datetime.now(timezone.utc).timestamp();start=end-2*86400;results=[]
                 for symbol in ('QQQ','SPY'):
