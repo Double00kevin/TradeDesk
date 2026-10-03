@@ -5,7 +5,8 @@ import re
 import urllib.request
 import urllib.error
 from datetime import datetime, timezone, timedelta
-from .provider_schemas import schwab_quote, schwab_history, schwab_chain, schwab_http_status
+from .provider_schemas import schwab_quote, schwab_history, schwab_chain, schwab_http_status, SchemaError
+from .adapters import TransportFailure
 
 BASE = 'https://api.schwabapi.com'
 MAX_BYTES = 8 * 1024 * 1024
@@ -14,6 +15,33 @@ class SafeFailure(Exception):
     def __init__(self, code):
         self.code = code
         super().__init__(code)
+
+def failure_category(error):
+    code = error.code if isinstance(error, SafeFailure) else None
+    if code in ('http-401', 'auth', 'invalid-auth-context'):
+        return 'auth'
+    if code in ('http-403', 'permission_refused'):
+        return 'permission'
+    if code == 'http-429':
+        return 'throttle'
+    if isinstance(error, SchemaError) or code == 'invalid-json':
+        return 'parser'
+    if isinstance(error, TransportFailure):
+        return {'auth':'auth', 'permission_refused':'permission', 'disconnect':'provider-unavailable',
+            'invalid_request':'request-refused'}.get(error.code, 'request-failed')
+    return code if code in ('auth', 'permission', 'throttle', 'parser', 'provider-unavailable',
+        'request-refused', 'response-cap', 'row-cap', 'network-failure', 'redirect-refused',
+        'endpoint-refused', 'stopped') else 'request-failed'
+
+def quote_freshness(row, received):
+    context = row['source_context']
+    provider_times = [context.get(k) for k in ('quoteTime', 'tradeTime') if context.get(k) is not None]
+    if not provider_times:
+        return {'ageSeconds': None, 'freshness': 'unknown', 'clockSkew': False}
+    if any(t > received for t in provider_times):
+        return {'ageSeconds': None, 'freshness': 'clock-skew', 'clockSkew': True}
+    source = context.get('quoteTime') or context.get('tradeTime')
+    return {'ageSeconds': received-source, 'freshness': 'provider-timestamp-observed; market freshness unverified', 'clockSkew': False}
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -82,6 +110,8 @@ class MarketDataRest:
         try:
             status, payload = self.get(path, params, self._token)
             received = self.clock().timestamp()  # receipt AFTER response, not request start
+            if status == 429:
+                raise SafeFailure('throttle')
             schwab_http_status(status)
             if operation == 'quote':
                 rows = schwab_quote(payload, symbol, received, 'bounded-rest')
@@ -94,10 +124,12 @@ class MarketDataRest:
             for row in rows:
                 row['source_context']['transport'] = 'bounded Schwab REST response'
                 row['source_context']['sessionCoverage'] = 'unfiltered provider response; extended hours requested for history'
+                if operation == 'quote':
+                    row['source_context'].update(quote_freshness(row, received))
                 if operation == 'history':
                     row['kind'] = 'bar_open'
                     row['source_context']['finality'] = 'REST observation; completion not independently established'
             return {'httpStatus': status, 'receiptTime': received, 'rows': rows}
-        except Exception:
+        except Exception as error:
             self.stopped = True
-            raise SafeFailure('request-failed') from None
+            raise SafeFailure(failure_category(error)) from None

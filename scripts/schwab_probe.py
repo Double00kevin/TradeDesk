@@ -5,7 +5,7 @@ import sys
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from engine.schwab_rest import MarketDataRest
+from engine.schwab_rest import MarketDataRest, failure_category, quote_freshness
 
 def main():
     parser = argparse.ArgumentParser()
@@ -19,6 +19,7 @@ def main():
             'extended-hours coverage through 19:00 Central and futures overnight untested',
             'cash-reference prep calendar never filters this capture',
             'REST candle completion remains unverified']}
+    complete = False
     try:
         import keyring
         raw = keyring.get_password('com.kevinhillis.trade-desk-v2.schwab', 'oauth_token')
@@ -27,8 +28,10 @@ def main():
         report['auth'] = {'present': bool(raw), 'expiresAt': expiry.isoformat() if expiry else None}
         if expiry is None or expiry <= datetime.now(timezone.utc) + timedelta(seconds=60):
             report['gate'] = 'existing-access-token-unavailable-or-expired; operator auth action required; no refresh performed'
+            report['failureCategory'] = 'auth'
         elif args.auth_check:
             report['gate'] = 'existing-access-token-unexpired; provider authentication not tested'
+            complete = True
         else:
             client = MarketDataRest(stored['access_token'])
             now = datetime.now(timezone.utc)
@@ -46,17 +49,19 @@ def main():
                         result['lastSourceTime'] = max(r['source_time'] for r in rows)
                         if operation == 'quote':
                             result['quoteContext'] = rows[0]['source_context']
-                            result['ageSeconds'] = result['receiptTime'] - rows[0]['source_time']
+                            result.update(quote_freshness(rows[0], result['receiptTime']))
                     report['results'].append(result)
             report['gate'] = 'six-bounded-responses-parsed; no streaming or session acceptance'
-    except Exception:
+            complete = len(report['results']) == 6
+    except Exception as error:
+        report['failureCategory'] = failure_category(error)
         report['gate'] = 'probe-stopped; sanitized failure; no retry or auth write'
     output = Path(__file__).resolve().parents[1] / 'runtime' / 'schwab'
     output.mkdir(parents=True, exist_ok=True)
     target = output / ('probe-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ') + '.json')
     target.write_text(json.dumps(report, indent=2), encoding='utf-8')
     print(json.dumps({'evidence': str(target), 'gate': report['gate'], 'responses': len(report['results'])}))
-    return 0 if report['results'] or args.auth_check else 2
+    return 0 if complete else 2
 
 if __name__ == '__main__':
     sys.exit(main())

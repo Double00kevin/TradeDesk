@@ -1,3 +1,13 @@
+# Schwab probe review fixes — 2026-10-03
+
+Visible outcome: failed/incomplete bounded runs cannot return success after partial responses; quote age is unknown without provider timestamps and future quote/trade times are explicitly clock-skew, never fresh. Baseline 26c7520. Operator renewal result remains pending: no authenticated calls, refreshes or credential writes in this slice.
+
+Changes: allowlisted auth/permission/throttle/parser/provider/request failure categories, terminal stop preserved; CLI exits 2 on partial/failure or expired auth-check and 0 only on all six parsed responses or a successful metadata-only auth check. Raw provider times remain for audit, but receipt-only/future ages are null. Even nonfuture timestamps are labelled market freshness unverified, not automatically fresh. Five new synthetic CLI/transport regression methods cover partial 401/429/parser/unknown-secret failures, missing times, future quote and future trade timestamps, expired auth-check, complete-run success and terminal stop.
+
+Checks actually run: supplied task-6/schwab_review_probe.py reproduced pre-fix exit 0 after one response then 401 and receipt-only/future arithmetic; post-fix exit 2, context ageSeconds=null with unknown/clock-skew flags. Evidence C:/Users/doubl/Documents/Codex/2026-10-03/task-6/schwab-review-evidence.json. That unchanged external reproducer computes its own top-level raw timestamp subtraction (0/-60); those are audit arithmetic, not the corrected CLI age verdict. New CLI negative tests assert actual emitted report fields. All 93 Python tests passed; no network/credential lookup in tests (synthetic keyring and injected HTTP). git diff --check passed. Existing 19 JS/8 browser checks from prior slice remain evidence for unchanged UI; not rerun here because changes are confined to Python boundary/probe reporting.
+
+Limitations/next action: independent review, then await user's manual renewal result before any authenticated new probe. Real auth/data/schema/session/streaming/extended-hours/overnight remain untested. Ownership, schedules, legacy processes, original credentials/source/data and offline hub unchanged.
+
 # Schwab connection preparation — 2026-10-03
 
 Visible outcome: finite market-data-only REST adapter and manual sanitized probe are ready; actual provider validation is blocked by expired existing authentication. Accepted starting HEAD b6dbae33529c6febb40282eb74bc8657a2a8c3f9 was clean. User separately authorized bounded Schwab market-data access, existing operational auth reuse, local tests/commits; no credential migration, new grant, credential persistence, subscriptions, schedules, services, accounts/orders or Rithmic access.
