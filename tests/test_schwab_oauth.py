@@ -92,13 +92,13 @@ class OAuthTests(unittest.TestCase):
             text=printed.getvalue()
             line=next(x for x in text.splitlines() if x.startswith('https://api.schwabapi.com/'))
             from urllib.parse import urlsplit,parse_qs
-            state=parse_qs(urlsplit(line).query)['state'][0]
-            return CONFIG['redirect_uri']+'?code=mock-code&state='+state
+            parameters=parse_qs(urlsplit(line).query);state=parameters['state'][0]
+            return parameters['redirect_uri'][0]+'?code=mock-code&state='+state
         values=iter(['mock-client','mock-secret'])
         def hidden(prompt):return returned(prompt) if 'callback' in prompt else next(values)
         def exchange(config,callback,state,credential_store):
             return bootstrap(config,callback,state,credential_store,lambda *_:RESPONSE,NOW)
-        with tempfile.TemporaryDirectory() as directory,patch.object(schwab_auth,'ROOT',__import__('pathlib').Path(directory)),patch.object(schwab_auth,'windows_store',return_value=store),patch.object(schwab_auth,'bootstrap',side_effect=exchange),patch.object(schwab_auth,'hidden_input',side_effect=hidden),patch('builtins.input',side_effect=['MARKET-DATA-CALLS-ONLY',CONFIG['redirect_uri']]),patch('sys.argv',['auth','bootstrap','--approved']),contextlib.redirect_stdout(printed):
+        with tempfile.TemporaryDirectory() as directory,patch.object(schwab_auth,'ROOT',__import__('pathlib').Path(directory)),patch.object(schwab_auth,'windows_store',return_value=store),patch.object(schwab_auth,'bootstrap',side_effect=exchange),patch.object(schwab_auth,'hidden_input',side_effect=hidden),patch('builtins.input',side_effect=['MARKET-DATA-CALLS-ONLY','']),patch('sys.argv',['auth','bootstrap','--approved']),contextlib.redirect_stdout(printed):
             self.assertEqual(schwab_auth.main(),0)
         for secret in ('mock-secret','mock-code','mock-access','mock-refresh'):
             self.assertNotIn(secret,printed.getvalue())
@@ -183,3 +183,36 @@ class OAuthTests(unittest.TestCase):
         self.assertEqual(callback_code('https://127.0.0.1:8182?code=mock-code&state='+STATE,config['redirect_uri'],STATE),'mock-code')
         for url in ['https://127.0.0.1:8183/?code=mock-code&state='+STATE,'https://127.0.0.1:8182/other?code=mock-code&state='+STATE]:
             with self.assertRaises(AuthFailure):callback_code(url,config['redirect_uri'],STATE)
+
+    def test_actual_cli_blank_callback_preflight_has_no_io_or_persistence(self):
+        from scripts import schwab_auth
+        import contextlib,io
+        printed=io.StringIO()
+        with patch('sys.argv',['auth','preflight']),patch('builtins.input',side_effect=['MARKET-DATA-CALLS-ONLY','']),patch.object(schwab_auth,'hidden_input',side_effect=['mock-client','mock-secret']),patch.object(schwab_auth,'windows_store') as store,patch.object(schwab_auth,'bootstrap') as exchange,patch('socket.socket',side_effect=AssertionError('network forbidden')),contextlib.redirect_stdout(printed):
+            self.assertEqual(schwab_auth.main(),0)
+        store.assert_not_called();exchange.assert_not_called()
+        self.assertIn('preflight-passed',printed.getvalue())
+        for value in ('mock-client','mock-secret','mock-code'):self.assertNotIn(value,printed.getvalue())
+
+    def test_actual_cli_invalid_config_pinpoints_prebrowser_stage_without_values(self):
+        from scripts import schwab_auth
+        import contextlib,io
+        for values,category in [(['','mock-secret'],'invalid-client-id'),(['mock-client',''],'invalid-client-secret'),(['mock-client','mock-secret\n'],'invalid-client-secret')]:
+            printed=io.StringIO()
+            with patch('sys.argv',['auth','preflight']),patch('builtins.input',side_effect=['MARKET-DATA-CALLS-ONLY','']),patch.object(schwab_auth,'hidden_input',side_effect=values),patch.object(schwab_auth,'windows_store') as store,contextlib.redirect_stdout(printed):
+                self.assertEqual(schwab_auth.main(),2)
+            report=json.loads(printed.getvalue().splitlines()[-1])
+            self.assertEqual(report['stage'],'config-validation');self.assertEqual(report['category'],category)
+            store.assert_not_called();self.assertNotIn('mock-secret',printed.getvalue());self.assertNotIn('https://api.schwabapi.com',printed.getvalue())
+
+    def test_sanitized_stage_diagnostics_never_render_unknown_exception_values(self):
+        from scripts import schwab_auth
+        for error in [ValueError('mock-secret URL code state'),RuntimeError('mock-secret'),AuthFailure('invalid-client-id mock-secret')]:
+            report=schwab_auth.safe_failure(error,'config-validation')
+            self.assertEqual(report['category'],'unexpected-local-failure')
+            self.assertNotIn('mock-secret',json.dumps(report))
+
+    def test_opaque_colon_secret_matches_v2_basic_encoding_without_format_guess(self):
+        config={**CONFIG,'client_secret':'mock:opaque+secret='}
+        validate_config(config)
+        self.assertEqual(config['client_secret'],'mock:opaque+secret=')

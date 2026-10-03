@@ -21,9 +21,11 @@ def validate_config(config):
         raise AuthFailure('invalid-client-config')
     if any(not isinstance(v,str) for v in config.values()):
         raise AuthFailure('invalid-client-config')
-    for key in ('client_id','client_secret'):
-        if not config[key] or any(c.isspace() for c in config[key]) or ':' in config[key]:
-            raise AuthFailure('invalid-client-config')
+    if not config['client_id'] or any(c.isspace() for c in config['client_id']) or ':' in config['client_id']:
+        raise AuthFailure('invalid-client-id')
+    # V2 treats the secret as opaque/nonempty; a colon is valid in the Basic password part.
+    if not config['client_secret'].strip() or any(ord(c)<32 or ord(c)==127 for c in config['client_secret']):
+        raise AuthFailure('invalid-client-secret')
     try:
         u=urlsplit(config['redirect_uri']); port=u.port
     except ValueError:
