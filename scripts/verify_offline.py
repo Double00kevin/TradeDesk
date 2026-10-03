@@ -15,6 +15,7 @@ def run(name,command,env=None):
 
 try:
  run('python',['npm.cmd','run','test:phase4']);run('javascript',['npm.cmd','test']);run('typecheck',['npm.cmd','run','typecheck']);run('build',['npm.cmd','run','build']);run('maps',[sys.executable,'-B','scripts/audit_options_maps.py']);run('recorded-phase3',[sys.executable,'-B','scripts/verify_phase3.py'])
+ run('sdk-adapters',[r'C:\Users\doubl\Projects\TTD-V3\feeds\rithmic\.venv\Scripts\python.exe','-B','scripts/verify_sdk_adapters.py']);run('provider-provenance',[sys.executable,'-B','scripts/provider_provenance.py'])
  run('recorder-demo',[sys.executable,'-B','scripts/offline_recorder.py','demo']);run('recorder-export',[sys.executable,'-B','scripts/offline_recorder.py','export']);run('recorder-reprocess',[sys.executable,'-B','scripts/offline_recorder.py','reprocess'])
  first=(ROOT/'runtime/phase4/reprocessed.json').read_bytes();run('recorder-reprocess-repeat',[sys.executable,'-B','scripts/offline_recorder.py','reprocess']);assert first==(ROOT/'runtime/phase4/reprocessed.json').read_bytes()
  report['deterministicReprocessHash']=hashlib.sha256(first).hexdigest()

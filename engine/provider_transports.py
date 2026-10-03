@@ -86,6 +86,7 @@ class RithmicTransport(OfflineTransport):
             require_mock(factory)
             if not isinstance(factory,type) or getattr(factory,'infra_type',None)!=infra:raise ValueError('Ticker/history factories only')
         markers=synthetic(credentials)
+        self.markers=(*markers,'SYNTHETIC_USER','SYNTHETIC_PASSWORD','SYNTHETIC_SYSTEM')
         self.clock=clock;self.session=session;self.run_sync=run_sync;self.queue_limit=queue_limit;self.max_pages=max_pages
         self.pending=deque();self.stopped=False;self.error=None;self.capture_failure=None;self._history_active=False
         self.redactor=sdk_redaction((*markers,'SYNTHETIC_USER','SYNTHETIC_PASSWORD','SYNTHETIC_SYSTEM'))
@@ -123,6 +124,8 @@ class RithmicTransport(OfflineTransport):
         if self.stopped:raise TransportFailure('stopped')
         if self.capture_failure:raise TransportFailure('transport')
         if operation not in ('history','trade','quote'):raise ValueError('Forbidden data operation')
+        limit=parameters.get('limit',self.queue_limit)
+        if type(limit) is not int or not 1<=limit<=self.queue_limit:raise SchemaError()
         instrument=parameters['instrument'];exchange,sep,symbol=instrument.partition(':')
         if not sep:exchange='CME';symbol=instrument
         if not exchange or not symbol:raise SchemaError()

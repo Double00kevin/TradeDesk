@@ -17,4 +17,4 @@ Two or three NQ/ES/equity charts, GEX/options overlays, watchlist/confluence, pe
 
 Live provider access, credential access, feed launch/stop/cutover, scheduled tasks, remote Git operations, paid services, cloud transmission, bulk database migration. Trade-at-price profile, footprint/TPO/DOM/depth history and AI follow later. Current profile is approximate OHLCV allocation. No trading, order routing, or account modification.
 
-Phase 4 adds fake-only data adapters, a standalone durable ordered recorder/reprocessor, simulated recovery, current options-map definition/recorded-evidence audit and read-only diagnostics. Live transports remain disabled. No credential/provider/ownership handoff authorization is included.
+Phase 4 adds provider-schema adapters with injected offline IO and mocked actual Rithmic SDK wiring, a standalone durable ordered recorder/reprocessor, simulated recovery, current options-map definition/recorded-evidence audit and read-only diagnostics. Live transports remain disabled. No credential/provider/ownership handoff authorization is included.

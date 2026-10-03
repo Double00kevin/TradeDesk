@@ -182,7 +182,7 @@ def replay(events, cursor):
             bk=(*key,e['bar_start']);old=bars.get(bk)
             if not old or e.get('revision',0)>old.get('revision',0) or (e.get('revision',0)==old.get('revision',0) and e['sequence']>old['sequence']):bars[bk]=e
     return {'trades':trades,'bars':list(bars.values()),'latest':list(latest.values()),'conflicts':conflicts,
-            'volume':sum(e['size'] for e in trades),'unknownVolume':sum(e['size'] for e in trades if e['side'] is None)}
+            'volume':sum(e['size'] for e in trades),'uncertainOverlapVolume':sum(e['size'] for e in trades if 'uncertain_overlap' in e['flags']),'volumeBasis':'retained observed event sizes; ID-less overlap may include uncertain duplicates','unknownVolume':sum(e['size'] for e in trades if e['side'] is None)}
 
 class Pipeline:
     def __init__(self,adapter,store,retry_limit=2,batch_limit=256):

@@ -1,0 +1,14 @@
+# Offline provider adapter acceptance
+
+| Provider | Implemented and exercised offline | Unsupported / unverified |
+|---|---|---|
+| Rithmic 1.6.6 | Actual TickerPlant/HistoryPlant serialization, subscription/history methods and protobuf callbacks with mocked sends; LastTrade 150, BBO 151, single-trade tick history 207; ForcedLogout, terminal rejection and log redaction | No TimeBar, aggregate-history, depth, order, PnL or account clients. No trade ID/contiguous sequence invented. Unknown response codes remain generic terminal rejection; current entitlements and real wire behavior unknown. |
+| Schwab | Injected HTTP quotes, equity-minute pricehistory, QQQ/SPY native-Greek chains; data-only stream SUBS envelopes, LEVELONE quotes, CHART transitions/corrections and terminal status handling | Futures REST candles unsupported. Quotes never create trades. Live equity chart layout, rights, freshness and real wire behavior unknown. No OAuth/credential loader/login/account stream. |
+
+Schwab equity layouts are selected explicitly: `schwab_chart_equity_retained_table_54bfd8178` follows V2 docs/info/SchwabStreamerAPI.md lines 1003-1009 (OHLCV 1-5, sequence 6, time 7); `v2_observed_chart_equity_54bfd8178` follows its conflicting parser (sequence 1, OHLCV 2-6, time 7). The retained official-origin document declares no version/date. Futures uses its separate retained table (time 1, OHLCV 2-6). No value-based schema guessing or claim of current-live verification. Later chart transitions finalize prior bars; this assumption and profile provenance remain in normalized metadata.
+
+`runtime/phase4/provider-adapters.json` includes exact source hashes and capabilities. V2 commit 54bfd8178b4249c6d47d4638c5d31fa783601bdc and V3 commit 6be0e858c71ae84c5391f9ca5ec4e761b98ca7b4 remain read-only. `output/phase4/sdk-adapters.json` records six actual SDK/protobuf checks. Only isolated test doubles can be constructed; live transport remains disabled. Synthetic secrets are redacted. Rithmic callbacks use bounded per-instrument queues and preserve unrelated queued events.
+
+All options/trade precision limitations remain explicit: unknown aggressor and ID-less overlap, OI date unknown, date-only NY expiry with exact time unknown, projection quotes distinct from computation spot. Four stored research/legacy snapshots support 100 raw-contract comparisons; two full-map summaries retain 80 strikes each but no raw contracts. Synthetic full-map tests prove coverage separately. Oversized option snapshots fail the configured recorder byte cap visibly; no silent truncation or retention deletion.
+
+Future live deployment requires separate authorization, verified current schemas/rights and legacy ownership handoff, actual session/recovery acceptance and explicit runtime limits. No live trial or schedule is created.

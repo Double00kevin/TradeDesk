@@ -53,13 +53,15 @@ const server = createServer(async (req, res) => {
     if (url.pathname === '/api/health') return send(200, { mode: 'offline', providers: [], pid: process.pid, runtime: 'TradeDesk runtime', apiVersion: 1 });
     if (url.pathname === '/api/diagnostics') {
       if(req.method!=='GET')return send(405,{error:'Read-only diagnostics'});
-      const boundary={mode:'offline',liveEnabled:false,capabilities:{rithmic:{plants:['ticker','history'],candles:false,depth:false},schwab:{options:true,candles:false,depth:false}},ownership:'Legacy ownership unknown; new-app guard only',maps:['full_45d_80','near2_40','near2_10_legacy']};
+      const boundary={mode:'offline',liveEnabled:false,capabilities:{rithmic:{plants:['ticker','history'],candles:false,depth:false},schwab:{options:true,candles:true,depth:false,candleServices:['CHART_EQUITY','CHART_FUTURES'],restCandles:'equity minute only',quoteOnlyServices:['LEVELONE_EQUITIES','LEVELONE_FUTURES'],equitySchemaProfiles:['schwab_chart_equity_retained_table_54bfd8178','v2_observed_chart_equity_54bfd8178'],schemaVerification:'Current live equity layout unverified; explicit offline profile selection only'}},ownership:'Legacy ownership unknown; new-app guard only',maps:['full_45d_80','near2_40','near2_10_legacy']};
       let recorder={status:'not-run',freshness:'No recorder evidence yet'};
       try { const data=JSON.parse(await readFile(join(runtime,'phase4','diagnostics.json'),'utf8')); recorder={...data,status:data.failure?'blocked':'saved-report',reportAgeSeconds:Math.max(0,Date.now()/1000-data.generatedAt)}; }
       catch(e){if(e.code!=='ENOENT')recorder={status:'unavailable',failure:'Diagnostics report unreadable'};}
       let optionsAudit={status:'not-run'};
       try{optionsAudit=JSON.parse(await readFile(join(runtime,'phase4','options-audit.json'),'utf8'));}catch(e){if(e.code!=='ENOENT')optionsAudit={status:'unavailable'};}
-      return send(200,{...boundary,recorder,optionsAudit});
+      let adapterEvidence={status:'not-run'};
+      try{adapterEvidence=JSON.parse(await readFile(join(runtime,'phase4','provider-adapters.json'),'utf8'));}catch(e){if(e.code!=='ENOENT')adapterEvidence={status:'unavailable'};}
+      return send(200,{...boundary,recorder,optionsAudit,adapterEvidence});
     }
     if (url.pathname === '/api/datasets') return send(200, (await datasets()).map(({ bars, ...meta }) => ({ ...meta, count: bars.length })));
     if (url.pathname === '/api/options') { try { const data=JSON.parse(await readFile(join(runtime, 'options', 'chains.json'), 'utf8'));try{const inputs=JSON.parse(await readFile(join(runtime,'options','projection-inputs.json'),'utf8'));for(const chain of data.chains){chain.projectionInputs=inputs.rows.find(row=>row.id===chain.id);chain.projectionMethod=inputs.method;chain.quoteTimestamp=inputs.quoteTimestamp;}}catch(e){if(e.code!=='ENOENT')throw e;}return send(200,data); } catch(e) { if(e.code==='ENOENT') return send(200,{chains:[]}); throw e; } }

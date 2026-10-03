@@ -8,9 +8,9 @@ CAPABILITIES = {
     'rithmic': {'plants': ('ticker', 'history'), 'operations': ('quote', 'trade', 'history'),
                 'candles': False, 'depth': False, 'options': False},
     'schwab': {'plants': ('market-data',), 'operations': ('quote', 'options', 'history','stream'),
-               'candles': False, 'depth': False, 'options': True, 'candleServices': ('CHART_EQUITY','CHART_FUTURES'), 'restCandles': 'equity minute only'},
+               'candles': True, 'depth': False, 'options': True, 'candleServices': ('CHART_EQUITY','CHART_FUTURES'), 'restCandles': 'equity minute only'},
 }
-TERMINAL = {'ForcedLogout', 'auth', 'entitlement', 'provider_rejected', 'connection_limit', 'unsupported_service', 'invalid_request'}
+TERMINAL = {'ForcedLogout', 'auth', 'entitlement', 'provider_rejected', 'connection_limit', 'unsupported_service', 'invalid_request','permission_refused'}
 
 def redact(text, markers=()):
     for marker in sorted(set(markers), key=len, reverse=True):
@@ -55,7 +55,7 @@ class Adapter:
         if credentials is not None and type(credentials) is not SyntheticCredentials:
             raise ValueError('Only synthetic credential seam supported')
         self.provider, self.transport = provider, transport
-        self.markers = credentials.markers if credentials else ()
+        self.markers = (credentials.markers if credentials else ()) + tuple(getattr(transport,'markers',()))
         self.stopped = False
         self.error = None
     @property

@@ -9,7 +9,7 @@ from engine.recording import Store,Pipeline,replay
 ROOT=Path(__file__).resolve().parents[1];RUNTIME=ROOT/'runtime/phase4'
 
 def publish(store,pipeline=None):
- data=store.health();data.update(generatedAt=time.time(),pipeline=pipeline.state if pipeline else 'reprocess',source='synthetic offline demonstration',adapterError=pipeline.adapter.error if pipeline else None)
+ data=store.health();data.update(generatedAt=time.time(),pipeline=pipeline.state if pipeline else 'reprocess',source='synthetic offline demonstration',adapterError=pipeline.adapter.error if pipeline else None,captureFailure=getattr(pipeline.adapter.transport,'capture_failure',None) if pipeline else None)
  target=RUNTIME/'diagnostics.json';temporary=target.with_suffix('.tmp');temporary.write_text(json.dumps(data,indent=2),encoding='utf-8');temporary.replace(target)
  return data
 

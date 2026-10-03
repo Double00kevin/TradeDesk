@@ -23,7 +23,7 @@ try:
   ctx.route('**/*',route);page=ctx.new_page();page.on('pageerror',lambda e:errors.append(str(e)));page.goto(BASE)
   page.wait_for_function("()=>document.querySelector('#offline-diagnostics')?.textContent.includes('liveEnabled')")
   page.locator('.offline-diagnostics summary').click();d=json.loads(page.locator('#offline-diagnostics').inner_text());assert d['liveEnabled'] is False and d['mode']=='offline';passed('Live gate remains disabled with explicit provider capabilities')
-  assert not d['capabilities']['rithmic']['depth'] and not d['capabilities']['schwab']['candles'];assert 'unknown' in d['ownership'];passed('Unsupported fields and legacy ownership remain honest')
+  assert not d['capabilities']['rithmic']['depth'] and d['capabilities']['schwab']['candles'] and d['capabilities']['schwab']['restCandles']=='equity minute only' and len(d['capabilities']['schwab']['equitySchemaProfiles'])==2;assert 'unknown' in d['ownership'];passed('Source-specific candles, named offline schema profiles and unknown legacy ownership remain honest')
   assert d['optionsAudit']['status']=='passed';assert len(d['optionsAudit']['missing'])==2;assert len(d['optionsAudit']['aggregateOnlySnapshots'])==2;passed('Actual full-map aggregate-only limitation visible beside saved research evidence')
   if report.exists():report.unlink()
   page.locator('#diagnostics-refresh').click();page.wait_for_function("()=>JSON.parse(document.querySelector('#offline-diagnostics').textContent).recorder.status==='not-run'");passed('Absent independent recorder report is explicit')

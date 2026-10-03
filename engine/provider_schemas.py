@@ -107,7 +107,7 @@ def rithmic_payload(payload,received,session,template=None):
 def schwab_http_status(status):
     if type(status) is not int:raise SchemaError()
     if status==401:raise TransportFailure('auth')
-    if status==403:raise TransportFailure('entitlement') # HTTP forbidden; entitlement vs permission unknown
+    if status==403:raise TransportFailure('permission_refused') # HTTP forbidden; entitlement vs permission unknown
     if status==429 or 500<=status<=599:raise TransportFailure('disconnect')
     if not 200<=status<300:raise TransportFailure('invalid_request')
 
@@ -174,7 +174,8 @@ def schwab_chain(payload,instrument,received,session,max_contracts=12000):
                     if len(contracts)>=max_contracts or not isinstance(c,dict):raise SchemaError()
                     strike=number(c.get('strikePrice',strike_key),strings=True)
                     if strike<=0 or c.get('putCall',side)!=side:raise SchemaError()
-                    multiplier=number(c.get('multiplier'),integer=True)
+                    multiplier=number(c.get('multiplier'))
+                    if multiplier<=0 or multiplier!=int(multiplier):raise SchemaError()
                     row={'symbol':text(c.get('symbol')),'expiration_date':exp,'put_call':side,'strike':strike,'multiplier':multiplier,'oiAsOf':'unknown'}
                     for key in ('delta','gamma','theta','vega','rho'):row[key]=number(c.get(key),nullable=True)
                     row['open_interest']=number(c.get('openInterest'),nullable=True,integer=True)
@@ -205,7 +206,7 @@ class SchwabStreamMapper:
                 if not isinstance(c,dict):raise SchemaError()
                 symbol=text(c.get('key'))
                 if symbol.startswith('/') != (service.endswith('FUTURES')):raise SchemaError()
-                ctx={'schema':'Schwab stream v1','sourceCommit':V2_COMMIT,'service':service,'serverTime':server,'transport':'offline injected IO'}
+                ctx={'schema':'Schwab retained streamer table; version/date unspecified','sourceCommit':V2_COMMIT,'service':service,'serverTime':server,'transport':'offline injected IO'}
                 base={'instrument':symbol,'session':self.session,'receipt_time':received,'source_context':ctx}
                 if service.startswith('LEVELONE'):
                     fields={}

@@ -148,7 +148,7 @@ class ProviderContracts(unittest.TestCase):
   for service,record in (('NYSE_BOOK',c),('LEVELONE_EQUITIES',c),('CHART_FUTURES',{'key':'/ESZ26','1':T*1000})):
    self.assertRaises(SchemaError,m.parse,stream(service,record),T+100)
  def test_schwab_http_and_stream_status_terminal_retry_and_redaction(self):
-  for status,code in ((401,'auth'),(403,'entitlement'),(429,'disconnect'),(503,'disconnect'),(400,'invalid_request')):
+  for status,code in ((401,'auth'),(403,'permission_refused'),(429,'disconnect'),(503,'disconnect'),(400,'invalid_request')):
    http=MockHTTP({'error':'SYNTHETIC_TOKEN'},status);t=self.schwab(http);a=Adapter('schwab',t)
    with self.assertRaises(TransportFailure) as exc:a.request('quote',instrument='QQQ')
    self.assertEqual(str(exc.exception),code);self.assertNotIn('SYNTHETIC_TOKEN',json.dumps(t.error_context))
@@ -198,6 +198,18 @@ class ProviderContracts(unittest.TestCase):
   other=t.request('trade',{'instrument':'ESZ6','limit':1});self.assertEqual(other[0]['price'],6001)
   self.assertEqual([r['instrument'] for r in t.pending],['NQZ6','ESZ6'])
   self.assertEqual([r['price'] for r in t.pending],[20002,20002])
+ def test_transport_secret_markers_and_invalid_bounds_stop_before_capture(self):
+  t=self.rithmic();a=Adapter('rithmic',t)
+  self.assertRaises(TransportFailure,a.request,'history',instrument='NQZ6',start=T,end=T+2,limit=0)
+  self.assertTrue(a.stopped);self.assertEqual(t.plants['history'].calls,[])
+  http=MockHTTP({'QQQ':{'assetMainType':'EQUITY','quote':{'lastPrice':500},'realtime':'SYNTHETIC_TOKEN'}})
+  t=self.schwab(http);a=Adapter('schwab',t)
+  self.assertRaises(TransportFailure,a.request,'quote',instrument='QQQ');self.assertTrue(a.stopped);self.assertEqual(self.store.events(),[])
+ def test_native_numeric_multiplier_and_missing_optional_quote_time(self):
+  c=chain();c['callExpDateMap']['2023-11-17:3']['500.0'][0]['multiplier']=100.0
+  self.assertEqual(schwab_chain(c,'QQQ',T,'offline')[0]['contracts'][0]['multiplier'],100)
+  q={'QQQ':{'assetMainType':'EQUITY','quote':{'lastPrice':500,'quoteTime':0}}}
+  row=schwab_quote(q,'QQQ',T,'offline')[0];self.assertEqual(row['source_time'],T);self.assertIsNone(row['source_context']['quoteTime'])
  def test_injection_forbidden_ops_credentials_and_schema_source_imports(self):
   self.assertRaises(ValueError,SchwabTransport,http=object(),stream=None,clock=lambda:T,session='offline')
   self.assertRaises(ValueError,SchwabTransport,http=MockHTTP({}),stream=None,clock=lambda:T,session='offline',credentials=SyntheticCredentials(('REAL_TOKEN',)))
