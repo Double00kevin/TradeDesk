@@ -108,21 +108,28 @@ Provider schema acceptance: `py -B scripts/provider_provenance.py` writes the so
 
 ## Logical ownership registry (single registry)
 
-Observed 2026-10-03 from delegated verified task inventory; shutdown evidence pending sole operator. No row implies stopped until the operator supplies verification. Legacy source remains preserved at pinned commits in DECISIONS.md. Restore requires separate explicit authorization; never enable schedules automatically.
+Observed/verified 2026-10-03 16:33:20 UTC by the separate sole shutdown operator. All nine exact V2 tasks under `\TradeDesk\` have Enabled=false / State=Disabled; no attributable V2/V3 operational processes or listeners on 8765/8766/8730 remained. Two zero-owner observations, including 45 seconds beyond the documented 15/30-second keepalives, support quiescence within the verified ownership scope. No V3 task or active owner was found. This implementation performed no process/task controls.
 
-| Logical job / purpose | Current verified owner / scheduler | Timezone | Inputs -> outputs / dependency | Disposition / successor / restore boundary |
+| Logical job / purpose | Verified owner / scheduler | Timezone | Inputs -> outputs / dependency | Disposition / successor / restore boundary |
 |---|---|---|---|---|
-| Four capture/application jobs | TTD-V2, four Windows tasks under \TradeDesk\; exact names pending operator manifest | pending manifest | provider capture/application -> retained histories | shutdown pending; new live owner disabled; restore only from operator task backup with authorization |
-| Rollover | TTD-V2, Windows task under \TradeDesk\ | pending manifest | contract configuration -> roll selection | shutdown pending; new automatic rollover unsupported |
-| Macro | TTD-V2, Windows task under \TradeDesk\ | pending manifest | external facts -> macro records | shutdown pending; local prep accepts cited facts manually |
-| Health | TTD-V2, Windows task under \TradeDesk\ | pending manifest | old app state -> health report | shutdown pending; offline diagnostics manual successor |
-| EOD review | TTD-V2, Windows task under \TradeDesk\ | pending manifest | prep JSON + session -> report | shutdown pending; local review manual successor |
-| Edge scout | TTD-V2, Windows task under \TradeDesk\ | pending manifest | research history -> research report | shutdown pending; no successor in this slice |
-| V3 source/application | TTD-V3; no known current task owner | unknown | preserved source/history | shutdown verification pending; read-only source reference |
+| chart-stack / legacy desk application | TTD-V2, Windows `\TradeDesk\chart-stack` | exact original trigger in preserved XML; not independently interpreted here | chart/capture inputs -> old desk/history | retired, task disabled; new offline desk; authorized manual restore only |
+| futures-capture / futures bars | TTD-V2, Windows `\TradeDesk\futures-capture` | preserved XML | futures transport -> retained bars | retired, task disabled; new live gate disabled |
+| options-levels-capture / options maps | TTD-V2, Windows `\TradeDesk\options-levels-capture` | preserved XML | options/quotes -> retained maps | retired, task disabled; saved offline maps only |
+| rithmic-capture / tick history | TTD-V2, Windows `\TradeDesk\rithmic-capture` | preserved XML | Rithmic data -> retained history | retired, task disabled; new live gate disabled |
+| front-month-resolve / rollover | TTD-V2, Windows `\TradeDesk\front-month-resolve` | preserved XML | contract configuration -> roll selection | retired, task disabled; automatic rollover unsupported |
+| macro-capture / macro records | TTD-V2, Windows `\TradeDesk\macro-capture` | preserved XML | external facts -> macro records | retired, task disabled; local prep cited facts manually |
+| morning-desk-check / health report | TTD-V2, Windows `\TradeDesk\morning-desk-check` | preserved XML | old app state -> health report | retired, task disabled; manual offline diagnostics |
+| eod-session-review / EOD report | TTD-V2, Windows `\TradeDesk\eod-session-review` | preserved XML | prep JSON + session -> report | retired, task disabled; manual local review successor |
+| edge-scout / research report | TTD-V2, Windows `\TradeDesk\edge-scout` | preserved XML | research history -> research report | retired, task disabled; no successor in this slice |
+| V3 source/application | TTD-V3; no identified task/process/listener | no active trigger found | preserved source/history | retired operational use; read-only reference |
 | Erroneous GoogleDoc producer | unidentified | unknown | unknown -> GoogleDoc | unresolved; no recreated job or publication |
 | Offline prep / review | TradeDesk scripts/local_brief.py; manual, no scheduler | explicit UTC timestamps; NYSE America/New_York | normalized input -> versioned prep JSON/Markdown -> review | offline/manual; no automatic restore/live gate |
 
-Backup manifest: pending parent/sole shutdown operator evidence; do not inspect or modify runtime/legacy-shutdown here. Exact task names, settings, last observations and disabled status must be reconciled before retirement can be claimed.
+[Shutdown verification and preservation manifest](runtime/legacy-shutdown/20261003T1629Z/SHUTDOWN.md) and [manual restore boundary](runtime/legacy-shutdown/20261003T1629Z/RESTORE.txt). Original nine task XMLs and tasks-before.json preserve definitions/settings; no task was deleted. Repository/history/databases/WAL/reports remain in place. Metadata manifest is not a data backup or integrity check. Restore/re-enable/provider launch needs separate explicit authorization; never rerun the shutdown procedure or automatically restore tasks.
+
+Three chart workers required forced termination after grace attempts; their final buffers/cleanup are unverified. Tick/options orderly disappearance also does not independently prove buffered-write completion. Do not claim lossless shutdown. Arbitrary renamed external launchers are outside the operator ownership proof.
+
+Shutdown source-state records V2 HEAD d71f9bf7eefd9cbde8989f553bcc2e2893722a45 and V3 6be0e858c71ae84c5391f9ca5ec4e761b98ca7b4. Earlier fixture/formula provenance pins remain historical, not claims that current V2 HEAD stayed unchanged.
 
 ## Manual local prep and session review
 
