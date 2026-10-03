@@ -1,4 +1,18 @@
-# Schwab probe review fixes — 2026-10-03
+# Schwab bounded REST connection verified — 2026-10-03
+
+Visible outcome: authenticated market-data-only Schwab REST quotes, minute history and options for QQQ/SPY returned HTTP 200 and parsed successfully using user-renewed existing operational authentication. Starting accepted HEAD abff9867e2c740e5b842cb3a6995e74ef0d7ee44 was clean. No refresh/token copy/credential write by this implementation. Two finite six-request runs (12 total requests, no retries) at approximately 17:54:50-17:54:54 and 17:56:08-17:56:12 UTC; no account/order/stream subscription/provider worker/schedule/Rithmic access. Token expiry metadata 18:23:12 UTC does not guarantee continued validity.
+
+Changes: sanitized probe now records quote prices; requested/observed history bounds, duplicate/gap counts and New York/Central hours; chain expiry/strike counts, Greek/OI presence and provider timestamp/quality metadata. New independent test covers extended-hours buckets and outside-request observations. Integration preparation is docs/SCHWAB_CONNECTION.md; offline hub/recorder remain disconnected.
+
+Verified real response observations (not synthetic): QQQ bid/ask/last 749.56/749.71/749.56, SPY 769.75/769.88/769.753, with quote source timestamps Friday approximately 23:59:59/00:00:00 UTC and Saturday receipt times separately retained. Quote realtime=true, delayed unavailable; about 17.9-hour ages, no clock skew, no fresh verdict. Histories QQQ 2031/SPY 1898 minute observations, zero duplicate starts, 93/172 gaps over one minute across response (overnight gaps included; reasons not inferred), October 1-2 dates; 390 observed cash-reference minutes each symbol/day but completion/session certification withheld. October 2 last start 19:59 NY / 18:59 Central, demonstrating an observation for the minute ending 19:00 Central, not gapless/live/full-session coverage. Earlier-than-request bars: QQQ 417/SPY 407. No cash-reference calendar restriction imposed. October 1 observations extend through 22:59 Central; future session policy must preserve actual provider coverage rather than silently impose a 19:00 cutoff.
+
+Options: each response 2240 contracts, 14 expirations Oct 5-Nov 13, 80 distinct strikes and 160 call/put contracts per expiry. All parsed contracts have gamma/OI and quote timestamps, none future; contract quotes near Friday 20:xx UTC, underlying quote near Friday 24:00 UTC. isDelayed=false, chain realtime field unavailable, OI effective date/exact expiry unknown. Shape verification is not independent gamma calculation, universe completeness or exact full_45d_80 nearest-strike selection.
+
+Checks actually run: 94 Python tests passed, including previous auth/throttle/parser/partial-failure/unknown/future freshness negatives and the new independent history summary test; git diff --check passed. Existing 19 JS/8 browser offline acceptance from prior preparation applies to unchanged UI, not rerun here. Actual REST response/schema compatibility now observed for these six operations only; no full official specification certification. Sanitized evidence runtime/schwab/probe-20261003T175454470993Z.json and probe-20261003T175612959795Z.json. Raw bodies and credentials were not retained; all runtime evidence ignored by Git.
+
+Limitations/next action: independent review of actual-response evidence and integration boundaries; then separately bounded recorder/hub ingest implementation preserving unknown finality, stale data, explicit request-window handling and separate latest state/events. No market-open streaming, durable provider capture, full extended-hours session, single-stock history, full overnight futures, reconnect/cutover or actual GEX map accuracy acceptance. Saturday cannot prove these. No new persistent authentication configuration. Legacy ownership/task registry unchanged; no recheck or control performed. User's Optimus Futures / possibly Ironbeam context is recorded only for later Rithmic discovery; no Rithmic action authorized/performed in this slice.
+
+# Schwab probe review fixes â€” 2026-10-03
 
 Visible outcome: failed/incomplete bounded runs cannot return success after partial responses; quote age is unknown without provider timestamps and future quote/trade times are explicitly clock-skew, never fresh. Baseline 26c7520. Operator renewal result remains pending: no authenticated calls, refreshes or credential writes in this slice.
 
@@ -8,7 +22,7 @@ Checks actually run: supplied task-6/schwab_review_probe.py reproduced pre-fix e
 
 Limitations/next action: independent review, then await user's manual renewal result before any authenticated new probe. Real auth/data/schema/session/streaming/extended-hours/overnight remain untested. Ownership, schedules, legacy processes, original credentials/source/data and offline hub unchanged.
 
-# Schwab connection preparation — 2026-10-03
+# Schwab connection preparation â€” 2026-10-03
 
 Visible outcome: finite market-data-only REST adapter and manual sanitized probe are ready; actual provider validation is blocked by expired existing authentication. Accepted starting HEAD b6dbae33529c6febb40282eb74bc8657a2a8c3f9 was clean. User separately authorized bounded Schwab market-data access, existing operational auth reuse, local tests/commits; no credential migration, new grant, credential persistence, subscriptions, schedules, services, accounts/orders or Rithmic access.
 
@@ -36,18 +50,18 @@ Limitations: offline mocked protocol acceptance, not real provider/session/tick 
 
 Source preservation: pinned V2/V3 commits and original fixture/chain hashes preserved; V2 retains only its pre-existing untracked Claude outputs/, V3 clean. No whole repository/environment copies. Task test hubs stopped; final verifier checks 8740-8743 have no listener. Next action: parent independent review. Future live deployment needs separate authorization, verified current schemas/data rights/legacy ownership, explicit limits and actual session/recovery acceptance; proposed 15-minute NQ/ES trial remains unscheduled.
 
-# Phase 3 complete — offline acceptance
+# Phase 3 complete â€” offline acceptance
 
-Visible outcome: primary chart plus up to two independent comparison charts for recorded NQZ6, ESZ6, QQQ and SPY; GEX/options and ETF–futures projections, configurable approximate profile/session/known-CVD context, persistent scoped horizontal/trend drawings, watchlist and current/named layouts. Existing independently built/installed trusted catalog remains intact. Pending parent independent review.
+Visible outcome: primary chart plus up to two independent comparison charts for recorded NQZ6, ESZ6, QQQ and SPY; GEX/options and ETFâ€“futures projections, configurable approximate profile/session/known-CVD context, persistent scoped horizontal/trend drawings, watchlist and current/named layouts. Existing independently built/installed trusted catalog remains intact. Pending parent independent review.
 
-Preserved baseline 420e3caa1e8343294df7402c1bd4da90275056e0 and inspected/continued four pre-existing untracked Phase 3 files. No re-extraction or modification of original recorded fixture/chain bytes. Four 120-minute fixtures cover 2026-09-18 17:00–18:59 UTC, plus 24 saved chains (12 QQQ, 12 SPY), legacy near2_10 map. A separate runtime projection-input sidecar is produced by bounded read-only source verification.
+Preserved baseline 420e3caa1e8343294df7402c1bd4da90275056e0 and inspected/continued four pre-existing untracked Phase 3 files. No re-extraction or modification of original recorded fixture/chain bytes. Four 120-minute fixtures cover 2026-09-18 17:00â€“18:59 UTC, plus 24 saved chains (12 QQQ, 12 SPY), legacy near2_10 map. A separate runtime projection-input sidecar is produced by bounded read-only source verification.
 
 Checks actually run on final implementation, 2026-10-03:
 - npm.cmd run typecheck, npm.cmd test (13/13 independent unit/contract tests), npm.cmd run build: passed. No dependency changes or installs required.
 - py -B scripts/verify_phase3.py: all 24 native-Greek snapshots and 240 stored strike GEX comparisons passed; max absolute stored difference 0.00018310546875. Independent raw-contract signed summation, cumulative-strike crossing and projected-price multiplication. Evidence output/phase3-math.json.
 - py -B scripts/verify_projection.py: all 24 ratios independently equal saved futures quote / saved ETF quote. 15 differ from futures last / options-computation spot. Confirmed V2 builder/capture source separates those inputs. Evidence output/phase3-ratio.json and runtime/options/projection-inputs.json. Exact quote event timestamps were not separately persisted; no quote freshness or actual one-tick projection accuracy gate claimed.
 - Final Windows Edge/installed Playwright Phase 3 acceptance: 18/18 checks passed. Independent numeric ES/ETF OHLCV/SMA, QQQ/NQ and SPY/ES GEX/projections, options no-lookahead/stale withholding, profile conservation, unknown ETF delta, source/timeframe/seek delayed race, drawing scope/pan/zoom/reload/resize, watchlist gap/stale/reorder/hide/persist/reset, named layout restore, deliberate linking including before-history/async/toggle boundary, failed-source identity recovery, repeated add/remove and complete disposal. Evidence output/phase3/acceptance.json plus desktop/mobile PNGs.
-- Final Phase 0–2 Windows regression: 22/22 passed, including delayed source response, independent numeric expectations, tool add/configuration/persistence, update/rollback, missing/incompatible/broken tool containment and full disposal. Host SHA-256 6f480cd61df481f98c1e88e7ea966273632ff33fbe69543cc0f063a1819de231; task hub PID 39660 unchanged through update/rollback, separate deliberate own-hub restart tested persistence. Evidence output/playwright/acceptance.json.
+- Final Phase 0â€“2 Windows regression: 22/22 passed, including delayed source response, independent numeric expectations, tool add/configuration/persistence, update/rollback, missing/incompatible/broken tool containment and full disposal. Host SHA-256 6f480cd61df481f98c1e88e7ea966273632ff33fbe69543cc0f063a1819de231; task hub PID 39660 unchanged through update/rollback, separate deliberate own-hub restart tested persistence. Evidence output/playwright/acceptance.json.
 - Both browser suites blocked outbound page requests and recorded zero page errors/outbound requests. Browser plugin unavailable; no browser/package download. Desktop/mobile screenshots visually inspected: legible controls, charts/context, responsive wrapping and no horizontal overflow.
 - Source preservation rechecked: V2 HEAD 54bfd8178b4249c6d47d4638c5d31fa783601bdc with same pre-existing untracked Claude outputs/; V3 HEAD 6be0e858c71ae84c5391f9ca5ec4e761b98ca7b4 clean. No remotes, provider/account/credential/feed/task operations, source imports, cloud transmission or pushes.
 
@@ -59,25 +73,25 @@ Limitations/not run: no live/provider/full-session/tick acceptance, no single-st
 
 Launch: npm.cmd start from this repository; http://127.0.0.1:8740. All task-owned acceptance hubs (8741/8742) stopped. Final listener check also found no 8740 listener; no pre-existing hub was stopped by this task. Runtime/generated evidence/tools remain ignored by Git.
 
-## Historical Phases 0–2 evidence
+## Historical Phases 0â€“2 evidence
 
 # Status and backlog
 
-Phases 0–2 implemented and locally validated on Windows; awaiting parent/operator review. Independent local main repository at C:\Users\doubl\Projects\TradeDesk. No remotes, provider login, feed/task change, account access, paid service or cloud transmission.
+Phases 0â€“2 implemented and locally validated on Windows; awaiting parent/operator review. Independent local main repository at C:\Users\doubl\Projects\TradeDesk. No remotes, provider login, feed/task change, account access, paid service or cloud transmission.
 
 ## Acceptance evidence
 
 Source-inspected: V2 main 54bfd8178b4249c6d47d4638c5d31fa783601bdc; V3 slice-2-rithmic-feed 6be0e858c71ae84c5391f9ca5ec4e761b98ca7b4. Rechecked before implementation; original working-tree status remained V2 untracked Claude outputs/, V3 no changes. Git's global-ignore and V2 pytest-cache paths were inaccessible and not pursued.
 
 Passed on 2026-10-03:
-- Read-only recorded extraction: 240 NQZ6 minute bars, UTC 2026-10-02 00:00–03:59 (bounded overnight slice, not cash-session acceptance). One URI mode=ro/query_only transaction; no source application module import or database copy/checkpoint. Fixture remains ignored under runtime/fixtures.
+- Read-only recorded extraction: 240 NQZ6 minute bars, UTC 2026-10-02 00:00â€“03:59 (bounded overnight slice, not cash-session acceptance). One URI mode=ro/query_only transaction; no source application module import or database copy/checkpoint. Fixture remains ignored under runtime/fixtures.
 - Normalized bars SHA-256: 2e6f7132f6a527c616c7423c840bdd598644069f6bbed583a2d80d9c5e183acc.
 - Recovery: 39,786-byte JSON restored byte-for-byte; fixture SHA-256 528c4e50e2c1e003dcb9f084c6bf85530473724f2ba589b4596119b293113bd4. Recovery copy and validation, not multi-GB database restoration.
 - npm.cmd ci --offline --ignore-scripts --no-audit --no-fund: independent dependency installation from local cached archives. Lock entries/integrities preserved from V2 lock; exact direct versions pinned. Fresh npm installation initially failed because metadata was uncached, then locked offline ci succeeded. No node_modules copied; no vulnerability audit claim.
 - npm.cmd run typecheck: passed. npm.cmd test: all 5 unit/contract tests passed (independent SMA/OHLCV/gap expectations, dataset validity, ordered replay sequence/epoch and cleanup, dynamic catalog version/path validation).
 - npm.cmd run build: host passed. npm.cmd run build:tool: independent bundle passed.
 - Windows browser: installed Microsoft Edge via existing local Playwright Python environment; final 22 checks passed. Built-in Browser tools were unavailable; no browser/package download. Script launched/stopped only its own loopback offline hub.
-- Browser evidence output/playwright/acceptance.json: recorded chart/price/source/UTC/quality; independent recorded SMA/close and displayed five-minute OHLCV/SMA; play/pause/step/reset/seek; timeframe/source changes; explicit synthetic missing minutes; 390px mobile/1440px desktop resize; tool add/configure/save/reload; independent summary high/low/net change/volume after step/seek/source changes; deliberately delayed out-of-order history response; independently built 1.0.0→1.1.0 update and rollback; missing placeholder; incompatible API rejection; failing callback containment; remove/persistence; hub-restart persistence; chart/replay/tool resource disposal; zero page errors/outbound page requests.
+- Browser evidence output/playwright/acceptance.json: recorded chart/price/source/UTC/quality; independent recorded SMA/close and displayed five-minute OHLCV/SMA; play/pause/step/reset/seek; timeframe/source changes; explicit synthetic missing minutes; 390px mobile/1440px desktop resize; tool add/configure/save/reload; independent summary high/low/net change/volume after step/seek/source changes; deliberately delayed out-of-order history response; independently built 1.0.0â†’1.1.0 update and rollback; missing placeholder; incompatible API rejection; failing callback containment; remove/persistence; hub-restart persistence; chart/replay/tool resource disposal; zero page errors/outbound page requests.
 - Host build SHA-256 remained f4d638a2878af7e1b06880f8edf6548a89d67828bc470d9bb0d1bd2c0a663602 across the final complete Phase 2 demonstration. Final-run hub PID 6460 stayed unchanged through tool update/rollback; a later deliberate own-hub restart separately tested persistence.
 - Visual QA: inspected output/playwright/desktop.png and mobile.png. Legible header/source labels, chart/control hierarchy, dark palette/SMA contrast, tool metrics/settings and responsive wrapping; no clipping/horizontal overflow. Code-native layout used because cloud image generation was outside approval.
 
@@ -91,11 +105,11 @@ All task-owned test hubs were stopped after verification. Generated screenshots,
 
 ## One backlog
 
-Current: parent/operator review of offline Phases 0–2. Next approved work would need its own bounded scope: ordered live pipeline, then NQ/ES/equity charts, vetted GEX, watchlist/confluence, operational session acceptance and explicit cutover. Then advanced order flow and structured-state AI.
+Current: parent/operator review of offline Phases 0â€“2. Next approved work would need its own bounded scope: ordered live pipeline, then NQ/ES/equity charts, vetted GEX, watchlist/confluence, operational session acceptance and explicit cutover. Then advanced order flow and structured-state AI.
 
 No live, paid, cloud or remote Git work authorized. Original source datasets remain at their original locations.
 
-## Offline consolidation implementation — 2026-10-03
+## Offline consolidation implementation â€” 2026-10-03
 
 Visible outcome: one manual deterministic local prep JSON/Markdown and a linked session-review consumer. RUNBOOK owns the single logical ownership registry. Baseline 4b32d4b7c423ab449f0a3d1d273ee97ea2c62407 was clean; unrelated source/runtime stores preserved. New instructions permit legacy retirement while preserving data; no legacy process/task controls executed here.
 
@@ -107,7 +121,7 @@ Limitations / next action: parent independent code/contract review required. Shu
 
 Shutdown reconciliation checkpoint, 2026-10-03: read only the separate operator SHUTDOWN.md; RUNBOOK now lists all nine exact tasks individually as retired/disabled at 16:33:20 UTC and links the preservation/restore manifest. No attributable V2/V3 owners/listeners remained; 45-second observation exceeded documented keepalive intervals. Three chart workers required forced termination; no lossless/final-buffer-cleanup claim. Data-file metadata is not a database backup. V2 observed current HEAD d71f9bf differs from historical fixture pin 54bfd8178; source commits/history preserved. No implementation shutdown/scheduler action. Remaining gate: parent independent review; any legacy restore/live/provider/cloud/scheduling requires separate authorization.
 
-## NQ/ES offline consolidation completion checkpoint — 2026-10-03
+## NQ/ES offline consolidation completion checkpoint â€” 2026-10-03
 
 Supersedes SPY-only implementation limitations at checkpoints 3be3dec and 6a7d389, preserved in history. Visible outcome: useful local NQ/ES cash-reference RTH prep, prior-close ETF-straddle/IV expected move in futures points, separately timestamped current quote-ratio ETF price projections, QQQ/SPY native inputs, HTML/Markdown/JSON briefs and linked session reviews. Full CME holiday/Globex calendar remains deliberately unavailable, not inferred from cash dates. Verified legacy retirement registry and shutdown caveats remain intact.
 
@@ -121,7 +135,7 @@ Calendar independent cases include all 2026 cash closures, Nov27/Dec24 13:00 ET,
 
 Limitations/next action: parent independent review. Complete recorded EM/projection quote fixtures and verified full CME holiday/Globex/clearing-trade-date calendar remain absent. Operator supplies authenticated source/quality/expiry/quote/macro assertions; code verifies structural/time/arithmetic consistency, not authenticity. Five-second pairing and 180-second age bounds are conservative offline policies, not provider timing guarantees. No probability/trading-edge/tick-accuracy claim. Re-enable/restore/provider/credential/cloud/scheduling still needs separate authorization. Shutdown follow-up main-image-only quick_check excluded WAL; final flush and WAL-inclusive integrity unverified. Original task export declaration/byte encoding mismatch is documented with safe future restore boundary; originals unchanged.
 
-## Independent review corrections — 2026-10-03
+## Independent review corrections â€” 2026-10-03
 
 Visible outcome: five reproduced findings fixed after preserved checkpoint fc8211b. Native projection now requires matching explicit ETF underlying/contract (QQQ/NQ, SPY/ES); missing/wrong identity is unavailable. Session levels count only explicit finalized close observations with completionSource/completedAt and boolean final=true, never bar_open or elapsed-time inference. Review preserves the exact hashed prep as labelled historical context, separately revalidates quotes/projections at review asof, and independently validates/preserves/displays review source, quality, provenance and inputHash. Parsed dates normalize before calendar/expiry lookup, so compact ISO cannot bypass holidays/early closes.
 

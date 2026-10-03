@@ -1,0 +1,19 @@
+# Bounded Schwab REST evidence and integration boundary
+
+User approved finite market-data-only calls with existing authentication. Actual QQQ/SPY quote, minute history and chain responses parsed on Saturday 2026-10-03; sanitized evidence under runtime/schwab. Every request returned 200 in two finite runs. This is REST response compatibility, not streaming or full-session certification. Original Credential Manager service/entry is unchanged. Agent did not refresh or persist credentials.
+
+## Observed contracts
+
+Quotes: bid/ask/last and provider quote/trade timestamps parsed; realtime=true can coexist with a Friday quote received Saturday. Never promote receipt time or that flag to market freshness. Missing times stay unknown, future times are clock-skew, terminal auth/permission/throttle/parser failures stop and return nonzero even after partial results.
+
+History: needExtendedHoursData=true returns observations outside cash reference, including Friday 18:59 America/Chicago minute start. Some returned bars precede requested start; response bounds are observations, not assumed exact request bounds. Preserve provider timestamps/raw lineage in any future normalized capture. Before history-contract delivery, explicitly validate/filter the requested window, count excluded observations and independently establish interval/completion semantics. No candle becomes verified finalized merely because it is old. Empty/missing minutes remain gaps; never fabricate OHLC or infer exchange closures from gaps. Do not use the 2026 cash-reference prep calendar as an ingest filter. Full equity extended hours through 19:00 Central and futures overnight remain required; observed longer provider hours must not be silently truncated.
+
+Options: 14 observed expirations, 80 distinct strikes each, 2240 contracts per symbol; native gamma/OI and timestamps present. OI date, exact expiry, chainRealtime missing. isDelayed=false does not make stale Friday observations fresh Saturday. These counts do not establish complete available expirations, independent native Greek correctness or the pure full_45d_80 eligibility/nearest-strike rule. Apply that selector with explicit observed coverage/lineage before presenting a full map; never infer ETF/futures projection ratios from chain spot. Existing paired quote freshness/identity gates remain necessary.
+
+## Preparation for later integration
+
+Keep this manual tool separate from the offline injected transport. No provider bearer context enters the browser or hub; no source-application workers/imports, account APIs, order endpoints, OAuth, credential migration or persistent token maintenance. The adapter has finite request/time/response/row budgets and no subscriptions/retries. Recheck token metadata and stop when unusable; operator-only auth renewal remains an action-time gate.
+
+Future recorder wiring must use one explicit new-app provider owner, bounded retention/capture and durable acknowledgements; latest quotes remain replaceable state, history/options observations ordered by availability with source/receipt distinctions. REST history remains unverified completion and is withheld from finalized prep/session consumers. Older-than-window observations require explicit scoped history selection, not cash-hour trimming. Quote state is never counted as trades. Do not auto-enable liveEnabled, install a feed or launch a persistent owner as a consequence of the successful probe.
+
+Next verification: independent review, bounded ingest implementation/acceptance, actual market-open streaming schema/timestamps and recovery, full equity session/extended-hours checks and separately authorized futures overnight transport/calendar/entitlement discovery. No futures transport choice is implied by the user's tentative Optimus/Ironbeam identification.

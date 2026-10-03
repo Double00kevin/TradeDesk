@@ -67,11 +67,20 @@ class ProbeTests(unittest.TestCase):
             with self.assertRaises(SafeFailure) as ctx:client.request('quote','QQQ')
             self.assertEqual(ctx.exception.code,expected)
             with self.assertRaises(SafeFailure):client.request('quote','QQQ')
+    def test_history_extended_hours_and_outside_window_counts(self):
+        module=self.module()
+        times=[datetime(2026,10,2,h,m,tzinfo=timezone.utc).timestamp() for h,m in [(8,0),(13,30),(20,0),(23,59)]]
+        summary=module.history_summary([{'source_time':t} for t in times],times[1],times[-1])
+        day=summary['observedByDate']['2026-10-02']
+        self.assertEqual((day['premarket'],day['cashReference'],day['postmarket']),(1,1,2))
+        self.assertEqual(summary['outsideRequestedWindow'],1)
+        self.assertIn('18:59:00-05:00',day['lastCentral'])
+        self.assertEqual(summary['gapsOverOneMinute'],3)
     def test_complete_run_only_success(self):
         class Client:
             def __init__(self,token):pass
             def request(self,operation,symbol,**kw):
-                rows=[{'source_time':NOW.timestamp()-10,'source_context':{'quoteTime':NOW.timestamp()-10,'tradeTime':None,'underlyingQuoteTime':None},'contracts':[]}]
+                rows=[{'source_time':NOW.timestamp()-10,'source_context':{'quoteTime':NOW.timestamp()-10,'tradeTime':None,'underlyingQuoteTime':None,'underlyingTradeTime':None,'realtime':None,'delayed':None,'expiryConvention':'unknown'},'contracts':[]}]
                 return {'httpStatus':200,'receiptTime':NOW.timestamp(),'rows':rows}
         code,report=self.run_probe(Client)
         self.assertEqual(code,0);self.assertEqual(len(report['results']),6)
