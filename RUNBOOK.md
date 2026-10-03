@@ -105,3 +105,43 @@ The map audit reads bounded sanitized source SQLite rows using URI mode=ro/query
 Future live prerequisites are separate authorization, vetted real data-only transport and protocol contracts, verified data rights and legacy ownership handoff, authorized bounded runtime/retention and rollback/session acceptance. No later trial is scheduled or connected here.
 
 Provider schema acceptance: `py -B scripts/provider_provenance.py` writes the source-hashed capability matrix. The aggregate verifier also runs `scripts/verify_sdk_adapters.py` with the existing V3 isolated SDK interpreter (async-rithmic 1.6.6), mocked sends and blocked sockets/DNS/HTTP/environment lookup. No source application or credential configuration is imported. The optional pin is feeds/rithmic/requirements.txt; no dependency installation was needed. See docs/PROVIDER_ADAPTERS.md for named Schwab profiles and remaining verification.
+
+## Logical ownership registry (single registry)
+
+Observed 2026-10-03 from delegated verified task inventory; shutdown evidence pending sole operator. No row implies stopped until the operator supplies verification. Legacy source remains preserved at pinned commits in DECISIONS.md. Restore requires separate explicit authorization; never enable schedules automatically.
+
+| Logical job / purpose | Current verified owner / scheduler | Timezone | Inputs -> outputs / dependency | Disposition / successor / restore boundary |
+|---|---|---|---|---|
+| Four capture/application jobs | TTD-V2, four Windows tasks under \TradeDesk\; exact names pending operator manifest | pending manifest | provider capture/application -> retained histories | shutdown pending; new live owner disabled; restore only from operator task backup with authorization |
+| Rollover | TTD-V2, Windows task under \TradeDesk\ | pending manifest | contract configuration -> roll selection | shutdown pending; new automatic rollover unsupported |
+| Macro | TTD-V2, Windows task under \TradeDesk\ | pending manifest | external facts -> macro records | shutdown pending; local prep accepts cited facts manually |
+| Health | TTD-V2, Windows task under \TradeDesk\ | pending manifest | old app state -> health report | shutdown pending; offline diagnostics manual successor |
+| EOD review | TTD-V2, Windows task under \TradeDesk\ | pending manifest | prep JSON + session -> report | shutdown pending; local review manual successor |
+| Edge scout | TTD-V2, Windows task under \TradeDesk\ | pending manifest | research history -> research report | shutdown pending; no successor in this slice |
+| V3 source/application | TTD-V3; no known current task owner | unknown | preserved source/history | shutdown verification pending; read-only source reference |
+| Erroneous GoogleDoc producer | unidentified | unknown | unknown -> GoogleDoc | unresolved; no recreated job or publication |
+| Offline prep / review | TradeDesk scripts/local_brief.py; manual, no scheduler | explicit UTC timestamps; NYSE America/New_York | normalized input -> versioned prep JSON/Markdown -> review | offline/manual; no automatic restore/live gate |
+
+Backup manifest: pending parent/sole shutdown operator evidence; do not inspect or modify runtime/legacy-shutdown here. Exact task names, settings, last observations and disabled status must be reconciled before retirement can be claimed.
+
+## Manual local prep and session review
+
+Finite commands from this repository:
+
+```powershell
+py -B scripts/local_brief.py demo
+py -B scripts/local_brief.py prep --input runtime/briefs/demo-input.json
+py -B scripts/local_brief.py review --prep runtime/briefs/prep.json --input runtime/briefs/review-input.json
+```
+
+Open runtime/briefs/prep.md locally. JSON/Markdown output overwrites the same local filenames deterministically; packet SHA-256 links the exact prep into review. Input examples and contracts: engine/prep.py and tests/test_prep.py. Review input requires schemaVersion=1, targetSession, contract, asof and normalized bars. Missing/integrity-invalid prep fails with nonzero exit. Prep with missing market inputs remains a valid explicitly unavailable packet; review preserves that context.
+
+Normalized bars require eventTime (minute start), receiptTime, contract, open/high/low/close. Only complete minute coverage with receipt and close <= asof produces prior-session levels. Actual contract must equal instrument; automatic futures roll and projection are unavailable. Recorded demo uses preserved 120-minute SPY fixture, inferred receipt at minute close explicitly labelled, and withholds full-session levels. No source stores are changed.
+
+Calendar nyse-cash-2026-v1 pins all ten 2026 closures and November 27 / December 24 13:00 ET closes from https://www.nyse.com/trade/hours-calendars (observed 2026-10-03). Applies only to SPY NYSE Arca cash RTH 09:30-16:00 America/New_York, end exclusive. Python zoneinfo supplies DST; unsupported years/products and Globex return unavailable. No generic federal-holiday arithmetic. Verify exceptional exchange changes before extending this bounded calendar.
+
+Expected-move arithmetic adapts only pure percent / IV behavior from V2 dashboard/premarket_prep.py expected_move at 54bfd8178b4249c6d47d4638c5d31fa783601bdc, without importing legacy application. Paired ATM percent / 100 times captured anchor; optional explicit VIX percent / 100 times anchor / sqrt(252). Capture must be in final 30 minutes of the prior cash session, receipt <= asof, matching target expiry and synchronous SPY anchor. Labels always PRIOR-CLOSE anchored, never silently recentered. No futures/ETF projection, GEX map or new trading-edge claim in this flow. GEX existing per-100% semantics stay unchanged. IV fallback is a declared statistical proxy, not certainty. Macro records require HTTPS source citation, text, event and receipt times; the operator must verify factual content, which code cannot authenticate.
+
+Future schedules, provider/credential use, cloud publication and live ownership remain disabled and require separate authorization. Old repositories/data need preservation, not continued operation; shutdown belongs exclusively to the separate authorized operator.
+
+Straddle input also requires source, callMid, putMid and underlyingSpot; percent must equal (callMid + putMid) / underlyingSpot * 100. IV input requires source. These are explicit normalized observations, not invented premiums.

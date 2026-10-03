@@ -15,3 +15,5 @@ User scope and explicit authorization take precedence. Current implementation is
 - Use independent expected-value tests plus browser acceptance. Never claim recorded/session/live acceptance from synthetic fixtures.
 - Preserve original source commits and provenance; no whole repository/environment copies.
 - No automatic sub-agent delegation is required. No remote repository is configured.
+
+- Legacy V2/V3 need not remain running. Preserve their source/data; only the separately authorized shutdown operator manages legacy processes/tasks. RUNBOOK.md owns the logical-job registry.
