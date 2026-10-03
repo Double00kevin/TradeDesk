@@ -296,7 +296,7 @@ try:
         passed('Failed tool callback contained; chart and healthy tool continue')
         page.get_by_role('button', name='Remove session-summary', exact=True).click()
         assert page.evaluate('window.tradeDesk.diagnostics().tools.subscriptions') == 0
-        assert page.evaluate('window.tradeDesk.diagnostics().replay.stateSubscribers') == 1
+        assert page.evaluate('window.tradeDesk.diagnostics().replay.stateSubscribers') == 2
         page.reload()
         expect(page.locator('.empty-tools')).to_be_visible()
         passed('Remove releases tool subscriptions and persists absence')

@@ -23,6 +23,14 @@ async function datasets() {
 }
 export function validateLayout(value) {
   if (!value || value.version !== 1 || typeof value.dataset !== 'string' || value.dataset.length > 80 || ![60, 300, 900].includes(value.timeframe) || !Number.isInteger(value.cursor) || value.cursor < 1 || !Array.isArray(value.tools) || value.tools.length > 12) throw Error('Invalid layout');
+  if (value.desk && (JSON.stringify(value.desk).length > 20000 || !Array.isArray(value.desk.panels) || value.desk.panels.length > 2)) throw Error('Invalid desk layout');
+  if(value.desk){
+    if(typeof value.desk.linked!=='boolean'||!Array.isArray(value.desk.watch)||value.desk.watch.length>20||value.desk.watch.some(id=>typeof id!=='string'||!/^[a-z0-9-]{1,80}$/.test(id)))throw Error('Invalid watchlist');
+    for(const panel of value.desk.panels){
+      if(!/^[a-z0-9-]{1,80}$/.test(panel.dataset)||![60,300,900].includes(panel.timeframe)||!Number.isInteger(panel.cursor)||panel.cursor<1||typeof panel.overlays!=='boolean'||!Number.isFinite(panel.bucket)||panel.bucket<.25||panel.bucket>100||!Array.isArray(panel.drawings)||panel.drawings.length>100)throw Error('Invalid chart layout');
+      for(const drawing of panel.drawings){if(!/^[a-z0-9-]{1,80}$/.test(drawing.dataset)||!['horizontal','trend'].includes(drawing.type)||!Array.isArray(drawing.points)||drawing.points.length!==(drawing.type==='trend'?2:1)||drawing.points.some(p=>!Number.isInteger(p.time)||!Number.isFinite(p.price))||(drawing.type==='trend'&&drawing.points[0].time===drawing.points[1].time))throw Error('Invalid drawing');}
+    }
+  }
   const instances = new Set();
   for (const tool of value.tools) {
     if (!/^[a-zA-Z0-9-]{1,64}$/.test(tool.instance) || instances.has(tool.instance) || !/^[a-z][a-z0-9-]{0,47}$/.test(tool.type) || !tool.settings || Array.isArray(tool.settings) || typeof tool.settings !== 'object' || JSON.stringify(tool.settings).length > 2048) throw Error('Invalid tool layout');
@@ -44,8 +52,18 @@ const server = createServer(async (req, res) => {
     const url = new URL(req.url, origin);
     if (url.pathname === '/api/health') return send(200, { mode: 'offline', providers: [], pid: process.pid, runtime: 'TradeDesk runtime', apiVersion: 1 });
     if (url.pathname === '/api/datasets') return send(200, (await datasets()).map(({ bars, ...meta }) => ({ ...meta, count: bars.length })));
+    if (url.pathname === '/api/options') { try { const data=JSON.parse(await readFile(join(runtime, 'options', 'chains.json'), 'utf8'));try{const inputs=JSON.parse(await readFile(join(runtime,'options','projection-inputs.json'),'utf8'));for(const chain of data.chains){chain.projectionInputs=inputs.rows.find(row=>row.id===chain.id);chain.projectionMethod=inputs.method;chain.quoteTimestamp=inputs.quoteTimestamp;}}catch(e){if(e.code!=='ENOENT')throw e;}return send(200,data); } catch(e) { if(e.code==='ENOENT') return send(200,{chains:[]}); throw e; } }
     if (url.pathname === '/api/history') { const data = (await datasets()).find(d => d.id === url.searchParams.get('dataset')); return data ? send(200, data) : send(404, { error: 'Unknown dataset' }); }
     if (url.pathname === '/api/catalog') return send(200, await catalog(toolDir));
+    if (url.pathname === '/api/layouts') {
+      const folder=join(runtime,'layouts');await mkdir(folder,{recursive:true});const name=url.searchParams.get('name');
+      if(!name&&req.method==='GET') return send(200,(await readdir(folder)).filter(n=>/^[a-zA-Z0-9 _-]{1,48}\.json$/.test(n)).map(n=>n.slice(0,-5)));
+      if(!name||!/^[a-zA-Z0-9 _-]{1,48}$/.test(name))return send(400,{error:'Invalid layout name'});
+      const path=join(folder,name+'.json');
+      if(req.method==='GET')return send(200,validateLayout(JSON.parse(await readFile(path,'utf8'))));
+      if(req.method==='PUT'){if(req.headers.origin!==origin)return send(403,{error:'Same-origin required'});const value=validateLayout(await body(req));const temporary=path+'.'+crypto.randomUUID()+'.tmp';await writeFile(temporary,JSON.stringify(value,null,2));await rename(temporary,path);return send(200,{saved:true});}
+      return send(405,{error:'Method refused'});
+    }
     if (url.pathname === '/api/layout') {
       const path = join(runtime, 'layout.json');
       if (req.method === 'GET') { try { return send(200, validateLayout(JSON.parse(await readFile(path, 'utf8')))); } catch (e) { if (e.code === 'ENOENT') return send(200, null); throw e; } }

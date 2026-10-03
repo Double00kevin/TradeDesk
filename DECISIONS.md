@@ -15,3 +15,11 @@
 - Runtime lives in this new repository, never the old TradeDesk log directory. No provider dependencies, login commands or live launch flags exist.
 
 Later: external data/AI permission, budgets/retention, live owner handoff and complete-session acceptance still require decisions and authorization.
+
+## Phase 3 offline implementation
+
+Preserved baseline 420e3caa1e8343294df7402c1bd4da90275056e0 and pre-existing Phase 3 extractor/analytics/tests. Extended the narrow existing chart owner and mounted independent Replay instances; retained dynamic trusted tool catalog unchanged. No package/dependency or chart-library change.
+
+Adapted pure GEX/cumulative-strike and approximate profile rules from V2 src/trade_desk/levels/options_levels.py, levels/engine.py and dashboard/volume_profile.py at the pinned source commit; no provider/application imports. Projection investigation inspected levels/ratio_builder.py, dashboard/level_inputs.py and scripts/capture_options_levels.py read-only. Builder uses saved signal/trade quotes; capture records options computation spot separately. Read-only normalized snapshot checks establish all 24 ratios against qqq_spot/nq_last or spy_spot/es_last. Precise quote timestamps/freshness are unknown; no actual one-tick gate claimed.
+
+Latest state remains replaceable; ordered minute-bar sourceTime now means completed minute availability. Bar x coordinates stay at start. Withheld linked history has zero visible bars and no options. Source generation protects pending source loads; failed sources retain honest previous identity. Drawings belong to chart/dataset; chart-local pointer/click listeners and every series are disposed. Saved current/named layouts and installed bundles stay under ignored runtime.

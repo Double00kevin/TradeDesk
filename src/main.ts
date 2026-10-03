@@ -1,3 +1,4 @@
+import { mountDesk } from './desk';
 import './style.css';
 import './readout.css';
 import type { Dataset, Layout } from './contracts';
@@ -7,7 +8,7 @@ import { mountChart, chartDiagnostics } from './chart-host';
 import { ToolHost } from './tools';
 const app = document.querySelector<HTMLDivElement>('#app')!;
 app.innerHTML = `<header class="desk-header"><div class="brand"><span class="brand-mark">T</span><h1>TradeDesk</h1><span class="mode">Offline replay</span></div><span class="local-note">Local data · no provider connection</span></header>
-<main><section class="workspace"><div class="workspace-heading"><div><h2>NQ <span id="contract"></span></h2><div id="provenance" class="muted"></div></div><div class="price-block"><span>Replay close</span><strong id="price">—</strong></div></div>
+<main><section class="workspace"><div class="workspace-heading"><div><h2><span id="instrument-name">NQ</span> <span id="contract"></span></h2><div id="provenance" class="muted"></div></div><div class="price-block"><span>Replay close</span><strong id="price">—</strong></div></div>
 <div class="chart-toolbar"><label>Source <select id="dataset" aria-label="Dataset"></select></label><label>Instrument <select id="symbol" aria-label="Instrument"><option>NQ</option></select></label><label>Timeframe <select id="timeframe" aria-label="Timeframe"><option value="60">1 minute</option><option value="300">5 minutes</option><option value="900">15 minutes</option></select></label><button id="fit">Fit chart</button><span class="legend"><i></i>SMA 10</span></div>
 <div class="bar-readout" aria-label="Displayed bar OHLCV"><span>Displayed bar</span><span>O <strong id="bar-open"></strong></span><span>H <strong id="bar-high"></strong></span><span>L <strong id="bar-low"></strong></span><span>C <strong id="bar-close"></strong></span><span>V <strong id="bar-volume"></strong></span></div>
 <div id="chart" role="img" aria-label="NQ replay candlestick chart with SMA 10 and volume"></div>
@@ -17,10 +18,10 @@ app.innerHTML = `<header class="desk-header"><div class="brand"><span class="bra
 <footer><span id="save-state">Loading workspace…</span><span>Historical replay · data-only</span><a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">Charts by TradingView</a></footer>`;
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 let disposed = false; let replay: Replay; let toolHost: ToolHost; let chart: ReturnType<typeof mountChart>; let off: (() => void) | undefined;
-let sourceGeneration = 0;
+let sourceGeneration = 0; let desk: ReturnType<typeof mountDesk> | undefined;
 let layout: Layout; let saving: Promise<unknown> = Promise.resolve(); let dirty = false;
 const saveState = element('save-state');
-function snapshot(): Layout { return { ...layout, tools: layout.tools.map(t => ({ ...t, settings: { ...t.settings } })), dataset: replay.state.dataset.id, timeframe: replay.state.timeframe, cursor: replay.state.cursor }; }
+function snapshot(): Layout { return { ...layout, tools: layout.tools.map(t => ({ ...t, settings: { ...t.settings } })), dataset: replay.state.dataset.id, timeframe: replay.state.timeframe, cursor: replay.state.cursor, desk: desk?.snapshot() || layout.desk }; }
 function save() {
   if (disposed) return;
   const value = snapshot(); layout = Object.assign(layout, value); dirty = true; saveState.textContent = 'Saving workspace…';
@@ -41,22 +42,23 @@ async function refresh() { try { await toolHost.refresh(); catalogControls(); } 
 async function boot() {
   const metas: Omit<Dataset, 'bars'>[] = await readJSON('/api/datasets');
   const stored = await readJSON('/api/layout') as Layout | null;
-  layout = stored || { version: 1, dataset: metas.find(d => d.kind === 'recorded')?.id || 'synthetic-nq', timeframe: 60, cursor: 60, tools: [] };
+  layout = stored || { version: 1, dataset: metas.find(d => d.id === 'recorded-nq')?.id || metas.find(d => d.kind === 'recorded')?.id || 'synthetic-nq', timeframe: 60, cursor: 60, tools: [] };
   const selected = metas.find(d => d.id === layout.dataset) || metas[0];
   const dataset = validateDataset(await readJSON('/api/history?dataset=' + encodeURIComponent(selected.id))) as Dataset;
   replay = new Replay(dataset); replay.state.timeframe = layout.timeframe; replay.seek(layout.cursor);
   chart = mountChart(element('chart'));
   const source = element<HTMLSelectElement>('dataset');
-  for (const meta of metas) { const option = document.createElement('option'); option.value = meta.id; option.textContent = meta.kind === 'recorded' ? `Recorded ${String(meta.provenance.dayUTC)} · ${meta.contract}` : 'Synthetic · intentional gap'; source.append(option); }
+  const symbol=element<HTMLSelectElement>('symbol');symbol.replaceChildren();for(const name of [...new Set(metas.map(m=>m.instrument))]){const o=document.createElement('option');o.value=name;o.textContent=name;symbol.append(o);}
+  for (const meta of metas) { const option = document.createElement('option'); option.value = meta.id; option.textContent = meta.kind === 'recorded' ? `Recorded ${String(meta.provenance.dayUTC || 'bounded slice')} · ${meta.contract}` : 'Synthetic · intentional gap'; source.append(option); }
   source.value = dataset.id; element<HTMLSelectElement>('timeframe').value = String(layout.timeframe);
   off = replay.subscribe(state => {
     chart.render(state);
     const last = state.bars.at(-1)!; const displayed = aggregate(state.bars, state.timeframe); const displayBar = displayed.at(-1)!; const average = sma(displayed, 10).at(-1);
     for (const field of ['open', 'high', 'low', 'close', 'volume'] as const) element('bar-' + field).textContent = displayBar[field].toLocaleString('en-US', { minimumFractionDigits: field === 'volume' ? 0 : 2, maximumFractionDigits: 2 });
     element('price').textContent = last.close.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    element('contract').textContent = state.dataset.contract;
+    element('contract').textContent = state.dataset.contract; element('instrument-name').textContent=state.dataset.instrument;symbol.value=state.dataset.instrument;
     element('provenance').textContent = `${state.dataset.kind === 'recorded' ? 'Recorded' : 'Synthetic'} · ${state.dataset.source}`;
-    element('time').textContent = new Date(last.time * 1000).toISOString().replace('T', ' ').slice(0, 19);
+    element('time').textContent = new Date((last.time + state.dataset.intervalSeconds) * 1000).toISOString().replace('T', ' ').slice(0, 19);
     element('sma').textContent = average ? average.value.toFixed(2) : 'Warming up';
     const missing = state.gaps.reduce((n, g) => n + g.missing, 0);
     element('gaps').textContent = missing ? `${missing} missing minute(s)` : 'No missing minutes in slice'; element('gaps').className = missing ? 'warning' : '';
@@ -66,6 +68,7 @@ async function boot() {
     const cursor = element<HTMLInputElement>('cursor'); cursor.max = String(state.dataset.bars.length); cursor.value = String(state.cursor);
     element('play').textContent = state.playing ? 'Pause' : 'Play';
   });
+  desk = mountDesk(replay, metas, layout.desk, save, snapshot, ()=>saving.catch(()=>{}));
   toolHost = new ToolHost(element('tools'), replay, layout, save); await refresh();
   source.onchange = async () => {
     const generation = ++sourceGeneration; const selectedId = source.value;
@@ -79,7 +82,7 @@ async function boot() {
       source.value = replay.state.dataset.id; saveState.textContent = `Selected source unavailable: ${String(e)}; previous chart retained`;
     }
   };
-  element<HTMLSelectElement>('symbol').onchange = () => { chart.fit(); };
+  symbol.onchange=()=>{const target=metas.find(m=>m.instrument===symbol.value&&m.kind==='recorded')||metas.find(m=>m.instrument===symbol.value);if(target){source.value=target.id;source.dispatchEvent(new Event('change'));}};
   element<HTMLSelectElement>('timeframe').onchange = event => { replay.state.timeframe = Number((event.target as HTMLSelectElement).value); replay.emit(); save(); };
   element('play').onclick = () => { replay.state.playing ? replay.pause() : replay.play(Number(element<HTMLSelectElement>('speed').value)); save(); };
   element('step').onclick = () => { replay.pause(); replay.step(); save(); };
@@ -90,8 +93,9 @@ async function boot() {
   element('fit').onclick = () => chart.fit(); element('refresh').onclick = () => { void refresh(); };
   element('add').onclick = () => { void toolHost.add(element<HTMLSelectElement>('tool-choice').value).catch(e => { element('catalog-state').textContent = String(e); }); };
   saveState.textContent = stored ? 'Workspace restored locally' : 'Offline workspace ready';
-  Object.assign(window, { tradeDesk: { diagnostics: () => ({ ...chartDiagnostics(), replay: replay.diagnostics(), tools: toolHost.diagnostics(), dirty }), dispose } });
+  Object.assign(window, { tradeDesk: { diagnostics: () => ({ ...chartDiagnostics(), replay: replay.diagnostics(), tools: toolHost.diagnostics(), dirty, desk: desk?.diagnostics() }), dispose } });
 }
-function dispose() { if (disposed) return; disposed = true; sourceGeneration++; toolHost?.destroy(); off?.(); replay?.dispose(); chart?.destroy(); }
+function dispose() { if (disposed) return; disposed = true; sourceGeneration++; desk?.destroy(); toolHost?.destroy(); off?.(); replay?.dispose(); chart?.destroy(); }
+window.addEventListener('restore-layout',dispose);
 window.addEventListener('pagehide', () => { if (replay && !disposed) { const value = snapshot(); void fetch('/api/layout', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value), keepalive: true }); } dispose(); });
 boot().catch(error => { app.replaceChildren(); const notice = document.createElement('p'); notice.className = 'fatal'; notice.textContent = `Desk unavailable: ${String(error)}. Check the local fixture and hub; no fallback numbers are shown.`; app.append(notice); });

@@ -5,7 +5,7 @@ This new scope explicitly includes candles; V3's companion-only/no-candles bound
 
 ## Approved current release: Phases 0–2
 
-One offline NQ chart with recorded minute-bar replay, source/time/quality and gaps, price readout, timeframe controls and deterministic SMA 10. Trusted local tool catalog; independently build/install/configure/update/remove/rollback a session-summary tool without rebuilding the host or restarting its hub. Source repositories and operating feeds remain untouched.
+An offline primary chart plus up to two independent comparison charts for recorded NQ, ES, QQQ and SPY, minute-bar replay, source/time/quality and gaps, timeframe OHLCV/SMA 10, saved GEX/options and ETF-to-futures projections, approximate volume profile/session levels, honest known/unknown delta-CVD, scoped persistent horizontal/trend drawings, configurable watchlist and named local layouts. Trusted local tool catalog; independently build/install/configure/update/remove/rollback a session-summary tool without rebuilding the host or restarting its hub. Source repositories and operating feeds remain untouched.
 
 Finished means the offline fixture can recover consistently, deterministic expectations pass, Windows browser interactions pass, and the independent tool milestone has measured host-build and process evidence. A small recorded slice is not a full recorded session or tick replay.
 
@@ -15,4 +15,4 @@ Two or three NQ/ES/equity charts, GEX/options overlays, watchlist/confluence, pe
 
 ## Outside this approval
 
-Live provider access, credential access, feed launch/stop/cutover, scheduled tasks, remote Git operations, paid services, cloud transmission, bulk database migration. Footprint/TPO/volume profile/DOM/depth history and AI follow later. No trading, order routing, or account modification.
+Live provider access, credential access, feed launch/stop/cutover, scheduled tasks, remote Git operations, paid services, cloud transmission, bulk database migration. Trade-at-price profile, footprint/TPO/DOM/depth history and AI follow later. Current profile is approximate OHLCV allocation. No trading, order routing, or account modification.

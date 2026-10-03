@@ -12,7 +12,7 @@ npm.cmd start
 
 Open http://127.0.0.1:8740. This command starts only the offline hub; no providers exist here. Stop this foreground command with Ctrl+C. Never stop processes by broad name. TRADEDESK_PORT can select an unused port. Runtime is fixed to this new repository's runtime/ so the hub, installer, fixture and recovery scripts share one location; it never points to V2/V3.
 
-The default dataset is the recorded slice if installed; otherwise explicitly labelled synthetic. Select source/timeframe, play/pause, step, reset, seek and fit. Source time is historical UTC, not current market freshness. Gaps are counted and marked without invented candles. The OHLCV readout describes the latest displayed bar; SMA 10 uses the displayed timeframe's bars, including the current partial aggregation bucket. Only the latest selected source response can replace the chart. NQ is the sole current instrument; changing source is not a futures contract roll.
+The default dataset is the recorded slice if installed; otherwise explicitly labelled synthetic. Select source/timeframe, play/pause, step, reset, seek and fit. Source time is historical UTC, not current market freshness. Gaps are counted and marked without invented candles. The OHLCV readout describes the latest displayed bar; SMA 10 uses the displayed timeframe's bars, including the current partial aggregation bucket. Only the latest selected source response can replace the chart. The primary source and instrument selectors support recorded NQ/ES/QQQ/SPY; changing source is not a futures contract roll.
 
 ## Consistent recorded fixture and recovery
 
@@ -42,7 +42,7 @@ Use tools/session-summary as the example. Export mount(context) returning destro
 
 ## Scope and troubleshooting
 
-Missing fixture is not live-data failure. Bad fixture contracts fail loudly. No missing bar is fabricated. Keep backups and original histories. This release has no GEX, equities, ES, provider ownership, full-session acceptance or AI. Later live trials must use the separately authorized ownership/cutover runbook, never this offline launcher.
+Missing fixture is not live-data failure. Bad fixture contracts fail loudly. No missing bar is fabricated. Keep backups and original histories. Phase 3 includes offline ES/ETF charts and saved GEX; it has no provider ownership, full-session acceptance or AI. Later live trials must use the separately authorized ownership/cutover runbook, never this offline launcher.
 
 Runtime and generated QA artifacts are ignored by Git. STATUS.md records executed checks and evidence; no result is inferred from build success alone.
 
@@ -55,3 +55,27 @@ With an already installed Python Playwright environment and Microsoft Edge:
 ```
 
 This reuses the installed test runner only; it imports no V2 application code and -B avoids bytecode writes. The script checks its port is free, starts/stops only its own node hub, blocks outbound page requests, builds only the independent tool, temporarily updates/restores that tool's source for the version demonstration, and records output/playwright/acceptance.json plus screenshots. It preserves the previous new-project layout in output/playwright/prior-layout.json, then leaves a reviewable recorded-chart/tool layout. It never launches live feeds or manages Windows tasks. A fresh host build must already exist. Simultaneous layout edits across multiple tabs are outside this release's acceptance.
+
+## Phase 3 comparison desk
+
+Below the primary chart, use the two comparison source/timeframe/cursor controls independently. Remove/Add chart owns and disposes each chart; at most three charts total. Link replay time deliberately applies the primary completed-minute cutoff, including after asynchronous source load. A cutoff before a comparison history begins clears bars/options; unlink restores its independent cursor. Failed source loads restore the selector to retained data.
+
+Choose desk-nq / desk-es / desk-qqq / desk-spy for the overlapping September 18 17:00–18:59 UTC recorded slice. Replay availability and ordered-event sourceTime describe completed minute close; candle x coordinates retain bar start. Options select only snapshots received by that close. After 180 seconds they are stale and overlay lines are withheld. At cursor 8 the first recorded options are available; near the end of the two-hour slice these limited snapshots are stale.
+
+GEX uses +call/−put gamma × OI × 100 × options spot², USD per 100% move. The flip is an ascending-strike cumulative zero cross, not repriced dealer gamma. Legacy maps contain the saved two-expiration / ten-strike selection, with native Greeks and unknown OI effective date. Expiry eligibility compares saved expiration date to snapshot America/New_York date; same-day is retained and no universal intraday cutoff is inferred. No live-grade calendar or predictive edge is claimed.
+
+Projection uses the saved futures quote / ETF quote ratio, not futures last / options-computation spot. All 24 ratios independently match saved quote inputs; 15 differ from the options-spot denominator. Exact quote event timestamps are absent from these normalized snapshots: reproduction does not establish quote freshness or actual one-tick projection accuracy. Original chains remain unchanged; runtime/options/projection-inputs.json holds separately verified inputs/provenance.
+
+Profile distributes bar volume uniformly through its OHLC range; it is not trade-at-price. Configure bucket size per comparison chart. Session high/low cover only loaded history; RTH open appears only when the actual 09:30 New York bar exists. CVD plots only a known recorded aggressor component; total delta is unknown whenever volume is unknown. ETF delta/CVD stays unknown and no side volume is fabricated.
+
+Select Horizontal line and click the chart, or Trend and click two distinct times. Drawings persist by panel and dataset, follow chart pan/zoom/resize, and Clear drawings removes only the current dataset's annotations. Turn drawing off before normal navigation. Watchlist Move up/Hide/Reset persist; freshness is relative to the independent primary replay cursor, not today's market clock. Named layout controls save/restore the full workspace under runtime/layouts; names allow letters/numbers/spaces/hyphens. Single-operator use remains the acceptance scope.
+
+Additional checks (existing local Windows Python/Edge, no downloads):
+
+```powershell
+py -B scripts/verify_phase3.py
+py -B scripts/verify_projection.py
+& 'C:\Users\doubl\Projects\TTD-V2\.venv\Scripts\python.exe' -B scripts/browser_phase3.py
+```
+
+The projection verifier performs bounded read-only source queries and writes only local runtime/evidence. The Phase 3 browser script uses its own loopback port 8742, restores the prior current layout, and stops its own hub. Its named acceptance layout is retained in ignored runtime for review. Browser plugin was unavailable; the existing local Playwright environment is reused without importing V2 application code. Evidence is in output/phase3 and output/phase3-math.json / phase3-ratio.json. The baseline browser script can use TRADEDESK_PORT=8741 if 8740 is occupied; it stops only its own process.

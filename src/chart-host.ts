@@ -11,18 +11,35 @@ export function mountChart(element: HTMLElement) {
   const average = chart.addSeries(LineSeries, { color: '#dab578', lineWidth: 2, priceLineVisible: false, lastValueVisible: false, title: 'SMA 10' });
   const volume = chart.addSeries(HistogramSeries, { priceScaleId: 'volume', priceFormat: { type: 'volume' }, priceLineVisible: false, lastValueVisible: false });
   chart.priceScale('volume').applyOptions({ scaleMargins: { top: 0.83, bottom: 0 } });
+  const cvd=chart.addSeries(LineSeries,{priceScaleId:'cvd',color:'#6aa7dd',lineWidth:1,lastValueVisible:false,priceLineVisible:false,title:'Known CVD'}); chart.priceScale('cvd').applyOptions({scaleMargins:{top:.7,bottom:.15},visible:false});
   const markers = createSeriesMarkers(candles, []);
-  let disposed = false; let key = '';
+  let lines: any[] = []; let drawingSeries: any[] = [];
+  let displayedTimes:number[]=[];let disposed = false; let key = '';
   const observer = new ResizeObserver(() => { if (!disposed) chart.resize(element.clientWidth, element.clientHeight); }); observer.observe(element); activeCharts++;
   return {
     render(state: ReplayState) {
-      const bars = aggregate(state.bars, state.timeframe);
+      const bars = aggregate(state.bars, state.timeframe);displayedTimes=bars.map((b: {time:number})=>b.time);
       candles.setData(bars.map((b: { time: number; open: number; high: number; low: number; close: number }) => ({ ...b, time: b.time as UTCTimestamp })));
       average.setData(sma(bars, 10).map((p: { time: number; value: number }) => ({ ...p, time: p.time as UTCTimestamp })));
       volume.setData(bars.map((b: { time: number; volume: number; close: number; open: number }) => ({ time: b.time as UTCTimestamp, value: b.volume, color: b.close >= b.open ? '#254d45' : '#55353e' })));
       markers.setMarkers(state.gaps.map(g => ({ time: (Math.floor(g.after / state.timeframe) * state.timeframe) as UTCTimestamp, position: 'aboveBar', color: '#efbc6d', shape: 'arrowDown', text: `${g.missing} missing min` })));
       const nextKey = state.dataset.id + ':' + state.timeframe;
       if (key !== nextKey) { chart.timeScale().fitContent(); key = nextKey; }
+    },
+    coordinates(time:number,price:number){return {x:chart.timeScale().timeToCoordinate(time as UTCTimestamp),y:candles.priceToCoordinate(price)};},
+    setFlow(points: {time:number;value:number}[]) {cvd.setData(points.map(p=>({...p,time:p.time as UTCTimestamp})));},
+    setLevels(levels: {label: string; price: number; color?: string}[]) {
+      for(const line of lines) candles.removePriceLine(line);
+      lines = levels.filter(l=>Number.isFinite(l.price)).map(l=>candles.createPriceLine({price:l.price,title:l.label,color:l.color||'#9c8bd8',lineWidth:1,lineStyle:2,axisLabelVisible:true}));
+    },
+    setDrawings(drawings: any[]) {
+      for(const series of drawingSeries) chart.removeSeries(series); drawingSeries=[];
+      for(const d of drawings.filter(d=>d.type==='trend')) {const series=chart.addSeries(LineSeries,{color:'#f4cc72',lineWidth:2,priceLineVisible:false,lastValueVisible:false});series.setData([...d.points].sort((a,b)=>a.time-b.time).map(p=>({time:p.time as UTCTimestamp,value:p.price})));drawingSeries.push(series);}
+    },
+    onClick(fn: (point: {time:number;price:number})=>void) {
+      let origin:{x:number;y:number}|null=null,moved=false;const down=(event:PointerEvent)=>{origin={x:event.clientX,y:event.clientY};moved=false;};const move=(event:PointerEvent)=>{if(origin&&Math.hypot(event.clientX-origin.x,event.clientY-origin.y)>4)moved=true;};
+      const handler=(event: MouseEvent)=>{if(moved)return;const rect=element.getBoundingClientRect();const x=event.clientX-rect.left,y=event.clientY-rect.top;const logical=chart.timeScale().coordinateToLogical(x);const rawTime=chart.timeScale().coordinateToTime(x);const time=typeof rawTime==='number'?rawTime:logical===null?null:displayedTimes[Math.max(0,Math.min(displayedTimes.length-1,Math.round(logical)))];const price=candles.coordinateToPrice(y);if(price!==null&&typeof time==='number')fn({time,price});};
+      element.addEventListener('pointerdown',down);element.addEventListener('pointermove',move);element.addEventListener('click',handler);return ()=>{element.removeEventListener('click',handler);element.removeEventListener('pointerdown',down);element.removeEventListener('pointermove',move);};
     },
     fit() { chart.timeScale().fitContent(); },
     destroy() { if (disposed) return; disposed = true; observer.disconnect(); markers.detach(); chart.remove(); activeCharts--; }
