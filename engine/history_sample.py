@@ -5,6 +5,27 @@ from pathlib import Path
 
 CONTRACTS=('NQZ6','ESZ6')
 FINALITY='unverified archival observation'
+UNITS=dict(price='index points',volume='contracts',time='Unix seconds UTC minute start')
+
+def validate_window(start,end):
+ if type(start) is not int or type(end) is not int or start%60 or end%60 or not 0<end-start<=86400:raise ValueError('invalid bounded selection window')
+
+def retained_bar(row,provider,contract):
+ if row.get('symbol')!=contract:raise ValueError('retained row contract mismatch')
+ if 'interval_seconds' in row and (type(row['interval_seconds']) is not int or row['interval_seconds']!=60):raise ValueError('retained row interval mismatch')
+ if provider=='databento':
+  if row.get('provider')!='databento' or row.get('dataset')!='GLBX.MDP3' or row.get('schema')!='ohlcv-1m':raise ValueError('retained row provider/dataset/schema mismatch')
+  dt=datetime.fromisoformat(row['timestamp'].replace('Z','+00:00'))
+  if dt.tzinfo is None or dt.microsecond or dt.second:raise ValueError('retained row minute timestamp mismatch')
+  time=int(dt.timestamp())
+ else:
+  if row.get('source')!='rithmic_paper_trading' or row.get('interval_seconds')!=60 or type(row.get('interval_seconds')) is not int:raise ValueError('retained row source/interval mismatch')
+  if ('provider' in row and row['provider']!='rithmic') or ('schema' in row and row['schema']!='ohlcv-1m'):raise ValueError('retained row provider/schema mismatch')
+  time_ms=row['bar_start_ms']
+  if type(time_ms) is not int or time_ms%60000:raise ValueError('retained row millisecond minute timestamp mismatch')
+  time=time_ms//1000
+ return dict(time=time,**{k:row[k] for k in ('open','high','low','close','volume')})
+
 def canonical(value):return json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False)
 def digest(path):
  h=hashlib.sha256()
@@ -99,7 +120,12 @@ def import_sample(seed,rithmic,trades,raw_dir,out,start,end):
 def export_sample(folder):
  folder=Path(folder);c=readonly(folder/'sample.sqlite')
  try:
-  body,h=c.execute('SELECT body,sha256 FROM manifest').fetchone()
+  manifests=c.execute('SELECT body,sha256 FROM manifest').fetchall()
+  if len(manifests)!=1:raise ValueError('exactly one manifest required')
+  body,h=manifests[0]
+  report=json.loads(body)
+  if report.get('schemaVersion')!=1:raise ValueError('invalid manifest version')
+  validate_window(report['start'],report['endExclusive'])
   if hashlib.sha256(body.encode()).hexdigest()!=h:raise ValueError('manifest integrity failure')
   artifacts=[]
   for r in c.execute('SELECT * FROM artifacts'):
@@ -107,10 +133,14 @@ def export_sample(folder):
    d=json.loads(r['body']);rows=json.loads(r['original_rows'])
    if hashlib.sha256(canonical(rows).encode()).hexdigest()!=d['provenance']['normalizedRowsSha256']:raise ValueError('row integrity failure')
    selection=d['provenance']['selection'];start,end=selection['start'],selection['endExclusive']
+   validate_window(start,end)
+   if selection!={'start':report['start'],'endExclusive':report['endExclusive']}:raise ValueError('artifact/manifest selection mismatch')
+   if d['provenance'].get('units')!=UNITS:raise ValueError('invalid prescribed archive units')
+   if r['id']!=d['id']:raise ValueError('stored artifact identity mismatch')
    if d['contract'] not in CONTRACTS or d['instrument']!=d['contract'][:2] or d['kind']!='recorded' or d['intervalSeconds']!=60 or not d['provenance']['archiveObservation']:raise ValueError('invalid artifact contract')
    provider=d['provenance']['provider']
    if provider not in ('databento','rithmic') or d['id']!='history-'+provider+'-'+d['contract'].lower()+'-'+d['provenance']['normalizedRowsSha256'][:16]:raise ValueError('invalid artifact identity')
-   expected=[dict(time=stamp(r['timestamp']) if provider=='databento' else r['bar_start_ms']//1000,**{k:r[k] for k in ('open','high','low','close','volume')}) for r in rows]
+   expected=[retained_bar(row,provider,d['contract']) for row in rows]
    actual=[{k:b[k] for k in ('time','open','high','low','close','volume')} for b in d['bars']]
    if expected!=actual or not actual or len(actual)>1440 or [b['time'] for b in actual]!=sorted({b['time'] for b in actual}):raise ValueError('artifact differs from retained original rows')
    for b in d['bars']:
@@ -118,7 +148,12 @@ def export_sample(folder):
     if b['finality']!=FINALITY or 'availableTime' in b:raise ValueError('invalid archival completion')
    if missing(d['bars'],start,end)!=d['provenance']['missingPeriods']:raise ValueError('invalid missing-period report')
    artifacts.append(d)
-  report=json.loads(body)
+  pairs={(d['provenance']['provider'],d['contract']):d for d in artifacts}
+  if len(artifacts)!=4 or set(pairs)!={(p,s) for p in ('databento','rithmic') for s in CONTRACTS}:raise ValueError('exact four provider/contract artifacts required')
+  coverage={d['id']:dict(rows=len(d['bars']),unobservedMinutes=sum(x['minutes'] for x in missing(d['bars'],report['start'],report['endExclusive'])),missingPeriods=missing(d['bars'],report['start'],report['endExclusive'])) for d in artifacts}
+  comparison={s:compare(pairs[('databento',s)]['bars'],pairs[('rithmic',s)]['bars']) for s in CONTRACTS}
+  if canonical(report.get('coverage'))!=canonical(coverage):raise ValueError('manifest coverage mismatch')
+  if canonical(report.get('comparison'))!=canonical(comparison):raise ValueError('manifest comparison mismatch')
   for r in report['rawLineage']:
    p=folder/r['file']
    if p.resolve().parent!=(folder/'raw').resolve() or digest(p)!=r['sha256']:raise ValueError('owned raw lineage damaged')
