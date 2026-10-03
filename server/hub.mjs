@@ -19,6 +19,12 @@ async function datasets() {
   const all = [syntheticDataset()];
   let files = []; try { files = await readdir(fixtureDir); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   for (const name of files.filter(f => /^[a-z0-9-]+\.json$/.test(f))) all.push(validateDataset(JSON.parse(await readFile(join(fixtureDir, name), 'utf8'))));
+  const captureDir = join(runtime, 'schwab', 'datasets');
+  let captures = []; try { captures = await readdir(captureDir); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  for (const name of captures.filter(f => /^schwab-(qqq|spy)-[a-f0-9]{16}\.json$/.test(f))) {
+    try { all.push(validateDataset(JSON.parse(await readFile(join(captureDir, name), 'utf8')))); }
+    catch { /* A corrupt capture never prevents preserved fixtures from loading. */ }
+  }
   return all;
 }
 export function validateLayout(value) {

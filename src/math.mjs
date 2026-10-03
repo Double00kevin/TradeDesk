@@ -17,6 +17,17 @@ export function findGaps(bars, interval = 60) {
   }
   return gaps;
 }
+export function observationGaps(bars) {
+  const gaps=[];
+  for(let i=1;i<bars.length;i++) {
+    const a=bars[i-1],b=bars[i];
+    if(a.observationScope && a.observationScope===b.observationScope) {
+      const missing=(b.time-a.time)/60-1;
+      if(missing>0)gaps.push({after:a.time,missing});
+    }
+  }
+  return gaps;
+}
 export function aggregate(bars, seconds) {
   const result = [];
   for (const bar of bars) {
@@ -33,6 +44,7 @@ export function validateDataset(value) {
   for (const bar of value.bars) {
     if (![bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume].every(Number.isFinite) || !Number.isInteger(bar.time) || bar.time % 60 || bar.time <= previous || bar.volume < 0 || bar.high < Math.max(bar.open, bar.close) || bar.low > Math.min(bar.open, bar.close) || bar.high < bar.low) throw Error('Invalid or unordered bar');
     if(Number.isFinite(bar.buyVolume)&&Number.isFinite(bar.sellVolume)&&(bar.buyVolume<0||bar.sellVolume<0||bar.buyVolume+bar.sellVolume>bar.volume+1e-6||(Number.isFinite(bar.unknownVolume)&&(bar.unknownVolume<0||Math.abs(bar.buyVolume+bar.sellVolume+bar.unknownVolume-bar.volume)>1e-6))))throw Error('Invalid aggressor volume');
+    if (bar.availableTime !== undefined && (!Number.isFinite(bar.availableTime) || bar.availableTime < bar.time || bar.finality !== 'unverified REST observation')) throw Error('Invalid observation availability');
     previous = bar.time;
   }
   return value;

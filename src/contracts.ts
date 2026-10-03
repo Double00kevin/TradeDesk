@@ -1,4 +1,4 @@
-export type Bar = { time: number; open: number; high: number; low: number; close: number; volume: number };
+export type Bar = { time: number; open: number; high: number; low: number; close: number; volume: number; availableTime?: number; receiptTime?: number; finality?: string; observationScope?: string | null };
 export type Dataset = { id: string; instrument: string; contract: string; kind: 'recorded' | 'synthetic'; source: string; intervalSeconds: number; quality: string; bars: Bar[]; options?: any[]; provenance: Record<string, unknown> };
 export type ReplayState = { dataset: Dataset; bars: Bar[]; timeframe: number; cursor: number; playing: boolean; gaps: { after: number; missing: number }[] };
 export type OrderedBarEvent = { delivery: 'ordered'; kind: 'bar'; sequence: number; epoch: number; sourceTime: number; bar: Bar };

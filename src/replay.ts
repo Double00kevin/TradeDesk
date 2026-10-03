@@ -1,5 +1,5 @@
 import type { Dataset, OrderedBarEvent, ReplayState } from './contracts';
-import { findGaps } from './math.mjs';
+import { findGaps, observationGaps } from './math.mjs';
 export class Replay {
   private stateListeners = new Set<(state: ReplayState) => void>();
   private eventListeners = new Set<(event: OrderedBarEvent) => void>();
@@ -14,15 +14,15 @@ export class Replay {
     this.epoch++; this.sequence = 0;
     this.state.cursor = Math.max(1, Math.min(this.state.dataset.bars.length, Math.floor(cursor)));
     this.state.bars = this.state.dataset.bars.slice(0, this.state.cursor);
-    this.state.gaps = findGaps(this.state.bars, this.state.dataset.intervalSeconds); this.emit();
+    this.state.gaps = this.state.dataset.provenance.restObservation ? observationGaps(this.state.bars) : findGaps(this.state.bars, this.state.dataset.intervalSeconds); this.emit();
   }
   withhold() {this.epoch++;this.sequence=0;this.state.cursor=0;this.state.bars=[];this.state.gaps=[];this.emit();}
   step() {
     if (this.state.cursor >= this.state.dataset.bars.length) { this.pause(); return; }
     const bar = this.state.dataset.bars[this.state.cursor++];
     this.state.bars = this.state.dataset.bars.slice(0, this.state.cursor);
-    this.state.gaps = findGaps(this.state.bars, this.state.dataset.intervalSeconds);
-    const event: OrderedBarEvent = { delivery: 'ordered', kind: 'bar', sequence: ++this.sequence, epoch: this.epoch, sourceTime: (bar.time + this.state.dataset.intervalSeconds) * 1000, bar };
+    this.state.gaps = this.state.dataset.provenance.restObservation ? observationGaps(this.state.bars) : findGaps(this.state.bars, this.state.dataset.intervalSeconds);
+    const event: OrderedBarEvent = { delivery: 'ordered', kind: 'bar', sequence: ++this.sequence, epoch: this.epoch, sourceTime: (bar.availableTime ?? (bar.time + this.state.dataset.intervalSeconds)) * 1000, bar };
     for (const fn of this.eventListeners) { try { fn(event); } catch (error) { console.error('Event subscriber failed', error); } }
     this.emit(); if (this.state.cursor === this.state.dataset.bars.length) this.pause();
   }

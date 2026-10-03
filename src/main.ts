@@ -59,12 +59,12 @@ async function boot() {
     element('price').textContent = last.close.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     element('contract').textContent = state.dataset.contract; element('instrument-name').textContent=state.dataset.instrument;symbol.value=state.dataset.instrument;
     element('provenance').textContent = `${state.dataset.kind === 'recorded' ? 'Recorded' : 'Synthetic'} · ${state.dataset.source}`;
-    element('time').textContent = new Date((last.time + state.dataset.intervalSeconds) * 1000).toISOString().replace('T', ' ').slice(0, 19);
+    element('time').textContent = new Date((state.dataset.provenance.restObservation ? last.time : last.time + state.dataset.intervalSeconds) * 1000).toISOString().replace('T', ' ').slice(0, 19) + (state.dataset.provenance.restObservation ? ' candle start; completion unknown' : '');
     element('sma').textContent = average ? average.value.toFixed(2) : 'Warming up';
     const missing = state.gaps.reduce((n, g) => n + g.missing, 0);
-    element('gaps').textContent = missing ? `${missing} missing minute(s)` : 'No missing minutes in slice'; element('gaps').className = missing ? 'warning' : '';
+    element('gaps').textContent = state.dataset.provenance.restObservation ? `${missing} unobserved cash-reference minute(s); other hours unknown` : missing ? `${missing} missing minute(s)` : 'No missing minutes in slice'; element('gaps').className = missing ? 'warning' : '';
     element('gap-detail').textContent = state.gaps.length ? 'Missing intervals are not filled. ' + state.gaps.map(g => `${new Date(g.after * 1000).toISOString().slice(11, 16)} UTC → ${g.missing} missing min`).join(' · ') : 'Coverage describes only this bounded slice; it does not establish a complete session.';
-    element('quality').textContent = state.dataset.quality;
+    element('quality').textContent = state.dataset.quality + (state.dataset.provenance.restObservation ? ' | Offline durable capture; latest quote freshness not inferred.' : '');
     element('position').textContent = `${state.cursor} / ${state.dataset.bars.length}`;
     const cursor = element<HTMLInputElement>('cursor'); cursor.max = String(state.dataset.bars.length); cursor.value = String(state.cursor);
     element('play').textContent = state.playing ? 'Pause' : 'Play';

@@ -60,9 +60,9 @@ This reuses the installed test runner only; it imports no V2 application code an
 
 Below the primary chart, use the two comparison source/timeframe/cursor controls independently. Remove/Add chart owns and disposes each chart; at most three charts total. Link replay time deliberately applies the primary completed-minute cutoff, including after asynchronous source load. A cutoff before a comparison history begins clears bars/options; unlink restores its independent cursor. Failed source loads restore the selector to retained data.
 
-Choose desk-nq / desk-es / desk-qqq / desk-spy for the overlapping September 18 17:00â€“18:59 UTC recorded slice. Replay availability and ordered-event sourceTime describe completed minute close; candle x coordinates retain bar start. Options select only snapshots received by that close. After 180 seconds they are stale and overlay lines are withheld. At cursor 8 the first recorded options are available; near the end of the two-hour slice these limited snapshots are stale.
+Choose desk-nq / desk-es / desk-qqq / desk-spy for the overlapping September 18 17:00–18:59 UTC recorded slice. Replay availability and ordered-event sourceTime describe completed minute close; candle x coordinates retain bar start. Options select only snapshots received by that close. After 180 seconds they are stale and overlay lines are withheld. At cursor 8 the first recorded options are available; near the end of the two-hour slice these limited snapshots are stale.
 
-GEX uses +call/âˆ’put gamma Ã— OI Ã— 100 Ã— options spotÂ², USD per 100% move. The flip is an ascending-strike cumulative zero cross, not repriced dealer gamma. Legacy maps contain the saved two-expiration / ten-strike selection, with native Greeks and unknown OI effective date. Expiry eligibility compares saved expiration date to snapshot America/New_York date; same-day is retained and no universal intraday cutoff is inferred. No live-grade calendar or predictive edge is claimed.
+GEX uses +call/−put gamma × OI × 100 × options spot², USD per 100% move. The flip is an ascending-strike cumulative zero cross, not repriced dealer gamma. Legacy maps contain the saved two-expiration / ten-strike selection, with native Greeks and unknown OI effective date. Expiry eligibility compares saved expiration date to snapshot America/New_York date; same-day is retained and no universal intraday cutoff is inferred. No live-grade calendar or predictive edge is claimed.
 
 Projection uses the saved futures quote / ETF quote ratio, not futures last / options-computation spot. All 24 ratios independently match saved quote inputs; 15 differ from the options-spot denominator. Exact quote event timestamps are absent from these normalized snapshots: reproduction does not establish quote freshness or actual one-tick projection accuracy. Original chains remain unchanged; runtime/options/projection-inputs.json holds separately verified inputs/provenance.
 
@@ -190,3 +190,19 @@ Action-time gate: operator approval and credential handoff required for refresh/
 Probe completion contract: exit 0 requires all six data responses parsed (or an unexpired metadata-only --auth-check); partial runs, auth gates and failures exit 2. Saved partial results remain explicitly incomplete. failureCategory is allowlisted and never raw error/body text. Quote ageSeconds is null for receipt-only timestamps or future quote/trade clock skew; provider timestamp age alone never proves current market freshness.
 
 Manual Schwab probe ownership observation 2026-10-03 17:54-17:56 UTC: user renewed original auth manually, then TradeDesk finite foreground probe completed twice and exited, 12 bounded market-data requests total, no scheduler/subscription/persistent provider owner. Legacy registry remains unchanged; no task/process controls or restarts. Sanitized runtime/schwab/probe-20261003T175612959795Z.json records successful Saturday REST responses and unverified streaming/session/finality gates. Access expiresAt was 2026-10-03T18:23:12.137442+00:00; later manual calls must check existing token and stop on expiry, never refresh automatically. User mentioned Optimus Futures/possibly Ironbeam for later Rithmic identification; no Rithmic attempt yet.
+
+## Finite Schwab capture and disconnected charts
+
+Owner: scripts/capture_schwab.py, foreground/manual only. It takes the same OS lifetime runtime/phase4/ownership/schwab.lock as cooperating new-app recorders, before auth/calls; lock releases at exit. Observed 2026-10-03 18:07:27-18:07:31 UTC finite capture completed/exited. There is no scheduler/service/subscription or persistent provider owner; legacy retired registry unchanged.
+
+```powershell
+# Bounded authorized capture: six data-only GETs, existing unexpired access token, no refresh:
+& 'C:\Users\doubl\Projects\TTD-V2\.venv\Scripts\python.exe' -B scripts/capture_schwab.py
+# After disconnect/expired auth: local read-only reopening, no credential or provider IO:
+py -B scripts/capture_schwab.py --export-only
+npm.cmd start
+```
+
+Choose Recorded Schwab capture in Source (QQQ or SPY). Last cursor includes Friday 18:59 Central observation in the accepted capture. Source time is candle start; receipt/unknown completion and gap scope are visible. SQLite normalized snapshots and separate latest state live under runtime/schwab/captures.sqlite; exported charts under runtime/schwab/datasets, never pinned fixtures. Caps: 16 unique captures, 8 MiB normalized capture, no deletion or automatic retention; stop on capacity. No new credentials or refresh maintenance. Export-only can rederive artifacts; it never contacts a provider. Snapshot transaction is all six responses or rollback, while chart files are individually atomic; failed export can leave one valid artifact and requires local re-export. Raw provider error text is not exposed.
+
+Revert code changes to remove discovery; retained SQLite/export data stays in place, no deletion/legacy restore. Do not change legacy tasks, start V2/V3 workers or promote REST completion to prep/session facts. Verify new adapter/store scope and market-open completion before any future persistent integration.

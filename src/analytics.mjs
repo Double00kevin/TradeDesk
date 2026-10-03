@@ -30,6 +30,7 @@ export function gex(chain) {
 }
 function contractKey(value) { const match=/^\/?(NQ|ES)([HMUZ])(?:20)?(\d{1,2})$/.exec(value||''); return match ? match[1]+match[2]+Number(match[3])%10 : value; }
 export function optionsAsOf(dataset, bars, maxAge=180) {
+  if(dataset.provenance?.restObservation)return {status:'unavailable',reason:'REST options stored separately; finality and map selection unverified',chain:null,result:null,age:null};
   if (!bars.length || dataset.kind!=='recorded') return {status:'unavailable',reason:'No recorded options at this cursor',chain:null,result:null,age:null};
   const at=bars.at(-1).time+dataset.intervalSeconds;
   const chains=(dataset.options||[]).filter(c=>c.instrument===dataset.instrument&&contractKey(c.contract)===contractKey(dataset.contract)&&c.availableAt<=at);
@@ -66,7 +67,7 @@ export function flow(bars,instrument) {
   return {delta:unknown>0?null:known,knownDelta:known,unknownVolume:unknown,totalVolume:volume,points,basis:unknown===volume&&volume>0?'No recorded aggressor side; total delta/CVD unknown':unknown>0?'Partial known aggressor delta; total unknown, unknown volume excluded':'Recorded known aggressor delta within loaded slice',completeSession:false};
 }
 export function sessionLevels(bars,instrument) {
-  if(!bars.length)return {high:null,low:null,open:null,complete:false};
+  if(!bars.length || bars.some(b=>b.finality==='unverified REST observation'))return {high:null,low:null,open:null,complete:false,label:'REST completion unverified; session levels withheld'};
   const last=bars.at(-1),key=sessionKey(last.time,instrument),selected=bars.filter(b=>sessionKey(b.time,instrument)===key);
   // RTH open is displayed only if the actual first cash-minute bar exists.
   const date=new Date(last.time*1000).toISOString().slice(0,10);
