@@ -7,7 +7,8 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 ROOT=Path(__file__).resolve().parents[1];OUT=ROOT/'runtime/phase4';OUT.mkdir(parents=True,exist_ok=True)
-SOURCE=Path(r'C:\Users\doubl\Projects\TTD-V2\data\forward_capture\trade_desk_forward.sqlite3')
+import argparse
+p=argparse.ArgumentParser();p.add_argument('--source',type=Path,required=True);SOURCE=p.parse_args().source.resolve()
 COMMIT='54bfd8178b4249c6d47d4638c5d31fa783601bdc';VIEWS={'full_45d_80':(80,None),'near2_40':(40,2),'near2_10_legacy':(10,2)}
 c=sqlite3.connect(SOURCE.as_uri()+'?mode=ro',uri=True);c.row_factory=sqlite3.Row;c.execute('PRAGMA query_only=ON');c.execute('BEGIN');chains=[];missing=[];summaries=[]
 try:

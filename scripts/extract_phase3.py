@@ -3,7 +3,8 @@ import hashlib,json,sqlite3
 from datetime import datetime,timezone
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
-SOURCE=Path(r'C:\Users\doubl\Projects\TTD-V2\data')
+import argparse
+p=argparse.ArgumentParser();p.add_argument('--source-data',type=Path,required=True);SOURCE=p.parse_args().source_data.resolve()
 OUT=ROOT/'runtime/fixtures'; OUT.mkdir(parents=True,exist_ok=True)
 COMMIT='54bfd8178b4249c6d47d4638c5d31fa783601bdc'
 START=datetime(2026,9,18,17,tzinfo=timezone.utc).timestamp(); END=START+7200

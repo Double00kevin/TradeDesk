@@ -25,6 +25,11 @@ async function datasets() {
     try { all.push(validateDataset(JSON.parse(await readFile(join(captureDir, name), 'utf8')))); }
     catch { /* A corrupt capture never prevents preserved fixtures from loading. */ }
   }
+  const archiveDir = join(runtime, 'history-sample', 'datasets');
+  let archives = []; try { archives = await readdir(archiveDir); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  for (const name of archives.filter(f => /^history-(databento|rithmic)-(nqz6|esz6)-[a-f0-9]{16}\.json$/.test(f))) {
+    try { all.push(validateDataset(JSON.parse(await readFile(join(archiveDir, name), 'utf8')))); } catch { /* damaged archive contained */ }
+  }
   return all;
 }
 export function validateLayout(value) {

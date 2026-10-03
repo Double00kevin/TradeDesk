@@ -6,7 +6,7 @@ export class Replay {
   private timer: ReturnType<typeof setInterval> | undefined;
   private sequence = 0; private epoch = 0;
   state: ReplayState;
-  constructor(dataset: Dataset) { if(dataset.provenance?.restObservation || dataset.id.startsWith('schwab-'))validateDataset(dataset); this.state = { dataset, bars: [], timeframe: 60, cursor: 0, playing: false, gaps: [] }; this.seek(Math.min(60, dataset.bars.length)); }
+  constructor(dataset: Dataset) { if(dataset.provenance?.restObservation || dataset.id.startsWith('schwab-') || dataset.provenance?.archiveObservation || dataset.id.startsWith('history-'))validateDataset(dataset); this.state = { dataset, bars: [], timeframe: 60, cursor: 0, playing: false, gaps: [] }; this.seek(Math.min(60, dataset.bars.length)); }
   subscribe(fn: (state: ReplayState) => void) { this.stateListeners.add(fn); fn(this.state); return () => { this.stateListeners.delete(fn); }; }
   subscribeEvents(fn: (event: OrderedBarEvent) => void) { this.eventListeners.add(fn); return () => { this.eventListeners.delete(fn); }; }
   emit() { for (const fn of this.stateListeners) { try { fn(this.state); } catch (error) { console.error('State subscriber failed', error); } } }
@@ -28,7 +28,7 @@ export class Replay {
   }
   play(speed: number) { this.pause(); if (this.state.cursor === this.state.dataset.bars.length) this.seek(1); this.state.playing = true; this.timer = setInterval(() => this.step(), 1000 / speed); this.emit(); }
   pause() { if (this.timer) clearInterval(this.timer); this.timer = undefined; this.state.playing = false; this.emit(); }
-  load(dataset: Dataset) { if(dataset.provenance?.restObservation || dataset.id.startsWith('schwab-'))validateDataset(dataset); this.pause(); this.state.dataset = dataset; this.seek(Math.min(60, dataset.bars.length)); }
+  load(dataset: Dataset) { if(dataset.provenance?.restObservation || dataset.id.startsWith('schwab-') || dataset.provenance?.archiveObservation || dataset.id.startsWith('history-'))validateDataset(dataset); this.pause(); this.state.dataset = dataset; this.seek(Math.min(60, dataset.bars.length)); }
   dispose() { this.pause(); this.stateListeners.clear(); this.eventListeners.clear(); }
   diagnostics() { return { stateSubscribers: this.stateListeners.size, eventSubscribers: this.eventListeners.size, timer: Boolean(this.timer), epoch: this.epoch, sequence: this.sequence }; }
 }

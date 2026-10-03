@@ -1,5 +1,5 @@
 """Actual async-rithmic 1.6.6 classes/protobufs, mocked IO and denied network.
-Run with the existing V3 isolated SDK interpreter, -B. Imports SDK code only,
+Run with an independently installed async-rithmic==1.6.6 interpreter, -B. Imports SDK code only,
 never V3 application/credentials. No provider connection or live certification.
 """
 import ast,asyncio,hashlib,io,json,logging,socket,sys,tempfile,urllib.request

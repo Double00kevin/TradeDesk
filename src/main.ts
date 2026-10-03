@@ -50,7 +50,7 @@ async function boot() {
   chart = mountChart(element('chart'));
   const source = element<HTMLSelectElement>('dataset');
   const symbol=element<HTMLSelectElement>('symbol');symbol.replaceChildren();for(const name of [...new Set(metas.map(m=>m.instrument))]){const o=document.createElement('option');o.value=name;o.textContent=name;symbol.append(o);}
-  for (const meta of metas) { const option = document.createElement('option'); option.value = meta.id; option.textContent = meta.kind === 'recorded' ? `Recorded ${String(meta.provenance.dayUTC || 'bounded slice')} · ${meta.contract}` : 'Synthetic · intentional gap'; source.append(option); }
+  for (const meta of metas) { const option = document.createElement('option'); option.value = meta.id; option.textContent = meta.kind === 'recorded' ? `Recorded ${meta.provenance.provider ? String(meta.provenance.provider)+' ' : ''}${String(meta.provenance.dayUTC || 'bounded slice')} · ${meta.contract}` : 'Synthetic · intentional gap'; source.append(option); }
   source.value = dataset.id; element<HTMLSelectElement>('timeframe').value = String(layout.timeframe);
   off = replay.subscribe(state => {
     chart.render(state);
@@ -59,10 +59,10 @@ async function boot() {
     element('price').textContent = last.close.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     element('contract').textContent = state.dataset.contract; element('instrument-name').textContent=state.dataset.instrument;symbol.value=state.dataset.instrument;
     element('provenance').textContent = `${state.dataset.kind === 'recorded' ? 'Recorded' : 'Synthetic'} · ${state.dataset.source}`;
-    element('time').textContent = new Date((state.dataset.provenance.restObservation ? last.time : last.time + state.dataset.intervalSeconds) * 1000).toISOString().replace('T', ' ').slice(0, 19) + (state.dataset.provenance.restObservation ? ' candle start; completion unknown' : '');
+    element('time').textContent = new Date(((state.dataset.provenance.restObservation || state.dataset.provenance.archiveObservation) ? last.time : last.time + state.dataset.intervalSeconds) * 1000).toISOString().replace('T', ' ').slice(0, 19) + (state.dataset.provenance.restObservation ? ' candle start; completion unknown' : state.dataset.provenance.archiveObservation ? ' archival minute start; completion unknown' : '');
     element('sma').textContent = average ? average.value.toFixed(2) : 'Warming up';
     const missing = state.gaps.reduce((n, g) => n + g.missing, 0);
-    element('gaps').textContent = state.dataset.provenance.restObservation ? `${missing} unobserved cash-reference minute(s); other hours unknown` : missing ? `${missing} missing minute(s)` : 'No missing minutes in slice'; element('gaps').className = missing ? 'warning' : '';
+    element('gaps').textContent = state.dataset.provenance.restObservation ? `${missing} unobserved cash-reference minute(s); other hours unknown` : state.dataset.provenance.archiveObservation ? `${missing} unobserved interior minute(s); requested-window gaps in manifest; CME schedule unknown` : missing ? `${missing} missing minute(s)` : 'No missing minutes in slice'; element('gaps').className = missing ? 'warning' : '';
     element('gap-detail').textContent = state.gaps.length ? 'Missing intervals are not filled. ' + state.gaps.map(g => `${new Date(g.after * 1000).toISOString().slice(11, 16)} UTC → ${g.missing} missing min`).join(' · ') : 'Coverage describes only this bounded slice; it does not establish a complete session.';
     element('quality').textContent = state.dataset.quality + (state.dataset.provenance.restObservation ? ' | Offline durable capture; latest quote freshness not inferred.' : '');
     element('position').textContent = `${state.cursor} / ${state.dataset.bars.length}`;

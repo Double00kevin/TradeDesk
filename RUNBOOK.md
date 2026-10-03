@@ -51,7 +51,7 @@ Runtime and generated QA artifacts are ignored by Git. STATUS.md records execute
 With an already installed Python Playwright environment and Microsoft Edge:
 
 ```powershell
-& 'C:\Users\doubl\Projects\TTD-V2\.venv\Scripts\python.exe' -B scripts/browser_acceptance.py
+py -B scripts/browser_acceptance.py
 ```
 
 This reuses the installed test runner only; it imports no V2 application code and -B avoids bytecode writes. The script checks its port is free, starts/stops only its own node hub, blocks outbound page requests, builds only the independent tool, temporarily updates/restores that tool's source for the version demonstration, and records output/playwright/acceptance.json plus screenshots. It preserves the previous new-project layout in output/playwright/prior-layout.json, then leaves a reviewable recorded-chart/tool layout. It never launches live feeds or manages Windows tasks. A fresh host build must already exist. Simultaneous layout edits across multiple tabs are outside this release's acceptance.
@@ -75,7 +75,7 @@ Additional checks (existing local Windows Python/Edge, no downloads):
 ```powershell
 py -B scripts/verify_phase3.py
 py -B scripts/verify_projection.py
-& 'C:\Users\doubl\Projects\TTD-V2\.venv\Scripts\python.exe' -B scripts/browser_phase3.py
+py -B scripts/browser_phase3.py
 ```
 
 The projection verifier performs bounded read-only source queries and writes only local runtime/evidence. The Phase 3 browser script uses its own loopback port 8742, restores the prior current layout, and stops its own hub. Its named acceptance layout is retained in ignored runtime for review. Browser plugin was unavailable; the existing local Playwright environment is reused without importing V2 application code. Evidence is in output/phase3 and output/phase3-math.json / phase3-ratio.json. The baseline browser script can use TRADEDESK_PORT=8741 if 8740 is occupied; it stops only its own process.
@@ -104,7 +104,7 @@ The map audit reads bounded sanitized source SQLite rows using URI mode=ro/query
 
 Future live prerequisites are separate authorization, vetted real data-only transport and protocol contracts, verified data rights and legacy ownership handoff, authorized bounded runtime/retention and rollback/session acceptance. No later trial is scheduled or connected here.
 
-Provider schema acceptance: `py -B scripts/provider_provenance.py` writes the source-hashed capability matrix. The aggregate verifier also runs `scripts/verify_sdk_adapters.py` with the existing V3 isolated SDK interpreter (async-rithmic 1.6.6), mocked sends and blocked sockets/DNS/HTTP/environment lookup. No source application or credential configuration is imported. The optional pin is feeds/rithmic/requirements.txt; no dependency installation was needed. See docs/PROVIDER_ADAPTERS.md for named Schwab profiles and remaining verification.
+Provider schema acceptance: `py -B scripts/provider_provenance.py --v2 <reference> --v3 <reference>` writes the source-hashed capability matrix. The aggregate verifier also runs `scripts/verify_sdk_adapters.py` with the independently installed async-rithmic==1.6.6 interpreter (async-rithmic 1.6.6), mocked sends and blocked sockets/DNS/HTTP/environment lookup. No source application or credential configuration is imported. The optional pin is feeds/rithmic/requirements.txt; no dependency installation was needed. See docs/PROVIDER_ADAPTERS.md for named Schwab profiles and remaining verification.
 
 ## Logical ownership registry (single registry)
 
@@ -175,12 +175,12 @@ Future schedules/provider/credential use/cloud publication/live ownership remain
 
 Owner: new TradeDesk manual probe only, finite foreground execution, no scheduler/persistent feed. The existing legacy registry remains retired; no legacy launch/restore is needed. Current auth gate is expired existing access token. No refresh/storage occurs in this tool.
 
-With the existing isolated interpreter (no source application imports):
+With the independently installed interpreter with keyring (no source application imports):
 
 ```powershell
-& 'C:\Users\doubl\Projects\TTD-V2\.venv\Scripts\python.exe' -B scripts/schwab_probe.py --auth-check
+py -B scripts/schwab_probe.py --auth-check
 # Only after the approved operator auth step and confirmation of usable existing grant:
-& 'C:\Users\doubl\Projects\TTD-V2\.venv\Scripts\python.exe' -B scripts/schwab_probe.py
+py -B scripts/schwab_probe.py
 ```
 
 Default probe is exactly QQQ/SPY x quote/history/options, maximum six requests, no retries, with source/receipt timestamps and metadata in unique ignored runtime/schwab evidence. It stops on any request/parser failure. No credentials/raw provider error bodies are printed or retained. It requests two days of unfiltered extended equity minute history; no cash-calendar gate. Results do not install feeds, publish market data, refresh auth, prove full_45d_80 coverage or certify streaming. No recorded raw-response evidence is retained in this slice. Real HTTP failures are sanitized and require independent bounded diagnosis; no automatic reconnect. Rollback is simply do not invoke this manual tool; offline desk is unchanged.
@@ -197,7 +197,7 @@ Owner: scripts/capture_schwab.py, foreground/manual only. It takes the same OS l
 
 ```powershell
 # Bounded authorized capture: six data-only GETs, existing unexpired access token, no refresh:
-& 'C:\Users\doubl\Projects\TTD-V2\.venv\Scripts\python.exe' -B scripts/capture_schwab.py
+py -B scripts/capture_schwab.py
 # After disconnect/expired auth: local read-only reopening, no credential or provider IO:
 py -B scripts/capture_schwab.py --export-only
 npm.cmd start
@@ -208,3 +208,9 @@ Choose Recorded Schwab capture in Source (QQQ or SPY). Last cursor includes Frid
 Revert code changes to remove discovery; retained SQLite/export data stays in place, no deletion/legacy restore. Do not change legacy tasks, start V2/V3 workers or promote REST completion to prep/session facts. Verify new adapter/store scope and market-open completion before any future persistent integration.
 
 Capture review corrections: duplicate capture retries do not update latest/receipt lineage; new unique observations use nondecreasing receipt order (commit order on equal receipts). Read-only export and repeated existing-identity save validate canonical semantic hash/content plus normalized interval/symbol/metadata before proceeding. Corrupt captures fail before export; do not rewrite their IDs or force latest pointers. Required REST availability/receipt/finality metadata and dataset provenance withhold session truth; damaged source requests retain the prior chart. Actual original archive remains preserved; correction work made no provider/auth calls.
+
+## Bounded history sample (2026-10-03)
+
+See docs/HISTORY_SAMPLE.md for owned storage, exact bounds/counts, guarded independence acceptance, rollback and deletion blockers. Current offline start/export uses only this repository. `py -B scripts/import_history_sample.py --export-only`; `npm.cmd run build`; `npm.cmd start` (127.0.0.1:8740). `py -B scripts/verify_offline.py --browser` uses independent Python/Node/installed Edge; no old environments or source databases.
+
+Legacy-path extraction examples above are historical explicit reference operations, not prerequisites. Optional source audits now require explicit --source/--source-data or --v2/--v3 arguments. New SDK checks require independently installed async-rithmic==1.6.6 and explicit --sdk; Python Playwright suites require an independent installation. Current manual Schwab paths still name the existing Credential Manager entry; no secret/config/new persistent access was migrated. Action-time authorization remains required for renewal/migration/provider calls. Do not invoke auth-check/capture during offline independence verification.

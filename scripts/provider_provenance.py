@@ -4,7 +4,9 @@ V2 commit/hash, never claim the conflicting equity layouts are live-verified.
 """
 import hashlib,json
 from pathlib import Path
-ROOT=Path(__file__).resolve().parents[1];V2=ROOT.parent/'TTD-V2';V3=ROOT.parent/'TTD-V3';OUT=ROOT/'runtime/phase4';OUT.mkdir(parents=True,exist_ok=True)
+import argparse
+p=argparse.ArgumentParser();p.add_argument('--v2',type=Path,required=True);p.add_argument('--v3',type=Path,required=True);args=p.parse_args()
+ROOT=Path(__file__).resolve().parents[1];V2=args.v2.resolve();V3=args.v3.resolve();OUT=ROOT/'runtime/phase4';OUT.mkdir(parents=True,exist_ok=True)
 files=[V2/'docs/info/SchwabStreamerAPI.md',V2/'src/trade_desk/broker/schwab_rest.py',V2/'src/trade_desk/broker/schwab_streamer_async.py',V2/'tests/test_schwab_streamer_async.py',V3/'feeds/rithmic/pyproject.toml',V3/'src/ttd_v3/rithmic/client.py',V3/'src/ttd_v3/rithmic/trades.py']
 report={'status':'offline-implemented','liveEnabled':False,'acceptance':'schema/SDK mocks only; no real wire',
  'sources':[{'path':str(p),'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in files],

@@ -1,9 +1,9 @@
 # Finite market-data capture and offline chart loading
 
-The manual script captures QQQ/SPY quote, equity-minute history and options in at most six GETs, then exits. Existing Credential Manager access token is read only in memory; missing/expired auth stops. No refresh, credential migration, startup service, subscription or provider import in the hub/browser. The existing isolated interpreter supplies keyring; no V2 application worker is started.
+The manual script captures QQQ/SPY quote, equity-minute history and options in at most six GETs, then exits. Existing Credential Manager access token is read only in memory; missing/expired auth stops. No refresh, credential migration, startup service, subscription or provider import in the hub/browser. The independently installed interpreter supplies keyring; no V2 application worker is started.
 
 ```powershell
-& 'C:\Users\doubl\Projects\TTD-V2\.venv\Scripts\python.exe' -B scripts/capture_schwab.py
+py -B scripts/capture_schwab.py
 py -B scripts/capture_schwab.py --export-only
 npm.cmd start
 ```

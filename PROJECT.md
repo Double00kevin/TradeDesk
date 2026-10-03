@@ -24,3 +24,7 @@ Approved offline consolidation: deterministic manual prep -> local session-revie
 ## Separately authorized connection preparation — 2026-10-03
 
 User approved bounded Schwab REST market-data calls using existing operational authentication and independent adapter/test preparation. This is a finite manual tool, not live hub/feed deployment. All account/order/trading paths, Rithmic, schedules/services, subscriptions, cloud publication and remote Git remain outside scope. Credential refresh/persistence/new grants/migration require action-time operator approval. Existing token is expired; provider calls remain unperformed. Full equity extended hours through 19:00 Central and full futures overnight are requirements, independent of the cash-reference prep calendar.
+
+## Authorized bounded historical sample - 2026-10-03
+
+One owned NQZ6/ESZ6 September 23-24 archival sample is now separately stored/replayed in TradeDesk. Separate Databento cash/Rithmic overnight observations, source hashes/commit, raw DBN/CSV lineage, overlap/conflicts and explicit missing periods; completion/session/depth truth withheld. No bulk migration, auth/provider calls or legacy deletion authorization. Ordinary startup/export is independent of old directories/environments. docs/HISTORY_SAMPLE.md records runnable instructions, guarded acceptance and remaining full-data/auth preservation blockers.

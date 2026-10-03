@@ -37,3 +37,11 @@ Pure map selection follows V2 data/options_map_window.py and option_universe.py 
 ## Schwab bounded REST preparation
 
 Add a separate finite market-data REST boundary rather than weakening offline transport guards. Only original Credential Manager access token is read in memory for the manual probe; no credential loader enters hub/recorder, no .env/token migration or automatic refresh. Expired auth pauses dependent provider work. REST observations retain unknown finality and source/receipt distinctions; equity extended history is explicitly requested and never clipped by the prep cash calendar. Saturday responses, when authorized auth becomes available, cannot establish streaming/full-session acceptance. Runtime evidence holds sanitized summaries only.
+
+## Owned bounded-history independence
+
+- Store a bounded new-project SQLite sample with original rows, hashed chart bodies and manifest; preserve matching two daily DBN/CSV/conversion files only. No whole archive/environment copy or legacy runtime fallback.
+- Keep providers/contracts separate, report equal and conflicting overlap with exact values, count requested-window unobserved minutes without inventing CME closures/completeness.
+- Bar persistence is archival observation, never completion. Use an explicitly artificial minute replay navigation clock; original Rithmic received_at and Databento import lineage remain separate metadata. Withhold session/options truth and aggressor/depth inference.
+- Ordinary verification uses independent Python/Node/Edge. Source audits require explicit paths; SDK checks are optional with independent installation. Prior source comparisons/provenance remain historical.
+- Existing manual Schwab Credential Manager namespace is retained without access/migration. New credential lifecycle/helper preservation and full archive/source preservation remain deletion blockers requiring separately bounded authorization.

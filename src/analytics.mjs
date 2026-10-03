@@ -26,10 +26,11 @@ export function gex(chain) {
     previous={strike:s.strike,value:cumulative};
   }
   const levels = [['Call wall',call],['Put wall',put],['Peak GEX strike',peak],['Cumulative-strike flip',flip]].filter(([,price])=>price!==null).map(([label,price])=>({label,sourcePrice:price,price:price*chain.ratio}));
-  return {expiryConvention:'Recorded ETF expiration date >= snapshot America/New_York date; same-day included, no intraday expiry inferred',strikes,totalCall:strikes.reduce((n,s)=>n+s.call,0),totalPut:strikes.reduce((n,s)=>n+s.put,0),net:strikes.reduce((n,s)=>n+s.net,0),call,put,peak,flip,levels,excluded,method:'cumulative_strike_gex_proxy_v1',sign:'+call/âˆ’put; convention, not observed dealer inventory',units:'USD gamma per 100% underlying move; not per 1%',flipMeaning:'Cumulative ascending-strike zero cross; not gamma repricing or a proven regime boundary'};
+  return {expiryConvention:'Recorded ETF expiration date >= snapshot America/New_York date; same-day included, no intraday expiry inferred',strikes,totalCall:strikes.reduce((n,s)=>n+s.call,0),totalPut:strikes.reduce((n,s)=>n+s.put,0),net:strikes.reduce((n,s)=>n+s.net,0),call,put,peak,flip,levels,excluded,method:'cumulative_strike_gex_proxy_v1',sign:'+call/Ã¢Ë†â€™put; convention, not observed dealer inventory',units:'USD gamma per 100% underlying move; not per 1%',flipMeaning:'Cumulative ascending-strike zero cross; not gamma repricing or a proven regime boundary'};
 }
 function contractKey(value) { const match=/^\/?(NQ|ES)([HMUZ])(?:20)?(\d{1,2})$/.exec(value||''); return match ? match[1]+match[2]+Number(match[3])%10 : value; }
 export function optionsAsOf(dataset, bars, maxAge=180) {
+  if(dataset.provenance?.archiveObservation)return {status:'unavailable',reason:'Archival completion unverified; no sample options supplied',chain:null,result:null,age:null};
   if(dataset.provenance?.restObservation)return {status:'unavailable',reason:'REST options stored separately; finality and map selection unverified',chain:null,result:null,age:null};
   if (!bars.length || dataset.kind!=='recorded') return {status:'unavailable',reason:'No recorded options at this cursor',chain:null,result:null,age:null};
   const at=bars.at(-1).time+dataset.intervalSeconds;
@@ -67,6 +68,7 @@ export function flow(bars,instrument) {
   return {delta:unknown>0?null:known,knownDelta:known,unknownVolume:unknown,totalVolume:volume,points,basis:unknown===volume&&volume>0?'No recorded aggressor side; total delta/CVD unknown':unknown>0?'Partial known aggressor delta; total unknown, unknown volume excluded':'Recorded known aggressor delta within loaded slice',completeSession:false};
 }
 export function sessionLevels(bars,instrument,provenance={}) {
+  if(provenance.archiveObservation===true)return {high:null,low:null,open:null,complete:false,label:'Archival completion unverified; session levels withheld'};
   if(provenance.restObservation===true || !bars.length || bars.some(b=>b.finality==='unverified REST observation'))return {high:null,low:null,open:null,complete:false,label:'REST completion unverified; session levels withheld'};
   const last=bars.at(-1),key=sessionKey(last.time,instrument),selected=bars.filter(b=>sessionKey(b.time,instrument)===key);
   // RTH open is displayed only if the actual first cash-minute bar exists.
