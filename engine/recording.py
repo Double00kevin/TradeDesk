@@ -6,15 +6,20 @@ from collections import deque
 from pathlib import Path
 from .adapters import TransportFailure, TERMINAL
 
-KINDS = {'trade', 'snapshot', 'quote', 'bar_final', 'bar_correction', 'bar_open'}
+KINDS = {'trade', 'snapshot', 'quote', 'bar_final', 'bar_correction', 'bar_open','options_snapshot'}
 
 def normalize(raw, provider, received, origin='simulated'):
     allowed = {'kind','instrument','source_time','source_sequence','event_id','price','size',
-               'side','bar_start','bar_end','open','high','low','close','volume','revision','target_id','session'}
+               'side','bar_start','bar_end','open','high','low','close','volume','revision','target_id','session','receipt_time','source_context','bid','ask','bid_size','ask_size','spot','contracts'}
     if set(raw) - allowed: raise ValueError('Unknown event field')
     if provider not in ('rithmic','schwab') or origin not in ('simulated','backfill','recorded'):
         raise ValueError('Invalid provenance')
     e = dict(raw)
+    if 'receipt_time' in e:received=e.pop('receipt_time')
+    if 'source_context' in e and (not isinstance(e['source_context'],dict) or len(json.dumps(e['source_context'],allow_nan=False))>4096):raise ValueError('Invalid source metadata')
+    for key in ('bid','ask','bid_size','ask_size','spot'):
+        if key in e and (type(e[key]) not in (int,float) or not math.isfinite(e[key]) or e[key]<0):raise ValueError('Invalid quote field')
+    if e.get('kind')=='options_snapshot' and (not isinstance(e.get('contracts'),list) or len(e['contracts'])>12000):raise ValueError('Invalid options snapshot')
     if e.get('revision') is not None and (type(e['revision']) is not int or e['revision'] < 0): raise ValueError('Invalid revision')
     if e.get('kind') not in KINDS or not isinstance(e.get('instrument'), str) or not e['instrument']:
         raise ValueError('Invalid event identity')
@@ -38,6 +43,7 @@ def normalize(raw, provider, received, origin='simulated'):
     e.update(provider=provider, received_at=received, available_at=max(received,e['source_time'],e.get('bar_end',e['source_time']) if e['kind'] in ('bar_final','bar_correction') else e['source_time']),
              provenance=origin, flags=[])
     if received < e['source_time']: e['flags'].append('clock_skew')
+    if e.get('source_context',{}).get('timeBasis')=='receipt':e['flags'].append('source_time_unknown')
     e['wall_latency'] = None if received < e['source_time'] else received-e['source_time']
     return e
 
@@ -228,7 +234,7 @@ class Pipeline:
             self.state='incomplete-backfill';return False
         self.state='capture'
         try:
-            rows=self.adapter.request('trade' if self.adapter.provider=='rithmic' else 'quote',instrument=instrument,limit=self.batch_limit)
+            rows=self.adapter.request('trade' if self.adapter.provider=='rithmic' else ('stream' if getattr(self.adapter.transport,'mapper',None) is not None else 'quote'),instrument=instrument,limit=self.batch_limit)
             if len(rows)>self.batch_limit:raise ValueError('Capture exceeded cap')
             for raw in rows:
                 if raw['instrument']!=instrument:raise ValueError('Capture instrument mismatch')

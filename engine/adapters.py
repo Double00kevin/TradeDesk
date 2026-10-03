@@ -1,16 +1,16 @@
 """Offline-only data boundary. No provider SDK, environment/credential loader or socket.
 V3 client.py at 6be0e858: ticker/history isolation, redaction, terminal ForcedLogout.
-Only FakeTransport is executable; future transports require separately vetted deployment.
+Only injected offline transports are executable; live connect remains disabled.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass,field
 
 CAPABILITIES = {
     'rithmic': {'plants': ('ticker', 'history'), 'operations': ('quote', 'trade', 'history'),
                 'candles': False, 'depth': False, 'options': False},
-    'schwab': {'plants': ('market-data',), 'operations': ('quote', 'options', 'history'),
-               'candles': False, 'depth': False, 'options': True},
+    'schwab': {'plants': ('market-data',), 'operations': ('quote', 'options', 'history','stream'),
+               'candles': False, 'depth': False, 'options': True, 'candleServices': ('CHART_EQUITY','CHART_FUTURES'), 'restCandles': 'equity minute only'},
 }
-TERMINAL = {'ForcedLogout', 'auth', 'entitlement'}
+TERMINAL = {'ForcedLogout', 'auth', 'entitlement', 'provider_rejected', 'connection_limit', 'unsupported_service', 'invalid_request'}
 
 def redact(text, markers=()):
     for marker in sorted(set(markers), key=len, reverse=True):
@@ -25,9 +25,17 @@ class TransportFailure(Exception):
 @dataclass(frozen=True)
 class SyntheticCredentials:
     """Test-only markers, never real credentials."""
-    markers: tuple = ()
+    markers: tuple = field(default=(),repr=False)
 
-class FakeTransport:
+class OfflineTransport:
+    """Injectable test IO contract. No default network client or credential loader.
+    Implementations must explicitly declare offline test IO; connection is gated.
+    """
+    offline = True
+    def connect(self): raise ValueError('Live transport disabled')
+    def request(self, operation, parameters): raise NotImplementedError
+
+class FakeTransport(OfflineTransport):
     def __init__(self, batches=(), failures=()):
         self.batches = list(batches)
         self.failures = list(failures)
@@ -41,8 +49,8 @@ class FakeTransport:
 
 class Adapter:
     def __init__(self, provider, transport, credentials=None, live=False):
-        if live or type(transport) is not FakeTransport:
-            raise ValueError('Live transport disabled; fake-only deployment')
+        if live or not isinstance(transport,OfflineTransport) or transport.offline is not True:
+            raise ValueError('Live transport disabled; offline injection required')
         if provider not in CAPABILITIES: raise ValueError('Unsupported provider')
         if credentials is not None and type(credentials) is not SyntheticCredentials:
             raise ValueError('Only synthetic credential seam supported')
@@ -69,6 +77,9 @@ class Adapter:
             self.error = code
             if code in TERMINAL: self.stopped = True
             raise TransportFailure(code) from None
+        except (ValueError,KeyError,TypeError):
+            self.error='invalid_request';self.stopped=True
+            raise TransportFailure('invalid_request') from None
         except Exception:
             self.error = 'transport'
             raise TransportFailure('transport') from None
