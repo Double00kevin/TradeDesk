@@ -51,6 +51,16 @@ const server = createServer(async (req, res) => {
     if (req.headers['sec-fetch-site'] === 'cross-site') return send(403, { error: 'Cross-site request refused' });
     const url = new URL(req.url, origin);
     if (url.pathname === '/api/health') return send(200, { mode: 'offline', providers: [], pid: process.pid, runtime: 'TradeDesk runtime', apiVersion: 1 });
+    if (url.pathname === '/api/diagnostics') {
+      if(req.method!=='GET')return send(405,{error:'Read-only diagnostics'});
+      const boundary={mode:'offline',liveEnabled:false,capabilities:{rithmic:{plants:['ticker','history'],candles:false,depth:false},schwab:{options:true,candles:false,depth:false}},ownership:'Legacy ownership unknown; new-app guard only',maps:['full_45d_80','near2_40','near2_10_legacy']};
+      let recorder={status:'not-run',freshness:'No recorder evidence yet'};
+      try { const data=JSON.parse(await readFile(join(runtime,'phase4','diagnostics.json'),'utf8')); recorder={...data,status:data.failure?'blocked':'saved-report',reportAgeSeconds:Math.max(0,Date.now()/1000-data.generatedAt)}; }
+      catch(e){if(e.code!=='ENOENT')recorder={status:'unavailable',failure:'Diagnostics report unreadable'};}
+      let optionsAudit={status:'not-run'};
+      try{optionsAudit=JSON.parse(await readFile(join(runtime,'phase4','options-audit.json'),'utf8'));}catch(e){if(e.code!=='ENOENT')optionsAudit={status:'unavailable'};}
+      return send(200,{...boundary,recorder,optionsAudit});
+    }
     if (url.pathname === '/api/datasets') return send(200, (await datasets()).map(({ bars, ...meta }) => ({ ...meta, count: bars.length })));
     if (url.pathname === '/api/options') { try { const data=JSON.parse(await readFile(join(runtime, 'options', 'chains.json'), 'utf8'));try{const inputs=JSON.parse(await readFile(join(runtime,'options','projection-inputs.json'),'utf8'));for(const chain of data.chains){chain.projectionInputs=inputs.rows.find(row=>row.id===chain.id);chain.projectionMethod=inputs.method;chain.quoteTimestamp=inputs.quoteTimestamp;}}catch(e){if(e.code!=='ENOENT')throw e;}return send(200,data); } catch(e) { if(e.code==='ENOENT') return send(200,{chains:[]}); throw e; } }
     if (url.pathname === '/api/history') { const data = (await datasets()).find(d => d.id === url.searchParams.get('dataset')); return data ? send(200, data) : send(404, { error: 'Unknown dataset' }); }
@@ -89,6 +99,6 @@ const server = createServer(async (req, res) => {
     return send(200, await readFile(asset), mime[extname(asset)] || 'application/octet-stream');
   } catch (e) { return send(e.code === 'ENOENT' ? 404 : 400, { error: e.code === 'ENOENT' ? 'File unavailable' : e.message }); }
 });
-server.listen(port, '127.0.0.1', () => console.log(`TradeDesk OFFLINE ${origin} PID ${process.pid}; no provider code`));
+server.listen(port, '127.0.0.1', () => console.log(`TradeDesk OFFLINE ${origin} PID ${process.pid}; live transports disabled`));
 function stop() { server.close(() => process.exit(0)); }
 process.on('SIGINT', stop); process.on('SIGTERM', stop);

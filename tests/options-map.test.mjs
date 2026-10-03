@@ -30,3 +30,16 @@ test('missing Greeks/OI excluded before nearest-strike bound with counted covera
  const result=selectMap(s,'near2_40');assert.equal(result.excluded.greeks,1);assert.equal(result.excluded.oi,1);
  const model=selectMap({...fixture(),greekSource:'historical BSM estimates'},'near2_40');assert.match(model.greekSource,/historical BSM/);assert.equal(model.oiAsOf,'unknown');
 });
+test('strict calendar validity and input map lineage never widen legacy observations',()=>{
+ const input={...fixture(),mapView:'near2_10_legacy',mapDefinition:{strikes:10}};
+ input.contracts=selectMap(input,'near2_10_legacy').contracts;
+ const result=selectMap(input,'full_45d_80');assert.equal(result.contracts.length,40);assert.equal(result.mapView,'near2_10_legacy');assert.equal(result.inputMapView,'near2_10_legacy');assert.equal(result.requestedMapView,'full_45d_80');assert.equal(result.inputMapDefinition.strikes,10);assert.equal(result.canWiden,false);
+ const bad={...fixture(),capturedAt:Date.parse('2026-02-01T18:00Z')/1000,contracts:[{...fixture().contracts[0],expiration_date:'2026-02-30'}]};assert.equal(selectMap(bad,'full_45d_80').contracts.length,0);
+});
+test('missing nearest strike excluded before cap; separate grids and 81-strike tie',()=>{
+ const input=fixture();input.contracts=input.contracts.filter(c=>['2026-10-02','2026-10-09'].includes(c.expiration_date)&&Math.abs(c.strike-500)<=40);
+ for(const c of input.contracts)if(c.expiration_date==='2026-10-09')c.strike+=.5;
+ const full=selectMap(input,'full_45d_80');assert.equal(full.contracts.length,320);assert.deepEqual(full.coverage.map(c=>c.strikes),[80,80]);assert.ok(full.contracts.some(c=>c.strike===460));assert.ok(!full.contracts.some(c=>c.expiration_date==='2026-10-02'&&c.strike===540));
+ for(const c of input.contracts)if(c.strike===500)c.gamma=null;
+ const research=selectMap(input,'near2_40');assert.equal(research.coverage[0].strikes,40);assert.ok(!research.contracts.some(c=>c.strike===500));assert.ok(research.contracts.some(c=>c.expiration_date==='2026-10-02'&&c.strike===520));
+});

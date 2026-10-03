@@ -59,7 +59,11 @@ class Adapter:
         # Fake requests carry market parameters only; secrets never passed to transport.
         if set(parameters) - {'instrument', 'start', 'end', 'limit'}:
             raise ValueError('Unsupported request field')
-        try: return self.transport.request(operation, parameters)
+        try:
+            result = self.transport.request(operation, parameters)
+            if any(marker and marker in str(result) for marker in self.markers):
+                raise ValueError('Synthetic secret in payload refused')
+            return result
         except TransportFailure as exc:
             code = exc.code if exc.code in TERMINAL | {'disconnect'} else 'transport'
             self.error = code

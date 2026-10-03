@@ -5,7 +5,7 @@ from unittest.mock import patch
 from engine.adapters import Adapter, FakeTransport, SyntheticCredentials, TransportFailure, redact
 from engine.recording import Store, Pipeline, normalize, replay
 
-def trade(**kw):return {'kind':'trade','instrument':'NQZ6','source_time':100,'price':20000,'size':3,**kw}
+def trade(**kw):return {'kind':'trade','instrument':'NQZ6','session':'synthetic-test','source_time':100,'price':20000,'size':3,**kw}
 
 def bar(**kw):return {'kind':'bar_final','instrument':'NQZ6','source_time':160,'bar_start':100,'bar_end':160,'open':10,'high':12,'low':9,'close':11,'volume':5,**kw}
 
@@ -44,9 +44,9 @@ class Phase4(unittest.TestCase):
   state=replay(self.store.events(),200);self.assertEqual(state['volume'],9);self.assertEqual(state['unknownVolume'],9)
   self.assertIn('uncertain_overlap',self.store.events()[-1]['flags'])
  def test_id_dedup_and_conflicting_id_audited(self):
-  self.add(trade(event_id='a'));self.add(trade(event_id='a'));self.add(trade(event_id='a',size=4))
+  self.add(trade(event_id='a'));self.add(trade(event_id='a'));self.add(trade(event_id='a',size=4));self.add(trade(event_id='a',size=4))
   self.assertEqual(len(self.store.events()),2);self.assertIn('conflicting_id',self.store.events()[1]['flags'])
-  self.assertEqual(replay(self.store.events(),200)['volume'],7)
+  self.assertEqual(replay(self.store.events(),200)['volume'],3);self.assertEqual(len(replay(self.store.events(),200)['conflicts']),1)
  def test_snapshots_not_trades_latest_not_ordered(self):
   self.add(trade(event_id='x'));self.add({'kind':'snapshot','instrument':'NQZ6','source_time':101,'price':999,'size':999})
   self.assertEqual(replay(self.store.events(),200)['volume'],3)
@@ -80,6 +80,9 @@ class Phase4(unittest.TestCase):
   finally:restored.close()
  def test_new_process_ownership_only(self):
   self.store.acquire('rithmic','parent')
+  trial=Store(Path(self.tmp.name)/'trial/events.sqlite')
+  try:self.assertRaises(RuntimeError,trial.acquire,'rithmic','separate-trial')
+  finally:trial.close()
   code="from engine.recording import Store;import sys;s=Store(sys.argv[1]);s.acquire('rithmic','child')"
   result=subprocess.run([sys.executable,'-B','-c',code,str(self.path)],capture_output=True,text=True)
   self.assertNotEqual(result.returncode,0);self.assertIn('New-app owner already held',result.stderr)
@@ -93,8 +96,70 @@ class Phase4(unittest.TestCase):
  def test_pipeline_reconnect_and_bounds(self):
   f=FakeTransport([[trade(event_id='a')]],['disconnect',None]);p=Pipeline(Adapter('rithmic',f),self.store)
   self.assertTrue(p.run('NQZ6',90,110,200));self.assertEqual(p.attempts,2);self.assertEqual(len(self.store.events()),1)
+  self.assertFalse(Pipeline(Adapter('rithmic',FakeTransport([[{'instrument':'NQZ6'}]])),self.store).run('NQZ6',0,200,200))
   self.assertFalse(Pipeline(Adapter('rithmic',FakeTransport([[trade(source_time=300)]])),self.store).run('NQZ6',0,200,200))
   self.assertFalse(Pipeline(Adapter('rithmic',FakeTransport([[trade(),trade()]])),self.store,batch_limit=1).run('NQZ6',0,200,200))
+ def test_startup_resume_and_terminal_capture(self):
+  self.add(trade(event_id='old',source_time=100))
+  fake=FakeTransport([[trade(event_id='old')],[trade(event_id='new',source_time=101)]])
+  p=Pipeline(Adapter('rithmic',fake),self.store)
+  self.assertTrue(p.startup('NQZ6',0,105,200));self.assertEqual(fake.calls[0][1]['start'],99)
+  self.assertEqual(len(self.store.events()),2)
+  f=FakeTransport([[]],[None,'ForcedLogout']);p=Pipeline(Adapter('rithmic',f),self.store)
+  self.assertFalse(p.startup('NQZ6',0,105,200));self.assertEqual(p.state,'stopped')
+  self.assertFalse(p.startup('NQZ6',0,105,200));self.assertEqual(len(f.calls),2)
+ def test_actual_sqlite_failure_rolls_back_and_retry_is_atomic(self):
+  self.store.db.execute("CREATE TRIGGER fail_write BEFORE INSERT ON events WHEN NEW.seq=2 BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+  self.store.enqueue(normalize(trade(),'rithmic',200));self.store.enqueue(normalize(trade(),'rithmic',200));self.assertEqual(self.store.flush(),0)
+  self.assertEqual(self.store.events(),[]);self.assertEqual(self.store.health()['pending'],2)
+  self.store.db.execute('DROP TRIGGER fail_write');self.assertEqual(self.store.flush(),2)
+  self.assertEqual(self.store.health()['checkpoint']['sequence'],2)
+  self.assertEqual([e['flags'] for e in self.store.events()],[['identity_unknown'],['identity_unknown']])
+ def test_synthetic_payload_markers_rejected_before_capture(self):
+  f=FakeTransport([[trade(instrument='SYNTHETIC_PASSWORD')]])
+  a=Adapter('rithmic',f,SyntheticCredentials(('SYNTHETIC_PASSWORD',)))
+  self.assertRaises(TransportFailure,a.request,'history')
+ def test_gap_coverage_recovery_remains_honest_and_health_persists(self):
+  for n in (1,4,2,3):self.add(trade(source_sequence=n,source_time=100+n),origin='backfill')
+  self.assertIn('event completeness unknown',self.store.health()['gaps'][0]['status'])
+  self.store.queue_limit=1;self.store.enqueue(normalize(trade(),'rithmic',200));self.store.enqueue(normalize(trade(),'rithmic',200))
+  self.store.close();self.store=Store(self.path)
+  self.assertEqual(self.store.health()['rejected'],1);self.assertEqual(self.store.health()['failure'],'capture-capacity')
+ def test_pipeline_enforces_owner_and_unknown_id_namespace_preserved(self):
+  self.store.acquire('rithmic','other-process')
+  fake=FakeTransport([[trade()]]);p=Pipeline(Adapter('rithmic',fake),self.store)
+  self.assertFalse(p.startup('NQZ6',0,200,200));self.assertEqual(p.state,'owner-blocked');self.assertEqual(fake.calls,[])
+  self.store.release('rithmic','other-process')
+  raw=trade(event_id='same');del raw['session'];self.add(raw);self.add(raw)
+  self.assertEqual(len(self.store.events()),2);self.assertIn('identity_unknown',self.store.events()[0]['flags'])
+ def test_source_has_no_network_or_credential_loaders(self):
+  import ast
+  for name in ('adapters','recording'):
+   source=(Path(__file__).resolve().parents[1]/'engine'/f'{name}.py').read_text(encoding='utf-8')
+   tree=ast.parse(source)
+   imported={n.module.split('.')[0] for n in ast.walk(tree) if isinstance(n,ast.ImportFrom) and n.module} | {a.name.split('.')[0] for n in ast.walk(tree) if isinstance(n,ast.Import) for a in n.names}
+   self.assertTrue(imported<={'dataclasses','json','math','sqlite3','uuid','collections','pathlib','adapters','hashlib','msvcrt'})
+   self.assertFalse(any(isinstance(n,ast.Attribute) and n.attr in ('getenv','environ') for n in ast.walk(tree)))
+ def test_crashed_owner_and_owned_backup_recover_without_metadata(self):
+  code="from engine.recording import Store;import sys,os;s=Store(sys.argv[1]);s.acquire('rithmic','crash');os._exit(7)"
+  result=subprocess.run([sys.executable,'-B','-c',code,str(self.path)],capture_output=True)
+  self.assertEqual(result.returncode,7)
+  self.store.acquire('rithmic','recovered');export=Path(self.tmp.name)/'owned-backup.sqlite';self.store.export(export)
+  restored=Store(export)
+  try:
+   self.assertRaises(RuntimeError,restored.acquire,'rithmic','restore-active')
+   self.store.release('rithmic','recovered');restored.acquire('rithmic','restore-after-release');restored.release('rithmic','restore-after-release')
+  finally:restored.close()
+ def test_restart_uses_older_gap_and_withholds_complete_state(self):
+  self.add(trade(source_time=100,source_sequence=1));self.add(trade(source_time=1000,source_sequence=4))
+  self.store.close();self.store=Store(self.path)
+  fake=FakeTransport([[trade(source_time=110,source_sequence=2),trade(source_time=120,source_sequence=3)],[]])
+  p=Pipeline(Adapter('rithmic',fake),self.store)
+  self.assertTrue(p.startup('NQZ6',0,1000,1100));self.assertEqual(fake.calls[0][1]['start'],100)
+  self.assertIn('event completeness unknown',self.store.health()['gaps'][0]['status'])
+  self.add(trade(source_time=1200,source_sequence=8))
+  fake=FakeTransport([[],[]]);p=Pipeline(Adapter('rithmic',fake),self.store)
+  self.assertFalse(p.startup('NQZ6',0,1200,1300));self.assertEqual(p.state,'incomplete-backfill');self.assertEqual(len(fake.calls),1)
  def test_validation_and_no_secret_capture(self):
   for raw in (trade(size=-1),trade(source_time=float('nan')),trade(password='SYNTHETIC_PASSWORD'),trade(side='madeup')):
    self.assertRaises(ValueError,normalize,raw,'rithmic',200)

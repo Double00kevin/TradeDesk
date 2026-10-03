@@ -79,3 +79,27 @@ py -B scripts/verify_projection.py
 ```
 
 The projection verifier performs bounded read-only source queries and writes only local runtime/evidence. The Phase 3 browser script uses its own loopback port 8742, restores the prior current layout, and stops its own hub. Its named acceptance layout is retained in ignored runtime for review. Browser plugin was unavailable; the existing local Playwright environment is reused without importing V2 application code. Evidence is in output/phase3 and output/phase3-math.json / phase3-ratio.json. The baseline browser script can use TRADEDESK_PORT=8741 if 8740 is occupied; it stops only its own process.
+
+## Phase 4 independent offline recorder and diagnostics
+
+The Node hub remains offline at 127.0.0.1:8740. It reads reports only; UI/hub shutdown does not own the recorder. These finite synthetic commands never load credentials or contact a provider:
+
+```powershell
+npm.cmd run test:phase4
+npm.cmd run recorder:demo
+npm.cmd run recorder:inspect
+py -B scripts/offline_recorder.py export
+py -B scripts/offline_recorder.py reprocess
+npm.cmd run audit:maps
+py -B scripts/verify_offline.py --browser
+```
+
+The demo uses three synthetic trades, simulated disconnect/retry, bounded startup/backfill, ID overlap and a finite fake ticker capture. Repeating it is safe and does not refresh markets. Export creates a new uniquely named consistent SQLite backup; inspect/reprocess read this new app's store. Files remain under runtime/phase4. No source dataset is deleted or copied. Production-shaped demo limits are deliberately small: 1000 events, 32 pending entries, 8192 bytes per normalized event; they are synthetic test-store caps, not live retention approval. Default Store caps are 10000/256/8192. Cap/disk/queue failures stop progress and stay visible; no oldest-data deletion occurs.
+
+Open Offline pipeline diagnostics and Refresh diagnostics to see the last saved recorder report, its report age, checkpoint, gaps/failures and current-map audit limitations. Saved-report is not a running-feed or fresh-market verdict. Missing/unreadable reports remain explicit. Event source time, receipt time, availability and ordered sequence are different. Pending queue entries are not durable until commit; interrupted writes retry atomically. Unverified changed-ID records are audit conflicts, never additional trade volume. Missing IDs retain legitimate identical trades and uncertain overlap.
+
+New-app provider locks live under this repository runtime/phase4/ownership for all cooperating stores/trial directories. OS lifetime releases on crash; lock files may remain harmlessly. Do not delete lock files or SQLite owner rows to force ownership. A copied advisory row can be replaced only after acquiring the OS lock; active lock still blocks restored backups. This says nothing about legacy owners; no process/task metadata reads are required or permitted by this runbook. ForcedLogout/auth/entitlement are terminal; explicit offline rerun uses a new fake adapter, no provider reconnect fight.
+
+The map audit reads bounded sanitized source SQLite rows using URI mode=ro/query_only and one transaction, without provider/application imports, copying/checkpointing a source database, or altering pinned replay fixtures. Research/legacy raw contracts are independently recomputed. Current full-map summaries/banked strikes lack retained raw contracts: definitions/ratios only, full raw gamma unavailable. Synthetic tests exercise full-map coverage rules separately. Exact expiry time, OI effective date, current freshness and precise projection quote times remain unknown.
+
+Future live prerequisites are separate authorization, vetted real data-only transport and protocol contracts, verified data rights and legacy ownership handoff, authorized bounded runtime/retention and rollback/session acceptance. No later trial is scheduled or connected here.

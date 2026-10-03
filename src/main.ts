@@ -15,6 +15,7 @@ app.innerHTML = `<header class="desk-header"><div class="brand"><span class="bra
 <div class="replay-toolbar"><button id="play">Play</button><button id="step">Next bar</button><button id="reset">Reset</button><label>Speed <select id="speed" aria-label="Replay speed"><option value="1">1×</option><option value="4">4×</option><option value="8">8×</option></select></label><input id="cursor" type="range" aria-label="Replay position" min="1"><output id="position"></output></div>
 <div class="data-state"><div><span>Source time · UTC</span><strong id="time">—</strong></div><div><span>SMA 10 · displayed bars</span><strong id="sma">Warming up</strong></div><div><span>Coverage at cursor</span><strong id="gaps"></strong></div></div><p id="quality" class="quality"></p><p id="gap-detail" class="gap-detail"></p></section>
 <aside><div class="tools-heading"><h2>Workspace tools</h2><button id="refresh">Refresh catalog</button></div><div class="catalog-controls"><select id="tool-choice" aria-label="Available tools"></select><button id="add">Add tool</button></div><p id="catalog-state" class="muted"></p><div id="tools"></div><p class="trust-note">Installed local tools are trusted code. They share this page’s privileges.</p></aside></main>
+<section class="offline-diagnostics"><details><summary>Offline pipeline diagnostics</summary><button id="diagnostics-refresh">Refresh diagnostics</button><pre id="offline-diagnostics" role="status">Loading diagnostics</pre></details></section>
 <footer><span id="save-state">Loading workspace…</span><span>Historical replay · data-only</span><a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">Charts by TradingView</a></footer>`;
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 let disposed = false; let replay: Replay; let toolHost: ToolHost; let chart: ReturnType<typeof mountChart>; let off: (() => void) | undefined;
@@ -99,3 +100,11 @@ function dispose() { if (disposed) return; disposed = true; sourceGeneration++; 
 window.addEventListener('restore-layout',dispose);
 window.addEventListener('pagehide', () => { if (replay && !disposed) { const value = snapshot(); void fetch('/api/layout', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value), keepalive: true }); } dispose(); });
 boot().catch(error => { app.replaceChildren(); const notice = document.createElement('p'); notice.className = 'fatal'; notice.textContent = `Desk unavailable: ${String(error)}. Check the local fixture and hub; no fallback numbers are shown.`; app.append(notice); });
+
+async function refreshDiagnostics() {
+ const target=element('offline-diagnostics');
+ try { const d=await readJSON('/api/diagnostics'); target.textContent=JSON.stringify(d,null,2); }
+ catch { target.textContent='Diagnostics unavailable; live transports disabled'; }
+}
+element('diagnostics-refresh').addEventListener('click',refreshDiagnostics);
+void refreshDiagnostics();
