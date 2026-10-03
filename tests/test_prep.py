@@ -19,7 +19,7 @@ class PrepTests(unittest.TestCase):
   with self.assertRaises(ValueError):build(i)
  def test_coverage_and_no_lookahead(self):
   start=datetime(2026,9,18,13,30,tzinfo=timezone.utc)
-  bars=[dict(eventTime=(start+timedelta(minutes=k)).isoformat(),receiptTime=(start+timedelta(minutes=k+1)).isoformat(),contract="SPY",open=100,high=102,low=99,close=101) for k in range(390)]
+  bars=[dict(eventTime=(start+timedelta(minutes=k)).isoformat(),receiptTime=(start+timedelta(minutes=k+1)).isoformat(),contract="SPY",kind="bar_close",final=True,completedAt=(start+timedelta(minutes=k+1)).isoformat(),completionSource="synthetic explicit completion",open=100,high=102,low=99,close=101) for k in range(390)]
   cutoff=datetime(2026,9,18,20,tzinfo=timezone.utc)
   result=levels(bars,"2026-09-18",cutoff,"SPY")
   self.assertEqual((result["high"],result["low"],result["close"]),(102,99,101))
@@ -40,13 +40,13 @@ class PrepTests(unittest.TestCase):
   self.assertAlmostEqual(build(i)["expectedMove"]["points"],1)
  def test_regeneration_review(self):
   i=self.inp();p=build(i);self.assertEqual(p,build(copy.deepcopy(i)))
-  ri=dict(schemaVersion=1,targetSession="2026-09-21",contract="SPY",asof="2026-09-21T20:00:00Z",bars=[])
+  ri=dict(schemaVersion=1,source="synthetic review fixture",quality="synthetic",targetSession="2026-09-21",contract="SPY",asof="2026-09-21T20:00:00Z",bars=[])
   self.assertEqual(review(p,ri)["prepPacketId"],p["packetId"])
   with self.assertRaises(ValueError):review({},ri)
   p["asof"]="2026-09-22T12:00:00Z"
   with self.assertRaises(ValueError):review(p,ri)
  def test_duplicate_minutes(self):
-  b=dict(eventTime="2026-09-18T13:30:00Z",receiptTime="2026-09-18T13:31:00Z",contract="SPY",open=100,high=101,low=99,close=100)
+  b=dict(eventTime="2026-09-18T13:30:00Z",receiptTime="2026-09-18T13:31:00Z",contract="SPY",kind="bar_close",final=True,completedAt="2026-09-18T13:31:00Z",completionSource="synthetic completion",open=100,high=101,low=99,close=100)
   with self.assertRaises(ValueError):levels([b,b],"2026-09-18",datetime(2026,9,21,tzinfo=timezone.utc),"SPY")
  def test_duplicates_macro(self):
   i=self.inp();i["macroFacts"]=[dict(text="invented",sourceUrl="",eventTime=i["asof"],receiptTime=i["asof"])]

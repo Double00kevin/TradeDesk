@@ -25,6 +25,7 @@ def stamp(value):
 def iso(d): return d.isoformat()
 def window(day,instrument="SPY"):
  d=date.fromisoformat(day)
+ day=d.isoformat()
  if d.year!=2026 or root_of(instrument) not in PAIRS: return None
  if d.weekday()>4 or day in HOLIDAYS: return None
  return (datetime.combine(d,time(9,30),NY).astimezone(timezone.utc),datetime.combine(d,time(13 if day in EARLY else 16),NY).astimezone(timezone.utc))
@@ -44,19 +45,29 @@ def levels(bars,day,asof,instrument,explicit_window=None,definition=None):
  if definition:base.update(definition=definition,calendar="cme-standard-overnight-2026-v1",timezone="America/Chicago",source=CME_SOURCE)
  if end>asof:return {**base,**unavailable("session not completed at asof")}
  rows={}
+ candidates=0
+ nonfinal=0
  for b in bars:
   t=stamp(b["eventTime"]);receipt=stamp(b["receiptTime"])
   if receipt<t:raise ValueError("receipt precedes event")
   if start<=t<end and t+timedelta(minutes=1)<=asof and receipt<=asof:
    if b.get("contract")!=instrument: continue
+   candidates+=1
+   if b.get("final") is not True or b.get("kind") not in ("bar_close","finalized_bar") or not isinstance(b.get("completionSource"),str) or not b["completionSource"].strip() or not b.get("completedAt"):
+    nonfinal+=1
+    continue
+   completed=stamp(b["completedAt"])
+   if not t+timedelta(minutes=1)<=completed<=receipt<=asof:
+    nonfinal+=1
+    continue
    if t.second or t.microsecond or not all(positive(b[k]) for k in ("open","high","low","close")):raise ValueError("invalid minute OHLC")
    if not b["low"]<=min(b["open"],b["close"])<=max(b["open"],b["close"])<=b["high"]:raise ValueError("invalid OHLC ordering")
    if t in rows:raise ValueError("duplicate minute")
    rows[t]=b
  expected=int((end-start).total_seconds()/60)
  complete=all(start+timedelta(minutes=i) in rows for i in range(expected))
- base.update(observedMinutes=len(rows),expectedMinutes=expected,eventTime=iso(max(rows)) if rows else None,receiptTime=iso(max(stamp(b["receiptTime"]) for b in rows.values())) if rows else None,asof=iso(asof))
- if not complete:return {**base,**unavailable("incomplete minute coverage; no full-session levels")}
+ base.update(candidateMinutes=candidates,unverifiedCompletionMinutes=nonfinal,observedMinutes=len(rows),expectedMinutes=expected,eventTime=iso(max(rows)) if rows else None,receiptTime=iso(max(stamp(b["receiptTime"]) for b in rows.values())) if rows else None,asof=iso(asof))
+ if not complete:return {**base,**unavailable("incomplete finalized minute coverage; completion evidence missing/open/inconsistent" if nonfinal else "incomplete finalized minute coverage; no full-session levels")}
  return {**base,"status":"available","high":max(b["high"] for b in rows.values()),"low":min(b["low"] for b in rows.values()),"close":rows[end-timedelta(minutes=1)]["close"]}
 def expected_move(inp,target,asof,instrument):
  e=inp.get("expectedMove")
@@ -66,7 +77,7 @@ def expected_move(inp,target,asof,instrument):
  try:
   t=stamp(e["eventTime"]);r=stamp(e["receiptTime"])
   if not (w[1]-timedelta(minutes=30)<=t<w[1] and t<=r<=asof):return unavailable("stale, future or outside prior-close capture window")
-  if e["expiry"]!=target or e["contract"]!=instrument or e["underlying"]!=PAIRS.get(root_of(instrument)):return unavailable("wrong expiry, actual contract or ETF underlying")
+  if date.fromisoformat(e["expiry"]).isoformat()!=target or e["contract"]!=instrument or e["underlying"]!=PAIRS.get(root_of(instrument)):return unavailable("wrong expiry, actual contract or ETF underlying")
   anchor=e["anchor"]
   if root_of(instrument) in ("NQ","ES"):
    q=pair(e.get("quotePair"),asof,instrument,reference=t)
@@ -108,23 +119,30 @@ def projection(inp,asof,contract):
  try:
   if not inp:return unavailable("no explicit current projection inputs")
   q=pair(inp["quotePair"],asof,contract)
+  if inp.get("underlying")!=PAIRS.get(root_of(contract)) or inp.get("contract")!=PAIRS.get(root_of(contract)):raise ValueError("native map ETF identity missing or mismatched")
   if inp.get("model")!="quote-ratio-v1" or not inp.get("mapIdentity") or inp.get("nativeUnits")!="ETF dollars" or not inp.get("source") or not inp.get("quality"):raise ValueError("missing map/model/source/units")
   t=stamp(inp["eventTime"]);receipt=stamp(inp["receiptTime"])
   if not t<=receipt<=asof or not 0<=(asof-t).total_seconds()<=QUOTE_MAX_AGE:raise ValueError("future/stale native map")
   if abs((t-stamp(inp["quotePair"]["etf"]["eventTime"])).total_seconds())>QUOTE_MAX_SKEW:raise ValueError("map/quote mismatch")
   if not inp.get("levels") or not all(positive(x) for x in inp["levels"].values()):raise ValueError("missing native prices")
   if inp.get("gexUnits") not in (None,"USD per 100% move"):raise ValueError("GEX units must remain per 100%")
-  return {"status":"available","label":"current quote-ratio projection; approximate, not a tick-accuracy claim","model":"quote-ratio-v1","mapIdentity":inp["mapIdentity"],"nativeUnits":"ETF dollars","projectedUnits":"futures index points","ratio":q["ratio"],"nativeLevels":inp["levels"],"projectedLevels":{k:v*q["ratio"] for k,v in inp["levels"].items()},"gexUnits":inp.get("gexUnits"),"inputs":inp}
+  return {"status":"available","label":"current quote-ratio projection; approximate, not a tick-accuracy claim","model":"quote-ratio-v1","mapIdentity":inp["mapIdentity"],"underlying":inp["underlying"],"contract":inp["contract"],"nativeUnits":"ETF dollars","projectedUnits":"futures index points","ratio":q["ratio"],"nativeLevels":inp["levels"],"projectedLevels":{k:v*q["ratio"] for k,v in inp["levels"].items()},"gexUnits":inp.get("gexUnits"),"inputs":inp}
  except (KeyError,ValueError,TypeError):return unavailable("missing/invalid/stale projection inputs or units")
 def overnight(bars,day,asof,contract):
  return unavailable("full CME holiday/Globex calendar not verified; cash-reference windows do not define futures trade dates")
+def input_metadata(inp):
+ source=inp.get("source")
+ if not ((isinstance(source,str) and source.strip()) or (isinstance(source,dict) and source)):raise ValueError("explicit input source required")
+ if not isinstance(inp.get("quality"),str) or not inp["quality"].strip():raise ValueError("explicit input quality required")
+ if "provenance" in inp and not isinstance(inp["provenance"],dict):raise ValueError("provenance must be an object")
+ return {"source":source,"quality":inp["quality"],"provenance":inp.get("provenance",{}),"inputHash":hashlib.sha256(json.dumps(inp,sort_keys=True,allow_nan=False).encode()).hexdigest()}
 def build(inp):
  if inp.get("schemaVersion")!=1:raise ValueError("input schemaVersion must be 1")
  for key in ("source","quality","contract","instrument","asof","targetSession","bars"):
   if key not in inp:raise ValueError("missing "+key)
- if not inp["source"] or not inp["quality"]:raise ValueError("source and quality required")
+ metadata=input_metadata(inp)
  if not identity(inp["instrument"],inp["contract"]):raise ValueError("unsupported instrument/actual contract identity")
- asof=stamp(inp["asof"]);target=inp["targetSession"];w=window(target,inp["instrument"])
+ asof=stamp(inp["asof"]);target=date.fromisoformat(inp["targetSession"]).isoformat();w=window(target,inp["instrument"])
  if inp["instrument"] in ("NQ","ES"):
   expiry=inp.get("contractExpiry",{})
   if expiry.get("contract")!=inp["contract"] or not expiry.get("source") or not expiry.get("quality"):raise ValueError("explicit sourced contractExpiry required")
@@ -135,6 +153,7 @@ def build(inp):
   if not f.get("sourceUrl","").startswith("https://") or not f.get("text") or stamp(f["eventTime"])>stamp(f["receiptTime"]) or stamp(f["receiptTime"])>asof:raise ValueError("invalid cited macro fact")
   facts.append(f)
  packet={"schemaVersion":1,"kind":"offline-prep","asof":inp["asof"],"targetSession":target,"instrument":inp["instrument"],"contract":inp["contract"],"source":inp["source"],"quality":inp["quality"],"contractExpiry":inp.get("contractExpiry"),"inputHash":hashlib.sha256(json.dumps(inp,sort_keys=True,allow_nan=False).encode()).hexdigest(),"calendar":{"id":CALENDAR,"source":SOURCE,"timezone":"America/New_York","sources":[SOURCE,NASDAQ_SOURCE],"supported":"NQ/ES cash-reference RTH, QQQ/SPY equity RTH; 2026 only; not CME full session"},"priorSession":p,"levels":levels(inp["bars"],p,asof,inp["contract"]) if p else unavailable("unsupported target session"),"overnight":overnight(inp["bars"],target,asof,inp["contract"]),"expectedMove":expected_move(inp,target,asof,inp["contract"]) if w else unavailable("unsupported target session"),"macroFacts":facts,"macroStatus":"source-cited inputs supplied; not independently verified by this program" if facts else "absent","projection":projection(inp.get("projection"),asof,inp["contract"]),"currentQuote":current_quote(inp.get("currentQuote"),asof,inp["contract"]),"mapIdentity":(inp.get("projection") or {}).get("mapIdentity"),"liveEnabled":False}
+ packet.update(metadata)
  packet["packetId"]=hashlib.sha256(json.dumps(packet,sort_keys=True,allow_nan=False).encode()).hexdigest()
  return packet
 def validate(packet):
@@ -143,14 +162,21 @@ def validate(packet):
  if ident!=hashlib.sha256(json.dumps(copy,sort_keys=True,allow_nan=False).encode()).hexdigest():raise ValueError("prep packet integrity failure")
 def review(packet,inp):
  validate(packet)
- if inp.get("schemaVersion")!=1 or inp.get("targetSession")!=packet["targetSession"] or inp.get("contract")!=packet["contract"]:raise ValueError("review/prep identity mismatch")
+ metadata=input_metadata(inp)
+ target=date.fromisoformat(inp["targetSession"]).isoformat()
+ if inp.get("schemaVersion")!=1 or target!=packet["targetSession"] or inp.get("contract")!=packet["contract"]:raise ValueError("review/prep identity mismatch")
  asof=stamp(inp["asof"])
  if asof<stamp(packet["asof"]):raise ValueError("review precedes prep")
- return {"schemaVersion":1,"kind":"offline-session-review","prepPacketId":packet["packetId"],"targetSession":packet["targetSession"],"contract":packet["contract"],"asof":inp["asof"],"prepContext":packet,"session":levels(inp["bars"],inp["targetSession"],asof,inp["contract"]),"verdict":"descriptive only; no edge claim"}
+ # Keep the exact hashed prep immutable. Availability in it refers only to prep.asof.
+ retained_quote=packet.get("currentQuote",{}).get("inputs")
+ retained_projection=packet.get("projection",{}).get("inputs")
+ return {"schemaVersion":1,"kind":"offline-session-review",**metadata,"prepPacketId":packet["packetId"],"targetSession":target,"contract":packet["contract"],"asof":inp["asof"],"prepContext":packet,"prepContextRole":"historical prep context; all original availability verdicts refer to prep asof only","prepAsof":packet["asof"],"reviewCurrentQuote":current_quote(retained_quote,asof,inp["contract"]),"reviewProjection":projection(retained_projection,asof,inp["contract"]),"session":levels(inp["bars"],target,asof,inp["contract"]),"verdict":"descriptive only; no edge claim"}
 def markdown(packet):
  summary=""
  if packet["kind"]=="offline-prep":
   summary=f"Instrument: {packet['contract']} | Target: {packet['targetSession']} | As of: {packet['asof']}\n\nQuality: {packet['quality']}\n\nPrior cash session: {packet['levels']['status']}  -  {packet['levels'].get('reason','complete coverage')}\n\nExpected move: {packet['expectedMove']['status']}  -  {packet['expectedMove'].get('label',packet['expectedMove'].get('reason'))}\n\nMacro facts: {packet['macroStatus']}\n\n"
+ if packet["kind"]=="offline-session-review":
+  summary=f"Review data source: {packet['source']}\n\nReview data quality: {packet['quality']}\n\nReview input hash: {packet['inputHash']}\n\nHistorical prep asof: {packet['prepAsof']} (not review-time current)\n\nReview-time quote: {packet['reviewCurrentQuote']['status']}\n\nReview-time projection: {packet['reviewProjection']['status']}\n\n"
  return "# "+packet["kind"]+"\n\n"+summary+"```json\n"+json.dumps(packet,indent=2,allow_nan=False)+"\n```\n"
 
 def html_report(packet):
@@ -164,6 +190,16 @@ def html_report(packet):
     if k in value:body+="<h3>"+esc(k)+"</h3><dl>"+"".join("<dt>"+esc(n)+"</dt><dd>"+esc(v)+"</dd>" for n,v in value[k].items())+"</dl>"
   return "<section><h2>"+esc(title)+"</h2>"+body+"</section>"
  prep=packet if packet["kind"]=="offline-prep" else packet["prepContext"]
- content=section("Prior cash-reference RTH",prep["levels"])+section("Completed overnight pre-cash window",prep["overnight"])+section("Prior-close expected move",prep["expectedMove"])+section("Current quote",prep["currentQuote"])+section("Current ETF/futures projection",prep["projection"])
- if "session" in packet:content+=section("Reviewed cash-reference session",packet["session"])
- return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Offline brief</title><style>body{margin:auto;max-width:960px;padding:24px;background:#101923;color:#edf2f7;font:16px/1.5 system-ui}h1{font-size:28px}h2{font-size:21px}section{background:#1a2734;border:1px solid #405468;padding:20px;margin:16px 0;border-radius:8px}dl{display:grid;grid-template-columns:minmax(120px,1fr) minmax(0,2fr);gap:8px}dt{color:#b9cbdc}dd{margin:0;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}h3{font-size:17px}</style><body><h1>'+esc(packet["kind"])+': '+esc(packet["contract"])+ '</h1><p>Target '+esc(packet["targetSession"])+ ' | As of '+esc(packet["asof"])+ '</p><p>'+esc(prep["quality"])+ '</p><p>Descriptive offline context. No predictive edge claim. Macro facts: '+esc(prep["macroStatus"])+ '</p>'+content+'<details><summary>Versioned packet and provenance</summary><pre>'+esc(json.dumps(packet,indent=2,allow_nan=False))+'</pre></details></body></html>'
+ is_review=packet["kind"]=="offline-session-review"
+ content=section("Historical prep cash-reference RTH" if is_review else "Prior cash-reference RTH",prep["levels"])+section("Completed overnight pre-cash window",prep["overnight"])+section("Historical prep prior-close expected move" if is_review else "Prior-close expected move",prep["expectedMove"])
+ if is_review:
+  for title,key in (("Historical prep quote","currentQuote"),("Historical prep ETF/futures projection","projection")):
+   value=dict(prep[key])
+   if value["status"]=="available":value.update(status="historical",availabilityAtPrep="available",prepAsof=prep["asof"],label="Retained historical prep context; not current at review asof")
+   content+=section(title,value)
+  content+=section("Review-time current quote",packet["reviewCurrentQuote"])+section("Review-time ETF/futures projection",packet["reviewProjection"])+section("Reviewed cash-reference session",packet["session"])
+  source=packet["source"] if isinstance(packet["source"],str) else json.dumps(packet["source"],sort_keys=True)
+  content=section("Independent review data provenance",{"status":"available","source":source,"quality":packet["quality"],"inputHash":packet["inputHash"]})+content
+ else:content+=section("Current quote",prep["currentQuote"])+section("Current ETF/futures projection",prep["projection"])
+ quality=("Review data quality: "+packet["quality"]+" | Historical prep quality: "+prep["quality"]+" | Historical prep asof: "+prep["asof"]) if is_review else prep["quality"]
+ return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Offline brief</title><style>body{margin:auto;max-width:960px;padding:24px;background:#101923;color:#edf2f7;font:16px/1.5 system-ui}h1{font-size:28px}h2{font-size:21px}section{background:#1a2734;border:1px solid #405468;padding:20px;margin:16px 0;border-radius:8px}dl{display:grid;grid-template-columns:minmax(120px,1fr) minmax(0,2fr);gap:8px}dt{color:#b9cbdc}dd{margin:0;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}h3{font-size:17px}</style><body><h1>'+esc(packet["kind"])+': '+esc(packet["contract"])+ '</h1><p>Target '+esc(packet["targetSession"])+ ' | As of '+esc(packet["asof"])+ '</p><p>'+esc(quality)+ '</p><p>Descriptive offline context. No predictive edge claim. Macro facts: '+esc(prep["macroStatus"])+ '</p>'+content+'<details><summary>Versioned packet and provenance</summary><pre>'+esc(json.dumps(packet,indent=2,allow_nan=False))+'</pre></details></body></html>'
