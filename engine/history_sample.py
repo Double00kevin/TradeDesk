@@ -117,6 +117,44 @@ def import_sample(seed,rithmic,trades,raw_dir,out,start,end):
   body=canonical(report);db.execute('INSERT INTO manifest VALUES (?,?)',(body,hashlib.sha256(body.encode()).hexdigest()))
  db.close();temp.replace(store);export_sample(out);return report
 
+def validate_raw_lineage(folder,report,retained):
+ required={}
+ for contract,rows in retained.items():
+  for row in rows:
+   h=row.get('source_file_sha256')
+   if not isinstance(h,str) or len(h)!=64 or any(c not in '0123456789abcdef' for c in h):raise ValueError('missing retained Databento source hash')
+   required.setdefault(h,set()).add(contract)
+ raw=folder/'raw';conversions=list(raw.glob('*.conversion.json'))
+ if not required or len(conversions)!=len(required):raise ValueError('incomplete expected raw conversion set')
+ expected={};seen=set()
+ def owned(name):
+  p=raw/Path(name.replace('\\','/')).name
+  if p.resolve().parent!=raw.resolve() or not p.is_file():raise ValueError('missing owned raw file')
+  return p
+ def entry(p,role,h):
+  file=str(p.relative_to(folder))
+  if file in expected:raise ValueError('duplicate expected raw file')
+  if digest(p)!=h:raise ValueError('owned raw lineage damaged')
+  expected[file]=(role,h)
+ for conversion in conversions:
+  m=json.loads(conversion.read_text(encoding='utf-8'));csvhash=m.get('csv_sha256')
+  if csvhash not in required or csvhash in seen:raise ValueError('duplicate or unrelated raw conversion')
+  seen.add(csvhash);v=m.get('verification',{})
+  if v.get('dataset')!='GLBX.MDP3' or v.get('schema')!='ohlcv-1m' or set(v.get('symbols',[]))!=required[csvhash] or v.get('verified') is not True:raise ValueError('raw conversion identity mismatch')
+  csv=owned(m['csv']);dbn=owned(m['source_dbn'])
+  if csv.suffix!='.csv' or dbn.suffix!='.dbn' or csv.stem!=dbn.stem or conversion.name!=csv.stem+'.conversion.json':raise ValueError('swapped raw conversion filenames')
+  entry(csv,'csv',csvhash);entry(dbn,'source_dbn',m['source_sha256']);entry(conversion,'conversion metadata; historical assertions only',digest(conversion))
+ if seen!=set(required):raise ValueError('incomplete raw source hash linkage')
+ declared=report.get('rawLineage')
+ if not isinstance(declared,list) or len(declared)!=len(expected):raise ValueError('incomplete declared raw lineage')
+ files=set()
+ for line in declared:
+  file=line.get('file')
+  if file in files or file not in expected or (line.get('role'),line.get('sha256'))!=expected[file]:raise ValueError('duplicate or swapped declared raw lineage')
+  files.add(file)
+  if 'bytes' in line and line['bytes']!=(folder/file).stat().st_size:raise ValueError('raw lineage size mismatch')
+ if files!=set(expected):raise ValueError('incomplete declared raw lineage')
+
 def export_sample(folder):
  folder=Path(folder);c=readonly(folder/'sample.sqlite')
  try:
@@ -127,7 +165,7 @@ def export_sample(folder):
   if report.get('schemaVersion')!=1:raise ValueError('invalid manifest version')
   validate_window(report['start'],report['endExclusive'])
   if hashlib.sha256(body.encode()).hexdigest()!=h:raise ValueError('manifest integrity failure')
-  artifacts=[]
+  artifacts=[];retained={}
   for r in c.execute('SELECT * FROM artifacts'):
    if hashlib.sha256(r['body'].encode()).hexdigest()!=r['sha256']:raise ValueError('dataset integrity failure')
    d=json.loads(r['body']);rows=json.loads(r['original_rows'])
@@ -147,6 +185,7 @@ def export_sample(folder):
     validate_bar(b,start,end)
     if b['finality']!=FINALITY or 'availableTime' in b:raise ValueError('invalid archival completion')
    if missing(d['bars'],start,end)!=d['provenance']['missingPeriods']:raise ValueError('invalid missing-period report')
+   if provider=='databento':retained[d['contract']]=rows
    artifacts.append(d)
   pairs={(d['provenance']['provider'],d['contract']):d for d in artifacts}
   if len(artifacts)!=4 or set(pairs)!={(p,s) for p in ('databento','rithmic') for s in CONTRACTS}:raise ValueError('exact four provider/contract artifacts required')
@@ -154,9 +193,7 @@ def export_sample(folder):
   comparison={s:compare(pairs[('databento',s)]['bars'],pairs[('rithmic',s)]['bars']) for s in CONTRACTS}
   if canonical(report.get('coverage'))!=canonical(coverage):raise ValueError('manifest coverage mismatch')
   if canonical(report.get('comparison'))!=canonical(comparison):raise ValueError('manifest comparison mismatch')
-  for r in report['rawLineage']:
-   p=folder/r['file']
-   if p.resolve().parent!=(folder/'raw').resolve() or digest(p)!=r['sha256']:raise ValueError('owned raw lineage damaged')
+  validate_raw_lineage(folder,report,retained)
  finally:c.rollback();c.close()
  target=folder/'datasets';target.mkdir(exist_ok=True)
  for d in artifacts:
