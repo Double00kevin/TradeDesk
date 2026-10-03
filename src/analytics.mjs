@@ -66,8 +66,8 @@ export function flow(bars,instrument) {
   for(const b of bars){const next=sessionKey(b.time,instrument);if(next!==key){key=next;known=0;unknown=0;volume=0;}const valid=Number.isFinite(b.buyVolume)&&Number.isFinite(b.sellVolume);known+=valid?b.buyVolume-b.sellVolume:0;unknown+=valid?(Number.isFinite(b.unknownVolume)?b.unknownVolume:Math.max(0,b.volume-b.buyVolume-b.sellVolume)):b.volume;volume+=b.volume;points.push({time:b.time,value:known,unknown});}
   return {delta:unknown>0?null:known,knownDelta:known,unknownVolume:unknown,totalVolume:volume,points,basis:unknown===volume&&volume>0?'No recorded aggressor side; total delta/CVD unknown':unknown>0?'Partial known aggressor delta; total unknown, unknown volume excluded':'Recorded known aggressor delta within loaded slice',completeSession:false};
 }
-export function sessionLevels(bars,instrument) {
-  if(!bars.length || bars.some(b=>b.finality==='unverified REST observation'))return {high:null,low:null,open:null,complete:false,label:'REST completion unverified; session levels withheld'};
+export function sessionLevels(bars,instrument,provenance={}) {
+  if(provenance.restObservation===true || !bars.length || bars.some(b=>b.finality==='unverified REST observation'))return {high:null,low:null,open:null,complete:false,label:'REST completion unverified; session levels withheld'};
   const last=bars.at(-1),key=sessionKey(last.time,instrument),selected=bars.filter(b=>sessionKey(b.time,instrument)===key);
   // RTH open is displayed only if the actual first cash-minute bar exists.
   const date=new Date(last.time*1000).toISOString().slice(0,10);

@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from .schwab_rest import SafeFailure
 from .prep import window, NY, CALENDAR
+from .provider_schemas import validate_bar
 
 MAX_CAPTURE_BYTES=8*1024*1024
 
@@ -17,7 +18,7 @@ def canonical(value):return json.dumps(value,sort_keys=True,separators=(',',':')
 def identity(value):
     if isinstance(value,list):return [identity(v) for v in value]
     if isinstance(value,dict):
-        return {k:identity(v) for k,v in value.items() if k not in ('receipt_time','receiptTime','ageSeconds') and not (k=='source_time' and value.get('kind')=='options_snapshot')}
+        return {k:identity(v) for k,v in value.items() if k not in ('receipt_time','receiptTime','ageSeconds') and not (k=='source_time' and (value.get('kind')=='options_snapshot' or (value.get('kind')=='quote' and value.get('source_context',{}).get('timeBasis')=='receipt' and not value.get('source_context',{}).get('quoteTime') and not value.get('source_context',{}).get('tradeTime'))))}
     return value
 
 @contextmanager
@@ -58,8 +59,46 @@ def prepare(results,start,end):
     capture={'schemaVersion':1,'start':start,'end':end,'excludedOutsideWindow':excluded,'results':accepted}
     raw=canonical(capture)
     if len(raw.encode())>MAX_CAPTURE_BYTES:raise SafeFailure('capture-capacity')
+    try:validate_capture(capture)
+    except Exception:raise SafeFailure('capture-content-refused') from None
     digest=hashlib.sha256(canonical(identity(capture)).encode()).hexdigest()
     return digest,capture
+
+def verified_capture(raw, capture_id):
+    try:
+        capture=json.loads(raw)
+        validate_capture(capture)
+        digest=hashlib.sha256(canonical(identity(capture)).encode()).hexdigest()
+        if digest!=capture_id:raise ValueError('identity mismatch')
+        return capture
+    except Exception:raise SafeFailure('capture-integrity-refused') from None
+
+def validate_capture(capture):
+    start,end=capture['start'],capture['end']
+    if capture.get('schemaVersion')!=1 or any(type(v) not in (int,float) or not math.isfinite(v) for v in (start,end)) or not 0<end-start<=4*86400:
+        raise ValueError('invalid capture window')
+    excluded=capture['excludedOutsideWindow']
+    if not isinstance(excluded,dict) or any(s not in ('QQQ','SPY') or type(n) is not int or not 0<=n<=6000 for s,n in excluded.items()):raise ValueError('invalid exclusion audit')
+    results=capture['results']
+    if len(results)!=6 or {(r['symbol'],r['operation']) for r in results}!={(symbol,operation) for symbol in ('QQQ','SPY') for operation in ('quote','history','options')}:raise ValueError('incomplete capture')
+    for result in results:
+        symbol,operation=result['symbol'],result['operation'];received=result['receiptTime'];rows=result['rows']
+        if result['httpStatus']!=200 or type(received) not in (int,float) or not math.isfinite(received) or received<=0 or not isinstance(rows,list) or not rows:raise ValueError('invalid response')
+        if len(rows)>(6000 if operation=='history' else 1):raise ValueError('row cap')
+        times=set()
+        for row in rows:
+            if row['instrument']!=symbol or row['kind']!={'quote':'quote','history':'bar_open','options':'options_snapshot'}[operation]:raise ValueError('invalid row identity')
+            if not isinstance(row['source_context'],dict) or row['receipt_time']!=received or type(row['source_time']) not in (int,float) or not math.isfinite(row['source_time']) or row['source_time']<=0:raise ValueError('invalid timestamps')
+            if operation=='history':
+                t=row['bar_start']
+                if type(t) not in (int,float) or not math.isfinite(t) or t%60 or row['bar_end']!=t+60 or row['source_time']!=t or t in times or not start<=t or row['bar_end']>end or received<t:raise ValueError('invalid history bounds')
+                validate_bar(row);times.add(t)
+            elif operation=='quote':
+                fields=[row[k] for k in ('bid','ask','price') if k in row]
+                if not fields or any(type(v) not in (int,float) or not math.isfinite(v) or v<=0 for v in fields):raise ValueError('invalid quote')
+            else:
+                if type(row['spot']) not in (int,float) or not math.isfinite(row['spot']) or row['spot']<=0 or not isinstance(row['contracts'],list) or len(row['contracts'])>12000:raise ValueError('invalid options')
+    if len(canonical(capture).encode())>MAX_CAPTURE_BYTES:raise ValueError('capture cap')
 
 class CaptureStore:
     def __init__(self,path):
@@ -73,12 +112,21 @@ class CaptureStore:
         capture_id,capture=prepare(results,start,end)
         try:
             with self.db:
-                prior=self.db.execute('SELECT 1 FROM captures WHERE id=?',(capture_id,)).fetchone()
-                if not prior and self.db.execute('SELECT count(*) FROM captures').fetchone()[0]>=16:raise SafeFailure('capture-capacity')
-                self.db.execute('INSERT OR IGNORE INTO captures(id,body) VALUES (?,?)',(capture_id,canonical(capture)))
-                for result in capture['results']:
-                    if result['operation'] in ('quote','options'):
-                        self.db.execute('INSERT OR REPLACE INTO latest VALUES (?,?,?)',(result['symbol']+':'+result['operation'],capture_id,canonical(result)))
+                prior=self.db.execute('SELECT body FROM captures WHERE id=?',(capture_id,)).fetchone()
+                if prior:
+                    saved=verified_capture(prior[0],capture_id)
+                    if canonical(identity(saved))!=canonical(identity(capture)):raise SafeFailure('capture-integrity-refused')
+                    # Exact semantic retry does not mutate immutable lineage or latest state.
+                else:
+                    if self.db.execute('SELECT count(*) FROM captures').fetchone()[0]>=16:raise SafeFailure('capture-capacity')
+                    self.db.execute('INSERT INTO captures(id,body) VALUES (?,?)',(capture_id,canonical(capture)))
+                    for result in capture['results']:
+                        if result['operation'] in ('quote','options'):
+                            key=result['symbol']+':'+result['operation']
+                            current=self.db.execute('SELECT body FROM latest WHERE key=?',(key,)).fetchone()
+                            # Newly committed observations are ordered by receipt; ties follow commit order.
+                            if not current or result['receiptTime']>=json.loads(current[0])['receiptTime']:
+                                self.db.execute('INSERT OR REPLACE INTO latest VALUES (?,?,?)',(key,capture_id,canonical(result)))
                 if fail:raise OSError('injected disk failure')
         except Exception:raise SafeFailure('capture-not-committed') from None
         return capture_id
@@ -91,7 +139,7 @@ def reopen_export(path,folder,capture_id=None):
         row=db.execute('SELECT id,body FROM captures WHERE id=?',(capture_id,)).fetchone() if capture_id else db.execute('SELECT id,body FROM captures ORDER BY seq DESC LIMIT 1').fetchone()
     finally:db.close()
     if not row:raise SafeFailure('capture-unavailable')
-    capture_id,raw=row;capture=json.loads(raw)
+    capture_id,raw=row;capture=verified_capture(raw,capture_id)
     target=Path(folder);target.mkdir(parents=True,exist_ok=True);ids=[]
     for result in capture['results']:
         if result['operation']!='history':continue

@@ -40,10 +40,14 @@ export function aggregate(bars, seconds) {
 }
 export function validateDataset(value) {
   if (!value || !['recorded', 'synthetic'].includes(value.kind) || !value.id || !value.instrument || !value.source || !value.contract || !value.quality || value.intervalSeconds !== 60 || !Array.isArray(value.bars) || !value.bars.length) throw Error('Invalid dataset contract');
+  const rest = value.provenance?.restObservation === true;
+  if (value.id.startsWith('schwab-') && !rest) throw Error('Missing REST observation provenance');
+  if (rest && (value.kind !== 'recorded' || !['QQQ','SPY'].includes(value.instrument) || value.contract !== value.instrument)) throw Error('Invalid REST instrument contract');
   let previous = -Infinity;
   for (const bar of value.bars) {
     if (![bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume].every(Number.isFinite) || !Number.isInteger(bar.time) || bar.time % 60 || bar.time <= previous || bar.volume < 0 || bar.high < Math.max(bar.open, bar.close) || bar.low > Math.min(bar.open, bar.close) || bar.high < bar.low) throw Error('Invalid or unordered bar');
     if(Number.isFinite(bar.buyVolume)&&Number.isFinite(bar.sellVolume)&&(bar.buyVolume<0||bar.sellVolume<0||bar.buyVolume+bar.sellVolume>bar.volume+1e-6||(Number.isFinite(bar.unknownVolume)&&(bar.unknownVolume<0||Math.abs(bar.buyVolume+bar.sellVolume+bar.unknownVolume-bar.volume)>1e-6))))throw Error('Invalid aggressor volume');
+    if (rest && (!Number.isFinite(bar.availableTime) || !Number.isFinite(bar.receiptTime) || bar.availableTime !== bar.receiptTime || bar.availableTime < bar.time || bar.finality !== 'unverified REST observation')) throw Error('Missing or invalid REST observation metadata');
     if (bar.availableTime !== undefined && (!Number.isFinite(bar.availableTime) || bar.availableTime < bar.time || bar.finality !== 'unverified REST observation')) throw Error('Invalid observation availability');
     previous = bar.time;
   }

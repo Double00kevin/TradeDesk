@@ -70,6 +70,80 @@ class CaptureTests(unittest.TestCase):
             def forbidden(*args,**kwargs):self.fail('export-only touched auth/network')
             with patch.object(module,'RUNTIME',directory),patch.dict(sys.modules,{'keyring':types.SimpleNamespace(get_password=forbidden)}),patch('socket.socket',side_effect=forbidden),patch.object(sys,'argv',['capture','--export-only']),contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(module.main(),0)
+    def test_old_retry_and_older_new_receipt_never_regress_latest(self):
+        import copy
+        with tempfile.TemporaryDirectory() as temp:
+            store=CaptureStore(Path(temp)/'store.sqlite')
+            try:
+                a=results();a_id=store.save(a,START,END)
+                b=copy.deepcopy(a)
+                for response in b:
+                    response['receiptTime']+=100
+                    for row in response['rows']:
+                        row['receipt_time']+=100
+                        if response['operation']=='quote':row['price']=110
+                b_id=store.save(b,START,END)
+                self.assertNotEqual(a_id,b_id)
+                store.save(a,START,END)
+                latest_id,body=store.db.execute("SELECT capture_id,body FROM latest WHERE key='QQQ:quote'").fetchone()
+                self.assertEqual(latest_id,b_id);self.assertEqual(json.loads(body)['rows'][0]['price'],110)
+                delayed=copy.deepcopy(a)
+                for response in delayed:
+                    for row in response['rows']:
+                        if response['operation']=='quote':row['price']=99
+                store.save(delayed,START,END)
+                self.assertEqual(store.db.execute("SELECT capture_id FROM latest WHERE key='QQQ:quote'").fetchone()[0],b_id)
+            finally:store.close()
+    def test_tampered_archive_refuses_export_and_existing_identity_retry(self):
+        from engine.schwab_capture import canonical
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'store.sqlite';store=CaptureStore(path)
+            try:
+                data=results();capture_id=store.save(data,START,END)
+                altered=json.loads(store.db.execute('SELECT body FROM captures WHERE id=?',(capture_id,)).fetchone()[0])
+                history=next(r for r in altered['results'] if r['operation']=='history')
+                history['rows'][0].update(open=999,high=1000,low=998,close=999)
+                with store.db:store.db.execute('UPDATE captures SET body=? WHERE id=?',(canonical(altered),capture_id))
+                with self.assertRaises(SafeFailure):reopen_export(path,Path(temp)/'exports',capture_id)
+                self.assertFalse((Path(temp)/'exports').exists())
+                with self.assertRaises(SafeFailure):store.save(data,START,END)
+            finally:store.close()
+    def test_receipt_only_quote_retry_keeps_identity_and_original_lineage(self):
+        import copy
+        data=results()
+        for response in data:
+            if response['operation']=='quote':
+                response['rows'][0]['source_time']=response['receiptTime']
+                response['rows'][0]['source_context'].update(timeBasis='receipt',quoteTime=None,tradeTime=None)
+        later=copy.deepcopy(data)
+        for response in later:
+            response['receiptTime']+=100
+            for row in response['rows']:
+                row['receipt_time']+=100
+                if response['operation']=='quote':row['source_time']=response['receiptTime']
+        self.assertEqual(prepare(data,START,END)[0],prepare(later,START,END)[0])
+        with tempfile.TemporaryDirectory() as temp:
+            store=CaptureStore(Path(temp)/'store.sqlite')
+            try:
+                capture_id=store.save(data,START,END)
+                self.assertEqual(store.save(later,START,END),capture_id)
+                self.assertEqual(store.db.execute('SELECT count(*) FROM captures').fetchone()[0],1)
+                latest=json.loads(store.db.execute("SELECT body FROM latest WHERE key='QQQ:quote'").fetchone()[0])
+                self.assertEqual(latest['receiptTime'],data[0]['receiptTime'])
+            finally:store.close()
+    def test_hash_consistent_but_semantically_invalid_archive_refused(self):
+        import hashlib
+        from engine.schwab_capture import canonical,identity
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'store.sqlite';store=CaptureStore(path)
+            try:
+                capture_id=store.save(results(),START,END)
+                altered=json.loads(store.db.execute('SELECT body FROM captures WHERE id=?',(capture_id,)).fetchone()[0])
+                next(r for r in altered['results'] if r['operation']=='history')['rows'][0]['bar_end']=END+100
+                changed_id=hashlib.sha256(canonical(identity(altered)).encode()).hexdigest()
+                with store.db:store.db.execute('UPDATE captures SET id=?,body=? WHERE id=?',(changed_id,canonical(altered),capture_id))
+                with self.assertRaises(SafeFailure):reopen_export(path,Path(temp)/'exports',changed_id)
+            finally:store.close()
     def test_window_and_store_caps(self):
         for a,b in [(END,START),(0,float('nan')),(0,5*86400)]:
             with self.assertRaises(SafeFailure):prepare(results(),a,b)

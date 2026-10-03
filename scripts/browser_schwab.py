@@ -49,6 +49,16 @@ try:
   assert numeric['delta']['delta'] is None
   assert 'completion unverified' in first.locator('.context').inner_text()
   passed('SPY independently matches durable OHLCV; options/session completion and aggressor truth withheld')
+  damaged=json.loads((ROOT/'runtime/schwab/datasets'/(ids['QQQ']+'.json')).read_text())
+  for bar in damaged['bars']:bar.pop('availableTime');bar.pop('finality')
+  failed_url='**/api/history?dataset='+ids['QQQ']
+  page.route(failed_url,lambda r:r.fulfill(status=200,content_type='application/json',body=json.dumps(damaged)))
+  first.locator('.source').select_option(ids['QQQ'])
+  page.wait_for_function('()=>document.querySelector(".comparison .context").textContent.includes("Selected source failed")')
+  assert page.evaluate('window.tradeDesk.diagnostics().desk[0].numeric.dataset')==ids['SPY']
+  assert first.locator('.source').input_value()==ids['SPY']
+  page.unroute(failed_url)
+  passed('Damaged REST metadata refused without replacing prior comparison chart')
   page.reload();page.wait_for_function('()=>document.querySelector("#contract").textContent==="QQQ"')
   passed('Offline capture selection survives reload without provider requests')
   page.screenshot(path=str(OUT/'desktop.png'),full_page=True);page.set_viewport_size({'width':390,'height':900});page.screenshot(path=str(OUT/'mobile.png'),full_page=True)
