@@ -1,6 +1,6 @@
 # TradeDesk
 
-Current Schwab-only work supersedes the earlier SDK-email stop: owned native-Windows bootstrap/manual renewal is implemented and mocked-tested; real credentials/OAuth/provider execution remains pending action-time approval. Exact owned targets and handoff are in RUNBOOK and docs/SCHWAB_CONNECTION.md. No keyring/legacy environment is needed. User-attested separate-drive backup was not independently inspected here and does not authorize deletion.
+Current Schwab-only work supersedes the earlier SDK-email stop: owned native-Windows bootstrap/manual renewal is implemented and mocked-tested; real credentials/OAuth/provider execution remains pending action-time approval. Auth persistence now uses one coherent owned oauth_token bundle; all consumers enforce binding and hidden prompts fail closed. Exact owned target and handoff are in RUNBOOK and docs/SCHWAB_CONNECTION.md. No keyring/legacy environment is needed. User-attested separate-drive backup was not independently inspected here and does not authorize deletion.
 
 Local Windows data-only desk combining charts and independently installed tools.
 This new scope explicitly includes candles; V3's companion-only/no-candles boundary does not carry over.

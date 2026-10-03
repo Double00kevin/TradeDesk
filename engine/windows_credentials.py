@@ -14,7 +14,7 @@ class CREDENTIAL(ctypes.Structure):
         ('AttributeCount',wintypes.DWORD),('Attributes',ctypes.c_void_p),('TargetAlias',wintypes.LPWSTR),('UserName',wintypes.LPWSTR)]
 
 def target(service,entry):
-    if service != NEW_SERVICE or entry not in ('client_config',TOKEN_ENTRY):
+    if service != NEW_SERVICE or entry != TOKEN_ENTRY:
         raise CredentialFailure('owned-credential-target-required')
     return service+'/'+entry
 

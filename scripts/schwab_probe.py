@@ -6,7 +6,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from engine.schwab_auth import NEW_SERVICE,TOKEN_ENTRY
-from engine.schwab_oauth import windows_store
+from engine.schwab_oauth import windows_store,read_owned_token
 from engine.schwab_rest import MarketDataRest, failure_category, quote_freshness
 
 def history_summary(rows, start, end):
@@ -64,10 +64,9 @@ def main():
     complete = False
     try:
         store = windows_store()
-        raw = store.get_password(NEW_SERVICE,TOKEN_ENTRY)
-        stored = json.loads(raw) if raw else {}
+        stored = read_owned_token(store)
         expiry = datetime.fromisoformat(stored['expires_at']) if stored else None
-        report['auth'] = {'present': bool(raw), 'expiresAt': expiry.isoformat() if expiry else None}
+        report['auth'] = {'present': bool(stored), 'expiresAt': expiry.isoformat() if expiry else None}
         if expiry is None or expiry <= datetime.now(timezone.utc) + timedelta(seconds=60):
             report['gate'] = 'existing-access-token-unavailable-or-expired; operator auth action required; no refresh performed'
             report['failureCategory'] = 'auth'

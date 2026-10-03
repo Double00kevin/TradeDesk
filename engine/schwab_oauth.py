@@ -10,7 +10,6 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlencode, urlsplit
 from .schwab_auth import AuthPlan, NEW_SERVICE, TOKEN_ENTRY
 
-CLIENT_ENTRY = 'client_config'
 TOKEN_URL = 'https://api.schwabapi.com/v1/oauth/token'
 MAX_TOKEN_BYTES = 65536
 
@@ -93,26 +92,21 @@ def bootstrap(config, returned, state, store, post=token_post, now=None):
     code=callback_code(returned,config['redirect_uri'],state)
     token=normalized_token(post(config,plan.token_request(code=code)),now or datetime.now(timezone.utc))
     token['client_config_sha256']=config_hash(config)
-    # Config may remain after a second-entry write failure; report failure, never claim completion.
+    token['client_config']=config
     validate_scope(config,token)
     validate_storage_size(config,token)
-    store.set_password(NEW_SERVICE,CLIENT_ENTRY,json.dumps(config))
     store.set_password(NEW_SERVICE,TOKEN_ENTRY,json.dumps(token))
     return {'status':'stored','expiresAt':token['expires_at'],'scope':token['scope']}
 
 def renew(store, post=token_post, now=None):
-    try:
-        config=json.loads(store.get_password(NEW_SERVICE,CLIENT_ENTRY) or '{}')
-        previous=json.loads(store.get_password(NEW_SERVICE,TOKEN_ENTRY) or '{}')
-    except Exception:
-        raise AuthFailure('owned-credential-read-failed') from None
+    previous=read_owned_token(store)
+    config=previous['client_config']
     plan=validate_config(config)
-    if previous.get('client_config_sha256')!=config_hash(config):
-        raise AuthFailure('owned-client-token-binding-mismatch')
     refresh=previous.get('refresh_token')
     if not isinstance(refresh,str) or not refresh: raise AuthFailure('owned-refresh-unavailable')
     token=normalized_token(post(config,plan.token_request(refresh_token=refresh)),now or datetime.now(timezone.utc),previous)
     token['client_config_sha256']=config_hash(config)
+    token['client_config']=config
     validate_scope(config,token)
     validate_storage_size(config,token)
     store.set_password(NEW_SERVICE,TOKEN_ENTRY,json.dumps(token))
@@ -137,3 +131,21 @@ def validate_storage_size(config,token):
 
 def config_hash(config):
     return hashlib.sha256(json.dumps(config,sort_keys=True,separators=(',',':')).encode('utf-8')).hexdigest()
+
+
+def read_owned_token(store):
+    try:
+        token=json.loads(store.get_password(NEW_SERVICE,TOKEN_ENTRY) or '{}')
+        if not isinstance(token,dict):raise ValueError()
+        config=token['client_config']
+        validate_config(config)
+        if token.get('client_config_sha256')!=config_hash(config):
+            raise AuthFailure('owned-client-token-binding-mismatch')
+        validate_scope(config,token)
+        if not isinstance(token.get('access_token'),str) or not token['access_token']:
+            raise ValueError()
+        expiry=datetime.fromisoformat(token['expires_at'])
+        if expiry.tzinfo is None:raise ValueError()
+        return token
+    except AuthFailure:raise
+    except Exception:raise AuthFailure('owned-credential-invalid-or-unavailable') from None

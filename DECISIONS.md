@@ -1,6 +1,6 @@
 # Decisions and provenance
 
-Current Schwab-only work supersedes the earlier SDK-email stop: owned native-Windows bootstrap/manual renewal is implemented and mocked-tested; real credentials/OAuth/provider execution remains pending action-time approval. Exact owned targets and handoff are in RUNBOOK and docs/SCHWAB_CONNECTION.md. No keyring/legacy environment is needed. User-attested separate-drive backup was not independently inspected here and does not authorize deletion.
+Current Schwab-only work supersedes the earlier SDK-email stop: owned native-Windows bootstrap/manual renewal is implemented and mocked-tested; real credentials/OAuth/provider execution remains pending action-time approval. Auth persistence now uses one coherent owned oauth_token bundle; all consumers enforce binding and hidden prompts fail closed. Exact owned target and handoff are in RUNBOOK and docs/SCHWAB_CONNECTION.md. No keyring/legacy environment is needed. User-attested separate-drive backup was not independently inspected here and does not authorize deletion.
 
 - Independent local Git repository at C:\Users\doubl\Projects\TradeDesk. V2/V3 stay in place; no remotes or cutover.
 - Pin V2 source to 54bfd8178b4249c6d47d4638c5d31fa783601bdc and V3 source to 6be0e858c71ae84c5391f9ca5ec4e761b98ca7b4 (rechecked before implementation).

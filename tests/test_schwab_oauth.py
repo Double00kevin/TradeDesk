@@ -4,7 +4,7 @@ from datetime import datetime,timezone
 from unittest.mock import patch
 from urllib.parse import parse_qs
 from engine.schwab_auth import NEW_SERVICE,TOKEN_ENTRY
-from engine.schwab_oauth import (CLIENT_ENTRY,AuthFailure,validate_config,callback_code,
+from engine.schwab_oauth import (AuthFailure,validate_config,callback_code,
     normalized_token,bootstrap,renew,token_post,TOKEN_URL,RejectRedirect)
 
 CONFIG=dict(client_id='mock-client',client_secret='mock-secret',redirect_uri='https://127.0.0.1:8182/callback',scopes='')
@@ -26,7 +26,7 @@ class OAuthTests(unittest.TestCase):
         def post(config,form):calls.append((config,form));return RESPONSE
         result=bootstrap(CONFIG,CALLBACK,STATE,store,post,NOW)
         self.assertEqual(calls,[(CONFIG,{'grant_type':'authorization_code','code':'mock-code@','redirect_uri':CONFIG['redirect_uri']})])
-        self.assertEqual(store.writes,[CLIENT_ENTRY,TOKEN_ENTRY])
+        self.assertEqual(store.writes,[TOKEN_ENTRY])
         self.assertEqual(result['expiresAt'],'2026-10-03T20:30:00+00:00')
         self.assertEqual(json.loads(store.values[TOKEN_ENTRY])['refresh_token'],'mock-refresh')
     def test_renew_rotated_and_omitted_refresh(self):
@@ -98,11 +98,11 @@ class OAuthTests(unittest.TestCase):
         def hidden(prompt):return returned(prompt) if 'callback' in prompt else next(values)
         def exchange(config,callback,state,credential_store):
             return bootstrap(config,callback,state,credential_store,lambda *_:RESPONSE,NOW)
-        with tempfile.TemporaryDirectory() as directory,patch.object(schwab_auth,'ROOT',__import__('pathlib').Path(directory)),patch.object(schwab_auth,'windows_store',return_value=store),patch.object(schwab_auth,'bootstrap',side_effect=exchange),patch.object(schwab_auth.getpass,'getpass',side_effect=hidden),patch('builtins.input',side_effect=['MARKET-DATA-ONLY',CONFIG['redirect_uri'],'']),patch('sys.argv',['auth','bootstrap','--approved']),contextlib.redirect_stdout(printed):
+        with tempfile.TemporaryDirectory() as directory,patch.object(schwab_auth,'ROOT',__import__('pathlib').Path(directory)),patch.object(schwab_auth,'windows_store',return_value=store),patch.object(schwab_auth,'bootstrap',side_effect=exchange),patch.object(schwab_auth,'hidden_input',side_effect=hidden),patch('builtins.input',side_effect=['MARKET-DATA-ONLY',CONFIG['redirect_uri'],'']),patch('sys.argv',['auth','bootstrap','--approved']),contextlib.redirect_stdout(printed):
             self.assertEqual(schwab_auth.main(),0)
         for secret in ('mock-secret','mock-code','mock-access','mock-refresh'):
             self.assertNotIn(secret,printed.getvalue())
-        self.assertEqual(store.writes,[CLIENT_ENTRY,TOKEN_ENTRY])
+        self.assertEqual(store.writes,[TOKEN_ENTRY])
 
     def test_overlarge_secret_response_refused_before_writes(self):
         store=Store()
@@ -111,7 +111,62 @@ class OAuthTests(unittest.TestCase):
 
     def test_partial_client_change_cannot_send_mismatched_refresh(self):
         store=Store();bootstrap(CONFIG,CALLBACK,STATE,store,lambda *_:RESPONSE,NOW)
-        store.values[CLIENT_ENTRY]=json.dumps({**CONFIG,'client_id':'different-client'})
+        token=json.loads(store.values[TOKEN_ENTRY]);token['client_config']['client_id']='different-client';store.values[TOKEN_ENTRY]=json.dumps(token)
         post=__import__('unittest.mock',fromlist=['Mock']).Mock()
         with self.assertRaises(AuthFailure):renew(store,post,NOW)
+        post.assert_not_called()
+
+    def test_hidden_input_refuses_redirected_stdio_before_read(self):
+        from scripts import schwab_auth
+        for which in ('stdin','stdout'):
+            with patch.object(schwab_auth.sys.stdin,'isatty',return_value=which!='stdin'),patch.object(schwab_auth.sys.stdout,'isatty',return_value=which!='stdout'),patch.object(schwab_auth.getpass,'getpass') as hidden:
+                with self.assertRaises(RuntimeError):schwab_auth.hidden_input('hidden: ')
+                hidden.assert_not_called()
+
+    def test_getpass_warning_raises_before_fallback_read(self):
+        from scripts import schwab_auth
+        import warnings,getpass
+        fallback=__import__('unittest.mock',fromlist=['Mock']).Mock()
+        def unavailable(prompt):
+            warnings.warn('hidden input unavailable',getpass.GetPassWarning)
+            return fallback()
+        with patch.object(schwab_auth.sys.stdin,'isatty',return_value=True),patch.object(schwab_auth.sys.stdout,'isatty',return_value=True),patch.object(schwab_auth.getpass,'getpass',side_effect=unavailable):
+            with self.assertRaises(getpass.GetPassWarning):schwab_auth.hidden_input('hidden: ')
+        fallback.assert_not_called()
+
+    def test_single_bundle_write_failure_keeps_pair_and_retry_replaces_pair(self):
+        from engine.schwab_oauth import read_owned_token
+        store=Store();bootstrap(CONFIG,CALLBACK,STATE,store,lambda *_:RESPONSE,NOW)
+        before=dict(store.values);original=store.set_password
+        with patch.object(store,'set_password',side_effect=OSError('synthetic-write-failure')):
+            with self.assertRaises(OSError):bootstrap({**CONFIG,'client_id':'replacement-client'},CALLBACK,STATE,store,lambda *_:{**RESPONSE,'access_token':'replacement-access'},NOW)
+            with self.assertRaises(OSError):renew(store,lambda *_:{**RESPONSE,'refresh_token':'replacement-refresh'},NOW)
+        self.assertEqual(store.values,before)
+        self.assertEqual(read_owned_token(store)['client_config'],CONFIG)
+        bootstrap({**CONFIG,'client_id':'replacement-client'},CALLBACK,STATE,store,lambda *_:{**RESPONSE,'access_token':'replacement-access'},NOW)
+        pair=read_owned_token(store)
+        self.assertEqual(pair['client_config']['client_id'],'replacement-client')
+        self.assertEqual(pair['access_token'],'replacement-access')
+        self.assertEqual(set(store.values),{TOKEN_ENTRY})
+        self.assertEqual(store.writes,[TOKEN_ENTRY,TOKEN_ENTRY])
+
+    def test_all_consumers_reject_old_unbound_token_before_rest_client(self):
+        import contextlib,io,tempfile
+        from pathlib import Path
+        from scripts import capture_schwab,schwab_probe
+        old=Store();old.values[TOKEN_ENTRY]=json.dumps({'access_token':'old-mock-access','expires_at':'2099-01-01T00:00:00+00:00'})
+        for module in (capture_schwab,schwab_probe):
+            with self.subTest(module=module.__name__),tempfile.TemporaryDirectory() as directory:
+                fake_path=Path(directory)
+                patches=[patch.object(module,'windows_store',return_value=old),patch.object(module,'MarketDataRest')]
+                with patches[0],patches[1] as rest,patch('sys.argv',['consumer']),contextlib.redirect_stdout(io.StringIO()):
+                    if module is capture_schwab:
+                        with patch.object(module,'ROOT',fake_path),patch.object(module,'RUNTIME',fake_path/'runtime'):
+                            self.assertEqual(module.main(),2)
+                    else:
+                        with patch.object(module,'__file__',str(fake_path/'scripts/schwab_probe.py')):
+                            self.assertEqual(module.main(),2)
+                    rest.assert_not_called()
+        post=__import__('unittest.mock',fromlist=['Mock']).Mock()
+        with self.assertRaises(AuthFailure):renew(old,post,NOW)
         post.assert_not_called()

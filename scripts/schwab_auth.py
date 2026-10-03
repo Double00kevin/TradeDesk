@@ -4,11 +4,20 @@ import getpass
 import json
 import secrets
 import sys
+import warnings
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from engine.schwab_oauth import validate_config, bootstrap, renew, windows_store
 from engine.schwab_capture import manual_owner
 ROOT=Path(__file__).resolve().parents[1]
+
+def hidden_input(prompt):
+    # getpass can otherwise warn and read echoed stdin. Convert that warning before fallback input.
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise RuntimeError('interactive-hidden-console-required')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error',getpass.GetPassWarning)
+        return getpass.getpass(prompt)
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -26,15 +35,15 @@ def main():
                 print('Confirm app permissions in Schwab Developer Portal. If new terms or unwanted permissions appear, cancel before consent.')
                 if input('Type MARKET-DATA-ONLY to confirm this app permission review: ') != 'MARKET-DATA-ONLY':
                     raise RuntimeError('permission-review-required')
-                config={'client_id':getpass.getpass('Registered app client ID (hidden): '),
-                    'client_secret':getpass.getpass('Registered app client secret (hidden): '),
+                config={'client_id':hidden_input('Registered app client ID (hidden): '),
+                    'client_secret':hidden_input('Registered app client secret (hidden): '),
                     'redirect_uri':input('Exact registered HTTPS 127.0.0.1 callback URL: ').strip(),
                     'scopes':input('Portal-confirmed scope string (blank uses registered app permissions): ').strip()}
                 plan=validate_config(config);state=secrets.token_urlsafe(32)
                 print('No callback listener is started. Open this authorization URL in your browser:')
                 print(plan.authorization_url(state))
                 print('After consent, the loopback page may fail to load. Paste its full address below locally; never into chat.')
-                returned=getpass.getpass('Full returned callback URL (hidden): ')
+                returned=hidden_input('Full returned callback URL (hidden): ')
                 report=bootstrap(config,returned,state,store)
             else:
                 report=renew(store)
@@ -42,6 +51,6 @@ def main():
         print(json.dumps({'status':report['status'],'expiresAt':report['expiresAt'],'service':'com.tradedesk.local.schwab'}))
         return 0
     except (Exception,KeyboardInterrupt):
-        print('Blocked: auth action failed or cancelled. No retry. Existing token may remain; config can persist after a partial credential-write failure. No secret details retained.')
+        print('Blocked: auth action failed or cancelled. No retry. The single owned credential bundle is replaced only after validation; storage failure is not reported as success. No secret details retained.')
         return 2
 if __name__=='__main__':sys.exit(main())

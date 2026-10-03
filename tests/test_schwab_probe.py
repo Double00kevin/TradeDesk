@@ -10,6 +10,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 from engine.schwab_rest import MarketDataRest, SafeFailure
+from engine.schwab_oauth import config_hash
 
 ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026,10,3,18,tzinfo=timezone.utc)
@@ -21,7 +22,8 @@ class ProbeTests(unittest.TestCase):
         return module
     def run_probe(self, factory, *, expiry='2099-01-01T00:00:00+00:00', args=None):
         module=self.module()
-        fake=types.SimpleNamespace(get_password=lambda *a:json.dumps({'access_token':'SYNTHETIC_ONLY','expires_at':expiry}))
+        config=dict(client_id='mock-client',client_secret='mock-secret',redirect_uri='https://127.0.0.1/callback',scopes='')
+        fake=types.SimpleNamespace(get_password=lambda *a:json.dumps({'access_token':'SYNTHETIC_ONLY','expires_at':expiry,'client_config':config,'client_config_sha256':config_hash(config),'scope':None}))
         with tempfile.TemporaryDirectory() as directory:
             module.__file__=str(Path(directory)/'scripts/schwab_probe.py')
             with patch.object(module,'windows_store',return_value=fake),patch.object(module,'MarketDataRest',factory),patch.object(sys,'argv',['probe',*(args or [])]),contextlib.redirect_stdout(io.StringIO()) as printed:

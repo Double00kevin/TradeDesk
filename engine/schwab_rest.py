@@ -7,6 +7,7 @@ import urllib.error
 from datetime import datetime, timezone, timedelta
 from .provider_schemas import schwab_quote, schwab_history, schwab_chain, schwab_http_status, SchemaError
 from .adapters import TransportFailure
+from .schwab_oauth import AuthFailure
 
 BASE = 'https://api.schwabapi.com'
 MAX_BYTES = 8 * 1024 * 1024
@@ -17,6 +18,7 @@ class SafeFailure(Exception):
         super().__init__(code)
 
 def failure_category(error):
+    if isinstance(error,AuthFailure): return 'auth'
     code = error.code if isinstance(error, SafeFailure) else None
     if code in ('http-401', 'auth', 'invalid-auth-context'):
         return 'auth'
