@@ -1,5 +1,36 @@
 # Finite market-data capture and offline chart loading
 
+## Owned bootstrap success and current verification boundary - 2026-10-04
+
+User reported at 00:17 UTC that local owned bootstrap returned stored, expiresAt 2026-10-04T00:46:50.724023+00:00, service com.tradedesk.local.schwab. At 00:18:16.142511 UTC this implementation locally read only the owned native bundle and verified structure, exact client-config binding, access/refresh token presence, exact https://127.0.0.1:8182 redirect, empty requested-scope field and an access expiry with more than the 60-second safety margin. Expiry matched the user report. Output includes booleans/timestamps only, no secret/client/token/callback-state values. Network socket construction and credential writes were denied in that check; providerCalls=0, refreshCalls=0, credentialWrites=0, legacyReads=0. Evidence: output/schwab-auth/local-status.json. This proves local availability/read compatibility at that instant, not future validity or provider market-data/renewal acceptance.
+
+Current consumers import project-owned OAuth/native storage and validate the single owned com.tradedesk.local.schwab/oauth_token bundle. No legacy path/helper/environment/config/keyring fallback exists in those consumers. User bootstrap success supersedes prior unconfigured statements below; those checkpoints remain historical. Saved Schwab capture and finite manual quote/history/options routes are owned, but no new-provider market-data call or refresh was performed in this verification. Earlier REST evidence used the prior namespace and does not certify this newly issued grant.
+
+Smallest next user-operated provider check, after explicit authorization, is ONE SPY quote GET to https://api.schwabapi.com/marketdata/v1/quotes?symbols=SPY&fields=quote, using the owned access token. From this repository in PowerShell:
+
+```powershell
+@'
+import json, sys
+from datetime import datetime, timezone, timedelta
+from engine.schwab_oauth import read_owned_token, windows_store
+from engine.schwab_rest import MarketDataRest, SafeFailure, failure_category
+try:
+    token = read_owned_token(windows_store())
+    if datetime.fromisoformat(token['expires_at']) <= datetime.now(timezone.utc) + timedelta(seconds=60):
+        raise SafeFailure('auth')
+    result = MarketDataRest(token['access_token'], max_requests=1).request('quote', 'SPY')
+    print(json.dumps({'status':'quote-parsed','symbol':'SPY','httpStatus':result['httpStatus'],'rowCount':len(result['rows'])}))
+except Exception as error:
+    print(json.dumps({'status':'blocked','failureCategory':failure_category(error)}))
+    sys.exit(2)
+'@ | py -B -
+```
+
+This command reads only the owned bundle, enforces binding/expiry and a one-request adapter budget, and prints only parsed status/symbol/HTTP status/row count or sanitized failure category. Zero provider requests if local checks fail; otherwise one GET maximum, no retries, redirect following, proxy inheritance, refresh, credential writes, market-data persistence, subscriptions or account/order calls. It has NOT been executed here; syntax checked only. Expiry is time-sensitive: after 00:45:50.724023 UTC this grant fails the 60-second margin; a later check may need separately approved manual renewal, whose actual acceptance remains outstanding. No automatic renewal.
+
+After a successful quote check, the existing py -B scripts/schwab_probe.py is a broader maximum-six-call check: QQQ/SPY each GET /marketdata/v1/quotes, /marketdata/v1/pricehistory and /marketdata/v1/chains, with bounded two-day history/45-day options selection and sanitized local report persistence. py -B scripts/capture_schwab.py uses the same maximum six endpoints and additionally commits owned normalized capture/latest state and chart exports under runtime/schwab. Both need separately authorized user invocation; neither refreshes credentials. Real owned-grant REST/capture and manual renewal acceptance remain pending. Sunday UTC/Saturday local REST data does not prove streaming, market-open freshness, full-session/extended-hours completeness or candle finality. No Rithmic/feed/schedule/permission change/deletion/push follows from bootstrap success.
+
+
 ## Local pre-browser failure diagnosis and safe preflight - 2026-10-03
 
 Reported user bootstrap stopped after the callback prompt and before the authorization URL. That position is before provider requests/credential reads or writes, callback listener, browser launch or returned-code handling: this custom CLI does not launch/probe a local HTTPS server or launch a browser at all. The original generic exception catch destroyed the exact cause. Valid synthetic app credentials plus a blank callback entry reproduce successfully through the actual CLI and mocked exchange. Therefore the exact registered callback/default is not a reproduced cause; entered values are unknown and were not inspected. No provider rejection can be inferred. The remaining local possibilities at that point are callback input completion, client/config validation or authorization-plan/state generation. New diagnostics identify the exact allowlisted stage/category without printing exception/value/URL/state details.
@@ -28,7 +59,7 @@ After approved setup, separately approve the finite auth-check and six-call REST
 
 
 
-The manual script captures QQQ/SPY quote, equity-minute history and options in at most six GETs, then exits. Current manual code targets the new-app Credential Manager namespace only; no entry was configured/copied/read here, so new capture remains blocked pending approved setup. No refresh, credential migration, startup service, subscription or provider import in the hub/browser. Provider use separately needs independently installed keyring and an approved new-app credential entry; offline export needs neither. No V2 application worker is started.
+The manual script captures QQQ/SPY quote, equity-minute history and options in at most six GETs, then exits. Current manual code targets only the owned native credential bundle; user bootstrap succeeded and local read validation passed, while new capture still needs separately authorized provider acceptance. No refresh, credential migration, startup service, subscription or provider import in the hub/browser. Provider use needs the owned bundle and action-time authorization, with no keyring package; offline export needs no credential access. No V2 application worker is started.
 
 ```powershell
 py -B scripts/capture_schwab.py
@@ -68,7 +99,7 @@ Primary archive: `C:\Users\doubl\Projects\TradeDesk\runtime\preservation\archive
 
 Both copies are separate ordinary byte copies on the SAME C: physical disk, with no symlinks/hardlinks or old-directory fallback. They survive loss of a legacy directory and primary-directory mistakes, but do not protect against C: disk/host failure. Approximately 182.63 GB remained free at final machine audit. A separately approved other-device/offline backup and independent review remain required before any later deletion decision; legacy deletion is NOT authorized or ready.
 
-The new manual auth target is `com.tradedesk.local.schwab` / `oauth_token` in source code only. No entry/client/redirect/scope/secret was read, created, copied or configured; no fallback to the old Credential Manager namespace remains. `engine/schwab_auth.py` builds only explicit auth plans/forms and refuses execution. Existing saved Schwab export remains offline. Provider use is blocked until separately approved new-app credential/app setup, reviewed renewal IO and action-time authorization; the helper is not a completed live OAuth integration.
+The owned native credential target is `com.tradedesk.local.schwab/oauth_token`. User bootstrap reported success at 2026-10-04 00:17 UTC, and read-only local validation confirmed its coherent bundle/binding at 00:18:16 UTC with expiry 00:46:50.724023 UTC. No old Credential Manager fallback or keyring dependency remains. The pure AuthPlan still refuses implicit execution; explicit owned bootstrap/renewal is separate. Saved Schwab export remains offline. Actual new-grant market-data/capture and renewal acceptance remain pending separately authorized user verification; this status check made no provider/refresh call or credential write. Expiry was valid only as observed, not a future access guarantee.
 
 User reports the Rithmic SDK request has been sent; awaiting the email reply. Phidias plugin is the preferred integration route to evaluate after the SDK/rights reply, not a deployed/verified integration. Existing async-rithmic 1.6.6 work is offline mock/schema evidence only. STOP for today after documentation, local commit and independent-review handoff. Do not start providers, install feeds/schedules, spend credits, renew credentials, publish/push or delete anything as a follow-up to preservation.
 
