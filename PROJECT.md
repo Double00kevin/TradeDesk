@@ -1,5 +1,17 @@
 # TradeDesk
 
+<a id="current-scope"></a>
+## Current scope - 2026-10-05 Central
+
+[STATUS is the single current state/backlog](STATUS.md#current-state). The original Phases 0-2 heading below also described later Phase 3 features; use [the milestone matrix](STATUS.md#phase-boundaries): 0-2 offline chart/tool lifecycle, 3 comparisons/analytics/drawings/watchlist/layouts, 4 offline adapters/recorder/simulated recovery/diagnostics. Completion is bounded offline acceptance, not provider/session/live certification. [DASHBOARD_DESIGN](docs/DASHBOARD_DESIGN.md) owns baseline/rules/features/roadmap/acceptance; [DASHBOARD_RESEARCH](docs/DASHBOARD_RESEARCH.md) owns sources/raw brainstorming/questions.
+
+October 5 approval permits documentation reconciliation/two new dashboard docs and future-slice tracking only. [Provider boundary](STATUS.md#provider-boundary) distinguishes accepted bootstrap/pre-renewal quote/manual renewal from pending broader checks. [Backup/review state](STATUS.md#preservation-boundary) accepts the personally verified additional-drive copy. Rithmic SDK wait remains; GitHub deferred. Preserved archives are not bulk chart ingestion. No code/provider/credential/server/push/deletion/commit action in this slice.
+
+Current resume: independent read-only documentation review, then user review. Each [backlog slice](STATUS.md#current-backlog), provider verification, archive intake and retention/deletion decision needs explicit scoped approval. Historical resume checklist below is not a command queue.
+
+
+> Historical (as of 2026-10-04), superseded by [current replacement](STATUS.md#provider-boundary). Original report below is dated evidence, not current token validity or renewed authorization.
+
 ## Current owned Schwab acceptance and stop point - 2026-10-04
 
 User-operated owned bootstrap succeeded at 00:17 UTC; one SPY REST quote parsed at 00:30 UTC (HTTP 200, rowCount 1); explicit manual renewal succeeded at 00:31 UTC with expiresAt 2026-10-04T01:01:07.769632+00:00 and service com.tradedesk.local.schwab. Read-only local validation at 00:32:30.529694 UTC confirmed the saved renewed bundle, exact expiry, client-config binding, access/refresh token presence, verified HTTPS callback and omitted request scope. No values were exposed; socket construction and credential writes were denied. This implementation performed zero provider/refresh calls or credential writes. Evidence is user-quote-result.json, user-renewal-result.json and post-renewal-local-status.json under ignored output/schwab-auth.
@@ -14,15 +26,21 @@ Current Schwab-only work supersedes the earlier SDK-email stop: owned native-Win
 Local Windows data-only desk combining charts and independently installed tools.
 This new scope explicitly includes candles; V3's companion-only/no-candles boundary does not carry over.
 
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#phase-boundaries). Original heading groups later Phase 3 features under Phases 0-2; the replacement separates implementation from acceptance.
+
 ## Approved current release: Phases 0–2
 
 An offline primary chart plus up to two independent comparison charts for recorded NQ, ES, QQQ and SPY, minute-bar replay, source/time/quality and gaps, timeframe OHLCV/SMA 10, saved GEX/options and ETF-to-futures projections, approximate volume profile/session levels, honest known/unknown delta-CVD, scoped persistent horizontal/trend drawings, configurable watchlist and named local layouts. Trusted local tool catalog; independently build/install/configure/update/remove/rollback a session-summary tool without rebuilding the host or restarting its hub. Source repositories and operating feeds remain untouched.
 
 Finished means the offline fixture can recover consistently, deterministic expectations pass, Windows browser interactions pass, and the independent tool milestone has measured host-build and process evidence. A small recorded slice is not a full recorded session or tick replay.
 
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#phase-boundaries). Chart/layout/watchlist portions below are now implemented offline. Full-session/provider ownership/cutover and unimplemented confluence remain separate future scope.
+
 ## Later combined first usable release
 
 Two or three NQ/ES/equity charts, GEX/options overlays, watchlist/confluence, persisted layouts, honest freshness and verdicts; independently installed tools; one owner per provider; full cash-session acceptance and authorized rollback/cutover.
+
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). This initial release exclusion list predates separately authorized historical Schwab calls. October 5 approval is docs only; current operational gates remain in STATUS.
 
 ## Outside this approval
 
@@ -40,11 +58,15 @@ User approved bounded Schwab REST market-data calls using existing operational a
 
 One owned NQZ6/ESZ6 September 23-24 archival sample is now separately stored/replayed in TradeDesk. Separate Databento cash/Rithmic overnight observations, source hashes/commit, raw DBN/CSV lineage, overlap/conflicts and explicit missing periods; completion/session/depth truth withheld. No bulk migration, auth/provider calls or legacy deletion authorization. Ordinary startup/export is independent of old directories/environments. docs/HISTORY_SAMPLE.md records runnable instructions, guarded acceptance and remaining full-data/auth preservation blockers.
 
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). This checkpoint/checklist is superseded; use current provider/backup/approval boundaries instead of repeating its setup steps.
+
 ## Current verified state and today's stop point - 2026-10-03
 
 Offline operation uses TradeDesk-owned code, runtime and independently installed Node/Python. The reviewed chart intake remains a bounded NQZ6/ESZ6 sample (3420 observations); broader market archives are preserved separately and have NOT been bulk-ingested. No continuous/live provider, full CME/session/finality, tick/depth replay or broker/order acceptance is claimed.
 
 Primary archive: `C:\Users\doubl\Projects\TradeDesk\runtime\preservation\archive`. Separate recovery copy: `C:\Users\doubl\Documents\TradeDesk-Backups\2026-10-03`. Each completed manifest contains 6467 entries referencing 6309 unique objects, 57452980674 bytes (57.45 decimal GB): 6325 selected legacy market-data entries, 113 minimal source/commit/tree provenance entries and 29 owned offline-runtime entries. Forty-three legacy SQLite entries plus two owned SQLite stores reopen with recorded table counts; raw objects and both manifests are hash-verified. There are 74 explicitly excluded coordination/empty/nonmarket files inside selected scopes and zero validation refusals. Source config, .env, tokens, credentials, logs, environments, private journal/general report trees and V3 run-health/locks were outside the preservation selection. This is not an unrestricted backup of every old directory.
+
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#preservation-boundary). These two named C: copies retain their historical verification facts. User personally verified an additional other-drive copy October 3 at 22:58 UTC; no creation/reverification task remains. Auth/setup clauses below are superseded by the current provider boundary.
 
 Both copies are separate ordinary byte copies on the SAME C: physical disk, with no symlinks/hardlinks or old-directory fallback. They survive loss of a legacy directory and primary-directory mistakes, but do not protect against C: disk/host failure. Approximately 182.63 GB remained free at final machine audit. A separately approved other-device/offline backup and independent review remain required before any later deletion decision; legacy deletion is NOT authorized or ready.
 
@@ -52,11 +74,19 @@ The owned native credential target is `com.tradedesk.local.schwab/oauth_token`. 
 
 User reports the Rithmic SDK request has been sent; awaiting the email reply. Phidias plugin is the preferred integration route to evaluate after the SDK/rights reply, not a deployed/verified integration. Existing async-rithmic 1.6.6 work is offline mock/schema evidence only. STOP for today after documentation, local commit and independent-review handoff. Do not start providers, install feeds/schedules, spend credits, renew credentials, publish/push or delete anything as a follow-up to preservation.
 
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). This checkpoint/checklist is superseded; use current provider/backup/approval boundaries instead of repeating its setup steps.
+
 ### Next resume checklist
+
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#preservation-boundary). Bounded preservation review already accepted; retain originals and resolve remaining retention/deletion-policy questions separately.
 
 1. Complete independent review of the preservation manifest, WAL-aware snapshots, restore checks, code and documentation; retain originals meanwhile.
 2. Wait for the Rithmic SDK email; inspect license/redistribution rights, supported depth/history/MBO schemas and data-only isolation. Evaluate the user's preferred Phidias route without assuming availability or entitlements.
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#preservation-boundary). User personally verified the extra-drive copy at October 3 22:58 UTC; do not repeat its creation or demand reverification.
+
 3. Decide a different-device/offline recovery destination and explicitly approve its copy; today's C: recovery directory is not disaster protection.
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#provider-boundary). Owned namespace/native storage/bootstrap/quote/manual renewal now have bounded acceptance. No keyring prerequisite or repeated setup is prescribed; future calls/renewal remain separately authorized.
+
 4. If Schwab access is needed, approve a bounded new-app setup: identify registered client/redirect/scopes, independently install keyring if necessary, decide credential namespace/lifecycle and explicitly authorize secret read/copy/new grant/refresh/persistence. Implement/review IO before any action-time auth call. No such approval or migration occurred today.
 5. Review any further chart ingestion separately by contract, schema, timestamp/units, finality, overlap/conflicts and source completeness. Preserved depth/MBO rows do not automatically enable a DOM or prove a complete session.
 6. Only after preservation/auth/source exclusions and independent review are resolved may the user decide separately about legacy deletion. No deletion step is scheduled or automatic.

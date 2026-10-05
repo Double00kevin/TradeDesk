@@ -1,3 +1,85 @@
+# Current status - 2026-10-05 Central
+
+<a id="current-state"></a>
+## Current state and documentation ownership
+
+Date: 2026-10-05 America/Chicago (Central). This is the single current status; dated checkpoints below retain original wording/evidence. PROJECT owns scope, DECISIONS owns choices/provenance, RUNBOOK owns operations/job registry, [DASHBOARD_DESIGN](docs/DASHBOARD_DESIGN.md) owns baseline/rules/features/roadmap/acceptance, and [DASHBOARD_RESEARCH](docs/DASHBOARD_RESEARCH.md) owns dated sources/raw notes/open questions. Feature entries link research IDs; implementation approval must name the particular slice. The runtime tool catalog is separate from the product feature inventory.
+
+October 5 approval covers documentation reconciliation, exactly those two new documents, and future-slice tracking. No code/package changes, provider calls, credential work, servers, pushes, deletions or commits in this slice. GitHub/remote setup/publication remains deferred; no remote is configured. Next: independent read-only review, then stop for user review. No automatic backlog implementation.
+
+<a id="phase-boundaries"></a>
+### Implementation and acceptance boundaries
+
+| Milestone | Implemented / dated evidence | Remaining boundary |
+|---|---|---|
+| Phases 0-2 | Offline chart/replay/fixture recovery and independent trusted tool installation/update/rollback | Bounded fixtures/offline interactions; not full-session/tick/live acceptance |
+| Phase 3 | Primary plus two comparison charts, saved legacy GEX/projection context, approximate profile/slice levels/known CVD, comparison drawings, watchlist and named layouts | Saved-map scope, unknown OI/quote timing/aggressor volume; no full-session/depth/live certification |
+| Phase 4 | Injectable offline provider-schema/SDK mocks, durable recorder/reprocessor, simulated recovery and saved diagnostics | Offline implementation acceptance only; actual transport/schema/session/recovery/entitlements pending |
+| Manual prep/review | NQ/ES/QQQ/SPY cash-reference prep and separate generated reviews; synthetic completed examples | Recorded archival finality unverified; full CME calendar/overnight and recorded EM/projection acceptance absent |
+| Owned recorded intake/preservation | Bounded four-dataset/3420-observation history sample, saved Schwab REST browsing and accepted scoped archive/restore review | Preserved archives not bulk-ingested; no tick/depth reconstruction or deletion readiness |
+
+[Design baseline](docs/DASHBOARD_DESIGN.md#baseline) maps current UI to source. Historical test counts/hashes below are evidence at their checkpoints, not checks rerun today. [Time semantics](DECISIONS.md#time-semantics) distinguish navigation from completed availability.
+
+<a id="provider-boundary"></a>
+### Provider and authorization boundary
+
+Owned Schwab bootstrap was user-operated at 2026-10-04 00:17 UTC; one pre-renewal SPY REST quote parsed at 00:30 UTC (HTTP 200, one row); explicit user renewal succeeded at 00:31 UTC. Local readback at 00:32:30.529694 UTC confirmed saved binding/token presence and reported expiry 2026-10-04T01:01:07.769632+00:00. This is historical bounded user-operated acceptance and local persistence/read compatibility, not a current token-validity promise. Current consumers use only owned native com.tradedesk.local.schwab/oauth_token; no legacy namespace/helper/config/keyring fallback. The inert AuthPlan differs from the explicit owned bootstrap/renewal CLI.
+
+No post-renewal quote, new-grant six-response capture, streaming, market-open freshness, finalized candles, full-session/history/options/extended-hours/recovery acceptance follows. Older six-response REST capture remains saved/offline-exportable; it used the prior grant and does not certify the renewed owned grant. Future manual renewal/provider invocation still needs action-time authorization and expiry checks; no automatic refresh/retry/feed/scheduler. Offline startup/export has no provider/credential dependency. App product permissions were not changed; restricted tool calls do not shrink app account/order rights.
+
+Rithmic remains gated on the requested SDK email and license/schema/redistribution rights/entitlement review, with Phidias preferred for evaluation but not deployed/verified. This does not gate completed bounded Schwab work. Accounts/orders, schedules, live deployment/cutover, paid services/cloud data, GitHub/push and deletion remain outside this documentation approval. RUNBOOK retains the legacy retirement registry; no restore/restart is implied.
+
+REST/archive observations retain unknown completion; existing code withholds session/options truth. Prep requires explicit allowed close kind, boolean final=true, completion source/time, exact contract and complete finalized minute coverage with valid timing. Future actual-provider close/correction/session evidence must meet [design acceptance](docs/DASHBOARD_DESIGN.md#acceptance); age/persistence/row counts cannot substitute for finality.
+
+<a id="preservation-boundary"></a>
+### Preservation, backups and review
+
+Bounded archive/offline review accepted 258363f18e4014bd3215b0ce427c5d02a4f6971e: 6467 entries, 6309 unique objects, 57452980674 bytes; the inspected primary/recovery copies are on C:. Current manifests were reported free of conflicting duplicate metadata. This does not grant full archive/session/depth acceptance or deletion readiness.
+
+The user personally verified an additional copy on another drive at 2026-10-03 22:58 UTC (17:58 Central). Accept that evidence; creating or reverifying that extra copy is not outstanding. It is distinct from the two hash/reopen-inspected C: copies. Its path and a tool-inspected manifest were not supplied, so do not claim those observations. Retention of unselected source/history/private configuration/report material, recovery/deletion policy and explicit deletion authorization remain unresolved. Bounded preservation review is already accepted; deferred verifier P3 is below.
+
+<a id="current-backlog"></a>
+## One current backlog
+
+Owners are proposed role owners, not assigned people. Every entry is a separate future slice; October 5 approval is documentation/tracking only.
+
+<a id="slice-precision"></a>
+### B01 - Active-instrument price precision
+
+Owner: proposed frontend chart maintainer. Finding: src/chart-host.ts:10 hardcodes precision=2/minMove=0.25. Trigger: explicit user approval of this bounded code slice after documentation review. Acceptance: NQ/ES use 0.25 and QQQ/SPY 0.01 following active instrument on primary/comparison source switches; independent decimal/tick expected values and browser source/timeframe/reload checks; source OHLC remains unrounded/unchanged. [F01](docs/DASHBOARD_DESIGN.md#features), [R03](docs/DASHBOARD_RESEARCH.md#r03).
+
+<a id="slice-accessible-label"></a>
+### B02 - Dynamic accessible primary-chart label
+
+Owner: proposed frontend accessibility maintainer. Finding: src/main.ts:14 keeps an NQ-only accessible label. Trigger: explicit user approval of this separate bounded code slice after documentation review. Acceptance: name follows displayed instrument/contract/timeframe on load, successful source changes and layout restore; failed/delayed source loads retain honest displayed identity; browser accessibility/keyboard checks for NQ/ES/QQQ/SPY. [F02](docs/DASHBOARD_DESIGN.md#features), [R03](docs/DASHBOARD_RESEARCH.md#r03).
+
+<a id="slice-preservation-p3"></a>
+### B03 - Preservation P3 duplicate-entry metadata
+
+Owner: proposed preservation verifier maintainer. Finding: engine/preservation.py:113 skips remaining per-entry metadata validation for a seen object (historical report cited line 114). Trigger: explicit user approval of verifier hardening before relying on newly supplied manifests; no archive rewrite/delete implied. Acceptance: validate every entry's bytes/hash/kind/canonical path and SQLite table metadata against its shared object; cache expensive hash/reopen work only; independent conflicting bytes/table metadata regressions reject invalid duplicates, valid duplicates pass, existing archive bytes unchanged. Accepted current archives have no reported conflicting duplicates.
+
+<a id="slice-charts-evaluation"></a>
+### B04 - Lightweight Charts 5.2.0 to 5.2.1 evaluation
+
+Owner: proposed frontend dependency maintainer. Trigger: explicit user approval of bounded evaluation; upgrade requires an explicit decision/approval after compatibility review. Acceptance: compare official patch notes/types/API/attribution with current wrapper and relevant crosshair/source-replacement/autoscale/marker behavior; record retain-versus-upgrade rationale in DECISIONS. If upgrade approved, update package/lock together and pass typecheck/build plus independent values and chart/replay/drawing/source-replacement/resize/disposal browser regressions. No version change now. [F03](docs/DASHBOARD_DESIGN.md#features), [official R02](docs/DASHBOARD_RESEARCH.md#r02).
+
+Other work stays separately scoped: incremental research, provider/session/finality/recovery evidence, Rithmic SDK review, full archive intake/depth reconstruction and retention decisions. GitHub deferred. [Roadmap](docs/DASHBOARD_DESIGN.md#roadmap) is candidate ordering, not blanket feature approval.
+
+<a id="docs-slice"></a>
+## October 5 documentation slice
+
+Visible outcome: one current status, point-of-use historical labels/replacement links, separate design/research ownership and four future slices. Original wording/hashes/counts/commands/source commits retained. No platform capabilities or implementation approvals invented.
+
+Checks actually run: documentation-only git diff --check; local Markdown link/anchor checks on added links; original-line preservation and changed-file scope checks against HEAD; targeted reconciliation review. No code/build/browser/provider/credential checks rerun. Validation results reported at handoff; no extra report file.
+
+Limitations/next action: independent read-only review, then stop for user review. Roles are proposed; extra-drive path unspecified but personal verification accepted. Platform comparisons and dependency evaluation remain future work. No commit yet.
+
+Documentation follow-up - 2026-10-05 Central: user-requested four nits addressed in the new design/research documents only, plus this slice record. Added separate Purpose and boundaries / Layout and interaction rules sections; converted F01-F05 to structured entries with all 16 fields and a blank template; renamed baseline references UI01-UI09 while retaining backlog B01-B04; attached the official product-comparison and September 16 plugin-release URLs. Legacy text/provenance retained; no other improvements or implementation approval.
+
+Follow-up checks: 251 local links/anchors across repository instruction/status/design docs passed; five feature entries and template each contain all 16 fields; baseline/backlog ID checks and git diff --check passed. Official core/plugin release and product-comparison URLs resolved read-only. No code/dependency/credential/data/provider/server/push/deletion/commit action. Stop for review; all edits remain uncommitted.
+
+> Historical (as of 2026-10-04), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
+
 # Owned Schwab bootstrap, quote and manual renewal accepted; stop tonight - 2026-10-04
 
 Visible outcome: user bootstrap at 00:17 UTC; one parsed owned-grant SPY quote at 00:30 UTC (HTTP200/one row); explicit user renewal at 00:31 UTC returned renewed/expiry 2026-10-04T01:01:07.769632+00:00/service com.tradedesk.local.schwab. Independent read-only local saved-status check at 00:32:30.529694 UTC confirms exact renewed expiry, valid client-config binding, access/refresh token presence, verified callback and omitted requested scope. This is bounded user-operated quote/renewal acceptance and local persistence/read compatibility, not full live acceptance.
@@ -5,6 +87,8 @@ Visible outcome: user bootstrap at 00:17 UTC; one parsed owned-grant SPY quote a
 Changes/checks: documentation only across nine existing files; no new documentation, code changes or provider execution. Local check denied socket construction/native credential writes and exposed only booleans/timestamps; implementation providerCalls=0, refreshCalls=0, credentialWrites=0, legacyReads=0. Consumer source review confirms owned modules/single native bundle, no old helper/config/venv/keyring/credential fallback and no automatic refresh in capture/probe. git diff --check and documentation diff review; no tests rerun for documentation only. Prior tested implementation remains 150 Python/26 JS/typecheck/build/eight guarded browser checks. Evidence output/schwab-auth/user-quote-result.json, user-renewal-result.json and post-renewal-local-status.json. No real secrets or raw auth/quote bodies captured in docs/evidence.
 
 Limits/next action: STOP tonight; user is done with terminal steps. No post-renewal quote was performed, and refresh rotation/expiry beyond reported outcome, unattended renewal/scheduling, streaming/freshness/session/finality/history/options/full new-grant capture remain unverified. Future separately scoped market-data verification may include post-renewal quote and bounded six-call capture; no automatic follow-up or auth renewal. Owned offline startup/export remains independent. Rithmic SDK email/license/schema/rights/entitlement review and Phidias evaluation remain gated separately, not blocking completed Schwab scope. Full archive ingestion/depth, deferred P3, retention/deletion and recovery review remain pending; separate-drive backup is user-attested. No accounts/orders/app-permission change, feed/schedule/legacy controls/deletion/push.
+
+> Historical (as of 2026-10-04), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
 
 # User-operated owned-grant quote accepted; renewal pending - 2026-10-04
 
@@ -14,6 +98,8 @@ Changes/checks: existing documentation updated with the exact report and scope; 
 
 Historical next step at this quote checkpoint was user renewal; its successful result and the final local saved-status validation are recorded above. No renewal/provider action by this implementation. Broader capture/streaming/freshness/session/Rithmic and other authorization boundaries unchanged.
 
+> Historical (as of 2026-10-04), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
+
 # Owned Schwab bootstrap success and read-only status verification - 2026-10-04
 
 Visible outcome: user-reported stored result at 00:17 UTC confirmed by local owned-bundle validation at 00:18:16.142511 UTC. Expiry matches 2026-10-04T00:46:50.724023+00:00; access/refresh tokens present, client-config binding valid, callback matches verified https://127.0.0.1:8182, requested scope omitted, more than 60-second access margin at check time. No credential/client/token/state values exposed. This supersedes prior unconfigured status, not market-data/refresh acceptance.
@@ -21,6 +107,8 @@ Visible outcome: user-reported stored result at 00:17 UTC confirmed by local own
 Changes/checks: existing documentation only. Read-only native owned credential status with socket construction and credential writes denied; zero provider/refresh calls, writes or legacy reads. Current capture/probe/OAuth/native source inspection confirms owned imports/target and no legacy helper/path/env/keyring fallback; no automatic refresh in capture/probe. Evidence output/schwab-auth/local-status.json. One-request user-operated SPY quote snippet added to existing RUNBOOK/Schwab docs and syntax-checked without execution. git diff --check; no code changes, unrelated data retained. Prior tested implementation remains 150 Python/26 JS/typecheck/build/eight guarded browser checks; not rerun for documentation only.
 
 Limitations/next action: owned grant market-data verification pending. Smallest approved user-operated check is one GET /marketdata/v1/quotes?symbols=SPY&fields=quote with max_requests=1 and 60-second expiry gate; no refresh/persistence. Existing six-request probe/capture remains a later broader acceptance step. Grant stops satisfying that margin after 00:45:50.724023 UTC; separately approved manual renewal may then be needed, never automatic. Actual renewal/native durability, streaming/market-open/full session/finality/coverage remain unverified. Rithmic SDK/Phidias work, schedules/accounts/orders/deletion/push unchanged and outside this step. User-attested separate-drive backup remains distinct from inspected recovery evidence. No new documentation files or permissions changes.
+
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
 
 # Schwab reported pre-browser failure: reference comparison and safe diagnosis - 2026-10-03
 
@@ -32,6 +120,8 @@ Checks actually run: 150 Python tests (20 OAuth/CLI), 26 JS, typecheck/build, re
 
 Next: independent review, then user-run py -B scripts/schwab_auth.py preflight to obtain exact failing stage/category without side effects. No repeated blind bootstrap trial. After a resolved/passing preflight, separately approved local bootstrap handoff applies. Preflight cannot verify provider credentials. Actual owned grant/store/renewal durability and Saturday/session/live limitations remain pending; no Rithmic/feed/schedule/accounts/orders/deletion/push work.
 
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
+
 # Verified Schwab portal callback and no-scope handoff - 2026-10-03
 
 Visible outcome: user-provided production ReadyForUse screenshot confirms registered callback EXACT https://127.0.0.1:8182, products Accounts and Trading Production plus Market Data Production, OrderLimit 0. No app/product permissions changed; order limit is not a permission restriction and the tool's market-data-only calls do not shrink the app grant.
@@ -40,6 +130,8 @@ Changes: CLI offers the verified nonsecret callback default (press Enter), remov
 
 Checks: added independent exact-URL/omitted-scope/form/root-normalization and wrong-port/path cases; full offline verifier passed 146 Python tests, 26 JS, typecheck/build, recorded phase3 and eight guarded browser checks; evidence output/schwab-auth/offline-acceptance.json. Existing hidden-input and single-bundle binding/failure controls retained. No real credential/provider/OAuth/persistence action. Next: re-review then action-time approval for py -B scripts/schwab_auth.py bootstrap --approved, local hidden client ID/secret and returned callback, one token exchange and one owned Windows credential write. No scope prompt/product expansion/account/order call. Actual provider/state/default-scope/credential durability acceptance remains pending; no bypass if refused.
 
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
+
 # Schwab security review corrections - 2026-10-03
 
 Visible outcome: both P2 findings at 41c556f corrected offline. Hidden input fails closed before accepting secret/callback input when stdio is redirected or getpass warns about echo fallback. Auth persistence now uses a single coherent bundle at com.tradedesk.local.schwab/oauth_token rather than config/token entries; one validated native replacement per bootstrap/renewal removes the second-write rollback window. Capture/probe/renewal all validate embedded config and exact binding before provider client/request construction. No old credential format fallback or migration.
@@ -47,6 +139,8 @@ Visible outcome: both P2 findings at 41c556f corrected offline. Hidden input fai
 Changes/checks: owned OAuth/CLI/native storage and consumer validation, synthetic expected-value/failure/retry tests and existing RUNBOOK/Schwab docs. Complete verifier passed 145 Python tests (15 OAuth/CLI, four mocked native storage, two original AuthPlan), 26 JS, typecheck/build, recorded phase3 and eight guarded browser checks. Negative tests reject redirected stdio before calling getpass, turn GetPassWarning into an exception before simulated fallback reads, preserve the prior coherent mock bundle on failed bootstrap/renewal writes, replace config/token together on retry, and reject unbound credentials in both actual consumer mains before REST client construction. These are mocked secrets/network/WinCred tests, not real storage/provider acceptance. git diff --check passed. Evidence output/schwab-auth/offline-acceptance.json; preserved data untouched.
 
 Remaining/next action: security re-review before execution; no actual credential reads/writes, OAuth/refresh/provider calls permitted or performed yet. Exact current registered callback/scope remains unknown: owned tracked-file inventory has no verified public client config; no secret-bearing settings opened and no market-data scope guessed. Operator portal confirmation and action-time approval/local hidden secret entry remain necessary. After review/approval the same one-command bootstrap handoff applies, now with only the single oauth_token target. Saturday/session/streaming/deletion/Rithmic limitations unchanged. Rollback reverts code without deleting credentials/data or restoring legacy processes; no separate credential rollback required by this single-entry design. Stop auth/provider actions pending re-review/approval.
+
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
 
 # Schwab-only owned bootstrap/renewal implementation - 2026-10-03
 
@@ -58,6 +152,8 @@ Checks actually run: final 140 Python tests passed, including 11 mocked OAuth/CL
 
 Limitations/next action: action-time approval pending for fresh reauthorization and owned credential persistence, plus exact registered HTTPS 127.0.0.1 callback and portal-listed permissions. One operator command after approval: py -B scripts/schwab_auth.py bootstrap --approved; enter secrets locally, never chat. RUNBOOK and existing Schwab docs give handoff/manual renewal/partial-write rollback boundaries. Existing grant migration not verified/performed; fresh authorization supported. Actual callback-state/scope/provider compatibility awaits approved execution; fail closed rather than bypass. Saturday streaming/session/finality limitations unchanged. Backup is user-attested; no deletion authorization. Deferred preservation P3 unchanged. Stop dependent auth/provider work pending approval; earlier Schwab SDK-email stop superseded.
 
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
+
 # Independent preservation review acceptance and stop - 2026-10-03
 
 Visible outcome: independent review accepted the bounded preservation/independence milestone at 258363f18e4014bd3215b0ce427c5d02a4f6971e. Review relied on the existing full 57 GB hash reports and independently checked all object paths/sizes in both copies, manifest byte identity, real Rithmic quick_check and 219039 bars across four contracts, V3 CSV 126 rows/hash, three Git commit object IDs, and five preservation plus two auth tests. Current 6467-entry manifests contain no conflicting duplicate metadata. This accepts the stated archive/offline scope, not live auth, full market coverage/finality, depth replay or deletion readiness.
@@ -65,6 +161,8 @@ Visible outcome: independent review accepted the bounded preservation/independen
 Deferred nonblocking P3: engine/preservation.py:114 skips per-entry metadata validation after an object has already been seen. A synthetic duplicate entry declaring bytes=999 for a 9-byte object was accepted. Future verifier hardening should validate every entry's declared metadata against its shared object, with an independent conflicting-duplicate regression test. No code fix or feature work is authorized tonight; current archives were accepted without conflicting duplicates.
 
 Changes/checks: documentation only in existing STATUS.md and RUNBOOK.md; git diff --check and documentation-only diff review. Next action: STOP awaiting the Rithmic SDK email and subsequent separately scoped review/authorization. Different-device recovery copy, retention decisions, auth migration approvals and all previously stated deletion blockers remain outstanding.
+
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
 
 # Owned archive preservation, recovery copy and independence stop point - 2026-10-03
 
@@ -76,7 +174,11 @@ Disk/copy outcome: initial C: free 301666013184 bytes; selected source upper bou
 
 Checks actually run: final 126 Python tests, 26 JS tests, typecheck/build, recorded phase3 verification and eight copied-workspace guarded Edge checks passed (full Python repeated after reader hardening, UI unchanged). New independent tests cover WAL-only committed-row snapshot, exact expected row/price, source main/WAL stability, dedup, restore, tamper/overwrite/path-escape refusal and credential key/schema/serialized screens; auth plan synthetic URL/form expectations and execution refusal. All preserved SQLite snapshots quick_check=ok and exact source/snapshot table counts; backup all-object hashes and 45 SQLite reopen/counts passed. Primary/backup manifest bytes equal, SHA256 2761e94114c0d49eb6d9c8652e00786c5bb93a6e25b2bc7a52cdaa3f119f0218. Every final object path checked canonical; inherited base primary validation covered the initial finalized set, additional provenance objects were hash-verified on insertion, and complete final backup validation covered all 6467 entries. Guarded real restore: four contract bar counts sum219039, actual V3 CSV126 rows/hash; large Databento trades/Rithmic MBO/depth objects reopened directly without needless multi-GB restore copies, three original commit objects match Git SHA1. Secret/config paths not selected; structured/schema/serialized credential-key screens passed (bounded detection, not a universal guarantee against unlabeled secrets). Source main/WAL hashes unchanged per extraction; SHM reader metadata not hashed, no checkpoint/repair/final-flush claim. A synthetic restore test initially left an owned connection open on Windows; corrected and final suites passed. No uncertain-copy restart. Backup slowdown was large depth/MBO integrity/count/byte validation. git diff --check passed, own acceptance listeners stopped. Evidence output/preservation/archive-verification.json, restore-acceptance.json and existing output/history-sample/acceptance.json, output/phase4/final-evidence.json. All data/evidence ignored by Git.
 
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#preservation-boundary). These two named C: copies retain their historical verification facts. User personally verified an additional other-drive copy October 3 at 22:58 UTC; no creation/reverification task remains. Auth/setup clauses below are superseded by the current provider boundary.
+
 Current/remaining: copies are both ordinary independent-directory byte copies on SAME C: physical disk. Free after final audit182629298176 bytes. This protects a logical directory restore boundary, not C: disk/host failure; a separately approved different-device/offline recovery copy remains needed. Independent review accepted the bounded milestone at 258363f; deferred P3 and scope are recorded above. Do NOT delete old repos: no deletion authorization/readiness, full Git/unselected source/private config/journal/report retention decisions unresolved. Auth client/registered redirect/scopes/new Credential Manager entry, independent keyring installation as needed, reviewed renewal transport and action-time secret/grant/refresh/persistence approval remain blocked; no live auth independence claimed. Rithmic SDK/license/schema/rights/entitlements and preferred Phidias route awaiting email/review. Full live/CME/calendar/session/finality/overnight-completeness/depth reconstruction/reconnect acceptance remain unverified. All relevant existing docs updated (README/PROJECT/STATUS/RUNBOOK/DECISIONS plus all four existing docs); no extra narrative status/doc files created. Next resume checklist is PROJECT/RUNBOOK. Rollback reverts code and rebuilds while retaining primary/backup/original data; never automatically restore legacy tasks, delete archives or configure auth. STOP for today after review handoff.
+
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
 
 # Required raw-history lineage review correction - 2026-10-03
 
@@ -88,6 +190,8 @@ Checks actually run: 119 Python tests, 26 JS tests, typecheck/build, recorded ph
 
 Limitations/next action: independent re-review. Linking retained CSV hashes through stored conversion metadata to owned DBN bytes proves internal preservation/consistency, not independently signed provider authenticity, independent DBN decoding or protection from wholesale replacement of all coherent source rows/metadata/artifacts. Full history/finality/calendar/session/tick/depth/live/auth/deletion blockers remain unchanged; no additional archive import. Rollback: revert this correction commit; owned sample/original archives require no migration or repair.
 
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
+
 # Bounded history independent-review corrections - 2026-10-03
 
 Visible outcome: both P2 review findings at 9a2c305446aab55c1e6f3825c1d4394a8d11d53c corrected; hash-consistent wrong retained identities/units and inconsistent/missing artifact manifests fail before any chart/manifest output. Actual owned sample remains 3420 bars/four datasets with 390 matching overlap minutes per contract. Originals and owned store/raw data unchanged; no provider/auth/migration/legacy controls or deletion.
@@ -97,6 +201,8 @@ Changes: export now validates every retained symbol against exact outer contract
 Checks actually run: 116 Python tests, 26 JS tests, typecheck/build, recorded phase3 verification and eight copied-workspace guarded Edge checks passed via scripts/verify_offline.py --browser. New positive synthetic four-artifact fixture and hash-consistent negatives cover wrong NQU6 symbols for both providers, wrong Databento provider/dataset/schema/interval, wrong Rithmic source/interval/provider/schema and sub-minute milliseconds, each prescribed unit and missing units, OHLC mismatch, missing artifact, empty coverage, false row/gap counts/spans and false overlap/conflicts. All negative export tests produce no output. Adapted exact reviewer unit/source-identity/manifest/missing-artifact reproductions on temporary copies now accepted=false for all four; pre-existing chart/manifest JSON bytes stay unchanged on rejection, actual source-owned store/raw bytes unchanged. Evidence output/history-sample/review-corrections.json; original task-6 reviewer scripts/evidence left untouched. Actual own export-only and guarded byte-identical export/browser acceptance pass without legacy reads; original sample data/counts/hashes preserved. git diff --check passed. Acceptance listeners stopped.
 
 Limitations/next action: return for independent re-review. Current Rithmic archive source allowlist is the observed rithmic_paper_trading identity; other archive sources require explicit reviewed schema support, never inferred provider identity. Prior finality/calendar/session/tick/depth/live/auth/bulk-history/deletion blockers remain unchanged; this fixes only the bounded offline export validator. Rollback is revert this correction commit; preserved store/original archives require no migration or repair.
+
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
 
 # Bounded owned-history import and offline independence - 2026-10-03
 
@@ -112,6 +218,8 @@ Checks actually run: final 108 Python/26 JS tests, typecheck/build, recorded pha
 
 Limitations/next action: independently review this bounded sample before importing more. No full archive/data backup, full Globex/calendar/finality/session/tick/depth acceptance, continuous/live feeds, actual market-open auth or credential migration. Deletion blockers remain broader market-data/options/depth-evidence/source/restore preservation and independent runtime backup (Git omits data), plus separately approved auth namespace/renewal/config/helper preservation; legacy deletion is not authorized. Independent packages for optional SDK/older browser/provider scripts must be installed rather than copying environments. Rollback: revert this local milestone commit/rebuild and stop only your own hub; retain owned sample and originals, never restore/restart/delete legacy resources. Runnable commands and scope are docs/HISTORY_SAMPLE.md; ordinary startup is npm.cmd start at 127.0.0.1:8740, local re-export py -B scripts/import_history_sample.py --export-only.
 
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
+
 # Four offline capture review corrections - 2026-10-03
 
 Visible outcome: all four independent review findings at 48f9cf1675e4da9ea2b0a81b6279b68cf0692e5b corrected offline. No provider/auth/credential operations or new capture; preserved original SQLite archive and existing fixtures. Actual capture identity 0268a8c4d21559fe8da079a8d9d642cc6f22a303b30ed7c936c061c2985e84f6 remains valid with QQQ 1603 / SPY 1480 observations, exclusions 428/418 and Friday 23:59 UTC last candle starts.
@@ -123,6 +231,8 @@ REST chart validation now requires availability, matching receipt and unverified
 Checks actually run: 104 Python tests, 25 JS tests, typecheck/build, 18 legacy chart/replay checks, 8 diagnostics checks and 6 saved-capture Edge checks passed; zero outbound browser requests/page errors, own test hubs stopped and prior layout restored. New negatives reproduce A(100) -> B(110) -> retry A, late older receipt, tampered archive OHLC export and existing-identity save, hash-consistent invalid interval, missing-time receipt retries, stripped REST metadata/provenance and browser containment. Adapted review reproductions only modify temporary synthetic stores and read the actual archive; task-7/schwab-capture-review-evidence.json now reports latestRegressed=false, exportSucceeded=false, unknown_time_duplicate.sameIdentity=true. task-7/schwab-finality-recheck-evidence.json reports damagedAccepted=false and damaged H/L/RTH-open null. Original reviewer evidence/probes remain unchanged. One JS fixture lacked the complete dataset contract after stricter Replay validation; corrected and final suite passed. Read-only integrity-checked --export-only successfully rederived charts without auth or network. Git diff --check passed.
 
 Limitations/next action: independent re-review required. Hash verifies canonical semantic capture content and consistency, not provider authenticity; intentionally excluded receipt-derived fields retain structurally validated original lineage, not an independently signed receipt guarantee. No continuous feed, streaming, actual candle completion, full sessions/overnight/CME calendar, actual native Greek correctness or full-map selection acceptance. Snapshot/current-state ordering does not fabricate provider trade sequence. No new provider calls, credential renewal/writes, legacy controls, schedules, account/orders or Rithmic work in this correction slice.
+
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
 
 # Finite Schwab durable capture and offline chart acceptance - 2026-10-03
 
@@ -138,6 +248,8 @@ Evidence: output/schwab/capture-evidence.json, output/schwab/acceptance.json, de
 
 Limitations/next action: independent review. Continuous/market-open streaming, real candle completion, full extended-hours/futures overnight sessions, tick capture, reconnect/provider retry acceptance, full CME calendar, native Greek correctness/full-map selection, options projections and persistent authentication are unverified. Browser gaps report only scoped observed cash-reference interruptions; full-session completeness remains unknown. Snapshot commit is atomic; two chart exports are independent derived files, so an export failure may require --export-only and may leave one valid chart artifact, never a partial durable six-response snapshot. No automatic recovery network calls. Stop dependent provider work on expired auth; offline export/chart browsing needs no token. Next separately bounded verification should establish market-open completion/availability and full extended-hours coverage before promoting bars to prep/session truth or adding an ongoing owner.
 
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
+
 # Schwab bounded REST connection verified â€” 2026-10-03
 
 Visible outcome: authenticated market-data-only Schwab REST quotes, minute history and options for QQQ/SPY returned HTTP 200 and parsed successfully using user-renewed existing operational authentication. Starting accepted HEAD abff9867e2c740e5b842cb3a6995e74ef0d7ee44 was clean. No refresh/token copy/credential write by this implementation. Two finite six-request runs (12 total requests, no retries) at approximately 17:54:50-17:54:54 and 17:56:08-17:56:12 UTC; no account/order/stream subscription/provider worker/schedule/Rithmic access. Token expiry metadata 18:23:12 UTC does not guarantee continued validity.
@@ -152,6 +264,8 @@ Checks actually run: 94 Python tests passed, including previous auth/throttle/pa
 
 Limitations/next action: independent review of actual-response evidence and integration boundaries; then separately bounded recorder/hub ingest implementation preserving unknown finality, stale data, explicit request-window handling and separate latest state/events. No market-open streaming, durable provider capture, full extended-hours session, single-stock history, full overnight futures, reconnect/cutover or actual GEX map accuracy acceptance. Saturday cannot prove these. No new persistent authentication configuration. Legacy ownership/task registry unchanged; no recheck or control performed. User's Optimus Futures / possibly Ironbeam context is recorded only for later Rithmic discovery; no Rithmic action authorized/performed in this slice.
 
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
+
 # Schwab probe review fixes â€” 2026-10-03
 
 Visible outcome: failed/incomplete bounded runs cannot return success after partial responses; quote age is unknown without provider timestamps and future quote/trade times are explicitly clock-skew, never fresh. Baseline 26c7520. Operator renewal result remains pending: no authenticated calls, refreshes or credential writes in this slice.
@@ -161,6 +275,8 @@ Changes: allowlisted auth/permission/throttle/parser/provider/request failure ca
 Checks actually run: supplied task-6/schwab_review_probe.py reproduced pre-fix exit 0 after one response then 401 and receipt-only/future arithmetic; post-fix exit 2, context ageSeconds=null with unknown/clock-skew flags. Evidence C:/Users/doubl/Documents/Codex/2026-10-03/task-6/schwab-review-evidence.json. That unchanged external reproducer computes its own top-level raw timestamp subtraction (0/-60); those are audit arithmetic, not the corrected CLI age verdict. New CLI negative tests assert actual emitted report fields. All 93 Python tests passed; no network/credential lookup in tests (synthetic keyring and injected HTTP). git diff --check passed. Existing 19 JS/8 browser checks from prior slice remain evidence for unchanged UI; not rerun here because changes are confined to Python boundary/probe reporting.
 
 Limitations/next action: independent review, then await user's manual renewal result before any authenticated new probe. Real auth/data/schema/session/streaming/extended-hours/overnight remain untested. Ownership, schedules, legacy processes, original credentials/source/data and offline hub unchanged.
+
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
 
 # Schwab connection preparation â€” 2026-10-03
 
@@ -173,6 +289,8 @@ Checks actually run: 88 Python tests passed (nine new independent REST boundary 
 Limitations: authentication, real quotes/history/options/schema/entitlements/delayed status, closed-market response semantics, full session/recovery/streaming and hub ingest untested. No session/live/recorded-provider acceptance claimed. Stock coverage through 19:00 America/Chicago and full futures overnight remain required and unverified; cash-reference prep is not an ingest restriction. Chain strikeCount=80 is a bounded provider request, not proof of the local full_45d_80 selection. Candle finality must be resolved before prep/session consumers. Legacy shutdown registry remains the prior operator's evidence; this slice neither reverified nor changed tasks/processes.
 
 Next action: action-time approval/operator handoff to refresh existing Schwab OAuth grant and persist replacement token ONLY in the original Credential Manager entry (service com.kevinhillis.trade-desk-v2.schwab, account oauth_token); no new grant/scope/store migration. Do not run the legacy refresh helper automatically because it saves tokens and creates a legacy lock. If refresh requires reauthorization, stop for separately approved operator OAuth entry/transmission. Then run the finite probe, inspect sanitized HTTP/source/receipt times and market-closed freshness, and independently review schema before recorder/hub integration. Saturday cannot prove live streaming. Rithmic remains untouched.
+
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
 
 # Phase 4 complete - offline implementation acceptance
 
@@ -189,6 +307,8 @@ Options checks: four stored QQQ/SPY research/legacy snapshots, 100 independent c
 Limitations: offline mocked protocol acceptance, not real provider/session/tick certification. Current Schwab equity wire layout unresolved; conflicting retained table/parser are explicit profiles. Rithmic unknown response codes stop generically rather than inventing entitlement meanings. Buffered pending capture may be lost before commit; disk failure can also prevent durable failure reporting. New-app OS lifetime locks do not coordinate unchanged legacy owners or another repository copy. Large option snapshots may exceed recorder cap and fail visibly. No live trial, retention deletion, feed/task/owner change, credential use, provider access, purchases, cloud data or remote Git.
 
 Source preservation: pinned V2/V3 commits and original fixture/chain hashes preserved; V2 retains only its pre-existing untracked Claude outputs/, V3 clean. No whole repository/environment copies. Task test hubs stopped; final verifier checks 8740-8743 have no listener. Next action: parent independent review. Future live deployment needs separate authorization, verified current schemas/data rights/legacy ownership, explicit limits and actual session/recovery acceptance; proposed 15-minute NQ/ES trial remains unscheduled.
+
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
 
 # Phase 3 complete â€” offline acceptance
 
@@ -214,6 +334,8 @@ Limitations/not run: no live/provider/full-session/tick acceptance, no single-st
 Launch: npm.cmd start from this repository; http://127.0.0.1:8740. All task-owned acceptance hubs (8741/8742) stopped. Final listener check also found no 8740 listener; no pre-existing hub was stopped by this task. Runtime/generated evidence/tools remain ignored by Git.
 
 ## Historical Phases 0â€“2 evidence
+
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
 
 # Status and backlog
 
@@ -243,11 +365,15 @@ No live feed, tick replay, ES/equity integration, GEX correctness or full-sessio
 
 All task-owned test hubs were stopped after verification. Generated screenshots, evidence, installed bundles and recorded/recovery datasets are ignored by Git and retained locally for review.
 
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-backlog). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
+
 ## One backlog
 
 Current: parent/operator review of offline Phases 0â€“2. Next approved work would need its own bounded scope: ordered live pipeline, then NQ/ES/equity charts, vetted GEX, watchlist/confluence, operational session acceptance and explicit cutover. Then advanced order flow and structured-state AI.
 
 No live, paid, cloud or remote Git work authorized. Original source datasets remain at their original locations.
+
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
 
 ## Offline consolidation implementation â€” 2026-10-03
 
@@ -261,13 +387,19 @@ Limitations / next action: parent independent code/contract review required. Shu
 
 Shutdown reconciliation checkpoint, 2026-10-03: read only the separate operator SHUTDOWN.md; RUNBOOK now lists all nine exact tasks individually as retired/disabled at 16:33:20 UTC and links the preservation/restore manifest. No attributable V2/V3 owners/listeners remained; 45-second observation exceeded documented keepalive intervals. Three chart workers required forced termination; no lossless/final-buffer-cleanup claim. Data-file metadata is not a database backup. V2 observed current HEAD d71f9bf differs from historical fixture pin 54bfd8178; source commits/history preserved. No implementation shutdown/scheduler action. Remaining gate: parent independent review; any legacy restore/live/provider/cloud/scheduling requires separate authorization.
 
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
+
 ## NQ/ES offline consolidation completion checkpoint â€” 2026-10-03
 
 Supersedes SPY-only implementation limitations at checkpoints 3be3dec and 6a7d389, preserved in history. Visible outcome: useful local NQ/ES cash-reference RTH prep, prior-close ETF-straddle/IV expected move in futures points, separately timestamped current quote-ratio ETF price projections, QQQ/SPY native inputs, HTML/Markdown/JSON briefs and linked session reviews. Full CME holiday/Globex calendar remains deliberately unavailable, not inferred from cash dates. Verified legacy retirement registry and shutdown caveats remain intact.
 
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#phase-boundaries). Original coverage/extraction wording is descriptive archival OHLC, not finalized-session acceptance; see [later correction](#recorded-finality-correction).
+
 Changes: bounded calendar us-cash-reference-2026-v2; explicit instrument/actual contract/contract-expiry identity; sourced quote timing/freshness/skew policy; native/projected units and map identity; complete synthetic NQ/ES demonstrations; bounded read-only complete recorded session extraction with independent SQL expectations; finite local HTML browser checks and repeatable scripts/verify_prep.py --browser. No new dependencies, runtime services, schedules or cloud/provider access. Original recorded two-hour fixture bytes remain unchanged; new selected recorded outputs are separate runtime/briefs artifacts.
 
 Checks actually run during implementation: 71 Python tests (45 existing, 26 prep/futures), 19 JS, typecheck/build, six mocked installed async-rithmic 1.6.6 SDK/protobuf checks, 48 existing Edge browser regressions and six new generated-report checks. Final repeatable run command is py -B scripts/verify_prep.py --browser; exact final commit/exit codes/logs in ignored output/briefs/final-checks.json. New browser checks assert independent synthetic NQ bounds 19800/20200, projection 21600/22400, ES linked-review close 5051, synthetic labelling, mobile no overflow and zero page errors/outbound requests. Complete synthetic values are not real market observations or full recorded acceptance.
+
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#phase-boundaries). Original coverage/extraction wording is descriptive archival OHLC, not finalized-session acceptance; see [later correction](#recorded-finality-correction).
 
 Recorded measured evidence: exact 2026-10-02 13:30-20:00 UTC cash-reference windows, NQZ6 and ESZ6, 390 unique minutes each. Independent SQL COUNT/MAX/MIN and final-row close agree. NQ H/L/C 31282.5 / 30988 / 31070, normalized hash 0b908f4be60cafe4b3e27de00b24dc82d51ebfd656a7e114f1a41d844a21ebed. ES H/L/C 7810.25 / 7754 / 7779, hash c0414acfa9453034e98a3a8fe31215ad984e557e7e8da590991c04306404bb9a. Sources selected via one SQLite mode=ro/query_only transaction per artifact, no checkpoint/copy/application import; source HEAD d71f9bf7. Receipt times are inferred at minute close, not recorded. Thus complete recorded cash-reference OHLC coverage is shown, not recorded receipt-time, ticks, full CME session, EM/projection or recovery certification.
 
@@ -275,11 +407,15 @@ Calendar independent cases include all 2026 cash closures, Nov27/Dec24 13:00 ET,
 
 Limitations/next action: parent independent review. Complete recorded EM/projection quote fixtures and verified full CME holiday/Globex/clearing-trade-date calendar remain absent. Operator supplies authenticated source/quality/expiry/quote/macro assertions; code verifies structural/time/arithmetic consistency, not authenticity. Five-second pairing and 180-second age bounds are conservative offline policies, not provider timing guarantees. No probability/trading-edge/tick-accuracy claim. Re-enable/restore/provider/credential/cloud/scheduling still needs separate authorization. Shutdown follow-up main-image-only quick_check excluded WAL; final flush and WAL-inclusive integrity unverified. Original task export declaration/byte encoding mismatch is documented with safe future restore boundary; originals unchanged.
 
+> Historical (as of 2026-10-03), superseded by [current replacement](STATUS.md#current-state). Original checkpoint/checks retained as dated evidence; old pending/current/next instructions are not the current backlog or authorization.
+
 ## Independent review corrections â€” 2026-10-03
 
 Visible outcome: five reproduced findings fixed after preserved checkpoint fc8211b. Native projection now requires matching explicit ETF underlying/contract (QQQ/NQ, SPY/ES); missing/wrong identity is unavailable. Session levels count only explicit finalized close observations with completionSource/completedAt and boolean final=true, never bar_open or elapsed-time inference. Review preserves the exact hashed prep as labelled historical context, separately revalidates quotes/projections at review asof, and independently validates/preserves/displays review source, quality, provenance and inputHash. Parsed dates normalize before calendar/expiry lookup, so compact ISO cannot bypass holidays/early closes.
 
 Checks: 79 Python tests (45 existing + 34 prep/futures/review), 19 JS, typecheck/build, six mocked installed SDK checks, 48 existing + nine brief Edge browser checks; final command scripts/verify_prep.py --browser writes exact-commit output/briefs/final-checks.json. Eight new negative regression methods cover all five independent reviewer cases, missing/incorrect completion fields, missing/mismatched native map identity, 180/181-second review freshness, independent provenance/hash changes and compact holiday/early-close aliases. Five concise corrected reproductions are in output/briefs/review-fixes.json, generated by scripts/verify_review_fixes.py. Browser additionally verifies independent synthetic EOD provenance, historical prep quote labelling/time and unavailable review-time stale quote/projection.
+
+<a id="recorded-finality-correction"></a>
 
 Correction to prior recorded evidence: archived 390-row NQ/ES OHLC windows remain descriptive recorded observations, not proven completed sessions. Inspected V2 storage/rithmic_bars.py and scripts/capture_rithmic_bars.py show forming UPSERT and authoritative final writes share the table; retained rows lack explicit finality. Regenerated examples expose candidateMinutes=390 / unverifiedCompletionMinutes=390 / finalized observedMinutes=0 and withhold completed-session H/L/close. Independent SQL archival H/L/last-close values remain as previously measured, explicitly labelled archivalObservedOHLC. New normalized hashes include archival/unknown-completion labels: NQ e532129812bdd2f02063212a6ef15da3a37376beb865cef1df186ed6fd6e87f1; ES 594b84566766720783ab943fd555133f161f4c6f0dd86648aadc0c3ef9927fb1. Source stores and original chart/options fixtures unchanged. Complete synthetic fixtures have explicit invented completion evidence, not recorded completion acceptance.
 
