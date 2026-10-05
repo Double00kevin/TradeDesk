@@ -1,6 +1,11 @@
 # Decisions and provenance
 
 <a id="current-decisions"></a>
+<a id="workspace-slice1-decision"></a>
+### Approved Slice 1 and checkpoint - 2026-10-05
+
+User said "yes and yes" at 21:00:25 UTC, Sentinel_4b3443ac592881919815ea493460bffb, to reviewed proof/docs checkpoint and proposed Slice 1 defaults. One local commit 8d9e08700491d878fb5828ebf0b0321f1c8b24c8; no push. Slice 1: real offline primary/comparisons/watchlist on separate route, stable models/views/versioned isolated persistence and non-destructive chart/watch/settings/drawing import; designated-primary future tool context; one main owner/writer, main-close children, saved externals docked. Existing desk/proof/layouts retained. Tools/diagnostic panels/full named migration/default promotion deferred dependency-ordered slices, not blanket feature approval. Implementation commit waits for review/authorization. [Current results/limits](STATUS.md#workspace-slice1), [R08](docs/DASHBOARD_RESEARCH.md#r08). No provider/credential/download/dependency-upgrade/paid/cloud/push scope.
+
 ## Current decisions and scope clarifications - 2026-10-05 Central
 
 [STATUS owns current state/backlog](STATUS.md#current-state). [Design](docs/DASHBOARD_DESIGN.md) owns baseline/rules/feature proposals/roadmap/acceptance; [research](docs/DASHBOARD_RESEARCH.md) owns dated sources/raw notes/questions. October 5 approval is documentation/tracking only; candidate implementation/upgrades need separate explicit approval. RUNBOOK owns operations/job registry; avoid copying current status into every document.

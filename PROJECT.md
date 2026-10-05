@@ -3,6 +3,8 @@
 <a id="current-scope"></a>
 ## Current scope - 2026-10-05 Central
 
+Later approval: [Slice 1/checkpoint](DECISIONS.md#workspace-slice1-decision) at 21:00:25 UTC; local checkpoint 8d9e087, isolated `/workspace.html` implemented with [bounded checks/current review stop](STATUS.md#workspace-slice1). `/` and proof stay available; tool/diagnostic panels/full named migration/default promotion deferred. No implementation commit/provider/credential/remote scope. Rithmic email arrived; [package/plugin compatibility and rights review](STATUS.md#provider-boundary) replaces earlier email wait, without package download/validation here.
+
 Later scope supplement: user separately approved the [bounded offline Dockview proof](DECISIONS.md#dockview-proof-decision), including free core dependency and main-close window rule. The isolated proof has [partial acceptance/current next action](STATUS.md#dockview-proof-slice). Docs-only/read-only-resume wording below describes the preceding documentation slice; full integration/provider/credential/remote/code-commit work remains outside proof approval.
 
 [STATUS is the single current state/backlog](STATUS.md#current-state). The original Phases 0-2 heading below also described later Phase 3 features; use [the milestone matrix](STATUS.md#phase-boundaries): 0-2 offline chart/tool lifecycle, 3 comparisons/analytics/drawings/watchlist/layouts, 4 offline adapters/recorder/simulated recovery/diagnostics. Completion is bounded offline acceptance, not provider/session/live certification. [DASHBOARD_DESIGN](docs/DASHBOARD_DESIGN.md) owns baseline/rules/features/roadmap/acceptance; [DASHBOARD_RESEARCH](docs/DASHBOARD_RESEARCH.md) owns sources/raw brainstorming/questions.

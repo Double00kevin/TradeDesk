@@ -3,6 +3,14 @@
 <a id="current-operations"></a>
 ## Current operational pointer - 2026-10-05 Central
 
+### Isolated workspace Slice 1
+
+[Scope/verified results](STATUS.md#workspace-slice1), [approval](DECISIONS.md#workspace-slice1-decision). Existing typecheck/test/build commands apply. Start a freshly loaded owned loopback hub on a free port, e.g. `cmd /c "set TRADEDESK_PORT=8756&&npm start"`, then `/workspace.html`. User's running 8753 hub was untouched and may retain old frame CSP; new route needs a fresh hub. `/` and proof remain separate; no provider/auth command needed.
+
+Origin/port-local storage: `tradedesk.workspace.slice1.v1` and cleanup key. Import existing desk reads current legacy chart/watch/link/settings/drawings only and explicitly replaces this isolated workspace; save its arrangement first if desired. Existing tools/runtime named layouts are not migrated/modified. Active panel does not retarget designated-primary context. Panel target + Pop out panel opens; Return windows/panel Return to main docks. Main-close closes children; saved externals restore docked until explicit reopening. Invalid saved records are withheld/recovered, bytes retained until explicit Save/Import; missing source requires explicit Import. Default arrangement preserves settings/models. Three-chart Slice 1 bound is not product ceiling. Review before Slice 2/implementation commit.
+
+Rithmic email supplies RApiPlus.NET 13.7.0.0 location; package/plugin compatibility/rights review pending, not downloaded/validated. Earlier SDK-email wait passages are historical; no download/provider/auth action here.
+
 Later scope supplement: the [bounded offline proof/window rule](DECISIONS.md#dockview-proof-decision) separately authorizes its loopback build/server/browser evaluation. Earlier docs-only/no-server-next wording below belongs to the preceding documentation slice. Full integration/provider/credential/job/remote operations remain gated.
 
 <a id="dockview-proof-operations"></a>

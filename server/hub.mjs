@@ -57,7 +57,7 @@ const server = createServer(async (req, res) => {
   res.setHeader('Content-Security-Policy', csp); res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Cache-Control', 'no-store');
   // Only isolated proof documents may host same-origin chart frames.
   const proofPath = req.url?.split('?')[0];
-  if (['/dockview-proof.html','/proof-popout.html','/proof-chart.html'].includes(proofPath)) res.setHeader('Content-Security-Policy', csp.replace("frame-src 'none'", "frame-src 'self'").replace("frame-ancestors 'none'", proofPath === '/proof-chart.html' ? "frame-ancestors 'self'" : "frame-ancestors 'none'"));
+  if (['/dockview-proof.html','/proof-popout.html','/proof-chart.html','/workspace.html','/workspace-popout.html','/workspace-panel.html'].includes(proofPath)) res.setHeader('Content-Security-Policy', csp.replace("frame-src 'none'", "frame-src 'self'").replace("frame-ancestors 'none'", ['/proof-chart.html','/workspace-panel.html'].includes(proofPath) ? "frame-ancestors 'self'" : "frame-ancestors 'none'"));
   const send = (status, data, type = 'application/json') => { res.writeHead(status, { 'Content-Type': type }); res.end(type === 'application/json' ? JSON.stringify(data) : data); };
   try {
     if (req.headers.host !== `127.0.0.1:${port}`) return send(400, { error: 'Invalid Host' });
