@@ -2,6 +2,8 @@
 
 ## Current instruction pointer - 2026-10-05 Central
 
+Later scope supplement: follow the approved [bounded offline Dockview proof](DECISIONS.md#dockview-proof-decision), including resize/pop-out/settings restore and acceptance fixes, and its [current STATUS](STATUS.md#dockview-proof-slice). Earlier documentation-only wording below belongs to the preceding slice. No full integration/provider/credential/push/code-commit approval follows.
+
 Follow AGENTS and [current STATUS](STATUS.md#current-state), [PROJECT scope](PROJECT.md#current-scope), [DECISIONS](DECISIONS.md#current-decisions) and [RUNBOOK operations](RUNBOOK.md#current-operations). Phases 0-4 have bounded offline implementation evidence; historical Schwab bootstrap/quote/renewal acceptance authorizes no new provider work. This slice is documentation only; GitHub deferred. [Design](docs/DASHBOARD_DESIGN.md) and [research](docs/DASHBOARD_RESEARCH.md) are separate; no candidate implementation approved.
 
 

@@ -2,6 +2,8 @@
 
 ## Documentation entrypoint - 2026-10-05 Central
 
+Later scope supplement: the user separately approved the [bounded offline Dockview proof](DECISIONS.md#dockview-proof-decision), including resize/pop-out/settings restore and acceptance fixes. Earlier documentation-only wording below describes the preceding slice. [STATUS](STATUS.md#dockview-proof-slice) owns the current verified proof verdict and remaining manual checks; full integration/provider work/code commit remain unapproved.
+
 [STATUS](STATUS.md#current-state) is the single current state/backlog; [PROJECT](PROJECT.md#current-scope) owns scope, [DECISIONS](DECISIONS.md#current-decisions) choices/provenance and [RUNBOOK](RUNBOOK.md#current-operations) operations. [Design](docs/DASHBOARD_DESIGN.md) records baseline/rules/features/roadmap/acceptance; [research](docs/DASHBOARD_RESEARCH.md) dated sources/ideas/questions. October 5 approval is documentation only, not candidate code/upgrade/provider work. Rithmic SDK review waits; GitHub deferred. Evidence below is historical, not today's action queue.
 
 

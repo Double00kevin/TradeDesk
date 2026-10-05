@@ -3,6 +3,8 @@
 <a id="current-scope"></a>
 ## Current scope - 2026-10-05 Central
 
+Later scope supplement: user separately approved the [bounded offline Dockview proof](DECISIONS.md#dockview-proof-decision), including free core dependency and main-close window rule. The isolated proof has [partial acceptance/current next action](STATUS.md#dockview-proof-slice). Docs-only/read-only-resume wording below describes the preceding documentation slice; full integration/provider/credential/remote/code-commit work remains outside proof approval.
+
 [STATUS is the single current state/backlog](STATUS.md#current-state). The original Phases 0-2 heading below also described later Phase 3 features; use [the milestone matrix](STATUS.md#phase-boundaries): 0-2 offline chart/tool lifecycle, 3 comparisons/analytics/drawings/watchlist/layouts, 4 offline adapters/recorder/simulated recovery/diagnostics. Completion is bounded offline acceptance, not provider/session/live certification. [DASHBOARD_DESIGN](docs/DASHBOARD_DESIGN.md) owns baseline/rules/features/roadmap/acceptance; [DASHBOARD_RESEARCH](docs/DASHBOARD_RESEARCH.md) owns sources/raw brainstorming/questions.
 
 October 5 approval permits documentation reconciliation/two new dashboard docs and future-slice tracking only. [Provider boundary](STATUS.md#provider-boundary) distinguishes accepted bootstrap/pre-renewal quote/manual renewal from pending broader checks. [Backup/review state](STATUS.md#preservation-boundary) accepts the personally verified additional-drive copy. Rithmic SDK wait remains; GitHub deferred. Preserved archives are not bulk chart ingestion. No code/provider/credential/server/push/deletion/commit action in this slice.

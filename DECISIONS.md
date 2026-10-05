@@ -24,6 +24,26 @@ Candle x is minute start. Ordered replay sourceTime uses availableTime when supp
 
 [Recovery decisions](STATUS.md#preservation-boundary) distinguish accepted bounded review, two inspected C: copies and user-confirmed extra-drive copy. Retention/deletion unresolved; Rithmic SDK/rights review and GitHub deferral remain separate.
 
+<a id="workspace-principle"></a>
+> Later proof approval: [the scoped decision below](#dockview-proof-decision) supplements this principle; it does not approve full integration.
+
+### Approved principle - durable extensible full-destination workspace - 2026-10-05 Central
+
+Kevin explicitly approved this architecture direction at 2026-10-05 18:55:29 UTC (13:55:29 Central): design toward the full desk he wants, make cost/complexity tradeoffs transparent, and reduce avoidable repeated redesign, time and usage. Do not silently impose a minimalist or presets-first ceiling on the destination. Incremental delivery is a sequencing choice, not a permanent limit on workspace freedom. This approves the principle and its documentation, not a framework, docking/multi-monitor specification, feature implementation or provider operation. [Discussion/source context R05](docs/DASHBOARD_RESEARCH.md#r05).
+
+Future workspace architecture should separate layout composition from panel behavior and shared data/services; give panels stable instance/type identities and explicit settings/state ownership; persist versioned workspace descriptions; define extension interfaces for panel creation, configuration, data context, lifecycle/disposal and failure reporting. Evaluate accessibility, focus, hidden/removed panel resource handling and restoration failures as part of that interface. Existing trusted same-origin tool code remains unsandboxed; lifecycle/error containment is not a security sandbox. These are design rules to test in an approved implementation, not capabilities claimed for today's wrapper.
+
+Compare approaches against the desired extension cases and disclose up-front implementation cost, maintenance, migration, performance, licensing and possible later rework. Preserve modular seams to reduce rework; do not promise zero redesign or build every future feature immediately. Framework choice, exact docking/tabbing/drag/resize behavior, multi-monitor/window support, persistence/migration detail and tool-panel compatibility are TBD pending requirements and an explicit implementation decision. Layout alternatives are not a permanent binary choice between fixed presets and unlimited flexibility. Grok's five-zone layout is a reference only, not Kevin's proposal or approval. [Design rules/conditional acceptance](docs/DASHBOARD_DESIGN.md#workspace-architecture), [pending requirements discussion](STATUS.md#workspace-requirements).
+
+<a id="dockview-proof-decision"></a>
+### Approved bounded offline Dockview proof - 2026-10-05 Central
+
+Kevin approved at 2026-10-05 19:15:23 UTC (14:15:23 Central; Sentinel_78e892a099a081918e70b46b506a7e07), answering proposal Sentinel_cb38140b8e8c8191871d10bfc585f8be. Scope: two existing chart wrappers plus watchlist, docking/tabs/resize/pop-out/return, settings/workspace recovery and mouse/keyboard/lifecycle evaluation using offline saved/replay data, including the free MIT vanilla core dependency. Accepted window rule: main-close closes linked children while preserving the saved workspace. Independent surviving windows are outside this proof.
+
+Exact dockview-core 8.4.0 is selected for the isolated proof only, not full desk integration. Official npm metadata, installed identity/MIT license and lock integrity were inspected. No Enterprise dependency/features, React migration or Lightweight Charts upgrade (5.2.0 retained). Current desk stays on `/`; proof is `/dockview-proof.html`, with independent versioned browser-local storage, Web Lock owner guard and destination-realm chart frames. Saved pop-out intent restores docked until explicitly reopened; no bypass of popup restrictions or automatic missing-monitor recovery is promised. [R07 results/limits](docs/DASHBOARD_RESEARCH.md#r07), [current proof status](STATUS.md#dockview-proof-slice), [operations](RUNBOOK.md#dockview-proof-operations).
+
+No code commit, full integration, provider/credential operations or paid license acceptance is approved. Browser acceptance is partial after transport failure; full-workspace framework selection remains undecided. R06's pending main-close/proof questions are resolved by this approval; its unselected/unapproved statements describe the earlier research checkpoint.
+
 
 > Historical (as of 2026-10-04), superseded by [current replacement](STATUS.md#provider-boundary). Original report below is dated evidence, not current token validity or renewed authorization.
 

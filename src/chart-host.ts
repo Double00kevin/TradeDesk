@@ -5,9 +5,10 @@ import type { ReplayState } from './contracts';
 import { aggregate, sma } from './math.mjs';
 let activeCharts = 0;
 export function chartDiagnostics() { return { activeCharts }; }
-export function mountChart(element: HTMLElement) {
+export function mountChart(element: HTMLElement, options: { retainRangeOnResize?: boolean } = {}) {
   const chart = createChart(element, { layout: { background: { type: ColorType.Solid, color: '#101419' }, textColor: '#9aa8b7', fontSize: 12, attributionLogo: true }, grid: { vertLines: { color: '#1b242e' }, horzLines: { color: '#1b242e' } }, rightPriceScale: { borderColor: '#29333f' }, timeScale: { borderColor: '#29333f', timeVisible: true, secondsVisible: false }, localization: { locale: 'en-US', timeFormatter: (time: number) => new Date(time * 1000).toISOString().slice(11, 16) + ' UTC' } });
   const candles = chart.addSeries(CandlestickSeries, { upColor: '#55c6a5', downColor: '#e4757c', borderVisible: false, wickUpColor: '#55c6a5', wickDownColor: '#e4757c', priceFormat: { type: 'price', precision: 2, minMove: 0.25 } });
+  if (options.retainRangeOnResize) chart.applyOptions({timeScale:{lockVisibleTimeRangeOnResize:true}});
   const average = chart.addSeries(LineSeries, { color: '#dab578', lineWidth: 2, priceLineVisible: false, lastValueVisible: false, title: 'SMA 10' });
   const volume = chart.addSeries(HistogramSeries, { priceScaleId: 'volume', priceFormat: { type: 'volume' }, priceLineVisible: false, lastValueVisible: false });
   chart.priceScale('volume').applyOptions({ scaleMargins: { top: 0.83, bottom: 0 } });
@@ -15,7 +16,7 @@ export function mountChart(element: HTMLElement) {
   const markers = createSeriesMarkers(candles, []);
   let lines: any[] = []; let drawingSeries: any[] = [];
   let displayedTimes:number[]=[];let disposed = false; let key = '';
-  const observer = new ResizeObserver(() => { if (!disposed) chart.resize(element.clientWidth, element.clientHeight); }); observer.observe(element); activeCharts++;
+  const observer = new ResizeObserver(() => { if (!disposed && (!options.retainRangeOnResize || element.clientWidth > 0 && element.clientHeight > 0)) chart.resize(element.clientWidth, element.clientHeight); }); observer.observe(element); activeCharts++;
   return {
     render(state: ReplayState) {
       const bars = aggregate(state.bars, state.timeframe);displayedTimes=bars.map((b: {time:number})=>b.time);
@@ -42,6 +43,11 @@ export function mountChart(element: HTMLElement) {
       element.addEventListener('pointerdown',down);element.addEventListener('pointermove',move);element.addEventListener('click',handler);return ()=>{element.removeEventListener('click',handler);element.removeEventListener('pointerdown',down);element.removeEventListener('pointermove',move);};
     },
     fit() { chart.timeScale().fitContent(); },
+    // Read-only proof observability; existing desk behavior remains unchanged.
+    proofMetrics() { return { range: chart.timeScale().getVisibleLogicalRange(), scroll: chart.timeScale().scrollPosition(), paneWidth:chart.timeScale().width() }; },
+    restoreRange(range: {from:number;to:number}) { chart.timeScale().setVisibleLogicalRange(range); },
+    onCrosshair(fn: () => void) { chart.subscribeCrosshairMove(fn); return () => chart.unsubscribeCrosshairMove(fn); },
+    onRange(fn: (range:{from:number;to:number}|null) => void) { chart.timeScale().subscribeVisibleLogicalRangeChange(fn); return () => chart.timeScale().unsubscribeVisibleLogicalRangeChange(fn); },
     destroy() { if (disposed) return; disposed = true; observer.disconnect(); markers.detach(); chart.remove(); activeCharts--; }
   };
 }

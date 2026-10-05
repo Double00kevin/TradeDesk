@@ -21,6 +21,7 @@
     "audit:maps": "py -B scripts/audit_options_maps.py"
   },
   "dependencies": {
+    "dockview-core": "8.4.0",
     "lightweight-charts": "5.2.0"
   },
   "devDependencies": {
