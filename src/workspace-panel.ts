@@ -2,13 +2,21 @@ import {seekIntent,DrawingDraft} from './workspace-interactions.mjs';
 import {mountChart,chartDiagnostics} from './chart-host';
 import {chartAnalysis} from './workspace-analysis.mjs';
 import type {ChartModel} from './workspace-model';
+import {mountAuxiliary} from './workspace-auxiliary';
 import './workspace.css';
 const id=new URLSearchParams(location.search).get('panel')!;
 const parent=window.parent as any,owner=parent.workspaceOwner||parent.opener?.workspaceOwner;
 const root=document.querySelector<HTMLElement>('#panel')!;let dead=false;const cleanups:(()=>void)[]=[];
 function dispose(){if(dead)return;dead=true;cleanups.splice(0).reverse().forEach(fn=>fn());}
 Object.assign(window,{workspacePanelDispose:dispose});window.addEventListener('pagehide',dispose,{once:true});
+// Iframe pointer/focus events do not bubble to Dockview's main-document group.
+// Select this view for toolbar actions without changing designated data context.
+if(owner?.definition(id)){
+ const activate=()=>{if(!dead)owner.activate(id);};document.addEventListener('pointerdown',activate,true);document.addEventListener('focusin',activate);
+ cleanups.push(()=>{document.removeEventListener('pointerdown',activate,true);document.removeEventListener('focusin',activate);});
+}
 if(!owner||!owner.definition(id))root.textContent='Workspace owner/panel unavailable. Return to the main workspace.';
+else if(['tool','diagnostics'].includes(owner.definition(id).type)){mountAuxiliary(root,owner,id,cleanups);}
 else if(owner.definition(id).type==='watchlist'){
  root.innerHTML='<section class="panel-shell"><div class="panel-controls"><h2>Observation watchlist</h2><button id="reset">Reset watchlist</button><button id="watch-live">Add NQ/ES observations</button><button id="return">Return to main</button></div><p class="panel-context">Loaded recorded or live observations; session/finality unverified.</p><div id="rows"></div></section>';
  const render=()=>{if(dead)return;const rows=root.querySelector('#rows')!;rows.replaceChildren();const metas=owner.metas(),primary=owner.model(owner.primary());for(const datasetId of owner.watch()){

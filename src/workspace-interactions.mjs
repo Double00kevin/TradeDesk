@@ -26,3 +26,16 @@ export class AdditionGate {
   finally{this.pending--;}
  }
 }
+// Each panel has one open request/window; other panel requests remain independent.
+export class PopoutGate {
+ pending=new Set();dead=false;
+ dispose(){this.dead=true;}
+ async run(panel,open,focus){
+  if(this.dead||!panel)return 'unavailable';
+  if(this.pending.has(panel.id))return 'pending';
+  if(panel.api.location.type==='popout'){focus(panel.api.getWindow());return 'focused';}
+  this.pending.add(panel.id);
+  try{const opened=await open(panel);return this.dead?'unavailable':opened?'opened':'blocked';}
+  finally{this.pending.delete(panel.id);}
+ }
+}

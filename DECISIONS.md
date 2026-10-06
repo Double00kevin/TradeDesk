@@ -1,6 +1,19 @@
 # Decisions and provenance
 
 <a id="current-decisions"></a>
+<a id="workspace-slice2-decision"></a>
+### Slice 2: movable tools/diagnostics and named workspace saving - 2026-10-06
+
+User approval supplied by parent: after “Next is Slice 2: movable tools/diagnostics panels and named workspace saving”, Kevin replied “sounds good lets do it” (Sentinel_55d73d198c288191811bfa250cf7aaa4, October 6 04:04 UTC). This approval supersedes older Slice 2 held/deferred language only for this bounded implementation. Baseline is reviewed local Rithmic checkpoint aca9314e38b258a782677299ecfe58f7dedb3ecd.
+
+Keep `/workspace.html` isolated. Reuse Dockview and main-owner/child-close/restore-docked policy. Each installed tool instance owns stable identity/settings and consumes the designated primary chart's existing latest-state and ordered-bar contracts; focus does not retarget it. Diagnostics remain read-only. Runtime catalog discovery supports independently installed bundles without a static tool registry or host rebuild. Version 2 descriptions migrate version 1 chart/watch settings without changing identities. Named snapshots live in a separate versioned browser/origin-local library; one atomic write replaces an explicitly named snapshot, with failed writes retaining prior bytes. No automatic named overwrite during edits. Unsupported/corrupt data is withheld without deletion. Legacy runtime current/named layouts remain independent; explicit current import can copy tool settings, never write the old desk.
+
+Safeguards: existing three-chart bound, twelve tool instances, one diagnostics panel, thirty-two named snapshots and bounded serialized sizes. These are current capacity bounds, not product destination limits. No default-route promotion, reports/Slice 3 migration, export/cross-origin sync, provider/credential/feed operation, legacy-process control, deletion, commit or push. Rithmic remains stopped and recordings preserved. [Implementation and evidence](STATUS.md#workspace-slice2); independent review is next.
+
+User manual multi-popout regression (14:01 UTC, Sentinel_0a763cfe32f48191a70bab40c051ae48) is a correction within this approved Slice2. Toolbar target must follow clicked/active panel, including destination iframe content; tool context remains designated-primary. Already-external panel requests focus the existing child and pending duplicate requests are withheld per panel, while distinct panel requests remain independent. Native two-chart/three-mixed-window return/close/main-close and saved-restore acceptance is required. Rithmic conformance is now explicitly pending, with no provider restart scope. [Reproduction/fix/checks](STATUS.md#workspace-slice2); focused independent review before renewed user handoff.
+
+Final scoped approval: focused review and bounded actual Chrome acceptance completed with exact original storage restoration and stopped Rithmic. At14:27:43 UTC user Sentinel_c24ce54fbf7c8191b687d99a0b640020 said “yes” to assistant Sentinel_65473bbf1bb08191bb09b9410840c057 asking “Ready for a local Slice 2 commit?” after reporting that acceptance. Authorizes one local implementation/tests/docs checkpoint including the multi-popout correction, explicitly excluding runtime recordings, browser artifacts/profiles, generated bundles, secrets and vendor SDK binaries. No push/provider/credential/deletion/Slice3 scope. Earlier review/commit-pending wording is historical; [STATUS](STATUS.md#workspace-slice2) owns acceptance/remaining limits.
+
 <a id="rithmic-integration-decision"></a>
 ### One actual Rithmic integration package before Slice2 - 2026-10-05
 

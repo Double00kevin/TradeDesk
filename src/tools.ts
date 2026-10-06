@@ -4,12 +4,15 @@ type Mounted = { destroy(): void; sha: string };
 export class ToolHost {
   private mounted = new Map<string, Mounted>();
   private generation = 0;
+  private dead = false; private refreshGeneration = 0;
   private subscriptions = 0;
   catalog: Catalog = { tools: [], rejected: [] };
   constructor(private area: HTMLElement, private replay: Replay, private layout: Layout, private save: () => void) {}
   async refresh() {
+    const request = ++this.refreshGeneration;
     const response = await fetch('/api/catalog'); if (!response.ok) throw Error('Catalog unavailable');
-    this.catalog = await response.json(); await this.render();
+    const catalog = await response.json(); if(this.dead || request !== this.refreshGeneration)return;
+    this.catalog = catalog; await this.render();
   }
   async add(id: string) {
     const manifest = this.catalog.tools.find(m => m.id === id); if (!manifest) return;
@@ -19,6 +22,7 @@ export class ToolHost {
   }
   private clear() { for (const item of this.mounted.values()) item.destroy(); this.mounted.clear(); this.area.replaceChildren(); }
   async render() {
+    if(this.dead)return;
     const generation = ++this.generation; this.clear();
     if (!this.layout.tools.length) {
       const empty = document.createElement('p'); empty.className = 'empty-tools'; empty.textContent = 'Add a local tool to this workspace. Tools share the replay cursor.'; this.area.append(empty);
@@ -79,5 +83,5 @@ export class ToolHost {
     card.append(controls);
   }
   diagnostics() { return { mounted: this.mounted.size, subscriptions: this.subscriptions }; }
-  destroy() { this.generation++; this.clear(); }
+  destroy() { this.dead = true; this.refreshGeneration++; this.generation++; this.clear(); }
 }
