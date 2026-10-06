@@ -1,5 +1,16 @@
 # Offline provider adapter acceptance
 
+<a id="rithmic-conformance-correspondence"></a>
+## Current Rithmic conformance correspondence - 2026-10-06
+
+Parent-supplied October6 email evidence: the [incoming RAPI+ message](https://mail.google.com/mail/u/?authuser=double00kevin%40gmail.com#all/1a11032db79eef9e) states that conformance is required for R | API+ use beyond Rithmic Test, including Paper Trading and real market data. It asks whether use is personal, internal corporate or customer distribution, and asks for the exact REngineParams.AppName. This is the current external gate; SDK delivery is already complete.
+
+Kevin's [sent reply](https://mail.google.com/mail/u/?authuser=double00kevin%40gmail.com#all/1a1117a241696f37) at2026-10-06 13:49:39 UTC, confirmed by him in chat at13:57 UTC, states personal use, no distribution and no orders, with AppName `TradeDesk.RithmicBridge` and AppVersion `0.1.0`. This records the user's already-sent identity/use statement; this documentation task sent no email, changed no SDK/config identity and accessed no credential/provider system. Source content/timing was supplied by parent, not independently fetched from Gmail here.
+
+Awaiting conformance response. No conformance approval, plug-in exemption or specific new fee has been established; personal use/no orders and the shared R | Trader Pro route do not establish an exemption. SDK receipt/static inspection, compiled owned bridge and the bounded technical live/history/MBO/Stop/recorded-reopen observations below remain completed historical facts. They do not certify permitted ongoing live use, entitlement/rights/fees, full-session/finality/lossless depth/recovery or provider-confirmed logout. Rithmic remains stopped at checkpoint719145; no restart is authorized. A response does not itself authorize automatic launch, credential/provider action or agreement acceptance. [Authoritative current stop point/checkpoints](../STATUS.md#current-stop-point), [operating boundary](../RUNBOOK.md#current-operations).
+
+> Historical (October5–early October6 technical milestone/preparation entries below), superseded for operational permission and next action by [October6 conformance correspondence](#rithmic-conformance-correspondence). Preserve SDK/probe/integration facts and limits; do not execute their old handoff commands as a current queue.
+
 <a id="rithmic-integration-contract"></a>
 Final bounded integration acceptance - 2026-10-06 02:43:12-02:50 UTC: user manual Stop independently verified by Chrome worker01a10ed9-581b-70f9-a7ce-a467c5dcc0d0; stopped/operator-stop, stable checkpoint719145,SDK cleanup-returned/childExit0,zero pending/rejected/write errors. Reload reopened NQZ6/ESZ6 Recorded/replay108bars each, matching final31332/volume12 and7832/volume4; both histories10rows/0missing/Rp0, stopped/stale/current quotes unknown/depth unusable, clean console, saved bytes/selections exactly restored for this cycle. Direct immutable/read-only SQLite reopen here (WAL/SHM absent) confirmed719145rows/zero owner rows/quick_check ok, while preserving the browser worker's Python access-denied limitation. Together with actual live observations this satisfies bounded manual integration acceptance, not full-session/finality/lossless sequence/recovery/rights/fees or confirmed provider logout; two historical gaps retained.
 

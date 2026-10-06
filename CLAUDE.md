@@ -1,5 +1,11 @@
 # Shared instructions
 
+## Current instruction pointer - 2026-10-06
+
+Follow [AGENTS](AGENTS.md), [STATUS current stop point](STATUS.md#current-stop-point), [PROJECT scope](PROJECT.md#current-scope), [DECISIONS](DECISIONS.md#current-decisions) and [RUNBOOK](RUNBOOK.md#current-operations). The reviewed local Rithmic checkpoint and accepted Slice2 tools/diagnostics/named-workspace/popout checkpoint are complete. This follow-up is existing-Markdown reconciliation only, with no commit authority. Normal operation remains offline/recorded; the implemented manual Rithmic path is stopped719145 and awaits the [conformance response](docs/PROVIDER_ADAPTERS.md#rithmic-conformance-correspondence). No approved ongoing live use, automatic restart, credential/provider action, Slice3/default promotion, commit or push follows. Historical SDK-delivery/technical evidence stays valid within its recorded bounds.
+
+> Historical (October5 proof/docs-only instruction pointer below), superseded by [current stop point](STATUS.md#current-stop-point). Original phase wording retained; action-time authorization rules continue to apply.
+
 ## Current instruction pointer - 2026-10-05 Central
 
 Later scope supplement: follow the approved [bounded offline Dockview proof](DECISIONS.md#dockview-proof-decision), including resize/pop-out/settings restore and acceptance fixes, and its [current STATUS](STATUS.md#dockview-proof-slice). Earlier documentation-only wording below belongs to the preceding slice. No full integration/provider/credential/push/code-commit approval follows.

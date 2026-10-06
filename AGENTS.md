@@ -1,7 +1,9 @@
 # TradeDesk operating instructions
 
 Read PROJECT.md, STATUS.md, DECISIONS.md and RUNBOOK.md. CLAUDE.md points here.
-User scope and explicit authorization take precedence. Current implementation is offline only.
+User scope and explicit authorization take precedence. Normal operation is offline/recorded. The optional owned manual Rithmic path is implemented with bounded historical technical acceptance, but it is stopped and [conformance response is pending](docs/PROVIDER_ADAPTERS.md#rithmic-conformance-correspondence). Implementation/SDK receipt/testing does not authorize ongoing live use or a restart. [STATUS current stop point](STATUS.md#current-stop-point) owns completed checkpoints and active scope; all action-time rules below remain in force. Slice3 is not approved.
+
+> Historical (original offline implementation phase), superseded by [current stop point](STATUS.md#current-stop-point). Original wording: “User scope and explicit authorization take precedence. Current implementation is offline only.” Normal offline independence and the separate provider/credential authorization rules remain mandatory.
 
 - Work inside this independent repository. TTD-V2 and TTD-V3 are read-only source references.
 - Never access credentials, call providers, manage feeds/tasks, modify accounts, send cloud data or push Git without separate authorization.

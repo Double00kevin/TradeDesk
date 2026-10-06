@@ -1,6 +1,19 @@
 # Current status - 2026-10-05 Central
 
 <a id="current-state"></a>
+<a id="current-stop-point"></a>
+## Current stop point - 2026-10-06 14:42 UTC
+
+Local checkpoints are complete and verified: `aca9314e38b258a782677299ecfe58f7dedb3ecd` records the reviewed bounded Rithmic integration/recording milestone; subsequent `e29764b0834c811a4cdc6a7662d1ce21d6100ce5` records Slice2 movable tools/diagnostics, named workspaces, multi-popout correction and bounded actual Chrome acceptance. The working tree was clean after that commit. No push occurred; read-only `git remote`/`git remote -v` audit in this follow-up returned no configured remote. [Slice2 evidence](#workspace-slice2) and [Rithmic technical evidence](#rithmic-integration-package) remain separate from permission for further provider use. Slice3/default-route promotion is not approved.
+
+Current provider gate is awaiting a **conformance response**, not SDK delivery. October6 Rithmic correspondence requires R | API+ conformance beyond Rithmic Test, including Paper Trading/real market data, and requests intended distribution category and exact REngineParams.AppName. Kevin sent the personal-use/no-distribution/no-orders reply at13:49:39 UTC and confirmed it in chat at13:57, identifying TradeDesk.RithmicBridge /0.1.0. [Exact sources and remaining limits](docs/PROVIDER_ADAPTERS.md#rithmic-conformance-correspondence). No approval, plug-in exemption or specific new fee has been established. SDK delivery/static inspection and bounded technical live/Stop/recorded reopening remain completed historical facts, not conformance acceptance. Rithmic remains stopped at719145; no restart, credential/provider action or vendor follow-up is authorized by this documentation work.
+
+Current action: docs-only reconciliation approved by Kevin at14:42 UTC (“heck yeah, we gotta stay up to date on our documentation so we both know where we are turbo”). Update existing Markdown, retain dated superseded wording, verify local links/anchors/diff, then report. No code/dependency/runtime/credential/provider/commit/push change is included; this follow-up has no commit authority. Await the conformance response and separately scoped user decisions; no automatic Slice3/provider work.
+
+Documentation reconciliation outcome: existing entrypoints, project/decision/runbook pointers, dashboard design/research and provider/history documents now link this stop point and label superseded queues. Checks actually run: 36 newly introduced relative Markdown links/file targets/anchors resolved; git diff --check passed; changed-file audit contains thirteen existing Markdown files only; HEAD remains e29764b0834c811a4cdc6a7662d1ce21d6100ce5. No application tests were rerun for prose-only edits. Changes remain uncommitted; email content was parent-supplied, not independently fetched. Next action is review of this documentation diff, then a separately authorized decision; conformance response remains outstanding.
+
+> Historical (October6 approval/acceptance/checkpoint-preparation entries below), superseded for current commit/action state by [completed checkpoints and current stop point](#current-stop-point). Original acceptance, authorization and limitations are retained.
+
 <a id="workspace-slice2"></a>
 ## Slice 2 bounded actual Chrome acceptance complete; local checkpoint approved - 2026-10-06
 
@@ -32,6 +45,8 @@ Independent review accepted Slice 2 with no blockers, as reported by parent. Fre
 
 Serving verification for user handoff: read-only HTTP GET of `http://127.0.0.1:8757/workspace.html` returned 200, `Cache-Control: no-store`, title `TradeDesk - Workspace Slice 2`; its workspace JS asset returned 200, contained the named-save control and matched the current local `dist/` bytes exactly. The hub serves `dist/` assets through per-request `readFile`; normal refresh of that existing URL is sufficient. No build/restart command is needed for this current serving state. User's browser/layout was not operated or changed by these HTTP checks.
 
+> Historical (October6 14:27 checkpoint-preparation instruction), completed by `e29764b0834c811a4cdc6a7662d1ce21d6100ce5`; see [current stop point](#current-stop-point). The original next-action text is retained, not an instruction to create another checkpoint.
+
 Next action: create/verify the authorized local checkpoint and final hash/working-tree status, then stop. Focused independent review and bounded actual Chrome acceptance are complete; older pending-review/Chrome-recheck/awaiting-commit passages above are dated checkpoints superseded by final acceptance and explicit14:27:43 approval. Additional stress/mixed-DPI/exhaustive-focus work needs its own bounded scope. No push, provider restart or default-route promotion follows; Rithmic conformance remains pending and recording stays stopped.
 
 Latest checkpoint authorization - 2026-10-06 03:59:18 UTC: user Sentinel_4d1abe95323c8191a70df585f00024e0 said yes to one local Rithmic checkpoint (assistant Sentinel_a195a17e7dd88191be5648ea20b0c21b). Final diagnostic re-review accepted at02:56 with31focused tests;181full Python tests passed. This commit records the reviewed owned bridge/recorder/hub/workspace live/recorded integration, original probes/tests and associated documentation since Slice1 commit b2d3c347e3c113ec667662bd4ea53d7ca977dbf4. Bounded actual live/Stop/reopen acceptance and remaining full-session/finality/depth/two-gap limits are below. Current checkpoint work checks explicit intended paths, final staged diff/whitespace and exclusion of runtime recordings/vendor SDK/secrets/generated artifacts; prior runtime/browser/test evidence retained, no provider action or unnecessary rerun for docs/commit. No push/deletion/Slice2 implementation. Next: verify local commit and clean status, then stop for separately scoped next work. Earlier pending-commit/re-review/user-run wording retains its dated context.
@@ -41,6 +56,8 @@ Latest disposition: user reported "Everything looks good" (Sentinel_77c3ef338c44
 Later current supplement - Slice 1: user approved checkpoint plus bounded chart/watchlist integration with designated-primary/one-main-owner defaults at 2026-10-05 21:00:25 UTC (Sentinel_4b3443ac592881919815ea493460bffb). Reviewed proof/docs checkpoint is local commit 8d9e08700491d878fb5828ebf0b0321f1c8b24c8; Slice 1 implementation uncommitted pending independent review. [Current outcome](#workspace-slice1), [decision](DECISIONS.md#workspace-slice1-decision), [R08 raw notes](docs/DASHBOARD_RESEARCH.md#r08). Earlier proof-uncommitted/awaiting-implementation statements describe preceding slices. Tools/diagnostic panels, full named migration/default promotion remain deferred; no provider/credential/push scope.
 
 ## Current state and documentation ownership
+
+> Historical (October5 documentation/proof scope and next actions in this subsection), superseded by [current stop point](#current-stop-point). Ownership of STATUS/PROJECT/DECISIONS/RUNBOOK/design/research remains unchanged.
 
 Date: 2026-10-05 America/Chicago (Central). This is the single current status; dated checkpoints below retain original wording/evidence. PROJECT owns scope, DECISIONS owns choices/provenance, RUNBOOK owns operations/job registry, [DASHBOARD_DESIGN](docs/DASHBOARD_DESIGN.md) owns baseline/rules/features/roadmap/acceptance, and [DASHBOARD_RESEARCH](docs/DASHBOARD_RESEARCH.md) owns dated sources/raw notes/open questions. Feature entries link research IDs; implementation approval must name the particular slice. The runtime tool catalog is separate from the product feature inventory.
 
@@ -65,6 +82,8 @@ Later current supplement - 2026-10-05: user approved the bounded offline Dockvie
 
 <a id="provider-boundary"></a>
 ### Provider and authorization boundary
+
+Current October6 action-time boundary: [Rithmic conformance correspondence](docs/PROVIDER_ADAPTERS.md#rithmic-conformance-correspondence) now gates any further use; awaiting response, recording stopped719145. SDK receipt and bounded technical acceptance below are historical evidence, not approved ongoing live use. No credential/provider/feed/account action follows from implementation or email receipt; separate authorization remains mandatory.
 
 <a id="rithmic-integration-package"></a>
 Final diagnostic reconnect correction - 2026-10-06 02:55 UTC: final reviewer identified that a later child could inherit the first child's local cleanup success. Before every launch, supervisor now resets childLaunched/childExit/local cleanup/pipeClose and reader reference. Independent fake regression observes first child clean exit/local pipe cleanup, then successor launch with unknown exit/cleanup and exceptional private-pipe failure; no inherited success, raw exception disclosure or retained ownership.31affected/181full Python tests and git diff --check passed. Actual719145-row stopped recording and historical nested unverified diagnostic untouched; bounded live/Stop/reopen acceptance and its limits remain as below. No SDK/provider/credentials/real process control/runtime deletion/commit/push. Next: focused re-review of this small diagnostic correction, then user decides separately scoped next work.

@@ -1,5 +1,11 @@
 # TradeDesk
 
+## Current entrypoint - 2026-10-06
+
+[STATUS current stop point](STATUS.md#current-stop-point) owns the shared current state and completed local checkpoints. Slice2 tools/diagnostics/named workspaces and its multi-popout fix are committed with bounded actual Chrome acceptance; the preceding owned manual Rithmic integration has bounded technical acceptance and preserved recorded data. Normal hub use is offline/recorded. The optional manual Rithmic path is implemented, but Rithmic is stopped719145 and now awaits a [conformance response](docs/PROVIDER_ADAPTERS.md#rithmic-conformance-correspondence), not SDK delivery. No approved ongoing live use, restart, Slice3/default-route promotion, credentials/provider action, new commit or push follows. No remote is configured in the current read-only audit. [PROJECT](PROJECT.md#current-scope), [DECISIONS](DECISIONS.md#current-decisions) and [RUNBOOK](RUNBOOK.md#current-operations) retain their ownership roles.
+
+> Historical (October5 documentation/proof entrypoint below), superseded by [current stop point](STATUS.md#current-stop-point). Original wording/evidence retained; it is not the current implementation ceiling or action queue.
+
 ## Documentation entrypoint - 2026-10-05 Central
 
 Later scope supplement: the user separately approved the [bounded offline Dockview proof](DECISIONS.md#dockview-proof-decision), including resize/pop-out/settings restore and acceptance fixes. Earlier documentation-only wording below describes the preceding slice. [STATUS](STATUS.md#dockview-proof-slice) owns the current verified proof verdict and remaining manual checks; full integration/provider work/code commit remain unapproved.
