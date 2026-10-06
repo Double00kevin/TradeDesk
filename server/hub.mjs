@@ -4,8 +4,12 @@ import { resolve, dirname, extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { catalog } from './catalog.mjs';
 import { syntheticDataset, validateDataset } from '../src/math.mjs';
+import {readLive,liveUpdates,stopLive} from './rithmic-live.mjs';
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const runtime = resolve(repo, 'runtime');
+const liveNamespace=process.env.TRADEDESK_RITHMIC_TEST_NAMESPACE;
+if(liveNamespace&&!/^acceptance-[0-9]{1,10}$/.test(liveNamespace))throw Error('Invalid owned acceptance namespace');
+const liveRuntime=liveNamespace?join(runtime,liveNamespace):runtime;
 if (runtime === repo || !runtime.startsWith(repo + sep)) throw Error('Runtime must stay inside this new repository');
 const port = Number(process.env.TRADEDESK_PORT || 8740);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error('Invalid port');
@@ -64,7 +68,23 @@ const server = createServer(async (req, res) => {
     if (req.headers.origin && req.headers.origin !== origin) return send(403, { error: 'Foreign Origin refused' });
     if (req.headers['sec-fetch-site'] === 'cross-site') return send(403, { error: 'Cross-site request refused' });
     const url = new URL(req.url, origin);
-    if (url.pathname === '/api/health') return send(200, { mode: 'offline', providers: [], pid: process.pid, runtime: 'TradeDesk runtime', apiVersion: 1 });
+    if(url.pathname.startsWith('/api/rithmic/')){
+      if(url.pathname==='/api/rithmic/stop'){
+        if(req.method!=='POST'||req.headers.origin!==origin||req.headers['content-type']!=='application/json')return send(403,{error:'Same-origin JSON POST required'});
+        const value=await body(req);if(!value||Object.keys(value).length!==1||typeof value.ownerToken!=='string')return send(400,{error:'Invalid stop request'});
+        return send(200,await stopLive(liveRuntime,value.ownerToken));
+      }
+      if(req.method!=='GET')return send(405,{error:'Read-only connection data'});
+      const value=await readLive(liveRuntime);
+      if(url.pathname==='/api/rithmic/state')return send(200,{...value,events:undefined});
+      if(url.pathname==='/api/rithmic/events')return send(200,liveUpdates(value,Number(url.searchParams.get('after')||0)));
+      if(url.pathname==='/api/rithmic/history'){
+        const dataset=value.datasets.find(d=>d.id===url.searchParams.get('dataset'));
+        return dataset?send(200,dataset):send(404,{error:'No recorded connection dataset'});
+      }
+      return send(404,{error:'Unknown connection endpoint'});
+    }
+    if (url.pathname === '/api/health') return send(200, { mode: 'offline', providers: [], providerAccess:'Hub has no credentials/SDK; optional owned recorder is reported separately at /api/rithmic/state', pid: process.pid, runtime: 'TradeDesk runtime', apiVersion: 1 });
     if (url.pathname === '/api/diagnostics') {
       if(req.method!=='GET')return send(405,{error:'Read-only diagnostics'});
       const boundary={mode:'offline',liveEnabled:false,capabilities:{rithmic:{plants:['ticker','history'],candles:false,depth:false},schwab:{options:true,candles:true,depth:false,candleServices:['CHART_EQUITY','CHART_FUTURES'],restCandles:'equity minute only',quoteOnlyServices:['LEVELONE_EQUITIES','LEVELONE_FUTURES'],equitySchemaProfiles:['schwab_chart_equity_retained_table_54bfd8178','v2_observed_chart_equity_54bfd8178'],schemaVerification:'Current live equity layout unverified; explicit offline profile selection only'}},ownership:'Legacy ownership unknown; new-app guard only',maps:['full_45d_80','near2_40','near2_10_legacy']};
@@ -75,7 +95,8 @@ const server = createServer(async (req, res) => {
       try{optionsAudit=JSON.parse(await readFile(join(runtime,'phase4','options-audit.json'),'utf8'));}catch(e){if(e.code!=='ENOENT')optionsAudit={status:'unavailable'};}
       let adapterEvidence={status:'not-run'};
       try{adapterEvidence=JSON.parse(await readFile(join(runtime,'phase4','provider-adapters.json'),'utf8'));}catch(e){if(e.code!=='ENOENT')adapterEvidence={status:'unavailable'};}
-      return send(200,{...boundary,recorder,optionsAudit,adapterEvidence});
+      const connection=await readLive(liveRuntime);
+      return send(200,{...boundary,recorder,optionsAudit,adapterEvidence,rithmicConnection:{state:connection.state,stale:connection.stale,sequence:connection.sequence,epoch:connection.epoch,history:connection.history,books:connection.books,gaps:connection.gaps,cleanup:connection.cleanup,terminalReason:connection.terminalReason,scope:'Separate owned .NET plug-in operator; offline Protocol mock remains inert'}});
     }
     if (url.pathname === '/api/datasets') return send(200, (await datasets()).map(({ bars, ...meta }) => ({ ...meta, count: bars.length })));
     if (url.pathname === '/api/options') { try { const data=JSON.parse(await readFile(join(runtime, 'options', 'chains.json'), 'utf8'));try{const inputs=JSON.parse(await readFile(join(runtime,'options','projection-inputs.json'),'utf8'));for(const chain of data.chains){chain.projectionInputs=inputs.rows.find(row=>row.id===chain.id);chain.projectionMethod=inputs.method;chain.quoteTimestamp=inputs.quoteTimestamp;}}catch(e){if(e.code!=='ENOENT')throw e;}return send(200,data); } catch(e) { if(e.code==='ENOENT') return send(200,{chains:[]}); throw e; } }

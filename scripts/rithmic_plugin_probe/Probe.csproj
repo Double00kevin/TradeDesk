@@ -1,0 +1,15 @@
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition="'$(Configuration)' == ''">Release</Configuration>
+    <Platform>AnyCPU</Platform><PlatformTarget>AnyCPU</PlatformTarget>
+    <OutputType>Exe</OutputType><AssemblyName>TradeDesk.PluginProbe</AssemblyName>
+    <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
+    <OutputPath>..\..\runtime\rithmic-plugin-probe\bin\</OutputPath>
+    <IntermediateOutputPath>..\..\runtime\rithmic-plugin-probe\obj\</IntermediateOutputPath>
+  </PropertyGroup>
+  <ItemGroup><Reference Include="System"/></ItemGroup>
+  <ItemGroup><Compile Include="Bootstrap.cs"/><None Include="App.config"/>
+    <ProjectReference Include="Policy.csproj"><Name>TradeDesk.PluginProbe.Policy</Name></ProjectReference>
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets"/>
+</Project>

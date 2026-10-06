@@ -3,6 +3,47 @@
 <a id="current-operations"></a>
 ## Current operational pointer - 2026-10-05 Central
 
+<a id="rithmic-owned-connection"></a>
+### Owned Rithmic shared-host connection - bounded live/Stop/reopen accepted
+
+Current disposition - 2026-10-06 02:50 UTC: actual live quotes/forming bars/bounded history/MBO status and user-operated Stop/recorded reopening accepted; checkpoint719145stable,childExit0,SDK cleanup-returned,108recorded bars per contract,zero recorder errors,SQLite read-only reopen/quick_check ok. No recording owner remains in SQLite. Earlier pending-retry/review/Stop wording below is dated history, not an instruction to restart. [Final evidence and limits](STATUS.md#rithmic-integration-package). Two historical gaps,full-session/finality/lossless-depth/rights/fees/provider-confirmed logout remain unverified. Await separately scoped next work; no automatic Slice2/launch.
+
+Status interpretation: top-level cleanup-returned means SDK cleanup calls returned. Nested capture.diagnostic.cleanup describes supervisor-local child/pipe resources; historical unverified was a missing success transition now fixed for future runs as child-exited-and-pipes-closed. Local child cleanup can succeed while SDK cleanup is incomplete; neither means confirmed provider logout. Historical disk evidence is not rewritten. Normal Stop remains workspace Stop Rithmic; browser close does not stop recording. Existing manual commands below are references for a user-decided future run, not a pending action.
+
+Current 01:15 user retry stopped capacity with11336committed observations, successful bounded history and cleanup-returned, incomplete depth. Preserve recording; do not retry until bounded burst fix is independently reviewed. New origin reasons distinguish callback-queue-capacity,ipc-frame-capacity and output-pipe-failure; recorder/container fork plus100ms bounded callback admission preserve existing limits. Rebuild with `powershell -NoProfile -File scripts/rithmic_bridge/build.ps1` after source change; this compiles SDK metadata and runs a separate SDK-free queue-policy test only, never the SDK bridge. [Exact limits/evidence](STATUS.md#rithmic-integration-package). No automatic retry or limit increase.
+
+Cleanup correction at 2026-10-06 01:08 UTC awaits independent re-review. Use workspace Stop for graceful cleanup. Ctrl+C or local fault cleanup now force-terminates only the owned bridge handle with bounded wait, closes unbuffered pipes and attempts ownership release, without writing/flushing to a stalled pipe; SDK flush/logout remains unverified. Normal control writes have a ten-second independent owned-child deadline; fault cleanup five-second wait/two-second reader join and finite SQLite busy timeout avoid unbounded buffered IO or credential-holding cleanup threads. No automatic retry/new user execution has occurred during this correction.
+
+Current failed user attempt at 2026-10-06 00:56 UTC supersedes result-pending wording below. Recording shows partial SDK observations/both bounded histories, then blocked with cleanup unverified. Local pipe-close masking/ownership-release fix awaits independent review; no automatic retry or agent SDK execution. Share the sanitized `Local diagnostic` terminal line and final summary on any later user-decided attempt; it contains allowlisted stage/category/child-launched/known-exit/cleanup fields, never raw exceptions or credentials. Read-only status can include `capture` diagnostics. Never delete advisory owner rows/lock files to recover: OS lifetime lock is authoritative; stale rows can be replaced only after legitimate owner acquisition. [Evidence and limits](STATUS.md#rithmic-integration-package).
+
+Offline review accepted at 2026-10-06 00:46 UTC per parent: reviewer 01a10ea0 / turn 01a10eac accepted all findings (22 focused Python, 10 Node, TypeScript/diff passed; prior 15 synthetic browser checks applicable). At 00:48 user received the consolidated live handoff below; no execution/result reported yet. Pending review wording is superseded; await user-operated run evidence. The delivered Console A alternative is `cmd /c "set TRADEDESK_PORT=8757&&npm start"` on unused 8757, leaving existing8753 intact. Console B is `py -B scripts/rithmic_connection.py start` with RUN and hidden MD prompts. Select NQZ6/ESZ6 Follow live, report state/history/depth, then Stop Rithmic and wait for foreground return. Browser close does not stop capture.
+
+Consolidated operator sequence after independent review (from this repository; choose unused 8757):
+
+```powershell
+# Console A: local hub only; leave existing 8753 untouched.
+$env:TRADEDESK_PORT='8757'
+node server/hub.mjs
+# Open http://127.0.0.1:8757/workspace.html
+
+# Console B: disclosure, then user-operated foreground credential handoff.
+py -B scripts/rithmic_connection.py plan
+py -B scripts/rithmic_connection.py start
+
+# Console C: read-only current status, without SDK/credential access.
+Invoke-RestMethod http://127.0.0.1:8757/api/rithmic/state | Select-Object state,reason,sequence,lastReceipt,stale,history,books,gaps,cleanup,capture
+```
+
+Select NQZ6/ESZ6 observations and Follow live in the workspace; inspect both contracts, history/depth status and checkpoint. Stop with the workspace **Stop Rithmic** button, wait for Console B to return and check stopped/cleanup status with the read-only command above. Ctrl+C in Console B is the fallback; inspect cleanup rather than assuming it completed. Recorded mode remains available after Stop. Stop Console A with Ctrl+C only when finished with that newly started hub. No command above has been used here to start an SDK session.
+
+Logical job:rithmic-shared-host-recording. Owner:this repository's foreground scripts/rithmic_connection.py process,OS lifetime rithmic lock inherited from existing Store; SDK child managed only by that owner. Data:runtime/rithmic-live/events.sqlite (WAL/checkpoints),snapshot.json and current-owner stop.json; binaries runtime/rithmic-live/bin. No scheduled task/autostart/legacy takeover or deletion. Existing8753/legacy processes untouched; multiple browser windows do not start additional feeds. [Approved package/current checks](STATUS.md#rithmic-integration-package), [contracts/limits](docs/PROVIDER_ADAPTERS.md#rithmic-integration-contract).
+
+Independent offline review accepted; consolidated user-operated handoff delivered, result pending. Offline compiler only: `powershell -File scripts/rithmic_bridge/build.ps1`; SDK-free disclosure: `py -B scripts/rithmic_connection.py plan`. No SDK construction follows plan. Start personally in foreground PowerShell: `py -B scripts/rithmic_connection.py start`; review endpoints/identity/NQZ6+ESZ6/history window, type RUN and enter both host MD credentials through hidden prompts. Nothing goes in browser/arguments/env/config/credential manager; no persistent storage approved. Retained memory strings/SDK logging limitations remain. Existing R | Trader Pro host must have Allow Plugins on; credentials match host MD. No host/account configuration or other-platform shutdown is performed automatically.
+
+Use a fresh owned localhost hub to load new backend/bundles, leaving user's8753 intact:choose a free port (e.g.8757),set `$env:TRADEDESK_PORT='8757'`,then `node server/hub.mjs` in a separate console and open http://127.0.0.1:8757/workspace.html. Default offline start never starts capture. In chart Source select NQZ6/ESZ6 Rithmic observations; Follow live tracks committed data, Recorded freezes for replay; watchlist Add NQ/ES observations exposes selected live sources. Global status reports history counts/errors,depth state,checkpoint,last receipt/staleness and cleanup. Stop Rithmic posts current owner token; wait for foreground return and visible stopped/cleanup status. Ctrl+C in foreground owner is fallback; forced termination remains cleanup-unverified. Stale Stop requests cannot target a subsequent owner. Closing the workspace stops its UI subscription/children, not an independently running recording job; explicit Stop or foreground Ctrl+C owns capture shutdown.
+
+Recorded observations remain selectable when stopped; SQLite retains ordered audit,while snapshot retains bounded display data. Never delete/rotate automatically on2million-event/store/disk cap; visible failure requires a separately scoped retention decision. At most2 transient restarts create fresh epochs/rebuilds and bounded ten-minute backfill; terminal failures do not fight another platform/session. No deeper/weekend/full-session history guarantee or historical MBO. No provider test/repeated standalone probe is part of ordinary offline regression. Review and live handoff,then return to held Slice2 only after actual connection acceptance.
+
 ### Isolated workspace Slice 1
 
 [Scope/verified results](STATUS.md#workspace-slice1), [approval](DECISIONS.md#workspace-slice1-decision). Existing typecheck/test/build commands apply. Start a freshly loaded owned loopback hub on a free port, e.g. `cmd /c "set TRADEDESK_PORT=8756&&npm start"`, then `/workspace.html`. User's running 8753 hub was untouched and may retain old frame CSP; new route needs a fresh hub. `/` and proof remain separate; no provider/auth command needed.

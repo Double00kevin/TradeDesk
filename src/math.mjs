@@ -39,7 +39,9 @@ export function aggregate(bars, seconds) {
   return result;
 }
 export function validateDataset(value) {
-  if (!value || !['recorded', 'synthetic'].includes(value.kind) || !value.id || !value.instrument || !value.source || !value.contract || !value.quality || value.intervalSeconds !== 60 || !Array.isArray(value.bars) || !value.bars.length) throw Error('Invalid dataset contract');
+  const live=value?.provenance?.liveObservation===true;
+  if(live&&(!['rithmic-nqz6','rithmic-esz6'].includes(value.id)||value.contract.toLowerCase()!==value.id.slice(8)||value.instrument!==value.contract.slice(0,2)||value.kind!=='recorded'))throw Error('Invalid owned connection identity');
+  if (!value || !['recorded', 'synthetic'].includes(value.kind) || !value.id || !value.instrument || !value.source || !value.contract || !value.quality || value.intervalSeconds !== 60 || !Array.isArray(value.bars) || (!value.bars.length&&!live)) throw Error('Invalid dataset contract');
   const archival = value.provenance?.archiveObservation === true;
   if (value.id.startsWith('history-') && !archival) throw Error('Missing archive provenance');
   if (archival && (value.kind !== 'recorded' || !['NQZ6','ESZ6'].includes(value.contract) || value.instrument !== value.contract.slice(0,2))) throw Error('Invalid archive identity');
@@ -51,7 +53,8 @@ export function validateDataset(value) {
     if (![bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume].every(Number.isFinite) || !Number.isInteger(bar.time) || bar.time % 60 || bar.time <= previous || bar.volume < 0 || bar.high < Math.max(bar.open, bar.close) || bar.low > Math.min(bar.open, bar.close) || bar.high < bar.low) throw Error('Invalid or unordered bar');
     if(Number.isFinite(bar.buyVolume)&&Number.isFinite(bar.sellVolume)&&(bar.buyVolume<0||bar.sellVolume<0||bar.buyVolume+bar.sellVolume>bar.volume+1e-6||(Number.isFinite(bar.unknownVolume)&&(bar.unknownVolume<0||Math.abs(bar.buyVolume+bar.sellVolume+bar.unknownVolume-bar.volume)>1e-6))))throw Error('Invalid aggressor volume');
     if (rest && (!Number.isFinite(bar.availableTime) || !Number.isFinite(bar.receiptTime) || bar.availableTime !== bar.receiptTime || bar.availableTime < bar.time || bar.finality !== 'unverified REST observation')) throw Error('Missing or invalid REST observation metadata');
-    if (bar.availableTime !== undefined && (!Number.isFinite(bar.availableTime) || bar.availableTime < bar.time || bar.finality !== 'unverified REST observation')) throw Error('Invalid observation availability');
+    if (bar.availableTime !== undefined && (!Number.isFinite(bar.availableTime) || bar.availableTime < bar.time || (!live&&bar.finality !== 'unverified REST observation'))) throw Error('Invalid observation availability');
+    if(live&&(!Number.isFinite(bar.receiptTime)||!['forming','locally-closed; finality-unverified','historical-observation; finality-unverified'].includes(bar.finality)))throw Error('Invalid live observation metadata');
     if (archival && (bar.finality !== 'unverified archival observation' || bar.availableTime !== undefined)) throw Error('Invalid archival finality');
     previous = bar.time;
   }

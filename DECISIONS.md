@@ -1,6 +1,12 @@
 # Decisions and provenance
 
 <a id="current-decisions"></a>
+<a id="rithmic-integration-decision"></a>
+### One actual Rithmic integration package before Slice2 - 2026-10-05
+
+Accepted bounded implementation/checkpoint supplement - 2026-10-06: actual user-operated live/history/MBO/Stop/reopen gates and final diagnostic re-review accepted (02:56,31focused tests;181full Python passed). User approved one local commit at03:59:18 UTC, Sentinel_4d1abe95323c8191a70df585f00024e0, in response to Sentinel_a195a17e7dd88191be5648ea20b0c21b. Commit scope is reviewed Rithmic implementation, original source probes, tests and associated documentation; excludes vendor SDK/runtime data/secrets/generated evidence. No push/provider/credentials/deletion/Slice2 implementation authorized by checkpoint. [Final bounded results/limits](STATUS.md#rithmic-integration-package). Earlier pending gates/no-commit wording below describes preceding scope.
+
+User clarified feasibility closure was insufficient and approved the complete package at23:30:56 UTC, Sentinel_fc430c76e92c8191ba64333457011fa4. Own .NET plug-in bridge,existing recorder,live NQZ6/ESZ6 charts/quotes/status,bounded minute-history backfill,live DBO ingestion/reconciliation,manual Start/Stop/bounded reconnect and disconnected recorded replay are one cohesive work package,with internal testing/fixes rather than repeated small approval/manual-probe requests. Independent review and one consolidated user-operated credential/live acceptance remain final gates. No agent login,persistent credential creation,orders/accounts/trading/PnL,direct fallback,autostart/scheduler,DOM/heatmap,Slice2 migration,commit or push. Honest new bridge identity does not inherit probe or Protocol approval. [Current implementation/checks/limits](STATUS.md#rithmic-integration-package), [manual ownership](RUNBOOK.md#rithmic-owned-connection). Earlier feasibility-only return-to-Slice2 wording describes a superseded next step.
 <a id="workspace-slice1-decision"></a>
 ### Approved Slice 1 and checkpoint - 2026-10-05
 

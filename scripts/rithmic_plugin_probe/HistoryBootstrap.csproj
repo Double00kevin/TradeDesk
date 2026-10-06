@@ -1,0 +1,9 @@
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup><PlatformTarget>AnyCPU</PlatformTarget><OutputType>Exe</OutputType><AssemblyName>TradeDesk.PluginHistory</AssemblyName><TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
+    <OutputPath>..\..\runtime\rithmic-plugin-probe\history-bin\</OutputPath><IntermediateOutputPath>..\..\runtime\rithmic-plugin-probe\obj\history-bootstrap\</IntermediateOutputPath>
+  </PropertyGroup>
+  <ItemGroup><Reference Include="System"/><Compile Include="HistoryBootstrap.cs"/><None Include="App.config"/>
+    <ProjectReference Include="Policy.csproj"><Name>TradeDesk.PluginProbe.Policy</Name></ProjectReference><ProjectReference Include="HistoryPolicy.csproj"><Name>TradeDesk.PluginHistory.Policy</Name></ProjectReference>
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets"/>
+</Project>
