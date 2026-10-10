@@ -1,0 +1,7 @@
+{
+  "system_name": "Rithmic Paper Trading",
+  "gateway": "rprotocol.rithmic.com:443",
+  "app_name": "ttdv2_data_only",
+  "app_version": "0.1.0",
+  "plants": ["ticker", "history"]
+}
