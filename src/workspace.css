@@ -4,3 +4,34 @@
 
 .aux-content{padding:8px;overflow:auto;flex:1}.aux-content pre{white-space:pre-wrap;overflow-wrap:anywhere}.tool-settings{display:flex;flex-wrap:wrap;gap:8px}.tool-content{padding:8px}
 #workspace{height:100vh;display:flex;flex-direction:column}#workspace>.workspace-dock{height:auto;flex:1;min-height:320px}#workspace>.panel-controls,#workspace>header,#workspace>p,#workspace>details{flex:none}#panel{height:100vh}.panel-shell{height:100%;min-height:0}.aux-content{min-height:0}
+
+/* Keep the working surface flexible; expanded controls scroll within their section. */
+.workspace-header{padding:7px 10px;gap:6px}.workspace-header h1{font-size:16px;margin-right:auto}
+.workspace-header #target{max-width:240px}.workspace-tools{margin:0 10px 5px}.workspace-tools[open]{max-height:210px;overflow:auto}
+summary{cursor:pointer;line-height:1.6}summary:focus-visible{outline:3px solid #e8c16c;outline-offset:2px}
+.workspace-note,.workspace-status{font-size:11px;padding-bottom:4px}.workspace-diagnostics[open]{max-height:230px;overflow:auto}
+.panel-shell>.panel-controls,.panel-secondary,.panel-quality,.panel-numbers,.history-inspector,.panel-evidence{flex:none}
+.panel-controls{gap:5px;padding:5px 6px}.panel-controls label{display:flex;align-items:center;gap:4px}
+.panel-controls select.source{max-width:190px}.panel-controls select.view-kind{max-width:175px}.panel-controls strong{display:none}
+.panel-secondary{margin:0 6px}.panel-secondary[open]{max-height:150px;overflow:auto}.panel-settings{padding-left:0}
+.panel-quality{margin:3px 6px;font-size:11px;color:#c5d8e3}.view-unavailable:empty,.panel-numbers:empty{display:none}
+.view-unavailable{margin:4px 6px;color:#f1ca7b}.panel-evidence{margin:4px 6px}.panel-evidence[open]{max-height:220px;overflow:auto}
+.panel-evidence .panel-context,.panel-evidence .panel-options{max-height:none}.panel-evidence .instrument-inspector{margin:4px 0}
+.history-inspector{margin:4px 6px!important;padding:5px 6px!important;font-size:11px}.history-inspector strong{font-size:11px}
+.history-inspector .panel-controls{gap:4px}.history-inspector button,.history-inspector select,.history-inspector input{padding:3px 5px;font-size:12px}
+.history-inspector details{margin:0}.history-inspector details[open]{max-height:220px;overflow:auto}
+.chart-canvas{min-height:180px}.footprint-panel,.book-panel,.heatmap-panel,.mbo-panel{flex:none;margin:4px 6px!important;padding:6px!important}
+.footprint-panel p,.book-panel p,.heatmap-panel p,.mbo-panel p{margin:4px 0;font-size:11px}
+.view-conventions,.heatmap-settings{margin:2px 0;font-size:11px}.view-conventions p{line-height:1.4}
+.heatmap-scroll{max-height:380px}
+.window-note{max-width:100%;padding:2px 5px}
+@media(max-width:650px){.workspace-header h1{width:100%}.panel-controls select.source{max-width:170px}.panel-controls select.symbol{max-width:145px}}
+/* Source/view stay above analysis; instrument and other settings remain in View settings. */
+.panel-shell>.panel-controls:first-child{flex-wrap:nowrap}.panel-shell>.panel-controls:first-child label{min-width:0}
+.panel-controls select.source{max-width:240px;min-width:0}.panel-controls select.view-kind{min-width:0}
+.panel-shell>.panel-controls:first-child{padding-top:3px;padding-bottom:3px;font-size:12px}
+.panel-shell>.panel-controls:first-child select{padding:3px 5px}
+.panel-shell .panel-secondary summary,.panel-shell .panel-evidence summary{font-size:11px}
+.panel-quality{margin-top:2px;margin-bottom:2px}.history-inspector{padding-top:3px!important;padding-bottom:3px!important}
+.panel-shell .panel-numbers{font-size:11px;padding-top:0;padding-bottom:0}
+@media(max-width:480px){.panel-controls select.source{max-width:180px}.panel-controls select.view-kind{max-width:130px}}

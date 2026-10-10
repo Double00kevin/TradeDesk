@@ -1,3 +1,4 @@
+import {mountInstrumentInspector} from './instrument-inspector';
 import { mountDesk } from './desk';
 import './style.css';
 import './readout.css';
@@ -18,6 +19,7 @@ app.innerHTML = `<header class="desk-header"><div class="brand"><span class="bra
 <section class="offline-diagnostics"><details><summary>Offline pipeline diagnostics</summary><button id="diagnostics-refresh">Refresh diagnostics</button><pre id="offline-diagnostics" role="status">Loading diagnostics</pre></details></section>
 <footer><span id="save-state">Loading workspace…</span><span>Historical replay · data-only</span><a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">Charts by TradingView</a></footer>`;
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+let inspector:ReturnType<typeof mountInstrumentInspector>|undefined;
 let disposed = false; let replay: Replay; let toolHost: ToolHost; let chart: ReturnType<typeof mountChart>; let off: (() => void) | undefined;
 let sourceGeneration = 0; let desk: ReturnType<typeof mountDesk> | undefined;
 let layout: Layout; let saving: Promise<unknown> = Promise.resolve(); let dirty = false;
@@ -48,19 +50,21 @@ async function boot() {
   const dataset = validateDataset(await readJSON('/api/history?dataset=' + encodeURIComponent(selected.id))) as Dataset;
   replay = new Replay(dataset); replay.state.timeframe = layout.timeframe; replay.seek(layout.cursor);
   chart = mountChart(element('chart'));
+  inspector=mountInstrumentInspector(element('chart'));await inspector.ready;
   const source = element<HTMLSelectElement>('dataset');
   const symbol=element<HTMLSelectElement>('symbol');symbol.replaceChildren();for(const name of [...new Set(metas.map(m=>m.instrument))]){const o=document.createElement('option');o.value=name;o.textContent=name;symbol.append(o);}
   for (const meta of metas) { const option = document.createElement('option'); option.value = meta.id; option.textContent = meta.kind === 'recorded' ? `Recorded ${meta.provenance.provider ? String(meta.provenance.provider)+' ' : ''}${String(meta.provenance.dayUTC || 'bounded slice')} · ${meta.contract}` : 'Synthetic · intentional gap'; source.append(option); }
   source.value = dataset.id; element<HTMLSelectElement>('timeframe').value = String(layout.timeframe);
   off = replay.subscribe(state => {
-    chart.render(state);
+    inspector!.update(state.dataset);chart.render(state,inspector!.record(state.dataset));
+    element('chart').setAttribute('aria-label',`${state.dataset.instrument} ${state.dataset.contract} replay chart`);
     const last = state.bars.at(-1)!; const displayed = aggregate(state.bars, state.timeframe); const displayBar = displayed.at(-1)!; const average = sma(displayed, 10).at(-1);
-    for (const field of ['open', 'high', 'low', 'close', 'volume'] as const) element('bar-' + field).textContent = displayBar[field].toLocaleString('en-US', { minimumFractionDigits: field === 'volume' ? 0 : 2, maximumFractionDigits: 2 });
-    element('price').textContent = last.close.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    for (const field of ['open', 'high', 'low', 'close', 'volume'] as const) element('bar-' + field).textContent = field==='volume'?String(displayBar[field]):inspector!.format(displayBar[field],state.dataset);
+    element('price').textContent = inspector!.format(last.close,state.dataset);
     element('contract').textContent = state.dataset.contract; element('instrument-name').textContent=state.dataset.instrument;symbol.value=state.dataset.instrument;
     element('provenance').textContent = `${state.dataset.kind === 'recorded' ? 'Recorded' : 'Synthetic'} · ${state.dataset.source}`;
     element('time').textContent = new Date(((state.dataset.provenance.restObservation || state.dataset.provenance.archiveObservation) ? last.time : last.time + state.dataset.intervalSeconds) * 1000).toISOString().replace('T', ' ').slice(0, 19) + (state.dataset.provenance.restObservation ? ' candle start; completion unknown' : state.dataset.provenance.archiveObservation ? ' archival minute start; completion unknown' : '');
-    element('sma').textContent = average ? average.value.toFixed(2) : 'Warming up';
+    element('sma').textContent = average ? inspector!.format(average.value,state.dataset) : 'Warming up';
     const missing = state.gaps.reduce((n, g) => n + g.missing, 0);
     element('gaps').textContent = state.dataset.provenance.restObservation ? `${missing} unobserved cash-reference minute(s); other hours unknown` : state.dataset.provenance.archiveObservation ? `${missing} unobserved interior minute(s); requested-window gaps in manifest; CME schedule unknown` : missing ? `${missing} missing minute(s)` : 'No missing minutes in slice'; element('gaps').className = missing ? 'warning' : '';
     element('gap-detail').textContent = state.gaps.length ? 'Missing intervals are not filled. ' + state.gaps.map(g => `${new Date(g.after * 1000).toISOString().slice(11, 16)} UTC → ${g.missing} missing min`).join(' · ') : 'Coverage describes only this bounded slice; it does not establish a complete session.';
@@ -96,7 +100,7 @@ async function boot() {
   saveState.textContent = stored ? 'Workspace restored locally' : 'Offline workspace ready';
   Object.assign(window, { tradeDesk: { diagnostics: () => ({ ...chartDiagnostics(), replay: replay.diagnostics(), tools: toolHost.diagnostics(), dirty, desk: desk?.diagnostics() }), dispose } });
 }
-function dispose() { if (disposed) return; disposed = true; sourceGeneration++; desk?.destroy(); toolHost?.destroy(); off?.(); replay?.dispose(); chart?.destroy(); }
+function dispose() { if (disposed) return; disposed = true; sourceGeneration++; desk?.destroy(); toolHost?.destroy(); off?.(); replay?.dispose(); chart?.destroy(); inspector?.dispose(); }
 window.addEventListener('restore-layout',dispose);
 window.addEventListener('pagehide', () => { if (replay && !disposed) { const value = snapshot(); void fetch('/api/layout', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value), keepalive: true }); } dispose(); });
 boot().catch(error => { app.replaceChildren(); const notice = document.createElement('p'); notice.className = 'fatal'; notice.textContent = `Desk unavailable: ${String(error)}. Check the local fixture and hub; no fallback numbers are shown.`; app.append(notice); });

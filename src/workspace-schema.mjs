@@ -5,6 +5,9 @@ const idPattern=/^[a-zA-Z0-9-]{1,80}$/;
 const datasetPattern=/^[a-z0-9-]{1,80}$/;
 const fail=()=>{throw Error('Invalid or unsupported workspace');};
 export function validateChartSettings(p){
+ if(p?.view!==undefined&&!['auto','chart','footprint','ladder','heatmap','mbo'].includes(p.view))fail();
+ if(p?.historyReplay!==undefined){const r=p.historyReplay;if(!r||typeof r.id!=='string'||!/^[a-z][a-z0-9:._-]{0,127}$/.test(r.id)||!Number.isSafeInteger(r.cutoff)||r.cutoff<0||typeof r.manifestHash!=='string'||!/^[a-f0-9]{64}$/.test(r.manifestHash)||Object.keys(r).some(k=>!['id','cutoff','manifestHash'].includes(k)))fail();}
+ if(p?.heatmapConfigs!==undefined){if(!p.heatmapConfigs||Array.isArray(p.heatmapConfigs)||typeof p.heatmapConfigs!=='object'||Object.keys(p.heatmapConfigs).length>32)fail();for(const [key,c] of Object.entries(p.heatmapConfigs)){if(!/^[a-f0-9]{64}:[a-z][a-z0-9:._-]{0,127}$/.test(key)||!c||Object.keys(c).some(k=>!['bucketSeconds','width','intensityCap'].includes(k))||!Number.isSafeInteger(c.bucketSeconds)||c.bucketSeconds<1||c.bucketSeconds>86400||typeof c.width!=='string'||!/^\d+(?:\.\d+)?$/.test(c.width)||!/[1-9]/.test(c.width)||typeof c.intensityCap!=='string'||!/^\d+(?:\.\d+)?$/.test(c.intensityCap)||!/[1-9]/.test(c.intensityCap))fail();}}
  if(!p||typeof p.dataset!=='string'||!datasetPattern.test(p.dataset)||![60,300,900].includes(p.timeframe)||!Number.isInteger(p.cursor)||p.cursor<1||p.cursor>10000000||typeof p.overlays!=='boolean'||!Number.isFinite(p.bucket)||p.bucket<.25||p.bucket>100||!Array.isArray(p.drawings)||p.drawings.length>100)fail();
  if(!['fit','range'].includes(p.viewMode)||p.viewMode==='fit'&&p.range||p.viewMode==='range'&&(!p.range||!Number.isFinite(p.range.from)||!Number.isFinite(p.range.to)||p.range.from>=p.range.to||Math.abs(p.range.from)>10000000||Math.abs(p.range.to)>10000000))fail();
  for(const d of p.drawings)if(!d||typeof d.dataset!=='string'||!datasetPattern.test(d.dataset)||!['horizontal','trend'].includes(d.type)||!Array.isArray(d.points)||d.points.length!==(d.type==='trend'?2:1)||d.points.some(v=>!Number.isInteger(v.time)||!Number.isFinite(v.price))||d.type==='trend'&&d.points[0].time===d.points[1].time)fail();
@@ -14,9 +17,10 @@ export function validateWorkspace(v){
  const legacy=v?.version===1&&v?.kind==='tradedesk-workspace-slice1';
  if(!v||!legacy&&!(v.version===2&&v.kind==='tradedesk-workspace')||JSON.stringify(v).length>200000||!Array.isArray(v.panels)||v.panels.length<2||v.panels.length>(legacy?4:17)||typeof v.linked!=='boolean'||!Array.isArray(v.watch)||v.watch.length>20||v.watch.some(id=>typeof id!=='string'||!datasetPattern.test(id)))fail();
  const ids=new Set(), charts=[];let watches=0;
- let tools=0,diagnostics=0;
- for(const p of v.panels){if(!p||typeof p.id!=='string'||!idPattern.test(p.id)||ids.has(p.id)||!(legacy?['chart','watchlist']:['chart','watchlist','tool','diagnostics']).includes(p.type))fail();ids.add(p.id);if(p.type==='chart'){validateChartSettings(p.settings);charts.push(p);}else if(p.type==='watchlist'){watches++;if(p.settings!==undefined)fail();}else if(p.type==='diagnostics'){diagnostics++;if(p.settings!==undefined)fail();}else{tools++;validateTool(p);}}
- if(tools>12||diagnostics>1)fail();
+ let tools=0,diagnostics=0,analyses=0;
+ for(const p of v.panels){if(!p||typeof p.id!=='string'||!idPattern.test(p.id)||ids.has(p.id)||!(legacy?['chart','watchlist']:['chart','analysis','watchlist','tool','diagnostics']).includes(p.type))fail();ids.add(p.id);if(p.type==='chart'){validateChartSettings(p.settings);charts.push(p);}else if(p.type==='analysis'){analyses++;validateChartSettings(p.settings);if(!['footprint','ladder','heatmap','mbo'].includes(p.settings.view))fail();}else if(p.type==='watchlist'){watches++;if(p.settings!==undefined)fail();}else if(p.type==='diagnostics'){diagnostics++;if(p.settings!==undefined)fail();}else{tools++;validateTool(p);}}
+ if(tools+analyses>12||diagnostics>1)fail();
+ if(v.windows!==undefined){if(legacy||!Array.isArray(v.windows)||v.windows.length>17)fail();const seen=new Set();for(const w of v.windows){if(!w||!ids.has(w.id)||seen.has(w.id)||Object.keys(w).some(k=>!['id','position'].includes(k)))fail();seen.add(w.id);const p=w.position;if(!p||Object.keys(p).length!==4||!['left','top','width','height'].every(k=>Number.isFinite(p[k])&&Math.abs(p[k])<=100000)||p.width<=0||p.height<=0)fail();}}
  if(watches!==1||charts.length<1||charts.length>3||!charts.some(p=>p.id===v.primaryPanelId)||v.contextPanelId!==v.primaryPanelId)fail();
  if(v.dock)validateDock(v.dock,v.panels);
  return v;
