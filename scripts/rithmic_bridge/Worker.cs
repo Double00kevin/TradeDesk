@@ -103,7 +103,7 @@ namespace TradeDesk.RithmicBridge {
             try {
                 c.Status("connecting","manual-start");
                 Environment.SetEnvironmentVariable("RAPI_MD_ENCODING","4");Environment.SetEnvironmentVariable("RAPI_IH_ENCODING","4");
-                engine=new REngine(new REngineParams {AppName="TradeDesk.RithmicBridge",AppVersion="0.1.0",AdmCallbacks=new Admin(c),DomainName=config.Values["DomainName"],
+                engine=new REngine(new REngineParams {AppName="kehi:TradeDesk.RithmicBridge",AppVersion="0.1.0",AdmCallbacks=new Admin(c),DomainName=config.Values["DomainName"],
                     DmnSrvrAddr=config.Values["DmnSrvrAddr"],LicSrvrAddr=config.Values["LicSrvrAddr"],LocBrokAddr=config.Values["LocBrokAddr"],LoggerAddr=config.Values["LoggerAddr"],LogFilePath=null,UseTraceSource=false});
                 engine.login(c,"",user,password,"127.0.0.1:3010","","","","","","",user,password,"127.0.0.1:3012");
                 user=null;password=null;

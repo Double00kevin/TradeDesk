@@ -1,4 +1,4 @@
-"""Manual foreground owner. --plan is SDK/credential-free; --start is user-operated.
+"""Manual shared-host foreground owner. plan is SDK/credential-free; start is user-operated.
 No import-time execution, credential persistence, direct-provider fallback or scheduler.
 """
 import argparse, getpass, hashlib, io, json, os, queue, subprocess, sys, threading, time
@@ -41,7 +41,8 @@ def public_config(path):
 
 def disclosure(values,end):
     from datetime import datetime,timezone
-    print('TradeDesk.RithmicBridge / 0.1.0; .NET Framework4.7.2 AnyCPU; SDK13.7.0.0')
+    print('kehi:TradeDesk.RithmicBridge / 0.1.0; .NET Framework4.7.2 AnyCPU; SDK13.7.0.0')
+    print('Conformance request received; prefix prepared, approval pending. This is the existing shared-host recorder, not a verified Rithmic Test conformance session.')
     print('CME NQZ6 + ESZ6; MD127.0.0.1:3010, IH127.0.0.1:3012, encoding4; TS/PnL/repository omitted')
     print('History: fixed ten-minute UTC window [%s,%s), endpoint inclusion/finality unverified.'%(datetime.fromtimestamp(end-600,timezone.utc).isoformat(),datetime.fromtimestamp(end,timezone.utc).isoformat()))
     print('Transient reconnect refreshes the bounded ten-minute window; longer gaps remain unresolved.')
@@ -218,7 +219,8 @@ def run(capture, config, user, password, executable, *, launch=subprocess.Popen,
 def main():
     global preparation_stage
     parser=argparse.ArgumentParser();parser.add_argument('action',choices=['plan','start']);parser.add_argument('--config',type=Path,default=ROOT/'runtime/rithmic-plugin-probe/paper-plugin-candidate.config')
-    args=parser.parse_args();preparation_stage='public-config';config,values=public_config(args.config)
+    args=parser.parse_args()
+    preparation_stage='public-config';config,values=public_config(args.config)
     end=int(time.time())//60*60;disclosure(values,end)
     if args.action=='plan':return 0
     preparation_stage='binary-readiness';executable=RUNTIME/'bin/TradeDesk.RithmicBridge.exe';sdk=executable.parent/'rapiplus.dll'

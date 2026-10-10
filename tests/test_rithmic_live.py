@@ -3,10 +3,43 @@ import copy, io, json, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 from engine.rithmic_live import Capture, Projection, validate_frame, replace_snapshot
-from scripts.rithmic_connection import public_config, read_frames, run, failure_category, write_control, write_all
+from scripts.rithmic_connection import public_config, read_frames, run, failure_category, write_control, write_all, disclosure
 import queue
 
 START=1791241200; END=START+600
+
+class IdentityTests(unittest.TestCase):
+    def test_plan_remains_credential_capture_and_launch_free(self):
+        from contextlib import redirect_stdout
+        from scripts import rithmic_connection as connection
+        with patch.object(connection.sys,'argv',['connection','plan']),patch.object(connection.getpass,'getpass',side_effect=AssertionError('must not prompt')),patch.object(connection,'Capture',side_effect=AssertionError('must not open recorder')),patch.object(connection,'run',side_effect=AssertionError('must not launch')),redirect_stdout(io.StringIO()):
+            self.assertEqual(connection.main(),0)
+
+    def test_start_refuses_missing_binary_before_confirmation_credentials_or_capture(self):
+        from contextlib import redirect_stdout
+        from scripts import rithmic_connection as connection
+        with tempfile.TemporaryDirectory() as tmp,patch.object(connection,'RUNTIME',Path(tmp)),patch.object(connection.sys,'argv',['connection','start']),patch('builtins.input',side_effect=AssertionError('must not confirm')),patch.object(connection.getpass,'getpass',side_effect=AssertionError('must not prompt')),patch.object(connection,'Capture',side_effect=AssertionError('must not open recorder')),patch.object(connection,'run',side_effect=AssertionError('must not launch')),redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError,'binary-not-ready'):connection.main()
+
+    def test_restored_start_refuses_non_foreground_before_credentials_or_capture(self):
+        from contextlib import redirect_stdout
+        from scripts import rithmic_connection as connection
+        with patch.object(connection.sys,'argv',['connection','start']),patch.object(connection.sys.stdin,'isatty',return_value=False),patch('builtins.input',side_effect=AssertionError('must not confirm')),patch.object(connection.getpass,'getpass',side_effect=AssertionError('must not prompt')),patch.object(connection,'Capture',side_effect=AssertionError('must not open recorder')),patch.object(connection,'run',side_effect=AssertionError('must not launch')),redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError,'foreground-required'):connection.main()
+
+    def test_vendor_prefix_is_actual_sdk_identity_and_matches_offline_disclosure(self):
+        import re
+        from contextlib import redirect_stdout
+        root=Path(__file__).resolve().parents[1]
+        worker=(root/'scripts/rithmic_bridge/Worker.cs').read_text()
+        identity=re.search(r'new REngineParams\s*\{AppName="([^"]+)",AppVersion="([^"]+)"',worker)
+        self.assertIsNotNone(identity);self.assertEqual(identity.groups(),('kehi:TradeDesk.RithmicBridge','0.1.0'))
+        output=io.StringIO();values={k:'PUBLIC' for k in ('ConfigurationSource','DomainName','DmnSrvrAddr','LicSrvrAddr','LocBrokAddr','LoggerAddr')}
+        with redirect_stdout(output):disclosure(values,END)
+        self.assertIn('kehi:TradeDesk.RithmicBridge / 0.1.0',output.getvalue());self.assertIn('approval pending',output.getvalue());self.assertIn('not a verified Rithmic Test conformance session',output.getvalue())
+        self.assertIn('engine.login(c,"",user,password,"127.0.0.1:3010","","","","","","",user,password,"127.0.0.1:3012")',worker)
+        policy=(root/'scripts/rithmic_plugin_probe/Policy.cs').read_text();self.assertIn('AppName = "TradeDesk.PluginProbe"',policy)
+
 def frame(n,kind,data,s='NQZ6',epoch=1,source=START+3):
     return dict(v=1,n=n,epoch=epoch,kind=kind,instrument=s,source_time=source,source_basis='exchange',received_at=END+10+n/1000,data=data)
 def trade(n,price=100,size=2,**kw):return frame(n,'trade',dict(price=price,size=size),**kw)
