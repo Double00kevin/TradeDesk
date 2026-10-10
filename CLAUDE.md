@@ -1,3 +1,20 @@
+<a id="oct10-instruction-pointer"></a>
+## Current instruction pointer — October 10, 2026 UTC
+
+Follow [AGENTS current instructions](AGENTS.md#oct10-reconciled-instructions) and [STATUS canonical handoff](STATUS.md#oct10-resume). Current target: TradeDesk connected through R|Trader Pro with Allow Plugins. Quantower/Optimus Flow is optional later. Documentation reconciliation grants no agent live execution or process/credential/provider authority. [Exact operations](RUNBOOK.md#oct10-launch-stop), [scope](PROJECT.md#oct10-scope), [decisions](DECISIONS.md#oct10-shared-host-decision).
+
+> Dated supersession, October 10: all older pointers below are historical where they conflict; preserved wording is not an execution queue.
+
+## Latest authorized scope — Phidias Protocol preparation — October 9, 2026
+
+Follow [AGENTS](AGENTS.md), [current STATUS](STATUS.md#phidias-protocol-preparation) and [RUNBOOK](RUNBOOK.md#phidias-protocol-preparation). Latest user selected V2 Phidias data-only R|Protocol, independent TradeDesk port; no Test/.NET restart. Public settings and offline launch checks are prepared, but no credentialed execution is authorized by preparation. Preserve credentials boundaries, archives/retired paths, unrelated work and historical exceptions. Earlier dated instructions below are historical when conflicting with this pointer.
+
+## Latest instruction pointer - October 7, 2026
+
+Follow [AGENTS](AGENTS.md) and [STATUS latest continuity](STATUS.md#oct7-continuity), including uncommitted work. RAPI's latest reply requests a log, not conformance approval. Kevin subsequently approved local sanitized-copy preparation and second review; consult STATUS for current result. Kevin personally sent the correction with an attachment October7 16:11:44UTC; provider response pending. Further agent transmission remains unauthorized. Recorder stays stopped at checkpoint719145, Slice3 unapproved. The dated pointers below are historical where they conflict with this gate; they do not authorize login/restart/commit. Do not assume desktop-project creation transfers chat history.
+
+> Historical record through October6; superseded for current actions by [latest continuity](STATUS.md#oct7-continuity). Earlier pending capture/review/reply wording and commands preserve their dated context and confer no new authorization.
+
 # Shared instructions
 
 ## Current instruction pointer - 2026-10-06

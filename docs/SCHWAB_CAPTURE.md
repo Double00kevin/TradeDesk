@@ -1,3 +1,10 @@
+<a id="oct10-capture-boundary"></a>
+## Current capture boundary — October 10, 2026 UTC
+
+Saved owned Schwab datasets/export remain offline usable; [current auth/evidence boundary](SCHWAB_CONNECTION.md#oct10-schwab-boundary) and [canonical source map](PROVIDER_ADAPTERS.md#oct10-source-capabilities) own current capability. Historical finite REST compatibility, mocked schemas and local rendering are not market-open/streaming/full-session/classified-flow proof. No capture/auth/refresh command was run in this documentation pass. Do not read secrets or automatically recapture merely to test independence.
+
+> Dated supersession, October 10: all earlier capture/setup/stop commands remain unchanged as dated records; renewed execution needs explicit scope.
+
 # Finite market-data capture and offline chart loading
 
 ## Current documentation stop point - 2026-10-06

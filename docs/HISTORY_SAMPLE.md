@@ -1,3 +1,14 @@
+<a id="oct10-archive-boundary"></a>
+## Current owned history and preservation boundary — October 10, 2026 UTC
+
+The canonical [current handoff](../STATUS.md#oct10-resume) and [recovery map](../RUNBOOK.md#oct10-recovery) supersede earlier next-action pointers. Bounded NQZ6/ESZ6 intake remains3420 provider-separated minute observations:390 Databento +1320 Rithmic per contract for September23–24. Preserved market archives and their depth/MBO counts do not automatically become charts, footprint/depth replay, complete sessions or final candles.
+
+Historical scoped archive verification retained6467 entries/6309 objects/57.45GB and selected provenance, excluding credentials/config/.env/logs/environments/private journals and nonmarket files. Primary runtime/preservation/archive and C:/Users/doubl/Documents/TradeDesk-Backups/2026-10-03 both exist; this pass checked paths only, not57GB hashes/restore. Kevin personally verified an additional other-drive copy October3; that remains **user-reported verified**, exact external path unavailable here. Do not downgrade it to same-disk-only, demand an automatic backup rerun, imply universal source preservation or infer deletion permission.
+
+[Restored shared bridge recording](../STATUS.md#oct10-resume) is separate from this archival sample and from synthetic S01/P01/P02/MBO journals. Source repositories TTD-V2/V3 remain read-only references, not dependencies. Original commits/raw lineage/archive manifests remain preserved. New bulk intake, power-loss/recovery/performance/retention/deletion need separate approval.
+
+> Dated supersession, October 10: older backup-creation/SDK-wait/auth/setup instructions below are historical; preserved technical results and exclusions remain valid within their stated bounds.
+
 # Owned history: reviewed chart sample and preserved archives
 
 ## Current documentation stop point - 2026-10-06

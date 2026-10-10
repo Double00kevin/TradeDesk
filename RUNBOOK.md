@@ -1,3 +1,560 @@
+<a id="oct10-launch-stop"></a>
+## Current launch, acceptance and owned stop — October 10, 2026 UTC
+
+Canonical user procedure for **TradeDesk connected through R|Trader Pro**. [Scope/authorization](PROJECT.md#oct10-scope), [current stop/evidence](STATUS.md#oct10-resume). These are verified source/path instructions, **not commands executed during this documentation pass**. Use ordinary PowerShell and forward-slash paths. Do not duplicate an existing launcher or replace an occupied port.
+
+1. Keep an already connected R|Trader Pro running. If the user needs to open it, its verified existing executable is:
+
+   ```powershell
+   Start-Process -FilePath 'C:/Program Files (x86)/Rithmic/Rithmic Trader Pro/Rithmic Trader Pro.exe'
+   ```
+
+   Use the existing host connection with **Allow Plugins** enabled and matching host market-data credentials entered privately. The preserved host screenshot/config context is Paper Trading / Chicago Area; today's host connection is not checked here. MD 3010 and history 3012 must be available; listener existence alone proves neither login nor data. Never close/reconfigure an existing host to force acceptance.
+
+2. Start the built shared workspace in its own foreground terminal:
+
+   ```powershell
+   & 'C:/Users/doubl/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe' 'C:/Users/doubl/Projects/TradeDesk/scripts/start-workspace.mjs' --serve-built --shared-host --port=8741
+   ```
+
+   Open [shared workspace](http://127.0.0.1:8741/workspace.html). This starts the UI/hub only. It neither starts the recorder nor logs into a provider. Existing stopped recording may display stale evidence.
+
+3. In a second foreground terminal review the credential-free plan, then the user may start the recorder for the selected acceptance:
+
+   ```powershell
+   & 'C:/Users/doubl/AppData/Local/Programs/Python/Python312/python.exe' -I -B 'C:/Users/doubl/Projects/TradeDesk/scripts/rithmic_connection.py' plan
+
+   & 'C:/Users/doubl/AppData/Local/Programs/Python/Python312/python.exe' -I -B 'C:/Users/doubl/Projects/TradeDesk/scripts/rithmic_connection.py' start
+   ```
+
+   Review app/SDK identity, loopback MD/IH, external administrative disclosure, exact CME NQZ6 + ESZ6 contracts and ten-minute history window. Type **RUN**, then enter host MD username/password at hidden local prompts. The worker subscribes both contracts regardless of the public candidate Symbol field. No order or account request is part of this procedure. The browser Start action supplies foreground instructions; it does not launch the recorder.
+
+4. In the shared workspace choose the Rithmic source and exact contract. Open **View settings · chart controls and panel actions** and select **Follow live**. Open **Workspace lifecycle and connection diagnostics** for state/checkpoint/history. Observe the host remaining connected before, during and after TradeDesk joins; compare fresh TradeDesk publication/usable quotes and an advancing committed checkpoint at approximately 30 seconds, 2 minutes and 5 minutes. Retain public timestamps, contract, history rows/missing slots/RpCodes and any disconnect/gap evidence privately. New trades/BBO must actually arrive to claim fresh live acceptance; idle connection, replay, synthetic fixtures and prior results do not suffice. During closed/quiet markets connection/history may be checked, with fresh-live acceptance pending an open active session. No automatic retry/network change/order test.
+
+5. Stop **only the owned TradeDesk recorder** using its Stop Rithmic button or Ctrl+C in its recorder terminal. Wait for the final stopped/checkpoint/cleanup summary. Confirm **R|Trader Pro remains connected** (and receives updates when the market is active) for another approximately 30 seconds; reopen retained TradeDesk replay if desired. Local cleanup-returned/childExit0 is not provider-confirmed logout. Browser close alone does not stop the recorder. Save the workspace before Ctrl+C in its own UI launcher terminal to stop that hub. Leave R|Trader Pro intact. Do not use process-name termination, clear locks/owner rows or stop legacy jobs. [Historical sole ownership registry](#logical-ownership-registry-single-registry) remains dated evidence, not today's process inventory.
+
+Quantower/Optimus Flow is **optional later acceptance**, not a current blocker. If separately installed/approved, use the platform's genuine RTrader plugin option, then prove that retail platform and TradeDesk both continue receiving data when TradeDesk joins/stops. Never guess a Quantower executable or substitute localhost:4001 for the SDK plugin protocol. [Dated research and limits](docs/DASHBOARD_RESEARCH.md#oct10-retail-research).
+
+Normal offline launcher, stable origin and local saved layouts remain:
+
+```powershell
+& 'C:/Users/doubl/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe' 'C:/Users/doubl/Projects/TradeDesk/scripts/start-workspace.mjs' --serve-built --port=8740
+```
+
+Open [normal offline desk](http://127.0.0.1:8740/). Omitting --shared-host forces offline mode, hides recorder reports/history and disables live controls. --serve-built uses retained dist; omitting it runs the frontend typecheck/build first, not a bridge build. package.json's npm start invokes server/hub.mjs directly; it is the historical original route and is **not interchangeable** with this normal workspace launcher. Hub health “offline/providers=[]” describes the hub's own provider boundary even in shared mode; recorder state is separate.
+
+<a id="oct10-public-config"></a>
+### Public configuration and credential locations
+
+| Name/location | Current non-secret value or role |
+|---|---|
+| scripts/start-workspace.mjs | --serve-built, --shared-host, --port=PORT; default 8740; bind 127.0.0.1; occupied listener refused before initialization. |
+| TRADEDESK_PORT / TRADEDESK_WORKSPACE_OFFLINE | Explicit ports 8740 offline/8741 shared; offline value 1; shared launcher removes offline flag in parent/build children. |
+| TRADEDESK_OFFLINE_ACCEPTANCE_NAMESPACE / TRADEDESK_HISTORY_FIXTURE | Test-only isolation/fixture flags; shared launcher rejects their combination. TRADEDESK_RITHMIC_TEST_NAMESPACE is test-only, not an operator preset. |
+| runtime/rithmic-plugin-probe/paper-plugin-candidate.config | Default --config; public key allowlist Exchange, Symbol, DomainName, DmnSrvrAddr, LicSrvrAddr, LocBrokAddr, LoggerAddr, ConfigurationSource. CME/NQZ6; constructor Test/Orangeburg, rithmic_uat_dmz_domain; supplied parameter version17.9.0.0. |
+| SDK plugin data settings | RAPI_MD_ENCODING=4 and RAPI_IH_ENCODING=4 before engine construction; MD127.0.0.1:3010 / IH127.0.0.1:3012; TS/PnL empty; kehi:TradeDesk.RithmicBridge /0.1.0; SDK13.7.0.0, Framework4.7.2 AnyCPU. |
+| Constructor endpoints | DmnSrvrAddr fallback hosts rituz00100.00.rithmic.com / .rithmic.net / .theomne.net / .theomne.com, port65000; licensing56000, logger45454; LocBrokAddr rituz00100.00.rithmic.com:64100. Full ordering remains in the public config; it is not the host's MD system selector. Administrative/license/logger traffic can be external. |
+| config/rithmic_protocol.json | PAUSED direct alternative: Rithmic Paper Trading, rprotocol.rithmic.com:443, ttdv2_data_only/0.1.0, plants ticker/history. Not workspace delivery. |
+| config/instruments/reference-v1.json / calendars-v1.json | Installed bounded public identity/calendar packs; generic schema and exact raw arithmetic, not complete venue/calendar coverage. Synthetic packs under tests/fixtures are explicitly separate. |
+| Browser storage | tradedesk.workspace.slice1.v1 (validated v1/v2 snapshots), tradedesk.workspace.named.v1 (up to32 named entries); browser/profile/origin scoped. 8740/8741 are distinct origins; saved windows reopen explicitly. |
+| Runtime paths | runtime/fixtures, history-sample, schwab/datasets, options, layouts, tools, workspace-fixture-v1, rithmic-live. dist and runtime/output are Git-ignored. Do not use %LOCALAPPDATA%/TradeDesk/Logs. |
+
+Shared recorder bounds remain existing engineering behavior: up to2 transient restarts, terminal/auth/ForcedLogout stops, single owner, 4096 IPC frames, 100000 orders/contract and 10000 bars/contract; 5GiB/5-million-event disclosure, no retention deletion. The bounded HTTP event tail (256) is not the durable full ledger or production lossless depth. A reconnect only requests the bounded ten-minute history, leaving longer gaps unresolved.
+
+Credential locations **only**, no values read: current Rithmic bridge and direct alternative use hidden foreground input and in-memory/private IPC, with no project credential-store fallback or persistence. R|Trader Pro retains its own native host login state, which this pass did not inspect. Schwab's owned Windows Credential Manager service/target is **com.tradedesk.local.schwab / oauth_token**, one coherent bound config/token bundle; [current Schwab boundary](docs/SCHWAB_CONNECTION.md#oct10-schwab-boundary). No legacy namespace fallback, .env migration or raw credential-file access. SDK memory/internal logs may retain sensitive data; raw logs remain private and were not opened here.
+
+<a id="oct10-recovery"></a>
+### Restored, retained and recovery artifacts
+
+Five existing bridge files in runtime/rithmic-live/bin were copied back with manifest-matching bytes: **rapiplus.dll**, **TradeDesk.PluginProbe.Policy.dll**, **TradeDesk.RithmicBridge.exe**, **TradeDesk.RithmicBridge.exe.config**, **TradeDesk.RithmicBridge.Worker.dll**. This pass verified hashes against restoration.json and bin.retired-20261009; no assembly loaded/rebuild.
+
+Retain runtime/rithmic-live/bin.retired-20261009, runtime/rithmic-plugin-probe/bin.retired-20261009, history-bin.retired-20261009 and runtime/rithmic-sampleorder-13700-unmodified/Start-OfficialSampleOrder.retired.ps1. scripts/rithmic_bridge/build.ps1 still throws; scripts/rithmic_conformance.py start still refuses. The separate scripts/rithmic_baseline/Start-OfficialSampleOrder.ps1 exposes only -UsageOnly; a historical SampleOrder connection/order must never be confused with that noargs path or the TS-only application.
+
+Recovery map: [Phase2 archive/manifest/rollback](#rithmic-baseline-phase2) at runtime/rithmic-rebuild/archive/20261009-phase1; restoration originals/reports at runtime/rithmic-shared-host-restoration/preservation and checks.json/restoration.json; prior review at runtime/rithmic-shared-host-review; official kits/builds at runtime/rithmic-baseline/originals, vendor/13.7.0.0, sampleorder and conformance-connection; paused bundle at runtime/rithmic-protocol/bundle and preparation evidence at runtime/rithmic-protocol-port. No rollback/reactivation is performed or automatically authorized. Restore documentation/source guards only after scoped approval; keep binary copies/recordings, avoid deletion.
+
+Market preservation: runtime/preservation/archive plus C:/Users/doubl/Documents/TradeDesk-Backups/2026-10-03. Their October3 verification is historical (6467 entries/6309 objects/57.45GB); directory presence alone is all this pass rechecked. Kevin's personally verified additional other-drive copy remains **user-reported verified**, with path not supplied here. Do not downgrade it to only same-disk protection or claim fresh verification. [Archive intake boundary](docs/HISTORY_SAMPLE.md#oct10-archive-boundary). Historical process/task disable/restore records stay in runtime/legacy-shutdown and the single ownership registry; they authorize no process/task action today.
+
+> Dated supersession, October 10: all prior procedures below are preserved unchanged as historical evidence. The installed-Quantower prerequisite, unexecuted restoration proposal and pre-restoration manual-start refusal are superseded by this section. Direct/Test/SampleOrder connection commands remain paused, not an execution queue.
+
+<a id="rithmic-shared-host-restored"></a>
+## Current Rithmic operation — restored shared-host path; user-operated simultaneous test pending — October 9, 2026
+
+**STATUS: PARTIAL.** [Restoration and actual offline checks](STATUS.md#rithmic-shared-host-restored) supersede the earlier proposal below. Direct Phidias R|Protocol is a paused alternative, not this route; do not run its -Connect command. Test conformance and SampleOrder remain inactive. Conformance approval is pending. **The user says Quantower is not installed. Do not claim simultaneous acceptance or invent a Quantower launch command.** Installation/path verification is a separate prerequisite; nothing was installed or purchased here.
+
+Five verified shared-bridge files are restored to runtime/rithmic-live/bin. The manual Python start branch is enabled; old .NET build/conformance/probes remain retired. No SDK/source rebuild, dependency change or direct data fallback. Normal offline mode remains the default. --shared-host selects existing recorder integration without logging in or launching a recorder; --port=PORT selects a loopback listener. Existing offline8740 can remain running alongside shared8741. The shared URL uses a separate browser origin/storage from8740; it does not copy or overwrite that origin's saved desk.
+
+**Commands: ordinary Windows PowerShell5.1, no administrator, registry or execution-policy change.** Run during an active session for the exact contracts; quiet/closed-market data delivery is inconclusive. If R|Trader Pro is already running and connected with plugins, leave it running. Only launch this verified installed executable when needed:
+
+```powershell
+Start-Process -FilePath 'C:/Program Files (x86)/Rithmic/Rithmic Trader Pro/Rithmic Trader Pro.exe'
+```
+
+Use its native local login dialog and the existing Phidias market-data System/gateway. Historical working host evidence was Rithmic Paper Trading / Chicago Area; confirm the current host selection yourself. Enable Allow Plugins in its login configuration and wait for the host's market-data connection. Do not switch it to Test because the bridge retains Test/Orangeburg constructor administrative parameters: plugin MD/IH data comes from the host. Do not restart/evict another platform to force a test or change protections. This read-only listener check should show both local3010 and3012; their presence alone is not login/data evidence:
+
+```powershell
+Get-NetTCPConnection -State Listen | Where-Object { $_.LocalAddress -eq '127.0.0.1' -and $_.LocalPort -in @(3010,3012) } | Select-Object LocalAddress,LocalPort,OwningProcess
+```
+
+After Quantower is installed and its actual launch path is verified, open it locally. In its Rithmic connection settings select **Use RTrader**, the same market-data credentials/server as the host, and connect only after R|Trader Pro. Use native private credential fields, never command arguments or pasted credentials. [Current official plugin instructions](https://help.quantower.com/quantower/connections/connection-to-rithmic). Select the exact CME NQZ6 and/or ESZ6 contract in both clients, not an automatically rolled/continuous alias; verify availability in the host. The preserved TradeDesk worker subscribes both contracts; it has no account selection, TradingSystem/PnL point or order API call. Quantower being order-capable does not authorize any order.
+
+In one foreground PowerShell terminal, start TradeDesk's existing built workspace in shared mode:
+
+```powershell
+& 'C:/Users/doubl/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe' 'C:/Users/doubl/Projects/TradeDesk/scripts/start-workspace.mjs' --serve-built --shared-host --port=8741
+```
+
+Expected: `TradeDesk SHARED-HOST workspace READY: http://127.0.0.1:8741/workspace.html`, with recorder-start-separately/hub-no-provider-login disclosure. Open [the shared workspace](http://127.0.0.1:8741/workspace.html). Existing saved/offline work stays intact. If8741 is occupied, the launcher refuses; do not replace its listener. At this stage the old stopped recording can reopen; this is not fresh data.
+
+In a second foreground PowerShell terminal, inspect the credential-free disclosure:
+
+```powershell
+& 'C:/Users/doubl/AppData/Local/Programs/Python/Python312/python.exe' -I -B 'C:/Users/doubl/Projects/TradeDesk/scripts/rithmic_connection.py' plan
+```
+
+For the user-operated connection test, after host/Quantower readiness:
+
+```powershell
+& 'C:/Users/doubl/AppData/Local/Programs/Python/Python312/python.exe' -I -B 'C:/Users/doubl/Projects/TradeDesk/scripts/rithmic_connection.py' start
+```
+
+Review the displayed kehi:TradeDesk.RithmicBridge0.1.0/SDK13.7 identity, MD127.0.0.1:3010/IH127.0.0.1:3012, encodings4, CME NQZ6+ESZ6 and frozen ten-minute history window. Administrative/license/logger traffic can be external. Type RUN, then enter both matching host MD username and password at hidden local prompts. No credentials in argv/environment/config/files/browser/credential store; managed/SDK memory and internal logging are not secrecy guarantees. Keep terminal and raw SDK logs private; no log sharing/email is authorized. Non-foreground input refuses before prompts/capture. Existing bounds, single owner and at-most-two transient restarts remain; ForcedLogout/auth/terminal errors stop. Never clear owner rows/locks or increase limits to force recovery.
+
+**Bounded simultaneous acceptance, not yet performed:**
+
+1. Before TradeDesk joins, establish Quantower is connected through Use RTrader and receiving changing trades/BBO for the exact contract while R|Trader Pro remains connected. Record only public observations/time; omit credentials/account identifiers.
+2. Start the TradeDesk recorder. In the shared workspace select the Rithmic NQZ6/ESZ6 source. Open the chart's **View settings · chart controls and panel actions** and choose **Follow live**. Open **Workspace lifecycle and connection diagnostics** to inspect state/checkpoint/history. Connected/login-complete is emitted only after both SDK MD/IH LoginComplete flags and bounded history/image completion; it is not TS conformance evidence.
+3. Observe both clients at roughly30seconds,2minutes and5minutes after TradeDesk joins. PASS requires Quantower continuously connected and receiving new market observations, TradeDesk connected with fresh publication/usable current quotes and an advancing committed checkpoint, and R|Trader Pro's host MD still connected. Record contract, observation times and changes in both clients; instantaneous prices need not match due to asynchronous sampling. Record both history RpCodes/row counts/missing slots; the active ten-minute continuous window should yield10slots, while sparse/quiet history needs explicit interpretation. Any eviction/ForcedLogout, reconnect or loss of data makes clean coexistence acceptance fail or inconclusive. Do not automatically retry other platforms, change networks/protections or infer a Tailscale cause.
+4. At five minutes stop only TradeDesk using its workspace Stop Rithmic button (under lifecycle/connection diagnostics) or Ctrl+C in the recorder terminal; browser close is not Stop. Wait for its final stopped/checkpoint/cleanup summary. Check Quantower and the host continue receiving data for another30seconds, then reopen TradeDesk recorded replay and verify retained bars. Cleanup-returned/childExit0 are local evidence, not provider-confirmed logout. Leave the host and Quantower running; failure evidence stays local for review.
+
+A TradeDesk-only run while Quantower is absent can check that client but **cannot satisfy this acceptance**. No simultaneous result is inferred from offline checks. No account/order action, purchase, session eviction, security/network change, secret-store lookup or communication is part of the procedure. RAPI conformance/rights/fees and historical gaps/exceptions remain pending.
+
+Normal offline launch remains available in its own terminal:
+
+```powershell
+& 'C:/Users/doubl/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe' 'C:/Users/doubl/Projects/TradeDesk/scripts/start-workspace.mjs' --serve-built --port=8740
+```
+
+This serves the offline workspace at /, hides recorder reports/history and disables live controls. Do not launch a duplicate if the existing8740 desk is already running. --serve-built uses the existing verified assets; omit it only when an ordinary offline frontend build is wanted, not to rebuild the SDK. Mixed shared/isolated acceptance/history flags fail early.
+
+Offline evidence:35 guarded Python,17 relevant Node and11 isolated Playwright groups passed; syntax/whitespace passed. Browser checked meaningful page/no overlay, clean console, actual mode-control interaction, synthetic data and stopped recorded108-bar reopen. No physical-monitor or live coexistence acceptance. Report/backups in runtime/rithmic-shared-host-restoration/; screenshots/checks in C:/Users/doubl/.codex/visualizations/2026/10/10/01a12333-7f72-7112-8341-39d44e268446/shared-host-qa/. Rollback can restore the backed-up recorder/launcher/test source and prior public config comment, re-disabling activation while retaining all binary copies and historical recordings; no deletion is required. No commits/pushes.
+
+<a id="rithmic-shared-host-review"></a>
+## Current Rithmic operation — existing R|Trader Pro shared-host path; stop for review — October 9, 2026
+
+**STATUS: PARTIAL.** Required arrangement: R|Trader Pro owns the market-data login with Allow Plugins enabled; Quantower uses Use RTrader; TradeDesk is another local plugin client of that same host. The user's established Quantower setup is the reference, not evidence that TradeDesk is currently connected. Quantower's [official instructions](https://help.quantower.com/quantower/connections/connection-to-rithmic) document Use RTrader and a running plugin-enabled host. TradeDesk has its own bounded historical plugin/integration success; it does not consume Quantower's socket or automatically inherit Quantower's integration. [Current evidence/barriers/stop](STATUS.md#rithmic-shared-host-review).
+
+**Hold the direct alternative:** scripts/rithmic_protocol/Start-PhidiasConnection.ps1, engine/rithmic_protocol.py, config/rithmic_protocol.json and runtime/rithmic-protocol/bundle remain preserved. **Do not run Start-PhidiasConnection.ps1 -Connect.** The earlier direct launch and network comparison below are historical, superseded proposals, not queued actions. That client opens remote ticker/history plant sessions and currently makes no data requests or hub attachment; it is not the shared-login route. No direct URL-to-localhost/port4001 substitution is proposed. Test conformance and unchanged SampleOrder remain separate and inactive.
+
+**Reuse the existing path:**
+
+R|Trader Pro host -> official SDK13.7.0.0 bridge -> foreground Python owner -> runtime/rithmic-live/events.sqlite + snapshot.json -> existing hub /api/rithmic/state, /events and /history -> workspace chart/watchlist/Follow live and retained replay. TradeDesk needs no runtime dependency on V2/V3 or Quantower. Worker.cs sets both MD/IH encodings to4, then uses REngine.login with MD127.0.0.1:3010 and IH127.0.0.1:3012 and empty TS/PnL points. These are documented SDK plugin parameters, not generic WebSockets. The [local official SDK guide](runtime/rithmic-baseline/vendor/13.7.0.0/doc/html/programmers_guide.html#pg_plugins) requires host MD credentials to match and explains that the plugin environment does not select a remote data system. The retained public constructor config is Test/Orangeburg administrative context; actual MD/IH data comes from the existing host's market-data System/gateway. Do not silently rewrite these proven settings to the direct port's System/address. Administrative/license/logger IO can still be external; no loopback-only claim.
+
+Bridge identity remains kehi:TradeDesk.RithmicBridge /0.1.0. Existing scope is CME NQZ6+ESZ6 trades/BBO, ten-minute one-minute-bar backfill and aggregator-gated DBO. Inspected SDK calls are login, subscribe, isThereAnAggregator, subscribeDbo, rebuildDboBook, replayBars, unsubscribe/unsubscribeDbo, logout and shutdown: no account/order-submission calls. DBO order identifiers are market-depth data, not trading actions. Historical contracts are recorded evidence, not a new execution proposal. Existing foreground hidden credential handoff/private IPC, single recorder owner, bounded queues/history, at-most-two transient restarts and terminal-error stops are retained engineering behavior; no automatic agent restart. SDK/managed memory and internal logging remain sensitive; no credential arguments, credential copying, store access or raw-log sharing is approved.
+
+**Smallest restoration proposal, not executed:**
+
+1. Restore only rapiplus.dll, TradeDesk.PluginProbe.Policy.dll, TradeDesk.RithmicBridge.exe, TradeDesk.RithmicBridge.exe.config and TradeDesk.RithmicBridge.Worker.dll into the absent runtime/rithmic-live/bin. Their preserved retired copies and Phase2 archive copies match all five manifest hashes. Preserve both copies and recording; leave conformance executables/probes retired. Do not invoke the retired build script or reconstruct the SDK.
+2. Re-enable the existing manual start branch in scripts/rithmic_connection.py within approved shared-host scope. Its current early retirement refusal makes all later readiness/credential/recorder code unreachable. Retain no direct data fallback, private foreground credentials and explicit disclosure. Correct the candidate config's stale comment saying IH is omitted; the integrated worker already uses IH3012. Public setting changes are unnecessary.
+3. Add an explicit shared-recorder workspace launch selection. Ordinary scripts/start-workspace.mjs currently forces TRADEDESK_WORKSPACE_OFFLINE=1: hub.mjs hides recorder reports/history and workspace.ts disables Start/Stop, polling and Follow live. Use their existing non-isolated recorder integration in the selected mode; keep ordinary offline and isolated acceptance behavior unchanged. The hub itself still holds no SDK/credentials or provider login. Recorder restoration alone cannot make the default offline workspace live.
+
+Before any future connection proposal: verify these restorations offline, serve/reopen retained normalized observations through the existing hub/UI, and verify no source introduced TS/order/direct-MD fallback. A later separately authorized action can check local host listeners3010/3012 and the host's selected MD System/gateway without collecting credentials; do not infer current readiness from the October5 host screenshot. Keep Quantower's shared login intact and never force session contention. No new paid entitlement, host reconfiguration or platform shutdown is part of this proposal. Before future restoration, back up changed source; rollback can reinstate the manual retirement guard and offline launch selection while retaining all binary copies and evidence. No activation or rollback is performed now.
+
+**Historical acceptance and limits:** [first prints/BBO](docs/PROVIDER_ADAPTERS.md#plugin-first-observation), [ten-minute history](docs/PROVIDER_ADAPTERS.md#plugin-history-observation), [integrated live/Stop/reopen](STATUS.md#rithmic-integration-package). Current read-only normalized evidence still shows719145 committed rows, zero owner rows, stopped/operator-stop and108 bars per contract; both histories10rows/0missing/RpCode0. Size/mtime unchanged. Five bridge artifacts plus four source/archive pairs passed hash checks; no assembly/SDK was loaded. Report/backups: runtime/rithmic-shared-host-review/. Current R|Trader Pro/Quantower connectivity, full-session/finality/lossless-depth/recovery/entitlements/fees and provider-confirmed logout remain unknown. Retain the two historical gaps, pending RAPI conformance and S00/Chrome exceptions; no PASS or conformance approval follows.
+
+**STOP for review.** This operation updates only STATUS.md/RUNBOOK.md and local preservation/evidence records. No code activation, rebuild, credentialed/provider run, process control, session eviction, network/security change, purchase, deletion, external communication, commit or push. If a later approved shared-host attempt fails, first distinguish host/plugin readiness, MD/IH login, recorder ingestion and UI mode using bounded evidence. RAPI's October9 R|Trader Pro access/VPN/firewall/alternate-network questions remain in troubleshooting; an alternate network requires separate scope and VPN-route verification, not an automatic hotspot run or disabled protection.
+
+<a id="phidias-protocol-preparation"></a>
+## Preserved direct Phidias R|Protocol alternative — paused, not the shared-login route — October 9, 2026
+
+**STATUS: PARTIAL.** Latest user scope is V2's Phidias data-only path. Do not launch Test/.NET conformance or the preserved SampleOrder in response to this handoff. [Checks/current stop](STATUS.md#phidias-protocol-preparation), [public reference evidence](docs/PROVIDER_ADAPTERS.md#phidias-protocol-preparation). Source/reference credentials and raw logs were not read. No login has been run by the agent.
+
+Public configuration is config/rithmic_protocol.json: System **Rithmic Paper Trading**; SDK URL **wss://rprotocol.rithmic.com:443**; app **ttdv2_data_only / 0.1.0**; infrastructure **ticker1 + history3**. These preserve V2's documented Phidias values and actual capture defaults. No Test substitution, TradingSystem, account selection, order, contract, side or quantity. Launcher connects both data plants only; no market-data subscriptions or historical requests are issued. Their delivery and hub integration are later work, not acceptance from idle login.
+
+Ordinary Windows PowerShell5.1, no admin or policy/registry override. This safe check imports the verified independent SDK and creates its local TLS context, without credential input, SDK client construction, discovery or any network:
+
+~~~powershell
+& 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe' -NoProfile -File 'C:/Users/doubl/Projects/TradeDesk/scripts/rithmic_protocol/Start-PhidiasConnection.ps1' -Check
+~~~
+
+Expected output begins with R|Protocol / Rithmic Paper Trading / rprotocol.rithmic.com:443; ttdv2_data_only / 0.1.0, then the ticker/history boundary and an offline bundle/import/TLS check pass. It ends with PREVIEW ONLY: no credentials read or provider connection. Separate execution approval required for -Connect. Omitting both flags previews without SDK imports. Both5.1 and7 safe checks actually passed during preparation.
+
+Historical direct credentialed command, retained only for provenance — **do not run; paused alternative, superseded by the shared-host plan above**. Ordinary PowerShell5.1/no admin:
+
+~~~powershell
+& 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe' -NoProfile -File 'C:/Users/doubl/Projects/TradeDesk/scripts/rithmic_protocol/Start-PhidiasConnection.ps1' -Connect
+~~~
+
+Enter the Phidias login ID and password at the application's two hidden console prompts. Neither goes in argv, PowerShell variables, environment, config or files; no keyring access or import from V2. No redirected input/getpass fallback. Strings still exist in process/SDK memory; no erasure guarantee. Keep the terminal private. Another concurrent session with this same login may be evicted (V2 documents this); launcher does not inspect/stop existing processes or tasks. Operator must account for an existing feed before approving another login.
+
+Expected success evidence is **LOGIN_COMPLETE plant=ticker rpCode=0**, **LOGIN_COMPLETE plant=history rpCode=0**, then **CONNECTED_TICKER_AND_HISTORY** in timestamped public JSON records. Both matching ResponseLogin11 results with success code and a valid negotiated heartbeat are required. Socket-open, one plant or exit0 alone is insufficient. These are Protocol plant logins, not .NET TradingSystem LoginComplete or conformance approval. Session waits for Ctrl+C; no supervisor/deadline/hotspot automation. A broken/failed/forced-logout/uncertain connection clears confirmation and emits CONNECTION_NOT_CONFIRMED, then cleans up and exits without reconnecting. Ordinary Ctrl+C requests logout and socket close. LOGOUT_SENT_NOT_ACKNOWLEDGED and LOCAL_CLEANUP_COMPLETE are explicitly local evidence, not a server logout acknowledgment; a second interrupt/forced termination is unconfirmed cleanup.
+
+Only public event/plant/code/error-type records are written to runtime/rithmic-protocol/runs/<UTC-GUID>/status.jsonl. No packet dump or raw SDK log collector. SDK/WebSocket logging is suppressed because SDK exception/debug formatting can include credential-bearing login requests. Do not enable raw SDK logging or share terminal/logs without separate scope; no collection/printing of environment values or credentials.
+
+Transparent adaptations from V2/SDK: fixed reviewed public config; hidden direct credential input instead of keyring; independent hash-verified copied bundle and isolated Python imports; construct two plants only instead of SDK's broad client/delegation; validate data requests/account fields again at serialization/send; fail on rejected/uncertain login, forced logout, receive/process/heartbeat errors; suppress sensitive raw logging. SDK auto-reconnect/resend and repeated requests are disabled for a single diagnostic attempt. The original SDK30-second request timeout,0.1-second plant delay, server-negotiated heartbeat cadence, WebSocket ping60/50 and TLS validation remain. SDK's5-second cleanup budget is applied separately to logout-send and socket-close so each uncertainty is reported. Receive queues await messages directly instead of SDK's0.1-second polling; decoding failures now end the run instead of continuing silently. These are documented application adaptations, not vendor requirements or modifications to SDK files.
+
+Already prepared offline bundle: runtime/rithmic-protocol/bundle, seven existing cached distributions: async-rithmic1.6.2, pattern-kit2.0.0, websockets14.2, protobuf4.25.9, pytz2026.4, tzlocal5.4.4, tzdata2026.4. No installer, dependency upgrade/download or environment copy. Existing Python is C:/Users/doubl/AppData/Local/Programs/Python/Python312/python.exe. The launch needs only TradeDesk plus that interpreter, not V2/V3 or the cache. Licenses and per-file hashes are retained; future fresh-host provisioning requires its own scope. build_bundle.py consumes only explicit local public wheel artifacts, never invokes uv/pip and refuses overwriting a bundle. Normal hub/offline transports are unchanged and do not import this SDK.
+
+Historical direct-network diagnostic proposal is **withdrawn from the current action queue**; retain these troubleshooting limits only. Do not repeat blindly or infer a firewall/Tailscale cause. Any otherwise-identical hotspot run requires separate approval, changing only external network path and keeping protections/settings/credentials identical. Check the effective route at that time: a VPN preserving the same egress, DNS or subnet path can make hotspot inference ambiguous. Prior read-only Tailscale result (no selected exit node) is insufficient to settle all route behavior. RAPI's October9 R|Trader Pro access/VPN/firewall/different-network questions remain relevant troubleshooting; no disabling protections is approved. The earlier .NET Test failure and a Phidias Protocol result compare different systems/transports and cannot identify one causal variable.
+
+Historical source/docs are preserved in runtime/rithmic-protocol-port/preservation; no deletion/process stopping. To withdraw this preparation, leave the new launcher unused and the bundle in place; do not reactivate retired paths. Current review stop, pending separate conformance gate and S00/Chrome exceptions remain. No external communications, log sharing, commits or pushes.
+
+<a id="rithmic-phase3-preparation"></a>
+## Current Rithmic operation — connection-only Phase3 prepared; execution not approved — October 9, 2026
+
+**STATUS: PARTIAL.** User corrected the goal to RAPI's October6 application connection/conformance observation. This supersedes the earlier SampleOrder Test-order/two-leg proposal below. Official SampleOrder remains unchanged and separate; no Test contract, exchange/side, account selection or order is needed here. [Current implementation/checks](STATUS.md#rithmic-phase3-preparation), [SDK documentation and correspondence](docs/PROVIDER_ADAPTERS.md#rithmic-phase3-preparation). Historical archives/retired entrypoints/evidence remain preserved.
+
+Run this **usage-only** command in an ordinary user Windows PowerShell5.1 terminal, no administrator required. All command paths use forward slashes. No registry, execution-policy or protection change/override:
+
+```powershell
+& 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe' -NoProfile -File 'C:/Users/doubl/Projects/TradeDesk/scripts/rithmic_baseline/Start-OfficialSampleOrder.ps1' -UsageOnly
+```
+
+Expected complete successful output:
+
+```text
+SampleOrder user password exchange symbol [B|S]
+Usage-only exit0; no so.log created. Provider/order execution remains unavailable.
+```
+
+The inspected vendor noargs path returns before SDK engine construction/login/order functionality. The existing usage-only launcher is unchanged. Success outside tools shows the script can run under that ordinary terminal's context; it does not by itself prove which sandbox component caused the previous restriction. If AuthorizationManager/registry access is denied again, retain that error and stop: that establishes an outside-tools restriction too, not its cause. Other errors require stage-specific interpretation. Do not use execution-policy bypass, policy setters, elevation or registry edits as a workaround. Neither output diagnoses the earlier SDK transport failure. Normal-user5.1 result is pending.
+
+New application's **safe preview** command (no executable/SDK/credentials/run directory):
+
+```powershell
+& 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe' -NoProfile -File 'C:/Users/doubl/Projects/TradeDesk/scripts/rithmic_baseline/Start-ConformanceConnection.ps1'
+```
+
+New application's exact **future connection command — show for execution review only; do not run under preparation authority**:
+
+```powershell
+& 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe' -NoProfile -File 'C:/Users/doubl/Projects/TradeDesk/scripts/rithmic_baseline/Start-ConformanceConnection.ps1' -Connect
+```
+
+First proposed session, once separately approved:
+
+| Setting | Exact proposed value/behavior |
+|---|---|
+| System / gateway / domain | Rithmic Test / Orangeburg / `rithmic_uat_dmz_domain` |
+| AppName / AppVersion | `kehi:TradeDesk.RithmicBridge` / `0.1.0` |
+| SDK / runtime | Verified RApiPlus.NET13.7.0.0, existing Framework4.7.2 target/AnyCPU build |
+| TS login | `login_agent_opc`; default environment key (empty string), privately entered Test trader login/password |
+| MD / PnL / history | All connect points and credentials omitted; no MD LoginComplete expected |
+| Accounts / subscriptions / orders | None requested or selected; no order API call/submission path; **zero orders** |
+| Network/protections | This same PC's current network; inherit environment; VPN/firewall/certificate/security settings unchanged |
+| Duration / stop | No deadline; after confirmed TS login, remain connected until user Ctrl+C requests logout then shutdown |
+| Notification | User notifies RAPI while confirmed connected; this application sends no email/message and does not infer approval |
+
+Exact supplied .NET Test parameters (parameter file17.9.0.0; SDK13.7.0.0 remains distinct):
+
+```text
+DmnSrvrAddr=rituz00100.00.rithmic.com:65000~rituz00100.00.rithmic.net:65000~rituz00100.00.theomne.net:65000~rituz00100.00.theomne.com:65000
+LicSrvrAddr=rituz00100.00.rithmic.com:56000~rituz00100.00.rithmic.net:56000~rituz00100.00.theomne.net:56000~rituz00100.00.theomne.com:56000
+LocBrokAddr=rituz00100.00.rithmic.com:64100
+LoggerAddr=rituz00100.00.rithmic.com:45454~rituz00100.00.rithmic.net:45454~rituz00100.00.theomne.net:45454~rituz00100.00.theomne.com:45454
+```
+
+No C++ environment/certificate-file requirements or legacy pre12.1 administrative connect-point property are imported. Official SampleOrder's original logger ordering stays unchanged; this separately authored application uses the supplied parameter file ordering. No endpoint configuration/DNS reachability or Rithmic availability has been probed in preparation.
+
+Login sequence verified against bundled primary SDK documentation: define administrative and session callbacks; populate REngineParams; construct REngine; call `login(callbacks,"","","","","",user,password,"login_agent_opc","","","","")`; wait for asynchronous **session** `AlertType=LoginComplete`, `ConnectionId=TradingSystem`, RpCode0. The application prints UTC public alert type/connection/code only. A connection-open alert, admin login, MD login, RpCode0 alone or process exit0 is insufficient. Expected success disclosure:
+
+```text
+<UTC timestamp> SESSION AlertType=LoginComplete ConnectionId=TradingSystem RpCode=0
+TS LOGIN COMPLETE: connected for RAPI observation; conformance approval remains pending. Notify RAPI yourself while this session stays connected. Ctrl+C stops it.
+```
+
+Remain in that session for the user/vendor observation, with no order or market-data activity. Broken/closed/failed/forced logout/quiet heartbeat/recovering TS state clears confirmation and prints `TS CONNECTION NOT CONFIRMED`; do not present stale success as continued connection. SDK can recover internally; only a fresh qualifying TS LoginComplete restores confirmation. No wrapper retry or automatic alternate-network attempt. On user Ctrl+C, application attempts logout then shutdown; either failure reports incomplete/unconfirmed cleanup. Hard close/forced termination is not cleanup proof. Stop/console behavior and actual SDK connection remain runtime acceptance gates; there is intentionally no timeout/watchdog to guarantee a bounded exit.
+
+Launcher adaptations are only preview/explicit `-Connect`, build/source/copy hash guards, fresh adjacent EXE/config/SDK run directory, EXE CWD/caller restoration and private-log warning. Credentials are hidden console input in the application (Test trader login when required for FCM/IB), never process arguments or PowerShell variables. No actual credentials/environment values are read in preparation; no environment enumeration/filter/override, registry/policy changes, custom deadlines, supervisor or log collector. SDK log `conformance.log*` under `runtime/rithmic-baseline/conformance-connection/runs/<UTC-GUID>/` can contain inherited environment secrets and session/account details. Managed credential strings cannot be guaranteed erased. Keep terminal/raw logs private; no sharing/redaction/transmission is authorized. Launcher exit0 is not approval or provider logout proof.
+
+Offline build: `scripts/rithmic_baseline/Build-ConformanceConnection.ps1`, existing csc + explicit4.7.2 references, original SDK/startup config, no new dependencies/restore. It refuses existing output. Build source/output hashes are in `runtime/rithmic-baseline/conformance-connection/build-manifest.json`. Initial generated build and manifest are retained as `bin-pre-review/` and `build-manifest.pre-review.json`, separate from final `bin/`. These are generated preparation artifacts, not a changed vendor sample. Source/document backups and checks stay ignored under `runtime/rithmic-baseline/phase3-preparation/`; no excluded raw logs or secrets are copied.
+
+Sequential troubleshooting if the first session fails:
+
+1. Retain failure stage/UTC public alerts and private raw logs; do not share them automatically. Ask for user evidence of current R|Trader Pro **Rithmic Test** access; historical successful access does not verify current SDK access. Do not disable VPN/firewall/security settings to satisfy RAPI's October9 question.
+2. Before proposing an alternate-network run, stop/resolve the original session and document local cleanup status; do not create concurrent observation sessions. Present a separately approved, otherwise-identical session using the same PC/build/configuration/Test login/current terminal environment and unchanged protections on a user-selected hotspot. Only network attachment changes; no Test orders in either leg. Confirm with the user whether VPN routing keeps the same remote egress: if so, hotspot changes the local access link but may not provide a genuinely different external path. Split routing/endpoint selection/timing can also confound inference; no route state is assumed here.
+3. Current network fails / approved hotspot succeeds: supports a path-dependent difference at those times, not a particular firewall/router/provider fault. Both fail at the same stage: alternate attachment demonstrated no benefit; local SDK/OS/protection, credentials/session and provider endpoint remain candidates. Different failure stages: retain each stage, no single-cause conclusion. If current network succeeds, **do not run hotspot**: keep the session connected for RAPI observation. If an approved later session succeeds, likewise stop diagnostics and preserve it for observation. Never infer conformance approval from either success.
+
+**STOP after preparation.** No `-Connect`, credentialed SDK construction/login, network/security change, process stopping, log sharing, email, dependencies, unrelated edits, commit or push. Phase2 exclusions, archives/retirement, recordings/layouts/Schwab/shared ownership boundaries and unresolved S00/Chrome exceptions remain in force.
+
+<a id="rithmic-baseline-phase2"></a>
+## Current Rithmic operation — Phase2 offline baseline; provider tests gated — October 9, 2026
+
+**STATUS: PARTIAL.** [STATUS](STATUS.md#rithmic-baseline-phase2) owns current acceptance and stop; this supersedes historical Rithmic execution handoffs below. Approval covered archive/retirement/offline compilation and inspected usage only, not connections, orders, network/security changes or communication. All relative paths in this section are inside `C:/Users/doubl/Projects/TradeDesk`.
+
+Archive: `runtime/rithmic-rebuild/archive/20261009-phase1/`. The name comes from the reviewed Phase1 plan; its creation occurred only after Phase2 approval. `source/` stores102 source files, including all79 initially modified/untracked files; `runtime-binaries/` stores28 small files. `manifest.json` records paths/sizes/SHA256, source preservation baseline,11 protected runtime fingerprints and excluded/retained evidence. `worktree.patch` preserves included tracked changes; `index.patch` preserves the initially empty staged diff; untracked files are actual source copies. Every copy was verified and independently re-read before retirement. This archive is local on the same disk, not a disaster-recovery backup. No bulk market data copy or credentials/.env/log copy.
+
+Exact retired paths (renames only, original bytes retained):
+
+| Previous entrypoint directory/file | Retained renamed directory/file |
+|---|---|
+| `runtime/rithmic-live/bin/` | `runtime/rithmic-live/bin.retired-20261009/` |
+| `runtime/rithmic-plugin-probe/bin/` | `runtime/rithmic-plugin-probe/bin.retired-20261009/` |
+| `runtime/rithmic-plugin-probe/history-bin/` | `runtime/rithmic-plugin-probe/history-bin.retired-20261009/` |
+| `runtime/rithmic-sampleorder-13700-unmodified/Start-OfficialSampleOrder.ps1` | `runtime/rithmic-sampleorder-13700-unmodified/Start-OfficialSampleOrder.retired.ps1` |
+
+`scripts/rithmic_connection.py start` and `scripts/rithmic_conformance.py start` refuse with exit2 before public configuration/credential/recorder/log/child startup. Valid `plan` actions remain offline; old `scripts/rithmic_bridge/build.ps1` throws before compilation. Related source/shared modules/policy checks are retained. Do not invoke renamed binaries or rebuild old probe projects as a workaround. No process was stopped; expected names were absent immediately before renames, with arbitrary renamed processes/provider logout unproven.
+
+Excluded diagnostic/support files are preserved at these exact existing paths; no contents were read/copied in Phase2. Previously sanitized files/packages are conservatively retained outside the source snapshot too. No candidate among the79 changed source files required exclusion. Other evidence/runs are metadata-inventoried and retained in place. `.env`, credential and private-key files are outside the snapshot and were not accessed.
+
+| Excluded path | Treatment |
+|---|---|
+| `runtime/rithmic-conformance-diagnostics/20261006T221351Z-11fc9c7f460f408ab6d29c9f4fd2a327/rapi.000` | Sensitive original; retain in place |
+| `runtime/rithmic-conformance-diagnostics/20261006T225830Z-0da5d12be87b4e289abd0cec4f5ef319/rapi.000` | Sensitive original; retain in place |
+| `runtime/rithmic-conformance-diagnostics/20261006T225830Z-0da5d12be87b4e289abd0cec4f5ef319/rapi.aux.cur.txt` | Sensitive original; retain in place |
+| `runtime/rithmic-sampleorder-13700-unmodified/runs/20261008T152826Z-e3f5479d6d8c4e9ab2dbae156c9a2602/so.log.000` | Sensitive original; retain in place |
+| `runtime/rithmic-sampleorder-13700-unmodified/runs/20261008T194436Z-9cf7666d91594f1fa3a8e0222a57092a/so.log.000` | Sensitive original; retain in place |
+| `runtime/rithmic-support/sampleorder-two-environment-entries-only/so.log.000` | Support copy; retain in place |
+| `runtime/rithmic-support/sampleorder-two-environment-entries-only/SampleOrder-official-log-two-environment-entries-redacted.zip` | Support package; retain in place |
+| `runtime/rithmic-support/sampleorder-corrected-launch-20261008/SampleOrder-official-corrected-launch-20261008T194714Z.zip` | Support package; retain in place |
+| `runtime/rithmic-support/20261007-existing-capture-sanitized-review.zip` | Support package; retain in place |
+| `runtime/rithmic-support/20261007-existing-capture-sanitized-review/rapi.standard.sanitized.txt` | Sanitized review copy; retain in place |
+| `runtime/rithmic-support/20261007-existing-capture-sanitized-review/rapi.aux.sanitized.txt` | Sanitized review copy; retain in place |
+
+Baseline paths:
+
+- `runtime/rithmic-baseline/originals/`: verified .NET13.7 ZIP, Protocol0.87 ZIP and Test_Orangeburg parameter file; originals in Downloads remain unchanged.
+- `runtime/rithmic-baseline/vendor/13.7.0.0/`:527 individually verified unmodified kit files. The Protocol ZIP is not extracted or used to implement this .NET connection.
+- `runtime/rithmic-baseline/sampleorder/bin/`: unchanged SDK/startup config and newly compiled `SampleOrder.NET.exe`, all adjacent for vendor-required EXE CWD.
+- `runtime/rithmic-baseline/sampleorder/build-manifest.json`: exact compiler/reference arguments, source/output hashes and build adaptation.
+- `runtime/rithmic-baseline/usage-path-inspection.json` and `checks/`: source inspection, actual usage/retirement checks,74 Python test results, retained scratch and preservation verification.
+
+Build adapter is `scripts/rithmic_baseline/Build-OfficialSampleOrder.ps1`:installed `C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe`, explicit existing Framework4.7.2 mscorlib/System reference assemblies, optimized AnyCPU/TRACE, exact official source/assembly information and SDK. This drives csc directly instead of the vendor ToolsVersion15 project through the available legacy MSBuild; official project remains untouched. No restore/install/SDK execution occurs during compilation. Project-level deterministic-build behavior is not claimed; new executable hash differs from the historical local build and is recorded. Build refuses an existing output directory; do not delete output to rerun it.
+
+Launcher `scripts/rithmic_baseline/Start-OfficialSampleOrder.ps1` currently supports only `-UsageOnly`; default invocation refuses before executable/credentials. Inspection of official `Program.Main` found `args.Length < 5` returns before callbacks/REngine/login/orders, with no Program static initializer. The approved usage check passed. Adaptations are hash guards, EXE CWD with caller-directory restoration, zero arguments and output capture for exact usage/exit validation. Environment is inherited normally; no environment allowlist/overrides, credentials, custom deadlines, watchdogs or supervisor. No credentialed-launch helper is implemented at this review stop.
+
+Copy-ready **usage-only** command, ordinary PowerShell, no admin required:
+
+```powershell
+& 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe' -NoProfile -File 'C:/Users/doubl/Projects/TradeDesk/scripts/rithmic_baseline/Start-OfficialSampleOrder.ps1' -UsageOnly
+```
+
+WindowsPowerShell5.1 parsed all3 scripts, but tool-host `-File` failed AuthorizationManager; its policy query reported denied registry access. Do not alter execution policy/security to work around this. Normal user5.1 execution remains an acceptance gate. Available PowerShell7.6.5 successfully ran build and usage/default-refusal checks with no policy override. Expected usage is `SampleOrder user password exchange symbol [B|S]`, then usage-only exit0/no so.log. No independently instrumented network observation was performed. This command neither connects nor tests credential validity. The sample itself remains direct Test/Orangeburg MD `login_agent_tpc` + TS `login_agent_opc` with `SampleOrder.NET / 1.0.0.0`; do not prefix or silently adapt it for app conformance.
+
+Rollback, only if separately requested: preserve any subsequent edits first; verify the source archive and retirement manifest; restore only approved changed files from `source/`; reverse the four named renames only when destinations are absent and no relevant process is active. The new baseline can remain inert in place. No deletion/reset, bulk source overwrite, provider restart, legacy task change or credential restore is part of rollback. Restored old tests/code are historical source state, not newly authorized runtime behavior.
+
+Proposed next diagnostic comparison — **not approved or run**:
+
+1. On this same PC, use the same new SampleOrder build for one current-network leg A and one user-selected phone-hotspot leg B. Changed factor is network attachment; keep sample/SDK/configuration hashes, ordinary terminal environment, Test credentials, exchange/contract/side and VPN/firewall/certificate protections identical. Each leg needs a fresh adjacent EXE/config/SDK run directory for sensitive logs; no reused logs, automatic retry or supervisor. Observe explicit MD and TS LoginComplete separately from order outcome. Record actual public selected endpoints because DNS/load balancing may differ across paths. No current VPN/firewall state is assumed; operator confirmation belongs to the later proposal review. If a VPN preserves the same remote egress, this is a local access-network comparison and cannot establish independent external egress.
+2. A fails/B succeeds: supports a network-path-dependent difference at those times; does not identify the responsible router, security component, endpoint/backend or exclude timing/service variability. A succeeds/B fails: supports an adverse B-path difference; does not explain the historical A failure. Both succeed: transport works under both observed conditions; historical cause remains unresolved. Both fail at the same stage: no demonstrated benefit from alternate attachment; local OS/security/client, credentials/session conditions and provider endpoints remain candidates. Different failure stages: retain exact stages/alerts and do not collapse them into one cause. One plant succeeds/another fails is partial, not SDK login success. RpCode0 or exit0 alone is insufficient.
+3. Each successful sample leg automatically selects the first Test account, subscribes orders/lists routes and can send one quantity1 DAY MARKET Test order. The pair therefore permits up to **two Test orders only if separately approved**, with exact currently available Test contract and side disclosed first. If order disposition or cleanup is unknown after leg A, stop for review before B. No live-account operation. Credentials would be entered privately by the user but become child argv/managed memory; raw SDK logs and console can expose inherited environment secrets, username/account/session details. No secrecy guarantee, transmission or permanent credential storage. Future launcher extension/raw logging exposure and temporary network attachment require explicit approval; no protection disabling is proposed.
+
+This comparison addresses RAPI's alternate-network question. User-confirmed RTrader Pro Test login/agreements answer their access question historically, not current SDK access. The vendor's question about bypassing VPN/firewalls does not authorize that action. Sample success would still not fulfill our separate `kehi:` idle conformance/connected notification or approve the Phidias plugin route. Leave that separate session untouched until its applicable approval. **Stop after Phase2 for review.**
+
+<a id="responsive-workspace-operation"></a>
+## Current responsive workspace walkthrough — October 9, 2026
+
+**STATUS: PARTIAL.** [Current handoff](STATUS.md#responsive-workspace-handoff) supersedes prior compact sizing instructions. Existing normal launcher builds actual dist, and the existing8740 offline listener currently serves workspace-DpEZZkJf.js. Reload the browser to load the change. No launcher restart is required for these frontend files; no running owner was stopped.
+
+1. Preserve the current saved layout. Reload restores its existing arrangement. Choose Default arrangement explicitly only when you want the new allocation.
+2. Source=Fixture equity, View=Chart; add Footprint, MBP ladder and Persistence heatmap. At1024×1000 the chart occupies the upper full-width group; the three analysis views share lower tabs. At1644×781 the chart is a full-height left column and the analysis views share a full-height right column. At1680×1100 chart/footprint sit above a wide heatmap, with420px ladder at right. Drag, resize, tab or pop out as usual.
+3. Source/View, replay availability/play/pause/step/seek and quality/error status remain visible. Expand View settings for Instrument, Mode, timeframe, fit, overlays/profile/drawing and panel actions. Replay rebuild and pinned evidence contains repeated header/raw bar/revision details plus rebuild/raw evidence. Heatmap settings and scale and workspace controls remain accessible; collapsing them restores analysis space. Workspace lifecycle diagnostics now also contains the verbose source/fixture note.
+4. Pop out ladder and heatmap. Their instrument/contract/view/identifier titles remain distinct and follow accepted source/instrument/view changes. Save/reload restores external intent docked; Reopen saved windows explicitly opens the two children. Existing named source/settings/cutoff/window behavior is unchanged.
+
+Acceptance, PowerShell/no admin required by the commands themselves, installed tools only:
+
+```powershell
+& 'C:\Users\doubl\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe' .\scripts\browser_history.mjs --unit
+& 'C:\Users\doubl\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe' .\scripts\browser_history.mjs --browser --headed --workspace --usability
+& 'C:\Users\doubl\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe' .\scripts\browser_history.mjs --browser --headed --p02-tiles
+& 'C:\Users\doubl\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe' .\runtime\design-review\20261009-responsive-workspace\browser-responsive.mjs after
+```
+
+The responsive driver uses fresh guarded source/profile/runtime, all three sizes and a pre-change snapshot from its evidence folder. Native screenshots, launcher logs, JSON and scripts remain ignored. Browser plugin unavailable; existing installed Playwright used. Physical monitor placement and a full process restart were not independently tested in this pass. Live-data readiness/conformance remains separate. Earlier S00 preservation and early S01 Chrome-egress exceptions remain unresolved, never PASS.
+
+No providers, credentials, new dependencies, deletions, commits or pushes. Existing calculations/renderers, draggable/resizable panels, independent popouts/dynamic titles and storage/schema contracts are retained. Unrelated uncommitted work is preserved. Stop for review.
+
+<a id="workspace-usability-operation"></a>
+## Current workspace usability walkthrough — October 9, 2026
+
+**STATUS: PARTIAL.** [Current handoff](STATUS.md#workspace-usability-handoff) owns this focused change. Existing loopback offline launcher/port rules remain [as documented](#normal-launch-routing-operation); no provider restart or new dependency.
+
+1. In the normally launched offline workspace, select primary Source=Fixture equity and View=Chart. Add Footprint, MBP ladder and Persistence heatmap; optional MBO. Click Default arrangement. Desktop places chart/footprint above the heatmap, with ladder at the side and MBO tabbed with it. On a compact viewport, Default arrangement provides chart/ladder above full-width footprint/heatmap tabs. Resizing the viewport does not silently overwrite a saved layout.
+2. Source, Instrument, View and replay/availability/quality status stay in each panel. Expand View settings for timeframe/fit/overlays/profile/drawings and return/remove actions. Expand Source, calculation and instrument evidence for verbose provenance/options/reference inspection. Replay rebuild and pinned evidence contains Replay from beginning and raw ordered evidence. Heatmap settings and scale contains bucket/price/cap settings. Convention and exact-evidence disclosures retain existing caveats and raw values.
+3. Expand Workspace controls for comparisons, tab/split/focus, deliberate legacy replay linking, named layouts, tools and import/restore. Workspace lifecycle and connection diagnostics is below the dock; inactive offline provider controls remain there. Save workspace, Default arrangement, analysis-add and window actions stay in the main toolbar.
+4. Pop out MBO and heatmap using Panel target and Pop out panel. Confirm titles/footer identify instrument, contract and view. Change Instrument or Source, then View: the same child title follows accepted context. Two identical instrument/view panels remain distinct via their stable identifier. Shared clock and independent panel source/settings behavior are retained.
+5. Save workspace or expand Workspace controls and Save named. Reload the page; external intents restore docked. Use Reopen saved windows explicitly. Load named retains the named source/view/cutoff/settings/window intent. Closing one child and popping it out again leaves the other available. Saved manual/redocked layouts can still be narrow: choose Default arrangement explicitly, resize splits or use tabs/popouts.
+
+Acceptance command, PowerShell/no admin required by the command itself, installed tools only:
+
+```powershell
+& 'C:\Users\doubl\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe' .\scripts\browser_history.mjs --browser --headed --workspace --usability
+```
+
+This creates a fresh test-owned mirror/profile/runtime and captures screenshots; it does not attach the current desk or provider state. --usability skips the harness's full process restart section. Repository parent/child guards, installed native compiler/browser trust limitations and startup deny proxy remain in force. No new packages or downloads. Browser plugin unavailable; guarded Playwright was used. Final25 workspace +19 heatmap +6 saved-layout cases;175 Node/type/build. Screenshot gallery under runtime/design-review/20261009-workspace-usability; [detailed evidence](docs/DASHBOARD_RESEARCH.md#workspace-usability-evidence).
+
+No providers, credential access, new dependencies, commits or pushes. Rendering engines, calculations, model ownership, movable panels, independent windows, storage keys and v1/v2 saved-layout contracts are retained. Execution/removal linkage remains PAUSED / BACKLOG; live-data readiness/conformance is separate. Physical monitor placement and a full process restart were not independently tested in this run. Earlier S00 preservation and early S01 Chrome egress exceptions remain unresolved, never PASS.
+
+User review next. Physical-monitor walkthrough, full process restart, full accessibility/performance/production gates remain open. Page reload/window reopening are not a full process restart test.
+
+<a id="normal-launch-routing-operation"></a>
+## Current normal launch correction and navigation checks — October 9, 2026
+
+**STATUS: PARTIAL.** [Current evidence/handoff](STATUS.md#normal-launch-routing-fix) supersedes earlier claims that isolated acceptance established an unflagged normal launch. The real launcher had set workspace mode only for build children, while importing the hub in its unchanged parent. PID2008 therefore reported workspaceOffline=false and correctly served index-DPpducTV.js under that wrong mode. Root/workspace/bundle HTTP bytes matched current files: neither stale cache nor an unrelated/old listener caused this incident.
+
+Corrected normal command, PowerShell/no admin/installed tools:
+
+```powershell
+& 'C:\Users\doubl\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe' 'C:\Users\doubl\Projects\TradeDesk\scripts\start-workspace.mjs'
+```
+
+Wait for **TradeDesk OFFLINE workspace READY: http://127.0.0.1:8740/**, then open that exact address. The launcher sets mode in its own process, preflights the port before build/runtime IO and reports READY only after hub bind. No global/persistent environment setting is needed. npm start/node server/hub.mjs remains the original direct legacy hub path; it is not this integrated launcher. Existing /index.html route remains available deliberately. Do not overwrite index.html, clear local browser storage or disable CSP to recover the workspace.
+
+If8740 is already occupied, this attempt fails without starting another hub, rebuilding assets, reading runtime layouts or changing the listener. Save your desk and stop **only your own foreground TradeDesk launcher** with Ctrl+C, then retry; never terminate unrelated processes or silently choose a new origin. The user did this for PID2008 during this verification. Verify /api/health returns workspaceOffline=true and PID of the READY process; root should reference /assets/workspace-*.js, while /index.html deliberately references index-*.js. Health is a static hub diagnostic, not a provider-state request.
+
+Actual normal-path acceptance (no acceptance namespace or inherited workspace mode), at8740:7 checks passed in s00-837635436. Fresh test-owned Chrome154.0.8037.98/profile/temp, startup deny proxy/DNS and GET-only browser interception; **actual repository/runtime/default installed build**, not a guard-confined source mirror. Three existing imported charts retained, then four analytical views added. Add analysis view/Pop out panel visible; MBO real child at160 showed bid3.75, child seek190 updated shared clock/bid2. Root and explicit /workspace.html loaded the same workspace-Cc9Pp4yY.js; old /index.html remained index-DPpducTV.js. Normal server layout hash before/after matched; no HTTP POST or application outbound/error. Current browser profile/storage was untouched. Public immutable fixture history and ignored build artifacts initialized as normal operation; providers/credentials/logs/recorder/ownership-lock paths were not used. Normal launcher and browser verification processes were stopped afterwards; rerun this command for your desk.
+
+Guarded regressions stay separate:175Node/223Python,23 integration +90 existing browser cases; all regression descendants and storage confined to their owned namespaces. New checks remove harness flag injection, require health PID matching, test occupied-port failure before any build/layout/history writes, assert unchanged CSP and directly navigate workspace.html. Actual smoke's first navigation waiter incorrectly assumed one initial chart; it was corrected to retain/import your three charts and final7 cases passed. No component rebuild or feature change.
+
+**In-app navigation investigation:** server HTTP200/static assets for /workspace.html were verified before correction; final direct navigation works in fresh standalone Chrome with unchanged protections. The existing in-app error tab could not be inspected: browser URL-policy rejection, allowed protocols http/https. No workaround through internal error URLs, raw CDP to that tab, alternate surface to inspect that error, disabled browser security or CSP weakening. That specific in-app cause/repair remains **UNVERIFIED**; do not treat standalone success as proof it is fixed. Main frame-ancestors remains none; only same-origin panel frames permit self. HTTP/CSP evidence does not prove which restriction caused the in-app failure.
+
+Evidence: runtime/design-review/20261009-launch-routing/actual-8740-results.json, actual-normal-launch-output.txt, actual-8740-launch-conflict.txt, preservation-results.json; actual normal screenshots under runtime/acceptance/s00-837635436/artifacts. Current guarded source/evidence namespaces are listed in STATUS. All prior document bodies/unrelated uncommitted work preserved. Historical S00 preservation and early S01 egress exceptions remain unresolved. RAPI corrected logs user-sent October8, response pending. No providers, credentials, dependencies, spending, deletion, commits/pushes or next analytical slice. Full roadmap retained; linkage remains paused in backlog. Review stop.
+
+
+<a id="workspace-integration-operation"></a>
+## Current normal offline desk operation — October 9, 2026
+
+**STATUS: PARTIAL.** [Current handoff](STATUS.md#workspace-integration-handoff) supersedes older action queues below. No provider restart. Corrected unredacted SampleOrder logs were user-sent October8; RAPI response pending. Proposed execution/removal linkage is paused in backlog.
+
+One normal launch, PowerShell/no admin/installed dependencies only:
+
+```powershell
+Set-Location 'C:\Users\doubl\Projects\TradeDesk'
+& 'C:\Users\doubl\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe' .\scripts\start-workspace.mjs
+```
+
+The foreground hub prints http://127.0.0.1:8740/; open it yourself in your normal browser. It is bound to loopback and exposes recorded/synthetic sources with provider actions inactive. Port conflict fails visibly; do not stop unrelated processes to free it. The legacy desk is /index.html. Existing saved layouts are not seeded/replaced. Public combined history stays under runtime/workspace-fixture-v1; differently pinned/corrupt histories are withheld and retained, not migrated or deleted. Generated build configs and old bundles remain ignored; no automatic cleanup. Different browser/profile/port means different local workspace storage.
+
+1. Open http://127.0.0.1:8740/ in your normal browser. In the primary panel choose Source=Fixture equity (SYNTHETIC FIXTURE / shared replay), View=Chart. Existing recorded sources still work; OHLCV-only sources explicitly cannot supply depth or order identities.
+2. Choose each of Footprint, MBP ladder, Persistence heatmap and MBO identities in the top New analysis view selector; click Add analysis view each time. Click Default arrangement; use the existing tabs/dividers, Panel target, Tab with primary or Split panel to arrange them. Each panel has independent Source/Instrument/View selection. All panels on the combined fixture share availability replay; the legacy Link checkbox applies only to legacy replay.
+3. Select MBO identities then Pop out panel; repeat for heatmap. Move/resize the ordinary browser windows on your monitors. Each has Return to main. Seek160→170→190→200→230 for late change, gap, recovery, reset and new-stream observation; seek329→330 for the execution/chart correction. Play/pause/step from any fixture panel updates the same clock. These examples are independent, not execution/removal attribution.
+4. Apply heatmap settings if desired; click Save workspace, or enter a name and Save named for a stable snapshot. Close the main desk, stop its foreground hub with Ctrl+C, and use the same launch command/browser/origin to reopen. Saved panels return docked; click Reopen saved windows to open the remembered children. Named snapshots use Load named. Browser popup permission may require a retry; panels remain recoverable.
+
+
+Bounded proof:21 integration browser cases including two real Chrome popouts, source/instrument independence, shared availability/corrections, saved/named preferences and full normal-launcher build/hub/Chrome restart in owned storage;90 existing browser cases plus175 Node/223 guarded Python. Actual accepted child geometry was saved; requested moveTo was clamped by this test environment. Physical-monitor movement/placement and OS/browser shutdown/crash/power-loss scenarios beyond orderly page departure remain unverified. Compact redocking is crowded; choose tabs or reopen external windows. No real-data book/order provider binding or live replay.
+
+Agent regression path remains scripts/browser_history.mjs --verify --headed --workspace (or --browser plus individual existing fixture switches); installed absolute Node above. Never raw test:phase4. Those tests create separate namespaces/profiles and enforce parent/descendant storage/network guards. They do not use your normal runtime layouts, provider state, credentials, logs, recorder files or Rithmic locks. Trusted installed Chrome/compiler are not an OS sandbox.
+
+Permanent exceptions, never PASS: original S00 shared-runtime preservation remains unverified (transient shared ownership-lock acquisition was proven); early S01 Chrome bootstrap/background-egress uncertainty remains unresolved. No retrospective investigation or runtime repair. RAPI corrected unredacted SampleOrder logs were user-sent October 8; response pending; 719145 is historical. No restart or conformance approval implied.
+
+Stop for user review after desk integration. No deletion/repair, provider activity, commits/pushes or next slice follows this command.
+
+
+<a id="sampleorder-isolated-command"></a>
+## Corrected USER-only official SampleOrder command - October8
+
+The approved local launch correction is ready and offline verified; [scope/checks](STATUS.md#sampleorder-isolated-launch). Run once in a visible terminal:
+
+```powershell
+C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -File "C:\Users\doubl\Projects\TradeDesk\runtime\rithmic-sampleorder-13700-unmodified\Start-OfficialSampleOrder.ps1"
+```
+
+Prompts: Test exchange (defaultCME), future symbol (defaultNQZ6, previously observed/current listing not reverified), B/S, then hidden Rithmic TEST username/password. Vendor source/executable/config/SDK unchanged. The launcher copies runtime files together and uses that EXE directory as CWD. Child environment explicitly retains SystemRoot/WINDIR/SystemDrive/ComSpec, system-only PATH, dedicated TEMP/TMP, and existing OS/USERPROFILE/APPDATA/LOCALAPPDATA/USERNAME/USERDOMAIN/processor context. Nothing modifies persistent settings; isolation removes unrelated inherited variables only in this child and is not a proven fix or vendor requirement.
+
+Sample logs MD+TS, chooses first returned Test account and can send ONE quantity1 DAY MARKET order. Credentials remain visible in child argv; raw so.log and sensitive console output stay local. Unbounded waits/no automatic retry; Ctrl+C does not prove SDK/provider logout. Report only login/order outcome and whether prompt returned, not credentials/raw dumps. Earlier bundled-pwsh command is historical. No credentialed execution by agent; no new raw-log inspection/sharing scope. Optional `-OfflineCheck` runs usage only without prompts/SDK constructor/network; this has already passed.
+
+## Latest original-log review gate - October8
+
+User-approved local inspection completed for the sole official sample run's so.log.000; [secret categories, safe diagnostics and unchanged hash](STATUS.md#sampleorder-log-review). Original has a nonempty API-key field and one opaque token-related value; do not manually attach it as-is. No recognizable plaintext Rithmic password found, but opaque-field secrecy is unproven. Targeted secret/personal-identifier redaction, preserving all diagnostic substance, is proposed; no copy/upload/email authorized yet. Earlier metadata-only instruction is superseded only for this inspected file. No retry/new execution or deletion.
+
+<a id="sampleorder-result-files"></a>
+## Latest SampleOrder result/files - October8
+
+One approved user run was interrupted with Ctrl+C; user back at prompt15:32UTC. Reported ConnectionBroken on MD and TS, bothRpCode0. Read-only check found no SampleOrder.NET process; order status/provider logout unverified. Do not automatically repeat the command below.
+
+Sensitive original, metadata verified only: `C:\Users\doubl\Projects\TradeDesk\runtime\rithmic-sampleorder-13700-unmodified\runs\20261008T152826Z-e3f5479d6d8c4e9ab2dbae156c9a2602\so.log.000`,14085bytes, createdOctober8 15:28:58.507UTC/last written15:29:03.908UTC. Contents not accessed; no sharing/deletion. Proposed next: explicit approval for local structure/secret-field review before any decision about vendor sharing. [Outcome and confidence](STATUS.md#sampleorder-user-result); normal recorder stopped. Older start procedure is a completed-run reference, not renewed run authorization.
+
+<a id="sampleorder-user-run"></a>
+## USER ONLY: approved official SampleOrder in Rithmic Test - October8
+
+[Current approval/build/provenance and limits](STATUS.md#official-sampleorder-test). This is the untouched vendor sample, not TradeDesk conformance code; local launcher only supplies hidden inputs. Run once in a visible terminal:
+
+```powershell
+& 'C:\Users\doubl\.cache\codex-runtimes\codex-primary-runtime\dependencies\native\powershell\pwsh.exe' -NoProfile -File 'C:\Users\doubl\Projects\TradeDesk\runtime\rithmic-sampleorder-13700-unmodified\Start-OfficialSampleOrder.ps1'
+```
+
+The verified PowerShell7 executable path above avoids assumptions about the user's PATH. Launcher verifies vendor files/executable hashes, prompts exchange (defaultCME), future symbol (defaultNQZ6), sideB/S, then hidden **Rithmic TEST** username/password. CME/NQZ6 is a previously accepted explicit contract from existing integration config, not a newly verified current Test listing; ESZ6 is the other existing observed candidate. User can supply the intended available Test future; no instrument discovery/provider call is bundled. Use Test credentials, never Phidias/live credentials. Sample uses both MD and TS and the first returned account automatically; no account picker or second confirmation precedes its approved ONE quantity1 DAY MARKET order.
+
+Raw logs stay under a fresh ignored runtime/rithmic-sampleorder-13700-unmodified/runs/<UTC-UUID> directory printed before credentials. No stored secret/argument echo in launcher; processargv exposure cannot be removed while preserving the sample CLI. Console dumps may show sensitive account/order values. Do not paste raw output/logs. No wait timeout/retry; normal completion calls logout/shutdown, but failed/early/interrupted paths may not. Ctrl+C interrupts locally without guaranteed provider logout; if launcher warns child may remain, do not launch a second copy—report that state before any additional process action. Exit0 alone is not login/order success because vendor catches errors and returns normally. Report only MD/TS login success/failure, order completion/rejection, returned prompt/exit and presence of logs. Raw-log inspection/sharing is NOT authorized by this Test-run approval. Normal TradeDesk recorder/hub/provider settings unchanged.
+
+<a id="oct7-handoff"></a>
+## Current operator handoff - October 7, 2026
+
+The authorized AUX capture/reinspections and bounded TCP checks are complete; [exact evidence and correspondence](docs/PROVIDER_ADAPTERS.md#oct7-diagnostic-evidence) supersede earlier pending-capture/review/awaiting-reply instructions. Kevin sent diagnostics; RAPI now requests the RAPI log. This is not permission to send raw logs or start another capture. Kevin approved local sanitized-copy preparation and a second review October7; prepared files below passed independent privacy/context review. Kevin personally sent the correction with an attachment October7 16:11:44UTC; provider response pending. Further agent transmission remains unauthorized. Earlier preparation-pending statements are historical. No automatic execution of historical commands below. Recorder stays stopped719145; Slice3 unapproved.
+
+For a new repo-scoped chat, use: "Read AGENTS.md, CLAUDE.md, PROJECT.md, STATUS.md, DECISIONS.md, RUNBOOK.md and docs/PROVIDER_ADAPTERS.md, starting with STATUS#oct7-continuity; inspect current Git status and preserve all uncommitted work. RAPI requested the log, but sanitized copies are locally prepared; consult STATUS for second-review result, and Kevin personally sent an attachment; provider response pending, further agent sharing unauthorized. Recorder stays stopped; Slice3 unapproved. Begin read-only, without log/credential/provider access, uploads, commits or restarts." Desktop-project creation alone does not guarantee chat-history continuity.
+
+Prepared local files (ignored runtime; review only):
+
+- `runtime/rithmic-support/20261007-existing-capture-sanitized-review/rapi.standard.sanitized.txt` —20877 bytes, SHA256be0e3cf3009186201716f9425074ab1abb687ef22771f8b8505ffcf9efc25d4e.
+- `runtime/rithmic-support/20261007-existing-capture-sanitized-review/rapi.aux.sanitized.txt` —21226 bytes, SHA2569eb34aca532b9cce8406d9e6c4675eb2751bc54b0cc43c4528974a77dcd79c46.
+- Same directory `sanitization-manifest.json` records source/output hashes, sizes, line counts and withholding counts; it is a local preparation artifact, not an approved attachment.
+
+Originals remain unchanged under runtime/rithmic-conformance-diagnostics/20261006T225830Z-0da5d12be87b4e289abd0cec4f5ef319 (`rapi.000`, `rapi.aux.cur.txt`). Historical pre-send gate: copies/originals were not to be sent by agents without approval. Kevin subsequently personally sent an attachment; [verified metadata/limits](STATUS.md#oct7-continuity) are current. Further agent sharing remains unauthorized. Copies withhold all unrecognized fields and four opaque AUX maps; no perfect-secrecy or vendor-sufficiency guarantee. Independent second privacy/context review passed for local user review; consult [STATUS](STATUS.md#oct7-continuity) before handoff.
+
+> Historical record through October6; superseded for current actions by [latest continuity](STATUS.md#oct7-continuity). Earlier pending capture/review/reply wording and commands preserve their dated context and confer no new authorization.
+
+# Current conformance preparation commands
+
+## Separate Test conformance handoff (user attempt failed; retry gated)
+
+Latest state, October6 22:59 UTC: the authorized one-shot AUX capture and fresh-capture local inspection are completed. Standard14444-byte and AUX9080-byte logs were generated through22:59:15 UTC. Sanitized AUX evidence is a generic SDK device-error notification involving TsStreamEngine/login_agent_opc; standard evidence is generic ConnectionBroken before LoginComplete. Logger-address failure then success concerns ancillary logging, not a proven TS DNS failure. No specific transport code/cause was established. Preserve sensitive originals; no automatic retry, old-log scan, upload/deletion or TLS/network setting change. The start command below is a historical handoff reference, **not authorization for another run**. Next action: parent review of sanitized findings; separately authorized vendor follow-up may request the server-side connection reason. Normal desk remains stopped.
+
+Current approved preparation: ONE fresh AUX capture, implemented/offline-tested; independent review pending before handoff. USER command after review: `py -B scripts/rithmic_conformance.py start --seconds 60 --local-sdk-log --aux-connection-log`. Confirm `TEST TS IDLE`, then `LOCAL SDK LOG`, then **`AUX CONNECTION LOG`**, then hidden Test credentials. Fresh printed basename under runtime/rithmic-conformance-diagnostics; SDK additional files have .aux in their suffix, alongside standard numbered logs. Child-only RAPI_ENABLE_AUX_CONNECTION_LOG=yes is set before first REngine; inherited sticky flag is removed in ordinary mode and parent/user/machine state is untouched. Logs may contain sensitive credentials/account/identity/session/endpoint data. One login, absolute startup15s recovery window,60s post-login maximum, no automatic retry/upload/deletion. All existing logs preserved. Inspect only this new capture locally and return sanitized findings; no agent provider run or credential entry. Default local/AUX logs remain off.
+
+Latest user run, October6 22:52 UTC: corrected startup permitted initial TS internal recovery but reached login-timeout after15 seconds; no LoginComplete, cleanup returned/local pipes closed/exit2. Underlying break remains unknown. The one disclosed attempt is completed; no further retry/AUX capture is authorized. Parent's request to prepare one short auxiliary capture awaits user reply. Preserve deadline/default logging/recordings; normal desk stays stopped. No automatic execution of the historical commands below.
+
+Current review gate: user approved **offline bounded initial TS startup recovery correction**, now implemented/tested; independent review pending. SDK can internally recover an initial TS ConnectionBroken until fixed15-second deadline started immediately before the single login call, with no Broken/Opened/marker deadline renewal. Constructor25s, login-call hard watchdog20s, parent startup55s/login-marker20s and existing cleanup bounds remain; terminal auth/owner/Stop/post-login break policies remain. No supervisor retry or new capture is authorized. Default logging remains off, normal desk stopped. Earlier vendor-only conclusion below is superseded by this documented lifecycle issue, not by a claim of successful recovery. Do not execute preserved start/capture commands until separate reviewed user handoff.
+
+### Approved one local diagnostic capture and inspection (completed)
+
+Latest actual state supersedes pending-capture wording below: user completed the single logged attempt and the authorized fresh rapi.000 was locally inspected.14039-byte capture confirms only generic "Connection broken"/TradingSystem before LoginComplete, without a specific TLS/socket/auth cause. Original sensitive file is retained. The single capture is completed and inspection authorization remains confined to it; do not automatically run again, scan old logs, attach/upload/delete or claim connected conformance. Next action is review of sanitized vendor technical facts/question; normal desk remains stopped. No local fix is proven.
+
+User approved sensitive local capture/inspection at October6 22:05:10 UTC (Sentinel_303852c390d4819188054c42e7476010). Default logging remains off; the opt-in below is implemented and offline-tested, not yet user-run or independently accepted. After focused implementation review, **USER ONLY**, from repository root:
+
+```powershell
+py -B scripts/rithmic_conformance.py start --seconds 60 --local-sdk-log
+```
+
+Confirm `TEST TS IDLE`, then **`LOCAL SDK LOG`**, then enter hidden Test username/password. The terminal prints a fresh sensitive log basename under runtime/rithmic-conformance-diagnostics/<UTC-UUID>/rapi; SDK writes rapi.000 and possibly subsequent numbered files. Logged mode refuses longer durations or populated/redirected paths. One launch, no retry,60 seconds maximum after confirmed login; existing startup/login/cleanup watchdogs remain. Stop with Ctrl+C; returned SDK cleanup/local pipes are not proof of provider logout. SDK logs may contain credentials/identity/account/session/endpoint details; original files remain sensitive, with no guaranteed automatic redaction or byte cap. No upload, deletion, scheduled follow-up or normal-desk restart. SDK TraceSource remains off; default mode LogFilePath remains null. Capturing this run does not authorize conformance-connected claims if login fails.
+
+User authorized **local inspection of only this fresh capture** to determine the connection error. Use a local parser and emit sanitized findings, not raw line dumps or credential/account values. Do not inspect old/unrelated logs. Preserve originals; no cleanup/deletion/upload is authorized. If no SDK file appears, report that fact rather than silently re-running. Offline verification:215 Python tests/33 focused tests, metadata compile, SDK-free log-path/lifecycle/classifier/queue checks and diff passed. Plan command `py -B scripts/rithmic_conformance.py plan --seconds 60 --local-sdk-log` discloses without reserving a folder or SDK execution.
+
+Fourth user attempt after RTrader restart also failed unchanged. SDK LogFilePath can produce local rapi.000/numbered diagnostic logs; it is currently null by engineering privacy choice. No owned Rithmic SDK-style logs were found by metadata-only inventory. Local-capture proposal is **not enabled or authorized**: one short foreground attempt, new runtime/rithmic-conformance-diagnostics/<unique>/rapi basename, explicit sensitive-log opt-in, no upload/deletion and no retry. Raw logs may contain sensitive identity/account/session/endpoint context and credential exclusion is not proven. Log-content review/redacted copies need separate explicit authorization. Do not change log settings or run until user chooses and concrete implementation is reviewed; ordinary desk stays stopped.
+
+Current stop after third failed attempt: same pre-login TradingSystem ConnectionBroken/RpCode0 plus unclassified-detail. User RTrader Test agreements/login prerequisite is confirmed; no local defect was proven by final static comparison. **Do not repeat identical SDK logins or widen raw logging.** Review the bounded technical facts/vendor question in PROVIDER_ADAPTERS before separately authorized human follow-up. No connected/leave-logged-in claim; successful TS login and conformance remain pending. Existing commands below are preserved reviewed handoff references, not current retry authorization.
+
+Latest next-run diagnostic is a reviewed-before-use **callback-only classifier**, not TraceSource logging. SDK13.7 static IL ties useful TraceSource construction to a nonempty raw LogFilePath, so both remain disabled. New output is `transport|sequence|stage|channel|fixed-category|fixed-code`, maximum16 events,2048-character message scan. Raw messages/unknown strings are discarded. A category is a recognized textual indicator, not final cause; no-detail/unclassified remains possible. Offline208 tests/metadata/SDK-free classifier checks passed; hold retry until independent review and separate user authorization. No raw log request, TLS bypass or certificate/firewall setting change.
+
+User now confirms Test RTrader/Pro login and personal agreements; inspected supplied screenshot shows Test-Orangeburg, No Market Data and green Order/RMS indicators. Do not repeat the login prerequisite question. Retry remains held for the standalone app. Next public diagnostic is **File > User Profile > orders Max Session Count**, read only; do not log out/restart/change accounts. A session-limit cause is unproven. Any future sanitized in-memory .NET TraceSource diagnostic requires offline implementation/review first; no raw SDK logging, certificate bypass or blind retry.
+
+Second user attempt at October6 21:27 UTC specifically reported login-wait / ConnectionBroken / TradingSystem / RpCode0, then local exit2 and returned cleanup. No TS LoginComplete. **Hold SDK retry and connected notification.** No proven configuration fix was found offline. Smallest next user check is the already-known/current RTrader/Pro result for exact **Rithmic Test / Orangeburg**, same Test identity and personally completed agreements on this machine; share only system/gateway and success/failure. Agent does not access credentials, logs, run network tests or alter TLS/firewall/DNS settings. A successful RTrader login is diagnostic evidence, not RAPI conformance acceptance. The1800-second window below is our operator bound, not a vendor-required observation duration.
+
+Latest user attempt failed before TS LoginComplete (October6 15:59:49 UTC): connecting/disconnect/cleanup-returned, exit2, local pipes/child cleanup completed. SDK cleanup return is not provider-logout proof. **No retry or connected notification yet.** Reviewed-ready wording below is historical; new sanitized callback diagnostics await focused review before another user-operated handoff. Normal desk remains stopped. Future approved retry uses the same finite commands below and prints `diagnostic|sequence|stage|channel|alert|connection|RpCode` with fixed vocabulary; only sanitized status lines should be shared, never credentials or raw SDK logs/messages. Diagnosis does not establish bad credentials or benign startup disconnection. Finite1800 seconds may expire before vendor observation; no automatic extension/retry.
+
+Focused independent review accepted both P1 fixes (parent-reported20 offline tests/diff passing). Ready for the user-operated commands below and hidden Test credential handoff after personal RTrader/Pro Test agreements. Await actual user login result; readiness is not login completion/conformance approval. Normal desk remains stopped. This supersedes the pending focused-rereview gate below; no agent provider/credential execution is authorized.
+
+Handoff remains gated on focused rereview after P1 input/pipe corrections. Insecure getpass fallback is refused before launch. Every initial/control/STOP write has an independent owned-child deadline; fault cleanup bounds STOP/wait/kill and joins the reader, skipping buffered/fake close. Check both SDK cleanup and separate `Conformance local cleanup: child-exited-and-pipes-closed`; unverified local cleanup or forced exit is not success. No new provider execution occurred.
+
+User's clarified request names Test. A separate TS-only idle session is now compiled/prepared; it preserves the desk's loopback data service and recorder. After independent review and explicit user login authorization, the user first signs outstanding agreements personally in RTrader/Pro **Rithmic Test**, then runs the following from repository root in a foreground terminal:
+
+```powershell
+py -B scripts/rithmic_conformance.py plan --seconds 1800
+# USER ONLY, after review/authorization; this transmits Test credentials:
+py -B scripts/rithmic_conformance.py start --seconds 1800
+```
+
+The start command discloses TS `login_agent_opc`, one orders-session slot, Test constructor network IO and finite lifetime; requires `TEST TS IDLE`, then hidden Test username/password. No order/account API calls, subscriptions, recording, hub changes or reconnect. Status is printed in that foreground terminal: `test-ts-login-complete` confirms SDK TS LoginComplete, periodic `test-ts-idle` indicates the local idle loop. Notify RAPI only after actual login and while still connected, through separately authorized follow-up. **Stop: Ctrl+C in the owning terminal**, then check `operator-stop`, `cleanup-returned`, local exit0. Lifetime expires after1800 seconds following login; selectable60..3600, no indefinite session. Missing cleanup/forced termination leaves provider logout unverified. Do not substitute recorder `start` or increase recorder caps. Actual Test login/agreements/conformance have not been executed/accepted by an agent.
+
+Offline review only, from repository root:
+
+```powershell
+py -B scripts/rithmic_connection.py plan
+py -B -m unittest discover -s tests -p 'test_*.py'
+powershell -NoProfile -File scripts/rithmic_bridge/build.ps1
+```
+
+These commands disclose public configuration, test synthetic fixtures and compile SDK metadata/run SDK-free queue checks; they do not log into SDK. Actual identity is `kehi:TradeDesk.RithmicBridge` / `0.1.0`. Existing recorder `start` is not a Test conformance command or idle session. The separate Test handoff above supersedes the earlier routing blocker; live execution still requires review/user authorization and personal agreement completion. Keep stopped recording/browser state intact. [Preparation boundary](docs/PROVIDER_ADAPTERS.md#rithmic-conformance-preparation) supersedes older awaiting-response wording, not existing operational safeguards.
+
 # Offline operator and developer runbook
 
 ## Current documentation stop point - 2026-10-06
