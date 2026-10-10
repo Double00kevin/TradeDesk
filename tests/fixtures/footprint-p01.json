@@ -1,0 +1,59 @@
+{
+  "manifest": {
+    "schemaVersion": 1, "reducerVersion": 1, "id": "fixture-desk-v1", "fixture": true,
+    "source": {"label": "S02 P01 hand-authored execution fixtures; invented values, no market observations", "evidence": "synthetic-fixture"},
+    "references": {"version": "pin-installed-and-fixture-packs-at-initialization", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "coverage": "unknown-market-coverage"},
+    "calendar": {"version": "pin-installed-and-fixture-packs-at-initialization", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "coverage": "unknown-market-coverage"},
+    "schemaHash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "instruments": [
+      {"id":"fixture:equity-alpha","datasetId":"s01-equity","referenceId":"fixture:equity","assetClass":"equity","label":"Fixture equity","intervalSeconds":60},
+      {"id":"fixture:future-beta","datasetId":"s01-future","referenceId":"fixture:decimal","assetClass":"future","label":"Fixture future","intervalSeconds":60},
+      {"id":"fixture:option-gamma","datasetId":"s01-option","referenceId":"fixture:call","assetClass":"option","label":"Fixture option","intervalSeconds":60},
+      {"id":"fixture:extension-delta","datasetId":"s01-extension","referenceId":"fixture:extension","assetClass":"custom-extension","label":"Fixture extension","intervalSeconds":60}
+    ],
+    "executionConventions": {
+      "version":1,"evidence":"synthetic-fixture","time":"utc-integer-seconds","boundary":"left-closed-right-open","order":"event-time-then-first-receipt","correction":"full-image-higher-revision","side":"stated-buy-sell-unknown","bin":"floor-half-open-no-price-snapping",
+      "intervalSeconds":60,"origin":0,"priceOrigin":"0",
+      "widths":{"fixture:equity-alpha":"0.5","fixture:future-beta":"0.25","fixture:option-gamma":"0.05","fixture:extension-delta":"0.1"}
+    }
+  },
+  "events": [
+    {"sequence":1,"id":"fixture:p1","instrumentId":"fixture:equity-alpha","kind":"execution","eventTime":120,"availableAt":130,"data":{"executionId":"fixture:a","revision":0,"price":"100.25","size":"2","side":"buy"}},
+    {"sequence":2,"id":"fixture:p2","instrumentId":"fixture:equity-alpha","kind":"execution","eventTime":179,"availableAt":180,"data":{"executionId":"fixture:b","revision":0,"price":"100.50","size":"3","side":"sell"}},
+    {"sequence":3,"id":"fixture:p3","instrumentId":"fixture:equity-alpha","kind":"execution","eventTime":150,"availableAt":181,"data":{"executionId":"fixture:c","revision":0,"price":"100.75","size":"0.5","side":"unknown"}},
+    {"sequence":4,"id":"fixture:p4","instrumentId":"fixture:equity-alpha","kind":"execution","eventTime":179,"availableAt":182,"data":{"executionId":"fixture:d","revision":0,"price":"100.50","size":"1","side":"buy"}},
+    {"sequence":5,"id":"fixture:p5","instrumentId":"fixture:equity-alpha","kind":"execution","eventTime":180,"availableAt":190,"data":{"executionId":"fixture:e","revision":0,"price":"101","size":"4","side":"unknown"}},
+    {"sequence":6,"id":"fixture:p6","instrumentId":"fixture:future-beta","kind":"execution","eventTime":120,"availableAt":191,"data":{"executionId":"fixture:f","revision":0,"price":"-0.10","size":"0.25","side":"buy"}},
+    {"sequence":7,"id":"fixture:p7","instrumentId":"fixture:future-beta","kind":"execution","eventTime":179,"availableAt":192,"data":{"executionId":"fixture:g","revision":0,"price":"0.00","size":"0.75","side":"sell"}},
+    {"sequence":8,"id":"fixture:p8","instrumentId":"fixture:future-beta","kind":"execution","eventTime":180,"availableAt":193,"data":{"executionId":"fixture:h","revision":0,"price":"0.25","size":"1","side":"unknown"}},
+    {"sequence":9,"id":"fixture:p9","instrumentId":"fixture:option-gamma","kind":"execution","eventTime":120,"availableAt":194,"data":{"executionId":"fixture:i","revision":0,"price":"0.075","size":"0.005","side":"buy"}},
+    {"sequence":10,"id":"fixture:p10","instrumentId":"fixture:option-gamma","kind":"execution","eventTime":179,"availableAt":195,"data":{"executionId":"fixture:j","revision":0,"price":"0.05","size":"0.015","side":"unknown"}},
+    {"sequence":11,"id":"fixture:p11","instrumentId":"fixture:extension-delta","kind":"execution","eventTime":119,"availableAt":196,"data":{"executionId":"fixture:k","revision":0,"price":"9007199254740993","size":"0.00005","side":"unknown"}},
+    {"sequence":12,"id":"fixture:p12","instrumentId":"fixture:extension-delta","kind":"execution","eventTime":120,"availableAt":197,"data":{"executionId":"fixture:l","revision":0,"price":"-1.01","size":"9007199254740993","side":"sell"}},
+    {"sequence":13,"id":"fixture:p13","instrumentId":"fixture:future-beta","kind":"execution","eventTime":150,"availableAt":198,"data":{"executionId":"fixture:a","revision":0,"price":"0.10","size":"0.5","side":"unknown"}},
+    {"sequence":14,"id":"fixture:p14","instrumentId":"fixture:equity-alpha","kind":"snapshot","eventTime":200,"availableAt":210,"data":{"price":"999"}},
+    {"sequence":15,"id":"fixture:p15","instrumentId":"fixture:equity-alpha","kind":"trade","eventTime":200,"availableAt":211,"data":{"price":"110","size":"99","side":"unknown"}},
+    {"sequence":16,"id":"fixture:p16","instrumentId":"fixture:equity-alpha","kind":"gap","eventTime":220,"availableAt":220,"data":{"reason":"Synthetic missing executions; completeness unknown"}},
+    {"sequence":17,"id":"fixture:p17","instrumentId":"fixture:equity-alpha","kind":"execution-correction","eventTime":179,"availableAt":330,"data":{"executionId":"fixture:b","revision":1,"price":"100.25","size":"1.5","side":"unknown"}},
+    {"sequence":18,"id":"fixture:p18","instrumentId":"fixture:future-beta","kind":"execution-correction","eventTime":120,"availableAt":330,"data":{"executionId":"fixture:f","revision":1,"price":"-0.30","size":"0.5","side":"sell"}},
+    {"sequence":19,"id":"fixture:p19","instrumentId":"fixture:equity-alpha","kind":"execution-correction","eventTime":180,"availableAt":360,"data":{"executionId":"fixture:a","revision":1,"price":"102","size":"2","side":"buy"}},
+    {"sequence":20,"id":"fixture:p20","instrumentId":"fixture:equity-alpha","kind":"execution-correction","eventTime":150,"availableAt":390,"data":{"executionId":"fixture:c","revision":1,"price":"99.99","size":"0.25","side":"sell"}},
+    {"sequence":21,"id":"fixture:p21","instrumentId":"fixture:equity-alpha","kind":"execution-correction","eventTime":180,"availableAt":420,"data":{"executionId":"fixture:a","revision":2,"price":"102","size":"3","side":"buy"}},
+    {"sequence":22,"id":"fixture:p22","instrumentId":"fixture:equity-alpha","kind":"execution-correction","eventTime":179,"availableAt":440,"data":{"executionId":"fixture:b","revision":1,"price":"88","size":"50","side":"buy"}},
+    {"sequence":23,"id":"fixture:p23","instrumentId":"fixture:equity-alpha","kind":"execution-correction","eventTime":179,"availableAt":450,"data":{"executionId":"fixture:absent","revision":1,"price":"88","size":"50","side":"buy"}}
+  ],
+  "golden": [
+    {"cutoff":129,"instrumentId":"fixture:equity-alpha","bars":[],"footprints":[]},
+    {"cutoff":130,"instrumentId":"fixture:equity-alpha","bars":[[120,180,"100.25","100.25","100.25","100.25","2",1,0]],"footprints":[{"time":120,"totals":["2","0","0","2","2","2"],"bins":[["100","100.5","2","0","0","2"]]}]},
+    {"cutoff":180,"instrumentId":"fixture:equity-alpha","bars":[[120,180,"100.25","100.5","100.25","100.50","5",2,0]],"footprints":[{"time":120,"totals":["2","3","0","5","-1","-1"],"bins":[["100","100.5","2","0","0","2"],["100.5","101","0","3","0","3"]]}]},
+    {"cutoff":329,"instrumentId":"fixture:equity-alpha","bars":[[120,180,"100.25","100.75","100.25","100.50","6.5",4,0],[180,240,"101","101","101","101","4",1,0]],"footprints":[{"time":120,"totals":["3","3","0.5","6.5","0",null],"bins":[["100","100.5","2","0","0","2"],["100.5","101","1","3","0.5","4.5"]]},{"time":180,"totals":["0","0","4","4","0",null],"bins":[["101","101.5","0","0","4","4"]]}]},
+    {"cutoff":330,"instrumentId":"fixture:equity-alpha","bars":[[120,180,"100.25","100.75","100.25","100.50","5",4,1],[180,240,"101","101","101","101","4",1,0]],"footprints":[{"time":120,"totals":["3","0","2","5","3",null],"bins":[["100","100.5","2","0","1.5","3.5"],["100.5","101","1","0","0.5","1.5"]]},{"time":180,"totals":["0","0","4","4","0",null],"bins":[["101","101.5","0","0","4","4"]]}]},
+    {"cutoff":360,"instrumentId":"fixture:equity-alpha","bars":[[120,180,"100.75","100.75","100.25","100.50","3",3,1],[180,240,"102","102","101","101","6",2,1]],"footprints":[{"time":120,"totals":["1","0","2","3","1",null],"bins":[["100","100.5","0","0","1.5","1.5"],["100.5","101","1","0","0.5","1.5"]]},{"time":180,"totals":["2","0","4","6","2",null],"bins":[["101","101.5","0","0","4","4"],["102","102.5","2","0","0","2"]]}]},
+    {"cutoff":390,"instrumentId":"fixture:equity-alpha","bars":[[120,180,"99.99","100.5","99.99","100.50","2.75",3,2],[180,240,"102","102","101","101","6",2,1]],"footprints":[{"time":120,"totals":["1","0.25","1.5","2.75","0.75",null],"bins":[["99.5","100","0","0.25","0","0.25"],["100","100.5","0","0","1.5","1.5"],["100.5","101","1","0","0","1"]]},{"time":180,"totals":["2","0","4","6","2",null],"bins":[["101","101.5","0","0","4","4"],["102","102.5","2","0","0","2"]]}]},
+    {"cutoff":420,"instrumentId":"fixture:equity-alpha","bars":[[120,180,"99.99","100.5","99.99","100.50","2.75",3,2],[180,240,"102","102","101","101","7",2,1]],"footprints":[{"time":120,"totals":["1","0.25","1.5","2.75","0.75",null],"bins":[["99.5","100","0","0.25","0","0.25"],["100","100.5","0","0","1.5","1.5"],["100.5","101","1","0","0","1"]]},{"time":180,"totals":["3","0","4","7","3",null],"bins":[["101","101.5","0","0","4","4"],["102","102.5","3","0","0","3"]]}]},
+    {"cutoff":329,"instrumentId":"fixture:future-beta","bars":[[120,180,"-0.10","0.1","-0.1","0.00","1.5",3,0],[180,240,"0.25","0.25","0.25","0.25","1",1,0]],"footprints":[{"time":120,"totals":["0.25","0.75","0.5","1.5","-0.5",null],"bins":[["-0.25","0","0.25","0","0","0.25"],["0","0.25","0","0.75","0.5","1.25"]]},{"time":180,"totals":["0","0","1","1","0",null],"bins":[["0.25","0.5","0","0","1","1"]]}]},
+    {"cutoff":330,"instrumentId":"fixture:future-beta","bars":[[120,180,"-0.30","0.1","-0.3","0.00","1.75",3,1],[180,240,"0.25","0.25","0.25","0.25","1",1,0]],"footprints":[{"time":120,"totals":["0","1.25","0.5","1.75","-1.25",null],"bins":[["-0.5","-0.25","0","0.5","0","0.5"],["0","0.25","0","0.75","0.5","1.25"]]},{"time":180,"totals":["0","0","1","1","0",null],"bins":[["0.25","0.5","0","0","1","1"]]}]},
+    {"cutoff":329,"instrumentId":"fixture:option-gamma","bars":[[120,180,"0.075","0.075","0.05","0.05","0.02",2,0]],"footprints":[{"time":120,"totals":["0.005","0","0.015","0.02","0.005",null],"bins":[["0.05","0.1","0.005","0","0.015","0.02"]]}]},
+    {"cutoff":329,"instrumentId":"fixture:extension-delta","bars":[[60,120,"9007199254740993","9007199254740993","9007199254740993","9007199254740993","0.00005",1,0],[120,180,"-1.01","-1.01","-1.01","-1.01","9007199254740993",1,0]],"footprints":[{"time":60,"totals":["0","0","0.00005","0.00005","0",null],"bins":[["9007199254740993","9007199254740993.1","0","0","0.00005","0.00005"]]},{"time":120,"totals":["0","9007199254740993","0","9007199254740993","-9007199254740993","-9007199254740993"],"bins":[["-1.1","-1","0","9007199254740993","0","9007199254740993"]]}]}
+  ]
+}

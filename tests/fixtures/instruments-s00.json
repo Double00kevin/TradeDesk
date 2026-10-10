@@ -1,0 +1,1436 @@
+{
+  "schemaVersion": 1,
+  "version": "synthetic-s00-v1",
+  "records": [
+    {
+      "id": "fixture:decimal",
+      "name": "Synthetic decimal",
+      "assetClass": "future",
+      "kind": "instrument",
+      "venue": "TEST",
+      "currency": "TEST",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": "0.00005",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Product tick only; exact effective/variant coverage unresolved"
+        },
+        "multiplier": {
+          "value": "125000",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Cash per full price-unit, not notional"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    },
+    {
+      "id": "fixture:fractional",
+      "name": "Synthetic fractional",
+      "assetClass": "future",
+      "kind": "instrument",
+      "venue": "TEST",
+      "currency": "TEST",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": "0.0078125",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Product tick only; exact effective/variant coverage unresolved"
+        },
+        "multiplier": {
+          "value": "1",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Cash per full price-unit, not notional"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    },
+    {
+      "id": "fixture:negative",
+      "name": "Synthetic negative",
+      "assetClass": "future",
+      "kind": "instrument",
+      "venue": "TEST",
+      "currency": "TEST",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": "0.25",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Product tick only; exact effective/variant coverage unresolved"
+        },
+        "multiplier": {
+          "value": "1",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Cash per full price-unit, not notional"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    },
+    {
+      "id": "fixture:variable",
+      "name": "Synthetic variable",
+      "assetClass": "custom-pair",
+      "kind": "instrument",
+      "venue": "TEST",
+      "currency": "TEST",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": "0.0001",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Product tick only; exact effective/variant coverage unresolved"
+        },
+        "multiplier": {
+          "value": "1",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Cash per full price-unit, not notional"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      },
+      "tickBands": [
+        {
+          "from": null,
+          "to": "1",
+          "tick": "0.0001",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "reason": "Invented tick ladder; no market-rule claim"
+        },
+        {
+          "from": "1",
+          "to": null,
+          "tick": "0.01",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "reason": "Invented tick ladder; no market-rule claim"
+        }
+      ]
+    },
+    {
+      "id": "fixture:equity",
+      "name": "Synthetic equity",
+      "assetClass": "equity",
+      "kind": "instrument",
+      "venue": "TEST",
+      "currency": "TEST",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": "0.01",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Product tick only; exact effective/variant coverage unresolved"
+        },
+        "multiplier": {
+          "value": "1",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Cash per full price-unit, not notional"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    },
+    {
+      "id": "fixture:etf",
+      "name": "Synthetic etf",
+      "assetClass": "etf",
+      "kind": "instrument",
+      "venue": "TEST",
+      "currency": "TEST",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": "0.01",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Product tick only; exact effective/variant coverage unresolved"
+        },
+        "multiplier": {
+          "value": "1",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Cash per full price-unit, not notional"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    },
+    {
+      "id": "fixture:call",
+      "name": "Synthetic call",
+      "assetClass": "equity-option",
+      "kind": "instrument",
+      "venue": "TEST",
+      "currency": "TEST",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": "0.01",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Product tick only; exact effective/variant coverage unresolved"
+        },
+        "multiplier": {
+          "value": "100",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Cash per full price-unit, not notional"
+        },
+        "expiry": {
+          "value": "2030-01-18T21:00:00Z",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "deliverable": {
+          "value": "invented-call",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "exercise": {
+          "value": "fixture-only",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "right": {
+          "value": "call",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "strike": {
+          "value": "100",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      },
+      "underlyingId": "fixture:equity"
+    },
+    {
+      "id": "fixture:put",
+      "name": "Synthetic put",
+      "assetClass": "equity-option",
+      "kind": "instrument",
+      "venue": "TEST",
+      "currency": "TEST",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": "0.01",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Product tick only; exact effective/variant coverage unresolved"
+        },
+        "multiplier": {
+          "value": "100",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Cash per full price-unit, not notional"
+        },
+        "expiry": {
+          "value": "2030-01-18T21:00:00Z",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "deliverable": {
+          "value": "invented-put",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "exercise": {
+          "value": "fixture-only",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "right": {
+          "value": "put",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "strike": {
+          "value": "100",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      },
+      "underlyingId": "fixture:equity"
+    },
+    {
+      "id": "fixture:adjusted",
+      "name": "Synthetic adjusted",
+      "assetClass": "equity-option",
+      "kind": "instrument",
+      "venue": "TEST",
+      "currency": "TEST",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": "0.01",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Product tick only; exact effective/variant coverage unresolved"
+        },
+        "multiplier": {
+          "value": "10",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Cash per full price-unit, not notional"
+        },
+        "expiry": {
+          "value": "2030-01-18T21:00:00Z",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "deliverable": {
+          "value": "invented-adjusted",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "exercise": {
+          "value": "fixture-only",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "right": {
+          "value": "call",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "strike": {
+          "value": "100",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      },
+      "underlyingId": "fixture:equity"
+    },
+    {
+      "id": "fixture:index-am",
+      "name": "Synthetic index-am",
+      "assetClass": "index-option",
+      "kind": "instrument",
+      "venue": "TEST",
+      "currency": "TEST",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": "0.05",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Product tick only; exact effective/variant coverage unresolved"
+        },
+        "multiplier": {
+          "value": "100",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Cash per full price-unit, not notional"
+        },
+        "expiry": {
+          "value": "2030-01-18T21:00:00Z",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "deliverable": {
+          "value": "invented-index-am",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "exercise": {
+          "value": "fixture-only",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "right": {
+          "value": "call",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "strike": {
+          "value": "100",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      },
+      "underlyingId": "fixture:equity"
+    },
+    {
+      "id": "fixture:index-pm",
+      "name": "Synthetic index-pm",
+      "assetClass": "index-option",
+      "kind": "instrument",
+      "venue": "TEST",
+      "currency": "TEST",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": "0.05",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Product tick only; exact effective/variant coverage unresolved"
+        },
+        "multiplier": {
+          "value": "100",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Cash per full price-unit, not notional"
+        },
+        "expiry": {
+          "value": "2030-01-18T21:00:00Z",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "deliverable": {
+          "value": "invented-index-pm",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "exercise": {
+          "value": "fixture-only",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "right": {
+          "value": "call",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "strike": {
+          "value": "100",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      },
+      "underlyingId": "fixture:equity"
+    },
+    {
+      "id": "fixture:future-option",
+      "name": "Synthetic future-option",
+      "assetClass": "future-option",
+      "kind": "instrument",
+      "venue": "TEST",
+      "currency": "TEST",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": "0.25",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Product tick only; exact effective/variant coverage unresolved"
+        },
+        "multiplier": {
+          "value": "50",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Cash per full price-unit, not notional"
+        },
+        "expiry": {
+          "value": "2030-01-18T21:00:00Z",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "deliverable": {
+          "value": "invented-future-option",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "exercise": {
+          "value": "fixture-only",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "right": {
+          "value": "call",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "strike": {
+          "value": "100",
+          "evidence": "synthetic-fixture",
+          "source": "tests/fixtures/instruments-s00.json",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Invented contract, no listed-series claim"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      },
+      "underlyingId": "fixture:negative"
+    }
+  ]
+}

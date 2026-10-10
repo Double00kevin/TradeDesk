@@ -1,0 +1,959 @@
+{
+  "manifest": {
+    "schemaVersion": 1,
+    "reducerVersion": 1,
+    "id": "fixture-desk-v1",
+    "fixture": true,
+    "source": {
+      "label": "P02 invented depth persistence; explicit synthetic range coverage",
+      "evidence": "synthetic-fixture"
+    },
+    "references": {
+      "version": "pin-installed-and-fixture-packs-at-initialization",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "coverage": "unknown-market-coverage"
+    },
+    "calendar": {
+      "version": "pin-installed-and-fixture-packs-at-initialization",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "coverage": "unknown-market-coverage"
+    },
+    "schemaHash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "instruments": [
+      {
+        "id": "fixture:equity-alpha",
+        "datasetId": "s01-equity",
+        "referenceId": "fixture:equity",
+        "assetClass": "equity",
+        "label": "Fixture equity",
+        "intervalSeconds": 60
+      },
+      {
+        "id": "fixture:future-beta",
+        "datasetId": "s01-future",
+        "referenceId": "fixture:decimal",
+        "assetClass": "future",
+        "label": "Fixture future",
+        "intervalSeconds": 60
+      },
+      {
+        "id": "fixture:option-gamma",
+        "datasetId": "s01-option",
+        "referenceId": "fixture:call",
+        "assetClass": "option",
+        "label": "Fixture option",
+        "intervalSeconds": 60
+      },
+      {
+        "id": "fixture:extension-delta",
+        "datasetId": "s01-extension",
+        "referenceId": "fixture:extension",
+        "assetClass": "custom-extension",
+        "label": "Fixture extension",
+        "intervalSeconds": 60
+      }
+    ],
+    "bookConventions": {
+      "version": 1,
+      "evidence": "synthetic-fixture",
+      "sequence": "instrument-stream-contiguous",
+      "quantity": "absolute-zero-removes",
+      "recovery": "authoritative-image-only",
+      "coverage": "unknown-market-depth"
+    },
+    "heatmapConventions": {
+      "version": 1,
+      "evidence": "synthetic-fixture",
+      "timeBasis": "available-at",
+      "timeOrigin": 0,
+      "bucketSeconds": 20,
+      "captureStart": 120,
+      "captureEnd": 240,
+      "pricePolicy": "floor-half-open",
+      "coverage": "declared-fixture-range-only",
+      "gapPolicy": "withhold-unknown",
+      "render": "mean-known-fixed-linear-16",
+      "instruments": {
+        "fixture:equity-alpha": {
+          "quantityUnit": "fixture-quantity",
+          "priceOrigin": "0",
+          "width": "0.5",
+          "lower": "99",
+          "upper": "104",
+          "intensityCap": "10",
+          "coverageByImage": [
+            {
+              "imageId": "fixture:ht09",
+              "lower": "100",
+              "upper": "100.5"
+            },
+            {
+              "imageId": "fixture:ht10",
+              "lower": "100",
+              "upper": "101"
+            },
+            {
+              "imageId": "fixture:ht11",
+              "lower": "100",
+              "upper": "100.5"
+            },
+            {
+              "imageId": "fixture:ht12",
+              "lower": "100.5",
+              "upper": "101"
+            }
+          ]
+        },
+        "fixture:future-beta": {
+          "quantityUnit": "fixture-quantity",
+          "priceOrigin": "0",
+          "width": "0.25",
+          "lower": "-0.5",
+          "upper": "1",
+          "intensityCap": "10",
+          "coverageByImage": []
+        },
+        "fixture:option-gamma": {
+          "quantityUnit": "fixture-quantity",
+          "priceOrigin": "0",
+          "width": "0.05",
+          "lower": "0",
+          "upper": "0.2",
+          "intensityCap": "10",
+          "coverageByImage": []
+        },
+        "fixture:extension-delta": {
+          "quantityUnit": "fixture-quantity",
+          "priceOrigin": "0",
+          "width": "1",
+          "lower": "9007199254740992",
+          "upper": "9007199254740996",
+          "intensityCap": "10",
+          "coverageByImage": []
+        }
+      }
+    }
+  },
+  "events": [
+    {
+      "sequence": 1,
+      "id": "fixture:ht01",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "book-image",
+      "eventTime": 110,
+      "availableAt": 120,
+      "data": {
+        "streamId": "fixture:heatmap-stream",
+        "bookSequence": 1,
+        "bids": [
+          {
+            "price": "100",
+            "quantity": "2"
+          }
+        ],
+        "asks": [
+          {
+            "price": "100.5",
+            "quantity": "3"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 2,
+      "id": "fixture:ht02",
+      "instrumentId": "fixture:future-beta",
+      "kind": "book-image",
+      "eventTime": 110,
+      "availableAt": 120,
+      "data": {
+        "streamId": "fixture:heatmap-stream",
+        "bookSequence": 1,
+        "bids": [
+          {
+            "price": "-0.10",
+            "quantity": "0.25"
+          }
+        ],
+        "asks": [
+          {
+            "price": "0",
+            "quantity": "0.75"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 3,
+      "id": "fixture:ht03",
+      "instrumentId": "fixture:option-gamma",
+      "kind": "book-image",
+      "eventTime": 110,
+      "availableAt": 120,
+      "data": {
+        "streamId": "fixture:heatmap-stream",
+        "bookSequence": 1,
+        "bids": [
+          {
+            "price": "0.075",
+            "quantity": "0.005"
+          }
+        ],
+        "asks": [
+          {
+            "price": "0.10",
+            "quantity": "0.015"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 4,
+      "id": "fixture:ht04",
+      "instrumentId": "fixture:extension-delta",
+      "kind": "book-image",
+      "eventTime": 110,
+      "availableAt": 120,
+      "data": {
+        "streamId": "fixture:heatmap-stream",
+        "bookSequence": 1,
+        "bids": [
+          {
+            "price": "9007199254740993",
+            "quantity": "0.00005"
+          }
+        ],
+        "asks": [
+          {
+            "price": "9007199254740994",
+            "quantity": "9007199254740993"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 5,
+      "id": "fixture:ht05",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "book-update",
+      "eventTime": 130,
+      "availableAt": 140,
+      "data": {
+        "streamId": "fixture:heatmap-stream",
+        "bookSequence": 2,
+        "changes": [
+          {
+            "side": "bid",
+            "price": "100.00",
+            "quantity": "4"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 6,
+      "id": "fixture:ht06",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "book-gap",
+      "eventTime": 140,
+      "availableAt": 150,
+      "data": {
+        "reason": "Invented gap; no known quantity during invalidation"
+      }
+    },
+    {
+      "sequence": 7,
+      "id": "fixture:ht07",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "book-image",
+      "eventTime": 150,
+      "availableAt": 160,
+      "data": {
+        "streamId": "fixture:heatmap-stream",
+        "bookSequence": 5,
+        "bids": [
+          {
+            "price": "100",
+            "quantity": "6"
+          }
+        ],
+        "asks": [
+          {
+            "price": "100.5",
+            "quantity": "3"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 8,
+      "id": "fixture:ht08",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "book-image",
+      "eventTime": 135,
+      "availableAt": 170,
+      "data": {
+        "streamId": "fixture:heatmap-stream",
+        "bookSequence": 10,
+        "bids": [
+          {
+            "price": "100",
+            "quantity": "1"
+          }
+        ],
+        "asks": [
+          {
+            "price": "100.5",
+            "quantity": "3"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 9,
+      "id": "fixture:ht09",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "book-image",
+      "eventTime": 180,
+      "availableAt": 180,
+      "data": {
+        "streamId": "fixture:heatmap-stream",
+        "bookSequence": 11,
+        "bids": [
+          {
+            "price": "100",
+            "quantity": "2"
+          }
+        ],
+        "asks": [
+          {
+            "price": "100.5",
+            "quantity": "3"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 10,
+      "id": "fixture:ht10",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "book-image",
+      "eventTime": 190,
+      "availableAt": 190,
+      "data": {
+        "streamId": "fixture:heatmap-stream",
+        "bookSequence": 12,
+        "bids": [
+          {
+            "price": "100",
+            "quantity": "2"
+          },
+          {
+            "price": "100.5",
+            "quantity": "3"
+          }
+        ],
+        "asks": [
+          {
+            "price": "100.75",
+            "quantity": "0.5"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 11,
+      "id": "fixture:ht11",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "book-image",
+      "eventTime": 200,
+      "availableAt": 200,
+      "data": {
+        "streamId": "fixture:heatmap-stream",
+        "bookSequence": 13,
+        "bids": [
+          {
+            "price": "100",
+            "quantity": "2"
+          },
+          {
+            "price": "100.5",
+            "quantity": "3"
+          }
+        ],
+        "asks": [
+          {
+            "price": "100.75",
+            "quantity": "0.5"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 12,
+      "id": "fixture:ht12",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "book-image",
+      "eventTime": 210,
+      "availableAt": 210,
+      "data": {
+        "streamId": "fixture:heatmap-stream",
+        "bookSequence": 14,
+        "bids": [
+          {
+            "price": "100",
+            "quantity": "2"
+          },
+          {
+            "price": "100.5",
+            "quantity": "3"
+          }
+        ],
+        "asks": [
+          {
+            "price": "100.75",
+            "quantity": "0.5"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 13,
+      "id": "fixture:ht13",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "book-reset",
+      "eventTime": 220,
+      "availableAt": 220,
+      "data": {
+        "reason": "Invented reset"
+      }
+    },
+    {
+      "sequence": 14,
+      "id": "fixture:ht14",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "book-image",
+      "eventTime": 230,
+      "availableAt": 230,
+      "data": {
+        "streamId": "fixture:heatmap-stream-two",
+        "bookSequence": 1,
+        "bids": [
+          {
+            "price": "100",
+            "quantity": "0.00005"
+          }
+        ],
+        "asks": [
+          {
+            "price": "101",
+            "quantity": "9007199254740993"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 15,
+      "id": "fixture:ht15",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "snapshot",
+      "eventTime": 240,
+      "availableAt": 240,
+      "data": {
+        "price": "999"
+      }
+    }
+  ],
+  "golden": [
+    {
+      "name": "forming",
+      "instrumentId": "fixture:equity-alpha",
+      "cutoff": 125,
+      "tiles": [
+        {
+          "lower": "100",
+          "start": 120,
+          "side": "bid",
+          "quantityDuration": "10",
+          "completeQuantityDuration": "10",
+          "knownSeconds": 5,
+          "missingSeconds": 0,
+          "elapsedSeconds": 5,
+          "futureSeconds": 15,
+          "meanKnown": {
+            "numerator": "2",
+            "denominator": "1"
+          },
+          "band": 4
+        }
+      ]
+    },
+    {
+      "name": "before late correction",
+      "instrumentId": "fixture:equity-alpha",
+      "cutoff": 169,
+      "tiles": [
+        {
+          "lower": "100",
+          "start": 120,
+          "side": "bid",
+          "quantityDuration": "40",
+          "completeQuantityDuration": "40",
+          "knownSeconds": 20,
+          "missingSeconds": 0,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "2",
+            "denominator": "1"
+          },
+          "band": 4
+        },
+        {
+          "lower": "100",
+          "start": 140,
+          "side": "bid",
+          "quantityDuration": "40",
+          "completeQuantityDuration": "40",
+          "knownSeconds": 10,
+          "missingSeconds": 10,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "4",
+            "denominator": "1"
+          },
+          "band": null
+        },
+        {
+          "lower": "100",
+          "start": 160,
+          "side": "bid",
+          "quantityDuration": "54",
+          "completeQuantityDuration": "54",
+          "knownSeconds": 9,
+          "missingSeconds": 0,
+          "elapsedSeconds": 9,
+          "futureSeconds": 11,
+          "meanKnown": {
+            "numerator": "6",
+            "denominator": "1"
+          },
+          "band": 10
+        }
+      ]
+    },
+    {
+      "name": "corrected",
+      "instrumentId": "fixture:equity-alpha",
+      "cutoff": 180,
+      "tiles": [
+        {
+          "lower": "100",
+          "start": 120,
+          "side": "bid",
+          "quantityDuration": "40",
+          "completeQuantityDuration": "40",
+          "knownSeconds": 20,
+          "missingSeconds": 0,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "2",
+            "denominator": "1"
+          },
+          "band": 4
+        },
+        {
+          "lower": "100",
+          "start": 140,
+          "side": "bid",
+          "quantityDuration": "40",
+          "completeQuantityDuration": "40",
+          "knownSeconds": 10,
+          "missingSeconds": 10,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "4",
+            "denominator": "1"
+          },
+          "band": null
+        },
+        {
+          "lower": "100",
+          "start": 160,
+          "side": "bid",
+          "quantityDuration": "70",
+          "completeQuantityDuration": "70",
+          "knownSeconds": 20,
+          "missingSeconds": 0,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "7",
+            "denominator": "2"
+          },
+          "band": 6
+        },
+        {
+          "lower": "100.5",
+          "start": 120,
+          "side": "ask",
+          "quantityDuration": "60",
+          "completeQuantityDuration": "60",
+          "knownSeconds": 20,
+          "missingSeconds": 0,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "3",
+            "denominator": "1"
+          },
+          "band": 5
+        },
+        {
+          "lower": "101",
+          "start": 120,
+          "side": "bid",
+          "quantityDuration": "0",
+          "completeQuantityDuration": "0",
+          "knownSeconds": 20,
+          "missingSeconds": 0,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "0",
+            "denominator": "1"
+          },
+          "band": 0
+        },
+        {
+          "lower": "100",
+          "start": 180,
+          "side": "bid",
+          "quantityDuration": "0",
+          "completeQuantityDuration": "0",
+          "knownSeconds": 0,
+          "missingSeconds": 0,
+          "elapsedSeconds": 0,
+          "futureSeconds": 20,
+          "meanKnown": null,
+          "band": null
+        }
+      ]
+    },
+    {
+      "name": "time merged",
+      "instrumentId": "fixture:equity-alpha",
+      "cutoff": 180,
+      "options": {
+        "bucketSeconds": 60
+      },
+      "tiles": [
+        {
+          "lower": "100",
+          "start": 120,
+          "side": "bid",
+          "quantityDuration": "150",
+          "completeQuantityDuration": "150",
+          "knownSeconds": 50,
+          "missingSeconds": 10,
+          "elapsedSeconds": 60,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "3",
+            "denominator": "1"
+          },
+          "band": null
+        }
+      ]
+    },
+    {
+      "name": "cap configurable",
+      "instrumentId": "fixture:equity-alpha",
+      "cutoff": 180,
+      "options": {
+        "intensityCap": "5"
+      },
+      "tiles": [
+        {
+          "lower": "100",
+          "start": 120,
+          "side": "bid",
+          "quantityDuration": "40",
+          "completeQuantityDuration": "40",
+          "knownSeconds": 20,
+          "missingSeconds": 0,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "2",
+            "denominator": "1"
+          },
+          "band": 7
+        },
+        {
+          "lower": "100",
+          "start": 160,
+          "side": "bid",
+          "quantityDuration": "70",
+          "completeQuantityDuration": "70",
+          "knownSeconds": 20,
+          "missingSeconds": 0,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "7",
+            "denominator": "2"
+          },
+          "band": 12
+        }
+      ]
+    },
+    {
+      "name": "unequal fine coverage",
+      "instrumentId": "fixture:equity-alpha",
+      "cutoff": 200,
+      "tiles": [
+        {
+          "lower": "100",
+          "start": 180,
+          "side": "bid",
+          "quantityDuration": "40",
+          "completeQuantityDuration": "40",
+          "knownSeconds": 20,
+          "missingSeconds": 0,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "2",
+            "denominator": "1"
+          },
+          "band": 4
+        },
+        {
+          "lower": "100.5",
+          "start": 180,
+          "side": "bid",
+          "quantityDuration": "30",
+          "completeQuantityDuration": "30",
+          "knownSeconds": 10,
+          "missingSeconds": 10,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "3",
+            "denominator": "1"
+          },
+          "band": null
+        }
+      ]
+    },
+    {
+      "name": "unequal coarse coverage",
+      "instrumentId": "fixture:equity-alpha",
+      "cutoff": 200,
+      "options": {
+        "width": "1"
+      },
+      "tiles": [
+        {
+          "lower": "100",
+          "start": 180,
+          "side": "bid",
+          "quantityDuration": "70",
+          "completeQuantityDuration": "50",
+          "knownSeconds": 10,
+          "missingSeconds": 10,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "5",
+            "denominator": "1"
+          },
+          "band": null
+        }
+      ]
+    },
+    {
+      "name": "disjoint coarse coverage",
+      "instrumentId": "fixture:equity-alpha",
+      "cutoff": 220,
+      "options": {
+        "width": "1"
+      },
+      "tiles": [
+        {
+          "lower": "100",
+          "start": 200,
+          "side": "bid",
+          "quantityDuration": "50",
+          "completeQuantityDuration": "0",
+          "knownSeconds": 0,
+          "missingSeconds": 20,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": null,
+          "band": null
+        }
+      ]
+    },
+    {
+      "name": "reset and tiny replacement",
+      "instrumentId": "fixture:equity-alpha",
+      "cutoff": 240,
+      "tiles": [
+        {
+          "lower": "100",
+          "start": 220,
+          "side": "bid",
+          "quantityDuration": "0.0005",
+          "completeQuantityDuration": "0.0005",
+          "knownSeconds": 10,
+          "missingSeconds": 10,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "1",
+            "denominator": "20000"
+          },
+          "band": null
+        },
+        {
+          "lower": "101",
+          "start": 220,
+          "side": "ask",
+          "quantityDuration": "90071992547409930",
+          "completeQuantityDuration": "90071992547409930",
+          "knownSeconds": 10,
+          "missingSeconds": 10,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "9007199254740993",
+            "denominator": "1"
+          },
+          "band": null
+        }
+      ]
+    },
+    {
+      "name": "future negative bins",
+      "instrumentId": "fixture:future-beta",
+      "cutoff": 140,
+      "tiles": [
+        {
+          "lower": "-0.25",
+          "start": 120,
+          "side": "bid",
+          "quantityDuration": "5",
+          "completeQuantityDuration": "5",
+          "knownSeconds": 20,
+          "missingSeconds": 0,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "1",
+            "denominator": "4"
+          },
+          "band": 1
+        },
+        {
+          "lower": "0",
+          "start": 120,
+          "side": "ask",
+          "quantityDuration": "15",
+          "completeQuantityDuration": "15",
+          "knownSeconds": 20,
+          "missingSeconds": 0,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "3",
+            "denominator": "4"
+          },
+          "band": 2
+        }
+      ]
+    },
+    {
+      "name": "option fine decimals",
+      "instrumentId": "fixture:option-gamma",
+      "cutoff": 140,
+      "tiles": [
+        {
+          "lower": "0.05",
+          "start": 120,
+          "side": "bid",
+          "quantityDuration": "0.1",
+          "completeQuantityDuration": "0.1",
+          "knownSeconds": 20,
+          "missingSeconds": 0,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "1",
+            "denominator": "200"
+          },
+          "band": 1
+        },
+        {
+          "lower": "0.1",
+          "start": 120,
+          "side": "ask",
+          "quantityDuration": "0.3",
+          "completeQuantityDuration": "0.3",
+          "knownSeconds": 20,
+          "missingSeconds": 0,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "3",
+            "denominator": "200"
+          },
+          "band": 1
+        }
+      ]
+    },
+    {
+      "name": "extension unsafe numbers",
+      "instrumentId": "fixture:extension-delta",
+      "cutoff": 140,
+      "tiles": [
+        {
+          "lower": "9007199254740993",
+          "start": 120,
+          "side": "bid",
+          "quantityDuration": "0.001",
+          "completeQuantityDuration": "0.001",
+          "knownSeconds": 20,
+          "missingSeconds": 0,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "1",
+            "denominator": "20000"
+          },
+          "band": 1
+        },
+        {
+          "lower": "9007199254740994",
+          "start": 120,
+          "side": "ask",
+          "quantityDuration": "180143985094819860",
+          "completeQuantityDuration": "180143985094819860",
+          "knownSeconds": 20,
+          "missingSeconds": 0,
+          "elapsedSeconds": 20,
+          "futureSeconds": 0,
+          "meanKnown": {
+            "numerator": "9007199254740993",
+            "denominator": "1"
+          },
+          "band": 16
+        }
+      ]
+    }
+  ]
+}

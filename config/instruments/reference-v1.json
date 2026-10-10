@@ -1,0 +1,1476 @@
+{
+  "schemaVersion": 1,
+  "version": "s00-reference-20261008-v1",
+  "records": [
+    {
+      "id": "product:nq",
+      "name": "E-mini Nasdaq-100",
+      "assetClass": "future",
+      "kind": "product",
+      "venue": "CME",
+      "currency": "USD",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": "0.25",
+          "evidence": "primary-source",
+          "source": "https://www.cmegroup.com/markets/equities/nasdaq/e-mini-nasdaq-100.html",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Product tick only; exact effective/variant coverage unresolved"
+        },
+        "multiplier": {
+          "value": "20",
+          "evidence": "primary-source",
+          "source": "https://www.cmegroup.com/markets/equities/nasdaq/e-mini-nasdaq-100.html",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Cash per full price-unit, not notional"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    },
+    {
+      "id": "product:es",
+      "name": "E-mini S&P 500",
+      "assetClass": "future",
+      "kind": "product",
+      "venue": "CME",
+      "currency": "USD",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": "0.25",
+          "evidence": "primary-source",
+          "source": "https://www.cmegroup.com/education/courses/introduction-to-futures/tick-movements-understanding-how-they-work",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Product tick only; exact effective/variant coverage unresolved"
+        },
+        "multiplier": {
+          "value": "50",
+          "evidence": "primary-source",
+          "source": "https://www.cmegroup.com/education/courses/introduction-to-futures/tick-movements-understanding-how-they-work",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Cash per full price-unit, not notional"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    },
+    {
+      "id": "product:cl",
+      "name": "WTI crude oil",
+      "assetClass": "future",
+      "kind": "product",
+      "venue": "NYMEX",
+      "currency": "USD",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": "0.01",
+          "evidence": "primary-source",
+          "source": "https://www.cmegroup.com/education/courses/introduction-to-futures/tick-movements-understanding-how-they-work",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Product tick only; exact effective/variant coverage unresolved"
+        },
+        "multiplier": {
+          "value": "1000",
+          "evidence": "primary-source",
+          "source": "https://www.cmegroup.com/education/courses/introduction-to-futures/tick-movements-understanding-how-they-work",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Cash per full price-unit, not notional"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    },
+    {
+      "id": "product:aapl",
+      "name": "AAPL",
+      "assetClass": "equity",
+      "kind": "product",
+      "venue": "composite",
+      "currency": "USD",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "multiplier": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    },
+    {
+      "id": "product:qqq",
+      "name": "QQQ",
+      "assetClass": "etf",
+      "kind": "product",
+      "venue": "composite",
+      "currency": "USD",
+      "aliases": [
+        {
+          "namespace": "schwab",
+          "venue": "composite",
+          "symbol": "QQQ",
+          "evidence": "dated-local-observation",
+          "source": "docs/SCHWAB_CAPTURE.md",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Dated local acceptance annotation; current listing/rights and effective range unresolved"
+        }
+      ],
+      "fields": {
+        "tick": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "multiplier": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    },
+    {
+      "id": "product:spy",
+      "name": "SPY",
+      "assetClass": "etf",
+      "kind": "product",
+      "venue": "composite",
+      "currency": "USD",
+      "aliases": [
+        {
+          "namespace": "schwab",
+          "venue": "composite",
+          "symbol": "SPY",
+          "evidence": "dated-local-observation",
+          "source": "docs/SCHWAB_CAPTURE.md",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Dated local acceptance annotation; current listing/rights and effective range unresolved"
+        }
+      ],
+      "fields": {
+        "tick": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "multiplier": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": "calendar:arca-core-examples",
+          "evidence": "primary-source",
+          "source": "https://www.nyse.com/trade/hours-calendars",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Arca core examples only; not all SPY venues/sessions"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    },
+    {
+      "id": "product:6e",
+      "name": "6E",
+      "assetClass": "future",
+      "kind": "product",
+      "venue": "CME",
+      "currency": "USD",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "multiplier": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    },
+    {
+      "id": "product:zn",
+      "name": "ZN",
+      "assetClass": "future",
+      "kind": "product",
+      "venue": "CBOT",
+      "currency": "USD",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "multiplier": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    },
+    {
+      "id": "product:fgbl",
+      "name": "FGBL",
+      "assetClass": "future",
+      "kind": "product",
+      "venue": "Eurex",
+      "currency": "EUR",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "multiplier": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    },
+    {
+      "id": "product:spx",
+      "name": "SPX",
+      "assetClass": "index-option",
+      "kind": "product",
+      "venue": "Cboe",
+      "currency": "USD",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "multiplier": {
+          "value": "100",
+          "evidence": "primary-source",
+          "source": "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Published product snapshot March19,2024; exact series/effective applicability unresolved"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    },
+    {
+      "id": "product:spxw",
+      "name": "SPXW",
+      "assetClass": "index-option",
+      "kind": "product",
+      "venue": "Cboe",
+      "currency": "USD",
+      "aliases": [],
+      "fields": {
+        "tick": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "multiplier": {
+          "value": "100",
+          "evidence": "primary-source",
+          "source": "https://www.cboe.com/tradable-products/sp-500/spx-options/spx-specifications",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Published product snapshot March19,2024; exact series/effective applicability unresolved"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "unknown",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    },
+    {
+      "id": "instrument:nqz6",
+      "name": "NQZ6",
+      "assetClass": "future",
+      "kind": "instrument",
+      "venue": "CME",
+      "currency": "USD",
+      "aliases": [
+        {
+          "namespace": "rithmic",
+          "venue": "CME",
+          "symbol": "NQZ6",
+          "evidence": "dated-local-observation",
+          "source": "docs/HISTORY_SAMPLE.md",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Dated local acceptance annotation; current listing/rights and effective range unresolved"
+        }
+      ],
+      "fields": {
+        "tick": {
+          "value": "0.25",
+          "evidence": "primary-source",
+          "source": "https://www.cmegroup.com/markets/equities/nasdaq/e-mini-nasdaq-100.html",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Product tick only; exact effective/variant coverage unresolved"
+        },
+        "multiplier": {
+          "value": "20",
+          "evidence": "primary-source",
+          "source": "https://www.cmegroup.com/markets/equities/nasdaq/e-mini-nasdaq-100.html",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Cash per full price-unit, not notional"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "contractMonth": {
+          "value": "2026-12",
+          "evidence": "dated-local-observation",
+          "source": "STATUS.md#rithmic-integration-package",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Dated owned alias, not current listing or expiry day"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "dated-observation",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    },
+    {
+      "id": "instrument:esz6",
+      "name": "ESZ6",
+      "assetClass": "future",
+      "kind": "instrument",
+      "venue": "CME",
+      "currency": "USD",
+      "aliases": [
+        {
+          "namespace": "rithmic",
+          "venue": "CME",
+          "symbol": "ESZ6",
+          "evidence": "dated-local-observation",
+          "source": "docs/HISTORY_SAMPLE.md",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Dated local acceptance annotation; current listing/rights and effective range unresolved"
+        }
+      ],
+      "fields": {
+        "tick": {
+          "value": "0.25",
+          "evidence": "primary-source",
+          "source": "https://www.cmegroup.com/education/courses/introduction-to-futures/tick-movements-understanding-how-they-work",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Product tick only; exact effective/variant coverage unresolved"
+        },
+        "multiplier": {
+          "value": "50",
+          "evidence": "primary-source",
+          "source": "https://www.cmegroup.com/education/courses/introduction-to-futures/tick-movements-understanding-how-they-work",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Cash per full price-unit, not notional"
+        },
+        "expiry": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "deliverable": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "exercise": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "calendar": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "licensing": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Not verified for this reference"
+        },
+        "contractMonth": {
+          "value": "2026-12",
+          "evidence": "dated-local-observation",
+          "source": "STATUS.md#rithmic-integration-package",
+          "checked": "2026-10-08",
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Dated owned alias, not current listing or expiry day"
+        },
+        "quoteUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "quantityUnit": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        },
+        "currency": {
+          "value": null,
+          "evidence": "unknown",
+          "source": null,
+          "checked": null,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "reason": "Selected reference unit not independently verified; display/search descriptors do not authorize unit conversion"
+        }
+      },
+      "capabilities": {
+        "implementation": "unknown",
+        "observed": "dated-observation",
+        "currentAvailability": "unknown",
+        "entitlement": "unknown",
+        "licensing": "unknown"
+      }
+    }
+  ]
+}

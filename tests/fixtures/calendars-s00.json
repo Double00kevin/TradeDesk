@@ -1,0 +1,100 @@
+{
+  "schemaVersion": 1,
+  "version": "synthetic-calendar-s00-v1",
+  "calendars": [
+    {
+      "id": "fixture:chicago",
+      "zone": "America/Chicago",
+      "days": [
+        {
+          "tradingDate": "2026-03-09",
+          "coverageStart": "2026-03-08T22:00:00Z",
+          "coverageEnd": "2026-03-09T21:00:00Z",
+          "complete": true,
+          "evidence": {
+            "value": "2026-03-09",
+            "evidence": "synthetic-fixture",
+            "source": "tests/fixtures/calendars-s00.json",
+            "checked": "2026-10-08",
+            "effectiveFrom": null,
+            "effectiveTo": null,
+            "reason": "Invented session only"
+          },
+          "intervals": [
+            {
+              "state": "open",
+              "start": "2026-03-08T22:00:00Z",
+              "end": "2026-03-09T20:00:00Z"
+            },
+            {
+              "state": "break",
+              "start": "2026-03-09T20:00:00Z",
+              "end": "2026-03-09T20:30:00Z"
+            },
+            {
+              "state": "open",
+              "start": "2026-03-09T20:30:00Z",
+              "end": "2026-03-09T21:00:00Z"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fixture:berlin",
+      "zone": "Europe/Berlin",
+      "days": [
+        {
+          "tradingDate": "2026-03-09",
+          "coverageStart": "2026-03-09T07:00:00Z",
+          "coverageEnd": "2026-03-09T21:00:00Z",
+          "complete": true,
+          "evidence": {
+            "value": "2026-03-09",
+            "evidence": "synthetic-fixture",
+            "source": "tests/fixtures/calendars-s00.json",
+            "checked": "2026-10-08",
+            "effectiveFrom": null,
+            "effectiveTo": null,
+            "reason": "Invented session only"
+          },
+          "intervals": [
+            {
+              "state": "open",
+              "start": "2026-03-09T07:00:00Z",
+              "end": "2026-03-09T21:00:00Z"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fixture:always",
+      "zone": "UTC",
+      "days": [
+        {
+          "tradingDate": "2030-01-01",
+          "coverageStart": "2030-01-01T00:00:00Z",
+          "coverageEnd": "2030-01-02T00:00:00Z",
+          "complete": true,
+          "evidence": {
+            "value": "2030-01-01",
+            "evidence": "synthetic-fixture",
+            "source": "tests/fixtures/calendars-s00.json",
+            "checked": "2026-10-08",
+            "effectiveFrom": null,
+            "effectiveTo": null,
+            "reason": "Invented session only"
+          },
+          "intervals": [
+            {
+              "state": "open",
+              "start": "2030-01-01T00:00:00Z",
+              "end": "2030-01-02T00:00:00Z"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,1104 @@
+{
+  "manifest": {
+    "schemaVersion": 1,
+    "reducerVersion": 1,
+    "id": "fixture-desk-v1",
+    "fixture": true,
+    "source": {
+      "label": "P02 FIXTURE MBO · our synthetic identity/lifecycle conventions",
+      "evidence": "synthetic-fixture"
+    },
+    "references": {
+      "version": "pin-installed-S00-pack-at-initialization",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "coverage": "unknown-market-coverage"
+    },
+    "calendar": {
+      "version": "pin-installed-calendar-pack-at-initialization",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "coverage": "unknown-market-coverage"
+    },
+    "schemaHash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "instruments": [
+      {
+        "id": "fixture:equity-alpha",
+        "datasetId": "s01-equity",
+        "referenceId": "fixture:equity",
+        "assetClass": "equity",
+        "label": "Fixture equity",
+        "intervalSeconds": 60
+      },
+      {
+        "id": "fixture:future-beta",
+        "datasetId": "s01-future",
+        "referenceId": "fixture:decimal",
+        "assetClass": "future",
+        "label": "Fixture future",
+        "intervalSeconds": 60
+      },
+      {
+        "id": "fixture:option-gamma",
+        "datasetId": "s01-option",
+        "referenceId": "fixture:call",
+        "assetClass": "option",
+        "label": "Fixture option",
+        "intervalSeconds": 60
+      },
+      {
+        "id": "fixture:extension-delta",
+        "datasetId": "s01-extension",
+        "referenceId": "fixture:extension",
+        "assetClass": "custom-extension",
+        "label": "Fixture extension",
+        "intervalSeconds": 60
+      }
+    ],
+    "mboConventions": {
+      "version": 1,
+      "evidence": "synthetic-fixture",
+      "identity": "instrument-stream-order",
+      "image": "complete-replacement",
+      "update": "explicit-add-full-replace-remove",
+      "sequence": "instrument-stream-contiguous",
+      "recovery": "higher-image-or-new-stream",
+      "reset": "retire-stream-image-required",
+      "time": "available-at",
+      "coverage": "declared-synthetic-universe-only",
+      "priority": "unknown",
+      "removalCause": "unknown",
+      "quantityUnit": "fixture-quantity"
+    }
+  },
+  "events": [
+    {
+      "sequence": 1,
+      "id": "fixture:mbo01",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "mbo-image",
+      "eventTime": 110,
+      "availableAt": 120,
+      "data": {
+        "streamId": "fixture:epoch-a",
+        "mboSequence": 1,
+        "complete": true,
+        "orders": [
+          {
+            "orderId": "a",
+            "side": "bid",
+            "price": "100",
+            "quantity": "2"
+          },
+          {
+            "orderId": "b",
+            "side": "bid",
+            "price": "100.00",
+            "quantity": "3"
+          },
+          {
+            "orderId": "c",
+            "side": "ask",
+            "price": "101",
+            "quantity": "4"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 2,
+      "id": "fixture:mbo02",
+      "instrumentId": "fixture:future-beta",
+      "kind": "mbo-image",
+      "eventTime": 110,
+      "availableAt": 120,
+      "data": {
+        "streamId": "fixture:epoch-a",
+        "mboSequence": 1,
+        "complete": true,
+        "orders": [
+          {
+            "orderId": "a",
+            "side": "bid",
+            "price": "-0.10",
+            "quantity": "0.25"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 3,
+      "id": "fixture:mbo03",
+      "instrumentId": "fixture:option-gamma",
+      "kind": "mbo-image",
+      "eventTime": 110,
+      "availableAt": 120,
+      "data": {
+        "streamId": "fixture:epoch-a",
+        "mboSequence": 1,
+        "complete": true,
+        "orders": [
+          {
+            "orderId": "a",
+            "side": "ask",
+            "price": "0.075",
+            "quantity": "0.005"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 4,
+      "id": "fixture:mbo04",
+      "instrumentId": "fixture:extension-delta",
+      "kind": "mbo-image",
+      "eventTime": 110,
+      "availableAt": 120,
+      "data": {
+        "streamId": "fixture:epoch-a",
+        "mboSequence": 1,
+        "complete": true,
+        "orders": [
+          {
+            "orderId": "a",
+            "side": "bid",
+            "price": "9007199254740993",
+            "quantity": "9007199254740993"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 5,
+      "id": "fixture:mbo05",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "mbo-add",
+      "eventTime": 130,
+      "availableAt": 130,
+      "data": {
+        "streamId": "fixture:epoch-a",
+        "mboSequence": 2,
+        "order": {
+          "orderId": "d",
+          "side": "bid",
+          "price": "100.5",
+          "quantity": "1.25"
+        }
+      }
+    },
+    {
+      "sequence": 6,
+      "id": "fixture:mbo06",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "mbo-replace",
+      "eventTime": 140,
+      "availableAt": 140,
+      "data": {
+        "streamId": "fixture:epoch-a",
+        "mboSequence": 3,
+        "order": {
+          "orderId": "b",
+          "side": "bid",
+          "price": "100.5",
+          "quantity": "1.5"
+        }
+      }
+    },
+    {
+      "sequence": 7,
+      "id": "fixture:mbo07",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "mbo-remove",
+      "eventTime": 150,
+      "availableAt": 150,
+      "data": {
+        "streamId": "fixture:epoch-a",
+        "mboSequence": 4,
+        "orderId": "c"
+      }
+    },
+    {
+      "sequence": 8,
+      "id": "fixture:mbo08",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "mbo-replace",
+      "eventTime": 125,
+      "availableAt": 160,
+      "data": {
+        "streamId": "fixture:epoch-a",
+        "mboSequence": 5,
+        "order": {
+          "orderId": "a",
+          "side": "bid",
+          "price": "100",
+          "quantity": "1"
+        }
+      }
+    },
+    {
+      "sequence": 9,
+      "id": "fixture:mbo09",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "mbo-add",
+      "eventTime": 170,
+      "availableAt": 170,
+      "data": {
+        "streamId": "fixture:epoch-a",
+        "mboSequence": 7,
+        "order": {
+          "orderId": "e",
+          "side": "bid",
+          "price": "100",
+          "quantity": "99"
+        }
+      }
+    },
+    {
+      "sequence": 10,
+      "id": "fixture:mbo10",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "mbo-add",
+      "eventTime": 180,
+      "availableAt": 180,
+      "data": {
+        "streamId": "fixture:epoch-a",
+        "mboSequence": 8,
+        "order": {
+          "orderId": "f",
+          "side": "bid",
+          "price": "100",
+          "quantity": "99"
+        }
+      }
+    },
+    {
+      "sequence": 11,
+      "id": "fixture:mbo11",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "mbo-image",
+      "eventTime": 190,
+      "availableAt": 190,
+      "data": {
+        "streamId": "fixture:epoch-a",
+        "mboSequence": 9,
+        "complete": true,
+        "orders": [
+          {
+            "orderId": "a",
+            "side": "bid",
+            "price": "100",
+            "quantity": "2"
+          },
+          {
+            "orderId": "c",
+            "side": "ask",
+            "price": "101",
+            "quantity": "0.5"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 12,
+      "id": "fixture:mbo12",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "mbo-reset",
+      "eventTime": 200,
+      "availableAt": 200,
+      "data": {
+        "reason": "Invented fixture stream reset"
+      }
+    },
+    {
+      "sequence": 13,
+      "id": "fixture:mbo13",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "mbo-image",
+      "eventTime": 210,
+      "availableAt": 210,
+      "data": {
+        "streamId": "fixture:epoch-a",
+        "mboSequence": 10,
+        "complete": true,
+        "orders": [
+          {
+            "orderId": "a",
+            "side": "bid",
+            "price": "100",
+            "quantity": "99"
+          }
+        ]
+      }
+    },
+    {
+      "sequence": 14,
+      "id": "fixture:mbo14",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "mbo-image",
+      "eventTime": 220,
+      "availableAt": 220,
+      "data": {
+        "streamId": "fixture:epoch-b",
+        "mboSequence": 1,
+        "complete": true,
+        "orders": []
+      }
+    },
+    {
+      "sequence": 15,
+      "id": "fixture:mbo15",
+      "instrumentId": "fixture:equity-alpha",
+      "kind": "mbo-add",
+      "eventTime": 230,
+      "availableAt": 230,
+      "data": {
+        "streamId": "fixture:epoch-b",
+        "mboSequence": 2,
+        "order": {
+          "orderId": "a",
+          "side": "bid",
+          "price": "99.75",
+          "quantity": "0.00005"
+        }
+      }
+    }
+  ],
+  "golden": [
+    {
+      "name": "before image",
+      "cutoff": 119,
+      "instrumentId": "fixture:equity-alpha",
+      "status": "blocked",
+      "streamId": null,
+      "mboSequence": null,
+      "highestObserved": {},
+      "retiredStreams": [],
+      "bids": [],
+      "asks": [],
+      "bidLevels": [],
+      "askLevels": [],
+      "bidTotal": null,
+      "askTotal": null,
+      "bidCount": null,
+      "askCount": null
+    },
+    {
+      "name": "complete image",
+      "cutoff": 120,
+      "instrumentId": "fixture:equity-alpha",
+      "status": "ready",
+      "streamId": "fixture:epoch-a",
+      "mboSequence": 1,
+      "highestObserved": {
+        "fixture:epoch-a": 1
+      },
+      "retiredStreams": [],
+      "bids": [
+        [
+          "a",
+          "bid",
+          "100",
+          "2",
+          1,
+          1,
+          110,
+          120
+        ],
+        [
+          "b",
+          "bid",
+          "100.00",
+          "3",
+          1,
+          1,
+          110,
+          120
+        ]
+      ],
+      "asks": [
+        [
+          "c",
+          "ask",
+          "101",
+          "4",
+          1,
+          1,
+          110,
+          120
+        ]
+      ],
+      "bidTotal": "5",
+      "askTotal": "4",
+      "bidCount": 2,
+      "askCount": 1,
+      "bidLevels": [
+        [
+          "100",
+          "5",
+          2
+        ]
+      ],
+      "askLevels": [
+        [
+          "101",
+          "4",
+          1
+        ]
+      ]
+    },
+    {
+      "name": "add",
+      "cutoff": 130,
+      "instrumentId": "fixture:equity-alpha",
+      "status": "ready",
+      "streamId": "fixture:epoch-a",
+      "mboSequence": 2,
+      "highestObserved": {
+        "fixture:epoch-a": 2
+      },
+      "retiredStreams": [],
+      "bids": [
+        [
+          "d",
+          "bid",
+          "100.5",
+          "1.25",
+          5,
+          5,
+          130,
+          130
+        ],
+        [
+          "a",
+          "bid",
+          "100",
+          "2",
+          1,
+          1,
+          110,
+          120
+        ],
+        [
+          "b",
+          "bid",
+          "100.00",
+          "3",
+          1,
+          1,
+          110,
+          120
+        ]
+      ],
+      "asks": [
+        [
+          "c",
+          "ask",
+          "101",
+          "4",
+          1,
+          1,
+          110,
+          120
+        ]
+      ],
+      "bidTotal": "6.25",
+      "askTotal": "4",
+      "bidCount": 3,
+      "askCount": 1,
+      "bidLevels": [
+        [
+          "100.5",
+          "1.25",
+          1
+        ],
+        [
+          "100",
+          "5",
+          2
+        ]
+      ],
+      "askLevels": [
+        [
+          "101",
+          "4",
+          1
+        ]
+      ]
+    },
+    {
+      "name": "replace",
+      "cutoff": 140,
+      "instrumentId": "fixture:equity-alpha",
+      "status": "ready",
+      "streamId": "fixture:epoch-a",
+      "mboSequence": 3,
+      "highestObserved": {
+        "fixture:epoch-a": 3
+      },
+      "retiredStreams": [],
+      "bids": [
+        [
+          "b",
+          "bid",
+          "100.5",
+          "1.5",
+          1,
+          6,
+          140,
+          140
+        ],
+        [
+          "d",
+          "bid",
+          "100.5",
+          "1.25",
+          5,
+          5,
+          130,
+          130
+        ],
+        [
+          "a",
+          "bid",
+          "100",
+          "2",
+          1,
+          1,
+          110,
+          120
+        ]
+      ],
+      "asks": [
+        [
+          "c",
+          "ask",
+          "101",
+          "4",
+          1,
+          1,
+          110,
+          120
+        ]
+      ],
+      "bidTotal": "4.75",
+      "askTotal": "4",
+      "bidCount": 3,
+      "askCount": 1,
+      "bidLevels": [
+        [
+          "100.5",
+          "2.75",
+          2
+        ],
+        [
+          "100",
+          "2",
+          1
+        ]
+      ],
+      "askLevels": [
+        [
+          "101",
+          "4",
+          1
+        ]
+      ]
+    },
+    {
+      "name": "remove",
+      "cutoff": 150,
+      "instrumentId": "fixture:equity-alpha",
+      "status": "ready",
+      "streamId": "fixture:epoch-a",
+      "mboSequence": 4,
+      "highestObserved": {
+        "fixture:epoch-a": 4
+      },
+      "retiredStreams": [],
+      "bids": [
+        [
+          "b",
+          "bid",
+          "100.5",
+          "1.5",
+          1,
+          6,
+          140,
+          140
+        ],
+        [
+          "d",
+          "bid",
+          "100.5",
+          "1.25",
+          5,
+          5,
+          130,
+          130
+        ],
+        [
+          "a",
+          "bid",
+          "100",
+          "2",
+          1,
+          1,
+          110,
+          120
+        ]
+      ],
+      "asks": [],
+      "bidTotal": "4.75",
+      "askTotal": "0",
+      "bidCount": 3,
+      "askCount": 0,
+      "bidLevels": [
+        [
+          "100.5",
+          "2.75",
+          2
+        ],
+        [
+          "100",
+          "2",
+          1
+        ]
+      ],
+      "askLevels": []
+    },
+    {
+      "name": "before late replace",
+      "cutoff": 159,
+      "instrumentId": "fixture:equity-alpha",
+      "status": "ready",
+      "streamId": "fixture:epoch-a",
+      "mboSequence": 4,
+      "highestObserved": {
+        "fixture:epoch-a": 4
+      },
+      "retiredStreams": [],
+      "bids": [
+        [
+          "b",
+          "bid",
+          "100.5",
+          "1.5",
+          1,
+          6,
+          140,
+          140
+        ],
+        [
+          "d",
+          "bid",
+          "100.5",
+          "1.25",
+          5,
+          5,
+          130,
+          130
+        ],
+        [
+          "a",
+          "bid",
+          "100",
+          "2",
+          1,
+          1,
+          110,
+          120
+        ]
+      ],
+      "asks": [],
+      "bidTotal": "4.75",
+      "askTotal": "0",
+      "bidCount": 3,
+      "askCount": 0,
+      "bidLevels": [
+        [
+          "100.5",
+          "2.75",
+          2
+        ],
+        [
+          "100",
+          "2",
+          1
+        ]
+      ],
+      "askLevels": []
+    },
+    {
+      "name": "late replace",
+      "cutoff": 160,
+      "instrumentId": "fixture:equity-alpha",
+      "status": "ready",
+      "streamId": "fixture:epoch-a",
+      "mboSequence": 5,
+      "highestObserved": {
+        "fixture:epoch-a": 5
+      },
+      "retiredStreams": [],
+      "bids": [
+        [
+          "b",
+          "bid",
+          "100.5",
+          "1.5",
+          1,
+          6,
+          140,
+          140
+        ],
+        [
+          "d",
+          "bid",
+          "100.5",
+          "1.25",
+          5,
+          5,
+          130,
+          130
+        ],
+        [
+          "a",
+          "bid",
+          "100",
+          "1",
+          1,
+          8,
+          125,
+          160
+        ]
+      ],
+      "asks": [],
+      "bidTotal": "3.75",
+      "askTotal": "0",
+      "bidCount": 3,
+      "askCount": 0,
+      "bidLevels": [
+        [
+          "100.5",
+          "2.75",
+          2
+        ],
+        [
+          "100",
+          "1",
+          1
+        ]
+      ],
+      "askLevels": []
+    },
+    {
+      "name": "sequence gap",
+      "cutoff": 170,
+      "instrumentId": "fixture:equity-alpha",
+      "status": "blocked",
+      "streamId": "fixture:epoch-a",
+      "mboSequence": 5,
+      "highestObserved": {
+        "fixture:epoch-a": 7
+      },
+      "retiredStreams": [],
+      "bids": [],
+      "asks": [],
+      "bidLevels": [],
+      "askLevels": [],
+      "bidTotal": null,
+      "askTotal": null,
+      "bidCount": null,
+      "askCount": null
+    },
+    {
+      "name": "withheld mutation",
+      "cutoff": 180,
+      "instrumentId": "fixture:equity-alpha",
+      "status": "blocked",
+      "streamId": "fixture:epoch-a",
+      "mboSequence": 5,
+      "highestObserved": {
+        "fixture:epoch-a": 8
+      },
+      "retiredStreams": [],
+      "bids": [],
+      "asks": [],
+      "bidLevels": [],
+      "askLevels": [],
+      "bidTotal": null,
+      "askTotal": null,
+      "bidCount": null,
+      "askCount": null
+    },
+    {
+      "name": "recovery",
+      "cutoff": 190,
+      "instrumentId": "fixture:equity-alpha",
+      "status": "ready",
+      "streamId": "fixture:epoch-a",
+      "mboSequence": 9,
+      "highestObserved": {
+        "fixture:epoch-a": 9
+      },
+      "retiredStreams": [],
+      "bids": [
+        [
+          "a",
+          "bid",
+          "100",
+          "2",
+          11,
+          11,
+          190,
+          190
+        ]
+      ],
+      "asks": [
+        [
+          "c",
+          "ask",
+          "101",
+          "0.5",
+          11,
+          11,
+          190,
+          190
+        ]
+      ],
+      "bidTotal": "2",
+      "askTotal": "0.5",
+      "bidCount": 1,
+      "askCount": 1,
+      "bidLevels": [
+        [
+          "100",
+          "2",
+          1
+        ]
+      ],
+      "askLevels": [
+        [
+          "101",
+          "0.5",
+          1
+        ]
+      ]
+    },
+    {
+      "name": "reset",
+      "cutoff": 200,
+      "instrumentId": "fixture:equity-alpha",
+      "status": "blocked",
+      "streamId": "fixture:epoch-a",
+      "mboSequence": 9,
+      "highestObserved": {
+        "fixture:epoch-a": 9
+      },
+      "retiredStreams": [
+        "fixture:epoch-a"
+      ],
+      "bids": [],
+      "asks": [],
+      "bidLevels": [],
+      "askLevels": [],
+      "bidTotal": null,
+      "askTotal": null,
+      "bidCount": null,
+      "askCount": null
+    },
+    {
+      "name": "retired image",
+      "cutoff": 210,
+      "instrumentId": "fixture:equity-alpha",
+      "status": "blocked",
+      "streamId": "fixture:epoch-a",
+      "mboSequence": 9,
+      "highestObserved": {
+        "fixture:epoch-a": 10
+      },
+      "retiredStreams": [
+        "fixture:epoch-a"
+      ],
+      "bids": [],
+      "asks": [],
+      "bidLevels": [],
+      "askLevels": [],
+      "bidTotal": null,
+      "askTotal": null,
+      "bidCount": null,
+      "askCount": null
+    },
+    {
+      "name": "new stream empty",
+      "cutoff": 220,
+      "instrumentId": "fixture:equity-alpha",
+      "status": "ready",
+      "streamId": "fixture:epoch-b",
+      "mboSequence": 1,
+      "highestObserved": {
+        "fixture:epoch-a": 10,
+        "fixture:epoch-b": 1
+      },
+      "retiredStreams": [
+        "fixture:epoch-a"
+      ],
+      "bids": [],
+      "asks": [],
+      "bidTotal": "0",
+      "askTotal": "0",
+      "bidCount": 0,
+      "askCount": 0,
+      "bidLevels": [],
+      "askLevels": []
+    },
+    {
+      "name": "tiny new instance",
+      "cutoff": 230,
+      "instrumentId": "fixture:equity-alpha",
+      "status": "ready",
+      "streamId": "fixture:epoch-b",
+      "mboSequence": 2,
+      "highestObserved": {
+        "fixture:epoch-a": 10,
+        "fixture:epoch-b": 2
+      },
+      "retiredStreams": [
+        "fixture:epoch-a"
+      ],
+      "bids": [
+        [
+          "a",
+          "bid",
+          "99.75",
+          "0.00005",
+          15,
+          15,
+          230,
+          230
+        ]
+      ],
+      "asks": [],
+      "bidTotal": "0.00005",
+      "askTotal": "0",
+      "bidCount": 1,
+      "askCount": 0,
+      "bidLevels": [
+        [
+          "99.75",
+          "0.00005",
+          1
+        ]
+      ],
+      "askLevels": []
+    },
+    {
+      "name": "future",
+      "cutoff": 120,
+      "instrumentId": "fixture:future-beta",
+      "status": "ready",
+      "streamId": "fixture:epoch-a",
+      "mboSequence": 1,
+      "highestObserved": {
+        "fixture:epoch-a": 1
+      },
+      "retiredStreams": [],
+      "bids": [
+        [
+          "a",
+          "bid",
+          "-0.10",
+          "0.25",
+          2,
+          2,
+          110,
+          120
+        ]
+      ],
+      "asks": [],
+      "bidTotal": "0.25",
+      "askTotal": "0",
+      "bidCount": 1,
+      "askCount": 0,
+      "bidLevels": [
+        [
+          "-0.1",
+          "0.25",
+          1
+        ]
+      ],
+      "askLevels": []
+    },
+    {
+      "name": "option",
+      "cutoff": 120,
+      "instrumentId": "fixture:option-gamma",
+      "status": "ready",
+      "streamId": "fixture:epoch-a",
+      "mboSequence": 1,
+      "highestObserved": {
+        "fixture:epoch-a": 1
+      },
+      "retiredStreams": [],
+      "bids": [],
+      "asks": [
+        [
+          "a",
+          "ask",
+          "0.075",
+          "0.005",
+          3,
+          3,
+          110,
+          120
+        ]
+      ],
+      "bidTotal": "0",
+      "askTotal": "0.005",
+      "bidCount": 0,
+      "askCount": 1,
+      "bidLevels": [],
+      "askLevels": [
+        [
+          "0.075",
+          "0.005",
+          1
+        ]
+      ]
+    },
+    {
+      "name": "extension",
+      "cutoff": 120,
+      "instrumentId": "fixture:extension-delta",
+      "status": "ready",
+      "streamId": "fixture:epoch-a",
+      "mboSequence": 1,
+      "highestObserved": {
+        "fixture:epoch-a": 1
+      },
+      "retiredStreams": [],
+      "bids": [
+        [
+          "a",
+          "bid",
+          "9007199254740993",
+          "9007199254740993",
+          4,
+          4,
+          110,
+          120
+        ]
+      ],
+      "asks": [],
+      "bidTotal": "9007199254740993",
+      "askTotal": "0",
+      "bidCount": 1,
+      "askCount": 0,
+      "bidLevels": [
+        [
+          "9007199254740993",
+          "9007199254740993",
+          1
+        ]
+      ],
+      "askLevels": []
+    }
+  ]
+}

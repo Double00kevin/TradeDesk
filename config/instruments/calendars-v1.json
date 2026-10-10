@@ -1,0 +1,191 @@
+{
+  "schemaVersion": 1,
+  "version": "s00-calendar-20261008-v1",
+  "calendars": [
+    {
+      "id": "calendar:arca-core-examples",
+      "zone": "America/New_York",
+      "days": [
+        {
+          "tradingDate": "2026-03-06",
+          "complete": true,
+          "coverageStart": "2026-03-06T05:00:00Z",
+          "coverageEnd": "2026-03-07T05:00:00Z",
+          "evidence": {
+            "value": "2026-03-06",
+            "evidence": "primary-source",
+            "source": "https://www.nyse.com/trade/hours-calendars",
+            "checked": "2026-10-08",
+            "effectiveFrom": null,
+            "effectiveTo": null,
+            "reason": "Bounded Arca core example; UTC derived with IANA offset verification"
+          },
+          "intervals": [
+            {
+              "state": "open",
+              "start": "2026-03-06T14:30:00Z",
+              "end": "2026-03-06T21:00:00Z",
+              "localStart": "2026-03-06T09:30:00",
+              "localEnd": "2026-03-06T16:00:00"
+            }
+          ],
+          "auctions": [
+            "2026-03-06T21:00:00Z"
+          ]
+        },
+        {
+          "tradingDate": "2026-03-09",
+          "complete": true,
+          "coverageStart": "2026-03-09T04:00:00Z",
+          "coverageEnd": "2026-03-10T04:00:00Z",
+          "evidence": {
+            "value": "2026-03-09",
+            "evidence": "primary-source",
+            "source": "https://www.nyse.com/trade/hours-calendars",
+            "checked": "2026-10-08",
+            "effectiveFrom": null,
+            "effectiveTo": null,
+            "reason": "Bounded Arca core example; UTC derived with IANA offset verification"
+          },
+          "intervals": [
+            {
+              "state": "open",
+              "start": "2026-03-09T13:30:00Z",
+              "end": "2026-03-09T20:00:00Z",
+              "localStart": "2026-03-09T09:30:00",
+              "localEnd": "2026-03-09T16:00:00"
+            }
+          ],
+          "auctions": [
+            "2026-03-09T20:00:00Z"
+          ]
+        },
+        {
+          "tradingDate": "2026-10-08",
+          "complete": true,
+          "coverageStart": "2026-10-08T04:00:00Z",
+          "coverageEnd": "2026-10-09T04:00:00Z",
+          "evidence": {
+            "value": "2026-10-08",
+            "evidence": "primary-source",
+            "source": "https://www.nyse.com/trade/hours-calendars",
+            "checked": "2026-10-08",
+            "effectiveFrom": null,
+            "effectiveTo": null,
+            "reason": "Bounded Arca core example; UTC derived with IANA offset verification"
+          },
+          "intervals": [
+            {
+              "state": "open",
+              "start": "2026-10-08T13:30:00Z",
+              "end": "2026-10-08T20:00:00Z",
+              "localStart": "2026-10-08T09:30:00",
+              "localEnd": "2026-10-08T16:00:00"
+            }
+          ],
+          "auctions": [
+            "2026-10-08T20:00:00Z"
+          ]
+        },
+        {
+          "tradingDate": "2026-10-30",
+          "complete": true,
+          "coverageStart": "2026-10-30T04:00:00Z",
+          "coverageEnd": "2026-10-31T04:00:00Z",
+          "evidence": {
+            "value": "2026-10-30",
+            "evidence": "primary-source",
+            "source": "https://www.nyse.com/trade/hours-calendars",
+            "checked": "2026-10-08",
+            "effectiveFrom": null,
+            "effectiveTo": null,
+            "reason": "Bounded Arca core example; UTC derived with IANA offset verification"
+          },
+          "intervals": [
+            {
+              "state": "open",
+              "start": "2026-10-30T13:30:00Z",
+              "end": "2026-10-30T20:00:00Z",
+              "localStart": "2026-10-30T09:30:00",
+              "localEnd": "2026-10-30T16:00:00"
+            }
+          ],
+          "auctions": [
+            "2026-10-30T20:00:00Z"
+          ]
+        },
+        {
+          "tradingDate": "2026-11-02",
+          "complete": true,
+          "coverageStart": "2026-11-02T05:00:00Z",
+          "coverageEnd": "2026-11-03T05:00:00Z",
+          "evidence": {
+            "value": "2026-11-02",
+            "evidence": "primary-source",
+            "source": "https://www.nyse.com/trade/hours-calendars",
+            "checked": "2026-10-08",
+            "effectiveFrom": null,
+            "effectiveTo": null,
+            "reason": "Bounded Arca core example; UTC derived with IANA offset verification"
+          },
+          "intervals": [
+            {
+              "state": "open",
+              "start": "2026-11-02T14:30:00Z",
+              "end": "2026-11-02T21:00:00Z",
+              "localStart": "2026-11-02T09:30:00",
+              "localEnd": "2026-11-02T16:00:00"
+            }
+          ],
+          "auctions": [
+            "2026-11-02T21:00:00Z"
+          ]
+        },
+        {
+          "tradingDate": "2026-11-26",
+          "complete": true,
+          "coverageStart": "2026-11-26T05:00:00Z",
+          "coverageEnd": "2026-11-27T05:00:00Z",
+          "evidence": {
+            "value": "2026-11-26",
+            "evidence": "primary-source",
+            "source": "https://www.nyse.com/trade/hours-calendars",
+            "checked": "2026-10-08",
+            "effectiveFrom": null,
+            "effectiveTo": null,
+            "reason": "Bounded Arca core example; UTC derived with IANA offset verification"
+          },
+          "intervals": [],
+          "auctions": []
+        },
+        {
+          "tradingDate": "2026-11-27",
+          "complete": true,
+          "coverageStart": "2026-11-27T05:00:00Z",
+          "coverageEnd": "2026-11-28T05:00:00Z",
+          "evidence": {
+            "value": "2026-11-27",
+            "evidence": "primary-source",
+            "source": "https://www.nyse.com/trade/hours-calendars",
+            "checked": "2026-10-08",
+            "effectiveFrom": null,
+            "effectiveTo": null,
+            "reason": "Bounded Arca core example; UTC derived with IANA offset verification"
+          },
+          "intervals": [
+            {
+              "state": "open",
+              "start": "2026-11-27T14:30:00Z",
+              "end": "2026-11-27T18:00:00Z",
+              "localStart": "2026-11-27T09:30:00",
+              "localEnd": "2026-11-27T13:00:00"
+            }
+          ],
+          "auctions": [
+            "2026-11-27T18:00:00Z"
+          ]
+        }
+      ]
+    }
+  ]
+}
