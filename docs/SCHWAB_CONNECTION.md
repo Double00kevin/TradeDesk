@@ -1,7 +1,7 @@
 <a id="oct10-schwab-boundary"></a>
 ## Current Schwab boundary — October 10, 2026 UTC
 
-[Canonical handoff](../STATUS.md#oct10-resume) and [source map](PROVIDER_ADAPTERS.md#oct10-source-capabilities) supersede older stop/setup pointers. Owned native Windows Credential Manager service/target is **com.tradedesk.local.schwab / oauth_token**, a coherent config/token bundle with no old namespace fallback. No credential store or raw secret file was read during reconciliation.
+[Canonical handoff](../STATUS.md#oct10-resume) and [source map](PROVIDER_ADAPTERS.md#oct10-source-capabilities) supersede older stop/setup pointers. Full Trader API reference (OAuth, every REST endpoint/schema, Streamer services and fields, captured 2026-10-13): [SCHWAB_TRADER_API_REFERENCE.md](SCHWAB_TRADER_API_REFERENCE.md). Owned native Windows Credential Manager service/target is **com.tradedesk.local.schwab / oauth_token**, a coherent config/token bundle with no old namespace fallback. No credential store or raw secret file was read during reconciliation.
 
 October4 user-operated bootstrap, one pre-renewal SPY REST quote (HTTP200,rowCount1) and manual refresh plus historical saved-bundle verification remain bounded accepted evidence. Prior finite QQQ/SPY REST/capture and saved datasets are separate. Historical expiry is not current token validity; no post-renewal fresh quote/streaming/full-session/options/futures acceptance is inferred. New credential read/provider call/manual renewal requires separately scoped action-time approval; offline startup/export remains independent. No unattended renewal/feed/scheduler/trading authority.
 
