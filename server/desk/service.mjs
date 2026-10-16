@@ -614,6 +614,9 @@ export class DeskService {
     } catch (e) { this.dropReplayMarkets(r); r.session.close(); throw e; }
     this.replays.set(group, r);
     for (const id of r.ids) this.resnapshot(this.markets.get(id));
+    // Opening at a saved position advanced the replay (rebuilt cold, or from a keyframe): the checkpoints it took are
+    // written behind like after a seek, so the next reopen of this position is not cold again (real-desk acceptance, Oct 16).
+    if (position && !checkpoint) this.scheduleKeyframes(r);
     let saveError = listError;
     if (!saveError) {
       try { if (replaces) await this.updateReplays(saved => saved.filter(x => x.group !== replaces)); await this.saveReplays(); }

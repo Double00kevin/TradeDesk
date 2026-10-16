@@ -11,7 +11,7 @@ import v8 from 'node:v8';
 import { Recorder } from '../server/desk/recorder.mjs';
 import { keyframeTimes, readKeyframe, enforceDerivedBudget, keyframeContext, contextHash, REPLAY_ENGINE_VERSION } from '../server/desk/keyframes.mjs';
 import { seekIndexPath } from '../server/desk/seek-index.mjs';
-import { H13, A, B, temp, deskFor, shutdown, digests, sameState } from './helpers/replay-fixtures.mjs';
+import { H13, A, B, temp, deskFor, deskWithoutKeyframes, shutdown, digests, sameState } from './helpers/replay-fixtures.mjs';
 
 const HOUR = 3600e6, MIN = 60e6, DAY = '2026-10-06';
 const at = (m, s = 0) => H13 + m * MIN + s * 1e6;
@@ -153,6 +153,32 @@ test('test 6: the derived budget removes older days, then thins keyframes; prune
     const pruned = await rec.prune(Date.UTC(2026, 9, 20));
     assert.deepEqual(pruned.removed, [DAY]);
     assert.deepEqual(await readdir(derived), []);
+  });
+});
+
+test('a reopen that rebuilt cold writes its keyframes, so the next reopen of that position resumes from one', async () => {
+  await withRecording(async (runtime, store) => {
+    const cold = await coldAt(runtime, at(17, 30));
+    // Saved at 13:17:30 by a desk with keyframes off: no durable checkpoint (never paused), no keyframes.
+    const d0 = deskWithoutKeyframes(runtime), a = await seekTo(d0, at(17, 30)); await shutdown(d0);
+    const c = ctxs(deskFor(runtime), a.r);
+    for (const x of c) assert.deepEqual(await keyframeTimes(store, x), []);
+    // First reopen: rebuilt cold; its advance took checkpoints, which are now written behind.
+    const d1 = deskFor(runtime), re1 = await d1.reopenSaved(a.r.group), r1 = d1.replays.get(re1.group);
+    try {
+      assert.equal(r1.restoredFrom, 'replay');
+      await r1.keyframeWrite;
+      assert.equal(r1.keyframeError ?? null, null);
+      for (const x of c) assert.deepEqual(await keyframeTimes(store, x), [at(5), at(10), at(15)]);
+    } finally { await shutdown(d1); }
+    // Second reopen (the group the first one became): from the 13:15 keyframe, exactly the saved position.
+    const d2 = deskFor(runtime), re2 = await d2.reopenSaved(re1.group), r2 = d2.replays.get(re2.group);
+    try {
+      assert.equal(r2.restoredFrom, 'keyframe');
+      assert.equal(r2.session.lines, cold.lines);
+      assert.equal(r2.session.clockUs, at(17, 30));
+      sameState(digests(d2, r2), cold.digests);
+    } finally { await shutdown(d2); }
   });
 });
 

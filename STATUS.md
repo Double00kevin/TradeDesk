@@ -18,6 +18,15 @@
     | Exact reopen without a durable checkpoint | ~58 s (full rebuild) | **4.2 s** |
 
   - Every resumed state is identical to the cold one in every component. The write-behind's maximum event-loop delay was 97.9 ms.
+  - **Real-desk acceptance (Kevin's desk, live recording on):**
+
+    | Measurement | Result |
+    |---|---|
+    | New-replay seek to 16:58 | 9.4 s |
+    | Keyframe seek | 1.24 s |
+    | Cold reopen, with delivery | ~70–95 s |
+
+    Gap found: a reopen that rebuilt cold persisted no keyframes, so the next reopen was cold again. Fixed: the write-behind now also runs after an open or reopen at a saved position that advanced the replay; a test covers it.
   - Reports: [step 1 sizes](docs/handoff/2026-10-16-item4-step1-fullday-keyframe-sizes.md) · [step 2 seek index](docs/handoff/2026-10-16-item4-step2-seek-index.md) · [step 3 keyframes](docs/handoff/2026-10-16-item4-step3-keyframes.md) · [step 4 acceptance](docs/handoff/2026-10-16-item4-step4-acceptance.md).
 - **Gates.**
   - `node --test`: 558 tests, 549 pass. The 9 failures are the pre-existing guarded legacy failures.
