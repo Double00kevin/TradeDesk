@@ -10,7 +10,7 @@ import { ReplaySession } from '../server/desk/replay.mjs';
 import { Market } from '../server/desk/market.mjs';
 import { FORWARD_JUMP_US } from '../server/desk/service.mjs';
 import { copyState, toPortable, fromPortable } from '../server/desk/checkpoint.mjs';
-import { HOUR, H13, A, B, temp, trade, recordLines, recordSimulated, deskFor, shutdown, client, counts, nextMessage, digests, sameState } from './helpers/replay-fixtures.mjs';
+import { HOUR, H13, A, B, temp, trade, recordLines, recordSimulated, deskFor, deskWithoutKeyframes, shutdown, client, counts, nextMessage, digests, sameState } from './helpers/replay-fixtures.mjs';
 
 const MIN = 60e6;
 const at = (h, m, s = 0) => H13 + (h - 13) * HOUR + m * MIN + s * 1e6; // a UTC time on 2026-10-06, µs
@@ -176,6 +176,7 @@ test('forward seeks resume from a kept checkpoint ahead of the position (at leas
 });
 
 test('checkpoint memory stays under the cap (spacing doubles); with no room, seeks rebuild from the start — same state either way', async t => {
+  const deskFor = deskWithoutKeyframes; // this test checks the in-memory / per-replay checkpoint paths: persisted keyframes (item 4) are kept out
   const runtime = await temp();
   try {
     const { endUs } = await recordSimulated(join(runtime, 'live-store'));
@@ -208,6 +209,7 @@ test('checkpoint memory stays under the cap (spacing doubles); with no room, see
 });
 
 test('restart: an on-disk checkpoint of the exact position is used, and refused (with the reason) when damaged, stale or the recording changed', async () => {
+  const deskFor = deskWithoutKeyframes; // this test checks the in-memory / per-replay checkpoint paths: persisted keyframes (item 4) are kept out
   const runtime = await temp();
   try {
     const { endUs } = await recordSimulated(join(runtime, 'live-store'));

@@ -49,6 +49,7 @@ export class ReplaySession {
     this.queue = Promise.resolve(); // advances run one at a time (they share the per-instrument readers)
     this.coverage = {};
     this.consumed = this.keys.map(() => 0); // messages applied per instrument (for checkpoints)
+    this.lastByKey = this.keys.map(() => null); // receive time of each instrument's last applied message (per-instrument keyframes); undefined = not known
     this.checkpointListeners = new Set(); this.checkpointUs = 0;
   }
   /**
@@ -57,7 +58,7 @@ export class ReplaySession {
    * `position` is a resumable checkpoint (see openAt).
    */
   onCheckpoint(everyUs, fn) { this.checkpointUs = everyUs; this.checkpointListeners.add(fn); return () => this.checkpointListeners.delete(fn); }
-  position(atUs) { return { atUs, clockUs: atUs, firstUs: this.firstUs, lines: this.lines, consumed: [...this.consumed], lastUs: this.lastUs, nextGridUs: atUs + this.gridUs }; }
+  position(atUs) { return { atUs, clockUs: atUs, firstUs: this.firstUs, lines: this.lines, consumed: [...this.consumed], lastByKey: [...this.lastByKey], lastUs: this.lastUs, nextGridUs: atUs + this.gridUs }; }
   /** fn(key, message, fast, receiveUs) for each recorded message, in merged order (receiveUs: its recorded receive time). */
   onLine(fn) { this.lineListeners.add(fn); return () => this.lineListeners.delete(fn); }
   /** fn(timeMs, fast) at each heat-sampling grid time, after every event at or before it. */
@@ -95,6 +96,7 @@ export class ReplaySession {
     const skipped = await this.openReaders(p.consumed);
     if (skipped.some((n, i) => n !== p.consumed[i])) throw Error('The recording now has fewer messages than the checkpoint');
     Object.assign(this, { firstUs: p.firstUs, lines: p.lines, consumed: [...p.consumed], lastUs: p.lastUs, clockUs: p.clockUs, nextGridUs: p.nextGridUs });
+    this.lastByKey = Array.isArray(p.lastByKey) && p.lastByKey.length === this.keys.length ? [...p.lastByKey] : this.keys.map(() => undefined); // older checkpoints: not known
     this.state = this.nextIndex() < 0 ? 'ended' : 'paused';
   }
   /** Load instrument i's next line into pending[i] (null at its end); awaits only when its batch is used up. */
@@ -140,7 +142,7 @@ export class ReplaySession {
       if (t > untilUs || emitted >= maxEvents) break;
       this.fireGrids(t, fast, false); // grid times strictly before this event: all earlier events are in
       for (const fn of this.lineListeners) fn(this.keys[i], line.slice(1), fast, t);
-      this.lastUs = t; this.lines++; this.consumed[i]++; emitted++;
+      this.lastUs = t; this.lines++; this.consumed[i]++; this.lastByKey[i] = t; emitted++;
       if (this.positions[i] < this.buffers[i].length) this.pending[i] = this.buffers[i][this.positions[i]++]; else await this.refill(i);
       if (++sinceYield >= 20000) { sinceYield = 0; await new Promise(r => setImmediate(r)); } // let a newer seek supersede this one
     }
@@ -202,12 +204,13 @@ export class ReplaySession {
    * same merged order (heat samples fire between them exactly as before), then the heat samples
    * that had fired after the last message, then set the clock. Result: the same state and the
    * same next message as when the position was saved. Refuses a position the recording can no
-   * longer reproduce.
+   * longer reproduce. The session may already be at an earlier position of the same replay (resumed from a keyframe
+   * at or before the saved one); the messages in between are applied the same way.
    */
   async restore({ lines, clockUs, nextGridUs }) {
-    if (this.lines !== 0) throw Error('Restore needs a freshly opened replay');
+    if (this.lines > lines) throw Error('Restore needs a replay at or before the saved position');
     if (!(Number.isInteger(lines) && lines >= 0) || !Number.isFinite(clockUs) || !Number.isFinite(nextGridUs) || nextGridUs % this.gridUs !== 0) throw Error('Saved replay position is invalid');
-    if (lines) await this.advance(Infinity, true, lines);
+    if (lines > this.lines) await this.advance(Infinity, true, lines - this.lines);
     if (this.lines !== lines) throw Error('The recording now has fewer messages than the saved position (' + this.lines + ' of ' + lines + ')');
     if (clockUs < this.lastUs || clockUs < this.firstUs || clockUs > this.toUs || nextGridUs < this.nextGridUs || nextGridUs > Math.floor(clockUs / this.gridUs) * this.gridUs + this.gridUs) throw Error('Saved replay position does not match the recording');
     while (this.nextGridUs < nextGridUs) { for (const fn of this.gridListeners) fn(this.nextGridUs / 1000, true); this.nextGridUs += this.gridUs; }

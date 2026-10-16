@@ -18,6 +18,8 @@ import { randomUUID, createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { readSeekIndex, segmentFromIndex } from './seek-index.mjs';
+import { pruneDerived } from './keyframes.mjs';
 
 const KEY_INDEX = { HTE: 2, BARE: 2, VAP: 2, INC: 2 };
 
@@ -179,6 +181,7 @@ export class Recorder {
       if (total <= this.maxBytes || day === today) break;
       await rm(join(this.root, day), { recursive: true, force: true }); removed.push(day); total -= sizes.get(day);
     }
+    await pruneDerived(this.root, days.filter(d => !removed.includes(d))).catch(() => {}); // seek indexes and keyframes go with their recording days
     return { removed, totalBytes: total };
   }
 }
@@ -349,6 +352,17 @@ export async function* readRangeBatches(root, source, key, fromUs, toUs, batch =
         const idx = await hourIndex(seg.file);
         if (!idx) continue;
         if (idx.lines <= skip) { skip -= idx.lines; progress.skipped += idx.lines; continue; } // not read: its identity comes from the checkpoint resumed (trace.inherited)
+        // The skip ends inside this segment: with a saved seek index that still describes the file, decoding starts at the
+        // last restart point before the skip and the lines up to it are dropped unparsed (seek-index.mjs). Otherwise the
+        // segment is read line by line below, as before.
+        if (!idx.damaged && !idx.unparsable) {
+          const ix = await readSeekIndex(root, iso.slice(0, 10), source, key, seg.name, seg.file, idx.lines);
+          if (ix) {
+            const n = skip; skip = 0; progress.skipped += n; progress.indexed = (progress.indexed || 0) + 1;
+            yield* segmentFromIndex(seg.file, ix, n, batch, trace?.segment(key, h, seg.name, seg.part));
+            continue;
+          }
+        }
       }
       for await (const lines of readSegmentBatches(seg.file, batch, trace?.segment(key, h, seg.name, seg.part))) {
         // (no early return on > toUs: a wall-clock step back can follow a later line)
@@ -396,7 +410,7 @@ export async function prefixHash(file, size) {
  * and a segment read to its end has not grown unless nothing after it was read for that instrument (it may still
  * be recording; anything it gains comes after every message already applied).
  */
-export async function verifyReadIdentity(root, source, identity) {
+export async function verifyReadIdentity(root, source, identity, cache = null) {
   if (!identity || identity.version !== 1) return 'checkpoint has no recording fingerprints (older format): rebuilt by replay';
   const changed = 'recording changed since the checkpoint', dirOf = (key, hourUs) => join(root, new Date(hourUs / 1000).toISOString().slice(0, 10), source, safe(key));
   for (const l of identity.listings) {
@@ -410,7 +424,11 @@ export async function verifyReadIdentity(root, source, identity) {
     const file = join(dirOf(x.key, x.hourUs), x.name), st = await stat(file).catch(() => null);
     if (!st || st.size < x.bytes) return changed;
     if (x.complete && st.size > x.bytes && order(x) < (lastRead.get(x.key) ?? -Infinity)) return changed; // grew before data already applied
+    // cache (optional): prefixes already verified while the file kept the same size and modification time
+    const ck = file + '|' + x.bytes, hit = cache?.get(ck);
+    if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs && hit.sha256 === x.sha256) continue;
     if (await prefixHash(file, x.bytes) !== x.sha256) return changed;
+    cache?.set(ck, { size: st.size, mtimeMs: st.mtimeMs, sha256: x.sha256 });
   }
   return null;
 }

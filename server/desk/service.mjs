@@ -12,9 +12,12 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import { Market } from './market.mjs';
 import { BridgeProcess } from './bridge.mjs';
 import { Simulator } from './simulator.mjs';
-import { Recorder, ReadTrace, verifyReadIdentity } from './recorder.mjs';
+import { Recorder, ReadTrace, verifyReadIdentity, rangeCoverage, hourIndex } from './recorder.mjs';
 import { toPortable, fromPortable } from './checkpoint.mjs';
-import { ReplaySession, checkSpeed, checkStep } from './replay.mjs';
+import { ReplaySession, checkSpeed, checkStep, GRID_MS } from './replay.mjs';
+import { SIGNAL_DEFAULTS } from './signals.mjs';
+import { keyframeContext, marketSettings, writeKeyframe, keyframeTimes, readKeyframe, removeKeyframe, identityFor, joinIdentities, enforceDerivedBudget } from './keyframes.mjs';
+import { derivedRoot, readSeekIndex, writeSeekIndex } from './seek-index.mjs';
 import { AlertEngine } from './alerts.mjs';
 import { PatternStore } from './patterns.mjs';
 import { GexService } from './gex.mjs';
@@ -598,8 +601,13 @@ export class DeskService {
       // A reopened saved replay gets a new group; the groups it replaces (newest first) let every client rebind panels that
       // still name them (src/desk/replay-rebind.ts). Only this session's own earlier names: other sessions are never touched.
       replaced: replaces ? [replaces, ...replaced.filter(g => g !== replaces && g !== group)].slice(0, REPLACED_MAX) : [] };
-    await this.buildReplay(r, speed, checkpoint || null);
-    r.restoredFrom = checkpoint ? 'checkpoint' : position ? 'replay' : null;
+    // A saved position without its own checkpoint: start from a persisted keyframe at or before it, when one exists.
+    let keyframe = null;
+    if (!checkpoint && position && this.keyframesOn()) {
+      try { keyframe = await this.findKeyframe(r, position.clockUs, { maxLines: position.lines, seedUs: await this.rangeFirstUs(r.opts) }); } catch { keyframe = null; }
+    }
+    await this.buildReplay(r, speed, checkpoint || keyframe || null);
+    r.restoredFrom = checkpoint ? 'checkpoint' : keyframe ? 'keyframe' : position ? 'replay' : null;
     try {
       if (position && !checkpoint) await r.session.restore(position);
       if (this.stopping) throw Error('The desk is stopping'); // checked and registered in one step: persistReplays sees it or it never exists
@@ -777,7 +785,7 @@ export class DeskService {
   captureCheckpoint(r) {
     const s = r.session;
     if (s.state === 'playing') throw Error('cannot capture a playing replay');
-    const position = { atUs: s.clockUs, clockUs: s.clockUs, firstUs: s.firstUs, lines: s.lines, consumed: [...s.consumed], lastUs: s.lastUs, nextGridUs: s.nextGridUs };
+    const position = { atUs: s.clockUs, clockUs: s.clockUs, firstUs: s.firstUs, lines: s.lines, consumed: [...s.consumed], lastByKey: [...s.lastByKey], lastUs: s.lastUs, nextGridUs: s.nextGridUs };
     return { position, speed: s.speed, states: r.opts.keys.map(k => r.markets.get(k).checkpoint().value), identity: s.trace.snapshot() };
   }
   /**
@@ -881,12 +889,21 @@ export class DeskService {
       let refused = null;
       if (cp && (refused = await verifyReadIdentity(join(this.runtime, 'live-store'), r.opts.source, cp.identity))) { r.checkpoints = []; r.checkpointBytes = 0; cp = null; }
       if (r.latestSeek !== ticket) return { state: s.state, clockUs: s.clockUs, superseded: true };
+      // A persisted keyframe of an earlier replay of this range (keyframes.mjs), when it is closer to the target than any
+      // kept checkpoint (forward: also at least FORWARD_JUMP_US ahead of the position).
+      let fromKeyframe = false;
+      if (this.keyframesOn()) {
+        const floor = cp ? cp.position.atUs : -Infinity;
+        const kf = await this.findKeyframe(r, target, { afterUs: before ? floor : Math.max(floor, s.clockUs + FORWARD_JUMP_US - 1), seedUs: s.firstUs }).catch(() => null);
+        if (r.latestSeek !== ticket) return { state: s.state, clockUs: s.clockUs, superseded: true };
+        if (kf) { cp = kf; fromKeyframe = true; }
+      }
       // A refused checkpoint means the recording changed after this replay read it: the open session's own state
       // came from the earlier bytes too, so it is rebuilt from the range start (in either direction).
       if (before || cp || refused) {
         const speed = s.speed; s.close();
         await this.buildReplay(r, speed, cp); s = r.session;
-        r.lastRebuild = { fromCheckpointUs: cp ? cp.position.atUs : null, targetUs: target, direction: before ? 'backward' : 'forward', ...(refused ? { refused } : {}) };
+        r.lastRebuild = { fromCheckpointUs: cp ? cp.position.atUs : null, targetUs: target, direction: before ? 'backward' : 'forward', ...(fromKeyframe ? { from: 'keyframe' } : {}), ...(refused ? { refused } : {}) };
       }
       const result = await s.seekForward(target);
       for (const mid of r.ids) this.resnapshot(this.markets.get(mid));
@@ -896,9 +913,118 @@ export class DeskService {
       return { state: 'stopped', clockUs: s.clockUs, ...(saveError ? { saveError } : {}) };
     }
     if (action === 'step') for (const mid of r.ids) this.resnapshot(this.markets.get(mid));
+    if (action === 'pause' || action === 'step' || action === 'seek') this.scheduleKeyframes(r); // write-behind: never during a seek or play
     // Play changes the position continuously; it is saved when paused, stepped, sought or at shutdown.
     const saveError = action === 'play' ? null : await this.saveReplays().then(() => null, e => e.message);
     return { state: s.state, clockUs: s.clockUs, ...(saveError ? { saveError } : {}) };
+  }
+  // ---- persisted keyframes (item 4; keyframes.mjs, seek-index.mjs) ---------------------------------------------------
+  keyframesOn() { return this.settings.replayKeyframes !== false && Boolean(derivedRoot(join(this.runtime, 'live-store'))); }
+  /** D3: everything derived (keyframes, seek indexes) stays within 15% of the recorder's size cap; raw recordings are never touched. */
+  derivedBudgetBytes() { return 0.15 * (Number(this.settings.recorder?.maxGB) || 50) * 1024 ** 3; }
+  /** The keyframe context of one instrument as this desk would build its replay market now. */
+  keyframeContextFor(r, key) {
+    return keyframeContext({ source: r.opts.source, key, fromUs: r.opts.fromUs, gridUs: GRID_MS * 1000, includeConditionTrades: this.settings.includeConditionTrades !== false, heatHalfWindow: this.settings.heatHalfWindow || 400, signals: { ...SIGNAL_DEFAULTS } });
+  }
+  /** First recorded message of a replay range over all its instruments (the session seed a fresh replay would have). */
+  async rangeFirstUs({ source, keys, fromUs, toUs }) {
+    const store = join(this.runtime, 'live-store'), firsts = [];
+    for (const key of keys) { const c = await rangeCoverage(store, source, key, fromUs, toUs); if (c.firstUs != null) firsts.push(c.firstUs); }
+    return firsts.length ? Math.min(...firsts) : null;
+  }
+  /**
+   * The newest time in (afterUs, targetUs] at which every instrument of the replay has a persisted keyframe of this
+   * replay's context and seed, whose recording bytes are unchanged, assembled into one checkpoint ({ position, states,
+   * identity }) as buildReplay takes it. Keyframes that fail verification are deleted. Null when none fits.
+   */
+  async findKeyframe(r, targetUs, { afterUs = -Infinity, maxLines = Infinity, seedUs = null } = {}) {
+    const store = join(this.runtime, 'live-store'), ctxs = r.opts.keys.map(k => this.keyframeContextFor(r, k));
+    const lists = await Promise.all(ctxs.map(c => keyframeTimes(store, c)));
+    const times = lists[0].filter(t => t > afterUs && t <= targetUs && lists.every(l => l.includes(t))).reverse();
+    for (const atUs of times.slice(0, 4)) {
+      const parts = await Promise.all(ctxs.map(c => readKeyframe(store, c, atUs)));
+      if (parts.some(p => !p)) continue;
+      if (seedUs != null && parts.some(p => p.position.firstUs !== seedUs)) continue; // another session seed: not this replay's state
+      const lines = parts.reduce((a, p) => a + p.position.consumed, 0);
+      if (lines > maxLines) continue;
+      const identity = joinIdentities(parts.map(p => p.identity));
+      this.identityCache ??= new Map();
+      if (await verifyReadIdentity(store, r.opts.source, identity, this.identityCache)) { await Promise.all(ctxs.map(c => removeKeyframe(store, c, atUs))); continue; }
+      const last = parts.map(p => p.position.lastUs).filter(x => x != null);
+      const position = { atUs, clockUs: atUs, firstUs: parts[0].position.firstUs, lines, consumed: parts.map(p => p.position.consumed), lastByKey: parts.map(p => p.position.lastUs),
+        lastUs: last.length ? Math.max(...last) : 0, nextGridUs: parts[0].position.nextGridUs };
+      return { position, states: parts.map(p => p.state), identity };
+    }
+    return null;
+  }
+  /** Start writing this replay's kept checkpoints as keyframes (after a pause, step or seek; one writer per replay). */
+  scheduleKeyframes(r) {
+    if (this.stopping || !this.keyframesOn()) return;
+    if (r.keyframeBusy) { r.keyframeAgain = true; return; }
+    r.keyframeBusy = true;
+    r.keyframeWrite = this.persistKeyframes(r).then(x => { r.keyframeResult = x; }, e => { r.keyframeError = e.message; })
+      .finally(() => { r.keyframeBusy = false; if (r.keyframeAgain) { r.keyframeAgain = false; this.scheduleKeyframes(r); } });
+  }
+  /**
+   * Write each kept checkpoint not written yet, one instrument at a time (the desk keeps serving in between), then index
+   * the recorded segment each instrument was in the middle of, and keep the derived files within budget. Kept checkpoints
+   * are immutable copies, so this needs no turn in the replay's control queue. Stops when the desk is stopping.
+   */
+  async persistKeyframes(r) {
+    const store = join(this.runtime, 'live-store'); let written = 0, bytes = 0, indexed = 0, prevLines = null;
+    for (const cp of [...(r.checkpoints || [])]) {
+      // No message since the previous kept checkpoint (an unrecorded stretch): the earlier keyframe serves the same.
+      const same = cp.position.lines === prevLines; prevLines = cp.position.lines;
+      if (same && !cp.persisted) cp.persisted = 'unchanged';
+      if (cp.persisted) continue;
+      if (this.stopping || this.replays.get(r.group) !== r) break;
+      const p = cp.position;
+      if (!Array.isArray(p.lastByKey) || p.lastByKey.some(x => x === undefined)) { cp.persisted = 'unknown-position'; continue; } // resumed from an older checkpoint
+      for (const [i, key] of r.opts.keys.entries()) {
+        if (this.stopping) break;
+        const state = cp.states[i], ctx = keyframeContext({ source: r.opts.source, key, fromUs: r.opts.fromUs, gridUs: GRID_MS * 1000, ...marketSettings(state) });
+        const n = await writeKeyframe(store, ctx, { atUs: p.atUs, firstUs: p.firstUs, consumed: p.consumed[i], lastUs: p.lastByKey[i], nextGridUs: p.nextGridUs, identity: identityFor(cp.identity, key), state });
+        if (n) { written++; bytes += n; }
+        await new Promise(res => setImmediate(res));
+      }
+      if (this.stopping) break;
+      cp.persisted = true;
+      indexed += await this.indexSegmentsFor(r, cp).catch(() => 0);
+    }
+    const budget = written ? await enforceDerivedBudget(store, this.derivedBudgetBytes()).catch(() => null) : null;
+    return { written, bytes, indexed, budget };
+  }
+  /**
+   * Seek-index the recorded segment each instrument's keyframe position falls inside (a resume skips into it): found by
+   * counting the segments' lines (the readers read ahead, so how far a segment was read says nothing). Whole hours of the
+   * range and closed segments only (the hour is over, or a later part exists); one already indexed is left alone.
+   */
+  async indexSegmentsFor(r, cp) {
+    const store = join(this.runtime, 'live-store'); let n = 0;
+    for (const [i, key] of r.opts.keys.entries()) {
+      let left = cp.position.consumed[i];
+      const listings = identityFor(cp.identity, key).listings.slice().sort((a, b) => a.hourUs - b.hourUs);
+      for (const l of listings) {
+        if (this.stopping || left < 0) break;
+        const whole = l.hourUs >= r.opts.fromUs && l.hourUs + 3600e6 - 1 <= r.opts.toUs;
+        const day = new Date(l.hourUs / 1000).toISOString().slice(0, 10), dir = join(store, day, r.opts.source, key.replace(/[^A-Za-z0-9._-]/g, '_'));
+        for (const [k, name] of l.names.entries()) {
+          const file = join(dir, name), idx = await hourIndex(file, { write: false }).catch(() => null);
+          if (!idx || !whole) { left = -1; break; } // positions inside a partial hour are not skipped through an index
+          if (idx.lines <= left) { left -= idx.lines; continue; }
+          left = -1; // the position is inside this segment
+          const closed = Date.now() * 1000 > l.hourUs + 3600e6 + 300e6 || k < l.names.length - 1;
+          if (!closed || idx.damaged || idx.unparsable || await readSeekIndex(store, day, r.opts.source, key, name, file, idx.lines)) break;
+          // A segment that could not be indexed is not tried again while it is unchanged (one attempt per desk run).
+          const failKey = file + '|' + idx.size + '|' + idx.mtimeMs; this.seekIndexFailures ??= new Map();
+          if (this.seekIndexFailures.has(failKey)) break;
+          const w = await writeSeekIndex(store, day, r.opts.source, key, name, file);
+          if (w.written) n++; else this.seekIndexFailures.set(failKey, w.reason);
+          break;
+        }
+      }
+    }
+    return n;
   }
   /** Close a replay and remove it from the saved list. Returns the save error message, if saving failed. */
   async forgetReplay(group) {

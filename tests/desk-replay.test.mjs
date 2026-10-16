@@ -10,7 +10,7 @@ import { rangeCoverage } from '../server/desk/recorder.mjs';
 import { ReplaySession } from '../server/desk/replay.mjs';
 import { clampReplayBars } from '../server/desk/service.mjs';
 import { Market } from '../server/desk/market.mjs';
-import { HOUR, H13, A, B, T0, temp, trade, recordLines, recordSimulated, allLines, deskFor, shutdown, client, handLines, counts, nextMessage, digests, sameState } from './helpers/replay-fixtures.mjs';
+import { HOUR, H13, A, B, T0, temp, trade, recordLines, recordSimulated, allLines, deskFor, deskWithoutKeyframes, shutdown, client, handLines, counts, nextMessage, digests, sameState } from './helpers/replay-fixtures.mjs';
 
 test('recorded range: lines across hours; missing hours inside the recording reported exactly as merged runs', async () => {
   const root = await temp();
@@ -104,6 +104,7 @@ test('merged order equals receive time, then instrument order, then recorded ord
 });
 
 test('identical state at T: open + steps, forward seek, backward seek (rebuild), and paced play then seek', async () => {
+  const deskFor = deskWithoutKeyframes; // this test checks the in-memory / per-replay checkpoint paths: persisted keyframes (item 4) are kept out
   const runtime = await temp();
   const root = join(runtime, 'live-store');
   try {

@@ -1,0 +1,170 @@
+// Seek index for recorded segments: where raw-deflate decoding can restart inside a segment file, so a replay resuming
+// from a checkpoint (openAt) skips the lines it has already applied without decompressing and parsing them.
+//
+// The recorder flushes each segment's gzip stream every 5 s with Node's default flush kind, a full flush: the deflate
+// state is reset and an empty stored block (00 00 FF FF) ends the output. Decoding with inflateRaw can start right after
+// any such point and reproduces the rest of the file exactly (P3a spike, Oct 16: 6,411 points in the Oct 12 hour-16
+// segments of 12 instruments, every one validated). The index lists those points with the decompressed offset and the
+// number of lines before each.
+//
+// Indexes are a disposable cache: they live under <runtime>/live-store-derived/ (never in a recording folder), are used
+// only while the segment's size and modification time still match, and are only ever built for a segment explicitly
+// (buildSeekIndex). The reader never builds one; without a valid index a segment is read as before.
+
+import { readFile, writeFile, rename, unlink, mkdir, stat } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { Transform } from 'node:stream';
+import { join, dirname, basename } from 'node:path';
+import { randomUUID, createHash } from 'node:crypto';
+import { createInflateRaw, createGunzip, inflateRaw, constants } from 'node:zlib';
+import { StringDecoder } from 'node:string_decoder';
+
+// 2: points carry the gzip member they are in (Oct 16: recordings made before the segment format can hold several members
+// in one file — a desk restart appended one — and a raw-deflate stream started inside one member stops at its end).
+export const SEEK_INDEX_VERSION = 2;
+const inflateRawInfo = (input) => new Promise((resolve, reject) => inflateRaw(input, { finishFlush: constants.Z_SYNC_FLUSH, info: true },
+  (e, r) => (e ? reject(e) : resolve({ buffer: r.buffer, used: r.engine.bytesWritten })))); // used: compressed bytes consumed
+const FLUSH_MARK = Buffer.from([0, 0, 0xff, 0xff]);
+const PROBE = 64 * 1024; // compressed bytes decoded from a candidate to confirm decoding can start there
+const safe = key => key.replace(/[^A-Za-z0-9._-]/g, '_');
+
+/** The derived root for a recording root, or null when the root is not a desk store (<runtime>/live-store). */
+export function derivedRoot(root) { return basename(root) === 'live-store' ? join(dirname(root), 'live-store-derived') : null; }
+/** Where a segment's seek index lives (null when the store has no derived root). */
+export function seekIndexPath(root, day, source, key, name) {
+  const d = derivedRoot(root); return d ? join(d, day, source, safe(key), name + '.seek.json') : null;
+}
+/** Offset where the deflate data of a gzip member starting at `at` begins (RFC 1952 header), or null. */
+function gzipHeaderLength(buf, at = 0) {
+  if (buf.length < at + 18 || buf[at] !== 0x1f || buf[at + 1] !== 0x8b || buf[at + 2] !== 8) return null;
+  const flg = buf[at + 3]; let p = at + 10;
+  if (flg & 4) p += 2 + buf.readUInt16LE(p);
+  if (flg & 8) { while (p < buf.length && buf[p++] !== 0); }
+  if (flg & 16) { while (p < buf.length && buf[p++] !== 0); }
+  if (flg & 2) p += 2;
+  return p < buf.length ? p : null;
+}
+const lineCount = b => { let n = 0; for (let i = b.indexOf(10); i >= 0; i = b.indexOf(10, i + 1)) n++; return n; };
+
+/**
+ * Find and validate the restart points of one segment file, member by member. Each gzip member's start is a restart point.
+ * Inside a member, a candidate (just after 00 00 FF FF) is accepted when the stream from the previous accepted point up to
+ * it decodes cleanly within the member and ends at a line end (the recorder only ever flushes whole lines), and decoding
+ * can start at the candidate itself. When the decoded stream ends before the next candidate, the member ended there: the
+ * next member starts after its 8-byte trailer. Finally the decoded pieces, end to end, must hash to the same SHA-256 as the
+ * whole decompressed file; otherwise no index is produced. Decoding runs on the zlib threadpool, one piece at a time.
+ * Points are [compressedOffset, uncompressedOffset, linesBefore, deflateEnd, memberEnd]: decoding from the point is raw
+ * deflate up to deflateEnd, then whole gzip members from memberEnd. Returns { index, reason }.
+ */
+export async function buildSeekIndex(file, { expectedFullSha256 = null } = {}) {
+  const st = await stat(file), buf = await readFile(file);
+  let p = gzipHeaderLength(buf, 0); if (p == null) return { index: null, reason: 'not a gzip segment' };
+  const candidates = [];
+  for (let i = buf.indexOf(FLUSH_MARK, p); i >= 0; i = buf.indexOf(FLUSH_MARK, i + 4)) candidates.push(i + 4);
+  const pieces = createHash('sha256'), points = [], members = [];
+  let u = 0, lines = 0, ci = 0, memberStart = 0;
+  const accept = piece => { pieces.update(piece); u += piece.length; lines += lineCount(piece); };
+  const pending = [[p, 0, 0]]; // points of the current member (their member end is known when it ends)
+  while (true) {
+    while (ci < candidates.length && candidates[ci] <= p) ci++;
+    const c = ci < candidates.length ? candidates[ci] : buf.length;
+    let piece, used;
+    try { ({ buffer: piece, used } = await inflateRawInfo(buf.subarray(p, c))); } catch { if (c === buf.length) return { index: null, reason: 'segment does not decode to its end' }; ci++; continue; }
+    if (used >= c - p && c < buf.length) { // still inside the member: is c a restart point?
+      ci++;
+      if (!piece.length || piece[piece.length - 1] !== 10) continue;
+      try { const probe = await inflateRawInfo(buf.subarray(c, Math.min(buf.length, c + PROBE))); if (!probe.buffer.length) continue; } catch { continue; }
+      accept(piece); pending.push([c, u, lines]); p = c;
+      continue;
+    }
+    // The member ended inside [p, c): the rest of it is this piece; its trailer (8 bytes) follows.
+    accept(piece);
+    const deflateEnd = p + used, memberEnd = deflateEnd + 8;
+    for (const x of pending.splice(0)) points.push([x[0], x[1], x[2], deflateEnd, memberEnd]);
+    members.push([memberStart, memberEnd]);
+    if (memberEnd >= buf.length) break;
+    const next = gzipHeaderLength(buf, memberEnd);
+    if (next == null) return { index: null, reason: 'data after a gzip member is not another member' };
+    memberStart = memberEnd; p = next; pending.push([p, u, lines]);
+  }
+  const piecesSha = pieces.digest('hex');
+  const fullSha = expectedFullSha256 ?? await fullDecompressedSha(buf);
+  if (piecesSha !== fullSha) return { index: null, reason: 'restart points do not reproduce the segment' };
+  return { index: { version: SEEK_INDEX_VERSION, source: { name: basename(file), bytes: st.size, mtimeMs: st.mtimeMs, sha256: await sha256Chunked(buf) },
+    members, uncompressedBytes: u, lines, points }, reason: null };
+}
+/** SHA-256 of a large buffer in 8 MB slices, yielding between them (a whole segment at once held the desk's event loop over 100 ms). */
+async function sha256Chunked(buf) {
+  const h = createHash('sha256');
+  for (let i = 0; i < buf.length; i += 8 << 20) { h.update(buf.subarray(i, i + (8 << 20))); await new Promise(r => setImmediate(r)); }
+  return h.digest('hex');
+}
+async function fullDecompressedSha(buf) {
+  const h = createHash('sha256'), g = createGunzip({ finishFlush: constants.Z_SYNC_FLUSH });
+  const done = new Promise((resolve, reject) => { g.on('data', c => h.update(c)); g.on('end', resolve); g.on('error', reject); });
+  g.end(buf); await done.catch(() => null); return h.digest('hex');
+}
+/** Build and save the index of one recorded segment (atomic write). Returns { written, reason, points }. */
+export async function writeSeekIndex(root, day, source, key, name, file = join(root, day, source, safe(key), name)) {
+  const path = seekIndexPath(root, day, source, key, name); if (!path) return { written: false, reason: 'no derived root' };
+  const { index, reason } = await buildSeekIndex(file);
+  if (!index) return { written: false, reason };
+  await mkdir(dirname(path), { recursive: true });
+  const temp = path + '.' + randomUUID() + '.tmp';
+  try { await writeFile(temp, JSON.stringify(index)); await rename(temp, path); } catch (e) { await unlink(temp).catch(() => {}); throw e; }
+  return { written: true, reason: null, points: index.points.length };
+}
+/** The saved index of a segment while it still describes the file (size, mtime, and the line count the recorder's own index has). */
+export async function readSeekIndex(root, day, source, key, name, file, expectedLines) {
+  const path = seekIndexPath(root, day, source, key, name); if (!path) return null;
+  try {
+    const [ix, st] = await Promise.all([readFile(path, 'utf8').then(JSON.parse), stat(file)]);
+    if (ix.version !== SEEK_INDEX_VERSION || ix.source?.bytes !== st.size || ix.source?.mtimeMs !== st.mtimeMs || ix.lines !== expectedLines || !Array.isArray(ix.points) || !ix.points.length) return null;
+    return ix;
+  } catch { return null; }
+}
+/** The last restart point at or before line `skip` ([compressedOffset, uncompressedOffset, linesBefore, deflateEnd, memberEnd]). */
+export function pointFor(index, skip) {
+  let lo = 0, hi = index.points.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (index.points[mid][2] <= skip) lo = mid; else hi = mid - 1; }
+  return index.points[lo];
+}
+/**
+ * Lines of one segment after its first `skip` lines, in batches, decoding from the restart point at or before the skip:
+ * raw deflate to the end of that point's gzip member, then any later members whole. The lines between the point and the
+ * skip are dropped unparsed. `tap` (a ReadTrace segment) receives every byte of the file from its start, in order — the
+ * bytes before the point are read and hashed, not decoded — so a checkpoint's read identity is the same as after a full read.
+ */
+export async function* segmentFromIndex(file, index, skip, batch = 4096, tap = null) {
+  const [at, , linesBefore, deflateEnd, memberEnd] = pointFor(index, skip);
+  let drop = skip - linesBefore;
+  if (tap && at > 0) for await (const c of createReadStream(file, { start: 0, end: at - 1 })) tap.data(c);
+  const decoder = new StringDecoder('utf8'); let rest = '', out = [];
+  const parse = text => { if (!text) return; try { out.push(JSON.parse(text)); } catch { /* torn line: skipped, as readSegmentBatches does */ } };
+  const take = chunk => {
+    const parts = (rest + decoder.write(chunk)).split('\n'); rest = parts.pop();
+    let k = 0; if (drop > 0) { k = Math.min(drop, parts.length); drop -= k; }
+    for (; k < parts.length; k++) parse(parts[k]);
+  };
+  const size = index.source.bytes;
+  // 1. raw deflate from the point to the end of its member (the 8-byte trailer is read for the trace, not decoded)
+  let fed = 0;
+  const limit = new Transform({ transform(c, _e, done) { tap?.data(c); const n = Math.max(0, Math.min(c.length, deflateEnd - at - fed)); fed += c.length; done(null, n ? c.subarray(0, n) : undefined); } });
+  const first = createReadStream(file, { start: at, end: memberEnd - 1 }), inflate = createInflateRaw({ finishFlush: constants.Z_SYNC_FLUSH });
+  first.on('error', e => inflate.destroy(e)); limit.on('error', e => inflate.destroy(e));
+  first.pipe(limit).pipe(inflate);
+  inflate.on('close', () => first.destroy()); // a reader that stops early still closes the file (Windows keeps open files locked)
+  for await (const chunk of inflate) { take(chunk); if (out.length >= batch) { yield out; out = []; } }
+  // 2. any later members, whole
+  if (memberEnd < size) {
+    const second = createReadStream(file, { start: memberEnd }), gunzip = createGunzip({ finishFlush: constants.Z_SYNC_FLUSH });
+    second.on('error', e => gunzip.destroy(e));
+    if (tap) second.on('data', c => tap.data(c));
+    second.pipe(gunzip);
+    gunzip.on('close', () => second.destroy());
+    for await (const chunk of gunzip) { take(chunk); if (out.length >= batch) { yield out; out = []; } }
+  }
+  tap?.end();
+  if (drop <= 0) parse(rest + decoder.end());
+  if (out.length) yield out;
+}

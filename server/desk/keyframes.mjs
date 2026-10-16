@@ -1,0 +1,144 @@
+// Persisted replay keyframes (item 4): the in-memory replay checkpoints (taken every 5 minutes of replay time, see
+// DeskService.takeCheckpoint), written per instrument under <runtime>/live-store-derived/ so a later replay of the same
+// range resumes from the nearest one instead of replaying from the start of the range.
+//
+// A keyframe is used only by a replay whose context matches exactly — the same source, instrument, range start, session
+// seed, heat-grid, market settings, signal options and replay engine version — and only while the recording still holds
+// exactly the bytes its state was built from (verifyReadIdentity). Keyframes are a cache: refused ones are deleted, and
+// deleting them all costs only speed. The first replay of a range is always cold.
+//
+// Layout: <derived>/<day of fromUs>/<source>/<KEY>/keyframes/<contextHash>/<atUs>.kf, next to that day's seek indexes,
+// so retention (prune) and the disk budget work per recording day.
+
+import { readFile, writeFile, rename, unlink, mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { randomUUID, createHash } from 'node:crypto';
+import { serialize, deserialize } from 'node:v8';
+import { gzip, gunzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { toPortable, fromPortable } from './checkpoint.mjs';
+import { derivedRoot } from './seek-index.mjs';
+
+/**
+ * Version of everything that determines replay state. A keyframe written by one version is never used by another, so
+ * engine changes can never resume from state built by older code. tests/desk-replay-engine-lock.test.mjs fails when a
+ * replay-state source changes without a new entry here: add the new version and its fingerprint (the test prints it).
+ */
+export const REPLAY_ENGINE_VERSION = 1;
+export const REPLAY_ENGINE_HISTORY = {
+  1: 'a868ac06640e3592972e03f266b803155becf22675e850fd59c7f18bd40b95eb', // Oct 16: replay signals on recorded receive time (item 2), per-instrument positions (item 4)
+};
+/** Files (and DeskService methods) that define replay state, fingerprinted by the lock test. */
+export const REPLAY_ENGINE_SOURCES = ['server/desk/market.mjs', 'server/desk/signals.mjs', 'server/desk/checkpoint.mjs', 'server/desk/replay.mjs',
+  'src/core/tape.mjs', 'src/core/book.mjs', 'src/core/heatmap.mjs', 'src/core/instrument.mjs', 'src/core/session.mjs'];
+export const REPLAY_ENGINE_METHODS = ['replayLine', 'buildReplay'];
+
+const KEYFRAME_FORMAT = 1;
+const gzipAsync = promisify(gzip);
+const safe = key => key.replace(/[^A-Za-z0-9._-]/g, '_');
+const dayOf = us => new Date(us / 1000).toISOString().slice(0, 10);
+const canonical = v => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map(n => [n, x[n]])) : x));
+
+/**
+ * The context a keyframe of one instrument is valid for: what its state depends on besides the recording. (The session
+ * seed — the replay's first message time, which seeds each market's session — is in the keyframe's position and checked
+ * against the replay using it.)
+ */
+export function keyframeContext({ source, key, fromUs, gridUs, includeConditionTrades, heatHalfWindow, signals }) {
+  return { format: KEYFRAME_FORMAT, engine: REPLAY_ENGINE_VERSION, source, key, fromUs, gridUs, includeConditionTrades: includeConditionTrades !== false, heatHalfWindow, signals };
+}
+/** The settings a checkpointed Market state was built with (they go into its keyframe context). */
+export function marketSettings(state) { return { includeConditionTrades: state.includeConditionTrades !== false, heatHalfWindow: state.fine?.half ?? 400, signals: state.signals?.o ?? null }; }
+export const contextHash = ctx => createHash('sha256').update(canonical(ctx)).digest('hex').slice(0, 20);
+function contextDir(store, ctx) {
+  const d = derivedRoot(store); return d ? join(d, dayOf(ctx.fromUs), ctx.source, safe(ctx.key), 'keyframes', contextHash(ctx)) : null;
+}
+/** The instrument's own part of a ReadTrace snapshot (listings and segments of that key only). */
+export function identityFor(identity, key) {
+  return { version: identity.version, listings: identity.listings.filter(l => l.key === key), segments: identity.segments.filter(s => s.key === key) };
+}
+/** Combine per-instrument identities into one (the trace a resumed replay inherits). */
+export function joinIdentities(parts) { return { version: 1, listings: parts.flatMap(p => p.listings), segments: parts.flatMap(p => p.segments) }; }
+
+/** Write one instrument's keyframe (atomic; an existing one is kept). Returns bytes written, or 0 when it already existed. */
+export async function writeKeyframe(store, ctx, { atUs, firstUs, consumed, lastUs, nextGridUs, identity, state }) {
+  const dir = contextDir(store, ctx); if (!dir) return 0;
+  const path = join(dir, atUs + '.kf');
+  if (await stat(path).then(() => true, () => false)) return 0;
+  const body = await gzipAsync(serialize({ format: KEYFRAME_FORMAT, context: ctx, position: { atUs, firstUs, consumed, lastUs, nextGridUs }, identity, state: toPortable(state) }), { level: 1 });
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'context.json'), JSON.stringify(ctx)).catch(() => {});
+  const temp = path + '.' + randomUUID() + '.tmp';
+  try { await writeFile(temp, body); await rename(temp, path); } catch (e) { await unlink(temp).catch(() => {}); throw e; }
+  return body.length;
+}
+/** Times (µs) with a keyframe for this context, ascending. */
+export async function keyframeTimes(store, ctx) {
+  const dir = contextDir(store, ctx); if (!dir) return [];
+  return (await readdir(dir).catch(() => [])).filter(n => /^\d+\.kf$/.test(n)).map(n => Number(n.slice(0, -3))).sort((a, b) => a - b);
+}
+/** One keyframe: { position, identity, state } (state ready for Market.restore), or null when missing/damaged/not this context. */
+export async function readKeyframe(store, ctx, atUs) {
+  const dir = contextDir(store, ctx); if (!dir) return null;
+  try {
+    const kf = deserialize(gunzipSync(await readFile(join(dir, atUs + '.kf'))));
+    if (kf.format !== KEYFRAME_FORMAT || canonical(kf.context) !== canonical(ctx) || kf.position?.atUs !== atUs) return null;
+    return { position: kf.position, identity: kf.identity, state: fromPortable(kf.state) };
+  } catch { return null; }
+}
+export async function removeKeyframe(store, ctx, atUs) { const dir = contextDir(store, ctx); if (dir) await unlink(join(dir, atUs + '.kf')).catch(() => {}); }
+
+async function dirSize(path) {
+  let total = 0;
+  for (const e of await readdir(path, { withFileTypes: true }).catch(() => [])) {
+    const child = join(path, e.name);
+    if (e.isDirectory()) total += await dirSize(child);
+    else if (e.name.endsWith('.tmp')) await unlink(child).catch(() => {}); // a write cut off by a stop
+    else total += (await stat(child).catch(() => ({ size: 0 }))).size;
+  }
+  return total;
+}
+async function keyframeDirs(dayDir) { // every <source>/<KEY>/keyframes/<context> folder of one derived day
+  const out = [];
+  for (const source of await readdir(dayDir).catch(() => [])) for (const key of await readdir(join(dayDir, source)).catch(() => [])) {
+    const base = join(dayDir, source, key, 'keyframes');
+    for (const c of await readdir(base).catch(() => [])) out.push(join(base, c));
+  }
+  return out;
+}
+/**
+ * Keep everything under the derived root within `maxBytes` (D3: 15% of the recorder's cap). Oldest recording days go first;
+ * within the newest day, keyframes are thinned by doubling their spacing (kept: times on a multiple of the spacing from the
+ * range start) before that day is removed too. Only <runtime>/live-store-derived is ever touched.
+ * Returns { totalBytes, removedDays, spacingUs }.
+ */
+export async function enforceDerivedBudget(store, maxBytes, baseSpacingUs = 300e6) {
+  const root = derivedRoot(store); if (!root) return { totalBytes: 0, removedDays: [], spacingUs: null };
+  const days = (await readdir(root).catch(() => [])).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+  const sizes = new Map(); for (const d of days) sizes.set(d, await dirSize(join(root, d)));
+  let total = [...sizes.values()].reduce((a, b) => a + b, 0); const removedDays = [];
+  while (total > maxBytes && days.length > 1) { const d = days.shift(); await rm(join(root, d), { recursive: true, force: true }); removedDays.push(d); total -= sizes.get(d); }
+  let spacingUs = null;
+  if (total > maxBytes && days.length) {
+    const dirs = await keyframeDirs(join(root, days[0]));
+    for (let every = baseSpacingUs; total > maxBytes && every < 86400e6;) {
+      every *= 2; spacingUs = every;
+      for (const dir of dirs) {
+        const ctx = JSON.parse(await readFile(join(dir, 'context.json'), 'utf8').catch(() => 'null'));
+        for (const n of (await readdir(dir).catch(() => [])).filter(x => /^\d+\.kf$/.test(x))) {
+          const at = Number(n.slice(0, -3));
+          if (!ctx || (at - ctx.fromUs) % spacingUs !== 0) { const p = join(dir, n), s = (await stat(p).catch(() => ({ size: 0 }))).size; await unlink(p).catch(() => {}); total -= s; }
+        }
+      }
+    }
+    if (total > maxBytes) { await rm(join(root, days[0]), { recursive: true, force: true }); removedDays.push(days[0]); total = 0; }
+  }
+  return { totalBytes: total, removedDays, spacingUs };
+}
+/** Retention: remove the derived files of recording days that no longer exist (pruned or deleted). */
+export async function pruneDerived(store, rawDays) {
+  const root = derivedRoot(store); if (!root) return [];
+  const keep = new Set(rawDays), removed = [];
+  for (const d of (await readdir(root).catch(() => [])).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x))) if (!keep.has(d)) { await rm(join(root, d), { recursive: true, force: true }); removed.push(d); }
+  return removed;
+}

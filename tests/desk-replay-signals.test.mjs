@@ -10,7 +10,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import v8 from 'node:v8';
 import { Market } from '../server/desk/market.mjs';
 import { idleCloseUs } from '../server/desk/signals.mjs';
-import { H13, A, temp, recordLines, deskFor, shutdown } from './helpers/replay-fixtures.mjs';
+import { H13, A, temp, recordLines, deskWithoutKeyframes as deskFor, shutdown } from './helpers/replay-fixtures.mjs'; // in-memory / per-replay checkpoints only (persisted keyframes: desk-replay-keyframes.test.mjs)
 
 const MS = 1e3, S = 1e6;
 const T0 = H13 + 600 * S; // 13:10:00.000 UTC, a multiple of 50 ms

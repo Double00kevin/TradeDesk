@@ -54,8 +54,10 @@ export async function recordSimulated(root, { corrections = 0 } = {}) {
 export async function allLines(root, key, fromUs, toUs) { const out = []; for await (const l of readRange(root, 'sim', key, fromUs, toUs)) out.push(l); return out; }
 
 export function deskFor(runtime) { return new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none' }); }
+/** A test desk that never writes or uses persisted keyframes (for tests of the in-memory and per-replay checkpoint paths themselves). */
+export function deskWithoutKeyframes(runtime) { const d = deskFor(runtime); d.settings.replayKeyframes = false; return d; }
 /** Close a test desk's replays and wait for its pending saved-replay writes (before deleting its folder). */
-export async function shutdown(...desks) { for (const d of desks) { for (const r of d.replays.values()) { clearTimeout(r.durableTimer); await r.durableWrite; r.session.close(); } await d.replayWrites; } }
+export async function shutdown(...desks) { for (const d of desks) { for (const r of d.replays.values()) { clearTimeout(r.durableTimer); await r.durableWrite; await r.keyframeWrite; r.session.close(); } await d.replayWrites; } }
 /** A desk window over the public message protocol: call(op, fields) → the reply. */
 export function client(desk) {
   const waiting = new Map(); let rid = 0;
