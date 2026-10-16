@@ -123,11 +123,6 @@ export class Tape {
   }
 }
 
-/** The observed print of tape row i: its source time and, for a corrected row, its original values. */
-function observed(tape, i) {
-  const o = tape.originals.get(i);
-  return [tape.lateSource.get(i) ?? tape.time[i], o ? o[1] : tape.tick[i], o ? o[2] : tape.size[i], o ? o[3] : tape.side[i]];
-}
 /** A subset of `sizes` (indices) summing exactly to `target`, or null (bounded search). */
 function subsetSum(sizes, target) {
   if (sizes.length > 64 || target > 200000) return null;
@@ -167,24 +162,39 @@ function subsetSum(sizes, target) {
 export function planHistory(rows, tape, index) {
   const before = index > 0 ? tape.time[index - 1] : -Infinity;
   const after = index < tape.length ? tape.time[index] : Infinity;
-  const groups = new Map(), keyOf = (t, tick, side) => t + ':' + tick + ':' + side, place = new Map(); // place: time:tick → { history: side → qty, tape: side → qty }
+  // Groups by (time, tick, side) and quantities by (time, tick), in nested maps keyed by the values themselves: Map keys
+  // match these numbers exactly as the earlier 'time:tick:side' string keys did, without building strings for every
+  // history row and every tape row (item 5, Oct 16: a fifth of a cold Oct 12 seek). groups: time → tick → side → group;
+  // place: time → tick → { history: side → qty, tape: side → qty }; list: the groups in first-appearance order.
+  const groups = new Map(), place = new Map(), list = [];
+  let minT = Infinity, maxT = -Infinity;
   rows.forEach((h, order) => {
     if (h[0] > after) return;
-    const k = keyOf(h[0], h[1], h[3]); let g = groups.get(k);
-    if (!g) groups.set(k, g = { time: h[0], tick: h[1], side: h[3], history: [], tape: [] });
+    let byTick = groups.get(h[0]); if (!byTick) groups.set(h[0], byTick = new Map());
+    let bySide = byTick.get(h[1]); if (!bySide) byTick.set(h[1], bySide = new Map());
+    let g = bySide.get(h[3]); if (!g) { bySide.set(h[3], g = { time: h[0], tick: h[1], side: h[3], history: [], tape: [] }); list.push(g); }
     g.history.push([h, order]);
-    const p = h[0] + ':' + h[1]; if (!place.has(p)) place.set(p, { history: new Map(), tape: new Map() });
-    const q = place.get(p).history; q.set(h[3], (q.get(h[3]) || 0) + h[2]);
+    let atTime = place.get(h[0]); if (!atTime) place.set(h[0], atTime = new Map());
+    let p = atTime.get(h[1]); if (!p) atTime.set(h[1], p = { history: new Map(), tape: new Map() });
+    p.history.set(h[3], (p.history.get(h[3]) || 0) + h[2]);
+    if (h[0] < minT) minT = h[0]; if (h[0] > maxT) maxT = h[0];
   });
-  if (groups.size) for (let i = 0; i < tape.length; i++) {
-    const [t, tick, size, side] = observed(tape, i), p = place.get(t + ':' + tick);
+  // The tape's observed prints: a row's source time (a late print's own, kept in lateSource) and, for a corrected row, its
+  // original values. A row's observed time is never after its placed time, so rows placed before the earliest history
+  // time cannot match: the scan starts at the first row placed at or after it.
+  if (list.length) for (let i = lowerBound(tape, minT); i < tape.length; i++) {
+    const t = tape.lateSource.get(i) ?? tape.time[i];
+    if (t < minT || t > maxT) continue;
+    const atTime = place.get(t); if (!atTime) continue;
+    const o = tape.originals.get(i), tick = o ? o[1] : tape.tick[i], p = atTime.get(tick);
     if (!p) continue;
+    const size = o ? o[2] : tape.size[i], side = o ? o[3] : tape.side[i];
     p.tape.set(side, (p.tape.get(side) || 0) + size);
-    const g = groups.get(keyOf(t, tick, side)); if (g) g.tape.push(size);
+    const g = groups.get(t).get(tick).get(side); if (g) g.tape.push(size);
   }
   const inserts = []; let ambiguous = 0, sideConflicts = 0;
   const sum = a => a.reduce((x, y) => x + y, 0);
-  for (const g of groups.values()) {
+  for (const g of list) {
     const missing = sum(g.history.map(([h]) => h[2])) - sum(g.tape);
     if (missing <= 0) continue;
     const left = [...g.history];
@@ -193,15 +203,16 @@ export function planHistory(rows, tape, index) {
     if (sum(left.map(([h]) => h[2])) === missing) keep = left;
     else { const pick = subsetSum(left.map(([h]) => h[2]), missing); ambiguous++; if (pick) keep = pick.sort((a, b) => a - b).map(j => left[j]); }
     if (!keep) continue;
-    const p = place.get(g.time + ':' + g.tick); let surplus = 0;
+    const p = place.get(g.time).get(g.tick); let surplus = 0;
     for (const [side, qty] of p.tape) if (side !== g.side) surplus += Math.max(0, qty - (p.history.get(side) || 0));
     sideConflicts += Math.min(surplus, sum(keep.map(([h]) => h[2])));
     const position = g.time <= before ? Math.min(upperBound(tape, g.time), index) : index;
     for (const [h, order] of keep) inserts.push([position, h, order]);
   }
   inserts.sort((a, b) => a[0] - b[0] || a[1][0] - b[1][0] || a[2] - b[2]);
-  return { inserts: inserts.map(([position, h]) => [position, h]), ambiguous, sideConflicts, groups: groups.size };
+  return { inserts: inserts.map(([position, h]) => [position, h]), ambiguous, sideConflicts, groups: list.length };
 }
+function lowerBound(tape, t) { let lo = 0, hi = tape.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (tape.time[mid] < t) lo = mid + 1; else hi = mid; } return lo; }
 function upperBound(tape, t) { let lo = 0, hi = tape.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (tape.time[mid] <= t) lo = mid + 1; else hi = mid; } return lo; }
 
 /**

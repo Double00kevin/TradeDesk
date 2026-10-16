@@ -333,7 +333,10 @@ export class Market {
     let rows = window.rows, down = 0, up = 0;
     for (let i = 1; i < rows.length; i++) { if (rows[i][0] < rows[i - 1][0]) down++; else if (rows[i][0] > rows[i - 1][0]) up++; }
     if (down > up || (down === up && this.source === 'rithmic')) rows = rows.slice().reverse(); // one time only: no direction to see; Rithmic's is newest first
-    rows = rows.map((r, i) => [r, i]).sort((a, b) => a[0][0] - b[0][0] || a[1] - b[1]).map(x => x[0]);
+    // Stable sort by time: rows already in time order (the usual case after the reversal) are left as they are.
+    let ordered = rows.length === 0 || rows[0][0] === rows[0][0];
+    for (let i = 1; ordered && i < rows.length; i++) if (!(rows[i][0] >= rows[i - 1][0])) ordered = false;
+    if (!ordered) rows = rows.map((r, i) => [r, i]).sort((a, b) => a[0][0] - b[0][0] || a[1] - b[1]).map(x => x[0]);
     const index = Math.min(window.index, this.tape.length);
     const plan = planHistory(rows, this.tape, index);
     const { count, blocks, shift } = this.tape.insertMany(plan.inserts);
