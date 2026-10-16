@@ -1,7 +1,37 @@
 <a id="oct10-resume"></a>
-## Current status — October 15, 2026
+## Current status — October 16, 2026
 
 **STATUS: PARTIAL — current desk implemented with bounded offline evidence; the full agreed scope is incomplete.** Start with `TradeDesk.cmd` ([RUNBOOK](RUNBOOK.md#oct10-launch-stop)). Scope: [PROJECT](PROJECT.md#oct10-scope); defaults: [DECISIONS](DECISIONS.md#oct10-shared-host-decision); protocol/methods: [LIVE_PROTOCOL](docs/LIVE_PROTOCOL.md).
+
+**Committed — replay performance checkpoint (October 16, Kevin-approved; commits 85b6f5f and aece386, not pushed):**
+- **Replay signal determinism (item 2).** Replayed sweep groups now close on recorded receive time: the first 50 ms flush boundary strictly after the last print + 25 ms. Iceberg pruning runs on the same tick. The live path is unchanged; its golden output is byte-identical. Two cold Oct 12 replays with desk timers on are now identical in every state component; before, published NQ sweeps differed between runs. Durable replay checkpoints are now format v2; v1 files are refused and the position is rebuilt by replay. [Report](docs/handoff/2026-10-16-item2-replay-signal-time.md) · [why the first proposal was stopped](docs/handoff/2026-10-16-signal-determinism-stop.md).
+- **Persisted keyframes and seek index (item 4).**
+  - A gzip restart-point seek index (`server/desk/seek-index.mjs`, format 2). It handles the multi-member hour files of older recordings and lives under `runtime/live-store-derived/`, never in a recording folder.
+  - Per-instrument keyframes (`server/desk/keyframes.mjs`), written behind after a pause, step or seek. They are keyed by replay context and `REPLAY_ENGINE_VERSION` 1, which a lock test fingerprints. They stay within the D3 budget (15% of `recorder.maxGB`) and are pruned with their recording days.
+  - Headless Oct 12 acceptance (12 CME instruments, seek to 16:58:00.604):
+
+    | Seek | Before | After |
+    |---|---|---|
+    | First replay, cold | — | 56.8 s |
+    | Second replay of the range | 56.8 s (cold) | **9.3 s** |
+    | Keyframe seeks | — | **0.69 s / 1.30 s** |
+    | Exact reopen without a durable checkpoint | ~58 s (full rebuild) | **4.2 s** |
+
+  - Every resumed state is identical to the cold one in every component. The write-behind's maximum event-loop delay was 97.9 ms.
+  - Reports: [step 1 sizes](docs/handoff/2026-10-16-item4-step1-fullday-keyframe-sizes.md) · [step 2 seek index](docs/handoff/2026-10-16-item4-step2-seek-index.md) · [step 3 keyframes](docs/handoff/2026-10-16-item4-step3-keyframes.md) · [step 4 acceptance](docs/handoff/2026-10-16-item4-step4-acceptance.md).
+- **Gates.**
+  - `node --test`: 558 tests, 549 pass. The 9 failures are the pre-existing guarded legacy failures.
+  - `tsc`: 0 errors.
+  - Python: 227 tests, with the pre-existing `test_rithmic_live` identity failure.
+  - Three existing replay tests now build their desk with keyframes off (`deskWithoutKeyframes`); no assertion changed.
+- **Not accepted / open:**
+  - Headless only: no Windows desk or browser acceptance.
+  - Keyframe density is limited by the 512 MB in-memory checkpoint cap.
+  - The 100 ms event-loop margin is narrow for large late-day states.
+  - D2(b) (per-instrument session seed) is not implemented.
+  - Item 5 (engine hot spots `sampleHeat`, `mergeHistory`, `TV`: 63% of a cold seek) is approved but not started.
+- **Planning record:** [DeepCharts gap analysis](docs/handoff/2026-10-16-deepcharts-gap-analysis.md) · [replay store spec](docs/handoff/2026-10-16-replay-store-spec.md) · [P0 seek measurement](docs/handoff/2026-10-16-p0-seek-measurement.md) · [seek-index spike](docs/handoff/2026-10-16-p3a-seek-index-spike.md) · [keyframe plan](docs/handoff/2026-10-16-keyframe-persistence-plan.md).
+- **Evidence (ignored runtime, not in Git):** `runtime/claude-evidence/p0/`, `runtime/claude-evidence/p3a-spike/` and `runtime/claude-evidence/item4/`, each with a `SHA256SUMS` file.
 
 **Development stopped at Kevin's request; commit preparation only.** The installed checkpoint includes profile layouts (VP-LAY), delivered from GPT's corrected patch `53e1135553477ae02b2bd4a07ca8ded629828108ab78c6ad9a4e4a2669e48a49`, plus all earlier delivered layers. The latest recorded installed gates are type/build pass and focused 168/168; no new tests/builds or process/provider actions were run for closeout. The master checklist remains 95 feature rows and 39 E-study records; no requirement or acceptance state is being marked complete by this snapshot. F15.05/E13 stays UNRESOLVED.
 
