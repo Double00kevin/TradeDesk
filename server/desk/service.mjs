@@ -27,6 +27,8 @@ import { splitKey, decimalsFor } from '../../src/core/instrument.mjs';
 export const FLUSH_MS = 50, HEAT_MS = 250, STATUS_MS = 1000;
 export const CHECKPOINT_BASE_US = 300e6; // replay checkpoints every 5 minutes of replay time (spacing doubles under the memory cap)
 export const FORWARD_JUMP_US = 60e6; // a forward seek resumes from a kept checkpoint at least this far ahead of the position
+/** On-disk replay checkpoint format. 2: replay order-flow signals run on recorded receive time (Oct 16); 1 is refused. */
+export const DURABLE_CHECKPOINT_VERSION = 2;
 const MAX_CLIENT_BACKLOG = 32 * 1024 * 1024;
 
 const DEFAULT_SETTINGS = {
@@ -693,10 +695,11 @@ export class DeskService {
       const id = r.ids[i], market = from ? Market.restore(from.states[i]) : new Market(key, { depth: true, mbo: true, includeConditionTrades: this.settings.includeConditionTrades, heatHalfWindow: this.settings.heatHalfWindow });
       Object.assign(market, { id, source: r.opts.source, replayClock: () => session.clockUs / 1000, replayPosition: () => ({ lines: session.lines, clockUs: session.clockUs }), correctionSupport: 'replay of ' + r.opts.source + ': ' + (CORRECTION_SUPPORT[r.opts.source] || 'not supplied') });
       if (!from) market.sessionStart = session.firstUs; // a restored market keeps its own (it may have rolled to a later session)
+      market.useReplayTime(); // order-flow signals on recorded receive time, not the wall clock (SignalEngine.replayTime)
       this.markets.set(id, market); markets.set(key, market);
     }
-    session.onLine((key, line) => this.replayLine(markets.get(key))(line));
-    session.onGrid(ms => { for (const market of markets.values()) market.sampleHeat(ms); });
+    session.onLine((key, line, fast, receiveUs) => { const market = markets.get(key); market.replayTime(receiveUs); this.replayLine(market)(line); });
+    session.onGrid(ms => { for (const market of markets.values()) { market.replayTime(ms * 1000); market.sampleHeat(ms); } });
     session.onCheckpoint(CHECKPOINT_BASE_US, position => this.takeCheckpoint(r, session, position));
     r.session = session; r.markets = markets;
     r.checkpoints ??= []; r.checkpointBytes ??= 0; r.checkpointEvery ??= CHECKPOINT_BASE_US;
@@ -787,7 +790,7 @@ export class DeskService {
   async writeDurableCheckpoint(r, captured = this.captureCheckpoint(r)) {
     const { position, speed, identity } = captured;
     const states = captured.states.map(toPortable);
-    const body = gzipSync(serialize({ version: 1, group: r.group, source: r.opts.source, keys: r.opts.keys, fromUs: r.opts.fromUs, toUs: r.opts.toUs, speed, position, identity, states }), { level: 1 });
+    const body = gzipSync(serialize({ version: DURABLE_CHECKPOINT_VERSION, group: r.group, source: r.opts.source, keys: r.opts.keys, fromUs: r.opts.fromUs, toUs: r.opts.toUs, speed, position, identity, states }), { level: 1 });
     const path = this.checkpointPath(r.group), temp = path + '.' + randomUUID() + '.tmp';
     try { await mkdir(join(this.runtime, 'desk', 'replay-checkpoints'), { recursive: true }); await this.writeCheckpointFile(temp, body); await rename(temp, path); }
     catch (e) { await unlink(temp).catch(() => {}); throw Error('Replay checkpoint could not be written (' + (e.code || e.message) + ')'); }
@@ -799,7 +802,9 @@ export class DeskService {
     try { raw = await readFile(this.checkpointPath(saved.group)); } catch (e) { if (e.code === 'ENOENT') throw Error('no checkpoint on disk'); throw Error('checkpoint unreadable (' + (e.code || e.message) + ')'); }
     let cp; try { cp = deserialize(gunzipSync(raw)); } catch { throw Error('checkpoint damaged'); }
     const p = cp?.position;
-    const same = cp?.version === 1 && cp.group === saved.group && cp.source === saved.source && JSON.stringify(cp.keys) === JSON.stringify(saved.keys) && cp.fromUs === saved.fromUs && cp.toUs === saved.toUs
+    // Version 1 states hold replay signal groups stamped with the wall clock (before Oct 16): rebuilt by replay instead.
+    if (cp?.version === 1) throw Error('checkpoint written before replay signals followed recorded time (older format): rebuilt by replay');
+    const same = cp?.version === DURABLE_CHECKPOINT_VERSION && cp.group === saved.group && cp.source === saved.source && JSON.stringify(cp.keys) === JSON.stringify(saved.keys) && cp.fromUs === saved.fromUs && cp.toUs === saved.toUs
       && p && p.lines === saved.lines && p.clockUs === saved.clockUs && p.lastUs === saved.lastUs && p.nextGridUs === saved.nextGridUs && Array.isArray(cp.states) && cp.states.length === saved.keys.length;
     if (!same) throw Error('checkpoint is for a different position');
     const change = await verifyReadIdentity(join(this.runtime, 'live-store'), cp.source, cp.identity); if (change) throw Error(change);

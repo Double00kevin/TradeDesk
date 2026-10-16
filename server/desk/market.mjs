@@ -88,6 +88,10 @@ export class Market {
   /** Instrument reference data from this market's source (REF): labelled with that source — sim, rithmic or a replay's recorded source. */
   setReference(ref) { this.inst = makeInstrument(this.inst.exchange, this.inst.symbol, { ...ref, source: this.source || 'unknown source' }); }
   tick(price) { return toTick(this.inst, price); }
+  /** Replay markets: order-flow signals follow recorded receive time (SignalEngine.replayTime). */
+  useReplayTime() { this.signals.useReplayTime(); }
+  /** Replay: the recorded receive time of the next line, or a heat-grid time (µs). */
+  replayTime(receiveUs) { this.signals.replayTime(receiveUs, this.stats.lastTime); }
 
   // ---- protocol ------------------------------------------------------------------------------
   /** Apply one bridge message (array). Returns true if it changed client-visible state. */
@@ -495,7 +499,7 @@ export class Market {
     const heatFrom = Math.max(this.flushedFine, this.fine.base);
     const heat = this.fine.end > heatFrom ? this.fine.columns.slice(heatFrom - this.fine.base) : [];
     this.flushedFine = this.fine.end;
-    this.signals.idle(this.stats.lastTime);
+    if (!this.signals.replay) this.signals.idle(this.stats.lastTime); // a replay's signals run on recorded time (replayTime), never on this wall-clock timer
     const signals = this.signals.drain();
     if (from === to && !book.length && !mbo.length && !heat.length && !signals.length && !this.statsDirty && !this.bboDirty && !this.newLate.length) return null;
     const out = { key: this.key, from, trades: from < to ? this.tape.encode(from, to) : null, book, mbo, heat, heatFrom };

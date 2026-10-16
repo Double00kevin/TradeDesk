@@ -21,6 +21,10 @@ const HIST = 4096;
 const HIST_KEEP = 128; // size changes kept per signal (see resize)
 
 export const SIGNAL_DEFAULTS = { sweepLevels: 3, absorptionWindowUs: 10e6, absorption: 'auto', absorptionFactor: 4, absorptionFloor: 25, icebergMinFilled: 2, keep: 4000 };
+/** Live: the desk flushes every 50 ms and an aggressive order idle for more than 25 ms is closed (idle). Replay emulates both (replayTime). */
+export const FLUSH_US = 50e3, IDLE_US = 25e3;
+/** The first flush (a multiple of FLUSH_US) strictly more than IDLE_US after `lastUs`: when live would close an idle group. */
+export const idleCloseUs = lastUs => (Math.floor((lastUs + IDLE_US) / FLUSH_US) + 1) * FLUSH_US;
 
 export class SignalEngine {
   constructor(options = {}) {
@@ -32,6 +36,31 @@ export class SignalEngine {
     this.hist = new Uint32Array(HIST); this.histN = 0; // aggressive order sizes
     this.counts = { iceberg: 0, sweep: 0, absorption: 0 };
     this.now = 0; // latest data time seen (µs): when a signal becomes known
+    // Replay only (see replayTime): { receiveUs: recorded receive time of the line being applied, flushedUs: last emulated
+    // flush boundary run }. null live: live stamps groups with the wall clock and is closed by the desk's flush timer.
+    this.replay = null;
+  }
+  /** Switch this engine to replay time (once; a restored replay engine keeps its own position). */
+  useReplayTime() { this.replay ??= { receiveUs: null, flushedUs: null }; }
+  /**
+   * Replay only: the recorded receive time of the line about to be applied (or a heat-grid time, after every line at or
+   * before it). Live, the desk's 50 ms wall-clock flush closes an aggressive order idle for more than 25 ms and prunes
+   * order state (idle). A replay runs much faster than the wall clock and in arbitrary wall-clock steps, so doing that on
+   * the wall clock made replayed sweeps depend on scheduling (P0, Oct 16). Here those flushes run on the recorded
+   * receive-time axis instead — at every multiple of 50 ms up to `receiveUs`, before the line — a pure function of the
+   * recording, so a replay publishes the same signals however fast it runs and however it reached a position.
+   * `lastTradeUs` is the market's stats.lastTime, the value live passes to idle() at its flushes.
+   */
+  replayTime(receiveUs, lastTradeUs) {
+    const r = this.replay; if (!r) return;
+    const boundary = Math.floor(receiveUs / FLUSH_US) * FLUSH_US; // newest flush at or before this time
+    if (r.flushedUs == null) r.flushedUs = boundary; // nothing to close or prune before the first line
+    else if (boundary > r.flushedUs) {
+      if (this.group && idleCloseUs(this.group.arrived) <= boundary) this.finishGroup();
+      this.pruneOrders(lastTradeUs); // the same at every flush in between: the value it is given does not change between lines
+      r.flushedUs = boundary;
+    }
+    r.receiveUs = receiveUs;
   }
   /** p-th percentile of aggressive order size so far (sizes ≥ 4095 share the top bucket). */
   percentile(p) {
@@ -87,8 +116,9 @@ export class SignalEngine {
     const key = aggressorId ? 'a' + aggressorId : side ? 't' + time + ':' + side : '';
     if (this.group && this.group.key !== key) this.finishGroup();
     if (key) {
-      if (!this.group) this.group = { key, time, side, first: tick, last: tick, lo: tick, hi: tick, size: 0, prints: 0, ticks: new Set(), high: extremes.high, low: extremes.low, arrived: performance.now() };
-      const g = this.group; g.size += size; g.prints++; g.last = tick; g.ticks.add(tick); if (tick < g.lo) g.lo = tick; if (tick > g.hi) g.hi = tick; g.arrived = performance.now();
+      const arrived = this.replay ? this.replay.receiveUs : performance.now(); // replay: recorded receive time (µs); live: wall clock (ms)
+      if (!this.group) this.group = { key, time, side, first: tick, last: tick, lo: tick, hi: tick, size: 0, prints: 0, ticks: new Set(), high: extremes.high, low: extremes.low, arrived };
+      const g = this.group; g.size += size; g.prints++; g.last = tick; g.ticks.add(tick); if (tick < g.lo) g.lo = tick; if (tick > g.hi) g.hi = tick; g.arrived = arrived;
     }
     if (!side) return;
     // --- iceberg via passive order id
@@ -141,9 +171,12 @@ export class SignalEngine {
       this.emit('sweep', g.time, g.last, g.side, g.size, { from: g.first, to: g.last, levels: g.ticks.size, prints: g.prints, stopRun });
     }
   }
-  /** Called on every flush: close an aggressive order that has stopped printing; prune state. */
+  /** Called on every live flush: close an aggressive order that has stopped printing; prune state. (Replay: replayTime.) */
   idle(nowUs) {
     if (this.group && performance.now() - this.group.arrived > 25) this.finishGroup();
+    this.pruneOrders(nowUs);
+  }
+  pruneOrders(nowUs) {
     if (this.orders.size > 20000) for (const [id, r] of this.orders) if (nowUs - r.last > 120e6 && !r.signal || nowUs - r.last > 900e6) this.orders.delete(id);
   }
   drain() { const out = []; for (const id of this.dirty) { const s = this.byId.get(id); if (s) out.push(s); } this.dirty.clear(); return out; }

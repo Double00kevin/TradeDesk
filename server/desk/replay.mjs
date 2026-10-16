@@ -58,7 +58,7 @@ export class ReplaySession {
    */
   onCheckpoint(everyUs, fn) { this.checkpointUs = everyUs; this.checkpointListeners.add(fn); return () => this.checkpointListeners.delete(fn); }
   position(atUs) { return { atUs, clockUs: atUs, firstUs: this.firstUs, lines: this.lines, consumed: [...this.consumed], lastUs: this.lastUs, nextGridUs: atUs + this.gridUs }; }
-  /** fn(key, message, fast) for each recorded message, in merged order. */
+  /** fn(key, message, fast, receiveUs) for each recorded message, in merged order (receiveUs: its recorded receive time). */
   onLine(fn) { this.lineListeners.add(fn); return () => this.lineListeners.delete(fn); }
   /** fn(timeMs, fast) at each heat-sampling grid time, after every event at or before it. */
   onGrid(fn) { this.gridListeners.add(fn); return () => this.gridListeners.delete(fn); }
@@ -139,7 +139,7 @@ export class ReplaySession {
       const line = this.pending[i], t = line[0];
       if (t > untilUs || emitted >= maxEvents) break;
       this.fireGrids(t, fast, false); // grid times strictly before this event: all earlier events are in
-      for (const fn of this.lineListeners) fn(this.keys[i], line.slice(1), fast);
+      for (const fn of this.lineListeners) fn(this.keys[i], line.slice(1), fast, t);
       this.lastUs = t; this.lines++; this.consumed[i]++; emitted++;
       if (this.positions[i] < this.buffers[i].length) this.pending[i] = this.buffers[i][this.positions[i]++]; else await this.refill(i);
       if (++sinceYield >= 20000) { sinceYield = 0; await new Promise(r => setImmediate(r)); } // let a newer seek supersede this one
