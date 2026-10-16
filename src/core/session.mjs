@@ -36,8 +36,22 @@ export function localToUtc(year, month, day, hour, minute, zone) {
   for (let i = 0; i < 3; i++) guess = Date.UTC(year, month - 1, day, hour, minute) - zoneOffset(guess, zone) * 60000;
   return guess;
 }
-/** Start (UTC ms) of the trading session containing `ms` for the exchange. */
+/**
+ * Start (UTC ms) of the trading session containing `ms` for the exchange. The result is the same for every instant of one
+ * UTC minute (sessions open on whole minutes and zone offsets are whole minutes), and timestamps mostly arrive in time
+ * order, so the last result per exchange is kept for its minute: computing it takes several Intl time-zone conversions
+ * (about 35 µs), which was most of the cost of an exchange-volume update in replay (item 5, Oct 16).
+ */
+const lastStart = new Map(); // exchange → [UTC minute, session start]
 export function sessionStart(exchange, ms = Date.now()) {
+  const minute = Math.floor(ms / 60000), hit = lastStart.get(exchange);
+  if (hit && hit[0] === minute) return hit[1];
+  const start = computeSessionStart(exchange, ms);
+  lastStart.set(exchange, [minute, start]);
+  return start;
+}
+/** sessionStart without the per-minute reuse (the computation itself). */
+export function computeSessionStart(exchange, ms) {
   const s = sessionFor(exchange), p = parts(ms, s.zone);
   let day = p.day;
   let start = localToUtc(p.year, p.month, day, s.openHour, s.openMinute, s.zone);
