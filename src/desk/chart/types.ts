@@ -1,0 +1,77 @@
+import type { BarSpec } from '../bars';
+import { defaultTpoSettings, type TpoSettings } from '../tpo';
+
+export type FootprintMode = 'bidask' | 'delta' | 'volume' | 'profile';
+export type ChartStyle = 'candles' | 'footprint' | 'bars' | 'line' | 'heatmap';
+export type PaneStudy = 'volume' | 'delta' | 'cvd' | 'trades' | 'deltaPct' | 'speed' | 'spread' | `study:${string}`;
+export type ProfileColumn = 'session' | 'visible' | 'delta' | 'book' | 'tpo' | 'htf' | 'gex';
+export type DrawingType = 'hline' | 'hray' | 'trend' | 'ray' | 'vline' | 'rect' | 'fib' | 'text' | 'measure' | 'vprange';
+
+export type Drawing = {
+  id: string; type: DrawingType; points: { time: number; tick: number }[];
+  color: string; width: number; dash: number; text?: string; extend?: boolean; locked?: boolean;
+};
+
+export type StudyConfig = { id: string; type: string; enabled: boolean; settings: Record<string, any> };
+
+export type ChartConfig = {
+  spec: BarSpec;
+  style: ChartStyle;
+  footprint: { mode: FootprintMode; rowTicks: number | 'auto'; colorBy: 'delta' | 'volume' | 'none'; imbalanceRatio: number; imbalanceMin: number; showPoc: boolean; showImbalance: boolean; showCandle: boolean; stacked: number };
+  heatmap: { enabled: boolean; contrast: number; opacity: number };
+  bubbles: { enabled: boolean; threshold: number | 'auto'; scale: number; showText: boolean };
+  /** Server-detected order-flow signals (our implementation, unvalidated). */
+  signals: { enabled: boolean; iceberg: boolean; sweep: boolean; absorption: boolean; minSize: number };
+  /** Draw price alerts for this market as lines. */
+  alertLines: boolean;
+  studies: StudyConfig[];
+  panes: { study: PaneStudy; height: number }[];
+  profiles: { column: ProfileColumn; width: number }[];
+  /** TPO column: period length (minutes from the session open), letters or blocks, observed or range-filled prices (../tpo.ts). */
+  tpo: TpoSettings;
+  stats: { enabled: boolean; rows: string[] };
+  autoScale: boolean;
+  /** The manual price view (auto scale off): top tick and pixels per tick, restored with the layout. */
+  scaleView?: { top: number; tickPx: number };
+  timeZone: 'exchange' | 'local' | 'UTC';
+  historyDays: number;
+  /** Drawings of the instrument currently shown (prices are that instrument's ticks). */
+  drawings: Drawing[];
+  /** Drawings kept per instrument key ("EXCHANGE:SYMBOL") for the other instruments this chart has shown. */
+  drawingsByMarket: Record<string, Drawing[]>;
+  showGrid: boolean;
+  rightMargin: number;
+  /** 'eth': VWAP/CVD reset at the session open; 'rth': also reset at the regular-hours open and close. */
+  sessionMode: 'eth' | 'rth';
+  /** Options gamma levels: source 'auto' (Schwab chains — QQQ/SPY projected onto NQ/ES — else options on the future), 'schwab' or 'cme'. */
+  gex: { enabled: boolean; mode: 'auto' | 'schwab' | 'cme'; concentrations: boolean; pockets: boolean; zeroDte: boolean };
+};
+
+/**
+ * Move the shown drawings to their instrument's slot and take out the next instrument's.
+ * Keys are "EXCHANGE:SYMBOL" (null = no instrument). Returns the drawings to show next;
+ * `byMarket` is updated in place. Empty lists are not stored.
+ */
+export function swapDrawings(byMarket: Record<string, Drawing[]>, current: Drawing[], fromKey: string | null, toKey: string | null): Drawing[] {
+  if (fromKey === toKey) return current;
+  if (fromKey) { if (current.length) byMarket[fromKey] = current; else delete byMarket[fromKey]; }
+  const next = toKey ? byMarket[toKey] || [] : [];
+  if (toKey) delete byMarket[toKey];
+  return next;
+}
+
+export function defaultChartConfig(): ChartConfig {
+  return {
+    spec: { kind: 'time', seconds: 60 }, style: 'candles',
+    footprint: { mode: 'bidask', rowTicks: 'auto', colorBy: 'delta', imbalanceRatio: 3, imbalanceMin: 5, showPoc: true, showImbalance: true, showCandle: true, stacked: 3 },
+    heatmap: { enabled: false, contrast: 1, opacity: 0.9 },
+    bubbles: { enabled: false, threshold: 'auto', scale: 1, showText: true },
+    signals: { enabled: false, iceberg: true, sweep: true, absorption: true, minSize: 0 }, alertLines: true,
+    studies: [{ id: 'vwap-1', type: 'vwap', enabled: true, settings: { bands: [1, 2], showBands: true } }],
+    panes: [{ study: 'volume', height: 0.16 }],
+    profiles: [{ column: 'session', width: 90 }], tpo: defaultTpoSettings(),
+    stats: { enabled: false, rows: ['volume', 'delta', 'deltaPct', 'trades', 'cotHigh', 'cotLow'] },
+    autoScale: true, timeZone: 'exchange', historyDays: 3, drawings: [], drawingsByMarket: {}, showGrid: true, rightMargin: 80, sessionMode: 'eth',
+    gex: { enabled: false, mode: 'auto', concentrations: true, pockets: true, zeroDte: true },
+  };
+}

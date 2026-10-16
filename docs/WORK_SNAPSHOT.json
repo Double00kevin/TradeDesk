@@ -1,0 +1,114 @@
+{
+  "capturedUtc": "2026-10-16T00:41:37.8739191Z",
+  "state": "development stopped; preparing installed source for commit; no commit or push",
+  "head": "d3ad2ae50e9253dda493a841573d4ed7bc784afb",
+  "installedThrough": "profile layouts (playouts), GPT-corrected package",
+  "installedPatchSha256": "53e1135553477ae02b2bd4a07ca8ded629828108ab78c6ad9a4e4a2669e48a49",
+  "latestRecordedChecks": "type check/build pass; focused 168/168; no new tests or builds during closeout",
+  "pending": {
+    "name": "profile scopes",
+    "state": "staged, unreviewed, not installed",
+    "path": "runtime/claude-staging/pscopes/",
+    "patchSha256": "9aa11c21d15f78b73fd40f4ec5fb865847194cf843d78d3e5c8550e5043f7d79",
+    "tarSha256": "a9043efd9f4bee2424b0647fb44d967b99dabff129c5171db370d41e9c676e9f",
+    "recordedChecks": "Claude reports 175/175 in staging; not independently reviewed or rerun for closeout",
+    "documentationBaseline": "Original STATUS and PROJECT are in the archive before-closeout path; reconcile documentation hunks if resuming"
+  },
+  "scope": {
+    "authority": "PROJECT.md",
+    "featureRows": 95,
+    "studyRecords": 39,
+    "groups": "1/2/3 retained",
+    "fillModel": "F15.05/E13 UNRESOLVED",
+    "completion": "not complete; no acceptance claim"
+  },
+  "localArchive": {
+    "path": "runtime/closeout-20261016T003938Z/work-artifacts.tgz",
+    "bytes": 26864842,
+    "sha256": "57099c6af0fb3f6f1f02562dd34211b2378650fb840bbfadbdc7b46d0a61f8d7",
+    "members": 1174,
+    "inventory": "runtime/closeout-20261016T003938Z/artifact-inventory.json",
+    "inventorySha256": "368d4305517379df72a6aba9a7b041550b7e0d139c7d68e98ec76f09e6cf1975"
+  },
+  "preservation": {
+    "archived": "cumulative staged packages/manifests, pending profile-scopes source delta, delivery original backups/records/helpers, discussion entries and review summaries/results",
+    "retainedInPlaceOutsideGit": "all original runtime evidence, recordings, screenshots, layouts, tools and staging environments; no deletion",
+    "excludedFromCommit": "runtime/, dist/, node_modules/, SDK/build artifacts, credentials and provider/login state",
+    "portability": "This local archive is outside Git; copy it separately if moving the project. The Git commit will not contain ignored runtime data."
+  },
+  "deliveryLayers": [
+    {
+      "directory": "composite-r2-20261014T215932Z",
+      "state": "validated",
+      "patchSha256": "3e97ca4727b5c0622ce3518cecd2a3067a526888347c1d61a68b04d487613e38",
+      "record": "runtime/delivery/composite-r2-20261014T215932Z/delivery-record.json"
+    },
+    {
+      "directory": "deepdelta-r2-20261014T210846Z",
+      "state": "validated",
+      "patchSha256": "4125336bbf8c9669b805de366636d1ad0918e315f5e617b545de0efbff2a3d82",
+      "record": "runtime/delivery/deepdelta-r2-20261014T210846Z/delivery-record.json"
+    },
+    {
+      "directory": "fix12b-20261014T200428Z",
+      "state": "validated",
+      "patchSha256": null,
+      "record": "runtime/delivery/fix12b-20261014T200428Z/delivery-record.json"
+    },
+    {
+      "directory": "ib-r2-20261015T011131Z",
+      "state": "validated",
+      "patchSha256": "ba91d6d703c1388c6425a5fd120d74e4fb7d5a179067b4f4df728f5a70f90236",
+      "record": "runtime/delivery/ib-r2-20261015T011131Z/delivery-record.json"
+    },
+    {
+      "directory": "ibext-r2-20261015T192513Z",
+      "state": "validated",
+      "patchSha256": "1a4336b21e12f3906bab3fbbf24136f7c980ff2ae2f0d1c8eb81538247a70412",
+      "record": "runtime/delivery/ibext-r2-20261015T192513Z/delivery-record.json"
+    },
+    {
+      "directory": "playouts-20261015T233549Z",
+      "state": "validated",
+      "patchSha256": "53e1135553477ae02b2bd4a07ca8ded629828108ab78c6ad9a4e4a2669e48a49",
+      "record": "runtime/delivery/playouts-20261015T233549Z/delivery-record.json"
+    },
+    {
+      "directory": "plevels2-20261015T225100Z",
+      "state": "validated",
+      "patchSha256": "caf9a80339ff3c798eeadb5bca12dc3912d86d1450df7fb8d7e0fd9f2ae2eb9d",
+      "record": "runtime/delivery/plevels2-20261015T225100Z/delivery-record.json"
+    },
+    {
+      "directory": "session-r2-20261015T172545Z",
+      "state": "validated",
+      "patchSha256": "58411ba0c723643200603cbdd7d5b49cf57c9dfe112517b92c6b438664097194",
+      "record": "runtime/delivery/session-r2-20261015T172545Z/delivery-record.json"
+    },
+    {
+      "directory": "split-r2-20261015T161659Z",
+      "state": "validated",
+      "patchSha256": "65c6c89a46319ee44150a43ff6684e9235cbd524e5a765ffa4361db038463ff6",
+      "record": "runtime/delivery/split-r2-20261015T161659Z/delivery-record.json"
+    },
+    {
+      "directory": "tpo-r2-20261014T224210Z",
+      "state": "validated",
+      "patchSha256": "c3ed3a10e1752e23ddc7b83bf37698620fee10d6900b9cc2a5a675a16643e6ea",
+      "record": "runtime/delivery/tpo-r2-20261014T224210Z/delivery-record.json"
+    },
+    {
+      "directory": "tposcope-20261015T202355Z",
+      "state": "validated",
+      "patchSha256": "c41cb81832d0898682b0dba769572e5f5977c9dbc71f971804a4a7df662fba9c",
+      "record": "runtime/delivery/tposcope-20261015T202355Z/delivery-record.json"
+    },
+    {
+      "directory": "va-r2-20261015T015151Z",
+      "state": "validated",
+      "patchSha256": "30f02db46041e2d8bce7a2f89c66a3556b362338c4b134fab06497fd4b526a0e",
+      "record": "runtime/delivery/va-r2-20261015T015151Z/delivery-record.json"
+    }
+  ],
+  "resume": "Only resume on Kevin instruction. Do not apply the pending package or start processes under an earlier prompt."
+}

@@ -1,0 +1,1665 @@
+// Canvas chart: candles / footprint / bars / line, liquidity heatmap, big-trade bubbles,
+// studies, lower panes, per-bar stats grid, right-side profile columns and drawings.
+// X is bar-index space (variable-duration bars supported); Y is the instrument tick grid.
+
+import { Bar, BarBuilder, historyBars, specLabel } from '../bars';
+import type { MarketStore, GexResult } from '../store';
+import { HeatCursor } from '../../core/heatmap.mjs';
+import { formatTick, formatVolume, toTick } from '../../core/instrument.mjs';
+import { segmentStart, exchangeClock, tradingDate } from '../../core/session.mjs';
+import { historyEndS } from './history';
+import { vwapConfig, anchorToUs } from '../../core/vwap.mjs';
+import { theme, rgba, rangeColor, heatLut, onTheme } from '../theme';
+import { barQuality, vwap, ema, sma, cvd, profile, finishProfile, imbalances, bigTrades, barStats, higherTimeframe, sessionBucket, unfinished, imbalanceZones, unfinishedLevels, type Profile, type BigTrade } from '../studies';
+import { tpoLoadedFrom, tpoLevels, type TpoLevels, tpoScopeProfile, tpoKeyInfo, TPO_KEY_BASE, tpoDigest, tpoValueArea, readTpoSettings, tpoSplit, tpoSplitWindow, tpoSplitDigest, type TpoResult, type TpoValueArea, type TpoSplitColumn, type TpoWindow, type TpoScoped, type TpoUnit, type TpoNote } from '../tpo';
+import { profileLayout, variantRows, variantValue, variantMax, readLayoutSettings, layoutDigest, type DrawnProfile, type VariantRow, type LayoutNote } from '../profiles';
+import { sessionLevels, nakedLevels, volumeNodes, readLevelSettings, type LevelsCache, type NakedKind, type LevelNote } from '../levels';
+import { computeIb, ibDigest, readIbSettings, parseIbMultiples, ibExtensions, ibExtensionsDigest, type IbResult } from '../ib';
+import type { ChartConfig, Drawing, DrawingType } from './types';
+import { frameLoop } from '../frame';
+import { renderInfo, type RenderInfo } from '../render-info';
+import { fitScale, initialManualScale } from './scale';
+import { computeStudy, STUDYLIB, needsPriceInput } from '../../core/studylib.mjs';
+import { syncStudyPanes, libPlace, libInputUnit, libDisplayValues, deepDeltaConfig, STUDY_DEFS } from './study-defs';
+import { deepDelta } from '../../core/deepdelta.mjs';
+
+/** Input series of a study-library study from bar values (src: close/open/high/low/hl2/hlc3/ohlc4/volume/delta/trades). */
+export function chartSource(bars: Bar[], src: string): (number | null)[] {
+  return bars.map(b => src === 'hl2' ? (b.high + b.low) / 2 : src === 'hlc3' ? (b.high + b.low + b.close) / 3 : src === 'ohlc4' ? (b.open + b.high + b.low + b.close) / 4 : src === 'delta' ? (b.noAggressor ? null : b.delta) : (b as any)[src] ?? null);
+}
+/** Outputs of an overlay study that are not prices (drawn in no price line). */
+const NOT_PRICE = new Set(['trend', 'dir', 'slope', 'adr']);
+
+type Rect = { x: number; y: number; w: number; h: number };
+type Layout = { width: number; height: number; plot: Rect; axis: Rect; time: Rect; panes: Rect[]; stats: Rect | null; profiles: Rect[] };
+
+const AXIS_W = 66, TIME_H = 22, STAT_ROW = 15, FONT = '11px "Segoe UI", system-ui, sans-serif', FONT_SMALL = '10px "Segoe UI", system-ui, sans-serif';
+const STAT_LABELS: Record<string, string> = { volume: 'ΣV', delta: 'ΔV', deltaPct: 'Δ%', trades: 'Trades', duration: 'Time', maxDelta: 'ΔMax', minDelta: 'ΔMin', cotHigh: 'COT H', cotLow: 'COT L', buy: 'Buy', sell: 'Sell' };
+const PANE_LABELS: Record<string, string> = { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed (updates/s)', spread: 'Spread (ticks, mean per bar)' };
+
+export type ChartHost = { requestHistory: (store: MarketStore, days: number, seconds: number, endS: number) => Promise<any[]>; onConfig: (c: ChartConfig) => void; onCrosshair?: (time: number | null) => void; alertLevels?: () => { tick: number; label: string }[]; markers?: () => { time: number; tick: number; side: number; label: string; color?: string }[]; gex?: () => GexResult | null };
+
+/** Where the TPO column's parts were last drawn: the newest slice's split / combined areas and every slice (scope "multiple"). */
+type TpoGeom = {
+  split: null | { x: number; w: number; x0: number; cell: number; from: number; count: number; hidden: number; n: number };
+  combined: null | { x: number; w: number };
+  units: { x: number; w: number; i: number; split: TpoGeom['split']; combined: TpoGeom['combined'] }[];
+};
+export class Chart {
+  readonly canvas = document.createElement('canvas');
+  readonly overlay = document.createElement('canvas');
+  readonly readout = document.createElement('div');
+  readonly tooltip = document.createElement('div');
+  private ctx: CanvasRenderingContext2D; private octx: CanvasRenderingContext2D;
+  store: MarketStore | null = null;
+  private builder: BarBuilder; private history: Bar[] = []; bars: Bar[] = [];
+  private seenVersion = -1; private seenResets = -1; private seenHeat = -1; private seenSignals = -1; private historyKey = ''; private seenSession = -1;
+  view = { rightIndex: 0, spacing: 8, top: 0, tickPx: 4, follow: true };
+  layout!: Layout;
+  private dpr = 1; private dirty = true; private overlayDirty = true; private raf = 0; private disposed = false;
+  private hover: { x: number; y: number } | null = null;
+  private drag: any = null;
+  tool: DrawingType | null = null; private draft: Drawing | null = null; selected: string | null = null;
+  private undo: Drawing[][] = []; private redo: Drawing[][] = [];
+  private lut = heatLut(theme()); private offTheme: () => void;
+  private cache: { bubbles?: { from: number; to: number; list: BigTrade[] }; sessionProfile?: Profile; sessionProfileVersion?: number; studies?: any; tpo?: { key: string; scoped: TpoScoped | null } } = {};
+  /** Per-bar TPO contributions (unchanged bars are not recomputed each frame). */
+  private tpoMemo = new WeakMap<Bar, any>();
+  /** Where the TPO column's parts were last drawn (split columns and combined profile): used by the hover. */
+  private tpoGeom: TpoGeom = { split: null, combined: null, units: [] };
+  private tpoSplitCache = new WeakMap<TpoResult, TpoSplitColumn[]>();
+  crosshairTime: number | null = null;
+  /** Time (µs) shown by another chart in the same link group; drawn as a vertical line when this chart is not hovered. */
+  private linkedTime: number | null = null; private emittedTime: number | null = null;
+
+  constructor(public root: HTMLElement, public config: ChartConfig, private host: ChartHost) {
+    root.classList.add('chart-root');
+    this.canvas.className = 'chart-canvas'; this.overlay.className = 'chart-overlay';
+    this.readout.className = 'chart-readout'; this.tooltip.className = 'chart-tooltip';
+    root.append(this.canvas, this.overlay, this.readout, this.tooltip);
+    this.ctx = this.canvas.getContext('2d')!; this.octx = this.overlay.getContext('2d')!;
+    this.builder = new BarBuilder(config.spec);
+    this.offTheme = onTheme(t => { this.lut = heatLut(t); this.dirty = true; });
+    this.bindEvents();
+    this.stopLoop = frameLoop(root, () => { if (!this.disposed) this.frame(); }); // follows the chart between windows (frame.ts)
+  }
+  private stopLoop: () => void;
+  dispose() { this.disposed = true; this.offTheme(); this.stopLoop(); this.root.replaceChildren(); }
+
+  // ---- data ----------------------------------------------------------------------------------
+  /**
+   * A new store (instrument switch): follow the latest bar, footprint spacing on the first data. keepView — the SAME
+   * instrument of a replay that replaced this one (a reopened replay; workspace.rebindReplays): the data is rebuilt from
+   * the new store, but the horizontal view is the user's — zoom (bar spacing), follow choice and, when not following, the
+   * time at the right edge — and is kept (GPT FIX10 review, finding 2). The price scale follows the existing rules
+   * (auto, or the saved manual view).
+   */
+  setStore(store: MarketStore | null, opts: { keepView?: boolean } = {}) {
+    const keep = !!opts.keepView;
+    this.keepSpacing = keep;
+    this.anchor = keep && !this.view.follow && this.bars.length ? this.timeAnchor() : keep ? this.anchor : null;
+    this.store = store; this.scaleReady = false; this.seenResets = -1; this.history = []; this.historyKey = '';
+    if (!keep) this.view.follow = true;
+    this.rebuild();
+  }
+  /** Same-instrument retarget: the time at the right edge (bar start) and the offset from that bar, kept until the new data holds it. */
+  private anchor: { t: number; d: number } | null = null; private keepSpacing = false; private historySettled = true;
+  private timeAnchor() { const i = Math.max(0, Math.min(this.bars.length - 1, Math.floor(this.view.rightIndex))); return { t: this.bars[i].start, d: this.view.rightIndex - i }; }
+  /** Place the kept right-edge time in the rebuilt bars. Final once the bars reach back to it (or no more history comes). */
+  private placeAnchor(historyPending: boolean) {
+    const a = this.anchor; if (!a || !this.bars.length || this.view.follow) { if (this.view.follow) this.anchor = null; return; }
+    let lo = 0, hi = this.bars.length - 1; // last bar starting at or before the anchor time
+    if (this.bars[0].start > a.t) { this.view.rightIndex = a.d; if (!historyPending) this.anchor = null; this.dirty = true; return; }
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (this.bars[m].start <= a.t) lo = m; else hi = m - 1; }
+    this.view.rightIndex = lo + a.d; this.anchor = null; this.dirty = true;
+  }
+  setConfig(patch: Partial<ChartConfig>) {
+    const specChanged = patch.spec && JSON.stringify(patch.spec) !== JSON.stringify(this.config.spec);
+    this.config = { ...this.config, ...patch };
+    if (patch.tpo) this.config.tpo = readTpoSettings(patch.tpo).settings; // a template or caller may carry an older/malformed value
+    if (patch.autoScale === false && this.scaleReady) this.rememberScale(); // turned off: the current view is the manual one
+    if (patch.autoScale === true) this.config.scaleView = undefined;
+    if (specChanged) { this.history = []; this.historyKey = ''; this.rebuild(); this.view.follow = true; }
+    // Panes, profile columns and the stats grid change the layout even when the size does not.
+    if (patch.studies) this.config.panes = syncStudyPanes(this.config.panes, this.config.studies); // a study-library study shown in a pane gets its own pane
+    if (patch.panes || patch.profiles || patch.stats || patch.studies) this.layoutStale = true;
+    this.cache = {}; this.dirty = true; this.host.onConfig(this.config);
+  }
+  private layoutStale = false;
+  private rebuild() {
+    this.builder = new BarBuilder(this.config.spec, this.store?.sessionStart || 0);
+    this.seenVersion = -1; this.cache = {}; this.dirty = true;
+    this.levelCaches.clear(); this.layoutGeom = []; // owned by the bars being replaced (another instrument, a snapshot after corrections, another bar type)
+  }
+  private syncData() {
+    const s = this.store; if (!s?.ready) return false;
+    if (s.resets !== this.seenResets) {
+      const first = this.seenResets === -1; this.seenResets = s.resets; this.seenSession = s.sessionStart; this.rebuild(); this.requestHistory();
+      if (first && this.config.style === 'footprint' && !this.keepSpacing) this.view.spacing = 96;
+      this.keepSpacing = false;
+    }
+    if (s.sessionStart !== this.seenSession) { this.seenSession = s.sessionStart; this.requestHistory(); } // same session open: same key, no request
+    if (s.version === this.seenVersion) return s.heatVersion !== this.seenHeat;
+    this.seenVersion = s.version;
+    const before = this.bars.length;
+    const changed = this.builder.update(s.tape);
+    if (changed || this.bars.length === 0) this.combine();
+    if (this.view.follow && this.bars.length !== before) this.view.rightIndex = this.bars.length - 1 + this.marginBars();
+    else if (this.anchor) this.placeAnchor(this.historyKey !== '' && !this.historySettled);
+    if (changed) this.cache.bubbles = undefined;
+    return true;
+  }
+  private combine() {
+    const live = this.builder.bars, first = live.length ? live[0].start : Infinity;
+    this.bars = this.history.filter(b => b.start < first).concat(live);
+    this.cache.sessionProfile = undefined; this.cache.studies = undefined;
+  }
+  private requestHistory() {
+    const s = this.store; if (!s || this.config.spec.kind !== 'time' || this.config.historyDays <= 0) return;
+    const seconds = (this.config.spec as any).seconds as number; if (seconds % 60 !== 0 && seconds < 86400) return;
+    // History ends at the open of the store's session. A replay store holds a seed (its first recorded
+    // event, replay.firstUs) until the first print establishes the session, so the seed is taken to its
+    // session's open; when the session changes (first print in a later session, a roll) history is
+    // requested again for the new session (Oct 12: a fresh replay asked for 3 days before firstUs,
+    // a reopened one for 3 days before the session open; 288 vs 1,380 ES history minutes).
+    const endS = historyEndS(String(s.inst?.exchange || ''), s.sessionStart);
+    const key = s.id + '|' + seconds + '|' + this.config.historyDays + '|' + endS; if (key === this.historyKey) return; this.historyKey = key; this.historySettled = false;
+    void this.host.requestHistory(s, this.config.historyDays, seconds, endS).then(rows => {
+      if (this.historyKey !== key || !this.store) return;
+      this.history = historyBars(rows, this.store.inst.tickSize, seconds, this.store.sessionStart);
+      const before = this.bars.length; this.combine(); this.historySettled = true;
+      if (this.anchor) this.placeAnchor(false); else this.view.rightIndex += this.bars.length - before;
+      this.dirty = true;
+    }).catch(() => { if (this.historyKey === key) { this.historySettled = true; if (this.anchor) this.placeAnchor(false); } /* history optional */ });
+  }
+
+  // ---- geometry ------------------------------------------------------------------------------
+  private computeLayout(width: number, height: number): Layout {
+    const profilesW = this.config.profiles.reduce((n, p) => n + p.width, 0);
+    const statsH = this.config.stats.enabled ? this.config.stats.rows.length * STAT_ROW + 2 : 0;
+    const panesH = this.config.panes.map(p => Math.max(40, Math.round(height * p.height)));
+    const plotH = Math.max(60, height - TIME_H - statsH - panesH.reduce((a, b) => a + b, 0));
+    const plotW = Math.max(60, width - AXIS_W - profilesW);
+    const plot = { x: 0, y: 0, w: plotW, h: plotH };
+    let y = plotH; const panes = panesH.map(h => { const r = { x: 0, y, w: plotW, h }; y += h; return r; });
+    const stats = statsH ? { x: 0, y, w: plotW, h: statsH } : null; y += statsH;
+    let px = plotW + AXIS_W; const profiles = this.config.profiles.map(p => { const r = { x: px, y: 0, w: p.width, h: plotH }; px += p.width; return r; });
+    return { width, height, plot, axis: { x: plotW, y: 0, w: AXIS_W, h: plotH }, time: { x: 0, y, w: plotW, h: TIME_H }, panes, stats, profiles };
+  }
+  x(i: number) { return this.layout.plot.w - (this.view.rightIndex - i) * this.view.spacing - this.view.spacing / 2; }
+  indexAt(x: number) { return Math.round(this.view.rightIndex - (this.layout.plot.w - this.view.spacing / 2 - x) / this.view.spacing); }
+  y(tick: number) { return (this.view.top - tick) * this.view.tickPx; }
+  tickAt(y: number) { return this.view.top - y / this.view.tickPx; }
+  private barIndexAtTime(t: number) {
+    let lo = 0, hi = this.bars.length - 1;
+    if (hi < 0 || t < this.bars[0].start) return -1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (this.bars[mid].start <= t) lo = mid; else hi = mid - 1; }
+    return lo;
+  }
+  private barDuration(i: number) {
+    const s = this.config.spec;
+    if (s.kind === 'time') return s.seconds * 1e6;
+    const next = this.bars[i + 1];
+    return next ? next.start - this.bars[i].start : Math.max(1, (this.store?.tape.length ? this.store.tape.time[this.store.tape.length - 1] : this.bars[i].end) - this.bars[i].start + 1e6);
+  }
+  xForTime(t: number) {
+    const i = this.barIndexAtTime(t);
+    if (i < 0) return this.x(0) - this.view.spacing / 2;
+    const f = Math.min(1, Math.max(0, (t - this.bars[i].start) / this.barDuration(i)));
+    return this.x(i) - this.view.spacing / 2 + f * this.view.spacing;
+  }
+  /** Start of the bar under x (null outside the bars). */
+  barStartForX(x: number): number | null {
+    const i = Math.floor(this.view.rightIndex - (this.layout.plot.w - this.view.spacing / 2 - x) / this.view.spacing + 0.5);
+    return i >= 0 && i < this.bars.length ? this.bars[i].start : null;
+  }
+  timeForX(x: number) {
+    const raw = this.view.rightIndex - (this.layout.plot.w - this.view.spacing / 2 - x) / this.view.spacing + 0.5;
+    const i = Math.floor(raw), f = raw - i;
+    if (!this.bars.length) return Date.now() * 1000;
+    if (i < 0) return this.bars[0].start;
+    if (i >= this.bars.length) { const last = this.bars.length - 1; return this.bars[last].start + (i - last + f) * this.barDuration(last); }
+    return this.bars[i].start + f * this.barDuration(i);
+  }
+  private visibleRange() { const a = Math.max(0, Math.floor(this.view.rightIndex - this.layout.plot.w / this.view.spacing) - 1), b = Math.min(this.bars.length - 1, Math.ceil(this.view.rightIndex) + 1); return [a, b]; }
+  /** Manual scale: whether the view has been set for this instrument (restored, fitted once, or fitted by auto scale). */
+  private scaleReady = false;
+  private autoscale() {
+    if (!this.bars.length || (!this.config.autoScale && this.scaleReady)) return;
+    const [a, b] = this.visibleRange(); let hi = -Infinity, lo = Infinity;
+    for (let i = a; i <= b; i++) { const bar = this.bars[i]; if (bar.high > hi) hi = bar.high; if (bar.low < lo) lo = bar.low; }
+    if (!isFinite(hi)) { const last = this.store?.last; if (last == null) return; hi = last + 10; lo = last - 10; }
+    const h = this.layout.plot.h; if (!(h > 0)) return;
+    const v = this.config.autoScale ? fitScale(hi, lo, h) : initialManualScale(this.config.scaleView, hi, lo, h);
+    this.view.tickPx = v.tickPx; this.view.top = v.top; this.scaleReady = true;
+    if (!this.config.autoScale) this.rememberScale();
+  }
+  /** Keep the manual view in the config, so a restored layout reopens at the same prices. */
+  private rememberScale() { if (!this.config.autoScale) this.config.scaleView = { top: this.view.top, tickPx: this.view.tickPx }; }
+  private rowTicks() {
+    const r = this.config.footprint.rowTicks;
+    if (r !== 'auto') return Math.max(1, r);
+    // Pick the smallest row size that keeps rows at least 13 px tall.
+    for (const n of [1, 2, 4, 5, 8, 10, 20, 25, 40, 50, 100, 200, 500, 1000]) if (n * this.view.tickPx >= 13) return n;
+    return 1000;
+  }
+
+  // ---- frame ---------------------------------------------------------------------------------
+  private frame() {
+    const w = this.root.clientWidth, h = this.root.clientHeight;
+    if (!w || !h) return;
+    const dpr = (this.root.ownerDocument.defaultView || window).devicePixelRatio || 1;
+    if (!this.layout || this.layoutStale || this.layout.width !== w || this.layout.height !== h || dpr !== this.dpr) {
+      this.layoutStale = false;
+      this.dpr = dpr;
+      for (const c of [this.canvas, this.overlay]) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); c.style.width = w + 'px'; c.style.height = h + 'px'; }
+      this.layout = this.computeLayout(w, h); this.dirty = true; this.overlayDirty = true;
+    }
+    if (this.syncData()) this.dirty = true;
+    if (this.store && this.store.heatVersion !== this.seenHeat) { this.seenHeat = this.store.heatVersion; if (this.config.heatmap.enabled || this.config.style === 'heatmap' || this.config.panes.some(p => p.study === 'speed' || p.study === 'spread')) this.dirty = true; }
+    if (this.store && this.store.signalsVersion !== this.seenSignals) { this.seenSignals = this.store.signalsVersion; if (this.config.signals?.enabled) this.dirty = true; }
+    if (this.dirty) {
+      this.dirty = false; this.overlayDirty = true; this.render(); this.updateReadout();
+      const s = this.store, v = this.view;
+      this.rendered = renderInfo(s, this.rendered, { top: v.top, bottom: v.top - this.layout.plot.h / v.tickPx, tickPx: v.tickPx, bars: this.bars.length, autoScale: this.config.autoScale, last: s?.last ?? null,
+        spacing: v.spacing, rightIndex: v.rightIndex, rightTime: this.bars[Math.max(0, Math.min(this.bars.length - 1, Math.floor(v.rightIndex)))]?.start ?? null, follow: v.follow });
+    }
+    if (this.overlayDirty) { this.overlayDirty = false; this.renderOverlay(); }
+  }
+  invalidate() { this.dirty = true; }
+  /** The last completed draw (render-info.ts). */
+  rendered: RenderInfo | null = null;
+
+  // ---- rendering -----------------------------------------------------------------------------
+  private render() {
+    const ctx = this.ctx, t = theme(), L = this.layout;
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.fillStyle = t.chartBg; ctx.fillRect(0, 0, L.width, L.height);
+    this.canvas.dataset.markers = String(this.host.markers?.().length ?? 0); // analysis markers this chart was given (read by the browser checks)
+    if (!this.store?.ready) { ctx.fillStyle = t.textDim; ctx.font = FONT; ctx.fillText(this.store ? 'Loading ' + this.store.id.split('|')[1] + '…' : 'Choose an instrument', 12, 20); return; }
+    this.autoscale();
+    const [a, b] = this.visibleRange();
+    ctx.save(); ctx.beginPath(); ctx.rect(L.plot.x, L.plot.y, L.plot.w, L.plot.h); ctx.clip();
+    if (this.config.heatmap.enabled || this.config.style === 'heatmap') this.drawHeat();
+    if (this.config.showGrid) this.drawGrid(a, b);
+    this.drawSessionBreaks(a, b);
+    this.drawStudies(a, b, 'under');
+    if (this.config.style === 'footprint' && this.view.spacing >= 18) this.drawFootprint(a, b);
+    else if (this.config.style === 'footprint') this.drawCandles(a, b);
+    else if (this.config.style === 'bars') this.drawOhlc(a, b);
+    else if (this.config.style === 'line') this.drawLine(a, b);
+    else if (this.config.style === 'candles') this.drawCandles(a, b);
+    else if (this.config.style === 'heatmap') this.drawLine(a, b, true);
+    this.drawStudies(a, b, 'over');
+    if (this.config.bubbles.enabled) this.drawBubbles(a, b);
+    if (this.config.signals?.enabled) this.drawSignals();
+    if (this.config.gex?.enabled) this.drawGex();
+    if (this.config.alertLines !== false) this.drawAlertLines();
+    this.drawMarkers();
+    this.drawDrawings();
+    this.drawLastPrice();
+    ctx.restore();
+    this.drawPriceAxis();
+    this.drawTimeAxis(a, b);
+    L.panes.forEach((r, i) => this.drawPane(r, this.config.panes[i].study, a, b));
+    if (L.stats) this.drawStats(L.stats, a, b);
+    this.tpoGeom = { split: null, combined: null, units: [] }; // set again by the TPO column when it is drawn
+    L.profiles.forEach((r, i) => this.drawProfile(r, this.config.profiles[i].column, a, b));
+    this.drawTpoLines();
+    // Separators
+    ctx.strokeStyle = t.panelBorder; ctx.lineWidth = 1; ctx.beginPath();
+    ctx.moveTo(L.plot.w + 0.5, 0); ctx.lineTo(L.plot.w + 0.5, L.height);
+    for (const r of [...L.panes, ...(L.stats ? [L.stats] : []), L.time]) { ctx.moveTo(0, r.y + 0.5); ctx.lineTo(L.plot.w, r.y + 0.5); }
+    for (const r of L.profiles) { ctx.moveTo(r.x + 0.5, 0); ctx.lineTo(r.x + 0.5, r.h); }
+    ctx.stroke();
+  }
+  private drawGrid(a: number, b: number) {
+    const ctx = this.ctx, t = theme(), L = this.layout, step = this.priceStep();
+    ctx.strokeStyle = t.grid; ctx.lineWidth = 1; ctx.beginPath();
+    const top = Math.floor(this.view.top / step) * step;
+    for (let k = top; this.y(k) < L.plot.h; k -= step) { const y = Math.round(this.y(k)) + 0.5; ctx.moveTo(0, y); ctx.lineTo(L.plot.w, y); }
+    for (const [x] of this.timeTicks(a, b)) { ctx.moveTo(Math.round(x) + 0.5, 0); ctx.lineTo(Math.round(x) + 0.5, L.plot.h); }
+    ctx.stroke();
+  }
+  private priceStep() {
+    const minPx = 26; const inst = this.store!.inst;
+    for (const m of [1, 2, 4, 5, 10, 20, 25, 40, 50, 100, 200, 250, 400, 500, 1000, 2000, 2500, 5000, 10000, 20000, 50000, 100000]) {
+      // Prefer round price steps (e.g. whole points) when the tick is fractional.
+      if (m * this.view.tickPx >= minPx && (Math.abs(m * inst.tickSize * 1e6 - Math.round(m * inst.tickSize) * 1e6) < 1 || m * inst.tickSize < 1)) return m;
+    }
+    return 100000;
+  }
+  // Session boundaries are whole minutes, so results are memoised per minute (Intl lookups are slow).
+  private sessionMemo = new Map<string, number>();
+  private memoSegment(start: number, mode: 'eth' | 'rth') {
+    const exchange = this.store!.inst.exchange, minute = Math.floor(start / 60e6), key = exchange + mode + minute;
+    let v = this.sessionMemo.get(key);
+    if (v === undefined) { if (this.sessionMemo.size > 200000) this.sessionMemo.clear(); v = segmentStart(exchange, minute * 60e3, mode); this.sessionMemo.set(key, v!); }
+    return v!;
+  }
+  /** Trading-session start (ms) of a bar start (µs): breaks, prior-day levels. */
+  private sessionOf = (start: number) => this.memoSegment(start, 'eth');
+  /** Reset segment for VWAP / CVD / session profile: whole session, or RTH split when configured. */
+  private segmentOf = (start: number) => this.memoSegment(start, this.config.sessionMode === 'rth' ? 'rth' : 'eth');
+  private drawSessionBreaks(a: number, b: number) {
+    if (this.config.spec.kind === 'time' && (this.config.spec as any).seconds >= 86400) return;
+    const ctx = this.ctx, t = theme(); ctx.strokeStyle = rgba(t.textDim, 0.35); ctx.setLineDash([3, 4]); ctx.beginPath();
+    // A view whose left edge is past the last bar (zoomed or panned beyond the data) draws no bars: a > b, and bars[a - 1]
+    // may not exist (it threw on every frame and blanked the chart; found in the FIX11 normal-UI run).
+    if (a > b) { ctx.setLineDash([]); return; }
+    let prev = a > 0 ? this.sessionOf(this.bars[a - 1].start) : NaN;
+    for (let i = a; i <= b; i++) { const s = this.sessionOf(this.bars[i].start); if (s !== prev && !Number.isNaN(prev)) { const x = Math.round(this.x(i) - this.view.spacing / 2) + 0.5; ctx.moveTo(x, 0); ctx.lineTo(x, this.layout.plot.h); } prev = s; }
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+  private drawCandles(a: number, b: number) {
+    const ctx = this.ctx, t = theme(), sp = this.view.spacing, bw = Math.max(1, Math.min(sp * 0.72, sp - 1));
+    for (let i = a; i <= b; i++) {
+      const bar = this.bars[i]; if (!bar.trades && !bar.history) continue;
+      const up = bar.close >= bar.open, x = this.x(i);
+      ctx.fillStyle = up ? t.wickUp : t.wickDown;
+      const yh = this.y(bar.high + 0.5), yl = this.y(bar.low - 0.5);
+      ctx.fillRect(Math.round(x) - 0.5, yh, 1, yl - yh);
+      const yo = this.y(bar.open + (up ? -0.5 : 0.5)), yc = this.y(bar.close + (up ? 0.5 : -0.5));
+      ctx.fillStyle = up ? t.candleUp : t.candleDown;
+      ctx.fillRect(Math.round(x - bw / 2), Math.min(yo, yc), Math.max(1, Math.round(bw)), Math.max(1, Math.abs(yc - yo)));
+    }
+  }
+  private drawOhlc(a: number, b: number) {
+    const ctx = this.ctx, t = theme(), sp = this.view.spacing; ctx.lineWidth = 1;
+    for (let i = a; i <= b; i++) {
+      const bar = this.bars[i]; const x = Math.round(this.x(i)) + 0.5, up = bar.close >= bar.open;
+      ctx.strokeStyle = up ? t.candleUp : t.candleDown; ctx.beginPath();
+      ctx.moveTo(x, this.y(bar.high)); ctx.lineTo(x, this.y(bar.low));
+      ctx.moveTo(x - sp * 0.35, this.y(bar.open)); ctx.lineTo(x, this.y(bar.open)); ctx.moveTo(x, this.y(bar.close)); ctx.lineTo(x + sp * 0.35, this.y(bar.close));
+      ctx.stroke();
+    }
+  }
+  private drawLine(a: number, b: number, thin = false) {
+    const ctx = this.ctx, t = theme(); ctx.strokeStyle = thin ? rgba(t.text, 0.8) : t.studyC; ctx.lineWidth = thin ? 1 : 1.5; ctx.beginPath();
+    for (let i = a; i <= b; i++) { const p = [this.x(i), this.y(this.bars[i].close)] as const; if (i === a) ctx.moveTo(...p); else ctx.lineTo(...p); }
+    ctx.stroke();
+  }
+  private drawFootprint(a: number, b: number) {
+    const ctx = this.ctx, t = theme(), fp = this.config.footprint, sp = this.view.spacing, rt = this.rowTicks();
+    const rowPx = rt * this.view.tickPx, colW = Math.max(2, sp - 3), candleW = fp.showCandle && colW > 24 ? 4 : 0;
+    const showText = rowPx >= 9 && colW >= 34, fontPx = Math.max(8, Math.min(12, Math.floor(rowPx - 2)));
+    // Aggregate rows per bar and find scales across the visible range.
+    const grouped: Map<number, [number, number, number]>[] = [];
+    let maxVol = 1, maxDelta = 1;
+    for (let i = a; i <= b; i++) {
+      const g = new Map<number, [number, number, number]>();
+      for (const [tick, r] of this.bars[i].fp) { const key = Math.floor(tick / rt) * rt; let row = g.get(key); if (!row) g.set(key, row = [0, 0, 0]); row[0] += r[0]; row[1] += r[1]; row[2] += r[2]; }
+      for (const r of g.values()) { const v = r[0] + r[1] + r[2]; if (v > maxVol) maxVol = v; const d = Math.abs(r[1] - r[0]); if (d > maxDelta) maxDelta = d; }
+      grouped.push(g);
+    }
+    ctx.textBaseline = 'middle'; ctx.font = fontPx + 'px "Segoe UI", system-ui, sans-serif';
+    for (let i = a; i <= b; i++) {
+      const bar = this.bars[i], g = grouped[i - a], left = this.x(i) - sp / 2 + 1.5, cellX = left + candleW + (candleW ? 1 : 0), cellW = colW - candleW - (candleW ? 1 : 0);
+      if (candleW) {
+        const up = bar.close >= bar.open; ctx.fillStyle = up ? t.candleUp : t.candleDown;
+        const yo = this.y(Math.max(bar.open, bar.close) + 0.5), yc = this.y(Math.min(bar.open, bar.close) - 0.5);
+        ctx.fillRect(left, yo, candleW, Math.max(1, yc - yo));
+        ctx.fillRect(left + candleW / 2 - 0.5, this.y(bar.high + 0.5), 1, this.y(bar.low - 0.5) - this.y(bar.high + 0.5));
+      }
+      const imb = fp.showImbalance ? imbalances(g, fp.imbalanceRatio, fp.imbalanceMin, rt, fp.stacked) : null;
+      let pocKey = 0, pocVol = -1; for (const [k, r] of g) { const v = r[0] + r[1] + r[2]; if (v > pocVol) { pocVol = v; pocKey = k; } }
+      for (const [k, r] of g) {
+        const y0 = this.y(k + rt - 0.5), y1 = this.y(k - 0.5), h = Math.max(1, y1 - y0 - (rowPx > 6 ? 1 : 0));
+        const vol = r[0] + r[1] + r[2], delta = r[1] - r[0];
+        if (fp.mode === 'profile' || fp.mode === 'volume') {
+          const len = cellW * vol / maxVol;
+          if (fp.mode === 'profile') { const sellW = vol ? len * r[0] / vol : 0; ctx.fillStyle = t.profileSell; ctx.fillRect(cellX, y0, sellW, h); ctx.fillStyle = t.profileBuy; ctx.fillRect(cellX + sellW, y0, len - sellW, h); }
+          else { ctx.fillStyle = k === pocKey ? t.poc : t.profileVolume; ctx.globalAlpha = 0.85; ctx.fillRect(cellX, y0, len, h); ctx.globalAlpha = 1; }
+        } else if (fp.colorBy !== 'none') {
+          ctx.fillStyle = fp.colorBy === 'volume' ? rgba(t.profileVolume, 0.12 + 0.75 * vol / maxVol) : rangeColor(t, delta >= 0 ? 'ask' : 'bid', Math.abs(delta) / maxDelta);
+          ctx.fillRect(cellX, y0, cellW, h);
+        }
+        if (showText) {
+          const buyImb = imb?.buy.has(k), sellImb = imb?.sell.has(k);
+          if (fp.mode === 'bidask') {
+            const mid = cellX + cellW / 2;
+            ctx.textAlign = 'right'; ctx.fillStyle = sellImb ? t.imbalanceBid : t.text; ctx.font = (sellImb ? 'bold ' : '') + fontPx + 'px "Segoe UI", system-ui, sans-serif';
+            ctx.fillText(formatVolume(r[0]), mid - 3, (y0 + y1) / 2);
+            ctx.textAlign = 'left'; ctx.fillStyle = buyImb ? t.imbalanceAsk : t.text; ctx.font = (buyImb ? 'bold ' : '') + fontPx + 'px "Segoe UI", system-ui, sans-serif';
+            ctx.fillText(formatVolume(r[1]), mid + 3, (y0 + y1) / 2);
+            ctx.fillStyle = rgba(t.textDim, 0.6); ctx.fillRect(mid - 0.5, y0 + 2, 1, h - 3);
+          } else {
+            ctx.textAlign = 'center'; ctx.fillStyle = fp.mode === 'delta' ? (delta >= 0 ? t.imbalanceAsk : t.imbalanceBid) : t.text; ctx.font = fontPx + 'px "Segoe UI", system-ui, sans-serif';
+            ctx.fillText(fp.mode === 'delta' ? (delta > 0 ? '+' : '') + formatVolume(delta) : formatVolume(vol), cellX + cellW / 2, (y0 + y1) / 2);
+          }
+        } else if (imb && (imb.buy.has(k) || imb.sell.has(k))) {
+          ctx.fillStyle = imb.buy.has(k) ? t.imbalanceAsk : t.imbalanceBid; ctx.fillRect(cellX + cellW - 2, y0, 2, h);
+        }
+        if (fp.showPoc && k === pocKey && fp.mode !== 'volume') { ctx.strokeStyle = t.poc; ctx.lineWidth = 1; ctx.strokeRect(cellX + 0.5, y0 + 0.5, cellW - 1, h - 1); }
+      }
+      if (imb) for (const [lo, hi] of [...imb.stackedBuy, ...imb.stackedSell]) {
+        const buy = imb.stackedBuy.some(s => s[0] === lo && s[1] === hi);
+        ctx.fillStyle = buy ? t.imbalanceAsk : t.imbalanceBid; ctx.fillRect(cellX + cellW + 0.5, this.y(hi + rt - 0.5), 2, this.y(lo - 0.5) - this.y(hi + rt - 0.5));
+      }
+      // Unfinished auction marks
+      const ua = unfinished(bar);
+      if (ua.high || ua.low) { ctx.fillStyle = t.warn; if (ua.high) ctx.fillRect(cellX, this.y(bar.high + 0.5) - 2, cellW, 2); if (ua.low) ctx.fillRect(cellX, this.y(bar.low - 0.5), cellW, 2); }
+    }
+    ctx.textAlign = 'left';
+  }
+  private drawHeat() {
+    const s = this.store!, L = this.layout, cols = this.visibleSpanUs() < 30 * 60e6 && s.fine.length ? s.fine : s.coarse;
+    if (!cols.length) return;
+    const t0 = this.timeForX(0), t1 = this.timeForX(L.plot.w);
+    // Start at the keyframe preceding the visible window.
+    let start = 0, lo = 0, hi = cols.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (cols[mid].t * 1000 <= t0) lo = mid; else hi = mid - 1; }
+    start = lo; while (start > 0 && !cols[start].k) start--;
+    const w = Math.max(1, Math.round(L.plot.w * this.dpr)), h = Math.max(1, Math.round(L.plot.h * this.dpr));
+    const image = this.ctx.createImageData(w, h), px = new Uint32Array(image.data.buffer), lut = this.lut;
+    const lut32 = new Uint32Array(256); for (let i = 0; i < 256; i++) lut32[i] = (lut[i * 4 + 3] << 24) | (lut[i * 4 + 2] << 16) | (lut[i * 4 + 1] << 8) | lut[i * 4];
+    // Pass 1: scale reference (98th percentile of visible sizes).
+    const cursor = new HeatCursor(), sample: number[] = [], topTick = this.tickAt(0), bottomTick = this.tickAt(L.plot.h);
+    for (let i = start; i < cols.length && cols[i].t * 1000 <= t1; i++) {
+      const levels = cursor.apply(cols[i]);
+      if (cols[i].t * 1000 < t0 || i % 3) continue;
+      for (const [tick, [bv, av]] of levels) if (tick <= topTick && tick >= bottomTick) sample.push(bv || av);
+    }
+    if (!sample.length) return;
+    sample.sort((x, y) => x - y);
+    const ref = Math.max(1, sample[Math.floor(sample.length * 0.985)] / Math.max(0.1, this.config.heatmap.contrast));
+    const logRef = Math.log1p(ref);
+    // Pass 2: paint columns.
+    const run = new HeatCursor(), dpr = this.dpr;
+    for (let i = start; i < cols.length; i++) {
+      const col = cols[i], levels = run.apply(col), ct = col.t * 1000;
+      if (ct > t1) break;
+      const next = i + 1 < cols.length ? cols[i + 1].t * 1000 : Date.now() * 1000;
+      if (next < t0) continue;
+      const x0 = Math.max(0, Math.floor(this.xForTime(ct) * dpr)), x1 = Math.min(w, Math.ceil(this.xForTime(Math.min(next, ct + 60e6)) * dpr));
+      if (x1 <= x0) continue;
+      for (const [tick, [bv, av]] of levels) {
+        if (tick > topTick + 1 || tick < bottomTick - 1) continue;
+        const v = bv || av, level = Math.min(255, Math.max(1, Math.round(255 * Math.log1p(v) / logRef)));
+        const y0 = Math.max(0, Math.floor(this.y(tick + 0.5) * dpr)), y1 = Math.min(h, Math.ceil(this.y(tick - 0.5) * dpr));
+        const c = lut32[level];
+        for (let y = y0; y < y1; y++) px.fill(c, y * w + x0, y * w + x1);
+      }
+    }
+    const off = this.heatCanvas || (this.heatCanvas = document.createElement('canvas'));
+    if (off.width !== w || off.height !== h) { off.width = w; off.height = h; }
+    off.getContext('2d')!.putImageData(image, 0, 0);
+    this.ctx.save(); this.ctx.setTransform(1, 0, 0, 1, 0, 0); this.ctx.globalAlpha = this.config.heatmap.opacity; this.ctx.drawImage(off, 0, 0); this.ctx.restore();
+  }
+  private heatCanvas: HTMLCanvasElement | null = null;
+  private visibleSpanUs() { return this.timeForX(this.layout.plot.w) - this.timeForX(0); }
+  private drawBubbles(a: number, b: number) {
+    const s = this.store!, ctx = this.ctx, t = theme(); if (a > b) return;
+    const from = this.bars[a].first >= 0 ? this.bars[a].first : s.tape.lowerBound(this.bars[a].start), to = s.tape.length;
+    let cached = this.cache.bubbles;
+    if (!cached || cached.from !== from || cached.to !== to) cached = this.cache.bubbles = { from, to, list: bigTrades(s.tape, from, to, this.config.bubbles.threshold) };
+    const list = cached.list; if (!list.length) return;
+    const minSize = Math.min(...list.map(o => o.size));
+    ctx.font = FONT_SMALL; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const o of list) {
+      const x = this.xForTime(o.time), y = this.y(o.tick); if (x < -20 || x > this.layout.plot.w + 20) continue;
+      const r = Math.max(3, Math.min(40, 4 * Math.sqrt(o.size / minSize) * this.config.bubbles.scale));
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+      const color = o.side > 0 ? t.bubbleBuy : o.side < 0 ? t.bubbleSell : t.bubbleUnknown; // no aggressor reported: neutral, never a side
+      ctx.fillStyle = rgba(color, 0.35); ctx.fill();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = color; ctx.stroke();
+      if (this.config.bubbles.showText && r >= 9) { ctx.fillStyle = t.text; ctx.fillText(formatVolume(o.size), x, y); }
+    }
+    ctx.textAlign = 'left';
+  }
+  /** Order-flow signal markers: iceberg ◆, sweep ↕ (stop run bold), absorption □ (dashed once broken). */
+  private drawSignals() {
+    const s = this.store!, ctx = this.ctx, t = theme(), cfg = this.config.signals, L = this.layout; if (!s.signals.size || !this.bars.length) return;
+    const t0 = this.timeForX(-20), t1 = this.timeForX(L.plot.w + 20);
+    ctx.font = FONT_SMALL; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    for (const sig of s.signals.values()) {
+      if (sig.time < t0 || sig.time > t1 || sig.size < cfg.minSize || !(cfg as any)[sig.kind]) continue;
+      const x = this.xForTime(sig.time), y = this.y(sig.tick);
+      if (sig.kind === 'iceberg') {
+        const r = Math.max(4, Math.min(11, 3 + Math.sqrt(sig.size) * 0.6));
+        ctx.beginPath(); ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y); ctx.closePath();
+        ctx.fillStyle = rgba(t.signalIceberg, 0.35); ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = t.signalIceberg; ctx.stroke();
+        if (this.view.tickPx >= 6) { ctx.fillStyle = t.signalIceberg; ctx.fillText('ICE ' + formatVolume(sig.size), x + r + 3, y); }
+      } else if (sig.kind === 'sweep') {
+        const y0 = this.y(sig.detail.from), y1 = this.y(sig.detail.to), dir = sig.side > 0 ? -1 : 1;
+        ctx.strokeStyle = t.signalSweep; ctx.fillStyle = t.signalSweep; ctx.lineWidth = sig.detail.stopRun ? 3 : 1.5;
+        ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y1); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x, y1 + dir * 6); ctx.lineTo(x - 4, y1 - dir * 1); ctx.lineTo(x + 4, y1 - dir * 1); ctx.closePath(); ctx.fill();
+        if (sig.detail.stopRun || this.view.tickPx >= 6) ctx.fillText((sig.detail.stopRun ? 'STOP RUN ' : '') + formatVolume(sig.size), x + 6, y1);
+      } else {
+        const r = Math.max(4, Math.min(10, this.view.tickPx / 2 + 2));
+        ctx.strokeStyle = t.signalAbsorption; ctx.lineWidth = 1.5; if (sig.detail.broken) ctx.setLineDash([2, 2]);
+        ctx.strokeRect(x - r, y - r, 2 * r, 2 * r); ctx.setLineDash([]);
+        if (this.view.tickPx >= 6) { ctx.fillStyle = t.signalAbsorption; ctx.fillText('ABS ' + formatVolume(sig.size), x + r + 3, y); }
+      }
+    }
+  }
+  /** Markers from analysis panels (backtest hits, journal executions). */
+  private drawMarkers() {
+    const list = this.host.markers?.() || []; if (!list.length || !this.bars.length) return;
+    const ctx = this.ctx, t = theme(), W = this.layout.plot.w; ctx.font = FONT_SMALL; ctx.textAlign = 'center';
+    for (const m of list) {
+      const x = this.xForTime(m.time); if (x < -10 || x > W + 10) continue;
+      const y = this.y(m.tick), color = m.color || (m.side > 0 ? t.candleUp : m.side < 0 ? t.candleDown : t.studyA);
+      ctx.fillStyle = color; ctx.beginPath();
+      if (m.side > 0) { ctx.moveTo(x, y + 4); ctx.lineTo(x - 5, y + 12); ctx.lineTo(x + 5, y + 12); }
+      else if (m.side < 0) { ctx.moveTo(x, y - 4); ctx.lineTo(x - 5, y - 12); ctx.lineTo(x + 5, y - 12); }
+      else ctx.arc(x, y, 4, 0, Math.PI * 2);
+      ctx.fill();
+      if (m.label && this.view.spacing >= 10) { ctx.textBaseline = m.side < 0 ? 'bottom' : 'top'; ctx.fillText(m.label, x, m.side < 0 ? y - 13 : y + 13); }
+    }
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  }
+  /** Options gamma levels (DeepGamma-style): walls, zero-cross, peak, concentrations, air pockets. */
+  private drawGex() {
+    const g = this.host.gex?.(); if (!g || !g.levels.length) return;
+    const ctx = this.ctx, t = theme(), W = this.layout.plot.w, inst = this.store!.inst, cfg = this.config.gex;
+    const color = (k: string) => k.includes('call_wall') ? t.candleUp : k.includes('put_wall') ? t.candleDown : k.includes('flip') ? t.vwap : k.includes('peak') ? t.studyC : k.includes('call_conc') ? rgba(t.candleUp, 0.6) : k.includes('put_conc') ? rgba(t.candleDown, 0.7) : t.textDim;
+    ctx.font = FONT_SMALL; ctx.textBaseline = 'bottom';
+    const stale = g.status !== 'ok';
+    for (const lv of g.levels) {
+      if (lv.zeroDte && !cfg.zeroDte) continue;
+      if (!cfg.concentrations && lv.kind.includes('_conc_')) continue;
+      if (lv.kind.startsWith('pocket')) {
+        if (!cfg.pockets) continue;
+        const m = /\((.+)–(.+)\)/.exec(lv.label), ratio = lv.source ? lv.price / lv.source : 1;
+        if (m) { const lo = toTick(inst, Number(m[1]) * ratio), hi = toTick(inst, Number(m[2]) * ratio); ctx.fillStyle = rgba(t.textDim, 0.07); ctx.fillRect(0, this.y(hi), W, this.y(lo) - this.y(hi)); }
+        continue;
+      }
+      const tick = toTick(inst, lv.price), y = Math.round(this.y(tick)) + 0.5; if (y < -2 || y > this.layout.plot.h + 2) continue;
+      const major = /^(0dte_)?(call_wall|put_wall|flip|peak)$/.test(lv.kind);
+      ctx.strokeStyle = color(lv.kind); ctx.lineWidth = major ? 1.6 : 1; ctx.globalAlpha = stale ? 0.55 : 1;
+      ctx.setLineDash(lv.zeroDte ? [2, 3] : lv.kind === 'flip_near' ? [6, 4] : major ? [] : [3, 3]);
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); ctx.setLineDash([]);
+      if (major || this.view.tickPx >= 3) { ctx.fillStyle = color(lv.kind); const text = lv.label + ' ' + formatTick(inst, tick); ctx.fillText(text, W - ctx.measureText(text).width - 6, y - 2); }
+      ctx.globalAlpha = 1;
+    }
+    ctx.textBaseline = 'alphabetic';
+  }
+  private drawAlertLines() {
+    const levels = this.host.alertLevels?.() || []; if (!levels.length) return;
+    const ctx = this.ctx, t = theme(); ctx.font = FONT_SMALL; ctx.textBaseline = 'bottom';
+    for (const lv of levels) {
+      const y = Math.round(this.y(lv.tick)) + 0.5; if (y < 0 || y > this.layout.plot.h) continue;
+      ctx.strokeStyle = t.alertLine; ctx.lineWidth = 1; ctx.setLineDash([8, 3, 2, 3]); ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(this.layout.plot.w, y); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = t.alertLine; ctx.fillText('🔔 ' + lv.label, 4, y - 1);
+    }
+    ctx.textBaseline = 'alphabetic';
+  }
+  /** Mean book update rate (from heat columns) per visible bar. */
+  private bookSpeed(a: number, b: number) { return this.heatMean(a, b, 'e').map(v => v ?? 0); }
+  /**
+   * Mean of a heat-column field per visible bar (book speed 'e', spread 's'). null for a bar
+   * with no sample of that field (spread unknown) — never filled in.
+   */
+  heatMean(a: number, b: number, field: 'e' | 's') {
+    const s = this.store!, out: (number | null)[] = [];
+    const cols = s.fine.length && this.bars[a] && s.fine[0].t * 1000 <= this.bars[a].start ? s.fine : s.coarse.length ? s.coarse : s.fine;
+    let k = 0, lo = 0, hi = cols.length;
+    if (this.bars[a]) { while (lo < hi) { const mid = (lo + hi) >> 1; if (cols[mid].t * 1000 < this.bars[a].start) lo = mid + 1; else hi = mid; } k = lo; }
+    for (let i = a; i <= b; i++) {
+      const end = i + 1 < this.bars.length ? this.bars[i + 1].start : Infinity; let sum = 0, n = 0;
+      while (k < cols.length && cols[k].t * 1000 < end) { const v = cols[k][field]; if (v != null) { sum += v; n++; } k++; }
+      out.push(n ? sum / n : null);
+    }
+    return out;
+  }
+  private studyValues() {
+    if (this.cache.studies) return this.cache.studies;
+    const closes = this.bars.map(b => b.close), out: any = {};
+    for (const st of this.config.studies) {
+      if (!st.enabled) continue;
+      if (st.type === 'vwap') out[st.id] = vwap(this.bars, this.segmentOf, st.settings.bands || [1, 2]);
+      if (st.type === 'vwapx') out[st.id] = this.vwapxValues(st.id, st.settings);
+      if (st.type === 'deepdelta') out[st.id] = this.deepDeltaValues(st.id, st.settings);
+      if (st.type === 'ema') out[st.id] = ema(closes, st.settings.length || 20);
+      if (st.type === 'sma') out[st.id] = sma(closes, st.settings.length || 50);
+      if (st.type === 'htf') { const sec = st.settings.seconds || 3600; out[st.id] = higherTimeframe(this.bars, sec, t => sessionBucket(t, sec, this.sessionOf)); }
+      if (st.type === 'session') out[st.id] = this.sessionLevels(st.settings);
+      if (st.type === 'ib') out[st.id] = this.ibValues(st.settings);
+      if (st.type === 'plevels') out[st.id] = this.levelValues(st.id, st.settings);
+      if (st.type === 'vprofiles') out[st.id] = this.layoutValues(st.id, st.settings);
+      if (st.type === 'vpvisible') out[st.id] = null; // computed per frame
+      if (st.type === 'imbtracker') out[st.id] = imbalanceZones(this.bars, st.settings.ratio ?? this.config.footprint.imbalanceRatio, st.settings.minVolume ?? this.config.footprint.imbalanceMin, st.settings.stack ?? this.config.footprint.stacked);
+      if (st.type === 'uatracker') out[st.id] = unfinishedLevels(this.bars);
+      if (st.type.startsWith('lib:')) out[st.id] = this.libValues(st);
+    }
+    return this.cache.studies = out;
+  }
+  /** A study-library study on this chart's bars (same definitions Pattern Builder evaluates); an error is shown, not thrown. */
+  /** Anchor setting (exchange-local 'YYYY-MM-DD HH:MM') → µs UTC; null when unset or invalid. */
+  anchorUs(text: string): number | null {
+    return this.store ? anchorToUs(text, this.store.inst.exchange) : null;
+  }
+  /** Per-study resumable state (core/vwap.mjs): completed bars are not recomputed on every print. */
+  private vwapCaches = new Map<string, Record<string, any>>();
+  private vwapxValues(id: string, s: Record<string, any>) {
+    if (!this.store) return null;
+    let cache = this.vwapCaches.get(id); if (!cache) this.vwapCaches.set(id, cache = {});
+    const bands = [s.band1, s.band2, s.band3].filter((b: any) => typeof b === 'number' && b > 0);
+    try { return vwapConfig(this.bars, this.store.tape, { mode: s.mode || 'minutes', value: s.value, anchorUs: this.anchorUs(s.anchor), envelope: s.envelope, bands, sessionOf: this.segmentOf }, cache); }
+    catch { return null; }
+  }
+  private ddCaches = new Map<string, Record<string, any>>();
+  private deepDeltaValues(id: string, s: Record<string, any>) {
+    if (!this.store) return null;
+    let cache = this.ddCaches.get(id); if (!cache) this.ddCaches.set(id, cache = {});
+    try { return deepDelta(this.bars, this.store.tape, deepDeltaConfig(s) as any, cache); } catch (e) { return { error: (e as Error).message }; }
+  }
+  private libValues(st: { type: string; settings: Record<string, any> }) {
+    const id = st.type.slice(4), def = (STUDYLIB as any)[id]; if (!def) return { error: 'unknown study ' + id };
+    if (needsPriceInput(id) && libInputUnit(st.type, st.settings) !== 'level') return { error: def.label + ' needs a price input (settings)' };
+    const p: Record<string, any> = {}; for (const k of Object.keys(def.params)) if (st.settings[k] !== undefined) p[k] = st.settings[k];
+    try { return { values: computeStudy(id, this.bars, { p, x: def.input === 'series' ? chartSource(this.bars, st.settings.src || def.defaultSrc || 'close') : undefined, sessionOf: this.sessionOf, tickSize: this.store?.inst.tickSize || 1 }), def, p }; }
+    catch (e) { return { error: (e as Error).message }; }
+  }
+  /** Initial Balance of the newest data (../ib.ts): settings read safely (problems are reported with the result, never guessed). */
+  private ibValues(settings: Record<string, any>): { result: IbResult | null; problems: string[]; color: string; extend: boolean; extensions: ReturnType<typeof ibExtensions> | null } {
+    const read = readIbSettings(settings), s = this.store;
+    const result = s ? computeIb(this.bars, { exchange: s.inst.exchange, anchor: read.settings.session, minutes: read.settings.minutes, tape: s.tape, clock: us => this.timeLabel(us, 60) }) : null;
+    // Range extensions: only from this result (no second opening-range calculation), with its status.
+    const extensions = read.settings.extensions ? ibExtensions(result, parseIbMultiples(read.settings.multiples).multiples) : null;
+    return { result, problems: read.problems, color: read.settings.color, extend: read.settings.extend, extensions };
+  }
+  /** Per-study resumable state for profile levels (sessions whose bars are unchanged are not recomputed). */
+  private levelCaches = new Map<string, LevelsCache>(); // keyed by study id ('layout:' + id for session profiles); cleared on rebuild
+  /**
+   * Profile levels (../levels.ts): the sessions of the chart's bars at the chart's reset (VWAP / CVD), their developing
+   * POC / value area, naked levels of earlier sessions and the current session's volume nodes, with coverage notes.
+   */
+  private levelValues(id: string, settings: Record<string, any>) {
+    const read = readLevelSettings(settings), set = read.settings, s = this.store;
+    if (!s || !this.bars.length) return { set, problems: read.problems, sessions: [], developing: null, naked: null, nodes: [], notes: [] as LevelNote[] };
+    let cache = this.levelCaches.get(id); if (!cache) this.levelCaches.set(id, cache = new Map());
+    const segmentOf = (us: number) => this.segmentOf(us), lf = tpoLoadedFrom(this.bars, s.tape);
+    const r = sessionLevels(this.bars, { segmentOf, keyUs: 1000, tape: s.tape, valueArea: set.vaPercent / 100, loadedFromUs: lf.us, cache });
+    const kinds: NakedKind[] = set.nakedVa ? ['poc', 'vah', 'val'] : ['poc'];
+    const naked = set.naked ? nakedLevels(this.bars, r.sessions, { kinds, max: set.nakedMax, tape: s.tape, segmentOf }) : null;
+    const cur = r.sessions[r.sessions.length - 1], nodes = set.nodes && cur ? volumeNodes(cur.profile, { smooth: set.smooth, minPct: set.minPct }).nodes : [];
+    const notes: LevelNote[] = [];
+    const reset = this.config.sessionMode === 'rth' ? 'the chart\'s RTH split (overnight, regular hours and post-close are separate sessions)' : 'each trading session';
+    notes.push({ level: 'info', text: 'sessions reset at ' + reset + ', as VWAP and CVD do; volume of every side (unknown included), POC ties to the lower price, value area ' + set.vaPercent + '% grown by price pairs' });
+    if (cur && !cur.complete) notes.push({ level: 'info', text: 'the current session is still developing: its POC, value area and nodes can change; it has no naked levels yet' });
+    for (const x of r.sessions) {
+      const when = this.timeLabel(x.startUs, 86400) + ' ' + this.timeLabel(x.startUs, 60);
+      if (x.partial) notes.push({ level: 'warn', text: 'session from ' + when + ': the loaded data starts after its open (' + this.timeLabel(lf.us, 60) + '): its levels may differ from the full session\'s — load more history days' });
+      if (x.noPrice) notes.push({ level: 'warn', text: 'session from ' + when + ': ' + x.noPrice + ' bar(s) had traded volume without price detail (' + x.unlocated + ' contracts): its levels come from the located prices only' });
+      if (x.unsplit) notes.push({ level: 'warn', text: 'session from ' + when + ': ' + x.unsplit + ' bar(s) span a session boundary without trade times to split by and are left out — choose a bar size that aligns with the session open' });
+    }
+    if (naked) notes.push(...naked.notes.filter(n => !/partly loaded|without price detail/.test(n.text)));
+    return { set, problems: read.problems, sessions: r.sessions, developing: r.developing, naked, nodes, notes };
+  }
+  /**
+   * Session volume profiles on the chart (../profiles.ts): the same session profiles as the levels (sessionLevels at the
+   * chart's reset, without per-bar developing values), laid out as the latest, each recent, or one composite profile.
+   */
+  private layoutValues(id: string, settings: Record<string, any>) {
+    const read = readLayoutSettings(settings), set = read.settings, s = this.store;
+    if (!s || !this.bars.length) return { set, problems: read.problems, profiles: [] as DrawnProfile[], notes: [] as LayoutNote[], rows: [] as VariantRow[][] };
+    let cache = this.levelCaches.get('layout:' + id); if (!cache) this.levelCaches.set('layout:' + id, cache = new Map());
+    const r = sessionLevels(this.bars, { segmentOf: us => this.segmentOf(us), keyUs: 1000, tape: s.tape, valueArea: set.vaPercent / 100, loadedFromUs: tpoLoadedFrom(this.bars, s.tape).us, cache, developing: false });
+    const out = profileLayout(r.sessions, set, us => this.timeLabel(us, 86400) + ' ' + this.timeLabel(us, 60));
+    const reset = this.config.sessionMode === 'rth' ? 'the chart\'s RTH split (overnight, regular hours and post-close are separate sessions)' : 'each trading session';
+    out.notes.unshift({ level: 'info', text: 'sessions reset at ' + reset + ', as VWAP and CVD do; POC and value area ' + set.vaPercent + '% from all volume (every side), the desk\'s one profile definition' });
+    return { set, problems: read.problems, profiles: out.profiles, notes: out.notes, rows: out.profiles.map(d => variantRows(d.profile, set.rowTicks)) };
+  }
+  /** Each enabled session-profiles study's profiles and notes (status dialog). */
+  layoutInfo() {
+    const values = this.studyValues();
+    return this.config.studies.filter(st => st.type === 'vprofiles' && st.enabled).map(st => ({ id: st.id, ...(values[st.id] as ReturnType<Chart['layoutValues']>) }));
+  }
+  /** Where each session-profiles study's profiles were last drawn (hover). */
+  private layoutGeom: { id: string; i: number; x0: number; x1: number; w: number; set: ReturnType<typeof readLayoutSettings>['settings'] }[] = [];
+  /** Each enabled profile-levels study's current values and notes (status dialog). */
+  levelsInfo() {
+    const values = this.studyValues();
+    return this.config.studies.filter(st => st.type === 'plevels' && st.enabled).map(st => ({ id: st.id, ...(values[st.id] as ReturnType<Chart['levelValues']>) }));
+  }
+  /** Each enabled Initial Balance study's current result (coverage dialog). */
+  ibInfo() {
+    const values = this.studyValues();
+    return this.config.studies.filter(st => st.type === 'ib' && st.enabled).map(st => ({ id: st.id, settings: st.settings, ...(values[st.id] as ReturnType<Chart['ibValues']>) }));
+  }
+  private sessionLevels(settings: Record<string, any> = {}) {
+    // Prior session high/low/close (PDH/PDL/PDC) and current session open/high/low (Open/SH/SL), from the chart's bars.
+    const levels: { label: string; tick: number; color: string }[] = []; const t = theme();
+    if (!this.bars.length) return levels;
+    const sessions = new Map<number, Bar[]>(); for (const bar of this.bars) { const s = this.sessionOf(bar.start); let l = sessions.get(s); if (!l) sessions.set(s, l = []); l.push(bar); }
+    const keys = [...sessions.keys()].sort((x, y) => x - y);
+    const prev = sessions.get(keys[keys.length - 2]), cur = sessions.get(keys[keys.length - 1])!;
+    if (prev && settings.prior !== false) { levels.push({ label: 'PDH', tick: Math.max(...prev.map(b => b.high)), color: t.studyA }, { label: 'PDL', tick: Math.min(...prev.map(b => b.low)), color: t.studyA }, { label: 'PDC', tick: prev[prev.length - 1].close, color: t.studyB }); }
+    if (settings.current !== false) levels.push({ label: 'Open', tick: cur[0].open, color: t.studyC }, { label: 'SH', tick: Math.max(...cur.map(b => b.high)), color: t.studyC }, { label: 'SL', tick: Math.min(...cur.map(b => b.low)), color: t.studyC });
+    return levels;
+  }
+  private drawStudies(a: number, b: number, layer: 'under' | 'over') {
+    const ctx = this.ctx, t = theme(), values = this.studyValues();
+    for (const st of this.config.studies) {
+      if (!st.enabled) continue; const v = values[st.id];
+      if ((st.type === 'vwap' || st.type === 'vwapx') && v) {
+        const vc = st.type === 'vwapx' && st.settings.color ? st.settings.color : t.vwap;
+        // Each reset segment (session or RTH split) is drawn separately: no line across a reset.
+        const breaks = (i: number) => i > a && v.segment[i] !== v.segment[i - 1];
+        if (layer === 'under' && st.settings.showBands !== false) v.upper.forEach((upper: (number | null)[], j: number) => {
+          const lower = v.lower[j]; ctx.fillStyle = rgba(vc, j === 0 ? 0.06 : 0.035);
+          let from = a;
+          for (let i = a; i <= b + 1; i++) {
+            if (i <= b && !breaks(i)) continue;
+            ctx.beginPath(); let started = false;
+            for (let k = from; k < i; k++) { if (upper[k] == null) continue; const p = [this.x(k), this.y(upper[k]!)] as const; if (!started) { ctx.moveTo(...p); started = true; } else ctx.lineTo(...p); }
+            for (let k = i - 1; k >= from; k--) { if (lower[k] == null) continue; ctx.lineTo(this.x(k), this.y(lower[k]!)); }
+            if (started) ctx.fill(); from = i;
+          }
+          this.line(upper, a, b, rgba(vc, 0.45), 1, [4, 3], breaks); this.line(lower, a, b, rgba(vc, 0.45), 1, [4, 3], breaks);
+        });
+        if (layer === 'over') this.line(v.mid, a, b, vc, 1.6, [], breaks);
+        if (layer === 'over' && st.type === 'vwapx') { // inspection hook (browser checks): latest value, its first envelope and the tape index it was computed at
+          let k = this.bars.length - 1; while (k > 0 && v.mid[k] == null) k--;
+          this.canvas.dataset['vwapx_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = [v.mid[k], v.upper[0]?.[k], v.lower[0]?.[k], this.bars[k]?.last, this.anchorUs(st.settings.anchor)].map(x => x == null ? '' : String(x)).join('|');
+        }
+      }
+      if ((st.type === 'ema' || st.type === 'sma') && layer === 'over' && v) this.line(v, a, b, st.settings.color || (st.type === 'ema' ? t.studyA : t.studyB), 1.3);
+      if (st.type === 'htf' && layer === 'under' && v) {
+        for (const box of v) {
+          if (box.last < a || box.first > b) continue;
+          const x0 = this.x(box.first) - this.view.spacing / 2, x1 = this.x(box.last) + this.view.spacing / 2, up = box.close >= box.open;
+          ctx.strokeStyle = rgba(up ? t.candleUp : t.candleDown, 0.7); ctx.setLineDash([4, 3]); ctx.lineWidth = 1;
+          ctx.strokeRect(x0 + 0.5, this.y(box.high + 0.5), x1 - x0, this.y(box.low - 0.5) - this.y(box.high + 0.5));
+          ctx.fillStyle = rgba(up ? t.candleUp : t.candleDown, 0.05); ctx.fillRect(x0, this.y(Math.max(box.open, box.close) + 0.5), x1 - x0, Math.abs(this.y(box.open) - this.y(box.close)) + this.view.tickPx);
+          ctx.setLineDash([]);
+        }
+      }
+      if (st.type === 'ib' && layer === 'over' && v) {
+        const r: IbResult | null = v.result, key = 'ib_' + st.id.replace(/[^a-zA-Z0-9]/g, '_');
+        this.canvas.dataset[key] = JSON.stringify({ ...ibDigest(r), problems: v.problems, extensions: v.extensions && ibExtensionsDigest(v.extensions) }); // inspection hook (tests, browser checks)
+        if (r && r.high !== null && r.low !== null && this.bars.length) {
+          const W = this.layout.plot.w, inst = this.store!.inst, color = v.color || t.studyB;
+          const x0 = Math.max(0, this.xForTime(r.startUs)), x1 = Math.min(W, this.xForTime(r.endUs)), yH = Math.round(this.y(r.high)) + 0.5, yL = Math.round(this.y(r.low)) + 0.5;
+          if (x1 > x0) { ctx.fillStyle = rgba(color, 0.07); ctx.fillRect(x0, this.y(r.high + 0.5), x1 - x0, this.y(r.low - 0.5) - this.y(r.high + 0.5)); }
+          // Completed: solid · developing: dashed · incomplete: dotted (the label says which).
+          ctx.strokeStyle = color; ctx.lineWidth = 1.2; ctx.setLineDash(r.status === 'completed' ? [] : r.status === 'developing' ? [6, 3] : [2, 3]);
+          const xe = v.extend ? W : x1;
+          for (const y of [yH, yL]) { ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(Math.max(x0, xe), y); ctx.stroke(); }
+          ctx.setLineDash([]); ctx.font = FONT_SMALL; ctx.fillStyle = color;
+          const nNotes = r.notes.length + v.problems.length, pts = ((r.range ?? 0) * inst.tickSize).toFixed(inst.priceDecimals);
+          ctx.fillText('IBH ' + formatTick(inst, r.high) + '  ·  IB ' + (r.anchor === 'eth' ? 'ETH' : 'RTH') + ' ' + r.minutes + 'm ' + pts + ' (' + r.range + 't) ' + (r.status === 'incomplete' ? '⚠ ' : '') + r.status + (nNotes ? ' ⓘ' + nNotes : ''), x0 + 4, yH - 3);
+          ctx.fillText('IBL ' + formatTick(inst, r.low), x0 + 4, yL + 11);
+          // Range extensions: the same extent and status style as the IB lines, thinner; labelled with the multiple and the
+          // drawn (tick-rounded) price — "≈" when rounded. Inside the price plot's clip like every overlay study.
+          if (v.extensions?.levels.length) {
+            ctx.lineWidth = 1; ctx.strokeStyle = rgba(color, 0.75); ctx.setLineDash(r.status === 'completed' ? [3, 2] : r.status === 'developing' ? [6, 3] : [2, 3]);
+            for (const e of v.extensions.levels) {
+              const y = Math.round(this.y(e.tick)) + 0.5; ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(Math.max(x0, xe), y); ctx.stroke();
+              const name = (e.side === 'up' ? 'IBH+' : 'IBL−') + e.multiple + '×';
+              ctx.fillText(name + ' ' + (e.rounded ? '≈' : '') + formatTick(inst, e.tick) + (r.status === 'completed' ? '' : r.status === 'developing' ? ' (developing)' : ' ⚠'), x0 + 4, e.side === 'up' ? y - 3 : y + 11);
+            }
+            ctx.setLineDash([]);
+          }
+        }
+      }
+      if (st.type === 'plevels' && layer === 'over' && v) this.drawLevels(st.id, v, a, b);
+      if (st.type === 'vprofiles' && layer === 'under' && v) this.drawLayouts(st.id, v, a, b);
+      if (st.type === 'session' && layer === 'over' && v) {
+        ctx.font = FONT_SMALL;
+        for (const lv of v) { const y = Math.round(this.y(lv.tick)) + 0.5; ctx.strokeStyle = lv.color; ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(this.layout.plot.w, y); ctx.stroke(); ctx.setLineDash([]); ctx.fillStyle = lv.color; ctx.fillText(lv.label, 4, y - 3); }
+      }
+      if (st.type === 'imbtracker' && layer === 'under' && v) {
+        const W = this.layout.plot.w, sp = this.view.spacing;
+        for (const z of v) {
+          if (z.from > b || (z.to != null && z.to < a)) continue;
+          if (st.settings.openOnly && z.to != null) continue;
+          const x0 = this.x(z.from) + sp / 2, x1 = z.to == null ? W : this.x(z.to), y0 = this.y(z.hi + 0.5), y1 = this.y(z.lo - 0.5), color = z.side > 0 ? t.imbalanceAsk : t.imbalanceBid;
+          ctx.fillStyle = rgba(color, z.to == null ? 0.16 : 0.07); ctx.fillRect(x0, y0, Math.max(1, x1 - x0), y1 - y0);
+          ctx.strokeStyle = rgba(color, z.to == null ? 0.8 : 0.35); ctx.lineWidth = 1; ctx.strokeRect(x0 + 0.5, y0 + 0.5, Math.max(1, x1 - x0) - 1, y1 - y0 - 1);
+        }
+      }
+      if (st.type === 'uatracker' && layer === 'over' && v) {
+        const W = this.layout.plot.w, sp = this.view.spacing;
+        ctx.lineWidth = 1.2; ctx.setLineDash([5, 3]);
+        for (const l of v) {
+          if (l.from > b || (l.to != null && l.to < a)) continue;
+          if (st.settings.openOnly !== false && l.to != null) continue;
+          const y = Math.round(this.y(l.tick + (l.side > 0 ? 0.5 : -0.5))) + 0.5, x1 = l.to == null ? W : this.x(l.to);
+          ctx.strokeStyle = rgba(t.warn, l.to == null ? 0.95 : 0.35); ctx.beginPath(); ctx.moveTo(this.x(l.from) - sp / 2, y); ctx.lineTo(x1, y); ctx.stroke();
+        }
+        ctx.setLineDash([]);
+      }
+      if (st.type.startsWith('lib:') && layer === 'over' && v?.values && libPlace(st.type, st.settings) === 'overlay') this.drawLibOverlay(st, v, a, b);
+      if (st.type === 'vpvisible' && layer === 'under') {
+        const p = profile(this.bars.slice(a, b + 1)); if (!p.total) continue;
+        const width = this.layout.plot.w * (st.settings.width || 0.22), right = this.layout.plot.w;
+        for (const [tick, r] of p.rows) {
+          const v2 = r[0] + r[1] + r[2], len = width * v2 / p.max, y0 = this.y(tick + 0.5), hgt = Math.max(1, this.view.tickPx - 1);
+          ctx.fillStyle = rgba(tick === p.poc ? t.poc : tick >= p.val! && tick <= p.vah! ? t.profileVolume : t.textDim, tick === p.poc ? 0.55 : 0.28);
+          ctx.fillRect(right - len, y0, len, hgt);
+        }
+      }
+    }
+  }
+  /**
+   * Profile levels: developing POC (solid) / VAH-VAL (dashed) as steps per bar, broken at each session; naked levels from
+   * their session's last bar to the right edge (or, when shown, up to the bar that traded at them, dimmed); the current
+   * session's volume nodes (HVN solid, LVN dotted) from its first bar. Labels at the right edge give the price.
+   */
+  private drawLevels(id: string, v: ReturnType<Chart['levelValues']>, a: number, b: number) {
+    const ctx = this.ctx, t = theme(), inst = this.store!.inst, W = this.layout.plot.w, half = this.view.spacing / 2, color = v.set.color || t.poc;
+    const key = 'plevels_' + id.replace(/[^a-zA-Z0-9]/g, '_');
+    this.canvas.dataset[key] = JSON.stringify({ sessions: v.sessions.map(s => [s.key, s.first, s.last, s.profile.poc, s.profile.val, s.profile.vah, s.profile.total, s.complete, s.partial, s.noPrice, s.unsplit]),
+      developing: v.developing && { poc: v.developing.poc, vah: v.developing.vah, val: v.developing.val }, naked: v.naked?.levels.map(l => [l.kind, l.tick, l.key, l.fromIndex, l.touchedAt, l.partial, l.noPrice]),
+      nodes: v.nodes.map(n => [n.kind, n.tick, n.volume]), notes: v.notes.map(n => n.level + ': ' + n.text), problems: v.problems }); // inspection hook (tests, browser checks)
+    const steps = (vals: (number | null)[], dash: number[], width: number, c: string) => {
+      const keyOf = v.developing!.key; ctx.strokeStyle = c; ctx.lineWidth = width; ctx.setLineDash(dash); ctx.beginPath();
+      for (let i = a; i <= b; i++) {
+        const y = vals[i]; if (y == null) continue; const yy = Math.round(this.y(y)) + 0.5, x0 = this.x(i) - half, x1 = this.x(i) + half;
+        const prev = i > 0 ? vals[i - 1] : null;
+        if (prev != null && i > a && keyOf[i - 1] === keyOf[i]) ctx.lineTo(x0, yy); else ctx.moveTo(x0, yy);
+        ctx.lineTo(x1, yy);
+      }
+      ctx.stroke(); ctx.setLineDash([]);
+    };
+    const label = (text: string, tick: number, c: string, dy = -3) => { ctx.font = FONT_SMALL; ctx.fillStyle = c; ctx.fillText(text, W - 130, Math.round(this.y(tick)) + dy); };
+    if (v.developing && v.set.developing) {
+      steps(v.developing.poc, [], 1.4, color);
+      const k = this.bars.length - 1, last = v.developing.poc[k]; if (last != null) label('dPOC ' + formatTick(inst, last), last, color);
+    }
+    if (v.developing && v.set.developingVa) {
+      steps(v.developing.vah, [5, 3], 1, rgba(color, 0.8)); steps(v.developing.val, [5, 3], 1, rgba(color, 0.8));
+      const k = this.bars.length - 1, h = v.developing.vah[k], l = v.developing.val[k];
+      if (h != null) label('dVAH ' + formatTick(inst, h), h, rgba(color, 0.9)); if (l != null) label('dVAL ' + formatTick(inst, l), l, rgba(color, 0.9), 11);
+    }
+    if (v.naked) for (const l of v.naked.levels) {
+      if (l.touchedAt !== null && !v.set.touched) continue;
+      const x0 = this.x(l.fromIndex) + half, x1 = l.touchedAt === null ? W : this.x(l.touchedAt), y = Math.round(this.y(l.tick)) + 0.5;
+      if (x1 < 0 || x0 > W) continue;
+      const c = l.touchedAt === null ? color : rgba(color, 0.35), name = (l.kind === 'poc' ? 'nPOC' : l.kind === 'vah' ? 'nVAH' : 'nVAL') + ' ' + this.timeLabel(l.startUs, 86400);
+      ctx.strokeStyle = c; ctx.lineWidth = l.kind === 'poc' ? 1.2 : 1; ctx.setLineDash(l.partial || l.noPrice ? [2, 3] : l.kind === 'poc' ? [8, 3] : [3, 3]);
+      ctx.beginPath(); ctx.moveTo(Math.max(0, x0), y); ctx.lineTo(Math.min(W, x1), y); ctx.stroke(); ctx.setLineDash([]);
+      if (l.touchedAt === null) { ctx.font = FONT_SMALL; ctx.fillStyle = c; ctx.fillText(name + ' ' + formatTick(inst, l.tick) + (l.partial || l.noPrice ? ' ⚠' : ''), Math.max(4, Math.min(W - 160, x0 + 4)), y - 3); }
+    }
+    const cur = v.sessions[v.sessions.length - 1];
+    if (cur && v.nodes.length) {
+      const x0 = Math.max(0, this.x(cur.first) - half);
+      for (const n of v.nodes) {
+        const y = Math.round(this.y(n.tick)) + 0.5; ctx.strokeStyle = rgba(n.kind === 'hvn' ? color : t.textDim, 0.8); ctx.lineWidth = 1; ctx.setLineDash(n.kind === 'hvn' ? [] : [1, 3]);
+        ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(W, y); ctx.stroke(); ctx.setLineDash([]);
+        label((n.kind === 'hvn' ? 'HVN ' : 'LVN ') + formatTick(inst, n.tick), n.tick, rgba(n.kind === 'hvn' ? color : t.textDim, 0.95), n.kind === 'hvn' ? -3 : 11);
+      }
+    }
+    if (v.notes.some(n => n.level === 'warn') || v.problems.length) { ctx.font = FONT_SMALL; ctx.fillStyle = t.warn; ctx.fillText('⚠ profile levels: ' + (v.notes.filter(n => n.level === 'warn').length + v.problems.length) + ' warning(s) — right-click P-LVL', 4, this.layout.plot.h - 6); }
+  }
+  /**
+   * Session profiles at their bars: each drawn from its first bar's left edge to the right, as long as the chosen share
+   * of its time span (at least 24 px), rows of the chosen size; volume / bid / ask / bid-ask stacked / delta (centred).
+   * POC row in the POC colour, value-area rows stronger; optional POC / VAH / VAL lines across the profile's span.
+   */
+  private drawLayouts(id: string, v: ReturnType<Chart['layoutValues']>, a: number, b: number) {
+    const ctx = this.ctx, t = theme(), set = v.set, half = this.view.spacing / 2, W = this.layout.plot.w, rowH = (n: number) => Math.max(1, this.view.tickPx * n - (this.view.tickPx > 4 ? 1 : 0));
+    const key = 'vprofiles_' + id.replace(/[^a-zA-Z0-9]/g, '_');
+    this.canvas.dataset[key] = JSON.stringify({ ...layoutDigest({ profiles: v.profiles, notes: v.notes }, set.rowTicks), problems: v.problems, settings: set }); // inspection hook (tests, browser checks)
+    this.layoutGeom = this.layoutGeom.filter(g => g.id !== id);
+    const common = set.scale === 'common' ? variantMax(v.rows, set.variant) : 0, base = set.color || t.profileVolume;
+    v.profiles.forEach((d, i) => {
+      if (d.last < a || d.first > b) return;
+      const x0 = this.x(d.first) - half, span = this.x(d.last) + half - x0, w = Math.max(24, span * set.width), x1 = x0 + w;
+      if (x1 < 0 || x0 > W) return;
+      this.layoutGeom.push({ id, i, x0, x1, w, set });
+      const rows = v.rows[i], max = Math.max(1e-9, set.scale === 'common' ? common : variantMax([rows], set.variant)), mid = x0 + w / 2;
+      for (const r of rows) {
+        const y = this.y(r.hi + 0.5), h = rowH(r.hi - r.lo + 1), alpha = r.inValue ? 0.55 : 0.3;
+        if (set.variant === 'bidask') {
+          let x = x0; for (const [val, c] of [[r.sell, t.profileSell], [r.buy, t.profileBuy], [r.unknown, t.textDim]] as [number, string][]) { const len = w * val / max; ctx.fillStyle = rgba(c, r.poc ? 0.85 : alpha + 0.1); ctx.fillRect(x, y, len, h); x += len; }
+        } else if (set.variant === 'delta') {
+          const len = (w / 2) * Math.abs(r.delta) / max; ctx.fillStyle = rgba(r.delta >= 0 ? t.profileBuy : t.profileSell, r.poc ? 0.85 : alpha + 0.1); ctx.fillRect(r.delta >= 0 ? mid : mid - len, y, len, h);
+        } else {
+          const c = set.variant === 'bid' ? t.profileSell : set.variant === 'ask' ? t.profileBuy : base, len = w * variantValue(r, set.variant) / max;
+          ctx.fillStyle = r.poc ? rgba(t.poc, 0.8) : rgba(c, alpha); ctx.fillRect(x0, y, len, h);
+        }
+      }
+      if (set.variant === 'delta') { ctx.fillStyle = rgba(t.textDim, 0.6); ctx.fillRect(Math.round(mid), this.y((d.profile.rows.size ? Math.max(...d.profile.rows.keys()) : 0) + 0.5), 1, Math.max(1, rows.length ? this.y(rows[rows.length - 1].lo - 0.5) - this.y(rows[0].hi + 0.5) : 0)); }
+      const p = d.profile;
+      if (set.pocVa && p.poc !== null) {
+        const xe = Math.max(x1, this.x(d.last) + half);
+        for (const [tick, c, dash] of [[p.poc, t.poc, []], [p.vah!, rgba(t.profileValueArea, 0.9), [4, 3]], [p.val!, rgba(t.profileValueArea, 0.9), [4, 3]]] as [number, string, number[]][]) {
+          const yy = Math.round(this.y(tick)) + 0.5; ctx.strokeStyle = c; ctx.lineWidth = 1; ctx.setLineDash(dash); ctx.beginPath(); ctx.moveTo(x0, yy); ctx.lineTo(xe, yy); ctx.stroke();
+        }
+        ctx.setLineDash([]);
+      }
+      // Label at the top: its sessions, what is shown, and state.
+      ctx.font = FONT_SMALL; ctx.fillStyle = d.notes.some(n => n.level === 'warn') ? t.warn : t.textDim;
+      const top = rows.length ? this.y(rows[0].hi + 0.5) - 3 : 12;
+      ctx.fillText((d.keys.length > 1 ? 'composite ' + d.keys.length + ' · ' : '') + ({ volume: 'vol', bid: 'bid', ask: 'ask', bidask: 'bid/ask', delta: 'Δ' } as Record<string, string>)[set.variant] + (d.developing ? ' · developing' : '') + (d.notes.some(n => n.level === 'warn') ? ' ⚠' : ''), x0 + 2, Math.max(10, top));
+    });
+  }
+  /** Colors for a study's outputs: the chosen color for the first, then theme study colors. */
+  private libColors(st: { settings: Record<string, any> }) { const t = theme(); return [st.settings.color || t.studyA, t.studyB, t.studyC, t.vwap, t.candleUp, t.candleDown, t.textDim]; }
+  private drawLibOverlay(st: { settings: Record<string, any> }, v: any, a: number, b: number) {
+    const ctx = this.ctx, colors = this.libColors(st), def = v.def, shift = def.displayShift ? def.displayShift(v.p) : {};
+    def.outputs.filter(([k]: [string]) => !NOT_PRICE.has(k)).forEach(([k, label]: [string, string], j: number) => {
+      const vals: (number | null)[] = v.values[k]; if (!vals) return;
+      const color = colors[j % colors.length], s = shift[k] || 0;
+      const shown = s ? this.bars.map((_, i) => vals[i - s] ?? null) : vals; // display shift only (e.g. Ichimoku lagging line drawn back)
+      if (def.steps) this.stepLine(shown, a, b, color); else this.line(shown, a, b, color, 1.2, k === 'upper' || k === 'lower' ? [4, 3] : []);
+      // Value label at the right edge (latest visible value).
+      let last = null as number | null; for (let i = b; i >= a && last == null; i--) last = shown[i];
+      if (last != null) { ctx.font = FONT_SMALL; ctx.fillStyle = color; ctx.textBaseline = 'middle'; ctx.fillText(label.split(' (')[0], this.layout.plot.w - 70, this.y(last)); ctx.textBaseline = 'alphabetic'; }
+    });
+    if (v.values._pivots) { // zig zag: lines between confirmed swings (drawn at the swing bar once confirmed), dashed to the current leg's extreme
+      const piv = v.values._pivots as { index: number; price: number }[]; ctx.strokeStyle = colors[0]; ctx.lineWidth = 1.4; ctx.beginPath();
+      piv.forEach((q, i) => { const x = this.x(q.index), y = this.y(q.price); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); }); ctx.stroke();
+    }
+  }
+  private stepLine(values: (number | null)[], a: number, b: number, color: string) {
+    const ctx = this.ctx, half = this.view.spacing / 2; ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.setLineDash([6, 3]); ctx.beginPath();
+    for (let i = a; i <= b; i++) { const v = values[i]; if (v == null) continue; const y = this.y(v); ctx.moveTo(this.x(i) - half, y); ctx.lineTo(this.x(i) + half, y); }
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+  private line(values: (number | null)[], a: number, b: number, color: string, width: number, dash: number[] = [], breakAt?: (i: number) => boolean) {
+    const ctx = this.ctx; ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash); ctx.beginPath(); let started = false;
+    for (let i = a; i <= b; i++) { const v = values[i]; if (v == null) { started = false; continue; } if (breakAt?.(i)) started = false; const p = [this.x(i), this.y(v)] as const; if (!started) { ctx.moveTo(...p); started = true; } else ctx.lineTo(...p); }
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+  private drawLastPrice() {
+    const last = this.store?.last; if (last == null) return; const ctx = this.ctx, t = theme(), y = Math.round(this.y(last)) + 0.5;
+    ctx.strokeStyle = rgba(t.lastPrice, 0.55); ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(this.layout.plot.w, y); ctx.stroke(); ctx.setLineDash([]);
+  }
+  private drawPriceAxis() {
+    const ctx = this.ctx, t = theme(), L = this.layout, inst = this.store!.inst, step = this.priceStep();
+    ctx.fillStyle = t.chartBg; ctx.fillRect(L.axis.x, 0, L.axis.w, L.plot.h);
+    ctx.font = FONT; ctx.fillStyle = t.axisText; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    for (let k = Math.floor(this.view.top / step) * step; this.y(k) < L.plot.h; k -= step) { const y = this.y(k); if (y > 6) ctx.fillText(formatTick(inst, k), L.axis.x + 6, y); }
+    const last = this.store!.last, bbo = this.store!.bbo;
+    const tag = (tick: number, bg: string, fg: string) => { const y = this.y(tick); if (y < 0 || y > L.plot.h) return; ctx.fillStyle = bg; ctx.fillRect(L.axis.x + 1, y - 8, L.axis.w - 2, 16); ctx.fillStyle = fg; ctx.fillText(formatTick(inst, tick), L.axis.x + 6, y); };
+    if (bbo.bid != null && this.view.tickPx >= 6) tag(bbo.bid, rgba(t.domBid, 0.25), t.text);
+    if (bbo.ask != null && this.view.tickPx >= 6) tag(bbo.ask, rgba(t.domAsk, 0.25), t.text);
+    if (last != null) { const bar = this.bars[this.bars.length - 1]; tag(last, bar && bar.close < bar.open ? t.candleDown : t.candleUp, '#000'); }
+    ctx.textBaseline = 'alphabetic';
+  }
+  private timeTicks(a: number, b: number): [number, string][] {
+    const out: [number, string][] = []; if (!this.bars.length || a > b) return out;
+    const steps = [1, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 21600, 43200, 86400, 172800, 604800];
+    const span = (this.timeForX(this.layout.plot.w) - this.timeForX(0)) / 1e6, perPx = span / this.layout.plot.w;
+    const step = steps.find(s => s / perPx >= 80) || 604800;
+    let prevBucket = -1;
+    for (let i = a; i <= b; i++) {
+      const tsec = this.bars[i].start / 1e6, local = this.clockSeconds(tsec), bucket = Math.floor(local / step);
+      if (bucket !== prevBucket && prevBucket !== -1) out.push([this.x(i) - this.view.spacing / 2, this.timeLabel(this.bars[i].start, step)]);
+      prevBucket = bucket;
+    }
+    return out;
+  }
+  private clockSeconds(tsec: number) {
+    if (this.config.timeZone === 'UTC') return tsec;
+    if (this.config.timeZone === 'local') return tsec - new Date(tsec * 1000).getTimezoneOffset() * 60;
+    const p = exchangeClock(this.store!.inst.exchange, tsec * 1000);
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) / 1000;
+  }
+  timeLabel(us: number, step = 60) {
+    const sec = this.clockSeconds(us / 1e6), d = new Date(sec * 1000);
+    const hh = String(d.getUTCHours()).padStart(2, '0'), mm = String(d.getUTCMinutes()).padStart(2, '0'), ss = String(d.getUTCSeconds()).padStart(2, '0');
+    if (step >= 86400) return (d.getUTCMonth() + 1) + '/' + d.getUTCDate();
+    if (step < 60) return hh + ':' + mm + ':' + ss;
+    return d.getUTCHours() === 0 && d.getUTCMinutes() === 0 ? (d.getUTCMonth() + 1) + '/' + d.getUTCDate() : hh + ':' + mm;
+  }
+  private drawTimeAxis(a: number, b: number) {
+    const ctx = this.ctx, t = theme(), L = this.layout;
+    ctx.fillStyle = t.chartBg; ctx.fillRect(0, L.time.y, L.width, L.time.h);
+    ctx.font = FONT; ctx.fillStyle = t.axisText; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+    for (const [x, label] of this.timeTicks(a, b)) ctx.fillText(label, x, L.time.y + L.time.h / 2);
+    ctx.textAlign = 'left'; ctx.fillStyle = t.textDim; ctx.font = FONT_SMALL;
+    ctx.fillText(specLabel(this.config.spec) + ' · ' + (this.config.timeZone === 'exchange' ? this.store!.inst.exchange + ' time' : this.config.timeZone), L.plot.w + 4, L.time.y + L.time.h / 2);
+    ctx.textBaseline = 'alphabetic';
+  }
+  private drawPane(r: Rect, study: string, a: number, b: number) {
+    const ctx = this.ctx, t = theme(); ctx.save(); ctx.beginPath(); ctx.rect(r.x, r.y, r.w + AXIS_W, r.h); ctx.clip();
+    ctx.fillStyle = t.chartBg; ctx.fillRect(r.x, r.y, r.w + AXIS_W, r.h);
+    if (study.startsWith('study:')) {
+      const st = this.config.studies.find(x => x.id === study.slice(6));
+      if (st?.type === 'deepdelta') this.drawDeepDeltaPane(r, st, a, b); else this.drawLibPane(r, study.slice(6), a, b);
+      ctx.restore(); ctx.textBaseline = 'alphabetic'; return;
+    }
+    let values: number[] = [], colors: string[] = [], line: ({ open: number; close: number; high: number; low: number } | null)[] | null = null;
+    if (study === 'cvd') { const all = cvd(this.bars, this.segmentOf); const part = all.slice(a, b + 1); line = part; values = part.flatMap(c => c ? [c.high, c.low] : []); } // null = unknown (history without aggressor sides): not drawn
+    else if (study === 'speed') { values = this.bookSpeed(a, b); const top = Math.max(1, ...values); colors = values.map(v => rgba(t.signalSweep, 0.25 + 0.7 * v / top)); }
+    else if (study === 'spread') { const raw = this.heatMean(a, b, 's'); values = raw.map(v => v ?? 0); this.canvas.dataset.spreadBars = String(raw.filter(v => v != null).length); /* inspection hook */ const top = Math.max(1, ...values); colors = raw.map(v => v == null ? 'transparent' : rgba(t.studyA, 0.3 + 0.6 * Math.min(1, v / top))); }
+    else for (let i = a; i <= b; i++) {
+      const bar = this.bars[i];
+      const v = study === 'volume' ? bar.volume : study === 'delta' ? bar.delta : study === 'trades' ? bar.trades : bar.volume ? bar.delta / bar.volume * 100 : 0;
+      values.push(v); colors.push(study === 'volume' ? (bar.delta >= 0 ? rgba(t.candleUp, 0.55) : rgba(t.candleDown, 0.6)) : v >= 0 ? t.candleUp : t.candleDown);
+    }
+    const max = Math.max(1e-9, ...values.map(Math.abs)), min = Math.min(0, ...values), top = Math.max(0, ...values);
+    const span = (top - min) || 1, yOf = (v: number) => r.y + 4 + (top - v) / span * (r.h - 8);
+    if (line) {
+      line.forEach((c, k) => { if (!c) return; const i = a + k, x = this.x(i), up = c.close >= c.open; ctx.fillStyle = up ? t.candleUp : t.candleDown;
+        ctx.fillRect(Math.round(x) - 0.5, yOf(c.high), 1, yOf(c.low) - yOf(c.high));
+        const bw = Math.max(1, this.view.spacing * 0.6); ctx.fillRect(Math.round(x - bw / 2), Math.min(yOf(c.open), yOf(c.close)), bw, Math.max(1, Math.abs(yOf(c.close) - yOf(c.open)))); });
+    } else {
+      const zero = yOf(0), bw = Math.max(1, this.view.spacing * 0.72);
+      values.forEach((v, k) => { ctx.fillStyle = colors[k]; const y = yOf(v); ctx.fillRect(Math.round(this.x(a + k) - bw / 2), Math.min(y, zero), bw, Math.max(1, Math.abs(zero - y))); });
+    }
+    ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.textBaseline = 'top'; ctx.fillText(PANE_LABELS[study] || study, 4, r.y + 3);
+    ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(formatVolume(Math.round(top)), r.w + 6, r.y + 8); if (min < 0) ctx.fillText(formatVolume(Math.round(min)), r.w + 6, r.y + r.h - 8);
+    void max; ctx.restore(); ctx.textBaseline = 'alphabetic';
+  }
+  /** A study-library study in its own pane: one line per output (histogram for MACD's and Super Trend Difference's bars), reference levels, auto scale. */
+  /**
+   * Deep Delta pane: per bar, one slim bar per enabled range side by side (never stacked: ranges are
+   * independent filters, not parts of a total), its intrabar high/low as a thin shadow, threshold
+   * lines, and markers (two-sided push ▲ in the marker colour, opposite ranges ◆) above the bar.
+   */
+  private drawDeepDeltaPane(r: Rect, st: { id: string; settings: Record<string, any> }, a: number, b: number) {
+    const ctx = this.ctx, t = theme(), v: any = this.studyValues()[st.id], s = st.settings;
+    ctx.font = FONT_SMALL; ctx.textBaseline = 'top';
+    if (!v || v.error) { ctx.fillStyle = t.warn; ctx.fillText(v?.error || 'Deep Delta not available (no market)', 4, r.y + 3); return; }
+    const n = v.series.length, colors = [t.studyA, t.studyB, t.vwap, t.studyC];
+    if (!n) { ctx.fillStyle = t.warn; ctx.fillText('Deep Delta: no range is on (settings)', 4, r.y + 3); return; }
+    const nums: number[] = [0]; for (const ser of v.series) for (let i = a; i <= b; i++) { const x = ser[i]; if (x) nums.push(x.delta, x.max ?? x.delta, x.min ?? x.delta); }
+    if (s.upper > 0) nums.push(s.upper); if (s.lower > 0) nums.push(-s.lower);
+    let lo = Math.min(...nums), hi = Math.max(...nums); if (hi === lo) { hi += 1; lo -= 1; }
+    const top = r.y + 26, yOf = (x: number) => top + (hi - x) / (hi - lo) * (r.h - 30), zero = yOf(0); // label row, marker row, then the bars
+    ctx.strokeStyle = rgba(t.textDim, 0.5); ctx.beginPath(); ctx.moveTo(0, Math.round(zero) + 0.5); ctx.lineTo(r.w, Math.round(zero) + 0.5); ctx.stroke();
+    ctx.setLineDash([4, 3]); ctx.strokeStyle = t.warn;
+    for (const lv of [s.upper > 0 ? s.upper : null, s.lower > 0 ? -s.lower : null]) if (lv != null) { const y = Math.round(yOf(lv)) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(r.w, y); ctx.stroke(); }
+    ctx.setLineDash([]);
+    const slot = Math.max(1, this.view.spacing * 0.8 / n);
+    for (let i = a; i <= b; i++) {
+      const x0 = this.x(i) - this.view.spacing * 0.4;
+      v.series.forEach((ser: any[], k: number) => {
+        const x = ser[i]; if (!x) return;
+        const cx = x0 + slot * (k + 0.5), color = colors[v.ranges[k].index % colors.length];
+        if (x.max != null && x.min != null) { ctx.strokeStyle = rgba(color, 0.55); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(Math.round(cx) + 0.5, yOf(x.max)); ctx.lineTo(Math.round(cx) + 0.5, yOf(x.min)); ctx.stroke(); }
+        const y = yOf(x.delta); ctx.fillStyle = rgba(color, x.delta >= 0 ? 0.95 : 0.6); ctx.fillRect(cx - Math.max(1, slot * 0.4), Math.min(y, zero), Math.max(1, slot * 0.8), Math.max(1, Math.abs(zero - y)));
+      });
+      const m = v.markers[i]; if (!m) continue;
+      if (m.twoSided.length) { ctx.fillStyle = t.warn; ctx.fillText('▲', this.x(i) - 4, r.y + 13); }
+      if (m.opposite.length) { ctx.fillStyle = t.studyB; ctx.fillText('◆', this.x(i) + 2, r.y + 13); }
+    }
+    // Label: settings and the latest bar's values per range (unknown-side volume disclosed).
+    const k = Math.min(b, this.bars.length - 1), latest = v.series.map((ser: any[]) => ser[k]);
+    const lab = (STUDY_DEFS.deepdelta?.describe(s) || 'Deep Delta') + ' · ' + latest.map((x: any, j: number) => 'R' + (v.ranges[j].index + 1) + ' ' + (x ? (x.delta > 0 ? '+' : '') + x.delta + (x.unknown ? ' (?' + x.unknown + ')' : '') : '—')).join('  ');
+    ctx.fillStyle = t.textDim; ctx.fillText(lab, 4, r.y + 2);
+    this.canvas.dataset['dd_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = JSON.stringify({ i: k, start: this.bars[k]?.start, last: this.bars[k]?.last, ranges: v.ranges.map((x: any) => x.index), values: latest.map((x: any) => x && [x.delta, x.max, x.min, x.unknown]), markers: v.markers[k] }); // inspection hook (browser checks)
+  }
+  private drawLibPane(r: Rect, id: string, a: number, b: number) {
+    const ctx = this.ctx, t = theme(), st = this.config.studies.find(s => s.id === id);
+    let v = st ? this.studyValues()[st.id] : null;
+    ctx.font = FONT_SMALL; ctx.textBaseline = 'top';
+    if (!st || !v || v.error || !v.values) { ctx.fillStyle = t.warn; ctx.fillText(v?.error || 'study not available', 4, r.y + 3); return; }
+    const def = v.def, colors = this.libColors(st), outs = def.outputs.map((o: [string, string]) => o[0]).filter((k: string) => v.values[k]);
+    // Price levels and price distances are computed in ticks; a pane shows them in price units.
+    // A study of volume or counts keeps their units: only prices and price differences are × tick size.
+    v = { ...v, values: libDisplayValues(st.type, st.settings, Object.fromEntries(outs.map((k: string) => [k, v.values[k]])), this.store?.inst.tickSize || 1).values };
+    const nums: number[] = []; for (const k of outs) for (let i = a; i <= b; i++) { const x = v.values[k][i]; if (x != null) nums.push(x); }
+    for (const l of def.levels || []) nums.push(l);
+    if (!nums.length) { ctx.fillStyle = t.textDim; ctx.fillText(def.label + ' — no values yet (warm-up)', 4, r.y + 3); return; }
+    let lo = Math.min(...nums), hi = Math.max(...nums); if (hi === lo) { hi += 1; lo -= 1; }
+    const yOf = (x: number) => r.y + 6 + (hi - x) / (hi - lo) * (r.h - 12);
+    ctx.strokeStyle = rgba(t.textDim, 0.5); ctx.setLineDash([3, 3]); for (const l of def.levels || []) { const y = Math.round(yOf(l)) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(r.w, y); ctx.stroke(); } ctx.setLineDash([]);
+    outs.forEach((k: string, j: number) => {
+      const vals = v.values[k] as (number | null)[], color = colors[j % colors.length];
+      if (k === 'hist' || def.histogram) { const zero = yOf(Math.max(lo, Math.min(hi, 0))), bw = Math.max(1, this.view.spacing * 0.6); for (let i = a; i <= b; i++) { const x = vals[i]; if (x == null) continue; ctx.fillStyle = x >= 0 ? rgba(t.candleUp, 0.7) : rgba(t.candleDown, 0.7); const y = yOf(x); ctx.fillRect(Math.round(this.x(i) - bw / 2), Math.min(y, zero), bw, Math.max(1, Math.abs(zero - y))); } return; }
+      ctx.strokeStyle = color; ctx.lineWidth = 1.3; ctx.beginPath(); let on = false;
+      for (let i = a; i <= b; i++) { const x = vals[i]; if (x == null) { on = false; continue; } const px = this.x(i), py = yOf(x); if (on) ctx.lineTo(px, py); else { ctx.moveTo(px, py); on = true; } }
+      ctx.stroke();
+    });
+    // Name, settings and latest values (value labels).
+    const latest = outs.map((k: string) => { for (let i = b; i >= a; i--) { const x = v.values[k][i]; if (x != null) return x; } return null; });
+    ctx.fillStyle = t.textDim; ctx.fillText(def.label + ' ' + Object.values(v.p).join(' ') + ' · ' + latest.map((x: number | null) => x == null ? '—' : Math.abs(x) >= 1000 ? x.toFixed(0) : x.toFixed(2)).join(' / '), 4, r.y + 3);
+    ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(hi.toFixed(2), r.w + 6, r.y + 8); ctx.fillText(lo.toFixed(2), r.w + 6, r.y + r.h - 8);
+    this.canvas.dataset['pane_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = latest.map((x: number | null) => x == null ? '' : String(x)).join('|'); // inspection hook (browser checks)
+    { let at = -1; for (let i = b; i >= a; i--) if (v.values[outs[0]][i] != null) { at = i; break; } this.canvas.dataset['paneAt_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = at < 0 ? '' : String(this.bars[at].start); this.canvas.dataset['paneLast_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = at < 0 ? '' : String(this.bars[at].last); }
+  }
+  private drawStats(r: Rect, a: number, b: number) {
+    const ctx = this.ctx, t = theme(), rows = this.config.stats.rows, s = this.store!;
+    ctx.fillStyle = t.chartBg; ctx.fillRect(r.x, r.y, r.w + AXIS_W, r.h);
+    const stats: ReturnType<typeof barStats>[] = []; for (let i = a; i <= b; i++) stats.push(barStats(this.bars[i], this.bars[i].first >= 0 ? s.tape : undefined));
+    ctx.font = FONT_SMALL; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+    rows.forEach((key, j) => {
+      const y = r.y + 1 + j * STAT_ROW, vals = stats.map(st => (st as any)[key] as number | null), max = Math.max(1e-9, ...vals.map(v => Math.abs(v ?? 0)));
+      vals.forEach((v, k) => {
+        const x = this.x(a + k) - this.view.spacing / 2 + 0.5, w = this.view.spacing - 1;
+        if (v == null) { ctx.fillStyle = rgba(t.textDim, 0.08); ctx.fillRect(x, y, w, STAT_ROW - 1); if (w >= 26) { ctx.fillStyle = t.textDim; ctx.fillText('—', x + w / 2, y + STAT_ROW / 2); } return; } // unknown (no tick data)
+        const intensity = Math.abs(v) / max;
+        ctx.fillStyle = key === 'volume' || key === 'trades' || key === 'duration' ? rgba(t.profileVolume, 0.12 + 0.6 * intensity) : v >= 0 ? rangeColor(t, 'ask', intensity) : rangeColor(t, 'bid', intensity);
+        ctx.fillRect(x, y, w, STAT_ROW - 1);
+        if (w >= 26) { ctx.fillStyle = t.text; ctx.fillText(key === 'deltaPct' ? v.toFixed(0) : key === 'duration' ? Math.round(v) + 's' : formatVolume(Math.round(v)), x + w / 2, y + STAT_ROW / 2); }
+      });
+      ctx.textAlign = 'left'; ctx.fillStyle = t.axisText; ctx.fillText(STAT_LABELS[key] || key, r.w + 6, y + STAT_ROW / 2); ctx.textAlign = 'center';
+    });
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  }
+  /**
+   * The TPO column's profile(s) for the chosen scope (settings in config.tpo; rules in ../tpo.ts): the current, previous,
+   * last N (side by side), composite or custom-range profile, every one built from the same session (ETH) or RTH windows.
+   * null without bars, or on daily bars (no periods inside a bar).
+   */
+  tpoScoped(): TpoScoped | null {
+    const s = this.store, spec = this.config.spec as any, last = this.bars[this.bars.length - 1];
+    if (!s || !last || (spec.kind === 'time' && spec.seconds >= 86400)) return null;
+    const set = this.config.tpo, key = [set.periodMinutes, set.source, set.session, set.scope, set.sessions, set.customFrom, set.customTo, s.inst.exchange, this.bars.length, this.bars[0].start, last.start, last.trades, last.last, last.end, last.volume, last.fp.size, this.config.timeZone].join('|');
+    if (this.cache.tpo?.key === key) return this.cache.tpo.scoped;
+    // The session filter (ETH: sessions from their open; RTH: RTH windows) — the windows every scope is built from; the
+    // current one is that of the newest observation (not of the last bar's start: a bar may cross the session open).
+    // Coverage starts at the first loaded trade or history row (tpoLoadedFrom), not at the first chart bucket.
+    const scoped = tpoScopeProfile(this.bars, { session: set.session, exchange: s.inst.exchange, sessionOpenUs: us => this.sessionOf(us) * 1000, periodMinutes: set.periodMinutes, source: set.source, tape: s.tape,
+      barSeconds: spec.kind === 'time' ? spec.seconds : null, clock: us => this.timeLabel(us, 60), memo: this.tpoMemo, scope: set.scope, sessions: set.sessions, customFrom: set.customFrom, customTo: set.customTo });
+    this.cache.tpo = { key, scoped }; return scoped;
+  }
+  /** The profile every TPO value uses: the scope's one profile (multiple: the newest session's). */
+  tpoProfile(): TpoResult | null { return this.tpoScoped()?.result ?? null; }
+  /** The window of that profile (ETH session, RTH window or custom range) — null without a profile. */
+  tpoWindowNow(): TpoWindow | null { return this.tpoScoped()?.window ?? null; }
+  /** The profiles drawn side by side (one, or each of the last N sessions, oldest first). */
+  tpoUnitsNow(): TpoUnit[] { return this.tpoScoped()?.units ?? []; }
+  /** Every coverage note of what is drawn: the profile's, or (multiple) each session's, labelled with its trading date. */
+  tpoNotesNow(): TpoNote[] {
+    const sc = this.tpoScoped(); if (!sc) return [];
+    // With TPO levels on, each profile's level notes follow its own notes.
+    const of = (u: TpoUnit) => [...u.result.notes, ...(this.tpoLevelsOf(u)?.notes ?? [])];
+    return sc.units.length > 1 ? sc.units.flatMap(u => of(u).map(n => ({ level: n.level, text: '[' + u.label + '] ' + n.text }))) : of(sc.units[0]);
+  }
+  /** Single prints, tails and poor highs / lows of one drawn profile (../tpo.ts tpoLevels); null when the setting is off. */
+  tpoLevelsOf(u: TpoUnit): TpoLevels | null {
+    if (!this.config.tpo.levels) return null;
+    const key = this.config.tpo.singleMin + '|' + u.window.complete, hit = this.tpoLevelCache.get(u.result);
+    if (hit && hit.key === key) return hit.levels;
+    const levels = tpoLevels(u.result, this.config.tpo.singleMin, !u.window.complete); this.tpoLevelCache.set(u.result, { key, levels }); return levels;
+  }
+  private tpoLevelCache = new WeakMap<TpoResult, { key: string; levels: TpoLevels }>();
+  /** The TPO column's display as drawn: letters need rows at least 9 px tall, otherwise blocks are drawn (and the label says so). */
+  tpoShown(): 'letters' | 'blocks' { return this.config.tpo.display === 'letters' && this.view.tickPx >= 9 ? 'letters' : 'blocks'; }
+  /** The TPO value area for the column's profile (TPO counts; null when off or without a profile). */
+  tpoValueAreaNow(): TpoValueArea | null { return this.tpoValueAreaOf(this.tpoProfile()); }
+  /** The TPO value area of one drawn profile (multiple: each session's own). */
+  private tpoValueAreaOf(res: TpoResult | null): TpoValueArea | null { return res && this.config.tpo.vaShow !== 'off' ? tpoValueArea(res, this.config.tpo.vaPercent) : null; }
+  /**
+   * VAH / VAL across the price chart (setting "column and chart lines"); labelled TPO VAH / VAL with the share.
+   * Each line is drawn at its own labelled price (y of that tick, pixel-rounded) — not at the column's bin edge — and
+   * everything is clipped to the price plot: a level scrolled out of the plot is not drawn (never into a lower pane).
+   * The VAH label sits above its line and the VAL label below its own, so both stay readable when VAH = VAL.
+   */
+  private drawTpoLines() {
+    if (this.config.tpo.vaShow !== 'lines' || !this.config.profiles.some(p => p.column === 'tpo')) return;
+    const va = this.tpoValueAreaNow(); if (!va) return;
+    const ctx = this.ctx, t = theme(), plot = this.layout.plot, W = plot.w, H = plot.h, inst = this.store!.inst, src = this.config.tpo.source === 'range' ? 'TPO≈' : 'TPO';
+    ctx.save(); ctx.beginPath(); ctx.rect(plot.x, plot.y, W, H); ctx.clip(); // the price plot, as render() clips it
+    ctx.strokeStyle = rgba(t.profileValueArea, 0.9); ctx.lineWidth = 1; ctx.setLineDash([5, 4]); ctx.font = FONT_SMALL; ctx.fillStyle = t.profileValueArea;
+    for (const [tick, name, dy] of [[va.vah, 'VAH', -3], [va.val, 'VAL', 11]] as [number, string, number][]) {
+      const y = Math.round(this.y(tick)) + 0.5; if (y < 0 || y > H) continue; // outside the price plot: not drawn
+      if (!(name === 'VAL' && va.val === va.vah)) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); } // one line when VAH = VAL
+      ctx.fillText(src + ' ' + name + ' ' + formatTick(inst, tick) + ' (' + va.pct + '%)', W - 150, y + dy);
+    }
+    ctx.setLineDash([]); ctx.restore();
+  }
+  /** The split columns as last drawn (which are shown, how many earlier ones are not); null when the split is not drawn. */
+  tpoSplitView() { const g = this.tpoGeom.split; return g && { from: g.from, count: g.count, hidden: g.hidden, columns: g.n }; }
+  /** The TPO profile split into one column per period (display only; tpoSplit in ../tpo.ts), cached with the profile. */
+  tpoSplitNow(): TpoSplitColumn[] { return this.tpoSplitOf(this.tpoProfile()); }
+  private tpoSplitOf(res: TpoResult | null): TpoSplitColumn[] {
+    if (!res) return [];
+    let cols = this.tpoSplitCache.get(res); if (!cols) this.tpoSplitCache.set(res, cols = tpoSplit(res));
+    return cols;
+  }
+  /**
+   * The TPO column: one profile, or (scope "multiple") each session's profile in its own slice, oldest at the left, each
+   * with its own POC and value area and its trading date at the top. The newest slice's geometry is kept as tpoGeom.split /
+   * .combined (the hover and the split view use the slice under the pointer).
+   */
+  private drawTpo(r: Rect) {
+    const ctx = this.ctx, t = theme(), sc = this.tpoScoped();
+    const spec = this.config.spec as any;
+    this.tpoGeom = { split: null, combined: null, units: [] };
+    if (!sc) { ctx.fillStyle = t.textDim; ctx.font = FONT_SMALL; ctx.fillText(spec.kind === 'time' && spec.seconds >= 86400 ? 'TPO needs intraday bars' : 'no data', r.x + 4, 14); this.canvas.dataset.tpo = ''; return; }
+    const n = sc.units.length, gapW = n > 1 ? 3 : 0, uw = Math.floor((r.w - gapW * (n - 1)) / n), out: any[] = [];
+    sc.units.forEach((u, i) => {
+      const ur: Rect = n === 1 ? r : { x: r.x + i * (uw + gapW), y: r.y, w: i === n - 1 ? r.x + r.w - (r.x + i * (uw + gapW)) : uw, h: r.h };
+      if (i > 0) { ctx.fillStyle = rgba(t.textDim, 0.7); ctx.fillRect(ur.x - 2, 0, 1, r.h); } // session separator
+      const g = this.drawTpoUnit(ur, u.result, this.tpoLevelsOf(u));
+      if (n > 1) { ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.textAlign = 'right'; ctx.fillText(u.label.slice(5), ur.x + ur.w - 2, 10); ctx.textAlign = 'left'; } // its trading date (MM-DD)
+      this.tpoGeom.units.push({ x: ur.x, w: ur.w, split: g.split, combined: g.combined, i });
+      out.push(g.data);
+    });
+    const newest = this.tpoGeom.units[n - 1]; this.tpoGeom.split = newest.split; this.tpoGeom.combined = newest.combined;
+    const top = out[n - 1];
+    this.canvas.dataset.tpo = JSON.stringify({ shown: top.shown, settings: this.config.tpo, rowCount: top.rowCount, ...top.digest, va: top.va, split: top.split, window: this.tpoWindowNow(), scope: sc.scope,
+      units: sc.units.map((u, i) => ({ label: u.label, window: u.window, rowCount: out[i].rowCount, ...out[i].digest, va: out[i].va, split: out[i].split && { columns: out[i].split.columns, hidden: out[i].split.hidden, digest: out[i].split.digest }, notes: u.result.notes.length, levels: out[i].levels })),
+      levels: top.levels }); // inspection hook (tests, browser checks)
+  }
+  /** One profile's slice of the TPO column: combined, split or both, its value-area marks; returns its geometry and inspection data. */
+  private drawTpoUnit(r: Rect, res: TpoResult, lv: TpoLevels | null = null) {
+    const ctx = this.ctx, t = theme();
+    const shown = this.tpoShown(), layout = this.config.tpo.layout, va = this.tpoValueAreaOf(res);
+    const inVa = (tick: number) => !va || (tick >= va.val && tick <= va.vah);
+    ctx.font = Math.min(11, Math.floor(this.view.tickPx)) + 'px Consolas, "Cascadia Mono", monospace';
+    const letterW = Math.max(5, ctx.measureText('M').width || 7);
+    let maxN = 1; for (const ks of res.rows.values()) maxN = Math.max(maxN, ks.length);
+    // Layout: combined only; split only; or split at the left and the combined profile at the right, as wide as its
+    // longest row needs (at most half the column).
+    let combinedR: Rect | null = r, splitR: Rect | null = null;
+    if (layout === 'split') { splitR = r; combinedR = null; }
+    else if (layout === 'both') {
+      const cw = Math.max(24, Math.min(Math.floor(r.w / 2), maxN * (shown === 'letters' ? letterW : 4) + 8));
+      combinedR = { x: r.x + r.w - cw, y: r.y, w: cw, h: r.h }; splitR = { x: r.x, y: r.y, w: r.w - cw - 3, h: r.h };
+      ctx.fillStyle = rgba(t.textDim, 0.5); ctx.fillRect(combinedR.x - 2, 0, 1, r.h); // separator
+    }
+    let split: any = null, splitGeom: TpoGeom['split'] = null, combined: TpoGeom['combined'] = null;
+    if (splitR) ({ data: split, geom: splitGeom } = this.drawTpoSplit(splitR, res, shown, letterW, inVa, va));
+    if (combinedR) { this.drawTpoCombined(combinedR, res, shown, letterW, maxN, inVa, va); combined = { x: combinedR.x, w: combinedR.w }; }
+    if (va) {
+      // VAH / VAL marks at the slice's right edge.
+      ctx.font = FONT_SMALL; ctx.fillStyle = t.profileValueArea; ctx.textAlign = 'right';
+      const yH = Math.round(this.y(va.vah + 0.5)) + 0.5, yL = Math.round(this.y(va.val - 0.5)) + 0.5;
+      ctx.fillRect(r.x + r.w - 26, yH, 24, 1); ctx.fillRect(r.x + r.w - 26, yL, 24, 1);
+      ctx.fillText('VAH', r.x + r.w - 2, yH - 2); ctx.fillText('VAL', r.x + r.w - 2, yL + 10); ctx.textAlign = 'left';
+    }
+    if (lv) {
+      // Single prints / tails: a bar at the slice's left edge over their prices; poor high / low: a dotted line at the extreme's outer edge, labelled.
+      for (const run of lv.runs) {
+        const y0 = Math.round(this.y(run.to + 0.5)), y1 = Math.round(this.y(run.from - 0.5));
+        ctx.fillStyle = run.kind === 'single' ? t.warn : t.studyA; ctx.fillRect(r.x, y0, 2, Math.max(1, y1 - y0));
+      }
+      ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.strokeStyle = rgba(t.textDim, 0.9); ctx.setLineDash([2, 2]);
+      for (const [tick, up] of [[lv.poorHigh, true], [lv.poorLow, false]] as [number | null, boolean][]) {
+        if (tick === null) continue; const y = Math.round(this.y(up ? tick + 0.5 : tick - 0.5)) + 0.5;
+        ctx.beginPath(); ctx.moveTo(r.x + 3, y); ctx.lineTo(r.x + r.w - 28, y); ctx.stroke(); ctx.fillText(up ? 'poor high' : 'poor low', r.x + 4, up ? y - 2 : y + 10);
+      }
+      ctx.setLineDash([]);
+    }
+    return { split: splitGeom, combined, data: { shown, rowCount: res.rows.size, digest: tpoDigest(res), va: va && { pct: va.pct, total: va.total, inside: va.inside, insidePct: va.insidePct, val: va.val, vah: va.vah, poc: va.poc }, split,
+      levels: lv && { runs: lv.runs.map(x => [x.from, x.to, x.kind]), poorHigh: lv.poorHigh, poorLow: lv.poorLow, untraded: lv.untraded, provisional: lv.provisional } } };
+  }
+  /**
+   * Split display: one column per period from the first to the last period with a bar (an empty period keeps its
+   * column, drawn as a dotted gap). When not all fit, the newest are shown and "‹N" marks the earlier ones not shown.
+   * Colours as in the combined profile (POC price, cycle 2+, value area); every count is the combined profile's.
+   */
+  private drawTpoSplit(r: Rect, res: TpoResult, shown: 'letters' | 'blocks', letterW: number, inVa: (tick: number) => boolean, va: TpoValueArea | null) {
+    const ctx = this.ctx, t = theme(), cols = this.tpoSplitOf(res), n = cols.length, rowH = Math.max(1, this.view.tickPx - (this.view.tickPx > 4 ? 1 : 0));
+    const lastK = n ? cols[n - 1].k : 0;
+    // Block shade from the first period (light) to the last (dark); composite / custom: by column order across the sessions.
+    const shade = (j: number, k: number) => res.keys ? (n > 1 ? j / (n - 1) : 1) : lastK ? k / lastK : 1;
+    const cell = shown === 'letters' ? letterW : Math.max(2, Math.min(8, Math.floor((r.w - 6) / Math.max(1, n))));
+    const win = tpoSplitWindow(n, cell, r.w - 6), x0 = r.x + 3 + (win.hidden ? cell : 0), gap = shown === 'blocks' && cell >= 4 ? 1 : 0;
+    const geom = { x: r.x, w: r.w, x0, cell, from: win.from, count: win.count, hidden: win.hidden, n };
+    const yTop = res.high !== null ? this.y(res.high + 0.5) : 0, yBot = res.low !== null ? this.y(res.low - 0.5) : r.h;
+    if (shown === 'letters') { ctx.font = Math.min(11, Math.floor(this.view.tickPx)) + 'px Consolas, "Cascadia Mono", monospace'; ctx.textBaseline = 'middle'; }
+    for (let j = 0; j < win.count; j++) {
+      const c = cols[win.from + j], x = x0 + j * cell;
+      if (c.sessionStart) { ctx.fillStyle = rgba(t.textDim, 0.7); ctx.fillRect(x - 1, 0, 1, r.h); } // composite / custom: a later session's first column
+      if (c.empty) { // a period without a bar: an empty, dotted column (its letter is skipped, not reused)
+        ctx.fillStyle = rgba(t.textDim, 0.6); for (let y = Math.max(0, yTop); y < Math.min(r.h, yBot); y += 4) ctx.fillRect(x + Math.floor(cell / 2), y, 1, 1);
+        continue;
+      }
+      for (const tick of c.ticks) {
+        if (shown === 'letters') {
+          const y = this.y(tick); if (y < -10 || y > r.h + 10) continue;
+          ctx.fillStyle = tick === res.poc ? t.poc : c.cycle % 2 ? t.profileBuy : inVa(tick) ? t.text : t.textDim; ctx.fillText(c.letter, x, y);
+        } else {
+          const y = this.y(tick + 0.5); if (y < -10 || y > r.h) continue;
+          ctx.fillStyle = tick === res.poc ? t.poc : rgba(t.profileVolume, (inVa(tick) ? 1 : 0.45) * (0.3 + 0.65 * shade(win.from + j, c.k))); ctx.fillRect(x, y, cell - gap, rowH);
+        }
+      }
+    }
+    ctx.textBaseline = 'alphabetic';
+    if (win.hidden) { ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.fillText('‹' + win.hidden, r.x + 2, 10); } // earlier periods not shown at this width
+    return { geom, data: { layout: this.config.tpo.layout, columns: n, cell, from: win.from, count: win.count, hidden: win.hidden, shown: cols.slice(win.from, win.from + win.count).map(c => c.k), empty: cols.filter(c => c.empty).map(c => c.k), noPrice: cols.filter(c => c.noPrice).map(c => c.k), x0, digest: tpoSplitDigest(cols) } };
+  }
+  /** Combined display: one row of period letters (or blocks) per price — all periods of the session together. */
+  private drawTpoCombined(r: Rect, res: TpoResult, shown: 'letters' | 'blocks', letterW: number, maxN: number, inVa: (tick: number) => boolean, _va: TpoValueArea | null) {
+    const ctx = this.ctx, t = theme(), rowH = Math.max(1, this.view.tickPx - (this.view.tickPx > 4 ? 1 : 0));
+    const lastK = res.periods.length ? res.periods[res.periods.length - 1].k : 0;
+    // Block shade from the first period (light) to the last (dark); composite / custom: by period order across the sessions.
+    const order = res.keys ? new Map(res.periods.map((p, i) => [p.k, i])) : null, np = Math.max(1, res.periods.length - 1);
+    const shade = (k: number) => order ? (order.get(k) ?? 0) / np : lastK ? k / lastK : 1;
+    if (shown === 'letters') {
+      ctx.font = Math.min(11, Math.floor(this.view.tickPx)) + 'px Consolas, "Cascadia Mono", monospace'; ctx.textBaseline = 'middle';
+      const cw = letterW, room = Math.max(1, Math.floor((r.w - 6) / cw));
+      for (const [tick, ks] of res.rows) {
+        const y = this.y(tick); if (y < -10 || y > r.h + 10) continue;
+        const n = ks.length > room ? room - 1 : ks.length;
+        // Inside the value area: full colour; outside it: dimmed (POC and cycle-2 letters keep their colours).
+        for (let j = 0; j < n; j++) { const l = tpoKeyInfo(res, ks[j]); ctx.fillStyle = tick === res.poc ? t.poc : l.cycle % 2 ? t.profileBuy : inVa(tick) ? t.text : t.textDim; ctx.fillText(l.letter, r.x + 3 + j * cw, y); }
+        if (n < ks.length) { ctx.fillStyle = t.textDim; ctx.fillText('›', r.x + 3 + n * cw, y); } // more periods than fit: widen the column
+      }
+      ctx.textBaseline = 'alphabetic';
+    } else {
+      // Blocks: one cell per period at each price, shaded from the session's first period (light) to its last (dark).
+      const cw = Math.max(1, Math.min(8, Math.floor((r.w - 6) / maxN))), gap = cw >= 4 ? 1 : 0;
+      for (const [tick, ks] of res.rows) {
+        const y = this.y(tick + 0.5); if (y < -10 || y > r.h) continue;
+        ks.forEach((k, j) => { ctx.fillStyle = tick === res.poc ? t.poc : rgba(t.profileVolume, (inVa(tick) ? 1 : 0.45) * (0.3 + 0.65 * shade(k))); ctx.fillRect(r.x + 3 + j * cw, y, cw - gap, rowH); });
+      }
+    }
+  }
+  /** The TPO column's label: period, price rule, display as drawn and how many coverage notes there are (shown in TPO settings and coverage). */
+  private tpoLabel(compact = false) {
+    const set = this.config.tpo, res = this.tpoProfile(), shown = this.tpoShown(), notes = this.tpoNotesNow().length;
+    const scope = { current: '', previous: compact ? ' prv' : ' · previous', multiple: compact ? ' ×' + set.sessions : ' · last ' + set.sessions, composite: compact ? ' c' + set.sessions : ' · composite ' + set.sessions, custom: compact ? ' cst' : ' · custom range' }[set.scope];
+    const display = shown !== set.display ? (compact ? ' blk' : ' · blocks (zoom for letters)') : shown === 'blocks' ? (compact ? ' blk' : ' · blocks') : '';
+    const layout = set.layout === 'split' ? (compact ? ' spl' : ' · split') : set.layout === 'both' ? (compact ? ' spl+' : ' · split + combined') : '';
+    return (set.source === 'range' ? 'TPO≈ ' : 'TPO ') + set.periodMinutes + 'm' + (set.session === 'rth' ? ' RTH' : '') + scope + display + layout + (set.vaShow !== 'off' && res?.poc != null ? (compact ? ' VA' : ' · VA ') + set.vaPercent + '%' : '') + (notes ? ' ⓘ' + notes : '');
+  }
+  private drawProfile(r: Rect, column: string, a: number, b: number) {
+    const ctx = this.ctx, t = theme(), s = this.store!; ctx.save(); ctx.beginPath(); ctx.rect(r.x, r.y, r.w, r.h); ctx.clip();
+    ctx.fillStyle = t.chartBg; ctx.fillRect(r.x, r.y, r.w, r.h);
+    const htfSeconds = this.config.studies.find(x => x.type === 'htf')?.settings.seconds || 3600;
+    const label = { session: 'Session VP', visible: 'Visible VP', delta: 'Delta', book: 'Book', tpo: column === 'tpo' ? this.tpoLabel() : '', htf: 'HTF ' + specLabel({ kind: 'time', seconds: htfSeconds }), gex: 'Net GEX' }[column] || column;
+    const rowH = Math.max(1, this.view.tickPx - (this.view.tickPx > 4 ? 1 : 0));
+    if (column === 'tpo') {
+      this.drawTpo(r);
+    } else if (column === 'gex') {
+      // Net GEX per strike at its (projected) price: green positive (call side), purple negative.
+      const g = this.host.gex?.(), rows = g?.profile || [];
+      const max = Math.max(1, ...rows.map(x => Math.abs(x.net))), mid = r.x + r.w / 2, inst = s.inst;
+      const gap = rows.length > 1 ? Math.abs(rows[1].price - rows[0].price) / inst.tickSize * this.view.tickPx : 4, bh = Math.max(2, Math.min(gap * 0.7, 10));
+      for (const x of rows) {
+        const y = this.y(toTick(inst, x.price)); if (y < -10 || y > r.h + 10) continue;
+        const w = (r.w / 2 - 4) * Math.abs(x.net) / max; ctx.fillStyle = x.net >= 0 ? rgba(t.candleUp, 0.8) : rgba(t.candleDown, 0.85);
+        ctx.fillRect(x.net >= 0 ? mid : mid - w, y - bh / 2, w, bh);
+      }
+      ctx.fillStyle = rgba(t.textDim, 0.5); ctx.fillRect(mid, 0, 1, r.h);
+      if (!rows.length) { ctx.fillStyle = t.textDim; ctx.font = FONT_SMALL; ctx.fillText(g ? g.status : 'no data', r.x + 4, 14); }
+    } else if (column === 'htf') {
+      // The most recent higher-timeframe candles, side by side.
+      const boxes = higherTimeframe(this.bars, htfSeconds, t => sessionBucket(t, htfSeconds, this.sessionOf)), slot = 14, n = Math.max(1, Math.floor((r.w - 4) / slot)), shown = boxes.slice(-n);
+      shown.forEach((bx, k) => {
+        const x = r.x + 2 + k * slot + slot / 2, up = bx.close >= bx.open;
+        ctx.fillStyle = up ? t.wickUp : t.wickDown; ctx.fillRect(Math.round(x) - 0.5, this.y(bx.high + 0.5), 1, this.y(bx.low - 0.5) - this.y(bx.high + 0.5));
+        ctx.fillStyle = up ? t.candleUp : t.candleDown; const yo = this.y(Math.max(bx.open, bx.close) + 0.5), yc = this.y(Math.min(bx.open, bx.close) - 0.5);
+        ctx.fillRect(Math.round(x - slot * 0.35), yo, Math.round(slot * 0.7), Math.max(1, yc - yo));
+      });
+    } else if (column === 'book') {
+      const maxQ = Math.max(1, ...[...s.bids.values(), ...s.asks.values(), ...s.mboBid.values(), ...s.mboAsk.values()]);
+      const draw = (map: Map<number, number>, color: string) => { for (const [tick, q] of map) { const y = this.y(tick + 0.5); if (y < -10 || y > r.h) continue; ctx.fillStyle = color; ctx.fillRect(r.x, y, (r.w - 2) * q / maxQ, rowH); } };
+      draw(s.mboState === 'ready' ? s.mboBid : s.bids, rgba(t.domBid, 0.75)); draw(s.mboState === 'ready' ? s.mboAsk : s.asks, rgba(t.domAsk, 0.75));
+    } else {
+      let p: Profile;
+      if (column === 'session' || column === 'delta') {
+        // Current trading session (resets at each session open); unknown-side volume counts toward volume, never toward delta.
+        if (!this.cache.sessionProfile || this.cache.sessionProfileVersion !== s.profileVersion) { this.cache.sessionProfile = finishProfile(new Map([...s.profile].map(([k, r]) => [k, [r[0], r[1], r[2]] as [number, number, number]])), s.session.volume); this.cache.sessionProfileVersion = s.profileVersion; }
+        p = this.cache.sessionProfile!;
+      }
+      else p = profile(this.bars.slice(a, b + 1));
+      const maxDelta = Math.max(1, ...[...p.rows.values()].map(v => Math.abs(v[1] - v[0])));
+      for (const [tick, row] of p.rows) {
+        const y = this.y(tick + 0.5); if (y < -10 || y > r.h) continue; const vol = row[0] + row[1] + row[2];
+        if (column === 'delta') { const d = row[1] - row[0], w = (r.w / 2 - 2) * Math.abs(d) / maxDelta; ctx.fillStyle = d >= 0 ? t.profileBuy : t.profileSell; ctx.fillRect(d >= 0 ? r.x + r.w / 2 : r.x + r.w / 2 - w, y, w, rowH); continue; }
+        const len = (r.w - 4) * vol / Math.max(1, p.max);
+        ctx.fillStyle = tick === p.poc ? t.poc : p.val !== null && tick >= p.val && tick <= p.vah! ? t.profileVolume : rgba(t.profileVolume, 0.45);
+        ctx.fillRect(r.x + 2, y, len, rowH);
+      }
+      if (this.view.tickPx >= 11 && column !== 'delta') { ctx.font = FONT_SMALL; ctx.fillStyle = t.text; ctx.textBaseline = 'middle'; for (const [tick, row] of p.rows) { const y = this.y(tick); if (y > 0 && y < r.h) ctx.fillText(formatVolume(Math.round(row[0] + row[1] + row[2])), r.x + 4, y); } ctx.textBaseline = 'alphabetic'; }
+    }
+    ctx.restore();
+    ctx.fillStyle = t.textDim; ctx.font = FONT_SMALL; ctx.textAlign = 'center';
+    // A TPO label wider than its column (long settings) is shortened rather than spilling into the next column's label.
+    const shown = column === 'tpo' && ctx.measureText(label).width > r.w - 4 ? this.tpoLabel(true) : label;
+    ctx.fillText(shown, r.x + r.w / 2, r.h + 14); ctx.textAlign = 'left';
+  }
+  private drawDrawings() {
+    const ctx = this.ctx, inst = this.store!.inst, t = theme();
+    const all = this.draft ? [...this.config.drawings, this.draft] : this.config.drawings;
+    for (const d of all) {
+      const pts = d.points.map(p => ({ x: this.xForTime(p.time), y: this.y(p.tick) }));
+      ctx.strokeStyle = d.color; ctx.fillStyle = d.color; ctx.lineWidth = d.width; ctx.setLineDash(d.dash ? [d.dash * 2, d.dash * 2] : []);
+      ctx.beginPath();
+      const W = this.layout.plot.w, H = this.layout.plot.h;
+      switch (d.type) {
+        case 'hline': ctx.moveTo(0, pts[0].y); ctx.lineTo(W, pts[0].y); break;
+        case 'hray': ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(W, pts[0].y); break;
+        case 'vline': ctx.moveTo(pts[0].x, 0); ctx.lineTo(pts[0].x, H); break;
+        case 'trend': case 'measure': if (pts[1]) { ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[1].x, pts[1].y); } break;
+        case 'ray': if (pts[1]) { const dx = pts[1].x - pts[0].x, dy = pts[1].y - pts[0].y, k = dx ? (W - pts[0].x) / dx : 0; ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(dx ? W : pts[1].x, dx ? pts[0].y + dy * k : pts[1].y); } break;
+        case 'rect': case 'vprange': if (pts[1]) { ctx.rect(Math.min(pts[0].x, pts[1].x), Math.min(pts[0].y, pts[1].y), Math.abs(pts[1].x - pts[0].x), Math.abs(pts[1].y - pts[0].y)); } break;
+        case 'fib': if (pts[1]) for (const f of [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]) { const tick = d.points[0].tick + (d.points[1].tick - d.points[0].tick) * f, y = this.y(tick); ctx.moveTo(Math.min(pts[0].x, pts[1].x), y); ctx.lineTo(W, y); ctx.fillText((f * 100).toFixed(1) + '%  ' + formatTick(inst, Math.round(tick)), Math.min(pts[0].x, pts[1].x) + 2, y - 2); } break;
+      }
+      ctx.stroke(); ctx.setLineDash([]);
+      if (d.type === 'rect') { ctx.globalAlpha = 0.08; ctx.fill(); ctx.globalAlpha = 1; }
+      if (d.type === 'text' && d.text) { ctx.font = '12px "Segoe UI", system-ui, sans-serif'; ctx.fillText(d.text, pts[0].x, pts[0].y); }
+      if (d.type === 'hline' || d.type === 'hray') { ctx.font = FONT_SMALL; ctx.fillText(formatTick(inst, Math.round(d.points[0].tick)), W - 60, pts[0].y - 3); }
+      if (d.type === 'measure' && pts[1]) {
+        const dt = d.points[1].tick - d.points[0].tick, bars = Math.abs(this.barIndexAtTime(d.points[1].time) - this.barIndexAtTime(d.points[0].time));
+        ctx.font = FONT_SMALL; ctx.fillStyle = t.text; ctx.fillText(`${dt >= 0 ? '+' : ''}${(dt * inst.tickSize).toFixed(inst.priceDecimals)} (${Math.round(dt)} ticks, ${(dt * inst.tickSize * inst.pointValue).toFixed(0)} ${inst.currency}/ct) · ${bars} bars`, pts[1].x + 6, pts[1].y);
+      }
+      if (d.type === 'vprange' && pts[1]) {
+        const i0 = this.barIndexAtTime(Math.min(d.points[0].time, d.points[1].time)), i1 = this.barIndexAtTime(Math.max(d.points[0].time, d.points[1].time));
+        const p = profile(this.bars.slice(Math.max(0, i0), i1 + 1)), x0 = Math.min(pts[0].x, pts[1].x), w = Math.abs(pts[1].x - pts[0].x);
+        for (const [tick, row] of p.rows) { const v = row[0] + row[1] + row[2]; ctx.fillStyle = rgba(tick === p.poc ? t.poc : t.profileVolume, 0.55); ctx.fillRect(x0, this.y(tick + 0.5), w * v / Math.max(1, p.max), Math.max(1, this.view.tickPx - 1)); }
+      }
+      if (d.id === this.selected) for (const p of pts) { ctx.fillStyle = t.chartBg; ctx.strokeStyle = d.color; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
+    }
+  }
+  /** Linked crosshair: a vertical line and time label where a linked chart's cursor is (time only; prices differ between instruments). */
+  private drawLinkedTime(time: number) {
+    const ctx = this.octx, t = theme(), L = this.layout!; const x = this.xForTime(time);
+    if (!(x >= 0 && x <= L.plot.w)) return;
+    this.overlay.dataset.linkedX = String(Math.round(x)); // inspection hook: where the linked line was drawn (CSS px)
+    ctx.strokeStyle = t.crosshair; ctx.lineWidth = 1; ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.moveTo(Math.round(x) + 0.5, 0); ctx.lineTo(Math.round(x) + 0.5, L.time.y); ctx.stroke(); ctx.setLineDash([]);
+    ctx.font = FONT; ctx.textBaseline = 'middle'; const label = this.timeLabel(time, 1), w = ctx.measureText(label).width + 10;
+    ctx.fillStyle = rgba(t.crosshair, 0.7); ctx.fillRect(x - w / 2, L.time.y + 2, w, L.time.h - 4); ctx.fillStyle = t.chartBg; ctx.textAlign = 'center'; ctx.fillText(label, x, L.time.y + L.time.h / 2); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  }
+  private renderOverlay() {
+    const ctx = this.octx, t = theme(), L = this.layout; if (!L) return;
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); ctx.clearRect(0, 0, L.width, L.height);
+    this.tooltip.style.display = 'none'; this.tooltip.dataset.tpoPeriod = '';
+    if (!this.hover || !this.store?.ready) {
+      if (this.emittedTime !== null) { this.emittedTime = null; this.overlay.dataset.crosshairTime = ''; this.host.onCrosshair?.(null); }
+      this.overlay.dataset.linkedX = '';
+      if (this.linkedTime !== null && this.store?.ready) this.drawLinkedTime(this.linkedTime);
+      return;
+    }
+    const { x, y } = this.hover; const inst = this.store.inst;
+    ctx.strokeStyle = t.crosshair; ctx.lineWidth = 1; ctx.setLineDash([3, 3]); ctx.beginPath();
+    if (x < L.plot.w) { ctx.moveTo(Math.round(x) + 0.5, 0); ctx.lineTo(Math.round(x) + 0.5, L.time.y); }
+    if (y < L.plot.h) { ctx.moveTo(0, Math.round(y) + 0.5); ctx.lineTo(L.plot.w, Math.round(y) + 0.5); }
+    ctx.stroke(); ctx.setLineDash([]);
+    ctx.font = FONT; ctx.textBaseline = 'middle';
+    if (y < L.plot.h) { const tick = Math.round(this.tickAt(y)); ctx.fillStyle = t.crosshair; ctx.fillRect(L.axis.x + 1, y - 8, L.axis.w - 2, 16); ctx.fillStyle = t.chartBg; ctx.fillText(formatTick(inst, tick), L.axis.x + 6, y); }
+    if (x < L.plot.w) {
+      const time = this.timeForX(x), label = this.timeLabel(time, 1); const w = ctx.measureText(label).width + 10;
+      ctx.fillStyle = t.crosshair; ctx.fillRect(x - w / 2, L.time.y + 2, w, L.time.h - 4); ctx.fillStyle = t.chartBg; ctx.textAlign = 'center'; ctx.fillText(label, x, L.time.y + L.time.h / 2); ctx.textAlign = 'left';
+      this.crosshairTime = time; if (time !== this.emittedTime) { this.emittedTime = time; this.overlay.dataset.crosshairTime = String(time); this.host.onCrosshair?.(time); }
+    }
+    ctx.textBaseline = 'alphabetic';
+    // TPO column: the price's periods (letter, cycle, start time) — period identity on demand.
+    const tpoAt = this.config.profiles.findIndex((p, k) => p.column === 'tpo' && L.profiles[k] && x >= L.profiles[k].x && x < L.profiles[k].x + L.profiles[k].w);
+    // The slice under the pointer (scope "multiple": one per session; otherwise the one profile) and its profile.
+    const ug = tpoAt >= 0 ? this.tpoGeom.units.find(g => x >= g.x && x < g.x + g.w) : undefined, unit = ug ? this.tpoUnitsNow()[ug.i] : undefined;
+    const sg = ug?.split, inSplit = !!(unit && sg && x >= sg.x && x < sg.x + sg.w);
+    // A period's name: letter (cycle), start(–end) time; composite / custom: with its session's trading date; multiple: the slice's date first.
+    const tpoName = (res: TpoResult, k: number, end: boolean) => { const p = tpoKeyInfo(res, k); return (p.session ? p.session.slice(5) + ' ' : '') + p.letter + (p.cycle ? '<sub>' + (p.cycle + 1) + '</sub>' : '') + ' ' + this.timeLabel(p.startUs, 60) + (end ? '–' + this.timeLabel(p.startUs + res.periodUs, 60) : ''); };
+    const head = unit && this.tpoGeom.units.length > 1 ? '[' + unit.label + '] ' : '';
+    if (inSplit && sg && unit && y < L.plot.h) {
+      // Split columns: the period under the pointer (identity, its prices, whether this price counts there).
+      const res = unit.result, cols = this.tpoSplitOf(res), tick = Math.round(this.tickAt(y)), j = Math.floor((x - sg.x0) / sg.cell);
+      if (cols.length) {
+        const name = (k: number) => tpoName(res, k, true);
+        let html = '';
+        if (x < sg.x0 && sg.hidden) html = `${head}${sg.hidden} earlier period(s) not shown at this width (${name(cols[0].k)} … ${name(cols[sg.hidden - 1].k)}): widen the TPO column in TPO settings. The combined profile, POC and value area include them.`;
+        else if (j >= 0 && j < sg.count) {
+          const c = cols[sg.from + j];
+          // Traded volume without any located price: prices and range unknown (never 0.00–0.00); the combined coverage warning applies.
+          const warn = res.notes.find(n => n.level === 'warn' && /without price detail/.test(n.text));
+          html = head + (c.empty ? `<b>${name(c.k)}</b> · no bar in this period (no trades recorded or loaded there): its letter is skipped, not reused`
+            : c.noPrice ? `<b>${name(c.k)}</b> · traded, but no price detail located: prices and range unknown, no TPO counted in this period<br>${formatTick(inst, tick)}: unknown (no price detail)${warn ? '<br>⚠ ' + warn.text : ''}`
+            : `<b>${name(c.k)}</b> · ${c.ticks.length} price(s) ${formatTick(inst, c.low!)}–${formatTick(inst, c.high!)}<br>${formatTick(inst, tick)}: ${c.ticks.includes(tick) ? 'counted in this period' + (tick === res.poc ? ' · POC' : '') : 'not counted in this period'}`);
+          this.tooltip.dataset.tpoPeriod = String(c.k);
+        }
+        if (html) { this.tooltip.innerHTML = html; this.tooltip.dataset.tpo = String(tick); this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.max(0, Math.min(x - 160, L.width - 220)) + 'px'; this.tooltip.style.top = Math.max(0, y - 50) + 'px'; }
+      }
+    } else if (unit && y < L.plot.h) {
+      const res = unit.result, tick = Math.round(this.tickAt(y)), ks = res.rows.get(tick);
+      if (ks) {
+        const name = (k: number) => tpoName(res, k, false);
+        const va = this.tpoValueAreaOf(res), vaTag = !va ? '' : tick === va.vah ? ' · VAH' : tick === va.val ? ' · VAL' : tick > va.val && tick < va.vah ? ' · in value area' : '';
+        const lv = this.tpoLevelsOf(unit), run = lv?.runs.find(x => tick >= x.from && tick <= x.to);
+        const lvTag = (run ? ' · ' + (run.kind === 'single' ? 'single print' : run.kind) + (lv!.provisional ? ' (provisional)' : '') : '') + (lv && tick === lv.poorHigh ? ' · poor high' : '') + (lv && tick === lv.poorLow ? ' · poor low' : '');
+        this.tooltip.innerHTML = `${head}<b>${formatTick(inst, tick)}</b> · ${ks.length} period(s)${res.keys ? ' in ' + new Set(ks.map(k => Math.floor(k / TPO_KEY_BASE))).size + ' session(s)' : ''}${tick === res.poc ? ' · POC' : ''}${vaTag}${lvTag}<br>${ks.slice(0, 12).map(name).join(', ')}${ks.length > 12 ? ' …' : ''}`;
+        this.tooltip.dataset.tpo = String(tick); this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.max(0, Math.min(x - 160, L.width - 200)) + 'px'; this.tooltip.style.top = Math.max(0, y - 50) + 'px';
+      }
+    }
+    // Session profiles on the chart: the row under the pointer (sides, total, delta, POC / value area).
+    const lg = y < L.plot.h ? [...this.layoutGeom].reverse().find(g => x >= g.x0 && x < g.x1) : undefined;
+    if (lg) {
+      const v = this.studyValues()[lg.id] as ReturnType<Chart['layoutValues']> | undefined, d = v?.profiles[lg.i], rows = v?.rows[lg.i], tick = Math.round(this.tickAt(y));
+      const r = rows?.find(q => tick >= q.lo && tick <= q.hi);
+      if (d && r) {
+        const p = d.profile, tag = (r.lo <= p.poc! && p.poc! <= r.hi ? ' · POC' : '') + (p.vah !== null && r.lo <= p.vah && p.vah <= r.hi ? ' · VAH' : '') + (p.val !== null && r.lo <= p.val && p.val <= r.hi ? ' · VAL' : '') + (r.inValue ? ' · in value area' : '');
+        const head = (d.keys.length > 1 ? 'composite of ' + d.keys.length + ' sessions from ' : 'session ') + this.timeLabel(d.startUs, 86400) + (d.developing ? ' (developing)' : '');
+        this.tooltip.innerHTML = `${head}<br><b>${formatTick(inst, r.lo)}${r.hi !== r.lo ? '–' + formatTick(inst, r.hi) : ''}</b>${tag}<br>bid ${formatVolume(r.sell)} · ask ${formatVolume(r.buy)}${r.unknown ? ' · no side ' + formatVolume(r.unknown) : ''} · total ${formatVolume(r.total)} · Δ ${r.delta >= 0 ? '+' : ''}${formatVolume(r.delta)}`;
+        this.tooltip.dataset.vprofile = lg.id + ':' + lg.i + ':' + r.lo; this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.min(x + 14, L.width - 220) + 'px'; this.tooltip.style.top = Math.max(0, y - 60) + 'px';
+        return;
+      }
+    }
+    // Footprint row / bar tooltip
+    const i = this.indexAt(x);
+    if (x < L.plot.w && y < L.plot.h && i >= 0 && i < this.bars.length) {
+      const bar = this.bars[i], tick = Math.round(this.tickAt(y)); const rt = this.config.style === 'footprint' ? this.rowTicks() : 1, key = Math.floor(tick / rt) * rt;
+      let sell = 0, buy = 0; for (let k = key; k < key + rt; k++) { const r = bar.fp.get(k); if (r) { sell += r[0]; buy += r[1]; } }
+      if (tick >= bar.low - 1 && tick <= bar.high + 1) {
+        this.tooltip.innerHTML = `<b>${formatTick(inst, key)}${rt > 1 ? '–' + formatTick(inst, key + rt - 1) : ''}</b><br>Bid ${formatVolume(sell)} × Ask ${formatVolume(buy)}<br>Δ ${buy - sell >= 0 ? '+' : ''}${formatVolume(buy - sell)} · Vol ${formatVolume(sell + buy)}`;
+        this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.min(x + 14, L.width - 150) + 'px'; this.tooltip.style.top = Math.max(0, y - 50) + 'px';
+      }
+    }
+  }
+  private updateReadout() {
+    const s = this.store; if (!s?.ready) { this.readout.textContent = ''; return; }
+    const i = this.hover && this.hover.x < this.layout.plot.w ? Math.min(this.bars.length - 1, Math.max(0, this.indexAt(this.hover.x))) : this.bars.length - 1;
+    const bar = this.bars[i]; if (!bar) { this.readout.textContent = ''; return; }
+    const f = (tick: number) => formatTick(s.inst, tick), prev = this.bars[i - 1];
+    const pct = prev ? ((bar.close - prev.close) / prev.close * 100) : 0;
+    const t = theme(), up = bar.close >= bar.open;
+    this.readout.dataset.barStart = String(bar.start); this.readout.dataset.barEnd = String(bar.end); // inspection hook (browser checks): the bar the readout describes
+    this.readout.innerHTML = `<span>O <b>${f(bar.open)}</b></span><span>H <b>${f(bar.high)}</b></span><span>L <b>${f(bar.low)}</b></span><span>C <b style="color:${up ? t.candleUp : t.candleDown}">${f(bar.close)}</b></span><span>%<b>${pct.toFixed(2)}%</b></span><span>ΣV <b>${formatVolume(bar.volume)}</b></span><span>ΔV <b style="color:${bar.delta >= 0 ? t.candleUp : t.candleDown}">${bar.delta >= 0 ? '+' : ''}${formatVolume(bar.delta)}</b></span><span class="dim">${this.timeLabel(bar.start, 1)} ${tradingDate(s.inst.exchange, bar.start / 1000)}</span>${barQuality(bar)}`;
+  }
+
+  // ---- interaction ---------------------------------------------------------------------------
+  private bindEvents() {
+    const el = this.overlay;
+    el.addEventListener('pointermove', e => this.pointerMove(e));
+    el.addEventListener('pointerdown', e => this.pointerDown(e));
+    el.addEventListener('pointerup', e => this.pointerUp(e));
+    el.addEventListener('pointerleave', () => { this.hover = null; this.overlayDirty = true; this.updateReadout(); });
+    el.addEventListener('wheel', e => this.wheel(e), { passive: false });
+    el.addEventListener('dblclick', e => this.dblclick(e));
+    el.addEventListener('contextmenu', e => { e.preventDefault(); this.root.dispatchEvent(new CustomEvent('chart-context', { detail: { x: e.clientX, y: e.clientY, tick: this.tickAt(e.offsetY), time: this.timeForX(e.offsetX), barStart: this.barStartForX(e.offsetX) } })); });
+    el.tabIndex = 0; el.addEventListener('keydown', e => this.key(e));
+  }
+  private region(x: number, y: number) {
+    const L = this.layout;
+    if (x >= L.axis.x && x < L.axis.x + L.axis.w && y < L.plot.h) return 'axis';
+    if (y >= L.time.y && y < L.time.y + L.time.h && x < L.plot.w) return 'time';
+    if (x < L.plot.w && y < L.plot.h) return 'plot';
+    return 'other';
+  }
+  private pointerMove(e: PointerEvent) {
+    this.hover = { x: e.offsetX, y: e.offsetY }; this.overlayDirty = true;
+    const d = this.drag;
+    if (d) {
+      const dx = e.offsetX - d.x, dy = e.offsetY - d.y;
+      if (d.kind === 'pan') {
+        this.view.rightIndex = d.right - dx / this.view.spacing; this.view.follow = false;
+        if (!this.config.autoScale) { this.view.top = d.top + dy / this.view.tickPx; this.rememberScale(); }
+      } else if (d.kind === 'price') {
+        const factor = Math.exp(-dy / 200); this.config.autoScale = false;
+        const center = d.top - (this.layout.plot.h / 2) / d.tickPx; this.view.tickPx = Math.max(0.05, d.tickPx * factor); this.view.top = center + (this.layout.plot.h / 2) / this.view.tickPx; this.rememberScale();
+      } else if (d.kind === 'time') { this.view.spacing = Math.max(1, Math.min(400, d.spacing * Math.exp(dx / 200))); }
+      else if (d.kind === 'draft' && this.draft) { this.draft.points[1] = { time: this.timeForX(e.offsetX), tick: this.tickAt(e.offsetY) }; }
+      else if (d.kind === 'move') {
+        const dTime = this.timeForX(e.offsetX) - this.timeForX(d.x), dTick = this.tickAt(e.offsetY) - this.tickAt(d.y);
+        d.drawing.points = d.origin.map((p: any, k: number) => d.handle === -1 || d.handle === k ? { time: p.time + dTime, tick: p.tick + dTick } : p);
+      }
+      this.dirty = true;
+    } else this.updateReadout();
+    el(this.overlay).style.cursor = this.tool ? 'crosshair' : this.region(e.offsetX, e.offsetY) === 'axis' ? 'ns-resize' : this.region(e.offsetX, e.offsetY) === 'time' ? 'ew-resize' : this.hitDrawing(e.offsetX, e.offsetY) ? 'move' : 'default';
+  }
+  private pointerDown(e: PointerEvent) {
+    this.anchor = null; // the user moves the view: a pending same-instrument anchor no longer applies
+    this.overlay.setPointerCapture(e.pointerId); this.overlay.focus();
+    const region = this.region(e.offsetX, e.offsetY);
+    if (this.tool && region === 'plot') {
+      const p = { time: this.timeForX(e.offsetX), tick: this.tickAt(e.offsetY) };
+      const one = ['hline', 'hray', 'vline', 'text'].includes(this.tool);
+      this.draft = { id: crypto.randomUUID(), type: this.tool, points: one ? [p] : [p, { ...p }], color: theme().drawing, width: 1.5, dash: 0 };
+      if (this.tool === 'text') { const text = prompt('Note text'); if (text) { this.draft.text = text; this.commitDraft(); } else this.draft = null; this.tool = null; return; }
+      if (one) { this.commitDraft(); this.tool = null; return; }
+      this.drag = { kind: 'draft', x: e.offsetX, y: e.offsetY }; return;
+    }
+    const hit = region === 'plot' ? this.hitDrawing(e.offsetX, e.offsetY) : null;
+    if (hit) { this.selected = hit.drawing.id; this.pushUndo(); this.drag = { kind: 'move', x: e.offsetX, y: e.offsetY, drawing: hit.drawing, handle: hit.handle, origin: hit.drawing.points.map(p => ({ ...p })) }; this.dirty = true; return; }
+    if (this.selected) { this.selected = null; this.dirty = true; }
+    this.drag = { kind: region === 'axis' ? 'price' : region === 'time' ? 'time' : 'pan', x: e.offsetX, y: e.offsetY, right: this.view.rightIndex, top: this.view.top, tickPx: this.view.tickPx, spacing: this.view.spacing };
+  }
+  private pointerUp(e: PointerEvent) {
+    try { this.overlay.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
+    if (this.drag?.kind === 'draft') { this.commitDraft(); this.tool = null; }
+    if (this.drag?.kind === 'move') this.host.onConfig(this.config);
+    this.drag = null;
+  }
+  private commitDraft() {
+    if (!this.draft) return; this.pushUndo();
+    this.config.drawings = [...this.config.drawings, this.draft]; this.selected = this.draft.id; this.draft = null; this.dirty = true; this.host.onConfig(this.config);
+    this.root.dispatchEvent(new CustomEvent('chart-tool', { detail: null }));
+  }
+  private pushUndo() { this.undo.push(this.config.drawings.map(d => ({ ...d, points: d.points.map(p => ({ ...p })) }))); if (this.undo.length > 100) this.undo.shift(); this.redo = []; }
+  hitDrawing(x: number, y: number): { drawing: Drawing; handle: number } | null {
+    for (const d of [...this.config.drawings].reverse()) {
+      if (d.locked) continue;
+      const pts = d.points.map(p => ({ x: this.xForTime(p.time), y: this.y(p.tick) }));
+      for (let k = 0; k < pts.length; k++) if (Math.hypot(pts[k].x - x, pts[k].y - y) < 7) return { drawing: d, handle: k };
+      const near = (ax: number, ay: number, bx: number, by: number) => { const l2 = (bx - ax) ** 2 + (by - ay) ** 2; const u = l2 ? Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / l2)) : 0; return Math.hypot(ax + u * (bx - ax) - x, ay + u * (by - ay) - y) < 5; };
+      if ((d.type === 'hline' && Math.abs(pts[0].y - y) < 5) || (d.type === 'hray' && Math.abs(pts[0].y - y) < 5 && x >= pts[0].x) || (d.type === 'vline' && Math.abs(pts[0].x - x) < 5)) return { drawing: d, handle: -1 };
+      if (pts[1] && (d.type === 'trend' || d.type === 'measure' || d.type === 'ray') && near(pts[0].x, pts[0].y, pts[1].x, pts[1].y)) return { drawing: d, handle: -1 };
+      if (pts[1] && (d.type === 'rect' || d.type === 'vprange' || d.type === 'fib') && x >= Math.min(pts[0].x, pts[1].x) && x <= Math.max(pts[0].x, pts[1].x) && y >= Math.min(pts[0].y, pts[1].y) - 4 && y <= Math.max(pts[0].y, pts[1].y) + 4) return { drawing: d, handle: -1 };
+    }
+    return null;
+  }
+  private wheel(e: WheelEvent) {
+    this.anchor = null; // the user moves the view: a pending same-instrument anchor no longer applies
+    e.preventDefault(); const region = this.region(e.offsetX, e.offsetY);
+    if (e.ctrlKey || region === 'axis') {
+      this.config.autoScale = false; const anchor = this.tickAt(e.offsetY), factor = Math.exp(-e.deltaY / 400);
+      this.view.tickPx = Math.max(0.05, Math.min(200, this.view.tickPx * factor)); this.view.top = anchor + e.offsetY / this.view.tickPx; this.rememberScale();
+    } else if (e.shiftKey) { this.view.rightIndex += e.deltaY / this.view.spacing * 0.5; this.view.follow = false; }
+    else {
+      const anchorIndex = this.view.rightIndex - (this.layout.plot.w - this.view.spacing / 2 - e.offsetX) / this.view.spacing;
+      this.view.spacing = Math.max(1, Math.min(400, this.view.spacing * Math.exp(-e.deltaY / 500)));
+      this.view.rightIndex = anchorIndex + (this.layout.plot.w - this.view.spacing / 2 - e.offsetX) / this.view.spacing;
+      if (this.view.rightIndex >= this.bars.length - 1) this.view.follow = true;
+    }
+    this.dirty = true;
+  }
+  private dblclick(e: MouseEvent) {
+    this.anchor = null; // the user moves the view: a pending same-instrument anchor no longer applies
+    const region = this.region(e.offsetX, e.offsetY);
+    if (region === 'axis') { this.config.autoScale = true; this.dirty = true; this.host.onConfig(this.config); }
+    else if (region === 'time') { this.view.spacing = this.config.style === 'footprint' ? 90 : 8; this.dirty = true; }
+    else if (region === 'plot') { const hit = this.hitDrawing(e.offsetX, e.offsetY); if (hit) this.root.dispatchEvent(new CustomEvent('chart-edit-drawing', { detail: hit.drawing })); }
+  }
+  private key(e: KeyboardEvent) {
+    this.anchor = null; // the user moves the view: a pending same-instrument anchor no longer applies
+    if ((e.key === 'Delete' || e.key === 'Backspace') && this.selected) { this.pushUndo(); this.config.drawings = this.config.drawings.filter(d => d.id !== this.selected); this.selected = null; this.dirty = true; this.host.onConfig(this.config); }
+    else if (e.key === 'Escape') { this.tool = null; this.draft = null; this.selected = null; this.dirty = true; this.root.dispatchEvent(new CustomEvent('chart-tool', { detail: null })); }
+    else if (e.key === 'z' && (e.ctrlKey || e.metaKey)) this.undoDrawings();
+    else if (e.key === 'y' && (e.ctrlKey || e.metaKey)) this.redoDrawings();
+    else if (e.key === 'ArrowLeft') { this.view.rightIndex -= 5; this.view.follow = false; this.dirty = true; }
+    else if (e.key === 'ArrowRight') { this.view.rightIndex += 5; this.dirty = true; }
+    else if (e.key === 'Home' || e.key === 'End') { this.view.follow = true; this.view.rightIndex = this.bars.length - 1 + this.marginBars(); this.dirty = true; }
+    else if (e.key === '+' || e.key === '=') { this.view.spacing = Math.min(400, this.view.spacing * 1.2); this.dirty = true; }
+    else if (e.key === '-') { this.view.spacing = Math.max(1, this.view.spacing / 1.2); this.dirty = true; }
+  }
+  /** Right margin is configured in pixels so it stays sensible at any zoom. */
+  private marginBars() { return Math.max(0.6, this.config.rightMargin / this.view.spacing); }
+  /** Fit the footprint: wide bars and readable rows. */
+  fitFootprint() { this.view.spacing = 96; this.view.rightIndex = this.bars.length - 1 + this.marginBars(); this.view.follow = true; this.dirty = true; }
+  scrollToLatest() { this.view.follow = true; this.view.rightIndex = this.bars.length - 1 + this.marginBars(); this.dirty = true; }
+  setCrosshairTime(time: number | null) { if (time === this.linkedTime) return; this.linkedTime = time; this.overlay.dataset.linkedTime = time == null ? '' : String(time); this.overlayDirty = true; }
+  /** Change the drawings as one undoable step (dialog edits, context-menu lines, delete-all). */
+  editDrawings(next: Drawing[]) { this.pushUndo(); this.config.drawings = next; this.selected = null; this.dirty = true; this.host.onConfig(this.config); }
+  undoDrawings() { const prev = this.undo.pop(); if (!prev) return false; this.redo.push(this.config.drawings); this.config.drawings = prev; this.selected = null; this.dirty = true; this.host.onConfig(this.config); return true; }
+  redoDrawings() { const next = this.redo.pop(); if (!next) return false; this.undo.push(this.config.drawings); this.config.drawings = next; this.selected = null; this.dirty = true; this.host.onConfig(this.config); return true; }
+  /** Swap in another instrument's drawings (not an edit: the undo history belongs to the previous instrument). */
+  replaceDrawings(list: Drawing[]) { this.config.drawings = list; this.undo = []; this.redo = []; this.selected = null; this.draft = null; this.dirty = true; }
+  setTool(tool: DrawingType | null) { this.tool = tool; this.draft = null; }
+}
+
+const el = (e: HTMLElement) => e;
+

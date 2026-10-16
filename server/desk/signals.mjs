@@ -1,0 +1,151 @@
+// Order-flow signal detectors — OUR IMPLEMENTATION, NOT VALIDATED against any vendor's
+// definitions or against labelled market data. Every rule is stated here and every
+// parameter is configurable, so results can be checked and tuned.
+//
+//   iceberg     A resting order (exchange order id) is filled for more than the largest
+//               size it ever displayed, or its displayed size is replenished after a fill
+//               (same id, size up / re-added). Needs market-by-order plus the passive order
+//               id on trades; without those this detector stays silent.
+//   sweep       One aggressive order (same aggressor order id; if absent, same timestamp
+//               and side) trades through >= sweepLevels price levels. Flagged "stop run"
+//               when it also takes out the session high/low.
+//   absorption  Aggressive volume into one price level within absorptionWindow reaches the
+//               threshold while price never trades through that level. Works with
+//               market-by-price only. "shown" records the displayed size when it started.
+//
+// Signals are plain objects { id, kind, time (µs), tick, side (1 buy / -1 sell aggressor
+// direction the signal opposes or follows — see each kind), size, detail } and are
+// updated in place while they grow; `dirty` collects ids changed since the last drain.
+
+const HIST = 4096;
+const HIST_KEEP = 128; // size changes kept per signal (see resize)
+
+export const SIGNAL_DEFAULTS = { sweepLevels: 3, absorptionWindowUs: 10e6, absorption: 'auto', absorptionFactor: 4, absorptionFloor: 25, icebergMinFilled: 2, keep: 4000 };
+
+export class SignalEngine {
+  constructor(options = {}) {
+    this.o = { ...SIGNAL_DEFAULTS, ...options };
+    this.list = []; this.byId = new Map(); this.dirty = new Set(); this.seq = 0; this.version = 0; // version: bumped on every emit/update (s.u)
+    this.orders = new Map(); // passive order id → { tick, side, filled, peak, reloads, last, signal, gone }
+    this.group = null;       // aggressive order being assembled
+    this.flows = new Map();  // level key → { tick, side, start, volume, prints, shown, signal }
+    this.hist = new Uint32Array(HIST); this.histN = 0; // aggressive order sizes
+    this.counts = { iceberg: 0, sweep: 0, absorption: 0 };
+    this.now = 0; // latest data time seen (µs): when a signal becomes known
+  }
+  /** p-th percentile of aggressive order size so far (sizes ≥ 4095 share the top bucket). */
+  percentile(p) {
+    if (!this.histN) return 0;
+    let need = Math.ceil(this.histN * p), seen = 0;
+    for (let s = 1; s < HIST; s++) { seen += this.hist[s]; if (seen >= need) return s; }
+    return HIST - 1;
+  }
+  absorptionThreshold() {
+    if (this.o.absorption !== 'auto') return this.o.absorption;
+    return Math.max(this.o.absorptionFloor, this.o.absorptionFactor * this.percentile(0.99));
+  }
+  /**
+   * A new signal. `time` is when the order flow happened; `at` is the data time at which the
+   * signal became known (≥ time); `hist` records [data time, size] each time its size changes,
+   * so an analysis can ask what was known at a given moment (no hindsight).
+   */
+  emit(kind, time, tick, side, size, detail) {
+    const at = Math.max(this.now, time);
+    const s = { id: kind[0] + (++this.seq), kind, time, at, tick, side, size, hist: [[at, size]], detail, u: ++this.version };
+    this.list.push(s); this.byId.set(s.id, s); this.dirty.add(s.id); this.counts[kind]++;
+    if (this.list.length > this.o.keep) { const old = this.list.splice(0, this.list.length - this.o.keep); for (const x of old) { this.byId.delete(x.id); this.dirty.delete(x.id); } }
+    return s;
+  }
+  touch(s) { if (this.byId.has(s.id)) { this.dirty.add(s.id); s.u = ++this.version; } }
+  /**
+   * Update a signal's size, recording when (data time) it changed. Changes at the same data time
+   * collapse to the last one. At most HIST_KEEP entries are kept: past that the oldest change after
+   * the first is dropped and `histGap` = [time of the first dropped change, time of the oldest kept
+   * change after the first] marks where the size is no longer known exactly (an analysis then
+   * reports unknown there, never a guessed size).
+   */
+  resize(s, size) {
+    if (size === s.size) return;
+    s.size = size;
+    const last = s.hist[s.hist.length - 1];
+    if (last && last[0] === this.now && s.hist.length > 1) last[1] = size; else s.hist.push([this.now, size]);
+    if (s.hist.length > HIST_KEEP) {
+      const [dropped] = s.hist.splice(1, 1);
+      s.histGap = [s.histGap ? s.histGap[0] : dropped[0], s.hist[1][0]];
+    }
+  }
+
+  // ---- inputs ---------------------------------------------------------------------------------
+  /**
+   * One live trade. side: 1 buy aggressor, -1 sell aggressor, 0 unknown. aggressorId and
+   * passiveId may be '' when the feed does not supply them. book: { peak(id) → displayed
+   * size high-water mark or 0, shown(side, tick) → displayed size }.
+   */
+  trade(time, tick, size, side, aggressorId, passiveId, book, extremes) {
+    if (time > this.now) this.now = time;
+    // --- sweep grouping
+    const key = aggressorId ? 'a' + aggressorId : side ? 't' + time + ':' + side : '';
+    if (this.group && this.group.key !== key) this.finishGroup();
+    if (key) {
+      if (!this.group) this.group = { key, time, side, first: tick, last: tick, lo: tick, hi: tick, size: 0, prints: 0, ticks: new Set(), high: extremes.high, low: extremes.low, arrived: performance.now() };
+      const g = this.group; g.size += size; g.prints++; g.last = tick; g.ticks.add(tick); if (tick < g.lo) g.lo = tick; if (tick > g.hi) g.hi = tick; g.arrived = performance.now();
+    }
+    if (!side) return;
+    // --- iceberg via passive order id
+    if (passiveId) {
+      let r = this.orders.get(passiveId);
+      if (!r) this.orders.set(passiveId, r = { tick, side: -side, filled: 0, peak: 0, reloads: 0, last: time, signal: null, gone: 0 });
+      r.filled += size; r.last = time; r.tick = tick; r.peak = Math.max(r.peak, book.peak(passiveId));
+      this.checkIceberg(r, passiveId, time);
+    }
+    // --- absorption: passive side = opposite of aggressor; level key by side and tick
+    const levelKey = tick * 2 + (side > 0 ? 1 : 0);
+    // Trading through a level breaks it: a buy at tick T breaks ask levels below T.
+    for (const [k, f] of this.flows) {
+      const broke = side > 0 ? (f.side > 0 && tick > f.tick) : (f.side < 0 && tick < f.tick);
+      const stale = time - f.start > this.o.absorptionWindowUs;
+      if (broke || stale) { if (broke && f.signal) { f.signal.detail.broken = true; this.touch(f.signal); } this.flows.delete(k); }
+    }
+    let f = this.flows.get(levelKey);
+    if (!f) this.flows.set(levelKey, f = { tick, side, start: time, volume: 0, prints: 0, shown: book.shown(side > 0 ? 1 : 0, tick), signal: null });
+    f.volume += size; f.prints++;
+    if (!f.signal && f.volume >= this.absorptionThreshold()) {
+      // side reported as the absorbing (passive) direction: buy absorption = sellers absorbed at the bid.
+      f.signal = this.emit('absorption', time, tick, -side, f.volume, { shown: f.shown, prints: f.prints, windowUs: this.o.absorptionWindowUs, broken: false, threshold: this.absorptionThreshold() });
+    } else if (f.signal) { this.resize(f.signal, f.volume); f.signal.detail.prints = f.prints; this.touch(f.signal); }
+  }
+  /** MBO lifecycle event for the order `id` (kind add/change/delete). */
+  orderEvent(kind, id, order, previous, time) {
+    if (time > this.now) this.now = time;
+    const r = this.orders.get(id); if (!r) return;
+    if (kind === 'delete') { r.gone = time; return; }
+    // Re-added after removal, or displayed size increased in place, after being filled.
+    const sameLevel = kind === 'change' && previous && order.tick === previous.tick;
+    // Queue priority only resets when displayed size grows (or price changes): after a fill
+    // at the same price that is a replenishment even when the new tranche is smaller.
+    const replenished = (kind === 'add' && r.gone) || (sameLevel && (order.size > previous.size || (order.priority && order.priority !== previous.priority)));
+    if (replenished && r.filled > 0) { r.reloads++; r.gone = 0; r.last = time; this.checkIceberg(r, id, time); }
+  }
+  checkIceberg(r, id, time) {
+    const hidden = r.peak > 0 && r.filled > r.peak;
+    if (!hidden && r.reloads < 1) return;
+    if (r.filled < this.o.icebergMinFilled) return;
+    if (!r.signal) r.signal = this.emit('iceberg', time, r.tick, r.side, r.filled, { shown: r.peak, reloads: r.reloads, order: id });
+    else { this.resize(r.signal, r.filled); r.signal.detail.reloads = r.reloads; r.signal.detail.shown = r.peak; this.touch(r.signal); }
+  }
+  finishGroup() {
+    const g = this.group; this.group = null; if (!g) return;
+    if (g.size > 0) { const b = Math.min(HIST - 1, g.size); this.hist[b]++; this.histN++; }
+    if (g.ticks.size >= this.o.sweepLevels) {
+      const stopRun = g.side > 0 ? (g.high != null && g.hi > g.high) : (g.low != null && g.lo < g.low);
+      this.emit('sweep', g.time, g.last, g.side, g.size, { from: g.first, to: g.last, levels: g.ticks.size, prints: g.prints, stopRun });
+    }
+  }
+  /** Called on every flush: close an aggressive order that has stopped printing; prune state. */
+  idle(nowUs) {
+    if (this.group && performance.now() - this.group.arrived > 25) this.finishGroup();
+    if (this.orders.size > 20000) for (const [id, r] of this.orders) if (nowUs - r.last > 120e6 && !r.signal || nowUs - r.last > 900e6) this.orders.delete(id);
+  }
+  drain() { const out = []; for (const id of this.dirty) { const s = this.byId.get(id); if (s) out.push(s); } this.dirty.clear(); return out; }
+  snapshot() { return this.list.slice(); }
+}

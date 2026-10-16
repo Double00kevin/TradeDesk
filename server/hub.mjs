@@ -11,6 +11,10 @@ import {createHash} from 'node:crypto';
 import {HistoryStore,historyHash} from './history-store.mjs';
 import {HISTORY_SCHEMA,fixtureDataset} from '../src/history-contracts.mjs';
 import {workspaceFixture} from './workspace-fixture.mjs';
+import {DeskService} from './desk/service.mjs';
+import {acceptUpgrade} from './desk/ws.mjs';
+import {stopDeskRecorded,validRequestId} from './desk/shutdown.mjs';
+import {access} from 'node:fs/promises';
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // S00 acceptance confines every runtime read/write, including legacy layouts.
 const acceptance=process.env.TRADEDESK_OFFLINE_ACCEPTANCE_NAMESPACE;
@@ -41,6 +45,24 @@ const port = Number(process.env.TRADEDESK_PORT || 8740);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error('Invalid port');
 const origin = `http://127.0.0.1:${port}`;
 await mkdir(runtime, { recursive: true });
+// The trading desk (live Rithmic via R|Trader Pro, simulator, recorder, replay). Disabled in
+// isolated acceptance namespaces and when TRADEDESK_DESK=0.
+const deskEnabled = !acceptance && !workspaceOffline && !process.env.TRADEDESK_RITHMIC_TEST_NAMESPACE && process.env.TRADEDESK_DESK !== '0';
+let desk = null, deskToken = null, deskDir = null, stopping = false, shutdownId = null;
+if (deskEnabled) {
+  const liveDir = join(runtime, 'rithmic-live');
+  const ownConfig = join(liveDir, 'connection.config'), probeConfig = join(runtime, 'rithmic-plugin-probe', 'paper-plugin-candidate.config');
+  const bridgeConfig = await access(ownConfig).then(() => ownConfig, () => probeConfig);
+  // TRADEDESK_DESK_RUNTIME (absolute) isolates desk state for automated tests.
+  const deskRuntime = process.env.TRADEDESK_DESK_RUNTIME && resolve(process.env.TRADEDESK_DESK_RUNTIME) === process.env.TRADEDESK_DESK_RUNTIME ? process.env.TRADEDESK_DESK_RUNTIME : runtime;
+  desk = new DeskService({ runtime: deskRuntime, bridgeExe: join(liveDir, 'bin', 'TradeDesk.RithmicBridge.exe'), bridgeConfig });
+  await desk.start();
+  // Local control token for the launcher's graceful "stop" (file readable only by this Windows user).
+  deskToken = (await import('node:crypto')).randomBytes(24).toString('hex');
+  deskDir = join(deskRuntime, 'desk');
+  await mkdir(deskDir, { recursive: true });
+  await writeFile(join(deskRuntime, 'desk', 'control.token'), deskToken, { mode: 0o600 });
+}
 const fixtureDir = join(runtime, 'fixtures');
 const toolDir = join(runtime, 'tools');
 const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -109,7 +131,7 @@ const server = createServer(async (req, res) => {
   res.setHeader('Content-Security-Policy', csp); res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Cache-Control', 'no-store');
   // Only isolated proof documents may host same-origin chart frames.
   const proofPath = req.url?.split('?')[0];
-  if (['/dockview-proof.html','/proof-popout.html','/proof-chart.html','/workspace.html','/workspace-popout.html','/workspace-panel.html',...(workspaceOffline?['/']:[])].includes(proofPath)) res.setHeader('Content-Security-Policy', csp.replace("frame-src 'none'", "frame-src 'self'").replace("frame-ancestors 'none'", ['/proof-chart.html','/workspace-panel.html'].includes(proofPath) ? "frame-ancestors 'self'" : "frame-ancestors 'none'"));
+  if (['/dockview-proof.html','/proof-popout.html','/proof-chart.html','/workspace.html','/workspace-popout.html','/workspace-panel.html','/desk.html','/desk-popout.html',...(workspaceOffline||desk?['/']:[])].includes(proofPath)) res.setHeader('Content-Security-Policy', csp.replace("frame-src 'none'", "frame-src 'self'").replace("frame-ancestors 'none'", ['/proof-chart.html','/workspace-panel.html'].includes(proofPath) ? "frame-ancestors 'self'" : "frame-ancestors 'none'"));
   const send = (status, data, type = 'application/json') => { res.writeHead(status, { 'Content-Type': type }); res.end(type === 'application/json' ? JSON.stringify(data) : data); };
   try {
     if (req.headers.host !== `127.0.0.1:${port}`) return send(400, { error: 'Invalid Host' });
@@ -168,7 +190,16 @@ const server = createServer(async (req, res) => {
       }
       return send(404,{error:'Unknown connection endpoint'});
     }
-    if (url.pathname === '/api/health') return send(200, { mode: 'offline', providers: [], providerAccess:'Hub has no credentials/SDK; optional owned recorder is reported separately at /api/rithmic/state', pid: process.pid, runtime: acceptance?'S00 isolated acceptance':'TradeDesk runtime', acceptance:Boolean(acceptance),workspaceOffline,fixturesAvailable:workspaceOffline, apiVersion: 1 });
+    if (url.pathname === '/api/desk/shutdown') {
+      if (!desk || req.method !== 'POST' || req.headers['x-tradedesk-token'] !== deskToken) return send(403, { error: 'Desk control token required' });
+      // The launcher's request id (X-TradeDesk-Request) labels the shutdown result it will read (server/desk/shutdown.mjs).
+      // A request during a shutdown already under way is told that shutdown's id.
+      const requestId = req.headers['x-tradedesk-request'];
+      if (requestId !== undefined && !validRequestId(requestId)) return send(400, { error: 'Invalid shutdown request id' });
+      shutdownId ??= requestId || 'request-' + crypto.randomUUID();
+      send(200, { stopping: true, requestId: shutdownId, pid: process.pid }); setTimeout(() => void stop(), 50); return;
+    }
+    if (url.pathname === '/api/health') return send(200, { desk: Boolean(desk), mode: 'offline', providers: [], providerAccess:'Hub has no credentials/SDK; optional owned recorder is reported separately at /api/rithmic/state', pid: process.pid, runtime: acceptance?'S00 isolated acceptance':'TradeDesk runtime', acceptance:Boolean(acceptance),workspaceOffline,fixturesAvailable:workspaceOffline, apiVersion: 1 });
     if (url.pathname === '/api/diagnostics') {
       if(req.method!=='GET')return send(405,{error:'Read-only diagnostics'});
       const boundary={mode:'offline',liveEnabled:false,capabilities:{rithmic:{plants:['ticker','history'],candles:false,depth:false},schwab:{options:true,candles:true,depth:false,candleServices:['CHART_EQUITY','CHART_FUTURES'],restCandles:'equity minute only',quoteOnlyServices:['LEVELONE_EQUITIES','LEVELONE_FUTURES'],equitySchemaProfiles:['schwab_chart_equity_retained_table_54bfd8178','v2_observed_chart_equity_54bfd8178'],schemaVerification:'Current live equity layout unverified; explicit offline profile selection only'}},ownership:'Legacy ownership unknown; new-app guard only',maps:['full_45d_80','near2_40','near2_10_legacy']};
@@ -214,12 +245,24 @@ const server = createServer(async (req, res) => {
       const bytes = await readFile(join(toolDir, entry.id, entry.entry));
       return send(200, bytes, 'text/javascript');
     }
-    const relative = url.pathname === '/' ? (workspaceOffline?'workspace.html':'index.html') : decodeURIComponent(url.pathname).slice(1);
+    const relative = url.pathname === '/' ? (desk ? 'desk.html' : workspaceOffline?'workspace.html':'index.html') : decodeURIComponent(url.pathname).slice(1);
     const root = assetRoot, asset = resolve(root, relative);
     if (!asset.startsWith(root + sep)) return send(403, { error: 'Path refused' });
     return send(200, await readFile(asset), mime[extname(asset)] || 'application/octet-stream');
   } catch (e) { return send(e.code === 'ENOENT' ? 404 : 400, { error: e.code === 'ENOENT' ? 'File unavailable' : e.message }); }
 });
-await new Promise((yes,no)=>{server.once('error',no);server.listen(port, '127.0.0.1', () => {console.log(`TradeDesk OFFLINE ${origin} PID ${process.pid}; live transports disabled`);yes();});});
-function stop() { server.close(() => process.exit(0)); }
-process.on('SIGINT', stop); process.on('SIGTERM', stop);
+server.on('upgrade',(req,socket)=>{
+  // Desk live stream: same-origin WebSocket only, loopback host only.
+  if(!desk||req.url!=='/ws'||req.headers.host!==`127.0.0.1:${port}`){socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');socket.destroy();return;}
+  const ws=acceptUpgrade(req,socket,{origin});if(ws)desk.attach(ws);
+});
+await new Promise((yes,no)=>{server.once('error',no);server.listen(port, '127.0.0.1', () => {console.log(desk?`TradeDesk ${origin} PID ${process.pid}; desk ready`:`TradeDesk OFFLINE ${origin} PID ${process.pid}; live transports disabled`);yes();});});
+// The desk's actual shutdown outcome is recorded for the launcher (runtime/desk/shutdown-result.json); a failed desk
+// stop is no longer swallowed: it is logged, recorded and gives exit code 1.
+async function stop() {
+  if(stopping)return;stopping=true;shutdownId??='signal-'+crypto.randomUUID();const id=shutdownId;
+  let code=0;
+  if(desk){const result=await stopDeskRecorded({desk,dir:deskDir,requestId:id});if(!result.ok){code=1;console.error('[desk] stopped with errors: '+result.errors.join('; '));}}
+  server.close(() => process.exit(code)); setTimeout(()=>process.exit(code),20000).unref();
+}
+process.on('SIGINT', () => void stop()); process.on('SIGTERM', () => void stop());

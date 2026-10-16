@@ -1,36 +1,23 @@
 <a id="oct10-implemented-architecture"></a>
-## Actual architecture and visible panels — October 10, 2026 UTC
+## Desk architecture — October 10, 2026
 
-[Current scope](../PROJECT.md#oct10-scope), [delivered slices/boundaries](../STATUS.md#oct10-slices), [source capabilities](PROVIDER_ADAPTERS.md#oct10-source-capabilities) and [current operations](../RUNBOOK.md#oct10-launch-stop) own their respective claims. This is a code-inspected map, not new runtime acceptance.
+Code-inspected. Protocol, signal and gamma definitions: [LIVE_PROTOCOL](LIVE_PROTOCOL.md).
 
-| Component | Actual responsibility |
+| Layer | Files |
 |---|---|
-| scripts/start-workspace.mjs / server/hub.mjs | Foreground127.0.0.1 UI hub; optional frontend build; explicit offline/shared selection, safe occupied-port refusal, local datasets/catalog/layout/instrument/history/status APIs. Hub owns no provider credentials or SDK login. |
-| scripts/rithmic_bridge/Worker.cs | Official13.7 SDK plugin MD/IH login, trades/BBO subscriptions, aggregator-gated DBO/image and minute history, normalized private stdio, cleanup. Empty TS/PnL; no account/order-submission API. |
-| scripts/rithmic_connection.py | User-only foreground RUN/hidden credentials, binary readiness, private IPC, exact child ownership, bounded reconnect/stop and diagnostics. No implicit credential persistence/direct data fallback/scheduler. |
-| engine/recording.py / engine/rithmic_live.py | Transactional ordered SQLite observations/gaps/checkpoint/owner plus separate latest projections, bars/books/quotes/history/status and atomic snapshot publication. Live callback local ordinal is not exchange priority. |
-| server/rithmic-live.mjs / src/live-connection.mjs | Validated report,5-second stale-publication invalidation, bounded ordered tail/reset, owner-token stop request and disposed-safe client polling. Full audit remains SQLite; reset snapshot is not replayed trades. |
-| server/history-store.mjs / src/history-contracts.mjs / history-reducer.mjs | Separate bounded fixture immutable journal/commits/checkpoints/manifests and availability-aware deterministic projections; explicit corruption/base recovery. Not the production SDK ingestion bridge. |
-| server/workspace-fixture.mjs | Combines existing chart/footprint/MBP/heatmap/MBO synthetic packs into qualified receipts without asserting execution/book linkage. |
-| src/instruments.mjs / instrument-calendar.mjs / config/instruments | Generic instrument qualification/exact decimal/tick/quantity and bounded calendar metadata. Unsupported market coverage remains explicit. |
-| src/workspace.ts / workspace-model.ts / workspace-schema.mjs / workspace-library.mjs | Main model/clock ownership, independent source/instrument/view panels, Dockview actions, strict compatible saved layouts and named library, explicit saved popout reopening. |
-| src/workspace-panel.ts / workspace-popout.ts / workspace-views.mjs | Chart/analysis mounts and capabilities, source-aware contextual window titles, native independent browser windows using main-owned model/clock. |
-| src/chart-host.ts / replay.ts / analytics.mjs / desk.ts | Ordinary chart/timeframes/SMA/drawings/recorded replay/comparisons and baseline approximate analytics/options overlays. Exact unsafe raw values are withheld from floating-point charts. |
-| execution-bars.mjs / footprint-math.mjs / footprint-panel.ts | Fixture execution aggregation and exact buy/sell/unknown price bins/totals, correction/availability/reset behavior and visible footprint. |
-| book-reducer.mjs / book-panel.ts / book-tiles.mjs / heatmap-panel.ts | Synthetic MBP image/update ladder and exact duration/coverage persistence tiles, gap/reset/stale/unknown/future truth and settings. |
-| mbo-reducer.mjs / mbo-panel.ts | Fixture order identity/lifecycle and per-order/per-level totals; sequence blocking/retired streams. Display sort is not exchange queue priority. |
-| src/tools.ts / server/catalog.mjs / tools/session-summary | Independently installed trusted same-origin tools consume host state/history contracts; installation requires no static host registry edit or host rebuild. Trusted bundles are not sandboxed; new backend capabilities need deployment. |
-| engine/schwab_* / provider_* / adapters.py / prep.py / scripts/local_brief.py | Separately authorized owned Schwab REST/auth/capture, offline injected provider schemas/transports and manual prep/review. Offline startup/export requires none of their provider IO. |
+| Launcher | `TradeDesk.cmd`, `scripts/desk/TradeDesk.ps1` |
+| Rithmic bridge (R\|API+ 13.7, plug-in mode) | `scripts/rithmic_bridge/{Bootstrap,Protocol,Output,WinCred,Worker,BridgeChecks}.cs`, `build.ps1` |
+| Server | `server/hub.mjs`; `server/desk/` — `service` (sources, markets, fan-out), `bridge` (supervisor), `simulator`, `market` (engine), `signals`, `alerts`, `gex`, `schwab` (+ `credstore`), `recorder`, `replay`, `ws` |
+| Shared core | `src/core/` — `instrument`, `session`, `tape`, `book`, `heatmap`, `orderflow`, `gex` |
+| UI | `desk.html`, `src/desk/` — `store`, `net`, `bars`, `studies`, `backtest`, `journal`, `chart/`, `panels/` (chart, DOM, tape, MBO, watchlist, stats, replay, signals, alerts, gamma, scanner, correlation, backtest, journal), `workspace`, `theme`, `theme-editor` |
 
-Visible normal workspace: primary/comparison charts (1/5/15-minute controls), watchlist, tool/diagnostics panels, source/instrument/View choices and independent footprint/MBP ladder/persistence heatmap/MBO identities. src/workspace-views.mjs gates those analytical views on manifest executionConventions/bookConventions/heatmapConventions/mboConventions. Current shared Rithmic normalized bars do **not** automatically acquire these synthetic conventions; fresh trades/BBO/history acceptance does not prove live footprint/heatmap/MBO UI delivery or real-depth equivalence. Unsupported source/view shows unavailable instead of inventing data.
+The earlier workspace/fixture code (`src/workspace*`, `engine/`, `scripts/start-workspace.mjs`, `scripts/rithmic_connection.py`) is still in the repository and still served at `/workspace.html` by the offline hub mode; it is no longer the product path.
 
-Shared history panels use one main-owned availability clock; event/latest state and event/availability/receipt times stay distinct. Play/pause/step/seek, gap/reset/correction/unknown states and exact raw inspection remain. Old saved options/GEX proxy and approximate OHLCV profile are distinct from true fixture footprint/classified options proof. Ordinary chart replay remains dataset-specific; legacy comparisons need not share a complete-session clock.
+**Scope and completion:** [PROJECT.md](../PROJECT.md) is the single authoritative master agreement and complete feature/study checklist, with built/partial/missing/blocked states. The former short gap map was incomplete: it omitted retained study and behavior branches. It has been replaced by the full master checklist. Architecture here and detailed contracts below support that checklist; neither a panel nor the next live check establishes complete delivery.
 
-Workspace controls remain draggable/resizable/tabbed, with multiple native popouts and dynamic instrument/view/panel-ID titles; saved/named layouts preserve independent sources/settings/cutoff/window intents. Secondary controls/details collapse while source/replay/quality stay visible. Explicit Default arrangement uses full-width tab groups in narrow windows, full-height columns in short windows and chart/footprint + wide heatmap + ladder on larger desktop. Restored/manual layouts are not forcibly rearranged. [Responsive evidence](DASHBOARD_RESEARCH.md#responsive-workspace-evidence). Current validated safeguards:1–3 charts, tool+analysis≤12, panels≤17, one watchlist/at most one diagnostics; they are not the future capacity target.
+**Retained conflict:** F15.05/E13 originally included hypothetical fill/cost simulation; the former map later excluded it. PROJECT keeps this UNRESOLVED rather than deleting scope. Live order execution remains excluded.
 
-Full [roadmap/checklist/study inventory](#multiasset-plan) remains canonical. Its older “current code” descriptions preserve planning-time state; delivered ledger above supersedes them only for bounded implemented behavior. Execution/removal linkage remains [paused proposal](#mbo-next-proposed-slice); wider DOM/profiles/studies/non-time bars/P03/gamma/backtesting/journaling need new scoped approval.
-
-> Dated supersession, October 10: historical design/proposal/approval sections below remain unchanged. No “not implemented” planning-time statement overrides subsequent shipped evidence; no later shipped fixture claims complete vendor parity or live protocol proof.
+Sections below are historical.
 
 <a id="responsive-workspace-design"></a>
 ## Delivered responsive workspace correction — October 9, 2026

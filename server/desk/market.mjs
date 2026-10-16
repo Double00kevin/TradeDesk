@@ -1,0 +1,532 @@
+// Live state for one instrument: session tape, market-by-price book, market-by-order
+// book, best bid/offer, session statistics and liquidity heatmap series. Fed by bridge
+// protocol messages (Rithmic, simulator or recorded replay — all speak the same lines).
+
+import { Tape, planHistory, FLAG } from '../../src/core/tape.mjs';
+import { PriceBook, OrderBook } from '../../src/core/book.mjs';
+import { HeatSeries } from '../../src/core/heatmap.mjs';
+import { makeInstrument, splitKey, toTick } from '../../src/core/instrument.mjs';
+import { SignalEngine } from './signals.mjs';
+import { SessionTracker, sessionStart as sessionOpenAt } from '../../src/core/session.mjs';
+import { copyState, registerStateClass } from './checkpoint.mjs';
+
+export const FINE_MS = 250, COARSE_MS = 2000, FINE_KEEP = 4 * 60 * 30; // 30 minutes of 250 ms columns
+
+const SIDE = { B: 1, S: -1 };
+
+/**
+ * How a market is copied for a checkpoint: closures are left out (wire() re-creates them);
+ * finished heat columns are shared, not copied (a column is never changed once its sample is
+ * taken); a tape's typed arrays are copied up to its length (at least 64), not its capacity.
+ */
+const CHECKPOINT_COPY = market => ({
+  omit: (owner, key) => (owner === market && (key === 'bookView' || key === 'replayClock' || key === 'replayPosition')) || (owner === market.mbo && key === 'onEvent'),
+  shareItems: (owner, key) => owner instanceof HeatSeries && key === 'columns',
+  binaryLength: (owner, key) => owner instanceof Tape ? Math.max(owner.length, 64) : undefined,
+});
+
+export class Market {
+  constructor(key, options = {}) {
+    const { exchange, symbol } = splitKey(key);
+    this.key = key;
+    this.inst = makeInstrument(exchange, symbol, options.ref || {});
+    this.tape = new Tape(1 << 16);
+    this.book = new PriceBook();
+    this.mbo = new OrderBook();
+    this.bbo = { bid: null, bidSize: 0, ask: null, askSize: 0, time: 0 };
+    this.stats = { open: null, high: null, low: null, close: null, settle: null, settleDate: '', openInterest: null, exchangeVolume: null, marketMode: '', lastTime: 0, sessionStart: 0, notCurrent: [] };
+    /**
+     * Provider session values with evidence of which trading session they belong to:
+     * field → { value, sessionStart (ms, from the value's own provider timestamp) | null when
+     * the provider gave no timestamp }. A value is published in `stats` only while its session
+     * is the market's current session; otherwise the field is null and listed in
+     * stats.notCurrent. Receiving a value never by itself makes it current.
+     */
+    this.sessionValues = {};
+    this.fine = new HeatSeries(FINE_MS, FINE_KEEP, options.heatHalfWindow || 400);
+    this.coarse = new HeatSeries(COARSE_MS, Infinity, options.heatHalfWindow || 400);
+    this.flushedTrades = 0; this.flushedFine = 0; this.statsDirty = false; this.bboDirty = false;
+    this.historyState = 'none'; // none | loading | merged | failed
+    this.subscription = { state: 'none', reason: '' }; // live markets: none | requested | subscribed | refused | waiting (see DeskService.subscribe)
+    // Open history windows, one per history request: request id → { index, rows (arrival order) }.
+    // A window's index is the tape position where it opened (moved by inserts before it).
+    this.historyWindows = new Map();
+    this.historyCandidate = null; this.sawHistoryMarker = false; this.historyClosed = new Set();
+    this.historyAmbiguous = 0; this.historySideConflicts = 0; this.historyDropped = 0; this.historyLast = null; this.historyFailed = false;
+    this.depth = options.depth !== false; this.wantMbo = options.mbo !== false;
+    this.mboAvailable = null; this.lastTick = null;
+    this.counters = { trades: 0, quotes: 0, dbo: 0, gaps: 0 };
+    this.includeConditionTrades = options.includeConditionTrades !== false;
+    this.sessionStart = 0; this.pv = 0; // Σ tick × size for the session VWAP
+    // Session rollover: when a print belongs to a later trading session, the session
+    // figures (VWAP, high/low, volume totals) restart at that print. The tape is kept.
+    this.session = new SessionTracker(this.inst.exchange);
+    this.sessionIndex = 0; this.sessionBase = { volume: 0, buy: 0, sell: 0 }; this.sessionChanged = false;
+    this.minuteVolume = new Map(); // level-1 sources: minute start µs → volume
+    this.insertSeq = 0; this.insertLog = []; // history inserts into the tape (see mergeHistory)
+    // Trade corrections (see correction()): source trade id → tape index, the correction log,
+    // corrections waiting for a trade not seen yet, and a counter that changes with every applied one.
+    this.tradeIds = new Map(); this.corrections = []; this.pendingCorrections = new Map(); this.correctionSeq = 0; this.duplicateTradeIds = 0;
+    this.correctionSupport = 'not supplied'; // set by the desk per source (what the source is known to send)
+    this.newLate = []; // late prints not yet flushed to clients: [index, source µs]
+    // Order-flow signals (our implementation; see signals.mjs) and book update rate.
+    this.signals = new SignalEngine(options.signals || {});
+    this.wire();
+    this.bookEvents = 0; this.lastSampleMs = 0; this.lastSampleEvents = 0;
+  }
+  /** Closures that refer to this market. Re-created (never copied) when a checkpoint is restored. */
+  wire() {
+    this.mbo.onEvent = (kind, order, previous, time, id) => this.signals.orderEvent(kind, id, order, previous, time);
+    this.bookView = { peak: id => this.mbo.orders.get(id)?.peak || 0, shown: (side, tick) => (side ? this.book.asks : this.book.bids).get(tick) || 0 };
+  }
+  /** Exact copy of this market's state ({ value, bytes }); closures are left out. */
+  checkpoint() {
+    return copyState(this, CHECKPOINT_COPY(this));
+  }
+  /** A working market from a checkpoint (the checkpoint itself stays unchanged, so it can be used again). */
+  static restore(state) { const m = copyState(state, CHECKPOINT_COPY(state)).value; m.wire(); return m; }
+  /** Instrument reference data from this market's source (REF): labelled with that source — sim, rithmic or a replay's recorded source. */
+  setReference(ref) { this.inst = makeInstrument(this.inst.exchange, this.inst.symbol, { ...ref, source: this.source || 'unknown source' }); }
+  tick(price) { return toTick(this.inst, price); }
+
+  // ---- protocol ------------------------------------------------------------------------------
+  /** Apply one bridge message (array). Returns true if it changed client-visible state. */
+  apply(m) {
+    switch (m[0]) {
+      case 'T': case 'TC': return this.trade(m);
+      case 'TX': case 'TR': return this.correction(m);
+      case 'BB': {
+        const price = m[3]; if (price == null) { if (m[2] === 'B') this.bbo.bid = null; else this.bbo.ask = null; this.bboDirty = true; return true; }
+        if (m[2] === 'B') { this.bbo.bid = this.tick(price); this.bbo.bidSize = m[4]; } else { this.bbo.ask = this.tick(price); this.bbo.askSize = m[4]; }
+        this.bbo.time = m[7]; this.bboDirty = true; return true;
+      }
+      case 'Q': {
+        if (m[3] == null) return false;
+        this.counters.quotes++; this.bookEvents++;
+        this.book.set(m[2] === 'A' ? 1 : 0, this.tick(m[3]), m[4], m[5]);
+        if (this.book.state === 'empty') this.book.state = 'ready';
+        return true;
+      }
+      case 'QI': {
+        const bids = (m[4] || []).filter(r => r[0] != null).map(r => [this.tick(r[0]), r[1], r[2]]);
+        const asks = (m[5] || []).filter(r => r[0] != null).map(r => [this.tick(r[0]), r[1], r[2]]);
+        if (m[2] === 0 || bids.length || asks.length) this.book.image(bids, asks, m[3]);
+        return true;
+      }
+      case 'QE': return false;
+      case 'D': {
+        this.counters.dbo++; if (m[10] !== 'I') this.bookEvents++;
+        if (this.mbo.state === 'empty') this.mbo.beginRebuild();
+        const tick = m[4] == null ? 0 : this.tick(m[4]);
+        this.mbo.apply(m[2], m[6], m[3] === 'A' ? 1 : 0, tick, m[5], m[7] || '', m[9]);
+        return true;
+      }
+      case 'DE': this.mbo.endRebuild(); if (m[2] !== 0) this.mbo.state = 'error'; return true;
+      case 'HI': return this.sessionValue('high', m[2] == null ? null : this.tick(m[2]), m[3]);
+      case 'LO': return this.sessionValue('low', m[2] == null ? null : this.tick(m[2]), m[3]);
+      case 'OP': return this.sessionValue('open', m[2] == null ? null : this.tick(m[2]), m[3]);
+      case 'CL': return this.sessionValue('close', m[2] == null ? null : this.tick(m[2]), m[3]);
+      case 'SP': this.stats.settle = m[2] == null ? null : this.tick(m[2]); this.stats.settleDate = m[4] || ''; this.statsDirty = true; return true;
+      case 'OI': if (m[2] >= 0) { this.stats.openInterest = m[2]; this.statsDirty = true; } return true;
+      case 'TV': return m[2] >= 0 ? this.sessionValue('exchangeVolume', m[2], m[3]) : false;
+      case 'MM': this.stats.marketMode = m[2]; this.statsDirty = true; return true;
+      case 'LP': { // level-1 last price (no size/aggressor): price-only print flagged 4
+        if (m[2] == null) return false;
+        const tick = this.tick(m[2]), last = this.tape.length ? this.tape.time[this.tape.length - 1] : 0;
+        if (tick === this.lastTick && m[3] - last < 1e6) return false; // unchanged price within a second
+        this.rollSession(Math.max(m[3], last));
+        this.tape.push(Math.max(m[3], last), tick, 0, 0, 4);
+        this.lastTick = tick; this.stats.lastTime = m[3]; this.counters.trades++;
+        if (this.sessionHigh == null || tick > this.sessionHigh) this.sessionHigh = tick;
+        if (this.sessionLow == null || tick < this.sessionLow) this.sessionLow = tick;
+        return true;
+      }
+      case 'MB': { // one-minute bar from a level-1 source: volume only (prices come from LP / quotes)
+        this.minuteVolume.set(m[2], m[7] || 0);
+        this.publishStats(); return true;
+      }
+      case 'GAP': this.counters.gaps++; return false;
+    }
+    return false;
+  }
+  /** Store a provider session value with the session its own timestamp places it in. */
+  sessionValue(field, value, timeUs) {
+    const ms = timeUs > 0 ? timeUs / 1000 : null;
+    this.sessionValues[field] = { value, sessionStart: ms == null ? null : sessionOpenAt(this.inst.exchange, ms) };
+    this.publishStats(); return true;
+  }
+  /** The market's current session start (ms): from prints when seen, else the subscription's session. */
+  currentSessionMs() { return this.session.start ?? (this.sessionStart ? this.sessionStart / 1000 : null); }
+  /** Rebuild the published session fields from evidence (called on every value and at rollover). */
+  publishStats() {
+    const current = this.currentSessionMs(), notCurrent = [];
+    for (const field of ['open', 'high', 'low', 'close', 'exchangeVolume']) {
+      const v = this.sessionValues[field];
+      if (!v) { this.stats[field] = null; continue; }
+      const isCurrent = v.sessionStart != null && current != null && v.sessionStart === current;
+      this.stats[field] = isCurrent ? v.value : null;
+      if (!isCurrent && v.value != null) notCurrent.push(field);
+    }
+    // Level-1 minute volumes (Schwab) count only minutes inside the current session, and only
+    // when no current exchange day volume exists.
+    if (this.stats.exchangeVolume == null && this.minuteVolume.size && current != null) {
+      let total = 0, any = false; for (const [minuteUs, v] of this.minuteVolume) if (minuteUs / 1000 >= current) { total += v; any = true; }
+      if (any) { this.stats.exchangeVolume = total; this.stats.exchangeVolumeSource = 'minute bars'; } else this.stats.exchangeVolumeSource = null;
+    } else this.stats.exchangeVolumeSource = this.stats.exchangeVolume == null ? null : 'exchange';
+    this.stats.sessionStart = current ?? 0; this.stats.notCurrent = notCurrent;
+    this.statsDirty = true;
+  }
+  /** Called with each live print's time (µs) before it is appended. */
+  rollSession(timeUs) {
+    const established = this.session.start !== null;
+    if (!this.session.update(timeUs / 1000)) {
+      if (established) return;
+      // First print: it establishes the current session (replacing a subscription or replay
+      // seed such as replay.firstUs). Re-evaluate provider values received before it, so a
+      // same-session open/high/low/volume is published rather than left as not current.
+      const start = this.session.start * 1000;
+      if (start !== this.sessionStart) { this.sessionStart = start; this.sessionChanged = true; if (this.tape.length) this.recomputeSession(); }
+      this.publishStats(); return;
+    }
+    const t = this.tape;
+    this.sessionStart = this.session.start * 1000; this.sessionIndex = t.length;
+    this.sessionBase = { volume: t.volume, buy: t.buyVolume, sell: t.sellVolume };
+    this.pv = 0; this.sessionHigh = null; this.sessionLow = null; this.sessionChanged = true;
+    this.publishStats(); // provider values from the previous session stop being current
+  }
+  trade(m) {
+    const cb = m[2];
+    if (cb === 'I') { // image of the last trade: price reference only
+      if (m[4] != null) this.lastTick = this.tick(m[4]);
+      return false;
+    }
+    if (m[4] == null || !(m[5] > 0)) return false;
+    const condition = m[0] === 'TC' || (m[9] || '') !== '';
+    if (condition && !this.includeConditionTrades) return false;
+    const time = m[3] > 0 ? m[3] : m[10];
+    const tick = this.tick(m[4]), side = SIDE[m[6]] || 0;
+    if (cb === 'H') { // a history row joins its own request's window (field 13); rows of no open request are dropped
+      let window = this.historyWindowFor(m[13]);
+      if (!window && !this.sawHistoryMarker && !this.historyClosed.has(m[13] ?? null)) { // a recording without HTO: inferred window (historyPoint)
+        this.openHistoryWindow(this.historyCandidate ?? this.tape.length, m[13] ?? null); window = this.historyWindowFor(m[13]);
+      }
+      if (window) window.rows.push([time, tick, m[5], side, 1 | (condition ? 2 : 0)]); else this.historyDropped++;
+      return false;
+    }
+    // Exchange timestamps can tie or (rarely) arrive slightly out of order; keep the
+    // tape non-decreasing by clamping to the previous time (order of arrival preserved).
+    const last = this.tape.length ? this.tape.time[this.tape.length - 1] : 0, late = time < last;
+    this.rollSession(Math.max(time, last));
+    const index = this.tape.push(Math.max(time, last), tick, m[5], side, (condition ? FLAG.CONDITION : 0) | (late ? FLAG.LATE : 0));
+    if (late) { this.tape.lateSource.set(index, time); this.newLate.push([index, time]); } // placed at the previous print's time; its own source time is kept
+    const tradeId = m[14] == null || m[14] === '' ? '' : String(m[14]);
+    if (tradeId) {
+      if (this.tradeIds.has(tradeId)) this.duplicateTradeIds++; // the newest trade with an id is the one a correction names
+      this.tradeIds.set(tradeId, index);
+    }
+    if (!condition) this.signals.trade(Math.max(time, last), tick, m[5], side, m[7] || '', m[8] || '', this.bookView, { high: this.sessionHigh, low: this.sessionLow });
+    this.lastTick = tick; this.stats.lastTime = time; this.counters.trades++; this.pv += tick * m[5];
+    if (this.sessionHigh == null || tick > this.sessionHigh) this.sessionHigh = tick;
+    if (this.sessionLow == null || tick < this.sessionLow) this.sessionLow = tick;
+    if (tradeId && this.pendingCorrections.has(tradeId)) { // corrections that arrived before this trade
+      const seqs = this.pendingCorrections.get(tradeId); this.pendingCorrections.delete(tradeId);
+      for (const seq of seqs) this.applyCorrection(this.corrections[seq - 1], index, true);
+    }
+    return true;
+  }
+  /**
+   * A trade cancel (bust) or correction — the desk's own source-independent contract
+   * (docs/LIVE_PROTOCOL.md, "Trade corrections"):
+   *   ['TX', key, cb, sourceTime, tradeId, reason, receiveTime]
+   *   ['TR', key, cb, sourceTime, tradeId, price, size, aggressorSide, reason, receiveTime]
+   * The trade is named by the source's trade id (T/TC field 14). The original observation is kept
+   * (tape.originals and this log); totals, bars and studies use the corrected values from the moment
+   * the correction is applied — in replay, when its receive time is reached, never earlier.
+   * A correction for an id not seen yet waits for that trade (status 'unmatched' until then). A
+   * correction without a price or a positive whole size cannot be applied: the trade is marked
+   * UNCERTAIN (its values may be wrong) and the correction is logged 'incomplete'. An empty
+   * aggressor side means unknown, not unchanged.
+   */
+  correction(m) {
+    const cancel = m[0] === 'TX', tradeId = m[4] == null ? '' : String(m[4]);
+    const entry = { seq: this.corrections.length + 1, kind: cancel ? 'cancel' : 'correct', tradeId, time: m[3] ?? null, receiveUs: (cancel ? m[6] : m[9]) ?? null, reason: String((cancel ? m[5] : m[8]) || ''), index: -1, status: '' };
+    if (!cancel) Object.assign(entry, { price: m[5] ?? null, size: m[6] ?? null, side: m[7] || '' });
+    this.corrections.push(entry);
+    if (!tradeId) { entry.status = 'no-trade-id'; this.correctionSeq++; return true; }
+    const index = this.tradeIds.get(tradeId);
+    if (index == null) { entry.status = 'unmatched'; this.pendingCorrections.set(tradeId, [...(this.pendingCorrections.get(tradeId) || []), entry.seq]); this.correctionSeq++; return true; }
+    this.applyCorrection(entry, index, false);
+    return true;
+  }
+  applyCorrection(entry, index, late) {
+    const t = this.tape, f = t.flags[index]; entry.index = index;
+    if (entry.kind === 'cancel') {
+      if (f & FLAG.CANCELLED) entry.status = 'duplicate';
+      else { t.amend(index, t.tick[index], 0, t.side[index], FLAG.CANCELLED, FLAG.UNCERTAIN); entry.status = late ? 'applied-late' : 'applied'; }
+    } else {
+      const size = entry.size;
+      if (entry.price == null || !(Number.isInteger(size) && size > 0)) { t.amend(index, t.tick[index], t.size[index], t.side[index], FLAG.UNCERTAIN); entry.status = 'incomplete'; }
+      else {
+        const tick = this.tick(entry.price), side = SIDE[entry.side] || 0;
+        if ((f & FLAG.CORRECTED) && !(f & (FLAG.CANCELLED | FLAG.UNCERTAIN)) && t.tick[index] === tick && t.size[index] === size && t.side[index] === side) entry.status = 'duplicate';
+        else { t.amend(index, tick, size, side, FLAG.CORRECTED, FLAG.CANCELLED | FLAG.UNCERTAIN); entry.status = late ? 'applied-late' : 'applied'; }
+      }
+    }
+    this.correctionSeq++;
+    if (entry.status !== 'duplicate') this.recomputeSession();
+  }
+  /** Correction counts and the latest log entries, for clients. */
+  correctionSummary() {
+    const by = {}; for (const e of this.corrections) by[e.status] = (by[e.status] || 0) + 1;
+    return { support: this.correctionSupport, total: this.corrections.length, byStatus: by, pending: this.pendingCorrections.size, duplicateTradeIds: this.duplicateTradeIds, seq: this.correctionSeq, log: this.corrections.slice(-100) };
+  }
+  /**
+   * Open a history window for request `request` at tape position `at` (live: the tape's end when the
+   * request is sent; recorded as HTO). Each request has its own window, so a recovery (GAP) while the
+   * initial back-fill is still loading neither discards the rows already received nor lets one
+   * request's end (HTE) complete another's window.
+   */
+  openHistoryWindow(at = this.tape.length, request = null) {
+    const key = request ?? null;
+    this.historyWindows.set(key, { index: at, rows: [], request: key });
+    this.historyClosed.delete(key);
+    this.historyState = 'loading'; this.historyCandidate = null;
+  }
+  /**
+   * The open window of request `request`: its own; else one opened without an id (takes any request);
+   * for id 0/absent (tests, old lines) the newest open window; else none.
+   */
+  historyWindowFor(request) {
+    const w = this.historyWindows.get(request ?? null) ?? this.historyWindows.get(null);
+    if (w) return w;
+    if (request == null || request === 0) { let last = null; for (const x of this.historyWindows.values()) last = x; return last; }
+    return null;
+  }
+  /** Replay of a recorded HTO line: open that request's window, and stop inferring windows for this market. */
+  historyMarker(request) { this.sawHistoryMarker = true; this.openHistoryWindow(this.tape.length, request ?? null); }
+  /**
+   * Replay of a recording made before HTO lines existed: a fresh subscription (INC) or a data-loss
+   * recovery (GAP) is where live opened a window. Remember the place; a window opens there when that
+   * request's history rows arrive (trade, callback H). A subscription whose history never comes leaves no
+   * window open, and windows already loading are not disturbed. Request ids restart with a new bridge
+   * process, so a new point forgets which ids were finished.
+   */
+  historyPoint() { if (this.sawHistoryMarker) return; this.historyCandidate = this.tape.length; this.historyClosed.clear(); }
+  /** A history request that will not finish (timeout or send failure; recorded as HTF): merge what arrived, as failed. */
+  abandonHistory(request) { if (this.historyWindowFor(request)) this.mergeHistory(request, 'abandoned'); }
+  /**
+   * History request `request` finished (rp = its result code): insert what the tape is missing from
+   * that request's rows only (planHistory). The provider sends history newest first, ties included,
+   * so rows arriving in descending time order are reversed (exchange order) before merging — see
+   * docs/LIVE_PROTOCOL.md. Other open windows keep their own rows and move with the inserts.
+   * Returns rows inserted.
+   */
+  mergeHistory(request = null, rp = 0) {
+    const window = this.historyWindowFor(request);
+    if (!window) return 0; // an end for a request with no window (finished, abandoned or never opened)
+    const key = window.request;
+    this.historyWindows.delete(key); this.historyClosed.add(request ?? null); this.historyClosed.add(key);
+    let rows = window.rows, down = 0, up = 0;
+    for (let i = 1; i < rows.length; i++) { if (rows[i][0] < rows[i - 1][0]) down++; else if (rows[i][0] > rows[i - 1][0]) up++; }
+    if (down > up || (down === up && this.source === 'rithmic')) rows = rows.slice().reverse(); // one time only: no direction to see; Rithmic's is newest first
+    rows = rows.map((r, i) => [r, i]).sort((a, b) => a[0][0] - b[0][0] || a[1] - b[1]).map(x => x[0]);
+    const index = Math.min(window.index, this.tape.length);
+    const plan = planHistory(rows, this.tape, index);
+    const { count, blocks, shift } = this.tape.insertMany(plan.inserts);
+    this.historyAmbiguous += plan.ambiguous; this.historySideConflicts += plan.sideConflicts;
+    this.historyLast = { request: key, rows: rows.length, inserted: count, ambiguous: plan.ambiguous, sideConflicts: plan.sideConflicts, result: rp === 0 || rp === 7 ? 'ok' : String(rp) };
+    if (count) { // row positions move: trade ids, logged corrections and other windows follow their rows
+      for (const [id, i] of this.tradeIds) this.tradeIds.set(id, shift(i));
+      for (const e of this.corrections) if (e.index >= 0) e.index = shift(e.index);
+      this.newLate = this.newLate.map(([i, t]) => [shift(i), t]);
+      for (const w of this.historyWindows.values()) w.index = shift(w.index);
+      if (this.historyCandidate != null) this.historyCandidate = shift(this.historyCandidate);
+      // Consumers that keep tape positions (alert cursors) apply the blocks in order.
+      for (const b of blocks) { this.insertLog.push({ seq: ++this.insertSeq, index: b.index, count: b.count }); if (this.insertLog.length > 64) this.insertLog.shift(); }
+      this.recomputeSession();
+    }
+    this.flushedTrades = this.tape.length; // indices shifted: every watcher is re-snapshotted
+    if (rp !== 0 && rp !== 7) this.historyFailed = true; // 7: no data in the range (not a failure)
+    this.historyState = this.historyWindows.size ? 'loading' : this.historyFailed ? 'failed' : 'merged';
+    if (!this.historyWindows.size) this.historyFailed = false;
+    return count;
+  }
+  /** Rebuild the session figures from the tape (after history is inserted, which shifts indices). */
+  recomputeSession() {
+    const t = this.tape, from = this.sessionStart ? t.lowerBound(this.sessionStart) : 0;
+    let volume = 0, buy = 0, sell = 0;
+    for (let i = 0; i < from; i++) { volume += t.size[i]; if (t.side[i] > 0) buy += t.size[i]; else if (t.side[i] < 0) sell += t.size[i]; }
+    this.sessionIndex = from; this.sessionBase = { volume, buy, sell };
+    this.pv = 0; this.sessionHigh = null; this.sessionLow = null;
+    for (let i = from; i < t.length; i++) {
+      if (t.flags[i] & FLAG.CANCELLED) continue; // a cancelled trade sets no price and adds no volume
+      const tick = t.tick[i]; this.pv += tick * t.size[i];
+      if (this.sessionHigh == null || tick > this.sessionHigh) this.sessionHigh = tick;
+      if (this.sessionLow == null || tick < this.sessionLow) this.sessionLow = tick;
+    }
+  }
+  // ---- heatmap ------------------------------------------------------------------------------
+  /** Current levels as [tick, bid, ask]: MBP inside its covered range (includes implied), MBO beyond. */
+  *levels() {
+    const mbpBid = this.book.bids, mbpAsk = this.book.asks;
+    let lowBid = Infinity, highAsk = -Infinity;
+    for (const t of mbpBid.keys()) if (t < lowBid) lowBid = t;
+    for (const t of mbpAsk.keys()) if (t > highAsk) highAsk = t;
+    const useMbo = this.mbo.state === 'ready';
+    const ticks = new Set([...mbpBid.keys(), ...mbpAsk.keys()]);
+    if (useMbo) { for (const t of this.mbo.bidSize.keys()) ticks.add(t); for (const t of this.mbo.askSize.keys()) ticks.add(t); }
+    for (const t of ticks) {
+      const insideMbp = t >= lowBid && t <= highAsk;
+      if (insideMbp || !useMbo) yield [t, mbpBid.get(t) || 0, mbpAsk.get(t) || 0];
+      else yield [t, this.mbo.bidSize.get(t) || 0, this.mbo.askSize.get(t) || 0];
+    }
+  }
+  /**
+   * The sizes of levels() inside [lo, hi] with size > 0, as bid and ask maps in levels() order — what
+   * HeatSeries.sample() builds from levels(), without materializing every level of a deep book each
+   * sample (Oct 12: heat sampling was over a third of a twelve-market seek).
+   */
+  heatWindow(lo, hi) {
+    const mbpBid = this.book.bids, mbpAsk = this.book.asks, mboBid = this.mbo.bidSize, mboAsk = this.mbo.askSize;
+    let lowBid = Infinity, highAsk = -Infinity;
+    for (const t of mbpBid.keys()) if (t < lowBid) lowBid = t;
+    for (const t of mbpAsk.keys()) if (t > highAsk) highAsk = t;
+    const useMbo = this.mbo.state === 'ready', bid = new Map(), ask = new Map();
+    const put = t => {
+      if (t < lo || t > hi) return;
+      const mbp = (t >= lowBid && t <= highAsk) || !useMbo;
+      const b = (mbp ? mbpBid.get(t) : mboBid.get(t)) || 0, a = (mbp ? mbpAsk.get(t) : mboAsk.get(t)) || 0;
+      if (b > 0) bid.set(t, b);
+      if (a > 0) ask.set(t, a);
+    };
+    // levels()' order: MBP bids, MBP asks, MBO bids, MBO asks. A tick seen again gets the same sizes, and a
+    // Map keeps its first insertion position, so each map's order is the order of first appearance.
+    for (const t of mbpBid.keys()) put(t);
+    for (const t of mbpAsk.keys()) put(t);
+    if (useMbo) { for (const t of mboBid.keys()) put(t); for (const t of mboAsk.keys()) put(t); }
+    return { bid, ask };
+  }
+  /** Inside spread in ticks (BBO when known, else the book's best levels); null when a side is missing or the book is crossed/locked-invalid. */
+  spreadTicks() {
+    const bid = this.bbo.bid ?? this.book.bestBid(), ask = this.bbo.ask ?? this.book.bestAsk();
+    return bid != null && ask != null && ask >= bid ? ask - bid : null;
+  }
+  center() {
+    if (this.lastTick != null) return this.lastTick;
+    const b = this.bbo.bid ?? this.book.bestBid(), a = this.bbo.ask ?? this.book.bestAsk();
+    if (b != null && a != null) return Math.round((b + a) / 2);
+    return b ?? a ?? null;
+  }
+  sampleHeat(nowMs) {
+    const center = this.center();
+    if (center == null || (this.book.state !== 'ready' && this.mbo.state !== 'ready')) return null;
+    if (!this.fine.due(nowMs) && !this.coarse.due(nowMs)) return null;
+    const half = this.fine.half, w = this.heatWindow(center - half, center + half);
+    const column = this.fine.sampleWindow(nowMs, w.bid, w.ask);
+    if (column) {
+      // Book speed: market-by-price + market-by-order updates per second since the last column.
+      const dt = this.lastSampleMs ? nowMs - this.lastSampleMs : 0;
+      column.e = dt > 0 ? Math.round((this.bookEvents - this.lastSampleEvents) * 1000 / dt) : 0;
+      column.s = this.spreadTicks(); // best ask − best bid in ticks at this instant; null when either side is missing
+      this.lastSampleMs = nowMs; this.lastSampleEvents = this.bookEvents;
+    }
+    const coarse = this.coarse.half === half ? this.coarse.sampleWindow(nowMs, w.bid, w.ask) : this.coarse.sample(nowMs, [...this.levels()], center);
+    if (coarse && column) { coarse.e = column.e; coarse.s = column.s; }
+    return column;
+  }
+
+  // ---- client payloads --------------------------------------------------------------------------
+  /**
+   * Full state for a client joining (or re-syncing). Side-effect free: the shared flush
+   * cursors are untouched, so the next 'tick' may overlap this snapshot. Clients drop
+   * the overlap using `from` (trade index) and `heatFrom` (heat column index); book and
+   * MBO level values are absolute and therefore idempotent.
+   */
+  snapshot() {
+    return {
+      key: this.key, inst: this.inst, tape: this.tape.encode(0, this.tape.length), tapeLength: this.tape.length,
+      book: this.book.snapshot(), bbo: this.bbo, stats: this.stats,
+      mbo: { state: this.mbo.state, available: this.mboAvailable, levels: this.mboLevels() },
+      heat: { fineRes: FINE_MS, coarseRes: COARSE_MS, fine: this.fine.since(0), coarse: this.coarse.since(0), fineEnd: this.fine.end, coarseEnd: this.coarse.end },
+      history: this.historyState, historyAmbiguous: this.historyAmbiguous || 0, historySideConflicts: this.historySideConflicts || 0, subscription: this.subscription, depth: this.depth, sessionStart: this.sessionStart,
+      signals: this.signals.snapshot(), tapeNotes: this.tape.notes(), corrections: this.correctionSummary(),
+    };
+  }
+  /**
+   * Canonical text of the market's analysis state (tape, books, orders, BBO, stats, session,
+   * signals, heat columns, counters). Excludes client flush cursors and wall-clock fields.
+   * Used to prove that replay reaches identical state however a replay time is reached.
+   */
+  stateDigest() {
+    const snap = this.snapshot(); snap.mbo.levels.sort((a, b) => a[0] - b[0]);
+    const orders = [...this.mbo.orders.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const { id: _id, ...summary } = this.summary(); // the market id names the replay run, not its state
+    return canonical({ snap, summary, orders, session: this.session, sessionIndex: this.sessionIndex, sessionBase: this.sessionBase, sessionValues: this.sessionValues,
+      pv: this.pv, lastTick: this.lastTick, counters: this.counters, tradeIds: this.tradeIds, pendingCorrections: this.pendingCorrections, allCorrections: this.corrections, bookEvents: this.bookEvents, lastSampleMs: this.lastSampleMs, minuteVolume: [...this.minuteVolume].sort((a, b) => a[0] - b[0]),
+      historyWindows: [...(this.historyWindows || new Map()).values()].map(w => [w.request, w.index, w.rows]), historyCounts: [this.historyState, this.historyCandidate ?? null, Boolean(this.sawHistoryMarker), [...(this.historyClosed || [])], this.historyAmbiguous || 0, this.historySideConflicts || 0, this.historyDropped || 0] });
+  }
+  mboLevels() {
+    const out = [];
+    const ticks = new Set([...this.mbo.bidSize.keys(), ...this.mbo.askSize.keys()]);
+    for (const t of ticks) out.push([t, this.mbo.bidSize.get(t) || 0, this.mbo.askSize.get(t) || 0, this.mbo.bidCount.get(t) || 0, this.mbo.askCount.get(t) || 0]);
+    return out;
+  }
+  /** Compact summary for watchlists (sent with the 1 Hz status). */
+  summary() {
+    const t = this.tape, s0 = Math.min(this.sessionIndex, t.length), first = s0 < t.length ? t.tick[s0] : null;
+    const volume = t.volume - this.sessionBase.volume, buy = t.buyVolume - this.sessionBase.buy, sell = t.sellVolume - this.sessionBase.sell;
+    return { id: this.id, symbol: this.inst.symbol, exchange: this.inst.exchange, description: this.inst.description, tickSize: this.inst.tickSize, priceDecimals: this.inst.priceDecimals, display: this.inst.display,
+      last: this.lastTick, open: this.stats.open ?? first, high: this.stats.high ?? this.sessionHigh ?? null, low: this.stats.low ?? this.sessionLow ?? null, settle: this.stats.settle,
+      volume, buy, sell, unknown: volume - buy - sell, bid: this.bbo.bid, ask: this.bbo.ask, trades: t.length - s0 - this.cancelledFrom(s0), sessionStart: this.sessionStart, book: this.book.state, mbo: this.mbo.state, history: this.historyState, historyAmbiguous: this.historyAmbiguous || 0, historySideConflicts: this.historySideConflicts || 0, subscription: this.subscription?.state ?? 'none', lastTime: this.stats.lastTime,
+      vwap: volume ? this.pv / volume : null, signals: this.signals.counts, recent: this.recentFlow(), expiration: this.inst.expiration || null };
+  }
+  /** Cancelled trades at or after tape index `from` (they stay in the tape for the record). */
+  cancelledFrom(from) { const rows = new Set(); for (const e of this.corrections) if (e.index >= from && (this.tape.flags[e.index] & FLAG.CANCELLED)) rows.add(e.index); return rows.size; }
+  /** Volume and delta over the last 5 minutes of exchange time (scanner). */
+  recentFlow(windowUs = 300e6) {
+    const t = this.tape; if (!t.length) return { volume: 0, delta: 0 };
+    let v = 0, d = 0; for (let i = t.lowerBound(t.time[t.length - 1] - windowUs); i < t.length; i++) { v += t.size[i]; d += t.side[i] * t.size[i]; }
+    return { volume: v, delta: d };
+  }
+  /** Everything that changed since the last flush; null when nothing did. */
+  flush() {
+    const from = this.flushedTrades, to = this.tape.length;
+    const book = this.book.drain(), mbo = this.mbo.drain();
+    const heatFrom = Math.max(this.flushedFine, this.fine.base);
+    const heat = this.fine.end > heatFrom ? this.fine.columns.slice(heatFrom - this.fine.base) : [];
+    this.flushedFine = this.fine.end;
+    this.signals.idle(this.stats.lastTime);
+    const signals = this.signals.drain();
+    if (from === to && !book.length && !mbo.length && !heat.length && !signals.length && !this.statsDirty && !this.bboDirty && !this.newLate.length) return null;
+    const out = { key: this.key, from, trades: from < to ? this.tape.encode(from, to) : null, book, mbo, heat, heatFrom };
+    if (signals.length) out.signals = signals;
+    if (this.newLate.length) { out.late = this.newLate; this.newLate = []; }
+    if (from > 0 && from < to) { out.prevTime = this.tape.time[from - 1]; out.prevTick = this.tape.tick[from - 1]; } // decode base
+    if (this.bboDirty) { out.bbo = this.bbo; this.bboDirty = false; }
+    if (this.statsDirty) { out.stats = this.stats; this.statsDirty = false; }
+    out.mboState = this.mbo.state; out.bookState = this.book.state;
+    if (this.sessionChanged) { out.sessionStart = this.sessionStart; this.sessionChanged = false; }
+    this.flushedTrades = to;
+    return out;
+  }
+}
+
+/** Deterministic JSON: object keys sorted; Maps/Sets as sorted entry arrays; typed arrays as plain arrays. */
+export function canonical(value) {
+  const seen = new WeakSet();
+  const norm = v => {
+    if (v == null || typeof v !== 'object') return typeof v === 'number' && !Number.isFinite(v) ? String(v) : v;
+    if (ArrayBuffer.isView(v)) return Array.from(v);
+    if (seen.has(v)) return '[cycle]'; seen.add(v); // only objects on the current path: shared references are expanded each time
+    try {
+      if (v instanceof Map) return ['Map', [...v].map(([k, x]) => [norm(k), norm(x)]).sort((a, b) => (JSON.stringify(a[0]) < JSON.stringify(b[0]) ? -1 : 1))];
+      if (v instanceof Set) return ['Set', [...v].map(norm).map(x => JSON.stringify(x)).sort()];
+      if (Array.isArray(v)) return v.map(norm);
+      const out = {}; for (const k of Object.keys(v).sort()) if (typeof v[k] !== 'function') out[k] = norm(v[k]);
+      return out;
+    } finally { seen.delete(v); }
+  };
+  return JSON.stringify(norm(value));
+}
+
+for (const cls of [Market, Tape, PriceBook, OrderBook, HeatSeries, SignalEngine, SessionTracker]) registerStateClass(cls);

@@ -1,0 +1,217 @@
+// Replays recorded instruments through the same Market engine used live.
+//
+// A replay session covers one or more instruments over a time range and has ONE clock: events
+// from every instrument are merged by their recorded receive time (ties keep the instrument's
+// order in `keys`, and each instrument's own recorded order), so linked panels always show the
+// same moment. Time advances paced (play, speed ×) or fast (seek / step); both go through the
+// same advance(), and the heat-sampling grid is driven by replay time — so state at a given
+// replay time is identical however it was reached (open + play, forward seek, or a backward
+// seek that rebuilds from the start).
+
+import { readRangeBatches, rangeCoverage, ReadTrace } from './recorder.mjs';
+
+export const GRID_MS = 250; // heat sampling cadence in replay time (matches the live fine heat columns)
+export const MIN_SPEED = 0.1, MAX_SPEED = 1000, MAX_STEP_EVENTS = 10_000_000, MAX_STEP_SECONDS = 7 * 86400;
+
+/** A replay speed: a finite number from 0.1 to 1000 (× real time); anything else is refused. */
+export function checkSpeed(value) {
+  const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < MIN_SPEED || n > MAX_SPEED) throw Error('Replay speed must be a number from ' + MIN_SPEED + ' to ' + MAX_SPEED);
+  return n;
+}
+/**
+ * A step request: exactly one of { events: whole number 1…10,000,000 }, { seconds: > 0 … 7 days },
+ * { barSeconds: whole seconds 1…86,400 }. Anything else is refused (nothing is changed).
+ */
+export function checkStep(value) {
+  const v = value && typeof value === 'object' ? value : {};
+  const given = ['events', 'seconds', 'barSeconds'].filter(k => v[k] != null && v[k] !== '' && v[k] !== 0);
+  if (given.length !== 1) throw Error('Step needs exactly one of events, seconds or barSeconds');
+  const k = given[0], n = Number(v[k]);
+  if (k === 'events' && !(Number.isInteger(n) && n >= 1 && n <= MAX_STEP_EVENTS)) throw Error('Step events must be a whole number from 1 to ' + MAX_STEP_EVENTS);
+  if (k === 'seconds' && !(Number.isFinite(n) && n > 0 && n <= MAX_STEP_SECONDS)) throw Error('Step seconds must be more than 0 and at most 7 days');
+  if (k === 'barSeconds' && !(Number.isInteger(n) && n >= 1 && n <= 86400)) throw Error('Step bar length must be whole seconds from 1 to 86400');
+  return { [k]: n };
+}
+
+export class ReplaySession {
+  /**
+   * @param {{ root: string, source: string, keys: string[], fromUs: number, toUs: number, speed?: number, gridMs?: number }} o
+   */
+  constructor({ root, source, keys, fromUs, toUs, speed = 1, gridMs = GRID_MS, trace = null }) {
+    if (!keys?.length) throw Error('Replay needs at least one instrument');
+    Object.assign(this, { root, source, keys: [...keys], fromUs, toUs, speed: checkSpeed(speed), gridUs: gridMs * 1000 });
+    this.trace = trace ?? new ReadTrace(); // what the readers consumed (checkpoint identity)
+    this.lineListeners = new Set(); this.gridListeners = new Set();
+    this.state = 'stopped'; this.clockUs = 0; this.firstUs = 0; this.lastUs = 0; this.lines = 0;
+    this.iterators = []; this.pending = []; this.buffers = []; this.positions = []; this.nextGridUs = 0; this.timer = null; this.wall = 0; this.base = 0;
+    this.generation = 0; // bumped by every seek/cancel/close: an older long advance stops when superseded
+    this.queue = Promise.resolve(); // advances run one at a time (they share the per-instrument readers)
+    this.coverage = {};
+    this.consumed = this.keys.map(() => 0); // messages applied per instrument (for checkpoints)
+    this.checkpointListeners = new Set(); this.checkpointUs = 0;
+  }
+  /**
+   * fn(position) at every heat-sample time that is a multiple of `everyUs`. At that moment every
+   * message at or before the time has been applied and none after it, so the markets' state plus
+   * `position` is a resumable checkpoint (see openAt).
+   */
+  onCheckpoint(everyUs, fn) { this.checkpointUs = everyUs; this.checkpointListeners.add(fn); return () => this.checkpointListeners.delete(fn); }
+  position(atUs) { return { atUs, clockUs: atUs, firstUs: this.firstUs, lines: this.lines, consumed: [...this.consumed], lastUs: this.lastUs, nextGridUs: atUs + this.gridUs }; }
+  /** fn(key, message, fast) for each recorded message, in merged order. */
+  onLine(fn) { this.lineListeners.add(fn); return () => this.lineListeners.delete(fn); }
+  /** fn(timeMs, fast) at each heat-sampling grid time, after every event at or before it. */
+  onGrid(fn) { this.gridListeners.add(fn); return () => this.gridListeners.delete(fn); }
+  async open() {
+    await this.openReaders(this.keys.map(() => 0));
+    const firsts = this.pending.filter(Boolean).map(p => p[0]);
+    if (!firsts.length) throw Error('No recorded data for ' + this.keys.join(', ') + ' in the requested range');
+    this.firstUs = Math.min(...firsts); this.clockUs = this.firstUs;
+    this.nextGridUs = Math.ceil(this.firstUs / this.gridUs) * this.gridUs;
+    this.state = 'paused';
+  }
+  async openReaders(skips) {
+    const skipped = [];
+    for (const [i, key] of this.keys.entries()) {
+      const progress = { skipped: 0 };
+      const it = readRangeBatches(this.root, this.source, key, this.fromUs, this.toUs, 4096, skips[i], progress, this.trace);
+      this.iterators.push(it); this.buffers.push([]); this.positions.push(0); this.pending.push(null);
+      await this.refill(i);
+      skipped.push(progress.skipped);
+      this.coverage[key] = await rangeCoverage(this.root, this.source, key, this.fromUs, this.toUs);
+      const bad = this.coverage[key].unreadable;
+      if (bad.length) throw Error(key + ': ' + bad.length + ' recorded hour(s) could not be read (' + [...new Set(bad.map(u => u.code || 'error'))].join(', ') + ') — the replay was not opened; try again');
+    }
+    return skipped;
+  }
+  /**
+   * Open directly at a checkpoint position (the caller restores the markets' state taken at that
+   * position): each instrument's reader resumes after the messages already applied. Refuses a
+   * position the recording no longer holds.
+   */
+  async openAt(p) {
+    if (this.iterators.length) throw Error('openAt needs a new session');
+    if (!Array.isArray(p.consumed) || p.consumed.length !== this.keys.length || p.consumed.reduce((a, b) => a + b, 0) !== p.lines) throw Error('Checkpoint position is invalid');
+    const skipped = await this.openReaders(p.consumed);
+    if (skipped.some((n, i) => n !== p.consumed[i])) throw Error('The recording now has fewer messages than the checkpoint');
+    Object.assign(this, { firstUs: p.firstUs, lines: p.lines, consumed: [...p.consumed], lastUs: p.lastUs, clockUs: p.clockUs, nextGridUs: p.nextGridUs });
+    this.state = this.nextIndex() < 0 ? 'ended' : 'paused';
+  }
+  /** Load instrument i's next line into pending[i] (null at its end); awaits only when its batch is used up. */
+  async refill(i) {
+    if (this.positions[i] >= this.buffers[i].length) {
+      const next = await this.iterators[i].next();
+      this.buffers[i] = next.done ? [] : next.value; this.positions[i] = 0;
+    }
+    this.pending[i] = this.positions[i] < this.buffers[i].length ? this.buffers[i][this.positions[i]++] : null;
+  }
+  /** Missing recorded hours per instrument inside its recorded span (gaps in the recording). */
+  missing() { return Object.fromEntries(this.keys.map(k => [k, this.coverage[k]?.missing || []])); }
+  nextIndex() {
+    let best = -1;
+    for (let i = 0; i < this.pending.length; i++) { const p = this.pending[i]; if (p && (best < 0 || p[0] < this.pending[best][0])) best = i; }
+    return best;
+  }
+  fireGrids(beforeUs, fast, inclusive) {
+    while (inclusive ? this.nextGridUs <= beforeUs : this.nextGridUs < beforeUs) {
+      const g = this.nextGridUs;
+      for (const fn of this.gridListeners) fn(g / 1000, fast);
+      this.nextGridUs += this.gridUs;
+      if (this.checkpointUs && g % this.checkpointUs === 0) { const p = this.position(g); for (const fn of this.checkpointListeners) fn(p); }
+    }
+  }
+  /**
+   * Emit events with receive time ≤ untilUs (or at most `maxEvents` events). Returns
+   * 'done' | 'ended' | 'cancelled'. The clock ends at untilUs, or at the last emitted event
+   * when stopped by maxEvents.
+   */
+  advance(untilUs, fast = false, maxEvents = Infinity) {
+    const generation = this.generation;
+    const run = this.queue.then(() => generation !== this.generation ? 'cancelled' : this.run(untilUs, fast, maxEvents, generation));
+    this.queue = run.catch(() => {});
+    return run;
+  }
+  async run(untilUs, fast, maxEvents, generation) {
+    let emitted = 0, sinceYield = 0;
+    while (true) {
+      if (generation !== this.generation) break;
+      const i = this.nextIndex(); if (i < 0) break;
+      const line = this.pending[i], t = line[0];
+      if (t > untilUs || emitted >= maxEvents) break;
+      this.fireGrids(t, fast, false); // grid times strictly before this event: all earlier events are in
+      for (const fn of this.lineListeners) fn(this.keys[i], line.slice(1), fast);
+      this.lastUs = t; this.lines++; this.consumed[i]++; emitted++;
+      if (this.positions[i] < this.buffers[i].length) this.pending[i] = this.buffers[i][this.positions[i]++]; else await this.refill(i);
+      if (++sinceYield >= 20000) { sinceYield = 0; await new Promise(r => setImmediate(r)); } // let a newer seek supersede this one
+    }
+    // Cancelled: the clock still covers every event already applied, so a later seek can tell
+    // forward from backward correctly (a tie group may be partly applied; a forward advance
+    // to that same time completes it).
+    if (generation !== this.generation) { this.clockUs = Math.max(this.clockUs, this.lastUs); return 'cancelled'; }
+    const stoppedEarly = emitted >= maxEvents && Number.isFinite(maxEvents);
+    // An event-count step (no time limit) that runs out of messages ends at the last message.
+    const target = Number.isFinite(untilUs) ? untilUs : this.lastUs;
+    this.clockUs = stoppedEarly ? Math.max(this.clockUs, this.lastUs) : Math.max(this.clockUs, target);
+    this.fireGrids(this.clockUs, fast, !stoppedEarly);
+    if (this.nextIndex() < 0) { this.state = 'ended'; this.pause(); return 'ended'; }
+    return 'done';
+  }
+  /**
+   * Step: { events: n } emits exactly n events (fewer at the end of the range); { seconds: s }
+   * advances s seconds; { barSeconds: p } goes to the next p-second boundary. Time steps never
+   * go past the end of the selected range. Invalid requests are refused before anything changes.
+   */
+  async step(request) {
+    const { events, seconds, barSeconds } = checkStep(request);
+    this.pause();
+    if (events) return this.advance(Infinity, true, events);
+    if (seconds) return this.advance(Math.min(this.toUs, this.clockUs + seconds * 1e6), true);
+    const p = barSeconds * 1e6; return this.advance(Math.min(this.toUs, Math.floor(this.clockUs / p) * p + p), true);
+  }
+  play() {
+    if (this.state === 'ended' || this.timer) return;
+    this.state = 'playing'; this.wall = Date.now(); this.base = this.clockUs;
+    let busy = false;
+    this.timer = setInterval(async () => {
+      if (busy) return; busy = true;
+      try { await this.advance(Math.min(this.toUs, this.base + (Date.now() - this.wall) * 1000 * this.speed)); } finally { busy = false; }
+    }, 20);
+  }
+  pause() { clearInterval(this.timer); this.timer = null; if (this.state === 'playing') this.state = 'paused'; }
+  setSpeed(speed) { const v = checkSpeed(speed), playing = Boolean(this.timer); this.pause(); this.speed = v; if (playing) this.play(); }
+  /** Stop playback and make any running advance stop at its next event (synchronous). */
+  cancel() { this.pause(); this.generation++; }
+  /** cancel() and wait until the running advance has stopped. */
+  async interrupt() { this.cancel(); await this.queue; }
+  /** Forward seek (fast). Supersedes any seek or advance still running. */
+  async seekForward(targetUs) {
+    const playing = Boolean(this.timer); await this.interrupt();
+    const r = await this.advance(Math.min(targetUs, this.toUs), true);
+    if (playing && r !== 'cancelled') this.play();
+    return r;
+  }
+  close() { this.pause(); this.generation++; this.state = 'stopped'; for (const it of this.iterators) it.return?.(); }
+  /**
+   * Plain description for persistence/reopen. `lines` (messages applied, in merged order) and
+   * `nextGridUs` (next heat-sample time) make the position exact even when the replay stopped
+   * part-way through messages that share one receive time; `clockUs` alone cannot.
+   */
+  describe() { return { source: this.source, keys: this.keys, fromUs: this.fromUs, toUs: this.toUs, clockUs: this.clockUs, speed: this.speed, lines: this.lines, lastUs: this.lastUs, nextGridUs: this.nextGridUs }; }
+  /**
+   * Restore a saved position on a freshly opened session: apply exactly `lines` messages in the
+   * same merged order (heat samples fire between them exactly as before), then the heat samples
+   * that had fired after the last message, then set the clock. Result: the same state and the
+   * same next message as when the position was saved. Refuses a position the recording can no
+   * longer reproduce.
+   */
+  async restore({ lines, clockUs, nextGridUs }) {
+    if (this.lines !== 0) throw Error('Restore needs a freshly opened replay');
+    if (!(Number.isInteger(lines) && lines >= 0) || !Number.isFinite(clockUs) || !Number.isFinite(nextGridUs) || nextGridUs % this.gridUs !== 0) throw Error('Saved replay position is invalid');
+    if (lines) await this.advance(Infinity, true, lines);
+    if (this.lines !== lines) throw Error('The recording now has fewer messages than the saved position (' + this.lines + ' of ' + lines + ')');
+    if (clockUs < this.lastUs || clockUs < this.firstUs || clockUs > this.toUs || nextGridUs < this.nextGridUs || nextGridUs > Math.floor(clockUs / this.gridUs) * this.gridUs + this.gridUs) throw Error('Saved replay position does not match the recording');
+    while (this.nextGridUs < nextGridUs) { for (const fn of this.gridListeners) fn(this.nextGridUs / 1000, true); this.nextGridUs += this.gridUs; }
+    this.clockUs = clockUs;
+    if (this.nextIndex() < 0) { this.state = 'ended'; }
+  }
+}

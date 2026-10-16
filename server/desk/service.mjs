@@ -1,0 +1,942 @@
+// Desk service: owns market-data sources (Rithmic bridge, simulator, recorded replay),
+// per-instrument Market state, the recorder and every connected desk window.
+//
+// Market ids are "<source>|<EXCHANGE:SYMBOL>", e.g. "rithmic|CME:ESZ6", "sim|CME:NQZ6",
+// "replay-3|CME:ESZ6". The UI labels the source on every panel.
+
+import { readFile, writeFile, mkdir, rename, readdir, unlink, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { serialize, deserialize } from 'node:v8';
+import { gzipSync, gunzipSync } from 'node:zlib';
+import { Market } from './market.mjs';
+import { BridgeProcess } from './bridge.mjs';
+import { Simulator } from './simulator.mjs';
+import { Recorder, ReadTrace, verifyReadIdentity } from './recorder.mjs';
+import { toPortable, fromPortable } from './checkpoint.mjs';
+import { ReplaySession, checkSpeed, checkStep } from './replay.mjs';
+import { AlertEngine } from './alerts.mjs';
+import { PatternStore } from './patterns.mjs';
+import { GexService } from './gex.mjs';
+import { SchwabSource } from './schwab.mjs';
+import { WindowsCredStore } from './credstore.mjs';
+import { sessionStart } from '../../src/core/session.mjs';
+import { readJournal, saveJournal, saveAnalysis, removeAnalysis } from './journal-store.mjs';
+import { splitKey, decimalsFor } from '../../src/core/instrument.mjs';
+
+export const FLUSH_MS = 50, HEAT_MS = 250, STATUS_MS = 1000;
+export const CHECKPOINT_BASE_US = 300e6; // replay checkpoints every 5 minutes of replay time (spacing doubles under the memory cap)
+export const FORWARD_JUMP_US = 60e6; // a forward seek resumes from a kept checkpoint at least this far ahead of the position
+const MAX_CLIENT_BACKLOG = 32 * 1024 * 1024;
+
+const DEFAULT_SETTINGS = {
+  version: 1,
+  autoConnect: true,
+  instruments: [], // [{ id: 'rithmic|CME:ESZ6', depth: true, mbo: true }]
+  recorder: { enabled: true, retentionDays: 30, maxGB: 50 },
+  includeConditionTrades: true,
+  heatHalfWindow: 400,
+  // Schwab (stocks/ETFs, option chains for gamma): connects at start when a TradeDesk Schwab login exists.
+  schwab: { enabled: true },
+};
+
+/** Parse a REF row (see Worker.Ref) into reference fields. */
+/** History rows for a replay chart: only bars that both start and end at or before the replay's first event (row[4] start µs, row[5] end µs). */
+export function clampReplayBars(rows, firstUs) { return (rows || []).filter(r => r[4] < firstUs && !(r[5] > firstUs)); }
+const REPLAY_KEY = /^[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/;
+/**
+ * Validate a saved-replay list (runtime/desk/replays.json). Version 2 entries carry an exact
+ * position (messages applied + next heat-sample time); version 1 entries (clock only) are
+ * accepted as `legacy` and reopen at their clock time. Throws on anything malformed.
+ */
+/** At most this many earlier group names are kept per saved replay (each desk restart + reopen adds one). */
+export const REPLACED_MAX = 20;
+export function parseSavedReplays(text) {
+  const doc = JSON.parse(text);
+  if (!doc || typeof doc !== 'object' || ![1, 2].includes(doc.version) || !Array.isArray(doc.sessions) || doc.sessions.length > 50) throw Error('not a saved-replay list');
+  const groups = new Set();
+  return doc.sessions.map((x, i) => {
+    const bad = what => { throw Error('entry ' + (i + 1) + ': ' + what); };
+    if (!x || typeof x !== 'object') bad('not an object');
+    if (typeof x.group !== 'string' || !/^replay-\d{1,9}$/.test(x.group) || groups.has(x.group)) bad('group'); groups.add(x.group);
+    if (!/^(rithmic|sim|schwab)$/.test(x.source)) bad('source');
+    if (!Array.isArray(x.keys) || !x.keys.length || x.keys.length > 12 || !x.keys.every(k => typeof k === 'string' && REPLAY_KEY.test(k)) || new Set(x.keys).size !== x.keys.length) bad('instruments');
+    const num = v => typeof v === 'number' && Number.isFinite(v);
+    if (!num(x.fromUs) || !num(x.toUs) || !(x.fromUs > 0 && x.toUs > x.fromUs && x.toUs - x.fromUs <= 7 * 86400e6)) bad('range');
+    if (!num(x.clockUs) || x.clockUs < x.fromUs || x.clockUs > x.toUs) bad('clock');
+    try { checkSpeed(x.speed); } catch { bad('speed'); }
+    const legacy = x.lines === undefined && doc.version === 1;
+    if (!legacy && (!Number.isInteger(x.lines) || x.lines < 0 || !num(x.nextGridUs) || !num(x.lastUs))) bad('position');
+    // The groups this session replaced when it was reopened (newest first): restored layouts still naming them are rebound to it.
+    if (x.replaced !== undefined && (!Array.isArray(x.replaced) || x.replaced.length > REPLACED_MAX || !x.replaced.every(g => typeof g === 'string' && /^replay-\d{1,9}$/.test(g) && g !== x.group))) bad('replaced');
+    return { group: x.group, source: x.source, keys: [...x.keys], fromUs: x.fromUs, toUs: x.toUs, clockUs: x.clockUs, speed: x.speed, savedAt: num(x.savedAt) ? x.savedAt : null, ...(x.replaced?.length ? { replaced: [...x.replaced] } : {}),
+      ...(legacy ? { legacy: true } : { lines: x.lines, lastUs: x.lastUs, nextGridUs: x.nextGridUs }) };
+  });
+}
+export function refFields(r) {
+  return { exchange: r[0], symbol: r[1], description: r[2], product: r[3], type: r[4], expiration: r[5], expirationTime: r[6], currency: r[7],
+    pointValue: r[8], underlying: r[9], putCall: r[10], strike: r[11], tradable: r[12], tradingExchange: r[13], tradingSymbol: r[14] };
+}
+
+/**
+ * What each source is known to send for trade corrections (TX/TR lines). Only what the code
+ * actually emits: the Rithmic bridge sends none (whether R|API+ delivers trade corrections in
+ * plug-in mode is not verified), Schwab level 1 has no individual trades.
+ */
+export const CORRECTION_SUPPORT = {
+  sim: 'synthetic (simulator option corrections; not provider behaviour)',
+  rithmic: 'not supplied (the bridge emits no corrections; Rithmic support unverified)',
+  schwab: 'not applicable (level 1: no individual trades)',
+};
+
+export class DeskService {
+  constructor({ runtime, bridgeExe, bridgeConfig, simulatorOptions = {}, bridgeOptions = {}, schwabOptions = {} }) {
+    this.runtime = runtime;
+    this.settingsPath = join(runtime, 'desk', 'settings.json');
+    this.settings = structuredClone(DEFAULT_SETTINGS);
+    this.sources = new Map();
+    this.sources.set('rithmic', new BridgeProcess({ exe: bridgeExe, configPath: bridgeConfig, ...bridgeOptions }));
+    this.sources.set('sim', new Simulator(simulatorOptions));
+    this.sources.set('schwab', new SchwabSource({ store: new WindowsCredStore(join(runtime, 'desk', 'bin', 'TradeDesk.CredStore.exe')), fetch: globalThis.fetch, WebSocketImpl: globalThis.WebSocket, ...schwabOptions }));
+    this.sourceStatus = { rithmic: { state: 'stopped', reason: 'not-started', detail: null }, sim: { state: 'stopped', reason: 'not-started', detail: null }, schwab: { state: 'stopped', reason: 'not-started', detail: null } };
+    this.markets = new Map(); this.watchers = new Map(); this.clients = new Set();
+    this.requests = new Map(); this.nextRequest = 1;
+    this.subRequests = new Map(); // `${source}:${request id}` → market id of a 'sub' command awaiting its ACK
+    this.replays = new Map(); this.nextReplay = 1; this.reopening = new Map();
+    this.closingReplays = new Set(); // Close work still running (pending checkpoint write, saved-entry and checkpoint removal)
+    this.timers = []; this.recorder = null;
+    for (const [name, source] of this.sources) source.onLine(line => this.handle(name, line));
+    this.gex = new GexService(this);
+    this.patterns = new PatternStore(runtime);
+    this.alerts = new AlertEngine(runtime, {
+      patterns: this.patterns,
+      onFire: event => this.broadcast({ t: 'alert', event }),
+      onChange: rules => this.broadcast({ t: 'alerts', rules }),
+    });
+  }
+  broadcast(value) { const text = JSON.stringify(value); for (const c of this.clients) c.ws.send(text); }
+
+  // ---- lifecycle -----------------------------------------------------------------------------
+  async start() {
+    try { this.settings = { ...structuredClone(DEFAULT_SETTINGS), ...JSON.parse(await readFile(this.settingsPath, 'utf8')) }; } catch { /* first run */ }
+    // settings.simCorrections (0–0.2): fraction of simulated trades later cancelled/corrected (synthetic test data; default 0).
+    const simCorrections = Number(this.settings.simCorrections); if (simCorrections > 0 && simCorrections <= 0.2) this.sources.get('sim').corrections = simCorrections;
+    await this.patterns.load();
+    if (this.patterns.error) console.error('[desk] ' + this.patterns.error);
+    await this.alerts.load();
+    const r = this.settings.recorder;
+    this.recorder = new Recorder(join(this.runtime, 'live-store'), { enabled: r.enabled, retentionDays: r.retentionDays, maxBytes: r.maxGB * 1024 ** 3 });
+    this.timers.push(setInterval(() => this.flush(), FLUSH_MS));
+    this.timers.push(setInterval(() => { this.sampleHeat(); this.alerts.evaluate(this.markets); }, HEAT_MS));
+    this.timers.push(setInterval(() => this.broadcastStatus(), STATUS_MS));
+    this.timers.push(setInterval(() => { void this.gex.tick(); }, 2000));
+    this.timers.push(setInterval(() => { void this.recorder.flush(); }, 5000));
+    this.timers.push(setInterval(() => { void this.recorder.prune().catch(() => {}); }, 3600e3));
+    void this.recorder.prune().catch(() => {});
+    if (this.settings.schwab?.enabled !== false && process.env.TRADEDESK_DESK_AUTOCONNECT !== '0' && await this.sources.get('schwab').ready()) void this.connect('schwab');
+    // TRADEDESK_DESK_AUTOCONNECT=0 (tests, offline sessions) never touches the Rithmic bridge.
+    if (this.settings.autoConnect && process.env.TRADEDESK_DESK_AUTOCONNECT !== '0' && await this.sources.get('rithmic').ready() && process.platform === 'win32') void this.connect('rithmic');
+  }
+  async stop() {
+    // From here no source may be started: a watch or connect still in flight (e.g. a restored layout loading
+    // while the desk stops) would otherwise start the simulator or a bridge after the sources were stopped.
+    // The same flag is the replay boundary: from here no replay request starts, restarts or creates a replay
+    // (controlReplay, runReplayControl, openReplay, reopenReplay), so nothing can change a replay between the
+    // shutdown capture and its write (GPT FIX6 review: a Play accepted while shutdown waited for an earlier
+    // checkpoint write made the capture throw, and stop() then skipped the recorder close and source stops).
+    this.stopping = true;
+    // Every Close running at this moment, kept until its outcome is read (GPT FIX8 review: a Close that failed while
+    // another replay was being persisted left the running set before the wait below, and the stop was reported clean).
+    // No Close can start after this point (requests are refused), so the list is bounded by what was in flight.
+    const closesAtStop = [...this.closingReplays];
+    for (const t of this.timers) clearInterval(t);
+    // Every step runs even when an earlier one fails; the failures are logged and reported together at the end.
+    // The report says what each step actually did; it is returned (clean stop) or attached to the error
+    // (error.report, error.failures), and the hub hands it to the launcher (shutdown.mjs).
+    const failures = [], step = async (label, run) => { try { await run(); } catch (e) { failures.push(label + ': ' + (e?.message || e)); } };
+    const report = { replays: null, closes: 0, recorder: null, sources: {} };
+    await step('replay persistence', async () => { report.replays = await this.persistReplays(); });
+    // A Close that was already running finishes first (GPT FIX7 review: stop() once resolved while a running
+    // Close still waited for its checkpoint write, with the saved entry and checkpoint still on disk).
+    await step('running replay close', async () => { report.closes = await this.drainReplayCloses(closesAtStop); });
+    for (const r of this.replays.values()) await step('replay ' + r.group + ' close', () => r.session.close());
+    await step('GEX close', () => this.gex.close());
+    for (const [name, s] of this.sources) {
+      await step('source ' + name + ' stop', async () => {
+        const outcome = await s.stop?.();
+        report.sources[name] = outcome?.summary || 'stopped';
+        // The Rithmic bridge's logout is confirmed only by its own report (see BridgeProcess.stop), never by its exit alone.
+        if (outcome?.bridge && outcome.running && outcome.logout !== 'returned') throw Error(outcome.summary);
+      });
+    }
+    await step('recorder close', async () => {
+      if (!this.recorder) { report.recorder = { state: 'not running' }; return; }
+      const count = () => Number(this.recorder.failures) || 0, before = count();
+      await this.recorder.close();
+      const during = count() - before, last = (this.recorder.errors || []).at(-1) || null;
+      report.recorder = { state: 'closed', failuresDuringClose: during, failuresTotal: count(), lastError: last && { op: last.op, file: last.file, code: last.code } };
+      // Recorder.close() never rejects: a write that failed while closing is a counted failure, so recordings are not all flushed.
+      if (during > 0) throw Error(during + ' recording write(s) failed while closing (last: ' + last.op + ' ' + last.file + ' ' + (last.code || last.message) + ')');
+    });
+    for (const c of this.clients) await step('window close', () => c.ws.close(1001));
+    if (failures.length) { const e = Error('Desk stopped with errors: ' + failures.join('; ')); Object.assign(e, { failures, report }); console.error('[desk] ' + e.message); throw e; }
+    return report;
+  }
+  /**
+   * Wait for the Closes running when the desk began stopping (`atStop`, including those that have finished since) and any
+   * still running; returns how many. A Close whose checkpoint or saved-entry removal failed is reported (rejects).
+   */
+  async drainReplayCloses(atStop = []) {
+    const running = [...new Set([...atStop, ...this.closingReplays])];
+    const errors = (await Promise.all(running.map(p => p.then(x => x, e => String(e?.message || e))))).filter(Boolean);
+    if (errors.length) throw Error(errors.join('; '));
+    return running.length;
+  }
+  /**
+   * Write settings.json. Writes run one at a time, each with its own temporary file, and each writes
+   * the settings as they are when it runs (so the last write holds every change). Overlapping saves —
+   * e.g. a restored layout watching many new instruments at once — once shared one temporary name and
+   * failed with ENOENT on rename, which failed those windows' watch requests (checkpoint workload, Oct 11).
+   */
+  saveSettings() {
+    const run = (this.settingsWrites || Promise.resolve()).then(async () => {
+      await mkdir(join(this.runtime, 'desk'), { recursive: true });
+      const temp = this.settingsPath + '.' + process.pid + '.' + randomUUID() + '.tmp';
+      try { await writeFile(temp, JSON.stringify(this.settings, null, 2)); await rename(temp, this.settingsPath); }
+      catch (e) { await unlink(temp).catch(() => {}); throw e; }
+    });
+    this.settingsWrites = run.catch(() => {});
+    return run;
+  }
+  async connect(name) {
+    if (this.stopping) throw Error('The desk is stopping');
+    const source = this.sources.get(name); if (!source) throw Error('Unknown source');
+    await source.start();
+  }
+  async disconnect(name) { await this.sources.get(name)?.stop(); }
+
+  // ---- source messages ------------------------------------------------------------------------
+  handle(name, line) {
+    const type = line[0];
+    if (type === 'S') return this.sourceState(name, line);
+    if (type === 'ACK') {
+      const subId = this.subRequests.get(name + ':' + line[1]);
+      if (subId) { // a subscription's result is shown on its market, not dropped
+        this.subRequests.delete(name + ':' + line[1]);
+        const market = this.markets.get(subId);
+        if (market) {
+          if (line[3] === false) { market.subscribed = false; market.subscription = { state: 'refused', reason: String(line[4] || 'refused') }; }
+          else market.subscription = { state: 'subscribed', reason: String(line[4] || '') };
+          this.resnapshot(market);
+        }
+        return;
+      }
+      const pending = this.requests.get(name + ':' + line[1]);
+      if (pending && line[3] === false) { this.requests.delete(name + ':' + line[1]); pending.reject(Error(line[4] || 'refused')); }
+      return;
+    }
+    if (type === 'AGG') { this.sourceStatus[name].aggregated = line[1] === 0; return; }
+    // Request/response messages.
+    const request = typeof line[1] === 'number' && line[1] > 0 ? this.requests.get(name + ':' + line[1]) : null;
+    switch (type) {
+      case 'REF': {
+        const ref = refFields(line[3]);
+        const market = this.markets.get(name + '|' + ref.exchange + ':' + ref.symbol);
+        if (market && line[2] === 0) market.setReference({ ...ref, tick: market.inst.tickSize });
+        if (request) { request.rows.push(ref); if (request.kind === 'ref') this.finish(name, line[1], line[2] === 0 ? ref : null, line[2]); }
+        // Recorded under the market's key (the bridge's field 1 is a request id, which the recorder cannot
+        // route): ['REF', key, rp, fields]. Only for desk markets — lookups of other symbols are not recorded.
+        if (market) this.recorder?.write(name, ['REF', market.key, line[2], line[3]]);
+        return;
+      }
+      case 'INC': {
+        const market = this.markets.get(name + '|' + line[2]);
+        const rows = (line[4] || []).filter(r => r[4] > 0);
+        if (market && line[3] === 0 && rows.length) {
+          const tick = Math.min(...rows.map(r => r[4]));
+          if (tick !== market.inst.tickSize) { market.inst = { ...market.inst, tickSize: tick, priceDecimals: Math.max(decimalsFor(tick), rows[0][5] ?? 0) }; this.resnapshot(market); }
+        }
+        this.recorder?.write(name, line);
+        return;
+      }
+      case 'SR': if (request) this.finish(name, line[1], (line[4] || []).map(refFields), line[3]); return;
+      case 'EX': if (request) this.finish(name, line[1], line[3] || [], line[2]); return;
+      case 'OL': case 'IU': if (request) this.finish(name, line[1], { exchanges: line[3], products: line[4], expirations: line[5], instruments: (line[6] || []).map(refFields) }, line[2]); return;
+      case 'VAP': if (request) this.finish(name, line[1], { prices: line[4], volumes: line[5] }, line[3]); return;
+      case 'BAR': if (request) request.rows.push(line); return;
+      case 'BARE': if (request) this.finish(name, line[1], request.rows, line[3]); return;
+      case 'HTE': {
+        const market = this.markets.get(name + '|' + line[2]);
+        if (market) { const inserted = market.mergeHistory(line[1], line[3]); market.historyRows = inserted; this.resnapshot(market); } // that request's window only
+        this.recorder?.write(name, line);
+        if (request) this.finish(name, line[1], { rp: line[3] }, line[3]);
+        return;
+      }
+    }
+    const key = typeof line[1] === 'string' ? line[1] : null; if (!key) return;
+    const market = this.markets.get(name + '|' + key);
+    if (!market) { if (this.gex.handle(key, line)) this.recorder?.write(name, line); return; }
+    market.apply(line);
+    if (type === 'TX' || type === 'TR') this.resnapshot(market); // rows the windows already hold changed
+    if (type === 'GAP') void this.recover(name, market);
+    this.recorder?.write(name, line);
+  }
+  finish(name, id, value, rp) {
+    const pending = this.requests.get(name + ':' + id); if (!pending) return;
+    this.requests.delete(name + ':' + id); clearTimeout(pending.timer);
+    if (rp !== 0 && rp !== 7 && rp !== undefined && pending.kind !== 'bars') pending.reject(Error('rp ' + rp)); else pending.resolve(value);
+  }
+  request(name, command, timeoutMs = 30000, id = this.nextRequest++) {
+    const source = this.sources.get(name);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.requests.delete(name + ':' + id); reject(Error('timeout')); }, timeoutMs);
+      this.requests.set(name + ':' + id, { kind: command.op, rows: [], resolve, reject, timer });
+      if (source.send({ ...command, id }) === false) { clearTimeout(timer); this.requests.delete(name + ':' + id); reject(Error(name + ' not connected')); }
+    });
+  }
+  sourceState(name, line) {
+    const [, state, reason, detail] = line;
+    this.sourceStatus[name] = { ...this.sourceStatus[name], state, reason, detail, since: Date.now() };
+    // The source can take subscriptions while connected or degraded (a service-error alert while logged
+    // in). After a relogin every instrument is re-sent (the bridge keeps its own subscriptions and
+    // back-fills from the last trade); otherwise instruments not subscribed yet are subscribed now —
+    // added while the source was down, refused before, or held by a bridge process that has ended.
+    if (state === 'connected' || state === 'degraded') {
+      const relogin = state === 'connected' && ['resubscribed', 'relogin'].includes(reason);
+      for (const entry of this.settings.instruments) {
+        if (!entry.id.startsWith(name + '|')) continue;
+        if (relogin) void this.subscribe(entry.id, entry, true);
+        else { const m = this.markets.get(entry.id); if (!m?.subscribed && m?.subscription?.state !== 'refused') void this.subscribe(entry.id, entry, false); } // a refused one waits for the user to watch it again
+      }
+    }
+    if (state === 'stopped' || state === 'error' || state === 'reconnecting' || state === 'unavailable') {
+      // The bridge process has ended (not the bridge's own market-data reconnect, which keeps its
+      // subscriptions): its markets need subscribing again when a new process logs in.
+      const ended = state !== 'reconnecting' || !this.sources.get(name)?.child;
+      for (const m of this.markets.values()) {
+        if (m.source !== name || String(m.id).startsWith('replay-')) continue; // replay markets are not this source's live markets
+        m.book.state = 'empty'; m.mbo.state = 'empty';
+        if (ended && m.subscribed) { m.subscribed = false; m.subscription = { state: 'waiting', reason: name + ' ' + state }; }
+        this.resnapshot(m);
+      }
+    }
+    this.broadcastStatus();
+  }
+
+  // ---- markets ------------------------------------------------------------------------------
+  marketFor(id, options = {}) {
+    let market = this.markets.get(id);
+    if (!market) {
+      const [source, key] = id.split('|');
+      market = new Market(key, { depth: options.depth !== false, mbo: options.mbo !== false, includeConditionTrades: this.settings.includeConditionTrades, heatHalfWindow: this.settings.heatHalfWindow });
+      market.source = source; market.id = id; market.correctionSupport = CORRECTION_SUPPORT[source] || 'not supplied';
+      market.sessionStart = sessionStart(market.inst.exchange) * 1000;
+      this.markets.set(id, market);
+    }
+    return market;
+  }
+  /** Subscribe live data for a market id and back-fill the session's trades. */
+  async subscribe(id, options = {}, reconnect = false) {
+    const [name, key] = id.split('|'), source = this.sources.get(name);
+    if (!source) throw Error('Unknown source ' + name);
+    const market = this.marketFor(id, options);
+    const { exchange, symbol } = splitKey(key);
+    if (!reconnect && market.subscribed) return market;
+    market.subscribed = true;
+    const from = reconnect && market.tape.length ? Math.floor(market.tape.time[market.tape.length - 1] / 1e6) : Math.floor(market.sessionStart / 1e6);
+    const historyId = this.nextRequest++;
+    this.openHistoryWindow(name, market, reconnect ? 'reconnect' : 'subscribe', from, historyId);
+    if (!reconnect) { market.book.state = 'empty'; market.mbo.state = 'empty'; }
+    const subId = this.nextRequest++;
+    this.subRequests.set(name + ':' + subId, id);
+    market.subscription = { state: 'requested', reason: '' };
+    if (source.send({ op: 'sub', id: subId, ex: exchange, sym: symbol, depth: options.depth !== false, mbo: options.mbo !== false }) === false) {
+      this.subRequests.delete(name + ':' + subId);
+      market.subscribed = false; market.subscription = { state: 'waiting', reason: name + ' not running' };
+    }
+    this.request(name, { op: 'trades', ex: exchange, sym: symbol, start: from, end: 0 }, 300000, historyId).catch(e => this.abandonHistory(name, market, historyId, e));
+    return market;
+  }
+  async recover(name, market) {
+    const { exchange, symbol } = splitKey(market.key);
+    this.sources.get(name)?.send({ op: 'rebuild', id: this.nextRequest++, ex: exchange, sym: symbol });
+    const from = market.tape.length ? Math.floor(market.tape.time[market.tape.length - 1] / 1e6) : Math.floor(market.sessionStart / 1e6);
+    const historyId = this.nextRequest++;
+    this.openHistoryWindow(name, market, 'gap', from, historyId);
+    this.request(name, { op: 'trades', ex: exchange, sym: symbol, start: from, end: 0 }, 300000, historyId).catch(e => this.abandonHistory(name, market, historyId, e));
+  }
+  /**
+   * Open a market's history window for request `id` and record where it opened (HTO), so a replay
+   * merges the back-fill at the same place as live: ['HTO', key, reason, fromSeconds, requestId].
+   * Recordings made before HTO existed are handled by inference in replayLine.
+   */
+  openHistoryWindow(name, market, reason, fromSeconds, id) {
+    market.sawHistoryMarker = true; // live: windows are explicit, rows of finished requests are not re-opened
+    market.openHistoryWindow(market.tape.length, id);
+    this.recorder?.write(name, ['HTO', market.key, reason, fromSeconds, id]);
+  }
+  /**
+   * A history request that ended without its HTE (timeout, or it could not be sent): merge the rows
+   * that did arrive and mark the history failed; recorded as ['HTF', key, requestId, reason] so a
+   * replay closes the window at the same point. (An HTE with an error code already closed it.)
+   */
+  abandonHistory(name, market, id, error) {
+    if (!market.historyWindows.has(id)) return;
+    this.recorder?.write(name, ['HTF', market.key, id, String(error?.message || error || 'failed')]);
+    market.abandonHistory(id); this.resnapshot(market);
+  }
+  async addInstrument(id, options = {}) {
+    if (!/^(rithmic|sim|schwab)\|[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(id)) throw Error('Invalid instrument id');
+    if (!this.settings.instruments.some(e => e.id === id)) { this.settings.instruments.push({ id, depth: options.depth !== false, mbo: options.mbo !== false }); await this.saveSettings(); }
+    const name = id.split('|')[0], status = this.sourceStatus[name];
+    if (name === 'sim' && status.state !== 'connected') await this.connect('sim');
+    const state = this.sourceStatus[name].state;
+    if (state === 'connected' || state === 'degraded') await this.subscribe(id, options);
+    else { // subscribed when the source connects (sourceState); the market says so meanwhile
+      const market = this.marketFor(id, options);
+      if (!market.subscribed) { market.subscription = { state: 'waiting', reason: name + ' ' + (state || 'not started') }; this.resnapshot(market); }
+    }
+    return this.markets.get(id);
+  }
+  async removeInstrument(id) {
+    this.settings.instruments = this.settings.instruments.filter(e => e.id !== id); await this.saveSettings();
+    const market = this.markets.get(id); if (!market) return;
+    const [name, key] = id.split('|'), { exchange, symbol } = splitKey(key);
+    this.sources.get(name)?.send({ op: 'unsub', id: this.nextRequest++, ex: exchange, sym: symbol });
+    this.markets.delete(id);
+    for (const c of this.watchers.get(id) || []) c.send({ t: 'removed', id });
+    this.watchers.delete(id);
+  }
+
+  // ---- client fan-out ---------------------------------------------------------------------------
+  attach(ws) {
+    const client = { ws, watching: new Set(), stale: new Set(), send: value => ws.send(JSON.stringify(value)) };
+    this.clients.add(client);
+    ws.onmessage = text => { void this.clientMessage(client, text); };
+    ws.onclose = () => { this.clients.delete(client); for (const id of client.watching) this.watchers.get(id)?.delete(client); this.gex.dropClient(client); };
+    client.send({ t: 'hello', version: 2, platform: process.platform, status: this.status(), settings: this.publicSettings(), alerts: { rules: this.alerts.rules, log: this.alerts.log.slice(-50) } });
+    return client;
+  }
+  publicSettings() { return { instruments: this.settings.instruments, recorder: this.settings.recorder, autoConnect: this.settings.autoConnect, includeConditionTrades: this.settings.includeConditionTrades, schwab: this.settings.schwab }; }
+  async clientMessage(client, text) {
+    let m; try { m = JSON.parse(text); } catch { return; }
+    const reply = (value) => client.send({ t: 'reply', rid: m.rid, ...value });
+    try {
+      switch (m.op) {
+        case 'watch': {
+          const market = this.markets.get(m.id) || (m.id.startsWith('replay-') ? null : await this.addInstrument(m.id, m));
+          if (!market) throw Error('Unknown market');
+          client.watching.add(m.id);
+          let set = this.watchers.get(m.id); if (!set) this.watchers.set(m.id, set = new Set()); set.add(client);
+          client.send(this.snapshotMessage(market, m.id));
+          return reply({ ok: true });
+        }
+        case 'unwatch': client.watching.delete(m.id); this.watchers.get(m.id)?.delete(client); return reply({ ok: true });
+        case 'remove': await this.removeInstrument(m.id); return reply({ ok: true });
+        case 'connect': await this.connect(m.source); return reply({ ok: true });
+        case 'disconnect': await this.disconnect(m.source); return reply({ ok: true });
+        case 'search': {
+          const source = m.source || 'rithmic', exchange = m.exchange || 'CME';
+          const text = String(m.text || '').toUpperCase().slice(0, 32);
+          const terms = [{ field: m.field || 'Any', op: m.match || 'Contains', term: text }];
+          return reply({ ok: true, results: await this.request(source, { op: 'search', ex: exchange, terms }, 20000) });
+        }
+        case 'resolve': {
+          // Rithmic continuous contract: reference data for the product code names the actual contract.
+          const source = m.source || 'rithmic', exchange = m.exchange || 'CME';
+          const ref = await this.request(source, { op: 'ref', ex: exchange, sym: String(m.root).toUpperCase() }, 15000);
+          return reply({ ok: true, symbol: ref?.tradingSymbol || ref?.symbol || null, exchange: ref?.tradingExchange || exchange, ref });
+        }
+        case 'exchanges': return reply({ ok: true, exchanges: await this.request(m.source || 'rithmic', { op: 'exchanges' }) });
+        case 'bars': {
+          const [source, key] = m.id.split('|'), { exchange, symbol } = splitKey(key);
+          const replay = source.startsWith('replay-') ? this.replayFor(m.id) : null;
+          if (source.startsWith('replay-')) {
+            // A replay chart's history comes from its recorded source and never extends past the
+            // replay's first event: data after the replay clock must not reach the chart.
+            if (!replay) throw Error('Unknown replay');
+            const capS = Math.floor(replay.session.firstUs / 1e6);
+            const rows = await this.request(replay.session.source === 'schwab' ? 'schwab' : replay.session.source, { op: 'bars', ex: exchange, sym: symbol, type: m.type, period: m.period || 1, start: Math.min(m.start, capS), end: Math.min(m.end, capS), profile: m.profile, startDate: m.startDate, endDate: m.endDate }, 300000)
+              .catch(e => { throw Error('History for replay: ' + e.message); });
+            return reply({ ok: true, rows: clampReplayBars(rows, replay.session.firstUs) });
+          }
+          const rows = await this.request(['sim', 'rithmic', 'schwab'].includes(source) ? source : exchange === 'US' ? 'schwab' : 'rithmic', { op: 'bars', ex: exchange, sym: symbol, type: m.type, period: m.period || 1, start: m.start || 0, end: m.end || 0, startDate: m.startDate, endDate: m.endDate, profile: Boolean(m.profile), range: m.range }, 300000);
+          return reply({ ok: true, rows });
+        }
+        case 'level': {
+          const market = this.markets.get(m.id); if (!market) throw Error('Unknown market');
+          return reply({ ok: true, orders: market.mbo.level(m.side, m.tick).slice(0, 500) });
+        }
+        case 'options': return reply({ ok: true, list: await this.request(m.source || 'rithmic', { op: 'options', ex: m.exchange, product: m.product, expiry: m.expiry }, 60000) });
+        case 'chain': return reply({ ok: true, chain: await this.request(m.source || 'rithmic', { op: 'chain', ex: m.exchange, underlying: m.underlying, expiry: m.expiry }, 60000) });
+        case 'settings': {
+          const patch = m.patch || {};
+          if (typeof patch.autoConnect === 'boolean') this.settings.autoConnect = patch.autoConnect;
+          if (typeof patch.includeConditionTrades === 'boolean') this.settings.includeConditionTrades = patch.includeConditionTrades;
+          if (patch.schwab && typeof patch.schwab.enabled === 'boolean') {
+            const cur = this.settings.schwab ||= { enabled: true };
+            if (patch.schwab.enabled !== cur.enabled) { cur.enabled = patch.schwab.enabled; if (cur.enabled) void this.connect('schwab'); else void this.disconnect('schwab'); }
+          }
+          if (patch.recorder) {
+            const r = patch.recorder;
+            if (typeof r.enabled === 'boolean') this.settings.recorder.enabled = this.recorder.enabled = r.enabled;
+            if (Number.isInteger(r.retentionDays) && r.retentionDays >= 1 && r.retentionDays <= 3650) this.settings.recorder.retentionDays = this.recorder.retentionDays = r.retentionDays;
+            if (Number.isFinite(r.maxGB) && r.maxGB >= 1 && r.maxGB <= 100000) { this.settings.recorder.maxGB = r.maxGB; this.recorder.maxBytes = r.maxGB * 1024 ** 3; }
+          }
+          await this.saveSettings();
+          return reply({ ok: true, settings: this.publicSettings() });
+        }
+        case 'workspaces': return reply({ ok: true, names: await this.workspaceNames() });
+        case 'workspace-save': {
+          const name = String(m.name || ''); if (!/^[A-Za-z0-9 _.-]{1,48}$/.test(name)) throw Error('Workspace names: letters, digits, space, _ . - (max 48)');
+          const text = JSON.stringify(m.data); if (text.length > 4 * 1024 * 1024) throw Error('Workspace too large');
+          await mkdir(join(this.runtime, 'desk', 'workspaces'), { recursive: true });
+          const path = join(this.runtime, 'desk', 'workspaces', name + '.json'), temp = path + '.' + process.pid + '.tmp';
+          await writeFile(temp, text); await rename(temp, path); return reply({ ok: true });
+        }
+        case 'workspace-load': {
+          const name = String(m.name || ''); if (!/^[A-Za-z0-9 _.-]{1,48}$/.test(name)) throw Error('Invalid name');
+          return reply({ ok: true, data: JSON.parse(await readFile(join(this.runtime, 'desk', 'workspaces', name + '.json'), 'utf8')) });
+        }
+        case 'gex-watch': {
+          if (typeof m.id !== 'string' || !this.markets.has(m.id)) throw Error('Unknown market');
+          const mode = ['auto', 'cme', 'schwab'].includes(m.mode) ? m.mode : 'auto';
+          this.gex.add(client, m.id, mode);
+          return reply({ ok: true, result: await this.gex.refresh(m.id, mode) });
+        }
+        case 'gex-unwatch': this.gex.remove(client, m.id); return reply({ ok: true });
+        case 'journal-get': {
+          const saved = await readJournal(this.runtime); // missing → empty journal; damaged → error (never replaced silently)
+          return reply({ ok: true, analysis: [], ...(saved || { executions: [], file: null, importedAt: null, imports: [] }) });
+        }
+        case 'journal-save': {
+          const list = Array.isArray(m.executions) ? m.executions : null;
+          if (!list || list.length > 200000) throw Error('Journal: 0–200000 executions');
+          return reply({ ok: true, ...(await saveJournal(this.runtime, { executions: list, file: m.file, mode: m.mode === 'replace' ? 'replace' : 'merge' })) });
+        }
+        case 'journal-analysis-save': return reply({ ok: true, record: await saveAnalysis(this.runtime, m.record) });
+        case 'journal-analysis-delete': await removeAnalysis(this.runtime, String(m.id)); return reply({ ok: true });
+        case 'alerts': return reply({ ok: true, rules: this.alerts.rules, log: this.alerts.log });
+        case 'pattern-list': return reply({ ok: true, rules: this.patterns.list() });
+        case 'pattern-save': { const saved = await this.patterns.save({ id: m.id, name: m.name, rule: m.rule }); this.broadcast({ t: 'patterns', rules: this.patterns.entries }); return reply({ ok: true, rule: saved }); }
+        case 'pattern-delete': {
+          await this.patterns.remove(String(m.id), this.alerts.rules.filter(r => r.kind === 'pattern' && r.params.ruleId === m.id));
+          this.broadcast({ t: 'patterns', rules: this.patterns.entries }); return reply({ ok: true });
+        }
+        case 'pattern-oos-seen': return reply({ ok: true, rule: await this.patterns.markOosSeen(String(m.id)) });
+        case 'alert-save': {
+          const rule = await this.alerts.upsert(m.rule);
+          if (!this.markets.has(rule.market)) await this.addInstrument(rule.market); // alerts keep their market subscribed
+          return reply({ ok: true, rule });
+        }
+        case 'alert-delete': await this.alerts.remove(String(m.id)); return reply({ ok: true });
+        case 'replay-catalog': return reply({ ok: true, catalog: await this.recorder.catalog() });
+        case 'replay-open': return reply({ ok: true, ...(await this.openReplay(m)) });
+        case 'replay-saved': return reply({ ok: true, saved: await this.savedReplays() });
+        case 'replay-info': { const r = this.replays.get(String(m.group)); if (!r) throw Error('Unknown replay'); return reply({ ok: true, group: r.group, ids: r.ids, coverage: r.session.coverage }); }
+        case 'replay-reopen': return reply({ ok: true, ...(await this.reopenSaved(String(m.group))) });
+        case 'replay': return reply({ ok: true, ...(await this.controlReplay(m)) });
+        default: throw Error('Unknown op');
+      }
+    } catch (e) { reply({ ok: false, error: String(e.message || e) }); }
+  }
+  /**
+   * Replay availability position sent with every snapshot and tick of a replay market: `lines` =
+   * recorded messages applied so far in merged receive order (trades, quotes, corrections,
+   * references, gaps — every kind, ties in their recorded order) and the replay clock. Everything
+   * the message carries was available at that position. Live markets: nothing.
+   */
+  availability(market) { return market.replayPosition ? { at: market.replayPosition() } : {}; }
+  snapshotMessage(market, id = market.id) { return { t: 'snapshot', id, source: market.source, ...market.snapshot(), ...this.availability(market) }; }
+  resnapshot(market) {
+    for (const c of this.watchers.get(market.id) || []) c.stale.add(market.id);
+  }
+  flush() {
+    for (const market of this.markets.values()) {
+      const watchers = this.watchers.get(market.id);
+      const payload = market.flush();
+      if (!watchers?.size) continue;
+      let text = null;
+      for (const c of watchers) {
+        if (c.ws.bufferedAmount > MAX_CLIENT_BACKLOG) { c.stale.add(market.id); continue; }
+        if (c.stale.has(market.id)) { c.stale.delete(market.id); c.send(this.snapshotMessage(market)); continue; }
+        if (!payload) continue;
+        text ??= JSON.stringify({ t: 'tick', id: market.id, ...payload, ...this.availability(market) });
+        c.ws.send(text);
+      }
+    }
+  }
+  // Replay markets are sampled on their session's replay-time grid (ReplaySession.onGrid), never by this wall-clock timer.
+  sampleHeat() { const now = Date.now(); for (const m of this.markets.values()) if (!m.replayClock) m.sampleHeat(now); }
+  status() {
+    const markets = [...this.markets.values()].map(m => ({ ...m.summary(), counters: m.counters, watchers: this.watchers.get(m.id)?.size || 0 }));
+    return { sources: this.sourceStatus, recorder: this.recorder ? { enabled: this.recorder.enabled, lines: this.recorder.lines, failures: this.recorder.failures } : null, markets, replays: [...this.replays.values()].map(r => ({ id: r.ids[0], group: r.group, ids: r.ids, replaced: r.replaced || [], keys: r.session.keys, key: r.session.keys[0], source: r.session.source, state: r.session.state, speed: r.session.speed, clockUs: r.session.clockUs, firstUs: r.session.firstUs, fromUs: r.session.fromUs, toUs: r.session.toUs, missing: r.session.missing(), checkpoints: { count: r.checkpoints.length, bytes: r.checkpointBytes, everyUs: r.checkpointEvery, capBytes: this.checkpointCap() } })) };
+  }
+  broadcastStatus() { const s = { t: 'status', status: this.status() }; for (const c of this.clients) c.send(s); }
+
+  async workspaceNames() {
+    try { return (await readdir(join(this.runtime, 'desk', 'workspaces'))).filter(n => n.endsWith('.json')).map(n => n.slice(0, -5)).sort(); } catch { return []; }
+  }
+
+  // ---- replay -------------------------------------------------------------------------------------
+  /**
+   * Open a replay session: one or more instruments, one clock. Range: a UTC `day`, or
+   * fromUs/toUs (at most 7 days). Each instrument becomes market 'replay-N|KEY'; all of them
+   * are driven by the same ReplaySession. `clockUs` reopens a saved session at its time.
+   */
+  async openReplay({ day, fromUs, toUs, source = 'rithmic', key, keys, speed = 1, position, checkpoint, replaces, replaced = [] }) {
+    keys = keys?.length ? keys : [key];
+    if (this.stopping) throw Error('The desk is stopping');
+    if (!/^(rithmic|sim|schwab)$/.test(source) || !Array.isArray(keys) || keys.length > 12 || !keys.every(k => /^[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(String(k))) || new Set(keys).size !== keys.length) throw Error('Invalid replay request');
+    if (day != null) { if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw Error('Invalid replay day'); fromUs = Date.parse(day + 'T00:00:00Z') * 1000; toUs = fromUs + 86400e6 - 1; }
+    fromUs = Number(fromUs); toUs = Number(toUs); speed = checkSpeed(speed);
+    if (!(fromUs > 0 && toUs > fromUs && toUs - fromUs <= 7 * 86400e6)) throw Error('Replay range must be 1 µs to 7 days');
+    const { n, saveError: listError } = await this.allocateReplayGroup(), group = 'replay-' + n;
+    const r = { group, n, ids: keys.map(k => group + '|' + k), opts: { source, keys, fromUs, toUs }, tickets: 0, latestSeek: 0, lock: Promise.resolve(),
+      // A reopened saved replay gets a new group; the groups it replaces (newest first) let every client rebind panels that
+      // still name them (src/desk/replay-rebind.ts). Only this session's own earlier names: other sessions are never touched.
+      replaced: replaces ? [replaces, ...replaced.filter(g => g !== replaces && g !== group)].slice(0, REPLACED_MAX) : [] };
+    await this.buildReplay(r, speed, checkpoint || null);
+    r.restoredFrom = checkpoint ? 'checkpoint' : position ? 'replay' : null;
+    try {
+      if (position && !checkpoint) await r.session.restore(position);
+      if (this.stopping) throw Error('The desk is stopping'); // checked and registered in one step: persistReplays sees it or it never exists
+    } catch (e) { this.dropReplayMarkets(r); r.session.close(); throw e; }
+    this.replays.set(group, r);
+    for (const id of r.ids) this.resnapshot(this.markets.get(id));
+    let saveError = listError;
+    if (!saveError) {
+      try { if (replaces) await this.updateReplays(saved => saved.filter(x => x.group !== replaces)); await this.saveReplays(); }
+      catch (e) { saveError = e.message; }
+    }
+    return { id: r.ids[0], ids: r.ids, group, replaced: r.replaced, firstUs: r.session.firstUs, clockUs: r.session.clockUs, fromUs, toUs, missing: r.session.missing(), coverage: r.session.coverage, ...(saveError ? { saveError } : {}) };
+  }
+  /**
+   * Reserve a replay group number. Reservations run one at a time and continue after every
+   * number in use (open now or saved), so overlapping opens never share a group. When the saved
+   * list cannot be read, numbering continues from this run's counter and the reason is returned.
+   */
+  allocateReplayGroup() {
+    const run = (this.replayAlloc || Promise.resolve()).then(async () => {
+      let saved = [], saveError = null;
+      try { saved = await this.savedReplays(); } catch (e) { saveError = e.message; }
+      // Names a saved or open replay still records as replaced are never handed out again (layouts may still name them).
+      const n = Math.max(this.nextReplay, ...[...this.replays.values()].flatMap(r => [r.n, ...(r.replaced || []).map(g => Number(g.slice(7)))].map(x => x + 1)),
+        ...saved.flatMap(x => [x.group, ...(x.replaced || [])].map(g => Number(g.slice(7)) + 1)));
+      this.nextReplay = n + 1;
+      return { n, saveError };
+    });
+    this.replayAlloc = run.catch(() => {});
+    return run;
+  }
+  /**
+   * Reopen request for a saved replay group, answered with ONE replay however often it is asked (GPT FIX11 checkpoint:
+   * matching sessions replay-2/3/4 from one saved replay; the operator's click count is unknown). A request while the
+   * same group's reopen is still running joins it (joined: true); a request after it finished is answered with the open
+   * replay that replaced the group (alreadyReopened: true). A group that is itself open is not a saved replay to reopen
+   * (refused: it would create a second session claiming to replace an open one). Other saved replays are unaffected.
+   * While the desk is stopping every Reopen is refused at once ('The desk is stopping').
+   */
+  reopenSaved(group) {
+    // Shutdown boundary first, before every shortcut: once the desk is stopping no Reopen succeeds — not a new one, not
+    // the answer for an already reopened group, not a join of one still running (GPT FIX12 review: alreadyReopened
+    // answered ok after stop() had begun).
+    if (this.stopping) return Promise.reject(Error('The desk is stopping'));
+    if (this.replays.has(group)) return Promise.reject(Error('Replay ' + group + ' is open; there is nothing to reopen'));
+    const by = [...this.replays.values()].find(r => (r.replaced || []).includes(group));
+    if (by) return Promise.resolve({ ...this.replayReply(by), alreadyReopened: true });
+    const running = this.reopening.get(group);
+    if (running) return running.then(r => ({ ...r, joined: true }));
+    const run = (async () => {
+      const saved = (await this.savedReplays()).find(x => x.group === group); if (!saved) throw Error('Unknown saved replay');
+      return this.reopenReplay(saved);
+    })();
+    this.reopening.set(group, run);
+    const clear = () => { if (this.reopening.get(group) === run) this.reopening.delete(group); };
+    run.then(clear, clear);
+    return run;
+  }
+  /** What an open request answers, for an already open replay. */
+  replayReply(r) { return { id: r.ids[0], ids: r.ids, group: r.group, replaced: r.replaced || [], firstUs: r.session.firstUs, clockUs: r.session.clockUs, fromUs: r.session.fromUs, toUs: r.session.toUs, speed: r.session.speed, missing: r.session.missing(), coverage: r.session.coverage }; }
+  /** Reopen a saved replay at its exact saved position (legacy clock-only entries: at their clock time). */
+  async reopenReplay(saved) {
+    // An on-disk checkpoint of exactly the saved position restores directly; otherwise the saved
+    // position is rebuilt by replaying from the start of the range (same result, slower).
+    if (this.stopping) throw Error('The desk is stopping'); // before anything is read or removed
+    let checkpoint = null, note = null;
+    if (!saved.legacy) { try { checkpoint = await this.readDurableCheckpoint(saved); } catch (e) { note = e.message; } }
+    let opened;
+    try { opened = await this.openReplay({ source: saved.source, keys: saved.keys, fromUs: saved.fromUs, toUs: saved.toUs, speed: saved.speed, position: saved.legacy ? undefined : saved, checkpoint, replaces: saved.group, replaced: saved.replaced || [] }); }
+    catch (e) {
+      if (!checkpoint) throw e;
+      note = 'checkpoint not usable: ' + e.message; checkpoint = null;
+      opened = await this.openReplay({ source: saved.source, keys: saved.keys, fromUs: saved.fromUs, toUs: saved.toUs, speed: saved.speed, position: saved, replaces: saved.group, replaced: saved.replaced || [] });
+    }
+    await this.removeDurableCheckpoint(saved.group);
+    if (!saved.legacy) return { ...opened, checkpoint: checkpoint ? 'used' : 'not used' + (note ? ': ' + note : '') };
+    const r = await this.controlReplay({ id: opened.id, action: 'seek', value: saved.clockUs });
+    return { ...opened, clockUs: r.clockUs, approximate: 'saved before exact positions were kept: reopened at its clock time', ...(r.saveError ? { saveError: r.saveError } : {}) };
+  }
+  dropReplayMarkets(r) { for (const id of r.ids) if (this.markets.get(id)?.replayClock) this.markets.delete(id); }
+  /** (Re)create the session and fresh markets for a replay group; the markets replace any previous ones under the same ids. */
+  /**
+   * (Re)create the session and markets for a replay group, from the start of its range or, when
+   * `from` is given, from a checkpoint ({ position, states }). The markets replace any previous
+   * ones under the same ids.
+   */
+  async buildReplay(r, speed, from = null) {
+    // The readers' trace starts from what the resumed checkpoint's state was built from (its identity).
+    const session = new ReplaySession({ root: join(this.runtime, 'live-store'), source: r.opts.source, keys: r.opts.keys, fromUs: r.opts.fromUs, toUs: r.opts.toUs, speed, trace: new ReadTrace(from?.identity || null) });
+    if (from) await session.openAt(from.position); else await session.open();
+    const markets = new Map();
+    for (const [i, key] of r.opts.keys.entries()) {
+      const id = r.ids[i], market = from ? Market.restore(from.states[i]) : new Market(key, { depth: true, mbo: true, includeConditionTrades: this.settings.includeConditionTrades, heatHalfWindow: this.settings.heatHalfWindow });
+      Object.assign(market, { id, source: r.opts.source, replayClock: () => session.clockUs / 1000, replayPosition: () => ({ lines: session.lines, clockUs: session.clockUs }), correctionSupport: 'replay of ' + r.opts.source + ': ' + (CORRECTION_SUPPORT[r.opts.source] || 'not supplied') });
+      if (!from) market.sessionStart = session.firstUs; // a restored market keeps its own (it may have rolled to a later session)
+      this.markets.set(id, market); markets.set(key, market);
+    }
+    session.onLine((key, line) => this.replayLine(markets.get(key))(line));
+    session.onGrid(ms => { for (const market of markets.values()) market.sampleHeat(ms); });
+    session.onCheckpoint(CHECKPOINT_BASE_US, position => this.takeCheckpoint(r, session, position));
+    r.session = session; r.markets = markets;
+    r.checkpoints ??= []; r.checkpointBytes ??= 0; r.checkpointEvery ??= CHECKPOINT_BASE_US;
+  }
+  /** Replay checkpoint memory cap (bytes): settings.replayCheckpointMB, default 512 MB. */
+  checkpointCap() { return this.checkpointCapBytes ?? Math.max(0, Number(this.settings.replayCheckpointMB ?? 512)) * 1024 * 1024; }
+  /**
+   * Keep a checkpoint of every market in the replay at `position` (taken every
+   * checkpointEvery of replay time). Memory stays under the cap: when it is exceeded, the
+   * spacing doubles and the checkpoints between the new spacing are dropped.
+   */
+  takeCheckpoint(r, session, position) {
+    if (session !== r.session || position.atUs % r.checkpointEvery !== 0 || r.checkpoints.some(c => c.position.atUs === position.atUs)) return;
+    const copies = r.opts.keys.map(k => r.markets.get(k).checkpoint());
+    const cp = { position, states: copies.map(c => c.value), identity: session.trace.snapshot(), bytes: copies.reduce((a, c) => a + c.bytes, 0) };
+    r.checkpoints.push(cp); r.checkpoints.sort((a, b) => a.position.atUs - b.position.atUs); r.checkpointBytes += cp.bytes;
+    const cap = this.checkpointCap();
+    while (r.checkpointBytes > cap && r.checkpoints.length) {
+      r.checkpointEvery *= 2;
+      r.checkpoints = r.checkpoints.filter(c => c.position.atUs % r.checkpointEvery === 0);
+      r.checkpointBytes = r.checkpoints.reduce((a, c) => a + c.bytes, 0);
+      if (r.checkpointEvery > 30 * 86400e6) { r.checkpoints = []; r.checkpointBytes = 0; }
+    }
+  }
+  // ---- durable replay checkpoints (restart without replaying from the range start) ---------------
+  checkpointPath(group) { return join(this.runtime, 'desk', 'replay-checkpoints', group + '.ckpt'); }
+  /**
+   * Stop every replay at a message boundary, save the list, and write an on-disk checkpoint of
+   * each replay's exact position (desk shutdown). Each replay's capture takes its own turn in that replay's
+   * control queue, after the control already running (queued controls that had not started are refused once
+   * the desk is stopping), and holds the queue through the interrupt, the wait for an earlier checkpoint write
+   * and the capture. A replay closed by a control that ran first is skipped. One replay's failure never stops
+   * the others: every failure is logged, kept on its replay (durableError) and reported together by the
+   * rejection, after everything that could be saved was saved.
+   */
+  async persistReplays() {
+    const captured = new Map(), failures = [];
+    for (const r of [...this.replays.values()]) {
+      const turn = r.lock.then(async () => {
+        await r.session.interrupt(); clearTimeout(r.durableTimer); await r.durableWrite;
+        return this.replays.get(r.group) === r ? this.captureCheckpoint(r) : null;
+      });
+      r.lock = turn.catch(() => {});
+      try { const cp = await turn; if (cp) captured.set(r, cp); }
+      catch (e) { r.durableError = 'checkpoint not captured: ' + e.message; failures.push(r.group + ' ' + r.durableError); }
+    }
+    await this.saveReplays().catch(e => failures.push('replay sessions not saved: ' + e.message));
+    let written = 0;
+    for (const [r, cp] of captured) await this.writeDurableCheckpoint(r, cp).then(() => { r.durableError = null; written++; }, e => { r.durableError = e.message; failures.push(r.group + ' ' + e.message); });
+    for (const f of failures) console.error('[desk] ' + f);
+    if (failures.length) throw Error(failures.join('; '));
+    return { open: captured.size, checkpointsWritten: written };
+  }
+  /** After a pause, write the on-disk checkpoint shortly (at most one write per replay at a time). */
+  scheduleDurableCheckpoint(r, delayMs = this.durableDelayMs ?? 2000) {
+    clearTimeout(r.durableTimer);
+    if (this.stopping) return; // shutdown captures and writes every replay itself
+    r.durableTimer = setTimeout(() => {
+      if (this.stopping) return;
+      // The capture takes its turn in the replay's control queue (Play, Step, Seek, Close wait for it) and is
+      // synchronous: position, state copies and read identity of one message boundary. Only the file write
+      // runs afterwards, on that immutable capture (GPT FIX5 review: Play during the old writer's hashing
+      // put later trades into a checkpoint labelled with the earlier position). Playing: nothing to save now.
+      let captured = null;
+      const capture = r.lock.then(() => { if (!this.stopping && r.session.state !== 'playing' && this.replays.get(r.group) === r) captured = this.captureCheckpoint(r); });
+      r.lock = capture.catch(() => {});
+      r.durableWrite = capture.then(() => captured && this.writeDurableCheckpoint(r, captured))
+        .then(() => { r.durableError = null; }, e => { r.durableError = e.message; });
+    }, delayMs);
+  }
+  /**
+   * Capture a replay's position, market state and read identity together, synchronously (one message boundary;
+   * the session must not be playing). The state copies are independent of the live markets.
+   */
+  captureCheckpoint(r) {
+    const s = r.session;
+    if (s.state === 'playing') throw Error('cannot capture a playing replay');
+    const position = { atUs: s.clockUs, clockUs: s.clockUs, firstUs: s.firstUs, lines: s.lines, consumed: [...s.consumed], lastUs: s.lastUs, nextGridUs: s.nextGridUs };
+    return { position, speed: s.speed, states: r.opts.keys.map(k => r.markets.get(k).checkpoint().value), identity: s.trace.snapshot() };
+  }
+  /**
+   * Write a captured position and market state to disk:
+   * { version, group, source, keys, fromUs, toUs, speed, position, identity, states }. `identity` is what the state was
+   * built from — the readers' trace (see ReadTrace): segment listings as seen and, per segment, the bytes consumed with
+   * their SHA-256. The checkpoint is used again only while verifyReadIdentity finds exactly those bytes; a recording
+   * changed at any time after it was read (before or after this write) is refused and rebuilt by replay.
+   */
+  async writeDurableCheckpoint(r, captured = this.captureCheckpoint(r)) {
+    const { position, speed, identity } = captured;
+    const states = captured.states.map(toPortable);
+    const body = gzipSync(serialize({ version: 1, group: r.group, source: r.opts.source, keys: r.opts.keys, fromUs: r.opts.fromUs, toUs: r.opts.toUs, speed, position, identity, states }), { level: 1 });
+    const path = this.checkpointPath(r.group), temp = path + '.' + randomUUID() + '.tmp';
+    try { await mkdir(join(this.runtime, 'desk', 'replay-checkpoints'), { recursive: true }); await this.writeCheckpointFile(temp, body); await rename(temp, path); }
+    catch (e) { await unlink(temp).catch(() => {}); throw Error('Replay checkpoint could not be written (' + (e.code || e.message) + ')'); }
+    return { bytes: body.length };
+  }
+  /** The on-disk checkpoint for a saved entry, only if it matches the entry exactly and the recording it depends on is unchanged. */
+  async readDurableCheckpoint(saved) {
+    let raw;
+    try { raw = await readFile(this.checkpointPath(saved.group)); } catch (e) { if (e.code === 'ENOENT') throw Error('no checkpoint on disk'); throw Error('checkpoint unreadable (' + (e.code || e.message) + ')'); }
+    let cp; try { cp = deserialize(gunzipSync(raw)); } catch { throw Error('checkpoint damaged'); }
+    const p = cp?.position;
+    const same = cp?.version === 1 && cp.group === saved.group && cp.source === saved.source && JSON.stringify(cp.keys) === JSON.stringify(saved.keys) && cp.fromUs === saved.fromUs && cp.toUs === saved.toUs
+      && p && p.lines === saved.lines && p.clockUs === saved.clockUs && p.lastUs === saved.lastUs && p.nextGridUs === saved.nextGridUs && Array.isArray(cp.states) && cp.states.length === saved.keys.length;
+    if (!same) throw Error('checkpoint is for a different position');
+    const change = await verifyReadIdentity(join(this.runtime, 'live-store'), cp.source, cp.identity); if (change) throw Error(change);
+    return { position: p, states: cp.states.map(fromPortable), identity: cp.identity };
+  }
+  writeCheckpointFile(path, body) { return writeFile(path, body); } // (separate so tests can hold or fail the write)
+  async removeDurableCheckpoint(group) { await unlink(this.checkpointPath(group)).catch(() => {}); }
+  replayFor(id) { return this.replays.get(String(id).split('|')[0]) || null; }
+  /**
+   * Recorded line handler for a replay market. Used for the initial open and for the fresh
+   * markets a backward seek builds, so reference data (REF) and price increments (INC) are
+   * applied identically in both cases.
+   */
+  replayLine(market) {
+    return line => {
+      // A history insert shifts tape positions and a correction changes rows clients already hold:
+      // watching windows get a fresh snapshot (marking is cheap; a seek re-snapshots once at its end anyway).
+      // History windows: a recorded HTO opens one where live did. Older recordings have no HTO: the
+      // window is inferred at the last fresh subscription (INC) or data-loss recovery (GAP) before the
+      // history rows (Market.historyPoint; the window opens when its rows arrive). HTE merges what the tape lacks.
+      if (line[0] === 'HTO') { market.historyMarker(line[4]); return; }
+      if (line[0] === 'HTE') { market.mergeHistory(line[1], line[3]); this.resnapshot(market); return; }
+      if (line[0] === 'HTF') { market.abandonHistory(line[2]); this.resnapshot(market); return; }
+      if (line[0] === 'GAP') market.historyPoint();
+      if (line[0] === 'TX' || line[0] === 'TR') { market.apply(line); this.resnapshot(market); return; }
+      if (line[0] === 'REF') { const ref = refFields(line[3] || []); if (line[2] === 0 && ref.symbol === market.inst.symbol) market.setReference({ ...ref, tick: market.inst.tickSize }); return; }
+      if (line[0] === 'INC') { market.historyPoint(); const rows = (line[4] || []).filter(r => r[4] > 0); if (rows.length) market.inst = { ...market.inst, tickSize: Math.min(...rows.map(r => r[4])), priceDecimals: decimalsFor(Math.min(...rows.map(r => r[4]))) }; return; }
+      market.apply(line);
+    };
+  }
+  /**
+   * Replay controls. Controls for one replay run one at a time; a seek or close first cancels a
+   * seek still running (so a long seek can be superseded at once), and a seek that was
+   * superseded before it started is skipped.
+   */
+  controlReplay({ id, action, value }) {
+    if (this.stopping) return Promise.reject(Error('The desk is stopping')); // before a seek or close cancels anything
+    const r = this.replayFor(id); if (!r) return Promise.reject(Error('Unknown replay'));
+    if (!['play', 'pause', 'speed', 'step', 'seek', 'close'].includes(action)) return Promise.reject(Error('Unknown replay action'));
+    // Values are checked before anything changes (a refused request never cancels a running seek).
+    try {
+      if (action === 'speed') value = checkSpeed(value);
+      else if (action === 'step') value = checkStep(value);
+      else if (action === 'seek') { value = typeof value === 'string' && value.trim() !== '' ? Number(value) : value; if (typeof value !== 'number' || !Number.isFinite(value)) throw Error('Seek needs a time in µs'); }
+    } catch (e) { return Promise.reject(e); }
+    const ticket = ++r.tickets;
+    if (action === 'seek' || action === 'close') { r.latestSeek = ticket; r.session.cancel(); }
+    const run = r.lock.then(() => this.runReplayControl(r, ticket, action, value));
+    r.lock = run.catch(() => {});
+    return run;
+  }
+  async runReplayControl(r, ticket, action, value) {
+    // Queued before the desk began stopping, but not started: refused at its turn (shutdown captures what ran before).
+    if (this.stopping) throw Error('The desk is stopping: ' + action + ' not run');
+    let s = r.session;
+    if (action === 'play') s.play();
+    else if (action === 'pause') { s.pause(); await s.queue; this.scheduleDurableCheckpoint(r); } // let a play tick in progress finish, so the saved position is exact
+    else if (action === 'speed') s.setSpeed(value);
+    else if (action === 'step') await s.step(value);
+    else if (action === 'seek') {
+      if (r.latestSeek !== ticket) return { state: s.state, clockUs: s.clockUs, superseded: true };
+      const target = Math.max(r.opts.fromUs, Math.min(r.opts.toUs, value));
+      await s.interrupt();
+      // Backward: resume from the nearest checkpoint at or before the target (else the range start), then
+      // fast-forward. Forward: when a checkpoint lies between the position and the target, resume from the
+      // last such one instead of applying every message in between (Oct 12: 12 markets, 16:22:37 → 16:58:00.6
+      // applied 10.8 M messages although 16:50 was kept). A checkpoint is the state the replay had at that
+      // exact position, so the result is the same; the backward path relies on the same property.
+      const before = target < s.clockUs;
+      let cp = before ? ([...r.checkpoints].reverse().find(c => c.position.atUs <= target) || null)
+        : ([...r.checkpoints].reverse().find(c => c.position.atUs <= target && c.position.atUs - s.clockUs >= FORWARD_JUMP_US) || null);
+      // A kept checkpoint is used only while the recording still holds the bytes its state was built from; when
+      // it does not, every kept checkpoint is dropped (they share the recording) and the replay is rebuilt.
+      let refused = null;
+      if (cp && (refused = await verifyReadIdentity(join(this.runtime, 'live-store'), r.opts.source, cp.identity))) { r.checkpoints = []; r.checkpointBytes = 0; cp = null; }
+      if (r.latestSeek !== ticket) return { state: s.state, clockUs: s.clockUs, superseded: true };
+      // A refused checkpoint means the recording changed after this replay read it: the open session's own state
+      // came from the earlier bytes too, so it is rebuilt from the range start (in either direction).
+      if (before || cp || refused) {
+        const speed = s.speed; s.close();
+        await this.buildReplay(r, speed, cp); s = r.session;
+        r.lastRebuild = { fromCheckpointUs: cp ? cp.position.atUs : null, targetUs: target, direction: before ? 'backward' : 'forward', ...(refused ? { refused } : {}) };
+      }
+      const result = await s.seekForward(target);
+      for (const mid of r.ids) this.resnapshot(this.markets.get(mid));
+      if (result === 'cancelled') return { state: s.state, clockUs: s.clockUs, cancelled: true };
+    } else if (action === 'close') {
+      const saveError = await this.forgetReplay(r.group);
+      return { state: 'stopped', clockUs: s.clockUs, ...(saveError ? { saveError } : {}) };
+    }
+    if (action === 'step') for (const mid of r.ids) this.resnapshot(this.markets.get(mid));
+    // Play changes the position continuously; it is saved when paused, stepped, sought or at shutdown.
+    const saveError = action === 'play' ? null : await this.saveReplays().then(() => null, e => e.message);
+    return { state: s.state, clockUs: s.clockUs, ...(saveError ? { saveError } : {}) };
+  }
+  /** Close a replay and remove it from the saved list. Returns the save error message, if saving failed. */
+  async forgetReplay(group) {
+    // Tracked until all of its work is done (shutdown waits for it: drainReplayCloses). A checkpoint that could not
+    // be removed is reported like a saved list that could not be updated (both would bring the replay back).
+    const run = (async () => {
+      const r = this.replays.get(group);
+      if (r) { r.session.close(); this.replays.delete(group); this.dropReplayMarkets(r); clearTimeout(r.durableTimer); await r.durableWrite; }
+      const checkpointError = await unlink(this.checkpointPath(group)).then(() => null, e => e.code === 'ENOENT' ? null : 'replay ' + group + ' checkpoint not removed (' + (e.code || e.message) + ')');
+      const listError = await this.updateReplays(saved => saved.filter(x => x.group !== group)).then(() => null, e => 'replay ' + group + ' saved entry not removed: ' + e.message);
+      return [checkpointError, listError].filter(Boolean).join('; ') || null;
+    })();
+    this.closingReplays.add(run);
+    try { return await run; } finally { this.closingReplays.delete(run); }
+  }
+  /** Saved replay sessions (open ones and ones left open when the desk stopped), for reopening. */
+  replaysPath() { return join(this.runtime, 'desk', 'replays.json'); }
+  /**
+   * Saved replay sessions. No file yet = none saved. A file that cannot be read or is not a
+   * valid saved-replay list is reported (and left exactly as it is): nothing is written over it.
+   */
+  async savedReplays() {
+    let text;
+    try { text = await readFile(this.replaysPath(), 'utf8'); } catch (e) { if (e.code === 'ENOENT') return []; throw Error('Saved replays could not be read (' + (e.code || e.message) + '); the file was left unchanged: ' + this.replaysPath()); }
+    try { return parseSavedReplays(text); } catch (e) { throw Error('Saved replays file is damaged (' + e.message + '); it was left unchanged: ' + this.replaysPath()); }
+  }
+  /** Saved-replay file updates run one at a time (read-modify-write), each via a unique temp file + rename. */
+  updateReplays(change) {
+    const run = (this.replayWrites || Promise.resolve()).then(async () => {
+      const sessions = change(await this.savedReplays());
+      const path = this.replaysPath(), temp = path + '.' + randomUUID() + '.tmp';
+      try { await mkdir(join(this.runtime, 'desk'), { recursive: true }); await this.writeReplaysFile(temp, JSON.stringify({ version: 2, sessions })); await rename(temp, path); }
+      catch (e) { await unlink(temp).catch(() => {}); throw Error('Replay sessions could not be saved (' + (e.code || e.message) + ')'); }
+    });
+    this.replayWrites = run.catch(() => {});
+    return run;
+  }
+  writeReplaysFile(path, text) { return writeFile(path, text); } // (separate so tests can simulate a failing disk)
+  saveReplays() {
+    return this.updateReplays(saved => {
+      const open = [...this.replays.values()].map(r => ({ group: r.group, ...r.session.describe(), ...(r.replaced?.length ? { replaced: r.replaced } : {}), savedAt: Date.now() }));
+      return [...open, ...saved.filter(x => !this.replays.has(x.group))].slice(0, 50);
+    });
+  }
+}
+

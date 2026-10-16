@@ -1,0 +1,246 @@
+// Client-side mirror of each watched market, kept exactly in sync with the server via a
+// snapshot followed by contiguous 'tick' deltas (trades by index, absolute book levels,
+// heat columns by lifetime index). Panels read from these stores.
+
+import { Tape, FLAG } from '../core/tape.mjs';
+import { SessionTracker } from '../core/session.mjs';
+import { Connection } from './net';
+
+export type Inst = { key: string; exchange: string; symbol: string; root: string; description: string; type: string; currency: string; pointValue: number; tickSize: number; priceDecimals: number; display: string; source: string; expiration?: string | null };
+/** Heat column: time ms, keyframe flag, rows [tick, bid, ask]…, book updates/s (e), inside spread in ticks (s, null = one side missing). */
+export type HeatColumn = { t: number; k: number; r: number[]; e?: number; s?: number | null };
+/** Server-detected order-flow signal (our implementation, unvalidated): see server/desk/signals.mjs. */
+export type Signal = { id: string; kind: 'iceberg' | 'sweep' | 'absorption'; time: number; at?: number; tick: number; side: number; size: number; hist?: [number, number][]; histGap?: [number, number]; detail: any; u: number };
+export type AlertRule = { id: string; market: string; kind: string; params: any; enabled: boolean; repeat: 'once' | 'cooldown'; cooldownSec: number; note: string; created: number };
+export type GexLevel = { kind: string; label: string; source: number; price: number; zeroDte: boolean };
+export type GexResult = { market: string; source: 'cme' | 'schwab' | 'none'; status: 'ok' | 'stale' | 'loading' | 'unavailable'; label?: string; reason: string; capturedAt?: number; computedAt?: number; underlying?: string; spot?: number; ratio?: number; projectedTo?: string; method?: any;
+  levels: GexLevel[]; profile: { strike: number; price: number; net: number; call: number; put: number; callOi: number; putOi: number; gross: number }[]; totals?: { call: number; put: number; net: number }; contracts?: number };
+export type AlertEvent = { id: string; rule: string; kind: string; market: string; symbol: string; time: number; firedAt: number; tick: number; price: string; message: string; note: string };
+
+export type CorrectionEntry = { seq: number; kind: 'cancel' | 'correct'; tradeId: string; time: number | null; receiveUs: number | null; reason: string; index: number; status: string; price?: number | null; size?: number | null; side?: string };
+export type CorrectionSummary = { support: string; total: number; byStatus: Record<string, number>; pending: number; duplicateTradeIds: number; seq: number; log: CorrectionEntry[] };
+
+export class MarketStore {
+  inst!: Inst;
+  source = '';
+  tape = new Tape(1 << 14);
+  bids = new Map<number, number>(); asks = new Map<number, number>();
+  /** Market-by-price order counts per level when the feed reports them (0/absent = not reported). */
+  bidsN = new Map<number, number>(); asksN = new Map<number, number>();
+  mboBid = new Map<number, number>(); mboAsk = new Map<number, number>(); mboBidN = new Map<number, number>(); mboAskN = new Map<number, number>();
+  bbo: { bid: number | null; bidSize: number; ask: number | null; askSize: number } = { bid: null, bidSize: 0, ask: null, askSize: 0 };
+  stats: any = {};
+  bookState = 'empty'; mboState = 'empty'; history = 'none'; sessionStart = 0;
+  /** Live subscription state from the server (none | requested | subscribed | refused | waiting) and reason; ambiguous back-fill groups. */
+  subscription: { state: string; reason: string } = { state: 'none', reason: '' }; historyAmbiguous = 0; historySideConflicts = 0;
+  fine: HeatColumn[] = []; fineBase = 0; coarse: HeatColumn[] = []; coarseBase = 0; fineRes = 250; coarseRes = 2000;
+  /**
+   * Current-session traded volume by price: tick → [sellAggressor, buyAggressor, noAggressor].
+   * Prints without an aggressor stay in their own column (never attributed to a side).
+   * The profile restarts at each new trading session (see SessionTracker).
+   */
+  profile = new Map<number, [number, number, number]>();
+  /** Current-session totals and the tape index where the session starts. */
+  session = { index: 0, volume: 0, buy: 0, sell: 0, unknown: 0, trades: 0, largest: 0, pv: 0, high: null as number | null, low: null as number | null, open: null as number | null };
+  profileVersion = 0;
+  private tracker: SessionTracker | null = null;
+  signals = new Map<string, Signal>();
+  /** Trade-correction counts, recent log and what the source is known to send (server Market.correctionSummary). */
+  corrections: CorrectionSummary = { support: 'not supplied', total: 0, byStatus: {}, pending: 0, duplicateTradeIds: 0, seq: 0, log: [] };
+  /** Replay markets: the replay position ({ lines applied, clockUs }) the store's state is complete through. */
+  replayAt: { lines: number; clockUs: number } | null = null;
+  version = 0; resets = 0; tradesVersion = 0; bookVersion = 0; heatVersion = 0; signalsVersion = 0;
+  ready = false; gaps = 0;
+  private listeners = new Set<() => void>();
+  constructor(public id: string) {}
+  /** Last traded price: the latest print that was not cancelled. */
+  get last(): number | null { const t = this.tape; for (let i = t.length - 1; i >= 0; i--) if (!(t.flags[i] & FLAG.CANCELLED)) return t.tick[i]; return null; }
+  onChange(fn: () => void) { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
+  private changed() { this.version++; for (const fn of this.listeners) fn(); }
+  private resetSession(index: number) {
+    this.profile.clear();
+    this.session = { index, volume: 0, buy: 0, sell: 0, unknown: 0, trades: 0, largest: 0, pv: 0, high: null, low: null, open: null };
+  }
+  private addProfile(from: number) {
+    const t = this.tape;
+    if (from === 0 || !this.tracker) { this.tracker = new SessionTracker(this.inst?.exchange || 'CME'); this.resetSession(0); }
+    for (let i = from; i < t.length; i++) {
+      if (this.tracker.update(t.time[i] / 1000) || i === 0) {
+        if (i > 0) this.resetSession(i);
+        this.sessionStart = this.tracker.start! * 1000;
+      }
+      if (t.flags[i] & FLAG.CANCELLED) continue; // kept for the record; counts for nothing
+      const tick = t.tick[i], size = t.size[i], s = this.session;
+      let row = this.profile.get(tick); if (!row) this.profile.set(tick, row = [0, 0, 0]);
+      if (t.side[i] > 0) { row[1] += size; s.buy += size; } else if (t.side[i] < 0) { row[0] += size; s.sell += size; } else { row[2] += size; s.unknown += size; }
+      s.volume += size; s.trades++; s.pv += tick * size; if (size > s.largest) s.largest = size;
+      if (s.open === null) s.open = tick; if (s.high === null || tick > s.high) s.high = tick; if (s.low === null || tick < s.low) s.low = tick;
+    }
+    this.profileVersion++;
+  }
+  snapshot(m: any) {
+    this.inst = m.inst; this.source = m.source;
+    this.tape = new Tape(Math.max(1 << 14, m.tapeLength + 4096)); this.tape.decode(m.tape);
+    // The original observation of corrected rows and late prints' own source times (shown in the tape; numbers use the corrected values).
+    this.tape.originals = new Map(m.tapeNotes?.originals || []); this.tape.lateSource = new Map(m.tapeNotes?.lateSource || []);
+    if (m.corrections) this.corrections = m.corrections;
+    this.profile.clear(); this.addProfile(0);
+    this.bids = new Map(m.book.bids.map((r: number[]) => [r[0], r[1]])); this.asks = new Map(m.book.asks.map((r: number[]) => [r[0], r[1]]));
+    this.bidsN = new Map(m.book.bids.filter((r: number[]) => r[2] > 0).map((r: number[]) => [r[0], r[2]])); this.asksN = new Map(m.book.asks.filter((r: number[]) => r[2] > 0).map((r: number[]) => [r[0], r[2]]));
+    this.bookState = m.book.state; this.bbo = { ...m.bbo }; this.stats = m.stats || {};
+    this.mboBid.clear(); this.mboAsk.clear(); this.mboBidN.clear(); this.mboAskN.clear();
+    for (const [t, b, a, bn, an] of m.mbo.levels) { if (b) { this.mboBid.set(t, b); this.mboBidN.set(t, bn); } if (a) { this.mboAsk.set(t, a); this.mboAskN.set(t, an); } }
+    this.mboState = m.mbo.state;
+    this.fine = m.heat.fine; this.coarse = m.heat.coarse; this.fineRes = m.heat.fineRes; this.coarseRes = m.heat.coarseRes;
+    this.fineBase = m.heat.fineEnd - this.fine.length; this.coarseBase = m.heat.coarseEnd - this.coarse.length;
+    this.history = m.history; this.subscription = m.subscription || { state: 'none', reason: '' }; this.historyAmbiguous = m.historyAmbiguous || 0; this.historySideConflicts = m.historySideConflicts || 0; this.sessionStart = this.tape.length ? this.sessionStart : m.sessionStart;
+    this.signals = new Map((m.signals || []).map((x: Signal) => [x.id, x])); this.signalsVersion++;
+    this.replayAt = m.at || null; // replay availability position of this state (server availability()); null for live markets
+    this.ready = true; this.resets++; this.tradesVersion++; this.bookVersion++; this.heatVersion++;
+    this.changed();
+  }
+  tick(m: any) {
+    if (!this.ready) return;
+    if (m.trades) {
+      if (m.from > this.tape.length) { this.gaps++; return; } // impossible by protocol; snapshot will follow
+      const skip = this.tape.length - m.from;
+      if (skip <= 0) { const before = this.tape.length; this.tape.decode(m.trades, m.prevTime || 0, m.prevTick || 0); this.addProfile(before); }
+      else if (skip < m.trades.n) {
+        const incoming = new Tape(m.trades.n); incoming.decode(m.trades, m.prevTime || 0, m.prevTick || 0);
+        const before = this.tape.length;
+        for (let i = skip; i < incoming.length; i++) this.tape.push(incoming.time[i], incoming.tick[i], incoming.size[i], incoming.side[i], incoming.flags[i]);
+        this.addProfile(before);
+      }
+      this.tradesVersion++;
+    }
+    if (m.late?.length) for (const [i, t] of m.late) this.tape.lateSource.set(i, t);
+    if (m.book?.length) {
+      for (const [side, tick, size, orders] of m.book) { const map = side ? this.asks : this.bids, counts = side ? this.asksN : this.bidsN; if (size > 0) map.set(tick, size); else map.delete(tick); if (size > 0 && orders > 0) counts.set(tick, orders); else counts.delete(tick); }
+      this.bookVersion++;
+    }
+    if (m.mbo?.length) {
+      for (const [t, b, a, bn, an] of m.mbo) {
+        if (b) { this.mboBid.set(t, b); this.mboBidN.set(t, bn); } else { this.mboBid.delete(t); this.mboBidN.delete(t); }
+        if (a) { this.mboAsk.set(t, a); this.mboAskN.set(t, an); } else { this.mboAsk.delete(t); this.mboAskN.delete(t); }
+      }
+      this.bookVersion++;
+    }
+    if (m.heat?.length) {
+      // Append fine columns by lifetime index; drop overlap with the snapshot.
+      // Coarse columns are derived client-side at the coarse cadence, each one from the fine
+      // columns up to and including the one that triggered it — never from later columns in
+      // the same batch (a coarse column must not contain data from after its own time).
+      let index = m.heatFrom;
+      for (const col of m.heat) {
+        if (index >= this.fineBase + this.fine.length) {
+          this.fine.push(col);
+          const prev = this.coarse[this.coarse.length - 1];
+          if (!prev || col.t - prev.t >= this.coarseRes) this.appendCoarse(col.t, this.fine.length - 1);
+        }
+        index++;
+      }
+      if (this.fine.length > 8000) { let cut = this.fine.length - 7200; while (cut < this.fine.length && !this.fine[cut].k) cut++; this.fine.splice(0, cut); this.fineBase += cut; }
+      this.heatVersion++;
+    }
+    if (m.signals?.length) { for (const x of m.signals as Signal[]) this.signals.set(x.id, x); if (this.signals.size > 6000) { const drop = [...this.signals.keys()].slice(0, this.signals.size - 5000); for (const k of drop) this.signals.delete(k); } this.signalsVersion++; }
+    if (m.bbo) { this.bbo = { ...m.bbo }; this.bookVersion++; }
+    if (m.stats) this.stats = m.stats;
+    if (m.sessionStart && m.sessionStart > this.sessionStart) this.sessionStart = m.sessionStart;
+    if (m.bookState) this.bookState = m.bookState; if (m.mboState) this.mboState = m.mboState;
+    if (m.at) this.replayAt = m.at; // everything this message carried was available at that replay position
+    this.changed();
+  }
+  /** Append a coarse keyframe built from the current fine state (client-side downsample). */
+  /** Coarse keyframe at time t from fine columns 0..upto (inclusive) only. */
+  private appendCoarse(t: number, upto: number) {
+    // Rebuild the book state from the latest fine keyframe at or before `upto`.
+    let k = upto; while (k > 0 && !this.fine[k].k) k--;
+    const state = new Map<number, [number, number]>();
+    for (let i = k; i <= upto; i++) {
+      const c = this.fine[i]; if (c.k) state.clear();
+      for (let j = 0; j < c.r.length; j += 3) { if (c.r[j + 1] === 0 && c.r[j + 2] === 0) state.delete(c.r[j]); else state.set(c.r[j], [c.r[j + 1], c.r[j + 2]]); }
+    }
+    const r: number[] = []; for (const [tick, [b, a]] of state) r.push(tick, b, a);
+    // Book speed for the coarse column: mean of the fine columns it covers.
+    let sum = 0, n = 0; const since = t - this.coarseRes;
+    for (let i = upto; i >= 0 && this.fine[i].t > since; i--) if (this.fine[i].e != null) { sum += this.fine[i].e!; n++; }
+    // Spread: the value sampled at time t (the triggering column), not a later one.
+    this.coarse.push({ t, k: 1, r, e: n ? Math.round(sum / n) : 0, s: this.fine[upto]?.s ?? null });
+  }
+  /** Traded volume at price over trades with time >= fromUs: tick → [sell, buy, noAggressor]. */
+  recentTraded(fromUs: number) {
+    const out = new Map<number, [number, number, number]>(), t = this.tape;
+    for (let i = t.lowerBound(fromUs); i < t.length; i++) {
+      let row = out.get(t.tick[i]); if (!row) out.set(t.tick[i], row = [0, 0, 0]);
+      if (t.side[i] > 0) row[1] += t.size[i]; else if (t.side[i] < 0) row[0] += t.size[i]; else row[2] += t.size[i];
+    }
+    return out;
+  }
+}
+
+/** Registry of watched markets with reference counting across panels and windows. */
+export class Stores {
+  stores = new Map<string, MarketStore>();
+  refs = new Map<string, number>();
+  status: any = { sources: {}, markets: [] };
+  statusListeners = new Set<(s: any) => void>();
+  alertRules: AlertRule[] = []; alertLog: AlertEvent[] = [];
+  alertListeners = new Set<(event: AlertEvent | null) => void>();
+  /** Saved Pattern Builder rules (server patterns.json), kept current by 'patterns' broadcasts. */
+  patterns: any[] = []; patternsError: string | null = null; patternListeners = new Set<() => void>();
+  gex = new Map<string, GexResult>(); gexRefs = new Map<string, { n: number; mode: string }>(); gexListeners = new Set<(id: string) => void>();
+  constructor(public conn: Connection) {
+    conn.on(m => {
+      if (m.t === 'snapshot') this.get(m.id).snapshot(m);
+      else if (m.t === 'tick') this.stores.get(m.id)?.tick(m);
+      else if (m.t === 'status' || m.t === 'hello') {
+        this.status = m.status; for (const fn of this.statusListeners) fn(m.status);
+        if (m.t === 'hello' && m.alerts) { this.alertRules = m.alerts.rules; this.alertLog = m.alerts.log; this.alertsChanged(null); }
+      }
+      else if (m.t === 'alerts') { this.alertRules = m.rules; this.alertsChanged(null); }
+      else if (m.t === 'patterns') { this.patterns = m.rules; this.patternsError = null; for (const fn of this.patternListeners) fn(); }
+      else if (m.t === 'gex') { this.gex.set(m.id, m.result); for (const fn of this.gexListeners) fn(m.id); }
+      else if (m.t === 'alert') { this.alertLog.push(m.event); if (this.alertLog.length > 300) this.alertLog.shift(); this.alertsChanged(m.event); }
+    });
+    conn.onState(s => {
+      if (s !== 'open') return;
+      void (async () => {
+        for (const id of this.refs.keys()) await conn.request('watch', { id }).catch(() => {});
+        for (const [id, r] of this.gexRefs) void this.requestGex(id, r.mode);
+      })();
+    });
+  }
+  get(id: string) { let s = this.stores.get(id); if (!s) this.stores.set(id, s = new MarketStore(id)); return s; }
+  /** Start watching; returns a release function. */
+  watch(id: string, options: { depth?: boolean; mbo?: boolean } = {}) {
+    const n = (this.refs.get(id) || 0) + 1; this.refs.set(id, n);
+    const store = this.get(id);
+    if (n === 1) void this.conn.request('watch', { id, ...options }).catch(e => console.warn('watch failed', id, e));
+    let released = false;
+    return { store, release: () => { if (released) return; released = true; const left = (this.refs.get(id) || 1) - 1; if (left > 0) this.refs.set(id, left); else { this.refs.delete(id); this.conn.send({ op: 'unwatch', id }); } } };
+  }
+  private async requestGex(id: string, mode: string) {
+    try { const r: any = await this.conn.request('gex-watch', { id, mode }, 90000); this.gex.set(id, r.result); for (const fn of this.gexListeners) fn(id); }
+    catch (e) { this.gex.set(id, { market: id, source: 'none', status: 'unavailable', reason: (e as Error).message, levels: [], profile: [] }); for (const fn of this.gexListeners) fn(id); }
+  }
+  /** Keep gamma levels for a market updated; mode 'auto' | 'schwab' | 'cme'. Returns a release function. */
+  watchGex(id: string, mode = 'auto') {
+    const r = this.gexRefs.get(id);
+    if (r) { r.n++; if (r.mode !== mode) { r.mode = mode; void this.requestGex(id, mode); } }
+    else { this.gexRefs.set(id, { n: 1, mode }); void this.requestGex(id, mode); }
+    let done = false;
+    return () => { if (done) return; done = true; const x = this.gexRefs.get(id); if (!x) return; if (--x.n <= 0) { this.gexRefs.delete(id); this.conn.send({ op: 'gex-unwatch', id }); } };
+  }
+  onGex(fn: (id: string) => void) { this.gexListeners.add(fn); return () => { this.gexListeners.delete(fn); }; }
+  private alertsChanged(event: AlertEvent | null) { for (const fn of this.alertListeners) fn(event); }
+  /** Rule list changes (event null) and fired alerts. */
+  onAlerts(fn: (event: AlertEvent | null) => void) { this.alertListeners.add(fn); return () => { this.alertListeners.delete(fn); }; }
+  /** Load the saved pattern rules (once per window; later changes arrive as broadcasts). */
+  async loadPatterns() {
+    try { this.patterns = ((await this.conn.request('pattern-list')) as any).rules || []; this.patternsError = null; }
+    catch (e) { this.patterns = []; this.patternsError = (e as Error).message; }
+    for (const fn of this.patternListeners) fn();
+  }
+  onPatterns(fn: () => void) { this.patternListeners.add(fn); return () => { this.patternListeners.delete(fn); }; }
+  onStatus(fn: (s: any) => void) { this.statusListeners.add(fn); fn(this.status); return () => { this.statusListeners.delete(fn); }; }
+}

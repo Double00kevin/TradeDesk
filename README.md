@@ -1,13 +1,11 @@
 <a id="oct10-start-here"></a>
-## Start here — October 10, 2026 UTC
+## Start here — October 10, 2026
 
-TradeDesk is an independent local Windows analytical desk with offline charts/replay, exact fixture analysis panels and saved multiwindow workspaces. Current selected connection test is **TradeDesk connected through R|Trader Pro**, with Allow Plugins and no competing market-data login. Five existing bridge files and manual start are restored; fresh live acceptance remains unreported. Quantower/Optimus Flow is optional later.
+TradeDesk is a local, analysis-only trading desk in the style of Deepcharts Pro + DeepDOM + DeepGamma: footprint, heatmap, DOM, order-flow signals, options gamma, alerts, scanner, backtest and journal, for any instrument the feeds carry.
 
-Read [current instructions](AGENTS.md#oct10-reconciled-instructions), [canonical handoff/precise next action](STATUS.md#oct10-resume), [full multi-asset scope](PROJECT.md#oct10-scope), [actual architecture/UI](docs/DASHBOARD_DESIGN.md#oct10-implemented-architecture) and [exact offline/shared launch and owned stop](RUNBOOK.md#oct10-launch-stop). Offline uses stable8740; explicit shared UI uses8741/workspace.html and starts no recorder/provider. Credentials belong only in hidden local prompts for a separately user-operated run. No order test required.
+**Start:** double-click `TradeDesk.cmd` (or run `TradeDesk.cmd shortcut` once for a desktop icon). It prepares everything it needs, asks once for your R|Trader Pro login, starts the desk and opens its window. Keep R|Trader Pro running with **Allow Plug-ins** on for live data; without it the desk opens on the labelled simulator. **Stop:** `TradeDesk.cmd stop`. Details: [RUNBOOK](RUNBOOK.md#oct10-launch-stop).
 
-[Capabilities](docs/PROVIDER_ADAPTERS.md#oct10-source-capabilities), [dated checks/commands/limits](docs/DASHBOARD_RESEARCH.md#oct10-check-ledger), [Git/backlog/evidence gaps](STATUS.md#oct10-git-state). Direct Phidias and separate Test/SampleOrder diagnostics are paused; RAPI conformance, historical S00/Chrome exceptions and production/monitor/performance gates remain open.
-
-> Dated supersession, October 10: historical README commands/approval/pending-SDK descriptions below are retained as evidence. Use the current RUNBOOK launcher; npm start's original hub route is not the normal workspace launcher. No automatic process/provider action follows.
+**[PROJECT.md — master scope, every feature/study, built and missing work](PROJECT.md)** is the single product checklist. The current desk is partially delivered; the full agreed scope remains incomplete. [Status/evidence](STATUS.md#oct10-resume) · [operator runbook](RUNBOOK.md#oct10-launch-stop) · [decision history](DECISIONS.md#oct10-shared-host-decision) · [protocol](docs/LIVE_PROTOCOL.md). Sections below are historical.
 
 <a id="phidias-protocol-preparation"></a>
 ## Optional Phidias R|Protocol preparation — October 9, 2026

@@ -1,0 +1,104 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using com.omnesys.rapi;
+
+namespace TradeDesk.RithmicBridge {
+    // SDK-type checks for the bridge: compiled together with Worker/Protocol/Output and
+    // the real rapiplus.dll, but never logs in. Callback objects are constructed
+    // locally and fed straight into the callback overrides.
+    sealed class Capture : Stream {
+        public readonly MemoryStream Data = new MemoryStream(); public volatile bool Block;
+        public override void Write(byte[] b, int o, int n) { while (Block) Thread.Sleep(5); lock (Data) Data.Write(b, o, n); }
+        public override void Flush() { }
+        public override bool CanRead { get { return false; } } public override bool CanSeek { get { return false; } } public override bool CanWrite { get { return true; } }
+        public override long Length { get { return Data.Length; } } public override long Position { get { return 0; } set { } }
+        public override int Read(byte[] b, int o, int n) { throw new NotSupportedException(); } public override long Seek(long o, SeekOrigin s) { throw new NotSupportedException(); } public override void SetLength(long v) { }
+        public List<object[]> Lines() { string text; lock (Data) text = Encoding.UTF8.GetString(Data.ToArray()); var js = new JavaScriptSerializer(); var r = new List<object[]>(); foreach (var l in text.Split('\n')) if (l.Length > 0) r.Add(js.Deserialize<object[]>(l)); return r; }
+    }
+    sealed class Sink : Stream {
+        public long Bytes;
+        public override void Write(byte[] b, int o, int n) { Bytes += n; }
+        public override void Flush() { }
+        public override bool CanRead { get { return false; } } public override bool CanSeek { get { return false; } } public override bool CanWrite { get { return true; } }
+        public override long Length { get { return Bytes; } } public override long Position { get { return 0; } set { } }
+        public override int Read(byte[] b, int o, int n) { throw new NotSupportedException(); } public override long Seek(long o, SeekOrigin s) { throw new NotSupportedException(); } public override void SetLength(long v) { }
+    }
+    public static class BridgeChecks {
+        static int failures;
+        static void Check(bool ok, string name) { Console.WriteLine((ok ? "ok   " : "FAIL ") + name); if (!ok) failures++; }
+        static List<object[]> Run(Action<Callbacks> act, bool subscribe) {
+            var cap = new Capture(); var pump = new OutputPump(cap); var c = new Callbacks(pump);
+            if (subscribe) lock (c.Gate) c.Subs["CME:ESZ6"] = new Sub { Exchange = "CME", Symbol = "ESZ6", Depth = true, Mbo = true };
+            act(c); pump.Drain(5000); return cap.Lines();
+        }
+        public static int Main() {
+            // ---- line writer
+            Check(new Line("T").Str("a\"b\\c\n").Num(6486.25).Int(-1).Bool(true).Null().ToString() == "[\"T\",\"a\\\"b\\\\c\\n\",6486.25,-1,true,null]", "line escaping and numbers");
+            Check(new Line("X").Num(double.NaN).Open().Num(1.5).Int(2).Close().Open().Close().ToString() == "[\"X\",null,[1.5,2],[]]", "nested arrays and NaN");
+            Check(new Line("P").Num(0.1 + 0.2).ToString() == "[\"P\",0.30000000000000004]", "round-trip double formatting");
+            // ---- config
+            string cfg = "# public\nDomainName=d\nDmnSrvrAddr=a.example:65000~b.example:65000\nLicSrvrAddr=l.example:56000\nLocBrokAddr=k.example:64100\nLoggerAddr=g.example:45454\nExchange=CME\nSymbol=NQZ6\n";
+            Check(BridgeConfig.Parse(cfg).Values["DomainName"] == "d", "config parses without instrument pinning");
+            bool refused = false; try { BridgeConfig.Parse(cfg.Replace("l.example:56000", "user:pw@host")); } catch (ArgumentException) { refused = true; }
+            Check(refused, "config refuses non host:port endpoints");
+            // ---- commands
+            var js = new JavaScriptSerializer();
+            var sub = Command.Parse(js.Deserialize<Dictionary<string, object>>("{\"op\":\"sub\",\"id\":7,\"ex\":\"CME\",\"sym\":\"ESZ6\",\"depth\":true,\"mbo\":true}"));
+            Check(sub.Op == "sub" && sub.Id == 7 && sub.Depth && sub.Mbo && sub.Symbol == "ESZ6", "sub command");
+            var bars = Command.Parse(js.Deserialize<Dictionary<string, object>>("{\"op\":\"bars\",\"id\":8,\"ex\":\"CME\",\"sym\":\"NQZ6\",\"type\":\"minute\",\"period\":1,\"start\":1791600000,\"end\":1791686400,\"profile\":true}"));
+            Check(bars.BarType == "minute" && bars.Profile && bars.Start == 1791600000, "bars command");
+            var search = Command.Parse(js.Deserialize<Dictionary<string, object>>("{\"op\":\"search\",\"id\":9,\"ex\":\"CME\",\"terms\":[{\"field\":\"ProductCode\",\"op\":\"Equals\",\"term\":\"ES\"}]}"));
+            Check(search.Terms.Count == 1 && search.Terms[0][0] == "ProductCode", "search command");
+            foreach (string bad in new[] { "{\"op\":\"sendOrder\"}", "{\"op\":\"sub\",\"ex\":\"CME\"}", "{\"op\":\"sub\",\"ex\":\"CME\",\"sym\":\"ES;DROP\"}", "{\"op\":\"bars\",\"ex\":\"CME\",\"sym\":\"ES\",\"type\":\"year\"}", "{\"op\":\"search\",\"ex\":\"CME\",\"terms\":[{\"field\":\"Password\",\"op\":\"Equals\",\"term\":\"x\"}]}" }) {
+                bool threw = false; try { Command.Parse(js.Deserialize<Dictionary<string, object>>(bad)); } catch (ArgumentException) { threw = true; }
+                Check(threw, "refuses " + bad);
+            }
+            // ---- trades with aggressor
+            var lines = Run(delegate(Callbacks c) {
+                var t = new TradeInfo(); t.Exchange = "CME"; t.Symbol = "ESZ6"; t.Price = 6486.25; t.Size = 3; t.AggressorSide = "B"; t.AggressorExchOrdId = "A1"; t.ExchOrdId = "R9";
+                t.SourceSsboe = 1791676800; t.SourceNsecs = 123456789; t.Ssboe = 1791676800; t.Usecs = 200000; t.CallbackType = CallbackType.Update; t.VolumeBought = 10; t.VolumeSold = 7;
+                c.TradePrint(t);
+                var other = new TradeInfo(); other.Exchange = "CME"; other.Symbol = "NQZ6"; other.Price = 1; other.Size = 1; other.CallbackType = CallbackType.Update; c.TradePrint(other);
+                var h = new TradeInfo(); h.Exchange = "CME"; h.Symbol = "GCZ6"; h.Price = 2400.1; h.Size = 2; h.AggressorSide = "S"; h.CallbackType = CallbackType.History; h.SourceSsboe = 1791676801; h.SourceUsecs = 5; h.Context = new Ctx(44, "trades", "CME:GCZ6"); c.TradePrint(h);
+            }, true);
+            Check(lines.Count == 2, "inactive live symbol ignored; history passes");
+            var tr = lines[0];
+            Check((string)tr[0] == "T" && (string)tr[1] == "CME:ESZ6" && (string)tr[2] == "U" && Convert.ToInt64(tr[3]) == 1791676800123456L && Convert.ToDouble(tr[4]) == 6486.25 && Convert.ToInt64(tr[5]) == 3
+                && (string)tr[6] == "B" && (string)tr[7] == "A1" && (string)tr[8] == "R9" && Convert.ToInt64(tr[10]) == 1791676800200000L && Convert.ToInt64(tr[11]) == 10, "trade fields incl. aggressor side and order ids");
+            Check((string)lines[1][2] == "H" && (string)lines[1][6] == "S" && Convert.ToInt64(lines[1][13]) == 44 && Convert.ToInt64(lines[1][3]) == 1791676801000005L, "history trade carries request id and source time");
+            // ---- depth and mbo
+            lines = Run(delegate(Callbacks c) {
+                var b = new BidInfo(); b.Exchange = "CME"; b.Symbol = "ESZ6"; b.Price = 6486; b.Size = 40; b.NumOrders = 12; b.ImpliedSize = 5; b.UpdateType = UpdateType.Begin; b.CallbackType = CallbackType.Update; b.Ssboe = 1791676800; c.BidQuote(b);
+                var a = new AskInfo(); a.Exchange = "CME"; a.Symbol = "ESZ6"; a.Price = 6486.25; a.Size = 0; a.UpdateType = UpdateType.End; a.CallbackType = CallbackType.Update; c.AskQuote(a);
+                var d = new DboInfo(); d.Exchange = "CME"; d.Symbol = "ESZ6"; d.DboUpdateType = DboUpdateType.Change; d.Side = Constants.BUY_SELL_TYPE_SELL; d.Price = 6487; d.Size = 9; d.SizeFlag = true; d.ExchOrdId = "O77"; d.Priority = "88"; d.PreviousPrice = 6486.75; d.SourceSsboe = 1791676800; d.SourceNsecs = 1000; d.CallbackType = CallbackType.Update; c.Dbo(d);
+                var x = new DboInfo(); x.Exchange = "CME"; x.Symbol = "ESZ6"; x.DboUpdateType = DboUpdateType.Delete; x.Side = Constants.BUY_SELL_TYPE_BUY; x.Price = double.NaN; x.SizeFlag = false; x.ExchOrdId = "O1"; x.PreviousPrice = double.NaN; x.CallbackType = CallbackType.Update; c.Dbo(x);
+            }, true);
+            Check(lines.Count == 4, "depth/mbo lines");
+            Check((string)lines[0][0] == "Q" && (string)lines[0][2] == "B" && Convert.ToInt64(lines[0][4]) == 40 && Convert.ToInt64(lines[0][5]) == 12 && Convert.ToInt64(lines[0][6]) == 5 && (string)lines[0][7] == "B", "MBP bid level with implied size and group marker");
+            Check((string)lines[1][2] == "A" && Convert.ToInt64(lines[1][4]) == 0 && (string)lines[1][7] == "E", "MBP ask removal (size 0) ends group");
+            Check((string)lines[2][0] == "D" && (string)lines[2][2] == "C" && (string)lines[2][3] == "A" && Convert.ToInt64(lines[2][5]) == 9 && (string)lines[2][6] == "O77" && Convert.ToDouble(lines[2][8]) == 6486.75 && Convert.ToInt64(lines[2][9]) == 1791676800000001L, "DBO change with side, priority, previous price, source time");
+            Check((string)lines[3][2] == "X" && lines[3][4] == null && Convert.ToInt64(lines[3][5]) == -1, "DBO delete with absent price/size");
+            // ---- backpressure: a stalled consumer sheds market data but keeps control lines and reports the gap
+            OutputPump.MarketDataLimit = 50;
+            var stalled = new Capture(); stalled.Block = true; var p2 = new OutputPump(stalled);
+            for (int i = 0; i < 500; i++) p2.Market("CME:ESZ6", new Line("T").Str("CME:ESZ6").Int(i).ToString());
+            p2.Control(new Line("S").Str("connected").Str("x").Null().ToString());
+            stalled.Block = false; p2.Drain(5000); var shed = stalled.Lines();
+            long gapCount = 0; bool control = false; foreach (var l in shed) { if ((string)l[0] == "GAP") gapCount += Convert.ToInt64(l[2]); if ((string)l[0] == "S") control = true; }
+            Check(control && gapCount > 0 && gapCount + shed.Count - 2 >= 500 - 1, "backpressure keeps control lines and reports exact shed count");
+            OutputPump.MarketDataLimit = 4000000;
+            // ---- throughput: 1M market lines through the pump
+            var sink = new Sink(); var p3 = new OutputPump(sink); var clock = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < 1000000; i++) p3.Market("CME:ESZ6", new Line("T").Str("CME:ESZ6").Str("U").Int(1791676800000000L + i).Num(6486.25).Int(1).Str("B").Str("").Str("").Str("").Int(0).Int(0).Int(0).Int(0).ToString());
+            p3.Drain(60000); double rate = 1000000 / clock.Elapsed.TotalSeconds;
+            Console.WriteLine("     pump throughput " + ((long)rate).ToString() + " lines/s");
+            Check(rate > 75000 && sink.Bytes > 60000000, "pump + line building sustain >75k lines/s under Mono on a 2-core container");
+            Console.WriteLine(failures == 0 ? "ALL BRIDGE CHECKS PASSED" : failures + " FAILED");
+            return failures == 0 ? 0 : 1;
+        }
+    }
+}

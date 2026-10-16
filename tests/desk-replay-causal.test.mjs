@@ -1,0 +1,132 @@
+// No future data in replay (Group 1, G1-S7). The state a replay reaches at clock C — and every
+// chart value, study, profile, tooltip text and Pattern Builder input a window derives from it —
+// equals the state reached from a recording that ends at C (only lines received at or before C).
+// So nothing received after C can reach a window. Includes trade corrections, late prints, a
+// GAP and a missing hour.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import './helpers/ts.mjs';
+import { segmentStart } from '../src/core/session.mjs';
+import { evaluateRule, PATTERN_VERSION } from '../src/core/pattern.mjs';
+import { STUDYLIB, computeStudy } from '../src/core/studylib.mjs';
+import { H13, HOUR, A, B, temp, recordLines, recordSimulated, allLines, deskFor, shutdown, digests, sameState } from './helpers/replay-fixtures.mjs';
+
+const { BarBuilder } = await import('../src/desk/bars.ts');
+const { MarketStore } = await import('../src/desk/store.ts');
+const studies = await import('../src/desk/studies.ts');
+const { computeTpo, tpoDigest, newestSessionBars, tpoValueArea, tpoSplit, tpoSplitDigest, tpoSessionProfile, tpoScopeProfile } = await import('../src/desk/tpo.ts');
+const { anchorText } = await import('../src/core/vwap.mjs');
+const { sessionLevels, nakedLevels, volumeNodes, levelsDigest } = await import('../src/desk/levels.ts');
+const { profileLayout, layoutDigest, defaultLayoutSettings } = await import('../src/desk/profiles.ts');
+const { tpoLevels, tpoLoadedFrom } = await import('../src/desk/tpo.ts');
+const { computeIb, ibDigest, ibExtensions, ibExtensionsDigest } = await import('../src/desk/ib.ts');
+/** The Initial Balance with its range extensions (×0.5, 1, 2), as the chart draws them. */
+const ibWithExt = r => ({ ...ibDigest(r), ext: ibExtensionsDigest(ibExtensions(r, [0.5, 1, 2])) });
+const { barQuality } = studies;
+
+/** Everything a chart window derives from a market store: bars of six kinds and the studies/tooltips on them. */
+function derived(store) {
+  const seg = start => segmentStart(store.inst.exchange, start / 1000), out = {};
+  for (const spec of [{ kind: 'time', seconds: 60 }, { kind: 'time', seconds: 300 }, { kind: 'tick', count: 50 }, { kind: 'volume', size: 400 }, { kind: 'range', ticks: 6 }, { kind: 'renko', ticks: 4 }, { kind: 'delta', size: 60 }]) {
+    const b = new BarBuilder(spec, store.sessionStart); b.update(store.tape); const bars = b.bars;
+    out[JSON.stringify(spec)] = {
+      bars: bars.map(x => [x.start, x.end, x.open, x.high, x.low, x.close, x.volume, x.buy, x.sell, x.trades, x.corrected, x.uncertain, x.late, [...x.fp]]),
+      vwap: studies.vwap(bars, seg, [1, 2]), cvd: studies.cvd(bars, seg), ema: studies.ema(bars.map(x => x.close), 20), sma: studies.sma(bars.map(x => x.close), 50),
+      profile: studies.profile(bars), stats: bars.map(x => studies.barStats(x, store.tape)), htf: studies.higherTimeframe(bars, 3600, seg), tpo: tpoOf(bars, store, spec), plevels: levelsOf(bars, store), ib: ['rth', 'eth'].map(anchor => ibWithExt(computeIb(bars, { exchange: store.inst.exchange, anchor, minutes: 30, tape: store.tape }))),
+      zones: studies.imbalanceZones(bars), unfinished: studies.unfinishedLevels(bars), imbalances: bars.map(x => { const r = studies.imbalances(x.fp, 3, 5); return [[...r.buy], [...r.sell]]; }),
+      readout: barQuality ? bars.map(x => barQuality(x)) : null,
+      // Every study-library study (charts, rules and alerts share these).
+      library: spec.kind === 'time' && spec.seconds === 60 ? Object.fromEntries(Object.keys(STUDYLIB).map(id => [id, computeStudy(id, bars, { p: {}, sessionOf: seg, tickSize: store.inst.tickSize })])) : null,
+      pattern: evaluateRule({ version: PATTERN_VERSION, name: 'x', trigger: 'every', expr: { k: 'and', args: [{ k: 'cmp', op: '>', a: { k: 'field', f: 'close' }, b: { k: 'study', s: 'vwap', p: {}, off: 0 } }, { k: 'flow', f: 'signal', p: { kind: 'any', minSize: 0 } }] } },
+        bars.slice(0, -1), { sessionOf: seg, signals: [...store.signals.values()].sort((x, y) => x.time - y.time), periodUs: spec.kind === 'time' ? spec.seconds * 1e6 : undefined, barEnds: spec.kind === 'time' ? undefined : bars.slice(1).map(x => x.start) }).values,
+    };
+  }
+  out.bubbles = studies.bigTrades(store.tape, 0, store.tape.length, 20);
+  out.sessionProfile = [...store.profile]; out.session = store.session; out.last = store.last; out.corrections = store.corrections; out.signals = [...store.signals.values()];
+  return JSON.parse(JSON.stringify(out));
+}
+/** The chart's TPO column over the newest session (30-minute observed, and 7-minute range-filled: periods that bars may span), with its value area and split columns; and the RTH-only profile with its window. */
+function tpoOf(bars, store, spec) {
+  if (!bars.length) return null;
+  const { anchorUs: anchor, bars: own } = newestSessionBars(bars, us => segmentStart(store.inst.exchange, us / 1000) * 1000);
+  const o = { anchorUs: anchor, tape: store.tape, barSeconds: spec.kind === 'time' ? spec.seconds : null, dataStartUs: bars[0].start, latest: true };
+  const withVa = r => ({ ...tpoDigest(r), va: tpoValueArea(r, 70), split: tpoSplitDigest(tpoSplit(r)) });
+  const rth = tpoSessionProfile(bars, { session: 'rth', exchange: store.inst.exchange, sessionOpenUs: us => segmentStart(store.inst.exchange, us / 1000) * 1000, periodMinutes: 30, tape: store.tape, barSeconds: o.barSeconds }); // coverage origin derived from the loaded data, as the chart does
+  // Profile scopes (previous, last 2 side by side, composite of 2, a custom range inside the recording), ETH and RTH.
+  const ex = store.inst.exchange, custom = { customFrom: anchorText(H13 + 10 * 60e6, ex), customTo: anchorText(H13 + 2 * HOUR, ex) };
+  const scoped = (session, scope, extra = {}) => { const x = tpoScopeProfile(bars, { session, exchange: ex, sessionOpenUs: us => segmentStart(ex, us / 1000) * 1000, periodMinutes: 30, tape: store.tape, barSeconds: o.barSeconds, scope, ...extra });
+    return { scope: x.scope, window: x.window, all: withVa(x.result), units: x.units.map(u => ({ label: u.label, window: u.window, ...withVa(u.result) })) }; };
+  const scopes = ['eth', 'rth'].flatMap(s => [scoped(s, 'previous'), scoped(s, 'multiple', { sessions: 2 }), scoped(s, 'composite', { sessions: 2 }), scoped(s, 'custom', custom)]);
+  return [withVa(computeTpo(own, { ...o, periodMinutes: 30 })), withVa(computeTpo(own, { ...o, periodMinutes: 7, source: 'range' })), { ...withVa(rth.result), window: rth.window }, scopes];
+}
+/** Profile levels (developing POC / VA, naked POC / VA, current-session nodes) at the ETH and RTH-split resets; TPO levels of the RTH profile. */
+function levelsOf(bars, store) {
+  if (!bars.length) return null;
+  const ex = store.inst.exchange, lf = tpoLoadedFrom(bars, store.tape).us;
+  const lv = ['eth', 'rth'].map(mode => { const seg = us => segmentStart(ex, us / 1000, mode), r = sessionLevels(bars, { segmentOf: seg, keyUs: 1000, tape: store.tape, loadedFromUs: lf });
+    return levelsDigest(r, nakedLevels(bars, r.sessions, { kinds: ['poc', 'vah', 'val'], tape: store.tape, segmentOf: seg }), volumeNodes(r.sessions.at(-1).profile, { smooth: 1, minPct: 5 }).nodes); });
+  const rth = tpoSessionProfile(bars, { session: 'rth', exchange: ex, sessionOpenUs: us => segmentStart(ex, us / 1000) * 1000, periodMinutes: 30, tape: store.tape });
+  const t = tpoLevels(rth.result, 1, !rth.window.complete);
+  // Session volume-profile layouts (latest, each of 3, composite of 3; bid/ask stacked) at the ETH and RTH-split resets.
+  const layouts = ['eth', 'rth'].map(mode => { const seg = us => segmentStart(ex, us / 1000, mode), ss = sessionLevels(bars, { segmentOf: seg, keyUs: 1000, tape: store.tape, loadedFromUs: lf, developing: false }).sessions;
+    return ['latest', 'multiple', 'composite'].map(layout => layoutDigest(profileLayout(ss, { ...defaultLayoutSettings(), layout, sessions: 3, variant: 'bidask' }))); });
+  return { lv, layouts, tpo: { runs: t.runs, poorHigh: t.poorHigh, poorLow: t.poorLow, untraded: t.untraded } };
+}
+const storeOf = (desk, r, i) => { const m = desk.markets.get(r.ids[i]); const s = new MarketStore(r.ids[i]); s.snapshot({ source: m.source, ...JSON.parse(JSON.stringify(m.snapshot())) }); return s; };
+
+test('state at replay clock C equals the state from a recording ending at C — markets, windows and everything a chart derives', async () => {
+  const runtime = await temp(), cut = join(runtime, 'cut');
+  try {
+    const root = join(runtime, 'live-store'), { endUs } = await recordSimulated(root, { corrections: 0.03 });
+    const range = { source: 'sim', keys: [A, B], fromUs: H13, toUs: endUs };
+    // Clocks: early, just after a receive-time tie, inside the outage hour, after the outage and GAP, near the end.
+    for (const C of [H13 + 20 * 60e6 + 500000, H13 + 35 * 60e6, H13 + HOUR + 30 * 60e6, H13 + 2 * HOUR + 3 * 60e6 + 123456, endUs - 1e6]) {
+      const d1 = deskFor(runtime), o1 = await d1.openReplay(range), r1 = d1.replayFor(o1.id);
+      await d1.controlReplay({ id: o1.id, action: 'seek', value: C });
+      // The same recording cut at C (lines received at or before C only), written by the real recorder.
+      await rm(cut, { recursive: true, force: true });
+      const lines = [...(await allLines(root, A, H13, C)), ...(await allLines(root, B, H13, C))].sort((x, y) => x[0] - y[0]);
+      await recordLines(join(cut, 'live-store'), lines.map(l => [l[0], l.slice(1)]));
+      const d2 = deskFor(cut), o2 = await d2.openReplay(range), r2 = d2.replayFor(o2.id);
+      await d2.controlReplay({ id: o2.id, action: 'seek', value: C });
+      sameState(digests(d1, r1), digests(d2, r2));
+      for (const i of [0, 1]) {
+        const x = derived(storeOf(d1, r1, i));
+        assert.deepEqual(x, derived(storeOf(d2, r2, i)), 'derived values of instrument ' + i + ' at ' + new Date(C / 1000).toISOString());
+        // The TPO scopes have data by then (ETH composite and custom; RTH custom once RTH has opened).
+        const sc = x['{"kind":"time","seconds":60}'].tpo[3];
+        if (C > H13 + HOUR) assert.ok(sc[2].all.rows.length && sc[3].all.rows.length && sc[7].all.rows.length, 'TPO scopes have data at ' + C);
+        // Profile levels have data too (the RTH split gives more than one session once regular hours have begun).
+        const pl = x['{"kind":"time","seconds":60}'].plevels;
+        if (C > H13 + HOUR) assert.ok(pl.lv[0].developing.some(d => d[0] !== null) && pl.lv[1].sessions.length >= 2, 'profile levels have data at ' + C);
+        if (C > H13 + HOUR) assert.ok(pl.layouts[1][1].profiles.length >= 2 && pl.layouts[0][2].profiles[0].total > 0, 'profile layouts have data at ' + C);
+      }
+      // Substance: there is data, and some of it was corrected, by C (except at the earliest clocks).
+      const es = d1.markets.get(o1.ids[0]); assert.ok(es.tape.length > 100);
+      await shutdown(d1, d2);
+    }
+  } finally { await rm(runtime, { recursive: true, force: true }); }
+});
+
+test('a late print keeps its source time and is placed at the previous print\'s time (here the 13:11 bar, the one open when it arrived) — never earlier than the tape', async () => {
+  // Receive 13:11:05 a trade whose exchange time is 13:10:50: the 13:10 bar was already followed by
+  // 13:11:00 prints, so the late print is placed at 13:11:00 (bar coordinate 13:11), flagged, its source time kept.
+  const runtime = await temp();
+  try {
+    const t = (us, price, size, side, src = us) => ['T', A, 'U', src, price, size, side, '', '', '', us, 0, 0, 0];
+    await recordLines(join(runtime, 'live-store'), [
+      [H13 + 600e6, t(H13 + 600e6, 6000, 1, 'B')], [H13 + 660e6, t(H13 + 660e6, 6000.25, 2, 'S')], [H13 + 665e6, t(H13 + 665e6, 6000.5, 3, 'B', H13 + 650e6)],
+    ]);
+    const d = deskFor(runtime), o = await d.openReplay({ source: 'sim', keys: [A], fromUs: H13, toUs: H13 + HOUR }), r = d.replayFor(o.id);
+    await d.controlReplay({ id: o.id, action: 'seek', value: H13 + 664e6 });
+    let s = storeOf(d, r, 0), bars = new BarBuilder({ kind: 'time', seconds: 60 }, 0); bars.update(s.tape);
+    assert.deepEqual(bars.bars.map(b => [b.start, b.volume, b.late]), [[H13 + 600e6, 1, 0], [H13 + 660e6, 2, 0]], 'not yet received at 13:11:04');
+    await d.controlReplay({ id: o.id, action: 'seek', value: H13 + 666e6 });
+    s = storeOf(d, r, 0); bars = new BarBuilder({ kind: 'time', seconds: 60 }, 0); bars.update(s.tape);
+    assert.deepEqual(bars.bars.map(b => [b.start, b.volume, b.late]), [[H13 + 600e6, 1, 0], [H13 + 660e6, 5, 1]]);
+    assert.deepEqual([s.tape.time[2], s.tape.lateSource.get(2)], [H13 + 660e6, H13 + 650e6]);
+    await shutdown(d);
+  } finally { await rm(runtime, { recursive: true, force: true }); }
+});

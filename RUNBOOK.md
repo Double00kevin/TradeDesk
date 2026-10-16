@@ -1,80 +1,44 @@
 <a id="oct10-launch-stop"></a>
-## Current launch, acceptance and owned stop — October 10, 2026 UTC
+## Start, stop and live check — October 10, 2026
 
-Canonical user procedure for **TradeDesk connected through R|Trader Pro**. [Scope/authorization](PROJECT.md#oct10-scope), [current stop/evidence](STATUS.md#oct10-resume). These are verified source/path instructions, **not commands executed during this documentation pass**. Use ordinary PowerShell and forward-slash paths. Do not duplicate an existing launcher or replace an occupied port.
+Windows PowerShell 5.1 or a double-click; no administrator rights.
 
-1. Keep an already connected R|Trader Pro running. If the user needs to open it, its verified existing executable is:
+| Action | Command (from `C:\Users\doubl\Projects\TradeDesk`) |
+|---|---|
+| Start / reopen the window | `TradeDesk.cmd` |
+| Stop | `TradeDesk.cmd stop`. Current production prints "recordings flushed, bridge logged out" once the desk is gone, without checking. Pending (staged, FIX9): it reports the desk's own recorded shutdown outcome (`runtime\desk\shutdown-result.json`, matched to that stop's request id and the desk's pid): stopped cleanly, stopped WITH ERRORS (each listed), or outcome unknown; only a clean stop with the bridge's own logout report counts as flushed recordings and bridge logout. Exit code 2 for errors or unknown. |
+| Is it running? | `TradeDesk.cmd status` |
+| Save / replace the R\|Trader Pro login | `TradeDesk.cmd login` |
+| Remove the saved login | `TradeDesk.cmd forget-login` |
+| Log in to Schwab (stocks/ETFs, options gamma; Schwab asks every 7 days) | `TradeDesk.cmd schwab-login` |
+| Desktop shortcut | `TradeDesk.cmd shortcut` |
+| Force rebuild (packages, UI, bridge + bridge checks) | `TradeDesk.cmd rebuild` |
 
-   ```powershell
-   Start-Process -FilePath 'C:/Program Files (x86)/Rithmic/Rithmic Trader Pro/Rithmic Trader Pro.exe'
-   ```
+**Checkpoint target (verified October 12):** use http://127.0.0.1:8740 for the current desk. The older shared-workspace host remains on 8741 (PID 38068) and reads the same rebuilt dist pages; it is not the checkpoint desk. No agent stopped it. Keep its post-rebuild compatibility unverified and include it as background load in workload reporting.
 
-   Use the existing host connection with **Allow Plugins** enabled and matching host market-data credentials entered privately. The preserved host screenshot/config context is Paper Trading / Chicago Area; today's host connection is not checked here. MD 3010 and history 3012 must be available; listener existence alone proves neither login nor data. Never close/reconfigure an existing host to force acceptance.
+What start does: finds Node.js ≥ 22.13 (Program Files, PATH, or downloads a SHA-256-verified portable copy into `runtime\node`), runs `npm ci` when `package-lock.json` changed, rebuilds the UI and the bridge when their sources are newer, asks once to save the R|Trader Pro login (Windows Credential Manager, target `TradeDesk/Rithmic`), offers the Schwab login when it is missing or within a day of Schwab's 7-day limit, warns if R|Trader Pro is not running, starts `server\hub.mjs` hidden on http://127.0.0.1:8740 (`TRADEDESK_PORT` overrides) and opens a Chrome/Edge app window. Logs: `runtime\desk\launcher.log`, `server.log`, `server.err.log`.
 
-2. Start the built shared workspace in its own foreground terminal:
-
-   ```powershell
-   & 'C:/Users/doubl/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe' 'C:/Users/doubl/Projects/TradeDesk/scripts/start-workspace.mjs' --serve-built --shared-host --port=8741
-   ```
-
-   Open [shared workspace](http://127.0.0.1:8741/workspace.html). This starts the UI/hub only. It neither starts the recorder nor logs into a provider. Existing stopped recording may display stale evidence.
-
-3. In a second foreground terminal review the credential-free plan, then the user may start the recorder for the selected acceptance:
-
-   ```powershell
-   & 'C:/Users/doubl/AppData/Local/Programs/Python/Python312/python.exe' -I -B 'C:/Users/doubl/Projects/TradeDesk/scripts/rithmic_connection.py' plan
-
-   & 'C:/Users/doubl/AppData/Local/Programs/Python/Python312/python.exe' -I -B 'C:/Users/doubl/Projects/TradeDesk/scripts/rithmic_connection.py' start
-   ```
-
-   Review app/SDK identity, loopback MD/IH, external administrative disclosure, exact CME NQZ6 + ESZ6 contracts and ten-minute history window. Type **RUN**, then enter host MD username/password at hidden local prompts. The worker subscribes both contracts regardless of the public candidate Symbol field. No order or account request is part of this procedure. The browser Start action supplies foreground instructions; it does not launch the recorder.
-
-4. In the shared workspace choose the Rithmic source and exact contract. Open **View settings · chart controls and panel actions** and select **Follow live**. Open **Workspace lifecycle and connection diagnostics** for state/checkpoint/history. Observe the host remaining connected before, during and after TradeDesk joins; compare fresh TradeDesk publication/usable quotes and an advancing committed checkpoint at approximately 30 seconds, 2 minutes and 5 minutes. Retain public timestamps, contract, history rows/missing slots/RpCodes and any disconnect/gap evidence privately. New trades/BBO must actually arrive to claim fresh live acceptance; idle connection, replay, synthetic fixtures and prior results do not suffice. During closed/quiet markets connection/history may be checked, with fresh-live acceptance pending an open active session. No automatic retry/network change/order test.
-
-5. Stop **only the owned TradeDesk recorder** using its Stop Rithmic button or Ctrl+C in its recorder terminal. Wait for the final stopped/checkpoint/cleanup summary. Confirm **R|Trader Pro remains connected** (and receives updates when the market is active) for another approximately 30 seconds; reopen retained TradeDesk replay if desired. Local cleanup-returned/childExit0 is not provider-confirmed logout. Browser close alone does not stop the recorder. Save the workspace before Ctrl+C in its own UI launcher terminal to stop that hub. Leave R|Trader Pro intact. Do not use process-name termination, clear locks/owner rows or stop legacy jobs. [Historical sole ownership registry](#logical-ownership-registry-single-registry) remains dated evidence, not today's process inventory.
-
-Quantower/Optimus Flow is **optional later acceptance**, not a current blocker. If separately installed/approved, use the platform's genuine RTrader plugin option, then prove that retail platform and TradeDesk both continue receiving data when TradeDesk joins/stops. Never guess a Quantower executable or substitute localhost:4001 for the SDK plugin protocol. [Dated research and limits](docs/DASHBOARD_RESEARCH.md#oct10-retail-research).
-
-Normal offline launcher, stable origin and local saved layouts remain:
-
-```powershell
-& 'C:/Users/doubl/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe' 'C:/Users/doubl/Projects/TradeDesk/scripts/start-workspace.mjs' --serve-built --port=8740
-```
-
-Open [normal offline desk](http://127.0.0.1:8740/). Omitting --shared-host forces offline mode, hides recorder reports/history and disables live controls. --serve-built uses retained dist; omitting it runs the frontend typecheck/build first, not a bridge build. package.json's npm start invokes server/hub.mjs directly; it is the historical original route and is **not interchangeable** with this normal workspace launcher. Hub health “offline/providers=[]” describes the hub's own provider boundary even in shared mode; recorder state is separate.
+**Live check at the next market open (Kevin):** 1) R|Trader Pro logged in with Allow Plug-ins. 2) `TradeDesk.cmd` — the Rithmic chip turns green and the first chart shows the live front-month ES. 3) In Time & Sales, prints show BUY/SELL (exchange aggressor); in the footprint the bid × ask cells fill on both sides. 4) DOM shows `book ready + MBO`. 5) Add another product (New → any chart → symbol) to confirm any instrument; add QQQ with source "Stocks / ETFs (Schwab)" and turn on GAMMA on the NQ chart (levels projected from QQQ). 6) `TradeDesk.cmd stop`; R|Trader Pro stays connected. Report anything that differs.
 
 <a id="oct10-public-config"></a>
-### Public configuration and credential locations
+### Configuration and locations
 
-| Name/location | Current non-secret value or role |
+| Item | Value |
 |---|---|
-| scripts/start-workspace.mjs | --serve-built, --shared-host, --port=PORT; default 8740; bind 127.0.0.1; occupied listener refused before initialization. |
-| TRADEDESK_PORT / TRADEDESK_WORKSPACE_OFFLINE | Explicit ports 8740 offline/8741 shared; offline value 1; shared launcher removes offline flag in parent/build children. |
-| TRADEDESK_OFFLINE_ACCEPTANCE_NAMESPACE / TRADEDESK_HISTORY_FIXTURE | Test-only isolation/fixture flags; shared launcher rejects their combination. TRADEDESK_RITHMIC_TEST_NAMESPACE is test-only, not an operator preset. |
-| runtime/rithmic-plugin-probe/paper-plugin-candidate.config | Default --config; public key allowlist Exchange, Symbol, DomainName, DmnSrvrAddr, LicSrvrAddr, LocBrokAddr, LoggerAddr, ConfigurationSource. CME/NQZ6; constructor Test/Orangeburg, rithmic_uat_dmz_domain; supplied parameter version17.9.0.0. |
-| SDK plugin data settings | RAPI_MD_ENCODING=4 and RAPI_IH_ENCODING=4 before engine construction; MD127.0.0.1:3010 / IH127.0.0.1:3012; TS/PnL empty; kehi:TradeDesk.RithmicBridge /0.1.0; SDK13.7.0.0, Framework4.7.2 AnyCPU. |
-| Constructor endpoints | DmnSrvrAddr fallback hosts rituz00100.00.rithmic.com / .rithmic.net / .theomne.net / .theomne.com, port65000; licensing56000, logger45454; LocBrokAddr rituz00100.00.rithmic.com:64100. Full ordering remains in the public config; it is not the host's MD system selector. Administrative/license/logger traffic can be external. |
-| config/rithmic_protocol.json | PAUSED direct alternative: Rithmic Paper Trading, rprotocol.rithmic.com:443, ttdv2_data_only/0.1.0, plants ticker/history. Not workspace delivery. |
-| config/instruments/reference-v1.json / calendars-v1.json | Installed bounded public identity/calendar packs; generic schema and exact raw arithmetic, not complete venue/calendar coverage. Synthetic packs under tests/fixtures are explicitly separate. |
-| Browser storage | tradedesk.workspace.slice1.v1 (validated v1/v2 snapshots), tradedesk.workspace.named.v1 (up to32 named entries); browser/profile/origin scoped. 8740/8741 are distinct origins; saved windows reopen explicitly. |
-| Runtime paths | runtime/fixtures, history-sample, schwab/datasets, options, layouts, tools, workspace-fixture-v1, rithmic-live. dist and runtime/output are Git-ignored. Do not use %LOCALAPPDATA%/TradeDesk/Logs. |
-
-Shared recorder bounds remain existing engineering behavior: up to2 transient restarts, terminal/auth/ForcedLogout stops, single owner, 4096 IPC frames, 100000 orders/contract and 10000 bars/contract; 5GiB/5-million-event disclosure, no retention deletion. The bounded HTTP event tail (256) is not the durable full ledger or production lossless depth. A reconnect only requests the bounded ten-minute history, leaving longer gaps unresolved.
-
-Credential locations **only**, no values read: current Rithmic bridge and direct alternative use hidden foreground input and in-memory/private IPC, with no project credential-store fallback or persistence. R|Trader Pro retains its own native host login state, which this pass did not inspect. Schwab's owned Windows Credential Manager service/target is **com.tradedesk.local.schwab / oauth_token**, one coherent bound config/token bundle; [current Schwab boundary](docs/SCHWAB_CONNECTION.md#oct10-schwab-boundary). No legacy namespace fallback, .env migration or raw credential-file access. SDK memory/internal logs may retain sensitive data; raw logs remain private and were not opened here.
+| Server | `server/hub.mjs` on 127.0.0.1:8740; `/` = desk, `/ws` = desk WebSocket (same-origin only), `POST /api/desk/shutdown` with the token in `runtime\desk\control.token`. |
+| Desk settings | `runtime\desk\settings.json` (instruments, auto-connect, recorder retention/cap, Schwab on/off), alerts `alerts.json` / `alerts-log.ndjson`, journal `journal.json`, named workspaces `workspaces\`. |
+| Recordings | Current production: `runtime\live-store\<day>\<source>\<instrument>\HH.ndjson.gz`. Pending segment format (staged, FIX9): `HH.ndjson.gz`, then `HH.p001.ndjson.gz`, `HH.p002…`, each with its matching `.idx.json`; preserve and fingerprint all segments/sidecars after a Kevin-operated stop. Existing/damaged files remain unchanged. 30 days, 50 GB cap. |
+| Bridge | `runtime\rithmic-live\bin` (built by `scripts\rithmic_bridge\build.ps1`), connection settings `runtime\rithmic-live\connection.config` (public values only). R\|Trader Pro plug-in ports MD 127.0.0.1:3010, IH 127.0.0.1:3012. |
+| Login | Windows Credential Manager, generic credential `TradeDesk/Rithmic`, read only by the bridge. |
+| Schwab login | Windows Credential Manager `com.tradedesk.local.schwab/oauth_token`, via `runtime\desk\bin\TradeDesk.CredStore.exe` (built by the launcher). `TradeDesk.cmd schwab-login` every 7 days (Schwab's rule); the desk renews the 30-minute access token itself. |
+| Test switches | `TRADEDESK_DESK=0` (no desk), `TRADEDESK_DESK_AUTOCONNECT=0` (never connect sources), `TRADEDESK_DESK_RUNTIME` (isolated runtime). |
 
 <a id="oct10-recovery"></a>
-### Restored, retained and recovery artifacts
+### Recovery
 
-Five existing bridge files in runtime/rithmic-live/bin were copied back with manifest-matching bytes: **rapiplus.dll**, **TradeDesk.PluginProbe.Policy.dll**, **TradeDesk.RithmicBridge.exe**, **TradeDesk.RithmicBridge.exe.config**, **TradeDesk.RithmicBridge.Worker.dll**. This pass verified hashes against restoration.json and bin.retired-20261009; no assembly loaded/rebuild.
+Bridge fails to build: `TradeDesk.cmd rebuild` and read the compiler output; the SDK must be `runtime\rithmic-plugin-probe\sdk\rapiplus.dll` (SHA-256 CE3E9A45…D770). Rithmic chip red with `credentials-missing`: `TradeDesk.cmd login`. `login-rejected`: the saved login differs from R|Trader Pro's — save it again. Server will not start: `runtime\desk\server.err.log`; port busy → `TradeDesk.cmd stop` or set `TRADEDESK_PORT`. The pre-desk bridge binaries are kept in `runtime\rithmic-live\bin.before-desk`; archives listed in the historical sections below are untouched.
 
-Retain runtime/rithmic-live/bin.retired-20261009, runtime/rithmic-plugin-probe/bin.retired-20261009, history-bin.retired-20261009 and runtime/rithmic-sampleorder-13700-unmodified/Start-OfficialSampleOrder.retired.ps1. scripts/rithmic_bridge/build.ps1 still throws; scripts/rithmic_conformance.py start still refuses. The separate scripts/rithmic_baseline/Start-OfficialSampleOrder.ps1 exposes only -UsageOnly; a historical SampleOrder connection/order must never be confused with that noargs path or the TS-only application.
-
-Recovery map: [Phase2 archive/manifest/rollback](#rithmic-baseline-phase2) at runtime/rithmic-rebuild/archive/20261009-phase1; restoration originals/reports at runtime/rithmic-shared-host-restoration/preservation and checks.json/restoration.json; prior review at runtime/rithmic-shared-host-review; official kits/builds at runtime/rithmic-baseline/originals, vendor/13.7.0.0, sampleorder and conformance-connection; paused bundle at runtime/rithmic-protocol/bundle and preparation evidence at runtime/rithmic-protocol-port. No rollback/reactivation is performed or automatically authorized. Restore documentation/source guards only after scoped approval; keep binary copies/recordings, avoid deletion.
-
-Market preservation: runtime/preservation/archive plus C:/Users/doubl/Documents/TradeDesk-Backups/2026-10-03. Their October3 verification is historical (6467 entries/6309 objects/57.45GB); directory presence alone is all this pass rechecked. Kevin's personally verified additional other-drive copy remains **user-reported verified**, with path not supplied here. Do not downgrade it to only same-disk protection or claim fresh verification. [Archive intake boundary](docs/HISTORY_SAMPLE.md#oct10-archive-boundary). Historical process/task disable/restore records stay in runtime/legacy-shutdown and the single ownership registry; they authorize no process/task action today.
-
-> Dated supersession, October 10: all prior procedures below are preserved unchanged as historical evidence. The installed-Quantower prerequisite, unexecuted restoration proposal and pre-restoration manual-start refusal are superseded by this section. Direct/Test/SampleOrder connection commands remain paused, not an execution queue.
+Procedures below this point are historical.
 
 <a id="rithmic-shared-host-restored"></a>
 ## Current Rithmic operation — restored shared-host path; user-operated simultaneous test pending — October 9, 2026

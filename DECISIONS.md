@@ -1,22 +1,31 @@
 <a id="oct10-shared-host-decision"></a>
-## Current decision and supersession map — October 10, 2026 UTC
+## Current decisions — October 10, 2026
 
-Kevin selected **TradeDesk connected through R|Trader Pro** with Allow Plugins, avoiding a competing direct market-data login. Restoration reused the previously working SDK bridge and existing hub/UI integration: five files copied back, manual recorder start re-enabled, explicit --shared-host added; no new adapter or bridge rebuild. Normal offline mode remains available. [Evidence and current stop](STATUS.md#oct10-resume), [operations/configuration](RUNBOOK.md#oct10-launch-stop).
+**Product.** One local desk modelled on Deepcharts Pro + DeepDOM + DeepGamma (the DeepChart v16 release notes are the visual reference), analysis only, any instrument the feeds carry. Live futures: R|API+ 13.7 in R|Trader Pro plug-in mode (no second Rithmic login). Offline: labelled simulator and recorded replay. Startup is one click: `TradeDesk.cmd`.
 
-| Earlier record | Present disposition |
+**Bridge.** The desk's own stdio bridge (`scripts/rithmic_bridge`), same app identity `kehi:TradeDesk.RithmicBridge` 0.1.0. The R|Trader Pro login is saved once in Windows Credential Manager (target `TradeDesk/Rithmic`) and read only by the bridge. MD + IH logins only; no trading-system/PnL login and no order API. The first desk build backed up the five restored binaries of the earlier Python-recorder path to `runtime/rithmic-live/bin.before-desk`; that path (`scripts/rithmic_connection.py`, `start-workspace.mjs --shared-host`) is superseded and needs those older binaries if ever used again.
+
+**Scope ownership.** [PROJECT.md](PROJECT.md) is the single master agreement and complete feature/study/progress checklist. The defaults below are decision provenance; changes must update PROJECT. Full delivery remains partial, including catalog/model/data/acceptance gaps.
+
+**Adopted defaults D02–D10** (Kevin asked for the defaults, not per-item questions):
+
+| | Adopted |
 |---|---|
-| Phase2 retirement/offline baseline | Valid historical archive/usage evidence; only five shared bridge files and manual start restored. Other probes/conformance/old build remain retired or paused. |
-| Direct Phidias preparation | Preserved, PAUSED alternative; do not run -Connect. Remote ticker/history login can compete with another session and has no workspace delivery implementation. |
-| Restoration requiring installed Quantower | Superseded by Kevin's current clarification: R|Trader Pro + TradeDesk acceptance first; Quantower/Optimus Flow optional later. No purchase/install mandate. |
-| Test TS-only observation / SampleOrder | Separate paused diagnostics, not shared route. Supplied October10 Broken alert is not login success or root cause. SampleOrder can submit a Test order; no current order authority. |
-| Historical kehi:kitt_rithmic_gateway identity | Earlier approved identity is not approval for kehi:TradeDesk.RithmicBridge or ttdv2_data_only. Keep identities and approval limits separate. |
-| S00/S01 exceptions | Accepted functional continuation did not resolve original shared-runtime preservation or early Chrome background-egress uncertainty; never mark PASS. |
-| Physical monitor/performance/session limits | Open gates; later scoped offline checks do not create universal acceptance. |
-| Preservation backups | Historical two C: copies plus Kevin's user-reported personally verified other-drive copy; not freshly reverified, not permission to delete. |
+| D02 markets | Generic registry: any exchange/product Rithmic or Schwab carries (35 built-in futures products plus live reference data). ES/NQ are test cases, not limits. |
+| D03 data/rights | $0 new spend: existing Rithmic (through R|Trader Pro) and TradeDesk's own Schwab login. Options come from Schwab chains (QQQ/SPY projected onto NQ/ES; stocks/ETFs directly); options on futures from Rithmic only if the account carries CME options data. No other project is a runtime dependency. |
+| D04 semantics | Exchange aggressor side (CME tag 5797); unknown stays unknown and separate. Volume/delta bars close on the trade that reaches the threshold (never split); range bars open a new bar before a trade would exceed the configured high-minus-low cap (source/offline test verified; full gap/live acceptance remains in PROJECT); Renko reverses after two bricks; 70 % value area expanded from the POC; COT from when the high/low was first made; GEX per TTD-V2; Black-76 for options on futures. |
+| D05 workspace | Dockview with pop-outs; Deepcharts-style templates bar, menus and skin; alerts are server-side rules with toast, sound and system notification. |
+| D06 workload | No trade dropped end to end (contiguous trade indices; back-pressure → resnapshot, never truncation); bridge ≥ 1.2 M lines/s measured on Windows. 12 instruments / 6 charts / 3 windows is the live acceptance workload. |
+| D07 retention | TTD-V2 model: 30 days, 50 GB cap, oldest days first, never today. |
+| D08 calendars | Built-in session table (CME, CBOT, NYMEX, COMEX, EUREX) with DST from the OS time-zone database; optional RTH split per chart; roll warning at ≤ 8 days with exchange front-month lookup. |
+| D09 journal | Local CSV import of Kevin's own executions only; no account connector. |
+| D10 completeness | Tracked in [PROJECT.md, the master completion checklist](PROJECT.md). Proprietary-style studies are our implementations, never claimed vendor-equivalent. |
 
-The parent task's October10 clarification takes precedence over the older restoration task's Quantower prerequisite. Available supported history: **Rebuild Rithmic Test connection** (01a12333-7f72-7112-8341-39d44e268446) and **Improve workspace usability** (01a1217a-fea2-7502-8391-3966af64d025). The supplied parent ID returns no readable turns; its delegated instructions remain the evidence for the latest clarification/research. No restricted session directories were opened. [Reconciliation limits](STATUS.md#oct10-reconciliation-evidence).
+**QQQ→NQ / SPY→ES.** TTD-V2's projection: futures level = ETF strike × (futures quote last / ETF quote last). It replaces the earlier saved static ratio; the ratio is live (Rithmic futures last / Schwab ETF last) when both are fresh, otherwise from the chain's own quote, otherwise the last good ratio with its time. **Schwab login:** the desk renews the 30-minute access token automatically (Kevin approved, Oct 10); the 7-day browser login stays Kevin's step.
 
-> Dated supersession, October 10: all earlier “current” sections below retain their original decision/provenance text and dates. Their action queue is superseded by this decision and STATUS#oct10-resume; no historical authorization is silently expanded.
+**October 14 delivery authorization/disposition:** Kevin explicitly released the hold to apply reviewed FIX12b with verified backups and rollback, preserving every scope item, with no commit/push or actual desk/provider start. Delivered65 reviewed files; six offline gates pass,267 desk tests; backup runtime/delivery/fix12b-20261014T200428Z/. The hold release is specific to that delivery, not subsequent patches, runtime/provider actions or a completion waiver. Native window-size persistence is deferred/open with manual workaround; no further operator test requested for this round. All master requirements and F15.05/E13 UNRESOLVED remain.
+
+Decision records below this section are historical.
 
 <a id="phidias-protocol-preparation"></a>
 ## Current Rithmic decision — port V2 Phidias data-only connection independently — October 9, 2026

@@ -1,0 +1,131 @@
+// Watchlist, session statistics and connection/recorder panels (the replay panel is in replay-panel.ts).
+
+import { h, icon, toast, dialog, form } from '../ui';
+import { theme } from '../theme';
+import { formatTick, formatVolume, parseFutureSymbol } from '../../core/instrument.mjs';
+import { daysToExpiry } from './scanner-panels';
+import { marketBinding, frameLoop } from './market-panel';
+import type { DeskContext } from '../context';
+import type { MarketStore } from '../store';
+import type { Panel } from './panel';
+import { finishProfile } from '../studies';
+
+const fmtPrice = (m: any, tick: number | null) => tick == null ? '—' : formatTick({ tickSize: m.tickSize, priceDecimals: m.priceDecimals, display: m.display } as any, tick);
+
+/** Watchlist of every subscribed instrument (live and simulated), recorded continuously. */
+export function createWatchlistPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
+  title('Watchlist');
+  const root = h('div', { class: 'panel watch-panel', doc });
+  const table = h('table', { class: 'grid', doc });
+  const groupSel = h('select', { doc, title: 'Link group to drive' }, ...['green', 'red', 'blue', 'yellow', 'purple', 'orange'].map(g => h('option', { value: g, doc }, 'Drive ' + g + ' group')));
+  groupSel.value = state.link || 'green';
+  groupSel.addEventListener('change', () => { state.link = groupSel.value; });
+  root.append(h('div', { class: 'panel-toolbar', doc }, h('button', { class: 'btn small primary', doc, onclick: async () => { const id = await ctx.pickInstrument(doc); if (id) { await ctx.conn.request('watch', { id }).catch(e => toast(String(e.message), 'error', doc)); ctx.conn.send({ op: 'unwatch', id }); } } }, '+ Add instrument'), h('span', { class: 'tb-spacer', doc }), groupSel), h('div', { class: 'grid-wrap', doc }, table));
+  const render = (status: any) => {
+    const t = theme(), rows = (status?.markets || []).filter((m: any) => !m.id.startsWith('replay-'));
+    table.replaceChildren(h('tr', { doc }, ...['Symbol', 'Source', 'Last', 'Chg', 'High', 'Low', 'Volume', 'Δ', 'Bid', 'Ask', 'Expires', 'Book', ''].map(x => h('th', { doc }, x))));
+    for (const m of rows) {
+      const chg = m.last != null && m.open != null ? m.last - m.open : null, source = m.id.split('|')[0];
+      const tr = h('tr', { class: 'clickable', doc, onclick: () => ctx.setLinked(groupSel.value, m.id) },
+        h('td', { doc, title: m.description }, h('b', { doc }, m.symbol), ' ', h('span', { class: 'dim', doc }, m.exchange)),
+        h('td', { doc }, h('span', { class: 'source-badge ' + (source === 'sim' ? 'sim' : 'live'), doc }, source === 'rithmic' ? 'LIVE' : source === 'schwab' ? 'L1' : 'SIM')),
+        h('td', { doc }, fmtPrice(m, m.last)),
+        h('td', { doc, style: { color: chg == null ? '' : chg >= 0 ? t.candleUp : t.candleDown } }, chg == null ? '—' : (chg >= 0 ? '+' : '') + (chg * m.tickSize).toFixed(m.priceDecimals)),
+        h('td', { doc }, fmtPrice(m, m.high)), h('td', { doc }, fmtPrice(m, m.low)), h('td', { doc }, formatVolume(m.volume)),
+        h('td', { doc, style: { color: m.buy - m.sell >= 0 ? t.candleUp : t.candleDown } }, formatVolume(m.buy - m.sell)),
+        h('td', { doc }, fmtPrice(m, m.bid)), h('td', { doc }, fmtPrice(m, m.ask)), expiryCell(m),
+        h('td', { class: 'dim', doc }, m.book + (m.mbo === 'ready' ? '+MBO' : '')),
+        h('td', { doc }, h('button', { class: 'icon-button', title: 'Remove (stops subscription and recording)', html: '', doc, onclick: (e: MouseEvent) => { e.stopPropagation(); if (confirm('Remove ' + m.symbol + ' from the desk? Recording for it stops.')) void ctx.conn.request('remove', { id: m.id }); } }, icon('close', '', doc))));
+      table.append(tr);
+    }
+    if (!rows.length) table.append(h('tr', { doc }, h('td', { colSpan: 13, class: 'dim', doc }, 'No instruments yet — add one, or open a chart and pick a symbol.')));
+  };
+  /** Days to expiry; within 8 days a roll button resolves the exchange's current front month. */
+  function expiryCell(m: any) {
+    const days = daysToExpiry(m.expiration), cell = h('td', { doc, style: { color: days != null && days <= 8 ? theme().warn : '' } }, days == null ? '—' : days + 'd');
+    if (days != null && days <= 8) cell.append(' ', h('button', { class: 'btn small outline', title: 'Find the next contract and show it in the linked panels', doc, onclick: (e: MouseEvent) => { e.stopPropagation(); void roll(m); } }, 'Roll'));
+    return cell;
+  }
+  async function roll(m: any) {
+    const [source] = m.id.split('|'), parsed = parseFutureSymbol(m.symbol);
+    if (!parsed) { toast('Not a futures symbol: ' + m.symbol, 'warn', doc); return; }
+    try {
+      const r: any = await ctx.conn.request('resolve', { source, root: parsed.root, exchange: m.exchange }, 20000);
+      if (!r.symbol || r.symbol === m.symbol) { toast(m.symbol + ' is still the active contract for ' + parsed.root + '.', 'info', doc); return; }
+      const next = source + '|' + (r.exchange || m.exchange) + ':' + r.symbol;
+      if (!confirm('Show ' + r.symbol + ' in the ' + groupSel.value + ' group? ' + m.symbol + ' stays subscribed until you remove it.')) return;
+      await ctx.conn.request('watch', { id: next }); ctx.conn.send({ op: 'unwatch', id: next }); ctx.setLinked(groupSel.value, next);
+    } catch (e) { toast('Roll lookup failed: ' + (e as Error).message, 'error', doc); }
+  }
+  const off = ctx.stores.onStatus(render);
+  return { element: root, kind: 'watchlist', state: () => ({ ...state, link: groupSel.value }), dispose: () => off() };
+}
+
+
+/** Session statistics for the linked market. */
+export function createStatsPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
+  const root = h('div', { class: 'panel stats-panel', doc });
+  const header = h('div', { class: 'panel-toolbar', doc }); const body = h('div', { class: 'stats-body', doc });
+  root.append(header, body);
+  let store: MarketStore | null = null, seen = -1, lastDraw = 0;
+  const binding = marketBinding(ctx, state, doc, header, s => { store = s; seen = -1; }, title, 'Session stats');
+  const stop = frameLoop(root, () => {
+    const s = store; if (!s?.ready || (s.version === seen) || Date.now() - lastDraw < 500) return; seen = s.version; lastDraw = Date.now();
+    // Current trading session only (the store restarts these at each session open).
+    const t = theme(), inst = s.inst, ss = s.session;
+    const prof = finishProfile(new Map([...s.profile].map(([k, r]) => [k, [r[0], r[1], r[2]] as [number, number, number]])), ss.volume);
+    const f = (x: number | null | undefined) => x == null || !isFinite(x) ? '—' : formatTick(inst, x);
+    const delta = ss.buy - ss.sell;
+    const sessionField = (field: 'open' | 'high' | 'low', fromPrints: number | null) => s.stats[field] != null ? f(s.stats[field]) : fromPrints != null ? f(fromPrints) + ' (prints)' : (s.stats.notCurrent || []).includes(field) ? '— (earlier session)' : '—';
+    const items: [string, string, string?][] = [
+      // Exchange values are shown only when their own timestamp places them in the current session
+      // (server: Market.publishStats); otherwise the value from this session's prints is shown and labelled.
+      ['Last', f(s.last)], ['Open', sessionField('open', ss.open)], ['High', sessionField('high', ss.high)], ['Low', sessionField('low', ss.low)], ['Settlement', s.stats.settle != null ? f(s.stats.settle) + (s.stats.settleDate ? ' (' + s.stats.settleDate + ')' : '') : '—'],
+      ['Volume', formatVolume(ss.volume)], ['Exchange volume', s.stats.exchangeVolume != null ? formatVolume(s.stats.exchangeVolume) + (s.stats.exchangeVolumeSource === 'minute bars' ? ' (minute bars)' : '') : (s.stats.notCurrent || []).includes('exchangeVolume') ? '— (last value is from an earlier session)' : '—'], ['Buy volume', formatVolume(ss.buy), t.candleUp], ['Sell volume', formatVolume(ss.sell), t.candleDown],
+      ['No aggressor reported', formatVolume(ss.unknown)],
+      ['Delta', (delta >= 0 ? '+' : '') + formatVolume(delta), delta >= 0 ? t.candleUp : t.candleDown], ['Trades', formatVolume(ss.trades)], ['Average trade', ss.trades ? (ss.volume / ss.trades).toFixed(2) : '—'], ['Largest print', formatVolume(ss.largest)],
+      ['VWAP', ss.volume ? formatTick(inst, Math.round(ss.pv / ss.volume)) : '—'], ['POC', f(prof.poc)], ['Value area', prof.vah != null ? f(prof.val) + ' – ' + f(prof.vah) : '—'],
+      ['Spread', s.bbo.bid != null && s.bbo.ask != null && s.bbo.ask >= s.bbo.bid ? (s.bbo.ask - s.bbo.bid) + ' tick(s) · ' + f(s.bbo.bid) + ' × ' + f(s.bbo.ask) : '— (bid or ask missing)'],
+      ['Open interest', s.stats.openInterest != null ? formatVolume(s.stats.openInterest) : '—'], ['Market mode', s.stats.marketMode || '—'],
+      ['Book', s.bookState + (s.mboState === 'ready' ? ' · MBO ready' : s.mboState !== 'empty' ? ' · MBO ' + s.mboState : '')], ['History', s.history + (s.historyAmbiguous ? ' · ' + s.historyAmbiguous + ' back-fill group(s) ambiguous' : '') + (s.historySideConflicts ? ' · ' + s.historySideConflicts + ' contract(s) with conflicting aggressor side' : '')],
+      ...(s.replayAt || s.subscription.state === 'none' ? [] : [['Subscription', s.subscription.state + (s.subscription.reason ? ' (' + s.subscription.reason + ')' : '')] as [string, string]]),
+      ['Trade corrections', correctionText(s.corrections)],
+      ['Tick / point value', inst.tickSize + ' / ' + inst.pointValue + ' ' + inst.currency], ['Reference data', inst.source],
+    ];
+    body.replaceChildren(...items.map(([k, v, color]) => h('div', { class: 'stat-row', doc }, h('span', { class: 'dim', doc }, k), h('b', { doc, style: color ? { color } : {} }, v))));
+  });
+  return { element: root, kind: 'stats', state: () => ({ ...state, marketId: binding.id, link: binding.link }), dispose: () => { stop(); binding.dispose(); }, setMarket: binding.setMarket, retarget: binding.retarget };
+}
+
+/** Connection, recorder and data settings. */
+export async function connectionDialog(ctx: DeskContext, doc: Document = document) {
+  const status = ctx.stores.status || {}, r = status.sources?.rithmic || {}, rec = ctx.conn.hello?.settings?.recorder || {};
+  const info = h('div', { class: 'conn-info', doc },
+    h('p', { doc }, h('b', { doc }, 'Live data: '), 'Rithmic through your running R|Trader Pro (Allow Plug-ins on). TradeDesk joins as a plug-in on this computer; your R|Trader Pro session stays logged in.'),
+    h('p', { doc }, 'Status: ', h('b', { doc }, (r.state || 'stopped') + (r.reason ? ' — ' + r.reason : '')), r.detail ? ' (' + r.detail + ')' : ''),
+    h('p', { class: 'form-hint', doc }, 'The R|Trader Pro login used by the bridge is stored only in Windows Credential Manager (saved once by the TradeDesk launcher). It never passes through this page.'));
+  const f = form([
+    { key: 'autoConnect', label: 'Connect to Rithmic automatically when the desk starts', type: 'toggle' },
+    { key: 'recorderEnabled', label: 'Record all subscribed market data (for replay/backtests)', type: 'toggle' },
+    { key: 'retentionDays', label: 'Keep recordings for (days)', type: 'number', min: 1, max: 3650, step: 1 },
+    { key: 'maxGB', label: 'Recording disk cap (GB) — oldest days pruned first', type: 'number', min: 1, step: 1 },
+    { key: 'includeConditionTrades', label: 'Include condition trades (e.g. spread legs) in volume', type: 'toggle' },
+    { key: 'schwab', label: 'Schwab: stocks/ETFs and options gamma (log in with TradeDesk.cmd schwab-login; Schwab asks every 7 days)', type: 'toggle' },
+  ], { schwab: ctx.conn.hello?.settings?.schwab?.enabled ?? true, autoConnect: ctx.conn.hello?.settings?.autoConnect ?? true, recorderEnabled: rec.enabled ?? true, retentionDays: rec.retentionDays ?? 30, maxGB: rec.maxGB ?? 50, includeConditionTrades: ctx.conn.hello?.settings?.includeConditionTrades ?? true }, doc);
+  const body = h('div', { doc }, info, f.el);
+  const choice = await dialog('Connection & recording', body, [
+    { id: 'connect', label: 'Connect Rithmic', kind: 'primary' }, { id: 'disconnect', label: 'Disconnect', kind: 'outline' }, { id: 'save', label: 'Save settings', kind: 'primary' }], doc);
+  const v = f.get();
+  if (choice === 'save' || choice === 'connect' || choice === 'disconnect') {
+    await ctx.conn.request('settings', { patch: { autoConnect: v.autoConnect, includeConditionTrades: v.includeConditionTrades, recorder: { enabled: v.recorderEnabled, retentionDays: v.retentionDays, maxGB: v.maxGB }, schwab: { enabled: v.schwab } } })
+      .then((r: any) => { if (ctx.conn.hello && r?.settings) ctx.conn.hello.settings = r.settings; }).catch(e => toast((e as Error).message, 'error', doc));
+  }
+  if (choice === 'connect') await ctx.conn.request('connect', { source: 'rithmic' }).catch(e => toast((e as Error).message, 'error', doc));
+  if (choice === 'disconnect') await ctx.conn.request('disconnect', { source: 'rithmic' }).catch(e => toast((e as Error).message, 'error', doc));
+}
+
+/** Plain text for the Stats row: what the source sends, and counts by outcome. */
+export function correctionText(c: { support: string; total: number; byStatus: Record<string, number>; pending: number }): string {
+  const parts = Object.entries(c.byStatus).map(([k, n]) => n + ' ' + k);
+  return c.support + (c.total ? ' · ' + c.total + ' received: ' + parts.join(', ') + (c.pending ? ' · ' + c.pending + ' waiting for their trade' : '') : ' · none received');
+}
