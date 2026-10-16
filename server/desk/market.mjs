@@ -407,7 +407,13 @@ export class Market {
     // Map keeps its first insertion position, so each map's order is the order of first appearance.
     for (const t of mbpBid.keys()) put(t);
     for (const t of mbpAsk.keys()) put(t);
-    if (useMbo) { for (const t of mboBid.keys()) put(t); for (const t of mboAsk.keys()) put(t); }
+    // An MBO level inside the MBP range [lowBid, highAsk] reads the MBP sizes there: the passes above already set them
+    // (setting a key again keeps its position) or they are 0. Only levels beyond the MBP range can add anything, so the
+    // others are not looked up (item 5: a third of a cold seek's heat sampling).
+    if (useMbo) {
+      for (const t of mboBid.keys()) if ((t < lowBid || t > highAsk) && t >= lo && t <= hi) { const b = mboBid.get(t) || 0, a = mboAsk.get(t) || 0; if (b > 0) bid.set(t, b); if (a > 0) ask.set(t, a); }
+      for (const t of mboAsk.keys()) if ((t < lowBid || t > highAsk) && t >= lo && t <= hi) { const b = mboBid.get(t) || 0, a = mboAsk.get(t) || 0; if (b > 0) bid.set(t, b); if (a > 0) ask.set(t, a); }
+    }
     return { bid, ask };
   }
   /** Inside spread in ticks (BBO when known, else the book's best levels); null when a side is missing or the book is crossed/locked-invalid. */
