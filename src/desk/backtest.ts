@@ -5,7 +5,7 @@
 import type { Bar } from './bars';
 import { vwap, imbalances, unfinished } from './studies';
 import { evaluateRule, ruleHits, validateRule, withParam, describeNode, tapeInputs } from '../core/pattern.mjs';
-import { clockZone, wallClock } from '../core/session.mjs';
+import { clockZone, wallClock } from '../core/clock.mjs';
 
 export type Condition =
   | { type: 'delta'; op: '>=' | '<='; value: number }

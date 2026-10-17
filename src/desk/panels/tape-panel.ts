@@ -4,7 +4,7 @@
 import { h, icon, dialog, form } from '../ui';
 import { theme, rgba } from '../theme';
 import { formatTick, formatVolume } from '../../core/instrument.mjs';
-import { clockZone } from '../../core/session.mjs';
+import { clockZone } from '../../core/clock.mjs';
 import { marketBinding, frameLoop } from './market-panel';
 import { renderInfo, type RenderInfo } from '../render-info';
 import type { DeskContext } from '../context';
