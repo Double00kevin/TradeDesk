@@ -7,6 +7,8 @@
 
 **Scope ownership.** [PROJECT.md](PROJECT.md) is the single master agreement and complete feature/study/progress checklist. The defaults below are decision provenance; changes must update PROJECT. Full delivery remains partial, including catalog/model/data/acceptance gaps.
 
+**October 17 scope decisions (Kevin).** (1) Purpose: personal research and analysis desk for all markets, not limited to intraday futures. (2) Development resumes: continue the ordered plan to completion without per-step approval; cloud sessions deliver feature branches, Kevin merges. (3) 18 BLOCKED rows that need licensed data move to PROJECT's appendix, outside Complete; the 16 definition-blocked rows stay, each needing a written definition and pass/fail validation criterion before code, or they move to the appendix. (4) F15.05/E13: yes, simulated costs with simple settings. (5) Windows/browser acceptance of the October 14–15 layers comes before the next feature batch. No new data spending.
+
 **Adopted defaults D02–D10** (Kevin asked for the defaults, not per-item questions):
 
 | | Adopted |
