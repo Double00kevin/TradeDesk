@@ -17,17 +17,40 @@
 //    unknown stacked in one bar) and delta (buy − sell). Volume without an aggressor side (history without sides) is in
 //    the total and in bid/ask as "unknown", never in bid, ask or delta — stated when present.
 //  * Display rows may group n ticks (composite.ts groupRows, the panel's grouping); POC / value area stay at tick level.
+//  * Scopes beyond the last N sessions (our implementation):
+//    - dates: the sessions of chosen trading dates (each, or combined) — with the RTH split a date's overnight, regular
+//      and post-close segments; a date not in the loaded data is stated.
+//    - ranges: typed exchange-time ranges [from, to) (the composite panel's parseRange); each trade counts by its own time
+//      (sessionLevels with the range as its segment: a tape-built bar crossing an edge is split trade by trade, a history
+//      bar crossing one is left out and reported). Each range on its own, or all combined as their union (a trade in two
+//      overlapping ranges counts once; the overlap is stated). Coverage: before / after the loaded data, partly loaded.
+//    - visible: the chart's visible bars (whole bars; studies.ts profile, as the visible-range overlay), recomputed on scroll.
+//    - swings: legs between the Zig Zag study's confirmed swings (studylib zigzag, the same definition charts and rules
+//      use): a leg holds the bars after one swing bar up to and including the next swing bar (whole bars); the newest
+//      leg, after the last confirmed swing, is still developing. The last N legs are drawn.
+//  * Placement: from the profile's first bar to the right (default), ending at its last bar (growing left), or at the
+//    chart's right edge.
 
-import { finishProfile, type Profile } from './studies';
-import { groupRows } from './composite';
-import type { SessionProfile } from './levels';
+import { finishProfile, profile as barsVolumeProfile, type Profile } from './studies';
+import { groupRows, parseRange, MAX_RANGES } from './composite';
+import { sessionLevels, type SessionProfile } from './levels';
+import { computeStudy } from '../core/studylib.mjs';
+import type { Bar } from './bars';
+import type { Tape } from '../core/tape.mjs';
+import { lastObservationUs } from './tpo';
 
 export const LAYOUTS_VERSION = 1;
-export type ProfileLayout = 'latest' | 'multiple' | 'composite';
+export type ProfileLayout = 'latest' | 'multiple' | 'composite' | 'dates' | 'ranges' | 'visible' | 'swings';
 export type ProfileVariant = 'volume' | 'bid' | 'ask' | 'bidask' | 'delta';
-export type LayoutSettings = { layout: ProfileLayout; sessions: number; variant: ProfileVariant; scale: 'each' | 'common'; width: number; rowTicks: number; vaPercent: number; pocVa: boolean; color: string };
-export const defaultLayoutSettings = (): LayoutSettings => ({ layout: 'multiple', sessions: 5, variant: 'volume', scale: 'each', width: 0.6, rowTicks: 1, vaPercent: 70, pocVa: true, color: '' });
-const LAYOUTS = ['latest', 'multiple', 'composite'], VARIANTS = ['volume', 'bid', 'ask', 'bidask', 'delta'];
+export type Placement = 'start' | 'end' | 'right';
+export type LayoutSettings = { layout: ProfileLayout; sessions: number; variant: ProfileVariant; scale: 'each' | 'common'; width: number; rowTicks: number; vaPercent: number; pocVa: boolean; color: string;
+  /** dates: trading dates (YYYY-MM-DD, comma-separated); ranges: "from → to" pairs (exchange time), semicolon-separated; combine them into one profile. */
+  dates: string; ranges: string; combine: boolean;
+  /** swings: the Zig Zag reversal (ticks) that confirms a swing; placement of every profile. */
+  reversal: number; placement: Placement };
+export const defaultLayoutSettings = (): LayoutSettings => ({ layout: 'multiple', sessions: 5, variant: 'volume', scale: 'each', width: 0.6, rowTicks: 1, vaPercent: 70, pocVa: true, color: '', dates: '', ranges: '', combine: false, reversal: 20, placement: 'start' });
+const LAYOUTS = ['latest', 'multiple', 'composite', 'dates', 'ranges', 'visible', 'swings'], VARIANTS = ['volume', 'bid', 'ask', 'bidask', 'delta'], PLACEMENTS = ['start', 'end', 'right'];
+export const MAX_DATES = 50;
 /** Settings from a saved study: anything malformed is reported and replaced by the default (never guessed). */
 export function readLayoutSettings(x: any): { settings: LayoutSettings; problems: string[] } {
   const s = defaultLayoutSettings(), problems: string[] = [];
@@ -40,7 +63,37 @@ export function readLayoutSettings(x: any): { settings: LayoutSettings; problems
   if (x.width !== undefined) { const w = Number(x.width); if (Number.isFinite(w) && w >= 0.1 && w <= 1) s.width = w; else problems.push('session profiles: width must be 0.1–1 of the session: 0.6 used'); }
   if (x.pocVa !== undefined) { if (typeof x.pocVa === 'boolean') s.pocVa = x.pocVa; else problems.push('session profiles: POC / value-area lines must be on or off: on used'); }
   if (x.color !== undefined) { if (typeof x.color === 'string' && (x.color === '' || /^#[0-9a-f]{6}$/i.test(x.color))) s.color = x.color; else problems.push('session profiles: unknown color: theme default used'); }
+  // Scopes and placement (added later: absent in older saved studies → the defaults, silently). Date / range text is kept as typed and
+  // checked when used (problems are stated with the profile).
+  for (const k of ['dates', 'ranges'] as const) if (x[k] !== undefined) { if (typeof x[k] === 'string') s[k] = x[k].trim(); else problems.push('session profiles: ' + k + ' must be text: cleared'); }
+  if (x.combine !== undefined) { if (typeof x.combine === 'boolean') s.combine = x.combine; else problems.push('session profiles: combine must be on or off: off used'); }
+  if (x.reversal !== undefined) { const n = Number(x.reversal); if (Number.isInteger(n) && n >= 1 && n <= 100000) s.reversal = n; else problems.push('session profiles: swing reversal must be a whole number of ticks 1–100000: 20 used'); }
+  if (x.placement !== undefined) { if (PLACEMENTS.includes(x.placement)) s.placement = x.placement; else problems.push('session profiles: unknown placement ' + JSON.stringify(x.placement) + ': start used'); }
   return { settings: s, problems };
+}
+
+/** Trading dates typed as YYYY-MM-DD (comma, semicolon or space separated; each a real calendar date; at most MAX_DATES). */
+export function parseDates(text: string): { dates: string[]; problems: string[] } {
+  const dates: string[] = [], problems: string[] = [];
+  for (const d of String(text ?? '').split(/[\s,;]+/).filter(Boolean)) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d), ok = m && new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).toISOString().slice(0, 10) === d;
+    if (!ok) problems.push('"' + d + '" is not a date (YYYY-MM-DD): left out');
+    else if (!dates.includes(d)) { if (dates.length < MAX_DATES) dates.push(d); else { problems.push('more than ' + MAX_DATES + ' dates: the first ' + MAX_DATES + ' are used'); break; } }
+  }
+  return { dates, problems };
+}
+/** Ranges typed as "from → to" (or "from -> to", "from to to"), exchange time YYYY-MM-DD HH:MM[:SS], separated by ";" (at most MAX_RANGES). */
+export function parseRanges(text: string, exchange: string): { ranges: { from: string; to: string; fromUs: number; toUs: number }[]; problems: string[] } {
+  const ranges: { from: string; to: string; fromUs: number; toUs: number }[] = [], problems: string[] = [];
+  for (const part of String(text ?? '').split(';').map(x => x.trim()).filter(Boolean)) {
+    const m = part.split(/\s*(?:→|->|\bto\b)\s*/);
+    if (m.length !== 2) { problems.push('"' + part + '" is not "from → to": left out'); continue; }
+    const r = parseRange({ from: m[0], to: m[1] }, exchange);
+    if (r.error) { problems.push('"' + part + '": ' + r.error + ': left out'); continue; }
+    if (ranges.length >= MAX_RANGES) { problems.push('more than ' + MAX_RANGES + ' ranges: the first ' + MAX_RANGES + ' are used'); break; }
+    ranges.push({ from: m[0], to: m[1], fromUs: r.fromUs!, toUs: r.toUs! });
+  }
+  return { ranges, problems };
 }
 
 export type LayoutNote = { level: 'info' | 'warn'; text: string };
@@ -88,6 +141,91 @@ export function profileLayout(sessions: SessionProfile[], s: LayoutSettings, lab
   const profiles = s.layout === 'composite' ? [fromSessions(chosen)] : chosen.map(x => fromSessions([x]));
   if (s.layout === 'composite') notes.push({ level: 'info', text: 'composite of ' + chosen.length + ' session(s): ' + chosen.map(x => label(x.startUs)).join(', ') });
   if (s.rowTicks > 1) notes.push({ level: 'info', text: 'drawn in rows of ' + s.rowTicks + ' ticks; POC and value area are at tick level' });
+  return { profiles, notes };
+}
+
+/** A drawn profile of whole bars [first, last] (studies.ts profile — the visible-range overlay's function). */
+export function barsProfile(bars: Bar[], first: number, last: number, va: number, developing: boolean, notes: LayoutNote[] = []): DrawnProfile {
+  const own = bars.slice(first, last + 1), p = barsVolumeProfile(own, va), sd = sides(p);
+  let noPriceVolume = 0, noPrice = 0; for (const b of own) { let v = 0; for (const r of b.fp.values()) v += r[0] + r[1] + r[2]; if (b.volume > v) { noPrice++; noPriceVolume += b.volume - v; } }
+  if (noPrice) notes.push({ level: 'warn', text: noPrice + ' bar(s) traded ' + noPriceVolume + ' contracts without price detail: not placed at any price' });
+  return { keys: [], startUs: own[0]?.start ?? 0, first, last, profile: p, ...sd, noPriceVolume, unsplit: 0, developing, partial: false, notes };
+}
+const unknownNote = (d: DrawnProfile, v: ProfileVariant) => { if (d.unknown > 0 && v !== 'volume') d.notes.push({ level: 'info', text: d.unknown + ' contracts have no aggressor side: in the total' + (v === 'bidask' ? ' and shown as unknown' : '') + ', not in ' + (v === 'bidask' ? 'bid or ask' : v) }); };
+
+/** Chosen trading dates (rules in the header): the sessions whose trading date is listed, each or combined. */
+export function datesLayout(sessions: SessionProfile[], s: LayoutSettings, dateOf: (startUs: number) => string, label: (startUs: number) => string = us => String(us)) {
+  const { dates, problems } = parseDates(s.dates), notes: LayoutNote[] = problems.map(text => ({ level: 'warn' as const, text: 'dates: ' + text }));
+  if (!dates.length) { notes.push({ level: 'warn', text: 'no trading dates chosen (Settings: dates, e.g. 2026-10-06, 2026-10-08)' }); return { profiles: [] as DrawnProfile[], notes }; }
+  const chosen = sessions.filter(x => dates.includes(dateOf(x.startUs))), found = new Set(chosen.map(x => dateOf(x.startUs)));
+  const missing = dates.filter(d => !found.has(d));
+  if (missing.length) notes.push({ level: 'warn', text: 'not in the loaded data: ' + missing.join(', ') + ' (load more history days, or no session that day)' });
+  if (!chosen.length) return { profiles: [] as DrawnProfile[], notes };
+  // The same session profiles and composite rule as the last-N layouts.
+  const r = profileLayout(chosen, { ...s, layout: s.combine ? 'composite' : 'multiple', sessions: Math.min(50, chosen.length) }, label);
+  return { profiles: r.profiles, notes: [...notes, ...r.notes.filter(n => !n.text.startsWith('only '))] };
+}
+
+/**
+ * Typed ranges (rules in the header): each range's profile from the trades inside [from, to), or (combine) their union.
+ * sessionLevels does the splitting with a segment per interval of the (merged) ranges — inside interval j is segment 2j+1,
+ * the time before it 2j — so segments only grow with time and a bar crossing any range edge is split by trade time (tape)
+ * or left out and reported, exactly as at a session boundary.
+ */
+export function rangesLayout(bars: Bar[], s: LayoutSettings, o: { exchange: string; tape?: Tape | null; loadedFromUs: number; fmt: (us: number) => string }) {
+  const { ranges, problems } = parseRanges(s.ranges, o.exchange), notes: LayoutNote[] = problems.map(text => ({ level: 'warn' as const, text: 'ranges: ' + text }));
+  if (!ranges.length) { notes.push({ level: 'warn', text: 'no range typed (Settings: ranges, e.g. 2026-10-06 08:30 → 2026-10-06 10:00)' }); return { profiles: [] as DrawnProfile[], notes }; }
+  const va = s.vaPercent / 100, lastUs = bars.length ? lastObservationUs(bars[bars.length - 1]) : -Infinity;
+  const profiles: DrawnProfile[] = [];
+  for (const g of s.combine ? [ranges] : ranges.map(r => [r])) {
+    // Merge into disjoint intervals (a trade in two overlapping ranges counts once).
+    const iv: [number, number][] = [];
+    for (const r of [...g].sort((x, y) => x.fromUs - y.fromUs)) { const l = iv[iv.length - 1]; if (l && r.fromUs <= l[1]) { if (r.fromUs < l[1]) overlapNote(notes); l[1] = Math.max(l[1], r.toUs); } else iv.push([r.fromUs, r.toUs]); }
+    const segmentOf = (t: number) => { let lo = 0, hi = iv.length; while (lo < hi) { const m = (lo + hi) >> 1; if (t >= iv[m][1]) lo = m + 1; else hi = m; } return lo < iv.length && t >= iv[lo][0] ? 2 * lo + 1 : 2 * lo; };
+    // Only the bars that can hold trades inside: from the last bar starting before the first interval (it may cross into it) to the
+    // last bar starting before the end (indices shifted back after).
+    let i0 = lowerBound(bars, iv[0][0]); while (i0 > 0 && lastObservationUs(bars[i0 - 1]) >= iv[0][0]) i0--;
+    const i1 = lowerBound(bars, iv[iv.length - 1][1]), part = bars.slice(i0, i1);
+    const ss = sessionLevels(part, { segmentOf, keyUs: 1, tape: o.tape, valueArea: va, loadedFromUs: o.loadedFromUs, developing: false }).sessions.map(q => ({ ...q, first: q.first + i0, last: q.last + i0 }));
+    // A segment holding only left-out bars has no profile.
+    const inside = ss.filter(q => q.key % 2 === 1 && (q.profile.rows.size > 0 || q.noPrice > 0)), own: LayoutNote[] = [], name = g.map(r => o.fmt(r.fromUs) + ' → ' + o.fmt(r.toUs)).join(' + ');
+    for (const r of g) {
+      const one = g.length > 1 ? o.fmt(r.fromUs) + ' → ' + o.fmt(r.toUs) : name;
+      if (r.toUs <= o.loadedFromUs) own.push({ level: 'warn', text: one + ': entirely before the loaded data — load more history days' });
+      else if (r.fromUs < o.loadedFromUs) own.push({ level: 'warn', text: one + ': the loaded data starts at ' + o.fmt(o.loadedFromUs) + ', inside the range — its start is missing' });
+      if (r.fromUs > lastUs) own.push({ level: 'info', text: one + ': not reached yet by the loaded data' });
+      else if (lastUs < r.toUs) own.push({ level: 'info', text: one + ': still open — the loaded data ends inside it' });
+    }
+    const from = iv[0][0], to = iv[iv.length - 1][1], unsplit = ss.reduce((x, q) => x + q.unsplit, 0);
+    if (unsplit) own.push({ level: 'warn', text: name + ': ' + unsplit + ' bar(s) span a range edge without trade times to split by and are left out — choose a smaller bar size' });
+    if (!inside.length) { own.push({ level: 'info', text: name + ': no trades inside' }); notes.push(...own); continue; }
+    const noPrice = inside.reduce((x, q) => x + q.noPrice, 0), unlocated = inside.reduce((x, q) => x + q.unlocated, 0);
+    if (noPrice) own.push({ level: 'warn', text: name + ': ' + noPrice + ' bar(s) traded ' + unlocated + ' contracts without price detail: not placed at any price' });
+    let p: Profile;
+    if (inside.length === 1) p = inside[0].profile;
+    else { const rows = new Map<number, [number, number, number]>(); let total = 0; for (const x of inside) for (const [t, r] of x.profile.rows) { let row = rows.get(t); if (!row) rows.set(t, row = [0, 0, 0]); row[0] += r[0]; row[1] += r[1]; row[2] += r[2]; total += r[0] + r[1] + r[2]; } p = finishProfile(rows, total, va); }
+    const d: DrawnProfile = { keys: [], startUs: from, first: inside[0].first, last: inside[inside.length - 1].last, profile: p, ...sides(p), noPriceVolume: unlocated, unsplit,
+      developing: lastUs < to, partial: from < o.loadedFromUs, notes: own };
+    unknownNote(d, s.variant); profiles.push(d);
+  }
+  return { profiles, notes };
+}
+/** First index whose bar starts at or after us (bars are in start order). */
+const lowerBound = (bars: Bar[], us: number) => { let lo = 0, hi = bars.length; while (lo < hi) { const m = (lo + hi) >> 1; if (bars[m].start < us) lo = m + 1; else hi = m; } return lo; };
+const overlapNote = (notes: LayoutNote[]) => { if (!notes.some(n => n.text.startsWith('ranges overlap'))) notes.push({ level: 'info', text: 'ranges overlap: a trade inside two of them counts once' }); };
+
+/** Swing-scoped profiles (rules in the header): legs between the Zig Zag study's confirmed swings, the last N (the newest developing). */
+export function swingsLayout(bars: Bar[], s: LayoutSettings) {
+  const notes: LayoutNote[] = [{ level: 'info', text: 'swing legs from the Zig Zag study\'s confirmed swings (reversal ' + s.reversal + ' ticks): a leg holds the bars after one swing bar up to and including the next; whole bars' }];
+  if (!bars.length) return { profiles: [] as DrawnProfile[], notes };
+  const piv = (computeStudy('zigzag', bars, { p: { reversal: s.reversal } }) as any)._pivots as { index: number; price: number; kind: 'high' | 'low'; confirmedAt: number }[];
+  if (!piv.length) { notes.push({ level: 'info', text: 'no swing confirmed yet at this reversal' }); return { profiles: [] as DrawnProfile[], notes }; }
+  const legs: [number, number, boolean][] = [];
+  for (let k = 0; k + 1 < piv.length; k++) legs.push([piv[k].index + 1, piv[k + 1].index, false]);
+  const lastPivot = piv[piv.length - 1].index;
+  if (lastPivot + 1 <= bars.length - 1) legs.push([lastPivot + 1, bars.length - 1, true]);
+  const va = s.vaPercent / 100, chosen = legs.slice(-Math.max(1, Math.min(50, s.sessions)));
+  const profiles = chosen.map(([a, b, dev]) => { const d = barsProfile(bars, a, b, va, dev, dev ? [{ level: 'info', text: 'the newest leg is still developing (its end is not a confirmed swing)' }] : []); unknownNote(d, s.variant); return d; });
   return { profiles, notes };
 }
 

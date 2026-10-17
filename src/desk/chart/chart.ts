@@ -8,11 +8,11 @@ import { HeatCursor } from '../../core/heatmap.mjs';
 import { formatTick, formatVolume, toTick } from '../../core/instrument.mjs';
 import { segmentStart, exchangeClock, tradingDate } from '../../core/session.mjs';
 import { historyEndS } from './history';
-import { vwapConfig, anchorToUs } from '../../core/vwap.mjs';
+import { vwapConfig, anchorToUs, anchorText } from '../../core/vwap.mjs';
 import { theme, rgba, rangeColor, heatLut, onTheme } from '../theme';
 import { barQuality, vwap, ema, sma, cvd, profile, finishProfile, imbalances, bigTrades, barStats, higherTimeframe, sessionBucket, unfinished, imbalanceZones, unfinishedLevels, type Profile, type BigTrade } from '../studies';
 import { tpoLoadedFrom, tpoLevels, type TpoLevels, tpoScopeProfile, tpoKeyInfo, TPO_KEY_BASE, tpoDigest, tpoValueArea, readTpoSettings, tpoSplit, tpoSplitWindow, tpoSplitDigest, type TpoResult, type TpoValueArea, type TpoSplitColumn, type TpoWindow, type TpoScoped, type TpoUnit, type TpoNote } from '../tpo';
-import { profileLayout, variantRows, variantValue, variantMax, readLayoutSettings, layoutDigest, type DrawnProfile, type VariantRow, type LayoutNote } from '../profiles';
+import { profileLayout, datesLayout, rangesLayout, swingsLayout, barsProfile, variantRows, variantValue, variantMax, readLayoutSettings, layoutDigest, type DrawnProfile, type VariantRow, type LayoutNote } from '../profiles';
 import { sessionLevels, nakedLevels, volumeNodes, readLevelSettings, type LevelsCache, type NakedKind, type LevelNote } from '../levels';
 import { computeIb, ibDigest, readIbSettings, parseIbMultiples, ibExtensions, ibExtensionsDigest, type IbResult } from '../ib';
 import type { ChartConfig, Drawing, DrawingType } from './types';
@@ -129,7 +129,7 @@ export class Chart {
   private rebuild() {
     this.builder = new BarBuilder(this.config.spec, this.store?.sessionStart || 0);
     this.seenVersion = -1; this.cache = {}; this.dirty = true;
-    this.levelCaches.clear(); this.layoutGeom = []; // owned by the bars being replaced (another instrument, a snapshot after corrections, another bar type)
+    this.levelCaches.clear(); this.layoutGeom = []; this.layoutDrawn.clear(); // owned by the bars being replaced (another instrument, a snapshot after corrections, another bar type)
   }
   private syncData() {
     const s = this.store; if (!s?.ready) return false;
@@ -696,20 +696,31 @@ export class Chart {
   private layoutValues(id: string, settings: Record<string, any>) {
     const read = readLayoutSettings(settings), set = read.settings, s = this.store;
     if (!s || !this.bars.length) return { set, problems: read.problems, profiles: [] as DrawnProfile[], notes: [] as LayoutNote[], rows: [] as VariantRow[][] };
-    let cache = this.levelCaches.get('layout:' + id); if (!cache) this.levelCaches.set('layout:' + id, cache = new Map());
-    const r = sessionLevels(this.bars, { segmentOf: us => this.segmentOf(us), keyUs: 1000, tape: s.tape, valueArea: set.vaPercent / 100, loadedFromUs: tpoLoadedFrom(this.bars, s.tape).us, cache, developing: false });
-    const out = profileLayout(r.sessions, set, us => this.timeLabel(us, 86400) + ' ' + this.timeLabel(us, 60));
-    const reset = this.config.sessionMode === 'rth' ? 'the chart\'s RTH split (overnight, regular hours and post-close are separate sessions)' : 'each trading session';
-    out.notes.unshift({ level: 'info', text: 'sessions reset at ' + reset + ', as VWAP and CVD do; POC and value area ' + set.vaPercent + '% from all volume (every side), the desk\'s one profile definition' });
+    const exchange = s.inst.exchange, loadedFromUs = tpoLoadedFrom(this.bars, s.tape).us, label = (us: number) => this.timeLabel(us, 86400) + ' ' + this.timeLabel(us, 60);
+    const defn = 'POC and value area ' + set.vaPercent + '% from all volume (every side), the desk\'s one profile definition';
+    let out: { profiles: DrawnProfile[]; notes: LayoutNote[] };
+    if (set.layout === 'visible') out = { profiles: [], notes: [{ level: 'info', text: 'the visible bars (whole bars), recomputed as the chart scrolls; ' + defn }] };
+    else if (set.layout === 'ranges') {
+      out = rangesLayout(this.bars, set, { exchange, tape: s.tape, loadedFromUs, fmt: us => anchorText(us, exchange) });
+      out.notes.unshift({ level: 'info', text: 'ranges in ' + exchange + ' exchange time, each [start, end): every trade counts by its own time; ' + defn });
+    } else if (set.layout === 'swings') { out = swingsLayout(this.bars, set); out.notes.push({ level: 'info', text: defn }); }
+    else {
+      let cache = this.levelCaches.get('layout:' + id); if (!cache) this.levelCaches.set('layout:' + id, cache = new Map());
+      const r = sessionLevels(this.bars, { segmentOf: us => this.segmentOf(us), keyUs: 1000, tape: s.tape, valueArea: set.vaPercent / 100, loadedFromUs, cache, developing: false });
+      out = set.layout === 'dates' ? datesLayout(r.sessions, set, us => tradingDate(exchange, us / 1000), label) : profileLayout(r.sessions, set, label);
+      const reset = this.config.sessionMode === 'rth' ? 'the chart\'s RTH split (overnight, regular hours and post-close are separate sessions)' : 'each trading session';
+      out.notes.unshift({ level: 'info', text: 'sessions reset at ' + reset + ', as VWAP and CVD do; ' + defn });
+    }
     return { set, problems: read.problems, profiles: out.profiles, notes: out.notes, rows: out.profiles.map(d => variantRows(d.profile, set.rowTicks)) };
   }
   /** Each enabled session-profiles study's profiles and notes (status dialog). */
   layoutInfo() {
     const values = this.studyValues();
-    return this.config.studies.filter(st => st.type === 'vprofiles' && st.enabled).map(st => ({ id: st.id, ...(values[st.id] as ReturnType<Chart['layoutValues']>) }));
+    return this.config.studies.filter(st => st.type === 'vprofiles' && st.enabled).map(st => ({ id: st.id, ...(this.layoutDrawn.get(st.id) ?? values[st.id] as ReturnType<Chart['layoutValues']>) }));
   }
-  /** Where each session-profiles study's profiles were last drawn (hover). */
+  /** Where each session-profiles study's profiles were last drawn (hover), and what was drawn (the visible-bars profile is made per frame). */
   private layoutGeom: { id: string; i: number; x0: number; x1: number; w: number; set: ReturnType<typeof readLayoutSettings>['settings'] }[] = [];
+  private layoutDrawn = new Map<string, ReturnType<Chart['layoutValues']>>();
   /** Each enabled profile-levels study's current values and notes (status dialog). */
   levelsInfo() {
     const values = this.studyValues();
@@ -733,6 +744,10 @@ export class Chart {
   }
   private drawStudies(a: number, b: number, layer: 'under' | 'over') {
     const ctx = this.ctx, t = theme(), values = this.studyValues();
+    if (layer === 'under') { // session profiles of studies no longer drawn (disabled, removed) are not hovered
+      const on = new Set(this.config.studies.filter(st => st.enabled && st.type === 'vprofiles').map(st => st.id));
+      this.layoutGeom = this.layoutGeom.filter(g => on.has(g.id)); for (const k of [...this.layoutDrawn.keys()]) if (!on.has(k)) this.layoutDrawn.delete(k);
+    }
     for (const st of this.config.studies) {
       if (!st.enabled) continue; const v = values[st.id];
       if ((st.type === 'vwap' || st.type === 'vwapx') && v) {
@@ -887,47 +902,63 @@ export class Chart {
     if (v.notes.some(n => n.level === 'warn') || v.problems.length) { ctx.font = FONT_SMALL; ctx.fillStyle = t.warn; ctx.fillText('⚠ profile levels: ' + (v.notes.filter(n => n.level === 'warn').length + v.problems.length) + ' warning(s) — right-click P-LVL', 4, this.layout.plot.h - 6); }
   }
   /**
-   * Session profiles at their bars: each drawn from its first bar's left edge to the right, as long as the chosen share
-   * of its time span (at least 24 px), rows of the chosen size; volume / bid / ask / bid-ask stacked / delta (centred).
-   * POC row in the POC colour, value-area rows stronger; optional POC / VAH / VAL lines across the profile's span.
+   * Session profiles at their bars, rows of the chosen size; volume / bid / ask / bid-ask stacked / delta (centred). Placement:
+   * start — from the first bar's left edge to the right, as long as the chosen share of its time span (at least 24 px);
+   * end — the same length ending at the last bar's right edge, rows growing left; right — at the plot's right edge (the
+   * chosen share of 40% of the plot width; several profiles side by side, newest rightmost), rows growing left.
+   * POC row in the POC colour, value-area rows stronger; optional POC / VAH / VAL lines across the profile's span and box.
+   * The visible-bars layout is computed here, per frame, from the bars in view.
    */
-  private drawLayouts(id: string, v: ReturnType<Chart['layoutValues']>, a: number, b: number) {
-    const ctx = this.ctx, t = theme(), set = v.set, half = this.view.spacing / 2, W = this.layout.plot.w, rowH = (n: number) => Math.max(1, this.view.tickPx * n - (this.view.tickPx > 4 ? 1 : 0));
+  private drawLayouts(id: string, v0: ReturnType<Chart['layoutValues']>, a: number, b: number) {
+    const ctx = this.ctx, t = theme(), set = v0.set, half = this.view.spacing / 2, W = this.layout.plot.w, rowH = (n: number) => Math.max(1, this.view.tickPx * n - (this.view.tickPx > 4 ? 1 : 0));
+    let v = v0;
+    if (set.layout === 'visible') {
+      // The bars whose centre is inside the plot (the drawing range a..b also holds a partly or wholly off-screen bar each side).
+      const R = this.view.rightIndex, sp = this.view.spacing, lo = Math.max(0, a, Math.ceil(R - (W - sp / 2) / sp)), hi = Math.min(this.bars.length - 1, b, Math.floor(R + 0.5)), profiles = lo <= hi ? [barsProfile(this.bars, lo, hi, set.vaPercent / 100, hi === this.bars.length - 1)] : [];
+      v = { ...v0, profiles, rows: profiles.map(d => variantRows(d.profile, set.rowTicks)) };
+    }
+    this.layoutDrawn.set(id, v);
     const key = 'vprofiles_' + id.replace(/[^a-zA-Z0-9]/g, '_');
-    this.canvas.dataset[key] = JSON.stringify({ ...layoutDigest({ profiles: v.profiles, notes: v.notes }, set.rowTicks), problems: v.problems, settings: set }); // inspection hook (tests, browser checks)
     this.layoutGeom = this.layoutGeom.filter(g => g.id !== id);
-    const common = set.scale === 'common' ? variantMax(v.rows, set.variant) : 0, base = set.color || t.profileVolume;
-    v.profiles.forEach((d, i) => {
-      if (d.last < a || d.first > b) return;
-      const x0 = this.x(d.first) - half, span = this.x(d.last) + half - x0, w = Math.max(24, span * set.width), x1 = x0 + w;
+    const common = set.scale === 'common' ? variantMax(v.rows, set.variant) : 0, base = set.color || t.profileVolume, toLeft = set.placement !== 'start';
+    const shown = v.profiles.map((d, i) => [d, i] as const).filter(([d]) => !(d.last < a || d.first > b));
+    shown.forEach(([d, i], k) => {
+      const xs = this.x(d.first) - half, xe = this.x(d.last) + half, span = xe - xs;
+      let x0: number, w: number;
+      if (set.placement === 'right') { w = Math.max(24, W * set.width * 0.4); x0 = W - w * (shown.length - k); }
+      else { w = Math.max(24, span * set.width); x0 = set.placement === 'end' ? xe - w : xs; }
+      const x1 = x0 + w;
       if (x1 < 0 || x0 > W) return;
       this.layoutGeom.push({ id, i, x0, x1, w, set });
       const rows = v.rows[i], max = Math.max(1e-9, set.scale === 'common' ? common : variantMax([rows], set.variant)), mid = x0 + w / 2;
       for (const r of rows) {
         const y = this.y(r.hi + 0.5), h = rowH(r.hi - r.lo + 1), alpha = r.inValue ? 0.55 : 0.3;
         if (set.variant === 'bidask') {
-          let x = x0; for (const [val, c] of [[r.sell, t.profileSell], [r.buy, t.profileBuy], [r.unknown, t.textDim]] as [number, string][]) { const len = w * val / max; ctx.fillStyle = rgba(c, r.poc ? 0.85 : alpha + 0.1); ctx.fillRect(x, y, len, h); x += len; }
+          let x = toLeft ? x1 : x0; for (const [val, c] of [[r.sell, t.profileSell], [r.buy, t.profileBuy], [r.unknown, t.textDim]] as [number, string][]) { const len = w * val / max; ctx.fillStyle = rgba(c, r.poc ? 0.85 : alpha + 0.1); if (toLeft) { x -= len; ctx.fillRect(x, y, len, h); } else { ctx.fillRect(x, y, len, h); x += len; } }
         } else if (set.variant === 'delta') {
           const len = (w / 2) * Math.abs(r.delta) / max; ctx.fillStyle = rgba(r.delta >= 0 ? t.profileBuy : t.profileSell, r.poc ? 0.85 : alpha + 0.1); ctx.fillRect(r.delta >= 0 ? mid : mid - len, y, len, h);
         } else {
           const c = set.variant === 'bid' ? t.profileSell : set.variant === 'ask' ? t.profileBuy : base, len = w * variantValue(r, set.variant) / max;
-          ctx.fillStyle = r.poc ? rgba(t.poc, 0.8) : rgba(c, alpha); ctx.fillRect(x0, y, len, h);
+          ctx.fillStyle = r.poc ? rgba(t.poc, 0.8) : rgba(c, alpha); ctx.fillRect(toLeft ? x1 - len : x0, y, len, h);
         }
       }
-      if (set.variant === 'delta') { ctx.fillStyle = rgba(t.textDim, 0.6); ctx.fillRect(Math.round(mid), this.y((d.profile.rows.size ? Math.max(...d.profile.rows.keys()) : 0) + 0.5), 1, Math.max(1, rows.length ? this.y(rows[rows.length - 1].lo - 0.5) - this.y(rows[0].hi + 0.5) : 0)); }
+      if (set.variant === 'delta' && rows.length) { ctx.fillStyle = rgba(t.textDim, 0.6); ctx.fillRect(Math.round(mid), this.y(rows[0].hi + 0.5), 1, Math.max(1, this.y(rows[rows.length - 1].lo - 0.5) - this.y(rows[0].hi + 0.5))); }
       const p = d.profile;
       if (set.pocVa && p.poc !== null) {
-        const xe = Math.max(x1, this.x(d.last) + half);
+        const la = Math.min(x0, xs), lb = Math.max(x1, xe);
         for (const [tick, c, dash] of [[p.poc, t.poc, []], [p.vah!, rgba(t.profileValueArea, 0.9), [4, 3]], [p.val!, rgba(t.profileValueArea, 0.9), [4, 3]]] as [number, string, number[]][]) {
-          const yy = Math.round(this.y(tick)) + 0.5; ctx.strokeStyle = c; ctx.lineWidth = 1; ctx.setLineDash(dash); ctx.beginPath(); ctx.moveTo(x0, yy); ctx.lineTo(xe, yy); ctx.stroke();
+          const yy = Math.round(this.y(tick)) + 0.5; ctx.strokeStyle = c; ctx.lineWidth = 1; ctx.setLineDash(dash); ctx.beginPath(); ctx.moveTo(la, yy); ctx.lineTo(lb, yy); ctx.stroke();
         }
         ctx.setLineDash([]);
       }
       // Label at the top: its sessions, what is shown, and state.
       ctx.font = FONT_SMALL; ctx.fillStyle = d.notes.some(n => n.level === 'warn') ? t.warn : t.textDim;
       const top = rows.length ? this.y(rows[0].hi + 0.5) - 3 : 12;
-      ctx.fillText((d.keys.length > 1 ? 'composite ' + d.keys.length + ' · ' : '') + ({ volume: 'vol', bid: 'bid', ask: 'ask', bidask: 'bid/ask', delta: 'Δ' } as Record<string, string>)[set.variant] + (d.developing ? ' · developing' : '') + (d.notes.some(n => n.level === 'warn') ? ' ⚠' : ''), x0 + 2, Math.max(10, top));
+      const scope = ({ dates: 'date', ranges: 'range', visible: 'visible', swings: 'swing' } as Record<string, string>)[set.layout];
+      ctx.fillText((scope ? scope + ' · ' : '') + (d.keys.length > 1 ? 'composite ' + d.keys.length + ' · ' : '') + ({ volume: 'vol', bid: 'bid', ask: 'ask', bidask: 'bid/ask', delta: 'Δ' } as Record<string, string>)[set.variant] + (d.developing ? ' · developing' : '') + (d.notes.some(n => n.level === 'warn') ? ' ⚠' : ''), x0 + 2, Math.max(10, top));
     });
+    // Inspection hook (tests, browser checks): what was drawn and where.
+    this.canvas.dataset[key] = JSON.stringify({ ...layoutDigest({ profiles: v.profiles, notes: v.notes }, set.rowTicks), problems: v.problems, settings: set, geom: this.layoutGeom.filter(g => g.id === id).map(g => ({ i: g.i, x0: g.x0, x1: g.x1 })) });
   }
   /** Colors for a study's outputs: the chosen color for the first, then theme study colors. */
   private libColors(st: { settings: Record<string, any> }) { const t = theme(); return [st.settings.color || t.studyA, t.studyB, t.studyC, t.vwap, t.candleUp, t.candleDown, t.textDim]; }
@@ -1499,11 +1530,13 @@ export class Chart {
     // Session profiles on the chart: the row under the pointer (sides, total, delta, POC / value area).
     const lg = y < L.plot.h ? [...this.layoutGeom].reverse().find(g => x >= g.x0 && x < g.x1) : undefined;
     if (lg) {
-      const v = this.studyValues()[lg.id] as ReturnType<Chart['layoutValues']> | undefined, d = v?.profiles[lg.i], rows = v?.rows[lg.i], tick = Math.round(this.tickAt(y));
+      const v = this.layoutDrawn.get(lg.id), d = v?.profiles[lg.i], rows = v?.rows[lg.i], tick = Math.round(this.tickAt(y));
       const r = rows?.find(q => tick >= q.lo && tick <= q.hi);
       if (d && r) {
         const p = d.profile, tag = (r.lo <= p.poc! && p.poc! <= r.hi ? ' · POC' : '') + (p.vah !== null && r.lo <= p.vah && p.vah <= r.hi ? ' · VAH' : '') + (p.val !== null && r.lo <= p.val && p.val <= r.hi ? ' · VAL' : '') + (r.inValue ? ' · in value area' : '');
-        const head = (d.keys.length > 1 ? 'composite of ' + d.keys.length + ' sessions from ' : 'session ') + this.timeLabel(d.startUs, 86400) + (d.developing ? ' (developing)' : '');
+        const sc = lg.set.layout, span = this.timeLabel(this.bars[d.first]?.start ?? d.startUs, 60) + ' – ' + this.timeLabel(this.bars[d.last]?.start ?? d.startUs, 60);
+        const head = (sc === 'visible' ? 'visible bars ' + span : sc === 'swings' ? 'swing leg ' + span : sc === 'ranges' ? (lg.set.combine ? 'ranges combined from ' : 'range from ') + anchorText(d.startUs, this.store!.inst.exchange) + ' ' + this.store!.inst.exchange
+          : (d.keys.length > 1 ? 'composite of ' + d.keys.length + ' sessions from ' : 'session ') + this.timeLabel(d.startUs, 86400)) + (d.developing ? ' (developing)' : '');
         this.tooltip.innerHTML = `${head}<br><b>${formatTick(inst, r.lo)}${r.hi !== r.lo ? '–' + formatTick(inst, r.hi) : ''}</b>${tag}<br>bid ${formatVolume(r.sell)} · ask ${formatVolume(r.buy)}${r.unknown ? ' · no side ' + formatVolume(r.unknown) : ''} · total ${formatVolume(r.total)} · Δ ${r.delta >= 0 ? '+' : ''}${formatVolume(r.delta)}`;
         this.tooltip.dataset.vprofile = lg.id + ':' + lg.i + ':' + r.lo; this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.min(x + 14, L.width - 220) + 'px'; this.tooltip.style.top = Math.max(0, y - 60) + 'px';
         return;

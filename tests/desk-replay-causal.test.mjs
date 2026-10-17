@@ -19,7 +19,7 @@ const studies = await import('../src/desk/studies.ts');
 const { computeTpo, tpoDigest, newestSessionBars, tpoValueArea, tpoSplit, tpoSplitDigest, tpoSessionProfile, tpoScopeProfile } = await import('../src/desk/tpo.ts');
 const { anchorText } = await import('../src/core/vwap.mjs');
 const { sessionLevels, nakedLevels, volumeNodes, levelsDigest } = await import('../src/desk/levels.ts');
-const { profileLayout, layoutDigest, defaultLayoutSettings } = await import('../src/desk/profiles.ts');
+const { profileLayout, rangesLayout, swingsLayout, layoutDigest, defaultLayoutSettings } = await import('../src/desk/profiles.ts');
 const { tpoLevels, tpoLoadedFrom } = await import('../src/desk/tpo.ts');
 const { computeIb, ibDigest, ibExtensions, ibExtensionsDigest } = await import('../src/desk/ib.ts');
 /** The Initial Balance with its range extensions (×0.5, 1, 2), as the chart draws them. */
@@ -72,7 +72,11 @@ function levelsOf(bars, store) {
   // Session volume-profile layouts (latest, each of 3, composite of 3; bid/ask stacked) at the ETH and RTH-split resets.
   const layouts = ['eth', 'rth'].map(mode => { const seg = us => segmentStart(ex, us / 1000, mode), ss = sessionLevels(bars, { segmentOf: seg, keyUs: 1000, tape: store.tape, loadedFromUs: lf, developing: false }).sessions;
     return ['latest', 'multiple', 'composite'].map(layout => layoutDigest(profileLayout(ss, { ...defaultLayoutSettings(), layout, sessions: 3, variant: 'bidask' }))); });
-  return { lv, layouts, tpo: { runs: t.runs, poorHigh: t.poorHigh, poorLow: t.poorLow, untraded: t.untraded } };
+  // Profile scopes: typed ranges (each, and combined with an overlap) across the data and the outage hour; swing legs.
+  const text = [[15, 50], [40, 95], [110, 170]].map(([a, b]) => anchorText(H13 + a * 60e6, ex) + ' → ' + anchorText(H13 + b * 60e6, ex)).join('; ');
+  const scopes = [false, true].map(combine => layoutDigest(rangesLayout(bars, { ...defaultLayoutSettings(), layout: 'ranges', ranges: text, combine, variant: 'bidask' }, { exchange: ex, tape: store.tape, loadedFromUs: lf, fmt: us => anchorText(us, ex) })));
+  scopes.push(layoutDigest(swingsLayout(bars, { ...defaultLayoutSettings(), layout: 'swings', reversal: 4, sessions: 4 })));
+  return { lv, layouts, scopes, tpo: { runs: t.runs, poorHigh: t.poorHigh, poorLow: t.poorLow, untraded: t.untraded } };
 }
 const storeOf = (desk, r, i) => { const m = desk.markets.get(r.ids[i]); const s = new MarketStore(r.ids[i]); s.snapshot({ source: m.source, ...JSON.parse(JSON.stringify(m.snapshot())) }); return s; };
 
@@ -102,6 +106,7 @@ test('state at replay clock C equals the state from a recording ending at C — 
         const pl = x['{"kind":"time","seconds":60}'].plevels;
         if (C > H13 + HOUR) assert.ok(pl.lv[0].developing.some(d => d[0] !== null) && pl.lv[1].sessions.length >= 2, 'profile levels have data at ' + C);
         if (C > H13 + HOUR) assert.ok(pl.layouts[1][1].profiles.length >= 2 && pl.layouts[0][2].profiles[0].total > 0, 'profile layouts have data at ' + C);
+        if (C > H13 + HOUR) assert.ok(pl.scopes[0].profiles.length >= 2 && pl.scopes[1].profiles[0].total > 0 && pl.scopes[2].profiles.length >= 1, 'profile scopes have data at ' + C);
       }
       // Substance: there is data, and some of it was corrected, by C (except at the earliest clocks).
       const es = d1.markets.get(o1.ids[0]); assert.ok(es.tape.length > 100);

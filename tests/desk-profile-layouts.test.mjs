@@ -167,7 +167,7 @@ test('no future data: at every trade every layout uses only trades up to it, liv
 test('saved settings: defaults; malformed values reported and replaced; editor and dialog fields', () => {
   assert.deepEqual(readLayoutSettings(undefined), { settings: defaultLayoutSettings(), problems: [] });
   assert.deepEqual(readLayoutSettings({ layout: 'composite', sessions: 8, variant: 'delta', scale: 'common', width: 0.3, rowTicks: 4, vaPercent: 68, pocVa: false, color: '#ff8a3d' }).settings,
-    { layout: 'composite', sessions: 8, variant: 'delta', scale: 'common', width: 0.3, rowTicks: 4, vaPercent: 68, pocVa: false, color: '#ff8a3d' });
+    { layout: 'composite', sessions: 8, variant: 'delta', scale: 'common', width: 0.3, rowTicks: 4, vaPercent: 68, pocVa: false, color: '#ff8a3d', dates: '', ranges: '', combine: false, reversal: 20, placement: 'start' });
   const bad = readLayoutSettings({ layout: 'grid', variant: 'imbalance', scale: 'log', sessions: 0, rowTicks: 1.5, vaPercent: 99, width: 2, pocVa: 'yes', color: 'red' });
   assert.deepEqual(bad.settings, defaultLayoutSettings());
   assert.equal(bad.problems.length, 9);
