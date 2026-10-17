@@ -28,6 +28,7 @@
 
     Gap found: a reopen that rebuilt cold persisted no keyframes, so the next reopen was cold again. Fixed: the write-behind now also runs after an open or reopen at a saved position that advanced the replay; a test covers it.
   - Reports: [step 1 sizes](docs/handoff/2026-10-16-item4-step1-fullday-keyframe-sizes.md) · [step 2 seek index](docs/handoff/2026-10-16-item4-step2-seek-index.md) · [step 3 keyframes](docs/handoff/2026-10-16-item4-step3-keyframes.md) · [step 4 acceptance](docs/handoff/2026-10-16-item4-step4-acceptance.md).
+- **Engine hot spots (item 5, committed 315d484, 26633fb, b24f734; not pushed).** A cold Oct 12 seek dropped from 44.5 s to 34.0 s (−23.5%, timed alternately). This came from three digest-identical changes, each matching the original engine at every 5-minute grid (120/120): heat sampling skips MBO levels inside the MBP range; history back-fill planning uses numeric keys and no longer re-sorts ordered rows; `sessionStart` reuses its result within a UTC minute. Replay engine is now v4. Reports: [sampleHeat](docs/handoff/2026-10-16-item5-sampleheat.md) · [mergeHistory](docs/handoff/2026-10-16-item5-mergehistory.md) · [TV and summary](docs/handoff/2026-10-16-item5-tv-and-summary.md).
 - **Gates.**
   - `node --test`: 558 tests, 549 pass. The 9 failures are the pre-existing guarded legacy failures.
   - `tsc`: 0 errors.
@@ -38,7 +39,6 @@
   - Keyframe density is limited by the 512 MB in-memory checkpoint cap.
   - The 100 ms event-loop margin is narrow for large late-day states.
   - D2(b) (per-instrument session seed) is not implemented.
-  - Item 5 (engine hot spots `sampleHeat`, `mergeHistory`, `TV`: 63% of a cold seek) is approved but not started.
 - **Planning record:** [DeepCharts gap analysis](docs/handoff/2026-10-16-deepcharts-gap-analysis.md) · [replay store spec](docs/handoff/2026-10-16-replay-store-spec.md) · [P0 seek measurement](docs/handoff/2026-10-16-p0-seek-measurement.md) · [seek-index spike](docs/handoff/2026-10-16-p3a-seek-index-spike.md) · [keyframe plan](docs/handoff/2026-10-16-keyframe-persistence-plan.md).
 - **Evidence (ignored runtime, not in Git):** `runtime/claude-evidence/p0/`, `runtime/claude-evidence/p3a-spike/` and `runtime/claude-evidence/item4/`, each with a `SHA256SUMS` file.
 
