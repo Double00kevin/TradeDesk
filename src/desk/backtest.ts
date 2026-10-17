@@ -5,6 +5,7 @@
 import type { Bar } from './bars';
 import { vwap, imbalances, unfinished } from './studies';
 import { evaluateRule, ruleHits, validateRule, withParam, describeNode, tapeInputs } from '../core/pattern.mjs';
+import { clockZone, wallClock } from '../core/session.mjs';
 
 export type Condition =
   | { type: 'delta'; op: '>=' | '<='; value: number }
@@ -96,6 +97,8 @@ function match(c: Condition, bars: Bar[], i: number, vw: (number | null)[], sig:
 export type RuleRun = {
   all: ScanResult; inSample: ScanResult | null; outSample: ScanResult | null; splitUs: number | null;
   bars: number; evaluated: number; warmup: number; unavailable: number; flags: string[];
+  /** Matching bars left out of every statistic because their exit bar (`horizon` bars later) is not complete yet. */
+  exitPending: number;
 };
 export type RuleRunOptions = { direction: 1 | -1; horizon: number; minGap: number; splitUs?: number | null; oosSeenAt?: number | null; editedAt?: number | null };
 /** periodUs: time bars' length (their intervals end at start + period); otherwise a bar ends where the next one starts. */
@@ -112,8 +115,8 @@ export function freezeTape(t: { length: number; time: Float64Array; tick: Int32A
 /**
  * Run a rule over bars (the last bar is still forming and is never evaluated). A hit enters at
  * the signal bar's close and exits at the close `horizon` bars later; hits whose exit bar is not
- * complete yet are left out. With `splitUs`, hits entering before it are in-sample and the rest
- * out-of-sample. `flags` explain what limits the result (data gaps, small samples, hindsight).
+ * complete yet are left out (counted in `exitPending` and stated in `flags`). With `splitUs`,
+ * hits entering before it are in-sample and the rest out-of-sample. `flags` explain what limits the result (data gaps, small samples, hindsight).
  */
 export function runRule(rule: any, bars: Bar[], ctx: Ctx, o: RuleRunOptions): RuleRun {
   const complete = bars.slice(0, Math.max(0, bars.length - 1));
@@ -123,8 +126,9 @@ export function runRule(rule: any, bars: Bar[], ctx: Ctx, o: RuleRunOptions): Ru
   const { values, warmup, deepDelta: dd } = evaluateRule(rule, complete, { ...ctx, signals, barEnds }) as { values: (boolean | null)[]; warmup: number; deepDelta?: { noDetail: number[]; unknownSide: number[] } };
   const hitIdx = ruleHits(rule, values, Math.max(1, o.minGap));
   const lastComplete = complete.length - 1, d = o.direction, hits: Hit[] = [];
+  let exitPending = 0;
   for (const i of hitIdx) {
-    const j = i + o.horizon; if (j > lastComplete) continue;
+    const j = i + o.horizon; if (j > lastComplete) { exitPending++; continue; }
     const bar = complete[i];
     let hi = -Infinity, lo = Infinity; for (let k = i + 1; k <= j; k++) { if (complete[k].high > hi) hi = complete[k].high; if (complete[k].low < lo) lo = complete[k].low; }
     const entry = bar.close, exit = complete[j].close, ret = (exit - entry) * d;
@@ -136,6 +140,7 @@ export function runRule(rule: any, bars: Bar[], ctx: Ctx, o: RuleRunOptions): Ru
   const flags: string[] = [];
   const unavailable = values.filter((v, i) => v === null && i >= warmup).length;
   if (warmup) flags.push('First ' + Math.min(warmup, complete.length) + ' bar(s) are warm-up for the rule\'s inputs and are not evaluated.');
+  if (exitPending) flags.push(exitPending + ' matching bar(s) left out: the exit bar (' + o.horizon + ' bar(s) later) is not complete yet. Statistics count only hits with a completed exit bar.');
   const noAgg = complete.filter(b => b.noAggressor).length, noFp = complete.filter(b => b.fpMissing || (b.volume > 0 && !b.fp.size)).length;
   if (check.needs.has('aggressor') && noAgg) flags.push(noAgg + ' history bar(s) have no aggressor sides: delta/buy/sell inputs are unavailable there (not zero).');
   if (check.needs.has('footprint') && noFp) flags.push(noFp + ' history bar(s) have no or an incomplete footprint: footprint/VWAP/imbalance inputs are unavailable there.');
@@ -159,7 +164,7 @@ export function runRule(rule: any, bars: Bar[], ctx: Ctx, o: RuleRunOptions): Ru
     if (o.oosSeenAt != null && o.editedAt != null && o.editedAt > o.oosSeenAt) flags.push('The rule was edited after its out-of-sample results were shown: the out-of-sample period is no longer independent (hindsight).');
   }
   if (rule.trigger !== 'edge') flags.push('Trigger: every matching bar (with the minimum gap); overlapping hits share price paths.');
-  return { all: stats(hits), inSample: inS, outSample: outS, splitUs: split, bars: complete.length, evaluated: Math.max(0, complete.length - warmup), warmup, unavailable, flags };
+  return { all: stats(hits), inSample: inS, outSample: outS, splitUs: split, bars: complete.length, evaluated: Math.max(0, complete.length - warmup), warmup, unavailable, flags, exitPending };
 }
 
 // ---- parameter comparison ---------------------------------------------------------------------------
@@ -184,31 +189,37 @@ export function compareParams(rule: any, path: (string | number)[], values: numb
 
 // ---- report export ------------------------------------------------------------------------------------
 
-export type ReportMeta = { symbol: string; market: string; tickSize: number; pointValue: number | null; currency: string | null; priceDecimals: number; spec: string; ruleName: string; ruleId: string | null; revision: number | null; generatedAt: number };
+/** A hit's time on the desk's exchange clock, with the date in that same zone: 'HH:MM:SS MM-DD'. */
+export function hitClock(us: number, exchange: string | null | undefined) { const w = wallClock(us / 1000, clockZone(exchange)); return w.slice(11) + ' ' + w.slice(5, 10); }
+
+/** exchange: picks the zone of the exchange-time columns (the desk clock's zone, clockZone). */
+export type ReportMeta = { symbol: string; market: string; exchange?: string | null; tickSize: number; pointValue: number | null; currency: string | null; priceDecimals: number; spec: string; ruleName: string; ruleId: string | null; revision: number | null; generatedAt: number };
 const csvCell = (v: unknown) => { const t = v == null ? '' : String(v); return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
 export const toCsv = (rows: unknown[][]) => rows.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
 /**
  * A rule run as a report: JSON (rule, settings, statistics per sample, flags, every hit) and CSV
- * (one row per hit). Prices in the instrument's units; returns in ticks and, when the contract
- * value is known, in its currency per contract. Analysis only: no fills, slippage or fees.
+ * (one row per hit). Hit times in UTC and on the exchange clock (date and time both in its zone).
+ * Prices in the instrument's units; returns in ticks and, when the contract value is known, in its
+ * currency per contract. Analysis only: no fills, slippage or fees.
  */
 export function ruleReport(rule: any, run: RuleRun, o: RuleRunOptions, meta: ReportMeta, resolveRule: (id: string) => any = () => null) {
   const price = (tick: number) => (tick * meta.tickSize).toFixed(meta.priceDecimals);
   const value = (ticks: number) => meta.pointValue == null ? null : Number((ticks * meta.tickSize * meta.pointValue).toFixed(2));
   const sample = (t: number) => run.splitUs == null ? 'all' : t < run.splitUs ? 'in' : 'out';
+  const zone = clockZone(meta.exchange), local = (us: number) => wallClock(us / 1000, zone);
   const summary = (r: ScanResult | null) => r && { hits: r.count, winRate: r.winRate, avgTicks: r.avg, medianTicks: r.median, totalTicks: r.total, totalValue: value(r.total), avgMfeTicks: r.avgMfe, avgMaeTicks: r.avgMae, profitFactor: r.profitFactor === Infinity ? 'Infinity' : r.profitFactor };
   const json = {
     kind: 'TradeDesk pattern report', note: 'Analysis only — forward price movement after each hit; no fills, slippage, fees or orders.',
     generatedAt: new Date(meta.generatedAt).toISOString(), market: meta.market, symbol: meta.symbol, bars: meta.spec,
     rule: { id: meta.ruleId, name: meta.ruleName, revision: meta.revision, reads: describeNode(rule.expr, resolveRule), definition: rule },
     settings: { direction: o.direction > 0 ? 'long' : 'short', exitAfterBars: o.horizon, minGapBars: o.minGap, trigger: rule.trigger || 'every', outOfSampleFrom: run.splitUs == null ? null : new Date(run.splitUs / 1000).toISOString() },
-    instrument: { tickSize: meta.tickSize, pointValue: meta.pointValue, currency: meta.currency },
-    coverage: { completeBars: run.bars, evaluated: run.evaluated, warmup: run.warmup, unavailable: run.unavailable },
+    instrument: { tickSize: meta.tickSize, pointValue: meta.pointValue, currency: meta.currency, exchangeTimeZone: zone },
+    coverage: { completeBars: run.bars, evaluated: run.evaluated, warmup: run.warmup, unavailable: run.unavailable, exitPending: run.exitPending },
     results: { all: summary(run.all), inSample: summary(run.inSample), outOfSample: summary(run.outSample) }, flags: run.flags,
-    hits: run.all.hits.map(h => ({ time: new Date(h.time / 1000).toISOString(), sample: sample(h.time), entry: price(h.entry), exit: price(h.exit), ticks: h.ret, value: value(h.ret), mfeTicks: h.mfe, maeTicks: h.mae })),
+    hits: run.all.hits.map(h => ({ time: new Date(h.time / 1000).toISOString(), timeExchange: local(h.time), sample: sample(h.time), entry: price(h.entry), exit: price(h.exit), ticks: h.ret, value: value(h.ret), mfeTicks: h.mfe, maeTicks: h.mae })),
   };
-  const csv = toCsv([['time_utc', 'sample', 'entry', 'exit', 'ticks', 'value_per_contract' + (meta.currency ? '_' + meta.currency : ''), 'mfe_ticks', 'mae_ticks'],
-    ...run.all.hits.map(h => [new Date(h.time / 1000).toISOString(), sample(h.time), price(h.entry), price(h.exit), h.ret, value(h.ret), h.mfe, h.mae])]);
+  const csv = toCsv([['time_utc', 'time_exchange', 'sample', 'entry', 'exit', 'ticks', 'value_per_contract' + (meta.currency ? '_' + meta.currency : ''), 'mfe_ticks', 'mae_ticks'],
+    ...run.all.hits.map(h => [new Date(h.time / 1000).toISOString(), local(h.time), sample(h.time), price(h.entry), price(h.exit), h.ret, value(h.ret), h.mfe, h.mae])]);
   return { json, csv };
 }
 /** The comparison table as CSV (one row per value). */
@@ -304,7 +315,7 @@ export class RunGate {
 /** The report of a frozen run (the rule, references and settings exactly as run). */
 export function snapshotReport(s: RunSnapshot, generatedAt = Date.now()) {
   const iso = (us: number | null) => us == null ? null : new Date(us / 1000).toISOString();
-  const r = ruleReport(s.rule, s.run, s.opts, { symbol: s.inst.symbol, market: s.market, tickSize: s.inst.tickSize, pointValue: s.inst.pointValue, currency: s.inst.currency, priceDecimals: s.inst.priceDecimals,
+  const r = ruleReport(s.rule, s.run, s.opts, { symbol: s.inst.symbol, market: s.market, exchange: s.inst.exchange, tickSize: s.inst.tickSize, pointValue: s.inst.pointValue, currency: s.inst.currency, priceDecimals: s.inst.priceDecimals,
     spec: s.spec, ruleName: s.ruleName, ruleId: s.ruleId, revision: s.revision, generatedAt }, id => s.refs[id] || null);
   Object.assign(r.json.coverage, { firstBar: iso(s.data.firstBarUs), lastCompleteBar: iso(s.data.lastCompleteBarUs), historyDays: s.data.historyDays, ranAt: new Date(s.ranAt).toISOString(),
     replayPosition: s.replayAt ? { lines: s.replayAt.lines, clock: iso(s.replayAt.clockUs) } : null }); // replays: the availability position the inputs were read at

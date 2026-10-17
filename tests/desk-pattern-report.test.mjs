@@ -10,7 +10,7 @@ import './helpers/ts.mjs';
 import { paramTargets, withParam, PATTERN_VERSION } from '../src/core/pattern.mjs';
 import { saveAnalysis, removeAnalysis, readJournal, saveJournal, cleanAnalysis } from '../server/desk/journal-store.mjs';
 
-const { compareParams, runRule, ruleReport, comparisonCsv, toCsv } = await import('../src/desk/backtest.ts');
+const { compareParams, runRule, ruleReport, comparisonCsv, toCsv, hitClock } = await import('../src/desk/backtest.ts');
 const { roundTrips } = await import('../src/desk/journal.ts');
 
 const R = expr => ({ version: PATTERN_VERSION, name: 't', trigger: 'every', expr });
@@ -69,14 +69,41 @@ test('report export: JSON and CSV with prices, ticks and value per contract (han
   assert.deepEqual(json.settings, { direction: 'long', exitAfterBars: 1, minGapBars: 1, trigger: 'every', outOfSampleFrom: '2026-10-06T14:02:00.000Z' });
   // 1 tick = 0.25 × 50 = 12.50 USD. Hit 1: entry 11 ticks (2.75), exit 12 (3.00), +1 tick; hit 2: 3.00 → 2.75, −1.
   assert.deepEqual(json.hits, [
-    { time: '2026-10-06T14:01:00.000Z', sample: 'in', entry: '2.75', exit: '3.00', ticks: 1, value: 12.5, mfeTicks: 2, maeTicks: 0 },
-    { time: '2026-10-06T14:02:00.000Z', sample: 'out', entry: '3.00', exit: '2.75', ticks: -1, value: -12.5, mfeTicks: 0, maeTicks: 2 },
+    { time: '2026-10-06T14:01:00.000Z', timeExchange: '2026-10-06 09:01:00', sample: 'in', entry: '2.75', exit: '3.00', ticks: 1, value: 12.5, mfeTicks: 2, maeTicks: 0 },
+    { time: '2026-10-06T14:02:00.000Z', timeExchange: '2026-10-06 09:02:00', sample: 'out', entry: '3.00', exit: '2.75', ticks: -1, value: -12.5, mfeTicks: 0, maeTicks: 2 },
   ]);
+  // Bar 4 also matches (close 13 > SMA 12) but exits at bar 5, the forming bar: left out and counted.
+  assert.equal(json.coverage.exitPending, 1);
+  assert.ok(json.flags.includes('1 matching bar(s) left out: the exit bar (1 bar(s) later) is not complete yet. Statistics count only hits with a completed exit bar.'));
   assert.deepEqual([json.results.inSample.hits, json.results.inSample.totalValue, json.results.outOfSample.hits, json.results.outOfSample.totalValue], [1, 12.5, 1, -12.5]);
-  assert.equal(csv, 'time_utc,sample,entry,exit,ticks,value_per_contract_USD,mfe_ticks,mae_ticks\r\n2026-10-06T14:01:00.000Z,in,2.75,3.00,1,12.5,2,0\r\n2026-10-06T14:02:00.000Z,out,3.00,2.75,-1,-12.5,0,2\r\n');
+  assert.equal(csv, 'time_utc,time_exchange,sample,entry,exit,ticks,value_per_contract_USD,mfe_ticks,mae_ticks\r\n2026-10-06T14:01:00.000Z,2026-10-06 09:01:00,in,2.75,3.00,1,12.5,2,0\r\n2026-10-06T14:02:00.000Z,2026-10-06 09:02:00,out,3.00,2.75,-1,-12.5,0,2\r\n');
   // Unknown contract value: values left empty, never 0.
-  assert.equal(ruleReport(above(2), run, opts, { ...meta, pointValue: null, currency: null }).csv.split('\r\n')[1], '2026-10-06T14:01:00.000Z,in,2.75,3.00,1,,2,0');
+  assert.equal(ruleReport(above(2), run, opts, { ...meta, pointValue: null, currency: null }).csv.split('\r\n')[1], '2026-10-06T14:01:00.000Z,2026-10-06 09:01:00,in,2.75,3.00,1,,2,0');
   assert.equal(toCsv([['a"b', 'c\nd', 'e']]), '"a""b","c\nd",e\r\n');
+});
+
+test('hit times after 18:00 exchange time keep the exchange date: hit table, CSV and JSON agree (hand-worked)', () => {
+  // October 11, 2026 is in US daylight time (CDT = UTC−5; DST ends Nov 1) and in CEST (UTC+2; ends Oct 25).
+  // 00:00 UTC Oct 12 is 19:00 CT on Oct 11 — the acceptance case that read "19:00:00 10-12".
+  assert.equal(hitClock(Date.UTC(2026, 9, 12, 0, 0) * 1000, 'CME'), '19:00:00 10-11');
+  assert.equal(hitClock(Date.UTC(2026, 9, 12, 4, 59, 30) * 1000, 'CME'), '23:59:30 10-11'); // last half-minute before CT midnight
+  assert.equal(hitClock(Date.UTC(2026, 9, 12, 5, 0) * 1000, 'CME'), '00:00:00 10-12');
+  assert.equal(hitClock(Date.UTC(2026, 11, 1, 1, 30) * 1000, 'CME'), '19:30:00 11-30'); // standard time: CST = UTC−6
+  assert.equal(hitClock(Date.UTC(2026, 9, 11, 23, 30) * 1000, 'EUREX'), '01:30:00 10-12'); // Berlin is ahead of UTC
+  // Bars 23:58, 23:59 UTC Oct 11, 00:00 … 00:03 UTC Oct 12 (00:03 forming); closes 10, 11, 12, 11, 13, 14 as above.
+  const T1 = Date.UTC(2026, 9, 11, 23, 58) * 1000;
+  const late = [10, 11, 12, 11, 13, 14].map((c, i) => ({ ...bar(i, c), start: T1 + i * M, end: T1 + i * M + 59e6 }));
+  const run = runRule(above(2), late, ctx, opts);
+  const meta = { symbol: 'ESZ6', market: 'sim|CME:ESZ6', exchange: 'CME', tickSize: 0.25, pointValue: 50, currency: 'USD', priceDecimals: 2, spec: '1m', ruleName: 'Above SMA', ruleId: null, revision: null, generatedAt: Date.UTC(2026, 9, 12) };
+  const { json, csv } = ruleReport(above(2), run, opts, meta);
+  // Hits at bars 1 (23:59 UTC = 18:59 CT) and 2 (00:00 UTC Oct 12 = 19:00 CT Oct 11); both dated Oct 11 on the exchange clock.
+  assert.deepEqual(run.all.hits.map(h => hitClock(h.time, 'CME')), ['18:59:00 10-11', '19:00:00 10-11']);
+  assert.deepEqual(json.hits.map(h => [h.time, h.timeExchange]), [['2026-10-11T23:59:00.000Z', '2026-10-11 18:59:00'], ['2026-10-12T00:00:00.000Z', '2026-10-11 19:00:00']]);
+  assert.equal(json.instrument.exchangeTimeZone, 'America/Chicago');
+  assert.equal(csv, 'time_utc,time_exchange,sample,entry,exit,ticks,value_per_contract_USD,mfe_ticks,mae_ticks\r\n' +
+    '2026-10-11T23:59:00.000Z,2026-10-11 18:59:00,all,2.75,3.00,1,12.5,2,0\r\n2026-10-12T00:00:00.000Z,2026-10-11 19:00:00,all,3.00,2.75,-1,-12.5,0,2\r\n');
+  // The same hits on a EUREX market use the Berlin clock (01:59 / 02:00 CEST Oct 12).
+  assert.deepEqual(ruleReport(above(2), run, opts, { ...meta, exchange: 'EUREX' }).json.hits.map(h => h.timeExchange), ['2026-10-12 01:59:00', '2026-10-12 02:00:00']);
 });
 
 const record = (over = {}) => ({ rule: { id: 'r1', name: 'Above SMA', revision: 3, reads: 'close > SMA 2' }, market: 'sim|CME:ESZ6', symbol: 'ESZ6', bars: '1m', direction: 1, horizon: 1, splitUs: null, tickSize: 0.25, pointValue: 50, currency: 'USD',

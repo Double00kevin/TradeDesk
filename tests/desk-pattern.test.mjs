@@ -221,3 +221,24 @@ test('rule run: forward returns with an in-sample / out-of-sample split, and fla
   assert.ok(flagged.flags.some(f => /1 history bar\(s\) have no aggressor sides/.test(f)), flagged.flags.join(' | '));
   assert.equal(flagged.unavailable, 1);
 });
+
+test('rule run: matching bars whose exit bar is not complete are left out of the statistics and counted in the results', () => {
+  // Same bars: complete 0–5 (closes 9, 12, 11, 12, 14, 13), bar 6 forming. close > open matches bars 1, 3 and 4.
+  const bs = [[10, 9], [11, 12], [12, 11], [11, 12], [13, 14], [14, 13], [15, 15]].map(([o, c], i) => bar(T0 + i * M, o, Math.max(o, c) + 1, Math.min(o, c) - 1, c));
+  const rule = R(cmp('>', F('close'), F('open'))), run = horizon => runRule(rule, bs, { sessionOf: () => 1 }, { direction: 1, horizon, minGap: 1 });
+  const pending = r => r.flags.filter(f => /left out: the exit bar/.test(f));
+  // Exit after 1 bar: every exit (bars 2, 4, 5) is complete — nothing left out, no note.
+  const h1 = run(1);
+  assert.deepEqual([h1.all.count, h1.exitPending, pending(h1).length], [3, 0, 0]);
+  // Exit after 2 bars: 1 → bar 3 (12 − 12 = 0), 3 → bar 5 (13 − 12 = +1); 4 → bar 6 is still forming: left out.
+  const h2 = run(2);
+  assert.deepEqual(h2.all.hits.map(h => [h.index, h.exit, h.ret]), [[1, 12, 0], [3, 13, 1]]);
+  assert.equal(h2.exitPending, 1);
+  assert.deepEqual(pending(h2), ['1 matching bar(s) left out: the exit bar (2 bar(s) later) is not complete yet. Statistics count only hits with a completed exit bar.']);
+  // Exit after 3 bars (the acceptance case: the latest hit vanished): only 1 → bar 4 (14 − 12 = +2) remains; 3 and 4 are left out.
+  const h3 = run(3);
+  assert.deepEqual([h3.all.count, h3.all.total, h3.exitPending], [1, 2, 2]);
+  assert.match(pending(h3)[0], /^2 matching bar\(s\) left out: the exit bar \(3 bar\(s\) later\)/);
+  // The statistics rule is unchanged: the counted hits are exactly those with a complete exit bar.
+  assert.equal(h3.all.count + h3.exitPending, h1.all.count);
+});

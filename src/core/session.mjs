@@ -36,6 +36,13 @@ export function localToUtc(year, month, day, hour, minute, zone) {
   for (let i = 0; i < 3; i++) guess = Date.UTC(year, month - 1, day, hour, minute) - zoneOffset(guess, zone) * 60000;
   return guess;
 }
+/** Zone of the desk's "exchange" clock (tape, Pattern Builder hits and reports): Berlin for EUREX, otherwise Chicago. */
+export const clockZone = exchange => exchange === 'EUREX' ? 'Europe/Berlin' : 'America/Chicago';
+/** Wall-clock date and time of UTC ms `ms` in `zone`, as 'YYYY-MM-DD HH:MM:SS' (seconds truncated). */
+export function wallClock(ms, zone) {
+  const p = parts(ms, zone), d = n => String(n).padStart(2, '0');
+  return p.year + '-' + d(p.month) + '-' + d(p.day) + ' ' + d(p.hour) + ':' + d(p.minute) + ':' + d(p.second);
+}
 /**
  * Start (UTC ms) of the trading session containing `ms` for the exchange. The result is the same for every instant of one
  * UTC minute (sessions open on whole minutes and zone offsets are whole minutes), and timestamps mostly arrive in time

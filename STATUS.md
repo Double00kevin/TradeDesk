@@ -57,7 +57,19 @@
 | Profile levels | PASS — session POC/VA as above; nodes HVN 7856.25, LVN 7857.75, HVN 7858.50, LVN 7860.25, HVN 7864.00, LVN 7873.75, HVN 7878.25 match the documented rule exactly; naked levels correctly absent (no completed session loaded). Developing POC per bar drawn, not numerically checked. |
 | Deep Delta in Pattern Builder | PASS — 30 m, prints ≥ 20, net delta > 50: hits 19:00, 00:30, 03:00, 06:00, 08:30, 10:30 match; unknown-side note (1 bar, 109) matches. |
 
-**Defects for the first fix batch:** (1) Pattern Builder hit table shows exchange-clock time with the UTC date (`backtest-panel.ts` line 251: `toISOString().slice(5,10)`), so the Oct 11 19:00 CT hit reads "19:00:00 10-12"; check the CSV export for the same. (2) A hit whose exit bar has not completed is dropped silently (with exit after 3 bars the 10:30 hit vanished; with 1 bar it appears); the results should say how many hits were left out and why. (3) Docs: `docs/DASHBOARD_DESIGN.md` line 1520 still describes single-bin value-area growth with lower ties; the code and STUDIES use price pairs, upper pair on a tie.
+**First fix batch — the three gate defects (October 17, branch `fix/oct17-acceptance-defects`, not merged; Kevin reviews).**
+- **Changes.**
+  - (1) The hit table's date now uses the exchange clock's zone, the same as its time (`hitClock`; the Oct 11 19:00 CT hit reads "19:00:00 10-11"). The CSV and JSON already used UTC for both the date and the time; they now also have exchange-time columns (`time_exchange`, `timeExchange`, `exchangeTimeZone`). The zone choice moved to `clockZone` in `session.mjs`, and the tape clock uses it too, so the tape is unchanged.
+  - (2) The statistics rule is unchanged. A matching bar whose exit bar is not complete yet is still left out, but it is now counted (`exitPending`), stated as a result flag, and given in the JSON coverage.
+  - (3) `docs/DASHBOARD_DESIGN.md` now describes the value area as `finishProfile` grows it: by price pairs, the upper pair on a tie. The calculation is unchanged.
+- **Checks run.**
+  - `npm run typecheck`: 0. `npm run build`: 0.
+  - `node --test` on the four `desk-pattern*` files: 30/30. Both new tests use hand-worked values: hits at 18:59 and 19:00 CT on Oct 11, plus CT midnight, CST, and EUREX; and exits after 1, 2 and 3 bars.
+  - Also run, because they use the report or the session module: `desk-causal`, `desk-replay-rewind`, `desk-run-provenance`, `desk-session-start-cache` and `desk-tpo-session`: 27/27.
+- **Limits.**
+  - Offline only: the fix was not re-checked on the installed desk or in a browser.
+  - The CSV gained a column after `time_utc`, so column positions shift.
+  - The design doc's "report overshoot" for the value area is still not shown by the desk.
 
 **Not covered by this pass:** final look on Kevin's monitors (the browser pane is narrow; layout was checked at reduced size); IB ETH anchor and developing/incomplete states; TPO letters vs blocks and TPO≈ mode; VP-LAY delta/each-session modes; multi-session scopes on real data; the pending profile-scopes package review. Observation: the desk's native `prompt()` dialogs (Save workspace as, template name, custom bar type) are suppressed in the Claude browser pane; they work in a normal browser.
 

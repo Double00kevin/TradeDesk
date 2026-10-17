@@ -4,6 +4,7 @@
 import { h, icon, dialog, form } from '../ui';
 import { theme, rgba } from '../theme';
 import { formatTick, formatVolume } from '../../core/instrument.mjs';
+import { clockZone } from '../../core/session.mjs';
 import { marketBinding, frameLoop } from './market-panel';
 import { renderInfo, type RenderInfo } from '../render-info';
 import type { DeskContext } from '../context';
@@ -63,7 +64,7 @@ export function createTapePanel(ctx: DeskContext, state: any, doc: Document, tit
 
 const fmt = new Map<string, Intl.DateTimeFormat>();
 export function clock(ms: number, zone: string, exchange: string) {
-  const tz = zone === 'UTC' ? 'UTC' : zone === 'local' ? undefined : exchange === 'EUREX' ? 'Europe/Berlin' : 'America/Chicago';
+  const tz = zone === 'UTC' ? 'UTC' : zone === 'local' ? undefined : clockZone(exchange);
   const key = tz || 'local'; let f = fmt.get(key);
   if (!f) fmt.set(key, f = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }));
   return f.format(new Date(ms)) + '.' + String(Math.floor(ms % 1000)).padStart(3, '0');

@@ -9,10 +9,9 @@ import { formatTick } from '../../core/instrument.mjs';
 import { segmentStart } from '../../core/session.mjs';
 import { marketBinding } from './market-panel';
 import { BarBuilder, historyBars, parseSpec, type Bar } from '../bars';
-import { captureRun, finishRun, replayRewound, RunGate, snapshotReport, snapshotCompare, snapshotRecord, comparisonCsv, type RunSnapshot, type RunRequest, type RuleRunOptions, type ScanResult, type Variant } from '../backtest';
+import { captureRun, finishRun, replayRewound, RunGate, hitClock, snapshotReport, snapshotCompare, snapshotRecord, comparisonCsv, type RunSnapshot, type RunRequest, type RuleRunOptions, type ScanResult, type Variant } from '../backtest';
 import { PATTERN_VERSION, migrateConditions, describeNode, paramTargets } from '../../core/pattern.mjs';
 import { patternEditor, newGroup } from './pattern-editor';
-import { clock } from './tape-panel';
 import type { DeskContext } from '../context';
 import type { MarketStore } from '../store';
 import type { Panel } from './panel';
@@ -248,7 +247,7 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
       h('div', { class: 'pb-stats-row', doc }, statsTable('All', r.all, money), statsTable('In-sample', r.inSample, money), statsTable('Out-of-sample', r.outSample, money)),
       ...(r.flags.length ? [h('ul', { class: 'pb-flags', doc }, ...r.flags.map(f => h('li', { class: /hindsight|not reliable|unavailable/.test(f) ? 'warn' : 'dim', doc }, f)))] : []),
       h('table', { class: 'grid', doc }, h('tr', { doc }, ...['Time', 'Sample', 'Entry', 'Exit', 'Ticks', 'MFE', 'MAE'].map(x => h('th', { doc }, x))),
-        ...r.all.hits.slice().reverse().slice(0, 500).map(x => h('tr', { doc }, h('td', { doc }, clock(x.time / 1000, 'exchange', inst.exchange).slice(0, 8) + ' ' + new Date(x.time / 1000).toISOString().slice(5, 10)),
+        ...r.all.hits.slice().reverse().slice(0, 500).map(x => h('tr', { doc }, h('td', { doc }, hitClock(x.time, inst.exchange)),
           h('td', { class: 'dim', doc }, r.splitUs == null ? '' : x.time < r.splitUs ? 'in' : 'out'), h('td', { doc }, formatTick(inst, x.entry)), h('td', { doc }, formatTick(inst, x.exit)),
           h('td', { doc, style: { color: x.ret > 0 ? t.candleUp : x.ret < 0 ? t.candleDown : '' } }, (x.ret > 0 ? '+' : '') + x.ret), h('td', { doc }, String(x.mfe)), h('td', { doc }, String(x.mae))))));
     drawEquity(); publish(); renderCompare(); renderStale();
