@@ -921,7 +921,8 @@ export class Chart {
     const key = 'vprofiles_' + id.replace(/[^a-zA-Z0-9]/g, '_');
     this.layoutGeom = this.layoutGeom.filter(g => g.id !== id);
     const common = set.scale === 'common' ? variantMax(v.rows, set.variant) : 0, base = set.color || t.profileVolume, toLeft = set.placement !== 'start';
-    const shown = v.profiles.map((d, i) => [d, i] as const).filter(([d]) => !(d.last < a || d.first > b));
+    // At the right edge a profile does not sit at its bars, so it stays drawn when they are scrolled out of view.
+    const shown = v.profiles.map((d, i) => [d, i] as const).filter(([d]) => set.placement === 'right' || !(d.last < a || d.first > b));
     shown.forEach(([d, i], k) => {
       const xs = this.x(d.first) - half, xe = this.x(d.last) + half, span = xe - xs;
       let x0: number, w: number;

@@ -161,6 +161,8 @@ export function datesLayout(sessions: SessionProfile[], s: LayoutSettings, dateO
   const missing = dates.filter(d => !found.has(d));
   if (missing.length) notes.push({ level: 'warn', text: 'not in the loaded data: ' + missing.join(', ') + ' (load more history days, or no session that day)' });
   if (!chosen.length) return { profiles: [] as DrawnProfile[], notes };
+  // At most 50 sessions (the last-N layouts' limit); with the RTH split a date has up to three segments, so 50 dates can exceed it.
+  if (chosen.length > 50) notes.push({ level: 'warn', text: 'dates: ' + chosen.length + ' sessions chosen (with the RTH split a date has up to three): only the newest 50 are used, from ' + label(chosen[chosen.length - 50].startUs) });
   // The same session profiles and composite rule as the last-N layouts.
   const r = profileLayout(chosen, { ...s, layout: s.combine ? 'composite' : 'multiple', sessions: Math.min(50, chosen.length) }, label);
   return { profiles: r.profiles, notes: [...notes, ...r.notes.filter(n => !n.text.startsWith('only '))] };
