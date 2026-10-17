@@ -4,7 +4,7 @@ import { defaultTpoSettings, type TpoSettings } from '../tpo';
 export type FootprintMode = 'bidask' | 'delta' | 'volume' | 'profile';
 export type ChartStyle = 'candles' | 'footprint' | 'bars' | 'line' | 'heatmap';
 export type PaneStudy = 'volume' | 'delta' | 'cvd' | 'trades' | 'deltaPct' | 'speed' | 'spread' | `study:${string}`;
-export type ProfileColumn = 'session' | 'visible' | 'delta' | 'book' | 'tpo' | 'htf' | 'gex';
+export type ProfileColumn = 'session' | 'visible' | 'delta' | 'book' | 'tpo' | 'htf' | 'gex' | 'layouts';
 export type DrawingType = 'hline' | 'hray' | 'trend' | 'ray' | 'vline' | 'rect' | 'fib' | 'text' | 'measure' | 'vprange';
 
 export type Drawing = {

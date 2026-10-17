@@ -16,10 +16,10 @@ import { H13, HOUR, A, B, temp, recordLines, recordSimulated, allLines, deskFor,
 const { BarBuilder } = await import('../src/desk/bars.ts');
 const { MarketStore } = await import('../src/desk/store.ts');
 const studies = await import('../src/desk/studies.ts');
-const { computeTpo, tpoDigest, newestSessionBars, tpoValueArea, tpoSplit, tpoSplitDigest, tpoSessionProfile, tpoScopeProfile } = await import('../src/desk/tpo.ts');
+const { computeTpo, tpoDigest, newestSessionBars, tpoValueArea, tpoSplit, tpoSplitDigest, tpoSessionProfile, tpoScopeProfile, tpoNakedPocs, tpoIb, lastObservationUs } = await import('../src/desk/tpo.ts');
 const { anchorText } = await import('../src/core/vwap.mjs');
 const { sessionLevels, nakedLevels, volumeNodes, levelsDigest } = await import('../src/desk/levels.ts');
-const { profileLayout, rangesLayout, swingsLayout, layoutDigest, defaultLayoutSettings } = await import('../src/desk/profiles.ts');
+const { profileLayout, rangesLayout, swingsLayout, layoutDigest, defaultLayoutSettings, layoutLevels } = await import('../src/desk/profiles.ts');
 const { tpoLevels, tpoLoadedFrom } = await import('../src/desk/tpo.ts');
 const { computeIb, ibDigest, ibExtensions, ibExtensionsDigest } = await import('../src/desk/ib.ts');
 /** The Initial Balance with its range extensions (×0.5, 1, 2), as the chart draws them. */
@@ -59,7 +59,14 @@ function tpoOf(bars, store, spec) {
   const scoped = (session, scope, extra = {}) => { const x = tpoScopeProfile(bars, { session, exchange: ex, sessionOpenUs: us => segmentStart(ex, us / 1000) * 1000, periodMinutes: 30, tape: store.tape, barSeconds: o.barSeconds, scope, ...extra });
     return { scope: x.scope, window: x.window, all: withVa(x.result), units: x.units.map(u => ({ label: u.label, window: u.window, ...withVa(u.result) })) }; };
   const scopes = ['eth', 'rth'].flatMap(s => [scoped(s, 'previous'), scoped(s, 'multiple', { sessions: 2 }), scoped(s, 'composite', { sessions: 2 }), scoped(s, 'custom', custom)]);
-  return [withVa(computeTpo(own, { ...o, periodMinutes: 30 })), withVa(computeTpo(own, { ...o, periodMinutes: 7, source: 'range' })), { ...withVa(rth.result), window: rth.window }, scopes];
+  // A custom daily window inside the recording (08:20–09:40 exchange time), its previous window; naked TPO POCs of every
+  // session filter (the custom window completes during the recording); the initial balance on the RTH and custom profiles.
+  const cw = { windowFrom: anchorText(H13 + 20 * 60e6, ex).slice(11, 16), windowTo: anchorText(H13 + 100 * 60e6, ex).slice(11, 16) };
+  scopes.push(scoped('custom', 'current', cw), scoped('custom', 'previous', cw));
+  const base = { exchange: ex, sessionOpenUs: us => segmentStart(ex, us / 1000) * 1000, periodMinutes: 30, tape: store.tape, barSeconds: o.barSeconds, ...cw }, at = lastObservationUs(bars[bars.length - 1]);
+  const naked = ['eth', 'rth', 'custom'].map(session => { const r = tpoNakedPocs(bars, { ...base, session, max: 3 }); return { levels: r.levels, notes: r.notes.map(n => n.text) }; });
+  const ib = ['rth', 'custom'].map(session => { const sc = tpoScopeProfile(bars, { ...base, session }); return tpoIb(sc.units[0], 2, at); });
+  return [withVa(computeTpo(own, { ...o, periodMinutes: 30 })), withVa(computeTpo(own, { ...o, periodMinutes: 7, source: 'range' })), { ...withVa(rth.result), window: rth.window }, scopes, { naked, ib }];
 }
 /** Profile levels (developing POC / VA, naked POC / VA, current-session nodes) at the ETH and RTH-split resets; TPO levels of the RTH profile. */
 function levelsOf(bars, store) {
@@ -76,7 +83,13 @@ function levelsOf(bars, store) {
   const text = [[15, 50], [40, 95], [110, 170]].map(([a, b]) => anchorText(H13 + a * 60e6, ex) + ' → ' + anchorText(H13 + b * 60e6, ex)).join('; ');
   const scopes = [false, true].map(combine => layoutDigest(rangesLayout(bars, { ...defaultLayoutSettings(), layout: 'ranges', ranges: text, combine, variant: 'bidask' }, { exchange: ex, tape: store.tape, loadedFromUs: lf, fmt: us => anchorText(us, ex) })));
   scopes.push(layoutDigest(swingsLayout(bars, { ...defaultLayoutSettings(), layout: 'swings', reversal: 4, sessions: 4 })));
-  return { lv, layouts, scopes, tpo: { runs: t.runs, poorHigh: t.poorHigh, poorLow: t.poorLow, untraded: t.untraded } };
+  // Levels on drawn profiles (naked POC / VAH / VAL of complete ones, nodes): RTH-split sessions, each typed range, swing legs.
+  const seg = us => segmentStart(ex, us / 1000, 'rth'), lvOpts = { naked: true, kinds: ['poc', 'vah', 'val'], nodes: { smooth: 1, minPct: 5 }, tape: store.tape, segmentOf: seg };
+  const ss = sessionLevels(bars, { segmentOf: seg, keyUs: 1000, tape: store.tape, loadedFromUs: lf, developing: false }).sessions;
+  const scopeLevels = [profileLayout(ss, { ...defaultLayoutSettings(), layout: 'multiple', sessions: 3 }).profiles,
+    rangesLayout(bars, { ...defaultLayoutSettings(), layout: 'ranges', ranges: text }, { exchange: ex, tape: store.tape, loadedFromUs: lf, fmt: us => anchorText(us, ex) }).profiles,
+    swingsLayout(bars, { ...defaultLayoutSettings(), layout: 'swings', reversal: 4, sessions: 4 }).profiles].map(ps => layoutLevels(bars, ps, lvOpts));
+  return { lv, layouts, scopes, scopeLevels, tpo: { runs: t.runs, poorHigh: t.poorHigh, poorLow: t.poorLow, untraded: t.untraded, high: t.high, low: t.low, ledges: t.ledges } };
 }
 const storeOf = (desk, r, i) => { const m = desk.markets.get(r.ids[i]); const s = new MarketStore(r.ids[i]); s.snapshot({ source: m.source, ...JSON.parse(JSON.stringify(m.snapshot())) }); return s; };
 
@@ -107,6 +120,11 @@ test('state at replay clock C equals the state from a recording ending at C — 
         if (C > H13 + HOUR) assert.ok(pl.lv[0].developing.some(d => d[0] !== null) && pl.lv[1].sessions.length >= 2, 'profile levels have data at ' + C);
         if (C > H13 + HOUR) assert.ok(pl.layouts[1][1].profiles.length >= 2 && pl.layouts[0][2].profiles[0].total > 0, 'profile layouts have data at ' + C);
         if (C > H13 + HOUR) assert.ok(pl.scopes[0].profiles.length >= 2 && pl.scopes[1].profiles[0].total > 0 && pl.scopes[2].profiles.length >= 1, 'profile scopes have data at ' + C);
+        // After the first typed range ends (H13 + 50 min) its naked levels exist; after the custom window ends (H13 + 100 min) its naked
+        // TPO POC and its IB exist — so the comparison above covers them.
+        if (C > H13 + HOUR) assert.ok(pl.scopeLevels[1].levels[0].naked.length === 3 && sc[8].all.rows.length > 0, 'scope levels and the custom window have data at ' + C);
+        const extra = x['{"kind":"time","seconds":60}'].tpo[4];
+        if (C > H13 + 2 * HOUR) assert.ok(extra.naked[2].levels.length >= 1 && extra.ib[1].ib && extra.ib[1].ib.status === 'completed', 'naked TPO POC and IB of the custom window at ' + C);
       }
       // Substance: there is data, and some of it was corrected, by C (except at the earliest clocks).
       const es = d1.markets.get(o1.ids[0]); assert.ok(es.tape.length > 100);

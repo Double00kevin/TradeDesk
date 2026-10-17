@@ -28,12 +28,19 @@
 //    - swings: legs between the Zig Zag study's confirmed swings (studylib zigzag, the same definition charts and rules
 //      use): a leg holds the bars after one swing bar up to and including the next swing bar (whole bars); the newest
 //      leg, after the last confirmed swing, is still developing. The last N legs are drawn.
-//  * Placement: from the profile's first bar to the right (default), ending at its last bar (growing left), or at the
-//    chart's right edge.
+//  * Placement: from the profile's first bar to the right (default), ending at its last bar (growing left), at the
+//    chart's right edge, or in the chart's fixed profile column (the VP-LAY column beside the price axis).
+//  * Ratio / imbalance variants (display only): ratio = the larger aggressor side ÷ the smaller per display row, drawn
+//    toward the larger side up to a cap (rowRatio); imbalances = the footprint's diagonal rule (core/orderflow.mjs
+//    imbalances, the same function) on the display rows (rowImbalances). Unknown-side volume is in neither.
+//  * Levels on every layout (layoutLevels): each drawn profile's POC / VAH / VAL; naked POC (and VAH / VAL) of each
+//    complete profile until the first trade at the price after the profile's end (levels.ts firstTouch — the profile
+//    levels' touch rule; the end per scope is the profile's `boundary`); volume nodes (levels.ts volumeNodes) per profile.
 
 import { finishProfile, profile as barsVolumeProfile, type Profile } from './studies';
 import { groupRows, parseRange, MAX_RANGES } from './composite';
-import { sessionLevels, type SessionProfile } from './levels';
+import { sessionLevels, firstTouch, timeBoundary, sessionBoundary, barBoundary, volumeNodes, type SessionProfile, type NakedKind, type VolumeNode, type TouchBoundary } from './levels';
+import { imbalances } from '../core/orderflow.mjs';
 import { computeStudy } from '../core/studylib.mjs';
 import type { Bar } from './bars';
 import type { Tape } from '../core/tape.mjs';
@@ -41,15 +48,20 @@ import { lastObservationUs } from './tpo';
 
 export const LAYOUTS_VERSION = 1;
 export type ProfileLayout = 'latest' | 'multiple' | 'composite' | 'dates' | 'ranges' | 'visible' | 'swings';
-export type ProfileVariant = 'volume' | 'bid' | 'ask' | 'bidask' | 'delta';
-export type Placement = 'start' | 'end' | 'right';
+export type ProfileVariant = 'volume' | 'bid' | 'ask' | 'bidask' | 'delta' | 'ratio' | 'imbalance';
+export type Placement = 'start' | 'end' | 'right' | 'column';
 export type LayoutSettings = { layout: ProfileLayout; sessions: number; variant: ProfileVariant; scale: 'each' | 'common'; width: number; rowTicks: number; vaPercent: number; pocVa: boolean; color: string;
   /** dates: trading dates (YYYY-MM-DD, comma-separated); ranges: "from → to" pairs (exchange time), semicolon-separated; combine them into one profile. */
   dates: string; ranges: string; combine: boolean;
   /** swings: the Zig Zag reversal (ticks) that confirms a swing; placement of every profile. */
-  reversal: number; placement: Placement };
-export const defaultLayoutSettings = (): LayoutSettings => ({ layout: 'multiple', sessions: 5, variant: 'volume', scale: 'each', width: 0.6, rowTicks: 1, vaPercent: 70, pocVa: true, color: '', dates: '', ranges: '', combine: false, reversal: 20, placement: 'start' });
-const LAYOUTS = ['latest', 'multiple', 'composite', 'dates', 'ranges', 'visible', 'swings'], VARIANTS = ['volume', 'bid', 'ask', 'bidask', 'delta'], PLACEMENTS = ['start', 'end', 'right'];
+  reversal: number; placement: Placement;
+  /** ratio: the length at which a ratio bar is full; imbalances: ratio, minimum volume and stacked rows (the footprint rule's inputs). */
+  ratioCap: number; imbRatio: number; imbMin: number; imbStack: number;
+  /** Levels on every drawn profile: naked POC (and VAH / VAL), levels already traded again shown, volume nodes with their smoothing / prominence. */
+  naked: boolean; nakedVa: boolean; touched: boolean; nodes: boolean; smooth: number; minPct: number };
+export const defaultLayoutSettings = (): LayoutSettings => ({ layout: 'multiple', sessions: 5, variant: 'volume', scale: 'each', width: 0.6, rowTicks: 1, vaPercent: 70, pocVa: true, color: '', dates: '', ranges: '', combine: false, reversal: 20, placement: 'start',
+  ratioCap: 4, imbRatio: 3, imbMin: 5, imbStack: 3, naked: false, nakedVa: false, touched: false, nodes: false, smooth: 2, minPct: 10 });
+const LAYOUTS = ['latest', 'multiple', 'composite', 'dates', 'ranges', 'visible', 'swings'], VARIANTS = ['volume', 'bid', 'ask', 'bidask', 'delta', 'ratio', 'imbalance'], PLACEMENTS = ['start', 'end', 'right', 'column'];
 export const MAX_DATES = 50;
 /** Settings from a saved study: anything malformed is reported and replaced by the default (never guessed). */
 export function readLayoutSettings(x: any): { settings: LayoutSettings; problems: string[] } {
@@ -69,6 +81,13 @@ export function readLayoutSettings(x: any): { settings: LayoutSettings; problems
   if (x.combine !== undefined) { if (typeof x.combine === 'boolean') s.combine = x.combine; else problems.push('session profiles: combine must be on or off: off used'); }
   if (x.reversal !== undefined) { const n = Number(x.reversal); if (Number.isInteger(n) && n >= 1 && n <= 100000) s.reversal = n; else problems.push('session profiles: swing reversal must be a whole number of ticks 1–100000: 20 used'); }
   if (x.placement !== undefined) { if (PLACEMENTS.includes(x.placement)) s.placement = x.placement; else problems.push('session profiles: unknown placement ' + JSON.stringify(x.placement) + ': start used'); }
+  // Ratio / imbalance inputs and levels (added later: absent in older saved studies → the defaults, silently).
+  const num = (k: 'ratioCap' | 'imbRatio' | 'imbMin' | 'imbStack' | 'smooth' | 'minPct', lo: number, hi: number, whole: boolean, what: string) => {
+    if (x[k] === undefined) return; const n = Number(x[k]);
+    if (Number.isFinite(n) && n >= lo && n <= hi && (!whole || Number.isInteger(n))) s[k] = n; else problems.push('session profiles: ' + what + ' must be ' + (whole ? 'a whole number ' : '') + lo + '–' + hi + ': ' + s[k] + ' used'); };
+  num('ratioCap', 1.5, 20, false, 'ratio scale cap'); num('imbRatio', 1.1, 20, false, 'imbalance ratio'); num('imbMin', 0, 1e6, true, 'imbalance minimum volume'); num('imbStack', 2, 10, true, 'stacked imbalance rows');
+  num('smooth', 0, 20, true, 'node smoothing'); num('minPct', 1, 100, true, 'node prominence');
+  for (const k of ['naked', 'nakedVa', 'touched', 'nodes'] as const) if (x[k] !== undefined) { if (typeof x[k] === 'boolean') s[k] = x[k]; else problems.push('session profiles: ' + k + ' must be on or off: off used'); }
   return { settings: s, problems };
 }
 
@@ -106,6 +125,8 @@ export type DrawnProfile = {
   /** Still developing (holds the newest session), and whether its oldest session is only partly loaded. */
   developing: boolean; partial: boolean;
   notes: LayoutNote[];
+  /** Where the profile ends, for its naked levels: after its last session (reset key), at a time (a range's end), or after its last bar. */
+  boundary: { kind: 'session'; key: number } | { kind: 'time'; us: number } | { kind: 'bars' };
 };
 const sides = (p: Profile) => { let sell = 0, buy = 0, unknown = 0; for (const r of p.rows.values()) { sell += r[0]; buy += r[1]; unknown += r[2]; } return { sell, buy, unknown }; };
 
@@ -133,10 +154,10 @@ export function profileLayout(sessions: SessionProfile[], s: LayoutSettings, lab
       p = finishProfile(rows, total, va);
     }
     const sd = sides(p);
-    if (sd.unknown > 0 && s.variant !== 'volume') own.push({ level: 'info', text: sd.unknown + ' contracts have no aggressor side: in the total' + (s.variant === 'bidask' ? ' and shown as unknown' : '') + ', not in ' + (s.variant === 'bidask' ? 'bid or ask' : s.variant) });
+    if (sd.unknown > 0 && s.variant !== 'volume') own.push({ level: 'info', text: unknownText(sd.unknown, s.variant) });
     return { keys: list.map(x => x.key), startUs: list[0].startUs, first: list[0].first, last: list[list.length - 1].last, profile: p, ...sd,
       noPriceVolume: list.reduce((a, x) => a + x.unlocated, 0), unsplit: list.reduce((a, x) => a + x.unsplit, 0),
-      developing: list.some(x => !x.complete), partial: list[0].partial, notes: own };
+      developing: list.some(x => !x.complete), partial: list[0].partial, notes: own, boundary: { kind: 'session', key: list[list.length - 1].key } };
   };
   const profiles = s.layout === 'composite' ? [fromSessions(chosen)] : chosen.map(x => fromSessions([x]));
   if (s.layout === 'composite') notes.push({ level: 'info', text: 'composite of ' + chosen.length + ' session(s): ' + chosen.map(x => label(x.startUs)).join(', ') });
@@ -149,9 +170,12 @@ export function barsProfile(bars: Bar[], first: number, last: number, va: number
   const own = bars.slice(first, last + 1), p = barsVolumeProfile(own, va), sd = sides(p);
   let noPriceVolume = 0, noPrice = 0; for (const b of own) { let v = 0; for (const r of b.fp.values()) v += r[0] + r[1] + r[2]; if (b.volume > v) { noPrice++; noPriceVolume += b.volume - v; } }
   if (noPrice) notes.push({ level: 'warn', text: noPrice + ' bar(s) traded ' + noPriceVolume + ' contracts without price detail: not placed at any price' });
-  return { keys: [], startUs: own[0]?.start ?? 0, first, last, profile: p, ...sd, noPriceVolume, unsplit: 0, developing, partial: false, notes };
+  return { keys: [], startUs: own[0]?.start ?? 0, first, last, profile: p, ...sd, noPriceVolume, unsplit: 0, developing, partial: false, notes, boundary: { kind: 'bars' } };
 }
-const unknownNote = (d: DrawnProfile, v: ProfileVariant) => { if (d.unknown > 0 && v !== 'volume') d.notes.push({ level: 'info', text: d.unknown + ' contracts have no aggressor side: in the total' + (v === 'bidask' ? ' and shown as unknown' : '') + ', not in ' + (v === 'bidask' ? 'bid or ask' : v) }); };
+/** The note for volume without an aggressor side under a side variant (it is in the total, never in a side, delta, ratio or imbalance). */
+const unknownText = (n: number, v: ProfileVariant) => n + ' contracts have no aggressor side: in the total' + (v === 'bidask' || v === 'imbalance' ? ' and shown as unknown' : '') + ', not in '
+  + ({ bidask: 'bid or ask', imbalance: 'bid, ask or any imbalance', ratio: 'any ratio', delta: 'delta', bid: 'bid', ask: 'ask', volume: '' } as Record<ProfileVariant, string>)[v];
+const unknownNote = (d: DrawnProfile, v: ProfileVariant) => { if (d.unknown > 0 && v !== 'volume') d.notes.push({ level: 'info', text: unknownText(d.unknown, v) }); };
 
 /** Chosen trading dates (rules in the header): the sessions whose trading date is listed, each or combined. */
 export function datesLayout(sessions: SessionProfile[], s: LayoutSettings, dateOf: (startUs: number) => string, label: (startUs: number) => string = us => String(us)) {
@@ -207,7 +231,7 @@ export function rangesLayout(bars: Bar[], s: LayoutSettings, o: { exchange: stri
     if (inside.length === 1) p = inside[0].profile;
     else { const rows = new Map<number, [number, number, number]>(); let total = 0; for (const x of inside) for (const [t, r] of x.profile.rows) { let row = rows.get(t); if (!row) rows.set(t, row = [0, 0, 0]); row[0] += r[0]; row[1] += r[1]; row[2] += r[2]; total += r[0] + r[1] + r[2]; } p = finishProfile(rows, total, va); }
     const d: DrawnProfile = { keys: [], startUs: from, first: inside[0].first, last: inside[inside.length - 1].last, profile: p, ...sides(p), noPriceVolume: unlocated, unsplit,
-      developing: lastUs < to, partial: from < o.loadedFromUs, notes: own };
+      developing: lastUs < to, partial: from < o.loadedFromUs, notes: own, boundary: { kind: 'time', us: to } };
     unknownNote(d, s.variant); profiles.push(d);
   }
   return { profiles, notes };
@@ -244,6 +268,55 @@ export function variantMax(rows: VariantRow[][], v: ProfileVariant): number {
   let max = 0;
   for (const profile of rows) for (const row of profile) max = Math.max(max, Math.abs(variantValue(row, v)));
   return max;
+}
+
+/**
+ * A display row's aggressor ratio (rule in the header; docs/STUDIES.md "Ratio"): the larger side ÷ the smaller, toward the
+ * larger side; one-sided rows have no finite ratio (Infinity) and draw full; equal sides ratio 1 (nothing drawn); no side
+ * at all: null. len = the share of the half width drawn: min(1, (ratio − 1) ÷ (cap − 1)).
+ */
+export function rowRatio(r: { sell: number; buy: number }, cap = 4): { side: 'ask' | 'bid' | null; ratio: number | null; len: number } {
+  const { sell, buy } = r;
+  if (sell <= 0 && buy <= 0) return { side: null, ratio: null, len: 0 };
+  if (sell <= 0) return { side: 'ask', ratio: Infinity, len: 1 };
+  if (buy <= 0) return { side: 'bid', ratio: Infinity, len: 1 };
+  const ratio = Math.max(buy, sell) / Math.min(buy, sell), side = buy > sell ? 'ask' : sell > buy ? 'bid' : null;
+  return { side, ratio, len: side ? Math.min(1, (ratio - 1) / (Math.max(1.5, cap) - 1)) : 0 };
+}
+/**
+ * Diagonal imbalances on a profile's display rows (rule in the header): the footprint's own function (core/orderflow.mjs
+ * imbalances) over rows keyed by their low tick, one display row apart (step = row size). Returns the rows (by low tick).
+ */
+export function rowImbalances(rows: VariantRow[], rowTicks = 1, ratio = 3, minVolume = 5, stack = 3) {
+  const fp = new Map<number, number[]>(); for (const r of rows) fp.set(r.lo, [r.sell, r.buy, r.unknown]);
+  return imbalances(fp, ratio, minVolume, Math.max(1, rowTicks), stack) as { buy: Set<number>; sell: Set<number>; stackedBuy: [number, number][]; stackedSell: [number, number][] };
+}
+
+export type ProfileNaked = { kind: NakedKind; tick: number; touchedAt: number | null; byRange: boolean };
+export type ProfileLevels = { naked: ProfileNaked[]; nodes: VolumeNode[] };
+/**
+ * Levels on every drawn profile (rules in the header; docs/STUDIES.md "Levels on every layout"): naked POC (and VAH / VAL)
+ * of each complete profile until the first later trade at the price after its end (levels.ts firstTouch, the profile
+ * levels' touch rule), and its volume nodes (levels.ts volumeNodes). Developing profiles have no naked levels.
+ */
+export function layoutLevels(bars: Bar[], profiles: DrawnProfile[], o: { kinds?: NakedKind[]; naked?: boolean; nodes?: { smooth: number; minPct: number } | null; tape?: Tape | null; segmentOf: (us: number) => number }) {
+  const kinds = o.kinds ?? ['poc'], notes: LayoutNote[] = []; let unknown = 0, byRange = 0;
+  const out: ProfileLevels[] = profiles.map(d => {
+    const naked: ProfileNaked[] = [];
+    if (o.naked && !d.developing) {
+      const b: TouchBoundary = d.boundary.kind === 'session' ? sessionBoundary(d.boundary.key, o.segmentOf) : d.boundary.kind === 'time' ? timeBoundary(d.boundary.us) : barBoundary(d.last);
+      for (const kind of kinds) {
+        const tick = d.profile[kind]; if (tick === null) continue;
+        const t = firstTouch(bars, tick, d.last, b, o.tape); unknown += t.unknown; if (t.byRange) byRange++;
+        naked.push({ kind, tick, touchedAt: t.at, byRange: t.byRange });
+      }
+    }
+    return { naked, nodes: o.nodes ? volumeNodes(d.profile, o.nodes).nodes : [] };
+  });
+  if (unknown) notes.push({ level: 'info', text: unknown + ' check(s) against a history bar crossing a profile\'s end could not tell before from after: such a bar is not counted as revisiting a level' });
+  if (byRange) notes.push({ level: 'info', text: byRange + ' level(s) counted as traded again by a history bar\'s low–high range (its source sent no price detail for all of its volume): the exact price may not have traded' });
+  if (o.naked && profiles.length && profiles.every(d => d.developing)) notes.push({ level: 'info', text: 'naked levels: no complete profile yet (a developing profile has none)' });
+  return { levels: out, notes };
 }
 
 /** Comparable digest (tests, inspection hook). */

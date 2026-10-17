@@ -13,7 +13,7 @@ import type { Panel } from './panel';
 import { toTick, formatTick, formatVolume } from '../../core/instrument.mjs';
 import { anchorText } from '../../core/vwap.mjs';
 import { replayBadgeText } from './market-panel';
-import { readTpoSettings, tpoValueArea, TPO_MIN_PERIOD, TPO_MAX_PERIOD, TPO_VA_MIN, TPO_VA_MAX, TPO_MIN_WIDTH, TPO_MAX_WIDTH, TPO_MIN_SESSIONS, TPO_MAX_SESSIONS, TPO_MAX_PIECES, TPO_MIN_SINGLE, TPO_MAX_SINGLE } from '../tpo';
+import { readTpoSettings, tpoValueArea, TPO_MIN_PERIOD, TPO_MAX_PERIOD, TPO_VA_MIN, TPO_VA_MAX, TPO_MIN_WIDTH, TPO_MAX_WIDTH, TPO_MIN_SESSIONS, TPO_MAX_SESSIONS, TPO_MAX_PIECES, TPO_MIN_SINGLE, TPO_MAX_SINGLE, TPO_MIN_LEDGE, TPO_MAX_LEDGE, TPO_MAX_NAKED, TPO_MAX_IB_PERIODS, parseClock } from '../tpo';
 import { ibExactPrice, type IbTime } from '../ib';
 
 const SPECS = ['5s', '15s', '30s', '1m', '2m', '3m', '5m', '10m', '15m', '30m', '1h', '4h', '1D', '100T', '250T', '500T', '1000T', '500V', '1000V', '5000V', '4R', '8R', '16R', '4Rk', '8Rk', '500Δ', '1000Δ'];
@@ -60,7 +60,7 @@ function toggleStudy(c: ChartConfig, type: string, on: boolean, settings: Record
 }
 function toggleColumn(c: ChartConfig, column: any, on: boolean) {
   const others = c.profiles.filter(p => p.column !== column);
-  return on ? [...others, { column, width: column === 'book' ? 110 : column === 'tpo' ? 130 : 90 }] : others;
+  return on ? [...others, { column, width: column === 'book' ? 110 : column === 'tpo' ? 130 : column === 'layouts' ? 160 : 90 }] : others;
 }
 
 export function createChartPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
@@ -200,7 +200,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       { label: 'VWAP / CVD reset at RTH open', checked: c.sessionMode === 'rth', action: () => apply({ sessionMode: c.sessionMode === 'rth' ? 'eth' : 'rth' }) },
     ];
     const panes: MenuItem[] = (['volume', 'delta', 'cvd', 'trades', 'deltaPct', 'speed', 'spread'] as const).map(p => ({ label: { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed', spread: 'Bid/ask spread' }[p], checked: c.panes.some(x => x.study === p), action: () => apply({ panes: c.panes.some(x => x.study === p) ? c.panes.filter(x => x.study !== p) : [...c.panes, { study: p, height: 0.14 }] }) }));
-    const columns: MenuItem[] = (['session', 'visible', 'delta', 'book', 'tpo', 'htf', 'gex'] as const).map(p => ({ label: { session: 'Session volume profile', visible: 'Visible volume profile', delta: 'Delta profile', book: 'Resting liquidity (book)', tpo: 'TPO (market profile)', htf: 'Higher-timeframe candles', gex: 'Net GEX by strike' }[p], checked: c.profiles.some(x => x.column === p), action: () => apply({ profiles: toggleColumn(c, p, !c.profiles.some(x => x.column === p)) }) }));
+    const columns: MenuItem[] = (['session', 'visible', 'delta', 'book', 'tpo', 'layouts', 'htf', 'gex'] as const).map(p => ({ label: { session: 'Session volume profile', visible: 'Visible volume profile', delta: 'Delta profile', book: 'Resting liquidity (book)', tpo: 'TPO (market profile)', layouts: 'Session profiles (VP-LAY, studies placed in the column)', htf: 'Higher-timeframe candles', gex: 'Net GEX by strike' }[p], checked: c.profiles.some(x => x.column === p), action: () => apply({ profiles: toggleColumn(c, p, !c.profiles.some(x => x.column === p)) }) }));
     menu(anchor, [
       { label: 'Instrument…', action: () => symbolBtn.click() },
       { label: 'Studies', submenu: studies }, { label: 'Lower panes', submenu: panes }, { label: 'Profile columns', submenu: [...columns, { separator: true }, { label: 'TPO settings and coverage…', action: () => void tpoDialog() }] },
@@ -254,14 +254,20 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     const body = h('div', { doc }, list, h('div', { class: 'form-row', doc }, typeSel, add), h('p', { class: 'form-hint', doc }, 'Out-of-range numbers are clamped to the allowed range when saved.'));
     if (await dialog('Studies', body, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
     const problems = rows.filter(r => !r.removed && r.form).flatMap(r => studyFormProblems(r.study.type, r.form!.get(), watch?.store.inst.exchange));
-    apply({ studies: rows.filter(r => !r.removed).map(r => ({ ...r.study, enabled: r.enabled.checked, settings: r.form ? applyStudyForm(r.study.type, r.study.settings, r.form.get(), watch?.store.inst.exchange) : r.study.settings })) });
+    const studies = rows.filter(r => !r.removed).map(r => ({ ...r.study, enabled: r.enabled.checked, settings: r.form ? applyStudyForm(r.study.type, r.study.settings, r.form.get(), watch?.store.inst.exchange) : r.study.settings }));
+    // A session-profiles study placed in the fixed column turns the column on when it is off (stated).
+    const needColumn = studies.some(x => x.type === 'vprofiles' && x.enabled && x.settings.placement === 'column') && !chart.config.profiles.some(p => p.column === 'layouts');
+    apply({ studies, ...(needColumn ? { profiles: toggleColumn(chart.config, 'layouts', true) } : {}) });
+    if (needColumn) toast('Session profiles placed in the fixed column: the VP-LAY profile column is turned on (Profile columns)', 'info', doc);
     for (const p of problems) toast(p, /kept/.test(p) ? 'warn' : 'info', doc);
   }
   /** TPO column settings (saved with the chart) and the coverage notes of the session it shows. */
   async function tpoDialog() {
     const c = chart.config.tpo;
     const f = form([
-      { key: 'session', label: 'Session', type: 'select', options: [['eth', 'Whole session (ETH): periods from the session open'], ['rth', 'Regular hours only (RTH): periods from the RTH open']], hint: 'RTH uses the desk\'s exchange session table (no holiday or early-close calendar); before today\'s RTH opens, the previous trading day\'s RTH is shown. Applies to the profile, split columns, POC, value area, hover and notes.' },
+      { key: 'session', label: 'Session', type: 'select', options: [['eth', 'Whole session (ETH): periods from the session open'], ['rth', 'Regular hours only (RTH): periods from the RTH open'], ['custom', 'Custom daily window (below): periods from its open']], hint: 'RTH uses the desk\'s exchange session table (no holiday or early-close calendar); before today\'s RTH opens, the previous trading day\'s RTH is shown. A custom window is a daily exchange-time window on the same trading dates. Applies to the profile, split columns, POC, value area, hover and notes.' },
+      { key: 'windowFrom', label: 'Custom window from (HH:MM, exchange time)', type: 'text' },
+      { key: 'windowTo', label: 'Custom window to (HH:MM, exclusive)', type: 'text', hint: 'Per trading date: from < to is that calendar day; from > to starts the calendar day before (e.g. 18:00–02:00). A clock time skipped by DST is the time the clocks jump to; a repeated one its first occurrence (stated).' },
       { key: 'scope', label: 'Profile', type: 'select', options: [['current', 'Current session (or RTH window)'], ['previous', 'Previous session (or RTH window)'], ['multiple', 'Last N, each its own profile side by side'], ['composite', 'Last N combined into one composite profile'], ['custom', 'Custom range (composite of the sessions it covers)']], hint: 'Every scope uses the Session choice above: whole sessions (ETH) or RTH windows, each with periods from its own open. Composite and custom count one TPO per period of each session; letters restart in each session. A session the loaded data does not reach is reported, never filled: load more history days for older sessions.' },
       { key: 'sessions', label: 'N sessions (last N / composite)', type: 'number', min: TPO_MIN_SESSIONS, max: TPO_MAX_SESSIONS, step: 1, hint: 'Including the current one. Side by side, each session gets an equal share of the column width.' },
       { key: 'customFrom', label: 'Custom range from (YYYY-MM-DD HH:MM, exchange time)', type: 'text' },
@@ -273,15 +279,20 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       { key: 'vaShow', label: 'VAH / VAL', type: 'select', options: [['column', 'In the TPO column'], ['lines', 'In the column and as chart lines'], ['off', 'Off']] },
       { key: 'layout', label: 'Periods', type: 'select', options: [['combined', 'Combined profile'], ['split', 'Split: each period in its own column'], ['both', 'Split and combined side by side']], hint: 'Display only: POC and value area always come from the combined profile. When not all periods fit, the newest are shown and ‹N counts the earlier ones.' },
       { key: 'levels', label: 'Single prints, tails and poor highs / lows', type: 'toggle', hint: 'Marked at the column\'s left edge (single prints orange, tails blue) and as dotted "poor high / low" lines; by TPO counts on the profile shown. Provisional while the profile may still be in progress.' },
-      { key: 'singleMin', label: 'Shortest single-print run marked (prices)', type: 'number', min: TPO_MIN_SINGLE, max: TPO_MAX_SINGLE, step: 1, hint: 'A price inside the range with no TPO (not traded, observed mode) breaks a run.' },
+      { key: 'singleMin', label: 'Shortest single-print run marked (prices)', type: 'number', min: TPO_MIN_SINGLE, max: TPO_MAX_SINGLE, step: 1, hint: 'A price inside the range with no TPO (not traded, observed mode) breaks a run. A tail reaching an extreme is its excess.' },
+      { key: 'ledgeMin', label: 'Shortest ledge (prices; with the levels above)', type: 'number', min: TPO_MIN_LEDGE, max: TPO_MAX_LEDGE, step: 1, hint: 'Equal TPO counts (2 or more) over this many prices with a smaller count just above or below.' },
+      { key: 'ib', label: 'Initial balance on the TPO', type: 'toggle', hint: 'The price range of the first IB periods of each window drawn (not on composites); separate from the Initial Balance study.' },
+      { key: 'ibPeriods', label: 'IB periods', type: 'number', min: 1, max: TPO_MAX_IB_PERIODS, step: 1, hint: '2 = the first hour at 30-minute periods.' },
+      { key: 'nakedPoc', label: 'Naked TPO POCs of earlier windows (chart lines)', type: 'toggle', hint: 'Each complete window\'s TPO POC until a trade at it after the window ends (the profile levels\' touch rule).' },
+      { key: 'nakedMax', label: 'Windows checked for naked TPO POCs', type: 'number', min: 1, max: TPO_MAX_NAKED, step: 1 },
       { key: 'width', label: 'Column width (pixels)', type: 'number', min: TPO_MIN_WIDTH, max: TPO_MAX_WIDTH, step: 10, hint: 'Split columns need about 7 px per period with letters (blocks from 2 px).' },
       { key: 'show', label: 'Show the TPO column', type: 'toggle' },
     ], { ...c, width: chart.config.profiles.find(p => p.column === 'tpo')?.width ?? 130, show: chart.config.profiles.some(p => p.column === 'tpo') }, doc);
     const res = chart.tpoProfile(), sc = chart.tpoScoped(), notes = chart.tpoNotesNow(), body = h('div', { class: 'tpo-dialog', doc }, f.el);
-    const at = (us: number) => chart.timeLabel(us, 86400) + ' ' + chart.timeLabel(us, 60), rth = c.session === 'rth', what = rth ? 'RTH window' : 'session', opens = rth ? 'RTH open' : 'session open';
+    const at = (us: number) => chart.timeLabel(us, 86400) + ' ' + chart.timeLabel(us, 60), rth = c.session === 'rth', cw = c.session === 'custom', what = rth ? 'RTH window' : cw ? 'custom window' : 'session', opens = rth ? 'RTH open' : cw ? 'window open' : 'session open';
     const section = h('div', { class: 'tpo-coverage', doc }, h('div', { class: 'form-label', doc }, (() => { const w = chart.tpoWindowNow(); return !res || !sc || !w ? 'Shown session'
-      : sc.scope === 'current' ? (w.session === 'rth' && w.endUs !== null
-        ? 'Shown RTH window (' + chart.timeLabel(w.startUs, 86400) + ' ' + chart.timeLabel(w.startUs, 60) + '–' + chart.timeLabel(w.endUs, 60) + (w.previousDay ? ', previous trading day' : '') + ', ' + c.periodMinutes + '-minute periods from the RTH open)'
+      : sc.scope === 'current' ? (w.session !== 'eth' && w.endUs !== null
+        ? 'Shown ' + (w.session === 'rth' ? 'RTH window' : 'custom window ' + c.windowFrom + '–' + c.windowTo + (w.date ? ' of ' + w.date : '')) + ' (' + chart.timeLabel(w.startUs, 86400) + ' ' + chart.timeLabel(w.startUs, 60) + '–' + chart.timeLabel(w.endUs, 60) + (w.previousDay ? ', previous trading day' : '') + ', ' + c.periodMinutes + '-minute periods from the ' + opens + ')'
         : 'Shown session (' + chart.timeLabel(res.anchorUs, 86400) + ' ' + chart.timeLabel(res.anchorUs, 60) + ' open, ' + c.periodMinutes + '-minute periods)')
       : sc.scope === 'previous' ? 'Shown previous ' + what + ' (' + at(w.startUs) + (w.endUs !== null ? ' – ' + at(w.endUs) : '') + ', ' + c.periodMinutes + '-minute periods from its ' + opens + ')'
       : sc.scope === 'multiple' ? 'Shown last ' + sc.units.length + ' ' + what + 's side by side (' + sc.units.map(u => u.label).join(', ') + '; ' + c.periodMinutes + '-minute periods from each ' + opens + '): the values below are the newest\'s'
@@ -293,13 +304,21 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       const va = chart.tpoValueAreaNow(), inst = watch?.store.inst;
       if (va && inst) section.append(h('p', { class: 'form-hint tpo-va', doc }, 'Value area ' + va.pct + '%: VAL ' + formatTick(inst, va.val) + ' – VAH ' + formatTick(inst, va.vah) + ' (POC ' + formatTick(inst, va.poc) + '; ' + va.inside + ' of ' + va.total + ' TPOs = ' + va.insidePct + '%)' + (res.source === 'range' ? ' — TPO≈ range-filled counts' : '') + (res.notes.some(n => n.level === 'warn') ? ' — computed from incomplete data: see the warnings below' : '')));
       const cols = chart.tpoSplitNow(), view = chart.tpoSplitView(), gaps = cols.filter(x => x.empty).length, unknown = cols.filter(x => x.noPrice).length;
-      if (cols.length) section.append(h('p', { class: 'form-hint tpo-split', doc }, 'Split: ' + cols.length + ' period column(s)' + (gaps ? ', ' + gaps + ' of them empty (no bar)' : '') + (unknown ? ', ' + unknown + ' traded without located prices (range unknown)' : '') + (view ? (view.hidden ? '; at the current width the newest ' + view.count + ' are shown and ' + view.hidden + ' earlier are not (widen the column to see them)' : '; all shown at the current width') : '; shown when Periods is split')));
+      if (cols.length) section.append(h('p', { class: 'form-hint tpo-split', doc }, 'Split: ' + cols.length + ' period column(s)' + (gaps ? ', ' + gaps + ' of them empty (no bar)' : '') + (unknown ? ', ' + unknown + ' traded without located prices (range unknown)' : '') + (view ? (view.hidden || view.later ? '; at the current width ' + view.count + ' are shown, ' + view.hidden + ' earlier and ' + view.later + ' newer are not (scroll with the mouse wheel over the columns, or widen the column)' : '; all shown at the current width') : '; shown when Periods is split')));
+      // Initial balance of each profile drawn.
+      if (sc && inst && c.ib) for (const u of sc.units) { const x = chart.tpoIbOf(u); if (!x) continue;
+        section.append(h('p', { class: 'form-hint tpo-ib', doc }, (u.label ? u.label + ': ' : 'Initial balance: ') + (x.ib ? 'IB ' + x.ib.first + (x.ib.periods > 1 ? '–' + x.ib.last : '') + ' ' + formatTick(inst, x.ib.low) + ' – ' + formatTick(inst, x.ib.high) + ' (' + x.ib.range + ' ticks), ' + x.ib.status + (x.ib.notes.length ? ' — ' + x.ib.notes.map(n => n.text).join('; ') : '') : x.reason))); }
+      // Naked TPO POCs of the earlier windows.
+      const nk = chart.tpoNakedNow();
+      if (nk && inst) section.append(h('p', { class: 'form-hint tpo-naked', doc }, nk.levels.length ? 'Naked TPO POCs: ' + (nk.levels.filter(l => l.touchedAt === null).map(l => l.label + ' ' + formatTick(inst, l.tick) + (l.partial ? ' ⚠' : '')).join(' · ') || 'none') + (nk.levels.some(l => l.touchedAt !== null) ? ' — traded again: ' + nk.levels.filter(l => l.touchedAt !== null).map(l => l.label + ' ' + formatTick(inst, l.tick)).join(' · ') : '') : 'Naked TPO POCs: no complete window yet.'));
+      if (nk) for (const n of nk.notes) section.append(h('p', { class: 'tpo-note ' + n.level, doc }, (n.level === 'warn' ? '⚠ ' : 'ⓘ ') + n.text));
       // Side by side: each session's own profile, POC and value area.
       if (sc && sc.units.length > 1 && inst) for (const u of sc.units) { const r = u.result, uva = c.vaShow !== 'off' ? tpoValueArea(r, c.vaPercent) : null;
         section.append(h('p', { class: 'form-hint tpo-unit', doc }, u.label + ': ' + (r.periods.length ? r.periods.length + ' period(s) with bars, ' + r.rows.size + ' price(s)' + (r.poc !== null ? ', POC ' + formatTick(inst, r.poc) : '') + (uva ? ', VAL ' + formatTick(inst, uva.val) + ' – VAH ' + formatTick(inst, uva.vah) : '') : 'no prices counted') + (r.notes.some(n => n.level === 'warn') ? ' — see the warnings below' : ''))); }
       // TPO levels of each profile shown (single prints, tails, poor high / low).
       if (sc && inst && c.levels) for (const u of sc.units) { const lv = chart.tpoLevelsOf(u); if (!lv) continue;
-        const parts = [...lv.runs.map(x => (x.kind === 'single' ? 'single prints' : x.kind) + ' ' + formatTick(inst, x.from) + (x.to !== x.from ? '–' + formatTick(inst, x.to) : '') + ' (' + (x.to - x.from + 1) + ')'), ...(lv.poorHigh !== null ? ['poor high ' + formatTick(inst, lv.poorHigh)] : []), ...(lv.poorLow !== null ? ['poor low ' + formatTick(inst, lv.poorLow)] : [])];
+        const parts = [...lv.runs.map(x => (x.kind === 'single' ? 'single prints' : x.kind) + ' ' + formatTick(inst, x.from) + (x.to !== x.from ? '–' + formatTick(inst, x.to) : '') + ' (' + (x.to - x.from + 1) + ')'), ...(lv.poorHigh !== null ? ['poor high ' + formatTick(inst, lv.poorHigh)] : []), ...(lv.poorLow !== null ? ['poor low ' + formatTick(inst, lv.poorLow)] : []),
+          'high: ' + lv.high, 'low: ' + lv.low, ...lv.ledges.map(g => 'ledge ' + formatTick(inst, g.from) + '–' + formatTick(inst, g.to) + ' (' + g.count + ' TPOs, drop ' + g.drop + ')')];
         section.append(h('p', { class: 'form-hint tpo-levels', doc }, (u.label ? u.label + ': ' : 'Levels: ') + (parts.length ? parts.join(' · ') : 'no single prints, tails or poor extremes') + (lv.provisional && parts.length ? ' (provisional)' : ''))); }
       for (const n of notes) section.append(h('p', { class: 'tpo-note ' + n.level, doc }, (n.level === 'warn' ? '⚠ ' : 'ⓘ ') + n.text));
       if (!notes.length) section.append(h('p', { class: 'form-hint', doc }, 'No coverage notes.'));
@@ -313,7 +332,12 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     if (okW && profiles.some(p => p.column === 'tpo' && p.width !== width)) profiles = profiles.map(p => p.column === 'tpo' && p.width !== width ? { ...p, width } : p);
     const nS = Number(v.sessions), okS = Number.isInteger(nS) && nS >= TPO_MIN_SESSIONS && nS <= TPO_MAX_SESSIONS;
     const nM = Number(v.singleMin), okM = Number.isInteger(nM) && nM >= TPO_MIN_SINGLE && nM <= TPO_MAX_SINGLE;
-    const read = readTpoSettings({ ...c, periodMinutes: ok ? minutes : c.periodMinutes, display: v.display, source: v.source, vaPercent: okVa ? pct : c.vaPercent, vaShow: v.vaShow, layout: v.layout, session: v.session, scope: v.scope, sessions: okS ? nS : c.sessions, customFrom: v.customFrom ?? '', customTo: v.customTo ?? '', levels: Boolean(v.levels), singleMin: okM ? nM : c.singleMin });
+    const nL = Number(v.ledgeMin), okL = Number.isInteger(nL) && nL >= TPO_MIN_LEDGE && nL <= TPO_MAX_LEDGE, nN = Number(v.nakedMax), okN = Number.isInteger(nN) && nN >= 1 && nN <= TPO_MAX_NAKED, nI = Number(v.ibPeriods), okI = Number.isInteger(nI) && nI >= 1 && nI <= TPO_MAX_IB_PERIODS;
+    const wf = String(v.windowFrom ?? '').trim(), wt = String(v.windowTo ?? '').trim();
+    const read = readTpoSettings({ ...c, periodMinutes: ok ? minutes : c.periodMinutes, display: v.display, source: v.source, vaPercent: okVa ? pct : c.vaPercent, vaShow: v.vaShow, layout: v.layout, session: v.session, scope: v.scope, sessions: okS ? nS : c.sessions, customFrom: v.customFrom ?? '', customTo: v.customTo ?? '', levels: Boolean(v.levels), singleMin: okM ? nM : c.singleMin,
+      windowFrom: parseClock(wf) !== null ? wf : c.windowFrom, windowTo: parseClock(wt) !== null ? wt : c.windowTo, ledgeMin: okL ? nL : c.ledgeMin, nakedPoc: Boolean(v.nakedPoc), nakedMax: okN ? nN : c.nakedMax, ib: Boolean(v.ib), ibPeriods: okI ? nI : c.ibPeriods });
+    if (parseClock(wf) === null || parseClock(wt) === null) toast('TPO custom window must be HH:MM – HH:MM: ' + c.windowFrom + '–' + c.windowTo + ' kept', 'warn', doc);
+    if (!okL || !okN || !okI) toast('TPO ledge (' + TPO_MIN_LEDGE + '–' + TPO_MAX_LEDGE + '), naked windows (1–' + TPO_MAX_NAKED + ') and IB periods (1–' + TPO_MAX_IB_PERIODS + ') must be whole numbers in range: the previous value is kept', 'warn', doc);
     apply({ tpo: read.settings, ...(profiles !== chart.config.profiles ? { profiles } : {}) });
     if (!okM) toast('TPO single-print run must be a whole number of prices ' + TPO_MIN_SINGLE + '–' + TPO_MAX_SINGLE + ': ' + c.singleMin + ' kept', 'warn', doc);
     if (!okS) toast('TPO sessions must be a whole number ' + TPO_MIN_SESSIONS + '–' + TPO_MAX_SESSIONS + ': ' + c.sessions + ' kept', 'warn', doc);
@@ -377,7 +401,15 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       sec.append(h('div', { class: 'form-label', doc }, STUDY_DEFS.vprofiles.describe({ ...STUDY_DEFS.vprofiles.defaults, ...x.set })));
       for (const d of [...x.profiles].reverse()) sec.append(h('p', { class: 'form-hint layout-profile', doc }, (({ visible: 'Visible bars from ', swings: 'Swing leg from ', ranges: x.set.combine ? 'Ranges combined from ' : 'Range from ' } as Record<string, string>)[x.set.layout] ?? (d.keys.length > 1 ? 'Composite of ' + d.keys.length + ' sessions from ' : 'Session ')) + chart.timeLabel(d.startUs, 86400) + ' ' + chart.timeLabel(d.startUs, 60) + (d.developing ? ' (developing)' : '') + ': POC ' + f(d.profile.poc) + ' · VAL ' + f(d.profile.val) + ' – VAH ' + f(d.profile.vah)
         + ' · bid ' + formatVolume(d.sell) + ' · ask ' + formatVolume(d.buy) + (d.unknown ? ' · no side ' + formatVolume(d.unknown) : '') + ' · total ' + formatVolume(d.profile.total) + (d.noPriceVolume ? ' · ' + formatVolume(d.noPriceVolume) + ' without price detail (not placed)' : '') + (d.unsplit ? ' · ' + d.unsplit + ' bar(s) left out' : '')));
-      for (const n of [...x.notes, ...x.profiles.flatMap(d => d.notes)]) sec.append(h('p', { class: 'tpo-note ' + n.level, doc }, (n.level === 'warn' ? '⚠ ' : 'ⓘ ') + n.text));
+      // Levels on each drawn profile (naked POC / VAH / VAL and nodes), newest first.
+      if (x.levels) [...x.profiles].map((d, i) => [d, x.levels![i]] as const).reverse().forEach(([d, lv]) => {
+        if (!lv || (!lv.naked.length && !lv.nodes.length && !x.set.naked && !x.set.nodes)) return;
+        const name = chart.timeLabel(d.startUs, 86400) + ' ' + chart.timeLabel(d.startUs, 60);
+        const naked = x.set.naked ? (d.developing ? 'naked: none while developing' : 'naked: ' + (lv.naked.filter(l => l.touchedAt === null).map(l => l.kind.toUpperCase() + ' ' + f(l.tick)).join(' · ') || 'none') + (lv.naked.some(l => l.touchedAt !== null) ? ' — traded again: ' + lv.naked.filter(l => l.touchedAt !== null).map(l => l.kind.toUpperCase() + ' ' + f(l.tick)).join(' · ') : '')) : '';
+        const nodes = x.set.nodes ? 'nodes: ' + (lv.nodes.map(n => (n.kind === 'hvn' ? 'HVN ' : 'LVN ') + f(n.tick)).join(' · ') || 'none at this prominence') : '';
+        sec.append(h('p', { class: 'form-hint layout-levels', doc }, name + ': ' + [naked, nodes].filter(Boolean).join(' · ')));
+      });
+      for (const n of [...x.notes, ...x.profiles.flatMap(d => d.notes), ...(x.levelNotes ?? [])]) sec.append(h('p', { class: 'tpo-note ' + n.level, doc }, (n.level === 'warn' ? '⚠ ' : 'ⓘ ') + n.text));
       for (const p of x.problems) sec.append(h('p', { class: 'tpo-note warn', doc }, '⚠ saved setting: ' + p));
       body.append(sec);
     }

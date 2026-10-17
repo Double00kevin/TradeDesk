@@ -212,7 +212,7 @@ test('POC: most periods; a tie goes to the price nearest the middle of the profi
 test('saved TPO settings are read back safely: anything malformed is reported and replaced by the default', () => {
   assert.deepEqual(readTpoSettings(undefined), { settings: defaultTpoSettings(), problems: [] });
   // A chart saved before the value area existed: its settings read back with the value-area defaults, no problem reported.
-  assert.deepEqual(readTpoSettings({ periodMinutes: 15, display: 'blocks', source: 'range' }), { settings: { version: 1, periodMinutes: 15, display: 'blocks', source: 'range', vaPercent: 70, vaShow: 'column', layout: 'combined', session: 'eth', scope: 'current', sessions: 3, customFrom: '', customTo: '', levels: false, singleMin: 2 }, problems: [] });
+  assert.deepEqual(readTpoSettings({ periodMinutes: 15, display: 'blocks', source: 'range' }), { settings: { version: 1, periodMinutes: 15, display: 'blocks', source: 'range', vaPercent: 70, vaShow: 'column', layout: 'combined', session: 'eth', scope: 'current', sessions: 3, customFrom: '', customTo: '', levels: false, singleMin: 2, windowFrom: '08:30', windowTo: '11:30', ledgeMin: 3, nakedPoc: false, nakedMax: 5, ib: false, ibPeriods: 2 }, problems: [] });
   const bad = readTpoSettings({ periodMinutes: 7.5, display: 'stars', source: 'volume' });
   assert.deepEqual(bad.settings, defaultTpoSettings());
   assert.deepEqual(bad.problems, ['TPO period must be a whole number of minutes 1–240: 30 used', 'unknown TPO display "stars": letters used', 'unknown TPO price rule "volume": observed used']);
@@ -252,7 +252,7 @@ test('the chart\'s TPO column: settings drive period/letters/blocks/price rule, 
   // Settings: 60-minute blocks, range-filled; saved through onConfig with the chart.
   texts.length = 0; c.setConfig({ tpo: { version: 1, periodMinutes: 60, display: 'blocks', source: 'range' } }); c.frame();
   info = JSON.parse(c.canvas.dataset.tpo);
-  assert.equal(info.shown, 'blocks'); assert.deepEqual(saved.at(-1).tpo, { version: 1, periodMinutes: 60, display: 'blocks', source: 'range', vaPercent: 70, vaShow: 'column', layout: 'combined', session: 'eth', scope: 'current', sessions: 3, customFrom: '', customTo: '', levels: false, singleMin: 2 });
+  assert.equal(info.shown, 'blocks'); assert.deepEqual(saved.at(-1).tpo, { version: 1, periodMinutes: 60, display: 'blocks', source: 'range', vaPercent: 70, vaShow: 'column', layout: 'combined', session: 'eth', scope: 'current', sessions: 3, customFrom: '', customTo: '', levels: false, singleMin: 2, windowFrom: '08:30', windowTo: '11:30', ledgeMin: 3, nakedPoc: false, nakedMax: 5, ib: false, ibPeriods: 2 });
   assert.deepEqual(JSON.parse(c.canvas.dataset.tpo).periods.map(p => p.slice(0, 2)), [[0, 'A'], [1, 'B']]);
   assert.ok(texts.some(([s]) => s === 'TPO≈ 60m · blocks · VA 70% ⓘ2'));
   // A malformed value (e.g. an old template) is replaced by the default, never used.

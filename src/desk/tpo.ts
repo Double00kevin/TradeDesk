@@ -63,13 +63,21 @@
 //    located price keeps its column with its prices and range unknown (never a range from zero or OHLC in observed mode).
 //    Letters, cycles, observed / TPO≈ and the
 //    coverage notes are those of the combined result. When more columns exist than fit, the newest are shown and the
-//    number of earlier columns not shown is stated (tpoSplitWindow); nothing is merged or dropped from the data.
+//    number of earlier columns not shown is stated (tpoSplitWindow); nothing is merged or dropped from the data. The view
+//    scrolls by an offset counted from the newest column (newer columns not shown are stated too).
+//  * Custom window (session 'custom', tpoCustomWindow): a daily HH:MM–HH:MM exchange-time window per trading date of the
+//    session table ([d from, d to), or from the calendar day before when from > to); otherwise exactly the RTH rule.
+//  * Excess / ledges (tpoLevels): an extreme is excess when a tail reaches it, poor with two or more TPOs, else neither; a
+//    ledge is a run of ≥ L equal TPO counts c ≥ 2 with a smaller count just above or below inside the profile.
+//  * Naked TPO POCs (tpoNakedPocs): each of the newest N complete windows' TPO POC until a trade at it at or after the
+//    window's end (levels.ts firstTouch). IB on the TPO (tpoIb): the price range of the first n periods of one window.
 
 import type { Bar } from './bars';
 import type { Tape } from '../core/tape.mjs';
 import { FLAG } from '../core/tape.mjs';
-import { rthWindow, sessionStart, tradingDate } from '../core/session.mjs';
+import { rthWindow, sessionStart, tradingDate, sessionFor, localToUtc } from '../core/session.mjs';
 import { parseAnchor } from '../core/vwap.mjs';
+import { firstTouch, timeBoundary } from './levels';
 
 export const TPO_VERSION = 1;
 export const TPO_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
@@ -83,8 +91,8 @@ export const TPO_VA_MIN = 50, TPO_VA_MAX = 95;
 export const TPO_MIN_WIDTH = 60, TPO_MAX_WIDTH = 800;
 /** Combined profile (one row of letters per price), each period in its own column, or split columns beside the combined profile. */
 export type TpoLayout = 'combined' | 'split' | 'both';
-/** Whole trading session (ETH, from the session open) or regular hours only (RTH, from the RTH open). */
-export type TpoSession = 'eth' | 'rth';
+/** Whole trading session (ETH, from the session open), regular hours only (RTH, from the RTH open) or a custom daily window. */
+export type TpoSession = 'eth' | 'rth' | 'custom';
 /** Which sessions the profile covers (rules in the header). */
 export type TpoScope = 'current' | 'previous' | 'multiple' | 'composite' | 'custom';
 export const TPO_MIN_SESSIONS = 2, TPO_MAX_SESSIONS = 20, TPO_MAX_PIECES = 30;
@@ -102,8 +110,14 @@ export type TpoSettings = { version: number; periodMinutes: number; display: Tpo
   /** Profile scope; the number of sessions for multiple / composite (2–20); the custom range (exchange time, YYYY-MM-DD HH:MM). */
   scope: TpoScope; sessions: number; customFrom: string; customTo: string;
   /** Mark single prints, tails and poor highs / lows (tpoLevels), and the shortest run of single prints marked (prices). */
-  levels: boolean; singleMin: number };
-export const defaultTpoSettings = (): TpoSettings => ({ version: TPO_VERSION, periodMinutes: 30, display: 'letters', source: 'observed', vaPercent: 70, vaShow: 'column', layout: 'combined', session: 'eth', scope: 'current', sessions: 3, customFrom: '', customTo: '', levels: false, singleMin: 2 });
+  levels: boolean; singleMin: number;
+  /** Custom daily window (session 'custom'): from / to as HH:MM exchange time (tpoCustomWindow). */
+  windowFrom: string; windowTo: string;
+  /** Shortest ledge (prices, tpoLevels); naked TPO POCs of the earlier windows checked (tpoNakedPocs); IB on the TPO over the first IB periods (tpoIb). */
+  ledgeMin: number; nakedPoc: boolean; nakedMax: number; ib: boolean; ibPeriods: number };
+export const TPO_MIN_LEDGE = 2, TPO_MAX_LEDGE = 20, TPO_MAX_NAKED = 20, TPO_MAX_IB_PERIODS = 8;
+export const defaultTpoSettings = (): TpoSettings => ({ version: TPO_VERSION, periodMinutes: 30, display: 'letters', source: 'observed', vaPercent: 70, vaShow: 'column', layout: 'combined', session: 'eth', scope: 'current', sessions: 3, customFrom: '', customTo: '', levels: false, singleMin: 2,
+  windowFrom: '08:30', windowTo: '11:30', ledgeMin: 3, nakedPoc: false, nakedMax: 5, ib: false, ibPeriods: 2 });
 
 /** Settings from saved state: anything malformed is reported and replaced by the default (never guessed). */
 export function readTpoSettings(x: any): { settings: TpoSettings; problems: string[] } {
@@ -118,7 +132,10 @@ export function readTpoSettings(x: any): { settings: TpoSettings; problems: stri
   // Split layout (added later: absent in older saved charts → combined, silently).
   if (x.layout === 'combined' || x.layout === 'split' || x.layout === 'both') s.layout = x.layout; else if (x.layout !== undefined) problems.push('unknown TPO layout ' + JSON.stringify(x.layout) + ': combined used');
   // Session filter (added later: absent in older saved charts → ETH, the whole session, silently).
-  if (x.session === 'eth' || x.session === 'rth') s.session = x.session; else if (x.session !== undefined) problems.push('unknown TPO session ' + JSON.stringify(x.session) + ': ETH (whole session) used');
+  if (x.session === 'eth' || x.session === 'rth' || x.session === 'custom') s.session = x.session; else if (x.session !== undefined) problems.push('unknown TPO session ' + JSON.stringify(x.session) + ': ETH (whole session) used');
+  // Custom window (added later: absent → 08:30–11:30, silently). A malformed or empty window cannot be used: the session falls back to ETH.
+  for (const k of ['windowFrom', 'windowTo'] as const) if (x[k] !== undefined) { const v = String(x[k]).trim(); if (parseClock(v) !== null) s[k] = v; else problems.push('TPO custom window ' + (k === 'windowFrom' ? 'start' : 'end') + ' ' + JSON.stringify(v) + ' is not a time of day (HH:MM): ' + s[k] + ' used'); }
+  if (s.session === 'custom' && parseClock(s.windowFrom) === parseClock(s.windowTo)) { problems.push('TPO custom window ' + s.windowFrom + '–' + s.windowTo + ' is empty (start = end; use ETH for a whole session): ETH used'); s.session = 'eth'; }
   // Profile scope (added later: absent in older saved charts → the current session, silently).
   if (['current', 'previous', 'multiple', 'composite', 'custom'].includes(x.scope)) s.scope = x.scope; else if (x.scope !== undefined) problems.push('unknown TPO profile scope ' + JSON.stringify(x.scope) + ': current session used');
   if (x.sessions !== undefined) { const n = Number(x.sessions); if (Number.isInteger(n) && n >= TPO_MIN_SESSIONS && n <= TPO_MAX_SESSIONS) s.sessions = n; else problems.push('TPO sessions must be a whole number ' + TPO_MIN_SESSIONS + '–' + TPO_MAX_SESSIONS + ': 3 used'); }
@@ -129,7 +146,16 @@ export function readTpoSettings(x: any): { settings: TpoSettings; problems: stri
   // TPO levels (added later: absent in older saved charts → off, run 2, silently).
   if (x.levels !== undefined) { if (typeof x.levels === 'boolean') s.levels = x.levels; else problems.push('TPO levels setting must be on or off: off used'); }
   if (x.singleMin !== undefined) { const n = Number(x.singleMin); if (Number.isInteger(n) && n >= TPO_MIN_SINGLE && n <= TPO_MAX_SINGLE) s.singleMin = n; else problems.push('TPO single-print run must be a whole number of prices ' + TPO_MIN_SINGLE + '–' + TPO_MAX_SINGLE + ': 2 used'); }
+  // Ledges, naked TPO POCs and IB on the TPO (added later: absent → 3 / off 5 / off 2, silently).
+  const int = (k: 'ledgeMin' | 'nakedMax' | 'ibPeriods', lo: number, hi: number, what: string) => { if (x[k] === undefined) return; const n = Number(x[k]); if (Number.isInteger(n) && n >= lo && n <= hi) s[k] = n; else problems.push('TPO ' + what + ' must be a whole number ' + lo + '–' + hi + ': ' + s[k] + ' used'); };
+  int('ledgeMin', TPO_MIN_LEDGE, TPO_MAX_LEDGE, 'shortest ledge'); int('nakedMax', 1, TPO_MAX_NAKED, 'windows checked for naked POCs'); int('ibPeriods', 1, TPO_MAX_IB_PERIODS, 'IB periods');
+  for (const k of ['nakedPoc', 'ib'] as const) if (x[k] !== undefined) { if (typeof x[k] === 'boolean') s[k] = x[k]; else problems.push('TPO ' + (k === 'ib' ? 'initial balance' : 'naked POCs') + ' setting must be on or off: off used'); }
   return { settings: s, problems };
+}
+/** A time of day "HH:MM" (00:00–23:59) → minutes after midnight; null when it is not one. */
+export function parseClock(text: string): number | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(text ?? '').trim()); if (!m) return null;
+  const h = Number(m[1]), mi = Number(m[2]); return h <= 23 && mi <= 59 ? h * 60 + mi : null;
 }
 
 /** The letter of period k (0 = the first period of the session) and its cycle (0 = first 52 periods). */
@@ -302,10 +328,45 @@ export function tpoRthWindow(exchange: string, atUs: number): { startUs: number;
   if (open * 1000 > atUs) { [open, close] = rthWindow(exchange, sessionStart(exchange, ms) - 1); previousDay = true; }
   return { startUs: open * 1000, endUs: close * 1000, previousDay };
 }
+/** Calendar date YYYY-MM-DD shifted by whole days. */
+const shiftDate = (d: string, days: number) => new Date(Date.parse(d + 'T00:00:00Z') + days * 864e5).toISOString().slice(0, 10);
+/**
+ * One edge of a custom window: wall-clock HH:MM on calendar date d in the exchange's zone (µs). A wall time the clocks skip
+ * that day (spring forward) is the instant they jump to (02:30 → 03:00); one that occurs twice (fall back) its first
+ * occurrence. Both are stated in `note`.
+ */
+function wallEdge(exchange: string, d: string, minutes: number): { us: number; note: string | null } {
+  const z = (n: number) => String(n).padStart(2, '0'), text = d + ' ' + z(Math.floor(minutes / 60)) + ':' + z(minutes % 60);
+  const a = parseAnchor(text, exchange);
+  if (a.us !== null) return { us: a.us, note: a.note ? text + ' occurs twice (clocks fall back): the first occurrence is used' : null };
+  // Skipped: the first instant after the gap is the next whole hour's wall time (the US and EU changes skip whole hours at the hour).
+  for (let h = Math.floor(minutes / 60) + 1; h <= 23; h++) { const b = parseAnchor(d + ' ' + z(h) + ':00', exchange); if (b.us !== null) return { us: b.us, note: text + ' does not exist (clocks spring forward): ' + z(h) + ':00 is used' }; }
+  const [y, m, dd] = d.split('-').map(Number); return { us: localToUtc(y, m, dd, Math.floor(minutes / 60), minutes % 60, sessionFor(exchange).zone) * 1000, note: null };
+}
+/** The trading date before d (Monday's previous is Friday's): the session table's trading date of the instant before d's session open. */
+export function previousTradingDate(exchange: string, d: string): string {
+  const noon = wallEdge(exchange, d, 12 * 60).us / 1000;
+  return tradingDate(exchange, sessionStart(exchange, noon) - 1);
+}
+export type TpoCustomWindow = { startUs: number; endUs: number; date: string; previousDay: boolean; notes: string[] };
+/** A custom daily window (rules in docs/STUDIES.md "Custom window") for trading date d: [d from, d to), or [(d − 1) from, d to) when from > to. */
+export function tpoCustomWindowFor(exchange: string, d: string, fromMin: number, toMin: number): TpoCustomWindow {
+  const a = wallEdge(exchange, fromMin < toMin ? d : shiftDate(d, -1), fromMin), b = wallEdge(exchange, d, toMin);
+  return { startUs: a.us, endUs: b.us, date: d, previousDay: false, notes: [a.note, b.note].filter(Boolean) as string[] };
+}
+/** The custom window for the newest observation at atUs: its trading date's once it has begun, otherwise the previous trading date's. */
+export function tpoCustomWindow(exchange: string, atUs: number, fromMin: number, toMin: number): TpoCustomWindow {
+  const d = tradingDate(exchange, Math.floor(atUs / 1000)), w = tpoCustomWindowFor(exchange, d, fromMin, toMin);
+  if (w.startUs <= atUs) return w;
+  return { ...tpoCustomWindowFor(exchange, previousTradingDate(exchange, d), fromMin, toMin), previousDay: true };
+}
+const clockText = (m: number) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
 export type TpoLoadedFrom = 'trade' | 'history row' | 'caller' | 'bar (no tape: conservative)';
 export type TpoWindow = { session: TpoSession; startUs: number; endUs: number | null; previousDay: boolean; complete: boolean;
   /** Where the loaded data begins (the coverage origin): the first loaded trade or history source row — never a chart bucket start. */
-  loadedFromUs: number; loadedFrom: TpoLoadedFrom };
+  loadedFromUs: number; loadedFrom: TpoLoadedFrom;
+  /** A custom window's trading date (it may start the calendar day before). */
+  date?: string };
 /**
  * Where the chart's loaded data begins (the Initial Balance study's coverage rule, at the desk's one-minute history
  * resolution): the minute of the first loaded trade of the first tape-built bar, or the first source row (a minute) of the
@@ -319,33 +380,52 @@ export function tpoLoadedFrom(bars: Bar[], tape?: Tape | null): { us: number; fr
   if (b0.first >= 0 && tape) for (let i = b0.first; i <= b0.last && i < tape.length; i++) if (!(tape.flags[i] & FLAG.CANCELLED)) return { us: Math.floor(tape.time[i] / 60e6) * 60e6, from: 'trade' };
   return { us: lastObservationUs(b0), from: 'bar (no tape: conservative)' };
 }
+type TpoWin = { startUs: number; endUs: number; previousDay: boolean; date?: string; notes?: string[] };
+/**
+ * The windows of a windowed session filter (RTH or a custom daily window; rules in the header and docs/STUDIES.md): the
+ * window of the newest observation, the window before one, what they are called and the first note stating the window.
+ */
+function windowSpec(session: TpoSession, exchange: string, from: string | undefined, to: string | undefined, clock: (us: number) => string) {
+  if (session === 'rth') return {
+    at: (us: number): TpoWin => tpoRthWindow(exchange, us), before: (w: TpoWin): TpoWin => ({ ...tpoRthWindow(exchange, w.startUs - 1), previousDay: false }),
+    openName: 'RTH open', scopeName: 'RTH window', plural: 'RTH windows', pieces: 'RTH window(s)',
+    note: (w: TpoWin) => 'RTH only: ' + clock(w.startUs) + '–' + clock(w.endUs) + ' (the desk\'s exchange session table; no holiday or early-close calendar); periods from the RTH open; trades before the open or from the close on are not counted',
+    previous: ' — today\'s RTH has not opened yet: the previous trading day\'s RTH is shown' };
+  const f = parseClock(from ?? '') ?? 0, t = parseClock(to ?? '') ?? 0;
+  return {
+    at: (us: number): TpoWin => tpoCustomWindow(exchange, us, f, t),
+    before: (w: TpoWin): TpoWin => tpoCustomWindowFor(exchange, previousTradingDate(exchange, w.date ?? tradingDate(exchange, Math.floor(w.endUs / 1000) - 1)), f, t),
+    openName: 'window open', scopeName: 'custom window', plural: 'custom windows', pieces: 'custom window(s)',
+    note: (w: TpoWin) => 'custom window ' + clockText(f) + '–' + clockText(t) + ' exchange time (daily, trading date ' + (w.date ?? '') + (f > t ? ', starting the calendar day before' : '') + '; the session table\'s trading dates, no holiday or early-close calendar); periods from the window open; trades before its open or from its end on are not counted' + (w.notes?.length ? ' — ' + w.notes.join('; ') : ''),
+    previous: ' — today\'s window has not begun yet: the previous trading date\'s window is shown' };
+}
 /**
  * The TPO profile of the chart's bars for the chosen session filter (rules in the header): ETH = the newest session from
- * its open (newestSessionBars, unchanged); RTH = the RTH window of the newest observation. The window is returned with
- * the result; RTH adds a note stating it (and the fixed session table). null without bars.
+ * its open (newestSessionBars, unchanged); RTH = the RTH window of the newest observation; custom = the custom daily window
+ * of the newest observation. The window is returned with the result; RTH / custom add a note stating it. null without bars.
  */
 export function tpoSessionProfile(bars: Bar[], o: Omit<TpoOptions, 'anchorUs' | 'endUs' | 'openName' | 'scopeName' | 'latest' | 'dataStartLabel'> & {
-  session: TpoSession; exchange: string; sessionOpenUs: (us: number) => number }): { result: TpoResult; window: TpoWindow } | null {
+  session: TpoSession; exchange: string; sessionOpenUs: (us: number) => number; windowFrom?: string; windowTo?: string }): { result: TpoResult; window: TpoWindow } | null {
   const last = bars[bars.length - 1]; if (!last) return null;
-  const { session, exchange, sessionOpenUs, ...rest } = o;
+  const { session, exchange, sessionOpenUs, windowFrom, windowTo, ...rest } = o;
   // Coverage origin: the caller's (dataStartUs), else the first loaded observation — never a chart bucket start, so the
   // "loaded data starts inside" warning does not depend on the bar size.
   const lf = rest.dataStartUs !== undefined ? { us: rest.dataStartUs, from: 'caller' as TpoLoadedFrom } : tpoLoadedFrom(bars, rest.tape);
   const opts = { ...rest, dataStartUs: lf.us, dataStartLabel: lf.from === 'bar (no tape: conservative)' ? ' (no trade times available: taken conservatively)' : '' };
   const loaded = { loadedFromUs: lf.us, loadedFrom: lf.from };
-  if (session !== 'rth') {
+  if (session !== 'rth' && session !== 'custom') {
     const sel = newestSessionBars(bars, sessionOpenUs)!;
     return { result: computeTpo(sel.bars, { ...opts, anchorUs: sel.anchorUs, latest: true }), window: { session: 'eth', startUs: sel.anchorUs, endUs: null, previousDay: false, complete: false, ...loaded } };
   }
+  const clock = rest.clock || ((us: number) => new Date(us / 1000).toISOString().slice(11, 16));
+  const spec = windowSpec(session, exchange, windowFrom, windowTo, clock);
   let at = -Infinity; for (const b of bars) at = Math.max(at, lastObservationUs(b));
-  const w = tpoRthWindow(exchange, at), complete = at >= w.endUs - 1;
+  const w = spec.at(at), complete = at >= w.endUs - 1;
   // Bars with an observation inside [open, close): a bar crossing the open or close is included (split or reported by computeTpo).
   const own = bars.filter(b => lastObservationUs(b) >= w.startUs && b.start < w.endUs);
-  const result = computeTpo(own, { ...opts, anchorUs: w.startUs, endUs: w.endUs, openName: 'RTH open', scopeName: 'RTH window', latest: !complete && !w.previousDay });
-  const clock = rest.clock || ((us: number) => new Date(us / 1000).toISOString().slice(11, 16));
-  result.notes.unshift({ level: 'info', text: 'RTH only: ' + clock(w.startUs) + '–' + clock(w.endUs) + ' (the desk\'s exchange session table; no holiday or early-close calendar); periods from the RTH open; trades before the open or from the close on are not counted'
-    + (w.previousDay ? ' — today\'s RTH has not opened yet: the previous trading day\'s RTH is shown' : '') });
-  return { result, window: { session: 'rth', startUs: w.startUs, endUs: w.endUs, previousDay: w.previousDay, complete: complete || w.previousDay, ...loaded } };
+  const result = computeTpo(own, { ...opts, anchorUs: w.startUs, endUs: w.endUs, openName: spec.openName, scopeName: spec.scopeName, latest: !complete && !w.previousDay });
+  result.notes.unshift({ level: 'info', text: spec.note(w) + (w.previousDay ? spec.previous : '') });
+  return { result, window: { session, startUs: w.startUs, endUs: w.endUs, previousDay: w.previousDay, complete: complete || w.previousDay, ...loaded, ...(w.date ? { date: w.date } : {}) } };
 }
 
 export type TpoUnit = { result: TpoResult; window: TpoWindow; label: string };
@@ -377,46 +457,59 @@ export function tpoCombine(units: TpoUnit[], header: string): TpoResult {
   const base = units[0]?.result;
   return { periodUs: base?.periodUs ?? 0, anchorUs: base?.anchorUs ?? 0, source: base?.source ?? 'observed', periods, rows, ...tpoShape(rows), skipped, notes, keys: { sessions: units.map(u => ({ anchorUs: u.result.anchorUs, label: u.label })) } };
 }
+type ScopeOptions = Parameters<typeof tpoSessionProfile>[1] & { scope?: TpoScope; sessions?: number; customFrom?: string; customTo?: string; dateLabel?: (us: number) => string };
+type WinRef = { startUs: number; endUs: number | null; date?: string; notes?: string[] };
 /**
- * The TPO profile(s) for the chosen scope (rules in the header). Session windows are walked back from the current one
- * (the session filter's window of the newest observation); each is computed like the current one. null without bars;
- * a custom range that cannot be read falls back to the current session with the problem stated.
+ * The session windows every scope (and the naked TPO POCs) are built from (rules in the header): the current profile, the
+ * window before one, and one window computed like the current one (optionally clipped to a range). null without bars.
  */
-export function tpoScopeProfile(bars: Bar[], o: Parameters<typeof tpoSessionProfile>[1] & {
-  scope?: TpoScope; sessions?: number; customFrom?: string; customTo?: string; dateLabel?: (us: number) => string }): TpoScoped | null {
+function tpoWindows(bars: Bar[], o: ScopeOptions) {
   const cur = tpoSessionProfile(bars, o); if (!cur) return null;
-  const scope = o.scope || 'current';
-  if (scope === 'current') return { scope, result: cur.result, window: cur.window, units: [{ result: cur.result, window: cur.window, label: '' }] };
-  const { scope: _s, sessions: nSessions, customFrom, customTo, dateLabel, session, exchange, sessionOpenUs, ...rest } = o;
+  const { scope: _s, sessions: _n, customFrom: _f, customTo: _t, dateLabel, session, exchange, sessionOpenUs, windowFrom, windowTo, ...rest } = o;
   const clock = rest.clock || ((us: number) => new Date(us / 1000).toISOString().slice(11, 16));
   const day = dateLabel || ((us: number) => tradingDate(exchange, Math.floor(us / 1000)));
   const lf = { us: cur.window.loadedFromUs, from: cur.window.loadedFrom };
   const opts = { ...rest, dataStartUs: lf.us, dataStartLabel: lf.from === 'bar (no tape: conservative)' ? ' (no trade times available: taken conservatively)' : '' };
   let at = -Infinity; for (const b of bars) at = Math.max(at, lastObservationUs(b));
-  const rth = session === 'rth', openName = rth ? 'RTH open' : 'session open', scopeName = rth ? 'RTH window' : 'session';
-  // The window before one starting at startUs: the previous ETH session (ending where this one opens) or RTH window.
-  const before = (startUs: number) => rth ? (({ startUs: a, endUs: b }) => ({ startUs: a, endUs: b }))(tpoRthWindow(exchange, startUs - 1)) : { startUs: sessionOpenUs(startUs - 1), endUs: startUs };
+  const spec = session === 'rth' || session === 'custom' ? windowSpec(session, exchange, windowFrom, windowTo, clock) : null;
+  const openName = spec?.openName ?? 'session open', scopeName = spec?.scopeName ?? 'session';
+  // A window's label: its trading date (a custom window's own date: it may start the calendar day before).
+  const labelOf = (w: { startUs: number; date?: string }) => w.date ?? day(w.startUs);
+  // The window before one: the previous ETH session (ending where this one opens), RTH window or custom window.
+  const before = (w: WinRef): WinRef => spec ? spec.before({ startUs: w.startUs, endUs: w.endUs ?? Infinity, previousDay: false, date: w.date }) : { startUs: sessionOpenUs(w.startUs - 1), endUs: w.startUs };
   // One session window [start, end) (optionally clipped to [clipFrom, clipTo)) computed like the current one.
-  const unit = (w: { startUs: number; endUs: number | null }, clipFrom?: number, clipTo?: number): TpoUnit => {
+  const unit = (w: WinRef, clipFrom?: number, clipTo?: number): TpoUnit => {
     const lo = Math.max(w.startUs, clipFrom ?? -Infinity), hi = Math.min(w.endUs ?? Infinity, clipTo ?? Infinity);
     const own = bars.filter(b => lastObservationUs(b) >= lo && b.start < hi), complete = at >= hi - 1;
     const result = computeTpo(own, { ...opts, anchorUs: w.startUs, startUs: lo > w.startUs ? lo : undefined, endUs: Number.isFinite(hi) ? hi : undefined, openName, scopeName, latest: !complete && at >= lo });
     if (!result.rows.size) result.notes.push(lf.us >= hi
       ? { level: 'warn', text: 'no data loaded for this ' + scopeName + ': the loaded data starts at ' + clock(lf.us) + ' (trading day ' + day(lf.us) + '), after it ends — load more history days' }
       : { level: 'info', text: 'no bar in this ' + scopeName + ' (no trades recorded or loaded there; the desk has no holiday calendar)' });
-    // The current window's RTH note word for word (a composite lists a note shared by its sessions once).
-    if (rth) result.notes.unshift({ level: 'info', text: 'RTH only: ' + clock(w.startUs) + '–' + clock(w.endUs!) + ' (the desk\'s exchange session table; no holiday or early-close calendar); periods from the RTH open; trades before the open or from the close on are not counted' });
-    return { result, label: day(w.startUs), window: { session, startUs: lo, endUs: Number.isFinite(hi) ? hi : null, previousDay: false, complete, loadedFromUs: lf.us, loadedFrom: lf.from } };
+    // The current window's note word for word (a composite lists a note shared by its sessions once).
+    if (spec) result.notes.unshift({ level: 'info', text: spec.note({ startUs: w.startUs, endUs: w.endUs ?? Infinity, previousDay: false, date: w.date, notes: w.notes }) });
+    return { result, label: labelOf(w), window: { session, startUs: lo, endUs: Number.isFinite(hi) ? hi : null, previousDay: false, complete, loadedFromUs: lf.us, loadedFrom: lf.from, ...(w.date ? { date: w.date } : {}) } };
   };
-  const w0 = { startUs: cur.window.startUs, endUs: cur.window.endUs };
-  if (scope === 'previous') { const u = unit(before(w0.startUs)); return { scope, result: u.result, window: u.window, units: [u] }; }
+  return { cur, at, lf, spec, openName, scopeName, before, unit, labelOf };
+}
+/**
+ * The TPO profile(s) for the chosen scope (rules in the header). Session windows are walked back from the current one
+ * (the session filter's window of the newest observation); each is computed like the current one. null without bars;
+ * a custom range that cannot be read falls back to the current session with the problem stated.
+ */
+export function tpoScopeProfile(bars: Bar[], o: ScopeOptions): TpoScoped | null {
+  const k = tpoWindows(bars, o); if (!k) return null;
+  const { cur, at, lf, spec, openName, scopeName, before, unit, labelOf } = k;
+  const scope = o.scope || 'current', { sessions: nSessions, customFrom, customTo, session, exchange, sessionOpenUs } = o;
+  if (scope === 'current') return { scope, result: cur.result, window: cur.window, units: [{ result: cur.result, window: cur.window, label: '' }] };
+  const w0: WinRef = { startUs: cur.window.startUs, endUs: cur.window.endUs, date: cur.window.date };
+  if (scope === 'previous') { const u = unit(before(w0)); return { scope, result: u.result, window: u.window, units: [u] }; }
   if (scope === 'multiple' || scope === 'composite') {
     const n = Math.min(TPO_MAX_SESSIONS, Math.max(TPO_MIN_SESSIONS, nSessions ?? 3));
     // The newest is the current profile itself (identical to the current scope); then the earlier windows.
-    const units: TpoUnit[] = [{ result: cur.result, window: cur.window, label: day(w0.startUs) }];
-    let w = w0; for (let i = 1; i < n; i++) { w = before(w.startUs); units.unshift(unit(w)); }
+    const units: TpoUnit[] = [{ result: cur.result, window: cur.window, label: labelOf(w0) }];
+    let w = w0; for (let i = 1; i < n; i++) { w = before(w); units.unshift(unit(w)); }
     if (scope === 'multiple') return { scope, result: cur.result, window: cur.window, units };
-    const result = tpoCombine(units, 'composite of ' + n + ' ' + (rth ? 'RTH windows' : 'sessions') + ' (' + units[0].label + ' – ' + units[n - 1].label + '): a TPO is one period of one session; letters restart in each session');
+    const result = tpoCombine(units, 'composite of ' + n + ' ' + (spec ? spec.plural : 'sessions') + ' (' + units[0].label + ' – ' + units[n - 1].label + '): a TPO is one period of one session; letters restart in each session');
     const window = { ...cur.window, startUs: units[0].window.startUs, previousDay: false };
     return { scope, result, window, units: [{ result, window, label: '' }] };
   }
@@ -426,13 +519,13 @@ export function tpoScopeProfile(bars: Bar[], o: Parameters<typeof tpoSessionProf
   // Not usable: the current window is shown (scope 'current', so every view says so) with the problem stated.
   if (problem) { cur.result.notes.unshift({ level: 'warn', text: 'custom TPO range not used — ' + problem + ': the current ' + scopeName + ' is shown' }); return { scope: 'current', result: cur.result, window: cur.window, units: [{ result: cur.result, window: cur.window, label: '' }] }; }
   const from = f.us!, to = t.us!, pieces: TpoUnit[] = [];
-  let w: { startUs: number; endUs: number | null } = rth ? tpoRthWindow(exchange, to - 1) : { startUs: sessionOpenUs(to - 1), endUs: to };
+  let w: WinRef = spec ? spec.at(to - 1) : { startUs: sessionOpenUs(to - 1), endUs: to };
   while ((w.endUs ?? Infinity) > from && pieces.length < TPO_MAX_PIECES) {
     if (w.startUs < to && (w.endUs ?? Infinity) > from) pieces.unshift(unit(w, from, to));
-    w = before(w.startUs);
+    w = before(w);
   }
   const truncated = (w.endUs ?? Infinity) > from;
-  const head = 'custom range ' + String(customFrom).trim() + ' – ' + String(customTo).trim() + ' (exchange time' + [f.note, t.note].filter(Boolean).map(n => '; ' + n).join('') + '): ' + pieces.length + ' ' + (rth ? 'RTH window(s)' : 'session(s)') + '; periods from each ' + openName + '; trades outside the range are not counted' + (truncated ? ' — only the newest ' + TPO_MAX_PIECES + ' are used' : '');
+  const head = 'custom range ' + String(customFrom).trim() + ' – ' + String(customTo).trim() + ' (exchange time' + [f.note, t.note].filter(Boolean).map(n => '; ' + n).join('') + '): ' + pieces.length + ' ' + (spec ? spec.pieces : 'session(s)') + '; periods from each ' + openName + '; trades outside the range are not counted' + (truncated ? ' — only the newest ' + TPO_MAX_PIECES + ' are used' : '');
   if (!pieces.length) { cur.result.notes.unshift({ level: 'warn', text: head + ' — no ' + scopeName + ' falls inside it: the current one is shown' }); return { scope: 'current', result: cur.result, window: cur.window, units: [{ result: cur.result, window: cur.window, label: '' }] }; }
   const result = pieces.length === 1 ? pieces[0].result : tpoCombine(pieces, head);
   if (pieces.length === 1) result.notes.unshift({ level: 'info', text: head });
@@ -440,14 +533,70 @@ export function tpoScopeProfile(bars: Bar[], o: Parameters<typeof tpoSessionProf
   return { scope, result, window, units: [{ result, window, label: '' }] };
 }
 
+export type TpoNaked = { label: string; tick: number; endUs: number; touchedAt: number | null; byRange: boolean; partial: boolean };
+/**
+ * Naked TPO POCs (rules in docs/STUDIES.md "Naked TPO POCs"): the TPO POC of each of the newest n complete windows of the
+ * session filter (the current one only once complete, then the earlier ones as the previous scope computes them) until the
+ * first trade at that price at or after the window's end (levels.ts firstTouch). Newest first.
+ */
+export function tpoNakedPocs(bars: Bar[], o: ScopeOptions & { max?: number }): { levels: TpoNaked[]; notes: TpoNote[] } {
+  const k = tpoWindows(bars, o), levels: TpoNaked[] = [], notes: TpoNote[] = []; if (!k) return { levels, notes };
+  const n = Math.max(1, Math.min(TPO_MAX_NAKED, o.max ?? 5)), list: TpoUnit[] = [];
+  if (k.cur.window.complete && k.cur.window.endUs !== null) list.push({ ...k.cur, label: k.labelOf({ startUs: k.cur.window.startUs, date: k.cur.window.date }) });
+  // Earlier windows, newest first, up to n in all; none before the loaded data (nothing could be there).
+  let w: WinRef = { startUs: k.cur.window.startUs, endUs: k.cur.window.endUs, date: k.cur.window.date };
+  while (list.length < n) { w = k.before(w); if ((w.endUs ?? Infinity) <= k.lf.us) break; list.push(k.unit(w)); }
+  let unknown = 0, byRange = 0; const empty: string[] = [];
+  for (const u of list) {
+    const r = u.result, end = u.window.endUs;
+    if (r.poc === null || end === null) { empty.push(u.label); continue; }
+    const t = firstTouch(bars, r.poc, Math.max(0, lowerStart(bars, end) - 1), timeBoundary(end), o.tape);
+    unknown += t.unknown; if (t.byRange) byRange++;
+    levels.push({ label: u.label, tick: r.poc, endUs: end, touchedAt: t.at, byRange: t.byRange, partial: r.notes.some(x => x.level === 'warn') });
+  }
+  if (empty.length) notes.push({ level: 'info', text: 'naked TPO POCs: no TPO in ' + empty.join(', ') + ' (no bar there): skipped' });
+  if (list.length < n) notes.push({ level: 'info', text: 'naked TPO POCs: only ' + list.length + ' of ' + n + ' window(s) checked — the loaded data does not reach earlier ones (load more history days)' });
+  if (unknown) notes.push({ level: 'info', text: 'naked TPO POCs: ' + unknown + ' check(s) against a history bar crossing a window\'s end could not tell before from after: not counted as revisiting a level' });
+  if (byRange) notes.push({ level: 'info', text: 'naked TPO POCs: ' + byRange + ' counted as traded again by a history bar\'s low–high range (no price detail): the exact price may not have traded' });
+  if (levels.some(l => l.partial)) notes.push({ level: 'warn', text: 'naked TPO POCs: a window marked ⚠ has coverage warnings (e.g. the loaded data starts inside it): its POC may differ from the full window\'s' });
+  return { levels, notes };
+}
+/** First index whose bar starts at or after us. */
+const lowerStart = (bars: Bar[], us: number) => { let lo = 0, hi = bars.length; while (lo < hi) { const m = (lo + hi) >> 1; if (bars[m].start < us) lo = m + 1; else hi = m; } return lo; };
+
+export type TpoIb = { periods: number; high: number; low: number; range: number; status: 'developing' | 'completed' | 'incomplete'; first: string; last: string; notes: TpoNote[] };
+/**
+ * Initial balance on a TPO profile (rules in docs/STUDIES.md "Initial balance on the TPO"): the highest / lowest price counted
+ * by any TPO of periods k < n of one window. null with a reason for a composite or when the IB periods hold no price.
+ */
+export function tpoIb(u: TpoUnit, n: number, atUs: number): { ib: TpoIb | null; reason: string | null } {
+  const r = u.result, periods = Math.max(1, Math.min(TPO_MAX_IB_PERIODS, Math.round(n)));
+  if (r.keys) return { ib: null, reason: 'a composite has no single initial balance: not drawn (use last N side by side for each session\'s)' };
+  let high: number | null = null, low: number | null = null;
+  for (const [t, ks] of r.rows) if (ks.some(k => k < periods)) { if (high === null || t > high) high = t; if (low === null || t < low) low = t; }
+  if (high === null || low === null) return { ib: null, reason: 'no price counted in the first ' + periods + ' period(s): no initial balance' };
+  const notes: TpoNote[] = [], end = r.anchorUs + periods * r.periodUs;
+  const clipped = u.window.startUs > r.anchorUs, warn = r.notes.some(x => x.level === 'warn');
+  const status = clipped || warn ? 'incomplete' : !u.window.complete && atUs < end ? 'developing' : 'completed';
+  if (clipped) notes.push({ level: 'warn', text: 'the range starts after the window open: the IB periods are cut, the initial balance is incomplete' });
+  else if (warn) notes.push({ level: 'warn', text: 'computed from incomplete data (see the coverage warnings): the initial balance may be wrong' });
+  if (status === 'developing') notes.push({ level: 'info', text: 'still developing: the IB periods are not over' });
+  const name = (k: number) => { const l = tpoLetter(k); return l.letter + (l.cycle ? '(' + (l.cycle + 1) + ')' : ''); };
+  return { ib: { periods, high, low, range: high - low, status, first: name(0), last: name(periods - 1), notes }, reason: null };
+}
+
 export type TpoRun = { from: number; to: number; kind: 'single' | 'buying tail' | 'selling tail' };
+export type TpoExtreme = 'excess' | 'poor' | 'neither';
+export type TpoLedge = { from: number; to: number; count: number; drop: 'above' | 'below' | 'both' };
 export type TpoLevels = { runs: TpoRun[]; poorHigh: number | null; poorLow: number | null;
   /** Prices inside the profile's range counted by no TPO (observed mode: not traded there); they break runs. */
-  untraded: number; provisional: boolean; notes: TpoNote[] };
-/** Single prints, buying / selling tails and poor high / low of a TPO profile (rules in the header). */
-export function tpoLevels(r: TpoResult, minRun = 2, provisional = false): TpoLevels {
+  untraded: number; provisional: boolean; notes: TpoNote[];
+  /** Each extreme's class (excess = a tail reaches it; poor = two or more TPOs at it) and the ledges (docs/STUDIES.md). */
+  high: TpoExtreme; low: TpoExtreme; ledges: TpoLedge[] };
+/** Single prints, buying / selling tails, poor high / low, excess and ledges of a TPO profile (rules in the header and docs/STUDIES.md). */
+export function tpoLevels(r: TpoResult, minRun = 2, provisional = false, ledgeMin = 3): TpoLevels {
   const runs: TpoRun[] = [], notes: TpoNote[] = [];
-  if (r.high === null || r.low === null) return { runs, poorHigh: null, poorLow: null, untraded: 0, provisional, notes };
+  if (r.high === null || r.low === null) return { runs, poorHigh: null, poorLow: null, untraded: 0, provisional, notes, high: 'neither', low: 'neither', ledges: [] };
   const n = Math.max(TPO_MIN_SINGLE, Math.min(TPO_MAX_SINGLE, Math.round(minRun))), count = (t: number) => r.rows.get(t)?.length ?? 0;
   let untraded = 0;
   for (let t = r.low; t <= r.high;) {
@@ -458,9 +607,22 @@ export function tpoLevels(r: TpoResult, minRun = 2, provisional = false): TpoLev
     t = e + 1;
   }
   const poorHigh = r.high !== r.low && count(r.high) >= 2 ? r.high : null, poorLow = r.high !== r.low && count(r.low) >= 2 ? r.low : null;
+  // Excess: a tail reaches the extreme; poor: two or more TPOs at it; otherwise neither (a one-price profile: neither).
+  const high: TpoExtreme = runs.some(x => x.kind === 'selling tail') ? 'excess' : poorHigh !== null ? 'poor' : 'neither';
+  const low: TpoExtreme = runs.some(x => x.kind === 'buying tail') ? 'excess' : poorLow !== null ? 'poor' : 'neither';
+  // Ledges: maximal runs of ≥ L equal counts c ≥ 2 with a smaller count just above or below inside the profile (0 for no TPO).
+  const L = Math.max(TPO_MIN_LEDGE, Math.min(TPO_MAX_LEDGE, Math.round(ledgeMin))), ledges: TpoLedge[] = [];
+  for (let t = r.low; t <= r.high;) {
+    const c = count(t); let e = t; while (e + 1 <= r.high && count(e + 1) === c) e++;
+    if (c >= 2 && e - t + 1 >= L) {
+      const below = t > r.low && count(t - 1) < c, above = e < r.high && count(e + 1) < c;
+      if (below || above) ledges.push({ from: t, to: e, count: c, drop: below && above ? 'both' : above ? 'above' : 'below' });
+    }
+    t = e + 1;
+  }
   if (untraded) notes.push({ level: 'info', text: untraded + ' price(s) inside the profile have no TPO (not traded there): they break single-print runs and are not counted as single prints' });
-  if (provisional && (runs.length || poorHigh !== null || poorLow !== null)) notes.push({ level: 'info', text: 'the profile may still be in progress: single prints, tails and poor highs / lows are provisional' });
-  return { runs, poorHigh, poorLow, untraded, provisional, notes };
+  if (provisional && (runs.length || poorHigh !== null || poorLow !== null || ledges.length)) notes.push({ level: 'info', text: 'the profile may still be in progress: single prints, tails' + (ledges.length ? ', poor highs / lows (and so excess) and ledges' : ' and poor highs / lows') + ' are provisional' });
+  return { runs, poorHigh, poorLow, untraded, provisional, notes, high, low, ledges };
 }
 
 export type TpoValueArea = {
@@ -527,15 +689,18 @@ export function tpoSplit(r: TpoResult): TpoSplitColumn[] {
   return cols;
 }
 /**
- * Which split columns fit a width: the newest ones. n columns of cellW pixels in width pixels; when not all fit, one
- * cell is kept for the "earlier columns not shown" marker. Returns the first shown column index, how many are shown
- * and how many earlier ones are not.
+ * Which split columns fit a width (docs/STUDIES.md "scrolling"): n columns of cellW pixels in width pixels, scrolled back
+ * by `offset` columns from the newest (0 = follow the newest). When not all fit, each marker ("‹N" earlier, "N›" newer
+ * not shown) keeps one cell; the offset is clamped to 0 … n − (fit − 1). Returns the first shown column index, how many
+ * are shown, how many earlier (hidden) and newer (later) are not, and the offset used.
  */
-export function tpoSplitWindow(n: number, cellW: number, width: number): { from: number; count: number; hidden: number } {
+export function tpoSplitWindow(n: number, cellW: number, width: number, offset = 0): { from: number; count: number; hidden: number; later: number; offset: number } {
   const fit = Math.max(1, Math.floor(width / Math.max(1, cellW)));
-  if (n <= fit) return { from: 0, count: n, hidden: 0 };
-  const count = Math.max(1, fit - 1);
-  return { from: n - count, count, hidden: n - count };
+  if (n <= fit) return { from: 0, count: n, hidden: 0, later: 0, offset: 0 };
+  const later = Math.max(0, Math.min(Math.round(offset) || 0, n - Math.max(1, fit - 1))), room = Math.max(1, fit - (later ? 1 : 0));
+  if (n - later <= room) return { from: 0, count: n - later, hidden: 0, later, offset: later };
+  const count = Math.max(1, room - 1), from = n - later - count;
+  return { from, count, hidden: from, later, offset: later };
 }
 /** JSON-safe digest of the split columns (tests, causal checks, the inspection hook). */
 export const tpoSplitDigest = (cols: TpoSplitColumn[]) => cols.map(c => [c.k, c.letter, c.cycle, c.startUs, c.empty ? 'empty' : c.noPrice ? 'no price detail' : c.ticks.length, c.low, c.high]);

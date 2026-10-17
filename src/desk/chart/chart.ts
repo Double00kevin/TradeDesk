@@ -11,8 +11,8 @@ import { historyEndS } from './history';
 import { vwapConfig, anchorToUs, anchorText } from '../../core/vwap.mjs';
 import { theme, rgba, rangeColor, heatLut, onTheme } from '../theme';
 import { barQuality, vwap, ema, sma, cvd, profile, finishProfile, imbalances, bigTrades, barStats, higherTimeframe, sessionBucket, unfinished, imbalanceZones, unfinishedLevels, type Profile, type BigTrade } from '../studies';
-import { tpoLoadedFrom, tpoLevels, type TpoLevels, tpoScopeProfile, tpoKeyInfo, TPO_KEY_BASE, tpoDigest, tpoValueArea, readTpoSettings, tpoSplit, tpoSplitWindow, tpoSplitDigest, type TpoResult, type TpoValueArea, type TpoSplitColumn, type TpoWindow, type TpoScoped, type TpoUnit, type TpoNote } from '../tpo';
-import { profileLayout, datesLayout, rangesLayout, swingsLayout, barsProfile, variantRows, variantValue, variantMax, readLayoutSettings, layoutDigest, type DrawnProfile, type VariantRow, type LayoutNote } from '../profiles';
+import { tpoLoadedFrom, tpoLevels, type TpoLevels, tpoIb, tpoNakedPocs, lastObservationUs, type TpoIb, type TpoNaked, tpoScopeProfile, tpoKeyInfo, TPO_KEY_BASE, tpoDigest, tpoValueArea, readTpoSettings, tpoSplit, tpoSplitWindow, tpoSplitDigest, type TpoResult, type TpoValueArea, type TpoSplitColumn, type TpoWindow, type TpoScoped, type TpoUnit, type TpoNote } from '../tpo';
+import { profileLayout, datesLayout, rangesLayout, swingsLayout, barsProfile, variantRows, variantValue, variantMax, readLayoutSettings, layoutDigest, layoutLevels, rowRatio, rowImbalances, type DrawnProfile, type VariantRow, type LayoutNote, type LayoutSettings, type ProfileLevels } from '../profiles';
 import { sessionLevels, nakedLevels, volumeNodes, readLevelSettings, type LevelsCache, type NakedKind, type LevelNote } from '../levels';
 import { computeIb, ibDigest, readIbSettings, parseIbMultiples, ibExtensions, ibExtensionsDigest, type IbResult } from '../ib';
 import type { ChartConfig, Drawing, DrawingType } from './types';
@@ -41,7 +41,7 @@ export type ChartHost = { requestHistory: (store: MarketStore, days: number, sec
 
 /** Where the TPO column's parts were last drawn: the newest slice's split / combined areas and every slice (scope "multiple"). */
 type TpoGeom = {
-  split: null | { x: number; w: number; x0: number; cell: number; from: number; count: number; hidden: number; n: number };
+  split: null | { x: number; w: number; x0: number; cell: number; from: number; count: number; hidden: number; later: number; n: number };
   combined: null | { x: number; w: number };
   units: { x: number; w: number; i: number; split: TpoGeom['split']; combined: TpoGeom['combined'] }[];
 };
@@ -62,11 +62,13 @@ export class Chart {
   tool: DrawingType | null = null; private draft: Drawing | null = null; selected: string | null = null;
   private undo: Drawing[][] = []; private redo: Drawing[][] = [];
   private lut = heatLut(theme()); private offTheme: () => void;
-  private cache: { bubbles?: { from: number; to: number; list: BigTrade[] }; sessionProfile?: Profile; sessionProfileVersion?: number; studies?: any; tpo?: { key: string; scoped: TpoScoped | null } } = {};
+  private cache: { bubbles?: { from: number; to: number; list: BigTrade[] }; sessionProfile?: Profile; sessionProfileVersion?: number; studies?: any; tpo?: { key: string; scoped: TpoScoped | null; naked?: { key: string; value: { levels: TpoNaked[]; notes: TpoNote[] } } } } = {};
   /** Per-bar TPO contributions (unchanged bars are not recomputed each frame). */
   private tpoMemo = new WeakMap<Bar, any>();
   /** Where the TPO column's parts were last drawn (split columns and combined profile): used by the hover. */
   private tpoGeom: TpoGeom = { split: null, combined: null, units: [] };
+  /** Split TPO columns scrolled back from the newest (view state, not saved; ../tpo.ts tpoSplitWindow). */
+  tpoSplitOffset = 0;
   private tpoSplitCache = new WeakMap<TpoResult, TpoSplitColumn[]>();
   crosshairTime: number | null = null;
   /** Time (µs) shown by another chart in the same link group; drawn as a vertical line when this chart is not hovered. */
@@ -695,7 +697,7 @@ export class Chart {
    */
   private layoutValues(id: string, settings: Record<string, any>) {
     const read = readLayoutSettings(settings), set = read.settings, s = this.store;
-    if (!s || !this.bars.length) return { set, problems: read.problems, profiles: [] as DrawnProfile[], notes: [] as LayoutNote[], rows: [] as VariantRow[][] };
+    if (!s || !this.bars.length) return { set, problems: read.problems, profiles: [] as DrawnProfile[], notes: [] as LayoutNote[], rows: [] as VariantRow[][], levels: null as ProfileLevels[] | null, levelNotes: [] as LayoutNote[] };
     const exchange = s.inst.exchange, loadedFromUs = tpoLoadedFrom(this.bars, s.tape).us, label = (us: number) => this.timeLabel(us, 86400) + ' ' + this.timeLabel(us, 60);
     const defn = 'POC and value area ' + set.vaPercent + '% from all volume (every side), the desk\'s one profile definition';
     let out: { profiles: DrawnProfile[]; notes: LayoutNote[] };
@@ -711,7 +713,14 @@ export class Chart {
       const reset = this.config.sessionMode === 'rth' ? 'the chart\'s RTH split (overnight, regular hours and post-close are separate sessions)' : 'each trading session';
       out.notes.unshift({ level: 'info', text: 'sessions reset at ' + reset + ', as VWAP and CVD do; ' + defn });
     }
-    return { set, problems: read.problems, profiles: out.profiles, notes: out.notes, rows: out.profiles.map(d => variantRows(d.profile, set.rowTicks)) };
+    if (set.placement === 'column' && !this.config.profiles.some(p => p.column === 'layouts')) out.notes.push({ level: 'warn', text: 'placed in the fixed profile column, which is off: nothing is drawn — turn on Profile columns → Session profiles (VP-LAY)' });
+    return { set, problems: read.problems, profiles: out.profiles, notes: out.notes, rows: out.profiles.map(d => variantRows(d.profile, set.rowTicks)), ...this.layoutLevelsFor(out.profiles, set) };
+  }
+  /** Levels on drawn profiles (../profiles.ts layoutLevels): naked POC (VAH / VAL) of complete profiles and each profile's nodes; null when both are off. */
+  private layoutLevelsFor(profiles: DrawnProfile[], set: LayoutSettings): { levels: ProfileLevels[] | null; levelNotes: LayoutNote[] } {
+    if (!(set.naked || set.nodes) || !this.store) return { levels: null, levelNotes: [] };
+    const r = layoutLevels(this.bars, profiles, { naked: set.naked, kinds: set.nakedVa ? ['poc', 'vah', 'val'] : ['poc'], nodes: set.nodes ? { smooth: set.smooth, minPct: set.minPct } : null, tape: this.store.tape, segmentOf: us => this.segmentOf(us) });
+    return { levels: r.levels, levelNotes: r.notes };
   }
   /** Each enabled session-profiles study's profiles and notes (status dialog). */
   layoutInfo() {
@@ -910,56 +919,144 @@ export class Chart {
    * The visible-bars layout is computed here, per frame, from the bars in view.
    */
   private drawLayouts(id: string, v0: ReturnType<Chart['layoutValues']>, a: number, b: number) {
-    const ctx = this.ctx, t = theme(), set = v0.set, half = this.view.spacing / 2, W = this.layout.plot.w, rowH = (n: number) => Math.max(1, this.view.tickPx * n - (this.view.tickPx > 4 ? 1 : 0));
+    const ctx = this.ctx, t = theme(), set = v0.set, half = this.view.spacing / 2, W = this.layout.plot.w;
     let v = v0;
     if (set.layout === 'visible') {
       // The bars whose centre is inside the plot (the drawing range a..b also holds a partly or wholly off-screen bar each side).
       const R = this.view.rightIndex, sp = this.view.spacing, lo = Math.max(0, a, Math.ceil(R - (W - sp / 2) / sp)), hi = Math.min(this.bars.length - 1, b, Math.floor(R + 0.5)), profiles = lo <= hi ? [barsProfile(this.bars, lo, hi, set.vaPercent / 100, hi === this.bars.length - 1)] : [];
-      v = { ...v0, profiles, rows: profiles.map(d => variantRows(d.profile, set.rowTicks)) };
+      v = { ...v0, profiles, rows: profiles.map(d => variantRows(d.profile, set.rowTicks)), ...this.layoutLevelsFor(profiles, set) };
     }
     this.layoutDrawn.set(id, v);
     const key = 'vprofiles_' + id.replace(/[^a-zA-Z0-9]/g, '_');
     this.layoutGeom = this.layoutGeom.filter(g => g.id !== id);
-    const common = set.scale === 'common' ? variantMax(v.rows, set.variant) : 0, base = set.color || t.profileVolume, toLeft = set.placement !== 'start';
-    // At the right edge a profile does not sit at its bars, so it stays drawn when they are scrolled out of view.
-    const shown = v.profiles.map((d, i) => [d, i] as const).filter(([d]) => set.placement === 'right' || !(d.last < a || d.first > b));
-    shown.forEach(([d, i], k) => {
-      const xs = this.x(d.first) - half, xe = this.x(d.last) + half, span = xe - xs;
-      let x0: number, w: number;
-      if (set.placement === 'right') { w = Math.max(24, W * set.width * 0.4); x0 = W - w * (shown.length - k); }
-      else { w = Math.max(24, span * set.width); x0 = set.placement === 'end' ? xe - w : xs; }
-      const x1 = x0 + w;
-      if (x1 < 0 || x0 > W) return;
-      this.layoutGeom.push({ id, i, x0, x1, w, set });
-      const rows = v.rows[i], max = Math.max(1e-9, set.scale === 'common' ? common : variantMax([rows], set.variant)), mid = x0 + w / 2;
+    const common = set.scale === 'common' ? variantMax(v.rows, set.variant) : 0, toLeft = set.placement !== 'start';
+    // In the fixed column the profiles are drawn there (drawLayoutColumn); naked levels stay on the price plot.
+    if (set.placement !== 'column') {
+      // At the right edge a profile does not sit at its bars, so it stays drawn when they are scrolled out of view.
+      const shown = v.profiles.map((d, i) => [d, i] as const).filter(([d]) => set.placement === 'right' || !(d.last < a || d.first > b));
+      shown.forEach(([d, i], k) => {
+        const xs = this.x(d.first) - half, xe = this.x(d.last) + half, span = xe - xs;
+        let x0: number, w: number;
+        if (set.placement === 'right') { w = Math.max(24, W * set.width * 0.4); x0 = W - w * (shown.length - k); }
+        else { w = Math.max(24, span * set.width); x0 = set.placement === 'end' ? xe - w : xs; }
+        const x1 = x0 + w;
+        if (x1 < 0 || x0 > W) return;
+        this.layoutGeom.push({ id, i, x0, x1, w, set });
+        const rows = v.rows[i], max = Math.max(1e-9, set.scale === 'common' ? common : variantMax([rows], set.variant));
+        this.drawLayoutBox(d, rows, x0, w, set, max, toLeft, v.levels?.[i] ?? null);
+        const p = d.profile;
+        if (set.pocVa && p.poc !== null) {
+          const la = Math.min(x0, xs), lb = Math.max(x1, xe);
+          for (const [tick, c, dash] of [[p.poc, t.poc, []], [p.vah!, rgba(t.profileValueArea, 0.9), [4, 3]], [p.val!, rgba(t.profileValueArea, 0.9), [4, 3]]] as [number, string, number[]][]) {
+            const yy = Math.round(this.y(tick)) + 0.5; ctx.strokeStyle = c; ctx.lineWidth = 1; ctx.setLineDash(dash); ctx.beginPath(); ctx.moveTo(la, yy); ctx.lineTo(lb, yy); ctx.stroke();
+          }
+          ctx.setLineDash([]);
+        }
+        // Label at the top: its sessions, what is shown, and state.
+        ctx.font = FONT_SMALL; ctx.fillStyle = d.notes.some(n => n.level === 'warn') ? t.warn : t.textDim;
+        const top = rows.length ? this.y(rows[0].hi + 0.5) - 3 : 12;
+        ctx.fillText(this.layoutBoxLabel(d, set), x0 + 2, Math.max(10, top));
+      });
+    }
+    this.drawLayoutNaked(v);
+    // Inspection hook (tests, browser checks): what was drawn and where, with each profile's levels.
+    this.canvas.dataset[key] = JSON.stringify({ ...layoutDigest({ profiles: v.profiles, notes: v.notes }, set.rowTicks), problems: v.problems, settings: set, geom: this.layoutGeom.filter(g => g.id === id).map(g => ({ i: g.i, x0: g.x0, x1: g.x1 })),
+      levels: v.levels && v.levels.map(l => ({ naked: l.naked.map(n => [n.kind, n.tick, n.touchedAt, n.byRange]), nodes: l.nodes.map(n => [n.kind, n.tick]) })), levelNotes: v.levelNotes.map(n => n.level + ': ' + n.text) });
+  }
+  private layoutBoxLabel(d: DrawnProfile, set: LayoutSettings) {
+    const scope = ({ dates: 'date', ranges: 'range', visible: 'visible', swings: 'swing' } as Record<string, string>)[set.layout];
+    return (scope ? scope + ' · ' : '') + (d.keys.length > 1 ? 'composite ' + d.keys.length + ' · ' : '') + ({ volume: 'vol', bid: 'bid', ask: 'ask', bidask: 'bid/ask', delta: 'Δ', ratio: 'ratio', imbalance: 'imb' } as Record<string, string>)[set.variant] + (d.developing ? ' · developing' : '') + (d.notes.some(n => n.level === 'warn') ? ' ⚠' : '');
+  }
+  /**
+   * One profile's rows in a box [x0, x0 + w): volume / bid / ask / bid-ask stacked / imbalances (stacked, with the diagonal
+   * rule's marks at the outer edge and a bracket beside stacked runs) grow from the left (or the right with toLeft); delta
+   * and ratio from the centre. POC row in the POC colour, value-area rows stronger; nodes as short lines across the box.
+   */
+  private drawLayoutBox(d: DrawnProfile, rows: VariantRow[], x0: number, w: number, set: LayoutSettings, max: number, toLeft: boolean, lv: ProfileLevels | null) {
+    const ctx = this.ctx, t = theme(), x1 = x0 + w, mid = x0 + w / 2, base = set.color || t.profileVolume, rowH = (n: number) => Math.max(1, this.view.tickPx * n - (this.view.tickPx > 4 ? 1 : 0));
+    for (const r of rows) {
+      const y = this.y(r.hi + 0.5), h = rowH(r.hi - r.lo + 1), alpha = r.inValue ? 0.55 : 0.3;
+      if (set.variant === 'bidask' || set.variant === 'imbalance') {
+        let x = toLeft ? x1 : x0; for (const [val, c] of [[r.sell, t.profileSell], [r.buy, t.profileBuy], [r.unknown, t.textDim]] as [number, string][]) { const len = w * val / max; ctx.fillStyle = rgba(c, r.poc ? 0.85 : alpha + 0.1); if (toLeft) { x -= len; ctx.fillRect(x, y, len, h); } else { ctx.fillRect(x, y, len, h); x += len; } }
+      } else if (set.variant === 'delta') {
+        const len = (w / 2) * Math.abs(r.delta) / max; ctx.fillStyle = rgba(r.delta >= 0 ? t.profileBuy : t.profileSell, r.poc ? 0.85 : alpha + 0.1); ctx.fillRect(r.delta >= 0 ? mid : mid - len, y, len, h);
+      } else if (set.variant === 'ratio') {
+        // Toward the larger side, (ratio − 1) / (cap − 1) of the half width (one-sided rows full; equal sides or no side: nothing).
+        const q = rowRatio(r, set.ratioCap), len = (w / 2) * q.len;
+        if (q.side && len > 0) { ctx.fillStyle = rgba(q.side === 'ask' ? t.profileBuy : t.profileSell, r.poc ? 0.85 : alpha + 0.1); ctx.fillRect(q.side === 'ask' ? mid : mid - len, y, len, h); }
+      } else {
+        const c = set.variant === 'bid' ? t.profileSell : set.variant === 'ask' ? t.profileBuy : base, len = w * variantValue(r, set.variant) / max;
+        ctx.fillStyle = r.poc ? rgba(t.poc, 0.8) : rgba(c, alpha); ctx.fillRect(toLeft ? x1 - len : x0, y, len, h);
+      }
+    }
+    if ((set.variant === 'delta' || set.variant === 'ratio') && rows.length) { ctx.fillStyle = rgba(t.textDim, 0.6); ctx.fillRect(Math.round(mid), this.y(rows[0].hi + 0.5), 1, Math.max(1, this.y(rows[rows.length - 1].lo - 0.5) - this.y(rows[0].hi + 0.5))); }
+    if (set.variant === 'imbalance' && rows.length) {
+      // The footprint's diagonal rule on the display rows: buy marks at the outer edge, sell marks just inside them; a bracket beside stacked runs.
+      const imb = rowImbalances(rows, set.rowTicks, set.imbRatio, set.imbMin, set.imbStack), outer = toLeft ? x0 : x1 - 3, inner = toLeft ? x0 + 3 : x1 - 6, n = Math.max(1, set.rowTicks);
       for (const r of rows) {
-        const y = this.y(r.hi + 0.5), h = rowH(r.hi - r.lo + 1), alpha = r.inValue ? 0.55 : 0.3;
-        if (set.variant === 'bidask') {
-          let x = toLeft ? x1 : x0; for (const [val, c] of [[r.sell, t.profileSell], [r.buy, t.profileBuy], [r.unknown, t.textDim]] as [number, string][]) { const len = w * val / max; ctx.fillStyle = rgba(c, r.poc ? 0.85 : alpha + 0.1); if (toLeft) { x -= len; ctx.fillRect(x, y, len, h); } else { ctx.fillRect(x, y, len, h); x += len; } }
-        } else if (set.variant === 'delta') {
-          const len = (w / 2) * Math.abs(r.delta) / max; ctx.fillStyle = rgba(r.delta >= 0 ? t.profileBuy : t.profileSell, r.poc ? 0.85 : alpha + 0.1); ctx.fillRect(r.delta >= 0 ? mid : mid - len, y, len, h);
-        } else {
-          const c = set.variant === 'bid' ? t.profileSell : set.variant === 'ask' ? t.profileBuy : base, len = w * variantValue(r, set.variant) / max;
-          ctx.fillStyle = r.poc ? rgba(t.poc, 0.8) : rgba(c, alpha); ctx.fillRect(toLeft ? x1 - len : x0, y, len, h);
-        }
+        const y = this.y(r.hi + 0.5), h = rowH(r.hi - r.lo + 1);
+        if (imb.buy.has(r.lo)) { ctx.fillStyle = t.profileBuy; ctx.fillRect(outer, y, 3, h); }
+        if (imb.sell.has(r.lo)) { ctx.fillStyle = t.profileSell; ctx.fillRect(inner, y, 3, h); }
       }
-      if (set.variant === 'delta' && rows.length) { ctx.fillStyle = rgba(t.textDim, 0.6); ctx.fillRect(Math.round(mid), this.y(rows[0].hi + 0.5), 1, Math.max(1, this.y(rows[rows.length - 1].lo - 0.5) - this.y(rows[0].hi + 0.5))); }
+      const bx = toLeft ? x0 - 2 : x1 + 1;
+      for (const [runs, c] of [[imb.stackedBuy, t.profileBuy], [imb.stackedSell, t.profileSell]] as [[number, number][], string][]) for (const [lo, hi] of runs) { const yt = this.y(hi + n - 0.5); ctx.fillStyle = c; ctx.fillRect(bx, yt, 1, Math.max(1, this.y(lo - 0.5) - yt)); }
+    }
+    if (lv?.nodes.length) {
+      const color = set.color || t.poc, inst = this.store!.inst;
+      for (const nd of lv.nodes) {
+        const y = Math.round(this.y(nd.tick)) + 0.5, c = rgba(nd.kind === 'hvn' ? color : t.textDim, 0.85); ctx.strokeStyle = c; ctx.lineWidth = 1; ctx.setLineDash(nd.kind === 'hvn' ? [] : [1, 3]);
+        ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke(); ctx.setLineDash([]);
+        if (w >= 70) { ctx.font = FONT_SMALL; ctx.fillStyle = c; ctx.fillText((nd.kind === 'hvn' ? 'HVN ' : 'LVN ') + formatTick(inst, nd.tick), x0 + 2, nd.kind === 'hvn' ? y - 2 : y + 10); }
+      }
+    }
+  }
+  /** Naked POC (VAH / VAL) of the drawn profiles: from the profile's last bar to the bar that traded at it (dimmed, when shown) or the right edge. */
+  private drawLayoutNaked(v: ReturnType<Chart['layoutValues']>) {
+    const set = v.set; if (!v.levels || !set.naked) return;
+    const ctx = this.ctx, t = theme(), inst = this.store!.inst, W = this.layout.plot.w, half = this.view.spacing / 2, color = set.color || t.poc;
+    v.profiles.forEach((d, i) => { for (const l of v.levels![i]?.naked ?? []) {
+      if (l.touchedAt !== null && !set.touched) continue;
+      const x0 = this.x(d.last) + half, x1 = l.touchedAt === null ? W : this.x(l.touchedAt), y = Math.round(this.y(l.tick)) + 0.5;
+      if (x1 < 0 || x0 > W) continue;
+      const warn = d.partial || d.noPriceVolume > 0, c = l.touchedAt === null ? color : rgba(color, 0.35);
+      ctx.strokeStyle = c; ctx.lineWidth = l.kind === 'poc' ? 1.2 : 1; ctx.setLineDash(warn ? [2, 3] : l.kind === 'poc' ? [8, 3] : [3, 3]);
+      ctx.beginPath(); ctx.moveTo(Math.max(0, x0), y); ctx.lineTo(Math.min(W, x1), y); ctx.stroke(); ctx.setLineDash([]);
+      if (l.touchedAt === null) { ctx.font = FONT_SMALL; ctx.fillStyle = c; ctx.fillText((l.kind === 'poc' ? 'nPOC' : l.kind === 'vah' ? 'nVAH' : 'nVAL') + ' ' + this.timeLabel(d.startUs, 86400) + ' ' + formatTick(inst, l.tick) + (warn ? ' ⚠' : ''), Math.max(4, Math.min(W - 170, x0 + 4)), y - 3); }
+    } });
+  }
+  /**
+   * The fixed profile column (Session profiles, VP-LAY): every enabled study placed there, its profiles side by side in equal
+   * slices (oldest left, at least 24 px each; when more than fit the newest are shown and ‹N counts the earlier), rows
+   * growing right from each slice's left edge, POC / VAH / VAL marks at the slice's right edge, its start date on top.
+   */
+  private drawLayoutColumn(r: Rect) {
+    const ctx = this.ctx, t = theme(), values = this.studyValues();
+    const slices: { id: string; i: number; v: ReturnType<Chart['layoutValues']> }[] = [];
+    for (const st of this.config.studies) {
+      if (st.type !== 'vprofiles' || !st.enabled) continue;
+      const v = (this.layoutDrawn.get(st.id) ?? values[st.id]) as ReturnType<Chart['layoutValues']> | undefined;
+      if (v && v.set.placement === 'column') v.profiles.forEach((_, i) => slices.push({ id: st.id, i, v }));
+    }
+    if (!slices.length) {
+      ctx.fillStyle = t.textDim; ctx.font = FONT_SMALL; ctx.fillText('no profile placed here', r.x + 4, 14); ctx.fillText('(VP-LAY → Placement)', r.x + 4, 28);
+      this.canvas.dataset.vplayColumn = JSON.stringify({ slices: [], hidden: 0 }); return;
+    }
+    const MIN = 24, gap = 2, fit = Math.max(1, Math.floor((r.w - 4 + gap) / (MIN + gap)));
+    const hidden = slices.length > fit ? slices.length - Math.max(1, fit - 1) : 0, shown = slices.slice(hidden), lead = hidden ? MIN : 0;
+    const sw = (r.w - 4 - lead - gap * (shown.length - 1)) / shown.length, out: { id: string; i: number; x0: number; x1: number }[] = [];
+    shown.forEach((q, k) => {
+      const x0 = r.x + 2 + lead + k * (sw + gap), set = q.v.set, d = q.v.profiles[q.i], rows = q.v.rows[q.i];
+      const max = Math.max(1e-9, set.scale === 'common' ? variantMax(q.v.rows, set.variant) : variantMax([rows], set.variant));
+      if (k > 0) { ctx.fillStyle = rgba(t.textDim, 0.5); ctx.fillRect(x0 - gap / 2 - 0.5, 0, 1, r.h); }
+      this.drawLayoutBox(d, rows, x0, sw, set, max, false, q.v.levels?.[q.i] ?? null);
       const p = d.profile;
-      if (set.pocVa && p.poc !== null) {
-        const la = Math.min(x0, xs), lb = Math.max(x1, xe);
-        for (const [tick, c, dash] of [[p.poc, t.poc, []], [p.vah!, rgba(t.profileValueArea, 0.9), [4, 3]], [p.val!, rgba(t.profileValueArea, 0.9), [4, 3]]] as [number, string, number[]][]) {
-          const yy = Math.round(this.y(tick)) + 0.5; ctx.strokeStyle = c; ctx.lineWidth = 1; ctx.setLineDash(dash); ctx.beginPath(); ctx.moveTo(la, yy); ctx.lineTo(lb, yy); ctx.stroke();
-        }
-        ctx.setLineDash([]);
-      }
-      // Label at the top: its sessions, what is shown, and state.
-      ctx.font = FONT_SMALL; ctx.fillStyle = d.notes.some(n => n.level === 'warn') ? t.warn : t.textDim;
-      const top = rows.length ? this.y(rows[0].hi + 0.5) - 3 : 12;
-      const scope = ({ dates: 'date', ranges: 'range', visible: 'visible', swings: 'swing' } as Record<string, string>)[set.layout];
-      ctx.fillText((scope ? scope + ' · ' : '') + (d.keys.length > 1 ? 'composite ' + d.keys.length + ' · ' : '') + ({ volume: 'vol', bid: 'bid', ask: 'ask', bidask: 'bid/ask', delta: 'Δ' } as Record<string, string>)[set.variant] + (d.developing ? ' · developing' : '') + (d.notes.some(n => n.level === 'warn') ? ' ⚠' : ''), x0 + 2, Math.max(10, top));
+      if (p.poc !== null) for (const [tick, c] of [[p.poc, t.poc], [p.vah!, t.profileValueArea], [p.val!, t.profileValueArea]] as [number, string][]) { ctx.fillStyle = c; ctx.fillRect(x0 + sw - 6, Math.round(this.y(tick)), 6, 1); }
+      ctx.font = FONT_SMALL; ctx.fillStyle = d.notes.some(n => n.level === 'warn') ? t.warn : t.textDim; ctx.fillText(this.timeLabel(d.startUs, 86400) + (d.developing ? '·' : ''), x0 + 1, 10);
+      this.layoutGeom.push({ id: q.id, i: q.i, x0, x1: x0 + sw, w: sw, set });
+      out.push({ id: q.id, i: q.i, x0, x1: x0 + sw });
     });
-    // Inspection hook (tests, browser checks): what was drawn and where.
-    this.canvas.dataset[key] = JSON.stringify({ ...layoutDigest({ profiles: v.profiles, notes: v.notes }, set.rowTicks), problems: v.problems, settings: set, geom: this.layoutGeom.filter(g => g.id === id).map(g => ({ i: g.i, x0: g.x0, x1: g.x1 })) });
+    if (hidden) { ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.fillText('‹' + hidden, r.x + 2, 22); }
+    this.canvas.dataset.vplayColumn = JSON.stringify({ slices: out, hidden }); // inspection hook (tests, browser checks)
   }
   /** Colors for a study's outputs: the chosen color for the first, then theme study colors. */
   private libColors(st: { settings: Record<string, any> }) { const t = theme(); return [st.settings.color || t.studyA, t.studyB, t.studyC, t.vwap, t.candleUp, t.candleDown, t.textDim]; }
@@ -1166,14 +1263,27 @@ export class Chart {
   tpoScoped(): TpoScoped | null {
     const s = this.store, spec = this.config.spec as any, last = this.bars[this.bars.length - 1];
     if (!s || !last || (spec.kind === 'time' && spec.seconds >= 86400)) return null;
-    const set = this.config.tpo, key = [set.periodMinutes, set.source, set.session, set.scope, set.sessions, set.customFrom, set.customTo, s.inst.exchange, this.bars.length, this.bars[0].start, last.start, last.trades, last.last, last.end, last.volume, last.fp.size, this.config.timeZone].join('|');
+    const set = this.config.tpo, key = [set.periodMinutes, set.source, set.session, set.windowFrom, set.windowTo, set.scope, set.sessions, set.customFrom, set.customTo, s.inst.exchange, this.bars.length, this.bars[0].start, last.start, last.trades, last.last, last.end, last.volume, last.fp.size, this.config.timeZone].join('|');
     if (this.cache.tpo?.key === key) return this.cache.tpo.scoped;
     // The session filter (ETH: sessions from their open; RTH: RTH windows) — the windows every scope is built from; the
     // current one is that of the newest observation (not of the last bar's start: a bar may cross the session open).
     // Coverage starts at the first loaded trade or history row (tpoLoadedFrom), not at the first chart bucket.
     const scoped = tpoScopeProfile(this.bars, { session: set.session, exchange: s.inst.exchange, sessionOpenUs: us => this.sessionOf(us) * 1000, periodMinutes: set.periodMinutes, source: set.source, tape: s.tape,
-      barSeconds: spec.kind === 'time' ? spec.seconds : null, clock: us => this.timeLabel(us, 60), memo: this.tpoMemo, scope: set.scope, sessions: set.sessions, customFrom: set.customFrom, customTo: set.customTo });
-    this.cache.tpo = { key, scoped }; return scoped;
+      barSeconds: spec.kind === 'time' ? spec.seconds : null, clock: us => this.timeLabel(us, 60), memo: this.tpoMemo, scope: set.scope, sessions: set.sessions, customFrom: set.customFrom, customTo: set.customTo, windowFrom: set.windowFrom, windowTo: set.windowTo });
+    this.cache.tpo = { key, scoped, naked: undefined }; return scoped;
+  }
+  /** Naked TPO POCs of the session filter's earlier windows (../tpo.ts tpoNakedPocs); null when off. Cached with the TPO profile. */
+  tpoNakedNow(): { levels: TpoNaked[]; notes: TpoNote[] } | null {
+    const set = this.config.tpo, s = this.store, spec = this.config.spec as any; if (!set.nakedPoc || !s || !this.tpoScoped()) return null;
+    const c = this.cache.tpo!, key = set.nakedMax + '|' + set.session; if (c.naked && c.naked.key === key) return c.naked.value;
+    const value = tpoNakedPocs(this.bars, { session: set.session, exchange: s.inst.exchange, sessionOpenUs: us => this.sessionOf(us) * 1000, periodMinutes: set.periodMinutes, source: set.source, tape: s.tape,
+      barSeconds: spec.kind === 'time' ? spec.seconds : null, clock: us => this.timeLabel(us, 60), memo: this.tpoMemo, windowFrom: set.windowFrom, windowTo: set.windowTo, max: set.nakedMax });
+    c.naked = { key, value }; return value;
+  }
+  /** The initial balance on one drawn TPO profile (../tpo.ts tpoIb); null when the setting is off. */
+  tpoIbOf(u: TpoUnit): ReturnType<typeof tpoIb> | null {
+    if (!this.config.tpo.ib || !this.bars.length) return null;
+    return tpoIb(u, this.config.tpo.ibPeriods, lastObservationUs(this.bars[this.bars.length - 1]));
   }
   /** The profile every TPO value uses: the scope's one profile (multiple: the newest session's). */
   tpoProfile(): TpoResult | null { return this.tpoScoped()?.result ?? null; }
@@ -1191,9 +1301,9 @@ export class Chart {
   /** Single prints, tails and poor highs / lows of one drawn profile (../tpo.ts tpoLevels); null when the setting is off. */
   tpoLevelsOf(u: TpoUnit): TpoLevels | null {
     if (!this.config.tpo.levels) return null;
-    const key = this.config.tpo.singleMin + '|' + u.window.complete, hit = this.tpoLevelCache.get(u.result);
+    const key = this.config.tpo.singleMin + '|' + this.config.tpo.ledgeMin + '|' + u.window.complete, hit = this.tpoLevelCache.get(u.result);
     if (hit && hit.key === key) return hit.levels;
-    const levels = tpoLevels(u.result, this.config.tpo.singleMin, !u.window.complete); this.tpoLevelCache.set(u.result, { key, levels }); return levels;
+    const levels = tpoLevels(u.result, this.config.tpo.singleMin, !u.window.complete, this.config.tpo.ledgeMin); this.tpoLevelCache.set(u.result, { key, levels }); return levels;
   }
   private tpoLevelCache = new WeakMap<TpoResult, { key: string; levels: TpoLevels }>();
   /** The TPO column's display as drawn: letters need rows at least 9 px tall, otherwise blocks are drawn (and the label says so). */
@@ -1209,7 +1319,9 @@ export class Chart {
    * The VAH label sits above its line and the VAL label below its own, so both stay readable when VAH = VAL.
    */
   private drawTpoLines() {
-    if (this.config.tpo.vaShow !== 'lines' || !this.config.profiles.some(p => p.column === 'tpo')) return;
+    if (!this.config.profiles.some(p => p.column === 'tpo')) return;
+    this.drawTpoNaked();
+    if (this.config.tpo.vaShow !== 'lines') return;
     const va = this.tpoValueAreaNow(); if (!va) return;
     const ctx = this.ctx, t = theme(), plot = this.layout.plot, W = plot.w, H = plot.h, inst = this.store!.inst, src = this.config.tpo.source === 'range' ? 'TPO≈' : 'TPO';
     ctx.save(); ctx.beginPath(); ctx.rect(plot.x, plot.y, W, H); ctx.clip(); // the price plot, as render() clips it
@@ -1221,8 +1333,26 @@ export class Chart {
     }
     ctx.setLineDash([]); ctx.restore();
   }
-  /** The split columns as last drawn (which are shown, how many earlier ones are not); null when the split is not drawn. */
-  tpoSplitView() { const g = this.tpoGeom.split; return g && { from: g.from, count: g.count, hidden: g.hidden, columns: g.n }; }
+  /**
+   * Naked TPO POCs on the price chart: from each window's end to the right edge, dashed (dotted with ⚠ when the window has
+   * coverage warnings), labelled "nTPO <date> <price>"; levels traded again are not drawn (the dialog lists them).
+   */
+  private drawTpoNaked() {
+    const nk = this.tpoNakedNow(); if (!nk) { this.canvas.dataset.tpoNaked = ''; return; }
+    const ctx = this.ctx, t = theme(), plot = this.layout.plot, W = plot.w, H = plot.h, inst = this.store!.inst;
+    ctx.save(); ctx.beginPath(); ctx.rect(plot.x, plot.y, W, H); ctx.clip();
+    ctx.font = FONT_SMALL;
+    for (const l of nk.levels) {
+      if (l.touchedAt !== null) continue;
+      const x0 = Math.max(0, this.xForTime(l.endUs)), y = Math.round(this.y(l.tick)) + 0.5; if (x0 > W || y < 0 || y > H) continue;
+      ctx.strokeStyle = rgba(t.studyC, 0.9); ctx.lineWidth = 1; ctx.setLineDash(l.partial ? [2, 3] : [6, 3]); ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(W, y); ctx.stroke();
+      ctx.fillStyle = t.studyC; ctx.fillText('nTPO ' + l.label.slice(5) + ' ' + formatTick(inst, l.tick) + (l.partial ? ' ⚠' : ''), Math.max(4, Math.min(W - 150, x0 + 4)), y - 3);
+    }
+    ctx.setLineDash([]); ctx.restore();
+    this.canvas.dataset.tpoNaked = JSON.stringify({ levels: nk.levels.map(l => [l.label, l.tick, l.endUs, l.touchedAt, l.byRange, l.partial]), notes: nk.notes.map(n => n.level + ': ' + n.text) }); // inspection hook
+  }
+  /** The split columns as last drawn (which are shown, how many earlier / newer ones are not); null when the split is not drawn. */
+  tpoSplitView() { const g = this.tpoGeom.split; return g && { from: g.from, count: g.count, hidden: g.hidden, later: g.later, columns: g.n, offset: this.tpoSplitOffset }; }
   /** The TPO profile split into one column per period (display only; tpoSplit in ../tpo.ts), cached with the profile. */
   tpoSplitNow(): TpoSplitColumn[] { return this.tpoSplitOf(this.tpoProfile()); }
   private tpoSplitOf(res: TpoResult | null): TpoSplitColumn[] {
@@ -1244,7 +1374,7 @@ export class Chart {
     sc.units.forEach((u, i) => {
       const ur: Rect = n === 1 ? r : { x: r.x + i * (uw + gapW), y: r.y, w: i === n - 1 ? r.x + r.w - (r.x + i * (uw + gapW)) : uw, h: r.h };
       if (i > 0) { ctx.fillStyle = rgba(t.textDim, 0.7); ctx.fillRect(ur.x - 2, 0, 1, r.h); } // session separator
-      const g = this.drawTpoUnit(ur, u.result, this.tpoLevelsOf(u));
+      const g = this.drawTpoUnit(ur, u.result, this.tpoLevelsOf(u), this.tpoIbOf(u));
       if (n > 1) { ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.textAlign = 'right'; ctx.fillText(u.label.slice(5), ur.x + ur.w - 2, 10); ctx.textAlign = 'left'; } // its trading date (MM-DD)
       this.tpoGeom.units.push({ x: ur.x, w: ur.w, split: g.split, combined: g.combined, i });
       out.push(g.data);
@@ -1252,11 +1382,11 @@ export class Chart {
     const newest = this.tpoGeom.units[n - 1]; this.tpoGeom.split = newest.split; this.tpoGeom.combined = newest.combined;
     const top = out[n - 1];
     this.canvas.dataset.tpo = JSON.stringify({ shown: top.shown, settings: this.config.tpo, rowCount: top.rowCount, ...top.digest, va: top.va, split: top.split, window: this.tpoWindowNow(), scope: sc.scope,
-      units: sc.units.map((u, i) => ({ label: u.label, window: u.window, rowCount: out[i].rowCount, ...out[i].digest, va: out[i].va, split: out[i].split && { columns: out[i].split.columns, hidden: out[i].split.hidden, digest: out[i].split.digest }, notes: u.result.notes.length, levels: out[i].levels })),
-      levels: top.levels }); // inspection hook (tests, browser checks)
+      units: sc.units.map((u, i) => ({ label: u.label, window: u.window, rowCount: out[i].rowCount, ...out[i].digest, va: out[i].va, split: out[i].split && { columns: out[i].split.columns, hidden: out[i].split.hidden, digest: out[i].split.digest }, notes: u.result.notes.length, levels: out[i].levels, ib: out[i].ib })),
+      levels: top.levels, ib: top.ib }); // inspection hook (tests, browser checks)
   }
   /** One profile's slice of the TPO column: combined, split or both, its value-area marks; returns its geometry and inspection data. */
-  private drawTpoUnit(r: Rect, res: TpoResult, lv: TpoLevels | null = null) {
+  private drawTpoUnit(r: Rect, res: TpoResult, lv: TpoLevels | null = null, ibr: ReturnType<typeof tpoIb> | null = null) {
     const ctx = this.ctx, t = theme();
     const shown = this.tpoShown(), layout = this.config.tpo.layout, va = this.tpoValueAreaOf(res);
     const inVa = (tick: number) => !va || (tick >= va.val && tick <= va.vah);
@@ -1294,9 +1424,20 @@ export class Chart {
         ctx.beginPath(); ctx.moveTo(r.x + 3, y); ctx.lineTo(r.x + r.w - 28, y); ctx.stroke(); ctx.fillText(up ? 'poor high' : 'poor low', r.x + 4, up ? y - 2 : y + 10);
       }
       ctx.setLineDash([]);
+      // Ledges: a bar beside the single-print bar, in a third colour.
+      for (const g of lv.ledges) { const y0 = Math.round(this.y(g.to + 0.5)), y1 = Math.round(this.y(g.from - 0.5)); ctx.fillStyle = t.studyC; ctx.fillRect(r.x + 7, y0, 2, Math.max(1, y1 - y0)); }
+    }
+    const ib = ibr?.ib ?? null;
+    if (ib) {
+      // Initial balance on the TPO: a 3-pixel bar from IBL to IBH beside the single-print bar — solid completed, dashed developing, dotted incomplete.
+      const y0 = Math.round(this.y(ib.high + 0.5)), y1 = Math.round(this.y(ib.low - 0.5)), step = ib.status === 'completed' ? 0 : ib.status === 'developing' ? 6 : 2;
+      ctx.fillStyle = t.studyB;
+      if (!step) ctx.fillRect(r.x + 3, y0, 3, Math.max(1, y1 - y0)); else for (let y = y0; y < y1; y += step * 2) ctx.fillRect(r.x + 3, y, 3, Math.min(step, y1 - y));
+      ctx.font = FONT_SMALL; ctx.fillText('IB' + (ib.status === 'incomplete' ? ' ⚠' : ''), r.x + 3, Math.max(10, y0 - 2));
     }
     return { split: splitGeom, combined, data: { shown, rowCount: res.rows.size, digest: tpoDigest(res), va: va && { pct: va.pct, total: va.total, inside: va.inside, insidePct: va.insidePct, val: va.val, vah: va.vah, poc: va.poc }, split,
-      levels: lv && { runs: lv.runs.map(x => [x.from, x.to, x.kind]), poorHigh: lv.poorHigh, poorLow: lv.poorLow, untraded: lv.untraded, provisional: lv.provisional } } };
+      levels: lv && { runs: lv.runs.map(x => [x.from, x.to, x.kind]), poorHigh: lv.poorHigh, poorLow: lv.poorLow, untraded: lv.untraded, provisional: lv.provisional, high: lv.high, low: lv.low, ledges: lv.ledges.map(g => [g.from, g.to, g.count, g.drop]) },
+      ib: ibr && (ib ? { high: ib.high, low: ib.low, range: ib.range, status: ib.status, periods: ib.periods } : { none: ibr.reason }) } };
   }
   /**
    * Split display: one column per period from the first to the last period with a bar (an empty period keeps its
@@ -1309,8 +1450,8 @@ export class Chart {
     // Block shade from the first period (light) to the last (dark); composite / custom: by column order across the sessions.
     const shade = (j: number, k: number) => res.keys ? (n > 1 ? j / (n - 1) : 1) : lastK ? k / lastK : 1;
     const cell = shown === 'letters' ? letterW : Math.max(2, Math.min(8, Math.floor((r.w - 6) / Math.max(1, n))));
-    const win = tpoSplitWindow(n, cell, r.w - 6), x0 = r.x + 3 + (win.hidden ? cell : 0), gap = shown === 'blocks' && cell >= 4 ? 1 : 0;
-    const geom = { x: r.x, w: r.w, x0, cell, from: win.from, count: win.count, hidden: win.hidden, n };
+    const win = tpoSplitWindow(n, cell, r.w - 6, this.tpoSplitOffset), x0 = r.x + 3 + (win.hidden ? cell : 0), gap = shown === 'blocks' && cell >= 4 ? 1 : 0;
+    const geom = { x: r.x, w: r.w, x0, cell, from: win.from, count: win.count, hidden: win.hidden, later: win.later, n };
     const yTop = res.high !== null ? this.y(res.high + 0.5) : 0, yBot = res.low !== null ? this.y(res.low - 0.5) : r.h;
     if (shown === 'letters') { ctx.font = Math.min(11, Math.floor(this.view.tickPx)) + 'px Consolas, "Cascadia Mono", monospace'; ctx.textBaseline = 'middle'; }
     for (let j = 0; j < win.count; j++) {
@@ -1332,7 +1473,8 @@ export class Chart {
     }
     ctx.textBaseline = 'alphabetic';
     if (win.hidden) { ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.fillText('‹' + win.hidden, r.x + 2, 10); } // earlier periods not shown at this width
-    return { geom, data: { layout: this.config.tpo.layout, columns: n, cell, from: win.from, count: win.count, hidden: win.hidden, shown: cols.slice(win.from, win.from + win.count).map(c => c.k), empty: cols.filter(c => c.empty).map(c => c.k), noPrice: cols.filter(c => c.noPrice).map(c => c.k), x0, digest: tpoSplitDigest(cols) } };
+    if (win.later) { ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.textAlign = 'right'; ctx.fillText(win.later + '›', r.x + r.w - 2, 10); ctx.textAlign = 'left'; } // newer periods scrolled out of view
+    return { geom, data: { layout: this.config.tpo.layout, columns: n, cell, from: win.from, count: win.count, hidden: win.hidden, later: win.later, offset: win.offset, shown: cols.slice(win.from, win.from + win.count).map(c => c.k), empty: cols.filter(c => c.empty).map(c => c.k), noPrice: cols.filter(c => c.noPrice).map(c => c.k), x0, digest: tpoSplitDigest(cols) } };
   }
   /** Combined display: one row of period letters (or blocks) per price — all periods of the session together. */
   private drawTpoCombined(r: Rect, res: TpoResult, shown: 'letters' | 'blocks', letterW: number, maxN: number, inVa: (tick: number) => boolean, _va: TpoValueArea | null) {
@@ -1367,16 +1509,18 @@ export class Chart {
     const scope = { current: '', previous: compact ? ' prv' : ' · previous', multiple: compact ? ' ×' + set.sessions : ' · last ' + set.sessions, composite: compact ? ' c' + set.sessions : ' · composite ' + set.sessions, custom: compact ? ' cst' : ' · custom range' }[set.scope];
     const display = shown !== set.display ? (compact ? ' blk' : ' · blocks (zoom for letters)') : shown === 'blocks' ? (compact ? ' blk' : ' · blocks') : '';
     const layout = set.layout === 'split' ? (compact ? ' spl' : ' · split') : set.layout === 'both' ? (compact ? ' spl+' : ' · split + combined') : '';
-    return (set.source === 'range' ? 'TPO≈ ' : 'TPO ') + set.periodMinutes + 'm' + (set.session === 'rth' ? ' RTH' : '') + scope + display + layout + (set.vaShow !== 'off' && res?.poc != null ? (compact ? ' VA' : ' · VA ') + set.vaPercent + '%' : '') + (notes ? ' ⓘ' + notes : '');
+    return (set.source === 'range' ? 'TPO≈ ' : 'TPO ') + set.periodMinutes + 'm' + (set.session === 'rth' ? ' RTH' : set.session === 'custom' ? (compact ? ' cw' : ' ' + set.windowFrom + '–' + set.windowTo) : '') + scope + display + layout + (set.vaShow !== 'off' && res?.poc != null ? (compact ? ' VA' : ' · VA ') + set.vaPercent + '%' : '') + (notes ? ' ⓘ' + notes : '');
   }
   private drawProfile(r: Rect, column: string, a: number, b: number) {
     const ctx = this.ctx, t = theme(), s = this.store!; ctx.save(); ctx.beginPath(); ctx.rect(r.x, r.y, r.w, r.h); ctx.clip();
     ctx.fillStyle = t.chartBg; ctx.fillRect(r.x, r.y, r.w, r.h);
     const htfSeconds = this.config.studies.find(x => x.type === 'htf')?.settings.seconds || 3600;
-    const label = { session: 'Session VP', visible: 'Visible VP', delta: 'Delta', book: 'Book', tpo: column === 'tpo' ? this.tpoLabel() : '', htf: 'HTF ' + specLabel({ kind: 'time', seconds: htfSeconds }), gex: 'Net GEX' }[column] || column;
+    const label = { session: 'Session VP', visible: 'Visible VP', delta: 'Delta', book: 'Book', tpo: column === 'tpo' ? this.tpoLabel() : '', layouts: 'VP-LAY', htf: 'HTF ' + specLabel({ kind: 'time', seconds: htfSeconds }), gex: 'Net GEX' }[column] || column;
     const rowH = Math.max(1, this.view.tickPx - (this.view.tickPx > 4 ? 1 : 0));
     if (column === 'tpo') {
       this.drawTpo(r);
+    } else if (column === 'layouts') {
+      this.drawLayoutColumn(r);
     } else if (column === 'gex') {
       // Net GEX per strike at its (projected) price: green positive (call side), purple negative.
       const g = this.host.gex?.(), rows = g?.profile || [];
@@ -1505,7 +1649,8 @@ export class Chart {
       if (cols.length) {
         const name = (k: number) => tpoName(res, k, true);
         let html = '';
-        if (x < sg.x0 && sg.hidden) html = `${head}${sg.hidden} earlier period(s) not shown at this width (${name(cols[0].k)} … ${name(cols[sg.hidden - 1].k)}): widen the TPO column in TPO settings. The combined profile, POC and value area include them.`;
+        if (x < sg.x0 && sg.hidden) html = `${head}${sg.hidden} earlier period(s) not shown at this width (${name(cols[0].k)} … ${name(cols[sg.hidden - 1].k)}): scroll with the mouse wheel over the columns, or widen the TPO column in TPO settings. The combined profile, POC and value area include them.`;
+        else if (j >= sg.count && sg.later) html = `${head}${sg.later} newer period(s) scrolled out of view (${name(cols[cols.length - sg.later].k)} … ${name(cols[cols.length - 1].k)}): scroll toward you with the mouse wheel to return to the newest.`;
         else if (j >= 0 && j < sg.count) {
           const c = cols[sg.from + j];
           // Traded volume without any located price: prices and range unknown (never 0.00–0.00); the combined coverage warning applies.
@@ -1523,7 +1668,9 @@ export class Chart {
         const name = (k: number) => tpoName(res, k, false);
         const va = this.tpoValueAreaOf(res), vaTag = !va ? '' : tick === va.vah ? ' · VAH' : tick === va.val ? ' · VAL' : tick > va.val && tick < va.vah ? ' · in value area' : '';
         const lv = this.tpoLevelsOf(unit), run = lv?.runs.find(x => tick >= x.from && tick <= x.to);
-        const lvTag = (run ? ' · ' + (run.kind === 'single' ? 'single print' : run.kind) + (lv!.provisional ? ' (provisional)' : '') : '') + (lv && tick === lv.poorHigh ? ' · poor high' : '') + (lv && tick === lv.poorLow ? ' · poor low' : '');
+        const ib = this.tpoIbOf(unit)?.ib, ledge = lv?.ledges.find(g => tick >= g.from && tick <= g.to);
+        const lvTag = (run ? ' · ' + (run.kind === 'single' ? 'single print' : run.kind) + (lv!.provisional ? ' (provisional)' : '') : '') + (lv && tick === lv.poorHigh ? ' · poor high' : '') + (lv && tick === lv.poorLow ? ' · poor low' : '')
+          + (ledge ? ' · ledge (' + ledge.count + ' TPOs, drop ' + ledge.drop + ')' : '') + (ib && tick >= ib.low && tick <= ib.high ? ' · in IB' + (ib.status !== 'completed' ? ' (' + ib.status + ')' : '') : '');
         this.tooltip.innerHTML = `${head}<b>${formatTick(inst, tick)}</b> · ${ks.length} period(s)${res.keys ? ' in ' + new Set(ks.map(k => Math.floor(k / TPO_KEY_BASE))).size + ' session(s)' : ''}${tick === res.poc ? ' · POC' : ''}${vaTag}${lvTag}<br>${ks.slice(0, 12).map(name).join(', ')}${ks.length > 12 ? ' …' : ''}`;
         this.tooltip.dataset.tpo = String(tick); this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.max(0, Math.min(x - 160, L.width - 200)) + 'px'; this.tooltip.style.top = Math.max(0, y - 50) + 'px';
       }
@@ -1538,7 +1685,17 @@ export class Chart {
         const sc = lg.set.layout, span = this.timeLabel(this.bars[d.first]?.start ?? d.startUs, 60) + ' – ' + this.timeLabel(this.bars[d.last]?.start ?? d.startUs, 60);
         const head = (sc === 'visible' ? 'visible bars ' + span : sc === 'swings' ? 'swing leg ' + span : sc === 'ranges' ? (lg.set.combine ? 'ranges combined from ' : 'range from ') + anchorText(d.startUs, this.store!.inst.exchange) + ' ' + this.store!.inst.exchange
           : (d.keys.length > 1 ? 'composite of ' + d.keys.length + ' sessions from ' : 'session ') + this.timeLabel(d.startUs, 86400)) + (d.developing ? ' (developing)' : '');
-        this.tooltip.innerHTML = `${head}<br><b>${formatTick(inst, r.lo)}${r.hi !== r.lo ? '–' + formatTick(inst, r.hi) : ''}</b>${tag}<br>bid ${formatVolume(r.sell)} · ask ${formatVolume(r.buy)}${r.unknown ? ' · no side ' + formatVolume(r.unknown) : ''} · total ${formatVolume(r.total)} · Δ ${r.delta >= 0 ? '+' : ''}${formatVolume(r.delta)}`;
+        const set = lg.set, nodes = v?.levels?.[lg.i]?.nodes.filter(n => n.tick >= r.lo && n.tick <= r.hi) ?? [];
+        let extra = nodes.length ? ' · ' + nodes.map(n => n.kind.toUpperCase()).join(' · ') : '';
+        if (set.variant === 'ratio') { const q = rowRatio(r, set.ratioCap); extra += '<br>' + (q.ratio === null ? 'no aggressor side: no ratio' : q.ratio === Infinity ? (q.side === 'ask' ? 'ask only' : 'bid only') + ' (one-sided: no finite ratio)' : q.side ? (q.side === 'ask' ? 'ask ÷ bid ' : 'bid ÷ ask ') + q.ratio.toFixed(2) : 'ask = bid (ratio 1)'); }
+        if (set.variant === 'imbalance' && rows) {
+          const imb = rowImbalances(rows, set.rowTicks, set.imbRatio, set.imbMin, set.imbStack), n = Math.max(1, set.rowTicks), stacked = (runs: [number, number][]) => runs.some(([lo, hi]) => r.lo >= lo && r.lo <= hi) ? ' (stacked)' : '';
+          const below = rows.find(q => q.lo === r.lo - n)?.sell ?? 0, above = rows.find(q => q.lo === r.lo + n)?.buy ?? 0;
+          if (imb.buy.has(r.lo)) extra += '<br>buy imbalance' + stacked(imb.stackedBuy) + ': ask ' + formatVolume(r.buy) + ' ≥ ' + set.imbRatio + ' × bid ' + formatVolume(below) + ' one row below';
+          if (imb.sell.has(r.lo)) extra += '<br>sell imbalance' + stacked(imb.stackedSell) + ': bid ' + formatVolume(r.sell) + ' ≥ ' + set.imbRatio + ' × ask ' + formatVolume(above) + ' one row above';
+          if (!imb.buy.has(r.lo) && !imb.sell.has(r.lo)) extra += '<br>no imbalance (ratio ' + set.imbRatio + ', minimum ' + set.imbMin + ')';
+        }
+        this.tooltip.innerHTML = `${head}<br><b>${formatTick(inst, r.lo)}${r.hi !== r.lo ? '–' + formatTick(inst, r.hi) : ''}</b>${tag}<br>bid ${formatVolume(r.sell)} · ask ${formatVolume(r.buy)}${r.unknown ? ' · no side ' + formatVolume(r.unknown) : ''} · total ${formatVolume(r.total)} · Δ ${r.delta >= 0 ? '+' : ''}${formatVolume(r.delta)}${extra}`;
         this.tooltip.dataset.vprofile = lg.id + ':' + lg.i + ':' + r.lo; this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.min(x + 14, L.width - 220) + 'px'; this.tooltip.style.top = Math.max(0, y - 60) + 'px';
         return;
       }
@@ -1648,7 +1805,15 @@ export class Chart {
   }
   private wheel(e: WheelEvent) {
     this.anchor = null; // the user moves the view: a pending same-instrument anchor no longer applies
-    e.preventDefault(); const region = this.region(e.offsetX, e.offsetY);
+    e.preventDefault();
+    // Over split TPO columns that do not all fit: scroll them (away from you = earlier, toward you = newer), not the chart.
+    const sg = this.tpoGeom.units.map(u => u.split).find(g => g && e.offsetX >= g.x && e.offsetX < g.x + g.w && e.offsetY < this.layout.plot.h);
+    if (sg && (sg.hidden || sg.later) && e.deltaY) {
+      // Clamped to the largest offset any drawn slice can use (n − (fit − 1)), so scrolling back responds at once after over-scrolling.
+      const most = Math.max(0, ...this.tpoGeom.units.map(u => u.split ? u.split.n - Math.max(1, Math.floor((u.split.w - 6) / Math.max(1, u.split.cell)) - 1) : 0));
+      this.tpoSplitOffset = Math.max(0, Math.min(most, this.tpoSplitOffset + (e.deltaY < 0 ? 1 : -1))); this.dirty = true; this.overlayDirty = true; return;
+    }
+    const region = this.region(e.offsetX, e.offsetY);
     if (e.ctrlKey || region === 'axis') {
       this.config.autoScale = false; const anchor = this.tickAt(e.offsetY), factor = Math.exp(-e.deltaY / 400);
       this.view.tickPx = Math.max(0.05, Math.min(200, this.view.tickPx * factor)); this.view.top = anchor + e.offsetY / this.view.tickPx; this.rememberScale();

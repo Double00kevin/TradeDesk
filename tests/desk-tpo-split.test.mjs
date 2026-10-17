@@ -101,12 +101,12 @@ test('no future data: at every clock the split comes only from trades up to it, 
 
 test('columns that do not fit: the newest are shown, one cell marks the earlier ones', () => {
   // 10 columns of 7 px in 124 px: all fit (17). 60 columns: 17 cells → 16 newest shown (44–59), 44 earlier not shown.
-  assert.deepEqual(tpoSplitWindow(10, 7, 124), { from: 0, count: 10, hidden: 0 });
-  assert.deepEqual(tpoSplitWindow(17, 7, 124), { from: 0, count: 17, hidden: 0 });
-  assert.deepEqual(tpoSplitWindow(18, 7, 124), { from: 2, count: 16, hidden: 2 });
-  assert.deepEqual(tpoSplitWindow(60, 7, 124), { from: 44, count: 16, hidden: 44 });
-  assert.deepEqual(tpoSplitWindow(5, 7, 3), { from: 4, count: 1, hidden: 4 }); // never fewer than one column
-  assert.deepEqual(tpoSplitWindow(0, 7, 124), { from: 0, count: 0, hidden: 0 });
+  assert.deepEqual(tpoSplitWindow(10, 7, 124), { from: 0, count: 10, hidden: 0, later: 0, offset: 0 });
+  assert.deepEqual(tpoSplitWindow(17, 7, 124), { from: 0, count: 17, hidden: 0, later: 0, offset: 0 });
+  assert.deepEqual(tpoSplitWindow(18, 7, 124), { from: 2, count: 16, hidden: 2, later: 0, offset: 0 });
+  assert.deepEqual(tpoSplitWindow(60, 7, 124), { from: 44, count: 16, hidden: 44, later: 0, offset: 0 });
+  assert.deepEqual(tpoSplitWindow(5, 7, 3), { from: 4, count: 1, hidden: 4, later: 0, offset: 0 }); // never fewer than one column
+  assert.deepEqual(tpoSplitWindow(0, 7, 124), { from: 0, count: 0, hidden: 0, later: 0, offset: 0 });
 });
 
 test('saved layout: combined by default, older charts get it silently, anything malformed is reported', () => {
@@ -194,9 +194,9 @@ test('more periods than fit: the newest columns are shown, ‹N marks the earlie
     const first = rec.texts.filter(([str, x]) => x === col.x + 10 && /^[A-Za-z]$/.test(str));
     assert.deepEqual(first.map(t => [t[0], t[2]]), [['C', c.y(104)]]); assert.deepEqual([tpoLetter(54).letter, tpoLetter(54).cycle], ['C', 1]);
     assert.ok(!rec.texts.some(([str, x]) => x < col.x + 10 && /^[A-Za-z]$/.test(str)), 'nothing drawn for hidden columns');
-    assert.deepEqual(c.tpoSplitView(), { from: 54, count: 16, hidden: 54, columns: 70 });
+    assert.deepEqual(c.tpoSplitView(), { from: 54, count: 16, hidden: 54, later: 0, columns: 70, offset: 0 });
     c.hover = { x: col.x + 4, y: c.y(102) }; c.renderOverlay();
-    assert.match(c.tooltip.innerHTML, /^54 earlier period\(s\) not shown at this width \(A 17:00–17:01 … B<sub>2<\/sub> 17:53–17:54\): widen the TPO column in TPO settings\. The combined profile, POC and value area include them\.$/);
+    assert.match(c.tooltip.innerHTML, /^54 earlier period\(s\) not shown at this width \(A 17:00–17:01 … B<sub>2<\/sub> 17:53–17:54\): scroll with the mouse wheel over the columns, or widen the TPO column in TPO settings\. The combined profile, POC and value area include them\.$/);
     c.hover = { x: col.x + 11, y: c.y(104) }; c.renderOverlay();
     assert.match(c.tooltip.innerHTML, /^<b>C<sub>2<\/sub> 17:54–17:55<\/b> · 1 price\(s\) 26\.00–26\.00<br>26\.00: counted in this period$/);
     // The combined profile still holds all 70 periods.

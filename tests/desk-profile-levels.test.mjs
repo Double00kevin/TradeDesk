@@ -298,7 +298,7 @@ test('the chart: profile-levels study drawn, labelled and inspected; TPO levels 
     assert.equal(c.levelsInfo().length, 1);
     // TPO levels on the column (current ETH session C: A 103 · 13:00Z → period 30 (e) 102 · period 30 also 107): counts 102, 103, 107 one each, 104–106 none.
     const tpo = JSON.parse(c.canvas.dataset.tpo);
-    assert.deepEqual(tpo.levels, { runs: [[102, 103, 'buying tail'], [107, 107, 'selling tail']], poorHigh: null, poorLow: null, untraded: 3, provisional: true });
+    assert.deepEqual(tpo.levels, { runs: [[102, 103, 'buying tail'], [107, 107, 'selling tail']], poorHigh: null, poorLow: null, untraded: 3, provisional: true, high: 'excess', low: 'excess', ledges: [] });
     assert.ok(c.tpoNotesNow().some(n => n.text.startsWith('3 price(s) inside the profile have no TPO')));
     const col = c.layout.profiles[0];
     c.hover = { x: col.x + col.w - 10, y: c.y(102) }; c.renderOverlay();

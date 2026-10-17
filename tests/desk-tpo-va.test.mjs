@@ -93,7 +93,7 @@ test('from TPO counts, not volume; observed versus TPO≈; the TPO POC tie rule 
 });
 
 test('saved value-area settings: read back safely; older charts get the defaults', () => {
-  assert.deepEqual(defaultTpoSettings(), { version: 1, periodMinutes: 30, display: 'letters', source: 'observed', vaPercent: 70, vaShow: 'column', layout: 'combined', session: 'eth', scope: 'current', sessions: 3, customFrom: '', customTo: '', levels: false, singleMin: 2 });
+  assert.deepEqual(defaultTpoSettings(), { version: 1, periodMinutes: 30, display: 'letters', source: 'observed', vaPercent: 70, vaShow: 'column', layout: 'combined', session: 'eth', scope: 'current', sessions: 3, customFrom: '', customTo: '', levels: false, singleMin: 2, windowFrom: '08:30', windowTo: '11:30', ledgeMin: 3, nakedPoc: false, nakedMax: 5, ib: false, ibPeriods: 2 });
   assert.deepEqual(readTpoSettings({ vaPercent: 80, vaShow: 'lines' }).settings.vaPercent, 80);
   assert.deepEqual(readTpoSettings({ vaPercent: 80, vaShow: 'lines' }).settings.vaShow, 'lines');
   const bad = readTpoSettings({ vaPercent: 70.5, vaShow: 'everywhere' });

@@ -153,6 +153,44 @@ export function sessionLevels(bars: Bar[], o: LevelsInput & { cache?: LevelsCach
   return { sessions, developing: dev };
 }
 
+/**
+ * Where a bar lies relative to a level's end: wholly before it (or at it), wholly after it, or crossing it. For a crossing
+ * bar, tradeAfter(us) says whether a trade at time us is after the end.
+ */
+export type TouchBoundary = { side: (b: Bar, i: number) => 'before' | 'after' | 'cross'; tradeAfter: (us: number) => boolean };
+/** A boundary at a time: a trade at or after endUs is after it (typed ranges, TPO windows). */
+export const timeBoundary = (endUs: number): TouchBoundary => ({ tradeAfter: us => us >= endUs,
+  side: b => b.start >= endUs ? 'after' : lastObs(b) < endUs ? 'before' : 'cross' });
+/** A boundary after a session key: a trade in a later reset segment is after it (the profile levels' rule). */
+export const sessionBoundary = (key: number, segmentOf: (us: number) => number): TouchBoundary => ({ tradeAfter: us => segmentOf(us) > key,
+  side: b => segmentOf(lastObs(b)) <= key ? 'before' : segmentOf(b.start) > key ? 'after' : 'cross' });
+/** A boundary after a bar index: later bars are wholly after it (whole-bar scopes: visible bars, swing legs). */
+export const barBoundary = (last: number): TouchBoundary => ({ tradeAfter: () => false, side: (_b, i) => i > last ? 'after' : 'before' });
+/**
+ * The first bar from fromIndex on that trades at `tick` after the boundary (rules in the header, "Naked levels"): a bar
+ * after it touches when its footprint has volume at the price — or, for a history bar without (full) price detail, when
+ * the price is inside its low–high range (byRange); a tape-built bar crossing it touches with a trade after it at the
+ * price; a history bar crossing it cannot tell before from after and is not counted (unknown += 1 per such bar checked).
+ */
+export function firstTouch(bars: Bar[], tick: number, fromIndex: number, boundary: TouchBoundary, tape?: Tape | null): { at: number | null; byRange: boolean; unknown: number } {
+  let unknown = 0;
+  for (let i = Math.max(0, fromIndex); i < bars.length; i++) {
+    const b = bars[i]; if (!(b.volume > 0 || b.trades > 0) || !Number.isFinite(b.low)) continue;
+    const side = boundary.side(b, i);
+    if (side === 'before') continue;
+    if (side === 'after') {
+      const r = b.fp.get(tick);
+      if (r && r[0] + r[1] + r[2] > 0) return { at: i, byRange: false, unknown };
+      if (b.history && b.fpMissing && b.low <= tick && tick <= b.high) return { at: i, byRange: true, unknown }; // no price detail: judged by the range
+      continue;
+    }
+    // Crosses the boundary: only its trades after it count.
+    if (!b.history && b.first >= 0 && tape) { for (let j = b.first; j <= b.last && j < tape.length; j++) if (!(tape.flags[j] & FLAG.CANCELLED) && tape.tick[j] === tick && boundary.tradeAfter(tape.time[j])) return { at: i, byRange: false, unknown }; }
+    else unknown++;
+  }
+  return { at: null, byRange: false, unknown };
+}
+
 export type NakedKind = 'poc' | 'vah' | 'val';
 export type NakedLevel = { kind: NakedKind; tick: number; key: number; startUs: number;
   /** The session's last bar (the line starts there) and the first later bar that traded at the level (null: still naked). */
@@ -167,22 +205,10 @@ export function nakedLevels(bars: Bar[], sessions: SessionProfile[], o: { kinds?
   let unknown = 0, byRange = 0;
   for (const s of done) for (const kind of kinds) {
     const tick = s.profile[kind]; if (tick === null) continue;
-    let touchedAt: number | null = null;
-    for (let i = s.last; i < bars.length && touchedAt === null; i++) {
-      const b = bars[i]; if (!(b.volume > 0 || b.trades > 0) || !Number.isFinite(b.low)) continue;
-      const ka = o.segmentOf(b.start), kb = o.segmentOf(lastObs(b));
-      if (kb <= s.key) continue; // wholly in this session (or earlier)
-      if (ka > s.key) {
-        const r = b.fp.get(tick);
-        if (r && r[0] + r[1] + r[2] > 0) touchedAt = i;
-        else if (b.history && b.fpMissing && b.low <= tick && tick <= b.high) { touchedAt = i; byRange++; } // no price detail: judged by the range
-        continue;
-      }
-      // Crosses out of the session: only its trades after it count.
-      if (!b.history && b.first >= 0 && o.tape) { const t = o.tape; for (let j = b.first; j <= b.last && j < t.length; j++) if (!(t.flags[j] & FLAG.CANCELLED) && t.tick[j] === tick && o.segmentOf(t.time[j]) > s.key) { touchedAt = i; break; } }
-      else unknown++;
-    }
-    out.push({ kind, tick, key: s.key, startUs: s.startUs, fromIndex: s.last, touchedAt, partial: s.partial, noPrice: s.noPrice > 0 });
+    // A later trade at the price (wholly later bars by footprint; a bar crossing out of the session by its trades after it).
+    const t = firstTouch(bars, tick, s.last, sessionBoundary(s.key, o.segmentOf), o.tape);
+    unknown += t.unknown; if (t.byRange) byRange++;
+    out.push({ kind, tick, key: s.key, startUs: s.startUs, fromIndex: s.last, touchedAt: t.at, partial: s.partial, noPrice: s.noPrice > 0 });
   }
   if (unknown) notes.push({ level: 'info', text: unknown + ' check(s) against a history bar spanning a session boundary could not tell before from after: such a bar is not counted as revisiting a level' });
   if (byRange) notes.push({ level: 'info', text: byRange + ' level(s) counted as traded again by a history bar\'s low–high range (its source sent no price detail for all of its volume): the exact price may not have traded' });
