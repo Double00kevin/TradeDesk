@@ -81,20 +81,89 @@ export function bigTrades(tape: Tape, from: number, to: number, threshold: numbe
   return orders.filter(o => o.size >= min);
 }
 
-/** cotHigh/cotLow are null when the bar has no tick data (history minute bars): unknown, not 0. */
-export type Stat = { volume: number; delta: number; deltaPct: number; trades: number; duration: number; maxDelta: number; minDelta: number; cotHigh: number | null; cotLow: number | null; buy: number; sell: number };
-/** Per-bar statistics ("Deep Stats"-style grid). COT = delta accumulated since the bar's high/low was first made (a re-test does not reset it). */
-export function barStats(bar: Bar, tape?: Tape): Stat {
-  let cotHigh: number | null = null, cotLow: number | null = null;
-  if (tape && bar.first >= 0 && bar.last >= bar.first) {
-    cotHigh = 0; cotLow = 0;
-    let hiAt = bar.first, loAt = bar.first;
-    for (let i = bar.first; i <= bar.last; i++) { if (tape.flags[i] & FLAG.CANCELLED) continue; if (tape.tick[i] > tape.tick[hiAt]) hiAt = i; if (tape.tick[i] < tape.tick[loAt]) loAt = i; }
-    for (let i = hiAt; i <= bar.last; i++) cotHigh += tape.side[i] * tape.size[i];
-    for (let i = loAt; i <= bar.last; i++) cotLow += tape.side[i] * tape.size[i];
+export const STATS_VERSION = 1;
+/**
+ * The statistics grid's rows: settings label, grid label, how a value is shown (count / signed / percent / seconds / rate /
+ * ratio) and its definition (hover; the full table is docs/STUDIES.md#bar-statistics). Session rows come from sessionStats.
+ */
+export const STAT_DEFS: Record<string, { label: string; short: string; kind: 'count' | 'signed' | 'pct' | 'seconds' | 'rate' | 'ratio'; def: string }> = {
+  volume: { label: 'Volume', short: 'ΣV', kind: 'count', def: 'all contracts (every side)' },
+  delta: { label: 'Delta', short: 'ΔV', kind: 'signed', def: 'buy − sell' },
+  deltaPct: { label: 'Delta %', short: 'Δ%', kind: 'pct', def: 'delta ÷ volume × 100 (no-side volume in the denominator)' },
+  trades: { label: 'Trades', short: 'Trades', kind: 'count', def: 'prints (history bars: the source\'s count)' },
+  orders: { label: 'Aggressive orders', short: 'Orders', kind: 'count', def: 'consecutive prints with the same time and side' },
+  duration: { label: 'Bar duration', short: 'Time', kind: 'seconds', def: 'from the bar\'s start (time bars: the period start) to its last trade' },
+  volRate: { label: 'Volume per second', short: 'V/s', kind: 'rate', def: 'volume ÷ duration' },
+  tradeRate: { label: 'Trades per second', short: 'T/s', kind: 'rate', def: 'trades ÷ duration' },
+  avgTrade: { label: 'Average trade size', short: 'V/T', kind: 'rate', def: 'volume ÷ trades' },
+  avgOrder: { label: 'Average order size', short: 'V/O', kind: 'rate', def: 'volume ÷ aggressive orders' },
+  buySell: { label: 'Buy ÷ sell', short: 'B/S', kind: 'ratio', def: 'buy volume ÷ sell volume (one-sided: no finite ratio)' },
+  maxDelta: { label: 'Delta high', short: 'ΔMax', kind: 'signed', def: 'the highest running delta inside the bar after each print' },
+  minDelta: { label: 'Delta low', short: 'ΔMin', kind: 'signed', def: 'the lowest running delta inside the bar after each print' },
+  cotHigh: { label: 'Close of trade from high', short: 'COT H', kind: 'signed', def: 'net delta from the anchor print at the bar\'s high through its last print' },
+  cotLow: { label: 'Close of trade from low', short: 'COT L', kind: 'signed', def: 'net delta from the anchor print at the bar\'s low through its last print' },
+  cotHighPct: { label: 'Close of trade from high %', short: 'COT H%', kind: 'pct', def: 'COT high ÷ the volume of the same prints × 100' },
+  cotLowPct: { label: 'Close of trade from low %', short: 'COT L%', kind: 'pct', def: 'COT low ÷ the volume of the same prints × 100' },
+  buy: { label: 'Buy volume', short: 'Buy', kind: 'count', def: 'buy-aggressor contracts' },
+  sell: { label: 'Sell volume', short: 'Sell', kind: 'count', def: 'sell-aggressor contracts' },
+  unknown: { label: 'No-side volume', short: 'NoSide', kind: 'count', def: 'volume − buy − sell (prints without an aggressor side)' },
+  sessionVolume: { label: 'Session volume (at the reset)', short: 'ΣV ses', kind: 'count', def: 'volume of the bars of this bar\'s reset segment up to it' },
+  sessionDelta: { label: 'Session delta (at the reset)', short: 'ΔV ses', kind: 'signed', def: 'delta of the bars of this bar\'s reset segment up to it (the CVD pane\'s value)' },
+};
+/**
+ * Per-bar statistics (rules and the table of every row in docs/STUDIES.md#bar-statistics). Unknown is null, never 0: side
+ * values of a history bar without aggressor sides, orders / COT / delta extremes of bars without trade detail, ratios and
+ * rates whose denominator is 0.
+ */
+export type Stat = { volume: number; buy: number | null; sell: number | null; unknown: number | null; delta: number | null; deltaPct: number | null; trades: number; orders: number | null;
+  duration: number | null; volRate: number | null; tradeRate: number | null; avgTrade: number | null; avgOrder: number | null; buySell: number | null;
+  maxDelta: number | null; minDelta: number | null; cotHigh: number | null; cotLow: number | null; cotHighPct: number | null; cotLowPct: number | null };
+/**
+ * Per-bar statistics ("Deep Stats"-style grid). COT (Close Of Trade) = net delta of the prints from the anchor print through
+ * the bar's last print; the anchor is the print that first made the bar's high / low (cotFrom 'first', a re-test does not
+ * reset it) or the last print at it ('last'). COT % = COT ÷ the volume of those prints × 100. Cancelled prints are skipped.
+ */
+export function barStats(bar: Bar, tape?: Tape, o: { cotFrom?: 'first' | 'last' } = {}): Stat {
+  const sides = !bar.noAggressor, ratio = (a: number | null, b: number | null) => a === null || b === null || !(b > 0) ? null : a / b;
+  let cotHigh: number | null = null, cotLow: number | null = null, cotHighPct: number | null = null, cotLowPct: number | null = null;
+  if (tape && !bar.history && bar.first >= 0 && bar.last >= bar.first) {
+    const end = Math.min(bar.last, tape.length - 1), last = o.cotFrom === 'last';
+    let hiAt = -1, loAt = -1;
+    for (let i = bar.first; i <= end; i++) {
+      if (tape.flags[i] & FLAG.CANCELLED) continue;
+      if (hiAt < 0 || tape.tick[i] > tape.tick[hiAt] || (last && tape.tick[i] === tape.tick[hiAt])) hiAt = i;
+      if (loAt < 0 || tape.tick[i] < tape.tick[loAt] || (last && tape.tick[i] === tape.tick[loAt])) loAt = i;
+    }
+    if (hiAt >= 0) {
+      const cot = (from: number) => { let d = 0, v = 0; for (let i = from; i <= end; i++) { if (tape.flags[i] & FLAG.CANCELLED) continue; d += tape.side[i] * tape.size[i]; v += tape.size[i]; } return [d, v] as const; };
+      const [dh, vh] = cot(hiAt), [dl, vl] = cot(loAt);
+      cotHigh = dh; cotLow = dl; cotHighPct = vh > 0 ? dh / vh * 100 : null; cotLowPct = vl > 0 ? dl / vl * 100 : null;
+    }
   }
-  return { volume: bar.volume, delta: bar.delta, deltaPct: bar.volume ? bar.delta / bar.volume * 100 : 0, trades: bar.trades, duration: (bar.end - bar.start) / 1e6,
-    maxDelta: bar.deltaMax === -Infinity ? 0 : bar.deltaMax, minDelta: bar.deltaMin === Infinity ? 0 : bar.deltaMin, cotHigh, cotLow, buy: bar.buy, sell: bar.sell };
+  const buy = sides ? bar.buy : null, sell = sides ? bar.sell : null, delta = sides ? bar.delta : null;
+  const orders = bar.history || bar.first < 0 ? null : bar.orders, duration = bar.trades > 0 ? (bar.end - bar.start) / 1e6 : null;
+  const path = !bar.history && sides && bar.trades > 0; // the running delta after each print is known
+  return { volume: bar.volume, buy, sell, unknown: sides ? bar.volume - bar.buy - bar.sell : null, delta, deltaPct: delta === null || !(bar.volume > 0) ? null : delta / bar.volume * 100,
+    trades: bar.trades, orders, duration, volRate: ratio(bar.volume, duration), tradeRate: ratio(bar.trades, duration), avgTrade: ratio(bar.volume, bar.trades), avgOrder: ratio(bar.volume, orders),
+    buySell: ratio(buy, sell), maxDelta: path && bar.deltaMax !== -Infinity ? bar.deltaMax : null, minDelta: path && bar.deltaMin !== Infinity ? bar.deltaMin : null, cotHigh, cotLow, cotHighPct, cotLowPct };
+}
+export type SessionStat = { volume: number; delta: number | null; partial: boolean; uncertain: boolean };
+/**
+ * Session totals per bar (docs/STUDIES.md#bar-statistics, session rows): volume and delta of the bars of the bar's reset
+ * segment (segmentOf of the bar's start, as VWAP / CVD) up to and including it. Delta is the CVD pane's value (null from a
+ * bar without sides to the segment end). partial: the segment began before the loaded data (loadedFromUs); uncertain: this
+ * or an earlier bar of the segment has an unresolved correction.
+ */
+export function sessionStats(bars: Bar[], segmentOf: (startUs: number) => number, loadedFromUs: number): SessionStat[] {
+  const deltas = cvd(bars, segmentOf), out: SessionStat[] = [];
+  let seg = NaN, volume = 0, uncertain = false;
+  bars.forEach((bar, i) => {
+    const s = segmentOf(bar.start);
+    if (s !== seg) { seg = s; volume = 0; uncertain = false; }
+    volume += bar.volume; if (bar.uncertain) uncertain = true;
+    out.push({ volume, delta: deltas[i] ? deltas[i].close : null, partial: s * 1000 < loadedFromUs, uncertain });
+  });
+  return out;
 }
 
 /**
@@ -115,30 +184,43 @@ export function higherTimeframe(bars: Bar[], seconds: number, anchor: number | (
 
 // TPO / market profile: see ./tpo.ts (configurable periods, period identity, observed or range-filled prices).
 
-export type Zone = { from: number; to: number | null; lo: number; hi: number; side: 1 | -1 };
+/** reset: the zone / level was ended by the chart's session reset (endAtReset), not revisited. */
+export type Zone = { from: number; to: number | null; lo: number; hi: number; side: 1 | -1; reset?: boolean };
+/** The first bar after `from` in a later reset segment (endAtReset), or Infinity. */
+const resetAfter = (bars: Bar[], from: number, segmentOf?: (startUs: number) => number) => {
+  if (!segmentOf) return Infinity;
+  const s = segmentOf(bars[from].start); for (let j = from + 1; j < bars.length; j++) if (segmentOf(bars[j].start) !== s) return j;
+  return Infinity;
+};
 /**
  * Stacked-imbalance zones extended to the right until revisited: a zone created in bar i
  * ends at the first later bar whose range overlaps it (to = that bar), otherwise it stays
  * open (to = null). side 1 = buying imbalance (support), -1 = selling (resistance).
+ * With segmentOf (End at the session reset; docs/STUDIES.md#session-reset) a zone not revisited before the next reset
+ * segment ends at that segment's first bar (reset = true). compare / zero: the footprint's imbalance options.
  */
-export function imbalanceZones(bars: Bar[], ratio = 3, minVolume = 5, stack = 3): Zone[] {
+export function imbalanceZones(bars: Bar[], ratio = 3, minVolume = 5, stack = 3, o: { segmentOf?: (startUs: number) => number; compare?: 'diagonal' | 'horizontal'; zero?: 'minimum' | 'skip' | 'any' } = {}): Zone[] {
   const zones: Zone[] = [];
   bars.forEach((bar, i) => {
     if (!bar.fp.size) return;
-    const imb = imbalances(bar.fp, ratio, minVolume, 1, stack);
+    const imb = imbalances(bar.fp, ratio, minVolume, 1, stack, { compare: o.compare, zero: o.zero });
     for (const [lo, hi] of imb.stackedBuy) zones.push({ from: i, to: null, lo, hi, side: 1 });
     for (const [lo, hi] of imb.stackedSell) zones.push({ from: i, to: null, lo, hi, side: -1 });
   });
-  for (const z of zones) for (let j = z.from + 1; j < bars.length; j++) if (bars[j].trades && bars[j].low <= z.hi && bars[j].high >= z.lo) { z.to = j; break; }
+  for (const z of zones) {
+    const stop = resetAfter(bars, z.from, o.segmentOf);
+    for (let j = z.from + 1; j < bars.length; j++) { if (j >= stop) { z.to = j; z.reset = true; break; } if (bars[j].trades && bars[j].low <= z.hi && bars[j].high >= z.lo) { z.to = j; break; } }
+  }
   return zones;
 }
-export type Level = { from: number; to: number | null; tick: number; side: 1 | -1 };
+export type Level = { from: number; to: number | null; tick: number; side: 1 | -1; reset?: boolean };
 /**
  * Unfinished auctions extended until repaired: an unfinished high (both sides traded at
  * the bar high) is repaired when a later bar trades above it; an unfinished low when a
- * later bar trades below it. side 1 = high, -1 = low.
+ * later bar trades below it. side 1 = high, -1 = low. With segmentOf (End at the session reset) a level not repaired
+ * before the next reset segment ends at that segment's first bar (reset = true).
  */
-export function unfinishedLevels(bars: Bar[]): Level[] {
+export function unfinishedLevels(bars: Bar[], segmentOf?: (startUs: number) => number): Level[] {
   const out: Level[] = [];
   bars.forEach((bar, i) => {
     if (!bar.fp.size) return;
@@ -146,7 +228,10 @@ export function unfinishedLevels(bars: Bar[]): Level[] {
     if (u.high) out.push({ from: i, to: null, tick: bar.high, side: 1 });
     if (u.low) out.push({ from: i, to: null, tick: bar.low, side: -1 });
   });
-  for (const l of out) for (let j = l.from + 1; j < bars.length; j++) if (bars[j].trades && (l.side > 0 ? bars[j].high > l.tick : bars[j].low < l.tick)) { l.to = j; break; }
+  for (const l of out) {
+    const stop = resetAfter(bars, l.from, segmentOf);
+    for (let j = l.from + 1; j < bars.length; j++) { if (j >= stop) { l.to = j; l.reset = true; break; } if (bars[j].trades && (l.side > 0 ? bars[j].high > l.tick : bars[j].low < l.tick)) { l.to = j; break; } }
+  }
   return out;
 }
 

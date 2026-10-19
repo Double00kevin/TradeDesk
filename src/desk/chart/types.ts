@@ -1,7 +1,9 @@
 import type { BarSpec } from '../bars';
 import { defaultTpoSettings, type TpoSettings } from '../tpo';
+import { defaultFootprintSettings, type FootprintSettings, type FootprintMode } from '../footprint';
+import { defaultResetWindow, type ResetMode, type ResetWindow } from '../resets';
+export type { FootprintMode };
 
-export type FootprintMode = 'bidask' | 'delta' | 'volume' | 'profile';
 export type ChartStyle = 'candles' | 'footprint' | 'bars' | 'line' | 'heatmap';
 export type PaneStudy = 'volume' | 'delta' | 'cvd' | 'trades' | 'deltaPct' | 'speed' | 'spread' | `study:${string}`;
 export type ProfileColumn = 'session' | 'visible' | 'delta' | 'book' | 'tpo' | 'htf' | 'gex' | 'layouts';
@@ -17,7 +19,8 @@ export type StudyConfig = { id: string; type: string; enabled: boolean; settings
 export type ChartConfig = {
   spec: BarSpec;
   style: ChartStyle;
-  footprint: { mode: FootprintMode; rowTicks: number | 'auto'; colorBy: 'delta' | 'volume' | 'none'; imbalanceRatio: number; imbalanceMin: number; showPoc: boolean; showImbalance: boolean; showCandle: boolean; stacked: number };
+  /** Footprint cells, grouping, size filter, numbers, colours and imbalance rules (../footprint.ts, docs/STUDIES.md#footprint). */
+  footprint: FootprintSettings;
   heatmap: { enabled: boolean; contrast: number; opacity: number };
   bubbles: { enabled: boolean; threshold: number | 'auto'; scale: number; showText: boolean };
   /** Server-detected order-flow signals (our implementation, unvalidated). */
@@ -29,7 +32,8 @@ export type ChartConfig = {
   profiles: { column: ProfileColumn; width: number }[];
   /** TPO column: period length (minutes from the session open), letters or blocks, observed or range-filled prices (../tpo.ts). */
   tpo: TpoSettings;
-  stats: { enabled: boolean; rows: string[] };
+  /** Statistics grid rows (docs/STUDIES.md#bar-statistics); cotFrom: the Close Of Trade anchor (first or last print at the high / low). */
+  stats: { enabled: boolean; rows: string[]; cotFrom?: 'first' | 'last' };
   autoScale: boolean;
   /** The manual price view (auto scale off): top tick and pixels per tick, restored with the layout. */
   scaleView?: { top: number; tickPx: number };
@@ -41,8 +45,10 @@ export type ChartConfig = {
   drawingsByMarket: Record<string, Drawing[]>;
   showGrid: boolean;
   rightMargin: number;
-  /** 'eth': VWAP/CVD reset at the session open; 'rth': also reset at the regular-hours open and close. */
-  sessionMode: 'eth' | 'rth';
+  /** Overlay reset (docs/STUDIES.md#session-reset): 'eth' each session; 'rth' also at the regular-hours open and close; 'custom' at sessionWindow's open and close. */
+  sessionMode: ResetMode;
+  /** The custom reset window (exchange time HH:MM), used when sessionMode is 'custom'. */
+  sessionWindow: ResetWindow;
   /** Options gamma levels: source 'auto' (Schwab chains — QQQ/SPY projected onto NQ/ES — else options on the future), 'schwab' or 'cme'. */
   gex: { enabled: boolean; mode: 'auto' | 'schwab' | 'cme'; concentrations: boolean; pockets: boolean; zeroDte: boolean };
 };
@@ -63,7 +69,7 @@ export function swapDrawings(byMarket: Record<string, Drawing[]>, current: Drawi
 export function defaultChartConfig(): ChartConfig {
   return {
     spec: { kind: 'time', seconds: 60 }, style: 'candles',
-    footprint: { mode: 'bidask', rowTicks: 'auto', colorBy: 'delta', imbalanceRatio: 3, imbalanceMin: 5, showPoc: true, showImbalance: true, showCandle: true, stacked: 3 },
+    footprint: defaultFootprintSettings(),
     heatmap: { enabled: false, contrast: 1, opacity: 0.9 },
     bubbles: { enabled: false, threshold: 'auto', scale: 1, showText: true },
     signals: { enabled: false, iceberg: true, sweep: true, absorption: true, minSize: 0 }, alertLines: true,
@@ -71,7 +77,7 @@ export function defaultChartConfig(): ChartConfig {
     panes: [{ study: 'volume', height: 0.16 }],
     profiles: [{ column: 'session', width: 90 }], tpo: defaultTpoSettings(),
     stats: { enabled: false, rows: ['volume', 'delta', 'deltaPct', 'trades', 'cotHigh', 'cotLow'] },
-    autoScale: true, timeZone: 'exchange', historyDays: 3, drawings: [], drawingsByMarket: {}, showGrid: true, rightMargin: 80, sessionMode: 'eth',
+    autoScale: true, timeZone: 'exchange', historyDays: 3, drawings: [], drawingsByMarket: {}, showGrid: true, rightMargin: 80, sessionMode: 'eth', sessionWindow: defaultResetWindow(),
     gex: { enabled: false, mode: 'auto', concentrations: true, pockets: true, zeroDte: true },
   };
 }

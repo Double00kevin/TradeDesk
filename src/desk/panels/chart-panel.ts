@@ -13,6 +13,9 @@ import type { Panel } from './panel';
 import { toTick, formatTick, formatVolume } from '../../core/instrument.mjs';
 import { anchorText } from '../../core/vwap.mjs';
 import { replayBadgeText } from './market-panel';
+import { readFootprintSettings } from '../footprint';
+import { readReset } from '../resets';
+import { STAT_DEFS } from '../studies';
 import { readTpoSettings, tpoValueArea, TPO_MIN_PERIOD, TPO_MAX_PERIOD, TPO_VA_MIN, TPO_VA_MAX, TPO_MIN_WIDTH, TPO_MAX_WIDTH, TPO_MIN_SESSIONS, TPO_MAX_SESSIONS, TPO_MAX_PIECES, TPO_MIN_SINGLE, TPO_MAX_SINGLE, TPO_MIN_LEDGE, TPO_MAX_LEDGE, TPO_MAX_NAKED, TPO_MAX_IB_PERIODS, parseClock } from '../tpo';
 import { ibExactPrice, type IbTime } from '../ib';
 
@@ -24,6 +27,8 @@ type Preset = { id: string; label: string; title: string; active: (c: ChartConfi
 const PRESETS: Preset[] = [
   { id: 'ofba', label: 'OF-B/A', title: 'Footprint: bid × ask with imbalances', active: c => c.style === 'footprint' && c.footprint.mode === 'bidask',
     toggle: (c, on) => on ? { style: 'footprint', footprint: { ...c.footprint, mode: 'bidask' } } : { style: 'candles' } },
+  { id: 'ofdv', label: 'OF-ΔV', title: 'Footprint: delta and volume per price', active: c => c.style === 'footprint' && c.footprint.mode === 'deltaVolume',
+    toggle: (c, on) => on ? { style: 'footprint', footprint: { ...c.footprint, mode: 'deltaVolume' } } : { style: 'candles' } },
   { id: 'ofvp', label: 'OF-VP', title: 'Footprint: volume profile per bar', active: c => c.style === 'footprint' && c.footprint.mode === 'volume',
     toggle: (c, on) => on ? { style: 'footprint', footprint: { ...c.footprint, mode: 'volume' } } : { style: 'candles' } },
   { id: 'ofd', label: 'OF-Δ', title: 'Footprint: delta per price', active: c => c.style === 'footprint' && c.footprint.mode === 'delta',
@@ -53,7 +58,8 @@ const PRESETS: Preset[] = [
   { id: 'htf', label: 'HTF', title: 'Higher-timeframe candle highlight', active: c => c.studies.some(s => s.type === 'htf' && s.enabled), toggle: (c, on) => ({ studies: toggleStudy(c, 'htf', on, { seconds: 3600 }) }) },
 ];
 /** Rows the per-bar statistics grid can show (all computed by studies.ts barStats). */
-const STAT_ROWS: [string, string][] = [['volume', 'Volume'], ['delta', 'Delta'], ['deltaPct', 'Delta %'], ['trades', 'Trades'], ['duration', 'Bar duration'], ['maxDelta', 'Delta high'], ['minDelta', 'Delta low'], ['cotHigh', 'Close of trade from high'], ['cotLow', 'Close of trade from low'], ['buy', 'Buy volume'], ['sell', 'Sell volume']];
+/** Statistics grid rows in their standard order (definitions: ../studies STAT_DEFS, docs/STUDIES.md#bar-statistics). */
+const STAT_ROWS: [string, string][] = Object.entries(STAT_DEFS).map(([k, d]) => [k, d.label]);
 function toggleStudy(c: ChartConfig, type: string, on: boolean, settings: Record<string, any>) {
   const others = c.studies.filter(s => s.type !== type);
   return on ? [...others, { id: type + '-' + Date.now(), type, enabled: true, settings: c.studies.find(s => s.type === type)?.settings || settings }] : others;
@@ -67,6 +73,10 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   const config: ChartConfig = { ...defaultChartConfig(), ...(state.config || {}) };
   config.gex = { ...defaultChartConfig().gex, ...(config.gex || {}) }; config.signals = { ...defaultChartConfig().signals, ...(config.signals || {}) };
   const tpoRead = readTpoSettings(config.tpo); config.tpo = tpoRead.settings; // saved TPO settings; anything malformed is reported (below) and replaced by the default
+  // Footprint and session-reset settings: older charts get the new fields' defaults; malformed values are reported (below) and replaced.
+  const fpRead = readFootprintSettings(config.footprint); config.footprint = fpRead.settings;
+  const resetRead = readReset(config.sessionMode, config.sessionWindow); config.sessionMode = resetRead.mode; config.sessionWindow = resetRead.window;
+  config.stats = { ...defaultChartConfig().stats, ...(config.stats || {}) }; if (config.stats.cotFrom !== 'last') config.stats.cotFrom = 'first';
   // Drawings belong to an instrument. Older saved charts kept one list: it belongs to the instrument they showed.
   config.drawingsByMarket = { ...(config.drawingsByMarket || {}) };
   const instrumentKey = (id: string | null) => id ? id.split('|')[1] || null : null;
@@ -197,7 +207,11 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       { label: 'Visible volume profile', checked: c.studies.some(s => s.type === 'vpvisible'), action: () => apply({ studies: toggleStudy(c, 'vpvisible', !c.studies.some(s => s.type === 'vpvisible'), { width: 0.22 }) }) },
       { label: 'Imbalance tracker (zones until revisited)', checked: c.studies.some(s => s.type === 'imbtracker'), action: () => apply({ studies: toggleStudy(c, 'imbtracker', !c.studies.some(s => s.type === 'imbtracker'), {}) }) },
       { label: 'Unfinished auction tracker', checked: c.studies.some(s => s.type === 'uatracker'), action: () => apply({ studies: toggleStudy(c, 'uatracker', !c.studies.some(s => s.type === 'uatracker'), { openOnly: true }) }) },
-      { label: 'VWAP / CVD reset at RTH open', checked: c.sessionMode === 'rth', action: () => apply({ sessionMode: c.sessionMode === 'rth' ? 'eth' : 'rth' }) },
+      { label: 'Session reset (VWAP, CVD, profiles, stats)', submenu: [
+        { label: 'Each trading session (ETH)', checked: c.sessionMode === 'eth', action: () => apply({ sessionMode: 'eth' }) },
+        { label: 'RTH split (overnight / regular hours / post-close)', checked: c.sessionMode === 'rth', action: () => apply({ sessionMode: 'rth' }) },
+        { label: 'Custom window ' + c.sessionWindow.from + '–' + c.sessionWindow.to + '…', checked: c.sessionMode === 'custom', action: () => void resetDialog() },
+      ] },
     ];
     const panes: MenuItem[] = (['volume', 'delta', 'cvd', 'trades', 'deltaPct', 'speed', 'spread'] as const).map(p => ({ label: { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed', spread: 'Bid/ask spread' }[p], checked: c.panes.some(x => x.study === p), action: () => apply({ panes: c.panes.some(x => x.study === p) ? c.panes.filter(x => x.study !== p) : [...c.panes, { study: p, height: 0.14 }] }) }));
     const columns: MenuItem[] = (['session', 'visible', 'delta', 'book', 'tpo', 'layouts', 'htf', 'gex'] as const).map(p => ({ label: { session: 'Session volume profile', visible: 'Visible volume profile', delta: 'Delta profile', book: 'Resting liquidity (book)', tpo: 'TPO (market profile)', layouts: 'Session profiles (VP-LAY, studies placed in the column)', htf: 'Higher-timeframe candles', gex: 'Net GEX by strike' }[p], checked: c.profiles.some(x => x.column === p), action: () => apply({ profiles: toggleColumn(c, p, !c.profiles.some(x => x.column === p)) }) }));
@@ -420,29 +434,56 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     const c = chart.config, fp = c.footprint;
     const f = form([
       { key: 'rowTicks', label: 'Footprint row size (ticks, 0 = auto)', type: 'number', min: 0, max: 1000, step: 1 },
-      { key: 'mode', label: 'Footprint style', type: 'select', options: [['bidask', 'Bid × Ask'], ['delta', 'Delta'], ['volume', 'Volume profile'], ['profile', 'Buy/Sell profile']] },
-      { key: 'colorBy', label: 'Cell color', type: 'select', options: [['delta', 'By delta (green/purple ranges)'], ['volume', 'By volume'], ['none', 'None']] },
+      { key: 'mode', label: 'Footprint style', type: 'select', options: [['bidask', 'Bid × Ask'], ['delta', 'Delta'], ['volume', 'Volume profile'], ['deltaVolume', 'Delta + volume'], ['profile', 'Buy/Sell profile']] },
+      { key: 'display', label: 'Footprint presentation', type: 'select', options: [['boxes', 'Boxes (cells with numbers)'], ['histogram', 'Histograms (bars ∝ value)']], hint: 'For Bid × Ask, Delta and Delta + volume; the two profile styles are histograms already.' },
+      { key: 'minSize', label: 'Size filter: minimum contracts (0 = off)', type: 'number', min: 0, step: 1 },
+      { key: 'filterUnit', label: 'Size filter counts', type: 'select', options: [['print', 'Prints (each trade)'], ['order', 'Aggressive orders (same time and side, inside the bar)']], hint: 'Filtered and total contracts are in the hover. History bars carry no trade sizes: under a filter they show "no trade sizes", never unfiltered cells.' },
+      { key: 'numbers', label: 'Footprint numbers', type: 'select', options: [['compact', 'Compact (12.3K)'], ['full', 'Full (12345)']] },
+      { key: 'zeros', label: 'Zero values in a traded row', type: 'select', options: [['show', '0'], ['blank', 'Blank'], ['dash', '–']] },
+      { key: 'colorBy', label: 'Cell background', type: 'select', options: [['delta', 'By delta (green/purple ranges)'], ['volume', 'By volume'], ['none', 'None']] },
+      { key: 'textBy', label: 'Cell text colour', type: 'select', options: [['imbalance', 'Imbalances / dominant side only'], ['side', 'By side (bid / ask / delta sign)'], ['plain', 'Plain']] },
+      { key: 'highlight', label: 'Highlight', type: 'select', options: [['imbalance', 'Imbalances'], ['dominant', 'Dominant side at every price']] },
+      { key: 'compare', label: 'Imbalance comparison', type: 'select', options: [['diagonal', 'Diagonal (ask vs bid one row below)'], ['horizontal', 'Same price (ask vs bid)']] },
       { key: 'imbalanceRatio', label: 'Imbalance ratio (×)', type: 'number', min: 1.1, max: 20, step: 0.1 },
       { key: 'imbalanceMin', label: 'Imbalance minimum volume', type: 'number', min: 0, step: 1 },
+      { key: 'zeroPolicy', label: 'Imbalance against zero', type: 'select', options: [['minimum', 'Counts at minimum × ratio'], ['skip', 'Never (no ratio)'], ['any', 'Counts at the minimum']] },
       { key: 'stacked', label: 'Stacked imbalance rows', type: 'number', min: 2, max: 10, step: 1 },
       { key: 'showPoc', label: 'Bar point of control', type: 'toggle' }, { key: 'showImbalance', label: 'Show imbalances', type: 'toggle' }, { key: 'showCandle', label: 'Candle strip in footprint', type: 'toggle' },
       { key: 'heatContrast', label: 'Heatmap contrast', type: 'number', min: 0.1, max: 10, step: 0.1 }, { key: 'heatOpacity', label: 'Heatmap opacity', type: 'number', min: 0.1, max: 1, step: 0.05 },
       { key: 'bubbleThreshold', label: 'Big trade minimum size (0 = automatic)', type: 'number', min: 0, step: 1 }, { key: 'bubbleScale', label: 'Bubble size', type: 'number', min: 0.2, max: 5, step: 0.1 },
       { key: 'bubbleText', label: 'Show size inside big-trade bubbles', type: 'toggle' },
       ...STAT_ROWS.map(([k, label]) => ({ key: 'stat_' + k, label: 'Stats grid row: ' + label, type: 'toggle' as const })),
+      { key: 'cotFrom', label: 'Close of trade from', type: 'select', options: [['first', 'The first print at the high / low'], ['last', 'The last print at the high / low']] },
       { key: 'historyDays', label: 'History days to load (time bars)', type: 'number', min: 0, max: 60, step: 1 },
       { key: 'rightMargin', label: 'Right margin (pixels)', type: 'number', min: 0, max: 800, step: 10 },
     ], { rowTicks: fp.rowTicks === 'auto' ? 0 : fp.rowTicks, mode: fp.mode, colorBy: fp.colorBy, imbalanceRatio: fp.imbalanceRatio, imbalanceMin: fp.imbalanceMin, stacked: fp.stacked, showPoc: fp.showPoc, showImbalance: fp.showImbalance, showCandle: fp.showCandle,
+      display: fp.display, minSize: fp.minSize, filterUnit: fp.filterUnit, numbers: fp.numbers, zeros: fp.zeros, textBy: fp.textBy, highlight: fp.highlight, compare: fp.compare, zeroPolicy: fp.zeroPolicy, cotFrom: c.stats.cotFrom ?? 'first',
       heatContrast: c.heatmap.contrast, heatOpacity: c.heatmap.opacity, bubbleThreshold: c.bubbles.threshold === 'auto' ? 0 : c.bubbles.threshold, bubbleScale: c.bubbles.scale, bubbleText: c.bubbles.showText !== false, historyDays: c.historyDays, rightMargin: c.rightMargin,
       ...Object.fromEntries(STAT_ROWS.map(([k]) => ['stat_' + k, c.stats.rows.includes(k)])) }, doc);
     if (await dialog('Chart settings', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
     const v = f.get();
-    apply({ footprint: { ...fp, rowTicks: v.rowTicks > 0 ? v.rowTicks : 'auto', mode: v.mode, colorBy: v.colorBy, imbalanceRatio: v.imbalanceRatio, imbalanceMin: v.imbalanceMin, stacked: v.stacked, showPoc: v.showPoc, showImbalance: v.showImbalance, showCandle: v.showCandle },
+    // The form's values pass through the same reader as saved charts: anything out of range is reported and replaced.
+    const read = readFootprintSettings({ ...fp, rowTicks: v.rowTicks > 0 ? v.rowTicks : 'auto', mode: v.mode, colorBy: v.colorBy, imbalanceRatio: v.imbalanceRatio, imbalanceMin: v.imbalanceMin, stacked: v.stacked, showPoc: v.showPoc, showImbalance: v.showImbalance, showCandle: v.showCandle,
+      display: v.display, minSize: v.minSize, filterUnit: v.filterUnit, numbers: v.numbers, zeros: v.zeros, textBy: v.textBy, highlight: v.highlight, compare: v.compare, zeroPolicy: v.zeroPolicy });
+    for (const p of read.problems) toast(p, 'warn', doc);
+    apply({ footprint: read.settings,
       heatmap: { ...c.heatmap, contrast: v.heatContrast, opacity: v.heatOpacity }, bubbles: { ...c.bubbles, threshold: v.bubbleThreshold > 0 ? v.bubbleThreshold : 'auto', scale: v.bubbleScale, showText: Boolean(v.bubbleText) }, historyDays: v.historyDays, rightMargin: v.rightMargin,
       // Keep the user's existing row order; add newly chosen rows in the standard order.
-      stats: { ...c.stats, rows: [...c.stats.rows.filter(k => v['stat_' + k]), ...STAT_ROWS.map(([k]) => k).filter(k => v['stat_' + k] && !c.stats.rows.includes(k))] } });
+      stats: { ...c.stats, cotFrom: v.cotFrom === 'last' ? 'last' : 'first', rows: [...c.stats.rows.filter(k => v['stat_' + k]), ...STAT_ROWS.map(([k]) => k).filter(k => v['stat_' + k] && !c.stats.rows.includes(k))] } });
   }
-  for (const p of tpoRead.problems) toast(p, 'warn', doc);
+  /** Custom-window session reset (docs/STUDIES.md#session-reset): from / to in exchange time; an unusable window is reported and the reset is unchanged. */
+  async function resetDialog() {
+    const c = chart.config;
+    const f = form([
+      { key: 'from', label: 'Reset window from (HH:MM, exchange time)', type: 'text' },
+      { key: 'to', label: 'Reset window to (HH:MM, exclusive)', type: 'text', hint: 'Each trading session is split at its trading date\'s window (the TPO column\'s custom-window rule), kept inside that session: before, inside and after the window reset separately. From > to starts the calendar day before.' },
+    ], { from: c.sessionWindow.from, to: c.sessionWindow.to }, doc);
+    if (await dialog('Session reset: custom window', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Use this window', kind: 'primary' }], doc) !== 'save') return;
+    const v = f.get(), read = readReset('custom', { from: v.from, to: v.to });
+    if (read.problems.length) { for (const p of read.problems) toast(p, 'warn', doc); return; }
+    apply({ sessionMode: 'custom', sessionWindow: read.window });
+  }
+  for (const p of [...tpoRead.problems, ...fpRead.problems, ...resetRead.problems]) toast(p, 'warn', doc);
   function contextMenu(detail: { x: number; y: number; tick: number; time: number; barStart: number | null }) {
     menu({ x: detail.x, y: detail.y, doc }, [
       { label: 'Anchored VWAP from this bar', disabled: detail.barStart == null || !watch, action: () => {

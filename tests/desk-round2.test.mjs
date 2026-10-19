@@ -153,10 +153,11 @@ test('study editor save: blank optional fields really clear their overrides (for
   assert.deepEqual([ratio.value, minVolume.value, stack.value], ['7', '100', '5']);
   ratio.value = ''; minVolume.value = '  '; stack.value = '';
   const values = f.get();
-  assert.deepEqual(values, { ratio: null, minVolume: null, stack: null }); // blank is "not set", not 0
-  assert.deepEqual(applyStudyForm('imbtracker', old, values), { note: 'kept' }); // overrides removed → footprint settings apply
+  // endAtReset (step 3, F09.08): the tracker's End at the session reset toggle, off unless chosen.
+  assert.deepEqual(values, { ratio: null, minVolume: null, stack: null, endAtReset: false }); // blank is "not set", not 0
+  assert.deepEqual(applyStudyForm('imbtracker', old, values), { note: 'kept', endAtReset: false }); // overrides removed → footprint settings apply
   ratio.value = '3.5'; stack.value = '99';
-  assert.deepEqual(applyStudyForm('imbtracker', old, f.get()), { note: 'kept', ratio: 3.5, stack: 10 }); // clamped to the field limit
+  assert.deepEqual(applyStudyForm('imbtracker', old, f.get()), { note: 'kept', ratio: 3.5, stack: 10, endAtReset: false }); // clamped to the field limit
   // A non-optional number left blank takes its documented default.
   const e = form(studyFormFields('ema'), studyFormValues('ema', { length: 34 }), doc); inputs(e.el)[0].value = '';
   assert.equal(applyStudyForm('ema', { length: 34 }, e.get()).length, 20); // EMA's documented default length

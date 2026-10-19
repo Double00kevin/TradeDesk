@@ -22,6 +22,8 @@ const { sessionLevels, nakedLevels, volumeNodes, levelsDigest } = await import('
 const { profileLayout, rangesLayout, swingsLayout, layoutDigest, defaultLayoutSettings, layoutLevels } = await import('../src/desk/profiles.ts');
 const { tpoLevels, tpoLoadedFrom } = await import('../src/desk/tpo.ts');
 const { computeIb, ibDigest, ibExtensions, ibExtensionsDigest } = await import('../src/desk/ib.ts');
+const { footprintCells, footprintImbalances, defaultFootprintSettings } = await import('../src/desk/footprint.ts');
+const { resetSegmentStart } = await import('../src/desk/resets.ts');
 /** The Initial Balance with its range extensions (×0.5, 1, 2), as the chart draws them. */
 const ibWithExt = r => ({ ...ibDigest(r), ext: ibExtensionsDigest(ibExtensions(r, [0.5, 1, 2])) });
 const { barQuality } = studies;
@@ -37,6 +39,9 @@ function derived(store) {
       profile: studies.profile(bars), stats: bars.map(x => studies.barStats(x, store.tape)), htf: studies.higherTimeframe(bars, 3600, seg), tpo: tpoOf(bars, store, spec), plevels: levelsOf(bars, store), ib: ['rth', 'eth'].map(anchor => ibWithExt(computeIb(bars, { exchange: store.inst.exchange, anchor, minutes: 30, tape: store.tape }))),
       zones: studies.imbalanceZones(bars), unfinished: studies.unfinishedLevels(bars), imbalances: bars.map(x => { const r = studies.imbalances(x.fp, 3, 5); return [[...r.buy], [...r.sell]]; }),
       readout: barQuality ? bars.map(x => barQuality(x)) : null,
+      // Step 3 (F09.01–F09.03, F09.07, F09.08): filtered footprint cells (prints ≥ 3 in 2-tick rows; orders ≥ 5), same-price / "any"
+      // imbalances, COT from the last print, and the session rows, trackers and reset segments at ETH, RTH and a custom window.
+      footprint: footprintOf(bars, store), statsLast: bars.map(x => studies.barStats(x, store.tape, { cotFrom: 'last' })), resets: resetsOf(bars, store),
       // Every study-library study (charts, rules and alerts share these).
       library: spec.kind === 'time' && spec.seconds === 60 ? Object.fromEntries(Object.keys(STUDYLIB).map(id => [id, computeStudy(id, bars, { p: {}, sessionOf: seg, tickSize: store.inst.tickSize })])) : null,
       pattern: evaluateRule({ version: PATTERN_VERSION, name: 'x', trigger: 'every', expr: { k: 'and', args: [{ k: 'cmp', op: '>', a: { k: 'field', f: 'close' }, b: { k: 'study', s: 'vwap', p: {}, off: 0 } }, { k: 'flow', f: 'signal', p: { kind: 'any', minSize: 0 } }] } },
@@ -46,6 +51,20 @@ function derived(store) {
   out.bubbles = studies.bigTrades(store.tape, 0, store.tape.length, 20);
   out.sessionProfile = [...store.profile]; out.session = store.session; out.last = store.last; out.corrections = store.corrections; out.signals = [...store.signals.values()];
   return JSON.parse(JSON.stringify(out));
+}
+/** Footprint cells under a size filter (per print and per aggressive order) with their disclosure, and imbalances with the non-default options. */
+function footprintOf(bars, store) {
+  const digest = c => ({ filter: c.filter, shown: c.shown, total: c.total, rows: [...c.rows].sort((x, y) => x[0] - y[0]) });
+  const same = { ...defaultFootprintSettings(), compare: 'horizontal', zeroPolicy: 'any', imbalanceMin: 2 };
+  return bars.map(x => { const c = footprintCells(x, 2, { minSize: 3, unit: 'print', tape: store.tape }), i = footprintImbalances(c.rows, same, 2);
+    return [digest(c), digest(footprintCells(x, 1, { minSize: 5, unit: 'order', tape: store.tape })), [...i.buy], [...i.sell], i.stackedBuy, i.stackedSell]; });
+}
+/** Session statistics and trackers at the ETH, RTH and custom-window (08:20–09:40 exchange time) resets, and the segments themselves. */
+function resetsOf(bars, store) {
+  if (!bars.length) return null;
+  const ex = store.inst.exchange, lf = tpoLoadedFrom(bars, store.tape).us, w = { from: anchorText(H13 + 20 * 60e6, ex).slice(11, 16), to: anchorText(H13 + 100 * 60e6, ex).slice(11, 16) };
+  return ['eth', 'rth', 'custom'].map(mode => { const seg = u => resetSegmentStart(ex, u / 1000, mode, w);
+    return { seg: bars.map(x => seg(x.start)), session: studies.sessionStats(bars, seg, lf), zones: studies.imbalanceZones(bars, 3, 5, 3, { segmentOf: seg, compare: 'horizontal', zero: 'any' }), unfinished: studies.unfinishedLevels(bars, seg) }; });
 }
 /** The chart's TPO column over the newest session (30-minute observed, and 7-minute range-filled: periods that bars may span), with its value area and split columns; and the RTH-only profile with its window. */
 function tpoOf(bars, store, spec) {

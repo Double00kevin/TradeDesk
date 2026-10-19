@@ -10,7 +10,9 @@ import { segmentStart, exchangeClock, tradingDate } from '../../core/session.mjs
 import { historyEndS } from './history';
 import { vwapConfig, anchorToUs, anchorText } from '../../core/vwap.mjs';
 import { theme, rgba, rangeColor, heatLut, onTheme } from '../theme';
-import { barQuality, vwap, ema, sma, cvd, profile, finishProfile, imbalances, bigTrades, barStats, higherTimeframe, sessionBucket, unfinished, imbalanceZones, unfinishedLevels, type Profile, type BigTrade } from '../studies';
+import { barQuality, vwap, ema, sma, cvd, profile, finishProfile, bigTrades, barStats, sessionStats, STAT_DEFS, higherTimeframe, sessionBucket, unfinished, imbalanceZones, unfinishedLevels, type Profile, type BigTrade, type Stat, type SessionStat } from '../studies';
+import { footprintCells, footprintImbalances, footprintPoc, dominantSide, cellNumber, formatCount, histogramSpans, filterText, readFootprintSettings, type FootprintCells } from '../footprint';
+import { resetSegmentStart, resetText, readReset } from '../resets';
 import { tpoLoadedFrom, tpoLevels, type TpoLevels, tpoIb, tpoNakedPocs, lastObservationUs, type TpoIb, type TpoNaked, tpoScopeProfile, tpoKeyInfo, TPO_KEY_BASE, tpoDigest, tpoValueArea, readTpoSettings, tpoSplit, tpoSplitWindow, tpoSplitDigest, type TpoResult, type TpoValueArea, type TpoSplitColumn, type TpoWindow, type TpoScoped, type TpoUnit, type TpoNote } from '../tpo';
 import { profileLayout, datesLayout, rangesLayout, swingsLayout, barsProfile, variantRows, variantValue, variantMax, readLayoutSettings, layoutDigest, layoutLevels, rowRatio, rowImbalances, type DrawnProfile, type VariantRow, type LayoutNote, type LayoutSettings, type ProfileLevels } from '../profiles';
 import { sessionLevels, nakedLevels, volumeNodes, readLevelSettings, type LevelsCache, type NakedKind, type LevelNote } from '../levels';
@@ -34,7 +36,6 @@ type Rect = { x: number; y: number; w: number; h: number };
 type Layout = { width: number; height: number; plot: Rect; axis: Rect; time: Rect; panes: Rect[]; stats: Rect | null; profiles: Rect[] };
 
 const AXIS_W = 66, TIME_H = 22, STAT_ROW = 15, FONT = '11px "Segoe UI", system-ui, sans-serif', FONT_SMALL = '10px "Segoe UI", system-ui, sans-serif';
-const STAT_LABELS: Record<string, string> = { volume: 'ΣV', delta: 'ΔV', deltaPct: 'Δ%', trades: 'Trades', duration: 'Time', maxDelta: 'ΔMax', minDelta: 'ΔMin', cotHigh: 'COT H', cotLow: 'COT L', buy: 'Buy', sell: 'Sell' };
 const PANE_LABELS: Record<string, string> = { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed (updates/s)', spread: 'Spread (ticks, mean per bar)' };
 
 export type ChartHost = { requestHistory: (store: MarketStore, days: number, seconds: number, endS: number) => Promise<any[]>; onConfig: (c: ChartConfig) => void; onCrosshair?: (time: number | null) => void; alertLevels?: () => { tick: number; label: string }[]; markers?: () => { time: number; tick: number; side: number; label: string; color?: string }[]; gex?: () => GexResult | null };
@@ -62,7 +63,7 @@ export class Chart {
   tool: DrawingType | null = null; private draft: Drawing | null = null; selected: string | null = null;
   private undo: Drawing[][] = []; private redo: Drawing[][] = [];
   private lut = heatLut(theme()); private offTheme: () => void;
-  private cache: { bubbles?: { from: number; to: number; list: BigTrade[] }; sessionProfile?: Profile; sessionProfileVersion?: number; studies?: any; tpo?: { key: string; scoped: TpoScoped | null; naked?: { key: string; value: { levels: TpoNaked[]; notes: TpoNote[] } } } } = {};
+  private cache: { bubbles?: { from: number; to: number; list: BigTrade[] }; sessionProfile?: Profile; sessionProfileVersion?: number; studies?: any; sessionStats?: SessionStat[]; resetProfile?: Profile; tpo?: { key: string; scoped: TpoScoped | null; naked?: { key: string; value: { levels: TpoNaked[]; notes: TpoNote[] } } } } = {};
   /** Per-bar TPO contributions (unchanged bars are not recomputed each frame). */
   private tpoMemo = new WeakMap<Bar, any>();
   /** Where the TPO column's parts were last drawn (split columns and combined profile): used by the hover. */
@@ -75,6 +76,9 @@ export class Chart {
   private linkedTime: number | null = null; private emittedTime: number | null = null;
 
   constructor(public root: HTMLElement, public config: ChartConfig, private host: ChartHost) {
+    // A caller's older config may lack the newer footprint / reset fields: take their defaults (the chart panel reports problems).
+    const reset = readReset(config.sessionMode, config.sessionWindow);
+    config.footprint = readFootprintSettings(config.footprint).settings; config.sessionMode = reset.mode; config.sessionWindow = reset.window;
     root.classList.add('chart-root');
     this.canvas.className = 'chart-canvas'; this.overlay.className = 'chart-overlay';
     this.readout.className = 'chart-readout'; this.tooltip.className = 'chart-tooltip';
@@ -119,6 +123,8 @@ export class Chart {
     const specChanged = patch.spec && JSON.stringify(patch.spec) !== JSON.stringify(this.config.spec);
     this.config = { ...this.config, ...patch };
     if (patch.tpo) this.config.tpo = readTpoSettings(patch.tpo).settings; // a template or caller may carry an older/malformed value
+    if (patch.footprint) this.config.footprint = readFootprintSettings(patch.footprint).settings; // likewise: older templates lack the newer footprint fields
+    if (patch.sessionMode !== undefined || patch.sessionWindow !== undefined) { const r = readReset(this.config.sessionMode, this.config.sessionWindow); this.config.sessionMode = r.mode; this.config.sessionWindow = r.window; }
     if (patch.autoScale === false && this.scaleReady) this.rememberScale(); // turned off: the current view is the manual one
     if (patch.autoScale === true) this.config.scaleView = undefined;
     if (specChanged) { this.history = []; this.historyKey = ''; this.rebuild(); this.view.follow = true; }
@@ -154,7 +160,7 @@ export class Chart {
   private combine() {
     const live = this.builder.bars, first = live.length ? live[0].start : Infinity;
     this.bars = this.history.filter(b => b.start < first).concat(live);
-    this.cache.sessionProfile = undefined; this.cache.studies = undefined;
+    this.cache.sessionProfile = undefined; this.cache.studies = undefined; this.cache.sessionStats = undefined; this.cache.resetProfile = undefined;
   }
   private requestHistory() {
     const s = this.store; if (!s || this.config.spec.kind !== 'time' || this.config.historyDays <= 0) return;
@@ -333,16 +339,19 @@ export class Chart {
   }
   // Session boundaries are whole minutes, so results are memoised per minute (Intl lookups are slow).
   private sessionMemo = new Map<string, number>();
-  private memoSegment(start: number, mode: 'eth' | 'rth') {
-    const exchange = this.store!.inst.exchange, minute = Math.floor(start / 60e6), key = exchange + mode + minute;
+  private memoSegment(start: number, mode: 'eth' | 'rth' | 'custom') {
+    const exchange = this.store!.inst.exchange, minute = Math.floor(start / 60e6), w = this.config.sessionWindow;
+    const key = exchange + mode + (mode === 'custom' ? w.from + '-' + w.to : '') + minute;
     let v = this.sessionMemo.get(key);
-    if (v === undefined) { if (this.sessionMemo.size > 200000) this.sessionMemo.clear(); v = segmentStart(exchange, minute * 60e3, mode); this.sessionMemo.set(key, v!); }
+    if (v === undefined) { if (this.sessionMemo.size > 200000) this.sessionMemo.clear(); v = mode === 'custom' ? resetSegmentStart(exchange, minute * 60e3, 'custom', w) : segmentStart(exchange, minute * 60e3, mode); this.sessionMemo.set(key, v!); }
     return v!;
   }
   /** Trading-session start (ms) of a bar start (µs): breaks, prior-day levels. */
   private sessionOf = (start: number) => this.memoSegment(start, 'eth');
-  /** Reset segment for VWAP / CVD / session profile: whole session, or RTH split when configured. */
-  private segmentOf = (start: number) => this.memoSegment(start, this.config.sessionMode === 'rth' ? 'rth' : 'eth');
+  /** Reset segment for VWAP / CVD / profiles / stats session rows / trackers (docs/STUDIES.md#session-reset): ETH, the RTH split or a custom window. */
+  private segmentOf = (start: number) => this.memoSegment(start, this.config.sessionMode);
+  /** How the overlays reset (their notes). */
+  private resetWords() { return resetText(this.config.sessionMode, this.config.sessionWindow); }
   private drawSessionBreaks(a: number, b: number) {
     if (this.config.spec.kind === 'time' && (this.config.spec as any).seconds >= 86400) return;
     const ctx = this.ctx, t = theme(); ctx.strokeStyle = rgba(t.textDim, 0.35); ctx.setLineDash([3, 4]); ctx.beginPath();
@@ -381,57 +390,80 @@ export class Chart {
     for (let i = a; i <= b; i++) { const p = [this.x(i), this.y(this.bars[i].close)] as const; if (i === a) ctx.moveTo(...p); else ctx.lineTo(...p); }
     ctx.stroke();
   }
+  /** The visible bars' footprint cells (rules in ../footprint.ts), kept for the hover. */
+  private fpCells = new Map<number, FootprintCells>();
+  private footprintCellsOf(i: number, rt: number) {
+    const fp = this.config.footprint;
+    return footprintCells(this.bars[i], rt, { minSize: fp.minSize, unit: fp.filterUnit, tape: this.store?.tape });
+  }
   private drawFootprint(a: number, b: number) {
     const ctx = this.ctx, t = theme(), fp = this.config.footprint, sp = this.view.spacing, rt = this.rowTicks();
     const rowPx = rt * this.view.tickPx, colW = Math.max(2, sp - 3), candleW = fp.showCandle && colW > 24 ? 4 : 0;
-    const showText = rowPx >= 9 && colW >= 34, fontPx = Math.max(8, Math.min(12, Math.floor(rowPx - 2)));
-    // Aggregate rows per bar and find scales across the visible range.
-    const grouped: Map<number, [number, number, number]>[] = [];
-    let maxVol = 1, maxDelta = 1;
+    const showText = rowPx >= 9 && colW >= 34, fontPx = Math.max(8, Math.min(12, Math.floor(rowPx - 2))), font = (bold: boolean) => (bold ? 'bold ' : '') + fontPx + 'px "Segoe UI", system-ui, sans-serif';
+    const histogram = fp.display === 'histogram' && fp.mode !== 'volume' && fp.mode !== 'profile';
+    // Cells per bar (grouping and the size filter) and scales across the visible range.
+    this.fpCells.clear();
+    let maxVol = 1, maxDelta = 1, maxSide = 1;
     for (let i = a; i <= b; i++) {
-      const g = new Map<number, [number, number, number]>();
-      for (const [tick, r] of this.bars[i].fp) { const key = Math.floor(tick / rt) * rt; let row = g.get(key); if (!row) g.set(key, row = [0, 0, 0]); row[0] += r[0]; row[1] += r[1]; row[2] += r[2]; }
-      for (const r of g.values()) { const v = r[0] + r[1] + r[2]; if (v > maxVol) maxVol = v; const d = Math.abs(r[1] - r[0]); if (d > maxDelta) maxDelta = d; }
-      grouped.push(g);
+      const c = this.footprintCellsOf(i, rt); this.fpCells.set(i, c);
+      for (const r of c.rows.values()) { const v = r[0] + r[1] + r[2]; if (v > maxVol) maxVol = v; const d = Math.abs(r[1] - r[0]); if (d > maxDelta) maxDelta = d; if (r[0] > maxSide) maxSide = r[0]; if (r[1] > maxSide) maxSide = r[1]; }
     }
-    ctx.textBaseline = 'middle'; ctx.font = fontPx + 'px "Segoe UI", system-ui, sans-serif';
+    const scale = { maxVol, maxSide, maxDelta }, inspect: any[] = [];
+    ctx.textBaseline = 'middle'; ctx.font = font(false);
     for (let i = a; i <= b; i++) {
-      const bar = this.bars[i], g = grouped[i - a], left = this.x(i) - sp / 2 + 1.5, cellX = left + candleW + (candleW ? 1 : 0), cellW = colW - candleW - (candleW ? 1 : 0);
+      const bar = this.bars[i], c = this.fpCells.get(i)!, g = c.rows, left = this.x(i) - sp / 2 + 1.5, cellX = left + candleW + (candleW ? 1 : 0), cellW = colW - candleW - (candleW ? 1 : 0);
       if (candleW) {
         const up = bar.close >= bar.open; ctx.fillStyle = up ? t.candleUp : t.candleDown;
         const yo = this.y(Math.max(bar.open, bar.close) + 0.5), yc = this.y(Math.min(bar.open, bar.close) - 0.5);
         ctx.fillRect(left, yo, candleW, Math.max(1, yc - yo));
         ctx.fillRect(left + candleW / 2 - 0.5, this.y(bar.high + 0.5), 1, this.y(bar.low - 0.5) - this.y(bar.high + 0.5));
       }
-      const imb = fp.showImbalance ? imbalances(g, fp.imbalanceRatio, fp.imbalanceMin, rt, fp.stacked) : null;
-      let pocKey = 0, pocVol = -1; for (const [k, r] of g) { const v = r[0] + r[1] + r[2]; if (v > pocVol) { pocVol = v; pocKey = k; } }
+      if (c.filter === 'unavailable') {
+        // Size filter on a bar without trade sizes (history): no cells — never the unfiltered ones — and a mark over its range.
+        ctx.fillStyle = rgba(t.textDim, 0.12); const y0 = this.y(bar.high + 0.5); ctx.fillRect(cellX, y0, cellW, this.y(bar.low - 0.5) - y0);
+        if (showText) { ctx.textAlign = 'center'; ctx.fillStyle = t.textDim; ctx.font = font(false); ctx.fillText('no trade sizes', cellX + cellW / 2, this.y((bar.high + bar.low) / 2)); }
+        inspect.push({ i, filter: c.filter, total: c.total });
+        continue;
+      }
+      const imb = fp.showImbalance && fp.highlight === 'imbalance' ? footprintImbalances(g, fp, rt) : null;
+      const pocKey = footprintPoc(g);
       for (const [k, r] of g) {
-        const y0 = this.y(k + rt - 0.5), y1 = this.y(k - 0.5), h = Math.max(1, y1 - y0 - (rowPx > 6 ? 1 : 0));
+        const y0 = this.y(k + rt - 0.5), y1 = this.y(k - 0.5), h = Math.max(1, y1 - y0 - (rowPx > 6 ? 1 : 0)), ym = (y0 + y1) / 2;
         const vol = r[0] + r[1] + r[2], delta = r[1] - r[0];
         if (fp.mode === 'profile' || fp.mode === 'volume') {
           const len = cellW * vol / maxVol;
           if (fp.mode === 'profile') { const sellW = vol ? len * r[0] / vol : 0; ctx.fillStyle = t.profileSell; ctx.fillRect(cellX, y0, sellW, h); ctx.fillStyle = t.profileBuy; ctx.fillRect(cellX + sellW, y0, len - sellW, h); }
           else { ctx.fillStyle = k === pocKey ? t.poc : t.profileVolume; ctx.globalAlpha = 0.85; ctx.fillRect(cellX, y0, len, h); ctx.globalAlpha = 1; }
+        } else if (histogram) {
+          for (const s of histogramSpans(fp.mode, r, scale)) { ctx.fillStyle = s.kind === 'volume' ? rgba(t.profileVolume, 0.6) : s.kind === 'buy' ? t.profileBuy : t.profileSell; ctx.fillRect(cellX + s.x * cellW, y0, s.w * cellW, h); }
         } else if (fp.colorBy !== 'none') {
           ctx.fillStyle = fp.colorBy === 'volume' ? rgba(t.profileVolume, 0.12 + 0.75 * vol / maxVol) : rangeColor(t, delta >= 0 ? 'ask' : 'bid', Math.abs(delta) / maxDelta);
           ctx.fillRect(cellX, y0, cellW, h);
         }
-        if (showText) {
-          const buyImb = imb?.buy.has(k), sellImb = imb?.sell.has(k);
+        const buyImb = !!imb?.buy.has(k), sellImb = !!imb?.sell.has(k), dom = fp.highlight === 'dominant' ? dominantSide(r) : 0;
+        if (showText && (fp.mode === 'volume' || fp.mode === 'profile')) {
+          // The per-bar profiles keep their volume number in each row (every side), plain text as before.
+          ctx.textAlign = 'center'; ctx.font = font(false); ctx.fillStyle = t.text; ctx.fillText(cellNumber(vol, fp), cellX + cellW / 2, ym);
+        } else if (showText) {
+          // Text colour is its own setting (textBy), independent of the background: imbalance / dominant marks are bold in their side's colour.
+          const sideColor = (side: 1 | -1, marked: boolean) => marked || fp.textBy === 'side' ? (side > 0 ? t.imbalanceAsk : t.imbalanceBid) : t.text;
           if (fp.mode === 'bidask') {
-            const mid = cellX + cellW / 2;
-            ctx.textAlign = 'right'; ctx.fillStyle = sellImb ? t.imbalanceBid : t.text; ctx.font = (sellImb ? 'bold ' : '') + fontPx + 'px "Segoe UI", system-ui, sans-serif';
-            ctx.fillText(formatVolume(r[0]), mid - 3, (y0 + y1) / 2);
-            ctx.textAlign = 'left'; ctx.fillStyle = buyImb ? t.imbalanceAsk : t.text; ctx.font = (buyImb ? 'bold ' : '') + fontPx + 'px "Segoe UI", system-ui, sans-serif';
-            ctx.fillText(formatVolume(r[1]), mid + 3, (y0 + y1) / 2);
-            ctx.fillStyle = rgba(t.textDim, 0.6); ctx.fillRect(mid - 0.5, y0 + 2, 1, h - 3);
+            const mid = cellX + cellW / 2, sellMark = sellImb || dom < 0, buyMark = buyImb || dom > 0;
+            ctx.textAlign = 'right'; ctx.fillStyle = sideColor(-1, sellMark); ctx.font = font(sellMark); ctx.fillText(cellNumber(r[0], fp), mid - 3, ym);
+            ctx.textAlign = 'left'; ctx.fillStyle = sideColor(1, buyMark); ctx.font = font(buyMark); ctx.fillText(cellNumber(r[1], fp), mid + 3, ym);
           } else {
-            ctx.textAlign = 'center'; ctx.fillStyle = fp.mode === 'delta' ? (delta >= 0 ? t.imbalanceAsk : t.imbalanceBid) : t.text; ctx.font = fontPx + 'px "Segoe UI", system-ui, sans-serif';
-            ctx.fillText(fp.mode === 'delta' ? (delta > 0 ? '+' : '') + formatVolume(delta) : formatVolume(vol), cellX + cellW / 2, (y0 + y1) / 2);
+            const text = fp.mode === 'delta' ? cellNumber(delta, fp, true) : cellNumber(vol, fp) + ' · ' + cellNumber(delta, fp, true);
+            ctx.textAlign = 'center'; ctx.font = font(false);
+            // Delta keeps its sign colour unless plain; delta + volume is coloured only with "side".
+            ctx.fillStyle = fp.textBy === 'plain' || (fp.textBy === 'imbalance' && fp.mode === 'deltaVolume') ? t.text : delta >= 0 ? t.imbalanceAsk : t.imbalanceBid;
+            ctx.fillText(text, cellX + cellW / 2, ym);
           }
-        } else if (imb && (imb.buy.has(k) || imb.sell.has(k))) {
-          ctx.fillStyle = imb.buy.has(k) ? t.imbalanceAsk : t.imbalanceBid; ctx.fillRect(cellX + cellW - 2, y0, 2, h);
+        } else if (buyImb || sellImb) {
+          ctx.fillStyle = buyImb ? t.imbalanceAsk : t.imbalanceBid; ctx.fillRect(cellX + cellW - 2, y0, 2, h);
         }
+        // No-side volume: a dot on the centre line (bid × ask and delta never include it; the hover gives the amount).
+        if (r[2] > 0 && (fp.mode === 'bidask' || fp.mode === 'delta') && rowPx >= 5) { ctx.fillStyle = t.textDim; ctx.fillRect(cellX + cellW / 2 - 1, ym - 1, 2, 2); }
+        else if (fp.mode === 'bidask' && showText && !histogram) { ctx.fillStyle = rgba(t.textDim, 0.6); ctx.fillRect(cellX + cellW / 2 - 0.5, y0 + 2, 1, h - 3); }
         if (fp.showPoc && k === pocKey && fp.mode !== 'volume') { ctx.strokeStyle = t.poc; ctx.lineWidth = 1; ctx.strokeRect(cellX + 0.5, y0 + 0.5, cellW - 1, h - 1); }
       }
       if (imb) for (const [lo, hi] of [...imb.stackedBuy, ...imb.stackedSell]) {
@@ -441,7 +473,12 @@ export class Chart {
       // Unfinished auction marks
       const ua = unfinished(bar);
       if (ua.high || ua.low) { ctx.fillStyle = t.warn; if (ua.high) ctx.fillRect(cellX, this.y(bar.high + 0.5) - 2, cellW, 2); if (ua.low) ctx.fillRect(cellX, this.y(bar.low - 0.5), cellW, 2); }
+      const sorted = [...g].sort((x, y) => x[0] - y[0]);
+      inspect.push({ i, filter: c.filter, shown: c.shown, total: c.total, poc: pocKey, rows: sorted.map(([k, r]) => [k, ...r]),
+        ...(imb ? { buy: [...imb.buy].sort((x, y) => x - y), sell: [...imb.sell].sort((x, y) => x - y), stackedBuy: imb.stackedBuy, stackedSell: imb.stackedSell } : {}),
+        ...(fp.highlight === 'dominant' ? { dominant: sorted.map(([k, r]) => [k, dominantSide(r)]) } : {}) });
     }
+    this.canvas.dataset.footprint = JSON.stringify({ rowTicks: rt, mode: fp.mode, display: histogram ? 'histogram' : 'boxes', bars: inspect }); // inspection hook (tests, browser checks)
     ctx.textAlign = 'left';
   }
   private drawHeat() {
@@ -622,8 +659,10 @@ export class Chart {
       if (st.type === 'plevels') out[st.id] = this.levelValues(st.id, st.settings);
       if (st.type === 'vprofiles') out[st.id] = this.layoutValues(st.id, st.settings);
       if (st.type === 'vpvisible') out[st.id] = null; // computed per frame
-      if (st.type === 'imbtracker') out[st.id] = imbalanceZones(this.bars, st.settings.ratio ?? this.config.footprint.imbalanceRatio, st.settings.minVolume ?? this.config.footprint.imbalanceMin, st.settings.stack ?? this.config.footprint.stacked);
-      if (st.type === 'uatracker') out[st.id] = unfinishedLevels(this.bars);
+      // Trackers: the footprint's imbalance comparison / zero policy; End at the session reset ends unrevisited zones at the chart's next reset segment.
+      if (st.type === 'imbtracker') out[st.id] = imbalanceZones(this.bars, st.settings.ratio ?? this.config.footprint.imbalanceRatio, st.settings.minVolume ?? this.config.footprint.imbalanceMin, st.settings.stack ?? this.config.footprint.stacked,
+        { segmentOf: st.settings.endAtReset ? this.segmentOf : undefined, compare: this.config.footprint.compare, zero: this.config.footprint.zeroPolicy });
+      if (st.type === 'uatracker') out[st.id] = unfinishedLevels(this.bars, st.settings.endAtReset ? this.segmentOf : undefined);
       if (st.type.startsWith('lib:')) out[st.id] = this.libValues(st);
     }
     return this.cache.studies = out;
@@ -679,7 +718,7 @@ export class Chart {
     const naked = set.naked ? nakedLevels(this.bars, r.sessions, { kinds, max: set.nakedMax, tape: s.tape, segmentOf }) : null;
     const cur = r.sessions[r.sessions.length - 1], nodes = set.nodes && cur ? volumeNodes(cur.profile, { smooth: set.smooth, minPct: set.minPct }).nodes : [];
     const notes: LevelNote[] = [];
-    const reset = this.config.sessionMode === 'rth' ? 'the chart\'s RTH split (overnight, regular hours and post-close are separate sessions)' : 'each trading session';
+    const reset = this.resetWords();
     notes.push({ level: 'info', text: 'sessions reset at ' + reset + ', as VWAP and CVD do; volume of every side (unknown included), POC ties to the lower price, value area ' + set.vaPercent + '% grown by price pairs' });
     if (cur && !cur.complete) notes.push({ level: 'info', text: 'the current session is still developing: its POC, value area and nodes can change; it has no naked levels yet' });
     for (const x of r.sessions) {
@@ -710,7 +749,7 @@ export class Chart {
       let cache = this.levelCaches.get('layout:' + id); if (!cache) this.levelCaches.set('layout:' + id, cache = new Map());
       const r = sessionLevels(this.bars, { segmentOf: us => this.segmentOf(us), keyUs: 1000, tape: s.tape, valueArea: set.vaPercent / 100, loadedFromUs, cache, developing: false });
       out = set.layout === 'dates' ? datesLayout(r.sessions, set, us => tradingDate(exchange, us / 1000), label) : profileLayout(r.sessions, set, label);
-      const reset = this.config.sessionMode === 'rth' ? 'the chart\'s RTH split (overnight, regular hours and post-close are separate sessions)' : 'each trading session';
+      const reset = this.resetWords();
       out.notes.unshift({ level: 'info', text: 'sessions reset at ' + reset + ', as VWAP and CVD do; ' + defn });
     }
     if (set.placement === 'column' && !this.config.profiles.some(p => p.column === 'layouts')) out.notes.push({ level: 'warn', text: 'placed in the fixed profile column, which is off: nothing is drawn — turn on Profile columns → Session profiles (VP-LAY)' });
@@ -1236,24 +1275,76 @@ export class Chart {
     this.canvas.dataset['pane_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = latest.map((x: number | null) => x == null ? '' : String(x)).join('|'); // inspection hook (browser checks)
     { let at = -1; for (let i = b; i >= a; i--) if (v.values[outs[0]][i] != null) { at = i; break; } this.canvas.dataset['paneAt_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = at < 0 ? '' : String(this.bars[at].start); this.canvas.dataset['paneLast_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = at < 0 ? '' : String(this.bars[at].last); }
   }
+  /** The session column's profile at an RTH / custom reset: the newest reset segment (../levels sessionLevels: trade-time splitting at its edges). */
+  resetProfile(): Profile {
+    if (this.cache.resetProfile) return this.cache.resetProfile;
+    const s = this.store; if (!s || !this.bars.length) return finishProfile(new Map(), 0);
+    const r = sessionLevels(this.bars, { segmentOf: us => this.segmentOf(us), keyUs: 1000, tape: s.tape, valueArea: 0.7, loadedFromUs: tpoLoadedFrom(this.bars, s.tape).us, developing: false });
+    return this.cache.resetProfile = r.sessions[r.sessions.length - 1]?.profile ?? finishProfile(new Map(), 0);
+  }
+  /** Session totals of every bar at the chart's reset (../studies sessionStats), recomputed when the bars change. */
+  private sessionStatsNow(): SessionStat[] {
+    if (this.cache.sessionStats) return this.cache.sessionStats;
+    const s = this.store; if (!s || !this.bars.length) return [];
+    return this.cache.sessionStats = sessionStats(this.bars, this.segmentOf, tpoLoadedFrom(this.bars, s.tape).us);
+  }
+  /** One statistics-grid cell (docs/STUDIES.md#bar-statistics): its value (null = unknown) and the bar's data flags. */
+  statCell(key: string, i: number, stat?: Stat): { value: number | null; partial: boolean; uncertain: boolean } {
+    const bar = this.bars[i];
+    if (key === 'sessionVolume' || key === 'sessionDelta') { const x = this.sessionStatsNow()[i]; return { value: x ? (key === 'sessionVolume' ? x.volume : x.delta) : null, partial: !!x?.partial, uncertain: !!x?.uncertain }; }
+    const st = stat ?? barStats(bar, bar.first >= 0 ? this.store?.tape : undefined, { cotFrom: this.config.stats.cotFrom });
+    return { value: (st as any)[key] ?? null, partial: false, uncertain: bar.uncertain };
+  }
+  private statText(key: string, v: number) {
+    const kind = STAT_DEFS[key]?.kind ?? 'count', a = Math.abs(v);
+    if (kind === 'pct') return v.toFixed(0);
+    if (kind === 'seconds') return a < 10 ? v.toFixed(1) + 's' : Math.round(v) + 's';
+    if (kind === 'ratio') return v.toFixed(2);
+    if (kind === 'rate') return a >= 100 ? formatVolume(Math.round(v)) : v.toFixed(1);
+    return (kind === 'signed' && v > 0 ? '+' : '') + formatVolume(Math.round(v));
+  }
   private drawStats(r: Rect, a: number, b: number) {
     const ctx = this.ctx, t = theme(), rows = this.config.stats.rows, s = this.store!;
     ctx.fillStyle = t.chartBg; ctx.fillRect(r.x, r.y, r.w + AXIS_W, r.h);
-    const stats: ReturnType<typeof barStats>[] = []; for (let i = a; i <= b; i++) stats.push(barStats(this.bars[i], this.bars[i].first >= 0 ? s.tape : undefined));
+    const stats: Stat[] = []; for (let i = a; i <= b; i++) stats.push(barStats(this.bars[i], this.bars[i].first >= 0 ? s.tape : undefined, { cotFrom: this.config.stats.cotFrom }));
+    const inspect: Record<string, (number | null)[]> = {}, flags: Record<string, string[]> = {};
     ctx.font = FONT_SMALL; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
     rows.forEach((key, j) => {
-      const y = r.y + 1 + j * STAT_ROW, vals = stats.map(st => (st as any)[key] as number | null), max = Math.max(1e-9, ...vals.map(v => Math.abs(v ?? 0)));
-      vals.forEach((v, k) => {
-        const x = this.x(a + k) - this.view.spacing / 2 + 0.5, w = this.view.spacing - 1;
-        if (v == null) { ctx.fillStyle = rgba(t.textDim, 0.08); ctx.fillRect(x, y, w, STAT_ROW - 1); if (w >= 26) { ctx.fillStyle = t.textDim; ctx.fillText('—', x + w / 2, y + STAT_ROW / 2); } return; } // unknown (no tick data)
-        const intensity = Math.abs(v) / max;
-        ctx.fillStyle = key === 'volume' || key === 'trades' || key === 'duration' ? rgba(t.profileVolume, 0.12 + 0.6 * intensity) : v >= 0 ? rangeColor(t, 'ask', intensity) : rangeColor(t, 'bid', intensity);
-        ctx.fillRect(x, y, w, STAT_ROW - 1);
-        if (w >= 26) { ctx.fillStyle = t.text; ctx.fillText(key === 'deltaPct' ? v.toFixed(0) : key === 'duration' ? Math.round(v) + 's' : formatVolume(Math.round(v)), x + w / 2, y + STAT_ROW / 2); }
+      const def = STAT_DEFS[key], kind = def?.kind ?? 'count', y = r.y + 1 + j * STAT_ROW;
+      const cells = stats.map((st, k) => this.statCell(key, a + k, st)), vals = cells.map(c => c.value);
+      // Ratios are scaled by their distance from 1 (log), everything else by its size.
+      const mag = (v: number) => kind === 'ratio' ? Math.abs(Math.log(Math.max(1e-9, v))) : Math.abs(v), max = Math.max(1e-9, ...vals.map(v => v == null ? 0 : mag(v)));
+      inspect[key] = vals; flags[key] = cells.map(c => (c.partial ? 'p' : '') + (c.uncertain ? 'u' : ''));
+      cells.forEach((c, k) => {
+        const v = c.value, x = this.x(a + k) - this.view.spacing / 2 + 0.5, w = this.view.spacing - 1;
+        if (v == null) { ctx.fillStyle = rgba(t.textDim, 0.08); ctx.fillRect(x, y, w, STAT_ROW - 1); if (w >= 26) { ctx.fillStyle = t.textDim; ctx.fillText('—', x + w / 2, y + STAT_ROW / 2); } } // unknown, never 0
+        else {
+          const intensity = mag(v) / max, up = kind === 'ratio' ? v >= 1 : v >= 0;
+          ctx.fillStyle = kind === 'count' || kind === 'rate' || kind === 'seconds' ? rgba(t.profileVolume, 0.12 + 0.6 * intensity) : rangeColor(t, up ? 'ask' : 'bid', intensity);
+          ctx.fillRect(x, y, w, STAT_ROW - 1);
+          if (w >= 26) { ctx.fillStyle = t.text; ctx.fillText((c.partial ? '*' : '') + this.statText(key, v), x + w / 2, y + STAT_ROW / 2); }
+        }
+        // Data flags: an unresolved correction (this bar, or for session rows also an earlier one of its segment).
+        if (c.uncertain) { ctx.fillStyle = t.warn; ctx.fillRect(x + w - 4, y, 4, 4); }
       });
-      ctx.textAlign = 'left'; ctx.fillStyle = t.axisText; ctx.fillText(STAT_LABELS[key] || key, r.w + 6, y + STAT_ROW / 2); ctx.textAlign = 'center';
+      ctx.textAlign = 'left'; ctx.fillStyle = t.axisText; ctx.fillText(def?.short ?? key, r.w + 6, y + STAT_ROW / 2); ctx.textAlign = 'center';
     });
+    this.canvas.dataset.stats = JSON.stringify({ from: a, values: inspect, flags }); // inspection hook (tests, browser checks)
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  }
+  /** Hover text of a statistics-grid cell: value, definition and the bar's data flags (docs/STUDIES.md#bar-statistics). */
+  statHover(key: string, i: number): string {
+    const def = STAT_DEFS[key], bar = this.bars[i], c = this.statCell(key, i); if (!def || !bar) return '';
+    // The hover gives the value exactly (the cell rounds): whole contracts, two decimals for percentages, three for rates and ratios.
+    const exact = (v: number) => def.kind === 'pct' ? v.toFixed(2) + ' %' : def.kind === 'ratio' || def.kind === 'rate' ? v.toFixed(3) : def.kind === 'seconds' ? v.toFixed(3) + ' s' : (def.kind === 'signed' && v > 0 ? '+' : '') + String(v);
+    const lines = ['<b>' + def.label + '</b>: ' + (c.value == null ? 'unknown' : exact(c.value)), def.def];
+    if (c.value == null) lines.push(bar.noAggressor ? 'unknown: the source sent no aggressor sides for this bar' : bar.history || bar.first < 0 ? 'unknown: history bar (minute rows, no trade detail)' : bar.trades === 0 ? 'unknown: the bar has no trade' : 'unknown: a zero or missing denominator');
+    if (key === 'cotHigh' || key === 'cotLow' || key === 'cotHighPct' || key === 'cotLowPct') lines.push('anchor: the ' + (this.config.stats.cotFrom === 'last' ? 'last' : 'first') + ' print at the bar\'s ' + (key.startsWith('cotHigh') ? 'high' : 'low') + (i === this.bars.length - 1 ? ' (forming bar: provisional)' : ''));
+    if (key === 'sessionVolume' || key === 'sessionDelta') { lines.push('reset: ' + this.resetWords()); if (c.partial) lines.push('⚠ partial: the segment began before the loaded data — load more history days'); }
+    if (c.uncertain) lines.push('⚠ an unresolved trade correction' + (key.startsWith('session') ? ' in this segment so far' : ' in this bar') + ': the value may be wrong');
+    if (bar.corrected) lines.push(bar.corrected + ' corrected or cancelled print(s): values use the corrected trades');
+    if (bar.late) lines.push(bar.late + ' late print(s)');
+    return lines.join('<br>');
   }
   /**
    * The TPO column's profile(s) for the chosen scope (settings in config.tpo; rules in ../tpo.ts): the current, previous,
@@ -1515,7 +1606,8 @@ export class Chart {
     const ctx = this.ctx, t = theme(), s = this.store!; ctx.save(); ctx.beginPath(); ctx.rect(r.x, r.y, r.w, r.h); ctx.clip();
     ctx.fillStyle = t.chartBg; ctx.fillRect(r.x, r.y, r.w, r.h);
     const htfSeconds = this.config.studies.find(x => x.type === 'htf')?.settings.seconds || 3600;
-    const label = { session: 'Session VP', visible: 'Visible VP', delta: 'Delta', book: 'Book', tpo: column === 'tpo' ? this.tpoLabel() : '', layouts: 'VP-LAY', htf: 'HTF ' + specLabel({ kind: 'time', seconds: htfSeconds }), gex: 'Net GEX' }[column] || column;
+    const reset = this.config.sessionMode === 'rth' ? ' RTH' : this.config.sessionMode === 'custom' ? ' ' + this.config.sessionWindow.from + '–' + this.config.sessionWindow.to : '';
+    const label = { session: 'Session VP' + reset, visible: 'Visible VP', delta: 'Delta' + reset, book: 'Book', tpo: column === 'tpo' ? this.tpoLabel() : '', layouts: 'VP-LAY', htf: 'HTF ' + specLabel({ kind: 'time', seconds: htfSeconds }), gex: 'Net GEX' }[column] || column;
     const rowH = Math.max(1, this.view.tickPx - (this.view.tickPx > 4 ? 1 : 0));
     if (column === 'tpo') {
       this.drawTpo(r);
@@ -1550,8 +1642,12 @@ export class Chart {
       let p: Profile;
       if (column === 'session' || column === 'delta') {
         // Current trading session (resets at each session open); unknown-side volume counts toward volume, never toward delta.
-        if (!this.cache.sessionProfile || this.cache.sessionProfileVersion !== s.profileVersion) { this.cache.sessionProfile = finishProfile(new Map([...s.profile].map(([k, r]) => [k, [r[0], r[1], r[2]] as [number, number, number]])), s.session.volume); this.cache.sessionProfileVersion = s.profileVersion; }
-        p = this.cache.sessionProfile!;
+        // RTH split / custom window (docs/STUDIES.md#session-reset): the newest reset segment's profile, split by trade time as the profile levels do.
+        if (this.config.sessionMode !== 'eth') p = this.resetProfile();
+        else {
+          if (!this.cache.sessionProfile || this.cache.sessionProfileVersion !== s.profileVersion) { this.cache.sessionProfile = finishProfile(new Map([...s.profile].map(([k, r]) => [k, [r[0], r[1], r[2]] as [number, number, number]])), s.session.volume); this.cache.sessionProfileVersion = s.profileVersion; }
+          p = this.cache.sessionProfile!;
+        }
       }
       else p = profile(this.bars.slice(a, b + 1));
       const maxDelta = Math.max(1, ...[...p.rows.values()].map(v => Math.abs(v[1] - v[0])));
@@ -1700,13 +1796,30 @@ export class Chart {
         return;
       }
     }
-    // Footprint row / bar tooltip
+    // Statistics grid cell: value, definition and data flags.
     const i = this.indexAt(x);
+    if (L.stats && x < L.plot.w && y >= L.stats.y && y < L.stats.y + L.stats.h && i >= 0 && i < this.bars.length) {
+      const key = this.config.stats.rows[Math.floor((y - L.stats.y - 1) / STAT_ROW)];
+      if (key) { this.tooltip.innerHTML = this.statHover(key, i); this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.min(x + 14, L.width - 220) + 'px'; this.tooltip.style.top = Math.max(0, y - 90) + 'px'; }
+      return;
+    }
+    // Footprint row / bar tooltip: the row's prices (grouped rows: first–last and size), sides kept apart, imbalance and filter disclosure.
     if (x < L.plot.w && y < L.plot.h && i >= 0 && i < this.bars.length) {
-      const bar = this.bars[i], tick = Math.round(this.tickAt(y)); const rt = this.config.style === 'footprint' ? this.rowTicks() : 1, key = Math.floor(tick / rt) * rt;
-      let sell = 0, buy = 0; for (let k = key; k < key + rt; k++) { const r = bar.fp.get(k); if (r) { sell += r[0]; buy += r[1]; } }
+      const bar = this.bars[i], tick = Math.round(this.tickAt(y)), isFp = this.config.style === 'footprint', fp = this.config.footprint;
+      const rt = isFp ? this.rowTicks() : 1, key = Math.floor(tick / rt) * rt, c = isFp ? this.footprintCellsOf(i, rt) : footprintCells(bar, 1);
+      const r = c.rows.get(key) ?? [0, 0, 0], [sell, buy, none] = r, f = (v: number) => formatCount(v, fp.numbers);
       if (tick >= bar.low - 1 && tick <= bar.high + 1) {
-        this.tooltip.innerHTML = `<b>${formatTick(inst, key)}${rt > 1 ? '–' + formatTick(inst, key + rt - 1) : ''}</b><br>Bid ${formatVolume(sell)} × Ask ${formatVolume(buy)}<br>Δ ${buy - sell >= 0 ? '+' : ''}${formatVolume(buy - sell)} · Vol ${formatVolume(sell + buy)}`;
+        const lines = [`<b>${formatTick(inst, key)}${rt > 1 ? '–' + formatTick(inst, key + rt - 1) + '</b> · ' + rt + ' ticks' : '</b>'}`,
+          `Bid ${f(sell)} × Ask ${f(buy)}${none ? ' · no side ' + f(none) : ''}`, `Δ ${buy - sell >= 0 ? '+' : ''}${f(buy - sell)} · Vol ${f(sell + buy + none)}`];
+        if (isFp && fp.showImbalance && fp.highlight === 'imbalance' && c.filter !== 'unavailable') {
+          const imb = footprintImbalances(c.rows, fp, rt), same = fp.compare === 'horizontal';
+          const below = same ? sell : c.rows.get(key - rt)?.[0] ?? 0, above = same ? buy : c.rows.get(key + rt)?.[1] ?? 0, where = (up: boolean) => same ? 'at the same price' : up ? 'one row above' : 'one row below';
+          if (imb.buy.has(key)) lines.push('buy imbalance: ask ' + f(buy) + ' ≥ ' + fp.imbalanceRatio + ' × bid ' + f(below) + ' ' + where(false) + (below === 0 ? ' (zero: ' + fp.zeroPolicy + ' rule)' : ''));
+          if (imb.sell.has(key)) lines.push('sell imbalance: bid ' + f(sell) + ' ≥ ' + fp.imbalanceRatio + ' × ask ' + f(above) + ' ' + where(true) + (above === 0 ? ' (zero: ' + fp.zeroPolicy + ' rule)' : ''));
+        }
+        if (isFp && c.filter !== 'off') lines.push(filterText(c, fp));
+        if (bar.fpMissing && c.filter !== 'unavailable') lines.push('⚠ footprint incomplete: ' + formatCount(c.priced, fp.numbers) + ' of ' + formatCount(bar.volume, fp.numbers) + ' contracts have a price');
+        this.tooltip.innerHTML = lines.join('<br>');
         this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.min(x + 14, L.width - 150) + 'px'; this.tooltip.style.top = Math.max(0, y - 50) + 'px';
       }
     }

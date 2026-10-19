@@ -117,10 +117,11 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
     fields: [{ key: 'width', label: 'Width (share of the chart)', type: 'number', min: 0.05, max: 0.6, step: 0.01 }],
     describe: () => 'Visible VP' },
   imbtracker: { label: 'Imbalance tracker (zones until revisited)', multiple: false, defaults: {},
-    fields: [{ key: 'ratio', label: 'Imbalance ratio (×, blank = footprint setting)', type: 'number', min: 1.1, max: 20, step: 0.1, optional: true }, { key: 'minVolume', label: 'Minimum volume (blank = footprint setting)', type: 'number', min: 0, step: 1, optional: true }, { key: 'stack', label: 'Stacked rows (blank = footprint setting)', type: 'number', min: 2, max: 10, step: 1, optional: true }],
+    fields: [{ key: 'ratio', label: 'Imbalance ratio (×, blank = footprint setting)', type: 'number', min: 1.1, max: 20, step: 0.1, optional: true }, { key: 'minVolume', label: 'Minimum volume (blank = footprint setting)', type: 'number', min: 0, step: 1, optional: true }, { key: 'stack', label: 'Stacked rows (blank = footprint setting)', type: 'number', min: 2, max: 10, step: 1, optional: true },
+      { key: 'endAtReset', label: 'End at the session reset (chart menu → Studies → Session reset)', type: 'toggle' }],
     describe: () => 'Imbalance tracker' },
   uatracker: { label: 'Unfinished auction tracker', multiple: false, defaults: { openOnly: true },
-    fields: [{ key: 'openOnly', label: 'Only levels not yet revisited', type: 'toggle' }],
+    fields: [{ key: 'openOnly', label: 'Only levels not yet revisited', type: 'toggle' }, { key: 'endAtReset', label: 'End at the session reset (chart menu → Studies → Session reset)', type: 'toggle' }],
     describe: () => 'Unfinished auctions' },
 };
 
