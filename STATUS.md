@@ -1,6 +1,8 @@
 <a id="oct10-resume"></a>
 ## Current status — October 21, 2026
 
+- **Journal step 9a (`feat/journal-step9a`, offline-verified only):** F16.01/F16.02/F16.03/F16.05 — import presets with preview/mapping, fill identity and corrections, original provenance, tags/notes/screenshots/replay links, FIFO/average ledger, unrealized, exposure, drawdown, user FX table, export and confirmed deletion; rules in [JOURNAL](docs/JOURNAL.md). [Report](docs/handoff/2026-10-21-journal-step9a.md).
+
 **STATUS: PARTIAL — current desk implemented with bounded offline evidence; the full agreed scope is incomplete.** Start with `TradeDesk.cmd` ([RUNBOOK](RUNBOOK.md#oct10-launch-stop)). Scope: [PROJECT](PROJECT.md#oct10-scope); defaults: [DECISIONS](DECISIONS.md#oct10-shared-host-decision); protocol/methods: [LIVE_PROTOCOL](docs/LIVE_PROTOCOL.md).
 
 **Committed — replay performance checkpoint (October 16, Kevin-approved; commits 85b6f5f and aece386, not pushed):**
