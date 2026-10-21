@@ -84,7 +84,7 @@ test('study settings: clamped, defaulted and validated; several EMAs allowed, on
   assert.deepEqual(studySettings('vwap', { band1: 3, band2: 1, showBands: false }), { bands: [1, 3], showBands: false });
   assert.deepEqual(studyFormValues('vwap', { bands: [1, 2] }), { band1: 1, band2: 2, showBands: true });
   assert.deepEqual(studySettings('htf', { seconds: '14400' }), { seconds: 14400, mode: 'boxes', limit: 0, extendPrior: false }); // step 4 added the HTF mode / limit / prior fields (their defaults)
-  assert.deepEqual(studySettings('htf', { seconds: '999' }), { seconds: 3600 });
+  assert.deepEqual(studySettings('htf', { seconds: '999' }), { seconds: 3600, mode: 'boxes', limit: 0, extendPrior: false });
   let studies = addStudy([], 'ema', 'e1'); studies = addStudy(studies, 'ema', 'e2'); studies = addStudy(studies, 'vwap', 'v1'); studies = addStudy(studies, 'vwap', 'v2');
   assert.deepEqual(studies.map(s => [s.id, s.type]), [['e1', 'ema'], ['e2', 'ema'], ['v1', 'vwap']]);
   assert.deepEqual(studies[0].settings, STUDY_DEFS.ema.defaults);
