@@ -241,7 +241,7 @@ Test evidence: GPT independently ran the ordinary Node test command for five foc
 <a id="oct10-git-state"></a>
 ### Git state
 
-**October 21:** `main` is 2ba3560 (Kevin's). Waiting for Kevin's merge, in this order: `docs/oct18-acceptance` (d9ea1a0) → `fix/oct18-acceptance-defects` (built on it) → `feat/chart-step4` (built on the fix branch, so each merges without conflicts). The paragraph below is the October 10 record.
+**October 21:** `main` is 01d47df (Kevin's merge of `docs/oct18-acceptance`, d9ea1a0). Waiting for Kevin's merge, in this order: `fix/oct18-acceptance-defects` (built on d9ea1a0) → `feat/chart-step4` (built on the fix branch), so each merges without conflicts. The paragraph below is the October 10 record.
 
 HEAD 74fd139 (docs reconciliation) holds all earlier work. The desk is uncommitted: modified `scripts/rithmic_bridge/{Bootstrap,Worker}.cs`, `build.ps1`, `server/hub.mjs`, `vite.config.ts` and these Markdown files; new `TradeDesk.cmd`, `desk.html`, `desk-popout.html`, `scripts/desk/`, `scripts/rithmic_bridge/{BridgeChecks,Output,Protocol,WinCred}.cs`, `server/desk/`, `src/core/`, `src/desk/`, `docs/LIVE_PROTOCOL.md`, `tests/desk-*.test.mjs`, `tests/helpers/`, `tests/fixtures/ttdv2-gex-2026-10-02.json`. Commit only on Kevin's approval.
 
