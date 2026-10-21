@@ -10,11 +10,67 @@ export function sourceAlertText(s) {
   return text && code ? text + ' (' + code + ')' : text || code;
 }
 
-/** One line for a source status: `state — reason (detail): "text" (rp N)`. */
+/**
+ * Plain words for why a source stopped, exited or is restarting (docs/LIVE_PROTOCOL.md#bridge-supervision): the bridge's
+ * own stop reasons (Worker.cs, Bootstrap.cs) and the supervisor's exit / launch reasons (server/desk/bridge.mjs).
+ */
+export const STOP_CAUSES = {
+  'operator-stop': 'operator stop (Disconnect or desk stop)',
+  'server-heartbeat-lost': 'hub heartbeat lost',
+  'login-rejected': 'login rejected',
+  'forced-logout': 'forced logout',
+  'administrative-error': 'ended by Rithmic (login failed, forced logout or shutdown signal)',
+  'credentials-missing': 'no saved R|Trader Pro login',
+  'market-data-unrecovered': 'market data not recovered within 3 minutes',
+  'control-pipe-failure': 'control pipe to the hub failed',
+  'login-timeout': 'login timed out',
+  'aggregator-timeout': 'feed check timed out',
+  'sdk-error': 'R|API error',
+  'bootstrap-refused': 'bridge refused to start',
+  'request-version': 'bridge refused to start (protocol version)',
+  'request-contract': 'bridge refused to start (request)',
+  refused: 'bridge refused to start',
+  deadline: 'bridge deadline reached',
+  disconnected: 'connection lost',
+  stopped: 'bridge exited without a reason',
+  'launch-failed': 'bridge could not be launched',
+  'bridge-not-built': 'bridge not built',
+  'windows-required': 'needs Windows',
+  'connection-config-missing': 'connection settings missing',
+  'not-started': 'not started',
+};
+/** The plain cause for a stop/exit reason id; an unknown id is returned as received (`exit-N` as "bridge exited with code N"). */
+export function stopCauseText(reason) {
+  if (reason == null || reason === '') return '';
+  if (Object.hasOwn(STOP_CAUSES, reason)) return STOP_CAUSES[reason];
+  const m = /^exit-(-?\d+|null)$/.exec(reason);
+  return m ? 'bridge exited with code ' + m[1] : String(reason);
+}
+const STOPPED = new Set(['stopped', 'error', 'unavailable']);
+
+/**
+ * One line for a source status: `state — reason (detail): "text" (rp N)`. A stop, error or unavailable state, and a
+ * restart after the bridge process ended (status with an exit code), name their cause in words, with the exit code:
+ * `stopped — operator stop (Disconnect or desk stop) (exit code 0)`, `reconnecting — hub heartbeat lost — restarting
+ * (restart in 5s; exit code 0)`. Other states keep the reason id as sent (`degraded — service-error (market-data)`).
+ */
 export function sourceStatusText(s) {
   if (!s) return 'stopped';
-  const alert = sourceAlertText(s);
-  return (s.state || 'stopped') + (s.reason ? ' — ' + s.reason : '') + (s.detail ? ' (' + s.detail + ')' : '') + (alert ? ': ' + alert : '');
+  const alert = sourceAlertText(s), state = s.state || 'stopped', exited = s.exit !== undefined; // null: ended without a code (killed)
+  const named = STOPPED.has(state) || (state === 'reconnecting' && exited);
+  const reason = !s.reason ? '' : named ? stopCauseText(s.reason) + (state === 'reconnecting' ? ' — restarting' : '') : s.reason;
+  const notes = [s.detail, exited ? (s.exit === null ? 'no exit code' : 'exit code ' + s.exit) : null].filter(x => x != null && x !== '');
+  return state + (reason ? ' — ' + reason : '') + (notes.length ? ' (' + notes.join('; ') + ')' : '') + (alert ? ': ' + alert : '');
+}
+
+/**
+ * The source chip's own words: the state, and for a stop, error, unavailable state or a restart after an exit, the
+ * cause without its explanation: `stopped — operator stop`, `reconnecting — hub heartbeat lost — restarting`.
+ */
+export function sourceChipText(s) {
+  const state = s?.state || 'stopped', exited = s?.exit !== undefined;
+  if (!s?.reason || !(STOPPED.has(state) || (state === 'reconnecting' && exited)) || s.reason === 'not-started') return state;
+  return state + ' — ' + stopCauseText(s.reason).replace(/ \(.*\)$/, '') + (state === 'reconnecting' ? ' — restarting' : '');
 }
 
 /** The DOM footer's book wording: "price book refused (rp N)" while a refused image left the book empty. */

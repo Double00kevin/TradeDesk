@@ -14,7 +14,7 @@ import { readFile, writeFile, rename, unlink, mkdir, readdir, rm, stat } from 'n
 import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { serialize, deserialize } from 'node:v8';
-import { gzip, gunzipSync } from 'node:zlib';
+import { gzip, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { toPortable, fromPortable } from './checkpoint.mjs';
 import { derivedRoot } from './seek-index.mjs';
@@ -24,12 +24,13 @@ import { derivedRoot } from './seek-index.mjs';
  * engine changes can never resume from state built by older code. tests/desk-replay-engine-lock.test.mjs fails when a
  * replay-state source changes without a new entry here: add the new version and its fingerprint (the test prints it).
  */
-export const REPLAY_ENGINE_VERSION = 4;
+export const REPLAY_ENGINE_VERSION = 5;
 export const REPLAY_ENGINE_HISTORY = {
   1: 'a868ac06640e3592972e03f266b803155becf22675e850fd59c7f18bd40b95eb', // Oct 16: replay signals on recorded receive time (item 2), per-instrument positions (item 4)
   2: '35b0a1406ee03ba0f014e2db9a39eaead31c692aea52235666cf14ad931d1408', // Oct 16: heat sampling skips MBO levels inside the MBP range (item 5; digest-identical)
   3: 'dee2d42e67db9d55d61c8b4d8ef9a03570f17f4c991709566f5292856da4a0f4', // Oct 16: history back-fill planning without string keys; already-ordered rows not re-sorted (item 5; digest-identical)
   4: '97524dbf2263f68f5398dde3e8fbc617dfacdb7a707a755a3bb9e47e823d9b82', // Oct 16: sessionStart reuses its result within a UTC minute (item 5; digest-identical)
+  5: '807cff9d9f58e06d9582fc0b18576299d16b4173f877350e9af2a5c9d1832c0f', // Oct 21: heat samples across a recording gap fire in batches with event-loop turns between (feed-drop fix; same order, digest-identical)
 };
 /** Files (and DeskService methods) that define replay state, fingerprinted by the lock test. */
 export const REPLAY_ENGINE_SOURCES = ['server/desk/market.mjs', 'server/desk/signals.mjs', 'server/desk/checkpoint.mjs', 'server/desk/replay.mjs',
@@ -37,7 +38,8 @@ export const REPLAY_ENGINE_SOURCES = ['server/desk/market.mjs', 'server/desk/sig
 export const REPLAY_ENGINE_METHODS = ['replayLine', 'buildReplay'];
 
 const KEYFRAME_FORMAT = 1;
-const gzipAsync = promisify(gzip);
+const gzipAsync = promisify(gzip), gunzipAsync = promisify(gunzip);
+const turn = () => new Promise(resolve => setImmediate(resolve));
 const safe = key => key.replace(/[^A-Za-z0-9._-]/g, '_');
 const dayOf = us => new Date(us / 1000).toISOString().slice(0, 10);
 const canonical = v => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map(n => [n, x[n]])) : x));
@@ -68,7 +70,11 @@ export async function writeKeyframe(store, ctx, { atUs, firstUs, consumed, lastU
   const dir = contextDir(store, ctx); if (!dir) return 0;
   const path = join(dir, atUs + '.kf');
   if (await stat(path).then(() => true, () => false)) return 0;
-  const body = await gzipAsync(serialize({ format: KEYFRAME_FORMAT, context: ctx, position: { atUs, firstUs, consumed, lastUs, nextGridUs }, identity, state: toPortable(state) }), { level: 1 });
+  // The event loop gets a turn between the portable copy and the serialization (each is a large part of a full-day state's
+  // work); the compression runs off the main thread (docs/LIVE_PROTOCOL.md#bridge-supervision).
+  const portable = toPortable(state); await turn();
+  const raw = serialize({ format: KEYFRAME_FORMAT, context: ctx, position: { atUs, firstUs, consumed, lastUs, nextGridUs }, identity, state: portable }); await turn();
+  const body = await gzipAsync(raw, { level: 1 });
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'context.json'), JSON.stringify(ctx)).catch(() => {});
   const temp = path + '.' + randomUUID() + '.tmp';
@@ -84,7 +90,8 @@ export async function keyframeTimes(store, ctx) {
 export async function readKeyframe(store, ctx, atUs) {
   const dir = contextDir(store, ctx); if (!dir) return null;
   try {
-    const kf = deserialize(gunzipSync(await readFile(join(dir, atUs + '.kf'))));
+    const plain = await gunzipAsync(await readFile(join(dir, atUs + '.kf'))); await turn(); // decompressed off the main thread
+    const kf = deserialize(plain);
     if (kf.format !== KEYFRAME_FORMAT || canonical(kf.context) !== canonical(ctx) || kf.position?.atUs !== atUs) return null;
     return { position: kf.position, identity: kf.identity, state: fromPortable(kf.state) };
   } catch { return null; }

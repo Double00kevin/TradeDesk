@@ -9,7 +9,7 @@ import type { DeskContext } from '../context';
 import type { MarketStore } from '../store';
 import type { Panel } from './panel';
 import { finishProfile } from '../studies';
-import { sourceAlertText, bookStateText } from '../../core/source-status.mjs';
+import { sourceAlertText, sourceStatusText, bookStateText } from '../../core/source-status.mjs';
 
 const fmtPrice = (m: any, tick: number | null) => tick == null ? '—' : formatTick({ tickSize: m.tickSize, priceDecimals: m.priceDecimals, display: m.display } as any, tick);
 
@@ -103,7 +103,8 @@ export async function connectionDialog(ctx: DeskContext, doc: Document = documen
   const status = ctx.stores.status || {}, r = status.sources?.rithmic || {}, rec = ctx.conn.hello?.settings?.recorder || {};
   const info = h('div', { class: 'conn-info', doc },
     h('p', { doc }, h('b', { doc }, 'Live data: '), 'Rithmic through your running R|Trader Pro (Allow Plug-ins on). TradeDesk joins as a plug-in on this computer; your R|Trader Pro session stays logged in.'),
-    h('p', { doc }, 'Status: ', h('b', { doc }, (r.state || 'stopped') + (r.reason ? ' — ' + r.reason : '')), r.detail ? ' (' + r.detail + ')' : ''),
+    // The cause of a stop in words (operator stop, hub heartbeat lost, login rejected, …) with the exit code (LIVE_PROTOCOL bridge supervision).
+    h('p', { doc }, 'Status: ', h('b', { doc }, sourceStatusText({ ...r, message: null, code: null }))),
     sourceAlertText(r) ? h('p', { doc }, 'Provider message: ', h('b', { doc }, sourceAlertText(r))) : '',
     h('p', { class: 'form-hint', doc }, 'The R|Trader Pro login used by the bridge is stored only in Windows Credential Manager (saved once by the TradeDesk launcher). It never passes through this page.'));
   const f = form([

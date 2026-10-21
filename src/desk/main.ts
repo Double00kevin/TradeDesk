@@ -11,7 +11,7 @@ import { themeEditor } from './theme-editor';
 import { connectionDialog } from './panels/misc-panels';
 import { chime, alertSoundEnabled } from './panels/alerts-panel';
 import { exchangeClock } from '../core/session.mjs';
-import { sourceStatusText } from '../core/source-status.mjs';
+import { sourceStatusText, sourceChipText } from '../core/source-status.mjs';
 
 applyTheme(activeTheme());
 window.addEventListener('storage', e => { if (e.key?.startsWith('tradedesk.desk.theme')) applyTheme(activeTheme()); });
@@ -68,7 +68,7 @@ function renderFeed() {
   const dot = (state: string) => state === 'connected' ? 'ok' : ['connecting', 'reconnecting', 'degraded'].includes(state) ? 'warn' : state === 'unavailable' || state === 'error' ? 'bad' : 'off';
   feed.replaceChildren(
     h('button', { class: 'feed-chip', title: 'Rithmic (R|Trader Pro plug-in): ' + sourceStatusText(r) + '. Click for connection settings.', onclick: () => void connectionDialog(ctx) },
-      h('i', { class: 'dot ' + dot(r.state) }), 'Rithmic ', h('span', { class: 'dim' }, r.state)),
+      h('i', { class: 'dot ' + dot(r.state) }), 'Rithmic ', h('span', { class: 'dim' }, sourceChipText(r))),
     sim.state === 'connected' ? h('span', { class: 'feed-chip', title: 'Simulated feed is running (offline data, labelled SIMULATED)' }, h('i', { class: 'dot sim' }), 'Simulator') : '',
     s.schwab ? h('button', { class: 'feed-chip', title: 'Schwab (stocks/ETFs, options gamma): ' + s.schwab.state + (s.schwab.detail ? ' — ' + s.schwab.detail : '') + '. Click for connection settings.', onclick: () => void connectionDialog(ctx) }, h('i', { class: 'dot ' + (s.schwab.reason === 'login-needed' ? 'bad' : dot(s.schwab.state)) }), 'Schwab ', h('span', { class: 'dim' }, s.schwab.reason === 'login-needed' ? 'login needed' : s.schwab.state)) : '',
     h('span', { class: 'feed-chip', title: 'Server link' }, h('i', { class: 'dot ' + (conn.state === 'open' ? 'ok' : 'bad') }), conn.state === 'open' ? 'Desk' : 'Desk offline'));
