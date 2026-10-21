@@ -23,9 +23,21 @@ as corrected; bars keep the trades' tape indexes (`first`, `last`). Bars are reb
   (`{ kind: 'time', seconds: 86400 × n }`) are read as `n` day bars.
   - History: a day/week/month chart requests the provider's daily rows (Rithmic `daily`) for the history window and
     groups them by the row's trading date (its `date` field, else the trading date of its start). History rows carry no
-    trade sizes or intrabar order (below).
+    trade sizes or intrabar order (below). **A daily or weekly row with traded volume and zero aggressor volume on both
+    sides has no sides** (Rithmic daily rows set the side flags with zero volumes): its buy, sell and delta are unknown
+    ("—"), never 0 (October 21). Minute rows keep their values (a minute can hold only no-side prints, e.g. an opening
+    auction).
   - The current period holds earlier days from history and today's trades from the tape: they are joined into **one** bar,
-    marked *mixed* (its footprint and side totals are only as complete as each part; the readout says so).
+    marked *mixed* (its footprint and side totals are only as complete as each part; the readout says so). When either
+    part has no sides the bar's delta is unknown: the readout shows "ΔV —" with the tape part's delta in its hover text,
+    and the hover details / Inspector add a "tape part" line (volume, buy, sell, Δ of today's trades) — the tape part's
+    delta is never shown as the bar's delta.
+- **Bar type and history window changes.** Changing the bar type rebuilds the bars from the tape and **requests the history
+  of the new type again** (time bars: minute history; day / week / month: daily rows), once; a change of history precision
+  or of the bar type's own window (intraday history days for time bars, period history days for day / week / month bars)
+  drops the loaded history and requests the new window, once; the other window setting changes nothing (it is kept for
+  the other bar types). A request for the same window (same market, bar type, days and session) is never repeated. (Before October 21 a bar-type change dropped
+  the history and did not ask again.)
 - **Bar state** (readout, hover, inspector): *forming* — the newest bar while its period has not ended by the data clock
   (time and period bars) or the newest bar of a non-time type (it can still grow); *complete* — otherwise; *corrected* —
   `corrected` trades or an unresolved correction, shown with the counts (existing `barQuality`). The data clock is the
@@ -109,6 +121,11 @@ replay. (Crosshair linking is separate, F07.04.)
 - **Auto scale** (fit prices to the visible bars; double-click the axis) and **return to latest** (End/Home, button).
 - **Follow latest**: when on, a new bar keeps the newest bar at the right margin; any horizontal pan away turns it off;
   the menu toggle sets it explicitly.
+- **History arriving or replaced** (first load, another history window, a bar-type change, the late history of a reopened
+  replay): a following view is placed at the newest bar plus the right margin; a view that does not follow keeps **the time
+  at its right edge** (the bar starting at or before that time, with the same fraction of a bar) — never a shift by the
+  change in the bar count. While that time is not yet in the bars and history is still due, the view waits at the oldest
+  bar and is placed when the history arrives. A horizontal pan or zoom by the user meanwhile replaces the kept time.
 
 <a id="drawings"></a>
 ## Drawings (F07.01–F07.03, F07.07; `src/desk/chart/drawings.ts`)
@@ -175,9 +192,15 @@ anchor (they are not bar indexes); a drawing whose times are outside the loaded 
 - **Zoom selection.** The zoom tool (or Alt-drag) draws a box; releasing zooms the plot to its time range (spacing so the
   box's bars fill the plot) and, unless the box is thinner than 8 px, its price range (auto scale off). Escape cancels.
 - **Inspector panel (detached readout).** A panel that shows, for the charts of its link group, the bar under the
-  pointer (else the newest): the hover details below. It follows the most recently hovered chart of its group.
+  pointer (else the newest): the hover details below. It follows the most recently hovered chart of its group. It receives
+  the hovered bar whether or not the chart's "Bar details on hover" is on (that option only adds the tooltip on the chart).
+  Opened from a chart's menu it starts with that chart's newest bar. **An unlinked chart** (link group none) opens an
+  Inspector **bound to that chart** ("Open an Inspector for this chart (unlinked)"): it shows only that chart's bars; its
+  link chip can move it to a group (and back to the chart). The binding is saved with the workspace.
 - **Hover detail (F07.05).** OHLC, volume, buy / sell / no side, delta (unknown when the bar has no sides), trades,
-  aggressive orders (unknown for history), duration, bar state; **source** (tick tape / minute history / mixed / daily
+  aggressive orders (unknown for history), duration — for time bars the **period** (labelled "period 300 s") and the
+  statistics grid's duration, bar start to its last print ("start to last print 177.0 s"); for other bar types that
+  duration only — bar state; **source** (tick tape / minute history / mixed / daily
   history), **as of** (the newest included print's time; for replay also the replay clock), **quality** (corrected, late,
   unresolved, missing minute profile); the chart's study values at that bar (each study's outputs, "—" when warming up);
   **execution detail**: the bar's largest print (size, price, side, time) and the number of prints of ≥ the big-trade
@@ -218,6 +241,8 @@ anchor (they are not bar indexes); a drawing whose times are outside the loaded 
   window (main and pop-outs) through the shared theme event and storage, as before.
 - **Screenshot and export (F19.06).** The chart menu offers: save PNG file, copy image to the clipboard (when the browser
   allows it; otherwise it says so and offers the file), each with an optional caption stamped in the image (instrument, bar
-  type, time zone, data time and the user's note); export the drawings (annotation file, F07.03); export the visible bars as
+  type, time zone, data time and the user's note) — **the caption wraps** to the image's width (breaks between its parts,
+  then between words, then characters) and the strip grows by one 16 px line per extra line, so every part, the note
+  included, is in the image (one line keeps the 22 px strip); export the drawings (annotation file, F07.03); export the visible bars as
   CSV (start/end times in UTC and exchange time, OHLC in prices, volume, buy, sell, no side, trades, state, source). Nothing
   is sent anywhere.
