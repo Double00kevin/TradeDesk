@@ -96,6 +96,36 @@ Series studies on a chart take one input (setting *Input*):
 | Price Movement Levels (`pml`) | Base (session open or prior close) ± k·step, k = 1…levels; step in percent of base or in ticks | open, percent 0.5, 3 levels | Hand | **Our implementation.** Deepcharts names the settings (base price, "Percentual" or fixed steps, minimum number of levels, days to load, custom time session) without a formula. Remaining: custom time session, "minimum levels" growth, days to load. |
 | ADR Target (`adr`) | ADR = mean of the prior n completed sessions' high−low; targets = session low + ADR, session high − ADR | 10 · n sessions | Hand | **Our implementation** of the targets. Deepcharts publishes the average range over n days and Daily/Weekly/Monthly length types (no formula or anchor). Remaining: weekly/monthly length types and label display. |
 
+<a id="variants"></a>
+### Variants and settings (F08.03, step 5; `STUDYLIB_VERSION` 3)
+
+Every variant's default reproduces the study above exactly (the TA-Lib and hand tests run on the defaults). Rule wording names a variant only when it differs from its default. Warm-ups are unchanged except where stated.
+
+| Study | Setting (default) | Definition |
+|---|---|---|
+| Moving Average | `offset` 0–500 (0) | The value at bar *i* is the average computed at bar *i − offset* (shifted forward; uses bars ≤ *i − offset*). Warm-up + offset. |
+| Bollinger Bands | `maType` sma/ema/wma/smma (sma); `sample` 0/1 (0) | Middle = the chosen average. σ = standard deviation of the last *n* inputs about their own mean, population (÷*n*) or sample (÷(*n*−1)), whatever the middle. |
+| RSI | `smoothing` wilder/sma/ema (wilder) | Average gain and loss by Wilder's smoothing, a simple average (Cutler's RSI) or an EMA (seeded with the first value, reported from the *n*-th). |
+| MACD | `oscType`, `signalType` ema/sma (ema) | The two averages and the signal line each by EMA or SMA. |
+| ATR | `smoothing` wilder/sma/ema (wilder) | True range smoothed as chosen. |
+| Keltner Channel | `maType` ema/sma (ema); `bands` atr/range (atr) | Middle EMA or SMA; bands mult × ATR (Wilder) or mult × the simple average of high − low over `atrLength`. |
+| Stochastic | `smoothType` sma/ema (sma) | %K smoothing and %D by SMA or EMA. |
+| Super Trend, Super Trend Difference | `atrSmoothing` wilder/sma (wilder) | The ATR inside the bands. |
+| Regression Channel | `width` stdev/maxdev (stdev) | Band = mult × residual population σ, or mult × the largest absolute residual of the fit. |
+| Zig Zag | `mode` ticks/percent (ticks); `percent` 0.01–50 (1) | Percent: a swing is confirmed when price reverses `percent` % of the leg's extreme (the swing being confirmed); the first swing uses whichever extreme came first. |
+| Pivot Points | `period` session/week/month (session) | The prior completed week's (Monday–Sunday by trading date; a Sunday-evening open counts for Monday) or calendar month's high/low/close. Null until one period has completed. |
+| ADR Target | `period` day/week/month (day) | Average high − low of the prior *n* completed sessions, weeks or months; targets from the current period's low / high so far. |
+| Price Movement Levels | `base` open/priorClose/custom; `time` HH:MM (08:30); `grow` 0/1 (0) | Custom: per trading date, the open of the first bar starting at or after `time` (exchange wall time; a time at or after the evening session open, e.g. 18:00 on CME, is on the calendar day before the trading date), kept until the next date's custom open; null before the first one. Grow: the levels shown increase (up to 5) until one lies beyond the session's high or low so far. |
+| Pivot Points, PML, ADR (chart) | "Draw only the newest N sessions" (0 = all) | Display only ("days to load"); rules and alerts use every session. |
+| Cumulative delta pane | Candles or histogram | Histogram: the cumulative delta at each bar's close drawn from zero; same reset (chart *Session reset*) and the same unknown bars (not drawn) as the candles. |
+
+Still open in the register rows: the Inverse Cyber Cycle two-line variant (BLOCKED, no formula), and vendor-specific variants not published.
+
+<a id="dynamic-poc"></a>
+### Dynamic POC (flow register; chart study `dpoc`)
+
+The developing point of control of the chart's reset session (*Session reset*: ETH, RTH split or custom window) from its first trade through each bar, and optionally the developing value-area high / low (50–95 %, default 70 %). It is the profile-levels calculation (`levels.ts` `sessionLevels`, POC / value area by `finishProfile`; trades split at session edges by their own times), not a second formula, so it always equals the P-LVL developing POC. Drawn as steps broken at each new session; several instances may differ in value area and style. Chart only: not a rule or alert input (the calculation lives in the browser).
+
 <a id="vwap"></a>
 ## VWAP configurations (F08.04; `src/core/vwap.mjs`, `VWAP_VERSION` 1)
 

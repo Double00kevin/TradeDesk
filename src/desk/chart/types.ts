@@ -5,7 +5,7 @@ import { defaultResetWindow, type ResetMode, type ResetWindow } from '../resets'
 export type { FootprintMode };
 
 export type ChartStyle = 'candles' | 'footprint' | 'bars' | 'line' | 'heatmap' | 'body' | 'hidden';
-export type PaneStudy = 'volume' | 'delta' | 'cvd' | 'trades' | 'deltaPct' | 'speed' | 'spread' | `study:${string}`;
+export type PaneStudy = 'volume' | 'delta' | 'cvd' | 'cvdh' | 'trades' | 'deltaPct' | 'speed' | 'spread' | `study:${string}`;
 export type ProfileColumn = 'session' | 'visible' | 'delta' | 'book' | 'tpo' | 'htf' | 'gex' | 'layouts';
 export type DrawingType = 'hline' | 'hray' | 'trend' | 'ray' | 'vline' | 'rect' | 'fib' | 'text' | 'measure' | 'vprange' | 'channel' | 'fibext' | 'fan' | 'rr';
 

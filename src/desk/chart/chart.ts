@@ -39,7 +39,7 @@ type Rect = { x: number; y: number; w: number; h: number };
 type Layout = { width: number; height: number; plot: Rect; axis: Rect; time: Rect; panes: Rect[]; stats: Rect | null; profiles: Rect[] };
 
 const AXIS_W = 66, TIME_H = 22, STAT_ROW = 15, FONT = '11px "Segoe UI", system-ui, sans-serif', FONT_SMALL = '10px "Segoe UI", system-ui, sans-serif';
-const PANE_LABELS: Record<string, string> = { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed (updates/s)', spread: 'Spread (ticks, mean per bar)' };
+const PANE_LABELS: Record<string, string> = { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta', cvdh: 'Cumulative delta (histogram)', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed (updates/s)', spread: 'Spread (ticks, mean per bar)' };
 
 /** A linked crosshair's instrument and price: shown by charts of the same instrument only (docs/CHART.md#inspection). */
 export type CrosshairAt = { key: string; tick: number | null };
@@ -1304,17 +1304,21 @@ export class Chart {
   private libColors(st: { settings: Record<string, any> }) { const t = theme(); return [st.settings.color || t.studyA, t.studyB, t.studyC, t.vwap, t.candleUp, t.candleDown, t.textDim]; }
   private drawLibOverlay(st: StudyConfig, v: any, a: number, b: number) {
     const ctx = this.ctx, colors = this.libColors(st), def = v.def, shift = def.displayShift ? def.displayShift(v.p) : {}, labels: string[] = [];
+    // Session-level studies with "draw only the newest N sessions": the first bar of the N-th newest session (0 = all).
+    let cutFrom = 0; const keepN = Math.floor(Number(st.settings.lastSessions) || 0);
+    if (def.steps && keepN > 0 && this.bars.length) { let seen = 0, prev: any; for (let i = this.bars.length - 1; i >= 0; i--) { const k = this.sessionOf(this.bars[i].start); if (k !== prev) { if (++seen > keepN) { cutFrom = i + 1; break; } prev = k; } } }
     def.outputs.filter(([k]: [string]) => !NOT_PRICE.has(k)).forEach(([k, label]: [string, string], j: number) => {
       const vals: (number | null)[] = v.values[k]; if (!vals) return;
       const os = outputStyle(st, k, { color: colors[j % colors.length], width: 1.2, dash: k === 'upper' || k === 'lower' ? [4, 3] : [] }); if (!os.show) return;
       const s = shift[k] || 0;
-      const shown = s ? this.bars.map((_, i) => vals[i - s] ?? null) : vals; // display shift only (e.g. Ichimoku lagging line drawn back)
+      let shown = s ? this.bars.map((_, i) => vals[i - s] ?? null) : vals; // display shift only (e.g. Ichimoku lagging line drawn back)
+      if (cutFrom > 0) shown = shown.map((x, i) => i < cutFrom ? null : x); // "draw only the newest N sessions" (display only)
       if (def.steps) this.stepLine(shown, a, b, os.color, os.width, os.dash.length ? os.dash : [6, 3]); else this.line(shown, a, b, os.color, os.width, os.dash);
       // Value label at the right edge: the output's name and its latest visible value (off with the instance's value labels).
       if (st.labels !== false) { const lab = this.valueLabel(shown, a, b, os.color, label.split(' (')[0]); if (lab) labels.push(lab); }
     });
     this.drawLibMarks(st, v, colors);
-    this.canvas.dataset['ovl_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = JSON.stringify({ title: studyTitle(st), labels }); // inspection hook (tests, browser checks)
+    this.canvas.dataset['ovl_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = JSON.stringify({ title: studyTitle(st), labels, ...(cutFrom ? { from: cutFrom } : {}) }); // inspection hook (tests, browser checks)
     if (v.values._pivots) { // zig zag: lines between confirmed swings (drawn at the swing bar once confirmed), dashed to the current leg's extreme
       const piv = v.values._pivots as { index: number; price: number }[]; ctx.strokeStyle = colors[0]; ctx.lineWidth = 1.4; ctx.beginPath();
       piv.forEach((q, i) => { const x = this.x(q.index), y = this.y(q.price); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); }); ctx.stroke();
@@ -1467,6 +1471,10 @@ export class Chart {
     }
     let values: number[] = [], colors: string[] = [], line: ({ open: number; close: number; high: number; low: number } | null)[] | null = null;
     if (study === 'cvd') { const all = cvd(this.bars, this.segmentOf); const part = all.slice(a, b + 1); line = part; values = part.flatMap(c => c ? [c.high, c.low] : []); } // null = unknown (history without aggressor sides): not drawn
+    else if (study === 'cvdh') { // cumulative delta at each bar's close as a histogram from zero; same reset and unknowns as the candles (docs/STUDIES.md#variants)
+      const all = cvd(this.bars, this.segmentOf).slice(a, b + 1); values = all.map(c => c ? c.close : 0); colors = all.map(c => c == null ? 'transparent' : c.close >= 0 ? rgba(t.candleUp, 0.75) : rgba(t.candleDown, 0.75));
+      this.canvas.dataset.cvdh = all.map(c => c == null ? '' : String(c.close)).join('|'); // inspection hook
+    }
     else if (study === 'speed') { values = this.bookSpeed(a, b); const top = Math.max(1, ...values); colors = values.map(v => rgba(t.signalSweep, 0.25 + 0.7 * v / top)); }
     else if (study === 'spread') { const raw = this.heatMean(a, b, 's'); values = raw.map(v => v ?? 0); this.canvas.dataset.spreadBars = String(raw.filter(v => v != null).length); /* inspection hook */ const top = Math.max(1, ...values); colors = raw.map(v => v == null ? 'transparent' : rgba(t.studyA, 0.3 + 0.6 * Math.min(1, v / top))); }
     else for (let i = a; i <= b; i++) {

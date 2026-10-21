@@ -35,7 +35,7 @@
 
 import { sma, ema, vwap, cvd, unfinished, highest, lowest, poc } from './indicators.mjs';
 import { imbalances } from './orderflow.mjs';
-import { STUDYLIB, checkStudyParams, studyParams, computeStudy, outputUnit, needsPriceInput } from './studylib.mjs';
+import { STUDYLIB, checkStudyParams, studyParams, computeStudy, outputUnit, needsPriceInput, VARIANT_PARAMS } from './studylib.mjs';
 import { deepDelta, DEEPDELTA_INPUTS, DEEPDELTA_VERSION } from './deepdelta.mjs';
 
 export const PATTERN_VERSION = 1;
@@ -545,7 +545,9 @@ export function describeNode(n, resolveRule = () => null) {
         return 'VWAP ' + period + out + (n.out === 'sd' ? ' (ticks)' : '') + ago(n.off);
       }
       if (s?.lib) {
-        const def = STUDYLIB[n.s], settings = Object.entries(safeParams(n.s, p)).filter(([k]) => k !== 'src').map(([k, v]) => k === 'length' || k === 'type' ? String(v) : k + ' ' + v).join(' ');
+        // Settings added as variants (studylib VARIANT_PARAMS) are named only when they differ from their default.
+        const quiet = VARIANT_PARAMS[n.s] || [], dflt = studyParams(n.s, {});
+        const def = STUDYLIB[n.s], settings = Object.entries(safeParams(n.s, p)).filter(([k, v]) => k !== 'src' && !(quiet.includes(k) && v === dflt[k])).map(([k, v]) => k === 'length' || k === 'type' ? String(v) : k + ' ' + v).join(' ');
         const outLabel = n.out && n.out !== def.outputs[0][0] ? ' ' + (def.outputs.find(o => o[0] === n.out)?.[1] || n.out) : '';
         const of = n.in !== undefined ? ' of (' + describeNode(n.in, resolveRule) + ')' : p.src && p.src !== (def.defaultSrc ?? 'close') ? ' of ' + p.src : '';
         const u = unitOf(n), unit = u === 'distance' ? ' (ticks)' : u === 'mixed' ? ' (mixed units)' : '';

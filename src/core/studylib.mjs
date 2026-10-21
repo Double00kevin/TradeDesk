@@ -11,8 +11,9 @@
 //    while a null is in the window; recursive smoothing restarts after it.
 //  - Warm-up: values are null until enough inputs exist (documented per study).
 
-export const STUDYLIB_VERSION = 2; // 2: tape-input VWAP configurations (vwapx)
+export const STUDYLIB_VERSION = 3; // 2: tape-input VWAP configurations (vwapx); 3: step 5 variants (docs/STUDIES.md#variants) and context studies (#context-studies)
 import { vwapConfig, anchorToUs, parseAnchor } from './vwap.mjs';
+import { tradingDate, sessionFor, localToUtc } from './session.mjs';
 
 // ---- primitives (null-tolerant) -----------------------------------------------------------------
 
@@ -78,15 +79,30 @@ function linreg(x, n) {
   return windowed(x, n, (a, b) => {
     let sy = 0, sxy = 0; for (let k = 0; k < n; k++) { sy += x[a + k]; sxy += k * x[a + k]; }
     const slope = den ? (n * sxy - sx * sy) / den : 0, icpt = (sy - slope * sx) / n;
-    let r = 0; for (let k = 0; k < n; k++) r += (x[a + k] - (icpt + slope * k)) ** 2;
-    return [icpt + slope * (n - 1), slope, Math.sqrt(r / n)];
+    let r = 0, m = 0; for (let k = 0; k < n; k++) { const e = x[a + k] - (icpt + slope * k); r += e * e; if (Math.abs(e) > m) m = Math.abs(e); }
+    return [icpt + slope * (n - 1), slope, Math.sqrt(r / n), m];
   });
 }
+/**
+ * Calendar grouping of bars (docs/STUDIES.md#variants): 'session' — the session key; 'week' — the trading date's week
+ * (Monday to Sunday, so a Sunday-evening open belongs to the Monday it trades for); 'month' — its calendar month. The
+ * trading date is computed once per session (at the session's first bar), so it costs one time-zone conversion per session.
+ */
+function groupKeys(bars, sessionOf, period = 'session', exchange = 'CME') {
+  if (period === 'session') return bars.map(b => sessionOf(b.start));
+  const out = []; let prevS, key = null;
+  for (const b of bars) {
+    const s = sessionOf(b.start);
+    if (s !== prevS || key === null) { prevS = s; const [y, m, d] = tradingDate(exchange || 'CME', b.start / 1000).split('-').map(Number); key = period === 'month' ? y * 12 + m - 1 : Math.floor((Date.UTC(y, m - 1, d) / 864e5 - 4) / 7); }
+    out.push(key);
+  }
+  return out;
+}
 /** Session completed values: for each bar, the [high, low, close, open] of the previous completed session (null before one exists). */
-function priorSessions(bars, sessionOf, count = 1) {
+function priorSessions(bars, sessionOf, count = 1, keys = null) {
   const out = [], done = []; let cur, hi = null, lo = null, close = null, open = null;
   bars.forEach((b, i) => {
-    const s = sessionOf(b.start);
+    const s = keys ? keys[i] : sessionOf(b.start);
     if (i === 0 || s !== cur) { if (i > 0 && close !== null) done.push([hi, lo, close, open]); cur = s; hi = lo = close = open = null; }
     if (b.trades !== 0) { if (open === null) open = b.open; hi = hi === null ? b.high : Math.max(hi, b.high); lo = lo === null ? b.low : Math.min(lo, b.low); close = b.close; }
     out.push({ prior: done.slice(-count), session: { high: hi, low: lo, open } });
@@ -121,10 +137,13 @@ function movingAverage(x, n, type, bars) {
 /** For each i, the length of the unbroken (non-null) run of x ending at i. */
 function runLengths(x) { const out = new Array(x.length); let r = 0; for (let i = 0; i < x.length; i++) { r = x[i] == null ? 0 : r + 1; out[i] = r; } return out; }
 const P = (min, max, def, int = false) => [min, max, def, int ? 'int' : undefined];
+const O = (options, def) => ({ options, default: def });
 const hl2 = bars => bars.map(b => (b.high + b.low) / 2);
-const atrOf = (bars, n) => rmaN(trueRange(bars), n);
-function supertrend(bars, n, m) {
-  const atr = atrOf(bars, n), value = nulls(bars.length), trend = nulls(bars.length);
+/** Smoothing of a series by type: wilder / smma (seeded by the SMA), sma, ema (seeded by the first value), wma. */
+function smoothN(x, n, type) { return type === 'sma' ? smaN(x, n) : type === 'ema' ? emaN(x, n) : type === 'wma' ? wmaN(x, n) : rmaN(x, n); }
+const atrOf = (bars, n, type = 'wilder') => smoothN(trueRange(bars), n, type);
+function supertrend(bars, n, m, type = 'wilder') {
+  const atr = atrOf(bars, n, type), value = nulls(bars.length), trend = nulls(bars.length);
   let pu = null, pl = null, pst = null;
   bars.forEach((b, i) => {
     if (atr[i] == null) return;
@@ -141,9 +160,10 @@ function supertrend(bars, n, m) {
 
 export const STUDYLIB = {
   ma: { label: 'Moving average', place: 'overlay', input: 'series', outputs: [['ma', 'Average']],
-    params: { length: P(1, 1000, 20, true), type: { options: MA_TYPES, default: 'sma' } },
-    warmup: p => ({ dema: 2, tema: 3 }[p.type] ?? 1) * (p.length - 1) + (p.type === 'hma' ? Math.floor(Math.sqrt(p.length)) - 1 : 0),
-    compute: ({ x, bars, p }) => ({ ma: movingAverage(x, p.length, p.type, bars) }) },
+    params: { length: P(1, 1000, 20, true), type: { options: MA_TYPES, default: 'sma' }, offset: P(0, 500, 0, true) },
+    warmup: p => ({ dema: 2, tema: 3 }[p.type] ?? 1) * (p.length - 1) + (p.type === 'hma' ? Math.floor(Math.sqrt(p.length)) - 1 : 0) + (p.offset || 0),
+    // offset k: the value at bar i is the average computed at bar i − k (shifted forward; uses bars ≤ i − k only).
+    compute: ({ x, bars, p }) => { const m = movingAverage(x, p.length, p.type, bars); return { ma: p.offset ? m.map((_, i) => i >= p.offset ? m[i - p.offset] : null) : m }; } },
   t3: { label: 'Tillson T3', place: 'overlay', input: 'series', outputs: [['t3', 'T3']], params: { length: P(1, 200, 5, true), vfactor: P(0, 1, 0.7) },
     warmup: p => 6 * (p.length - 1),
     compute: ({ x, p }) => {
@@ -153,18 +173,22 @@ export const STUDYLIB = {
     } },
   stdev: { label: 'Standard deviation', place: 'pane', input: 'series', outputs: [['sd', 'Std dev']], params: { length: P(2, 1000, 20, true), sample: P(0, 1, 0, true) },
     warmup: p => p.length - 1, compute: ({ x, p }) => ({ sd: stdevN(x, p.length, p.sample === 1) }) },
-  bollinger: { label: 'Bollinger Bands', place: 'overlay', input: 'series', outputs: [['mid', 'Middle'], ['upper', 'Upper'], ['lower', 'Lower']], params: { length: P(2, 1000, 20, true), mult: P(0.1, 10, 2) },
+  bollinger: { label: 'Bollinger Bands', place: 'overlay', input: 'series', outputs: [['mid', 'Middle'], ['upper', 'Upper'], ['lower', 'Lower']],
+    params: { length: P(2, 1000, 20, true), mult: P(0.1, 10, 2), maType: O(['sma', 'ema', 'wma', 'smma'], 'sma'), sample: P(0, 1, 0, true) },
     warmup: p => p.length - 1,
-    compute: ({ x, p }) => { const mid = smaN(x, p.length), sd = stdevN(x, p.length); return { mid, upper: zip(mid, sd, (m, s) => m + p.mult * s), lower: zip(mid, sd, (m, s) => m - p.mult * s) }; } },
-  rsi: { label: 'RSI', place: 'pane', input: 'series', outputs: [['rsi', 'RSI']], params: { length: P(1, 500, 14, true) }, levels: [30, 50, 70], warmup: p => p.length,
+    // Middle: the chosen average; σ: the standard deviation of the last n inputs about their own mean (population, or sample ÷ (n − 1)).
+    compute: ({ x, p, bars }) => { const mid = movingAverage(x, p.length, p.maType, bars), sd = stdevN(x, p.length, p.sample === 1); return { mid, upper: zip(mid, sd, (m, s) => m + p.mult * s), lower: zip(mid, sd, (m, s) => m - p.mult * s) }; } },
+  rsi: { label: 'RSI', place: 'pane', input: 'series', outputs: [['rsi', 'RSI']], params: { length: P(1, 500, 14, true), smoothing: O(['wilder', 'sma', 'ema'], 'wilder') }, levels: [30, 50, 70], warmup: p => p.length,
     compute: ({ x, p }) => {
+      // Average gain / loss by Wilder's smoothing (default), a simple average (Cutler's RSI) or an EMA.
       const d = lagged(x, 1).map(v => v && v[0] - v[1]);
-      const g = rmaN(d.map(v => v == null ? null : Math.max(0, v)), p.length), l = rmaN(d.map(v => v == null ? null : Math.max(0, -v)), p.length);
+      const g = smoothN(d.map(v => v == null ? null : Math.max(0, v)), p.length, p.smoothing), l = smoothN(d.map(v => v == null ? null : Math.max(0, -v)), p.length, p.smoothing);
       return { rsi: zip(g, l, (a, b) => b === 0 ? (a === 0 ? 50 : 100) : 100 - 100 / (1 + a / b)) };
     } },
-  macd: { label: 'MACD', place: 'pane', input: 'series', outputs: [['macd', 'MACD'], ['signal', 'Signal'], ['hist', 'Histogram']], params: { fast: P(1, 500, 12, true), slow: P(1, 500, 26, true), signal: P(1, 500, 9, true) }, levels: [0],
+  macd: { label: 'MACD', place: 'pane', input: 'series', outputs: [['macd', 'MACD'], ['signal', 'Signal'], ['hist', 'Histogram']],
+    params: { fast: P(1, 500, 12, true), slow: P(1, 500, 26, true), signal: P(1, 500, 9, true), oscType: O(['ema', 'sma'], 'ema'), signalType: O(['ema', 'sma'], 'ema') }, levels: [0],
     warmup: p => Math.max(p.fast, p.slow) - 1 + p.signal - 1,
-    compute: ({ x, p }) => { const macd = zip(emaN(x, p.fast), emaN(x, p.slow), (a, b) => a - b), signal = emaN(macd, p.signal); return { macd, signal, hist: zip(macd, signal, (a, b) => a - b) }; } },
+    compute: ({ x, p }) => { const macd = zip(smoothN(x, p.fast, p.oscType), smoothN(x, p.slow, p.oscType), (a, b) => a - b), signal = smoothN(macd, p.signal, p.signalType); return { macd, signal, hist: zip(macd, signal, (a, b) => a - b) }; } },
   momentum: { label: 'Momentum', place: 'pane', input: 'series', outputs: [['mom', 'Momentum']], params: { length: P(1, 1000, 10, true) }, levels: [0], warmup: p => p.length,
     compute: ({ x, p }) => ({ mom: lagged(x, p.length).map(v => v && v[0] - v[1]) }) },
   roc: { label: 'Rate of change (%)', place: 'pane', input: 'series', outputs: [['roc', 'ROC %']], params: { length: P(1, 1000, 10, true) }, levels: [0], warmup: p => p.length,
@@ -180,8 +204,9 @@ export const STUDYLIB = {
     } },
   linreg: { label: 'Linear regression', place: 'overlay', input: 'series', outputs: [['value', 'Regression value'], ['slope', 'Slope per bar']], params: { length: P(2, 1000, 20, true) }, warmup: p => p.length - 1,
     compute: ({ x, p }) => { const r = linreg(x, p.length); return { value: r.map(v => v && v[0]), slope: r.map(v => v && v[1]) }; } },
-  regchannel: { label: 'Regression channel', place: 'overlay', input: 'series', outputs: [['mid', 'Regression'], ['upper', 'Upper'], ['lower', 'Lower']], params: { length: P(2, 1000, 100, true), mult: P(0.1, 10, 2) }, warmup: p => p.length - 1,
-    compute: ({ x, p }) => { const r = linreg(x, p.length); return { mid: r.map(v => v && v[0]), upper: r.map(v => v && v[0] + p.mult * v[2]), lower: r.map(v => v && v[0] - p.mult * v[2]) }; } },
+  regchannel: { label: 'Regression channel', place: 'overlay', input: 'series', outputs: [['mid', 'Regression'], ['upper', 'Upper'], ['lower', 'Lower']], params: { length: P(2, 1000, 100, true), mult: P(0.1, 10, 2), width: O(['stdev', 'maxdev'], 'stdev') }, warmup: p => p.length - 1,
+    // Band width: mult × the residuals' population σ (default), or mult × the largest absolute residual of the fit.
+    compute: ({ x, p }) => { const r = linreg(x, p.length), w = v => p.mult * (p.width === 'maxdev' ? v[3] : v[2]); return { mid: r.map(v => v && v[0]), upper: r.map(v => v && v[0] + w(v)), lower: r.map(v => v && v[0] - w(v)) }; } },
   icycle: { label: 'Inverse Cyber Cycle (Ehlers)', place: 'pane', input: 'series', priceOnly: true, outputs: [['icycle', 'ICycle']], params: { alpha: P(0.01, 1, 0.07) }, levels: [-50, 0, 50], warmup: () => 0, defaultSrc: 'hl2',
     compute: ({ x, p, tickSize }) => {
       const a = p.alpha, out = nulls(x.length), smooth = [], cycle = []; let run = 0;
@@ -198,19 +223,21 @@ export const STUDYLIB = {
       }
       return { icycle: out };
     } },
-  atr: { label: 'ATR (Wilder)', place: 'pane', input: 'bars', outputs: [['atr', 'ATR']], params: { length: P(1, 500, 14, true) }, warmup: p => p.length - 1,
-    compute: ({ bars, p }) => ({ atr: atrOf(bars, p.length) }) },
-  keltner: { label: 'Keltner Channel', place: 'overlay', input: 'series', priceOnly: true, outputs: [['mid', 'Middle'], ['upper', 'Upper'], ['lower', 'Lower']], params: { length: P(1, 500, 20, true), mult: P(0.1, 10, 2), atrLength: P(1, 500, 10, true) },
+  atr: { label: 'ATR (Wilder)', place: 'pane', input: 'bars', outputs: [['atr', 'ATR']], params: { length: P(1, 500, 14, true), smoothing: O(['wilder', 'sma', 'ema'], 'wilder') }, warmup: p => p.length - 1,
+    compute: ({ bars, p }) => ({ atr: atrOf(bars, p.length, p.smoothing) }) },
+  keltner: { label: 'Keltner Channel', place: 'overlay', input: 'series', priceOnly: true, outputs: [['mid', 'Middle'], ['upper', 'Upper'], ['lower', 'Lower']],
+    params: { length: P(1, 500, 20, true), mult: P(0.1, 10, 2), atrLength: P(1, 500, 10, true), maType: O(['ema', 'sma'], 'ema'), bands: O(['atr', 'range'], 'atr') },
     warmup: p => Math.max(p.length, p.atrLength) - 1,
-    compute: ({ x, bars, p }) => { const mid = emaN(x, p.length), atr = atrOf(bars, p.atrLength); return { mid, upper: zip(mid, atr, (m, a) => m + p.mult * a), lower: zip(mid, atr, (m, a) => m - p.mult * a) }; } },
+    // Middle: EMA (default) or SMA; bands: mult × ATR (Wilder) or mult × the simple average of high − low over atrLength.
+    compute: ({ x, bars, p }) => { const mid = p.maType === 'sma' ? smaN(x, p.length) : emaN(x, p.length), atr = p.bands === 'range' ? smaN(bars.map(b => b.high - b.low), p.atrLength) : atrOf(bars, p.atrLength); return { mid, upper: zip(mid, atr, (m, a) => m + p.mult * a), lower: zip(mid, atr, (m, a) => m - p.mult * a) }; } },
   donchian: { label: 'Donchian Channel', place: 'overlay', input: 'bars', outputs: [['upper', 'Upper'], ['mid', 'Middle'], ['lower', 'Lower']], params: { length: P(1, 1000, 20, true) }, warmup: p => p.length - 1,
     compute: ({ bars, p }) => { const up = highestN(bars.map(b => b.high), p.length), lo = lowestN(bars.map(b => b.low), p.length); return { upper: up, mid: zip(up, lo, (a, b) => (a + b) / 2), lower: lo }; } },
-  stochastic: { label: 'Stochastic', place: 'pane', input: 'bars', outputs: [['k', '%K'], ['d', '%D']], params: { length: P(1, 500, 14, true), smoothK: P(1, 100, 3, true), smoothD: P(1, 100, 3, true) }, levels: [20, 50, 80],
+  stochastic: { label: 'Stochastic', place: 'pane', input: 'bars', outputs: [['k', '%K'], ['d', '%D']], params: { length: P(1, 500, 14, true), smoothK: P(1, 100, 3, true), smoothD: P(1, 100, 3, true), smoothType: O(['sma', 'ema'], 'sma') }, levels: [20, 50, 80],
     warmup: p => p.length + p.smoothK + p.smoothD - 3,
     compute: ({ bars, p }) => {
       const hh = highestN(bars.map(b => b.high), p.length), ll = lowestN(bars.map(b => b.low), p.length);
       const raw = bars.map((b, i) => hh[i] == null ? null : hh[i] === ll[i] ? null : (b.close - ll[i]) / (hh[i] - ll[i]) * 100);
-      const k = smaN(raw, p.smoothK); return { k, d: smaN(k, p.smoothD) };
+      const k = smoothN(raw, p.smoothK, p.smoothType); return { k, d: smoothN(k, p.smoothD, p.smoothType) };
     } },
   williams: { label: 'Williams %R', place: 'pane', input: 'bars', outputs: [['wr', '%R']], params: { length: P(1, 500, 14, true) }, levels: [-80, -50, -20], warmup: p => p.length - 1,
     compute: ({ bars, p }) => { const hh = highestN(bars.map(b => b.high), p.length), ll = lowestN(bars.map(b => b.low), p.length); return { wr: bars.map((b, i) => hh[i] == null || hh[i] === ll[i] ? null : -100 * (hh[i] - b.close) / (hh[i] - ll[i])) }; } },
@@ -253,31 +280,45 @@ export const STUDYLIB = {
     } },
   psar: { label: 'Parabolic SAR', place: 'overlay', input: 'bars', outputs: [['sar', 'SAR'], ['trend', 'Trend (+1 up, −1 down)']], params: { start: P(0.001, 1, 0.02), step: P(0.001, 1, 0.02), max: P(0.01, 1, 0.2) }, warmup: () => 1,
     compute: ({ bars, p }) => psar(bars, p) },
-  supertrend: { label: 'Super Trend', place: 'overlay', input: 'bars', outputs: [['value', 'Super Trend'], ['trend', 'Trend (+1 up, −1 down)']], params: { length: P(1, 500, 10, true), mult: P(0.1, 20, 3) }, warmup: p => p.length - 1,
-    compute: ({ bars, p }) => supertrend(bars, p.length, p.mult) },
-  stdiff: { label: 'Super Trend Difference', place: 'pane', input: 'bars', outputs: [['diff', 'Close − Super Trend']], params: { length: P(1, 500, 10, true), mult: P(0.1, 20, 3) }, levels: [0], warmup: p => p.length - 1, histogram: true,
-    compute: ({ bars, p }) => { const s = supertrend(bars, p.length, p.mult); return { diff: bars.map((b, i) => s.value[i] == null ? null : b.close - s.value[i]) }; } },
-  zigzag: { label: 'Zig Zag (confirmed swings)', place: 'overlay', input: 'bars', outputs: [['last', 'Last confirmed swing'], ['dir', 'Leg direction (+1 up, −1 down)'], ['extreme', 'Current leg extreme (provisional)']], params: { reversal: P(1, 100000, 20, true) }, warmup: () => 0,
-    compute: ({ bars, p }) => zigzag(bars, p.reversal) },
-  pivots: { label: 'Pivot Points (prior session)', place: 'overlay', input: 'bars', outputs: [['p', 'P'], ['r1', 'R1'], ['r2', 'R2'], ['r3', 'R3'], ['s1', 'S1'], ['s2', 'S2'], ['s3', 'S3']], params: { method: { options: ['classic', 'fibonacci', 'camarilla', 'woodie'], default: 'classic' } }, warmup: () => 0, steps: true,
-    compute: ({ bars, p, sessionOf }) => pivots(bars, p.method, sessionOf) },
+  supertrend: { label: 'Super Trend', place: 'overlay', input: 'bars', outputs: [['value', 'Super Trend'], ['trend', 'Trend (+1 up, −1 down)']], params: { length: P(1, 500, 10, true), mult: P(0.1, 20, 3), atrSmoothing: O(['wilder', 'sma'], 'wilder') }, warmup: p => p.length - 1,
+    compute: ({ bars, p }) => supertrend(bars, p.length, p.mult, p.atrSmoothing) },
+  stdiff: { label: 'Super Trend Difference', place: 'pane', input: 'bars', outputs: [['diff', 'Close − Super Trend']], params: { length: P(1, 500, 10, true), mult: P(0.1, 20, 3), atrSmoothing: O(['wilder', 'sma'], 'wilder') }, levels: [0], warmup: p => p.length - 1, histogram: true,
+    compute: ({ bars, p }) => { const s = supertrend(bars, p.length, p.mult, p.atrSmoothing); return { diff: bars.map((b, i) => s.value[i] == null ? null : b.close - s.value[i]) }; } },
+  zigzag: { label: 'Zig Zag (confirmed swings)', place: 'overlay', input: 'bars', outputs: [['last', 'Last confirmed swing'], ['dir', 'Leg direction (+1 up, −1 down)'], ['extreme', 'Current leg extreme (provisional)']],
+    params: { reversal: P(1, 100000, 20, true), mode: O(['ticks', 'percent'], 'ticks'), percent: P(0.01, 50, 1) }, warmup: () => 0,
+    // mode percent: the reversal is `percent` % of the leg's extreme (in ticks, so the same share of the price).
+    compute: ({ bars, p }) => zigzag(bars, p.mode === 'percent' ? ext => ext * p.percent / 100 : p.reversal) },
+  pivots: { label: 'Pivot Points (prior session)', place: 'overlay', input: 'bars', outputs: [['p', 'P'], ['r1', 'R1'], ['r2', 'R2'], ['r3', 'R3'], ['s1', 'S1'], ['s2', 'S2'], ['s3', 'S3']],
+    params: { method: { options: ['classic', 'fibonacci', 'camarilla', 'woodie'], default: 'classic' }, period: O(['session', 'week', 'month'], 'session') }, warmup: () => 0, steps: true,
+    compute: ({ bars, p, sessionOf, exchange }) => pivots(bars, p.method, sessionOf, groupKeys(bars, sessionOf, p.period, exchange)) },
   pml: { label: 'Price Movement Levels', place: 'overlay', input: 'bars', steps: true,
     outputs: [['base', 'Base (0)'], ...[1, 2, 3, 4, 5].flatMap(k => [['up' + k, '+' + k], ['dn' + k, '−' + k]])],
-    params: { base: { options: ['open', 'priorClose'], default: 'open' }, mode: { options: ['percent', 'ticks'], default: 'percent' }, step: P(0.0001, 100000, 0.5), levels: P(1, 5, 3, true) }, warmup: () => 0,
-    compute: ({ bars, p, sessionOf }) => {
+    params: { base: { options: ['open', 'priorClose', 'custom'], default: 'open' }, mode: { options: ['percent', 'ticks'], default: 'percent' }, step: P(0.0001, 100000, 0.5), levels: P(1, 5, 3, true),
+      time: { text: 'clock', default: '08:30' }, grow: P(0, 1, 0, true) }, warmup: () => 0,
+    compute: ({ bars, p, sessionOf, exchange }) => {
       const s = priorSessions(bars, sessionOf), out = { base: [] }; for (let k = 1; k <= 5; k++) { out['up' + k] = []; out['dn' + k] = []; }
-      s.forEach(({ prior, session }) => {
-        const base = p.base === 'open' ? session.open : prior.length ? prior[0][2] : null; out.base.push(base);
+      const custom = p.base === 'custom' ? customOpens(bars, sessionOf, p.time, exchange) : null;
+      let hi = null, lo = null, prevBase = null;
+      s.forEach(({ prior, session }, i) => {
+        const base = p.base === 'open' ? session.open : p.base === 'custom' ? custom[i] : prior.length ? prior[0][2] : null; out.base.push(base);
+        // grow: from the base on, the levels shown grow (up to 5) until one lies beyond the session's high / low so far.
+        if (base !== prevBase) { hi = lo = null; prevBase = base; }
+        if (base != null && bars[i].trades !== 0) { hi = hi === null ? bars[i].high : Math.max(hi, bars[i].high); lo = lo === null ? bars[i].low : Math.min(lo, bars[i].low); }
+        const step = k => p.mode === 'percent' ? base * p.step * k / 100 : p.step * k;
+        let n = p.levels;
+        if (p.grow === 1 && base != null && hi !== null) { while (n < 5 && (base + step(n) <= hi || base - step(n) >= lo)) n++; }
         for (let k = 1; k <= 5; k++) {
-          const on = base != null && k <= p.levels, d = p.mode === 'percent' ? base * p.step * k / 100 : p.step * k;
+          const on = base != null && k <= n, d = step(k);
           out['up' + k].push(on ? base + d : null); out['dn' + k].push(on ? base - d : null);
         }
       });
       return out;
     } },
-  adr: { label: 'Average Daily Range target', place: 'overlay', input: 'bars', steps: true, outputs: [['adr', 'Average daily range'], ['up', 'Upside target (session low + ADR)'], ['down', 'Downside target (session high − ADR)']], params: { length: P(1, 250, 10, true) }, warmup: () => 0,
-    compute: ({ bars, p, sessionOf }) => {
-      const s = priorSessions(bars, sessionOf, p.length), adr = [], up = [], down = [];
+  adr: { label: 'Average Daily Range target', place: 'overlay', input: 'bars', steps: true, outputs: [['adr', 'Average daily range'], ['up', 'Upside target (session low + ADR)'], ['down', 'Downside target (session high − ADR)']],
+    params: { length: P(1, 250, 10, true), period: O(['day', 'week', 'month'], 'day') }, warmup: () => 0,
+    compute: ({ bars, p, sessionOf, exchange }) => {
+      // period week / month: the average range of the prior n completed weeks / months; targets from the current one's low / high.
+      const s = priorSessions(bars, sessionOf, p.length, p.period === 'day' ? null : groupKeys(bars, sessionOf, p.period, exchange)), adr = [], up = [], down = [];
       for (const { prior, session } of s) {
         const a = prior.length === p.length ? prior.reduce((t, x) => t + (x[0] - x[1]), 0) / p.length : null; adr.push(a);
         up.push(a == null || session.low == null ? null : session.low + a); down.push(a == null || session.high == null ? null : session.high - a);
@@ -299,6 +340,12 @@ export const STUDYLIB = {
     } },
 };
 
+/**
+ * Settings added as variants in step 5 (docs/STUDIES.md#variants). Each default reproduces the earlier study exactly; rule
+ * wording names them only when they differ from it, and chart forms that do not carry them leave them unset.
+ */
+export const VARIANT_PARAMS = { ma: ['offset'], bollinger: ['maType', 'sample'], rsi: ['smoothing'], macd: ['oscType', 'signalType'], regchannel: ['width'], atr: ['smoothing'],
+  keltner: ['maType', 'bands'], stochastic: ['smoothType'], supertrend: ['atrSmoothing'], stdiff: ['atrSmoothing'], zigzag: ['mode', 'percent'], pivots: ['period'], pml: ['time', 'grow'], adr: ['period'] };
 /** Outputs with no price unit (oscillators, percentages, volume-based or ±1 states). Every other output is in ticks. */
 const UNITLESS = new Set(['rsi.*', 'roc.*', 'kst.*', 'icycle.*', 'stochastic.*', 'williams.*', 'cci.*', 'adx.*', 'aroon.*', 'aroonosc.*', 'chaikin.*', 'psar.trend', 'supertrend.trend', 'zigzag.dir']);
 /** Outputs that are a price distance (a difference of prices), in ticks — not a price level. */
@@ -364,27 +411,52 @@ function psar(bars, p) {
  */
 function zigzag(bars, rev) {
   const last = nulls(bars.length), dir = nulls(bars.length), extreme = nulls(bars.length), pivots = [];
+  // rev: ticks, or a function of the leg's extreme (percent mode): the reversal measured from the swing being confirmed.
+  const th = typeof rev === 'function' ? rev : () => rev;
   let d = 0, hi = -Infinity, hiAt = -1, lo = Infinity, loAt = -1, lastPivot = null;
   bars.forEach((b, i) => {
     if (d === 0) {
       if (b.high > hi) { hi = b.high; hiAt = i; } if (b.low < lo) { lo = b.low; loAt = i; }
-      if (hi - lo >= rev && hiAt !== loAt) {
+      if (hiAt !== loAt && hi - lo >= th(hiAt < loAt ? hi : lo)) {
         if (hiAt < loAt) { pivots.push({ index: hiAt, price: hi, kind: 'high', confirmedAt: i }); lastPivot = hi; d = -1; }
         else { pivots.push({ index: loAt, price: lo, kind: 'low', confirmedAt: i }); lastPivot = lo; d = 1; }
       }
     } else if (d === 1) { // a bar that makes a new high extends the leg (whether it also fell back within the bar is unknown)
       if (b.high > hi) { hi = b.high; hiAt = i; }
-      else if (hi - b.low >= rev) { pivots.push({ index: hiAt, price: hi, kind: 'high', confirmedAt: i }); lastPivot = hi; d = -1; lo = b.low; loAt = i; }
+      else if (hi - b.low >= th(hi)) { pivots.push({ index: hiAt, price: hi, kind: 'high', confirmedAt: i }); lastPivot = hi; d = -1; lo = b.low; loAt = i; }
     } else {
       if (b.low < lo) { lo = b.low; loAt = i; }
-      else if (b.high - lo >= rev) { pivots.push({ index: loAt, price: lo, kind: 'low', confirmedAt: i }); lastPivot = lo; d = 1; hi = b.high; hiAt = i; }
+      else if (b.high - lo >= th(lo)) { pivots.push({ index: loAt, price: lo, kind: 'low', confirmedAt: i }); lastPivot = lo; d = 1; hi = b.high; hiAt = i; }
     }
     last[i] = lastPivot; dir[i] = d === 0 ? null : d; extreme[i] = d === 1 ? hi : d === -1 ? lo : null;
   });
   return { last, dir, extreme, _pivots: pivots };
 }
-function pivots(bars, method, sessionOf) {
-  const s = priorSessions(bars, sessionOf), keys = ['p', 'r1', 'r2', 'r3', 's1', 's2', 's3'], out = Object.fromEntries(keys.map(k => [k, []]));
+/** 'HH:MM' → minutes after midnight, or null (00:00–23:59). */
+export function clockMinutes(text) { const m = /^(\d{1,2}):(\d{2})$/.exec(String(text ?? '').trim()); if (!m) return null; const h = +m[1], mi = +m[2]; return h < 24 && mi < 60 ? h * 60 + mi : null; }
+/**
+ * Price Movement Levels' custom-session base (docs/STUDIES.md#variants): per trading date, the open of the first bar that
+ * starts at or after the custom time (exchange wall time; a time at or after the session's evening open is on the calendar
+ * day before the trading date, otherwise on it). From that bar on the base is that open, until the next date's custom
+ * open; bars before it on the first date are null. Per bar, causal (only bars ≤ i).
+ */
+function customOpens(bars, sessionOf, time, exchange) {
+  const mins = clockMinutes(time), out = nulls(bars.length); if (mins === null) return out;
+  const ses = sessionFor(exchange || 'CME'), evening = ses.openHour >= 12 && mins >= ses.openHour * 60 + ses.openMinute;
+  let prevS, atUs = null, base = null, takenFor = null;
+  bars.forEach((b, i) => {
+    const s = sessionOf(b.start);
+    if (s !== prevS || atUs === null) {
+      prevS = s; const [y, m, d] = tradingDate(exchange || 'CME', b.start / 1000).split('-').map(Number), day = new Date(Date.UTC(y, m - 1, d - (evening ? 1 : 0)));
+      atUs = localToUtc(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), Math.floor(mins / 60), mins % 60, ses.zone) * 1000;
+    }
+    if (takenFor !== atUs && b.start >= atUs && b.trades !== 0) { base = b.open; takenFor = atUs; }
+    out[i] = base;
+  });
+  return out;
+}
+function pivots(bars, method, sessionOf, groups = null) {
+  const s = priorSessions(bars, sessionOf, 1, groups), keys = ['p', 'r1', 'r2', 'r3', 's1', 's2', 's3'], out = Object.fromEntries(keys.map(k => [k, []]));
   for (const { prior } of s) {
     if (!prior.length) { for (const k of keys) out[k].push(null); continue; }
     const [H, L, C] = prior[0], R = H - L; let v;
@@ -414,6 +486,7 @@ export function checkStudyParams(id, p = {}) {
     const s = def.params[k]; if (!s) { if (k !== 'src') errors.push('unknown setting ' + k); continue; }
     if (Array.isArray(s)) { if (typeof v !== 'number' || !Number.isFinite(v) || v < s[0] || v > s[1]) errors.push(k + ' must be a number ' + s[0] + '–' + s[1]); else if (s[3] === 'int' && !Number.isInteger(v)) errors.push(k + ' must be a whole number'); }
     else if (s.text === 'anchor') { const e = typeof v === 'string' ? parseAnchor(v).error : 'must be text'; if (e) errors.push(k + ': ' + e); }
+    else if (s.text === 'clock') { if (typeof v !== 'string' || clockMinutes(v) === null) errors.push(k + ' must be a time of day HH:MM'); }
     else if (!s.options.includes(v)) errors.push(k + ' must be one of ' + s.options.join(', '));
   }
   return errors;

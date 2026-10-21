@@ -141,3 +141,126 @@ test('chart inputs: executions (trades), aggregate trades (orders) and delta sta
     assert.deepEqual(sd.CHART_SOURCES.map(s => s[0]), ['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4', 'volume', 'delta', 'trades', 'orders']);
   } finally { c.dispose(); }
 });
+
+// ---- F08.03 conventional variants, Dynamic POC, CVD histogram -----------------------------------------------------------
+
+const near = (a, b, tol = 1e-9) => a == null || b == null ? a === b : Math.abs(a - b) <= tol * Math.max(1, Math.abs(b));
+const close = (actual, expected, tol = 1e-9, msg = '') => { assert.equal(actual.length, expected.length, msg + ' length'); actual.forEach((v, i) => assert.ok(near(v, expected[i], tol), msg + ' [' + i + '] ' + v + ' ≠ ' + expected[i])); };
+/** Bars from closes: high = close + 1, low = close − 1, open = previous close (first: close), volume 1. */
+const fromCloses = cs => cs.map((c, i) => ({ start: i * 60e6, open: i ? cs[i - 1] : c, high: c + 1, low: c - 1, close: c, volume: 1, trades: 1 }));
+const hlc = rows => rows.map(([h, l, c], i) => ({ start: i * 60e6, open: c, high: h, low: l, close: c, volume: 1, trades: 1 }));
+const lib = (id, bars, p, extra = {}) => computeStudy(id, bars, { p, ...extra });
+
+test('variants worked by hand: MA offset, Bollinger average / estimator, RSI and ATR smoothing, MACD types, Keltner, Stochastic, regression width', () => {
+  // SMA(2) of 1 2 3 4 5 = 1.5 2.5 3.5 4.5 from bar 1; offset 1 shows each one bar later.
+  close(lib('ma', fromCloses([1, 2, 3, 4, 5]), { length: 2, offset: 1 }).ma, [_, _, 1.5, 2.5, 3.5]);
+  // Bollinger(2, ×1), EMA middle on 1 2 4: EMA2 (k = 2/3, seeded 1) = 5/3, 29/9; population σ of {1,2} = 0.5, of {2,4} = 1; sample: √0.5, √2.
+  const be = lib('bollinger', fromCloses([1, 2, 4]), { length: 2, mult: 1, maType: 'ema' }); close(be.mid, [_, 5 / 3, 29 / 9]); close(be.upper, [_, 5 / 3 + 0.5, 29 / 9 + 1]);
+  close(lib('bollinger', fromCloses([1, 2, 4]), { length: 2, mult: 1, sample: 1 }).lower, [_, 1.5 - Math.SQRT1_2, 3 - Math.SQRT2]);
+  // RSI(2) on 1 2 3 2 (changes +1 +1 −1). Cutler (SMA): gains 1, ½; losses 0, ½ → 100, 50. EMA: gains 1, ⅓; losses 0, ⅔ → 100, 33.33.
+  close(lib('rsi', fromCloses([1, 2, 3, 2]), { length: 2, smoothing: 'sma' }).rsi, [_, _, 100, 50]);
+  close(lib('rsi', fromCloses([1, 2, 3, 2]), { length: 2, smoothing: 'ema' }).rsi, [_, _, 100, 100 - 100 / 1.5]);
+  // MACD with simple averages: SMA1 − SMA2 of 1 2 4 = 0.5, 1; SMA2 signal 0.75; histogram 0.25.
+  const m = lib('macd', fromCloses([1, 2, 4]), { fast: 1, slow: 2, signal: 2, oscType: 'sma', signalType: 'sma' }); close(m.macd, [_, 0.5, 1]); close(m.signal, [_, _, 0.75]); close(m.hist, [_, _, 0.25]);
+  // ATR(2) on (10,8,9) (12,9,11) (13,10,12): true range 2, 3, 3 → Wilder 2.5, 2.75; SMA 2.5, 3; EMA (seeded 2) 8/3, 26/9.
+  const tb = hlc([[10, 8, 9], [12, 9, 11], [13, 10, 12]]);
+  close(lib('atr', tb, { length: 2 }).atr, [_, 2.5, 2.75]); close(lib('atr', tb, { length: 2, smoothing: 'sma' }).atr, [_, 2.5, 3]); close(lib('atr', tb, { length: 2, smoothing: 'ema' }).atr, [_, 8 / 3, 26 / 9]);
+  // Keltner(2, ×1) with an SMA middle and range bands: SMA2 of closes 9 11 12 = 10, 11.5; mean (high − low) 2.5, 3 → 12.5 / 7.5, 14.5 / 8.5.
+  const k = lib('keltner', tb, { length: 2, mult: 1, atrLength: 2, maType: 'sma', bands: 'range' }); close(k.upper, [_, 12.5, 14.5]); close(k.lower, [_, 7.5, 8.5]);
+  // Stochastic(2, 2, 1) on closes 1 3 2 5: raw %K 75, 33.33, 80. SMA2 → 54.17, 56.67; EMA2 (seeded 75) → 47.22, 69.07.
+  close(lib('stochastic', fromCloses([1, 3, 2, 5]), { length: 2, smoothK: 2, smoothD: 1 }).k, [_, _, (75 + 100 / 3) / 2, (100 / 3 + 80) / 2]);
+  const ek = 100 / 3 * 2 / 3 + 75 / 3; close(lib('stochastic', fromCloses([1, 3, 2, 5]), { length: 2, smoothK: 2, smoothD: 1, smoothType: 'ema' }).k, [_, _, ek, 80 * 2 / 3 + ek / 3]);
+  // Regression channel(3) of 1 2 4: residuals 1/6, −1/3, 1/6 → largest |residual| 1/3; ×2 → 23/6 ± 2/3.
+  close(lib('regchannel', fromCloses([1, 2, 4]), { length: 3, mult: 2, width: 'maxdev' }).upper, [_, _, 23 / 6 + 2 / 3]);
+});
+
+test('variants worked by hand: Super Trend with an SMA ATR, Zig Zag in percent', () => {
+  // Closes 10 11 12 9 8 13 11 (high = close + 1, low = close − 1). True range 2 2 2 4 2 6 3 → SMA(2) ATR 2 2 3 3 4 4.5.
+  // Bands hl2 ± ATR, ratcheting: down-trend line 13, 13, 12, 11; bar 5 closes 13 above the upper band 11 → up, line = lower band 9 (13 − 4);
+  // bar 6: lower band 11 − 4.5 = 6.5 would be lower, kept at 9.
+  const st = lib('supertrend', fromCloses([10, 11, 12, 9, 8, 13, 11]), { length: 2, mult: 1, atrSmoothing: 'sma' });
+  close(st.value, [_, 13, 13, 12, 11, 9, 9]); close(st.trend, [_, -1, -1, -1, -1, 1, 1]);
+  // Zig Zag on (h, l): (100,95) (110,105) (100,98) (105,99) (109,104).
+  // Percent 10: low 95 confirmed at bar 1 (110 − 95 = 15 ≥ 9.5); high 110 at bar 2 (110 − 98 = 12 ≥ 11); low 98 at bar 4 (109 − 98 = 11 ≥ 9.8).
+  const zb = [[100, 95], [110, 105], [100, 98], [105, 99], [109, 104]].map(([h, l], i) => ({ start: i, open: l, high: h, low: l, close: l, volume: 1, trades: 1 }));
+  const zp = lib('zigzag', zb, { mode: 'percent', percent: 10 }); assert.deepEqual(zp._pivots.map(q => [q.index, q.price, q.confirmedAt]), [[0, 95, 1], [1, 110, 2], [2, 98, 4]]);
+  // Ticks 12: the same first two pivots; 109 − 98 = 11 < 12 → no third.
+  assert.deepEqual(lib('zigzag', zb, { reversal: 12 })._pivots.map(q => [q.index, q.price, q.confirmedAt]), [[0, 95, 1], [1, 110, 2]]);
+});
+
+test('variants worked by hand: weekly / monthly pivots and ADR, Price Movement Levels custom base and level growth (CME calendar)', async () => {
+  const { segmentStart } = await import('../src/core/session.mjs');
+  const sessionOf = start => segmentStart('CME', start / 1000);
+  const day = (date, hh, mm, o, h, l, c) => ({ start: Date.parse(date + 'T' + hh + ':' + mm + ':00Z') * 1000, open: o, high: h, low: l, close: c, volume: 1, trades: 1 });
+  // One 15:00 UTC (10:00 CDT) bar per trading day, Mon 2026-10-05 … Fri 10-09, then Mon 10-12 and Tue 10-13.
+  const bars = [day('2026-10-05', 15, '00', 100, 110, 95, 105), day('2026-10-06', 15, '00', 105, 112, 100, 108), day('2026-10-07', 15, '00', 108, 115, 104, 110), day('2026-10-08', 15, '00', 110, 111, 90, 92),
+    day('2026-10-09', 15, '00', 92, 100, 91, 99), day('2026-10-12', 15, '00', 99, 104, 97, 101), day('2026-10-13', 15, '00', 101, 106, 96, 100)];
+  // Week of Oct 5: H 115, L 90, C 99 → classic P = 304/3, R1 = 2P − L, S1 = 2P − H; nothing before the week completes.
+  const wk = lib('pivots', bars, { period: 'week' }, { sessionOf, exchange: 'CME' });
+  close(wk.p, [_, _, _, _, _, 304 / 3, 304 / 3]); close(wk.r1, [_, _, _, _, _, 608 / 3 - 90, 608 / 3 - 90]); close(wk.s1, [_, _, _, _, _, 608 / 3 - 115, 608 / 3 - 115]);
+  // Session pivots (default) on Tue use Mon: (110 + 95 + 105) / 3.
+  close(lib('pivots', bars, {}, { sessionOf, exchange: 'CME' }).p.slice(0, 2), [_, 310 / 3]);
+  // Weekly ADR(1): last week's range 25; this week so far Mon (L 97, H 104) → 122 / 79; with Tue (H 106, L 96) → 121 / 81.
+  const adr = lib('adr', bars, { length: 1, period: 'week' }, { sessionOf, exchange: 'CME' });
+  close(adr.adr.slice(5), [25, 25]); close(adr.up.slice(5), [122, 121]); close(adr.down.slice(5), [79, 81]); close(adr.adr.slice(0, 5), [_, _, _, _, _]);
+  // Monthly: bars on Tue Sep 29 (H 120, L 80, C 90) and Wed Sep 30 (H 118, L 85, C 88), then Thu Oct 1: September H 120, L 80, C 88.
+  const mb = [day('2026-09-29', 15, '00', 100, 120, 80, 90), day('2026-09-30', 15, '00', 90, 118, 85, 88), day('2026-10-01', 15, '00', 88, 95, 86, 94)];
+  close(lib('pivots', mb, { period: 'month' }, { sessionOf, exchange: 'CME' }).p, [_, _, 96]); // (120 + 80 + 88) / 3
+  // Price Movement Levels with a custom 08:30 base: bars 08:00, 08:30, 09:00 CDT on Oct 7, then 07:00 and 08:30 CDT on Oct 8.
+  const pb = [day('2026-10-07', 13, '00', 90, 91, 89, 90), day('2026-10-07', 13, '30', 100, 101, 99, 100), day('2026-10-07', 14, '00', 101, 102, 100, 101), day('2026-10-08', 12, '00', 103, 104, 102, 103), day('2026-10-08', 13, '30', 110, 111, 109, 110)];
+  const pml = lib('pml', pb, { base: 'custom', time: '08:30', mode: 'ticks', step: 4, levels: 1 }, { sessionOf, exchange: 'CME' });
+  close(pml.base, [_, 100, 100, 100, 110]); close(pml.up1, [_, 104, 104, 104, 114]);
+  // An evening time (18:00) is on the calendar day before the trading date: Oct 8's base is the first bar at or after 18:00 CDT Oct 7 (23:00 UTC).
+  const eb = [day('2026-10-07', 22, '30', 50, 51, 49, 50), day('2026-10-07', 23, '00', 60, 61, 59, 60), day('2026-10-08', 14, '00', 61, 62, 60, 61)];
+  close(lib('pml', eb, { base: 'custom', time: '18:00', mode: 'ticks', step: 1, levels: 1 }, { sessionOf, exchange: 'CME' }).base, [_, 60, 60]);
+  // Growth: base 100 (open), 4-tick steps, 1 level; the session reaches 109 / 99 → levels grow to 3 (112 lies beyond 109).
+  const gb = [{ start: 0, open: 100, high: 101, low: 99, close: 100, volume: 1, trades: 1 }, { start: 1, open: 100, high: 109, low: 99, close: 108, volume: 1, trades: 1 }];
+  const g = lib('pml', gb, { mode: 'ticks', step: 4, levels: 1, grow: 1 });
+  assert.deepEqual([g.up1, g.up2, g.up3, g.up4, g.dn3], [[104, 104], [_, 108], [_, 112], [_, _], [_, 88]]);
+  assert.deepEqual(lib('pml', gb, { mode: 'ticks', step: 4, levels: 1 }).up2, [_, _], 'without growth: one level');
+  // Settings: a typed clock that is not a time of day is refused.
+  const { checkStudyParams } = await import('../src/core/studylib.mjs');
+  assert.deepEqual(checkStudyParams('pml', { time: '25:00' }), ['time must be a time of day HH:MM']);
+});
+
+test('variants keep the earlier defaults; rule wording names them only when set', async () => {
+  const { describeNode } = await import('../src/core/pattern.mjs');
+  // Defaults reproduce the earlier study exactly (the TA-Lib and hand tests in desk-studylib run on the defaults).
+  const b = fromCloses([3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9, 3, 2, 3, 8, 4]);
+  for (const [id, p] of [['ma', { offset: 0 }], ['bollinger', { maType: 'sma', sample: 0 }], ['rsi', { smoothing: 'wilder' }], ['macd', { oscType: 'ema', signalType: 'ema' }], ['atr', { smoothing: 'wilder' }], ['keltner', { maType: 'ema', bands: 'atr' }], ['stochastic', { smoothType: 'sma' }], ['regchannel', { width: 'stdev' }], ['zigzag', { mode: 'ticks' }], ['pivots', { period: 'session' }], ['adr', { period: 'day' }], ['supertrend', { atrSmoothing: 'wilder' }]])
+    assert.deepEqual(lib(id, b, p), lib(id, b, {}), id);
+  assert.equal(describeNode({ k: 'study', s: 'rsi', p: {}, off: 0 }), 'RSI 14');
+  assert.equal(describeNode({ k: 'study', s: 'rsi', p: { smoothing: 'sma' }, off: 0 }), 'RSI 14 smoothing sma');
+  // Chart forms that do not carry a variant leave it unset (its default applies); a bad clock text keeps the default.
+  assert.deepEqual(sd.studySettings('lib:rsi', { length: 9 }), { length: 9, src: 'close', place: 'pane', color: '' });
+  assert.equal(sd.studySettings('lib:pml', { time: '7:5' }).time, '08:30');
+  assert.equal(sd.studySettings('lib:pml', { time: '07:05' }).time, '07:05');
+});
+
+test('Dynamic POC (developing POC / value area, the profile levels calculation), CVD histogram and "draw only the newest N sessions"', async () => {
+  // Bar 0 (14:00): 100 ×5 buy, 101 ×2 sell → POC 100. Bar 1 (14:01): 101 ×6 buy → session 100 ×5, 101 ×8 → POC 101.
+  // Delta: bar 0 = 5 − 2 = +3, bar 1 = +6 → cumulative 3, 9.
+  const dp = { id: 'dp', type: 'dpoc', enabled: true, settings: { va: true, vaPercent: 70 } };
+  const pv = { id: 'pv', type: 'lib:pivots', enabled: true, settings: { place: 'overlay', lastSessions: 1 } };
+  const { c } = await chartOf([[1, 100, 5, 1], [2, 101, 2, -1], [61, 101, 6, 1]], { studies: [dp, pv], panes: [{ study: 'cvdh', height: 0.2 }] });
+  try {
+    const v = c.studyValues().dp;
+    assert.deepEqual(v.poc, [100, 101]);
+    // Value area 70 %: bar 0 (7 contracts, 4.9 needed) is the POC row 100 alone (5); bar 1 (13, 9.1 needed): 101 (8) + 100 (5).
+    assert.deepEqual([v.vah, v.val], [[100, 101], [100, 100]]);
+    assert.deepEqual(JSON.parse(hook(c, 'dpoc_', 'dp')), { i: 1, poc: 101, vah: 101, val: 100 });
+    assert.deepEqual(c.studiesAt(1).find(s => s.label === 'Dynamic POC').values, [['POC', 101], ['VAH', 101], ['VAL', 100]]);
+    assert.equal(c.canvas.dataset.cvdh, '3|9');
+    // The same session through the profile-levels study gives the same developing POC (one calculation).
+    c.setConfig({ studies: [dp, { id: 'pl', type: 'plevels', enabled: true, settings: { developing: true, developingVa: true } }] }); redraw(c);
+    assert.deepEqual(c.studyValues().pl.developing.poc, v.poc);
+  } finally { c.dispose(); }
+  // Two sessions (Oct 7 and Oct 8, 09:00 CDT): pivots of the prior session drawn only for the newest one (bars from index 2);
+  // Oct 8's P = (101 + 100 + 101) / 3 = 302/3 ticks = 25.17.
+  const two = await chartOf([[1, 100, 5, 1], [2, 101, 2, -1], [61, 101, 6, 1], [86401, 104, 1, 1]], { studies: [pv] });
+  try {
+    redraw(two.c);
+    const o = JSON.parse(hook(two.c, 'ovl_', 'pv')); assert.equal(o.from, 2); assert.equal(o.labels[0], 'P 25.17');
+    assert.ok(near(two.c.studyValues().pv.values.p[2], 302 / 3));
+  } finally { two.c.dispose(); }
+});

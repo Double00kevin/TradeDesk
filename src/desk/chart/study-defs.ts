@@ -3,13 +3,14 @@
 // Pure data + helpers (no DOM) so the settings logic is unit-tested.
 
 import type { StudyConfig } from './types';
-import { STUDYLIB, SOURCE_UNITS, outputUnit, isPriceUnit } from '../../core/studylib.mjs';
+import { STUDYLIB, SOURCE_UNITS, outputUnit, isPriceUnit, VARIANT_PARAMS, clockMinutes } from '../../core/studylib.mjs';
 import { parseAnchor } from '../../core/vwap.mjs';
 import { activeRanges } from '../../core/deepdelta.mjs';
 import { parseIbMultiples } from '../ib';
 
 /** optional: a blank value means "not set" — the key is removed and the study's documented fallback applies. */
-export type StudyField = { key: string; label: string; type: 'number' | 'toggle' | 'select' | 'text'; min?: number; max?: number; step?: number; options?: [string, string][]; optional?: boolean };
+/** variant: a step-5 setting (studylib VARIANT_PARAMS) — left unset when a form or saved study does not carry it (its default applies). */
+export type StudyField = { key: string; label: string; type: 'number' | 'toggle' | 'select' | 'text'; min?: number; max?: number; step?: number; options?: [string, string][]; optional?: boolean; variant?: boolean; clock?: boolean };
 export type StudyDef = { label: string; multiple: boolean; defaults: Record<string, any>; fields: StudyField[]; describe: (s: Record<string, any>) => string };
 
 /** Higher-timeframe periods offered (seconds). 'Session' = one box per trading session. */
@@ -139,10 +140,15 @@ export const CHART_SOURCES: [string, string][] = [['close', 'Close'], ['open', '
 for (const [id, d] of Object.entries(STUDYLIB) as [string, any][]) {
   if (d.input === 'tape') continue; // tape-input studies have their own chart study (VWAP: 'vwapx', three envelopes)
   const defaults: Record<string, any> = { place: d.place, color: '' }, fields: StudyField[] = [];
+  const variants: string[] = (VARIANT_PARAMS as any)[id] || [];
   for (const [k, spec] of Object.entries(d.params) as [string, any][]) {
-    if (Array.isArray(spec)) { defaults[k] = spec[2]; fields.push({ key: k, label: k, type: 'number', min: spec[0], max: spec[1], step: spec[3] === 'int' ? 1 : 0.01 }); }
-    else { defaults[k] = spec.default; fields.push({ key: k, label: k, type: 'select', options: spec.options.map((o: string) => [o, o]) }); }
+    const variant = variants.includes(k) || undefined;
+    if (Array.isArray(spec)) { defaults[k] = spec[2]; fields.push({ key: k, label: k, type: 'number', min: spec[0], max: spec[1], step: spec[3] === 'int' ? 1 : 0.01, variant }); }
+    else if (spec.text) { defaults[k] = spec.default; fields.push({ key: k, label: k + (spec.text === 'clock' ? ' (HH:MM exchange time)' : ''), type: 'text', variant, clock: spec.text === 'clock' || undefined }); }
+    else { defaults[k] = spec.default; fields.push({ key: k, label: k, type: 'select', options: spec.options.map((o: string) => [o, o]), variant }); }
   }
+  // Session-level studies: how many of the newest sessions are drawn ("days to load"; display only — rules and alerts use every session).
+  if (d.steps) { defaults.lastSessions = 0; fields.push({ key: 'lastSessions', label: 'Draw only the newest N sessions (0 = all; display only)', type: 'number', min: 0, max: 500, step: 1, variant: true }); }
   if (d.input === 'series') { defaults.src = d.defaultSrc || 'close'; fields.push({ key: 'src', label: d.priceOnly ? 'Input (prices only)' : 'Input', type: 'select', options: d.priceOnly ? CHART_SOURCES.filter(([k]) => (SOURCE_UNITS as any)[k] === 'level') : CHART_SOURCES }); }
   fields.push({ key: 'place', label: 'Show (a study of volume, counts or other non-price input is always in a lower pane)', type: 'select', options: [['overlay', 'On the price chart'], ['pane', 'In a lower pane']] }, { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS });
   STUDY_DEFS['lib:' + id] = { label: d.label, multiple: true, defaults, fields,
@@ -250,6 +256,7 @@ export function studySettings(type: string, values: Record<string, any>): Record
   const out: Record<string, any> = {};
   for (const f of def.fields) {
     const v = values[f.key];
+    if (f.variant && v === undefined) continue; // a variant setting the form or saved study does not carry: its default applies
     if (f.type === 'number') {
       const blank = v == null || (typeof v === 'string' && v.trim() === '');
       const n = blank ? NaN : Number(v);
@@ -258,6 +265,7 @@ export function studySettings(type: string, values: Record<string, any>): Record
       let x = Math.min(f.max ?? Infinity, Math.max(f.min ?? -Infinity, n)); if (f.step === 1) x = Math.round(x);
       out[f.key] = x;
     } else if (f.type === 'toggle') out[f.key] = Boolean(v);
+    else if (f.type === 'text' && f.clock) { const x = String(v ?? '').trim(); out[f.key] = clockMinutes(x) === null ? def.defaults[f.key] : x; }
     else if (f.type === 'text') { const x = String(v ?? '').trim(); out[f.key] = f.key === 'anchor' ? (parseAnchor(x).error ? '' : x) : type === 'ib' && f.key === 'multiples' && !x ? def.defaults.multiples : x; }
     else if (f.type === 'select') out[f.key] = f.key === 'seconds' ? Number(v) : f.options?.some(([o]) => o === v) || (f.key === 'src' && /^study:.+#\w+$/.test(String(v))) ? v : (def.defaults[f.key] ?? '');
   }
