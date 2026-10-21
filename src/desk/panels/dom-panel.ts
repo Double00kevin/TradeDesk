@@ -12,6 +12,7 @@ import { BarBuilder } from '../bars';
 import { vwapConfig, anchorToUs, parseAnchor, ladderMarks } from '../../core/vwap.mjs';
 import { segmentStart } from '../../core/session.mjs';
 import { deepDelta } from '../../core/deepdelta.mjs';
+import { bookStateText } from '../../core/source-status.mjs';
 import type { DeskContext } from '../context';
 import type { MarketStore } from '../store';
 import type { Panel } from './panel';
@@ -226,7 +227,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     canvas.dataset.lastRowBottom = String(headerH + rows * rowH); canvas.dataset.footerTop = String(hgt - footerH); // inspection hook: rows never reach the footer
     g.fillStyle = t.textDim; g.font = '10px "Segoe UI", system-ui'; g.textBaseline = 'bottom';
     const spread = s.bbo.bid != null && s.bbo.ask != null && s.bbo.ask >= s.bbo.bid ? s.bbo.ask - s.bbo.bid : null;
-    g.fillText(`book ${s.bookState}${useMbo ? ' + MBO' : ''} · spread ${spread == null ? '—' : spread + (spread === 1 ? ' tick' : ' ticks')} · traded since ${tradedFrom ? new Date(tradedFrom / 1000).toLocaleTimeString() : 'session'}${lag != null && lag < 60000 ? '' : ''}${vw ? ' · VWAP ' + (vw.mid * s.inst.tickSize).toFixed((s.inst.priceDecimals ?? 2) + 2) + ' (' + vwapLabel() + ')' : columns.includes('vwap') ? ' · VWAP — (' + vwapLabel() + ': not available yet)' : ''}`, 4, hgt - 2);
+    g.fillText(`${bookStateText(s.bookState, s.bookRefused)}${useMbo ? ' + MBO' : ''} · spread ${spread == null ? '—' : spread + (spread === 1 ? ' tick' : ' ticks')} · traded since ${tradedFrom ? new Date(tradedFrom / 1000).toLocaleTimeString() : 'session'}${lag != null && lag < 60000 ? '' : ''}${vw ? ' · VWAP ' + (vw.mid * s.inst.tickSize).toFixed((s.inst.priceDecimals ?? 2) + 2) + ' (' + vwapLabel() + ')' : columns.includes('vwap') ? ' · VWAP — (' + vwapLabel() + ': not available yet)' : ''}`, 4, hgt - 2);
     rendered = renderInfo(s, rendered, { top, bottom: top - rows + 1, rows, bid: s.bbo.bid, ask: s.bbo.ask, last: s.last, follow });
   }
   return { element: root, kind: 'dom', state: () => ({ ...state, marketId: binding.id, link: binding.link, columns, rowH, psSeconds }), dispose: () => { stop(); binding.dispose(); }, setMarket: binding.setMarket, retarget: binding.retarget, rendered: () => rendered };

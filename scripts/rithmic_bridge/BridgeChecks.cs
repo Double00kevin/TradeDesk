@@ -82,6 +82,21 @@ namespace TradeDesk.RithmicBridge {
             Check((string)lines[1][2] == "A" && Convert.ToInt64(lines[1][4]) == 0 && (string)lines[1][7] == "E", "MBP ask removal (size 0) ends group");
             Check((string)lines[2][0] == "D" && (string)lines[2][2] == "C" && (string)lines[2][3] == "A" && Convert.ToInt64(lines[2][5]) == 9 && (string)lines[2][6] == "O77" && Convert.ToDouble(lines[2][8]) == 6486.75 && Convert.ToInt64(lines[2][9]) == 1791676800000001L, "DBO change with side, priority, previous price, source time");
             Check((string)lines[3][2] == "X" && lines[3][4] == null && Convert.ToInt64(lines[3][5]) == -1, "DBO delete with absent price/size");
+            // ---- alerts: the SDK's own text and code ride with the degraded status (docs/LIVE_PROTOCOL.md "S")
+            Check(AlertText.Clean(null, "kevin") == null && AlertText.Clean(" \r\n\t ", "kevin") == null, "alert text: empty is null");
+            Check(AlertText.Clean("  Permission\r\n denied\tfor  market depth ", null) == "Permission denied for market depth", "alert text: controls to spaces, runs collapsed, trimmed");
+            Check(AlertText.Clean("user KEVIN01 not entitled (kevin01)", "kevin01") == "user <user> not entitled (<user>)", "alert text: login name replaced, any case");
+            Check(AlertText.Clean("ab", "") == "ab" && AlertText.Clean("a", "a") == "a", "alert text: no or one-character name left alone");
+            string longText = new string('x', 1000), cut = AlertText.Clean(longText, null);
+            Check(cut.Length == AlertText.Max && cut.EndsWith("\u2026") && cut.StartsWith("xxxx"), "alert text: cut to Max with an ellipsis");
+            lines = Run(delegate(Callbacks c) {
+                c.Redact = "kevin01";
+                var a = new AlertInfo(); a.AlertType = AlertType.ServiceError; a.ConnectionId = ConnectionId.MarketData; a.Message = "Kevin01: market depth\nnot permitted"; a.RpCode = 13; c.Alert(a);
+                var q = new AlertInfo(); q.AlertType = AlertType.QuietHeartbeat; q.ConnectionId = ConnectionId.History; q.Message = null; q.RpCode = 0; c.Alert(q);
+            }, false);
+            Check(lines.Count == 2 && (string)lines[0][0] == "S" && (string)lines[0][1] == "degraded" && (string)lines[0][2] == "service-error" && (string)lines[0][3] == "market-data"
+                && (string)lines[0][4] == "<user>: market depth not permitted" && Convert.ToInt64(lines[0][5]) == 13, "service-error status carries the alert's text (cleaned, name replaced) and code");
+            Check((string)lines[1][2] == "quiet-heartbeat" && (string)lines[1][3] == "history" && lines[1][4] == null && Convert.ToInt64(lines[1][5]) == 0, "quiet-heartbeat status: no text is null, code 0");
             // ---- backpressure: a stalled consumer sheds market data but keeps control lines and reports the gap
             OutputPump.MarketDataLimit = 50;
             var stalled = new Capture(); stalled.Block = true; var p2 = new OutputPump(stalled);

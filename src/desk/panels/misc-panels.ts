@@ -9,6 +9,7 @@ import type { DeskContext } from '../context';
 import type { MarketStore } from '../store';
 import type { Panel } from './panel';
 import { finishProfile } from '../studies';
+import { sourceAlertText, bookStateText } from '../../core/source-status.mjs';
 
 const fmtPrice = (m: any, tick: number | null) => tick == null ? '—' : formatTick({ tickSize: m.tickSize, priceDecimals: m.priceDecimals, display: m.display } as any, tick);
 
@@ -87,7 +88,7 @@ export function createStatsPanel(ctx: DeskContext, state: any, doc: Document, ti
       ['VWAP', ss.volume ? formatTick(inst, Math.round(ss.pv / ss.volume)) : '—'], ['POC', f(prof.poc)], ['Value area', prof.vah != null ? f(prof.val) + ' – ' + f(prof.vah) : '—'],
       ['Spread', s.bbo.bid != null && s.bbo.ask != null && s.bbo.ask >= s.bbo.bid ? (s.bbo.ask - s.bbo.bid) + ' tick(s) · ' + f(s.bbo.bid) + ' × ' + f(s.bbo.ask) : '— (bid or ask missing)'],
       ['Open interest', s.stats.openInterest != null ? formatVolume(s.stats.openInterest) : '—'], ['Market mode', s.stats.marketMode || '—'],
-      ['Book', s.bookState + (s.mboState === 'ready' ? ' · MBO ready' : s.mboState !== 'empty' ? ' · MBO ' + s.mboState : '')], ['History', s.history + (s.historyAmbiguous ? ' · ' + s.historyAmbiguous + ' back-fill group(s) ambiguous' : '') + (s.historySideConflicts ? ' · ' + s.historySideConflicts + ' contract(s) with conflicting aggressor side' : '')],
+      ['Book', bookStateText(s.bookState, s.bookRefused).replace(/^book /, '') + (s.mboState === 'ready' ? ' · MBO ready' : s.mboState !== 'empty' ? ' · MBO ' + s.mboState : '')], ['History', s.history + (s.historyAmbiguous ? ' · ' + s.historyAmbiguous + ' back-fill group(s) ambiguous' : '') + (s.historySideConflicts ? ' · ' + s.historySideConflicts + ' contract(s) with conflicting aggressor side' : '')],
       ...(s.replayAt || s.subscription.state === 'none' ? [] : [['Subscription', s.subscription.state + (s.subscription.reason ? ' (' + s.subscription.reason + ')' : '')] as [string, string]]),
       ['Trade corrections', correctionText(s.corrections)],
       ['Tick / point value', inst.tickSize + ' / ' + inst.pointValue + ' ' + inst.currency], ['Reference data', inst.source],
@@ -103,6 +104,7 @@ export async function connectionDialog(ctx: DeskContext, doc: Document = documen
   const info = h('div', { class: 'conn-info', doc },
     h('p', { doc }, h('b', { doc }, 'Live data: '), 'Rithmic through your running R|Trader Pro (Allow Plug-ins on). TradeDesk joins as a plug-in on this computer; your R|Trader Pro session stays logged in.'),
     h('p', { doc }, 'Status: ', h('b', { doc }, (r.state || 'stopped') + (r.reason ? ' — ' + r.reason : '')), r.detail ? ' (' + r.detail + ')' : ''),
+    sourceAlertText(r) ? h('p', { doc }, 'Provider message: ', h('b', { doc }, sourceAlertText(r))) : '',
     h('p', { class: 'form-hint', doc }, 'The R|Trader Pro login used by the bridge is stored only in Windows Credential Manager (saved once by the TradeDesk launcher). It never passes through this page.'));
   const f = form([
     { key: 'autoConnect', label: 'Connect to Rithmic automatically when the desk starts', type: 'toggle' },
