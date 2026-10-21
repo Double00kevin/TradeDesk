@@ -19,7 +19,7 @@ import { STAT_DEFS } from '../studies';
 import { readTpoSettings, tpoValueArea, TPO_MIN_PERIOD, TPO_MAX_PERIOD, TPO_VA_MIN, TPO_VA_MAX, TPO_MIN_WIDTH, TPO_MAX_WIDTH, TPO_MIN_SESSIONS, TPO_MAX_SESSIONS, TPO_MAX_PIECES, TPO_MIN_SINGLE, TPO_MAX_SINGLE, TPO_MIN_LEDGE, TPO_MAX_LEDGE, TPO_MAX_NAKED, TPO_MAX_IB_PERIODS, parseClock } from '../tpo';
 import { ibExactPrice, type IbTime } from '../ib';
 
-const SPECS = ['5s', '15s', '30s', '1m', '2m', '3m', '5m', '10m', '15m', '30m', '1h', '4h', '1D', '100T', '250T', '500T', '1000T', '500V', '1000V', '5000V', '4R', '8R', '16R', '4Rk', '8Rk', '500Δ', '1000Δ'];
+const SPECS = ['5s', '15s', '30s', '1m', '2m', '3m', '5m', '10m', '15m', '30m', '1h', '4h', '1D', '1W', '1Mo', '100T', '250T', '500T', '1000T', '500V', '1000V', '5000V', '4R', '8R', '16R', '4Rk', '8Rk', '8/4VB', '16/8VB', '4x3PF', '8x3PF', '500Δ', '1000Δ'];
 const TOOLS: [DrawingType | 'cursor', string][] = [['cursor', 'Select / pan'], ['hline', 'Horizontal line'], ['hray', 'Horizontal ray'], ['trend', 'Trend line'], ['ray', 'Ray'], ['vline', 'Vertical line'], ['rect', 'Rectangle'], ['fib', 'Fibonacci retracement'], ['measure', 'Measure (price / ticks / bars)'], ['vprange', 'Fixed-range volume profile'], ['text', 'Text note']];
 
 /** Template presets shown in the bottom bar. Each toggles a coherent set of settings. */
@@ -184,9 +184,9 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   symbolBtn.addEventListener('click', async () => { const id = await ctx.pickInstrument(doc, marketId || undefined); if (id) setMarket(id); });
   specBtn.addEventListener('click', () => menu(specBtn, [
     ...SPECS.map(s => ({ label: s, checked: specLabel(chart.config.spec) === s, action: () => { apply({ spec: parseSpec(s)! }); updateTitle(); } })),
-    { separator: true }, { label: 'Custom…', action: () => { const v = prompt('Bar type: e.g. 90s, 7m, 377T, 2500V, 12R, 6Rk, 750Δ', specLabel(chart.config.spec)); const spec = v && parseSpec(v); if (spec) { apply({ spec: spec as BarSpec }); updateTitle(); } else if (v) toast('Unrecognized bar type', 'warn', doc); } },
+    { separator: true }, { label: 'Custom…', action: () => { const v = prompt('Bar type: e.g. 90s, 7m, 1D, 2W, 1Mo, 377T, 2500V, 12R, 6Rk, 10/4VB (vol bars target/reversal), 4x3PF (point and figure box × reversal), 750Δ', specLabel(chart.config.spec)); const spec = v && parseSpec(v); if (spec) { apply({ spec: spec as BarSpec }); updateTitle(); } else if (v) toast('Unrecognized bar type', 'warn', doc); } },
   ]));
-  styleBtn.addEventListener('click', () => menu(styleBtn, (['candles', 'footprint', 'bars', 'line', 'heatmap'] as const).map(s => ({ label: s, checked: chart.config.style === s, action: () => { apply({ style: s, ...(s === 'heatmap' ? { heatmap: { ...chart.config.heatmap, enabled: true } } : {}) }); if (s === 'footprint') chart.fitFootprint(); updateTitle(); } }))));
+  styleBtn.addEventListener('click', () => menu(styleBtn, (['candles', 'footprint', 'bars', 'line', 'body', 'hidden', 'heatmap'] as const).map(s => ({ label: ({ body: 'body only', hidden: 'hidden (studies only)' } as Record<string, string>)[s] || s, checked: chart.config.style === s, action: () => { apply({ style: s, ...(s === 'heatmap' ? { heatmap: { ...chart.config.heatmap, enabled: true } } : {}) }); if (s === 'footprint') chart.fitFootprint(); updateTitle(); } }))));
 
   function chartMenu(anchor: HTMLElement) {
     const c = chart.config;
@@ -230,6 +230,23 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
         ...(['iceberg', 'sweep', 'absorption'] as const).map(k => ({ label: { iceberg: 'Icebergs', sweep: 'Sweeps / stop runs', absorption: 'Absorption' }[k], checked: c.signals[k], action: () => apply({ signals: { ...c.signals, enabled: true, [k]: !c.signals[k] } }) })),
         { label: 'Minimum size…', action: () => { const v = Number(prompt('Hide signals smaller than (lots)', String(c.signals.minSize))); if (Number.isFinite(v) && v >= 0) apply({ signals: { ...c.signals, minSize: v } }); } },
         { label: 'Price alert lines', checked: c.alertLines !== false, action: () => apply({ alertLines: c.alertLines === false }) },
+      ] },
+      { label: 'View', submenu: [
+        { label: 'Follow latest bar', checked: chart.view.follow, action: () => chart.runAction('follow') },
+        { label: 'Return to latest (End)', action: () => chart.scrollToLatest() },
+        { label: 'Fit all bars (F)', action: () => chart.fitAll() },
+        { label: 'Auto scale prices (A; a vertical pan turns it off)', checked: c.autoScale, action: () => apply({ autoScale: !c.autoScale }) },
+        { separator: true },
+        { label: 'Colour bars by delta (else by direction)', checked: c.seriesColor === 'delta', action: () => apply({ seriesColor: c.seriesColor === 'delta' ? 'direction' : 'delta' }) },
+        { label: 'Bar width by volume', checked: c.volumeWidth, action: () => apply({ volumeWidth: !c.volumeWidth }) },
+      ] },
+      { label: 'History', submenu: [
+        { label: 'Minute history before the tick data (time bars)', checked: c.historyPrecision === 'minute', action: () => apply({ historyPrecision: 'minute' }) },
+        { label: 'Tick data only (no provider history)', checked: c.historyPrecision === 'tick', action: () => apply({ historyPrecision: 'tick' }) },
+        { separator: true },
+        ...[1, 3, 5, 10, 20, 60].map(d => ({ label: 'Intraday history: ' + d + ' day' + (d > 1 ? 's' : ''), checked: c.historyDays === d, action: () => apply({ historyDays: d }) })),
+        { separator: true },
+        ...[90, 365, 730, 1825, 3650].map(d => ({ label: 'Day / week / month history: ' + (d >= 365 ? d / 365 + ' year' + (d > 365 ? 's' : '') : d + ' days'), checked: c.periodDays === d, action: () => apply({ periodDays: d }) })),
       ] },
       { label: 'Time zone', submenu: (['exchange', 'local', 'UTC'] as const).map(z => ({ label: z === 'exchange' ? 'Exchange time' : z === 'local' ? 'Computer time' : 'UTC', checked: c.timeZone === z, action: () => apply({ timeZone: z }) })) },
       { label: 'Grid lines', checked: c.showGrid, action: () => apply({ showGrid: !c.showGrid }) },

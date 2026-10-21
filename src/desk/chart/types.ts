@@ -4,14 +4,18 @@ import { defaultFootprintSettings, type FootprintSettings, type FootprintMode } 
 import { defaultResetWindow, type ResetMode, type ResetWindow } from '../resets';
 export type { FootprintMode };
 
-export type ChartStyle = 'candles' | 'footprint' | 'bars' | 'line' | 'heatmap';
+export type ChartStyle = 'candles' | 'footprint' | 'bars' | 'line' | 'heatmap' | 'body' | 'hidden';
 export type PaneStudy = 'volume' | 'delta' | 'cvd' | 'trades' | 'deltaPct' | 'speed' | 'spread' | `study:${string}`;
 export type ProfileColumn = 'session' | 'visible' | 'delta' | 'book' | 'tpo' | 'htf' | 'gex' | 'layouts';
-export type DrawingType = 'hline' | 'hray' | 'trend' | 'ray' | 'vline' | 'rect' | 'fib' | 'text' | 'measure' | 'vprange';
+export type DrawingType = 'hline' | 'hray' | 'trend' | 'ray' | 'vline' | 'rect' | 'fib' | 'text' | 'measure' | 'vprange' | 'channel' | 'fibext' | 'fan' | 'rr';
 
 export type Drawing = {
   id: string; type: DrawingType; points: { time: number; tick: number }[];
   color: string; width: number; dash: number; text?: string; extend?: boolean; locked?: boolean;
+  /** Fill opacity (rectangles, channels; 0–1), text size (px) and the style it was given (docs/CHART.md#drawings). */
+  fill?: number; textSize?: number; style?: string;
+  /** Imported from an older annotation file: the original record (docs/CHART.md#drawings). */
+  origin?: any;
 };
 
 export type StudyConfig = { id: string; type: string; enabled: boolean; settings: Record<string, any> };
@@ -51,6 +55,14 @@ export type ChartConfig = {
   sessionWindow: ResetWindow;
   /** Options gamma levels: source 'auto' (Schwab chains — QQQ/SPY projected onto NQ/ES — else options on the future), 'schwab' or 'cme'. */
   gex: { enabled: boolean; mode: 'auto' | 'schwab' | 'cme'; concentrations: boolean; pockets: boolean; zeroDte: boolean };
+  /** Candle / bar colour by direction or by delta (docs/CHART.md#series). */
+  seriesColor: 'direction' | 'delta';
+  /** Candle / bar width ∝ volume (docs/CHART.md#series). */
+  volumeWidth: boolean;
+  /** Time charts: provider minute history before the tick tape, or the tick tape only (docs/CHART.md#bars). */
+  historyPrecision: 'minute' | 'tick';
+  /** Day / week / month charts: days of daily history to load. */
+  periodDays: number;
 };
 
 /**
@@ -79,5 +91,6 @@ export function defaultChartConfig(): ChartConfig {
     stats: { enabled: false, rows: ['volume', 'delta', 'deltaPct', 'trades', 'cotHigh', 'cotLow'] },
     autoScale: true, timeZone: 'exchange', historyDays: 3, drawings: [], drawingsByMarket: {}, showGrid: true, rightMargin: 80, sessionMode: 'eth', sessionWindow: defaultResetWindow(),
     gex: { enabled: false, mode: 'auto', concentrations: true, pockets: true, zeroDte: true },
+    seriesColor: 'direction', volumeWidth: false, historyPrecision: 'minute', periodDays: 365,
   };
 }

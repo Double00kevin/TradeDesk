@@ -154,7 +154,7 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
    */
   function bars(s: MarketStore, req: RunRequest, sessionStart: number): Promise<Bar[]> {
     const spec = parseSpec(req.spec.trim()); if (!spec) throw Error('Unrecognized bar type');
-    const builder = new BarBuilder(spec, sessionStart); builder.update(s.tape);
+    const builder = new BarBuilder(spec, sessionStart, String(req.inst?.exchange || s.inst?.exchange || 'CME')); builder.update(s.tape);
     const live = builder.bars, first = live.length ? live[0].start : Infinity, n = req.historyDays ?? 0;
     if (!(n > 0 && spec.kind === 'time' && spec.seconds % 60 === 0 && !req.market.startsWith('replay-'))) return Promise.resolve(live);
     const end = Math.floor(sessionStart / 1e6), start = end - n * 86400;

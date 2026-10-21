@@ -25,6 +25,7 @@ export const THEME_KEYS: { key: string; label: string; group: string }[] = [
   { key: 'wickDown', label: 'Wick down', group: 'Chart' },
   { key: 'volume', label: 'Volume', group: 'Chart' },
   { key: 'lastPrice', label: 'Last price line', group: 'Chart' },
+  { key: 'unknown', label: 'Unknown / no aggressor side', group: 'Chart' },
   { key: 'askRange1', label: 'Chart Ask Range 1 (weak)', group: 'Order flow' },
   { key: 'askRange2', label: 'Chart Ask Range 2', group: 'Order flow' },
   { key: 'askRange3', label: 'Chart Ask Range 3', group: 'Order flow' },
@@ -74,7 +75,7 @@ export const DEEP_DARK: Theme = {
   appBg: '#050505', panelBg: '#0c0c0c', panelBorder: '#262626', headerBg: '#141414', text: '#d9d9d9', textDim: '#8a8a8a',
   accent: '#2ecc40', accentText: '#04140a', warn: '#e0a020', danger: '#ff4d4d',
   chartBg: '#0d0d0d', grid: '#1b1b1b', axisText: '#a0a0a0', crosshair: '#7a7a7a',
-  candleUp: '#13d813', candleDown: '#8c38e0', wickUp: '#13d813', wickDown: '#8c38e0', volume: '#3a3a3a', lastPrice: '#e8e8e8',
+  candleUp: '#13d813', candleDown: '#8c38e0', wickUp: '#13d813', wickDown: '#8c38e0', volume: '#3a3a3a', lastPrice: '#e8e8e8', unknown: '#9e9e9e',
   askRange1: '#0d3b12', askRange2: '#11591a', askRange3: '#178a24', askRange4: '#1db82e', askStrong: '#22f03a',
   bidRange1: '#2a1340', bidRange2: '#3e1b63', bidRange3: '#5b2793', bidRange4: '#7a33c4', bidStrong: '#a24dff',
   imbalanceAsk: '#3dff52', imbalanceBid: '#c07bff', poc: '#ffd200',
@@ -94,7 +95,7 @@ export const DEEP_LIGHT: Theme = {
   askRange1: '#d7f5da', askRange2: '#aeeab5', askRange3: '#79d986', askRange4: '#3fc252', askStrong: '#0f9e23',
   bidRange1: '#ecdcfb', bidRange2: '#d6b8f7', bidRange3: '#b88af0', bidRange4: '#9a5ce4', bidStrong: '#7a2fc8',
   domPriceBg: '#efefef', domBidBg: '#dbe9fb', domAskBg: '#fbdada', heat1: '#f1ecff',
-  signalIceberg: '#0891b2', signalAbsorption: '#262626', bubbleUnknown: '#6b6b6b',
+  signalIceberg: '#0891b2', signalAbsorption: '#262626', bubbleUnknown: '#6b6b6b', unknown: '#6b6b6b',
 };
 
 export const BUILTIN_THEMES = [DEEP_DARK, DEEP_LIGHT];
