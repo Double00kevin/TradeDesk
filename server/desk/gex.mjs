@@ -9,7 +9,11 @@
 //
 // Both feed the same computation (src/core/gex.mjs, a verified port of TTD-V2's levels).
 
-import { computeGex, gexLevels, black76ImpliedVol, black76Gamma, selectNear, GEX_METHOD } from '../../src/core/gex.mjs';
+import { mkdir, readdir, readFile, writeFile, rename, rm, appendFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { gzip, gunzip } from 'node:zlib';
+import { promisify } from 'node:util';
+import { computeGex, gexLevels, black76ImpliedVol, black76Gamma, selectNear, GEX_METHOD, chainContracts, packChain, unpackChain, nyDateOf } from '../../src/core/gex.mjs';
 import { splitKey, makeInstrument } from '../../src/core/instrument.mjs';
 import { tradingDate } from '../../src/core/session.mjs';
 import { normaliseChain } from './schwab.mjs';
@@ -87,7 +91,7 @@ export class OptionsBoard {
       for (const { r, ms } of chosen.slice(0, this.o.maxContracts)) {
         const key = r.exchange + ':' + r.symbol;
         const e = expiryOf.get(ms);
-        this.contracts.set(key, { putCall: putCallOf(r.putCall), strike: Number(r.strike), expiry: ms, expiryDate: e.date, expiryTimeKnown: e.timeKnown, multiplier: Number(r.pointValue) > 0 ? Number(r.pointValue) : null, bid: null, ask: null, last: null, settle: null, oi: null });
+        this.contracts.set(key, { symbol: r.symbol, putCall: putCallOf(r.putCall), strike: Number(r.strike), expiry: ms, expiryDate: e.date, expiryTimeKnown: e.timeKnown, multiplier: Number(r.pointValue) > 0 ? Number(r.pointValue) : null, bid: null, ask: null, last: null, settle: null, oi: null });
         this.service.sources.get(this.source).send({ op: 'sub', id: this.service.nextRequest++, ex: r.exchange, sym: r.symbol, depth: false, mbo: false });
       }
       this.state = 'live'; this.reason = `${this.contracts.size} options subscribed (${expiries.length} expirations)`;
@@ -128,8 +132,10 @@ export class OptionsBoard {
       if (iv == null) { noIv++; continue; }
       priced++; if (!c.expiryTimeKnown) assumedTime++;
       const dte = c.expiryDate ? Math.max(0, daysBetween(today, c.expiryDate)) : Math.max(0, Math.floor((c.expiry - now) / 86400e3));
-      contracts.push({ putCall: c.putCall, strike: c.strike, gamma: black76Gamma(F, c.strike, T, iv, this.o.rate), openInterest: c.oi, dte, multiplier: c.multiplier ?? inst.pointValue, iv });
+      contracts.push({ putCall: c.putCall, strike: c.strike, gamma: black76Gamma(F, c.strike, T, iv, this.o.rate), openInterest: c.oi, dte, multiplier: c.multiplier ?? inst.pointValue, iv, expiration: c.expiryDate, symbol: c.symbol });
     }
+    this.lastChain = contracts.length ? packChain({ source: 'cme', underlying: inst.symbol, spot: F, capturedAt: now, standardMultiplier: inst.pointValue, underlyingPointValue: inst.pointValue, gammaFrom: 'Black-76 from quotes, r=' + this.o.rate,
+      contracts: contracts.map(c => ({ symbol: c.symbol, expiration: c.expiration, settlement: 'P', putCall: c.putCall, strike: c.strike, multiplier: c.multiplier, nonStandard: false, gamma: c.gamma, iv: c.iv, openInterest: c.openInterest, volume: null })) }) : null;
     if (!contracts.length) return this.result = this.status(`no priced options with open interest yet (${noOi} without OI, ${noPrice} without a price, ${noIv} without IV)`);
     const g = computeGex(contracts, F);
     return this.result = { market: this.marketId, source: 'cme', status: 'ok', label: inst.symbol + ' options (Black-76 from quotes)', reason: `${priced} options priced; ${noOi} without OI, ${noPrice} without price, ${noIv} unsolvable IV` + (assumedTime ? `; expiry time not in the data for ${assumedTime} (model assumes ${ASSUMED_EXPIRY_TIME})` : ''),
@@ -157,6 +163,7 @@ export class GexService {
   constructor(service, { rate = 0, chainMaxAgeMs = 60e3 } = {}) {
     this.service = service; this.boards = new Map(); this.watch = new Map(); this.results = new Map(); this.rate = rate;
     this.chains = new Map(); this.chainMaxAge = chainMaxAgeMs; this.ratios = new Map();
+    this.captures = service.runtime ? new ChainStore(join(service.runtime, 'options-chains')) : null; this.captureError = null;
   }
   get schwab() { return this.service.sources.get('schwab'); }
   schwabReady() { return this.service.sourceStatus.schwab?.state === 'connected'; }
@@ -168,8 +175,12 @@ export class GexService {
     const pending = (async () => {
       const raw = await this.schwab.api.chain(symbol), received = Date.now();
       const chain = normaliseChain(raw, symbol, received), selected = selectNear(chain);
+      const packed = packChain({ source: 'schwab', underlying: symbol, spot: chain.spot, last: chain.last, capturedAt: received, delayed: chain.delayed, gammaFrom: 'provider (Schwab chain)', contracts: chainContracts(chain) });
+      if (this.captures) { // F14.13: keep every fetched chain with its as-of time (docs/OPTIONS.md §9)
+        try { await this.captures.save(packed); this.captureError = null; } catch (e) { this.captureError = 'chain capture not saved: ' + String(e.message || e); }
+      }
       if (!selected.contracts.length) throw Error('no usable contracts in the ' + symbol + ' chain');
-      const entry = { chain, selected, at: received }; this.chains.set(symbol, entry); return entry;
+      const entry = { chain, selected, packed, at: received }; this.chains.set(symbol, entry); return entry;
     })();
     this.chains.set(symbol, { ...(c || {}), pending });
     try { return await pending; } catch (e) { this.chains.set(symbol, { ...(c || {}), pending: null, error: String(e.message || e) }); throw e; }
@@ -204,7 +215,39 @@ export class GexService {
     if (!futuresSymbol) return schwabResult(marketId, entry.chain, entry.selected, { basis: 'levels at ' + etf + ' strikes' });
     const r = this.projection(marketId, etf, entry.chain);
     if (!r) return this.unavailable(marketId, 'schwab', 'waiting for a live ' + futuresSymbol + ' price to project ' + etf + ' levels');
+    const root = makeInstrument(splitKey(marketId.split('|')[1]).exchange, futuresSymbol).root;
+    if (this.captures && entry.ratioNoted?.[root] == null) { (entry.ratioNoted ||= {})[root] = r.ratio; void this.captures.noteRatio(etf, entry.chain.capturedAt, root, r.ratio, r.basis).catch(() => {}); }
     return schwabResult(marketId, entry.chain, entry.selected, { ratio: r.ratio, basis: r.basis, projectedTo: futuresSymbol });
+  }
+  /** Where a market's option chains come from: { etf, root, futures } (etf null when only options on the future apply). */
+  underlyingOf(marketId) {
+    const [, key] = marketId.split('|'), { exchange, symbol } = splitKey(key), root = makeInstrument(exchange, symbol).root;
+    return { etf: exchange === 'US' ? symbol : ETF_FOR_FUTURE[root] || null, root, futures: exchange === 'US' ? null : symbol };
+  }
+  /**
+   * Packed chain for the gamma panel's profiles (F14.01/F14.13). at = null → the chain behind the
+   * current result (a replayed market: the capture at or before its last trade time); at = ms →
+   * the latest stored capture at or before `at` (never a later one). Also lists recent captures.
+   */
+  async chainFor(marketId, at = null) {
+    const { etf, root, futures } = this.underlyingOf(marketId), replay = marketId.startsWith('replay');
+    const out = { underlying: etf, chain: null, ratio: null, ratioBasis: null, captures: [], asOf: at, note: '', captureError: this.captureError };
+    if (at == null && replay) { const t = this.service.markets.get(marketId)?.stats?.lastTime; if (t > 0) { at = Math.floor(t / 1000); out.asOf = at; } else out.note = 'replay position unknown — choose a captured time'; }
+    if (at == null) {
+      const result = this.results.get(marketId);
+      if (result?.source === 'cme') { const b = this.boards.get(marketId); out.chain = b?.lastChain ?? null; out.underlying = futures; out.ratio = 1; if (!out.chain) out.note = 'options on ' + futures + ': ' + (result.reason || 'no chain yet'); }
+      else if (etf) { const e = this.chains.get(etf); out.chain = e?.packed ?? null; out.ratio = result?.source === 'schwab' ? result.ratio ?? 1 : futures ? null : 1; out.ratioBasis = result?.reason ?? null; if (!out.chain) out.note = result?.reason || 'no chain fetched yet'; }
+      else out.note = result?.reason || 'no option chain for this market';
+    } else if (etf && this.captures) {
+      const found = await this.captures.at(etf, at);
+      if (found) {
+        out.chain = packChain(found);
+        if (!futures) out.ratio = 1;
+        else { const r = await this.captures.ratioFor(etf, found.capturedAt, root); if (r) { out.ratio = r.ratio; out.ratioBasis = r.basis + ' (recorded with this capture)'; } else out.note = 'no ' + root + '/' + etf + ' ratio was recorded with this capture — prices shown at ' + etf + ' strikes'; }
+      } else out.note = 'no ' + etf + ' chain captured at or before ' + new Date(at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+    } else out.note = etf ? 'no chain captures available' : 'chain captures cover Schwab chains only';
+    if (etf && this.captures) out.captures = await this.captures.recent(etf, replay && at != null ? at : Date.now()).catch(() => []);
+    return out;
   }
   /**
    * Futures/ETF ratio. Live when both last prices are fresh (≤ 15 s apart, ≤ 2 min old); else
@@ -244,4 +287,54 @@ export class GexService {
   dropClient(client) { for (const id of [...this.watch.keys()]) this.remove(client, id); }
   async tick() { for (const [id, w] of this.watch) await this.refresh(id, w.mode).catch(() => {}); }
   close() { for (const b of this.boards.values()) b.stop(); }
+}
+
+const gzipAsync = promisify(gzip), gunzipAsync = promisify(gunzip);
+const SAFE = /^[A-Z0-9$.\-]{1,16}$/;
+/**
+ * Stored option-chain captures (F14.13, docs/OPTIONS.md §9):
+ * <root>/<SYMBOL>/<New York date>/<capturedAt>.json.gz (packed format v1) and ratios.jsonl
+ * (futures/ETF projection ratios recorded with a capture). Days older than retentionDays go.
+ */
+export class ChainStore {
+  constructor(root, { retentionDays = 30 } = {}) { this.root = root; this.retentionDays = retentionDays; this.pruned = new Map(); }
+  dir(symbol, date) { if (!SAFE.test(symbol)) throw Error('bad symbol'); return join(this.root, symbol, date); }
+  async save(packed) {
+    const date = nyDateOf(packed.capturedAt), dir = this.dir(packed.underlying, date);
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, packed.capturedAt + '.json.gz'), temp = file + '.tmp';
+    await writeFile(temp, await gzipAsync(JSON.stringify(packed))); await rename(temp, file);
+    if (this.pruned.get(packed.underlying) !== date) { this.pruned.set(packed.underlying, date); await this.prune(packed.underlying, date); }
+    return file;
+  }
+  async dates(symbol) { try { return (await readdir(join(this.root, symbol))).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort(); } catch { return []; } }
+  async times(symbol, date) { try { return (await readdir(this.dir(symbol, date))).map(f => /^(\d+)\.json\.gz$/.exec(f)?.[1]).filter(Boolean).map(Number).sort((a, b) => a - b); } catch { return []; } }
+  /** Latest capture at or before `at` (no future data), or null. */
+  async at(symbol, at) {
+    if (!SAFE.test(symbol)) return null;
+    const day = nyDateOf(at);
+    for (const date of (await this.dates(symbol)).filter(d => d <= day).reverse()) {
+      const t = (await this.times(symbol, date)).filter(x => x <= at).pop();
+      if (t != null) return this.load(symbol, t);
+    }
+    return null;
+  }
+  async load(symbol, capturedAt) { return unpackChain(JSON.parse(String(await gunzipAsync(await readFile(join(this.dir(symbol, nyDateOf(capturedAt)), capturedAt + '.json.gz')))))); }
+  /** Capture times (at or before `at`) of the day of `at` and the previous stored day. */
+  async recent(symbol, at) {
+    if (!SAFE.test(symbol)) return [];
+    const day = nyDateOf(at), out = [];
+    for (const date of (await this.dates(symbol)).filter(d => d <= day).slice(-2)) out.push({ date, times: (await this.times(symbol, date)).filter(t => t <= at) });
+    return out;
+  }
+  async noteRatio(symbol, capturedAt, root, ratio, basis) { const dir = this.dir(symbol, nyDateOf(capturedAt)); await mkdir(dir, { recursive: true }); await appendFile(join(dir, 'ratios.jsonl'), JSON.stringify({ capturedAt, root, ratio, basis }) + '\n'); }
+  async ratioFor(symbol, capturedAt, root) {
+    let text = ''; try { text = await readFile(join(this.dir(symbol, nyDateOf(capturedAt)), 'ratios.jsonl'), 'utf8'); } catch { return null; }
+    for (const line of text.split('\n')) { try { const r = JSON.parse(line); if (r.capturedAt === capturedAt && r.root === root && r.ratio > 0) return r; } catch { /* partial line */ } }
+    return null;
+  }
+  async prune(symbol, today) {
+    const cutoff = nyDateOf(Date.parse(today + 'T12:00:00Z') - this.retentionDays * 86400e3);
+    for (const date of await this.dates(symbol)) if (date < cutoff) await rm(join(this.root, symbol, date), { recursive: true, force: true });
+  }
 }

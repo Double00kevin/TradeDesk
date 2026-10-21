@@ -195,3 +195,172 @@ export function selectNear(chain, { expirations = 2, strikes = 40, days = 45 } =
   }
   return { contracts: out.map(c => ({ putCall: c.put_call, strike: c.strike, gamma: c.gamma, openInterest: c.open_interest, dte: c.days_to_expiration, multiplier: c.multiplier })), excluded, expirations: [...groups.keys()].sort().slice(0, expirations) };
 }
+
+// ---- Option profiles, activity levels and exposure conventions (docs/OPTIONS.md) -------------
+// F14.01 / E21 selectors and weights, F14.03 splits, E22 activity levels, E27 units and sign
+// models. Pure functions shared by the server and the gamma panel. The levels above (TTD-V2
+// near2_40, units per 1.0 move) are unchanged.
+
+export const NY_TZ = 'America/New_York';
+const DAY_MS = 86400e3, YEAR_365_MS = 365 * DAY_MS;
+export const EXPOSURE_UNITS = {
+  usd_1pct: { label: '$ per 1% move', factor: 0.01, dollars: true },
+  usd_1x: { label: '$ per 1.00 move (TTD-V2 units)', factor: 1, dollars: true },
+  units_1pt: { label: 'underlying units per 1.00 point', factor: 1, dollars: false },
+};
+export const SIGN_MODELS = {
+  classic: '+calls / −puts (assumes dealers long calls, short puts — a labelling convention, not observed positions)',
+  gross: 'gross: all exposure positive (no side assumption)',
+};
+export const PROFILE_WEIGHTS = {
+  gex: { label: 'GEX', short: 'GEX' },
+  oi: { label: 'Open interest', short: 'OI', unit: 'contracts' },
+  volume: { label: 'Volume', short: 'Vol', unit: 'contracts' },
+  gamma_oi: { label: 'Gamma × OI', short: 'γ·OI', unit: 'underlying units per 1.00 point' },
+  gamma_volume: { label: 'Gamma × volume', short: 'γ·Vol', unit: 'underlying units per 1.00 point' },
+};
+export const PROFILE_SOURCE_NOTE = 'modelled from open interest/volume — not observed positions';
+
+function tzOffsetMinutes(ms, tz) {
+  const f = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const p = Object.fromEntries(f.formatToParts(new Date(ms)).map(x => [x.type, x.value]));
+  return Math.round((Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(ms / 1000) * 1000) / 60e3);
+}
+/** Wall-clock time in `tz` on `date` ('YYYY-MM-DD') → UTC ms (DST-exact via the IANA zone). */
+export function zonedTimeMs(date, hh, mm, tz = NY_TZ) {
+  const [y, m, d] = date.split('-').map(Number), guess = Date.UTC(y, m - 1, d, hh, mm);
+  let ms = guess - tzOffsetMinutes(guess, tz) * 60e3;
+  const again = guess - tzOffsetMinutes(ms, tz) * 60e3; if (again !== ms) ms = again;
+  return ms;
+}
+/** New York calendar date of an instant. */
+export const nyDateOf = ms => new Intl.DateTimeFormat('en-CA', { timeZone: NY_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+/** Expiry instant: PM-settled 16:00 New York, AM-settled 09:30 New York on the expiry date. */
+export function optionExpiryMs(date, settlement = 'P') { return settlement === 'A' ? zonedTimeMs(date, 9, 30) : zonedTimeMs(date, 16, 0); }
+const dayDiff = (from, to) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / DAY_MS);
+
+/** Normalised Schwab chain (server/desk/schwab.mjs normaliseChain) → core contracts. */
+export function chainContracts(chain) {
+  return chain.contracts.map(c => ({ symbol: c.symbol ?? '', expiration: typeof c.expiration_date === 'string' ? c.expiration_date.slice(0, 10) : '', settlement: c.settlement_type === 'A' ? 'A' : 'P',
+    putCall: c.put_call, strike: c.strike, multiplier: c.multiplier, nonStandard: c.non_standard === true, gamma: c.gamma, iv: c.iv ?? null, openInterest: c.open_interest, volume: c.volume ?? null }));
+}
+
+// Packed chain (wire and capture format v1).
+export const PACK_FIELDS = ['symbol', 'expiration', 'settlement', 'putCall', 'strike', 'multiplier', 'nonStandard', 'gamma', 'iv', 'openInterest', 'volume'];
+export function packChain(c) {
+  return { v: 1, source: c.source, underlying: c.underlying, spot: c.spot, last: c.last ?? null, capturedAt: c.capturedAt, delayed: c.delayed ?? null, standardMultiplier: c.standardMultiplier ?? 100, underlyingPointValue: c.underlyingPointValue ?? 1, gammaFrom: c.gammaFrom ?? null,
+    fields: PACK_FIELDS, rows: c.contracts.map(x => PACK_FIELDS.map(f => x[f] ?? null)) };
+}
+export function unpackChain(p) {
+  if (!p || p.v !== 1 || !Array.isArray(p.rows) || !Array.isArray(p.fields)) throw Error('unsupported chain capture format');
+  const { rows, fields, ...rest } = p;
+  return { ...rest, contracts: rows.map(r => Object.fromEntries(fields.map((f, i) => [f, r[i]]))) };
+}
+
+const validCount = v => Number.isInteger(v) && v >= 0;
+/**
+ * Choose contracts for profiles (docs/OPTIONS.md §3–5) and report coverage.
+ * chain: { spot, capturedAt, contracts (core form), standardMultiplier = 100 }.
+ * sel: { expiries: 'near' | '0dte' | 'all' | 'YYYY-MM-DD', near = 2, strikes: 'count' | 'pct' | 'all', count = 40, pct = 5, days = 45 }.
+ */
+export function selectChain(chain, sel = {}) {
+  const { expiries = 'near', near = 2, strikes = 'count', count = 40, pct = 5, days = 45 } = sel;
+  const asOf = chain.capturedAt, today = nyDateOf(asOf), lastDate = nyDateOf(zonedTimeMs(today, 12, 0) + days * DAY_MS), std = chain.standardMultiplier ?? 100, S = chain.spot;
+  const cov = { rows: chain.contracts.length, badRow: 0, expired: 0, beyondWindow: 0, nonStandard: 0, outsideExpiry: 0, outsideRange: 0, zeroOi: 0, noOi: 0, noVolume: 0, gammaProvider: 0, gammaModelled: 0, noGamma: 0,
+    strikes: 0, paired: 0, callOnly: 0, putOnly: 0, partial: false };
+  const live = [];
+  for (const c of chain.contracts) {
+    if ((c.putCall !== 'CALL' && c.putCall !== 'PUT') || !(c.strike > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(c.expiration || '')) { cov.badRow++; continue; }
+    const expMs = optionExpiryMs(c.expiration, c.settlement);
+    if (asOf >= expMs) { cov.expired++; continue; }
+    if (c.expiration > lastDate) { cov.beyondWindow++; continue; }
+    if (c.nonStandard || c.multiplier !== std) { cov.nonStandard++; continue; }
+    live.push({ ...c, expMs });
+  }
+  const available = [...new Set(live.map(c => c.expiration))].sort();
+  const chosen = expiries === 'all' ? available : expiries === '0dte' ? available.filter(d => d === today) : expiries === 'near' ? available.slice(0, Math.max(1, near)) : available.filter(d => d === expiries);
+  const out = [];
+  for (const exp of chosen) {
+    const list = live.filter(c => c.expiration === exp), ks = [...new Set(list.map(c => c.strike))];
+    let keep;
+    if (strikes === 'all') keep = new Set(ks);
+    else if (strikes === 'pct') keep = new Set(ks.filter(k => Math.abs(k - S) <= S * pct / 100 + 1e-9));
+    else keep = new Set(ks.sort((a, b) => Math.abs(a - S) - Math.abs(b - S) || a - b).slice(0, count));
+    for (const c of list) { if (keep.has(c.strike)) out.push(c); else cov.outsideRange++; }
+  }
+  cov.outsideExpiry = live.length - out.length - cov.outsideRange;
+  const contracts = out.map(c => {
+    const T = (c.expMs - asOf) / YEAR_365_MS;
+    let gamma = null, gammaSource = 'none';
+    if (Number.isFinite(c.gamma) && c.gamma >= 0) { gamma = c.gamma; gammaSource = 'provider'; cov.gammaProvider++; }
+    else if (c.iv > 0 && T > 0) { gamma = black76Gamma(S, c.strike, T, c.iv, 0); gammaSource = 'modelled'; cov.gammaModelled++; }
+    else cov.noGamma++;
+    const openInterest = validCount(c.openInterest) ? c.openInterest : null, volume = validCount(c.volume) ? c.volume : null;
+    if (openInterest == null) cov.noOi++; else if (openInterest === 0) cov.zeroOi++;
+    if (volume == null) cov.noVolume++;
+    return { symbol: c.symbol, expiration: c.expiration, settlement: c.settlement, putCall: c.putCall, strike: c.strike, multiplier: c.multiplier, gamma, gammaSource, iv: c.iv ?? null, openInterest, volume, dte: dayDiff(today, c.expiration), T };
+  });
+  const sides = new Map();
+  for (const c of contracts) { const k = c.expiration + '|' + c.strike, s = sides.get(k) || 0; sides.set(k, s | (c.putCall === 'CALL' ? 1 : 2)); }
+  const v = [...sides.values()], missingExpiry = chosen.length === 0 || (expiries !== 'near' && expiries !== 'all' && expiries !== '0dte' && !available.includes(expiries));
+  cov.strikes = v.length; cov.paired = v.filter(x => x === 3).length; cov.callOnly = v.filter(x => x === 1).length; cov.putOnly = v.filter(x => x === 2).length;
+  cov.partial = cov.callOnly + cov.putOnly > 0 || missingExpiry;
+  return { contracts, expirations: available, chosen, today, coverage: cov };
+}
+
+/**
+ * Value of one contract under `weight` (docs/OPTIONS.md §6–7); null when its inputs are missing. Always ≥ 0 before the sign model.
+ * @param {any} c @param {string} weight @param {{ spot?: number, units?: string, underlyingPointValue?: number }} [opts]
+ */
+export function contractValue(c, weight, { spot = NaN, units = 'usd_1pct', underlyingPointValue = 1 } = {}) {
+  switch (weight) {
+    case 'oi': return c.openInterest;
+    case 'volume': return c.volume;
+    case 'gamma_oi': return c.gamma == null || c.openInterest == null ? null : c.gamma * c.openInterest * c.multiplier / underlyingPointValue;
+    case 'gamma_volume': return c.gamma == null || c.volume == null ? null : c.gamma * c.volume * c.multiplier / underlyingPointValue;
+    case 'gex': {
+      if (c.gamma == null || c.openInterest == null) return null;
+      const u = EXPOSURE_UNITS[units] || EXPOSURE_UNITS.usd_1pct;
+      if (u.dollars && !(spot > 0)) throw Error('GEX in dollars needs the as-of underlying price');
+      return u.dollars ? c.gamma * c.openInterest * c.multiplier * spot * spot * u.factor : c.gamma * c.openInterest * c.multiplier / underlyingPointValue;
+    }
+  }
+  throw Error('unknown profile weight ' + weight);
+}
+
+/**
+ * Per-strike profile of selected contracts. Rows: { strike, price, call, put, net, total, byExpiry }.
+ * Activity weights: call/put ≥ 0, net = call − put. GEX: classic signs puts negative, gross keeps
+ * them positive; net = call + put. `project` maps a strike to the charted price.
+ */
+export function optionProfile(selected, { weight = 'gex', units = 'usd_1pct', sign = 'classic', spot = NaN, underlyingPointValue = 1, project = (/** @type {number} */ x) => x } = {}) {
+  const rows = new Map(); let skipped = 0;
+  const totals = { call: 0, put: 0, net: 0, total: 0 };
+  for (const c of selected.contracts) {
+    const v = contractValue(c, weight, { spot, units, underlyingPointValue });
+    if (v == null) { skipped++; continue; }
+    const signed = weight === 'gex' && sign === 'classic' && c.putCall === 'PUT' ? -v : v;
+    let r = rows.get(c.strike);
+    if (!r) rows.set(c.strike, r = { strike: c.strike, price: project(c.strike), call: 0, put: 0, net: 0, total: 0, byExpiry: {} });
+    if (c.putCall === 'CALL') r.call += signed; else r.put += signed;
+    r.byExpiry[c.expiration] = (r.byExpiry[c.expiration] || 0) + Math.abs(signed);
+  }
+  const out = [...rows.values()].sort((a, b) => a.strike - b.strike);
+  for (const r of out) {
+    r.net = weight === 'gex' ? r.call + r.put : r.call - r.put; r.total = Math.abs(r.call) + Math.abs(r.put);
+    totals.call += r.call; totals.put += r.put; totals.total += r.total;
+  }
+  totals.net = weight === 'gex' ? totals.call + totals.put : totals.call - totals.put;
+  const unit = weight === 'gex' ? (EXPOSURE_UNITS[units] || EXPOSURE_UNITS.usd_1pct).label : PROFILE_WEIGHTS[weight].unit;
+  return { weight, units: weight === 'gex' ? units : null, sign: weight === 'gex' ? sign : null, unit, rows: out, totals, skipped, expirations: selected.chosen ?? [] };
+}
+
+/** E22 activity levels: Call/Put/Total #1..count; ties → larger, nearer spot, lower strike; zeros never rank. */
+export function activityLevels(profile, { count = 3, spot = NaN, project = (/** @type {number} */ x) => x } = {}) {
+  const w = PROFILE_WEIGHTS[profile.weight]?.short || profile.weight, out = [];
+  const rank = (key, value) => profile.rows.map(r => ({ r, v: value(r) })).filter(x => x.v > 0)
+    .sort((a, b) => b.v - a.v || Math.abs(a.r.strike - spot) - Math.abs(b.r.strike - spot) || a.r.strike - b.r.strike).slice(0, count)
+    .forEach((x, i) => out.push({ kind: `act_${key}_${i + 1}`, label: `${key[0].toUpperCase() + key.slice(1)} ${w} #${i + 1}`, source: x.r.strike, price: project(x.r.strike), value: x.v, zeroDte: false }));
+  rank('call', r => Math.abs(r.call)); rank('put', r => Math.abs(r.put)); rank('total', r => r.total);
+  return out;
+}

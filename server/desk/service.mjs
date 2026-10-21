@@ -545,6 +545,11 @@ export class DeskService {
           return reply({ ok: true, result: await this.gex.refresh(m.id, mode) });
         }
         case 'gex-unwatch': this.gex.remove(client, m.id); return reply({ ok: true });
+        case 'gex-chain': { // option chain for the gamma panel's profiles; at = null (current) or a captured time (ms)
+          if (typeof m.id !== 'string' || !this.markets.has(m.id)) throw Error('Unknown market');
+          const at = m.at == null ? null : Number(m.at); if (at != null && !(Number.isFinite(at) && at > 0)) throw Error('Invalid time');
+          return reply({ ok: true, ...(await this.gex.chainFor(m.id, at)) });
+        }
         // Journal (step 9a): every journal-* request is handled in journal-store.mjs (journalRequest).
         case 'journal-get': case 'journal-save': case 'journal-analysis-save': case 'journal-analysis-delete': case 'journal-review-save':
         case 'journal-screenshot-save': case 'journal-screenshot-get': case 'journal-settings-save': case 'journal-delete':
