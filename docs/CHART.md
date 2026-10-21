@@ -194,7 +194,8 @@ anchor (they are not bar indexes); a drawing whose times are outside the loaded 
 
 - **Profile columns and panes (F19.02).** Each right-side column and lower pane is configurable in place: drag a column's
   left edge to resize it (40–400 px), drag a pane's top edge to resize it (5–60 % of the chart), and a column/pane menu to
-  move it left/right (up/down), set its width (height) or remove it. Settings are saved with the chart.
+  move it left/right (up/down), set its width (height) or remove it (right-click it). Settings are saved with the chart.
+  A study's own pane follows its study: removing it turns the study off.
 - **Versioned objects (F19.03).** Indicator configurations (a study's settings under a name), chart templates, drawing
   styles and shortcut sets are separate libraries, each stored as `{ format, version, items }` (`src/desk/library.ts`).
   Reading an older version migrates it and keeps the original item (`original`); an unreadable library is kept under a
@@ -205,12 +206,16 @@ anchor (they are not bar indexes); a drawing whose times are outside the loaded 
 - **Preset shortcuts (F19.04).** Seven preset slots (P1–P7) in the templates bar. Each slot names a chart template and a
   mode: *replace*, *merge* or *toggle* (on: apply the template, remembering the chart's analysis settings; off: restore
   them). Right-click a slot for its settings. Presets never touch drawings, the instrument or the link group. Customisable
-  non-trading keyboard shortcuts: a shortcut set maps keys to chart actions (tools, follow, fit, auto scale, latest,
-  presets 1–7, screenshot); conflicts are refused with the action already using the key.
+  non-trading keyboard shortcuts (Templates → Keyboard shortcuts): one key per chart action (pan, page, zoom, follow, fit,
+  auto scale, latest, drawing tools, presets P1–P7, save / copy image), saved for every chart in this browser; a key another
+  action uses is refused, naming that action; Delete, Backspace, Escape, Tab, Enter and Ctrl+Z / Ctrl+Y stay with drawing
+  editing and dialogs. Indicator configurations are saved from a study's row in the Studies dialog ("Save settings as…")
+  and added from the dialog's saved-configuration list.
 - **Themes (F19.05).** Theme colours are semantic: up / down (positive / negative), **unknown** (no-side volume, unknown
-  values), text, background. A theme check reports text contrast below 4.5 : 1 and up/down/unknown colours that are too
-  close (difference below 20 in RGB distance … see code), in the theme editor. A high-contrast theme is included. Theme
-  changes reach every desk window (main and pop-outs) through the shared theme event.
+  values; new key `unknown`), text, background. The theme check (`themeAudit`, shown live in the theme editor) reports
+  text / axis / secondary text below 4.5 : 1 WCAG contrast on its background, and up / down / unknown (and the imbalance
+  and DOM bid / ask pairs) closer than 60 in RGB distance. A High Contrast theme is included. Theme changes reach every desk
+  window (main and pop-outs) through the shared theme event and storage, as before.
 - **Screenshot and export (F19.06).** The chart menu offers: save PNG file, copy image to the clipboard (when the browser
   allows it; otherwise it says so and offers the file), each with an optional caption stamped in the image (instrument, bar
   type, time zone, data time and the user's note); export the drawings (annotation file, F07.03); export the visible bars as

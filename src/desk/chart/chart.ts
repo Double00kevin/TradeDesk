@@ -275,7 +275,7 @@ export class Chart {
     if (i >= this.bars.length) { const last = this.bars.length - 1; return this.bars[last].start + (i - last + f) * this.barDuration(last); }
     return this.bars[i].start + f * this.barDuration(i);
   }
-  private visibleRange() { const a = Math.max(0, Math.floor(this.view.rightIndex - this.layout.plot.w / this.view.spacing) - 1), b = Math.min(this.bars.length - 1, Math.ceil(this.view.rightIndex) + 1); return [a, b]; }
+  visibleRange() { const a = Math.max(0, Math.floor(this.view.rightIndex - this.layout.plot.w / this.view.spacing) - 1), b = Math.min(this.bars.length - 1, Math.ceil(this.view.rightIndex) + 1); return [a, b]; }
   /** Manual scale: whether the view has been set for this instrument (restored, fitted once, or fitted by auto scale). */
   private scaleReady = false;
   private autoscale() {
@@ -2072,9 +2072,28 @@ export class Chart {
     el.addEventListener('pointerleave', () => { this.hover = null; this.overlayDirty = true; this.updateReadout(); });
     el.addEventListener('wheel', e => this.wheel(e), { passive: false });
     el.addEventListener('dblclick', e => this.dblclick(e));
-    el.addEventListener('contextmenu', e => { e.preventDefault(); this.root.dispatchEvent(new CustomEvent('chart-context', { detail: { x: e.clientX, y: e.clientY, tick: this.tickAt(e.offsetY), time: this.timeForX(e.offsetX), barStart: this.barStartForX(e.offsetX) } })); });
+    el.addEventListener('contextmenu', e => { e.preventDefault(); this.root.dispatchEvent(new CustomEvent('chart-context', { detail: { ...this.partAt(e.offsetX, e.offsetY), x: e.clientX, y: e.clientY, tick: this.tickAt(e.offsetY), time: this.timeForX(e.offsetX), barStart: this.barStartForX(e.offsetX) } })); });
     el.tabIndex = 0; el.addEventListener('keydown', e => this.key(e));
   }
+  /** A profile column's left edge or a lower pane's top edge under the pointer (±3 px). */
+  edgeAt(x: number, y: number): { col?: number; pane?: number } | null {
+    const L = this.layout; if (!L) return null;
+    for (let k = 0; k < L.profiles.length; k++) { const r = L.profiles[k]; if (Math.abs(x - r.x) <= 3 && y < r.h) return { col: k }; }
+    for (let k = 0; k < L.panes.length; k++) { const r = L.panes[k]; if (Math.abs(y - r.y) <= 3 && x < L.plot.w) return { pane: k }; }
+    return null;
+  }
+  /** The profile column / lower pane at a point (context menu). */
+  partAt(x: number, y: number): { column: number | null; pane: number | null } {
+    const L = this.layout, column = L.profiles.findIndex(r => x >= r.x && x < r.x + r.w && y < r.h), pane = L.panes.findIndex(r => y >= r.y && y < r.y + r.h && x < L.plot.w + AXIS_W);
+    return { column: column < 0 ? null : column, pane: pane < 0 ? null : pane };
+  }
+  /** Column / pane edits (F19.02): move by d places, set a width (px) or height (fraction), remove. */
+  moveColumn(k: number, d: number) { const p = [...this.config.profiles], j = k + d; if (j < 0 || j >= p.length) return; [p[k], p[j]] = [p[j], p[k]]; this.setConfig({ profiles: p }); }
+  setColumnWidth(k: number, w: number) { if (!this.config.profiles[k] || !Number.isFinite(w)) return; this.setConfig({ profiles: this.config.profiles.map((p, i) => i === k ? { ...p, width: Math.round(Math.max(40, Math.min(400, w))) } : p) }); }
+  removeColumn(k: number) { this.setConfig({ profiles: this.config.profiles.filter((_, i) => i !== k) }); }
+  movePane(k: number, d: number) { const p = [...this.config.panes], j = k + d; if (j < 0 || j >= p.length) return; [p[k], p[j]] = [p[j], p[k]]; this.setConfig({ panes: p }); }
+  setPaneHeight(k: number, f: number) { if (!this.config.panes[k] || !Number.isFinite(f)) return; this.setConfig({ panes: this.config.panes.map((p, i) => i === k ? { ...p, height: Math.max(0.05, Math.min(0.6, f)) } : p) }); }
+  removePane(k: number) { this.setConfig({ panes: this.config.panes.filter((_, i) => i !== k) }); }
   private region(x: number, y: number) {
     const L = this.layout;
     if (x >= L.axis.x && x < L.axis.x + L.axis.w && y < L.plot.h) return 'axis';
@@ -2097,6 +2116,8 @@ export class Chart {
         const center = d.top - (this.layout.plot.h / 2) / d.tickPx; this.view.tickPx = Math.max(0.05, d.tickPx * factor); this.view.top = center + (this.layout.plot.h / 2) / this.view.tickPx; this.rememberScale();
       } else if (d.kind === 'time') { this.view.spacing = Math.max(1, Math.min(400, d.spacing * Math.exp(dx / 200))); }
       else if (d.kind === 'draft' && this.draft) { this.draft.points[1] = this.anchorAt(e.offsetX, e.offsetY); }
+      else if (d.kind === 'colResize') { this.config.profiles = this.config.profiles.map((p, k) => k === d.k ? { ...p, width: Math.round(Math.max(40, Math.min(400, d.w0 - dx))) } : p); this.layoutStale = true; }
+      else if (d.kind === 'paneResize') { this.config.panes = this.config.panes.map((p, k) => k === d.k ? { ...p, height: Math.max(0.05, Math.min(0.6, d.h0 - dy / this.layout.height)) } : p); this.layoutStale = true; }
       else if (d.kind === 'zoom' && this.zoomBox) { this.zoomBox.x1 = e.offsetX; this.zoomBox.y1 = e.offsetY; }
       else if (d.kind === 'move') {
         // Moved by whole bar slots and whole ticks: anchors stay on bar starts and on the tick grid.
@@ -2108,12 +2129,16 @@ export class Chart {
       if (this.draft && this.draftThird) { this.draft.points[2] = this.anchorAt(e.offsetX, e.offsetY); this.dirty = true; }
       this.updateReadout();
     }
-    el(this.overlay).style.cursor = this.tool ? 'crosshair' : this.region(e.offsetX, e.offsetY) === 'axis' ? 'ns-resize' : this.region(e.offsetX, e.offsetY) === 'time' ? 'ew-resize' : this.hitDrawing(e.offsetX, e.offsetY) ? 'move' : 'default';
+    const edgeNow = this.drag ? null : this.edgeAt(e.offsetX, e.offsetY);
+    el(this.overlay).style.cursor = edgeNow ? (edgeNow.col !== undefined ? 'ew-resize' : 'ns-resize') : this.tool ? 'crosshair' : this.region(e.offsetX, e.offsetY) === 'axis' ? 'ns-resize' : this.region(e.offsetX, e.offsetY) === 'time' ? 'ew-resize' : this.hitDrawing(e.offsetX, e.offsetY) ? 'move' : 'default';
   }
   private pointerDown(e: PointerEvent) {
     this.anchor = null; // the user moves the view: a pending same-instrument anchor no longer applies
     this.overlay.setPointerCapture(e.pointerId); this.overlay.focus();
     const region = this.region(e.offsetX, e.offsetY);
+    // Column / pane edges resize them (docs/CHART.md#workspace-objects F19.02).
+    const edge = this.edgeAt(e.offsetX, e.offsetY);
+    if (edge && !this.tool) { this.drag = edge.col !== undefined ? { kind: 'colResize', k: edge.col, x: e.offsetX, y: e.offsetY, w0: this.config.profiles[edge.col].width } : { kind: 'paneResize', k: edge.pane, x: e.offsetX, y: e.offsetY, h0: this.config.panes[edge.pane!].height }; return; }
     if ((this.tool === 'zoom' as any || (e.altKey && !this.tool)) && region === 'plot') { this.zoomBox = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY }; this.drag = { kind: 'zoom', x: e.offsetX, y: e.offsetY }; return; }
     if (this.tool && region === 'plot') {
       const p = this.anchorAt(e.offsetX, e.offsetY), n = pointsNeeded(this.tool);
@@ -2136,7 +2161,7 @@ export class Chart {
       else { this.commitDraft(); this.tool = null; }
     }
     if (this.drag?.kind === 'zoom') { this.zoomTo(this.zoomBox); this.zoomBox = null; this.overlayDirty = true; if (this.tool === 'zoom' as any) { this.tool = null; this.root.dispatchEvent(new CustomEvent('chart-tool', { detail: null })); } }
-    if (this.drag?.kind === 'move' || this.drag?.unscaled) this.host.onConfig(this.config);
+    if (this.drag?.kind === 'move' || this.drag?.unscaled || this.drag?.kind === 'colResize' || this.drag?.kind === 'paneResize') this.host.onConfig(this.config);
     this.drag = null;
   }
   /** A three-point draft waiting for its third click. */
