@@ -9,7 +9,7 @@ import { pointsNeeded, channelLine, lineTickAt, fibRetracement, fibProjection, f
 import type { MarketStore, GexResult } from '../store';
 import { HeatCursor } from '../../core/heatmap.mjs';
 import { formatTick, formatVolume, toTick } from '../../core/instrument.mjs';
-import { segmentStart, exchangeClock, tradingDate } from '../../core/session.mjs';
+import { segmentStart, exchangeClock, tradingDate, rthWindow } from '../../core/session.mjs';
 import { historyEndS } from './history';
 import { vwapConfig, anchorToUs, anchorText, vwapCoverage } from '../../core/vwap.mjs';
 import { theme, rgba, rangeColor, heatLut, onTheme } from '../theme';
@@ -25,7 +25,7 @@ import { frameLoop } from '../frame';
 import { renderInfo, type RenderInfo } from '../render-info';
 import { fitScale, initialManualScale } from './scale';
 import { computeStudy, STUDYLIB, needsPriceInput } from '../../core/studylib.mjs';
-import { syncStudyPanes, libPlace, libInputUnit, libDisplayValues, deepDeltaConfig, STUDY_DEFS, isDrawn, outputStyle, studyTitle, keptStateIds, pruneInstanceCaches, chartOutputUnit } from './study-defs';
+import { syncStudyPanes, libPlace, libInputUnit, libDisplayValues, deepDeltaConfig, STUDY_DEFS, isDrawn, outputStyle, studyTitle, keptStateIds, pruneInstanceCaches, chartOutputUnit, dashPattern } from './study-defs';
 import { deepDelta } from '../../core/deepdelta.mjs';
 
 /** Input series of a study-library study from bar values (src: close/open/high/low/hl2/hlc3/ohlc4/volume/delta/trades). */
@@ -33,7 +33,7 @@ export function chartSource(bars: Bar[], src: string): (number | null)[] {
   return bars.map(b => src === 'hl2' ? (b.high + b.low) / 2 : src === 'hlc3' ? (b.high + b.low + b.close) / 3 : src === 'ohlc4' ? (b.open + b.high + b.low + b.close) / 4 : src === 'delta' ? (b.noAggressor ? null : b.delta) : (b as any)[src] ?? null);
 }
 /** Outputs of an overlay study that are not prices (drawn in no price line). */
-const NOT_PRICE = new Set(['trend', 'dir', 'slope', 'adr']);
+const NOT_PRICE = new Set(['trend', 'dir', 'slope', 'adr', 'signal', 'fill', 'count', 'gap', 'leg', 'lastLeg']);
 
 type Rect = { x: number; y: number; w: number; h: number };
 type Layout = { width: number; height: number; plot: Rect; axis: Rect; time: Rect; panes: Rect[]; stats: Rect | null; profiles: Rect[] };
@@ -821,6 +821,7 @@ export class Chart {
         { segmentOf: st.settings.endAtReset ? this.segmentOf : undefined, compare: this.config.footprint.compare, zero: this.config.footprint.zeroPolicy });
       if (st.type === 'uatracker') out[st.id] = unfinishedLevels(this.bars, st.settings.endAtReset ? this.segmentOf : undefined);
       if (st.type === 'dpoc') out[st.id] = this.dpocValues(st.id, st.settings);
+      if (st.type === 'sessmark') out[st.id] = this.sessionMarks(st.settings);
     }
     // Library studies last, each after the instance it reads (a study input, docs/STUDIES.md#chart-inputs); cycles are refused.
     const visiting = new Set<string>(), lib = (st: StudyConfig): any => {
@@ -1032,6 +1033,7 @@ export class Chart {
         if (os.show) { this.line(v, a, b, os.color, os.width, os.dash); if (st.labels !== false) this.valueLabel(v, a, b, os.color, studyTitle(st)); }
       }
       if (st.type === 'dpoc' && layer === 'over' && v) this.drawDpoc(st, v, a, b);
+      if (st.type === 'sessmark' && layer === 'under' && v) this.drawSessionMarks(st, v, a, b);
       if (st.type === 'htf' && layer === 'under' && v) this.drawHtf(st, v, a, b);
       if (st.type === 'ib' && layer === 'over' && v) {
         const r: IbResult | null = v.result, key = 'ib_' + st.id.replace(/[^a-zA-Z0-9]/g, '_');
@@ -1382,6 +1384,46 @@ export class Chart {
     if (v.val && ls.show) { step(v.val, ls); if (st.labels !== false) this.valueLabel(v.val, a, b, ls.color, 'dVAL'); }
     let k = b; while (k > 0 && v.poc[k] == null) k--;
     this.canvas.dataset['dpoc_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = JSON.stringify({ i: k, poc: v.poc[k] ?? null, vah: v.vah?.[k] ?? null, val: v.val?.[k] ?? null }); // inspection hook
+  }
+  /**
+   * Session Marker (docs/STUDIES.md#context-studies): the bars that begin a session (ETH open), the RTH open or close, a
+   * trading week or a month, by the exchange calendar (the desk's session table; no holiday calendar). A boundary is drawn
+   * before the first bar at or after it; a bar spanning one (a long bar) is marked at the next bar.
+   */
+  sessionMarks(s: Record<string, any>): { index: number; kind: string; label: string }[] {
+    const out: { index: number; kind: string; label: string }[] = [], ex = String(this.store?.inst.exchange || 'CME');
+    const dayNo = (date: string) => { const [y, m, d] = date.split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
+    let prevEth: number | null = null, date = '', prevDate = '', win: [number, number] = [0, 0], prevPart = -1;
+    this.bars.forEach((b, i) => {
+      const eth = this.sessionOf(b.start);
+      // The trading date and its RTH window: once per session (the time-zone work is per session, not per bar).
+      if (eth !== prevEth) { prevDate = date; date = tradingDate(ex, b.start / 1000); win = rthWindow(ex, b.start / 1000).map(x => x * 1000) as [number, number]; }
+      const part = b.start < win[0] ? 0 : b.start < win[1] ? 1 : 2; // before, inside, after the regular hours
+      if (i > 0) {
+        if (eth !== prevEth) {
+          const label = s.label === 'none' ? '' : s.label === 'weekday' ? ['Thu', 'Fri', 'Sat', 'Sun', 'Mon', 'Tue', 'Wed'][((dayNo(date) % 7) + 7) % 7] : date;
+          if (s.month && date.slice(0, 7) !== prevDate.slice(0, 7)) out.push({ index: i, kind: 'month', label: date.slice(0, 7) });
+          else if (s.week && Math.floor((dayNo(date) - 4) / 7) !== Math.floor((dayNo(prevDate) - 4) / 7)) out.push({ index: i, kind: 'week', label: 'week ' + date });
+          else if (s.eth) out.push({ index: i, kind: 'eth', label });
+        }
+        if (part !== prevPart && eth === prevEth && part > 0) { const k = part === 1 ? 'rthOpen' : 'rthClose'; if (s[k]) out.push({ index: i, kind: k, label: part === 1 ? 'RTH' : 'RTH close' }); }
+      }
+      prevEth = eth; prevPart = part;
+    });
+    return out;
+  }
+  private drawSessionMarks(st: StudyConfig, v: { index: number; kind: string; label: string }[], a: number, b: number) {
+    const ctx = this.ctx, t = theme(), color = st.settings.color || t.textDim, H = this.layout.plot.h, half = this.view.spacing / 2;
+    ctx.font = FONT_SMALL; ctx.textBaseline = 'top';
+    for (const m of v) {
+      if (m.index < a || m.index > b + 1) continue;
+      const x = Math.round(this.x(m.index) - half) + 0.5, strong = m.kind === 'month' || m.kind === 'week';
+      ctx.strokeStyle = rgba(color, strong ? 0.9 : m.kind === 'eth' ? 0.7 : 0.5); ctx.lineWidth = strong ? 1.5 : 1; ctx.setLineDash(dashPattern(Number(st.settings.dash), [4, 3]));
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+      if (m.label && st.labels !== false) { ctx.fillStyle = color; ctx.fillText(m.label, x + 3, 14); }
+    }
+    ctx.setLineDash([]); ctx.textBaseline = 'alphabetic';
+    this.canvas.dataset['sessmark_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = JSON.stringify(v.map(m => [m.index, m.kind])); // inspection hook
   }
   /** Per-instance resumable state the chart keeps (tests: removal drops it, docs/STUDIES.md#instances). */
   instanceStateIds() { return { vwap: [...this.vwapCaches.keys()], deepDelta: [...this.ddCaches.keys()], levels: [...this.levelCaches.keys()] }; }

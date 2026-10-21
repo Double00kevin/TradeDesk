@@ -222,6 +222,8 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       { label: 'Add VWAP configuration', submenu: ([['session', 'Session VWAP + envelopes'], ['week', 'Weekly VWAP'], ['month', 'Monthly VWAP'], ['minutes', 'Rolling VWAP 30 minutes'], ['orders', 'Rolling VWAP 500 aggressive orders']] as [string, string][]).map(([mode, label]) => ({ label, action: () => {
         const added = addStudy(c.studies, 'vwapx', 'vwapx-' + crypto.randomUUID()), st = added[added.length - 1]; st.settings = { ...st.settings, mode, value: mode === 'orders' ? 500 : 30 }; apply({ studies: added });
       } })).concat([{ label: 'Anchored VWAP: click a bar…', action: () => setTool('avwap') }]) },
+      { label: 'Add context study', submenu: ([['sessmark', 'Session Marker'], ['lib:swing', 'Swing Point'], ['lib:gaps', 'Gap Detector (session gap)'], ['lib:fvg', 'FVG Identifier'], ['lib:divergence', 'Divergence Detector'], ['lib:volswing', 'Volume Swing'], ['tapespeed', 'Speed of Tape'], ['tapespeedi', 'Speed of Tape (Instant)']] as [string, string][])
+        .map(([type, label]) => ({ label, action: () => apply({ studies: addStudy(c.studies, type, type.replace(':', '-') + '-' + crypto.randomUUID()) }) })) },
       { label: 'Add Dynamic POC (developing POC / value area)', action: () => { apply({ studies: addStudy(c.studies, 'dpoc', 'dpoc-' + crypto.randomUUID()) }); } },
       { separator: true },
       { label: 'Initial Balance', checked: c.studies.some(s => s.type === 'ib' && s.enabled), action: () => apply({ studies: toggleStudy(c, 'ib', !c.studies.some(s => s.type === 'ib' && s.enabled), { session: 'rth', minutes: 60, extend: true, color: '' }) }) },

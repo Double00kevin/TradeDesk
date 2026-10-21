@@ -13,7 +13,8 @@
 
 export const STUDYLIB_VERSION = 3; // 2: tape-input VWAP configurations (vwapx); 3: step 5 variants (docs/STUDIES.md#variants) and context studies (#context-studies)
 import { vwapConfig, anchorToUs, parseAnchor } from './vwap.mjs';
-import { tradingDate, sessionFor, localToUtc } from './session.mjs';
+import { tradingDate, sessionFor, localToUtc, rthWindow } from './session.mjs';
+import { FLAG } from './tape.mjs';
 
 // ---- primitives (null-tolerant) -----------------------------------------------------------------
 
@@ -325,6 +326,33 @@ export const STUDYLIB = {
       }
       return { adr, up, down };
     } },
+  // ---- context studies (F08.09; docs/STUDIES.md#context-studies; our implementations of the conventional definitions) ----
+  swing: { label: 'Swing Point (confirmed and provisional swing highs / lows)', place: 'overlay', input: 'bars', steps: true,
+    outputs: [['high', 'Last confirmed swing high'], ['low', 'Last confirmed swing low'], ['provHigh', 'Provisional swing high'], ['provLow', 'Provisional swing low']],
+    params: { left: P(1, 50, 3, true), right: P(1, 50, 3, true) }, warmup: p => p.left + p.right,
+    compute: ({ bars, p }) => swingPoints(bars, p.left, p.right) },
+  gaps: { label: 'Gap Detector (session opening gap and its fill)', place: 'overlay', input: 'bars', steps: true,
+    outputs: [['gap', 'Gap (open − prior close)'], ['priorClose', 'Prior close (gap reference)'], ['open', 'Session open'], ['fill', 'Filled (1) or not (0)']],
+    params: { basis: O(['eth', 'rth'], 'eth'), minTicks: P(0, 100000, 0, true) }, warmup: () => 0,
+    compute: ({ bars, p, sessionOf, exchange }) => sessionGaps(bars, p, sessionOf, exchange) },
+  fvg: { label: 'FVG Identifier (three-bar fair value gaps)', place: 'overlay', input: 'bars', steps: true,
+    outputs: [['bullTop', 'Newest open bullish gap — top'], ['bullBottom', 'Newest open bullish gap — bottom'], ['bearTop', 'Newest open bearish gap — top'], ['bearBottom', 'Newest open bearish gap — bottom'], ['count', 'Open gaps (count)']],
+    params: { minTicks: P(0, 100000, 0, true), maxAge: P(1, 5000, 500, true) }, warmup: () => 2,
+    compute: ({ bars, p }) => fairValueGaps(bars, p.minTicks, p.maxAge) },
+  divergence: { label: 'Divergence Detector (price swings against an oscillator)', place: 'overlay', input: 'bars',
+    outputs: [['signal', 'Signal at confirmation (+1 bullish, −1 bearish, ±2 hidden)']],
+    params: { osc: O(['rsi', 'macd', 'cci', 'momentum'], 'rsi'), length: P(1, 500, 14, true), left: P(1, 50, 3, true), right: P(1, 50, 3, true), maxBars: P(2, 1000, 60, true), hidden: P(0, 1, 1, true) },
+    warmup: p => p.length + p.left + p.right,
+    compute: ({ bars, p }) => divergences(bars, p) },
+  volswing: { label: 'Volume Swing (volume of each Zig Zag leg)', place: 'pane', input: 'bars',
+    outputs: [['leg', 'Current leg volume (provisional)'], ['lastLeg', 'Last confirmed leg volume']], params: { mode: O(['percent', 'ticks'], 'percent'), percent: P(0.01, 50, 0.1), reversal: P(1, 100000, 20, true) }, warmup: () => 0,
+    compute: ({ bars, p }) => volumeSwings(bars, p.mode === 'percent' ? ext => ext * p.percent / 100 : p.reversal) },
+  tapespeed: { label: 'Speed of Tape (prints and contracts per second)', place: 'pane', input: 'tape', chart: true,
+    outputs: [['prints', 'Prints per second'], ['volume', 'Contracts per second']], params: { window: P(1, 3600, 60, true) }, warmup: () => 0,
+    compute: ({ bars, p, tape }) => tapeSpeed(bars, tape, p.window) },
+  tapespeedi: { label: 'Speed of Tape (Instant)', place: 'pane', input: 'tape', chart: true,
+    outputs: [['prints', 'Prints per second'], ['volume', 'Contracts per second']], params: { window: P(1, 60, 3, true) }, warmup: () => 0,
+    compute: ({ bars, p, tape }) => tapeSpeed(bars, tape, p.window) },
   // Rolling / anchored / session VWAP with one envelope, for rules and alerts (charts use their own
   // 'vwapx' study with three envelopes; same calculation, src/core/vwap.mjs). Input: the trade tape
   // (every print once), so it is unknown on history bars and wherever no tape is given.
@@ -347,9 +375,9 @@ export const STUDYLIB = {
 export const VARIANT_PARAMS = { ma: ['offset'], bollinger: ['maType', 'sample'], rsi: ['smoothing'], macd: ['oscType', 'signalType'], regchannel: ['width'], atr: ['smoothing'],
   keltner: ['maType', 'bands'], stochastic: ['smoothType'], supertrend: ['atrSmoothing'], stdiff: ['atrSmoothing'], zigzag: ['mode', 'percent'], pivots: ['period'], pml: ['time', 'grow'], adr: ['period'] };
 /** Outputs with no price unit (oscillators, percentages, volume-based or ±1 states). Every other output is in ticks. */
-const UNITLESS = new Set(['rsi.*', 'roc.*', 'kst.*', 'icycle.*', 'stochastic.*', 'williams.*', 'cci.*', 'adx.*', 'aroon.*', 'aroonosc.*', 'chaikin.*', 'psar.trend', 'supertrend.trend', 'zigzag.dir']);
+const UNITLESS = new Set(['gaps.fill', 'fvg.count', 'divergence.*', 'volswing.*', 'tapespeed.*', 'tapespeedi.*', 'rsi.*', 'roc.*', 'kst.*', 'icycle.*', 'stochastic.*', 'williams.*', 'cci.*', 'adx.*', 'aroon.*', 'aroonosc.*', 'chaikin.*', 'psar.trend', 'supertrend.trend', 'zigzag.dir']);
 /** Outputs that are a price distance (a difference of prices), in ticks — not a price level. */
-const DISTANCE = new Set(['vwapx.sd', 'stdev.sd', 'macd.macd', 'macd.signal', 'macd.hist', 'momentum.mom', 'linreg.slope', 'atr.atr', 'ao.ao', 'stdiff.diff', 'adr.adr']);
+const DISTANCE = new Set(['gaps.gap', 'vwapx.sd', 'stdev.sd', 'macd.macd', 'macd.signal', 'macd.hist', 'momentum.mom', 'linreg.slope', 'atr.atr', 'ao.ao', 'stdiff.diff', 'adr.adr']);
 /**
  * Units (docs/STUDIES.md#units): 'level' a price in ticks; 'distance' a price difference in ticks;
  * 'volume' contracts (volume, buy/sell volume, delta); 'count' trades or aggressive orders;
@@ -431,6 +459,151 @@ function zigzag(bars, rev) {
     last[i] = lastPivot; dir[i] = d === 0 ? null : d; extreme[i] = d === 1 ? hi : d === -1 ? lo : null;
   });
   return { last, dir, extreme, _pivots: pivots };
+}
+/**
+ * Swing points (docs/STUDIES.md#context-studies): bar j is a swing high when its high is strictly above the highs of the
+ * `left` bars before it and of the `right` bars after it (a tie is no swing); confirmed at bar j + right, and only known
+ * from then. Provisional: the newest bar among the last `right` that is above its `left` bars and every bar since — it can
+ * still be withdrawn by a higher high, so it is reported as provisional, never as a swing. Lows mirror.
+ * Outputs at bar i: the last swing high / low confirmed by bar i, and the provisional ones at i.
+ */
+function swingPoints(bars, L, R) {
+  const n = bars.length, high = nulls(n), low = nulls(n), provHigh = nulls(n), provLow = nulls(n), marks = [];
+  let lastH = null, lastL = null;
+  const isPivot = (j, get, upto, sign) => { const v = get(bars[j]); for (let k = j - L; k < j; k++) if (!(sign * (v - get(bars[k])) > 0)) return false; for (let k = j + 1; k <= upto; k++) if (!(sign * (v - get(bars[k])) > 0)) return false; return true; };
+  const H = b => b.high, Lo = b => b.low;
+  const provisional = (i, get, sign) => { for (let c = i; c > i - R && c >= L; c--) if (isPivot(c, get, i, sign)) return c; return -1; };
+  for (let i = 0; i < n; i++) {
+    const j = i - R;
+    if (j >= L) {
+      if (isPivot(j, H, i, 1)) { lastH = bars[j].high; marks.push({ index: j, tick: lastH, kind: 'high', confirmed: true, known: i, label: '' }); }
+      if (isPivot(j, Lo, i, -1)) { lastL = bars[j].low; marks.push({ index: j, tick: lastL, kind: 'low', confirmed: true, known: i, label: '' }); }
+    }
+    high[i] = lastH; low[i] = lastL;
+    const ph = provisional(i, H, 1), pl = provisional(i, Lo, -1);
+    provHigh[i] = ph >= 0 ? bars[ph].high : null; provLow[i] = pl >= 0 ? bars[pl].low : null;
+  }
+  if (n) { // the provisional swings at the newest bar (drawn hollow; not history)
+    const ph = provisional(n - 1, H, 1), pl = provisional(n - 1, Lo, -1);
+    if (ph >= 0) marks.push({ index: ph, tick: bars[ph].high, kind: 'high', confirmed: false, known: n - 1, label: '?' });
+    if (pl >= 0) marks.push({ index: pl, tick: bars[pl].low, kind: 'low', confirmed: false, known: n - 1, label: '?' });
+  }
+  return { high, low, provHigh, provLow, _marks: marks };
+}
+/**
+ * Session opening gaps (docs/STUDIES.md#context-studies): at each session's first bar (basis eth: the chart's sessions;
+ * rth: the first bar starting in each trading date's regular hours), gap = open − the prior session's close (rth: the
+ * prior date's last regular-hours bar's close). A gap of at least `minTicks` is a zone between the prior close and the
+ * open; it is filled once a bar of the same session (the opening bar included) trades back to the prior close (up gap:
+ * low ≤ prior close; down gap: high ≥ it). Values hold for the session; fill is 1 or 0 (a gap below minTicks is filled).
+ */
+function sessionGaps(bars, p, sessionOf, exchange) {
+  const n = bars.length, gap = nulls(n), prior = nulls(n), open = nulls(n), fill = nulls(n), zones = [];
+  let prevS, lastClose = null, cur = null, rth = null;
+  const start = (b, i, key) => { if (cur) lastClose = cur.close; cur = { from: i, open: b.open, prior: lastClose, close: b.close, filledAt: null, key, zone: null }; };
+  bars.forEach((b, i) => {
+    const s = sessionOf(b.start);
+    if (p.basis === 'rth') {
+      if (s !== prevS || !rth) rth = rthWindow(exchange || 'CME', b.start / 1000).map(x => x * 1000);
+      const inside = b.start >= rth[0] && b.start < rth[1] && b.trades !== 0;
+      if (inside && (!cur || cur.key !== rth[0])) start(b, i, rth[0]);
+      if (inside) cur.close = b.close; else if (cur && cur.key === rth[0]) { /* after the close: the session's gap stays as it was */ }
+    } else if (b.trades !== 0) { if (!cur || cur.key !== s) start(b, i, s); cur.close = b.close; }
+    prevS = s;
+    if (!cur || cur.prior == null) return;
+    const up = cur.open > cur.prior, size = Math.abs(cur.open - cur.prior);
+    if (cur.filledAt == null && b.trades !== 0 && (p.basis !== 'rth' || cur.key === rth[0]) && (up ? b.low <= cur.prior : b.high >= cur.prior) && size > 0) cur.filledAt = i;
+    gap[i] = cur.open - cur.prior; prior[i] = cur.prior; open[i] = cur.open; fill[i] = size < p.minTicks || size === 0 || cur.filledAt != null ? 1 : 0;
+    if (!cur.zone && size >= p.minTicks && size > 0) { cur.zone = { from: cur.from, to: null, top: Math.max(cur.open, cur.prior), bottom: Math.min(cur.open, cur.prior), kind: up ? 'up' : 'down', filled: false, known: cur.from, label: 'gap ' + (up ? '+' : '') + (cur.open - cur.prior) + 't' }; zones.push(cur.zone); }
+    if (cur.zone) { cur.zone.to = cur.filledAt ?? i; cur.zone.filled = cur.filledAt != null; }
+  });
+  return { gap, priorClose: prior, open, fill, _zones: zones };
+}
+/**
+ * Fair value gaps (three bars): bullish at bar i when low[i] > high[i − 2] by at least `minTicks` (0: any gap) — the zone
+ * high[i − 2] … low[i]; bearish when high[i] < low[i − 2] likewise — the zone high[i] … low[i − 2]. Known at bar i. A zone is filled when a
+ * later bar trades through it entirely (bullish: low ≤ its bottom; bearish: high ≥ its top) and dropped after `maxAge`
+ * bars. Outputs: the newest open zone of each side, and the number of open zones.
+ */
+function fairValueGaps(bars, minTicks, maxAge) {
+  const n = bars.length, out = { bullTop: nulls(n), bullBottom: nulls(n), bearTop: nulls(n), bearBottom: nulls(n), count: nulls(n) }, zones = [];
+  let open = [];
+  for (let i = 0; i < n; i++) {
+    const b = bars[i];
+    for (const z of open) if ((z.kind === 'bull' && b.low <= z.bottom) || (z.kind === 'bear' && b.high >= z.top)) { z.to = i; z.filled = true; }
+    for (const z of open) if (z.to == null && i - z.known >= maxAge) z.to = i;
+    open = open.filter(z => z.to == null);
+    if (i >= 2) {
+      const a = bars[i - 2];
+      if (b.low - a.high > 0 && b.low - a.high >= minTicks) { const z = { from: i - 1, to: null, top: b.low, bottom: a.high, kind: 'bull', filled: false, known: i, label: '' }; zones.push(z); open.push(z); }
+      else if (a.low - b.high > 0 && a.low - b.high >= minTicks) { const z = { from: i - 1, to: null, top: a.low, bottom: b.high, kind: 'bear', filled: false, known: i, label: '' }; zones.push(z); open.push(z); }
+    }
+    const bull = open.filter(z => z.kind === 'bull').pop(), bear = open.filter(z => z.kind === 'bear').pop();
+    out.bullTop[i] = bull?.top ?? null; out.bullBottom[i] = bull?.bottom ?? null; out.bearTop[i] = bear?.top ?? null; out.bearBottom[i] = bear?.bottom ?? null; out.count[i] = open.length;
+  }
+  return { ...out, _zones: zones };
+}
+/**
+ * Divergences between price swings (swingPoints with left / right bars) and an oscillator (RSI of closes, MACD
+ * histogram 12/26/9, CCI or Momentum of closes; `length`). When a swing low is confirmed and the previous confirmed swing
+ * low is at most `maxBars` earlier: a lower price low with a higher oscillator value is a regular bullish divergence (+1);
+ * a higher price low with a lower oscillator value a hidden bullish one (+2, with `hidden` 1). Highs mirror: −1 regular
+ * bearish, −2 hidden bearish. The signal is at the confirmation bar (pivot + right), never earlier; 0 elsewhere once the
+ * swings can be judged.
+ */
+function divergences(bars, p) {
+  const n = bars.length, closes = bars.map(b => b.close), signal = nulls(n), marks = [];
+  const osc = p.osc === 'macd' ? STUDYLIB.macd.compute({ x: closes, p: { fast: 12, slow: 26, signal: 9, oscType: 'ema', signalType: 'ema' } }).hist
+    : p.osc === 'cci' ? STUDYLIB.cci.compute({ bars, p: { length: p.length } }).cci
+    : p.osc === 'momentum' ? lagged(closes, p.length).map(v => v && v[0] - v[1])
+    : STUDYLIB.rsi.compute({ x: closes, p: { length: p.length, smoothing: 'wilder' } }).rsi;
+  const piv = swingPoints(bars, p.left, p.right)._marks.filter(m => m.confirmed);
+  for (let i = p.left + p.right; i < n; i++) signal[i] = 0;
+  let prevHigh = null, prevLow = null;
+  for (const m of piv) {
+    const j = m.index, at = m.known, prev = m.kind === 'high' ? prevHigh : prevLow;
+    if (prev && j - prev.index <= p.maxBars && osc[j] != null && osc[prev.index] != null) {
+      const dp = m.tick - prev.tick, dosc = osc[j] - osc[prev.index];
+      const s = m.kind === 'low' ? (dp < 0 && dosc > 0 ? 1 : p.hidden && dp > 0 && dosc < 0 ? 2 : 0) : (dp > 0 && dosc < 0 ? -1 : p.hidden && dp < 0 && dosc > 0 ? -2 : 0);
+      if (s && !signal[at]) { signal[at] = s; marks.push({ index: j, tick: m.tick, kind: s > 0 ? 'low' : 'high', confirmed: true, known: at, label: { 1: 'bull div', 2: 'hidden bull', '-1': 'bear div', '-2': 'hidden bear' }[s] }); }
+    }
+    if (m.kind === 'high') prevHigh = m; else prevLow = m;
+  }
+  return { signal, _marks: marks };
+}
+/**
+ * Volume per Zig Zag leg (zigzag, confirmed swings): the bars after one confirmed swing's bar up to and including the next
+ * confirmed swing's bar make a leg. At bar i: the volume of the bars after the last confirmed swing through i (the current
+ * leg — provisional: once the next swing is confirmed the bars after it belong to the following leg) and the volume of
+ * the last completed leg. Contracts (classed unit-free, like the Chaikin line).
+ */
+function volumeSwings(bars, rev) {
+  const z = zigzag(bars, rev), n = bars.length, leg = nulls(n), lastLeg = nulls(n), cum = []; let c = 0;
+  for (let i = 0; i < n; i++) { c += bars[i].volume || 0; cum.push(c); }
+  const sum = (a, b) => b < a ? 0 : cum[b] - (a > 0 ? cum[a - 1] : 0); // bars a..b
+  let k = 0, last = null, prev = null;
+  for (let i = 0; i < n; i++) {
+    while (k < z._pivots.length && z._pivots[k].confirmedAt <= i) { prev = last; last = z._pivots[k]; k++; }
+    if (last) { leg[i] = sum(last.index + 1, i); if (prev) lastLeg[i] = sum(prev.index + 1, last.index); }
+  }
+  return { leg, lastLeg };
+}
+/**
+ * Speed of tape: prints and contracts per second over the `window` seconds ending at each bar's last print (trades with
+ * time in (t − W, t]). Unknown on bars without tape rows (history) and while the desk holds no trade from before the
+ * window (it would understate the speed). Cancelled prints count for nothing. The Instant variant is a short window.
+ */
+function tapeSpeed(bars, tape, window) {
+  const n = bars.length, prints = nulls(n), volume = nulls(n); if (!tape || !tape.length) return { prints, volume };
+  const W = window * 1e6; let first = -1; for (let i = 0; i < tape.length; i++) if (!(tape.flags[i] & FLAG.CANCELLED)) { first = i; break; }
+  if (first < 0) return { prints, volume };
+  bars.forEach((b, i) => {
+    if (!(b.last >= 0) || b.last >= tape.length) return;
+    const t = tape.time[b.last]; if (tape.time[first] > t - W) return; // the window reaches before the first trade held
+    let c = 0, v = 0; for (let k = b.last; k >= 0 && tape.time[k] > t - W; k--) { if (tape.flags[k] & FLAG.CANCELLED) continue; c++; v += tape.size[k]; }
+    prints[i] = c / window; volume[i] = v / window;
+  });
+  return { prints, volume };
 }
 /** 'HH:MM' → minutes after midnight, or null (00:00–23:59). */
 export function clockMinutes(text) { const m = /^(\d{1,2}):(\d{2})$/.exec(String(text ?? '').trim()); if (!m) return null; const h = +m[1], mi = +m[2]; return h < 24 && mi < 60 ? h * 60 + mi : null; }

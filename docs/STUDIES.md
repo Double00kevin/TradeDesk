@@ -232,6 +232,29 @@ The chart study "Deep Delta" (several per chart, own lower pane) and the DOM's D
 - **Study of a study, or of a calculation:** `in` (any numeric node). This is validated as a tree, so it cannot form a cycle. Rule references refuse cycles.
 - **Not built:** order-book (MBO) derived inputs. The desk has MBO data for some sources, but no input contract for it yet. These remain open and are not offered.
 
+<a id="context-studies"></a>
+## Context studies (F08.09; `src/core/studylib.mjs` — our implementations of the conventional definitions)
+
+Library studies (charts, Pattern Builder rules, backtests and study alerts share them), except Session Marker (chart only). Every value at bar *i* uses bars ≤ *i*; a signal that needs later bars appears only at the bar that confirms it (tests: hand-worked values, every library study on every prefix, `desk-replay-causal`).
+
+| Study | Definition | Confirmed vs provisional |
+|---|---|---|
+| Swing Point (`swing`; left 3, right 3) | Bar *j* is a swing high when its high is strictly above the highs of the *left* bars before and the *right* bars after it (a tie is no swing); lows mirror. Outputs: last confirmed swing high / low; provisional high / low. | Confirmed at *j + right* and drawn only from then (filled triangle). Provisional: the newest bar above its *left* bars and every bar since (fewer than *right* so far); it can be withdrawn by a higher high (hollow "?" at the newest bar). Rules read the confirmed outputs unless they choose the provisional ones. |
+| Gap Detector (`gaps`; basis ETH or RTH, minimum 0 ticks) | At each session's first bar (RTH: the first bar starting in each trading date's regular hours) gap = open − the prior session's close (RTH: the prior date's last regular-hours bar). A gap above the minimum is a zone between them, filled when a bar of the same session trades back to the prior close (up: low ≤ it; down: high ≥ it). Outputs: gap (ticks), prior close, open, filled 0/1. | Known at the opening bar; fill from the bar that fills it. Session table only (no holiday calendar). |
+| FVG Identifier (`fvg`; minimum 0 ticks, kept 500 bars) | Bullish at bar *i* when low[*i*] > high[*i* − 2] (zone high[*i* − 2] … low[*i*]); bearish when high[*i*] < low[*i* − 2]. Filled when a later bar trades through the whole zone; dropped after the age limit. Outputs: newest open bullish / bearish zone top and bottom; open zones. | Known at the third bar. |
+| Divergence Detector (`divergence`; RSI 14 of closes, MACD histogram 12/26/9, CCI or Momentum; swings 3/3; at most 60 bars apart; hidden on) | At each confirmed swing low compared with the previous confirmed swing low: lower price low with a higher oscillator value = regular bullish (+1); higher low with a lower oscillator = hidden bullish (+2). Highs mirror (−1, −2). | The signal is at the confirmation bar (swing bar + right), 0 elsewhere; it is never placed back on the swing bar's own time in rules. Marked at the swing on the chart. |
+| Volume Swing (`volswing`; Zig Zag reversal 0.1 % or ticks) | Bars after one confirmed Zig Zag swing up to and including the next make a leg. Outputs: current leg volume (provisional — when the next swing is confirmed the bars after it move to the following leg) and the last completed leg's volume. Contracts (classed unit-free like the Chaikin line). | Last leg: confirmed. Current leg: provisional. |
+| Speed of Tape (`tapespeed`, window 60 s) and Speed of Tape (Instant) (`tapespeedi`, 3 s) | Prints per second and contracts per second over the window ending at each bar's last print (times in (t − W, t]). | Unknown on history bars and while the desk holds no trade from before the window. |
+| Session Marker (chart `sessmark`) | Vertical lines before the first bar of each session (ETH open), RTH open, RTH close, trading week (Monday–Sunday by trading date) or month, labelled with the trading date or weekday; style and colour per instance. | The exchange session table; no holiday / early-close calendar. |
+
+**Still BLOCKED — each needs Kevin's definition (no published formula; question to answer first):**
+- *Confluence Identifier*: which levels count (which studies and sessions), how close is "together" (ticks or % of ATR), and how many must coincide?
+- *Auction Gap Tracker*: is an "auction gap" a gap between sessions' value areas, an untraded price range between bars, or TPO single prints — and when is it closed?
+- *Shift Candle*: what makes a bar a "shift" — a delta sign flip, a close beyond the prior bar's range, a volume multiple, or a combination?
+- *Session Imbalance*: which imbalance (bid / ask volume per price, stacked counts, delta) summed over which part of the session, against what threshold?
+- *Volume/Delta Sprint*: volume or delta over how many seconds, compared with which baseline (average of the last N windows, or a fixed size)?
+- *Absolute Levels* (vendor study; PARTIAL via session levels) and *Important Levels* (PARTIAL): which levels and which carry-over rules?
+
 <a id="alert-conditions"></a>
 ## Alert conditions on drawings and studies (F08.08; `src/core/conditions.mjs`, server `server/desk/alerts.mjs`)
 
@@ -476,4 +499,4 @@ Data flags, shown in the cell (⚠ / *) and the hover, never silently dropped: *
 
 ## Not in this library (tracked in PROJECT)
 
-Auction/context studies, proprietary models (V-Tracker, Effort, Wall, IVB and others), rolling/anchored VWAP, filtered delta and the profile/TPO families are tracked as their own PROJECT rows.
+The BLOCKED context studies above, proprietary models (V-Tracker, Effort, Wall, IVB and others) and the profile/TPO families are tracked as their own PROJECT rows.

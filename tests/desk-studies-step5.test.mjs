@@ -349,3 +349,67 @@ test('Deep Delta magnitude bands and bars grouped, by hand; chart, DOM settings 
   // The vendor's "Order" unit (resting-order quantities): the tape carries no order ids or resting sizes — refused.
   assert.match(validateRule(rule({ k: 'cmp', op: '>', a: { ...dd(1), p: { mode: 'ranges', input: 'order', ranges: bands } }, b: { k: 'num', v: 0 } })).errors.map(e => e.message).join(), /"Order" execution unit/);
 });
+
+// ---- F08.09 context studies ---------------------------------------------------------------------------------------------
+
+const hl = (rows, extra = {}) => rows.map(([h, l, c, v], i) => ({ start: i * 60e6, open: c ?? l, high: h, low: l, close: c ?? l, volume: v ?? 1, trades: 1, ...extra }));
+
+test('Swing Point by hand: confirmed only after the right bars, provisional meanwhile; ties are no swing', () => {
+  // Highs 10 12 11 13 12 12 14 · lows 8 9 9 10 11 10 12 (left 1, right 1).
+  const b = [[10, 8], [12, 9], [11, 9], [13, 10], [12, 11], [12, 10], [14, 12]].map(([h, l], i) => ({ start: i, open: l, high: h, low: l, close: l, volume: 1, trades: 1 }));
+  const s = lib('swing', b, { left: 1, right: 1 });
+  // High 12 (bar 1) confirmed at bar 2; 13 (bar 3) at bar 4; 12 = 12 at bars 4–5 is no swing. Low 10 (bar 5) at bar 6; 9 = 9 is none.
+  assert.deepEqual([s.high, s.low], [[_, _, 12, 12, 13, 13, 13], [_, _, _, _, _, _, 10]]);
+  // Provisional: a bar above (below) its left bar with no right bar yet.
+  assert.deepEqual([s.provHigh, s.provLow], [[_, 12, _, 13, _, _, 14], [_, _, _, _, _, 10, _]]);
+  assert.deepEqual(s._marks.filter(m => m.confirmed).map(m => [m.index, m.kind, m.known]), [[1, 'high', 2], [3, 'high', 4], [5, 'low', 6]]);
+  assert.deepEqual(s._marks.filter(m => !m.confirmed).map(m => [m.index, m.kind]), [[6, 'high']], 'the newest bar is a provisional high, drawn hollow');
+});
+
+test('Gap Detector by hand (session gaps and their fill), FVG Identifier (three-bar gaps, fill), Volume Swing, Divergence', () => {
+  const sessionOf = start => Math.floor(start / 1e9);
+  const ses = [[1, 100, 102, 99, 101], [1, 101, 103, 100, 102], [2, 106, 107, 105, 106], [2, 106, 106, 101, 103], [3, 103, 104, 102, 104]].map(([s, o, h, l, c], i) => ({ start: s * 1e9 + i, open: o, high: h, low: l, close: c, volume: 1, trades: 1 }));
+  // Session 2 opens 106 over session 1's close 102: +4, filled at bar 3 (low 101 ≤ 102). Session 3 opens at 103 = prior close: 0 (filled).
+  const g = lib('gaps', ses, {}, { sessionOf });
+  assert.deepEqual([g.gap, g.priorClose, g.open, g.fill], [[_, _, 4, 4, 0], [_, _, 102, 102, 103], [_, _, 106, 106, 103], [_, _, 0, 1, 1]]);
+  assert.deepEqual(g._zones.map(z => [z.from, z.to, z.top, z.bottom, z.kind, z.filled]), [[2, 3, 106, 102, 'up', true]]);
+  assert.deepEqual(lib('gaps', ses, { minTicks: 5 }, { sessionOf }).fill, [_, _, 1, 1, 1], 'below the minimum: no gap zone');
+  // FVG: (10,8) (14,11) (16,12): low 12 > high 10 two bars back → bullish 10–12 at bar 2; bar 4's low 9 fills it.
+  // … (12,10) (11,9) (8,6): high 8 < low 10 two bars back → bearish 8–10 at bar 7.
+  const f = lib('fvg', hl([[10, 8], [14, 11], [16, 12], [13, 11], [12, 9], [12, 10], [11, 9], [8, 6]]), {});
+  assert.deepEqual([f.bullTop, f.bullBottom, f.bearTop, f.bearBottom, f.count], [[_, _, 12, 12, _, _, _, _], [_, _, 10, 10, _, _, _, _], [_, _, _, _, _, _, _, 10], [_, _, _, _, _, _, _, 8], [0, 0, 1, 1, 0, 0, 0, 1]]);
+  assert.deepEqual(f._zones.map(z => [z.from, z.to, z.kind, z.filled, z.known]), [[1, 4, 'bull', true, 2], [6, null, 'bear', false, 7]]);
+  // Volume Swing (Zig Zag 3 ticks) on (10,9) (12,11) (13,12) (11,9) (10,8) (12,11), volumes 1–6: swings low 9 @0 (known 1), high 13 @2 (3), low 8 @4 (5).
+  const vs = lib('volswing', hl([[10, 9, 9, 1], [12, 11, 11, 2], [13, 12, 12, 3], [11, 9, 9, 4], [10, 8, 8, 5], [12, 11, 11, 6]]), { mode: 'ticks', reversal: 3 });
+  assert.deepEqual([vs.leg, vs.lastLeg], [[_, 2, 5, 4, 9, 6], [_, _, _, 5, 5, 9]]);
+  // Divergence (momentum 1, swings 1/1): lows 10 8 9 7 9, closes 11 8 10 9 10: swing lows 8 (bar 1) and 7 (bar 3, known at 4);
+  // momentum −3 then −1: a lower low with a higher oscillator → regular bullish +1 at bar 4, never before.
+  const db = [[12, 10, 11], [9, 8, 8], [11, 9, 10], [10, 7, 9], [11, 9, 10]].map(([h, l, c], i) => ({ start: i, open: c, high: h, low: l, close: c, volume: 1, trades: 1 }));
+  const dv = lib('divergence', db, { osc: 'momentum', length: 1, left: 1, right: 1 });
+  assert.deepEqual(dv.signal, [_, _, 0, 0, 1]); assert.deepEqual(dv._marks.map(m => [m.index, m.label, m.known]), [[3, 'bull div', 4]]);
+  assert.deepEqual(lib('divergence', db.slice(0, 4), { osc: 'momentum', length: 1, left: 1, right: 1 }).signal, [_, _, 0, 0], 'no signal before the swing is confirmed');
+});
+
+test('Speed of Tape: prints and contracts per second over the window; unknown until the tape covers it; cancelled prints excluded', () => {
+  const tape = new Tape(8);
+  for (const [s, size, flags] of [[0, 1], [1, 2], [2, 3], [3, 4], [10, 5], [11, 6], [11, 100, FLAG.CANCELLED]]) tape.push(T0 + s * 1e6, 100, size, 1, flags ?? 0);
+  // Window 5 s at 00:03 reaches before the first print (00:00) → unknown; at 00:11: prints at 10 and 11 → 2 / 5 = 0.4 per second, 11 / 5 = 2.2 contracts.
+  const r = computeStudy('tapespeed', [{ start: T0, first: 0, last: 3 }, { start: T0 + 5e6, first: 4, last: 6 }], { p: { window: 5 }, tape });
+  assert.deepEqual([r.prints, r.volume], [[_, 0.4], [_, 2.2]]);
+  assert.deepEqual(computeStudy('tapespeedi', [{ start: T0, first: -1, last: -1, history: true }], { tape }).prints, [_], 'history bars: unknown');
+  assert.ok(sd.STUDY_DEFS.tapespeed && !sd.STUDY_DEFS['lib:tapespeed'], 'drawn as its own chart type');
+});
+
+test('Session Marker on the chart: ETH open, RTH open / close by the exchange calendar; context studies are rule inputs', async () => {
+  // 08:00 CDT (before the RTH open) · 09:00 (regular hours) · 15:00 (after the 15:00 close) · 16:00 · 18:00 CDT (the session trading for Oct 8).
+  const { c } = await chartOf([[-3600, 100, 1, 1], [0, 101, 1, 1], [6 * 3600, 102, 1, 1], [7 * 3600, 103, 1, 1], [9 * 3600, 104, 1, 1]], {
+    studies: [{ id: 'm', type: 'sessmark', enabled: true, settings: { ...sd.STUDY_DEFS.sessmark.defaults } }, { id: 'm2', type: 'sessmark', enabled: true, settings: { ...sd.STUDY_DEFS.sessmark.defaults, rthClose: true, label: 'weekday' } }] });
+  try {
+    c.view.rightIndex = c.bars.length - 1; redraw(c);
+    assert.deepEqual(c.studyValues().m.map(x => [x.index, x.kind, x.label]), [[1, 'rthOpen', 'RTH'], [4, 'eth', '2026-10-08']]);
+    assert.deepEqual(c.studyValues().m2.map(x => [x.index, x.kind, x.label]), [[1, 'rthOpen', 'RTH'], [2, 'rthClose', 'RTH close'], [4, 'eth', 'Thu']]);
+  } finally { c.dispose(); }
+  const { validateRule, PATTERN_VERSION } = await import('../src/core/pattern.mjs');
+  for (const [s, out] of [['fvg', 'count'], ['swing', 'high'], ['gaps', 'gap'], ['divergence', 'signal'], ['volswing', 'lastLeg']])
+    assert.deepEqual(validateRule({ version: PATTERN_VERSION, name: 'x', trigger: 'every', expr: { k: 'cmp', op: '>', a: { k: 'study', s, p: {}, out, off: 0 }, b: { k: 'num', v: 0 } } }).errors, [], s);
+});

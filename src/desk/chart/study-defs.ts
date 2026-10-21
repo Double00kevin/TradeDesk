@@ -19,6 +19,7 @@ export const STUDY_COLORS: [string, string][] = [['', 'Theme default'], ['#29b6f
 export const VWAP_PERIODS: [string, string][] = [['session', 'Session (resets at each session / RTH segment)'], ['week', 'Weekly (from the first trade of each trading week)'], ['month', 'Monthly (from the first trade of each month)'], ['anchored', 'Anchored (from a chosen time; or the chart\'s anchor tool / right-click a bar)'], ['seconds', 'Rolling — seconds'], ['minutes', 'Rolling — minutes'], ['orders', 'Rolling — aggressive orders']];
 export const HTF_PERIODS: [string, string][] = [['900', '15 minutes'], ['1800', '30 minutes'], ['3600', '1 hour'], ['7200', '2 hours'], ['14400', '4 hours'], ['86400', 'Trading session (day)']];
 
+export const DASHES: [string, string][] = [['0', 'Solid'], ['1', 'Dashed'], ['2', 'Dotted']];
 export const STUDY_DEFS: Record<string, StudyDef> = {
   ema: { label: 'Exponential moving average', multiple: true, defaults: { length: 20, color: '' },
     fields: [{ key: 'length', label: 'Length (bars)', type: 'number', min: 1, max: 1000, step: 1 }, { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS }],
@@ -121,6 +122,13 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
       { key: 'vaPercent', label: 'Value area (% of volume)', type: 'number', min: 50, max: 95, step: 1 },
       { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS }],
     describe: s => 'Dynamic POC' + (s.va ? ' + VA ' + s.vaPercent + '%' : '') },
+  sessmark: { label: 'Session Marker — session, RTH, week and month boundaries (exchange calendar)', multiple: true,
+    defaults: { eth: true, rthOpen: true, rthClose: false, week: false, month: false, label: 'date', color: '', dash: 1 },
+    fields: [{ key: 'eth', label: 'Session (ETH) open', type: 'toggle' }, { key: 'rthOpen', label: 'RTH open', type: 'toggle' }, { key: 'rthClose', label: 'RTH close', type: 'toggle' },
+      { key: 'week', label: 'Start of each trading week', type: 'toggle' }, { key: 'month', label: 'Start of each month', type: 'toggle' },
+      { key: 'label', label: 'Label', type: 'select', options: [['date', 'Trading date'], ['weekday', 'Weekday'], ['none', 'None']] },
+      { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS }, { key: 'dash', label: 'Line', type: 'select', options: DASHES }],
+    describe: s => 'Session Marker' + [s.eth && 'ETH', s.rthOpen && 'RTH open', s.rthClose && 'RTH close', s.week && 'week', s.month && 'month'].filter(Boolean).map(x => ' · ' + x).join('') },
   session: { label: 'Session levels', multiple: false, defaults: { prior: true, current: true },
     fields: [{ key: 'prior', label: 'Prior session high / low / close', type: 'toggle' }, { key: 'current', label: 'Current session open / high / low', type: 'toggle' }],
     describe: () => 'Session levels' },
@@ -140,7 +148,7 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
 export const CHART_SOURCES: [string, string][] = [['close', 'Close'], ['open', 'Open'], ['high', 'High'], ['low', 'Low'], ['hl2', 'Median (H+L)/2'], ['hlc3', 'Typical (H+L+C)/3'], ['ohlc4', 'Average (O+H+L+C)/4'], ['volume', 'Volume'], ['delta', 'Delta'], ['trades', 'Trades'], ['orders', 'Aggressive orders']];
 // Every study-library study (src/core/studylib.mjs; the same definitions Pattern Builder uses) as a chart study type 'lib:<id>'.
 for (const [id, d] of Object.entries(STUDYLIB) as [string, any][]) {
-  if (d.input === 'tape') continue; // tape-input studies have their own chart study (VWAP: 'vwapx', three envelopes)
+  if (d.input === 'tape' && !d.chart) continue; // tape-input studies have their own chart study (VWAP: 'vwapx', three envelopes); Speed of Tape is drawn as its own type
   const defaults: Record<string, any> = { place: d.place, color: '' }, fields: StudyField[] = [];
   const variants: string[] = (VARIANT_PARAMS as any)[id] || [];
   for (const [k, spec] of Object.entries(d.params) as [string, any][]) {
@@ -153,7 +161,7 @@ for (const [id, d] of Object.entries(STUDYLIB) as [string, any][]) {
   if (d.steps) { defaults.lastSessions = 0; fields.push({ key: 'lastSessions', label: 'Draw only the newest N sessions (0 = all; display only)', type: 'number', min: 0, max: 500, step: 1, variant: true }); }
   if (d.input === 'series') { defaults.src = d.defaultSrc || 'close'; fields.push({ key: 'src', label: d.priceOnly ? 'Input (prices only)' : 'Input', type: 'select', options: d.priceOnly ? CHART_SOURCES.filter(([k]) => (SOURCE_UNITS as any)[k] === 'level') : CHART_SOURCES }); }
   fields.push({ key: 'place', label: 'Show (a study of volume, counts or other non-price input is always in a lower pane)', type: 'select', options: [['overlay', 'On the price chart'], ['pane', 'In a lower pane']] }, { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS });
-  STUDY_DEFS['lib:' + id] = { label: d.label, multiple: true, defaults, fields,
+  STUDY_DEFS[d.input === 'tape' ? id : 'lib:' + id] = { label: d.label, multiple: true, defaults, fields,
     describe: st => d.label + ' ' + Object.keys(d.params).map(k => st[k] ?? '').filter((v: any) => v !== '').join(' ') + (d.input === 'series' && st.src && st.src !== (d.defaultSrc || 'close') ? ' of ' + st.src : '') };
 }
 /** The study-library id of a chart study type: 'lib:<id>', or a tape study drawn as its own chart type (STUDYLIB flag `chart`). */
@@ -318,7 +326,6 @@ export function studyFormFields(type: string) {
 
 /** Per-output drawing style: colour ('' = the study's / theme's colour), width (px), dash (0 solid, 1 dashed, 2 dotted), shown. */
 export type OutputStyle = { color?: string; width?: number; dash?: number; show?: boolean };
-export const DASHES: [string, string][] = [['0', 'Solid'], ['1', 'Dashed'], ['2', 'Dotted']];
 /** Canvas dash pattern for a dash setting. */
 export const dashPattern = (d: number | undefined, fallback: number[] = []) => d === 1 ? [6, 3] : d === 2 ? [2, 3] : d === 0 ? [] : fallback;
 /** Whether an instance is computed (on) and whether it is drawn (on and not hidden). */
