@@ -27,12 +27,52 @@ export function barsCsv(bars: Bar[], a: number, b: number, o: { tickSize: number
   return rows.join('\n') + '\n';
 }
 
-/** The chart image with its caption strip: a new canvas of the chart's size plus 22 px (device pixels scaled by dpr). */
+/**
+ * The caption broken into lines no wider than `maxWidth` (October 21 fix 7: one line was cut at the chart's width and the
+ * user's note was lost). Lines break between the caption's parts (" · "); a part wider than a line breaks between words, and a
+ * word wider than a line between characters. Every part and word is kept, in order; a line that ends between two parts
+ * ends with "·".
+ */
+export function captionLines(caption: string, maxWidth: number, measure: (text: string) => number): string[] {
+  const fits = (t: string) => measure(t) <= maxWidth, lines: string[] = [];
+  let line = '';
+  const push = (piece: string, sep: string) => {
+    if (!line) { line = piece; return; }
+    if (fits(line + sep + piece)) { line += sep + piece; return; }
+    lines.push(line + (sep.trim() ? sep.trimEnd() : '')); line = piece;
+  };
+  // Characters of a word too wide for any line.
+  const pieceOut = (word: string, sep: string) => {
+    if (fits(word) || word.length <= 1) { push(word, sep); return; }
+    let chunk = '';
+    for (const ch of word) { if (chunk && !fits(chunk + ch)) { push(chunk, sep); sep = ''; chunk = ch; } else chunk += ch; }
+    if (chunk) push(chunk, sep);
+  };
+  caption.split(' · ').forEach((part, k) => {
+    const sep = k ? ' · ' : '';
+    if (fits(part) || !part.includes(' ')) { pieceOut(part, sep); return; }
+    part.split(' ').forEach((w, j) => pieceOut(w, j ? ' ' : sep));
+  });
+  if (line) lines.push(line);
+  return lines;
+}
+
+/**
+ * The chart image with its caption strip: a new canvas of the chart's width and its height plus the strip (device pixels
+ * scaled by dpr). The strip grows with the caption's lines (16 px per line + 6 px), so every part, the note included, is in
+ * the image; one line keeps the earlier 22 px strip.
+ */
 export function composeImage(doc: Document, canvas: HTMLCanvasElement, caption: string, colors: { bg: string; text: string }, dpr: number): HTMLCanvasElement {
-  const out = doc.createElement('canvas') as HTMLCanvasElement, strip = Math.round(22 * dpr);
-  out.width = canvas.width; out.height = canvas.height + strip;
+  const out = doc.createElement('canvas') as HTMLCanvasElement, pad = Math.round(6 * dpr), lineH = Math.round(16 * dpr), font = Math.round(11 * dpr) + 'px "Segoe UI", system-ui, sans-serif';
+  const probe = out.getContext('2d'); if (!probe) return canvas;
+  probe.font = font;
+  const lines = captionLines(caption, Math.max(1, canvas.width - 2 * pad), t => probe.measureText(t).width);
+  const strip = lines.length <= 1 ? Math.round(22 * dpr) : lines.length * lineH + pad;
+  out.width = canvas.width; out.height = canvas.height + strip; // resizing resets the context's state
   const g = out.getContext('2d'); if (!g) return canvas;
   g.fillStyle = colors.bg; g.fillRect(0, 0, out.width, out.height); g.drawImage(canvas, 0, 0);
-  g.fillStyle = colors.text; g.font = Math.round(11 * dpr) + 'px "Segoe UI", system-ui, sans-serif'; g.textBaseline = 'middle'; g.fillText(caption, Math.round(6 * dpr), canvas.height + strip / 2);
+  g.fillStyle = colors.text; g.font = font; g.textBaseline = 'middle';
+  if (lines.length <= 1) g.fillText(lines[0] ?? '', pad, canvas.height + strip / 2);
+  else lines.forEach((l, i) => g.fillText(l, pad, canvas.height + Math.round(pad / 2) + i * lineH + lineH / 2));
   return out;
 }

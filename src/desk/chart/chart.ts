@@ -86,9 +86,10 @@ export class Chart {
   inspect(i: number): BarInspection | null {
     const s = this.store, bar = this.bars[i]; if (!s || !bar) return null;
     const spec = this.config.spec, state = barState(spec, this.bars, i, this.clock(), String(s.inst.exchange || 'CME'));
+    // Time bars: durationUs is the period (labelled so); the statistics grid's duration (bar start to last print) is inspectBar's spanUs.
     const duration = bar.history ? null : spec.kind === 'time' ? this.barDuration(i) : bar.trades ? bar.end - bar.start : null;
     return inspectBar({ bar, index: i, market: s.id.split('|')[1] || s.id, spec: specLabel(spec), state, tape: s.tape, tickSize: s.inst.tickSize, decimals: s.inst.priceDecimals ?? 2, replayClockUs: s.replayAt?.clockUs ?? null,
-      durationUs: duration, studies: this.studiesAt(i), threshold: typeof this.config.bubbles.threshold === 'number' ? this.config.bubbles.threshold : null, periodBars: spec.kind === 'period' });
+      durationUs: duration, durationIsPeriod: !bar.history && spec.kind === 'time', studies: this.studiesAt(i), threshold: typeof this.config.bubbles.threshold === 'number' ? this.config.bubbles.threshold : null, periodBars: spec.kind === 'period' });
   }
   /** The chart's line-study values at bar i: moving averages and VWAPs as prices, library studies in their display units. */
   studiesAt(i: number): StudyAt[] {
@@ -140,34 +141,51 @@ export class Chart {
   setStore(store: MarketStore | null, opts: { keepView?: boolean } = {}) {
     const keep = !!opts.keepView;
     this.keepSpacing = keep;
-    this.anchor = keep && !this.view.follow && this.bars.length ? this.timeAnchor() : keep ? this.anchor : null;
+    // A right-edge time still waiting for its history (an earlier retarget) is kept: the bars now drawn may not hold it yet.
+    this.anchor = !keep ? null : this.anchor ?? this.wanted ?? (!this.view.follow && this.bars.length ? this.timeAnchor() : null);
+    if (!keep) this.wanted = null;
     this.store = store; this.scaleReady = false; this.seenResets = -1; this.history = []; this.historyKey = '';
     if (!keep) this.view.follow = true;
     this.rebuild();
   }
   /** Same-instrument retarget: the time at the right edge (bar start) and the offset from that bar, kept until the new data holds it. */
   private anchor: { t: number; d: number } | null = null; private keepSpacing = false; private historySettled = true;
+  /**
+   * A right-edge time that was placed only approximately (the bars held no bar starting at it: history not covering it yet).
+   * Used again when more history arrives (e.g. a reopened replay asks for history twice: its seed's session, then the first
+   * print's), until the user moves the view (userView) or it is placed exactly.
+   */
+  private wanted: { t: number; d: number } | null = null;
+  /** The user moved the view horizontally: kept right-edge times no longer apply. */
+  private userView() { this.anchor = null; this.wanted = null; }
   private timeAnchor() { const i = Math.max(0, Math.min(this.bars.length - 1, Math.floor(this.view.rightIndex))); return { t: this.bars[i].start, d: this.view.rightIndex - i }; }
   /** Place the kept right-edge time in the rebuilt bars. Final once the bars reach back to it (or no more history comes). */
   private placeAnchor(historyPending: boolean) {
-    const a = this.anchor; if (!a || !this.bars.length || this.view.follow) { if (this.view.follow) this.anchor = null; return; }
+    const a = this.anchor; if (!a || !this.bars.length || this.view.follow) { if (this.view.follow) this.userView(); return; }
     let lo = 0, hi = this.bars.length - 1; // last bar starting at or before the anchor time
-    if (this.bars[0].start > a.t) { this.view.rightIndex = a.d; if (!historyPending) this.anchor = null; this.dirty = true; return; }
+    if (this.bars[0].start > a.t) { this.view.rightIndex = a.d; if (!historyPending) { this.anchor = null; this.wanted = a; } this.dirty = true; return; }
     while (lo < hi) { const m = (lo + hi + 1) >> 1; if (this.bars[m].start <= a.t) lo = m; else hi = m - 1; }
-    this.view.rightIndex = lo + a.d; this.anchor = null; this.dirty = true;
+    this.view.rightIndex = lo + a.d; this.anchor = null; this.wanted = this.bars[lo].start === a.t ? null : a; this.dirty = true;
   }
   setConfig(patch: Partial<ChartConfig>) {
     if (patch.spec) patch = { ...patch, spec: readSpec(patch.spec) ?? this.config.spec }; // a typed / saved spec as this build reads it (docs/CHART.md#bars)
     const specChanged = patch.spec && JSON.stringify(patch.spec) !== JSON.stringify(this.config.spec);
-    const historyChanged = (['historyPrecision', 'periodDays', 'historyDays'] as const).some(k => patch[k] !== undefined && patch[k] !== this.config[k]);
+    // Only the settings in this bar type's history request (docs/CHART.md#bars): intraday days for time bars, period days for
+    // day / week / month bars (the desk's case: "History days" 10 → 3 on 1D re-requested the same daily window).
+    const kind = (patch.spec ?? this.config.spec).kind, windowKeys = ['historyPrecision', kind === 'period' ? 'periodDays' : 'historyDays'] as const;
+    const historyChanged = windowKeys.some(k => patch[k] !== undefined && patch[k] !== this.config[k]);
     this.config = { ...this.config, ...patch }; readChartView(this.config);
-    if (historyChanged && !specChanged) { this.history = []; this.historyKey = ''; this.combine(); this.requestHistory(); }
+    // Another history window (docs/CHART.md#navigation "History arriving or replaced"): requested once; the view keeps
+    // following, or keeps the time at its right edge while the bars are replaced.
+    if (historyChanged && !specChanged) { this.holdView(); this.history = []; this.historyKey = ''; this.combine(); this.requestHistory(); this.placeView(); }
     if (patch.tpo) this.config.tpo = readTpoSettings(patch.tpo).settings; // a template or caller may carry an older/malformed value
     if (patch.footprint) this.config.footprint = readFootprintSettings(patch.footprint).settings; // likewise: older templates lack the newer footprint fields
     if (patch.sessionMode !== undefined || patch.sessionWindow !== undefined) { const r = readReset(this.config.sessionMode, this.config.sessionWindow); this.config.sessionMode = r.mode; this.config.sessionWindow = r.window; }
     if (patch.autoScale === false && this.scaleReady) this.rememberScale(); // turned off: the current view is the manual one
     if (patch.autoScale === true) this.config.scaleView = undefined;
-    if (specChanged) { this.history = []; this.historyKey = ''; this.rebuild(); this.view.follow = true; }
+    // Another bar type: rebuilt from the tape, following, and its history requested again (docs/CHART.md#bars, October 21
+    // fix 1 — before, the history of the new bar type was only requested on a store reset or a new session).
+    if (specChanged) { this.history = []; this.historyKey = ''; this.rebuild(); this.view.follow = true; this.userView(); this.requestHistory(); }
     // Panes, profile columns and the stats grid change the layout even when the size does not.
     if (patch.studies) this.config.panes = syncStudyPanes(this.config.panes, this.config.studies); // a study-library study shown in a pane gets its own pane
     if (patch.panes || patch.profiles || patch.stats || patch.studies) this.layoutStale = true;
@@ -178,6 +196,9 @@ export class Chart {
     this.builder = new BarBuilder(this.config.spec, this.store?.sessionStart || 0, String(this.store?.inst?.exchange || 'CME'));
     this.seenVersion = -1; this.cache = {}; this.dirty = true;
     this.levelCaches.clear(); this.layoutGeom = []; this.layoutDrawn.clear(); // owned by the bars being replaced (another instrument, a snapshot after corrections, another bar type)
+    // The bars are the new builder's (none yet) and the history kept: the previous store's or bar type's bars are not drawn,
+    // nor used to place a kept right-edge time, while the new tape is still empty (October 21, investigation 8).
+    this.combine();
   }
   private syncData() {
     const s = this.store; if (!s?.ready) return false;
@@ -206,7 +227,7 @@ export class Chart {
     this.cache.sessionProfile = undefined; this.cache.studies = undefined; this.cache.sessionStats = undefined; this.cache.resetProfile = undefined;
   }
   private requestHistory() {
-    const s = this.store, spec = this.config.spec; if (!s || this.config.historyPrecision === 'tick') return; // tick precision: the tape only (docs/CHART.md#bars)
+    const s = this.store, spec = this.config.spec; if (!s?.ready || this.config.historyPrecision === 'tick') return; // tick precision: the tape only (docs/CHART.md#bars); not ready: the first reset asks
     if (spec.kind !== 'time' && spec.kind !== 'period') return;
     const seconds = spec.kind === 'period' ? 86400 : spec.seconds, days = spec.kind === 'period' ? this.config.periodDays : this.config.historyDays;
     if (days <= 0 || (seconds % 60 !== 0 && seconds < 86400)) return;
@@ -221,10 +242,18 @@ export class Chart {
       if (this.historyKey !== key || !this.store) return;
       this.history = spec.kind === 'period' ? periodHistoryBars(rows, this.store.inst.tickSize, spec.unit, spec.count, String(this.store.inst.exchange || 'CME'))
         : historyBars(rows, this.store.inst.tickSize, seconds, this.store.sessionStart);
-      const before = this.bars.length; this.combine(); this.historySettled = true;
-      if (this.anchor) this.placeAnchor(false); else this.view.rightIndex += this.bars.length - before;
-      this.dirty = true;
-    }).catch(() => { if (this.historyKey === key) { this.historySettled = true; if (this.anchor) this.placeAnchor(false); } /* history optional */ });
+      // Following: the newest bar at the right margin; otherwise the time at the right edge stays there (October 21 fixes 2
+      // and 8 — before, the view moved by the change in the bar count, past the data or towards the newest bars).
+      this.holdView(); this.combine(); this.historySettled = true; this.placeView();
+    }).catch(() => { if (this.historyKey === key) { this.historySettled = true; this.placeView(); } /* history optional */ });
+  }
+  /** A view that does not follow keeps the time at its right edge across a change of the bars (placed by placeView). */
+  private holdView() { if (!this.view.follow && !this.anchor) this.anchor = this.wanted ?? (this.bars.length ? this.timeAnchor() : null); }
+  /** Following: the newest bar at the right margin; else the kept right-edge time (final unless history is still due). */
+  private placeView() {
+    if (this.view.follow) { this.anchor = null; this.view.rightIndex = this.bars.length - 1 + this.marginBars(); }
+    else if (this.anchor) this.placeAnchor(this.historyKey !== '' && !this.historySettled);
+    this.dirty = true;
   }
 
   // ---- geometry ------------------------------------------------------------------------------
@@ -2037,7 +2066,9 @@ export class Chart {
     const pct = prev ? ((bar.close - prev.close) / prev.close * 100) : 0;
     const t = theme(), up = bar.close >= bar.open;
     this.readout.dataset.barStart = String(bar.start); this.readout.dataset.barEnd = String(bar.end); // inspection hook (browser checks): the bar the readout describes
-    const delta = bar.noAggressor ? '<b>—</b>' : `<b style="color:${bar.delta >= 0 ? t.candleUp : t.candleDown}">${bar.delta >= 0 ? '+' : ''}${formatVolume(bar.delta)}</b>`;
+    // Unknown sides read "—", never +0 (docs/CHART.md#bars); a mixed bar whose history part has no sides names its tape part's delta on hover.
+    const tp = bar.mixed && bar.noAggressor && bar.tapePart && !bar.tapePart.noAggressor ? bar.tapePart : null, sgn = (v: number) => (v >= 0 ? '+' : '') + formatVolume(v);
+    const delta = bar.noAggressor ? `<b class="chart-delta-unknown" title="${tp ? 'unknown: the history part has no aggressor sides; tape part Δ ' + sgn(tp.buy - tp.sell) + ' of ' + formatVolume(tp.volume) : 'unknown: no aggressor sides'}">—</b>` : `<b style="color:${bar.delta >= 0 ? t.candleUp : t.candleDown}">${sgn(bar.delta)}</b>`;
     this.readout.innerHTML = `<span>O <b>${f(bar.open)}</b></span><span>H <b>${f(bar.high)}</b></span><span>L <b>${f(bar.low)}</b></span><span>C <b style="color:${up ? t.candleUp : t.candleDown}">${f(bar.close)}</b></span><span>%<b>${pct.toFixed(2)}%</b></span><span>ΣV <b>${formatVolume(bar.volume)}</b></span><span>ΔV ${delta}</span><span class="dim">${this.timeLabel(bar.start, 1)} ${tradingDate(s.inst.exchange, bar.start / 1000)}</span>${barQuality(bar)}`
       + this.markerSpans(i).map(([cls, text]) => `<span class="${cls}">${text}</span>`).join('');
   }
@@ -2107,7 +2138,7 @@ export class Chart {
     if (d) {
       const dx = e.offsetX - d.x, dy = e.offsetY - d.y;
       if (d.kind === 'pan') {
-        this.view.rightIndex = d.right - dx / this.view.spacing; if (Math.abs(dx) > 2) this.view.follow = false;
+        this.view.rightIndex = d.right - dx / this.view.spacing; if (Math.abs(dx) > 2) { this.view.follow = false; this.userView(); }
         // A clearly vertical drag pans the price too: with auto scale on it turns auto scale off (docs/CHART.md#navigation).
         if (this.config.autoScale && Math.abs(dy) > 24 && Math.abs(dy) > 2 * Math.abs(dx)) { this.manualScale(); d.top = this.view.top - dy / this.view.tickPx; d.unscaled = true; }
         if (!this.config.autoScale) { this.view.top = d.top + dy / this.view.tickPx; this.rememberScale(); }
@@ -2196,7 +2227,7 @@ export class Chart {
     if (!box || Math.abs(box.x1 - box.x0) < 4) return;
     const W = this.layout.plot.w, i0 = (Math.min(box.x0, box.x1) - this.x(0)) / this.view.spacing, i1 = (Math.max(box.x0, box.x1) - this.x(0)) / this.view.spacing;
     const right = i1, count = Math.max(1, i1 - i0);
-    this.view.spacing = Math.max(1, Math.min(400, W / count)); this.view.rightIndex = right - this.view.spacing / 2 / this.view.spacing; this.view.follow = false;
+    this.view.spacing = Math.max(1, Math.min(400, W / count)); this.view.rightIndex = right - this.view.spacing / 2 / this.view.spacing; this.view.follow = false; this.userView();
     if (Math.abs(box.y1 - box.y0) >= 8) {
       const hi = this.tickAt(Math.min(box.y0, box.y1)), lo = this.tickAt(Math.max(box.y0, box.y1));
       this.manualScale(); this.view.tickPx = Math.max(0.05, Math.min(200, this.layout.plot.h / Math.max(1e-9, hi - lo))); this.view.top = hi; this.rememberScale(); this.host.onConfig(this.config);
@@ -2250,12 +2281,13 @@ export class Chart {
     if (e.ctrlKey || region === 'axis') {
       this.config.autoScale = false; const anchor = this.tickAt(e.offsetY), factor = Math.exp(-e.deltaY / 400);
       this.view.tickPx = Math.max(0.05, Math.min(200, this.view.tickPx * factor)); this.view.top = anchor + e.offsetY / this.view.tickPx; this.rememberScale();
-    } else if (e.shiftKey) { this.view.rightIndex += e.deltaY / this.view.spacing * 0.5; this.view.follow = false; }
+    } else if (e.shiftKey) { this.view.rightIndex += e.deltaY / this.view.spacing * 0.5; this.view.follow = false; this.userView(); }
     else {
       const anchorIndex = this.view.rightIndex - (this.layout.plot.w - this.view.spacing / 2 - e.offsetX) / this.view.spacing;
       this.view.spacing = Math.max(1, Math.min(400, this.view.spacing * Math.exp(-e.deltaY / 500)));
       this.view.rightIndex = anchorIndex + (this.layout.plot.w - this.view.spacing / 2 - e.offsetX) / this.view.spacing;
       if (this.view.rightIndex >= this.bars.length - 1) this.view.follow = true;
+      this.userView(); // the user's view now
     }
     this.dirty = true;
   }
@@ -2283,6 +2315,7 @@ export class Chart {
   /** View actions of this chart (docs/CHART.md#navigation). false: not a view action (the panel handles it). */
   runAction(action: string): boolean {
     const v = this.view, page = Math.max(1, Math.floor(this.layout.plot.w / v.spacing));
+    if (/^(pan|page)(Left|Right)$/.test(action)) this.userView(); // a horizontal move by the user replaces a kept right-edge time
     switch (action) {
       case 'panLeft': v.rightIndex -= 5; v.follow = false; break;
       case 'panRight': v.rightIndex += 5; break;
@@ -2302,8 +2335,8 @@ export class Chart {
   /** Auto scale off, keeping the current view (a vertical pan or zoom by the user). */
   private manualScale() { if (this.config.autoScale) { this.config.autoScale = false; this.rememberScale(); } }
   /** Every bar in the plot (at least 1 px each), newest at the right margin, following. */
-  fitAll() { const n = Math.max(1, this.bars.length); this.view.spacing = Math.max(1, Math.min(400, (this.layout.plot.w - this.config.rightMargin) / n)); this.view.rightIndex = this.bars.length - 1 + this.marginBars(); this.view.follow = true; this.dirty = true; }
-  setFollow(on: boolean) { this.view.follow = on; if (on) this.view.rightIndex = this.bars.length - 1 + this.marginBars(); this.dirty = true; }
+  fitAll() { const n = Math.max(1, this.bars.length); this.view.spacing = Math.max(1, Math.min(400, (this.layout.plot.w - this.config.rightMargin) / n)); this.view.rightIndex = this.bars.length - 1 + this.marginBars(); this.view.follow = true; this.dirty = true; this.userView(); }
+  setFollow(on: boolean) { this.view.follow = on; if (on) this.view.rightIndex = this.bars.length - 1 + this.marginBars(); this.dirty = true; this.userView(); }
   /** Selected drawing: ↑/↓ one tick (Shift ten), ←/→ one bar duration (docs/CHART.md#drawings). true when handled. */
   private nudgeSelected(e: KeyboardEvent): boolean {
     const d = this.config.drawings.find(x => x.id === this.selected); if (!d || d.locked) return false;
@@ -2319,8 +2352,8 @@ export class Chart {
   /** Right margin is configured in pixels so it stays sensible at any zoom. */
   private marginBars() { return Math.max(0.6, this.config.rightMargin / this.view.spacing); }
   /** Fit the footprint: wide bars and readable rows. */
-  fitFootprint() { this.view.spacing = 96; this.view.rightIndex = this.bars.length - 1 + this.marginBars(); this.view.follow = true; this.dirty = true; }
-  scrollToLatest() { this.view.follow = true; this.view.rightIndex = this.bars.length - 1 + this.marginBars(); this.dirty = true; }
+  fitFootprint() { this.view.spacing = 96; this.view.rightIndex = this.bars.length - 1 + this.marginBars(); this.view.follow = true; this.dirty = true; this.userView(); }
+  scrollToLatest() { this.view.follow = true; this.view.rightIndex = this.bars.length - 1 + this.marginBars(); this.dirty = true; this.userView(); }
   setCrosshairTime(time: number | null, at?: CrosshairAt) {
     const tick = at && at.key === this.instKey() ? at.tick : null; // the price only between charts of the same instrument
     if (time === this.linkedTime && tick === this.linkedTick) return; this.linkedTime = time; this.linkedTick = tick; this.overlay.dataset.linkedTick = tick == null ? '' : String(tick); this.overlay.dataset.linkedTime = time == null ? '' : String(time); this.overlayDirty = true; }
