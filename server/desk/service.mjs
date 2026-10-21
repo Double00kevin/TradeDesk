@@ -10,7 +10,9 @@ import { randomUUID } from 'node:crypto';
 import { serialize, deserialize } from 'node:v8';
 import { gzip, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import { Market } from './market.mjs';
+import { Market, MERGE_PIECES_FROM } from './market.mjs';
+import { captureSnapshot, largeSnapshot } from './snapshot-text.mjs';
+import { fairTurn } from './turns.mjs';
 import { BridgeProcess } from './bridge.mjs';
 import { Simulator } from './simulator.mjs';
 import { Recorder, ReadTrace, verifyReadIdentity, rangeCoverage, hourIndex } from './recorder.mjs';
@@ -125,6 +127,7 @@ export class DeskService {
     this.closingReplays = new Set(); // Close work still running (pending checkpoint write, saved-entry and checkpoint removal)
     this.timers = []; this.recorder = null;
     this.stallWatch = new StallWatch(); // event-loop stalls over 2 s → server.log, with what was running (started by start())
+    this.snapshotJobs = new Set(); // snapshots being built in pieces (sendSnapshot)
     for (const [name, source] of this.sources) source.onLine(line => this.handle(name, line));
     this.gex = new GexService(this);
     this.patterns = new PatternStore(runtime);
@@ -289,7 +292,7 @@ export class DeskService {
       case 'BARE': if (request) this.finish(name, line[1], request.rows, line[3]); return;
       case 'HTE': {
         const market = this.markets.get(name + '|' + line[2]);
-        if (market) { const end = this.stallWatch.begin(name + ' history merge ' + market.key); try { const inserted = market.mergeHistory(line[1], line[3]); market.historyRows = inserted; } finally { end(); } this.resnapshot(market); } // that request's window only
+        if (market) { if (market.mergeQueue) market.mergeQueue.push({ name, line }); else this.mergeLive(name, market, line[1], line[3]); } // that request's window only
         this.recorder?.write(name, line);
         if (request) this.finish(name, line[1], { rp: line[3] }, line[3]);
         return;
@@ -298,11 +301,49 @@ export class DeskService {
     const key = typeof line[1] === 'string' ? line[1] : null; if (!key) return;
     const market = this.markets.get(name + '|' + key);
     if (!market) { if (this.gex.handle(key, line)) this.recorder?.write(name, line); return; }
+    if (market.mergeQueue) market.mergeQueue.push({ name, line }); // a history merge is running in pieces: applied after it, in order
+    else this.applyLine(name, market, line);
+    this.recorder?.write(name, line);
+  }
+  /** A source line for one live market (handle). */
+  applyLine(name, market, line) {
+    const type = line[0];
+    if (type === 'HTE') return this.mergeLive(name, market, line[1], line[3]);
     if (type === 'QI') this.bookImageResult(market, line);
     market.apply(line);
     if (type === 'TX' || type === 'TR') this.resnapshot(market); // rows the windows already hold changed
     if (type === 'GAP') void this.recover(name, market);
-    this.recorder?.write(name, line);
+  }
+  /**
+   * Merge a live market's history request `request` (HTE result rp, or 'abandoned'). A large merge (MERGE_PIECES_FROM)
+   * runs in pieces with event-loop turns between them (October 21: a 1.4 M-row MNQ back-fill held the event loop for
+   * 5.9 s on the desk, 8 s offline, and the bridge stops after 20 s without the hub's heartbeat). Meanwhile everything
+   * else for this market — its lines, window opens, abandoned requests — waits in `market.mergeQueue` and is applied
+   * after the merge in arrival order, so the result is what an immediate merge gives (and what a replay of the
+   * recording gives: the recorder writes every line as it arrives).
+   */
+  mergeLive(name, market, request, rp) {
+    const label = name + ' history merge ' + market.key, abandoned = rp === 'abandoned';
+    if (market.mergeSize(request) < MERGE_PIECES_FROM) {
+      const end = this.stallWatch.begin(label);
+      try { if (abandoned) market.abandonHistory(request); else market.historyRows = market.mergeHistory(request, rp); } finally { end(); }
+      this.resnapshot(market); return;
+    }
+    if (!market.mergeQueue) { market.mergeQueue = []; market.mergeQueueAt = 0; }
+    const end = this.stallWatch.begin(label);
+    market.merging = market.mergeHistoryAsync(request, rp).then(inserted => { if (!abandoned) market.historyRows = inserted; }, e => console.error('[desk] ' + label + ' failed: ' + (e?.stack || e)))
+      .finally(() => { end(); market.merging = null; this.resnapshot(market); this.drainMergeQueue(market); });
+  }
+  /** Apply what waited during a merge, in order (20,000 items per event-loop turn); stops when an item starts another merge. */
+  drainMergeQueue(market) {
+    const queue = market.mergeQueue; if (!queue) return;
+    for (let n = 0; market.mergeQueueAt < queue.length; n++) {
+      if (market.merging) return; // a queued HTE started another merge; it drains again when done
+      if (n === 20000) { setImmediate(() => this.drainMergeQueue(market)); return; }
+      const item = queue[market.mergeQueueAt++];
+      try { if (item.run) item.run(); else this.applyLine(item.name, market, item.line); } catch (e) { console.error('[desk] ' + market.key + ' line after a history merge failed: ' + (e?.stack || e)); }
+    }
+    if (!market.merging) { market.mergeQueue = null; market.mergeQueueAt = 0; }
   }
   /**
    * A market-by-price image (QI) refused by the source — a non-zero rp with no rows — is kept on the live market
@@ -412,7 +453,8 @@ export class DeskService {
    */
   openHistoryWindow(name, market, reason, fromSeconds, id) {
     market.sawHistoryMarker = true; // live: windows are explicit, rows of finished requests are not re-opened
-    market.openHistoryWindow(market.tape.length, id);
+    if (market.mergeQueue) market.mergeQueue.push({ run: () => market.openHistoryWindow(market.tape.length, id) }); // at its place in the line order (see mergeLive)
+    else market.openHistoryWindow(market.tape.length, id);
     this.recorder?.write(name, ['HTO', market.key, reason, fromSeconds, id]);
   }
   /**
@@ -421,9 +463,13 @@ export class DeskService {
    * replay closes the window at the same point. (An HTE with an error code already closed it.)
    */
   abandonHistory(name, market, id, error) {
+    if (market.mergeQueue) { market.mergeQueue.push({ run: () => this.abandonHistoryNow(name, market, id, error) }); return; } // after the running merge, in order (see mergeLive)
+    this.abandonHistoryNow(name, market, id, error);
+  }
+  abandonHistoryNow(name, market, id, error) {
     if (!market.historyWindows.has(id)) return;
     this.recorder?.write(name, ['HTF', market.key, id, String(error?.message || error || 'failed')]);
-    market.abandonHistory(id); this.resnapshot(market);
+    this.mergeLive(name, market, id, 'abandoned');
   }
   async addInstrument(id, options = {}) {
     if (!/^(rithmic|sim|schwab)\|[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(id)) throw Error('Invalid instrument id');
@@ -468,7 +514,9 @@ export class DeskService {
           if (!market) throw Error('Unknown market');
           client.watching.add(m.id);
           let set = this.watchers.get(m.id); if (!set) this.watchers.set(m.id, set = new Set()); set.add(client);
-          client.send(this.snapshotMessage(market, m.id));
+          while (market.mergeQueue) await (market.merging || fairTurn()); // a history merge in pieces: the snapshot follows it, as it followed a merge at once
+          if (client.holding?.has(m.id)) client.stale.add(m.id); // a snapshot is being built for it: a fresh one follows
+          else await this.sendSnapshot(client, market, m.id);
           return reply({ ok: true });
         }
         case 'unwatch': client.watching.delete(m.id); this.watchers.get(m.id)?.delete(client); return reply({ ok: true });
@@ -587,7 +635,32 @@ export class DeskService {
    * the message carries was available at that position. Live markets: nothing.
    */
   availability(market) { return market.replayPosition ? { at: market.replayPosition() } : {}; }
-  snapshotMessage(market, id = market.id) { return { t: 'snapshot', id, source: market.source, ...market.snapshot(), bookRefused: market.bookRefused ?? null, ...this.availability(market) }; }
+  snapshotMessage(market, id = market.id, parts = null) { return { t: 'snapshot', id, source: market.source, ...market.snapshot(parts), bookRefused: market.bookRefused ?? null, ...this.availability(market) }; }
+  /**
+   * Send `market`'s snapshot to client `c` (as `id`). A large one (largeSnapshot: a full day's tape) is captured now and its
+   * JSON built in pieces with event-loop turns between them (snapshot-text.mjs); the market's ticks for this client wait
+   * meanwhile and follow it, so the client receives what it would have received at once. Returns a promise then.
+   */
+  sendSnapshot(c, market, id = market.id) {
+    const end = this.stallWatch.begin('snapshot ' + id);
+    if (!largeSnapshot(market)) { try { c.send(this.snapshotMessage(market, id)); } finally { end(); } return null; }
+    const capture = () => captureSnapshot(market, parts => this.snapshotMessage(market, id, parts));
+    let steps; try { steps = capture(); } catch (e) { end(); throw e; }
+    const held = []; (c.holding ??= new Map()).set(id, held);
+    const job = (async () => {
+      let r;
+      while (true) {
+        do { const start = performance.now(); do r = steps.next(); while (!r.done && performance.now() - start < 30); if (!r.done) await fairTurn(); } while (!r.done);
+        if (r.value) break;
+        held.length = 0; steps = capture(); // a trade correction changed captured rows: capture again (it covers the ticks held so far)
+      }
+      if (typeof c.ws.sendParts === 'function') c.ws.sendParts(r.value.parts); else c.ws.send(Buffer.concat(r.value.parts).toString('utf8'));
+      for (const text of held) c.ws.send(text);
+    })().catch(e => console.error('[desk] snapshot ' + id + ' failed: ' + (e?.stack || e))).finally(() => { if (c.holding.get(id) === held) c.holding.delete(id); end(); this.snapshotJobs.delete(job); });
+    this.snapshotJobs.add(job);
+    return job;
+  }
+  snapshotsPending() { return this.snapshotJobs.size; }
   resnapshot(market) {
     for (const c of this.watchers.get(market.id) || []) c.stale.add(market.id);
   }
@@ -598,8 +671,10 @@ export class DeskService {
       if (!watchers?.size) continue;
       let text = null;
       for (const c of watchers) {
+        const held = c.holding?.get(market.id);
+        if (held) { if (payload) held.push(text ??= JSON.stringify({ t: 'tick', id: market.id, ...payload, ...this.availability(market) })); continue; } // its snapshot is being built (sendSnapshot)
         if (c.ws.bufferedAmount > MAX_CLIENT_BACKLOG) { c.stale.add(market.id); continue; }
-        if (c.stale.has(market.id)) { c.stale.delete(market.id); const end = this.stallWatch.begin('snapshot ' + market.id); try { c.send(this.snapshotMessage(market)); } finally { end(); } continue; }
+        if (c.stale.has(market.id)) { c.stale.delete(market.id); this.sendSnapshot(c, market); continue; }
         if (!payload) continue;
         text ??= JSON.stringify({ t: 'tick', id: market.id, ...payload, ...this.availability(market) });
         c.ws.send(text);
@@ -744,7 +819,7 @@ export class DeskService {
       market.useReplayTime(); // order-flow signals on recorded receive time, not the wall clock (SignalEngine.replayTime)
       this.markets.set(id, market); markets.set(key, market);
     }
-    session.onLine((key, line, fast, receiveUs) => { const market = markets.get(key); market.replayTime(receiveUs); this.replayLine(market)(line); });
+    session.onLine((key, line, fast, receiveUs) => { const market = markets.get(key); market.replayTime(receiveUs); return this.replayLine(market)(line); });
     session.onGrid(ms => { for (const market of markets.values()) { market.replayTime(ms * 1000); market.sampleHeat(ms); } });
     session.onCheckpoint(CHECKPOINT_BASE_US, position => this.takeCheckpoint(r, session, position));
     r.session = session; r.markets = markets;
@@ -884,8 +959,9 @@ export class DeskService {
       // window is inferred at the last fresh subscription (INC) or data-loss recovery (GAP) before the
       // history rows (Market.historyPoint; the window opens when its rows arrive). HTE merges what the tape lacks.
       if (line[0] === 'HTO') { market.historyMarker(line[4]); return; }
-      if (line[0] === 'HTE') { market.mergeHistory(line[1], line[3]); this.resnapshot(market); return; }
-      if (line[0] === 'HTF') { market.abandonHistory(line[2]); this.resnapshot(market); return; }
+      // A large merge runs in pieces (Market.mergeHistoryAsync; same result): the returned promise holds the replay until it is done.
+      if (line[0] === 'HTE') { if (market.mergeSize(line[1]) >= MERGE_PIECES_FROM) return market.mergeHistoryAsync(line[1], line[3]).then(() => this.resnapshot(market)); market.mergeHistory(line[1], line[3]); this.resnapshot(market); return; }
+      if (line[0] === 'HTF') { if (market.mergeSize(line[2]) >= MERGE_PIECES_FROM) return market.mergeHistoryAsync(line[2], 'abandoned').then(() => this.resnapshot(market)); market.abandonHistory(line[2]); this.resnapshot(market); return; }
       if (line[0] === 'GAP') market.historyPoint();
       if (line[0] === 'TX' || line[0] === 'TR') { market.apply(line); this.resnapshot(market); return; }
       if (line[0] === 'REF') { const ref = refFields(line[3] || []); if (line[2] === 0 && ref.symbol === market.inst.symbol) market.setReference({ ...ref, tick: market.inst.tickSize }); return; }

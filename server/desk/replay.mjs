@@ -160,7 +160,7 @@ export class ReplaySession {
       let superseded = false;
       while (this.fireGrids(t, fast, false)) { await turn(); if (generation !== this.generation) { superseded = true; break; } }
       if (superseded) break;
-      for (const fn of this.lineListeners) fn(this.keys[i], line.slice(1), fast, t);
+      for (const fn of this.lineListeners) { const done = fn(this.keys[i], line.slice(1), fast, t); if (done) await done; } // a large history merge runs in pieces (Market.mergeHistoryAsync)
       this.lastUs = t; this.lines++; this.consumed[i]++; this.lastByKey[i] = t; emitted++;
       if (this.positions[i] < this.buffers[i].length) this.pending[i] = this.buffers[i][this.positions[i]++]; else await this.refill(i);
       if (++sinceYield >= 20000) { sinceYield = 0; await new Promise(r => setImmediate(r)); } // let a newer seek supersede this one

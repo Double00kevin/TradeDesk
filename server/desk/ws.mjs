@@ -22,6 +22,14 @@ export class WebSocketConnection {
     this.frame(0x1, Buffer.from(text, 'utf8'));
     return true;
   }
+  /** One text message given as UTF-8 pieces in order (a large snapshot, built in pieces), written without joining them. */
+  sendParts(parts) {
+    if (!this.open) return false;
+    let length = 0; for (const p of parts) length += p.length;
+    if (this.client) { this.frame(0x1, Buffer.concat(parts, length)); return true; }
+    this.socket.cork(); this.socket.write(header(0x1, length)); for (const p of parts) this.socket.write(p); this.socket.uncork();
+    return true;
+  }
   frame(opcode, payload) {
     if (!this.client) { this.socket.write(Buffer.concat([header(opcode, payload.length), payload])); return; }
     const h = header(opcode, payload.length), mask = randomBytes(4), body = Buffer.from(payload);
