@@ -3,21 +3,23 @@
 // Pure data + helpers (no DOM) so the settings logic is unit-tested.
 
 import type { StudyConfig } from './types';
-import { STUDYLIB, SOURCE_UNITS, outputUnit, isPriceUnit } from '../../core/studylib.mjs';
+import { STUDYLIB, SOURCE_UNITS, outputUnit, isPriceUnit, VARIANT_PARAMS, clockMinutes } from '../../core/studylib.mjs';
 import { parseAnchor } from '../../core/vwap.mjs';
 import { activeRanges } from '../../core/deepdelta.mjs';
 import { parseIbMultiples } from '../ib';
 
 /** optional: a blank value means "not set" — the key is removed and the study's documented fallback applies. */
-export type StudyField = { key: string; label: string; type: 'number' | 'toggle' | 'select' | 'text'; min?: number; max?: number; step?: number; options?: [string, string][]; optional?: boolean };
+/** variant: a step-5 setting (studylib VARIANT_PARAMS) — left unset when a form or saved study does not carry it (its default applies). */
+export type StudyField = { key: string; label: string; type: 'number' | 'toggle' | 'select' | 'text'; min?: number; max?: number; step?: number; options?: [string, string][]; optional?: boolean; variant?: boolean; clock?: boolean };
 export type StudyDef = { label: string; multiple: boolean; defaults: Record<string, any>; fields: StudyField[]; describe: (s: Record<string, any>) => string };
 
 /** Higher-timeframe periods offered (seconds). 'Session' = one box per trading session. */
 /** Line colors offered for studies ('' = the theme's study color, so theme changes still apply). */
 export const STUDY_COLORS: [string, string][] = [['', 'Theme default'], ['#29b6f6', 'Blue'], ['#ff8a3d', 'Orange'], ['#ffd200', 'Yellow'], ['#19e63a', 'Green'], ['#ff4fa3', 'Pink'], ['#b061ff', 'Purple'], ['#e0e0e0', 'Light gray']];
-export const VWAP_PERIODS: [string, string][] = [['session', 'Session (resets at each session / RTH segment)'], ['anchored', 'Anchored (from a chosen time)'], ['seconds', 'Rolling — seconds'], ['minutes', 'Rolling — minutes'], ['orders', 'Rolling — aggressive orders']];
+export const VWAP_PERIODS: [string, string][] = [['session', 'Session (resets at each session / RTH segment)'], ['week', 'Weekly (from the first trade of each trading week)'], ['month', 'Monthly (from the first trade of each month)'], ['anchored', 'Anchored (from a chosen time; or the chart\'s anchor tool / right-click a bar)'], ['seconds', 'Rolling — seconds'], ['minutes', 'Rolling — minutes'], ['orders', 'Rolling — aggressive orders']];
 export const HTF_PERIODS: [string, string][] = [['900', '15 minutes'], ['1800', '30 minutes'], ['3600', '1 hour'], ['7200', '2 hours'], ['14400', '4 hours'], ['86400', 'Trading session (day)']];
 
+export const DASHES: [string, string][] = [['0', 'Solid'], ['1', 'Dashed'], ['2', 'Dotted']];
 export const STUDY_DEFS: Record<string, StudyDef> = {
   ema: { label: 'Exponential moving average', multiple: true, defaults: { length: 20, color: '' },
     fields: [{ key: 'length', label: 'Length (bars)', type: 'number', min: 1, max: 1000, step: 1 }, { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS }],
@@ -39,11 +41,11 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
       { key: 'band2', label: 'Envelope 2 (0 = off)', type: 'number', min: 0, max: 20, step: 0.05 },
       { key: 'band3', label: 'Envelope 3 (0 = off)', type: 'number', min: 0, max: 20, step: 0.05 },
       { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS }],
-    describe: s => { const b = [s.band1, s.band2, s.band3].filter((x: number) => x > 0); return 'VWAP ' + (s.mode === 'session' ? 'session' : s.mode === 'anchored' ? 'from ' + (s.anchor || '(no anchor set)') : 'rolling ' + s.value + ({ seconds: 's', minutes: 'm', orders: ' orders' } as Record<string, string>)[s.mode]) + (b.length ? ' ±' + b.join('/') + (s.envelope === 'percent' ? '%' : 'σ') : ''); } },
-  deepdelta: { label: 'Deep Delta — classic or filtered size ranges (our implementation)', multiple: true,
-    defaults: { mode: 'ranges', input: 'volume', r1On: true, r1Min: 1, r1Max: 5, r2On: true, r2Min: 5, r2Max: 20, r3On: true, r3Min: 20, r3Max: 0, r4On: false, r4Min: 0, r4Max: 0, upper: 0, lower: 0, marker: 0 },
+    describe: s => { const b = [s.band1, s.band2, s.band3].filter((x: number) => x > 0); return 'VWAP ' + (s.mode === 'session' || s.mode === 'week' || s.mode === 'month' ? ({ session: 'session', week: 'weekly', month: 'monthly' } as Record<string, string>)[s.mode] : s.mode === 'anchored' ? 'from ' + (s.anchor || '(no anchor set)') : 'rolling ' + s.value + ({ seconds: 's', minutes: 'm', orders: ' orders' } as Record<string, string>)[s.mode]) + (b.length ? ' ±' + b.join('/') + (s.envelope === 'percent' ? '%' : 'σ') : ''); } },
+  deepdelta: { label: 'Deep Delta — classic, filtered size ranges or magnitude bands (our implementation)', multiple: true,
+    defaults: { mode: 'ranges', input: 'volume', r1On: true, r1Min: 1, r1Max: 5, r2On: true, r2Min: 5, r2Max: 20, r3On: true, r3Min: 20, r3Max: 0, r4On: false, r4Min: 0, r4Max: 0, upper: 0, lower: 0, marker: 0, group: 1, r1Color: '', r2Color: '', r3Color: '', r4Color: '' },
     fields: [
-      { key: 'mode', label: 'Mode', type: 'select', options: [['classic', 'Classic (all executions)'], ['ranges', 'Size ranges (up to four, each its own filter)']] },
+      { key: 'mode', label: 'Mode', type: 'select', options: [['classic', 'Classic (all executions)'], ['ranges', 'Size ranges (up to four, each its own filter of execution sizes)'], ['bands', 'Magnitude bands (up to four, on the size of the bar\'s whole delta |Δ|)']] },
       { key: 'input', label: 'Execution unit', type: 'select', options: [['volume', 'Volume (each print)'], ['aggregate', 'Aggregated orders (same time and side)'], ['trades', 'Trades (count of prints)']] },
       ...[1, 2, 3, 4].flatMap(k => [
         { key: 'r' + k + 'On', label: 'Range ' + k + ' on', type: 'toggle' as const },
@@ -51,8 +53,10 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
         { key: 'r' + k + 'Max', label: 'Range ' + k + ' maximum size (<, 0 = none)', type: 'number' as const, min: 0, max: 1e7, step: 1 }]),
       { key: 'upper', label: 'Upper threshold line (0 = off)', type: 'number', min: 0, max: 1e9, step: 1 },
       { key: 'lower', label: 'Lower threshold line, drawn at −value (0 = off)', type: 'number', min: 0, max: 1e9, step: 1 },
-      { key: 'marker', label: 'Marker threshold (0 = off)', type: 'number', min: 0, max: 1e9, step: 1 }],
-    describe: s => 'Deep Delta ' + (s.mode === 'classic' ? 'classic' : deepDeltaRanges(s).map(r => r.min + (r.max ? '–' + r.max : '+')).join(', ') || 'no range on') + ' · ' + s.input },
+      { key: 'marker', label: 'Marker threshold (0 = off)', type: 'number', min: 0, max: 1e9, step: 1 },
+      { key: 'group', label: 'Bars grouped (each value the sum of the last N bars; 1 = none)', type: 'number', min: 1, max: 500, step: 1, variant: true },
+      ...[1, 2, 3, 4].map(k => ({ key: 'r' + k + 'Color', label: 'Range / band ' + k + ' colour', type: 'select' as const, options: STUDY_COLORS, variant: true }))],
+    describe: s => 'Deep Delta ' + (s.mode === 'classic' ? 'classic' : (s.mode === 'bands' ? '|Δ| ' : '') + (deepDeltaRanges(s).map(r => r.min + (r.max ? '–' + r.max : '+')).join(', ') || 'no range on')) + ' · ' + s.input + (s.group > 1 ? ' · ' + s.group + ' bars' : '') },
   htf: { label: 'Higher-timeframe candles', multiple: true, defaults: { seconds: 3600, mode: 'boxes', limit: 0, extendPrior: false },
     fields: [{ key: 'seconds', label: 'Period (anchored to the session open)', type: 'select', options: HTF_PERIODS },
       { key: 'mode', label: 'Drawn as', type: 'select', options: [['boxes', 'Boxes over the period\'s bars'], ['vertical', 'Period separators with the HTF candle in its period']] },
@@ -113,6 +117,18 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
     describe: s => 'Session profiles · ' + ({ latest: 'latest', multiple: 'each of last ' + s.sessions, composite: 'composite of last ' + s.sessions, dates: (s.combine ? 'combined ' : '') + 'dates ' + (s.dates || '(none)'),
       ranges: (s.combine ? 'combined ' : '') + 'ranges', visible: 'visible bars', swings: 'last ' + s.sessions + ' swing legs (' + s.reversal + 't)' } as Record<string, string>)[s.layout] + ' · ' + ({ volume: 'volume', bid: 'bid', ask: 'ask', bidask: 'bid/ask', delta: 'delta', ratio: 'ratio', imbalance: 'imbalances' } as Record<string, string>)[s.variant]
       + (s.placement === 'column' ? ' · in the column' : '') + (s.naked ? ' · naked ' + (s.nakedVa ? 'POC/VA' : 'POC') : '') + (s.nodes ? ' · nodes' : '') },
+  dpoc: { label: 'Dynamic POC — developing point of control (and value area) of the session so far (our implementation)', multiple: true, defaults: { va: false, vaPercent: 70, color: '' },
+    fields: [{ key: 'va', label: 'Also the developing value-area high / low', type: 'toggle' },
+      { key: 'vaPercent', label: 'Value area (% of volume)', type: 'number', min: 50, max: 95, step: 1 },
+      { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS }],
+    describe: s => 'Dynamic POC' + (s.va ? ' + VA ' + s.vaPercent + '%' : '') },
+  sessmark: { label: 'Session Marker — session, RTH, week and month boundaries (exchange calendar)', multiple: true,
+    defaults: { eth: true, rthOpen: true, rthClose: false, week: false, month: false, label: 'date', color: '', dash: 1 },
+    fields: [{ key: 'eth', label: 'Session (ETH) open', type: 'toggle' }, { key: 'rthOpen', label: 'RTH open', type: 'toggle' }, { key: 'rthClose', label: 'RTH close', type: 'toggle' },
+      { key: 'week', label: 'Start of each trading week', type: 'toggle' }, { key: 'month', label: 'Start of each month', type: 'toggle' },
+      { key: 'label', label: 'Label', type: 'select', options: [['date', 'Trading date'], ['weekday', 'Weekday'], ['none', 'None']] },
+      { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS }, { key: 'dash', label: 'Line', type: 'select', options: DASHES }],
+    describe: s => 'Session Marker' + [s.eth && 'ETH', s.rthOpen && 'RTH open', s.rthClose && 'RTH close', s.week && 'week', s.month && 'month'].filter(Boolean).map(x => ' · ' + x).join('') },
   session: { label: 'Session levels', multiple: false, defaults: { prior: true, current: true },
     fields: [{ key: 'prior', label: 'Prior session high / low / close', type: 'toggle' }, { key: 'current', label: 'Current session open / high / low', type: 'toggle' }],
     describe: () => 'Session levels' },
@@ -132,33 +148,83 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
 export const CHART_SOURCES: [string, string][] = [['close', 'Close'], ['open', 'Open'], ['high', 'High'], ['low', 'Low'], ['hl2', 'Median (H+L)/2'], ['hlc3', 'Typical (H+L+C)/3'], ['ohlc4', 'Average (O+H+L+C)/4'], ['volume', 'Volume'], ['delta', 'Delta'], ['trades', 'Trades'], ['orders', 'Aggressive orders']];
 // Every study-library study (src/core/studylib.mjs; the same definitions Pattern Builder uses) as a chart study type 'lib:<id>'.
 for (const [id, d] of Object.entries(STUDYLIB) as [string, any][]) {
-  if (d.input === 'tape') continue; // tape-input studies have their own chart study (VWAP: 'vwapx', three envelopes)
+  if (d.input === 'tape' && !d.chart) continue; // tape-input studies have their own chart study (VWAP: 'vwapx', three envelopes); Speed of Tape is drawn as its own type
   const defaults: Record<string, any> = { place: d.place, color: '' }, fields: StudyField[] = [];
+  const variants: string[] = (VARIANT_PARAMS as any)[id] || [];
   for (const [k, spec] of Object.entries(d.params) as [string, any][]) {
-    if (Array.isArray(spec)) { defaults[k] = spec[2]; fields.push({ key: k, label: k, type: 'number', min: spec[0], max: spec[1], step: spec[3] === 'int' ? 1 : 0.01 }); }
-    else { defaults[k] = spec.default; fields.push({ key: k, label: k, type: 'select', options: spec.options.map((o: string) => [o, o]) }); }
+    const variant = variants.includes(k) || undefined;
+    if (Array.isArray(spec)) { defaults[k] = spec[2]; fields.push({ key: k, label: k, type: 'number', min: spec[0], max: spec[1], step: spec[3] === 'int' ? 1 : 0.01, variant }); }
+    else if (spec.text) { defaults[k] = spec.default; fields.push({ key: k, label: k + (spec.text === 'clock' ? ' (HH:MM exchange time)' : ''), type: 'text', variant, clock: spec.text === 'clock' || undefined }); }
+    else { defaults[k] = spec.default; fields.push({ key: k, label: k, type: 'select', options: spec.options.map((o: string) => [o, o]), variant }); }
   }
+  // Session-level studies: how many of the newest sessions are drawn ("days to load"; display only — rules and alerts use every session).
+  if (d.steps) { defaults.lastSessions = 0; fields.push({ key: 'lastSessions', label: 'Draw only the newest N sessions (0 = all; display only)', type: 'number', min: 0, max: 500, step: 1, variant: true }); }
   if (d.input === 'series') { defaults.src = d.defaultSrc || 'close'; fields.push({ key: 'src', label: d.priceOnly ? 'Input (prices only)' : 'Input', type: 'select', options: d.priceOnly ? CHART_SOURCES.filter(([k]) => (SOURCE_UNITS as any)[k] === 'level') : CHART_SOURCES }); }
   fields.push({ key: 'place', label: 'Show (a study of volume, counts or other non-price input is always in a lower pane)', type: 'select', options: [['overlay', 'On the price chart'], ['pane', 'In a lower pane']] }, { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS });
-  STUDY_DEFS['lib:' + id] = { label: d.label, multiple: true, defaults, fields,
+  STUDY_DEFS[d.input === 'tape' ? id : 'lib:' + id] = { label: d.label, multiple: true, defaults, fields,
     describe: st => d.label + ' ' + Object.keys(d.params).map(k => st[k] ?? '').filter((v: any) => v !== '').join(' ') + (d.input === 'series' && st.src && st.src !== (d.defaultSrc || 'close') ? ' of ' + st.src : '') };
 }
-/** Unit of a library study's input series as configured ('level' for studies that use the bars). */
-export function libInputUnit(type: string, settings: Record<string, any>): string {
-  const d = (STUDYLIB as any)[type.slice(4)]; if (!d || d.input !== 'series') return 'level';
-  return (SOURCE_UNITS as any)[settings.src || d.defaultSrc || 'close'] ?? 'none';
+/** The study-library id of a chart study type: 'lib:<id>', or a tape study drawn as its own chart type (STUDYLIB flag `chart`). */
+export function libIdOfType(type: string): string | null {
+  if (type.startsWith('lib:')) return type.slice(4);
+  return (STUDYLIB as any)[type]?.chart ? type : null;
+}
+/**
+ * Unit of a library study's input series as configured ('level' for studies that use the bars). An input that is another
+ * instance's output (src 'study:<id>#<output>', docs/STUDIES.md#chart-inputs) has that output's unit; with `studies` given
+ * it is looked up, a missing or circular one is 'mixed' (refused by price-only studies, never drawn on the price scale).
+ */
+export function libInputUnit(type: string, settings: Record<string, any>, studies?: StudyConfig[], seen: Set<string> = new Set()): string {
+  const d = (STUDYLIB as any)[libIdOfType(type) ?? '']; if (!d || d.input !== 'series') return 'level';
+  const src = String(settings.src || d.defaultSrc || 'close');
+  if (src.startsWith('study:')) {
+    const m = /^study:(.+)#(\w+)$/.exec(src), ref = m && studies?.find(x => x.id === m[1]);
+    if (!m || !ref || seen.has(ref.id)) return 'mixed';
+    return chartOutputUnit(ref, m[2], studies!, seen);
+  }
+  return (SOURCE_UNITS as any)[src] ?? 'none';
+}
+/** Unit of one output of a chart study instance (for a study that reads it): see docs/STUDIES.md#units. */
+export function chartOutputUnit(st: StudyConfig, out: string, studies: StudyConfig[], seen: Set<string> = new Set()): string {
+  const id = libIdOfType(st.type);
+  if (id) { const next = new Set(seen); next.add(st.id); return outputUnit(id, out, libInputUnit(st.type, st.settings, studies, next)); }
+  if (st.type === 'vwapx') return out === 'sd' ? 'distance' : 'level';
+  if (st.type === 'deepdelta') return st.settings.input === 'trades' ? 'count' : 'volume';
+  return 'level'; // ema, sma, dpoc
+}
+/**
+ * Outputs of the other instances a series study can read (the Studies dialog's input choices): [src value, label].
+ * A study never reads itself; studies that read this one (directly or not) are left out, so no cycle can be chosen.
+ */
+export function studyInputChoices(self: StudyConfig, studies: StudyConfig[]): [string, string][] {
+  const readsSelf = (st: StudyConfig, seen = new Set<string>()): boolean => {
+    const src = String(st.settings?.src || ''), m = /^study:(.+)#\w+$/.exec(src); if (!m) return false;
+    if (m[1] === self.id) return true; if (seen.has(m[1])) return false; seen.add(m[1]);
+    const ref = studies.find(x => x.id === m[1]); return !!ref && readsSelf(ref, seen);
+  };
+  const out: [string, string][] = [];
+  for (const st of studies) {
+    if (st.id === self.id || readsSelf(st)) continue;
+    const id = libIdOfType(st.type), title = studyTitle(st);
+    if (id) for (const [k, label] of (STUDYLIB as any)[id].outputs as [string, string][]) out.push(['study:' + st.id + '#' + k, title + ' → ' + label]);
+    else if (st.type === 'ema' || st.type === 'sma') out.push(['study:' + st.id + '#value', title]);
+    else if (st.type === 'vwapx') for (const [k, label] of [['mid', 'VWAP'], ['upper', 'Upper envelope 1'], ['lower', 'Lower envelope 1'], ['sd', 'σ']]) out.push(['study:' + st.id + '#' + k, title + ' → ' + label]);
+    else if (st.type === 'dpoc') for (const [k, label] of [['poc', 'POC'], ['vah', 'VAH'], ['val', 'VAL']]) out.push(['study:' + st.id + '#' + k, title + ' → ' + label]);
+    else if (st.type === 'deepdelta') for (const k of [1, 2, 3, 4]) if (st.settings.mode === 'classic' ? k === 1 : st.settings['r' + k + 'On']) out.push(['study:' + st.id + '#r' + k, title + ' → ' + (st.settings.mode === 'classic' ? 'delta' : 'range ' + k)]);
+  }
+  return out;
 }
 /** Where a library study is drawn: its setting, except that a study of a non-price input never goes on the price scale. */
-export function libPlace(type: string, settings: Record<string, any>): 'overlay' | 'pane' {
-  const place = settings.place ?? (STUDYLIB as any)[type.slice(4)]?.place;
-  return place === 'overlay' && libInputUnit(type, settings) === 'level' ? 'overlay' : 'pane';
+export function libPlace(type: string, settings: Record<string, any>, studies?: StudyConfig[]): 'overlay' | 'pane' {
+  const place = settings.place ?? (STUDYLIB as any)[libIdOfType(type) ?? '']?.place;
+  return place === 'overlay' && libInputUnit(type, settings, studies) === 'level' ? 'overlay' : 'pane';
 }
 /**
  * Values as a pane shows them: prices and price differences (computed in ticks) × tick size; volume,
  * counts and unit-free outputs exactly as computed. Also each output's unit.
  */
-export function libDisplayValues(type: string, settings: Record<string, any>, values: Record<string, (number | null)[]>, tickSize: number) {
-  const id = type.slice(4), inUnit = libInputUnit(type, settings), out: Record<string, (number | null)[]> = {}, units: Record<string, string> = {};
+export function libDisplayValues(type: string, settings: Record<string, any>, values: Record<string, (number | null)[]>, tickSize: number, studies?: StudyConfig[]) {
+  const id = libIdOfType(type) ?? type.slice(4), inUnit = libInputUnit(type, settings, studies), out: Record<string, (number | null)[]> = {}, units: Record<string, string> = {};
   for (const [k, vals] of Object.entries(values)) {
     if (k.startsWith('_')) continue;
     const u = units[k] = outputUnit(id, k, inUnit);
@@ -172,12 +238,12 @@ export function deepDeltaRanges(s: Record<string, any>) {
 }
 /** A chart Deep Delta study's settings as the calculation's configuration. */
 export function deepDeltaConfig(s: Record<string, any>) {
-  return { mode: s.mode === 'classic' ? 'classic' : 'ranges', input: ['volume', 'aggregate', 'trades'].includes(s.input) ? s.input : 'volume',
+  return { mode: s.mode === 'classic' ? 'classic' : s.mode === 'bands' ? 'bands' : 'ranges', input: ['volume', 'aggregate', 'trades'].includes(s.input) ? s.input : 'volume', ...(Math.floor(Number(s.group) || 1) > 1 ? { group: Math.min(500, Math.floor(Number(s.group))) } : {}),
     ranges: [1, 2, 3, 4].map(k => ({ enabled: Boolean(s['r' + k + 'On']), min: Number(s['r' + k + 'Min']) || 0, max: Number(s['r' + k + 'Max']) || 0 })), threshold: Number(s.marker) || 0 } as const;
 }
 /** Lower panes for study-library instances shown in a pane: one per enabled instance ('study:<id>'), kept in order; others removed. */
 export function syncStudyPanes<T extends { study: string; height: number }>(panes: T[], studies: StudyConfig[]): T[] {
-  const want = studies.filter(st => st.enabled && ((st.type.startsWith('lib:') && libPlace(st.type, st.settings) === 'pane') || st.type === 'deepdelta')).map(st => 'study:' + st.id);
+  const want = studies.filter(st => isDrawn(st) && ((libIdOfType(st.type) && libPlace(st.type, st.settings, studies) === 'pane') || st.type === 'deepdelta')).map(st => 'study:' + st.id);
   const kept = panes.filter(p => !p.study.startsWith('study:') || want.includes(p.study));
   for (const w of want) if (!kept.some(p => p.study === w)) kept.push({ study: w, height: 0.14 } as T);
   return kept;
@@ -200,6 +266,7 @@ export function studySettings(type: string, values: Record<string, any>): Record
   const out: Record<string, any> = {};
   for (const f of def.fields) {
     const v = values[f.key];
+    if (f.variant && v === undefined) continue; // a variant setting the form or saved study does not carry: its default applies
     if (f.type === 'number') {
       const blank = v == null || (typeof v === 'string' && v.trim() === '');
       const n = blank ? NaN : Number(v);
@@ -208,8 +275,9 @@ export function studySettings(type: string, values: Record<string, any>): Record
       let x = Math.min(f.max ?? Infinity, Math.max(f.min ?? -Infinity, n)); if (f.step === 1) x = Math.round(x);
       out[f.key] = x;
     } else if (f.type === 'toggle') out[f.key] = Boolean(v);
+    else if (f.type === 'text' && f.clock) { const x = String(v ?? '').trim(); out[f.key] = clockMinutes(x) === null ? def.defaults[f.key] : x; }
     else if (f.type === 'text') { const x = String(v ?? '').trim(); out[f.key] = f.key === 'anchor' ? (parseAnchor(x).error ? '' : x) : type === 'ib' && f.key === 'multiples' && !x ? def.defaults.multiples : x; }
-    else if (f.type === 'select') out[f.key] = f.key === 'seconds' ? Number(v) : f.options?.some(([o]) => o === v) ? v : (def.defaults[f.key] ?? '');
+    else if (f.type === 'select') out[f.key] = f.key === 'seconds' ? Number(v) : f.options?.some(([o]) => o === v) || (f.key === 'src' && /^study:.+#\w+$/.test(String(v))) ? v : (def.defaults[f.key] ?? '');
   }
   if (type === 'vwap') { const bands = [out.band1, out.band2].filter(b => b > 0).sort((a, b) => a - b); return { bands, showBands: out.showBands }; }
   if (type === 'htf' && !HTF_PERIODS.some(([p]) => Number(p) === out.seconds)) out.seconds = def.defaults.seconds;
@@ -252,4 +320,85 @@ export function studyFormProblems(type: string, values: Record<string, any>, exc
  */
 export function studyFormFields(type: string) {
   return (STUDY_DEFS[type]?.fields || []).map(f => f.type === 'number' ? { ...f, optional: true } : f);
+}
+
+// ---- study instances (F08.01, docs/STUDIES.md#instances) ----------------------------------------------------------------
+
+/** Per-output drawing style: colour ('' = the study's / theme's colour), width (px), dash (0 solid, 1 dashed, 2 dotted), shown. */
+export type OutputStyle = { color?: string; width?: number; dash?: number; show?: boolean };
+/** Canvas dash pattern for a dash setting. */
+export const dashPattern = (d: number | undefined, fallback: number[] = []) => d === 1 ? [6, 3] : d === 2 ? [2, 3] : d === 0 ? [] : fallback;
+/** Whether an instance is computed (on) and whether it is drawn (on and not hidden). */
+export const isComputed = (st: StudyConfig) => st.enabled !== false;
+export const isDrawn = (st: StudyConfig) => st.enabled !== false && !st.hidden;
+/** Outputs an instance can style: [key, label]. */
+export function studyOutputs(type: string): [string, string][] {
+  if (type.startsWith('lib:')) return ((STUDYLIB as any)[type.slice(4)]?.outputs || []).map((o: [string, string]) => [o[0], o[1]]);
+  if (type === 'vwapx' || type === 'vwap') return [['mid', 'VWAP'], ['bands', 'Envelopes']];
+  if (type === 'ema' || type === 'sma') return [['value', 'Average']];
+  if (type === 'dpoc') return [['poc', 'Dynamic POC'], ['vah', 'Value-area high'], ['val', 'Value-area low']];
+  return [];
+}
+/**
+ * The style of one output: the instance's saved style over the defaults (colour from the instance colour for the first
+ * output, then the given fallbacks; width and dash as given). Values outside the allowed range are clamped.
+ */
+export function outputStyle(st: StudyConfig, key: string, fallback: { color: string; width: number; dash?: number[] }): { color: string; width: number; dash: number[]; show: boolean } {
+  const s = st.styles?.[key] || {}, w = Number(s.width);
+  return { color: s.color || fallback.color, width: Number.isFinite(w) && w > 0 ? Math.min(6, Math.max(0.5, w)) : fallback.width, dash: dashPattern(s.dash, fallback.dash || []), show: s.show !== false };
+}
+/** A saved styles object read safely: unknown outputs dropped, colours kept only when they look like a colour. */
+export function readStyles(type: string, x: any): Record<string, OutputStyle> | undefined {
+  if (!x || typeof x !== 'object') return undefined;
+  const out: Record<string, OutputStyle> = {};
+  for (const [k] of studyOutputs(type)) {
+    const s = x[k]; if (!s || typeof s !== 'object') continue;
+    const o: OutputStyle = {};
+    if (typeof s.color === 'string' && (s.color === '' || /^#[0-9a-fA-F]{6}$/.test(s.color))) o.color = s.color;
+    const w = Number(s.width); if (Number.isFinite(w) && w > 0) o.width = Math.min(6, Math.max(0.5, w));
+    if ([0, 1, 2].includes(Number(s.dash))) o.dash = Number(s.dash);
+    if (s.show === false) o.show = false;
+    if (Object.keys(o).length) out[k] = o;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+/** The instance's title: its name when set, otherwise the type's generated description. */
+export function studyTitle(st: StudyConfig): string {
+  if (typeof st.name === 'string' && st.name.trim()) return st.name.trim();
+  const def = STUDY_DEFS[st.type];
+  return def ? def.describe({ ...def.defaults, ...st.settings }) : st.type;
+}
+/** Move an instance up (−1) or down (+1) in the list (drawing order); out-of-range moves do nothing. */
+export function moveStudy(studies: StudyConfig[], id: string, dir: -1 | 1): StudyConfig[] {
+  const i = studies.findIndex(s => s.id === id), j = i + dir;
+  if (i < 0 || j < 0 || j >= studies.length) return studies;
+  const out = studies.slice(); [out[i], out[j]] = [out[j], out[i]]; return out;
+}
+/**
+ * Study panes in the order of their studies (the Studies dialog's order); every other pane keeps its slot. A pane whose
+ * study is not in the list keeps its place.
+ */
+export function orderStudyPanes<T extends { study: string; height: number }>(panes: T[], studies: StudyConfig[]): T[] {
+  const order = new Map(studies.map((s, k) => ['study:' + s.id, k]));
+  const slots = panes.map((p, k) => order.has(p.study) ? k : -1).filter(k => k >= 0);
+  const sorted = slots.map(k => panes[k]).sort((a, b) => order.get(a.study)! - order.get(b.study)!);
+  const out = panes.slice(); slots.forEach((k, j) => { out[k] = sorted[j]; }); return out;
+}
+/** Instance ids whose resumable per-instance state a chart keeps: the computed ones. Everything else is dropped. */
+export function keptStateIds(studies: StudyConfig[]): Set<string> { return new Set(studies.filter(isComputed).map(s => s.id)); }
+/** Drop the entries of per-instance caches (Map keyed by id or 'layout:' + id) for instances not in `keep`. Returns the number dropped. */
+export function pruneInstanceCaches(caches: Map<string, unknown>[], keep: Set<string>): number {
+  let n = 0;
+  for (const c of caches) for (const k of [...c.keys()]) if (!keep.has(k.startsWith('layout:') ? k.slice(7) : k)) { c.delete(k); n++; }
+  return n;
+}
+/**
+ * Turn a single-instance study (template-bar buttons, menu toggles) on or off. Off keeps the instance with its settings,
+ * name and styles (enabled false); on enables the existing instance, or adds one with the given settings.
+ */
+export function toggleStudyInstance(studies: StudyConfig[], type: string, on: boolean, settings: Record<string, any>, newId: string): StudyConfig[] {
+  const has = studies.some(s => s.type === type);
+  if (!on) return studies.map(s => s.type === type ? { ...s, enabled: false } : s);
+  if (has) return studies.map(s => s.type === type ? { ...s, enabled: true, hidden: false } : s);
+  return [...studies, { id: newId, type, enabled: true, settings: { ...settings } }];
 }

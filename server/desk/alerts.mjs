@@ -14,7 +14,16 @@
 //   pattern    { ruleId, seconds }  a saved Pattern Builder rule (src/core/pattern.mjs) is true on
 //              a completed `seconds` time bar. Evaluated only on completed bars, only while the
 //              market's history back-fill is not loading, and only for bars that complete after
-//              the alert was armed (never for past bars). Replay markets never carry alerts.
+//              the alert was armed (never for past bars).
+//   drawing    { shape, points, extend, condition, rearmTicks, drawingId, label }  a chart drawing's
+//              line or region (src/core/conditions.mjs DrawingWatch), print by print.
+//   study      { study, p, out, subject, condition, value, upper, lower, seconds }  a study-library
+//              study condition on completed `seconds` time bars (conditions.mjs studyAlertRule → the
+//              same evaluation as a pattern alert).
+// Debounce, re-arm and replay (docs/STUDIES.md#alert-conditions): `repeat` once | cooldown; the
+// cooldown counts replay time on replay markets and wall time live. Replay markets carry alerts only
+// by explicit opt-in (rule.replay, set when the alert is made on a replay chart); data applied by a
+// seek, step or rebuild never fires: the rule re-baselines at the position reached (replayGate).
 
 import { readFile, writeFile, mkdir, rename, appendFile, open } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -23,15 +32,22 @@ import { formatTick, toTick } from '../../src/core/instrument.mjs';
 import { TimeBarBuilder } from '../../src/core/timebars.mjs';
 import { evaluateRule, ruleHits } from '../../src/core/pattern.mjs';
 import { segmentStart } from '../../src/core/session.mjs';
+import { DrawingWatch, DRAWING_CONDITIONS, shapeKind, STUDY_CONDITIONS, studyAlertRule } from '../../src/core/conditions.mjs';
+import { STUDYLIB, checkStudyParams } from '../../src/core/studylib.mjs';
+import { FLAG } from '../../src/core/tape.mjs';
 
-export const ALERT_KINDS = ['price', 'bigTrade', 'signal', 'delta', 'volume', 'imbalance', 'pattern'];
+export const ALERT_KINDS = ['price', 'bigTrade', 'signal', 'delta', 'volume', 'imbalance', 'pattern', 'drawing', 'study'];
+/** Bar values a study alert's input may read (the server's time bars carry these). */
+const STUDY_SOURCES = ['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4', 'volume', 'delta', 'trades', 'orders'];
 const ID = /^[A-Za-z0-9_-]{1,40}$/;
 
 /** Validate and normalise a rule from a client. Throws with a readable message. */
 export function normaliseRule(input) {
   const r = input || {};
   if (!ALERT_KINDS.includes(r.kind)) throw Error('Unknown alert type');
-  if (typeof r.market !== 'string' || !/^(rithmic|sim|schwab)\|[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(r.market)) throw Error('Alerts need a live or simulated instrument');
+  if (typeof r.market !== 'string' || !/^(rithmic|sim|schwab|replay-\d{1,9})\|[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(r.market)) throw Error('Alerts need a live or simulated instrument (or a replay, by opt-in)');
+  const replay = r.market.startsWith('replay-');
+  if (replay && r.replay !== true) throw Error('Alerts need a live or simulated instrument; an alert on a replay is made only on purpose, from the replay chart (replay opt-in)');
   const p = r.params || {}, num = (v, name, min = 0) => { const n = Number(v); if (!Number.isFinite(n) || n < min) throw Error(name + ' must be a number ≥ ' + min); return n; };
   let params;
   switch (r.kind) {
@@ -47,10 +63,35 @@ export function normaliseRule(input) {
       if (!Number.isInteger(seconds) || seconds < 10 || seconds > 86400) throw Error('Pattern bars must be whole seconds from 10 to 86400');
       params = { ruleId: p.ruleId, seconds }; break;
     }
+    case 'drawing': {
+      const kind = shapeKind(p.shape); if (!kind) throw Error('This drawing cannot carry an alert (lines, rays, rectangles, channels and vertical lines can)');
+      const need = p.shape === 'channel' ? 3 : p.shape === 'hline' || p.shape === 'hray' || p.shape === 'vline' ? 1 : 2;
+      if (!Array.isArray(p.points) || p.points.length < need || p.points.length > 3) throw Error('The drawing needs ' + need + ' point' + (need > 1 ? 's' : ''));
+      const points = p.points.slice(0, need).map(q => { const time = Number(q?.time), tick = Number(q?.tick); if (!Number.isFinite(time) || !Number.isFinite(tick)) throw Error('Drawing points need a time and a price'); return { time, tick }; });
+      if (!Object.prototype.hasOwnProperty.call(DRAWING_CONDITIONS[kind], p.condition)) throw Error('Condition must be one of ' + Object.keys(DRAWING_CONDITIONS[kind]).join(', '));
+      params = { shape: p.shape, points, extend: !!p.extend, condition: p.condition, rearmTicks: Math.round(num(p.rearmTicks ?? 0, 'Re-arm distance')), drawingId: String(p.drawingId || '').slice(0, 64), label: String(p.label || '').slice(0, 80) };
+      if (params.rearmTicks > 1000) throw Error('Re-arm distance is at most 1000 ticks');
+      break;
+    }
+    case 'study': {
+      const def = STUDYLIB[p.study]; if (!def) throw Error('Unknown study ' + p.study);
+      const sp = p.p && typeof p.p === 'object' ? { ...p.p } : {}, src = sp.src; delete sp.src;
+      const errs = checkStudyParams(p.study, sp); if (errs.length) throw Error(def.label + ': ' + errs.join('; '));
+      if (src !== undefined && (def.input !== 'series' || !STUDY_SOURCES.includes(src))) throw Error('Study input must be a bar value (' + STUDY_SOURCES.join(', ') + '); a study of another chart study cannot be an alert');
+      const outs = def.outputs.map(o => o[0]), out = p.out ?? outs[0];
+      if (!outs.includes(out)) throw Error('Output must be one of ' + outs.join(', '));
+      if (!Object.prototype.hasOwnProperty.call(STUDY_CONDITIONS, p.condition)) throw Error('Condition must be one of ' + Object.keys(STUDY_CONDITIONS).join(', '));
+      const subject = p.subject === 'value' ? 'value' : 'price';
+      if ((p.condition === 'inside' || p.condition === 'outside') && (subject !== 'price' || !outs.includes(p.upper) || !outs.includes(p.lower))) throw Error('Inside / outside need the band\'s upper and lower outputs (price against the band)');
+      const seconds = Number(p.seconds);
+      if (!Number.isInteger(seconds) || seconds < 10 || seconds > 86400) throw Error('Study bars must be whole seconds from 10 to 86400');
+      params = { study: p.study, p: src !== undefined ? { ...sp, src } : sp, out, subject, condition: p.condition, value: subject === 'value' ? num(p.value ?? 0, 'Threshold', -1e12) : 0, upper: p.upper ?? null, lower: p.lower ?? null, seconds, label: String(p.label || '').slice(0, 80) };
+      break;
+    }
   }
   if (['delta', 'volume'].includes(r.kind) && params.windowSec > 3600) throw Error('Window is at most 3600 s');
   const id = r.id && ID.test(r.id) ? r.id : 'a' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
-  return { id, market: r.market, kind: r.kind, params, enabled: r.enabled !== false, repeat: r.repeat === 'once' ? 'once' : 'cooldown', cooldownSec: Math.min(86400, Math.max(0, Number(r.cooldownSec ?? 60) || 0)), note: String(r.note || '').slice(0, 200), created: r.created || Date.now() };
+  return { id, market: r.market, kind: r.kind, params, enabled: r.enabled !== false, repeat: r.repeat === 'once' ? 'once' : 'cooldown', cooldownSec: Math.min(86400, Math.max(0, Number(r.cooldownSec ?? 60) || 0)), note: String(r.note || '').slice(0, 200), created: r.created || Date.now(), ...(replay ? { replay: true } : {}) };
 }
 
 /**
@@ -74,8 +115,8 @@ export async function readLogTail(path, count = 300, maxBytes = 512 * 1024) {
 
 export class AlertEngine {
   /** patterns: the saved-rule store ({ get(id), ruleOf(id) }) used by pattern alerts. */
-  constructor(runtime, { onFire = () => {}, onChange = () => {}, patterns = null } = {}) {
-    this.patterns = patterns;
+  constructor(runtime, { onFire = () => {}, onChange = () => {}, patterns = null, replayGate = () => null } = {}) {
+    this.patterns = patterns; this.replayGate = replayGate; // replayGate(marketId) → { playing, epoch } for a replay market
     this.path = join(runtime, 'desk', 'alerts.json'); this.logPath = join(runtime, 'desk', 'alerts-log.ndjson');
     this.rules = []; this.state = new Map(); this.log = []; this.onFire = onFire; this.onChange = onChange; this.seq = 0;
     this.pending = new Set(); // background writes started by evaluate(): alert-log appends, once-rule saves
@@ -107,19 +148,27 @@ export class AlertEngine {
       if (!rule.enabled) continue;
       const market = markets.get(rule.market); if (!market) continue;
       let st = this.state.get(rule.id);
-      // New rule, or the market object was replaced (instrument removed and re-added): start from now.
+      // New rule, or the market object was replaced (instrument removed and re-added; a replay rebuilt): start from now.
       if (!st || st.market !== market) { st = this.initial(rule, market); this.state.set(rule.id, st); continue; }
       this.followInserts(market, st);
-      if (st.cooldownUntil && nowMs < st.cooldownUntil) { this.advance(rule, market, st); continue; }
+      // Replay: only paced playback fires; a seek, step or rebuild re-baselines at the position it reached (nothing it applied fires).
+      if (market.replayClock) {
+        const gate = this.replayGate(rule.market) || { playing: false, epoch: -1 };
+        if (!gate.playing || gate.epoch !== st.epoch) { st.epoch = gate.epoch; this.advance(rule, market, st, true); continue; }
+      }
+      const now = market.replayClock ? market.replayClock() : nowMs; // cooldown in replay time on a replay
+      if (st.cooldownUntil && now < st.cooldownUntil) { this.advance(rule, market, st); continue; }
       const found = this.check(rule, market, st), hits = Array.isArray(found) ? found : found ? [found] : [];
       // Several occurrences in one pass: all fire without a cooldown, otherwise the first (cooldown starts).
-      for (const hit of (rule.repeat === 'cooldown' && rule.cooldownSec === 0 ? hits : hits.slice(0, 1))) void this.track(this.fire(rule, market, hit, st, nowMs));
+      for (const hit of (rule.repeat === 'cooldown' && rule.cooldownSec === 0 ? hits : hits.slice(0, 1))) void this.track(this.fire(rule, market, hit, st, nowMs, now));
     }
   }
   initial(rule, market) {
     const t = market.tape;
-    return { market, insertSeq: market.insertSeq, cursor: t.length, last: t.length ? t.tick[t.length - 1] : null, signalVersion: market.signals.version, barStart: -1, firedRuns: new Set(), cooldownUntil: 0, armed: true,
-      armedUs: dataTime(market), bars: null, seen: '' };
+    const st = { market, insertSeq: market.insertSeq, cursor: t.length, last: t.length ? t.tick[t.length - 1] : null, signalVersion: market.signals.version, barStart: -1, firedRuns: new Set(), cooldownUntil: 0, armed: true,
+      armedUs: dataTime(market), bars: null, seen: '', epoch: market.replayClock ? (this.replayGate(rule.market)?.epoch ?? -1) : undefined, watch: null };
+    if (rule.kind === 'drawing') { st.watch = new DrawingWatch(rule.params); if (t.length) for (let i = t.length - 1; i >= 0; i--) if (!(t.flags[i] & FLAG.CANCELLED)) { st.watch.step(t.time[i], t.tick[i]); break; } } // the state at arming
+    return st;
   }
   /** History back-fill inserts rows into the tape: positions at/after the insert shift, so the cursor moves with them (no alerts on the past). */
   followInserts(market, st) {
@@ -127,17 +176,28 @@ export class AlertEngine {
     for (const ins of market.insertLog) if (ins.seq > st.insertSeq && ins.index <= st.cursor) st.cursor += ins.count;
     st.insertSeq = market.insertSeq; st.cursor = Math.min(st.cursor, market.tape.length);
   }
-  /** During cooldown keep cursors moving so the backlog is not alerted afterwards. */
-  advance(rule, market, st) {
-    const t = market.tape; st.cursor = t.length; st.last = t.length ? t.tick[t.length - 1] : st.last; st.signalVersion = market.signals.version;
-    if (rule.kind === 'pattern') this.patternHits(rule, market, st); // bars completing during the cooldown are marked seen, not alerted later
+  /**
+   * During cooldown keep cursors moving so the backlog is not alerted afterwards. rebase (a replay seek / step / rebuild):
+   * the conditions start over from the position reached (the state there is established without firing).
+   */
+  advance(rule, market, st, rebase = false) {
+    const t = market.tape;
+    if (rule.kind === 'drawing') {
+      if (rebase) { st.watch = new DrawingWatch(rule.params); for (let i = t.length - 1; i >= 0; i--) if (!(t.flags[i] & FLAG.CANCELLED)) { st.watch.step(t.time[i], t.tick[i]); break; } } // the state at the new position, established without firing
+      else for (let i = st.cursor; i < t.length; i++) if (!(t.flags[i] & FLAG.CANCELLED)) st.watch.step(t.time[i], t.tick[i]); // cooldown: follow the prints, alert none
+    }
+    st.cursor = t.length; st.last = t.length ? t.tick[t.length - 1] : st.last; st.signalVersion = market.signals.version;
+    if (rebase) { st.armedUs = dataTime(market); st.judgedThrough = null; st.armed = false; } // a rolling condition that holds after a seek must clear first
+    if (rule.kind === 'pattern' || rule.kind === 'study') this.patternHits(rule, market, st); // bars completing during the cooldown (or a seek) are marked seen, not alerted later
   }
   /**
    * Completed-bar hits of a pattern alert that have not fired yet (marked as fired here).
    * Recomputed only when a bar completes, the tape is revised (history insert) or the rule changes.
    */
   patternHits(rule, market, st) {
-    const p = rule.params, saved = this.patterns?.get(p.ruleId);
+    const p = rule.params, study = rule.kind === 'study';
+    // A study alert's rule is built from its condition (conditions.mjs studyAlertRule): the same evaluation as a pattern rule on that study.
+    const saved = study ? (st.studyRule ??= { name: studyAlertName(rule), revision: 1, rule: studyAlertRule(p) }) : this.patterns?.get(p.ruleId);
     if (!saved || saved.invalid || market.historyState === 'loading') return [];
     if (!st.bars || st.bars.sessionStart !== market.sessionStart) st.bars = new TimeBarBuilder(p.seconds, market.sessionStart);
     const revision = market.insertSeq + ':' + (market.correctionSeq || 0); // history inserts and trade corrections rebuild the bars
@@ -146,8 +206,8 @@ export class AlertEngine {
     if (key === st.seen || !done) return [];
     st.seen = key;
     const bars = st.bars.bars.slice(0, done), exchange = market.inst.exchange;
-    const ruleObj = this.patterns.ruleOf(p.ruleId);
-    const { values } = evaluateRule(ruleObj, bars, { periodUs: p.seconds * 1e6, tickSize: market.inst.tickSize, tape: market.tape, exchange, sessionOf: start => segmentStart(exchange, start / 1000), toTick: price => toTick(market.inst, price), signals: [...market.signals.list].sort((a, b) => a.time - b.time), resolveRule: id => this.patterns.ruleOf(id) });
+    const ruleObj = study ? saved.rule : this.patterns.ruleOf(p.ruleId);
+    const { values } = evaluateRule(ruleObj, bars, { periodUs: p.seconds * 1e6, tickSize: market.inst.tickSize, tape: market.tape, exchange, sessionOf: start => segmentStart(exchange, start / 1000), toTick: price => toTick(market.inst, price), signals: [...market.signals.list].sort((a, b) => a.time - b.time), resolveRule: id => this.patterns?.ruleOf(id) });
     const out = [];
     for (const i of ruleHits(ruleObj, values, 1)) {
       const b = bars[i], end = b.start + p.seconds * 1e6;
@@ -156,7 +216,8 @@ export class AlertEngine {
       // correction or history insert) never fires it afterwards: alerts are not issued in hindsight.
       if (st.judgedThrough != null && b.start <= st.judgedThrough) continue;
       st.firedRuns.add(b.start);
-      out.push({ tick: b.close, time: b.start, message: `${market.inst.symbol} pattern "${saved.name}" (rev ${saved.revision}) on the ${p.seconds}s bar ${new Date(b.start / 1000).toISOString().slice(11, 19)} UTC, close ${formatTick(market.inst, b.close)}` });
+      out.push(study ? { tick: b.close, time: b.start, message: `${market.inst.symbol} ${saved.name} on the ${p.seconds}s bar ${new Date(b.start / 1000).toISOString().slice(11, 19)} UTC, close ${formatTick(market.inst, b.close)}`, detail: { condition: p.condition, bar: b.start, close: b.close } }
+        : { tick: b.close, time: b.start, message: `${market.inst.symbol} pattern "${saved.name}" (rev ${saved.revision}) on the ${p.seconds}s bar ${new Date(b.start / 1000).toISOString().slice(11, 19)} UTC, close ${formatTick(market.inst, b.close)}` });
     }
     if (st.firedRuns.size > 5000) st.firedRuns = new Set([...st.firedRuns].slice(-1000));
     st.judgedThrough = bars.length ? bars[bars.length - 1].start : st.judgedThrough ?? null;
@@ -209,7 +270,17 @@ export class AlertEngine {
         st.armed = false;
         return { tick: t.tick[t.length - 1], time: end, message: `${inst.symbol} ${rule.kind === 'volume' ? 'volume' : 'delta'} ${value > 0 && rule.kind === 'delta' ? '+' : ''}${value} in ${p.windowSec}s` };
       }
-      case 'pattern': return this.patternHits(rule, market, st);
+      case 'pattern': case 'study': return this.patternHits(rule, market, st);
+      case 'drawing': {
+        const hits = [], w = st.watch, label = p.label || p.shape;
+        for (let i = st.cursor; i < t.length; i++) {
+          if (t.flags[i] & FLAG.CANCELLED) continue; // a cancelled print counts for nothing
+          const h = w.step(t.time[i], t.tick[i]);
+          if (h) hits.push({ tick: t.tick[i], time: t.time[i], message: `${inst.symbol} ${label}: ${h.text} at ${formatTick(inst, t.tick[i])}` + (h.level != null ? ` (line ${formatTick(inst, Math.round(h.level))})` : h.lo != null ? ` (${formatTick(inst, Math.ceil(h.lo))}–${formatTick(inst, Math.floor(h.hi))})` : ''), detail: { condition: h.condition, ...(h.level != null ? { level: h.level } : {}), ...(h.lo != null ? { lo: h.lo, hi: h.hi } : {}), drawingId: p.drawingId || null } });
+        }
+        st.cursor = t.length;
+        return hits;
+      }
       case 'imbalance': {
         if (!t.length) return null;
         const end = t.time[t.length - 1], period = p.seconds * 1e6, barStart = Math.floor(end / period) * period;
@@ -227,15 +298,28 @@ export class AlertEngine {
     }
     return null;
   }
-  async fire(rule, market, hit, st, nowMs) {
-    const event = { id: 'e' + nowMs.toString(36) + (++this.seq), rule: rule.id, kind: rule.kind, market: rule.market, symbol: market.inst.symbol, time: hit.time, firedAt: nowMs, tick: hit.tick, price: formatTick(market.inst, hit.tick), message: hit.message, note: rule.note };
+  /**
+   * The event record (inspectable: alerts panel → a fired alert; runtime/desk/alerts-log.ndjson): when it fired (wall and
+   * data time), where, what the rule was (kind and settings as they were), what was seen (detail), live or replay.
+   */
+  async fire(rule, market, hit, st, nowMs, dataNow = nowMs) {
+    const event = { id: 'e' + nowMs.toString(36) + (++this.seq), rule: rule.id, kind: rule.kind, market: rule.market, symbol: market.inst.symbol, time: hit.time, firedAt: nowMs, tick: hit.tick, price: formatTick(market.inst, hit.tick), message: (market.replayClock ? 'REPLAY ' : '') + hit.message, note: rule.note,
+      replay: !!market.replayClock, params: rule.params, repeat: rule.repeat, cooldownSec: rule.cooldownSec, ...(hit.detail ? { detail: hit.detail } : {}) };
     this.log.push(event); if (this.log.length > 300) this.log.splice(0, this.log.length - 300);
-    if (rule.repeat === 'once') { rule.enabled = false; void this.track(this.save().catch(() => {})); } else st.cooldownUntil = nowMs + rule.cooldownSec * 1000;
+    if (rule.repeat === 'once') { rule.enabled = false; void this.track(this.save().catch(() => {})); } else st.cooldownUntil = dataNow + rule.cooldownSec * 1000;
     this.onFire(event);
     try { await mkdir(join(this.logPath, '..'), { recursive: true }); await appendFile(this.logPath, JSON.stringify(event) + '\n'); } catch { /* log is best effort */ }
   }
 }
 
+/** A study alert's words, e.g. 'RSI 14: value crosses above 70'. */
+export function studyAlertName(rule) {
+  const p = rule.params, def = STUDYLIB[p.study], out = def?.outputs.find(o => o[0] === p.out)?.[1] || p.out;
+  const settings = Object.entries(p.p || {}).filter(([k]) => k !== 'src').map(([, v]) => v).join(' ');
+  const what = (p.label || (def?.label || p.study) + (settings ? ' ' + settings : '') + (p.out !== def?.outputs[0][0] ? ' ' + out : ''));
+  const cond = STUDY_CONDITIONS[p.condition]?.toLowerCase() || p.condition;
+  return p.subject === 'value' ? what + ': value ' + cond + ' ' + p.value : p.condition === 'inside' || p.condition === 'outside' ? 'close ' + cond + ' of ' + what : 'close ' + cond + ' ' + what;
+}
 /** The market's latest data time (µs): last trade, quote or statistic, whichever is later. */
 function dataTime(market) {
   const t = market.tape;

@@ -1,7 +1,9 @@
 // Pattern Builder + analytical backtest on the linked market's bars (session tape plus optional
 // minute history with aggressor profile). Rules are typed expression trees (src/core/pattern.mjs),
 // saved and versioned on the desk server, reusable inside other rules and as pattern alerts.
-// Measures forward price movement only: no orders, fills, slippage or commissions.
+// Every result is hypothetical: the no-cost result measures forward price movement only; the costed
+// result simulates each hit as a hypothetical order with the rule's cost settings (docs/BACKTEST.md).
+// Nothing is ever sent to a broker.
 
 import { h, toast } from '../ui';
 import { theme } from '../theme';
@@ -9,8 +11,8 @@ import { formatTick } from '../../core/instrument.mjs';
 import { segmentStart } from '../../core/session.mjs';
 import { marketBinding } from './market-panel';
 import { BarBuilder, historyBars, parseSpec, type Bar } from '../bars';
-import { captureRun, finishRun, replayRewound, RunGate, hitClock, snapshotReport, snapshotCompare, snapshotRecord, comparisonCsv, type RunSnapshot, type RunRequest, type RuleRunOptions, type ScanResult, type Variant } from '../backtest';
-import { PATTERN_VERSION, migrateConditions, describeNode, paramTargets } from '../../core/pattern.mjs';
+import { captureRun, finishRun, replayRewound, RunGate, hitClock, snapshotReport, snapshotCompare, snapshotRecord, comparisonCsv, tickValueOf, describeCosts, HYPOTHETICAL_LABEL, type RunSnapshot, type RunRequest, type RuleRunOptions, type ScanResult, type CostedSummary, type Costs, type Variant } from '../backtest';
+import { PATTERN_VERSION, migrateConditions, describeNode, paramTargets, normalizeCosts, checkCosts, DEFAULT_COSTS, COSTS_VERSION } from '../../core/pattern.mjs';
 import { patternEditor, newGroup } from './pattern-editor';
 import type { DeskContext } from '../context';
 import type { MarketStore } from '../store';
@@ -51,7 +53,7 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
     rule = structuredClone(r); savedId = id; state.rule = rule; state.ruleId = id; nameIn.value = rule.name || '';
     const e = savedEntry(); editedAt = e ? e.updated : Date.now(); oosSeenAt = e ? e.oosSeenAt ?? null : null;
     editor = patternEditor(doc, rule, () => { editedAt = Date.now(); state.rule = rule; renderRev(); renderStale(); }, () => saved());
-    editorHost.replaceChildren(editor.element); renderRules(); renderRev(); renderStale();
+    editorHost.replaceChildren(editor.element); showCosts(); renderRules(); renderRev(); renderStale();
   };
   function renderRules() {
     ruleSel.replaceChildren(h('option', { value: '', doc }, savedId ? '— new rule —' : '— unsaved rule —'), ...saved().map(e => h('option', { value: e.id, doc }, e.name + ' (rev ' + e.revision + ')' + (e.invalid ? ' ⚠' : ''))));
@@ -59,7 +61,7 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
   }
   function renderRev() {
     const e = savedEntry();
-    const dirty = e && (JSON.stringify({ ...e.rule, name: undefined }) !== JSON.stringify({ version: rule.version, name: undefined, trigger: rule.trigger, expr: rule.expr }) || e.name !== nameIn.value.trim());
+    const dirty = e && (JSON.stringify({ ...e.rule, name: undefined }) !== JSON.stringify({ version: rule.version, name: undefined, trigger: rule.trigger, expr: rule.expr, costs: rule.costs ?? undefined }) || e.name !== nameIn.value.trim());
     revEl.textContent = e ? 'rev ' + e.revision + ' · saved ' + new Date(e.updated).toLocaleString() + (dirty ? ' · edited, not saved' : '') + (e.history?.length ? ' · ' + e.history.length + ' earlier revision(s)' : '') : state.migrated ? 'converted from the earlier condition list — not saved yet' : 'not saved';
   }
   ruleSel.addEventListener('change', () => { const e = saved().find(x => x.id === ruleSel.value); if (e) setRule({ ...e.rule, name: e.name }, e.id); else setRule(blankRule(), null); });
@@ -68,7 +70,7 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
     const v = editor.valid(); if (!v.ok) { toast('Fix the rule first: ' + v.errors[0].message, 'warn', doc); return; }
     if (!nameIn.value.trim()) { toast('Give the rule a name.', 'warn', doc); nameIn.focus(); return; }
     try {
-      const r: any = await ctx.conn.request('pattern-save', { id: asNew ? undefined : savedId || undefined, name: nameIn.value.trim(), rule: { version: rule.version, trigger: rule.trigger, expr: rule.expr } });
+      const r: any = await ctx.conn.request('pattern-save', { id: asNew ? undefined : savedId || undefined, name: nameIn.value.trim(), rule: { version: rule.version, trigger: rule.trigger, expr: rule.expr, ...(rule.costs ? { costs: rule.costs } : {}) } });
       await ctx.stores.loadPatterns(); state.migrated = false;
       setRule({ ...r.rule.rule, name: r.rule.name }, r.rule.id);
       toast('Saved "' + r.rule.name + '" (rev ' + r.rule.revision + ').', 'info', doc);
@@ -98,6 +100,25 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
   const days = h('input', { type: 'number', min: 0, max: 60, value: state.days ?? 5, style: { width: '52px' }, class: 'pb-days', title: 'Days of minute history (time bars ≥ 1m); 0 = session tape only', doc }) as HTMLInputElement;
   const split = h('input', { type: 'date', value: state.split || '', class: 'pb-split', title: 'Out-of-sample from this date (UTC); empty = no split', doc }) as HTMLInputElement;
   const show = h('input', { type: 'checkbox', doc }) as HTMLInputElement; show.checked = state.show ?? true;
+  // Simulated-cost settings, saved with the rule (rule.costs; docs/BACKTEST.md). A rule without them runs with the defaults.
+  const num = (cls: string, title: string, step: string, min: number, max: number) => h('input', { type: 'number', class: cls, title, step, min, max, style: { width: '64px' }, doc }) as HTMLInputElement;
+  const qtyIn = num('pb-cost-qty', 'Contracts or shares per hit', '1', 1, 100000), feeIn = num('pb-cost-fee', 'Fee per contract/share per side (instrument currency)', '0.01', 0, 10000);
+  const slipIn = num('pb-cost-slip', 'Slippage in ticks on each fill (entry and exit), against the position', '1', 0, 1000), delayIn = num('pb-cost-delay', 'Complete bars after the signal bar before the order can fill', '1', 0, 500);
+  const fillSel = h('select', { doc, class: 'pb-cost-fill', title: 'Touch: a trade at the order price fills, up to the volume traded there. Trade-through: only a trade beyond the price fills.' },
+    h('option', { value: 'touch', doc }, 'fill on touch'), h('option', { value: 'through', doc }, 'fill on trade-through')) as HTMLSelectElement;
+  const costNote = h('span', { class: 'warn pb-cost-error', doc });
+  function showCosts() { const c = normalizeCosts(rule.costs); qtyIn.value = String(c.quantity); feeIn.value = String(c.feePerUnit); slipIn.value = String(c.slippageTicks); delayIn.value = String(c.delayBars); fillSel.value = c.fill; costNote.textContent = ''; }
+  /** The cost settings on screen, or null (with the reason shown) when one is not valid. */
+  function readCosts(): Costs | null {
+    const c = { version: COSTS_VERSION, quantity: Number(qtyIn.value), feePerUnit: Number(feeIn.value), slippageTicks: Number(slipIn.value), fill: fillSel.value, delayBars: Number(delayIn.value) };
+    const e = checkCosts(c); costNote.textContent = e.length ? e[0].message : ''; return e.length ? null : c as Costs;
+  }
+  for (const el of [qtyIn, feeIn, slipIn, delayIn, fillSel]) el.addEventListener('change', () => {
+    const c = readCosts(); if (!c) return;
+    rule.costs = JSON.stringify(c) === JSON.stringify(DEFAULT_COSTS) && !rule.costs ? undefined : c; // an untouched older rule stays without costs
+    state.rule = rule; editedAt = Date.now(); renderRev(); renderStale();
+  });
+  try { showCosts(); } catch { rule.costs = undefined; showCosts(); }
   const out = h('div', { class: 'bt-results', doc }), equity = h('canvas', { class: 'bt-equity', doc }) as HTMLCanvasElement;
   const compareBox = h('div', { class: 'pb-compare', doc });
   header.append(h('span', { class: 'tb-spacer', doc }));
@@ -107,8 +128,9 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
     editorHost,
     h('div', { class: 'bt-controls', doc }, h('label', { doc }, 'Bars ', specIn), h('label', { doc }, ' ', dir), h('label', { doc }, ' Exit after ', horizon, ' bars'), h('label', { doc }, ' Gap ', gap), h('label', { doc }, ' Trigger ', trig),
       h('label', { doc }, ' History days ', days), h('label', { doc }, ' Out-of-sample from ', split), h('label', { doc }, show, ' Hits on chart'), h('button', { class: 'btn small primary pb-run', doc, onclick: () => void run() }, 'Run')),
+    h('div', { class: 'bt-controls pb-costs', title: 'Simulated costs (saved with the rule)', doc }, h('span', { class: 'dim', doc }, 'Simulated costs: '), h('label', { doc }, 'Qty ', qtyIn), h('label', { doc }, ' Fee/side ', feeIn), h('label', { doc }, ' Slippage ', slipIn, ' ticks'), h('label', { doc }, ' ', fillSel), h('label', { doc }, ' Delay ', delayIn, ' bars'), costNote),
     equity, out, compareBox,
-    h('p', { class: 'form-hint', doc }, 'Analytical only: evaluated on completed bars; entry at the signal bar close, exit at the close N bars later; no fills, slippage or commissions. Results in ticks and instrument currency per contract.'));
+    h('p', { class: 'form-hint', doc }, 'Hypothetical results only — nothing is sent to a broker. Evaluated on completed bars. No-cost: entry at the signal bar close, exit at the close N bars later, no fills, slippage or fees. Costed: each hit as a limit order at that close under the cost settings, exit at the same close (see docs/BACKTEST.md). Ticks per contract/share; currency per the instrument\'s multiplier.'));
   // The last run, frozen with everything it depends on (rule and referenced rules as run, market,
   // instrument, bars, settings): results, exports, comparisons, chart markers and the journal
   // handoff always describe exactly what was run.
@@ -144,7 +166,8 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
     const o = snap.opts, splitNow = split.value ? Date.parse(split.value + 'T00:00:00Z') * 1000 : null;
     const changed = JSON.stringify({ t: rule.trigger, e: rule.expr }) !== JSON.stringify({ t: snap.rule.trigger, e: snap.rule.expr }) || nameIn.value.trim() !== snap.ruleName && nameIn.value.trim() !== '' || specIn.value !== snap.spec
       || (savedId ?? null) !== (snap.ruleId ?? null) && snap.ruleId != null // a different saved rule is loaded
-      || Number(dir.value) !== o.direction || Math.max(1, Number(horizon.value)) !== o.horizon || Math.max(1, Number(gap.value)) !== o.minGap || splitNow !== (o.splitUs ?? null) || Number(days.value) !== snap.historyDays;
+      || Number(dir.value) !== o.direction || Math.max(1, Number(horizon.value)) !== o.horizon || Math.max(1, Number(gap.value)) !== o.minGap || splitNow !== (o.splitUs ?? null) || Number(days.value) !== snap.historyDays
+      || JSON.stringify(normalizeCosts(rule.costs)) !== JSON.stringify(o.costs ?? null);
     staleNote.textContent = changed ? 'The rule or settings changed since this run. These results, exports and the journal record are for the rule as it was run (' + (snap.ruleName || 'unsaved') + (snap.revision ? ', rev ' + snap.revision : '') + '): Run again for the current rule.' : '';
   }
 
@@ -192,9 +215,11 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
         const cmp = snapshotCompare(run, t.path, list);
         const cell = (r: ScanResult | null | undefined, k: 'count' | 'winRate' | 'avg' | 'total') => r ? (k === 'winRate' ? (r.count ? (r.winRate * 100).toFixed(1) + '%' : '—') : k === 'avg' ? r.avg.toFixed(2) : String(r[k])) : '—';
         table.replaceChildren(h('div', { class: 'dim', doc }, 'Variants of the rule as run (' + run.ruleName + (run.revision ? ', rev ' + run.revision : '') + ') on the same bars:'),
-          h('table', { class: 'grid', doc }, h('tr', { doc }, ...['Value', 'Hits', 'Win', 'Avg', 'Total', 'OOS hits', 'OOS win', 'OOS avg', 'OOS total'].map(x => h('th', { doc }, x))),
-          ...cmp.variants.map((v: Variant) => h('tr', { doc, 'data-value': String(v.value) }, h('td', { doc }, String(v.value)), ...(v.error ? [h('td', { class: 'warn', colspan: 8, doc }, v.error)] :
-            [cell(v.run!.all, 'count'), cell(v.run!.all, 'winRate'), cell(v.run!.all, 'avg'), cell(v.run!.all, 'total'), cell(v.run!.outSample, 'count'), cell(v.run!.outSample, 'winRate'), cell(v.run!.outSample, 'avg'), cell(v.run!.outSample, 'total')].map(x => h('td', { doc }, x)))))),
+          h('table', { class: 'grid', doc }, h('tr', { doc }, ...['Value', 'Hits', 'Win', 'Avg', 'Total', 'OOS hits', 'OOS win', 'OOS avg', 'OOS total', 'Costed filled', 'Costed avg', 'Costed total', 'OOS costed avg'].map(x => h('th', { doc }, x))),
+          ...cmp.variants.map((v: Variant) => h('tr', { doc, 'data-value': String(v.value) }, h('td', { doc }, String(v.value)), ...(v.error ? [h('td', { class: 'warn', colspan: 12, doc }, v.error)] :
+            [cell(v.run!.all, 'count'), cell(v.run!.all, 'winRate'), cell(v.run!.all, 'avg'), cell(v.run!.all, 'total'), cell(v.run!.outSample, 'count'), cell(v.run!.outSample, 'winRate'), cell(v.run!.outSample, 'avg'), cell(v.run!.outSample, 'total'),
+              cell(v.run!.costed?.all, 'count'), cell(v.run!.costed?.all, 'avg'), v.run!.costed ? Number(v.run!.costed.all.total.toFixed(2)) + (v.run!.costed.all.totalValue != null ? ' (' + v.run!.costed.all.totalValue + ')' : '') : '—', cell(v.run!.costed?.outSample, 'avg')].map(x => h('td', { doc }, x)))))),
+          h('div', { class: 'dim', doc }, 'Every column is hypothetical. Costed: ticks per unit filled under the cost settings of the run.'),
           h('ul', { class: 'pb-flags', doc }, ...cmp.flags.map(f => h('li', { class: 'warn', doc }, f))),
           h('button', { class: 'btn small outline pb-compare-csv', doc, onclick: () => download(doc, 'compare-' + fileSafe(run.ruleName) + '.csv', comparisonCsv(t.label, cmp), 'text/csv') }, 'Export comparison CSV'));
       } catch (e) { table.replaceChildren(h('p', { class: 'warn', doc }, (e as Error).message)); }
@@ -205,13 +230,15 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
     const s = store; if (!s?.ready) { toast('Choose an instrument first.', 'warn', doc); return; }
     const v = editor.valid(); if (!v.ok) { toast('Fix the rule first: ' + v.errors[0].message, 'warn', doc); return; }
     const spec = parseSpec(specIn.value.trim()); if (!spec) { toast('Unrecognized bar type', 'warn', doc); return; }
+    if (!readCosts()) { toast('Fix the cost settings first: ' + costNote.textContent, 'warn', doc); return; }
     // Everything the run depends on is captured now, before any waiting; later edits, a market
     // change or another Run never change it (a stale completion is dropped by the gate).
     const splitUs = split.value ? Date.parse(split.value + 'T00:00:00Z') * 1000 : null;
     const e = savedEntry(), unchanged = e && !/edited/.test(revEl.textContent || ''), savedAtRun = savedId;
     const req = captureRun({ rule, resolveRule: resolveSaved, ruleName: nameIn.value.trim() || 'Unsaved rule', ruleId: unchanged ? e!.id : null, revision: unchanged ? e!.revision : null,
       market: s.id, inst: s.inst, spec: specIn.value, ctx: runCtx(s, spec), historyDays: Number(days.value), replayAt: s.replayAt, // read with the bars below, before any waiting
-      opts: { direction: Number(dir.value) as 1 | -1, horizon: Math.max(1, Number(horizon.value)), minGap: Math.max(1, Number(gap.value)), splitUs, oosSeenAt, editedAt } });
+      opts: { direction: Number(dir.value) as 1 | -1, horizon: Math.max(1, Number(horizon.value)), minGap: Math.max(1, Number(gap.value)), splitUs, oosSeenAt, editedAt,
+        costs: normalizeCosts(rule.costs) as Costs, tickValue: tickValueOf(s.inst.tickSize, s.inst.pointValue ?? null) } });
     const ticket = gate.begin(); pendingMarket = req.market;
     out.replaceChildren(h('p', { class: 'dim pb-running', doc }, 'Running ' + req.ruleName + ' on ' + req.market.split('|')[1] + ' ' + req.spec + '…'));
     try {
@@ -231,25 +258,34 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
       pendingMarket = null; out.replaceChildren(h('p', { class: 'warn', doc }, (err as Error).message));
     }
   }
-  function statsTable(label: string, r: ScanResult | null, money: (t: number) => string) {
+  function statsTable(label: string, r: ScanResult | null, money: (t: number) => string, costed?: CostedSummary | null, cur?: (v: number | null) => string) {
     if (!r) return null;
     const pf = r.profitFactor === Infinity ? '∞' : r.profitFactor.toFixed(2);
-    return h('div', { class: 'bt-stats pb-stats', 'data-part': label, doc }, h('div', { class: 'pb-stats-head', doc }, label),
-      ...([['Hits', String(r.count)], ['Win rate', r.count ? (r.winRate * 100).toFixed(1) + '%' : '—'], ['Average', r.avg.toFixed(2) + ' ticks'], ['Median', r.median.toFixed(2) + ' ticks'], ['Avg MFE / MAE', r.avgMfe.toFixed(1) + ' / ' + r.avgMae.toFixed(1)], ['Total', r.total + ' ticks (' + money(r.total) + ')'], ['Profit factor', pf]] as [string, string][])
+    const total = costed ? Number(r.total.toFixed(2)) + ' ticks/unit · ' + cur!(costed.totalValue) + ' for ' + costed.units + ' filled (fees ' + cur!(costed.totalFees) + ')' : r.total + ' ticks (' + money(r.total) + ')';
+    return h('div', { class: 'bt-stats pb-stats' + (costed ? ' pb-stats-costed' : ''), 'data-part': label, doc }, h('div', { class: 'pb-stats-head', doc }, label + ' · hypothetical'),
+      ...([[costed ? 'Hits filled' : 'Hits', String(r.count)], ['Win rate', r.count ? (r.winRate * 100).toFixed(1) + '%' : '—'], ['Average', r.avg.toFixed(2) + ' ticks'], ['Median', r.median.toFixed(2) + ' ticks'], ['Avg MFE / MAE', r.avgMfe.toFixed(1) + ' / ' + r.avgMae.toFixed(1)], ['Total', total], ['Profit factor', pf]] as [string, string][])
         .map(([k, v]) => h('div', { class: 'bt-stat', doc }, h('span', { class: 'dim', doc }, k), h('b', { doc }, v))));
   }
   function render() {
     const sn = snap!, r = sn.run, t = theme(), inst = sn.inst as any, money = (ticks: number) => inst.pointValue == null ? 'value unknown' : (ticks * inst.tickSize * inst.pointValue).toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' ' + (inst.currency || '');
+    const cs = r.costed || null, cur = (v: number | null) => v == null ? 'value unknown' : v.toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' ' + (inst.currency || '');
     out.replaceChildren(staleNote,
       h('div', { class: 'dim pb-reads', doc }, 'Ran: ' + sn.ruleName + (sn.revision ? ' (rev ' + sn.revision + ')' : '') + ' on ' + sn.market.split('|')[1] + ' ' + sn.spec + ' — ' + describeNode(sn.rule.expr, id => sn.refs[id] || null) + ' · ' + r.bars + ' complete bars, ' + r.evaluated + ' evaluated'),
       h('div', { class: 'bt-controls', doc }, h('button', { class: 'btn small outline pb-export-json', doc, onclick: () => exportReport('json') }, 'Export report (JSON)'), h('button', { class: 'btn small outline pb-export-csv', doc, onclick: () => exportReport('csv') }, 'Export hits (CSV)'),
         h('button', { class: 'btn small outline pb-journal', title: 'Keep these results in the trade journal as an analysis record (no fills; never added to P&L)', doc, onclick: () => void toJournal() }, 'Send to journal')),
+      h('div', { class: 'warn pb-hypothetical', doc }, HYPOTHETICAL_LABEL + '.'),
+      h('div', { class: 'pb-section-head', doc }, 'No-cost (forward movement only)'),
       h('div', { class: 'pb-stats-row', doc }, statsTable('All', r.all, money), statsTable('In-sample', r.inSample, money), statsTable('Out-of-sample', r.outSample, money)),
-      ...(r.flags.length ? [h('ul', { class: 'pb-flags', doc }, ...r.flags.map(f => h('li', { class: /hindsight|not reliable|unavailable/.test(f) ? 'warn' : 'dim', doc }, f)))] : []),
-      h('table', { class: 'grid', doc }, h('tr', { doc }, ...['Time', 'Sample', 'Entry', 'Exit', 'Ticks', 'MFE', 'MAE'].map(x => h('th', { doc }, x))),
-        ...r.all.hits.slice().reverse().slice(0, 500).map(x => h('tr', { doc }, h('td', { doc }, hitClock(x.time, inst.exchange)),
+      ...(cs ? [h('div', { class: 'pb-section-head', doc }, 'Costed (simulated orders)'), h('div', { class: 'dim pb-costs-used', doc }, 'Cost settings used: ' + describeCosts(cs.costs, inst.currency) + (cs.tickValue != null ? ' · tick value ' + cs.tickValue + ' ' + (inst.currency || '') : ' · contract value unknown')),
+        h('div', { class: 'dim pb-cost-counts', doc }, cs.counts.filled + ' filled · ' + cs.counts.partial + ' partial · ' + cs.counts.unfilled + ' not filled · ' + cs.counts.unknown + ' unknown, of ' + cs.hits.length + ' hits'),
+        h('div', { class: 'pb-stats-row', doc }, statsTable('Costed all', cs.all, money, cs.all, cur), statsTable('Costed in-sample', cs.inSample, money, cs.inSample, cur), statsTable('Costed out-of-sample', cs.outSample, money, cs.outSample, cur))] : []),
+      ...(r.flags.length || cs ? [h('ul', { class: 'pb-flags', doc }, ...[...r.flags, ...(cs ? cs.flags : [])].map(f => h('li', { class: /hindsight|not reliable|unavailable|unknown/.test(f) ? 'warn' : 'dim', doc }, f)))] : []),
+      h('table', { class: 'grid', doc }, h('tr', { doc }, ...['Time', 'Sample', 'Entry', 'Exit', 'Ticks', 'MFE', 'MAE', ...(cs ? ['Fill', 'Qty', 'Costed ticks', 'Costed value'] : [])].map(x => h('th', { doc }, x))),
+        ...r.all.hits.map((x, k) => [x, k] as const).reverse().slice(0, 500).map(([x, k]) => { const c = cs?.hits[k]; return h('tr', { doc }, h('td', { doc }, hitClock(x.time, inst.exchange)),
           h('td', { class: 'dim', doc }, r.splitUs == null ? '' : x.time < r.splitUs ? 'in' : 'out'), h('td', { doc }, formatTick(inst, x.entry)), h('td', { doc }, formatTick(inst, x.exit)),
-          h('td', { doc, style: { color: x.ret > 0 ? t.candleUp : x.ret < 0 ? t.candleDown : '' } }, (x.ret > 0 ? '+' : '') + x.ret), h('td', { doc }, String(x.mfe)), h('td', { doc }, String(x.mae))))));
+          h('td', { doc, style: { color: x.ret > 0 ? t.candleUp : x.ret < 0 ? t.candleDown : '' } }, (x.ret > 0 ? '+' : '') + x.ret), h('td', { doc }, String(x.mfe)), h('td', { doc }, String(x.mae)),
+          ...(c ? [h('td', { class: c.status === 'filled' ? '' : 'dim', title: c.reason || '', doc }, c.status + (c.reason ? ' (' + c.reason + ')' : '')), h('td', { doc }, c.filled + '/' + c.quantity),
+            h('td', { doc, style: { color: c.entryFill == null ? '' : c.ret > 0 ? t.candleUp : c.ret < 0 ? t.candleDown : '' } }, c.entryFill == null ? '—' : (c.ret > 0 ? '+' : '') + Number(c.ret.toFixed(2))), h('td', { doc }, c.entryFill == null ? '—' : cur(c.value))] : [])); })));
     drawEquity(); publish(); renderCompare(); renderStale();
   }
   function drawEquity() {
@@ -259,14 +295,18 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
     const dpr = (doc.defaultView || window).devicePixelRatio || 1; equity.width = w * dpr; equity.height = hh * dpr;
     const g = equity.getContext('2d')!, t = theme(); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.fillStyle = t.chartBg; g.fillRect(0, 0, w, hh);
     if (!r.equity.length) return;
-    const lo = Math.min(0, ...r.equity), hi = Math.max(0, ...r.equity), span = hi - lo || 1, y = (v: number) => 4 + (hi - v) / span * (hh - 8);
+    // The costed curve shares the scale (by hit order; unfilled or unknown hits add 0).
+    const cs = snap!.run.costed; let acc = 0;
+    const ceq = cs && cs.hits.length === r.equity.length ? cs.hits.map(c => (acc += c.status === 'filled' || c.status === 'partial' ? c.ret : 0)) : [];
+    const lo = Math.min(0, ...r.equity, ...ceq), hi = Math.max(0, ...r.equity, ...ceq), span = hi - lo || 1, y = (v: number) => 4 + (hi - v) / span * (hh - 8);
     g.strokeStyle = t.grid; g.beginPath(); g.moveTo(0, y(0)); g.lineTo(w, y(0)); g.stroke();
     // Where out-of-sample begins.
     const splitUs = snap!.run.splitUs, splitAt = splitUs != null ? r.hits.findIndex(x => x.time >= splitUs) : -1;
     if (splitAt > 0) { const x = splitAt / Math.max(1, r.equity.length - 1) * (w - 4) + 2; g.strokeStyle = t.textDim; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(x, 0); g.lineTo(x, hh); g.stroke(); g.setLineDash([]); }
     g.strokeStyle = r.total >= 0 ? t.candleUp : t.candleDown; g.lineWidth = 1.5; g.beginPath();
     r.equity.forEach((v, i) => { const x = r.equity.length === 1 ? w / 2 : i / (r.equity.length - 1) * (w - 4) + 2; if (i) g.lineTo(x, y(v)); else g.moveTo(x, y(v)); }); g.stroke();
-    g.fillStyle = t.textDim; g.font = '10px "Segoe UI", system-ui, sans-serif'; g.fillText('Cumulative ticks' + (splitAt > 0 ? ' · dashed line: out-of-sample starts' : ''), 4, 11);
+    if (ceq.length) { g.strokeStyle = t.textDim; g.lineWidth = 1; g.beginPath(); ceq.forEach((v, i) => { const x = ceq.length === 1 ? w / 2 : i / (ceq.length - 1) * (w - 4) + 2; if (i) g.lineTo(x, y(v)); else g.moveTo(x, y(v)); }); g.stroke(); }
+    g.fillStyle = t.textDim; g.font = '10px "Segoe UI", system-ui, sans-serif'; g.fillText('Cumulative ticks (hypothetical)' + (ceq.length ? ' · thin line: costed, ticks/unit' : '') + (splitAt > 0 ? ' · dashed line: out-of-sample starts' : ''), 4, 11);
   }
   /** Hit markers on charts of the market the shown results were run on. */
   function publish() {

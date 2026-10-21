@@ -5,7 +5,7 @@ import { defaultResetWindow, type ResetMode, type ResetWindow } from '../resets'
 export type { FootprintMode };
 
 export type ChartStyle = 'candles' | 'footprint' | 'bars' | 'line' | 'heatmap' | 'body' | 'hidden';
-export type PaneStudy = 'volume' | 'delta' | 'cvd' | 'trades' | 'deltaPct' | 'speed' | 'spread' | `study:${string}`;
+export type PaneStudy = 'volume' | 'delta' | 'cvd' | 'cvdh' | 'trades' | 'deltaPct' | 'speed' | 'spread' | `study:${string}`;
 export type ProfileColumn = 'session' | 'visible' | 'delta' | 'book' | 'tpo' | 'htf' | 'gex' | 'layouts';
 export type DrawingType = 'hline' | 'hray' | 'trend' | 'ray' | 'vline' | 'rect' | 'fib' | 'text' | 'measure' | 'vprange' | 'channel' | 'fibext' | 'fan' | 'rr';
 
@@ -18,7 +18,12 @@ export type Drawing = {
   origin?: any;
 };
 
-export type StudyConfig = { id: string; type: string; enabled: boolean; settings: Record<string, any> };
+/**
+ * One study instance (docs/STUDIES.md#instances): `enabled` false = off (not computed, settings kept); `hidden` = computed
+ * but not drawn; `name` replaces the generated title; `labels` false turns value labels off; `styles` per output.
+ */
+export type StudyConfig = { id: string; type: string; enabled: boolean; settings: Record<string, any>; name?: string; hidden?: boolean; labels?: boolean;
+  styles?: Record<string, { color?: string; width?: number; dash?: number; show?: boolean }>; placeholder?: boolean };
 
 export type ChartConfig = {
   spec: BarSpec;

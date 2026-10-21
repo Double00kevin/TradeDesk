@@ -23,6 +23,41 @@ Code: `src/core/studylib.mjs` (`STUDYLIB_VERSION` 1). One definition serves char
   - Tested by transformation: doubling a volume or count input doubles the outputs in that unit and leaves unit-free outputs unchanged; the price scale changes none of them.
 - **Input series.** Studies with input "series" take close by default, or open, high, low, hl2, hlc3, ohlc4, volume, delta (null where aggressor side is unknown), trades or aggressive orders (null for history bars, which do not carry them). In Pattern Builder they can also take any numeric expression, including another study (`in`). Studies with input "bars" use OHLC (and volume for VWMA/Chaikin).
 
+<a id="instances"></a>
+## Study instances (F08.01; `src/desk/chart/study-defs.ts`)
+
+- **Instances.** Each study on a chart is an instance: its own id, settings and kept state. Types marked "several" (library studies, EMA/SMA, VWAP configurations, Deep Delta, Dynamic POC, HTF, IB, session profiles) can be added any number of times; the others once (adding again turns the existing one on).
+- **Studies dialog** (chart menu → Studies → Edit studies and settings…), per instance:
+  - **Name** (optional, ≤ 60 characters): replaces the generated title in the pane header, value labels, hover details and Inspector. Blank = generated.
+  - **On / off.** Off: not computed, not drawn, no pane; settings kept. Template-bar buttons and menu toggles turn an instance off (they no longer delete it) and on again with its settings, name and styles.
+  - **Hidden.** Computed but not drawn: no lines and no pane; its values stay in the hover details and the Inspector, marked "(hidden)". Shown again, its pane comes back at the bottom.
+  - **Value labels** (default on). On: each drawn output's name and latest visible value at the right edge (price outputs, rounded to the instrument's price decimals); a pane shows its latest values after its title. Off: no right-edge labels; a pane shows its title only.
+  - **Output styles** (library studies, VWAP configurations, EMA/SMA, Dynamic POC): per output colour, width 0.5–6 px, solid / dashed / dotted, shown or not. A not-shown output is not drawn or labelled; it stays in hover details, the Inspector and as an input of other studies. A styled histogram uses its colour for both signs.
+  - **↑ / ↓:** the list order is the drawing order (later on top). On Save the study panes are put in the list order; other panes (volume, delta…) keep their places. Pane menu Move up / down still moves one pane.
+  - **Remove:** on Save the instance and every state the chart kept for it (resumable VWAP, Deep Delta and profile-level caches) are dropped (`pruneInstanceCaches`).
+  - **Placement.** Library studies: on the price chart (upper pane) or in a lower pane; a study of a non-price input is always in a lower pane.
+- **Shared subscriptions.** Studies never subscribe to data themselves. All instances of a chart read that chart's one market subscription, which is counted per panel and released when the last panel of the market closes. Removing, hiding or turning off a study never releases it; closing the chart does. Gamma levels are watched only while the chart shows them (same counting).
+- **Restored instances.** A type this build does not know (newer template or layout) is kept as it is, off, and saved back unchanged; a study input whose source is missing shows "input study removed" and keeps its setting.
+
+<a id="chart-inputs"></a>
+## Chart study inputs (F08.02)
+
+Series studies on a chart take one input (setting *Input*):
+
+| Input | Contract |
+|---|---|
+| Price / bar | open, high, low, close, hl2, hlc3, ohlc4 (price level). |
+| Volume | contracts traded in the bar (every print once; cancelled prints excluded). |
+| Delta | buy − sell aggressor volume; null on a bar without aggressor sides (history). |
+| Trades (executions) | number of prints as printed. |
+| Aggressive orders (aggregate trades) | consecutive prints with the same time and side counted as one; null on history bars (no print grouping). |
+| Another study | any output of another instance on the chart (`study:<id>#<output>`): library studies, EMA/SMA, VWAP configurations (VWAP, envelope 1, σ), Dynamic POC (POC, VAH, VAL), Deep Delta (a range's delta). Values in computing units (prices in ticks); the unit is that output's unit, so an average of a volume study is volume and goes to a lower pane. |
+| MBO-derived | **Refused.** The desk keeps only the current MBO book (levels and order counts now), not a per-bar series of MBO events; iceberg signals are revised after they are first published, so a per-bar series of them would repaint. Not offered as an input. Iceberg signals stay available as a rule condition (Pattern Builder "order-flow signal"). |
+
+- A study is computed after the instance it reads. **Cycles are refused**: the dialog never offers the study itself or a study that reads it, and a cycle in a saved layout shows "input cycle" on each study in it (never a value). A source that is off or removed makes the reader "input study … is off / removed" (unknown, never zero). Price-only studies (Keltner, Inverse Cyber Cycle) refuse a non-price input.
+- Pattern Builder takes the same inputs as rule parts ([below](#pattern-builder-inputs)).
+- Tests: `tests/desk-studies-step5.test.mjs` (hand-worked nested and volume inputs, executions vs aggregate trades, cycles, off/removed sources, units and placement).
+
 ## Conventional inventory (PROJECT "Conventional studies")
 
 "TA-Lib" means compared against TA-Lib 0.8.1 on 400 bars. "Hand" means worked examples in the test file. "Our implementation" means no exact vendor formula exists: the definition here is ours, documented and tested, and it is not claimed equal to any vendor's study.
@@ -61,14 +96,45 @@ Code: `src/core/studylib.mjs` (`STUDYLIB_VERSION` 1). One definition serves char
 | Price Movement Levels (`pml`) | Base (session open or prior close) ± k·step, k = 1…levels; step in percent of base or in ticks | open, percent 0.5, 3 levels | Hand | **Our implementation.** Deepcharts names the settings (base price, "Percentual" or fixed steps, minimum number of levels, days to load, custom time session) without a formula. Remaining: custom time session, "minimum levels" growth, days to load. |
 | ADR Target (`adr`) | ADR = mean of the prior n completed sessions' high−low; targets = session low + ADR, session high − ADR | 10 · n sessions | Hand | **Our implementation** of the targets. Deepcharts publishes the average range over n days and Daily/Weekly/Monthly length types (no formula or anchor). Remaining: weekly/monthly length types and label display. |
 
+<a id="variants"></a>
+### Variants and settings (F08.03, step 5; `STUDYLIB_VERSION` 3)
+
+Every variant's default reproduces the study above exactly (the TA-Lib and hand tests run on the defaults). Rule wording names a variant only when it differs from its default. Warm-ups are unchanged except where stated.
+
+| Study | Setting (default) | Definition |
+|---|---|---|
+| Moving Average | `offset` 0–500 (0) | The value at bar *i* is the average computed at bar *i − offset* (shifted forward; uses bars ≤ *i − offset*). Warm-up + offset. |
+| Bollinger Bands | `maType` sma/ema/wma/smma (sma); `sample` 0/1 (0) | Middle = the chosen average. σ = standard deviation of the last *n* inputs about their own mean, population (÷*n*) or sample (÷(*n*−1)), whatever the middle. |
+| RSI | `smoothing` wilder/sma/ema (wilder) | Average gain and loss by Wilder's smoothing, a simple average (Cutler's RSI) or an EMA (seeded with the first value, reported from the *n*-th). |
+| MACD | `oscType`, `signalType` ema/sma (ema) | The two averages and the signal line each by EMA or SMA. |
+| ATR | `smoothing` wilder/sma/ema (wilder) | True range smoothed as chosen. |
+| Keltner Channel | `maType` ema/sma (ema); `bands` atr/range (atr) | Middle EMA or SMA; bands mult × ATR (Wilder) or mult × the simple average of high − low over `atrLength`. |
+| Stochastic | `smoothType` sma/ema (sma) | %K smoothing and %D by SMA or EMA. |
+| Super Trend, Super Trend Difference | `atrSmoothing` wilder/sma (wilder) | The ATR inside the bands. |
+| Regression Channel | `width` stdev/maxdev (stdev) | Band = mult × residual population σ, or mult × the largest absolute residual of the fit. |
+| Zig Zag | `mode` ticks/percent (ticks); `percent` 0.01–50 (1) | Percent: a swing is confirmed when price reverses `percent` % of the leg's extreme (the swing being confirmed); the first swing uses whichever extreme came first. |
+| Pivot Points | `period` session/week/month (session) | The prior completed week's (Monday–Sunday by trading date; a Sunday-evening open counts for Monday) or calendar month's high/low/close. Null until one period has completed. The loaded data's first week / month counts only when it starts on that period's first trading date by the session table (a Monday; the month's first weekday) — otherwise it may be partial and is never used (load more history days). |
+| ADR Target | `period` day/week/month (day) | Average high − low of the prior *n* completed sessions, weeks or months (the same first-period rule); targets from the current period's low / high so far. |
+| Price Movement Levels | `base` open/priorClose/custom; `time` HH:MM (08:30); `grow` 0/1 (0) | Custom: per trading date, the open of the first bar starting at or after `time` (exchange wall time; a time at or after the evening session open, e.g. 18:00 on CME, is on the calendar day before the trading date), kept until the next date's custom open; null before the first one. Grow: the levels shown increase (up to 5) until one lies beyond the session's high or low so far. |
+| Pivot Points, PML, ADR (chart) | "Draw only the newest N sessions" (0 = all) | Display only ("days to load"); rules and alerts use every session. |
+| Cumulative delta pane | Candles or histogram | Histogram: the cumulative delta at each bar's close drawn from zero; same reset (chart *Session reset*) and the same unknown bars (not drawn) as the candles. |
+
+Still open in the register rows: the Inverse Cyber Cycle two-line variant (BLOCKED, no formula), and vendor-specific variants not published.
+
+<a id="dynamic-poc"></a>
+### Dynamic POC (flow register; chart study `dpoc`)
+
+The developing point of control of the chart's reset session (*Session reset*: ETH, RTH split or custom window) from its first trade through each bar, and optionally the developing value-area high / low (50–95 %, default 70 %). It is the profile-levels calculation (`levels.ts` `sessionLevels`, POC / value area by `finishProfile`; trades split at session edges by their own times), not a second formula, so it always equals the P-LVL developing POC. Drawn as steps broken at each new session; several instances may differ in value area and style. Chart only: not a rule or alert input (the calculation lives in the browser).
+
 <a id="vwap"></a>
-## VWAP configurations (F08.04; `src/core/vwap.mjs`, `VWAP_VERSION` 1)
+## VWAP configurations (F08.04; `src/core/vwap.mjs`, `VWAP_VERSION` 2)
 
 Chart study "VWAP — session, anchored or rolling + envelopes" (`vwapx`, several per chart). The existing "Session VWAP + deviation bands" study is unchanged.
 
 | Period | Definition | Unknown (null) when |
 |---|---|---|
 | Session | Cumulative from each session or RTH segment start (the chart's ETH/RTH setting). Same calculation as the session VWAP. | After a history bar without a volume profile, to the session's end. |
+| Weekly / monthly | The session calculation over the trading week (Monday–Sunday by trading date: a Sunday-evening open counts for Monday) or calendar month of each bar's session. | As session. |
 | Anchored | Cumulative from an anchor time (exchange-local `YYYY-MM-DD HH:MM[:SS]`; right-click a bar → "Anchored VWAP from this bar"). Live bars: trades at or after the anchor. History bars: whole bars starting at or after it. | Before the anchor; with no valid anchor; after a history bar that straddles the anchor or lacks a volume profile. |
 | Rolling — seconds / minutes | Trades with time in (t − W, t], where t is the bar's last trade. | History bars (no trade times). When the window reaches before the first trade the desk holds. |
 | Rolling — aggressive orders | The prints of the last N aggressive orders. Consecutive prints with the same time and side form one order, as bars count them. | History bars; fewer than N orders so far. |
@@ -104,11 +170,14 @@ Chart study "VWAP — session, anchored or rolling + envelopes" (`vwapx`, severa
   - It uses 1-minute bars over the store's tape. The value at the last trade does not depend on the bar type, so it equals the chart's for the same settings (tested).
   - Session mode uses ETH sessions.
   - An impossible anchor is refused with a message, and the previous one is kept.
-- **Not built:** weekly or monthly anchors; RTH session mode in the DOM column.
+- **Chart anchor by click.** The chart's anchored-VWAP tool (left toolbar, or *Studies → Add VWAP configuration → Anchored VWAP: click a bar…*): the clicked bar's start becomes the anchor of a new instance (the same as right-click → "Anchored VWAP from this bar"). *Add VWAP configuration* also adds session, weekly, monthly and rolling instances; each is its own saved configuration (settings saved with the chart, or by name with *Save settings as…*).
+- **DOM periods.** Session (ETH), **RTH** (resets at the RTH open and close: overnight, regular hours and post-close are separate), weekly, monthly, anchored, rolling.
+- **Coverage** (`vwapCoverage`; shown as ⚠ after the chart's value label and the DOM footer's period, the reason in the hover details): session / week / month are complete when the loaded bars reach back before the current period and no bar of it lacks price detail — otherwise "may have started before the loaded data: the value starts late"; anchored when the tape (or a history bar starting at or after the anchor) covers the anchor; rolling once the window lies inside the tape.
+- Tests: `tests/desk-studies-step5.test.mjs` (Sunday-evening week start, month change, RTH split, coverage cases, the anchor tool, rule input in weekly mode).
 - **Data completeness.** Rolling and anchored values rely on the tape being complete. An outage the desk could not back-fill is not marked on the tape, so a window across it is computed from the trades the desk holds.
 
 <a id="deep-delta"></a>
-## Deep Delta (F08.05 / E01; `src/core/deepdelta.mjs`, `DEEPDELTA_VERSION` 1 — our implementation)
+## Deep Delta (F08.05 / E01; `src/core/deepdelta.mjs`, `DEEPDELTA_VERSION` 2 — our implementation)
 
 The chart study "Deep Delta" (several per chart, own lower pane) and the DOM's Deep Delta strip have separate settings and use the same calculation.
 
@@ -120,7 +189,10 @@ The chart study "Deep Delta" (several per chart, own lower pane) and the DOM's D
   - **Volume:** each print decides by its size and adds ±size.
   - **Aggregated orders:** consecutive prints with the same time and side within the bar form one order; the order's size decides and it adds ±size.
   - **Trades:** each print decides by its size and adds ±1.
-  - Deepcharts also lists **Order** (resting order quantities). It has no specification we can implement: **BLOCKED**.
+  - Deepcharts also lists **Order** (resting order quantities). **Refused:** the tape the charts and rules read carries no order ids or resting sizes (the server's MBO book is not linked to prints on the client), and the vendor publishes no definition. Rules naming it are refused with that reason.
+- **Magnitude bands** (mode *bands*; the other reading of the DeepDOM page's "Min and Max delta", e.g. 50–150 … 700+). Up to four bands [min, max) on the size of the bar's **whole** delta |Δ| (all executions of the unit, as classic). A bar is in every band whose interval holds |Δ| (bands may overlap; each is its own filter). In a band the bar's values are classic's; out of it they are 0 (the bar adds nothing to that band). Two-sided markers per band; the "opposite" marker is for size ranges only. Rules: a direct sum of two overlapping bands of the same bar is refused like overlapping ranges; a band plus a size range or classic is always refused (the band counts every execution).
+- **Bars grouped** (1–500, default 1): each value is the sum of the last N bars (a rolling window; causal). Unknown when the window is not full or holds an unknown bar; the running high / low is not defined for a sum (not drawn).
+- **Colours** per range / band (chart setting).
 - **Unknown aggressor side.** Not in the delta. Its volume (or count) is kept per range and shown, e.g. "(?2)".
 - **Shadow.** The running delta inside the bar in tape order, starting at 0: its high and low.
 - **Bars without tape rows** (history) are unknown, except classic-volume, which uses the source's buy and sell volume when given (no shadow). Empty Renko bricks are zero. Cancelled prints count for nothing; corrected prints count at corrected values.
@@ -142,7 +214,7 @@ The chart study "Deep Delta" (several per chart, own lower pane) and the DOM's D
   - The other reading is not implemented and is not claimed.
   - Our marker rules are our reading of the page's prose.
 - **Rule input:** Pattern Builder rules and pattern alerts read Deep Delta through this same calculation (see [Pattern Builder inputs](#pattern-builder-inputs)); threshold markers are chart/DOM only.
-- **Not built:** per-range colour settings, and the vendor's "bars grouped" control (the DOM strip uses seconds per bar instead).
+- **DOM strip:** classic, ranges or bands; seconds per bar (its own grouping).
 
 <a id="pattern-builder-inputs"></a>
 ## Pattern Builder inputs (F08.02 / F15.03)
@@ -159,6 +231,46 @@ The chart study "Deep Delta" (several per chart, own lower pane) and the DOM's D
   - A Run freezes its own copy of the tape with the bars; alerts use the market's tape on completed bars only. The "Order" unit stays blocked; threshold markers are not rule outputs.
 - **Study of a study, or of a calculation:** `in` (any numeric node). This is validated as a tree, so it cannot form a cycle. Rule references refuse cycles.
 - **Not built:** order-book (MBO) derived inputs. The desk has MBO data for some sources, but no input contract for it yet. These remain open and are not offered.
+
+<a id="context-studies"></a>
+## Context studies (F08.09; `src/core/studylib.mjs` — our implementations of the conventional definitions)
+
+Library studies (charts, Pattern Builder rules, backtests and study alerts share them), except Session Marker (chart only). Every value at bar *i* uses bars ≤ *i*; a signal that needs later bars appears only at the bar that confirms it (tests: hand-worked values, every library study on every prefix, `desk-replay-causal`).
+
+| Study | Definition | Confirmed vs provisional |
+|---|---|---|
+| Swing Point (`swing`; left 3, right 3) | Bar *j* is a swing high when its high is strictly above the highs of the *left* bars before and the *right* bars after it (a tie is no swing); lows mirror. Outputs: last confirmed swing high / low; provisional high / low. | Confirmed at *j + right* and drawn only from then (filled triangle). Provisional: the newest bar above its *left* bars and every bar since (fewer than *right* so far); it can be withdrawn by a higher high (hollow "?" at the newest bar). Rules read the confirmed outputs unless they choose the provisional ones. |
+| Gap Detector (`gaps`; basis ETH or RTH, minimum 0 ticks) | At each session's first bar (RTH: the first bar starting in each trading date's regular hours) gap = open − the prior session's close (RTH: the prior date's last regular-hours bar). A gap above the minimum is a zone between them, filled when a bar of the same session trades back to the prior close (up: low ≤ it; down: high ≥ it). Outputs: gap (ticks), prior close, open, filled 0/1. | Known at the opening bar; fill from the bar that fills it. Session table only (no holiday calendar). |
+| FVG Identifier (`fvg`; minimum 0 ticks, kept 500 bars) | Bullish at bar *i* when low[*i*] > high[*i* − 2] (zone high[*i* − 2] … low[*i*]); bearish when high[*i*] < low[*i* − 2]. Filled when a later bar trades through the whole zone; dropped after the age limit. Outputs: newest open bullish / bearish zone top and bottom; open zones. | Known at the third bar. |
+| Divergence Detector (`divergence`; RSI 14 of closes, MACD histogram 12/26/9, CCI or Momentum; swings 3/3; at most 60 bars apart; hidden on) | At each confirmed swing low compared with the previous confirmed swing low: lower price low with a higher oscillator value = regular bullish (+1); higher low with a lower oscillator = hidden bullish (+2). Highs mirror (−1, −2). | The signal is at the confirmation bar (swing bar + right), 0 elsewhere; it is never placed back on the swing bar's own time in rules. Marked at the swing on the chart. |
+| Volume Swing (`volswing`; Zig Zag reversal 0.1 % or ticks) | Bars after one confirmed Zig Zag swing up to and including the next make a leg. Outputs: current leg volume (provisional — when the next swing is confirmed the bars after it move to the following leg) and the last completed leg's volume. Contracts (classed unit-free like the Chaikin line). | Last leg: confirmed. Current leg: provisional. |
+| Speed of Tape (`tapespeed`, window 60 s) and Speed of Tape (Instant) (`tapespeedi`, 3 s) | Prints per second and contracts per second over the window ending at each bar's last print (times in (t − W, t]). | Unknown on history bars and while the desk holds no trade from before the window. |
+| Session Marker (chart `sessmark`) | Vertical lines before the first bar of each session (ETH open), RTH open, RTH close, trading week (Monday–Sunday by trading date) or month, labelled with the trading date or weekday; style and colour per instance. | The exchange session table; no holiday / early-close calendar. |
+
+**Still BLOCKED — each needs Kevin's definition (no published formula; question to answer first):**
+- *Confluence Identifier*: which levels count (which studies and sessions), how close is "together" (ticks or % of ATR), and how many must coincide?
+- *Auction Gap Tracker*: is an "auction gap" a gap between sessions' value areas, an untraded price range between bars, or TPO single prints — and when is it closed?
+- *Shift Candle*: what makes a bar a "shift" — a delta sign flip, a close beyond the prior bar's range, a volume multiple, or a combination?
+- *Session Imbalance*: which imbalance (bid / ask volume per price, stacked counts, delta) summed over which part of the session, against what threshold?
+- *Volume/Delta Sprint*: volume or delta over how many seconds, compared with which baseline (average of the last N windows, or a fixed size)?
+- *Absolute Levels* (vendor study; PARTIAL via session levels) and *Important Levels* (PARTIAL): which levels and which carry-over rules?
+
+<a id="alert-conditions"></a>
+## Alert conditions on drawings and studies (F08.08; `src/core/conditions.mjs`, server `server/desk/alerts.mjs`)
+
+Alerts are evaluated on the desk server against each market's trade tape (they fire with no chart open) and produce the desk's toast, a chime (one per alert across desk windows), a system notification when the desk is in the background, and an event record (Alerts panel → *Fired* → click a row; `runtime/desk/alerts-log.ndjson`). External delivery is not built (needs Kevin's choice and authorisation).
+
+- **Drawing alerts** (a drawing's dialog → *Alert…*). Lines (horizontal line or ray, trend line — extended or not —, ray): *crosses, crosses up, crosses down, touches*. Rectangles and parallel channels: *enters, leaves, is inside, is outside*. Vertical line: *time is reached*. Fibonacci, fans, text and measurements carry none.
+  - Geometry in the drawing's own units (µs, ticks), so zoom, bar type and pixels never matter. A trend line exists between its points (extended: from the first on); a rectangle between its corners' times (extended: from the first on); a channel is A–B and its parallel through C.
+  - **Cross**: a change of side between consecutive prints where the line exists; up = from below to at-or-above, down = from above to at-or-below. A print exactly at the line is the cross; prints that stay at it, and the next print beyond it on the same side, add nothing. Every print counts once; cancelled prints count for nothing, corrected ones at their corrected values.
+  - **Re-arm distance** R ticks (default 2 from the dialog; 0 = every crossing): a cross counts only when the last print at least R ticks from the line was on the side it comes from, and each counted cross uses that up — chop inside R ticks counts once. **Touch**: a print at the line or a cross; then not again until a print is at least max(1, R) ticks away.
+  - **Enter / leave**: a print inside (low ≤ price ≤ high) after one outside, and the reverse; leaving the drawing's time span is not leaving. **Inside / outside** are states: they fire on a print in that state once armed and re-arm only after a print in the other state; a state that already holds when the alert is made does not fire until it has been left.
+  - **The alert follows its drawing**: moving or reshaping it saves the alert again with the new geometry; deleting it turns the alert off with "(its drawing was deleted)" in its note.
+- **Study alerts** (right-click the chart → *Alert on a study…*). Any library study on the chart or a VWAP configuration (its first envelope), with its settings; its input must be a bar value (a study of another chart study is refused). On completed time bars of N seconds (default: the chart's period). Compare the bar's **close** with the study output, or the study's **value** with a threshold (typed as a price for price outputs). Conditions: *crosses above / below* (fires on the crossing bar), *is above / below*, *touches* (bar low ≤ study ≤ high), *is inside / outside* the band (close between the study's lower and upper outputs). States fire on the first bar they hold, then again only after a bar where they did not. Evaluation is the Pattern Builder's (`studyAlertRule` → `evaluateRule`): the same arming (bars completing after the alert was made), each bar judged once when it completes, never in hindsight after a correction or history insert, nothing while history back-fill is loading.
+- **Debounce**: *Repeat* once (then the alert turns itself off) or every time with a **cooldown** (seconds; on a replay counted in replay time, live in wall time). Hits during a cooldown are passed over, not delivered later. Several hits in one evaluation: with cooldown 0 all fire, otherwise the first.
+- **Replay** (suppressed by default): an alert on a replay market exists only when made on purpose from that replay's chart (a confirmation; the rule is marked *replay*; the server refuses others). It fires only during paced playback. Whatever a **seek, step, rebuild or reopen** applies never fires: while it runs and once it ends, the alert re-baselines at the position reached (`replayGate`: busy flag and an epoch per seek/step). Events are marked REPLAY, carry their data time and are never for data after the replay clock. A replay alert stops with its replay (kept, inactive).
+- **Event record**: message, desk time and data time, instrument, live or replay, kind, price, what was seen (`detail`: condition, line level or region, the drawing id; for studies the bar and close), the rule's settings as they were, repeat/cooldown, note, ids.
+- Tests: `tests/desk-alert-conditions.test.mjs` (geometry; every condition print by print, hysteresis and touch re-arm; server events and their record; cooldown in replay time; replay opt-in; seek/step suppression on a real replay versus paced playback; study conditions as rules; a drawing alert following its drawing; one sound per alert).
 
 <a id="composite-profiles"></a>
 ## Composite volume profiles (F09.04 / E03; `src/desk/composite.ts`, `COMPOSITE_VERSION` 1 — our implementation)
@@ -387,4 +499,4 @@ Data flags, shown in the cell (⚠ / *) and the hover, never silently dropped: *
 
 ## Not in this library (tracked in PROJECT)
 
-Auction/context studies, proprietary models (V-Tracker, Effort, Wall, IVB and others), rolling/anchored VWAP, filtered delta and the profile/TPO families are tracked as their own PROJECT rows.
+The BLOCKED context studies above, proprietary models (V-Tracker, Effort, Wall, IVB and others) and the profile/TPO families are tracked as their own PROJECT rows.

@@ -25,7 +25,14 @@
 //   opposite — the highest enabled range (largest min) and a lower enabled range closed the bar with
 //              deltas of opposite sign, each at least T in size.
 
-export const DEEPDELTA_VERSION = 1;
+// Magnitude bands ('bands', version 2 — the other reading of the vendor's "Min and Max delta"): up to four enabled
+// bands [min, max) on the size of the bar's whole delta |Δ| (all executions of the unit, as classic). A bar is in every
+// band whose interval holds |Δ| (bands may overlap, each its own filter); in a band the bar's values are classic's, out
+// of it they are 0 (the bar adds nothing to that band). Markers: two-sided per band; "opposite" is for size ranges only.
+// Grouping (`group` N > 1): each value is the sum over the last N bars (a rolling window, causal); running high/low are
+// not defined for a sum (null); a window holding an unknown bar is unknown.
+
+export const DEEPDELTA_VERSION = 2; // 2: magnitude bands and bar grouping
 export const DEEPDELTA_INPUTS = ['volume', 'aggregate', 'trades'];
 const CANCELLED = 8;
 
@@ -46,13 +53,16 @@ export function activeRanges(ranges = []) {
  */
 export function deepDelta(bars, tape, cfg, cache) {
   if (!DEEPDELTA_INPUTS.includes(cfg.input)) throw Error('unknown Deep Delta input ' + cfg.input);
-  const ranges = cfg.mode === 'ranges' ? activeRanges(cfg.ranges) : [{ enabled: true, min: 0, max: 0, index: 0 }];
+  const bandsMode = cfg.mode === 'bands', ranges = cfg.mode === 'ranges' || bandsMode ? activeRanges(cfg.ranges) : [{ enabled: true, min: 0, max: 0, index: 0 }];
+  const group = Math.max(1, Math.floor(cfg.group || 1));
+  if (group > 1) return groupBars(deepDelta(bars, tape, { ...cfg, group: 1 }, cache), group);
   let series = ranges.map(() => []), markers = [], from = 0;
   const T = cfg.threshold > 0 ? cfg.threshold : 0;
   let next = 0; // each tape row once
   // Resume after the completed bars of the previous call while the tape object, settings and those bars are the same
   // (the caller's cache; a snapshot replaces the tape, so corrections and history inserts start over).
   const key = JSON.stringify([cfg.mode, cfg.input, ranges, T]), k = cache?.done ?? 0;
+  const inBand = (x, r) => !bandsMode || x === null ? x : inRange(Math.abs(x.delta), r) ? x : { delta: 0, max: 0, min: 0, unknown: 0, buy: 0, sell: 0, out: true };
   if (cache && cache.tape === tape && cache.key === key && k > 0 && bars.length > k && bars[0] === cache.first && bars[k - 1] === cache.lastBar && bars[k - 1].last === cache.lastIdx) {
     from = k; next = cache.next; series = cache.series.map(x => x.slice(0, k)); markers = cache.markers.slice(0, k);
   }
@@ -61,9 +71,9 @@ export function deepDelta(bars, tape, cfg, cache) {
     if (cache && j === bars.length - 1) Object.assign(cache, { tape, key, done: j, first: bars[0], lastBar: bars[j - 1], lastIdx: bars[j - 1]?.last, next, series: series.map(x => x.slice()), markers: markers.slice() });
     const tapeLess = bar.last < 0;
     if (tapeLess) {
-      const known = cfg.mode === 'classic' && cfg.input === 'volume' && (bar.history || bar.volume > 0) && !bar.noAggressor && bar.volume > 0;
-      ranges.forEach((_, r) => series[r].push(known ? { delta: bar.buy - bar.sell, max: null, min: null, unknown: Math.max(0, bar.volume - bar.buy - bar.sell), buy: bar.buy, sell: bar.sell }
-        : bar.volume > 0 || bar.history ? null : { delta: 0, max: 0, min: 0, unknown: 0, buy: 0, sell: 0 })); // an empty brick: nothing traded in it
+      const known = (cfg.mode === 'classic' || bandsMode) && cfg.input === 'volume' && (bar.history || bar.volume > 0) && !bar.noAggressor && bar.volume > 0;
+      ranges.forEach((rg, r) => series[r].push(inBand(known ? { delta: bar.buy - bar.sell, max: null, min: null, unknown: Math.max(0, bar.volume - bar.buy - bar.sell), buy: bar.buy, sell: bar.sell }
+        : bar.volume > 0 || bar.history ? null : { delta: 0, max: 0, min: 0, unknown: 0, buy: 0, sell: 0 }, rg))); // an empty brick: nothing traded in it
       markers.push({ twoSided: [], opposite: [] });
       continue;
     }
@@ -82,18 +92,18 @@ export function deepDelta(bars, tape, cfg, cache) {
     const out = ranges.map(r => {
       let d = 0, max = 0, min = 0, unknown = 0, buy = 0, sell = 0;
       for (const u of units) {
-        if (!inRange(u.size, r)) continue;
+        if (!bandsMode && !inRange(u.size, r)) continue; // bands: every execution (the bar's whole delta), classified below
         const q = cfg.input === 'trades' ? 1 : u.size;
         if (u.side > 0) { d += q; buy += q; } else if (u.side < 0) { d -= q; sell += q; } else { unknown += q; continue; }
         if (d > max) max = d; if (d < min) min = d;
       }
-      return { delta: d, max, min, unknown, buy, sell };
+      return inBand({ delta: d, max, min, unknown, buy, sell }, r);
     });
     out.forEach((x, r) => series[r].push(x));
     const m = { twoSided: [], opposite: [] };
     if (T) {
       out.forEach((x, r) => { if (x.max >= T && x.min <= -T) m.twoSided.push(ranges[r].index); });
-      if (ranges.length > 1) {
+      if (ranges.length > 1 && !bandsMode) {
         let hi = 0; ranges.forEach((r, k) => { if ((r.min || 0) > (ranges[hi].min || 0)) hi = k; });
         const top = out[hi];
         if (Math.abs(top.delta) >= T) out.forEach((x, k) => { if (k !== hi && Math.abs(x.delta) >= T && Math.sign(x.delta) === -Math.sign(top.delta)) m.opposite.push(ranges[k].index); });
@@ -103,4 +113,14 @@ export function deepDelta(bars, tape, cfg, cache) {
     markers.push(m);
   }
   return { series, ranges, markers };
+}
+/** Rolling N-bar sums of a Deep Delta result (see the header): unknown when the window holds an unknown bar or is not full. */
+function groupBars(r, n) {
+  const series = r.series.map(ser => ser.map((_, i) => {
+    if (i < n - 1) return null;
+    const out = { delta: 0, max: null, min: null, unknown: 0, buy: 0, sell: 0 };
+    for (let k = i - n + 1; k <= i; k++) { const x = ser[k]; if (!x) return null; out.delta += x.delta; out.unknown += x.unknown; out.buy += x.buy; out.sell += x.sell; }
+    return out;
+  }));
+  return { series, ranges: r.ranges, markers: r.markers.map(() => ({ twoSided: [], opposite: [] })) };
 }

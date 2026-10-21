@@ -8,11 +8,17 @@
 // Analysis records (pattern backtest results sent from the Pattern Builder) are kept in the same
 // file under `analysis`, apart from executions: they are labelled "analysis — no fills", hold
 // forward-return measurements only, and never enter round trips, P&L or journal statistics.
+//
+// Step 9a (October 21; rules in docs/JOURNAL.md): fills carry a journal id, the platform's fill/order ids and their
+// original row (file line + text, never edited); each import records the original file's SHA-256 and the file itself is
+// archived write-once under runtime/desk/journal-imports/; corrections supersede (never edit) earlier rows; trade
+// reviews (tags, notes, screenshots under runtime/desk/journal-media/), settings (matching method, instrument table,
+// user FX rates, marks) and user-confirmed deletion. Everything stays on this PC: nothing here sends data anywhere.
 
 import { readFile, writeFile, mkdir, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { mergeExecutions } from '../../src/core/executions.mjs';
+import { randomUUID, createHash } from 'node:crypto';
+import { executionKey, mergeFills } from '../../src/core/executions.mjs';
 
 const locks = new Map(); // journal path → tail of its save queue
 
@@ -26,34 +32,79 @@ export async function readJournal(runtime) {
   let data;
   try { data = JSON.parse(text); } catch { throw Error('The saved journal file is damaged (not valid JSON); nothing was changed'); }
   if (!data || !Array.isArray(data.executions) || (data.analysis !== undefined && !Array.isArray(data.analysis))) throw Error('The saved journal file has an unexpected format; nothing was changed');
+  return withIds(data);
+}
+/** Fills saved before step 9a have no id: give each a stable one from its content and occurrence (not written until the next save). */
+function withIds(data) {
+  if (data.executions.every(e => e.id)) return data;
+  const seen = new Map();
+  data.executions = data.executions.map(e => {
+    if (e.id) return e;
+    const k = executionKey(e), n = (seen.get(k) || 0) + 1; seen.set(k, n);
+    return { ...e, id: 'L' + createHash('sha1').update(k + '#' + n).digest('hex').slice(0, 15) };
+  });
   return data;
 }
+const newId = prefix => prefix + randomUUID().replace(/-/g, '').slice(0, 16);
+const sha256 = buf => createHash('sha256').update(buf).digest('hex');
 
 /** Normalise one execution from a client; commission null = not reported (never 0). */
 export function cleanExecution(e) {
-  return { time: Number(e.time), symbol: String(e.symbol).slice(0, 32), side: e.side > 0 ? 1 : -1, qty: Number(e.qty), price: Number(e.price),
+  const out = { time: Number(e.time), symbol: String(e.symbol).slice(0, 48), side: e.side > 0 ? 1 : -1, qty: Number(e.qty), price: Number(e.price),
     commission: e.commission == null || !Number.isFinite(Number(e.commission)) ? null : Number(e.commission), account: e.account ? String(e.account).slice(0, 64) : undefined };
+  if (e.fillId) out.fillId = String(e.fillId).slice(0, 64);
+  if (e.orderId) out.orderId = String(e.orderId).slice(0, 64);
+  if (e.orderLevel && e.orderId && !e.fillId) out.orderLevel = true;
+  if (Number(e.multiplier) > 0 && /^[A-Z]{3}$/.test(String(e.currency || ''))) { out.multiplier = Number(e.multiplier); out.currency = String(e.currency); }
+  if (e.src && Number.isInteger(Number(e.src.line)) && typeof e.src.raw === 'string') out.src = { line: Number(e.src.line), raw: e.src.raw.slice(0, 2000) };
+  return out;
+}
+export const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
+const importsDir = runtime => join(runtime, 'desk', 'journal-imports'), mediaDir = runtime => join(runtime, 'desk', 'journal-media');
+/** Archive the original file write-once under its SHA-256 (an existing archive with that hash is the same bytes). */
+async function archiveSource(runtime, text) {
+  const buf = Buffer.from(text, 'utf8'), hash = sha256(buf);
+  if (buf.length > MAX_SOURCE_BYTES) return { sha256: hash, bytes: buf.length, archived: false, why: 'larger than ' + MAX_SOURCE_BYTES / 1048576 + ' MB: rows are kept with each fill, the whole file is not' };
+  await mkdir(importsDir(runtime), { recursive: true });
+  try { await writeFile(join(importsDir(runtime), hash + '.csv'), buf, { flag: 'wx' }); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  return { sha256: hash, bytes: buf.length, archived: true };
+}
+/** Every fill's original row must be in the file it came from (its provenance is checked, not trusted). */
+function checkProvenance(clean, text) {
+  const lines = new Set(text.split(/\r?\n/));
+  for (const e of clean) if (e.src && !lines.has(e.src.raw) && !text.includes(e.src.raw)) throw Error('Fill from line ' + e.src.line + ' does not match the imported file; nothing was saved');
 }
 
 /**
  * Merge (default) or replace the saved journal with `executions`. Resolves to
  * { count, added, duplicates } only after the new file is in place.
  */
-export function saveJournal(runtime, { executions, file = '', mode = 'merge' }) {
+export function saveJournal(runtime, { executions, file = '', mode = 'merge', source = null, meta = {} }) {
   const path = journalPath(runtime);
   const run = async () => {
     const clean = executions.map(cleanExecution).filter(e => Number.isFinite(e.time) && e.qty > 0 && Number.isFinite(e.price));
+    if (source != null && typeof source.text !== 'string') throw Error('Journal: the original file text is missing');
+    if (source) checkProvenance(clean, source.text);
     await mkdir(join(runtime, 'desk'), { recursive: true });
     const saved = await readJournal(runtime) ?? { executions: [], imports: [] }; // throws → nothing written
-    const replace = mode === 'replace', name = String(file || '').slice(0, 200), now = Date.now();
-    const result = replace ? { executions: clean.slice().sort((a, b) => a.time - b.time), added: clean.length, duplicates: 0 } : mergeExecutions(saved.executions, clean);
-    const imports = [...(replace ? [] : saved.imports || []), { file: name, importedAt: now, mode: replace ? 'replace' : 'merge', rows: clean.length, added: result.added, duplicates: result.duplicates }].slice(-500);
+    const replace = mode === 'replace', name = String(file || '').slice(0, 200), now = Date.now(), importId = newId('im');
+    for (const e of clean) if (e.src) e.src.importId = importId;
+    const result = mergeFills(replace ? [] : saved.executions, clean, () => newId('x'), now);
+    const archive = source ? await archiveSource(runtime, source.text) : null;
+    const m = meta && typeof meta === 'object' ? meta : {}, count = v => Number.isFinite(Number(v)) ? Number(v) : null;
+    const entry = { id: importId, file: name, importedAt: now, mode: replace ? 'replace' : 'merge', rows: clean.length, added: result.added, duplicates: result.duplicates, corrected: result.corrected,
+      preset: m.preset ? String(m.preset).slice(0, 20) : null, zone: m.zone ? String(m.zone).slice(0, 60) : null, dateOrder: m.dateOrder === 'DMY' ? 'DMY' : m.dateOrder === 'MDY' ? 'MDY' : null,
+      mapping: m.mapping && typeof m.mapping === 'object' ? Object.fromEntries(Object.entries(m.mapping).filter(([, v]) => Number.isInteger(v)).slice(0, 30)) : null,
+      header: Array.isArray(m.header) ? m.header.slice(0, 80).map(x => String(x).slice(0, 80)) : null, dataRows: count(m.dataRows), notFilled: count(m.notFilled), issues: count(m.issues),
+      ...(archive || { sha256: null, bytes: null, archived: false }) };
+    const previous = (saved.imports || []).map(x => replace && !x.replacedAt ? { ...x, replacedAt: now } : x);
+    const imports = [...previous, entry].slice(-500);
     const temp = path + '.' + process.pid + '.' + randomUUID() + '.tmp';
     try {
-      await writeFile(temp, JSON.stringify({ version: 2, file: name, importedAt: now, imports, executions: result.executions, analysis: saved.analysis || [] }));
+      await writeFile(temp, JSON.stringify({ ...saved, version: 3, file: name, importedAt: now, imports, executions: result.executions, analysis: saved.analysis || [] }));
       await rename(temp, path);
     } catch (e) { await rm(temp, { force: true }).catch(() => {}); throw e; }
-    return { count: result.executions.length, added: result.added, duplicates: result.duplicates };
+    return { count: result.executions.filter(e => e.status !== 'superseded').length, added: result.added, duplicates: result.duplicates, corrected: result.corrected, importId, sha256: entry.sha256, archived: entry.archived };
   };
   return queued(path, run);
 }
@@ -114,4 +165,159 @@ export function removeAnalysis(runtime, id) {
     if (analysis.length === (saved.analysis || []).length) throw Error('Unknown analysis record');
     await writeJournalFile(runtime, { ...saved, analysis });
   });
+}
+
+// ---- step 9a: reviews, screenshots, settings, deletion, routes -------------------------------------------------------
+const TRADE_ID = /^[A-Za-z0-9:_.-]{1,80}$/;
+export const MAX_SCREENSHOT_BYTES = 6 * 1024 * 1024, MAX_SCREENSHOTS_PER_TRADE = 20;
+const IMAGE_TYPES = { 'image/png': ['png', b => b.length > 8 && b.readUInt32BE(0) === 0x89504e47], 'image/jpeg': ['jpg', b => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff], 'image/webp': ['webp', b => b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP'] };
+/** Same rules as the panel's parseTags: trimmed, case-insensitive duplicates removed, ≤ 20 tags of ≤ 40 characters. */
+export function cleanTags(tags) {
+  const out = [], seen = new Set();
+  for (const t of Array.isArray(tags) ? tags : []) { const x = String(t).trim().replace(/\s+/g, ' ').slice(0, 40); if (x && !seen.has(x.toLowerCase())) { seen.add(x.toLowerCase()); out.push(x); } }
+  return out.slice(0, 20);
+}
+function change(runtime, fn) {
+  return queued(journalPath(runtime), async () => {
+    const saved = await readJournal(runtime) ?? { version: 3, file: '', importedAt: null, imports: [], executions: [] }; // throws → nothing written
+    const result = await fn(saved);
+    await writeJournalFile(runtime, { ...saved, version: 3 });
+    return result;
+  });
+}
+const tradeId = id => { const s = String(id ?? ''); if (!TRADE_ID.test(s)) throw Error('Journal: unknown trade id'); return s; };
+const blankReview = () => ({ tags: [], note: '', screenshots: [], updatedAt: 0 });
+/** Tags and note of one trade (round trip id). An empty review is removed. */
+export async function saveReview(runtime, { tradeId: id, tags, note }) {
+  const key = tradeId(id), clean = { tags: cleanTags(tags), note: String(note ?? '').slice(0, 20000) };
+  return change(runtime, saved => {
+    const reviews = saved.reviews = { ...(saved.reviews || {}) }, r = { ...blankReview(), ...(reviews[key] || {}), ...clean, updatedAt: Date.now() };
+    if (!r.tags.length && !r.note && !r.screenshots.length) delete reviews[key]; else reviews[key] = r;
+    return reviews[key] || null;
+  });
+}
+/** Store one screenshot (PNG/JPEG/WebP data URL, ≤ 6 MB) for a trade under runtime/desk/journal-media/. */
+export async function saveScreenshot(runtime, { tradeId: id, name, dataUrl }) {
+  const key = tradeId(id), m = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ''));
+  if (!m) throw Error('Screenshot: PNG, JPEG or WebP image only');
+  const bytes = Buffer.from(m[2], 'base64'), [ext, isType] = IMAGE_TYPES[m[1]];
+  if (bytes.length > MAX_SCREENSHOT_BYTES) throw Error('Screenshot: larger than 6 MB');
+  if (!isType(bytes)) throw Error('Screenshot: the file is not a ' + ext.toUpperCase() + ' image');
+  const shot = { id: newId('ss'), name: String(name || 'screenshot').slice(0, 120), type: m[1], bytes: bytes.length, sha256: sha256(bytes), addedAt: Date.now() };
+  return change(runtime, async saved => {
+    const reviews = saved.reviews = { ...(saved.reviews || {}) }, r = { ...blankReview(), ...(reviews[key] || {}) };
+    if (r.screenshots.length >= MAX_SCREENSHOTS_PER_TRADE) throw Error('At most ' + MAX_SCREENSHOTS_PER_TRADE + ' screenshots per trade');
+    await mkdir(mediaDir(runtime), { recursive: true });
+    await writeFile(join(mediaDir(runtime), shot.id + '.' + ext), bytes, { flag: 'wx' });
+    reviews[key] = { ...r, screenshots: [...r.screenshots, shot], updatedAt: Date.now() };
+    return shot;
+  });
+}
+function findShot(saved, id) {
+  for (const [trade, r] of Object.entries(saved?.reviews || {})) { const s = (r.screenshots || []).find(x => x.id === id); if (s) return { trade, shot: s }; }
+  return null;
+}
+/** One screenshot as a data URL. */
+export async function readScreenshot(runtime, id) {
+  const hit = findShot(await readJournal(runtime), String(id)); if (!hit) throw Error('Unknown screenshot');
+  const bytes = await readFile(join(mediaDir(runtime), hit.shot.id + '.' + IMAGE_TYPES[hit.shot.type][0]));
+  return { ...hit.shot, dataUrl: 'data:' + hit.shot.type + ';base64,' + bytes.toString('base64') };
+}
+const CURRENCY = /^[A-Z]{3}$/;
+/** Matching method, instrument table, FX table and entered marks; anything invalid is refused with its reason. */
+export function cleanSettings(s = {}) {
+  const out = { method: s.method === 'average' ? 'average' : 'fifo', instruments: {}, fx: [], marks: {} };
+  const inst = Object.entries(s.instruments || {}); if (inst.length > 500) throw Error('Settings: at most 500 instruments');
+  for (const [k, v] of inst) {
+    const key = String(k).trim().toUpperCase().slice(0, 48), pv = Number(v?.pointValue), cur = String(v?.currency || '').toUpperCase();
+    if (!key || !(pv > 0) || !Number.isFinite(pv) || !CURRENCY.test(cur)) throw Error('Settings: instrument "' + k + '" needs a positive multiplier and a 3-letter currency');
+    out.instruments[key] = { pointValue: pv, currency: cur };
+  }
+  const fx = Array.isArray(s.fx) ? s.fx : []; if (fx.length > 5000) throw Error('Settings: at most 5000 FX rates');
+  fx.forEach((r, i) => {
+    const cur = String(r?.currency || '').toUpperCase(), date = String(r?.date || ''), v = Number(r?.usdPer);
+    if (!CURRENCY.test(cur) || cur === 'USD' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date + 'T00:00:00Z')) || !(v > 0) || !Number.isFinite(v)) throw Error('Settings: FX row ' + (i + 1) + ' needs a currency (not USD), a YYYY-MM-DD date and a positive USD rate');
+    out.fx.push({ currency: cur, date, usdPer: v, ...(r.note ? { note: String(r.note).slice(0, 200) } : {}) });
+  });
+  const marks = Object.entries(s.marks || {}); if (marks.length > 500) throw Error('Settings: at most 500 marks');
+  for (const [k, v] of marks) { const p = Number(v?.price), t = Number(v?.time); if (!(Number.isFinite(p))) throw Error('Settings: mark for "' + k + '" needs a price'); out.marks[String(k).slice(0, 48)] = { price: p, time: Number.isFinite(t) ? t : null, source: 'entered' }; }
+  return out;
+}
+export async function saveSettings(runtime, settings) { const clean = cleanSettings(settings); return change(runtime, saved => { saved.settings = clean; return clean; }); }
+
+/**
+ * User-confirmed deletion (docs/JOURNAL.md#retention-and-privacy). confirm must be the word DELETE.
+ *  all        — the journal file, every archived original file and every screenshot;
+ *  import     — that import's fills (a fill it superseded becomes active again) and its archived file if no other import has it;
+ *  review     — one trade's tags, note and screenshots;
+ *  screenshot — one screenshot.
+ */
+export async function deleteJournalData(runtime, { scope, id, confirm }) {
+  if (confirm !== 'DELETE') throw Error('Deletion needs confirmation');
+  if (scope === 'all') {
+    return queued(journalPath(runtime), async () => {
+      await rm(journalPath(runtime), { force: true }); await rm(importsDir(runtime), { recursive: true, force: true }); await rm(mediaDir(runtime), { recursive: true, force: true });
+      return { deleted: 'all' };
+    });
+  }
+  const removeShotFile = s => rm(join(mediaDir(runtime), s.id + '.' + IMAGE_TYPES[s.type][0]), { force: true });
+  if (scope === 'import') {
+    return change(runtime, async saved => {
+      const entry = (saved.imports || []).find(x => x.id === id); if (!entry) throw Error('Unknown import');
+      const gone = new Set(saved.executions.filter(e => e.src?.importId === id).map(e => e.id));
+      saved.executions = saved.executions.filter(e => !gone.has(e.id)).map(e => {
+        if (!gone.has(e.supersededBy)) return e;
+        const { status, supersededBy, supersededAt, ...rest } = e; return rest; // the correction is gone: the earlier row is active again
+      });
+      saved.imports = saved.imports.filter(x => x.id !== id);
+      if (entry.sha256 && !saved.imports.some(x => x.sha256 === entry.sha256)) await rm(join(importsDir(runtime), entry.sha256 + '.csv'), { force: true });
+      return { deleted: 'import', fills: gone.size };
+    });
+  }
+  if (scope === 'review') {
+    const key = tradeId(id);
+    return change(runtime, async saved => {
+      const r = saved.reviews?.[key]; if (!r) throw Error('No review for this trade');
+      for (const s of r.screenshots || []) await removeShotFile(s);
+      saved.reviews = { ...saved.reviews }; delete saved.reviews[key];
+      return { deleted: 'review' };
+    });
+  }
+  if (scope === 'screenshot') {
+    return change(runtime, async saved => {
+      const hit = findShot(saved, String(id)); if (!hit) throw Error('Unknown screenshot');
+      await removeShotFile(hit.shot);
+      const r = saved.reviews[hit.trade];
+      saved.reviews = { ...saved.reviews, [hit.trade]: { ...r, screenshots: r.screenshots.filter(x => x.id !== hit.shot.id), updatedAt: Date.now() } };
+      return { deleted: 'screenshot' };
+    });
+  }
+  throw Error('Unknown deletion scope');
+}
+
+/** Where the journal keeps its data and what it never does (shown in the panel; docs/JOURNAL.md#retention-and-privacy). */
+export const PRIVACY = { storage: ['runtime/desk/journal.json', 'runtime/desk/journal-imports/', 'runtime/desk/journal-media/'], uploads: false, automaticDeletion: false,
+  text: 'Kept only on this PC under runtime/desk. Nothing is uploaded or sent anywhere; exports are files you save yourself. Nothing is deleted automatically; you delete with confirmation.' };
+
+/** The journal's desk routes (service.mjs hands every journal-* op here). Resolves to the reply fields. */
+export async function journalRequest(runtime, m) {
+  switch (m.op) {
+    case 'journal-get': {
+      const saved = await readJournal(runtime); // missing → empty journal; damaged → error (never replaced silently)
+      return { analysis: [], reviews: {}, settings: cleanSettings({}), ...(saved || { executions: [], file: null, importedAt: null, imports: [] }), privacy: PRIVACY };
+    }
+    case 'journal-save': {
+      const list = Array.isArray(m.executions) ? m.executions : null;
+      if (!list || list.length > 200000) throw Error('Journal: 0–200000 executions');
+      return saveJournal(runtime, { executions: list, file: m.file, mode: m.mode === 'replace' ? 'replace' : 'merge', source: m.source ?? null, meta: m.meta });
+    }
+    case 'journal-analysis-save': return { record: await saveAnalysis(runtime, m.record) };
+    case 'journal-analysis-delete': await removeAnalysis(runtime, String(m.id)); return {};
+    case 'journal-review-save': return { review: await saveReview(runtime, m) };
+    case 'journal-screenshot-save': return { screenshot: await saveScreenshot(runtime, m) };
+    case 'journal-screenshot-get': return { screenshot: await readScreenshot(runtime, m.id) };
+    case 'journal-settings-save': return { settings: await saveSettings(runtime, m.settings) };
+    case 'journal-delete': return deleteJournalData(runtime, m);
+    default: throw Error('Unknown journal request');
+  }
 }

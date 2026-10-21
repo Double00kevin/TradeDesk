@@ -3,7 +3,7 @@
 
 import { Chart } from '../chart/chart';
 import { defaultChartConfig, swapDrawings, type ChartConfig, type DrawingType, type StudyConfig } from '../chart/types';
-import { STUDY_DEFS, addStudy, studyFormValues, studyFormFields, applyStudyForm, studyFormProblems } from '../chart/study-defs';
+import { STUDY_DEFS, STUDY_COLORS, DASHES, addStudy, studyFormValues, studyFormFields, applyStudyForm, studyFormProblems, studyInputChoices, studyOutputs, readStyles, orderStudyPanes, toggleStudyInstance } from '../chart/study-defs';
 import { parseSpec, specLabel, type BarSpec } from '../bars';
 import { h, icon, menu, dialog, form, toast, type MenuItem } from '../ui';
 import type { DeskContext } from '../context';
@@ -26,9 +26,12 @@ import { defaultKeymap, keyCombo as keyComboOf } from '../chart/chart';
 import { captionText, barsCsv, composeImage } from '../chart/export';
 import { barState } from '../chart/series';
 import { theme } from '../theme';
+import { drawingConditions, drawingAlertParams, drawingAlertUpdates, studyAlertStudy, bandPair } from '../alert-rules';
+import { STUDY_CONDITIONS } from '../../core/conditions.mjs';
+import { outputUnit, isPriceUnit, SOURCE_UNITS } from '../../core/studylib.mjs';
 
 const SPECS = ['5s', '15s', '30s', '1m', '2m', '3m', '5m', '10m', '15m', '30m', '1h', '4h', '1D', '1W', '1Mo', '100T', '250T', '500T', '1000T', '500V', '1000V', '5000V', '4R', '8R', '16R', '4Rk', '8Rk', '8/4VB', '16/8VB', '4x3PF', '8x3PF', '500Δ', '1000Δ'];
-const TOOLS: [DrawingType | 'cursor' | 'zoom', string][] = [['cursor', 'Select / pan'], ['hline', 'Horizontal line'], ['hray', 'Horizontal ray'], ['trend', 'Trend line'], ['ray', 'Ray'], ['vline', 'Vertical line'], ['rect', 'Rectangle'], ['fib', 'Fibonacci retracement'], ['measure', 'Measure (price / ticks / bars)'], ['vprange', 'Volume profile of a time / price box'], ['text', 'Text note'], ['channel', 'Parallel channel (drag A→B, click C)'], ['fibext', 'Fibonacci projection (drag A→B, click C)'], ['fan', 'Price fan (1/3, 1/2, 2/3, 1)'], ['rr', 'Reward / risk measurement (drag entry → stop, click target; analysis only)'], ['zoom', 'Zoom selection (or Alt-drag)']];
+const TOOLS: [DrawingType | 'cursor' | 'zoom' | 'avwap', string][] = [['cursor', 'Select / pan'], ['hline', 'Horizontal line'], ['hray', 'Horizontal ray'], ['trend', 'Trend line'], ['ray', 'Ray'], ['vline', 'Vertical line'], ['rect', 'Rectangle'], ['fib', 'Fibonacci retracement'], ['measure', 'Measure (price / ticks / bars)'], ['vprange', 'Volume profile of a time / price box'], ['text', 'Text note'], ['channel', 'Parallel channel (drag A→B, click C)'], ['fibext', 'Fibonacci projection (drag A→B, click C)'], ['fan', 'Price fan (1/3, 1/2, 2/3, 1)'], ['rr', 'Reward / risk measurement (drag entry → stop, click target; analysis only)'], ['zoom', 'Zoom selection (or Alt-drag)'], ['avwap', 'Anchored VWAP: click the bar to anchor at']];
 
 /** Template presets shown in the bottom bar. Each toggles a coherent set of settings. */
 type Preset = { id: string; label: string; title: string; active: (c: ChartConfig) => boolean; toggle: (c: ChartConfig, on: boolean) => Partial<ChartConfig> };
@@ -68,9 +71,9 @@ const PRESETS: Preset[] = [
 /** Rows the per-bar statistics grid can show (all computed by studies.ts barStats). */
 /** Statistics grid rows in their standard order (definitions: ../studies STAT_DEFS, docs/STUDIES.md#bar-statistics). */
 const STAT_ROWS: [string, string][] = Object.entries(STAT_DEFS).map(([k, d]) => [k, d.label]);
+/** A single-instance study on / off: off keeps the instance (settings, name, styles) turned off (docs/STUDIES.md#instances). */
 function toggleStudy(c: ChartConfig, type: string, on: boolean, settings: Record<string, any>) {
-  const others = c.studies.filter(s => s.type !== type);
-  return on ? [...others, { id: type + '-' + Date.now(), type, enabled: true, settings: c.studies.find(s => s.type === type)?.settings || settings }] : others;
+  return toggleStudyInstance(c.studies, type, on, settings, type + '-' + Date.now());
 }
 function toggleColumn(c: ChartConfig, column: any, on: boolean) {
   const others = c.profiles.filter(p => p.column !== column);
@@ -135,7 +138,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       const r: any = await ctx.conn.request('bars', { id: store.id, type, period: type === 'minute' ? Math.min(60, seconds / 60) : 1, start, end, profile: type === 'minute', startDate: ymd(start), endDate: ymd(end) }, 300000);
       return r.rows || [];
     },
-    onConfig: c => { state.config = c; renderTemplates(); syncGex(); },
+    onConfig: c => { state.config = c; renderTemplates(); syncGex(); syncDrawingAlerts(); },
     onCrosshair: (time, at) => ctx.setCrosshair(linkGroup, time, onCrosshair, at),
     onInspect: info => { if (linkGroup !== 'none') ctx.setInspect(linkGroup, info); ctx.setInspect(inspectChannel, info); },
     markers: () => ctx.markersFor(marketId),
@@ -164,6 +167,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     if (a.startsWith('tool:')) setTool(a.slice(5)); else if (a.startsWith('preset:')) runPreset(a.slice(7)); else if (a === 'screenshot') void screenshot(); else if (a === 'copyImage') void copyImage();
   });
   area.addEventListener('chart-context', (e: Event) => contextMenu((e as CustomEvent).detail));
+  area.addEventListener('chart-anchor', (e: Event) => anchorVwapAt((e as CustomEvent).detail.barStart)); // the anchored-VWAP tool's click
   area.addEventListener('chart-edit-drawing', (e: Event) => void editDrawing((e as CustomEvent).detail));
 
   function setTool(tool: string | null) { chart.setTool(tool as DrawingType | null); for (const [id, b] of toolButtons) b.classList.toggle('active', (tool || 'cursor') === id); }
@@ -211,29 +215,35 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   function chartMenu(anchor: HTMLElement) {
     const c = chart.config;
     const studies: MenuItem[] = [
-      { label: 'VWAP + bands', checked: c.studies.some(s => s.type === 'vwap'), action: () => apply({ studies: toggleStudy(c, 'vwap', !c.studies.some(s => s.type === 'vwap'), { bands: [1, 2] }) }) },
+      { label: 'VWAP + bands', checked: c.studies.some(s => s.type === 'vwap' && s.enabled), action: () => apply({ studies: toggleStudy(c, 'vwap', !c.studies.some(s => s.type === 'vwap' && s.enabled), { bands: [1, 2] }) }) },
       { label: 'Edit studies and settings…', action: () => void studiesDialog() },
       { label: 'Add exponential moving average', action: () => { apply({ studies: addStudy(c.studies, 'ema', 'ema-' + crypto.randomUUID()) }); void studiesDialog(); } },
       { label: 'Add simple moving average', action: () => { apply({ studies: addStudy(c.studies, 'sma', 'sma-' + crypto.randomUUID()) }); void studiesDialog(); } },
+      { label: 'Add VWAP configuration', submenu: ([['session', 'Session VWAP + envelopes'], ['week', 'Weekly VWAP'], ['month', 'Monthly VWAP'], ['minutes', 'Rolling VWAP 30 minutes'], ['orders', 'Rolling VWAP 500 aggressive orders']] as [string, string][]).map(([mode, label]) => ({ label, action: () => {
+        const added = addStudy(c.studies, 'vwapx', 'vwapx-' + crypto.randomUUID()), st = added[added.length - 1]; st.settings = { ...st.settings, mode, value: mode === 'orders' ? 500 : 30 }; apply({ studies: added });
+      } })).concat([{ label: 'Anchored VWAP: click a bar…', action: () => setTool('avwap') }]) },
+      { label: 'Add context study', submenu: ([['sessmark', 'Session Marker'], ['lib:swing', 'Swing Point'], ['lib:gaps', 'Gap Detector (session gap)'], ['lib:fvg', 'FVG Identifier'], ['lib:divergence', 'Divergence Detector'], ['lib:volswing', 'Volume Swing'], ['tapespeed', 'Speed of Tape'], ['tapespeedi', 'Speed of Tape (Instant)']] as [string, string][])
+        .map(([type, label]) => ({ label, action: () => apply({ studies: addStudy(c.studies, type, type.replace(':', '-') + '-' + crypto.randomUUID()) }) })) },
+      { label: 'Add Dynamic POC (developing POC / value area)', action: () => { apply({ studies: addStudy(c.studies, 'dpoc', 'dpoc-' + crypto.randomUUID()) }); } },
       { separator: true },
-      { label: 'Initial Balance', checked: c.studies.some(s => s.type === 'ib'), action: () => apply({ studies: toggleStudy(c, 'ib', !c.studies.some(s => s.type === 'ib'), { session: 'rth', minutes: 60, extend: true, color: '' }) }) },
+      { label: 'Initial Balance', checked: c.studies.some(s => s.type === 'ib' && s.enabled), action: () => apply({ studies: toggleStudy(c, 'ib', !c.studies.some(s => s.type === 'ib' && s.enabled), { session: 'rth', minutes: 60, extend: true, color: '' }) }) },
       { label: 'Initial Balance status and coverage…', action: () => void ibDialog() },
-      { label: 'Profile levels (developing POC / VA, naked POCs, nodes)', checked: c.studies.some(s => s.type === 'plevels'), action: () => apply({ studies: toggleStudy(c, 'plevels', !c.studies.some(s => s.type === 'plevels'), { ...STUDY_DEFS.plevels.defaults }) }) },
+      { label: 'Profile levels (developing POC / VA, naked POCs, nodes)', checked: c.studies.some(s => s.type === 'plevels' && s.enabled), action: () => apply({ studies: toggleStudy(c, 'plevels', !c.studies.some(s => s.type === 'plevels' && s.enabled), { ...STUDY_DEFS.plevels.defaults }) }) },
       { label: 'Profile levels status and coverage…', action: () => void levelsDialog() },
-      { label: 'Session volume profiles on the chart', checked: c.studies.some(s => s.type === 'vprofiles'), action: () => apply({ studies: toggleStudy(c, 'vprofiles', !c.studies.some(s => s.type === 'vprofiles'), { ...STUDY_DEFS.vprofiles.defaults }) }) },
+      { label: 'Session volume profiles on the chart', checked: c.studies.some(s => s.type === 'vprofiles' && s.enabled), action: () => apply({ studies: toggleStudy(c, 'vprofiles', !c.studies.some(s => s.type === 'vprofiles' && s.enabled), { ...STUDY_DEFS.vprofiles.defaults }) }) },
       { label: 'Session volume profiles status and coverage…', action: () => void layoutDialog() },
-      { label: 'Session levels', checked: c.studies.some(s => s.type === 'session'), action: () => apply({ studies: toggleStudy(c, 'session', !c.studies.some(s => s.type === 'session'), {}) }) },
-      { label: 'Higher timeframe overlay', checked: c.studies.some(s => s.type === 'htf'), action: () => apply({ studies: toggleStudy(c, 'htf', !c.studies.some(s => s.type === 'htf'), { seconds: 3600 }) }) },
-      { label: 'Visible volume profile', checked: c.studies.some(s => s.type === 'vpvisible'), action: () => apply({ studies: toggleStudy(c, 'vpvisible', !c.studies.some(s => s.type === 'vpvisible'), { width: 0.22 }) }) },
-      { label: 'Imbalance tracker (zones until revisited)', checked: c.studies.some(s => s.type === 'imbtracker'), action: () => apply({ studies: toggleStudy(c, 'imbtracker', !c.studies.some(s => s.type === 'imbtracker'), {}) }) },
-      { label: 'Unfinished auction tracker', checked: c.studies.some(s => s.type === 'uatracker'), action: () => apply({ studies: toggleStudy(c, 'uatracker', !c.studies.some(s => s.type === 'uatracker'), { openOnly: true }) }) },
+      { label: 'Session levels', checked: c.studies.some(s => s.type === 'session' && s.enabled), action: () => apply({ studies: toggleStudy(c, 'session', !c.studies.some(s => s.type === 'session' && s.enabled), {}) }) },
+      { label: 'Higher timeframe overlay', checked: c.studies.some(s => s.type === 'htf' && s.enabled), action: () => apply({ studies: toggleStudy(c, 'htf', !c.studies.some(s => s.type === 'htf' && s.enabled), { seconds: 3600 }) }) },
+      { label: 'Visible volume profile', checked: c.studies.some(s => s.type === 'vpvisible' && s.enabled), action: () => apply({ studies: toggleStudy(c, 'vpvisible', !c.studies.some(s => s.type === 'vpvisible' && s.enabled), { width: 0.22 }) }) },
+      { label: 'Imbalance tracker (zones until revisited)', checked: c.studies.some(s => s.type === 'imbtracker' && s.enabled), action: () => apply({ studies: toggleStudy(c, 'imbtracker', !c.studies.some(s => s.type === 'imbtracker' && s.enabled), {}) }) },
+      { label: 'Unfinished auction tracker', checked: c.studies.some(s => s.type === 'uatracker' && s.enabled), action: () => apply({ studies: toggleStudy(c, 'uatracker', !c.studies.some(s => s.type === 'uatracker' && s.enabled), { openOnly: true }) }) },
       { label: 'Session reset (VWAP, CVD, profiles, stats)', submenu: [
         { label: 'Each trading session (ETH)', checked: c.sessionMode === 'eth', action: () => apply({ sessionMode: 'eth' }) },
         { label: 'RTH split (overnight / regular hours / post-close)', checked: c.sessionMode === 'rth', action: () => apply({ sessionMode: 'rth' }) },
         { label: 'Custom window ' + c.sessionWindow.from + '–' + c.sessionWindow.to + '…', checked: c.sessionMode === 'custom', action: () => void resetDialog() },
       ] },
     ];
-    const panes: MenuItem[] = (['volume', 'delta', 'cvd', 'trades', 'deltaPct', 'speed', 'spread'] as const).map(p => ({ label: { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed', spread: 'Bid/ask spread' }[p], checked: c.panes.some(x => x.study === p), action: () => apply({ panes: c.panes.some(x => x.study === p) ? c.panes.filter(x => x.study !== p) : [...c.panes, { study: p, height: 0.14 }] }) }));
+    const panes: MenuItem[] = (['volume', 'delta', 'cvd', 'cvdh', 'trades', 'deltaPct', 'speed', 'spread'] as const).map(p => ({ label: { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta (candles)', cvdh: 'Cumulative delta (histogram)', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed', spread: 'Bid/ask spread' }[p], checked: c.panes.some(x => x.study === p), action: () => apply({ panes: c.panes.some(x => x.study === p) ? c.panes.filter(x => x.study !== p) : [...c.panes, { study: p, height: 0.14 }] }) }));
     const columns: MenuItem[] = (['session', 'visible', 'delta', 'book', 'tpo', 'layouts', 'htf', 'gex'] as const).map(p => ({ label: { session: 'Session volume profile', visible: 'Visible volume profile', delta: 'Delta profile', book: 'Resting liquidity (book)', tpo: 'TPO (market profile)', layouts: 'Session profiles (VP-LAY, studies placed in the column)', htf: 'Higher-timeframe candles', gex: 'Net GEX by strike' }[p], checked: c.profiles.some(x => x.column === p), action: () => apply({ profiles: toggleColumn(c, p, !c.profiles.some(x => x.column === p)) }) }));
     menu(anchor, [
       { label: 'Instrument…', action: () => symbolBtn.click() },
@@ -355,22 +365,44 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     } else return;
     putItem('shortcuts', 'default', { keymap }); chart.keymap = keymap; toast('Shortcuts saved', 'info', doc);
   }
-  /** Every study instance with its own settings; several EMAs/SMAs/HTF boxes may coexist. */
+  /**
+   * Every study instance with its own settings (docs/STUDIES.md#instances): name, on, hidden, value labels, output styles,
+   * order (↑ / ↓ = drawing order and study-pane order), remove; several EMAs / library studies / VWAPs may coexist.
+   */
   async function studiesDialog() {
     const list = h('div', { class: 'study-list', doc });
-    const rows: { study: StudyConfig; enabled: HTMLInputElement; form: ReturnType<typeof form> | null; removed: boolean; el: HTMLElement }[] = [];
+    type Row = { study: StudyConfig; enabled: HTMLInputElement; hidden: HTMLInputElement; labels: HTMLInputElement; name: HTMLInputElement; form: ReturnType<typeof form> | null; styles: ReturnType<typeof form> | null; removed: boolean; el: HTMLElement };
+    const rows: Row[] = [];
+    const current = () => rows.filter(r => !r.removed).map(r => r.study);
     const addRow = (study: StudyConfig) => {
       const def = STUDY_DEFS[study.type];
-      const enabled = h('input', { type: 'checkbox', class: 'toggle', doc }) as HTMLInputElement; enabled.checked = study.enabled !== false;
-      const f = def && def.fields.length ? form(studyFormFields(study.type), studyFormValues(study.type, study.settings), doc) : null;
-      const row: any = { study, enabled, form: f, removed: false, el: null };
+      const check = (on: boolean, title: string) => { const c = h('input', { type: 'checkbox', class: 'toggle', title, doc }) as HTMLInputElement; c.checked = on; return c; };
+      const enabled = check(study.enabled !== false, 'On: computed and drawn'), hidden = check(!!study.hidden, 'Hidden: computed (hover details, Inspector) but not drawn'), labels = check(study.labels !== false, 'Value labels');
+      const name = h('input', { type: 'text', value: study.name || '', placeholder: 'Name (blank: generated)', size: 18, doc }) as HTMLInputElement;
+      // Input choices: the bar values plus the outputs of the chart's other instances (no cycles offered).
+      const fields = studyFormFields(study.type).map(f => f.key === 'src' ? { ...f, options: [...(f.options || []), ...studyInputChoices(study, [...chart.config.studies, ...current()].filter((x, k, all) => all.findIndex(y => y.id === x.id) === k))] } : f);
+      const f = def && def.fields.length ? form(fields, studyFormValues(study.type, study.settings), doc) : null;
+      const outs = studyOutputs(study.type);
+      const styles = outs.length ? form(outs.flatMap(([k, label]) => [
+        { key: k + '.show', label: label + ' — shown', type: 'toggle' as const },
+        { key: k + '.color', label: label + ' — colour', type: 'select' as const, options: STUDY_COLORS },
+        { key: k + '.width', label: label + ' — width (px, blank = default)', type: 'number' as const, min: 0.5, max: 6, step: 0.5, optional: true },
+        { key: k + '.dash', label: label + ' — line', type: 'select' as const, options: [['', 'Default'], ...DASHES] as [string, string][] }]),
+        Object.fromEntries(outs.flatMap(([k]) => { const st = study.styles?.[k] || {}; return [[k + '.show', st.show !== false], [k + '.color', st.color ?? ''], [k + '.width', st.width ?? ''], [k + '.dash', st.dash == null ? '' : String(st.dash)]]; })), doc) : null;
+      const row: Row = { study, enabled, hidden, labels, name, form: f, styles, removed: false, el: null as any };
+      const move = (dir: -1 | 1) => { const i = rows.indexOf(row), j = i + dir; if (j < 0 || j >= rows.length) return; [rows[i], rows[j]] = [rows[j], rows[i]]; list.replaceChildren(...rows.filter(r => !r.removed).map(r => r.el)); };
+      const up = h('button', { class: 'btn small outline', title: 'Move up (drawn earlier; its pane higher)', doc, onclick: () => move(-1) }, '↑');
+      const down = h('button', { class: 'btn small outline', title: 'Move down (drawn later, on top; its pane lower)', doc, onclick: () => move(1) }, '↓');
       const remove = h('button', { class: 'btn small outline', doc, onclick: () => { row.removed = true; row.el.remove(); } }, 'Remove');
       // A named, versioned indicator configuration of this study's current form values (F19.03).
-      const keep = def && f ? h('button', { class: 'btn small outline', doc, onclick: () => { const name = prompt('Save these ' + def.label + ' settings as'); if (!name) return; putItem('indicators', name, { type: study.type, settings: applyStudyForm(study.type, study.settings, f.get(), watch?.store.inst.exchange) }); toast('Indicator configuration saved: ' + name, 'info', doc); } }, 'Save settings as…') : '';
+      const keep = def && f ? h('button', { class: 'btn small outline', doc, onclick: () => { const nm = prompt('Save these ' + def.label + ' settings as'); if (!nm) return; putItem('indicators', nm, { type: study.type, settings: applyStudyForm(study.type, study.settings, f.get(), watch?.store.inst.exchange) }); toast('Indicator configuration saved: ' + nm, 'info', doc); } }, 'Save settings as…') : '';
       // A study type this build does not know (from a newer template) is kept as it is, off (docs/CHART.md#workspace-objects).
       const label = def ? def.label + ' — ' + def.describe({ ...def.defaults, ...study.settings }) : study.type + ' — not available in this version (kept, off)';
-      if (!def) enabled.disabled = true;
-      row.el = h('fieldset', { class: 'study-row', doc }, h('legend', { doc }, h('label', { doc }, enabled, ' ' + label), ' ', keep, ' ', remove), f ? f.el : '');
+      if (!def) { enabled.disabled = true; hidden.disabled = true; }
+      row.el = h('fieldset', { class: 'study-row', doc },
+        h('legend', { doc }, h('label', { doc }, enabled, ' ' + label)),
+        h('div', { class: 'form-row', doc }, name, ' ', h('label', { class: 'dim', doc }, hidden, ' Hidden'), ' ', h('label', { class: 'dim', doc }, labels, ' Value labels'), ' ', up, down, ' ', keep, ' ', remove),
+        f ? f.el : '', styles ? h('details', { doc }, h('summary', { doc }, 'Output styles'), styles.el) : '');
       rows.push(row); list.append(row.el);
     };
     for (const s of chart.config.studies) addRow(s);
@@ -387,15 +419,25 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       const it = saved[savedSel.value]?.body; if (!it) return; const def = STUDY_DEFS[it.type];
       const existing = rows.find(r => !r.removed && r.study.type === it.type);
       if (!def.multiple && existing) { existing.removed = true; existing.el.remove(); }
-      addRow({ id: it.type + '-' + crypto.randomUUID(), type: it.type, enabled: true, settings: { ...def.defaults, ...it.settings } });
+      addRow({ id: it.type + '-' + crypto.randomUUID(), type: it.type, enabled: true, settings: { ...def.defaults, ...it.settings }, ...(typeof it.name === 'string' ? { name: it.name } : {}) });
     } }, 'Add');
-    const body = h('div', { doc }, list, h('div', { class: 'form-row', doc }, typeSel, add), ...(savedNames.length ? [h('div', { class: 'form-row', doc }, savedSel, addSaved)] : []), h('p', { class: 'form-hint', doc }, 'Out-of-range numbers are clamped to the allowed range when saved.'));
+    const body = h('div', { doc }, list, h('div', { class: 'form-row', doc }, typeSel, add), ...(savedNames.length ? [h('div', { class: 'form-row', doc }, savedSel, addSaved)] : []),
+      h('p', { class: 'form-hint', doc }, 'Out-of-range numbers are clamped to the allowed range when saved. Off: not computed. Hidden: computed (hover details, Inspector) but not drawn. The list order is the drawing order and the order of the study panes. Remove drops the instance and the state kept for it. MBO-derived inputs are not offered: the desk keeps no per-bar MBO series (docs/STUDIES.md#chart-inputs).'));
     if (await dialog('Studies', body, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
-    const problems = rows.filter(r => !r.removed && r.form).flatMap(r => studyFormProblems(r.study.type, r.form!.get(), watch?.store.inst.exchange));
-    const studies = rows.filter(r => !r.removed).map(r => ({ ...r.study, enabled: r.enabled.checked, settings: r.form ? applyStudyForm(r.study.type, r.study.settings, r.form.get(), watch?.store.inst.exchange) : r.study.settings }));
+    const live = rows.filter(r => !r.removed);
+    const problems = live.filter(r => r.form).flatMap(r => studyFormProblems(r.study.type, r.form!.get(), watch?.store.inst.exchange));
+    const studies: StudyConfig[] = live.map(r => {
+      const out: StudyConfig = { ...r.study, enabled: r.enabled.checked, settings: r.form ? applyStudyForm(r.study.type, r.study.settings, r.form.get(), watch?.store.inst.exchange) : r.study.settings };
+      const nm = r.name.value.trim().slice(0, 60); if (nm) out.name = nm; else delete out.name;
+      if (r.hidden.checked) out.hidden = true; else delete out.hidden;
+      if (!r.labels.checked) out.labels = false; else delete out.labels;
+      if (r.styles) { const v = r.styles.get(), raw: Record<string, any> = {}; for (const [k] of studyOutputs(r.study.type)) raw[k] = { show: v[k + '.show'], color: v[k + '.color'], width: v[k + '.width'] ?? undefined, dash: v[k + '.dash'] === '' ? undefined : Number(v[k + '.dash']) }; const st = readStyles(r.study.type, raw); if (st) out.styles = st; else delete out.styles; }
+      return out;
+    });
     // A session-profiles study placed in the fixed column turns the column on when it is off (stated).
     const needColumn = studies.some(x => x.type === 'vprofiles' && x.enabled && x.settings.placement === 'column') && !chart.config.profiles.some(p => p.column === 'layouts');
     apply({ studies, ...(needColumn ? { profiles: toggleColumn(chart.config, 'layouts', true) } : {}) });
+    apply({ panes: orderStudyPanes(chart.config.panes, studies) }); // study panes follow the list order; other panes keep their slots
     if (needColumn) toast('Session profiles placed in the fixed column: the VP-LAY profile column is turned on (Profile columns)', 'info', doc);
     for (const p of problems) toast(p, /kept/.test(p) ? 'warn' : 'info', doc);
   }
@@ -628,19 +670,24 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     }
     return [];
   }
+  /** A new anchored VWAP configuration from a bar's start (right-click, or the anchor tool's click; docs/STUDIES.md#vwap). */
+  function anchorVwapAt(barStart: number) {
+    if (!watch) return;
+    const anchor = anchorText(barStart, watch.store.inst.exchange), added = addStudy(chart.config.studies, 'vwapx', 'vwapx-' + crypto.randomUUID());
+    const st = added[added.length - 1]; st.settings = { ...st.settings, mode: 'anchored', anchor };
+    apply({ studies: added }); toast('Anchored VWAP from ' + anchor + ' (exchange time)', 'info', doc);
+  }
   function contextMenu(detail: { x: number; y: number; tick: number; time: number; barStart: number | null; column: number | null; pane: number | null }) {
     menu({ x: detail.x, y: detail.y, doc }, [...partMenu(detail),
-      { label: 'Anchored VWAP from this bar', disabled: detail.barStart == null || !watch, action: () => {
-        const anchor = anchorText(detail.barStart!, watch!.store.inst.exchange), added = addStudy(chart.config.studies, 'vwapx', 'vwapx-' + crypto.randomUUID());
-        const st = added[added.length - 1]; st.settings = { ...st.settings, mode: 'anchored', anchor };
-        apply({ studies: added }); toast('Anchored VWAP from ' + anchor + ' (exchange time)', 'info', doc);
-      } },
+      { label: 'Anchored VWAP from this bar', disabled: detail.barStart == null || !watch, action: () => anchorVwapAt(detail.barStart!) },
       { label: 'Horizontal line here', action: () => chart.editDrawings([...chart.config.drawings, { id: crypto.randomUUID(), type: 'hline', points: [{ time: detail.time, tick: Math.round(detail.tick) }], color: getComputedStyle(doc.documentElement).getPropertyValue('--drawing') || '#3ec3ff', width: 1.5, dash: 0 }]) },
-      { label: 'Alert when price crosses here', disabled: !marketId || marketId.startsWith('replay-') || !watch, action: () => {
+      { label: 'Alert when price crosses here', disabled: !marketId || !watch, action: () => {
         const inst = watch!.store.inst, tick = Math.round(detail.tick), price = Number((tick * inst.tickSize).toFixed(inst.priceDecimals + 2));
-        void ctx.conn.request('alert-save', { rule: { market: marketId, kind: 'price', params: { price, direction: 'cross' }, repeat: 'once', note: '' } })
+        if (!replayOptIn()) return;
+        void ctx.conn.request('alert-save', { rule: { market: marketId, kind: 'price', params: { price, direction: 'cross' }, repeat: 'once', note: '', ...(marketId!.startsWith('replay-') ? { replay: true } : {}) } })
           .then(() => { toast('Alert set at ' + formatTick(inst, tick), 'info', doc); ensureNotify(); }).catch(e => toast((e as Error).message, 'error', doc));
       } },
+      { label: 'Alert on a study…', disabled: !marketId || !watch, action: () => void studyAlertDialog() },
       { label: 'Scroll to latest', action: () => chart.scrollToLatest() }, { label: 'Fit footprint', action: () => chart.fitFootprint() },
       { separator: true }, { label: 'Chart settings…', action: () => void settingsDialog() },
     ]);
@@ -655,7 +702,9 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       { key: 'saveAs', label: 'Save these values as style (name)', type: 'text' },
       { key: 'makeDefault', label: 'Use this style for new ' + d.type + ' drawings', type: 'toggle' }],
       { ...d, fill: d.fill ?? '', textSize: d.textSize ?? '', extend: !!d.extend, apply: '', saveAs: '', makeDefault: false }, doc);
-    const r = await dialog('Drawing', f.el, [{ id: 'delete', label: 'Delete', kind: 'warn' }, { id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc);
+    const canAlert = drawingConditions(d).length > 0 && !!marketId;
+    const r = await dialog('Drawing', f.el, [{ id: 'delete', label: 'Delete', kind: 'warn' }, ...(canAlert ? [{ id: 'alert', label: 'Alert…', kind: 'outline' as const }] : []), { id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc);
+    if (r === 'alert') { void drawingAlertDialog(d); return; }
     if (r === 'delete') chart.editDrawings(chart.config.drawings.filter(x => x.id !== d.id));
     if (r !== 'save') return;
     const v = f.get(), st = styleOf(v);
@@ -665,6 +714,60 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     if (name) { if (name.startsWith('default:')) toast('Style names cannot start with "default:"', 'warn', doc); else { saveStyle(name, next); next.style = name; toast('Style "' + name + '" saved', 'info', doc); } }
     if (v.makeDefault) { const dn = name || v.apply || next.style; if (dn) { setDefaultStyle(d.type, dn); toast('New ' + d.type + ' drawings use "' + dn + '"', 'info', doc); } else toast('Name the style first (Save these values as style)', 'warn', doc); }
     chart.editDrawings(chart.config.drawings.map(x => x.id === d.id ? next : x));
+  }
+  // ---- alert conditions on drawings and studies (F08.08, docs/STUDIES.md#alert-conditions) ------------------------------
+  /** A replay alert is made only on purpose: the user confirms it fires only while the replay plays. False = cancelled. */
+  function replayOptIn() {
+    if (!marketId?.startsWith('replay-')) return true;
+    return confirm('This alert is for the replay shown in this chart. It fires only while the replay plays — never for data a seek or step skips over — and stops with the replay. Make it?');
+  }
+  const repeatFields = [{ key: 'repeat', label: 'Repeat', type: 'select' as const, options: [['cooldown', 'Every time (with cooldown)'], ['once', 'Once, then disable']] as [string, string][] },
+    { key: 'cooldownSec', label: 'Cooldown (seconds; replay time on a replay)', type: 'number' as const, min: 0, max: 86400, step: 1 }, { key: 'note', label: 'Note (shown with the alert)', type: 'text' as const }];
+  async function drawingAlertDialog(d: any) {
+    const conds = drawingConditions(d); if (!conds.length || !marketId) return;
+    const f = form([{ key: 'condition', label: 'When price', type: 'select', options: conds },
+      { key: 'rearmTicks', label: 'Re-arm distance (ticks; 0 = every crossing; touch re-arms once price is this far away, at least 1)', type: 'number', min: 0, max: 1000, step: 1 }, ...repeatFields],
+      { condition: conds[0][0], rearmTicks: 2, repeat: 'cooldown', cooldownSec: 60, note: '' }, doc);
+    if (await dialog('Alert on this drawing', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save' || !replayOptIn()) return;
+    const v = f.get();
+    try {
+      await ctx.conn.request('alert-save', { rule: { market: marketId, kind: 'drawing', params: drawingAlertParams(d, v.condition, Math.max(0, Math.round(Number(v.rearmTicks) || 0))), repeat: v.repeat, cooldownSec: v.cooldownSec, note: v.note, ...(marketId.startsWith('replay-') ? { replay: true } : {}) } });
+      toast('Alert set on the ' + d.type + ': it follows the drawing when you move it', 'info', doc); ensureNotify();
+    } catch (e) { toast((e as Error).message, 'error', doc); }
+  }
+  /** A drawing's alerts follow it: moved → saved again with the new geometry; deleted → turned off (debounced after edits). */
+  let drawingSyncTimer: any = null, knownDrawings = new Set<string>(chart.config.drawings.map(x => x.id));
+  function syncDrawingAlerts() {
+    clearTimeout(drawingSyncTimer);
+    drawingSyncTimer = setTimeout(() => {
+      if (!marketId) return;
+      const { update, disable } = drawingAlertUpdates(ctx.stores.alertRules as any, marketId, chart.config.drawings, knownDrawings);
+      knownDrawings = new Set(chart.config.drawings.map(x => x.id));
+      for (const r of [...update, ...disable]) void ctx.conn.request('alert-save', { rule: r }).catch(e => toast((e as Error).message, 'error', doc));
+      if (disable.length) toast(disable.length + ' drawing alert' + (disable.length > 1 ? 's' : '') + ' turned off: the drawing was deleted', 'warn', doc);
+    }, 400);
+  }
+  async function studyAlertDialog() {
+    if (!marketId) return;
+    const cands = chart.config.studies.filter(st => st.enabled).map(st => ({ st, a: studyAlertStudy(st) })), ok = cands.filter(x => !('error' in x.a)) as { st: StudyConfig; a: { study: string; p: Record<string, any>; outputs: [string, string][]; title: string } }[];
+    if (!ok.length) { toast(cands.length ? (cands[0].a as any).error : 'Add a library study (e.g. RSI, a moving average) or a VWAP to this chart first', 'warn', doc); return; }
+    const outs: [string, string][] = ok.flatMap(({ st, a }) => a.outputs.map(([k, label]) => [st.id + '#' + k, a.title + ' → ' + label] as [string, string]));
+    const spec = chart.config.spec, seconds = spec.kind === 'time' && spec.seconds >= 10 ? spec.seconds : 60;
+    const f = form([{ key: 'what', label: 'Study output', type: 'select', options: outs },
+      { key: 'subject', label: 'Compare', type: 'select', options: [['price', 'The bar\'s close with the study'], ['value', 'The study\'s value with a threshold']] },
+      { key: 'condition', label: 'Condition', type: 'select', options: Object.entries(STUDY_CONDITIONS) as [string, string][] },
+      { key: 'value', label: 'Threshold (value comparisons; in the study\'s units — prices as prices)', type: 'number', step: 0.01 },
+      { key: 'seconds', label: 'Time bars of (seconds; completed bars only)', type: 'number', min: 10, max: 86400, step: 1 }, ...repeatFields],
+      { what: outs[0][0], subject: 'price', condition: 'crossAbove', value: 0, seconds, repeat: 'cooldown', cooldownSec: 0, note: '' }, doc);
+    if (await dialog('Alert on a study', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save' || !replayOptIn()) return;
+    const v = f.get(), [id, out] = String(v.what).split('#'), pick = ok.find(x => x.st.id === id)!, band = bandPair(pick.a.outputs), inst = watch!.store.inst;
+    // A price threshold is typed as a price; the server compares in ticks (study units: prices are ticks).
+    const unitIsPrice = isPriceUnit(outputUnit(pick.a.study, out, (SOURCE_UNITS as any)[pick.a.p.src || 'close'] ?? 'level')); // prices and price distances are typed as prices
+    const value = v.subject === 'value' && unitIsPrice ? Number(v.value) / inst.tickSize : Number(v.value);
+    try {
+      await ctx.conn.request('alert-save', { rule: { market: marketId, kind: 'study', params: { study: pick.a.study, p: pick.a.p, out, subject: v.subject, condition: v.condition, value, upper: band?.upper ?? null, lower: band?.lower ?? null, seconds: Math.round(Number(v.seconds) || seconds), label: pick.a.title }, repeat: v.repeat, cooldownSec: v.cooldownSec, note: v.note, ...(marketId.startsWith('replay-') ? { replay: true } : {}) } });
+      toast('Study alert set (' + pick.a.title + ', ' + Math.round(Number(v.seconds) || seconds) + ' s bars)', 'info', doc); ensureNotify();
+    } catch (e) { toast((e as Error).message, 'error', doc); }
   }
   /** Copy / paste / export / import / list (docs/CHART.md#drawings F07.03). */
   function drawingsMenu(): MenuItem[] {

@@ -11,8 +11,10 @@
 //    while a null is in the window; recursive smoothing restarts after it.
 //  - Warm-up: values are null until enough inputs exist (documented per study).
 
-export const STUDYLIB_VERSION = 2; // 2: tape-input VWAP configurations (vwapx)
+export const STUDYLIB_VERSION = 3; // 2: tape-input VWAP configurations (vwapx); 3: step 5 variants (docs/STUDIES.md#variants) and context studies (#context-studies)
 import { vwapConfig, anchorToUs, parseAnchor } from './vwap.mjs';
+import { tradingDate, sessionFor, localToUtc, rthWindow } from './session.mjs';
+import { FLAG } from './tape.mjs';
 
 // ---- primitives (null-tolerant) -----------------------------------------------------------------
 
@@ -78,16 +80,36 @@ function linreg(x, n) {
   return windowed(x, n, (a, b) => {
     let sy = 0, sxy = 0; for (let k = 0; k < n; k++) { sy += x[a + k]; sxy += k * x[a + k]; }
     const slope = den ? (n * sxy - sx * sy) / den : 0, icpt = (sy - slope * sx) / n;
-    let r = 0; for (let k = 0; k < n; k++) r += (x[a + k] - (icpt + slope * k)) ** 2;
-    return [icpt + slope * (n - 1), slope, Math.sqrt(r / n)];
+    let r = 0, m = 0; for (let k = 0; k < n; k++) { const e = x[a + k] - (icpt + slope * k); r += e * e; if (Math.abs(e) > m) m = Math.abs(e); }
+    return [icpt + slope * (n - 1), slope, Math.sqrt(r / n), m];
   });
 }
-/** Session completed values: for each bar, the [high, low, close, open] of the previous completed session (null before one exists). */
-function priorSessions(bars, sessionOf, count = 1) {
-  const out = [], done = []; let cur, hi = null, lo = null, close = null, open = null;
-  bars.forEach((b, i) => {
+/**
+ * Calendar grouping of bars (docs/STUDIES.md#variants): 'session' — the session key; 'week' — the trading date's week
+ * (Monday to Sunday, so a Sunday-evening open belongs to the Monday it trades for); 'month' — its calendar month. The
+ * trading date is computed once per session (at the session's first bar), so it costs one time-zone conversion per session.
+ */
+function groupKeys(bars, sessionOf, period = 'session', exchange = 'CME') {
+  if (period === 'session') return bars.map(b => sessionOf(b.start));
+  const out = []; let prevS, key = null;
+  for (const b of bars) {
     const s = sessionOf(b.start);
-    if (i === 0 || s !== cur) { if (i > 0 && close !== null) done.push([hi, lo, close, open]); cur = s; hi = lo = close = open = null; }
+    if (s !== prevS || key === null) {
+      prevS = s; const [y, m, d] = tradingDate(exchange || 'CME', b.start / 1000).split('-').map(Number); key = period === 'month' ? y * 12 + m - 1 : Math.floor((Date.UTC(y, m - 1, d) / 864e5 - 4) / 7);
+      // The loaded data's first week / month is complete only when it starts on that period's first trading date by the session
+      // table (a Monday; the month's first weekday) — otherwise it may be partial and is never used as a prior period.
+      if (out.firstComplete === undefined) { const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay(), firstWeekday = d === 1 ? dow >= 1 && dow <= 5 : d <= 3 && dow === 1; out.firstComplete = period === 'week' ? dow === 1 : firstWeekday; }
+    }
+    out.push(key);
+  }
+  return out;
+}
+/** Session completed values: for each bar, the [high, low, close, open] of the previous completed session (null before one exists). */
+function priorSessions(bars, sessionOf, count = 1, keys = null) {
+  const out = [], done = []; let cur, hi = null, lo = null, close = null, open = null, groups = 0;
+  bars.forEach((b, i) => {
+    const s = keys ? keys[i] : sessionOf(b.start);
+    if (i === 0 || s !== cur) { if (i > 0 && close !== null && (groups > 1 || keys?.firstComplete !== false)) done.push([hi, lo, close, open]); cur = s; hi = lo = close = open = null; groups++; }
     if (b.trades !== 0) { if (open === null) open = b.open; hi = hi === null ? b.high : Math.max(hi, b.high); lo = lo === null ? b.low : Math.min(lo, b.low); close = b.close; }
     out.push({ prior: done.slice(-count), session: { high: hi, low: lo, open } });
   });
@@ -121,10 +143,13 @@ function movingAverage(x, n, type, bars) {
 /** For each i, the length of the unbroken (non-null) run of x ending at i. */
 function runLengths(x) { const out = new Array(x.length); let r = 0; for (let i = 0; i < x.length; i++) { r = x[i] == null ? 0 : r + 1; out[i] = r; } return out; }
 const P = (min, max, def, int = false) => [min, max, def, int ? 'int' : undefined];
+const O = (options, def) => ({ options, default: def });
 const hl2 = bars => bars.map(b => (b.high + b.low) / 2);
-const atrOf = (bars, n) => rmaN(trueRange(bars), n);
-function supertrend(bars, n, m) {
-  const atr = atrOf(bars, n), value = nulls(bars.length), trend = nulls(bars.length);
+/** Smoothing of a series by type: wilder / smma (seeded by the SMA), sma, ema (seeded by the first value), wma. */
+function smoothN(x, n, type) { return type === 'sma' ? smaN(x, n) : type === 'ema' ? emaN(x, n) : type === 'wma' ? wmaN(x, n) : rmaN(x, n); }
+const atrOf = (bars, n, type = 'wilder') => smoothN(trueRange(bars), n, type);
+function supertrend(bars, n, m, type = 'wilder') {
+  const atr = atrOf(bars, n, type), value = nulls(bars.length), trend = nulls(bars.length);
   let pu = null, pl = null, pst = null;
   bars.forEach((b, i) => {
     if (atr[i] == null) return;
@@ -141,9 +166,10 @@ function supertrend(bars, n, m) {
 
 export const STUDYLIB = {
   ma: { label: 'Moving average', place: 'overlay', input: 'series', outputs: [['ma', 'Average']],
-    params: { length: P(1, 1000, 20, true), type: { options: MA_TYPES, default: 'sma' } },
-    warmup: p => ({ dema: 2, tema: 3 }[p.type] ?? 1) * (p.length - 1) + (p.type === 'hma' ? Math.floor(Math.sqrt(p.length)) - 1 : 0),
-    compute: ({ x, bars, p }) => ({ ma: movingAverage(x, p.length, p.type, bars) }) },
+    params: { length: P(1, 1000, 20, true), type: { options: MA_TYPES, default: 'sma' }, offset: P(0, 500, 0, true) },
+    warmup: p => ({ dema: 2, tema: 3 }[p.type] ?? 1) * (p.length - 1) + (p.type === 'hma' ? Math.floor(Math.sqrt(p.length)) - 1 : 0) + (p.offset || 0),
+    // offset k: the value at bar i is the average computed at bar i − k (shifted forward; uses bars ≤ i − k only).
+    compute: ({ x, bars, p }) => { const m = movingAverage(x, p.length, p.type, bars); return { ma: p.offset ? m.map((_, i) => i >= p.offset ? m[i - p.offset] : null) : m }; } },
   t3: { label: 'Tillson T3', place: 'overlay', input: 'series', outputs: [['t3', 'T3']], params: { length: P(1, 200, 5, true), vfactor: P(0, 1, 0.7) },
     warmup: p => 6 * (p.length - 1),
     compute: ({ x, p }) => {
@@ -153,18 +179,22 @@ export const STUDYLIB = {
     } },
   stdev: { label: 'Standard deviation', place: 'pane', input: 'series', outputs: [['sd', 'Std dev']], params: { length: P(2, 1000, 20, true), sample: P(0, 1, 0, true) },
     warmup: p => p.length - 1, compute: ({ x, p }) => ({ sd: stdevN(x, p.length, p.sample === 1) }) },
-  bollinger: { label: 'Bollinger Bands', place: 'overlay', input: 'series', outputs: [['mid', 'Middle'], ['upper', 'Upper'], ['lower', 'Lower']], params: { length: P(2, 1000, 20, true), mult: P(0.1, 10, 2) },
+  bollinger: { label: 'Bollinger Bands', place: 'overlay', input: 'series', outputs: [['mid', 'Middle'], ['upper', 'Upper'], ['lower', 'Lower']],
+    params: { length: P(2, 1000, 20, true), mult: P(0.1, 10, 2), maType: O(['sma', 'ema', 'wma', 'smma'], 'sma'), sample: P(0, 1, 0, true) },
     warmup: p => p.length - 1,
-    compute: ({ x, p }) => { const mid = smaN(x, p.length), sd = stdevN(x, p.length); return { mid, upper: zip(mid, sd, (m, s) => m + p.mult * s), lower: zip(mid, sd, (m, s) => m - p.mult * s) }; } },
-  rsi: { label: 'RSI', place: 'pane', input: 'series', outputs: [['rsi', 'RSI']], params: { length: P(1, 500, 14, true) }, levels: [30, 50, 70], warmup: p => p.length,
+    // Middle: the chosen average; σ: the standard deviation of the last n inputs about their own mean (population, or sample ÷ (n − 1)).
+    compute: ({ x, p, bars }) => { const mid = movingAverage(x, p.length, p.maType, bars), sd = stdevN(x, p.length, p.sample === 1); return { mid, upper: zip(mid, sd, (m, s) => m + p.mult * s), lower: zip(mid, sd, (m, s) => m - p.mult * s) }; } },
+  rsi: { label: 'RSI', place: 'pane', input: 'series', outputs: [['rsi', 'RSI']], params: { length: P(1, 500, 14, true), smoothing: O(['wilder', 'sma', 'ema'], 'wilder') }, levels: [30, 50, 70], warmup: p => p.length,
     compute: ({ x, p }) => {
+      // Average gain / loss by Wilder's smoothing (default), a simple average (Cutler's RSI) or an EMA.
       const d = lagged(x, 1).map(v => v && v[0] - v[1]);
-      const g = rmaN(d.map(v => v == null ? null : Math.max(0, v)), p.length), l = rmaN(d.map(v => v == null ? null : Math.max(0, -v)), p.length);
+      const g = smoothN(d.map(v => v == null ? null : Math.max(0, v)), p.length, p.smoothing), l = smoothN(d.map(v => v == null ? null : Math.max(0, -v)), p.length, p.smoothing);
       return { rsi: zip(g, l, (a, b) => b === 0 ? (a === 0 ? 50 : 100) : 100 - 100 / (1 + a / b)) };
     } },
-  macd: { label: 'MACD', place: 'pane', input: 'series', outputs: [['macd', 'MACD'], ['signal', 'Signal'], ['hist', 'Histogram']], params: { fast: P(1, 500, 12, true), slow: P(1, 500, 26, true), signal: P(1, 500, 9, true) }, levels: [0],
+  macd: { label: 'MACD', place: 'pane', input: 'series', outputs: [['macd', 'MACD'], ['signal', 'Signal'], ['hist', 'Histogram']],
+    params: { fast: P(1, 500, 12, true), slow: P(1, 500, 26, true), signal: P(1, 500, 9, true), oscType: O(['ema', 'sma'], 'ema'), signalType: O(['ema', 'sma'], 'ema') }, levels: [0],
     warmup: p => Math.max(p.fast, p.slow) - 1 + p.signal - 1,
-    compute: ({ x, p }) => { const macd = zip(emaN(x, p.fast), emaN(x, p.slow), (a, b) => a - b), signal = emaN(macd, p.signal); return { macd, signal, hist: zip(macd, signal, (a, b) => a - b) }; } },
+    compute: ({ x, p }) => { const macd = zip(smoothN(x, p.fast, p.oscType), smoothN(x, p.slow, p.oscType), (a, b) => a - b), signal = smoothN(macd, p.signal, p.signalType); return { macd, signal, hist: zip(macd, signal, (a, b) => a - b) }; } },
   momentum: { label: 'Momentum', place: 'pane', input: 'series', outputs: [['mom', 'Momentum']], params: { length: P(1, 1000, 10, true) }, levels: [0], warmup: p => p.length,
     compute: ({ x, p }) => ({ mom: lagged(x, p.length).map(v => v && v[0] - v[1]) }) },
   roc: { label: 'Rate of change (%)', place: 'pane', input: 'series', outputs: [['roc', 'ROC %']], params: { length: P(1, 1000, 10, true) }, levels: [0], warmup: p => p.length,
@@ -180,8 +210,9 @@ export const STUDYLIB = {
     } },
   linreg: { label: 'Linear regression', place: 'overlay', input: 'series', outputs: [['value', 'Regression value'], ['slope', 'Slope per bar']], params: { length: P(2, 1000, 20, true) }, warmup: p => p.length - 1,
     compute: ({ x, p }) => { const r = linreg(x, p.length); return { value: r.map(v => v && v[0]), slope: r.map(v => v && v[1]) }; } },
-  regchannel: { label: 'Regression channel', place: 'overlay', input: 'series', outputs: [['mid', 'Regression'], ['upper', 'Upper'], ['lower', 'Lower']], params: { length: P(2, 1000, 100, true), mult: P(0.1, 10, 2) }, warmup: p => p.length - 1,
-    compute: ({ x, p }) => { const r = linreg(x, p.length); return { mid: r.map(v => v && v[0]), upper: r.map(v => v && v[0] + p.mult * v[2]), lower: r.map(v => v && v[0] - p.mult * v[2]) }; } },
+  regchannel: { label: 'Regression channel', place: 'overlay', input: 'series', outputs: [['mid', 'Regression'], ['upper', 'Upper'], ['lower', 'Lower']], params: { length: P(2, 1000, 100, true), mult: P(0.1, 10, 2), width: O(['stdev', 'maxdev'], 'stdev') }, warmup: p => p.length - 1,
+    // Band width: mult × the residuals' population σ (default), or mult × the largest absolute residual of the fit.
+    compute: ({ x, p }) => { const r = linreg(x, p.length), w = v => p.mult * (p.width === 'maxdev' ? v[3] : v[2]); return { mid: r.map(v => v && v[0]), upper: r.map(v => v && v[0] + w(v)), lower: r.map(v => v && v[0] - w(v)) }; } },
   icycle: { label: 'Inverse Cyber Cycle (Ehlers)', place: 'pane', input: 'series', priceOnly: true, outputs: [['icycle', 'ICycle']], params: { alpha: P(0.01, 1, 0.07) }, levels: [-50, 0, 50], warmup: () => 0, defaultSrc: 'hl2',
     compute: ({ x, p, tickSize }) => {
       const a = p.alpha, out = nulls(x.length), smooth = [], cycle = []; let run = 0;
@@ -198,19 +229,21 @@ export const STUDYLIB = {
       }
       return { icycle: out };
     } },
-  atr: { label: 'ATR (Wilder)', place: 'pane', input: 'bars', outputs: [['atr', 'ATR']], params: { length: P(1, 500, 14, true) }, warmup: p => p.length - 1,
-    compute: ({ bars, p }) => ({ atr: atrOf(bars, p.length) }) },
-  keltner: { label: 'Keltner Channel', place: 'overlay', input: 'series', priceOnly: true, outputs: [['mid', 'Middle'], ['upper', 'Upper'], ['lower', 'Lower']], params: { length: P(1, 500, 20, true), mult: P(0.1, 10, 2), atrLength: P(1, 500, 10, true) },
+  atr: { label: 'ATR (Wilder)', place: 'pane', input: 'bars', outputs: [['atr', 'ATR']], params: { length: P(1, 500, 14, true), smoothing: O(['wilder', 'sma', 'ema'], 'wilder') }, warmup: p => p.length - 1,
+    compute: ({ bars, p }) => ({ atr: atrOf(bars, p.length, p.smoothing) }) },
+  keltner: { label: 'Keltner Channel', place: 'overlay', input: 'series', priceOnly: true, outputs: [['mid', 'Middle'], ['upper', 'Upper'], ['lower', 'Lower']],
+    params: { length: P(1, 500, 20, true), mult: P(0.1, 10, 2), atrLength: P(1, 500, 10, true), maType: O(['ema', 'sma'], 'ema'), bands: O(['atr', 'range'], 'atr') },
     warmup: p => Math.max(p.length, p.atrLength) - 1,
-    compute: ({ x, bars, p }) => { const mid = emaN(x, p.length), atr = atrOf(bars, p.atrLength); return { mid, upper: zip(mid, atr, (m, a) => m + p.mult * a), lower: zip(mid, atr, (m, a) => m - p.mult * a) }; } },
+    // Middle: EMA (default) or SMA; bands: mult × ATR (Wilder) or mult × the simple average of high − low over atrLength.
+    compute: ({ x, bars, p }) => { const mid = p.maType === 'sma' ? smaN(x, p.length) : emaN(x, p.length), atr = p.bands === 'range' ? smaN(bars.map(b => b.high - b.low), p.atrLength) : atrOf(bars, p.atrLength); return { mid, upper: zip(mid, atr, (m, a) => m + p.mult * a), lower: zip(mid, atr, (m, a) => m - p.mult * a) }; } },
   donchian: { label: 'Donchian Channel', place: 'overlay', input: 'bars', outputs: [['upper', 'Upper'], ['mid', 'Middle'], ['lower', 'Lower']], params: { length: P(1, 1000, 20, true) }, warmup: p => p.length - 1,
     compute: ({ bars, p }) => { const up = highestN(bars.map(b => b.high), p.length), lo = lowestN(bars.map(b => b.low), p.length); return { upper: up, mid: zip(up, lo, (a, b) => (a + b) / 2), lower: lo }; } },
-  stochastic: { label: 'Stochastic', place: 'pane', input: 'bars', outputs: [['k', '%K'], ['d', '%D']], params: { length: P(1, 500, 14, true), smoothK: P(1, 100, 3, true), smoothD: P(1, 100, 3, true) }, levels: [20, 50, 80],
+  stochastic: { label: 'Stochastic', place: 'pane', input: 'bars', outputs: [['k', '%K'], ['d', '%D']], params: { length: P(1, 500, 14, true), smoothK: P(1, 100, 3, true), smoothD: P(1, 100, 3, true), smoothType: O(['sma', 'ema'], 'sma') }, levels: [20, 50, 80],
     warmup: p => p.length + p.smoothK + p.smoothD - 3,
     compute: ({ bars, p }) => {
       const hh = highestN(bars.map(b => b.high), p.length), ll = lowestN(bars.map(b => b.low), p.length);
       const raw = bars.map((b, i) => hh[i] == null ? null : hh[i] === ll[i] ? null : (b.close - ll[i]) / (hh[i] - ll[i]) * 100);
-      const k = smaN(raw, p.smoothK); return { k, d: smaN(k, p.smoothD) };
+      const k = smoothN(raw, p.smoothK, p.smoothType); return { k, d: smoothN(k, p.smoothD, p.smoothType) };
     } },
   williams: { label: 'Williams %R', place: 'pane', input: 'bars', outputs: [['wr', '%R']], params: { length: P(1, 500, 14, true) }, levels: [-80, -50, -20], warmup: p => p.length - 1,
     compute: ({ bars, p }) => { const hh = highestN(bars.map(b => b.high), p.length), ll = lowestN(bars.map(b => b.low), p.length); return { wr: bars.map((b, i) => hh[i] == null || hh[i] === ll[i] ? null : -100 * (hh[i] - b.close) / (hh[i] - ll[i])) }; } },
@@ -253,56 +286,103 @@ export const STUDYLIB = {
     } },
   psar: { label: 'Parabolic SAR', place: 'overlay', input: 'bars', outputs: [['sar', 'SAR'], ['trend', 'Trend (+1 up, −1 down)']], params: { start: P(0.001, 1, 0.02), step: P(0.001, 1, 0.02), max: P(0.01, 1, 0.2) }, warmup: () => 1,
     compute: ({ bars, p }) => psar(bars, p) },
-  supertrend: { label: 'Super Trend', place: 'overlay', input: 'bars', outputs: [['value', 'Super Trend'], ['trend', 'Trend (+1 up, −1 down)']], params: { length: P(1, 500, 10, true), mult: P(0.1, 20, 3) }, warmup: p => p.length - 1,
-    compute: ({ bars, p }) => supertrend(bars, p.length, p.mult) },
-  stdiff: { label: 'Super Trend Difference', place: 'pane', input: 'bars', outputs: [['diff', 'Close − Super Trend']], params: { length: P(1, 500, 10, true), mult: P(0.1, 20, 3) }, levels: [0], warmup: p => p.length - 1, histogram: true,
-    compute: ({ bars, p }) => { const s = supertrend(bars, p.length, p.mult); return { diff: bars.map((b, i) => s.value[i] == null ? null : b.close - s.value[i]) }; } },
-  zigzag: { label: 'Zig Zag (confirmed swings)', place: 'overlay', input: 'bars', outputs: [['last', 'Last confirmed swing'], ['dir', 'Leg direction (+1 up, −1 down)'], ['extreme', 'Current leg extreme (provisional)']], params: { reversal: P(1, 100000, 20, true) }, warmup: () => 0,
-    compute: ({ bars, p }) => zigzag(bars, p.reversal) },
-  pivots: { label: 'Pivot Points (prior session)', place: 'overlay', input: 'bars', outputs: [['p', 'P'], ['r1', 'R1'], ['r2', 'R2'], ['r3', 'R3'], ['s1', 'S1'], ['s2', 'S2'], ['s3', 'S3']], params: { method: { options: ['classic', 'fibonacci', 'camarilla', 'woodie'], default: 'classic' } }, warmup: () => 0, steps: true,
-    compute: ({ bars, p, sessionOf }) => pivots(bars, p.method, sessionOf) },
+  supertrend: { label: 'Super Trend', place: 'overlay', input: 'bars', outputs: [['value', 'Super Trend'], ['trend', 'Trend (+1 up, −1 down)']], params: { length: P(1, 500, 10, true), mult: P(0.1, 20, 3), atrSmoothing: O(['wilder', 'sma'], 'wilder') }, warmup: p => p.length - 1,
+    compute: ({ bars, p }) => supertrend(bars, p.length, p.mult, p.atrSmoothing) },
+  stdiff: { label: 'Super Trend Difference', place: 'pane', input: 'bars', outputs: [['diff', 'Close − Super Trend']], params: { length: P(1, 500, 10, true), mult: P(0.1, 20, 3), atrSmoothing: O(['wilder', 'sma'], 'wilder') }, levels: [0], warmup: p => p.length - 1, histogram: true,
+    compute: ({ bars, p }) => { const s = supertrend(bars, p.length, p.mult, p.atrSmoothing); return { diff: bars.map((b, i) => s.value[i] == null ? null : b.close - s.value[i]) }; } },
+  zigzag: { label: 'Zig Zag (confirmed swings)', place: 'overlay', input: 'bars', outputs: [['last', 'Last confirmed swing'], ['dir', 'Leg direction (+1 up, −1 down)'], ['extreme', 'Current leg extreme (provisional)']],
+    params: { reversal: P(1, 100000, 20, true), mode: O(['ticks', 'percent'], 'ticks'), percent: P(0.01, 50, 1) }, warmup: () => 0,
+    // mode percent: the reversal is `percent` % of the leg's extreme (in ticks, so the same share of the price).
+    compute: ({ bars, p }) => zigzag(bars, p.mode === 'percent' ? ext => ext * p.percent / 100 : p.reversal) },
+  pivots: { label: 'Pivot Points (prior session)', place: 'overlay', input: 'bars', outputs: [['p', 'P'], ['r1', 'R1'], ['r2', 'R2'], ['r3', 'R3'], ['s1', 'S1'], ['s2', 'S2'], ['s3', 'S3']],
+    params: { method: { options: ['classic', 'fibonacci', 'camarilla', 'woodie'], default: 'classic' }, period: O(['session', 'week', 'month'], 'session') }, warmup: () => 0, steps: true,
+    compute: ({ bars, p, sessionOf, exchange }) => pivots(bars, p.method, sessionOf, groupKeys(bars, sessionOf, p.period, exchange)) },
   pml: { label: 'Price Movement Levels', place: 'overlay', input: 'bars', steps: true,
     outputs: [['base', 'Base (0)'], ...[1, 2, 3, 4, 5].flatMap(k => [['up' + k, '+' + k], ['dn' + k, '−' + k]])],
-    params: { base: { options: ['open', 'priorClose'], default: 'open' }, mode: { options: ['percent', 'ticks'], default: 'percent' }, step: P(0.0001, 100000, 0.5), levels: P(1, 5, 3, true) }, warmup: () => 0,
-    compute: ({ bars, p, sessionOf }) => {
+    params: { base: { options: ['open', 'priorClose', 'custom'], default: 'open' }, mode: { options: ['percent', 'ticks'], default: 'percent' }, step: P(0.0001, 100000, 0.5), levels: P(1, 5, 3, true),
+      time: { text: 'clock', default: '08:30' }, grow: P(0, 1, 0, true) }, warmup: () => 0,
+    compute: ({ bars, p, sessionOf, exchange }) => {
       const s = priorSessions(bars, sessionOf), out = { base: [] }; for (let k = 1; k <= 5; k++) { out['up' + k] = []; out['dn' + k] = []; }
-      s.forEach(({ prior, session }) => {
-        const base = p.base === 'open' ? session.open : prior.length ? prior[0][2] : null; out.base.push(base);
+      const custom = p.base === 'custom' ? customOpens(bars, sessionOf, p.time, exchange) : null;
+      let hi = null, lo = null, prevBase = null;
+      s.forEach(({ prior, session }, i) => {
+        const base = p.base === 'open' ? session.open : p.base === 'custom' ? custom[i] : prior.length ? prior[0][2] : null; out.base.push(base);
+        // grow: from the base on, the levels shown grow (up to 5) until one lies beyond the session's high / low so far.
+        if (base !== prevBase) { hi = lo = null; prevBase = base; }
+        if (base != null && bars[i].trades !== 0) { hi = hi === null ? bars[i].high : Math.max(hi, bars[i].high); lo = lo === null ? bars[i].low : Math.min(lo, bars[i].low); }
+        const step = k => p.mode === 'percent' ? base * p.step * k / 100 : p.step * k;
+        let n = p.levels;
+        if (p.grow === 1 && base != null && hi !== null) { while (n < 5 && (base + step(n) <= hi || base - step(n) >= lo)) n++; }
         for (let k = 1; k <= 5; k++) {
-          const on = base != null && k <= p.levels, d = p.mode === 'percent' ? base * p.step * k / 100 : p.step * k;
+          const on = base != null && k <= n, d = step(k);
           out['up' + k].push(on ? base + d : null); out['dn' + k].push(on ? base - d : null);
         }
       });
       return out;
     } },
-  adr: { label: 'Average Daily Range target', place: 'overlay', input: 'bars', steps: true, outputs: [['adr', 'Average daily range'], ['up', 'Upside target (session low + ADR)'], ['down', 'Downside target (session high − ADR)']], params: { length: P(1, 250, 10, true) }, warmup: () => 0,
-    compute: ({ bars, p, sessionOf }) => {
-      const s = priorSessions(bars, sessionOf, p.length), adr = [], up = [], down = [];
+  adr: { label: 'Average Daily Range target', place: 'overlay', input: 'bars', steps: true, outputs: [['adr', 'Average daily range'], ['up', 'Upside target (session low + ADR)'], ['down', 'Downside target (session high − ADR)']],
+    params: { length: P(1, 250, 10, true), period: O(['day', 'week', 'month'], 'day') }, warmup: () => 0,
+    compute: ({ bars, p, sessionOf, exchange }) => {
+      // period week / month: the average range of the prior n completed weeks / months; targets from the current one's low / high.
+      const s = priorSessions(bars, sessionOf, p.length, p.period === 'day' ? null : groupKeys(bars, sessionOf, p.period, exchange)), adr = [], up = [], down = [];
       for (const { prior, session } of s) {
         const a = prior.length === p.length ? prior.reduce((t, x) => t + (x[0] - x[1]), 0) / p.length : null; adr.push(a);
         up.push(a == null || session.low == null ? null : session.low + a); down.push(a == null || session.high == null ? null : session.high - a);
       }
       return { adr, up, down };
     } },
+  // ---- context studies (F08.09; docs/STUDIES.md#context-studies; our implementations of the conventional definitions) ----
+  swing: { label: 'Swing Point (confirmed and provisional swing highs / lows)', place: 'overlay', input: 'bars', steps: true,
+    outputs: [['high', 'Last confirmed swing high'], ['low', 'Last confirmed swing low'], ['provHigh', 'Provisional swing high'], ['provLow', 'Provisional swing low']],
+    params: { left: P(1, 50, 3, true), right: P(1, 50, 3, true) }, warmup: p => p.left + p.right,
+    compute: ({ bars, p }) => swingPoints(bars, p.left, p.right) },
+  gaps: { label: 'Gap Detector (session opening gap and its fill)', place: 'overlay', input: 'bars', steps: true,
+    outputs: [['gap', 'Gap (open − prior close)'], ['priorClose', 'Prior close (gap reference)'], ['open', 'Session open'], ['fill', 'Filled (1) or not (0)']],
+    params: { basis: O(['eth', 'rth'], 'eth'), minTicks: P(0, 100000, 0, true) }, warmup: () => 0,
+    compute: ({ bars, p, sessionOf, exchange }) => sessionGaps(bars, p, sessionOf, exchange) },
+  fvg: { label: 'FVG Identifier (three-bar fair value gaps)', place: 'overlay', input: 'bars', steps: true,
+    outputs: [['bullTop', 'Newest open bullish gap — top'], ['bullBottom', 'Newest open bullish gap — bottom'], ['bearTop', 'Newest open bearish gap — top'], ['bearBottom', 'Newest open bearish gap — bottom'], ['count', 'Open gaps (count)']],
+    params: { minTicks: P(0, 100000, 0, true), maxAge: P(1, 5000, 500, true) }, warmup: () => 2,
+    compute: ({ bars, p }) => fairValueGaps(bars, p.minTicks, p.maxAge) },
+  divergence: { label: 'Divergence Detector (price swings against an oscillator)', place: 'overlay', input: 'bars',
+    outputs: [['signal', 'Signal at confirmation (+1 bullish, −1 bearish, ±2 hidden)']],
+    params: { osc: O(['rsi', 'macd', 'cci', 'momentum'], 'rsi'), length: P(1, 500, 14, true), left: P(1, 50, 3, true), right: P(1, 50, 3, true), maxBars: P(2, 1000, 60, true), hidden: P(0, 1, 1, true) },
+    warmup: p => p.length + p.left + p.right,
+    compute: ({ bars, p }) => divergences(bars, p) },
+  volswing: { label: 'Volume Swing (volume of each Zig Zag leg)', place: 'pane', input: 'bars',
+    outputs: [['leg', 'Current leg volume (provisional)'], ['lastLeg', 'Last confirmed leg volume']], params: { mode: O(['percent', 'ticks'], 'percent'), percent: P(0.01, 50, 0.1), reversal: P(1, 100000, 20, true) }, warmup: () => 0,
+    compute: ({ bars, p }) => volumeSwings(bars, p.mode === 'percent' ? ext => ext * p.percent / 100 : p.reversal) },
+  tapespeed: { label: 'Speed of Tape (prints and contracts per second)', place: 'pane', input: 'tape', chart: true,
+    outputs: [['prints', 'Prints per second'], ['volume', 'Contracts per second']], params: { window: P(1, 3600, 60, true) }, warmup: () => 0,
+    compute: ({ bars, p, tape }) => tapeSpeed(bars, tape, p.window) },
+  tapespeedi: { label: 'Speed of Tape (Instant)', place: 'pane', input: 'tape', chart: true,
+    outputs: [['prints', 'Prints per second'], ['volume', 'Contracts per second']], params: { window: P(1, 60, 3, true) }, warmup: () => 0,
+    compute: ({ bars, p, tape }) => tapeSpeed(bars, tape, p.window) },
   // Rolling / anchored / session VWAP with one envelope, for rules and alerts (charts use their own
   // 'vwapx' study with three envelopes; same calculation, src/core/vwap.mjs). Input: the trade tape
   // (every print once), so it is unknown on history bars and wherever no tape is given.
   vwapx: { label: 'VWAP (session, anchored or rolling)', place: 'overlay', input: 'tape',
     outputs: [['mid', 'VWAP'], ['upper', 'Upper envelope'], ['lower', 'Lower envelope'], ['sd', 'Deviation (σ)']],
-    params: { mode: { options: ['session', 'anchored', 'seconds', 'minutes', 'orders'], default: 'minutes' }, value: P(1, 100000, 30, true), anchor: { text: 'anchor', default: '' },
+    params: { mode: { options: ['session', 'week', 'month', 'anchored', 'seconds', 'minutes', 'orders'], default: 'minutes' }, value: P(1, 100000, 30, true), anchor: { text: 'anchor', default: '' },
       envelope: { options: ['sd', 'percent'], default: 'sd' }, band: P(0, 20, 1) },
     warmup: () => 0,
     compute: ({ bars, p, sessionOf, tape, exchange }) => {
       if (!tape) return { mid: nulls(bars.length), upper: nulls(bars.length), lower: nulls(bars.length), sd: nulls(bars.length) };
-      const r = vwapConfig(bars, tape, { mode: p.mode, value: p.value, anchorUs: p.mode === 'anchored' ? anchorToUs(p.anchor, exchange || 'CME') : null, envelope: p.envelope, bands: [p.band], sessionOf });
+      const r = vwapConfig(bars, tape, { mode: p.mode, value: p.value, anchorUs: p.mode === 'anchored' ? anchorToUs(p.anchor, exchange || 'CME') : null, envelope: p.envelope, bands: [p.band], sessionOf, exchange: exchange || 'CME' });
       return { mid: r.mid, upper: r.upper[0] ?? r.mid.map(() => null), lower: r.lower[0] ?? r.mid.map(() => null), sd: r.sd };
     } },
 };
 
+/**
+ * Settings added as variants in step 5 (docs/STUDIES.md#variants). Each default reproduces the earlier study exactly; rule
+ * wording names them only when they differ from it, and chart forms that do not carry them leave them unset.
+ */
+export const VARIANT_PARAMS = { ma: ['offset'], bollinger: ['maType', 'sample'], rsi: ['smoothing'], macd: ['oscType', 'signalType'], regchannel: ['width'], atr: ['smoothing'],
+  keltner: ['maType', 'bands'], stochastic: ['smoothType'], supertrend: ['atrSmoothing'], stdiff: ['atrSmoothing'], zigzag: ['mode', 'percent'], pivots: ['period'], pml: ['time', 'grow'], adr: ['period'] };
 /** Outputs with no price unit (oscillators, percentages, volume-based or ±1 states). Every other output is in ticks. */
-const UNITLESS = new Set(['rsi.*', 'roc.*', 'kst.*', 'icycle.*', 'stochastic.*', 'williams.*', 'cci.*', 'adx.*', 'aroon.*', 'aroonosc.*', 'chaikin.*', 'psar.trend', 'supertrend.trend', 'zigzag.dir']);
+const UNITLESS = new Set(['gaps.fill', 'fvg.count', 'divergence.*', 'volswing.*', 'tapespeed.*', 'tapespeedi.*', 'rsi.*', 'roc.*', 'kst.*', 'icycle.*', 'stochastic.*', 'williams.*', 'cci.*', 'adx.*', 'aroon.*', 'aroonosc.*', 'chaikin.*', 'psar.trend', 'supertrend.trend', 'zigzag.dir']);
 /** Outputs that are a price distance (a difference of prices), in ticks — not a price level. */
-const DISTANCE = new Set(['vwapx.sd', 'stdev.sd', 'macd.macd', 'macd.signal', 'macd.hist', 'momentum.mom', 'linreg.slope', 'atr.atr', 'ao.ao', 'stdiff.diff', 'adr.adr']);
+const DISTANCE = new Set(['gaps.gap', 'vwapx.sd', 'stdev.sd', 'macd.macd', 'macd.signal', 'macd.hist', 'momentum.mom', 'linreg.slope', 'atr.atr', 'ao.ao', 'stdiff.diff', 'adr.adr']);
 /**
  * Units (docs/STUDIES.md#units): 'level' a price in ticks; 'distance' a price difference in ticks;
  * 'volume' contracts (volume, buy/sell volume, delta); 'count' trades or aggressive orders;
@@ -364,27 +444,197 @@ function psar(bars, p) {
  */
 function zigzag(bars, rev) {
   const last = nulls(bars.length), dir = nulls(bars.length), extreme = nulls(bars.length), pivots = [];
+  // rev: ticks, or a function of the leg's extreme (percent mode): the reversal measured from the swing being confirmed.
+  const th = typeof rev === 'function' ? rev : () => rev;
   let d = 0, hi = -Infinity, hiAt = -1, lo = Infinity, loAt = -1, lastPivot = null;
   bars.forEach((b, i) => {
     if (d === 0) {
       if (b.high > hi) { hi = b.high; hiAt = i; } if (b.low < lo) { lo = b.low; loAt = i; }
-      if (hi - lo >= rev && hiAt !== loAt) {
+      if (hiAt !== loAt && hi - lo >= th(hiAt < loAt ? hi : lo)) {
         if (hiAt < loAt) { pivots.push({ index: hiAt, price: hi, kind: 'high', confirmedAt: i }); lastPivot = hi; d = -1; }
         else { pivots.push({ index: loAt, price: lo, kind: 'low', confirmedAt: i }); lastPivot = lo; d = 1; }
       }
     } else if (d === 1) { // a bar that makes a new high extends the leg (whether it also fell back within the bar is unknown)
       if (b.high > hi) { hi = b.high; hiAt = i; }
-      else if (hi - b.low >= rev) { pivots.push({ index: hiAt, price: hi, kind: 'high', confirmedAt: i }); lastPivot = hi; d = -1; lo = b.low; loAt = i; }
+      else if (hi - b.low >= th(hi)) { pivots.push({ index: hiAt, price: hi, kind: 'high', confirmedAt: i }); lastPivot = hi; d = -1; lo = b.low; loAt = i; }
     } else {
       if (b.low < lo) { lo = b.low; loAt = i; }
-      else if (b.high - lo >= rev) { pivots.push({ index: loAt, price: lo, kind: 'low', confirmedAt: i }); lastPivot = lo; d = 1; hi = b.high; hiAt = i; }
+      else if (b.high - lo >= th(lo)) { pivots.push({ index: loAt, price: lo, kind: 'low', confirmedAt: i }); lastPivot = lo; d = 1; hi = b.high; hiAt = i; }
     }
     last[i] = lastPivot; dir[i] = d === 0 ? null : d; extreme[i] = d === 1 ? hi : d === -1 ? lo : null;
   });
   return { last, dir, extreme, _pivots: pivots };
 }
-function pivots(bars, method, sessionOf) {
-  const s = priorSessions(bars, sessionOf), keys = ['p', 'r1', 'r2', 'r3', 's1', 's2', 's3'], out = Object.fromEntries(keys.map(k => [k, []]));
+/**
+ * Swing points (docs/STUDIES.md#context-studies): bar j is a swing high when its high is strictly above the highs of the
+ * `left` bars before it and of the `right` bars after it (a tie is no swing); confirmed at bar j + right, and only known
+ * from then. Provisional: the newest bar among the last `right` that is above its `left` bars and every bar since — it can
+ * still be withdrawn by a higher high, so it is reported as provisional, never as a swing. Lows mirror.
+ * Outputs at bar i: the last swing high / low confirmed by bar i, and the provisional ones at i.
+ */
+function swingPoints(bars, L, R) {
+  const n = bars.length, high = nulls(n), low = nulls(n), provHigh = nulls(n), provLow = nulls(n), marks = [];
+  let lastH = null, lastL = null;
+  const isPivot = (j, get, upto, sign) => { const v = get(bars[j]); for (let k = j - L; k < j; k++) if (!(sign * (v - get(bars[k])) > 0)) return false; for (let k = j + 1; k <= upto; k++) if (!(sign * (v - get(bars[k])) > 0)) return false; return true; };
+  const H = b => b.high, Lo = b => b.low;
+  const provisional = (i, get, sign) => { for (let c = i; c > i - R && c >= L; c--) if (isPivot(c, get, i, sign)) return c; return -1; };
+  for (let i = 0; i < n; i++) {
+    const j = i - R;
+    if (j >= L) {
+      if (isPivot(j, H, i, 1)) { lastH = bars[j].high; marks.push({ index: j, tick: lastH, kind: 'high', confirmed: true, known: i, label: '' }); }
+      if (isPivot(j, Lo, i, -1)) { lastL = bars[j].low; marks.push({ index: j, tick: lastL, kind: 'low', confirmed: true, known: i, label: '' }); }
+    }
+    high[i] = lastH; low[i] = lastL;
+    const ph = provisional(i, H, 1), pl = provisional(i, Lo, -1);
+    provHigh[i] = ph >= 0 ? bars[ph].high : null; provLow[i] = pl >= 0 ? bars[pl].low : null;
+  }
+  if (n) { // the provisional swings at the newest bar (drawn hollow; not history)
+    const ph = provisional(n - 1, H, 1), pl = provisional(n - 1, Lo, -1);
+    if (ph >= 0) marks.push({ index: ph, tick: bars[ph].high, kind: 'high', confirmed: false, known: n - 1, label: '?' });
+    if (pl >= 0) marks.push({ index: pl, tick: bars[pl].low, kind: 'low', confirmed: false, known: n - 1, label: '?' });
+  }
+  return { high, low, provHigh, provLow, _marks: marks };
+}
+/**
+ * Session opening gaps (docs/STUDIES.md#context-studies): at each session's first bar (basis eth: the chart's sessions;
+ * rth: the first bar starting in each trading date's regular hours), gap = open − the prior session's close (rth: the
+ * prior date's last regular-hours bar's close). A gap of at least `minTicks` is a zone between the prior close and the
+ * open; it is filled once a bar of the same session (the opening bar included) trades back to the prior close (up gap:
+ * low ≤ prior close; down gap: high ≥ it). Values hold for the session; fill is 1 or 0 (a gap below minTicks is filled).
+ */
+function sessionGaps(bars, p, sessionOf, exchange) {
+  const n = bars.length, gap = nulls(n), prior = nulls(n), open = nulls(n), fill = nulls(n), zones = [];
+  let prevS, lastClose = null, cur = null, rth = null;
+  const start = (b, i, key) => { if (cur) lastClose = cur.close; cur = { from: i, open: b.open, prior: lastClose, close: b.close, filledAt: null, key, zone: null }; };
+  bars.forEach((b, i) => {
+    const s = sessionOf(b.start);
+    if (p.basis === 'rth') {
+      if (s !== prevS || !rth) rth = rthWindow(exchange || 'CME', b.start / 1000).map(x => x * 1000);
+      const inside = b.start >= rth[0] && b.start < rth[1] && b.trades !== 0;
+      if (inside && (!cur || cur.key !== rth[0])) start(b, i, rth[0]);
+      if (inside) cur.close = b.close; else if (cur && cur.key === rth[0]) { /* after the close: the session's gap stays as it was */ }
+    } else if (b.trades !== 0) { if (!cur || cur.key !== s) start(b, i, s); cur.close = b.close; }
+    prevS = s;
+    if (!cur || cur.prior == null) return;
+    const up = cur.open > cur.prior, size = Math.abs(cur.open - cur.prior);
+    if (cur.filledAt == null && b.trades !== 0 && (p.basis !== 'rth' || cur.key === rth[0]) && (up ? b.low <= cur.prior : b.high >= cur.prior) && size > 0) cur.filledAt = i;
+    gap[i] = cur.open - cur.prior; prior[i] = cur.prior; open[i] = cur.open; fill[i] = size < p.minTicks || size === 0 || cur.filledAt != null ? 1 : 0;
+    if (!cur.zone && size >= p.minTicks && size > 0) { cur.zone = { from: cur.from, to: null, top: Math.max(cur.open, cur.prior), bottom: Math.min(cur.open, cur.prior), kind: up ? 'up' : 'down', filled: false, known: cur.from, label: 'gap ' + (up ? '+' : '') + (cur.open - cur.prior) + 't' }; zones.push(cur.zone); }
+    if (cur.zone) { cur.zone.to = cur.filledAt ?? i; cur.zone.filled = cur.filledAt != null; }
+  });
+  return { gap, priorClose: prior, open, fill, _zones: zones };
+}
+/**
+ * Fair value gaps (three bars): bullish at bar i when low[i] > high[i − 2] by at least `minTicks` (0: any gap) — the zone
+ * high[i − 2] … low[i]; bearish when high[i] < low[i − 2] likewise — the zone high[i] … low[i − 2]. Known at bar i. A zone is filled when a
+ * later bar trades through it entirely (bullish: low ≤ its bottom; bearish: high ≥ its top) and dropped after `maxAge`
+ * bars. Outputs: the newest open zone of each side, and the number of open zones.
+ */
+function fairValueGaps(bars, minTicks, maxAge) {
+  const n = bars.length, out = { bullTop: nulls(n), bullBottom: nulls(n), bearTop: nulls(n), bearBottom: nulls(n), count: nulls(n) }, zones = [];
+  let open = [];
+  for (let i = 0; i < n; i++) {
+    const b = bars[i];
+    for (const z of open) if ((z.kind === 'bull' && b.low <= z.bottom) || (z.kind === 'bear' && b.high >= z.top)) { z.to = i; z.filled = true; }
+    for (const z of open) if (z.to == null && i - z.known >= maxAge) z.to = i;
+    open = open.filter(z => z.to == null);
+    if (i >= 2) {
+      const a = bars[i - 2];
+      if (b.low - a.high > 0 && b.low - a.high >= minTicks) { const z = { from: i - 1, to: null, top: b.low, bottom: a.high, kind: 'bull', filled: false, known: i, label: '' }; zones.push(z); open.push(z); }
+      else if (a.low - b.high > 0 && a.low - b.high >= minTicks) { const z = { from: i - 1, to: null, top: a.low, bottom: b.high, kind: 'bear', filled: false, known: i, label: '' }; zones.push(z); open.push(z); }
+    }
+    const bull = open.filter(z => z.kind === 'bull').pop(), bear = open.filter(z => z.kind === 'bear').pop();
+    out.bullTop[i] = bull?.top ?? null; out.bullBottom[i] = bull?.bottom ?? null; out.bearTop[i] = bear?.top ?? null; out.bearBottom[i] = bear?.bottom ?? null; out.count[i] = open.length;
+  }
+  return { ...out, _zones: zones };
+}
+/**
+ * Divergences between price swings (swingPoints with left / right bars) and an oscillator (RSI of closes, MACD
+ * histogram 12/26/9, CCI or Momentum of closes; `length`). When a swing low is confirmed and the previous confirmed swing
+ * low is at most `maxBars` earlier: a lower price low with a higher oscillator value is a regular bullish divergence (+1);
+ * a higher price low with a lower oscillator value a hidden bullish one (+2, with `hidden` 1). Highs mirror: −1 regular
+ * bearish, −2 hidden bearish. The signal is at the confirmation bar (pivot + right), never earlier; 0 elsewhere once the
+ * swings can be judged.
+ */
+function divergences(bars, p) {
+  const n = bars.length, closes = bars.map(b => b.close), signal = nulls(n), marks = [];
+  const osc = p.osc === 'macd' ? STUDYLIB.macd.compute({ x: closes, p: { fast: 12, slow: 26, signal: 9, oscType: 'ema', signalType: 'ema' } }).hist
+    : p.osc === 'cci' ? STUDYLIB.cci.compute({ bars, p: { length: p.length } }).cci
+    : p.osc === 'momentum' ? lagged(closes, p.length).map(v => v && v[0] - v[1])
+    : STUDYLIB.rsi.compute({ x: closes, p: { length: p.length, smoothing: 'wilder' } }).rsi;
+  const piv = swingPoints(bars, p.left, p.right)._marks.filter(m => m.confirmed);
+  for (let i = p.left + p.right; i < n; i++) signal[i] = 0;
+  let prevHigh = null, prevLow = null;
+  for (const m of piv) {
+    const j = m.index, at = m.known, prev = m.kind === 'high' ? prevHigh : prevLow;
+    if (prev && j - prev.index <= p.maxBars && osc[j] != null && osc[prev.index] != null) {
+      const dp = m.tick - prev.tick, dosc = osc[j] - osc[prev.index];
+      const s = m.kind === 'low' ? (dp < 0 && dosc > 0 ? 1 : p.hidden && dp > 0 && dosc < 0 ? 2 : 0) : (dp > 0 && dosc < 0 ? -1 : p.hidden && dp < 0 && dosc > 0 ? -2 : 0);
+      if (s && !signal[at]) { signal[at] = s; marks.push({ index: j, tick: m.tick, kind: s > 0 ? 'low' : 'high', confirmed: true, known: at, label: { 1: 'bull div', 2: 'hidden bull', '-1': 'bear div', '-2': 'hidden bear' }[s] }); }
+    }
+    if (m.kind === 'high') prevHigh = m; else prevLow = m;
+  }
+  return { signal, _marks: marks };
+}
+/**
+ * Volume per Zig Zag leg (zigzag, confirmed swings): the bars after one confirmed swing's bar up to and including the next
+ * confirmed swing's bar make a leg. At bar i: the volume of the bars after the last confirmed swing through i (the current
+ * leg — provisional: once the next swing is confirmed the bars after it belong to the following leg) and the volume of
+ * the last completed leg. Contracts (classed unit-free, like the Chaikin line).
+ */
+function volumeSwings(bars, rev) {
+  const z = zigzag(bars, rev), n = bars.length, leg = nulls(n), lastLeg = nulls(n), cum = []; let c = 0;
+  for (let i = 0; i < n; i++) { c += bars[i].volume || 0; cum.push(c); }
+  const sum = (a, b) => b < a ? 0 : cum[b] - (a > 0 ? cum[a - 1] : 0); // bars a..b
+  let k = 0, last = null, prev = null;
+  for (let i = 0; i < n; i++) {
+    while (k < z._pivots.length && z._pivots[k].confirmedAt <= i) { prev = last; last = z._pivots[k]; k++; }
+    if (last) { leg[i] = sum(last.index + 1, i); if (prev) lastLeg[i] = sum(prev.index + 1, last.index); }
+  }
+  return { leg, lastLeg };
+}
+/**
+ * Speed of tape: prints and contracts per second over the `window` seconds ending at each bar's last print (trades with
+ * time in (t − W, t]). Unknown on bars without tape rows (history) and while the desk holds no trade from before the
+ * window (it would understate the speed). Cancelled prints count for nothing. The Instant variant is a short window.
+ */
+function tapeSpeed(bars, tape, window) {
+  const n = bars.length, prints = nulls(n), volume = nulls(n); if (!tape || !tape.length) return { prints, volume };
+  const W = window * 1e6; let first = -1; for (let i = 0; i < tape.length; i++) if (!(tape.flags[i] & FLAG.CANCELLED)) { first = i; break; }
+  if (first < 0) return { prints, volume };
+  bars.forEach((b, i) => {
+    if (!(b.last >= 0) || b.last >= tape.length) return;
+    const t = tape.time[b.last]; if (tape.time[first] > t - W) return; // the window reaches before the first trade held
+    let c = 0, v = 0; for (let k = b.last; k >= 0 && tape.time[k] > t - W; k--) { if (tape.flags[k] & FLAG.CANCELLED) continue; c++; v += tape.size[k]; }
+    prints[i] = c / window; volume[i] = v / window;
+  });
+  return { prints, volume };
+}
+/** 'HH:MM' → minutes after midnight, or null (00:00–23:59). */
+export function clockMinutes(text) { const m = /^(\d{1,2}):(\d{2})$/.exec(String(text ?? '').trim()); if (!m) return null; const h = +m[1], mi = +m[2]; return h < 24 && mi < 60 ? h * 60 + mi : null; }
+/**
+ * Price Movement Levels' custom-session base (docs/STUDIES.md#variants): per trading date, the open of the first bar that
+ * starts at or after the custom time (exchange wall time; a time at or after the session's evening open is on the calendar
+ * day before the trading date, otherwise on it). From that bar on the base is that open, until the next date's custom
+ * open; bars before it on the first date are null. Per bar, causal (only bars ≤ i).
+ */
+function customOpens(bars, sessionOf, time, exchange) {
+  const mins = clockMinutes(time), out = nulls(bars.length); if (mins === null) return out;
+  const ses = sessionFor(exchange || 'CME'), evening = ses.openHour >= 12 && mins >= ses.openHour * 60 + ses.openMinute;
+  let prevS, atUs = null, base = null, takenFor = null;
+  bars.forEach((b, i) => {
+    const s = sessionOf(b.start);
+    if (s !== prevS || atUs === null) {
+      prevS = s; const [y, m, d] = tradingDate(exchange || 'CME', b.start / 1000).split('-').map(Number), day = new Date(Date.UTC(y, m - 1, d - (evening ? 1 : 0)));
+      atUs = localToUtc(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), Math.floor(mins / 60), mins % 60, ses.zone) * 1000;
+    }
+    if (takenFor !== atUs && b.start >= atUs && b.trades !== 0) { base = b.open; takenFor = atUs; }
+    out[i] = base;
+  });
+  return out;
+}
+function pivots(bars, method, sessionOf, groups = null) {
+  const s = priorSessions(bars, sessionOf, 1, groups), keys = ['p', 'r1', 'r2', 'r3', 's1', 's2', 's3'], out = Object.fromEntries(keys.map(k => [k, []]));
   for (const { prior } of s) {
     if (!prior.length) { for (const k of keys) out[k].push(null); continue; }
     const [H, L, C] = prior[0], R = H - L; let v;
@@ -414,6 +664,7 @@ export function checkStudyParams(id, p = {}) {
     const s = def.params[k]; if (!s) { if (k !== 'src') errors.push('unknown setting ' + k); continue; }
     if (Array.isArray(s)) { if (typeof v !== 'number' || !Number.isFinite(v) || v < s[0] || v > s[1]) errors.push(k + ' must be a number ' + s[0] + '–' + s[1]); else if (s[3] === 'int' && !Number.isInteger(v)) errors.push(k + ' must be a whole number'); }
     else if (s.text === 'anchor') { const e = typeof v === 'string' ? parseAnchor(v).error : 'must be text'; if (e) errors.push(k + ': ' + e); }
+    else if (s.text === 'clock') { if (typeof v !== 'string' || clockMinutes(v) === null) errors.push(k + ' must be a time of day HH:MM'); }
     else if (!s.options.includes(v)) errors.push(k + ' must be one of ' + s.options.join(', '));
   }
   return errors;

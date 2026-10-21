@@ -25,7 +25,7 @@ import { GexService } from './gex.mjs';
 import { SchwabSource } from './schwab.mjs';
 import { WindowsCredStore } from './credstore.mjs';
 import { sessionStart } from '../../src/core/session.mjs';
-import { readJournal, saveJournal, saveAnalysis, removeAnalysis } from './journal-store.mjs';
+import { journalRequest } from './journal-store.mjs';
 import { splitKey, decimalsFor } from '../../src/core/instrument.mjs';
 import { sourceAlertText, stopCauseText } from '../../src/core/source-status.mjs';
 import { StallWatch } from './stall-watch.mjs';
@@ -130,6 +130,8 @@ export class DeskService {
     this.patterns = new PatternStore(runtime);
     this.alerts = new AlertEngine(runtime, {
       patterns: this.patterns,
+      // Replay alerts fire only during paced playback; every seek, step or rebuild moves the epoch (docs/STUDIES.md#alert-conditions).
+      replayGate: id => { for (const r of this.replays.values()) if (r.ids.includes(id)) return { playing: r.session?.state === 'playing' && !r.alertBusy, epoch: r.alertEpoch || 0 }; return null; },
       onFire: event => this.broadcast({ t: 'alert', event }),
       onChange: rules => this.broadcast({ t: 'alerts', rules }),
     });
@@ -545,17 +547,15 @@ export class DeskService {
           return reply({ ok: true, result: await this.gex.refresh(m.id, mode) });
         }
         case 'gex-unwatch': this.gex.remove(client, m.id); return reply({ ok: true });
-        case 'journal-get': {
-          const saved = await readJournal(this.runtime); // missing → empty journal; damaged → error (never replaced silently)
-          return reply({ ok: true, analysis: [], ...(saved || { executions: [], file: null, importedAt: null, imports: [] }) });
+        case 'gex-chain': { // option chain for the gamma panel's profiles; at = null (current) or a captured time (ms)
+          if (typeof m.id !== 'string' || !this.markets.has(m.id)) throw Error('Unknown market');
+          const at = m.at == null ? null : Number(m.at); if (at != null && !(Number.isFinite(at) && at > 0)) throw Error('Invalid time');
+          return reply({ ok: true, ...(await this.gex.chainFor(m.id, at)) });
         }
-        case 'journal-save': {
-          const list = Array.isArray(m.executions) ? m.executions : null;
-          if (!list || list.length > 200000) throw Error('Journal: 0–200000 executions');
-          return reply({ ok: true, ...(await saveJournal(this.runtime, { executions: list, file: m.file, mode: m.mode === 'replace' ? 'replace' : 'merge' })) });
-        }
-        case 'journal-analysis-save': return reply({ ok: true, record: await saveAnalysis(this.runtime, m.record) });
-        case 'journal-analysis-delete': await removeAnalysis(this.runtime, String(m.id)); return reply({ ok: true });
+        // Journal (step 9a): every journal-* request is handled in journal-store.mjs (journalRequest).
+        case 'journal-get': case 'journal-save': case 'journal-analysis-save': case 'journal-analysis-delete': case 'journal-review-save':
+        case 'journal-screenshot-save': case 'journal-screenshot-get': case 'journal-settings-save': case 'journal-delete':
+          return reply({ ok: true, ...(await journalRequest(this.runtime, m)) });
         case 'alerts': return reply({ ok: true, rules: this.alerts.rules, log: this.alerts.log });
         case 'pattern-list': return reply({ ok: true, rules: this.patterns.list() });
         case 'pattern-save': { const saved = await this.patterns.save({ id: m.id, name: m.name, rule: m.rule }); this.broadcast({ t: 'patterns', rules: this.patterns.entries }); return reply({ ok: true, rule: saved }); }
@@ -566,7 +566,7 @@ export class DeskService {
         case 'pattern-oos-seen': return reply({ ok: true, rule: await this.patterns.markOosSeen(String(m.id)) });
         case 'alert-save': {
           const rule = await this.alerts.upsert(m.rule);
-          if (!this.markets.has(rule.market)) await this.addInstrument(rule.market); // alerts keep their market subscribed
+          if (!this.markets.has(rule.market) && !rule.market.startsWith('replay-')) await this.addInstrument(rule.market); // alerts keep their market subscribed (a replay alert waits for its replay)
           return reply({ ok: true, rule });
         }
         case 'alert-delete': await this.alerts.remove(String(m.id)); return reply({ ok: true });
@@ -917,6 +917,12 @@ export class DeskService {
   async runReplayControl(r, ticket, action, value) {
     // Queued before the desk began stopping, but not started: refused at its turn (shutdown captures what ran before).
     if (this.stopping) throw Error('The desk is stopping: ' + action + ' not run');
+    // Replay alerts: data a seek or step applies never fires (AlertEngine replayGate): busy while it runs, a new epoch before and after.
+    if (action === 'seek' || action === 'step') { r.alertBusy = true; r.alertEpoch = (r.alertEpoch || 0) + 1; }
+    try { return await this.runReplayAction(r, ticket, action, value); }
+    finally { if (action === 'seek' || action === 'step') { r.alertBusy = false; r.alertEpoch = (r.alertEpoch || 0) + 1; } }
+  }
+  async runReplayAction(r, ticket, action, value) {
     let s = r.session;
     if (action === 'play') s.play();
     else if (action === 'pause') { s.pause(); await s.queue; this.scheduleDurableCheckpoint(r); } // let a play tick in progress finish, so the saved position is exact
