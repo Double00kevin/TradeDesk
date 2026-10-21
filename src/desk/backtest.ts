@@ -4,7 +4,7 @@
 
 import type { Bar } from './bars';
 import { vwap, imbalances, unfinished } from './studies';
-import { evaluateRule, ruleHits, validateRule, withParam, describeNode, tapeInputs } from '../core/pattern.mjs';
+import { evaluateRule, ruleHits, validateRule, withParam, describeNode, tapeInputs, normalizeCosts } from '../core/pattern.mjs';
 import { clockZone, wallClock } from '../core/clock.mjs';
 
 export type Condition =
@@ -99,8 +99,14 @@ export type RuleRun = {
   bars: number; evaluated: number; warmup: number; unavailable: number; flags: string[];
   /** Matching bars left out of every statistic because their exit bar (`horizon` bars later) is not complete yet. */
   exitPending: number;
+  /** The same hits as hypothetical orders under `opts.costs` (docs/BACKTEST.md); null when the run had no cost settings. */
+  costed?: CostedRun | null;
 };
-export type RuleRunOptions = { direction: 1 | -1; horizon: number; minGap: number; splitUs?: number | null; oosSeenAt?: number | null; editedAt?: number | null };
+export type RuleRunOptions = { direction: 1 | -1; horizon: number; minGap: number; splitUs?: number | null; oosSeenAt?: number | null; editedAt?: number | null;
+  /** Simulated-cost settings (rule.costs, defaults filled in). Absent: no costed result. */
+  costs?: Costs | null;
+  /** Currency per tick per contract/share (tick size × point value); null/absent when the point value is unknown. */
+  tickValue?: number | null };
 /** periodUs: time bars' length (their intervals end at start + period); otherwise a bar ends where the next one starts. */
 type Ctx = { sessionOf: (startUs: number) => number; toTick?: (price: number) => number; tickSize?: number; signals?: { time: number; at?: number; kind: string; size: number; hist?: [number, number][]; histGap?: [number, number] }[]; resolveRule?: (id: string) => any; periodUs?: number;
   /** The trade tape (tape-input studies: VWAP rolling/anchored) and the exchange (anchor time zone). */
@@ -164,7 +170,113 @@ export function runRule(rule: any, bars: Bar[], ctx: Ctx, o: RuleRunOptions): Ru
     if (o.oosSeenAt != null && o.editedAt != null && o.editedAt > o.oosSeenAt) flags.push('The rule was edited after its out-of-sample results were shown: the out-of-sample period is no longer independent (hindsight).');
   }
   if (rule.trigger !== 'edge') flags.push('Trigger: every matching bar (with the minimum gap); overlapping hits share price paths.');
-  return { all: stats(hits), inSample: inS, outSample: outS, splitUs: split, bars: complete.length, evaluated: Math.max(0, complete.length - warmup), warmup, unavailable, flags, exitPending };
+  const costed = o.costs ? simulateCosts(complete, hits, o, normalizeCosts(o.costs) as Costs, o.tickValue ?? null, ctx.sessionOf) : null;
+  return { all: stats(hits), inSample: inS, outSample: outS, splitUs: split, bars: complete.length, evaluated: Math.max(0, complete.length - warmup), warmup, unavailable, flags, exitPending, ...(costed ? { costed } : {}) };
+}
+
+// ---- simulated costs (docs/BACKTEST.md; F15.05 / E13) ----------------------------------------------
+
+export type FillRule = 'touch' | 'through';
+/** rule.costs with every setting given (src/core/pattern.mjs normalizeCosts). */
+export type Costs = { version: 1; quantity: number; feePerUnit: number; slippageTicks: number; fill: FillRule; delayBars: number };
+export type CostStatus = 'filled' | 'partial' | 'unfilled' | 'unknown';
+export type UnfilledReason = 'not-reached' | 'delay-past-exit' | 'session-ended';
+/**
+ * A hit as a hypothetical order. `ret` (for the statistics) is net ticks per contract/share filled:
+ * gross ticks after slippage, minus fees in ticks when the tick value is known; 0 when nothing filled.
+ */
+export type CostedHit = Hit & {
+  status: CostStatus; reason: UnfilledReason | 'volume-unknown' | null; quantity: number; filled: number;
+  /** [bar index, quantity] of each fill, in order. */
+  fills: [number, number][];
+  /** Entry / exit fill prices in ticks (with slippage); null when nothing filled. */
+  entryFill: number | null; exitFill: number | null;
+  /** Ticks per unit after slippage, before fees. */
+  grossTicks: number | null;
+  /** Fees (currency) and value after slippage and fees (currency) for the filled quantity; null when unknown. */
+  fees: number | null; value: number | null;
+  /** A fill bar holds a trade whose correction could not be applied. */
+  uncertain: boolean;
+};
+export type CostedSummary = ScanResult & { units: number; totalValue: number | null; totalFees: number | null };
+export type CostedRun = {
+  costs: Costs; tickValue: number | null; hits: CostedHit[];
+  all: CostedSummary; inSample: CostedSummary | null; outSample: CostedSummary | null;
+  counts: { filled: number; partial: number; unfilled: number; unknown: number; notReached: number; delayPastExit: number; sessionEnded: number };
+  flags: string[];
+};
+/** Currency per tick per contract/share, or null when the point value is unknown. */
+export function tickValueOf(tickSize: number, pointValue: number | null | undefined): number | null {
+  return pointValue == null || !(pointValue > 0) || !(tickSize > 0) ? null : Number((tickSize * pointValue).toPrecision(12));
+}
+const cents = (v: number) => Math.round(v * 100) / 100;
+/** Volume traded at a tick in a bar (every side), or null when the bar's footprint is missing or incomplete. */
+function volumeAt(b: Bar, tick: number): number | null {
+  if (b.fpMissing || (b.volume > 0 && !b.fp.size)) return null;
+  const r = b.fp.get(tick); return r ? r[0] + r[1] + r[2] : 0;
+}
+/**
+ * Simulate each hit as a hypothetical limit order at its entry price (docs/BACKTEST.md): working
+ * from bar i+1+delay to the exit bar j inside the signal bar's session; a bar that traded beyond
+ * the price fills the rest, a bar that only touched it fills up to the volume traded there (touch
+ * rule); the filled quantity exits at bar j's close; slippage on each fill, fees per side. Reads
+ * only bars index ≤ j of each hit (all complete).
+ */
+export function simulateCosts(complete: Bar[], hits: Hit[], o: { direction: 1 | -1; horizon: number; splitUs?: number | null }, costs: Costs, tickValue: number | null, sessionOf: (startUs: number) => unknown): CostedRun {
+  const d = o.direction, c = costs, Q = c.quantity, slip = c.slippageTicks;
+  const feeTicks = tickValue == null ? null : 2 * c.feePerUnit / tickValue;
+  const out: CostedHit[] = [];
+  for (const h of hits) {
+    const i = h.index, j = i + o.horizon, P = h.entry, session = sessionOf(complete[i].start);
+    let remaining = Q, reason: CostedHit['reason'] = null, uncertain = false; const fills: [number, number][] = [];
+    const first = i + 1 + c.delayBars;
+    if (first > j) reason = 'delay-past-exit';
+    for (let k = first; k <= j && remaining > 0; k++) {
+      const b = complete[k];
+      if (sessionOf(b.start) !== session) { if (!fills.length) reason = 'session-ended'; break; }
+      const through = d > 0 ? b.low < P : b.high > P, touched = d > 0 ? b.low === P : b.high === P;
+      let q = 0;
+      if (through) q = remaining;
+      else if (touched && c.fill === 'touch') { const v = volumeAt(b, P); if (v == null) { reason = 'volume-unknown'; break; } q = Math.min(remaining, v); }
+      if (q > 0) { fills.push([k, q]); remaining -= q; if (b.uncertain) uncertain = true; }
+    }
+    const filled = Q - remaining;
+    const status: CostStatus = reason === 'volume-unknown' ? 'unknown' : filled === Q ? 'filled' : filled > 0 ? 'partial' : 'unfilled';
+    if (status === 'unfilled' && !reason) reason = 'not-reached';
+    if (status === 'filled' || status === 'partial') reason = null;
+    const known = status === 'filled' || status === 'partial';
+    const entryFill = known ? P + d * slip : null, exitFill = known ? complete[j].close - d * slip : null;
+    const gross = known ? (exitFill! - entryFill!) * d : null;
+    const fees = known && tickValue != null ? cents(2 * c.feePerUnit * filled) : null;
+    const value = known && tickValue != null ? cents(gross! * tickValue * filled - 2 * c.feePerUnit * filled) : null;
+    let mfe = 0, mae = 0;
+    if (known) {
+      let hi = -Infinity, lo = Infinity; for (let k = fills[fills.length - 1][0] + 1; k <= j; k++) { if (complete[k].high > hi) hi = complete[k].high; if (complete[k].low < lo) lo = complete[k].low; }
+      if (hi > -Infinity) { mfe = Math.max(0, d > 0 ? hi - entryFill! : entryFill! - lo); mae = Math.max(0, d > 0 ? entryFill! - lo : hi - entryFill!); }
+    }
+    const ret = known ? Number((gross! - (feeTicks ?? 0)).toFixed(6)) : 0;
+    out.push({ index: i, time: h.time, entry: h.entry, exit: h.exit, ret, mfe, mae, status, reason, quantity: Q, filled, fills, entryFill, exitFill, grossTicks: gross, fees, value, uncertain });
+  }
+  const summary = (xs: CostedHit[]): CostedSummary => {
+    const done = xs.filter(x => x.status === 'filled' || x.status === 'partial');
+    return { ...stats(done), units: done.reduce((a, x) => a + x.filled, 0), totalValue: tickValue == null ? null : cents(done.reduce((a, x) => a + (x.value ?? 0), 0)), totalFees: tickValue == null ? null : cents(done.reduce((a, x) => a + (x.fees ?? 0), 0)) };
+  };
+  const split = o.splitUs ?? null;
+  const n = (f: (x: CostedHit) => boolean) => out.filter(f).length;
+  const counts = { filled: n(x => x.status === 'filled'), partial: n(x => x.status === 'partial'), unfilled: n(x => x.status === 'unfilled'), unknown: n(x => x.status === 'unknown'),
+    notReached: n(x => x.reason === 'not-reached'), delayPastExit: n(x => x.reason === 'delay-past-exit'), sessionEnded: n(x => x.reason === 'session-ended') };
+  const flags: string[] = ['Hypothetical: each hit simulated as a limit order at the signal close (' + Q + ' per hit, ' + (c.fill === 'touch' ? 'fills on a trade at the price, up to the volume traded there' : 'fills only when price trades beyond it') + ', delay ' + c.delayBars + ' bar(s)); not real trades or fills.'];
+  if (counts.unfilled) flags.push(counts.unfilled + ' hit(s) not filled (' + [counts.notReached && counts.notReached + ' price not reached', counts.delayPastExit && counts.delayPastExit + ' delay past the exit bar', counts.sessionEnded && counts.sessionEnded + ' session ended first'].filter(Boolean).join(', ') + '): left out of the costed statistics.');
+  if (counts.partial) flags.push(counts.partial + ' hit(s) only partly filled (limited to the volume traded at the price); their values use the filled quantity.');
+  if (counts.unknown) flags.push(counts.unknown + ' hit(s) unknown: a bar only touched the price and its volume at the price is not known (history bar without a volume profile): left out of the costed statistics, never guessed.');
+  if (c.fill === 'touch') flags.push('Touch fills assume every contract/share traded at the price reached this order (queue position not modelled): an upper bound.');
+  if (tickValue == null) flags.push('The contract value is unknown: fees cannot be applied; costed ticks are after slippage only and values are empty.');
+  const unc = n(x => x.uncertain); if (unc) flags.push(unc + ' costed hit(s) filled in a bar holding a trade whose correction could not be applied: those fills may be wrong.');
+  return { costs: { ...c }, tickValue, hits: out, all: summary(out), inSample: split == null ? null : summary(out.filter(x => x.time < split)), outSample: split == null ? null : summary(out.filter(x => x.time >= split)), counts, flags };
+}
+/** One line naming the cost settings a result used. */
+export function describeCosts(c: Costs, currency: string | null) {
+  return c.quantity + ' per hit · fee ' + c.feePerUnit + (currency ? ' ' + currency : '') + ' per contract/share per side · slippage ' + c.slippageTicks + ' tick(s) per fill · ' + (c.fill === 'touch' ? 'fill on touch' : 'fill on trade-through') + ' · delay ' + c.delayBars + ' bar(s)';
 }
 
 // ---- parameter comparison ---------------------------------------------------------------------------
@@ -193,14 +305,20 @@ export function compareParams(rule: any, path: (string | number)[], values: numb
 export function hitClock(us: number, exchange: string | null | undefined) { const w = wallClock(us / 1000, clockZone(exchange)); return w.slice(11) + ' ' + w.slice(5, 10); }
 
 /** exchange: picks the zone of the exchange-time columns (the desk clock's zone, clockZone). */
-export type ReportMeta = { symbol: string; market: string; exchange?: string | null; tickSize: number; pointValue: number | null; currency: string | null; priceDecimals: number; spec: string; ruleName: string; ruleId: string | null; revision: number | null; generatedAt: number };
+export type ReportMeta = { symbol: string; market: string; exchange?: string | null; tickSize: number; pointValue: number | null; currency: string | null; priceDecimals: number; spec: string; ruleName: string; ruleId: string | null; revision: number | null; generatedAt: number;
+  /** Start (UTC µs) of each complete bar the run read, for costed fill times; optional. */
+  barTimes?: number[] };
+/** The exported result format (docs/BACKTEST.md#result-export-journal-import-format-step-9b--f1604): journal import reads it. */
+export const RESULT_FORMAT = 'tradedesk.backtest-result', RESULT_FORMAT_VERSION = 1;
+export const HYPOTHETICAL_LABEL = 'Hypothetical results — simulated on recorded/historical bars; not real trades or fills';
 const csvCell = (v: unknown) => { const t = v == null ? '' : String(v); return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
 export const toCsv = (rows: unknown[][]) => rows.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
 /**
  * A rule run as a report: JSON (rule, settings, statistics per sample, flags, every hit) and CSV
  * (one row per hit). Hit times in UTC and on the exchange clock (date and time both in its zone).
  * Prices in the instrument's units; returns in ticks and, when the contract value is known, in its
- * currency per contract. Analysis only: no fills, slippage or fees.
+ * currency per contract. The no-cost part has no fills, slippage or fees; with cost settings a
+ * costed part (hypothetical orders, docs/BACKTEST.md) is added beside it. Every result is hypothetical.
  */
 export function ruleReport(rule: any, run: RuleRun, o: RuleRunOptions, meta: ReportMeta, resolveRule: (id: string) => any = () => null) {
   const price = (tick: number) => (tick * meta.tickSize).toFixed(meta.priceDecimals);
@@ -208,7 +326,8 @@ export function ruleReport(rule: any, run: RuleRun, o: RuleRunOptions, meta: Rep
   const sample = (t: number) => run.splitUs == null ? 'all' : t < run.splitUs ? 'in' : 'out';
   const zone = clockZone(meta.exchange), local = (us: number) => wallClock(us / 1000, zone);
   const summary = (r: ScanResult | null) => r && { hits: r.count, winRate: r.winRate, avgTicks: r.avg, medianTicks: r.median, totalTicks: r.total, totalValue: value(r.total), avgMfeTicks: r.avgMfe, avgMaeTicks: r.avgMae, profitFactor: r.profitFactor === Infinity ? 'Infinity' : r.profitFactor };
-  const json = {
+  const json: any = {
+    format: RESULT_FORMAT, formatVersion: RESULT_FORMAT_VERSION, hypothetical: true, label: HYPOTHETICAL_LABEL,
     kind: 'TradeDesk pattern report', note: 'Analysis only — forward price movement after each hit; no fills, slippage, fees or orders.',
     generatedAt: new Date(meta.generatedAt).toISOString(), market: meta.market, symbol: meta.symbol, bars: meta.spec,
     rule: { id: meta.ruleId, name: meta.ruleName, revision: meta.revision, reads: describeNode(rule.expr, resolveRule), definition: rule },
@@ -218,15 +337,39 @@ export function ruleReport(rule: any, run: RuleRun, o: RuleRunOptions, meta: Rep
     results: { all: summary(run.all), inSample: summary(run.inSample), outOfSample: summary(run.outSample) }, flags: run.flags,
     hits: run.all.hits.map(h => ({ time: new Date(h.time / 1000).toISOString(), timeExchange: local(h.time), sample: sample(h.time), entry: price(h.entry), exit: price(h.exit), ticks: h.ret, value: value(h.ret), mfeTicks: h.mfe, maeTicks: h.mae })),
   };
-  const csv = toCsv([['time_utc', 'time_exchange', 'sample', 'entry', 'exit', 'ticks', 'value_per_contract' + (meta.currency ? '_' + meta.currency : ''), 'mfe_ticks', 'mae_ticks'],
-    ...run.all.hits.map(h => [new Date(h.time / 1000).toISOString(), local(h.time), sample(h.time), price(h.entry), price(h.exit), h.ret, value(h.ret), h.mfe, h.mae])]);
+  const cs = run.costed || null, cur = meta.currency ? '_' + meta.currency : '';
+  // Costed results (docs/BACKTEST.md): added beside the no-cost ones, never replacing them. Hits line up one to one.
+  if (cs) {
+    const csum = (r: CostedSummary | null) => r && { ...summary(r), units: r.units, totalValue: r.totalValue, totalFees: r.totalFees };
+    json.settings.costs = { version: cs.costs.version, quantity: cs.costs.quantity, feePerUnit: cs.costs.feePerUnit, feeBasis: 'per side', slippageTicks: cs.costs.slippageTicks, slippageBasis: 'per fill', fill: cs.costs.fill, delayBars: cs.costs.delayBars };
+    json.instrument.tickValue = cs.tickValue;
+    json.costed = { all: csum(cs.all), inSample: csum(cs.inSample), outOfSample: csum(cs.outSample), counts: cs.counts, units: cs.all.units, totalValue: cs.all.totalValue, totalFees: cs.all.totalFees, flags: cs.flags };
+    json.hits.forEach((x: any, k: number) => { const c = cs.hits[k]; x.costed = costedHitJson(c, price, meta.barTimes); });
+  }
+  const head = ['time_utc', 'time_exchange', 'sample', 'entry', 'exit', 'ticks', 'value_per_contract' + cur, 'mfe_ticks', 'mae_ticks'];
+  const csv = toCsv([cs ? [...head, 'costed_status', 'costed_reason', 'costed_filled', 'costed_entry', 'costed_exit', 'costed_net_ticks', 'costed_value' + cur, 'costed_fees' + cur, 'hypothetical'] : head,
+    ...run.all.hits.map((h, k) => {
+      const row: unknown[] = [new Date(h.time / 1000).toISOString(), local(h.time), sample(h.time), price(h.entry), price(h.exit), h.ret, value(h.ret), h.mfe, h.mae];
+      if (cs) { const c = cs.hits[k], known = c.entryFill != null; row.push(c.status, c.reason ?? '', c.filled, known ? price(c.entryFill!) : '', known ? price(c.exitFill!) : '', known ? c.ret : '', c.value, c.fees, 'yes'); }
+      return row;
+    })]);
   return { json, csv };
+}
+/** The costed part of one exported hit (fill times in UTC when the bar starts are given). */
+function costedHitJson(c: CostedHit, price: (t: number) => string, barTimes?: number[]) {
+  const known = c.entryFill != null;
+  return { status: c.status, reason: c.reason, quantity: c.quantity, filled: c.filled, fills: c.fills.map(([k, q]) => [barTimes && barTimes[k] != null ? new Date(barTimes[k] / 1000).toISOString() : null, q]),
+    entryFill: known ? price(c.entryFill!) : null, exitFill: known ? price(c.exitFill!) : null, grossTicks: c.grossTicks, netTicks: known ? c.ret : null, fees: c.fees, value: c.value, mfeTicks: known ? c.mfe : null, maeTicks: known ? c.mae : null };
 }
 /** The comparison table as CSV (one row per value). */
 export function comparisonCsv(label: string, cmp: { variants: Variant[] }) {
   const col = (r: ScanResult | null | undefined) => r ? [r.count, r.count ? Number((r.winRate * 100).toFixed(2)) : '', Number(r.avg.toFixed(4)), r.total] : ['', '', '', ''];
-  return toCsv([['parameter', 'value', 'hits', 'win_rate_pct', 'avg_ticks', 'total_ticks', 'oos_hits', 'oos_win_rate_pct', 'oos_avg_ticks', 'oos_total_ticks', 'error'],
-    ...cmp.variants.map(v => [label, v.value, ...col(v.run?.all), ...col(v.run?.outSample), v.error || ''])]);
+  // With cost settings: costed columns appended (hits filled, average and total net ticks, total value), and a hypothetical marker.
+  const costed = cmp.variants.some(v => v.run?.costed);
+  const ccol = (r: CostedSummary | null | undefined) => r ? [r.count, Number(r.avg.toFixed(4)), Number(r.total.toFixed(4)), r.totalValue ?? ''] : ['', '', '', ''];
+  const head = ['parameter', 'value', 'hits', 'win_rate_pct', 'avg_ticks', 'total_ticks', 'oos_hits', 'oos_win_rate_pct', 'oos_avg_ticks', 'oos_total_ticks', 'error'];
+  return toCsv([costed ? [...head, 'costed_hits', 'costed_avg_ticks', 'costed_total_ticks', 'costed_total_value', 'oos_costed_hits', 'oos_costed_avg_ticks', 'oos_costed_total_ticks', 'oos_costed_total_value', 'hypothetical'] : head,
+    ...cmp.variants.map(v => [label, v.value, ...col(v.run?.all), ...col(v.run?.outSample), v.error || '', ...(costed ? [...ccol(v.run?.costed?.all), ...ccol(v.run?.costed?.outSample), 'yes'] : [])])]);
 }
 
 // ---- a run, frozen ------------------------------------------------------------------------------------
@@ -280,7 +423,7 @@ export function captureRun(a: { rule: any; resolveRule: (id: string) => any; rul
   let readsTape = validateRule(rule, a.resolveRule).needs.has('tape'); for (const id of Object.keys(refs)) if (validateRule(refs[id], a.resolveRule).needs.has('tape')) readsTape = true;
   const ctx: Ctx = { sessionOf: a.ctx.sessionOf, periodUs: a.ctx.periodUs, signals: structuredClone(a.ctx.signals || []), toTick: (p: number) => Math.round(p / tickSize), tickSize, resolveRule: (id: string) => refs[id] || null,
     tape: readsTape && a.ctx.tape ? freezeTape(a.ctx.tape) : null, exchange: a.ctx.exchange ?? inst.exchange ?? null };
-  return { rule, refs, ruleName: a.ruleName, ruleId: a.ruleId, revision: a.revision, market: a.market, inst, spec: a.spec, opts: { ...a.opts }, ctx, historyDays: a.historyDays ?? null,
+  return { rule, refs, ruleName: a.ruleName, ruleId: a.ruleId, revision: a.revision, market: a.market, inst, spec: a.spec, opts: { ...a.opts, ...(a.opts.costs ? { costs: { ...a.opts.costs } } : {}) }, ctx, historyDays: a.historyDays ?? null,
     replayAt: a.replayAt ? { lines: a.replayAt.lines, clockUs: a.replayAt.clockUs } : null };
 }
 /**
@@ -316,7 +459,7 @@ export class RunGate {
 export function snapshotReport(s: RunSnapshot, generatedAt = Date.now()) {
   const iso = (us: number | null) => us == null ? null : new Date(us / 1000).toISOString();
   const r = ruleReport(s.rule, s.run, s.opts, { symbol: s.inst.symbol, market: s.market, exchange: s.inst.exchange, tickSize: s.inst.tickSize, pointValue: s.inst.pointValue, currency: s.inst.currency, priceDecimals: s.inst.priceDecimals,
-    spec: s.spec, ruleName: s.ruleName, ruleId: s.ruleId, revision: s.revision, generatedAt }, id => s.refs[id] || null);
+    spec: s.spec, ruleName: s.ruleName, ruleId: s.ruleId, revision: s.revision, generatedAt, barTimes: s.bars.slice(0, Math.max(0, s.bars.length - 1)).map(b => b.start) }, id => s.refs[id] || null);
   Object.assign(r.json.coverage, { firstBar: iso(s.data.firstBarUs), lastCompleteBar: iso(s.data.lastCompleteBarUs), historyDays: s.data.historyDays, ranAt: new Date(s.ranAt).toISOString(),
     replayPosition: s.replayAt ? { lines: s.replayAt.lines, clock: iso(s.replayAt.clockUs) } : null }); // replays: the availability position the inputs were read at
   if (Object.keys(s.refs).length) (r.json.rule as any).references = s.refs; // saved rules it uses, as they were when run
@@ -330,5 +473,7 @@ export function snapshotRecord(s: RunSnapshot) {
   return { rule: { id: s.ruleId, name: s.ruleName, revision: s.revision, reads: r.json.rule.reads }, market: s.market, symbol: s.inst.symbol, bars: s.spec, direction: s.opts.direction, horizon: s.opts.horizon,
     splitUs: split, tickSize: s.inst.tickSize, pointValue: s.inst.pointValue, currency: s.inst.currency, results: r.json.results, flags: s.run.flags,
     replayPosition: s.replayAt ? { lines: s.replayAt.lines, clockUs: s.replayAt.clockUs } : null,
-    hits: s.run.all.hits.map(x => ({ time: x.time, entryTick: x.entry, exitTick: x.exit, ticks: x.ret, sample: split == null ? 'all' : x.time < split ? 'in' : 'out' })) };
+    hits: s.run.all.hits.map(x => ({ time: x.time, entryTick: x.entry, exitTick: x.exit, ticks: x.ret, sample: split == null ? 'all' : x.time < split ? 'in' : 'out' })),
+    // Costed results (hypothetical; docs/BACKTEST.md): carried for the journal import (F16.04); the current journal store keeps the no-cost parts only.
+    hypothetical: true, costs: r.json.settings.costs ?? null, costedResults: r.json.costed ?? null };
 }

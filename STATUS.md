@@ -3,6 +3,8 @@
 
 **STATUS: PARTIAL — current desk implemented with bounded offline evidence; the full agreed scope is incomplete.** Start with `TradeDesk.cmd` ([RUNBOOK](RUNBOOK.md#oct10-launch-stop)). Scope: [PROJECT](PROJECT.md#oct10-scope); defaults: [DECISIONS](DECISIONS.md#oct10-shared-host-decision); protocol/methods: [LIVE_PROTOCOL](docs/LIVE_PROTOCOL.md).
 
+- **Wave 1 `feat/backtest-costs-step7a` (F15.05/E13, offline only, for Claude's merge):** Pattern Builder simulated costs saved with the rule (fee/side, slippage ticks, touch/trade-through, delay, partial fills to traded volume), costed result beside the no-cost one, all labelled hypothetical, export format for journal import. [Report](docs/handoff/2026-10-21-backtest-costs-step7a.md) · [rules](docs/BACKTEST.md).
+
 **Committed — replay performance checkpoint (October 16, Kevin-approved; commits 85b6f5f and aece386, not pushed):**
 - **Replay signal determinism (item 2).** Replayed sweep groups now close on recorded receive time: the first 50 ms flush boundary strictly after the last print + 25 ms. Iceberg pruning runs on the same tick. The live path is unchanged; its golden output is byte-identical. Two cold Oct 12 replays with desk timers on are now identical in every state component; before, published NQ sweeps differed between runs. Durable replay checkpoints are now format v2; v1 files are refused and the position is rebuilt by replay. [Report](docs/handoff/2026-10-16-item2-replay-signal-time.md) · [why the first proposal was stopped](docs/handoff/2026-10-16-signal-determinism-stop.md).
 - **Persisted keyframes and seek index (item 4).**
