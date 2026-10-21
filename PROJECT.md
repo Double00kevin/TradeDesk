@@ -491,6 +491,7 @@ Updated October 15, 2026 (Kevin's direction: build coherent workflow batches; ea
 9. **Journal and review:** F16.01–F16.03, F16.05 and MISSING F16.04.
 10. **Platform, reference and sessions:** F17.01–F17.05, F18.01–F18.03, F18.05 and MISSING F18.04; F19.01, F19.07, F19.08 (code parts).
 11. **Own-definition studies (BLOCKED on a definition, not on data; Kevin, October 17):** F08.06/E08, F08.07/E09/E10/E11, F13.03/E15, F13.04/E16, E04, E19, E20, F14.04/E29 (classic version from Schwab chains), E28 (classic version from chain snapshots TradeDesk records itself). **Before any code**, each row needs a written definition and a pass/fail validation criterion, reviewed with Kevin. A row with no defensible definition moves to the licensed-data appendix at that point.
+    Definitions written October 21 in docs/DEFINITIONS.md (TradeDesk's own; Kevin may change them).
 
 **External blockers (coding alone cannot complete these; they stay in scope):**
 

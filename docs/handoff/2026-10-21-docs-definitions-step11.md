@@ -1,0 +1,10 @@
+# docs/definitions-step11 — handoff report (October 21, 2026)
+
+Claude Code cloud session (scheduled, unattended), built on main c2279fa. Documentation only.
+
+- **Visible outcome.** New [docs/DEFINITIONS.md](../DEFINITIONS.md): TradeDesk's own definitions (labelled as such; no vendor formula or equivalence claimed; Kevin may change them) for F08.06/E08, F08.07/E09, E10, E11, F13.03/E15, F13.04/E16, E04, E19, E20, F14.04/E29, E28 and the 14 BLOCKED register names. Each has purpose, inputs and missing-data behaviour, step-by-step calculation with defaults, provisional/confirmed states, invalidation/reset, what is drawn where, the replay rule, a hand-worked pass/fail example and its build batch (11a/11b/11c). Also the delegated open-decision defaults (F08.04, F08.05, Inverse Cyber Cycle two-line, F12.04, F10.05, F11.06, F15.04, F16.01, F16.03, F16.05, F18.04) and final-acceptance resource budgets grounded in the October 13/16/21 measurements.
+- **Decisions to note at merge.** E04: the built Zig Zag swing-leg profile is adopted as E04's definition; five missing items listed (confirmation display, leg statistics, percent/ATR reversal, whole-bar limit stated, tests/acceptance) — suggests E04 BLOCKED → PARTIAL. Shift Candle and Session Imbalance have no public standard: TradeDesk versions defined and marked so. E28 needs a new chain-capture store (part of 11c). The hub stall budget (≤ 1 s) is not met today (1.27 s back-fill merge, 2.37 s gap seek in the October 21 bench).
+- **Changes.** `docs/DEFINITIONS.md` (new), this report, one line under PROJECT step 11, one bullet at the top of STATUS's current section. No code.
+- **Checks run.** Hand examples re-computed independently (Black–Scholes Greeks for the E29 example with Python; the others by hand, including the desk's two-row value-area expansion in `src/desk/studies.ts`). `npm test` not run (no code touched).
+- **Limits.** Definitions are not implemented or validated on data; defaults are uncalibrated starting values. Parallel batches `feat/studies-step5` and `feat/journal-step9a` keep their own documented choices where they differ.
+- **Desk checklist.** None (documentation only).

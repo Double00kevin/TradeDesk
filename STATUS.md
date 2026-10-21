@@ -3,6 +3,8 @@
 
 **STATUS: PARTIAL — current desk implemented with bounded offline evidence; the full agreed scope is incomplete.** Start with `TradeDesk.cmd` ([RUNBOOK](RUNBOOK.md#oct10-launch-stop)). Scope: [PROJECT](PROJECT.md#oct10-scope); defaults: [DECISIONS](DECISIONS.md#oct10-shared-host-decision); protocol/methods: [LIVE_PROTOCOL](docs/LIVE_PROTOCOL.md).
 
+- **Step-11 definitions written (October 21, branch `docs/definitions-step11`, docs only).** [docs/DEFINITIONS.md](docs/DEFINITIONS.md): TradeDesk's own definitions and pass/fail examples for every step-11 row and the 14 BLOCKED register names, the delegated open-decision defaults and final-acceptance resource budgets. [Report](docs/handoff/2026-10-21-docs-definitions-step11.md).
+
 **Committed — replay performance checkpoint (October 16, Kevin-approved; commits 85b6f5f and aece386, not pushed):**
 - **Replay signal determinism (item 2).** Replayed sweep groups now close on recorded receive time: the first 50 ms flush boundary strictly after the last print + 25 ms. Iceberg pruning runs on the same tick. The live path is unchanged; its golden output is byte-identical. Two cold Oct 12 replays with desk timers on are now identical in every state component; before, published NQ sweeps differed between runs. Durable replay checkpoints are now format v2; v1 files are refused and the position is rebuilt by replay. [Report](docs/handoff/2026-10-16-item2-replay-signal-time.md) · [why the first proposal was stopped](docs/handoff/2026-10-16-signal-determinism-stop.md).
 - **Persisted keyframes and seek index (item 4).**
