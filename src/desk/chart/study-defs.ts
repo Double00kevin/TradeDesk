@@ -16,7 +16,7 @@ export type StudyDef = { label: string; multiple: boolean; defaults: Record<stri
 /** Higher-timeframe periods offered (seconds). 'Session' = one box per trading session. */
 /** Line colors offered for studies ('' = the theme's study color, so theme changes still apply). */
 export const STUDY_COLORS: [string, string][] = [['', 'Theme default'], ['#29b6f6', 'Blue'], ['#ff8a3d', 'Orange'], ['#ffd200', 'Yellow'], ['#19e63a', 'Green'], ['#ff4fa3', 'Pink'], ['#b061ff', 'Purple'], ['#e0e0e0', 'Light gray']];
-export const VWAP_PERIODS: [string, string][] = [['session', 'Session (resets at each session / RTH segment)'], ['anchored', 'Anchored (from a chosen time)'], ['seconds', 'Rolling — seconds'], ['minutes', 'Rolling — minutes'], ['orders', 'Rolling — aggressive orders']];
+export const VWAP_PERIODS: [string, string][] = [['session', 'Session (resets at each session / RTH segment)'], ['week', 'Weekly (from the first trade of each trading week)'], ['month', 'Monthly (from the first trade of each month)'], ['anchored', 'Anchored (from a chosen time; or the chart\'s anchor tool / right-click a bar)'], ['seconds', 'Rolling — seconds'], ['minutes', 'Rolling — minutes'], ['orders', 'Rolling — aggressive orders']];
 export const HTF_PERIODS: [string, string][] = [['900', '15 minutes'], ['1800', '30 minutes'], ['3600', '1 hour'], ['7200', '2 hours'], ['14400', '4 hours'], ['86400', 'Trading session (day)']];
 
 export const STUDY_DEFS: Record<string, StudyDef> = {
@@ -40,7 +40,7 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
       { key: 'band2', label: 'Envelope 2 (0 = off)', type: 'number', min: 0, max: 20, step: 0.05 },
       { key: 'band3', label: 'Envelope 3 (0 = off)', type: 'number', min: 0, max: 20, step: 0.05 },
       { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS }],
-    describe: s => { const b = [s.band1, s.band2, s.band3].filter((x: number) => x > 0); return 'VWAP ' + (s.mode === 'session' ? 'session' : s.mode === 'anchored' ? 'from ' + (s.anchor || '(no anchor set)') : 'rolling ' + s.value + ({ seconds: 's', minutes: 'm', orders: ' orders' } as Record<string, string>)[s.mode]) + (b.length ? ' ±' + b.join('/') + (s.envelope === 'percent' ? '%' : 'σ') : ''); } },
+    describe: s => { const b = [s.band1, s.band2, s.band3].filter((x: number) => x > 0); return 'VWAP ' + (s.mode === 'session' || s.mode === 'week' || s.mode === 'month' ? ({ session: 'session', week: 'weekly', month: 'monthly' } as Record<string, string>)[s.mode] : s.mode === 'anchored' ? 'from ' + (s.anchor || '(no anchor set)') : 'rolling ' + s.value + ({ seconds: 's', minutes: 'm', orders: ' orders' } as Record<string, string>)[s.mode]) + (b.length ? ' ±' + b.join('/') + (s.envelope === 'percent' ? '%' : 'σ') : ''); } },
   deepdelta: { label: 'Deep Delta — classic or filtered size ranges (our implementation)', multiple: true,
     defaults: { mode: 'ranges', input: 'volume', r1On: true, r1Min: 1, r1Max: 5, r2On: true, r2Min: 5, r2Max: 20, r3On: true, r3Min: 20, r3Max: 0, r4On: false, r4Min: 0, r4Max: 0, upper: 0, lower: 0, marker: 0 },
     fields: [

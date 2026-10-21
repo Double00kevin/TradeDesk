@@ -76,7 +76,8 @@ test('instances on the chart: two averages, a hidden one in the hover values, na
   try {
     // Fast SMA(2) at bar 3: (108 + 104) / 2 = 106 ticks = 26.50; SMA(3) = (104 + 108 + 104) / 3 = 105.33 ticks.
     const at = c.studiesAt(3);
-    assert.deepEqual(at.map(s => s.label), ['Fast', 'Moving average (hidden)', 'Bollinger Bands', 'VWAP (session)']);
+    assert.deepEqual(at.map(s => s.label.split(' ⚠')[0]), ['Fast', 'Moving average (hidden)', 'Bollinger Bands', 'VWAP (session)']);
+    assert.match(at[3].label, /⚠ .*may have started before the loaded data/); // one session loaded: coverage says so in the hover details
     assert.equal(at[0].values[0][1], 26.5); assert.ok(Math.abs(at[1].values[0][1] - 316 / 3 * 0.25) < 1e-9);
     // Drawn: the named one labels "Average 26.50" at the right edge; the hidden one is not drawn at all.
     assert.deepEqual(JSON.parse(hook(c, 'ovl_', 'f')), { title: 'Fast', labels: ['Average 26.50'] });
@@ -263,4 +264,54 @@ test('Dynamic POC (developing POC / value area, the profile levels calculation),
     const o = JSON.parse(hook(two.c, 'ovl_', 'pv')); assert.equal(o.from, 2); assert.equal(o.labels[0], 'P 25.17');
     assert.ok(near(two.c.studyValues().pv.values.p[2], 302 / 3));
   } finally { two.c.dispose(); }
+});
+
+// ---- F08.04 VWAP ------------------------------------------------------------------------------------------------------
+
+test('VWAP weekly and monthly anchors, the RTH split, coverage; the rule input uses the same calculation', async () => {
+  const { vwapConfig, vwapCoverage } = await import('../src/core/vwap.mjs');
+  const { segmentStart } = await import('../src/core/session.mjs');
+  const eth = start => segmentStart('CME', start / 1000), rthOf = start => segmentStart('CME', start / 1000, 'rth');
+  const bar = (iso, rows) => ({ start: Date.parse(iso) * 1000, history: true, last: -1, first: -1, volume: rows.reduce((a, r) => a + r[1], 0), fp: new Map(rows.map(([t, q]) => [t, [0, q, 0]])), fpMissing: false });
+  // Fri Oct 9 15:00Z: 100 ×2. Sun Oct 11 23:00Z (18:00 CDT: the session trading for Mon Oct 12): 110 ×1. Tue Oct 13: 108 ×3.
+  const wb = [bar('2026-10-09T15:00:00Z', [[100, 2]]), bar('2026-10-11T23:00:00Z', [[110, 1]]), bar('2026-10-13T15:00:00Z', [[108, 3]])];
+  const w = vwapConfig(wb, null, { mode: 'week', sessionOf: eth, exchange: 'CME' });
+  // The Sunday-evening bar starts the week of Oct 12 (its trading date is Monday): 110, then (110 + 3·108) / 4 = 108.5.
+  assert.deepEqual(w.mid, [100, 110, 108.5]);
+  assert.deepEqual(vwapConfig(wb, null, { mode: 'session', sessionOf: eth }).mid, [100, 110, 108], 'session: every bar its own session');
+  // Monthly: Wed Sep 30 100 ×1, Thu Oct 1 120 ×1, Fri Oct 2 110 ×3 → 100, 120, (120 + 330)/4 = 112.5.
+  const mb = [bar('2026-09-30T15:00:00Z', [[100, 1]]), bar('2026-10-01T15:00:00Z', [[120, 1]]), bar('2026-10-02T15:00:00Z', [[110, 3]])];
+  assert.deepEqual(vwapConfig(mb, null, { mode: 'month', sessionOf: eth, exchange: 'CME' }).mid, [100, 120, 112.5]);
+  // RTH split (the DOM's RTH period): 08:00 CDT overnight 100 ×1, 09:00 CDT regular hours 110 ×1 → reset at the 08:30 open.
+  const rb = [bar('2026-10-07T13:00:00Z', [[100, 1]]), bar('2026-10-07T14:00:00Z', [[110, 1]])];
+  assert.deepEqual(vwapConfig(rb, null, { mode: 'session', sessionOf: rthOf }).mid, [100, 110]);
+  assert.deepEqual(vwapConfig(rb, null, { mode: 'session', sessionOf: eth }).mid, [100, 105]);
+  // Coverage: the current week begins inside the loaded data (a bar of the earlier week exists) → complete; one week alone → may start late.
+  assert.equal(vwapCoverage(wb, null, { mode: 'week' }, w).complete, true);
+  const only = vwapCoverage(wb.slice(1), null, { mode: 'week' }, vwapConfig(wb.slice(1), null, { mode: 'week', sessionOf: eth, exchange: 'CME' }));
+  assert.equal(only.complete, false); assert.match(only.text, /may have started before the loaded data/);
+  // Anchored: an anchor before the tape is not covered; rolling: covered once the window lies inside the tape.
+  const tape = new Tape(4); for (let k = 0; k < 6; k++) tape.push(T0 + k * 10e6, 100 + k, 1, 1, 0);
+  const tb = [{ start: T0, first: 0, last: 5, history: false, volume: 6, fp: new Map() }];
+  assert.equal(vwapCoverage(tb, tape, { mode: 'anchored', anchorUs: T0 - 60e6 }, vwapConfig(tb, tape, { mode: 'anchored', anchorUs: T0 - 60e6 })).complete, false);
+  assert.equal(vwapCoverage(tb, tape, { mode: 'anchored', anchorUs: T0 + 20e6 }, vwapConfig(tb, tape, { mode: 'anchored', anchorUs: T0 + 20e6 })).complete, true);
+  assert.equal(vwapCoverage(tb, tape, { mode: 'seconds', value: 20 }, vwapConfig(tb, tape, { mode: 'seconds', value: 20 })).complete, true);
+  assert.equal(vwapCoverage(tb, tape, { mode: 'seconds', value: 600 }, vwapConfig(tb, tape, { mode: 'seconds', value: 600 })).complete, false);
+  // Rules and alerts: the library's vwapx in weekly mode is the same calculation.
+  assert.deepEqual(computeStudy('vwapx', wb, { p: { mode: 'week' }, tape: new Tape(4), sessionOf: eth, exchange: 'CME' }).mid, [100, 110, 108.5]);
+});
+
+test('VWAP on the chart: the anchor tool anchors at the clicked bar; coverage is shown with the value; a weekly instance is its own configuration', async () => {
+  const wk = { id: 'w', type: 'vwapx', enabled: true, settings: { ...sd.STUDY_DEFS.vwapx.defaults, mode: 'week' } };
+  const { c } = await chartOf(FOUR, { studies: [wk] });
+  try {
+    // Four buy prints 100×1, 104×2, 108×3, 104×4 in one week → (100 + 208 + 324 + 416) / 10 = 104.8 ticks; the week starts before the data → ⚠.
+    assert.ok(Math.abs(c.studyValues().w.mid[3] - 104.8) < 1e-9);
+    assert.equal(JSON.parse(hook(c, 'vwapcov_', 'w')).complete, false);
+    assert.equal(sd.studyTitle(wk), 'VWAP weekly ±1/2σ');
+    // Anchor tool: a click on bar 2 asks the panel for an anchored VWAP from that bar's start.
+    let anchored = null; c.root.addEventListener('chart-anchor', e => { anchored = e.detail.barStart; });
+    c.setTool('avwap'); c.pointerDown({ offsetX: c.x(2), offsetY: 100, pointerId: 1 });
+    assert.equal(anchored, T0 + 120e6); assert.equal(c.tool, null);
+  } finally { c.dispose(); }
 });

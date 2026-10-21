@@ -11,7 +11,7 @@ import { HeatCursor } from '../../core/heatmap.mjs';
 import { formatTick, formatVolume, toTick } from '../../core/instrument.mjs';
 import { segmentStart, exchangeClock, tradingDate } from '../../core/session.mjs';
 import { historyEndS } from './history';
-import { vwapConfig, anchorToUs, anchorText } from '../../core/vwap.mjs';
+import { vwapConfig, anchorToUs, anchorText, vwapCoverage } from '../../core/vwap.mjs';
 import { theme, rgba, rangeColor, heatLut, onTheme } from '../theme';
 import { barQuality, vwap, ema, sma, cvd, profile, finishProfile, bigTrades, barStats, sessionStats, STAT_DEFS, higherTimeframe, sessionBucket, unfinished, imbalanceZones, unfinishedLevels, type Profile, type BigTrade, type Stat, type SessionStat } from '../studies';
 import { footprintCells, footprintImbalances, footprintPoc, dominantSide, cellNumber, formatCount, histogramSpans, filterText, readFootprintSettings, type FootprintCells } from '../footprint';
@@ -99,7 +99,7 @@ export class Chart {
       // A renamed instance shows its name; a hidden one (computed, not drawn) is marked (docs/STUDIES.md#instances).
       const named = (base: string) => (st.name?.trim() ? st.name.trim() : base) + (st.hidden ? ' (hidden)' : '');
       if (st.type === 'ema' || st.type === 'sma') out.push({ label: named(st.type.toUpperCase() + ' ' + (st.settings.length || (st.type === 'ema' ? 20 : 50))), values: [['', at(v)]], unit: 'price' });
-      else if ((st.type === 'vwap' || st.type === 'vwapx') && v.mid) out.push({ label: named(st.type === 'vwap' ? 'VWAP' : 'VWAP (' + (st.settings.mode || 'custom') + ')'), values: [['', at(v.mid)], ...(v.upper || []).map((u: any, j: number) => ['+' + (j + 1), at(u)] as [string, number | null]), ...(v.lower || []).map((l: any, j: number) => ['−' + (j + 1), at(l)] as [string, number | null])], unit: 'price' });
+      else if ((st.type === 'vwap' || st.type === 'vwapx') && v.mid) out.push({ label: named(st.type === 'vwap' ? 'VWAP' : 'VWAP (' + (st.settings.mode || 'custom') + ')') + (v.coverage && !v.coverage.complete ? ' ⚠ ' + v.coverage.text : ''), values: [['', at(v.mid)], ...(v.upper || []).map((u: any, j: number) => ['+' + (j + 1), at(u)] as [string, number | null]), ...(v.lower || []).map((l: any, j: number) => ['−' + (j + 1), at(l)] as [string, number | null])], unit: 'price' });
       else if (this.libIdOf(st.type) && v.values && v.def) {
         const shown = libDisplayValues(st.type, st.settings, v.values, this.store?.inst.tickSize || 1, this.config.studies).values;
         out.push({ label: named(v.def.label), values: Object.keys(shown).map(k => [k, at(shown[k])] as [string, number | null]), unit: 'none' });
@@ -866,7 +866,11 @@ export class Chart {
     if (!this.store) return null;
     let cache = this.vwapCaches.get(id); if (!cache) this.vwapCaches.set(id, cache = {});
     const bands = [s.band1, s.band2, s.band3].filter((b: any) => typeof b === 'number' && b > 0);
-    try { return vwapConfig(this.bars, this.store.tape, { mode: s.mode || 'minutes', value: s.value, anchorUs: this.anchorUs(s.anchor), envelope: s.envelope, bands, sessionOf: this.segmentOf }, cache); }
+    try {
+      const cfg = { mode: s.mode || 'minutes', value: s.value, anchorUs: this.anchorUs(s.anchor), envelope: s.envelope, bands, sessionOf: s.mode === 'week' || s.mode === 'month' ? this.sessionOf : this.segmentOf, exchange: String(this.store.inst.exchange || 'CME') };
+      const r = vwapConfig(this.bars, this.store.tape, cfg, cache);
+      return { ...r, coverage: vwapCoverage(this.bars, this.store.tape, cfg, r, us => this.timeLabel(us, 60)) };
+    }
     catch { return null; }
   }
   private ddCaches = new Map<string, Record<string, any>>();
@@ -1016,7 +1020,8 @@ export class Chart {
           }
           this.line(upper, a, b, rgba(bs.color, 0.45), bs.width, bs.dash, breaks); this.line(lower, a, b, rgba(bs.color, 0.45), bs.width, bs.dash, breaks);
         });
-        if (layer === 'over' && vs.show) { this.line(v.mid, a, b, vc, vs.width, vs.dash, breaks); if (st.labels !== false) this.valueLabel(v.mid, a, b, vc, studyTitle(st)); }
+        if (layer === 'over' && vs.show) { this.line(v.mid, a, b, vc, vs.width, vs.dash, breaks); if (st.labels !== false) this.valueLabel(v.mid, a, b, vc, studyTitle(st) + (v.coverage && !v.coverage.complete ? ' ⚠' : '')); }
+        if (layer === 'over' && v.coverage) this.canvas.dataset['vwapcov_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = JSON.stringify(v.coverage); // inspection hook: coverage (also in hover details)
         if (layer === 'over' && st.type === 'vwapx') { // inspection hook (browser checks): latest value, its first envelope and the tape index it was computed at
           let k = this.bars.length - 1; while (k > 0 && v.mid[k] == null) k--;
           this.canvas.dataset['vwapx_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = [v.mid[k], v.upper[0]?.[k], v.lower[0]?.[k], this.bars[k]?.last, this.anchorUs(st.settings.anchor)].map(x => x == null ? '' : String(x)).join('|');
@@ -2301,6 +2306,11 @@ export class Chart {
     const edge = this.edgeAt(e.offsetX, e.offsetY);
     if (edge && !this.tool) { this.drag = edge.col !== undefined ? { kind: 'colResize', k: edge.col, x: e.offsetX, y: e.offsetY, w0: this.config.profiles[edge.col].width } : { kind: 'paneResize', k: edge.pane, x: e.offsetX, y: e.offsetY, h0: this.config.panes[edge.pane!].height }; return; }
     if ((this.tool === 'zoom' as any || (e.altKey && !this.tool)) && region === 'plot') { this.zoomBox = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY }; this.drag = { kind: 'zoom', x: e.offsetX, y: e.offsetY }; return; }
+    if (this.tool === 'avwap' as any && region === 'plot') { // anchored VWAP from the clicked bar (docs/STUDIES.md#vwap)
+      const start = this.barStartForX(e.offsetX); this.tool = null; this.root.dispatchEvent(new CustomEvent('chart-tool', { detail: null }));
+      if (start != null) this.root.dispatchEvent(new CustomEvent('chart-anchor', { detail: { barStart: start } }));
+      return;
+    }
     if (this.tool && region === 'plot') {
       const p = this.anchorAt(e.offsetX, e.offsetY), n = pointsNeeded(this.tool);
       // A three-point drawing: drag A → B, then click C (docs/CHART.md#drawings).

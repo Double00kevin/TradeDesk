@@ -127,13 +127,14 @@ Still open in the register rows: the Inverse Cyber Cycle two-line variant (BLOCK
 The developing point of control of the chart's reset session (*Session reset*: ETH, RTH split or custom window) from its first trade through each bar, and optionally the developing value-area high / low (50–95 %, default 70 %). It is the profile-levels calculation (`levels.ts` `sessionLevels`, POC / value area by `finishProfile`; trades split at session edges by their own times), not a second formula, so it always equals the P-LVL developing POC. Drawn as steps broken at each new session; several instances may differ in value area and style. Chart only: not a rule or alert input (the calculation lives in the browser).
 
 <a id="vwap"></a>
-## VWAP configurations (F08.04; `src/core/vwap.mjs`, `VWAP_VERSION` 1)
+## VWAP configurations (F08.04; `src/core/vwap.mjs`, `VWAP_VERSION` 2)
 
 Chart study "VWAP — session, anchored or rolling + envelopes" (`vwapx`, several per chart). The existing "Session VWAP + deviation bands" study is unchanged.
 
 | Period | Definition | Unknown (null) when |
 |---|---|---|
 | Session | Cumulative from each session or RTH segment start (the chart's ETH/RTH setting). Same calculation as the session VWAP. | After a history bar without a volume profile, to the session's end. |
+| Weekly / monthly | The session calculation over the trading week (Monday–Sunday by trading date: a Sunday-evening open counts for Monday) or calendar month of each bar's session. | As session. |
 | Anchored | Cumulative from an anchor time (exchange-local `YYYY-MM-DD HH:MM[:SS]`; right-click a bar → "Anchored VWAP from this bar"). Live bars: trades at or after the anchor. History bars: whole bars starting at or after it. | Before the anchor; with no valid anchor; after a history bar that straddles the anchor or lacks a volume profile. |
 | Rolling — seconds / minutes | Trades with time in (t − W, t], where t is the bar's last trade. | History bars (no trade times). When the window reaches before the first trade the desk holds. |
 | Rolling — aggressive orders | The prints of the last N aggressive orders. Consecutive prints with the same time and side form one order, as bars count them. | History bars; fewer than N orders so far. |
@@ -169,7 +170,10 @@ Chart study "VWAP — session, anchored or rolling + envelopes" (`vwapx`, severa
   - It uses 1-minute bars over the store's tape. The value at the last trade does not depend on the bar type, so it equals the chart's for the same settings (tested).
   - Session mode uses ETH sessions.
   - An impossible anchor is refused with a message, and the previous one is kept.
-- **Not built:** weekly or monthly anchors; RTH session mode in the DOM column.
+- **Chart anchor by click.** The chart's anchored-VWAP tool (left toolbar, or *Studies → Add VWAP configuration → Anchored VWAP: click a bar…*): the clicked bar's start becomes the anchor of a new instance (the same as right-click → "Anchored VWAP from this bar"). *Add VWAP configuration* also adds session, weekly, monthly and rolling instances; each is its own saved configuration (settings saved with the chart, or by name with *Save settings as…*).
+- **DOM periods.** Session (ETH), **RTH** (resets at the RTH open and close: overnight, regular hours and post-close are separate), weekly, monthly, anchored, rolling.
+- **Coverage** (`vwapCoverage`; shown as ⚠ after the chart's value label and the DOM footer's period, the reason in the hover details): session / week / month are complete when the loaded bars reach back before the current period and no bar of it lacks price detail — otherwise "may have started before the loaded data: the value starts late"; anchored when the tape (or a history bar starting at or after the anchor) covers the anchor; rolling once the window lies inside the tape.
+- Tests: `tests/desk-studies-step5.test.mjs` (Sunday-evening week start, month change, RTH split, coverage cases, the anchor tool, rule input in weekly mode).
 - **Data completeness.** Rolling and anchored values rely on the tape being complete. An outage the desk could not back-fill is not marked on the tape, so a window across it is computed from the trades the desk holds.
 
 <a id="deep-delta"></a>

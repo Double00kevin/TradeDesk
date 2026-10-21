@@ -9,7 +9,7 @@ import { formatTick, formatVolume } from '../../core/instrument.mjs';
 import { marketBinding, frameLoop } from './market-panel';
 import { renderInfo, type RenderInfo } from '../render-info';
 import { BarBuilder } from '../bars';
-import { vwapConfig, anchorToUs, parseAnchor, ladderMarks } from '../../core/vwap.mjs';
+import { vwapConfig, anchorToUs, parseAnchor, ladderMarks, vwapCoverage } from '../../core/vwap.mjs';
 import { segmentStart } from '../../core/session.mjs';
 import { deepDelta } from '../../core/deepdelta.mjs';
 import { bookStateText } from '../../core/source-status.mjs';
@@ -44,13 +44,16 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
   // calculation as the chart study): the rows nearest the VWAP and each envelope are marked in the
   // VWAP column; the exact VWAP price is in the footer.
   let vwapCfg: { mode: string; value: number; anchor: string; envelope: string; bands: number[] } = { mode: 'session', value: 30, anchor: '', envelope: 'sd', bands: [1, 2, 0], ...(state.vwap || {}) };
-  let vwapState: { resets: number; tape: unknown; builder: BarBuilder; cache: Record<string, any> } | null = null;
+  let vwapState: { resets: number; tape: unknown; builder: BarBuilder; cache: Record<string, any> } | null = null, vwapCov: { complete: boolean; text: string } | null = null;
   function vwapNow(s: MarketStore) {
     if (!vwapState || vwapState.resets !== s.resets || vwapState.tape !== s.tape) vwapState = { resets: s.resets, tape: s.tape, builder: new BarBuilder({ kind: 'time', seconds: 60 }, s.sessionStart), cache: {} };
     vwapState.builder.update(s.tape);
     const bars = vwapState.builder.bars; if (!bars.length) return null;
     const exchange = String(s.inst.exchange), bands = vwapCfg.bands.filter(b => b > 0);
-    const r = vwapConfig(bars, s.tape, { mode: vwapCfg.mode, value: vwapCfg.value, anchorUs: anchorToUs(vwapCfg.anchor, exchange), envelope: vwapCfg.envelope as 'sd' | 'percent', bands, sessionOf: (start: number) => segmentStart(exchange, start / 1000) }, vwapState.cache);
+    // Session (ETH), RTH (the RTH split: overnight, regular hours and post-close each reset), weekly and monthly anchors (docs/STUDIES.md#vwap).
+    const rth = vwapCfg.mode === 'rth', cfg = { mode: rth ? 'session' : vwapCfg.mode, value: vwapCfg.value, anchorUs: anchorToUs(vwapCfg.anchor, exchange), envelope: vwapCfg.envelope as 'sd' | 'percent', bands, sessionOf: (start: number) => segmentStart(exchange, start / 1000, rth ? 'rth' : 'eth'), exchange };
+    const r = vwapConfig(bars, s.tape, cfg, vwapState.cache);
+    vwapCov = vwapCoverage(bars, s.tape, cfg, r);
     const k = bars.length - 1; if (r.mid[k] == null) return null;
     return { mid: r.mid[k]!, bands, upper: r.upper.map(u => u[k]), lower: r.lower.map(l => l[k]), last: bars[k].last };
   }
@@ -64,7 +67,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     ddState.builder.update(s.tape);
     return { bars: ddState.builder.bars, ...deepDelta(ddState.builder.bars, s.tape, { mode: ddCfg.mode as any, input: ddCfg.input, ranges: ddCfg.ranges, threshold: ddCfg.threshold }, ddState.cache) };
   }
-  const vwapLabel = () => vwapCfg.mode === 'session' ? 'session' : vwapCfg.mode === 'anchored' ? 'from ' + (vwapCfg.anchor || '(no anchor set)') : 'rolling ' + vwapCfg.value + ({ seconds: 's', minutes: 'm', orders: ' orders' } as Record<string, string>)[vwapCfg.mode];
+  const vwapLabel = () => vwapCfg.mode === 'session' || vwapCfg.mode === 'rth' || vwapCfg.mode === 'week' || vwapCfg.mode === 'month' ? ({ session: 'session', rth: 'RTH', week: 'weekly', month: 'monthly' } as Record<string, string>)[vwapCfg.mode] + (vwapCov && !vwapCov.complete ? ' ⚠' : '') : vwapCfg.mode === 'anchored' ? 'from ' + (vwapCfg.anchor || '(no anchor set)') : 'rolling ' + vwapCfg.value + ({ seconds: 's', minutes: 'm', orders: ' orders' } as Record<string, string>)[vwapCfg.mode];
 
   async function settings() {
     const fields = (Object.keys(COLUMN_INFO) as Column[]).map(c => ({ key: c, label: 'Show ' + COLUMN_INFO[c].label + ' column', type: 'toggle' as const }));
@@ -73,7 +76,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     Object.assign(values, { ddOn: ddCfg.on, ddSeconds: ddCfg.seconds, ddCount: ddCfg.count, ddMode: ddCfg.mode, ddInput: ddCfg.input, ddThreshold: ddCfg.threshold, ...Object.fromEntries(ddCfg.ranges.flatMap((r, k) => [['dd' + k + 'On', r.enabled], ['dd' + k + 'Min', r.min], ['dd' + k + 'Max', r.max]])) });
     Object.assign(values, { vwapMode: vwapCfg.mode, vwapValue: vwapCfg.value, vwapAnchor: vwapCfg.anchor, vwapEnvelope: vwapCfg.envelope, vwapBand1: vwapCfg.bands[0] ?? 0, vwapBand2: vwapCfg.bands[1] ?? 0, vwapBand3: vwapCfg.bands[2] ?? 0 });
     const f = form([...fields, { key: 'rowH', label: 'Row height (px)', type: 'number', min: 11, max: 32, step: 1 }, { key: 'psSeconds', label: 'Pull/stack window (seconds)', type: 'number', min: 1, max: 60, step: 1 },
-      { key: 'vwapMode', label: 'VWAP column: period', type: 'select', options: [['session', 'Session'], ['anchored', 'Anchored (from a chosen time)'], ['seconds', 'Rolling — seconds'], ['minutes', 'Rolling — minutes'], ['orders', 'Rolling — aggressive orders']] },
+      { key: 'vwapMode', label: 'VWAP column: period', type: 'select', options: [['session', 'Session (ETH)'], ['rth', 'RTH (resets at the RTH open and close)'], ['week', 'Weekly'], ['month', 'Monthly'], ['anchored', 'Anchored (from a chosen time)'], ['seconds', 'Rolling — seconds'], ['minutes', 'Rolling — minutes'], ['orders', 'Rolling — aggressive orders']] },
       { key: 'vwapValue', label: 'VWAP column: rolling length (seconds, minutes or orders)', type: 'number', min: 1, max: 100000, step: 1 },
       { key: 'vwapAnchor', label: 'VWAP column: anchor (exchange time, YYYY-MM-DD HH:MM[:SS])', type: 'text' },
       { key: 'vwapEnvelope', label: 'VWAP column: envelopes', type: 'select', options: [['sd', 'Standard deviations'], ['percent', 'Percent of VWAP']] },
@@ -95,7 +98,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     const clamp = (x: any, lo: number, hi: number, d: number) => { const n = Number(x); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
     const typed = String(v.vwapAnchor ?? '').trim(), parsed = parseAnchor(typed, store ? String(store.inst.exchange) : undefined);
     if (parsed.error) toast(parsed.error + ' — the previous anchor is kept', 'warn', doc); else if (parsed.note) toast(parsed.note, 'info', doc);
-    vwapCfg = { mode: ['session', 'anchored', 'seconds', 'minutes', 'orders'].includes(v.vwapMode) ? v.vwapMode : 'session', value: Math.round(clamp(v.vwapValue, 1, 100000, 30)), anchor: parsed.error ? vwapCfg.anchor : typed,
+    vwapCfg = { mode: ['session', 'rth', 'week', 'month', 'anchored', 'seconds', 'minutes', 'orders'].includes(v.vwapMode) ? v.vwapMode : 'session', value: Math.round(clamp(v.vwapValue, 1, 100000, 30)), anchor: parsed.error ? vwapCfg.anchor : typed,
       envelope: v.vwapEnvelope === 'percent' ? 'percent' : 'sd', bands: [v.vwapBand1, v.vwapBand2, v.vwapBand3].map(b => clamp(b, 0, 20, 0)) };
     state.vwap = vwapCfg; vwapState = null;
     ddCfg = { on: Boolean(v.ddOn), seconds: Math.round(clamp(v.ddSeconds, 1, 3600, 60)), count: Math.round(clamp(v.ddCount, 5, 200, 30)), mode: v.ddMode === 'classic' ? 'classic' : 'ranges', input: ['volume', 'aggregate', 'trades'].includes(v.ddInput) ? v.ddInput : 'volume',
@@ -145,6 +148,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     const useMbo = s.mboState === 'ready';
     const vw = columns.includes('vwap') ? vwapNow(s) : null, vwMarks = vw ? ladderMarks(vw, vwapCfg.envelope as 'sd' | 'percent') : null;
     canvas.dataset.vwap = vw ? [vw.mid, ...vw.upper, ...vw.lower, vw.last].map(x => x == null ? '' : String(x)).join('|') : ''; // inspection hook
+    canvas.dataset.vwapCoverage = vw && vwapCov ? JSON.stringify(vwapCov) : ''; // inspection hook: coverage (footer ⚠ when incomplete)
     let lowBid = Infinity, highAsk = -Infinity; for (const k of s.bids.keys()) lowBid = Math.min(lowBid, k); for (const k of s.asks.keys()) highAsk = Math.max(highAsk, k);
     const bidAt = (k: number) => s.bids.get(k) ?? (useMbo && k < lowBid ? s.mboBid.get(k) : undefined);
     const askAt = (k: number) => s.asks.get(k) ?? (useMbo && k > highAsk ? s.mboAsk.get(k) : undefined);

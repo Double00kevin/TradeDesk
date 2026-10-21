@@ -28,7 +28,7 @@ import { barState } from '../chart/series';
 import { theme } from '../theme';
 
 const SPECS = ['5s', '15s', '30s', '1m', '2m', '3m', '5m', '10m', '15m', '30m', '1h', '4h', '1D', '1W', '1Mo', '100T', '250T', '500T', '1000T', '500V', '1000V', '5000V', '4R', '8R', '16R', '4Rk', '8Rk', '8/4VB', '16/8VB', '4x3PF', '8x3PF', '500Δ', '1000Δ'];
-const TOOLS: [DrawingType | 'cursor' | 'zoom', string][] = [['cursor', 'Select / pan'], ['hline', 'Horizontal line'], ['hray', 'Horizontal ray'], ['trend', 'Trend line'], ['ray', 'Ray'], ['vline', 'Vertical line'], ['rect', 'Rectangle'], ['fib', 'Fibonacci retracement'], ['measure', 'Measure (price / ticks / bars)'], ['vprange', 'Volume profile of a time / price box'], ['text', 'Text note'], ['channel', 'Parallel channel (drag A→B, click C)'], ['fibext', 'Fibonacci projection (drag A→B, click C)'], ['fan', 'Price fan (1/3, 1/2, 2/3, 1)'], ['rr', 'Reward / risk measurement (drag entry → stop, click target; analysis only)'], ['zoom', 'Zoom selection (or Alt-drag)']];
+const TOOLS: [DrawingType | 'cursor' | 'zoom' | 'avwap', string][] = [['cursor', 'Select / pan'], ['hline', 'Horizontal line'], ['hray', 'Horizontal ray'], ['trend', 'Trend line'], ['ray', 'Ray'], ['vline', 'Vertical line'], ['rect', 'Rectangle'], ['fib', 'Fibonacci retracement'], ['measure', 'Measure (price / ticks / bars)'], ['vprange', 'Volume profile of a time / price box'], ['text', 'Text note'], ['channel', 'Parallel channel (drag A→B, click C)'], ['fibext', 'Fibonacci projection (drag A→B, click C)'], ['fan', 'Price fan (1/3, 1/2, 2/3, 1)'], ['rr', 'Reward / risk measurement (drag entry → stop, click target; analysis only)'], ['zoom', 'Zoom selection (or Alt-drag)'], ['avwap', 'Anchored VWAP: click the bar to anchor at']];
 
 /** Template presets shown in the bottom bar. Each toggles a coherent set of settings. */
 type Preset = { id: string; label: string; title: string; active: (c: ChartConfig) => boolean; toggle: (c: ChartConfig, on: boolean) => Partial<ChartConfig> };
@@ -164,6 +164,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     if (a.startsWith('tool:')) setTool(a.slice(5)); else if (a.startsWith('preset:')) runPreset(a.slice(7)); else if (a === 'screenshot') void screenshot(); else if (a === 'copyImage') void copyImage();
   });
   area.addEventListener('chart-context', (e: Event) => contextMenu((e as CustomEvent).detail));
+  area.addEventListener('chart-anchor', (e: Event) => anchorVwapAt((e as CustomEvent).detail.barStart)); // the anchored-VWAP tool's click
   area.addEventListener('chart-edit-drawing', (e: Event) => void editDrawing((e as CustomEvent).detail));
 
   function setTool(tool: string | null) { chart.setTool(tool as DrawingType | null); for (const [id, b] of toolButtons) b.classList.toggle('active', (tool || 'cursor') === id); }
@@ -215,6 +216,9 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       { label: 'Edit studies and settings…', action: () => void studiesDialog() },
       { label: 'Add exponential moving average', action: () => { apply({ studies: addStudy(c.studies, 'ema', 'ema-' + crypto.randomUUID()) }); void studiesDialog(); } },
       { label: 'Add simple moving average', action: () => { apply({ studies: addStudy(c.studies, 'sma', 'sma-' + crypto.randomUUID()) }); void studiesDialog(); } },
+      { label: 'Add VWAP configuration', submenu: ([['session', 'Session VWAP + envelopes'], ['week', 'Weekly VWAP'], ['month', 'Monthly VWAP'], ['minutes', 'Rolling VWAP 30 minutes'], ['orders', 'Rolling VWAP 500 aggressive orders']] as [string, string][]).map(([mode, label]) => ({ label, action: () => {
+        const added = addStudy(c.studies, 'vwapx', 'vwapx-' + crypto.randomUUID()), st = added[added.length - 1]; st.settings = { ...st.settings, mode, value: mode === 'orders' ? 500 : 30 }; apply({ studies: added });
+      } })).concat([{ label: 'Anchored VWAP: click a bar…', action: () => setTool('avwap') }]) },
       { label: 'Add Dynamic POC (developing POC / value area)', action: () => { apply({ studies: addStudy(c.studies, 'dpoc', 'dpoc-' + crypto.randomUUID()) }); } },
       { separator: true },
       { label: 'Initial Balance', checked: c.studies.some(s => s.type === 'ib' && s.enabled), action: () => apply({ studies: toggleStudy(c, 'ib', !c.studies.some(s => s.type === 'ib' && s.enabled), { session: 'rth', minutes: 60, extend: true, color: '' }) }) },
@@ -661,13 +665,16 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     }
     return [];
   }
+  /** A new anchored VWAP configuration from a bar's start (right-click, or the anchor tool's click; docs/STUDIES.md#vwap). */
+  function anchorVwapAt(barStart: number) {
+    if (!watch) return;
+    const anchor = anchorText(barStart, watch.store.inst.exchange), added = addStudy(chart.config.studies, 'vwapx', 'vwapx-' + crypto.randomUUID());
+    const st = added[added.length - 1]; st.settings = { ...st.settings, mode: 'anchored', anchor };
+    apply({ studies: added }); toast('Anchored VWAP from ' + anchor + ' (exchange time)', 'info', doc);
+  }
   function contextMenu(detail: { x: number; y: number; tick: number; time: number; barStart: number | null; column: number | null; pane: number | null }) {
     menu({ x: detail.x, y: detail.y, doc }, [...partMenu(detail),
-      { label: 'Anchored VWAP from this bar', disabled: detail.barStart == null || !watch, action: () => {
-        const anchor = anchorText(detail.barStart!, watch!.store.inst.exchange), added = addStudy(chart.config.studies, 'vwapx', 'vwapx-' + crypto.randomUUID());
-        const st = added[added.length - 1]; st.settings = { ...st.settings, mode: 'anchored', anchor };
-        apply({ studies: added }); toast('Anchored VWAP from ' + anchor + ' (exchange time)', 'info', doc);
-      } },
+      { label: 'Anchored VWAP from this bar', disabled: detail.barStart == null || !watch, action: () => anchorVwapAt(detail.barStart!) },
       { label: 'Horizontal line here', action: () => chart.editDrawings([...chart.config.drawings, { id: crypto.randomUUID(), type: 'hline', points: [{ time: detail.time, tick: Math.round(detail.tick) }], color: getComputedStyle(doc.documentElement).getPropertyValue('--drawing') || '#3ec3ff', width: 1.5, dash: 0 }]) },
       { label: 'Alert when price crosses here', disabled: !marketId || marketId.startsWith('replay-') || !watch, action: () => {
         const inst = watch!.store.inst, tick = Math.round(detail.tick), price = Number((tick * inst.tickSize).toFixed(inst.priceDecimals + 2));

@@ -330,12 +330,12 @@ export const STUDYLIB = {
   // (every print once), so it is unknown on history bars and wherever no tape is given.
   vwapx: { label: 'VWAP (session, anchored or rolling)', place: 'overlay', input: 'tape',
     outputs: [['mid', 'VWAP'], ['upper', 'Upper envelope'], ['lower', 'Lower envelope'], ['sd', 'Deviation (σ)']],
-    params: { mode: { options: ['session', 'anchored', 'seconds', 'minutes', 'orders'], default: 'minutes' }, value: P(1, 100000, 30, true), anchor: { text: 'anchor', default: '' },
+    params: { mode: { options: ['session', 'week', 'month', 'anchored', 'seconds', 'minutes', 'orders'], default: 'minutes' }, value: P(1, 100000, 30, true), anchor: { text: 'anchor', default: '' },
       envelope: { options: ['sd', 'percent'], default: 'sd' }, band: P(0, 20, 1) },
     warmup: () => 0,
     compute: ({ bars, p, sessionOf, tape, exchange }) => {
       if (!tape) return { mid: nulls(bars.length), upper: nulls(bars.length), lower: nulls(bars.length), sd: nulls(bars.length) };
-      const r = vwapConfig(bars, tape, { mode: p.mode, value: p.value, anchorUs: p.mode === 'anchored' ? anchorToUs(p.anchor, exchange || 'CME') : null, envelope: p.envelope, bands: [p.band], sessionOf });
+      const r = vwapConfig(bars, tape, { mode: p.mode, value: p.value, anchorUs: p.mode === 'anchored' ? anchorToUs(p.anchor, exchange || 'CME') : null, envelope: p.envelope, bands: [p.band], sessionOf, exchange: exchange || 'CME' });
       return { mid: r.mid, upper: r.upper[0] ?? r.mid.map(() => null), lower: r.lower[0] ?? r.mid.map(() => null), sd: r.sd };
     } },
 };
