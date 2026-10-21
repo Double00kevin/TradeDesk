@@ -83,7 +83,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
       { key: 'vwapBand1', label: 'VWAP envelope 1 (0 = off)', type: 'number', min: 0, max: 20, step: 0.05 }, { key: 'vwapBand2', label: 'VWAP envelope 2 (0 = off)', type: 'number', min: 0, max: 20, step: 0.05 }, { key: 'vwapBand3', label: 'VWAP envelope 3 (0 = off)', type: 'number', min: 0, max: 20, step: 0.05 },
       { key: 'ddOn', label: 'Deep Delta strip under the ladder', type: 'toggle' },
       { key: 'ddSeconds', label: 'Deep Delta: seconds per bar', type: 'number', min: 1, max: 3600, step: 1 }, { key: 'ddCount', label: 'Deep Delta: bars shown', type: 'number', min: 5, max: 200, step: 1 },
-      { key: 'ddMode', label: 'Deep Delta: mode', type: 'select', options: [['classic', 'Classic (all executions)'], ['ranges', 'Size ranges (each its own filter)']] },
+      { key: 'ddMode', label: 'Deep Delta: mode', type: 'select', options: [['classic', 'Classic (all executions)'], ['ranges', 'Size ranges (each its own filter)'], ['bands', 'Magnitude bands of the bar\'s delta |Δ|']] },
       { key: 'ddInput', label: 'Deep Delta: execution unit', type: 'select', options: [['volume', 'Volume (each print)'], ['aggregate', 'Aggregated orders'], ['trades', 'Trades (count)']] },
       ...[0, 1, 2, 3].flatMap(k => [{ key: 'dd' + k + 'On', label: 'Deep Delta range ' + (k + 1) + ' on', type: 'toggle' as const }, { key: 'dd' + k + 'Min', label: 'Deep Delta range ' + (k + 1) + ' minimum size (≥, 0 = none)', type: 'number' as const, min: 0, max: 1e7, step: 1 }, { key: 'dd' + k + 'Max', label: 'Deep Delta range ' + (k + 1) + ' maximum size (<, 0 = none)', type: 'number' as const, min: 0, max: 1e7, step: 1 }]),
       { key: 'ddThreshold', label: 'Deep Delta: marker threshold (0 = off)', type: 'number', min: 0, max: 1e9, step: 1 }], values, doc);
@@ -101,7 +101,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     vwapCfg = { mode: ['session', 'rth', 'week', 'month', 'anchored', 'seconds', 'minutes', 'orders'].includes(v.vwapMode) ? v.vwapMode : 'session', value: Math.round(clamp(v.vwapValue, 1, 100000, 30)), anchor: parsed.error ? vwapCfg.anchor : typed,
       envelope: v.vwapEnvelope === 'percent' ? 'percent' : 'sd', bands: [v.vwapBand1, v.vwapBand2, v.vwapBand3].map(b => clamp(b, 0, 20, 0)) };
     state.vwap = vwapCfg; vwapState = null;
-    ddCfg = { on: Boolean(v.ddOn), seconds: Math.round(clamp(v.ddSeconds, 1, 3600, 60)), count: Math.round(clamp(v.ddCount, 5, 200, 30)), mode: v.ddMode === 'classic' ? 'classic' : 'ranges', input: ['volume', 'aggregate', 'trades'].includes(v.ddInput) ? v.ddInput : 'volume',
+    ddCfg = { on: Boolean(v.ddOn), seconds: Math.round(clamp(v.ddSeconds, 1, 3600, 60)), count: Math.round(clamp(v.ddCount, 5, 200, 30)), mode: v.ddMode === 'classic' ? 'classic' : v.ddMode === 'bands' ? 'bands' : 'ranges', input: ['volume', 'aggregate', 'trades'].includes(v.ddInput) ? v.ddInput : 'volume',
       ranges: [0, 1, 2, 3].map(k => ({ enabled: Boolean(v['dd' + k + 'On']), min: clamp(v['dd' + k + 'Min'], 0, 1e7, 0), max: clamp(v['dd' + k + 'Max'], 0, 1e7, 0) })), threshold: clamp(v.ddThreshold, 0, 1e9, 0) };
     state.deepDelta = ddCfg; ddState = null;
   }

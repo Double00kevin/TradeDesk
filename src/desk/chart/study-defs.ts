@@ -41,10 +41,10 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
       { key: 'band3', label: 'Envelope 3 (0 = off)', type: 'number', min: 0, max: 20, step: 0.05 },
       { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS }],
     describe: s => { const b = [s.band1, s.band2, s.band3].filter((x: number) => x > 0); return 'VWAP ' + (s.mode === 'session' || s.mode === 'week' || s.mode === 'month' ? ({ session: 'session', week: 'weekly', month: 'monthly' } as Record<string, string>)[s.mode] : s.mode === 'anchored' ? 'from ' + (s.anchor || '(no anchor set)') : 'rolling ' + s.value + ({ seconds: 's', minutes: 'm', orders: ' orders' } as Record<string, string>)[s.mode]) + (b.length ? ' ±' + b.join('/') + (s.envelope === 'percent' ? '%' : 'σ') : ''); } },
-  deepdelta: { label: 'Deep Delta — classic or filtered size ranges (our implementation)', multiple: true,
-    defaults: { mode: 'ranges', input: 'volume', r1On: true, r1Min: 1, r1Max: 5, r2On: true, r2Min: 5, r2Max: 20, r3On: true, r3Min: 20, r3Max: 0, r4On: false, r4Min: 0, r4Max: 0, upper: 0, lower: 0, marker: 0 },
+  deepdelta: { label: 'Deep Delta — classic, filtered size ranges or magnitude bands (our implementation)', multiple: true,
+    defaults: { mode: 'ranges', input: 'volume', r1On: true, r1Min: 1, r1Max: 5, r2On: true, r2Min: 5, r2Max: 20, r3On: true, r3Min: 20, r3Max: 0, r4On: false, r4Min: 0, r4Max: 0, upper: 0, lower: 0, marker: 0, group: 1, r1Color: '', r2Color: '', r3Color: '', r4Color: '' },
     fields: [
-      { key: 'mode', label: 'Mode', type: 'select', options: [['classic', 'Classic (all executions)'], ['ranges', 'Size ranges (up to four, each its own filter)']] },
+      { key: 'mode', label: 'Mode', type: 'select', options: [['classic', 'Classic (all executions)'], ['ranges', 'Size ranges (up to four, each its own filter of execution sizes)'], ['bands', 'Magnitude bands (up to four, on the size of the bar\'s whole delta |Δ|)']] },
       { key: 'input', label: 'Execution unit', type: 'select', options: [['volume', 'Volume (each print)'], ['aggregate', 'Aggregated orders (same time and side)'], ['trades', 'Trades (count of prints)']] },
       ...[1, 2, 3, 4].flatMap(k => [
         { key: 'r' + k + 'On', label: 'Range ' + k + ' on', type: 'toggle' as const },
@@ -52,8 +52,10 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
         { key: 'r' + k + 'Max', label: 'Range ' + k + ' maximum size (<, 0 = none)', type: 'number' as const, min: 0, max: 1e7, step: 1 }]),
       { key: 'upper', label: 'Upper threshold line (0 = off)', type: 'number', min: 0, max: 1e9, step: 1 },
       { key: 'lower', label: 'Lower threshold line, drawn at −value (0 = off)', type: 'number', min: 0, max: 1e9, step: 1 },
-      { key: 'marker', label: 'Marker threshold (0 = off)', type: 'number', min: 0, max: 1e9, step: 1 }],
-    describe: s => 'Deep Delta ' + (s.mode === 'classic' ? 'classic' : deepDeltaRanges(s).map(r => r.min + (r.max ? '–' + r.max : '+')).join(', ') || 'no range on') + ' · ' + s.input },
+      { key: 'marker', label: 'Marker threshold (0 = off)', type: 'number', min: 0, max: 1e9, step: 1 },
+      { key: 'group', label: 'Bars grouped (each value the sum of the last N bars; 1 = none)', type: 'number', min: 1, max: 500, step: 1, variant: true },
+      ...[1, 2, 3, 4].map(k => ({ key: 'r' + k + 'Color', label: 'Range / band ' + k + ' colour', type: 'select' as const, options: STUDY_COLORS, variant: true }))],
+    describe: s => 'Deep Delta ' + (s.mode === 'classic' ? 'classic' : (s.mode === 'bands' ? '|Δ| ' : '') + (deepDeltaRanges(s).map(r => r.min + (r.max ? '–' + r.max : '+')).join(', ') || 'no range on')) + ' · ' + s.input + (s.group > 1 ? ' · ' + s.group + ' bars' : '') },
   htf: { label: 'Higher-timeframe candles', multiple: true, defaults: { seconds: 3600, mode: 'boxes', limit: 0, extendPrior: false },
     fields: [{ key: 'seconds', label: 'Period (anchored to the session open)', type: 'select', options: HTF_PERIODS },
       { key: 'mode', label: 'Drawn as', type: 'select', options: [['boxes', 'Boxes over the period\'s bars'], ['vertical', 'Period separators with the HTF candle in its period']] },
@@ -228,7 +230,7 @@ export function deepDeltaRanges(s: Record<string, any>) {
 }
 /** A chart Deep Delta study's settings as the calculation's configuration. */
 export function deepDeltaConfig(s: Record<string, any>) {
-  return { mode: s.mode === 'classic' ? 'classic' : 'ranges', input: ['volume', 'aggregate', 'trades'].includes(s.input) ? s.input : 'volume',
+  return { mode: s.mode === 'classic' ? 'classic' : s.mode === 'bands' ? 'bands' : 'ranges', input: ['volume', 'aggregate', 'trades'].includes(s.input) ? s.input : 'volume', group: Math.max(1, Math.min(500, Math.floor(Number(s.group) || 1))),
     ranges: [1, 2, 3, 4].map(k => ({ enabled: Boolean(s['r' + k + 'On']), min: Number(s['r' + k + 'Min']) || 0, max: Number(s['r' + k + 'Max']) || 0 })), threshold: Number(s.marker) || 0 } as const;
 }
 /** Lower panes for study-library instances shown in a pane: one per enabled instance ('study:<id>'), kept in order; others removed. */

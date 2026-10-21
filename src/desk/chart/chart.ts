@@ -1511,7 +1511,7 @@ export class Chart {
     const ctx = this.ctx, t = theme(), v: any = this.studyValues()[st.id], s = st.settings;
     ctx.font = FONT_SMALL; ctx.textBaseline = 'top';
     if (!v || v.error) { ctx.fillStyle = t.warn; ctx.fillText(v?.error || 'Deep Delta not available (no market)', 4, r.y + 3); return; }
-    const n = v.series.length, colors = [t.studyA, t.studyB, t.vwap, t.studyC];
+    const n = v.series.length, colors = [1, 2, 3, 4].map((k, j) => s['r' + k + 'Color'] || [t.studyA, t.studyB, t.vwap, t.studyC][j]); // per-range colours (settings)
     if (!n) { ctx.fillStyle = t.warn; ctx.fillText('Deep Delta: no range is on (settings)', 4, r.y + 3); return; }
     const nums: number[] = [0]; for (const ser of v.series) for (let i = a; i <= b; i++) { const x = ser[i]; if (x) nums.push(x.delta, x.max ?? x.delta, x.min ?? x.delta); }
     if (s.upper > 0) nums.push(s.upper); if (s.lower > 0) nums.push(-s.lower);

@@ -315,3 +315,37 @@ test('VWAP on the chart: the anchor tool anchors at the clicked bar; coverage is
     assert.equal(anchored, T0 + 120e6); assert.equal(c.tool, null);
   } finally { c.dispose(); }
 });
+
+// ---- F08.05 Deep Delta: magnitude bands, grouping, colours, the refused "Order" unit ------------------------------------
+
+test('Deep Delta magnitude bands and bars grouped, by hand; chart, DOM settings and rules share the calculation', async () => {
+  const { deepDelta } = await import('../src/core/deepdelta.mjs');
+  const { validateRule, evaluateRule, describeNode, PATTERN_VERSION } = await import('../src/core/pattern.mjs');
+  const { BarBuilder } = await import('../src/desk/bars.ts');
+  // Bar 0: buy 10, sell 3 → Δ +7. Bar 1: buy 2, sell 30 → Δ −28. Bar 2: buy 60 → Δ +60 (plus 5 with no side: unknown).
+  const tape = new Tape(8);
+  for (const [s, size, side] of [[1, 10, 1], [2, 3, -1], [61, 2, 1], [62, 30, -1], [121, 60, 1], [122, 5, 0]]) tape.push(T0 + s * 1e6, 100, size, side, 0);
+  const b = new BarBuilder({ kind: 'time', seconds: 60 }, T0); b.update(tape); const bars = b.bars;
+  const bands = [{ enabled: true, min: 5, max: 20 }, { enabled: true, min: 20, max: 50 }, { enabled: true, min: 50, max: 0 }, { enabled: true, min: 0, max: 30 }];
+  const r = deepDelta(bars, tape, { mode: 'bands', input: 'volume', ranges: bands });
+  // |Δ| 7 → bands 1 and 4 (0–30 overlaps 5–20); 28 → bands 2 and 4; 60 → band 3. Out of a band: 0.
+  assert.deepEqual(r.series.map(ser => ser.map(x => x.delta)), [[7, 0, 0], [0, -28, 0], [0, 0, 60], [7, -28, 0]]);
+  assert.deepEqual(r.series[2].map(x => x.unknown), [0, 0, 5], 'unknown side kept with the bar, in its band');
+  // Grouped by 2 (classic): the sum of the last two bars: −21, +32; the first is unknown (window not full); no running high/low.
+  const g = deepDelta(bars, tape, { mode: 'classic', input: 'volume', group: 2 });
+  assert.deepEqual(g.series[0].map(x => x && [x.delta, x.max]), [null, [-21, null], [32, null]]);
+  // The chart study reads the same settings (mode, group, colours) through deepDeltaConfig.
+  assert.deepEqual(sd.deepDeltaConfig({ ...sd.STUDY_DEFS.deepdelta.defaults, mode: 'bands', group: 3 }).mode, 'bands');
+  assert.equal(sd.deepDeltaConfig({ mode: 'ranges', group: 0 }).group, 1);
+  // Rules: band 2's delta = 0, −28, 0; a sum of two overlapping bands of the same bar is refused, of disjoint bands allowed.
+  const dd = (range, extra = {}) => ({ k: 'dd', p: { mode: 'bands', input: 'volume', ranges: bands, ...extra }, range, out: 'delta', off: 0 });
+  const rule = expr => ({ version: PATTERN_VERSION, name: 'b', trigger: 'every', expr });
+  const ok = rule({ k: 'cmp', op: '<', a: dd(2), b: { k: 'num', v: 0 } });
+  assert.deepEqual(validateRule(ok).errors, []);
+  assert.deepEqual(evaluateRule(ok, bars, { tape }).values, [false, true, false]);
+  assert.match(validateRule(rule({ k: 'cmp', op: '>', a: { k: 'math', op: '+', a: dd(1), b: dd(4) }, b: { k: 'num', v: 0 } })).errors.map(e => e.message).join(), /overlap/);
+  assert.deepEqual(validateRule(rule({ k: 'cmp', op: '>', a: { k: 'math', op: '+', a: dd(1), b: dd(3) }, b: { k: 'num', v: 0 } })).errors, []);
+  assert.equal(describeNode(dd(2, { group: 2 })), 'Deep Delta band 2 (|Δ| 20–50), sum of 2 bars net delta (volume, contracts)');
+  // The vendor's "Order" unit (resting-order quantities): the tape carries no order ids or resting sizes — refused.
+  assert.match(validateRule(rule({ k: 'cmp', op: '>', a: { ...dd(1), p: { mode: 'ranges', input: 'order', ranges: bands } }, b: { k: 'num', v: 0 } })).errors.map(e => e.message).join(), /"Order" execution unit/);
+});

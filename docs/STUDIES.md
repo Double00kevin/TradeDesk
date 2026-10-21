@@ -177,7 +177,7 @@ Chart study "VWAP — session, anchored or rolling + envelopes" (`vwapx`, severa
 - **Data completeness.** Rolling and anchored values rely on the tape being complete. An outage the desk could not back-fill is not marked on the tape, so a window across it is computed from the trades the desk holds.
 
 <a id="deep-delta"></a>
-## Deep Delta (F08.05 / E01; `src/core/deepdelta.mjs`, `DEEPDELTA_VERSION` 1 — our implementation)
+## Deep Delta (F08.05 / E01; `src/core/deepdelta.mjs`, `DEEPDELTA_VERSION` 2 — our implementation)
 
 The chart study "Deep Delta" (several per chart, own lower pane) and the DOM's Deep Delta strip have separate settings and use the same calculation.
 
@@ -189,7 +189,10 @@ The chart study "Deep Delta" (several per chart, own lower pane) and the DOM's D
   - **Volume:** each print decides by its size and adds ±size.
   - **Aggregated orders:** consecutive prints with the same time and side within the bar form one order; the order's size decides and it adds ±size.
   - **Trades:** each print decides by its size and adds ±1.
-  - Deepcharts also lists **Order** (resting order quantities). It has no specification we can implement: **BLOCKED**.
+  - Deepcharts also lists **Order** (resting order quantities). **Refused:** the tape the charts and rules read carries no order ids or resting sizes (the server's MBO book is not linked to prints on the client), and the vendor publishes no definition. Rules naming it are refused with that reason.
+- **Magnitude bands** (mode *bands*; the other reading of the DeepDOM page's "Min and Max delta", e.g. 50–150 … 700+). Up to four bands [min, max) on the size of the bar's **whole** delta |Δ| (all executions of the unit, as classic). A bar is in every band whose interval holds |Δ| (bands may overlap; each is its own filter). In a band the bar's values are classic's; out of it they are 0 (the bar adds nothing to that band). Two-sided markers per band; the "opposite" marker is for size ranges only. Rules: a direct sum of two overlapping bands of the same bar is refused like overlapping ranges; a band plus a size range or classic is always refused (the band counts every execution).
+- **Bars grouped** (1–500, default 1): each value is the sum of the last N bars (a rolling window; causal). Unknown when the window is not full or holds an unknown bar; the running high / low is not defined for a sum (not drawn).
+- **Colours** per range / band (chart setting).
 - **Unknown aggressor side.** Not in the delta. Its volume (or count) is kept per range and shown, e.g. "(?2)".
 - **Shadow.** The running delta inside the bar in tape order, starting at 0: its high and low.
 - **Bars without tape rows** (history) are unknown, except classic-volume, which uses the source's buy and sell volume when given (no shadow). Empty Renko bricks are zero. Cancelled prints count for nothing; corrected prints count at corrected values.
@@ -211,7 +214,7 @@ The chart study "Deep Delta" (several per chart, own lower pane) and the DOM's D
   - The other reading is not implemented and is not claimed.
   - Our marker rules are our reading of the page's prose.
 - **Rule input:** Pattern Builder rules and pattern alerts read Deep Delta through this same calculation (see [Pattern Builder inputs](#pattern-builder-inputs)); threshold markers are chart/DOM only.
-- **Not built:** per-range colour settings, and the vendor's "bars grouped" control (the DOM strip uses seconds per bar instead).
+- **DOM strip:** classic, ranges or bands; seconds per bar (its own grouping).
 
 <a id="pattern-builder-inputs"></a>
 ## Pattern Builder inputs (F08.02 / F15.03)
