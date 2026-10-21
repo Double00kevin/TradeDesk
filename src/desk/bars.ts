@@ -92,6 +92,8 @@ export class Bar {
   orders: number | null = 0; lastPrintTime = -1; lastPrintSide = 2; // null: not known (history bars carry no print grouping)
   /** Day / week / month bars: a bar joined from history rows and tape trades (each part only as complete as its source). */
   mixed = false;
+  /** Mixed bars only: the tape part's own side totals (shown beside an unknown delta when the history part has no sides). */
+  tapePart: { volume: number; buy: number; sell: number; noAggressor: boolean } | null = null;
   /** Day / week / month bars: the trading date of the newest trade or history row in the bar. */
   lastDate: string | null = null;
   get delta() { return this.buy - this.sell; }
@@ -246,6 +248,12 @@ export class BarBuilder {
  * aggregated to the chart's time period. Rows: ['BAR', id, key, type, startUs, endUs,
  * o, h, l, c, volume, trades, buy, sell, vwap, settle, date, profile|null].
  */
+/**
+ * A daily / weekly provider row that reports traded volume but no aggressor volume on either side (buy = sell = 0) has no
+ * sides, not a delta of 0 (docs/CHART.md#bars; October 21 fix 3: Rithmic daily rows carry the side flags with zero
+ * volumes). Minute rows keep their values: a minute can trade only no-side prints (an opening auction).
+ */
+export function dailySidesMissing(r: any[]) { return (r[3] === 'daily' || r[3] === 'weekly') && r[10] > 0 && r[12] === 0 && r[13] === 0; }
 export function historyBars(rows: any[], tickSize: number, seconds: number, sessionStart: number): Bar[] {
   const out: Bar[] = []; const toTick = (p: number) => Math.round(p / tickSize);
   const period = seconds * 1e6, anchor = 3600 % seconds === 0 ? 0 : sessionStart;
@@ -259,7 +267,7 @@ export function historyBars(rows: any[], tickSize: number, seconds: number, sess
     if (h > bar.high) { bar.high = h; bar.highRow = [r[4], r[5]]; } if (l < bar.low) { bar.low = l; bar.lowRow = [r[4], r[5]]; }
     bar.close = toTick(r[9]); bar.end = r[5]; bar.volume += r[10]; bar.trades += r[11];
     if (r[12] >= 0) bar.buy += r[12]; if (r[13] >= 0) bar.sell += r[13];
-    if (!(r[12] >= 0) || !(r[13] >= 0)) bar.noAggressor = true;
+    if (!(r[12] >= 0) || !(r[13] >= 0) || dailySidesMissing(r)) bar.noAggressor = true;
     const d = bar.buy - bar.sell; if (d > bar.deltaMax) bar.deltaMax = d; if (d < bar.deltaMin) bar.deltaMin = d;
     if (r[10] > 0 && !r[17]?.length) bar.fpMissing = true; // traded, but no profile for this minute
     if (r[17]) for (const [p, none, buy, sell] of r[17]) {
@@ -287,7 +295,7 @@ export function periodHistoryBars(rows: any[], tickSize: number, unit: 'day' | '
     if (h > bar.high) { bar.high = h; bar.highRow = [r[4], r[5]]; } if (l < bar.low) { bar.low = l; bar.lowRow = [r[4], r[5]]; }
     bar.close = toTick(r[9]); bar.end = r[5]; bar.volume += r[10]; bar.trades += r[11]; bar.lastDate = date;
     if (r[12] >= 0) bar.buy += r[12]; if (r[13] >= 0) bar.sell += r[13];
-    if (!(r[12] >= 0) || !(r[13] >= 0)) bar.noAggressor = true;
+    if (!(r[12] >= 0) || !(r[13] >= 0) || dailySidesMissing(r)) bar.noAggressor = true;
     if (r[10] > 0 && !r[17]?.length) bar.fpMissing = true;
     if (r[17]) for (const [p, none, buy, sell] of r[17]) { const t = toTick(p); let row = bar.fp.get(t); if (!row) bar.fp.set(t, row = [0, 0, 0]); row[0] += sell; row[1] += buy; row[2] += none; }
   }
@@ -303,6 +311,7 @@ export function joinPeriodBars(h: Bar, live: Bar): Bar {
   b.start = h.start; b.open = h.open; b.high = Math.max(h.high, live.high); b.low = Math.min(h.low, live.low);
   b.volume = h.volume + live.volume; b.trades = h.trades + live.trades; b.buy = h.buy + live.buy; b.sell = h.sell + live.sell;
   b.noAggressor = h.noAggressor || live.noAggressor; b.fpMissing = h.fpMissing || live.fpMissing; b.orders = null; b.mixed = true; b.history = false;
+  b.tapePart = { volume: live.volume, buy: live.buy, sell: live.sell, noAggressor: live.noAggressor };
   b.deltaMax = -Infinity; b.deltaMin = Infinity; // the intrabar delta path across the join is not known
   for (const [t, r] of h.fp) { const row = b.fp.get(t); if (row) { row[0] += r[0]; row[1] += r[1]; row[2] += r[2]; } else b.fp.set(t, [...r] as [number, number, number]); }
   b.highRow = h.high >= live.high ? h.highRow : null; b.lowRow = h.low <= live.low ? h.lowRow : null; b.sourceStart = h.sourceStart;

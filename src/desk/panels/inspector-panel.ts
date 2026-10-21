@@ -14,16 +14,26 @@ export function exchangeTimeText(market: string, us: number) {
 }
 
 export function createInspectorPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
+  // Bound to one chart (an unlinked chart's own Inspector: state.chart is that chart's inspection id) or to a link group.
+  let chartId: string | null = typeof state.chart === 'string' && state.chart ? state.chart : null;
   let group: string = state.link && state.link !== 'none' ? state.link : 'green', off = () => {};
   const chip = h('button', { class: 'link-chip', title: 'Link group', doc });
-  const body = h('div', { class: 'inspector-body', doc }, h('div', { class: 'dim', doc }, 'Hover a chart in this link group.'));
+  const hint = () => chartId ? 'Hover the chart ' + (state.chartLabel || '') + ' (unlinked): the bar under the pointer is shown here.' : 'Hover a chart in this link group: the bar under the pointer is shown here (Bar details on hover is not needed).';
+  const body = h('div', { class: 'inspector-body', doc }, h('div', { class: 'dim', doc }, hint()));
   const root = h('div', { class: 'panel inspector-panel', doc }, h('div', { class: 'chart-toolbar', doc }, h('span', { doc }, 'Inspector'), h('span', { class: 'tb-spacer', doc }), chip), body);
   const show = (info: BarInspection | null) => {
     if (!info) return; // keep the last bar when the pointer leaves
     body.innerHTML = inspectionHtml(info, us => exchangeTimeText(info.market, us)); body.dataset.market = info.market; body.dataset.start = String(info.start);
   };
-  const join = () => { off(); off = ctx.joinInspect(group, show); chip.style.background = LINK_COLORS[group]; chip.title = 'Link group: ' + group; title('Inspector · ' + group); };
-  chip.addEventListener('click', () => menu(chip, Object.keys(LINK_COLORS).filter(g => g !== 'none').map(g => ({ label: g, checked: g === group, action: () => { group = g; join(); } }))));
+  const join = () => {
+    off(); off = ctx.joinInspect(chartId ? 'chart:' + chartId : group, show);
+    chip.style.background = LINK_COLORS[chartId ? 'none' : group]; chip.title = chartId ? 'Bound to one unlinked chart' : 'Link group: ' + group;
+    body.dataset.channel = chartId ? 'chart:' + chartId : group;
+    title('Inspector · ' + (chartId ? (state.chartLabel || 'unlinked chart') : group));
+  };
+  chip.addEventListener('click', () => menu(chip, [
+    ...(state.chart ? [{ label: 'The unlinked chart ' + (state.chartLabel || ''), checked: chartId !== null, action: () => { chartId = state.chart; join(); } }] : []),
+    ...Object.keys(LINK_COLORS).filter(g => g !== 'none').map(g => ({ label: g, checked: !chartId && g === group, action: () => { chartId = null; group = g; join(); } }))]));
   join();
-  return { element: root, kind: 'inspector', state: () => ({ ...state, link: group }), dispose: () => off() };
+  return { element: root, kind: 'inspector', state: () => { const { chart: _c, ...rest } = state; return chartId ? { ...rest, link: 'none', chart: chartId } : { ...rest, link: group }; }, dispose: () => off() };
 }

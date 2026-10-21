@@ -91,6 +91,9 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   if (state.preset === 'footprint' && !state.config) { config.style = 'footprint'; config.spec = { kind: 'time', seconds: 300 }; }
   if (state.preset === 'heatmap' && !state.config) { config.style = 'heatmap'; config.heatmap.enabled = true; config.bubbles.enabled = true; config.spec = { kind: 'time', seconds: 15 }; config.panes = []; config.profiles = [{ column: 'book', width: 110 }]; }
   let marketId: string | null = state.marketId || null, linkGroup: string = state.link || 'green';
+  // This chart's own inspection channel (an Inspector bound to this chart; used for an unlinked chart, October 21 fix 4). Saved with the chart.
+  if (typeof state.inspectId !== 'string' || !state.inspectId) state.inspectId = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const inspectChannel = 'chart:' + state.inspectId;
   let watch: { store: MarketStore; release: () => void } | null = null;
 
   const root = h('div', { class: 'panel chart-panel', doc });
@@ -134,7 +137,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     },
     onConfig: c => { state.config = c; renderTemplates(); syncGex(); },
     onCrosshair: (time, at) => ctx.setCrosshair(linkGroup, time, onCrosshair, at),
-    onInspect: info => ctx.setInspect(linkGroup, info),
+    onInspect: info => { if (linkGroup !== 'none') ctx.setInspect(linkGroup, info); ctx.setInspect(inspectChannel, info); },
     markers: () => ctx.markersFor(marketId),
     gex: () => (marketId && ctx.stores.gex.get(marketId)) || null,
     alertLevels: () => {
@@ -265,7 +268,9 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
         { separator: true },
         { label: 'Bar details on hover (values, source, studies, prints)', checked: c.hoverDetail, action: () => apply({ hoverDetail: !c.hoverDetail }) },
         { label: 'Zoom selection (or Alt-drag)', action: () => setTool('zoom') },
-        { label: 'Open an Inspector for this link group', action: () => ctx.openPanel?.('inspector', { link: linkGroup }) },
+        linkGroup === 'none'
+          ? { label: 'Open an Inspector for this chart (unlinked)', action: () => openInspector({ link: 'none', chart: state.inspectId, chartLabel: inspectorLabel() }) }
+          : { label: 'Open an Inspector for this link group', action: () => openInspector({ link: linkGroup }) },
       ] },
       { label: 'History', submenu: [
         { label: 'Minute history before the tick data (time bars)', checked: c.historyPrecision === 'minute', action: () => apply({ historyPrecision: 'minute' }) },
@@ -710,6 +715,17 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     await p;
   }
   /** The chart image with its caption (F19.06; docs/CHART.md#workspace-objects). */
+  /**
+   * An Inspector for this chart's link group, or — for an unlinked chart — bound to this chart only (docs/CHART.md#inspection).
+   * It opens showing this chart's newest bar; hovering any bar of the chart(s) it follows replaces it (Bar details on hover not needed).
+   */
+  function inspectorLabel() { return (marketId ? (marketId.split('|')[1] || marketId) : 'chart') + ' · ' + specLabel(chart.config.spec); }
+  function openInspector(st: any) {
+    if (!ctx.openPanel) { toast('Open an Inspector from the panel menu.', 'info', doc); return; }
+    ctx.openPanel('inspector', st);
+    const newest = chart.inspect(chart.bars.length - 1);
+    if (newest) ctx.setInspect(linkGroup === 'none' ? inspectChannel : linkGroup, newest);
+  }
   function captioned(note: string) {
     const st = watch?.store, inst = st?.inst, t = theme();
     const caption = captionText({ instrument: inst ? instKey(inst as any) : 'chart', spec: specLabel(chart.config.spec), zone: chart.config.timeZone === 'exchange' ? (inst?.exchange || '') + ' exchange' : chart.config.timeZone,
