@@ -18,7 +18,12 @@ export type Drawing = {
   origin?: any;
 };
 
-export type StudyConfig = { id: string; type: string; enabled: boolean; settings: Record<string, any> };
+/**
+ * One study instance (docs/STUDIES.md#instances): `enabled` false = off (not computed, settings kept); `hidden` = computed
+ * but not drawn; `name` replaces the generated title; `labels` false turns value labels off; `styles` per output.
+ */
+export type StudyConfig = { id: string; type: string; enabled: boolean; settings: Record<string, any>; name?: string; hidden?: boolean; labels?: boolean;
+  styles?: Record<string, { color?: string; width?: number; dash?: number; show?: boolean }>; placeholder?: boolean };
 
 export type ChartConfig = {
   spec: BarSpec;

@@ -23,6 +23,41 @@ Code: `src/core/studylib.mjs` (`STUDYLIB_VERSION` 1). One definition serves char
   - Tested by transformation: doubling a volume or count input doubles the outputs in that unit and leaves unit-free outputs unchanged; the price scale changes none of them.
 - **Input series.** Studies with input "series" take close by default, or open, high, low, hl2, hlc3, ohlc4, volume, delta (null where aggressor side is unknown), trades or aggressive orders (null for history bars, which do not carry them). In Pattern Builder they can also take any numeric expression, including another study (`in`). Studies with input "bars" use OHLC (and volume for VWMA/Chaikin).
 
+<a id="instances"></a>
+## Study instances (F08.01; `src/desk/chart/study-defs.ts`)
+
+- **Instances.** Each study on a chart is an instance: its own id, settings and kept state. Types marked "several" (library studies, EMA/SMA, VWAP configurations, Deep Delta, Dynamic POC, HTF, IB, session profiles) can be added any number of times; the others once (adding again turns the existing one on).
+- **Studies dialog** (chart menu → Studies → Edit studies and settings…), per instance:
+  - **Name** (optional, ≤ 60 characters): replaces the generated title in the pane header, value labels, hover details and Inspector. Blank = generated.
+  - **On / off.** Off: not computed, not drawn, no pane; settings kept. Template-bar buttons and menu toggles turn an instance off (they no longer delete it) and on again with its settings, name and styles.
+  - **Hidden.** Computed but not drawn: no lines and no pane; its values stay in the hover details and the Inspector, marked "(hidden)". Shown again, its pane comes back at the bottom.
+  - **Value labels** (default on). On: each drawn output's name and latest visible value at the right edge (price outputs, rounded to the instrument's price decimals); a pane shows its latest values after its title. Off: no right-edge labels; a pane shows its title only.
+  - **Output styles** (library studies, VWAP configurations, EMA/SMA, Dynamic POC): per output colour, width 0.5–6 px, solid / dashed / dotted, shown or not. A not-shown output is not drawn or labelled; it stays in hover details, the Inspector and as an input of other studies. A styled histogram uses its colour for both signs.
+  - **↑ / ↓:** the list order is the drawing order (later on top). On Save the study panes are put in the list order; other panes (volume, delta…) keep their places. Pane menu Move up / down still moves one pane.
+  - **Remove:** on Save the instance and every state the chart kept for it (resumable VWAP, Deep Delta and profile-level caches) are dropped (`pruneInstanceCaches`).
+  - **Placement.** Library studies: on the price chart (upper pane) or in a lower pane; a study of a non-price input is always in a lower pane.
+- **Shared subscriptions.** Studies never subscribe to data themselves. All instances of a chart read that chart's one market subscription, which is counted per panel and released when the last panel of the market closes. Removing, hiding or turning off a study never releases it; closing the chart does. Gamma levels are watched only while the chart shows them (same counting).
+- **Restored instances.** A type this build does not know (newer template or layout) is kept as it is, off, and saved back unchanged; a study input whose source is missing shows "input study removed" and keeps its setting.
+
+<a id="chart-inputs"></a>
+## Chart study inputs (F08.02)
+
+Series studies on a chart take one input (setting *Input*):
+
+| Input | Contract |
+|---|---|
+| Price / bar | open, high, low, close, hl2, hlc3, ohlc4 (price level). |
+| Volume | contracts traded in the bar (every print once; cancelled prints excluded). |
+| Delta | buy − sell aggressor volume; null on a bar without aggressor sides (history). |
+| Trades (executions) | number of prints as printed. |
+| Aggressive orders (aggregate trades) | consecutive prints with the same time and side counted as one; null on history bars (no print grouping). |
+| Another study | any output of another instance on the chart (`study:<id>#<output>`): library studies, EMA/SMA, VWAP configurations (VWAP, envelope 1, σ), Dynamic POC (POC, VAH, VAL), Deep Delta (a range's delta). Values in computing units (prices in ticks); the unit is that output's unit, so an average of a volume study is volume and goes to a lower pane. |
+| MBO-derived | **Refused.** The desk keeps only the current MBO book (levels and order counts now), not a per-bar series of MBO events; iceberg signals are revised after they are first published, so a per-bar series of them would repaint. Not offered as an input. Iceberg signals stay available as a rule condition (Pattern Builder "order-flow signal"). |
+
+- A study is computed after the instance it reads. **Cycles are refused**: the dialog never offers the study itself or a study that reads it, and a cycle in a saved layout shows "input cycle" on each study in it (never a value). A source that is off or removed makes the reader "input study … is off / removed" (unknown, never zero). Price-only studies (Keltner, Inverse Cyber Cycle) refuse a non-price input.
+- Pattern Builder takes the same inputs as rule parts ([below](#pattern-builder-inputs)).
+- Tests: `tests/desk-studies-step5.test.mjs` (hand-worked nested and volume inputs, executions vs aggregate trades, cycles, off/removed sources, units and placement).
+
 ## Conventional inventory (PROJECT "Conventional studies")
 
 "TA-Lib" means compared against TA-Lib 0.8.1 on 400 bars. "Hand" means worked examples in the test file. "Our implementation" means no exact vendor formula exists: the definition here is ours, documented and tested, and it is not claimed equal to any vendor's study.
