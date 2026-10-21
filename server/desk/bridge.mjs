@@ -24,7 +24,8 @@ export class BridgeProcess {
   }
   onLine(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   emit(line) { for (const fn of this.listeners) fn(line); }
-  status(state, reason, detail = null) { this.state = state; this.reason = reason; this.emit(['S', state, reason, detail]); }
+  /** Emit the supervisor's own status; `exit` is the bridge process's exit code when this status follows an exit (S field 6). */
+  status(state, reason, detail = null, exit = undefined) { this.state = state; this.reason = reason; this.emit(exit === undefined ? ['S', state, reason, detail] : ['S', state, reason, detail, null, null, exit]); }
   /** Check that the bridge has been built and its SDK is present. */
   async ready() {
     if (this.options.ready) return this.options.ready();
@@ -96,14 +97,20 @@ export class BridgeProcess {
       if (this.startAfterStop) { this.startAfterStop = false; this.status('stopped', 'operator-stop', null); this.wanted = true; void this.start().catch(() => {}); return; }
     }
     if (child.launchError && child.pid === undefined) { this.wanted = false; this.status('unavailable', 'launch-failed', child.launchError.code ?? null); return; }
-    const reason = EXIT[code] || 'exit-' + code;
-    if (this.wanted && code === 10) {
+    // The cause is what the bridge itself reported before exiting (S stopped <reason>, Worker.cs); the exit code only
+    // names it when the bridge reported no stop. See docs/LIVE_PROTOCOL.md#bridge-supervision.
+    const said = child.report?.state === 'stopped' && typeof child.report.reason === 'string' ? child.report.reason : null;
+    const reason = said || EXIT[code] || 'exit-' + code;
+    // Hub heartbeat lost (the hub's event loop did not write {op:'hb'} for 20 s): a lost connection, restarted like exit 10
+    // while the source is still wanted. An operator stop (Disconnect, desk stop) has wanted = false and stays stopped.
+    const heartbeatLost = code === 0 && said === 'server-heartbeat-lost';
+    if (this.wanted && (code === 10 || heartbeatLost)) {
       const delays = this.options.restartDelays, delay = delays[Math.min(this.restarts, delays.length - 1)]; this.restarts++;
-      this.status('reconnecting', reason, 'restart in ' + delay / 1000 + 's');
+      this.status('reconnecting', reason, 'restart in ' + delay / 1000 + 's', code);
       this.restartTimer = setTimeout(() => { if (this.wanted) void this.start(); }, delay);
     } else {
       this.wanted = false;
-      this.status(code === 0 ? 'stopped' : 'error', reason, null);
+      this.status(code === 0 ? 'stopped' : 'error', reason, null, code);
     }
   }
   /**

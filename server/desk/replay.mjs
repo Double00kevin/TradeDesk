@@ -11,6 +11,14 @@
 import { readRangeBatches, rangeCoverage, ReadTrace } from './recorder.mjs';
 
 export const GRID_MS = 250; // heat sampling cadence in replay time (matches the live fine heat columns)
+/**
+ * Heat samples fired in one go before the event loop gets a turn (and after every checkpoint, a full state copy).
+ * Crossing a gap in a recording fires every 250 ms sample of it: a 4-hour gap is 57,600 samples and 48 checkpoints in
+ * one piece otherwise (seconds; the bridge stops after 20 s without the hub's heartbeat — STATUS oct21-rithmic-drop).
+ * Yielding changes no state: samples, checkpoints and messages keep their order.
+ */
+export const GRID_BATCH = 2000;
+const turn = () => new Promise(resolve => setImmediate(resolve));
 export const MIN_SPEED = 0.1, MAX_SPEED = 1000, MAX_STEP_EVENTS = 10_000_000, MAX_STEP_SECONDS = 7 * 86400;
 
 /** A replay speed: a finite number from 0.1 to 1000 (× real time); anything else is refused. */
@@ -114,13 +122,21 @@ export class ReplaySession {
     for (let i = 0; i < this.pending.length; i++) { const p = this.pending[i]; if (p && (best < 0 || p[0] < this.pending[best][0])) best = i; }
     return best;
   }
+  /**
+   * Fire the heat samples before `beforeUs` (or up to it, inclusive), in order. Returns true when it stopped early to
+   * give the event loop a turn (after GRID_BATCH samples or a checkpoint) with samples still due; call it again.
+   */
   fireGrids(beforeUs, fast, inclusive) {
+    let n = 0;
     while (inclusive ? this.nextGridUs <= beforeUs : this.nextGridUs < beforeUs) {
       const g = this.nextGridUs;
       for (const fn of this.gridListeners) fn(g / 1000, fast);
       this.nextGridUs += this.gridUs;
-      if (this.checkpointUs && g % this.checkpointUs === 0) { const p = this.position(g); for (const fn of this.checkpointListeners) fn(p); }
+      let checkpoint = false;
+      if (this.checkpointUs && g % this.checkpointUs === 0) { const p = this.position(g); for (const fn of this.checkpointListeners) fn(p); checkpoint = true; }
+      if ((checkpoint || ++n >= GRID_BATCH) && (inclusive ? this.nextGridUs <= beforeUs : this.nextGridUs < beforeUs)) return true;
     }
+    return false;
   }
   /**
    * Emit events with receive time ≤ untilUs (or at most `maxEvents` events). Returns
@@ -140,7 +156,10 @@ export class ReplaySession {
       const i = this.nextIndex(); if (i < 0) break;
       const line = this.pending[i], t = line[0];
       if (t > untilUs || emitted >= maxEvents) break;
-      this.fireGrids(t, fast, false); // grid times strictly before this event: all earlier events are in
+      // Grid times strictly before this event (all earlier events are in), with a turn for the event loop between batches.
+      let superseded = false;
+      while (this.fireGrids(t, fast, false)) { await turn(); if (generation !== this.generation) { superseded = true; break; } }
+      if (superseded) break;
       for (const fn of this.lineListeners) fn(this.keys[i], line.slice(1), fast, t);
       this.lastUs = t; this.lines++; this.consumed[i]++; this.lastByKey[i] = t; emitted++;
       if (this.positions[i] < this.buffers[i].length) this.pending[i] = this.buffers[i][this.positions[i]++]; else await this.refill(i);
@@ -149,12 +168,19 @@ export class ReplaySession {
     // Cancelled: the clock still covers every event already applied, so a later seek can tell
     // forward from backward correctly (a tie group may be partly applied; a forward advance
     // to that same time completes it).
-    if (generation !== this.generation) { this.clockUs = Math.max(this.clockUs, this.lastUs); return 'cancelled'; }
+    // Superseded part-way through a gap's heat samples: the clock is the last sample fired (every message at or before it
+    // is in, the next message is later), so a capture of this position restores exactly.
+    if (generation !== this.generation) { this.clockUs = Math.max(this.clockUs, this.lastUs, this.nextGridUs - this.gridUs); return 'cancelled'; }
     const stoppedEarly = emitted >= maxEvents && Number.isFinite(maxEvents);
     // An event-count step (no time limit) that runs out of messages ends at the last message.
     const target = Number.isFinite(untilUs) ? untilUs : this.lastUs;
+    const before = this.clockUs;
     this.clockUs = stoppedEarly ? Math.max(this.clockUs, this.lastUs) : Math.max(this.clockUs, target);
-    this.fireGrids(this.clockUs, fast, !stoppedEarly);
+    while (this.fireGrids(this.clockUs, fast, !stoppedEarly)) {
+      await turn();
+      // Superseded part-way through the samples up to the target: the clock covers only what was applied.
+      if (generation !== this.generation) { this.clockUs = Math.max(before, this.lastUs, this.nextGridUs - this.gridUs); return 'cancelled'; }
+    }
     if (this.nextIndex() < 0) { this.state = 'ended'; this.pause(); return 'ended'; }
     return 'done';
   }

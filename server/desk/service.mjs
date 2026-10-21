@@ -8,7 +8,8 @@ import { readFile, writeFile, mkdir, rename, readdir, unlink, stat } from 'node:
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { serialize, deserialize } from 'node:v8';
-import { gzipSync, gunzipSync } from 'node:zlib';
+import { gzip, gunzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import { Market } from './market.mjs';
 import { BridgeProcess } from './bridge.mjs';
 import { Simulator } from './simulator.mjs';
@@ -26,7 +27,8 @@ import { WindowsCredStore } from './credstore.mjs';
 import { sessionStart } from '../../src/core/session.mjs';
 import { readJournal, saveJournal, saveAnalysis, removeAnalysis } from './journal-store.mjs';
 import { splitKey, decimalsFor } from '../../src/core/instrument.mjs';
-import { sourceAlertText } from '../../src/core/source-status.mjs';
+import { sourceAlertText, stopCauseText } from '../../src/core/source-status.mjs';
+import { StallWatch } from './stall-watch.mjs';
 
 export const FLUSH_MS = 50, HEAT_MS = 250, STATUS_MS = 1000;
 export const CHECKPOINT_BASE_US = 300e6; // replay checkpoints every 5 minutes of replay time (spacing doubles under the memory cap)
@@ -34,6 +36,9 @@ export const FORWARD_JUMP_US = 60e6; // a forward seek resumes from a kept check
 /** On-disk replay checkpoint format. 2: replay order-flow signals run on recorded receive time (Oct 16); 1 is refused. */
 export const DURABLE_CHECKPOINT_VERSION = 2;
 const MAX_CLIENT_BACKLOG = 32 * 1024 * 1024;
+const gzipAsync = promisify(gzip), gunzipAsync = promisify(gunzip);
+/** Give the event loop one turn (timers, I/O, the bridge heartbeat) between steps of long synchronous work. */
+export const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
 
 const DEFAULT_SETTINGS = {
   version: 1,
@@ -48,6 +53,14 @@ const DEFAULT_SETTINGS = {
 
 /** Parse a REF row (see Worker.Ref) into reference fields. */
 /** History rows for a replay chart: only bars that both start and end at or before the replay's first event (row[4] start µs, row[5] end µs). */
+/**
+ * The server.log line for a source stop, error, exit or restart:
+ * `[desk] rithmic stopped — hub heartbeat lost (reason server-heartbeat-lost, exit code 0)`.
+ */
+export function sourceStopLine(name, s) {
+  const notes = ['reason ' + s.reason, s.exit !== undefined ? (s.exit === null ? 'no exit code' : 'exit code ' + s.exit) : null, s.detail || null].filter(Boolean);
+  return '[desk] ' + name + ' ' + s.state + ' — ' + stopCauseText(s.reason) + (s.state === 'reconnecting' ? ' — restarting' : '') + ' (' + notes.join(', ') + ')';
+}
 export function clampReplayBars(rows, firstUs) { return (rows || []).filter(r => r[4] < firstUs && !(r[5] > firstUs)); }
 const REPLAY_KEY = /^[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/;
 /**
@@ -111,6 +124,7 @@ export class DeskService {
     this.replays = new Map(); this.nextReplay = 1; this.reopening = new Map();
     this.closingReplays = new Set(); // Close work still running (pending checkpoint write, saved-entry and checkpoint removal)
     this.timers = []; this.recorder = null;
+    this.stallWatch = new StallWatch(); // event-loop stalls over 2 s → server.log, with what was running (started by start())
     for (const [name, source] of this.sources) source.onLine(line => this.handle(name, line));
     this.gex = new GexService(this);
     this.patterns = new PatternStore(runtime);
@@ -132,6 +146,7 @@ export class DeskService {
     await this.alerts.load();
     const r = this.settings.recorder;
     this.recorder = new Recorder(join(this.runtime, 'live-store'), { enabled: r.enabled, retentionDays: r.retentionDays, maxBytes: r.maxGB * 1024 ** 3 });
+    this.stallWatch.start();
     this.timers.push(setInterval(() => this.flush(), FLUSH_MS));
     this.timers.push(setInterval(() => { this.sampleHeat(); this.alerts.evaluate(this.markets); }, HEAT_MS));
     this.timers.push(setInterval(() => this.broadcastStatus(), STATUS_MS));
@@ -156,6 +171,7 @@ export class DeskService {
     // No Close can start after this point (requests are refused), so the list is bounded by what was in flight.
     const closesAtStop = [...this.closingReplays];
     for (const t of this.timers) clearInterval(t);
+    this.stallWatch.stop();
     // Every step runs even when an earlier one fails; the failures are logged and reported together at the end.
     // The report says what each step actually did; it is returned (clean stop) or attached to the error
     // (error.report, error.failures), and the hub hands it to the launcher (shutdown.mjs).
@@ -273,7 +289,7 @@ export class DeskService {
       case 'BARE': if (request) this.finish(name, line[1], request.rows, line[3]); return;
       case 'HTE': {
         const market = this.markets.get(name + '|' + line[2]);
-        if (market) { const inserted = market.mergeHistory(line[1], line[3]); market.historyRows = inserted; this.resnapshot(market); } // that request's window only
+        if (market) { const end = this.stallWatch.begin(name + ' history merge ' + market.key); try { const inserted = market.mergeHistory(line[1], line[3]); market.historyRows = inserted; } finally { end(); } this.resnapshot(market); } // that request's window only
         this.recorder?.write(name, line);
         if (request) this.finish(name, line[1], { rp: line[3] }, line[3]);
         return;
@@ -313,10 +329,14 @@ export class DeskService {
   sourceState(name, line) {
     // An SDK alert's own text and code (Rithmic bridge "S" fields 4 and 5: service-error, quiet-heartbeat) stay with
     // this status until the next one; they are shown on the source chip and in the connection dialog, and logged.
-    const [, state, reason, detail, message = null, code = null] = line, before = this.sourceStatus[name];
-    this.sourceStatus[name] = { ...before, state, reason, detail, message, code, since: Date.now() };
+    // Field 6: the bridge process's exit code, on the supervisor's own status after an exit (bridge.mjs).
+    const [, state, reason, detail, message = null, code = null] = line, exit = line.length > 6 ? line[6] : undefined, before = this.sourceStatus[name];
+    this.sourceStatus[name] = { ...before, state, reason, detail, message, code, exit, since: Date.now() };
     if ((message != null || code != null) && (before?.message !== message || before?.code !== code || before?.reason !== reason))
       console.log('[desk] ' + name + ' ' + state + ' — ' + reason + (detail ? ' (' + detail + ')' : '') + ': ' + sourceAlertText({ message, code }));
+    // Every stop, error, exit or restart of a source: one server.log line with its cause, reason id and exit code
+    // (docs/LIVE_PROTOCOL.md#bridge-supervision).
+    else if ((['stopped', 'error', 'unavailable'].includes(state) || exit !== undefined) && !(before?.state === state && before?.reason === reason && before?.detail === detail && before?.exit === exit)) console.log(sourceStopLine(name, this.sourceStatus[name])); // a repeat of the same status is not logged again
     // The source can take subscriptions while connected or degraded (a service-error alert while logged
     // in). After a relogin every instrument is re-sent (the bridge keeps its own subscriptions and
     // back-fills from the last trade); otherwise instruments not subscribed yet are subscribed now —
@@ -551,10 +571,10 @@ export class DeskService {
         }
         case 'alert-delete': await this.alerts.remove(String(m.id)); return reply({ ok: true });
         case 'replay-catalog': return reply({ ok: true, catalog: await this.recorder.catalog() });
-        case 'replay-open': return reply({ ok: true, ...(await this.openReplay(m)) });
+        case 'replay-open': return reply({ ok: true, ...(await this.stallWatch.track('replay open', () => this.openReplay(m))) });
         case 'replay-saved': return reply({ ok: true, saved: await this.savedReplays() });
         case 'replay-info': { const r = this.replays.get(String(m.group)); if (!r) throw Error('Unknown replay'); return reply({ ok: true, group: r.group, ids: r.ids, coverage: r.session.coverage }); }
-        case 'replay-reopen': return reply({ ok: true, ...(await this.reopenSaved(String(m.group))) });
+        case 'replay-reopen': return reply({ ok: true, ...(await this.stallWatch.track('replay reopen ' + String(m.group), () => this.reopenSaved(String(m.group)))) });
         case 'replay': return reply({ ok: true, ...(await this.controlReplay(m)) });
         default: throw Error('Unknown op');
       }
@@ -579,7 +599,7 @@ export class DeskService {
       let text = null;
       for (const c of watchers) {
         if (c.ws.bufferedAmount > MAX_CLIENT_BACKLOG) { c.stale.add(market.id); continue; }
-        if (c.stale.has(market.id)) { c.stale.delete(market.id); c.send(this.snapshotMessage(market)); continue; }
+        if (c.stale.has(market.id)) { c.stale.delete(market.id); const end = this.stallWatch.begin('snapshot ' + market.id); try { c.send(this.snapshotMessage(market)); } finally { end(); } continue; }
         if (!payload) continue;
         text ??= JSON.stringify({ t: 'tick', id: market.id, ...payload, ...this.availability(market) });
         c.ws.send(text);
@@ -790,7 +810,7 @@ export class DeskService {
       // runs afterwards, on that immutable capture (GPT FIX5 review: Play during the old writer's hashing
       // put later trades into a checkpoint labelled with the earlier position). Playing: nothing to save now.
       let captured = null;
-      const capture = r.lock.then(() => { if (!this.stopping && r.session.state !== 'playing' && this.replays.get(r.group) === r) captured = this.captureCheckpoint(r); });
+      const capture = r.lock.then(() => { if (!this.stopping && r.session.state !== 'playing' && this.replays.get(r.group) === r) { const end = this.stallWatch.begin(r.group + ' checkpoint capture'); try { captured = this.captureCheckpoint(r); } finally { end(); } } });
       r.lock = capture.catch(() => {});
       r.durableWrite = capture.then(() => captured && this.writeDurableCheckpoint(r, captured))
         .then(() => { r.durableError = null; }, e => { r.durableError = e.message; });
@@ -814,9 +834,21 @@ export class DeskService {
    * changed at any time after it was read (before or after this write) is refused and rebuilt by replay.
    */
   async writeDurableCheckpoint(r, captured = this.captureCheckpoint(r)) {
-    const { position, speed, identity } = captured;
-    const states = captured.states.map(toPortable);
-    const body = gzipSync(serialize({ version: DURABLE_CHECKPOINT_VERSION, group: r.group, source: r.opts.source, keys: r.opts.keys, fromUs: r.opts.fromUs, toUs: r.opts.toUs, speed, position, identity, states }), { level: 1 });
+    const end = this.stallWatch.begin(r.group + ' checkpoint write');
+    try { return await this.writeDurableCheckpointFile(r, captured); } finally { end(); }
+  }
+  /**
+   * The write itself, on an immutable capture. The event loop gets a turn between its steps (each state's portable
+   * form, the serialization) and the compression runs off the main thread: a full-day state is about a second of work
+   * that must not block the hub's 1 s bridge heartbeat in one piece (docs/LIVE_PROTOCOL.md#bridge-supervision).
+   */
+  async writeDurableCheckpointFile(r, captured) {
+    const { position, speed, identity } = captured, states = [];
+    for (const state of captured.states) { await yieldTurn(); states.push(toPortable(state)); }
+    await yieldTurn();
+    const raw = serialize({ version: DURABLE_CHECKPOINT_VERSION, group: r.group, source: r.opts.source, keys: r.opts.keys, fromUs: r.opts.fromUs, toUs: r.opts.toUs, speed, position, identity, states });
+    await yieldTurn();
+    const body = await gzipAsync(raw, { level: 1 });
     const path = this.checkpointPath(r.group), temp = path + '.' + randomUUID() + '.tmp';
     try { await mkdir(join(this.runtime, 'desk', 'replay-checkpoints'), { recursive: true }); await this.writeCheckpointFile(temp, body); await rename(temp, path); }
     catch (e) { await unlink(temp).catch(() => {}); throw Error('Replay checkpoint could not be written (' + (e.code || e.message) + ')'); }
@@ -826,7 +858,7 @@ export class DeskService {
   async readDurableCheckpoint(saved) {
     let raw;
     try { raw = await readFile(this.checkpointPath(saved.group)); } catch (e) { if (e.code === 'ENOENT') throw Error('no checkpoint on disk'); throw Error('checkpoint unreadable (' + (e.code || e.message) + ')'); }
-    let cp; try { cp = deserialize(gunzipSync(raw)); } catch { throw Error('checkpoint damaged'); }
+    let cp; try { const plain = await gunzipAsync(raw); await yieldTurn(); cp = deserialize(plain); } catch { throw Error('checkpoint damaged'); } // decompressed off the main thread
     const p = cp?.position;
     // Version 1 states hold replay signal groups stamped with the wall clock (before Oct 16): rebuilt by replay instead.
     if (cp?.version === 1) throw Error('checkpoint written before replay signals followed recorded time (older format): rebuilt by replay');
@@ -878,7 +910,7 @@ export class DeskService {
     } catch (e) { return Promise.reject(e); }
     const ticket = ++r.tickets;
     if (action === 'seek' || action === 'close') { r.latestSeek = ticket; r.session.cancel(); }
-    const run = r.lock.then(() => this.runReplayControl(r, ticket, action, value));
+    const run = r.lock.then(() => this.stallWatch.track(r.group + ' ' + action, () => this.runReplayControl(r, ticket, action, value)));
     r.lock = run.catch(() => {});
     return run;
   }
@@ -980,7 +1012,7 @@ export class DeskService {
     if (this.stopping || !this.keyframesOn()) return;
     if (r.keyframeBusy) { r.keyframeAgain = true; return; }
     r.keyframeBusy = true;
-    r.keyframeWrite = this.persistKeyframes(r).then(x => { r.keyframeResult = x; }, e => { r.keyframeError = e.message; })
+    r.keyframeWrite = this.stallWatch.track(r.group + ' keyframe write', () => this.persistKeyframes(r)).then(x => { r.keyframeResult = x; }, e => { r.keyframeError = e.message; })
       .finally(() => { r.keyframeBusy = false; if (r.keyframeAgain) { r.keyframeAgain = false; this.scheduleKeyframes(r); } });
   }
   /**
