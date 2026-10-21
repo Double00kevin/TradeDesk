@@ -3,14 +3,14 @@
 // revision trail; a file that cannot be read or is not valid is reported and never written over.
 //
 // File: { version: 1, rules: [{ id, name, revision, rule, created, updated, oosSeenAt, history }] }
-//   rule     { version, name, trigger, expr } (src/core/pattern.mjs)
-//   history  previous revisions (newest last, at most 20): { revision, updated, name, trigger, expr }
+//   rule     { version, name, trigger, expr, costs? } (src/core/pattern.mjs; costs: docs/BACKTEST.md)
+//   history  previous revisions (newest last, at most 20): { revision, updated, name, trigger, expr, costs? }
 //   oosSeenAt when out-of-sample results were last shown for this rule (hindsight flag)
 
 import { readFile, writeFile, mkdir, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { validateRule, PATTERN_VERSION } from '../../src/core/pattern.mjs';
+import { validateRule, normalizeCosts, PATTERN_VERSION } from '../../src/core/pattern.mjs';
 
 const ID = /^[A-Za-z0-9_-]{1,40}$/;
 export const MAX_RULES = 300, MAX_HISTORY = 20;
@@ -56,8 +56,10 @@ export class PatternStore {
     if (id !== undefined && (typeof id !== 'string' || !ID.test(id))) throw Error('Invalid rule id');
     const entryId = id || 'r' + randomUUID().replace(/-/g, '').slice(0, 16);
     const clean = { version: rule?.version, name: name.trim(), trigger: rule?.trigger === 'edge' ? 'edge' : 'every', expr: rule?.expr };
+    if (rule?.costs != null) clean.costs = rule.costs; // simulated-cost settings (docs/BACKTEST.md), validated with the rule
     const check = validateRule({ id: entryId, ...clean }, ref => ref === entryId ? { id: entryId, ...clean } : this.ruleOf(ref));
     if (!check.ok) throw Error('Rule not saved: ' + check.errors.map(e => e.path + ' ' + e.message).join('; '));
+    if (clean.costs) clean.costs = normalizeCosts(clean.costs);
     const i = this.entries.findIndex(e => e.id === entryId);
     if (i < 0 && id) throw Error('Unknown rule ' + id);
     if (i < 0 && this.entries.length >= MAX_RULES) throw Error('At most ' + MAX_RULES + ' saved rules');
@@ -66,7 +68,7 @@ export class PatternStore {
       const old = this.entries[i];
       if (JSON.stringify(old.rule) === JSON.stringify(clean) && old.name === clean.name) return old; // nothing changed: no new revision
       entry = { ...old, name: clean.name, rule: clean, revision: old.revision + 1, updated: now,
-        history: [...old.history, { revision: old.revision, updated: old.updated, name: old.name, trigger: old.rule.trigger, expr: old.rule.expr }].slice(-MAX_HISTORY) };
+        history: [...old.history, { revision: old.revision, updated: old.updated, name: old.name, trigger: old.rule.trigger, expr: old.rule.expr, ...(old.rule.costs ? { costs: old.rule.costs } : {}) }].slice(-MAX_HISTORY) };
     } else entry = { id: entryId, name: clean.name, revision: 1, rule: clean, created: now, updated: now, oosSeenAt: null, history: [] };
     const next = i >= 0 ? this.entries.map((e, k) => (k === i ? entry : e)) : [...this.entries, entry];
     await this.write(next); this.entries = next;

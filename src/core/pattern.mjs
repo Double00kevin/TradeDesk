@@ -1,7 +1,7 @@
 // Pattern rules: a versioned, typed expression tree evaluated on completed bars, shared by the
 // browser (Pattern Builder, backtest statistics) and the desk server (pattern alerts).
 //
-// A rule: { version: 1, name, expr, trigger: 'every' | 'edge' }. Nodes ({ k: kind, ... }):
+// A rule: { version: 1, name, expr, trigger: 'every' | 'edge', costs? } (costs: simulated-cost settings, below). Nodes ({ k: kind, ... }):
 //   numbers  num {v}                     a constant (ticks, contracts, percent… as the input uses)
 //            price {v}                   a price, converted to ticks for the instrument
 //            field {f, off}              a bar value `off` bars ago (0 = the bar being evaluated)
@@ -97,6 +97,37 @@ export const CMP = ['>', '>=', '<', '<=', '==', '!='];
 
 // ---- validation ----------------------------------------------------------------------------------
 
+// ---- simulated-cost settings saved with a rule (docs/BACKTEST.md; F15.05 / E13) ----------------------
+// rule.costs = { version: 1, quantity, feePerUnit, slippageTicks, fill: 'touch' | 'through', delayBars }.
+// Optional: a rule without costs runs with DEFAULT_COSTS. Pattern alerts ignore it.
+export const COSTS_VERSION = 1;
+export const DEFAULT_COSTS = Object.freeze({ version: COSTS_VERSION, quantity: 1, feePerUnit: 0, slippageTicks: 0, fill: 'touch', delayBars: 0 });
+/** [min, max, whole number] for each numeric cost setting. */
+export const COST_LIMITS = Object.freeze({ quantity: [1, 100000, true], feePerUnit: [0, 10000, false], slippageTicks: [0, 1000, true], delayBars: [0, 500, true] });
+/**
+ * Problems with a costs object (empty when valid). Every setting is optional except `version`.
+ * @param {any} c @returns {{path: string, message: string}[]}
+ */
+export function checkCosts(c) {
+  const errors = [];
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return [{ path: '$.costs', message: 'costs must be an object' }];
+  if (c.version !== COSTS_VERSION) errors.push({ path: '$.costs.version', message: 'unsupported costs version ' + c.version });
+  for (const [name, [min, max, whole]] of Object.entries(COST_LIMITS)) {
+    const v = c[name]; if (v === undefined) continue;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max) errors.push({ path: '$.costs.' + name, message: name + ' must be a number ' + min + '–' + max });
+    else if (whole && !Number.isInteger(v)) errors.push({ path: '$.costs.' + name, message: name + ' must be a whole number' });
+  }
+  if (c.fill !== undefined && c.fill !== 'touch' && c.fill !== 'through') errors.push({ path: '$.costs.fill', message: 'fill must be touch or through' });
+  for (const name of Object.keys(c)) if (!(name in DEFAULT_COSTS)) errors.push({ path: '$.costs.' + name, message: 'unknown cost setting ' + name });
+  return errors;
+}
+/** Every cost setting, defaults filled in (throws when invalid). @param {any} [c] */
+export function normalizeCosts(c) {
+  if (c == null) return { ...DEFAULT_COSTS };
+  const e = checkCosts(c); if (e.length) throw Error(e.map(x => x.path + ' ' + x.message).join('; '));
+  return { ...DEFAULT_COSTS, ...c };
+}
+
 /**
  * Check a rule. Returns { ok, errors: [{path, message}], type, warmup, needs: Set, refs: Set }.
  * `resolveRule(id)` returns another saved rule (for {k:'rule'} nodes) or null.
@@ -109,6 +140,7 @@ export function validateRule(rule, resolveRule = () => null) {
   if (!rule || typeof rule !== 'object') return { ok: false, errors: [{ path: '$', message: 'not a rule' }], type: null, warmup: 0, needs, refs };
   if (rule.version !== PATTERN_VERSION) errors.push({ path: '$.version', message: 'unsupported rule version ' + rule.version });
   if (rule.trigger !== undefined && rule.trigger !== 'every' && rule.trigger !== 'edge') errors.push({ path: '$.trigger', message: 'trigger must be every or edge' });
+  if (rule.costs !== undefined && rule.costs !== null) errors.push(...checkCosts(rule.costs));
   let count = 0;
   const visiting = new Set([rule.id].filter(Boolean));
   const err = (path, message) => { errors.push({ path, message }); return { type: null, warmup: 0 }; };
