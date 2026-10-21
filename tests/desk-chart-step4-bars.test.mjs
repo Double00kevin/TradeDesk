@@ -150,6 +150,8 @@ test('bar state, countdown / progress, previous-session close, candle tone and v
   const down = new Bar(); down.add(t0, 105, 7, 1); down.add(t0, 100, 5, -1); // close < open, delta +2
   assert.deepEqual([candleTone(down, 'direction'), candleTone(down, 'delta')], ['down', 'up']);
   const none = new Bar(); none.add(t0, 100, 3, 0); assert.equal(candleTone(none, 'delta'), 'neutral');
+  // A history bar whose source gave no aggressor for part of it: its delta is unknown → neutral, even with some buy volume counted.
+  const partial = new Bar(); partial.history = true; partial.noAggressor = true; partial.buy = 5; partial.volume = 9; assert.equal(candleTone(partial, 'delta'), 'neutral');
   // Widths: volumes 10, 40, 0 → 10/40 = 0.25, 1, minimum 0.2.
   const w = [10, 40, 0].map(v => { const b = new Bar(); b.volume = v; return b; });
   assert.deepEqual(volumeWidths(w, 0, 2), [0.25, 1, 0.2]);
