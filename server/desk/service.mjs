@@ -25,7 +25,7 @@ import { GexService } from './gex.mjs';
 import { SchwabSource } from './schwab.mjs';
 import { WindowsCredStore } from './credstore.mjs';
 import { sessionStart } from '../../src/core/session.mjs';
-import { readJournal, saveJournal, saveAnalysis, removeAnalysis } from './journal-store.mjs';
+import { journalRequest } from './journal-store.mjs';
 import { splitKey, decimalsFor } from '../../src/core/instrument.mjs';
 import { sourceAlertText, stopCauseText } from '../../src/core/source-status.mjs';
 import { StallWatch } from './stall-watch.mjs';
@@ -545,17 +545,10 @@ export class DeskService {
           return reply({ ok: true, result: await this.gex.refresh(m.id, mode) });
         }
         case 'gex-unwatch': this.gex.remove(client, m.id); return reply({ ok: true });
-        case 'journal-get': {
-          const saved = await readJournal(this.runtime); // missing → empty journal; damaged → error (never replaced silently)
-          return reply({ ok: true, analysis: [], ...(saved || { executions: [], file: null, importedAt: null, imports: [] }) });
-        }
-        case 'journal-save': {
-          const list = Array.isArray(m.executions) ? m.executions : null;
-          if (!list || list.length > 200000) throw Error('Journal: 0–200000 executions');
-          return reply({ ok: true, ...(await saveJournal(this.runtime, { executions: list, file: m.file, mode: m.mode === 'replace' ? 'replace' : 'merge' })) });
-        }
-        case 'journal-analysis-save': return reply({ ok: true, record: await saveAnalysis(this.runtime, m.record) });
-        case 'journal-analysis-delete': await removeAnalysis(this.runtime, String(m.id)); return reply({ ok: true });
+        // Journal (step 9a): every journal-* request is handled in journal-store.mjs (journalRequest).
+        case 'journal-get': case 'journal-save': case 'journal-analysis-save': case 'journal-analysis-delete': case 'journal-review-save':
+        case 'journal-screenshot-save': case 'journal-screenshot-get': case 'journal-settings-save': case 'journal-delete':
+          return reply({ ok: true, ...(await journalRequest(this.runtime, m)) });
         case 'alerts': return reply({ ok: true, rules: this.alerts.rules, log: this.alerts.log });
         case 'pattern-list': return reply({ ok: true, rules: this.patterns.list() });
         case 'pattern-save': { const saved = await this.patterns.save({ id: m.id, name: m.name, rule: m.rule }); this.broadcast({ t: 'patterns', rules: this.patterns.entries }); return reply({ ok: true, rule: saved }); }
