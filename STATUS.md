@@ -174,7 +174,7 @@ Observations, not defects: the fixed column labels a session by its start date (
 - (8) PASS: pane edge drag (volume 0.16 → 0.234 of the height) and profile-column edge drag (90 → 144 px) saved in the chart; template save ("Template saved: …"), Replace (studies, CVD pane and grid taken; drawings and instrument kept) and Merge (IB and CVD pane added, the chart's own TPO column kept; the grid is not part of a merge, as labelled); P1 set to a template in toggle mode — first click applies it, second restores ("P1 off: settings restored"), drawings untouched.
 - (9) PASS with defect 7: High Contrast applies across the desk and the editor's check reads "Contrast and up / down / unknown colours: OK"; image with caption 335 × 1,072 px (chart 335 × 1,050 + caption strip); copy image with a real click → "Chart image copied", clipboard holds image/png; visible bars as CSV — the 11:34, 11:35 and forming 11:48 rows (OHLC, volume, buy / sell, trades, end time) equal the recording at 11:48:11.623.
 
-**Next fix batch (from this pass).**
+**Next fix batch (from this pass)** — done offline on branch `fix/oct21-acceptance-defects` ([below](#oct21-fixes)); desk recheck pending.
 1. Changing the bar type drops the loaded history and does not request it again (`setConfig` clears `history` / `historyKey` on a spec change; `requestHistory` runs only on a store reset or a new session). Seen: 30 m → 1D, 1W, 1Mo showed only the tape bar and "prev close: not loaded" until "History days" was changed (also explains October 18's 30 m chart starting at 17:00 Oct 11). Pre-dates step 4; step 4's day / week / month bars depend on it.
 2. A history reload while following pushes the view past the data: History days 10 → 3 on 1D left `rightIndex` 311.65 with 156 bars (blank chart) until End. The arrival path adds `bars.length − before` even when following.
 3. The readout shows "ΔV +0" for history bars without aggressor sides (daily / weekly / monthly history) — unknown should read "—" (the grid already does); a bar mixing history and tape shows the tape's delta (−4,015 on October) with no "partial" mark.
@@ -185,6 +185,44 @@ Observations, not defects: the fixed column labels a session by its start date (
 8. Seen once, not reproduced: right after reopening the replay, a 30 m view scrolled back to Oct 9 returned to the latest bars on its own (likely the reopened replay's history arriving).
 
 Observation: the desk window in the pane is laid out 1,226 px wide inside an 800 px pane, so right-side columns sit at the pane's edge.
+
+<a id="oct21-fixes"></a>
+**October 21 fix batch — branch `fix/oct21-acceptance-defects` (the 8 items above; Claude Code cloud session, scheduled, unattended; offline only; built on main 7fbca84; for Kevin's merge).** Rules written first in [docs/CHART.md](docs/CHART.md) (bars: daily rows without sides, bar-type / history-window changes; navigation: "History arriving or replaced"; inspection: Inspector binding and duration; export: the caption wraps). No replay-engine source changed.
+1. *Bar type change drops history* — fixed. Changing the bar type requests the new type's history (time bars: minute history; 1D / 1W / 1Mo: daily rows) once. A bar type and a window changed together make one request; the same window is never requested twice (a store reset of the same session asks nothing). Only the bar type's own window counts: "Intraday history" days on a 1D chart (the desk's case) no longer drop and re-request the daily rows.
+2. *History reload pushes the view past the data* — fixed. When history arrives or is replaced, a following view goes to the newest bar plus the right margin. A view that does not follow keeps the time at its right edge. Before, the view moved by the change in the bar count. A horizontal pan or zoom by the user replaces the kept time.
+3. *"ΔV +0" on history without sides* — fixed. A daily or weekly row with traded volume and zero buy and sell volume has no sides; Rithmic sets the side flags with zero volumes, as the desk showed. Its readout reads "ΔV —", and so do the inspection and the CSV. Minute rows are unchanged, since a minute can hold only no-side prints. A mixed bar (the forming month) reads "—". Hovering the dash shows the tape part's delta ("tape part Δ … of …"), and the hover details / Inspector add a "tape part" line. The tape part's delta is never shown as the bar's own.
+4. *Inspector from an unlinked chart* — fixed. On an unlinked chart the menu reads "Open an Inspector for this chart (unlinked)". That Inspector is bound to the chart through its own channel and is saved with the workspace; its chip can move it to a group and back. Linked charts are unchanged.
+5. *Inspector empty unless "Bar details on hover"* — not reproduced for a linked chart. A test with the real chart panel and Inspector on the minimal DOM, with bar details off, shows the hovered bar reaching the Inspector. The likely desk case is item 4: an unlinked chart's hovers reached no Inspector. Added: an Inspector opened from a chart starts on that chart's newest bar, and its empty text says bar details are not needed.
+6. *"300.0 s" for a forming 5 m bar* — fixed. Time bars now read "period 300 s · start to last print 177.1 s", the second figure being the statistics grid's duration. Other bar types show "start to last print" only. The record keeps `durationUs` (the period, unchanged) and adds `periodUs` / `spanUs`.
+7. *Caption cut at the chart width* — fixed. The caption wraps between parts, then words, then characters. The strip grows 16 px per line plus 6 px; a single line keeps 22 px. At 335 px the October 21 caption and its note take 3 lines (worked in the test).
+8. *View jumping after a reopen* — investigated; a mechanism was reproduced offline and fixed. Two causes:
+   - Until a reopened store had prints, the chart kept drawing the previous store's bars and placed the kept time on them.
+   - A reopened replay asks for history twice: first for its seed's session, then for the first print's session. The first answer does not reach the previous session. The old code put the view on the nearest bar, then shifted it by the bar count.
+
+   In the test, the old code ended 2 h off (10-09 13:00Z instead of 15:00Z). Other windows give other shifts, up to the newest bars (inference: the desk event itself was not reproduced). Now a store change draws only the new store's bars (none until its tape arrives). A time not yet in the bars is kept until it is placed exactly or the user moves the view. A test covers a scrolled-back 30 m view through that sequence.
+- **Behaviour to know.** Day bars from Rithmic daily history now have unknown delta. Pattern Builder rules and studies on delta over such bars read unknown, never 0, as the unknown-side rules already require. A chart switching to another store briefly draws no bars until that store's data arrives; before, it kept the previous store's bars.
+- **Checks run (cloud container, offline).** `npm run typecheck` 0; `npm run build` 0. Full `npm test`: **653 tests, 641 pass, 12 fail (653 = 645 + 8 new)**. The 12 failures are the guarded-environment ones: S02 ×2, S03 ×2, H08 ×2, M06, M07 ×2, A05 ×3. Untouched main 7fbca84, run in a separate worktree in this container, fails the same 12 (plus 3 launcher tests there only, which need a built `dist`). `desk-replay-engine-lock` 2/2 and `desk-replay-causal` pass (no fingerprinted or replay source changed). New `tests/desk-oct21-fixes.test.mjs` (8 tests, values worked by hand; epoch seconds checked with Python). With one source file reverted at a time, each fix's test fails:
+
+  | File reverted | Failing tests |
+  |---|---|
+  | `chart.ts` | 1, 2, 3, 6, 8 |
+  | `bars.ts` | 3 |
+  | `inspect.ts` | 3, 6 |
+  | `chart-panel.ts` | 4, 5 |
+  | `inspector-panel.ts` | 4, 5 |
+  | `export.ts` | 7 |
+
+  No existing test or expected value changed.
+- **Limits.** Offline only: no browser, desk, pop-out or real-data check. The Rithmic daily-row shape (flags set, zero volumes) is inferred from the desk's "+0" on 1.08 M contracts and from the bridge code, not read from a raw history row. A kept time is placed on the bar starting at or before it.
+- **For Kevin on the desk (replay 2026-10-12, ESZ6, as on October 21).**
+  1. Switch a 30 m chart to 1D, 1W and 1Mo without touching History. The 10-09 history bar and "vs prev close 7866.00 (10-09): −13.50 (−0.17%)" (at 11:58) should appear at once. Back to 30 m: the earlier sessions should load again.
+  2. On 1D, following: change Intraday history 10 → 3 days — nothing should reload and the chart should stay at the newest bar. Change "Day / week / month history" — the chart should end at the newest bar, not blank. Scrolled back to 10-09 (follow off), change it again — 10-09 should stay at the right edge.
+  3. The 10-09 day bar should read "ΔV —". The October bar should read "ΔV —"; hovering the dash should show the tape part's delta (−4,015 at the October 21 reading). The Inspector should show the "tape part" line.
+  4. Replay panel → Unlinked chart → chart menu → View → "Open an Inspector for this chart (unlinked)". It should show that chart's newest bar and follow its hover; green-group charts should not change it.
+  5. On a linked chart with Bar details off: "Open an Inspector for this link group", then hover — the Inspector should follow.
+  6. The forming 11:55 5 m bar should read "period 300 s · start to last print 177.x s", equal to the grid's duration.
+  7. On the 335 px chart, Export → image with a caption note: the caption should wrap and the note should be in the image.
+  8. On a 30 m chart scrolled back to 10-09, reopen the saved replay — the view should stay on 10-09 after the history arrives.
 
 **Preservation:** Git preparation captures installed source, tests, documentation and the complete discussion. Ignored runtime evidence, pending package archives, delivery backups, recordings, layouts and installed SDK/build tools remain local and outside Git. `docs/WORK_SNAPSHOT.json` identifies the additional local artifact archive and its fingerprints. No original recording, credential, login or provider state is copied into the commit; no actual commit or push is authorized.
 
