@@ -26,6 +26,9 @@ import { defaultKeymap, keyCombo as keyComboOf } from '../chart/chart';
 import { captionText, barsCsv, composeImage } from '../chart/export';
 import { barState } from '../chart/series';
 import { theme } from '../theme';
+import { drawingConditions, drawingAlertParams, drawingAlertUpdates, studyAlertStudy, bandPair } from '../alert-rules';
+import { STUDY_CONDITIONS } from '../../core/conditions.mjs';
+import { outputUnit, isPriceUnit, SOURCE_UNITS } from '../../core/studylib.mjs';
 
 const SPECS = ['5s', '15s', '30s', '1m', '2m', '3m', '5m', '10m', '15m', '30m', '1h', '4h', '1D', '1W', '1Mo', '100T', '250T', '500T', '1000T', '500V', '1000V', '5000V', '4R', '8R', '16R', '4Rk', '8Rk', '8/4VB', '16/8VB', '4x3PF', '8x3PF', '500Δ', '1000Δ'];
 const TOOLS: [DrawingType | 'cursor' | 'zoom' | 'avwap', string][] = [['cursor', 'Select / pan'], ['hline', 'Horizontal line'], ['hray', 'Horizontal ray'], ['trend', 'Trend line'], ['ray', 'Ray'], ['vline', 'Vertical line'], ['rect', 'Rectangle'], ['fib', 'Fibonacci retracement'], ['measure', 'Measure (price / ticks / bars)'], ['vprange', 'Volume profile of a time / price box'], ['text', 'Text note'], ['channel', 'Parallel channel (drag A→B, click C)'], ['fibext', 'Fibonacci projection (drag A→B, click C)'], ['fan', 'Price fan (1/3, 1/2, 2/3, 1)'], ['rr', 'Reward / risk measurement (drag entry → stop, click target; analysis only)'], ['zoom', 'Zoom selection (or Alt-drag)'], ['avwap', 'Anchored VWAP: click the bar to anchor at']];
@@ -135,7 +138,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       const r: any = await ctx.conn.request('bars', { id: store.id, type, period: type === 'minute' ? Math.min(60, seconds / 60) : 1, start, end, profile: type === 'minute', startDate: ymd(start), endDate: ymd(end) }, 300000);
       return r.rows || [];
     },
-    onConfig: c => { state.config = c; renderTemplates(); syncGex(); },
+    onConfig: c => { state.config = c; renderTemplates(); syncGex(); syncDrawingAlerts(); },
     onCrosshair: (time, at) => ctx.setCrosshair(linkGroup, time, onCrosshair, at),
     onInspect: info => { if (linkGroup !== 'none') ctx.setInspect(linkGroup, info); ctx.setInspect(inspectChannel, info); },
     markers: () => ctx.markersFor(marketId),
@@ -676,11 +679,13 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     menu({ x: detail.x, y: detail.y, doc }, [...partMenu(detail),
       { label: 'Anchored VWAP from this bar', disabled: detail.barStart == null || !watch, action: () => anchorVwapAt(detail.barStart!) },
       { label: 'Horizontal line here', action: () => chart.editDrawings([...chart.config.drawings, { id: crypto.randomUUID(), type: 'hline', points: [{ time: detail.time, tick: Math.round(detail.tick) }], color: getComputedStyle(doc.documentElement).getPropertyValue('--drawing') || '#3ec3ff', width: 1.5, dash: 0 }]) },
-      { label: 'Alert when price crosses here', disabled: !marketId || marketId.startsWith('replay-') || !watch, action: () => {
+      { label: 'Alert when price crosses here', disabled: !marketId || !watch, action: () => {
         const inst = watch!.store.inst, tick = Math.round(detail.tick), price = Number((tick * inst.tickSize).toFixed(inst.priceDecimals + 2));
-        void ctx.conn.request('alert-save', { rule: { market: marketId, kind: 'price', params: { price, direction: 'cross' }, repeat: 'once', note: '' } })
+        if (!replayOptIn()) return;
+        void ctx.conn.request('alert-save', { rule: { market: marketId, kind: 'price', params: { price, direction: 'cross' }, repeat: 'once', note: '', ...(marketId!.startsWith('replay-') ? { replay: true } : {}) } })
           .then(() => { toast('Alert set at ' + formatTick(inst, tick), 'info', doc); ensureNotify(); }).catch(e => toast((e as Error).message, 'error', doc));
       } },
+      { label: 'Alert on a study…', disabled: !marketId || !watch, action: () => void studyAlertDialog() },
       { label: 'Scroll to latest', action: () => chart.scrollToLatest() }, { label: 'Fit footprint', action: () => chart.fitFootprint() },
       { separator: true }, { label: 'Chart settings…', action: () => void settingsDialog() },
     ]);
@@ -695,7 +700,9 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       { key: 'saveAs', label: 'Save these values as style (name)', type: 'text' },
       { key: 'makeDefault', label: 'Use this style for new ' + d.type + ' drawings', type: 'toggle' }],
       { ...d, fill: d.fill ?? '', textSize: d.textSize ?? '', extend: !!d.extend, apply: '', saveAs: '', makeDefault: false }, doc);
-    const r = await dialog('Drawing', f.el, [{ id: 'delete', label: 'Delete', kind: 'warn' }, { id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc);
+    const canAlert = drawingConditions(d).length > 0 && !!marketId;
+    const r = await dialog('Drawing', f.el, [{ id: 'delete', label: 'Delete', kind: 'warn' }, ...(canAlert ? [{ id: 'alert', label: 'Alert…', kind: 'outline' as const }] : []), { id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc);
+    if (r === 'alert') { void drawingAlertDialog(d); return; }
     if (r === 'delete') chart.editDrawings(chart.config.drawings.filter(x => x.id !== d.id));
     if (r !== 'save') return;
     const v = f.get(), st = styleOf(v);
@@ -705,6 +712,60 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     if (name) { if (name.startsWith('default:')) toast('Style names cannot start with "default:"', 'warn', doc); else { saveStyle(name, next); next.style = name; toast('Style "' + name + '" saved', 'info', doc); } }
     if (v.makeDefault) { const dn = name || v.apply || next.style; if (dn) { setDefaultStyle(d.type, dn); toast('New ' + d.type + ' drawings use "' + dn + '"', 'info', doc); } else toast('Name the style first (Save these values as style)', 'warn', doc); }
     chart.editDrawings(chart.config.drawings.map(x => x.id === d.id ? next : x));
+  }
+  // ---- alert conditions on drawings and studies (F08.08, docs/STUDIES.md#alert-conditions) ------------------------------
+  /** A replay alert is made only on purpose: the user confirms it fires only while the replay plays. False = cancelled. */
+  function replayOptIn() {
+    if (!marketId?.startsWith('replay-')) return true;
+    return confirm('This alert is for the replay shown in this chart. It fires only while the replay plays — never for data a seek or step skips over — and stops with the replay. Make it?');
+  }
+  const repeatFields = [{ key: 'repeat', label: 'Repeat', type: 'select' as const, options: [['cooldown', 'Every time (with cooldown)'], ['once', 'Once, then disable']] as [string, string][] },
+    { key: 'cooldownSec', label: 'Cooldown (seconds; replay time on a replay)', type: 'number' as const, min: 0, max: 86400, step: 1 }, { key: 'note', label: 'Note (shown with the alert)', type: 'text' as const }];
+  async function drawingAlertDialog(d: any) {
+    const conds = drawingConditions(d); if (!conds.length || !marketId) return;
+    const f = form([{ key: 'condition', label: 'When price', type: 'select', options: conds },
+      { key: 'rearmTicks', label: 'Re-arm distance (ticks; 0 = every crossing; touch re-arms once price is this far away, at least 1)', type: 'number', min: 0, max: 1000, step: 1 }, ...repeatFields],
+      { condition: conds[0][0], rearmTicks: 2, repeat: 'cooldown', cooldownSec: 60, note: '' }, doc);
+    if (await dialog('Alert on this drawing', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save' || !replayOptIn()) return;
+    const v = f.get();
+    try {
+      await ctx.conn.request('alert-save', { rule: { market: marketId, kind: 'drawing', params: drawingAlertParams(d, v.condition, Math.max(0, Math.round(Number(v.rearmTicks) || 0))), repeat: v.repeat, cooldownSec: v.cooldownSec, note: v.note, ...(marketId.startsWith('replay-') ? { replay: true } : {}) } });
+      toast('Alert set on the ' + d.type + ': it follows the drawing when you move it', 'info', doc); ensureNotify();
+    } catch (e) { toast((e as Error).message, 'error', doc); }
+  }
+  /** A drawing's alerts follow it: moved → saved again with the new geometry; deleted → turned off (debounced after edits). */
+  let drawingSyncTimer: any = null, knownDrawings = new Set<string>(chart.config.drawings.map(x => x.id));
+  function syncDrawingAlerts() {
+    clearTimeout(drawingSyncTimer);
+    drawingSyncTimer = setTimeout(() => {
+      if (!marketId) return;
+      const { update, disable } = drawingAlertUpdates(ctx.stores.alertRules as any, marketId, chart.config.drawings, knownDrawings);
+      knownDrawings = new Set(chart.config.drawings.map(x => x.id));
+      for (const r of [...update, ...disable]) void ctx.conn.request('alert-save', { rule: r }).catch(e => toast((e as Error).message, 'error', doc));
+      if (disable.length) toast(disable.length + ' drawing alert' + (disable.length > 1 ? 's' : '') + ' turned off: the drawing was deleted', 'warn', doc);
+    }, 400);
+  }
+  async function studyAlertDialog() {
+    if (!marketId) return;
+    const cands = chart.config.studies.filter(st => st.enabled).map(st => ({ st, a: studyAlertStudy(st) })), ok = cands.filter(x => !('error' in x.a)) as { st: StudyConfig; a: { study: string; p: Record<string, any>; outputs: [string, string][]; title: string } }[];
+    if (!ok.length) { toast(cands.length ? (cands[0].a as any).error : 'Add a library study (e.g. RSI, a moving average) or a VWAP to this chart first', 'warn', doc); return; }
+    const outs: [string, string][] = ok.flatMap(({ st, a }) => a.outputs.map(([k, label]) => [st.id + '#' + k, a.title + ' → ' + label] as [string, string]));
+    const spec = chart.config.spec, seconds = spec.kind === 'time' && spec.seconds >= 10 ? spec.seconds : 60;
+    const f = form([{ key: 'what', label: 'Study output', type: 'select', options: outs },
+      { key: 'subject', label: 'Compare', type: 'select', options: [['price', 'The bar\'s close with the study'], ['value', 'The study\'s value with a threshold']] },
+      { key: 'condition', label: 'Condition', type: 'select', options: Object.entries(STUDY_CONDITIONS) as [string, string][] },
+      { key: 'value', label: 'Threshold (value comparisons; in the study\'s units — prices as prices)', type: 'number', step: 0.01 },
+      { key: 'seconds', label: 'Time bars of (seconds; completed bars only)', type: 'number', min: 10, max: 86400, step: 1 }, ...repeatFields],
+      { what: outs[0][0], subject: 'price', condition: 'crossAbove', value: 0, seconds, repeat: 'cooldown', cooldownSec: 0, note: '' }, doc);
+    if (await dialog('Alert on a study', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save' || !replayOptIn()) return;
+    const v = f.get(), [id, out] = String(v.what).split('#'), pick = ok.find(x => x.st.id === id)!, band = bandPair(pick.a.outputs), inst = watch!.store.inst;
+    // A price threshold is typed as a price; the server compares in ticks (study units: prices are ticks).
+    const unitIsPrice = isPriceUnit(outputUnit(pick.a.study, out, (SOURCE_UNITS as any)[pick.a.p.src || 'close'] ?? 'level')); // prices and price distances are typed as prices
+    const value = v.subject === 'value' && unitIsPrice ? Number(v.value) / inst.tickSize : Number(v.value);
+    try {
+      await ctx.conn.request('alert-save', { rule: { market: marketId, kind: 'study', params: { study: pick.a.study, p: pick.a.p, out, subject: v.subject, condition: v.condition, value, upper: band?.upper ?? null, lower: band?.lower ?? null, seconds: Math.round(Number(v.seconds) || seconds), label: pick.a.title }, repeat: v.repeat, cooldownSec: v.cooldownSec, note: v.note, ...(marketId.startsWith('replay-') ? { replay: true } : {}) } });
+      toast('Study alert set (' + pick.a.title + ', ' + Math.round(Number(v.seconds) || seconds) + ' s bars)', 'info', doc); ensureNotify();
+    } catch (e) { toast((e as Error).message, 'error', doc); }
   }
   /** Copy / paste / export / import / list (docs/CHART.md#drawings F07.03). */
   function drawingsMenu(): MenuItem[] {

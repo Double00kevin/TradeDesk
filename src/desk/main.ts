@@ -9,7 +9,7 @@ import { h, menu, dialog, toast, icon } from './ui';
 import { activeTheme, applyTheme } from './theme';
 import { themeEditor } from './theme-editor';
 import { connectionDialog } from './panels/misc-panels';
-import { chime, alertSoundEnabled } from './panels/alerts-panel';
+import { chime, alertSoundEnabled, claimAlertSound } from './panels/alerts-panel';
 import { exchangeClock } from '../core/session.mjs';
 import { sourceStatusText, sourceChipText } from '../core/source-status.mjs';
 
@@ -56,7 +56,7 @@ conn.on(m => {
 stores.onAlerts(event => {
   if (!event) return;
   toast('🔔 ' + event.message + (event.note ? ' — ' + event.note : ''), 'warn');
-  if (alertSoundEnabled()) chime();
+  if (alertSoundEnabled() && claimAlertSound(event.id)) chime(); // one sound per alert across desk windows
   try { if (document.hidden && 'Notification' in window && Notification.permission === 'granted') new Notification('TradeDesk alert', { body: event.message + (event.note ? '\n' + event.note : ''), tag: event.rule }); } catch { /* unsupported */ }
 });
 conn.onState(s => { if (s !== 'open') renderFeed(); });

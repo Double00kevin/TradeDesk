@@ -15,7 +15,7 @@ export type AlertRule = { id: string; market: string; kind: string; params: any;
 export type GexLevel = { kind: string; label: string; source: number; price: number; zeroDte: boolean };
 export type GexResult = { market: string; source: 'cme' | 'schwab' | 'none'; status: 'ok' | 'stale' | 'loading' | 'unavailable'; label?: string; reason: string; capturedAt?: number; computedAt?: number; underlying?: string; spot?: number; ratio?: number; projectedTo?: string; method?: any;
   levels: GexLevel[]; profile: { strike: number; price: number; net: number; call: number; put: number; callOi: number; putOi: number; gross: number }[]; totals?: { call: number; put: number; net: number }; contracts?: number };
-export type AlertEvent = { id: string; rule: string; kind: string; market: string; symbol: string; time: number; firedAt: number; tick: number; price: string; message: string; note: string };
+export type AlertEvent = { id: string; rule: string; kind: string; market: string; symbol: string; time: number; firedAt: number; tick: number; price: string; message: string; note: string; replay?: boolean; params?: any; detail?: any; repeat?: string; cooldownSec?: number };
 
 export type CorrectionEntry = { seq: number; kind: 'cancel' | 'correct'; tradeId: string; time: number | null; receiveUs: number | null; reason: string; index: number; status: string; price?: number | null; size?: number | null; side?: string };
 export type CorrectionSummary = { support: string; total: number; byStatus: Record<string, number>; pending: number; duplicateTradeIds: number; seq: number; log: CorrectionEntry[] };

@@ -130,6 +130,8 @@ export class DeskService {
     this.patterns = new PatternStore(runtime);
     this.alerts = new AlertEngine(runtime, {
       patterns: this.patterns,
+      // Replay alerts fire only during paced playback; every seek, step or rebuild moves the epoch (docs/STUDIES.md#alert-conditions).
+      replayGate: id => { for (const r of this.replays.values()) if (r.ids.includes(id)) return { playing: r.session?.state === 'playing' && !r.alertBusy, epoch: r.alertEpoch || 0 }; return null; },
       onFire: event => this.broadcast({ t: 'alert', event }),
       onChange: rules => this.broadcast({ t: 'alerts', rules }),
     });
@@ -566,7 +568,7 @@ export class DeskService {
         case 'pattern-oos-seen': return reply({ ok: true, rule: await this.patterns.markOosSeen(String(m.id)) });
         case 'alert-save': {
           const rule = await this.alerts.upsert(m.rule);
-          if (!this.markets.has(rule.market)) await this.addInstrument(rule.market); // alerts keep their market subscribed
+          if (!this.markets.has(rule.market) && !rule.market.startsWith('replay-')) await this.addInstrument(rule.market); // alerts keep their market subscribed (a replay alert waits for its replay)
           return reply({ ok: true, rule });
         }
         case 'alert-delete': await this.alerts.remove(String(m.id)); return reply({ ok: true });
@@ -917,6 +919,12 @@ export class DeskService {
   async runReplayControl(r, ticket, action, value) {
     // Queued before the desk began stopping, but not started: refused at its turn (shutdown captures what ran before).
     if (this.stopping) throw Error('The desk is stopping: ' + action + ' not run');
+    // Replay alerts: data a seek or step applies never fires (AlertEngine replayGate): busy while it runs, a new epoch before and after.
+    if (action === 'seek' || action === 'step') { r.alertBusy = true; r.alertEpoch = (r.alertEpoch || 0) + 1; }
+    try { return await this.runReplayAction(r, ticket, action, value); }
+    finally { if (action === 'seek' || action === 'step') { r.alertBusy = false; r.alertEpoch = (r.alertEpoch || 0) + 1; } }
+  }
+  async runReplayAction(r, ticket, action, value) {
     let s = r.session;
     if (action === 'play') s.play();
     else if (action === 'pause') { s.pause(); await s.queue; this.scheduleDurableCheckpoint(r); } // let a play tick in progress finish, so the saved position is exact
