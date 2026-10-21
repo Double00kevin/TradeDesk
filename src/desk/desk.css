@@ -253,3 +253,6 @@ th.sorted { color: var(--text); }
 .cp-note { padding-left: 10px; }
 .cp-rows-table tr.cp-poc td { font-weight: 700; }
 .cp-rows-table tr.cp-va td:first-child { border-left: 2px solid var(--accent, #4a90d9); }
+.inspector-panel { display: flex; flex-direction: column; }
+.inspector-body { padding: 6px 8px; font-size: 11px; line-height: 1.6; overflow: auto; color: var(--text); }
+.chart-readout { flex-wrap: wrap; max-width: calc(100% - 80px); }

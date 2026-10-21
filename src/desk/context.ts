@@ -17,17 +17,28 @@ export class DeskContext {
   /** Chart markers published by analysis panels (backtest hits, journal executions), per market id. */
   markers = new Map<string, Map<string, ChartMarker[]>>();
   markerListeners = new Set<() => void>();
-  /** Linked crosshair: charts in the same link group share the cursor time (µs; null = none). */
-  crosshairs = new Map<string, Set<(time: number | null) => void>>();
-  joinCrosshair(group: string, fn: (time: number | null) => void) {
+  /**
+   * Linked crosshair: charts in the same link group share the cursor time (µs; null = none) and its instrument and price,
+   * which only a chart of the same instrument shows (docs/CHART.md#inspection).
+   */
+  crosshairs = new Map<string, Set<(time: number | null, at?: { key: string; tick: number | null }) => void>>();
+  joinCrosshair(group: string, fn: (time: number | null, at?: { key: string; tick: number | null }) => void) {
     if (group === 'none') return () => {};
     let set = this.crosshairs.get(group); if (!set) this.crosshairs.set(group, set = new Set()); set.add(fn);
     return () => { set!.delete(fn); };
   }
-  setCrosshair(group: string, time: number | null, from?: (time: number | null) => void) {
+  setCrosshair(group: string, time: number | null, from?: (time: number | null, at?: any) => void, at?: { key: string; tick: number | null }) {
     if (group === 'none') return;
-    for (const fn of this.crosshairs.get(group) || []) if (fn !== from) fn(time);
+    for (const fn of this.crosshairs.get(group) || []) if (fn !== from) fn(time, at);
   }
+  /** Detached inspection (Inspector panel): the bar under the pointer of a chart in the group (docs/CHART.md#inspection). */
+  inspectors = new Map<string, Set<(info: any) => void>>(); lastInspection = new Map<string, any>();
+  joinInspect(group: string, fn: (info: any) => void) {
+    let set = this.inspectors.get(group); if (!set) this.inspectors.set(group, set = new Set()); set.add(fn);
+    if (this.lastInspection.has(group)) fn(this.lastInspection.get(group));
+    return () => { set!.delete(fn); };
+  }
+  setInspect(group: string, info: any) { if (info) this.lastInspection.set(group, info); for (const fn of this.inspectors.get(group) || []) fn(info); }
   constructor(public conn: Connection, public stores: Stores) {}
   /** Opens a panel next to the active one (set by the workspace). */
   openPanel?: (kind: string, state: any) => void;

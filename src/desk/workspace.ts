@@ -2,6 +2,7 @@
 // their own windows (multi-monitor). Layout + every panel's settings persist locally and
 // as named workspaces on the desk server.
 
+import { createInspectorPanel } from './panels/inspector-panel';
 import { createDockview, themeDark, type DockviewApi } from 'dockview-core';
 import { h, toast } from './ui';
 import { PopoutPlacement } from './popout-placement';
@@ -38,6 +39,7 @@ export const PANEL_KINDS: Record<string, { label: string; create: (ctx: DeskCont
   correlation: { label: 'Correlation', create: createCorrelationPanel },
   journal: { label: 'Trade journal', create: createJournalPanel },
   composite: { label: 'Composite volume profile', create: createCompositePanel },
+  inspector: { label: 'Inspector (bar details of a link group)', create: createInspectorPanel },
 };
 const STORE_KEY = 'tradedesk.desk.workspace.v2';
 

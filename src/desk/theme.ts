@@ -25,6 +25,7 @@ export const THEME_KEYS: { key: string; label: string; group: string }[] = [
   { key: 'wickDown', label: 'Wick down', group: 'Chart' },
   { key: 'volume', label: 'Volume', group: 'Chart' },
   { key: 'lastPrice', label: 'Last price line', group: 'Chart' },
+  { key: 'unknown', label: 'Unknown / no aggressor side', group: 'Chart' },
   { key: 'askRange1', label: 'Chart Ask Range 1 (weak)', group: 'Order flow' },
   { key: 'askRange2', label: 'Chart Ask Range 2', group: 'Order flow' },
   { key: 'askRange3', label: 'Chart Ask Range 3', group: 'Order flow' },
@@ -74,7 +75,7 @@ export const DEEP_DARK: Theme = {
   appBg: '#050505', panelBg: '#0c0c0c', panelBorder: '#262626', headerBg: '#141414', text: '#d9d9d9', textDim: '#8a8a8a',
   accent: '#2ecc40', accentText: '#04140a', warn: '#e0a020', danger: '#ff4d4d',
   chartBg: '#0d0d0d', grid: '#1b1b1b', axisText: '#a0a0a0', crosshair: '#7a7a7a',
-  candleUp: '#13d813', candleDown: '#8c38e0', wickUp: '#13d813', wickDown: '#8c38e0', volume: '#3a3a3a', lastPrice: '#e8e8e8',
+  candleUp: '#13d813', candleDown: '#8c38e0', wickUp: '#13d813', wickDown: '#8c38e0', volume: '#3a3a3a', lastPrice: '#e8e8e8', unknown: '#9e9e9e',
   askRange1: '#0d3b12', askRange2: '#11591a', askRange3: '#178a24', askRange4: '#1db82e', askStrong: '#22f03a',
   bidRange1: '#2a1340', bidRange2: '#3e1b63', bidRange3: '#5b2793', bidRange4: '#7a33c4', bidStrong: '#a24dff',
   imbalanceAsk: '#3dff52', imbalanceBid: '#c07bff', poc: '#ffd200',
@@ -94,10 +95,41 @@ export const DEEP_LIGHT: Theme = {
   askRange1: '#d7f5da', askRange2: '#aeeab5', askRange3: '#79d986', askRange4: '#3fc252', askStrong: '#0f9e23',
   bidRange1: '#ecdcfb', bidRange2: '#d6b8f7', bidRange3: '#b88af0', bidRange4: '#9a5ce4', bidStrong: '#7a2fc8',
   domPriceBg: '#efefef', domBidBg: '#dbe9fb', domAskBg: '#fbdada', heat1: '#f1ecff',
-  signalIceberg: '#0891b2', signalAbsorption: '#262626', bubbleUnknown: '#6b6b6b',
+  signalIceberg: '#0891b2', signalAbsorption: '#262626', bubbleUnknown: '#6b6b6b', unknown: '#6b6b6b',
 };
 
-export const BUILTIN_THEMES = [DEEP_DARK, DEEP_LIGHT];
+/** High contrast: black canvas, white text, saturated up / down and a neutral grey for unknown (docs/CHART.md#workspace-objects). */
+export const HIGH_CONTRAST: Theme = {
+  ...DEEP_DARK, name: 'High Contrast',
+  appBg: '#000000', panelBg: '#000000', panelBorder: '#ffffff', headerBg: '#000000', text: '#ffffff', textDim: '#d0d0d0', accent: '#ffff00', accentText: '#000000',
+  chartBg: '#000000', grid: '#303030', axisText: '#ffffff', crosshair: '#ffffff', lastPrice: '#ffffff',
+  candleUp: '#00ff00', candleDown: '#ff40ff', wickUp: '#00ff00', wickDown: '#ff40ff', unknown: '#a0a0a0',
+  imbalanceAsk: '#00ff00', imbalanceBid: '#ff40ff', domBid: '#40a0ff', domAsk: '#ff5050', bubbleUnknown: '#a0a0a0',
+};
+
+export const BUILTIN_THEMES = [DEEP_DARK, DEEP_LIGHT, HIGH_CONTRAST];
+
+/** WCAG contrast ratio of two #rrggbb colours (1 … 21). */
+export function contrastRatio(a: string, b: string) {
+  const lum = (hex: string) => { const [r, g, bl] = rgb(hex).map(v => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * bl; };
+  const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05);
+}
+/** RGB distance of two colours (0 … 441). */
+export function colorDistance(a: string, b: string) { const p = rgb(a), q = rgb(b); return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); }
+/**
+ * Theme check (docs/CHART.md#workspace-objects F19.05): text below 4.5 : 1 contrast on its background, and up / down /
+ * unknown colours closer than 60 in RGB distance (the semantic difference must stay visible).
+ */
+export function themeAudit(t: Theme): string[] {
+  const out: string[] = [], full = { ...DEEP_DARK, ...t };
+  for (const [fg, bg] of [['text', 'panelBg'], ['text', 'chartBg'], ['axisText', 'chartBg'], ['textDim', 'panelBg'], ['accentText', 'accent']] as [string, string][]) {
+    const r = contrastRatio(full[fg], full[bg]); if (r < 4.5) out.push(fg + ' on ' + bg + ': contrast ' + r.toFixed(2) + ' : 1 (below 4.5 : 1)');
+  }
+  for (const [a, b] of [['candleUp', 'candleDown'], ['candleUp', 'unknown'], ['candleDown', 'unknown'], ['imbalanceAsk', 'imbalanceBid'], ['domBid', 'domAsk']] as [string, string][]) {
+    const d = colorDistance(full[a], full[b]); if (d < 60) out.push(a + ' and ' + b + ' are too close (RGB distance ' + d.toFixed(0) + ', below 60)');
+  }
+  return out;
+}
 const THEME_KEY = 'tradedesk.desk.themes.v1', ACTIVE_KEY = 'tradedesk.desk.theme.active.v1';
 
 export function loadThemes(): Theme[] {
