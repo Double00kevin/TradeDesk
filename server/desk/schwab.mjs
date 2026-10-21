@@ -188,7 +188,11 @@ export function normaliseChain(payload, symbol, receivedMs) {
         const num = v => v == null || v === 'NaN' || !Number.isFinite(Number(v)) ? null : Number(v);
         contracts.push({ symbol: String(c.symbol || ''), expiration_date: exp, put_call: c.putCall || side, strike: num(c.strikePrice ?? strikeKey), multiplier: num(c.multiplier),
           delta: num(c.delta), gamma: num(c.gamma), theta: num(c.theta), vega: num(c.vega), rho: num(c.rho), open_interest: Number.isInteger(c.openInterest) ? c.openInterest : null,
-          days_to_expiration: Number.isInteger(c.daysToExpiration) ? c.daysToExpiration : null, bid: num(c.bid), ask: num(c.ask), last: num(c.last) });
+          days_to_expiration: Number.isInteger(c.daysToExpiration) ? c.daysToExpiration : null, bid: num(c.bid), ask: num(c.ask), last: num(c.last),
+          // Read-only additions for option profiles (docs/OPTIONS.md): session volume, IV as a decimal (Schwab sends percent; ≤ 0 / −999 = none), settlement style, non-standard flag
+          // (schema names totalVolume, volatility, settlementType, isNonStandard — docs/SCHWAB_TRADER_API_REFERENCE.md; not yet checked against a live chain response).
+          volume: Number.isInteger(c.totalVolume) && c.totalVolume >= 0 ? c.totalVolume : null, iv: num(c.volatility) > 0 ? num(c.volatility) / 100 : null,
+          settlement_type: c.settlementType === 'A' ? 'A' : 'P', non_standard: c.isNonStandard === true || c.nonStandard === true });
       }
     }
   }

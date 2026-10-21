@@ -12,8 +12,10 @@ export type HeatColumn = { t: number; k: number; r: number[]; e?: number; s?: nu
 /** Server-detected order-flow signal (our implementation, unvalidated): see server/desk/signals.mjs. */
 export type Signal = { id: string; kind: 'iceberg' | 'sweep' | 'absorption'; time: number; at?: number; tick: number; side: number; size: number; hist?: [number, number][]; histGap?: [number, number]; detail: any; u: number };
 export type AlertRule = { id: string; market: string; kind: string; params: any; enabled: boolean; repeat: 'once' | 'cooldown'; cooldownSec: number; note: string; created: number };
+/** Reply to 'gex-chain' (server/desk/gex.mjs chainFor; packed chain format v1, docs/OPTIONS.md §9). */
+export type OptionChainReply = { underlying: string | null; chain: any | null; ratio: number | null; ratioBasis: string | null; captures: { date: string; times: number[] }[]; asOf: number | null; note: string; captureError: string | null };
 export type GexLevel = { kind: string; label: string; source: number; price: number; zeroDte: boolean };
-export type GexResult = { market: string; source: 'cme' | 'schwab' | 'none'; status: 'ok' | 'stale' | 'loading' | 'unavailable'; label?: string; reason: string; capturedAt?: number; computedAt?: number; underlying?: string; spot?: number; ratio?: number; projectedTo?: string; method?: any;
+export type GexResult = { market: string; source: 'cme' | 'schwab' | 'none'; status: 'ok' | 'stale' | 'loading' | 'unavailable'; label?: string; reason: string; capturedAt?: number; computedAt?: number; stamp?: string; underlying?: string; spot?: number; ratio?: number; projectedTo?: string; method?: any;
   levels: GexLevel[]; profile: { strike: number; price: number; net: number; call: number; put: number; callOi: number; putOi: number; gross: number }[]; totals?: { call: number; put: number; net: number }; contracts?: number };
 export type AlertEvent = { id: string; rule: string; kind: string; market: string; symbol: string; time: number; firedAt: number; tick: number; price: string; message: string; note: string };
 
@@ -233,6 +235,8 @@ export class Stores {
     let done = false;
     return () => { if (done) return; done = true; const x = this.gexRefs.get(id); if (!x) return; if (--x.n <= 0) { this.gexRefs.delete(id); this.conn.send({ op: 'gex-unwatch', id }); } };
   }
+  /** Option chain behind the gamma panel's profiles: at = null → current chain (replay: capture at or before its position); at = ms → stored capture at or before that time. */
+  async requestChain(id: string, at: number | null = null): Promise<OptionChainReply> { return await this.conn.request('gex-chain', { id, at }, 30000) as any; }
   onGex(fn: (id: string) => void) { this.gexListeners.add(fn); return () => { this.gexListeners.delete(fn); }; }
   private alertsChanged(event: AlertEvent | null) { for (const fn of this.alertListeners) fn(event); }
   /** Rule list changes (event null) and fired alerts. */

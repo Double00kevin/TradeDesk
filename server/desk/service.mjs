@@ -545,6 +545,11 @@ export class DeskService {
           return reply({ ok: true, result: await this.gex.refresh(m.id, mode) });
         }
         case 'gex-unwatch': this.gex.remove(client, m.id); return reply({ ok: true });
+        case 'gex-chain': { // option chain for the gamma panel's profiles; at = null (current) or a captured time (ms)
+          if (typeof m.id !== 'string' || !this.markets.has(m.id)) throw Error('Unknown market');
+          const at = m.at == null ? null : Number(m.at); if (at != null && !(Number.isFinite(at) && at > 0)) throw Error('Invalid time');
+          return reply({ ok: true, ...(await this.gex.chainFor(m.id, at)) });
+        }
         case 'journal-get': {
           const saved = await readJournal(this.runtime); // missing → empty journal; damaged → error (never replaced silently)
           return reply({ ok: true, analysis: [], ...(saved || { executions: [], file: null, importedAt: null, imports: [] }) });

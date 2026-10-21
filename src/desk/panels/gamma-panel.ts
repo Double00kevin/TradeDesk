@@ -1,72 +1,151 @@
-// Options gamma panel (DeepGamma-style): levels for the linked futures market, the net
-// GEX profile by strike, source/freshness and the exact method used.
+// Options gamma panel (DeepGamma-style): levels for the linked market, option profiles by strike
+// (volume, open interest, gamma-weighted or GEX; net, call/put or by expiry) with expiry,
+// strike-range, unit and sign-model selectors, activity levels (E22), coverage, and any captured
+// as-of time (F14.13). Rules: docs/OPTIONS.md.
 
 import { h } from '../ui';
 import { theme, rgba } from '../theme';
 import { formatTick, toTick } from '../../core/instrument.mjs';
+import { selectChain, optionProfile, activityLevels, unpackChain, PROFILE_WEIGHTS, EXPOSURE_UNITS, SIGN_MODELS, PROFILE_SOURCE_NOTE } from '../../core/gex.mjs';
 import { marketBinding, frameLoop } from './market-panel';
 import type { DeskContext } from '../context';
-import type { MarketStore, GexResult } from '../store';
+import type { MarketStore, GexResult, OptionChainReply } from '../store';
 import type { Panel } from './panel';
+
+type Row = { strike: number; price: number; call: number; put: number; net: number; total: number; byExpiry: Record<string, number> };
+const opt = (doc: Document, value: string, label: string) => h('option', { value, doc }, label);
+const sel = (doc: Document, title: string, options: [string, string][], value: string) => { const s = h('select', { doc, title }, ...options.map(([v, l]) => opt(doc, v, l))) as HTMLSelectElement; s.value = value; if (s.value !== value) s.selectedIndex = 0; return s; };
+const NY_TIME = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
+const EXP_COLOURS = ['#4aa3ff', '#ffb000', '#2ecc40', '#ff4d9e', '#9f7aea', '#00c2c7', '#e0662f', '#b0b0b0'];
 
 export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
   const root = h('div', { class: 'panel gamma-panel', doc });
   const header = h('div', { class: 'panel-toolbar', doc });
-  const mode = h('select', { doc, title: 'Gamma source' }, h('option', { value: 'auto', doc }, 'Automatic'), h('option', { value: 'schwab', doc }, 'Schwab options'), h('option', { value: 'cme', doc }, 'Options on this future (Rithmic)')) as HTMLSelectElement;
-  mode.value = state.mode || 'auto';
+  const mode = sel(doc, 'Gamma source', [['auto', 'Automatic'], ['schwab', 'Schwab options'], ['cme', 'Options on this future (Rithmic)']], state.mode || 'auto');
   header.append(h('span', { class: 'tb-spacer', doc }), mode);
-  const info = h('div', { class: 'gamma-info', doc }), table = h('table', { class: 'grid', doc }), canvas = h('canvas', { class: 'gamma-profile', doc }) as HTMLCanvasElement;
-  root.append(header, info, h('div', { class: 'gamma-body', doc }, h('div', { class: 'grid-wrap', doc }, table), canvas),
-    h('p', { class: 'form-hint', doc }, 'Sign convention +calls / −puts is a labelling convention, not dealer positioning. Levels use TradeDesk\'s port of the TTD-V2 method; no vendor equivalence is claimed.'));
+  // Profile selectors (F14.01 / E21 / F14.03 / E27 / F14.13).
+  const weight = sel(doc, 'Profile weight', Object.entries(PROFILE_WEIGHTS).map(([k, v]: [string, any]) => [k, v.label]), state.weight || 'gex');
+  const split = sel(doc, 'Profile split', [['net', 'Net'], ['callput', 'Calls / puts'], ['expiry', 'By expiry']], state.split || 'net');
+  const expiry = sel(doc, 'Expirations', [['near', 'Nearest 2 expiries'], ['0dte', '0DTE only'], ['all', 'All ≤ 45 days']], state.expiry || 'near');
+  const range = sel(doc, 'Strike range per expiry', [['count:20', '20 strikes'], ['count:40', '40 strikes'], ['count:80', '80 strikes'], ['pct:2', '± 2 %'], ['pct:5', '± 5 %'], ['pct:10', '± 10 %'], ['all', 'All strikes']], state.range || 'count:40');
+  const units = sel(doc, 'GEX units', Object.entries(EXPOSURE_UNITS).map(([k, v]: [string, any]) => [k, v.label]), state.units || 'usd_1pct');
+  const sign = sel(doc, 'Position (sign) model', [['classic', '+calls / −puts'], ['gross', 'Gross (no sign)']], state.sign || 'classic');
+  const asOf = sel(doc, 'As-of time (captured chains)', [['live', 'Live / current']], 'live');
+  const controls = h('div', { class: 'panel-toolbar', doc, style: { flexWrap: 'wrap', gap: '4px' } }, weight, split, expiry, range, units, sign, asOf);
+  const info = h('div', { class: 'gamma-info', doc }), table = h('table', { class: 'grid', doc }), actTable = h('table', { class: 'grid', doc }), canvas = h('canvas', { class: 'gamma-profile', doc }) as HTMLCanvasElement;
+  const coverage = h('div', { class: 'dim', doc });
+  root.append(header, controls, info, h('div', { class: 'gamma-body', doc }, h('div', { class: 'grid-wrap', doc }, table, h('div', { class: 'dim', doc, style: { padding: '6px 4px 2px' } }, 'Activity levels (selected profile)'), actTable), canvas),
+    h('p', { class: 'form-hint', doc }, 'Profiles are ' + PROFILE_SOURCE_NOTE + '. GEX sign models: ' + SIGN_MODELS.classic + '. Levels use TradeDesk\'s port of the TTD-V2 method; no vendor equivalence is claimed. Rules: docs/OPTIONS.md.'));
+  info.after(coverage);
   let store: MarketStore | null = null, release: (() => void) | null = null, seen = '', marketId: string | null = null;
-  const watchGex = () => { release?.(); release = null; if (marketId && !marketId.startsWith('replay-')) release = ctx.stores.watchGex(marketId, mode.value); seen = ''; };
-  const binding = marketBinding(ctx, state, doc, header, s => { store = s; marketId = s?.id || null; watchGex(); }, title, 'Gamma');
+  let reply: OptionChainReply | null = null, chainKey = '', loading = 0;
+  const watchGex = () => { release?.(); release = null; if (marketId && !marketId.startsWith('replay-')) release = ctx.stores.watchGex(marketId, mode.value); seen = ''; chainKey = ''; reply = null; void loadChain(); };
+  const binding = marketBinding(ctx, state, doc, header, s => { store = s; marketId = s?.id || null; asOf.value = 'live'; watchGex(); }, title, 'Gamma');
   mode.addEventListener('change', () => { state.mode = mode.value; watchGex(); });
+  for (const [el, key] of [[weight, 'weight'], [split, 'split'], [expiry, 'expiry'], [range, 'range'], [units, 'units'], [sign, 'sign']] as [HTMLSelectElement, string][]) el.addEventListener('change', () => { state[key] = el.value; seen = ''; });
+  asOf.addEventListener('change', () => { chainKey = ''; void loadChain(); });
+  /** Fetch the chain behind the profiles: the current one (live) or the chosen capture. */
+  async function loadChain() {
+    if (!marketId) return;
+    const id = marketId, at = asOf.value === 'live' ? null : Number(asOf.value), n = ++loading;
+    try {
+      const r = await ctx.stores.requestChain(id, at);
+      if (n !== loading || id !== marketId) return;
+      reply = r; if (r.chain) r.chain = unpackChain(r.chain);
+      fillCaptures(r);
+    } catch (e) { if (n === loading) reply = { underlying: null, chain: null, ratio: null, ratioBasis: null, captures: [], asOf: at, note: (e as Error).message, captureError: null }; }
+    seen = '';
+  }
+  function fillCaptures(r: OptionChainReply) {
+    const keep = asOf.value, times = r.captures.flatMap(d => d.times).sort((a, b) => b - a);
+    asOf.replaceChildren(opt(doc, 'live', 'Live / current'), ...times.map(t => opt(doc, String(t), NY_TIME.format(new Date(t)))));
+    asOf.value = keep; if (asOf.value !== keep) asOf.value = 'live';
+  }
   const off = ctx.stores.onGex(id => { if (id === marketId) seen = ''; });
   const stop = frameLoop(root, () => {
     const g = marketId ? ctx.stores.gex.get(marketId) : null, s = store;
-    const key = (g ? (g.computedAt ?? 0) + g.status + g.reason : 'none') + (s?.last ?? '') + canvas.clientWidth + 'x' + canvas.clientHeight;
+    // Live: refetch the chain when the result's capture changes (once a minute at most).
+    const want = asOf.value === 'live' ? String(g?.stamp ?? g?.capturedAt ?? '') + g?.source + (marketId?.startsWith('replay-') ? Math.floor((s?.replayAt?.clockUs ?? 0) / 60e6) : '') : asOf.value;
+    if (marketId && want !== chainKey) { chainKey = want; void loadChain(); }
+    const key = (g ? (g.computedAt ?? 0) + g.status + g.reason : 'none') + (s?.last ?? '') + canvas.clientWidth + 'x' + canvas.clientHeight + (reply?.chain?.capturedAt ?? '') + (reply?.ratio ?? '');
     if (key === seen) return; seen = key;
     render(g || null, s);
   });
+  function selection() {
+    const [kind, n] = range.value.split(':');
+    return { expiries: expiry.value, strikes: kind, count: kind === 'count' ? Number(n) : 40, pct: kind === 'pct' ? Number(n) : 5 };
+  }
   function render(g: GexResult | null, s: MarketStore | null) {
-    const t = theme();
-    if (!g) { info.replaceChildren(h('span', { class: 'dim', doc }, marketId ? 'Loading gamma…' : 'Choose a futures instrument.')); table.replaceChildren(); clear(); return; }
-    const age = g.capturedAt ? Math.round((Date.now() - g.capturedAt) / 60000) : null;
-    info.replaceChildren(
-      h('div', { doc }, h('b', { doc, style: { color: g.status === 'ok' ? t.candleUp : g.status === 'stale' ? t.warn : t.textDim } }, g.status.toUpperCase()), ' ', g.label || '', age != null && age > 1 ? h('span', { class: 'dim', doc }, ` · ${age < 120 ? age + ' min' : Math.round(age / 60) + ' h'} old`) : ''),
-      h('div', { class: 'dim', doc }, g.reason),
-      g.totals ? h('div', { class: 'dim', doc }, `Net GEX ${fmtBig(g.totals.net)} (calls ${fmtBig(g.totals.call)} · puts ${fmtBig(g.totals.put)}) · ${g.contracts ?? 0} contracts · ${g.method?.units || ''}`) : '');
+    const t = theme(), chain = reply?.chain;
+    const replay = marketId?.startsWith('replay-');
+    if (!g && !chain) { info.replaceChildren(h('span', { class: 'dim', doc }, marketId ? (replay ? reply?.note || 'Replay: loading captured chains…' : 'Loading gamma…') : 'Choose an instrument.')); coverage.replaceChildren(); table.replaceChildren(); actTable.replaceChildren(); clear(); return; }
+    const lines: (Node | string)[] = [];
+    if (g && asOf.value === 'live' && !replay) {
+      const age = g.capturedAt ? Math.round((Date.now() - g.capturedAt) / 60000) : null;
+      lines.push(h('div', { doc }, h('b', { doc, style: { color: g.status === 'ok' ? t.candleUp : g.status === 'stale' ? t.warn : t.textDim } }, g.status.toUpperCase()), ' ', g.label || '', age != null && age > 1 ? h('span', { class: 'dim', doc }, ` · ${age < 120 ? age + ' min' : Math.round(age / 60) + ' h'} old`) : ''), h('div', { class: 'dim', doc }, g.reason));
+    }
+    if (chain) lines.push(h('div', { doc }, h('b', { doc }, asOf.value === 'live' && !replay ? 'Chain ' : 'AS-OF '), `${chain.underlying} ${chain.source} chain ${NY_TIME.format(new Date(chain.capturedAt))} · spot ${chain.spot}` + (chain.delayed ? ' · delayed' : '') + (reply?.ratio && reply.ratio !== 1 ? ` · ×${reply.ratio.toFixed(4)} to ${s?.inst?.symbol ?? 'chart'}` : '')));
+    if (reply?.note) lines.push(h('div', { class: 'dim', doc }, reply.note));
+    if (reply?.captureError) lines.push(h('div', { doc, style: { color: t.warn } }, reply.captureError));
+    info.replaceChildren(...lines);
     const inst = s?.inst, last = s?.last ?? null;
-    table.replaceChildren(h('tr', { doc }, ...['Level', 'Price', g.source === 'schwab' && g.projectedTo !== g.underlying ? (g.underlying || 'ETF') + ' strike' : 'Strike', 'From last'].map(x => h('th', { doc }, x))),
-      ...g.levels.map(l => {
-        const tick = inst ? toTick(inst, l.price) : null, dist = tick != null && last != null ? tick - last : null;
-        return h('tr', { doc }, h('td', { doc }, l.label), h('td', { doc }, inst && tick != null ? formatTick(inst, tick) : l.price.toFixed(2)), h('td', { class: 'dim', doc }, Number(l.source.toFixed(4)).toString()),
-          h('td', { doc, style: { color: dist == null ? '' : dist > 0 ? t.candleUp : t.candleDown } }, dist == null ? '—' : (dist > 0 ? '+' : '') + dist + ' ticks'));
-      }));
-    if (!g.levels.length) table.append(h('tr', { doc }, h('td', { colSpan: 4, class: 'dim', doc }, 'No levels.')));
-    drawProfile(g, s);
+    // TTD-V2 levels only for the live result; an as-of view shows the activity levels of that capture.
+    const levels = g && asOf.value === 'live' && !replay ? g.levels : [];
+    table.replaceChildren(h('tr', { doc }, ...['Level', 'Price', g?.source === 'schwab' && g.projectedTo !== g.underlying ? (g.underlying || 'ETF') + ' strike' : 'Strike', 'From last'].map(x => h('th', { doc }, x))), ...levels.map(l => levelRow(l, inst, last, t)));
+    if (!levels.length) table.append(h('tr', { doc }, h('td', { colSpan: 4, class: 'dim', doc }, asOf.value === 'live' && !replay ? 'No levels.' : 'GEX levels are live-only; activity levels below use the chosen capture.')));
+    if (!chain) { coverage.replaceChildren(); actTable.replaceChildren(); if (g) drawProfile(g.profile.map(r => ({ ...r, total: Math.abs(r.call) + Math.abs(r.put), byExpiry: {} })), 'gex', 'net', [], s, null); else clear(); return; }
+    // Profiles from the chain.
+    const ratio = reply?.ratio ?? 1, project = (x: number) => x * ratio;
+    const picked = selectChain(chain, selection());
+    const prevExp = expiry.value, dates = picked.expirations as string[];
+    expiry.replaceChildren(opt(doc, 'near', 'Nearest 2 expiries'), opt(doc, '0dte', '0DTE only'), opt(doc, 'all', 'All ≤ 45 days'), ...dates.map(d => opt(doc, d, d)));
+    expiry.value = prevExp; if (expiry.value !== prevExp) expiry.value = 'near';
+    const p = optionProfile(picked, { weight: weight.value, units: units.value, sign: sign.value, spot: chain.spot, underlyingPointValue: chain.underlyingPointValue ?? 1, project });
+    const c = picked.coverage;
+    coverage.replaceChildren(
+      h('div', { doc }, `${PROFILE_WEIGHTS[weight.value as keyof typeof PROFILE_WEIGHTS].label}${p.unit ? ' (' + p.unit + ')' : ''}${weight.value === 'gex' ? ' · ' + (sign.value === 'classic' ? '+calls/−puts' : 'gross') : ''} · net ${fmtBig(p.totals.net)} · calls ${fmtBig(p.totals.call)} · puts ${fmtBig(p.totals.put)} · expiries ${picked.chosen.join(', ') || 'none'}`),
+      h('div', { doc, style: { color: c.partial ? t.warn : '' } }, `${p.rows.length} strikes; per expiry ${c.paired} paired, ${c.callOnly} call-only, ${c.putOnly} put-only${c.partial ? ' · PARTIAL' : ''} · ${picked.contracts.length} contracts used · gamma ${c.gammaProvider} ${chain.gammaFrom || 'provider'} / ${c.gammaModelled} modelled from IV / ${c.noGamma} none · OI zero ${c.zeroOi}, missing ${c.noOi} · volume missing ${c.noVolume} · excluded: ${c.expired} expired, ${c.nonStandard} non-standard, ${c.beyondWindow} > 45 days, ${c.badRow} bad${p.skipped ? ` · ${p.skipped} lack this weight's inputs` : ''}`));
+    const act = activityLevels(p, { spot: chain.spot, project });
+    actTable.replaceChildren(h('tr', { doc }, ...['Level', 'Price', 'Strike', 'Value'].map(x => h('th', { doc }, x))),
+      ...act.map((l: any) => { const tick = inst && ratio ? toTick(inst, l.price) : null; return h('tr', { doc }, h('td', { doc }, l.label), h('td', { doc }, inst && tick != null ? formatTick(inst, tick) : l.price.toFixed(2)), h('td', { class: 'dim', doc }, Number(l.source.toFixed(4)).toString()), h('td', { class: 'dim', doc }, fmtBig(l.value))); }));
+    if (!act.length) actTable.append(h('tr', { doc }, h('td', { colSpan: 4, class: 'dim', doc }, 'No activity in this selection.')));
+    drawProfile(p.rows, weight.value, split.value, picked.chosen, s, chain.spot * ratio);
+  }
+  function levelRow(l: any, inst: any, last: number | null, t: any) {
+    const tick = inst ? toTick(inst, l.price) : null, dist = tick != null && last != null ? tick - last : null;
+    return h('tr', { doc }, h('td', { doc }, l.label), h('td', { doc }, inst && tick != null ? formatTick(inst, tick) : l.price.toFixed(2)), h('td', { class: 'dim', doc }, Number(l.source.toFixed(4)).toString()),
+      h('td', { doc, style: { color: dist == null ? '' : dist > 0 ? t.candleUp : t.candleDown } }, dist == null ? '—' : (dist > 0 ? '+' : '') + dist + ' ticks'));
   }
   function clear() { const c = canvas.getContext('2d'); if (c) c.clearRect(0, 0, canvas.width, canvas.height); }
-  function drawProfile(g: GexResult, s: MarketStore | null) {
-    const w = canvas.clientWidth, hh = canvas.clientHeight; if (!w || !hh) return;
-    const dpr = (doc.defaultView || window).devicePixelRatio || 1; canvas.width = w * dpr; canvas.height = hh * dpr;
-    const c = canvas.getContext('2d')!, t = theme(); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.fillStyle = t.chartBg; c.fillRect(0, 0, w, hh);
-    const rows = g.profile.slice().sort((a, b) => b.price - a.price); if (!rows.length) return;
-    const max = Math.max(1, ...rows.map(r => Math.abs(r.net))), rowH = Math.max(2, (hh - 20) / rows.length), mid = w / 2;
+  function drawProfile(input: Row[], w: string, mode: string, expiries: string[], s: MarketStore | null, chainSpot: number | null) {
+    const width = canvas.clientWidth, hh = canvas.clientHeight; if (!width || !hh) return;
+    const dpr = (doc.defaultView || window).devicePixelRatio || 1; canvas.width = width * dpr; canvas.height = hh * dpr;
+    const c = canvas.getContext('2d')!, t = theme(); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.fillStyle = t.chartBg; c.fillRect(0, 0, width, hh);
+    const rows = input.slice().sort((a, b) => b.price - a.price); if (!rows.length) return;
+    const top0 = mode === 'expiry' ? 22 : 10, rowH = Math.max(2, (hh - top0 - 10) / rows.length);
     c.font = '10px "Segoe UI", system-ui, sans-serif'; c.textBaseline = 'middle';
-    rows.forEach((r, i) => {
-      const y = 10 + i * rowH, len = (w / 2 - 50) * Math.abs(r.net) / max;
-      c.fillStyle = r.net >= 0 ? rgba(t.candleUp, 0.8) : rgba(t.candleDown, 0.85); c.fillRect(r.net >= 0 ? mid : mid - len, y, len, Math.max(1, rowH - 1));
-      if (rowH >= 9) { c.fillStyle = t.textDim; c.fillText(Number(r.strike.toFixed(4)).toString(), 2, y + rowH / 2); }
-    });
-    c.fillStyle = rgba(t.textDim, 0.6); c.fillRect(mid, 0, 1, hh);
-    const last = s?.last != null && s.inst ? s.last * s.inst.tickSize : null;
-    if (last != null) {
+    const up = rgba(t.candleUp, 0.8), down = rgba(t.candleDown, 0.85);
+    if (mode === 'expiry') {
+      const max = Math.max(1e-12, ...rows.map(r => r.total)), x0 = 46, span = width - x0 - 4;
+      expiries.forEach((e, i) => { c.fillStyle = EXP_COLOURS[i % EXP_COLOURS.length]; c.fillRect(4 + i * 74, 6, 8, 8); c.fillStyle = t.textDim; c.fillText(e.slice(5), 15 + i * 74, 10); });
+      rows.forEach((r, i) => { let x = x0; const y = top0 + i * rowH; expiries.forEach((e, k) => { const len = span * (r.byExpiry[e] || 0) / max; c.fillStyle = EXP_COLOURS[k % EXP_COLOURS.length]; c.fillRect(x, y, len, Math.max(1, rowH - 1)); x += len; }); });
+    } else if (mode === 'callput') {
+      const mid = width / 2, max = Math.max(1e-12, ...rows.map(r => Math.max(Math.abs(r.call), Math.abs(r.put))));
+      rows.forEach((r, i) => { const y = top0 + i * rowH, lc = (width / 2 - 50) * Math.abs(r.call) / max, lp = (width / 2 - 50) * Math.abs(r.put) / max; c.fillStyle = up; c.fillRect(mid, y, lc, Math.max(1, rowH - 1)); c.fillStyle = down; c.fillRect(mid - lp, y, lp, Math.max(1, rowH - 1)); });
+      c.fillStyle = rgba(t.textDim, 0.6); c.fillRect(mid, 0, 1, hh);
+    } else {
+      const mid = width / 2, max = Math.max(1e-12, ...rows.map(r => Math.abs(r.net)));
+      rows.forEach((r, i) => { const y = top0 + i * rowH, len = (width / 2 - 50) * Math.abs(r.net) / max; c.fillStyle = r.net >= 0 ? up : down; c.fillRect(r.net >= 0 ? mid : mid - len, y, len, Math.max(1, rowH - 1)); });
+      c.fillStyle = rgba(t.textDim, 0.6); c.fillRect(mid, 0, 1, hh);
+    }
+    if (rowH >= 9) rows.forEach((r, i) => { c.fillStyle = t.textDim; c.fillText(Number(r.strike.toFixed(4)).toString(), 2, top0 + i * rowH + rowH / 2); });
+    void w;
+    const lastPx = asOf.value === 'live' && s?.last != null && s.inst ? s.last * s.inst.tickSize : chainSpot;
+    if (lastPx != null) {
       const top = rows[0].price, bottom = rows[rows.length - 1].price;
-      if (last <= top && last >= bottom && top > bottom) { const y = 10 + (top - last) / (top - bottom) * (rows.length - 1) * rowH + rowH / 2; c.strokeStyle = t.lastPrice; c.setLineDash([3, 3]); c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); c.setLineDash([]); }
+      if (lastPx <= top && lastPx >= bottom && top > bottom) { const y = top0 + (top - lastPx) / (top - bottom) * (rows.length - 1) * rowH + rowH / 2; c.strokeStyle = t.lastPrice; c.setLineDash([3, 3]); c.beginPath(); c.moveTo(0, y); c.lineTo(width, y); c.stroke(); c.setLineDash([]); }
     }
   }
-  return { element: root, kind: 'gamma', state: () => ({ ...state, marketId: binding.id, link: binding.link, mode: mode.value }), dispose: () => { stop(); off(); release?.(); binding.dispose(); }, setMarket: binding.setMarket, retarget: binding.retarget };
+  return { element: root, kind: 'gamma', state: () => ({ ...state, marketId: binding.id, link: binding.link, mode: mode.value, weight: weight.value, split: split.value, expiry: expiry.value, range: range.value, units: units.value, sign: sign.value }), dispose: () => { stop(); off(); release?.(); binding.dispose(); }, setMarket: binding.setMarket, retarget: binding.retarget };
 }
-function fmtBig(v: number) { const a = Math.abs(v); return (v < 0 ? '−' : '') + (a >= 1e12 ? (a / 1e12).toFixed(2) + 'T' : a >= 1e9 ? (a / 1e9).toFixed(2) + 'B' : a >= 1e6 ? (a / 1e6).toFixed(2) + 'M' : a.toFixed(0)); }
+function fmtBig(v: number) { const a = Math.abs(v); return (v < 0 ? '−' : '') + (a >= 1e12 ? (a / 1e12).toFixed(2) + 'T' : a >= 1e9 ? (a / 1e9).toFixed(2) + 'B' : a >= 1e6 ? (a / 1e6).toFixed(2) + 'M' : a >= 1e3 ? (a / 1e3).toFixed(1) + 'K' : a.toFixed(a >= 10 ? 0 : 2)); }
