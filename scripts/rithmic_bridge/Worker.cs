@@ -28,6 +28,12 @@ namespace TradeDesk.RithmicBridge {
         bool Active(string exchange, string symbol) { lock (Gate) return Subs.ContainsKey(Key(exchange, symbol)); }
         internal void Stop(string reason) { lock (Gate) { if (StopReason == null) StopReason = reason; } }
         internal void Status(string state, string reason, string detail) { Out.Control(new Line("S").Str(state).Str(reason).Str(detail).ToString()); }
+        // An SDK alert's own text and code ride with the status (docs/LIVE_PROTOCOL.md "S"): the text is cleaned and
+        // bounded (AlertText.Clean) and the login name, if the SDK repeats it, is replaced; the code is AlertInfo.RpCode.
+        internal string Redact;
+        internal void Status(string state, string reason, string detail, AlertInfo x) {
+            Out.Control(new Line("S").Str(state).Str(reason).Str(detail).Str(AlertText.Clean(x.Message, Redact)).Int(x.RpCode).ToString());
+        }
         static string Cb(CallbackType t) { return t == CallbackType.Image ? "I" : t == CallbackType.History ? "H" : "U"; }
         static long ReqId(object context) { var c = context as Ctx; return c == null ? 0 : c.Id; }
         static string Upd(UpdateType t) {
@@ -46,11 +52,11 @@ namespace TradeDesk.RithmicBridge {
                     if (md) { Md = false; Interlocked.Exchange(ref LastMdLoss, Stopwatch.GetTimestamp()); Status("reconnecting", "disconnect", "market-data"); }
                     if (ih) { Ih = false; Status("reconnecting", "disconnect", "history"); }
                     break;
-                case AlertType.QuietHeartbeat: Status("degraded", "quiet-heartbeat", md ? "market-data" : ih ? "history" : "other"); break;
+                case AlertType.QuietHeartbeat: Status("degraded", "quiet-heartbeat", md ? "market-data" : ih ? "history" : "other", x); break;
                 case AlertType.ForcedLogout: Stop("forced-logout"); break;
                 case AlertType.LoginFailed: Stop("login-rejected"); break;
                 case AlertType.ShutdownSignal: Stop("shutdown-signal"); break;
-                case AlertType.ServiceError: Status("degraded", "service-error", md ? "market-data" : ih ? "history" : "other"); break;
+                case AlertType.ServiceError: Status("degraded", "service-error", md ? "market-data" : ih ? "history" : "other", x); break;
             }
         }
         public override void Aggregator(AggregatorInfo x) { lock (Gate) AggregatorCode = x.RpCode; Out.Control(new Line("AGG").Int(x.RpCode).ToString()); }
@@ -222,7 +228,7 @@ namespace TradeDesk.RithmicBridge {
         public const int HeartbeatSeconds = 20, LoginSeconds = 30, ReloginGraceSeconds = 180;
         public static int Run(BridgeConfig config, string user, string password, long epoch, string md, string ih) {
             var output = new OutputPump(Console.OpenStandardOutput());
-            var c = new Callbacks(output);
+            var c = new Callbacks(output) { Redact = user };
             var commands = new BlockingCollection<Command>(new ConcurrentQueue<Command>(), 10000);
             long lastHeartbeat = Stopwatch.GetTimestamp();
             var reader = new Thread(delegate() {

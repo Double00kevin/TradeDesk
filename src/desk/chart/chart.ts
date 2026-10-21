@@ -1094,7 +1094,13 @@ export class Chart {
       this.layoutGeom.push({ id: q.id, i: q.i, x0, x1: x0 + sw, w: sw, set });
       out.push({ id: q.id, i: q.i, x0, x1: x0 + sw });
     });
-    if (hidden) { ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.fillText('‹' + hidden, r.x + 2, 22); }
+    // "‹N" at the column's bottom-left on its own background: the chart's OHLC / time readout runs along the top and,
+    // in a narrow window, over this column (October 18 acceptance).
+    if (hidden) {
+      const text = '‹' + hidden; ctx.font = FONT_SMALL; const w = ctx.measureText(text).width + 4;
+      ctx.fillStyle = rgba(t.chartBg, 0.85); ctx.fillRect(r.x + 1, r.h - 15, w, 13);
+      ctx.fillStyle = t.textDim; ctx.textBaseline = 'alphabetic'; ctx.fillText(text, r.x + 3, r.h - 5);
+    }
     this.canvas.dataset.vplayColumn = JSON.stringify({ slices: out, hidden }); // inspection hook (tests, browser checks)
   }
   /** Colors for a study's outputs: the chosen color for the first, then theme study colors. */
@@ -1176,12 +1182,15 @@ export class Chart {
     ctx.fillText(specLabel(this.config.spec) + ' · ' + (this.config.timeZone === 'exchange' ? this.store!.inst.exchange + ' time' : this.config.timeZone), L.plot.w + 4, L.time.y + L.time.h / 2);
     ctx.textBaseline = 'alphabetic';
   }
+  /** A lower pane's axis column, cleared before its value labels: scrolled back, the bar right of the plot's edge
+   *  (visibleRange keeps one beyond it) would otherwise paint into it — the same rule as the statistics grid. */
+  private clearPaneAxis(r: Rect) { this.ctx.fillStyle = theme().chartBg; this.ctx.fillRect(r.x + r.w + 1, r.y + 1, AXIS_W - 1, r.h - 1); }
   private drawPane(r: Rect, study: string, a: number, b: number) {
     const ctx = this.ctx, t = theme(); ctx.save(); ctx.beginPath(); ctx.rect(r.x, r.y, r.w + AXIS_W, r.h); ctx.clip();
     ctx.fillStyle = t.chartBg; ctx.fillRect(r.x, r.y, r.w + AXIS_W, r.h);
     if (study.startsWith('study:')) {
       const st = this.config.studies.find(x => x.id === study.slice(6));
-      if (st?.type === 'deepdelta') this.drawDeepDeltaPane(r, st, a, b); else this.drawLibPane(r, study.slice(6), a, b);
+      if (st?.type === 'deepdelta') { this.drawDeepDeltaPane(r, st, a, b); this.clearPaneAxis(r); } else this.drawLibPane(r, study.slice(6), a, b);
       ctx.restore(); ctx.textBaseline = 'alphabetic'; return;
     }
     let values: number[] = [], colors: string[] = [], line: ({ open: number; close: number; high: number; low: number } | null)[] | null = null;
@@ -1204,7 +1213,7 @@ export class Chart {
       values.forEach((v, k) => { ctx.fillStyle = colors[k]; const y = yOf(v); ctx.fillRect(Math.round(this.x(a + k) - bw / 2), Math.min(y, zero), bw, Math.max(1, Math.abs(zero - y))); });
     }
     ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.textBaseline = 'top'; ctx.fillText(PANE_LABELS[study] || study, 4, r.y + 3);
-    ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(formatVolume(Math.round(top)), r.w + 6, r.y + 8); if (min < 0) ctx.fillText(formatVolume(Math.round(min)), r.w + 6, r.y + r.h - 8);
+    this.clearPaneAxis(r); ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(formatVolume(Math.round(top)), r.w + 6, r.y + 8); if (min < 0) ctx.fillText(formatVolume(Math.round(min)), r.w + 6, r.y + r.h - 8);
     void max; ctx.restore(); ctx.textBaseline = 'alphabetic';
   }
   /** A study-library study in its own pane: one line per output (histogram for MACD's and Super Trend Difference's bars), reference levels, auto scale. */
@@ -1271,7 +1280,7 @@ export class Chart {
     // Name, settings and latest values (value labels).
     const latest = outs.map((k: string) => { for (let i = b; i >= a; i--) { const x = v.values[k][i]; if (x != null) return x; } return null; });
     ctx.fillStyle = t.textDim; ctx.fillText(def.label + ' ' + Object.values(v.p).join(' ') + ' · ' + latest.map((x: number | null) => x == null ? '—' : Math.abs(x) >= 1000 ? x.toFixed(0) : x.toFixed(2)).join(' / '), 4, r.y + 3);
-    ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(hi.toFixed(2), r.w + 6, r.y + 8); ctx.fillText(lo.toFixed(2), r.w + 6, r.y + r.h - 8);
+    this.clearPaneAxis(r); ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(hi.toFixed(2), r.w + 6, r.y + 8); ctx.fillText(lo.toFixed(2), r.w + 6, r.y + r.h - 8);
     this.canvas.dataset['pane_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = latest.map((x: number | null) => x == null ? '' : String(x)).join('|'); // inspection hook (browser checks)
     { let at = -1; for (let i = b; i >= a; i--) if (v.values[outs[0]][i] != null) { at = i; break; } this.canvas.dataset['paneAt_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = at < 0 ? '' : String(this.bars[at].start); this.canvas.dataset['paneLast_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = at < 0 ? '' : String(this.bars[at].last); }
   }
@@ -1309,6 +1318,9 @@ export class Chart {
     const stats: Stat[] = []; for (let i = a; i <= b; i++) stats.push(barStats(this.bars[i], this.bars[i].first >= 0 ? s.tape : undefined, { cotFrom: this.config.stats.cotFrom }));
     const inspect: Record<string, (number | null)[]> = {}, flags: Record<string, string[]> = {};
     ctx.font = FONT_SMALL; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+    // The cells are clipped to the plot's width: scrolled back, the bars right of the plot's edge (visibleRange keeps one
+    // beyond it) must not paint over the row labels or into the axis / profile-column area. The labels are drawn after.
+    ctx.save(); ctx.beginPath(); ctx.rect(r.x, r.y, r.w, r.h); ctx.clip();
     rows.forEach((key, j) => {
       const def = STAT_DEFS[key], kind = def?.kind ?? 'count', y = r.y + 1 + j * STAT_ROW;
       const cells = stats.map((st, k) => this.statCell(key, a + k, st)), vals = cells.map(c => c.value);
@@ -1327,8 +1339,10 @@ export class Chart {
         // Data flags: an unresolved correction (this bar, or for session rows also an earlier one of its segment).
         if (c.uncertain) { ctx.fillStyle = t.warn; ctx.fillRect(x + w - 4, y, 4, 4); }
       });
-      ctx.textAlign = 'left'; ctx.fillStyle = t.axisText; ctx.fillText(def?.short ?? key, r.w + 6, y + STAT_ROW / 2); ctx.textAlign = 'center';
     });
+    ctx.restore();
+    ctx.textAlign = 'left'; ctx.fillStyle = t.axisText;
+    rows.forEach((key, j) => ctx.fillText(STAT_DEFS[key]?.short ?? key, r.w + 6, r.y + 1 + j * STAT_ROW + STAT_ROW / 2));
     this.canvas.dataset.stats = JSON.stringify({ from: a, values: inspect, flags }); // inspection hook (tests, browser checks)
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
   }
@@ -1787,8 +1801,10 @@ export class Chart {
         if (set.variant === 'imbalance' && rows) {
           const imb = rowImbalances(rows, set.rowTicks, set.imbRatio, set.imbMin, set.imbStack), n = Math.max(1, set.rowTicks), stacked = (runs: [number, number][]) => runs.some(([lo, hi]) => r.lo >= lo && r.lo <= hi) ? ' (stacked)' : '';
           const below = rows.find(q => q.lo === r.lo - n)?.sell ?? 0, above = rows.find(q => q.lo === r.lo + n)?.buy ?? 0;
-          if (imb.buy.has(r.lo)) extra += '<br>buy imbalance' + stacked(imb.stackedBuy) + ': ask ' + formatVolume(r.buy) + ' ≥ ' + set.imbRatio + ' × bid ' + formatVolume(below) + ' one row below';
-          if (imb.sell.has(r.lo)) extra += '<br>sell imbalance' + stacked(imb.stackedSell) + ': bid ' + formatVolume(r.sell) + ' ≥ ' + set.imbRatio + ' × ask ' + formatVolume(above) + ' one row above';
+          // An empty opposite row is judged by the zero rule (core/orderflow.mjs imbalances, default "minimum": the side
+          // needs minimum × ratio), named as the footprint hover names it.
+          if (imb.buy.has(r.lo)) extra += '<br>buy imbalance' + stacked(imb.stackedBuy) + ': ask ' + formatVolume(r.buy) + ' ≥ ' + set.imbRatio + ' × bid ' + formatVolume(below) + ' one row below' + (below === 0 ? ' (zero: minimum rule)' : '');
+          if (imb.sell.has(r.lo)) extra += '<br>sell imbalance' + stacked(imb.stackedSell) + ': bid ' + formatVolume(r.sell) + ' ≥ ' + set.imbRatio + ' × ask ' + formatVolume(above) + ' one row above' + (above === 0 ? ' (zero: minimum rule)' : '');
           if (!imb.buy.has(r.lo) && !imb.sell.has(r.lo)) extra += '<br>no imbalance (ratio ' + set.imbRatio + ', minimum ' + set.imbMin + ')';
         }
         this.tooltip.innerHTML = `${head}<br><b>${formatTick(inst, r.lo)}${r.hi !== r.lo ? '–' + formatTick(inst, r.hi) : ''}</b>${tag}<br>bid ${formatVolume(r.sell)} · ask ${formatVolume(r.buy)}${r.unknown ? ' · no side ' + formatVolume(r.unknown) : ''} · total ${formatVolume(r.total)} · Δ ${r.delta >= 0 ? '+' : ''}${formatVolume(r.delta)}${extra}`;

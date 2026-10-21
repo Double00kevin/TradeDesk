@@ -26,6 +26,7 @@ import { WindowsCredStore } from './credstore.mjs';
 import { sessionStart } from '../../src/core/session.mjs';
 import { readJournal, saveJournal, saveAnalysis, removeAnalysis } from './journal-store.mjs';
 import { splitKey, decimalsFor } from '../../src/core/instrument.mjs';
+import { sourceAlertText } from '../../src/core/source-status.mjs';
 
 export const FLUSH_MS = 50, HEAT_MS = 250, STATUS_MS = 1000;
 export const CHECKPOINT_BASE_US = 300e6; // replay checkpoints every 5 minutes of replay time (spacing doubles under the memory cap)
@@ -281,10 +282,20 @@ export class DeskService {
     const key = typeof line[1] === 'string' ? line[1] : null; if (!key) return;
     const market = this.markets.get(name + '|' + key);
     if (!market) { if (this.gex.handle(key, line)) this.recorder?.write(name, line); return; }
+    if (type === 'QI') this.bookImageResult(market, line);
     market.apply(line);
     if (type === 'TX' || type === 'TR') this.resnapshot(market); // rows the windows already hold changed
     if (type === 'GAP') void this.recover(name, market);
     this.recorder?.write(name, line);
+  }
+  /**
+   * A market-by-price image (QI) refused by the source — a non-zero rp with no rows — is kept on the live market
+   * (`bookRefused`, the rp) so the DOM can say "price book refused (rp N)" instead of "book empty". An image with
+   * rows, or rp 0, clears it. Live only: the replay engine (replayLine) does not keep it (STATUS#oct18-acceptance).
+   */
+  bookImageResult(market, line) {
+    const rows = (line[4]?.length || 0) + (line[5]?.length || 0), refused = line[2] !== 0 && !rows ? line[2] : null;
+    if (refused !== (market.bookRefused ?? null)) { market.bookRefused = refused; this.resnapshot(market); }
   }
   finish(name, id, value, rp) {
     const pending = this.requests.get(name + ':' + id); if (!pending) return;
@@ -300,8 +311,12 @@ export class DeskService {
     });
   }
   sourceState(name, line) {
-    const [, state, reason, detail] = line;
-    this.sourceStatus[name] = { ...this.sourceStatus[name], state, reason, detail, since: Date.now() };
+    // An SDK alert's own text and code (Rithmic bridge "S" fields 4 and 5: service-error, quiet-heartbeat) stay with
+    // this status until the next one; they are shown on the source chip and in the connection dialog, and logged.
+    const [, state, reason, detail, message = null, code = null] = line, before = this.sourceStatus[name];
+    this.sourceStatus[name] = { ...before, state, reason, detail, message, code, since: Date.now() };
+    if ((message != null || code != null) && (before?.message !== message || before?.code !== code || before?.reason !== reason))
+      console.log('[desk] ' + name + ' ' + state + ' — ' + reason + (detail ? ' (' + detail + ')' : '') + ': ' + sourceAlertText({ message, code }));
     // The source can take subscriptions while connected or degraded (a service-error alert while logged
     // in). After a relogin every instrument is re-sent (the bridge keeps its own subscriptions and
     // back-fills from the last trade); otherwise instruments not subscribed yet are subscribed now —
@@ -320,7 +335,7 @@ export class DeskService {
       const ended = state !== 'reconnecting' || !this.sources.get(name)?.child;
       for (const m of this.markets.values()) {
         if (m.source !== name || String(m.id).startsWith('replay-')) continue; // replay markets are not this source's live markets
-        m.book.state = 'empty'; m.mbo.state = 'empty';
+        m.book.state = 'empty'; m.mbo.state = 'empty'; if (ended) m.bookRefused = null; // a new process asks for the book again
         if (ended && m.subscribed) { m.subscribed = false; m.subscription = { state: 'waiting', reason: name + ' ' + state }; }
         this.resnapshot(m);
       }
@@ -552,7 +567,7 @@ export class DeskService {
    * the message carries was available at that position. Live markets: nothing.
    */
   availability(market) { return market.replayPosition ? { at: market.replayPosition() } : {}; }
-  snapshotMessage(market, id = market.id) { return { t: 'snapshot', id, source: market.source, ...market.snapshot(), ...this.availability(market) }; }
+  snapshotMessage(market, id = market.id) { return { t: 'snapshot', id, source: market.source, ...market.snapshot(), bookRefused: market.bookRefused ?? null, ...this.availability(market) }; }
   resnapshot(market) {
     for (const c of this.watchers.get(market.id) || []) c.stale.add(market.id);
   }

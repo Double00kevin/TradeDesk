@@ -81,6 +81,31 @@ namespace TradeDesk.RithmicBridge {
         public override string ToString() { sb.Append(']'); string text = sb.ToString(); sb.Length--; return text; }
     }
 
+    // An SDK alert's free text for the status line: control characters become spaces, runs of spaces collapse, the
+    // login name (if the SDK repeats it) is replaced by "<user>", and the result is cut to Max characters (U+2026 marks a
+    // cut). Empty text is null. The text is the SDK's own and is shown as such; it is never parsed for meaning.
+    public static class AlertText {
+        public const int Max = 240;
+        public static string Clean(string text, string redact) {
+            if (string.IsNullOrEmpty(text)) return null;
+            if (text.Length > 4 * Max) text = text.Substring(0, 4 * Max);
+            if (!string.IsNullOrEmpty(redact) && redact.Length >= 2) {
+                var sb0 = new StringBuilder(text.Length); int at = 0, hit;
+                while ((hit = text.IndexOf(redact, at, StringComparison.OrdinalIgnoreCase)) >= 0) { sb0.Append(text, at, hit - at).Append("<user>"); at = hit + redact.Length; }
+                text = sb0.Append(text, at, text.Length - at).ToString();
+            }
+            var sb = new StringBuilder(Math.Min(text.Length, Max + 1)); bool space = false;
+            foreach (char ch in text) {
+                char c = char.IsControl(ch) || char.IsWhiteSpace(ch) ? ' ' : ch;
+                if (c == ' ') { if (space || sb.Length == 0) continue; space = true; } else space = false;
+                sb.Append(c);
+            }
+            string clean = sb.ToString().TrimEnd();
+            if (clean.Length == 0) return null;
+            return clean.Length <= Max ? clean : clean.Substring(0, Max - 1) + "\u2026";
+        }
+    }
+
     public static class Clock {
         static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         public static long NowUs() { return (DateTime.UtcNow - Epoch).Ticks / 10; }
