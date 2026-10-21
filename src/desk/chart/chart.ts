@@ -4,6 +4,7 @@
 
 import { Bar, BarBuilder, historyBars, periodHistoryBars, joinPeriodBars, overshoot, readSpec, isIntraday, specLabel } from '../bars';
 import { barState, progressText, prevSessionClose, candleTone, volumeWidths, exchangeDate } from './series';
+import { inspectBar, inspectionHtml, type BarInspection, type StudyAt } from './inspect';
 import { pointsNeeded, channelLine, lineTickAt, fibRetracement, fibProjection, fanRays, rewardRisk, firstTouch, boxProfile, type Pt } from './drawings';
 import type { MarketStore, GexResult } from '../store';
 import { HeatCursor } from '../../core/heatmap.mjs';
@@ -19,7 +20,7 @@ import { tpoLoadedFrom, tpoLevels, type TpoLevels, tpoIb, tpoNakedPocs, lastObse
 import { profileLayout, datesLayout, rangesLayout, swingsLayout, barsProfile, variantRows, variantValue, variantMax, readLayoutSettings, layoutDigest, layoutLevels, rowRatio, rowImbalances, type DrawnProfile, type VariantRow, type LayoutNote, type LayoutSettings, type ProfileLevels } from '../profiles';
 import { sessionLevels, nakedLevels, volumeNodes, readLevelSettings, type LevelsCache, type NakedKind, type LevelNote } from '../levels';
 import { computeIb, ibDigest, readIbSettings, parseIbMultiples, ibExtensions, ibExtensionsDigest, type IbResult } from '../ib';
-import type { ChartConfig, Drawing, DrawingType } from './types';
+import type { ChartConfig, Drawing, DrawingType, StudyConfig } from './types';
 import { frameLoop } from '../frame';
 import { renderInfo, type RenderInfo } from '../render-info';
 import { fitScale, initialManualScale } from './scale';
@@ -40,8 +41,10 @@ type Layout = { width: number; height: number; plot: Rect; axis: Rect; time: Rec
 const AXIS_W = 66, TIME_H = 22, STAT_ROW = 15, FONT = '11px "Segoe UI", system-ui, sans-serif', FONT_SMALL = '10px "Segoe UI", system-ui, sans-serif';
 const PANE_LABELS: Record<string, string> = { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed (updates/s)', spread: 'Spread (ticks, mean per bar)' };
 
+/** A linked crosshair's instrument and price: shown by charts of the same instrument only (docs/CHART.md#inspection). */
+export type CrosshairAt = { key: string; tick: number | null };
 export type DrawingStyle = { name?: string; color?: string; width?: number; dash?: number; fill?: number; textSize?: number; extend?: boolean };
-export type ChartHost = { drawingStyle?: (type: DrawingType) => DrawingStyle | null; requestHistory: (store: MarketStore, days: number, seconds: number, endS: number) => Promise<any[]>; onConfig: (c: ChartConfig) => void; onCrosshair?: (time: number | null) => void; alertLevels?: () => { tick: number; label: string }[]; markers?: () => { time: number; tick: number; side: number; label: string; color?: string }[]; gex?: () => GexResult | null };
+export type ChartHost = { drawingStyle?: (type: DrawingType) => DrawingStyle | null; requestHistory: (store: MarketStore, days: number, seconds: number, endS: number) => Promise<any[]>; onConfig: (c: ChartConfig) => void; onCrosshair?: (time: number | null, at?: CrosshairAt) => void; onInspect?: (info: BarInspection | null) => void; alertLevels?: () => { tick: number; label: string }[]; markers?: () => { time: number; tick: number; side: number; label: string; color?: string }[]; gex?: () => GexResult | null };
 
 /** Where the TPO column's parts were last drawn: the newest slice's split / combined areas and every slice (scope "multiple"). */
 type TpoGeom = {
@@ -78,7 +81,35 @@ export class Chart {
   private tpoSplitCache = new WeakMap<TpoResult, TpoSplitColumn[]>();
   crosshairTime: number | null = null;
   /** Time (µs) shown by another chart in the same link group; drawn as a vertical line when this chart is not hovered. */
-  private linkedTime: number | null = null; private emittedTime: number | null = null;
+  private linkedTime: number | null = null; private emittedTime: number | null = null; private emittedTick: number | null = null; private linkedTick: number | null = null; private inspectedIndex = -1;
+  /** The inspection record of bar i (docs/CHART.md#inspection; ./inspect.ts). */
+  inspect(i: number): BarInspection | null {
+    const s = this.store, bar = this.bars[i]; if (!s || !bar) return null;
+    const spec = this.config.spec, state = barState(spec, this.bars, i, this.clock(), String(s.inst.exchange || 'CME'));
+    const duration = bar.history ? null : spec.kind === 'time' ? this.barDuration(i) : bar.trades ? bar.end - bar.start : null;
+    return inspectBar({ bar, index: i, market: s.id.split('|')[1] || s.id, spec: specLabel(spec), state, tape: s.tape, tickSize: s.inst.tickSize, decimals: s.inst.priceDecimals ?? 2, replayClockUs: s.replayAt?.clockUs ?? null,
+      durationUs: duration, studies: this.studiesAt(i), threshold: typeof this.config.bubbles.threshold === 'number' ? this.config.bubbles.threshold : null, periodBars: spec.kind === 'period' });
+  }
+  /** The chart's line-study values at bar i: moving averages and VWAPs as prices, library studies in their display units. */
+  studiesAt(i: number): StudyAt[] {
+    const vals = this.studyValues(), out: StudyAt[] = [], at = (a: any) => Array.isArray(a) && a[i] != null && Number.isFinite(a[i]) ? a[i] : null;
+    for (const st of this.config.studies) {
+      if (!st.enabled) continue; const v = vals[st.id]; if (!v) continue;
+      if (st.type === 'ema' || st.type === 'sma') out.push({ label: st.type.toUpperCase() + ' ' + (st.settings.length || (st.type === 'ema' ? 20 : 50)), values: [['', at(v)]], unit: 'price' });
+      else if ((st.type === 'vwap' || st.type === 'vwapx') && v.mid) out.push({ label: st.type === 'vwap' ? 'VWAP' : 'VWAP (' + (st.settings.mode || 'custom') + ')', values: [['', at(v.mid)], ...(v.upper || []).map((u: any, j: number) => ['+' + (j + 1), at(u)] as [string, number | null]), ...(v.lower || []).map((l: any, j: number) => ['−' + (j + 1), at(l)] as [string, number | null])], unit: 'price' });
+      else if (st.type.startsWith('lib:') && v.values && v.def) {
+        const shown = libDisplayValues(st.type, st.settings, v.values, this.store?.inst.tickSize || 1).values;
+        out.push({ label: v.def.label, values: Object.keys(shown).map(k => [k, at(shown[k])] as [string, number | null]), unit: 'none' });
+      }
+    }
+    return out;
+  }
+  private showHoverDetail(i: number, x: number, y: number) {
+    const info = this.inspect(i); if (!info) return; const L = this.layout;
+    this.tooltip.innerHTML = inspectionHtml(info, us => this.timeLabel(us, 1)); this.tooltip.dataset.detail = String(i);
+    this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.min(x + 14, L.width - 280) + 'px'; this.tooltip.style.top = Math.max(0, y - 120) + 'px';
+  }
+  instKey() { const i = this.store?.inst; return i ? String(i.key || i.exchange + ':' + i.symbol) : ''; }
 
   constructor(public root: HTMLElement, public config: ChartConfig, private host: ChartHost) {
     // A caller's older config may lack the newer footprint / reset fields: take their defaults (the chart panel reports problems).
@@ -397,6 +428,43 @@ export class Chart {
       const yo = this.y(bar.open + (up ? -0.5 : 0.5)), yc = this.y(bar.close + (up ? 0.5 : -0.5));
       ctx.fillStyle = tone[1];
       ctx.fillRect(Math.round(x - bw / 2), Math.min(yo, yc), Math.max(1, Math.round(bw)), Math.max(1, Math.abs(yc - yo)));
+    }
+  }
+  /**
+   * Higher-timeframe candles (docs/CHART.md#inspection F07.06): boxes or vertical candles from the chart's own bars, the newest
+   * N, the previous completed candle's values extended, and the forming candle dashed and labelled (bars so far only).
+   */
+  private drawHtf(st: StudyConfig, all: { start: number; first: number; last: number; open: number; high: number; low: number; close: number }[], a: number, b: number) {
+    const ctx = this.ctx, t = theme(), set = st.settings, sec = Number(set.seconds) || 3600, n = all.length;
+    const formingOf = (box: typeof all[number], k: number) => k === n - 1 && (sec >= 86400 ? this.sessionOf(this.clock()) * 1000 <= box.start : this.clock() < box.start + sec * 1e6);
+    const shown = set.limit > 0 ? all.slice(Math.max(0, n - set.limit)) : all, off = n - shown.length;
+    this.canvas.dataset['htf_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = JSON.stringify(shown.map((x, k) => [x.start, x.open, x.high, x.low, x.close, formingOf(x, k + off)])); // inspection hook
+    shown.forEach((box, k) => {
+      if (box.last < a || box.first > b) return;
+      const forming = formingOf(box, k + off), x0 = this.x(box.first) - this.view.spacing / 2, x1 = this.x(box.last) + this.view.spacing / 2, up = box.close >= box.open, color = up ? t.candleUp : t.candleDown;
+      ctx.lineWidth = 1; ctx.setLineDash(forming ? [2, 3] : [4, 3]);
+      if (set.mode === 'vertical') {
+        ctx.strokeStyle = rgba(t.textDim, 0.5); ctx.beginPath(); ctx.moveTo(Math.round(x0) + 0.5, 0); ctx.lineTo(Math.round(x0) + 0.5, this.layout.plot.h); ctx.stroke(); ctx.setLineDash(forming ? [2, 3] : []);
+        const cx = (x0 + x1) / 2, w = Math.max(3, (x1 - x0) * 0.6);
+        ctx.strokeStyle = rgba(color, 0.8); ctx.beginPath(); ctx.moveTo(cx, this.y(box.high + 0.5)); ctx.lineTo(cx, this.y(box.low - 0.5)); ctx.stroke();
+        ctx.fillStyle = rgba(color, forming ? 0.12 : 0.22); const yb = this.y(Math.max(box.open, box.close) + 0.5); ctx.fillRect(cx - w / 2, yb, w, Math.abs(this.y(box.open) - this.y(box.close)) + this.view.tickPx); ctx.strokeRect(cx - w / 2, yb, w, Math.abs(this.y(box.open) - this.y(box.close)) + this.view.tickPx);
+      } else {
+        ctx.strokeStyle = rgba(color, forming ? 0.45 : 0.7);
+        ctx.strokeRect(x0 + 0.5, this.y(box.high + 0.5), x1 - x0, this.y(box.low - 0.5) - this.y(box.high + 0.5));
+        ctx.fillStyle = rgba(color, 0.05); ctx.fillRect(x0, this.y(Math.max(box.open, box.close) + 0.5), x1 - x0, Math.abs(this.y(box.open) - this.y(box.close)) + this.view.tickPx);
+      }
+      ctx.setLineDash([]);
+      if (forming) { ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.fillText('forming', x0 + 3, this.y(box.high + 0.5) - 3); }
+    });
+    // The previous completed candle's open / high / low / close across the current (newest) period.
+    if (set.extendPrior && n >= 2) {
+      const prev = all[n - 2], cur = all[n - 1], x0 = this.x(cur.first) - this.view.spacing / 2, W = this.layout.plot.w, inst = this.store!.inst;
+      ctx.setLineDash([6, 4]); ctx.font = FONT_SMALL;
+      for (const [label, tick] of [['pO', prev.open], ['pH', prev.high], ['pL', prev.low], ['pC', prev.close]] as [string, number][]) {
+        const y = Math.round(this.y(tick)) + 0.5; ctx.strokeStyle = rgba(t.textDim, 0.7); ctx.beginPath(); ctx.moveTo(Math.max(0, x0), y); ctx.lineTo(W, y); ctx.stroke();
+        ctx.fillStyle = t.textDim; ctx.fillText(label + ' ' + formatTick(inst, tick), W - 70, y - 2);
+      }
+      ctx.setLineDash([]);
     }
   }
   /** Point and figure columns: an X (up) or O (down) per box from the column's low to its high (docs/CHART.md#bars). */
@@ -877,16 +945,7 @@ export class Chart {
         }
       }
       if ((st.type === 'ema' || st.type === 'sma') && layer === 'over' && v) this.line(v, a, b, st.settings.color || (st.type === 'ema' ? t.studyA : t.studyB), 1.3);
-      if (st.type === 'htf' && layer === 'under' && v) {
-        for (const box of v) {
-          if (box.last < a || box.first > b) continue;
-          const x0 = this.x(box.first) - this.view.spacing / 2, x1 = this.x(box.last) + this.view.spacing / 2, up = box.close >= box.open;
-          ctx.strokeStyle = rgba(up ? t.candleUp : t.candleDown, 0.7); ctx.setLineDash([4, 3]); ctx.lineWidth = 1;
-          ctx.strokeRect(x0 + 0.5, this.y(box.high + 0.5), x1 - x0, this.y(box.low - 0.5) - this.y(box.high + 0.5));
-          ctx.fillStyle = rgba(up ? t.candleUp : t.candleDown, 0.05); ctx.fillRect(x0, this.y(Math.max(box.open, box.close) + 0.5), x1 - x0, Math.abs(this.y(box.open) - this.y(box.close)) + this.view.tickPx);
-          ctx.setLineDash([]);
-        }
-      }
+      if (st.type === 'htf' && layer === 'under' && v) this.drawHtf(st, v, a, b);
       if (st.type === 'ib' && layer === 'over' && v) {
         const r: IbResult | null = v.result, key = 'ib_' + st.id.replace(/[^a-zA-Z0-9]/g, '_');
         this.canvas.dataset[key] = JSON.stringify({ ...ibDigest(r), problems: v.problems, extensions: v.extensions && ibExtensionsDigest(v.extensions) }); // inspection hook (tests, browser checks)
@@ -1824,12 +1883,24 @@ export class Chart {
   }
   /** Linked crosshair: a vertical line and time label where a linked chart's cursor is (time only; prices differ between instruments). */
   private drawLinkedTime(time: number) {
-    const ctx = this.octx, t = theme(), L = this.layout!; const x = this.xForTime(time);
-    if (!(x >= 0 && x <= L.plot.w)) return;
+    const ctx = this.octx, t = theme(), L = this.layout!;
+    // Outside this chart's bars: said, not placed on the nearest bar (docs/CHART.md#inspection).
+    const n = this.bars.length, inside = n > 0 && time >= this.bars[0].start && time < this.bars[n - 1].start + this.barDuration(n - 1);
+    if (!inside) {
+      this.overlay.dataset.linkedX = 'none';
+      ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.textBaseline = 'top'; ctx.fillText('linked ' + this.timeLabel(time, 1) + ': no bar at this time', 6, L.plot.h - 16); ctx.textBaseline = 'alphabetic';
+      return;
+    }
+    const x = this.xForTime(time);
+    if (!(x >= 0 && x <= L.plot.w)) { this.overlay.dataset.linkedX = ''; return; }
     this.overlay.dataset.linkedX = String(Math.round(x)); // inspection hook: where the linked line was drawn (CSS px)
-    ctx.strokeStyle = t.crosshair; ctx.lineWidth = 1; ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.moveTo(Math.round(x) + 0.5, 0); ctx.lineTo(Math.round(x) + 0.5, L.time.y); ctx.stroke(); ctx.setLineDash([]);
+    ctx.strokeStyle = t.crosshair; ctx.lineWidth = 1; ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.moveTo(Math.round(x) + 0.5, 0); ctx.lineTo(Math.round(x) + 0.5, L.time.y);
+    if (this.linkedTick != null) { const y = Math.round(this.y(this.linkedTick)) + 0.5; if (y >= 0 && y <= L.plot.h) { ctx.moveTo(0, y); ctx.lineTo(L.plot.w, y); } }
+    ctx.stroke(); ctx.setLineDash([]);
     ctx.font = FONT; ctx.textBaseline = 'middle'; const label = this.timeLabel(time, 1), w = ctx.measureText(label).width + 10;
-    ctx.fillStyle = rgba(t.crosshair, 0.7); ctx.fillRect(x - w / 2, L.time.y + 2, w, L.time.h - 4); ctx.fillStyle = t.chartBg; ctx.textAlign = 'center'; ctx.fillText(label, x, L.time.y + L.time.h / 2); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = rgba(t.crosshair, 0.7); ctx.fillRect(x - w / 2, L.time.y + 2, w, L.time.h - 4); ctx.fillStyle = t.chartBg; ctx.textAlign = 'center'; ctx.fillText(label, x, L.time.y + L.time.h / 2); ctx.textAlign = 'left';
+    if (this.linkedTick != null) { const y = this.y(this.linkedTick); if (y >= 0 && y <= L.plot.h) { ctx.fillStyle = rgba(t.crosshair, 0.7); ctx.fillRect(L.axis.x + 1, y - 8, L.axis.w - 2, 16); ctx.fillStyle = t.chartBg; ctx.fillText(formatTick(this.store!.inst, this.linkedTick), L.axis.x + 6, y); } }
+    ctx.textBaseline = 'alphabetic';
   }
   private renderOverlay() {
     const ctx = this.octx, t = theme(), L = this.layout; if (!L) return;
@@ -1837,12 +1908,13 @@ export class Chart {
     this.tooltip.style.display = 'none'; this.tooltip.dataset.tpoPeriod = '';
     if (this.zoomBox) { const z = this.zoomBox; ctx.strokeStyle = t.crosshair; ctx.setLineDash([4, 3]); ctx.strokeRect(Math.min(z.x0, z.x1), Math.min(z.y0, z.y1), Math.abs(z.x1 - z.x0), Math.abs(z.y1 - z.y0)); ctx.setLineDash([]); }
     if (!this.hover || !this.store?.ready) {
-      if (this.emittedTime !== null) { this.emittedTime = null; this.overlay.dataset.crosshairTime = ''; this.host.onCrosshair?.(null); }
+      if (this.emittedTime !== null) { this.emittedTime = null; this.emittedTick = null; this.overlay.dataset.crosshairTime = ''; this.host.onCrosshair?.(null); }
+      if (this.inspectedIndex !== -1) { this.inspectedIndex = -1; this.host.onInspect?.(null); }
       this.overlay.dataset.linkedX = '';
       if (this.linkedTime !== null && this.store?.ready) this.drawLinkedTime(this.linkedTime);
       return;
     }
-    const { x, y } = this.hover; const inst = this.store.inst;
+    const { x, y } = this.hover; const inst = this.store.inst; let detailAt = -1;
     ctx.strokeStyle = t.crosshair; ctx.lineWidth = 1; ctx.setLineDash([3, 3]); ctx.beginPath();
     if (x < L.plot.w) { ctx.moveTo(Math.round(x) + 0.5, 0); ctx.lineTo(Math.round(x) + 0.5, L.time.y); }
     if (y < L.plot.h) { ctx.moveTo(0, Math.round(y) + 0.5); ctx.lineTo(L.plot.w, Math.round(y) + 0.5); }
@@ -1852,7 +1924,12 @@ export class Chart {
     if (x < L.plot.w) {
       const time = this.timeForX(x), label = this.timeLabel(time, 1); const w = ctx.measureText(label).width + 10;
       ctx.fillStyle = t.crosshair; ctx.fillRect(x - w / 2, L.time.y + 2, w, L.time.h - 4); ctx.fillStyle = t.chartBg; ctx.textAlign = 'center'; ctx.fillText(label, x, L.time.y + L.time.h / 2); ctx.textAlign = 'left';
-      this.crosshairTime = time; if (time !== this.emittedTime) { this.emittedTime = time; this.overlay.dataset.crosshairTime = String(time); this.host.onCrosshair?.(time); }
+      const tick = y < L.plot.h ? Math.round(this.tickAt(y)) : null;
+      this.crosshairTime = time; if (time !== this.emittedTime || tick !== this.emittedTick) { this.emittedTime = time; this.emittedTick = tick; this.overlay.dataset.crosshairTime = String(time); this.host.onCrosshair?.(time, { key: this.instKey(), tick }); }
+      // Detached inspection (Inspector panel) and the hover details (docs/CHART.md#inspection).
+      const i = Math.max(0, Math.min(this.bars.length - 1, this.indexAt(x)));
+      if (i !== this.inspectedIndex) { this.inspectedIndex = i; this.host.onInspect?.(this.inspect(i)); }
+      detailAt = y < L.plot.h ? i : -1;
     }
     ctx.textBaseline = 'alphabetic';
     // TPO column: the price's periods (letter, cycle, start time) — period identity on demand.
@@ -1949,6 +2026,8 @@ export class Chart {
         this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.min(x + 14, L.width - 150) + 'px'; this.tooltip.style.top = Math.max(0, y - 50) + 'px';
       }
     }
+    // Bar details on hover (docs/CHART.md#inspection): only where no other hover text is shown.
+    if (this.config.hoverDetail && detailAt >= 0 && this.tooltip.style.display === 'none') this.showHoverDetail(detailAt, x, y);
   }
   private updateReadout() {
     const s = this.store; if (!s?.ready) { this.readout.textContent = ''; return; }
@@ -2217,7 +2296,9 @@ export class Chart {
   /** Fit the footprint: wide bars and readable rows. */
   fitFootprint() { this.view.spacing = 96; this.view.rightIndex = this.bars.length - 1 + this.marginBars(); this.view.follow = true; this.dirty = true; }
   scrollToLatest() { this.view.follow = true; this.view.rightIndex = this.bars.length - 1 + this.marginBars(); this.dirty = true; }
-  setCrosshairTime(time: number | null) { if (time === this.linkedTime) return; this.linkedTime = time; this.overlay.dataset.linkedTime = time == null ? '' : String(time); this.overlayDirty = true; }
+  setCrosshairTime(time: number | null, at?: CrosshairAt) {
+    const tick = at && at.key === this.instKey() ? at.tick : null; // the price only between charts of the same instrument
+    if (time === this.linkedTime && tick === this.linkedTick) return; this.linkedTime = time; this.linkedTick = tick; this.overlay.dataset.linkedTick = tick == null ? '' : String(tick); this.overlay.dataset.linkedTime = time == null ? '' : String(time); this.overlayDirty = true; }
   /** Change the drawings as one undoable step (dialog edits, context-menu lines, delete-all). */
   editDrawings(next: Drawing[]) { this.pushUndo(); this.config.drawings = next; this.selected = null; this.dirty = true; this.host.onConfig(this.config); }
   undoDrawings() { const prev = this.undo.pop(); if (!prev) return false; this.redo.push(this.config.drawings); this.config.drawings = prev; this.selected = null; this.dirty = true; this.host.onConfig(this.config); return true; }
@@ -2237,6 +2318,7 @@ export function readChartView(c: ChartConfig) {
   c.seriesColor = c.seriesColor === 'delta' ? 'delta' : 'direction';
   c.volumeWidth = c.volumeWidth === true;
   c.historyPrecision = c.historyPrecision === 'tick' ? 'tick' : 'minute';
+  c.hoverDetail = c.hoverDetail === true;
   c.periodDays = Number.isFinite(c.periodDays) ? Math.max(1, Math.min(3650, Math.round(c.periodDays))) : 365;
   return c;
 }

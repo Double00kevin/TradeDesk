@@ -63,6 +63,8 @@ export type ChartConfig = {
   historyPrecision: 'minute' | 'tick';
   /** Day / week / month charts: days of daily history to load. */
   periodDays: number;
+  /** Bar details (values, source, quality, studies, execution) in a hover box over the plot (docs/CHART.md#inspection). */
+  hoverDetail: boolean;
 };
 
 /**
@@ -91,6 +93,6 @@ export function defaultChartConfig(): ChartConfig {
     stats: { enabled: false, rows: ['volume', 'delta', 'deltaPct', 'trades', 'cotHigh', 'cotLow'] },
     autoScale: true, timeZone: 'exchange', historyDays: 3, drawings: [], drawingsByMarket: {}, showGrid: true, rightMargin: 80, sessionMode: 'eth', sessionWindow: defaultResetWindow(),
     gex: { enabled: false, mode: 'auto', concentrations: true, pockets: true, zeroDte: true },
-    seriesColor: 'direction', volumeWidth: false, historyPrecision: 'minute', periodDays: 365,
+    seriesColor: 'direction', volumeWidth: false, historyPrecision: 'minute', periodDays: 365, hoverDetail: false,
   };
 }

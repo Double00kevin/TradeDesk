@@ -127,7 +127,8 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       return r.rows || [];
     },
     onConfig: c => { state.config = c; renderTemplates(); syncGex(); },
-    onCrosshair: time => ctx.setCrosshair(linkGroup, time, onCrosshair),
+    onCrosshair: (time, at) => ctx.setCrosshair(linkGroup, time, onCrosshair, at),
+    onInspect: info => ctx.setInspect(linkGroup, info),
     markers: () => ctx.markersFor(marketId),
     gex: () => (marketId && ctx.stores.gex.get(marketId)) || null,
     alertLevels: () => {
@@ -181,7 +182,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     title((key ? key.split(':')[1] : 'Chart') + ' · ' + specLabel(chart.config.spec) + (chart.config.style === 'footprint' ? ' footprint' : chart.config.style === 'heatmap' ? ' heatmap' : ''));
   }
   const onLink = (id: string) => setMarket(id, false);
-  const onCrosshair = (time: number | null) => chart.setCrosshairTime(time);
+  const onCrosshair = (time: number | null, at?: { key: string; tick: number | null }) => chart.setCrosshairTime(time, at);
   let unlink = ctx.joinLink(linkGroup, onLink), uncross = ctx.joinCrosshair(linkGroup, onCrosshair);
   linkChip.addEventListener('click', () => menu(linkChip, Object.keys(LINK_COLORS).map(g => ({ label: g, checked: g === linkGroup, action: () => { unlink(); uncross(); chart.setCrosshairTime(null); linkGroup = g; state.link = g; unlink = ctx.joinLink(g, onLink); uncross = ctx.joinCrosshair(g, onCrosshair); updateTitle(); } }))));
   symbolBtn.addEventListener('click', async () => { const id = await ctx.pickInstrument(doc, marketId || undefined); if (id) setMarket(id); });
@@ -243,6 +244,10 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
         { separator: true },
         { label: 'Colour bars by delta (else by direction)', checked: c.seriesColor === 'delta', action: () => apply({ seriesColor: c.seriesColor === 'delta' ? 'direction' : 'delta' }) },
         { label: 'Bar width by volume', checked: c.volumeWidth, action: () => apply({ volumeWidth: !c.volumeWidth }) },
+        { separator: true },
+        { label: 'Bar details on hover (values, source, studies, prints)', checked: c.hoverDetail, action: () => apply({ hoverDetail: !c.hoverDetail }) },
+        { label: 'Zoom selection (or Alt-drag)', action: () => setTool('zoom') },
+        { label: 'Open an Inspector for this link group', action: () => ctx.openPanel?.('inspector', { link: linkGroup }) },
       ] },
       { label: 'History', submenu: [
         { label: 'Minute history before the tick data (time bars)', checked: c.historyPrecision === 'minute', action: () => apply({ historyPrecision: 'minute' }) },

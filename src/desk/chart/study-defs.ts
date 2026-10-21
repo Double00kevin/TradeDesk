@@ -53,9 +53,12 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
       { key: 'lower', label: 'Lower threshold line, drawn at −value (0 = off)', type: 'number', min: 0, max: 1e9, step: 1 },
       { key: 'marker', label: 'Marker threshold (0 = off)', type: 'number', min: 0, max: 1e9, step: 1 }],
     describe: s => 'Deep Delta ' + (s.mode === 'classic' ? 'classic' : deepDeltaRanges(s).map(r => r.min + (r.max ? '–' + r.max : '+')).join(', ') || 'no range on') + ' · ' + s.input },
-  htf: { label: 'Higher-timeframe candles', multiple: true, defaults: { seconds: 3600 },
-    fields: [{ key: 'seconds', label: 'Period (anchored to the session open)', type: 'select', options: HTF_PERIODS }],
-    describe: s => 'HTF ' + (HTF_PERIODS.find(([v]) => Number(v) === Number(s.seconds))?.[1] || s.seconds + 's') },
+  htf: { label: 'Higher-timeframe candles', multiple: true, defaults: { seconds: 3600, mode: 'boxes', limit: 0, extendPrior: false },
+    fields: [{ key: 'seconds', label: 'Period (anchored to the session open)', type: 'select', options: HTF_PERIODS },
+      { key: 'mode', label: 'Drawn as', type: 'select', options: [['boxes', 'Boxes over the period\'s bars'], ['vertical', 'Period separators with the HTF candle in its period']] },
+      { key: 'limit', label: 'Show only the newest N HTF candles (0 = all)', type: 'number', min: 0, max: 500, step: 1 },
+      { key: 'extendPrior', label: 'Extend the previous completed candle\'s open / high / low / close across the current period', type: 'toggle' }],
+    describe: s => 'HTF ' + (HTF_PERIODS.find(([v]) => Number(v) === Number(s.seconds))?.[1] || s.seconds + 's') + (s.mode === 'vertical' ? ' · vertical' : '') + (s.limit > 0 ? ' · last ' + s.limit : '') + (s.extendPrior ? ' · prior extended' : '') },
   ib: { label: 'Initial Balance — opening-window high / low / range (our implementation)', multiple: true, defaults: { session: 'rth', minutes: 60, extend: true, color: '', extensions: false, multiples: '1, 2' },
     fields: [{ key: 'session', label: 'Anchored to', type: 'select', options: [['rth', 'RTH open (regular hours)'], ['eth', 'ETH open (electronic session)']] },
       { key: 'minutes', label: 'Window length (minutes from the open)', type: 'number', min: 1, max: 240, step: 1 },
@@ -184,7 +187,7 @@ export function syncStudyPanes<T extends { study: string; height: number }>(pane
 export function studyFormValues(type: string, settings: Record<string, any>) {
   const def = STUDY_DEFS[type], s = { ...(def?.defaults || {}), ...settings };
   if (type === 'vwap') { const b = Array.isArray(s.bands) ? s.bands : []; return { band1: b[0] ?? 0, band2: b[1] ?? 0, showBands: s.showBands !== false }; }
-  if (type === 'htf') return { seconds: String(s.seconds) };
+  if (type === 'htf') return { ...s, seconds: String(s.seconds), limit: s.limit ?? 0, extendPrior: !!s.extendPrior, mode: s.mode === 'vertical' ? 'vertical' : 'boxes' };
   return s;
 }
 
