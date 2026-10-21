@@ -238,7 +238,7 @@ export function deepDeltaRanges(s: Record<string, any>) {
 }
 /** A chart Deep Delta study's settings as the calculation's configuration. */
 export function deepDeltaConfig(s: Record<string, any>) {
-  return { mode: s.mode === 'classic' ? 'classic' : s.mode === 'bands' ? 'bands' : 'ranges', input: ['volume', 'aggregate', 'trades'].includes(s.input) ? s.input : 'volume', group: Math.max(1, Math.min(500, Math.floor(Number(s.group) || 1))),
+  return { mode: s.mode === 'classic' ? 'classic' : s.mode === 'bands' ? 'bands' : 'ranges', input: ['volume', 'aggregate', 'trades'].includes(s.input) ? s.input : 'volume', ...(Math.floor(Number(s.group) || 1) > 1 ? { group: Math.min(500, Math.floor(Number(s.group))) } : {}),
     ranges: [1, 2, 3, 4].map(k => ({ enabled: Boolean(s['r' + k + 'On']), min: Number(s['r' + k + 'Min']) || 0, max: Number(s['r' + k + 'Max']) || 0 })), threshold: Number(s.marker) || 0 } as const;
 }
 /** Lower panes for study-library instances shown in a pane: one per enabled instance ('study:<id>'), kept in order; others removed. */

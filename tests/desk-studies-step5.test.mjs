@@ -336,7 +336,7 @@ test('Deep Delta magnitude bands and bars grouped, by hand; chart, DOM settings 
   assert.deepEqual(g.series[0].map(x => x && [x.delta, x.max]), [null, [-21, null], [32, null]]);
   // The chart study reads the same settings (mode, group, colours) through deepDeltaConfig.
   assert.deepEqual(sd.deepDeltaConfig({ ...sd.STUDY_DEFS.deepdelta.defaults, mode: 'bands', group: 3 }).mode, 'bands');
-  assert.equal(sd.deepDeltaConfig({ mode: 'ranges', group: 0 }).group, 1);
+  assert.equal(sd.deepDeltaConfig({ mode: 'ranges', group: 0 }).group, undefined, 'no grouping: the configuration is as before'); assert.equal(sd.deepDeltaConfig({ mode: 'ranges', group: 3 }).group, 3);
   // Rules: band 2's delta = 0, −28, 0; a sum of two overlapping bands of the same bar is refused, of disjoint bands allowed.
   const dd = (range, extra = {}) => ({ k: 'dd', p: { mode: 'bands', input: 'volume', ranges: bands, ...extra }, range, out: 'delta', off: 0 });
   const rule = expr => ({ version: PATTERN_VERSION, name: 'b', trigger: 'every', expr });
