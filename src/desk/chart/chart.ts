@@ -9,9 +9,9 @@ import { pointsNeeded, channelLine, lineTickAt, fibRetracement, fibProjection, f
 import type { MarketStore, GexResult } from '../store';
 import { HeatCursor } from '../../core/heatmap.mjs';
 import { formatTick, formatVolume, toTick } from '../../core/instrument.mjs';
-import { segmentStart, exchangeClock, tradingDate } from '../../core/session.mjs';
+import { segmentStart, exchangeClock, tradingDate, rthWindow } from '../../core/session.mjs';
 import { historyEndS } from './history';
-import { vwapConfig, anchorToUs, anchorText } from '../../core/vwap.mjs';
+import { vwapConfig, anchorToUs, anchorText, vwapCoverage } from '../../core/vwap.mjs';
 import { theme, rgba, rangeColor, heatLut, onTheme } from '../theme';
 import { barQuality, vwap, ema, sma, cvd, profile, finishProfile, bigTrades, barStats, sessionStats, STAT_DEFS, higherTimeframe, sessionBucket, unfinished, imbalanceZones, unfinishedLevels, type Profile, type BigTrade, type Stat, type SessionStat } from '../studies';
 import { footprintCells, footprintImbalances, footprintPoc, dominantSide, cellNumber, formatCount, histogramSpans, filterText, readFootprintSettings, type FootprintCells } from '../footprint';
@@ -25,7 +25,7 @@ import { frameLoop } from '../frame';
 import { renderInfo, type RenderInfo } from '../render-info';
 import { fitScale, initialManualScale } from './scale';
 import { computeStudy, STUDYLIB, needsPriceInput } from '../../core/studylib.mjs';
-import { syncStudyPanes, libPlace, libInputUnit, libDisplayValues, deepDeltaConfig, STUDY_DEFS } from './study-defs';
+import { syncStudyPanes, libPlace, libInputUnit, libDisplayValues, deepDeltaConfig, STUDY_DEFS, isDrawn, outputStyle, studyTitle, keptStateIds, pruneInstanceCaches, chartOutputUnit, dashPattern } from './study-defs';
 import { deepDelta } from '../../core/deepdelta.mjs';
 
 /** Input series of a study-library study from bar values (src: close/open/high/low/hl2/hlc3/ohlc4/volume/delta/trades). */
@@ -33,13 +33,13 @@ export function chartSource(bars: Bar[], src: string): (number | null)[] {
   return bars.map(b => src === 'hl2' ? (b.high + b.low) / 2 : src === 'hlc3' ? (b.high + b.low + b.close) / 3 : src === 'ohlc4' ? (b.open + b.high + b.low + b.close) / 4 : src === 'delta' ? (b.noAggressor ? null : b.delta) : (b as any)[src] ?? null);
 }
 /** Outputs of an overlay study that are not prices (drawn in no price line). */
-const NOT_PRICE = new Set(['trend', 'dir', 'slope', 'adr']);
+const NOT_PRICE = new Set(['trend', 'dir', 'slope', 'adr', 'signal', 'fill', 'count', 'gap', 'leg', 'lastLeg']);
 
 type Rect = { x: number; y: number; w: number; h: number };
 type Layout = { width: number; height: number; plot: Rect; axis: Rect; time: Rect; panes: Rect[]; stats: Rect | null; profiles: Rect[] };
 
 const AXIS_W = 66, TIME_H = 22, STAT_ROW = 15, FONT = '11px "Segoe UI", system-ui, sans-serif', FONT_SMALL = '10px "Segoe UI", system-ui, sans-serif';
-const PANE_LABELS: Record<string, string> = { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed (updates/s)', spread: 'Spread (ticks, mean per bar)' };
+const PANE_LABELS: Record<string, string> = { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta', cvdh: 'Cumulative delta (histogram)', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed (updates/s)', spread: 'Spread (ticks, mean per bar)' };
 
 /** A linked crosshair's instrument and price: shown by charts of the same instrument only (docs/CHART.md#inspection). */
 export type CrosshairAt = { key: string; tick: number | null };
@@ -96,12 +96,14 @@ export class Chart {
     const vals = this.studyValues(), out: StudyAt[] = [], at = (a: any) => Array.isArray(a) && a[i] != null && Number.isFinite(a[i]) ? a[i] : null;
     for (const st of this.config.studies) {
       if (!st.enabled) continue; const v = vals[st.id]; if (!v) continue;
-      if (st.type === 'ema' || st.type === 'sma') out.push({ label: st.type.toUpperCase() + ' ' + (st.settings.length || (st.type === 'ema' ? 20 : 50)), values: [['', at(v)]], unit: 'price' });
-      else if ((st.type === 'vwap' || st.type === 'vwapx') && v.mid) out.push({ label: st.type === 'vwap' ? 'VWAP' : 'VWAP (' + (st.settings.mode || 'custom') + ')', values: [['', at(v.mid)], ...(v.upper || []).map((u: any, j: number) => ['+' + (j + 1), at(u)] as [string, number | null]), ...(v.lower || []).map((l: any, j: number) => ['−' + (j + 1), at(l)] as [string, number | null])], unit: 'price' });
-      else if (st.type.startsWith('lib:') && v.values && v.def) {
-        const shown = libDisplayValues(st.type, st.settings, v.values, this.store?.inst.tickSize || 1).values;
-        out.push({ label: v.def.label, values: Object.keys(shown).map(k => [k, at(shown[k])] as [string, number | null]), unit: 'none' });
-      }
+      // A renamed instance shows its name; a hidden one (computed, not drawn) is marked (docs/STUDIES.md#instances).
+      const named = (base: string) => (st.name?.trim() ? st.name.trim() : base) + (st.hidden ? ' (hidden)' : '');
+      if (st.type === 'ema' || st.type === 'sma') out.push({ label: named(st.type.toUpperCase() + ' ' + (st.settings.length || (st.type === 'ema' ? 20 : 50))), values: [['', at(v)]], unit: 'price' });
+      else if ((st.type === 'vwap' || st.type === 'vwapx') && v.mid) out.push({ label: named(st.type === 'vwap' ? 'VWAP' : 'VWAP (' + (st.settings.mode || 'custom') + ')') + (v.coverage && !v.coverage.complete ? ' ⚠ ' + v.coverage.text : ''), values: [['', at(v.mid)], ...(v.upper || []).map((u: any, j: number) => ['+' + (j + 1), at(u)] as [string, number | null]), ...(v.lower || []).map((l: any, j: number) => ['−' + (j + 1), at(l)] as [string, number | null])], unit: 'price' });
+      else if (this.libIdOf(st.type) && v.values && v.def) {
+        const shown = libDisplayValues(st.type, st.settings, v.values, this.store?.inst.tickSize || 1, this.config.studies).values;
+        out.push({ label: named(v.def.label), values: Object.keys(shown).map(k => [k, at(shown[k])] as [string, number | null]), unit: 'none' });
+      } else if (st.type === 'dpoc' && v.poc) out.push({ label: named('Dynamic POC'), values: [['POC', at(v.poc)], ...(v.vah ? [['VAH', at(v.vah)], ['VAL', at(v.val)]] as [string, number | null][] : [])], unit: 'price' });
     }
     return out;
   }
@@ -188,6 +190,8 @@ export class Chart {
     if (specChanged) { this.history = []; this.historyKey = ''; this.rebuild(); this.view.follow = true; this.userView(); this.requestHistory(); }
     // Panes, profile columns and the stats grid change the layout even when the size does not.
     if (patch.studies) this.config.panes = syncStudyPanes(this.config.panes, this.config.studies); // a study-library study shown in a pane gets its own pane
+    // A removed or turned-off instance's resumable state goes with it (docs/STUDIES.md#instances).
+    if (patch.studies) pruneInstanceCaches([this.vwapCaches, this.ddCaches, this.levelCaches] as Map<string, unknown>[], keptStateIds(this.config.studies));
     if (patch.panes || patch.profiles || patch.stats || patch.studies) this.layoutStale = true;
     this.cache = {}; this.dirty = true; this.host.onConfig(this.config);
   }
@@ -816,9 +820,41 @@ export class Chart {
       if (st.type === 'imbtracker') out[st.id] = imbalanceZones(this.bars, st.settings.ratio ?? this.config.footprint.imbalanceRatio, st.settings.minVolume ?? this.config.footprint.imbalanceMin, st.settings.stack ?? this.config.footprint.stacked,
         { segmentOf: st.settings.endAtReset ? this.segmentOf : undefined, compare: this.config.footprint.compare, zero: this.config.footprint.zeroPolicy });
       if (st.type === 'uatracker') out[st.id] = unfinishedLevels(this.bars, st.settings.endAtReset ? this.segmentOf : undefined);
-      if (st.type.startsWith('lib:')) out[st.id] = this.libValues(st);
+      if (st.type === 'dpoc') out[st.id] = this.dpocValues(st.id, st.settings);
+      if (st.type === 'sessmark') out[st.id] = this.sessionMarks(st.settings);
     }
+    // Library studies last, each after the instance it reads (a study input, docs/STUDIES.md#chart-inputs); cycles are refused.
+    const visiting = new Set<string>(), lib = (st: StudyConfig): any => {
+      if (st.id in out) return out[st.id];
+      if (visiting.has(st.id)) return { error: 'input cycle: ' + studyTitle(st) + ' reads itself through its inputs' };
+      visiting.add(st.id); const r = this.libValues(st, out, lib); visiting.delete(st.id); return out[st.id] = r;
+    };
+    for (const st of this.config.studies) if (st.enabled && this.libIdOf(st.type)) lib(st);
     return this.cache.studies = out;
+  }
+  /** The study-library id of a chart study type: 'lib:<id>', or a tape study drawn as its own type (e.g. 'tapespeed'); null for others. */
+  libIdOf(type: string): string | null {
+    if (type.startsWith('lib:')) return type.slice(4);
+    return (STUDYLIB as any)[type]?.chart ? type : null;
+  }
+  /**
+   * Another instance's output as an input series (src 'study:<id>#<output>', docs/STUDIES.md#chart-inputs): values in the
+   * computing units (prices in ticks), and their unit. Null with a reason when the instance is missing, off or failed.
+   */
+  private studyInput(src: string, out: Record<string, any>, lib: (st: StudyConfig) => any): { x: (number | null)[] | null; unit: string; error?: string } {
+    const m = /^study:(.+)#(\w+)$/.exec(src); if (!m) return { x: null, unit: 'none', error: 'unknown input ' + src };
+    const ref = this.config.studies.find(x => x.id === m[1]);
+    if (!ref) return { x: null, unit: 'none', error: 'input study removed' };
+    if (!ref.enabled) return { x: null, unit: 'none', error: 'input study "' + studyTitle(ref) + '" is off' };
+    const v = this.libIdOf(ref.type) ? lib(ref) : out[ref.id], key = m[2];
+    if (!v || v.error) return { x: null, unit: 'none', error: 'input study "' + studyTitle(ref) + '": ' + (v?.error || 'no values') };
+    const unit = chartOutputUnit(ref, key, this.config.studies);
+    if (this.libIdOf(ref.type)) return v.values?.[key] ? { x: v.values[key], unit } : { x: null, unit, error: 'unknown output ' + key };
+    if (ref.type === 'ema' || ref.type === 'sma') return { x: v, unit };
+    if (ref.type === 'vwapx') return { x: key === 'mid' ? v.mid : key === 'upper' ? v.upper?.[0] ?? null : key === 'lower' ? v.lower?.[0] ?? null : key === 'sd' ? v.sd ?? null : null, unit };
+    if (ref.type === 'dpoc') return { x: v[key] ?? null, unit };
+    if (ref.type === 'deepdelta') { const k = Number(key.slice(1)) - 1, j = v.ranges?.findIndex((r: any) => r.index === k); return j >= 0 ? { x: v.series[j].map((c: any) => c ? c.delta : null), unit } : { x: null, unit, error: 'Deep Delta range ' + (k + 1) + ' is not on' }; }
+    return { x: null, unit, error: 'unsupported input study' };
   }
   /** A study-library study on this chart's bars (same definitions Pattern Builder evaluates); an error is shown, not thrown. */
   /** Anchor setting (exchange-local 'YYYY-MM-DD HH:MM') → µs UTC; null when unset or invalid. */
@@ -831,7 +867,11 @@ export class Chart {
     if (!this.store) return null;
     let cache = this.vwapCaches.get(id); if (!cache) this.vwapCaches.set(id, cache = {});
     const bands = [s.band1, s.band2, s.band3].filter((b: any) => typeof b === 'number' && b > 0);
-    try { return vwapConfig(this.bars, this.store.tape, { mode: s.mode || 'minutes', value: s.value, anchorUs: this.anchorUs(s.anchor), envelope: s.envelope, bands, sessionOf: this.segmentOf }, cache); }
+    try {
+      const cfg = { mode: s.mode || 'minutes', value: s.value, anchorUs: this.anchorUs(s.anchor), envelope: s.envelope, bands, sessionOf: s.mode === 'week' || s.mode === 'month' ? this.sessionOf : this.segmentOf, exchange: String(this.store.inst.exchange || 'CME') };
+      const r = vwapConfig(this.bars, this.store.tape, cfg, cache);
+      return { ...r, coverage: vwapCoverage(this.bars, this.store.tape, cfg, r, us => this.timeLabel(us, 60)) };
+    }
     catch { return null; }
   }
   private ddCaches = new Map<string, Record<string, any>>();
@@ -840,12 +880,25 @@ export class Chart {
     let cache = this.ddCaches.get(id); if (!cache) this.ddCaches.set(id, cache = {});
     try { return deepDelta(this.bars, this.store.tape, deepDeltaConfig(s) as any, cache); } catch (e) { return { error: (e as Error).message }; }
   }
-  private libValues(st: { type: string; settings: Record<string, any> }) {
-    const id = st.type.slice(4), def = (STUDYLIB as any)[id]; if (!def) return { error: 'unknown study ' + id };
-    if (needsPriceInput(id) && libInputUnit(st.type, st.settings) !== 'level') return { error: def.label + ' needs a price input (settings)' };
+  private libValues(st: StudyConfig, out: Record<string, any> = {}, lib: (st: StudyConfig) => any = () => null) {
+    const id = this.libIdOf(st.type)!, def = (STUDYLIB as any)[id]; if (!def) return { error: 'unknown study ' + id };
+    const src = String(st.settings.src || def.defaultSrc || 'close');
+    let x: (number | null)[] | undefined;
+    if (def.input === 'series') {
+      if (src.startsWith('study:')) { const r = this.studyInput(src, out, lib); if (r.error || !r.x) return { error: r.error || 'no input' }; x = r.x; if (needsPriceInput(id) && r.unit !== 'level') return { error: def.label + ' needs a price input (settings)' }; }
+      else { if (needsPriceInput(id) && libInputUnit(st.type, st.settings) !== 'level') return { error: def.label + ' needs a price input (settings)' }; x = chartSource(this.bars, src); }
+    }
     const p: Record<string, any> = {}; for (const k of Object.keys(def.params)) if (st.settings[k] !== undefined) p[k] = st.settings[k];
-    try { return { values: computeStudy(id, this.bars, { p, x: def.input === 'series' ? chartSource(this.bars, st.settings.src || def.defaultSrc || 'close') : undefined, sessionOf: this.sessionOf, tickSize: this.store?.inst.tickSize || 1 }), def, p }; }
+    try { return { values: computeStudy(id, this.bars, { p, x, sessionOf: this.sessionOf, tickSize: this.store?.inst.tickSize || 1, tape: this.store?.tape ?? null, exchange: this.store?.inst.exchange ?? null }), def, p }; }
     catch (e) { return { error: (e as Error).message }; }
+  }
+  /** Dynamic POC (docs/STUDIES.md#dynamic-poc): the developing POC / value area of profile levels (../levels sessionLevels), one calculation. */
+  private dpocValues(id: string, settings: Record<string, any>) {
+    const s = this.store; if (!s || !this.bars.length) return { poc: [], vah: null, val: null, key: [] };
+    const va = Math.min(95, Math.max(50, Number(settings.vaPercent) || 70)) / 100;
+    let cache = this.levelCaches.get(id); if (!cache) this.levelCaches.set(id, cache = new Map());
+    const r = sessionLevels(this.bars, { segmentOf: us => this.segmentOf(us), keyUs: 1000, tape: s.tape, valueArea: va, loadedFromUs: tpoLoadedFrom(this.bars, s.tape).us, cache });
+    return { poc: r.developing.poc, vah: settings.va ? r.developing.vah : null, val: settings.va ? r.developing.val : null, key: r.developing.key, sessions: r.sessions };
   }
   /** Initial Balance of the newest data (../ib.ts): settings read safely (problems are reported with the result, never guessed). */
   private ibValues(settings: Record<string, any>): { result: IbResult | null; problems: string[]; color: string; extend: boolean; extensions: ReturnType<typeof ibExtensions> | null } {
@@ -946,16 +999,17 @@ export class Chart {
   private drawStudies(a: number, b: number, layer: 'under' | 'over') {
     const ctx = this.ctx, t = theme(), values = this.studyValues();
     if (layer === 'under') { // session profiles of studies no longer drawn (disabled, removed) are not hovered
-      const on = new Set(this.config.studies.filter(st => st.enabled && st.type === 'vprofiles').map(st => st.id));
+      const on = new Set(this.config.studies.filter(st => isDrawn(st) && st.type === 'vprofiles').map(st => st.id));
       this.layoutGeom = this.layoutGeom.filter(g => on.has(g.id)); for (const k of [...this.layoutDrawn.keys()]) if (!on.has(k)) this.layoutDrawn.delete(k);
     }
     for (const st of this.config.studies) {
-      if (!st.enabled) continue; const v = values[st.id];
+      if (!isDrawn(st)) continue; const v = values[st.id]; // hidden: computed (hover, Inspector) but not drawn
       if ((st.type === 'vwap' || st.type === 'vwapx') && v) {
-        const vc = st.type === 'vwapx' && st.settings.color ? st.settings.color : t.vwap;
+        const vs = outputStyle(st, 'mid', { color: st.type === 'vwapx' && st.settings.color ? st.settings.color : t.vwap, width: 1.6 }), bs = outputStyle(st, 'bands', { color: vs.color, width: 1, dash: [4, 3] });
+        const vc = vs.color;
         // Each reset segment (session or RTH split) is drawn separately: no line across a reset.
         const breaks = (i: number) => i > a && v.segment[i] !== v.segment[i - 1];
-        if (layer === 'under' && st.settings.showBands !== false) v.upper.forEach((upper: (number | null)[], j: number) => {
+        if (layer === 'under' && st.settings.showBands !== false && bs.show) v.upper.forEach((upper: (number | null)[], j: number) => {
           const lower = v.lower[j]; ctx.fillStyle = rgba(vc, j === 0 ? 0.06 : 0.035);
           let from = a;
           for (let i = a; i <= b + 1; i++) {
@@ -965,15 +1019,21 @@ export class Chart {
             for (let k = i - 1; k >= from; k--) { if (lower[k] == null) continue; ctx.lineTo(this.x(k), this.y(lower[k]!)); }
             if (started) ctx.fill(); from = i;
           }
-          this.line(upper, a, b, rgba(vc, 0.45), 1, [4, 3], breaks); this.line(lower, a, b, rgba(vc, 0.45), 1, [4, 3], breaks);
+          this.line(upper, a, b, rgba(bs.color, 0.45), bs.width, bs.dash, breaks); this.line(lower, a, b, rgba(bs.color, 0.45), bs.width, bs.dash, breaks);
         });
-        if (layer === 'over') this.line(v.mid, a, b, vc, 1.6, [], breaks);
+        if (layer === 'over' && vs.show) { this.line(v.mid, a, b, vc, vs.width, vs.dash, breaks); if (st.labels !== false) this.valueLabel(v.mid, a, b, vc, studyTitle(st) + (v.coverage && !v.coverage.complete ? ' ⚠' : '')); }
+        if (layer === 'over' && v.coverage) this.canvas.dataset['vwapcov_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = JSON.stringify(v.coverage); // inspection hook: coverage (also in hover details)
         if (layer === 'over' && st.type === 'vwapx') { // inspection hook (browser checks): latest value, its first envelope and the tape index it was computed at
           let k = this.bars.length - 1; while (k > 0 && v.mid[k] == null) k--;
           this.canvas.dataset['vwapx_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = [v.mid[k], v.upper[0]?.[k], v.lower[0]?.[k], this.bars[k]?.last, this.anchorUs(st.settings.anchor)].map(x => x == null ? '' : String(x)).join('|');
         }
       }
-      if ((st.type === 'ema' || st.type === 'sma') && layer === 'over' && v) this.line(v, a, b, st.settings.color || (st.type === 'ema' ? t.studyA : t.studyB), 1.3);
+      if ((st.type === 'ema' || st.type === 'sma') && layer === 'over' && v) {
+        const os = outputStyle(st, 'value', { color: st.settings.color || (st.type === 'ema' ? t.studyA : t.studyB), width: 1.3 });
+        if (os.show) { this.line(v, a, b, os.color, os.width, os.dash); if (st.labels !== false) this.valueLabel(v, a, b, os.color, studyTitle(st)); }
+      }
+      if (st.type === 'dpoc' && layer === 'over' && v) this.drawDpoc(st, v, a, b);
+      if (st.type === 'sessmark' && layer === 'under' && v) this.drawSessionMarks(st, v, a, b);
       if (st.type === 'htf' && layer === 'under' && v) this.drawHtf(st, v, a, b);
       if (st.type === 'ib' && layer === 'over' && v) {
         const r: IbResult | null = v.result, key = 'ib_' + st.id.replace(/[^a-zA-Z0-9]/g, '_');
@@ -1030,7 +1090,7 @@ export class Chart {
         }
         ctx.setLineDash([]);
       }
-      if (st.type.startsWith('lib:') && layer === 'over' && v?.values && libPlace(st.type, st.settings) === 'overlay') this.drawLibOverlay(st, v, a, b);
+      if (this.libIdOf(st.type) && layer === 'over' && v?.values && libPlace(st.type, st.settings, this.config.studies) === 'overlay') this.drawLibOverlay(st, v, a, b);
       if (st.type === 'vpvisible' && layer === 'under') {
         const p = profile(this.bars.slice(a, b + 1)); if (!p.total) continue;
         const width = this.layout.plot.w * (st.settings.width || 0.22), right = this.layout.plot.w;
@@ -1249,24 +1309,135 @@ export class Chart {
   }
   /** Colors for a study's outputs: the chosen color for the first, then theme study colors. */
   private libColors(st: { settings: Record<string, any> }) { const t = theme(); return [st.settings.color || t.studyA, t.studyB, t.studyC, t.vwap, t.candleUp, t.candleDown, t.textDim]; }
-  private drawLibOverlay(st: { settings: Record<string, any> }, v: any, a: number, b: number) {
-    const ctx = this.ctx, colors = this.libColors(st), def = v.def, shift = def.displayShift ? def.displayShift(v.p) : {};
+  private drawLibOverlay(st: StudyConfig, v: any, a: number, b: number) {
+    const ctx = this.ctx, colors = this.libColors(st), def = v.def, shift = def.displayShift ? def.displayShift(v.p) : {}, labels: string[] = [];
+    // Session-level studies with "draw only the newest N sessions": the first bar of the N-th newest session (0 = all).
+    let cutFrom = 0; const keepN = Math.floor(Number(st.settings.lastSessions) || 0);
+    if (def.steps && keepN > 0 && this.bars.length) { let seen = 0, prev: any; for (let i = this.bars.length - 1; i >= 0; i--) { const k = this.sessionOf(this.bars[i].start); if (k !== prev) { if (++seen > keepN) { cutFrom = i + 1; break; } prev = k; } } }
     def.outputs.filter(([k]: [string]) => !NOT_PRICE.has(k)).forEach(([k, label]: [string, string], j: number) => {
       const vals: (number | null)[] = v.values[k]; if (!vals) return;
-      const color = colors[j % colors.length], s = shift[k] || 0;
-      const shown = s ? this.bars.map((_, i) => vals[i - s] ?? null) : vals; // display shift only (e.g. Ichimoku lagging line drawn back)
-      if (def.steps) this.stepLine(shown, a, b, color); else this.line(shown, a, b, color, 1.2, k === 'upper' || k === 'lower' ? [4, 3] : []);
-      // Value label at the right edge (latest visible value).
-      let last = null as number | null; for (let i = b; i >= a && last == null; i--) last = shown[i];
-      if (last != null) { ctx.font = FONT_SMALL; ctx.fillStyle = color; ctx.textBaseline = 'middle'; ctx.fillText(label.split(' (')[0], this.layout.plot.w - 70, this.y(last)); ctx.textBaseline = 'alphabetic'; }
+      const os = outputStyle(st, k, { color: colors[j % colors.length], width: 1.2, dash: k === 'upper' || k === 'lower' ? [4, 3] : [] }); if (!os.show) return;
+      const s = shift[k] || 0;
+      let shown = s ? this.bars.map((_, i) => vals[i - s] ?? null) : vals; // display shift only (e.g. Ichimoku lagging line drawn back)
+      if (cutFrom > 0) shown = shown.map((x, i) => i < cutFrom ? null : x); // "draw only the newest N sessions" (display only)
+      if (def.steps) this.stepLine(shown, a, b, os.color, os.width, os.dash.length ? os.dash : [6, 3]); else this.line(shown, a, b, os.color, os.width, os.dash);
+      // Value label at the right edge: the output's name and its latest visible value (off with the instance's value labels).
+      if (st.labels !== false) { const lab = this.valueLabel(shown, a, b, os.color, label.split(' (')[0]); if (lab) labels.push(lab); }
     });
+    this.drawLibMarks(st, v, colors);
+    this.canvas.dataset['ovl_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = JSON.stringify({ title: studyTitle(st), labels, ...(cutFrom ? { from: cutFrom } : {}) }); // inspection hook (tests, browser checks)
     if (v.values._pivots) { // zig zag: lines between confirmed swings (drawn at the swing bar once confirmed), dashed to the current leg's extreme
       const piv = v.values._pivots as { index: number; price: number }[]; ctx.strokeStyle = colors[0]; ctx.lineWidth = 1.4; ctx.beginPath();
       piv.forEach((q, i) => { const x = this.x(q.index), y = this.y(q.price); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); }); ctx.stroke();
     }
   }
-  private stepLine(values: (number | null)[], a: number, b: number, color: string) {
-    const ctx = this.ctx, half = this.view.spacing / 2; ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.setLineDash([6, 3]); ctx.beginPath();
+  /**
+   * Zones and marks a library study returns besides its value series (docs/STUDIES.md#context-studies): `_zones`
+   * [{ from, to, top, bottom, kind, filled }] — boxes from bar `from` to bar `to` (null: still open, to the right edge),
+   * prices in ticks; `_marks` [{ index, tick, kind, confirmed, label }] — a triangle at a bar (hollow while provisional).
+   * Each item appears only from the bar it became known at (`known`), so nothing is drawn before it is known.
+   */
+  private drawLibMarks(st: StudyConfig, v: any, colors: string[]) {
+    const ctx = this.ctx, t = theme(), zones = v.values._zones as any[] | undefined, marks = v.values._marks as any[] | undefined, W = this.layout.plot.w, n = this.bars.length;
+    if (zones) for (const z of zones) {
+      if (z.known >= n) continue;
+      const x0 = this.x(z.from) - this.view.spacing / 2, x1 = z.to == null ? W : this.x(z.to) + this.view.spacing / 2;
+      if (x1 < 0 || x0 > W) continue;
+      const up = z.kind === 'up' || z.kind === 'bull', c = up ? t.candleUp : t.candleDown, y0 = this.y(z.top + 0.5), y1 = this.y(z.bottom - 0.5);
+      ctx.fillStyle = rgba(c, z.filled ? 0.05 : 0.13); ctx.fillRect(Math.max(0, x0), y0, Math.min(W, x1) - Math.max(0, x0), y1 - y0);
+      ctx.strokeStyle = rgba(c, z.filled ? 0.25 : 0.6); ctx.lineWidth = 1; ctx.setLineDash(z.filled ? [2, 3] : []); ctx.strokeRect(Math.max(0, x0) + 0.5, y0 + 0.5, Math.min(W, x1) - Math.max(0, x0) - 1, y1 - y0 - 1); ctx.setLineDash([]);
+      if (z.label && st.labels !== false) { ctx.font = FONT_SMALL; ctx.fillStyle = rgba(c, 0.9); ctx.textBaseline = 'top'; ctx.fillText(z.label, Math.max(0, x0) + 2, y0 + 1); ctx.textBaseline = 'alphabetic'; }
+    }
+    if (marks) for (const m of marks) {
+      if (m.known >= n || m.index < 0 || m.index >= n) continue;
+      const x = this.x(m.index); if (x < -8 || x > W + 8) continue;
+      const high = m.kind === 'high' || m.kind === 'bear', y = this.y(m.tick) + (high ? -8 : 8), c = m.color || (high ? t.candleDown : t.candleUp);
+      ctx.beginPath(); ctx.moveTo(x, y + (high ? -5 : 5)); ctx.lineTo(x - 5, y + (high ? 3 : -3)); ctx.lineTo(x + 5, y + (high ? 3 : -3)); ctx.closePath();
+      if (m.confirmed === false) { ctx.strokeStyle = c; ctx.lineWidth = 1; ctx.stroke(); } else { ctx.fillStyle = c; ctx.fill(); }
+      if (m.label && st.labels !== false) { ctx.font = FONT_SMALL; ctx.fillStyle = c; ctx.textBaseline = 'middle'; ctx.fillText(m.label, x + 7, y); ctx.textBaseline = 'alphabetic'; }
+    }
+    void colors;
+  }
+  /** Marks a pane study returns (`_marks` with `value` in the pane's units, e.g. divergence ends): drawn on its scale. */
+  private drawLibPaneMarks(st: StudyConfig, v: any, r: Rect, a: number, b: number, yOf: (x: number) => number) {
+    const ctx = this.ctx, t = theme(), marks = v.values._paneMarks as any[] | undefined; if (!marks) return;
+    for (const m of marks) {
+      if (m.known >= this.bars.length || m.index < a || m.index > b || m.value == null) continue;
+      const x = this.x(m.index), y = yOf(m.value), c = m.kind === 'bear' ? t.candleDown : t.candleUp;
+      if (m.fromIndex != null && m.fromValue != null) { ctx.strokeStyle = c; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(this.x(m.fromIndex), yOf(m.fromValue)); ctx.lineTo(x, y); ctx.stroke(); }
+      ctx.fillStyle = c; ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI * 2); ctx.fill();
+      if (m.label && st.labels !== false) { ctx.font = FONT_SMALL; ctx.textBaseline = 'middle'; ctx.fillText(m.label, x + 5, y); }
+    }
+    void r;
+  }
+  /** Dynamic POC (docs/STUDIES.md#dynamic-poc): steps per bar, broken at each new session; developing VAH / VAL optional. */
+  private drawDpoc(st: StudyConfig, v: any, a: number, b: number) {
+    const t = theme(), key = v.key as (number | null)[], breaks = (i: number) => i > a && key[i] !== key[i - 1];
+    const ps = outputStyle(st, 'poc', { color: st.settings.color || t.studyC, width: 1.6 }), hs = outputStyle(st, 'vah', { color: ps.color, width: 1, dash: [4, 3] }), ls = outputStyle(st, 'val', { color: ps.color, width: 1, dash: [4, 3] });
+    const step = (vals: (number | null)[], s: typeof ps) => {
+      const ctx = this.ctx, half = this.view.spacing / 2; ctx.strokeStyle = s.color; ctx.lineWidth = s.width; ctx.setLineDash(s.dash); ctx.beginPath(); let prev: number | null = null;
+      for (let i = a; i <= b; i++) { const x = vals[i]; if (x == null) { prev = null; continue; } const y = this.y(x), px = this.x(i); if (prev == null || breaks(i)) ctx.moveTo(px - half, y); else ctx.lineTo(px - half, y); ctx.lineTo(px + half, y); prev = x; }
+      ctx.stroke(); ctx.setLineDash([]);
+    };
+    if (ps.show) { step(v.poc, ps); if (st.labels !== false) this.valueLabel(v.poc, a, b, ps.color, st.name?.trim() || 'dPOC'); }
+    if (v.vah && hs.show) { step(v.vah, hs); if (st.labels !== false) this.valueLabel(v.vah, a, b, hs.color, 'dVAH'); }
+    if (v.val && ls.show) { step(v.val, ls); if (st.labels !== false) this.valueLabel(v.val, a, b, ls.color, 'dVAL'); }
+    let k = b; while (k > 0 && v.poc[k] == null) k--;
+    this.canvas.dataset['dpoc_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = JSON.stringify({ i: k, poc: v.poc[k] ?? null, vah: v.vah?.[k] ?? null, val: v.val?.[k] ?? null }); // inspection hook
+  }
+  /**
+   * Session Marker (docs/STUDIES.md#context-studies): the bars that begin a session (ETH open), the RTH open or close, a
+   * trading week or a month, by the exchange calendar (the desk's session table; no holiday calendar). A boundary is drawn
+   * before the first bar at or after it; a bar spanning one (a long bar) is marked at the next bar.
+   */
+  sessionMarks(s: Record<string, any>): { index: number; kind: string; label: string }[] {
+    const out: { index: number; kind: string; label: string }[] = [], ex = String(this.store?.inst.exchange || 'CME');
+    const dayNo = (date: string) => { const [y, m, d] = date.split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
+    let prevEth: number | null = null, date = '', prevDate = '', win: [number, number] = [0, 0], prevPart = -1;
+    this.bars.forEach((b, i) => {
+      const eth = this.sessionOf(b.start);
+      // The trading date and its RTH window: once per session (the time-zone work is per session, not per bar).
+      if (eth !== prevEth) { prevDate = date; date = tradingDate(ex, b.start / 1000); win = rthWindow(ex, b.start / 1000).map(x => x * 1000) as [number, number]; }
+      const part = b.start < win[0] ? 0 : b.start < win[1] ? 1 : 2; // before, inside, after the regular hours
+      if (i > 0) {
+        if (eth !== prevEth) {
+          const label = s.label === 'none' ? '' : s.label === 'weekday' ? ['Thu', 'Fri', 'Sat', 'Sun', 'Mon', 'Tue', 'Wed'][((dayNo(date) % 7) + 7) % 7] : date;
+          if (s.month && date.slice(0, 7) !== prevDate.slice(0, 7)) out.push({ index: i, kind: 'month', label: date.slice(0, 7) });
+          else if (s.week && Math.floor((dayNo(date) - 4) / 7) !== Math.floor((dayNo(prevDate) - 4) / 7)) out.push({ index: i, kind: 'week', label: 'week ' + date });
+          else if (s.eth) out.push({ index: i, kind: 'eth', label });
+        }
+        if (part !== prevPart && eth === prevEth && part > 0) { const k = part === 1 ? 'rthOpen' : 'rthClose'; if (s[k]) out.push({ index: i, kind: k, label: part === 1 ? 'RTH' : 'RTH close' }); }
+      }
+      prevEth = eth; prevPart = part;
+    });
+    return out;
+  }
+  private drawSessionMarks(st: StudyConfig, v: { index: number; kind: string; label: string }[], a: number, b: number) {
+    const ctx = this.ctx, t = theme(), color = st.settings.color || t.textDim, H = this.layout.plot.h, half = this.view.spacing / 2;
+    ctx.font = FONT_SMALL; ctx.textBaseline = 'top';
+    for (const m of v) {
+      if (m.index < a || m.index > b + 1) continue;
+      const x = Math.round(this.x(m.index) - half) + 0.5, strong = m.kind === 'month' || m.kind === 'week';
+      ctx.strokeStyle = rgba(color, strong ? 0.9 : m.kind === 'eth' ? 0.7 : 0.5); ctx.lineWidth = strong ? 1.5 : 1; ctx.setLineDash(dashPattern(Number(st.settings.dash), [4, 3]));
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+      if (m.label && st.labels !== false) { ctx.fillStyle = color; ctx.fillText(m.label, x + 3, 14); }
+    }
+    ctx.setLineDash([]); ctx.textBaseline = 'alphabetic';
+    this.canvas.dataset['sessmark_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = JSON.stringify(v.map(m => [m.index, m.kind])); // inspection hook
+  }
+  /** Per-instance resumable state the chart keeps (tests: removal drops it, docs/STUDIES.md#instances). */
+  instanceStateIds() { return { vwap: [...this.vwapCaches.keys()], deepDelta: [...this.ddCaches.keys()], levels: [...this.levelCaches.keys()] }; }
+  /** A right-edge value label: the name and the latest visible value (price units). Returns the text drawn, or null. */
+  private valueLabel(values: (number | null)[], a: number, b: number, color: string, name: string): string | null {
+    let last = null as number | null; for (let i = b; i >= a && last == null; i--) last = values[i] ?? null;
+    if (last == null || !this.store) return null;
+    const inst = this.store.inst, text = name + ' ' + (last * inst.tickSize).toFixed(inst.priceDecimals ?? 2), ctx = this.ctx;
+    ctx.font = FONT_SMALL; const w = ctx.measureText(text).width;
+    ctx.fillStyle = color; ctx.textBaseline = 'middle'; ctx.fillText(text, Math.max(0, this.layout.plot.w - w - 4), this.y(last)); ctx.textBaseline = 'alphabetic';
+    return text;
+  }
+  private stepLine(values: (number | null)[], a: number, b: number, color: string, width = 1, dash: number[] = [6, 3]) {
+    const ctx = this.ctx, half = this.view.spacing / 2; ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash); ctx.beginPath();
     for (let i = a; i <= b; i++) { const v = values[i]; if (v == null) continue; const y = this.y(v); ctx.moveTo(this.x(i) - half, y); ctx.lineTo(this.x(i) + half, y); }
     ctx.stroke(); ctx.setLineDash([]);
   }
@@ -1347,6 +1518,10 @@ export class Chart {
     }
     let values: number[] = [], colors: string[] = [], line: ({ open: number; close: number; high: number; low: number } | null)[] | null = null;
     if (study === 'cvd') { const all = cvd(this.bars, this.segmentOf); const part = all.slice(a, b + 1); line = part; values = part.flatMap(c => c ? [c.high, c.low] : []); } // null = unknown (history without aggressor sides): not drawn
+    else if (study === 'cvdh') { // cumulative delta at each bar's close as a histogram from zero; same reset and unknowns as the candles (docs/STUDIES.md#variants)
+      const all = cvd(this.bars, this.segmentOf).slice(a, b + 1); values = all.map(c => c ? c.close : 0); colors = all.map(c => c == null ? 'transparent' : c.close >= 0 ? rgba(t.candleUp, 0.75) : rgba(t.candleDown, 0.75));
+      this.canvas.dataset.cvdh = all.map(c => c == null ? '' : String(c.close)).join('|'); // inspection hook
+    }
     else if (study === 'speed') { values = this.bookSpeed(a, b); const top = Math.max(1, ...values); colors = values.map(v => rgba(t.signalSweep, 0.25 + 0.7 * v / top)); }
     else if (study === 'spread') { const raw = this.heatMean(a, b, 's'); values = raw.map(v => v ?? 0); this.canvas.dataset.spreadBars = String(raw.filter(v => v != null).length); /* inspection hook */ const top = Math.max(1, ...values); colors = raw.map(v => v == null ? 'transparent' : rgba(t.studyA, 0.3 + 0.6 * Math.min(1, v / top))); }
     else for (let i = a; i <= b; i++) {
@@ -1378,7 +1553,7 @@ export class Chart {
     const ctx = this.ctx, t = theme(), v: any = this.studyValues()[st.id], s = st.settings;
     ctx.font = FONT_SMALL; ctx.textBaseline = 'top';
     if (!v || v.error) { ctx.fillStyle = t.warn; ctx.fillText(v?.error || 'Deep Delta not available (no market)', 4, r.y + 3); return; }
-    const n = v.series.length, colors = [t.studyA, t.studyB, t.vwap, t.studyC];
+    const n = v.series.length, colors = [1, 2, 3, 4].map((k, j) => s['r' + k + 'Color'] || [t.studyA, t.studyB, t.vwap, t.studyC][j]); // per-range colours (settings)
     if (!n) { ctx.fillStyle = t.warn; ctx.fillText('Deep Delta: no range is on (settings)', 4, r.y + 3); return; }
     const nums: number[] = [0]; for (const ser of v.series) for (let i = a; i <= b; i++) { const x = ser[i]; if (x) nums.push(x.delta, x.max ?? x.delta, x.min ?? x.delta); }
     if (s.upper > 0) nums.push(s.upper); if (s.lower > 0) nums.push(-s.lower);
@@ -1412,10 +1587,10 @@ export class Chart {
     let v = st ? this.studyValues()[st.id] : null;
     ctx.font = FONT_SMALL; ctx.textBaseline = 'top';
     if (!st || !v || v.error || !v.values) { ctx.fillStyle = t.warn; ctx.fillText(v?.error || 'study not available', 4, r.y + 3); return; }
-    const def = v.def, colors = this.libColors(st), outs = def.outputs.map((o: [string, string]) => o[0]).filter((k: string) => v.values[k]);
+    const def = v.def, colors = this.libColors(st), outs = def.outputs.map((o: [string, string]) => o[0]).filter((k: string) => v.values[k] && outputStyle(st, k, { color: '', width: 1 }).show);
     // Price levels and price distances are computed in ticks; a pane shows them in price units.
     // A study of volume or counts keeps their units: only prices and price differences are × tick size.
-    v = { ...v, values: libDisplayValues(st.type, st.settings, Object.fromEntries(outs.map((k: string) => [k, v.values[k]])), this.store?.inst.tickSize || 1).values };
+    v = { ...v, values: libDisplayValues(st.type, st.settings, Object.fromEntries(outs.map((k: string) => [k, v.values[k]])), this.store?.inst.tickSize || 1, this.config.studies).values };
     const nums: number[] = []; for (const k of outs) for (let i = a; i <= b; i++) { const x = v.values[k][i]; if (x != null) nums.push(x); }
     for (const l of def.levels || []) nums.push(l);
     if (!nums.length) { ctx.fillStyle = t.textDim; ctx.fillText(def.label + ' — no values yet (warm-up)', 4, r.y + 3); return; }
@@ -1423,15 +1598,17 @@ export class Chart {
     const yOf = (x: number) => r.y + 6 + (hi - x) / (hi - lo) * (r.h - 12);
     ctx.strokeStyle = rgba(t.textDim, 0.5); ctx.setLineDash([3, 3]); for (const l of def.levels || []) { const y = Math.round(yOf(l)) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(r.w, y); ctx.stroke(); } ctx.setLineDash([]);
     outs.forEach((k: string, j: number) => {
-      const vals = v.values[k] as (number | null)[], color = colors[j % colors.length];
-      if (k === 'hist' || def.histogram) { const zero = yOf(Math.max(lo, Math.min(hi, 0))), bw = Math.max(1, this.view.spacing * 0.6); for (let i = a; i <= b; i++) { const x = vals[i]; if (x == null) continue; ctx.fillStyle = x >= 0 ? rgba(t.candleUp, 0.7) : rgba(t.candleDown, 0.7); const y = yOf(x); ctx.fillRect(Math.round(this.x(i) - bw / 2), Math.min(y, zero), bw, Math.max(1, Math.abs(zero - y))); } return; }
-      ctx.strokeStyle = color; ctx.lineWidth = 1.3; ctx.beginPath(); let on = false;
+      const vals = v.values[k] as (number | null)[], os = outputStyle(st, k, { color: colors[def.outputs.findIndex((o: [string, string]) => o[0] === k) % colors.length], width: 1.3 });
+      if (k === 'hist' || def.histogram) { const zero = yOf(Math.max(lo, Math.min(hi, 0))), bw = Math.max(1, this.view.spacing * 0.6), styled = !!st.styles?.[k]?.color; for (let i = a; i <= b; i++) { const x = vals[i]; if (x == null) continue; ctx.fillStyle = styled ? rgba(os.color, x >= 0 ? 0.8 : 0.5) : x >= 0 ? rgba(t.candleUp, 0.7) : rgba(t.candleDown, 0.7); const y = yOf(x); ctx.fillRect(Math.round(this.x(i) - bw / 2), Math.min(y, zero), bw, Math.max(1, Math.abs(zero - y))); } return; }
+      ctx.strokeStyle = os.color; ctx.lineWidth = os.width; ctx.setLineDash(os.dash); ctx.beginPath(); let on = false;
       for (let i = a; i <= b; i++) { const x = vals[i]; if (x == null) { on = false; continue; } const px = this.x(i), py = yOf(x); if (on) ctx.lineTo(px, py); else { ctx.moveTo(px, py); on = true; } }
-      ctx.stroke();
+      ctx.stroke(); ctx.setLineDash([]);
     });
-    // Name, settings and latest values (value labels).
+    this.drawLibPaneMarks(st, v, r, a, b, yOf);
+    // Name (or the instance's name), settings and latest values (value labels; off: the name only).
     const latest = outs.map((k: string) => { for (let i = b; i >= a; i--) { const x = v.values[k][i]; if (x != null) return x; } return null; });
-    ctx.fillStyle = t.textDim; ctx.fillText(def.label + ' ' + Object.values(v.p).join(' ') + ' · ' + latest.map((x: number | null) => x == null ? '—' : Math.abs(x) >= 1000 ? x.toFixed(0) : x.toFixed(2)).join(' / '), 4, r.y + 3);
+    const head = st.name?.trim() ? st.name.trim() : def.label + ' ' + Object.values(v.p).join(' ');
+    ctx.fillStyle = t.textDim; ctx.fillText(head + (st.labels === false ? '' : ' · ' + latest.map((x: number | null) => x == null ? '—' : Math.abs(x) >= 1000 ? x.toFixed(0) : x.toFixed(2)).join(' / ')), 4, r.y + 3);
     this.clearPaneAxis(r); ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(hi.toFixed(2), r.w + 6, r.y + 8); ctx.fillText(lo.toFixed(2), r.w + 6, r.y + r.h - 8);
     this.canvas.dataset['pane_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = latest.map((x: number | null) => x == null ? '' : String(x)).join('|'); // inspection hook (browser checks)
     { let at = -1; for (let i = b; i >= a; i--) if (v.values[outs[0]][i] != null) { at = i; break; } this.canvas.dataset['paneAt_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = at < 0 ? '' : String(this.bars[at].start); this.canvas.dataset['paneLast_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = at < 0 ? '' : String(this.bars[at].last); }
@@ -2171,6 +2348,11 @@ export class Chart {
     const edge = this.edgeAt(e.offsetX, e.offsetY);
     if (edge && !this.tool) { this.drag = edge.col !== undefined ? { kind: 'colResize', k: edge.col, x: e.offsetX, y: e.offsetY, w0: this.config.profiles[edge.col].width } : { kind: 'paneResize', k: edge.pane, x: e.offsetX, y: e.offsetY, h0: this.config.panes[edge.pane!].height }; return; }
     if ((this.tool === 'zoom' as any || (e.altKey && !this.tool)) && region === 'plot') { this.zoomBox = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY }; this.drag = { kind: 'zoom', x: e.offsetX, y: e.offsetY }; return; }
+    if (this.tool === 'avwap' as any && region === 'plot') { // anchored VWAP from the clicked bar (docs/STUDIES.md#vwap)
+      const start = this.barStartForX(e.offsetX); this.tool = null; this.root.dispatchEvent(new CustomEvent('chart-tool', { detail: null }));
+      if (start != null) this.root.dispatchEvent(new CustomEvent('chart-anchor', { detail: { barStart: start } }));
+      return;
+    }
     if (this.tool && region === 'plot') {
       const p = this.anchorAt(e.offsetX, e.offsetY), n = pointsNeeded(this.tool);
       // A three-point drawing: drag A → B, then click C (docs/CHART.md#drawings).

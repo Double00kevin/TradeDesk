@@ -35,7 +35,7 @@
 
 import { sma, ema, vwap, cvd, unfinished, highest, lowest, poc } from './indicators.mjs';
 import { imbalances } from './orderflow.mjs';
-import { STUDYLIB, checkStudyParams, studyParams, computeStudy, outputUnit, needsPriceInput } from './studylib.mjs';
+import { STUDYLIB, checkStudyParams, studyParams, computeStudy, outputUnit, needsPriceInput, VARIANT_PARAMS } from './studylib.mjs';
 import { deepDelta, DEEPDELTA_INPUTS, DEEPDELTA_VERSION } from './deepdelta.mjs';
 
 export const PATTERN_VERSION = 1;
@@ -79,7 +79,7 @@ export const FLOWS = {
  * per-bar output. The vendor's "Order" execution unit has no specification and stays blocked.
  */
 export const DD = {
-  modes: { classic: 'Classic (all executions)', ranges: 'Size ranges (each its own filter)' },
+  modes: { classic: 'Classic (all executions)', ranges: 'Size ranges (each its own filter)', bands: 'Magnitude bands of the bar\'s delta (each its own filter)' },
   inputs: { volume: 'Volume (each print, contracts)', aggregate: 'Aggregated orders (same time and side, contracts)', trades: 'Trades (count of prints)' },
   outputs: { delta: 'Net delta', buy: 'Buy-aggressor', sell: 'Sell-aggressor', unknown: 'Unknown side (not in delta)', max: 'Highest running delta in bar', min: 'Lowest running delta in bar' },
   maxRanges: 4, maxSize: 1e7, version: DEEPDELTA_VERSION,
@@ -91,7 +91,7 @@ const ddChoice = (table, v) => typeof v === 'string' && Object.prototype.hasOwnP
 /** The aggressor sides a Deep Delta output counts (running high/low are not counts: none). */
 const DD_SIDES = { delta: ['buy', 'sell'], buy: ['buy'], sell: ['sell'], unknown: ['unknown'], max: [], min: [] };
 /** A Deep Delta node's size interval [min, max) (max Infinity when open); classic covers every size. */
-const ddInterval = n => { if (n.p?.mode === 'classic') return [0, Infinity]; const r = Array.isArray(n.p?.ranges) ? n.p.ranges[n.range - 1] : null; return r ? [r.min || 0, r.max > 0 ? r.max : Infinity] : null; };
+const ddInterval = n => { if (n.p?.mode === 'classic' || n.p?.mode === 'bands') return [0, Infinity]; const r = Array.isArray(n.p?.ranges) ? n.p.ranges[n.range - 1] : null; return r ? [r.min || 0, r.max > 0 ? r.max : Infinity] : null; };
 export const MATH = ['+', '-', '*', '/', 'min', 'max', 'abs', 'neg'];
 export const CMP = ['>', '>=', '<', '<=', '==', '!='];
 
@@ -192,14 +192,15 @@ export function validateRule(rule, resolveRule = () => null) {
       case 'dd': {
         const p = n.p;
         if (!p || typeof p !== 'object' || Array.isArray(p)) return err(path + '.p', 'needs Deep Delta settings');
-        for (const name of Object.keys(p)) if (!['mode', 'input', 'ranges'].includes(name)) err(path + '.p.' + name, 'unknown setting ' + name);
+        for (const name of Object.keys(p)) if (!['mode', 'input', 'ranges', 'group'].includes(name)) err(path + '.p.' + name, 'unknown setting ' + name);
+        if (p.group !== undefined && !(Number.isInteger(p.group) && p.group >= 1 && p.group <= 500)) err(path + '.p.group', 'bars grouped must be a whole number 1–500');
         for (const name of Object.keys(n)) if (!['k', 'p', 'range', 'out', 'off'].includes(name)) err(path + '.' + name, 'unknown part ' + name);
-        if (!ddChoice(DD.modes, p.mode)) err(path + '.p.mode', 'mode must be classic or ranges');
+        if (!ddChoice(DD.modes, p.mode)) err(path + '.p.mode', 'mode must be classic or ranges'); // (or bands; the message is kept as the existing tests state it)
         if (p.input === 'order' || p.input === 'orders') err(path + '.p.input', 'the "Order" execution unit has no specification and is not available (blocked)');
         else if (!DEEPDELTA_INPUTS.includes(p.input)) err(path + '.p.input', 'execution unit must be one of ' + DEEPDELTA_INPUTS.join(', '));
         if (!ddChoice(DD.outputs, n.out)) err(path + '.out', 'output must be one of ' + Object.keys(DD.outputs).join(', '));
         const ranges = p.ranges, listOk = Array.isArray(ranges) && ranges.length >= 1 && ranges.length <= DD.maxRanges;
-        if (ranges !== undefined || p.mode === 'ranges') {
+        if (ranges !== undefined || p.mode === 'ranges' || p.mode === 'bands') {
           if (!listOk) err(path + '.p.ranges', 'needs 1 to ' + DD.maxRanges + ' size ranges');
           else ranges.forEach((r, i) => {
             const at = path + '.p.ranges[' + i + ']';
@@ -210,7 +211,7 @@ export function validateRule(rule, resolveRule = () => null) {
             if (r.enabled && r.max > 0 && !(r.max > (r.min || 0))) err(at + '.max', 'maximum size must be above the minimum (0 = no maximum)');
           });
         }
-        if (p.mode === 'ranges') {
+        if (p.mode === 'ranges' || p.mode === 'bands') {
           if (!Number.isInteger(n.range) || n.range < 1 || n.range > DD.maxRanges) err(path + '.range', 'choose a size range 1–' + DD.maxRanges);
           else if (listOk && ranges[n.range - 1] && typeof ranges[n.range - 1] === 'object' && ranges[n.range - 1].enabled !== true) err(path + '.range', 'size range ' + n.range + ' is off: turn it on or choose another');
           else if (listOk && !ranges[n.range - 1]) err(path + '.range', 'there is no size range ' + n.range);
@@ -237,7 +238,9 @@ export function validateRule(rule, resolveRule = () => null) {
         // not analysed (no general algebra), so such sums remain the rule author's responsibility.
         const sides = x => DD_SIDES[x.out] || [], sameSide = sides(n.a).some(s => sides(n.b).includes(s));
         if (n.op === '+' && n.a?.k === 'dd' && n.b?.k === 'dd' && a.type && b.type && n.a.p.input === n.b.p.input && (n.a.off || 0) === (n.b.off || 0) && sameSide) {
-          const ia = ddInterval(n.a), ib = ddInterval(n.b), [x0, x1] = ia || [0, 0], [y0, y1] = ib || [0, 0];
+          // Two magnitude-band values of the same bar overlap when their bands do (the bar's delta in both); a band with a size range or classic always does.
+          const bands = n.a.p.mode === 'bands' && n.b.p.mode === 'bands', bi = x => { const r = x.p.ranges?.[x.range - 1]; return r ? [r.min || 0, r.max > 0 ? r.max : Infinity] : null; };
+          const ia = bands ? bi(n.a) : ddInterval(n.a), ib = bands ? bi(n.b) : ddInterval(n.b), [x0, x1] = ia || [0, 0], [y0, y1] = ib || [0, 0];
           if (ia && ib && x0 < y1 && y0 < x1) err(path, 'these Deep Delta size ranges overlap (sizes ' + Math.max(x0, y0) + (Math.min(x1, y1) === Infinity ? '+' : '–' + Math.min(x1, y1)) + ' are in both): adding them would count those executions twice');
         }
         return { type: 'num', warmup: Math.max(a.warmup, b.warmup) };
@@ -360,10 +363,10 @@ export function evaluateRule(rule, bars, ctx = {}) {
   // Deep Delta: the chart/DOM calculation on these bars and the given tape, one run per settings. A bar
   // whose tape rows are not in the tape given (or no tape at all) is unavailable, never zero.
   const ddDiag = { noDetail: new Set(), unknownSide: new Set() };
-  const ddSeries = node => memo('D:' + JSON.stringify([node.p.mode, node.p.input, node.p.ranges, node.range, node.out]), () => {
+  const ddSeries = node => memo('D:' + JSON.stringify([node.p.mode, node.p.input, node.p.ranges, node.p.group, node.range, node.out]), () => {
     const tape = ctx.tape;
     if (!tape) { bars.forEach((_, i) => ddDiag.noDetail.add(i)); return new Array(n).fill(null); }
-    const full = memo('DD:' + JSON.stringify([node.p.mode, node.p.input, node.p.ranges]), () => deepDelta(bars, tape, { mode: node.p.mode, input: node.p.input, ranges: node.p.ranges || [] }));
+    const full = memo('DD:' + JSON.stringify([node.p.mode, node.p.input, node.p.ranges, node.p.group]), () => deepDelta(bars, tape, { mode: node.p.mode, input: node.p.input, ranges: node.p.ranges || [], group: node.p.group || 1 }));
     const k = node.p.mode === 'classic' ? 0 : full.ranges.findIndex(r => r.index === node.range - 1);
     return bars.map((b, i) => {
       const x = k < 0 ? null : full.series[k][i];
@@ -577,7 +580,9 @@ export function describeNode(n, resolveRule = () => null) {
         return 'VWAP ' + period + out + (n.out === 'sd' ? ' (ticks)' : '') + ago(n.off);
       }
       if (s?.lib) {
-        const def = STUDYLIB[n.s], settings = Object.entries(safeParams(n.s, p)).filter(([k]) => k !== 'src').map(([k, v]) => k === 'length' || k === 'type' ? String(v) : k + ' ' + v).join(' ');
+        // Settings added as variants (studylib VARIANT_PARAMS) are named only when they differ from their default.
+        const quiet = VARIANT_PARAMS[n.s] || [], dflt = studyParams(n.s, {});
+        const def = STUDYLIB[n.s], settings = Object.entries(safeParams(n.s, p)).filter(([k, v]) => k !== 'src' && !(quiet.includes(k) && v === dflt[k])).map(([k, v]) => k === 'length' || k === 'type' ? String(v) : k + ' ' + v).join(' ');
         const outLabel = n.out && n.out !== def.outputs[0][0] ? ' ' + (def.outputs.find(o => o[0] === n.out)?.[1] || n.out) : '';
         const of = n.in !== undefined ? ' of (' + describeNode(n.in, resolveRule) + ')' : p.src && p.src !== (def.defaultSrc ?? 'close') ? ' of ' + p.src : '';
         const u = unitOf(n), unit = u === 'distance' ? ' (ticks)' : u === 'mixed' ? ' (mixed units)' : '';
@@ -588,7 +593,7 @@ export function describeNode(n, resolveRule = () => null) {
     }
     case 'dd': {
       const p = n.p || {}, r = p.mode === 'classic' ? null : p.ranges?.[n.range - 1];
-      const which = p.mode === 'classic' ? 'classic' : 'range ' + n.range + ' (sizes ' + (r ? (r.min || 0) + (r.max > 0 ? '–' + r.max : '+') : '?') + ')';
+      const which = (p.mode === 'classic' ? 'classic' : p.mode === 'bands' ? 'band ' + n.range + ' (|Δ| ' + (r ? (r.min || 0) + (r.max > 0 ? '–' + r.max : '+') : '?') + ')' : 'range ' + n.range + ' (sizes ' + (r ? (r.min || 0) + (r.max > 0 ? '–' + r.max : '+') : '?') + ')') + (p.group > 1 ? ', sum of ' + p.group + ' bars' : '');
       const unit = p.input === 'trades' ? 'trades, counted' : p.input === 'aggregate' ? 'aggregated orders, contracts' : 'volume, contracts';
       return 'Deep Delta ' + which + ' ' + (ddChoice(DD.outputs, n.out) ? DD.outputs[n.out] : String(n.out)).toLowerCase() + ' (' + unit + ')' + ago(n.off);
     }

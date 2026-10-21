@@ -15,7 +15,7 @@
 // straddles the anchor or lacks a volume profile are unknown to the end.
 import { vwap as sessionVwap } from './indicators.mjs';
 import { FLAG } from './tape.mjs';
-import { sessionFor, exchangeClock, zoneOffset } from './session.mjs';
+import { sessionFor, exchangeClock, zoneOffset, tradingDate } from './session.mjs';
 
 /**
  * Parse an anchor typed as exchange-local 'YYYY-MM-DD HH:MM[:SS]'. Policy (docs/STUDIES.md#vwap):
@@ -51,9 +51,49 @@ export function anchorText(us, exchange) {
   return p.year + '-' + z(p.month) + '-' + z(p.day) + ' ' + z(p.hour) + ':' + z(p.minute) + (p.second ? ':' + z(p.second) : '');
 }
 
-export const VWAP_VERSION = 1;
-export const VWAP_MODES = ['session', 'anchored', 'seconds', 'minutes', 'orders'];
-
+export const VWAP_VERSION = 2; // 2: weekly and monthly anchors (docs/STUDIES.md#vwap)
+export const VWAP_MODES = ['session', 'week', 'month', 'anchored', 'seconds', 'minutes', 'orders'];
+/**
+ * The week or month a bar belongs to, by the trading date of its session (Monday–Sunday weeks, so a Sunday-evening open
+ * counts for Monday; calendar months). The trading date is looked up once per session (`sessionOf` changes).
+ * @param {'week' | 'month'} period @param {(startUs: number) => any} sessionOf @param {string} [exchange]
+ */
+export function calendarOf(period, sessionOf, exchange = 'CME') {
+  let prevS, prevKey = null;
+  return startUs => {
+    const s = sessionOf(startUs);
+    if (s !== prevS || prevKey === null) { prevS = s; const [y, m, d] = tradingDate(exchange || 'CME', startUs / 1000).split('-').map(Number); prevKey = period === 'month' ? y * 12 + m - 1 : Math.floor((Date.UTC(y, m - 1, d) / 864e5 - 4) / 7); }
+    return prevKey;
+  };
+}
+/**
+ * Coverage of a VWAP configuration (docs/STUDIES.md#vwap): whether the newest value rests on all the data its definition
+ * needs, and a sentence saying from when the desk holds data. Session / week / month: complete when the loaded bars reach
+ * back before the current period (a bar of an earlier period exists) and no bar of it lacks price detail. Anchored:
+ * complete when the tape (or a history bar starting at or after the anchor) covers the anchor. Rolling: complete once the
+ * newest value exists (the window lies inside the tape).
+ * @param {any[]} bars @param {any} tape @param {{ mode: string, value?: number, anchorUs?: number | null }} cfg
+ * @param {{ mid: (number | null)[], segment: any[] }} r  the vwapConfig result @param {(us: number) => string} [clock]
+ * @returns {{ complete: boolean, text: string }}
+ */
+export function vwapCoverage(bars, tape, cfg, r, clock = us => new Date(us / 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC') {
+  const n = bars.length; if (!n) return { complete: false, text: 'no data' };
+  const f = tape && tape.length ? firstCounted(tape) : -1, from = bars[0].history ? 'history from ' + clock(bars[0].start) : f >= 0 ? 'tape from ' + clock(tape.time[f]) : 'no trades';
+  const last = r.mid[n - 1];
+  if (cfg.mode === 'session' || cfg.mode === 'week' || cfg.mode === 'month') {
+    const key = r.segment[n - 1], first = r.segment.indexOf(key), started = first > 0;
+    const noPrice = bars.slice(first).some(b => b.fpMissing || (b.volume > 0 && !b.fp?.size));
+    const what = cfg.mode === 'session' ? 'session' : cfg.mode;
+    return { complete: started && !noPrice && last != null, text: from + (started ? '; the current ' + what + ' starts inside the loaded data' : '; the current ' + what + ' may have started before the loaded data (load more history days): the value starts late') + (noPrice ? '; a bar without price detail makes it unknown' : '') };
+  }
+  if (cfg.mode === 'anchored') {
+    if (cfg.anchorUs == null) return { complete: false, text: 'no anchor set' };
+    const covered = (f >= 0 && tape.time[f] <= cfg.anchorUs) || bars.some(b => b.history && b.start >= cfg.anchorUs);
+    return { complete: covered && last != null, text: from + (covered ? '; covers the anchor ' + clock(cfg.anchorUs) : '; the anchor ' + clock(cfg.anchorUs) + ' is before the loaded data') };
+  }
+  const w = cfg.mode === 'orders' ? cfg.value + ' aggressive orders' : cfg.value + (cfg.mode === 'minutes' ? ' min' : ' s');
+  return { complete: last != null, text: from + '; rolling ' + w + (last != null ? ' inside the tape' : ': unknown until the window lies inside the tape (history bars have no trade times)') };
+}
 /**
  * @param {any[]} bars  chart bars (live bars carry first/last tape indices; history bars only a footprint)
  * @param {any} tape
@@ -65,8 +105,10 @@ export const VWAP_MODES = ['session', 'anchored', 'seconds', 'minutes', 'orders'
 export function vwapConfig(bars, tape, cfg, cache) {
   const bands = (cfg.bands || []).filter(b => b > 0), env = cfg.envelope === 'percent' ? 'percent' : 'sd';
   let mid, sd, segment;
-  if (cfg.mode === 'session') {
-    const r = sessionVwap(bars, cfg.sessionOf || (() => 0), [1]);
+  if (cfg.mode === 'session' || cfg.mode === 'week' || cfg.mode === 'month') {
+    // Weekly / monthly anchor: the session calculation over the week or month the bar's session belongs to.
+    const of = cfg.mode === 'session' ? cfg.sessionOf || (() => 0) : calendarOf(cfg.mode, cfg.sessionOf || (() => 0), cfg.exchange);
+    const r = sessionVwap(bars, of, [1]);
     mid = r.mid; segment = r.segment; sd = r.mid.map((m, i) => m == null ? null : r.upper[0][i] - m);
   } else {
     let step;

@@ -38,6 +38,7 @@ export const ICONS: Record<string, string> = {
   fan: svg('<path d="M4 20L20 4M4 20l16-6M4 20l16-11M4 20l10 0"/>'),
   rr: svg('<path d="M4 6h16M4 12h16M4 18h16M6 6v12"/>'),
   zoom: svg('<circle cx="10" cy="10" r="6"/><path d="M15 15l5 5M7 10h6M10 7v6"/>'),
+  avwap: svg('<path d="M5 20V4M5 14c4-6 8 2 14-6"/><circle cx="5" cy="14" r="2"/>'),
   trash: svg('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>'),
   settings: svg('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>'),
   camera: svg('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'),
