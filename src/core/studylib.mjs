@@ -94,17 +94,22 @@ function groupKeys(bars, sessionOf, period = 'session', exchange = 'CME') {
   const out = []; let prevS, key = null;
   for (const b of bars) {
     const s = sessionOf(b.start);
-    if (s !== prevS || key === null) { prevS = s; const [y, m, d] = tradingDate(exchange || 'CME', b.start / 1000).split('-').map(Number); key = period === 'month' ? y * 12 + m - 1 : Math.floor((Date.UTC(y, m - 1, d) / 864e5 - 4) / 7); }
+    if (s !== prevS || key === null) {
+      prevS = s; const [y, m, d] = tradingDate(exchange || 'CME', b.start / 1000).split('-').map(Number); key = period === 'month' ? y * 12 + m - 1 : Math.floor((Date.UTC(y, m - 1, d) / 864e5 - 4) / 7);
+      // The loaded data's first week / month is complete only when it starts on that period's first trading date by the session
+      // table (a Monday; the month's first weekday) — otherwise it may be partial and is never used as a prior period.
+      if (out.firstComplete === undefined) { const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay(), firstWeekday = d === 1 ? dow >= 1 && dow <= 5 : d <= 3 && dow === 1; out.firstComplete = period === 'week' ? dow === 1 : firstWeekday; }
+    }
     out.push(key);
   }
   return out;
 }
 /** Session completed values: for each bar, the [high, low, close, open] of the previous completed session (null before one exists). */
 function priorSessions(bars, sessionOf, count = 1, keys = null) {
-  const out = [], done = []; let cur, hi = null, lo = null, close = null, open = null;
+  const out = [], done = []; let cur, hi = null, lo = null, close = null, open = null, groups = 0;
   bars.forEach((b, i) => {
     const s = keys ? keys[i] : sessionOf(b.start);
-    if (i === 0 || s !== cur) { if (i > 0 && close !== null) done.push([hi, lo, close, open]); cur = s; hi = lo = close = open = null; }
+    if (i === 0 || s !== cur) { if (i > 0 && close !== null && (groups > 1 || keys?.firstComplete !== false)) done.push([hi, lo, close, open]); cur = s; hi = lo = close = open = null; groups++; }
     if (b.trades !== 0) { if (open === null) open = b.open; hi = hi === null ? b.high : Math.max(hi, b.high); lo = lo === null ? b.low : Math.min(lo, b.low); close = b.close; }
     out.push({ prior: done.slice(-count), session: { high: hi, low: lo, open } });
   });

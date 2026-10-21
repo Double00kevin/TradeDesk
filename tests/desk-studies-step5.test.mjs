@@ -204,9 +204,13 @@ test('variants worked by hand: weekly / monthly pivots and ADR, Price Movement L
   // Weekly ADR(1): last week's range 25; this week so far Mon (L 97, H 104) → 122 / 79; with Tue (H 106, L 96) → 121 / 81.
   const adr = lib('adr', bars, { length: 1, period: 'week' }, { sessionOf, exchange: 'CME' });
   close(adr.adr.slice(5), [25, 25]); close(adr.up.slice(5), [122, 121]); close(adr.down.slice(5), [79, 81]); close(adr.adr.slice(0, 5), [_, _, _, _, _]);
-  // Monthly: bars on Tue Sep 29 (H 120, L 80, C 90) and Wed Sep 30 (H 118, L 85, C 88), then Thu Oct 1: September H 120, L 80, C 88.
-  const mb = [day('2026-09-29', 15, '00', 100, 120, 80, 90), day('2026-09-30', 15, '00', 90, 118, 85, 88), day('2026-10-01', 15, '00', 88, 95, 86, 94)];
+  // Monthly: bars on Tue Sep 1 (H 120, L 80, C 90) and Wed Sep 30 (H 118, L 85, C 88), then Thu Oct 1: September H 120, L 80, C 88.
+  const mb = [day('2026-09-01', 15, '00', 100, 120, 80, 90), day('2026-09-30', 15, '00', 90, 118, 85, 88), day('2026-10-01', 15, '00', 88, 95, 86, 94)];
   close(lib('pivots', mb, { period: 'month' }, { sessionOf, exchange: 'CME' }).p, [_, _, 96]); // (120 + 80 + 88) / 3
+  // A first week / month that does not start on its first trading date may be partial: never used as the prior period.
+  close(lib('pivots', mb.slice(1), { period: 'month' }, { sessionOf, exchange: 'CME' }).p, [_, _], 'September loaded from the 30th only');
+  close(lib('pivots', bars.slice(1), { period: 'week' }, { sessionOf, exchange: 'CME' }).p, [_, _, _, _, _, _], 'the week of Oct 5 loaded from Tuesday only');
+  close(lib('adr', bars.slice(1), { length: 1, period: 'week' }, { sessionOf, exchange: 'CME' }).adr, [_, _, _, _, _, _]);
   // Price Movement Levels with a custom 08:30 base: bars 08:00, 08:30, 09:00 CDT on Oct 7, then 07:00 and 08:30 CDT on Oct 8.
   const pb = [day('2026-10-07', 13, '00', 90, 91, 89, 90), day('2026-10-07', 13, '30', 100, 101, 99, 100), day('2026-10-07', 14, '00', 101, 102, 100, 101), day('2026-10-08', 12, '00', 103, 104, 102, 103), day('2026-10-08', 13, '30', 110, 111, 109, 110)];
   const pml = lib('pml', pb, { base: 'custom', time: '08:30', mode: 'ticks', step: 4, levels: 1 }, { sessionOf, exchange: 'CME' });

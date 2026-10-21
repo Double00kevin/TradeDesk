@@ -271,7 +271,7 @@ Observation: the desk window in the pane is laid out 1,226 px wide inside an 800
 - **Kevin — desk checklist (15 min, ESZ6 2026-10-12 replay):**
   1. Studies → Edit…: add two Moving averages (9 and 21); name one "Fast", tick Hidden on the other. Hover: "Fast" and "Moving average (hidden)" values; only Fast is drawn, labelled "Fast <price>". ↑/↓ and an output colour change apply on Save.
   2. Add RSI 14, then a Moving average whose Input is "RSI → RSI": it goes to a lower pane with values 0–100. Turn RSI off: the average shows "input study … is off".
-  3. Pivot Points, period week: on the 10-12 replay with 10-09 loaded, the lines are last week's (they need the whole Oct 5–9 week loaded; otherwise none).
+  3. Pivot Points, period week, on a 30 m chart with History days ≥ 8 (so Monday Oct 5 is loaded): the lines on Oct 12 are the Oct 5–9 week's (P = (H + L + C) / 3 of that week); with fewer days there are none (the first week may be partial).
   4. Studies → Add VWAP configuration → Weekly: value label ends with ⚠ when the week began before the loaded history; the hover says why. Then the anchored-VWAP tool (left toolbar): click the 08:30 bar → a new anchored VWAP from 08:30.
   5. DOM settings → VWAP column period RTH: footer reads "VWAP … (RTH)" and differs from Session before the open.
   6. Deep Delta → Mode "Magnitude bands" (e.g. 0–50, 50–150, 150+) and "Bars grouped" 3: bars per band, sums of 3 bars.
