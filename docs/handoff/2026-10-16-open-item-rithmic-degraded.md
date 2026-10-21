@@ -1,6 +1,6 @@
-# Open item — Rithmic "degraded — service-error (market-data)" chip (cause narrowed October 18; still open)
+# Open item — Rithmic "degraded — service-error (market-data)" chip (closed October 21: market-depth entitlement)
 
-**Date:** 2026-10-16 · **Seen by:** Kevin + Claude (chat session), during the real-desk replay acceptance · **Status:** OPEN — checked October 18 (below); October 21 Kevin updated the Rithmic market-depth subscription (CME); re-check at the next desk start
+**Date:** 2026-10-16 · **Seen by:** Kevin + Claude (chat session), during the real-desk replay acceptance · **Status:** CLOSED October 21 — Kevin updated the Rithmic market-depth subscription (CME); the desk then showed the chip green, the live DOM "book ready + MBO" and book images rp 0 with rows (STATUS, October 21 acceptance)
 
 **Observed (live desk, ~15:38–15:48 CT):**
 - Rithmic chip amber: "degraded — service-error (market-data)". Per `server/desk/service.mjs` `sourceState`, this means logged in with subscriptions working, but the SDK raised a service-error alert.
