@@ -4,6 +4,7 @@
 
 import { Bar, BarBuilder, historyBars, periodHistoryBars, joinPeriodBars, overshoot, readSpec, isIntraday, specLabel } from '../bars';
 import { barState, progressText, prevSessionClose, candleTone, volumeWidths, exchangeDate } from './series';
+import { pointsNeeded, channelLine, lineTickAt, fibRetracement, fibProjection, fanRays, rewardRisk, firstTouch, boxProfile, type Pt } from './drawings';
 import type { MarketStore, GexResult } from '../store';
 import { HeatCursor } from '../../core/heatmap.mjs';
 import { formatTick, formatVolume, toTick } from '../../core/instrument.mjs';
@@ -39,7 +40,8 @@ type Layout = { width: number; height: number; plot: Rect; axis: Rect; time: Rec
 const AXIS_W = 66, TIME_H = 22, STAT_ROW = 15, FONT = '11px "Segoe UI", system-ui, sans-serif', FONT_SMALL = '10px "Segoe UI", system-ui, sans-serif';
 const PANE_LABELS: Record<string, string> = { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed (updates/s)', spread: 'Spread (ticks, mean per bar)' };
 
-export type ChartHost = { requestHistory: (store: MarketStore, days: number, seconds: number, endS: number) => Promise<any[]>; onConfig: (c: ChartConfig) => void; onCrosshair?: (time: number | null) => void; alertLevels?: () => { tick: number; label: string }[]; markers?: () => { time: number; tick: number; side: number; label: string; color?: string }[]; gex?: () => GexResult | null };
+export type DrawingStyle = { name?: string; color?: string; width?: number; dash?: number; fill?: number; textSize?: number; extend?: boolean };
+export type ChartHost = { drawingStyle?: (type: DrawingType) => DrawingStyle | null; requestHistory: (store: MarketStore, days: number, seconds: number, endS: number) => Promise<any[]>; onConfig: (c: ChartConfig) => void; onCrosshair?: (time: number | null) => void; alertLevels?: () => { tick: number; label: string }[]; markers?: () => { time: number; tick: number; side: number; label: string; color?: string }[]; gex?: () => GexResult | null };
 
 /** Where the TPO column's parts were last drawn: the newest slice's split / combined areas and every slice (scope "multiple"). */
 type TpoGeom = {
@@ -1745,35 +1747,80 @@ export class Chart {
   private drawDrawings() {
     const ctx = this.ctx, inst = this.store!.inst, t = theme();
     const all = this.draft ? [...this.config.drawings, this.draft] : this.config.drawings;
+    const W = this.layout.plot.w, H = this.layout.plot.h, px = (p: Pt) => ({ x: this.xForTime(p.time), y: this.y(p.tick) });
+    const price = (tick: number) => formatTick(inst, Math.round(tick));
+    /** From (x0, y0) through (x1, y1) to the plot's right (or left) edge. */
+    const toEdge = (x0: number, y0: number, x1: number, y1: number) => { const dx = x1 - x0; if (!dx) return { x: x1, y: y1 > y0 ? H : 0 }; const xe = dx > 0 ? W : 0, k = (xe - x0) / dx; return { x: xe, y: y0 + (y1 - y0) * k }; };
+    const info: Record<string, any> = {};
     for (const d of all) {
-      const pts = d.points.map(p => ({ x: this.xForTime(p.time), y: this.y(p.tick) }));
+      const pts = d.points.map(px);
       ctx.strokeStyle = d.color; ctx.fillStyle = d.color; ctx.lineWidth = d.width; ctx.setLineDash(d.dash ? [d.dash * 2, d.dash * 2] : []);
       ctx.beginPath();
-      const W = this.layout.plot.w, H = this.layout.plot.h;
+      const a = d.points[0], b = d.points[1], c = d.points[2];
       switch (d.type) {
         case 'hline': ctx.moveTo(0, pts[0].y); ctx.lineTo(W, pts[0].y); break;
         case 'hray': ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(W, pts[0].y); break;
         case 'vline': ctx.moveTo(pts[0].x, 0); ctx.lineTo(pts[0].x, H); break;
-        case 'trend': case 'measure': if (pts[1]) { ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[1].x, pts[1].y); } break;
-        case 'ray': if (pts[1]) { const dx = pts[1].x - pts[0].x, dy = pts[1].y - pts[0].y, k = dx ? (W - pts[0].x) / dx : 0; ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(dx ? W : pts[1].x, dx ? pts[0].y + dy * k : pts[1].y); } break;
-        case 'rect': case 'vprange': if (pts[1]) { ctx.rect(Math.min(pts[0].x, pts[1].x), Math.min(pts[0].y, pts[1].y), Math.abs(pts[1].x - pts[0].x), Math.abs(pts[1].y - pts[0].y)); } break;
-        case 'fib': if (pts[1]) for (const f of [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]) { const tick = d.points[0].tick + (d.points[1].tick - d.points[0].tick) * f, y = this.y(tick); ctx.moveTo(Math.min(pts[0].x, pts[1].x), y); ctx.lineTo(W, y); ctx.fillText((f * 100).toFixed(1) + '%  ' + formatTick(inst, Math.round(tick)), Math.min(pts[0].x, pts[1].x) + 2, y - 2); } break;
+        case 'trend': case 'measure': if (pts[1]) { ctx.moveTo(pts[0].x, pts[0].y); const e = d.extend && d.type === 'trend' ? toEdge(pts[0].x, pts[0].y, pts[1].x, pts[1].y) : pts[1]; ctx.lineTo(e.x, e.y); } break;
+        case 'ray': if (pts[1]) { const e = toEdge(pts[0].x, pts[0].y, pts[1].x, pts[1].y); ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(e.x, e.y); } break;
+        case 'channel': if (pts[1]) {
+          ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[1].x, pts[1].y);
+          if (c) { const [p0, p1] = channelLine(a, b, c).map(px); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); info[d.id] = { offset: c.tick - lineTickAt(a, b, c.time) }; }
+        } break;
+        case 'rect': case 'vprange': if (pts[1]) { const x1 = d.extend ? W : Math.max(pts[0].x, pts[1].x), x0 = Math.min(pts[0].x, pts[1].x); ctx.rect(x0, Math.min(pts[0].y, pts[1].y), x1 - x0, Math.abs(pts[1].y - pts[0].y)); } break;
+        case 'fib': case 'fibext': if (pts[1] && (d.type === 'fib' || c)) {
+          const levels = d.type === 'fib' ? fibRetracement(a, b) : fibProjection(a, b, c), x0 = Math.min(...pts.map(p => p.x));
+          ctx.font = FONT_SMALL;
+          for (const l of levels) { const y = this.y(l.tick); ctx.moveTo(x0, y); ctx.lineTo(W, y); ctx.fillText((l.ratio * 100).toFixed(1) + '%  ' + price(l.tick), x0 + 2, y - 2); }
+          info[d.id] = levels.map(l => [l.ratio, l.tick]);
+        } break;
+        case 'fan': if (pts[1]) {
+          const rays = fanRays(a, b); ctx.font = FONT_SMALL;
+          for (const r of rays) { const q = px(r.to), e = toEdge(pts[0].x, pts[0].y, q.x, q.y); ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(e.x, e.y); ctx.fillText(r.ratio === 1 ? '100%' : (r.ratio * 100).toFixed(1) + '%', q.x + 3, q.y - 2); }
+          info[d.id] = rays.map(r => [r.ratio, r.to.tick]);
+        } break;
+        case 'rr': if (pts[1]) this.drawRewardRisk(d, pts, info); break;
       }
       ctx.stroke(); ctx.setLineDash([]);
-      if (d.type === 'rect') { ctx.globalAlpha = 0.08; ctx.fill(); ctx.globalAlpha = 1; }
-      if (d.type === 'text' && d.text) { ctx.font = '12px "Segoe UI", system-ui, sans-serif'; ctx.fillText(d.text, pts[0].x, pts[0].y); }
-      if (d.type === 'hline' || d.type === 'hray') { ctx.font = FONT_SMALL; ctx.fillText(formatTick(inst, Math.round(d.points[0].tick)), W - 60, pts[0].y - 3); }
+      if (d.type === 'rect' || d.type === 'channel') {
+        ctx.globalAlpha = d.fill ?? (d.type === 'rect' ? 0.08 : 0.06);
+        if (d.type === 'channel' && c) { const [p0, p1] = channelLine(a, b, c).map(px); ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[1].x, pts[1].y); ctx.lineTo(p1.x, p1.y); ctx.lineTo(p0.x, p0.y); ctx.closePath(); }
+        if (d.type === 'rect' || c) ctx.fill(); ctx.globalAlpha = 1;
+      }
+      if (d.type === 'text' && d.text) { ctx.font = (d.textSize ?? 12) + 'px "Segoe UI", system-ui, sans-serif'; ctx.fillText(d.text, pts[0].x, pts[0].y); }
+      if (d.type === 'hline' || d.type === 'hray') { ctx.font = FONT_SMALL; ctx.fillText(price(d.points[0].tick), W - 60, pts[0].y - 3); }
       if (d.type === 'measure' && pts[1]) {
-        const dt = d.points[1].tick - d.points[0].tick, bars = Math.abs(this.barIndexAtTime(d.points[1].time) - this.barIndexAtTime(d.points[0].time));
+        const dt = b.tick - a.tick, bars = Math.abs(this.barIndexAtTime(b.time) - this.barIndexAtTime(a.time));
         ctx.font = FONT_SMALL; ctx.fillStyle = t.text; ctx.fillText(`${dt >= 0 ? '+' : ''}${(dt * inst.tickSize).toFixed(inst.priceDecimals)} (${Math.round(dt)} ticks, ${(dt * inst.tickSize * inst.pointValue).toFixed(0)} ${inst.currency}/ct) · ${bars} bars`, pts[1].x + 6, pts[1].y);
       }
       if (d.type === 'vprange' && pts[1]) {
-        const i0 = this.barIndexAtTime(Math.min(d.points[0].time, d.points[1].time)), i1 = this.barIndexAtTime(Math.max(d.points[0].time, d.points[1].time));
-        const p = profile(this.bars.slice(Math.max(0, i0), i1 + 1)), x0 = Math.min(pts[0].x, pts[1].x), w = Math.abs(pts[1].x - pts[0].x);
-        for (const [tick, row] of p.rows) { const v = row[0] + row[1] + row[2]; ctx.fillStyle = rgba(tick === p.poc ? t.poc : t.profileVolume, 0.55); ctx.fillRect(x0, this.y(tick + 0.5), w * v / Math.max(1, p.max), Math.max(1, this.view.tickPx - 1)); }
+        // Trades inside the time/price box (docs/CHART.md#drawings): the tape, plus minute-history bars before it.
+        const p = boxProfile(a, b, this.store!.tape, this.bars), x0 = Math.min(pts[0].x, pts[1].x), w = Math.abs(pts[1].x - pts[0].x);
+        let max = 1; for (const r of p.rows.values()) max = Math.max(max, r[0] + r[1] + r[2]);
+        for (const [tick, row] of p.rows) { const v = row[0] + row[1] + row[2]; ctx.fillStyle = rgba(tick === p.poc ? t.poc : t.profileVolume, 0.55); ctx.fillRect(x0, this.y(tick + 0.5), w * v / max, Math.max(1, this.view.tickPx - 1)); }
+        ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.fillText(formatVolume(p.total) + (p.poc !== null ? ' · POC ' + price(p.poc) : '') + (p.history ? ' · includes minute history' : ''), x0 + 2, Math.max(pts[0].y, pts[1].y) + 12);
+        info[d.id] = { total: p.total, poc: p.poc, history: p.history, rows: [...p.rows].sort((x, y) => x[0] - y[0]) };
       }
       if (d.id === this.selected) for (const p of pts) { ctx.fillStyle = t.chartBg; ctx.strokeStyle = d.color; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
     }
+    this.canvas.dataset.drawings = JSON.stringify(info); // inspection hook (tests, browser checks): computed levels per drawing
+  }
+  /** Reward / risk measurement (docs/CHART.md#drawings): zones, values per contract, ratio and which traded first. */
+  private drawRewardRisk(d: Drawing, pts: { x: number; y: number }[], info: Record<string, any>) {
+    const ctx = this.ctx, t = theme(), inst = this.store!.inst, [e, s, g] = d.points;
+    const x0 = pts[0].x, x1 = Math.max(x0 + 80, ...pts.map(p => p.x)), ye = pts[0].y;
+    if (!g) { ctx.moveTo(x0, ye); ctx.lineTo(x1, ye); ctx.moveTo(x0, pts[1].y); ctx.lineTo(x1, pts[1].y); return; }
+    const rr = rewardRisk(e.tick, s.tick, g.tick, inst);
+    for (const [p, color] of [[pts[1], t.candleDown], [pts[2], t.candleUp]] as [{ y: number }, string][]) { ctx.fillStyle = rgba(color, 0.12); ctx.fillRect(x0, Math.min(ye, p.y), x1 - x0, Math.abs(p.y - ye)); }
+    for (const p of pts) { ctx.moveTo(x0, p.y); ctx.lineTo(x1, p.y); }
+    ctx.font = FONT_SMALL; ctx.fillStyle = t.text;
+    if ('error' in rr) { ctx.fillStyle = t.warn; ctx.fillText('reward / risk: ' + rr.error, x0 + 4, ye - 4); info[d.id] = { error: rr.error }; return; }
+    const ft = firstTouch(rr.side, s.tick, g.tick, e.time, this.store!.tape, this.bars), dec = inst.priceDecimals ?? 2, cur = (v: number | null) => v === null ? '' : ', ' + v.toFixed(0) + ' ' + (inst.currency || '') + '/ct';
+    const lines = [(rr.side === 'long' ? 'Long' : 'Short') + ' · R:R ' + rr.ratio.toFixed(2),
+      'risk ' + rr.risk.toFixed(dec) + ' (' + rr.riskTicks + ' ticks' + cur(rr.riskValue) + ')', 'reward ' + rr.reward.toFixed(dec) + ' (' + rr.rewardTicks + ' ticks' + cur(rr.rewardValue) + ')',
+      ft.first === 'neither' ? 'neither traded yet' : ft.first === 'both-in-bar' ? 'both in one history bar ' + this.timeLabel(ft.time!, 60) + ' — order unknown' : ft.first + ' traded first ' + this.timeLabel(ft.time!, ft.exact ? 1 : 60) + (ft.exact ? '' : ' (minute bar)')];
+    lines.forEach((l, k) => ctx.fillText(l, x0 + 4, ye + (rr.side === 'long' ? 12 + k * 12 : -4 - (lines.length - 1 - k) * 12)));
+    info[d.id] = { ...rr, first: ft.first, firstAt: ft.time, exact: ft.exact };
   }
   /** Linked crosshair: a vertical line and time label where a linked chart's cursor is (time only; prices differ between instruments). */
   private drawLinkedTime(time: number) {
@@ -1788,6 +1835,7 @@ export class Chart {
     const ctx = this.octx, t = theme(), L = this.layout; if (!L) return;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); ctx.clearRect(0, 0, L.width, L.height);
     this.tooltip.style.display = 'none'; this.tooltip.dataset.tpoPeriod = '';
+    if (this.zoomBox) { const z = this.zoomBox; ctx.strokeStyle = t.crosshair; ctx.setLineDash([4, 3]); ctx.strokeRect(Math.min(z.x0, z.x1), Math.min(z.y0, z.y1), Math.abs(z.x1 - z.x0), Math.abs(z.y1 - z.y0)); ctx.setLineDash([]); }
     if (!this.hover || !this.store?.ready) {
       if (this.emittedTime !== null) { this.emittedTime = null; this.overlay.dataset.crosshairTime = ''; this.host.onCrosshair?.(null); }
       this.overlay.dataset.linkedX = '';
@@ -1969,25 +2017,32 @@ export class Chart {
         const factor = Math.exp(-dy / 200); this.config.autoScale = false;
         const center = d.top - (this.layout.plot.h / 2) / d.tickPx; this.view.tickPx = Math.max(0.05, d.tickPx * factor); this.view.top = center + (this.layout.plot.h / 2) / this.view.tickPx; this.rememberScale();
       } else if (d.kind === 'time') { this.view.spacing = Math.max(1, Math.min(400, d.spacing * Math.exp(dx / 200))); }
-      else if (d.kind === 'draft' && this.draft) { this.draft.points[1] = { time: this.timeForX(e.offsetX), tick: this.tickAt(e.offsetY) }; }
+      else if (d.kind === 'draft' && this.draft) { this.draft.points[1] = this.anchorAt(e.offsetX, e.offsetY); }
+      else if (d.kind === 'zoom' && this.zoomBox) { this.zoomBox.x1 = e.offsetX; this.zoomBox.y1 = e.offsetY; }
       else if (d.kind === 'move') {
-        const dTime = this.timeForX(e.offsetX) - this.timeForX(d.x), dTick = this.tickAt(e.offsetY) - this.tickAt(d.y);
-        d.drawing.points = d.origin.map((p: any, k: number) => d.handle === -1 || d.handle === k ? { time: p.time + dTime, tick: p.tick + dTick } : p);
+        // Moved by whole bar slots and whole ticks: anchors stay on bar starts and on the tick grid.
+        const dSlot = Math.round(dx / this.view.spacing), dTick = Math.round(-dy / this.view.tickPx);
+        d.drawing.points = d.origin.map((p: Pt, k: number) => d.handle === -1 || d.handle === k ? { time: this.timeAtSlot(Math.round(this.slotOf(p.time)) + dSlot), tick: p.tick + dTick } : p);
       }
       this.dirty = true;
-    } else this.updateReadout();
+    } else {
+      if (this.draft && this.draftThird) { this.draft.points[2] = this.anchorAt(e.offsetX, e.offsetY); this.dirty = true; }
+      this.updateReadout();
+    }
     el(this.overlay).style.cursor = this.tool ? 'crosshair' : this.region(e.offsetX, e.offsetY) === 'axis' ? 'ns-resize' : this.region(e.offsetX, e.offsetY) === 'time' ? 'ew-resize' : this.hitDrawing(e.offsetX, e.offsetY) ? 'move' : 'default';
   }
   private pointerDown(e: PointerEvent) {
     this.anchor = null; // the user moves the view: a pending same-instrument anchor no longer applies
     this.overlay.setPointerCapture(e.pointerId); this.overlay.focus();
     const region = this.region(e.offsetX, e.offsetY);
+    if ((this.tool === 'zoom' as any || (e.altKey && !this.tool)) && region === 'plot') { this.zoomBox = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY }; this.drag = { kind: 'zoom', x: e.offsetX, y: e.offsetY }; return; }
     if (this.tool && region === 'plot') {
-      const p = { time: this.timeForX(e.offsetX), tick: this.tickAt(e.offsetY) };
-      const one = ['hline', 'hray', 'vline', 'text'].includes(this.tool);
-      this.draft = { id: crypto.randomUUID(), type: this.tool, points: one ? [p] : [p, { ...p }], color: theme().drawing, width: 1.5, dash: 0 };
+      const p = this.anchorAt(e.offsetX, e.offsetY), n = pointsNeeded(this.tool);
+      // A three-point drawing: drag A → B, then click C (docs/CHART.md#drawings).
+      if (this.draft && this.draftThird) { this.draft.points[2] = p; this.draftThird = false; this.commitDraft(); this.tool = null; return; }
+      this.draft = { id: crypto.randomUUID(), type: this.tool, points: n === 1 ? [p] : [p, { ...p }], ...this.newDrawingStyle(this.tool) };
       if (this.tool === 'text') { const text = prompt('Note text'); if (text) { this.draft.text = text; this.commitDraft(); } else this.draft = null; this.tool = null; return; }
-      if (one) { this.commitDraft(); this.tool = null; return; }
+      if (n === 1) { this.commitDraft(); this.tool = null; return; }
       this.drag = { kind: 'draft', x: e.offsetX, y: e.offsetY }; return;
     }
     const hit = region === 'plot' ? this.hitDrawing(e.offsetX, e.offsetY) : null;
@@ -1997,25 +2052,83 @@ export class Chart {
   }
   private pointerUp(e: PointerEvent) {
     try { this.overlay.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
-    if (this.drag?.kind === 'draft') { this.commitDraft(); this.tool = null; }
+    if (this.drag?.kind === 'draft' && this.draft) {
+      if (pointsNeeded(this.draft.type) === 3) { this.draft.points.push({ ...this.draft.points[1] }); this.draftThird = true; this.dirty = true; } // C follows the pointer until clicked
+      else { this.commitDraft(); this.tool = null; }
+    }
+    if (this.drag?.kind === 'zoom') { this.zoomTo(this.zoomBox); this.zoomBox = null; this.overlayDirty = true; if (this.tool === 'zoom' as any) { this.tool = null; this.root.dispatchEvent(new CustomEvent('chart-tool', { detail: null })); } }
     if (this.drag?.kind === 'move' || this.drag?.unscaled) this.host.onConfig(this.config);
     this.drag = null;
   }
+  /** A three-point draft waiting for its third click. */
+  private draftThird = false;
+  /** Where a pointer places an anchor (docs/CHART.md#drawings): the start of the bar under it (beyond the newest bar: the slot's time by the newest bar's duration) and the nearest tick. */
+  anchorAt(x: number, y: number): Pt {
+    const slot = Math.floor(this.view.rightIndex - (this.layout.plot.w - this.view.spacing / 2 - x) / this.view.spacing + 0.5);
+    return { time: this.timeAtSlot(slot), tick: Math.round(this.tickAt(y)) };
+  }
+  /** Time of a bar slot: a bar's start; past the newest bar, extrapolated by its duration; before the first, by the first's. */
+  timeAtSlot(j: number) {
+    const n = this.bars.length; if (!n) return Date.now() * 1000;
+    if (j < 0) return this.bars[0].start + j * this.barDuration(0);
+    if (j >= n) return this.bars[n - 1].start + (j - n + 1) * this.barDuration(n - 1);
+    return this.bars[j].start;
+  }
+  /** Bar slot of a time (fractional beyond the newest bar). */
+  slotOf(time: number) {
+    const n = this.bars.length; if (!n) return 0;
+    const last = this.bars[n - 1];
+    if (time >= last.start + this.barDuration(n - 1)) return n - 1 + (time - last.start) / this.barDuration(n - 1);
+    if (time < this.bars[0].start) return (time - this.bars[0].start) / this.barDuration(0);
+    return this.barIndexAtTime(time);
+  }
+  /** A new drawing's colour / width / dash / fill / text size: the host's default style for the type, else the theme's. */
+  private newDrawingStyle(type: DrawingType) {
+    const st = this.host.drawingStyle?.(type);
+    return { color: st?.color || theme().drawing, width: st?.width ?? 1.5, dash: st?.dash ?? 0, ...(st?.fill != null ? { fill: st.fill } : {}), ...(st?.textSize ? { textSize: st.textSize } : {}), ...(st?.extend ? { extend: true } : {}), ...(st?.name ? { style: st.name } : {}) };
+  }
+  /** Zoom to a selection box (docs/CHART.md#inspection): its bars fill the plot; its prices too unless thinner than 8 px. */
+  zoomTo(box: { x0: number; y0: number; x1: number; y1: number } | null) {
+    if (!box || Math.abs(box.x1 - box.x0) < 4) return;
+    const W = this.layout.plot.w, i0 = (Math.min(box.x0, box.x1) - this.x(0)) / this.view.spacing, i1 = (Math.max(box.x0, box.x1) - this.x(0)) / this.view.spacing;
+    const right = i1, count = Math.max(1, i1 - i0);
+    this.view.spacing = Math.max(1, Math.min(400, W / count)); this.view.rightIndex = right - this.view.spacing / 2 / this.view.spacing; this.view.follow = false;
+    if (Math.abs(box.y1 - box.y0) >= 8) {
+      const hi = this.tickAt(Math.min(box.y0, box.y1)), lo = this.tickAt(Math.max(box.y0, box.y1));
+      this.manualScale(); this.view.tickPx = Math.max(0.05, Math.min(200, this.layout.plot.h / Math.max(1e-9, hi - lo))); this.view.top = hi; this.rememberScale(); this.host.onConfig(this.config);
+    }
+    this.dirty = true;
+  }
   private commitDraft() {
     if (!this.draft) return; this.pushUndo();
-    this.config.drawings = [...this.config.drawings, this.draft]; this.selected = this.draft.id; this.draft = null; this.dirty = true; this.host.onConfig(this.config);
+    this.config.drawings = [...this.config.drawings, this.draft]; this.selected = this.draft.id; this.draft = null; this.draftThird = false; this.dirty = true; this.host.onConfig(this.config);
     this.root.dispatchEvent(new CustomEvent('chart-tool', { detail: null }));
   }
   private pushUndo() { this.undo.push(this.config.drawings.map(d => ({ ...d, points: d.points.map(p => ({ ...p })) }))); if (this.undo.length > 100) this.undo.shift(); this.redo = []; }
+  /** The drawing (and handle; −1 the body) under a point (docs/CHART.md#drawings table). Locked drawings are not hit. */
   hitDrawing(x: number, y: number): { drawing: Drawing; handle: number } | null {
+    const W = this.layout.plot.w, H = this.layout.plot.h, px = (p: Pt) => ({ x: this.xForTime(p.time), y: this.y(p.tick) });
+    const near = (ax: number, ay: number, bx: number, by: number) => { const l2 = (bx - ax) ** 2 + (by - ay) ** 2; const u = l2 ? Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / l2)) : 0; return Math.hypot(ax + u * (bx - ax) - x, ay + u * (by - ay) - y) < 5; };
+    const edge = (a: { x: number; y: number }, b: { x: number; y: number }) => { const dx = b.x - a.x; if (!dx) return b; const xe = dx > 0 ? W : 0; return { x: xe, y: a.y + (b.y - a.y) * (xe - a.x) / dx }; };
+    const inBox = (x0: number, x1: number, y0: number, y1: number) => x >= Math.min(x0, x1) && x <= Math.max(x0, x1) && y >= Math.min(y0, y1) - 4 && y <= Math.max(y0, y1) + 4;
     for (const d of [...this.config.drawings].reverse()) {
       if (d.locked) continue;
-      const pts = d.points.map(p => ({ x: this.xForTime(p.time), y: this.y(p.tick) }));
+      const pts = d.points.map(px), [a, b, c] = d.points;
       for (let k = 0; k < pts.length; k++) if (Math.hypot(pts[k].x - x, pts[k].y - y) < 7) return { drawing: d, handle: k };
-      const near = (ax: number, ay: number, bx: number, by: number) => { const l2 = (bx - ax) ** 2 + (by - ay) ** 2; const u = l2 ? Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / l2)) : 0; return Math.hypot(ax + u * (bx - ax) - x, ay + u * (by - ay) - y) < 5; };
-      if ((d.type === 'hline' && Math.abs(pts[0].y - y) < 5) || (d.type === 'hray' && Math.abs(pts[0].y - y) < 5 && x >= pts[0].x) || (d.type === 'vline' && Math.abs(pts[0].x - x) < 5)) return { drawing: d, handle: -1 };
-      if (pts[1] && (d.type === 'trend' || d.type === 'measure' || d.type === 'ray') && near(pts[0].x, pts[0].y, pts[1].x, pts[1].y)) return { drawing: d, handle: -1 };
-      if (pts[1] && (d.type === 'rect' || d.type === 'vprange' || d.type === 'fib') && x >= Math.min(pts[0].x, pts[1].x) && x <= Math.max(pts[0].x, pts[1].x) && y >= Math.min(pts[0].y, pts[1].y) - 4 && y <= Math.max(pts[0].y, pts[1].y) + 4) return { drawing: d, handle: -1 };
+      const body = { drawing: d, handle: -1 };
+      switch (d.type) {
+        case 'hline': if (Math.abs(pts[0].y - y) < 5) return body; break;
+        case 'hray': if (Math.abs(pts[0].y - y) < 5 && x >= pts[0].x) return body; break;
+        case 'vline': if (Math.abs(pts[0].x - x) < 5 && y <= H) return body; break;
+        case 'trend': case 'measure': if (near(pts[0].x, pts[0].y, ...(Object.values(d.extend && d.type === 'trend' ? edge(pts[0], pts[1]) : pts[1]) as [number, number]))) return body; break;
+        case 'ray': { const e = edge(pts[0], pts[1]); if (near(pts[0].x, pts[0].y, e.x, e.y)) return body; break; }
+        case 'channel': { if (near(pts[0].x, pts[0].y, pts[1].x, pts[1].y)) return body; const [p0, p1] = channelLine(a, b, c).map(px); if (near(p0.x, p0.y, p1.x, p1.y)) return body; break; }
+        case 'rect': case 'vprange': if (inBox(pts[0].x, d.extend ? W : pts[1].x, pts[0].y, pts[1].y)) return body; break;
+        case 'fib': case 'fibext': { const ls = d.type === 'fib' ? fibRetracement(a, b) : fibProjection(a, b, c), ys = ls.map(l => this.y(l.tick)); if (inBox(Math.min(...pts.map(p => p.x)), W, Math.min(...ys), Math.max(...ys))) return body; break; }
+        case 'fan': for (const r of fanRays(a, b)) { const e = edge(pts[0], px(r.to)); if (near(pts[0].x, pts[0].y, e.x, e.y)) return body; } break;
+        case 'rr': { const x1 = Math.max(pts[0].x + 80, ...pts.map(p => p.x)); if (pts.some(p => x >= pts[0].x && x <= x1 && Math.abs(p.y - y) < 5)) return body; break; }
+        case 'text': { const w = (d.text?.length ?? 0) * (d.textSize ?? 12) * 0.6; if (x >= pts[0].x && x <= pts[0].x + w && y <= pts[0].y + 3 && y >= pts[0].y - (d.textSize ?? 12)) return body; break; }
+      }
     }
     return null;
   }

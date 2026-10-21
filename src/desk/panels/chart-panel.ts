@@ -18,9 +18,11 @@ import { readReset } from '../resets';
 import { STAT_DEFS } from '../studies';
 import { readTpoSettings, tpoValueArea, TPO_MIN_PERIOD, TPO_MAX_PERIOD, TPO_VA_MIN, TPO_VA_MAX, TPO_MIN_WIDTH, TPO_MAX_WIDTH, TPO_MIN_SESSIONS, TPO_MAX_SESSIONS, TPO_MAX_PIECES, TPO_MIN_SINGLE, TPO_MAX_SINGLE, TPO_MIN_LEDGE, TPO_MAX_LEDGE, TPO_MAX_NAKED, TPO_MAX_IB_PERIODS, parseClock } from '../tpo';
 import { ibExactPrice, type IbTime } from '../ib';
+import { styleNames, saveStyle, setDefaultStyle, defaultStyleFor, withStyle, styleOf, copyDrawings, clipboardText, incoming } from './drawing-tools';
+import { exportAnnotations, instKey } from '../chart/drawings';
 
 const SPECS = ['5s', '15s', '30s', '1m', '2m', '3m', '5m', '10m', '15m', '30m', '1h', '4h', '1D', '1W', '1Mo', '100T', '250T', '500T', '1000T', '500V', '1000V', '5000V', '4R', '8R', '16R', '4Rk', '8Rk', '8/4VB', '16/8VB', '4x3PF', '8x3PF', '500Δ', '1000Δ'];
-const TOOLS: [DrawingType | 'cursor', string][] = [['cursor', 'Select / pan'], ['hline', 'Horizontal line'], ['hray', 'Horizontal ray'], ['trend', 'Trend line'], ['ray', 'Ray'], ['vline', 'Vertical line'], ['rect', 'Rectangle'], ['fib', 'Fibonacci retracement'], ['measure', 'Measure (price / ticks / bars)'], ['vprange', 'Fixed-range volume profile'], ['text', 'Text note']];
+const TOOLS: [DrawingType | 'cursor' | 'zoom', string][] = [['cursor', 'Select / pan'], ['hline', 'Horizontal line'], ['hray', 'Horizontal ray'], ['trend', 'Trend line'], ['ray', 'Ray'], ['vline', 'Vertical line'], ['rect', 'Rectangle'], ['fib', 'Fibonacci retracement'], ['measure', 'Measure (price / ticks / bars)'], ['vprange', 'Volume profile of a time / price box'], ['text', 'Text note'], ['channel', 'Parallel channel (drag A→B, click C)'], ['fibext', 'Fibonacci projection (drag A→B, click C)'], ['fan', 'Price fan (1/3, 1/2, 2/3, 1)'], ['rr', 'Reward / risk measurement (drag entry → stop, click target; analysis only)'], ['zoom', 'Zoom selection (or Alt-drag)']];
 
 /** Template presets shown in the bottom bar. Each toggles a coherent set of settings. */
 type Preset = { id: string; label: string; title: string; active: (c: ChartConfig) => boolean; toggle: (c: ChartConfig, on: boolean) => Partial<ChartConfig> };
@@ -117,6 +119,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   root.append(toolbar, h('div', { class: 'chart-body', doc }, tools, area), templates);
 
   const chart = new Chart(area, config, {
+    drawingStyle: type => defaultStyleFor(type),
     requestHistory: async (store, days, seconds, end) => {
       const start = end - days * 86400;
       const type = seconds >= 86400 ? 'daily' : 'minute';
@@ -231,6 +234,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
         { label: 'Minimum size…', action: () => { const v = Number(prompt('Hide signals smaller than (lots)', String(c.signals.minSize))); if (Number.isFinite(v) && v >= 0) apply({ signals: { ...c.signals, minSize: v } }); } },
         { label: 'Price alert lines', checked: c.alertLines !== false, action: () => apply({ alertLines: c.alertLines === false }) },
       ] },
+      { label: 'Drawings', submenu: drawingsMenu() },
       { label: 'View', submenu: [
         { label: 'Follow latest bar', checked: chart.view.follow, action: () => chart.runAction('follow') },
         { label: 'Return to latest (End)', action: () => chart.scrollToLatest() },
@@ -518,11 +522,74 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       { separator: true }, { label: 'Chart settings…', action: () => void settingsDialog() },
     ]);
   }
+  /** Drawing dialog (docs/CHART.md#drawings): values, a named style to apply, save as a style, default for its type. */
   async function editDrawing(d: any) {
-    const f = form([{ key: 'color', label: 'Color', type: 'color' }, { key: 'width', label: 'Width', type: 'number', min: 0.5, max: 6, step: 0.5 }, { key: 'dash', label: 'Dash (0 = solid)', type: 'number', min: 0, max: 8, step: 1 }, { key: 'text', label: 'Text', type: 'text' }, { key: 'locked', label: 'Locked', type: 'toggle' }], d, doc);
+    const names = styleNames();
+    const f = form([{ key: 'color', label: 'Color', type: 'color' }, { key: 'width', label: 'Width', type: 'number', min: 0.5, max: 6, step: 0.5 }, { key: 'dash', label: 'Dash (0 = solid)', type: 'number', min: 0, max: 8, step: 1 },
+      { key: 'fill', label: 'Fill opacity (rectangles, channels; 0–1)', type: 'number', min: 0, max: 1, step: 0.02 }, { key: 'textSize', label: 'Text size (px)', type: 'number', min: 8, max: 48, step: 1 },
+      { key: 'extend', label: 'Extend to the right (trend lines, rectangles)', type: 'toggle' }, { key: 'text', label: 'Text', type: 'text' }, { key: 'locked', label: 'Locked', type: 'toggle' },
+      { key: 'apply', label: 'Apply a saved style', type: 'select', options: [['', '—'], ...names.map(n => [n, n] as [string, string])] },
+      { key: 'saveAs', label: 'Save these values as style (name)', type: 'text' },
+      { key: 'makeDefault', label: 'Use this style for new ' + d.type + ' drawings', type: 'toggle' }],
+      { ...d, fill: d.fill ?? '', textSize: d.textSize ?? '', extend: !!d.extend, apply: '', saveAs: '', makeDefault: false }, doc);
     const r = await dialog('Drawing', f.el, [{ id: 'delete', label: 'Delete', kind: 'warn' }, { id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc);
     if (r === 'delete') chart.editDrawings(chart.config.drawings.filter(x => x.id !== d.id));
-    if (r === 'save') { const v = f.get(); chart.editDrawings(chart.config.drawings.map(x => x.id === d.id ? { ...x, ...v, text: v.text || undefined } : x)); }
+    if (r !== 'save') return;
+    const v = f.get(), st = styleOf(v);
+    let next: any = { ...d, ...st, text: v.text || undefined, locked: !!v.locked }; if (!st.extend) delete next.extend; if (st.fill === undefined) delete next.fill; if (st.textSize === undefined) delete next.textSize;
+    if (v.apply) next = withStyle(next, v.apply);
+    const name = String(v.saveAs || '').trim();
+    if (name) { if (name.startsWith('default:')) toast('Style names cannot start with "default:"', 'warn', doc); else { saveStyle(name, next); next.style = name; toast('Style "' + name + '" saved', 'info', doc); } }
+    if (v.makeDefault) { const dn = name || v.apply || next.style; if (dn) { setDefaultStyle(d.type, dn); toast('New ' + d.type + ' drawings use "' + dn + '"', 'info', doc); } else toast('Name the style first (Save these values as style)', 'warn', doc); }
+    chart.editDrawings(chart.config.drawings.map(x => x.id === d.id ? next : x));
+  }
+  /** Copy / paste / export / import / list (docs/CHART.md#drawings F07.03). */
+  function drawingsMenu(): MenuItem[] {
+    const inst = watch?.store.inst, sel = chart.config.drawings.find(x => x.id === chart.selected);
+    const placeText = (text: string | null, what: string, replace: boolean) => {
+      if (!inst) return;
+      let r = incoming(text, inst, false, () => crypto.randomUUID());
+      if (r.needsKeepPrices && r.from) {
+        if (!confirm('These drawings belong to ' + instKey(r.from) + ', not ' + instKey(inst) + '. Place them at the same prices on ' + instKey(inst) + '? (No roll or back-adjustment is applied.)')) { toast(what + ': refused (another instrument)', 'warn', doc); return; }
+        r = incoming(text, inst, true, () => crypto.randomUUID());
+      }
+      for (const p of r.problems) toast(what + ': ' + p, 'warn', doc);
+      if (!r.drawings.length) return;
+      chart.editDrawings(replace ? r.drawings : [...chart.config.drawings, ...r.drawings]);
+      toast(what + ': ' + r.drawings.length + ' drawing(s)' + (r.transformed ? ' placed at the same prices' : ''), 'info', doc);
+    };
+    return [
+      { label: 'Copy selected drawing', disabled: !sel || !inst, action: () => { copyDrawings([sel!], inst!); toast('Drawing copied', 'info', doc); } },
+      { label: 'Copy all drawings (' + chart.config.drawings.length + ')', disabled: !chart.config.drawings.length || !inst, action: () => { copyDrawings(chart.config.drawings, inst!); toast(chart.config.drawings.length + ' drawing(s) copied', 'info', doc); } },
+      { label: 'Paste drawings', disabled: !inst || !clipboardText(), action: () => placeText(clipboardText(), 'Paste', false) },
+      { separator: true },
+      { label: 'Export drawings to a file…', disabled: !inst || !chart.config.drawings.length, action: () => {
+        const blob = new Blob([exportAnnotations(chart.config.drawings, inst!)], { type: 'application/json' });
+        const a = h('a', { href: URL.createObjectURL(blob), download: 'TradeDesk-drawings-' + instKey(inst!).replace(/[:/]/g, '_') + '-' + new Date().toISOString().slice(0, 10) + '.json', doc }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      } },
+      { label: 'Import drawings from a file…', disabled: !inst, action: () => {
+        const input = h('input', { type: 'file', accept: '.json,application/json', doc }) as HTMLInputElement;
+        input.addEventListener('change', async () => { const file = input.files?.[0]; if (!file) return; const text = await file.text(); const replace = chart.config.drawings.length > 0 && confirm('Replace this instrument\'s ' + chart.config.drawings.length + ' drawing(s)? (Cancel adds the imported ones.)'); placeText(text, 'Import', replace); });
+        input.click();
+      } },
+      { separator: true },
+      { label: 'Drawing list…', disabled: !chart.config.drawings.length, action: () => void drawingList() },
+      { label: 'Delete all drawings on this instrument', disabled: !chart.config.drawings.length, action: () => { if (confirm('Delete all drawings on this instrument?')) chart.editDrawings([]); } },
+    ];
+  }
+  /** Every drawing of this instrument, locked ones included: edit or delete. */
+  async function drawingList() {
+    const inst = watch?.store.inst, list = h('div', { class: 'study-list', doc });
+    for (const d of chart.config.drawings) {
+      const prices = inst ? d.points.map(p => formatTick(inst, Math.round(p.tick))).join(' / ') : '';
+      list.append(h('div', { class: 'form-row', doc }, h('span', { doc }, d.type + (d.text ? ' "' + d.text + '"' : '') + ' · ' + prices + (d.locked ? ' · locked' : '') + (d.style ? ' · ' + d.style : '')),
+        h('button', { class: 'btn small outline', doc, onclick: () => { closeAll(); void editDrawing(d); } }, 'Edit'),
+        h('button', { class: 'btn small warn', doc, onclick: () => { chart.editDrawings(chart.config.drawings.filter(x => x.id !== d.id)); closeAll(); } }, 'Delete')));
+    }
+    let closeAll = () => {};
+    const p = dialog('Drawings on this instrument', list, [{ id: 'close', label: 'Close' }], doc);
+    closeAll = () => { (doc.querySelector('.modal-shade .modal-footer button') as HTMLElement | null)?.click(); }; // resolves the dialog
+    await p;
   }
   function screenshot() {
     chart.canvas.toBlob(blob => { if (!blob) return; const a = h('a', { href: URL.createObjectURL(blob), download: 'TradeDesk-' + (marketId || 'chart').replace(/[|:]/g, '_') + '-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png', doc }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); });
