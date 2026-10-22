@@ -12,7 +12,7 @@ import { segmentStart } from '../src/core/session.mjs';
 import { evaluateRule, PATTERN_VERSION } from '../src/core/pattern.mjs';
 import { STUDYLIB, computeStudy } from '../src/core/studylib.mjs';
 import { bigTradeBubbles, tapeRows, SpeedIndex, instantSpeed } from '../src/core/tapeflow.mjs';
-import { OWN_STUDIES } from '../src/core/ownstudies.mjs';
+import { OWN_STUDIES, OWN_FLOW_STUDIES } from '../src/core/ownstudies.mjs';
 import { H13, HOUR, A, B, temp, recordLines, recordSimulated, allLines, deskFor, shutdown, digests, sameState } from './helpers/replay-fixtures.mjs';
 
 const { BarBuilder } = await import('../src/desk/bars.ts');
@@ -49,6 +49,11 @@ function derived(store) {
       library: spec.kind === 'time' && spec.seconds === 60 ? Object.fromEntries(Object.keys(STUDYLIB).map(id => [id, computeStudy(id, bars, { p: {}, sessionOf: seg, tickSize: store.inst.tickSize })])) : null,
       // TradeDesk's own-definition studies (step 11b), with their zones / marks; ORP with a 1-session minimum so it has levels on the recording.
       own: spec.kind === 'time' && spec.seconds === 60 ? Object.fromEntries(Object.keys(OWN_STUDIES).map(id => [id, computeStudy(id, bars, { p: id === 'tdorp' ? { minSessions: 1 } : id === 'tdvolswing' || id === 'tddiv' ? { reversal: 4 } : {}, sessionOf: seg, segmentOf: us => segmentStart(store.inst.exchange, us / 1000, 'rth'), tickSize: store.inst.tickSize, exchange: store.inst.exchange })])) : null,
+      // Step 11a own flow studies: they read the market store itself (tape, heat columns, hub signals; src/core/ownflow.mjs). Errors
+      // ("unavailable: …") are part of the compared state. Stop Spotter with a 1-sweep minimum so it has entries on the recording.
+      ownFlow: spec.kind === 'time' && spec.seconds === 60 ? Object.fromEntries(Object.keys(OWN_FLOW_STUDIES).map(id => {
+        try { return [id, computeStudy(id, bars, { p: id === 'tdstops' ? { minSweeps: 1, showAll: 1 } : id === 'tdtracker' ? { minMinutes: 1 } : {}, sessionOf: seg, segmentOf: us => segmentStart(store.inst.exchange, us / 1000, 'rth'), tickSize: store.inst.tickSize, exchange: store.inst.exchange, market: store, spec })]; }
+        catch (e) { return [id, { error: e.message }]; } })) : null,
       pattern: evaluateRule({ version: PATTERN_VERSION, name: 'x', trigger: 'every', expr: { k: 'and', args: [{ k: 'cmp', op: '>', a: { k: 'field', f: 'close' }, b: { k: 'study', s: 'vwap', p: {}, off: 0 } }, { k: 'flow', f: 'signal', p: { kind: 'any', minSize: 0 } }] } },
         bars.slice(0, -1), { sessionOf: seg, signals: [...store.signals.values()].sort((x, y) => x.time - y.time), periodUs: spec.kind === 'time' ? spec.seconds * 1e6 : undefined, barEnds: spec.kind === 'time' ? undefined : bars.slice(1).map(x => x.start) }).values,
     };
@@ -182,6 +187,9 @@ test('state at replay clock C equals the state from a recording ending at C — 
         // Own-definition studies have values by then (so the comparison covers them, with the newest bar still forming at C).
         const own = x['{"kind":"time","seconds":60}'].own;
         if (C > H13 + HOUR) assert.ok(own.tdeffort.z.some(v => v != null) && own.tdsessimb.ratio.some(v => v != null) && own.tdvolswing.lastVolume.some(v => v != null) && own.tdswing.high.some(v => v != null), 'own studies have data at ' + C);
+        // Step 11a own flow studies have values by then too (speed per bar, liquidity scan, tracker depth, stop-spotter entries).
+        const fl = x['{"kind":"time","seconds":60}'].ownFlow;
+        if (C > H13 + HOUR) assert.ok(fl.tdspeed.speed.some(v => v != null) && fl.tdspeedi.instant.some(v => v != null) && fl.tdscan.B.some(v => v != null) && fl.tdtracker.depth.some(v => v != null) && fl.tdpace.r.some(v => v != null) && fl.tdsprint.V.some(v => v != null), 'own flow studies have data at ' + C + ': ' + JSON.stringify(Object.fromEntries(Object.entries(fl).map(([k, v]) => [k, v.error || Object.keys(v)]))));
         const extra = x['{"kind":"time","seconds":60}'].tpo[4];
         if (C > H13 + 2 * HOUR) assert.ok(extra.naked[2].levels.length >= 1 && extra.ib[1].ib && extra.ib[1].ib.status === 'completed', 'naked TPO POC and IB of the custom window at ' + C);
       }

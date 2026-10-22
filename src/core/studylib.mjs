@@ -16,7 +16,7 @@ import { vwapConfig, anchorToUs, parseAnchor } from './vwap.mjs';
 import { tradingDate, sessionFor, localToUtc, rthWindow } from './session.mjs';
 import { FLAG } from './tape.mjs';
 // TradeDesk's own-definition studies (step 11b; docs/STUDIES.md#own-studies): their own registry, resolved by computeStudy too.
-import { OWN_STUDIES } from './ownstudies.mjs';
+import { OWN_STUDIES, OWN_FLOW_STUDIES } from './ownstudies.mjs';
 
 // ---- primitives (null-tolerant) -----------------------------------------------------------------
 
@@ -414,8 +414,8 @@ export const SOURCE_UNITS = { close: 'level', open: 'level', high: 'level', low:
 /** Studies whose calculation assumes a price input (Keltner adds price ATR bands; the cycle filter converts ticks to prices). */
 export const needsPriceInput = id => Boolean(studyDef(id)?.priceOnly);
 /** A study's definition: the conventional library, or TradeDesk's own-definition studies (src/core/ownstudies.mjs). */
-export function studyDef(id) { return Object.prototype.hasOwnProperty.call(STUDYLIB, id) ? STUDYLIB[id] : Object.prototype.hasOwnProperty.call(OWN_STUDIES, id) ? OWN_STUDIES[id] : undefined; }
-export { OWN_STUDIES };
+export function studyDef(id) { return Object.prototype.hasOwnProperty.call(STUDYLIB, id) ? STUDYLIB[id] : Object.prototype.hasOwnProperty.call(OWN_STUDIES, id) ? OWN_STUDIES[id] : Object.prototype.hasOwnProperty.call(OWN_FLOW_STUDIES, id) ? OWN_FLOW_STUDIES[id] : undefined; }
+export { OWN_STUDIES, OWN_FLOW_STUDIES };
 /**
  * Unit of one study output, given the unit of its input series (studies that use the bars: price).
  * A level- or distance-shaped output of a series study takes its input's unit: an average of volume
@@ -424,6 +424,7 @@ export { OWN_STUDIES };
  */
 export function outputUnit(id, out, input = 'level') {
   if (OWN_STUDIES[id]) return OWN_STUDIES[id].units?.[out] ?? 'none'; // own-definition studies declare each output's unit
+  if (Object.prototype.hasOwnProperty.call(OWN_FLOW_STUDIES, id)) return OWN_FLOW_STUDIES[id].units?.[out] ?? 'none';
   if (UNITLESS.has(id + '.*') || UNITLESS.has(id + '.' + out)) return 'none';
   const base = DISTANCE.has(id + '.' + out) ? 'distance' : 'level';
   if (STUDYLIB[id]?.input !== 'series' || input === 'level') return base;
@@ -700,12 +701,13 @@ export function checkStudyParams(id, p = {}) {
  * Returns { output: values } (+ `_pivots` for zigzag).
  * @param {string} id @param {any[]} bars
  * segmentOf: the chart's session reset segments (own studies that reset there, e.g. Session Imbalance; default: sessionOf).
- * @param {{ p?: Record<string, any>, x?: (number | null)[], sessionOf?: (startUs: number) => any, segmentOf?: (startUs: number) => any, tickSize?: number, tape?: any, exchange?: string | null }} [opts]
+ * market / spec (step 11a own flow studies): the desk's market store (heat columns, signals) and the chart's bar spec; absent elsewhere.
+ * @param {{ p?: Record<string, any>, x?: (number | null)[], sessionOf?: (startUs: number) => any, segmentOf?: (startUs: number) => any, tickSize?: number, tape?: any, exchange?: string | null, market?: any, spec?: any }} [opts]
  * @returns {Record<string, any>}
  */
-export function computeStudy(id, bars, { p = {}, x, sessionOf = () => 0, segmentOf, tickSize = 1, tape = null, exchange = null } = {}) {
+export function computeStudy(id, bars, { p = {}, x, sessionOf = () => 0, segmentOf, tickSize = 1, tape = null, exchange = null, market = null, spec = null } = {}) {
   const def = studyDef(id); if (!def) throw Error('unknown study ' + id);
   const errors = checkStudyParams(id, p); if (errors.length) throw Error(def.label + ': ' + errors.join('; '));
   const pp = studyParams(id, p), series = def.input === 'series' ? (x ?? bars.map(b => b.close)) : null;
-  return def.compute({ x: series, bars, p: pp, sessionOf, segmentOf: segmentOf ?? sessionOf, tickSize, tape, exchange });
+  return def.compute({ x: series, bars, p: pp, sessionOf, segmentOf: segmentOf ?? sessionOf, tickSize, tape, exchange, market, spec });
 }

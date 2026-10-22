@@ -1,0 +1,54 @@
+# Own flow studies step 11a — `feat/own-studies-step11a`
+
+October 22, 2026, Claude Code cloud session (scheduled run), branch from main 1a53d2f. Scope: every item [DEFINITIONS](../DEFINITIONS.md#build-map) assigns to batch 11a — F08.06/E08 TD Pace & Pressure, E10 TD Wall, F13.03/E15 TD Reload, F13.04/E16 TD Liquidity Scan, E19 cumulative iceberg/stop with correction rebooking, E20 TD Liquidity Tracker (the regime is 6c's), Speed of Tape and Speed of Tape (Instant), Volume/Delta Sprint, Stop Spotter. Session Imbalance and Volume Swing are assigned to 11b by DEFINITIONS (built there), so no DOM variants of them here. All are TradeDesk's own definitions (no vendor equivalence). Offline Node tests only: nothing here was checked in a browser, on the desk, on a real recording or live.
+
+## Visible outcome
+
+- **Ten chart studies** in the *Studies* dialog, each "… (TradeDesk definition)", in a lower pane with marks / bands on the price pane: TD Pace & Pressure (signed intensity histogram, ▲▼ accelerations, ◇ slowdowns, ✕ exhaustions, pressure / absorption level lines), Volume/Delta Sprint (⚡), Speed of Tape (per bar, prints / contracts / aggressive orders), Speed of Tape (Instant) (burst dots), Stop Spotter (arrow at the pool, "run continued / reversed / pending"), TD Cumulative Iceberg / Stop (bars "revised (correction)"), TD Wall (bands: candidate dashed, absorbed ratio, end state), TD Reload (bands with reloads, pulled / consumed), TD Liquidity Scan (bid / ask, % of peak or last, difference), TD Liquidity Tracker (d with 0.5 / 1.5 lines, thin / thick dots). Settings have readable labels.
+- **Data basis stated** in each label / pane: tape studies use the tape's aggressor sides; book studies are **MBP-inferred** (the browser has displayed sizes, not order ids, ages or deletes). Missing data: "unavailable: needs market depth (book heat columns)" / "needs tape with aggressor sides (… Level 1 data)"; the Scan's minimum order age says it needs per-order MBO.
+- **DOM**: new column *TD* (W confirmed wall with the row outlined, w candidate, R*n* reload band, P / A Pace level) and, in *Catalog*, a *TradeDesk own-studies line*: TD Regime (6c), Tracker d, Scan bid / ask with a two-sided bar, instant speed with ★ on a burst, a 3-second Sprint flash (default off, so existing ladders keep their layout).
+- **MBO panel**: this session's Stop Spotter runs with pool, size vs p95 and outcome.
+
+## Changes
+
+- New `src/core/flowstudies.mjs` (`FLOW_STUDIES_VERSION` 1): `RollingQuantile` (Fenwick order statistics), the per-second data-clock loop with session / gap restarts, `PaceTracker`, `SprintTracker`, `tapeSpeedBars`, `InstantSeries` (reuses tapeflow `SpeedIndex` / `instantSpeed` semantics), `stopSpotter`, `cumulativeIceStop`, and C6 helpers (`originalView`, `reconcileCorrections`, append-only fingerprint).
+- New `src/core/bookstudies.mjs` (`BOOK_STUDIES_VERSION` 1): heat-column walker (gaps, stale book, images, session, tape gate), `WallTracker`, `ReloadTracker`, `LiquidityScan` / `scanSample`, `LiquidityTracker` (regime.mjs `nearDepth`).
+- New `src/core/ownflow.mjs`: per-market cached incremental trackers, bar mapping, the ten chart study functions and `domFlow` (DOM summary).
+- `src/core/ownstudies.mjs`: a new additive registry `OWN_FLOW_STUDIES` with the ten entries (kept apart from `OWN_STUDIES`, whose bar-only tests and rules expect values from bars alone); `src/core/studylib.mjs` `studyDef` / `outputUnit` resolve it. `src/desk/chart/study-defs.ts`: registers it as `lib:<id>` types with readable setting labels (additive).
+- `src/core/studylib.mjs` `computeStudy` and one line in `src/desk/chart/chart.ts` (`libValues`): pass `market` (the store) and `spec` to study compute functions — no drawing code changed. Both files are outside the listed lane but not engine sources; the alternative was no data path for these studies.
+- `src/desk/panels/dom-panel.ts` (TD column, outlined wall rows, own-studies line, inspection hook `data-own`), `src/desk/panels/mbo-panel.ts` (Stop Spotter section, hook `data-stop-spotter`).
+- Tests: new `tests/desk-own-studies-step11a.test.mjs` (18); `tests/desk-replay-causal.test.mjs` extended (the ten studies on the real `MarketStore` at five replay clocks, seek vs cut recording, plus a has-data assertion).
+- Docs: [STUDIES](../STUDIES.md#own-flow-studies) section, this report, one STATUS bullet. PROJECT.md and no replay-engine source, service.mjs, pattern/alerts/schwab/gex touched.
+
+## Checks actually run (cloud container, Linux, Node 22.22)
+
+- `tests/desk-own-studies-step11a.test.mjs` — 18 pass. Hand values through the real paths: Pace (r 48, b 20, I 2.4, P 0.6889, level 5010, advance 3 → not absorption, slowdown + exhaustion at +30 s, I 0.70; unknown 30 → 60 changes r to 51, not P; a 6 s gap: no second whose window reaches into it, baseline warming after); Pace C6 (a corrected print → "revised (correction)", r 43; a cancel → "withdrawn (correction)"); Sprint (medians 150 / 60; 520 and +260 → both sprints; +170 → none); Speed of Tape (1,260 prints → 21/s, cancel and correction); Instant (48 vs p95 40 → burst; equal to `instantSpeed` at five samples; incremental = fresh); Stop Spotter (p95 250, pool session high 5020, +30 s at 5023 → continued; pending, below p95, warming up); E19 (40 → 20, stop −120, B → 35 books +15 at 10:02 marked revised; withdrawn; no MBO → iceberg null; anchor reset); Wall (threshold 200, confirmed 10 s, absorbed 160/260, held at 18 s with 210 traded; pulled at 12 s; candidate at 5 s; gap); Reload (removals 110 = 20 + 90 and 100, reloads 2.0 / 13.0, band 13.0 with pulled 190 / consumed 20; image at 11 s → no band; auto 90 after warm-up, none during it); Scan (170 / 140 / 30, weights 1, 2/3, 1/3, EMA 10 → 20, empty tick 0, 5 s age excludes a 2 s order, unavailable without per-order data); Tracker (median 2,000, d 0.45, thin at +5 s, warming < 10 min, gap restart); registration (null outputs and reason without a market; "unavailable" without depth or sides); `domFlow` (w at 5 s, W at 14 s; no depth → notes). Prefix / causality: Pace at three cuts, Wall at four (one inside the provisional candidate), incremental = fresh for Pace, Instant, Reload, Tracker.
+- With the change reverted the new test file cannot load (its modules do not exist) and the `desk-replay-causal` additions fail (no `OWN_FLOW_STUDIES`).
+- `tests/desk-replay-causal.test.mjs`: 2/2 pass with the extension (own flow studies equal at five clocks; data present after the first hour).
+- `npm run typecheck`: 0 errors. `npm run build`: ok.
+- Full `npm test` (after the build): 929 tests, 917 pass; the 12 failures are the known guarded-environment ones (S02 ×2, S03 ×2, H08 ×2, A05 ×3, M06, M07 ×2). A first run with the flow studies inside `OWN_STUDIES` also failed the 11b every-prefix test (it expects values from bars alone), hence the separate `OWN_FLOW_STUDIES` registry.
+- Mutation spot checks: the Wall "held" distance sign flipped and the Sprint trigger raised each turn their validation test red; restored.
+
+## Limits
+
+- **Missing hub feeds (built and tested in core, not reachable in the browser):** per-order MBO events and ages. So TD Wall's MBO "pulled" rule (deletes not matched to fills by passive order id), TD Reload's same-id "refresh" label and the Liquidity Scan's minimum order age are not available on the desk; the walls / bands are MBP-inferred. Needs a market.mjs / service.mjs feed of order adds / deletes with ids and ages (another lane). The hub's signals are not revised by trade corrections (signals.mjs lane): E19 rebooks a revision when a signal carries it (shrinking history, `revisions`, `withdrawn`), and none arrive today; Stop Spotter is not revised either.
+- Book images / MBO rebuilds are not marked in the heat columns, so the "image" restart (C7) works only where a time is given (tests); store resets (snapshot, seek) do rebuild everything.
+- The browser keeps ≈ 30 minutes of 250 ms columns: Wall, Reload, Scan and the Tracker (default) cover that window (the Tracker can use the 2 s whole-session columns). Column time is the hub's receive / replay clock, prints are exchange time (as in 6c).
+- Book studies mark "revised (correction)" but cannot tell "withdrawn (correction)"; Pace / Sprint label a changed event "revised" even when it was confirmed after the correction arrived (they compare with the originally observed tape).
+- The chart recomputes studies when its bars change (a print), so book-only changes show at the next print (chart.ts lane). Wall bands are one tick high with the size in the label (thickness by peak needs chart drawing). Pattern Builder and alerts do not read these studies.
+- Choices made where the definition is silent (stated in STUDIES): Wall "best 10 levels" = non-empty levels; Sprint minimum 10 minutes of samples; Reload auto warm-up 60 s and threshold samples each second; Instant p95 includes the current sample (6a's `instantSpeed`, kept for one shared calculation); Pace level "broken" is literal (a print ≥ 2 ticks beyond it after confirmation, even if the window traded there) — Kevin may want this reviewed; one Tracker event per thin / thick run; the DOM line is off by default.
+- Stop Spotter in the MBO panel has no Swing Point pools (they need a chart's bars); a manual list of monitored Reload prices exists in core only (no chart setting).
+- Cost not measured in a browser or on a real session; trackers are incremental (a gap, correction or history insert rebuilds one).
+
+## Desk checklist (2026-10-12 replay, ≤ 10 items)
+
+1. ESZ6 1-minute chart, replay past 10:00 CT: add TD Pace & Pressure — histogram in a pane; any ▲/▼ marks sit on bars with visibly faster prints; seek back and forward: the same marks.
+2. Add Speed of Tape and Speed of Tape (Instant): values look like the tape panel's speed header at the same time.
+3. Add TD Wall: bands appear only near the inside, candidates dashed before 10 s; labels show absorbed % and an end state.
+4. Add TD Reload: bands (if any) labelled with reloads and pulled / consumed; nothing for the first minute (auto threshold warming up).
+5. Add TD Liquidity Scan and TD Liquidity Tracker: lines move with the heatmap's depth; Tracker says warming up for its first 10 minutes of held columns.
+6. Add Stop Spotter and TD Cumulative Iceberg / Stop: arrows only at session / IB / swing extremes; cumulative lines reset at the session start.
+7. On a Level 1 stock chart (Schwab): flow studies say "unavailable: needs tape with aggressor sides"; book studies "needs market depth".
+8. DOM on ESZ6: show the TD column and the own-studies line — W rows outlined, regime / d / scan / speed shown; no page errors after 5 minutes of replay.
+9. MBO panel: Stop Spotter section lists runs with outcomes (or "none yet").
+10. A pop-out chart with the same studies shows the same marks as the main window (shared per-market trackers).

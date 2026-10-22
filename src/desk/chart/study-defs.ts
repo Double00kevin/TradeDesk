@@ -3,7 +3,7 @@
 // Pure data + helpers (no DOM) so the settings logic is unit-tested.
 
 import type { StudyConfig } from './types';
-import { STUDYLIB, OWN_STUDIES, studyDef, SOURCE_UNITS, outputUnit, isPriceUnit, VARIANT_PARAMS, clockMinutes } from '../../core/studylib.mjs';
+import { STUDYLIB, OWN_STUDIES, OWN_FLOW_STUDIES, studyDef, SOURCE_UNITS, outputUnit, isPriceUnit, VARIANT_PARAMS, clockMinutes } from '../../core/studylib.mjs';
 import { parseAnchor } from '../../core/vwap.mjs';
 import { activeRanges } from '../../core/deepdelta.mjs';
 import { parseIbMultiples } from '../ib';
@@ -150,8 +150,8 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
 /** Input series a chart study-library study can use (bar values). */
 export const CHART_SOURCES: [string, string][] = [['close', 'Close'], ['open', 'Open'], ['high', 'High'], ['low', 'Low'], ['hl2', 'Median (H+L)/2'], ['hlc3', 'Typical (H+L+C)/3'], ['ohlc4', 'Average (O+H+L+C)/4'], ['volume', 'Volume'], ['delta', 'Delta'], ['trades', 'Trades'], ['orders', 'Aggressive orders']];
 // Every study-library study (src/core/studylib.mjs; the same definitions Pattern Builder uses) as a chart study type 'lib:<id>',
-// and TradeDesk's own-definition studies (src/core/ownstudies.mjs, step 11b) the same way.
-for (const [id, d] of [...Object.entries(STUDYLIB), ...Object.entries(OWN_STUDIES)] as [string, any][]) {
+// and TradeDesk's own-definition studies (src/core/ownstudies.mjs: step 11b OWN_STUDIES, step 11a OWN_FLOW_STUDIES) the same way.
+for (const [id, d] of [...Object.entries(STUDYLIB), ...Object.entries(OWN_STUDIES), ...Object.entries(OWN_FLOW_STUDIES)] as [string, any][]) {
   if (d.input === 'tape' && !d.chart) continue; // tape-input studies have their own chart study (VWAP: 'vwapx', three envelopes); Speed of Tape is drawn as its own type
   const defaults: Record<string, any> = { place: d.place, color: '' }, fields: StudyField[] = [];
   const variants: string[] = (VARIANT_PARAMS as any)[id] || [];
@@ -168,6 +168,20 @@ for (const [id, d] of [...Object.entries(STUDYLIB), ...Object.entries(OWN_STUDIE
   STUDY_DEFS[d.input === 'tape' ? id : 'lib:' + id] = { label: d.label, multiple: true, defaults, fields,
     describe: st => d.label + ' ' + Object.keys(d.params).map(k => st[k] ?? '').filter((v: any) => v !== '').join(' ') + (d.input === 'series' && st.src && st.src !== (d.defaultSrc || 'close') ? ' of ' + st.src : '') };
 }
+// Step 11a own flow studies (src/core/ownflow.mjs): readable setting labels (the generic loop above names them by key).
+const OWN_FLOW_LABELS: Record<string, Record<string, string>> = {
+  tdpace: { window: 'Window W (seconds)', baseline: 'Baseline span B (minutes)', baselineMin: 'Baseline minimum (minutes of data)', accel: 'Acceleration ratio', rise: 'Rise factor vs r(t − W)', slow: 'Slowdown ratio', follow: 'Follow window F (seconds)',
+    ext: 'Extension ticks (exhaustion)', absTicks: 'Absorption advance (ticks)', minPressure: 'Minimum |pressure|', breakTicks: 'Level broken at (ticks beyond)', expiry: 'Level expiry (minutes)' },
+  tdsprint: { window: 'Window (seconds)', baseline: 'Trailing median span (minutes)', baselineMin: 'Minimum data (minutes)', mult: 'Sprint at × median', rearm: 'Re-arm below × median' },
+  tdspeed: { unit: 'Unit (prints, contracts, aggressive orders)' }, tdspeedi: { unit: 'Unit (prints, contracts, aggressive orders)' },
+  tdstops: { beyond: 'Ticks through the pool', near: 'Pool within (ticks of the sweep start)', pct: 'Size percentile of the session\'s sweeps', minSweeps: 'Minimum sweeps for the percentile', follow: 'Follow-through after (seconds)', ibMinutes: 'Initial balance (minutes)', swingLeft: 'Swing Point bars left', swingRight: 'Swing Point bars right', showAll: 'Also mark sweeps below the percentile (1 = on)' },
+  tdicestop: { reset: 'Reset (session reset segments, none, anchor time)', anchor: 'Anchor time (exchange time, YYYY-MM-DD HH:MM[:SS])', increments: 'Per-bar increment histogram (1 = on)' },
+  tdwall: { k: 'Size factor k (× median of the best levels)', floor: 'Size floor', persist: 'Persistence (seconds)', maxDist: 'Maximum distance from the best (ticks)', hold: 'Held at (ticks away)', pullShare: 'Pulled below (share of peak)', levels: 'Best levels in the median', expire: 'Expire after (seconds far away)' },
+  tdreload: { range: 'Monitored range (± ticks of mid)', threshold: 'Pull threshold (contracts; 0 = auto)', autoFloor: 'Auto threshold floor', autoMult: 'Auto threshold × median level size', autoMinutes: 'Auto threshold trailing (minutes)', lookback: 'Removal look-back (seconds)', window: 'Reload window (seconds)', fraction: 'Reload fraction of the removal', bands: 'Reloads for a band', bandWindow: 'Band window (seconds)', through: 'Band ends at (ticks through)', trend: 'Trend filter vs session VWAP (1 = on)' },
+  tdscan: { depth: 'Depth D (ticks from each best)', weighting: 'Weighting', halfLife: 'Exponential half-life (ticks)', smoothing: 'Smoothing (EMA samples of 250 ms)', reference: 'Reference (peak since reset, or previous sample)', show: 'Show sizes or % of reference', minAge: 'Minimum order age (seconds; needs per-order MBO)' },
+  tdtracker: { near: 'Depth within (± ticks of mid)', trailing: 'Trailing median (minutes)', minMinutes: 'Minimum data (minutes)', thin: 'Thin below', thick: 'Thick above', hold: 'Event after (seconds held)', columns: 'Book columns (250 ms held, or 2 s whole session)' },
+};
+for (const [id, labels] of Object.entries(OWN_FLOW_LABELS)) for (const f of STUDY_DEFS['lib:' + id]?.fields || []) if (labels[f.key]) f.label = labels[f.key];
 /** The study-library id of a chart study type: 'lib:<id>', or a tape study drawn as its own chart type (STUDYLIB flag `chart`). */
 export function libIdOfType(type: string): string | null {
   if (type.startsWith('lib:')) return type.slice(4);
