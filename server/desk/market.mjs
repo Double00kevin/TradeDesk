@@ -8,7 +8,7 @@ import { HeatSeries, KEY_EVERY } from '../../src/core/heatmap.mjs';
 import { makeInstrument, splitKey, toTick, decimalsFor } from '../../src/core/instrument.mjs';
 import { SignalEngine } from './signals.mjs';
 import { SessionTracker, sessionStart as sessionOpenAt } from '../../src/core/session.mjs';
-import { copyState, registerStateClass, registerFieldPacker, packUniformMap, unpackUniformMap, encodeState } from './checkpoint.mjs';
+import { copyState, registerStateClass, registerFieldPacker, packUniformMap, unpackUniformMap, encodeSteps } from './checkpoint.mjs';
 import { HistoryRows, historyOrder, planHistorySteps, buildInserted, sessionFigures } from './history-merge.mjs';
 import { fairTurn } from './turns.mjs';
 import { serverCalendar } from './exchange-calendar.mjs';
@@ -31,6 +31,8 @@ const CHECKPOINT_COPY = market => ({
   shareItems: (owner, key) => (owner instanceof HeatSeries && key === 'columns') || (owner instanceof Tape && key === 'meta'), // tape.meta entries are replaced, never changed
   binaryLength: (owner, key) => owner instanceof Tape || owner instanceof HistoryRows ? Math.max(owner.length, 64) : undefined,
 });
+/** Market fields encoded as separate parts (Market.encodeSteps). */
+const ENCODE_PARTS = ['tape', 'coarse', 'fine', 'signals', 'mbo'];
 /** Merges at or above this size (window rows + tape rows) run in pieces when the caller can wait (mergeHistoryAsync). */
 export const MERGE_PIECES_FROM = 50000;
 
@@ -119,7 +121,9 @@ export class Market {
   /** A working market from a checkpoint (the checkpoint itself stays unchanged, so it can be used again). */
   static restore(state) { const m = copyState(state, CHECKPOINT_COPY(state)).value; m.wire(); m.upgradeState(); return m; }
   /** This market's state encoded for storage or a worker transfer (encodeState with the checkpoint copy's rules: closures left out, tape capacity not copied). */
-  encode() { return encodeState(this, CHECKPOINT_COPY(this)); }
+  encode() { const steps = this.encodeSteps(); let r; do r = steps.next(); while (!r.done); return r.value; }
+  /** encode() in parts (tape, heat series, signals, order book, the rest): a generator that yields between them. */
+  encodeSteps() { return encodeSteps(this, CHECKPOINT_COPY(this), ENCODE_PARTS); }
   /** A working market from a state that nothing else holds (decoded from a keyframe, a durable checkpoint or a worker): used as it is, not copied. */
   static adopt(state) { if (!(state instanceof Market)) throw Error('Not a market state'); state.wire(); state.upgradeState(); return state; }
   /**

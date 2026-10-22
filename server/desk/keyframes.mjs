@@ -16,7 +16,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { serialize, deserialize } from 'node:v8';
 import { gzip, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import { encodeState, decodeState, compressBody, decompressBody } from './checkpoint.mjs';
+import { encodeState, decodeState, compressBody, decompressBody, BIG_CHUNK } from './checkpoint.mjs';
 import { derivedRoot } from './seek-index.mjs';
 
 /**
@@ -93,7 +93,7 @@ export async function writeKeyframe(store, ctx, { atUs, firstUs, consumed, lastU
   if (await stat(path).then(() => true, () => false)) return 0;
   const packed = body || await compressBody(raw); // off the event loop
   const position = { atUs, firstUs, consumed, lastUs, nextGridUs };
-  const file = await gzipAsync(serialize({ format: KEYFRAME_FORMAT, codec: packed.codec, context: ctx, position, identity, state: packed.body }), { level: 0 });
+  const file = await gzipAsync(serialize({ format: KEYFRAME_FORMAT, codec: packed.codec, context: ctx, position, identity, state: packed.body }), { level: 0, chunkSize: BIG_CHUNK });
   const header = serialize({ format: KEYFRAME_FORMAT, context: ctx, position, identity });
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'context.json'), JSON.stringify(ctx)).catch(() => {});
@@ -103,6 +103,8 @@ export async function writeKeyframe(store, ctx, { atUs, firstUs, consumed, lastU
   }
   return file.length + header.length;
 }
+/** Whether this context has a keyframe at atUs. */
+export async function keyframeExists(store, ctx, atUs) { const dir = contextDir(store, ctx); return Boolean(dir) && await stat(join(dir, atUs + '.kf')).then(() => true, () => false); }
 /** Times (µs) with a keyframe for this context, ascending. */
 export async function keyframeTimes(store, ctx) {
   const dir = contextDir(store, ctx); if (!dir) return [];
@@ -120,18 +122,23 @@ export async function readKeyframeHeader(store, ctx, atUs) {
   return kf ? { position: kf.position, identity: kf.identity } : null;
 }
 async function readKeyframeFile(dir, ctx, atUs) {
-  try { const kf = deserialize(await gunzipAsync(await readFile(join(dir, atUs + '.kf')))); return fits(kf, ctx, atUs) ? kf : null; } catch { return null; }
+  try { const kf = deserialize(await gunzipAsync(await readFile(join(dir, atUs + '.kf')), { chunkSize: BIG_CHUNK })); return fits(kf, ctx, atUs) ? kf : null; } catch { return null; }
 }
 /**
  * One keyframe: { position, identity, state } (state: fresh objects, ready for Market.adopt), or null when missing/damaged/not
  * this context. Decompression runs off the event loop; decoding the state is one synchronous step per instrument.
  */
 export async function readKeyframe(store, ctx, atUs) {
+  const kf = await readKeyframeRaw(store, ctx, atUs); if (!kf) return null;
+  try { return { position: kf.position, identity: kf.identity, state: decodeState(kf.raw) }; } catch { return null; }
+}
+/** readKeyframe with the state still encoded ({ position, identity, raw }: decodeSteps/decodeState bytes), or null. */
+export async function readKeyframeRaw(store, ctx, atUs) {
   const dir = contextDir(store, ctx); if (!dir) return null;
   try {
     const kf = await readKeyframeFile(dir, ctx, atUs); if (!kf || !Buffer.isBuffer(kf.state) && !(kf.state instanceof Uint8Array)) return null;
     const raw = await decompressBody(kf.codec, kf.state); await turn();
-    return { position: kf.position, identity: kf.identity, state: decodeState(raw) };
+    return { position: kf.position, identity: kf.identity, raw };
   } catch { return null; }
 }
 export async function removeKeyframe(store, ctx, atUs) { const dir = contextDir(store, ctx); if (dir) { await unlink(join(dir, atUs + '.kf')).catch(() => {}); await unlink(join(dir, atUs + '.kfh')).catch(() => {}); } }

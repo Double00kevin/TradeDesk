@@ -21,6 +21,14 @@ import { decodeState } from './checkpoint.mjs';
 import { applyReplayLine } from './replay-apply.mjs';
 import { writeKeyframe, readKeyframe } from './keyframes.mjs';
 
+/**
+ * The grid times a parallel seek writes keyframes at: every `everyUs` (an hour) of replay time, and every `nearUs`
+ * (5 minutes) in the `nearSpanUs` (an hour) before the target — where seeks around the position the replay is going to
+ * land (a little back, then forward again) find one close by.
+ */
+export function keyframeDue(g, targetUs, { everyUs, nearUs = 0, nearSpanUs = 0 }) {
+  return g % everyUs === 0 || (nearUs > 0 && targetUs - g < nearSpanUs && g % nearUs === 0);
+}
 /** Lines between flushes of a worker market's client-delivery state (book change sets, signal dirty list, new prints): the desk flushes every 50 ms. */
 export const WORKER_FLUSH_EVERY = 20000;
 const noop = () => {};
@@ -56,7 +64,7 @@ export async function replayInstrument(job, { cancelled = () => false } = {}) {
   const kfo = job.keyframes, existing = new Set(kfo?.existing || []);
   let written = 0, bytes = 0, pending = null;
   const keyframe = async g => { // the state at grid time g, written while the replay goes on (one write at a time)
-    if (!kfo || existing.has(g) || g % kfo.everyUs !== 0) return;
+    if (!kfo || existing.has(g) || !keyframeDue(g, targetUs, kfo)) return;
     const raw = market.encode(), position = { atUs: g, firstUs, consumed, lastUs, nextGridUs: g + gridUs, identity: trace.snapshot() }; // now, before the next line
     await pending;
     pending = writeKeyframe(kfo.store, kfo.ctx, { ...position, raw }).then(n => { if (n) { written++; bytes += n; } }, noop);
@@ -124,15 +132,16 @@ export function parallelReplay(jobs, { workers = workerCount(jobs.length), onRes
     for (const q of queues) {
       const w = new Worker(fileURLToPath(import.meta.url), { workerData: { replayWorker: true } });
       threads.push(w);
-      const next = () => { const job = q.jobs.shift(); if (job) w.postMessage({ id: nextId++, job }); };
+      const next = () => { const job = q.jobs.shift(); q.busy = Boolean(job); if (job) w.postMessage({ id: nextId++, job }); else w.terminate().catch(noop); }; // done: its memory goes at once
       w.on('message', m => {
         if (failed) return;
         if (m.error) return fail(Error(m.error));
+        q.busy = false;
         try { onResult({ ...m.result, raw: Buffer.from(m.result.raw) }); } catch (e) { return fail(e); }
         if (--left === 0) { stop(); resolve(); } else next();
       });
       w.on('error', fail);
-      w.on('exit', code => { if (!failed && left > 0 && code !== 0) fail(Error('replay worker stopped (exit ' + code + ')')); });
+      w.on('exit', code => { if (!failed && q.jobs.length + (q.busy ? 1 : 0) > 0 && code !== 0) fail(Error('replay worker stopped (exit ' + code + ')')); });
       next();
     }
   });

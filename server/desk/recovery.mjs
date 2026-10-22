@@ -24,6 +24,9 @@ import { StringDecoder } from 'node:string_decoder';
 /** Version of the recovery rules: the hour index of a damaged segment is used only when written by this version. */
 export const RECOVERY_VERSION = 1;
 const SLICE = 65536; // bytes per read
+// An intact segment is read and decompressed in larger pieces (perf/replay-seek-budgets: zlib's 16 KiB output chunks meant a
+// threadpool round trip per 16 KiB of text — the reader waited on them for a tenth of a full-day replay). Same bytes, same records.
+const INTACT_SLICE = 1 << 20, INTACT_CHUNK = 1 << 18;
 const PROBE = 64 * 1024; // compressed bytes decoded to confirm a restart point
 const MAX_PIECE = 16 << 20; // a piece longer than this (compressed) is damage, not a 5 s flush interval
 const MAX_TRIES = 256; // restart candidates tried per search
@@ -233,10 +236,10 @@ export async function* segmentRecords(fh, { batch = 4096, tap = null, report = n
   const tear = () => { const tail = rest + decoder.end(); rest = ''; decoder = new StringDecoder('utf8'); if (tail) { const r = parseRecord(tail); if (r) keep(r); else { report.unparsable++; report.torn++; } } };
   const lines = text => { const parts = (rest + decoder.write(text)).split('\n'); rest = parts.pop(); for (const x of parts) take(x); };
   if (intact) {
-    const z = createGunzip(); let readError = null, tapped = 0;
+    const z = createGunzip({ chunkSize: INTACT_CHUNK }); let readError = null, tapped = 0;
     const feed = (async () => {
-      for (let p = 0; p < size; p += SLICE) {
-        const chunk = await readAt(fh, p, Math.min(SLICE, size - p)); if (tap) { tap.data(chunk); tapped += chunk.length; }
+      for (let p = 0; p < size; p += INTACT_SLICE) {
+        const chunk = await readAt(fh, p, Math.min(INTACT_SLICE, size - p)); if (tap) { tap.data(chunk); tapped += chunk.length; }
         if (z.destroyed) return; // failed meanwhile (a write after that would wait for a drain that never comes)
         if (!z.write(chunk)) await new Promise(r => { const done = () => { z.off('drain', done); z.off('close', done); r(); }; z.on('drain', done); z.on('close', done); });
         if (z.destroyed) return;
