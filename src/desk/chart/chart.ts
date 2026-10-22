@@ -3,7 +3,8 @@
 // X is bar-index space (variable-duration bars supported); Y is the instrument tick grid.
 
 import { Bar, BarBuilder, historyBars, periodHistoryBars, joinPeriodBars, overshoot, readSpec, isIntraday, specLabel, dateStartUs } from '../bars';
-import { barState, progressText, prevSessionClose, candleTone, volumeWidths, exchangeDate, seriesPalette, readSeriesColors } from './series';
+import { barState, progressText, prevSessionClose, candleTone, volumeWidths, exchangeDate, seriesPalette, readSeriesColors, silentTapeHalt } from './series';
+import { FLAG } from '../../core/tape.mjs';
 import { inspectBar, inspectionHtml, type BarInspection, type StudyAt } from './inspect';
 import { pointsNeeded, channelLine, lineTickAt, fibRetracement, fibProjection, fanRays, rewardRisk, firstTouch, boxProfile, type Pt } from './drawings';
 import type { MarketStore, GexResult } from '../store';
@@ -20,21 +21,26 @@ import { bigTradeBubbles, bubbleRadius, readBubbleSettings, signalShown } from '
 import { barQuality, vwap, ema, sma, cvd, profile, finishProfile, barStats, sessionStats, STAT_DEFS, higherTimeframe, sessionBucket, unfinished, imbalanceZones, unfinishedLevels, type Profile, type Stat, type SessionStat } from '../studies';
 import { footprintCells, footprintImbalances, footprintPoc, dominantSide, cellNumber, formatCount, histogramSpans, filterText, readFootprintSettings, footprintPalette, type FootprintCells } from '../footprint';
 import { resetSegmentStart, resetText, readReset } from '../resets';
-import { tpoLoadedFrom, tpoLevels, type TpoLevels, tpoIb, tpoNakedPocs, lastObservationUs, type TpoIb, type TpoNaked, tpoScopeProfile, tpoKeyInfo, TPO_KEY_BASE, tpoDigest, tpoValueArea, readTpoSettings, tpoSplit, tpoSplitWindow, tpoSplitDigest, type TpoResult, type TpoValueArea, type TpoSplitColumn, type TpoWindow, type TpoScoped, type TpoUnit, type TpoNote } from '../tpo';
-import { profileLayout, datesLayout, rangesLayout, swingsLayout, barsProfile, developingWholeBars, variantRows, variantValue, variantMax, readLayoutSettings, layoutDigest, layoutLevels, rowRatio, rowImbalances, type DrawnProfile, type VariantRow, type LayoutNote, type LayoutSettings, type ProfileLevels } from '../profiles';
+import { tpoLoadedFrom, tpoLevels, type TpoLevels, tpoIb, tpoNakedPocs, tpoCompositeNaked, lastObservationUs, type TpoIb, type TpoNaked, tpoScopeProfile, tpoKeyInfo, TPO_KEY_BASE, tpoDigest, tpoValueArea, readTpoSettings, tpoSplit, tpoSplitWindow, tpoSplitDigest, type TpoResult, type TpoValueArea, type TpoSplitColumn, type TpoWindow, type TpoScoped, type TpoUnit, type TpoNote } from '../tpo';
+import { profileLayout, datesLayout, rangesLayout, swingsLayout, barsProfile, developingWholeBars, developingKeys, sizeFilteredProfile, variantRows, variantValue, variantMax, readLayoutSettings, layoutDigest, layoutLevels, rowRatio, rowImbalances, type DrawnProfile, type VariantRow, type LayoutNote, type LayoutSettings, type ProfileLevels } from '../profiles';
 import { sessionLevels, nakedLevels, volumeNodes, readLevelSettings, type LevelsCache, type NakedKind, type LevelNote } from '../levels';
 import { computeIb, ibDigest, readIbSettings, parseIbMultiples, ibExtensions, ibExtensionsDigest, type IbResult } from '../ib';
 import type { ChartConfig, Drawing, DrawingType, StudyConfig } from './types';
 import { frameLoop } from '../frame';
 import { renderInfo, type RenderInfo } from '../render-info';
 import { fitScale, initialManualScale } from './scale';
-import { computeStudy, studyDef, needsPriceInput } from '../../core/studylib.mjs';
-import { syncStudyPanes, libPlace, libInputUnit, libDisplayValues, deepDeltaConfig, STUDY_DEFS, isDrawn, outputStyle, studyTitle, keptStateIds, pruneInstanceCaches, chartOutputUnit, dashPattern, OPTION_PANES, LICENSED_PANE_NOTE, optionPaneValues, SUMMARY_REGIME_BAND } from './study-defs';
+import { computeStudy, studyDef, needsPriceInput, checkStudyParams, studyParams } from '../../core/studylib.mjs';
+import { mboSourcePart, parseMonitoredPrices, syncStudyPanes, libPlace, libInputUnit, libDisplayValues, deepDeltaConfig, STUDY_DEFS, isDrawn, outputStyle, studyTitle, keptStateIds, pruneInstanceCaches, chartOutputUnit, dashPattern, OPTION_PANES, LICENSED_PANE_NOTE, optionPaneValues, SUMMARY_REGIME_BAND } from './study-defs';
 import { deepDelta } from '../../core/deepdelta.mjs';
-import { chartHedging, hedgingBands, heatOverlayCells, heatOverlayScale, optionVolumeSource, type ChartHedging, type HeatBucket } from './options-chart';
-import { adjustHistoryRows, type CorporateMode } from './adjust';
+import { chartHedging, gammaChoiceOf, gammaChoiceText, hedgingBands, heatOverlayCells, heatOverlayScale, optionVolumeSource, type ChartHedging, type HeatBucket } from './options-chart';
+import { adjustHistoryRows, exactOhlc, symbolJoins, joinSymbolRows, type CorporateMode, type SymbolJoin } from './adjust';
 import { sessionImbalanceEdge } from './edge-marks';
 import { legLabel } from '../../core/ownstudies.mjs';
+import { onBandGrid } from '../../core/reference.mjs';
+import { featureState } from '../../core/capabilities.mjs';
+import { mboSeries, mboNeedsBook, MBO_REASON } from '../../core/rule-inputs.mjs';
+import { OWN_STUDIES } from '../../core/ownstudies.mjs';
+import { confirmedSnapshot, diffSnapshots, applyRevisions, type Snapshot, type Revisions } from './revisions';
 
 /** Input series of a study-library study from bar values (src: close/open/high/low/hl2/hlc3/ohlc4/volume/delta/trades). */
 export function chartSource(bars: Bar[], src: string): (number | null)[] {
@@ -46,6 +52,31 @@ const NOT_PRICE = new Set(['trend', 'dir', 'slope', 'adr', 'signal', 'fill', 'co
 type Rect = { x: number; y: number; w: number; h: number };
 type Layout = { width: number; height: number; plot: Rect; axis: Rect; time: Rect; panes: Rect[]; stats: Rect | null; profiles: Rect[]; regime: Rect | null };
 
+/**
+ * TD Wall band thickness (DEFINITIONS E10 "thickness by peak size", TradeDesk rule): w = peak ÷ the wall's size threshold;
+ * 2 px at w ≤ 1 rising linearly to 14 px at w ≥ 5, whatever the zoom (the band stays centred on the wall price).
+ */
+export function wallBandPx(w: number) { return 2 + 12 * Math.min(1, Math.max(0, (w - 1) / 4)); }
+/**
+ * A grouped footprint row's size as the hover states it (F17.02): its rt grid ticks; with variable tick bands, the
+ * tradable prices of their bands inside the row (bandTickCount's grid), e.g. "4 ticks" or "2 prices (4 grid ticks)".
+ */
+export function rowTickText(inst: any, key: number, rt: number) {
+  let n = 0; for (let k = key; k < key + rt; k++) if (onBandGrid(inst, k)) n++;
+  return n === rt ? rt + ' ticks' : n + ' price' + (n === 1 ? '' : 's') + ' (' + rt + ' grid ticks)';
+}
+/** A floating profile's settings as session-profile layout settings (its scope's layout; ranges and sessions combined). */
+export function floatLayout(s: Record<string, any>) {
+  const scope = String(s.scope || 'visible');
+  return { layout: scope === 'latest' ? 'latest' : scope === 'composite' ? 'composite' : scope === 'ranges' ? 'ranges' : 'visible', sessions: s.sessions ?? 3, ranges: s.ranges ?? '', combine: true, variant: s.variant || 'volume', vaPercent: s.vaPercent ?? 70, color: s.color || '', placement: 'start' };
+}
+/** A bar's open / high / low / close in ticks for drawing: exact (ratio-adjusted continuous rows) when carried, else its grid ticks. */
+export function ohlcOf(b: Bar): { open: number; high: number; low: number; close: number } { return (b as any).exact ?? b; }
+/** An exact price for display: up to 6 decimals, trailing zeros dropped (never rounded to the tick grid). */
+export function exactPriceText(p: number) { return String(+p.toFixed(6)); }
+/** Book / signal studies (bookStudyRefresh): ids, and the recompute throttle (ms of wall time). */
+const BOOK_STUDIES = new Set(['tdwall', 'tdreload', 'tdscan', 'tdtracker']), SIGNAL_STUDIES = new Set(['tdstops', 'tdicestop']);
+export const BOOK_STUDY_MS = 500;
 const AXIS_W = 66, TIME_H = 22, STAT_ROW = 15, REGIME_H = 7, FONT = '11px "Segoe UI", system-ui, sans-serif', FONT_SMALL = '10px "Segoe UI", system-ui, sans-serif';
 const PANE_LABELS: Record<string, string> = { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta', cvdh: 'Cumulative delta (histogram)', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed (updates/s)', spread: 'Spread (ticks, mean per bar)', liqflow: 'Liquidity added − removed (contracts)' };
 
@@ -55,14 +86,20 @@ export type DrawingStyle = { name?: string; color?: string; width?: number; dash
 export type ChartHost = { drawingStyle?: (type: DrawingType) => DrawingStyle | null; requestHistory: (store: MarketStore, days: number, seconds: number, endS: number) => Promise<any[]>; onConfig: (c: ChartConfig) => void; onCrosshair?: (time: number | null, at?: CrosshairAt) => void; onInspect?: (info: BarInspection | null) => void; alertLevels?: () => { tick: number; label: string }[]; markers?: () => { time: number; tick: number; side: number; label: string; color?: string }[]; gex?: () => GexResult | null;
   /** The option chain behind the TD Hedging Profile column (the gamma panel's `gex-chain` reply: live, or a replay's capture ≤ its clock). */
   optionChain?: () => any | null;
+  /** The gamma panel's chain selection and carry for this market (null: none shows it; the definition's defaults apply). */
+  gammaChoice?: () => { sel?: any; r?: number; q?: number } | null;
   /** E28 TD GEX Heatmap buckets for the overlay (the gamma panel's `gex-heatmap` reply; a replay's capped at its clock). */
   gexHeat?: () => { buckets: HeatBucket[]; note?: string; underlying?: string | null; projectedTo?: string | null; missingRatio?: number; bucketMs?: number } | null;
   /** The exchange calendar's market state at the store's clock (desk/market-state.ts; the exchange's mode wins when received). */
   marketState?: () => { state: string; phase?: string | null; reason?: string | null; source?: string } | null;
+  /** The market's capability matrix (core/capabilities.mjs capabilityMatrix; F17.03 disabled-feature reasons). */
+  capabilities?: () => any | null;
+  /** Another symbol's history rows of the same window (symbol changes / mergers into a stock, F18.04). */
+  requestSymbolHistory?: (store: MarketStore, symbol: string, days: number, seconds: number, endS: number) => Promise<any[]>;
   /** The user's corporate-actions table (Sessions panel; core/corporate-actions.mjs readActions form). */
   corporateActions?: () => any[];
   /** A continuous series of the chart's product as day / week / month history rows (docs/CHART.md#adjusted-history). */
-  continuousHistory?: (store: MarketStore, mode: 'unadjusted' | 'back' | 'ratio', days: number, endS: number) => Promise<{ rows: any[]; label: string; notes: string[]; rolls: { from: string; to: string; atMs: number; diff: number | null; ratio: number | null }[] } | { error: string }>;
+  continuousHistory?: (store: MarketStore, mode: 'unadjusted' | 'back' | 'ratio', days: number, endS: number, opts?: { seconds?: number; rule?: string }) => Promise<{ rows: any[]; label: string; notes: string[]; rolls: { from: string; to: string; atMs: number; diff: number | null; ratio: number | null }[] } | { error: string }>;
 };
 
 /** Where the TPO column's parts were last drawn: the newest slice's split / combined areas and every slice (scope "multiple"). */
@@ -153,7 +190,7 @@ export class Chart {
     }
     if (st.type === 'ib') {
       const r: IbResult | null = v.result; if (!r || bar.start < this.sessionOf(r.startUs) * 1000 || this.sessionOf(bar.start) !== this.sessionOf(r.startUs)) return null;
-      return { label: 'Initial Balance (' + r.status + ')', values: [['IBH', r.high], ['IBL', r.low], ...((v.extensions?.levels ?? []) as any[]).map(e => [(e.side === 'up' ? 'IBH+' : 'IBL−') + e.multiple + '×', e.tick] as [string, number | null])], unit: 'price' };
+      return { label: 'Initial Balance (' + r.status + ')', values: [['IBH', r.high], ['IBL', r.low], ...((v.extensions?.levels ?? []) as any[]).map(e => [e.name ?? (e.side === 'up' ? 'IBH+' : 'IBL−') + e.multiple + '×', e.tick] as [string, number | null])], unit: 'price' };
     }
     if (st.type === 'session') {
       const last = this.bars[this.bars.length - 1]; if (!last || this.sessionOf(bar.start) !== this.sessionOf(last.start) || !v.length) return null;
@@ -170,6 +207,35 @@ export class Chart {
     this.tooltip.innerHTML = inspectionHtml(info, us => this.timeLabel(us, 1)); this.tooltip.dataset.detail = String(i);
     this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.min(x + 14, L.width - 280) + 'px'; this.tooltip.style.top = Math.max(0, y - 120) + 'px';
   }
+  /** Keyboard bar cursor (F02): the bar index it is on (null: none), and the live region that reads it. */
+  kbCursor: number | null = null; readonly live = document.createElement('div');
+  /** The plot's accessible name: instrument, bar type, style, bar count, follow and the keys (docs/CHART.md#keyboard). */
+  accessibleName() {
+    const s = this.store, bars = this.bars.length;
+    return (s ? (s.ready ? this.instKey().split(':')[1] + ' (' + this.instKey().split(':')[0] + ')' : 'loading ' + s.id.split('|')[1]) : 'no instrument') + ' · ' + specLabel(this.config.spec) + ' ' + this.config.style + ' chart · ' + bars + ' bar' + (bars === 1 ? '' : 's')
+      + (this.view.follow ? ' · following the newest bar' : '') + '. Shift+Left / Right: previous / next bar, Shift+Home / End: first / newest bar, Escape: leave the bar cursor; arrows pan, + / − zoom.';
+  }
+  /**
+   * Move the keyboard bar cursor (F02): to bar `to` (clamped), scrolling it into view; the crosshair, readout, Inspector
+   * and linked charts follow it as they follow the pointer, and the live region reads the bar (barSpeech).
+   */
+  barCursor(to: number) {
+    if (!this.bars.length || !this.layout) return;
+    const i = Math.max(0, Math.min(this.bars.length - 1, Math.round(to))), v = this.view, vis = Math.floor(this.layout.plot.w / v.spacing);
+    if (i > v.rightIndex - 0.5) v.rightIndex = Math.max(i + 0.5, v.rightIndex);
+    if (i < v.rightIndex - vis + 1) { v.rightIndex = i + vis - 1; }
+    if (i < this.bars.length - 1) { v.follow = false; this.userView(); }
+    this.kbCursor = i; const b = this.bars[i], p = ohlcOf(b);
+    this.hover = { x: this.x(i), y: Math.max(0, Math.min(this.layout.plot.h - 1, this.y(p.close))) };
+    this.dirty = true; this.overlayDirty = true; this.updateReadout();
+    this.live.textContent = this.barSpeech(i);
+  }
+  /** What the live region reads for bar i: time, open / high / low / close, volume, delta (unknown said as unknown). */
+  barSpeech(i: number) {
+    const b = this.bars[i], s = this.store; if (!b || !s) return '';
+    const p = ohlcOf(b), f = (t: number) => (b as any).exact && !Number.isInteger(t) ? exactPriceText(t * s.inst.tickSize) : formatTick(s.inst, t);
+    return 'Bar ' + (i + 1) + ' of ' + this.bars.length + ', ' + this.timeLabel(b.start, 1) + (b.trades || b.history ? ': open ' + f(p.open) + ', high ' + f(p.high) + ', low ' + f(p.low) + ', close ' + f(p.close) + ', volume ' + formatVolume(b.volume) + ', delta ' + (b.noAggressor ? 'unknown' : (b.delta >= 0 ? '+' : '') + formatVolume(b.delta)) : ': no trades');
+  }
   instKey() { const i = this.store?.inst; return i ? String(i.key || i.exchange + ':' + i.symbol) : ''; }
 
   constructor(public root: HTMLElement, public config: ChartConfig, private host: ChartHost) {
@@ -180,7 +246,12 @@ export class Chart {
     root.classList.add('chart-root');
     this.canvas.className = 'chart-canvas'; this.overlay.className = 'chart-overlay';
     this.readout.className = 'chart-readout'; this.tooltip.className = 'chart-tooltip';
-    root.append(this.canvas, this.overlay, this.readout, this.tooltip);
+    // F02 keyboard access: the plot is focusable, named, and a polite live region reads the keyboard bar cursor (barCursor).
+    this.live.className = 'chart-live'; this.live.setAttribute('aria-live', 'polite');
+    Object.assign(this.live.style, { position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' });
+    this.overlay.setAttribute('role', 'application'); this.overlay.setAttribute('aria-roledescription', 'chart');
+    this.overlay.setAttribute('aria-keyshortcuts', 'Shift+ArrowLeft Shift+ArrowRight Shift+Home Shift+End Escape ArrowLeft ArrowRight ArrowUp ArrowDown + -');
+    root.append(this.canvas, this.overlay, this.readout, this.tooltip, this.live);
     this.ctx = this.canvas.getContext('2d')!; this.octx = this.overlay.getContext('2d')!;
     this.builder = new BarBuilder(config.spec);
     this.offTheme = onTheme(t => { this.lut = heatLut(t); this.dirty = true; });
@@ -204,10 +275,21 @@ export class Chart {
     // A right-edge time still waiting for its history (an earlier retarget) is kept: the bars now drawn may not hold it yet.
     this.anchor = !keep ? null : this.anchor ?? this.wanted ?? (!this.view.follow && this.bars.length ? this.timeAnchor() : null);
     if (!keep) this.wanted = null;
+    if (!keep || this.store?.id !== store?.id) { this.revSnaps.clear(); this.revs.clear(); } // corrections are tracked per market
     this.store = store; this.scaleReady = false; this.seenResets = -1; this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = '';
     if (!keep) { this.view.follow = true; this.tpoMultiOffset = 0; }
+    // A horizontal view saved with the workspace (F19.01; restoreView): applied to the first market the chart gets.
+    const pv = this.pendingView; if (pv && store) { this.pendingView = null; this.view.spacing = pv.spacing; this.keepSpacing = true; this.view.follow = pv.follow; this.anchor = pv.follow ? null : pv.right; this.wanted = null; }
     this.rebuild();
   }
+  /**
+   * The horizontal view to save with the workspace (F19.01, docs/CHART.md#navigation): bar spacing, follow, and when not
+   * following the time at the right edge (bar start + offset in bars) — a time, so it holds when more bars arrive.
+   */
+  viewState(): TimeView { return { spacing: this.view.spacing, follow: this.view.follow, right: this.view.follow ? null : this.anchor ?? this.wanted ?? (this.bars.length ? this.timeAnchor() : null) }; }
+  private pendingView: TimeView | null = null;
+  /** A saved horizontal view (readTimeView), applied when the chart next gets a market (setStore); a malformed one is ignored. */
+  restoreView(v: unknown) { const r = readTimeView(v); if (r) { this.pendingView = r; if (this.store) { const s = this.store; this.setStore(null); this.setStore(s); } } return r !== null; }
   /** Same-instrument retarget: the time at the right edge (bar start) and the offset from that bar, kept until the new data holds it. */
   private anchor: { t: number; d: number } | null = null; private keepSpacing = false; private historySettled = true;
   /**
@@ -234,7 +316,7 @@ export class Chart {
     // day / week / month bars (the desk's case: "History days" 10 → 3 on 1D re-requested the same daily window).
     const kind = (patch.spec ?? this.config.spec).kind, windowKeys = ['historyPrecision', kind === 'period' ? 'periodDays' : 'historyDays'] as const;
     const historyChanged = windowKeys.some(k => patch[k] !== undefined && patch[k] !== this.config[k]);
-    const continuousChanged = patch.continuous !== undefined && (patch.continuous ?? 'off') !== (this.config.continuous ?? 'off'), corporateChanged = patch.corporate !== undefined && patch.corporate !== (this.config.corporate ?? 'splits');
+    const continuousChanged = (patch.continuous !== undefined && (patch.continuous ?? 'off') !== (this.config.continuous ?? 'off')) || (patch.rollRule !== undefined && patch.rollRule !== (this.config.rollRule ?? 'default') && (this.config.continuous ?? 'off') !== 'off'), corporateChanged = patch.corporate !== undefined && patch.corporate !== (this.config.corporate ?? 'splits');
     this.config = { ...this.config, ...patch }; readChartView(this.config);
     // Another history window (docs/CHART.md#navigation "History arriving or replaced"): requested once; the view keeps
     // following, or keeps the time at its right edge while the bars are replaced.
@@ -293,7 +375,8 @@ export class Chart {
   /** Day / week / month chart of a futures contract with a continuous series chosen and a host that builds it (docs/CHART.md#adjusted-history). */
   continuousMode(): 'off' | 'unadjusted' | 'back' | 'ratio' {
     const m = this.config.continuous, inst: any = this.store?.inst;
-    return m && m !== 'off' && this.config.spec.kind === 'period' && this.host.continuousHistory && inst && inst.exchange !== 'US' ? m : 'off';
+    const sp = this.config.spec, kindOk = sp.kind === 'period' || (sp.kind === 'time' && sp.seconds % 60 === 0); // intraday: minute history rows (F18.03)
+    return m && m !== 'off' && kindOk && this.host.continuousHistory && inst && inst.exchange !== 'US' ? m : 'off';
   }
   /** Corporate actions apply to US stocks / ETFs (splits by default; docs/SESSIONS.md#corporate-actions). */
   corporateMode(): CorporateMode { const inst: any = this.store?.inst; return inst?.exchange === 'US' && this.host.corporateActions ? (this.config.corporate ?? 'splits') : 'off'; }
@@ -303,9 +386,17 @@ export class Chart {
   /** What the corporate adjustment depends on: the mode, the actions for this symbol and the data clock's trade date. */
   private corporateDigest() {
     const mode = this.corporateMode(), s = this.store; if (mode === 'off' || !s) return 'off';
-    const sym = String(s.inst.symbol || '').toUpperCase(), acts = (this.host.corporateActions?.() || []).filter((a: any) => a.symbol === sym);
-    return mode + '|' + tradingDate(String(s.inst.exchange), this.clock() / 1000) + '|' + JSON.stringify(acts);
+    const sym = String(s.inst.symbol || '').toUpperCase(), joined = new Set(this.joins().map(j => j.oldSymbol)), acts = (this.host.corporateActions?.() || []).filter((a: any) => a.symbol === sym || joined.has(a.symbol));
+    return mode + '|' + tradingDate(String(s.inst.exchange), this.clock() / 1000) + '|' + JSON.stringify(acts) + '|' + this.joinsKey();
   }
+  /** Symbol changes / mergers into this stock due at the data clock (adjust.ts symbolJoins; F18.04). */
+  joins(): SymbolJoin[] {
+    const s = this.store; if (!s || this.corporateMode() === 'off' || !this.host.requestSymbolHistory) return [];
+    return symbolJoins(this.host.corporateActions?.() || [], String(s.inst.symbol || '').toUpperCase(), tradingDate(String(s.inst.exchange), this.clock() / 1000));
+  }
+  private joinsKey() { return JSON.stringify(this.joins()); }
+  /** The joins the kept rows were loaded with, and their notes. */
+  private historyJoins = '[]'; private joinNotes: string[] = []; private joinedSymbols: string[] = [];
   /** Bars from the kept history rows: corporate actions applied (US), then the bar type's history bars. */
   private buildHistory() {
     const s = this.store, spec = this.config.spec, rows0 = this.historyRows; if (!s || !rows0) { this.history = []; return; }
@@ -313,15 +404,25 @@ export class Chart {
     const mode = this.corporateMode(); this.corporateKey = this.corporateDigest();
     if (mode !== 'off') {
       const sym = String(s.inst.symbol || '').toUpperCase(), ex = String(s.inst.exchange);
-      const r = adjustHistoryRows(rows0, sym, this.host.corporateActions?.() || [], { mode, clockDate: tradingDate(ex, this.clock() / 1000), exchange: ex });
+      // Splits / dividends entered under a joined older symbol apply to its rows (they are before the change).
+      const acts = (this.host.corporateActions?.() || []).map((a: any) => this.joinedSymbols.includes(a.symbol) ? { ...a, symbol: sym } : a);
+      const r = adjustHistoryRows(rows0, sym, acts, { mode, clockDate: tradingDate(ex, this.clock() / 1000), exchange: ex });
       rows = r.rows;
       if (r.factors.length) notes.push((mode === 'splitsDividends' ? 'split- and dividend-adjusted' : 'split-adjusted') + ' history: ' + r.factors.map((f: any) => (f.type === 'split' ? 'split ' + f.ratio + ':1' : 'dividend ' + f.amount) + ' ex ' + f.exDate).join(', ') + ' · ' + r.applied + ' row(s) before the ex-date(s), prices on the tick grid' + (r.notes.length ? ' · ' + r.notes.join('; ') : ''));
       else if (r.notes.length) notes.push(r.notes.join('; '));
     }
-    if (this.continuousInfo) notes.push(this.continuousInfo.error ? 'continuous series refused: ' + this.continuousInfo.error + ' — the contract\'s own history is shown' : this.continuousInfo.label + (this.config.continuous === 'ratio' ? ' · ratio prices rounded to the tick grid' : ''));
+    notes.push(...this.joinNotes);
+    if (this.continuousInfo) notes.push(this.continuousInfo.error ? 'continuous series refused: ' + this.continuousInfo.error + ' — the contract\'s own history is shown' : this.continuousInfo.label + '');
     this.historyNotes = notes;
     this.history = spec.kind === 'period' ? periodHistoryBars(rows, s.inst.tickSize, spec.unit, spec.count, String(s.inst.exchange || 'CME'))
       : historyBars(rows, s.inst.tickSize, (spec as any).seconds, s.sessionStart);
+    // Ratio-adjusted continuous rows are not on the tick grid: the bars keep grid ticks for calculations and carry their exact
+    // open / high / low / close for drawing and the readout (adjust.ts exactOhlc; never rounded there).
+    if (this.continuousInfo && !this.continuousInfo.error && this.config.continuous === 'ratio') {
+      const adj = rows.filter((r: any[]) => r[19] === true); let off = 0;
+      if (adj.length) for (const b of this.history) { const e = exactOhlc(b as any, adj, s.inst.tickSize); if (e) { (b as any).exact = e; if (e.open !== b.open || e.high !== b.high || e.low !== b.low || e.close !== b.close) off++; } }
+      if (off) notes.push(off + ' ratio-adjusted bar(s) drawn at exact prices (off the tick grid); profiles and studies use the nearest tick');
+    }
   }
   private requestHistory() {
     const s = this.store, spec = this.config.spec; if (!s?.ready || this.config.historyPrecision === 'tick') return; // tick precision: the tape only (docs/CHART.md#bars); not ready: the first reset asks
@@ -334,10 +435,18 @@ export class Chart {
     // requested again for the new session (Oct 12: a fresh replay asked for 3 days before firstUs,
     // a reopened one for 3 days before the session open; 288 vs 1,380 ES history minutes).
     const endS = historyEndS(String(s.inst?.exchange || ''), s.sessionStart), cont = this.continuousMode();
-    const key = s.id + '|' + JSON.stringify(spec) + '|' + days + '|' + endS + '|' + cont; if (key === this.historyKey) return; this.historyKey = key; this.historySettled = false;
+    // Symbol changes / mergers into a stock (F18.04): the older symbols' rows of the same window are joined before it (adjust.ts joinSymbolRows).
+    const joins = cont === 'off' ? this.joins() : [], jk = JSON.stringify(joins);
+    const rule = this.config.rollRule ?? 'default', key = s.id + '|' + JSON.stringify(spec) + '|' + days + '|' + endS + '|' + cont + (cont !== 'off' ? '|' + rule : '') + (joins.length ? '|' + jk : ''); if (key === this.historyKey) return; this.historyKey = key; this.historySettled = false;
     // A continuous series (day / week / month of a future): the host builds it from the contracts' daily rows; refused → the contract's own history.
-    const load = cont === 'off' ? (this.continuousInfo = null, this.host.requestHistory(s, days, seconds, endS))
-      : this.host.continuousHistory!(s, cont, days, endS).then(r => { if ('error' in r) { this.continuousInfo = { label: '', notes: [], rolls: [], error: r.error }; return this.host.requestHistory(s, days, seconds, endS); } this.continuousInfo = r; return r.rows; });
+    const own = () => this.host.requestHistory(s, days, seconds, endS);
+    const loadOwn = !joins.length ? own : () => Promise.all([own(), ...joins.map(j => this.host.requestSymbolHistory!(s, j.oldSymbol, days, seconds, endS).catch(() => [] as any[]))]).then(([mine, ...olds]) => {
+      const by: Record<string, any[][]> = { [String(s.inst.symbol).toUpperCase()]: mine }; joins.forEach((j, k) => { by[j.oldSymbol] = olds[k]; });
+      const r = joinSymbolRows(by, String(s.inst.symbol), joins, String(s.inst.exchange)); this.joinNotes = r.notes; this.joinedSymbols = r.joined.map(x => x.oldSymbol); return r.rows;
+    });
+    this.historyJoins = jk; this.joinNotes = []; this.joinedSymbols = [];
+    const load = cont === 'off' ? (this.continuousInfo = null, loadOwn())
+      : this.host.continuousHistory!(s, cont, days, endS, { seconds: spec.kind === 'time' ? seconds : undefined, rule }).then(r => { if ('error' in r) { this.continuousInfo = { label: '', notes: [], rolls: [], error: r.error }; return this.host.requestHistory(s, days, seconds, endS); } this.continuousInfo = r; return r.rows; });
     void load.then(rows => {
       if (this.historyKey !== key || !this.store) return;
       this.historyRows = rows; this.buildHistory();
@@ -442,13 +551,18 @@ export class Chart {
     }
     if (this.syncData()) this.dirty = true;
     // Corporate actions edited in the Sessions panel, or the data clock passing an ex-date: the kept rows are adjusted again (checked once a second).
-    if (this.historyRows && (this.corporateKey !== 'off' || this.corporateMode() !== 'off')) { const now = Date.now(); if (now - this.corporateCheck >= 1000) { this.corporateCheck = now; if (this.corporateDigest() !== this.corporateKey) { this.holdView(); this.buildHistory(); this.combine(); this.placeView(); } } }
+    if (this.historyRows && (this.corporateKey !== 'off' || this.corporateMode() !== 'off')) { const now = Date.now(); if (now - this.corporateCheck >= 1000) { this.corporateCheck = now; if (this.corporateDigest() !== this.corporateKey) { if (this.joinsKey() !== this.historyJoins) { this.historyKey = ''; this.requestHistory(); } else { this.holdView(); this.buildHistory(); this.combine(); this.placeView(); } } } }
     // Time bars: the countdown moves with the clock (once a second; docs/CHART.md#markers).
-    if (this.config.spec.kind === 'time' && this.store?.ready) { const sec = Math.floor(this.clock() / 1e6); if (sec !== this.clockSec) { this.clockSec = sec; this.dirty = true; } }
+    // Also for other bar types while the host gives a market state: the silent-tape inference moves with the clock (F06.06).
+    if ((this.config.spec.kind === 'time' || this.host.marketState) && this.store?.ready) { const sec = Math.floor(this.clock() / 1e6); if (sec !== this.clockSec) { this.clockSec = sec; this.dirty = true; } }
     if (this.store && this.store.heatVersion !== this.seenHeat) { this.seenHeat = this.store.heatVersion; if (this.config.heatmap.enabled || this.config.style === 'heatmap' || this.config.panes.some(p => p.study === 'speed' || p.study === 'spread' || p.study === 'liqflow')) this.dirty = true; }
+    this.bookStudyRefresh();
+    // A new gamma result recomputes a Confluence Identifier that takes gamma levels (confluenceMarket).
+    if (this.config.studies.some(st => st.enabled && st.type === 'lib:tdconfluence' && st.settings.gamma !== 0)) { const g = this.host.gex?.(), k = g ? String(g.stamp ?? g.capturedAt ?? '') + g.status : ''; if (k !== this.seenGammaKey) { this.seenGammaKey = k; this.cache.studies = undefined; this.dirty = true; } }
     if (this.store && this.store.signalsVersion !== this.seenSignals) { this.seenSignals = this.store.signalsVersion; if (this.config.signals?.enabled) this.dirty = true; }
     if (this.dirty) {
       this.dirty = false; this.overlayDirty = true; this.render(); this.updateReadout();
+      const name = this.accessibleName(); if (this.overlay.getAttribute('aria-label') !== name) this.overlay.setAttribute('aria-label', name);
       const s = this.store, v = this.view;
       this.rendered = renderInfo(s, this.rendered, { top: v.top, bottom: v.top - this.layout.plot.h / v.tickPx, tickPx: v.tickPx, bars: this.bars.length, autoScale: this.config.autoScale, last: s?.last ?? null,
         spacing: v.spacing, rightIndex: v.rightIndex, rightTime: this.bars[Math.max(0, Math.min(this.bars.length - 1, Math.floor(v.rightIndex)))]?.start ?? null, follow: v.follow });
@@ -456,6 +570,33 @@ export class Chart {
     if (this.overlayDirty) { this.overlayDirty = false; this.renderOverlay(); }
   }
   invalidate() { this.dirty = true; }
+  /** Wall clock (ms) of the book-study throttle (tests replace it). */
+  wallNow = () => Date.now();
+  private seenGammaKey = ''; private studyHeat = -1; private studySignals = -1; private studyRecalcAt = -Infinity;
+  /**
+   * Studies that read the book (TD Wall, TD Reload, TD Liquidity Scan, TD Liquidity Tracker) or the hub's signals (Stop
+   * Spotter, cumulative iceberg / stop, MBO-derived inputs) recompute when only the book or the signals changed — not only
+   * on a print — at most once per BOOK_STUDY_MS of wall time; a change held back is applied by a later frame
+   * (docs/STUDIES.md#own-flow-studies).
+   */
+  private bookStudyRefresh() {
+    const s = this.store; if (!s) return;
+    const hv = s.heatVersion, sv = s.signalsVersion;
+    if (hv === this.studyHeat && sv === this.studySignals) return;
+    const want = (hv !== this.studyHeat && this.studiesRead('book')) || (sv !== this.studySignals && this.studiesRead('signals'));
+    if (!want) { this.studyHeat = hv; this.studySignals = sv; return; }
+    const now = this.wallNow(); if (now - this.studyRecalcAt < BOOK_STUDY_MS) return;
+    this.studyHeat = hv; this.studySignals = sv; this.studyRecalcAt = now; this.cache.studies = undefined; this.dirty = true;
+  }
+  /** Whether an enabled study reads the book columns or the hub's signals (directly or as its MBO-derived input). */
+  studiesRead(what: 'book' | 'signals') {
+    return this.config.studies.some(st => {
+      if (!st.enabled) return false;
+      const id = this.libIdOf(st.type); if (!id) return false;
+      if (what === 'book') return BOOK_STUDIES.has(id);
+      return SIGNAL_STUDIES.has(id) || String(st.settings?.src || '').startsWith('mbo:');
+    });
+  }
   private clockSec = 0;
   /** The last completed draw (render-info.ts). */
   rendered: RenderInfo | null = null;
@@ -497,6 +638,7 @@ export class Chart {
     this.drawLastPrice();
     if (this.config.heatmap.enabled || this.config.style === 'heatmap') this.drawHeatDecor(a, b);
     ctx.restore();
+    this.drawDisabledFeatures();
     this.drawRegimeStrip();
     this.drawPriceAxis();
     this.drawTimeAxis(a, b);
@@ -560,9 +702,9 @@ export class Chart {
     const pal = seriesPalette(t, this.config.seriesColors), tones = { up: [pal.wickUp, pal.up], down: [pal.wickDown, pal.down], neutral: [pal.neutral, pal.neutral] };
     for (let i = a; i <= b; i++) {
       const bar = this.bars[i]; if (!bar.trades && !bar.history && !(this.config.spec.kind === 'renko' && bar.first < 0)) continue;
-      const up = bar.close >= bar.open, x = this.x(i), tone = tones[candleTone(bar, this.config.seriesColor)], bw = widths ? Math.max(1, full * widths[i - a]) : full;
-      if (!bodyOnly && bar.trades) { ctx.fillStyle = tone[0]; const yh = this.y(bar.high + 0.5), yl = this.y(bar.low - 0.5); ctx.fillRect(Math.round(x) - 0.5, yh, 1, yl - yh); }
-      const yo = this.y(bar.open + (up ? -0.5 : 0.5)), yc = this.y(bar.close + (up ? 0.5 : -0.5));
+      const up = bar.close >= bar.open, x = this.x(i), tone = tones[candleTone(bar, this.config.seriesColor)], bw = widths ? Math.max(1, full * widths[i - a]) : full, p = ohlcOf(bar);
+      if (!bodyOnly && bar.trades) { ctx.fillStyle = tone[0]; const yh = this.y(p.high + 0.5), yl = this.y(p.low - 0.5); ctx.fillRect(Math.round(x) - 0.5, yh, 1, yl - yh); }
+      const yo = this.y(p.open + (up ? -0.5 : 0.5)), yc = this.y(p.close + (up ? 0.5 : -0.5));
       ctx.fillStyle = tone[1];
       ctx.fillRect(Math.round(x - bw / 2), Math.min(yo, yc), Math.max(1, Math.round(bw)), Math.max(1, Math.abs(yc - yo)));
     }
@@ -620,6 +762,31 @@ export class Chart {
   }
   /** Delta bars on a market with no sided trade at all: none can close (docs/CHART.md#bars). */
   deltaWithoutSides() { return this.config.spec.kind === 'delta' && this.bars.length > 0 && this.bars.every(b => b.buy + b.sell === 0); }
+  /** Desk features this chart's settings use (core/capabilities.mjs FEATURES keys). */
+  featuresInUse(): string[] {
+    const c = this.config, out: string[] = [];
+    if (c.style === 'footprint') out.push('footprint');
+    if (c.heatmap.enabled || c.style === 'heatmap') out.push('heatmap');
+    if (c.panes.some(p => ['delta', 'cvd', 'cvdh', 'deltaPct'].includes(p.study)) || c.profiles.some(p => p.column === 'delta')) out.push('delta');
+    if (c.profiles.some(p => p.column === 'book')) out.push('dom');
+    if (c.signals?.enabled) out.push('iceberg', 'sweep', 'absorption');
+    if (c.gex?.enabled || c.gexHeat?.enabled || c.profiles.some(p => p.column === 'gex' || p.column === 'hedging')) out.push('gamma');
+    return out;
+  }
+  /**
+   * F17.03: the features in use that this market's capability matrix (host `capabilities`, the instrument details' matrix)
+   * disables or limits, each with featureState's reason. Disabled ones are written on the plot; all are in the canvas data.
+   */
+  featureStates(): { feature: string; state: string; reason: string }[] {
+    const m = this.host.capabilities?.(); if (!m) return [];
+    return this.featuresInUse().map(f => ({ feature: f, ...featureState(m, f) })).filter(x => x.state !== 'enabled');
+  }
+  private drawDisabledFeatures() {
+    const list = this.featureStates(), off = list.filter(x => x.state === 'disabled'); this.canvas.dataset.features = list.length ? JSON.stringify(list) : '';
+    if (!off.length) return;
+    const ctx = this.ctx, t = theme(), W = this.layout.plot.w; ctx.font = FONT_SMALL; ctx.fillStyle = t.warn;
+    off.forEach((x, k) => { const text = 'Disabled — ' + x.reason, max = Math.max(20, Math.floor((W - 24) / 5.6)); ctx.fillText(text.length > max ? text.slice(0, max - 1) + '…' : text, 12, 58 + k * 14); });
+  }
   private drawNotice(text: string) { const ctx = this.ctx; ctx.font = FONT; ctx.fillStyle = theme().warn; ctx.fillText(text, 12, 40); this.canvas.dataset.notice = text; }
   /**
    * Minute-history bars on a shaded band, labelled at the boundary with the tick tape (docs/CHART.md#bars "History
@@ -641,14 +808,14 @@ export class Chart {
     for (let i = a; i <= b; i++) {
       const bar = this.bars[i]; if (!bar.trades && !bar.history) continue; const x = Math.round(this.x(i)) + 0.5, tone = candleTone(bar, this.config.seriesColor);
       ctx.strokeStyle = tone === 'up' ? pal.up : tone === 'down' ? pal.down : pal.neutral; ctx.beginPath();
-      ctx.moveTo(x, this.y(bar.high)); ctx.lineTo(x, this.y(bar.low));
-      ctx.moveTo(x - sp * 0.35, this.y(bar.open)); ctx.lineTo(x, this.y(bar.open)); ctx.moveTo(x, this.y(bar.close)); ctx.lineTo(x + sp * 0.35, this.y(bar.close));
+      const p = ohlcOf(bar); ctx.moveTo(x, this.y(p.high)); ctx.lineTo(x, this.y(p.low));
+      ctx.moveTo(x - sp * 0.35, this.y(p.open)); ctx.lineTo(x, this.y(p.open)); ctx.moveTo(x, this.y(p.close)); ctx.lineTo(x + sp * 0.35, this.y(p.close));
       ctx.stroke();
     }
   }
   private drawLine(a: number, b: number, thin = false) {
     const ctx = this.ctx, t = theme(); ctx.strokeStyle = thin ? rgba(t.text, 0.8) : seriesPalette(t, this.config.seriesColors).line; ctx.lineWidth = thin ? 1 : 1.5; ctx.beginPath();
-    for (let i = a; i <= b; i++) { const p = [this.x(i), this.y(this.bars[i].close)] as const; if (i === a) ctx.moveTo(...p); else ctx.lineTo(...p); }
+    for (let i = a; i <= b; i++) { const p = [this.x(i), this.y(ohlcOf(this.bars[i]).close)] as const; if (i === a) ctx.moveTo(...p); else ctx.lineTo(...p); }
     ctx.stroke();
   }
   /** The visible bars' footprint cells (rules in ../footprint.ts), kept for the hover. */
@@ -1052,6 +1219,7 @@ export class Chart {
       if (st.type === 'plevels') out[st.id] = this.levelValues(st.id, st.settings);
       if (st.type === 'vprofiles') out[st.id] = this.layoutValues(st.id, st.settings);
       if (st.type === 'vpvisible') out[st.id] = null; // computed per frame
+      if (st.type === 'vpfloat') out[st.id] = st.settings.scope === 'visible' ? null : this.layoutValues(st.id, floatLayout(st.settings)); // visible bars: per frame
       // Trackers: the footprint's imbalance comparison / zero policy; End at the session reset ends unrevisited zones at the chart's next reset segment.
       if (st.type === 'imbtracker') out[st.id] = imbalanceZones(this.bars, st.settings.ratio ?? this.config.footprint.imbalanceRatio, st.settings.minVolume ?? this.config.footprint.imbalanceMin, st.settings.stack ?? this.config.footprint.stacked,
         { segmentOf: st.settings.endAtReset ? this.segmentOf : undefined, compare: this.config.footprint.compare, zero: this.config.footprint.zeroPolicy });
@@ -1122,11 +1290,63 @@ export class Chart {
     let x: (number | null)[] | undefined;
     if (def.input === 'series') {
       if (src.startsWith('study:')) { const r = this.studyInput(src, out, lib); if (r.error || !r.x) return { error: r.error || 'no input' }; x = r.x; if (needsPriceInput(id) && r.unit !== 'level') return { error: def.label + ' needs a price input (settings)' }; }
+      else if (src.startsWith('mbo:')) { if (needsPriceInput(id)) return { error: def.label + ' needs a price input (settings)' }; const r = this.mboInput(src); if (r.error) return { error: r.error }; x = r.x!; }
       else { if (needsPriceInput(id) && libInputUnit(st.type, st.settings) !== 'level') return { error: def.label + ' needs a price input (settings)' }; x = chartSource(this.bars, src); }
     }
     const p: Record<string, any> = {}; for (const k of Object.keys(def.params)) if (st.settings[k] !== undefined) p[k] = st.settings[k];
-    try { return { values: computeStudy(id, this.bars, { p, x, sessionOf: this.sessionOf, segmentOf: this.segmentOf, tickSize: this.store?.inst.tickSize || 1, tape: this.store?.tape ?? null, exchange: this.store?.inst.exchange ?? null, market: this.store ?? null, spec: this.config.spec }), def, p }; }
+    // TD Reload's monitored prices (a chart setting, F13.03): ticks on this instrument's grid; an invalid list is an error, never ignored.
+    // It is not a study-library parameter (rules / alerts do not carry it): the definition's calculation is called with the
+    // checked library parameters plus the list (ReloadTracker `monitored`).
+    if (id === 'tdreload' && String(st.settings.monitored ?? '').trim()) {
+      const r = parseMonitoredPrices(st.settings.monitored, this.store?.inst.tickSize || 0); if (r.errors.length) return { error: 'monitored prices: ' + r.errors.join('; ') };
+      const errors = checkStudyParams(id, p); if (errors.length) return { error: def.label + ': ' + errors.join('; ') };
+      try {
+        const values = def.compute({ bars: this.bars, p: { ...studyParams(id, p), monitored: r.ticks }, sessionOf: this.sessionOf, segmentOf: this.segmentOf, tickSize: this.store?.inst.tickSize || 1, tape: this.store?.tape ?? null, exchange: this.store?.inst.exchange ?? null, market: this.store ?? null, spec: this.config.spec });
+        values._status = (values._status ? values._status + ' · ' : '') + 'monitored: ' + r.ticks.length + ' listed price(s)';
+        return { values, def, p };
+      }
+      catch (e) { return { error: (e as Error).message }; }
+    }
+    try { const values = computeStudy(id, this.bars, { p, x, sessionOf: this.sessionOf, segmentOf: this.segmentOf, tickSize: this.store?.inst.tickSize || 1, tape: this.store?.tape ?? null, exchange: this.store?.inst.exchange ?? null, market: id === 'tdconfluence' ? this.confluenceMarket() : this.store ?? null, spec: this.config.spec });
+      return { values: id in OWN_STUDIES ? this.trackRevisions(st.id, values) : values, def, p };
+    }
     catch (e) { return { error: (e as Error).message }; }
+  }
+  /** C6 on the 11b bar studies (revisions.ts): per instance, the last confirmed marks / zones and the revisions corrections made. */
+  private revSnaps = new Map<string, Snapshot>(); private revs = new Map<string, Revisions>();
+  private trackRevisions(id: string, values: any) {
+    const s = this.store; if (!s) return values;
+    const starts = this.bars.map(b => b.start), seq = s.corrections?.seq ?? 0, snap = confirmedSnapshot(values, starts, seq), prev = this.revSnaps.get(id);
+    let rev = this.revs.get(id);
+    if (prev && seq > prev.seq) { rev = diffSnapshots(prev, snap, rev); this.revs.set(id, rev); } // a correction arrived since: what it changed
+    this.revSnaps.set(id, snap);
+    return applyRevisions(values, starts, rev);
+  }
+  /**
+   * The Confluence Identifier's gamma levels (DEFINITIONS #confluence-identifier "gamma levels (call / put walls, zero
+   * cross)"): the chart's gamma result (host gex) as call wall / put wall / zero-cross sources at their chart prices, known
+   * from its capture time (bars before it never see them). Null without a gamma result.
+   */
+  confluenceMarket() {
+    const g = this.host.gex?.(), s = this.store; if (!s) return null;
+    if (!g || g.status === 'unavailable' || !g.levels?.length) return { confluenceGamma: null };
+    const map: [RegExp, string, string][] = [[/call_wall/, 'callWall', 'call wall'], [/put_wall/, 'putWall', 'put wall'], [/flip|zero/, 'zeroGamma', 'zero γ']];
+    const levels = g.levels.filter(l => !l.zeroDte).map(l => { const m = map.find(([re]) => re.test(l.kind)); return m ? { type: m[1], name: m[2], tick: toTick(s.inst, l.price) } : null; }).filter(Boolean);
+    return { confluenceGamma: levels.length ? { levels, fromUs: (g.capturedAt ?? g.computedAt ?? 0) * 1000, stale: g.status !== 'ok' } : null };
+  }
+  /**
+   * An MBO-derived input series (F08.02, docs/STUDIES.md#chart-inputs): Pattern Builder's `mboSeries` on this chart's bars
+   * and the market's signals. Bar ends: time bars start + period, other bars the next bar's start (the newest: unknown, so
+   * nothing is booked in it until the next bar starts). Iceberg parts need the market's MBO book (refused with the reason).
+   */
+  mboInput(src: string): { x: (number | null)[] | null; error?: string } {
+    const part = mboSourcePart(src), s = this.store; if (!part) return { x: null, error: 'unknown input ' + src };
+    if (!s) return { x: null, error: 'no market' };
+    const mbo = s.mboState === 'ready';
+    if (mboNeedsBook(part) && !mbo) return { x: null, error: MBO_REASON + ' (MBO ' + s.mboState + ')' };
+    const spec = this.config.spec, n = this.bars.length;
+    const ends = this.bars.map((b, i) => spec.kind === 'time' ? b.start + spec.seconds * 1e6 : i + 1 < n ? this.bars[i + 1].start : null);
+    return { x: mboSeries(this.bars, [...s.signals.values()], part.f, part.p, { ends, sessionOf: this.sessionOf, mbo } as any) };
   }
   /** Dynamic POC (docs/STUDIES.md#dynamic-poc): the developing POC / value area of profile levels (../levels sessionLevels), one calculation. */
   private dpocValues(id: string, settings: Record<string, any>) {
@@ -1141,7 +1361,9 @@ export class Chart {
     const read = readIbSettings(settings), s = this.store;
     const result = s ? computeIb(this.bars, { exchange: s.inst.exchange, anchor: read.settings.session, minutes: read.settings.minutes, tape: s.tape, clock: us => this.timeLabel(us, 60) }) : null;
     // Range extensions: only from this result (no second opening-range calculation), with its status.
-    const extensions = read.settings.extensions ? ibExtensions(result, parseIbMultiples(read.settings.multiples).multiples) : null;
+    // The window's open (extension reference 'open'): the first bar starting inside the window that traded (its open; a tape bar's first trade).
+    let openTick: number | null = null; if (result && read.settings.extRef === 'open') { const b = this.bars.find(x => x.start >= result.startUs && x.start < result.endUs && (x.trades > 0 || x.history)); openTick = b ? b.open : null; }
+    const extensions = read.settings.extensions ? ibExtensions(result, parseIbMultiples(read.settings.multiples).multiples, { ref: read.settings.extRef, openTick }) : null;
     return { result, problems: read.problems, color: read.settings.color, extend: read.settings.extend, extensions };
   }
   /** Per-study resumable state for profile levels (sessions whose bars are unchanged are not recomputed). */
@@ -1236,6 +1458,7 @@ export class Chart {
     const ctx = this.ctx, t = theme(), values = this.studyValues();
     if (layer === 'under') { // session profiles of studies no longer drawn (disabled, removed) are not hovered
       const on = new Set(this.config.studies.filter(st => isDrawn(st) && st.type === 'vprofiles').map(st => st.id));
+      const fl = new Set(this.config.studies.filter(st => isDrawn(st) && st.type === 'vpfloat').map(st => st.id)); this.floatGeom = this.floatGeom.filter(g => fl.has(g.id));
       this.layoutGeom = this.layoutGeom.filter(g => on.has(g.id)); for (const k of [...this.layoutDrawn.keys()]) if (!on.has(k)) this.layoutDrawn.delete(k);
     }
     for (const st of this.config.studies) {
@@ -1292,7 +1515,7 @@ export class Chart {
             ctx.lineWidth = 1; ctx.strokeStyle = rgba(color, 0.75); ctx.setLineDash(r.status === 'completed' ? [3, 2] : r.status === 'developing' ? [6, 3] : [2, 3]);
             for (const e of v.extensions.levels) {
               const y = Math.round(this.y(e.tick)) + 0.5; ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(Math.max(x0, xe), y); ctx.stroke();
-              const name = (e.side === 'up' ? 'IBH+' : 'IBL−') + e.multiple + '×';
+              const name = e.name ?? (e.side === 'up' ? 'IBH+' : 'IBL−') + e.multiple + '×';
               ctx.fillText(name + ' ' + (e.rounded ? '≈' : '') + formatTick(inst, e.tick) + (r.status === 'completed' ? '' : r.status === 'developing' ? ' (developing)' : ' ⚠'), x0 + 4, e.side === 'up' ? y - 3 : y + 11);
             }
             ctx.setLineDash([]);
@@ -1328,9 +1551,15 @@ export class Chart {
       }
       if (this.libIdOf(st.type) && layer === 'over' && v?.values && libPlace(st.type, st.settings, this.config.studies) === 'overlay') this.drawLibOverlay(st, v, a, b);
       else if (this.libIdOf(st.type) && layer === 'over' && v?.values && v.def?.priceMarks) this.drawLibMarks(st, v, this.libColors(st)); // own studies in a lower pane: their zones / marks on the price pane
+      if (st.type === 'vpfloat' && layer === 'over') this.drawFloatProfile(st, v, a, b);
       if (st.type === 'vpvisible' && layer === 'under') {
-        const p = profile(this.bars.slice(a, b + 1)); if (!p.total) continue;
+        // The footprint's size filter on this profile when chosen (F09.02 for other studies; profiles.ts sizeFilteredProfile).
+        const fpf = this.config.footprint, sf = st.settings.sizeFilter === true && fpf.minSize > 0 ? sizeFilteredProfile(this.bars, a, b, { minSize: fpf.minSize, unit: fpf.filterUnit, tape: this.store?.tape }) : null;
+        const p = sf ? sf.profile : profile(this.bars.slice(a, b + 1));
+        this.canvas.dataset.vpvisible = JSON.stringify({ poc: p.poc, val: p.val, vah: p.vah, total: p.total, filter: sf ? { minSize: fpf.minSize, unit: fpf.filterUnit, shown: sf.shown, all: sf.all, unfiltered: sf.unfiltered } : st.settings.sizeFilter ? 'off (footprint size filter is 0)' : null });
+        if (!p.total) continue;
         const width = this.layout.plot.w * (st.settings.width || 0.22), right = this.layout.plot.w;
+        if (sf) { ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; const txt = 'VP filter ≥ ' + fpf.minSize + (fpf.filterUnit === 'order' ? ' orders' : ' prints') + ': ' + formatVolume(sf.shown) + ' of ' + formatVolume(sf.all) + (sf.unfiltered ? ' · ' + sf.unfiltered + ' bar(s) without trade sizes left out' : ''); ctx.fillText(txt, Math.max(4, right - ctx.measureText(txt).width - 6), 54); }
         for (const [tick, r] of p.rows) {
           const v2 = r[0] + r[1] + r[2], len = width * v2 / p.max, y0 = this.y(tick + 0.5), hgt = Math.max(1, this.view.tickPx - 1);
           ctx.fillStyle = rgba(tick === p.poc ? t.poc : tick >= p.val! && tick <= p.vah! ? t.profileVolume : t.textDim, tick === p.poc ? 0.55 : 0.28);
@@ -1457,11 +1686,15 @@ export class Chart {
       ...(outlines.length ? { outline: outlines } : {}), ...(set.developing ? { developing: dev } : {}) });
   }
   private devCache = new WeakMap<DrawnProfile, { poc: (number | null)[]; vah: (number | null)[]; val: (number | null)[] } | null>();
-  /** Per-bar developing levels of one drawn profile (null: not defined for this scope — composites and typed ranges). */
+  /** Per-bar developing levels of one drawn profile (every scope; composites and typed ranges by developingKeys). */
   developingOf(id: string, d: DrawnProfile, set: LayoutSettings) {
     if (this.devCache.has(d)) return this.devCache.get(d)!;
     let r: { poc: (number | null)[]; vah: (number | null)[]; val: (number | null)[] } | null = null;
     if (set.layout === 'visible' || set.layout === 'swings') r = developingWholeBars(this.bars, d.first, d.last, set.vaPercent / 100);
+    // Typed ranges (each or combined) and composites of several sessions (DEFINITIONS #developing-composite): every member
+    // segment's trades up to each bar, split as the profile is (profiles.ts developingKeys).
+    else if (set.layout === 'ranges' && d.devScope && this.store) { const sc = d.devScope; r = developingKeys(this.bars.slice(sc.i0, sc.i1), { segmentOf: sc.segmentOf, keyUs: 1, tape: this.store.tape }, sc.keys, d.first - sc.i0, d.last - sc.i0, set.vaPercent / 100); }
+    else if (set.layout !== 'ranges' && d.keys.length > 1 && this.store) r = developingKeys(this.bars, { segmentOf: us => this.segmentOf(us), keyUs: 1000, tape: this.store.tape }, d.keys, d.first, d.last, set.vaPercent / 100);
     else if (set.layout !== 'ranges' && d.keys.length <= 1 && this.store) {
       // A session's developing levels are the profile levels' (sessionLevels developing): trade-time splitting at the reset, as its profile.
       let cache = this.levelCaches.get('layoutdev:' + id); if (!cache) this.levelCaches.set('layoutdev:' + id, cache = new Map());
@@ -1529,6 +1762,33 @@ export class Chart {
         if (w >= 70) { ctx.font = FONT_SMALL; ctx.fillStyle = c; ctx.fillText((nd.kind === 'hvn' ? 'HVN ' : 'LVN ') + formatTick(inst, nd.tick), x0 + 2, nd.kind === 'hvn' ? y - 2 : y + 10); }
       }
     }
+  }
+  /** Where floating profiles were drawn (their title strips move them; pointerDown). */
+  floatGeom: { id: string; x0: number; x1: number; y0: number; y1: number }[] = [];
+  /**
+   * F09.04 floating profile (DEFINITIONS #floating-profile): the scope's profile (visible bars: whole bars, per frame; the
+   * newest session, the last N combined or the typed ranges combined: the session-profile layouts' calculation) in a box
+   * at a share of the plot width, its rows at their prices on the chart's price axis; a title strip names it and moves it.
+   */
+  private drawFloatProfile(st: StudyConfig, v: any, a: number, b: number) {
+    const s = this.store!, set = readLayoutSettings(floatLayout(st.settings)).settings, W = this.layout.plot.w, t = theme(), ctx = this.ctx;
+    const fpf = this.config.footprint, filt = st.settings.scope === 'visible' && st.settings.sizeFilter === true && fpf.minSize > 0;
+    let d: DrawnProfile | null = st.settings.scope === 'visible' ? (a <= b ? barsProfile(this.bars, a, b, set.vaPercent / 100, b === this.bars.length - 1) : null) : v?.profiles?.[v.profiles.length - 1] ?? null;
+    // The footprint's size filter (visible scope; F09.02 for other studies): the same bars' filtered rows.
+    if (filt && d) { const f = sizeFilteredProfile(this.bars, a, b, { minSize: fpf.minSize, unit: fpf.filterUnit, tape: s.tape, va: set.vaPercent / 100 }); d = { ...d, profile: f.profile, notes: [...d.notes, { level: 'info', text: 'size filter ≥ ' + fpf.minSize + ' ' + fpf.filterUnit + 's: ' + f.shown + ' of ' + f.all + ' contracts' + (f.unfiltered ? '; ' + f.unfiltered + ' bar(s) without trade sizes left out' : '') }] }; }
+    const key = 'vpfloat_' + st.id.replace(/[^a-zA-Z0-9]/g, '_');
+    this.floatGeom = this.floatGeom.filter(g => g.id !== st.id);
+    if (!d || !d.profile.total) { this.canvas.dataset[key] = JSON.stringify({ empty: true, notes: (v?.notes || []).map((n: any) => n.text) }); return; }
+    const rows = variantRows(d.profile, 1), max = Math.max(1, variantMax([rows], set.variant));
+    const w = Math.max(20, W * Math.max(0.05, Math.min(0.6, Number(st.settings.width) || 0.2))), x0 = Math.max(0, Math.min(W - w, W * (Number(st.settings.left) || 0)));
+    const top = Math.max(16, this.y(rows[0].hi + 0.5)), bottom = Math.min(this.layout.plot.h, this.y(rows[rows.length - 1].lo - 0.5));
+    ctx.fillStyle = rgba(t.chartBg, 0.55); ctx.fillRect(x0, top, w, Math.max(0, bottom - top));
+    this.drawLayoutBox(d, rows, x0, w, set, max, false, null);
+    ctx.strokeStyle = rgba(t.text, 0.35); ctx.lineWidth = 1; ctx.strokeRect(x0 + 0.5, top + 0.5, w - 1, Math.max(0, bottom - top - 1));
+    const label = 'Float VP · ' + ({ visible: 'visible', latest: 'newest session', composite: d.keys.length + ' sessions', ranges: 'ranges' } as Record<string, string>)[String(st.settings.scope)] + ' · POC ' + (d.profile.poc != null ? formatTick(s.inst, d.profile.poc) : '—');
+    ctx.fillStyle = rgba(t.panelBorder, 0.9); ctx.fillRect(x0, top - 14, w, 14); ctx.font = FONT_SMALL; ctx.fillStyle = t.text; ctx.textBaseline = 'middle'; ctx.fillText(label.length > w / 5.5 ? label.slice(0, Math.max(4, Math.floor(w / 5.5) - 1)) + '…' : label, x0 + 3, top - 7); ctx.textBaseline = 'alphabetic';
+    this.floatGeom.push({ id: st.id, x0, x1: x0 + w, y0: top - 14, y1: top });
+    this.canvas.dataset[key] = JSON.stringify({ scope: st.settings.scope, filtered: filt, notes: d.notes.map(n => n.text), first: d.first, last: d.last, keys: d.keys, poc: d.profile.poc, vah: d.profile.vah, val: d.profile.val, total: d.profile.total, x0, w, label });
   }
   /** Naked POC (VAH / VAL) of the drawn profiles: from the profile's last bar to the bar that traded at it (dimmed, when shown) or the right edge. */
   private drawLayoutNaked(v: ReturnType<Chart['layoutValues']>) {
@@ -1621,7 +1881,10 @@ export class Chart {
       if (z.known >= n) continue;
       const x0 = this.x(z.from) - this.view.spacing / 2, x1 = z.to == null ? W : this.x(z.to) + this.view.spacing / 2;
       if (x1 < 0 || x0 > W) continue;
-      const up = z.kind === 'up' || z.kind === 'bull', c = up ? t.candleUp : t.candleDown, y0 = this.y(z.top + 0.5), y1 = this.y(z.bottom - 0.5);
+      const up = z.kind === 'up' || z.kind === 'bull', c = z.withdrawn ? t.textDim : up ? t.candleUp : t.candleDown;
+      // A band with a weight (TD Wall: peak ÷ threshold) is drawn centred on its price with its thickness by that weight (wallBandPx); others span their ticks.
+      const wpx = z.weight != null && z.top === z.bottom ? wallBandPx(z.weight) : null, yc = this.y(z.top);
+      const y0 = wpx != null ? yc - wpx / 2 : this.y(z.top + 0.5), y1 = wpx != null ? yc + wpx / 2 : this.y(z.bottom - 0.5);
       ctx.fillStyle = rgba(c, z.filled ? 0.05 : 0.13); ctx.fillRect(Math.max(0, x0), y0, Math.min(W, x1) - Math.max(0, x0), y1 - y0);
       ctx.strokeStyle = rgba(c, z.filled ? 0.25 : 0.6); ctx.lineWidth = 1; ctx.setLineDash(z.filled ? [2, 3] : []); ctx.strokeRect(Math.max(0, x0) + 0.5, y0 + 0.5, Math.min(W, x1) - Math.max(0, x0) - 1, y1 - y0 - 1); ctx.setLineDash([]);
       if (z.label && st.labels !== false) { ctx.font = FONT_SMALL; ctx.fillStyle = rgba(c, 0.9); ctx.textBaseline = 'top'; ctx.fillText(z.label, Math.max(0, x0) + 2, y0 + 1); ctx.textBaseline = 'alphabetic'; }
@@ -1629,7 +1892,7 @@ export class Chart {
     if (marks) for (const m of marks) {
       if (m.known >= n || m.index < 0 || m.index >= n) continue;
       const x = this.x(m.index); if (x < -8 || x > W + 8) continue;
-      const high = m.kind === 'high' || m.kind === 'bear', y = this.y(m.tick) + (high ? -8 : 8), c = m.color || (high ? t.candleDown : t.candleUp);
+      const high = m.kind === 'high' || m.kind === 'bear', y = this.y(m.tick) + (high ? -8 : 8), c = m.withdrawn ? rgba(t.textDim, 0.7) : m.color || (high ? t.candleDown : t.candleUp);
       ctx.beginPath(); ctx.moveTo(x, y + (high ? -5 : 5)); ctx.lineTo(x - 5, y + (high ? 3 : -3)); ctx.lineTo(x + 5, y + (high ? 3 : -3)); ctx.closePath();
       if (m.confirmed === false) { ctx.strokeStyle = c; ctx.lineWidth = 1; ctx.stroke(); } else { ctx.fillStyle = c; ctx.fill(); }
       if (m.label && st.labels !== false) { ctx.font = FONT_SMALL; ctx.fillStyle = c; ctx.textBaseline = 'middle'; ctx.fillText(m.label, x + 7, y); ctx.textBaseline = 'alphabetic'; }
@@ -2038,7 +2301,10 @@ export class Chart {
     const c = this.cache.tpo!, key = set.nakedMax + '|' + set.session + '|' + (set.nakedVa ? set.vaPercent : ''); if (c.naked && c.naked.key === key) return c.naked.value;
     const value = tpoNakedPocs(this.bars, { session: set.session, exchange: s.inst.exchange, sessionOpenUs: us => this.sessionOf(us) * 1000, periodMinutes: set.periodMinutes, source: set.source, tape: s.tape,
       barSeconds: spec.kind === 'time' ? spec.seconds : null, clock: us => this.timeLabel(us, 60), memo: this.tpoMemo, windowFrom: set.windowFrom, windowTo: set.windowTo, max: set.nakedMax, vaPercent: set.nakedVa ? set.vaPercent : null });
-    c.naked = { key, value }; return value;
+    // A composite TPO profile (composite / dates combined / custom range): its own naked levels first (tpoCompositeNaked).
+    const comp = tpoCompositeNaked(this.bars, this.tpoScoped(), { tape: s.tape, vaPercent: set.nakedVa ? set.vaPercent : null });
+    const all = comp.levels.length || comp.notes.length ? { levels: [...comp.levels, ...value.levels], notes: [...comp.notes, ...value.notes] } : value;
+    c.naked = { key, value: all }; return all;
   }
   /** The initial balance on one drawn TPO profile (../tpo.ts tpoIb); null when the setting is off. */
   tpoIbOf(u: TpoUnit): ReturnType<typeof tpoIb> | null {
@@ -2106,7 +2372,7 @@ export class Chart {
       if (l.touchedAt !== null) continue;
       const x0 = Math.max(0, this.xForTime(l.endUs)), y = Math.round(this.y(l.tick)) + 0.5; if (x0 > W || y < 0 || y > H) continue;
       ctx.strokeStyle = rgba(t.studyC, l.kind && l.kind !== 'poc' ? 0.6 : 0.9); ctx.lineWidth = 1; ctx.setLineDash(l.partial ? [2, 3] : l.kind && l.kind !== 'poc' ? [3, 3] : [6, 3]); ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(W, y); ctx.stroke();
-      ctx.fillStyle = t.studyC; ctx.fillText('nTPO ' + (l.kind && l.kind !== 'poc' ? l.kind.toUpperCase() + ' ' : '') + l.label.slice(5) + ' ' + formatTick(inst, l.tick) + (l.partial ? ' ⚠' : ''), Math.max(4, Math.min(W - 150, x0 + 4)), l.kind === 'val' ? y + 11 : y - 3);
+      ctx.fillStyle = t.studyC; ctx.fillText('nTPO ' + (l.kind && l.kind !== 'poc' ? l.kind.toUpperCase() + ' ' : '') + (/^\d{4}-\d\d-\d\d$/.test(l.label) ? l.label.slice(5) : l.label) + ' ' + formatTick(inst, l.tick) + (l.partial ? ' ⚠' : ''), Math.max(4, Math.min(W - 150, x0 + 4)), l.kind === 'val' ? y + 11 : y - 3);
     }
     ctx.setLineDash([]); ctx.restore();
     this.canvas.dataset.tpoNaked = JSON.stringify({ levels: nk.levels.map(l => l.kind ? [l.label, l.tick, l.endUs, l.touchedAt, l.byRange, l.partial, l.kind] : [l.label, l.tick, l.endUs, l.touchedAt, l.byRange, l.partial]), notes: nk.notes.map(n => n.level + ': ' + n.text) }); // inspection hook
@@ -2344,14 +2610,15 @@ export class Chart {
     ctx.fillText(shown, r.x + r.w / 2, r.h + 14); ctx.textAlign = 'left';
   }
   // ---- options studies on the chart (docs/CHART.md#options-on-chart) ---------------------------------------------------
-  private hedgingCache: { reply: any; clock: boolean; inst: any; value: ChartHedging } | null = null;
+  private hedgingCache: { reply: any; clock: boolean; inst: any; value: ChartHedging; choice: string } | null = null;
   /** The TD Hedging Profile of the host's chain (options-chart.ts chartHedging), recomputed only when the chain or the instrument changes. */
   hedgingNow(): ChartHedging {
     const reply = this.host.optionChain?.() ?? null, inst = this.store?.inst ?? null, clockMs = this.clock() / 1000;
     const after = !!reply?.chain && !(reply.chain.capturedAt <= clockMs), c = this.hedgingCache;
-    if (c && c.reply === reply && c.inst === inst && c.clock === after) return c.value;
-    const value = !this.host.optionChain ? { status: 'unavailable' as const, reason: 'no option chain source' } : chartHedging(reply, inst as any, clockMs);
-    this.hedgingCache = { reply, clock: after, inst, value }; return value;
+    const choice = gammaChoiceOf(this.host.gammaChoice?.() ?? null), ck = JSON.stringify(choice);
+    if (c && c.reply === reply && c.inst === inst && c.clock === after && c.choice === ck) return c.value;
+    const value = !this.host.optionChain ? { status: 'unavailable' as const, reason: 'no option chain source' } : chartHedging(reply, inst as any, clockMs, choice);
+    this.hedgingCache = { reply, clock: after, inst, value, choice: ck }; return value;
   }
   /** Where the hedging column's rows were drawn (hover). */
   private hedgingDrawn: { x: number; w: number; bands: ReturnType<typeof hedgingBands> } | null = null;
@@ -2388,7 +2655,7 @@ export class Chart {
     const tick = this.tickAt(y), b = d.bands.find(q => tick <= q.hi && tick >= q.lo); if (!b) return '';
     const inst = this.store.inst, n = (v: number) => fmtBig(Math.abs(v)), unit = hp.units;
     return `<b>TD Hedging Profile (classic)</b><br>${hp.caption}<br>${formatTick(inst, b.row.tick)} (underlying ${Number(b.row.x.toFixed(4))}): ${b.row.change >= 0 ? 'buy ' : 'sell '}${n(b.row.change)} ${unit}${b.row.changeFutures != null ? ' (' + n(b.row.changeFutures) + ' futures)' : ''} from spot · ${b.row.cls}`
-      + `<br>${hp.model === 'bs' ? 'Black–Scholes' : 'Black-76'}, IV held per contract, r 0 q 0 · ${hp.used} contracts · neutral band ±${fmtBig(hp.band)} · an estimate from public chains, not observed dealer trades`;
+      + `<br>${hp.model === 'bs' ? 'Black–Scholes' : 'Black-76'}, IV held per contract · ${hp.choice} · ${hp.used} contracts · neutral band ±${fmtBig(hp.band)} · an estimate from public chains, not observed dealer trades`;
   }
   /** Where the GEX heatmap overlay's tiles were drawn (hover). */
   private gexHeatDrawn: { x0: number; x1: number; y0: number; y1: number; cell: any }[] = [];
@@ -2417,7 +2684,7 @@ export class Chart {
     for (const k of byBucket.values()) if (!k.final) ctx.strokeRect(k.x0 + 0.5, k.y0 + 0.5, Math.max(1, k.x1 - k.x0 - 1), Math.max(1, k.y1 - k.y0 - 1));
     ctx.setLineDash([]);
     if (unplaced) { ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.fillText('GEX heatmap: ' + unplaced + ' bucket(s) without the futures ratio not placed', 6, L.plot.h - 30); }
-    this.canvas.dataset.gexHeat = JSON.stringify({ cells: drawn, scale: max, unplaced, later, provisional: [...byBucket.entries()].filter(([, k]) => !k.final).map(([st]) => st), tiles: cells.map(c => [c.start, c.tick, c.value, c.final]) }); // inspection hook
+    this.canvas.dataset.gexHeat = JSON.stringify({ cells: drawn, scale: max, unplaced, later, selection: gammaChoiceText(gammaChoiceOf(this.host.gammaChoice?.() ?? null)), provisional: [...byBucket.entries()].filter(([, k]) => !k.final).map(([st]) => st), tiles: cells.map(c => [c.start, c.tick, c.value, c.final]) }); // inspection hook
   }
   private gexHeatHover(x: number, y: number): string {
     const hit = [...this.gexHeatDrawn].reverse().find(d => x >= d.x0 && x < d.x1 && y >= d.y0 && y < d.y1); if (!hit || !this.store) return '';
@@ -2677,7 +2944,7 @@ export class Chart {
       const rt = isFp ? this.rowTicks() : 1, key = Math.floor(tick / rt) * rt, c = isFp ? this.footprintCellsOf(i, rt) : footprintCells(bar, 1);
       const r = c.rows.get(key) ?? [0, 0, 0], [sell, buy, none] = r, f = (v: number) => formatCount(v, fp.numbers);
       if (tick >= bar.low - 1 && tick <= bar.high + 1) {
-        const lines = [`<b>${formatTick(inst, key)}${rt > 1 ? '–' + formatTick(inst, key + rt - 1) + '</b> · ' + rt + ' ticks' : '</b>'}`,
+        const lines = [`<b>${formatTick(inst, key)}${rt > 1 ? '–' + formatTick(inst, key + rt - 1) + '</b> · ' + rowTickText(inst, key, rt) : '</b>'}`,
           `Bid ${f(sell)} × Ask ${f(buy)}${none ? ' · no side ' + f(none) : ''}`, `Δ ${buy - sell >= 0 ? '+' : ''}${f(buy - sell)} · Vol ${f(sell + buy + none)}`];
         if (isFp && fp.showImbalance && fp.highlight === 'imbalance' && c.filter !== 'unavailable') {
           const imb = footprintImbalances(c.rows, fp, rt), same = fp.compare === 'horizontal';
@@ -2698,14 +2965,14 @@ export class Chart {
     const s = this.store; if (!s?.ready) { this.readout.textContent = ''; return; }
     const i = this.hover && this.hover.x < this.layout.plot.w ? Math.min(this.bars.length - 1, Math.max(0, this.indexAt(this.hover.x))) : this.bars.length - 1;
     const bar = this.bars[i]; if (!bar) { this.readout.textContent = ''; return; }
-    const f = (tick: number) => formatTick(s.inst, tick), prev = this.bars[i - 1];
+    const ex = (bar as any).exact, f = (tick: number) => ex && !Number.isInteger(tick) ? exactPriceText(tick * s.inst.tickSize) : formatTick(s.inst, tick), prev = this.bars[i - 1], p = ohlcOf(bar);
     const pct = prev ? ((bar.close - prev.close) / prev.close * 100) : 0;
     const t = theme(), up = bar.close >= bar.open;
     this.readout.dataset.barStart = String(bar.start); this.readout.dataset.barEnd = String(bar.end); // inspection hook (browser checks): the bar the readout describes
     // Unknown sides read "—", never +0 (docs/CHART.md#bars); a mixed bar whose history part has no sides names its tape part's delta on hover.
     const tp = bar.mixed && bar.noAggressor && bar.tapePart && !bar.tapePart.noAggressor ? bar.tapePart : null, sgn = (v: number) => (v >= 0 ? '+' : '') + formatVolume(v);
     const delta = bar.noAggressor ? `<b class="chart-delta-unknown" title="${tp ? 'unknown: the history part has no aggressor sides; tape part Δ ' + sgn(tp.buy - tp.sell) + ' of ' + formatVolume(tp.volume) : 'unknown: no aggressor sides'}">—</b>` : `<b style="color:${bar.delta >= 0 ? t.candleUp : t.candleDown}">${sgn(bar.delta)}</b>`;
-    this.readout.innerHTML = `<span>O <b>${f(bar.open)}</b></span><span>H <b>${f(bar.high)}</b></span><span>L <b>${f(bar.low)}</b></span><span>C <b style="color:${up ? t.candleUp : t.candleDown}">${f(bar.close)}</b></span><span>%<b>${pct.toFixed(2)}%</b></span><span>ΣV <b>${formatVolume(bar.volume)}</b></span><span>ΔV ${delta}</span><span class="dim">${this.timeLabel(bar.start, 1)} ${tradingDate(s.inst.exchange, bar.start / 1000)}</span>${barQuality(bar)}`
+    this.readout.innerHTML = `<span>O <b>${f(p.open)}</b></span><span>H <b>${f(p.high)}</b></span><span>L <b>${f(p.low)}</b></span><span>C <b style="color:${up ? t.candleUp : t.candleDown}">${f(p.close)}</b></span><span>%<b>${pct.toFixed(2)}%</b></span><span>ΣV <b>${formatVolume(bar.volume)}</b></span><span>ΔV ${delta}</span><span class="dim">${this.timeLabel(bar.start, 1)} ${tradingDate(s.inst.exchange, bar.start / 1000)}</span>${barQuality(bar)}`
       + this.markerSpans(i).map(([cls, text]) => `<span class="${cls}">${text}</span>`).join('');
   }
   /** The data clock (docs/CHART.md#bars "Bar state"): the replay position for a replay market, else the computer's clock. Tests may replace it. */
@@ -2731,6 +2998,8 @@ export class Chart {
     const st = this.host.marketState?.();
     if (st) { if (st.state !== 'open') out.push(['warn chart-mode', 'market ' + st.state + (st.phase ? ' · ' + st.phase : '') + (st.reason ? ' — ' + st.reason : '') + (st.source ? ' (' + st.source + ')' : '')]); }
     else { const mode = s.stats?.marketMode; if (mode && !/^(open|trading|continuous)/i.test(String(mode))) out.push(['warn chart-mode', 'market mode: ' + mode]); }
+    // A silent tape while open (F06.06, TradeDesk's inference; series.ts silentTapeHalt): stated as an inference, never the exchange's state.
+    if (i === this.bars.length - 1 && st && st.state === 'open') { const h = silentTapeHalt(s.tape, this.clock(), st.state, { cancelFlag: FLAG.CANCELLED }); if (h) out.push(['warn chart-halt', 'no prints for ' + h.silentSec + ' s while open (usually every ' + +h.medianGapSec.toFixed(2) + ' s) — possibly halted (inferred from a silent tape; not the exchange\'s state)']); }
     if (this.regimeShown()) { const r = this.regimeNow(); if (r) out.push(['dim chart-regime', r.label]); }
     for (const n of this.historyNotes) out.push(['dim chart-adjusted', n]);
     return out;
@@ -2739,7 +3008,7 @@ export class Chart {
   // ---- interaction ---------------------------------------------------------------------------
   private bindEvents() {
     const el = this.overlay;
-    el.addEventListener('pointermove', e => this.pointerMove(e));
+    el.addEventListener('pointermove', e => { this.kbCursor = null; this.pointerMove(e); });
     el.addEventListener('pointerdown', e => this.pointerDown(e));
     el.addEventListener('pointerup', e => this.pointerUp(e));
     el.addEventListener('pointerleave', () => { this.hover = null; this.overlayDirty = true; this.updateReadout(); });
@@ -2791,6 +3060,7 @@ export class Chart {
       else if (d.kind === 'draft' && this.draft) { this.draft.points[1] = this.anchorAt(e.offsetX, e.offsetY); }
       else if (d.kind === 'colResize') { this.config.profiles = this.config.profiles.map((p, k) => k === d.k ? { ...p, width: Math.round(Math.max(40, Math.min(400, d.w0 - dx))) } : p); this.layoutStale = true; }
       else if (d.kind === 'paneResize') { this.config.panes = this.config.panes.map((p, k) => k === d.k ? { ...p, height: Math.max(0.05, Math.min(0.6, d.h0 - dy / this.layout.height)) } : p); this.layoutStale = true; }
+      else if (d.kind === 'float') { const W = this.layout.plot.w; this.config.studies = this.config.studies.map(st => st.id === d.id ? { ...st, settings: { ...st.settings, left: Math.max(0, Math.min(0.95, Math.round((d.left0 + dx / W) * 1000) / 1000)) } } : st); this.cache.studies = undefined; }
       else if (d.kind === 'zoom' && this.zoomBox) { this.zoomBox.x1 = e.offsetX; this.zoomBox.y1 = e.offsetY; }
       else if (d.kind === 'vpick' && this.zoomBox) { this.zoomBox.x1 = e.offsetX; }
       else if (d.kind === 'move') {
@@ -2830,6 +3100,9 @@ export class Chart {
       if (n === 1) { this.commitDraft(); this.tool = null; return; }
       this.drag = { kind: 'draft', x: e.offsetX, y: e.offsetY }; return;
     }
+    // A floating profile's title strip: drag it along the plot (F09.04; saved as its left edge share).
+    const fl = region === 'plot' && !this.tool ? this.floatGeom.find(g => e.offsetX >= g.x0 && e.offsetX < g.x1 && e.offsetY >= g.y0 && e.offsetY < g.y1) : null;
+    if (fl) { const st = this.config.studies.find(x => x.id === fl.id); if (st) { this.drag = { kind: 'float', id: fl.id, x: e.offsetX, y: e.offsetY, left0: fl.x0 / this.layout.plot.w }; return; } }
     const hit = region === 'plot' ? this.hitDrawing(e.offsetX, e.offsetY) : null;
     if (hit) { this.selected = hit.drawing.id; this.pushUndo(); this.drag = { kind: 'move', x: e.offsetX, y: e.offsetY, drawing: hit.drawing, handle: hit.handle, origin: hit.drawing.points.map(p => ({ ...p })) }; this.dirty = true; return; }
     if (this.selected) { this.selected = null; this.dirty = true; }
@@ -2846,7 +3119,7 @@ export class Chart {
       if (r) this.root.dispatchEvent(new CustomEvent('chart-pick-range', { detail: r }));
     }
     if (this.drag?.kind === 'zoom') { this.zoomTo(this.zoomBox); this.zoomBox = null; this.overlayDirty = true; if (this.tool === 'zoom' as any) { this.tool = null; this.root.dispatchEvent(new CustomEvent('chart-tool', { detail: null })); } }
-    if (this.drag?.kind === 'move' || this.drag?.unscaled || this.drag?.kind === 'colResize' || this.drag?.kind === 'paneResize') this.host.onConfig(this.config);
+    if (this.drag?.kind === 'move' || this.drag?.kind === 'float' || this.drag?.unscaled || this.drag?.kind === 'colResize' || this.drag?.kind === 'paneResize') this.host.onConfig(this.config);
     this.drag = null;
   }
   /** A three-point draft waiting for its third click. */
@@ -2973,9 +3246,15 @@ export class Chart {
     const combo = keyCombo(e);
     if (this.selected && this.nudgeSelected(e)) { e.preventDefault?.(); return; }
     if ((e.key === 'Delete' || e.key === 'Backspace') && this.selected) { this.pushUndo(); this.config.drawings = this.config.drawings.filter(d => d.id !== this.selected); this.selected = null; this.dirty = true; this.host.onConfig(this.config); return; }
+    if (e.key === 'Escape' && this.kbCursor !== null) { this.kbCursor = null; this.hover = null; this.live.textContent = ''; this.overlayDirty = true; this.updateReadout(); return; }
     if (e.key === 'Escape') { this.tool = null; this.draft = null; this.selected = null; this.zoomBox = null; this.dirty = true; this.overlayDirty = true; this.root.dispatchEvent(new CustomEvent('chart-tool', { detail: null })); return; }
     if (e.key === 'z' && (e.ctrlKey || e.metaKey)) { this.undoDrawings(); return; }
     if (e.key === 'y' && (e.ctrlKey || e.metaKey)) { this.redoDrawings(); return; }
+    // Keyboard bar cursor (F02), unless the user's shortcut set gives these keys another action.
+    if (!this.keymap[combo] && e.shiftKey && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && this.bars.length) {
+      e.preventDefault?.(); const cur = this.kbCursor ?? (this.hover ? Math.max(0, Math.min(this.bars.length - 1, this.indexAt(this.hover.x))) : Math.min(this.bars.length - 1, Math.floor(this.view.rightIndex)));
+      this.barCursor(e.key === 'Home' ? 0 : e.key === 'End' ? this.bars.length - 1 : cur + (e.key === 'ArrowLeft' ? -1 : 1)); return;
+    }
     const action = this.keymap[combo]; if (!action) return;
     e.preventDefault?.();
     if (!this.runAction(action)) this.root.dispatchEvent(new CustomEvent('chart-action', { detail: action })); // tools, presets, screenshot: the panel's
@@ -3038,6 +3317,13 @@ const el = (e: HTMLElement) => e;
 
 
 /** Newer view fields on an older or malformed config: their defaults (docs/CHART.md#series, #bars). Changes the config in place. */
+export type TimeView = { spacing: number; follow: boolean; right: { t: number; d: number } | null };
+/** A saved horizontal view: spacing 1–400 px, follow, right-edge time (µs) and offset (bars); null when malformed. */
+export function readTimeView(v: any): TimeView | null {
+  if (!v || typeof v !== 'object' || !Number.isFinite(v.spacing) || v.spacing < 1 || v.spacing > 400 || typeof v.follow !== 'boolean') return null;
+  const r = v.right; if (!v.follow && !(r && Number.isFinite(r.t) && Number.isFinite(r.d) && Math.abs(r.d) < 1e5)) return null;
+  return { spacing: v.spacing, follow: v.follow, right: v.follow ? null : { t: r.t, d: r.d } };
+}
 export function readChartView(c: ChartConfig) {
   c.spec = readSpec(c.spec) ?? { kind: 'time', seconds: 60 };
   if (!['candles', 'footprint', 'bars', 'line', 'heatmap', 'body', 'hidden'].includes(c.style)) c.style = 'candles';

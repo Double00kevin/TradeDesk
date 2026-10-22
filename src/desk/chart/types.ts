@@ -91,6 +91,8 @@ export type ChartConfig = {
   gexHeat?: { enabled: boolean; opacity: number };
   /** Day / week / month charts of futures: a continuous series of the product (docs/SESSIONS.md; core/roll.mjs buildContinuous) instead of the contract's own history. */
   continuous?: 'off' | 'unadjusted' | 'back' | 'ratio';
+  /** Roll rule of the continuous series (adjust.ts CHART_ROLL_RULES; 'volume' = the Sessions panel's volume crossover). */
+  rollRule?: string;
   /** US stocks / ETFs: the user's corporate-actions table applied to the history bars (docs/SESSIONS.md#corporate-actions). */
   corporate?: 'off' | 'splits' | 'splitsDividends';
   /** TD Regime strip also without the heatmap (docs/HEATMAP.md#regime; the heatmap's own "TD Regime strip" setting turns it off). */

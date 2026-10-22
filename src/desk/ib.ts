@@ -49,7 +49,11 @@ export type IbAnchor = 'rth' | 'eth';
 /** Saved with a chart study. The key is 'session' (not 'anchor': chart studies reserve 'anchor' for a typed anchor time). */
 export type IbSettings = { session: IbAnchor; minutes: number; extend: boolean; color: string;
   /** Range extensions above IBH / below IBL (off by default) and their multiples of the IB range, as typed ("1, 2"). */
-  extensions: boolean; multiples: string };
+  extensions: boolean; multiples: string;
+  /** What extensions are measured from (DEFINITIONS #ib-references): the IB edges (built), the IB midpoint, the opposite edge or the window's open. Absent: edges. */
+  extRef?: IbExtRef };
+export type IbExtRef = 'edges' | 'mid' | 'opposite' | 'open';
+export const IB_EXT_REFS: [IbExtRef, string][] = [['edges', 'IB high / low (IBH + m·R, IBL − m·R)'], ['mid', 'IB midpoint (MID ± m·R)'], ['opposite', 'Opposite edge (IBL + m·R, IBH − m·R)'], ['open', 'The window\'s open (OPEN ± m·R)']];
 export const IB_DEFAULT_MULTIPLES = '1, 2', IB_MAX_EXTENSIONS = 8, IB_MAX_MULTIPLE = 10;
 export const defaultIbSettings = (): IbSettings => ({ session: 'rth', minutes: 60, extend: true, color: '', extensions: false, multiples: IB_DEFAULT_MULTIPLES });
 
@@ -81,6 +85,7 @@ export function readIbSettings(x: any): { settings: IbSettings; problems: string
   if (typeof x.color === 'string') s.color = x.color;
   // Range extensions (added later: absent in older saved charts → off, "1, 2", silently).
   if (x.extensions !== undefined) s.extensions = Boolean(x.extensions);
+  if (x.extRef !== undefined) { if (IB_EXT_REFS.some(([k]) => k === x.extRef)) s.extRef = x.extRef; else problems.push('unknown Initial Balance extension reference ' + JSON.stringify(x.extRef) + ': the IB edges used'); }
   if (x.multiples !== undefined && String(x.multiples).trim() !== '') { const m = parseIbMultiples(x.multiples); if (m.error) problems.push(m.error + ': ' + IB_DEFAULT_MULTIPLES + ' used'); else s.multiples = String(x.multiples); }
   return { settings: s, problems };
 }
@@ -198,6 +203,8 @@ export function ibDigest(r: IbResult | null) {
 
 export type IbExtension = {
   side: 'up' | 'down'; multiple: number;
+  /** The reference it is measured from and its label ("IBH+1×", "MID−0.5×", "IBL+2×", "OPEN+1×"). */
+  ref?: IbExtRef; name?: string;
   /** Exact level in ticks (IBH + m·range or IBL − m·range; may be fractional) and the drawn tick (rounding policy in the header). */
   exactTicks: number; tick: number; rounded: boolean;
 };
@@ -205,17 +212,23 @@ export type IbExtension = {
  * Range extensions of an Initial Balance result (rules in the header): only from its high / low / range, with its status.
  * Integer arithmetic in hundredths of a tick (multiples have at most two decimals), so no floating-point drift.
  */
-export function ibExtensions(r: IbResult | null, multiples: number[]): { levels: IbExtension[]; status: IbStatus | null; note: string | null } {
+export function ibExtensions(r: IbResult | null, multiples: number[], o: { ref?: IbExtRef; openTick?: number | null } = {}): { levels: IbExtension[]; status: IbStatus | null; note: string | null } {
   if (!r || r.high === null || r.low === null || r.range === null) return { levels: [], status: r?.status ?? null, note: 'no extensions: no Initial Balance range yet' };
   if (r.range === 0) return { levels: [], status: r.status, note: 'no extensions: the Initial Balance range is 0 ticks' };
+  const ref = o.ref ?? 'edges';
+  if (ref === 'open' && o.openTick == null) return { levels: [], status: r.status, note: 'no extensions: the window\'s open is not known (no trade or bar at its start)' };
+  // References in hundredths of a tick: above / below (the edges: IBH / IBL; the midpoint: (IBH + IBL) / 2 both ways;
+  // the opposite edge: IBL above, IBH below; the open both ways).
+  const [upRef, dnRef] = ref === 'mid' ? [(r.high + r.low) * 50, (r.high + r.low) * 50] : ref === 'opposite' ? [r.low * 100, r.high * 100] : ref === 'open' ? [o.openTick! * 100, o.openTick! * 100] : [r.high * 100, r.low * 100];
+  const tag = { edges: ['IBH+', 'IBL−'], mid: ['MID+', 'MID−'], opposite: ['IBL+', 'IBH−'], open: ['OPEN+', 'OPEN−'] }[ref];
   const levels: IbExtension[] = [];
   for (const m of multiples) {
     const d = Math.round(m * 100) * r.range; // hundredths of a tick
-    const up = r.high * 100 + d, dn = r.low * 100 - d;
+    const up = upRef + d, dn = dnRef - d;
     // Nearest tick; an exact half goes away from the IB (up for levels above, down for levels below).
     const upTick = Math.floor((up + 50) / 100), dnTick = Math.ceil((dn - 50) / 100);
-    levels.push({ side: 'up', multiple: m, exactTicks: up / 100, tick: upTick, rounded: upTick * 100 !== up });
-    levels.push({ side: 'down', multiple: m, exactTicks: dn / 100, tick: dnTick, rounded: dnTick * 100 !== dn });
+    levels.push({ side: 'up', multiple: m, exactTicks: up / 100, tick: upTick, rounded: upTick * 100 !== up, ref, name: tag[0] + m + '×' });
+    levels.push({ side: 'down', multiple: m, exactTicks: dn / 100, tick: dnTick, rounded: dnTick * 100 !== dn, ref, name: tag[1] + m + '×' });
   }
   const note = r.status === 'developing' ? 'extensions are provisional: they move while the Initial Balance range develops'
     : r.status === 'incomplete' ? 'extensions come from an incomplete Initial Balance and may be wrong' : null;

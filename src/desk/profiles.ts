@@ -39,12 +39,13 @@
 
 import { finishProfile, profile as barsVolumeProfile, type Profile } from './studies';
 import { groupRows, parseRange, MAX_RANGES } from './composite';
-import { sessionLevels, firstTouch, timeBoundary, sessionBoundary, barBoundary, volumeNodes, type SessionProfile, type NakedKind, type VolumeNode, type TouchBoundary } from './levels';
+import { sessionLevels, contributions, firstTouch, timeBoundary, sessionBoundary, barBoundary, volumeNodes, type SessionProfile, type NakedKind, type VolumeNode, type TouchBoundary } from './levels';
 import { imbalances } from '../core/orderflow.mjs';
 import { swingLegs, legStats, legLabel, reversalOf } from '../core/ownstudies.mjs';
 import type { Bar } from './bars';
 import type { Tape } from '../core/tape.mjs';
 import { lastObservationUs } from './tpo';
+import { footprintCells } from './footprint';
 
 export const LAYOUTS_VERSION = 1;
 export type ProfileLayout = 'latest' | 'multiple' | 'composite' | 'dates' | 'ranges' | 'visible' | 'swings';
@@ -136,6 +137,8 @@ export type DrawnProfile = {
   notes: LayoutNote[];
   /** Where the profile ends, for its naked levels: after its last session (reset key), at a time (a range's end), or after its last bar. */
   boundary: { kind: 'session'; key: number } | { kind: 'time'; us: number } | { kind: 'bars' };
+  /** Typed ranges: the bars sessionLevels split (from index i0), the ranges' segment rule and the segment keys inside them (developingKeys). */
+  devScope?: { i0: number; i1: number; segmentOf: (us: number) => number; keys: number[] };
   /** Swing legs (E04): the leg's start and end swing (null while developing), each with the bar that confirmed it, and the leg's statistics. */
   swing?: { from: SwingPoint; to: SwingPoint | null; stats: ReturnType<typeof legStats> };
 };
@@ -243,7 +246,7 @@ export function rangesLayout(bars: Bar[], s: LayoutSettings, o: { exchange: stri
     if (inside.length === 1) p = inside[0].profile;
     else { const rows = new Map<number, [number, number, number]>(); let total = 0; for (const x of inside) for (const [t, r] of x.profile.rows) { let row = rows.get(t); if (!row) rows.set(t, row = [0, 0, 0]); row[0] += r[0]; row[1] += r[1]; row[2] += r[2]; total += r[0] + r[1] + r[2]; } p = finishProfile(rows, total, va); }
     const d: DrawnProfile = { keys: [], startUs: from, first: inside[0].first, last: inside[inside.length - 1].last, profile: p, ...sides(p), noPriceVolume: unlocated, unsplit,
-      developing: lastUs < to, partial: from < o.loadedFromUs, notes: own, boundary: { kind: 'time', us: to } };
+      developing: lastUs < to, partial: from < o.loadedFromUs, notes: own, boundary: { kind: 'time', us: to }, devScope: { i0, i1, segmentOf, keys: inside.map(q => q.key) } };
     unknownNote(d, s.variant); profiles.push(d);
   }
   return { profiles, notes };
@@ -364,3 +367,44 @@ export function developingWholeBars(bars: Bar[], first: number, last: number, va
   return out;
 }
 
+
+/**
+ * Developing POC / VAH / VAL of a profile made of several reset segments — a composite of sessions, combined dates, a typed
+ * range or the union of combined ranges (docs/DEFINITIONS.md#developing-composite, TradeDesk's definition): at bar i
+ * (first ≤ i ≤ last) the desk's one profile definition (finishProfile, `va`) over every trade of the member segments (`keys`)
+ * up to the end of bar i — earlier member sessions whole, the current one so far, split by trade time at boundaries and range
+ * edges exactly as the profile is (levels.ts contributions); a bar crossing a boundary without trade times adds nothing (as
+ * in the profile). At the last bar it equals the profile's POC / VAH / VAL. Index k of each array is bar first + k.
+ */
+export function developingKeys(bars: Bar[], o: { segmentOf: (us: number) => number; keyUs?: number; tape?: Tape | null }, keys: number[], first: number, last: number, va: number) {
+  const member = new Set(keys), rows = new Map<number, [number, number, number]>(), out = { poc: [] as (number | null)[], vah: [] as (number | null)[], val: [] as (number | null)[] };
+  const byBar = new Map<number, Map<number, [number, number, number]>[]>();
+  for (const c of contributions(bars.slice(0, last + 1), o)) if (member.has(c.key) && !c.unsplit) { let l = byBar.get(c.i); if (!l) byBar.set(c.i, l = []); l.push(c.rows); }
+  let total = 0;
+  for (let i = 0; i <= last; i++) {
+    for (const r0 of byBar.get(i) || []) for (const [t, r] of r0) { let row = rows.get(t); if (!row) rows.set(t, row = [0, 0, 0]); row[0] += r[0]; row[1] += r[1]; row[2] += r[2]; total += r[0] + r[1] + r[2]; }
+    if (i < first) continue;
+    if (total > 0) { const p = finishProfile(rows, total, va); out.poc.push(p.poc); out.vah.push(p.vah); out.val.push(p.val); } else { out.poc.push(null); out.vah.push(null); out.val.push(null); }
+  }
+  return out;
+}
+
+/**
+ * A whole-bar profile under the footprint's size filter (F09.02 for other studies; DEFINITIONS #size-filter-studies,
+ * TradeDesk's definition): each bar's rows are its footprint cells at one tick with the filter (footprint.ts footprintCells
+ * — only prints, or aggressive orders, of at least `minSize`), POC / value area by the desk's one definition over those
+ * rows. A bar without trade sizes (history) cannot be filtered: it is left out (never counted unfiltered) and counted in
+ * `unfiltered`. Also the shown and total contracts. minSize 0: the plain profile (filter off).
+ */
+export function sizeFilteredProfile(bars: Bar[], a: number, b: number, o: { minSize: number; unit: 'print' | 'order'; tape?: Tape | null; va?: number }) {
+  const va = o.va ?? 0.7, rows = new Map<number, [number, number, number]>(); let total = 0, shown = 0, all = 0, unfiltered = 0;
+  for (let i = Math.max(0, a); i <= b && i < bars.length; i++) {
+    const bar = bars[i]; all += bar.volume;
+    if (!(o.minSize > 0)) { for (const [t, r] of bar.fp) { let row = rows.get(t); if (!row) rows.set(t, row = [0, 0, 0]); row[0] += r[0]; row[1] += r[1]; row[2] += r[2]; total += r[0] + r[1] + r[2]; } continue; }
+    const c = footprintCells(bar, 1, { minSize: o.minSize, unit: o.unit, tape: o.tape });
+    if (c.filter === 'unavailable') { if (bar.volume > 0) unfiltered++; continue; }
+    for (const [t, r] of c.rows) { let row = rows.get(t); if (!row) rows.set(t, row = [0, 0, 0]); row[0] += r[0]; row[1] += r[1]; row[2] += r[2]; total += r[0] + r[1] + r[2]; }
+  }
+  shown = total;
+  return { profile: finishProfile(rows, total, va), shown, all, unfiltered, filtered: o.minSize > 0 };
+}

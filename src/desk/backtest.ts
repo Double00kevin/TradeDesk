@@ -6,6 +6,7 @@ import type { Bar } from './bars';
 import { vwap, imbalances, unfinished } from './studies';
 import { evaluateRule, ruleHits, validateRule, withParam, describeNode, tapeInputs, normalizeCosts } from '../core/pattern.mjs';
 import { clockZone, wallClock } from '../core/clock.mjs';
+import { FLAG } from '../core/tape.mjs';
 
 export type Condition =
   | { type: 'delta'; op: '>=' | '<='; value: number }
@@ -114,13 +115,19 @@ type Ctx = { sessionOf: (startUs: number) => number; toTick?: (price: number) =>
   /** The trade tape (tape-input studies: VWAP rolling/anchored) and the exchange (anchor time zone). */
   tape?: FrozenTape | null; exchange?: string | null;
   /** Step 7b inputs (docs/PATTERN.md): MBO book present, heat columns, option series, exchange calendar and instrument root, and why one is missing. */
-  mbo?: boolean; mboReason?: string; heat?: { columns: any[]; base: number } | null; heatReason?: string; optionSeries?: any; optionReason?: string; calendar?: any; root?: string | null };
+  mbo?: boolean; mboReason?: string; heat?: { columns: any[]; base: number } | null; heatReason?: string; optionSeries?: any; optionReason?: string; calendar?: any; root?: string | null;
+  /** Residuals batch (docs/DEFINITIONS.md#residuals-pattern2): the market the 11a flow studies read (the panel hands its store; captureRun freezes the parts a rule reads). */
+  market?: any;
+  /** The heat columns come from the desk engine, which records on each column whether MBO was in use (R6: MBO availability by time). */
+  mboByTime?: boolean };
 /** A copy of a tape's rows (what tape-input studies read). */
-export type FrozenTape = { length: number; time: Float64Array; tick: Int32Array; size: Int32Array; side: Int8Array; flags: Uint8Array; lowerBound(t: number): number };
+export type FrozenTape = { length: number; time: Float64Array; tick: Int32Array; size: Int32Array; side: Int8Array; flags: Uint8Array; lowerBound(t: number): number;
+  /** Late prints' source times and corrected rows' first observations (row index → …), copied for the rows kept (flow studies read them). */
+  lateSource: Map<number, number>; originals: Map<number, any> };
 /** An independent copy of a tape's first `length` rows (with the Tape's lowerBound: first row with time ≥ t). */
-export function freezeTape(t: { length: number; time: Float64Array; tick: Int32Array; size: Int32Array; side: Int8Array; flags: Uint8Array }): FrozenTape {
-  const n = t.length, time = t.time.slice(0, n);
-  return { length: n, time, tick: t.tick.slice(0, n), size: t.size.slice(0, n), side: t.side.slice(0, n), flags: t.flags.slice(0, n),
+export function freezeTape(t: { length: number; time: Float64Array; tick: Int32Array; size: Int32Array; side: Int8Array; flags: Uint8Array; lateSource?: Map<number, number>; originals?: Map<number, any> }): FrozenTape {
+  const n = t.length, time = t.time.slice(0, n), keep = <V>(m?: Map<number, V>) => new Map([...(m || [])].filter(([i]) => i < n).map(([i, v]) => [i, Array.isArray(v) ? [...v] as any : v]));
+  return { length: n, time, tick: t.tick.slice(0, n), size: t.size.slice(0, n), side: t.side.slice(0, n), flags: t.flags.slice(0, n), lateSource: keep(t.lateSource), originals: keep(t.originals),
     lowerBound(x: number) { let lo = 0, hi = n; while (lo < hi) { const m = (lo + hi) >> 1; if (time[m] < x) lo = m + 1; else hi = m; } return lo; } };
 }
 export const HELD_OUT_RULE = 'sessions in order: the first max(1, floor(0.7 × N)) in-sample, the rest held out (N ≥ 2)';
@@ -190,7 +197,9 @@ export function runRule(rule: any, bars: Bar[], ctx: Ctx, o: RuleRunOptions): Ru
     if (o.oosSeenAt != null && o.editedAt != null && o.editedAt > o.oosSeenAt) flags.push('The rule was edited after its out-of-sample results were shown: the out-of-sample period is no longer independent (hindsight).');
   }
   if (rule.trigger !== 'edge') flags.push('Trigger: every matching bar (with the minimum gap); overlapping hits share price paths.');
-  const costed = o.costs ? simulateCosts(complete, hits, o, normalizeCosts(o.costs) as Costs, o.tickValue ?? null, ctx.sessionOf) : null;
+  // Each complete bar's end (exclusive): start + period for time bars, else the next bar's start (the forming bar's for the last).
+  const ends = complete.map((b, k) => ctx.periodUs ? b.start + ctx.periodUs : bars[k + 1].start);
+  const costed = o.costs ? simulateCosts(complete, hits, o, normalizeCosts(o.costs) as Costs, o.tickValue ?? null, ctx.sessionOf, { tape: ctx.tape ?? null, ends }) : null;
   // Held-out split by sessions (always computed beside the optional date split).
   const ho = heldOutSplit(complete, ctx.sessionOf);
   let heldOut: HeldOut | null = null;
@@ -207,7 +216,9 @@ export function runRule(rule: any, bars: Bar[], ctx: Ctx, o: RuleRunOptions): Ru
 
 export type FillRule = 'touch' | 'through';
 /** rule.costs with every setting given (src/core/pattern.mjs normalizeCosts). */
-export type Costs = { version: 1; quantity: number; feePerUnit: number; slippageTicks: number; fill: FillRule; delayBars: number };
+export type Costs = { version: 1; quantity: number; feePerUnit: number; slippageTicks: number; fill: FillRule; delayBars: number;
+  /** Optional (DEFINITIONS R8; absent = 'bars' / 0): fills from the recorded prints where the run holds them, and a delay in seconds. */
+  fills?: 'bars' | 'prints'; delaySeconds?: number };
 export type CostStatus = 'filled' | 'partial' | 'unfilled' | 'unknown';
 export type UnfilledReason = 'not-reached' | 'delay-past-exit' | 'session-ended';
 /**
@@ -226,6 +237,10 @@ export type CostedHit = Hit & {
   fees: number | null; value: number | null;
   /** A fill bar holds a trade whose correction could not be applied. */
   uncertain: boolean;
+  /** Prints fills (DEFINITIONS R8): how this hit was simulated — 'prints' or 'bars' (with the reason for the fallback) — and how it exited. Absent in bars mode. */
+  basis?: string; exitBasis?: string;
+  /** Prints fills: each fill's print time (µs), in the order of `fills`. */
+  fillTimes?: number[];
 };
 export type CostedSummary = ScanResult & { units: number; totalValue: number | null; totalFees: number | null };
 export type CostedRun = {
@@ -251,14 +266,25 @@ function volumeAt(b: Bar, tick: number): number | null {
  * rule); the filled quantity exits at bar j's close; slippage on each fill, fees per side. Reads
  * only bars index ≤ j of each hit (all complete).
  */
-export function simulateCosts(complete: Bar[], hits: Hit[], o: { direction: 1 | -1; horizon: number; splitUs?: number | null }, costs: Costs, tickValue: number | null, sessionOf: (startUs: number) => unknown): CostedRun {
-  const d = o.direction, c = costs, Q = c.quantity, slip = c.slippageTicks;
+export function simulateCosts(complete: Bar[], hits: Hit[], o: { direction: 1 | -1; horizon: number; splitUs?: number | null }, costs: Costs, tickValue: number | null, sessionOf: (startUs: number) => unknown,
+  x: { tape?: FrozenTape | null; ends?: number[] } = {}): CostedRun {
+  const d = o.direction, c = costs, Q = c.quantity, slip = c.slippageTicks, delayUs = (c.delaySeconds ?? 0) * 1e6, prints = c.fills === 'prints';
   const feeTicks = tickValue == null ? null : 2 * c.feePerUnit / tickValue;
   const out: CostedHit[] = [];
+  const endOf = (k: number) => x.ends?.[k] ?? complete[k + 1]?.start ?? null;
+  let printHits = 0; const fallback = new Map<string, number>();
   for (const h of hits) {
     const i = h.index, j = i + o.horizon, P = h.entry, session = sessionOf(complete[i].start);
+    // Fills from the recorded prints where the run holds them (DEFINITIONS R8); otherwise the bar rules below, labelled.
+    if (prints) {
+      const why = printsCover(complete, i, j, x.tape ?? null, endOf);
+      if (!why) { const r = simulatePrints(h, j, P, d, c, complete, x.tape!, endOf, sessionOf, session, slip, feeTicks, tickValue); if (r.basis === 'prints') printHits++; else fallback.set(r.exitBasis!, (fallback.get(r.exitBasis!) || 0) + 1); out.push(r); continue; }
+      fallback.set(why, (fallback.get(why) || 0) + 1);
+    }
     let remaining = Q, reason: CostedHit['reason'] = null, uncertain = false; const fills: [number, number][] = [];
-    const first = i + 1 + c.delayBars;
+    let first = i + 1 + c.delayBars;
+    // A delay in seconds on bars: the first bar that starts at or after the signal bar's end + delay (a bar cannot be split; conservative).
+    if (delayUs > 0) { const t0 = (endOf(i) ?? complete[i].start) + delayUs; while (first <= j && complete[first].start < t0) first++; }
     if (first > j) reason = 'delay-past-exit';
     for (let k = first; k <= j && remaining > 0; k++) {
       const b = complete[k];
@@ -284,14 +310,19 @@ export function simulateCosts(complete: Bar[], hits: Hit[], o: { direction: 1 | 
       if (hi > -Infinity) { mfe = Math.max(0, d > 0 ? hi - entryFill! : entryFill! - lo); mae = Math.max(0, d > 0 ? entryFill! - lo : hi - entryFill!); }
     }
     const ret = known ? Number((gross! - (feeTicks ?? 0)).toFixed(6)) : 0;
-    out.push({ index: i, time: h.time, entry: h.entry, exit: h.exit, ret, mfe, mae, status, reason, quantity: Q, filled, fills, entryFill, exitFill, grossTicks: gross, fees, value, uncertain });
+    out.push({ index: i, time: h.time, entry: h.entry, exit: h.exit, ret, mfe, mae, status, reason, quantity: Q, filled, fills, entryFill, exitFill, grossTicks: gross, fees, value, uncertain,
+      ...(prints ? { basis: 'bars', exitBasis: 'bar close' } : {}) });
   }
   const summary = (xs: CostedHit[]) => costedSummary(xs, tickValue);
   const split = o.splitUs ?? null;
   const n = (f: (x: CostedHit) => boolean) => out.filter(f).length;
   const counts = { filled: n(x => x.status === 'filled'), partial: n(x => x.status === 'partial'), unfilled: n(x => x.status === 'unfilled'), unknown: n(x => x.status === 'unknown'),
     notReached: n(x => x.reason === 'not-reached'), delayPastExit: n(x => x.reason === 'delay-past-exit'), sessionEnded: n(x => x.reason === 'session-ended') };
-  const flags: string[] = ['Hypothetical: each hit simulated as a limit order at the signal close (' + Q + ' per hit, ' + (c.fill === 'touch' ? 'fills on a trade at the price, up to the volume traded there' : 'fills only when price trades beyond it') + ', delay ' + c.delayBars + ' bar(s)); not real trades or fills.'];
+  const flags: string[] = ['Hypothetical: each hit simulated as a limit order at the signal close (' + Q + ' per hit, ' + (c.fill === 'touch' ? 'fills on a trade at the price, up to the volume traded there' : 'fills only when price trades beyond it') + ', delay ' + c.delayBars + ' bar(s)' + (delayUs ? ' and ' + c.delaySeconds + ' s' : '') + '); not real trades or fills.'];
+  if (prints) {
+    flags.push('Fills from recorded prints (DEFINITIONS R8): ' + printHits + ' of ' + out.length + ' hit(s) simulated on the prints (entry from the signal bar\'s end' + (delayUs ? ' + ' + c.delaySeconds + ' s' : '') + ', exit at the first print at or after the exit bar\'s end' + (delayUs ? ' + ' + c.delaySeconds + ' s' : '') + ').');
+    for (const [why, k] of fallback) flags.push(k + ' hit(s): ' + why + '.');
+  }
   if (counts.unfilled) flags.push(counts.unfilled + ' hit(s) not filled (' + [counts.notReached && counts.notReached + ' price not reached', counts.delayPastExit && counts.delayPastExit + ' delay past the exit bar', counts.sessionEnded && counts.sessionEnded + ' session ended first'].filter(Boolean).join(', ') + '): left out of the costed statistics.');
   if (counts.partial) flags.push(counts.partial + ' hit(s) only partly filled (limited to the volume traded at the price); their values use the filled quantity.');
   if (counts.unknown) flags.push(counts.unknown + ' hit(s) unknown: a bar only touched the price and its volume at the price is not known (history bar without a volume profile): left out of the costed statistics, never guessed.');
@@ -300,6 +331,50 @@ export function simulateCosts(complete: Bar[], hits: Hit[], o: { direction: 1 | 
   const unc = n(x => x.uncertain); if (unc) flags.push(unc + ' costed hit(s) filled in a bar holding a trade whose correction could not be applied: those fills may be wrong.');
   return { costs: { ...c }, tickValue, hits: out, all: summary(out), inSample: split == null ? null : summary(out.filter(x => x.time < split)), outSample: split == null ? null : summary(out.filter(x => x.time >= split)), counts, flags };
 }
+/** Why a hit cannot be simulated on the recorded prints (DEFINITIONS R8), or null. */
+function printsCover(complete: Bar[], i: number, j: number, tape: FrozenTape | null, endOf: (k: number) => number | null): string | null {
+  if (!tape || !tape.length) return 'bar fills (the run holds no recorded prints)';
+  for (let k = i + 1; k <= j; k++) { const b = complete[k]; if (b.history || (b.trades > 0 && b.first < 0)) return 'bar fills (a working bar has no recorded prints: history)'; }
+  if (endOf(i) == null || endOf(j) == null) return 'bar fills (a bar end is unknown)';
+  return null;
+}
+/**
+ * One hit as a hypothetical order on the recorded prints (DEFINITIONS R8): entry limit at P from the signal bar's end + delay
+ * (and delayBars), only before the exit print and inside the signal bar's session; exit at the first print at or after the
+ * exit bar's end + delay (the triggering print), or the session's last print when that print is in a later session, or the
+ * exit bar's close when the run's data has no such print (labelled). Each fill reads only prints up to its own time.
+ */
+function simulatePrints(h: Hit, j: number, P: number, d: 1 | -1, c: Costs, complete: Bar[], tape: FrozenTape, endOf: (k: number) => number | null, sessionOf: (startUs: number) => unknown, session: unknown, slip: number, feeTicks: number | null, tickValue: number | null): CostedHit {
+  const i = h.index, Q = c.quantity, delayUs = (c.delaySeconds ?? 0) * 1e6, cxl = (k: number) => (tape.flags[k] & FLAG.CANCELLED) !== 0;
+  const firstBar = i + 1 + c.delayBars, t0 = Math.max(endOf(i)! + delayUs, firstBar <= j ? complete[firstBar].start : Infinity);
+  // The triggering print of the exit (the exit bar completes at its end; the order reaches the market `delay` later).
+  const trigger = endOf(j)! + delayUs; let xi = tape.lowerBound(trigger); while (xi < tape.length && cxl(xi)) xi++;
+  let exitIdx = -1, exitTick: number, exitTime: number, exitBasis: string;
+  if (xi < tape.length && sessionOf(tape.time[xi]) === sessionOf(complete[j].start)) { exitIdx = xi; exitTick = tape.tick[xi]; exitTime = tape.time[xi]; exitBasis = 'triggering print'; }
+  else if (xi < tape.length) { let k = xi - 1; while (k >= 0 && (cxl(k) || tape.time[k] >= trigger)) k--; exitIdx = k; exitTick = k >= 0 ? tape.tick[k] : complete[j].close; exitTime = k >= 0 ? tape.time[k] : endOf(j)!; exitBasis = 'session\'s last print (the triggering print is in a later session)'; }
+  else { exitTick = complete[j].close; exitTime = endOf(j)!; exitBasis = 'bar close (no print after the exit trigger in the run\'s data)'; }
+  let remaining = Q, reason: CostedHit['reason'] = null, uncertain = false, lastFill = -1; const fills: [number, number][] = [], fillTimes: number[] = [];
+  if (firstBar > j) reason = 'delay-past-exit';
+  else for (let k = tape.lowerBound(t0); k < tape.length && remaining > 0 && tape.time[k] < exitTime; k++) {
+    if (cxl(k)) continue;
+    if (sessionOf(tape.time[k]) !== session) { if (!fills.length) reason = 'session-ended'; break; }
+    const tk = tape.tick[k], through = d > 0 ? tk < P : tk > P, q = through ? remaining : tk === P && c.fill === 'touch' ? Math.min(remaining, tape.size[k]) : 0;
+    if (q > 0) { let bi = j; while (bi > i + 1 && complete[bi].start > tape.time[k]) bi--; fills.push([bi, q]); fillTimes.push(tape.time[k]); remaining -= q; lastFill = k; if (tape.flags[k] & FLAG.UNCERTAIN) uncertain = true; }
+  }
+  const filled = Q - remaining, status: CostStatus = filled === Q ? 'filled' : filled > 0 ? 'partial' : 'unfilled';
+  if (status === 'unfilled' && !reason) reason = 'not-reached'; if (status !== 'unfilled') reason = null;
+  const known = status !== 'unfilled', entryFill = known ? P + d * slip : null, exitFill = known ? exitTick - d * slip : null, gross = known ? (exitFill! - entryFill!) * d : null;
+  let mfe = 0, mae = 0;
+  if (known) {
+    let hi = -Infinity, lo = Infinity; const stop = exitIdx >= 0 ? exitIdx : tape.lowerBound(exitTime) - 1;
+    for (let k = lastFill + 1; k <= stop && k < tape.length; k++) if (!cxl(k)) { if (tape.tick[k] > hi) hi = tape.tick[k]; if (tape.tick[k] < lo) lo = tape.tick[k]; }
+    if (hi > -Infinity) { mfe = Math.max(0, d > 0 ? hi - entryFill! : entryFill! - lo); mae = Math.max(0, d > 0 ? entryFill! - lo : hi - entryFill!); }
+  }
+  const fees = known && tickValue != null ? cents(2 * c.feePerUnit * filled) : null, value = known && tickValue != null ? cents(gross! * tickValue * filled - 2 * c.feePerUnit * filled) : null;
+  const ret = known ? Number((gross! - (feeTicks ?? 0)).toFixed(6)) : 0;
+  return { index: i, time: h.time, entry: h.entry, exit: h.exit, ret, mfe, mae, status, reason, quantity: Q, filled, fills, entryFill, exitFill, grossTicks: gross, fees, value, uncertain,
+    basis: exitBasis === 'triggering print' || exitBasis.startsWith('session') ? 'prints' : 'prints (exit at bar close)', exitBasis, fillTimes };
+}
 /** Costed statistics of some hits: filled and partial hits only, ticks per unit filled, value and fees in currency. */
 export function costedSummary(xs: CostedHit[], tickValue: number | null): CostedSummary {
   const done = xs.filter(x => x.status === 'filled' || x.status === 'partial');
@@ -307,7 +382,8 @@ export function costedSummary(xs: CostedHit[], tickValue: number | null): Costed
 }
 /** One line naming the cost settings a result used. */
 export function describeCosts(c: Costs, currency: string | null) {
-  return c.quantity + ' per hit · fee ' + c.feePerUnit + (currency ? ' ' + currency : '') + ' per contract/share per side · slippage ' + c.slippageTicks + ' tick(s) per fill · ' + (c.fill === 'touch' ? 'fill on touch' : 'fill on trade-through') + ' · delay ' + c.delayBars + ' bar(s)';
+  return c.quantity + ' per hit · fee ' + c.feePerUnit + (currency ? ' ' + currency : '') + ' per contract/share per side · slippage ' + c.slippageTicks + ' tick(s) per fill · ' + (c.fill === 'touch' ? 'fill on touch' : 'fill on trade-through') + ' · delay ' + c.delayBars + ' bar(s)'
+    + (c.delaySeconds ? ' + ' + c.delaySeconds + ' s' : '') + (c.fills === 'prints' ? ' · fills from recorded prints (bar fills where none), exit on the triggering print' : '');
 }
 
 // ---- parameter comparison ---------------------------------------------------------------------------
@@ -338,7 +414,9 @@ export function hitClock(us: number, exchange: string | null | undefined) { cons
 /** exchange: picks the zone of the exchange-time columns (the desk clock's zone, clockZone). */
 export type ReportMeta = { symbol: string; market: string; exchange?: string | null; tickSize: number; pointValue: number | null; currency: string | null; priceDecimals: number; spec: string; ruleName: string; ruleId: string | null; revision: number | null; generatedAt: number;
   /** Start (UTC µs) of each complete bar the run read, for costed fill times; optional. */
-  barTimes?: number[] };
+  barTimes?: number[];
+  /** Append the journal-import columns to the hits CSV (DEFINITIONS R9; the panel's export sets it). */
+  journalColumns?: boolean };
 /** The exported result format (docs/BACKTEST.md#result-export-journal-import-format-step-9b--f1604): journal import reads it. */
 export const RESULT_FORMAT = 'tradedesk.backtest-result', RESULT_FORMAT_VERSION = 1;
 export const HYPOTHETICAL_LABEL = 'Hypothetical results — simulated on recorded/historical bars; not real trades or fills';
@@ -374,17 +452,22 @@ export function ruleReport(rule: any, run: RuleRun, o: RuleRunOptions, meta: Rep
   // Costed results (docs/BACKTEST.md): added beside the no-cost ones, never replacing them. Hits line up one to one.
   if (cs) {
     const csum = (r: CostedSummary | null) => r && { ...summary(r), units: r.units, totalValue: r.totalValue, totalFees: r.totalFees };
-    json.settings.costs = { version: cs.costs.version, quantity: cs.costs.quantity, feePerUnit: cs.costs.feePerUnit, feeBasis: 'per side', slippageTicks: cs.costs.slippageTicks, slippageBasis: 'per fill', fill: cs.costs.fill, delayBars: cs.costs.delayBars };
+    json.settings.costs = { version: cs.costs.version, quantity: cs.costs.quantity, feePerUnit: cs.costs.feePerUnit, feeBasis: 'per side', slippageTicks: cs.costs.slippageTicks, slippageBasis: 'per fill', fill: cs.costs.fill, delayBars: cs.costs.delayBars,
+      ...(cs.costs.fills === 'prints' ? { fills: 'prints' } : {}), ...(cs.costs.delaySeconds ? { delaySeconds: cs.costs.delaySeconds } : {}) }; // optional settings only when used (R8)
     json.instrument.tickValue = cs.tickValue;
     json.costed = { all: csum(cs.all), inSample: csum(cs.inSample), outOfSample: csum(cs.outSample), counts: cs.counts, units: cs.all.units, totalValue: cs.all.totalValue, totalFees: cs.all.totalFees, flags: cs.flags,
       heldOut: run.heldOut ? { inSample: csum(run.heldOut.costedIn), heldOut: csum(run.heldOut.costedOut) } : null };
     json.hits.forEach((x: any, k: number) => { const c = cs.hits[k]; x.costed = costedHitJson(c, price, meta.barTimes); });
   }
   const head = ['time_utc', 'time_exchange', 'sample', 'entry', 'exit', 'ticks', 'value_per_contract' + cur, 'mfe_ticks', 'mae_ticks'];
-  const csv = toCsv([cs ? [...head, 'costed_status', 'costed_reason', 'costed_filled', 'costed_entry', 'costed_exit', 'costed_net_ticks', 'costed_value' + cur, 'costed_fees' + cur, 'hypothetical'] : head,
+  // Journal-import columns (DEFINITIONS R9), appended on every row when asked: the CSV then imports as a hypothetical book.
+  const jc = meta.journalColumns ? ['format', 'symbol', 'market', 'bars', 'rule_name', 'rule_id', 'rule_revision', 'direction', 'exit_after_bars', 'tick_size', 'point_value', 'currency', 'costed_quantity', ...(cs ? [] : ['hypothetical'])] : [];
+  const jv = (c: CostedHit | null) => meta.journalColumns ? [RESULT_FORMAT + '/' + RESULT_FORMAT_VERSION, meta.symbol, meta.market, meta.spec, meta.ruleName, meta.ruleId ?? '', meta.revision ?? '', o.direction > 0 ? 'long' : 'short', o.horizon, meta.tickSize, meta.pointValue ?? '', meta.currency ?? '', c ? c.quantity : '', ...(cs ? [] : ['yes'])] : [];
+  const csv = toCsv([cs ? [...head, 'costed_status', 'costed_reason', 'costed_filled', 'costed_entry', 'costed_exit', 'costed_net_ticks', 'costed_value' + cur, 'costed_fees' + cur, 'hypothetical', ...jc] : [...head, ...jc],
     ...run.all.hits.map((h, k) => {
       const row: unknown[] = [new Date(h.time / 1000).toISOString(), local(h.time), sample(h.time), price(h.entry), price(h.exit), h.ret, value(h.ret), h.mfe, h.mae];
       if (cs) { const c = cs.hits[k], known = c.entryFill != null; row.push(c.status, c.reason ?? '', c.filled, known ? price(c.entryFill!) : '', known ? price(c.exitFill!) : '', known ? c.ret : '', c.value, c.fees, 'yes'); }
+      row.push(...jv(cs ? cs.hits[k] : null));
       return row;
     })]);
   return { json, csv };
@@ -392,8 +475,11 @@ export function ruleReport(rule: any, run: RuleRun, o: RuleRunOptions, meta: Rep
 /** The costed part of one exported hit (fill times in UTC when the bar starts are given). */
 function costedHitJson(c: CostedHit, price: (t: number) => string, barTimes?: number[]) {
   const known = c.entryFill != null;
-  return { status: c.status, reason: c.reason, quantity: c.quantity, filled: c.filled, fills: c.fills.map(([k, q]) => [barTimes && barTimes[k] != null ? new Date(barTimes[k] / 1000).toISOString() : null, q]),
-    entryFill: known ? price(c.entryFill!) : null, exitFill: known ? price(c.exitFill!) : null, grossTicks: c.grossTicks, netTicks: known ? c.ret : null, fees: c.fees, value: c.value, mfeTicks: known ? c.mfe : null, maeTicks: known ? c.mae : null };
+  // Prints fills (R8): each fill at its print's time, and how the hit was simulated; bars mode exports as before.
+  const at = (k: number, n: number) => c.fillTimes ? new Date(c.fillTimes[n] / 1000).toISOString() : barTimes && barTimes[k] != null ? new Date(barTimes[k] / 1000).toISOString() : null;
+  return { status: c.status, reason: c.reason, quantity: c.quantity, filled: c.filled, fills: c.fills.map(([k, q], n) => [at(k, n), q]),
+    entryFill: known ? price(c.entryFill!) : null, exitFill: known ? price(c.exitFill!) : null, grossTicks: c.grossTicks, netTicks: known ? c.ret : null, fees: c.fees, value: c.value, mfeTicks: known ? c.mfe : null, maeTicks: known ? c.mae : null,
+    ...(c.basis ? { basis: c.basis, exitBasis: c.exitBasis } : {}) };
 }
 /** The comparison table as CSV (one row per value). */
 export function comparisonCsv(label: string, cmp: { variants: Variant[] }) {
@@ -456,12 +542,18 @@ export function captureRun(a: { rule: any; resolveRule: (id: string) => any; rul
   // A rule that reads the trade tape (rolling/anchored VWAP) gets its own copy, taken now with the bars.
   let readsTape = validateRule(rule, a.resolveRule).needs.has('tape'); for (const id of Object.keys(refs)) if (validateRule(refs[id], a.resolveRule).needs.has('tape')) readsTape = true;
   const needs = new Set<string>(); for (const r of [rule, ...Object.values(refs)]) for (const x of validateRule(r, a.resolveRule).needs) needs.add(x);
+  if (a.opts.costs?.fills === 'prints') readsTape = true; // fills from the recorded prints (R8)
   const c = a.ctx;
+  const tape = (readsTape || needs.has('flow')) && c.tape ? freezeTape(c.tape) : null;
   const ctx: Ctx = { sessionOf: c.sessionOf, periodUs: c.periodUs, signals: structuredClone(c.signals || []), toTick: (p: number) => Math.round(p / tickSize), tickSize, resolveRule: (id: string) => refs[id] || null,
-    tape: readsTape && c.tape ? freezeTape(c.tape) : null, exchange: c.exchange ?? inst.exchange ?? null,
+    tape, exchange: c.exchange ?? inst.exchange ?? null,
     // Step 7b inputs, captured now (heat columns are never changed once sampled: the list is copied, not the columns).
-    mbo: Boolean(c.mbo), ...(c.mboReason ? { mboReason: c.mboReason } : {}),
-    heat: needs.has('heat') && c.heat ? { columns: c.heat.columns.slice(), base: c.heat.base } : null, ...(c.heatReason ? { heatReason: c.heatReason } : {}),
+    mbo: Boolean(c.mbo), ...(c.mboReason ? { mboReason: c.mboReason } : {}), ...(c.mboByTime ? { mboByTime: true } : {}),
+    // Heat columns also for TD Regime and for MBO availability by time (R2, R6).
+    heat: (needs.has('heat') || needs.has('mbo') || needs.has('regime')) && c.heat ? { columns: c.heat.columns.slice(), base: c.heat.base } : null, ...(c.heatReason ? { heatReason: c.heatReason } : {}),
+    // The 11a flow studies' market (R1): the frozen tape, copies of both heat-column lists and the signals, the MBO state and the instrument's source.
+    ...(needs.has('flow') && c.market ? { market: { tape, fine: (c.market.fine || []).slice(), fineBase: c.market.fineBase ?? 0, coarse: (c.market.coarse || []).slice(), coarseBase: c.market.coarseBase ?? 0,
+      signals: structuredClone(c.signals || []), mboState: c.market.mboState, source: c.market.source || c.market.inst?.source || '', inst: { exchange: inst.exchange, tickSize, source: c.market.inst?.source || c.market.source || '' }, resets: 0 } } : {}),
     optionSeries: needs.has('options') && c.optionSeries ? structuredClone(c.optionSeries) : null, ...(c.optionReason ? { optionReason: c.optionReason } : {}),
     calendar: c.calendar, root: c.root ?? (a.inst.root || null) };
   return { rule, refs, ruleName: a.ruleName, ruleId: a.ruleId, revision: a.revision, market: a.market, inst, spec: a.spec, opts: { ...a.opts, ...(a.opts.costs ? { costs: { ...a.opts.costs } } : {}) }, ctx, historyDays: a.historyDays ?? null,
@@ -500,7 +592,7 @@ export class RunGate {
 export function snapshotReport(s: RunSnapshot, generatedAt = Date.now()) {
   const iso = (us: number | null) => us == null ? null : new Date(us / 1000).toISOString();
   const r = ruleReport(s.rule, s.run, s.opts, { symbol: s.inst.symbol, market: s.market, exchange: s.inst.exchange, tickSize: s.inst.tickSize, pointValue: s.inst.pointValue, currency: s.inst.currency, priceDecimals: s.inst.priceDecimals,
-    spec: s.spec, ruleName: s.ruleName, ruleId: s.ruleId, revision: s.revision, generatedAt, barTimes: s.bars.slice(0, Math.max(0, s.bars.length - 1)).map(b => b.start) }, id => s.refs[id] || null);
+    spec: s.spec, ruleName: s.ruleName, ruleId: s.ruleId, revision: s.revision, generatedAt, barTimes: s.bars.slice(0, Math.max(0, s.bars.length - 1)).map(b => b.start), journalColumns: true }, id => s.refs[id] || null);
   Object.assign(r.json.coverage, { firstBar: iso(s.data.firstBarUs), lastCompleteBar: iso(s.data.lastCompleteBarUs), historyDays: s.data.historyDays, ranAt: new Date(s.ranAt).toISOString(),
     replayPosition: s.replayAt ? { lines: s.replayAt.lines, clock: iso(s.replayAt.clockUs) } : null }); // replays: the availability position the inputs were read at
   if (Object.keys(s.refs).length) (r.json.rule as any).references = s.refs; // saved rules it uses, as they were when run

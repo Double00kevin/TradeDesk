@@ -15,6 +15,14 @@ export function readActions(list) {
     if (type === 'split') { const r = Number(a.ratio); if (!(r > 0) || r === 1) { problems.push(where + 'split ratio must be a positive number other than 1 (2 = 2-for-1, 0.1 = 1-for-10)'); return; } actions.push({ type, symbol: String(a.symbol || '').toUpperCase(), exDate: a.exDate, ratio: r, source: a.source || 'entered' }); }
     else if (type === 'dividend') { const d = Number(a.amount); if (!(d > 0)) { problems.push(where + 'dividend amount must be positive'); return; } actions.push({ type, symbol: String(a.symbol || '').toUpperCase(), exDate: a.exDate, amount: d, source: a.source || 'entered' }); }
     else if (type === 'symbol') { const o = String(a.oldSymbol || '').toUpperCase(), n = String(a.newSymbol || '').toUpperCase(); if (!o || !n || o === n) { problems.push(where + 'symbol change needs different old and new symbols'); return; } actions.push({ type, oldSymbol: o, newSymbol: n, exDate: a.exDate, source: a.source || 'entered' }); }
+    // Merger (DEFINITIONS #merger, TradeDesk's treatment): old shares become `ratio` new shares plus `cash` per old share.
+    else if (type === 'merger') {
+      const o = String(a.oldSymbol || '').toUpperCase(), n = String(a.newSymbol || '').toUpperCase(), r = Number(a.ratio), c = a.cash == null || a.cash === '' ? 0 : Number(a.cash);
+      if (!o || !n || o === n) { problems.push(where + 'merger needs different old and new symbols'); return; }
+      if (!(r > 0)) { problems.push(where + 'merger ratio must be positive (new shares per old share)'); return; }
+      if (!(c >= 0)) { problems.push(where + 'merger cash must be 0 or more (per old share)'); return; }
+      actions.push({ type, oldSymbol: o, newSymbol: n, exDate: a.exDate, ratio: r, cash: c, source: a.source || 'entered' });
+    }
     else problems.push(where + 'unknown type ' + JSON.stringify(type));
   });
   actions.sort((x, y) => x.exDate.localeCompare(y.exDate));

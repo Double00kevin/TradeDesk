@@ -17,6 +17,23 @@ import { signalEvidence, cumulativeSignalSeries, SIGNAL_MODELS } from '../../cor
 import { sessionStart, exchangeClock } from '../../core/session.mjs';
 import { stopSpotter } from '../../core/flowstudies.mjs';
 import { studyParams } from '../../core/studylib.mjs';
+import { BarBuilder, specLabel, type BarSpec } from '../bars';
+import { attachShortcuts, cycleValue } from '../shortcuts';
+
+/**
+ * The bar type of a chart in the same link group showing the same market (the first one in workspace order), for the
+ * Stop Spotter's swing-point pools (DEFINITIONS #td-mbo-swing-pools). panels: the workspace's open panels. null when the
+ * panel is unlinked or no such chart is open.
+ */
+export function linkedChartSpec(panels: Iterable<{ kind: string; state: () => any }> | null | undefined, link: string, marketId: string | null): BarSpec | null {
+  if (!panels || !marketId || !link || link === 'none') return null;
+  for (const p of panels) {
+    if (p?.kind !== 'chart') continue;
+    let st: any = null; try { st = p.state(); } catch { continue; }
+    if (st && st.link === link && st.marketId === marketId && st.config?.spec?.kind) return st.config.spec as BarSpec;
+  }
+  return null;
+}
 
 export function createMboPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
   const root = h('div', { class: 'panel mbo-panel', doc });
@@ -32,6 +49,17 @@ export function createMboPanel(ctx: DeskContext, state: any, doc: Document, titl
   let open: string | null = null, seenSignals = -1, seenKey = '';
   evidenceSel.addEventListener('change', () => { state.evidence = evidenceSel.value; seenSignals = -1; });
   let store: MarketStore | null = null, busy = false;
+  /** Swing-point pools: the linked chart's bar type, bars rebuilt here from the loaded tape (cached per tape and type). */
+  let swing: { tape: unknown; resets: number; label: string; builder: BarBuilder } | null = null;
+  const panelsOf = () => ((ctx as any).workspace ?? (globalThis as any).tradedesk?.workspace)?.panels?.values?.() ?? null;
+  function swingBars(s: MarketStore) {
+    const spec = linkedChartSpec(panelsOf(), binding.link, binding.id);
+    if (!spec) { swing = null; return { bars: [] as any[], note: 'Swing-point pools off: no chart of this market in this panel\'s link group.' }; }
+    const label = specLabel(spec);
+    if (!swing || swing.tape !== s.tape || swing.resets !== s.resets || swing.label !== label) swing = { tape: s.tape, resets: s.resets, label, builder: new BarBuilder(spec, s.sessionStart || 0, String(s.inst.exchange || 'CME')) };
+    swing.builder.update(s.tape);
+    return { bars: swing.builder.bars, note: 'Swing-point pools from the linked chart\'s ' + label + ' bars (rebuilt here from the loaded tape; confirmed Swing Points, L 2 / R 2).' };
+  }
   const binding = marketBinding(ctx, state, doc, header, s => { store = s; }, title, 'Order book (MBO)');
   levelsSel.addEventListener('change', () => { state.levels = Number(levelsSel.value); });
   async function refresh() {
@@ -92,15 +120,19 @@ export function createMboPanel(ctx: DeskContext, state: any, doc: Document, titl
     sigBox.dataset.cumulative = JSON.stringify(last ? { iceberg: last.icebergCum, stop: last.stopCum, segment: last.segment } : null);
     /** Stop Spotter (step 11a, TradeDesk definition): the session's sweeps through a stop pool at or above the p95 size, with the 30 s follow-through. */
     function stopSection() {
-      const ev = stopSpotter(all, s!.tape, [], (us: number) => sessionStart(ex, us / 1000), ex, studyParams('tdstops')).filter((e: any) => e.qualifies && sessionStart(ex, e.t / 1000) === segNow).slice(-10).reverse();
-      sigBox.dataset.stopSpotter = JSON.stringify(ev.map((e: any) => ({ id: e.id, pool: e.pool, outcome: e.outcome, p95: e.p95 })));
+      const sw = swingBars(s!);
+      const ev = stopSpotter(all, s!.tape, sw.bars, (us: number) => sessionStart(ex, us / 1000), ex, studyParams('tdstops')).filter((e: any) => e.qualifies && sessionStart(ex, e.t / 1000) === segNow).slice(-10).reverse();
+      sigBox.dataset.stopSpotter = JSON.stringify(ev.map((e: any) => ({ id: e.id, pool: e.pool, pools: e.pools, outcome: e.outcome, p95: e.p95 })));
+      sigBox.dataset.swingPools = JSON.stringify({ bars: sw.bars.length, note: sw.note });
       return [h('div', { class: 'mbo-level-head', doc }, 'Stop Spotter — TradeDesk definition, inferred'),
-        h('p', { class: 'form-hint', doc }, 'Sweeps (one aggressive order through ≥ 3 levels) that ran ≥ 1 tick through the session or previous-session high / low or the RTH initial balance, sized at or above this session\'s p95 of sweeps (from 20 sweeps). Never a claim that stop orders were triggered. Swing-point pools are on the chart study only (they need its bars).'),
+        h('p', { class: 'form-hint', doc }, 'Sweeps (one aggressive order through ≥ 3 levels) that ran ≥ 1 tick through the session or previous-session high / low or the RTH initial balance, sized at or above this session\'s p95 of sweeps (from 20 sweeps). Never a claim that stop orders were triggered. ' + sw.note),
         ...(ev.length ? ev.map((e: any) => h('div', { class: 'sig-row', doc }, (e.side > 0 ? '↑ ' : '↓ ') + clock(e.t) + ' · ' + e.pool + ' ' + formatTick(s!.inst, e.tick) + ' · ' + formatVolume(e.size) + ' ≥ p95 ' + formatVolume(e.p95) + ' · ' + e.outcome))
           : [h('p', { class: 'dim', doc }, 'No probable stop runs this session yet.')])];
     }
   }
   const timer = setInterval(() => { void refresh(); renderSignals(); }, 1000); void refresh(); renderSignals();
-  return { element: root, kind: 'mbo', state: () => ({ ...state, marketId: binding.id, link: binding.link }), dispose: () => { clearInterval(timer); binding.dispose(); }, setMarket: binding.setMarket, retarget: binding.retarget };
+  // Keyboard shortcuts (F19.04, src/desk/shortcuts.ts; ? lists them).
+  const unshortcut = attachShortcuts('mbo', root, { levels: () => cycleValue(levelsSel as HTMLSelectElement), evidence: () => cycleValue(evidenceSel as HTMLSelectElement), refresh: () => { void refresh(); seenSignals = -1; renderSignals(); } }, doc);
+  return { element: root, kind: 'mbo', state: () => ({ ...state, marketId: binding.id, link: binding.link }), dispose: () => { clearInterval(timer); binding.dispose(); unshortcut(); }, setMarket: binding.setMarket, retarget: binding.retarget };
 }
 function fmtAge(us: number) { const s = us / 1e6; return s < 60 ? s.toFixed(1) + 's' : s < 3600 ? (s / 60).toFixed(1) + 'm' : (s / 3600).toFixed(1) + 'h'; }

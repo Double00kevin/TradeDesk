@@ -10,6 +10,8 @@ import type { DeskContext } from '../context';
 import type { AlertRule, MarketStore } from '../store';
 import type { Panel } from './panel';
 import { shapeKind, DRAWING_CONDITIONS, STUDY_CONDITIONS } from '../../core/conditions.mjs';
+import { alertBarsOfSpec, alertBarSpecText, specOfAlertBars } from '../../core/synthbars.mjs';
+import { parseSpec, specLabel } from '../bars';
 
 const KIND_LABEL: Record<string, string> = { price: 'Price cross', bigTrade: 'Big trade', signal: 'Order-flow signal', delta: 'Rolling delta', volume: 'Rolling volume', imbalance: 'Stacked imbalance', pattern: 'Pattern rule (completed bars)', drawing: 'Drawing', study: 'Study (completed bars)' };
 /** Kinds made from a chart (a drawing's dialog → Alert…, or right-click → Alert on a study…), not from "+ New alert". */
@@ -25,7 +27,7 @@ const KIND_FIELDS: Record<string, Field[]> = {
 const DEFAULTS: Record<string, any> = { price: { direction: 'cross' }, bigTrade: { size: 100, side: 'any' }, signal: { signal: 'any', minSize: 0 }, delta: { windowSec: 60, threshold: 500, direction: 'either' }, volume: { windowSec: 60, threshold: 2000 }, imbalance: { seconds: 60, ratio: 3, minVolume: 5, stack: 3, side: 'any' } };
 
 /** A pattern / study alert's bars: '60s' (time) or '500T' / '2000V' / '8R' / '300Δ' (count bars, step 7b). */
-const barsText = (p: any) => p.bars ? p.bars.n + ({ tick: 'T', volume: 'V', range: 'R', delta: 'Δ' } as Record<string, string>)[p.bars.kind] : p.seconds + 's';
+const barsText = (p: any) => p.bars ? alertBarSpecText(p.bars) : p.seconds + 's'; // also 4Rk, 10/3VB, 4x3PF (DEFINITIONS R5)
 export function describeRule(r: AlertRule, patterns: any[] = []) {
   const p = r.params;
   switch (r.kind) {
@@ -73,18 +75,23 @@ export async function editAlert(ctx: DeskContext, doc: Document, kind: string, r
     if (!ctx.stores.patterns.length) await ctx.stores.loadPatterns();
     if (!ctx.stores.patterns.length) { toast('Save a rule in the Pattern Builder first.', 'warn', doc); return; }
     KIND_FIELDS.pattern = [{ key: 'ruleId', label: 'Saved rule', type: 'select', options: ctx.stores.patterns.map((e: any) => [e.id, e.name + ' (rev ' + e.revision + ')'] as [string, string]) },
-      { key: 'seconds', label: 'Bar period (seconds, completed bars only)', type: 'number', min: 10, max: 86400, step: 1 },
+      { key: 'barsText', label: 'Bars, as on a chart (completed bars only): 300s, 5m, 500T, 2000V, 8R, 300Δ, 4Rk, 10/3VB, 4x3PF', type: 'text' },
       { key: 'intrabar', label: 'Also intrabar: the first true in the forming bar, once per bar (labelled provisional)', type: 'toggle' }];
-    DEFAULTS.pattern = { ruleId: ctx.stores.patterns[0].id, seconds: 300, intrabar: false };
+    DEFAULTS.pattern = { ruleId: ctx.stores.patterns[0].id, barsText: '5m', intrabar: false };
   }
   const values: any = { market: chosen, ...DEFAULTS[kind], ...(rule?.params || {}), repeat: rule?.repeat || 'cooldown', cooldownSec: rule?.cooldownSec ?? 60, note: rule?.note || '' };
+  if (kind === 'pattern' && rule?.params) { const sp = specOfAlertBars(rule.params); values.barsText = sp ? specLabel(sp as any) : '5m'; }
   if (kind === 'price' && values.price == null) { const s = ctx.stores.stores.get(chosen); if (s?.last != null) values.price = Number((s.last * s.inst.tickSize).toFixed(s.inst.priceDecimals)); }
   const f = form([{ key: 'market', label: 'Instrument', type: 'select', options: markets }, ...KIND_FIELDS[kind],
     { key: 'repeat', label: 'Repeat', type: 'select', options: [['cooldown', 'Every time (with cooldown)'], ['once', 'Once, then disable']] },
     { key: 'cooldownSec', label: 'Cooldown (seconds)', type: 'number', min: 0, max: 86400, step: 1 }, { key: 'note', label: 'Note (shown with the alert)', type: 'text' }], values, doc);
   if (await dialog((rule ? 'Edit' : 'New') + ' alert — ' + KIND_LABEL[kind], f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
   const v = f.get(); const params: any = {}; for (const fld of KIND_FIELDS[kind]) params[fld.key] = v[fld.key];
-  if (kind === 'pattern' && rule?.params?.bars) { params.bars = rule.params.bars; delete params.seconds; } // count bars (made in the Pattern Builder) are kept as they were
+  if (kind === 'pattern') { // the bars as the chart writes them → time seconds, or count / Renko / vol / point-and-figure bars (DEFINITIONS R5)
+    const ab: any = alertBarsOfSpec(parseSpec(String(v.barsText || '').trim()));
+    if (!ab) { toast('Bars "' + v.barsText + '" not understood: time bars of 10 s to 1 day (e.g. 300s, 5m) or 500T, 2000V, 8R, 300Δ, 4Rk, 10/3VB, 4x3PF.', 'warn', doc); return; }
+    delete params.barsText; Object.assign(params, ab);
+  }
   try { await ctx.conn.request('alert-save', { rule: { id: rule?.id, market: v.market, kind, params, enabled: rule?.enabled ?? true, repeat: v.repeat, cooldownSec: v.cooldownSec, note: v.note, created: rule?.created } }); ensureNotify(); }
   catch (e) { toast((e as Error).message, 'error', doc); }
 }

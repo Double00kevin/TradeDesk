@@ -2,7 +2,7 @@
 
 **Written October 21, 2026 (Claude, Kevin's direction of October 21). These are TradeDesk's own definitions, written from public descriptions. No vendor formula, parameter set or equivalence is claimed; a familiar name is a comparison reference only. Kevin may change any of them.** Definition set version: `TD_DEFS 1`. A batch that implements a definition gives the study its own version constant, as the [study library](STUDIES.md) does; a change to a calculation here bumps it.
 
-Scope: every PROJECT step-11 row (F08.06/E08, F08.07/E09/E10/E11, F13.03/E15, F13.04/E16, E04, E19, E20, F14.04/E29, E28), the 14 BLOCKED register names, the delegated open decisions and the resource budgets for final acceptance. Contents: [conventions](#conventions) · [flow studies (11a)](#flow) · [context and chart studies (11b)](#context) · [options studies (11c)](#options) · [register names](#register) · [open-decision defaults](#defaults) · [resource budgets](#budgets) · [build map](#build-map).
+Scope: every PROJECT step-11 row (F08.06/E08, F08.07/E09/E10/E11, F13.03/E15, F13.04/E16, E04, E19, E20, F14.04/E29, E28), the 14 BLOCKED register names, the delegated open decisions and the resource budgets for final acceptance. Contents: [conventions](#conventions) · [flow studies (11a)](#flow) · [context and chart studies (11b)](#context) · [options studies (11c)](#options) · [register names](#register) · [open-decision defaults](#defaults) · [resource budgets](#budgets) · [tape and DOM residuals](#tape-dom-residuals) · [build map](#build-map).
 
 <a id="conventions"></a>
 ## Conventions (apply to every definition below)
@@ -375,6 +375,62 @@ Workload: 12 instruments, 6 charts, 3 child windows (D06), live Rithmic with rec
 
 A budget miss is a defect for the final acceptance wave, not a reason to change the budget without Kevin.
 
+<a id="tape-dom-residuals"></a>
+## Tape and DOM residuals — batch `feat/residuals-tape-dom2` (October 22)
+
+Additive, written before the code (Kevin delegated own definitions to Claude on October 21). Conventions C1–C10 apply. Versions: `TAPEFLOW_VERSION 2` (grouping), `DOM_STUDIES_VERSION 1` (`src/core/domstudies.mjs`).
+
+<a id="td-order-grouping"></a>
+### R1 — Order grouping with aggressor order ids (F10.01, F10.05, Big Trades, bubbles)
+- **Rule.** An aggressive order = consecutive prints (tape order; cancelled prints skipped, they never split an order) with a **known** aggressor side and the same key: the **aggressor order id** when the print carries one (the browser keeps them for the newest 50,000 prints per market), else the **same source time and side** (the [F10.05](#f10-05) fallback). An id key and a time key never match: an id-less print joins only id-less prints of its time and side, never an id-linked order (partial ids are kept apart, not guessed). The same id on another side is another order. A print without a side is never an order. Each order says which rule made it (`id` / `time`); Time & Sales, the DOM Big Trades footer and the bubbles' status count them.
+- **Consecutive only.** The same id resumed after another order's print is a second order (CME sends one order's fills together).
+- **Corrections, resets.** Ids are per print index, so a correction (resnapshot) regroups from the corrected tape; a print whose ids were dropped (older than the prints kept) falls back to time + side.
+- **Validation.** Prints at one exchange time T, buy: 5 (id A), 3 (A), 4 (B), 2 (no id), 1 (no id); sell 6 (C) at T + 1 ms, sell 2 (C) at T + 2 ms; no side 9 (D) at T + 2 ms. Orders: A 8 (id), B 4 (id), 3 (time), C 8 (id), D a print. Without ids: 15, 6, 2 and the print. Speed in orders at T + 2 ms: 4 (3 without ids). Pass = exact.
+
+<a id="td-execution-structure"></a>
+### R2 — TD execution structure (the F10.05 classification)
+- **Classes per aggressive order:** *single* (one print), *block* (several prints at one price), *sweep* (prints at ≥ 2 prices); with levels traded, the number of distinct **passive order ids** filled (shown only when every print has one; else "passive ids on n of m prints") and the largest quantity filled from one passive order. Shown in the Time & Sales detail line with the grouping rule.
+- These are TradeDesk's structural classes. They are **not** F10.04's four order-linked classes (licensed-data appendix) and say nothing about participants.
+- **Validation.** R1's A: block, 1 level, 2 passive orders, largest 5. C: sweep, 2 levels, 2 passive orders, largest 6. The fallback order: block, passive ids not supplied. Pass = exact.
+
+<a id="td-dom-variants"></a>
+### R3–R5 — DOM variants of POC Dynamic, Session Imbalance and Volume Swing (DOM adaptation of the chart definitions)
+- **POC Dynamic (DOM)** — column `POC`. The chart's [Dynamic POC](STUDIES.md#dynamic-poc) rule (core `finishProfile`: most volume, ties → lower price; value area grown by pairs, default 70 %) on the DOM's own profile: the tape's prints from the DOM session start (or its RTH segment, setting), cancelled ones out, no-side ones in. *Adaptation:* the ladder marks `POC`, `VAH`, `VAL` (developing, provisional) and up to three earlier POCs `p1`–`p3` from the **path**: at the end of each data-clock minute, the POC of every print placed before it, kept when it differs from the previous entry (final once the clock passes the minute end). Validation: 14:00 only 20000 (700) → POC 20000; by 14:02 rows 700 / 1,457 / 620 / 510 → POC 20001, VAH 20003, VAL 20001 (2,587 ≥ 70 % of 3,287), path 14:01:00 → 20000, 14:02:00 → 20001.
+- **Session Imbalance (DOM)** — column `S.Imb`. [Session Imbalance](#session-imbalance) (ratio 3, minimum 50, stacked 3, zero opposite skipped) on the DOM session's per-price traded rows: `B` / `S` per row, stacked runs shaded, ratio and no-side contracts in the footer. *Adaptation:* rows come from the tape (no bars); no-side contracts are never compared and are counted apart. Validation: the definition's rows → B at 5001–5003 (stacked), ratio 0.567.
+- **Volume Swing (DOM)** — column `V.Swing`. [Volume Swing](#volume-swing) on the DOM's own time bars (default 60 s, setting) of the session, Zig Zag reversal in ticks (default 20, setting). *Adaptation:* the last four legs are written at the price of the swing that ends them, `H` / `L` + leg volume (confirmed), and the developing leg at its extreme so far in lower case with `…` (provisional). Validation: the E04 example (reversal 4) → `L 800` at the b3 low, `h 2…` at the b4 high.
+
+<a id="td-dom-ice-stop"></a>
+### R6 — DOM Cumulative Iceberg / Stop strip (E19)
+- The [E19 ledger](#td-cumulative-ice-stop) (each signal counted once, increments at the time they became known, corrections rebooked negative and marked) on the DOM's time buckets (default 60 s, last 60 points) from the session start to the data clock; increments known after the data clock are left out. Iceberg line unavailable (stated) without MBO. Label: "inferred, not exchange-confirmed". Validation: the E19 example → iceberg 40, 20, 35; stop −120; one revised bucket.
+
+<a id="td-dom-cvd-filter"></a>
+### R7 — DOM CVD size filters
+- Settings: unit *each print* or *each aggressive order* (R1 grouping; an order counts in the bucket of its first print), minimum and maximum size (0 = no bound). An order whose total is outside the band counts for nothing; prints without a side count in "(?n)" only (unit order: as a trade of its own). The strip label names the filter. Validation: buy 5 (A), buy 3 (A), sell 12 (B), buy 2 (C), no side 7, minimum 4 → prints −7, orders −4; maximum 10 per print → +10; unknown 7 each time.
+
+<a id="td-book-speed-coverage"></a>
+### R8 — Book Speed coverage
+- Coverage of the strip's window: 250 ms columns present with a book-update count ÷ window ÷ 250 ms, gaps (breaks of > 2 columns) and, when the data begins inside the window, from when. Validation: 10 s window, 16 + 4 counted columns of 40, one gap, data from 92.0 s → "coverage 50% of 10 s, 1 gap".
+
+<a id="td-dom-spread-smoothing"></a>
+### R9 — DOM Spread strip smoothing
+- None / EMA (α = 2 ÷ (n + 1), seeded with the first value) / SMA (last n values since the restart, none until n exist) over the 250 ms spread samples; a one-sided sample is empty and does not advance; a break of > 2 columns is a gap after which the smoothing restarts (the chart pane's rule, `smoothSeries`). Current, min, max and mean stay the raw samples'. Validation: 1, 1, 3, one-sided, 5, gap, 3, 1 with EMA 3 → 1, 1, 2, —, 3.5, gap, 3, 2.
+
+<a id="td-treasury-change"></a>
+### R10 — Treasury change in 32nds (F11.05)
+- For instruments displayed in 32nds (ZT, ZF, ZN, ZB, UB), DOM change columns and the context line in price units use the instrument's own notation (`formatTick`): whole'32nds with a fraction of a 32nd. Ticks and percent are unchanged. Validation (ZN, 1/64): +3 ticks → +0'01.5; −40 → −0'20; +70 → +1'03.
+
+<a id="td-order-filter-incremental"></a>
+### R11 — Minimum-order filter without the once-a-second lag (F11.02)
+- The browser holds MBO level totals (size, count) but not individual orders. A visible level's orders are read (`level` request) when it has no read, **as soon as its MBO size or order count differs from the values when its last read was answered** (next frame, not the next second), and every 5 s regardless (a change keeping both size and count). A level whose read is stale shows the unfiltered MBO total, dim, until the new read answers — a stale filtered value is never shown. At most 80 levels per pass, one read per level in flight. Validation: bid 20003 = 5, 1, 4, ? (size 10, 4 orders), minimum 4 → 9 in 2 (+?1); an order of 6 joins (16, 5) → the next frame shows 16 (dim) and reads only 20003 → 15 in 3 (+?1).
+
+<a id="td-mbo-swing-pools"></a>
+### R12 — Stop Spotter in the MBO panel with swing-point pools
+- The [Stop Spotter](#stop-spotter) pools in the MBO panel add confirmed Swing Points (L 2 / R 2) from the bars of a chart in the panel's link group showing the same market (the first such chart): its bar type, bars rebuilt in the panel from the loaded tape. No such chart (or an unlinked panel) → no swing pools, stated. Validation: swing high 20020 (session high 20040), buy sweep 20019 → 20022 of 380 above a p95 of 10 → "swing high" with a linked 1-minute chart; nothing without one.
+
+<a id="td-panel-shortcuts"></a>
+### R13 — Keyboard shortcuts for the non-chart panels (F19.04)
+- DOM, Time & Sales, order book (MBO), gamma and journal each have an action list with default keys ([SHORTCUTS](SHORTCUTS.md)); a key works only while focus is inside that panel (click it) and not in a text field, list or check box. Keys are customisable per panel (the shortcut list, `?`, → Change keys…): one key per action; a key another action of the panel uses is refused, naming it; Tab, Escape, Enter, Delete, Backspace, Ctrl+Z/Y, Ctrl+C/V/X/A and Ctrl+(Shift+)F6 are reserved. Key names are the chart's (`keyCombo`). No shortcut sends an order. Validation: DOM C recentres, R resets traded at the replay clock, ↑ scrolls and turns follow off, B cycles Auto → MBP → MBO; a key typed in a field does nothing; a saved set {Q: centre} makes Q centre and C do nothing.
+
 <a id="build-map"></a>
 ## Build map
 
@@ -383,4 +439,130 @@ A budget miss is a defect for the final acceptance wave, not a reason to change 
 | `feat/own-studies-step11a` (flow; after step 6 DOM/MBO) | F08.06/E08 TD Pace & Pressure · E10 TD Wall · F13.03/E15 TD Reload · F13.04/E16 TD Liquidity Scan · E19 cumulative iceberg/stop · E20 Liquidity Tracker and Regime (F12.04) · Speed of Tape, Speed of Tape (Instant) · Volume/Delta Sprint · Stop Spotter |
 | `feat/own-studies-step11b` (context/chart) | F08.07/E09 TD Effort · E11 TD Opening Range Projections · E04 swing-leg profile completion · Auction Gap Tracker · Confluence Identifier · Divergence Detector · FVG Identifier · Gap Detector · Session Imbalance · Shift Candle · Swing Point · Volume Swing · Imbalance Rejector · Inverse Cyber Cycle two-line (or `feat/studies-step5` if it is still open) |
 | `feat/own-studies-step11c` (options) | F14.04/E29 TD Hedging Profile · E28 TD GEX Heatmap and the chain-capture store |
+| `feat/residuals-tape-dom2` (tape/DOM residuals) | R1 order grouping with ids · R2 execution structure · R3–R5 DOM POC Dynamic / Session Imbalance / Volume Swing · R6 DOM E19 strip · R7 CVD filters · R8 Book Speed coverage · R9 Spread smoothing · R10 treasury 32nds · R11 incremental order filter · R12 MBO swing pools · R13 panel shortcuts |
 | Other batches (defaults above) | F08.04, F08.05 → `feat/studies-step5`; F10.05 → `feat/tape-step6a`; F11.06 → `feat/dom-step6b`; F15.04 → `feat/pattern-step7b`; F16.01/F16.03/F16.05 → `feat/journal-step9a`; F18.04 → `feat/sessions-step10b`; budgets → final acceptance wave |
+
+<a id="residuals-pattern2"></a>
+## Pattern Builder, alerts and backtest residuals (October 22, `feat/residuals-pattern2`)
+
+TradeDesk's own definitions (Claude, delegated October 21) for the decisions the earlier rules did not give. Each has a validation example; the tests use these numbers. Rule format stays version 1 and costs version 1: every part below is additive, so earlier saved rules and results read the same. General rule for all of them: a rule value at bar *k* uses only data known by bar *k*'s **end** (exclusive: `start + period` for time bars, the next bar's start for every other bar type), never the bar after it, never data in an empty period between two time bars.
+
+<a id="r1-flow-inputs"></a>
+### R1. The 11a flow studies as rule and alert inputs (F15.03, E12, F08.08)
+
+- **Which outputs.** Every per-bar output of the ten [flow studies](STUDIES.md#own-flow-studies) is a rule input, read from the same incremental trackers as the chart (`src/core/ownflow.mjs`), **except** the three "newest" outputs, which the trackers keep only as their current value and which therefore have no per-bar history: TD Wall `bidThr` / `askThr` and TD Reload `threshold`. A rule (or alert) naming one of them is refused with that reason.
+- **Mapping to bars (rules).** *Sample series* (Pace I/P/r/b, Sprint V/D/medV/medD, Instant instant/p95/peak, Scan B/A/diff/ratio, Tracker d/depth): the last sample at time *t* with start ≤ *t* < end (peak: the highest); none → unknown. *Counts and sums* (Wall `active`, Reload `reloads` / `pulled`, Stop Spotter `runs`): the events inside [start, end); 0 when the tracker covered the bar and nothing happened; unknown where the data did not cover the bar (no heat column applied in the bar for book studies; no recorded print in the bar for tape studies). Wall `active` counts confirmed walls with confirmation time < end that had not ended before the bar's start. *Speed of Tape*: units ÷ (end − start) seconds. *E19*: each change of a signal's size is booked in the first bar whose end is after the time it became known (the 7b booking rule), corrections (shrinks, `revisions`, `withdrawn`) at their own time; increments are always available to rules (the chart's "show increments" setting only affects the drawing).
+- **Stop Spotter runs** count in the bar of the sweep when the sweep was known (`at`) before that bar's end, otherwise in the first bar whose end is after `at`. Its size percentile (`p95` and the qualification) uses the session's earlier sweeps **known by that bar's end** (the chart uses every earlier sweep by time).
+- **Confirmed / provisional.** Every accepted output is confirmed at its bar's end (Wall candidates are not counted; Stop Spotter outcomes are not inputs). No `prov` choice.
+- **Data basis (stated in a Run's flags and the alert log).** Tape studies use the tape's aggressor sides as supplied; book studies are MBP-inferred from the heat columns. Missing data → unavailable with the chart study's reason ("needs tape with aggressor sides …", "needs market depth (book heat columns)"). The browser holds about 30 minutes of 250 ms columns, so in a backtest the book studies (Tracker with `columns: '250ms'`) are unknown before them — said in the flags; the Tracker with `columns: '2s'` covers the session.
+- **Validation.** 1-minute bars at 0 s and 120 s (no trade 60–120 s). A Pace sample at 59 s belongs to bar 0; a sample at 90 s belongs to **no** bar (the chart draws it on bar 0); a Stop Spotter run whose sweep is at 00:50 and known at 01:05 counts in the 120 s bar (the first bar ending after 01:05), not in bar 0. Wall confirmed at 00:30 and ended at 01:10: `active` 1 at bars 0 and 1, 0 at bar 2.
+
+<a id="r2-regime-input"></a>
+### R2. TD Regime (E20) as a rule input — per-bar causal replay
+
+- **Part** `{ k: 'regime', f, prov? }`; `f`: `stressed`, `thin`, `active`, `thick`, `normal`, `quiet` (1 when the confirmed regime is that class, 0 when it is another class), `d`, `u`, `v` (the ratios of the last completed minute). Settings are the definition's ([E20](#td-liquidity-regime)).
+- **Replay.** For each bar end *E* the tracker is advanced with only the 2 s heat columns whose time is **before** *E* and the tape cut at *E*; its evaluation then gives the regime as known at *E*. A minute is complete only once a column at or after its end exists, so the regime confirmed at the end of a minute is first read by the **first bar that ends after that column** (1-minute bars aligned with minutes: the next bar). Nothing is read from a column at or after *E*.
+- **Unknown.** Before any regime is confirmed; when the last completed minute is "no data" (a gap) for the class outputs; `d`/`u`/`v` when that minute is warming or a gap. Without heat columns the regime runs range-only (Active / Normal / Quiet; `d`, `u` unknown), as the definition says.
+- **Provisional** (`prov: true`, class outputs only): the forming minute's provisional class at *E* instead of the confirmed regime.
+- **Validation.** Minutes 0–9 depth 2,000, 400 updates/s, range 6 ticks (warming); minutes 10–11 the same (Normal); minutes 12–13 depth 900, 1,000 updates/s, range 8 (d 0.45, u 2.5 → Stressed). 1-minute bars: `normal` unknown at bars ≤ 11, 1 at bars 12 and 13; `stressed` 1 from bar 14; `d` at bar 13 = 0.45.
+
+<a id="r3-ib-input"></a>
+### R3. Initial Balance levels as rule and alert inputs (F09.06)
+
+- **Part** `{ k: 'ib', f, p: { session: 'rth' | 'eth', minutes 1–240 (60), multiple 0.01–10 (1) }, prov?, off }`; `f`: `high`, `low`, `range` (ticks), `mid` ((high + low) ÷ 2), `extUp` (high + multiple × range), `extDown` (low − multiple × range); the extensions rounded to the tick as the chart draws them (nearest, an exact half away from the IB).
+- **At bar *k*:** the window is the Initial Balance study's for the bar's last moment (end − 1 µs; [STUDIES](STUDIES.md#initial-balance)); prices are the recorded prints with time in [window start, min(window end, bar end)), or history bars wholly inside the window. **Confirmed** once the bar's end is at or after the window end and the run's data starts at or before the window start with nothing left out; **developing** (provisional, read only with `prov: true`) while the bar ends inside the window; **incomplete** (data starting late, or a history bar spanning a window edge) → unknown.
+- **Alerts:** a pattern rule with an `ib` part, or the chart's *Alert on a study…* on an Initial Balance study (its outputs as above; price conditions such as "close crosses above IB high").
+- **Validation** (ES, RTH 08:30 CT, 30 minutes, 5-minute bars): prints 08:31 at 100, 08:40 at 104, 08:55 at 98, 09:05 at 110 (ticks). Bar 08:50–08:55: developing 104 / 100 (unknown without `prov`). Bar 08:55–09:00 and later: high 104, low 98, range 6, mid 101, `extUp` 110, `extDown` 92; with multiple 0.5 and a range of 7 (low 97), `extUp` = 104 + 3.5 → 108.
+
+<a id="r4-study-of-study-alert"></a>
+### R4. Study alerts on another chart study (F08.08)
+
+- A study alert's study may take **another study's output as its input series** (the chart's `study:<id>#<output>` input), up to three studies deep: `params.input = { study, p, out, input? }`, evaluated as the Pattern Builder's study of a study (`in`). The outer study must read an input series; units are checked as for rules (a price-only study needs a price input). Each study keeps its own warm-up; the alert fires on completed bars as before.
+- **Validation:** closes 10, 12, 14, 18; SMA(2) of SMA(2) of close = unknown, unknown, 12, 14.5; "value crosses above 13" fires on the fourth bar only.
+
+<a id="r5-synthetic-bar-alerts"></a>
+### R5. Alerts on Renko, vol and point-and-figure bars; count bars from "+ New alert" (F15.04)
+
+- The desk server builds Renko (`n` ticks), vol bars (`target`, `reversal` ticks) and point-and-figure (`box`, `reversal`; high/low or close method with its base interval) with the chart's rules ([CHART](CHART.md#bars)), tested equal to the chart's builder. A bar is **complete when the next bar has started**; its end is the next bar's start. Rules read the bar's prices as the chart draws them (synthetic brick / box prices) and the trades placed in it (volume, delta, footprint); a brick with no trade (a jump of several bricks) has unknown trade values. Signals at exactly the completing print's time count in the next bar.
+- The "+ New alert" dialog takes the bars as the chart writes them (`300s`, `5m`, `500T`, `2000V`, `8R`, `300Δ`, `4Rk`, `10/3VB`, `4x3PF`, `4x3PFc1m`).
+- **Validation:** Renko 4 from the first print 100; prints 100, 103, 104, 109, 112 → bricks 100→104 (3 trades), 104→108 (1 trade, high 109), 108→112 (1 trade); three completed bricks, the fourth (empty) forming.
+
+<a id="r6-mbo-by-time"></a>
+### R6. MBO availability split by time within a run
+
+- Each heat column records whether the market-by-order book was in use when it was sampled (its MBP range `m`, server residuals). A bar's MBO coverage: **full** when every 2 s column with time in [start, end) carries it (no column inside: the last column before the start, if within 5 s), **none** when none does, **partial** otherwise. Iceberg values (and iceberg-kind / native / unclassified counts) are values only on fully covered bars; elsewhere unknown. A session total is unknown from the first bar of the session that is not fully covered to the session's end.
+- This applies to heat columns from the desk engine (v11+, which records the book source on every column: a Run on the desk and server alerts). Without heat columns (or with columns from elsewhere) the market's state when the Run was made decides for the whole run, as before. Whether a bar is covered depends only on columns inside it (no later column changes it).
+- **Validation:** 1-minute bars 0, 1, 2; columns every 2 s, carrying `m` from 01:30; an iceberg booked 3 in each bar → `iceberg` unknown, unknown, 3; `icebergCum` unknown in all three.
+
+<a id="r7-forming-count-bar"></a>
+### R7. Signal inputs on a forming bar (intrabar alerts)
+
+- The forming bar's end is taken as the evaluation's data time + 1 µs (time bars keep start + period). Signal, MBO, liquidity and option inputs read what was known before it. Everything read on the forming bar is provisional and labelled so (as before).
+- **Validation:** a 500T bar forming since 10:00:00, data time 10:00:20, an iceberg at 10:00:05 known at 10:00:06 → iceberg-count 1 in the forming bar (it was unknown before this definition).
+
+<a id="r8-print-fills"></a>
+### R8. Backtest fills from recorded trades, delay in seconds, exit on the triggering print (F15.05, E13)
+
+- **Settings** (saved in `rule.costs`, version 1, additive): `fills` `'bars'` (default: the earlier rules, so earlier results stay the same) or `'prints'`; `delaySeconds` 0–3600 (default 0).
+- **Prints.** Signal bar *i* ends at *E_i*; the order (limit at the signal close *P*) works from *T0* = max(*E_i* + `delaySeconds`, start of bar *i* + 1 + `delayBars`) on the recorded prints in time order (cancelled prints count for nothing), only in the signal bar's session: long — a print below *P* fills the rest at *P*; a print at *P* fills up to its size under `touch` (queue not modelled, an upper bound), nothing under `through`. The exit is a market order sent when the exit bar *j* completes and filled at the **triggering print**: the first print at or after *E_j* + `delaySeconds`, at its price (slippage against the position as before). Entry fills can happen only before the exit print. If that print is in a later session, the exit is the session's last print. Each fill uses only prints up to its own time.
+- **Fallback to bars, labelled per hit** (`basis`): a working bar without recorded prints (history), no frozen tape, or no print after the exit trigger in the run's data (exit `bar close`).
+- **Bars with `delaySeconds`:** the order works from the first bar that starts at or after *E_i* + `delaySeconds` (a bar cannot be split; conservative).
+- MFE / MAE (prints): over the prints after the last entry fill up to the exit print.
+- **Validation** (the [BACKTEST](BACKTEST.md) example tape: prints at +1 s, +2 s … in each minute): quantity 5, touch, slippage 1, fee 2.00, `prints`: fills 1 at 02:02, 1 at 02:04 (the cancelled 5 skipped), 3 at 03:01 → filled 5 at 100; exit at the first print at or after 04:00 = 105 at 04:01 → entry 101, exit 104, gross 3 ticks, value 3 × 12.50 × 5 − 20 = 167.50 USD, net 2.68 ticks per unit (bars: 105.00 USD). `through`: 5 at 03:02 (the print at 99). `delaySeconds` 2: no print at or after 04:02 → exit at bar close (104 − 1), labelled.
+
+<a id="r9-csv-import"></a>
+### R9. Hits CSV importable into the journal (F16.04)
+
+- The Pattern Builder's **Export hits (CSV)** appends, on every row, `format` (`tradedesk.backtest-result/1`), `symbol`, `market`, `bars`, `rule_name`, `rule_id`, `rule_revision`, `direction`, `exit_after_bars`, `tick_size`, `point_value`, `currency`, `costed_quantity` (and `hypothetical`, when the costed columns are absent); the first columns are unchanged. The journal reads the CSV by column name into the same hypothetical book as the JSON report (one trade per row; the costed part when the costed columns are present). A CSV without these columns (exported before) is refused with the reason ("export again, or import the JSON").
+- **Validation:** a run with two hits exported as JSON and as CSV imports as two books with equal trades, symbol, rule and currency (the CSV has no flags or coverage).
+<a id="residuals-chart2"></a>
+## Chart residuals 2 — TradeDesk definitions (October 22, 2026, `feat/residuals-chart2`)
+
+Written by Claude under Kevin's October 21 delegation; TradeDesk's own, no vendor equivalence claimed; Kevin may change them. Each has its validation example (tests: `tests/desk-residuals-chart2.test.mjs`).
+
+<a id="merger"></a>
+### F18.04 — Merger treatment (with symbol changes)
+- **Entry.** Corporate-actions table row `{ type: 'merger', oldSymbol, newSymbol, exDate, ratio, cash }`: each old share became `ratio` new shares plus `cash` per old share (cash ≥ 0, default 0). Symbol changes (`type: 'symbol'`) as before.
+- **Chart history.** A stock chart joins the histories of the symbols that became it, newest link first, up to 5 links: the chart symbol's own rows from the newest join's date, each older symbol's rows from the next older join's date to the day before its change. Only joins effective on or before the data clock's trade date apply (replay: no future data). A symbol change joins rows as they are (same company). A merger joins the old symbol's rows **only when the new symbol has no rows before the merger date** (a new company formed by it): prices become new-share equivalents (price − cash) ÷ ratio, volume × ratio (also VWAP and per-price rows), cumulative over older mergers; a merger into an acquirer with its own earlier history is not joined (stated) — the acquirer's history stands. Splits / dividends entered under an older symbol apply to its rows. Originals are never rewritten (display copy).
+- **Validation.** OLDCO → XYZ on 2026-03-02 (symbol change), XYZ → NEWCO on 2026-06-10 (merger, ratio 0.5, cash 10): OLDCO 02-27 close 40 → 60, XYZ 03-02 close 45 (volume 2,000) → 70 (1,000), XYZ 06-09 close 50 (1,000) → 80 (500), NEWCO 06-10 81 as is; at a clock of 06-09 nothing is joined; NEWCO with a 06-08 row of its own: not joined.
+
+<a id="floating-profile"></a>
+### F09.04 — Floating profile
+- A volume profile in a box that floats over the price plot (chart study *Floating profile*): its rows are at their prices on the chart's price axis; its left edge and width are shares of the plot width, independent of the bars; it is moved by dragging its title strip (saved with the chart). Scope: the visible bars (whole bars, follows the view), the newest session, the last N sessions combined, or typed ranges combined — the session-profile layouts' calculation (one profile definition). Shown as volume, bid, ask, bid/ask or delta.
+- **Validation.** Visible bars 100 ×3, 101 ×2, 102 ×7 (bar 0) and 104 ×10 (bar 1): POC 104, VA 102–104, box at 0.5 × the plot width; dragging the strip 90 px moves its left edge to 0.5 + 90 ÷ width.
+
+<a id="developing-composite"></a>
+### F09.04 / F09.05 — Developing levels on composites and typed ranges
+- At bar i of a profile made of several reset segments (a composite of sessions, combined dates, a typed range, the union of combined ranges): POC / VAH / VAL of every trade of its member segments up to the end of bar i — earlier member sessions whole, the current one so far, split by trade time at boundaries and range edges exactly as the profile is; a bar crossing an edge without trade times adds nothing (as in the profile). At the profile's last bar the values equal the profile's.
+- **Validation.** Composite of 10-06 (100 ×5, 101 ×2) and 10-07 (101 ×4, 102 ×10), 1-minute bars: developing POC 100, 100, 101, 102; VAL 100 throughout; VAH 100, 100, 101, 102. Range [09:00:30, 09:02) with 100 ×4 at 09:00:10 (outside), 101 ×3 at 09:00:40, 102 ×5 at 09:01:10: POC 101 then 102, VA 101–101 then 101–102.
+
+<a id="tpo-composite-naked"></a>
+### F09.05 — Naked levels of TPO composites
+- When the TPO column shows one profile combined from several windows (composite, chosen dates combined, a custom range over several windows) and that profile is complete (its newest window has ended), its TPO POC — and, with naked VA on, its TPO VAH / VAL — stays naked until the first trade at the price at or after the composite's end (the naked TPO POCs' touch rule). A composite holding the developing window has none (stated). Labelled "composite ‹first date›–‹last date›".
+- **Validation.** The desk-tpo-step2 naked fixture, 10-06 + 10-07 combined: POC 100 (3 TPOs), end 10-07 22:00 UTC, traded again by the 10-08 13:00 print; the last 3 sessions as a composite (holding the developing 10-08 window): none, stated.
+
+<a id="ib-references"></a>
+### F09.06 — Other IB extension references
+- Extensions of m × the IB range R measured from: the IB edges (built: IBH + m·R, IBL − m·R; default), the IB midpoint (MID ± m·R), the opposite edge (IBL + m·R above, IBH − m·R below) or the window's open (OPEN ± m·R; the first bar trading in the window). Same exact hundredths arithmetic and rounding (half away from the IB), same status (developing / completed / incomplete). An unknown open: no extensions, stated.
+- **Validation.** IB 100–110: MID ±0.25× → 107.5 → 108 / 102.5 → 102; opposite 2× → 120 / 90 (1× = the edges); open 103 ±1× → 113 / 93.
+
+<a id="size-filter-studies"></a>
+### F09.02 — The size filter on other studies
+- The visible-range profile and the floating profile (visible scope) may use the footprint's size filter (chart → Footprint → size filter: minimum print or aggressive-order size): each bar contributes its filtered footprint cells (the footprint's one rule), POC / VA from those rows; a bar without trade sizes (history) cannot be filtered and is left out, counted — never shown unfiltered. The shown and total contracts are stated.
+- **Validation.** Four 1-lot prints at 100 and a 3-lot at 101 (bar 0), a 2-lot at 102 (bar 1); filter ≥ 3 prints: POC 101, 3 of 9 contracts; off: POC 100; a 50-lot history bar is left out and counted.
+
+<a id="silent-tape-halt"></a>
+### F06.06 — Halt inferred from a silent tape
+- While the exchange calendar (with the exchange's own mode) says the market is open, no print for at least 30 s of data-clock time on an instrument that normally trades — the median gap between its last 200 prints inside the trailing 30 minutes (cancelled prints left out; at least 20 gaps) is at most 3 s — reads "no prints for N s while open (usually every g s) — possibly halted (inferred from a silent tape; not the exchange's state)" on the newest bar. It ends with the next print. It is an inference, never the exchange's state, and never changes bars or studies.
+- **Validation.** Prints every 0.2 s up to 10:00:00: at 10:00:31 "no prints for 31 s"; at 10:00:29 nothing; closed: nothing; prints 5 s apart: nothing.
+
+<a id="orp-early-close"></a>
+### E11 — Opening Range Projections and early-close sessions
+- A session whose regular hours are shorter than the longest seen (the exchange calendar's early close clips the RTH window) is an early-close session. Default: left out of the calibration (its extensions are not comparable), counted in the status; setting *earlyClose* "include" keeps it. On an early-close day the levels end at its close.
+- **Validation.** Normal 11-24 (up 0.5 R) and 11-25 (1.0 R), early-close 11-27 (1.5 R); today's OR 200–210: skip → median 0.75 R → 218 (two sessions, one early close counted); include → 1.0 R → 220.
+
+<a id="c7-bar-studies"></a>
+### C7 for bar studies, and Deep Delta as the divergence indicator
+- **Recording gap for bar studies.** The market's 2 s heat columns more than 5 s apart ("no samples") inside one trading session; the bar after (or holding) the gap is flagged. TD Effort's window, FVG's three bars, the Gap Detector's bar pair, Shift Candle's run and a Divergence swing pair are not computed across a flagged bar (they restart after it). Rules / offline (no heat columns): no gap known (unchanged).
+- **Deep Delta divergence.** Indicator option "Deep Delta": the session-cumulative delta of prints of at least ddMin contracts (default 20; core/deepdelta.mjs, one size range); null from a bar without trade sizes or sides to the session's end. Validation: buy 25 / sell 3 then sell 30 / buy 5 → +25, −5.
+- **Validation (gap).** Columns missing 09:01:30–09:02:00 (30 s): bar 09:02 flagged; a 4 s hole is not a gap; the FVG over bars 09:00–09:02 is not formed.

@@ -83,6 +83,7 @@ button.feed-chip { cursor: pointer; }
 .chart-area { position: relative; flex: 1; min-width: 0; overflow: hidden; background: var(--chartBg); }
 .chart-canvas, .chart-overlay { position: absolute; inset: 0; }
 .chart-overlay { outline: none; }
+.chart-overlay:focus-visible { outline: 2px solid var(--accent, #3d8bff); outline-offset: -2px; } /* F02: keyboard focus is visible */
 .chart-readout { position: absolute; left: 6px; top: 4px; display: flex; gap: 10px; font-size: 11px; color: var(--textDim); pointer-events: none; text-shadow: 0 0 3px var(--chartBg); }
 .chart-readout b { color: var(--text); font-weight: 600; }
 .chart-tooltip { position: absolute; display: none; pointer-events: none; background: color-mix(in srgb, var(--headerBg) 94%, transparent); border: 1px solid var(--panelBorder); padding: 4px 8px; border-radius: 3px; font-size: 11px; line-height: 1.5; z-index: 3; }
