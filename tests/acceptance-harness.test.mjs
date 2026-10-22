@@ -88,6 +88,44 @@ test('back-fill: whole missing groups inserted in time order, held quantity not 
   assert.deepEqual(ok.rows.map(r => r.size), [5, 1, 1]);
 });
 
+test('back-fill: a second window over the same history (re-subscribe, desk restart) holds the first window\'s rows and fills only its own gap', () => {
+  // The Oct 12 6EZ6 case: two HTO "subscribe" windows (both request 11, both from the session start); before the fix the
+  // reader compared history only with LIVE tape prints, so the second window inserted every first-window row again
+  // (every history group exactly doubled: 75,527 expected rows vs the desk's 37,861).
+  const h = (recv, src, price, size, side) => T(recv, src, price, size, side, { cb: 'H', req: 11 });
+  const history = recv => [h(recv, H + 10, 5999, 1, 'S'), h(recv, H + 10, 5999, 1, 'S'), h(recv, H + 20, 6000, 3, 'B')];
+  const recs = [
+    [H + 100, 'HTO', 'CME:ESZ6', 'subscribe', 0, 11],
+    ...history(H + 101), // the window's gap: two identical prints are two trades
+    [H + 102, 'HTE', 11, 'CME:ESZ6', 0],
+    T(H + 200, H + 200, 6000.25, 2, 'B'), // live
+    [H + 300, 'HTO', 'CME:ESZ6', 'subscribe', 0, 11],
+    ...history(H + 301), h(H + 301, H + 200, 6000.25, 2, 'B'), // the same history again, plus the live print
+    h(H + 301, H + 250, 6000.5, 4, 'S'), // traded while the desk was away: the second window's own gap
+    [H + 302, 'HTE', 11, 'CME:ESZ6', 0],
+  ];
+  const { rows, ambiguous } = tapeFrom(recs);
+  assert.deepEqual(rows.map(r => [r.t - H, r.size, r.side, r.hist]), [[10, 1, -1, true], [10, 1, -1, true], [20, 3, 1, true], [200, 2, 1, false], [250, 4, -1, true]]);
+  assert.equal(ambiguous, 0);
+});
+
+test('back-fill order: a newest-first window is reversed to exchange order (ties included); one time only is reversed for rithmic', () => {
+  // Before the fix the reader kept the provider's newest-first order inside a time, so every multi-row tie of the history
+  // was reversed against the desk (Oct 12 6EZ6: 4,405 of 7,732 tie groups) and a session open at a tie could differ.
+  const h = (recv, src, price, size, side) => T(recv, src, price, size, side, { cb: 'H', req: 9 });
+  const open = [H + 100, 'HTO', 'CME:ESZ6', 'subscribe', 0, 9], close = [H + 102, 'HTE', 9, 'CME:ESZ6', 0];
+  // Newest first: the sweep at H+20 arrives 6001.5, 6001.25, 6001 (reverse of exchange order 6001, 6001.25, 6001.5).
+  const recs = [open, h(H + 101, H + 30, 6002, 1, 'S'), h(H + 101, H + 20, 6001.5, 3, 'B'), h(H + 101, H + 20, 6001.25, 2, 'B'), h(H + 101, H + 20, 6001, 1, 'B'), h(H + 101, H + 10, 6000, 5, 'S'), close];
+  assert.deepEqual(tapeFrom(recs).rows.map(r => [r.t - H, r.price]), [[10, 6000], [20, 6001], [20, 6001.25], [20, 6001.5], [30, 6002]]);
+  // Oldest first (another source): kept as it is.
+  const asc = [open, h(H + 101, H + 10, 6000, 5, 'S'), h(H + 101, H + 20, 6001, 1, 'B'), h(H + 101, H + 20, 6001.25, 2, 'B'), close];
+  assert.deepEqual(tapeFrom(asc).rows.map(r => r.price), [6000, 6001, 6001.25]);
+  // One time only: no direction to see; Rithmic's history is newest first, so a rithmic recording is reversed.
+  const one = [open, h(H + 101, H + 20, 6001.25, 2, 'B'), h(H + 101, H + 20, 6001, 1, 'B'), close];
+  assert.deepEqual(tapeFrom(one, Infinity, { source: 'rithmic' }).rows.map(r => r.price), [6001, 6001.25]);
+  assert.deepEqual(tapeFrom(one).rows.map(r => r.price), [6001.25, 6001]);
+});
+
 test('sessions: 17:00 Chicago open (DST both sides), RTH window of the trading date', () => {
   assert.equal(sessionStartUs(H), Date.UTC(2026, 9, 11, 22) * 1000, 'Monday 09:00 CDT → Sunday 17:00 CDT');
   assert.equal(sessionStartUs(Date.UTC(2026, 10, 2, 15) * 1000), Date.UTC(2026, 10, 1, 23) * 1000, 'after DST ends: Sunday 17:00 CST = 23:00 UTC');
@@ -255,4 +293,16 @@ test('browser hook: absent without ?acceptance=1; with it, read-only digest equa
   const want = tapeDigest([{ t: H, price: 6000, size: 2, side: 1 }, { t: H, price: 6000.25, size: 3, side: -1 }, { t: H + 1e6, price: 6000, size: 1, side: 0 }], 0.25); // the cancelled row (flag 8) counts for nothing
   assert.deepEqual(got.digest, want);
   assert.deepEqual(got.rows, [[H, 24000, 2, 1, 0], [H, 24001, 3, -1, 0]]);
+});
+
+test('recording reader decodes a segment line by line across chunks and members; torn last line dropped and counted', async () => {
+  const { gzipSync } = await import('node:zlib');
+  const { decodeSegment } = await import('../scripts/acceptance/lib/recording.mjs');
+  const big = Array.from({ length: 20000 }, (_, i) => JSON.stringify([i, 'T', 'x'.repeat(40)])).join('\n') + '\n';
+  const bytes = Buffer.concat([gzipSync(big), gzipSync('[20000,"T","y"]\n[20001,"T","tor')]); // two members; the second ends mid-line
+  const seen = []; const d = await decodeSegment(bytes, l => seen.push(l));
+  assert.equal(seen.length, 20001); assert.equal(seen[0], JSON.stringify([0, 'T', 'x'.repeat(40)])); assert.equal(seen.at(-1), '[20000,"T","y"]');
+  assert.deepEqual([d.lines.length, d.torn, d.complete], [0, 1, false]);
+  const collected = await decodeSegment(gzipSync('a\n\nb\n'));
+  assert.deepEqual([collected.lines, collected.complete], [['a', 'b'], true]);
 });
