@@ -70,10 +70,11 @@ settings { direction, exitAfterBars, minGapBars, trigger, outOfSampleFrom,
            costs { version, quantity, feePerUnit, feeBasis: "per side", slippageTicks, slippageBasis: "per fill", fill, delayBars } }
 instrument { tickSize, pointValue, currency, exchangeTimeZone, tickValue }
 coverage { completeBars, evaluated, warmup, unavailable, exitPending, firstBar, lastCompleteBar, historyDays, ranAt, replayPosition }
-results { all, inSample, outOfSample }                          // no-cost (ticks per contract)
+results { all, inSample, outOfSample,                           // no-cost (ticks per contract)
+          heldOut { rule, sessions, inSessions, heldOutFrom, inSample, heldOut } }   // step 7b, null with < 2 sessions (docs/PATTERN.md#heldout)
 costed { all, inSample, outOfSample,                             // null samples when no split
          counts { filled, partial, unfilled, unknown, notReached, delayPastExit, sessionEnded },
-         units, totalValue, totalFees, flags }
+         units, totalValue, totalFees, flags, heldOut { inSample, heldOut } }
 flags                                                            // no-cost flags (data limits)
 hits [{ time, timeExchange, sample, entry, exit, ticks, value, mfeTicks, maeTicks,
         costed { status, reason, quantity, filled, fills [[timeUtc, qty]], entryFill, exitFill,

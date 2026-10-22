@@ -9,10 +9,13 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import './helpers/ts.mjs';
 import { segmentStart } from '../src/core/session.mjs';
-import { evaluateRule, PATTERN_VERSION } from '../src/core/pattern.mjs';
+import { evaluateRule, PATTERN_VERSION, inputSeries } from '../src/core/pattern.mjs';
+import { createRequire } from 'node:module';
+import { Calendar } from '../src/core/calendar.mjs';
+const calendar7b = new Calendar(createRequire(import.meta.url)('../data/calendar/exchange-calendar.v1.json')); // step 7b session windows (the desk pages' calendar)
 import { STUDYLIB, computeStudy } from '../src/core/studylib.mjs';
 import { bigTradeBubbles, tapeRows, SpeedIndex, instantSpeed } from '../src/core/tapeflow.mjs';
-import { OWN_STUDIES } from '../src/core/ownstudies.mjs';
+import { OWN_STUDIES, OWN_FLOW_STUDIES } from '../src/core/ownstudies.mjs';
 import { H13, HOUR, A, B, temp, recordLines, recordSimulated, allLines, deskFor, shutdown, digests, sameState } from './helpers/replay-fixtures.mjs';
 
 const { BarBuilder } = await import('../src/desk/bars.ts');
@@ -30,6 +33,7 @@ const dom = await import('../src/desk/dom.ts');
 /** The Initial Balance with its range extensions (×0.5, 1, 2), as the chart draws them. */
 const ibWithExt = r => ({ ...ibDigest(r), ext: ibExtensionsDigest(ibExtensions(r, [0.5, 1, 2])) });
 const { barQuality } = studies;
+const residual = { ...(await import('../src/desk/profiles.ts')), ...(await import('../src/desk/chart/edge-marks.ts')) };
 
 /** Everything a chart window derives from a market store: bars of six kinds and the studies/tooltips on them. */
 function derived(store) {
@@ -49,12 +53,26 @@ function derived(store) {
       library: spec.kind === 'time' && spec.seconds === 60 ? Object.fromEntries(Object.keys(STUDYLIB).map(id => [id, computeStudy(id, bars, { p: {}, sessionOf: seg, tickSize: store.inst.tickSize })])) : null,
       // TradeDesk's own-definition studies (step 11b), with their zones / marks; ORP with a 1-session minimum so it has levels on the recording.
       own: spec.kind === 'time' && spec.seconds === 60 ? Object.fromEntries(Object.keys(OWN_STUDIES).map(id => [id, computeStudy(id, bars, { p: id === 'tdorp' ? { minSessions: 1 } : id === 'tdvolswing' || id === 'tddiv' ? { reversal: 4 } : {}, sessionOf: seg, segmentOf: us => segmentStart(store.inst.exchange, us / 1000, 'rth'), tickSize: store.inst.tickSize, exchange: store.inst.exchange })])) : null,
+      // Step 11a own flow studies: they read the market store itself (tape, heat columns, hub signals; src/core/ownflow.mjs). Errors
+      // ("unavailable: …") are part of the compared state. Stop Spotter with a 1-sweep minimum so it has entries on the recording.
+      ownFlow: spec.kind === 'time' && spec.seconds === 60 ? Object.fromEntries(Object.keys(OWN_FLOW_STUDIES).map(id => {
+        try { return [id, computeStudy(id, bars, { p: id === 'tdstops' ? { minSweeps: 1, showAll: 1 } : id === 'tdtracker' ? { minMinutes: 1 } : {}, sessionOf: seg, segmentOf: us => segmentStart(store.inst.exchange, us / 1000, 'rth'), tickSize: store.inst.tickSize, exchange: store.inst.exchange, market: store, spec })]; }
+        catch (e) { return [id, { error: e.message }]; } })) : null,
       pattern: evaluateRule({ version: PATTERN_VERSION, name: 'x', trigger: 'every', expr: { k: 'and', args: [{ k: 'cmp', op: '>', a: { k: 'field', f: 'close' }, b: { k: 'study', s: 'vwap', p: {}, off: 0 } }, { k: 'flow', f: 'signal', p: { kind: 'any', minSize: 0 } }] } },
         bars.slice(0, -1), { sessionOf: seg, signals: [...store.signals.values()].sort((x, y) => x.time - y.time), periodUs: spec.kind === 'time' ? spec.seconds * 1e6 : undefined, barEnds: spec.kind === 'time' ? undefined : bars.slice(1).map(x => x.start) }).values,
+      // Step 7b (docs/PATTERN.md): footprint, statistics, MBO / signal, liquidity, session-time and own-study inputs as a Run reads them from the store.
+      inputs7b: spec.kind === 'time' && spec.seconds === 60 ? step7bInputs(bars.slice(0, -1), store, seg) : null,
     };
   }
   out.bubbles = studies.bigTrades(store.tape, 0, store.tape.length, 20);
   out.dom = domOf(store);
+  // Chart residuals batch (docs/handoff/2026-10-22-chart-residuals.md): point and figure from 1-minute closes, developing
+  // levels of a whole-bar profile, and the Session Imbalance edge marks of the newest segment — from the replay's own bars.
+  { const pf = new BarBuilder({ kind: 'pnf', box: 2, reversal: 2, method: 'close', base: 60 }, store.sessionStart); pf.update(store.tape);
+    const m1 = new BarBuilder({ kind: 'time', seconds: 60 }, store.sessionStart); m1.update(store.tape);
+    out.residuals = { pnfClose: pf.bars.map(x => [x.start, x.open, x.high, x.low, x.close, x.volume, x.trades]), pnfState: pf.state().pnf,
+      developing: m1.bars.length ? residual.developingWholeBars(m1.bars, Math.max(0, m1.bars.length - 30), m1.bars.length - 1, 0.7) : null,
+      sessImb: residual.sessionImbalanceEdge(m1.bars, { ratio: 3, minVolume: 5, stack: 2 }, us => segmentStart(store.inst.exchange, us / 1000)) }; }
   // Step 6a (docs/TAPE.md): big-trade bubbles with the trailing automatic threshold (orders; 100 ms windows by delta; raw
   // prints split), the Time & Sales rows (grouped and raw, newest 200) and the instant speed with burst context at the data clock.
   const tf = store.tape, t0 = tf.length ? tf.time[0] : 0, sessionOf = ms => segmentStart(store.inst.exchange, ms), clock = tf.length ? tf.time[tf.length - 1] : 0;
@@ -65,6 +83,14 @@ function derived(store) {
   };
   out.sessionProfile = [...store.profile]; out.session = store.session; out.last = store.last; out.corrections = store.corrections; out.signals = [...store.signals.values()];
   return JSON.parse(JSON.stringify(out));
+}
+/** Step 7b rule inputs on the complete bars (docs/PATTERN.md), each through the real evaluation path (inputSeries). */
+function step7bInputs(bars, store, seg) {
+  const ctx = { sessionOf: seg, periodUs: 60e6, tape: store.tape, exchange: store.inst.exchange, root: store.inst.root || null, calendar: calendar7b, signals: [...store.signals.values()].sort((x, y) => x.time - y.time),
+    mbo: store.mboState === 'ready', heat: store.coarse.length ? { columns: store.coarse, base: store.coarseBase } : null };
+  return [{ k: 'fp', f: 'buyImb', p: { compare: 'horizontal', zero: 'any', minSize: 2 } }, { k: 'fp', f: 'poc', p: { rows: 2 } }, { k: 'stat', f: 'cotLow', p: { cotFrom: 'last' } }, { k: 'stat', f: 'cotHigh' }, { k: 'stat', f: 'sessionDelta' },
+    { k: 'mbo', f: 'iceberg' }, { k: 'mbo', f: 'stop' }, { k: 'mbo', f: 'icebergCum' }, { k: 'mbo', f: 'count', p: { kind: 'any' } }, { k: 'liq', f: 'net', p: { depth: 5 } }, { k: 'time', f: 'sinceRthOpen' },
+    { k: 'study', s: 'tdswing', out: 'provHigh', prov: true }, { k: 'study', s: 'tdconfluence', out: 'price' }].map(node => inputSeries(node, bars, ctx));
 }
 /**
  * Everything the DOM ladder derives (docs/DOM.md, step 6b) at a data clock: traded columns since a
@@ -182,6 +208,11 @@ test('state at replay clock C equals the state from a recording ending at C — 
         // Own-definition studies have values by then (so the comparison covers them, with the newest bar still forming at C).
         const own = x['{"kind":"time","seconds":60}'].own;
         if (C > H13 + HOUR) assert.ok(own.tdeffort.z.some(v => v != null) && own.tdsessimb.ratio.some(v => v != null) && own.tdvolswing.lastVolume.some(v => v != null) && own.tdswing.high.some(v => v != null), 'own studies have data at ' + C);
+        // Step 11a own flow studies have values by then too (speed per bar, liquidity scan, tracker depth, stop-spotter entries).
+        const fl = x['{"kind":"time","seconds":60}'].ownFlow;
+        if (C > H13 + HOUR) assert.ok(fl.tdspeed.speed.some(v => v != null) && fl.tdspeedi.instant.some(v => v != null) && fl.tdscan.B.some(v => v != null) && fl.tdtracker.depth.some(v => v != null) && fl.tdpace.r.some(v => v != null) && fl.tdsprint.V.some(v => v != null), 'own flow studies have data at ' + C + ': ' + JSON.stringify(Object.fromEntries(Object.entries(fl).map(([k, v]) => [k, v.error || Object.keys(v)]))));
+        // Chart residuals: point-and-figure columns from 1-minute closes, developing levels and the session imbalance ratio have data.
+        if (C > H13 + HOUR) assert.ok(x.residuals.pnfClose.length >= 1 && x.residuals.developing.poc.some(v => v != null) && x.residuals.sessImb.ratio !== null, 'chart residuals have data at ' + C);
         const extra = x['{"kind":"time","seconds":60}'].tpo[4];
         if (C > H13 + 2 * HOUR) assert.ok(extra.naked[2].levels.length >= 1 && extra.ib[1].ib && extra.ib[1].ib.status === 'completed', 'naked TPO POC and IB of the custom window at ' + C);
       }

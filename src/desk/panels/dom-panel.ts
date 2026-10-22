@@ -19,11 +19,13 @@ import {
   instrumentContext, changeFrom, DomNav, marketOpen, bookHealth, signalRows, signalText, BigTradesSince, FlowBuckets, deltaBars, cvdSeries, bookSpeedSeries, spreadSeries,
   PROFILE_KINDS, PROFILE_SCOPES, type BookChoice, type ChangeUnit, type ProfileSpec, type TradedRow,
 } from '../dom';
+import { domFlow } from '../../core/ownflow.mjs';
+import { regimeOf } from '../chart/heat-derived';
 import type { DeskContext } from '../context';
 import type { MarketStore } from '../store';
 import type { Panel } from './panel';
 
-type Fixed = 'sellTraded' | 'bid' | 'price' | 'ask' | 'buyTraded' | 'noSideTraded' | 'volume' | 'delta' | 'pullstack' | 'orders' | 'lastSize' | 'vwap' | 'chgClose' | 'chgOpen' | 'bigTrades' | 'signals';
+type Fixed = 'sellTraded' | 'bid' | 'price' | 'ask' | 'buyTraded' | 'noSideTraded' | 'volume' | 'delta' | 'pullstack' | 'orders' | 'lastSize' | 'vwap' | 'chgClose' | 'chgOpen' | 'bigTrades' | 'signals' | 'td';
 type Column = Fixed | `prof:${string}`;
 /** kind: what the numbers are — resting (passive state), executed (trades), change (of resting size), count, mark (price marks / detector marks), price. */
 type Info = { label: string; width: number; unit: string; kind: 'resting' | 'executed' | 'change' | 'count' | 'mark' | 'price'; def: string };
@@ -44,6 +46,7 @@ const COLUMN_INFO: Record<Fixed, Info> = {
   chgOpen: { label: 'Chg opn', width: 54, unit: '', kind: 'mark', def: 'Change of the row price from the session open' },
   bigTrades: { label: 'Big', width: 52, unit: 'orders', kind: 'executed', def: 'Aggressive orders of at least the Big Trades size at their volume-weighted price: count, largest' },
   signals: { label: 'Sig', width: 44, unit: 'marks', kind: 'mark', def: 'Detector marks in the lookback: A absorption, S stop run, W sweep, I iceberg (our unvalidated rules)' },
+  td: { label: 'TD', width: 50, unit: 'marks', kind: 'mark', def: 'TradeDesk own studies at the price (step 11a, default settings): W confirmed TD Wall (w candidate; MBP-inferred, the row is outlined), R<n> TD Reload band with n reloads, P pressure / A absorption level of TD Pace' },
 };
 const DEFAULT_COLUMNS: Column[] = ['pullstack', 'sellTraded', 'bid', 'price', 'ask', 'buyTraded', 'volume', 'delta', 'orders'];
 const STRIP_H: Record<string, number> = { deepDelta: 72, deltaBar: 56, cvd: 56, bookSpeed: 50, spread: 50 };
@@ -66,7 +69,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
   let strips = { deltaBar: false, cvd: false, bookSpeed: false, spread: false, ...(state.strips || {}) } as Record<'deltaBar' | 'cvd' | 'bookSpeed' | 'spread', boolean>;
   let flow = { cvdFrom: clamp(state.flow?.cvdFrom, 0, 1e18, 0), cvdBucket: clamp(state.flow?.cvdBucket, 1, 3600, 30), cvdCount: clamp(state.flow?.cvdCount, 5, 400, 60), dbSeconds: clamp(state.flow?.dbSeconds, 1, 3600, 60), dbCount: clamp(state.flow?.dbCount, 5, 200, 30),
     speedWindow: clamp(state.flow?.speedWindow, 5, 3600, 120), speedSmooth: clamp(state.flow?.speedSmooth, 1, 100, 4), spreadWindow: clamp(state.flow?.spreadWindow, 5, 3600, 120) };
-  let showUnits = state.showUnits !== false, showContext = state.showContext !== false;
+  let showUnits = state.showUnits !== false, showContext = state.showContext !== false, ownLine = state.ownLine === true;
   let store: MarketStore | null = null, seen = '', tradedFrom: number = state.tradedFrom || 0, lastW = 0, lastH = 0;
   const nav = new DomNav();
   /** Pull/stack samples on the data clock: { t µs, levels tick → signed resting size (bid +, ask −) }. */
@@ -74,7 +77,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
   const traded = new TradedSince(), profAcc = new Map<string, TradedSince>(), bigAcc = new BigTradesSince(), cvdAcc = new FlowBuckets(), dbAcc = new FlowBuckets();
   /** Individual orders of visible levels (minimum order size filter): 'side:tick' → orders, refreshed once a second. */
   const orderCache = new Map<string, { size: number }[]>(); let visibleRows: number[] = [], orderTimer: any = null, fetching = false;
-  const save = () => Object.assign(state, { columns, widths, rowH, psSeconds, psMode, source, minOrder, chgUnit, big, signals: sig, strips, flow, showUnits, showContext, profiles, tradedFrom });
+  const save = () => Object.assign(state, { columns, widths, rowH, psSeconds, psMode, source, minOrder, chgUnit, big, signals: sig, strips, flow, showUnits, showContext, ownLine, profiles, tradedFrom });
   const redraw = () => { seen = ''; };
   /** The data clock (docs/DOM.md): replay → the replay clock; live → the wall clock. */
   const nowUs = () => { const r = binding ? ctx.replayOf(binding.id) : null; return r?.clockUs ?? store?.replayAt?.clockUs ?? Date.now() * 1000; };
@@ -176,13 +179,14 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
       { key: 'deltaBar', label: 'Delta Bar strip', type: 'toggle' }, { key: 'dbSeconds', label: 'Delta Bar: seconds per bar', type: 'number', min: 1, max: 3600, step: 1 }, { key: 'dbCount', label: 'Delta Bar: bars', type: 'number', min: 5, max: 200, step: 1 },
       { key: 'cvd', label: 'CVD strip', type: 'toggle' }, { key: 'cvdBucket', label: 'CVD: seconds per point', type: 'number', min: 1, max: 3600, step: 1 }, { key: 'cvdCount', label: 'CVD: points', type: 'number', min: 5, max: 400, step: 1 },
       { key: 'bookSpeed', label: 'Book Speed strip', type: 'toggle' }, { key: 'speedWindow', label: 'Book Speed: window (seconds)', type: 'number', min: 5, max: 3600, step: 1 }, { key: 'speedSmooth', label: 'Book Speed: smoothing (columns of 250 ms)', type: 'number', min: 1, max: 100, step: 1 },
-      { key: 'spread', label: 'Spread Bid/Ask strip', type: 'toggle' }, { key: 'spreadWindow', label: 'Spread: window (seconds)', type: 'number', min: 5, max: 3600, step: 1 }],
-    { bigMin: big.min, bigScope: big.scope, bigMinutes: big.minutes, sigLookback: sig.lookback, sigA: sig.kinds.includes('A'), sigS: sig.kinds.includes('S'), sigW: sig.kinds.includes('W'), sigI: sig.kinds.includes('I'), ...strips, ...flow },
+      { key: 'spread', label: 'Spread Bid/Ask strip', type: 'toggle' }, { key: 'spreadWindow', label: 'Spread: window (seconds)', type: 'number', min: 5, max: 3600, step: 1 },
+      { key: 'ownLine', label: 'TradeDesk own-studies line (TD Regime, Liquidity Tracker, Liquidity Scan, instant speed, Sprint)', type: 'toggle' }],
+    { ownLine, bigMin: big.min, bigScope: big.scope, bigMinutes: big.minutes, sigLookback: sig.lookback, sigA: sig.kinds.includes('A'), sigS: sig.kinds.includes('S'), sigW: sig.kinds.includes('W'), sigI: sig.kinds.includes('I'), ...strips, ...flow },
     'The CVD resets with its own Reset (menu on the strip). Signals come from the hub\'s detectors (our unvalidated rules).');
     if (!v) return;
     big = { min: clamp(v.bigMin, 1, 1e6, 20), scope: v.bigScope === 'minutes' ? 'minutes' : 'reset', minutes: clamp(v.bigMinutes, 1, 1440, 15) };
     sig = { lookback: clamp(v.sigLookback, 1, 86400, 300), kinds: (['A', 'S', 'W', 'I'] as const).filter(k => v['sig' + k]).join('') };
-    strips = { deltaBar: !!v.deltaBar, cvd: !!v.cvd, bookSpeed: !!v.bookSpeed, spread: !!v.spread };
+    strips = { deltaBar: !!v.deltaBar, cvd: !!v.cvd, bookSpeed: !!v.bookSpeed, spread: !!v.spread }; ownLine = Boolean(v.ownLine);
     flow = { ...flow, cvdBucket: clamp(v.cvdBucket, 1, 3600, 30), cvdCount: clamp(v.cvdCount, 5, 400, 60), dbSeconds: clamp(v.dbSeconds, 1, 3600, 60), dbCount: clamp(v.dbCount, 5, 200, 30), speedWindow: clamp(v.speedWindow, 5, 3600, 120), speedSmooth: clamp(v.speedSmooth, 1, 100, 4), spreadWindow: clamp(v.spreadWindow, 5, 3600, 120) };
     save(); redraw();
   }
@@ -235,7 +239,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
   armOrders();
 
   // ---- input: wheel / drag scroll, recentre, column menus, header resize ----
-  const headerHeight = () => (showContext ? 14 : 0) + (showUnits ? 28 : 18);
+  const headerHeight = () => (showContext ? 14 : 0) + (ownLine ? 14 : 0) + (showUnits ? 28 : 18);
   canvas.addEventListener('wheel', (e: WheelEvent) => { e.preventDefault(); nav.scroll(Math.sign(e.deltaY) * 3); redraw(); }, { passive: false });
   canvas.addEventListener('dblclick', () => { nav.recenter(); redraw(); });
   canvas.addEventListener('keydown', (e: KeyboardEvent) => { if (e.key === 'c' || e.key === 'C') { nav.recenter(); redraw(); } });
@@ -294,7 +298,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     g.fillStyle = t.panelBg; g.fillRect(0, 0, w, hgt);
     const s = store; if (!s?.ready) { g.fillStyle = t.textDim; g.font = '12px "Segoe UI", system-ui'; g.fillText(s ? 'Waiting for market data…' : 'Select an instrument', 10, 24); canvas.dataset.dom = ''; rendered = renderInfo(s, rendered); return; }
     const inst = s.inst, fmt = (k: number) => formatTick(inst, k);
-    const ctxH = showContext ? 14 : 0, headH = showUnits ? 28 : 18, top0 = ctxH + headH, footerH = 28;
+    const ctxH = showContext ? 14 : 0, ownH = ownLine ? 14 : 0, hTop = ctxH + ownH, headH = showUnits ? 28 : 18, top0 = hTop + headH, footerH = 28;
     const stripList = [ddCfg.on && 'deepDelta', strips.deltaBar && 'deltaBar', strips.cvd && 'cvd', strips.bookSpeed && 'bookSpeed', strips.spread && 'spread'].filter(Boolean) as string[];
     const stripH = stripList.reduce((n, k) => n + STRIP_H[k], 0);
     const rows = Math.max(1, Math.floor((hgt - top0 - footerH - stripH) / rowH)), last = s.last ?? s.bbo.bid ?? s.bbo.ask ?? 0;
@@ -320,6 +324,9 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     const sigRows = columns.includes('signals') ? signalRows(s.signals.values(), now, sig.lookback * 1e6, sig.kinds) : null;
     const cx = instrumentContext({ exchange: inst.exchange, tape: s.tape, sessionStartUs: s.sessionStart, stats: s.stats, session: s.session });
     const vw = columns.includes('vwap') ? vwapNow(s) : null, vwMarks = vw ? ladderMarks(vw, vwapCfg.envelope as 'sd' | 'percent') : null;
+    // TradeDesk own studies (step 11a; the trackers a chart with default settings uses, src/core/ownflow.mjs).
+    let own: ReturnType<typeof domFlow> | null = null;
+    if (columns.includes('td') || ownLine) { try { own = domFlow(s, now); } catch (e) { own = null; canvas.dataset.ownError = String((e as Error).message); } }
     canvas.dataset.vwap = vw ? [vw.mid, ...vw.upper, ...vw.lower, vw.last].map(x => x == null ? '' : String(x)).join('|') : ''; // inspection hook
     canvas.dataset.vwapCoverage = vw && vwapCov ? JSON.stringify(vwapCov) : ''; // inspection hook: coverage (footer ⚠ when incomplete)
     // Pull/stack: change of resting size since the sample psSeconds of data clock ago (ex fills: + volume executed against that side in the window).
@@ -336,10 +343,10 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     let x = 0;
     for (const col of columns) {
       const cw = baseWidth(col) * sx, ci = info(col);
-      g.fillStyle = t.headerBg; g.fillRect(x, ctxH, cw, headH);
+      g.fillStyle = t.headerBg; g.fillRect(x, hTop, cw, headH);
       g.fillStyle = ci.kind === 'resting' ? t.text : t.textDim; g.textAlign = 'center'; g.font = '11px "Segoe UI", system-ui';
-      g.fillText(ci.label, x + cw / 2, ctxH + (showUnits ? 9 : headH / 2));
-      if (showUnits) { g.font = '9px "Segoe UI", system-ui'; g.fillStyle = t.textDim; g.fillText(ci.unit || '·', x + cw / 2, ctxH + 21); }
+      g.fillText(ci.label, x + cw / 2, hTop + (showUnits ? 9 : headH / 2));
+      if (showUnits) { g.font = '9px "Segoe UI", system-ui'; g.fillStyle = t.textDim; g.fillText(ci.unit || '·', x + cw / 2, hTop + 21); }
       // Kind marker: resting columns are underlined in the bid/ask colour, executed ones in the text colour, changes dashed.
       g.strokeStyle = ci.kind === 'resting' ? rgba(t.domBid, 0.7) : ci.kind === 'executed' ? rgba(t.text, 0.4) : rgba(t.textDim, 0.3); g.lineWidth = 1; g.beginPath(); g.moveTo(x + 2, top0 - 0.5); g.lineTo(x + cw - 2, top0 - 0.5); g.stroke();
       g.font = Math.min(12, rowH - 4) + 'px "Segoe UI", system-ui, sans-serif';
@@ -378,6 +385,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
           case 'chgClose': case 'chgOpen': { const ref = col === 'chgClose' ? cx.prior : cx.open; if (ref) { const c = changeFrom(k, ref.tick, chgUnit, inst.tickSize, inst.priceDecimals ?? 2); if (c != null) { text = c; fg = k > ref.tick ? t.imbalanceAsk : k < ref.tick ? t.imbalanceBid : t.textDim; if (k === ref.tick) bg = rgba(t.textDim, 0.15); } } break; }
           case 'bigTrades': { const b = bigRows?.get(k); if (b) { const n = b.buy + b.sell + b.unknown; text = n + ' · ' + formatVolume(b.largest); fg = sideColor(t, b.largestSide, 'bubbleBuy', 'bubbleSell'); bg = rgba(sideColor(t, b.largestSide, 'bubbleBuy', 'bubbleSell'), 0.15); } break; }
           case 'signals': { const m = sigRows?.get(k); if (m) { text = signalText(m); fg = m.S ? t.signalSweep : m.A ? t.signalAbsorption : m.I ? t.signalIceberg : t.signalSweep; } break; }
+          case 'td': { const m = own?.rows.get(k); if (m) { text = [m.wall, m.reload != null ? 'R' + m.reload : null, m.pace].filter(Boolean).join(' '); fg = m.wall ? (m.wallSide ? t.domAsk : t.domBid) : m.reload != null ? t.signalIceberg : t.signalAbsorption; } break; }
         }
         if (health.grey && (col === 'bid' || col === 'ask' || col === 'orders' || col === 'pullstack')) fg = t.textDim;
         if (bg) { g.fillStyle = bg; g.fillRect(x, y, cw, rowH); }
@@ -385,10 +393,32 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
         if (text) { g.fillStyle = fg; g.textAlign = align; g.fillText(text, align === 'right' ? x + cw - 4 : align === 'center' ? x + cw / 2 : x + 4, cy); (cells[k] ||= {})[col] = text; }
         if (col === 'price' && k === last) { g.strokeStyle = t.domLast; g.lineWidth = 1.5; g.strokeRect(x + 1, y + 1, cw - 2, rowH - 2); }
       });
-      g.strokeStyle = t.panelBorder; g.lineWidth = 1; g.beginPath(); g.moveTo(Math.round(x + cw) + 0.5, ctxH); g.lineTo(Math.round(x + cw) + 0.5, hgt - footerH - stripH); g.stroke();
+      g.strokeStyle = t.panelBorder; g.lineWidth = 1; g.beginPath(); g.moveTo(Math.round(x + cw) + 0.5, hTop); g.lineTo(Math.round(x + cw) + 0.5, hgt - footerH - stripH); g.stroke();
       x += cw;
     }
     if (health.grey) { g.fillStyle = rgba(t.panelBg, 0.35); g.fillRect(0, top0, w, rows * rowH); }
+    // TD Wall: rows of active confirmed walls outlined across the ladder (E10 "DOM: the row outlined while active").
+    if (own && columns.includes('td')) visible.forEach((k, i) => { const m = own!.rows.get(k); if (m?.wall === 'W') { g.strokeStyle = rgba(m.wallSide ? t.domAsk : t.domBid, 0.9); g.lineWidth = 1.5; g.strokeRect(1.5, top0 + i * rowH + 1.5, w - 3, rowH - 3); } });
+    // TradeDesk own-studies line (step 11a): TD Regime (E20, the heatmap's tracker), Liquidity Tracker d, Liquidity Scan, instant speed, Sprint.
+    let ownText = '';
+    if (ownLine) {
+      const rg = regimeOf(s), parts: string[] = ['TD'];
+      parts.push('regime ' + (rg.pending ? 'reading…' : (rg.regime || (rg.mode === 'range' ? 'range-only' : 'warming up')) + (rg.provisional && rg.provisional !== rg.regime ? ' (forming ' + rg.provisional + ')' : '')));
+      if (own) {
+        parts.push(own.tracker ? 'depth d ' + (own.tracker.d == null ? 'warming up' : own.tracker.d.toFixed(2)) + (own.tracker.event && now / 1000 - own.tracker.event.t < 60000 ? ' ' + own.tracker.event.kind : '') : 'depth —');
+        parts.push(own.scan && own.scan.B != null ? 'scan bid ' + Math.round(own.scan.B) + ' / ask ' + Math.round(own.scan.A!) : 'scan —');
+        parts.push(own.speed ? 'speed ' + own.speed.value + '/s' + (own.speed.burst ? ' ★' : '') + (own.speed.p95 != null ? ' (p95 ' + own.speed.p95 + ')' : ' (warming up)') : 'speed —');
+        if (own.sprint) parts.push('⚡ ' + (own.sprint.kind === 'volume' ? 'VOLUME' : own.sprint.d > 0 ? 'Δ BUY' : 'Δ SELL') + ' sprint');
+        if (own.notes.length) parts.push(own.notes.join('; '));
+      } else parts.push('own studies not available');
+      ownText = parts.join(' · ');
+      g.fillStyle = own?.sprint ? rgba(t.warn, 0.25) : t.headerBg; g.fillRect(0, ctxH, w, ownH);
+      // Liquidity Scan: a two-sided bar (bid share left, ask share right) at the line's right end.
+      const bw = 60, bx = w - bw - 4, ratio = own?.scan?.ratio;
+      if (ratio != null) { g.fillStyle = rgba(t.domBid, 0.8); g.fillRect(bx, ctxH + 3, bw * ratio, ownH - 6); g.fillStyle = rgba(t.domAsk, 0.8); g.fillRect(bx + bw * ratio, ctxH + 3, bw * (1 - ratio), ownH - 6); }
+      g.fillStyle = own?.sprint ? t.warn : t.textDim; g.font = '10px "Segoe UI", system-ui'; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(ownText, 4, ctxH + ownH / 2, ratio != null ? bx - 8 : w - 8);
+    }
+    canvas.dataset.own = own ? JSON.stringify({ line: ownText, rows: visible.filter(k => own!.rows.has(k)).map(k => [k, own!.rows.get(k)]), tracker: own.tracker, scan: own.scan, speed: own.speed && { value: own.speed.value, p95: own.speed.p95, burst: own.speed.burst }, sprint: own.sprint, notes: own.notes }) : ''; // inspection hook
     // Spread separator between best bid and best ask.
     if (s.bbo.ask != null) { const i = top - s.bbo.ask; if (i >= 0 && i < rows) { g.strokeStyle = rgba(t.text, 0.25); g.beginPath(); g.moveTo(0, top0 + (i + 1) * rowH + 0.5); g.lineTo(w, top0 + (i + 1) * rowH + 0.5); g.stroke(); } }
     // Context line (F11.05).
@@ -472,5 +502,5 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     canvas.dataset.dd = JSON.stringify({ i: k, last: dd.bars[k]?.last ?? null, start: dd.bars[k]?.start ?? null, ranges: dd.ranges.map(r => r.index), values: latest.map(x => x && [x.delta, x.max, x.min, x.unknown]), markers: dd.markers[k] ?? null }); // inspection hook
   }
   save();
-  return { element: root, kind: 'dom', state: () => ({ ...state, marketId: binding.id, link: binding.link, columns, widths, rowH, psSeconds }), dispose: () => { stop(); binding.dispose(); if (orderTimer) clearInterval(orderTimer); }, setMarket: binding.setMarket, retarget: binding.retarget, rendered: () => rendered };
+  return { element: root, kind: 'dom', state: () => ({ ...state, marketId: binding.id, link: binding.link, columns, widths, rowH, psSeconds, ownLine }), dispose: () => { stop(); binding.dispose(); if (orderTimer) clearInterval(orderTimer); }, setMarket: binding.setMarket, retarget: binding.retarget, rendered: () => rendered };
 }

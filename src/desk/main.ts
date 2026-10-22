@@ -1,6 +1,6 @@
 // TradeDesk desk application (main window): menu bar, dockable workspace, status bar.
 
-import './calendar-install'; // first: the exchange calendar is in the session rules before any panel runs
+import { applyHubCalendar } from './calendar-install'; // first: the exchange calendar is in the session rules before any panel runs
 import './desk.css';
 import { Connection } from './net';
 import { Stores } from './store';
@@ -21,6 +21,7 @@ window.addEventListener('storage', e => { if (e.key?.startsWith('tradedesk.desk.
 
 const conn = new Connection();
 const stores = new Stores(conn);
+stores.statusListeners.add(s => applyHubCalendar(s?.calendar)); // the hub's live market hours (Schwab, today … +1 year) for this page's session rules
 const ctx = new DeskContext(conn, stores);
 (window as any).tradedesk = { conn, stores, ctx };
 

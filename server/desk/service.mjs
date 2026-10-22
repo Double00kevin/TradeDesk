@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { serialize, deserialize } from 'node:v8';
 import { gzip, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import { Market, MERGE_PIECES_FROM } from './market.mjs';
+import { Market, MERGE_PIECES_FROM, priceGrid } from './market.mjs';
 import { captureSnapshot, largeSnapshot } from './snapshot-text.mjs';
 import { fairTurn } from './turns.mjs';
 import { BridgeProcess } from './bridge.mjs';
@@ -33,6 +33,7 @@ import { journalRequest } from './journal-store.mjs';
 import { splitKey, decimalsFor } from '../../src/core/instrument.mjs';
 import { sourceAlertText, stopCauseText } from '../../src/core/source-status.mjs';
 import { StallWatch } from './stall-watch.mjs';
+import { calendarIdentity, calendarText, serverCalendar } from './exchange-calendar.mjs';
 
 export const FLUSH_MS = 50, HEAT_MS = 250, STATUS_MS = 1000;
 export const CHECKPOINT_BASE_US = 300e6; // replay checkpoints every 5 minutes of replay time (spacing doubles under the memory cap)
@@ -43,6 +44,8 @@ const MAX_CLIENT_BACKLOG = 32 * 1024 * 1024;
 const gzipAsync = promisify(gzip), gunzipAsync = promisify(gunzip);
 /** Give the event loop one turn (timers, I/O, the bridge heartbeat) between steps of long synchronous work. */
 export const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
+/** The exchange calendar a replay's session rules use over its range (exchange-calendar.mjs): part of keyframe contexts and durable checkpoints. */
+export const replayCalendar = r => calendarIdentity(r.opts.fromUs / 1000, r.opts.toUs / 1000);
 
 const DEFAULT_SETTINGS = {
   version: 1,
@@ -133,10 +136,15 @@ export class DeskService {
     this.snapshotJobs = new Set(); // snapshots being built in pieces (sendSnapshot)
     this.snapshotSliceMs = 30; // longest piece of a snapshot build before an event-loop turn (tests set 0 to force pieces)
     for (const [name, source] of this.sources) source.onLine(line => this.handle(name, line));
+    // Schwab market hours answer the server's exchange calendar while Schwab is connected (useSchwabHours); an answer that
+    // arrives later only clears the session rules' per-minute cache.
+    const schwab = this.sources.get('schwab'); if (schwab?.hours) schwab.onHours = () => serverCalendar().calendar?.liveChanged();
     this.gex = new GexService(this);
     this.patterns = new PatternStore(runtime);
     this.alerts = new AlertEngine(runtime, {
       patterns: this.patterns,
+      // Option series for study alerts on option panes (pattern step 7b's hook).
+      optionSeries: id => this.gex.results.get(id)?.series ?? null,
       // Replay alerts fire only during paced playback; every seek, step or rebuild moves the epoch (docs/STUDIES.md#alert-conditions).
       replayGate: id => { for (const r of this.replays.values()) if (r.ids.includes(id)) return { playing: r.session?.state === 'playing' && !r.alertBusy, epoch: r.alertEpoch || 0 }; return null; },
       onFire: event => this.broadcast({ t: 'alert', event }),
@@ -157,6 +165,7 @@ export class DeskService {
     const r = this.settings.recorder;
     this.recorder = new Recorder(join(this.runtime, 'live-store'), { enabled: r.enabled, retentionDays: r.retentionDays, maxBytes: r.maxGB * 1024 ** 3 });
     this.stallWatch.start();
+    console.log('[desk] session rules: ' + calendarText()); // the exchange calendar replay and live state are built with (keyframes and checkpoints record it)
     this.timers.push(setInterval(() => this.flush(), FLUSH_MS));
     this.timers.push(setInterval(() => { this.sampleHeat(); this.alerts.evaluate(this.markets); }, HEAT_MS));
     this.timers.push(setInterval(() => this.broadcastStatus(), STATUS_MS));
@@ -290,8 +299,8 @@ export class DeskService {
         const market = this.markets.get(name + '|' + line[2]);
         const rows = (line[4] || []).filter(r => r[4] > 0);
         if (market && line[3] === 0 && rows.length) {
-          const tick = Math.min(...rows.map(r => r[4]));
-          if (tick !== market.inst.tickSize) { market.inst = { ...market.inst, tickSize: tick, priceDecimals: Math.max(decimalsFor(tick), rows[0][5] ?? 0) }; this.resnapshot(market); }
+          const tick = priceGrid(rows).tick; // the smallest increment unless the bands need a finer common grid (variable ticks)
+          if (market.setIncrements(rows, Math.max(decimalsFor(tick), rows[0][5] ?? 0))) this.resnapshot(market);
         }
         this.recorder?.write(name, line);
         return;
@@ -394,6 +403,7 @@ export class DeskService {
     // in). After a relogin every instrument is re-sent (the bridge keeps its own subscriptions and
     // back-fills from the last trade); otherwise instruments not subscribed yet are subscribed now —
     // added while the source was down, refused before, or held by a bridge process that has ended.
+    if (name === 'schwab') this.useSchwabHours(state === 'connected' || state === 'degraded');
     if (state === 'connected' || state === 'degraded') {
       const relogin = state === 'connected' && ['resubscribed', 'relogin'].includes(reason);
       for (const entry of this.settings.instruments) {
@@ -408,12 +418,27 @@ export class DeskService {
       const ended = state !== 'reconnecting' || !this.sources.get(name)?.child;
       for (const m of this.markets.values()) {
         if (m.source !== name || String(m.id).startsWith('replay-')) continue; // replay markets are not this source's live markets
-        m.book.state = 'empty'; m.mbo.state = 'empty'; if (ended) m.bookRefused = null; // a new process asks for the book again
+        m.book.state = 'empty'; m.mbo.state = 'empty'; m.awaitBookImage(name + ' ' + state); if (ended) m.bookRefused = null; // a new process asks for the book again (its image comes first)
         if (ended && m.subscribed) { m.subscribed = false; m.subscription = { state: 'waiting', reason: name + ' ' + state }; }
         this.resnapshot(m);
       }
     }
     this.broadcastStatus();
+  }
+
+  /**
+   * Schwab /markets hours as the exchange calendar's live provider (today … today + 365 days, US equities; sessions step 10b
+   * hook): installed while Schwab is connected, removed when it stops. Past dates always use the checked-in table.
+   */
+  useSchwabHours(on) {
+    const cal = serverCalendar().calendar, hours = this.sources.get('schwab')?.hours; if (!hours || !cal) return;
+    if (on && cal.live !== hours) cal.setLiveHours(hours);
+    else if (!on && cal.live === hours) cal.setLiveHours(null);
+  }
+  /** The session rules' calendar for status and the browser pages: table identity and the live hours answered so far. */
+  calendarStatus() {
+    const c = serverCalendar(), hours = this.sources.get('schwab')?.hours, live = c.calendar?.live && c.calendar.live === hours;
+    return { version: c.version, published: c.published, sha256: c.sha256, text: calendarText(), error: c.error, live: live ? { source: 'schwab', group: 'us-equities', rows: hours.rows() } : null };
   }
 
   // ---- markets ------------------------------------------------------------------------------
@@ -439,7 +464,7 @@ export class DeskService {
     const from = reconnect && market.tape.length ? Math.floor(market.tape.time[market.tape.length - 1] / 1e6) : Math.floor(market.sessionStart / 1e6);
     const historyId = this.nextRequest++;
     this.openHistoryWindow(name, market, reconnect ? 'reconnect' : 'subscribe', from, historyId);
-    if (!reconnect) { market.book.state = 'empty'; market.mbo.state = 'empty'; }
+    if (!reconnect) { market.book.state = 'empty'; market.mbo.state = 'empty'; market.awaitBookImage('subscribe'); } // level updates wait for the image
     const subId = this.nextRequest++;
     this.subRequests.set(name + ':' + subId, id);
     market.subscription = { state: 'requested', reason: '' };
@@ -712,7 +737,7 @@ export class DeskService {
   sampleHeat() { const now = Date.now(); for (const m of this.markets.values()) if (!m.replayClock) m.sampleHeat(now); }
   status() {
     const markets = [...this.markets.values()].map(m => ({ ...m.summary(), counters: m.counters, watchers: this.watchers.get(m.id)?.size || 0 }));
-    return { sources: this.sourceStatus, recorder: this.recorder ? { enabled: this.recorder.enabled, lines: this.recorder.lines, failures: this.recorder.failures, recovered: this.recorder.recovered.length, recoveredLast: this.recorder.recovered.slice(-5) } : null, markets,
+    return { sources: this.sourceStatus, calendar: this.calendarStatus(), recorder: this.recorder ? { enabled: this.recorder.enabled, lines: this.recorder.lines, failures: this.recorder.failures, recovered: this.recorder.recovered.length, recoveredLast: this.recorder.recovered.slice(-5) } : null, markets,
       memory: memoryReport(this.memoryNow()),
       replays: [...this.replays.values()].map(r => ({ id: r.ids[0], group: r.group, ids: r.ids, replaced: r.replaced || [], keys: r.session.keys, key: r.session.keys[0], source: r.session.source, state: r.session.state, speed: r.session.speed, clockUs: r.session.clockUs, firstUs: r.session.firstUs, fromUs: r.session.fromUs, toUs: r.session.toUs, missing: r.session.missing(),
         checkpoints: { count: r.checkpoints.length, bytes: r.checkpointBytes, everyUs: r.checkpointEvery, capBytes: this.checkpointCap(), memoryThinned: r.memoryThinned || 0 },
@@ -976,7 +1001,7 @@ export class DeskService {
     const { position, speed, identity } = captured, states = [];
     for (const state of captured.states) { await yieldTurn(); states.push(toPortable(state)); }
     await yieldTurn();
-    const raw = serialize({ version: DURABLE_CHECKPOINT_VERSION, reader: RECOVERY_VERSION, group: r.group, source: r.opts.source, keys: r.opts.keys, fromUs: r.opts.fromUs, toUs: r.opts.toUs, speed, position, identity, states });
+    const raw = serialize({ version: DURABLE_CHECKPOINT_VERSION, reader: RECOVERY_VERSION, calendar: replayCalendar(r), group: r.group, source: r.opts.source, keys: r.opts.keys, fromUs: r.opts.fromUs, toUs: r.opts.toUs, speed, position, identity, states });
     await yieldTurn();
     const body = await gzipAsync(raw, { level: 1 });
     const path = this.checkpointPath(r.group), temp = path + '.' + randomUUID() + '.tmp';
@@ -995,6 +1020,11 @@ export class DeskService {
     const same = cp?.version === DURABLE_CHECKPOINT_VERSION && cp.group === saved.group && cp.source === saved.source && JSON.stringify(cp.keys) === JSON.stringify(saved.keys) && cp.fromUs === saved.fromUs && cp.toUs === saved.toUs
       && p && p.lines === saved.lines && p.clockUs === saved.clockUs && p.lastUs === saved.lastUs && p.nextGridUs === saved.nextGridUs && Array.isArray(cp.states) && cp.states.length === saved.keys.length;
     if (!same) throw Error('checkpoint is for a different position');
+    // The session rules the state was built with (exchange calendar on the server, server-residuals batch).
+    const cal = calendarIdentity(cp.fromUs / 1000, cp.toUs / 1000);
+    if (!cp.calendar) throw Error('checkpoint written before the server used the exchange calendar: rebuilt by replay');
+    if (cp.calendar.version !== cal.version || cp.calendar.sha256 !== cal.sha256) throw Error('exchange calendar changed since the checkpoint was written (v' + (cp.calendar.version ?? 'none') + ' → v' + (cal.version ?? 'none') + (cp.calendar.sha256 !== cal.sha256 ? ', table text differs' : '') + '): rebuilt by replay');
+    if ((cp.calendar.live ?? null) !== (cal.live ?? null)) throw Error('live market hours for the range changed since the checkpoint was written: rebuilt by replay');
     const change = await verifyReadIdentity(join(this.runtime, 'live-store'), cp.source, cp.identity); if (change) throw Error(change);
     if (cp.reader !== RECOVERY_VERSION && await this.readsDamagedSegment(cp.source, cp.identity)) throw Error('checkpoint counted a damaged recording segment with the older reader (before recording recovery): rebuilt by replay');
     return { position: p, states: cp.states.map(fromPortable), identity: cp.identity };
@@ -1027,6 +1057,9 @@ export class DeskService {
       // History windows: a recorded HTO opens one where live did. Older recordings have no HTO: the
       // window is inferred at the last fresh subscription (INC) or data-loss recovery (GAP) before the
       // history rows (Market.historyPoint; the window opens when its rows arrive). HTE merges what the tape lacks.
+      // Book images: a recorded GAP makes the market wait for its new image exactly as live (Market.apply). A recorded
+      // subscription (HTO) does not: the source sends the image first after a subscription, and a replay range that starts
+      // after it (no image in range) keeps building the book from updates, as before.
       if (line[0] === 'HTO') { market.historyMarker(line[4]); return; }
       // A large merge runs in pieces (Market.mergeHistoryAsync; same result): the returned promise holds the replay until it is done.
       if (line[0] === 'HTE') { if (market.mergeSize(line[1]) >= MERGE_PIECES_FROM) return market.mergeHistoryAsync(line[1], line[3]).then(() => this.resnapshot(market)); market.mergeHistory(line[1], line[3]); this.resnapshot(market); return; }
@@ -1034,7 +1067,7 @@ export class DeskService {
       if (line[0] === 'GAP') market.historyPoint();
       if (line[0] === 'TX' || line[0] === 'TR') { market.apply(line); this.resnapshot(market); return; }
       if (line[0] === 'REF') { const ref = refFields(line[3] || []); if (line[2] === 0 && ref.symbol === market.inst.symbol) market.setReference({ ...ref, tick: market.inst.tickSize }); return; }
-      if (line[0] === 'INC') { market.historyPoint(); const rows = (line[4] || []).filter(r => r[4] > 0); if (rows.length) market.inst = { ...market.inst, tickSize: Math.min(...rows.map(r => r[4])), priceDecimals: decimalsFor(Math.min(...rows.map(r => r[4]))) }; return; }
+      if (line[0] === 'INC') { market.historyPoint(); const rows = (line[4] || []).filter(r => r[4] > 0); if (rows.length) market.setIncrements(rows); return; }
       market.apply(line);
     };
   }
@@ -1127,7 +1160,7 @@ export class DeskService {
   derivedBudgetBytes() { return 0.15 * (Number(this.settings.recorder?.maxGB) || 50) * 1024 ** 3; }
   /** The keyframe context of one instrument as this desk would build its replay market now. */
   keyframeContextFor(r, key) {
-    return keyframeContext({ source: r.opts.source, key, fromUs: r.opts.fromUs, gridUs: GRID_MS * 1000, includeConditionTrades: this.settings.includeConditionTrades !== false, heatHalfWindow: this.settings.heatHalfWindow || 400, signals: { ...SIGNAL_DEFAULTS } });
+    return keyframeContext({ source: r.opts.source, key, fromUs: r.opts.fromUs, gridUs: GRID_MS * 1000, includeConditionTrades: this.settings.includeConditionTrades !== false, heatHalfWindow: this.settings.heatHalfWindow || 400, signals: { ...SIGNAL_DEFAULTS }, calendar: replayCalendar(r) });
   }
   /** First recorded message of a replay range over all its instruments (the session seed a fresh replay would have). */
   async rangeFirstUs({ source, keys, fromUs, toUs }) {
@@ -1185,7 +1218,7 @@ export class DeskService {
       if (!Array.isArray(p.lastByKey) || p.lastByKey.some(x => x === undefined)) { cp.persisted = 'unknown-position'; continue; } // resumed from an older checkpoint
       for (const [i, key] of r.opts.keys.entries()) {
         if (this.stopping) break;
-        const state = cp.states[i], ctx = keyframeContext({ source: r.opts.source, key, fromUs: r.opts.fromUs, gridUs: GRID_MS * 1000, ...marketSettings(state) });
+        const state = cp.states[i], ctx = keyframeContext({ source: r.opts.source, key, fromUs: r.opts.fromUs, gridUs: GRID_MS * 1000, ...marketSettings(state), calendar: replayCalendar(r) });
         const n = await writeKeyframe(store, ctx, { atUs: p.atUs, firstUs: p.firstUs, consumed: p.consumed[i], lastUs: p.lastByKey[i], nextGridUs: p.nextGridUs, identity: identityFor(cp.identity, key), state });
         if (n) { written++; bytes += n; }
         await new Promise(res => setImmediate(res));

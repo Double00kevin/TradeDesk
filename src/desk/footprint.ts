@@ -11,8 +11,9 @@
 //  * Bar POC: the desk's one rule (studies.ts finishProfile): most volume, ties → the lower row.
 
 import type { Bar } from './bars';
-import { FLAG, type Tape } from '../core/tape.mjs';
-import { imbalances, aggressiveOrders } from '../core/orderflow.mjs';
+import { type Tape } from '../core/tape.mjs';
+import { imbalances } from '../core/orderflow.mjs';
+import { footprintCells as coreFootprintCells } from '../core/barcalc.mjs';
 import { formatVolume } from '../core/instrument.mjs';
 import { finishProfile } from './studies';
 
@@ -30,7 +31,15 @@ export type FootprintSettings = {
   textBy: 'imbalance' | 'side' | 'plain';
   compare: 'diagonal' | 'horizontal'; zeroPolicy: 'minimum' | 'skip' | 'any';
   highlight: 'imbalance' | 'dominant';
+  /** Colour per cell part (F09.02; absent = the theme's): bid / ask bars and delta backgrounds, POC, volume, plain text, imbalance marks. */
+  colors?: FootprintColors;
 };
+export type FootprintColors = { bid?: string; ask?: string; poc?: string; volume?: string; text?: string; imbBid?: string; imbAsk?: string };
+export const FOOTPRINT_COLOR_PARTS: [keyof FootprintColors, string][] = [['bid', 'Bid (sell aggressor) bars and negative delta'], ['ask', 'Ask (buy aggressor) bars and positive delta'], ['poc', 'Point of control'], ['volume', 'Volume bars and background'], ['text', 'Plain text'], ['imbBid', 'Sell imbalance text / marks'], ['imbAsk', 'Buy imbalance text / marks']];
+/** The footprint's colours: each part the user chose, else the theme's (ranges by delta stay the theme's unless bid / ask are chosen). */
+export function footprintPalette(t: Record<string, string>, c?: FootprintColors) {
+  return { bid: c?.bid || t.profileSell, ask: c?.ask || t.profileBuy, poc: c?.poc || t.poc, volume: c?.volume || t.profileVolume, text: c?.text || t.text, imbBid: c?.imbBid || t.imbalanceBid, imbAsk: c?.imbAsk || t.imbalanceAsk, chosenSides: !!(c?.bid || c?.ask) };
+}
 export const defaultFootprintSettings = (): FootprintSettings => ({ mode: 'bidask', rowTicks: 'auto', colorBy: 'delta', imbalanceRatio: 3, imbalanceMin: 5, showPoc: true, showImbalance: true, showCandle: true, stacked: 3,
   display: 'boxes', minSize: 0, filterUnit: 'print', numbers: 'compact', zeros: 'show', textBy: 'imbalance', compare: 'diagonal', zeroPolicy: 'minimum', highlight: 'imbalance' });
 const CHOICES: Record<string, readonly string[]> = { mode: ['bidask', 'delta', 'volume', 'profile', 'deltaVolume'], colorBy: ['delta', 'volume', 'none'], display: ['boxes', 'histogram'], filterUnit: ['print', 'order'],
@@ -47,6 +56,12 @@ export function readFootprintSettings(x: any): { settings: FootprintSettings; pr
     if (Number.isFinite(n) && n >= lo && n <= hi && (!whole || Number.isInteger(n))) s[k] = n; else problems.push('footprint: ' + what + ' must be ' + (whole ? 'a whole number ' : '') + lo + '–' + hi + ': ' + s[k] + ' used'); };
   num('imbalanceRatio', 1.1, 20, false, 'imbalance ratio'); num('imbalanceMin', 0, 1e9, false, 'imbalance minimum volume'); num('stacked', 2, 10, true, 'stacked rows'); num('minSize', 0, 1e9, true, 'size filter');
   for (const k of ['showPoc', 'showImbalance', 'showCandle'] as const) if (x[k] !== undefined) { if (typeof x[k] === 'boolean') s[k] = x[k]; else problems.push('footprint: ' + k + ' must be on or off: ' + (s[k] ? 'on' : 'off') + ' used'); }
+  // Per-part colours (absent in older charts: the theme's, silently); a colour that is not #rgb / #rrggbb is reported and dropped.
+  if (x.colors !== undefined && x.colors !== null && typeof x.colors === 'object') {
+    const c: FootprintColors = {};
+    for (const [k] of FOOTPRINT_COLOR_PARTS) { const v = x.colors[k]; if (v === undefined || v === '') continue; if (typeof v === 'string' && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(v)) c[k] = v; else problems.push('footprint: colour of ' + k + ' must be #rgb or #rrggbb: the theme\'s used'); }
+    if (Object.keys(c).length) s.colors = c;
+  } else if (x.colors !== undefined && x.colors !== null) problems.push('footprint: colours must be a set of part colours: the theme\'s used');
   return { settings: s, problems };
 }
 
@@ -62,39 +77,9 @@ export type FootprintCells = {
   /** Unfiltered: contracts the source located at a price (less than the volume on an incomplete history footprint). */
   priced: number;
 };
-const rowOf = (t: number, n: number) => Math.floor(t / n) * n;
-const addTo = (rows: Map<number, FpRow>, key: number, size: number, side: number) => {
-  let r = rows.get(key); if (!r) rows.set(key, r = [0, 0, 0]);
-  if (side > 0) r[1] += size; else if (side < 0) r[0] += size; else r[2] += size;
-};
-
-/** The cells of one bar for row size n and the size filter (rules in the header). */
+/** The cells of one bar for row size n and the size filter (rules in the header; one implementation in core/barcalc.mjs, shared with Pattern Builder rules and alerts). */
 export function footprintCells(bar: Bar, rowTicks: number, o: { minSize?: number; unit?: 'print' | 'order'; tape?: Tape | null } = {}): FootprintCells {
-  const n = Math.max(1, Math.floor(rowTicks)), rows = new Map<number, FpRow>(), min = o.minSize ?? 0;
-  if (!(min > 0)) {
-    let priced = 0;
-    for (const [t, r] of bar.fp) { const key = rowOf(t, n); let row = rows.get(key); if (!row) rows.set(key, row = [0, 0, 0]); row[0] += r[0]; row[1] += r[1]; row[2] += r[2]; priced += r[0] + r[1] + r[2]; }
-    return { rows, filter: 'off', shown: { volume: priced, units: bar.trades }, total: { volume: bar.volume, units: bar.trades }, priced };
-  }
-  const tape = o.tape;
-  if (bar.history || bar.first < 0 || !tape) return { rows, filter: 'unavailable', shown: { volume: 0, units: 0 }, total: { volume: bar.volume, units: null }, priced: 0 };
-  let shownVol = 0, shownUnits = 0, units = 0, priced = 0;
-  const end = Math.min(bar.last, tape.length - 1);
-  if (o.unit === 'order') {
-    let from = bar.first;
-    aggressiveOrders(tape, bar.first, end + 1, (_time: number, _side: number, size: number, _prints: number, _lo: number, _hi: number, _last: number, j: number) => {
-      units++; priced += size;
-      if (size >= min) { shownUnits++; for (let i = from; i < j; i++) if (!(tape.flags[i] & FLAG.CANCELLED)) { addTo(rows, rowOf(tape.tick[i], n), tape.size[i], tape.side[i]); shownVol += tape.size[i]; } }
-      from = j;
-    });
-  } else {
-    for (let i = bar.first; i <= end; i++) {
-      if (tape.flags[i] & FLAG.CANCELLED) continue;
-      const size = tape.size[i]; units++; priced += size;
-      if (size >= min) { shownUnits++; shownVol += size; addTo(rows, rowOf(tape.tick[i], n), size, tape.side[i]); }
-    }
-  }
-  return { rows, filter: 'applied', shown: { volume: shownVol, units: shownUnits }, total: { volume: bar.volume, units }, priced };
+  return coreFootprintCells(bar, rowTicks, o) as FootprintCells;
 }
 
 /** Imbalances on the drawn rows with the chosen comparison, zero policy and stacking (docs/STUDIES.md#footprint). */

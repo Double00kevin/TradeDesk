@@ -7,6 +7,9 @@
 // In a keyframe r lists every non-empty level inside the sampled window. In a delta r
 // lists only levels whose (bid, ask) changed; (0, 0) means the level emptied or left
 // the window.
+// A column sampled while the market-by-order book was in use also carries m: [lo, hi] — the market-by-price range at that
+// instant: a level at tick lo…hi came from MBP (includes implied), any other level from MBO (heatLevelSource). A column
+// without m is all MBP. m describes the column's whole decoded state, not only the levels listed in r.
 
 export const KEY_EVERY = 40;
 
@@ -89,6 +92,15 @@ export class HeatSeries {
     while (i > 0 && !this.columns[i].k) i--;
     return this.columns.slice(i);
   }
+}
+
+/**
+ * Book that supplied a heat level: 'mbp' or 'mbo' (server rule Market.heatWindow: MBP inside its covered range, MBO beyond).
+ * `column.m` null/absent → 'mbp'; an end of m that is null (that MBP side empty) → no level is MBP.
+ */
+export function heatLevelSource(column, tick) {
+  const m = column?.m; if (!m) return 'mbp';
+  return m[0] != null && m[1] != null && tick >= m[0] && tick <= m[1] ? 'mbp' : 'mbo';
 }
 
 /**

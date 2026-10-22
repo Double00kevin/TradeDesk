@@ -83,3 +83,21 @@ export function volumeWidths(bars: Bar[], a: number, b: number): number[] {
   const out: number[] = []; for (let i = a; i <= b; i++) out.push(max > 0 ? Math.max(0.2, Math.min(1, bars[i].volume / max)) : 0.2);
   return out;
 }
+
+const HEX = /^#[0-9a-fA-F]{3,8}$/;
+/**
+ * The price series' colours (F06.05 per-element colours; docs/CHART.md#series): each element the user chose (a hex colour),
+ * else the theme's — candle / bar bodies up and down, wicks up and down, bars without aggressor sides when colouring by
+ * delta (the theme's unknown colour), and the line series. A malformed choice is ignored (the theme's colour is used).
+ */
+export function seriesPalette(t: Record<string, string>, c?: { up?: string; down?: string; wickUp?: string; wickDown?: string; neutral?: string; line?: string } | null) {
+  const ok = (x: unknown) => typeof x === 'string' && HEX.test(x) ? x : '';
+  return { up: ok(c?.up) || t.candleUp, down: ok(c?.down) || t.candleDown, wickUp: ok(c?.wickUp) || t.wickUp, wickDown: ok(c?.wickDown) || t.wickDown, neutral: ok(c?.neutral) || t.unknown || t.textDim, line: ok(c?.line) || t.studyC };
+}
+/** Saved series colours as this build reads them: only the known elements with a hex colour are kept (absent = theme). */
+export function readSeriesColors(x: any): { up?: string; down?: string; wickUp?: string; wickDown?: string; neutral?: string; line?: string } | undefined {
+  if (!x || typeof x !== 'object') return undefined;
+  const out: any = {}; for (const k of ['up', 'down', 'wickUp', 'wickDown', 'neutral', 'line']) if (typeof x[k] === 'string' && HEX.test(x[k])) out[k] = x[k];
+  return Object.keys(out).length ? out : undefined;
+}
+

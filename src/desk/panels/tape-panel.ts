@@ -8,7 +8,7 @@ import { h, icon, dialog, form } from '../ui';
 import { theme, rgba, sideColor } from '../theme';
 import { formatTick, formatVolume } from '../../core/instrument.mjs';
 import { clockZone } from '../../core/clock.mjs';
-import { tapeRows, rowNotes, SpeedIndex, instantSpeed } from '../../core/tapeflow.mjs';
+import { tapeRows, rowNotes, metaText, SpeedIndex, instantSpeed } from '../../core/tapeflow.mjs';
 import { marketBinding, frameLoop } from './market-panel';
 import { renderInfo, type RenderInfo } from '../render-info';
 import type { DeskContext } from '../context';
@@ -109,13 +109,13 @@ export function createTapePanel(ctx: DeskContext, state: any, doc: Document, tit
       drawnRows.push({ y, first: r.first });
     });
     if (selected !== null) {
-      // Detail of the selected row: every field the browser holds for it (no aggressor/passive order ids or receive time reach the browser).
+      // Detail of the selected row: every field the browser holds for it (order ids, receive time and condition text where the feed supplied them).
       const r = list.find(x => x.first === selected), y0 = hgt - detailH;
       g.fillStyle = t.headerBg; g.fillRect(0, y0, w, detailH); g.fillStyle = t.text;
       if (r) {
         const o = r.original, f = (k: number) => formatTick(s.inst, k);
         const l1 = `rows ${r.first}${r.last !== r.first ? '–' + r.last : ''} · exchange ${tm(r.time)}${r.late ? ' · LATE, placed at ' + tm(r.place) + ' (previous print)' : ''} · ${r.prints} print(s) ${f(r.lo)}${r.hi !== r.lo ? '–' + f(r.hi) : ''}`;
-        const l2 = (o ? `original: ${f(o[1])} × ${formatVolume(o[2])} ${o[3] > 0 ? 'BUY' : o[3] < 0 ? 'SELL' : '—'}; ` : '') + (rowNotes(r).length ? rowNotes(r).join(' ') : 'no flags') + ' · order ids: not supplied to the browser';
+        const l2 = (o ? `original: ${f(o[1])} × ${formatVolume(o[2])} ${o[3] > 0 ? 'BUY' : o[3] < 0 ? 'SELL' : '—'}; ` : '') + (rowNotes(r).length ? rowNotes(r).join(' ') : 'no flags') + ' · ' + metaText(r.meta, tm);
         g.fillText(l1, 4, y0 + 9); g.fillText(l2, 4, y0 + 25);
       } else g.fillText('Selected row scrolled out of view', 4, y0 + 9);
     }

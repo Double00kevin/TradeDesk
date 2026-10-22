@@ -3,7 +3,8 @@
 // Pure data + helpers (no DOM) so the settings logic is unit-tested.
 
 import type { StudyConfig } from './types';
-import { STUDYLIB, OWN_STUDIES, studyDef, SOURCE_UNITS, outputUnit, isPriceUnit, VARIANT_PARAMS, clockMinutes } from '../../core/studylib.mjs';
+import { optionPaneValues as coreOptionPaneValues, SUMMARY_REGIME_BAND as CORE_SUMMARY_BAND } from '../../core/rule-inputs.mjs';
+import { STUDYLIB, OWN_STUDIES, OWN_FLOW_STUDIES, studyDef, SOURCE_UNITS, outputUnit, isPriceUnit, VARIANT_PARAMS, clockMinutes } from '../../core/studylib.mjs';
 import { parseAnchor } from '../../core/vwap.mjs';
 import { activeRanges } from '../../core/deepdelta.mjs';
 import { parseIbMultiples } from '../ib';
@@ -110,6 +111,7 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
       { key: 'rowTicks', label: 'Row size (ticks; display only)', type: 'number', min: 1, max: 100, step: 1 },
       { key: 'vaPercent', label: 'Value area (% of volume)', type: 'number', min: 50, max: 95, step: 1 },
       { key: 'pocVa', label: 'POC and value-area lines', type: 'toggle' },
+      { key: 'developing', label: 'Developing POC / value area per bar (visible bars, swing legs, single sessions and dates; not composites or typed ranges)', type: 'toggle' },
       { key: 'naked', label: 'Naked POCs of complete profiles (until traded again after the profile)', type: 'toggle' },
       { key: 'nakedVa', label: 'Also naked value-area highs / lows', type: 'toggle' },
       { key: 'touched', label: 'Also show levels already traded again (up to the bar that reached them)', type: 'toggle' },
@@ -150,8 +152,8 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
 /** Input series a chart study-library study can use (bar values). */
 export const CHART_SOURCES: [string, string][] = [['close', 'Close'], ['open', 'Open'], ['high', 'High'], ['low', 'Low'], ['hl2', 'Median (H+L)/2'], ['hlc3', 'Typical (H+L+C)/3'], ['ohlc4', 'Average (O+H+L+C)/4'], ['volume', 'Volume'], ['delta', 'Delta'], ['trades', 'Trades'], ['orders', 'Aggressive orders']];
 // Every study-library study (src/core/studylib.mjs; the same definitions Pattern Builder uses) as a chart study type 'lib:<id>',
-// and TradeDesk's own-definition studies (src/core/ownstudies.mjs, step 11b) the same way.
-for (const [id, d] of [...Object.entries(STUDYLIB), ...Object.entries(OWN_STUDIES)] as [string, any][]) {
+// and TradeDesk's own-definition studies (src/core/ownstudies.mjs: step 11b OWN_STUDIES, step 11a OWN_FLOW_STUDIES) the same way.
+for (const [id, d] of [...Object.entries(STUDYLIB), ...Object.entries(OWN_STUDIES), ...Object.entries(OWN_FLOW_STUDIES)] as [string, any][]) {
   if (d.input === 'tape' && !d.chart) continue; // tape-input studies have their own chart study (VWAP: 'vwapx', three envelopes); Speed of Tape is drawn as its own type
   const defaults: Record<string, any> = { place: d.place, color: '' }, fields: StudyField[] = [];
   const variants: string[] = (VARIANT_PARAMS as any)[id] || [];
@@ -168,6 +170,20 @@ for (const [id, d] of [...Object.entries(STUDYLIB), ...Object.entries(OWN_STUDIE
   STUDY_DEFS[d.input === 'tape' ? id : 'lib:' + id] = { label: d.label, multiple: true, defaults, fields,
     describe: st => d.label + ' ' + Object.keys(d.params).map(k => st[k] ?? '').filter((v: any) => v !== '').join(' ') + (d.input === 'series' && st.src && st.src !== (d.defaultSrc || 'close') ? ' of ' + st.src : '') };
 }
+// Step 11a own flow studies (src/core/ownflow.mjs): readable setting labels (the generic loop above names them by key).
+const OWN_FLOW_LABELS: Record<string, Record<string, string>> = {
+  tdpace: { window: 'Window W (seconds)', baseline: 'Baseline span B (minutes)', baselineMin: 'Baseline minimum (minutes of data)', accel: 'Acceleration ratio', rise: 'Rise factor vs r(t − W)', slow: 'Slowdown ratio', follow: 'Follow window F (seconds)',
+    ext: 'Extension ticks (exhaustion)', absTicks: 'Absorption advance (ticks)', minPressure: 'Minimum |pressure|', breakTicks: 'Level broken at (ticks beyond)', expiry: 'Level expiry (minutes)' },
+  tdsprint: { window: 'Window (seconds)', baseline: 'Trailing median span (minutes)', baselineMin: 'Minimum data (minutes)', mult: 'Sprint at × median', rearm: 'Re-arm below × median' },
+  tdspeed: { unit: 'Unit (prints, contracts, aggressive orders)' }, tdspeedi: { unit: 'Unit (prints, contracts, aggressive orders)' },
+  tdstops: { beyond: 'Ticks through the pool', near: 'Pool within (ticks of the sweep start)', pct: 'Size percentile of the session\'s sweeps', minSweeps: 'Minimum sweeps for the percentile', follow: 'Follow-through after (seconds)', ibMinutes: 'Initial balance (minutes)', swingLeft: 'Swing Point bars left', swingRight: 'Swing Point bars right', showAll: 'Also mark sweeps below the percentile (1 = on)' },
+  tdicestop: { reset: 'Reset (session reset segments, none, anchor time)', anchor: 'Anchor time (exchange time, YYYY-MM-DD HH:MM[:SS])', increments: 'Per-bar increment histogram (1 = on)' },
+  tdwall: { k: 'Size factor k (× median of the best levels)', floor: 'Size floor', persist: 'Persistence (seconds)', maxDist: 'Maximum distance from the best (ticks)', hold: 'Held at (ticks away)', pullShare: 'Pulled below (share of peak)', levels: 'Best levels in the median', expire: 'Expire after (seconds far away)' },
+  tdreload: { range: 'Monitored range (± ticks of mid)', threshold: 'Pull threshold (contracts; 0 = auto)', autoFloor: 'Auto threshold floor', autoMult: 'Auto threshold × median level size', autoMinutes: 'Auto threshold trailing (minutes)', lookback: 'Removal look-back (seconds)', window: 'Reload window (seconds)', fraction: 'Reload fraction of the removal', bands: 'Reloads for a band', bandWindow: 'Band window (seconds)', through: 'Band ends at (ticks through)', trend: 'Trend filter vs session VWAP (1 = on)' },
+  tdscan: { depth: 'Depth D (ticks from each best)', weighting: 'Weighting', halfLife: 'Exponential half-life (ticks)', smoothing: 'Smoothing (EMA samples of 250 ms)', reference: 'Reference (peak since reset, or previous sample)', show: 'Show sizes or % of reference', minAge: 'Minimum order age (seconds; needs per-order MBO)' },
+  tdtracker: { near: 'Depth within (± ticks of mid)', trailing: 'Trailing median (minutes)', minMinutes: 'Minimum data (minutes)', thin: 'Thin below', thick: 'Thick above', hold: 'Event after (seconds held)', columns: 'Book columns (250 ms held, or 2 s whole session)' },
+};
+for (const [id, labels] of Object.entries(OWN_FLOW_LABELS)) for (const f of STUDY_DEFS['lib:' + id]?.fields || []) if (labels[f.key]) f.label = labels[f.key];
 /** The study-library id of a chart study type: 'lib:<id>', or a tape study drawn as its own chart type (STUDYLIB flag `chart`). */
 export function libIdOfType(type: string): string | null {
   if (type.startsWith('lib:')) return type.slice(4);
@@ -418,37 +434,18 @@ export const OPTION_PANES: Record<string, { label: string; title: string; licens
   'opt:sgex': { label: 'Summary GEX (classified)', title: 'Classified (observed-positioning) Summary GEX', licensed: true },
 };
 export const LICENSED_PANE_NOTE = 'needs licensed classified option flow — licensed-data appendix, outside Complete (PROJECT, October 17); not built';
-/** Regime band of the Summary oscillator: |net ÷ gross| below it is neutral. */
-export const SUMMARY_REGIME_BAND = 0.1;
+/** Regime band of the Summary oscillator: |net ÷ gross| below it is neutral (one value, core/rule-inputs.mjs). */
+export const SUMMARY_REGIME_BAND: number = CORE_SUMMARY_BAND;
 export type OptionSeries = { date: string; fields: string[]; rows: (number | null)[][] } | null | undefined;
 export type OptionPaneValues = { a: (number | null)[]; b: (number | null)[]; regime: (string | null)[]; samples: number };
 /**
  * Per-bar values of an option pane from the gamma result's series (server: one sample per chain, t in ms; bars: start in µs).
  * A sample belongs to the bar whose [start, next start) holds it — never to an earlier bar (no future data).
  * volume: sums of the call / put increments (null when no sample with an increment); oi / summary / gex: the bar's last sample.
- * Bars with no sample are null (a gap, never 0).
+ * Bars with no sample are null (a gap, never 0). One implementation (core/rule-inputs.mjs), shared with Pattern Builder rules and alerts.
  */
 export function optionPaneValues(series: OptionSeries, bars: { start: number }[], study: string, band = SUMMARY_REGIME_BAND): OptionPaneValues {
-  const n = bars.length, out: OptionPaneValues = { a: new Array(n).fill(null), b: new Array(n).fill(null), regime: new Array(n).fill(null), samples: 0 };
-  if (!series || !Array.isArray(series.rows) || !n) return out;
-  const f = (name: string) => series.fields.indexOf(name), it = f('t');
-  let i = 0;
-  for (const row of series.rows) {
-    const us = (row[it] as number) * 1000; if (!(us >= bars[0].start)) continue;
-    while (i + 1 < n && bars[i + 1].start <= us) i++;
-    out.samples++;
-    if (study === 'opt:volume') {
-      const cv = row[f('cv')], pv = row[f('pv')];
-      if (cv != null) out.a[i] = (out.a[i] ?? 0) + cv; if (pv != null) out.b[i] = (out.b[i] ?? 0) + pv;
-    } else if (study === 'opt:oi') { out.a[i] = row[f('coi')]; out.b[i] = row[f('poi')]; }
-    else if (study === 'opt:gex') { out.a[i] = row[f('net')]; }
-    else if (study === 'opt:summary') {
-      const net = row[f('net')], gross = row[f('gross')];
-      const r = net != null && gross != null && gross > 0 ? net / gross : null;
-      out.a[i] = r; out.regime[i] = r == null ? null : r >= band ? 'positive' : r <= -band ? 'negative' : 'neutral';
-    }
-  }
-  return out;
+  return coreOptionPaneValues(series, bars, study, band) as OptionPaneValues;
 }
 /** Which gamma levels a chart shows (its `gex` settings): TTD-V2 levels unless walls is off; zero gamma, envelopes and expected moves only when on. */
 export function shownGexLevel(kind: string, cfg: { walls?: boolean; zeroGamma?: boolean; envelopes?: boolean; em?: boolean }) {

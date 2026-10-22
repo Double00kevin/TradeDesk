@@ -203,7 +203,7 @@ export function tapeRows(tape, end, { group = 'order', minSize = 0, maxSize = 0,
     if (cancelled && (group !== 'raw' || hideCancelled)) { i--; scanned++; continue; }
     const src = sourceTime(tape, i), side = tape.side[i];
     const r = { first: i, last: i, time: src, place: tape.time[i], tick: tape.tick[i], lo: tape.tick[i], hi: tape.tick[i], size: cancelled ? (tape.originals.get(i)?.[2] ?? 0) : tape.size[i], prints: 1, side, flags: f,
-      cancelled, corrected: (f & FLAG.CORRECTED) !== 0, uncertain: (f & FLAG.UNCERTAIN) !== 0, late: (f & FLAG.LATE) !== 0, history: (f & FLAG.HISTORY) !== 0, condition: (f & FLAG.CONDITION) !== 0, original: tape.originals.get(i) || null };
+      cancelled, corrected: (f & FLAG.CORRECTED) !== 0, uncertain: (f & FLAG.UNCERTAIN) !== 0, late: (f & FLAG.LATE) !== 0, history: (f & FLAG.HISTORY) !== 0, condition: (f & FLAG.CONDITION) !== 0, original: tape.originals.get(i) || null, meta: tape.meta?.get(i) || null };
     let j = i - 1;
     if (group === 'order' && side) {
       while (j >= 0) {
@@ -228,6 +228,16 @@ export function tapeRows(tape, end, { group = 'order', minSize = 0, maxSize = 0,
   return { rows, scanned, more: i >= 0 };
 }
 
+/**
+ * A print's source fields as detail text (row.meta = tape.meta entry: [aggressorOrderId, passiveOrderId, receiveUs, condition];
+ * a grouped row shows its newest print's). Absent: not supplied by the feed, or older than the last TAPE_META_KEEP prints kept.
+ * @param {any} meta @param {(us: number) => string} [timeText]
+ */
+export function metaText(meta, timeText = us => String(us)) {
+  if (!meta) return 'order ids / receive time: not supplied (or older than the prints kept)';
+  const [a, p, r, c] = meta;
+  return ['aggressor order ' + (a || '—'), 'passive order ' + (p || '—'), 'received ' + (r != null ? timeText(r) : '—'), ...(c ? ['condition "' + c + '"'] : [])].join(' · ');
+}
 /** The flags of a tape row as short labels: HIST back-filled, COND condition trade, LATE, CXL cancelled, COR corrected, ? uncertain. */
 export function rowNotes(r) {
   const n = [];

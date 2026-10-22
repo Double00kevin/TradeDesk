@@ -15,6 +15,8 @@ import type { Panel } from './panel';
 import type { Signal } from '../store';
 import { signalEvidence, cumulativeSignalSeries, SIGNAL_MODELS } from '../../core/signal-models.mjs';
 import { sessionStart, exchangeClock } from '../../core/session.mjs';
+import { stopSpotter } from '../../core/flowstudies.mjs';
+import { studyParams } from '../../core/studylib.mjs';
 
 export function createMboPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
   const root = h('div', { class: 'panel mbo-panel', doc });
@@ -84,9 +86,19 @@ export function createMboPanel(ctx: DeskContext, state: any, doc: Document, titl
       h('div', { class: 'mbo-level-head', doc }, 'Signals — TradeDesk detectors (rules v' + SIGNAL_MODELS.iceberg.version + '), not validated'),
       h('p', { class: 'form-hint', doc }, mboOk ? 'Icebergs need market-by-order data and the passive order id on trades; both are present for this market.' : 'Icebergs unavailable: ' + (s.mboState === 'empty' ? 'no market-by-order data for this source' : 'order book ' + s.mboState) + '. Sweeps and absorption still run.'),
       h('p', { class: 'form-hint sig-cum', doc }, 'This session, cumulative: iceberg ' + (last && last.icebergCum != null ? (last.icebergCum >= 0 ? '+' : '') + formatVolume(last.icebergCum) : '—') + ' (' + cum.iceberg.note + ') · stop runs ' + (last ? (last.stopCum >= 0 ? '+' : '') + formatVolume(last.stopCum) : '0') + ' (' + cum.stop.note + ').'),
-      ...(list.length ? list : [h('p', { class: 'dim', doc }, 'No signals' + (want === 'all' ? '' : ' of this evidence class') + ' yet.')]));
+      ...(list.length ? list : [h('p', { class: 'dim', doc }, 'No signals' + (want === 'all' ? '' : ' of this evidence class') + ' yet.')]),
+      ...stopSection());
     sigBox.dataset.signals = JSON.stringify(rows.map(r => ({ id: r.sig.id, kind: r.sig.kind, basis: r.ev.basis, model: r.ev.model?.id, version: r.ev.model?.version }))); // inspection hook
     sigBox.dataset.cumulative = JSON.stringify(last ? { iceberg: last.icebergCum, stop: last.stopCum, segment: last.segment } : null);
+    /** Stop Spotter (step 11a, TradeDesk definition): the session's sweeps through a stop pool at or above the p95 size, with the 30 s follow-through. */
+    function stopSection() {
+      const ev = stopSpotter(all, s!.tape, [], (us: number) => sessionStart(ex, us / 1000), ex, studyParams('tdstops')).filter((e: any) => e.qualifies && sessionStart(ex, e.t / 1000) === segNow).slice(-10).reverse();
+      sigBox.dataset.stopSpotter = JSON.stringify(ev.map((e: any) => ({ id: e.id, pool: e.pool, outcome: e.outcome, p95: e.p95 })));
+      return [h('div', { class: 'mbo-level-head', doc }, 'Stop Spotter — TradeDesk definition, inferred'),
+        h('p', { class: 'form-hint', doc }, 'Sweeps (one aggressive order through ≥ 3 levels) that ran ≥ 1 tick through the session or previous-session high / low or the RTH initial balance, sized at or above this session\'s p95 of sweeps (from 20 sweeps). Never a claim that stop orders were triggered. Swing-point pools are on the chart study only (they need its bars).'),
+        ...(ev.length ? ev.map((e: any) => h('div', { class: 'sig-row', doc }, (e.side > 0 ? '↑ ' : '↓ ') + clock(e.t) + ' · ' + e.pool + ' ' + formatTick(s!.inst, e.tick) + ' · ' + formatVolume(e.size) + ' ≥ p95 ' + formatVolume(e.p95) + ' · ' + e.outcome))
+          : [h('p', { class: 'dim', doc }, 'No probable stop runs this session yet.')])];
+    }
   }
   const timer = setInterval(() => { void refresh(); renderSignals(); }, 1000); void refresh(); renderSignals();
   return { element: root, kind: 'mbo', state: () => ({ ...state, marketId: binding.id, link: binding.link }), dispose: () => { clearInterval(timer); binding.dispose(); }, setMarket: binding.setMarket, retarget: binding.retarget };
