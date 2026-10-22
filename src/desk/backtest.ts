@@ -99,6 +99,8 @@ export type RuleRun = {
   bars: number; evaluated: number; warmup: number; unavailable: number; flags: string[];
   /** Matching bars left out of every statistic because their exit bar (`horizon` bars later) is not complete yet. */
   exitPending: number;
+  /** Held-out split by sessions (docs/PATTERN.md#heldout): first ⌊0.7 N⌋ sessions vs the rest; null with fewer than 2 sessions. */
+  heldOut?: HeldOut | null;
   /** The same hits as hypothetical orders under `opts.costs` (docs/BACKTEST.md); null when the run had no cost settings. */
   costed?: CostedRun | null;
 };
@@ -108,14 +110,31 @@ export type RuleRunOptions = { direction: 1 | -1; horizon: number; minGap: numbe
   /** Currency per tick per contract/share (tick size × point value); null/absent when the point value is unknown. */
   tickValue?: number | null };
 /** periodUs: time bars' length (their intervals end at start + period); otherwise a bar ends where the next one starts. */
-type Ctx = { sessionOf: (startUs: number) => number; toTick?: (price: number) => number; tickSize?: number; signals?: { time: number; at?: number; kind: string; size: number; hist?: [number, number][]; histGap?: [number, number] }[]; resolveRule?: (id: string) => any; periodUs?: number;
+type Ctx = { sessionOf: (startUs: number) => number; toTick?: (price: number) => number; tickSize?: number; signals?: { time: number; at?: number; kind: string; size: number; side?: number; hist?: [number, number][]; histGap?: [number, number]; detail?: any }[]; resolveRule?: (id: string) => any; periodUs?: number;
   /** The trade tape (tape-input studies: VWAP rolling/anchored) and the exchange (anchor time zone). */
-  tape?: FrozenTape | null; exchange?: string | null };
+  tape?: FrozenTape | null; exchange?: string | null;
+  /** Step 7b inputs (docs/PATTERN.md): MBO book present, heat columns, option series, exchange calendar and instrument root, and why one is missing. */
+  mbo?: boolean; mboReason?: string; heat?: { columns: any[]; base: number } | null; heatReason?: string; optionSeries?: any; optionReason?: string; calendar?: any; root?: string | null };
 /** A copy of a tape's rows (what tape-input studies read). */
-export type FrozenTape = { length: number; time: Float64Array; tick: Int32Array; size: Int32Array; side: Int8Array; flags: Uint8Array };
-/** An independent copy of a tape's first `length` rows. */
+export type FrozenTape = { length: number; time: Float64Array; tick: Int32Array; size: Int32Array; side: Int8Array; flags: Uint8Array; lowerBound(t: number): number };
+/** An independent copy of a tape's first `length` rows (with the Tape's lowerBound: first row with time ≥ t). */
 export function freezeTape(t: { length: number; time: Float64Array; tick: Int32Array; size: Int32Array; side: Int8Array; flags: Uint8Array }): FrozenTape {
-  const n = t.length; return { length: n, time: t.time.slice(0, n), tick: t.tick.slice(0, n), size: t.size.slice(0, n), side: t.side.slice(0, n), flags: t.flags.slice(0, n) };
+  const n = t.length, time = t.time.slice(0, n);
+  return { length: n, time, tick: t.tick.slice(0, n), size: t.size.slice(0, n), side: t.side.slice(0, n), flags: t.flags.slice(0, n),
+    lowerBound(x: number) { let lo = 0, hi = n; while (lo < hi) { const m = (lo + hi) >> 1; if (time[m] < x) lo = m + 1; else hi = m; } return lo; } };
+}
+export const HELD_OUT_RULE = 'sessions in order: the first max(1, floor(0.7 × N)) in-sample, the rest held out (N ≥ 2)';
+export type HeldOut = { sessions: number; inSessions: number; fromUs: number; inSample: ScanResult; outSample: ScanResult; costedIn: CostedSummary | null; costedOut: CostedSummary | null };
+/**
+ * Held-out split by sessions (docs/PATTERN.md#heldout; DEFINITIONS F15.04): the complete bars' sessions in order; with N ≥ 2,
+ * the first max(1, ⌊0.7 N⌋) are in-sample and the rest held out. Returns the in/out session index of each bar, or null.
+ */
+export function heldOutSplit(complete: Bar[], sessionOf: (startUs: number) => unknown): { sessions: number; inSessions: number; fromUs: number; isOut: (barIndex: number) => boolean } | null {
+  const keys: unknown[] = [], first: number[] = [], of = new Array(complete.length);
+  complete.forEach((b, i) => { const k = sessionOf(b.start); if (!keys.length || keys[keys.length - 1] !== k) { keys.push(k); first.push(b.start); } of[i] = keys.length - 1; });
+  const N = keys.length; if (N < 2) return null;
+  const inN = Math.max(1, Math.floor(0.7 * N));
+  return { sessions: N, inSessions: inN, fromUs: first[inN], isOut: (i: number) => of[i] >= inN };
 }
 
 /**
@@ -129,7 +148,7 @@ export function runRule(rule: any, bars: Bar[], ctx: Ctx, o: RuleRunOptions): Ru
   const signals = (ctx.signals || []).slice().sort((a, b) => a.time - b.time);
   // Every complete bar has a known end: start + period for time bars, else the next bar's start (the forming bar is never evaluated).
   const barEnds = ctx.periodUs ? undefined : bars.slice(1, complete.length + 1).map(b => b.start);
-  const { values, warmup, deepDelta: dd } = evaluateRule(rule, complete, { ...ctx, signals, barEnds }) as { values: (boolean | null)[]; warmup: number; deepDelta?: { noDetail: number[]; unknownSide: number[] } };
+  const { values, warmup, deepDelta: dd, notes } = evaluateRule(rule, complete, { ...ctx, signals, barEnds }) as { values: (boolean | null)[]; warmup: number; deepDelta?: { noDetail: number[]; unknownSide: number[] }; notes?: string[] };
   const hitIdx = ruleHits(rule, values, Math.max(1, o.minGap));
   const lastComplete = complete.length - 1, d = o.direction, hits: Hit[] = [];
   let exitPending = 0;
@@ -159,6 +178,7 @@ export function runRule(rule: any, bars: Bar[], ctx: Ctx, o: RuleRunOptions): Ru
     else if (dd.noDetail.length) flags.push(dd.noDetail.length + ' bar(s) have no trade-by-trade detail for a Deep Delta input (history bars; classic volume uses the source\'s buy/sell volume where given, without the running high/low): unavailable there, not zero.');
     if (dd.unknownSide.length) flags.push(dd.unknownSide.length + ' bar(s) hold executions of unknown aggressor side in a Deep Delta input: they are counted in its "unknown side" output, never in its delta, buy or sell.');
   }
+  for (const note of notes || []) flags.push(/^unavailable/.test(note) ? 'An input is ' + note + ': it is unknown on every bar (not zero).' : note);
   if (unavailable) flags.push(unavailable + ' bar(s) after warm-up could not be evaluated (an input was unavailable).');
   const corrected = complete.filter(b => b.corrected > 0).length, uncertain = complete.filter(b => b.uncertain).length, late = complete.filter(b => b.late > 0).length;
   if (corrected) flags.push(corrected + ' bar(s) contain trades cancelled or corrected by the source; values use the corrections known when the bars were built (a correction received later revises a bar after it completed).');
@@ -171,7 +191,16 @@ export function runRule(rule: any, bars: Bar[], ctx: Ctx, o: RuleRunOptions): Ru
   }
   if (rule.trigger !== 'edge') flags.push('Trigger: every matching bar (with the minimum gap); overlapping hits share price paths.');
   const costed = o.costs ? simulateCosts(complete, hits, o, normalizeCosts(o.costs) as Costs, o.tickValue ?? null, ctx.sessionOf) : null;
-  return { all: stats(hits), inSample: inS, outSample: outS, splitUs: split, bars: complete.length, evaluated: Math.max(0, complete.length - warmup), warmup, unavailable, flags, exitPending, ...(costed ? { costed } : {}) };
+  // Held-out split by sessions (always computed beside the optional date split).
+  const ho = heldOutSplit(complete, ctx.sessionOf);
+  let heldOut: HeldOut | null = null;
+  if (ho) {
+    const outH = hits.filter(h => ho.isOut(h.index)), inH = hits.filter(h => !ho.isOut(h.index));
+    heldOut = { sessions: ho.sessions, inSessions: ho.inSessions, fromUs: ho.fromUs, inSample: stats(inH), outSample: stats(outH),
+      costedIn: costed ? costedSummary(costed.hits.filter(c => !ho.isOut(c.index)), costed.tickValue) : null, costedOut: costed ? costedSummary(costed.hits.filter(c => ho.isOut(c.index)), costed.tickValue) : null };
+    if (outH.length < 30) flags.push('Held-out sessions (last ' + (ho.sessions - ho.inSessions) + ' of ' + ho.sessions + ') have ' + outH.length + ' hit(s): fewer than 30, so their statistics are not reliable.');
+  } else flags.push('Held-out split: the run covers ' + (complete.length ? 'one session' : 'no session') + ' (needs at least 2).');
+  return { all: stats(hits), inSample: inS, outSample: outS, splitUs: split, bars: complete.length, evaluated: Math.max(0, complete.length - warmup), warmup, unavailable, flags, exitPending, heldOut, ...(costed ? { costed } : {}) };
 }
 
 // ---- simulated costs (docs/BACKTEST.md; F15.05 / E13) ----------------------------------------------
@@ -257,10 +286,7 @@ export function simulateCosts(complete: Bar[], hits: Hit[], o: { direction: 1 | 
     const ret = known ? Number((gross! - (feeTicks ?? 0)).toFixed(6)) : 0;
     out.push({ index: i, time: h.time, entry: h.entry, exit: h.exit, ret, mfe, mae, status, reason, quantity: Q, filled, fills, entryFill, exitFill, grossTicks: gross, fees, value, uncertain });
   }
-  const summary = (xs: CostedHit[]): CostedSummary => {
-    const done = xs.filter(x => x.status === 'filled' || x.status === 'partial');
-    return { ...stats(done), units: done.reduce((a, x) => a + x.filled, 0), totalValue: tickValue == null ? null : cents(done.reduce((a, x) => a + (x.value ?? 0), 0)), totalFees: tickValue == null ? null : cents(done.reduce((a, x) => a + (x.fees ?? 0), 0)) };
-  };
+  const summary = (xs: CostedHit[]) => costedSummary(xs, tickValue);
   const split = o.splitUs ?? null;
   const n = (f: (x: CostedHit) => boolean) => out.filter(f).length;
   const counts = { filled: n(x => x.status === 'filled'), partial: n(x => x.status === 'partial'), unfilled: n(x => x.status === 'unfilled'), unknown: n(x => x.status === 'unknown'),
@@ -273,6 +299,11 @@ export function simulateCosts(complete: Bar[], hits: Hit[], o: { direction: 1 | 
   if (tickValue == null) flags.push('The contract value is unknown: fees cannot be applied; costed ticks are after slippage only and values are empty.');
   const unc = n(x => x.uncertain); if (unc) flags.push(unc + ' costed hit(s) filled in a bar holding a trade whose correction could not be applied: those fills may be wrong.');
   return { costs: { ...c }, tickValue, hits: out, all: summary(out), inSample: split == null ? null : summary(out.filter(x => x.time < split)), outSample: split == null ? null : summary(out.filter(x => x.time >= split)), counts, flags };
+}
+/** Costed statistics of some hits: filled and partial hits only, ticks per unit filled, value and fees in currency. */
+export function costedSummary(xs: CostedHit[], tickValue: number | null): CostedSummary {
+  const done = xs.filter(x => x.status === 'filled' || x.status === 'partial');
+  return { ...stats(done), units: done.reduce((a, x) => a + x.filled, 0), totalValue: tickValue == null ? null : cents(done.reduce((a, x) => a + (x.value ?? 0), 0)), totalFees: tickValue == null ? null : cents(done.reduce((a, x) => a + (x.fees ?? 0), 0)) };
 }
 /** One line naming the cost settings a result used. */
 export function describeCosts(c: Costs, currency: string | null) {
@@ -334,7 +365,9 @@ export function ruleReport(rule: any, run: RuleRun, o: RuleRunOptions, meta: Rep
     settings: { direction: o.direction > 0 ? 'long' : 'short', exitAfterBars: o.horizon, minGapBars: o.minGap, trigger: rule.trigger || 'every', outOfSampleFrom: run.splitUs == null ? null : new Date(run.splitUs / 1000).toISOString() },
     instrument: { tickSize: meta.tickSize, pointValue: meta.pointValue, currency: meta.currency, exchangeTimeZone: zone },
     coverage: { completeBars: run.bars, evaluated: run.evaluated, warmup: run.warmup, unavailable: run.unavailable, exitPending: run.exitPending },
-    results: { all: summary(run.all), inSample: summary(run.inSample), outOfSample: summary(run.outSample) }, flags: run.flags,
+    results: { all: summary(run.all), inSample: summary(run.inSample), outOfSample: summary(run.outSample),
+      // Held-out split by sessions (docs/PATTERN.md#heldout): additive field; null with fewer than 2 sessions.
+      heldOut: run.heldOut ? { rule: HELD_OUT_RULE, sessions: run.heldOut.sessions, inSessions: run.heldOut.inSessions, heldOutFrom: new Date(run.heldOut.fromUs / 1000).toISOString(), inSample: summary(run.heldOut.inSample), heldOut: summary(run.heldOut.outSample) } : null }, flags: run.flags,
     hits: run.all.hits.map(h => ({ time: new Date(h.time / 1000).toISOString(), timeExchange: local(h.time), sample: sample(h.time), entry: price(h.entry), exit: price(h.exit), ticks: h.ret, value: value(h.ret), mfeTicks: h.mfe, maeTicks: h.mae })),
   };
   const cs = run.costed || null, cur = meta.currency ? '_' + meta.currency : '';
@@ -343,7 +376,8 @@ export function ruleReport(rule: any, run: RuleRun, o: RuleRunOptions, meta: Rep
     const csum = (r: CostedSummary | null) => r && { ...summary(r), units: r.units, totalValue: r.totalValue, totalFees: r.totalFees };
     json.settings.costs = { version: cs.costs.version, quantity: cs.costs.quantity, feePerUnit: cs.costs.feePerUnit, feeBasis: 'per side', slippageTicks: cs.costs.slippageTicks, slippageBasis: 'per fill', fill: cs.costs.fill, delayBars: cs.costs.delayBars };
     json.instrument.tickValue = cs.tickValue;
-    json.costed = { all: csum(cs.all), inSample: csum(cs.inSample), outOfSample: csum(cs.outSample), counts: cs.counts, units: cs.all.units, totalValue: cs.all.totalValue, totalFees: cs.all.totalFees, flags: cs.flags };
+    json.costed = { all: csum(cs.all), inSample: csum(cs.inSample), outOfSample: csum(cs.outSample), counts: cs.counts, units: cs.all.units, totalValue: cs.all.totalValue, totalFees: cs.all.totalFees, flags: cs.flags,
+      heldOut: run.heldOut ? { inSample: csum(run.heldOut.costedIn), heldOut: csum(run.heldOut.costedOut) } : null };
     json.hits.forEach((x: any, k: number) => { const c = cs.hits[k]; x.costed = costedHitJson(c, price, meta.barTimes); });
   }
   const head = ['time_utc', 'time_exchange', 'sample', 'entry', 'exit', 'ticks', 'value_per_contract' + cur, 'mfe_ticks', 'mae_ticks'];
@@ -421,8 +455,15 @@ export function captureRun(a: { rule: any; resolveRule: (id: string) => any; rul
   const tickSize = inst.tickSize;
   // A rule that reads the trade tape (rolling/anchored VWAP) gets its own copy, taken now with the bars.
   let readsTape = validateRule(rule, a.resolveRule).needs.has('tape'); for (const id of Object.keys(refs)) if (validateRule(refs[id], a.resolveRule).needs.has('tape')) readsTape = true;
-  const ctx: Ctx = { sessionOf: a.ctx.sessionOf, periodUs: a.ctx.periodUs, signals: structuredClone(a.ctx.signals || []), toTick: (p: number) => Math.round(p / tickSize), tickSize, resolveRule: (id: string) => refs[id] || null,
-    tape: readsTape && a.ctx.tape ? freezeTape(a.ctx.tape) : null, exchange: a.ctx.exchange ?? inst.exchange ?? null };
+  const needs = new Set<string>(); for (const r of [rule, ...Object.values(refs)]) for (const x of validateRule(r, a.resolveRule).needs) needs.add(x);
+  const c = a.ctx;
+  const ctx: Ctx = { sessionOf: c.sessionOf, periodUs: c.periodUs, signals: structuredClone(c.signals || []), toTick: (p: number) => Math.round(p / tickSize), tickSize, resolveRule: (id: string) => refs[id] || null,
+    tape: readsTape && c.tape ? freezeTape(c.tape) : null, exchange: c.exchange ?? inst.exchange ?? null,
+    // Step 7b inputs, captured now (heat columns are never changed once sampled: the list is copied, not the columns).
+    mbo: Boolean(c.mbo), ...(c.mboReason ? { mboReason: c.mboReason } : {}),
+    heat: needs.has('heat') && c.heat ? { columns: c.heat.columns.slice(), base: c.heat.base } : null, ...(c.heatReason ? { heatReason: c.heatReason } : {}),
+    optionSeries: needs.has('options') && c.optionSeries ? structuredClone(c.optionSeries) : null, ...(c.optionReason ? { optionReason: c.optionReason } : {}),
+    calendar: c.calendar, root: c.root ?? (a.inst.root || null) };
   return { rule, refs, ruleName: a.ruleName, ruleId: a.ruleId, revision: a.revision, market: a.market, inst, spec: a.spec, opts: { ...a.opts, ...(a.opts.costs ? { costs: { ...a.opts.costs } } : {}) }, ctx, historyDays: a.historyDays ?? null,
     replayAt: a.replayAt ? { lines: a.replayAt.lines, clockUs: a.replayAt.clockUs } : null };
 }

@@ -7,6 +7,7 @@ import { FLAG, type Tape } from '../core/tape.mjs';
 // Shared with the desk server (pattern alerts) so a rule gives the same answer in both places.
 import { sma, ema, vwap, cvd, unfinished } from '../core/indicators.mjs';
 import { finishProfile as finishProfileCore } from '../core/profile.mjs';
+import { barStats as coreBarStats } from '../core/barcalc.mjs';
 // vwap: session VWAP and standard-deviation bands from footprint volume-at-price (exact at the
 // trade level, because every trade's price and size is in the footprint); resets when a bar
 // starts a new session (sessionOf changes).
@@ -115,28 +116,7 @@ export type Stat = { volume: number; buy: number | null; sell: number | null; un
  * reset it) or the last print at it ('last'). COT % = COT ÷ the volume of those prints × 100. Cancelled prints are skipped.
  */
 export function barStats(bar: Bar, tape?: Tape, o: { cotFrom?: 'first' | 'last' } = {}): Stat {
-  const sides = !bar.noAggressor, ratio = (a: number | null, b: number | null) => a === null || b === null || !(b > 0) ? null : a / b;
-  let cotHigh: number | null = null, cotLow: number | null = null, cotHighPct: number | null = null, cotLowPct: number | null = null;
-  if (tape && !bar.history && bar.first >= 0 && bar.last >= bar.first) {
-    const end = Math.min(bar.last, tape.length - 1), last = o.cotFrom === 'last';
-    let hiAt = -1, loAt = -1;
-    for (let i = bar.first; i <= end; i++) {
-      if (tape.flags[i] & FLAG.CANCELLED) continue;
-      if (hiAt < 0 || tape.tick[i] > tape.tick[hiAt] || (last && tape.tick[i] === tape.tick[hiAt])) hiAt = i;
-      if (loAt < 0 || tape.tick[i] < tape.tick[loAt] || (last && tape.tick[i] === tape.tick[loAt])) loAt = i;
-    }
-    if (hiAt >= 0) {
-      const cot = (from: number) => { let d = 0, v = 0; for (let i = from; i <= end; i++) { if (tape.flags[i] & FLAG.CANCELLED) continue; d += tape.side[i] * tape.size[i]; v += tape.size[i]; } return [d, v] as const; };
-      const [dh, vh] = cot(hiAt), [dl, vl] = cot(loAt);
-      cotHigh = dh; cotLow = dl; cotHighPct = vh > 0 ? dh / vh * 100 : null; cotLowPct = vl > 0 ? dl / vl * 100 : null;
-    }
-  }
-  const buy = sides ? bar.buy : null, sell = sides ? bar.sell : null, delta = sides ? bar.delta : null;
-  const orders = bar.history || bar.first < 0 ? null : bar.orders, duration = bar.trades > 0 ? (bar.end - bar.start) / 1e6 : null;
-  const path = !bar.history && sides && bar.trades > 0; // the running delta after each print is known
-  return { volume: bar.volume, buy, sell, unknown: sides ? bar.volume - bar.buy - bar.sell : null, delta, deltaPct: delta === null || !(bar.volume > 0) ? null : delta / bar.volume * 100,
-    trades: bar.trades, orders, duration, volRate: ratio(bar.volume, duration), tradeRate: ratio(bar.trades, duration), avgTrade: ratio(bar.volume, bar.trades), avgOrder: ratio(bar.volume, orders),
-    buySell: ratio(buy, sell), maxDelta: path && bar.deltaMax !== -Infinity ? bar.deltaMax : null, minDelta: path && bar.deltaMin !== Infinity ? bar.deltaMin : null, cotHigh, cotLow, cotHighPct, cotLowPct };
+  return coreBarStats(bar, tape, o) as Stat; // one implementation (core/barcalc.mjs), shared with Pattern Builder rules and alerts
 }
 export type SessionStat = { volume: number; delta: number | null; partial: boolean; uncertain: boolean };
 /**

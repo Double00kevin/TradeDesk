@@ -24,10 +24,12 @@ const KIND_FIELDS: Record<string, Field[]> = {
 };
 const DEFAULTS: Record<string, any> = { price: { direction: 'cross' }, bigTrade: { size: 100, side: 'any' }, signal: { signal: 'any', minSize: 0 }, delta: { windowSec: 60, threshold: 500, direction: 'either' }, volume: { windowSec: 60, threshold: 2000 }, imbalance: { seconds: 60, ratio: 3, minVolume: 5, stack: 3, side: 'any' } };
 
+/** A pattern / study alert's bars: '60s' (time) or '500T' / '2000V' / '8R' / '300Δ' (count bars, step 7b). */
+const barsText = (p: any) => p.bars ? p.bars.n + ({ tick: 'T', volume: 'V', range: 'R', delta: 'Δ' } as Record<string, string>)[p.bars.kind] : p.seconds + 's';
 export function describeRule(r: AlertRule, patterns: any[] = []) {
   const p = r.params;
   switch (r.kind) {
-    case 'pattern': { const e = patterns.find(x => x.id === p.ruleId); return (e ? '"' + e.name + '"' : 'missing rule ' + p.ruleId) + ' on ' + p.seconds + 's bars'; }
+    case 'pattern': { const e = patterns.find(x => x.id === p.ruleId); return (e ? '"' + e.name + '"' : 'missing rule ' + p.ruleId) + ' on ' + barsText(p) + ' bars' + (p.intrabar ? ' (+ intrabar, provisional)' : ''); }
     case 'price': return (p.direction === 'above' ? 'Up through ' : p.direction === 'below' ? 'Down through ' : 'Crosses ') + p.price;
     case 'bigTrade': return (p.side === 'any' ? '' : p.side + ' ') + 'order ≥ ' + p.size;
     case 'signal': return (p.signal === 'any' ? 'any signal' : p.signal) + (p.minSize ? ' ≥ ' + p.minSize : '');
@@ -35,7 +37,7 @@ export function describeRule(r: AlertRule, patterns: any[] = []) {
     case 'volume': return 'volume ≥ ' + p.threshold + ' in ' + p.windowSec + 's';
     case 'imbalance': return p.stack + ' stacked ' + (p.side === 'any' ? '' : p.side + ' ') + p.ratio + ':1 in ' + p.seconds + 's bars';
     case 'drawing': { const k = shapeKind(p.shape) as string; return (p.label || p.shape) + ': ' + ((DRAWING_CONDITIONS as any)[k]?.[p.condition] || p.condition).toLowerCase() + (p.rearmTicks ? ' · re-arm ' + p.rearmTicks + 't' : ''); }
-    case 'study': return (p.label || p.study) + ' · ' + (p.subject === 'value' ? 'value ' : 'close ') + ((STUDY_CONDITIONS as any)[p.condition] || p.condition).toLowerCase() + (p.subject === 'value' ? ' ' + p.value : '') + ' · ' + p.seconds + 's bars';
+    case 'study': return (p.label || p.study) + (p.prov ? ' (provisional values)' : '') + ' · ' + (p.subject === 'value' ? 'value ' : 'close ') + ((STUDY_CONDITIONS as any)[p.condition] || p.condition).toLowerCase() + (p.subject === 'value' ? ' ' + p.value : '') + ' · ' + barsText(p) + ' bars' + (p.intrabar ? ' (+ intrabar, provisional)' : '');
   }
   return r.kind;
 }
@@ -71,8 +73,9 @@ export async function editAlert(ctx: DeskContext, doc: Document, kind: string, r
     if (!ctx.stores.patterns.length) await ctx.stores.loadPatterns();
     if (!ctx.stores.patterns.length) { toast('Save a rule in the Pattern Builder first.', 'warn', doc); return; }
     KIND_FIELDS.pattern = [{ key: 'ruleId', label: 'Saved rule', type: 'select', options: ctx.stores.patterns.map((e: any) => [e.id, e.name + ' (rev ' + e.revision + ')'] as [string, string]) },
-      { key: 'seconds', label: 'Bar period (seconds, completed bars only)', type: 'number', min: 10, max: 86400, step: 1 }];
-    DEFAULTS.pattern = { ruleId: ctx.stores.patterns[0].id, seconds: 300 };
+      { key: 'seconds', label: 'Bar period (seconds, completed bars only)', type: 'number', min: 10, max: 86400, step: 1 },
+      { key: 'intrabar', label: 'Also intrabar: the first true in the forming bar, once per bar (labelled provisional)', type: 'toggle' }];
+    DEFAULTS.pattern = { ruleId: ctx.stores.patterns[0].id, seconds: 300, intrabar: false };
   }
   const values: any = { market: chosen, ...DEFAULTS[kind], ...(rule?.params || {}), repeat: rule?.repeat || 'cooldown', cooldownSec: rule?.cooldownSec ?? 60, note: rule?.note || '' };
   if (kind === 'price' && values.price == null) { const s = ctx.stores.stores.get(chosen); if (s?.last != null) values.price = Number((s.last * s.inst.tickSize).toFixed(s.inst.priceDecimals)); }
@@ -81,6 +84,7 @@ export async function editAlert(ctx: DeskContext, doc: Document, kind: string, r
     { key: 'cooldownSec', label: 'Cooldown (seconds)', type: 'number', min: 0, max: 86400, step: 1 }, { key: 'note', label: 'Note (shown with the alert)', type: 'text' }], values, doc);
   if (await dialog((rule ? 'Edit' : 'New') + ' alert — ' + KIND_LABEL[kind], f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
   const v = f.get(); const params: any = {}; for (const fld of KIND_FIELDS[kind]) params[fld.key] = v[fld.key];
+  if (kind === 'pattern' && rule?.params?.bars) { params.bars = rule.params.bars; delete params.seconds; } // count bars (made in the Pattern Builder) are kept as they were
   try { await ctx.conn.request('alert-save', { rule: { id: rule?.id, market: v.market, kind, params, enabled: rule?.enabled ?? true, repeat: v.repeat, cooldownSec: v.cooldownSec, note: v.note, created: rule?.created } }); ensureNotify(); }
   catch (e) { toast((e as Error).message, 'error', doc); }
 }

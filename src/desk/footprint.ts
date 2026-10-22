@@ -11,8 +11,9 @@
 //  * Bar POC: the desk's one rule (studies.ts finishProfile): most volume, ties → the lower row.
 
 import type { Bar } from './bars';
-import { FLAG, type Tape } from '../core/tape.mjs';
-import { imbalances, aggressiveOrders } from '../core/orderflow.mjs';
+import { type Tape } from '../core/tape.mjs';
+import { imbalances } from '../core/orderflow.mjs';
+import { footprintCells as coreFootprintCells } from '../core/barcalc.mjs';
 import { formatVolume } from '../core/instrument.mjs';
 import { finishProfile } from './studies';
 
@@ -62,39 +63,9 @@ export type FootprintCells = {
   /** Unfiltered: contracts the source located at a price (less than the volume on an incomplete history footprint). */
   priced: number;
 };
-const rowOf = (t: number, n: number) => Math.floor(t / n) * n;
-const addTo = (rows: Map<number, FpRow>, key: number, size: number, side: number) => {
-  let r = rows.get(key); if (!r) rows.set(key, r = [0, 0, 0]);
-  if (side > 0) r[1] += size; else if (side < 0) r[0] += size; else r[2] += size;
-};
-
-/** The cells of one bar for row size n and the size filter (rules in the header). */
+/** The cells of one bar for row size n and the size filter (rules in the header; one implementation in core/barcalc.mjs, shared with Pattern Builder rules and alerts). */
 export function footprintCells(bar: Bar, rowTicks: number, o: { minSize?: number; unit?: 'print' | 'order'; tape?: Tape | null } = {}): FootprintCells {
-  const n = Math.max(1, Math.floor(rowTicks)), rows = new Map<number, FpRow>(), min = o.minSize ?? 0;
-  if (!(min > 0)) {
-    let priced = 0;
-    for (const [t, r] of bar.fp) { const key = rowOf(t, n); let row = rows.get(key); if (!row) rows.set(key, row = [0, 0, 0]); row[0] += r[0]; row[1] += r[1]; row[2] += r[2]; priced += r[0] + r[1] + r[2]; }
-    return { rows, filter: 'off', shown: { volume: priced, units: bar.trades }, total: { volume: bar.volume, units: bar.trades }, priced };
-  }
-  const tape = o.tape;
-  if (bar.history || bar.first < 0 || !tape) return { rows, filter: 'unavailable', shown: { volume: 0, units: 0 }, total: { volume: bar.volume, units: null }, priced: 0 };
-  let shownVol = 0, shownUnits = 0, units = 0, priced = 0;
-  const end = Math.min(bar.last, tape.length - 1);
-  if (o.unit === 'order') {
-    let from = bar.first;
-    aggressiveOrders(tape, bar.first, end + 1, (_time: number, _side: number, size: number, _prints: number, _lo: number, _hi: number, _last: number, j: number) => {
-      units++; priced += size;
-      if (size >= min) { shownUnits++; for (let i = from; i < j; i++) if (!(tape.flags[i] & FLAG.CANCELLED)) { addTo(rows, rowOf(tape.tick[i], n), tape.size[i], tape.side[i]); shownVol += tape.size[i]; } }
-      from = j;
-    });
-  } else {
-    for (let i = bar.first; i <= end; i++) {
-      if (tape.flags[i] & FLAG.CANCELLED) continue;
-      const size = tape.size[i]; units++; priced += size;
-      if (size >= min) { shownUnits++; shownVol += size; addTo(rows, rowOf(tape.tick[i], n), size, tape.side[i]); }
-    }
-  }
-  return { rows, filter: 'applied', shown: { volume: shownVol, units: shownUnits }, total: { volume: bar.volume, units }, priced };
+  return coreFootprintCells(bar, rowTicks, o) as FootprintCells;
 }
 
 /** Imbalances on the drawn rows with the chosen comparison, zero policy and stacking (docs/STUDIES.md#footprint). */

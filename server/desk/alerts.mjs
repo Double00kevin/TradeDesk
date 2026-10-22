@@ -19,7 +19,14 @@
 //              line or region (src/core/conditions.mjs DrawingWatch), print by print.
 //   study      { study, p, out, subject, condition, value, upper, lower, seconds }  a study-library
 //              study condition on completed `seconds` time bars (conditions.mjs studyAlertRule → the
-//              same evaluation as a pattern alert).
+//              same evaluation as a pattern alert). Step 7b: also TradeDesk's own studies, the option panes
+//              (study 'opt:volume' | 'opt:oi' | 'opt:summary' | 'opt:gex', value comparisons) and `prov` (read
+//              provisional outputs, docs/PATTERN.md#confirmation).
+// Pattern and study alerts (step 7b, docs/PATTERN.md#alerts): `bars: { kind: tick|volume|range|delta, n }` instead of
+// `seconds` (server count bars, the chart's rules; complete when the next bar has started), and `intrabar: true` (fires once
+// per bar on the forming bar, labelled PROVISIONAL; that bar never fires again at completion). Rules are evaluated with the
+// checked-in exchange calendar (sessions, windows) and the market's tape, signals, MBO state, heat columns and, through the
+// `optionSeries` hook, the gamma service's option series.
 // Debounce, re-arm and replay (docs/STUDIES.md#alert-conditions): `repeat` once | cooldown; the
 // cooldown counts replay time on replay markets and wall time live. Replay markets carry alerts only
 // by explicit opt-in (rule.replay, set when the alert is made on a replay chart); data applied by a
@@ -30,16 +37,52 @@ import { join } from 'node:path';
 import { imbalances, aggressiveOrders } from '../../src/core/orderflow.mjs';
 import { formatTick, toTick } from '../../src/core/instrument.mjs';
 import { TimeBarBuilder } from '../../src/core/timebars.mjs';
-import { evaluateRule, ruleHits } from '../../src/core/pattern.mjs';
-import { segmentStart } from '../../src/core/session.mjs';
+import { createRequire } from 'node:module';
+import { evaluateRule, ruleHits, validateRule } from '../../src/core/pattern.mjs';
+import { segmentStart, plainSessionStart } from '../../src/core/session.mjs';
 import { DrawingWatch, DRAWING_CONDITIONS, shapeKind, STUDY_CONDITIONS, studyAlertRule } from '../../src/core/conditions.mjs';
-import { STUDYLIB, checkStudyParams } from '../../src/core/studylib.mjs';
+import { studyDef, checkStudyParams } from '../../src/core/studylib.mjs';
 import { FLAG } from '../../src/core/tape.mjs';
+import { CountBarBuilder, readCountSpec, countSpecText } from '../../src/core/countbars.mjs';
+import { Calendar } from '../../src/core/calendar.mjs';
+import { LiqSteps, OPT_REPLAY_REASON } from '../../src/core/rule-inputs.mjs';
 
 export const ALERT_KINDS = ['price', 'bigTrade', 'signal', 'delta', 'volume', 'imbalance', 'pattern', 'drawing', 'study'];
 /** Bar values a study alert's input may read (the server's time bars carry these). */
 const STUDY_SOURCES = ['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4', 'volume', 'delta', 'trades', 'orders'];
 const ID = /^[A-Za-z0-9_-]{1,40}$/;
+/** Option panes a study alert can read (value comparisons): pane → its outputs (rule-inputs OPT_OUTPUTS). */
+export const OPTION_ALERT_STUDIES = { 'opt:volume': { label: 'Call/Put Volume', outputs: [['callVolume', 'Call volume'], ['putVolume', 'Put volume']] }, 'opt:oi': { label: 'Call/Put OI (RT)', outputs: [['callOi', 'Call open interest'], ['putOi', 'Put open interest']] },
+  'opt:summary': { label: 'Option Summary (classic)', outputs: [['summary', 'Net ÷ gross classic GEX']] }, 'opt:gex': { label: 'Summary GEX history (classic)', outputs: [['gex', 'Net classic GEX ($ per 1 %)']] } };
+export const OPTION_HOOK_REASON = 'option inputs need the gamma service\'s option series, which is not connected to the alert engine on this desk';
+/** The bars of a pattern or study alert: `seconds` (time bars) or `bars` { kind, n } (count bars). Throws with the reason. */
+function readAlertBars(p, what) {
+  if (p.bars !== undefined && p.bars !== null) return { bars: readCountSpec(p.bars) };
+  const seconds = Number(p.seconds);
+  if (!Number.isInteger(seconds) || seconds < 10 || seconds > 86400) throw Error(what + ' bars must be whole seconds from 10 to 86400 (or tick, volume, range or delta bars)');
+  return { seconds };
+}
+/** Words for an alert's bars: "60s" or "500T". */
+export const alertBarsText = p => p.bars ? countSpecText(p.bars) : p.seconds + 's';
+/**
+ * The Pattern Builder rule of a study alert (conditions.mjs studyAlertRule), with option panes read as option parts and the
+ * provisional choice applied to the study's parts (docs/PATTERN.md#confirmation).
+ */
+export function studyAlertPattern(p) {
+  const rule = studyAlertRule(p), walk = n => {
+    if (!n || typeof n !== 'object') return n;
+    if (n.k === 'study' && n.s === p.study) return p.study.startsWith('opt:') ? { k: 'opt', f: n.out, off: n.off || 0 } : { ...n, ...(p.prov ? { prov: true } : {}) };
+    const out = { ...n }; if (Array.isArray(n.args)) out.args = n.args.map(walk); for (const k of ['a', 'b', 'in']) if (n[k]) out[k] = walk(n[k]);
+    return out;
+  };
+  return { ...rule, expr: walk(rule.expr) };
+}
+/** The checked-in exchange calendar (data/calendar; sessions step 10b), loaded once — never installed into session.mjs (replay state). */
+let deskCalendar;
+export function serverCalendar() {
+  if (deskCalendar === undefined) { try { deskCalendar = new Calendar(createRequire(import.meta.url)('../../data/calendar/exchange-calendar.v1.json')); } catch (e) { console.warn('exchange calendar not loaded for alerts:', e.message); deskCalendar = null; } }
+  return deskCalendar;
+}
 
 /** Validate and normalise a rule from a client. Throws with a readable message. */
 export function normaliseRule(input) {
@@ -59,9 +102,7 @@ export function normaliseRule(input) {
     case 'imbalance': params = { seconds: num(p.seconds ?? 60, 'Bar seconds', 1), ratio: num(p.ratio ?? 3, 'Ratio', 1), minVolume: num(p.minVolume ?? 5, 'Minimum volume', 0), stack: Math.round(num(p.stack ?? 3, 'Stack', 1)), side: ['any', 'buy', 'sell'].includes(p.side) ? p.side : 'any' }; break;
     case 'pattern': {
       if (typeof p.ruleId !== 'string' || !ID.test(p.ruleId)) throw Error('Choose a saved pattern rule');
-      const seconds = Number(p.seconds);
-      if (!Number.isInteger(seconds) || seconds < 10 || seconds > 86400) throw Error('Pattern bars must be whole seconds from 10 to 86400');
-      params = { ruleId: p.ruleId, seconds }; break;
+      params = { ruleId: p.ruleId, ...readAlertBars(p, 'Pattern'), ...(p.intrabar === true ? { intrabar: true } : {}) }; break;
     }
     case 'drawing': {
       const kind = shapeKind(p.shape); if (!kind) throw Error('This drawing cannot carry an alert (lines, rays, rectangles, channels and vertical lines can)');
@@ -74,18 +115,23 @@ export function normaliseRule(input) {
       break;
     }
     case 'study': {
-      const def = STUDYLIB[p.study]; if (!def) throw Error('Unknown study ' + p.study);
+      const opt = typeof p.study === 'string' && Object.prototype.hasOwnProperty.call(OPTION_ALERT_STUDIES, p.study);
+      const def = opt ? OPTION_ALERT_STUDIES[p.study] : studyDef(p.study); if (!def) throw Error('Unknown study ' + p.study);
       const sp = p.p && typeof p.p === 'object' ? { ...p.p } : {}, src = sp.src; delete sp.src;
-      const errs = checkStudyParams(p.study, sp); if (errs.length) throw Error(def.label + ': ' + errs.join('; '));
+      if (opt && Object.keys(sp).length) throw Error(def.label + ' has no settings');
+      const errs = opt ? [] : checkStudyParams(p.study, sp); if (errs.length) throw Error(def.label + ': ' + errs.join('; '));
       if (src !== undefined && (def.input !== 'series' || !STUDY_SOURCES.includes(src))) throw Error('Study input must be a bar value (' + STUDY_SOURCES.join(', ') + '); a study of another chart study cannot be an alert');
       const outs = def.outputs.map(o => o[0]), out = p.out ?? outs[0];
       if (!outs.includes(out)) throw Error('Output must be one of ' + outs.join(', '));
       if (!Object.prototype.hasOwnProperty.call(STUDY_CONDITIONS, p.condition)) throw Error('Condition must be one of ' + Object.keys(STUDY_CONDITIONS).join(', '));
       const subject = p.subject === 'value' ? 'value' : 'price';
+      if (opt && subject !== 'value') throw Error(def.label + ' is not a price: compare its value with a threshold');
       if ((p.condition === 'inside' || p.condition === 'outside') && (subject !== 'price' || !outs.includes(p.upper) || !outs.includes(p.lower))) throw Error('Inside / outside need the band\'s upper and lower outputs (price against the band)');
-      const seconds = Number(p.seconds);
-      if (!Number.isInteger(seconds) || seconds < 10 || seconds > 86400) throw Error('Study bars must be whole seconds from 10 to 86400');
-      params = { study: p.study, p: src !== undefined ? { ...sp, src } : sp, out, subject, condition: p.condition, value: subject === 'value' ? num(p.value ?? 0, 'Threshold', -1e12) : 0, upper: p.upper ?? null, lower: p.lower ?? null, seconds, label: String(p.label || '').slice(0, 80) };
+      if (opt && replay) throw Error(OPT_REPLAY_REASON);
+      params = { study: p.study, p: src !== undefined ? { ...sp, src } : sp, out, subject, condition: p.condition, value: subject === 'value' ? num(p.value ?? 0, 'Threshold', -1e12) : 0, upper: p.upper ?? null, lower: p.lower ?? null, ...readAlertBars(p, 'Study'), label: String(p.label || '').slice(0, 80),
+        ...(p.prov === true ? { prov: true } : {}), ...(p.intrabar === true ? { intrabar: true } : {}) };
+      // The rule it evaluates must be valid (e.g. a provisional output needs the provisional choice).
+      const check = validateRule(studyAlertPattern(params)); if (!check.ok) throw Error(check.errors.map(e => e.message).join('; '));
       break;
     }
   }
@@ -114,9 +160,15 @@ export async function readLogTail(path, count = 300, maxBytes = 512 * 1024) {
 }
 
 export class AlertEngine {
-  /** patterns: the saved-rule store ({ get(id), ruleOf(id) }) used by pattern alerts. */
-  constructor(runtime, { onFire = () => {}, onChange = () => {}, patterns = null, replayGate = () => null } = {}) {
+  /**
+   * patterns: the saved-rule store ({ get(id), ruleOf(id) }) used by pattern alerts. optionSeries(marketId): the gamma
+   * service's option series for a market (its result's `series`), or null; absent → option inputs are refused. calendar:
+   * an exchange Calendar for rule sessions and windows (default the checked-in one; null: the weekday session table).
+   */
+  constructor(runtime, { onFire = () => {}, onChange = () => {}, patterns = null, replayGate = () => null, optionSeries = null, calendar } = {}) {
     this.patterns = patterns; this.replayGate = replayGate; // replayGate(marketId) → { playing, epoch } for a replay market
+    this.optionSeries = typeof optionSeries === 'function' ? optionSeries : null; this.calendar = calendar === undefined ? serverCalendar() : calendar;
+    this.warned = new Set(); // rules whose inputs were reported unavailable (once each)
     this.path = join(runtime, 'desk', 'alerts.json'); this.logPath = join(runtime, 'desk', 'alerts-log.ndjson');
     this.rules = []; this.state = new Map(); this.log = []; this.onFire = onFire; this.onChange = onChange; this.seq = 0;
     this.pending = new Set(); // background writes started by evaluate(): alert-log appends, once-rule saves
@@ -138,6 +190,12 @@ export class AlertEngine {
   async upsert(input) {
     const rule = normaliseRule(input), i = this.rules.findIndex(r => r.id === rule.id);
     if (rule.kind === 'pattern' && !this.patterns?.get(rule.params.ruleId)) throw Error('Unknown pattern rule');
+    // Option inputs: refused on replays (no option series) and while the gamma service is not connected to this engine.
+    const ruleObj = rule.kind === 'pattern' ? this.patterns.ruleOf(rule.params.ruleId) : rule.kind === 'study' ? studyAlertPattern(rule.params) : null;
+    if (ruleObj && validateRule(ruleObj, id => this.patterns?.ruleOf(id)).needs.has('options')) {
+      if (rule.market.startsWith('replay-')) throw Error('Alert not saved: ' + OPT_REPLAY_REASON);
+      if (!this.optionSeries) throw Error('Alert not saved: ' + OPTION_HOOK_REASON);
+    }
     if (i >= 0) this.rules[i] = rule; else { if (this.rules.length >= 500) throw Error('At most 500 alerts'); this.rules.push(rule); }
     this.state.delete(rule.id); await this.save(); return rule;
   }
@@ -154,11 +212,11 @@ export class AlertEngine {
       // Replay: only paced playback fires; a seek, step or rebuild re-baselines at the position it reached (nothing it applied fires).
       if (market.replayClock) {
         const gate = this.replayGate(rule.market) || { playing: false, epoch: -1 };
-        if (!gate.playing || gate.epoch !== st.epoch) { st.epoch = gate.epoch; this.advance(rule, market, st, true); continue; }
+        if (!gate.playing || gate.epoch !== st.epoch) { st.epoch = gate.epoch; this.advance(rule, market, st, true, market.replayClock()); continue; }
       }
       const now = market.replayClock ? market.replayClock() : nowMs; // cooldown in replay time on a replay
-      if (st.cooldownUntil && now < st.cooldownUntil) { this.advance(rule, market, st); continue; }
-      const found = this.check(rule, market, st), hits = Array.isArray(found) ? found : found ? [found] : [];
+      if (st.cooldownUntil && now < st.cooldownUntil) { this.advance(rule, market, st, false, now); continue; }
+      const found = this.check(rule, market, st, now), hits = Array.isArray(found) ? found : found ? [found] : [];
       // Several occurrences in one pass: all fire without a cooldown, otherwise the first (cooldown starts).
       for (const hit of (rule.repeat === 'cooldown' && rule.cooldownSec === 0 ? hits : hits.slice(0, 1))) void this.track(this.fire(rule, market, hit, st, nowMs, now));
     }
@@ -180,7 +238,7 @@ export class AlertEngine {
    * During cooldown keep cursors moving so the backlog is not alerted afterwards. rebase (a replay seek / step / rebuild):
    * the conditions start over from the position reached (the state there is established without firing).
    */
-  advance(rule, market, st, rebase = false) {
+  advance(rule, market, st, rebase = false, now = Date.now()) {
     const t = market.tape;
     if (rule.kind === 'drawing') {
       if (rebase) { st.watch = new DrawingWatch(rule.params); for (let i = t.length - 1; i >= 0; i--) if (!(t.flags[i] & FLAG.CANCELLED)) { st.watch.step(t.time[i], t.tick[i]); break; } } // the state at the new position, established without firing
@@ -188,42 +246,88 @@ export class AlertEngine {
     }
     st.cursor = t.length; st.last = t.length ? t.tick[t.length - 1] : st.last; st.signalVersion = market.signals.version;
     if (rebase) { st.armedUs = dataTime(market); st.judgedThrough = null; st.armed = false; } // a rolling condition that holds after a seek must clear first
-    if (rule.kind === 'pattern' || rule.kind === 'study') this.patternHits(rule, market, st); // bars completing during the cooldown (or a seek) are marked seen, not alerted later
+    if (rule.kind === 'pattern' || rule.kind === 'study') this.patternHits(rule, market, st, now); // bars completing (or first true intrabar) during the cooldown (or a seek) are marked seen, not alerted later
   }
   /**
    * Completed-bar hits of a pattern alert that have not fired yet (marked as fired here).
    * Recomputed only when a bar completes, the tape is revised (history insert) or the rule changes.
+   * Bars: time bars of `seconds` (complete once the data time reaches their end) or count bars `bars` (complete when the
+   * next bar has started). With `intrabar`, the forming bar is also judged as if it ended now (at most once per second and
+   * only when new data arrived); its first true fires once, labelled provisional, and that bar never fires again.
    */
-  patternHits(rule, market, st) {
+  patternHits(rule, market, st, nowMs = Date.now()) {
     const p = rule.params, study = rule.kind === 'study';
-    // A study alert's rule is built from its condition (conditions.mjs studyAlertRule): the same evaluation as a pattern rule on that study.
-    const saved = study ? (st.studyRule ??= { name: studyAlertName(rule), revision: 1, rule: studyAlertRule(p) }) : this.patterns?.get(p.ruleId);
+    // A study alert's rule is built from its condition (studyAlertPattern): the same evaluation as a pattern rule on that study.
+    const saved = study ? (st.studyRule ??= { name: studyAlertName(rule), revision: 1, rule: studyAlertPattern(p) }) : this.patterns?.get(p.ruleId);
     if (!saved || saved.invalid || market.historyState === 'loading') return [];
-    if (!st.bars || st.bars.sessionStart !== market.sessionStart) st.bars = new TimeBarBuilder(p.seconds, market.sessionStart);
+    const count = Boolean(p.bars);
+    if (!st.bars || (!count && st.bars.sessionStart !== market.sessionStart)) st.bars = count ? new CountBarBuilder(p.bars) : new TimeBarBuilder(p.seconds, market.sessionStart);
     const revision = market.insertSeq + ':' + (market.correctionSeq || 0); // history inserts and trade corrections rebuild the bars
     st.bars.update(market.tape, revision);
-    const done = st.bars.completed(dataTime(market)), key = done + ':' + revision + ':' + saved.revision;
-    if (key === st.seen || !done) return [];
-    st.seen = key;
-    const bars = st.bars.bars.slice(0, done), exchange = market.inst.exchange;
-    const ruleObj = study ? saved.rule : this.patterns.ruleOf(p.ruleId);
-    const { values } = evaluateRule(ruleObj, bars, { periodUs: p.seconds * 1e6, tickSize: market.inst.tickSize, tape: market.tape, exchange, sessionOf: start => segmentStart(exchange, start / 1000), toTick: price => toTick(market.inst, price), signals: [...market.signals.list].sort((a, b) => a.time - b.time), resolveRule: id => this.patterns?.ruleOf(id) });
+    const done = count ? st.bars.completed() : st.bars.completed(dataTime(market)), key = done + ':' + revision + ':' + saved.revision;
+    const ruleObj = study ? saved.rule : this.patterns.ruleOf(p.ruleId), barsText = alertBarsText(p);
+    const ctx = this.ruleContext(rule, market, st, p, revision);
     const out = [];
-    for (const i of ruleHits(ruleObj, values, 1)) {
-      const b = bars[i], end = b.start + p.seconds * 1e6;
-      if (end <= st.armedUs || st.firedRuns.has(b.start)) continue; // only bars completing after the alert was armed; each bar once
-      // A bar is judged when it completes. A later revision of an already-completed bar (a trade
-      // correction or history insert) never fires it afterwards: alerts are not issued in hindsight.
-      if (st.judgedThrough != null && b.start <= st.judgedThrough) continue;
-      st.firedRuns.add(b.start);
-      out.push(study ? { tick: b.close, time: b.start, message: `${market.inst.symbol} ${saved.name} on the ${p.seconds}s bar ${new Date(b.start / 1000).toISOString().slice(11, 19)} UTC, close ${formatTick(market.inst, b.close)}`, detail: { condition: p.condition, bar: b.start, close: b.close } }
-        : { tick: b.close, time: b.start, message: `${market.inst.symbol} pattern "${saved.name}" (rev ${saved.revision}) on the ${p.seconds}s bar ${new Date(b.start / 1000).toISOString().slice(11, 19)} UTC, close ${formatTick(market.inst, b.close)}` });
+    if (key !== st.seen && done) {
+      st.seen = key;
+      const bars = st.bars.bars.slice(0, done);
+      const { values, notes } = evaluateRule(ruleObj, bars, { ...ctx, ...(count ? { barEnds: st.bars.ends(done) } : {}) });
+      this.reportNotes(rule, notes);
+      for (const i of ruleHits(ruleObj, values, 1)) {
+        const b = bars[i], end = count ? st.bars.bars[i + 1].start : b.start + p.seconds * 1e6;
+        if (end <= st.armedUs || st.firedRuns.has(b.start)) continue; // only bars completing after the alert was armed; each bar once
+        // A bar is judged when it completes. A later revision of an already-completed bar (a trade
+        // correction or history insert) never fires it afterwards: alerts are not issued in hindsight.
+        if (st.judgedThrough != null && b.start <= st.judgedThrough) continue;
+        st.firedRuns.add(b.start);
+        out.push(study ? { tick: b.close, time: b.start, message: `${market.inst.symbol} ${saved.name} on the ${barsText} bar ${new Date(b.start / 1000).toISOString().slice(11, 19)} UTC, close ${formatTick(market.inst, b.close)}`, detail: { condition: p.condition, bar: b.start, close: b.close } }
+          : { tick: b.close, time: b.start, message: `${market.inst.symbol} pattern "${saved.name}" (rev ${saved.revision}) on the ${barsText} bar ${new Date(b.start / 1000).toISOString().slice(11, 19)} UTC, close ${formatTick(market.inst, b.close)}` });
+      }
+      if (st.firedRuns.size > 5000) st.firedRuns = new Set([...st.firedRuns].slice(-1000));
+      st.judgedThrough = bars.length ? bars[bars.length - 1].start : st.judgedThrough ?? null;
     }
-    if (st.firedRuns.size > 5000) st.firedRuns = new Set([...st.firedRuns].slice(-1000));
-    st.judgedThrough = bars.length ? bars[bars.length - 1].start : st.judgedThrough ?? null;
+    // Intrabar first true (opt-in): the forming bar judged on the data so far; provisional by construction.
+    const all = st.bars.bars, n = all.length;
+    if (p.intrabar && n > done && n) {
+      const forming = all[n - 1], dataKey = market.tape.length + ':' + revision + ':' + (market.signals?.version ?? 0) + ':' + saved.revision;
+      if (forming.start >= st.armedUs && !st.firedRuns.has(forming.start) && dataKey !== st.intraKey && nowMs - (st.intraAt || 0) >= 1000) {
+        st.intraKey = dataKey; st.intraAt = nowMs;
+        const bars = all.slice(0, n), ends = count ? [...st.bars.ends(n - 1), null] : undefined;
+        const { values } = evaluateRule(ruleObj, bars, { ...ctx, ...(ends ? { barEnds: ends } : {}) });
+        const i = n - 1, edgeOk = ruleObj.trigger !== 'edge' || values[i - 1] !== true;
+        if (values[i] === true && edgeOk) {
+          st.firedRuns.add(forming.start);
+          out.push({ tick: forming.close, time: forming.start, provisional: true, message: `PROVISIONAL intrabar: ${market.inst.symbol} ${study ? saved.name : 'pattern "' + saved.name + '" (rev ' + saved.revision + ')'} on the forming ${barsText} bar ${new Date(forming.start / 1000).toISOString().slice(11, 19)} UTC, last ${formatTick(market.inst, forming.close)} (the bar is not complete)`,
+            detail: { provisional: true, intrabar: true, bar: forming.start, last: forming.close, ...(study ? { condition: p.condition } : {}) } });
+        }
+      }
+    }
     return out;
   }
-  check(rule, market, st) {
+  /**
+   * What a rule reads on this market (docs/PATTERN.md#alerts): sessions and windows from the exchange calendar, the tape,
+   * signals, MBO state, heat columns (liquidity flow, cached per alert) and the option series.
+   */
+  ruleContext(rule, market, st, p, revision) {
+    const exchange = market.inst.exchange, cal = this.calendar, memo = st.sessionMemo ??= new Map();
+    const sessionOf = start => { // the session start (ms) of a bar start (µs), calendar rules as the desk's pages use them
+      const minute = Math.floor(start / 60e6); let v = memo.get(minute);
+      if (v === undefined) { const ms = start / 1000; v = cal ? cal.sessionStart(exchange, ms, plainSessionStart(exchange, ms)) : segmentStart(exchange, ms); memo.set(minute, v); if (memo.size > 50000) memo.clear(); }
+      return v;
+    };
+    const coarse = market.coarse, liq = st.liq ??= new Map();
+    const series = this.optionSeries && !rule.market.startsWith('replay-') ? this.optionSeries(rule.market) : null;
+    return { periodUs: p.bars ? undefined : p.seconds * 1e6, tickSize: market.inst.tickSize, tape: market.tape, exchange, root: market.inst.root || null, sessionOf, toTick: price => toTick(market.inst, price),
+      signals: [...market.signals.list].sort((a, b) => a.time - b.time), resolveRule: id => this.patterns?.ruleOf(id), calendar: cal,
+      mbo: market.mbo?.state === 'ready', heat: coarse && coarse.columns?.length ? { columns: coarse.columns, base: coarse.base } : null, tapeRevision: revision,
+      liqSteps: depth => { let x = liq.get(depth); if (!x) liq.set(depth, x = new LiqSteps(depth)); return x; },
+      optionSeries: series ?? null, optionReason: rule.market.startsWith('replay-') ? OPT_REPLAY_REASON : !this.optionSeries ? 'unavailable: ' + OPTION_HOOK_REASON : undefined };
+  }
+  /** Say once per rule (desk log) why one of its inputs is unavailable on its market: it cannot fire on that input. */
+  reportNotes(rule, notes) {
+    for (const note of notes || []) if (/^unavailable/.test(note) && !this.warned.has(rule.id + note)) { this.warned.add(rule.id + note); console.warn('[alerts] ' + rule.id + ' (' + rule.market + '): ' + note); }
+  }
+  check(rule, market, st, now = Date.now()) {
     const t = market.tape, p = rule.params, inst = market.inst;
     switch (rule.kind) {
       case 'price': {
@@ -270,7 +374,7 @@ export class AlertEngine {
         st.armed = false;
         return { tick: t.tick[t.length - 1], time: end, message: `${inst.symbol} ${rule.kind === 'volume' ? 'volume' : 'delta'} ${value > 0 && rule.kind === 'delta' ? '+' : ''}${value} in ${p.windowSec}s` };
       }
-      case 'pattern': case 'study': return this.patternHits(rule, market, st);
+      case 'pattern': case 'study': return this.patternHits(rule, market, st, now);
       case 'drawing': {
         const hits = [], w = st.watch, label = p.label || p.shape;
         for (let i = st.cursor; i < t.length; i++) {
@@ -304,7 +408,7 @@ export class AlertEngine {
    */
   async fire(rule, market, hit, st, nowMs, dataNow = nowMs) {
     const event = { id: 'e' + nowMs.toString(36) + (++this.seq), rule: rule.id, kind: rule.kind, market: rule.market, symbol: market.inst.symbol, time: hit.time, firedAt: nowMs, tick: hit.tick, price: formatTick(market.inst, hit.tick), message: (market.replayClock ? 'REPLAY ' : '') + hit.message, note: rule.note,
-      replay: !!market.replayClock, params: rule.params, repeat: rule.repeat, cooldownSec: rule.cooldownSec, ...(hit.detail ? { detail: hit.detail } : {}) };
+      replay: !!market.replayClock, params: rule.params, repeat: rule.repeat, cooldownSec: rule.cooldownSec, ...(hit.detail ? { detail: hit.detail } : {}), ...(hit.provisional ? { provisional: true } : {}) };
     this.log.push(event); if (this.log.length > 300) this.log.splice(0, this.log.length - 300);
     if (rule.repeat === 'once') { rule.enabled = false; void this.track(this.save().catch(() => {})); } else st.cooldownUntil = dataNow + rule.cooldownSec * 1000;
     this.onFire(event);
@@ -314,9 +418,9 @@ export class AlertEngine {
 
 /** A study alert's words, e.g. 'RSI 14: value crosses above 70'. */
 export function studyAlertName(rule) {
-  const p = rule.params, def = STUDYLIB[p.study], out = def?.outputs.find(o => o[0] === p.out)?.[1] || p.out;
+  const p = rule.params, def = OPTION_ALERT_STUDIES[p.study] || studyDef(p.study), out = def?.outputs.find(o => o[0] === p.out)?.[1] || p.out;
   const settings = Object.entries(p.p || {}).filter(([k]) => k !== 'src').map(([, v]) => v).join(' ');
-  const what = (p.label || (def?.label || p.study) + (settings ? ' ' + settings : '') + (p.out !== def?.outputs[0][0] ? ' ' + out : ''));
+  const what = (p.label || (def?.label || p.study) + (settings ? ' ' + settings : '') + (p.out !== def?.outputs[0][0] ? ' ' + out : '')) + (p.prov ? ' (provisional values)' : '');
   const cond = STUDY_CONDITIONS[p.condition]?.toLowerCase() || p.condition;
   return p.subject === 'value' ? what + ': value ' + cond + ' ' + p.value : p.condition === 'inside' || p.condition === 'outside' ? 'close ' + cond + ' of ' + what : 'close ' + cond + ' ' + what;
 }
