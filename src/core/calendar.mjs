@@ -1,14 +1,16 @@
-// Exchange calendar (sessions step 10b: PROJECT F18.01, F18.02; rules in docs/SESSIONS.md). Not a replay-engine source:
-// the desk server never installs it, so replay state is unchanged; the desk's browser pages install it into
-// src/core/session.mjs (setSessionCalendar), which makes sessionStart / tradingDate / rthWindow — and through them every
-// chart overlay, profile, TPO, IB, statistics row and reset — follow holidays, merged holiday trade dates and early closes.
+// Exchange calendar (sessions step 10b: PROJECT F18.01, F18.02; rules in docs/SESSIONS.md). The desk's browser pages and
+// (since the server-residuals batch, replay engine v11) the desk server install it into src/core/session.mjs
+// (setSessionCalendar), which makes sessionStart / tradingDate / rthWindow — and through them every chart overlay, profile,
+// TPO, IB, statistics row, reset, server session rollover and alert segment — follow holidays, merged holiday trade dates
+// and early closes. A replay-engine source (keyframes.mjs REPLAY_ENGINE_SOURCES); the table's identity is in keyframe contexts.
 //
 // The table (data/calendar/exchange-calendar.v1.json) is checked in, versioned and dated, with a source for every day and an
 // explicit end date per group. Dates after a group's end are not covered: they get the plain weekday table and every
-// answer says "not covered" (never extrapolated). A live-hours provider (interface only; e.g. Schwab /markets in another
-// batch) may override dates from today to today + 365 days; past dates always use the table.
+// answer says "not covered" (never extrapolated). A live-hours provider (Schwab /markets while Schwab is connected:
+// server/desk/schwab.mjs SchwabHoursProvider, US equities) may override dates from today to today + 365 days; past dates
+// always use the table.
 
-import { plainSessionStart, plainDateOfStart, sessionFor, localToUtc, exchangeClock, setSessionCalendar } from './session.mjs';
+import { plainSessionStart, plainDateOfStart, sessionFor, localToUtc, exchangeClock, setSessionCalendar, sessionCalendar } from './session.mjs';
 
 export const CALENDAR_FORMAT = 'tradedesk-exchange-calendar';
 const STATUSES = ['closed', 'merged', 'early-close', 'modified', 'open'];
@@ -78,11 +80,14 @@ export class Calendar {
   /** 'covered' | 'before' | 'after' | 'none' for a group's date. */
   covered(gid, date) { const g = this.groups[gid]; return !g ? 'none' : date < g.starts ? 'before' : date > g.ends ? 'after' : 'covered'; }
   /**
-   * Live-hours provider (interface only; no provider is wired in this batch). provider.hoursFor(groupId, date) returns a day
+   * Live-hours provider (Schwab /markets for US equities: SchwabHoursProvider). provider.hoursFor(groupId, date) returns a day
    * row in the table's format, null for "normal day", or undefined for "no answer" (the table is used). It is consulted
-   * only for dates from today (in the group's zone) to today + 365 days; past dates always use the table.
+   * only for dates from today (in the group's zone) to today + 365 days; past dates always use the table. An optional
+   * provider.covers(groupId) === false keeps the table's cheap near() test for groups the provider never answers.
    */
-  setLiveHours(provider) { this.live = provider || null; }
+  setLiveHours(provider) { this.live = provider || null; this.liveChanged(); }
+  /** An answer of the live provider changed (or it was removed): forget cached session starts. */
+  liveChanged() { if (sessionCalendar() === this) setSessionCalendar(this); }
   todayIn(gid) { return ymd(exchangeClockZone(this.now(), this.groups[gid].zone)); }
   /** The day row for a group's date (null: a normal day, or not covered). */
   entry(gid, date) {
@@ -93,7 +98,7 @@ export class Calendar {
     return this.byDate.get(gid)?.get(date) ?? null;
   }
   /** True when the group has a table row within `days` of the UTC date of ms (cheap test before the full rules). */
-  near(gid, ms, days = 7) { if (this.live) return true; const n = Math.floor(ms / 864e5), a = this.dayNos.get(gid); if (!a) return false; let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < n - days) lo = m + 1; else hi = m; } return lo < a.length && a[lo] <= n + days; }
+  near(gid, ms, days = 7) { if (this.live && this.live.covers?.(gid) !== false) return true; const n = Math.floor(ms / 864e5), a = this.dayNos.get(gid); if (!a) return false; let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < n - days) lo = m + 1; else hi = m; } return lo < a.length && a[lo] <= n + days; }
 
   // ---- session rules for a group (docs/SESSIONS.md#rules) --------------------------------------------------------------
   /**

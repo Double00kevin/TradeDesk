@@ -7,7 +7,7 @@
 // inside the MBP book's range (implied included) and market-by-order sizes beyond it when the order book is ready.
 // Fine columns (250 ms) are kept for the last 30 minutes, coarse ones (2 s) for the whole session (server/desk/market.mjs).
 
-import { HeatCursor } from './heatmap.mjs';
+import { HeatCursor, heatLevelSource } from './heatmap.mjs';
 import { heatGaps, REGIME_DEFAULTS } from './regime.mjs';
 
 /** Palettes: colour stops from low to high intensity. 'theme' uses the theme's heat1…heat6 colours. */
@@ -22,7 +22,7 @@ export const HEAT_DEFAULTS = Object.freeze({
   enabled: false, contrast: 1, opacity: 0.9,
   palette: 'theme', scale: 'log', saturation: 'auto', satPct: 98.5, satFixed: 500,
   sides: 'bidFirst', minSize: 0, filterMode: 'hide', maxSize: 0, depthTicks: 0, priceRows: 1,
-  timeRes: 'auto', timeAgg: 'max', legend: true, coverage: true, regime: true,
+  timeRes: 'auto', timeAgg: 'max', legend: true, coverage: true, regime: true, book: 'all',
   smoothing: 'none', smoothN: 3,
   flow: { depthTicks: 10, side: 'both', reset: 'session', decaySec: 0, anchorUs: 0, series: 'net' },
 });
@@ -48,6 +48,8 @@ export function readHeatSettings(raw = {}) {
     maxSize: num(r.maxSize, 0, 1e9, D.maxSize, p, 'maximum size'), depthTicks: Math.round(num(r.depthTicks, 0, 10000, D.depthTicks, p, 'depth limit')), priceRows: Math.round(num(r.priceRows, 1, 1000, D.priceRows, p, 'price row size')),
     timeRes: pick(r.timeRes, TIME_RES, D.timeRes), timeAgg: pick(r.timeAgg, ['max', 'mean', 'last'], D.timeAgg),
     legend: r.legend !== false, coverage: r.coverage !== false, regime: r.regime !== false,
+    // Which book's levels are drawn (server-residuals): all, MBP only or MBO only, by each column's recorded MBP range (heatLevelSource).
+    book: pick(r.book, ['all', 'mbp', 'mbo'], D.book),
     smoothing: pick(r.smoothing, ['none', 'ema', 'sma'], D.smoothing), smoothN: Math.round(num(r.smoothN, 2, 200, D.smoothN, p, 'smoothing length')),
     flow: { depthTicks: Math.round(num(f.depthTicks, 1, 400, D.flow.depthTicks, p, 'flow depth')), side: pick(f.side, ['both', 'bid', 'ask'], D.flow.side),
       reset: pick(f.reset, ['session', 'none', 'anchor'], D.flow.reset), series: pick(f.series, ['net', 'added', 'removed', 'executed', 'unknown'], 'net'), decaySec: num(f.decaySec, 0, 86400, D.flow.decaySec, p, 'decay half-life'), anchorUs: Number.isFinite(Number(f.anchorUs)) ? Number(f.anchorUs) : 0 },
@@ -80,10 +82,11 @@ export function bestOf(levels) {
  * lowest tick), side rule, and the size filter. Returns { rows: [[rowTick, value, filtered, side]…], removed } (side 1 bid / −1 ask, the larger) — `filtered`
  * true marks a row below/above the filter in 'hide' mode (kept for the scale, drawn transparent); 'remove' drops it.
  */
-export function projectColumn(levels, s) {
+export function projectColumn(levels, s, column = null) {
   const best = s.depthTicks > 0 ? bestOf(levels) : null;
-  const rows = new Map();
+  const rows = new Map(), book = s.book && s.book !== 'all' ? s.book : null;
   for (const [tick, [b0, a0]] of levels) {
+    if (book && heatLevelSource(column, tick) !== book) continue; // book projection: the column's own recorded MBP range decides (no column = all MBP)
     let b = b0, a = a0;
     if (best) {
       if (b && (best.bid == null || tick < best.bid - s.depthTicks + 1)) b = 0;
@@ -131,7 +134,7 @@ export function aggregate(cols, t0Ms, t1Ms, bucketMs, resMs, s) {
     if (col.t > t1Ms) break;
     const next = i + 1 < cols.length ? cols[i + 1].t : col.t + resMs;
     if (next < t0Ms && col.t < t0Ms) continue;
-    const proj = projectColumn(levels, s);
+    const proj = projectColumn(levels, s, col);
     const key = bucketMs > resMs ? Math.floor(col.t / bucketMs) * bucketMs : col.t;
     if (!cur || cur.t !== key) {
       if (cur) out.push(finish(cur, s.timeAgg));
@@ -182,7 +185,8 @@ export function heatLegend(s, scale, res) {
   const sat = scale ? 'top colour at ≥ ' + Math.round(scale.sat).toLocaleString('en-US') + (s.saturation === 'auto' ? ' (' + s.satPct + 'th percentile of visible ÷ contrast)' : ' (fixed ÷ contrast)') + ', ' + s.scale + ' scale' : 'no visible levels';
   const filt = !s.minSize && !s.maxSize ? 'no size filter' : 'size filter ' + (s.minSize ? '≥ ' + s.minSize : '') + (s.minSize && s.maxSize ? ' and ' : '') + (s.maxSize ? '≤ ' + s.maxSize : '') + ': others ' + (s.filterMode === 'hide' ? 'hidden (still in the scale)' : 'removed (not in the scale)');
   const depth = s.depthTicks ? 'depth: ' + s.depthTicks + ' ticks from the best bid / ask of each sample' : 'depth: all recorded levels (±window of the sampled book)';
-  return [unit + ' · ' + sideText, agg, sat, filt, depth].filter(Boolean);
+  const book = s.book === 'mbp' ? 'book: market-by-price levels only (MBO levels beyond the MBP range left out)' : s.book === 'mbo' ? 'book: market-by-order levels only (beyond the MBP range; samples before MBO was ready have none)' : '';
+  return [unit + ' · ' + sideText, agg, sat, filt, depth, book].filter(Boolean);
 }
 
 /**

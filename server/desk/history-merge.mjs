@@ -224,7 +224,7 @@ export function* buildInserted(tape, rows, kept, positions) {
   let volume = 0, buyVolume = 0, sellVolume = 0;
   for (let i = 0; i < w; i++) { const s = size[i]; volume += s; if (side[i] > 0) buyVolume += s; else if (side[i] < 0) sellVolume += s; if (++work === CHUNK) { work = 0; yield 'insert'; } }
   const shift = shiftFor(positions), move = m => new Map([...m].map(([key, v]) => [shift(key), v]));
-  return { fields: { length: w, time, tick, size, side, flags, volume, buyVolume, sellVolume, originals: move(tape.originals), lateSource: move(tape.lateSource) }, blocks, shift };
+  return { fields: { length: w, time, tick, size, side, flags, volume, buyVolume, sellVolume, originals: move(tape.originals), lateSource: move(tape.lateSource), meta: move(tape.meta || new Map()) }, blocks, shift };
 }
 
 /**

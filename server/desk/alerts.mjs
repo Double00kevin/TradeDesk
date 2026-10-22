@@ -32,9 +32,13 @@ import { formatTick, toTick } from '../../src/core/instrument.mjs';
 import { TimeBarBuilder } from '../../src/core/timebars.mjs';
 import { evaluateRule, ruleHits } from '../../src/core/pattern.mjs';
 import { segmentStart } from '../../src/core/session.mjs';
+import { serverCalendar } from './exchange-calendar.mjs';
 import { DrawingWatch, DRAWING_CONDITIONS, shapeKind, STUDY_CONDITIONS, studyAlertRule } from '../../src/core/conditions.mjs';
 import { STUDYLIB, checkStudyParams } from '../../src/core/studylib.mjs';
 import { FLAG } from '../../src/core/tape.mjs';
+
+// Segment resets of pattern/study alerts (sessionOf → segmentStart) follow the exchange calendar, as the engine's do.
+serverCalendar();
 
 export const ALERT_KINDS = ['price', 'bigTrade', 'signal', 'delta', 'volume', 'imbalance', 'pattern', 'drawing', 'study'];
 /** Bar values a study alert's input may read (the server's time bars carry these). */

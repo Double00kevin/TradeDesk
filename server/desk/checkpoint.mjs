@@ -26,8 +26,8 @@ const TYPED = [Float64Array, Float32Array, Int32Array, Uint32Array, Int16Array, 
 /**
  * Deep copy of `value`. Options, each called with (owner, key):
  * - omit → true leaves that property out (closures re-created when the state is restored);
- * - shareItems → true copies that array but keeps its elements by reference (for elements that
- *   are never changed once added, e.g. finished heat columns);
+ * - shareItems → true copies that array (or Map) but keeps its elements (values) by reference (for
+ *   elements that are never changed once added, e.g. finished heat columns, a tape's print source fields);
  * - binaryLength → a number copies only that many leading elements of that typed array (unused
  *   capacity is not copied).
  * Returns { value, bytes }: bytes estimates the memory the copy holds (typed arrays exactly).
@@ -49,6 +49,7 @@ export function copyState(value, { omit = () => false, shareItems = () => false,
     }
     if (v instanceof Map) {
       const out = new Map(); seen.set(v, out); bytes += 64;
+      if (owner !== undefined && shareItems(owner, key)) { for (const [k, x] of v) { bytes += 40; out.set(k, x); } return out; } // entries never changed once set: kept by reference
       for (const [k, x] of v) { bytes += 40; out.set(copy(k, path + '<key>'), copy(x, path + '[' + String(k) + ']')); }
       return out;
     }

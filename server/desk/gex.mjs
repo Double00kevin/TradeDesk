@@ -186,7 +186,8 @@ export class OptionsBoard {
       if (iv == null) { noIv++; continue; }
       priced++; if (!c.expiryTimeKnown) assumedTime++;
       const dte = c.expiryDate ? Math.max(0, daysBetween(today, c.expiryDate)) : Math.max(0, Math.floor((c.expiry - now) / 86400e3));
-      contracts.push({ putCall: c.putCall, strike: c.strike, gamma: black76Gamma(F, c.strike, T, iv, this.o.rate), openInterest: c.oi, dte, multiplier: c.multiplier ?? inst.pointValue, iv, expiration: c.expiryDate, symbol: c.symbol });
+      contracts.push({ putCall: c.putCall, strike: c.strike, gamma: black76Gamma(F, c.strike, T, iv, this.o.rate), openInterest: c.oi, dte, multiplier: c.multiplier ?? inst.pointValue, iv, expiration: c.expiryDate, symbol: c.symbol,
+        bid: c.bid > 0 ? c.bid : null, ask: c.ask > 0 ? c.ask : null, lastPrice: c.last > 0 ? c.last : null }); // quotes kept with the capture (no mark or provider quote time in the feed's option quotes)
     }
     this.lastChain = contracts.length ? packChain({ source: 'cme', underlying: inst.symbol, spot: F, capturedAt: now, standardMultiplier: inst.pointValue, underlyingPointValue: inst.pointValue, gammaFrom: 'Black-76 from quotes, r=' + this.o.rate,
       contracts: contracts.map(c => ({ symbol: c.symbol, expiration: c.expiration, settlement: 'P', putCall: c.putCall, strike: c.strike, multiplier: c.multiplier, nonStandard: false, gamma: c.gamma, iv: c.iv, openInterest: c.openInterest, volume: null })) }) : null;
@@ -338,11 +339,11 @@ export class GexService {
   async chain(symbol) {
     let c = this.chains.get(symbol);
     if (c?.pending) return c.pending;
-    if (c?.chain && Date.now() - c.at < this.chainMaxAge) return c;
+    if (c?.chain && Date.now() - c.at < this.chainMaxAge) { if (!this.live.has(symbol)) { try { this.liveOptions(symbol, c); } catch { /* the subset never blocks the chain */ } } return c; }
     const pending = (async () => {
       const raw = await this.schwab.api.chain(symbol), received = Date.now();
       const chain = normaliseChain(raw, symbol, received), selected = selectNear(chain);
-      const packed = packChain({ source: 'schwab', underlying: symbol, spot: chain.spot, last: chain.last, capturedAt: received, delayed: chain.delayed, gammaFrom: 'provider (Schwab chain)', contracts: chainContracts(chain) });
+      const packed = packChain({ source: 'schwab', underlying: symbol, spot: chain.spot, last: chain.last, capturedAt: received, quoteTime: chain.quoteTime, delayed: chain.delayed, gammaFrom: 'provider (Schwab chain)', contracts: chainContracts(chain) });
       if (this.captures) { // F14.13: keep every fetched chain with its as-of time (docs/OPTIONS.md §9)
         try { await this.captures.save(packed); this.captureError = null; } catch (e) { this.captureError = 'chain capture not saved: ' + String(e.message || e); }
       }
@@ -366,7 +367,8 @@ export class GexService {
       if (exchange === 'US') return this.publish(marketId, this.unavailable(marketId, 'schwab-fop', 'Schwab futures options apply to futures charts'));
       let board = this.fopBoards.get(marketId);
       if (!board) { board = new SchwabFuturesOptionsBoard(this, marketId, { rate: this.rate }); this.fopBoards.set(marketId, board); }
-      return this.publish(marketId, board.compute());
+      const r = board.compute(); if (r.status === 'ok') this.captureFop(marketId, 'schwab-fop', board.lastChain);
+      return this.publish(marketId, r);
     }
     if (this.fopBoards.has(marketId)) { this.fopBoards.get(marketId).stop(); this.fopBoards.delete(marketId); } // source changed away
     const etf = exchange === 'US' ? symbol : ETF_FOR_FUTURE[root];
@@ -382,6 +384,7 @@ export class GexService {
     if (!board) { board = new OptionsBoard(this.service, marketId, { rate: this.rate }); this.boards.set(marketId, board); }
     if (board.state === 'idle' || (board.state === 'error' && Date.now() - board.started > 60e3)) void board.start().then(() => { if (this.boards.get(marketId) === board) void this.refresh(marketId, this.watch.get(marketId)?.mode || mode); });
     const cme = board.compute();
+    if (cme.status === 'ok') this.captureFop(marketId, 'cme', board.lastChain);
     if (schwabResultOrError && cme.status !== 'ok') return this.publish(marketId, { ...schwabResultOrError, reason: schwabResultOrError.reason + ' · options on ' + symbol + ': ' + cme.reason });
     return this.publish(marketId, cme);
   }
@@ -443,7 +446,7 @@ export class GexService {
    */
   async chainFor(marketId, at = null) {
     const { etf, root, futures } = this.underlyingOf(marketId), replay = marketId.startsWith('replay');
-    const out = { underlying: etf, chain: null, ratio: null, ratioBasis: null, captures: [], asOf: at, note: '', captureError: this.captureError };
+    const out = { underlying: etf, chain: null, ratio: null, ratioBasis: null, captures: [], asOf: at, note: '', captureError: this.captureError }; let store = null;
     if (at == null && replay) { const t = this.replayCap(marketId); if (t > 0) { at = t; out.asOf = at; } else out.note = 'replay position unknown — choose a captured time'; }
     if (at == null) {
       const result = this.results.get(marketId);
@@ -456,15 +459,16 @@ export class GexService {
         const x = this.expiryLists.get(sym); out.expirations = x?.list ?? null; if (x?.error) out.expirationsNote = 'expiration chain unavailable: ' + x.error;
       }
       else out.note = result?.reason || 'no option chain for this market';
-    } else if (etf && this.captures) {
-      const found = await this.captures.at(etf, at);
+    } else if (this.captures && (store = await this.captureKeyFor(marketId)).key) {
+      const key = store.key, found = await this.captures.at(key, at);
+      out.underlying = store.fop ? futures : key; if (store.fop) out.captureKey = key;
       if (found) {
         out.chain = packChain(found);
-        if (!futures) out.ratio = 1;
-        else { const r = await this.captures.ratioFor(etf, found.capturedAt, root); if (r) { out.ratio = r.ratio; out.ratioBasis = r.basis + ' (recorded with this capture)'; } else out.note = 'no ' + root + '/' + etf + ' ratio was recorded with this capture — prices shown at ' + etf + ' strikes'; }
-      } else out.note = 'no ' + etf + ' chain captured at or before ' + new Date(at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
-    } else out.note = etf ? 'no chain captures available' : 'chain captures cover Schwab chains only';
-    if (etf && this.captures) out.captures = await this.captures.recent(etf, replay && at != null ? at : Date.now()).catch(() => []);
+        if (!store.projected) out.ratio = 1; // stock/ETF chains and futures-option chains: strikes are the market's own
+        else { const r = await this.captures.ratioFor(key, found.capturedAt, root); if (r) { out.ratio = r.ratio; out.ratioBasis = r.basis + ' (recorded with this capture)'; } else out.note = 'no ' + root + '/' + key + ' ratio was recorded with this capture — prices shown at ' + key + ' strikes'; }
+      } else out.note = 'no ' + (store.fop ? futures + ' options (' + store.fop + ')' : key) + ' chain captured at or before ' + new Date(at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+    } else out.note = etf || futures ? 'no chain captures available' : 'no option chains for this market';
+    if (this.captures) { store ??= await this.captureKeyFor(marketId); if (store.key) out.captures = await this.captures.recent(store.key, replay && at != null ? at : Date.now()).catch(() => []); }
     return out;
   }
   /**
@@ -485,10 +489,13 @@ export class GexService {
    * projected with each capture's own recorded ratio (none recorded → that bucket keeps ETF strikes, flagged).
    */
   async heatmapFor(marketId, { from = null, until = null, bucketMs = HEATMAP_BUCKET_MS, sel = {} } = {}) {
-    const { etf, root, futures } = this.underlyingOf(marketId), replay = marketId.startsWith('replay');
-    const out = { version: GEX_HEATMAP_VERSION, underlying: etf, projectedTo: futures, bucketMs, from, until: null, buckets: [], note: '', captures: 0, missingRatio: 0 };
-    if (!etf) { out.note = 'the heatmap uses Schwab ETF/stock chain captures; none apply to this market'; return out; }
+    const { root, futures: fut } = this.underlyingOf(marketId), replay = marketId.startsWith('replay');
+    // The capture series: the ETF/stock's (projected onto a future by each capture's ratio), or — options on the future — the
+    // future's own futures-option captures (cme / schwab-fop; no projection). Same bucket rules (E28).
+    const store = this.captures ? await this.captureKeyFor(marketId) : { key: null, projected: null, fop: null }, etf = store.key, futures = store.projected;
+    const out = { version: GEX_HEATMAP_VERSION, underlying: store.fop ? fut : etf, projectedTo: fut, bucketMs, from, until: null, buckets: [], note: '', captures: 0, missingRatio: 0, ...(store.fop ? { captureKey: etf, fop: store.fop } : {}) };
     if (!this.captures) { out.note = 'no chain captures available'; return out; }
+    if (!etf) { out.note = 'the heatmap uses Schwab ETF/stock chain captures (none apply to this market)' + (fut ? ' or ' + fut + ' futures-option captures — none yet (they are captured while a gamma view uses them)' : ''); return out; }
     let cap = Date.now();
     if (until != null && Number.isFinite(Number(until))) cap = Math.min(cap, Number(until));
     if (replay) { const c = this.replayCap(marketId); if (c == null) { out.note = 'replay position unknown'; return out; } cap = Math.min(cap, c); }
@@ -560,7 +567,44 @@ export class GexService {
   /** Route an option feed line; true when consumed. */
   handle(key, line) { for (const b of this.boards.values()) if (b.handle(key, line)) return true; return false; }
   add(client, marketId, mode) { let w = this.watch.get(marketId); if (!w) this.watch.set(marketId, w = { clients: new Set(), mode }); w.clients.add(client); w.mode = mode || w.mode; }
-  remove(client, marketId) { const w = this.watch.get(marketId); if (!w) return; w.clients.delete(client); if (!w.clients.size) { this.watch.delete(marketId); const b = this.boards.get(marketId); if (b) { b.stop(); this.boards.delete(marketId); } const f = this.fopBoards.get(marketId); if (f) { f.stop(); this.fopBoards.delete(marketId); } } }
+  remove(client, marketId) { const w = this.watch.get(marketId); if (!w) return; w.clients.delete(client); if (!w.clients.size) { this.watch.delete(marketId); const b = this.boards.get(marketId); if (b) { b.stop(); this.boards.delete(marketId); } const f = this.fopBoards.get(marketId); if (f) { f.stop(); this.fopBoards.delete(marketId); } this.releaseUnwatchedLive(); } }
+  /**
+   * Chain symbols a watched gamma view can use: each market's ETF/stock and the index chain its result came from. The live
+   * option subset (LEVELONE_OPTIONS) of any other symbol is released — when the last gamma view on it closes, not only when
+   * Schwab stops (server-residuals). The next chain use re-subscribes it (chain()).
+   */
+  releaseUnwatchedLive() {
+    const used = new Set();
+    for (const id of this.watch.keys()) { const { etf } = this.underlyingOf(id); if (etf) used.add(etf); const r = this.results.get(id); if (r?.chainSymbol) used.add(r.chainSymbol); }
+    for (const [symbol, L] of [...this.live]) if (!used.has(symbol)) { L.release?.([...L.keys]); this.live.delete(symbol); }
+  }
+  /**
+   * Futures-option chains (cme: Black-76 from the feed's option quotes; schwab-fop: from Schwab's futures-option stream) go into
+   * the same capture store as Schwab chains (F14.13 / E28), at most one per fopCaptureMs per future and source, under
+   * fopCaptureKey (strikes are the future's own: no ratio). Replayed markets never capture.
+   */
+  captureFop(marketId, source, packed) {
+    if (!this.captures || !packed || marketId.startsWith('replay')) return;
+    const key = fopCaptureKey(source, splitKey(marketId.split('|')[1]).symbol); if (!SAFE.test(key)) return;
+    const seen = (this.fopCaptured ||= new Map()), last = seen.get(key) ?? -Infinity;
+    if (packed.capturedAt - last < (this.fopCaptureMs ?? 60e3)) return;
+    seen.set(key, packed.capturedAt);
+    void this.captures.save(packed, key).then(() => { this.captureError = null; }, e => { this.captureError = 'futures-option chain capture not saved: ' + String(e.message || e); });
+  }
+  /**
+   * The capture-store key a market's chains are kept under: its ETF/stock, else — a
+   * future without an ETF, or a future whose gamma source is options on the future — the futures-option key of its source
+   * (the live result's, else the first with captures: Schwab stream, then the feed). { key, projected } — projected = the
+   * future ETF strikes are projected onto (null for futures-option captures, whose strikes are the future's own).
+   */
+  async captureKeyFor(marketId) {
+    const { etf, futures } = this.underlyingOf(marketId), source = this.results.get(marketId)?.source;
+    if (futures && (source === 'cme' || source === 'schwab-fop')) return { key: fopCaptureKey(source, futures), projected: null, fop: source };
+    if (etf) return { key: etf, projected: futures, fop: null };
+    if (!futures || !this.captures) return { key: null, projected: null, fop: null };
+    for (const s of ['schwab-fop', 'cme']) { const k = fopCaptureKey(s, futures); if ((await this.captures.dates(k)).length) return { key: k, projected: null, fop: s }; }
+    return { key: null, projected: null, fop: null };
+  }
   dropClient(client) { for (const id of [...this.watch.keys()]) this.remove(client, id); }
   async tick() { for (const [id, w] of this.watch) await this.refresh(id, w.mode).catch(() => {}); }
   close() { for (const b of this.boards.values()) b.stop(); for (const b of this.fopBoards.values()) b.stop(); for (const L of this.live.values()) L.release?.([...L.keys]); this.live.clear(); }
@@ -628,7 +672,8 @@ export class SchwabFuturesOptionsBoard {
       (cov.mismatch ? ` · ${cov.mismatch} strike/type mismatch` : '') + (cov.otherUnderlying ? ` · ${cov.otherUnderlying} on another future` : '') + (cov.expiryDiffers ? ` · ${cov.expiryDiffers} stream expiry date differs from the listing rule` : '') + (cand.otherUnderlying.length ? ` · expiries on the next future skipped: ${cand.otherUnderlying.slice(0, 3).join(', ')}` : '') +
       (delayed === true || delayed === 'mixed' ? ' · option quotes are delayed while F is live: IVs and gamma are skewed' : '');
     this.lastChain = usable.length ? packChain({ source: 'schwab-fop', underlying: cand.underlying, spot: F, capturedAt: now, delayed, standardMultiplier: stdMult, underlyingPointValue: stdMult, gammaFrom: 'Black-76 by TradeDesk, r=' + this.o.rate,
-      contracts: priced.contracts.map(c => ({ symbol: c.symbol, expiration: c.expiration, settlement: 'P', putCall: c.putCall, strike: c.strike, multiplier: c.multiplier, nonStandard: false, gamma: c.gamma, iv: c.iv, openInterest: c.oi, volume: c.volume })) }) : null;
+      contracts: priced.contracts.map(c => ({ symbol: c.symbol, expiration: c.expiration, settlement: 'P', putCall: c.putCall, strike: c.strike, multiplier: c.multiplier, nonStandard: false, gamma: c.gamma, iv: c.iv, openInterest: c.oi, volume: c.volume,
+        bid: c.bid ?? null, ask: c.ask ?? null, mark: c.mark ?? null, lastPrice: c.last ?? null })) }) : null; // stream quotes kept with the capture
     if (!contracts.length) return { ...this.status(`no priced futures options with open interest yet · ${reason}`), status: 'loading', delayed, delayedText };
     const g = computeGex(contracts.map(c => ({ putCall: c.putCall, strike: c.strike, gamma: c.gamma, openInterest: c.oi, multiplier: c.multiplier, dte: Math.max(0, Math.round((Date.parse(c.expiration + 'T00:00:00Z') - Date.parse(nyDateOf(now) + 'T00:00:00Z')) / 86400e3)) })), F);
     const extra = this.gex.analyticsFor(this.lastChain, 'black76', this.o.rate, 'fop|' + this.marketId);
@@ -650,6 +695,8 @@ export function heatmapSelection(sel) {
 
 const gzipAsync = promisify(gzip), gunzipAsync = promisify(gunzip);
 const SAFE = /^[A-Z0-9$.\-]{1,16}$/;
+/** Capture-store key of a futures-option chain: 'CME-<future>' (feed quotes, Black-76) or 'SFOP-<future>' (Schwab stream). */
+export const fopCaptureKey = (source, futuresSymbol) => (source === 'cme' ? 'CME-' : 'SFOP-') + futuresSymbol;
 /**
  * Stored option-chain captures (F14.13, docs/OPTIONS.md §9):
  * <root>/<SYMBOL>/<New York date>/<capturedAt>.json.gz (packed format v1) and ratios.jsonl
@@ -658,12 +705,12 @@ const SAFE = /^[A-Z0-9$.\-]{1,16}$/;
 export class ChainStore {
   constructor(root, { retentionDays = 30 } = {}) { this.root = root; this.retentionDays = retentionDays; this.pruned = new Map(); }
   dir(symbol, date) { if (!SAFE.test(symbol)) throw Error('bad symbol'); return join(this.root, symbol, date); }
-  async save(packed) {
-    const date = nyDateOf(packed.capturedAt), dir = this.dir(packed.underlying, date);
+  async save(packed, key = packed.underlying) {
+    const date = nyDateOf(packed.capturedAt), dir = this.dir(key, date);
     await mkdir(dir, { recursive: true });
     const file = join(dir, packed.capturedAt + '.json.gz'), temp = file + '.tmp';
     await writeFile(temp, await gzipAsync(JSON.stringify(packed))); await rename(temp, file);
-    if (this.pruned.get(packed.underlying) !== date) { this.pruned.set(packed.underlying, date); await this.prune(packed.underlying, date); }
+    if (this.pruned.get(key) !== date) { this.pruned.set(key, date); await this.prune(key, date); }
     return file;
   }
   async dates(symbol) { try { return (await readdir(join(this.root, symbol))).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort(); } catch { return []; } }
