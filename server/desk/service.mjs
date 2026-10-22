@@ -14,7 +14,7 @@ import { Market, MERGE_PIECES_FROM, priceGrid } from './market.mjs';
 import { captureSnapshot, largeSnapshot } from './snapshot-text.mjs';
 import { fairTurn } from './turns.mjs';
 import { BridgeProcess } from './bridge.mjs';
-import { Simulator } from './simulator.mjs';
+import { AdapterRegistry, simAdapter } from './adapters.mjs';
 import { Recorder, ReadTrace, verifyReadIdentity, rangeCoverage, hourIndex } from './recorder.mjs';
 import { toPortable, fromPortable } from './checkpoint.mjs';
 import { ReplaySession, checkSpeed, checkStep, GRID_MS } from './replay.mjs';
@@ -118,15 +118,18 @@ export const CORRECTION_SUPPORT = {
 };
 
 export class DeskService {
-  constructor({ runtime, bridgeExe, bridgeConfig, simulatorOptions = {}, bridgeOptions = {}, schwabOptions = {} }) {
+  constructor({ runtime, bridgeExe, bridgeConfig, simulatorOptions = {}, bridgeOptions = {}, schwabOptions = {}, adapters = [] }) {
     this.runtime = runtime;
     this.settingsPath = join(runtime, 'desk', 'settings.json');
     this.settings = structuredClone(DEFAULT_SETTINGS);
     this.sources = new Map();
     this.sources.set('rithmic', new BridgeProcess({ exe: bridgeExe, configPath: bridgeConfig, ...bridgeOptions }));
-    this.sources.set('sim', new Simulator(simulatorOptions));
+    this.sources.set('sim', simAdapter.create(simulatorOptions)); // the reference adapter (docs/ADAPTERS.md): the same Simulator as before
     this.sources.set('schwab', new SchwabSource({ store: new WindowsCredStore(join(runtime, 'desk', 'bin', 'TradeDesk.CredStore.exe')), fetch: globalThis.fetch, WebSocketImpl: globalThis.WebSocket, ...schwabOptions }));
     this.sourceStatus = { rithmic: { state: 'stopped', reason: 'not-started', detail: null }, sim: { state: 'stopped', reason: 'not-started', detail: null }, schwab: { state: 'stopped', reason: 'not-started', detail: null } };
+    // Further instrument sources (docs/ADAPTERS.md#register): each registered adapter is one more source beside the built-in three.
+    this.adapters = new AdapterRegistry();
+    for (const a of adapters) { this.adapters.register(a); this.sources.set(a.id, a.create(a.options || {})); this.sourceStatus[a.id] = { state: 'stopped', reason: 'not-started', detail: null, ...this.adapters.describe(a.id) }; }
     this.markets = new Map(); this.watchers = new Map(); this.clients = new Set(); this.orderSubs = new Map(); // orderSubs: market id → windows subscribed to its order feed
     this.requests = new Map(); this.nextRequest = 1;
     this.subRequests = new Map(); // `${source}:${request id}` → market id of a 'sub' command awaiting its ACK
@@ -279,7 +282,7 @@ export class DeskService {
         return;
       }
       const pending = this.requests.get(name + ':' + line[1]);
-      if (pending && line[3] === false) { this.requests.delete(name + ':' + line[1]); pending.reject(Error(line[4] || 'refused')); }
+      if (pending && line[3] === false) { clearTimeout(pending.timer); this.requests.delete(name + ':' + line[1]); pending.reject(Error(line[4] || 'refused')); } // its timeout no longer applies
       return;
     }
     if (type === 'AGG') { this.sourceStatus[name].aggregated = line[1] === 0; return; }
@@ -512,10 +515,10 @@ export class DeskService {
     this.mergeLive(name, market, id, 'abandoned');
   }
   async addInstrument(id, options = {}) {
-    if (!/^(rithmic|sim|schwab)\|[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(id)) throw Error('Invalid instrument id');
+    if (!/^[a-z][a-z0-9-]{1,31}\|[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(id) || id.startsWith('replay-') || !this.sources.has(id.split('|')[0])) throw Error('Invalid instrument id'); // any registered source (docs/ADAPTERS.md)
     if (!this.settings.instruments.some(e => e.id === id)) { this.settings.instruments.push({ id, depth: options.depth !== false, mbo: options.mbo !== false }); await this.saveSettings(); }
     const name = id.split('|')[0], status = this.sourceStatus[name];
-    if (name === 'sim' && status.state !== 'connected') await this.connect('sim');
+    if (this.adapters.get(name)?.connectOnWatch && status.state !== 'connected') await this.connect(name); // the simulator, and adapters that ask for it
     const state = this.sourceStatus[name].state;
     if (state === 'connected' || state === 'degraded') await this.subscribe(id, options);
     else { // subscribed when the source connects (sourceState); the market says so meanwhile
@@ -598,7 +601,7 @@ export class DeskService {
               .catch(e => { throw Error('History for replay: ' + e.message); });
             return reply({ ok: true, rows: clampReplayBars(rows, replay.session.firstUs) });
           }
-          const rows = await this.request(['sim', 'rithmic', 'schwab'].includes(source) ? source : exchange === 'US' ? 'schwab' : 'rithmic', { op: 'bars', ex: exchange, sym: symbol, type: m.type, period: m.period || 1, start: m.start || 0, end: m.end || 0, startDate: m.startDate, endDate: m.endDate, profile: Boolean(m.profile), range: m.range }, 300000);
+          const rows = await this.request(this.sources.has(source) ? source : exchange === 'US' ? 'schwab' : 'rithmic', { op: 'bars', ex: exchange, sym: symbol, type: m.type, period: m.period || 1, start: m.start || 0, end: m.end || 0, startDate: m.startDate, endDate: m.endDate, profile: Boolean(m.profile), range: m.range }, 300000);
           return reply({ ok: true, rows });
         }
         case 'level': {
@@ -806,7 +809,7 @@ export class DeskService {
   async openReplay({ day, fromUs, toUs, source = 'rithmic', key, keys, speed = 1, position, checkpoint, replaces, replaced = [] }) {
     keys = keys?.length ? keys : [key];
     if (this.stopping) throw Error('The desk is stopping');
-    if (!/^(rithmic|sim|schwab)$/.test(source) || !Array.isArray(keys) || keys.length > 12 || !keys.every(k => /^[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(String(k))) || new Set(keys).size !== keys.length) throw Error('Invalid replay request');
+    if (!(/^(rithmic|sim|schwab)$/.test(source) || (this.adapters.has(source) && this.sources.has(source))) || !Array.isArray(keys) || keys.length > 12 || !keys.every(k => /^[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(String(k))) || new Set(keys).size !== keys.length) throw Error('Invalid replay request');
     if (day != null) { if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw Error('Invalid replay day'); fromUs = Date.parse(day + 'T00:00:00Z') * 1000; toUs = fromUs + 86400e6 - 1; }
     fromUs = Number(fromUs); toUs = Number(toUs); speed = checkSpeed(speed);
     if (!(fromUs > 0 && toUs > fromUs && toUs - fromUs <= 7 * 86400e6)) throw Error('Replay range must be 1 µs to 7 days');

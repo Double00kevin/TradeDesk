@@ -12,7 +12,9 @@ export class ToolHost {
     const request = ++this.refreshGeneration;
     const response = await fetch('/api/catalog'); if (!response.ok) throw Error('Catalog unavailable');
     const catalog = await response.json(); if(this.dead || request !== this.refreshGeneration)return;
-    this.catalog = catalog; await this.render();
+    // This earlier workspace host serves tool API 1 panels only, in its page: API 2 tools, study modules and untrusted tools
+    // (docs/TOOLS.md) are left to the desk's tool panel and shown here as incompatible.
+    this.catalog = { ...catalog, tools: (catalog.tools || []).filter((m: any) => (m.apiVersion ?? 1) === 1 && (m.kind ?? 'panel') === 'panel' && m.trust !== 'untrusted') }; await this.render();
   }
   async add(id: string) {
     const manifest = this.catalog.tools.find(m => m.id === id); if (!manifest) return;

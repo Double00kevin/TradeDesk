@@ -175,6 +175,14 @@ export class PopoutPlacement {
     if (last && Math.abs(last.width - width) <= SIZE_TOLERANCE_PX && Math.abs(last.height - height) <= SIZE_TOLERANCE_PX) return; // the size already recorded
     this.sizes.splice(this.sizes.indexOf(s), 1); // the user's own size now (saved as the window reports it)
   }
+  /**
+   * A programmatic move (monitor recovery, workspace-monitors.ts): the window's new position is ours, not the user's, so the
+   * layout's intended position stays the intent (and keeps being saved) until the user moves the window or it is placed back.
+   */
+  noteRecovery(panels: string[], at: { left: number; top: number }) {
+    const intent = this.intents.find(i => i.panels.some(id => panels.includes(id)));
+    if (intent) this.mark(intent, { left: at.left, top: at.top }, 'monitor not connected'); // also a confirmed one: it is not there any more
+  }
   private mark(intent: Intent, seen: { left: number; top: number }, reason: NonNullable<Intent['reason']>) { intent.state = 'unresolved'; intent.reason = reason; intent.seen = seen; }
   /**
    * Called on every save with the layout about to be written: a pop-out not yet confirmed where it was meant

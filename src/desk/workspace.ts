@@ -25,8 +25,13 @@ import { createCompositePanel } from './panels/composite-panel';
 import { createToolPanel } from './panels/tool-panel';
 import { createDiagnosticsPanel } from './panels/misc-panels';
 import { createSessionsPanel } from './panels/sessions-panel';
+import { createPrepPanel } from './panels/prep-panel';
+import { createReviewPanel } from './panels/review-panel';
 import { PanelHost, accessibleSource, STALL_MS } from './panel-host';
 import { setHidden } from './frame';
+import { studyModulesReport } from './tool-studies';
+import { recoverWindow, watchPixelRatio, applyDensity, compactSaved, type Recovery } from './workspace-monitors';
+import { hiddenReleaseReport } from './hidden-release';
 import { readWorkspace, workspaceFile, keepOriginal, originals, LOCAL_KEY, LOCAL_KEY_V2, type WorkspaceFile } from './workspace-file';
 
 export const PANEL_KINDS: Record<string, { label: string; create: (ctx: DeskContext, state: any, doc: Document, title: (t: string) => void) => Panel }> = {
@@ -49,6 +54,8 @@ export const PANEL_KINDS: Record<string, { label: string; create: (ctx: DeskCont
   tool: { label: 'Runtime tool (installed tools)', create: createToolPanel },
   diagnostics: { label: 'Diagnostics (read-only)', create: createDiagnosticsPanel },
   sessions: { label: 'Sessions, calendar & rolls', create: createSessionsPanel },
+  prep: { label: 'Prep (prior-session levels and your plan)', create: createPrepPanel },
+  review: { label: 'Session review (journal trades, replay, plan vs outcome)', create: createReviewPanel },
 };
 /** Automatic rebuilds of a panel found not drawing: at most this many per panel in REBUILD_WINDOW_MS (then reported only). */
 export const MAX_AUTO_REBUILDS = 3, REBUILD_WINDOW_MS = 10 * 60e3, HEALTH_EVERY_MS = 5000, RECHECK_MS = 500;
@@ -103,7 +110,11 @@ export class Workspace {
     // Pop-out windows get the content size they were opened for (popout-placement.ts fitSize); a size the user sets wins.
     const groupPanels = (g: any): string[] => (g?.panels || []).map((p: any) => p.id);
     this.api.onDidAddPopoutGroup(e => {
-      void this.placement.fitSize(groupPanels(e.group), e.window as any).then(r => { if (r?.resized) this.scheduleSave(); });
+      // Size check, then monitor recovery (docs/WORKSPACE.md#monitors): a window not reachable on the visible screens is moved
+      // (and an oversize one shrunk) onto one; the layout's intended position is kept as the placement intent.
+      const panels = groupPanels(e.group), w: any = e.window;
+      void this.placement.fitSize(panels, w).then(r => { if (r?.resized) this.scheduleSave(); }).then(() => this.recoverMonitor(w, panels));
+      try { applyDensity(w.document, this.compact); this.stopDpr.push(watchPixelRatio(w, dpr => this.pixelRatioChanged(w, dpr))); } catch { /* window closing */ }
       try { (e.window as any)?.document?.addEventListener('keydown', (k: KeyboardEvent) => this.onKey(k)); } catch { /* window closing */ }
     });
     // A panel moved (popped out, returned, re-docked) is checked for drawing shortly after (the Oct 12 6C DOM returned blank).
@@ -124,8 +135,45 @@ export class Workspace {
     window.addEventListener('beforeunload', () => this.save());
     setInterval(() => this.save(), 15000);
     document.addEventListener('keydown', k => this.onKey(k));
+    applyDensity(document, this.compact);
+    this.stopDpr.push(watchPixelRatio(window, dpr => this.pixelRatioChanged(window, dpr)));
     setInterval(() => this.checkHealth(null, 'periodic check'), HEALTH_EVERY_MS);
     this.ctx.stores.onStatus(() => this.updateIdentities());
+  }
+  // ---- F19.08 code: monitor / DPI recovery and compact sizing (workspace-monitors.ts; docs/WORKSPACE.md#monitors, #compact) ----
+  readonly monitors = { recoveries: [] as Recovery[], dpiChanges: 0, lastDpr: 0 };
+  private stopDpr: (() => void)[] = [];
+  compact = compactSaved(typeof localStorage !== 'undefined' ? localStorage : null);
+  /** Window → Compact sizing: applied to the main window and every open pop-out, saved in this browser. */
+  setCompact(on: boolean) {
+    this.compact = on; applyDensity(document, on, localStorage);
+    for (const g of (this.api as any)?.groups || []) { const d = g.element?.ownerDocument; if (d && d !== document) applyDensity(d, on); }
+    this.relayout();
+  }
+  private screensIfAllowed = async () => {
+    try { if ((await navigator.permissions.query({ name: 'window-management' as PermissionName })).state !== 'granted') return null; } catch { return null; }
+    const d = await (window as any).getScreenDetails?.().catch(() => null);
+    return d ? d.screens.map((x: any) => ({ left: x.availLeft ?? x.left, top: x.availTop ?? x.top, width: x.availWidth ?? x.width, height: x.availHeight ?? x.height })) : null;
+  };
+  private async recoverMonitor(win: any, panels: string[]) {
+    const r = await recoverWindow(win, panels, this.screensIfAllowed);
+    if (!r) return;
+    this.placement.noteRecovery(panels, { left: r.to.left, top: r.to.top });
+    this.monitors.recoveries.push(r); if (this.monitors.recoveries.length > 20) this.monitors.recoveries.shift();
+    console.info('[workspace] pop-out moved onto a visible monitor', r);
+    toast('A pop-out window was ' + (r.reason === 'oversize' ? 'larger than its monitor and was resized' : 'not reachable on a connected monitor and was moved') + '. The layout keeps its saved position.', 'info');
+  }
+  /** Re-lay out the workspace at its current size and tell every window to resize (canvases follow the pixel ratio). */
+  relayout() {
+    try { this.api.layout(this.host.clientWidth, this.host.clientHeight); } catch { /* not started */ }
+    const wins = new Set<any>([window]);
+    for (const g of (this.api as any)?.groups || []) { const v = g.element?.ownerDocument?.defaultView; if (v && !v.closed) wins.add(v); }
+    for (const w of wins) { try { w.dispatchEvent(new w.Event('resize')); } catch { /* window closing */ } }
+  }
+  private pixelRatioChanged(win: any, dpr: number) {
+    this.monitors.dpiChanges++; this.monitors.lastDpr = dpr;
+    console.info('[workspace] device pixel ratio changed to ' + dpr + (win === window ? ' (main window)' : ' (pop-out)') + '; re-laying out');
+    this.relayout();
   }
   /** The file the workspace was read from (version, migration notes) — diagnostics. */
   file: { version: number; migratedFrom?: WorkspaceFile['migratedFrom']; notes: string[] } = { version: 3, notes: [] };
@@ -206,7 +254,7 @@ export class Workspace {
     return { at: new Date().toISOString(), connection: this.ctx.conn.state, sources: this.ctx.stores.status?.sources || {},
       workspace: { name: this.name, file: this.file, originalsKept: originals(localStorage).map(o => ({ key: o.key, version: o.version, keptAt: o.keptAt })) },
       panels, popouts: { positions: this.placement.intents.map(i => ({ panels: i.panels, state: i.state, reason: i.reason })), sizes: this.placement.sizes.map(x => ({ panels: x.panels, width: x.width, height: x.height, state: x.state, result: x.result })) },
-      rebinds: this.rebinds.slice(-10) };
+      rebinds: this.rebinds.slice(-10), hiddenRelease: hiddenReleaseReport(), monitors: { recoveries: this.monitors.recoveries.slice(-10), dpiChanges: this.monitors.dpiChanges, lastDpr: this.monitors.lastDpr }, compact: this.compact, studyModules: studyModulesReport() };
   }
   defaultLayout(market: string) {
     this.api.clear(); this.states.clear(); this.placement.reset(); this.file = { version: 3, notes: [] }; this.pendingOriginal = null;

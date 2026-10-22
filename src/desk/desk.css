@@ -294,3 +294,14 @@ td.row-actions .icon-button { padding: 0 3px; }
 .sessions-table { border-collapse: collapse; width: 100%; margin: 4px 0; }
 .sessions-table th, .sessions-table td { text-align: left; padding: 2px 6px; border-bottom: 1px solid color-mix(in srgb, var(--panelBorder) 45%, transparent); }
 .statusbar .market-state { display: inline-flex; align-items: center; gap: 4px; }
+
+/* Compact sizing (F19.08 code; docs/WORKSPACE.md#compact): Window → Compact sizing. Panel content keeps its own sizes. */
+:root.compact { font-size: 11px; }
+:root.compact #desk { grid-template-rows: 24px 1fr 20px; }
+:root.compact .dock > .dockview-theme-dark, :root.compact .dockview-theme-dark { --dv-tabs-and-actions-container-height: 22px; }
+:root.compact .panel-toolbar, :root.compact .chart-toolbar { gap: 2px; padding: 1px 3px; min-height: 22px; }
+:root.compact .menu-btn { padding: 2px 8px; }
+:root.compact .btn { padding: 2px 7px; }
+:root.compact .btn.small { padding: 1px 4px; font-size: 10px; height: 20px; }
+:root.compact .tb-symbol, :root.compact .tb-select { padding: 1px 6px; }
+.diag-log { white-space: pre-wrap; font: 10px/1.35 Consolas, "Cascadia Mono", monospace; max-height: 260px; overflow: auto; margin: 4px 6px; }

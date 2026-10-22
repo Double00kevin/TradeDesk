@@ -546,6 +546,13 @@ The DOM (*Columns* → *TD*; *Catalog* → *TradeDesk own-studies line*) shows t
 
 **Rule and alert inputs (residuals batch, October 22).** Pattern Builder parts, server pattern / study alerts and the chart's *Alert on a study…* read these studies from the same trackers, mapped onto the rule's bars by each bar's end (not the next bar's start, as the chart draws them) — [DEFINITIONS R1](DEFINITIONS.md#r1-flow-inputs). TD Wall `bidThr` / `askThr` and TD Reload `threshold` (newest only) are refused; a market without the data refuses the alert with the study's reason. TD Regime is a rule input through a per-bar replay ([R2](DEFINITIONS.md#r2-regime-input)), the Initial Balance study through `ib` parts and its study alert ([R3](DEFINITIONS.md#r3-ib-input)).
 
+<a id="register-studies"></a>
+## Register studies whose controls remained (`src/core/registerstudies.mjs`, `REGISTER_STUDIES_VERSION` 1 — TradeDesk definitions)
+
+Definitions and validation examples: [DEFINITIONS](DEFINITIONS.md#residuals-platform2). A third own registry, resolved by `studyDef` / `computeStudy` and offered as chart study types `lib:<id>` (Studies dialog): `tdimportant` Important Levels, `tdabsolute` Absolute Levels, `tddeltapct` Delta % Highlight, `tdratio` Ratio Highlight, `tdbarpoc` Bar POC, `tdcvd` Delta Bar / CVD variants, `tdimbtrack` Imbalance Tracker, `tdunfinished` Unfinished Auction, `tdmstats` Market Statistics, `tdcandlestats` On Candle Stats, `tdoverlay` Overlay Chart, `tdnotes` Annotations Overlay, `tdtext` Text on Chart, `tdprofvals` E05 Profile Values. They draw through the chart's library-study path only (lines / step lines per output with Output styles, `_zones` boxes and lines, labelled `_marks`); the earlier built-in types (`imbtracker`, `uatracker`, the CVD panes, text drawings) are unchanged, so saved charts draw as before. Not Pattern Builder / alert inputs (pattern.mjs is another lane). Typed lists (levels, notes) are free-text settings validated by `checkStudyParams` (`text: 'free'` with a check).
+
+**F08.03 settings and units** (`src/core/study-labels.mjs`): every conventional setting is named in words with its unit in the chart form (keys, defaults and saved settings unchanged), and the Studies dialog shows "Units: …" for each output at the configured input ([DEFINITIONS](DEFINITIONS.md#study-units)).
+
 ## Not in this library (tracked in PROJECT)
 
 The BLOCKED context studies above, proprietary models (V-Tracker, Effort, Wall, IVB and others) and the profile/TPO families are tracked as their own PROJECT rows.

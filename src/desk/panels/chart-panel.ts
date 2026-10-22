@@ -1,10 +1,11 @@
 // Chart window: instrument/bar-type toolbar, left drawing toolbar, the chart canvas and
 // the bottom templates bar (one-click study presets; right-click opens settings).
 
+import { onRuntimeStudies } from '../../core/runtime-studies.mjs';
 import { rollTransformPoints, rootOf } from '../../core/roll.mjs';
 import { Chart } from '../chart/chart';
 import { defaultChartConfig, swapDrawings, type ChartConfig, type DrawingType, type StudyConfig } from '../chart/types';
-import { STUDY_DEFS, STUDY_COLORS, DASHES, addStudy, studyFormValues, studyFormFields, applyStudyForm, studyFormProblems, studyInputChoices, studyOutputs, readStyles, orderStudyPanes, toggleStudyInstance, OPTION_PANES, OPTION_PRESETS, shownGexLevel } from '../chart/study-defs';
+import { STUDY_DEFS, STUDY_COLORS, DASHES, addStudy, studyFormValues, studyFormFields, applyStudyForm, studyFormProblems, studyInputChoices, studyOutputs, readStyles, orderStudyPanes, toggleStudyInstance, OPTION_PANES, OPTION_PRESETS, shownGexLevel, studyUnitsText } from '../chart/study-defs';
 import { parseSpec, specLabel, type BarSpec } from '../bars';
 import { h, icon, menu, dialog, form, toast, type MenuItem } from '../ui';
 import type { DeskContext } from '../context';
@@ -44,6 +45,7 @@ import { gammaChoiceOf } from '../chart/options-chart';
 import { capabilityMatrix } from '../../core/capabilities.mjs';
 import { sourceOf, observedFor } from '../instrument-info';
 import { readColumnSettings } from '../chart/chart';
+import { holdWhileShown } from '../hidden-release';
 
 /** The heatmap dialog's book projection (F12.01; core/heat-view.mjs projectColumn by each column's recorded MBP range). */
 export const HEAT_BOOK_FIELD = { key: 'book', label: 'Book levels drawn', type: 'select' as const, options: [['all', 'All recorded levels (MBP and MBO)'], ['mbp', 'Market by price only'], ['mbo', 'Market by order only (beyond the MBP range)']] as [string, string][],
@@ -254,7 +256,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   const syncGex = () => {
     const want = marketId && (!marketId.startsWith('replay-') || chart.config.panes.some(p => p.study.startsWith('opt:'))) && (chart.config.gex.enabled || chart.config.profiles.some(p => p.column === 'gex' || p.column === 'hedging') || chart.config.panes.some(p => p.study.startsWith('opt:')) || !!chart.config.gexHeat?.enabled) ? marketId + '|' + chart.config.gex.mode : '';
     if (want === gexKey) return; gexRelease?.(); gexRelease = null; gexKey = want;
-    if (want) gexRelease = ctx.stores.watchGex(marketId!, chart.config.gex.mode);
+    if (want) { const id = marketId!, mode = chart.config.gex.mode; gexRelease = holdWhileShown(root, () => ctx.stores.watchGex(id, mode), { label: 'Chart GEX ' + id }).dispose; }
   };
   const offGex = ctx.stores.onGex(id => { if (id === marketId) chart.invalidate(); });
   const offMarkers = ctx.onMarkers(() => chart.invalidate());
@@ -288,7 +290,8 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     if (from !== to) { chart.replaceDrawings(swapDrawings(chart.config.drawingsByMarket, chart.config.drawings, from, to)); state.config = chart.config; }
     watch?.release(); watch = null; marketId = id; state.marketId = id;
     const keep = keepView && !!id && from === to;
-    if (id) { watch = ctx.stores.watch(id); chart.setStore(watch.store, { keepView: keep }); } else chart.setStore(null);
+    // Hidden-panel policy (docs/WORKSPACE.md#hidden-panels): released after 30 s hidden, taken again when shown.
+    if (id) { let st: MarketStore | null = null; const hold = holdWhileShown(root, () => { const w = ctx.stores.watch(id); st = w.store; return w.release; }, { label: 'Chart ' + id }); watch = { store: st!, release: hold.dispose }; chart.setStore(watch.store, { keepView: keep }); } else chart.setStore(null);
     updateTitle(); syncGex();
     if (broadcast && id) ctx.setLinked(linkGroup, id, onLink);
   }
@@ -532,7 +535,8 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       row.el = h('fieldset', { class: 'study-row', doc },
         h('legend', { doc }, h('label', { doc }, enabled, ' ' + label)),
         h('div', { class: 'form-row', doc }, name, ' ', h('label', { class: 'dim', doc }, hidden, ' Hidden'), ' ', h('label', { class: 'dim', doc }, labels, ' Value labels'), ' ', up, down, ' ', keep, ' ', remove),
-        f ? f.el : '', styles ? h('details', { doc }, h('summary', { doc }, 'Output styles'), styles.el) : '');
+        f ? f.el : '', (() => { const u = def ? studyUnitsText(study.type, study.settings, current()) : ''; return u ? h('p', { class: 'form-hint study-units', doc }, u) : ''; })(), // F08.03 output units
+        styles ? h('details', { doc }, h('summary', { doc }, 'Output styles'), styles.el) : '');
       rows.push(row); list.append(row.el);
     };
     for (const s of chart.config.studies) addRow(s);
@@ -1137,10 +1141,13 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   if (state.view && marketId) chart.restoreView(state.view); // the saved horizontal view (F19.01): applied when the market arrives
   if (marketId) setMarket(marketId, false);
   else if (ctx.lastByGroup.get(linkGroup)) setMarket(ctx.lastByGroup.get(linkGroup)!, false);
+  // Study modules installed at runtime (docs/TOOLS.md#studies): a registered, changed or removed module recomputes this chart's
+  // studies of that kind at once (a removed module's saved study is kept, off, as an unknown type).
+  const offRuntimeStudies = onRuntimeStudies(() => { if (chart.config.studies.some(s => s.type.startsWith('lib:rt.'))) chart.setConfig({}); });
   return {
     element: root, kind: 'chart',
     state: () => ({ ...state, marketId, link: linkGroup, config: chart.config, view: chart.viewState() }),
-    dispose: () => { clearInterval(optionTimer); offOwnInspect(); offGroupInspect(); offAlerts(); offMarkers(); offGex(); offReplayClock(); gexRelease?.(); unlink(); uncross(); ctx.setCrosshair(linkGroup, null, onCrosshair); watch?.release(); chart.dispose(); },
+    dispose: () => { clearInterval(optionTimer); offOwnInspect(); offGroupInspect(); offRuntimeStudies(); offAlerts(); offMarkers(); offGex(); offReplayClock(); gexRelease?.(); unlink(); uncross(); ctx.setCrosshair(linkGroup, null, onCrosshair); watch?.release(); chart.dispose(); },
     setMarket: (id: string) => setMarket(id),
     retarget: (id: string) => setMarket(id, false, true),
     rendered: () => chart.rendered,

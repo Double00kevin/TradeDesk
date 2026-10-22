@@ -5,6 +5,9 @@
 import type { StudyConfig } from './types';
 import { optionPaneValues as coreOptionPaneValues, SUMMARY_REGIME_BAND as CORE_SUMMARY_BAND, MBO_OUTPUTS } from '../../core/rule-inputs.mjs';
 import { STUDYLIB, OWN_STUDIES, OWN_FLOW_STUDIES, studyDef, SOURCE_UNITS, outputUnit, isPriceUnit, VARIANT_PARAMS, clockMinutes } from '../../core/studylib.mjs';
+import { REGISTER_STUDIES } from '../../core/registerstudies.mjs';
+import { RUNTIME_STUDIES } from '../../core/runtime-studies.mjs';
+import { paramLabel, studyUnitsLine } from '../../core/study-labels.mjs';
 import { parseAnchor } from '../../core/vwap.mjs';
 import { activeRanges } from '../../core/deepdelta.mjs';
 import { parseIbMultiples, IB_EXT_REFS } from '../ib';
@@ -186,8 +189,11 @@ export function chartSourceUnit(src: string): string {
 }
 // Every study-library study (src/core/studylib.mjs; the same definitions Pattern Builder uses) as a chart study type 'lib:<id>',
 // and TradeDesk's own-definition studies (src/core/ownstudies.mjs: step 11b OWN_STUDIES, step 11a OWN_FLOW_STUDIES) the same way.
-for (const [id, d] of [...Object.entries(STUDYLIB), ...Object.entries(OWN_STUDIES), ...Object.entries(OWN_FLOW_STUDIES)] as [string, any][]) {
-  if (d.input === 'tape' && !d.chart) continue; // tape-input studies have their own chart study (VWAP: 'vwapx', three envelopes); Speed of Tape is drawn as its own type
+// Register studies whose controls remained (src/core/registerstudies.mjs; docs/DEFINITIONS.md#residuals-platform2) are added the same way.
+for (const [id, d] of [...Object.entries(STUDYLIB), ...Object.entries(OWN_STUDIES), ...Object.entries(OWN_FLOW_STUDIES), ...Object.entries(REGISTER_STUDIES)] as [string, any][]) addLibraryStudyType(id, d);
+/** One study-library definition as chart study type 'lib:<id>' (also used for study modules installed at runtime). */
+export function addLibraryStudyType(id: string, d: any) {
+  if (d.input === 'tape' && !d.chart) return; // tape-input studies have their own chart study (VWAP: 'vwapx', three envelopes); Speed of Tape is drawn as its own type
   const defaults: Record<string, any> = { place: d.place, color: '' }, fields: StudyField[] = [];
   const variants: string[] = (VARIANT_PARAMS as any)[id] || [];
   for (const [k, spec] of Object.entries(d.params) as [string, any][]) {
@@ -203,6 +209,16 @@ for (const [id, d] of [...Object.entries(STUDYLIB), ...Object.entries(OWN_STUDIE
   STUDY_DEFS[d.input === 'tape' ? id : 'lib:' + id] = { label: d.label, multiple: true, defaults, fields,
     describe: st => d.label + ' ' + Object.keys(d.params).map(k => st[k] ?? '').filter((v: any) => v !== '').join(' ') + (d.input === 'series' && st.src && st.src !== (d.defaultSrc || 'close') ? ' of ' + st.src : '') };
 }
+/**
+ * Study modules installed at runtime (docs/TOOLS.md#studies; src/core/runtime-studies.mjs): their 'lib:rt.<tool>.<id>' chart
+ * types follow the registry — added when registered, removed when the module is removed (a saved chart study of a removed module
+ * is then kept, off, as any unknown type). Returns the chart types present now.
+ */
+export function syncRuntimeStudyTypes(): string[] {
+  for (const t of Object.keys(STUDY_DEFS)) if (t.startsWith('lib:rt.') && !(RUNTIME_STUDIES as any)[t.slice(4)]) delete STUDY_DEFS[t];
+  for (const [id, d] of Object.entries(RUNTIME_STUDIES) as [string, any][]) { addLibraryStudyType(id, d); for (const f of STUDY_DEFS['lib:' + id].fields) { const p = d.params?.[f.key]; if (Array.isArray(p) && f.label === f.key) f.label = f.key + ' (' + p[0] + '–' + p[1] + ')'; } }
+  return Object.keys(STUDY_DEFS).filter(t => t.startsWith('lib:rt.'));
+}
 // Step 11a own flow studies (src/core/ownflow.mjs): readable setting labels (the generic loop above names them by key).
 const OWN_FLOW_LABELS: Record<string, Record<string, string>> = {
   tdpace: { window: 'Window W (seconds)', baseline: 'Baseline span B (minutes)', baselineMin: 'Baseline minimum (minutes of data)', accel: 'Acceleration ratio', rise: 'Rise factor vs r(t − W)', slow: 'Slowdown ratio', follow: 'Follow window F (seconds)',
@@ -217,6 +233,17 @@ const OWN_FLOW_LABELS: Record<string, Record<string, string>> = {
   tdtracker: { near: 'Depth within (± ticks of mid)', trailing: 'Trailing median (minutes)', minMinutes: 'Minimum data (minutes)', thin: 'Thin below', thick: 'Thick above', hold: 'Event after (seconds held)', columns: 'Book columns (250 ms held, or 2 s whole session)' },
 };
 for (const [id, labels] of Object.entries(OWN_FLOW_LABELS)) for (const f of STUDY_DEFS['lib:' + id]?.fields || []) if (labels[f.key]) f.label = labels[f.key];
+// F08.03 (docs/DEFINITIONS.md#study-units): the conventional register's and the register studies' settings named in words with
+// their units (labels only; keys, defaults and saved settings unchanged). A clock setting keeps its "(HH:MM exchange time)".
+for (const id of [...Object.keys(STUDYLIB), ...Object.keys(REGISTER_STUDIES)]) {
+  const def = STUDY_DEFS[(studyDef(id) as any)?.input === 'tape' ? id : 'lib:' + id]; if (!def) continue;
+  for (const f of def.fields) { const label = paramLabel(id, f.key); if (label && f.label.startsWith(f.key)) f.label = label + (f.clock && !/HH:MM/.test(label) ? ' (HH:MM exchange time)' : ''); }
+}
+/** The units of a chart study's outputs in words for its configured input (Studies dialog; '' for studies outside the registries). */
+export function studyUnitsText(type: string, settings: Record<string, any>, studies?: StudyConfig[]): string {
+  const id = libIdOfType(type); if (!id || !studyDef(id)) return '';
+  return 'Units: ' + studyUnitsLine(id, libInputUnit(type, settings, studies));
+}
 /** The study-library id of a chart study type: 'lib:<id>', or a tape study drawn as its own chart type (STUDYLIB flag `chart`). */
 export function libIdOfType(type: string): string | null {
   if (type.startsWith('lib:')) return type.slice(4);

@@ -6,6 +6,7 @@ import { Tape, FLAG, TAPE_META_KEEP } from '../core/tape.mjs';
 import { SessionTracker, sessionKey } from '../core/session.mjs';
 import { Connection } from './net';
 import { OrderMirror } from '../core/orderfeed.mjs';
+import { declareSourceCapabilities } from '../core/capabilities.mjs';
 
 export type Inst = { key: string; exchange: string; symbol: string; root: string; description: string; type: string; currency: string; pointValue: number; tickSize: number; priceDecimals: number; display: string; source: string; expiration?: string | null };
 /** Heat column: time ms, keyframe flag, rows [tick, bid, ask]…, book updates/s (e), inside spread in ticks (s, null = one side missing). */
@@ -261,6 +262,7 @@ export class Stores {
       else if (m.t === 'orders') this.stores.get(m.id)?.ordersMessage(m);
       else if (m.t === 'status' || m.t === 'hello') {
         this.status = m.status;
+        for (const [name, src] of Object.entries<any>(m.status?.sources || {})) if (src?.adapter && src.capabilities) declareSourceCapabilities(name, src.capabilities); // adapter sources (docs/ADAPTERS.md#register)
         for (const mk of m.status?.markets || []) if (mk?.counters) this.stores.get(mk.id)?.noteSourceGaps(Number(mk.counters.gaps)); // feed-gap count (the rebuilding state comes with the book state)
         for (const fn of this.statusListeners) fn(m.status);
         if (m.t === 'hello' && m.alerts) { this.alertRules = m.alerts.rules; this.alertLog = m.alerts.log; this.alertsChanged(null); }

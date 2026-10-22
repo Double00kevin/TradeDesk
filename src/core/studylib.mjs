@@ -18,6 +18,9 @@ import { FLAG } from './tape.mjs';
 import { auctionExclusion } from './auctions.mjs';
 // TradeDesk's own-definition studies (step 11b; docs/STUDIES.md#own-studies): their own registry, resolved by computeStudy too.
 import { OWN_STUDIES, OWN_FLOW_STUDIES } from './ownstudies.mjs';
+// Register studies whose controls remained (feat/residuals-platform2; docs/DEFINITIONS.md#residuals-platform2): a third own registry.
+import { REGISTER_STUDIES } from './registerstudies.mjs';
+import { RUNTIME_STUDIES } from './runtime-studies.mjs'; // study modules installed at runtime (docs/TOOLS.md#studies)
 
 // ---- primitives (null-tolerant) -----------------------------------------------------------------
 
@@ -417,8 +420,8 @@ export const SOURCE_UNITS = { close: 'level', open: 'level', high: 'level', low:
 /** Studies whose calculation assumes a price input (Keltner adds price ATR bands; the cycle filter converts ticks to prices). */
 export const needsPriceInput = id => Boolean(studyDef(id)?.priceOnly);
 /** A study's definition: the conventional library, or TradeDesk's own-definition studies (src/core/ownstudies.mjs). */
-export function studyDef(id) { return Object.prototype.hasOwnProperty.call(STUDYLIB, id) ? STUDYLIB[id] : Object.prototype.hasOwnProperty.call(OWN_STUDIES, id) ? OWN_STUDIES[id] : Object.prototype.hasOwnProperty.call(OWN_FLOW_STUDIES, id) ? OWN_FLOW_STUDIES[id] : undefined; }
-export { OWN_STUDIES, OWN_FLOW_STUDIES };
+export function studyDef(id) { return Object.prototype.hasOwnProperty.call(STUDYLIB, id) ? STUDYLIB[id] : Object.prototype.hasOwnProperty.call(OWN_STUDIES, id) ? OWN_STUDIES[id] : Object.prototype.hasOwnProperty.call(OWN_FLOW_STUDIES, id) ? OWN_FLOW_STUDIES[id] : Object.prototype.hasOwnProperty.call(REGISTER_STUDIES, id) ? REGISTER_STUDIES[id] : Object.prototype.hasOwnProperty.call(RUNTIME_STUDIES, id) ? RUNTIME_STUDIES[id] : undefined; }
+export { OWN_STUDIES, OWN_FLOW_STUDIES, REGISTER_STUDIES };
 /**
  * Unit of one study output, given the unit of its input series (studies that use the bars: price).
  * A level- or distance-shaped output of a series study takes its input's unit: an average of volume
@@ -428,6 +431,8 @@ export { OWN_STUDIES, OWN_FLOW_STUDIES };
 export function outputUnit(id, out, input = 'level') {
   if (OWN_STUDIES[id]) return OWN_STUDIES[id].units?.[out] ?? 'none'; // own-definition studies declare each output's unit
   if (Object.prototype.hasOwnProperty.call(OWN_FLOW_STUDIES, id)) return OWN_FLOW_STUDIES[id].units?.[out] ?? 'none';
+  if (Object.prototype.hasOwnProperty.call(REGISTER_STUDIES, id)) return REGISTER_STUDIES[id].units?.[out] ?? 'none';
+  if (Object.prototype.hasOwnProperty.call(RUNTIME_STUDIES, id)) return RUNTIME_STUDIES[id].units?.[out] ?? 'none'; // declared by the module
   if (UNITLESS.has(id + '.*') || UNITLESS.has(id + '.' + out)) return 'none';
   const base = DISTANCE.has(id + '.' + out) ? 'distance' : 'level';
   if (STUDYLIB[id]?.input !== 'series' || input === 'level') return base;
@@ -695,6 +700,7 @@ export function checkStudyParams(id, p = {}) {
     if (Array.isArray(s)) { if (typeof v !== 'number' || !Number.isFinite(v) || v < s[0] || v > s[1]) errors.push(k + ' must be a number ' + s[0] + '–' + s[1]); else if (s[3] === 'int' && !Number.isInteger(v)) errors.push(k + ' must be a whole number'); }
     else if (s.text === 'anchor') { const e = typeof v === 'string' ? parseAnchor(v).error : 'must be text'; if (e) errors.push(k + ': ' + e); }
     else if (s.text === 'clock') { if (typeof v !== 'string' || clockMinutes(v) === null) errors.push(k + ' must be a time of day HH:MM'); }
+    else if (s.text === 'free') { if (typeof v !== 'string' || v.length > 4000) errors.push(k + ' must be text (at most 4,000 characters)'); else { const e = s.check?.(v); if (e) errors.push(k + ': ' + e); } } // register studies' typed lists (registerstudies.mjs)
     else if (!s.options.includes(v)) errors.push(k + ' must be one of ' + s.options.join(', '));
   }
   return errors;
