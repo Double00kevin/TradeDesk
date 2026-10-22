@@ -24,6 +24,11 @@ test('instrument grid: exact ticks, decimals, treasury display, symbol parsing',
   assert.deepEqual(parseFutureSymbol('MNQZ6'), { root: 'MNQ', month: 'Z', year: '6' });
   assert.deepEqual(parseFutureSymbol('6EH27'), { root: '6E', month: 'H', year: '27' });
   assert.equal(makeInstrument('CME', 'CLZ6', { tick: 0.01, pointValue: 1000, source: 'rithmic' }).source, 'rithmic');
+  // Negative treasury values (changes, spreads) keep the sign on the whole value: −16/32 is -0'16, −1/64 is -0'00.5
+  // (reference step 10a; before: -1'16 and -1'31.5, i.e. −1.5 and about −1.98). ZT/ZF fractions of a 32nd.
+  assert.equal(formatTick(zn, -32), "-0'16"); assert.equal(formatTick(zn, -1), "-0'00.5"); assert.equal(formatTick(zn, -7201), "-112'16.5");
+  const zt = makeInstrument('CBOT', 'ZTZ6'), zf = makeInstrument('CBOT', 'ZFZ6');
+  assert.equal(formatTick(zt, toTick(zt, 108 + 8.375 / 32)), "108'08.375"); assert.equal(formatTick(zf, toTick(zf, 108 + 8.75 / 32)), "108'08.75");
 });
 
 test('sessions: CME evening open, weekend fallback and DST', () => {
