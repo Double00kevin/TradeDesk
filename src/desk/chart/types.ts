@@ -5,7 +5,7 @@ import { defaultResetWindow, type ResetMode, type ResetWindow } from '../resets'
 export type { FootprintMode };
 
 export type ChartStyle = 'candles' | 'footprint' | 'bars' | 'line' | 'heatmap' | 'body' | 'hidden';
-export type PaneStudy = 'volume' | 'delta' | 'cvd' | 'cvdh' | 'trades' | 'deltaPct' | 'speed' | 'spread' | `study:${string}`;
+export type PaneStudy = 'volume' | 'delta' | 'cvd' | 'cvdh' | 'trades' | 'deltaPct' | 'speed' | 'spread' | `study:${string}` | `opt:${string}`;
 export type ProfileColumn = 'session' | 'visible' | 'delta' | 'book' | 'tpo' | 'htf' | 'gex' | 'layouts';
 export type DrawingType = 'hline' | 'hray' | 'trend' | 'ray' | 'vline' | 'rect' | 'fib' | 'text' | 'measure' | 'vprange' | 'channel' | 'fibext' | 'fan' | 'rr';
 
@@ -59,7 +59,8 @@ export type ChartConfig = {
   /** The custom reset window (exchange time HH:MM), used when sessionMode is 'custom'. */
   sessionWindow: ResetWindow;
   /** Options gamma levels: source 'auto' (Schwab chains — QQQ/SPY projected onto NQ/ES — else options on the future), 'schwab' or 'cme'. */
-  gex: { enabled: boolean; mode: 'auto' | 'schwab' | 'cme'; concentrations: boolean; pockets: boolean; zeroDte: boolean };
+  /** Step 8b (docs/OPTIONS.md §16): walls (TTD-V2 levels, default on), zeroGamma (spot-repriced), envelopes (major/minor), em (expected moves) — unset = off except walls; 'schwab-fop' = CME options on the future from Schwab's streamer. */
+  gex: { enabled: boolean; mode: 'auto' | 'schwab' | 'cme' | 'schwab-fop'; concentrations: boolean; pockets: boolean; zeroDte: boolean; walls?: boolean; zeroGamma?: boolean; envelopes?: boolean; em?: boolean };
   /** Candle / bar colour by direction or by delta (docs/CHART.md#series). */
   seriesColor: 'direction' | 'delta';
   /** Candle / bar width ∝ volume (docs/CHART.md#series). */

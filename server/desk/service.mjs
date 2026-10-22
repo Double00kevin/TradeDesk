@@ -542,7 +542,7 @@ export class DeskService {
         }
         case 'gex-watch': {
           if (typeof m.id !== 'string' || !this.markets.has(m.id)) throw Error('Unknown market');
-          const mode = ['auto', 'cme', 'schwab'].includes(m.mode) ? m.mode : 'auto';
+          const mode = ['auto', 'cme', 'schwab', 'schwab-fop'].includes(m.mode) ? m.mode : 'auto';
           this.gex.add(client, m.id, mode);
           return reply({ ok: true, result: await this.gex.refresh(m.id, mode) });
         }
