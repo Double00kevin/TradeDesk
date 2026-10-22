@@ -70,9 +70,9 @@ async function openSegment(file) {
  * Records of one segment file (recovery.mjs). `intact`: the file is known to decode cleanly (its hour index); otherwise
  * it is read piece by piece: up to its last complete record, past damage, everything dropped counted in `report`.
  */
-async function* segmentRead(file, batch, tap, report, intact) {
+async function* segmentRead(file, batch, tap, report, intact, skip = 0) {
   const fh = await openSegment(file); if (!fh) return; // removed since listed (retention)
-  try { yield* segmentRecords(fh, { batch, tap, report, intact }); } finally { await fh.close().catch(() => {}); } // closed even when the reader stops early (Windows keeps open files locked)
+  try { yield* segmentRecords(fh, { batch, tap, report, intact, skip }); } finally { await fh.close().catch(() => {}); } // closed even when the reader stops early (Windows keeps open files locked)
 }
 
 export class Recorder {
@@ -399,6 +399,13 @@ export async function* readRangeBatches(root, source, key, fromUs, toUs, batch =
             yield* segmentFromIndex(seg.file, ix, n, batch, trace?.segment(key, h, seg.name, seg.part));
             continue;
           }
+          // No seek index: the segment is decoded from its start, but the lines up to the skip are only counted, not
+          // decoded to text or parsed (every line of an intact segment without unparsable lines is a record; the hour
+          // index says so). perf/replay-seek-budgets: parsing them was most of a resume's time.
+          const n = skip, report = newReport(); skip = 0;
+          report.skipDone = k => { progress.skipped += k; progress.counted = (progress.counted || 0) + 1; };
+          yield* segmentRead(seg.file, batch, trace?.segment(key, h, seg.name, seg.part), report, true, n);
+          continue;
         } else if (idx.damaged) {
           // A damaged segment (read piece by piece): its piece index starts the piece reader at its last restart point
           // before the skip (seek-index.mjs, segmentFromPieces); the same records as reading it from its start.
@@ -441,6 +448,10 @@ export class ReadTrace {
     for (const l of [...(this.inherited?.listings || []), ...this.listings]) add(listings, { key: l.key, hourUs: l.hourUs, names: [...l.names] }, 'L' + JSON.stringify([l.key, l.hourUs, l.names]));
     const reads = [...(this.inherited?.segments || []), ...this.reads.map(e => ({ key: e.key, hourUs: e.hourUs, name: e.name, part: e.part, bytes: e.bytes, sha256: e.hash.copy().digest('hex'), complete: e.complete }))];
     for (const x of reads) add(segments, { ...x }, 'S' + JSON.stringify([x.key, x.hourUs, x.name, x.bytes, x.sha256, x.complete]));
+    // A fixed order (instrument, hour, part; a stable sort keeps what one segment's entries were in): readers that open
+    // together (ReplaySession.openReaders) record in no particular order.
+    const order = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.hourUs - b.hourUs || (a.part ?? 0) - (b.part ?? 0));
+    listings.sort(order); segments.sort(order);
     return { version: 1, listings, segments };
   }
 }
@@ -466,6 +477,7 @@ export async function verifyReadIdentity(root, source, identity, cache = null) {
   }
   const order = x => x.hourUs + x.part, lastRead = new Map(); // part numbers are far below an hour in µs
   for (const x of identity.segments) if (x.bytes > 0) lastRead.set(x.key, Math.max(lastRead.get(x.key) ?? -Infinity, order(x)));
+  const hashes = [];
   for (const x of identity.segments) {
     const file = join(dirOf(x.key, x.hourUs), x.name), st = await stat(file).catch(() => null);
     if (!st || st.size < x.bytes) return changed;
@@ -473,10 +485,31 @@ export async function verifyReadIdentity(root, source, identity, cache = null) {
     // cache (optional): prefixes already verified while the file kept the same size and modification time
     const ck = file + '|' + x.bytes, hit = cache?.get(ck);
     if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs && hit.sha256 === x.sha256) continue;
-    if (await prefixHash(file, x.bytes) !== x.sha256) return changed;
-    cache?.set(ck, { size: st.size, mtimeMs: st.mtimeMs, sha256: x.sha256 });
+    hashes.push({ file, x, st, ck });
   }
-  return null;
+  // The prefixes are hashed a few at a time, off the event loop where Web Crypto is there (perf/replay-seek-budgets: a
+  // full day's 600 MB took a second one after another on the main thread). Same verdict: every prefix must match.
+  let bad = false, next = 0;
+  const one = async () => {
+    while (!bad && next < hashes.length) {
+      const { file, x, st, ck } = hashes[next++];
+      if (await prefixHashOffThread(file, x.bytes) !== x.sha256) { bad = true; return; }
+      cache?.set(ck, { size: st.size, mtimeMs: st.mtimeMs, sha256: x.sha256 });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, hashes.length) }, one));
+  return bad ? changed : null;
+}
+/** prefixHash, read whole and digested on the threadpool (Web Crypto) when available; prefixes over 256 MB are streamed. */
+async function prefixHashOffThread(file, size) {
+  if (!globalThis.crypto?.subtle || size > 256 * 1024 * 1024) return prefixHash(file, size);
+  let fh = null;
+  try {
+    fh = await open(file, 'r'); const buf = Buffer.allocUnsafe(size); let got = 0;
+    while (got < size) { const { bytesRead } = await fh.read(buf, got, size - got, got); if (!bytesRead) break; got += bytesRead; }
+    if (got !== size) return null;
+    return Buffer.from(await globalThis.crypto.subtle.digest('SHA-256', buf)).toString('hex');
+  } catch { return null; } finally { await fh?.close().catch(() => {}); }
 }
 /** Line-at-a-time view of readRangeBatches. */
 export async function* readRange(root, source, key, fromUs, toUs) {
