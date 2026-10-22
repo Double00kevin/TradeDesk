@@ -74,8 +74,11 @@ export class DeskContext {
    * on several venues or an unknown symbol is never silently resolved (docs/REFERENCE.md#search).
    */
   async pickInstrument(doc: Document = document, current?: string): Promise<string | null> {
-    const source = h('select', { doc }, h('option', { value: 'rithmic', doc }, 'Live (Rithmic via R|Trader Pro)'), h('option', { value: 'schwab', doc }, 'Stocks / ETFs (Schwab)'), h('option', { value: 'sim', doc }, 'Simulated (offline)'));
-    source.value = current?.split('|')[0] === 'sim' ? 'sim' : this.defaultSource();
+    const source = h('select', { doc }, h('option', { value: 'rithmic', doc }, 'Live (Rithmic via R|Trader Pro)'), h('option', { value: 'schwab', doc }, 'Stocks / ETFs (Schwab)'), h('option', { value: 'sim', doc }, 'Simulated (offline)'),
+      // Sources added through an asset adapter (docs/ADAPTERS.md#register), by their declared label.
+      ...Object.entries<any>(this.stores.status?.sources || {}).filter(([, s]) => s?.adapter?.label).map(([id, s]) => h('option', { value: id, doc }, String(s.adapter.label))));
+    const currentSource = current?.split('|')[0];
+    source.value = currentSource === 'sim' || (currentSource && this.stores.status?.sources?.[currentSource]?.adapter) ? currentSource! : this.defaultSource();
     const exchange = h('select', { doc }, ...KNOWN_EXCHANGES.map(e => h('option', { value: e, doc }, e === 'US' ? 'US equities' : e)));
     source.addEventListener('change', () => { if (source.value === 'schwab') exchange.value = 'US'; else if (exchange.value === 'US') exchange.value = 'CME'; });
     const query = h('input', { type: 'search', placeholder: 'Exact contract, product code or description (e.g. ESZ6, NQ, crude)', doc });

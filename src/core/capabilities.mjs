@@ -87,6 +87,20 @@ function schwabObserved(key, o, asset, set) {
   }
 }
 
+const DECLARED = new Map();
+const DECLARED_STATES = new Set(['yes', 'entitlement', 'conditional', 'not-implemented', 'no', 'synthetic', 'unknown']);
+/**
+ * The capability rows of a source added through an asset adapter (docs/ADAPTERS.md#register): its own declaration, fed from
+ * the source status. Built-in sources keep their tables above; an invalid or partial declaration is refused (returns false)
+ * and the source stays "unknown".
+ * @param {string} source @param {any} table
+ */
+export function declareSourceCapabilities(source, table) {
+  if (['sim', 'rithmic', 'schwab'].includes(source) || String(source).startsWith('replay-') || !table || typeof table !== 'object') return false;
+  if (!CAPS.every(([k]) => Array.isArray(table[k]) && DECLARED_STATES.has(table[k][0]) && typeof table[k][1] === 'string')) return false;
+  DECLARED.set(source, Object.fromEntries(CAPS.map(([k]) => [k, [table[k][0], table[k][1]]]))); return true;
+}
+
 /** Asset class of a desk instrument: future, option, stock, etf, index, unknown. */
 export function assetClass(inst) {
   const t = String(inst?.type || '');
@@ -111,7 +125,7 @@ export function capabilityMatrix(source, inst, observed = {}, recordedFrom = nul
   if (base === 'sim') table = SIM;
   else if (base === 'rithmic') table = asset === 'option' ? RITHMIC_OPTION : RITHMIC_FUTURE;
   else if (base === 'schwab') table = asset === 'index' ? SCHWAB_INDEX : SCHWAB_EQUITY;
-  else table = null;
+  else table = DECLARED.get(base) || null; // an adapter's own declaration, else unknown
   const rows = CAPS.map(([key, label]) => {
     let [state, reason] = table?.[key] || ['unknown', 'Unknown source: no capability is assumed.'];
     if (replay && state !== 'no' && state !== 'not-implemented') {
