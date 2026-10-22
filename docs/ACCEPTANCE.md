@@ -38,6 +38,30 @@ Data: *rec 2026-10-12* = replay of the 12-instrument recording (default target 1
 | `BUD-REOPEN-COLD` | budgets.mjs | cold reopen (no checkpoint, no keyframe; after a desk restart) ≤ 60 s to state, ≤ 90 s delivered |
 | `END-RUN` | endurance.mjs | 6.5 h RTH run on the 12/6/3 workload: every budget above sampled each minute; memory growth hour 1 → end (hub post-GC ≤ 10 % or ≤ 200 MB; browser ≤ 15 %) |
 | `END-LOSS` | endurance.mjs | zero recorder write failures (dropped durable trades) and zero heartbeat-lost bridge exits over the run |
+| `FL-TAPE-RAW` | run.mjs --suite flow | Time & Sales set to raw prints and a minimum size in its settings dialog: the rows drawn (time, price, size, side) = the newest recorded prints of at least that size |
+| `FL-TAPE-DETAIL` | run.mjs --suite flow | Time & Sales: a click on the newest row opens its detail line, which names the print's aggressor and passive order ids as recorded |
+| `FL-TAPE-SCROLL` | run.mjs --suite flow | Time & Sales ↓ key with the size filter on: view pauses and scrolls back 3 rows per press through the filtered rows = the filtered recorded prints after the skipped rows; End catches up |
+| `FL-TAPE-SPEED` | run.mjs --suite flow | Time & Sales header instant speed (prints, then contracts chosen in the dialog) = recorded prints / contracts placed in the last 1 s before the newest print |
+| `FL-BUBBLES-MANUAL` | run.mjs --suite flow | Chart big-trade bubbles set in their dialog to one per print, volume, manual minimum: bubbles drawn = recorded prints at or above it from the first visible minute |
+| `FL-BUBBLES-AUTO` | run.mjs --suite flow | Same with the automatic threshold (99.5th nearest-rank pct of the trailing 30 min, same session, floor 10, 100 groups minimum): bubbles drawn = independent count |
+| `FL-DOM-SPREAD` | run.mjs --suite flow | DOM spread (ticks, state) and the BBO it is taken from = the recorded best bid / offer at the target |
+| `FL-DOM-MBP` | run.mjs --suite flow | DOM book source switched with B to MBP only: every visible bid / ask cell = the market-by-price book rebuilt from QI / Q lines (beyond its range: not covered) |
+| `FL-DOM-MBO` | run.mjs --suite flow | B again (MBO only): every visible bid / ask cell = the market-by-order level totals rebuilt from D lines |
+| `FL-DOM-MINORDER` | run.mjs --suite flow | Book dialog minimum order size 5 (MBO): every visible bid / ask cell = Σ size of the recorded resting orders ≥ 5 at that price |
+| `FL-DOM-COLUMNS` | run.mjs --suite flow | DOM column moved (header menu), width changed and a column hidden (Columns dialog); after save and a page reload the DOM draws the same columns and widths |
+| `FL-DOM-PROFILES` | run.mjs --suite flow | Two DOM profiles (session; since reset) from the Profiles dialog; the reset profile reset from its header menu: it shows nothing, the session one = the independent session volume per price |
+| `FL-DOM-CONTEXT` | run.mjs --suite flow | DOM context line: last, open (provider OP of the session, else first trade), prior close (dated settlement, else previous-session trade), session volume and trades = the recording |
+| `FL-DOM-RECENTER` | run.mjs --suite flow | Wheel on the ladder turns follow off and scrolls; C recentres: follow on, last price row inside the middle half |
+| `FL-HEAT-BAND` | run.mjs --suite flow | Heatmap chart: the newest heat column (time on the 250 ms grid) holds, at every MBP level within ±10 ticks of the best prices, the size of the MBP book rebuilt at that time |
+| `FL-HEAT-SETTINGS` | run.mjs --suite flow | Heatmap settings dialog: palette, size filter ≥ 50, depth 20 ticks, 2 ticks per row: legend states each, heat still drawn |
+| `FL-HEAT-SPREAD` | run.mjs --suite flow | Bid/ask spread and book speed panes added from the menu, TD Regime strip shown: newest heat column spread = recorded best ask − best bid at its time; panes drawn |
+| `FL-HEAT-CLOCK` | run.mjs --suite flow | Heatmaps of two instruments after the seek: both stores at the seek target and their newest heat column at the last 250 ms grid time ≤ the target |
+| `FL-SIG-SWEEPS` | run.mjs --suite flow | The hub's sweep / stop-run signals (time, side, from, to, levels, size, prints, stop run) = sweeps re-derived from the live prints (aggressor id else time + side, ≥ 3 prices; stop run beyond the session extreme) |
+| `FL-SIG-ABSORPTION` | run.mjs --suite flow | The hub's absorption signals (time, price, absorbing side, size, prints, threshold, broken) = flows re-derived from the live prints (one level within 10 s, not traded through; threshold max(25, 4 × p99 of closed aggressive orders)) |
+| `FL-SIG-ICEBERG` | run.mjs --suite flow | Native icebergs filled beyond their displayed peak: size and shown peak = fills naming the order as passive and its largest displayed size in the D lines; MBO panel lists each with its model id / version |
+| `FL-SIG-SEEK` | run.mjs --suite flow | Replay sought back 10 min and forward again: no signal later than the clock; the signals held then = those known by then; MBO panel cumulative iceberg / stop = Σ side × size known by then; restored at the target |
+| `FL-DEEPDELTA` | run.mjs --suite flow | DOM Deep Delta strip from its dialog (60 s bars, ranges [1,5), [5,20), [20,∞), all sizes): newest bar delta, shadow high / low and no-side volume per range = recorded prints |
+| `FL-LIQFLOW` | run.mjs --suite flow | Liquidity added − removed pane from the Heatmap menu: per bar added, removed, removed by executions = independent steps between the 2 s heat samples (10 ticks from the previous best bid / ask; removals linked to prints at that price and side) |
 
 ## Matrix
 
@@ -74,27 +98,27 @@ Data: *rec 2026-10-12* = replay of the 12-instrument recording (default target 1
 | F09.06 | TPO, splitting, filters, IB | rec 2026-10-12 | `CH-TPO` | RTH TPO + IB 60 m: IB high / low vs recording. | TPO counts and VA equal; IB equal. |
 | F09.07 | Bar statistics, COT | rec 2026-10-12 | `CH-TIMEBARS` | Grid rows COT H / L and COT % on 3 bars vs recording. | Every grid value equals raw. |
 | F09.08 | Overlays honour exchange time / ETH-RTH reset | rec 2026-10-12 | — | RTH split: session rows restart 08:30; custom window 09:00–11:00. | Segments start at the reset times. |
-| F10.01 | Time & Sales | rec 2026-10-12, live RTH | `RP-TAPE` `TAPE-NEWEST` `BUD-DATALAT` | Live: prints show BUY / SELL and order ids; filter by size. | Rows equal the recording; metadata shown. |
-| F10.02 | Bubbles modes and filters | rec 2026-10-12 | — | Bubbles volume / delta / split, size filter 20: count vs prints ≥ 20. | Bubble count equals qualifying prints. |
-| F10.03 | Large-trade thresholds and styling | rec 2026-10-12 | — | Adaptive threshold on: shown threshold vs the trailing rule. | Threshold per docs/TAPE.md. |
-| F10.05 | Tape speed, burst, filtered history | rec 2026-10-12 | — | Instant speed and burst at 11:55; scroll back with a size filter. | Speed equals prints per window from the recording. |
-| F11.01 | Ladder, spread, resting sizes | rec 2026-10-12, live RTH | `DOM-BBO` `BUD-DATALAT` | Live DOM: "book ready + MBO", spread ticks match best bid / ask. | Best bid / ask equal the recording. |
-| F11.02 | MBP / MBO and order-size filter | rec 2026-10-12, live RTH | — | Switch MBP ↔ MBO; min order size 5 hides smaller orders. | Level sizes equal the book source. |
-| F11.03 | DOM columns | rec 2026-10-12 | — | Reorder, resize, hide a column; reload keeps it. | Columns saved and drawn as set. |
-| F11.04 | Independent DOM profiles | rec 2026-10-12 | — | Two DOM profiles: daily and user reset; reset one only. | Each profile independent. |
-| F11.05 | Instrument context | rec 2026-10-12, live RTH | `RP-SESSION` | DOM context line: prior close / open change vs history. | Session totals equal the recording. |
-| F11.06 | Recenter, inspection, rebuild / stale | rec 2026-10-12, live RTH | — | Recenter (C), manual scroll, simulated stale state shown after a source stop. | States labelled; recenter exact. |
-| F12.01 | Heatmap bands with bubbles | rec 2026-10-12 | — | Heatmap chart at 11:58: band at the top bid level vs recorded book. | Resting size equals the book at that time. |
-| F12.02 | Heatmap palette, filters, resolution | rec 2026-10-12 | — | Change palette, filter ≥ 50, depth 20, resolution; legend updates. | Filtered levels hidden; legend correct. |
-| F12.03 | Added / removed liquidity, pull / stack | rec 2026-10-12 | — | Liquidity-flow pane: one bar's added / removed vs MBO lines. | Matches the recorded book changes. |
-| F12.04 | Book speed, spread, depth, regime | rec 2026-10-12 | — | Book speed / spread panes and regime strip present at 11:58. | Spread equals ask − bid. |
-| F12.05 | Historical depth on a shared clock | rec 2026-10-12 | `RP-CLOCK` | Two instruments' heatmaps after a seek show the same clock. | Every replay market at the seek target. |
-| F13.01 | Iceberg / replenishment markers | rec 2026-10-12 | — | MBO panel at 11:58: one iceberg's evidence list vs MBO lines. | Evidence labelled native / inferred. |
-| F13.02 | Stop-run markers, cumulative iceberg / stop | rec 2026-10-12 | — | Cumulative iceberg / stop totals in the MBO panel after a seek back. | Totals deduplicated, retracted on seek. |
-| F13.03 | TD Reload bands | rec 2026-10-12 | — | Add TD Reload; one band vs DEFINITIONS example (MBP-inferred stated). | Matches the definition. |
-| F13.04 | TD Liquidity Scan | rec 2026-10-12 | — | Add TD Liquidity Scan; value at 11:58 vs definition. | Matches the definition. |
-| F13.05 | Absorption, wall, regime studies | rec 2026-10-12 | — | Absorption signal at 11:58 and TD Wall on DOM vs definitions. | Matches the definitions. |
-| F13.06 | Model version, evidence, invalidation | rec 2026-10-12 | — | MBO signal inspection shows model id / version; seek back removes later ones. | No future signal after seek back. |
+| F10.01 | Time & Sales | rec 2026-10-12, live RTH | `RP-TAPE` `TAPE-NEWEST` `FL-TAPE-RAW` `FL-TAPE-DETAIL` `BUD-DATALAT` | Live RTH only: new ESZ6 prints appear in T&S within 1 s with BUY / SELL (replay steps are automated). | Rows equal the recording; metadata shown. |
+| F10.02 | Bubbles modes and filters | rec 2026-10-12 | `FL-BUBBLES-MANUAL` | Visual only: delta bubbles coloured by sign, split bubbles as buy / sell / no-side pies (counts automated). | Bubble count equals qualifying prints. |
+| F10.03 | Large-trade thresholds and styling | rec 2026-10-12 | `FL-BUBBLES-AUTO` | Hover a bubble of the newest minute: its threshold = bubbleAutoThreshold of flow.mjs --print-expected. | Threshold per docs/TAPE.md. |
+| F10.05 | Tape speed, burst, filtered history | rec 2026-10-12 | `FL-TAPE-SPEED` `FL-TAPE-SCROLL` | Optional --at "2026-10-12 11:55:00": header speed / p95 = tape.speed of --print-expected; BURST when ≥ p95. | Speed equals prints per window from the recording. |
+| F11.01 | Ladder, spread, resting sizes | rec 2026-10-12, live RTH | `DOM-BBO` `FL-DOM-SPREAD` `BUD-DATALAT` | Live RTH only: DOM footer reads "book ready + MBO" and the spread line follows the live BBO. | Best bid / ask equal the recording. |
+| F11.02 | MBP / MBO and order-size filter | rec 2026-10-12, live RTH | `FL-DOM-MBP` `FL-DOM-MBO` `FL-DOM-MINORDER` | Live RTH only: with min order size 5 a changed row shows dim until its read answers, then the filtered size. | Level sizes equal the book source. |
+| F11.03 | DOM columns | rec 2026-10-12 | `FL-DOM-COLUMNS` | Resize a column by dragging its header edge; reload keeps the width (move / hide / dialog width automated). | Columns saved and drawn as set. |
+| F11.04 | Independent DOM profiles | rec 2026-10-12 | `FL-DOM-PROFILES` | Replay playing: after a reset the reset profile counts only later prints; the session profile is unchanged. | Each profile independent. |
+| F11.05 | Instrument context | rec 2026-10-12, live RTH | `RP-SESSION` `FL-DOM-CONTEXT` | Live RTH with a dated settlement: context line prior close = prior settlement and date (no SP line in replay). | Session totals equal the recording. |
+| F11.06 | Recenter, inspection, rebuild / stale | rec 2026-10-12, live RTH | `FL-DOM-RECENTER` | Live RTH only: "stale" after 5 s without book updates; "rebuilding" from a feed gap to the next image. | States labelled; recenter exact. |
+| F12.01 | Heatmap bands with bubbles | rec 2026-10-12 | `FL-HEAT-BAND` | Look once: the top-bid band is drawn up to the target; hover shows the size FL-HEAT-BAND compared. | Resting size equals the book at that time. |
+| F12.02 | Heatmap palette, filters, resolution | rec 2026-10-12 | `FL-HEAT-SETTINGS` | Look once: sizes below 50 vanish, 2-tick rows and the chosen palette are drawn as the legend states. | Filtered levels hidden; legend correct. |
+| F12.03 | Added / removed liquidity, pull / stack | rec 2026-10-12 | `FL-LIQFLOW` | Look once: each liquidity-flow bar shows net = added − removed; hover: removed by executions ≤ removed. | Matches the recorded book changes. |
+| F12.04 | Book speed, spread, depth, regime | rec 2026-10-12 | `FL-HEAT-SPREAD` | Look once: regime strip under the plot with its readout label; book speed and spread panes drawn. | Spread equals ask − bid. |
+| F12.05 | Historical depth on a shared clock | rec 2026-10-12 | `RP-CLOCK` `FL-HEAT-CLOCK` | Pop out both heatmaps after a seek: each window draws up to the same clock (visual). | Every replay market at the seek target. |
+| F13.01 | Iceberg / replenishment markers | rec 2026-10-12 | `FL-SIG-ICEBERG` | Click one iceberg in the MBO panel: evidence names its order id, shown peak and fills (FL-SIG-ICEBERG values). | Evidence labelled native / inferred. |
+| F13.02 | Stop-run markers, cumulative iceberg / stop | rec 2026-10-12 | `FL-SIG-SEEK` | Look once: MBO panel cumulative iceberg / stop line = FL-SIG-SEEK values before and after the seek back. | Totals deduplicated, retracted on seek. |
+| F13.03 | TD Reload bands | rec 2026-10-12 | — | Add TD Reload at 11:58: one band vs DEFINITIONS example, MBP-inferred stated (no independent TD Reload yet). | Matches the definition. |
+| F13.04 | TD Liquidity Scan | rec 2026-10-12 | — | Add TD Liquidity Scan at 11:58: value vs definition (no independent TD Liquidity Scan in the harness yet). | Matches the definition. |
+| F13.05 | Absorption, wall, regime studies | rec 2026-10-12 | `FL-SIG-ABSORPTION` | TD Wall on the DOM TD column at 11:58 vs DEFINITIONS (absorption itself is automated). | Matches the definitions. |
+| F13.06 | Model version, evidence, invalidation | rec 2026-10-12 | `FL-SIG-SEEK` `FL-SIG-ICEBERG` | Click a signal in the MBO panel: model id / version, evidence and invalidation lines shown. | No future signal after seek back. |
 | F14.01 | Chain / expiry / strike profiles | Schwab, live RTH | — | Gamma panel QQQ→NQ: OI / volume / gamma profiles per expiry. | Totals equal the captured chain. |
 | F14.02 | Option levels and gamma envelopes | Schwab, live RTH | — | Zero / Major / Minor gamma levels shown with expiry filter. | Levels from the captured chain. |
 | F14.03 | GEX profiles and heatmap | Schwab, live RTH | — | Net / split GEX and TD GEX Heatmap after two captures. | Profile equals the captured chain. |
@@ -131,11 +155,11 @@ Data: *rec 2026-10-12* = replay of the 12-instrument recording (default target 1
 | F19.06 | Screenshot / export | rec 2026-10-12 | — | Copy image and CSV of visible bars. | CSV rows equal the recording. |
 | F19.07 | Runtime tools | none | — | Install the sample tool and open it in a panel; remove it. | Runs without rebuild; removal clean. |
 | F19.08 | Keyboard, focus, DPI, hidden panels, endurance | live RTH | `BUD-FRAME` `BUD-INPUT` `BUD-DATALAT` `BUD-BHEAP` `BUD-HUB` `END-RUN` | Ctrl+F6 cycling; move a pop-out to the second monitor and back. | Budgets met; focus never changes data. |
-| E01 | Deep Delta (TD) | rec 2026-10-12 | `CH-CVD` | DOM and chart Deep Delta with four ranges: one bar vs recording. | Filtered deltas equal raw. |
+| E01 | Deep Delta (TD) | rec 2026-10-12 | `CH-CVD` `FL-DEEPDELTA` | Chart Deep Delta study, same four ranges, 1-min bars: newest bar = deepDelta60s of --print-expected. | Filtered deltas equal raw. |
 | E02 | Footprint (TD) | rec 2026-10-12 | `CH-FOOTPRINT` `CH-TIMEBARS` | See F09.01–F09.03. | Cells and statistics equal raw. |
 | E03 | Volume profile (TD) | rec 2026-10-12 | `CH-PROFILE` | See F09.04. | Profile equals raw. |
-| E04 | Swing profiles (TD) | rec 2026-10-12 | — | Session profiles "Swing legs": one leg's total / POC vs recording. | Equal the definition. |
-| E05 | Profile values without histogram | rec 2026-10-12 | — | Profile values only: POC / VAH / VAL labels match CH-PROFILE. | Same numbers as the profile. |
+| E04 | Swing profiles (TD) | rec 2026-10-12 | — | Session profiles "Swing legs": one leg's total / POC vs recording (chart study values: hover only). | Equal the definition. |
+| E05 | Profile values without histogram | rec 2026-10-12 | — | Add TD Profile Values: POC / VAH / VAL labels = session.profile of flow.mjs --print-expected. | Same numbers as the profile. |
 | E06 | Bar statistics (TD) | rec 2026-10-12 | `CH-TIMEBARS` | See F09.07. | Grid equals raw. |
 | E08 | TD Pace & Pressure | rec 2026-10-12 | — | See F08.06. | Per definition. |
 | E09 | TD Effort | rec 2026-10-12 | — | See F08.07 (NQ, 40 Range). | Per definition. |
@@ -143,13 +167,13 @@ Data: *rec 2026-10-12* = replay of the 12-instrument recording (default target 1
 | E11 | TD Opening Range Projections | rec 2026-10-12 | — | See F08.07. | Per definition. |
 | E12 | Pattern Builder | rec 2026-10-12 | — | See F15.03. | Per F15.03. |
 | E13 | Auto-backtester | rec 2026-10-12 | — | See F15.05. | Per F15.05. |
-| E14 | Iceberg detector (TD) | rec 2026-10-12 | — | See F13.01. | Per F13.01. |
+| E14 | Iceberg detector (TD) | rec 2026-10-12 | `FL-SIG-ICEBERG` | See F13.01. | Per F13.01. |
 | E15 | TD Reload | rec 2026-10-12 | — | See F13.03. | Per definition. |
 | E16 | TD Liquidity Scan | rec 2026-10-12 | — | See F13.04. | Per definition. |
-| E17 | Absorption (TD) | rec 2026-10-12 | — | Signals column absorption at 11:58 vs the rule. | Per docs/TAPE.md rule. |
-| E18 | Stop Run / Stop Spotter (TD) | rec 2026-10-12 | — | Stop Spotter list in the MBO panel at 11:58. | Per definition (proxy stated). |
-| E19 | Cumulative iceberg / stop | rec 2026-10-12 | — | See F13.02. | Per F13.02. |
-| E20 | Liquidity Tracker / Regime | rec 2026-10-12 | — | Regime strip and Liquidity Tracker at 11:58. | Per definition. |
+| E17 | Absorption (TD) | rec 2026-10-12 | `FL-SIG-ABSORPTION` | DOM Sig column shows A at the prices of FL-SIG-ABSORPTION within its lookback (visual). | Per docs/TAPE.md rule. |
+| E18 | Stop Run / Stop Spotter (TD) | rec 2026-10-12 | `FL-SIG-SWEEPS` | MBO panel Stop Spotter at 11:58: each entry is a stop-run sweep of FL-SIG-SWEEPS (pools per definition). | Per definition (proxy stated). |
+| E19 | Cumulative iceberg / stop | rec 2026-10-12 | `FL-SIG-SEEK` | See F13.02. | Per F13.02. |
+| E20 | Liquidity Tracker / Regime | rec 2026-10-12 | — | Regime strip and Liquidity Tracker at 11:58 vs DEFINITIONS (no independent TD Regime in the harness yet). | Per definition. |
 | E21 | Option profile | Schwab, live RTH | — | See F14.01. | Per F14.01. |
 | E22 | Option levels | Schwab, live RTH | — | See F14.02. | Per F14.02. |
 | E24 | Option envelopes | Schwab, live RTH | — | See F14.02. | Per F14.02. |

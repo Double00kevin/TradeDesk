@@ -150,6 +150,30 @@ if (enabled) {
       for (let i = Math.max(0, from); i < Math.min(t.length, from + Math.min(5000, count)); i++) out.push([t.time[i], t.tick[i], t.size[i], t.side[i], t.flags[i]]);
       return out;
     },
+    /**
+     * Heat column `back` places before the newest of the store's fine (250 ms) or coarse (2 s) series, decoded from its
+     * keyframe / delta encoding to every level it holds: { t ms, levels [[tick, bid, ask]…], e, s, m, i, count, firstT }.
+     * What the heatmap, book speed / spread panes and liquidity flow draw from (acceptance/flow F12 rows).
+     */
+    heat: (id: string, which: 'fine' | 'coarse' = 'fine', back = 0) => {
+      const m = td().stores?.stores.get(id); if (!m) return null;
+      const cols: any[] = which === 'coarse' ? m.coarse : m.fine, j = cols.length - 1 - Math.max(0, back); if (j < 0) return { count: cols.length, column: null };
+      let k = j; while (k > 0 && !cols[k].k) k--;
+      const lv = new Map<number, [number, number]>();
+      for (let i = k; i <= j; i++) { const c = cols[i]; if (c.k) lv.clear(); for (let x = 0; x < c.r.length; x += 3) { if (c.r[x + 1] === 0 && c.r[x + 2] === 0) lv.delete(c.r[x]); else lv.set(c.r[x], [c.r[x + 1], c.r[x + 2]]); } }
+      const c = cols[j];
+      return { count: cols.length, firstT: cols[0]?.t ?? null, column: { t: c.t, e: c.e ?? null, s: c.s ?? null, m: c.m ?? null, i: c.i ?? 0, levels: [...lv].sort((a, b) => a[0] - b[0]).map(([t, [b, a]]) => [t, b, a]) } };
+    },
+    /** Times (ms) of the store's heat columns of one series (fine / coarse), oldest first. */
+    heatTimes: (id: string, which: 'fine' | 'coarse' = 'fine') => { const m = td().stores?.stores.get(id); if (!m) return null; return (which === 'coarse' ? m.coarse : m.fine).map((c: any) => c.t); },
+    /** The hub's order-flow signals the store holds (what the MBO panel, DOM Signals column and chart markers show). */
+    signals: (id: string) => { const m = td().stores?.stores.get(id); if (!m) return null; return [...m.signals.values()].map((s: any) => ({ id: s.id, kind: s.kind, time: s.time, at: s.at ?? null, tick: s.tick, side: s.side, size: s.size, hist: s.hist ?? null, detail: s.detail, withdrawn: s.withdrawn ?? null })); },
+    /** The store's books: MBP levels [tick, size, orders] best first, MBO level totals [tick, size, orders], BBO, states. */
+    book: (id: string) => {
+      const m = td().stores?.stores.get(id); if (!m) return null;
+      const side = (sz: Map<number, number>, n: Map<number, number>, desc: boolean) => [...sz].sort((a, b) => desc ? b[0] - a[0] : a[0] - b[0]).map(([t, s]) => [t, s, n.get(t) || 0]);
+      return { bids: side(m.bids, m.bidsN, true), asks: side(m.asks, m.asksN, false), mboBids: side(m.mboBid, m.mboBidN, true), mboAsks: side(m.mboAsk, m.mboAskN, false), bbo: { ...m.bbo }, bookState: m.bookState, mboState: m.mboState };
+    },
     metrics: {
       /** Forget every sample (start of a measured interval). */
       reset: () => { for (const r of wins) { r.frames.length = 0; r.long.length = 0; r.events.length = 0; r.inputs = 0; r.lastTs = null; } latency.length = 0; latencyDropped = 0; since = performance.now(); },
