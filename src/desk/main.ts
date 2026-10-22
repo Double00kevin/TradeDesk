@@ -12,6 +12,7 @@ import { connectionDialog } from './panels/misc-panels';
 import { chime, alertSoundEnabled, claimAlertSound } from './panels/alerts-panel';
 import { exchangeClock } from '../core/session.mjs';
 import { sourceStatusText, sourceChipText } from '../core/source-status.mjs';
+import { originals, originalName } from './workspace-file';
 
 applyTheme(activeTheme());
 window.addEventListener('storage', e => { if (e.key?.startsWith('tradedesk.desk.theme')) applyTheme(activeTheme()); });
@@ -38,6 +39,7 @@ app.append(bar, dock, status);
 const workspace = new Workspace(ctx, dock);
 (window as any).tradedesk.workspace = workspace; // inspection/automation hook (acceptance checks build the 12/6/3 workload layout with it)
 ctx.openPanel = (kind, state) => { workspace.open(kind, state); };
+(ctx as any).diagnostics = () => workspace.diagnostics(); // the Diagnostics panel's read-only report
 let started = false;
 
 conn.on(m => {
@@ -91,6 +93,9 @@ function newMenu(anchor: HTMLElement) {
     { label: 'Heatmap chart (liquidity + big trades)', action: () => workspace.open('chart', { preset: 'heatmap' }) },
     { separator: true },
     ...(['dom', 'tape', 'mbo', 'stats', 'watchlist', 'scanner', 'correlation', 'signals', 'gamma', 'alerts', 'backtest', 'composite', 'journal', 'replay'] as const).map(k => ({ label: PANEL_KINDS[k].label, action: () => workspace.open(k, {}) })),
+    { separator: true },
+    { label: PANEL_KINDS.tool.label, action: () => workspace.open('tool', {}) },
+    { label: PANEL_KINDS.diagnostics.label, action: () => workspace.open('diagnostics', {}) },
   ]);
 }
 function optionsMenu(anchor: HTMLElement) {
@@ -105,6 +110,8 @@ function optionsMenu(anchor: HTMLElement) {
 function windowMenu(anchor: HTMLElement) {
   menu(anchor, [
     { label: 'Pop out active panel', hint: 'new window', action: () => void workspace.popout() },
+    { label: 'Next panel', hint: 'Ctrl+F6', action: () => workspace.onKey({ ctrlKey: true, key: 'F6', shiftKey: false } as KeyboardEvent) },
+    { label: 'Previous panel', hint: 'Ctrl+Shift+F6', action: () => workspace.onKey({ ctrlKey: true, key: 'F6', shiftKey: true } as KeyboardEvent) },
     workspace.placement.unresolved
       ? { label: 'Place pop-outs on their monitors (' + workspace.placement.unresolved + ' not where the layout put them)', hint: 'browser permission', action: () => void workspace.placePopouts(true) }
       : { label: 'Allow pop-outs on all monitors', hint: 'browser permission', action: () => void workspace.placePopouts(true) },
@@ -120,23 +127,43 @@ function helpMenu(anchor: HTMLElement) {
       <p><b>Drawings</b>: pick a tool on the left toolbar · click-drag to place · drag handles to edit · double-click to edit style · Delete removes · Ctrl+Z / Ctrl+Y undo/redo · right-click for quick actions.</p>
       <p><b>Templates bar</b>: one click toggles a study set (footprint styles, heatmap, big trades, VWAP, profiles, stats grid, CVD …); right-click opens settings.</p>
       <p><b>Linking</b>: panels with the same colored link chip follow the same instrument.</p>
+      <p><b>Panels</b>: Ctrl+F6 / Ctrl+Shift+F6 move to the next / previous panel (also in pop-out windows). Moving focus never changes what a panel shows.</p>
       <p><b>DOM</b>: wheel scrolls · double-click or C recenters · right-click a column header to move/hide it · Reset clears the traded columns.</p>` }), [{ id: 'close', label: 'Close' }]) },
     { label: 'About TradeDesk', action: () => void dialog('About', h('div', { html: '<p>TradeDesk — local analytical trading desk. Market data: Rithmic via R|Trader Pro plug-in (live), recorded replay, and an offline simulator (labelled). Analysis only; no order entry.</p>' }), [{ id: 'close', label: 'Close' }]) },
   ]);
 }
 wsName.addEventListener('click', () => void openWorkspace());
 async function saveWorkspace(name: string) {
-  try { workspace.name = name; await conn.request('workspace-save', { name, data: workspace.serialize() }); wsName.textContent = name + ' ▾'; workspace.save(); toast('Workspace saved: ' + name); }
-  catch (e) { toast('Save failed: ' + (e as Error).message, 'error'); }
+  try {
+    // A named workspace read as an older version keeps its original on the desk before its name is first saved over.
+    const pending = workspace.pendingOriginal;
+    if (pending && pending.name === name) {
+      const keep = originalName(name), r: any = await conn.request('workspaces');
+      if (!(r.names || []).includes(keep)) await conn.request('workspace-save', { name: keep, data: pending.raw });
+      workspace.pendingOriginal = null;
+      toast('The original (version ' + (pending.raw?.version ?? 'unversioned') + ') is kept as "' + keep + '".', 'info');
+    }
+    workspace.name = name; await conn.request('workspace-save', { name, data: workspace.serialize() }); wsName.textContent = name + ' ▾'; workspace.save(); toast('Workspace saved: ' + name);
+  }
+  catch (e) { toast('Save failed (nothing was overwritten): ' + (e as Error).message, 'error'); }
 }
 async function openWorkspace() {
   try {
     const r: any = await conn.request('workspaces');
     const list = h('div', { class: 'ws-list' }, ...(r.names.length ? r.names : []).map((n: string) => h('button', { class: 'ws-item', onclick: async () => {
-      const d: any = await conn.request('workspace-load', { name: n }); workspace.load(d.data); wsName.textContent = workspace.name + ' ▾';
+      const d: any = await conn.request('workspace-load', { name: n }); const refused = workspace.load(d.data, n);
+      if (refused) { toast('"' + n + '" was not opened: ' + refused + '. The current workspace is unchanged.', 'warn'); return; }
+      wsName.textContent = workspace.name + ' ▾';
+      if (workspace.file.migratedFrom) toast('"' + n + '" was saved by an earlier desk; it is upgraded when saved, and its original is kept.', 'info');
       (document.querySelector('.modal-shade .icon-button') as HTMLButtonElement | null)?.click();
     } }, icon('menu'), n)));
     if (!r.names.length) list.append(h('p', { class: 'dim' }, 'No saved workspaces yet. Use Window → Save workspace as…'));
+    const kept = originals(localStorage);
+    if (kept.length) list.append(h('p', { class: 'dim' }, 'Originals kept in this browser from before an upgrade (opening one does not change it):'),
+      ...kept.map(o => h('button', { class: 'ws-item ws-original', onclick: () => {
+        const refused = workspace.load(o.data); if (refused) { toast('Not opened: ' + refused, 'warn'); return; }
+        wsName.textContent = workspace.name + ' ▾'; (document.querySelector('.modal-shade .icon-button') as HTMLButtonElement | null)?.click();
+      } }, icon('menu'), o.key + ' · version ' + (o.version ?? 'unversioned') + ' · kept ' + o.keptAt.slice(0, 16).replace('T', ' '))));
     await dialog('Workspaces', list, [{ id: 'close', label: 'Close' }]);
   } catch (e) { toast((e as Error).message, 'error'); }
 }

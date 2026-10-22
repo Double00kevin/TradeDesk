@@ -44,8 +44,8 @@ export type SizedWindow = { innerWidth: number; innerHeight: number; closed?: bo
  * so every reload lost the frame (Oct 13 checkpoint: −16 px width, −39 px height per F5 for all three windows). After
  * the window has opened, its content size is compared with the requested one and corrected ONCE by the measured
  * difference (resizeBy) — no assumed frame size, and nothing happens where the browser already gave that size. Until
- * the window is confirmed at that size, saved layouts keep the requested size, so a refused correction cannot shrink
- * it further; a size the user sets by resizing the window replaces it.
+ * the user resizes the window, saved layouts keep the requested size (also when the window is confirmed within the tolerance),
+ * so neither a refused correction nor a rounded content box can shrink it further; a size the user sets replaces it.
  */
 export type SizeIntent = { panels: string[]; width: number; height: number; state: 'pending' | 'confirmed' | 'unresolved'; fitting?: boolean;
   result?: { requested: { width: number; height: number }; before: { width: number; height: number }; after: { width: number; height: number }; resized: boolean; ok: boolean } };
@@ -189,11 +189,13 @@ export class PopoutPlacement {
       if (!intent.moving && intent.seen && win && !near(at(win), intent.seen)) { this.intents.splice(this.intents.indexOf(intent), 1); continue; } // the user's own move replaces the intent
       p.position = { ...p.position, left: intent.left, top: intent.top }; // the size is kept by its own intent below (a size the user set wins)
     }
-    // A window not (yet) at the content size it was opened for keeps that size in the saved layout (no progressive shrink).
+    // A window opened for a content size keeps exactly that size in the saved layout until the user resizes it — also once it
+    // is confirmed there: "confirmed" allows SIZE_TOLERANCE_PX, and saving the measured size would let a browser that rounds the
+    // content box down (fractional display scaling) shrink the window by up to that much at every reload (no progressive shrink).
     for (const p of layout?.popoutGroups || []) {
       if (!p.position) continue;
       const panels = groupPanels(p), s = this.sizes.find(i => i.panels.some(id => panels.includes(id)));
-      if (s && s.state !== 'confirmed') p.position = { ...p.position, width: s.width, height: s.height };
+      if (s) p.position = { ...p.position, width: s.width, height: s.height };
     }
     return layout;
   }
