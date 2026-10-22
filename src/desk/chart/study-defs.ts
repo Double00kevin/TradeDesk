@@ -7,7 +7,7 @@ import { optionPaneValues as coreOptionPaneValues, SUMMARY_REGIME_BAND as CORE_S
 import { STUDYLIB, OWN_STUDIES, OWN_FLOW_STUDIES, studyDef, SOURCE_UNITS, outputUnit, isPriceUnit, VARIANT_PARAMS, clockMinutes } from '../../core/studylib.mjs';
 import { parseAnchor } from '../../core/vwap.mjs';
 import { activeRanges } from '../../core/deepdelta.mjs';
-import { parseIbMultiples } from '../ib';
+import { parseIbMultiples, IB_EXT_REFS } from '../ib';
 
 /** optional: a blank value means "not set" — the key is removed and the study's documented fallback applies. */
 /** variant: a step-5 setting (studylib VARIANT_PARAMS) — left unset when a form or saved study does not carry it (its default applies). */
@@ -70,8 +70,9 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
       { key: 'extend', label: 'Extend high / low lines (and extensions) to the right edge', type: 'toggle' },
       { key: 'extensions', label: 'Range extensions above IB high and below IB low', type: 'toggle' },
       { key: 'multiples', label: 'Extension multiples of the IB range (e.g. 0.5, 1, 1.5, 2; up to 8, each above 0 and at most 10)', type: 'text' },
+      { key: 'extRef', label: 'Extensions measured from', type: 'select', options: IB_EXT_REFS as [string, string][], variant: true },
       { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS }],
-    describe: s => 'IB ' + (s.session === 'eth' ? 'ETH' : 'RTH') + ' ' + s.minutes + 'm' + (s.extensions ? ' ext ×' + String(s.multiples ?? '').replace(/\s+/g, '') : '') },
+    describe: s => 'IB ' + (s.session === 'eth' ? 'ETH' : 'RTH') + ' ' + s.minutes + 'm' + (s.extensions ? ' ext ×' + String(s.multiples ?? '').replace(/\s+/g, '') + (s.extRef && s.extRef !== 'edges' ? ' from ' + s.extRef : '') : '') },
   plevels: { label: 'Profile levels — developing POC / value area, naked POCs, volume nodes (our implementation)', multiple: false,
     defaults: { developing: true, developingVa: false, naked: true, nakedVa: false, nakedMax: 5, touched: false, nodes: false, smooth: 2, minPct: 10, vaPercent: 70, color: '' },
     fields: [{ key: 'developing', label: 'Developing POC (each bar: the session so far)', type: 'toggle' },
@@ -86,6 +87,19 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
       { key: 'vaPercent', label: 'Value area (% of volume)', type: 'number', min: 50, max: 95, step: 1 },
       { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS }],
     describe: s => 'Profile levels' + [s.developing && 'dPOC', s.developingVa && 'dVA', s.naked && 'naked ' + (s.nakedVa ? 'POC/VA' : 'POC') + ' ×' + s.nakedMax, s.nodes && 'nodes'].filter(Boolean).map(x => ' · ' + x).join('') + ' · VA ' + s.vaPercent + '%' },
+  // F09.04 floating profile (DEFINITIONS #floating-profile, TradeDesk's definition): a profile box over the price plot, moved by dragging its title strip.
+  vpfloat: { label: 'Floating profile — a movable box over the price plot: visible bars, newest session, last N sessions or typed ranges (TradeDesk definition)', multiple: true,
+    defaults: { scope: 'visible', sessions: 3, ranges: '', variant: 'volume', left: 0.6, width: 0.2, vaPercent: 70, color: '' },
+    fields: [{ key: 'scope', label: 'Profile of', type: 'select', options: [['visible', 'The visible bars (whole bars; follows the view)'], ['latest', 'The newest session'], ['composite', 'The last N sessions combined'], ['ranges', 'Typed ranges, combined (exchange time)']] },
+      { key: 'sessions', label: 'N sessions (last N sessions)', type: 'number', min: 1, max: 50, step: 1 },
+      { key: 'ranges', label: 'Ranges (from → to; …, exchange time YYYY-MM-DD HH:MM)', type: 'text' },
+      { key: 'variant', label: 'Shown as', type: 'select', options: [['volume', 'Volume'], ['bid', 'Bid (sell aggressor)'], ['ask', 'Ask (buy aggressor)'], ['bidask', 'Bid / ask stacked'], ['delta', 'Delta']] },
+      { key: 'left', label: 'Box left edge (share of the plot width; or drag the title strip)', type: 'number', min: 0, max: 0.95, step: 0.01 },
+      { key: 'width', label: 'Box width (share of the plot width)', type: 'number', min: 0.05, max: 0.6, step: 0.01 },
+      { key: 'vaPercent', label: 'Value area (%)', type: 'number', min: 50, max: 95, step: 1 },
+      { key: 'sizeFilter', label: 'Visible bars: use the footprint size filter', type: 'toggle', variant: true },
+      { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS }],
+    describe: s => 'Floating VP · ' + ({ visible: 'visible bars', latest: 'newest session', composite: 'last ' + s.sessions + ' sessions', ranges: 'ranges' } as Record<string, string>)[s.scope] + ' · ' + s.variant },
   vprofiles: { label: 'Session volume profiles on the chart — sessions, chosen dates, typed ranges, visible bars or swing legs; each or composite; volume, bid, ask, bid/ask, delta, ratio or imbalances; levels (our implementation)', multiple: true,
     defaults: { layout: 'multiple', sessions: 5, variant: 'volume', scale: 'each', width: 0.6, rowTicks: 1, vaPercent: 70, pocVa: true, color: '', dates: '', ranges: '', combine: false, reversal: 20, revMode: 'ticks', revPercent: 0.1, revAtr: 3, placement: 'start',
       ratioCap: 4, imbRatio: 3, imbMin: 5, imbStack: 3, naked: false, nakedVa: false, touched: false, nodes: false, smooth: 2, minPct: 10 },
@@ -111,7 +125,7 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
       { key: 'rowTicks', label: 'Row size (ticks; display only)', type: 'number', min: 1, max: 100, step: 1 },
       { key: 'vaPercent', label: 'Value area (% of volume)', type: 'number', min: 50, max: 95, step: 1 },
       { key: 'pocVa', label: 'POC and value-area lines', type: 'toggle' },
-      { key: 'developing', label: 'Developing POC / value area per bar (visible bars, swing legs, single sessions and dates; not composites or typed ranges)', type: 'toggle' },
+      { key: 'developing', label: 'Developing POC / value area per bar (every scope: visible bars, swing legs, sessions, dates, composites and typed ranges — a composite or range: its member trades up to each bar)', type: 'toggle' },
       { key: 'naked', label: 'Naked POCs of complete profiles (until traded again after the profile)', type: 'toggle' },
       { key: 'nakedVa', label: 'Also naked value-area highs / lows', type: 'toggle' },
       { key: 'touched', label: 'Also show levels already traded again (up to the bar that reached them)', type: 'toggle' },
@@ -138,8 +152,8 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
     fields: [{ key: 'prior', label: 'Prior session high / low / close', type: 'toggle' }, { key: 'current', label: 'Current session open / high / low', type: 'toggle' }],
     describe: () => 'Session levels' },
   vpvisible: { label: 'Visible-range volume profile', multiple: false, defaults: { width: 0.22 },
-    fields: [{ key: 'width', label: 'Width (share of the chart)', type: 'number', min: 0.05, max: 0.6, step: 0.01 }],
-    describe: () => 'Visible VP' },
+    fields: [{ key: 'width', label: 'Width (share of the chart)', type: 'number', min: 0.05, max: 0.6, step: 0.01 }, { key: 'sizeFilter', label: 'Use the footprint size filter (only prints / aggressive orders of at least its minimum size)', type: 'toggle', variant: true }],
+    describe: s => 'Visible VP' + (s.sizeFilter ? ' · size filter' : '') },
   imbtracker: { label: 'Imbalance tracker (zones until revisited)', multiple: false, defaults: {},
     fields: [{ key: 'ratio', label: 'Imbalance ratio (×, blank = footprint setting)', type: 'number', min: 1.1, max: 20, step: 0.1, optional: true }, { key: 'minVolume', label: 'Minimum volume (blank = footprint setting)', type: 'number', min: 0, step: 1, optional: true }, { key: 'stack', label: 'Stacked rows (blank = footprint setting)', type: 'number', min: 2, max: 10, step: 1, optional: true },
       { key: 'endAtReset', label: 'End at the session reset (chart menu → Studies → Session reset)', type: 'toggle' }],

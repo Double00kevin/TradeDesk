@@ -69,7 +69,8 @@ export type LevelsInput = {
 };
 
 /** Per bar: which sessions it gives volume to, and how (whole bar, trade by trade, or left out). Internal. */
-function contributions(bars: Bar[], o: LevelsInput) {
+/** Each bar's volume per reset segment (trade-time split at boundaries; profiles.ts developingKeys reuses it). */
+export function contributions(bars: Bar[], o: LevelsInput) {
   const out: { i: number; key: number; rows: Map<number, [number, number, number]>; noPrice: boolean; unlocated: number; unsplit: boolean }[] = [];
   bars.forEach((bar, i) => {
     const ka = o.segmentOf(bar.start), kb = o.segmentOf(lastObs(bar));

@@ -101,3 +101,23 @@ export function readSeriesColors(x: any): { up?: string; down?: string; wickUp?:
   return Object.keys(out).length ? out : undefined;
 }
 
+
+/**
+ * TD inferred halt (F06.06; docs/DEFINITIONS.md#silent-tape-halt, TradeDesk's definition): while the exchange calendar says
+ * the market is open and the exchange reports no halt, a tape that goes silent for at least `minSec` (30 s) of data-clock
+ * time on an instrument that normally trades — the median gap between its last 200 prints inside the trailing 30 minutes
+ * (cancelled prints left out; at least 20 gaps) is at most minSec ÷ 10 — reads "possibly halted (inferred …)". It is an
+ * inference, never the exchange's state; it ends with the next print. Pure: tape, the data clock (µs) and the market state.
+ */
+export function silentTapeHalt(tape: { length: number; time: ArrayLike<number>; flags: ArrayLike<number> }, clockUs: number, state: string | null, o: { minSec?: number; cancelFlag?: number } = {}): { silentSec: number; medianGapSec: number } | null {
+  const minSec = o.minSec ?? 30, cxl = o.cancelFlag ?? 8; // tape.mjs FLAG.CANCELLED
+  if (state !== 'open' || !tape.length) return null;
+  let last = -1; for (let i = tape.length - 1; i >= 0; i--) if (!(tape.flags[i] & cxl)) { last = i; break; }
+  if (last < 0) return null;
+  const lastUs = tape.time[last], silent = (clockUs - lastUs) / 1e6; if (silent < minSec) return null;
+  const gaps: number[] = []; let prev = lastUs;
+  for (let i = last - 1; i >= 0 && gaps.length < 200; i--) { if (tape.flags[i] & cxl) continue; const t = tape.time[i]; if (t < lastUs - 30 * 60e6) break; gaps.push((prev - t) / 1e6); prev = t; }
+  if (gaps.length < 20) return null;
+  gaps.sort((a, b) => a - b); const m = gaps.length % 2 ? gaps[gaps.length >> 1] : (gaps[gaps.length / 2 - 1] + gaps[gaps.length / 2]) / 2;
+  return m <= minSec / 10 ? { silentSec: Math.floor(silent), medianGapSec: m } : null;
+}

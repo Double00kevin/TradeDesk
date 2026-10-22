@@ -463,3 +463,147 @@ test('F07.04 a group Inspector opened while the group\'s chart is in a backgroun
   // After the chart closes it no longer answers.
   assert.equal([...(ctx.inspectProviders.get('blue') || [])].length, 0);
 });
+
+// ---- F09.04 / F09.05 developing levels on composites and typed ranges; floating profile ---------------------------------
+
+test('F09.04/F09.05 developing POC / value area on a composite of two sessions and on a typed range split at its edges (hand-worked)', async () => {
+  const { readLayoutSettings, developingKeys } = await import('../src/desk/profiles.ts');
+  // Session 10-06: 100 ×5 (09:00 CDT), 101 ×2 (09:01); session 10-07: 101 ×4 (09:00), 102 ×10 (09:01). 1-minute bars 0…3.
+  //  bar 0 {100:5} → POC 100, VA 100–100 (5 ≥ 70 % of 5); bar 1 {100:5, 101:2} → POC 100 (5 ≥ 4.9), VA 100–100;
+  //  bar 2 {100:5, 101:6} → POC 101; 7.7: above pair 0 < below 100 (5) → VA 100–101; bar 3 + 102:10 → POC 102; 14.7: below pair
+  //  101 + 100 = 11 → VA 100–102. The composite's own POC / VA (102, 100–102) equals the last bar's.
+  const t6 = us('2026-10-06T14:00:00Z'), t7 = us('2026-10-07T14:00:00Z');
+  const tape = new Tape(4); for (const [t, k, q] of [[t6, 100, 5], [t6 + 60e6, 101, 2], [t7, 101, 4], [t7 + 60e6, 102, 10]]) tape.push(t, k, q, 1, 0);
+  const { c } = await chartWith({ t0: t6, config: { spec: { kind: 'time', seconds: 60 }, studies: [{ id: 'cp', type: 'vprofiles', enabled: true, settings: { ...readLayoutSettings({}).settings, layout: 'composite', sessions: 2, developing: true } }] } });
+  c.store.tape = tape; c.store.version++; c.store.resets++; c.frame(); redraw(c);
+  assert.equal(c.bars.length, 4);
+  const lay = JSON.parse(c.canvas.dataset.vprofiles_cp);
+  assert.deepEqual([lay.profiles[0].poc, lay.profiles[0].val, lay.profiles[0].vah], [102, 100, 102]);
+  assert.deepEqual(lay.developing, [[0, [102, 102, 100]]]);
+  const dv = c.developingOf('cp', c.studyValues().cp.profiles[0], readLayoutSettings({ layout: 'composite', vaPercent: 70 }).settings);
+  assert.deepEqual(dv, { poc: [100, 100, 101, 102], vah: [100, 100, 101, 102], val: [100, 100, 100, 100] });
+  // Typed range [09:00:30, 09:02:00) on 10-07: 100 ×4 at 09:00:10 is before it, 101 ×3 at 09:00:40 and 102 ×5 at 09:01:10 are
+  // inside, 103 ×9 at 09:02:10 after it. bar 0 {101:3} → 101 / 101–101; bar 1 {101:3, 102:5} → POC 102; 5.6: below 101 (3) → 101–102.
+  const { c: r } = await chartWith({ trades: [[10, 100, 4, 1], [40, 101, 3, 1], [70, 102, 5, -1], [130, 103, 9, 1]], config: { spec: { kind: 'time', seconds: 60 }, studies: [{ id: 'rg', type: 'vprofiles', enabled: true, settings: { ...readLayoutSettings({}).settings, layout: 'ranges', ranges: '2026-10-07 09:00:30 → 2026-10-07 09:02', developing: true } }] } });
+  redraw(r);
+  const p = r.studyValues().rg.profiles[0];
+  assert.deepEqual([p.profile.poc, p.profile.val, p.profile.vah, p.first, p.last], [102, 101, 102, 0, 1]);
+  assert.deepEqual(r.developingOf('rg', p, readLayoutSettings({ layout: 'ranges', vaPercent: 70 }).settings), { poc: [101, 102], vah: [101, 102], val: [101, 101] });
+  // No future data: the same chart cut after 09:00:40 gives bar 0's value only.
+  assert.deepEqual(developingKeys(r.bars.slice(0, 1), { segmentOf: p.devScope.segmentOf, keyUs: 1, tape: r.store.tape }, p.devScope.keys, 0, 0, 0.7), { poc: [101], vah: [101], val: [101] });
+});
+test('F09.04 floating profile: the scope\'s profile in a box at its share of the plot, rows on the price axis; dragging the title strip moves it (saved)', async () => {
+  const saved = [];
+  const trades = [[1, 100, 3, 1], [2, 102, 7, -1], [3, 101, 2, 0], [61, 104, 10, 1]];
+  const { c } = await chartWith({ trades, config: { spec: { kind: 'time', seconds: 60 }, studies: [{ id: 'fl', type: 'vpfloat', enabled: true, settings: { scope: 'visible', left: 0.5, width: 0.2, variant: 'volume', vaPercent: 70 } }] }, host: { onConfig: x => saved.push(x) } });
+  redraw(c);
+  // Visible bars 0–1: rows 100 ×3, 101 ×2, 102 ×7, 104 ×10 (22) → POC 104; 15.4: below pair 103 + 102 = 7 → 17 → VA 102–104.
+  const g = JSON.parse(c.canvas.dataset.vpfloat_fl), W = c.layout.plot.w;
+  assert.deepEqual([g.poc, g.val, g.vah, g.total, g.first, g.last], [104, 102, 104, 22, 0, 1]);
+  assert.ok(Math.abs(g.x0 - W * 0.5) < 1e-9 && Math.abs(g.w - W * 0.2) < 1e-9);
+  // The POC row is drawn at the POC price's y on the chart's price axis.
+  assert.ok(c.calls.some(x => x[0] === 'fill' && Math.abs(x[2] - c.y(104.5)) < 1e-9 && x[1] === g.x0));
+  // Drag the title strip 90 px right: left = 0.5 + 90 / W, saved with the chart.
+  const strip = c.floatGeom.find(q => q.id === 'fl'), ov = c.overlay, ev = (type, x, y) => ov.dispatchEvent({ type, offsetX: x, offsetY: y, pointerId: 1, preventDefault() {} });
+  ev('pointerdown', strip.x0 + 5, strip.y0 + 5); ev('pointermove', strip.x0 + 95, strip.y0 + 5); ev('pointerup', strip.x0 + 95, strip.y0 + 5);
+  const left = c.config.studies.find(x => x.id === 'fl').settings.left;
+  assert.ok(Math.abs(left - Math.round((0.5 + 90 / W) * 1000) / 1000) < 1e-12); assert.ok(saved.length > 0);
+  // Newest session scope: the session-profile layouts' calculation (same numbers here: one session).
+  c.setConfig({ studies: [{ id: 'fl', type: 'vpfloat', enabled: true, settings: { scope: 'latest', left: 0.1, width: 0.2, variant: 'delta', vaPercent: 70 } }] }); redraw(c);
+  assert.deepEqual(JSON.parse(c.canvas.dataset.vpfloat_fl).poc, 104);
+});
+
+// ---- F09.05 naked levels of TPO composites ---------------------------------------------------------------------------------
+
+// The naked-TPO fixture of desk-tpo-step2 (30-minute periods from the ETH open, 17:00 CT = 22:00 UTC): S1 (10-06) 100 in A, B,
+// C and 101 in A; S2 (10-07) 105 in A, B, 101 in C, 106 in C; S3 (10-08) 103, then 100 at 10-08 13:00 UTC and 104.
+// Dates 10-06 and 10-07 combined: 100 has 3 TPOs, 101 two, 105 two, 106 one → POC 100. The composite ends with S2 (10-07
+// 22:00 UTC); the first later trade at 100 is 10-08 13:00 → touched there. Its VAH / VAL by the TPO value area of the combined
+// profile. The last 3 sessions as a composite hold the developing S3: none, stated.
+test('F09.05 naked levels of a TPO composite: the combined profile\'s POC (VAH / VAL) until traded again after its end; none while developing', async () => {
+  const { readTpoSettings, tpoValueArea } = await import('../src/desk/tpo.ts');
+  const NK = [['2026-10-05T22:00:30Z', 101], ['2026-10-05T22:05:00Z', 100], ['2026-10-05T22:35:00Z', 100], ['2026-10-05T23:05:00Z', 100],
+    ['2026-10-06T22:05:00Z', 105], ['2026-10-06T22:40:00Z', 105], ['2026-10-06T23:10:00Z', 101], ['2026-10-06T23:15:00Z', 106],
+    ['2026-10-07T22:05:00Z', 103], ['2026-10-08T13:00:00Z', 100], ['2026-10-08T13:05:00Z', 104]];
+  const tape = new Tape(4); for (const [iso, k] of NK) tape.push(us(iso), k, 1, 1, 0);
+  const mk = async tpo => { const { c } = await chartWith({ t0: us('2026-10-05T22:00:30Z'), config: { spec: { kind: 'time', seconds: 300 }, profiles: [{ column: 'tpo', width: 130 }], tpo: readTpoSettings(tpo).settings } });
+    c.store.tape = tape; c.store.version++; c.store.resets++; c.frame(); redraw(c); return c; };
+  const c = await mk({ scope: 'dates', dates: '2026-10-06, 2026-10-07', datesCombine: true, nakedPoc: true, nakedMax: 1, nakedVa: true, vaPercent: 70 });
+  const nk = c.tpoNakedNow(), comp = nk.levels.filter(l => l.label.startsWith('composite'));
+  const sc = c.tpoScoped(); assert.equal(sc.result.poc, 100); const va = tpoValueArea(sc.result, 70);
+  assert.deepEqual(comp.map(l => [l.label, l.kind ?? 'poc', l.tick, l.endUs]), [['composite 2026-10-06–2026-10-07', 'poc', 100, us('2026-10-07T22:00:00Z')], ['composite 2026-10-06–2026-10-07', 'vah', va.vah, us('2026-10-07T22:00:00Z')], ['composite 2026-10-06–2026-10-07', 'val', va.val, us('2026-10-07T22:00:00Z')]]);
+  assert.notEqual(comp[0].touchedAt, null); // traded again at 10-08 13:00 (the S1 window's naked POC rule)
+  assert.ok(JSON.parse(c.canvas.dataset.tpoNaked).levels.some(l => l[0] === 'composite 2026-10-06–2026-10-07'));
+  // Last 3 sessions as a composite: holds the developing S3 → no composite levels, stated.
+  const d = await mk({ scope: 'composite', sessions: 3, nakedPoc: true, nakedMax: 1 });
+  const dn = d.tpoNakedNow(); assert.ok(!dn.levels.some(l => l.label.startsWith('composite'))); assert.ok(dn.notes.some(n => /none while it holds the developing window/.test(n.text)));
+});
+
+// ---- F09.06 other IB extension references ---------------------------------------------------------------------------------
+
+test('F09.06 IB extensions from the midpoint, the opposite edge or the window\'s open (hand-worked), labelled; the edges stay the default', async () => {
+  const { ibExtensions, readIbSettings } = await import('../src/desk/ib.ts');
+  const r = { high: 110, low: 100, range: 10, status: 'completed' }, lv = x => x.levels.map(l => [l.name, l.exactTicks, l.tick, l.rounded]);
+  // IB 100–110 (R 10). Midpoint 105: ±1× → 115 / 95; ±0.25× → 107.5 → 108 (half away from the IB: up), 102.5 → 102.
+  assert.deepEqual(lv(ibExtensions(r, [0.25, 1], { ref: 'mid' })), [['MID+0.25×', 107.5, 108, true], ['MID−0.25×', 102.5, 102, true], ['MID+1×', 115, 115, false], ['MID−1×', 95, 95, false]]);
+  // Opposite edge: above IBL + m·R (1× = IBH), below IBH − m·R; 2× → 120 / 90.
+  assert.deepEqual(lv(ibExtensions(r, [1, 2], { ref: 'opposite' })), [['IBL+1×', 110, 110, false], ['IBH−1×', 100, 100, false], ['IBL+2×', 120, 120, false], ['IBH−2×', 90, 90, false]]);
+  // The open 103: ±1× → 113 / 93; unknown open → none, stated.
+  assert.deepEqual(lv(ibExtensions(r, [1], { ref: 'open', openTick: 103 })), [['OPEN+1×', 113, 113, false], ['OPEN−1×', 93, 93, false]]);
+  assert.match(ibExtensions(r, [1], { ref: 'open', openTick: null }).note, /open is not known/);
+  // Default: the edges, as built (IBH+1× 120, IBL−1× 90).
+  assert.deepEqual(lv(ibExtensions(r, [1])), [['IBH+1×', 120, 120, false], ['IBL−1×', 90, 90, false]]);
+  assert.deepEqual(readIbSettings({ extRef: 'vwap' }).problems, ['unknown Initial Balance extension reference "vwap": the IB edges used']);
+  assert.equal(readIbSettings({ extRef: 'mid' }).settings.extRef, 'mid');
+  // On the chart (RTH 08:30 CT, 60 minutes): trades 08:31 at 100 (open), 08:40 at 110, 08:50 at 104 → OPEN±1× = 110 / 90.
+  const t0 = us('2026-10-07T13:30:00Z');
+  const { c } = await chartWith({ t0, trades: [[60, 100, 1, 1], [600, 110, 1, 1], [1200, 104, 1, 1], [3700, 104, 1, 1]], config: { spec: { kind: 'time', seconds: 60 }, studies: [{ id: 'ib1', type: 'ib', enabled: true, settings: { session: 'rth', minutes: 60, extend: true, extensions: true, multiples: '1', extRef: 'open', color: '' } }] } });
+  redraw(c);
+  const ext = JSON.parse(c.canvas.dataset[Object.keys(c.canvas.dataset).find(k => k.startsWith('ib'))]).extensions;
+  assert.deepEqual(ext.levels.map(l => [l[0], l[1], l[3]]), [['up', 1, 110], ['down', 1, 90]]);
+  assert.ok(c.calls.some(x => x[0] === 'text' && x[1].startsWith('OPEN+1× ')));
+});
+
+// ---- F09.02 the footprint size filter on other studies (visible-range and floating profiles) ---------------------------
+
+// Bar 0 (09:00): four 1-lot prints at 100 and one 3-lot at 101; bar 1 (09:01): a 2-lot at 102. Unfiltered: 100 ×4 is the
+// POC (4 > 3). Footprint size filter ≥ 3 prints: only the 3-lot → POC 101, 3 of 9 contracts shown.
+test('F09.02 the visible / floating profile with the footprint size filter: only prints of at least the minimum; history bars left out, counted', async () => {
+  const trades = [[1, 100, 1, 1], [2, 100, 1, -1], [3, 100, 1, 1], [4, 100, 1, 1], [5, 101, 3, 1], [61, 102, 2, -1]];
+  const fpSet = (await import('../src/desk/footprint.ts')).readFootprintSettings({ minSize: 3, filterUnit: 'print' }).settings;
+  const { c } = await chartWith({ trades, config: { spec: { kind: 'time', seconds: 60 }, footprint: fpSet, studies: [{ id: 'vv', type: 'vpvisible', enabled: true, settings: { width: 0.2, sizeFilter: true } }, { id: 'fl', type: 'vpfloat', enabled: true, settings: { scope: 'visible', left: 0.1, width: 0.2, sizeFilter: true } }] } });
+  redraw(c);
+  const vv = JSON.parse(c.canvas.dataset.vpvisible);
+  assert.deepEqual([vv.poc, vv.total, vv.filter.shown, vv.filter.all, vv.filter.unfiltered], [101, 3, 3, 9, 0]);
+  const fl = JSON.parse(c.canvas.dataset.vpfloat_fl); assert.equal(fl.poc, 101); assert.ok(fl.notes.some(n => n === 'size filter ≥ 3 prints: 3 of 9 contracts'));
+  // Off: the plain profile (POC 100).
+  c.setConfig({ studies: [{ id: 'vv', type: 'vpvisible', enabled: true, settings: { width: 0.2 } }] }); redraw(c); assert.equal(JSON.parse(c.canvas.dataset.vpvisible).poc, 100);
+  // A history bar (no trade sizes) cannot be filtered: left out and counted, never shown unfiltered.
+  const { sizeFilteredProfile } = await import('../src/desk/profiles.ts'); const { Bar } = await import('../src/desk/bars.ts');
+  const h = new Bar(); h.start = T0 - 60e6; h.history = true; h.volume = 50; h.fp.set(99, [0, 50, 0]); h.open = h.high = h.low = h.close = 99;
+  const r = sizeFilteredProfile([h, ...c.bars], 0, 2, { minSize: 3, unit: 'print', tape: c.store.tape });
+  assert.deepEqual([r.profile.poc, r.shown, r.all, r.unfiltered], [101, 3, 59, 1]);
+});
+
+// ---- F06.06 halt inferred from a silent tape -----------------------------------------------------------------------------
+
+// 40 prints every 0.2 s ending at 10:00:00.0 (median gap 0.2 s ≤ 3 s). Open: at 10:00:31 "no prints for 31 s … possibly
+// halted"; at 10:00:29 nothing; closed, or a slow instrument (prints 5 s apart), nothing; a cancelled last print does not count.
+test('F06.06 inferred halt: a silent tape for ≥ 30 s while open on an instrument that normally trades; never the exchange\'s state', async () => {
+  const { silentTapeHalt } = await import('../src/desk/chart/series.ts');
+  const t0 = us('2026-10-07T14:59:52Z'), fast = new Tape(4); for (let k = 0; k < 40; k++) fast.push(t0 + k * 0.2e6, 100, 1, 1, 0);
+  const lastUs = t0 + 39 * 0.2e6;
+  assert.deepEqual(silentTapeHalt(fast, lastUs + 31e6, 'open'), { silentSec: 31, medianGapSec: 0.2 });
+  assert.equal(silentTapeHalt(fast, lastUs + 29e6, 'open'), null);
+  assert.equal(silentTapeHalt(fast, lastUs + 31e6, 'closed'), null);
+  const slow = new Tape(4); for (let k = 0; k < 40; k++) slow.push(t0 - 200e6 + k * 5e6, 100, 1, 1, 0);
+  assert.equal(silentTapeHalt(slow, t0 + 31e6, 'open'), null);
+  // A cancelled print after the last real one: the silence counts from the real one.
+  fast.push(lastUs + 20e6, 100, 1, 1, 8); assert.equal(silentTapeHalt(fast, lastUs + 31e6, 'open').silentSec, 31);
+  // On the chart's readout (the newest bar), with the host's market state open.
+  const trades = Array.from({ length: 40 }, (_, k) => [k * 0.2, 100, 1, 1]);
+  const { c } = await chartWith({ t0: us('2026-10-07T14:59:00Z'), trades, config: { spec: { kind: 'tick', count: 500 } }, host: { marketState: () => ({ state: 'open' }) } });
+  c.clock = () => us('2026-10-07T14:59:00Z') + 7.8e6 + 45e6;
+  assert.ok(c.markerSpans(c.bars.length - 1).some(([k, t]) => k === 'warn chart-halt' && /^no prints for 45 s while open \(usually every 0\.2 s\) — possibly halted \(inferred from a silent tape; not the exchange's state\)$/.test(t)));
+  c.clock = () => us('2026-10-07T14:59:00Z') + 7.8e6 + 10e6; assert.ok(!c.markerSpans(c.bars.length - 1).some(([k]) => k === 'warn chart-halt'));
+});
