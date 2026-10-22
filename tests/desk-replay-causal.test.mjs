@@ -30,6 +30,7 @@ const dom = await import('../src/desk/dom.ts');
 /** The Initial Balance with its range extensions (×0.5, 1, 2), as the chart draws them. */
 const ibWithExt = r => ({ ...ibDigest(r), ext: ibExtensionsDigest(ibExtensions(r, [0.5, 1, 2])) });
 const { barQuality } = studies;
+const residual = { ...(await import('../src/desk/profiles.ts')), ...(await import('../src/desk/chart/edge-marks.ts')) };
 
 /** Everything a chart window derives from a market store: bars of six kinds and the studies/tooltips on them. */
 function derived(store) {
@@ -55,6 +56,13 @@ function derived(store) {
   }
   out.bubbles = studies.bigTrades(store.tape, 0, store.tape.length, 20);
   out.dom = domOf(store);
+  // Chart residuals batch (docs/handoff/2026-10-22-chart-residuals.md): point and figure from 1-minute closes, developing
+  // levels of a whole-bar profile, and the Session Imbalance edge marks of the newest segment — from the replay's own bars.
+  { const pf = new BarBuilder({ kind: 'pnf', box: 2, reversal: 2, method: 'close', base: 60 }, store.sessionStart); pf.update(store.tape);
+    const m1 = new BarBuilder({ kind: 'time', seconds: 60 }, store.sessionStart); m1.update(store.tape);
+    out.residuals = { pnfClose: pf.bars.map(x => [x.start, x.open, x.high, x.low, x.close, x.volume, x.trades]), pnfState: pf.state().pnf,
+      developing: m1.bars.length ? residual.developingWholeBars(m1.bars, Math.max(0, m1.bars.length - 30), m1.bars.length - 1, 0.7) : null,
+      sessImb: residual.sessionImbalanceEdge(m1.bars, { ratio: 3, minVolume: 5, stack: 2 }, us => segmentStart(store.inst.exchange, us / 1000)) }; }
   // Step 6a (docs/TAPE.md): big-trade bubbles with the trailing automatic threshold (orders; 100 ms windows by delta; raw
   // prints split), the Time & Sales rows (grouped and raw, newest 200) and the instant speed with burst context at the data clock.
   const tf = store.tape, t0 = tf.length ? tf.time[0] : 0, sessionOf = ms => segmentStart(store.inst.exchange, ms), clock = tf.length ? tf.time[tf.length - 1] : 0;
@@ -182,6 +190,8 @@ test('state at replay clock C equals the state from a recording ending at C — 
         // Own-definition studies have values by then (so the comparison covers them, with the newest bar still forming at C).
         const own = x['{"kind":"time","seconds":60}'].own;
         if (C > H13 + HOUR) assert.ok(own.tdeffort.z.some(v => v != null) && own.tdsessimb.ratio.some(v => v != null) && own.tdvolswing.lastVolume.some(v => v != null) && own.tdswing.high.some(v => v != null), 'own studies have data at ' + C);
+        // Chart residuals: point-and-figure columns from 1-minute closes, developing levels and the session imbalance ratio have data.
+        if (C > H13 + HOUR) assert.ok(x.residuals.pnfClose.length >= 1 && x.residuals.developing.poc.some(v => v != null) && x.residuals.sessImb.ratio !== null, 'chart residuals have data at ' + C);
         const extra = x['{"kind":"time","seconds":60}'].tpo[4];
         if (C > H13 + 2 * HOUR) assert.ok(extra.naked[2].levels.length >= 1 && extra.ib[1].ib && extra.ib[1].ib.status === 'completed', 'naked TPO POC and IB of the custom window at ' + C);
       }

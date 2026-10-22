@@ -57,6 +57,8 @@ export type LayoutSettings = { layout: ProfileLayout; sessions: number; variant:
   reversal: number; placement: Placement;
   /** swings (E04, step 11b): reversal mode — ticks (`reversal`), percent of the swing's price (`revPercent`, 0.1) or a multiple of ATR(14) at the swing bar (`revAtr`, 3). Absent: ticks (older saved studies). */
   revMode?: 'ticks' | 'percent' | 'atr'; revPercent?: number; revAtr?: number;
+  /** Developing (per-bar) POC / VAH / VAL on the scope (visible bars, swing legs: whole bars; sessions and chosen dates: the session's own, as profile levels). Absent: off. */
+  developing?: boolean;
   /** ratio: the length at which a ratio bar is full; imbalances: ratio, minimum volume and stacked rows (the footprint rule's inputs). */
   ratioCap: number; imbRatio: number; imbMin: number; imbStack: number;
   /** Levels on every drawn profile: naked POC (and VAH / VAL), levels already traded again shown, volume nodes with their smoothing / prominence. */
@@ -93,6 +95,8 @@ export function readLayoutSettings(x: any): { settings: LayoutSettings; problems
   num('ratioCap', 1.5, 20, false, 'ratio scale cap'); num('imbRatio', 1.1, 20, false, 'imbalance ratio'); num('imbMin', 0, 1e6, true, 'imbalance minimum volume'); num('imbStack', 2, 10, true, 'stacked imbalance rows');
   num('smooth', 0, 20, true, 'node smoothing'); num('minPct', 1, 100, true, 'node prominence');
   for (const k of ['naked', 'nakedVa', 'touched', 'nodes'] as const) if (x[k] !== undefined) { if (typeof x[k] === 'boolean') s[k] = x[k]; else problems.push('session profiles: ' + k + ' must be on or off: off used'); }
+  // Developing (per-bar) levels (step-1–4 residuals batch; optional: absent = off, older saved studies unchanged).
+  if (x.developing !== undefined) { if (typeof x.developing === 'boolean') s.developing = x.developing; else problems.push('session profiles: developing levels must be on or off: off used'); }
   return { settings: s, problems };
 }
 
@@ -344,3 +348,19 @@ export const layoutDigest = (r: ReturnType<typeof profileLayout>, rowTicks = 1) 
     noPriceVolume: d.noPriceVolume, unsplit: d.unsplit, developing: d.developing, partial: d.partial, rows: variantRows(d.profile, rowTicks).map(x => [x.lo, x.hi, x.sell, x.buy, x.unknown]), notes: d.notes.map(n => n.level + ': ' + n.text) })),
   notes: r.notes.map(n => n.level + ': ' + n.text),
 });
+
+/**
+ * Developing (per-bar) POC / VAH / VAL of a whole-bar profile (the visible-bars and swing-leg scopes, F09.04 / F09.05; rules in
+ * docs/STUDIES.md "Developing levels on profile scopes"): at bar i (first ≤ i ≤ last), the desk's one profile definition
+ * (finishProfile, `va`) over the profile's bars first..i — exactly the profile it had when bar i was its newest bar, nothing
+ * later. Index k of each array is bar first + k. Bars without price detail add nothing (their volume is stated by the profile).
+ */
+export function developingWholeBars(bars: Bar[], first: number, last: number, va: number): { poc: (number | null)[]; vah: (number | null)[]; val: (number | null)[] } {
+  const rows = new Map<number, [number, number, number]>(), out = { poc: [] as (number | null)[], vah: [] as (number | null)[], val: [] as (number | null)[] }; let total = 0;
+  for (let i = first; i <= last && i < bars.length; i++) {
+    for (const [t, r] of bars[i].fp) { let row = rows.get(t); if (!row) rows.set(t, row = [0, 0, 0]); row[0] += r[0]; row[1] += r[1]; row[2] += r[2]; total += r[0] + r[1] + r[2]; }
+    const p = finishProfile(rows, total, va); out.poc.push(p.poc); out.vah.push(p.vah); out.val.push(p.val);
+  }
+  return out;
+}
+
