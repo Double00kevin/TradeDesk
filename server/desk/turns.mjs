@@ -54,7 +54,20 @@ export function backgroundTurn() {
 /** Run `fn` (async) as a foreground operation: background pieces leave the event loop free iterations until it settles. */
 export async function inForeground(fn) {
   foreground++;
-  try { return await fn(); } finally { foreground--; if (!foreground) arm(); }
+  try { return await fn(); } finally { foreground--; if (!foreground) { arm(); for (const w of idleWaiters.splice(0)) w(); } }
+}
+// Work that can wait for every foreground operation (perf/reopen-desk: the start-up recording recovery scan — reading and
+// decoding whole unindexed segments — shared the event loop, the zlib/file threadpool and the disk with the first reopen of
+// a desk start). Its pieces take backgroundTurn and, before each, wait here while a foreground operation runs.
+const idleWaiters = [];
+/** Resolves at once when no foreground operation runs, else when the last one running settles. */
+export function foregroundIdle() {
+  return foreground > 0 ? new Promise(resolve => idleWaiters.push(resolve)) : Promise.resolve();
+}
+/** A turn for deferrable background work: waits while a foreground operation runs, then takes a backgroundTurn. */
+export async function idleTurn() {
+  do await foregroundIdle(); while (foreground > 0);
+  await backgroundTurn();
 }
 /** Pieces waiting for their turn now (diagnostics and benches). */
 export const fairTurnWaiting = () => fg.length + bg.length;

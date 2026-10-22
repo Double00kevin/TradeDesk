@@ -161,8 +161,11 @@ export class Recorder {
    * (the run that wrote it never closed it) — and index it by the recovery rules (recovery.mjs: up to the last complete
    * record, past damage). Each one found not intact is kept in `recovered` and logged; nothing is written to a recording.
    * Segments this recorder is writing are skipped. Returns the reports found by this scan.
+   * `turn` (async) is awaited before each file and after each batch of records a scan decodes: the desk passes a turn that
+   * waits while a replay seek, open or reopen runs (turns.mjs idleTurn; perf/reopen-desk: a scan of unindexed days shared the
+   * event loop, threadpool and disk with the first reopen after a desk start). Same figures, same indexes either way.
    */
-  async recoverTails({ days = 7, log = () => {}, now = Date.now() } = {}) {
+  async recoverTails({ days = 7, log = () => {}, now = Date.now(), turn = () => new Promise(r => setImmediate(r)) } = {}) {
     const found = [], since = new Date(now - days * 86400e3).toISOString().slice(0, 10);
     let dayNames = []; try { dayNames = (await readdir(this.root)).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= since).sort(); } catch { return found; }
     for (const day of dayNames) for (const source of await readdir(join(this.root, day)).catch(() => [])) {
@@ -170,9 +173,10 @@ export class Recorder {
         for (const x of orderSegments(await readdir(join(this.root, day, source, inst)).catch(() => []))) {
           const file = join(this.root, day, source, inst, x.name);
           if ([...this.streams.values()].some(s => s.file === file)) continue; // being written now
+          await turn(); // the desk keeps serving between files
+          if ([...this.streams.values()].some(s => s.file === file)) continue; // (opened while waiting)
           const info = {}; let idx;
-          try { idx = await hourIndex(file, { info }); } catch (e) { this.fail('recover', file, e); continue; }
-          await new Promise(r => setImmediate(r)); // the desk keeps serving between files
+          try { idx = await hourIndex(file, { info, turn }); } catch (e) { this.fail('recover', file, e); continue; }
           if (!idx || !info.scanned || !idx.damaged) continue;
           const item = { time: Date.now(), day, source, key: inst.replace('_', ':'), name: x.name, hour: x.hour, part: x.part, lines: idx.lines, firstUs: idx.firstUs, lastUs: idx.lastUs, bytes: idx.size,
             truncated: Boolean(idx.truncated), torn: idx.torn || 0, unparsable: idx.unparsable || 0, cuts: (idx.cuts || []).length, holes: (idx.holes || []).length, unreadBytes: idx.unreadBytes || 0,
@@ -244,6 +248,23 @@ export async function* readSegmentBatches(file, batch = 4096, tap = null, report
   const idx = await hourIndex(file); if (!idx) return; // removed since listed
   yield* segmentRead(file, batch, tap, report, !idx.damaged);
 }
+/**
+ * How many of a segment's records have a receive time in [fromUs, toUs]: what a replay's reader takes from a segment of a
+ * partial hour at its range's edge (readRangeBatches reads such a segment record by record and keeps those). `idx` is the
+ * segment's hour index (its size and modification time key the cached count). Used to find which segment a replay
+ * position falls inside (DeskService.indexSegmentsFor). Read once per file, size, modification time and range (cached).
+ */
+export async function linesInRange(file, idx, fromUs, toUs) {
+  if (!idx?.lines) return 0;
+  const ck = file + '|' + idx.size + '|' + idx.mtimeMs + '|' + fromUs + '|' + toUs, hit = rangeCounts.get(ck);
+  if (hit != null) return hit;
+  let n = 0;
+  for await (const lines of readSegmentBatches(file)) for (const l of lines) if (l[0] >= fromUs && l[0] <= toUs) n++;
+  if (rangeCounts.size >= 4096) rangeCounts.clear();
+  rangeCounts.set(ck, n);
+  return n;
+}
+const rangeCounts = new Map();
 /** Async iterator over recorded lines [receiveUs, ...message] for one instrument/day. */
 export async function* readRecorded(root, day, source, key, fromHour = 0, toHour = 23) {
   for await (const lines of readRecordedBatches(root, day, source, key, fromHour, toHour)) yield* lines;
@@ -252,7 +273,7 @@ export async function* readRecorded(root, day, source, key, fromHour = 0, toHour
 /** Path of one recorded hour file. */
 export function hourFile(root, day, source, key, hour) { return join(root, day, source, safe(key), String(hour).padStart(2, '0') + '.ndjson.gz'); }
 /** Hours whose listings and indexes rangeCoverage / cutIntervals read at once (perf/seek-under-load). */
-const COVERAGE_BATCH = 24;
+const COVERAGE_BATCH = 72; // (72: cutIntervals' three days in one batch; perf/reopen-desk — fewer dependent waits, same order of use)
 /** First/last receive time inside a range of a segment cut by the range edge, per file size, modification time and range. */
 const edgeScans = new Map();
 /** UTC hour starts (µs) in [fromUs, toUs]. */
@@ -399,14 +420,32 @@ async function cutIntervals(root, source, key, fromUs, toUs) {
  * reports how many were actually skipped (fewer when the recording is shorter).
  */
 export async function* readRangeBatches(root, source, key, fromUs, toUs, batch = 4096, skip = 0, progress = { skipped: 0 }, trace = null) {
-  for (const h of hourStarts(fromUs, toUs)) {
+  // While a resume skips whole hours, the listings and saved indexes of the hours ahead are read SKIP_PREFETCH hours at a
+  // time (perf/reopen-desk: one hour after another, a resume into the afternoon was ~50 dependent waits per instrument,
+  // each a whole event-loop iteration while the desk was busy at a start). They are used, in hour order as before, only for
+  // an hour still being skipped when it is reached; any other hour is listed when it is reached. A segment without a valid
+  // saved index is indexed when it is reached, as before (never by the read-ahead).
+  const starts = hourStarts(fromUs, toUs), ahead = new Map();
+  const readAhead = from => {
+    for (const h of starts.slice(from, from + SKIP_PREFETCH)) {
+      if (ahead.has(h) || !(h >= fromUs && h + 3600e6 - 1 <= toUs)) continue;
+      const iso = new Date(h / 1000).toISOString();
+      const got = hourSegments(root, iso.slice(0, 10), source, key, Number(iso.slice(11, 13)))
+        .then(async segments => ({ segments, idxs: await Promise.all(segments.map(seg => hourIndex(seg.file, { scan: false }).catch(() => undefined))) }));
+      got.catch(() => {}); ahead.set(h, got);
+    }
+  };
+  for (const [hi, h] of starts.entries()) {
     const iso = new Date(h / 1000).toISOString(), hh = Number(iso.slice(11, 13));
     const whole = h >= fromUs && h + 3600e6 - 1 <= toUs;
-    const segments = await hourSegments(root, iso.slice(0, 10), source, key, hh);
+    let pre = null;
+    if (skip > 0 && whole) { if (!ahead.has(h)) readAhead(hi); pre = await ahead.get(h); }
+    ahead.delete(h);
+    const segments = pre ? pre.segments : await hourSegments(root, iso.slice(0, 10), source, key, hh);
     trace?.listing(key, h, segments.map(x => x.name));
-    for (const seg of segments) {
+    for (const [k, seg] of segments.entries()) {
       if (skip > 0 && whole) {
-        const idx = await hourIndex(seg.file);
+        const known = pre?.idxs[k], idx = known !== undefined ? known : await hourIndex(seg.file);
         if (!idx) continue;
         if (idx.lines <= skip) { skip -= idx.lines; progress.skipped += idx.lines; continue; } // not read: its identity comes from the checkpoint resumed (trace.inherited)
         // The skip ends inside this segment: with a saved seek index that still describes the file, decoding starts at the
@@ -487,7 +526,7 @@ export async function prefixHash(file, size) {
  * and a segment read to its end has not grown unless nothing after it was read for that instrument (it may still
  * be recording; anything it gains comes after every message already applied).
  */
-const VERIFY_BATCH = 32;
+const VERIFY_BATCH = 128;
 export async function verifyReadIdentity(root, source, identity, cache = null) {
   if (!identity || identity.version !== 1) return 'checkpoint has no recording fingerprints (older format): rebuilt by replay';
   const changed = 'recording changed since the checkpoint', dirOf = (key, hourUs) => join(root, new Date(hourUs / 1000).toISOString().slice(0, 10), source, safe(key));
@@ -538,6 +577,8 @@ async function prefixHashOffThread(file, size) {
     return Buffer.from(await globalThis.crypto.subtle.digest('SHA-256', buf)).toString('hex');
   } catch { return null; } finally { await fh?.close().catch(() => {}); }
 }
+/** Hours whose listings and saved indexes a resume reads ahead while it skips (readRangeBatches). */
+const SKIP_PREFETCH = 24;
 /** Line-at-a-time view of readRangeBatches. */
 export async function* readRange(root, source, key, fromUs, toUs) {
   for await (const lines of readRangeBatches(root, source, key, fromUs, toUs)) yield* lines;
@@ -559,10 +600,11 @@ export const INTACT_CHECK = 1;
  * plus, for a damaged file, its recovery figures (recoveryFigures: truncated, torn, unreadBytes, holes, recoveredLines).
  * Counted exactly as the reader counts (the same decoder): a line that is not a record is skipped by both.
  */
-export async function scanHour(file) {
+export async function scanHour(file, { turn = null } = {}) {
   const scan = async intact => {
     const out = { lines: 0, firstUs: null, lastUs: null, gaps: [], quiet: [], damaged: false, unparsable: 0 }, report = newReport();
     for await (const records of segmentRead(file, 4096, null, report, intact)) {
+      if (turn) await turn(); // (Recorder.recoverTails: background work that waits for foreground operations)
       for (const m of records) {
         const t = m[0];
         if (out.lastUs != null && t - out.lastUs >= QUIET_US) out.quiet.push({ fromUs: out.lastUs, toUs: t });
@@ -603,13 +645,16 @@ export async function writeHourIndex(file, figures) {
   catch (e) { await unlink(temp).catch(() => {}); throw e; }
 }
 /** The index for one hour file (from its sidecar when still valid, otherwise scanned and saved). Null when the file does not exist. */
-export async function hourIndex(file, { write = true, info = null } = {}) {
+export async function hourIndex(file, { write = true, info = null, turn = null, scan = true } = {}) {
   // Only "no such file" means the hour was not recorded; any other error (after retries) is thrown,
   // so an unreadable hour is never reported as unrecorded.
-  const st = await retrying(() => stat(file)).catch(e => { if (e.code === 'ENOENT') return null; throw e; }); if (!st) return null;
+  // The sidecar is read while the file is statted (one wait instead of two: a replay's open walks hundreds of these, each
+  // a step behind whatever else the event loop is doing; perf/reopen-desk). It is checked against the stat as before.
   const side = sidecarOf(file);
+  const text = side ? readFile(side, 'utf8') : Promise.reject(Error('not a segment')); text.catch(() => {});
+  const st = await retrying(() => stat(file)).catch(e => { if (e.code === 'ENOENT') return null; throw e; }); if (!st) return null;
   try {
-    const idx = JSON.parse(await readFile(side, 'utf8'));
+    const idx = JSON.parse(await text);
     // A damaged segment's figures depend on the recovery rules: an index from older rules is rebuilt (recovery.mjs).
     if (idx.version === INDEX_VERSION && idx.size === st.size && idx.mtimeMs === st.mtimeMs && (!(idx.damaged || idx.unparsable) || idx.recovery === RECOVERY_VERSION)) {
       if (idx.damaged || idx.unparsable || idx.checked === INTACT_CHECK) return idx;
@@ -624,7 +669,8 @@ export async function hourIndex(file, { write = true, info = null } = {}) {
       if (info) info.stale = true;
     }
   } catch { /* missing or unreadable sidecar: rebuild */ }
-  const scanned = await scanHour(file); if (!scanned) return null; // removed since the stat (retention)
+  if (!scan) return undefined; // (scan: false — only a valid sidecar is wanted: undefined when there is none)
+  const scanned = await scanHour(file, { turn }); if (!scanned) return null; // removed since the stat (retention)
   if (info) info.scanned = true;
   const idx = { version: INDEX_VERSION, size: st.size, mtimeMs: st.mtimeMs, ...scanned };
   if (write) await saveIndex(file, side, st, idx);

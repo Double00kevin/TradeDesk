@@ -4,7 +4,7 @@
 // Market ids are "<source>|<EXCHANGE:SYMBOL>", e.g. "rithmic|CME:ESZ6", "sim|CME:NQZ6",
 // "replay-3|CME:ESZ6". The UI labels the source on every panel.
 
-import { readFile, writeFile, mkdir, rename, readdir, unlink, stat } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rename, readdir, unlink, stat, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { serialize, deserialize } from 'node:v8';
@@ -12,10 +12,10 @@ import { gzip, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { Market, MERGE_PIECES_FROM, priceGrid } from './market.mjs';
 import { captureSnapshot, largeSnapshot } from './snapshot-text.mjs';
-import { fairTurn, backgroundTurn, inForeground } from './turns.mjs';
+import { fairTurn, backgroundTurn, inForeground, idleTurn } from './turns.mjs';
 import { BridgeProcess } from './bridge.mjs';
 import { AdapterRegistry, simAdapter } from './adapters.mjs';
-import { Recorder, ReadTrace, verifyReadIdentity, rangeCoverage, hourIndex, hourSegments } from './recorder.mjs';
+import { Recorder, ReadTrace, verifyReadIdentity, rangeCoverage, hourIndex, hourSegments, linesInRange } from './recorder.mjs';
 import { toPortable, fromPortable, decodeSteps, compressBody, decompressBody, BIG_CHUNK } from './checkpoint.mjs';
 import { ReplaySession, checkSpeed, checkStep, GRID_MS } from './replay.mjs';
 import { normaliseSignalSettings, signalOptions } from './signal-settings.mjs';
@@ -36,6 +36,7 @@ import { journalRequest } from './journal-store.mjs';
 import { splitKey, decimalsFor } from '../../src/core/instrument.mjs';
 import { sourceAlertText, stopCauseText } from '../../src/core/source-status.mjs';
 import { StallWatch } from './stall-watch.mjs';
+import { loadVerifiedReads, saveVerifiedReads } from './verified-reads.mjs';
 import { OrderFeed } from './order-feed.mjs';
 import { calendarIdentity, calendarText, serverCalendar } from './exchange-calendar.mjs';
 
@@ -64,6 +65,20 @@ export const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
  * load an iteration is long — the seek's decode then took ~70 iterations, perf/seek-under-load. A single part still runs alone.)
  */
 export const STEP_SLICE_MS = 25;
+/**
+ * A whole file in as few reads as the OS allows (fs.readFile reads 512 KiB at a time: a 50 MB checkpoint was ~100 dependent
+ * reads, each waiting an event-loop iteration — 1.2 s instead of 0.05 s while the desk was busy at a start; perf/reopen-desk).
+ */
+export async function readWhole(path) {
+  const fh = await open(path, 'r');
+  try {
+    const size = (await fh.stat()).size, buf = Buffer.allocUnsafe(size); let got = 0;
+    while (got < size) { const { bytesRead } = await fh.read(buf, got, size - got, got); if (!bytesRead) break; got += bytesRead; }
+    return got === size ? buf : buf.subarray(0, got);
+  } finally { await fh.close().catch(() => {}); }
+}
+/** Instruments whose position's segment is seek-indexed at once (DeskService.indexSegmentsFor). */
+const SEGMENT_INDEX_LANES = 3;
 export async function stepped(steps, sliceMs = STEP_SLICE_MS) {
   let r, start = performance.now();
   while (!(r = steps.next()).done) if (performance.now() - start >= sliceMs) { await fairTurn(); start = performance.now(); }
@@ -189,6 +204,8 @@ export class DeskService {
     await this.alerts.load();
     const r = this.settings.recorder;
     this.recorder = new Recorder(join(this.runtime, 'live-store'), { enabled: r.enabled, retentionDays: r.retentionDays, maxBytes: r.maxGB * 1024 ** 3 });
+    // The recording prefixes earlier runs verified (perf/reopen-desk): the first reopen after a start need not hash its day again.
+    this.verifiedReadsOn = true; this.verifiedReadsLoaded = this.loadVerifiedReads();
     this.stallWatch.start();
     console.log('[desk] session rules: ' + calendarText()); // the exchange calendar replay and live state are built with (keyframes and checkpoints record it)
     this.timers.push(setInterval(() => this.flush(), FLUSH_MS));
@@ -203,7 +220,8 @@ export class DeskService {
     void this.recorder.prune().catch(() => {});
     // Segments a crash or power loss left without their index (the run that wrote them never closed them) are read now,
     // recovered up to their last complete record, and reported (server.log, status), never silently dropped (F15.06).
-    this.recoveryScan = this.recorder.recoverTails({ log: line => console.log(line) }).catch(e => { console.error('[desk] recording recovery scan failed: ' + e.message); return []; });
+    // Background work that waits while a replay seek, open or reopen runs (turns.mjs idleTurn; perf/reopen-desk).
+    this.recoveryScan = this.recorder.recoverTails({ log: line => console.log(line), turn: idleTurn }).catch(e => { console.error('[desk] recording recovery scan failed: ' + e.message); return []; });
     if (this.settings.schwab?.enabled !== false && process.env.TRADEDESK_DESK_AUTOCONNECT !== '0' && await this.sources.get('schwab').ready()) void this.connect('schwab');
     // TRADEDESK_DESK_AUTOCONNECT=0 (tests, offline sessions) never touches the Rithmic bridge.
     if (this.settings.autoConnect && process.env.TRADEDESK_DESK_AUTOCONNECT !== '0' && await this.sources.get('rithmic').ready() && process.platform === 'win32') void this.connect('rithmic');
@@ -233,6 +251,7 @@ export class DeskService {
     await step('running replay close', async () => { report.closes = await this.drainReplayCloses(closesAtStop); });
     for (const r of this.replays.values()) await step('replay ' + r.group + ' close', () => r.session.close());
     await step('GEX close', () => this.gex.close());
+    await step('verified reads save', () => this.saveVerifiedReads());
     for (const [name, s] of this.sources) {
       await step('source ' + name + ' stop', async () => {
         const outcome = await s.stop?.();
@@ -1168,6 +1187,10 @@ export class DeskService {
     // The same states are this range's keyframes at this exact position (a later replay of the range seeking here, or past
     // here, resumes from them instead of replaying): written from the same compressed bytes.
     await this.writePositionKeyframes(r, position, identity, bodies).catch(() => {});
+    // The segments this position is inside get their seek index now (in the background), so the reopen that reads this
+    // checkpoint — typically the first thing after the next desk start — resumes each instrument's reader at a restart
+    // point instead of decompressing its whole hour up to the position (perf/reopen-desk: 81 s of the desk's 95 s reopen).
+    this.scheduleSegmentIndex(r, { position, identity });
     return { bytes: body.length };
   }
   /**
@@ -1188,7 +1211,7 @@ export class DeskService {
   async readDurableCheckpoint(saved, phases = {}) {
     let mark = performance.now(); const lap = name => { const now = performance.now(); phases[name] = (phases[name] || 0) + Math.round(now - mark); mark = now; };
     let raw;
-    try { raw = await readFile(this.checkpointPath(saved.group)); } catch (e) { if (e.code === 'ENOENT') throw Error('no checkpoint on disk'); throw Error('checkpoint unreadable (' + (e.code || e.message) + ')'); }
+    try { raw = await readWhole(this.checkpointPath(saved.group)); } catch (e) { if (e.code === 'ENOENT') throw Error('no checkpoint on disk'); throw Error('checkpoint unreadable (' + (e.code || e.message) + ')'); }
     lap('read');
     let cp; try { const plain = await gunzipAsync(raw, { chunkSize: BIG_CHUNK }); await yieldTurn(); cp = deserialize(plain); } catch { throw Error('checkpoint damaged'); } // decompressed off the main thread
     lap('unpack');
@@ -1208,7 +1231,7 @@ export class DeskService {
     // when it is (one part per event-loop turn, each as soon as it is decompressed).
     const plains = cp.version === 3 ? cp.states.map((b, i) => decompressBody(cp.codecs[i], b)) : [];
     for (const x of plains) x.catch(() => {}); // awaited below, or abandoned when the checkpoint is refused
-    const change = await verifyReadIdentity(join(this.runtime, 'live-store'), cp.source, cp.identity, this.identityCache ??= new Map()); if (change) throw Error(change);
+    const change = await this.verifyIdentity(cp.source, cp.identity); if (change) throw Error(change);
     if (cp.reader !== RECOVERY_VERSION && await this.readsDamagedSegment(cp.source, cp.identity)) throw Error('checkpoint counted a damaged recording segment with the older reader (before recording recovery): rebuilt by replay');
     lap('verify');
     if (cp.version === 2) return { position: p, states: cp.states.map(fromPortable), identity: cp.identity, fresh: true };
@@ -1239,7 +1262,45 @@ export class DeskService {
       if (!st || st.size < x.bytes || !(st.mtimeMs < opened - 2000)) return;
       cache.set(file + '|' + x.bytes, { size: st.size, mtimeMs: st.mtimeMs, sha256: x.sha256 }); n++;
     }));
+    if (n) this.verifiedReadsChanged();
     return n;
+  }
+  /**
+   * verifyReadIdentity against this desk's recording with the identity cache (the prefixes it hashed are kept in the cache
+   * and saved with it). Null when the recording still holds the bytes, else why not.
+   */
+  async verifyIdentity(source, identity) {
+    if (this.verifiedReadsLoaded) await this.verifiedReadsLoaded;
+    const cache = (this.identityCache ??= new Map()), before = cache.size;
+    const change = await verifyReadIdentity(join(this.runtime, 'live-store'), source, identity, cache);
+    if (cache.size !== before) this.verifiedReadsChanged();
+    return change;
+  }
+  verifiedReadsPath() { return join(this.runtime, 'desk', 'verified-reads.json'); }
+  /** Merge the saved verified-read cache (verified-reads.mjs) into identityCache; entries this run has already are kept. */
+  async loadVerifiedReads() {
+    const entries = await loadVerifiedReads(this.verifiedReadsPath(), join(this.runtime, 'live-store')).catch(() => []);
+    const cache = (this.identityCache ??= new Map());
+    for (const [k, v] of entries) if (!cache.has(k)) cache.set(k, v);
+    return entries.length;
+  }
+  /** The cache gained entries: saved a few seconds later (one write for a burst), and at stop. Only on a started desk. */
+  verifiedReadsChanged() {
+    if (!this.verifiedReadsOn) return;
+    this.verifiedReadsDirty = true;
+    if (this.verifiedReadsTimer || this.stopping) return;
+    this.verifiedReadsTimer = setTimeout(() => { this.verifiedReadsTimer = null; void this.saveVerifiedReads().catch(e => console.error('[desk] verified reads not saved: ' + e.message)); }, this.verifiedReadsDelayMs ?? 5000);
+    this.verifiedReadsTimer.unref?.();
+  }
+  /** Write the verified-read cache when it changed since the last write (writes one at a time). */
+  saveVerifiedReads() {
+    clearTimeout(this.verifiedReadsTimer); this.verifiedReadsTimer = null;
+    if (!this.verifiedReadsOn || !this.verifiedReadsDirty) return this.verifiedReadsWrite || Promise.resolve();
+    this.verifiedReadsDirty = false;
+    const run = (this.verifiedReadsWrite || Promise.resolve()).catch(() => {}).then(() => saveVerifiedReads(this.verifiedReadsPath(), join(this.runtime, 'live-store'), this.identityCache ??= new Map()))
+      .catch(e => { this.verifiedReadsDirty = true; throw e; });
+    this.verifiedReadsWrite = run.then(() => {}, () => {});
+    return run;
   }
   /**
    * Did a state built from this read identity read a segment that is not intact? Such a segment's records are counted by
@@ -1318,7 +1379,7 @@ export class DeskService {
       // A kept checkpoint is used only while the recording still holds the bytes its state was built from; when
       // it does not, every kept checkpoint is dropped (they share the recording) and the replay is rebuilt.
       let refused = null;
-      if (cp && (refused = await verifyReadIdentity(join(this.runtime, 'live-store'), r.opts.source, cp.identity, this.identityCache ??= new Map()))) { r.checkpoints = []; r.checkpointBytes = 0; cp = null; }
+      if (cp && (refused = await this.verifyIdentity(r.opts.source, cp.identity))) { r.checkpoints = []; r.checkpointBytes = 0; cp = null; }
       if (r.latestSeek !== ticket) return { state: s.state, clockUs: s.clockUs, superseded: true };
       // A persisted keyframe of an earlier replay of this range (keyframes.mjs), when it is closer to the target than any
       // kept checkpoint (forward: also at least FORWARD_JUMP_US ahead of the position).
@@ -1422,8 +1483,7 @@ export class DeskService {
       const lines = parts.reduce((a, p) => a + p.position.consumed, 0);
       if (lines > maxLines) continue;
       const identity = joinIdentities(parts.map(p => p.identity));
-      this.identityCache ??= new Map();
-      if (await verifyReadIdentity(store, r.opts.source, identity, this.identityCache)) { await Promise.all(ctxs.map(c => removeKeyframe(store, c, atUs))); continue; }
+      if (await this.verifyIdentity(r.opts.source, identity)) { await Promise.all(ctxs.map(c => removeKeyframe(store, c, atUs))); continue; }
       const last = parts.map(p => p.position.lastUs).filter(x => x != null);
       const position = { atUs, clockUs: atUs, firstUs: parts[0].position.firstUs, lines, consumed: parts.map(p => p.position.consumed), lastByKey: parts.map(p => p.position.lastUs),
         lastUs: last.length ? Math.max(...last) : 0, nextGridUs: parts[0].position.nextGridUs };
@@ -1577,39 +1637,64 @@ export class DeskService {
       indexed += await this.indexSegmentsFor(r, cp).catch(() => 0);
     }
     const budget = written ? await enforceDerivedBudget(store, this.derivedBudgetBytes()).catch(() => null) : null;
+    // The segments the replay's position is inside get their seek index too (perf/reopen-desk): a parallel seek's workers
+    // write its keyframes (hourly ones at hour starts, the dense ones in the target's hour) and keep no checkpoints here, so
+    // nothing indexed the target's segments, and every later keyframe seek or reopen there decompressed each instrument's
+    // hour up to the position (the desk's keyframe seek right after a start: 24.3 s against 0.9 s later on).
+    const s = r.session;
+    if (s && !this.stopping && this.replays.get(r.group) === r) this.scheduleSegmentIndex(r, { position: this.currentPosition(s), identity: s.trace.snapshot() });
     return { written, bytes, indexed, budget };
+  }
+  /** indexSegmentsFor in the background, one position after another (a durable checkpoint's, a write-behind's). */
+  scheduleSegmentIndex(r, cp) {
+    if (this.stopping || !this.keyframesOn()) return;
+    const run = (this.segmentIndexing || Promise.resolve()).then(() => (this.stopping ? 0 : this.indexSegmentsFor(r, cp))).catch(() => 0);
+    this.segmentIndexing = run;
+    return run;
   }
   /**
    * Seek-index the recorded segment each instrument's keyframe position falls inside (a resume skips into it): found by
-   * counting the segments' lines (the readers read ahead, so how far a segment was read says nothing). Whole hours of the
-   * range and closed segments only (the hour is over, or a later part exists); one already indexed is left alone.
+   * counting the segments' lines (the readers read ahead, so how far a segment was read says nothing). Closed segments of
+   * whole hours of the range only (the hour is over, or a later part exists); one already indexed is left alone. A segment
+   * of a partial hour at the range's edge counts the lines it has inside the range (what the readers take from it; the
+   * acceptance harness's ranges start a few µs after midnight, so before perf/reopen-desk no later segment was indexed).
    */
   async indexSegmentsFor(r, cp) {
-    const store = join(this.runtime, 'live-store'); let n = 0;
-    for (const [i, key] of r.opts.keys.entries()) {
-      let left = cp.position.consumed[i];
-      const listings = identityFor(cp.identity, key).listings.slice().sort((a, b) => a.hourUs - b.hourUs);
-      for (const l of listings) {
-        if (this.stopping || left < 0) break;
-        const whole = l.hourUs >= r.opts.fromUs && l.hourUs + 3600e6 - 1 <= r.opts.toUs;
-        const day = new Date(l.hourUs / 1000).toISOString().slice(0, 10), dir = join(store, day, r.opts.source, key.replace(/[^A-Za-z0-9._-]/g, '_'));
-        for (const [k, name] of l.names.entries()) {
-          const file = join(dir, name), idx = await hourIndex(file, { write: false }).catch(() => null);
-          if (!idx || !whole) { left = -1; break; } // positions inside a partial hour are not skipped through an index
-          if (idx.lines <= left) { left -= idx.lines; continue; }
-          left = -1; // the position is inside this segment
-          const closed = Date.now() * 1000 > l.hourUs + 3600e6 + 300e6 || k < l.names.length - 1;
-          // A damaged segment (read piece by piece) gets a piece index (seek-index.mjs, F15.06 hub2); an intact one a seek index.
-          const pieces = Boolean(idx.damaged);
-          if (!closed || (!pieces && idx.unparsable) || (pieces && idx.recovery !== RECOVERY_VERSION)) break;
-          if (await (pieces ? readPieceIndex : readSeekIndex)(store, day, r.opts.source, key, name, file, idx.lines)) break;
-          // A segment that could not be indexed is not tried again while it is unchanged (one attempt per desk run).
-          const failKey = file + '|' + idx.size + '|' + idx.mtimeMs; this.seekIndexFailures ??= new Map();
-          if (this.seekIndexFailures.has(failKey)) break;
-          const w = pieces ? await writePieceIndex(store, day, r.opts.source, key, name, file, idx.lines) : await writeSeekIndex(store, day, r.opts.source, key, name, file);
-          if (w.written) n++; else this.seekIndexFailures.set(failKey, w.reason);
-          break;
-        }
+    const store = join(this.runtime, 'live-store'); let n = 0, next = 0;
+    // Instruments a few at a time (each build is mostly zlib on the threadpool: one after another, twelve took 40 s here).
+    const keys = [...r.opts.keys.entries()];
+    const lane = async () => { while (next < keys.length) { const [i, key] = keys[next++]; n += await this.indexSegmentOf(r, cp, i, key, store); } };
+    await Promise.all(Array.from({ length: Math.min(SEGMENT_INDEX_LANES, keys.length) }, lane));
+    return n;
+  }
+  /** indexSegmentsFor for instrument i: 1 when its position's segment got an index now, else 0. */
+  async indexSegmentOf(r, cp, i, key, store) {
+    let n = 0;
+    let left = cp.position.consumed[i];
+    const listings = identityFor(cp.identity, key).listings.slice().sort((a, b) => a.hourUs - b.hourUs);
+    for (const l of listings) {
+      if (this.stopping || left < 0) break;
+      const whole = l.hourUs >= r.opts.fromUs && l.hourUs + 3600e6 - 1 <= r.opts.toUs;
+      const day = new Date(l.hourUs / 1000).toISOString().slice(0, 10), dir = join(store, day, r.opts.source, key.replace(/[^A-Za-z0-9._-]/g, '_'));
+      for (const [k, name] of l.names.entries()) {
+        const file = join(dir, name), idx = await hourIndex(file, { write: false }).catch(() => null);
+        if (!idx) { left = -1; break; }
+        const lines = whole ? idx.lines : await linesInRange(file, idx, r.opts.fromUs, r.opts.toUs).catch(() => null);
+        if (lines == null) { left = -1; break; }
+        if (lines <= left) { left -= lines; continue; }
+        if (!whole) { left = -1; break; } // a position inside a partial hour is read line by line (readRangeBatches), never through an index
+        left = -1; // the position is inside this segment
+        const closed = Date.now() * 1000 > l.hourUs + 3600e6 + 300e6 || k < l.names.length - 1;
+        // A damaged segment (read piece by piece) gets a piece index (seek-index.mjs, F15.06 hub2); an intact one a seek index.
+        const pieces = Boolean(idx.damaged);
+        if (!closed || (!pieces && idx.unparsable) || (pieces && idx.recovery !== RECOVERY_VERSION)) break;
+        if (await (pieces ? readPieceIndex : readSeekIndex)(store, day, r.opts.source, key, name, file, idx.lines)) break;
+        // A segment that could not be indexed is not tried again while it is unchanged (one attempt per desk run).
+        const failKey = file + '|' + idx.size + '|' + idx.mtimeMs; this.seekIndexFailures ??= new Map();
+        if (this.seekIndexFailures.has(failKey)) break;
+        const w = pieces ? await writePieceIndex(store, day, r.opts.source, key, name, file, idx.lines) : await writeSeekIndex(store, day, r.opts.source, key, name, file);
+        if (w.written) n++; else this.seekIndexFailures.set(failKey, w.reason);
+        break;
       }
     }
     return n;

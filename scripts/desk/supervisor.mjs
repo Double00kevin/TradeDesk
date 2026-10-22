@@ -22,6 +22,7 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import { join, resolve, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { availableParallelism } from 'node:os';
 
 export const RESTART_DELAYS_MS = [5000, 15000, 60000];
 export const RESTARTS_PER_HOUR = 5, HOUR_MS = 3600e3;
@@ -33,6 +34,13 @@ export const LOG_KEEP_FILES = 20, LOG_KEEP_DAYS = 14;
  * ~4 GB Node 22 picks by itself on a PC with 16 GB or more (assumed for the desk PC). TRADEDESK_HUB_HEAP_MB overrides it.
  */
 export const HUB_HEAP_MB = 2560;
+/**
+ * libuv threadpool threads for the hub (UV_THREADPOOL_SIZE; Node's default is 4 whatever the PC). The pool runs every file
+ * read and stat, zlib (de)compression and Web Crypto digest of the hub AND of its replay worker threads (one pool per
+ * process): a replay's readers, the recording's compression, a reopen's checkpoint check and its readers' resume all queue
+ * there (perf/reopen-desk). One per logical CPU, 4 to 16; an UV_THREADPOOL_SIZE already set is kept.
+ */
+export const hubThreadpoolSize = (cpus = availableParallelism()) => Math.max(4, Math.min(16, cpus));
 export const ROTATED_LOGS = ['server.log', 'server.err.log'];
 export const STOP_FILE = 'supervisor.stop', STATE_FILE = 'supervisor.json';
 
@@ -151,6 +159,7 @@ export class Supervisor {
     const { rotated, removed } = rotateLogs(this.deskDir, ROTATED_LOGS, { now: this.now() });
     if (rotated.length || removed.length) this.log('logs kept: ' + (rotated.join(', ') || 'none to rotate') + (removed.length ? '; removed (over 20 files or 14 days): ' + removed.join(', ') : ''));
     const env = { ...this.env };
+    if (!(Number(env.UV_THREADPOOL_SIZE) > 0)) env.UV_THREADPOOL_SIZE = String(hubThreadpoolSize());
     if (notice) { env.TRADEDESK_RESTART_NOTICE = JSON.stringify(notice); delete env.TRADEDESK_CRASH_TEST; } else delete env.TRADEDESK_RESTART_NOTICE; // the crash test runs in the first hub only
     let out = null, err = null;
     try { out = fs.openSync(this.path('server.log'), 'a'); err = fs.openSync(this.path('server.err.log'), 'a'); } catch (e) { this.log('cannot open the server logs (' + (e.code || e.message) + ')'); }

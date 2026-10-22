@@ -25,11 +25,12 @@ export function readRestartNotice(env = process.env, hhmm = localHHMM) {
   return { ...out, text: restartNoticeText(out, hhmm) };
 }
 /** One startup line for server.log: Node version, the V8 heap limit the hub runs with, PC memory, supervision. */
-export function startupLine({ execArgv = process.execArgv, heapLimit = getHeapStatistics().heap_size_limit, total = totalmem(), supervised = typeof process.send === 'function', version = process.version } = {}) {
+export function startupLine({ execArgv = process.execArgv, heapLimit = getHeapStatistics().heap_size_limit, total = totalmem(), supervised = typeof process.send === 'function', version = process.version, threadpool = process.env.UV_THREADPOOL_SIZE } = {}) {
   const flag = execArgv.find(a => a.startsWith('--max-old-space-size='));
   return '[hub] Node ' + version + '; V8 heap limit ' + Math.round(heapLimit / 1048576).toLocaleString('en-US') + ' MB (' + (flag ? flag : 'Node default: no --max-old-space-size') + '); PC memory '
     + (total / 1024 ** 3).toFixed(1) + ' GB; ' + (supervised ? 'supervised by the launcher (automatic restart after an unexpected exit)' : 'not supervised (no automatic restart)')
-    + (execArgv.includes('--report-on-fatalerror') ? '; crash reports on' : '');
+    + (execArgv.includes('--report-on-fatalerror') ? '; crash reports on' : '')
+    + (threadpool ? '; threadpool ' + threadpool + ' threads' : ''); // (UV_THREADPOOL_SIZE: the launcher sets it, perf/reopen-desk)
 }
 /** Wire the hub to its supervisor (no-op without an IPC channel). Returns { ready(), stopping(id), stop() }. */
 export function connectSupervisor({ proc = process, metrics, everyMs = METRICS_EVERY_MS } = {}) {
