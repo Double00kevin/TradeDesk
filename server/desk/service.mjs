@@ -1360,8 +1360,8 @@ export class DeskService {
   }
   /**
    * Seek the replay to `target` with its instruments replayed in worker threads from `start` ({ kind: 'fresh' | 'keyframe' (kf,
-   * found by headers) | 'states' (position, states, identity) }), writing the replay's keyframes on the way (every
-   * WORKER_KEYFRAME_US of replay time, those not on disk yet). The current session and markets stay as they are until every
+   * found by headers) | 'states' (position, states, identity) }), writing the replay's keyframes on the way (at the
+   * WORKER_KEYFRAMES times, those not on disk yet). The current session and markets stay as they are until every
    * instrument is done; then a new session opens at the target position and the decoded markets replace the old ones.
    * Returns a summary, 'cancelled' (superseded, closed or desk stopping: nothing changed), or null when it could not run
    * (the reason is logged) — the caller then seeks on the desk thread.
