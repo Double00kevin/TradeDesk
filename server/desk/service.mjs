@@ -20,15 +20,15 @@ import { toPortable, fromPortable } from './checkpoint.mjs';
 import { ReplaySession, checkSpeed, checkStep, GRID_MS } from './replay.mjs';
 import { SIGNAL_DEFAULTS } from './signals.mjs';
 import { keyframeContext, marketSettings, writeKeyframe, keyframeTimes, readKeyframe, removeKeyframe, identityFor, joinIdentities, enforceDerivedBudget } from './keyframes.mjs';
-import { derivedRoot, readSeekIndex, writeSeekIndex } from './seek-index.mjs';
+import { derivedRoot, readSeekIndex, writeSeekIndex, readPieceIndex, writePieceIndex } from './seek-index.mjs';
 import { RECOVERY_VERSION } from './recovery.mjs';
 import { judge, seekKind, missLine, memoryReport, HEAP_BUDGET_BYTES, HEAP_PRESSURE } from './replay-budgets.mjs';
 import { AlertEngine } from './alerts.mjs';
 import { PatternStore } from './patterns.mjs';
-import { GexService } from './gex.mjs';
+import { GexService, CAPTURE_TICK_MS } from './gex.mjs';
 import { SchwabSource } from './schwab.mjs';
 import { WindowsCredStore } from './credstore.mjs';
-import { sessionStart } from '../../src/core/session.mjs';
+import { sessionStart, sessionKey } from '../../src/core/session.mjs';
 import { journalRequest } from './journal-store.mjs';
 import { splitKey, decimalsFor } from '../../src/core/instrument.mjs';
 import { sourceAlertText, stopCauseText } from '../../src/core/source-status.mjs';
@@ -144,7 +144,7 @@ export class DeskService {
     this.alerts = new AlertEngine(runtime, {
       patterns: this.patterns,
       // Option series for study alerts on option panes (pattern step 7b's hook).
-      optionSeries: id => this.gex.results.get(id)?.series ?? null,
+      optionSeries: id => this.gex.seriesOf(id),
       // Replay alerts fire only during paced playback; every seek, step or rebuild moves the epoch (docs/STUDIES.md#alert-conditions).
       replayGate: id => { for (const r of this.replays.values()) if (r.ids.includes(id)) return { playing: r.session?.state === 'playing' && !r.alertBusy, epoch: r.alertEpoch || 0 }; return null; },
       onFire: event => this.broadcast({ t: 'alert', event }),
@@ -170,6 +170,8 @@ export class DeskService {
     this.timers.push(setInterval(() => { this.sampleHeat(); this.alerts.evaluate(this.markets); }, HEAT_MS));
     this.timers.push(setInterval(() => this.broadcastStatus(), STATUS_MS));
     this.timers.push(setInterval(() => { void this.gex.tick(); }, 2000));
+    // Option-chain captures continue without a gamma view (docs/OPTIONS.md §9 capture schedule; ≤ 1 chain a minute per symbol).
+    this.timers.push(setInterval(() => { void this.gex.captureTick().catch(() => {}); }, CAPTURE_TICK_MS));
     this.timers.push(setInterval(() => { void this.recorder.flush(); }, 5000));
     this.timers.push(setInterval(() => { void this.recorder.prune().catch(() => {}); }, 3600e3));
     void this.recorder.prune().catch(() => {});
@@ -448,7 +450,7 @@ export class DeskService {
       const [source, key] = id.split('|');
       market = new Market(key, { depth: options.depth !== false, mbo: options.mbo !== false, includeConditionTrades: this.settings.includeConditionTrades, heatHalfWindow: this.settings.heatHalfWindow });
       market.source = source; market.id = id; market.correctionSupport = CORRECTION_SUPPORT[source] || 'not supplied';
-      market.sessionStart = sessionStart(market.inst.exchange) * 1000;
+      market.sessionStart = sessionStart(sessionKey(market.inst.exchange, market.inst.root || market.inst.symbol)) * 1000; // grains / YM: their own session group
       this.markets.set(id, market);
     }
     return market;
@@ -646,6 +648,11 @@ export class DeskService {
           if (typeof m.id !== 'string' || !this.markets.has(m.id)) throw Error('Unknown market');
           const at = m.at == null ? null : Number(m.at); if (at != null && !(Number.isFinite(at) && at > 0)) throw Error('Invalid time');
           return reply({ ok: true, ...(await this.gex.chainFor(m.id, at)) });
+        }
+        case 'gex-series': { // option series from stored captures for a range (past days; a replay capped at its clock) — docs/OPTIONS.md §15
+          if (typeof m.id !== 'string' || !this.markets.has(m.id)) throw Error('Unknown market');
+          const num = v => v == null ? null : Number.isFinite(Number(v)) ? Number(v) : null;
+          return reply({ ok: true, ...(await this.gex.seriesFor(m.id, { from: num(m.from), until: num(m.until) })) });
         }
         case 'gex-heatmap': { // E28 TD GEX Heatmap from TradeDesk's own chain captures (server/desk/gex.mjs heatmapFor)
           if (typeof m.id !== 'string' || !this.markets.has(m.id)) throw Error('Unknown market');
@@ -1250,11 +1257,14 @@ export class DeskService {
           if (idx.lines <= left) { left -= idx.lines; continue; }
           left = -1; // the position is inside this segment
           const closed = Date.now() * 1000 > l.hourUs + 3600e6 + 300e6 || k < l.names.length - 1;
-          if (!closed || idx.damaged || idx.unparsable || await readSeekIndex(store, day, r.opts.source, key, name, file, idx.lines)) break;
+          // A damaged segment (read piece by piece) gets a piece index (seek-index.mjs, F15.06 hub2); an intact one a seek index.
+          const pieces = Boolean(idx.damaged);
+          if (!closed || (!pieces && idx.unparsable) || (pieces && idx.recovery !== RECOVERY_VERSION)) break;
+          if (await (pieces ? readPieceIndex : readSeekIndex)(store, day, r.opts.source, key, name, file, idx.lines)) break;
           // A segment that could not be indexed is not tried again while it is unchanged (one attempt per desk run).
           const failKey = file + '|' + idx.size + '|' + idx.mtimeMs; this.seekIndexFailures ??= new Map();
           if (this.seekIndexFailures.has(failKey)) break;
-          const w = await writeSeekIndex(store, day, r.opts.source, key, name, file);
+          const w = pieces ? await writePieceIndex(store, day, r.opts.source, key, name, file, idx.lines) : await writeSeekIndex(store, day, r.opts.source, key, name, file);
           if (w.written) n++; else this.seekIndexFailures.set(failKey, w.reason);
           break;
         }

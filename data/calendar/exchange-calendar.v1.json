@@ -1,6 +1,6 @@
 {
  "format": "tradedesk-exchange-calendar",
- "version": 1,
+ "version": 2,
  "published": "2026-10-22",
  "author": "TradeDesk (sessions step 10b), transcribed from the sources below",
  "rules": "Dates are exchange-local calendar dates. status: closed = no session for that trade date; merged = not a trade date: trading halts at haltFrom (exchange time) and everything since the previous open counts for trade date `into`; early-close = the trade date ends at `close`; modified = hours differ but the times are not confirmed (normal times used, stated); open = normal hours (note only). verified false = TradeDesk could not confirm the time from a primary source; the desk labels it. Dates after `ends` are NOT covered: the desk says so and never extends the table. See docs/SESSIONS.md.",
@@ -145,14 +145,18 @@
     "ZM",
     "ZL",
     "KE",
-    "ZO"
+    "ZO",
+    "ZR",
+    "XC",
+    "XK",
+    "XW"
    ],
    "zone": "America/Chicago",
    "starts": "2026-01-01",
    "ends": "2027-01-03",
-   "normalClose": "16:00",
+   "normalClose": "13:20",
    "preOpenMinutes": 15,
-   "note": "Day/night grain hours (19:00–07:45, 08:30–13:20 CT) are not in the desk session table; this group gives holiday closures and early closes only."
+   "note": "Grain hours Sun–Fri 19:00–07:45 CT and Mon–Fri 08:30–13:20 CT (CME Group published hours, unconfirmed: transcribed, not re-checked against the exchange) are the session table's cbot-grains group (src/core/session.mjs SESSION_GROUPS); this group gives the daily close, holiday closures and early closes. Version 2 (2026-10-22): normal close 16:00 → 13:20, roots ZR, XC, XK, XW added."
   },
   "us-equities": {
    "label": "US stocks and ETFs (NYSE / Nasdaq regular hours)",

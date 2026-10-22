@@ -3,7 +3,7 @@
 // heat columns by lifetime index). Panels read from these stores.
 
 import { Tape, FLAG, TAPE_META_KEEP } from '../core/tape.mjs';
-import { SessionTracker } from '../core/session.mjs';
+import { SessionTracker, sessionKey } from '../core/session.mjs';
 import { Connection } from './net';
 
 export type Inst = { key: string; exchange: string; symbol: string; root: string; description: string; type: string; currency: string; pointValue: number; tickSize: number; priceDecimals: number; display: string; source: string; expiration?: string | null };
@@ -77,7 +77,7 @@ export class MarketStore {
   }
   private addProfile(from: number) {
     const t = this.tape;
-    if (from === 0 || !this.tracker) { this.tracker = new SessionTracker(this.inst?.exchange || 'CME'); this.resetSession(0); }
+    if (from === 0 || !this.tracker) { this.tracker = new SessionTracker(this.inst ? sessionKey(this.inst.exchange || 'CME', this.inst.root || this.inst.symbol) : 'CME'); this.resetSession(0); } // grains / YM: their own session group (docs/SESSIONS.md#groups)
     for (let i = from; i < t.length; i++) {
       if (this.tracker.update(t.time[i] / 1000) || i === 0) {
         if (i > 0) this.resetSession(i);

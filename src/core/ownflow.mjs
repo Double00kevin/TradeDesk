@@ -12,7 +12,7 @@
 import { PaceTracker, SprintTracker, InstantSeries, tapeSpeedBars, stopSpotter, cumulativeIceStop, originalView, reconcileCorrections, barAt, FLOW_STUDIES_VERSION } from './flowstudies.mjs';
 import { WallTracker, ReloadTracker, LiquidityScan, LiquidityTracker } from './bookstudies.mjs';
 import { heatGaps } from './regime.mjs';
-import { sessionStart } from './session.mjs';
+import { sessionStart, sessionKey } from './session.mjs';
 import { studyParams } from './studylib.mjs';
 import { instantSpeed } from './tapeflow.mjs';
 
@@ -27,7 +27,7 @@ function cached(market, key, stamp, make) {
 }
 const exchangeOf = m => m?.inst?.exchange || 'CME';
 /** Session start (ms) of a time in µs, by the exchange's session table. */
-export const sessionMsOf = market => { const ex = exchangeOf(market); return us => sessionStart(ex, us / 1000); };
+export const sessionMsOf = market => { const ex = sessionKey(exchangeOf(market), market?.inst?.root || market?.inst?.symbol || null); return us => sessionStart(ex, us / 1000); };
 /** Whether the tape carries aggressor sides (Level 1 stock / ETF data has none: flow studies are unavailable there, C2). */
 export function tapeHasSides(market) {
   const t = market?.tape; if (!t || !t.length) return null;

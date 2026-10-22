@@ -18,7 +18,8 @@
 // Step 9b (F16.04; docs/JOURNAL.md#hypothetical): hypothetical reward/risk scenarios (`scenarios`) and imported Pattern
 // Builder backtest books (`backtests`) are kept beside, never inside, `executions`; duplicates of a run are refused.
 
-import { readFile, writeFile, mkdir, rename, rm } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rename, rm, readdir, stat, open, link, copyFile } from 'node:fs/promises';
+import { createReadStream, constants as fsConstants } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { executionKey, mergeFills } from '../../src/core/executions.mjs';
@@ -61,6 +62,7 @@ export function cleanExecution(e) {
   if (e.orderLevel && e.orderId && !e.fillId) out.orderLevel = true;
   if (Number(e.multiplier) > 0 && /^[A-Z]{3}$/.test(String(e.currency || ''))) { out.multiplier = Number(e.multiplier); out.currency = String(e.currency); }
   if (e.src && Number.isInteger(Number(e.src.line)) && typeof e.src.raw === 'string') out.src = { line: Number(e.src.line), raw: e.src.raw.slice(0, 2000) };
+  else if (e.src && Number.isInteger(Number(e.src.line)) && Number(e.src.line) > 0) out.src = { line: Number(e.src.line) }; // uploaded original: the row is read from the file (saveJournal)
   return out;
 }
 export const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
@@ -76,7 +78,119 @@ async function archiveSource(runtime, text) {
 /** Every fill's original row must be in the file it came from (its provenance is checked, not trusted). */
 function checkProvenance(clean, text) {
   const lines = new Set(text.split(/\r?\n/));
-  for (const e of clean) if (e.src && !lines.has(e.src.raw) && !text.includes(e.src.raw)) throw Error('Fill from line ' + e.src.line + ' does not match the imported file; nothing was saved');
+  for (const e of clean) if (e.src && (typeof e.src.raw !== 'string' || (!lines.has(e.src.raw) && !text.includes(e.src.raw)))) throw Error('Fill from line ' + e.src.line + ' does not match the imported file; nothing was saved');
+}
+
+// ---- original files over 8 MB: chunked, write-once upload (F16.02 hub2; docs/JOURNAL.md#provenance) -------------------
+// The desk's websocket refuses frames over 16 MB, so a large original travels in chunks of 4 MiB (≈ 5.6 MB of base64 per
+// message). Bounded memory: one chunk and one running SHA-256 per upload; at most 4 uploads at once; files up to 256 MiB.
+// Each chunk carries its offset and SHA-256 and is written at that offset into runtime/desk/journal-imports/.uploads/
+// <id>.part; at the end the size and the whole file's SHA-256 must equal what the client declared, then the part
+// becomes .uploads/<sha256>.ready. A save naming that hash moves it to journal-imports/<sha256>.csv (never overwritten)
+// after the fills' rows are read from it. Uploads idle for 10 minutes, failed checks and aborts are removed.
+export const SOURCE_CHUNK_BYTES = 4 * 1024 * 1024, MAX_UPLOAD_BYTES = 256 * 1024 * 1024, UPLOAD_IDLE_MS = 10 * 60 * 1000, MAX_UPLOADS = 4;
+const SHA256 = /^[0-9a-f]{64}$/, BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+const uploads = new Map(); // upload id → { runtime, sha256, bytes, received, hash, part, busy }
+const uploadsDir = runtime => join(importsDir(runtime), '.uploads');
+/** Remove upload files idle longer than UPLOAD_IDLE_MS (also left by a desk that stopped mid-upload) and forget their uploads. */
+async function sweepUploads(runtime, now = Date.now()) {
+  const dir = uploadsDir(runtime);
+  for (const name of await readdir(dir).catch(() => [])) {
+    const path = join(dir, name), st = await stat(path).catch(() => null);
+    if (st && now - st.mtimeMs > UPLOAD_IDLE_MS) await rm(path, { force: true });
+  }
+  for (const [id, u] of uploads) if (u.runtime === runtime && !(await stat(u.part).catch(() => null))) uploads.delete(id);
+}
+/** The upload steps (journal-save with `upload`): begin → chunk … → finish, or abort. */
+export async function uploadSource(runtime, x = {}) {
+  if (x.action === 'begin') {
+    const sha = String(x.sha256 || ''), bytes = Number(x.bytes);
+    if (!SHA256.test(sha) || !Number.isInteger(bytes) || bytes < 1) throw Error('Upload: a SHA-256 and a size are needed');
+    if (bytes > MAX_UPLOAD_BYTES) throw Error('Upload: the original file is larger than ' + MAX_UPLOAD_BYTES / 1048576 + ' MB and is not archived');
+    await sweepUploads(runtime);
+    const kept = await stat(join(importsDir(runtime), sha + '.csv')).catch(() => null);
+    if (kept && kept.size === bytes) return { uploadId: null, existing: true, sha256: sha, bytes }; // archived before (write-once)
+    if ([...uploads.values()].filter(u => u.runtime === runtime).length >= MAX_UPLOADS) throw Error('Upload: at most ' + MAX_UPLOADS + ' uploads at once');
+    const id = newId('up'), part = join(uploadsDir(runtime), id + '.part');
+    await mkdir(uploadsDir(runtime), { recursive: true }); await writeFile(part, Buffer.alloc(0), { flag: 'wx' });
+    uploads.set(id, { runtime, sha256: sha, bytes, received: 0, hash: createHash('sha256'), part, busy: false });
+    return { uploadId: id, chunkBytes: SOURCE_CHUNK_BYTES };
+  }
+  const id = String(x.uploadId || ''), u = uploads.get(id);
+  if (!u || u.runtime !== runtime) throw Error('Upload: unknown or expired upload; start again');
+  if (x.action === 'abort') { uploads.delete(id); await rm(u.part, { force: true }); return { aborted: true }; }
+  if (u.busy) throw Error('Upload: one chunk at a time');
+  u.busy = true;
+  try {
+    if (x.action === 'chunk') {
+      const data = String(x.data ?? '');
+      if (Number(x.offset) !== u.received) throw Error('Upload: chunk at byte ' + x.offset + ', expected ' + u.received);
+      if (data.length > Math.ceil(SOURCE_CHUNK_BYTES / 3) * 4 || !BASE64.test(data)) throw Error('Upload: a chunk is base64, at most ' + SOURCE_CHUNK_BYTES / 1048576 + ' MiB');
+      const buf = Buffer.from(data, 'base64');
+      if (!buf.length || buf.length > SOURCE_CHUNK_BYTES || u.received + buf.length > u.bytes) throw Error('Upload: chunk size does not fit the declared file size');
+      if (sha256(buf) !== x.sha256) throw Error('Upload: the chunk at byte ' + u.received + ' does not match its SHA-256; send it again');
+      const fh = await open(u.part, 'r+'); // never re-created: a swept or deleted upload fails here
+      try { await fh.write(buf, 0, buf.length, u.received); } finally { await fh.close(); }
+      u.hash.update(buf); u.received += buf.length;
+      return { received: u.received };
+    }
+    if (x.action === 'finish') {
+      uploads.delete(id);
+      const st = await stat(u.part).catch(() => null), whole = u.hash.digest('hex');
+      if (u.received !== u.bytes || !st || st.size !== u.bytes || whole !== u.sha256) {
+        await rm(u.part, { force: true });
+        throw Error('Upload: the file received (' + u.received + ' bytes) does not match its declared size and SHA-256; nothing was kept');
+      }
+      await rename(u.part, join(uploadsDir(runtime), u.sha256 + '.ready'));
+      return { ready: true, sha256: u.sha256, bytes: u.bytes };
+    }
+    throw Error('Upload: unknown step');
+  } finally { u.busy = false; }
+}
+/** The uploaded (or already archived) original named by a save: { path, archived }. */
+async function uploadedSource(runtime, source) {
+  const sha = String(source.sha256 || ''), bytes = Number(source.bytes);
+  if (!SHA256.test(sha) || !Number.isInteger(bytes)) throw Error('Journal: the original file text is missing');
+  for (const [path, archived] of [[join(importsDir(runtime), sha + '.csv'), true], [join(uploadsDir(runtime), sha + '.ready'), false]]) {
+    const st = await stat(path).catch(() => null); if (st && st.size === bytes) return { path, archived };
+  }
+  throw Error('Journal: the original file was not uploaded (or the upload expired); nothing was saved');
+}
+/**
+ * Read each fill's original row from an uploaded file by its line number, with the same rules as the panel's
+ * parseCsvRecords (UTF-8, a byte-order mark dropped, lines split at \n or \r\n, a quoted field may continue on the next
+ * line; the row's text is its lines joined by \n, first 2000 characters). Streams the file: memory is one read buffer
+ * plus the rows asked for. A fill sent with its row must match it; one sent without gets it; a line not found refuses.
+ */
+async function rowsFromFile(path, clean) {
+  const want = new Set(clean.filter(e => e.src).map(e => e.src.line)), found = new Map();
+  const decoder = new TextDecoder('utf-8');
+  let carry = '', n = 0, quoted = false, start = 0, parts = null, size = 0;
+  const line = l => {
+    if (!quoted) { start = n + 1; parts = want.has(start) ? [] : null; size = 0; }
+    n++;
+    if (parts && size <= 2000) { parts.push(l); size += l.length + 1; }
+    if (quoted || l.includes('"')) for (let i = 0; i < l.length; i++) { const c = l[i]; if (quoted) { if (c === '"') { if (l[i + 1] === '"') i++; else quoted = false; } } else if (c === '"') quoted = true; }
+    if (!quoted && parts) { found.set(start, parts.join('\n').slice(0, 2000)); parts = null; }
+  };
+  for await (const chunk of createReadStream(path, { highWaterMark: 1 << 20 })) {
+    const pieces = (carry + decoder.decode(chunk, { stream: true })).split('\n'); carry = pieces.pop();
+    for (const p of pieces) line(p.endsWith('\r') ? p.slice(0, -1) : p);
+  }
+  const last = carry + decoder.decode(); if (last) line(last.endsWith('\r') ? last.slice(0, -1) : last);
+  for (const e of clean) {
+    if (!e.src) continue;
+    const raw = found.get(e.src.line);
+    if (raw == null) throw Error('Fill from line ' + e.src.line + ' is not a row of the uploaded file; nothing was saved');
+    if (typeof e.src.raw === 'string' && e.src.raw !== raw) throw Error('Fill from line ' + e.src.line + ' does not match the imported file; nothing was saved');
+    e.src.raw = raw;
+  }
+}
+/** Move an uploaded original into the archive under its SHA-256, write-once (an existing archive is the same bytes). */
+async function archiveUploaded(runtime, path, sha) {
+  const target = join(importsDir(runtime), sha + '.csv');
+  try { await link(path, target); } catch (e) { if (e.code !== 'EEXIST') await copyFile(path, target, fsConstants.COPYFILE_EXCL).catch(e2 => { if (e2.code !== 'EEXIST') throw e2; }); }
+  await rm(path, { force: true });
 }
 
 /**
@@ -87,14 +201,21 @@ export function saveJournal(runtime, { executions, file = '', mode = 'merge', so
   const path = journalPath(runtime);
   const run = async () => {
     const clean = executions.map(cleanExecution).filter(e => Number.isFinite(e.time) && e.qty > 0 && Number.isFinite(e.price));
-    if (source != null && typeof source.text !== 'string') throw Error('Journal: the original file text is missing');
-    if (source) checkProvenance(clean, source.text);
+    // The original comes as text (≤ 8 MB, one message) or as an upload named by its SHA-256 and size (uploadSource).
+    const uploaded = source != null && typeof source.text !== 'string' ? await uploadedSource(runtime, source) : null;
+    if (uploaded) await rowsFromFile(uploaded.path, clean);
+    else if (source) checkProvenance(clean, source.text);
     await mkdir(join(runtime, 'desk'), { recursive: true });
     const saved = await readJournal(runtime) ?? { executions: [], imports: [] }; // throws → nothing written
     const replace = mode === 'replace', name = String(file || '').slice(0, 200), now = Date.now(), importId = newId('im');
     for (const e of clean) if (e.src) e.src.importId = importId;
     const result = mergeFills(replace ? [] : saved.executions, clean, () => newId('x'), now);
-    const archive = source ? await archiveSource(runtime, source.text) : null;
+    let archive = null;
+    if (uploaded) {
+      const sha = String(source.sha256), bytes = Number(source.bytes);
+      if (!uploaded.archived) { await mkdir(importsDir(runtime), { recursive: true }); await archiveUploaded(runtime, uploaded.path, sha); }
+      archive = { sha256: sha, bytes, archived: true, chunked: true };
+    } else if (source) archive = await archiveSource(runtime, source.text);
     const m = meta && typeof meta === 'object' ? meta : {}, count = v => Number.isFinite(Number(v)) ? Number(v) : null;
     const entry = { id: importId, file: name, importedAt: now, mode: replace ? 'replace' : 'merge', rows: clean.length, added: result.added, duplicates: result.duplicates, corrected: result.corrected,
       preset: m.preset ? String(m.preset).slice(0, 20) : null, zone: m.zone ? String(m.zone).slice(0, 60) : null, dateOrder: m.dateOrder === 'DMY' ? 'DMY' : m.dateOrder === 'MDY' ? 'MDY' : null,
@@ -147,22 +268,39 @@ export function cleanAnalysis(r, now = Date.now()) {
     results: { all: summary(r.results?.all, 'all'), inSample: summary(r.results?.inSample, 'inSample'), outOfSample: summary(r.results?.outOfSample, 'outOfSample') },
     flags: (Array.isArray(r.flags) ? r.flags : []).slice(0, 20).map(f => text(f, 400)),
     replayPosition: r.replayPosition == null ? null : { lines: finite(r.replayPosition.lines, 'replayPosition.lines'), clockUs: finite(r.replayPosition.clockUs, 'replayPosition.clockUs') }, // replay runs: where the inputs were read
-    hits: r.hits.map((h, i) => ({ time: finite(h.time, 'hits[' + i + '].time'), entryTick: finite(h.entryTick, 'hits[' + i + '].entryTick'), exitTick: finite(h.exitTick, 'hits[' + i + '].exitTick'), ticks: finite(h.ticks, 'hits[' + i + '].ticks'), sample: ['all', 'in', 'out'].includes(h.sample) ? h.sample : 'all' })),
+    hits: r.hits.map((h, i) => ({ time: finite(h.time, 'hits[' + i + '].time'), entryTick: finite(h.entryTick, 'hits[' + i + '].entryTick'), exitTick: finite(h.exitTick, 'hits[' + i + '].exitTick'), ticks: finite(h.ticks, 'hits[' + i + '].ticks'), sample: ['all', 'in', 'out'].includes(h.sample) ? h.sample : 'all',
+      ...(h.costed != null ? { costed: cleanCostedHit(h.costed, 'hits[' + i + '].costed') } : {}) })),
     // Step 9b (docs/JOURNAL.md#backtest-import): the cost settings and costed summary sent with the record (hypothetical).
-    hypothetical: true, costs: cleanCosts(r.costs), costedResults: cleanCosted(r.costedResults),
+    // Hub2 (F15.05): also the tick value and, per hit, the costed part (status, fills, fill prices, fees, value).
+    hypothetical: true, costs: cleanCosts(r.costs), costedResults: cleanCosted(r.costedResults), tickValue: optNum(r.tickValue),
   };
 }
-const optNum = v => v == null || !Number.isFinite(Number(v)) ? null : Number(v);
+const optNum = v => v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v);
 function cleanCosts(c) {
   if (c == null || typeof c !== 'object') return null;
   return { version: optNum(c.version), quantity: optNum(c.quantity), feePerUnit: optNum(c.feePerUnit), feeBasis: 'per side', slippageTicks: optNum(c.slippageTicks), slippageBasis: 'per fill', fill: c.fill === 'through' ? 'through' : 'touch', delayBars: optNum(c.delayBars) };
 }
 function cleanCosted(c) {
   if (c == null || typeof c !== 'object') return null;
-  const sum = x => x == null || typeof x !== 'object' ? null : { hits: optNum(x.hits), winRate: optNum(x.winRate), avgTicks: optNum(x.avgTicks), totalTicks: optNum(x.totalTicks), units: optNum(x.units), totalValue: optNum(x.totalValue), totalFees: optNum(x.totalFees) };
-  const k = c.counts || {};
+  const sum = x => x == null || typeof x !== 'object' ? null : { hits: optNum(x.hits), winRate: optNum(x.winRate), avgTicks: optNum(x.avgTicks), medianTicks: optNum(x.medianTicks), totalTicks: optNum(x.totalTicks),
+    avgMfeTicks: optNum(x.avgMfeTicks), avgMaeTicks: optNum(x.avgMaeTicks), profitFactor: x.profitFactor === 'Infinity' ? 'Infinity' : optNum(x.profitFactor), units: optNum(x.units), totalValue: optNum(x.totalValue), totalFees: optNum(x.totalFees) };
+  const k = c.counts || {}, ho = c.heldOut && typeof c.heldOut === 'object' ? c.heldOut : null;
   return { all: sum(c.all), inSample: sum(c.inSample), outOfSample: sum(c.outOfSample), counts: Object.fromEntries(['filled', 'partial', 'unfilled', 'unknown', 'notReached', 'delayPastExit', 'sessionEnded'].map(n => [n, optNum(k[n]) ?? 0])),
-    units: optNum(c.units), totalValue: optNum(c.totalValue), totalFees: optNum(c.totalFees), flags: (Array.isArray(c.flags) ? c.flags : []).slice(0, 20).map(f => String(f).slice(0, 400)) };
+    units: optNum(c.units), totalValue: optNum(c.totalValue), totalFees: optNum(c.totalFees), flags: (Array.isArray(c.flags) ? c.flags : []).slice(0, 20).map(f => String(f).slice(0, 400)),
+    heldOut: ho ? { inSample: sum(ho.inSample), heldOut: sum(ho.heldOut) } : null };
+}
+const COST_STATUS = ['filled', 'partial', 'unfilled', 'unknown'], COST_REASON = ['not-reached', 'delay-past-exit', 'session-ended', 'volume-unknown'];
+/** One hit's costed part (hypothetical; docs/BACKTEST.md): refused when its status and filled quantity disagree. */
+function cleanCostedHit(c, name) {
+  if (typeof c !== 'object') throw Error('Analysis record: ' + name + ' must be an object');
+  const status = COST_STATUS.includes(c.status) ? c.status : null; if (!status) throw Error('Analysis record: ' + name + '.status is not a cost status');
+  const quantity = finite(c.quantity, name + '.quantity'), filled = finite(c.filled, name + '.filled');
+  const ok = status === 'filled' ? filled === quantity : status === 'partial' ? filled > 0 && filled < quantity : filled === 0;
+  if (!ok || quantity <= 0) throw Error('Analysis record: ' + name + ' says ' + status + ' with ' + filled + ' of ' + quantity + ' filled');
+  const fills = (Array.isArray(c.fills) ? c.fills : []).slice(0, 1000).map(f => [optNum(f?.[0]), finite(f?.[1], name + '.fills')]);
+  if (fills.reduce((a, f) => a + f[1], 0) !== filled) throw Error('Analysis record: ' + name + '.fills do not add up to the filled quantity');
+  return { status, reason: COST_REASON.includes(c.reason) ? c.reason : null, quantity, filled, fills, entryFillTick: optNum(c.entryFillTick), exitFillTick: optNum(c.exitFillTick), grossTicks: optNum(c.grossTicks),
+    netTicks: optNum(c.netTicks), fees: optNum(c.fees), value: optNum(c.value), mfeTicks: optNum(c.mfeTicks), maeTicks: optNum(c.maeTicks) };
 }
 /** Add an analysis record to the journal (kept apart from executions). Resolves to the saved record. */
 export function saveAnalysis(runtime, record) {
@@ -274,6 +412,7 @@ export async function deleteJournalData(runtime, { scope, id, confirm }) {
   if (confirm !== 'DELETE') throw Error('Deletion needs confirmation');
   if (scope === 'all') {
     return queued(journalPath(runtime), async () => {
+      for (const [k, u] of uploads) if (u.runtime === runtime) uploads.delete(k); // their files go with journal-imports/
       await rm(journalPath(runtime), { force: true }); await rm(importsDir(runtime), { recursive: true, force: true }); await rm(mediaDir(runtime), { recursive: true, force: true });
       return { deleted: 'all' };
     });
@@ -375,6 +514,8 @@ export async function journalRequest(runtime, m) {
       return { analysis: [], reviews: {}, settings: cleanSettings({}), scenarios: [], backtests: [], ...(saved || { executions: [], file: null, importedAt: null, imports: [] }), privacy: PRIVACY };
     }
     case 'journal-save': {
+      // Chunked upload of an original over 8 MB travels on this route (service.mjs routes a fixed list of journal ops).
+      if (m.upload) return { upload: await uploadSource(runtime, m.upload) };
       const list = Array.isArray(m.executions) ? m.executions : null;
       if (!list || list.length > 200000) throw Error('Journal: 0–200000 executions');
       return saveJournal(runtime, { executions: list, file: m.file, mode: m.mode === 'replace' ? 'replace' : 'merge', source: m.source ?? null, meta: m.meta });

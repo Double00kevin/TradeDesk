@@ -11,14 +11,14 @@
 // only while the segment's size and modification time still match, and are only ever built for a segment explicitly
 // (buildSeekIndex). The reader never builds one; without a valid index a segment is read as before.
 
-import { readFile, writeFile, rename, unlink, mkdir, stat } from 'node:fs/promises';
+import { readFile, writeFile, rename, unlink, mkdir, stat, open } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { Transform } from 'node:stream';
 import { join, dirname, basename } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { createInflateRaw, createGunzip, inflateRaw, constants } from 'node:zlib';
 import { StringDecoder } from 'node:string_decoder';
-import { parseRecord } from './recovery.mjs';
+import { parseRecord, segmentRecords, newReport, RECOVERY_VERSION } from './recovery.mjs';
 
 // 2: points carry the gzip member they are in (Oct 16: recordings made before the segment format can hold several members
 // in one file — a desk restart appended one — and a raw-deflate stream started inside one member stops at its end).
@@ -168,4 +168,84 @@ export async function* segmentFromIndex(file, index, skip, batch = 4096, tap = n
   tap?.end();
   if (drop <= 0) parse(rest + decoder.end());
   if (out.length) yield out;
+}
+
+// ---- piece seek index: damaged segments (F15.06 hub2; docs/LIVE_PROTOCOL.md#recording-recovery) ---------------------------
+// A segment the hour index calls damaged is read piece by piece (recovery.mjs). Its restart points are the reader's own
+// states after a whole piece or member (no partial line pending), recorded during one full read from the start: starting
+// the same reader in such a state gives exactly the records a read from the start gives after that point (the reader's
+// next steps depend only on that state and the file's bytes). Built only from a full read, and checked once by reading
+// again from the first point in the second half of the file: the records from there must hash the same; else no index.
+export const PIECE_INDEX_VERSION = 1;
+/** Where a damaged segment's piece index lives (beside its seek index; null when the store has no derived root). */
+export function pieceIndexPath(root, day, source, key, name) {
+  const d = derivedRoot(root); return d ? join(d, day, source, safe(key), name + '.pieces.json') : null;
+}
+const recordHash = () => { const h = createHash('sha256'); return { add: rs => { for (const r of rs) h.update(JSON.stringify(r) + '\n'); }, hex: () => h.digest('hex') }; };
+const pointStart = x => ({ lines: x[0], state: { pos: x[1], p: x[2], memberStart: x[3], limit: x[4], crc: x[5], length: x[6], whole: x[7] === 1 } });
+/**
+ * Restart points of a segment read piece by piece: { index, reason }. index.points: [lines, pos, p, memberStart, limit,
+ * crc, length, whole(0/1)] — `lines` records come before the point. `expectedLines`: the hour index's record count.
+ */
+export async function buildPieceIndex(file, { expectedLines = null } = {}) {
+  const st = await stat(file), points = [];
+  let lines = 0, check = null, checkHash = null;
+  const fh = await open(file, 'r');
+  try {
+    const onPoint = ({ lines: n, state: s }) => {
+      points.push([n, s.pos, s.p, s.memberStart, s.limit, s.crc, s.length, s.whole ? 1 : 0]);
+      if (!check && (s.p ?? s.pos) >= st.size / 2) { check = points[points.length - 1]; checkHash = recordHash(); }
+    };
+    for await (const b of segmentRecords(fh, { onPoint })) {
+      lines += b.length;
+      if (checkHash) { const k = lines - b.length; if (lines > check[0]) checkHash.add(k >= check[0] ? b : b.slice(check[0] - k)); }
+    }
+  } finally { await fh.close().catch(() => {}); }
+  if (expectedLines != null && lines !== expectedLines) return { index: null, reason: 'record count differs from the hour index' };
+  if (!points.length) return { index: null, reason: 'no restart point' };
+  if (check) {
+    const again = recordHash(), fh2 = await open(file, 'r');
+    try { for await (const b of segmentRecords(fh2, { start: pointStart(check) })) again.add(b); } finally { await fh2.close().catch(() => {}); }
+    if (again.hex() !== checkHash.hex()) return { index: null, reason: 'a restart point does not reproduce the records after it' };
+  }
+  return { index: { version: PIECE_INDEX_VERSION, kind: 'pieces', recovery: RECOVERY_VERSION, source: { name: basename(file), bytes: st.size, mtimeMs: st.mtimeMs }, lines, points }, reason: null };
+}
+/** Build and save the piece index of one damaged segment (atomic write). Returns { written, reason, points }. */
+export async function writePieceIndex(root, day, source, key, name, file = join(root, day, source, safe(key), name), expectedLines = null) {
+  const path = pieceIndexPath(root, day, source, key, name); if (!path) return { written: false, reason: 'no derived root' };
+  const { index, reason } = await buildPieceIndex(file, { expectedLines });
+  if (!index) return { written: false, reason };
+  await mkdir(dirname(path), { recursive: true });
+  const temp = path + '.' + randomUUID() + '.tmp';
+  try { await writeFile(temp, JSON.stringify(index)); await rename(temp, path); } catch (e) { await unlink(temp).catch(() => {}); throw e; }
+  return { written: true, reason: null, points: index.points.length };
+}
+/** The saved piece index while it still describes the file (size, mtime, recovery rules, the hour index's record count). */
+export async function readPieceIndex(root, day, source, key, name, file, expectedLines) {
+  const path = pieceIndexPath(root, day, source, key, name); if (!path) return null;
+  try {
+    const [ix, st] = await Promise.all([readFile(path, 'utf8').then(JSON.parse), stat(file)]);
+    if (ix.version !== PIECE_INDEX_VERSION || ix.kind !== 'pieces' || ix.recovery !== RECOVERY_VERSION || ix.source?.bytes !== st.size || ix.source?.mtimeMs !== st.mtimeMs || ix.lines !== expectedLines || !Array.isArray(ix.points) || !ix.points.length) return null;
+    return ix;
+  } catch { return null; }
+}
+/**
+ * Records of a damaged segment after its first `skip`, in batches, starting the piece reader at the last restart point
+ * at or before the skip (none: from the start); the records between the point and the skip are dropped. `tap` receives
+ * every byte of the file from its start (the piece reader hashes them all first, as a read from the start does).
+ * `stats` (optional) gets { fromLines }: the records before the point used (not decoded).
+ */
+export async function* segmentFromPieces(file, index, skip, batch = 4096, tap = null, stats = null) {
+  let best = null; for (const x of index.points) { if (x[0] <= skip) best = x; else break; }
+  const start = best ? pointStart(best) : null;
+  if (stats) stats.fromLines = start ? start.lines : 0;
+  let drop = skip - (start ? start.lines : 0);
+  const fh = await open(file, 'r');
+  try {
+    for await (const b of segmentRecords(fh, { batch, tap, report: newReport(), start })) {
+      if (drop >= b.length) { drop -= b.length; continue; }
+      const kept = drop > 0 ? b.slice(drop) : b; drop = 0;
+      yield kept;
+    }
+  } finally { await fh.close().catch(() => {}); }
 }

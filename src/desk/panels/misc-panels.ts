@@ -11,6 +11,7 @@ import type { MarketStore } from '../store';
 import type { Panel } from './panel';
 import { finishProfile } from '../studies';
 import { sourceAlertText, sourceStatusText, bookStateText } from '../../core/source-status.mjs';
+import { auctionPrintsCached, sessionTotals, AUCTION_RULE_TEXT } from '../../core/auctions.mjs';
 
 const fmtPrice = (m: any, tick: number | null) => tick == null ? '—' : formatTick({ tickSize: m.tickSize, priceDecimals: m.priceDecimals, display: m.display } as any, tick);
 
@@ -71,11 +72,20 @@ export function createStatsPanel(ctx: DeskContext, state: any, doc: Document, ti
   root.append(header, body);
   let store: MarketStore | null = null, seen = -1, lastDraw = 0;
   const binding = marketBinding(ctx, state, doc, header, s => { store = s; seen = -1; }, title, 'Session stats');
+  // Auction prints (F18.02, docs/SESSIONS.md#auction-prints): included by default (the store's totals, unchanged); excluded →
+  // the session's totals, VWAP and profile are recounted from the tape without them. The rule is TradeDesk's (no feed flag).
+  const auctionSel = h('select', { doc, class: 'stats-auctions', title: AUCTION_RULE_TEXT, onchange: () => { state.auctions = auctionSel.value; seen = -1; lastDraw = 0; } },
+    h('option', { value: 'include', doc }, 'Auction prints: include'), h('option', { value: 'exclude', doc }, 'Auction prints: exclude')) as HTMLSelectElement;
+  auctionSel.value = state.auctions === 'exclude' ? 'exclude' : 'include'; header.append(auctionSel);
   const stop = frameLoop(root, () => {
     const s = store; if (!s?.ready || (s.version === seen) || Date.now() - lastDraw < 500) return; seen = s.version; lastDraw = Date.now();
     // Current trading session only (the store restarts these at each session open).
-    const t = theme(), inst = s.inst, ss = s.session;
-    const prof = finishProfile(new Map([...s.profile].map(([k, r]) => [k, [r[0], r[1], r[2]] as [number, number, number]])), ss.volume);
+    const t = theme(), inst = s.inst, exclude = auctionSel.value === 'exclude';
+    const ap = auctionPrintsCached(s.tape, inst.exchange, inst.root), apn = ap ? ap.count(s.session.index, s.tape.length - 1) : { prints: 0, volume: 0 };
+    const recount = exclude && ap && apn.prints ? sessionTotals(s.tape, s.session.index, ap) : null;
+    const ss = recount ? { ...s.session, ...recount.totals } : s.session;
+    const prof = finishProfile(new Map([...(recount ? recount.profile : s.profile)].map(([k, r]) => [k, [r[0], r[1], r[2]] as [number, number, number]])), ss.volume);
+    const auctionText = !ap?.available ? '— (no exchange calendar: not identified)' : formatVolume(apn.prints) + ' print(s) · ' + formatVolume(apn.volume) + ' contracts ' + (exclude ? 'excluded from volume, VWAP, profile and print rows' : 'included');
     const f = (x: number | null | undefined) => x == null || !isFinite(x) ? '—' : formatTick(inst, x);
     const delta = ss.buy - ss.sell;
     const sessionField = (field: 'open' | 'high' | 'low', fromPrints: number | null) => s.stats[field] != null ? f(s.stats[field]) : fromPrints != null ? f(fromPrints) + ' (prints)' : (s.stats.notCurrent || []).includes(field) ? '— (earlier session)' : '—';
@@ -84,7 +94,7 @@ export function createStatsPanel(ctx: DeskContext, state: any, doc: Document, ti
       // (server: Market.publishStats); otherwise the value from this session's prints is shown and labelled.
       ['Last', f(s.last)], ['Open', sessionField('open', ss.open)], ['High', sessionField('high', ss.high)], ['Low', sessionField('low', ss.low)], ['Settlement', s.stats.settle != null ? f(s.stats.settle) + (s.stats.settleDate ? ' (' + s.stats.settleDate + ')' : '') : '—'],
       ['Volume', formatVolume(ss.volume)], ['Exchange volume', s.stats.exchangeVolume != null ? formatVolume(s.stats.exchangeVolume) + (s.stats.exchangeVolumeSource === 'minute bars' ? ' (minute bars)' : '') : (s.stats.notCurrent || []).includes('exchangeVolume') ? '— (last value is from an earlier session)' : '—'], ['Buy volume', formatVolume(ss.buy), t.candleUp], ['Sell volume', formatVolume(ss.sell), t.candleDown],
-      ['No aggressor reported', formatVolume(ss.unknown)],
+      ['No aggressor reported', formatVolume(ss.unknown)], ['Auction prints (TradeDesk rule)', auctionText],
       ['Delta', (delta >= 0 ? '+' : '') + formatVolume(delta), delta >= 0 ? t.candleUp : t.candleDown], ['Trades', formatVolume(ss.trades)], ['Average trade', ss.trades ? (ss.volume / ss.trades).toFixed(2) : '—'], ['Largest print', formatVolume(ss.largest)],
       ['VWAP', ss.volume ? formatTick(inst, Math.round(ss.pv / ss.volume)) : '—'], ['POC', f(prof.poc)], ['Value area', prof.vah != null ? f(prof.val) + ' – ' + f(prof.vah) : '—'],
       ['Spread', s.bbo.bid != null && s.bbo.ask != null && s.bbo.ask >= s.bbo.bid ? (s.bbo.ask - s.bbo.bid) + ' tick(s) · ' + f(s.bbo.bid) + ' × ' + f(s.bbo.ask) : '— (bid or ask missing)'],

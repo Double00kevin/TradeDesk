@@ -1,5 +1,6 @@
 // Trading-session boundaries. Times are handled in UTC; exchange-local wall clock is
-// derived through the platform time-zone database (Intl), so DST is correct.
+// derived through the platform time-zone database (Intl), so DST is correct. `exchange` arguments are session keys
+// (an exchange code, or exchange + root for a product with its own session group: SESSION_GROUPS).
 
 /** Session definitions by exchange: local open time of the trading day and time zone. */
 export const SESSIONS = {
@@ -12,9 +13,45 @@ export const SESSIONS = {
   // regular hours 09:30–16:00; post-market runs to 20:00 (19:00 Central).
   US: { zone: 'America/New_York', openHour: 4, openMinute: 0, rthOpen: [9, 30], rthClose: [16, 0] },
 };
-/** Session definition for an exchange. Exchanges without an entry use the CME table (labelled assumption). */
-export const sessionFor = exchange => SESSIONS[exchange] || SESSIONS.CME;
-export const hasSession = exchange => Object.prototype.hasOwnProperty.call(SESSIONS, exchange);
+/**
+ * Session groups (residuals-hub2, F18.01; docs/SESSIONS.md#groups): products of an exchange whose hours or calendar group
+ * differ from the exchange's table. Every function below takes a *session key*: an exchange code ('CBOT', as before) or
+ * 'EXCHANGE:ROOT' / an instrument key 'EXCHANGE:SYMBOL' ('CBOT:ZC', 'CBOT:ZCZ6'); a key whose root is in no group is the
+ * plain exchange (same table, same calendar group). `calendarGroup` is the exchange-calendar group the session hook uses.
+ * Grain hours: CME Group published hours (Sun–Fri 19:00–07:45 CT, Mon–Fri 08:30–13:20 CT), transcribed, not re-checked
+ * against the exchange in this batch (unconfirmed). YM/MYM (CBOT) trade CME equity-index hours and calendar.
+ */
+export const SESSION_GROUPS = {
+  'cbot-grains': { exchange: 'CBOT', roots: ['ZC', 'ZS', 'ZW', 'ZM', 'ZL', 'KE', 'ZO', 'ZR', 'XC', 'XK', 'XW'], calendarGroup: 'cbot-grains',
+    session: { zone: 'America/Chicago', openHour: 19, openMinute: 0, rthOpen: [8, 30], rthClose: [13, 20], breaks: [[[7, 45], [8, 30]]], group: 'cbot-grains', basis: 'CME Group published grain hours (unconfirmed)' } },
+  'cbot-equity': { exchange: 'CBOT', roots: ['YM', 'MYM'], calendarGroup: 'cme-equity',
+    session: { ...SESSIONS.CME, group: 'cbot-equity', basis: 'CME equity-index hours' } },
+};
+const groupOfRoot = new Map(); for (const [id, g] of Object.entries(SESSION_GROUPS)) for (const r of g.roots) groupOfRoot.set(g.exchange + ':' + r, id);
+const ROOT = /^([A-Z0-9]{1,6}?)([FGHJKMNQUVXZ])(\d{1,2})$/; // as instrument.mjs parseFutureSymbol
+const resolved = new Map();
+/**
+ * A session key → { exchange, root, group (SESSION_GROUPS id or null), session (the table), key (canonical: the bare
+ * exchange unless the root is in a group) }.
+ * @param {string} key @returns {{ exchange: string, root: string|null, group: string|null, session: any, key: string }}
+ */
+export function resolveSession(key) {
+  let r = resolved.get(key); if (r) return r;
+  const k = String(key ?? ''), i = k.indexOf(':'), exchange = i < 0 ? k : k.slice(0, i), sym = i < 0 ? '' : k.slice(i + 1);
+  const root = sym ? (groupOfRoot.has(exchange + ':' + sym) ? sym : ROOT.exec(sym)?.[1] ?? sym) : null;
+  const group = root ? groupOfRoot.get(exchange + ':' + root) ?? null : null;
+  r = { exchange, root, group, session: group ? SESSION_GROUPS[group].session : SESSIONS[exchange] || SESSIONS.CME, key: group ? exchange + ':' + root : exchange };
+  if (resolved.size > 5000) resolved.clear();
+  resolved.set(key, r); return r;
+}
+/**
+ * The session key of an instrument (exchange + root or symbol): 'CBOT:ZC' for a grain, the bare exchange otherwise.
+ * @param {string} exchange @param {string|null} [rootOrSymbol] @returns {string}
+ */
+export const sessionKey = (exchange, rootOrSymbol = null) => rootOrSymbol ? resolveSession(exchange + ':' + rootOrSymbol).key : exchange;
+/** Session definition for a session key. Exchanges without an entry use the CME table (labelled assumption). */
+export const sessionFor = exchange => SESSIONS[exchange] || resolveSession(exchange).session;
+export const hasSession = exchange => Object.prototype.hasOwnProperty.call(SESSIONS, resolveSession(exchange).exchange);
 
 const formatters = new Map();
 function parts(ms, zone) {

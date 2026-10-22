@@ -158,7 +158,7 @@ Chart study "VWAP — session, anchored or rolling + envelopes" (`vwapx`, severa
   - exact σ over 200 000 prints at large ticks;
   - settings, wording and DST-correct anchors.
 - **Reference.** Deepcharts' DeepDOM "VWAP + Envelopes" page lists periods Day / Minutes / Seconds / Orders, standard-deviation or percentage envelopes and three bands. It gives no formula or defaults. The estimator above is ours.
-- **Rules and alerts (G2-S2).** The study library's `vwapx` (VWAP session / anchored / rolling, one envelope; outputs VWAP, upper, lower, σ) reads the trade tape.
+- **Rules and alerts (G2-S2).** The study library's `vwapx` (VWAP session / anchored / rolling, one envelope; outputs VWAP, upper, lower, σ) reads the trade tape. Setting `auctions` (include by default / exclude) leaves out auction prints by TradeDesk's rule ([SESSIONS](SESSIONS.md#auction-prints)); also on `tapespeed` / `tapespeedi`. The chart's own VWAP configurations do not offer it yet.
   - Rules: `ctx.tape` and `ctx.exchange` (anchor time zone).
   - Backtests: a run whose rule (or a rule it references) reads the tape keeps its own copy of the tape, taken with its bars when Run is pressed, so comparisons and exports stay exact.
   - Server pattern alerts: the market's tape.

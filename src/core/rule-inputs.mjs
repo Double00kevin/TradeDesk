@@ -9,7 +9,7 @@ import { imbalances } from './orderflow.mjs';
 import { finishProfile } from './profile.mjs';
 import { signalEvidence } from './signal-models.mjs';
 import { FlowTracker } from './heat-flow.mjs';
-import { sessionCalendar, plainSessionStart } from './session.mjs';
+import { sessionCalendar, plainSessionStart, sessionKey } from './session.mjs';
 import { readDefinition, segmentWindows, SESSION_PRESETS, parseHHMM } from './calendar-sessions.mjs';
 
 const nulls = n => new Array(n).fill(null);
@@ -300,8 +300,9 @@ export class SessionClock {
     const minute = Math.floor(ms / 60000); let x = this.byMinute.get(minute);
     if (!x) {
       const gid = this.g?.id;
-      const start = gid ? this.cal.startFor(gid, this.exchange, ms) : this.cal.sessionStart(this.exchange, ms, plainSessionStart(this.exchange, ms));
-      const date = gid ? this.cal.dateFor(gid, this.exchange, start) : this.cal.tradingDate(this.exchange, start);
+      const sk = sessionKey(this.exchange, this.root); // grains / YM: their own session group (docs/SESSIONS.md#groups)
+      const start = gid ? this.cal.startFor(gid, sk, ms) : this.cal.sessionStart(sk, ms, plainSessionStart(sk, ms));
+      const date = gid ? this.cal.dateFor(gid, sk, start) : this.cal.tradingDate(sk, start);
       x = { start, date, schedule: this.day(date) }; this.byMinute.set(minute, x);
       if (this.byMinute.size > 20000) this.byMinute.clear();
     }

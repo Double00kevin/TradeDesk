@@ -19,7 +19,7 @@ const withCal = fn => { const cal = installCalendar(TABLE); try { return fn(cal)
 
 test('F18.01 the checked-in table is valid, versioned, dated, sourced and has explicit ends; bad tables are refused', () => {
   assert.deepEqual(validateTable(TABLE), []);
-  assert.equal(TABLE.version, 1); assert.equal(TABLE.published, '2026-10-22');
+  assert.equal(TABLE.version, 2); assert.equal(TABLE.published, '2026-10-22');
   for (const [id, g] of Object.entries(TABLE.groups)) assert.match(g.ends, /^\d{4}-\d{2}-\d{2}$/, id);
   assert.equal(TABLE.groups['cme-equity'].ends, '2027-01-03'); assert.equal(TABLE.groups['us-equities'].ends, '2028-12-31');
   // Every merged holiday moves its trading to a later date that is itself a trade date.

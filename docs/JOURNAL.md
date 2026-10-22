@@ -68,9 +68,24 @@ fill's content (time, symbol, side, quantity, price, account).
 
 Each fill keeps its original row (file line and text) and its import id; these are never edited. Each import records
 the file name, time, preset, zone, date order, mapping, header, counts and the SHA-256 of the original file, and the
-file itself is archived write-once under `runtime/desk/journal-imports/<sha256>.csv` (files over 8 MB are not archived;
-their rows are still kept with each fill). The server checks that every fill's original row is in the file sent with
-it. "Replace" starts the active journal again from one file; earlier import records stay in the list marked replaced.
+file itself is archived write-once under `runtime/desk/journal-imports/<sha256>.csv`. The server checks that every fill's
+original row is in the file sent with it. "Replace" starts the active journal again from one file; earlier import
+records stay in the list marked replaced.
+
+**Files over 8 MB** (hub2, F16.02) cannot travel in one desk message (the websocket refuses frames over 16 MB), so the
+panel uploads the file's exact bytes first, in chunks of 4 MiB, up to **256 MiB** (larger files are refused with that
+reason). Each chunk carries its byte offset and SHA-256 and must arrive in order; at the end the size and the whole
+file's SHA-256 must equal what the panel declared, else nothing is kept. The fills are then saved with their line
+numbers only, and the server reads each fill's original row from the uploaded file by the panel's own CSV rules
+(UTF-8, byte-order mark dropped, `\n` or `\r\n` lines, a quoted field may span lines; rows joined by `\n`, first 2000
+characters); a row sent that differs, or a line not in the file, refuses the save. The archive is the original byte
+for byte and its import records the SHA-256 of those bytes (`chunked: true`; files of 8 MB or less keep the earlier
+text path: SHA-256 of the text as UTF-8). An archive already present is never overwritten (re-importing sends
+nothing). Server memory: one chunk and one running SHA-256 per upload, at most 4 uploads at once; the rows are read
+by streaming. Unfinished uploads live in `journal-imports/.uploads/` and are removed on abort, on a failed check, and
+after 10 minutes without a chunk (also after a desk restart); "delete everything" removes them. Limit: the fills
+themselves still go in one save message (about 15 MB of fills, without their row text); larger is refused with the
+reason (split the file).
 
 <a id="instruments"></a>
 ## Multipliers and currencies
@@ -249,7 +264,25 @@ Reads the Pattern Builder **Export report (JSON)** ([BACKTEST](BACKTEST.md#resul
 - Saved under `backtests` (≤ 100 books, ≤ 5000 hits each) with the file name, its SHA-256 and the import time; deleted
   with confirmation (type DELETE); "delete everything" removes them with the journal.
 - Records sent with **Send to journal** (analysis records) now also keep `hypothetical`, the cost settings and the
-  costed results summary.
+  costed results summary — and, since hub2, every hit's costed part (next section).
+
+<a id="analysis-costed"></a>
+## Costed part of an analysis record (hub2, F15.05)
+
+**Send to journal** keeps the Pattern Builder's costed result beside the no-cost one, all hypothetical (never fills,
+never in P&L or any result): the cost settings (quantity, fee per contract/share per side, slippage ticks per fill,
+touch or trade-through, delay in bars), the tick value, the costed summary per sample (counts filled / partial / not
+filled / unknown with reasons; net ticks per unit; value and fees in the record's currency; held-out split when run),
+and for each hit its costed part: status, reason, quantity, filled, fills (bar start in UTC µs, quantity), entry and
+exit fill in ticks, gross and net ticks, fees, value, MFE/MAE. A partial fill keeps the filled quantity and its value
+uses it (docs/BACKTEST.md). The store refuses a hit whose status disagrees with its filled quantity (filled = quantity,
+partial between, not filled/unknown 0) or whose fills do not add up. Records saved before hub2 (summary only) and
+before step 7a (no costs) still read; their missing parts are shown as not in the record. The panel's analysis row
+shows, labelled **hypothetical**: the settings, "Costed: N filled, P partial, U not filled, K unknown · …", the
+out-of-sample costed line and the costed hits (time, no-cost ticks, status, fill prices, net ticks, fees, value).
+Worked example (docs/BACKTEST.md's, bar 3 100–104 with 1 at 100; quantity 5, fee 2.00, slippage 1, touch, ES):
+partial 3 of 5, fills 2 + 1, 25.25 → 25.75, net 1.68 ticks, fees 12.00 USD, value 2 × 12.50 × 3 − 12 = 63.00 USD;
+no-cost +4 ticks (`tests/desk-journal-hub2.test.mjs`).
 
 <a id="comparison"></a>
 ## Hypothetical vs real

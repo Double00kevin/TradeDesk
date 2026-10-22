@@ -9,6 +9,7 @@ import { h, toast, dialog, menu } from '../ui';
 import { theme, rgba } from '../theme';
 import { exchangeClock, hasSession, tradingDate } from '../../core/session.mjs';
 import { makeInstrument, toTick, toPrice } from '../../core/instrument.mjs';
+import { analysisCosted, uploadOriginal, INLINE_SOURCE_BYTES } from '../journal';
 import { scenario, drawingScenarios, whatIfTrade, pathFromTape, compareHypothetical, comparisonCsv, bookSummary, readBacktestExport, instrumentFor, type PricePath, type BacktestBook, type CompareRow } from '../journal';
 import { parseAnnotations } from '../chart/drawings';
 import { clipboardText } from './drawing-tools';
@@ -70,9 +71,9 @@ export function createJournalPanel(ctx: DeskContext, state: any, doc: Document, 
   fileInput.addEventListener('change', async () => {
     const f = fileInput.files?.[0]; fileInput.value = ''; if (!f) return;
     let text: string; try { text = await f.text(); } catch (e) { toast('Could not read ' + f.name + ': ' + (e as Error).message, 'error', doc); return; }
-    await importDialog(f.name, text);
+    await importDialog(f.name, text, f);
   });
-  async function importDialog(name: string, text: string) {
+  async function importDialog(name: string, text: string, original: Blob | null = null) {
     const o: { preset: PresetId; zone: string; customZone: string; dateOrder: 'MDY' | 'DMY'; ambiguous: 'reject' | 'earlier' | 'later'; mode: string; mapping: Mapping | null } =
       { preset: state.importPreset || 'generic', zone: state.importZone || '', customZone: '', dateOrder: state.importDateOrder || 'MDY', ambiguous: 'reject', mode: 'merge', mapping: null };
     const sel = (opts: [string, string][], value: string, on: (v: string) => void) => { const s = h('select', { doc }, ...opts.map(([v, l]) => h('option', { value: v, doc }, l))) as HTMLSelectElement; s.value = value; s.addEventListener('change', () => { on(s.value); run(); }); return s; };
@@ -123,8 +124,19 @@ export function createJournalPanel(ctx: DeskContext, state: any, doc: Document, 
     }
     state.importPreset = o.preset; state.importZone = o.zone === 'custom' ? '' : o.zone; state.importDateOrder = o.dateOrder;
     try {
-      const r: any = await ctx.conn.request('journal-save', { executions: p.executions, file: name, mode: o.mode, source: { text },
-        meta: { preset: o.preset, zone: resolveZone(p.zone), dateOrder: o.dateOrder, mapping: p.mapping, header: p.header, dataRows: p.dataRows, notFilled: p.notFilled.length, issues: p.issues.length } }, 120000);
+      // Originals over 8 MB: their exact bytes are uploaded in chunks first; the fills then carry only their line numbers
+      // and the server reads each row from the uploaded file (docs/JOURNAL.md#provenance).
+      let source: any = { text }, executions = p.executions;
+      if (original && original.size > INLINE_SOURCE_BYTES) {
+        toast(name + ': archiving the original file (' + (original.size / 1048576).toFixed(1) + ' MB)…', 'info', doc);
+        source = await uploadOriginal((op, msg, ms) => ctx.conn.request(op, msg, ms), original);
+        executions = p.executions.map(e => e.src ? { ...e, src: { line: e.src.line } as any } : e);
+      }
+      const save = { executions, file: name, mode: o.mode, source,
+        meta: { preset: o.preset, zone: resolveZone(p.zone), dateOrder: o.dateOrder, mapping: p.mapping, header: p.header, dataRows: p.dataRows, notFilled: p.notFilled.length, issues: p.issues.length } };
+      // One save is one websocket message (the desk refuses frames over 16 MB): refuse here with the reason instead.
+      if (JSON.stringify(save).length > 15 * 1048576) throw Error('the fills of this file are more than one save can carry (15 MB); split the file and import the parts');
+      const r: any = await ctx.conn.request('journal-save', save, 120000);
       await reload();
       toast(`${name}: ${r.added} fills added` + (r.duplicates ? `, ${r.duplicates} already in the journal` : '') + (r.corrected ? `, ${r.corrected} corrected` : '') + (p.issues.length ? `, ${p.issues.length} rows with problems not imported` : '') + ` · journal now ${r.count} fills`, p.issues.length ? 'warn' : 'info', doc);
     } catch (e) { toast('Import failed: ' + (e as Error).message, 'error', doc); }
@@ -479,13 +491,17 @@ export function createJournalPanel(ctx: DeskContext, state: any, doc: Document, 
     if (!analysis.length) { analysisBox.replaceChildren(); return; }
     analysisBox.replaceChildren(h('div', { class: 'pb-section-head', doc }, 'Analysis records — pattern results, no fills, not in P&L'),
       ...analysis.slice().reverse().map(a => {
-        const all = a.results?.all, oos = a.results?.outOfSample, onChart = Boolean(state.analysisOnChart?.[a.id]);
+        const all = a.results?.all, oos = a.results?.outOfSample, onChart = Boolean(state.analysisOnChart?.[a.id]), costed = analysisCosted(a);
         const toggle = h('input', { type: 'checkbox', doc, checked: onChart, title: 'Show the hits on charts of this market' }) as HTMLInputElement;
         toggle.addEventListener('change', () => { state.analysisOnChart = { ...(state.analysisOnChart || {}), [a.id]: toggle.checked }; publishAnalysis(); });
         return h('div', { class: 'journal-analysis-row', 'data-id': a.id, doc }, h('span', { class: 'analysis-badge', doc }, a.label || 'analysis — no fills'),
           h('b', { doc }, a.rule?.name + (a.rule?.revision ? ' (rev ' + a.rule.revision + ')' : '')), h('span', { doc }, a.symbol + ' · ' + a.bars + ' · ' + (a.direction > 0 ? 'long' : 'short') + ' · exit after ' + a.horizon),
           h('span', { class: 'dim', doc }, all ? all.hits + ' hits, avg ' + all.avgTicks.toFixed(2) + ' ticks, total ' + all.totalTicks + ' ticks' : ''),
           oos ? h('span', { class: 'dim', doc }, 'out-of-sample: ' + oos.hits + ' hits, avg ' + oos.avgTicks.toFixed(2)) : null,
+          // Hub2 (F15.05): the costed part beside the no-cost one, labelled hypothetical (docs/JOURNAL.md#analysis-costed).
+          costed ? h('div', { class: 'analysis-costed', doc }, h('span', { class: 'analysis-badge', doc }, 'hypothetical'), h('div', { class: 'dim', doc }, costed.settings), h('div', { doc }, 'Costed: ' + costed.summary),
+            costed.outOfSample ? h('div', { class: 'dim', doc }, costed.outOfSample) : null,
+            costed.hits.length ? h('details', { class: 'analysis-costed-hits', doc }, h('summary', { doc }, 'Costed hits (' + costed.hits.length + ')'), ...costed.hits.slice(0, 500).map(l => h('div', { doc }, l))) : null) : null,
           h('span', { class: 'dim', doc }, new Date(a.createdAt).toLocaleString()),
           h('label', { class: 'dim', doc }, toggle, ' on chart'),
           h('button', { class: 'icon-button', title: 'Delete this analysis record', doc, onclick: async () => {
