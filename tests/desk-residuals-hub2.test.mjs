@@ -321,3 +321,18 @@ test('hub market: a CBOT corn contract follows the grain session group (opens 19
   const r = new Market('CBOT:ZNZ6'); r.apply(['T', 'CBOT:ZNZ6', 'U', ct(6, 19, 5), 112, 1, 'B', '', '', '', ct(6, 19, 5), 0, 0, 0]);
   assert.equal(r.sessionStart, ct(6, 17, 0));
 });
+
+test('a market-by-order image on a ready book (resubscription without a GAP) rebuilds it: stale orders go, the same orders keep their peak (FL-SIG-ICEBERG)', () => {
+  const m = new Market(K, { mbo: true });
+  // First image and live changes: O1 (peak 5, then 3 left), O2 resting.
+  m.apply(['D', K, 'I', 'B', px(99), 5, 'O1', '1', null, 1, 'I']); m.apply(['D', K, 'I', 'A', px(102), 4, 'O2', '2', null, 1, 'I']); m.apply(['DE', K, 0]);
+  m.apply(D('C', 'B', 99, 3, 'O1', 1, 10));
+  assert.equal(m.mbo.state, 'ready'); assert.equal(m.mbo.orders.get('O1').peak, 5);
+  // A new subscription's image, no GAP before it: O1 still resting (same price and priority), O2 gone, O3 new.
+  m.apply(['D', K, 'I', 'B', px(99), 3, 'O1', '1', null, 20, 'I']); m.apply(['D', K, 'I', 'B', px(98), 7, 'O3', '3', null, 20, 'I']); m.apply(['DE', K, 0]);
+  assert.equal(m.mbo.state, 'ready');
+  assert.deepEqual([...m.mbo.orders.keys()].sort(), ['O1', 'O3'], 'the stale order O2 is gone');
+  assert.equal(m.mbo.orders.get('O1').peak, 5, 'the same resting order keeps its largest shown size');
+  assert.equal(m.mbo.orders.get('O3').size, 7, 'an order known only from the new image is in the book');
+  assert.equal(m.mbo.askSize.get(102) ?? 0, 0);
+});

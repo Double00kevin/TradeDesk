@@ -196,7 +196,11 @@ export class Market {
       case 'QE': return false;
       case 'D': {
         this.counters.dbo++; if (m[10] !== 'I') this.bookEvents++;
-        if (this.mbo.state === 'empty') this.mbo.beginRebuild();
+        // A market-by-order image (op I) starts a rebuild also when the book is ready: the source sends one after every
+        // (re)subscription — a desk restart, a second subscribe window — not only after a feed gap, and the book it replaces is
+        // stale (acceptance FL-SIG-ICEBERG, October 22: the 2026-10-12 recording restarted at 16:12 without a GAP; the image was
+        // ignored, orders resting since 06:01 stayed, and the image's orders were unknown until their next change).
+        if (this.mbo.state === 'empty' || (m[2] === 'I' && this.mbo.state === 'ready')) this.mbo.beginRebuild();
         const tick = m[4] == null ? 0 : this.tick(m[4]);
         this.mbo.apply(m[2], m[6], m[3] === 'A' ? 1 : 0, tick, m[5], m[7] || '', m[9]);
         return true;
