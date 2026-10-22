@@ -57,6 +57,7 @@ export function studyAlertStudy(st: StudyConfig): { study: string; p: Record<str
   for (const k of Object.keys(def.params)) if (st.settings[k] !== undefined) p[k] = st.settings[k];
   if (def.input === 'series') {
     const src = String(st.settings.src || def.defaultSrc || 'close');
+    if (src.startsWith('mbo:')) return { error: title + ' reads an MBO-derived input: a chart study alert can only use a bar value as the input (Pattern Builder rules take MBO inputs)' };
     if (!ALERT_SOURCES.includes(src)) return { error: title + ' reads another chart study: an alert can only use a bar value as the input' };
     if (src !== (def.defaultSrc || 'close')) p.src = src;
   }

@@ -629,6 +629,28 @@ export function tpoNakedPocs(bars: Bar[], o: ScopeOptions & { max?: number; /** 
   if (levels.some(l => l.partial)) notes.push({ level: 'warn', text: 'naked TPO POCs: a window marked ⚠ has coverage warnings (e.g. the loaded data starts inside it): its POC may differ from the full window\'s' });
   return { levels, notes };
 }
+/**
+ * Naked levels of a TPO composite (DEFINITIONS #tpo-composite-naked, TradeDesk's definition): when the TPO column shows one
+ * profile combined from several windows (scope composite, chosen dates combined, or a custom range over several windows)
+ * and that profile is complete (its newest window has ended), its TPO POC — and with `vaPercent` its TPO VAH / VAL
+ * (tpoValueArea) — stays naked until the first trade at that price at or after the composite's end (levels.ts firstTouch,
+ * the naked TPO POCs' rule). A composite that holds the developing window has none (stated); a single window: none here
+ * (tpoNakedPocs covers it). Labelled "composite <first date>–<last date>".
+ */
+export function tpoCompositeNaked(bars: Bar[], scoped: TpoScoped | null, o: { tape?: Tape | null; vaPercent?: number | null }): { levels: TpoNaked[]; notes: TpoNote[] } {
+  const levels: TpoNaked[] = [], notes: TpoNote[] = [];
+  if (!scoped || scoped.units.length !== 1 || !['composite', 'dates', 'custom'].includes(scoped.scope)) return { levels, notes };
+  const r = scoped.result, sessions = r.keys?.sessions ?? []; if (sessions.length < 2) return { levels, notes };
+  const end = scoped.window.endUs, day = (x: { label: string }) => x.label;
+  const label = 'composite ' + day(sessions[0]) + '–' + day(sessions[sessions.length - 1]);
+  if (!scoped.window.complete || end === null) { notes.push({ level: 'info', text: 'naked levels of the TPO ' + label + ': none while it holds the developing window' }); return { levels, notes }; }
+  if (r.poc === null) return { levels, notes };
+  const partial = r.notes.some(x => x.level === 'warn'), from = Math.max(0, lowerStart(bars, end) - 1);
+  const add = (tick: number, kind?: 'vah' | 'val') => { const t = firstTouch(bars, tick, from, timeBoundary(end), o.tape); levels.push({ label, tick, endUs: end, touchedAt: t.at, byRange: t.byRange, partial, ...(kind ? { kind } : {}) }); if (t.unknown) notes.push({ level: 'info', text: 'TPO ' + label + ': a history bar crossing its end could not tell before from after: not counted as revisiting' }); };
+  add(r.poc);
+  const va = o.vaPercent ? tpoValueArea(r, o.vaPercent) : null; if (va) { add(va.vah, 'vah'); add(va.val, 'val'); }
+  return { levels, notes };
+}
 /** First index whose bar starts at or after us. */
 const lowerStart = (bars: Bar[], us: number) => { let lo = 0, hi = bars.length; while (lo < hi) { const m = (lo + hi) >> 1; if (bars[m].start < us) lo = m + 1; else hi = m; } return lo; };
 

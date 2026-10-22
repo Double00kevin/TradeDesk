@@ -305,6 +305,23 @@ export function ticksBetween(bands, a, b) {
   return Number(n) * sign;
 }
 
+/**
+ * Band ticks between two prices given as indices of the instrument's engine grid (price = index × inst.tickSize, the gcd
+ * of its tick bands; F17.02 / F01): what charts, footprint and DOM show as "ticks". One band (the usual case): b − a. With
+ * variable ticks the exact count across the bands (ticksBetween); an index that is not a tradable price of its band (on
+ * the grid but between that band's ticks) gives null — the count is never rounded.
+ */
+export function bandTickCount(inst, a, b) {
+  const bands = tickTable(inst);
+  if (bands.length === 1 && bands[0].from == null && bands[0].to == null) return b - a;
+  const g = exact(inst?.tickSize ?? 0.01), pa = multiply(rational(BigInt(a), 1n), g), pb = multiply(rational(BigInt(b), 1n), g);
+  try { return ticksBetween(bands, pa, pb); } catch { return null; }
+}
+/** Whether a grid index is a tradable price of its tick band (single band: always). */
+export function onBandGrid(inst, k) {
+  const bands = tickTable(inst); if (bands.length === 1 && bands[0].from == null && bands[0].to == null) return true;
+  return onGrid(bands, multiply(rational(BigInt(k), 1n), exact(inst?.tickSize ?? 0.01)));
+}
 /** Currency value of one tick (exact): tick × point value. ZN: 1/64 × 1,000 = 15.625. */
 export function tickValue(inst, price = null, bands = null) {
   const t = price == null ? tickTable(inst, bands)[0].tick : tickUp(tickTable(inst, bands), price);

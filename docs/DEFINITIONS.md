@@ -515,3 +515,54 @@ TradeDesk's own definitions (Claude, delegated October 21) for the decisions the
 
 - The Pattern Builder's **Export hits (CSV)** appends, on every row, `format` (`tradedesk.backtest-result/1`), `symbol`, `market`, `bars`, `rule_name`, `rule_id`, `rule_revision`, `direction`, `exit_after_bars`, `tick_size`, `point_value`, `currency`, `costed_quantity` (and `hypothetical`, when the costed columns are absent); the first columns are unchanged. The journal reads the CSV by column name into the same hypothetical book as the JSON report (one trade per row; the costed part when the costed columns are present). A CSV without these columns (exported before) is refused with the reason ("export again, or import the JSON").
 - **Validation:** a run with two hits exported as JSON and as CSV imports as two books with equal trades, symbol, rule and currency (the CSV has no flags or coverage).
+<a id="residuals-chart2"></a>
+## Chart residuals 2 — TradeDesk definitions (October 22, 2026, `feat/residuals-chart2`)
+
+Written by Claude under Kevin's October 21 delegation; TradeDesk's own, no vendor equivalence claimed; Kevin may change them. Each has its validation example (tests: `tests/desk-residuals-chart2.test.mjs`).
+
+<a id="merger"></a>
+### F18.04 — Merger treatment (with symbol changes)
+- **Entry.** Corporate-actions table row `{ type: 'merger', oldSymbol, newSymbol, exDate, ratio, cash }`: each old share became `ratio` new shares plus `cash` per old share (cash ≥ 0, default 0). Symbol changes (`type: 'symbol'`) as before.
+- **Chart history.** A stock chart joins the histories of the symbols that became it, newest link first, up to 5 links: the chart symbol's own rows from the newest join's date, each older symbol's rows from the next older join's date to the day before its change. Only joins effective on or before the data clock's trade date apply (replay: no future data). A symbol change joins rows as they are (same company). A merger joins the old symbol's rows **only when the new symbol has no rows before the merger date** (a new company formed by it): prices become new-share equivalents (price − cash) ÷ ratio, volume × ratio (also VWAP and per-price rows), cumulative over older mergers; a merger into an acquirer with its own earlier history is not joined (stated) — the acquirer's history stands. Splits / dividends entered under an older symbol apply to its rows. Originals are never rewritten (display copy).
+- **Validation.** OLDCO → XYZ on 2026-03-02 (symbol change), XYZ → NEWCO on 2026-06-10 (merger, ratio 0.5, cash 10): OLDCO 02-27 close 40 → 60, XYZ 03-02 close 45 (volume 2,000) → 70 (1,000), XYZ 06-09 close 50 (1,000) → 80 (500), NEWCO 06-10 81 as is; at a clock of 06-09 nothing is joined; NEWCO with a 06-08 row of its own: not joined.
+
+<a id="floating-profile"></a>
+### F09.04 — Floating profile
+- A volume profile in a box that floats over the price plot (chart study *Floating profile*): its rows are at their prices on the chart's price axis; its left edge and width are shares of the plot width, independent of the bars; it is moved by dragging its title strip (saved with the chart). Scope: the visible bars (whole bars, follows the view), the newest session, the last N sessions combined, or typed ranges combined — the session-profile layouts' calculation (one profile definition). Shown as volume, bid, ask, bid/ask or delta.
+- **Validation.** Visible bars 100 ×3, 101 ×2, 102 ×7 (bar 0) and 104 ×10 (bar 1): POC 104, VA 102–104, box at 0.5 × the plot width; dragging the strip 90 px moves its left edge to 0.5 + 90 ÷ width.
+
+<a id="developing-composite"></a>
+### F09.04 / F09.05 — Developing levels on composites and typed ranges
+- At bar i of a profile made of several reset segments (a composite of sessions, combined dates, a typed range, the union of combined ranges): POC / VAH / VAL of every trade of its member segments up to the end of bar i — earlier member sessions whole, the current one so far, split by trade time at boundaries and range edges exactly as the profile is; a bar crossing an edge without trade times adds nothing (as in the profile). At the profile's last bar the values equal the profile's.
+- **Validation.** Composite of 10-06 (100 ×5, 101 ×2) and 10-07 (101 ×4, 102 ×10), 1-minute bars: developing POC 100, 100, 101, 102; VAL 100 throughout; VAH 100, 100, 101, 102. Range [09:00:30, 09:02) with 100 ×4 at 09:00:10 (outside), 101 ×3 at 09:00:40, 102 ×5 at 09:01:10: POC 101 then 102, VA 101–101 then 101–102.
+
+<a id="tpo-composite-naked"></a>
+### F09.05 — Naked levels of TPO composites
+- When the TPO column shows one profile combined from several windows (composite, chosen dates combined, a custom range over several windows) and that profile is complete (its newest window has ended), its TPO POC — and, with naked VA on, its TPO VAH / VAL — stays naked until the first trade at the price at or after the composite's end (the naked TPO POCs' touch rule). A composite holding the developing window has none (stated). Labelled "composite ‹first date›–‹last date›".
+- **Validation.** The desk-tpo-step2 naked fixture, 10-06 + 10-07 combined: POC 100 (3 TPOs), end 10-07 22:00 UTC, traded again by the 10-08 13:00 print; the last 3 sessions as a composite (holding the developing 10-08 window): none, stated.
+
+<a id="ib-references"></a>
+### F09.06 — Other IB extension references
+- Extensions of m × the IB range R measured from: the IB edges (built: IBH + m·R, IBL − m·R; default), the IB midpoint (MID ± m·R), the opposite edge (IBL + m·R above, IBH − m·R below) or the window's open (OPEN ± m·R; the first bar trading in the window). Same exact hundredths arithmetic and rounding (half away from the IB), same status (developing / completed / incomplete). An unknown open: no extensions, stated.
+- **Validation.** IB 100–110: MID ±0.25× → 107.5 → 108 / 102.5 → 102; opposite 2× → 120 / 90 (1× = the edges); open 103 ±1× → 113 / 93.
+
+<a id="size-filter-studies"></a>
+### F09.02 — The size filter on other studies
+- The visible-range profile and the floating profile (visible scope) may use the footprint's size filter (chart → Footprint → size filter: minimum print or aggressive-order size): each bar contributes its filtered footprint cells (the footprint's one rule), POC / VA from those rows; a bar without trade sizes (history) cannot be filtered and is left out, counted — never shown unfiltered. The shown and total contracts are stated.
+- **Validation.** Four 1-lot prints at 100 and a 3-lot at 101 (bar 0), a 2-lot at 102 (bar 1); filter ≥ 3 prints: POC 101, 3 of 9 contracts; off: POC 100; a 50-lot history bar is left out and counted.
+
+<a id="silent-tape-halt"></a>
+### F06.06 — Halt inferred from a silent tape
+- While the exchange calendar (with the exchange's own mode) says the market is open, no print for at least 30 s of data-clock time on an instrument that normally trades — the median gap between its last 200 prints inside the trailing 30 minutes (cancelled prints left out; at least 20 gaps) is at most 3 s — reads "no prints for N s while open (usually every g s) — possibly halted (inferred from a silent tape; not the exchange's state)" on the newest bar. It ends with the next print. It is an inference, never the exchange's state, and never changes bars or studies.
+- **Validation.** Prints every 0.2 s up to 10:00:00: at 10:00:31 "no prints for 31 s"; at 10:00:29 nothing; closed: nothing; prints 5 s apart: nothing.
+
+<a id="orp-early-close"></a>
+### E11 — Opening Range Projections and early-close sessions
+- A session whose regular hours are shorter than the longest seen (the exchange calendar's early close clips the RTH window) is an early-close session. Default: left out of the calibration (its extensions are not comparable), counted in the status; setting *earlyClose* "include" keeps it. On an early-close day the levels end at its close.
+- **Validation.** Normal 11-24 (up 0.5 R) and 11-25 (1.0 R), early-close 11-27 (1.5 R); today's OR 200–210: skip → median 0.75 R → 218 (two sessions, one early close counted); include → 1.0 R → 220.
+
+<a id="c7-bar-studies"></a>
+### C7 for bar studies, and Deep Delta as the divergence indicator
+- **Recording gap for bar studies.** The market's 2 s heat columns more than 5 s apart ("no samples") inside one trading session; the bar after (or holding) the gap is flagged. TD Effort's window, FVG's three bars, the Gap Detector's bar pair, Shift Candle's run and a Divergence swing pair are not computed across a flagged bar (they restart after it). Rules / offline (no heat columns): no gap known (unchanged).
+- **Deep Delta divergence.** Indicator option "Deep Delta": the session-cumulative delta of prints of at least ddMin contracts (default 20; core/deepdelta.mjs, one size range); null from a bar without trade sizes or sides to the session's end. Validation: buy 25 / sell 3 then sell 30 / buy 5 → +25, −5.
+- **Validation (gap).** Columns missing 09:01:30–09:02:00 (30 s): bar 09:02 flagged; a 4 s hole is not a gap; the FVG over bars 09:00–09:02 is not formed.

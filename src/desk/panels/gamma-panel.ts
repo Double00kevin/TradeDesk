@@ -55,9 +55,12 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   let reply: OptionChainReply | null = null, chainKey = '', loading = 0;
   let heat: HeatReply | null = null, heatKey = '', heatLoading = 0, hover: { x: number; y: number } | null = null, heatCells: HeatCell[] = [];
   const watchGex = () => { release?.(); release = null; if (marketId && !marketId.startsWith('replay-')) release = ctx.stores.watchGex(marketId, mode.value); seen = ''; chainKey = ''; reply = null; void loadChain(); };
-  const binding = marketBinding(ctx, state, doc, header, s => { store = s; marketId = s?.id || null; asOf.value = 'live'; watchGex(); }, title, 'Gamma');
+  // The chart's hedging column and E28 overlay follow this panel's selection and carry for its market (DeskContext.setGammaChoice).
+  const owner = 'gamma-' + Math.random().toString(36).slice(2, 10);
+  const publish = () => { const [r, q] = carry.value.split(':').map(Number); ctx.setGammaChoice?.(marketId, owner, marketId ? { sel: selection(), r, q } : null); };
+  const binding = marketBinding(ctx, state, doc, header, s => { store = s; marketId = s?.id || null; asOf.value = 'live'; watchGex(); publish(); }, title, 'Gamma');
   mode.addEventListener('change', () => { state.mode = mode.value; watchGex(); });
-  for (const [el, key] of [[weight, 'weight'], [split, 'split'], [expiry, 'expiry'], [dteWindow, 'window'], [range, 'range'], [units, 'units'], [sign, 'sign'], [carry, 'carry']] as [HTMLSelectElement, string][]) el.addEventListener('change', () => { state[key] = el.value; seen = ''; });
+  for (const [el, key] of [[weight, 'weight'], [split, 'split'], [expiry, 'expiry'], [dteWindow, 'window'], [range, 'range'], [units, 'units'], [sign, 'sign'], [carry, 'carry']] as [HTMLSelectElement, string][]) el.addEventListener('change', () => { state[key] = el.value; seen = ''; publish(); });
   asOf.addEventListener('change', () => { chainKey = ''; void loadChain(); });
   view.addEventListener('change', () => { state.view = view.value; seen = ''; heatKey = ''; });
   canvas.addEventListener('mousemove', e => { const r = canvas.getBoundingClientRect(); hover = { x: e.clientX - r.left, y: e.clientY - r.top }; if (view.value === 'heatmap') seen = ''; });
@@ -294,7 +297,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   // Keyboard shortcuts (F19.04, src/desk/shortcuts.ts; ? lists them): each one picks the next choice of a selector, as a click would.
   const unshortcut = attachShortcuts('gamma', root, { view: () => cycleValue(view), weight: () => cycleValue(weight), split: () => cycleValue(split), expiry: () => cycleValue(expiry),
     live: () => { if (asOf.value !== 'live') { asOf.value = 'live'; asOf.dispatchEvent(new Event('change')); } } }, doc);
-  return { element: root, kind: 'gamma', state: () => ({ ...state, marketId: binding.id, link: binding.link, mode: mode.value, weight: weight.value, split: split.value, expiry: expiry.value, window: dteWindow.value, range: range.value, units: units.value, sign: sign.value, carry: carry.value, view: view.value }), dispose: () => { stop(); off(); release?.(); binding.dispose(); unshortcut(); }, setMarket: binding.setMarket, retarget: binding.retarget };
+  return { element: root, kind: 'gamma', state: () => ({ ...state, marketId: binding.id, link: binding.link, mode: mode.value, weight: weight.value, split: split.value, expiry: expiry.value, window: dteWindow.value, range: range.value, units: units.value, sign: sign.value, carry: carry.value, view: view.value }), dispose: () => { stop(); off(); release?.(); ctx.setGammaChoice?.(null, owner, null); binding.dispose(); unshortcut(); }, setMarket: binding.setMarket, retarget: binding.retarget };
 }
 type HeatTile = { strike: number; price: number | null; value: number };
 type HeatBucket = { start: number; end: number; final: boolean; capturedAt: number | null; tiles: HeatTile[]; spot: number | null; ratio: number | null; partial: boolean; error: string | null };

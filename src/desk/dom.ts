@@ -7,6 +7,8 @@ import { FLAG, type Tape } from '../core/tape.mjs';
 import { sessionStart, segmentStart, tradingDate, sessionFor, sessionCalendar } from '../core/session.mjs';
 import { groupPrints } from '../core/tapeflow.mjs';
 import { formatTick } from '../core/instrument.mjs';
+import { bigTrades } from './studies';
+import { bandTickCount } from '../core/reference.mjs';
 
 export const DOM_VERSION = 2; // 2: Big Trades grouped by aggressor order id (tapeflow orderKey), treasury change in 32nds (feat/residuals-tape-dom2)
 
@@ -43,12 +45,13 @@ export class TradedSince {
 export type Bbo = { bid: number | null; ask: number | null };
 const priceText = (ticks: number, tickSize: number) => String(+(ticks * tickSize).toFixed(10));
 /** Inside spread from the BBO in ticks and price units; locked / crossed / one-sided named; mismatch when the book's own best levels differ. */
-export function spreadInfo(bbo: Bbo, tickSize: number, bookBest: Bbo = { bid: null, ask: null }) {
+export function spreadInfo(bbo: Bbo, tickSize: number, bookBest: Bbo = { bid: null, ask: null }, inst: any = null) {
   const mismatch = (bookBest.bid != null && bbo.bid != null && bookBest.bid !== bbo.bid) || (bookBest.ask != null && bbo.ask != null && bookBest.ask !== bbo.ask);
   if (bbo.bid == null || bbo.ask == null) return { ticks: null, price: null, state: bbo.bid == null && bbo.ask == null ? 'none' : 'one-sided', text: bbo.bid == null && bbo.ask == null ? '—' : 'one-sided', mismatch };
-  const ticks = bbo.ask - bbo.bid, price = +(ticks * tickSize).toFixed(10);
-  const state = ticks > 0 ? 'normal' : ticks === 0 ? 'locked' : 'crossed';
-  const text = (state === 'normal' ? '' : state + ' ') + ticks + (Math.abs(ticks) === 1 ? ' tick' : ' ticks') + ' (' + priceText(ticks, tickSize) + ')';
+  // `inst` given (F17.02): the spread in band ticks of the instrument's tick table (one band: the same); the price is the grid's.
+  const grid = bbo.ask - bbo.bid, ticks = inst ? bandTickCount({ ...inst, tickSize }, bbo.bid, bbo.ask) ?? grid : grid, price = +(grid * tickSize).toFixed(10);
+  const state = grid > 0 ? 'normal' : grid === 0 ? 'locked' : 'crossed';
+  const text = (state === 'normal' ? '' : state + ' ') + ticks + (Math.abs(ticks) === 1 ? ' tick' : ' ticks') + ' (' + priceText(grid, tickSize) + ')';
   return { ticks, price, state, text, mismatch };
 }
 
@@ -172,10 +175,11 @@ export function instrumentContext(x: { exchange: string; tape: Tape; sessionStar
     volume: x.session.volume, trades: x.session.trades, unknown: x.session.unknown, exchangeVolume: st.exchangeVolume ?? null };
 }
 export type ChangeUnit = 'ticks' | 'price' | 'percent';
-/** A row's change from a reference: ticks, price units (treasuries in 32nds) or percent of the reference price (null when the reference is ≤ 0). */
-export function changeFrom(k: number, ref: number, unit: ChangeUnit, tickSize: number, decimals: number, display = ''): string | null {
+/** A row's change from a reference: ticks (band ticks when an instrument with a tick table is given, F17.02; "?" off the band grid), price units (treasuries in 32nds) or percent of the reference price (null when the reference is ≤ 0). The last argument is the instrument's display notation (string) or the instrument itself. */
+export function changeFrom(k: number, ref: number, unit: ChangeUnit, tickSize: number, decimals: number, x: any = ''): string | null {
+  const inst = x && typeof x === 'object' ? x : null, display: string = inst ? (inst.display ?? '') : (x || '');
   const d = k - ref, sign = d > 0 ? '+' : d < 0 ? '−' : '';
-  if (unit === 'ticks') return d === 0 ? '0' : sign + Math.abs(d);
+  if (unit === 'ticks') { const n = inst ? bandTickCount({ ...inst, tickSize }, ref, k) : d; return d === 0 ? '0' : n == null ? '?' : sign + Math.abs(n); }
   // Treasuries (display 'treasury'): price units in 32nds, the instrument's own notation (DEFINITIONS #td-treasury-change): 3/64 = +0'01.5.
   if (unit === 'price' && display === 'treasury') return d === 0 ? '0' : sign + formatTick({ tickSize, display, priceDecimals: decimals }, Math.abs(d));
   if (unit === 'price') return d === 0 ? '0' : sign + (Math.abs(d) * tickSize).toFixed(decimals);

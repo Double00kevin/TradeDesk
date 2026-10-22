@@ -4,6 +4,7 @@
 import type { Drawing, DrawingType } from './types';
 import { FLAG, type Tape } from '../../core/tape.mjs';
 import type { Bar } from '../bars';
+import { bandTickCount } from '../../core/reference.mjs';
 
 export type Pt = { time: number; tick: number };
 export type Inst = { key?: string; exchange: string; symbol: string; tickSize: number; priceDecimals?: number; pointValue?: number; currency?: string };
@@ -38,8 +39,11 @@ export function rewardRisk(entry: number, stop: number, target: number, inst: In
   if (target === entry) return { error: 'target equals entry' };
   const side = target > entry ? 'long' : 'short';
   if (side === 'long' ? stop >= entry : stop <= entry) return { error: 'the stop must be ' + (side === 'long' ? 'below' : 'above') + ' the entry for a ' + side };
-  const riskTicks = Math.abs(entry - stop), rewardTicks = Math.abs(target - entry), per = inst.pointValue ? inst.tickSize * inst.pointValue : null;
-  return { side, riskTicks, rewardTicks, ratio: rewardTicks / riskTicks, risk: riskTicks * inst.tickSize, reward: rewardTicks * inst.tickSize, riskValue: per === null ? null : riskTicks * per, rewardValue: per === null ? null : rewardTicks * per };
+  // Amounts and the ratio from the price distance (engine grid units × tick size); the tick counts are band ticks (F17.02:
+  // variable tick tables count each band's own ticks; one band: the same numbers).
+  const riskGrid = Math.abs(entry - stop), rewardGrid = Math.abs(target - entry), per = inst.pointValue ? inst.tickSize * inst.pointValue : null;
+  const riskTicks = Math.abs(bandTickCount(inst, stop, entry) ?? riskGrid), rewardTicks = Math.abs(bandTickCount(inst, entry, target) ?? rewardGrid);
+  return { side, riskTicks, rewardTicks, ratio: rewardGrid / riskGrid, risk: riskGrid * inst.tickSize, reward: rewardGrid * inst.tickSize, riskValue: per === null ? null : riskGrid * per, rewardValue: per === null ? null : rewardGrid * per };
 }
 export type FirstTouch = { first: 'target' | 'stop' | 'neither' | 'both-in-bar'; time: number | null; exact: boolean };
 /**

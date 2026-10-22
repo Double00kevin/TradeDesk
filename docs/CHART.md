@@ -302,18 +302,21 @@ the calculations are the gamma panel's (core/hedging.mjs, core/gex-heatmap.mjs).
 <a id="adjusted-history"></a>
 ## Adjusted history in the main chart (chart residuals batch; `src/desk/chart/adjust.ts`)
 
-- **Continuous series** (History → Continuous series; day / week / month charts of futures): the history is the product's
-  continuous series (core/roll.mjs buildContinuous, docs/SESSIONS.md) — unadjusted, back-adjusted or ratio-adjusted — from
-  the contracts' daily rows of the same source, over TradeDesk's default roll dates on the exchange calendar, **ending at the
-  chart's contract** (an older contract's chart ends at it), up to the data clock (nothing later). Volume, trades and
-  aggressor volumes stay each contract's; ratio prices are rounded to the tick grid for drawing (the exact values: Sessions
-  panel CSV). A dashed line marks each roll with the contracts and the adjustment ("ESU6→ESZ6 +4.25"); the readout names
+- **Continuous series** (History → Continuous series; time charts with minute history and day / week / month charts of
+  futures): the history is the product's continuous series (core/roll.mjs buildContinuous, docs/SESSIONS.md) — unadjusted,
+  back-adjusted or ratio-adjusted — from the contracts' daily rows of the same source, over the chosen roll rule (History →
+  Continuous series: roll rule — TradeDesk's default date rule, the Sessions panel's date choices or its volume crossover),
+  **ending at the chart's contract** (an older contract's chart ends at it), up to the data clock (nothing later); rolls
+  before the loaded window are left out. Intraday: each contract's minute rows in its own span, adjusted by the same daily
+  roll differences / ratios (residuals batch 2). Volume, trades and aggressor volumes stay each contract's; ratio-adjusted
+  bars are drawn and read out at their exact prices (off the tick grid; calculations keep the nearest tick, stated). A dashed line marks each roll with the contracts and the adjustment ("ESU6→ESZ6 +4.25"); the readout names
   the series. Refused (no common bar, the contract not in the chain) → the contract's own history, said in the readout.
-  Intraday charts always show the actual contract; tape, depth and footprint are always the actual contract's.
+  Tape, depth and footprint are always the actual contract's.
 - **Corporate actions** (History → Corporate actions; US stocks / ETFs): the Sessions panel's table applied to the history
   rows — splits by default (prices ÷ ratio, volume × ratio before the ex-date), dividends when chosen (× (1 − D ÷ previous
   close)), via core/corporate-actions.mjs adjustBars' factors, also to each row's VWAP and per-price profile. Only actions with
   an ex-date on or before the data clock's trade date apply (replay: a later split has not happened yet). The rows are kept,
   so editing the table re-adjusts within a second without a new request; the readout names the actions. Prices are placed on
-  the tick grid. Symbol changes are not joined in the chart (they need the other symbol's history: Sessions panel).
+  the tick grid. Symbol changes and mergers into the stock (residuals batch 2, [DEFINITIONS](DEFINITIONS.md#merger)) join the
+  older symbols' rows of the same window, effective by the data clock.
 

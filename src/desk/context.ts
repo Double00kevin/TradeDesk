@@ -37,10 +37,29 @@ export class DeskContext {
   inspectors = new Map<string, Set<(info: any) => void>>(); lastInspection = new Map<string, any>();
   joinInspect(group: string, fn: (info: any) => void) {
     let set = this.inspectors.get(group); if (!set) this.inspectors.set(group, set = new Set()); set.add(fn);
+    // Nothing inspected in the group yet (e.g. an Inspector opened from the panel menu while the group's chart is in a
+    // background tab): it starts on a chart's newest bar (F07.04) — asked of the group's charts, the first that has bars.
+    if (!this.lastInspection.has(group)) for (const p of this.inspectProviders.get(group) || []) { let info = null; try { info = p(); } catch { /* chart closing */ } if (info) { this.lastInspection.set(group, info); break; } }
     if (this.lastInspection.has(group)) fn(this.lastInspection.get(group));
     return () => { set!.delete(fn); };
   }
+  /** Charts able to give their newest bar's inspection, per inspection channel (a link group or 'chart:<id>'). */
+  inspectProviders = new Map<string, Set<() => any>>();
+  provideInspect(group: string, fn: () => any) {
+    let set = this.inspectProviders.get(group); if (!set) this.inspectProviders.set(group, set = new Set()); set.add(fn);
+    return () => { set!.delete(fn); };
+  }
   setInspect(group: string, info: any) { if (info) this.lastInspection.set(group, info); for (const fn of this.inspectors.get(group) || []) fn(info); }
+  /**
+   * Chain selection and carry a gamma panel shows for a market (docs/CHART.md#options-on-chart): the chart's hedging column
+   * and E28 overlay follow them. The most recently set panel wins; its entry is removed when it closes or shows another market.
+   */
+  gammaChoices = new Map<string, { owner: string; sel: any; r: number; q: number }>();
+  setGammaChoice(market: string | null, owner: string, choice: { sel: any; r: number; q: number } | null) {
+    for (const [m, c] of this.gammaChoices) if (c.owner === owner && (m !== market || !choice)) this.gammaChoices.delete(m);
+    if (market && choice) this.gammaChoices.set(market, { owner, ...choice });
+  }
+  gammaChoice(market: string | null) { const c = market ? this.gammaChoices.get(market) : null; return c ? { sel: c.sel, r: c.r, q: c.q } : null; }
   constructor(public conn: Connection, public stores: Stores) {}
   /** Opens a panel next to the active one (set by the workspace). */
   openPanel?: (kind: string, state: any) => void;
