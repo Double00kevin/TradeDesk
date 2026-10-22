@@ -8,6 +8,8 @@ Data: *rec 2026-10-12* = replay of the 12-instrument recording (default target 1
 
 ## Automated checks
 
+Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite charts` (after the base checks, through the desk's real UI); `node scripts/acceptance/run.mjs --print-expected charts` prints the expected values its remaining manual steps need.
+
 | Check | Script | What is compared (expected side from `scripts/acceptance/lib/recording.mjs` + `expect.mjs`, never desk code) |
 |---|---|---|
 | `RP-CLOCK` | run.mjs | every replay market in the browser is at the seek target (store replay position clock = target) |
@@ -25,6 +27,39 @@ Data: *rec 2026-10-12* = replay of the 12-instrument recording (default target 1
 | `TAPE-NEWEST` | run.mjs | Time & Sales drew the newest tape row; last price = the last recorded print |
 | `WS-POPOUT` | run.mjs | three panels popped out keep drawing in their own windows; returned to the main window they draw again |
 | `HARNESS-RESTORE` | run.mjs | after the run the desk's watch list and saved replays equal those before it (harness integrity, not a PROJECT row) |
+| `A11Y-NAMES` | run.mjs --suite charts | chart / DOM / Time & Sales regions are named "<symbol> · <what> — <KEY>, replay <group>, data ready"; the plot's name gives bar type, style and bar count; the keyboard bar cursor (Shift+End, Shift+←) reads the newest bars' OHLC, volume and delta = independent 5 m bars |
+| `CH-LIBPIN` | run.mjs --suite charts | chart library pinned at lightweight-charts 5.2.0 in package.json and package-lock (no automatic version change; F03 stays a recorded decision) |
+| `CH-RANGE` | run.mjs --suite charts | 8R range bars (Bar type menu, Fit all, Export → Visible bars as CSV): start, OHLC, volume, trades of every exported bar = independent range bars |
+| `CH-RENKO` | run.mjs --suite charts | 4Rk Renko bricks (CSV): brick open / close levels, volume, trades (empty bricks: no prices, 0 volume) = independent bricks; the forming brick's close is its open (docs/CHART.md#bars) |
+| `CH-VOLBAR` | run.mjs --suite charts | 8/4VB vol bars (CSV): start, OHLC, volume, trades = independent target / reversal bars |
+| `CH-PNF` | run.mjs --suite charts | 4x3PF point-and-figure columns (CSV): start, box-edge OHLC, volume, trades = independent columns |
+| `CH-PRECISION` | run.mjs --suite charts | History → Tick data only: no shaded history band, every exported bar from the tape = independent 5 m bars; tape bars identical in minute mode; minute history (when present) inside the band |
+| `CH-SERIES` | run.mjs --suite charts | Chart style line / candles / bars / body / hidden, colour by delta, width by volume: statistics grid, CVD pane and readout identical in every mode; each mode draws a different image |
+| `CH-MARKERS` | run.mjs --suite charts | paused replay: readout bar state and countdown = bar end − replay clock, unchanged 3 s later; price line = last print; prev-close readout (tape-only: "not loaded") |
+| `CH-HOVER` | run.mjs --suite charts | the 11:55 bar (3 min before the target) through the keyboard bar cursor and the pointer: OHLC, volume, buy / sell / no side, delta, trades, orders, duration, as-of, largest print, session VWAP = independent; tooltip text matches |
+| `DRAW-TYPES` | run.mjs --suite charts | each of the 14 drawing tools placed with the pointer: anchors on bar starts and whole ticks; Fibonacci / projection / fan / channel levels from the anchors; Ctrl+Z / Ctrl+Y exact; ↑ / Shift+↑ / → nudges; delete all and undo |
+| `DRAW-BOX` | run.mjs --suite charts | volume-profile box over 11:00–11:50 (58 → 8 min before the target): total, POC and every row = the recording's trades in the box |
+| `DRAW-STYLE` | run.mjs --suite charts | drawing dialog: colour / width saved as a named style, applied to another drawing (values copied); the style deleted again |
+| `DRAW-COPY` | run.mjs --suite charts | 3 drawings copied ESZ6 → ESZ6 (identical, new ids); to another instrument: the keep-prices question (declined: nothing; accepted: same prices); export file (format, version, prices) and import (replace) identical |
+| `DRAW-RR` | run.mjs --suite charts | reward / risk drawing: side, risk / reward ticks, ratio, which of target / stop traded first and when = the recording's prints after the entry bar |
+| `CH-CROSSHAIR` | run.mjs --suite charts | link group (link chip): hovering one ESZ6 chart draws the linked time and price on the other ESZ6 chart, time only on another instrument; the group Inspector follows the hovered bar; Alt-drag zoom fills the plot with the box's bars and prices |
+| `CH-HTF` | run.mjs --suite charts | HTF 30 m vertical, newest 3, prior extended (Studies dialog): settings saved; the HTF candle of hovered bars = independent 30 m bars |
+| `STUDY-INSTANCES` | run.mjs --suite charts | two VWAP instances (menu) renamed, one hidden, reordered, a moving average moved to a lower pane (Studies dialog): saved as set, both = session VWAP, in the workspace file, one off leaves the other unchanged |
+| `STUDY-INPUTS` | run.mjs --suite charts | moving average of volume (lower pane) and of the session VWAP study's output = independent SMA of those inputs |
+| `STUDY-REGISTER` | run.mjs --suite charts | SMA 20, RSI 14, Bollinger 20/2, Donchian 20, Williams %R 14, Momentum 10, ROC 10: newest values = independent formulas (docs/STUDIES.md, TA-Lib definitions) |
+| `STUDY-VWAP` | run.mjs --suite charts | session VWAP (menu) and anchored VWAP from 09:00 (toolbar tool, click the bar): value and ±1σ at the 11:55 bar = Σp·v ÷ Σv and the volume-weighted σ |
+| `STUDY-DEEPDELTA` | run.mjs --suite charts | Deep Delta four size ranges, volume and aggregated-order units: newest bar per range (delta, unknown) = the bar's prints filtered by size |
+| `STUDY-CONTEXT` | run.mjs --suite charts | Swing Point 3/3 confirmed high / low, Speed of Tape 60 s prints / contracts per second at the newest bars = independent; Gap Detector unknown without a prior session |
+| `STUDY-OWN` | run.mjs --suite charts | TD Effort (effort, z, direction), TD Pace & Pressure (r, P at the bar's last evaluated second) and TD ORP opening range at the newest bars = DEFINITIONS F08.06 / F08.07 from the prints |
+| `FP-GROUP` | run.mjs --suite charts | footprint 4-tick rows with size filter ≥ 10 (prints, then aggressive orders; chart Settings): every visible bar's cells and shown / total disclosure = raw prints; unfiltered rows conserve volume |
+| `FP-IMBALANCE` | run.mjs --suite charts | imbalances ratio 3, minimum 5, diagonal, stacked 3 over 11:00–11:50: buy / sell rows and stacked runs per bar = independent rule |
+| `PROF-KINDS` | run.mjs --suite charts | VP-LAY composite (fixed column) and visible-range profile: POC, VAH, VAL (and total) = the recording's trades |
+| `PROF-LEVELS` | run.mjs --suite charts | Profile levels developing POC / VAH / VAL at 10:00 (118 min before the target) and at the newest bar = the session's trades so far |
+| `TPO-IB` | run.mjs --suite charts | RTH TPO (30 min) with its IB (2 periods) and the Initial Balance study (RTH 60): TPO prices, count, periods, VA (POC when untied), IB high / low = the recording |
+| `STATS-COT` | run.mjs --suite charts | statistics grid COT H / L and COT % H / L, from the first and from the last print at the extreme: every visible bar = raw prints |
+| `RESET-SEGMENTS` | run.mjs --suite charts | Session reset RTH split and custom 09:00–11:00: the grid's session volume / delta restart at each segment = bars summed by segment |
+| `ALERT-DRAWING` | run.mjs --suite charts | horizontal line → Alert… (crosses, re-arm 0, once, replay opt-in), replay played at 60×: fires once, at the first crossing print (time, price) of the recording, REPLAY-marked, with its toast |
+| `CHARTS-RESTORE` | run.mjs --suite charts | after the chart suite: none of its panels, alert rules or styles left; the replay back at the target (harness integrity, not a PROJECT row) |
 | `BUD-FRAME` | budgets.mjs | frame time per visible window p95 ≤ 16.7 ms, p99 ≤ 33 ms; long tasks > 200 ms ≤ 1 per 10 min (12/6/3 workload) |
 | `BUD-INPUT` | budgets.mjs | input latency (key / pointer → next painted frame, Event Timing API) p95 ≤ 50 ms, p99 ≤ 100 ms |
 | `BUD-DATALAT` | budgets.mjs | live data latency (print receive time → a completed panel draw holding it) p95 ≤ 250 ms, p99 ≤ 500 ms |
@@ -45,35 +80,35 @@ Data: *rec 2026-10-12* = replay of the 12-instrument recording (default target 1
 |---|---|---|---|---|---|
 | F06.01 | Second … monthly bars; history window | rec 2026-10-12 | `CH-TIMEBARS` | 1D / 1W / 1Mo on ESZ6 at 11:58: day bar OHLCV = recording; history window menu changes days loaded. | Bars equal independent values; empty periods have no bar. |
 | F06.02 | Trade-count, volume, absolute-delta bars | rec 2026-10-12 | `CH-TICKBARS` `CH-VOLBARS` | Delta bars 500: readout overshoot shown; "no side" note when sides are absent. | No trade split; volumes sum to the tape. |
-| F06.03 | Range, Renko, Vol Bars, P&F | rec 2026-10-12 | — | Range 8, Renko 4, 8/4VB, 4x3PF on ESZ6: one bar of each re-derived from the recording. | OHLC / rows equal the rules in docs/CHART.md#bars. |
-| F06.04 | Tick vs minute history precision | rec 2026-10-12, live RTH | — | Switch history precision minute ↔ tick-only; shaded band and readout source change. | Band and source shown; tape bars unchanged. |
-| F06.05 | Series modes, delta colour, volume width | rec 2026-10-12 | — | Cycle line / candle / OHLC / body / hidden + colour by delta + volume width. | Studies identical across modes; drawn as named. |
-| F06.06 | Price line, countdown, prev-close change, session markers | rec 2026-10-12 | — | Paused replay: countdown fixed; previous-close change vs Friday close. | Values equal the recording / history. |
+| F06.03 | Range, Renko, Vol Bars, P&F | rec 2026-10-12 | `CH-RANGE` `CH-RENKO` `CH-VOLBAR` `CH-PNF` | Automated; look at screens/charts-ch-*.png: Renko empty bricks drawn, P&F as columns. | OHLC / rows equal the rules in docs/CHART.md#bars. |
+| F06.04 | Tick vs minute history precision | rec 2026-10-12, live RTH | `CH-PRECISION` | Live RTH chart: minute history before the tape shaded and labelled "minute history"; hover a band bar: source minute history. | Band and source shown; tape bars unchanged. |
+| F06.05 | Series modes, delta colour, volume width | rec 2026-10-12 | `CH-SERIES` | Look at screens/charts-series-1…7.png: each mode drawn as named; delta colours up / down / neutral. | Studies identical across modes; drawn as named. |
+| F06.06 | Price line, countdown, prev-close change, session markers | rec 2026-10-12 | `CH-MARKERS` | Minute-history chart: "vs prev close" = Friday close (--print-expected charts); session break at 17:00. | Values equal the recording / history. |
 | F06.07 | Pan, scale, fit, return-to-latest, follow | rec 2026-10-12 | `BUD-INPUT` | Drag / wheel / PgUp / End / F fit on a chart; other charts unchanged. | Navigation local to the chart; input latency in budget. |
-| F07.01 | Drawing types | rec 2026-10-12 | — | Draw each type once; Ctrl+Z / Ctrl+Y; keyboard nudge. | Anchors on bars and whole ticks; undo exact. |
-| F07.02 | Box profile, drawing styles | rec 2026-10-12 | — | Box profile 11:00–11:50 total / POC vs recording; save and apply a style. | Box totals equal the recording. |
-| F07.03 | Copy drawings, annotation files | rec 2026-10-12 | — | Copy 3 drawings ESZ6 → ESZ6 → NQZ6 (keep-prices question); export / import. | Identical drawings; another instrument asks first. |
-| F07.04 | Crosshairs, zoom selection, detached readout | rec 2026-10-12 | — | Linked crosshair on two ESZ6 charts; zoom box; Inspector follows hover. | Linked line only on same instrument. |
-| F07.05 | Hover OHLCV, study values, execution detail | rec 2026-10-12 | `CH-TIMEBARS` | Hover the 11:55 bar: readout / Inspector values vs recording. | Hover values equal the statistics grid and recording. |
-| F07.06 | HTF overlay, highlighting, extend prior values | rec 2026-10-12 | — | HTF 30 m vertical, newest 3, prior values extended on a wide chart. | HTF OHLC equal 30 m bars. |
-| F07.07 | Reward / risk measurement | rec 2026-10-12 | — | Long R:R drawing: stop / target first-touch times vs recording. | Touch times equal the recording. |
-| F08.01 | Study instances | rec 2026-10-12 | — | Add two VWAP instances, rename, hide, reorder, move to lower pane. | Each instance independent; saved with workspace. |
-| F08.02 | Study inputs | rec 2026-10-12 | — | SMA on volume and on another study; MBO input on a replay chart. | Values follow the chosen input. |
-| F08.03 | MA family and conventional studies | rec 2026-10-12 | — | Add 5 register studies; compare last values with the TA-Lib reference script. | Within the documented tolerance. |
-| F08.04 | Rolling / session / anchored VWAP | rec 2026-10-12 | `DOM-VWAP` | Chart session VWAP and anchored VWAP from 09:00: values at 11:55. | Session VWAP = Σp·v ÷ Σv. |
-| F08.05 | Classic / filtered delta | rec 2026-10-12 | `CH-CVD` | Deep Delta four size ranges on 5 m: last bar values vs recording. | Classic CVD = session delta; filtered by size. |
-| F08.06 | TD Pace & Pressure | rec 2026-10-12 | — | Add TD Pace & Pressure; one bar re-derived per docs/DEFINITIONS.md. | Matches the definition's pass example. |
-| F08.07 | TD Effort, Wall, opening-range projection | rec 2026-10-12 | — | TD Effort zones and TD Opening Range Projections at 11:58 vs definitions. | Matches definitions' pass examples. |
-| F08.08 | Study / drawing alert conditions | rec 2026-10-12 | — | Price-cross alert on a drawing during replay play: toast, sound, log entry. | Fires once at the crossing print. |
-| F08.09 | Session / gap / swing / speed studies | rec 2026-10-12 | — | Add Gap Detector, Swing Point (TD), Speed of Tape: values at 11:58. | Match the register definitions. |
+| F07.01 | Drawing types | rec 2026-10-12 | `DRAW-TYPES` | Automated; look at screens/charts-drawings.png (each type drawn as named); drag one handle moves one point. | Anchors on bars and whole ticks; undo exact. |
+| F07.02 | Box profile, drawing styles | rec 2026-10-12 | `DRAW-BOX` `DRAW-STYLE` | Automated (box 11:00–11:50 and a saved / applied style); nothing manual. | Box totals equal the recording. |
+| F07.03 | Copy drawings, annotation files | rec 2026-10-12 | `DRAW-COPY` | Paste ESZ6 drawings on another ES contract (needs one): roll question back / ratio / same. | Identical drawings; another instrument asks first. |
+| F07.04 | Crosshairs, zoom selection, detached readout | rec 2026-10-12 | `CH-CROSSHAIR` | Automated; look: the linked line on the other chart, Escape cancels a zoom box in progress. | Linked line only on same instrument. |
+| F07.05 | Hover OHLCV, study values, execution detail | rec 2026-10-12 | `CH-TIMEBARS` `CH-HOVER` | Automated (11:55 bar); nothing manual. | Hover values equal the statistics grid and recording. |
+| F07.06 | HTF overlay, highlighting, extend prior values | rec 2026-10-12 | `CH-HTF` | Look at screens/charts-htf.png: vertical HTF 30 m, newest 3, prior values extended. | HTF OHLC equal 30 m bars. |
+| F07.07 | Reward / risk measurement | rec 2026-10-12 | `DRAW-RR` | Automated (first touch vs recording); nothing manual. | Touch times equal the recording. |
+| F08.01 | Study instances | rec 2026-10-12 | `STUDY-INSTANCES` | Automated; reload the desk once: the instances come back named, hidden and ordered. | Each instance independent; saved with workspace. |
+| F08.02 | Study inputs | rec 2026-10-12 | `STUDY-INPUTS` | Replay chart: SMA input "MBO-derived: icebergs" shows values or the stated reason (needs MBO signals). | Values follow the chosen input. |
+| F08.03 | MA family and conventional studies | rec 2026-10-12 | `STUDY-REGISTER` | Automated (7 studies vs independent formulas); nothing manual. | Within the documented tolerance. |
+| F08.04 | Rolling / session / anchored VWAP | rec 2026-10-12 | `DOM-VWAP` `STUDY-VWAP` | Rolling VWAP 30 min on the chart: value at 11:55 vs the readout of --print-expected (optional). | Session VWAP = Σp·v ÷ Σv. |
+| F08.05 | Classic / filtered delta | rec 2026-10-12 | `CH-CVD` `STUDY-DEEPDELTA` | Automated (four ranges, two units); nothing manual. | Classic CVD = session delta; filtered by size. |
+| F08.06 | TD Pace & Pressure | rec 2026-10-12 | `STUDY-OWN` | Live RTH: acceleration / slowdown / exhaustion marks vs the definition (intensity needs the 30-min baseline). | Matches the definition's pass example. |
+| F08.07 | TD Effort, Wall, opening-range projection | rec 2026-10-12 | `STUDY-OWN` | TD ORP projections with ≥ 20 sessions of history on a minute-history chart; TD Wall: see F13.05. | Matches definitions' pass examples. |
+| F08.08 | Study / drawing alert conditions | rec 2026-10-12 | `ALERT-DRAWING` | Hear the chime once when ALERT-DRAWING fires (sound); a study alert (RSI crosses 50) likewise. | Fires once at the crossing print. |
+| F08.09 | Session / gap / swing / speed studies | rec 2026-10-12 | `STUDY-CONTEXT` | Gap Detector on a minute-history chart: gap = --print-expected charts F08_09 values. | Match the register definitions. |
 | F09.01 | Footprint modes and displays | rec 2026-10-12 | `CH-FOOTPRINT` | Cycle bid/ask, volume, delta, delta + volume; boxes ↔ histograms. | Cells equal the recording in every mode. |
-| F09.02 | Grouping, size filters, formats, colours | rec 2026-10-12 | — | Footprint 4-tick grouping and size filter ≥ 10: one bar vs recording. | Grouped / filtered totals equal raw; disclosed. |
-| F09.03 | Imbalance / dominant highlights | rec 2026-10-12 | — | Ratio 3, min 5 on 11:00–11:50: marks vs independent imbalances. | Marks at exactly those rows. |
-| F09.04 | Profile kinds and scopes | rec 2026-10-12 | `CH-PROFILE` | VP-LAY composite and visible-range profiles: total / POC vs recording. | POC / VA per the desk definition. |
-| F09.05 | POC, developing POC, VA, nodes, values | rec 2026-10-12 | `CH-PROFILE` | Developing POC at 10:00 and naked POC touch time vs recording. | Equal to independent values. |
-| F09.06 | TPO, splitting, filters, IB | rec 2026-10-12 | `CH-TPO` | RTH TPO + IB 60 m: IB high / low vs recording. | TPO counts and VA equal; IB equal. |
-| F09.07 | Bar statistics, COT | rec 2026-10-12 | `CH-TIMEBARS` | Grid rows COT H / L and COT % on 3 bars vs recording. | Every grid value equals raw. |
-| F09.08 | Overlays honour exchange time / ETH-RTH reset | rec 2026-10-12 | — | RTH split: session rows restart 08:30; custom window 09:00–11:00. | Segments start at the reset times. |
+| F09.02 | Grouping, size filters, formats, colours | rec 2026-10-12 | `FP-GROUP` | Look: numbers compact / full and colour choices drawn (chart Settings). | Grouped / filtered totals equal raw; disclosed. |
+| F09.03 | Imbalance / dominant highlights | rec 2026-10-12 | `FP-IMBALANCE` | Look: Highlight → dominant side marks the larger side per row. | Marks at exactly those rows. |
+| F09.04 | Profile kinds and scopes | rec 2026-10-12 | `CH-PROFILE` `PROF-KINDS` | Composite of earlier sessions on a minute-history chart: drawn and labelled with its sessions. | POC / VA per the desk definition. |
+| F09.05 | POC, developing POC, VA, nodes, values | rec 2026-10-12 | `CH-PROFILE` `PROF-LEVELS` | Minute-history chart: naked POC of the prior session and its touch time = --print-expected charts. | Equal to independent values. |
+| F09.06 | TPO, splitting, filters, IB | rec 2026-10-12 | `CH-TPO` `TPO-IB` | Look: TPO split layout and letters / blocks drawn. | TPO counts and VA equal; IB equal. |
+| F09.07 | Bar statistics, COT | rec 2026-10-12 | `CH-TIMEBARS` `STATS-COT` | Automated (COT and COT % both anchors); nothing manual. | Every grid value equals raw. |
+| F09.08 | Overlays honour exchange time / ETH-RTH reset | rec 2026-10-12 | `RESET-SEGMENTS` | Look: VWAP and CVD restart at the RTH split (session breaks drawn). | Segments start at the reset times. |
 | F10.01 | Time & Sales | rec 2026-10-12, live RTH | `RP-TAPE` `TAPE-NEWEST` `BUD-DATALAT` | Live: prints show BUY / SELL and order ids; filter by size. | Rows equal the recording; metadata shown. |
 | F10.02 | Bubbles modes and filters | rec 2026-10-12 | — | Bubbles volume / delta / split, size filter 20: count vs prints ≥ 20. | Bubble count equals qualifying prints. |
 | F10.03 | Large-trade thresholds and styling | rec 2026-10-12 | — | Adaptive threshold on: shown threshold vs the trailing rule. | Threshold per docs/TAPE.md. |
@@ -160,10 +195,10 @@ Data: *rec 2026-10-12* = replay of the 12-instrument recording (default target 1
 | E32 | Option volume pane | Schwab, live RTH | — | See F14.07. | Per F14.07. |
 | E33 | Option summary (classic) | Schwab, live RTH | — | See F14.07. | Per F14.07. |
 | F01 instrument-aware precision | Exact ticks / fractions | live RTH | `RP-TAPE` | ZN and 6J prices in DOM / tape / chart axis without rounding. | Prices exact on the tick grid. |
-| F02 accessible chart identity | Accessible names | none | — | Screen-reader names of panels name instrument and source state. | Names present and current. |
-| F03 chart-library patch evaluation | Engineering backlog | none | — | Not an end-user check: UNRESOLVED, decided outside acceptance. | Recorded decision. |
+| F02 accessible chart identity | Accessible names | none | `A11Y-NAMES` | Narrator on: Tab into a chart, Shift+← / → read bars aloud; panel names read with instrument and state. | Names present and current. |
+| F03 chart-library patch evaluation | Engineering backlog | none | `CH-LIBPIN` | Not an end-user check: 5.2.0 → 5.2.1 stays UNRESOLVED (decided outside acceptance). | Recorded decision; no automatic version change. |
 | F04 chart workflow | Chart workflow (F06–F19) | rec 2026-10-12 | `CH-TIMEBARS` | Covered by F06–F19 rows. | All F06–F19 rows pass. |
-| F05 flow/options exploration | Flow / options (F09–F15, E rows) | rec 2026-10-12, Schwab | — | Covered by F09–F15 and E rows. | Those rows pass. |
+| F05 flow/options exploration | Flow / options (F09–F15, E rows) | rec 2026-10-12, Schwab | `CH-FOOTPRINT` `FP-GROUP` `FP-IMBALANCE` `CH-PROFILE` `PROF-KINDS` `PROF-LEVELS` `TPO-IB` `STATS-COT` `RESET-SEGMENTS` | Covered by F09–F15 and E rows (their manual steps). | Those rows pass. |
 | Watchlist and confluence | Watchlist, roll warning, confluence | live RTH | — | Watchlist with 12 instruments; roll warning ≤ 8 days; Confluence Identifier. | Values current; warning shown. |
 | Scanner | Scanner | live RTH | — | Scanner sort by volume; contract / capability columns. | Sorted values equal stats. |
 | Correlation viewer | Correlation viewer | rec 2026-10-12 | — | Correlation of ES / NQ over 30 min, scale selector. | Coefficient equals independent calculation. |
