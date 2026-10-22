@@ -28,6 +28,7 @@ const inflateRawInfo = (input) => new Promise((resolve, reject) => inflateRaw(in
 const FLUSH_MARK = Buffer.from([0, 0, 0xff, 0xff]);
 const PROBE = 64 * 1024; // compressed bytes decoded from a candidate to confirm decoding can start there
 const PREFIX_READ = 4 << 20; // bytes per read of the prefix a resume hashes for the read trace (segmentFromIndex)
+const RESUME_READ = 1 << 20, RESUME_CHUNK = 1 << 18; // a resume's reads and inflate output chunks after its restart point (segmentFromIndex)
 const safe = key => key.replace(/[^A-Za-z0-9._-]/g, '_');
 
 /** The derived root for a recording root, or null when the root is not a desk store (<runtime>/live-store). */
@@ -154,14 +155,17 @@ export async function* segmentFromIndex(file, index, skip, batch = 4096, tap = n
   // 1. raw deflate from the point to the end of its member (the 8-byte trailer is read for the trace, not decoded)
   let fed = 0;
   const limit = new Transform({ transform(c, _e, done) { tap?.data(c); const n = Math.max(0, Math.min(c.length, deflateEnd - at - fed)); fed += c.length; done(null, n ? c.subarray(0, n) : undefined); } });
-  const first = createReadStream(file, { start: at, end: memberEnd - 1 }), inflate = createInflateRaw({ finishFlush: constants.Z_SYNC_FLUSH });
+  // (1 MiB reads and 256 KiB inflate output chunks: with the defaults, 64 KiB / 16 KiB, a resume's first batch — the lines
+  // from the restart point to the position, then a batch — was ~100 dependent steps, each an event-loop iteration, which
+  // the desk's first minutes after a start made seconds; perf/reopen-desk2. The same bytes and lines.)
+  const first = createReadStream(file, { start: at, end: memberEnd - 1, highWaterMark: RESUME_READ }), inflate = createInflateRaw({ finishFlush: constants.Z_SYNC_FLUSH, chunkSize: RESUME_CHUNK });
   first.on('error', e => inflate.destroy(e)); limit.on('error', e => inflate.destroy(e));
   first.pipe(limit).pipe(inflate);
   inflate.on('close', () => first.destroy()); // a reader that stops early still closes the file (Windows keeps open files locked)
   for await (const chunk of inflate) { take(chunk); if (out.length >= batch) { yield out; out = []; } }
   // 2. any later members, whole
   if (memberEnd < size) {
-    const second = createReadStream(file, { start: memberEnd }), gunzip = createGunzip({ finishFlush: constants.Z_SYNC_FLUSH });
+    const second = createReadStream(file, { start: memberEnd, highWaterMark: RESUME_READ }), gunzip = createGunzip({ finishFlush: constants.Z_SYNC_FLUSH, chunkSize: RESUME_CHUNK });
     second.on('error', e => gunzip.destroy(e));
     if (tap) second.on('data', c => tap.data(c));
     second.pipe(gunzip);

@@ -204,3 +204,68 @@ test('the launcher gives the hub one threadpool thread per logical CPU (4 to 16)
   } finally { await rm(deskDir, { recursive: true, force: true }); }
   assert.match(startupLine({ execArgv: [], heapLimit: 2 ** 31, total: 2 ** 34, supervised: true, version: 'v22', threadpool: '16' }), /; threadpool 16 threads$/);
 });
+
+test('a replay session opens in a few event-loop iterations: the coverage walks run beside the readers (not one instrument after another after them); same coverage; the open records what it waited on', async () => {
+  const { recordLines, trade } = await import('./helpers/replay-fixtures.mjs');
+  const { rangeCoverage } = await import('../server/desk/recorder.mjs');
+  const keys = Array.from({ length: 12 }, (_, i) => 'CME:K' + String.fromCharCode(65 + i) + 'Z6');
+  const runtime = await temp(), store = join(runtime, 'live-store');
+  // Long event-loop iterations (as on the desk in the first minutes after a start): 5 ms of other work in each.
+  let iters = 0, stop = false;
+  const hog = (async () => { while (!stop) { const t = performance.now(); while (performance.now() - t < 5); iters++; await immediate(); } })();
+  try {
+    const lines = [];
+    for (let h = 0; h < 6; h++) for (const [i, k] of keys.entries()) for (let n = 0; n < 50; n++) { const t = H13 + h * HOUR + n * 60e6 + i; lines.push([t, ['T', k, 'U', t, 6000, 1, 'B', '', '', '', t, 0, 0, 0]]); }
+    lines.sort((a, b) => a[0] - b[0]);
+    await recordLines(store, lines);
+    const d = deskFor(runtime), r = { opts: { source: 'sim', keys, fromUs: H13 + 3, toUs: H13 + 6 * HOUR - 1 } };
+    const i0 = iters, s = await d.openReplaySession(r, 1, null), used = iters - i0;
+    try {
+      // Before: the twelve walks ran one after another after the readers' first batches (~130 iterations here; at ~60 ms an
+      // iteration that is the desk's 8 s open). Now they run together with the readers.
+      assert.ok(used <= 40, 'session open took ' + used + ' event-loop iterations');
+      for (const k of keys) assert.deepEqual(s.coverage[k], await rangeCoverage(store, 'sim', k, r.opts.fromUs, r.opts.toUs), k + ': same coverage');
+      const w = r.readersOpen;
+      assert.ok(w && Number.isFinite(w.ms) && keys.every(k => Number.isFinite(w.readers[k]?.firstMs) && w.coverage[k]?.prefetched === true), JSON.stringify(w));
+      for (const f of ['loop', 'pool', 'gc', 'turns', 'busy']) assert.ok(w[f] && typeof w[f] === 'object', f);
+    } finally { s.close(); }
+  } finally { stop = true; await hog; await rm(runtime, { recursive: true, force: true }); }
+});
+
+test('a reopen and a keyframe seek report the readers\' open (budgets.lastOpen.phases.readers, lastRebuild.ms.readers)', async () => {
+  const runtime = await temp(), store = join(runtime, 'live-store');
+  try {
+    const { endUs } = await recordSimulated(store);
+    const d = deskFor(runtime), fromUs = H13 + 3, toUs = H13 + 3 * HOUR - 1;
+    const o = await d.openReplay({ source: 'sim', keys: [A, B], fromUs, toUs }), r = d.replays.get(o.group);
+    await d.controlReplay({ id: o.id, action: 'seek', value: endUs - 5 * MIN });
+    await d.controlReplay({ id: o.id, action: 'pause' });
+    await d.writeDurableCheckpoint(r); await d.saveReplays(); while (r.keyframeBusy) await r.keyframeWrite; await d.segmentIndexing;
+    const group = r.group; await shutdown(d);
+    const x = deskFor(runtime), re = await x.reopenSaved(group), rr = x.replays.get(re.group);
+    const ph = rr.lastOpen.phases;
+    assert.equal(re.checkpoint, 'used');
+    assert.ok(Number.isFinite(ph.build) && ph.readers && [A, B].every(k => ph.readers.readers[k] && ph.readers.coverage[k]), JSON.stringify(ph));
+    assert.ok([A, B].every(k => ph.readers.readers[k].indexed === 1), 'resumed through the seek index: ' + JSON.stringify(ph.readers.readers));
+    // A second replay of the range seeks there: through the keyframe at that position.
+    const o2 = await x.openReplay({ source: 'sim', keys: [A, B], fromUs, toUs }), r2 = x.replays.get(o2.group);
+    await x.controlReplay({ id: o2.id, action: 'seek', value: endUs - 5 * MIN });
+    assert.equal(r2.lastSeek.kind, 'keyframe');
+    assert.ok(r2.lastRebuild.ms.readers?.readers?.[A], JSON.stringify(r2.lastRebuild.ms));
+    await shutdown(x);
+  } finally { await rm(runtime, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+});
+
+test('a parallel seek reports the open at its target (lastRebuild.parallel.phases.readers)', async () => {
+  const runtime = await temp(), store = join(runtime, 'live-store');
+  try {
+    const { endUs } = await recordSimulated(store);
+    const d = deskFor(runtime); d.settings.replayKeyframes = false; d.parallelMinLinesOverride = 0; d.replayWorkers = 2;
+    const o = await d.openReplay({ source: 'sim', keys: [A, B], fromUs: H13, toUs: endUs + MIN }), r = d.replays.get(o.group);
+    await d.controlReplay({ id: o.id, action: 'seek', value: endUs - 5 * MIN });
+    const p = r.lastRebuild?.parallel;
+    assert.ok(p && Number.isFinite(p.phases.open), 'served in workers: ' + JSON.stringify(r.lastRebuild));
+    assert.ok([A, B].every(k => Number.isFinite(p.phases.readers?.readers?.[k]?.firstMs)), JSON.stringify(p.phases));
+    await shutdown(d);
+  } finally { await rm(runtime, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+});

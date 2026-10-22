@@ -4,7 +4,7 @@
 // set-aside), whose desk/ and live-store-derived/ folders were then copied to <snapshot> (restored before every run, so
 // every run reopens the same two saved replays from the same files):
 //
-//   node scripts/bench/reopen-at-start.mjs <runtime> <snapshot> [--unindexed-days N] [--backfill SCALE] [--delay MS] [--only exact|cold|none] [--kf]
+//   node scripts/bench/reopen-at-start.mjs <runtime> <snapshot> [--unindexed-days N] [--backfill SCALE] [--delay MS] [--only exact|cold|none] [--kf] [--hog MS]
 //
 // --unindexed-days N: N recent recording days (inside the start-up recovery scan's 7 days) holding the busy day's segments
 //   with no hour index — what a desk stopped without closing its recorder leaves — so the scan has a full day's reading to
@@ -42,6 +42,9 @@ for (let k = 1; k <= unindexed; k++) {
 }
 const pool = [], loop = monitorEventLoopDelay({ resolution: 10 });
 const poolTimer = setInterval(() => { const t = performance.now(); void access(runtime).then(() => pool.push(performance.now() - t)); }, 50);
+/** The readers' open record (open-watch.mjs) in brief: slowest reader, slowest coverage walk, the loop, GC, turns. */
+const brief = w => w && { ms: w.ms, readerMax: Math.max(0, ...Object.values(w.readers || {}).map(x => x.firstMs)), coverageMax: Math.max(0, ...Object.values(w.coverage || {}).map(x => x.ms)),
+  loop: w.loop, pool: w.pool, gc: w.gc, turns: w.turns, lines: w.lines, busy: w.busy };
 const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s.length ? Math.round(s[Math.min(s.length - 1, Math.floor(p * s.length))]) : null; };
 
 const desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none' });
@@ -64,6 +67,10 @@ if (backfill) {
     log('   back-fills merged at', Math.round(performance.now() - t0), 'ms (', Math.round(performance.now() - tf), 'ms )');
   })();
 }
+// --hog MS: every event-loop iteration also carries MS ms of other main-thread work (what the desk's first minutes after a
+// start look like to a chain of dependent file steps: each step waits for the next iteration).
+const hogMs = Number(opt('hog', 0)); let hogStop = false;
+const hog = hogMs ? (async () => { while (!hogStop) { const t = performance.now(); while (performance.now() - t < hogMs); await new Promise(r => setImmediate(r)); } })() : null;
 if (delay) await new Promise(r => setTimeout(r, delay));
 
 const st = JSON.parse(await readFile(join(snapshot, 'reopen-state.json'), 'utf8')), saved = await desk.savedReplays(), find = g => saved.find(x => x.group === g);
@@ -76,7 +83,7 @@ if (argv.includes('--kf')) {
   const o = await desk.openReplay({ source: st.source, keys: st.keys, fromUs: st.exact.fromUs, toUs: Date.parse(st.day + 'T00:00:00Z') * 1000 + 86400e6 - 1, speed: 1 });
   const t1 = performance.now(); await desk.controlReplay({ id: o.id, action: 'seek', value: st.atUs });
   const rep = desk.replays.get(o.group), b = rep?.lastSeek || null;
-  rows.kf = { startedAtMs: at, openMs: Math.round(t1 - t), ms: Math.round(performance.now() - t1), server: b?.ms ?? null, kind: b?.kind ?? null, phases: rep?.lastRebuild?.ms ?? null, scanRunning: scanDone == null,
+  rows.kf = { startedAtMs: at, openMs: Math.round(t1 - t), ms: Math.round(performance.now() - t1), server: b?.ms ?? null, kind: b?.kind ?? null, phases: rep?.lastRebuild?.ms ? { ...rep.lastRebuild.ms, readers: undefined } : null, readers: brief(rep?.lastRebuild?.ms?.readers), scanRunning: scanDone == null,
     pool: { p50: pct(pool, 0.5), p95: pct(pool, 0.95), max: pct(pool, 1) }, loopP99: Math.round(loop.percentile(99) / 1e6) };
   log('kf    ', JSON.stringify(rows.kf));
   await desk.forgetReplay(o.group);
@@ -87,11 +94,12 @@ for (const [label, entry] of [['exact', find(st.exact.group)], ['cold', find(st.
   const t = performance.now(), at = Math.round(t - t0);
   const r = await desk.reopenSaved(entry.group);
   const ms = Math.round(performance.now() - t), rep = desk.replays.get(r.group), b = rep?.lastOpen || null;
-  rows[label] = { group: entry.group, startedAtMs: at, ms, server: b?.ms ?? null, kind: b?.kind ?? null, phases: b?.phases ?? null, checkpoint: r.checkpoint, scanRunning: scanDone == null,
+  rows[label] = { group: entry.group, startedAtMs: at, ms, server: b?.ms ?? null, kind: b?.kind ?? null, phases: b?.phases ? { ...b.phases, readers: undefined } : null, readers: brief(b?.phases?.readers ?? rep?.lastRebuild?.parallel?.phases?.readers), checkpoint: r.checkpoint, scanRunning: scanDone == null,
     pool: { p50: pct(pool, 0.5), p95: pct(pool, 0.95), max: pct(pool, 1) }, loopP99: Math.round(loop.percentile(99) / 1e6), loopMax: Math.round(loop.max / 1e6), rebuild: rep?.lastRebuild?.parallel ? { ms: rep.lastRebuild.parallel.ms, phases: rep.lastRebuild.parallel.phases } : null };
   log(label.padEnd(6), JSON.stringify(rows[label]));
 }
 if (feeding) await feeding;
+hogStop = true; await hog;
 clearInterval(poolTimer);
 for (const r of [...desk.replays.values()]) await desk.forgetReplay(r.group).catch(() => {});
 await desk.stop().catch(e => log('desk stop: ' + e.message));

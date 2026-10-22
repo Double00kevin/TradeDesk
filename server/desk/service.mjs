@@ -15,7 +15,8 @@ import { captureSnapshot, largeSnapshot } from './snapshot-text.mjs';
 import { fairTurn, backgroundTurn, inForeground, idleTurn } from './turns.mjs';
 import { BridgeProcess } from './bridge.mjs';
 import { AdapterRegistry, simAdapter } from './adapters.mjs';
-import { Recorder, ReadTrace, verifyReadIdentity, rangeCoverage, hourIndex, hourSegments, linesInRange } from './recorder.mjs';
+import { Recorder, ReadTrace, verifyReadIdentity, rangeCoverage, hourIndex, hourSegments, linesInRange, prefetchCoverage } from './recorder.mjs';
+import { watchOpen } from './open-watch.mjs';
 import { toPortable, fromPortable, decodeSteps, compressBody, decompressBody, BIG_CHUNK } from './checkpoint.mjs';
 import { ReplaySession, checkSpeed, checkStep, GRID_MS } from './replay.mjs';
 import { normaliseSignalSettings, signalOptions } from './signal-settings.mjs';
@@ -172,6 +173,7 @@ export class DeskService {
     this.replays = new Map(); this.nextReplay = 1; this.reopening = new Map();
     this.closingReplays = new Set(); // Close work still running (pending checkpoint write, saved-entry and checkpoint removal)
     this.timers = []; this.recorder = null;
+    this.openReplaySession = this.openReplaySessionWatched; // every session open: coverage walks beside the readers, the open's waits recorded
     this.stallWatch = new StallWatch(); // event-loop stalls over 2 s → server.log, with what was running (started by start())
     this.snapshotJobs = new Set(); // snapshots being built in pieces (sendSnapshot)
     this.snapshotSliceMs = 30; // longest piece of a snapshot build before an event-loop turn (tests set 0 to force pieces)
@@ -221,7 +223,9 @@ export class DeskService {
     // Segments a crash or power loss left without their index (the run that wrote them never closed them) are read now,
     // recovered up to their last complete record, and reported (server.log, status), never silently dropped (F15.06).
     // Background work that waits while a replay seek, open or reopen runs (turns.mjs idleTurn; perf/reopen-desk).
-    this.recoveryScan = this.recorder.recoverTails({ log: line => console.log(line), turn: idleTurn }).catch(e => { console.error('[desk] recording recovery scan failed: ' + e.message); return []; });
+    this.recoveryScanRunning = true;
+    this.recoveryScan = this.recorder.recoverTails({ log: line => console.log(line), turn: idleTurn }).catch(e => { console.error('[desk] recording recovery scan failed: ' + e.message); return []; })
+      .then(found => { this.recoveryScanRunning = false; return found; });
     if (this.settings.schwab?.enabled !== false && process.env.TRADEDESK_DESK_AUTOCONNECT !== '0' && await this.sources.get('schwab').ready()) void this.connect('schwab');
     // TRADEDESK_DESK_AUTOCONNECT=0 (tests, offline sessions) never touches the Rithmic bridge.
     if (this.settings.autoConnect && process.env.TRADEDESK_DESK_AUTOCONNECT !== '0' && await this.sources.get('rithmic').ready() && process.platform === 'win32') void this.connect('rithmic');
@@ -895,6 +899,7 @@ export class DeskService {
       if (this.parallelSeekOn(r, start) && await this.estimateLines(r, start.position ? start.position.clockUs : r.opts.fromUs, position.clockUs) >= this.parallelMinLines()) {
         await this.buildReplay(r, speed, null);
         const done = await this.parallelSeek(r, Math.min(position.clockUs, r.opts.toUs), start, () => this.stopping).catch(() => null);
+        if (done?.phases) done.phases.readers = r.readersOpen; // (the open at the position after the workers: open-watch.mjs)
         const s = r.session;
         if (done && done !== 'cancelled' && s.lines === position.lines && s.nextGridUs === position.nextGridUs && s.clockUs === position.clockUs) { restored = true; r.lastRebuild = { targetUs: position.clockUs, direction: 'reopen', ...(keyframe ? { from: 'keyframe', fromCheckpointUs: keyframe.atUs } : {}), parallel: done }; }
         else { this.dropReplayMarkets(r); s.close(); } // not this position (or not run): restored below as before
@@ -904,7 +909,7 @@ export class DeskService {
     if (!restored) {
       if (keyframe) { const states = await this.loadKeyframeStates(join(this.runtime, 'live-store'), keyframe.ctxs, keyframe.atUs); keyframe = states ? { ...keyframe, states } : null; lap('load'); }
       await this.buildReplay(r, speed, checkpoint || keyframe || null);
-      lap('build');
+      lap('build'); phases.readers = r.readersOpen; // (what the readers' open waited on: open-watch.mjs)
     }
     r.restoredFrom = checkpoint ? 'checkpoint' : keyframe ? 'keyframe' : position ? 'replay' : null;
     try {
@@ -1014,6 +1019,17 @@ export class DeskService {
     const session = new ReplaySession({ root: join(this.runtime, 'live-store'), source: r.opts.source, keys: r.opts.keys, fromUs: r.opts.fromUs, toUs: r.opts.toUs, speed, trace: new ReadTrace(from?.identity || null) });
     if (from) await session.openAt(from.position); else await session.open();
     return session;
+  }
+  /**
+   * openReplaySession as every caller gets it (installed per desk in the constructor; perf/reopen-desk2): the instruments'
+   * coverage walks start at once, beside the readers' opens, instead of one instrument after another after them
+   * (recorder.mjs prefetchCoverage: the same results), and what the open waited on is kept as r.readersOpen for the budgets
+   * (open-watch.mjs). Outside the fingerprinted method (REPLAY_ENGINE_METHODS): it changes no replay state.
+   */
+  async openReplaySessionWatched(r, speed, from = null) {
+    const watch = watchOpen(this), ahead = prefetchCoverage(join(this.runtime, 'live-store'), r.opts.source, r.opts.keys, r.opts.fromUs, r.opts.toUs);
+    try { return await DeskService.prototype.openReplaySession.call(this, r, speed, from); }
+    finally { ahead.release(); r.readersOpen = watch.stop(); }
   }
   /** Make `markets` (one per key) the replay's markets, driven by `session`. fresh: new markets at the range start. */
   installReplay(r, session, list, fresh) {
@@ -1403,6 +1419,7 @@ export class DeskService {
       let parallel = null;
       if (this.parallelSeekOn(r, start) && await this.estimateLines(r, start.position ? start.position.clockUs : r.opts.fromUs, target) >= this.parallelMinLines()) {
         parallel = await this.parallelSeek(r, target, start, () => r.latestSeek !== ticket || this.stopping || this.replays.get(r.group) !== r);
+        if (parallel?.phases) parallel.phases.readers = r.readersOpen; // (the open at the target after the workers: open-watch.mjs)
         if (parallel === 'cancelled') return { state: s.state, clockUs: s.clockUs, superseded: true };
         if (parallel) s = r.session;
       }
@@ -1412,7 +1429,7 @@ export class DeskService {
           // The keyframe's states are read and decoded while the new session's readers open at its position (both from
           // its header): the two waits overlap.
           const t0 = performance.now(), session = this.openReplaySession(r, s.speed, kf); session.catch(() => {});
-          session.then(() => { phase.readersOpen = Math.round(performance.now() - t0); }, () => {}); // (within load: the readers' open, overlapping the states)
+          session.then(() => { phase.readersOpen = Math.round(performance.now() - t0); phase.readers = r.readersOpen; }, () => {}); // (within load: the readers' open, overlapping the states)
           const states = await this.loadKeyframeStates(join(this.runtime, 'live-store'), kf.ctxs, kf.atUs);
           phase.states = Math.round(performance.now() - t0);
           if (states) { cp = { ...kf, states }; opened = await session.catch(() => null); if (!opened) cp = null; }
@@ -1424,7 +1441,7 @@ export class DeskService {
         if (opened) { s.close(); this.installReplay(r, opened, cp.states.map(x => Market.adopt(x)), false); s = r.session; }
         else if (before || cp || refused) {
           const speed = s.speed; s.close();
-          await this.buildReplay(r, speed, cp); s = r.session;
+          await this.buildReplay(r, speed, cp); s = r.session; phase.readers = r.readersOpen;
         }
         lap('build');
       }
@@ -1648,10 +1665,14 @@ export class DeskService {
   /** indexSegmentsFor in the background, one position after another (a durable checkpoint's, a write-behind's). */
   scheduleSegmentIndex(r, cp) {
     if (this.stopping || !this.keyframesOn()) return;
-    const run = (this.segmentIndexing || Promise.resolve()).then(() => (this.stopping ? 0 : this.indexSegmentsFor(r, cp))).catch(() => 0);
+    this.segmentIndexPending = (this.segmentIndexPending || 0) + 1;
+    const run = (this.segmentIndexing || Promise.resolve()).then(() => (this.stopping ? 0 : this.indexSegmentsFor(r, cp))).catch(() => 0)
+      .finally(() => { this.segmentIndexPending--; });
     this.segmentIndexing = run;
     return run;
   }
+  /** Seek-index builds queued or running (diagnostics: open-watch.mjs). */
+  get segmentIndexBusy() { return (this.segmentIndexPending || 0) > 0; }
   /**
    * Seek-index the recorded segment each instrument's keyframe position falls inside (a resume skips into it): found by
    * counting the segments' lines (the readers read ahead, so how far a segment was read says nothing). Closed segments of
