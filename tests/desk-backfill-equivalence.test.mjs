@@ -29,6 +29,8 @@ import { recordSyntheticDay } from './helpers/synthetic-day.mjs';
 // covered by tests/desk-residuals-hub2.test.mjs). Nothing the merge does is excluded.
 const V3_OFF = { signals: { corrections: false } };
 const noImageMarks = digest => { const d = JSON.parse(digest); for (const c of [...(d.snap?.heat?.fine || []), ...(d.snap?.heat?.coarse || [])]) delete c.i; return JSON.stringify(d); };
+/** The digest without the coarse columns' book speed (e): engine v14 makes it the mean of the fine columns of its 2 s (9774f8b: the last fine column's). */
+const noCoarseSpeed = digest => { const d = JSON.parse(digest); for (const c of d.snap?.heat?.coarse || []) delete c.e; return JSON.stringify(d); };
 const K = 'CME:ESZ6', FROM = Date.UTC(2026, 9, 20, 22) * 1000;
 const SEEDS = Number(process.env.TD_SEEDS || 200);
 const SIDES = ['B', 'S', ''];
@@ -245,9 +247,18 @@ test('replay (service.mjs replayLine): a recorded day whose desk-restart back-fi
     let pieces = 0; const market = desk.markets.get(o.id); market.mergeProfile = p => { pieces = p.pieces; };
     await desk.controlReplay({ id: o.id, action: 'seek', value: day + 86400e6 - 1 });
     assert.ok(pieces > 1, 'merged in pieces: ' + pieces);
-    const mine = JSON.parse(noImageMarks(market.stateDigest())), theirs = JSON.parse(ref.stateDigest());
+    const mine = JSON.parse(noCoarseSpeed(noImageMarks(market.stateDigest()))), theirs = JSON.parse(noCoarseSpeed(ref.stateDigest()));
     for (const k of Object.keys(theirs)) assert.equal(JSON.stringify(mine[k]), JSON.stringify(theirs[k]), 'digest part ' + k);
-    assert.equal(noImageMarks(market.stateDigest()), ref.stateDigest());
+    assert.equal(noCoarseSpeed(noImageMarks(market.stateDigest())), noCoarseSpeed(ref.stateDigest()));
+    // The coarse book speed follows engine v14's rule: the mean of the fine columns with t in (t − 2 s, t].
+    const heat = JSON.parse(market.stateDigest()).snap?.heat, fine = heat?.fine || [];
+    let checkedCoarse = 0;
+    for (const c of heat?.coarse || []) {
+      const w = fine.filter(f => f.t > c.t - market.coarse.res && f.t <= c.t && f.e != null);
+      if (!w.length || w.length < market.coarse.res / market.fine.res) continue; // fine columns trimmed away or not all kept
+      assert.equal(c.e, Math.round(w.reduce((x, f) => x + f.e, 0) / w.length), 'coarse book speed at ' + c.t); checkedCoarse++;
+    }
+    t.diagnostic('coarse book speeds checked against the fine columns: ' + checkedCoarse);
     assert.equal(market.tape.length, ref.tape.length);
     for (const r of desk.replays.values()) { clearTimeout(r.durableTimer); await r.durableWrite; await r.keyframeWrite; r.session.close(); }
     await desk.replayWrites;
