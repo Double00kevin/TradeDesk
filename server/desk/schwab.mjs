@@ -291,6 +291,74 @@ export class MarketCalendar {
   error(date = nyDate(this.now())) { return this.days.get(date)?.error ?? null; }
 }
 
+const NY_CLOCK = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hourCycle: 'h23', hour: '2-digit', minute: '2-digit' });
+const nyClock = ms => { const o = {}; for (const p of NY_CLOCK.formatToParts(new Date(ms))) o[p.type] = p.value; return o.hour + ':' + o.minute; };
+/**
+ * One New York date's US-equities day row for the exchange calendar (src/core/calendar.mjs day-row format) from normalised
+ * /markets hours: null = normal hours (regular 09:30–16:00 ET) or a weekend; { status 'closed' } when Schwab says the equity
+ * market is not open on a weekday; { status 'early-close', close, postClose } when the regular session ends before 16:00;
+ * { status 'modified' } for other regular hours (times stated, normal times used — the table's rule). undefined: no
+ * equity answer for that date (the table is used).
+ */
+export function usEquityDayRow(hours, date) {
+  const eq = hours?.equity?.EQ ?? hours?.equity?.equity ?? (hours?.equity ? Object.values(hours.equity)[0] : null);
+  if (!eq || (eq.date && eq.date !== date)) return undefined;
+  const weekday = new Date(Date.parse(date + 'T12:00:00Z')).getUTCDay();
+  if (weekday === 0 || weekday === 6) return null;
+  const base = { basis: 'schwab-markets', verified: true, name: 'Schwab market hours', note: 'GET /markets equity hours for ' + date };
+  if (!eq.isOpen) return { ...base, status: 'closed' };
+  const reg = eq.sessions?.regular?.[0], post = eq.sessions?.post?.[eq.sessions.post.length - 1];
+  if (!reg) return undefined;
+  const open = nyClock(reg[0]), close = nyClock(reg[1]);
+  if (open === '09:30' && close === '16:00') return null;
+  if (open === '09:30' && close < '16:00') return { ...base, status: 'early-close', close, ...(post ? { postClose: nyClock(post[1]) } : {}) };
+  return { ...base, status: 'modified', note: base.note + ': regular ' + open + '–' + close + ' ET' };
+}
+/**
+ * Schwab market hours as the exchange calendar's live-hours provider (src/core/calendar.mjs Calendar.setLiveHours; F18.01,
+ * sessions step 10b hook): hoursFor(group, date) answers the 'us-equities' group from GET /markets days already fetched
+ * (MarketCalendar), for today … today + 365 days (MarketCalendar.inRange). It is synchronous: a date not fetched yet
+ * answers undefined (the checked-in table is used) and is queued; the queue is fetched one request at a time, at most
+ * `perMinute` a minute, and `onChange` runs when an answer arrives. Futures groups are not answered: Schwab's futures hours
+ * carry no CME holiday trade-date (merged) rule, so the table keeps them (stated limit).
+ */
+export class SchwabHoursProvider {
+  constructor(calendar, { perMinute = 20, onChange = () => {}, setTimer = (fn, ms) => setTimeout(fn, ms) } = {}) {
+    this.calendar = calendar; this.perMinute = perMinute; this.onChange = onChange; this.setTimer = setTimer;
+    this.queue = []; this.queued = new Set(); this.busy = false; this.sent = []; this.answers = new Map(); this.active = false;
+  }
+  covers(gid) { return gid === 'us-equities'; }
+  hoursFor(gid, date) {
+    if (!this.covers(gid) || !this.active || !this.calendar.inRange(date)) return undefined;
+    const d = this.calendar.cached(date);
+    if (!d) { this.want(date); return undefined; }
+    const row = usEquityDayRow(d.hours, date);
+    this.answers.set(date, row ?? null);
+    return row;
+  }
+  /** Queue dates for fetching (deduplicated; ignored outside today … +365 days or while inactive). */
+  want(...dates) {
+    if (!this.active) return;
+    for (const d of dates) if (this.calendar.inRange(d) && !this.queued.has(d) && !this.calendar.cached(d)) { this.queued.add(d); this.queue.push(d); }
+    this.pump();
+  }
+  pump() {
+    if (this.busy || !this.active || !this.queue.length) return;
+    const now = this.calendar.now(); this.sent = this.sent.filter(t => now - t < 60e3);
+    if (this.sent.length >= this.perMinute) { this.busy = true; this.setTimer(() => { this.busy = false; this.pump(); }, 60e3 - (now - this.sent[0]) + 10); return; }
+    const date = this.queue.shift(); this.sent.push(now); this.busy = true;
+    void Promise.resolve(this.calendar.day(date)).catch(() => null).then(d => {
+      this.busy = false; this.queued.delete(date);
+      if (d?.hours && this.active) { const row = usEquityDayRow(d.hours, date); if (JSON.stringify(row ?? null) !== JSON.stringify(this.answers.get(date) ?? null) || !this.answers.has(date)) { this.answers.set(date, row ?? null); this.onChange(date, row); } }
+      this.pump();
+    });
+  }
+  start() { this.active = true; }
+  stop() { this.active = false; this.queue = []; this.queued.clear(); }
+  /** Answers given so far (date → row | null), for the desk status and the browser pages' calendars. */
+  rows() { return Object.fromEntries([...this.answers].sort((a, b) => (a[0] < b[0] ? -1 : 1))); }
+}
+
 /** Schwab chain JSON → { underlying, spot, last, capturedAt, contracts[] } (contract fields as the V2 capture stores them). */
 export function normaliseChain(payload, symbol, receivedMs) {
   // An index chain ($SPX) may come back named with or without the '$'.
@@ -310,6 +378,8 @@ export function normaliseChain(payload, symbol, receivedMs) {
           // Prices: the spec's OptionContract names (bidPrice/askPrice/lastPrice/markPrice) first; bid/ask/last/mark (the
           // TTD-V2-era names) are still accepted (docs/SCHWAB_TRADER_API_REFERENCE.md §10.2, §13 #19).
           days_to_expiration: Number.isInteger(c.daysToExpiration) ? c.daysToExpiration : null, bid: num(c.bidPrice ?? c.bid), ask: num(c.askPrice ?? c.ask), last: num(c.lastPrice ?? c.last), mark: num(c.markPrice ?? c.mark),
+          // Schwab's own quote time of the contract (OptionContract quoteTimeInLong, ms; §10.2) — kept beside TradeDesk's receive time.
+          quote_time: num(c.quoteTimeInLong) > 0 ? num(c.quoteTimeInLong) : null,
           expiration_type: typeof c.expirationType === 'string' && /^[MQSW]$/.test(c.expirationType) ? c.expirationType : null,
           // Read-only additions for option profiles (docs/OPTIONS.md): session volume, IV as a decimal (Schwab sends percent; ≤ 0 / −999 = none), settlement style, non-standard flag
           // (schema names totalVolume, volatility, settlementType, isNonStandard — docs/SCHWAB_TRADER_API_REFERENCE.md; not yet checked against a live chain response).
@@ -318,7 +388,9 @@ export function normaliseChain(payload, symbol, receivedMs) {
       }
     }
   }
-  return { underlying: symbol, spot, last: Number(payload.underlying?.last) || null, capturedAt: receivedMs, realtime: payload.isChainRealtime ?? null, delayed: payload.isDelayed ?? null, isIndex: payload.isIndex ?? null, contracts };
+  // The chain's quote time: the underlying's quoteTime (ms) when Schwab sends it, else the newest contract quote time; null when neither.
+  const uq = Number(payload.underlying?.quoteTime), cq = contracts.reduce((m, c) => (c.quote_time > m ? c.quote_time : m), 0);
+  return { underlying: symbol, spot, last: Number(payload.underlying?.last) || null, capturedAt: receivedMs, quoteTime: uq > 0 ? uq : cq > 0 ? cq : null, quoteTimeBasis: uq > 0 ? 'underlying quoteTime' : cq > 0 ? 'newest contract quoteTimeInLong' : null, realtime: payload.isChainRealtime ?? null, delayed: payload.isDelayed ?? null, isIndex: payload.isIndex ?? null, contracts };
 }
 
 // ---- streamer ---------------------------------------------------------------------------------
@@ -512,6 +584,8 @@ export class SchwabSource {
     this.opt = new Map(); // option key → Set of record listeners (LEVELONE_OPTIONS; streamer only)
     this.log = log; this.chartLayout = CHART_EQUITY_LAYOUTS[chartEquityLayout] ? chartEquityLayout : 'docs'; this.layoutCheck = { state: 'waiting', frames: 0 };
     this.calendar = new MarketCalendar(this.api, { now });
+    // Live hours for the exchange calendar (installed by the desk while Schwab is connected; DeskService.useSchwabHours).
+    this.hours = new SchwabHoursProvider(this.calendar, { onChange: (date, row) => this.onHours?.(date, row) });
     this.bookVenue = new Map(); // symbol → the BOOK service that delivers it
     this.facts = { login: null, level2: null, mktData: null, delayed: {}, quotes: {}, chartLayout: { reads: this.chartLayout, matched: null }, notice: null, symbolLimit: null, hours: null, at: null };
     this.factsDelayMs = factsDelayMs; this.factsTimer = null;
@@ -566,12 +640,14 @@ export class SchwabSource {
     this.timers.push(setInterval(() => { if (this.wanted && !this.stream?.open) void this.pollMinutes(); }, this.minutePollMs));
     // Market hours (today's, cached per day) and the open/closed phase, refreshed each minute.
     this.timers.push(setInterval(() => { if (this.wanted) void this.refreshHours(); }, 60e3));
+    this.hours.start(); // answers the exchange calendar for today … +1 year from fetched days (the next 7 are fetched now)
     void this.refreshHours();
     await this.openStream();
   }
   /** Today's market hours from Schwab (F18.01/F18.02) and each product's phase now; the configured table when unavailable. */
   async refreshHours() {
     const now = this.now(), day = await this.calendar.day(nyDate(now)).catch(() => null);
+    if (this.hours.active) this.hours.want(...Array.from({ length: 8 }, (_, k) => nyDate(Date.parse(nyDate(now) + 'T12:00:00Z') + k * 86400e3)));
     const products = {};
     for (const [market, list] of Object.entries(day?.hours || {})) for (const [product, d] of Object.entries(list)) products[market + ':' + product] = { name: d.name, isOpen: d.isOpen, phase: hoursPhase(d, now), sessions: d.sessions };
     const next = day ? { date: day.date, source: 'schwab', fetchedAt: day.fetchedAt, products } : { date: nyDate(now), source: 'configured', reason: this.calendar.error() ? 'Schwab market hours unavailable: ' + this.calendar.error() : 'Schwab market hours not fetched', products: {} };
@@ -636,7 +712,7 @@ export class SchwabSource {
     this.retryTimer = setTimeout(() => { if (this.wanted && !this.stream) void this.openStream(); }, delay * 1000);
   }
   async stop(silent = false) {
-    this.wanted = false; for (const t of this.timers) clearInterval(t); this.timers = []; clearTimeout(this.retryTimer);
+    this.wanted = false; for (const t of this.timers) clearInterval(t); this.timers = []; clearTimeout(this.retryTimer); this.hours.stop();
     clearTimeout(this.factsTimer); this.factsTimer = null;
     this.stream?.close(); this.stream = null;
     if (!silent) this.status('stopped', 'operator-stop', 'schwab');

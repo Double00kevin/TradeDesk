@@ -24,7 +24,7 @@ import { derivedRoot } from './seek-index.mjs';
  * engine changes can never resume from state built by older code. tests/desk-replay-engine-lock.test.mjs fails when a
  * replay-state source changes without a new entry here: add the new version and its fingerprint (the test prints it).
  */
-export const REPLAY_ENGINE_VERSION = 10;
+export const REPLAY_ENGINE_VERSION = 11;
 export const REPLAY_ENGINE_HISTORY = {
   1: 'a868ac06640e3592972e03f266b803155becf22675e850fd59c7f18bd40b95eb', // Oct 16: replay signals on recorded receive time (item 2), per-instrument positions (item 4)
   2: '35b0a1406ee03ba0f014e2db9a39eaead31c692aea52235666cf14ad931d1408', // Oct 16: heat sampling skips MBO levels inside the MBP range (item 5; digest-identical)
@@ -36,11 +36,13 @@ export const REPLAY_ENGINE_HISTORY = {
   8: '2d6b1f6f20bdb96943040ecbcf9d5df3d50953f69fbeff04baed9edf664c803f', // Oct 22: signal evidence labels (rules v2: iceberg basis native/unclassified with refill/re-add counts, sweep grouping order-id/time-side); same signals at the same times, but their details and the saved order state gain fields, so v7 keyframes are not reused (heatmap-mbo step 6c)
   9: '8d05baae2d18f403ee0bd21d7b2f1c084f592682a8d4bf961217a39379d65f27', // Oct 22: recording recovery (recovery.mjs, now fingerprinted): a segment that is not intact is read piece by piece — up to its last complete record, past a cut-off member and damage, only lines that are records — so damaged recordings give different (more, never duplicated) messages and counts; intact segments read exactly as before (replay-durability step 7c; merged on top of v8 heatmap-mbo)
   10: 'aca174e74868e10e8d19ec597fde72657199d22a7212c6024dbf78e4d7ac599f', // Oct 22: session.mjs gains the exchange-calendar hook (setSessionCalendar; plain* helpers split out); the server never installs a calendar, so replay state is digest-identical (sessions step 10b; merged on top of v9)
+  11: 'e7a362b29dae499bf7aeaa764c2b7de94926271fdbc49c256e568c179a6dae34', // Oct 22 (server-residuals): the server's session rules follow the exchange calendar (rollovers, provider session values, alert segments on holidays/early closes; the table's identity is in keyframe contexts and durable checkpoints); heat columns record the MBP range (m: which levels came from MBP / MBO); price-book updates before the image are dropped (subscription, source stop, feed gap — GAP also restarts the MBO rebuild); prints keep their order ids, receive time and condition text (tape.meta); variable-tick INC bands on the instrument with a common-divisor grid. Fixed-tick, gap-free, holiday-free replays: digest-identical apart from tape.meta (scripts/bench/replay-digests.mjs)
 };
 /** Files (and DeskService methods) that define replay state, fingerprinted by the lock test. */
 export const REPLAY_ENGINE_SOURCES = ['server/desk/market.mjs', 'server/desk/signals.mjs', 'server/desk/checkpoint.mjs', 'server/desk/replay.mjs', 'server/desk/history-merge.mjs',
   'server/desk/recovery.mjs', // which recorded lines a replay gets from a segment, and how they are counted (step 7c)
-  'src/core/tape.mjs', 'src/core/book.mjs', 'src/core/heatmap.mjs', 'src/core/instrument.mjs', 'src/core/session.mjs'];
+  'src/core/tape.mjs', 'src/core/book.mjs', 'src/core/heatmap.mjs', 'src/core/instrument.mjs', 'src/core/session.mjs',
+  'server/desk/exchange-calendar.mjs', 'src/core/calendar.mjs']; // the server's session rules follow the exchange calendar (v11); the table itself is identified in each keyframe's context
 export const REPLAY_ENGINE_METHODS = ['replayLine', 'buildReplay'];
 
 const KEYFRAME_FORMAT = 1;
@@ -55,8 +57,10 @@ const canonical = v => JSON.stringify(v, (k, x) => (x && typeof x === 'object' &
  * seed — the replay's first message time, which seeds each market's session — is in the keyframe's position and checked
  * against the replay using it.)
  */
-export function keyframeContext({ source, key, fromUs, gridUs, includeConditionTrades, heatHalfWindow, signals }) {
-  return { format: KEYFRAME_FORMAT, engine: REPLAY_ENGINE_VERSION, source, key, fromUs, gridUs, includeConditionTrades: includeConditionTrades !== false, heatHalfWindow, signals };
+export function keyframeContext({ source, key, fromUs, gridUs, includeConditionTrades, heatHalfWindow, signals, calendar = null }) {
+  // calendar: the exchange calendar the replay's session rules used (calendarIdentity, exchange-calendar.mjs) — a keyframe
+  // built under another table version or text (or other live hours for the range) is not this replay's state.
+  return { format: KEYFRAME_FORMAT, engine: REPLAY_ENGINE_VERSION, source, key, fromUs, gridUs, includeConditionTrades: includeConditionTrades !== false, heatHalfWindow, signals, calendar };
 }
 /** The settings a checkpointed Market state was built with (they go into its keyframe context). */
 export function marketSettings(state) { return { includeConditionTrades: state.includeConditionTrades !== false, heatHalfWindow: state.fine?.half ?? 400, signals: state.signals?.o ?? null }; }

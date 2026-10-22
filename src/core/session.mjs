@@ -44,9 +44,10 @@ export function localToUtc(year, month, day, hour, minute, zone) {
  */
 const lastStart = new Map(); // exchange → [UTC minute, session start]
 /**
- * Exchange calendar hook (sessions step 10b; table and rules in src/core/calendar.mjs, docs/SESSIONS.md). null (the default,
- * and always on the desk server, so replay state is unchanged): the plain weekday table above. When installed (the desk's
- * browser pages), holidays, merged holiday trade dates and early closes adjust sessionStart, tradingDate and rthWindow.
+ * Exchange calendar hook (sessions step 10b; table and rules in src/core/calendar.mjs, docs/SESSIONS.md). null (the default):
+ * the plain weekday table above. When installed — the desk's browser pages, and the desk server since the server-residuals
+ * batch (server/desk/exchange-calendar.mjs, replay engine v11) — holidays, merged holiday trade dates and early closes
+ * adjust sessionStart, tradingDate and rthWindow.
  */
 let calendar = null;
 export function setSessionCalendar(c) { calendar = c || null; lastStart.clear(); }

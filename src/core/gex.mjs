@@ -244,14 +244,17 @@ export function chainContracts(chain) {
   return chain.contracts.map(c => ({ symbol: c.symbol ?? '', expiration: typeof c.expiration_date === 'string' ? c.expiration_date.slice(0, 10) : '', settlement: c.settlement_type === 'A' ? 'A' : 'P',
     putCall: c.put_call, strike: c.strike, multiplier: c.multiplier, nonStandard: c.non_standard === true, gamma: c.gamma, iv: c.iv ?? null, openInterest: c.open_interest, volume: c.volume ?? null,
     // Step 11c capture fields (docs/DEFINITIONS.md#td-gex-heatmap): provider delta and the contract's bid/ask/last.
-    delta: c.delta ?? null, bid: c.bid ?? null, ask: c.ask ?? null, lastPrice: c.last ?? null }));
+    delta: c.delta ?? null, bid: c.bid ?? null, ask: c.ask ?? null, lastPrice: c.last ?? null,
+    // Server-residuals: the contract's mark and Schwab's own quote time (ms) of it.
+    mark: c.mark ?? null, quoteTime: c.quote_time ?? null }));
 }
 
 // Packed chain (wire and capture format v1).
 // Fields are listed in each capture, so older captures (without the step-11c fields) still unpack; those read as absent.
-export const PACK_FIELDS = ['symbol', 'expiration', 'settlement', 'putCall', 'strike', 'multiplier', 'nonStandard', 'gamma', 'iv', 'openInterest', 'volume', 'delta', 'bid', 'ask', 'lastPrice'];
+export const PACK_FIELDS = ['symbol', 'expiration', 'settlement', 'putCall', 'strike', 'multiplier', 'nonStandard', 'gamma', 'iv', 'openInterest', 'volume', 'delta', 'bid', 'ask', 'lastPrice', 'mark', 'quoteTime'];
 export function packChain(c) {
-  return { v: 1, source: c.source, underlying: c.underlying, spot: c.spot, last: c.last ?? null, capturedAt: c.capturedAt, delayed: c.delayed ?? null, standardMultiplier: c.standardMultiplier ?? 100, underlyingPointValue: c.underlyingPointValue ?? 1, gammaFrom: c.gammaFrom ?? null,
+  // capturedAt = TradeDesk's receive time (the as-of time, OPTIONS §2); quoteTime = the provider's own quote time of the chain (null when not sent).
+  return { v: 1, source: c.source, underlying: c.underlying, spot: c.spot, last: c.last ?? null, capturedAt: c.capturedAt, quoteTime: c.quoteTime ?? null, delayed: c.delayed ?? null, standardMultiplier: c.standardMultiplier ?? 100, underlyingPointValue: c.underlyingPointValue ?? 1, gammaFrom: c.gammaFrom ?? null,
     fields: PACK_FIELDS, rows: c.contracts.map(x => PACK_FIELDS.map(f => x[f] ?? null)) };
 }
 export function unpackChain(p) {

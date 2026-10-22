@@ -9,6 +9,8 @@
 export const FLAG = { HISTORY: 1, CONDITION: 2, PRICE_ONLY: 4, CANCELLED: 8, CORRECTED: 16, UNCERTAIN: 32, LATE: 64 };
 /** True when the row is a cancelled (busted) trade: it is kept for the record but counts for nothing. */
 export const isCancelled = (tape, i) => (tape.flags[i] & 8) !== 0;
+/** Prints whose source fields (order ids, receive time, condition text) a server tape keeps: the most recent this many. */
+export const TAPE_META_KEEP = 50_000;
 
 export class Tape {
   constructor(capacity = 4096) {
@@ -22,6 +24,17 @@ export class Tape {
     // The original observation of each row changed by a correction (index → [time, tick, size, side, flags]),
     // and the source time of late prints (index → source µs; the row's time is the placement time).
     this.originals = new Map(); this.lateSource = new Map();
+    // Per-print source fields the feed supplies (server-residuals; docs/handoff/2026-10-22-server-residuals.md#tape): index → [aggressorOrderId,
+    // passiveOrderId, receiveUs, conditionText] ('' / null when not supplied). The server keeps the most recent TAPE_META_KEEP
+    // prints that carry any of them (setMeta); older ones are dropped oldest first (stated limit).
+    this.meta = new Map();
+  }
+  /** Keep a print's source fields (only when one is supplied); the oldest entries beyond `keep` are dropped. */
+  setMeta(i, aggressorId, passiveId, receiveUs, condition, keep = TAPE_META_KEEP) {
+    if (!aggressorId && !passiveId && !(receiveUs > 0) && !condition) return false;
+    this.meta.set(i, [aggressorId || '', passiveId || '', receiveUs > 0 ? receiveUs : null, condition || '']); // a new array each time (checkpoints share entries)
+    while (this.meta.size > keep) this.meta.delete(this.meta.keys().next().value);
+    return true;
   }
   grow(minimum) {
     let capacity = this.time.length;
@@ -86,7 +99,7 @@ export class Tape {
     }
   }
   /** Row-keyed side tables (originals, late source times) as plain arrays, for clients. */
-  notes() { return { originals: [...this.originals], lateSource: [...this.lateSource] }; }
+  notes() { return { originals: [...this.originals], lateSource: [...this.lateSource], ...(this.meta?.size ? { meta: [...this.meta] } : {}) }; }
   /**
    * Insert trades at `index` (between existing trades index-1 and index). Rows are
    * [timeUs, tick, size, side, flags] in time order. Rebuilds the arrays (rare: session
@@ -117,7 +130,7 @@ export class Tape {
     const positions = inserts.map(x => x[0]);
     const shift = i => { let lo = 0, hi = positions.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (positions[mid] <= i) lo = mid + 1; else hi = mid; } return i + lo; };
     const move = m => new Map([...m].map(([key, v]) => [shift(key), v]));
-    merged.originals = move(this.originals); merged.lateSource = move(this.lateSource);
+    merged.originals = move(this.originals); merged.lateSource = move(this.lateSource); merged.meta = move(this.meta || new Map());
     Object.assign(this, merged);
     return { count: inserts.length, blocks, shift };
   }

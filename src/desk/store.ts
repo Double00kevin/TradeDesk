@@ -2,13 +2,13 @@
 // snapshot followed by contiguous 'tick' deltas (trades by index, absolute book levels,
 // heat columns by lifetime index). Panels read from these stores.
 
-import { Tape, FLAG } from '../core/tape.mjs';
+import { Tape, FLAG, TAPE_META_KEEP } from '../core/tape.mjs';
 import { SessionTracker } from '../core/session.mjs';
 import { Connection } from './net';
 
 export type Inst = { key: string; exchange: string; symbol: string; root: string; description: string; type: string; currency: string; pointValue: number; tickSize: number; priceDecimals: number; display: string; source: string; expiration?: string | null };
 /** Heat column: time ms, keyframe flag, rows [tick, bid, ask]…, book updates/s (e), inside spread in ticks (s, null = one side missing). */
-export type HeatColumn = { t: number; k: number; r: number[]; e?: number; s?: number | null };
+export type HeatColumn = { t: number; k: number; r: number[]; e?: number; s?: number | null; m?: [number | null, number | null] }; // m: MBP range (heatLevelSource, src/core/heatmap.mjs)
 /** Server-detected order-flow signal (our implementation, unvalidated): see server/desk/signals.mjs. */
 export type Signal = { id: string; kind: 'iceberg' | 'sweep' | 'absorption'; time: number; at?: number; tick: number; side: number; size: number; hist?: [number, number][]; histGap?: [number, number]; detail: any; u: number };
 export type AlertRule = { id: string; market: string; kind: string; params: any; enabled: boolean; repeat: 'once' | 'cooldown'; cooldownSec: number; note: string; created: number };
@@ -61,10 +61,10 @@ export class MarketStore {
   /**
    * Book state for the DOM (docs/DOM.md F11.06): bookAtUs = data clock of the latest book, order-book or BBO update (live:
    * receipt time; replay: the replay position that carried it); desync = a trade update did not continue the tape (everything
-   * after it waits for the next snapshot); rebuilding = the hub counted a feed gap and the browser has not seen a book update since.
+   * after it waits for the next snapshot); rebuilding = the hub reports the price book rebuilding (feed gap or source stop) until its new image (noteBookState).
    */
   bookAtUs: number | null = null; desync = false; rebuilding: string | null = null;
-  private sourceGaps: number | null = null;
+  private sourceGaps: number | null = null; private hubBookStates = false;
   private listeners = new Set<() => void>();
   constructor(public id: string) {}
   /** Last traded price: the latest print that was not cancelled. */
@@ -97,11 +97,12 @@ export class MarketStore {
     this.tape = new Tape(Math.max(1 << 14, m.tapeLength + 4096)); this.tape.decode(m.tape);
     // The original observation of corrected rows and late prints' own source times (shown in the tape; numbers use the corrected values).
     this.tape.originals = new Map(m.tapeNotes?.originals || []); this.tape.lateSource = new Map(m.tapeNotes?.lateSource || []);
+    this.tape.meta = new Map(m.tapeNotes?.meta || []); // each print's aggressor/passive order ids, receive time and condition text, where the feed supplies them
     if (m.corrections) this.corrections = m.corrections;
     this.profile.clear(); this.addProfile(0);
     this.bids = new Map(m.book.bids.map((r: number[]) => [r[0], r[1]])); this.asks = new Map(m.book.asks.map((r: number[]) => [r[0], r[1]]));
     this.bidsN = new Map(m.book.bids.filter((r: number[]) => r[2] > 0).map((r: number[]) => [r[0], r[2]])); this.asksN = new Map(m.book.asks.filter((r: number[]) => r[2] > 0).map((r: number[]) => [r[0], r[2]]));
-    this.bookState = m.book.state; this.bookRefused = m.bookRefused ?? null; this.bbo = { ...m.bbo }; this.stats = m.stats || {};
+    this.rebuilding = null; this.noteBookState(m.book.state); this.bookRefused = m.bookRefused ?? null; this.bbo = { ...m.bbo }; this.stats = m.stats || {};
     this.mboBid.clear(); this.mboAsk.clear(); this.mboBidN.clear(); this.mboAskN.clear();
     for (const [t, b, a, bn, an] of m.mbo.levels) { if (b) { this.mboBid.set(t, b); this.mboBidN.set(t, bn); } if (a) { this.mboAsk.set(t, a); this.mboAskN.set(t, an); } }
     this.mboState = m.mbo.state;
@@ -129,10 +130,11 @@ export class MarketStore {
       this.tradesVersion++;
     }
     if (m.late?.length) for (const [i, t] of m.late) this.tape.lateSource.set(i, t);
+    if (m.meta?.length) { for (const [i, agg, pass, recv, cond] of m.meta) this.tape.meta.set(i, [agg, pass, recv, cond]); while (this.tape.meta.size > TAPE_META_KEEP) this.tape.meta.delete(this.tape.meta.keys().next().value); }
     const bookClock = m.at ? m.at.clockUs : this.replayAt ? this.replayAt.clockUs : Date.now() * 1000;
     if (m.book?.length || m.mbo?.length || m.bbo) this.bookAtUs = bookClock;
     if (m.book?.length) {
-      this.rebuilding = null; // the first book update after a feed gap the hub counted (approximation: the image itself is not marked)
+      if (!this.hubBookStates) this.rebuilding = null; // an older hub: the first book update after a counted feed gap (approximation)
       for (const [side, tick, size, orders] of m.book) { const map = side ? this.asks : this.bids, counts = side ? this.asksN : this.bidsN; if (size > 0) map.set(tick, size); else map.delete(tick); if (size > 0 && orders > 0) counts.set(tick, orders); else counts.delete(tick); }
       this.bookVersion++;
     }
@@ -164,15 +166,28 @@ export class MarketStore {
     if (m.bbo) { this.bbo = { ...m.bbo }; this.bookVersion++; }
     if (m.stats) this.stats = m.stats;
     if (m.sessionStart && m.sessionStart > this.sessionStart) this.sessionStart = m.sessionStart;
-    if (m.bookState) this.bookState = m.bookState; if (m.mboState) this.mboState = m.mboState;
+    if (m.bookState) this.noteBookState(m.bookState); if (m.mboState) this.mboState = m.mboState;
     if (m.at) this.replayAt = m.at; // everything this message carried was available at that replay position
     this.changed();
   }
-  /** The hub's feed-gap count for this market (1 Hz status): an increase marks the book rebuilding until the next book update. */
+  /**
+   * The hub's feed-gap count for this market (1 Hz status). A hub that reports its book state 'rebuilding' (server-residuals)
+   * gives the exact start and end of a rebuild (noteBookState) and the count is only kept; with an older hub an increase
+   * marks the book rebuilding until the next book update (an approximation).
+   */
   noteSourceGaps(n: number) {
     if (!Number.isFinite(n)) return;
-    if (this.sourceGaps != null && n > this.sourceGaps) { this.rebuilding = 'feed gap (' + (n - this.sourceGaps) + ')'; this.changed(); }
+    if (!this.hubBookStates && this.sourceGaps != null && n > this.sourceGaps) { this.rebuilding = 'feed gap (' + (n - this.sourceGaps) + ')'; this.changed(); }
     this.sourceGaps = n;
+  }
+  /**
+   * The hub's market-by-price book state: 'rebuilding' from a feed gap (or a source stop) until the new image arrives —
+   * the hub drops level updates meanwhile and sends 'ready' with the image's levels, so the rebuild ends exactly there.
+   */
+  noteBookState(state: string) {
+    if (state === 'rebuilding') { this.hubBookStates = true; this.rebuilding = 'waiting for the new book image'; }
+    else if (this.rebuilding && state === 'ready') this.rebuilding = null;
+    this.bookState = state;
   }
   /** Append a coarse keyframe built from the current fine state (client-side downsample). */
   /** Coarse keyframe at time t from fine columns 0..upto (inclusive) only. */
@@ -189,7 +204,9 @@ export class MarketStore {
     let sum = 0, n = 0; const since = t - this.coarseRes;
     for (let i = upto; i >= 0 && this.fine[i].t > since; i--) if (this.fine[i].e != null) { sum += this.fine[i].e!; n++; }
     // Spread: the value sampled at time t (the triggering column), not a later one.
-    this.coarse.push({ t, k: 1, r, e: n ? Math.round(sum / n) : 0, s: this.fine[upto]?.s ?? null });
+    // Level source (MBP range) as sampled with the triggering column, like the spread.
+    const m = this.fine[upto]?.m;
+    this.coarse.push({ t, k: 1, r, e: n ? Math.round(sum / n) : 0, s: this.fine[upto]?.s ?? null, ...(m ? { m } : {}) });
   }
   /** Traded volume at price over trades with time >= fromUs: tick → [sell, buy, noAggressor]. */
   recentTraded(fromUs: number) {
@@ -219,7 +236,7 @@ export class Stores {
       else if (m.t === 'tick') this.stores.get(m.id)?.tick(m);
       else if (m.t === 'status' || m.t === 'hello') {
         this.status = m.status;
-        for (const mk of m.status?.markets || []) if (mk?.counters) this.stores.get(mk.id)?.noteSourceGaps(Number(mk.counters.gaps)); // feed gaps → DOM "rebuilding"
+        for (const mk of m.status?.markets || []) if (mk?.counters) this.stores.get(mk.id)?.noteSourceGaps(Number(mk.counters.gaps)); // feed-gap count (the rebuilding state comes with the book state)
         for (const fn of this.statusListeners) fn(m.status);
         if (m.t === 'hello' && m.alerts) { this.alertRules = m.alerts.rules; this.alertLog = m.alerts.log; this.alertsChanged(null); }
       }

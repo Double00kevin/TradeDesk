@@ -258,10 +258,13 @@ export function tickBandsFromIncrements(rows) {
   // A one-band table with no bounds is just the tick.
   return bands;
 }
-/** The tick table of an instrument: explicit bands, else one open band with its tick. */
+const bandCache = new WeakMap();
+/** The tick table of an instrument: explicit bands, else its own bands (inst.tickBands, or inst.increments rows), else one open band with its tick. */
 export function tickTable(inst, bands = null) {
   if (bands?.length) return bands;
   const t = inst?.tickBands?.length ? inst.tickBands : null; if (t) return t;
+  // A variable-tick instrument from the hub carries its INC rows (server Market.setIncrements / priceGrid): bands from them.
+  if (Array.isArray(inst?.increments) && inst.increments.length) { let b = bandCache.get(inst.increments); if (!b) bandCache.set(inst.increments, b = tickBandsFromIncrements(inst.increments)); if (b.length) return b; }
   return [{ from: null, to: null, tick: exact(inst?.tickSize ?? inst?.tick ?? 0.01), precision: null }];
 }
 const inBand = (b, p) => (b.from == null || compare(p, b.from) >= 0) && (b.to == null || compare(p, b.to) < 0);

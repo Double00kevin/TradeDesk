@@ -83,7 +83,10 @@ export class OrderBook {
   beginRebuild() {
     for (const t of this.bidSize.keys()) this.changed.add(t);
     for (const t of this.askSize.keys()) this.changed.add(t);
-    this.orders.clear(); this.touched.clear(); this.state = 'rebuilding';
+    // The orders held before (a rebuild after a feed gap or a resubscription): an image entry for the same order id at the
+    // same side, price and queue priority is the same resting order, so it keeps its first-seen time and largest shown size.
+    this.before = this.orders.size ? this.orders : null; this.orders = new Map();
+    this.touched.clear(); this.state = 'rebuilding';
     this.bidSize.clear(); this.askSize.clear(); this.bidCount.clear(); this.askCount.clear();
   }
   _add(o, sign) {
@@ -108,7 +111,8 @@ export class OrderBook {
       if (this.state !== 'rebuilding') return;
       if (this.touched.has(id)) return; // a live update for this order is more current
       const prior = this.orders.get(id); if (prior) this._add(prior, -1);
-      const order = { side, tick, size: Math.max(size, 0), priority, born: time, updated: time, peak: Math.max(size, 0, prior ? prior.peak : 0) };
+      const held = this.before?.get(id), same = held && held.side === side && held.tick === tick && held.priority === priority ? held : null;
+      const order = { side, tick, size: Math.max(size, 0), priority, born: same ? same.born : time, updated: same && same.size === Math.max(size, 0) ? same.updated : time, peak: Math.max(size, 0, prior ? prior.peak : 0, same ? same.peak : 0) };
       this.orders.set(id, order); this._add(order, 1);
       return;
     }
@@ -126,7 +130,7 @@ export class OrderBook {
     if (op === 'N' || !previous) { this.adds++; this.onEvent?.('add', order, null, time, id); }
     else { this.changes++; this.onEvent?.('change', order, previous, time, id); }
   }
-  endRebuild() { this.state = 'ready'; this.touched.clear(); }
+  endRebuild() { this.state = 'ready'; this.touched.clear(); this.before = null; }
   /** Orders resting at a level, sorted by queue priority (lower = earlier) then age. */
   level(side, tick) {
     const rows = [];

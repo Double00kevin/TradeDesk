@@ -1200,6 +1200,8 @@ Instrument details by projection. `fundamental` returns fundamental data.
 
 **Interval**: `start`, `end` (ISO-8601 with offset).
 
+TradeDesk use of **Hours** (October 22, server-residuals): while Schwab is connected the desk asks `GET /markets?markets=equity,option,future&date=` for today and the next 7 days, and for any other date from today to today + 365 days that its session rules need (one request at a time, ≤ 20 a minute; cached per date). The `equity` product (`EQ`) answers the exchange calendar's US-equities group: `isOpen` false on a weekday → closed; regular `09:30–16:00` ET → normal; a regular session ending before 16:00 ET → early close (`postMarket` end as the late-session close); other regular hours → "modified" (times stated, normal times used). Past dates always use the checked-in calendar. Futures hours are not used for the CME groups: they carry no CME holiday trade-date (merged) rule. ★ The equity product key (`EQ`) and the interval format are as documented, not yet observed live.
+
 **InstrumentResponse**: `cusip` · `symbol` · `description` · `exchange` · `assetType` (enum BOND, EQUITY, ETF, EXTENDED, FOREX, FUTURE, FUTURE_OPTION, FUNDAMENTAL, INDEX, INDICATOR, MUTUAL_FUND, OPTION, UNKNOWN) · `bondFactor` · `bondMultiplier` · `bondPrice` · `fundamental` → FundamentalInst · `instrumentInfo` → Instrument · `bondInstrumentInfo` → Bond · `type` (same enum).
 
 **Instrument**: `cusip`, `symbol`, `description`, `exchange`, `assetType`, `type`.
@@ -2026,7 +2028,7 @@ Things the portal states in two ways, or that a client must handle defensively. 
 16. **CHART_EQUITY vs CHART_FUTURES field order differs** (§11.14 vs §11.15). Equity: 1–4 = OHLC, 5 = volume, 6 = sequence, 7 = time. Futures: 1 = time, 2–5 = OHLC, 6 = volume. ★ TradeDesk now follows the equity table and logs which layout the first live frame matches (§11.14 note).
 17. **Level 1 equity sizes are in lots** (typically 100 shares). NFL bid/ask size can be 0 with a valid price. REST `QuoteEquity` sizes are described as "Number of shares". ★ Check units on a live frame before mixing REST and stream sizes.
 18. **`ExpirationChain`:** the schema says `expiration`; the example returns `expirationDate`. ★ Accept both.
-19. **`OptionContract` price field names** ★: the schema says `bidPrice`, `askPrice`, `lastPrice`, `markPrice`. TradeDesk reads those first and still accepts `bid`, `ask`, `last`, `mark` (October 22).
+19. **`OptionContract` price field names** ★: the schema says `bidPrice`, `askPrice`, `lastPrice`, `markPrice`. TradeDesk reads those first and still accepts `bid`, `ask`, `last`, `mark` (October 22). Chain captures keep `markPrice` and the contract's `quoteTimeInLong` (ms) as Schwab's own quote time; the chain's quote time is the `underlying.quoteTime` (else the newest contract quote time), stored beside TradeDesk's receive time, which stays the as-of time (server-residuals, October 22). ★ Confirm on a live chain that `quoteTimeInLong` is epoch ms.
 20. **Undocumented fields in examples:** `uvExpirationType` (option reference), `futureIsTradable` (future reference). The schema has a typo: `settlemetPrice` (QuoteFutureOption).
 21. **`GET /accounts/{n}/transactions/{id}`** returns an **array** per the spec.
 22. **`types` (transactions)** is required and typed as a single `TransactionType`. Whether a comma-separated list is accepted is not documented.
