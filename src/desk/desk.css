@@ -284,3 +284,12 @@ td.row-actions .icon-button { padding: 0 3px; }
 .inspector-panel { display: flex; flex-direction: column; }
 .inspector-body { padding: 6px 8px; font-size: 11px; line-height: 1.6; overflow: auto; color: var(--text); }
 .chart-readout { flex-wrap: wrap; max-width: calc(100% - 80px); }
+
+/* Sessions, calendar & rolls panel and the status bar's market states (sessions step 10b) */
+.sessions-body { flex: 1; overflow: auto; padding: 6px 10px; font-size: 12px; }
+.sessions-section { margin: 0 0 10px; }
+.sessions-section h4 { margin: 6px 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--textDim, #9aa); }
+.sessions-section .row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+.sessions-table { border-collapse: collapse; width: 100%; margin: 4px 0; }
+.sessions-table th, .sessions-table td { text-align: left; padding: 2px 6px; border-bottom: 1px solid color-mix(in srgb, var(--panelBorder) 45%, transparent); }
+.statusbar .market-state { display: inline-flex; align-items: center; gap: 4px; }

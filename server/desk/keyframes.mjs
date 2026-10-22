@@ -24,7 +24,7 @@ import { derivedRoot } from './seek-index.mjs';
  * engine changes can never resume from state built by older code. tests/desk-replay-engine-lock.test.mjs fails when a
  * replay-state source changes without a new entry here: add the new version and its fingerprint (the test prints it).
  */
-export const REPLAY_ENGINE_VERSION = 9;
+export const REPLAY_ENGINE_VERSION = 10;
 export const REPLAY_ENGINE_HISTORY = {
   1: 'a868ac06640e3592972e03f266b803155becf22675e850fd59c7f18bd40b95eb', // Oct 16: replay signals on recorded receive time (item 2), per-instrument positions (item 4)
   2: '35b0a1406ee03ba0f014e2db9a39eaead31c692aea52235666cf14ad931d1408', // Oct 16: heat sampling skips MBO levels inside the MBP range (item 5; digest-identical)
@@ -35,6 +35,7 @@ export const REPLAY_ENGINE_HISTORY = {
   7: 'a23e334559ea1aaac26d1edf02243eca51567a1f45896dcdab706fb4fdd13ea7', // Oct 22 (merged on top of v6 back-fill): formatTick keeps a negative treasury value's sign (-0'16, was -1'16); display text only (alert messages), replay state digest-identical (reference step 10a)
   8: '2d6b1f6f20bdb96943040ecbcf9d5df3d50953f69fbeff04baed9edf664c803f', // Oct 22: signal evidence labels (rules v2: iceberg basis native/unclassified with refill/re-add counts, sweep grouping order-id/time-side); same signals at the same times, but their details and the saved order state gain fields, so v7 keyframes are not reused (heatmap-mbo step 6c)
   9: '8d05baae2d18f403ee0bd21d7b2f1c084f592682a8d4bf961217a39379d65f27', // Oct 22: recording recovery (recovery.mjs, now fingerprinted): a segment that is not intact is read piece by piece — up to its last complete record, past a cut-off member and damage, only lines that are records — so damaged recordings give different (more, never duplicated) messages and counts; intact segments read exactly as before (replay-durability step 7c; merged on top of v8 heatmap-mbo)
+  10: 'aca174e74868e10e8d19ec597fde72657199d22a7212c6024dbf78e4d7ac599f', // Oct 22: session.mjs gains the exchange-calendar hook (setSessionCalendar; plain* helpers split out); the server never installs a calendar, so replay state is digest-identical (sessions step 10b; merged on top of v9)
 };
 /** Files (and DeskService methods) that define replay state, fingerprinted by the lock test. */
 export const REPLAY_ENGINE_SOURCES = ['server/desk/market.mjs', 'server/desk/signals.mjs', 'server/desk/checkpoint.mjs', 'server/desk/replay.mjs', 'server/desk/history-merge.mjs',

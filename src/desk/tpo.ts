@@ -75,7 +75,7 @@
 import type { Bar } from './bars';
 import type { Tape } from '../core/tape.mjs';
 import { FLAG } from '../core/tape.mjs';
-import { rthWindow, sessionStart, tradingDate, sessionFor, localToUtc } from '../core/session.mjs';
+import { rthWindow, sessionStart, tradingDate, sessionFor, localToUtc, sessionCalendar } from '../core/session.mjs';
 import { parseAnchor } from '../core/vwap.mjs';
 import { firstTouch, timeBoundary } from './levels';
 
@@ -352,13 +352,29 @@ export type TpoCustomWindow = { startUs: number; endUs: number; date: string; pr
 /** A custom daily window (rules in docs/STUDIES.md "Custom window") for trading date d: [d from, d to), or [(d − 1) from, d to) when from > to. */
 export function tpoCustomWindowFor(exchange: string, d: string, fromMin: number, toMin: number): TpoCustomWindow {
   const a = wallEdge(exchange, fromMin < toMin ? d : shiftDate(d, -1), fromMin), b = wallEdge(exchange, d, toMin);
-  return { startUs: a.us, endUs: b.us, date: d, previousDay: false, notes: [a.note, b.note].filter(Boolean) as string[] };
+  return cutAtEarlyClose(exchange, { startUs: a.us, endUs: b.us, date: d, previousDay: false, notes: [a.note, b.note].filter(Boolean) as string[] });
 }
 /** The custom window for the newest observation at atUs: its trading date's once it has begun, otherwise the previous trading date's. */
 export function tpoCustomWindow(exchange: string, atUs: number, fromMin: number, toMin: number): TpoCustomWindow {
   const d = tradingDate(exchange, Math.floor(atUs / 1000)), w = tpoCustomWindowFor(exchange, d, fromMin, toMin);
   if (w.startUs <= atUs) return w;
   return { ...tpoCustomWindowFor(exchange, previousTradingDate(exchange, d), fromMin, toMin), previousDay: true };
+}
+/**
+ * How the RTH / custom windows are dated (sessions step 10b): with the exchange calendar installed (desk pages), its version
+ * and coverage; without it (tests, the server), the weekday table — the original wording, unchanged.
+ */
+function calendarPhrase(exchange: string, plain: string): string {
+  const cal: any = sessionCalendar(); if (!cal) return plain;
+  const g = cal.groupFor(exchange)?.id;
+  return g ? 'the ' + cal.label + ': holidays, merged holiday trade dates and early closes applied, covered to ' + cal.groups[g].ends : 'no exchange calendar for ' + exchange + ': the weekday session table';
+}
+/** A custom window cut at its trade date's early close (calendar installed only), stated in its notes. */
+function cutAtEarlyClose(exchange: string, w: TpoCustomWindow): TpoCustomWindow {
+  const cal: any = sessionCalendar(); if (!cal) return w;
+  const d = cal.daySchedule(exchange, null, w.date);
+  if (!d.earlyClose || d.close == null || d.close * 1000 >= w.endUs) return w;
+  return { ...w, endUs: Math.max(w.startUs, d.close * 1000), notes: [...w.notes, 'cut at the early close ' + d.earlyClose + (d.name ? ' (' + d.name + ')' : '')] };
 }
 const clockText = (m: number) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
 export type TpoLoadedFrom = 'trade' | 'history row' | 'caller' | 'bar (no tape: conservative)';
@@ -389,14 +405,14 @@ function windowSpec(session: TpoSession, exchange: string, from: string | undefi
   if (session === 'rth') return {
     at: (us: number): TpoWin => tpoRthWindow(exchange, us), before: (w: TpoWin): TpoWin => ({ ...tpoRthWindow(exchange, w.startUs - 1), previousDay: false }),
     openName: 'RTH open', scopeName: 'RTH window', plural: 'RTH windows', pieces: 'RTH window(s)',
-    note: (w: TpoWin) => 'RTH only: ' + clock(w.startUs) + '–' + clock(w.endUs) + ' (the desk\'s exchange session table; no holiday or early-close calendar); periods from the RTH open; trades before the open or from the close on are not counted',
+    note: (w: TpoWin) => 'RTH only: ' + clock(w.startUs) + '–' + clock(w.endUs) + ' (' + calendarPhrase(exchange, 'the desk\'s exchange session table; no holiday or early-close calendar') + '); periods from the RTH open; trades before the open or from the close on are not counted',
     previous: ' — today\'s RTH has not opened yet: the previous trading day\'s RTH is shown' };
   const f = parseClock(from ?? '') ?? 0, t = parseClock(to ?? '') ?? 0;
   return {
     at: (us: number): TpoWin => tpoCustomWindow(exchange, us, f, t),
     before: (w: TpoWin): TpoWin => tpoCustomWindowFor(exchange, previousTradingDate(exchange, w.date ?? tradingDate(exchange, Math.floor(w.endUs / 1000) - 1)), f, t),
     openName: 'window open', scopeName: 'custom window', plural: 'custom windows', pieces: 'custom window(s)',
-    note: (w: TpoWin) => 'custom window ' + clockText(f) + '–' + clockText(t) + ' exchange time (daily, trading date ' + (w.date ?? '') + (f > t ? ', starting the calendar day before' : '') + '; the session table\'s trading dates, no holiday or early-close calendar); periods from the window open; trades before its open or from its end on are not counted' + (w.notes?.length ? ' — ' + w.notes.join('; ') : ''),
+    note: (w: TpoWin) => 'custom window ' + clockText(f) + '–' + clockText(t) + ' exchange time (daily, trading date ' + (w.date ?? '') + (f > t ? ', starting the calendar day before' : '') + '; ' + calendarPhrase(exchange, 'the session table\'s trading dates, no holiday or early-close calendar') + '); periods from the window open; trades before its open or from its end on are not counted' + (w.notes?.length ? ' — ' + w.notes.join('; ') : ''),
     previous: ' — today\'s window has not begun yet: the previous trading date\'s window is shown' };
 }
 /**
@@ -484,7 +500,7 @@ function tpoWindows(bars: Bar[], o: ScopeOptions) {
     const result = computeTpo(own, { ...opts, anchorUs: w.startUs, startUs: lo > w.startUs ? lo : undefined, endUs: Number.isFinite(hi) ? hi : undefined, openName, scopeName, latest: !complete && at >= lo });
     if (!result.rows.size) result.notes.push(lf.us >= hi
       ? { level: 'warn', text: 'no data loaded for this ' + scopeName + ': the loaded data starts at ' + clock(lf.us) + ' (trading day ' + day(lf.us) + '), after it ends — load more history days' }
-      : { level: 'info', text: 'no bar in this ' + scopeName + ' (no trades recorded or loaded there; the desk has no holiday calendar)' });
+      : { level: 'info', text: 'no bar in this ' + scopeName + ' (no trades recorded or loaded there; ' + (sessionCalendar() ? 'not a holiday in the exchange calendar' : 'the desk has no holiday calendar') + ')' });
     // The current window's note word for word (a composite lists a note shared by its sessions once).
     if (spec) result.notes.unshift({ level: 'info', text: spec.note({ startUs: w.startUs, endUs: w.endUs ?? Infinity, previousDay: false, date: w.date, notes: w.notes }) });
     return { result, label: labelOf(w), window: { session, startUs: lo, endUs: Number.isFinite(hi) ? hi : null, previousDay: false, complete, loadedFromUs: lf.us, loadedFrom: lf.from, ...(w.date ? { date: w.date } : {}) } };

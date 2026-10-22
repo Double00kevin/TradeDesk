@@ -24,6 +24,7 @@ import { createJournalPanel } from './panels/journal-panel';
 import { createCompositePanel } from './panels/composite-panel';
 import { createToolPanel } from './panels/tool-panel';
 import { createDiagnosticsPanel } from './panels/misc-panels';
+import { createSessionsPanel } from './panels/sessions-panel';
 import { PanelHost, accessibleSource, STALL_MS } from './panel-host';
 import { setHidden } from './frame';
 import { readWorkspace, workspaceFile, keepOriginal, originals, LOCAL_KEY, LOCAL_KEY_V2, type WorkspaceFile } from './workspace-file';
@@ -47,6 +48,7 @@ export const PANEL_KINDS: Record<string, { label: string; create: (ctx: DeskCont
   inspector: { label: 'Inspector (bar details of a link group)', create: createInspectorPanel },
   tool: { label: 'Runtime tool (installed tools)', create: createToolPanel },
   diagnostics: { label: 'Diagnostics (read-only)', create: createDiagnosticsPanel },
+  sessions: { label: 'Sessions, calendar & rolls', create: createSessionsPanel },
 };
 /** Automatic rebuilds of a panel found not drawing: at most this many per panel in REBUILD_WINDOW_MS (then reported only). */
 export const MAX_AUTO_REBUILDS = 3, REBUILD_WINDOW_MS = 10 * 60e3, HEALTH_EVERY_MS = 5000, RECHECK_MS = 500;
@@ -189,7 +191,7 @@ export class Workspace {
     for (const host of this.hosts.values()) {
       if (!host.panel) continue;
       let id: string | null = null; try { id = host.panel.state()?.marketId ?? null; } catch { continue; }
-      if (id === undefined || (id === null && !['chart', 'dom', 'tape', 'mbo', 'stats', 'gamma', 'composite', 'tool'].includes(host.kind))) continue;
+      if (id === undefined || (id === null && !['chart', 'dom', 'tape', 'mbo', 'stats', 'gamma', 'composite', 'tool', 'sessions'].includes(host.kind))) continue;
       host.setSource(accessibleSource(id, id ? this.ctx.stores.stores.get(id) : null));
     }
   }
