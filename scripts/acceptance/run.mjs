@@ -17,6 +17,10 @@ import { args, launch, openDesk, request, hook, waitFor, Changes, runFolder, sle
 import { readRecords, recordedKeys, tapeFrom, bboFrom } from './lib/recording.mjs';
 import { zoneTime, sessionStartUs, sessionTotals, timeBars, thresholdBars, valueArea, volumeProfile, tpoProfile, tapeDigest, toTick } from './lib/expect.mjs';
 import { ROWS, CHECKS } from './matrix.mjs';
+import { runPlatform } from './checks/platform.mjs';
+
+/** Further suites (--suite <name>, or --print-expected <name>); the default run (no --suite) is the one below. */
+const SUITES = { platform: a => runPlatform(a), 'platform-live': a => runPlatform(a, { live: true }) };
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const TYPES = ['T', 'TC', 'HTO', 'HTE', 'HTF', 'TX', 'TR', 'BB'];
@@ -40,6 +44,8 @@ export function endAligned(shown, expected, n = Infinity, eq = (a, b) => a === b
 
 async function main() {
   const a = args();
+  const suite = a.suite || (typeof a.printExpected === 'string' ? a.printExpected : null);
+  if (suite) { if (!SUITES[suite]) throw Error('Unknown suite ' + suite + ' (' + Object.keys(SUITES).join(', ') + ')'); return SUITES[suite](a); }
   const label = a.label || (process.platform === 'win32' ? 'desk' : 'container');
   const url = a.url || 'http://127.0.0.1:8740', day = a.day || '2026-10-12', source = a.source || 'rithmic';
   const store = resolve(a.store || join(repo, 'runtime', 'live-store'));
