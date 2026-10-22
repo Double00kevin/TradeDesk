@@ -176,6 +176,7 @@ export class ReplaySession {
       // Grid times strictly before this event (all earlier events are in), with a turn for the event loop between batches.
       let superseded = false;
       while (this.fireGrids(t, fast, false)) { await this.checkpointsDone(); await turn(); this.sliceAt = performance.now(); if (generation !== this.generation) { superseded = true; break; } }
+      if (this.checkpointWaits.length) await this.checkpointsDone(); // a checkpoint at the last sample before this line: copied before it is applied
       if (superseded) break;
       for (const fn of this.lineListeners) { const done = fn(this.keys[i], line.slice(1), fast, t); if (done) await done; } // a large history merge runs in pieces (Market.mergeHistoryAsync)
       this.lastUs = t; this.lines++; this.consumed[i]++; this.lastByKey[i] = t; emitted++;

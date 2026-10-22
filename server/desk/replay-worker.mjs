@@ -121,33 +121,35 @@ if (!isMainThread && workerData?.replayWorker) {
 export function workerCount(instruments, cores = availableParallelism()) { return Math.max(1, Math.min(instruments, 6, Math.max(2, cores - 2))); }
 
 /**
- * Run instrument jobs on `workers` worker threads (longest first, each to the least loaded worker by `job.cost`), calling
- * onResult(result) as each instrument finishes (its `raw` as a Buffer). Resolves when all are done; rejects on the first
- * failure. cancelled() is polled every 100 ms: when true the workers are stopped and the run rejects with 'cancelled'.
+ * Run instrument jobs on at most `workers` worker threads at a time, longest first (by `job.cost`); each instrument gets a
+ * fresh worker that ends when it is done, so its memory is given back at once (an isolate's heap does not shrink on its
+ * own). onResult(result) is called as each instrument finishes (its `raw` as a Buffer). Resolves when all are done;
+ * rejects on the first failure. cancelled() is polled every 100 ms: when true the workers are stopped and the run rejects
+ * with 'cancelled'.
  */
 export function parallelReplay(jobs, { workers = workerCount(jobs.length), onResult = noop, cancelled = () => false } = {}) {
-  const queues = Array.from({ length: Math.min(workers, jobs.length) }, () => ({ jobs: [], cost: 0 }));
-  for (const job of [...jobs].sort((a, b) => (b.cost || 0) - (a.cost || 0))) { const q = queues.reduce((a, b) => (b.cost < a.cost ? b : a)); q.jobs.push(job); q.cost += job.cost || 0; }
-  const threads = [];
+  const queue = [...jobs].sort((a, b) => (b.cost || 0) - (a.cost || 0)), running = new Set();
   return new Promise((resolve, reject) => {
-    let left = jobs.length, failed = false, nextId = 1;
-    const stop = () => { clearInterval(poll); for (const w of threads) w.terminate().catch(noop); };
+    let left = jobs.length, failed = false;
+    const stop = () => { clearInterval(poll); for (const w of running) w.terminate().catch(noop); running.clear(); };
     const fail = e => { if (failed) return; failed = true; stop(); reject(e instanceof Error ? e : Error(String(e))); };
     const poll = setInterval(() => { if (cancelled()) fail(Error('cancelled')); }, 100);
-    for (const q of queues) {
+    const start = () => {
+      const job = queue.shift(); if (!job) return;
       const w = new Worker(fileURLToPath(import.meta.url), { workerData: { replayWorker: true } });
-      threads.push(w);
-      const next = () => { const job = q.jobs.shift(); q.busy = Boolean(job); if (job) w.postMessage({ id: nextId++, job }); else w.terminate().catch(noop); }; // done: its memory goes at once
+      running.add(w); let done = false;
       w.on('message', m => {
         if (failed) return;
         if (m.error) return fail(Error(m.error));
-        q.busy = false;
+        done = true; running.delete(w); w.terminate().catch(noop); // its memory goes now
         try { onResult({ ...m.result, raw: Buffer.from(m.result.raw) }); } catch (e) { return fail(e); }
-        if (--left === 0) { stop(); resolve(); } else next();
+        if (--left === 0) { stop(); resolve(); } else start();
       });
       w.on('error', fail);
-      w.on('exit', code => { if (!failed && q.jobs.length + (q.busy ? 1 : 0) > 0 && code !== 0) fail(Error('replay worker stopped (exit ' + code + ')')); });
-      next();
-    }
+      w.on('exit', code => { if (!failed && !done) fail(Error('replay worker stopped (exit ' + code + ')')); });
+      w.postMessage({ id: 1, job });
+    };
+    if (!jobs.length) { clearInterval(poll); resolve(); return; }
+    for (let i = 0; i < Math.min(workers, jobs.length); i++) start();
   });
 }

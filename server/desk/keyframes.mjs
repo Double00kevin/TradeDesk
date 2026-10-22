@@ -24,7 +24,7 @@ import { derivedRoot } from './seek-index.mjs';
  * engine changes can never resume from state built by older code. tests/desk-replay-engine-lock.test.mjs fails when a
  * replay-state source changes without a new entry here: add the new version and its fingerprint (the test prints it).
  */
-export const REPLAY_ENGINE_VERSION = 11;
+export const REPLAY_ENGINE_VERSION = 12;
 export const REPLAY_ENGINE_HISTORY = {
   1: 'a868ac06640e3592972e03f266b803155becf22675e850fd59c7f18bd40b95eb', // Oct 16: replay signals on recorded receive time (item 2), per-instrument positions (item 4)
   2: '35b0a1406ee03ba0f014e2db9a39eaead31c692aea52235666cf14ad931d1408', // Oct 16: heat sampling skips MBO levels inside the MBP range (item 5; digest-identical)
@@ -37,6 +37,7 @@ export const REPLAY_ENGINE_HISTORY = {
   9: '8d05baae2d18f403ee0bd21d7b2f1c084f592682a8d4bf961217a39379d65f27', // Oct 22: recording recovery (recovery.mjs, now fingerprinted): a segment that is not intact is read piece by piece — up to its last complete record, past a cut-off member and damage, only lines that are records — so damaged recordings give different (more, never duplicated) messages and counts; intact segments read exactly as before (replay-durability step 7c; merged on top of v8 heatmap-mbo)
   10: 'aca174e74868e10e8d19ec597fde72657199d22a7212c6024dbf78e4d7ac599f', // Oct 22: session.mjs gains the exchange-calendar hook (setSessionCalendar; plain* helpers split out); the server never installs a calendar, so replay state is digest-identical (sessions step 10b; merged on top of v9)
   11: 'e7a362b29dae499bf7aeaa764c2b7de94926271fdbc49c256e568c179a6dae34', // Oct 22 (server-residuals): the server's session rules follow the exchange calendar (rollovers, provider session values, alert segments on holidays/early closes; the table's identity is in keyframe contexts and durable checkpoints); heat columns record the MBP range (m: which levels came from MBP / MBO); price-book updates before the image are dropped (subscription, source stop, feed gap — GAP also restarts the MBO rebuild); prints keep their order ids, receive time and condition text (tape.meta); variable-tick INC bands on the instrument with a common-divisor grid. Fixed-tick, gap-free, holiday-free replays: digest-identical apart from tape.meta (scripts/bench/replay-digests.mjs)
+  12: 'b70ef110da732e4e87cdacd3aa53848c20ec098f68462b53e51df455a71daf4a', // Oct 22 (perf/replay-seek-budgets): same replay results (digest-identical on the replay fixtures and the full-scale synthetic day), new code paths and saved shapes — tape.meta trimmed through a kept iterator; heat columns from dense window arrays (previous column kept as Market.heatPrev, the series' maps emptied); instruments replayed in worker threads for long seeks (replay-apply.mjs, replay-worker.mjs); checkpoint copies one market per turn (the session waits); keyframe format 2 / durable format 3 with packed, part-encoded states; advances yield every 50 ms
 };
 /** Files (and DeskService methods) that define replay state, fingerprinted by the lock test. */
 export const REPLAY_ENGINE_SOURCES = ['server/desk/market.mjs', 'server/desk/signals.mjs', 'server/desk/checkpoint.mjs', 'server/desk/replay.mjs', 'server/desk/history-merge.mjs',

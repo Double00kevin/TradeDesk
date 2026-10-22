@@ -192,6 +192,7 @@ test('exact-position keyframes: a pause writes the position as keyframes; a late
       const t2 = target + 3 * MIN; d.durableDelayMs = 60_000;
       await d.controlReplay({ id: o2.id, action: 'seek', value: t2 }); await d.controlReplay({ id: o2.id, action: 'pause' }); await d.controlReplay({ id: o2.id, action: 'close' });
       assert.ok((await keyframeTimes(store, d.keyframeContextFor(r2, A))).includes(t2), 'written by the close');
+      await r.keyframeWrite; await r2.keyframeWrite; // write-behind of the closed replays
     } finally { await shutdown(d); }
   } finally { await rm(runtime, { recursive: true, force: true }); }
 });
@@ -237,5 +238,54 @@ test('a parallel seek superseded by a newer one changes nothing of its own: the 
       assert.ok(a.superseded || a.cancelled || a.clockUs === endUs, JSON.stringify(a));
       same(snapshot(d, r), want, 'the newer seek');
     } finally { await shutdown(d); }
+  } finally { await rm(runtime, { recursive: true, force: true }); }
+});
+
+test('cold reopen: a saved time position is rebuilt in worker threads (checked against its line count); a position inside a step is restored message by message', async () => {
+  const runtime = await temp();
+  try {
+    const { endUs } = await recordSimulated(join(runtime, 'live-store'));
+    const range = { source: 'sim', keys: [A, B], fromUs: H13, toUs: endUs + MIN };
+    for (const stepAfter of [0, 777]) {
+      const d = deskWithoutKeyframes(runtime); d.settings.replayWorkers = false;
+      const o = await d.openReplay(range), r = d.replays.get(o.group);
+      await d.controlReplay({ id: o.id, action: 'seek', value: H13 + 45 * MIN });
+      if (stepAfter) await d.controlReplay({ id: o.id, action: 'step', value: { events: stepAfter } }); // a position that is not a time boundary
+      await d.controlReplay({ id: o.id, action: 'pause' });
+      const want = snapshot(d, r);
+      clearTimeout(r.durableTimer); await d.saveReplays(); // saved without a checkpoint on disk: a cold reopen
+      const group = r.group; await shutdown(d);
+      const d2 = deskWithoutKeyframes(runtime); d2.parallelMinLinesOverride = 0; d2.replayWorkers = 2;
+      try {
+        const re = await d2.reopenSaved(group), r2 = d2.replays.get(re.group);
+        assert.match(re.checkpoint, /not used/);
+        if (stepAfter) assert.notEqual(r2.lastRebuild?.direction, 'reopen', 'inside a step: restored message by message');
+        else assert.ok(r2.lastRebuild?.direction === 'reopen' && r2.lastRebuild.parallel?.workers === 2, JSON.stringify(r2.lastRebuild));
+        same(snapshot(d2, r2), want, 'reopened ' + (stepAfter ? 'inside a step' : 'at a time'));
+      } finally { await shutdown(d2); }
+    }
+  } finally { await rm(runtime, { recursive: true, force: true }); }
+});
+
+test('in-memory checkpoints copied one market per turn hold the checkpoint position even when a line follows within the same sample (dense lines)', async () => {
+  const runtime = await temp(), store = join(runtime, 'live-store');
+  try {
+    // Lines every ~12 ms around the 13:05 and 13:10 checkpoints: the next line always arrives before the next heat sample.
+    for (const [i, key] of [A, B].entries()) await recordSyntheticDay(store, { key, source: 'sim', fromUs: H13 + 4 * MIN, spanUs: 8 * MIN, lines: 40_000, seed: 50 + i });
+    const range = { source: 'sim', keys: [A, B], fromUs: H13, toUs: H13 + HOUR - 1 };
+    const at = async (d, o, t) => { await d.controlReplay({ id: o.id, action: 'seek', value: t }); return snapshot(d, d.replays.get(o.group)); };
+    const cold = deskWithoutKeyframes(runtime); cold.settings.replayWorkers = false;
+    const d = deskWithoutKeyframes(runtime); d.settings.replayWorkers = false;
+    try {
+      const oc = await cold.openReplay(range), want7 = await at(cold, oc, H13 + 7 * MIN);
+      const oc2 = await cold.openReplay(range), want10 = await at(cold, oc2, H13 + 10 * MIN + 500e3);
+      const o = await d.openReplay(range), r = d.replays.get(o.group);
+      await at(d, o, H13 + 11 * MIN);
+      assert.deepEqual(r.checkpoints.map(c => c.position.atUs).filter(x => x === H13 + 5 * MIN || x === H13 + 10 * MIN), [H13 + 5 * MIN, H13 + 10 * MIN]);
+      same(await at(d, o, H13 + 7 * MIN), want7, 'back to 13:07 from the 13:05 checkpoint');
+      assert.equal(r.lastRebuild.fromCheckpointUs, H13 + 5 * MIN);
+      same(await at(d, o, H13 + 10 * MIN + 500e3), want10, 'on to 13:10:00.5 from the 13:10 checkpoint');
+      assert.equal(r.lastRebuild.fromCheckpointUs, H13 + 10 * MIN);
+    } finally { await shutdown(cold, d); }
   } finally { await rm(runtime, { recursive: true, force: true }); }
 });

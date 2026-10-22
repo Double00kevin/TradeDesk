@@ -9,7 +9,9 @@
 //   1. replay A of the 12 instruments over the whole day (range start a few µs after midnight) → cold first seek to 11:58 CT
 //   2. seek back 30 min (a range already replayed)       3. forward again to the target (warmed)
 //   4. pause; keyframe write-behind; close A             5. replay B of the same range → seek to the target (keyframe)
-//   6. pause B → durable checkpoint; desk stop (persistReplays); a new desk on the same runtime reopens B (exact reopen)
+//   6. pause B → durable checkpoint     7. replay C of its own range (fromA + 1 µs) → cold seek to the target, pause
+//   8. desk stop (persistReplays); C's checkpoint and its range's keyframes set aside (as budgets.mjs --phase set-aside)
+//   9. a new desk on the same runtime reopens B (exact reopen, its checkpoint) and C (cold reopen)
 // "Delivered": one main-window client watching all 12 markets and three child-window clients watching one market each
 // (the 12/6/3 workload's server side): the time until every client has been sent a snapshot of every market it watches
 // at the new position, by the hub's own 50 ms flush. Browser parsing / drawing is not part of it (measured on the desk).
@@ -22,6 +24,7 @@ import { PerformanceObserver } from 'node:perf_hooks';
 import { DeskService } from '../../server/desk/service.mjs';
 import { stallProbe } from '../../tests/helpers/synthetic-day.mjs';
 import { KEYS, TARGET_US, DAY_US } from './busy-day.mjs';
+import { contextHash } from '../../server/desk/keyframes.mjs';
 
 const argv = process.argv.slice(2), opt = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 ? argv[i + 1] : d; };
 const runtime = resolve(argv[0] || 'busy-day');
@@ -55,7 +58,7 @@ function deskWith(desk) {
       const take = t => { c.bytes += t.length; const m = /^\{"t":"snapshot","id":"([^"]+)"/.exec(t); if (m) c.got.set(m[1], performance.now()); };
       c.ws = { bufferedAmount: 0, send: t => take(String(t)), sendParts: parts => take(Buffer.concat(parts).toString('utf8')) }; c.send = v => take(JSON.stringify(v)); clients.push(c); return c; };
     const main = make('main'); for (const id of ids) watch(main, id);
-    for (let i = 0; i < 3; i++) watch(make('child-' + (i + 1)), ids[i]);
+    for (let i = 0; i < 3; i++) watch(make('child-' + (i + 1)), ids[i % ids.length]);
     for (const c of clients) for (const id of c.watching) c.stale.add(id); // first snapshots
   };
   /** Time from t0 until every client has a snapshot of every watched market sent after `since`. */
@@ -81,7 +84,7 @@ try {
   const cold = await seek(desk, d, A, atUs, 'A cold seek');
   row('cold first seek (state)', BUDGET.cold, { ms: cold.stateMs, served: cold.served }, ['forward', 'cold'], { lines: cold.lines, parallel: cold.rebuild?.parallel ?? null });
   row('cold first seek (delivered)', 90000, { ms: cold.deliveredMs, served: cold.served }, ['forward', 'cold']);
-  const rA = desk.replays.get(A.group);
+  let rA = desk.replays.get(A.group); // (released after A closes: a replay object holds its markets)
   log('  checkpoints kept:', rA.checkpoints.length, 'every', rA.checkpointEvery / 60e6, 'min', Math.round(rA.checkpointBytes / 1048576), 'MB');
   const back = await seek(desk, d, A, backUs, 'A seek back');
   row('seek back (already replayed)', BUDGET.checkpoint, { ms: back.deliveredMs, served: back.served }, ['checkpoint'], { stateMs: back.stateMs, rebuild: back.rebuild });
@@ -91,7 +94,7 @@ try {
   await desk.controlReplay({ id: A.ids[0], action: 'pause' });
   while (rA.keyframeBusy) await rA.keyframeWrite;
   log('keyframe write-behind', ms(t), 'ms', JSON.stringify(rA.keyframeResult)); probe.phase('idle');
-  await desk.controlReplay({ id: A.ids[0], action: 'close' });
+  await desk.controlReplay({ id: A.ids[0], action: 'close' }); rA = null;
   probe.phase('open B'); t = performance.now();
   const B = await desk.openReplay({ source: 'rithmic', keys, fromUs: fromA, toUs }); log('open B', ms(t), 'ms'); probe.phase('idle');
   d.workload(B.ids); await d.delivered(0, performance.now());
@@ -99,19 +102,41 @@ try {
   row('keyframe seek (state)', BUDGET.keyframe, { ms: kf.stateMs, served: kf.served }, ['keyframe'], { deliveredMs: kf.deliveredMs, rebuild: kf.rebuild });
   probe.phase('B pause + durable checkpoint'); t = performance.now();
   await desk.controlReplay({ id: B.ids[0], action: 'pause' });
-  const rB = desk.replays.get(B.group);
-  await new Promise(r => setTimeout(r, 2100)); await rB.durableWrite; while (rB.keyframeBusy) await rB.keyframeWrite;
-  log('durable checkpoint + keyframes', ms(t), 'ms'); probe.phase('desk stop');
+  let rB = desk.replays.get(B.group);
+  await new Promise(r => setTimeout(r, 2100)); await rB.durableWrite; while (rB.keyframeBusy) await rB.keyframeWrite; rB = null;
+  log('durable checkpoint + keyframes', ms(t), 'ms'); probe.phase('idle');
+  // C: a range of its own (fromA + 1 µs) replayed to the target and paused (its checkpoint and keyframes are then set aside,
+  // as the harness's set-aside phase does: its reopen is cold). --no-cold-reopen skips it (one cold seek less).
+  let C = null;
+  if (!argv.includes('--no-cold-reopen')) {
+    C = await desk.openReplay({ source: 'rithmic', keys, fromUs: fromA + 1, toUs }); d.workload(C.ids);
+    const c = await seek(desk, d, C, atUs, 'C cold seek');
+    log('C cold seek (a second cold seek, other range)', c.stateMs, 'ms state,', c.deliveredMs, 'ms delivered');
+    await desk.controlReplay({ id: C.ids[0], action: 'pause' }); let rC = desk.replays.get(C.group);
+    await new Promise(r => setTimeout(r, 2100)); await rC.durableWrite; while (rC.keyframeBusy) await rC.keyframeWrite; rC = null;
+  }
+  probe.phase('desk stop');
   t = performance.now(); await desk.persistReplays(); for (const x of desk.replays.values()) x.session.close(); d.stop(); desk.stallWatch.stop(); for (const tm of desk.timers || []) clearInterval(tm);
   log('persistReplays', ms(t), 'ms');
   desk.markets.clear(); desk.replays.clear(); // the stopped desk's state goes, as with a real restart (a new process)
+  if (C) { // set aside C's checkpoint and the keyframes of its range (budgets.mjs --phase set-aside)
+    await rm(desk.checkpointPath(C.group), { force: true });
+    for (const key of keys) await rm(join(runtime, 'live-store-derived', new Date(fromA / 1000).toISOString().slice(0, 10), 'rithmic', key.replace(/[^A-Za-z0-9._-]/g, '_'), 'keyframes', contextHash(desk.keyframeContextFor({ opts: { source: 'rithmic', fromUs: fromA + 1, toUs } }, key))), { recursive: true, force: true });
+  }
   // A new desk on the same runtime (a restart): exact reopen with its own checkpoint.
   desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none' }); d = deskWith(desk);
   probe.phase('reopen exact'); t = performance.now();
   const re = await desk.reopenSaved(B.group);
-  const reMs = ms(t), rr = desk.replays.get(re.group);
+  const reMs = ms(t), rr = desk.replays.get(re.group), reKind = rr.lastOpen?.kind;
   d.workload(re.ids); const reDelivered = await d.delivered(0, t); probe.phase('idle');
-  row('exact reopen with checkpoint', BUDGET.reopenExact, { ms: reMs, served: rr.lastOpen?.kind ?? (re.checkpoint === 'used' ? 'reopen-checkpoint' : re.checkpoint) }, ['reopen-checkpoint'], { deliveredMs: reDelivered, checkpoint: re.checkpoint });
+  row('exact reopen with checkpoint', BUDGET.reopenExact, { ms: reMs, served: reKind ?? (re.checkpoint === 'used' ? 'reopen-checkpoint' : re.checkpoint) }, ['reopen-checkpoint'], { deliveredMs: reDelivered, checkpoint: re.checkpoint });
+  if (C) {
+    probe.phase('reopen cold'); t = performance.now();
+    const rc = await desk.reopenSaved(C.group), cMs = ms(t), rrc = desk.replays.get(rc.group);
+    d.workload(rc.ids); const cDelivered = await d.delivered(0, t); probe.phase('idle');
+    row('cold reopen (state)', BUDGET.cold, { ms: cMs, served: rrc.lastOpen?.kind ?? null }, ['reopen-replay'], { checkpoint: rc.checkpoint, rebuild: rrc.lastRebuild ?? null });
+    row('cold reopen (delivered)', 90000, { ms: cDelivered, served: rrc.lastOpen?.kind ?? null }, ['reopen-replay']);
+  }
 } finally {
   probe.stop(); clearInterval(mem); gc.disconnect(); d.stop();
   for (const r of desk.replays.values()) r.session.close();

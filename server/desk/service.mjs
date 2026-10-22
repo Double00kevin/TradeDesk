@@ -781,12 +781,29 @@ export class DeskService {
     // A saved position without its own checkpoint: start from a persisted keyframe at or before it, when one exists.
     let keyframe = null;
     if (!checkpoint && position && this.keyframesOn()) {
-      try { keyframe = await this.findKeyframe(r, position.clockUs, { maxLines: position.lines, seedUs: await this.rangeFirstUs(r.opts) }); } catch { keyframe = null; }
+      try { keyframe = await this.findKeyframe(r, position.clockUs, { maxLines: position.lines, seedUs: await this.rangeFirstUs(r.opts), load: false }); } catch { keyframe = null; }
     }
-    await this.buildReplay(r, speed, checkpoint || keyframe || null);
+    // A long way from there to the saved position runs in worker threads (parallelSeek) when the position is a time
+    // boundary (every message up to its clock applied, the heat samples up to it taken): checked against the saved line
+    // count and next sample time; otherwise, or when it cannot run, the position is restored message by message.
+    let restored = false;
+    if (position && !checkpoint && Number.isFinite(position.clockUs) && Number.isInteger(position.lines)) {
+      const start = keyframe ? { kind: 'keyframe', kf: keyframe, position: keyframe.position } : { kind: 'fresh', position: null };
+      if (this.parallelSeekOn(r, start) && await this.estimateLines(r, start.position ? start.position.clockUs : r.opts.fromUs, position.clockUs) >= this.parallelMinLines()) {
+        await this.buildReplay(r, speed, null);
+        const done = await this.parallelSeek(r, Math.min(position.clockUs, r.opts.toUs), start, () => this.stopping).catch(() => null);
+        const s = r.session;
+        if (done && done !== 'cancelled' && s.lines === position.lines && s.nextGridUs === position.nextGridUs && s.clockUs === position.clockUs) { restored = true; r.lastRebuild = { targetUs: position.clockUs, direction: 'reopen', ...(keyframe ? { from: 'keyframe', fromCheckpointUs: keyframe.atUs } : {}), parallel: done }; }
+        else { this.dropReplayMarkets(r); s.close(); } // not this position (or not run): restored below as before
+      }
+    }
+    if (!restored) {
+      if (keyframe) { const states = await this.loadKeyframeStates(join(this.runtime, 'live-store'), keyframe.ctxs, keyframe.atUs); keyframe = states ? { ...keyframe, states } : null; }
+      await this.buildReplay(r, speed, checkpoint || keyframe || null);
+    }
     r.restoredFrom = checkpoint ? 'checkpoint' : keyframe ? 'keyframe' : position ? 'replay' : null;
     try {
-      if (position && !checkpoint) await r.session.restore(position);
+      if (position && !checkpoint && !restored) await r.session.restore(position);
       if (this.stopping) throw Error('The desk is stopping'); // checked and registered in one step: persistReplays sees it or it never exists
     } catch (e) { this.dropReplayMarkets(r); r.session.close(); throw e; }
     this.recordBudget(r, 'open', judge(r.restoredFrom ? 'reopen-' + r.restoredFrom : 'open', performance.now() - started));
