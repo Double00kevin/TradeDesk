@@ -3,7 +3,7 @@
 // Pure data + helpers (no DOM) so the settings logic is unit-tested.
 
 import type { StudyConfig } from './types';
-import { optionPaneValues as coreOptionPaneValues, SUMMARY_REGIME_BAND as CORE_SUMMARY_BAND } from '../../core/rule-inputs.mjs';
+import { optionPaneValues as coreOptionPaneValues, SUMMARY_REGIME_BAND as CORE_SUMMARY_BAND, MBO_OUTPUTS } from '../../core/rule-inputs.mjs';
 import { STUDYLIB, OWN_STUDIES, OWN_FLOW_STUDIES, studyDef, SOURCE_UNITS, outputUnit, isPriceUnit, VARIANT_PARAMS, clockMinutes } from '../../core/studylib.mjs';
 import { parseAnchor } from '../../core/vwap.mjs';
 import { activeRanges } from '../../core/deepdelta.mjs';
@@ -151,6 +151,25 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
 
 /** Input series a chart study-library study can use (bar values). */
 export const CHART_SOURCES: [string, string][] = [['close', 'Close'], ['open', 'Open'], ['high', 'High'], ['low', 'Low'], ['hl2', 'Median (H+L)/2'], ['hlc3', 'Typical (H+L+C)/3'], ['ohlc4', 'Average (O+H+L+C)/4'], ['volume', 'Volume'], ['delta', 'Delta'], ['trades', 'Trades'], ['orders', 'Aggressive orders']];
+/**
+ * MBO-derived inputs (F08.02; docs/STUDIES.md#chart-inputs): the per-bar series Pattern Builder uses (rule-inputs.mjs
+ * `mboSeries`), src 'mbo:<output>' or 'mbo:count:<signal kind>'. Never price inputs (units volume / count).
+ */
+export const MBO_SOURCE_KINDS: [string, string][] = [['iceberg', 'icebergs'], ['sweep', 'sweeps'], ['absorption', 'absorptions'], ['stopRun', 'stop runs']];
+export const MBO_SOURCES: [string, string][] = [
+  ...Object.entries(MBO_OUTPUTS as unknown as Record<string, [string, string, string | null]>).map(([k, [label]]) => ['mbo:' + k, 'MBO-derived: ' + label] as [string, string]),
+  ...MBO_SOURCE_KINDS.map(([k, label]) => ['mbo:count:' + k, 'MBO-derived: ' + label + ' in the bar (count)'] as [string, string])];
+/** An MBO-derived src → its rule-input part { f, p } (null when not one). */
+export function mboSourcePart(src: string): { f: string; p: Record<string, any> } | null {
+  const m = /^mbo:(\w+)(?::(\w+))?$/.exec(src); if (!m || !(m[1] in (MBO_OUTPUTS as any))) return null;
+  if (m[2] && (m[1] !== 'count' || !MBO_SOURCE_KINDS.some(([k]) => k === m[2]))) return null;
+  return { f: m[1], p: m[2] ? { kind: m[2] } : {} };
+}
+/** Unit of a bar / MBO input (src not a study output). */
+export function chartSourceUnit(src: string): string {
+  const mb = mboSourcePart(src); if (mb) return (MBO_OUTPUTS as any)[mb.f][1];
+  return (SOURCE_UNITS as any)[src] ?? 'none';
+}
 // Every study-library study (src/core/studylib.mjs; the same definitions Pattern Builder uses) as a chart study type 'lib:<id>',
 // and TradeDesk's own-definition studies (src/core/ownstudies.mjs: step 11b OWN_STUDIES, step 11a OWN_FLOW_STUDIES) the same way.
 for (const [id, d] of [...Object.entries(STUDYLIB), ...Object.entries(OWN_STUDIES), ...Object.entries(OWN_FLOW_STUDIES)] as [string, any][]) {
@@ -165,7 +184,7 @@ for (const [id, d] of [...Object.entries(STUDYLIB), ...Object.entries(OWN_STUDIE
   }
   // Session-level studies: how many of the newest sessions are drawn ("days to load"; display only — rules and alerts use every session).
   if (d.steps) { defaults.lastSessions = 0; fields.push({ key: 'lastSessions', label: 'Draw only the newest N sessions (0 = all; display only)', type: 'number', min: 0, max: 500, step: 1, variant: true }); }
-  if (d.input === 'series') { defaults.src = d.defaultSrc || 'close'; fields.push({ key: 'src', label: d.priceOnly ? 'Input (prices only)' : 'Input', type: 'select', options: d.priceOnly ? CHART_SOURCES.filter(([k]) => (SOURCE_UNITS as any)[k] === 'level') : CHART_SOURCES }); }
+  if (d.input === 'series') { defaults.src = d.defaultSrc || 'close'; fields.push({ key: 'src', label: d.priceOnly ? 'Input (prices only)' : 'Input', type: 'select', options: d.priceOnly ? CHART_SOURCES.filter(([k]) => (SOURCE_UNITS as any)[k] === 'level') : [...CHART_SOURCES, ...MBO_SOURCES] }); }
   fields.push({ key: 'place', label: 'Show (a study of volume, counts or other non-price input is always in a lower pane)', type: 'select', options: [['overlay', 'On the price chart'], ['pane', 'In a lower pane']] }, { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS });
   STUDY_DEFS[d.input === 'tape' ? id : 'lib:' + id] = { label: d.label, multiple: true, defaults, fields,
     describe: st => d.label + ' ' + Object.keys(d.params).map(k => st[k] ?? '').filter((v: any) => v !== '').join(' ') + (d.input === 'series' && st.src && st.src !== (d.defaultSrc || 'close') ? ' of ' + st.src : '') };
@@ -202,7 +221,7 @@ export function libInputUnit(type: string, settings: Record<string, any>, studie
     if (!m || !ref || seen.has(ref.id)) return 'mixed';
     return chartOutputUnit(ref, m[2], studies!, seen);
   }
-  return (SOURCE_UNITS as any)[src] ?? 'none';
+  return chartSourceUnit(src);
 }
 /** Unit of one output of a chart study instance (for a study that reads it): see docs/STUDIES.md#units. */
 export function chartOutputUnit(st: StudyConfig, out: string, studies: StudyConfig[], seen: Set<string> = new Set()): string {
@@ -325,7 +344,30 @@ export function applyStudyForm(type: string, oldSettings: Record<string, any>, v
   return out;
 }
 /** Problems to show the user before saving a study's settings (e.g. an impossible anchor date or a skipped clock hour). */
-export function studyFormProblems(type: string, values: Record<string, any>, exchange?: string): string[] {
+/**
+ * TD Reload's monitored prices as a chart setting (F13.03 / E15; DEFINITIONS #td-reload "a manual list of monitored
+ * prices"): comma / semicolon / space separated prices → ticks, sorted, duplicates dropped. A price off the tick grid or
+ * not a number is an error (never rounded); blank = none (the ±range around the mid applies).
+ */
+export function parseMonitoredPrices(text: unknown, tickSize: number): { ticks: number[]; errors: string[] } {
+  const parts = String(text ?? '').split(/[\s,;]+/).filter(Boolean), ticks = new Set<number>(), errors: string[] = [];
+  for (const part of parts) {
+    const p = Number(part);
+    if (!Number.isFinite(p)) { errors.push(part + ' is not a price'); continue; }
+    if (!(tickSize > 0)) { errors.push('no tick size'); break; }
+    const q = p / tickSize, k = Math.round(q);
+    if (Math.abs(q - k) > 1e-7) { errors.push(part + ' is not on the ' + tickSize + ' tick grid'); continue; }
+    ticks.add(k);
+  }
+  if (ticks.size > 200) errors.push('at most 200 monitored prices');
+  return { ticks: [...ticks].sort((a, b) => a - b), errors };
+}
+STUDY_DEFS['lib:tdreload'].defaults.monitored = '';
+STUDY_DEFS['lib:tdreload'].fields.splice(STUDY_DEFS['lib:tdreload'].fields.findIndex(f => f.key === 'place'), 0,
+  { key: 'monitored', label: 'Monitored prices (comma-separated, on the tick grid; blank = ±range ticks around the mid)', type: 'text' });
+export function studyFormProblems(type: string, values: Record<string, any>, exchange?: string, tickSize?: number): string[] {
+  // TD Reload monitored prices (F13.03): every price on the instrument's tick grid, or the list is refused before saving.
+  if (type === 'lib:tdreload') { const r = parseMonitoredPrices(values.monitored, tickSize ?? 0); return r.errors.length ? [r.errors.join('; ') + ' — monitored prices not saved'] : []; }
   // Initial Balance extension multiples: a list the chart cannot read is reported before saving (the chart then uses 1, 2).
   if (type === 'ib') { const m = parseIbMultiples(values.multiples ?? STUDY_DEFS.ib.defaults.multiples); return values.extensions && m.error ? [m.error + ' — 1, 2 will be used'] : []; }
   const def = STUDY_DEFS[type]; if (!def || !def.fields.some(f => f.key === 'anchor')) return [];

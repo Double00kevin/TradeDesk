@@ -173,7 +173,8 @@ export function tdWallStudy({ bars, p, market }) {
   for (const w of r.walls) {
     const from = barAt(bars, ms(w.conf ?? w.first)); if (from < 0) continue;
     const to = w.endAt == null ? null : Math.max(from, barAt(bars, ms(w.endAt)));
-    zones.push({ from, to, top: w.tick, bottom: w.tick, kind: w.side ? 'bear' : 'bull', filled: w.state === 'candidate' || w.end != null, known: from,
+    // weight: peak ÷ threshold — the chart draws the band's thickness by it (DEFINITIONS E10 "thickness by peak size").
+    zones.push({ from, to, top: w.tick, bottom: w.tick, kind: w.side ? 'bear' : 'bull', filled: w.state === 'candidate' || w.end != null, known: from, weight: w.thr > 0 ? w.peak / w.thr : null,
       label: (w.state === 'candidate' ? 'wall candidate ' : (w.side ? 'ask' : 'bid') + ' wall ') + w.peak + ' · absorbed ' + (w.absorbed == null ? '—' : pct(w.absorbed)) + (w.unknown ? ' (?' + w.unknown + ')' : '') + (w.end ? ' · ' + w.end : '') + (w.revised ? ' · revised (correction)' : '') + ' · thr ' + w.thr });
     if (w.conf != null) for (let i = from; i <= (to ?? bars.length - 1); i++) active[i] = (active[i] ?? 0) + 1;
   }

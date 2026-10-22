@@ -34,13 +34,17 @@ import { STUDY_CONDITIONS } from '../../core/conditions.mjs';
 import { outputUnit, isPriceUnit, SOURCE_UNITS } from '../../core/studylib.mjs';
 import { unpackChain } from '../../core/gex.mjs';
 import { readActions } from '../../core/corporate-actions.mjs';
-import { rollCalendar, defaultRollRule } from '../../core/roll.mjs';
+import { rollCalendar } from '../../core/roll.mjs';
 import { tradingDate } from '../../core/session.mjs';
 import { deskCalendar } from '../calendar-install';
 import { marketStateOf, storeClockMs } from '../market-state';
-import { continuousHistoryOf } from '../chart/adjust';
-import { CHART_CHAIN_SELECTION } from '../chart/options-chart';
+import { continuousHistoryOf, chartRollRule, CHART_ROLL_RULES } from '../chart/adjust';
+import { gammaChoiceOf } from '../chart/options-chart';
 import { readColumnSettings } from '../chart/chart';
+
+/** The heatmap dialog's book projection (F12.01; core/heat-view.mjs projectColumn by each column's recorded MBP range). */
+export const HEAT_BOOK_FIELD = { key: 'book', label: 'Book levels drawn', type: 'select' as const, options: [['all', 'All recorded levels (MBP and MBO)'], ['mbp', 'Market by price only'], ['mbo', 'Market by order only (beyond the MBP range)']] as [string, string][],
+  hint: 'Each 2 s / 250 ms column records which levels came from the MBP book; levels beyond it are MBO. Columns from before MBO was ready have no MBO levels, so "MBO only" is empty there (never filled from later data).' };
 
 const SPECS = ['5s', '15s', '30s', '1m', '2m', '3m', '5m', '10m', '15m', '30m', '1h', '4h', '1D', '1W', '1Mo', '100T', '250T', '500T', '1000T', '500V', '1000V', '5000V', '4R', '8R', '16R', '4Rk', '8Rk', '8/4VB', '16/8VB', '4x3PF', '8x3PF', '4x3PFc1m', '500Δ', '1000Δ'];
 const TOOLS: [DrawingType | 'cursor' | 'zoom' | 'avwap' | 'vpick', string][] = [['cursor', 'Select / pan'], ['hline', 'Horizontal line'], ['hray', 'Horizontal ray'], ['trend', 'Trend line'], ['ray', 'Ray'], ['vline', 'Vertical line'], ['rect', 'Rectangle'], ['fib', 'Fibonacci retracement'], ['measure', 'Measure (price / ticks / bars)'], ['vprange', 'Volume profile of a time / price box'], ['text', 'Text note'], ['channel', 'Parallel channel (drag A→B, click C)'], ['fibext', 'Fibonacci projection (drag A→B, click C)'], ['fan', 'Price fan (1/3, 1/2, 2/3, 1)'], ['rr', 'Reward / risk measurement (drag entry → stop, click target; analysis only)'], ['zoom', 'Zoom selection (or Alt-drag)'], ['avwap', 'Anchored VWAP: click the bar to anchor at'], ['vpick', 'Profile range: drag across bars to add a session-profile range']];
@@ -159,9 +163,10 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     // Options studies on the chart (docs/CHART.md#options-on-chart): the chain behind the hedging column and the E28 buckets, loaded below.
     optionChain: () => { pollOptions(); return optionChain; }, // polled from the draw: a new gamma stamp or replay minute redraws the chart
     gexHeat: () => { pollOptions(); return gexHeatReply; },
+    gammaChoice: () => ctx.gammaChoice?.(marketId) ?? null,
     marketState: () => watch ? marketStateOf(watch.store) : null,
     corporateActions: () => { try { return readActions(JSON.parse(localStorage.getItem('tradedesk.desk.corporateActions') || '[]')).actions; } catch { return []; } },
-    continuousHistory: (store, mode, days, end) => continuousHistory(store, mode, days, end),
+    continuousHistory: (store, mode, days, end, opts) => continuousHistory(store, mode, days, end, opts),
     alertLevels: () => {
       const inst = watch?.store.inst; if (!inst || !marketId) return [];
       return ctx.stores.alertRules.filter(r => r.enabled && r.kind === 'price' && r.market === marketId).map(r => ({ tick: toTick(inst, r.params.price), label: (r.note || 'Alert') + ' ' + formatTick(inst, toTick(inst, r.params.price)) }));
@@ -175,6 +180,9 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   function pollOptions() {
     if (!marketId || !watch) return;
     const replay = marketId.startsWith('replay-'), clockMin = Math.floor((watch.store.replayAt?.clockUs ?? 0) / 60e6), g = ctx.stores.gex.get(marketId);
+    // The gamma panel's selection (when one shows this market) decides the heatmap request; the chain reply is the whole chain
+    // (the column selects from it), so only the heatmap is fetched again when the selection changes.
+    const choice = gammaChoiceOf(ctx.gammaChoice?.(marketId) ?? null);
     if (wantsChain()) {
       const want = marketId + '|' + (replay ? clockMin : String(g?.stamp ?? g?.capturedAt ?? '') + Math.floor(Date.now() / 300e3));
       if (want !== chainKey) { chainKey = want; const id = marketId, n = ++chainLoading;
@@ -182,26 +190,36 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
           .catch(e => { if (n === chainLoading) { optionChain = { chain: null, note: (e as Error).message }; chart.invalidate(); } }); }
     } else if (optionChain) { optionChain = null; chainKey = ''; }
     if (wantsHeat()) {
-      const want = marketId + '|' + (replay ? clockMin : Math.floor(Date.now() / 60e3) + String(g?.stamp ?? ''));
+      const want = marketId + '|' + (replay ? clockMin : Math.floor(Date.now() / 60e3) + String(g?.stamp ?? '')) + '|' + JSON.stringify(choice.sel);
       if (want !== heatKey) { heatKey = want; const id = marketId, n = ++heatLoading, clock = watch.store.replayAt?.clockUs;
-        void ctx.stores.conn.request('gex-heatmap', { id, sel: CHART_CHAIN_SELECTION, bucketMs: 300000, until: replay && clock ? Math.floor(clock / 1000) : null }, 30000)
+        void ctx.stores.conn.request('gex-heatmap', { id, sel: choice.sel, bucketMs: 300000, until: replay && clock ? Math.floor(clock / 1000) : null }, 30000)
           .then((r: any) => { if (n !== heatLoading || id !== marketId) return; gexHeatReply = r; chart.invalidate(); })
           .catch(e => { if (n === heatLoading) { gexHeatReply = { buckets: [], note: (e as Error).message }; chart.invalidate(); } }); }
     } else if (gexHeatReply) { gexHeatReply = null; heatKey = ''; }
   }
+  // Polled once a second as well, not only from the draw: a chart that does not redraw (no new prints, the view still) still
+  // fetches a new gamma capture, a replay minute or a changed gamma selection, and redraws when the reply arrives.
+  const optionTimer = setInterval(() => { if (wantsChain() || wantsHeat()) pollOptions(); }, 1000);
   /**
    * A continuous series of the chart's product for day / week / month bars (docs/CHART.md#adjusted-history): the roll calendar
    * (TradeDesk's default date rule on the exchange calendar) up to the store's clock and ending at the chart's contract, each
    * contract's daily rows from the same source, buildContinuous (core/roll.mjs), then the contracts' rows with the series' prices.
    */
-  async function continuousHistory(store: MarketStore, mode: 'unadjusted' | 'back' | 'ratio', days: number, end: number) {
+  async function continuousHistory(store: MarketStore, mode: 'unadjusted' | 'back' | 'ratio', days: number, end: number, opts: { seconds?: number; rule?: string } = {}) {
     const inst: any = store.inst, root = rootOf(inst.symbol); if (!root) return { error: inst.symbol + ' is not a futures contract' };
     const clockMs = Math.min(storeClockMs(store), end * 1000 + 86400e3), source = store.id.split('|')[0], start = end - days * 86400;
-    const rc = rollCalendar(root, inst.exchange, { from: shiftYmd(tradingDate(inst.exchange, start * 1000), -40), count: Math.min(60, Math.ceil(days / 30) + 6), rule: defaultRollRule(root), cal: deskCalendar });
-    return continuousHistoryOf({ symbol: inst.symbol, exchange: inst.exchange, root, tickSize: inst.tickSize, clockMs, mode, rollRows: rc.rows,
+    const rule = opts.rule || 'default', dateRule = chartRollRule(rule, root), startDate = tradingDate(inst.exchange, start * 1000), clockDate = tradingDate(inst.exchange, clockMs);
+    const rc = rollCalendar(root, inst.exchange, { from: shiftYmd(startDate, -40), count: Math.min(60, Math.ceil(days / 30) + 6), rule: dateRule, cal: deskCalendar });
+    // Rolls before the loaded window are left out: the series starts in the contract trading at its start (an older
+    // contract has no rows in the window, so its roll could not be adjusted).
+    const rollRows = rc.rows.filter((r: any) => r.rollDate > startDate || r.rollDate > clockDate);
+    const nextTradeDate = (d: string) => { let n = shiftYmd(d, 1); for (let k = 0; k < 10 && deskCalendar.daySchedule(inst.exchange, root, n).open == null; k++) n = shiftYmd(n, 1); return n; };
+    const bars = (c: string, type: 'daily' | 'minute', period: number) => ctx.conn.request('bars', { id: source + '|' + inst.exchange + ':' + c, type, period, start, end, profile: type === 'minute', startDate: ymd(start), endDate: ymd(end) }, 300000).then((r: any) => r.rows || []);
+    return continuousHistoryOf({ symbol: inst.symbol, exchange: inst.exchange, root, tickSize: inst.tickSize, clockMs, mode, rollRows, rule, nextTradeDate,
       rollAt: date => deskCalendar.daySchedule(inst.exchange, root, date).open ?? Date.parse(date + 'T00:00:00Z'),
-      fetch: async c => ((await ctx.conn.request('bars', { id: source + '|' + inst.exchange + ':' + c, type: 'daily', period: 1, start, end, startDate: ymd(start), endDate: ymd(end) }, 300000)) as any).rows || [] });
+      fetch: c => bars(c, 'daily', 1), intraday: opts.seconds ? { fetch: c => bars(c, 'minute', Math.min(60, opts.seconds! / 60)) } : undefined });
   }
+
   area.addEventListener('chart-pick-range', (e: Event) => pickRange((e as CustomEvent).detail));
   /** The Profile range tool's span becomes a range of a session-profiles study in typed-ranges layout (added when none). */
   function pickRange(r: { fromUs: number; toUs: number }) {
@@ -374,7 +392,8 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
         { separator: true },
         ...[90, 365, 730, 1825, 3650].map(d => ({ label: 'Day / week / month history: ' + (d >= 365 ? d / 365 + ' year' + (d > 365 ? 's' : '') : d + ' days'), checked: c.periodDays === d, action: () => apply({ periodDays: d }) })),
         { separator: true },
-        { label: 'Continuous series (day / week / month bars of futures)', submenu: (['off', 'unadjusted', 'back', 'ratio'] as const).map(m => ({ label: { off: 'Off: this contract\'s own history', unadjusted: 'Unadjusted (actual prices; gaps at the rolls)', back: 'Back-adjusted (roll difference)', ratio: 'Ratio-adjusted (proportional)' }[m], checked: (c.continuous ?? 'off') === m, action: () => apply({ continuous: m }) })) },
+        { label: 'Continuous series (futures: time and day / week / month bars)', submenu: (['off', 'unadjusted', 'back', 'ratio'] as const).map(m => ({ label: { off: 'Off: this contract\'s own history', unadjusted: 'Unadjusted (actual prices; gaps at the rolls)', back: 'Back-adjusted (roll difference)', ratio: 'Ratio-adjusted (proportional, exact prices)' }[m], checked: (c.continuous ?? 'off') === m, action: () => apply({ continuous: m }) })) },
+        { label: 'Continuous series: roll rule', submenu: CHART_ROLL_RULES.map(([k, label]) => ({ label, checked: (c.rollRule ?? 'default') === k, action: () => apply({ rollRule: k }) })) },
         { label: 'Corporate actions (US stocks; Sessions panel table)', submenu: (['splits', 'splitsDividends', 'off'] as const).map(m => ({ label: { splits: 'Splits (default)', splitsDividends: 'Splits and dividends', off: 'Off: provider prices as received' }[m], checked: (c.corporate ?? 'splits') === m, action: () => apply({ corporate: m }) })) },
       ] },
       { label: 'Time zone', submenu: (['exchange', 'local', 'UTC'] as const).map(z => ({ label: z === 'exchange' ? 'Exchange time' : z === 'local' ? 'Computer time' : 'UTC', checked: c.timeZone === z, action: () => apply({ timeZone: z }) })) },
@@ -516,7 +535,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       h('p', { class: 'form-hint', doc }, 'Out-of-range numbers are clamped to the allowed range when saved. Off: not computed. Hidden: computed (hover details, Inspector) but not drawn. The list order is the drawing order and the order of the study panes. Remove drops the instance and the state kept for it. MBO-derived inputs are not offered: the desk keeps no per-bar MBO series (docs/STUDIES.md#chart-inputs).'));
     if (await dialog('Studies', body, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
     const live = rows.filter(r => !r.removed);
-    const problems = live.filter(r => r.form).flatMap(r => studyFormProblems(r.study.type, r.form!.get(), watch?.store.inst.exchange));
+    const problems = live.filter(r => r.form).flatMap(r => studyFormProblems(r.study.type, r.form!.get(), watch?.store.inst.exchange, watch?.store.inst.tickSize));
     const studies: StudyConfig[] = live.map(r => {
       const out: StudyConfig = { ...r.study, enabled: r.enabled.checked, settings: r.form ? applyStudyForm(r.study.type, r.study.settings, r.form.get(), watch?.store.inst.exchange) : r.study.settings };
       const nm = r.name.value.trim().slice(0, 60); if (nm) out.name = nm; else delete out.name;
@@ -745,6 +764,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       { key: 'priceRows', label: 'Price resolution: ticks per row', type: 'number', min: 1, max: 1000, step: 1 },
       { key: 'timeRes', label: 'Time resolution', type: 'select', options: [['auto', 'Automatic (250 ms under 30 min visible, else 2 s)'], ['fine', '250 ms (last 30 minutes only)'], ['coarse', '2 s (whole session)'], ['5s', '5 s buckets'], ['15s', '15 s buckets'], ['60s', '1 min buckets']] },
       { key: 'timeAgg', label: 'Bucket value', type: 'select', options: [['max', 'Largest sample'], ['mean', 'Mean of samples'], ['last', 'Last sample']] },
+      HEAT_BOOK_FIELD,
       { key: 'legend', label: 'Legend (units, saturation, filter)', type: 'toggle' }, { key: 'coverage', label: 'Show coverage gaps (no depth / stale book)', type: 'toggle' }, { key: 'regime', label: 'TD Regime strip', type: 'toggle' },
       { key: 'smoothing', label: 'Book speed / spread panes: smoothing', type: 'select', options: [['none', 'None'], ['ema', 'Exponential'], ['sma', 'Simple moving average']], hint: 'A bar containing a heat gap is left empty and the smoothing restarts after it.' },
       { key: 'smoothN', label: 'Smoothing length (bars)', type: 'number', min: 2, max: 200, step: 1 },
@@ -1099,7 +1119,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   return {
     element: root, kind: 'chart',
     state: () => ({ ...state, marketId, link: linkGroup, config: chart.config }),
-    dispose: () => { offAlerts(); offMarkers(); offGex(); offReplayClock(); gexRelease?.(); unlink(); uncross(); ctx.setCrosshair(linkGroup, null, onCrosshair); watch?.release(); chart.dispose(); },
+    dispose: () => { clearInterval(optionTimer); offAlerts(); offMarkers(); offGex(); offReplayClock(); gexRelease?.(); unlink(); uncross(); ctx.setCrosshair(linkGroup, null, onCrosshair); watch?.release(); chart.dispose(); },
     setMarket: (id: string) => setMarket(id),
     retarget: (id: string) => setMarket(id, false, true),
     rendered: () => chart.rendered,

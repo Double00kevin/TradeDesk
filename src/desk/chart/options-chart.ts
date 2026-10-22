@@ -15,7 +15,7 @@ export const CHART_CHAIN_SELECTION = { expiries: 'near', strikes: 'count', count
 export type ChartInst = { tickSize: number; exchange?: string; pointValue?: number; priceDecimals?: number };
 export type HedgingRow = { tick: number; price: number; x: number; change: number; changeFutures: number | null; cls: string };
 export type ChartHedging =
-  | { status: 'ok'; rows: HedgingRow[]; crossings: { tick: number; price: number }[]; spotTick: number | null; caption: string; asOf: number | null; cls: string; units: string; model: string; used: number; excluded: any; band: number; source: string; ratio: number; snapshotAt: number }
+  | { status: 'ok'; rows: HedgingRow[]; crossings: { tick: number; price: number }[]; spotTick: number | null; caption: string; asOf: number | null; cls: string; units: string; model: string; used: number; excluded: any; band: number; source: string; ratio: number; snapshotAt: number; choice: string }
   | { status: 'unavailable'; reason: string };
 
 /**
@@ -25,19 +25,36 @@ export type ChartHedging =
  * instrument by the reply's ratio and placed on its tick grid. `clockMs`: the chart's data clock — a chain captured after it
  * is refused (no hindsight; the server already caps a replay's request there).
  */
-export function chartHedging(reply: any, inst: ChartInst | null, clockMs: number): ChartHedging {
+/**
+ * The gamma panel's chain selection and carry for a market (docs/CHART.md#options-on-chart): the hedging column and the
+ * E28 overlay follow them when a gamma panel shows that market; otherwise the definition's defaults (CHART_CHAIN_SELECTION,
+ * r = q = 0). `from` names which applies (shown in the column's hover and the overlay's note).
+ */
+export type GammaChoice = { sel: typeof CHART_CHAIN_SELECTION; r: number; q: number; from: 'gamma panel' | 'definition default' };
+export function gammaChoiceOf(c: { sel?: any; r?: number; q?: number } | null | undefined): GammaChoice {
+  const ok = c && c.sel && typeof c.sel === 'object';
+  return ok ? { sel: { ...CHART_CHAIN_SELECTION, ...c!.sel }, r: Number.isFinite(c!.r) ? Number(c!.r) : 0, q: Number.isFinite(c!.q) ? Number(c!.q) : 0, from: 'gamma panel' }
+    : { sel: CHART_CHAIN_SELECTION, r: 0, q: 0, from: 'definition default' };
+}
+/** One line naming the selection and carry used. */
+export function gammaChoiceText(g: GammaChoice) {
+  const s: any = g.sel, pct = (x: number) => +(x * 100).toFixed(2) + ' %';
+  return (g.from === 'gamma panel' ? 'gamma panel\'s selection: ' : 'default selection: ') + 'expiries ' + s.expiries + ', ' + (s.strikes === 'count' ? s.count + ' strikes' : s.strikes === 'pct' ? '± ' + s.pct + ' %' : 'all strikes') + ', DTE ' + s.minDte + '–' + s.maxDte + ' · carry r ' + pct(g.r) + ' / q ' + pct(g.q);
+}
+
+export function chartHedging(reply: any, inst: ChartInst | null, clockMs: number, choice: GammaChoice = gammaChoiceOf(null)): ChartHedging {
   if (!inst) return { status: 'unavailable', reason: 'no instrument' };
   if (!reply?.chain) return { status: 'unavailable', reason: 'needs an option chain with IV (' + (reply?.note || 'no chain yet') + ')' };
   const chain = Array.isArray(reply.chain.contracts) ? reply.chain : unpackChain(reply.chain);
   if (!(chain.capturedAt <= clockMs)) return { status: 'unavailable', reason: 'the chain was captured after the chart\'s data clock: not used (no hindsight)' };
   const ratio = reply.ratio > 0 ? reply.ratio : 1, model = chain.source === 'schwab' ? 'bs' : 'black76';
   const fut = chain.source === 'schwab' && inst.exchange && inst.exchange !== 'US' && reply.ratio > 0 && (inst.pointValue ?? 0) > 0 ? { ratio: Number(reply.ratio), pointValue: Number(inst.pointValue) } : null;
-  const picked = selectChain(chain, CHART_CHAIN_SELECTION);
-  const hp: any = hedgingProfile(picked.contracts, { spot: chain.spot, asOf: chain.capturedAt, model, r: 0, q: 0, underlyingPointValue: chain.underlyingPointValue ?? 1, project: (x: number) => x * ratio, futures: fut });
+  const picked = selectChain(chain, choice.sel);
+  const hp: any = hedgingProfile(picked.contracts, { spot: chain.spot, asOf: chain.capturedAt, model, r: choice.r, q: choice.q, underlyingPointValue: chain.underlyingPointValue ?? 1, project: (x: number) => x * ratio, futures: fut });
   if (hp.status !== 'ok') return { status: 'unavailable', reason: hp.reason };
   const rows: HedgingRow[] = hp.grid.map((g: any) => ({ tick: toTick(inst, g.price), price: g.price, x: g.x, change: g.change, changeFutures: g.changeFutures, cls: g.cls })).sort((a: HedgingRow, b: HedgingRow) => b.price - a.price);
   return { status: 'ok', rows, crossings: hp.crossings.map((c: any) => ({ tick: toTick(inst, c.price), price: c.price })), spotTick: toTick(inst, chain.spot * ratio), caption: hedgingCaption(hp.asOf), asOf: hp.asOf, cls: hp.atSpot.cls,
-    units: hp.units, model, used: hp.used, excluded: hp.excluded, band: hp.band, source: chain.source, ratio, snapshotAt: chain.capturedAt };
+    units: hp.units, model, used: hp.used, excluded: hp.excluded, band: hp.band, source: chain.source, ratio, snapshotAt: chain.capturedAt, choice: gammaChoiceText(choice) };
 }
 
 /** Row bands of the hedging column: each grid price's tick and the half-distance to its neighbours (ticks), for drawing and hover. */

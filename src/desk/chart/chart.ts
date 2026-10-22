@@ -28,13 +28,14 @@ import type { ChartConfig, Drawing, DrawingType, StudyConfig } from './types';
 import { frameLoop } from '../frame';
 import { renderInfo, type RenderInfo } from '../render-info';
 import { fitScale, initialManualScale } from './scale';
-import { computeStudy, studyDef, needsPriceInput } from '../../core/studylib.mjs';
-import { syncStudyPanes, libPlace, libInputUnit, libDisplayValues, deepDeltaConfig, STUDY_DEFS, isDrawn, outputStyle, studyTitle, keptStateIds, pruneInstanceCaches, chartOutputUnit, dashPattern, OPTION_PANES, LICENSED_PANE_NOTE, optionPaneValues, SUMMARY_REGIME_BAND } from './study-defs';
+import { computeStudy, studyDef, needsPriceInput, checkStudyParams, studyParams } from '../../core/studylib.mjs';
+import { mboSourcePart, parseMonitoredPrices, syncStudyPanes, libPlace, libInputUnit, libDisplayValues, deepDeltaConfig, STUDY_DEFS, isDrawn, outputStyle, studyTitle, keptStateIds, pruneInstanceCaches, chartOutputUnit, dashPattern, OPTION_PANES, LICENSED_PANE_NOTE, optionPaneValues, SUMMARY_REGIME_BAND } from './study-defs';
 import { deepDelta } from '../../core/deepdelta.mjs';
-import { chartHedging, hedgingBands, heatOverlayCells, heatOverlayScale, optionVolumeSource, type ChartHedging, type HeatBucket } from './options-chart';
-import { adjustHistoryRows, type CorporateMode } from './adjust';
+import { chartHedging, gammaChoiceOf, gammaChoiceText, hedgingBands, heatOverlayCells, heatOverlayScale, optionVolumeSource, type ChartHedging, type HeatBucket } from './options-chart';
+import { adjustHistoryRows, exactOhlc, type CorporateMode } from './adjust';
 import { sessionImbalanceEdge } from './edge-marks';
 import { legLabel } from '../../core/ownstudies.mjs';
+import { mboSeries, mboNeedsBook, MBO_REASON } from '../../core/rule-inputs.mjs';
 
 /** Input series of a study-library study from bar values (src: close/open/high/low/hl2/hlc3/ohlc4/volume/delta/trades). */
 export function chartSource(bars: Bar[], src: string): (number | null)[] {
@@ -46,6 +47,18 @@ const NOT_PRICE = new Set(['trend', 'dir', 'slope', 'adr', 'signal', 'fill', 'co
 type Rect = { x: number; y: number; w: number; h: number };
 type Layout = { width: number; height: number; plot: Rect; axis: Rect; time: Rect; panes: Rect[]; stats: Rect | null; profiles: Rect[]; regime: Rect | null };
 
+/**
+ * TD Wall band thickness (DEFINITIONS E10 "thickness by peak size", TradeDesk rule): w = peak ÷ the wall's size threshold;
+ * 2 px at w ≤ 1 rising linearly to 14 px at w ≥ 5, whatever the zoom (the band stays centred on the wall price).
+ */
+export function wallBandPx(w: number) { return 2 + 12 * Math.min(1, Math.max(0, (w - 1) / 4)); }
+/** A bar's open / high / low / close in ticks for drawing: exact (ratio-adjusted continuous rows) when carried, else its grid ticks. */
+export function ohlcOf(b: Bar): { open: number; high: number; low: number; close: number } { return (b as any).exact ?? b; }
+/** An exact price for display: up to 6 decimals, trailing zeros dropped (never rounded to the tick grid). */
+export function exactPriceText(p: number) { return String(+p.toFixed(6)); }
+/** Book / signal studies (bookStudyRefresh): ids, and the recompute throttle (ms of wall time). */
+const BOOK_STUDIES = new Set(['tdwall', 'tdreload', 'tdscan', 'tdtracker']), SIGNAL_STUDIES = new Set(['tdstops', 'tdicestop']);
+export const BOOK_STUDY_MS = 500;
 const AXIS_W = 66, TIME_H = 22, STAT_ROW = 15, REGIME_H = 7, FONT = '11px "Segoe UI", system-ui, sans-serif', FONT_SMALL = '10px "Segoe UI", system-ui, sans-serif';
 const PANE_LABELS: Record<string, string> = { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta', cvdh: 'Cumulative delta (histogram)', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed (updates/s)', spread: 'Spread (ticks, mean per bar)', liqflow: 'Liquidity added − removed (contracts)' };
 
@@ -55,6 +68,8 @@ export type DrawingStyle = { name?: string; color?: string; width?: number; dash
 export type ChartHost = { drawingStyle?: (type: DrawingType) => DrawingStyle | null; requestHistory: (store: MarketStore, days: number, seconds: number, endS: number) => Promise<any[]>; onConfig: (c: ChartConfig) => void; onCrosshair?: (time: number | null, at?: CrosshairAt) => void; onInspect?: (info: BarInspection | null) => void; alertLevels?: () => { tick: number; label: string }[]; markers?: () => { time: number; tick: number; side: number; label: string; color?: string }[]; gex?: () => GexResult | null;
   /** The option chain behind the TD Hedging Profile column (the gamma panel's `gex-chain` reply: live, or a replay's capture ≤ its clock). */
   optionChain?: () => any | null;
+  /** The gamma panel's chain selection and carry for this market (null: none shows it; the definition's defaults apply). */
+  gammaChoice?: () => { sel?: any; r?: number; q?: number } | null;
   /** E28 TD GEX Heatmap buckets for the overlay (the gamma panel's `gex-heatmap` reply; a replay's capped at its clock). */
   gexHeat?: () => { buckets: HeatBucket[]; note?: string; underlying?: string | null; projectedTo?: string | null; missingRatio?: number; bucketMs?: number } | null;
   /** The exchange calendar's market state at the store's clock (desk/market-state.ts; the exchange's mode wins when received). */
@@ -62,7 +77,7 @@ export type ChartHost = { drawingStyle?: (type: DrawingType) => DrawingStyle | n
   /** The user's corporate-actions table (Sessions panel; core/corporate-actions.mjs readActions form). */
   corporateActions?: () => any[];
   /** A continuous series of the chart's product as day / week / month history rows (docs/CHART.md#adjusted-history). */
-  continuousHistory?: (store: MarketStore, mode: 'unadjusted' | 'back' | 'ratio', days: number, endS: number) => Promise<{ rows: any[]; label: string; notes: string[]; rolls: { from: string; to: string; atMs: number; diff: number | null; ratio: number | null }[] } | { error: string }>;
+  continuousHistory?: (store: MarketStore, mode: 'unadjusted' | 'back' | 'ratio', days: number, endS: number, opts?: { seconds?: number; rule?: string }) => Promise<{ rows: any[]; label: string; notes: string[]; rolls: { from: string; to: string; atMs: number; diff: number | null; ratio: number | null }[] } | { error: string }>;
 };
 
 /** Where the TPO column's parts were last drawn: the newest slice's split / combined areas and every slice (scope "multiple"). */
@@ -234,7 +249,7 @@ export class Chart {
     // day / week / month bars (the desk's case: "History days" 10 → 3 on 1D re-requested the same daily window).
     const kind = (patch.spec ?? this.config.spec).kind, windowKeys = ['historyPrecision', kind === 'period' ? 'periodDays' : 'historyDays'] as const;
     const historyChanged = windowKeys.some(k => patch[k] !== undefined && patch[k] !== this.config[k]);
-    const continuousChanged = patch.continuous !== undefined && (patch.continuous ?? 'off') !== (this.config.continuous ?? 'off'), corporateChanged = patch.corporate !== undefined && patch.corporate !== (this.config.corporate ?? 'splits');
+    const continuousChanged = (patch.continuous !== undefined && (patch.continuous ?? 'off') !== (this.config.continuous ?? 'off')) || (patch.rollRule !== undefined && patch.rollRule !== (this.config.rollRule ?? 'default') && (this.config.continuous ?? 'off') !== 'off'), corporateChanged = patch.corporate !== undefined && patch.corporate !== (this.config.corporate ?? 'splits');
     this.config = { ...this.config, ...patch }; readChartView(this.config);
     // Another history window (docs/CHART.md#navigation "History arriving or replaced"): requested once; the view keeps
     // following, or keeps the time at its right edge while the bars are replaced.
@@ -293,7 +308,8 @@ export class Chart {
   /** Day / week / month chart of a futures contract with a continuous series chosen and a host that builds it (docs/CHART.md#adjusted-history). */
   continuousMode(): 'off' | 'unadjusted' | 'back' | 'ratio' {
     const m = this.config.continuous, inst: any = this.store?.inst;
-    return m && m !== 'off' && this.config.spec.kind === 'period' && this.host.continuousHistory && inst && inst.exchange !== 'US' ? m : 'off';
+    const sp = this.config.spec, kindOk = sp.kind === 'period' || (sp.kind === 'time' && sp.seconds % 60 === 0); // intraday: minute history rows (F18.03)
+    return m && m !== 'off' && kindOk && this.host.continuousHistory && inst && inst.exchange !== 'US' ? m : 'off';
   }
   /** Corporate actions apply to US stocks / ETFs (splits by default; docs/SESSIONS.md#corporate-actions). */
   corporateMode(): CorporateMode { const inst: any = this.store?.inst; return inst?.exchange === 'US' && this.host.corporateActions ? (this.config.corporate ?? 'splits') : 'off'; }
@@ -318,10 +334,17 @@ export class Chart {
       if (r.factors.length) notes.push((mode === 'splitsDividends' ? 'split- and dividend-adjusted' : 'split-adjusted') + ' history: ' + r.factors.map((f: any) => (f.type === 'split' ? 'split ' + f.ratio + ':1' : 'dividend ' + f.amount) + ' ex ' + f.exDate).join(', ') + ' · ' + r.applied + ' row(s) before the ex-date(s), prices on the tick grid' + (r.notes.length ? ' · ' + r.notes.join('; ') : ''));
       else if (r.notes.length) notes.push(r.notes.join('; '));
     }
-    if (this.continuousInfo) notes.push(this.continuousInfo.error ? 'continuous series refused: ' + this.continuousInfo.error + ' — the contract\'s own history is shown' : this.continuousInfo.label + (this.config.continuous === 'ratio' ? ' · ratio prices rounded to the tick grid' : ''));
+    if (this.continuousInfo) notes.push(this.continuousInfo.error ? 'continuous series refused: ' + this.continuousInfo.error + ' — the contract\'s own history is shown' : this.continuousInfo.label + '');
     this.historyNotes = notes;
     this.history = spec.kind === 'period' ? periodHistoryBars(rows, s.inst.tickSize, spec.unit, spec.count, String(s.inst.exchange || 'CME'))
       : historyBars(rows, s.inst.tickSize, (spec as any).seconds, s.sessionStart);
+    // Ratio-adjusted continuous rows are not on the tick grid: the bars keep grid ticks for calculations and carry their exact
+    // open / high / low / close for drawing and the readout (adjust.ts exactOhlc; never rounded there).
+    if (this.continuousInfo && !this.continuousInfo.error && this.config.continuous === 'ratio') {
+      const adj = rows.filter((r: any[]) => r[19] === true); let off = 0;
+      if (adj.length) for (const b of this.history) { const e = exactOhlc(b as any, adj, s.inst.tickSize); if (e) { (b as any).exact = e; if (e.open !== b.open || e.high !== b.high || e.low !== b.low || e.close !== b.close) off++; } }
+      if (off) notes.push(off + ' ratio-adjusted bar(s) drawn at exact prices (off the tick grid); profiles and studies use the nearest tick');
+    }
   }
   private requestHistory() {
     const s = this.store, spec = this.config.spec; if (!s?.ready || this.config.historyPrecision === 'tick') return; // tick precision: the tape only (docs/CHART.md#bars); not ready: the first reset asks
@@ -334,10 +357,10 @@ export class Chart {
     // requested again for the new session (Oct 12: a fresh replay asked for 3 days before firstUs,
     // a reopened one for 3 days before the session open; 288 vs 1,380 ES history minutes).
     const endS = historyEndS(String(s.inst?.exchange || ''), s.sessionStart), cont = this.continuousMode();
-    const key = s.id + '|' + JSON.stringify(spec) + '|' + days + '|' + endS + '|' + cont; if (key === this.historyKey) return; this.historyKey = key; this.historySettled = false;
+    const rule = this.config.rollRule ?? 'default', key = s.id + '|' + JSON.stringify(spec) + '|' + days + '|' + endS + '|' + cont + (cont !== 'off' ? '|' + rule : ''); if (key === this.historyKey) return; this.historyKey = key; this.historySettled = false;
     // A continuous series (day / week / month of a future): the host builds it from the contracts' daily rows; refused → the contract's own history.
     const load = cont === 'off' ? (this.continuousInfo = null, this.host.requestHistory(s, days, seconds, endS))
-      : this.host.continuousHistory!(s, cont, days, endS).then(r => { if ('error' in r) { this.continuousInfo = { label: '', notes: [], rolls: [], error: r.error }; return this.host.requestHistory(s, days, seconds, endS); } this.continuousInfo = r; return r.rows; });
+      : this.host.continuousHistory!(s, cont, days, endS, { seconds: spec.kind === 'time' ? seconds : undefined, rule }).then(r => { if ('error' in r) { this.continuousInfo = { label: '', notes: [], rolls: [], error: r.error }; return this.host.requestHistory(s, days, seconds, endS); } this.continuousInfo = r; return r.rows; });
     void load.then(rows => {
       if (this.historyKey !== key || !this.store) return;
       this.historyRows = rows; this.buildHistory();
@@ -446,6 +469,7 @@ export class Chart {
     // Time bars: the countdown moves with the clock (once a second; docs/CHART.md#markers).
     if (this.config.spec.kind === 'time' && this.store?.ready) { const sec = Math.floor(this.clock() / 1e6); if (sec !== this.clockSec) { this.clockSec = sec; this.dirty = true; } }
     if (this.store && this.store.heatVersion !== this.seenHeat) { this.seenHeat = this.store.heatVersion; if (this.config.heatmap.enabled || this.config.style === 'heatmap' || this.config.panes.some(p => p.study === 'speed' || p.study === 'spread' || p.study === 'liqflow')) this.dirty = true; }
+    this.bookStudyRefresh();
     if (this.store && this.store.signalsVersion !== this.seenSignals) { this.seenSignals = this.store.signalsVersion; if (this.config.signals?.enabled) this.dirty = true; }
     if (this.dirty) {
       this.dirty = false; this.overlayDirty = true; this.render(); this.updateReadout();
@@ -456,6 +480,33 @@ export class Chart {
     if (this.overlayDirty) { this.overlayDirty = false; this.renderOverlay(); }
   }
   invalidate() { this.dirty = true; }
+  /** Wall clock (ms) of the book-study throttle (tests replace it). */
+  wallNow = () => Date.now();
+  private studyHeat = -1; private studySignals = -1; private studyRecalcAt = -Infinity;
+  /**
+   * Studies that read the book (TD Wall, TD Reload, TD Liquidity Scan, TD Liquidity Tracker) or the hub's signals (Stop
+   * Spotter, cumulative iceberg / stop, MBO-derived inputs) recompute when only the book or the signals changed — not only
+   * on a print — at most once per BOOK_STUDY_MS of wall time; a change held back is applied by a later frame
+   * (docs/STUDIES.md#own-flow-studies).
+   */
+  private bookStudyRefresh() {
+    const s = this.store; if (!s) return;
+    const hv = s.heatVersion, sv = s.signalsVersion;
+    if (hv === this.studyHeat && sv === this.studySignals) return;
+    const want = (hv !== this.studyHeat && this.studiesRead('book')) || (sv !== this.studySignals && this.studiesRead('signals'));
+    if (!want) { this.studyHeat = hv; this.studySignals = sv; return; }
+    const now = this.wallNow(); if (now - this.studyRecalcAt < BOOK_STUDY_MS) return;
+    this.studyHeat = hv; this.studySignals = sv; this.studyRecalcAt = now; this.cache.studies = undefined; this.dirty = true;
+  }
+  /** Whether an enabled study reads the book columns or the hub's signals (directly or as its MBO-derived input). */
+  studiesRead(what: 'book' | 'signals') {
+    return this.config.studies.some(st => {
+      if (!st.enabled) return false;
+      const id = this.libIdOf(st.type); if (!id) return false;
+      if (what === 'book') return BOOK_STUDIES.has(id);
+      return SIGNAL_STUDIES.has(id) || String(st.settings?.src || '').startsWith('mbo:');
+    });
+  }
   private clockSec = 0;
   /** The last completed draw (render-info.ts). */
   rendered: RenderInfo | null = null;
@@ -560,9 +611,9 @@ export class Chart {
     const pal = seriesPalette(t, this.config.seriesColors), tones = { up: [pal.wickUp, pal.up], down: [pal.wickDown, pal.down], neutral: [pal.neutral, pal.neutral] };
     for (let i = a; i <= b; i++) {
       const bar = this.bars[i]; if (!bar.trades && !bar.history && !(this.config.spec.kind === 'renko' && bar.first < 0)) continue;
-      const up = bar.close >= bar.open, x = this.x(i), tone = tones[candleTone(bar, this.config.seriesColor)], bw = widths ? Math.max(1, full * widths[i - a]) : full;
-      if (!bodyOnly && bar.trades) { ctx.fillStyle = tone[0]; const yh = this.y(bar.high + 0.5), yl = this.y(bar.low - 0.5); ctx.fillRect(Math.round(x) - 0.5, yh, 1, yl - yh); }
-      const yo = this.y(bar.open + (up ? -0.5 : 0.5)), yc = this.y(bar.close + (up ? 0.5 : -0.5));
+      const up = bar.close >= bar.open, x = this.x(i), tone = tones[candleTone(bar, this.config.seriesColor)], bw = widths ? Math.max(1, full * widths[i - a]) : full, p = ohlcOf(bar);
+      if (!bodyOnly && bar.trades) { ctx.fillStyle = tone[0]; const yh = this.y(p.high + 0.5), yl = this.y(p.low - 0.5); ctx.fillRect(Math.round(x) - 0.5, yh, 1, yl - yh); }
+      const yo = this.y(p.open + (up ? -0.5 : 0.5)), yc = this.y(p.close + (up ? 0.5 : -0.5));
       ctx.fillStyle = tone[1];
       ctx.fillRect(Math.round(x - bw / 2), Math.min(yo, yc), Math.max(1, Math.round(bw)), Math.max(1, Math.abs(yc - yo)));
     }
@@ -641,14 +692,14 @@ export class Chart {
     for (let i = a; i <= b; i++) {
       const bar = this.bars[i]; if (!bar.trades && !bar.history) continue; const x = Math.round(this.x(i)) + 0.5, tone = candleTone(bar, this.config.seriesColor);
       ctx.strokeStyle = tone === 'up' ? pal.up : tone === 'down' ? pal.down : pal.neutral; ctx.beginPath();
-      ctx.moveTo(x, this.y(bar.high)); ctx.lineTo(x, this.y(bar.low));
-      ctx.moveTo(x - sp * 0.35, this.y(bar.open)); ctx.lineTo(x, this.y(bar.open)); ctx.moveTo(x, this.y(bar.close)); ctx.lineTo(x + sp * 0.35, this.y(bar.close));
+      const p = ohlcOf(bar); ctx.moveTo(x, this.y(p.high)); ctx.lineTo(x, this.y(p.low));
+      ctx.moveTo(x - sp * 0.35, this.y(p.open)); ctx.lineTo(x, this.y(p.open)); ctx.moveTo(x, this.y(p.close)); ctx.lineTo(x + sp * 0.35, this.y(p.close));
       ctx.stroke();
     }
   }
   private drawLine(a: number, b: number, thin = false) {
     const ctx = this.ctx, t = theme(); ctx.strokeStyle = thin ? rgba(t.text, 0.8) : seriesPalette(t, this.config.seriesColors).line; ctx.lineWidth = thin ? 1 : 1.5; ctx.beginPath();
-    for (let i = a; i <= b; i++) { const p = [this.x(i), this.y(this.bars[i].close)] as const; if (i === a) ctx.moveTo(...p); else ctx.lineTo(...p); }
+    for (let i = a; i <= b; i++) { const p = [this.x(i), this.y(ohlcOf(this.bars[i]).close)] as const; if (i === a) ctx.moveTo(...p); else ctx.lineTo(...p); }
     ctx.stroke();
   }
   /** The visible bars' footprint cells (rules in ../footprint.ts), kept for the hover. */
@@ -1122,11 +1173,39 @@ export class Chart {
     let x: (number | null)[] | undefined;
     if (def.input === 'series') {
       if (src.startsWith('study:')) { const r = this.studyInput(src, out, lib); if (r.error || !r.x) return { error: r.error || 'no input' }; x = r.x; if (needsPriceInput(id) && r.unit !== 'level') return { error: def.label + ' needs a price input (settings)' }; }
+      else if (src.startsWith('mbo:')) { if (needsPriceInput(id)) return { error: def.label + ' needs a price input (settings)' }; const r = this.mboInput(src); if (r.error) return { error: r.error }; x = r.x!; }
       else { if (needsPriceInput(id) && libInputUnit(st.type, st.settings) !== 'level') return { error: def.label + ' needs a price input (settings)' }; x = chartSource(this.bars, src); }
     }
     const p: Record<string, any> = {}; for (const k of Object.keys(def.params)) if (st.settings[k] !== undefined) p[k] = st.settings[k];
+    // TD Reload's monitored prices (a chart setting, F13.03): ticks on this instrument's grid; an invalid list is an error, never ignored.
+    // It is not a study-library parameter (rules / alerts do not carry it): the definition's calculation is called with the
+    // checked library parameters plus the list (ReloadTracker `monitored`).
+    if (id === 'tdreload' && String(st.settings.monitored ?? '').trim()) {
+      const r = parseMonitoredPrices(st.settings.monitored, this.store?.inst.tickSize || 0); if (r.errors.length) return { error: 'monitored prices: ' + r.errors.join('; ') };
+      const errors = checkStudyParams(id, p); if (errors.length) return { error: def.label + ': ' + errors.join('; ') };
+      try {
+        const values = def.compute({ bars: this.bars, p: { ...studyParams(id, p), monitored: r.ticks }, sessionOf: this.sessionOf, segmentOf: this.segmentOf, tickSize: this.store?.inst.tickSize || 1, tape: this.store?.tape ?? null, exchange: this.store?.inst.exchange ?? null, market: this.store ?? null, spec: this.config.spec });
+        values._status = (values._status ? values._status + ' · ' : '') + 'monitored: ' + r.ticks.length + ' listed price(s)';
+        return { values, def, p };
+      }
+      catch (e) { return { error: (e as Error).message }; }
+    }
     try { return { values: computeStudy(id, this.bars, { p, x, sessionOf: this.sessionOf, segmentOf: this.segmentOf, tickSize: this.store?.inst.tickSize || 1, tape: this.store?.tape ?? null, exchange: this.store?.inst.exchange ?? null, market: this.store ?? null, spec: this.config.spec }), def, p }; }
     catch (e) { return { error: (e as Error).message }; }
+  }
+  /**
+   * An MBO-derived input series (F08.02, docs/STUDIES.md#chart-inputs): Pattern Builder's `mboSeries` on this chart's bars
+   * and the market's signals. Bar ends: time bars start + period, other bars the next bar's start (the newest: unknown, so
+   * nothing is booked in it until the next bar starts). Iceberg parts need the market's MBO book (refused with the reason).
+   */
+  mboInput(src: string): { x: (number | null)[] | null; error?: string } {
+    const part = mboSourcePart(src), s = this.store; if (!part) return { x: null, error: 'unknown input ' + src };
+    if (!s) return { x: null, error: 'no market' };
+    const mbo = s.mboState === 'ready';
+    if (mboNeedsBook(part) && !mbo) return { x: null, error: MBO_REASON + ' (MBO ' + s.mboState + ')' };
+    const spec = this.config.spec, n = this.bars.length;
+    const ends = this.bars.map((b, i) => spec.kind === 'time' ? b.start + spec.seconds * 1e6 : i + 1 < n ? this.bars[i + 1].start : null);
+    return { x: mboSeries(this.bars, [...s.signals.values()], part.f, part.p, { ends, sessionOf: this.sessionOf, mbo } as any) };
   }
   /** Dynamic POC (docs/STUDIES.md#dynamic-poc): the developing POC / value area of profile levels (../levels sessionLevels), one calculation. */
   private dpocValues(id: string, settings: Record<string, any>) {
@@ -1621,7 +1700,10 @@ export class Chart {
       if (z.known >= n) continue;
       const x0 = this.x(z.from) - this.view.spacing / 2, x1 = z.to == null ? W : this.x(z.to) + this.view.spacing / 2;
       if (x1 < 0 || x0 > W) continue;
-      const up = z.kind === 'up' || z.kind === 'bull', c = up ? t.candleUp : t.candleDown, y0 = this.y(z.top + 0.5), y1 = this.y(z.bottom - 0.5);
+      const up = z.kind === 'up' || z.kind === 'bull', c = up ? t.candleUp : t.candleDown;
+      // A band with a weight (TD Wall: peak ÷ threshold) is drawn centred on its price with its thickness by that weight (wallBandPx); others span their ticks.
+      const wpx = z.weight != null && z.top === z.bottom ? wallBandPx(z.weight) : null, yc = this.y(z.top);
+      const y0 = wpx != null ? yc - wpx / 2 : this.y(z.top + 0.5), y1 = wpx != null ? yc + wpx / 2 : this.y(z.bottom - 0.5);
       ctx.fillStyle = rgba(c, z.filled ? 0.05 : 0.13); ctx.fillRect(Math.max(0, x0), y0, Math.min(W, x1) - Math.max(0, x0), y1 - y0);
       ctx.strokeStyle = rgba(c, z.filled ? 0.25 : 0.6); ctx.lineWidth = 1; ctx.setLineDash(z.filled ? [2, 3] : []); ctx.strokeRect(Math.max(0, x0) + 0.5, y0 + 0.5, Math.min(W, x1) - Math.max(0, x0) - 1, y1 - y0 - 1); ctx.setLineDash([]);
       if (z.label && st.labels !== false) { ctx.font = FONT_SMALL; ctx.fillStyle = rgba(c, 0.9); ctx.textBaseline = 'top'; ctx.fillText(z.label, Math.max(0, x0) + 2, y0 + 1); ctx.textBaseline = 'alphabetic'; }
@@ -2344,14 +2426,15 @@ export class Chart {
     ctx.fillText(shown, r.x + r.w / 2, r.h + 14); ctx.textAlign = 'left';
   }
   // ---- options studies on the chart (docs/CHART.md#options-on-chart) ---------------------------------------------------
-  private hedgingCache: { reply: any; clock: boolean; inst: any; value: ChartHedging } | null = null;
+  private hedgingCache: { reply: any; clock: boolean; inst: any; value: ChartHedging; choice: string } | null = null;
   /** The TD Hedging Profile of the host's chain (options-chart.ts chartHedging), recomputed only when the chain or the instrument changes. */
   hedgingNow(): ChartHedging {
     const reply = this.host.optionChain?.() ?? null, inst = this.store?.inst ?? null, clockMs = this.clock() / 1000;
     const after = !!reply?.chain && !(reply.chain.capturedAt <= clockMs), c = this.hedgingCache;
-    if (c && c.reply === reply && c.inst === inst && c.clock === after) return c.value;
-    const value = !this.host.optionChain ? { status: 'unavailable' as const, reason: 'no option chain source' } : chartHedging(reply, inst as any, clockMs);
-    this.hedgingCache = { reply, clock: after, inst, value }; return value;
+    const choice = gammaChoiceOf(this.host.gammaChoice?.() ?? null), ck = JSON.stringify(choice);
+    if (c && c.reply === reply && c.inst === inst && c.clock === after && c.choice === ck) return c.value;
+    const value = !this.host.optionChain ? { status: 'unavailable' as const, reason: 'no option chain source' } : chartHedging(reply, inst as any, clockMs, choice);
+    this.hedgingCache = { reply, clock: after, inst, value, choice: ck }; return value;
   }
   /** Where the hedging column's rows were drawn (hover). */
   private hedgingDrawn: { x: number; w: number; bands: ReturnType<typeof hedgingBands> } | null = null;
@@ -2388,7 +2471,7 @@ export class Chart {
     const tick = this.tickAt(y), b = d.bands.find(q => tick <= q.hi && tick >= q.lo); if (!b) return '';
     const inst = this.store.inst, n = (v: number) => fmtBig(Math.abs(v)), unit = hp.units;
     return `<b>TD Hedging Profile (classic)</b><br>${hp.caption}<br>${formatTick(inst, b.row.tick)} (underlying ${Number(b.row.x.toFixed(4))}): ${b.row.change >= 0 ? 'buy ' : 'sell '}${n(b.row.change)} ${unit}${b.row.changeFutures != null ? ' (' + n(b.row.changeFutures) + ' futures)' : ''} from spot · ${b.row.cls}`
-      + `<br>${hp.model === 'bs' ? 'Black–Scholes' : 'Black-76'}, IV held per contract, r 0 q 0 · ${hp.used} contracts · neutral band ±${fmtBig(hp.band)} · an estimate from public chains, not observed dealer trades`;
+      + `<br>${hp.model === 'bs' ? 'Black–Scholes' : 'Black-76'}, IV held per contract · ${hp.choice} · ${hp.used} contracts · neutral band ±${fmtBig(hp.band)} · an estimate from public chains, not observed dealer trades`;
   }
   /** Where the GEX heatmap overlay's tiles were drawn (hover). */
   private gexHeatDrawn: { x0: number; x1: number; y0: number; y1: number; cell: any }[] = [];
@@ -2417,7 +2500,7 @@ export class Chart {
     for (const k of byBucket.values()) if (!k.final) ctx.strokeRect(k.x0 + 0.5, k.y0 + 0.5, Math.max(1, k.x1 - k.x0 - 1), Math.max(1, k.y1 - k.y0 - 1));
     ctx.setLineDash([]);
     if (unplaced) { ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.fillText('GEX heatmap: ' + unplaced + ' bucket(s) without the futures ratio not placed', 6, L.plot.h - 30); }
-    this.canvas.dataset.gexHeat = JSON.stringify({ cells: drawn, scale: max, unplaced, later, provisional: [...byBucket.entries()].filter(([, k]) => !k.final).map(([st]) => st), tiles: cells.map(c => [c.start, c.tick, c.value, c.final]) }); // inspection hook
+    this.canvas.dataset.gexHeat = JSON.stringify({ cells: drawn, scale: max, unplaced, later, selection: gammaChoiceText(gammaChoiceOf(this.host.gammaChoice?.() ?? null)), provisional: [...byBucket.entries()].filter(([, k]) => !k.final).map(([st]) => st), tiles: cells.map(c => [c.start, c.tick, c.value, c.final]) }); // inspection hook
   }
   private gexHeatHover(x: number, y: number): string {
     const hit = [...this.gexHeatDrawn].reverse().find(d => x >= d.x0 && x < d.x1 && y >= d.y0 && y < d.y1); if (!hit || !this.store) return '';
@@ -2698,14 +2781,14 @@ export class Chart {
     const s = this.store; if (!s?.ready) { this.readout.textContent = ''; return; }
     const i = this.hover && this.hover.x < this.layout.plot.w ? Math.min(this.bars.length - 1, Math.max(0, this.indexAt(this.hover.x))) : this.bars.length - 1;
     const bar = this.bars[i]; if (!bar) { this.readout.textContent = ''; return; }
-    const f = (tick: number) => formatTick(s.inst, tick), prev = this.bars[i - 1];
+    const ex = (bar as any).exact, f = (tick: number) => ex && !Number.isInteger(tick) ? exactPriceText(tick * s.inst.tickSize) : formatTick(s.inst, tick), prev = this.bars[i - 1], p = ohlcOf(bar);
     const pct = prev ? ((bar.close - prev.close) / prev.close * 100) : 0;
     const t = theme(), up = bar.close >= bar.open;
     this.readout.dataset.barStart = String(bar.start); this.readout.dataset.barEnd = String(bar.end); // inspection hook (browser checks): the bar the readout describes
     // Unknown sides read "—", never +0 (docs/CHART.md#bars); a mixed bar whose history part has no sides names its tape part's delta on hover.
     const tp = bar.mixed && bar.noAggressor && bar.tapePart && !bar.tapePart.noAggressor ? bar.tapePart : null, sgn = (v: number) => (v >= 0 ? '+' : '') + formatVolume(v);
     const delta = bar.noAggressor ? `<b class="chart-delta-unknown" title="${tp ? 'unknown: the history part has no aggressor sides; tape part Δ ' + sgn(tp.buy - tp.sell) + ' of ' + formatVolume(tp.volume) : 'unknown: no aggressor sides'}">—</b>` : `<b style="color:${bar.delta >= 0 ? t.candleUp : t.candleDown}">${sgn(bar.delta)}</b>`;
-    this.readout.innerHTML = `<span>O <b>${f(bar.open)}</b></span><span>H <b>${f(bar.high)}</b></span><span>L <b>${f(bar.low)}</b></span><span>C <b style="color:${up ? t.candleUp : t.candleDown}">${f(bar.close)}</b></span><span>%<b>${pct.toFixed(2)}%</b></span><span>ΣV <b>${formatVolume(bar.volume)}</b></span><span>ΔV ${delta}</span><span class="dim">${this.timeLabel(bar.start, 1)} ${tradingDate(s.inst.exchange, bar.start / 1000)}</span>${barQuality(bar)}`
+    this.readout.innerHTML = `<span>O <b>${f(p.open)}</b></span><span>H <b>${f(p.high)}</b></span><span>L <b>${f(p.low)}</b></span><span>C <b style="color:${up ? t.candleUp : t.candleDown}">${f(p.close)}</b></span><span>%<b>${pct.toFixed(2)}%</b></span><span>ΣV <b>${formatVolume(bar.volume)}</b></span><span>ΔV ${delta}</span><span class="dim">${this.timeLabel(bar.start, 1)} ${tradingDate(s.inst.exchange, bar.start / 1000)}</span>${barQuality(bar)}`
       + this.markerSpans(i).map(([cls, text]) => `<span class="${cls}">${text}</span>`).join('');
   }
   /** The data clock (docs/CHART.md#bars "Bar state"): the replay position for a replay market, else the computer's clock. Tests may replace it. */

@@ -41,6 +41,16 @@ export class DeskContext {
     return () => { set!.delete(fn); };
   }
   setInspect(group: string, info: any) { if (info) this.lastInspection.set(group, info); for (const fn of this.inspectors.get(group) || []) fn(info); }
+  /**
+   * Chain selection and carry a gamma panel shows for a market (docs/CHART.md#options-on-chart): the chart's hedging column
+   * and E28 overlay follow them. The most recently set panel wins; its entry is removed when it closes or shows another market.
+   */
+  gammaChoices = new Map<string, { owner: string; sel: any; r: number; q: number }>();
+  setGammaChoice(market: string | null, owner: string, choice: { sel: any; r: number; q: number } | null) {
+    for (const [m, c] of this.gammaChoices) if (c.owner === owner && (m !== market || !choice)) this.gammaChoices.delete(m);
+    if (market && choice) this.gammaChoices.set(market, { owner, ...choice });
+  }
+  gammaChoice(market: string | null) { const c = market ? this.gammaChoices.get(market) : null; return c ? { sel: c.sel, r: c.r, q: c.q } : null; }
   constructor(public conn: Connection, public stores: Stores) {}
   /** Opens a panel next to the active one (set by the workspace). */
   openPanel?: (kind: string, state: any) => void;
