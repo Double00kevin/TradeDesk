@@ -12,14 +12,14 @@
 // Retention follows the TTD-V2 model: prune whole days older than `retentionDays`
 // and, if the store exceeds `maxBytes`, oldest days first (never the current day).
 
-import { createGzip, createGunzip } from 'node:zlib';
+import { createGzip } from 'node:zlib';
 import { mkdir, readdir, rm, stat, readFile, writeFile, rename, unlink, open } from 'node:fs/promises';
 import { randomUUID, createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
-import { StringDecoder } from 'node:string_decoder';
 import { readSeekIndex, segmentFromIndex } from './seek-index.mjs';
 import { pruneDerived } from './keyframes.mjs';
+import { segmentRecords, newReport, recoveryFigures, RECOVERY_VERSION } from './recovery.mjs';
 
 const KEY_INDEX = { HTE: 2, BARE: 2, VAP: 2, INC: 2 };
 
@@ -62,15 +62,17 @@ export async function retrying(fn, tries = 6) {
 }
 /** Count of retried momentary file errors by code since start (diagnostics). */
 export const ioRetries = new Map();
-/** Open a file for reading as a stream, retrying transient open errors. ENOENT → null. Read errors are kept apart from gzip damage. */
-async function openRead(file, tap = null) {
-  let fh; try { fh = await retrying(() => open(file, 'r')); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
-  const input = fh.createReadStream(), gunzip = createGunzip(), state = { readError: null };
-  input.on('error', e => { state.readError = e; gunzip.destroy(e); });
-  if (tap) { input.on('data', c => tap.data(c)); input.on('end', () => tap.end()); } // the exact bytes this reader consumed (see ReadTrace)
-  input.pipe(gunzip);
-  gunzip.on('close', () => input.destroy()); // a reader that stops early still closes the file (Windows keeps open files locked)
-  return { gunzip, state };
+/** Open a segment file for reading, retrying transient open errors. ENOENT → null. */
+async function openSegment(file) {
+  try { return await retrying(() => open(file, 'r')); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+}
+/**
+ * Records of one segment file (recovery.mjs). `intact`: the file is known to decode cleanly (its hour index); otherwise
+ * it is read piece by piece: up to its last complete record, past damage, everything dropped counted in `report`.
+ */
+async function* segmentRead(file, batch, tap, report, intact) {
+  const fh = await openSegment(file); if (!fh) return; // removed since listed (retention)
+  try { yield* segmentRecords(fh, { batch, tap, report, intact }); } finally { await fh.close().catch(() => {}); } // closed even when the reader stops early (Windows keeps open files locked)
 }
 
 export class Recorder {
@@ -78,6 +80,7 @@ export class Recorder {
     this.root = root; this.retentionDays = retentionDays; this.maxBytes = maxBytes; this.enabled = enabled;
     this.streams = new Map(); // `${source}|${key}` -> {hour, gzip, file}
     this.lines = 0; this.failures = 0; this.errors = []; this.bytesIn = 0; this.lastPrune = 0; this.closing = new Set();
+    this.recovered = []; // segments found cut off or damaged by recoverTails (newest last, at most 200)
     this.indexOnClose = true;
   }
   /** Count a failed write and keep its details (the last 20): operation, file, error code. */
@@ -153,6 +156,34 @@ export class Recorder {
     this.streams.clear();
     await Promise.all([...all, ...this.closing]); this.closing.clear();
   }
+  /**
+   * Read every segment of the last `days` recording days that has no valid index — what a crash or power loss leaves
+   * (the run that wrote it never closed it) — and index it by the recovery rules (recovery.mjs: up to the last complete
+   * record, past damage). Each one found not intact is kept in `recovered` and logged; nothing is written to a recording.
+   * Segments this recorder is writing are skipped. Returns the reports found by this scan.
+   */
+  async recoverTails({ days = 7, log = () => {}, now = Date.now() } = {}) {
+    const found = [], since = new Date(now - days * 86400e3).toISOString().slice(0, 10);
+    let dayNames = []; try { dayNames = (await readdir(this.root)).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= since).sort(); } catch { return found; }
+    for (const day of dayNames) for (const source of await readdir(join(this.root, day)).catch(() => [])) {
+      for (const inst of await readdir(join(this.root, day, source)).catch(() => [])) {
+        for (const x of orderSegments(await readdir(join(this.root, day, source, inst)).catch(() => []))) {
+          const file = join(this.root, day, source, inst, x.name);
+          if ([...this.streams.values()].some(s => s.file === file)) continue; // being written now
+          const info = {}; let idx;
+          try { idx = await hourIndex(file, { info }); } catch (e) { this.fail('recover', file, e); continue; }
+          await new Promise(r => setImmediate(r)); // the desk keeps serving between files
+          if (!idx || !info.scanned || !idx.damaged) continue;
+          const item = { time: Date.now(), day, source, key: inst.replace('_', ':'), name: x.name, hour: x.hour, part: x.part, lines: idx.lines, firstUs: idx.firstUs, lastUs: idx.lastUs, bytes: idx.size,
+            truncated: Boolean(idx.truncated), torn: idx.torn || 0, unparsable: idx.unparsable || 0, cuts: (idx.cuts || []).length, holes: (idx.holes || []).length, unreadBytes: idx.unreadBytes || 0,
+            zeroBytes: idx.zeroBytes || 0, droppedRecords: idx.droppedRecords || 0, recoveredLines: idx.recoveredLines || 0, altered: (idx.altered || []).length };
+          found.push(item); this.recovered.push(item); if (this.recovered.length > 200) this.recovered.shift();
+          log('[desk] recording recovered: ' + recoveryText(item));
+        }
+      }
+    }
+    return found;
+  }
   /** Days, sources and instruments available for replay. */
   async catalog() {
     const out = [];
@@ -205,21 +236,13 @@ export async function* readRecordedBatches(root, day, source, key, fromHour = 0,
   const names = await retrying(() => readdir(dir)).catch(e => { if (e.code === 'ENOENT') return []; throw e; }); // nothing recorded vs. unreadable
   for (const x of orderSegments(names)) if (x.hour >= fromHour && x.hour <= toHour) yield* readSegmentBatches(join(dir, x.name), batch);
 }
-/** Lines of one segment file in batches; a torn gzip member ends this file early (its readable prefix is kept), a torn final line is skipped. */
-export async function* readSegmentBatches(file, batch = 4096, tap = null) {
-  const opened = await openRead(file, tap); if (!opened) return; // removed since listed (retention)
-  const { gunzip, state } = opened;
-  let rest = '', out = []; const decoder = new StringDecoder('utf8'); // a UTF-8 character may span chunks
-  const parse = text => { if (!text) return; try { out.push(JSON.parse(text)); } catch { /* torn line */ } };
-  try {
-    for await (const chunk of gunzip) {
-      const parts = (rest + decoder.write(chunk)).split('\n'); rest = parts.pop();
-      for (const text of parts) parse(text);
-      if (out.length >= batch) { yield out; out = []; }
-    }
-  } catch (e) { if (state.readError) throw state.readError; /* else a truncated member: keep what was readable */ void e; }
-  parse(rest + decoder.end());
-  if (out.length) yield out;
+/**
+ * Records of one segment file in batches. A file cut off by a crash is read up to its last complete record; reading
+ * resumes after damage inside the file; dropped lines are counted (recovery.mjs). `report` receives the figures.
+ */
+export async function* readSegmentBatches(file, batch = 4096, tap = null, report = newReport()) {
+  const idx = await hourIndex(file); if (!idx) return; // removed since listed
+  yield* segmentRead(file, batch, tap, report, !idx.damaged);
 }
 /** Async iterator over recorded lines [receiveUs, ...message] for one instrument/day. */
 export async function* readRecorded(root, day, source, key, fromHour = 0, toHour = 23) {
@@ -243,6 +266,7 @@ function hourStarts(fromUs, toUs) {
  *   recorder outage, or simply no activity — e.g. a daily trading halt), across segments and hours;
  * - gaps: receive times of GAP messages (the data source reported lost data);
  * - damaged: segment files with lines that could not be read (a crash mid-write): hour, part, file;
+ * - recovery: for each damaged segment read by the recovery rules (recovery.mjs), what was read and what was dropped;
  * - uncertain: for each segment cut off (a crash), the part of the selected range inside the interval from
  *   the recording's actual last readable message before the cut (lostFromUs) to the actual first message
  *   after it (resumedUs) — found from the segments' own receipts, up to a day either side of the range,
@@ -253,7 +277,7 @@ function hourStarts(fromUs, toUs) {
  * - unreadable: segment files that exist but could not be read at all (I/O error), with the error.
  */
 export async function rangeCoverage(root, source, key, fromUs, toUs) {
-  const present = [], quiet = [], gaps = [], damaged = [], unreadable = [], uncertain = [];
+  const present = [], quiet = [], gaps = [], damaged = [], unreadable = [], uncertain = [], recovery = [];
   let firstUs = null, lastUs = null, prevLast = null, prevHour = null;
   const addQuiet = (a, b) => { const from = Math.max(a, fromUs), to = Math.min(b, toUs); if (to - from >= QUIET_US) quiet.push({ fromUs: from, toUs: to }); };
   for (const h of hourStarts(fromUs, toUs)) {
@@ -284,7 +308,14 @@ export async function rangeCoverage(root, source, key, fromUs, toUs) {
         lastUs = lastUs == null ? last : Math.max(lastUs, last);
         prevLast = last; prevHour = h;
       }
-      if (idx.damaged || idx.unparsable) damaged.push({ hourUs: h, part: seg.part, file: seg.name, unreadableLines: idx.unparsable, truncated: idx.damaged });
+      if (idx.damaged || idx.unparsable) {
+        damaged.push({ hourUs: h, part: seg.part, file: seg.name, unreadableLines: idx.unparsable, truncated: Boolean(idx.recovery ? idx.endCut : idx.damaged) });
+        // What the recovery rules read and dropped (recovery.mjs): records read, torn records dropped, cut-off members read
+        // past, damaged regions and their unreadable/zero bytes, records dropped with damaged pieces, records read after
+        // damage, checksum mismatch.
+        if (idx.recovery) recovery.push({ hourUs: h, part: seg.part, file: seg.name, lines: idx.lines, torn: idx.torn || 0, cuts: (idx.cuts || []).length, holes: (idx.holes || []).length,
+          unreadBytes: idx.unreadBytes || 0, zeroBytes: idx.zeroBytes || 0, droppedRecords: idx.droppedRecords || 0, recoveredLines: idx.recoveredLines || 0, altered: (idx.altered || []).length > 0 });
+      }
     }
   }
   uncertain.push(...await cutIntervals(root, source, key, fromUs, toUs));
@@ -303,7 +334,7 @@ export async function rangeCoverage(root, source, key, fromUs, toUs) {
   return { present, missing, absent, firstUs, lastUs,
     before: !absent && firstUs > fromUs ? { fromUs, toUs: firstUs } : null,
     after: !absent && lastUs < toUs ? { fromUs: lastUs, toUs } : null,
-    quiet: quiet.sort((a, b) => a.fromUs - b.fromUs), gaps, damaged, uncertain, unreadable };
+    quiet: quiet.sort((a, b) => a.fromUs - b.fromUs), gaps, damaged, uncertain, unreadable, recovery };
 }
 /**
  * Intervals after cut-off segments that overlap [fromUs, toUs] (see rangeCoverage.uncertain). The boundaries
@@ -317,10 +348,16 @@ async function cutIntervals(root, source, key, fromUs, toUs) {
     let segments; try { segments = await hourSegments(root, iso.slice(0, 10), source, key, Number(iso.slice(11, 13))); } catch { continue; }
     for (const seg of segments) {
       let idx; try { idx = await hourIndex(seg.file); } catch { continue; }
-      if (idx) timeline.push({ hourUs: h, part: seg.part, file: seg.name, lines: idx.lines, firstUs: idx.firstUs, lastUs: idx.lastUs, cut: idx.damaged });
+      if (idx) timeline.push({ hourUs: h, part: seg.part, file: seg.name, lines: idx.lines, firstUs: idx.firstUs, lastUs: idx.lastUs, cut: idx.recovery ? Boolean(idx.endCut) : idx.damaged, inner: idx.cutTimes || [] });
     }
   }
   for (const [k, seg] of timeline.entries()) {
+    // Inside a recovered segment: each place reading did not continue (a cut-off member read past, a damaged region).
+    for (const c of seg.inner) {
+      const lo = Math.max(c.beforeUs ?? -Infinity, fromUs), hi = Math.min(c.afterUs, toUs);
+      if (lo < hi) out.push({ hourUs: seg.hourUs, part: seg.part, file: seg.file, fromUs: lo, toUs: hi, lostFromUs: c.beforeUs, resumedUs: c.afterUs, inside: true,
+        startsBeforeRange: c.beforeUs == null || c.beforeUs < fromUs, endsAfterRange: c.afterUs > toUs });
+    }
     if (!seg.cut) continue;
     let lostFromUs = seg.lines ? seg.lastUs : null, resumedUs = null;
     for (let i = k - 1; lostFromUs == null && i >= 0; i--) if (timeline[i].lines) lostFromUs = timeline[i].lastUs;
@@ -446,46 +483,67 @@ export async function* readRange(root, source, key, fromUs, toUs) {
 export const INDEX_VERSION = 1, QUIET_US = 120e6; // a stretch of ≥ 2 minutes without any message is reported
 
 
-/** Scan one hour file: { lines, firstUs, lastUs, gaps: [µs of GAP messages], quiet: [{fromUs,toUs}], damaged, unparsable }. */
+/**
+ * Scan one segment file: { lines, firstUs, lastUs, gaps: [µs of GAP messages], quiet: [{fromUs,toUs}], damaged, unparsable },
+ * plus, for a damaged file, its recovery figures (recoveryFigures: truncated, torn, unreadBytes, holes, recoveredLines).
+ * Counted exactly as the reader counts (the same decoder): a line that is not a record is skipped by both.
+ */
 export async function scanHour(file) {
-  const out = { lines: 0, firstUs: null, lastUs: null, gaps: [], quiet: [], damaged: false, unparsable: 0 };
-  const opened = await openRead(file); if (!opened) return null;
-  const { gunzip, state } = opened;
-  const decoder = new StringDecoder('utf8'); let rest = '';
-  const line = text => {
-    if (!text) return;
-    // Counted exactly as the reader counts: a line that does not parse is skipped by both.
-    let m; try { m = JSON.parse(text); } catch { out.unparsable++; return; }
-    const t = m[0];
-    if (out.lastUs != null && t - out.lastUs >= QUIET_US) out.quiet.push({ fromUs: out.lastUs, toUs: t });
-    if (out.firstUs == null) out.firstUs = t;
-    out.lastUs = out.lastUs == null ? t : Math.max(out.lastUs, t); out.lines++;
-    if (m[1] === 'GAP' && out.gaps.length < 1000) out.gaps.push(t);
+  const scan = async intact => {
+    const out = { lines: 0, firstUs: null, lastUs: null, gaps: [], quiet: [], damaged: false, unparsable: 0 }, report = newReport();
+    for await (const records of segmentRead(file, 4096, null, report, intact)) {
+      for (const m of records) {
+        const t = m[0];
+        if (out.lastUs != null && t - out.lastUs >= QUIET_US) out.quiet.push({ fromUs: out.lastUs, toUs: t });
+        if (out.firstUs == null) out.firstUs = t;
+        out.lastUs = out.lastUs == null ? t : Math.max(out.lastUs, t); out.lines++;
+        if (m[1] === 'GAP' && out.gaps.length < 1000) out.gaps.push(t);
+      }
+    }
+    out.damaged = report.damaged; out.unparsable = report.unparsable;
+    return { out, report };
   };
-  try {
-    for await (const chunk of gunzip) { const parts = (rest + decoder.write(chunk)).split('\n'); rest = parts.pop(); for (const p of parts) line(p); }
-  } catch (e) { if (state.readError) throw state.readError; void e; out.damaged = true; } // a read error is not damage
-  line(rest + decoder.end());
-  return out;
+  // A clean gunzip of the whole file is the intact case; anything else is read piece by piece (the reader's rule too).
+  let { out, report } = await scan(true);
+  if (!report.bytes && !(await stat(file).then(() => true, () => false))) return null; // removed since listed
+  if (report.damaged) ({ out, report } = await scan(false));
+  return report.recovered || out.unparsable ? { ...out, ...recoveryFigures(report) } : out;
 }
 
+/** One line for server.log about a recovered segment (Recorder.recoverTails). */
+export function recoveryText(x) {
+  const parts = [x.day + ' ' + x.source + ' ' + x.key + ' ' + x.name + ': ' + x.lines + ' records read'];
+  if (x.truncated) parts.push('cut off at its end' + (x.torn ? ' (the torn last record dropped)' : ''));
+  if (x.cuts) parts.push(x.cuts + ' cut-off member(s) followed by a later one (read on)');
+  if (x.holes) parts.push(x.holes + ' damaged region(s), ' + x.unreadBytes + ' bytes not readable' + (x.zeroBytes ? ' (' + x.zeroBytes + ' zero bytes: power-loss fill)' : ''));
+  if (x.droppedRecords) parts.push(x.droppedRecords + ' records in damaged pieces dropped');
+  if (x.recoveredLines) parts.push(x.recoveredLines + ' records read after the damage');
+  if (x.altered) parts.push('checksum mismatch: contents may be altered');
+  if (x.unparsable && !x.torn) parts.push(x.unparsable + ' unreadable lines dropped');
+  return parts.join('; ');
+}
+/** The index sidecar of a segment file. Only a segment name has one: anything else would name the file itself (never written over). */
+function sidecarOf(file) { return /\.ndjson\.gz$/.test(file) ? file.replace(/\.ndjson\.gz$/, '.idx.json') : null; }
 /** Save an index for a closed hour file, stamped with the file's current size and time. */
 export async function writeHourIndex(file, figures) {
-  const st = await retrying(() => stat(file)), side = file.replace(/\.ndjson\.gz$/, '.idx.json'), temp = side + '.' + randomUUID() + '.tmp';
+  const side = sidecarOf(file); if (!side) throw Error('not a recording segment: ' + file);
+  const st = await retrying(() => stat(file)), temp = side + '.' + randomUUID() + '.tmp';
   try { await writeFile(temp, JSON.stringify({ version: INDEX_VERSION, size: st.size, mtimeMs: st.mtimeMs, ...figures })); await retrying(() => rename(temp, side)); }
   catch (e) { await unlink(temp).catch(() => {}); throw e; }
 }
 /** The index for one hour file (from its sidecar when still valid, otherwise scanned and saved). Null when the file does not exist. */
-export async function hourIndex(file, { write = true } = {}) {
+export async function hourIndex(file, { write = true, info = null } = {}) {
   // Only "no such file" means the hour was not recorded; any other error (after retries) is thrown,
   // so an unreadable hour is never reported as unrecorded.
   const st = await retrying(() => stat(file)).catch(e => { if (e.code === 'ENOENT') return null; throw e; }); if (!st) return null;
-  const side = file.replace(/\.ndjson\.gz$/, '.idx.json');
+  const side = sidecarOf(file);
   try {
     const idx = JSON.parse(await readFile(side, 'utf8'));
-    if (idx.version === INDEX_VERSION && idx.size === st.size && idx.mtimeMs === st.mtimeMs) return idx;
+    // A damaged segment's figures depend on the recovery rules: an index from older rules is rebuilt (recovery.mjs).
+    if (idx.version === INDEX_VERSION && idx.size === st.size && idx.mtimeMs === st.mtimeMs && (!(idx.damaged || idx.unparsable) || idx.recovery === RECOVERY_VERSION)) return idx;
   } catch { /* missing or unreadable sidecar: rebuild */ }
   const scanned = await scanHour(file); if (!scanned) return null; // removed since the stat (retention)
+  if (info) info.scanned = true;
   const idx = { version: INDEX_VERSION, size: st.size, mtimeMs: st.mtimeMs, ...scanned };
   if (write) {
     const after = await stat(file).catch(() => null);

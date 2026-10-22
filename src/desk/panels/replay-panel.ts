@@ -10,7 +10,10 @@ import { fmtReplayTime, fromInputValue, replayTz, setReplayTz, toInputValue, tzL
 import { replacementMap } from '../replay-rebind';
 
 type Range = { fromUs: number; toUs: number };
-type Coverage = { present: number[]; missing: Range[]; absent: boolean; firstUs: number | null; lastUs: number | null; before: Range | null; after: Range | null; quiet: Range[]; gaps: number[]; damaged: { hourUs: number; part?: number; unreadableLines: number; truncated: boolean }[]; uncertain?: { hourUs: number; part: number; fromUs: number; toUs: number; lostFromUs: number | null; resumedUs: number | null; startsBeforeRange: boolean; endsAfterRange: boolean }[] };
+type Coverage = { present: number[]; missing: Range[]; absent: boolean; firstUs: number | null; lastUs: number | null; before: Range | null; after: Range | null; quiet: Range[]; gaps: number[]; damaged: Damaged[]; recovery?: Recovered[]; uncertain?: { hourUs: number; part: number; fromUs: number; toUs: number; lostFromUs: number | null; resumedUs: number | null; startsBeforeRange: boolean; endsAfterRange: boolean; inside?: boolean }[] };
+/** A segment that is not intact, with its recovery figures (server/desk/recovery.mjs) when it was read by the recovery rules. */
+type Damaged = { hourUs: number; part?: number; unreadableLines: number; truncated: boolean };
+type Recovered = { hourUs: number; part: number; lines: number; torn: number; cuts: number; holes: number; unreadBytes: number; zeroBytes: number; droppedRecords: number; recoveredLines: number; altered: boolean };
 type Active = { group: string; ids: string[]; keys: string[]; source: string; fromUs: number; toUs: number; firstUs: number; clockUs: number; state: string; speed: number; coverage: Record<string, Coverage>; links: string[] };
 
 const GROUPS = ['green', 'blue', 'red', 'yellow', 'purple', 'orange'];
@@ -20,6 +23,31 @@ const STEPS: [string, any, string][] = [
   ['Next 1-min bar', { barSeconds: 60 }, 'Advance to the next one-minute boundary'], ['Next 5-min bar', { barSeconds: 300 }, 'Advance to the next five-minute boundary'],
 ];
 const dur = (us: number) => { const s = Math.round(us / 1e6), one = (x: number) => x.toFixed(1).replace(/\.0$/, ''); return s >= 3600 ? one(s / 3600) + ' h' : s >= 60 ? (s < 600 ? one(s / 60) : String(Math.round(s / 60))) + ' min' : s + ' s'; };
+
+type Timed = { kind: string; ms: number; budgetMs: number | null; over: boolean };
+const BUDGET_KIND: Record<string, string> = { keyframe: 'from a keyframe', checkpoint: 'from a kept checkpoint', cold: 'rebuilt from the range start', forward: 'forward through the messages',
+  'reopen-checkpoint': 'reopened from its checkpoint', 'reopen-keyframe': 'reopened from a keyframe', 'reopen-replay': 'reopened by replaying', open: 'opened' };
+/** The last open/seek time against its budget (docs/DEFINITIONS.md#budgets), e.g. "Last seek 1.3 s (from a keyframe; budget 2 s)". */
+export function budgetText(b: { lastOpen: Timed | null; lastSeek: Timed | null; misses: number } | null | undefined): { text: string; over: boolean } | null {
+  const x = b?.lastSeek || b?.lastOpen; if (!x) return null;
+  const s = (ms: number) => (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + ' s';
+  return { text: (b!.lastSeek ? 'Last seek ' : 'Opened in ') + s(x.ms) + ' (' + (BUDGET_KIND[x.kind] || x.kind) + (x.budgetMs != null ? '; budget ' + s(x.budgetMs) : '') + ')' + (x.over ? ' — over budget' : '') + (b!.misses ? ' · ' + b!.misses + ' over budget in this replay' : ''), over: x.over };
+}
+
+/** One damaged segment in plain language: where, what was read, what was dropped or could not be read. */
+export function damagedNote(d: Damaged, t: (us: number) => string, x?: Recovered): string {
+  const where = 'Damaged recording in the hour starting ' + t(d.hourUs) + (d.part ? ' (segment ' + (d.part + 1) + ' of that hour)' : '');
+  if (!x) return where + (d.truncated ? ' (file cut off)' : '') + (d.unreadableLines ? ' (' + d.unreadableLines + ' unreadable lines)' : '') + '.';
+  const parts = [x.lines + ' records read'];
+  if (d.truncated) parts.push('file cut off' + (x.torn ? ', the torn last record dropped' : ''));
+  if (x.cuts) parts.push(x.cuts + ' cut-off part' + (x.cuts === 1 ? '' : 's') + ' read past');
+  if (x.holes) parts.push(x.holes + ' damaged region' + (x.holes === 1 ? '' : 's') + ' not readable (' + x.unreadBytes + ' bytes' + (x.zeroBytes ? ', ' + x.zeroBytes + ' zero bytes from a power loss' : '') + ')');
+  if (x.droppedRecords) parts.push(x.droppedRecords + ' records in damaged pieces dropped');
+  if (x.recoveredLines) parts.push(x.recoveredLines + ' records recovered after the damage');
+  if (x.altered) parts.push('checksum mismatch: some values may be wrong');
+  const other = d.unreadableLines - x.torn; if (other > 0) parts.push(other + ' unreadable lines dropped');
+  return where + ': ' + parts.join('; ') + '.';
+}
 
 /** Plain-language lines describing what a recording holds for one instrument (for warnings). */
 export function coverageNotes(c: Coverage, tz: ReplayTz): string[] {
@@ -31,10 +59,10 @@ export function coverageNotes(c: Coverage, tz: ReplayTz): string[] {
   for (const m of c.missing) out.push('Not recorded ' + t(m.fromUs) + ' – ' + t(m.toUs) + ' (desk was not recording).');
   for (const q of c.quiet) out.push('No messages ' + t(q.fromUs) + ' – ' + t(q.toUs) + ' (' + dur(q.toUs - q.fromUs) + ': feed or recorder gap, or no activity).');
   if (c.gaps.length) out.push('Data source reported lost data ' + c.gaps.length + '× (first at ' + t(c.gaps[0]) + ').');
-  for (const d of c.damaged) out.push('Damaged recording in the hour starting ' + t(d.hourUs) + (d.part ? ' (segment ' + (d.part + 1) + ' of that hour)' : '') + (d.truncated ? ' (file cut off)' : '') + (d.unreadableLines ? ' (' + d.unreadableLines + ' unreadable lines)' : '') + '.');
+  for (const d of c.damaged) out.push(damagedNote(d, t, (c.recovery || []).find(x => x.hourUs === d.hourUs && x.part === (d.part ?? 0))));
   // After a cut-off segment, what arrived before the recorder stopped but was not written is unknown. The interval
   // is the recording's own (last message before the cut → first after it), shown clipped to this range.
-  for (const u of c.uncertain || []) out.push('Recording cut off: messages received between ' + t(u.fromUs) + ' and ' + t(u.toUs) + ' may be missing'
+  for (const u of c.uncertain || []) out.push((u.inside ? 'Recording damaged' : 'Recording cut off') + ': messages received between ' + t(u.fromUs) + ' and ' + t(u.toUs) + ' may be missing'
     + (u.startsBeforeRange ? (u.lostFromUs != null ? ' (cut off after ' + t(u.lostFromUs) + ', before this range)' : ' (cut off before this range; no earlier message found)') : '')
     + (u.endsAfterRange ? (u.resumedUs != null ? ' (recording resumed at ' + t(u.resumedUs) + ', after this range)' : ' (no later recording found)') : ' (recording resumed at ' + t(u.resumedUs!) + ')') + '.');
   return out;
@@ -137,6 +165,8 @@ export function createReplayPanel(ctx: DeskContext, state: any, doc: Document, t
     if (![...speedEl.options].some(o => o.value === value)) speedEl.append(h('option', { value, doc }, value + '×'));
     speedEl.value = value;
   }
+  const budgetEl = h('div', { class: 'dim replay-budget', doc });
+  function paintBudget(b: any) { const x = budgetText(b); budgetEl.textContent = x ? x.text : ''; budgetEl.className = (x?.over ? 'warn' : 'dim') + ' replay-budget'; }
   function renderActive() {
     if (!active) { speedEl = null; activeBox.replaceChildren(); return; }
     const a = active;
@@ -147,7 +177,7 @@ export function createReplayPanel(ctx: DeskContext, state: any, doc: Document, t
     const notes = a.keys.flatMap(k => a.coverage[k] ? coverageNotes(a.coverage[k], tz).map(n => h('div', { class: 'warn replay-note', doc }, h('b', { doc }, k + ': '), n)) : []);
     activeBox.replaceChildren(
       h('div', { class: 'replay-section-head', doc }, 'Replay ', h('b', { doc }, a.keys.join(', ')), h('span', { class: 'dim', doc }, ' · ' + a.source + ' · ' + a.group)),
-      h('div', { class: 'replay-row', doc }, clockEl, stateEl), bar,
+      h('div', { class: 'replay-row', doc }, clockEl, stateEl), bar, budgetEl,
       h('div', { class: 'replay-row replay-controls', doc },
         h('button', { class: 'icon-button replay-play', title: 'Play', doc, onclick: () => { a.state = 'playing'; void send('play'); } }, icon('play', '', doc)),
         h('button', { class: 'icon-button replay-pause', title: 'Pause', doc, onclick: () => void send('pause') }, icon('pause', '', doc)), speed,
@@ -184,7 +214,7 @@ export function createReplayPanel(ctx: DeskContext, state: any, doc: Document, t
     const group = active ? active.group : state.group;
     const r = group ? replays.find((x: any) => x.group === group) : null;
     if (active && r) {
-      active.clockUs = r.clockUs; active.state = r.state; paintClock();
+      active.clockUs = r.clockUs; active.state = r.state; paintClock(); paintBudget(r.budgets);
       const sp = Number(r.speed);
       if (sp > 0) {
         if (pendingSpeed && sp === pendingSpeed.v) pendingSpeed = null;
