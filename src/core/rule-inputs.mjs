@@ -246,7 +246,7 @@ export function liqSeries(bars, steps, f, ends) {
 export const OPT_OUTPUTS = { callVolume: 'Call volume', putVolume: 'Put volume', callOi: 'Call open interest', putOi: 'Put open interest', summary: 'Option Summary (classic net ÷ gross GEX)', gex: 'Summary GEX (classic, $ per 1 %)' };
 /** The chart's option pane each output reads, and which of its values (a / b). */
 export const OPT_PANE = { callVolume: ['opt:volume', 'a'], putVolume: ['opt:volume', 'b'], callOi: ['opt:oi', 'a'], putOi: ['opt:oi', 'b'], summary: ['opt:summary', 'a'], gex: ['opt:gex', 'a'] };
-export const OPT_REPLAY_REASON = 'unavailable: no option series for replayed markets in alerts; Pattern Builder reads one only when a chain was captured on the replay day at or before its position (a chart with an option pane loads it)';
+export const OPT_REPLAY_REASON = 'unavailable: no option series on this replay — option series come only from chains TradeDesk captured on the replay day at or before its position (none captured, or still loading; a chart with an option pane loads it for Pattern Builder)';
 export const OPT_NONE_REASON = 'unavailable: no option series loaded for this market (open the gamma panel or an option pane)';
 /** Regime band of the Summary oscillator: |net ÷ gross| below it is neutral. */
 export const SUMMARY_REGIME_BAND = 0.1;

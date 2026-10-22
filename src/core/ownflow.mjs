@@ -16,6 +16,8 @@ import { sessionStart, sessionKey } from './session.mjs';
 import { studyParams } from './studylib.mjs';
 import { instantSpeed } from './tapeflow.mjs';
 import { gridBands } from './instrument.mjs';
+import { auctionPrintsCached } from './auctions.mjs';
+import { FLAG } from './tape.mjs';
 
 export const OWN_FLOW_VERSION = 1;
 const nulls = n => new Array(n).fill(null);
@@ -62,27 +64,59 @@ export function perBar(bars, times, values) {
   return out;
 }
 
+// ---- auction prints (residuals-final item 5, F18.02; docs/SESSIONS.md#auction-prints) -------------------------------------
+
+const views = new WeakMap(); // scanner → masked tape view
+/**
+ * A tape view without the auction prints `scanner` (src/core/auctions.mjs) identified: the same rows at the same indices,
+ * each auction print flagged cancelled, which every tape reader already counts as nothing (bars, footprint, trackers). The
+ * view is one object per scanner, advanced in place (its flags copy grows with the tape; a correction or a shorter tape
+ * copies again), so incremental trackers keep resuming. Rows other than auction prints are unchanged.
+ */
+export function auctionMaskedTape(tape, scanner) {
+  if (!tape || !scanner) return tape;
+  scanner.scan(tape);
+  let v = views.get(scanner);
+  if (!v || v.source !== tape) { v = { source: tape, length: 0, n: 0, corr: -1, flags: new Uint8Array(0) }; views.set(scanner, v); }
+  const len = tape.length, corr = tape.originals ? tape.originals.size : 0;
+  if (corr !== v.corr || len < v.n) { v.n = 0; v.corr = corr; }
+  if (v.flags.length < len) { const next = new Uint8Array(Math.max(1024, Math.ceil(len * 1.5))); next.set(v.flags.subarray(0, v.n)); v.flags = next; }
+  if (len > v.n) v.flags.set(tape.flags.subarray(v.n, len), v.n);
+  for (const i of scanner.rows) if (i < len) v.flags[i] |= FLAG.CANCELLED;
+  v.n = len; v.length = len;
+  Object.assign(v, { time: tape.time, tick: tape.tick, size: tape.size, side: tape.side, originals: tape.originals, lateSource: tape.lateSource, meta: tape.meta });
+  return v;
+}
+/** The tape a study with an `auctions` setting reads: the market's tape, or (exclude) its auction-masked view. */
+export function studyTape(market, auctions) {
+  const t = market?.tape; if (auctions !== 'exclude' || !t) return t;
+  return auctionMaskedTape(t, auctionPrintsCached(t, exchangeOf(market), market?.inst?.root || null));
+}
+const auctionNote = (p, market) => p.auctions === 'exclude' ? ' · auction prints excluded (' + (auctionPrintsCached(market.tape, exchangeOf(market), market?.inst?.root || null)?.available ? auctionPrintsCached(market.tape, exchangeOf(market), market?.inst?.root || null).rows.size + ' found by TradeDesk\'s rule' : 'no exchange calendar: none identified') + ')' : '';
+const trackerParams = p => { const q = { ...p }; delete q.auctions; return q; };
+
 // ---- tape trackers (cached) -----------------------------------------------------------------------------------------
 
+// `p.auctions` 'exclude' (residuals-final item 5): the trackers read the auction-masked tape; 'include' / absent: the tape, exactly as before.
 export function paceOf(market, p) {
-  const gaps = marketGaps(market), key = 'pace:' + JSON.stringify(p);
-  const tr = cached(market, key, gaps.length, () => new PaceTracker({ ...p, bands: gridBands(market.inst) }, sessionMsOf(market), gaps));
-  tr.update(market.tape);
-  const r = tr.result(), ov = originalView(market.tape);
-  if (ov) r.events = cached(market, key + ':orig', market.tape.length + ':' + market.tape.originals.size, () => reconcileCorrections(r.events, new PaceTracker({ ...p, bands: gridBands(market.inst) }, sessionMsOf(market), gaps).update(ov).result().events, (a, b) => a.d === b.d && a.level === b.level && Math.abs((a.I ?? 0) - (b.I ?? 0)) < 1e-9));
+  const gaps = marketGaps(market), key = 'pace:' + JSON.stringify(p), q = trackerParams(p), tape = studyTape(market, p.auctions);
+  const tr = cached(market, key, gaps.length, () => new PaceTracker({ ...q, bands: gridBands(market.inst) }, sessionMsOf(market), gaps));
+  tr.update(tape);
+  const r = tr.result(), ov = originalView(tape);
+  if (ov) r.events = cached(market, key + ':orig', tape.length + ':' + tape.originals.size, () => reconcileCorrections(r.events, new PaceTracker({ ...q, bands: gridBands(market.inst) }, sessionMsOf(market), gaps).update(ov).result().events, (a, b) => a.d === b.d && a.level === b.level && Math.abs((a.I ?? 0) - (b.I ?? 0)) < 1e-9));
   return r;
 }
 export function sprintOf(market, p) {
-  const gaps = marketGaps(market), key = 'sprint:' + JSON.stringify(p);
-  const tr = cached(market, key, gaps.length, () => new SprintTracker(p, sessionMsOf(market), gaps));
-  tr.update(market.tape);
-  const r = tr.result(), ov = originalView(market.tape);
-  if (ov) r.events = cached(market, key + ':orig', market.tape.length + ':' + market.tape.originals.size, () => reconcileCorrections(r.events, new SprintTracker(p, sessionMsOf(market), gaps).update(ov).result().events, (a, b) => a.d === b.d && a.V === b.V && a.D === b.D));
+  const gaps = marketGaps(market), key = 'sprint:' + JSON.stringify(p), q = trackerParams(p), tape = studyTape(market, p.auctions);
+  const tr = cached(market, key, gaps.length, () => new SprintTracker(q, sessionMsOf(market), gaps));
+  tr.update(tape);
+  const r = tr.result(), ov = originalView(tape);
+  if (ov) r.events = cached(market, key + ':orig', tape.length + ':' + tape.originals.size, () => reconcileCorrections(r.events, new SprintTracker(q, sessionMsOf(market), gaps).update(ov).result().events, (a, b) => a.d === b.d && a.V === b.V && a.D === b.D));
   return r;
 }
-export function instantOf(market, unit) {
-  const tr = cached(market, 'instant:' + unit, 0, () => new InstantSeries(unit, sessionMsOf(market)));
-  return tr.update(market.tape);
+export function instantOf(market, unit, auctions = 'include') {
+  const tr = cached(market, 'instant:' + unit + (auctions === 'exclude' ? ':xa' : ''), 0, () => new InstantSeries(unit, sessionMsOf(market)));
+  return tr.update(studyTape(market, auctions));
 }
 /** Gap options for the book trackers; `bands`: a variable-tick instrument's grid bands (tick-distance parameters in band ticks, hub2 item 7). */
 const gapOpts = market => ({ sessionOf: sessionMsOf(market), bands: gridBands(market?.inst) });
@@ -129,30 +163,30 @@ export function tdPaceStudy({ bars, p, market }) {
     const to = l.end == null ? null : Math.max(from, barAt(bars, l.end));
     zones.push({ from, to, top: l.tick, bottom: l.tick, kind: l.d > 0 ? 'bull' : 'bear', filled: l.end != null, known: from, label: (l.absorption ? 'absorption ' : 'pressure ') + (l.d > 0 ? 'buy' : 'sell') + (l.end ? ' · ' + l.reason : '') });
   }
-  return { ...out, _marks: marks, _zones: zones, _status: 'TD Pace v' + FLOW_STUDIES_VERSION + ' · tape (aggressor sides as supplied) · baseline ' + (r.warming ? 'warming up' : 'ready') };
+  return { ...out, _marks: marks, _zones: zones, _status: 'TD Pace v' + FLOW_STUDIES_VERSION + ' · tape (aggressor sides as supplied) · baseline ' + (r.warming ? 'warming up' : 'ready') + auctionNote(p, market) };
 }
 /** Volume/Delta Sprint: 10 s volume and delta per bar (last sample), markers at sprints. */
 export function tdSprintStudy({ bars, p, market }) {
   const keys = ['V', 'D', 'medV', 'medD']; const why = needTape(market, 'tape with aggressor sides'); if (why) return why.startsWith('no market') ? empty(bars, keys, why) : fail(why);
   const r = sprintOf(market, p), marks = [];
   for (const e of r.events) { const m = markAt(bars, e.t, { tick: null, kind: e.kind === 'volume' ? 'low' : e.d > 0 ? 'low' : 'high', confirmed: e.status !== 'withdrawn (correction)', label: (e.kind === 'volume' ? '⚡ vol ' + e.V + ' (med ' + e.med + ')' : '⚡ Δ ' + (e.D > 0 ? '+' : '') + e.D + ' (med |Δ| ' + e.med + ')') + (e.status ? ' · ' + e.status : '') }); if (m) { const b = bars[m.index]; m.tick = m.kind === 'high' ? b.high : b.low; marks.push(m); } }
-  return { V: perBar(bars, r.t, r.V), D: perBar(bars, r.t, r.D), medV: perBar(bars, r.t, r.medV), medD: perBar(bars, r.t, r.medD), _marks: marks, _status: 'Sprint v' + FLOW_STUDIES_VERSION };
+  return { V: perBar(bars, r.t, r.V), D: perBar(bars, r.t, r.D), medV: perBar(bars, r.t, r.medV), medD: perBar(bars, r.t, r.medD), _marks: marks, _status: 'Sprint v' + FLOW_STUDIES_VERSION + auctionNote(p, market) };
 }
 /** Speed of Tape (TradeDesk definition): units ÷ bar seconds. */
 export function tdSpeedStudy({ bars, p, market, spec }) {
   const why = needTape(market, 'the tape'); if (why && why.startsWith('no market')) return empty(bars, ['speed'], why);
   if (why) fail(why);
   const periodUs = spec && spec.kind === 'time' ? spec.seconds * 1e6 : null;
-  return { speed: tapeSpeedBars(bars, market.tape, p.unit, periodUs, instantOf(market, p.unit).idx), _status: 'units per second of the bar' + (periodUs ? ' (time bars: the period)' : ' (bar start to the next bar\'s start; forming bar: to its last print)') };
+  return { speed: tapeSpeedBars(bars, studyTape(market, p.auctions), p.unit, periodUs, instantOf(market, p.unit, p.auctions).idx), _status: 'units per second of the bar' + (periodUs ? ' (time bars: the period)' : ' (bar start to the next bar\'s start; forming bar: to its last print)') + auctionNote(p, market) };
 }
 /** Speed of Tape (Instant): the 250 ms samples per bar — value at the bar's last sample, its p95, the bar's peak and burst. */
 export function tdSpeedInstantStudy({ bars, p, market }) {
   const keys = ['instant', 'p95', 'peak']; const why = needTape(market, 'the tape'); if (why) return why.startsWith('no market') ? empty(bars, keys, why) : fail(why);
-  const s = instantOf(market, p.unit), peak = nulls(bars.length), hot = new Array(bars.length).fill(false);
+  const s = instantOf(market, p.unit, p.auctions), peak = nulls(bars.length), hot = new Array(bars.length).fill(false);
   for (let j = 0, i = -1; j < s.s.length; j++) { if (i + 1 < bars.length && s.s[j] >= bars[i + 1].start) i = barAt(bars, s.s[j]); if (i < 0) continue; peak[i] = Math.max(peak[i] ?? 0, s.v[j]); if (s.burst[j]) hot[i] = true; }
   const instant = perBar(bars, s.s, s.v), p95 = perBar(bars, s.s, s.p95);
   const paneMarks = []; hot.forEach((h, i) => { if (h) paneMarks.push({ index: i, known: i, value: peak[i], kind: 'bull', label: '' }); });
-  return { instant, p95, peak, _paneMarks: paneMarks, _status: 'burst = a sample ≥ the trailing 30-min p95 (warming up below 10 min)' };
+  return { instant, p95, peak, _paneMarks: paneMarks, _status: 'burst = a sample ≥ the trailing 30-min p95 (warming up below 10 min)' + auctionNote(p, market) };
 }
 /** Stop Spotter: qualified sweeps through a stop pool, with outcome; per-bar signed size of qualified runs. */
 export function tdStopStudy({ bars, p, market, sessionOf }) {
