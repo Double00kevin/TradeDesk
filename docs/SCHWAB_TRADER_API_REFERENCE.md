@@ -2,7 +2,9 @@
 
 Captured from the Charles Schwab Developer Portal (`https://developer.schwab.com`, signed-in view) on **2026-10-13**. This file is a development reference for TradeDesk. It is **not** an approval to call Schwab, log in, place orders or touch credentials. The standing rules in [AGENTS.md](../AGENTS.md#oct10-reconciled-instructions) still apply.
 
-**How it was captured.** The two OpenAPI specs were pulled from the portal's Swagger UI as raw OpenAPI 3.0.1 objects and converted to tables mechanically, so every path, parameter, enum value and schema field from the specs is included. The prose pages (product pages, the two Documentation pages, all 17 User Guides) were captured as page text. Wording is condensed in places; facts, values, limits and examples are kept.
+**Spec versions (Kevin's full Schwab docs, October 21 review):** Market Data is **OpenAPI 3.0.3**; Accounts and Trading is **OpenAPI 3.0.1** (each spec's own `info.version` is `1.0.0`). Corrections from that review are folded into §5.6, §11.1, §11.11, §11.14, §13 and §14.
+
+**How it was captured.** The two OpenAPI specs were pulled from the portal's Swagger UI as raw OpenAPI objects and converted to tables mechanically, so every path, parameter, enum value and schema field from the specs is included. The prose pages (product pages, the two Documentation pages, all 17 User Guides) were captured as page text. Wording is condensed in places; facts, values, limits and examples are kept.
 
 **Sources (all under `https://developer.schwab.com`):**
 
@@ -392,7 +394,8 @@ Statuses used: 400 (generic client error), 401 (Unauthorized), 404 (Not Found), 
 - **Order requests (PUT/POST/DELETE): 0–120 per minute per account.** The exact value is set per application during registration or follow-up. **GET order requests are unthrottled.** Contact TraderAPI@schwab.com to change it.
 - **Streamer: 1 connection per user at any time** (code 12 `CLOSE_CONNECTION`). Subscription symbol limits exist (code 19 `REACHED_SYMBOL_LIMIT`) but the number is not published.
 - **Quotes: max 500** combined symbols + cusips + ssids per request. Sources: the `QuoteRequest` schema descriptions and the example error text "Search combination should not exceed 500." `QuoteRequest` is a POST-body schema that no documented operation uses. Treat 500 as the practical cap for `GET /quotes?symbols=` too.
-- **No general REST market-data rate limit is published** on these pages. Handle HTTP 429 defensively anyway.
+- **No REST market-data rate limit is published** (confirmed in the October 21 review). TradeDesk's **110 requests per minute is its own cap** (`SchwabApi` in `server/desk/schwab.mjs`), not a Schwab number. Handle HTTP 429 defensively anyway.
+- **Movers return the top 10 only** (`GET /movers/{symbol_id}`).
 
 ---
 
@@ -1303,7 +1306,7 @@ The Streamer streams market data and account activity as **JSON over WebSockets*
 5. Read `response`, `notify` (heartbeats) and `data` messages.
 6. `ADMIN` / `LOGOUT` to close.
 
-**Limit: 1 Streamer connection per user at a time.** A second connection gets code 12 `CLOSE_CONNECTION` and is severed.
+**Limit: 1 Streamer connection per login at a time.** A second connection gets code 12 `CLOSE_CONNECTION` and is severed. Anything else streaming with the same Schwab login (another TradeDesk, an API app) competes for this one connection. TradeDesk reports code 12 as "another connection took over", stays on REST polling and does **not** reconnect by itself (that would close the other connection in turn); reconnecting Schwab takes it back.
 
 ### 11.2 Services
 
@@ -1755,6 +1758,8 @@ The portal refers to CME pages for fractional price display and DST trading hour
 
 Keys: `'.' + '/' + root + month code + 2-digit year + C/P + strike`, e.g. `./OZCZ23C565`.
 
+**No Greeks and no implied volatility for futures options** (the table has none; confirmed October 21). TradeDesk models IV and gamma itself (Black-76, docs/OPTIONS.md §14).
+
 | # | Field | Type | Updates RTH / ETH | Notes |
 |---|---|---|---|---|
 | 0 | Symbol | String | N/A | |
@@ -1860,6 +1865,8 @@ Level 2, delivery **Whole**. Keys: symbols, upper case, e.g. `AAPL,TSLA,IBM`. Co
 ### 11.14 CHART_EQUITY fields
 
 One-minute candles, delivery **All Sequence**. Keys: equity symbols.
+
+**TradeDesk layout note (October 22).** TradeDesk follows this table by default (`CHART_EQUITY_LAYOUTS.docs`: 1–5 OHLCV, 6 sequence, 7 chart time, 8 chart day). Before, it read the CHART_FUTURES-like order (1 sequence, 2–5 OHLC, 6 volume — TTD-V2's observation), kept as `legacy` and selectable with `settings.schwab.chartEquityLayout`. Which one live data uses is not yet confirmed: the first live frame that tells them apart (high ≥ open/close ≥ low, volume ≥ 0, chart time a whole minute containing the receive time) is written once to server.log as `[desk] schwab CHART_EQUITY layout check: … matches "<layout>"`, with `MISMATCH` if it differs from what the desk reads.
 
 | # | Field | Type | Notes |
 |---|---|---|---|
@@ -2016,10 +2023,10 @@ Things the portal states in two ways, or that a client must handle defensively. 
 13. **`SchwabClientFunctionId`** is listed as length 5; the example value `APIAPP` is 6. Use what userPreference returns.
 14. **LOGOUT tables:** the request table describes `SchwabClientCustomerId` with function-ID text; the response table lists `command LOGIN`. The actual example shows `LOGOUT`.
 15. **Multi-request example** puts `"Authorization": "PN"` in LOGIN. That is not a token. It also batches LOGIN with SUBS, which code 20's notes warn can race.
-16. **CHART_EQUITY vs CHART_FUTURES field order differs** (§11.14 vs §11.15). Equity: 1–4 = OHLC, 5 = volume, 6 = sequence, 7 = time. Futures: 1 = time, 2–5 = OHLC, 6 = volume.
+16. **CHART_EQUITY vs CHART_FUTURES field order differs** (§11.14 vs §11.15). Equity: 1–4 = OHLC, 5 = volume, 6 = sequence, 7 = time. Futures: 1 = time, 2–5 = OHLC, 6 = volume. ★ TradeDesk now follows the equity table and logs which layout the first live frame matches (§11.14 note).
 17. **Level 1 equity sizes are in lots** (typically 100 shares). NFL bid/ask size can be 0 with a valid price. REST `QuoteEquity` sizes are described as "Number of shares". ★ Check units on a live frame before mixing REST and stream sizes.
 18. **`ExpirationChain`:** the schema says `expiration`; the example returns `expirationDate`. ★ Accept both.
-19. **`OptionContract` price field names** ★: the schema says `bidPrice`, `askPrice`, `lastPrice`, `markPrice`. TradeDesk's chain parser reads `bid`, `ask`, `last` (§14). One of them is wrong for live data. Check one real chain response.
+19. **`OptionContract` price field names** ★: the schema says `bidPrice`, `askPrice`, `lastPrice`, `markPrice`. TradeDesk reads those first and still accepts `bid`, `ask`, `last`, `mark` (October 22).
 20. **Undocumented fields in examples:** `uvExpirationType` (option reference), `futureIsTradable` (future reference). The schema has a typo: `settlemetPrice` (QuoteFutureOption).
 21. **`GET /accounts/{n}/transactions/{id}`** returns an **array** per the spec.
 22. **`types` (transactions)** is required and typed as a single `TransactionType`. Whether a comma-separated list is accepted is not documented.
@@ -2029,7 +2036,7 @@ Things the portal states in two ways, or that a client must handle defensively. 
 26. **`AccountsBaseInstrument` / `TransactionBaseInstrument`** list `name` as required, but no `name` property exists. Don't validate strictly against the spec.
 27. **`userPreference`** is documented as an array, and `streamerInfo` as an array. Accept array or object.
 28. **LEVELONE_FUTURES field 40 "Settlement Date"** is described as "Expiration date of this contract".
-29. **Rate limits:** the only published REST limit is the order throttle. Treat 429 as possible on market data and back off.
+29. **Rate limits:** the only published REST limit is the order throttle. Treat 429 as possible on market data and back off. TradeDesk's 110/min is its own cap.
 30. **Default `pricehistory` endDate** is the previous business day's close, so intraday requests must pass `endDate`.
 31. **Spec-defined but unused parameters/headers** (`cusips`, `ssids`, `realtime`, Schwab-Client-* headers) are not part of the retail contract (§5.1, §9).
 32. **Terms and Conditions** for Trader API - Individual were not captured (§ intro). Read them in the portal before production use.
@@ -2076,7 +2083,9 @@ Compared on 2026-10-13 against `server/desk/schwab.mjs`, `scripts/desk/schwab-lo
 | Subscriptions | `ADD` per symbol (not `SUBS`) | ADD keeps existing keys (§11.3) |
 | LEVELONE_EQUITIES fields | `0,1,2,3,4,5,8,34,35` → symbol, bid, ask, last, bid size, ask size, volume, quote time, trade time | Matches §11.8 |
 
-**Mismatches and open items:**
+**Updated October 22 (`feat/schwab-capabilities`):** items 1, 2, 4 and 5 below are addressed — CHART_EQUITY follows the documented layout with a logged live check; chain prices read the spec names first; the rate-limit comment says 110/min is TradeDesk's own cap; codes 12, 19 and 30 are reported (desk status, server.log, capability facts). TradeDesk now also uses `/expirationchain`, `/markets` (today to +1 year, cached per day), `/movers` (top 10), `pricehistory` `needPreviousClose`, LEVELONE_EQUITIES fields 9–12, 17, 18, 32, 33 with `delayed`, a small near-ATM LEVELONE_OPTIONS subset (SPY/QQQ), `$SPX`/`$NDX` chains behind a capability check, and NASDAQ_BOOK/NYSE_BOOK only with `level2Permissions` (throttled aggregated snapshots). Report: [docs/handoff/2026-10-22-schwab-capabilities.md](handoff/2026-10-22-schwab-capabilities.md).
+
+**Mismatches and open items (as found on 2026-10-13):**
 
 1. **CHART_EQUITY field indexes appear off by one (likely bug) ★.** `SchwabFeed.data()` emits `['MB', key, r['7']*1000, r['2'], r['3'], r['4'], r['5'], r['6']]`, i.e. it treats fields 2–5 as OHLC and **field 6 as volume**. `market.mjs` stores `m[7]` (that field 6) as the minute volume. Per §11.14, CHART_EQUITY field 6 is **Sequence** and volume is **field 5**; OHLC are 1–4. The mapping used matches the **CHART_FUTURES** layout (2–6), not CHART_EQUITY. The unit test fixture (`tests/desk-schwab.test.mjs` line 124) encodes the same assumption, so tests pass. **Effect if the docs are right:** streamed minute volume shows the candle sequence number, and the bar's OHLC is shifted. **Next step:** capture one live CHART_EQUITY frame (when Kevin approves a live session), confirm, then fix `data()` and the test fixture.
 2. **Option-chain contract price names ★.** `normaliseChain()` reads `c.bid`, `c.ask`, `c.last`; the spec's `OptionContract` uses `bidPrice`, `askPrice`, `lastPrice`, `markPrice`. `isChainRealtime` (read by TradeDesk) is not in the spec; `isDelayed` is. Confirm against one real chain response. If the spec names are what Schwab sends, bid/ask/last come back as `null` today.
@@ -2087,4 +2096,4 @@ Compared on 2026-10-13 against `server/desk/schwab.mjs`, `scripts/desk/schwab-lo
 
 ---
 
-*End of reference. Re-capture if Schwab changes the portal; the spec versions captured were both `1.0.0`.*
+*End of reference. Re-capture if Schwab changes the portal. Spec versions: Market Data OpenAPI 3.0.3, Accounts and Trading OpenAPI 3.0.1 (each `info.version` 1.0.0).*

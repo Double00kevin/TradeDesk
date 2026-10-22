@@ -95,6 +95,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     }
     if (chain) lines.push(h('div', { doc }, h('b', { doc }, asOf.value === 'live' && !replay ? 'Chain ' : 'AS-OF '), `${chain.underlying} ${chain.source} chain ${NY_TIME.format(new Date(chain.capturedAt))} · spot ${chain.spot}` + (chain.delayed ? ' · delayed' : '') + (reply?.ratio && reply.ratio !== 1 ? ` · ×${reply.ratio.toFixed(4)} to ${s?.inst?.symbol ?? 'chart'}` : '')));
     if (reply?.note) lines.push(h('div', { class: 'dim', doc }, reply.note));
+    if (reply?.live?.symbols && asOf.value === 'live' && !replay) lines.push(h('div', { class: 'dim', doc }, `Live level 1 (LEVELONE_OPTIONS): ${reply.live.symbols} near-ATM contracts${reply.live.at ? ' · latest ' + NY_TIME.format(new Date(reply.live.at)) : ' · waiting'} — IV, Greeks, OI and volume between chain polls`));
     if (reply?.captureError) lines.push(h('div', { doc, style: { color: t.warn } }, reply.captureError));
     info.replaceChildren(...lines);
     const inst = s?.inst, last = s?.last ?? null;
@@ -107,7 +108,10 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     const ratio = reply?.ratio ?? 1, project = (x: number) => x * ratio;
     const picked = selectChain(chain, selection());
     const prevExp = expiry.value, dates = picked.expirations as string[];
-    expiry.replaceChildren(...EXPIRY_CHOICES.map(([v, l]) => opt(doc, v, l)), ...dates.map(d => opt(doc, d, d)));
+    // Expiration and settlement types from Schwab's expiration chain when the desk has it (W weekly, S 3rd Friday, M end of month, Q quarterly; AM/PM).
+    const xinfo = new Map<string, any>((reply?.expirations || []).map((x: any) => [x.date, x]));
+    const expLabel = (d: string) => { const x = xinfo.get(d); return x ? d + ' · ' + (x.type || '?') + (x.settlement ? ' ' + x.settlement : '') + (x.standard === false ? ' · non-standard' : '') : d; };
+    expiry.replaceChildren(...EXPIRY_CHOICES.map(([v, l]) => opt(doc, v, l)), ...dates.map(d => opt(doc, d, expLabel(d))));
     expiry.value = prevExp; if (expiry.value !== prevExp) expiry.value = 'near';
     const p = optionProfile(picked, { weight: weight.value, units: units.value, sign: sign.value, spot: chain.spot, underlyingPointValue: chain.underlyingPointValue ?? 1, project });
     const c = picked.coverage;

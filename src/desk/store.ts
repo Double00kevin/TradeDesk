@@ -13,7 +13,10 @@ export type HeatColumn = { t: number; k: number; r: number[]; e?: number; s?: nu
 export type Signal = { id: string; kind: 'iceberg' | 'sweep' | 'absorption'; time: number; at?: number; tick: number; side: number; size: number; hist?: [number, number][]; histGap?: [number, number]; detail: any; u: number };
 export type AlertRule = { id: string; market: string; kind: string; params: any; enabled: boolean; repeat: 'once' | 'cooldown'; cooldownSec: number; note: string; created: number };
 /** Reply to 'gex-chain' (server/desk/gex.mjs chainFor; packed chain format v1, docs/OPTIONS.md §9). */
-export type OptionChainReply = { underlying: string | null; chain: any | null; ratio: number | null; ratioBasis: string | null; captures: { date: string; times: number[] }[]; asOf: number | null; note: string; captureError: string | null };
+export type OptionChainReply = { underlying: string | null; chain: any | null; ratio: number | null; ratioBasis: string | null; captures: { date: string; times: number[] }[]; asOf: number | null; note: string; captureError: string | null;
+  // Schwab extras (server/desk/gex.mjs chainFor): expiration chain entries and the live LEVELONE_OPTIONS subset.
+  expirations?: { date: string; dte: number | null; type: string | null; typeLabel: string; standard: boolean | null; settlement: string | null; roots: string[] }[] | null; expirationsNote?: string;
+  live?: { at: number | null; symbols: number; contracts: any[] } | null };
 export type GexLevel = { kind: string; label: string; source: number; price: number; zeroDte: boolean };
 export type GexResult = { market: string; source: 'cme' | 'schwab' | 'none'; status: 'ok' | 'stale' | 'loading' | 'unavailable'; label?: string; reason: string; capturedAt?: number; computedAt?: number; stamp?: string; underlying?: string; spot?: number; ratio?: number; projectedTo?: string; method?: any;
   levels: GexLevel[]; profile: { strike: number; price: number; net: number; call: number; put: number; callOi: number; putOi: number; gross: number }[]; totals?: { call: number; put: number; net: number }; contracts?: number };

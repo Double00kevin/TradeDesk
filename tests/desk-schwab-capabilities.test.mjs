@@ -1,0 +1,429 @@
+// Schwab capabilities batch (feat/schwab-capabilities): fixtures mirror the field tables in
+// docs/SCHWAB_TRADER_API_REFERENCE.md (§9–§11), against a stand-in Schwab on loopback. Offline only:
+// no Schwab call, no credential. Expected values are written from the documented tables, not from the code.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { acceptUpgrade } from '../server/desk/ws.mjs';
+import { MemoryCredStore } from '../server/desk/credstore.mjs';
+import {
+  SCHWAB_TARGET, bundle, nyDate, SchwabSource, SchwabApi, SchwabAuth, normaliseChain, normaliseExpirationChain, normaliseMarketHours, hoursPhase, MarketCalendar,
+  normaliseMovers, entitlementFacts, loginFacts, chartEquityBar, chartLayoutsMatching, CHART_EQUITY_LAYOUTS, EQUITY_QUOTE_FIELDS, equityFields, optionFields, OPTION_FIELDS, bookSnapshot,
+} from '../server/desk/schwab.mjs';
+import { GexService, liveOptionKeys, INDEX_FOR_FUTURE } from '../server/desk/gex.mjs';
+import { capabilityMatrix, featureState } from '../src/core/capabilities.mjs';
+import { makeInstrument } from '../src/core/instrument.mjs';
+import { Market } from '../server/desk/market.mjs';
+
+const CONFIG = { client_id: 'APPKEY123', client_secret: 'sec:ret', redirect_uri: 'https://127.0.0.1:8182', scopes: '' };
+const DAY = 86400e3;
+const iso = ms => new Date(ms).toISOString().replace('Z', '+00:00');
+const token = () => bundle(CONFIG, { access_token: 'A0', refresh_token: 'R0', expires_at: iso(Date.now() + 25 * 60e3), received_at: iso(Date.now()), scope: null, refresh_expiry: 'unknown', refresh_issued_at: iso(Date.now() - DAY) });
+const until = async (fn, ms = 3000) => { const t0 = Date.now(); while (!fn()) { if (Date.now() - t0 > ms) throw Error('timeout'); await new Promise(r => setTimeout(r, 20)); } };
+
+/** Stand-in Schwab: REST routes from `routes` (path → (url) => [status, body]) and a streamer whose LOGIN answers `loginReply`. */
+function fakeSchwab({ routes = {}, pref = {}, loginReply = { code: 0, msg: 'server=s0166bdv-1;status=NP' } } = {}) {
+  const calls = { api: [], ws: [] }, sockets = new Set();
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://x'), send = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+    calls.api.push(url.pathname + url.search);
+    if (url.pathname === '/trader/v1/userPreference') return send(200, { streamerInfo: [{ streamerSocketUrl: 'ws://127.0.0.1:' + server.address().port + '/ws', schwabClientCustomerId: 'CUST', schwabClientCorrelId: 'CORR', schwabClientChannel: 'N9', schwabClientFunctionId: 'APIAPP' }], ...pref });
+    const route = routes[url.pathname]; if (route) { const [status, body] = route(url); return send(status, body); }
+    if (url.pathname === '/marketdata/v1/quotes') { const out = {}; for (const s of url.searchParams.get('symbols').split(',')) out[s] = { symbol: s, realtime: true, quote: { bidPrice: 100, askPrice: 100.02, lastPrice: 100.01, bidSize: 1, askSize: 1, totalVolume: 1, quoteTime: Date.now(), tradeTime: Date.now() } }; return send(200, out); }
+    send(404, {});
+  });
+  server.on('upgrade', (req, socket) => {
+    const ws = acceptUpgrade(req, socket, { origin: 'x' }); if (!ws) return; sockets.add(ws);
+    ws.onmessage = text => { const r = JSON.parse(text).requests[0]; calls.ws.push(r); if (r.command === 'LOGIN') ws.send(JSON.stringify({ response: [{ service: 'ADMIN', command: 'LOGIN', requestid: r.requestid, content: loginReply }] })); };
+  });
+  return new Promise(resolve => server.listen(0, '127.0.0.1', () => {
+    const base = 'http://127.0.0.1:' + server.address().port;
+    resolve({ calls, urls: { token: base + '/v1/oauth/token', authorize: base + '/authorize', api: base }, push: m => { for (const s of sockets) s.send(JSON.stringify(m)); }, close: () => { for (const s of sockets) s.socket.destroy(); server.close(); } });
+  }));
+}
+async function startSource(f, opts = {}) {
+  const logs = [], lines = [];
+  const src = new SchwabSource({ store: new MemoryCredStore({ [SCHWAB_TARGET]: token() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, pollMs: 60e3, factsDelayMs: 10, log: t => logs.push(t), ...opts });
+  src.onLine(l => lines.push(l)); await src.start();
+  return { src, lines, logs, facts: () => lines.filter(l => l[0] === 'SCAP').at(-1)?.[1] };
+}
+
+// ---- (1) CHART_EQUITY ------------------------------------------------------------------------
+test('CHART_EQUITY follows the documented layout (1–5 OHLCV, 6 sequence, 7 time) and logs once which layout a live frame matches', async () => {
+  const minute = Math.floor(Date.now() / 60e3) * 60e3;
+  // A frame laid out as Schwab's table says: open 749.0, high 750.0, low 748.5, close 749.6, volume 50000, sequence 641, chart day 20383.
+  const docsFrame = { key: 'QQQ', 1: 749.0, 2: 750.0, 3: 748.5, 4: 749.6, 5: 50000, 6: 641, 7: minute, 8: 20383 };
+  // The same minute in the legacy (TTD-V2) layout: sequence first, volume in 6.
+  const legacyFrame = { key: 'QQQ', 1: 641, 2: 749.0, 3: 750.0, 4: 748.5, 5: 749.6, 6: 50000, 7: minute, 8: 20383 };
+  assert.deepEqual(chartEquityBar(docsFrame), { time: minute, open: 749, high: 750, low: 748.5, close: 749.6, volume: 50000, sequence: 641 });
+  assert.deepEqual(chartEquityBar(legacyFrame, 'legacy'), { time: minute, open: 749, high: 750, low: 748.5, close: 749.6, volume: 50000, sequence: 641 });
+  assert.deepEqual(chartLayoutsMatching(docsFrame, minute + 20e3), ['docs']);
+  assert.deepEqual(chartLayoutsMatching(legacyFrame, minute + 20e3), ['legacy']);
+  assert.deepEqual(chartLayoutsMatching({ ...docsFrame, 1: 749, 2: 749, 3: 749, 4: 749, 5: 749, 6: 749 }, minute + 1), ['docs', 'legacy']); // flat minute: undecided
+  assert.deepEqual(chartLayoutsMatching(docsFrame, minute + 10 * 60e3), []); // receive time far outside the minute
+  assert.deepEqual(chartLayoutsMatching({ ...docsFrame, 7: minute + 1500 }, minute + 20e3), []); // not a whole minute
+  assert.equal(CHART_EQUITY_LAYOUTS.docs.volume, '5'); assert.equal(CHART_EQUITY_LAYOUTS.legacy.volume, '6');
+
+  const f = await fakeSchwab(), { src, lines, logs, facts } = await startSource(f);
+  src.send({ op: 'sub', id: 1, ex: 'US', sym: 'QQQ' });
+  await until(() => f.calls.ws.some(r => r.command === 'ADD' && r.service === 'CHART_EQUITY'));
+  const m = new Market('US:QQQ'); src.onLine(l => { if (l[1] === 'US:QQQ') m.apply(l); });
+  f.push({ data: [{ service: 'CHART_EQUITY', timestamp: Date.now(), content: [{ ...docsFrame, 1: 749, 2: 749, 3: 749, 4: 749, 5: 10, 6: 640, 7: minute }] }] }); // flat: no decision yet
+  f.push({ data: [{ service: 'CHART_EQUITY', timestamp: Date.now(), content: [docsFrame] }] });
+  f.push({ data: [{ service: 'CHART_EQUITY', timestamp: Date.now(), content: [docsFrame] }] });
+  await until(() => lines.filter(l => l[0] === 'MB').length === 3 && facts()?.chartLayout?.matched);
+  const mb = lines.filter(l => l[0] === 'MB').at(-1);
+  assert.deepEqual(mb, ['MB', 'US:QQQ', minute * 1000, 749, 750, 748.5, 749.6, 50000]);
+  assert.equal(m.minuteVolume.get(minute * 1000), 50000); // the minute's volume, not the sequence number
+  const layoutLogs = logs.filter(t => /CHART_EQUITY layout check/.test(t));
+  assert.equal(layoutLogs.length, 1); assert.match(layoutLogs[0], /matches "docs".*the desk reads "docs"$/);
+  assert.equal(facts().chartLayout.matched, 'docs');
+  await src.stop(); f.close();
+  // settings.schwab.chartEquityLayout 'legacy' reads the old layout; a docs-shaped frame is then reported as a mismatch.
+  const g = await fakeSchwab(), s2 = await startSource(g, { chartEquityLayout: 'legacy' });
+  s2.src.send({ op: 'sub', id: 1, ex: 'US', sym: 'QQQ' });
+  await until(() => g.calls.ws.some(r => r.command === 'ADD' && r.service === 'CHART_EQUITY'));
+  g.push({ data: [{ service: 'CHART_EQUITY', timestamp: Date.now(), content: [legacyFrame] }] });
+  g.push({ data: [{ service: 'CHART_EQUITY', timestamp: Date.now(), content: [docsFrame] }] });
+  await until(() => s2.lines.filter(l => l[0] === 'MB').length === 2);
+  assert.deepEqual(s2.lines.filter(l => l[0] === 'MB')[0], ['MB', 'US:QQQ', minute * 1000, 749, 750, 748.5, 749.6, 50000]);
+  assert.match(s2.logs.find(t => /layout check/.test(t)), /matches "legacy".*reads "legacy"$/);
+  await s2.src.stop(); g.close();
+  const h = await fakeSchwab(), s3 = await startSource(h, { chartEquityLayout: 'legacy' });
+  s3.src.send({ op: 'sub', id: 1, ex: 'US', sym: 'QQQ' }); await until(() => h.calls.ws.some(r => r.service === 'CHART_EQUITY'));
+  h.push({ data: [{ service: 'CHART_EQUITY', timestamp: Date.now(), content: [docsFrame] }] });
+  await until(() => s3.logs.some(t => /layout check/.test(t)));
+  assert.match(s3.logs.find(t => /layout check/.test(t)), /MISMATCH: set settings.schwab.chartEquityLayout to "docs"/);
+  await s3.src.stop(); h.close();
+});
+
+// ---- (2) chain field names -------------------------------------------------------------------
+test('chain contracts: the spec names bidPrice/askPrice/lastPrice/markPrice are read (preferred over bid/ask/last/mark)', () => {
+  const base = { putCall: 'CALL', symbol: 'SPY   261023C00580000', strikePrice: 580, multiplier: 100, delta: 0.5, gamma: 0.02, theta: -0.1, vega: 0.2, rho: 0.01, openInterest: 1200, daysToExpiration: 1, expirationType: 'W' };
+  const payload = c => ({ symbol: 'SPY', underlyingPrice: 580.4, isDelayed: false, isIndex: false, callExpDateMap: { '2026-10-23:1': { '580.0': [c] } }, putExpDateMap: {} });
+  const spec = normaliseChain(payload({ ...base, bidPrice: 1.21, askPrice: 1.25, lastPrice: 1.23, markPrice: 1.23 }), 'SPY', 1).contracts[0];
+  assert.deepEqual([spec.bid, spec.ask, spec.last, spec.mark, spec.expiration_type], [1.21, 1.25, 1.23, 1.23, 'W']);
+  const old = normaliseChain(payload({ ...base, bid: 1.1, ask: 1.2, last: 1.15 }), 'SPY', 1).contracts[0];
+  assert.deepEqual([old.bid, old.ask, old.last, old.mark], [1.1, 1.2, 1.15, null]);
+  const both = normaliseChain(payload({ ...base, bidPrice: 2, bid: 9, askPrice: 3, ask: 9, lastPrice: 2.5, last: 9 }), 'SPY', 1).contracts[0];
+  assert.deepEqual([both.bid, both.ask, both.last], [2, 3, 2.5]);
+  // An index chain answered as "SPX" for a "$SPX" request is the same chain.
+  assert.equal(normaliseChain({ ...payload(base), symbol: 'SPX', isIndex: true }, '$SPX', 1).isIndex, true);
+  assert.throws(() => normaliseChain(payload(base), 'QQQ', 1), /chain-symbol-mismatch/);
+});
+
+// ---- (3) expiration chain --------------------------------------------------------------------
+test('expiration chain: `expiration` (schema) and `expirationDate` (example) both read, with expiration and settlement types', async () => {
+  const list = normaliseExpirationChain({ status: 'SUCCESS', expirationList: [
+    { expirationDate: '2026-11-20', daysToExpiration: 29, expirationType: 'S', standard: true, settlementType: 'P', optionRoots: 'SPY' },
+    { expiration: '2026-10-23', daysToExpiration: 1, expirationType: 'W', standard: true, settlementType: 'P', optionRoots: 'SPY' },
+    { expiration: '2026-10-30', daysToExpiration: 8, expirationType: 'M', standard: false, settlementType: 'A', optionRoots: 'SPX,SPXW' },
+    { expiration: 'bad', expirationType: 'W' } ] });
+  assert.deepEqual(list.map(x => [x.date, x.dte, x.type, x.settlement, x.standard]), [['2026-10-23', 1, 'W', 'PM', true], ['2026-10-30', 8, 'M', 'AM', false], ['2026-11-20', 29, 'S', 'PM', true]]);
+  assert.equal(list[1].typeLabel, 'end of month'); assert.deepEqual(list[1].roots, ['SPX', 'SPXW']);
+  assert.deepEqual(normaliseExpirationChain({}), []);
+  const f = await fakeSchwab({ routes: { '/marketdata/v1/expirationchain': u => [200, { expirationList: [{ expirationDate: '2026-10-23', expirationType: 'W', settlementType: 'P' }], symbol: u.searchParams.get('symbol') }] } });
+  const { src } = await startSource(f);
+  assert.deepEqual((await src.expirations('QQQ')).map(x => [x.date, x.type, x.settlement]), [['2026-10-23', 'W', 'PM']]);
+  assert.ok(f.calls.api.some(c => c === '/marketdata/v1/expirationchain?symbol=QQQ'));
+  await src.stop(); f.close();
+});
+
+// ---- (4) market hours ------------------------------------------------------------------------
+test('market hours: equity/option/future for today…+1 year, cached per day; past dates keep the configured table', async () => {
+  // The spec's GET /markets example (2022-04-14), plus a closed future product.
+  const example = { equity: { EQ: { date: '2022-04-14', marketType: 'EQUITY', product: 'EQ', productName: 'equity', isOpen: true, sessionHours: {
+    preMarket: [{ start: '2022-04-14T07:00:00-04:00', end: '2022-04-14T09:30:00-04:00' }], regularMarket: [{ start: '2022-04-14T09:30:00-04:00', end: '2022-04-14T16:00:00-04:00' }], postMarket: [{ start: '2022-04-14T16:00:00-04:00', end: '2022-04-14T20:00:00-04:00' }] } } },
+    option: { IND: { date: '2022-04-14', productName: 'index option', isOpen: true, sessionHours: { regularMarket: [{ start: '2022-04-14T09:30:00-04:00', end: '2022-04-14T16:15:00-04:00' }] } } },
+    future: { '/ES': { date: '2022-04-15', productName: 'E-mini S&P 500', isOpen: false } } };
+  const h = normaliseMarketHours(example), eq = h.equity.EQ;
+  assert.deepEqual(eq.sessions.regular, [[Date.UTC(2022, 3, 14, 13, 30), Date.UTC(2022, 3, 14, 20, 0)]]);
+  assert.equal(hoursPhase(eq, Date.UTC(2022, 3, 14, 12, 0)), 'pre'); // 08:00 New York
+  assert.equal(hoursPhase(eq, Date.UTC(2022, 3, 14, 13, 30)), 'regular'); // 09:30 exactly
+  assert.equal(hoursPhase(eq, Date.UTC(2022, 3, 14, 20, 0)), 'post'); // 16:00 exactly
+  assert.equal(hoursPhase(eq, Date.UTC(2022, 3, 15, 0, 0)), 'closed'); // 20:00
+  assert.equal(hoursPhase(h.option.IND, Date.UTC(2022, 3, 14, 20, 10)), 'regular'); // index options to 16:15
+  assert.equal(hoursPhase(h.future['/ES'], Date.UTC(2022, 3, 15, 14, 0)), 'closed'); // Good Friday: isOpen false
+  // The calendar: one request per date; past and > 1 year ahead are not asked (configured table).
+  const asked = [], now = Date.UTC(2026, 9, 22, 14, 0), api = { marketHours: async (markets, date) => { asked.push(markets.join(',') + ' ' + date); return { equity: { EQ: { ...example.equity.EQ, date } } }; } };
+  const cal = new MarketCalendar(api, { now: () => now });
+  assert.equal((await cal.day('2026-10-22')).hours.equity.EQ.date, '2026-10-22');
+  await cal.day('2026-10-22'); await cal.day('2027-10-22');
+  assert.equal(await cal.day('2026-10-21'), null); // yesterday
+  assert.equal(await cal.day('2027-10-24'), null); // beyond one year
+  assert.deepEqual(asked, ['equity,option,future 2026-10-22', 'equity,option,future 2027-10-22']);
+  // A failure returns null (configured table) and is not retried for 10 minutes.
+  let t = now; const bad = new MarketCalendar({ marketHours: async () => { asked.push('x'); throw Error('http-500'); } }, { now: () => t });
+  assert.equal(await bad.day(), null); assert.equal(await bad.day(), null); assert.equal(bad.error(), 'http-500');
+  t += 11 * 60e3; await bad.day(); assert.equal(asked.filter(a => a === 'x').length, 2);
+  // The source puts today's phases (or the configured fallback) into its facts, and the capability matrix states them.
+  const f = await fakeSchwab({ routes: { '/marketdata/v1/markets': u => [200, { equity: { EQ: { date: u.searchParams.get('date'), productName: 'equity', isOpen: true, sessionHours: { regularMarket: [{ start: iso(Date.now() - 3600e3), end: iso(Date.now() + 3600e3) }] } } } }] } });
+  const s = await startSource(f);
+  await until(() => s.facts()?.hours?.source === 'schwab');
+  assert.ok(f.calls.api.some(c => c.startsWith('/marketdata/v1/markets?markets=equity%2Coption%2Cfuture&date=' + nyDate(Date.now()))));
+  assert.equal(s.facts().hours.products['equity:EQ'].phase, 'regular');
+  const aapl = makeInstrument('US', 'AAPL', { type: 'Stock' });
+  const row = capabilityMatrix('schwab', aapl, { hours: { source: 'schwab', date: s.facts().hours.date, phase: 'regular', name: 'equity' } }).get('session');
+  assert.equal(row.state, 'yes'); assert.match(row.reason, /Schwab market hours for .* regular session/);
+  assert.equal(capabilityMatrix('schwab', aapl, { hours: { source: 'configured', reason: 'Schwab market hours unavailable: http-404' } }).get('session').state, 'conditional');
+  assert.match(capabilityMatrix('schwab', aapl, { hours: { source: 'schwab', date: 'd', phase: 'regular' }, securityStatus: 'Halted' }).get('session').reason, /security status Halted/);
+  await s.src.stop(); f.close();
+});
+
+// ---- (5) LEVELONE_EQUITIES -------------------------------------------------------------------
+test('LEVELONE_EQUITIES: fields 9–12, 17, 18, 32, 33 and the delayed flag per symbol', async () => {
+  for (const n of [9, 10, 11, 12, 17, 18, 32, 33]) assert.ok(EQUITY_QUOTE_FIELDS.split(',').includes(String(n)), 'field ' + n);
+  assert.deepEqual(equityFields({ key: 'SCHW', delayed: true, 9: 300, 10: 151.48, 11: 146.15, 12: 142.41, 17: 146.43, 18: 7.401, 32: 'Halted', 33: 149.811 }),
+    { lastSize: 300, high: 151.48, low: 146.15, close: 142.41, open: 146.43, netChange: 7.401, mark: 149.811, status: 'Halted', delayed: true });
+  const f = await fakeSchwab(), { src, lines, facts } = await startSource(f);
+  src.send({ op: 'sub', id: 1, ex: 'US', sym: 'SPY' }); src.send({ op: 'sub', id: 2, ex: 'US', sym: 'AAPL' });
+  await until(() => f.calls.ws.filter(r => r.service === 'LEVELONE_EQUITIES').length === 2);
+  assert.equal(f.calls.ws.find(r => r.service === 'LEVELONE_EQUITIES').parameters.fields, EQUITY_QUOTE_FIELDS);
+  const m = new Market('US:SPY'); src.onLine(l => { if (l[1] === 'US:SPY') m.apply(l); });
+  const t = Date.now();
+  f.push({ data: [{ service: 'LEVELONE_EQUITIES', timestamp: t, content: [
+    { key: 'SPY', delayed: false, assetMainType: 'EQUITY', 1: 512.3, 2: 512.32, 3: 512.31, 4: 8, 5: 1, 8: 72756709, 9: 200, 10: 512.55, 11: 509.1, 12: 510.0, 17: 510.5, 18: 2.31, 32: 'Normal', 33: 512.31, 34: t, 35: t },
+    { key: 'AAPL', delayed: true, 3: 183.8, 12: 180, 32: 'Halted' }] }] });
+  await until(() => facts()?.delayed?.AAPL === true && m.stats.settle != null);
+  assert.equal(facts().delayed.SPY, false); assert.equal(facts().quotes.AAPL.status, 'Halted'); assert.equal(facts().quotes.SPY.mark, 512.31);
+  assert.deepEqual([m.stats.high, m.stats.low, m.stats.open, m.stats.settle], [51255, 50910, 51050, 51000]); // ticks of 0.01
+  assert.deepEqual(lines.find(l => l[0] === 'SP' && l[1] === 'US:SPY'), ['SP', 'US:SPY', 510, 'previous-close', '', t * 1000, 'U']);
+  // A 0 high/low/open (no regular-session trade yet) is not sent.
+  f.push({ data: [{ service: 'LEVELONE_EQUITIES', timestamp: t, content: [{ key: 'AAPL', 10: 0, 17: 0 }] }] });
+  await new Promise(r => setTimeout(r, 60));
+  assert.ok(!lines.some(l => (l[0] === 'HI' || l[0] === 'OP') && l[1] === 'US:AAPL'));
+  // Real time / delayed per symbol in the capability matrix.
+  const aapl = makeInstrument('US', 'AAPL', { type: 'Stock' }), spy = makeInstrument('US', 'SPY', { type: 'ETF' });
+  assert.equal(capabilityMatrix('schwab', aapl, { delayed: facts().delayed.AAPL }).get('realtime').state, 'conditional');
+  assert.equal(capabilityMatrix('schwab', spy, { delayed: facts().delayed.SPY }).get('realtime').state, 'yes');
+  await src.stop(); f.close();
+});
+
+// ---- (6) entitlement and streamer codes ------------------------------------------------------
+test('entitlement facts: LOGIN status, level2Permissions, mktDataPermission; codes 12, 19 and 30 with clear messages', async () => {
+  assert.deepEqual(loginFacts('server=s0166bdv-1;status=PN'), { status: 'PN', server: 's0166bdv-1' });
+  assert.deepEqual(loginFacts('ok'), { status: null, server: null });
+  assert.deepEqual(entitlementFacts({ offers: [{ level2Permissions: false, mktDataPermission: 'NP' }, { level2Permissions: true }] }), { level2: true, mktData: 'NP' });
+  assert.deepEqual(entitlementFacts({ offers: { level2Permissions: false } }), { level2: false, mktData: null });
+  assert.deepEqual(entitlementFacts({}), { level2: null, mktData: null });
+  const f = await fakeSchwab({ pref: { offers: [{ level2Permissions: false, mktDataPermission: 'NP' }] } }), s = await startSource(f);
+  await until(() => s.facts()?.login);
+  assert.deepEqual([s.facts().login.status, s.facts().login.text, s.facts().level2, s.facts().mktData], ['NP', 'Non-Professional', false, 'NP']);
+  const aapl = makeInstrument('US', 'AAPL', { type: 'Stock' });
+  const cm = capabilityMatrix('schwab', aapl, { login: s.facts().login, level2: false, mktData: 'NP' });
+  assert.equal(cm.get('entitlement').state, 'yes'); assert.match(cm.get('entitlement').reason, /LOGIN status NP \(Non-Professional\) · mktDataPermission NP · level2Permissions false/);
+  assert.equal(cm.get('depth').state, 'no'); assert.match(featureState(cm, 'dom').reason, /level2Permissions false/);
+  // Code 19: symbol limit on an ADD — the refused keys are named.
+  s.src.send({ op: 'sub', id: 1, ex: 'US', sym: 'IBM' });
+  await until(() => f.calls.ws.some(r => r.service === 'CHART_EQUITY' && r.parameters.keys === 'IBM'));
+  const add = f.calls.ws.find(r => r.service === 'CHART_EQUITY' && r.parameters.keys === 'IBM');
+  f.push({ response: [{ service: 'CHART_EQUITY', command: 'ADD', requestid: add.requestid, content: { code: 19, msg: 'REACHED_SYMBOL_LIMIT' } }] });
+  await until(() => s.facts()?.symbolLimit);
+  assert.deepEqual([s.facts().symbolLimit.service, s.facts().symbolLimit.keys], ['CHART_EQUITY', ['IBM']]);
+  assert.ok(s.logs.some(t => /symbol limit reached \(code 19\).*CHART_EQUITY: IBM/.test(t)));
+  // Code 30: streaming stopped — reported, back to polling, and the streamer is retried.
+  s.src.retryDelays = [0.05];
+  f.push({ response: [{ service: 'ADMIN', command: 'LOGIN', requestid: '0', content: { code: 30, msg: 'Stop streaming due to empty subscription' } }] });
+  await until(() => s.lines.some(l => l[0] === 'S' && /code 30/.test(l[3] || '')));
+  await until(() => f.calls.ws.filter(r => r.command === 'LOGIN').length === 2); // retried
+  assert.equal(s.facts().notice.code, 30);
+  // Code 12: another connection took over — reported, no automatic retry (it would close the other connection).
+  await until(() => s.src.streaming());
+  f.push({ response: [{ service: 'ADMIN', command: 'NOTIFY', requestid: '0', content: { code: 12, msg: 'Max connections reached' } }] });
+  await until(() => s.lines.some(l => l[0] === 'S' && /another connection took over/.test(l[3] || '')));
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal(f.calls.ws.filter(r => r.command === 'LOGIN').length, 2);
+  assert.equal(s.src.streaming(), false); assert.equal(s.facts().notice.code, 12);
+  await s.src.stop(); f.close();
+  // Code 12 on LOGIN itself: same handling.
+  const g = await fakeSchwab({ loginReply: { code: 12, msg: 'Max connections reached' } }), s2 = await startSource(g);
+  assert.ok(s2.lines.some(l => l[0] === 'S' && l[1] === 'connected' && /another connection took over/.test(l[3])));
+  await new Promise(r => setTimeout(r, 200)); assert.equal(g.calls.ws.filter(r => r.command === 'LOGIN').length, 1);
+  await s2.src.stop(); g.close();
+});
+
+// ---- (7) LEVELONE_OPTIONS near-ATM subset ----------------------------------------------------
+test('LEVELONE_OPTIONS: small near-ATM subset, live IV/Greeks/OI/volume between chain polls, unsigned call/put flow', async () => {
+  // §11.9: 10 volatility (percent), 9 open interest, 8 volume, 28–32 Greeks.
+  assert.deepEqual(optionFields({ key: 'SPY   261022C00580000', 2: 1.2, 3: 1.25, 8: 150, 9: 4200, 10: 18.5, 28: 0.52, 29: 0.031, 30: -0.4, 31: 0.05, 32: 0.01, delayed: false }),
+    { key: 'SPY   261022C00580000', bid: 1.2, ask: 1.25, volume: 150, oi: 4200, iv: 0.185, delta: 0.52, gamma: 0.031, theta: -0.4, vega: 0.05, rho: 0.01, delayed: false, putCall: 'CALL' });
+  const now = Date.now(), today = nyDate(now), next = nyDate(now + 7 * DAY), yymmdd = d => d.slice(2).replace(/-/g, '');
+  const sym = (exp, pc, k) => 'SPY   ' + yymmdd(exp) + pc + String(k * 1000).padStart(8, '0');
+  const contracts = [];
+  for (const exp of [today, next]) for (let k = 570; k <= 590; k++) for (const pc of ['C', 'P'])
+    contracts.push({ symbol: sym(exp, pc, k), expiration_date: exp, put_call: pc === 'C' ? 'CALL' : 'PUT', strike: k, multiplier: 100, delta: 0.5, gamma: 0.01, theta: -0.1, vega: 0.1, rho: 0.01, open_interest: 100, volume: 10, iv: 0.2, non_standard: false });
+  contracts.push({ symbol: 'SPY 2026-10-22C580', expiration_date: today, put_call: 'CALL', strike: 580, multiplier: 100 }); // not a Schwab option symbol: never subscribed
+  const chain = { underlying: 'SPY', spot: 580.3, contracts };
+  const keys = liveOptionKeys(chain, { strikes: 3, expirations: 1, now });
+  assert.deepEqual(keys.sort(), [579, 580, 581].flatMap(k => [sym(today, 'C', k), sym(today, 'P', k)]).sort()); // 0DTE, 3 strikes nearest 580.3, calls and puts
+  assert.equal(liveOptionKeys(chain, { strikes: 2, expirations: 2, now }).length, 8);
+  // GexService wiring with a stand-in streamer source.
+  const watched = new Map(), released = [];
+  const schwab = { streaming: () => true, watchOptions(ks, fn) { for (const k of ks) watched.set(k, fn); return sub => { for (const k of sub) { watched.delete(k); released.push(k); } }; } };
+  const service = { settings: { schwab: { optionStream: { strikes: 3 } } }, sources: new Map([['schwab', schwab]]), sourceStatus: { schwab: { state: 'connected' } }, markets: new Map() };
+  const gex = new GexService(service), entry = { chain, at: now - 1000 };
+  gex.liveOptions('SPY', entry);
+  assert.equal(watched.size, 6);
+  const k580c = sym(today, 'C', 580), k580p = sym(today, 'P', 580);
+  watched.get(k580c)({ key: k580c, putCall: 'CALL', volume: 100, oi: 5000, gamma: 0.05, iv: 0.25 }, now);
+  watched.get(k580c)({ key: k580c, putCall: 'CALL', volume: 130 }, now + 1000);
+  watched.get(k580p)({ key: k580p, putCall: 'PUT', volume: 40 }, now + 1000);
+  watched.get(k580p)({ key: k580p, putCall: 'PUT', volume: 45 }, now + 2000);
+  watched.get(k580p)({ key: k580p, putCall: 'PUT', volume: 3 }, now + 3000); // session restarted: +3
+  const live = gex.applyLive('SPY', entry);
+  const c = contracts.find(x => x.symbol === k580c);
+  assert.deepEqual([c.gamma, c.open_interest, c.iv, c.volume], [0.05, 5000, 0.25, 130]);
+  assert.equal(live.updated, 2); assert.equal(live.symbols, 6);
+  const flowTotals = live.flow.rows.reduce((a, r) => [a[0] + r[1], a[1] + r[2]], [0, 0]);
+  assert.deepEqual(flowTotals, [30, 8]); // calls 100→130; puts 40→45, then a restart to 3
+  // The chain recentres (spot moved): the subset follows; settings off → everything released.
+  gex.liveOptions('SPY', { chain: { ...chain, spot: 586.2 }, at: now });
+  assert.ok(watched.has(sym(today, 'C', 586)) && !watched.has(k580c)); assert.equal(watched.size, 6);
+  service.settings.schwab.optionStream.enabled = false; gex.liveOptions('SPY', entry);
+  assert.equal(watched.size, 0);
+  // QQQ/SPY only by default; another underlying gets no subset.
+  service.settings.schwab.optionStream = {}; assert.equal(gex.liveOptions('AAPL', entry), null); assert.equal(watched.size, 0);
+  // The source subscribes LEVELONE_OPTIONS with the documented fields and routes records.
+  const f = await fakeSchwab(), s = await startSource(f), got = [];
+  const release = s.src.watchOptions([k580c, 'not-an-option'], r => got.push(r));
+  await until(() => f.calls.ws.some(r => r.service === 'LEVELONE_OPTIONS'));
+  const req = f.calls.ws.find(r => r.service === 'LEVELONE_OPTIONS');
+  assert.deepEqual([req.parameters.keys, req.parameters.fields], [k580c, OPTION_FIELDS]);
+  f.push({ data: [{ service: 'LEVELONE_OPTIONS', timestamp: now, content: [{ key: k580c, 9: 7000, 29: 0.04 }] }] });
+  await until(() => got.length === 1); assert.deepEqual([got[0].oi, got[0].gamma], [7000, 0.04]);
+  release(); await until(() => f.calls.ws.some(r => r.service === 'LEVELONE_OPTIONS' && r.command === 'UNSUBS'));
+  await s.src.stop(); f.close();
+});
+
+// ---- (8) index chains ------------------------------------------------------------------------
+function indexChain(symbol, spot) {
+  const today = nyDate(Date.now()), map = side => {
+    const strikes = {};
+    for (let k = Math.round(spot / 5) * 5 - 100; k <= Math.round(spot / 5) * 5 + 100; k += 5) strikes[k.toFixed(1)] = [{ putCall: side, symbol: 'SPXW  ' + today.slice(2).replace(/-/g, '') + side[0] + String(k * 1000).padStart(8, '0'), strikePrice: k, multiplier: 100, delta: 0.5, gamma: 0.002 * Math.exp(-(((k - spot) / 40) ** 2)), theta: -1, vega: 1, rho: 0.1, openInterest: 1000 + (side === 'CALL' ? (k > spot ? 4000 : 0) : (k < spot ? 4000 : 0)), daysToExpiration: 0, bidPrice: 1, askPrice: 1.1 }];
+    return { [today + ':0']: strikes };
+  };
+  return { symbol, underlyingPrice: spot, isIndex: true, isDelayed: false, underlying: { last: spot }, callExpDateMap: map('CALL'), putExpDateMap: map('PUT') };
+}
+test('ES/NQ gamma: $SPX/$NDX index chains used when the capability check passes (no ETF ratio); otherwise stated and the ETF route used', async () => {
+  assert.deepEqual(INDEX_FOR_FUTURE, { ES: '$SPX', MES: '$SPX', NQ: '$NDX', MNQ: '$NDX' });
+  let spxPrice = 5800;
+  const f = await fakeSchwab({ routes: {
+    '/marketdata/v1/chains': u => { const s = u.searchParams.get('symbol'); return s === '$SPX' ? [200, indexChain('$SPX', spxPrice)] : s === '$NDX' ? [400, { errors: [{ status: '400', title: 'not entitled' }] }] : [404, {}]; },
+  } });
+  // Quotes: $SPX near ES; $NDX near NQ (its chain then fails).
+  const dir = mkdtempSync(join(tmpdir(), 'schwabix-'));
+  const { DeskService } = await import('../server/desk/service.mjs');
+  process.env.TRADEDESK_DESK_AUTOCONNECT = '0';
+  const svc = new DeskService({ runtime: dir, bridgeExe: '/none', bridgeConfig: '/none', simulatorOptions: { historyHours: 0.1 }, schwabOptions: { store: new MemoryCredStore({ [SCHWAB_TARGET]: token() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, log: () => {} } });
+  svc.sources.get('schwab').api.quotes = async syms => Object.fromEntries(syms.map(s => [s, { quote: { lastPrice: s === '$SPX' ? spxPrice : s === '$NDX' ? 20500 : 100 } }]));
+  await svc.start(); await svc.connect('schwab');
+  const es = new Market('CME:ESZ6'); es.id = 'rithmic|CME:ESZ6'; es.source = 'rithmic'; svc.markets.set(es.id, es);
+  es.apply(['T', 'CME:ESZ6', 'U', Date.now() * 1000, 5830, 1, 'B', '', '', '', 0, 0, 0, 0]);
+  const r = await svc.gex.refresh(es.id, 'schwab');
+  assert.equal(r.status, 'ok', r.reason); assert.equal(r.chainSymbol, '$SPX'); assert.equal(r.ratio, 1);
+  assert.match(r.reason, /levels at \$SPX strikes \(index options, no ETF ratio; ESZ6 − \$SPX = 30\.00 basis not applied\)/);
+  assert.match(r.method.projection, /index strikes/);
+  const wall = r.levels.find(l => l.kind === 'call_wall'); assert.equal(wall.price, wall.source); // no projection
+  assert.equal(svc.gex.indexCaps.get('$SPX').state, 'works');
+  const ch = await svc.gex.chainFor(es.id); assert.equal(ch.underlying, '$SPX'); assert.ok(ch.chain); assert.equal(ch.ratio, 1);
+  // NQ: the $NDX chain is refused → failed for the day, stated; the QQQ route answers (here: no QQQ chain → unavailable, with both reasons).
+  const nq = new Market('CME:NQZ6'); nq.id = 'rithmic|CME:NQZ6'; nq.source = 'rithmic'; svc.markets.set(nq.id, nq);
+  nq.apply(['T', 'CME:NQZ6', 'U', Date.now() * 1000, 20600, 1, 'B', '', '', '', 0, 0, 0, 0]);
+  const n = await svc.gex.refresh(nq.id, 'schwab');
+  assert.equal(n.status, 'unavailable'); assert.match(n.reason, /QQQ chain: http-404 · \$NDX chain not used: \$NDX chain: http-400/);
+  assert.equal(svc.gex.indexCaps.get('$NDX').state, 'failed');
+  const before = f.calls.api.filter(c => c.includes('symbol=%24NDX')).length;
+  await svc.gex.refresh(nq.id, 'schwab'); // the failure holds for the day: no new $NDX request
+  assert.equal(f.calls.api.filter(c => c.includes('symbol=%24NDX')).length, before);
+  // An index far from the future fails the check before any chain request (e.g. a wrong mapping or a bad quote).
+  svc.gex.indexCaps.clear(); svc.gex.chains.clear(); spxPrice = 3000;
+  const far = await svc.gex.fromIndex(es.id, 'ESZ6', '$SPX');
+  assert.match(far.reason, /\$SPX 3000 is not within 5 % of ESZ6 5830/);
+  // settings.schwab.indexChains false: the ETF route only.
+  svc.settings.schwab.indexChains = false; svc.gex.indexCaps.clear(); spxPrice = 5800;
+  const etfOnly = await svc.gex.refresh(es.id, 'schwab'); assert.doesNotMatch(etfOnly.reason, /\$SPX/); assert.equal(svc.gex.indexCaps.size, 0);
+  await svc.stop(); f.close(); rmSync(dir, { recursive: true });
+});
+
+// ---- (9) previous close, (10) movers ---------------------------------------------------------
+test('price history asks needPreviousClose and gives the previous close; movers are the top 10', async () => {
+  const pcDate = Date.UTC(2026, 9, 21, 20, 0);
+  const f = await fakeSchwab({ routes: {
+    '/marketdata/v1/pricehistory': u => [200, { symbol: u.searchParams.get('symbol'), previousClose: 579.12, previousCloseDate: pcDate, candles: [{ datetime: 1791000000000, open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }] }],
+    '/marketdata/v1/movers/%24SPX': u => [200, { screeners: Array.from({ length: 12 }, (_, i) => ({ symbol: 'S' + i, description: 'Name ' + i, direction: 'up', last: 10 + i, change: 1.5 + i, totalVolume: 1000 * (12 - i) })), sort: u.searchParams.get('sort') }],
+  } });
+  const { src, lines } = await startSource(f);
+  src.send({ op: 'sub', id: 1, ex: 'US', sym: 'SPY' });
+  src.send({ op: 'bars', id: 9, ex: 'US', sym: 'SPY', type: 'minute', start: 1790999000, end: 1791000100 });
+  src.send({ op: 'bars', id: 10, ex: 'US', sym: 'SPY', type: 'daily', start: 1790000000, end: 1791000100 });
+  await until(() => lines.some(l => l[0] === 'BARE' && l[1] === 10));
+  const hist = f.calls.api.filter(c => c.startsWith('/marketdata/v1/pricehistory'));
+  assert.ok(hist.length >= 2 && hist.every(c => new URL('http://x' + c).searchParams.get('needPreviousClose') === 'true'));
+  assert.deepEqual(lines.find(l => l[0] === 'SP' && l[3] === 'previous-close' && l[4]), ['SP', 'US:SPY', 579.12, 'previous-close', '2026-10-21', pcDate * 1000, 'H']);
+  const m = new Market('US:SPY'); m.apply(lines.find(l => l[0] === 'SP' && l[4])); assert.equal(m.stats.settle, 57912); assert.equal(m.stats.settleDate, '2026-10-21');
+  const mv = await src.movers('$SPX', { sort: 'PERCENT_CHANGE_UP' });
+  assert.equal(mv.rows.length, 10); assert.deepEqual(mv.rows[0], { symbol: 'S0', description: 'Name 0', last: 10, change: 1.5, direction: 'up', volume: 12000 });
+  assert.ok(f.calls.api.some(c => c === '/marketdata/v1/movers/%24SPX?sort=PERCENT_CHANGE_UP&frequency=0'));
+  await assert.rejects(src.movers('$NOPE'), /unknown movers index/);
+  await assert.rejects(src.movers('$SPX', { frequency: 7 }), /invalid movers request/);
+  assert.deepEqual(normaliseMovers({ screeners: [{ symbol: 'x', lastPrice: 2, netPercentChange: -1, volume: 5 }] })[0], { symbol: 'X', description: '', last: 2, change: -1, direction: null, volume: 5 });
+  await src.stop(); f.close();
+});
+
+// ---- (11) level-2 books ----------------------------------------------------------------------
+test('NASDAQ_BOOK / NYSE_BOOK only with level2Permissions: throttled aggregated snapshots become book images', async () => {
+  // §11.13: 1 snapshot time; 2/3 bid/ask levels with sub-fields 0 price, 1 aggregate size, 2 market-maker count, 3 makers.
+  const t = Date.now();
+  const rec = { key: 'AAPL', 1: t, 2: [{ 0: 183.74, 1: 300, 2: 2, 3: [] }, { 0: 183.75, 1: 500, 2: 3, 3: [] }], 3: [[183.8, 200, 1, []], [183.76, 100, 1, []], [0, 0, 0, []]] };
+  assert.deepEqual(bookSnapshot(rec), { time: t, bids: [[183.75, 500, 3], [183.74, 300, 2]], asks: [[183.76, 100, 1], [183.8, 200, 1]] });
+  const f = await fakeSchwab({ pref: { offers: [{ level2Permissions: true, mktDataPermission: 'NP' }] } }), s = await startSource(f);
+  s.src.send({ op: 'sub', id: 1, ex: 'US', sym: 'AAPL' });
+  await until(() => f.calls.ws.filter(r => r.service === 'NASDAQ_BOOK' || r.service === 'NYSE_BOOK').length === 2);
+  const m = new Market('US:AAPL'); s.src.onLine(l => { if (l[1] === 'US:AAPL') m.apply(l); });
+  f.push({ data: [{ service: 'NASDAQ_BOOK', timestamp: t, content: [rec] }] });
+  f.push({ data: [{ service: 'NYSE_BOOK', timestamp: t, content: [{ key: 'AAPL', 1: t, 2: [[1, 1, 1, []]], 3: [] }] }] }); // the second venue for the same symbol is ignored
+  await until(() => m.book.state === 'ready');
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal(m.book.bids.get(18375), 500); assert.equal(m.book.asks.get(18376), 100); assert.ok(!m.book.bids.has(100));
+  assert.equal(s.lines.filter(l => l[0] === 'QI').length, 1);
+  const cm = capabilityMatrix('schwab', makeInstrument('US', 'AAPL', { type: 'Stock' }), { level2: true, book: 'ready' });
+  assert.equal(cm.get('depth').state, 'conditional'); assert.match(cm.get('depth').reason, /throttled aggregated snapshots by price, not event-by-event/);
+  assert.equal(featureState(cm, 'dom').state, 'limited');
+  s.src.send({ op: 'unsub', id: 2, ex: 'US', sym: 'AAPL' });
+  await until(() => f.calls.ws.filter(r => r.command === 'UNSUBS' && /BOOK/.test(r.service)).length === 2);
+  await s.src.stop(); f.close();
+  const g = await fakeSchwab({ pref: { offers: [{ level2Permissions: false }] } }), s2 = await startSource(g);
+  s2.src.send({ op: 'sub', id: 1, ex: 'US', sym: 'AAPL' });
+  await until(() => g.calls.ws.some(r => r.service === 'CHART_EQUITY'));
+  await new Promise(r => setTimeout(r, 50));
+  assert.ok(!g.calls.ws.some(r => /BOOK/.test(r.service)));
+  await s2.src.stop(); g.close();
+});
+
+test('service keeps the Schwab facts on the source status and answers movers/hours/expirations requests', async () => {
+  const f = await fakeSchwab({ pref: { offers: [{ level2Permissions: false, mktDataPermission: 'NP' }] }, routes: {
+    '/marketdata/v1/movers/%24COMPX': () => [200, { screeners: [{ symbol: 'NVDA', description: 'NVIDIA', last: 1, change: 2, direction: 'up', totalVolume: 3 }] }],
+    '/marketdata/v1/expirationchain': () => [200, { expirationList: [{ expiration: '2026-10-23', expirationType: 'W', settlementType: 'P' }] }],
+  } });
+  const dir = mkdtempSync(join(tmpdir(), 'schwabsvc-'));
+  const { DeskService } = await import('../server/desk/service.mjs');
+  process.env.TRADEDESK_DESK_AUTOCONNECT = '0';
+  const svc = new DeskService({ runtime: dir, bridgeExe: '/none', bridgeConfig: '/none', simulatorOptions: { historyHours: 0.1 }, schwabOptions: { store: new MemoryCredStore({ [SCHWAB_TARGET]: token() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, log: () => {}, factsDelayMs: 5 } });
+  await svc.start(); await svc.connect('schwab');
+  await until(() => svc.sourceStatus.schwab.facts?.login);
+  assert.equal(svc.sourceStatus.schwab.facts.login.status, 'NP'); assert.equal(svc.sourceStatus.schwab.facts.level2, false);
+  assert.equal(svc.status().sources.schwab.facts.mktData, 'NP'); // broadcast with the 1 Hz status
+  const replies = [], client = { send: v => replies.push(v), watching: new Set() };
+  await svc.clientMessage(client, JSON.stringify({ op: 'schwab-movers', rid: 1, index: '$COMPX' }));
+  await svc.clientMessage(client, JSON.stringify({ op: 'schwab-expirations', rid: 2, symbol: 'qqq' }));
+  await svc.clientMessage(client, JSON.stringify({ op: 'schwab-hours', rid: 3 }));
+  await svc.clientMessage(client, JSON.stringify({ op: 'schwab-expirations', rid: 4, symbol: 'bad symbol' }));
+  assert.deepEqual(replies[0].rows.map(r => r.symbol), ['NVDA']);
+  assert.deepEqual(replies[1].expirations.map(x => x.date), ['2026-10-23']);
+  assert.equal(replies[2].hours.source, 'configured'); assert.match(replies[2].hours.reason, /http-404/);
+  assert.equal(replies[3].ok, false);
+  await svc.stop(); f.close(); rmSync(dir, { recursive: true });
+});

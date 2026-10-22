@@ -29,7 +29,21 @@ export function sourceOf(id: string, status: any) {
 export function observedFor(id: string | null, status: any) {
   if (!id) return {};
   const m = (status?.markets || []).find((x: any) => x.id === id), src = status?.sources?.[id.split('|')[0]];
-  return { aggregated: typeof src?.aggregated === 'boolean' ? src.aggregated : undefined, book: m?.book, mbo: m?.mbo };
+  const out: any = { aggregated: typeof src?.aggregated === 'boolean' ? src.aggregated : undefined, book: m?.book, mbo: m?.mbo };
+  const f = id.startsWith('schwab|') ? src?.facts : null; // Schwab entitlement/data facts (server/desk/schwab.mjs 'SCAP')
+  if (f) {
+    const sym = id.split(':').slice(1).join(':');
+    Object.assign(out, { level2: f.level2 ?? null, login: f.login ?? null, mktData: f.mktData ?? null, securityStatus: f.quotes?.[sym]?.status ?? null });
+    if (typeof f.delayed?.[sym] === 'boolean') out.delayed = f.delayed[sym];
+    if (f.hours) { const p: any = f.hours.products?.['equity:EQ']; out.hours = { source: f.hours.source, date: f.hours.date, reason: f.hours.reason, phase: p?.phase ?? null, name: p?.name ?? null }; }
+  }
+  return out;
+}
+/** Schwab real-time / delayed label for a market id from the status facts ('RT', 'DLY' or ''). */
+export function realtimeTag(id: string, status: any) {
+  if (!id.startsWith('schwab|')) return '';
+  const d = status?.sources?.schwab?.facts?.delayed?.[id.split(':').slice(1).join(':')];
+  return d === true ? 'DLY' : d === false ? 'RT' : '';
 }
 
 /** Option policy for an option row/instrument (null for non-options). */
