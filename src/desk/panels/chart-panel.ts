@@ -3,11 +3,11 @@
 
 import { Chart } from '../chart/chart';
 import { defaultChartConfig, swapDrawings, type ChartConfig, type DrawingType, type StudyConfig } from '../chart/types';
-import { STUDY_DEFS, STUDY_COLORS, DASHES, addStudy, studyFormValues, studyFormFields, applyStudyForm, studyFormProblems, studyInputChoices, studyOutputs, readStyles, orderStudyPanes, toggleStudyInstance } from '../chart/study-defs';
+import { STUDY_DEFS, STUDY_COLORS, DASHES, addStudy, studyFormValues, studyFormFields, applyStudyForm, studyFormProblems, studyInputChoices, studyOutputs, readStyles, orderStudyPanes, toggleStudyInstance, OPTION_PANES, OPTION_PRESETS, shownGexLevel } from '../chart/study-defs';
 import { parseSpec, specLabel, type BarSpec } from '../bars';
 import { h, icon, menu, dialog, form, toast, type MenuItem } from '../ui';
 import type { DeskContext } from '../context';
-import type { MarketStore } from '../store';
+import type { MarketStore, GexResult } from '../store';
 import { LINK_COLORS } from '../context';
 import type { Panel } from './panel';
 import { toTick, formatTick, formatVolume } from '../../core/instrument.mjs';
@@ -144,7 +144,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     onCrosshair: (time, at) => ctx.setCrosshair(linkGroup, time, onCrosshair, at),
     onInspect: info => { if (linkGroup !== 'none') ctx.setInspect(linkGroup, info); ctx.setInspect(inspectChannel, info); },
     markers: () => ctx.markersFor(marketId),
-    gex: () => (marketId && ctx.stores.gex.get(marketId)) || null,
+    gex: (): GexResult | null => { const g = (marketId && ctx.stores.gex.get(marketId)) || null; return g && { ...g, levels: g.levels.filter(l => shownGexLevel(l.kind, chart.config.gex)) }; }, // level groups (step 8b)
     alertLevels: () => {
       const inst = watch?.store.inst; if (!inst || !marketId) return [];
       return ctx.stores.alertRules.filter(r => r.enabled && r.kind === 'price' && r.market === marketId).map(r => ({ tick: toTick(inst, r.params.price), label: (r.note || 'Alert') + ' ' + formatTick(inst, toTick(inst, r.params.price)) }));
@@ -155,7 +155,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   // Gamma levels are watched only while the chart shows them.
   let gexRelease: (() => void) | null = null, gexKey = '';
   const syncGex = () => {
-    const want = marketId && !marketId.startsWith('replay-') && (chart.config.gex.enabled || chart.config.profiles.some(p => p.column === 'gex')) ? marketId + '|' + chart.config.gex.mode : '';
+    const want = marketId && !marketId.startsWith('replay-') && (chart.config.gex.enabled || chart.config.profiles.some(p => p.column === 'gex') || chart.config.panes.some(p => p.study.startsWith('opt:'))) ? marketId + '|' + chart.config.gex.mode : '';
     if (want === gexKey) return; gexRelease?.(); gexRelease = null; gexKey = want;
     if (want) gexRelease = ctx.stores.watchGex(marketId!, chart.config.gex.mode);
   };
@@ -247,12 +247,14 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     ];
     const panes: MenuItem[] = (['volume', 'delta', 'cvd', 'cvdh', 'trades', 'deltaPct', 'speed', 'spread'] as const).map(p => ({ label: { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta (candles)', cvdh: 'Cumulative delta (histogram)', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed', spread: 'Bid/ask spread' }[p], checked: c.panes.some(x => x.study === p), action: () => apply({ panes: c.panes.some(x => x.study === p) ? c.panes.filter(x => x.study !== p) : [...c.panes, { study: p, height: 0.14 }] }) }));
     const columns: MenuItem[] = (['session', 'visible', 'delta', 'book', 'tpo', 'layouts', 'htf', 'gex'] as const).map(p => ({ label: { session: 'Session volume profile', visible: 'Visible volume profile', delta: 'Delta profile', book: 'Resting liquidity (book)', tpo: 'TPO (market profile)', layouts: 'Session profiles (VP-LAY, studies placed in the column)', htf: 'Higher-timeframe candles', gex: 'Net GEX by strike' }[p], checked: c.profiles.some(x => x.column === p), action: () => apply({ profiles: toggleColumn(c, p, !c.profiles.some(x => x.column === p)) }) }));
+    const optionPanes: MenuItem[] = Object.entries(OPTION_PANES).map(([p, d]) => ({ label: d.label + (d.licensed ? ' (licensed data — not built)' : ''), checked: c.panes.some(x => x.study === p), action: () => apply({ panes: c.panes.some(x => x.study === p) ? c.panes.filter(x => x.study !== p) : [...c.panes, { study: p as any, height: 0.14 }] }) }));
     menu(anchor, [
       { label: 'Instrument…', action: () => symbolBtn.click() },
-      { label: 'Studies', submenu: studies }, { label: 'Lower panes', submenu: panes }, { label: 'Profile columns', submenu: [...columns, { separator: true }, { label: 'TPO settings and coverage…', action: () => void tpoDialog() }] },
+      { label: 'Studies', submenu: studies }, { label: 'Lower panes', submenu: [...panes, { separator: true }, ...optionPanes] }, { label: 'Profile columns', submenu: [...columns, { separator: true }, { label: 'TPO settings and coverage…', action: () => void tpoDialog() }] },
       { label: 'Options gamma', submenu: [
         { label: 'Show gamma levels', checked: c.gex.enabled, action: () => apply({ gex: { ...c.gex, enabled: !c.gex.enabled } }) },
-        ...(['auto', 'schwab', 'cme'] as const).map(m => ({ label: { auto: 'Source: automatic', schwab: 'Source: Schwab options (QQQ/SPY → NQ/ES, stocks/ETFs)', cme: 'Source: options on this future (Rithmic, if your account has CME options data)' }[m], checked: c.gex.mode === m, action: () => apply({ gex: { ...c.gex, enabled: true, mode: m } }) })),
+        ...(['auto', 'schwab', 'cme', 'schwab-fop'] as const).map(m => ({ label: { auto: 'Source: automatic', schwab: 'Source: Schwab options (QQQ/SPY → NQ/ES, stocks/ETFs)', cme: 'Source: options on this future (Rithmic, if your account has CME options data)', 'schwab-fop': 'Source: Schwab futures options (CME options on this future, streamed)' }[m], checked: c.gex.mode === m, action: () => apply({ gex: { ...c.gex, enabled: true, mode: m } }) })),
+        ...(['walls', 'zeroGamma', 'envelopes', 'em'] as const).map(k => ({ label: { walls: 'Call/put levels (TTD-V2 method)', zeroGamma: 'Zero gamma (spot-repriced)', envelopes: 'Major/minor gamma envelopes', em: 'Expected move (daily, 30-minute)' }[k], checked: k === 'walls' ? c.gex.walls !== false : Boolean(c.gex[k]), action: () => apply({ gex: { ...c.gex, enabled: true, [k]: k === 'walls' ? c.gex.walls === false : !c.gex[k] } }) })),
         { label: 'Concentrations', checked: c.gex.concentrations, action: () => apply({ gex: { ...c.gex, concentrations: !c.gex.concentrations } }) },
         { label: 'Air pockets', checked: c.gex.pockets, action: () => apply({ gex: { ...c.gex, pockets: !c.gex.pockets } }) },
         { label: '0DTE levels', checked: c.gex.zeroDte, action: () => apply({ gex: { ...c.gex, zeroDte: !c.gex.zeroDte } }) },
@@ -328,13 +330,17 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   function presetSlots() {
     const slots = loadLibrary('presets').lib.items;
     return PRESET_SLOTS.map(id => {
-      const slot = readPresetSlot(slots[id]?.body), on = state.presetToggle?.slot === id;
+      const slot = readPresetSlot(slots[id]?.body), on = state.presetToggle?.slot === id, op = OPTION_PRESETS[id];
+      if (!slot && op) return h('button', { class: 'tpl preset' + (op.active(chart.config) ? ' on' : ''), title: id + ': ' + op.title + ' (built-in option preset; right-click to assign a template instead)', doc,
+        onclick: () => runPreset(id), oncontextmenu: (e: MouseEvent) => { e.preventDefault(); void presetDialog(id); } }, op.label);
       return h('button', { class: 'tpl preset' + (on ? ' on' : '') + (slot ? '' : ' empty'), title: slot ? id + ': ' + slot.template + ' (' + slot.mode + ') — right-click to set' : id + ': empty — right-click to choose a template', doc,
         onclick: () => runPreset(id), oncontextmenu: (e: MouseEvent) => { e.preventDefault(); void presetDialog(id); } }, slot ? slot.label : id);
     });
   }
   function runPreset(id: string) {
-    const slot = readPresetSlot(loadLibrary('presets').lib.items[id]?.body); if (!slot) { void presetDialog(id); return; }
+    const slot = readPresetSlot(loadLibrary('presets').lib.items[id]?.body), op = OPTION_PRESETS[id];
+    if (!slot && op) { apply(op.toggle(chart.config, !op.active(chart.config)) as Partial<ChartConfig>); renderTemplates(); return; } // built-in option preset (step 8b)
+    if (!slot) { void presetDialog(id); return; }
     const tpl = loadLibrary('templates').lib.items[slot.template]?.body; if (!tpl) { toast(id + ': template "' + slot.template + '" not found', 'warn', doc); return; }
     if (slot.mode === 'toggle') {
       if (state.presetToggle?.slot === id) { apply(state.presetToggle.saved); state.presetToggle = null; toast(id + ' off: settings restored', 'info', doc); updateTitle(); return; }

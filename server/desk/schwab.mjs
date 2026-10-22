@@ -202,6 +202,27 @@ export function normaliseChain(payload, symbol, receivedMs) {
 // ---- streamer ---------------------------------------------------------------------------------
 export const EQUITY_QUOTE_FIELDS = '0,1,2,3,4,5,8,34,35';
 export const EQUITY_CHART_FIELDS = '0,1,2,3,4,5,6,7,8';
+/** LEVELONE_FUTURES_OPTIONS fields read (docs/SCHWAB_TRADER_API_REFERENCE.md §11.11; Schwab sends no Greeks for futures options). */
+export const FUTURES_OPTION_FIELDS = '0,1,2,3,4,5,8,10,11,14,18,19,22,23,24,25,26,27,28,29';
+const numOrNull = v => v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v);
+/**
+ * One LEVELONE_FUTURES_OPTIONS record (a Change delivery: only changed fields) → the fields it carries,
+ * named. Unsent fields are left out so a caller can merge records into its per-symbol cache.
+ */
+export function futuresOptionFields(r) {
+  const out = { key: String(r.key || '').toUpperCase() };
+  const map = { 1: 'bid', 2: 'ask', 3: 'last', 4: 'bidSize', 5: 'askSize', 8: 'volume', 10: 'quoteTime', 11: 'tradeTime', 14: 'close', 18: 'oi', 19: 'mark', 22: 'multiplier', 23: 'settle', 25: 'strike', 26: 'expiryMs' };
+  for (const [f, name] of Object.entries(map)) if (f in r) { const v = numOrNull(r[f]); if (v != null) out[name] = v; }
+  if ('24' in r && r['24']) out.underlying = String(r['24']).toUpperCase();
+  if ('27' in r && r['27']) out.style = String(r['27']);
+  if ('28' in r && r['28']) { const c = String(r['28']).toUpperCase()[0]; if (c === 'C' || c === 'P') out.putCall = c === 'C' ? 'CALL' : 'PUT'; }
+  if ('29' in r && r['29']) out.status = String(r['29']);
+  if (typeof r.delayed === 'boolean') out.delayed = r.delayed;
+  if (r.assetMainType) out.assetMainType = String(r.assetMainType);
+  if ('oi' in out) out.oi = Math.round(out.oi); // field 18 is typed double
+  if ('volume' in out) out.volume = Math.round(out.volume);
+  return out;
+}
 
 export class SchwabStream {
   constructor({ api, auth, WebSocketImpl = globalThis.WebSocket, onData = () => {}, onClose = () => {} }) {
@@ -242,7 +263,14 @@ export class SchwabStream {
     let s = this.subs.get(service); if (!s) this.subs.set(service, s = { keys: new Set(), fields });
     s.keys.add(key); if (this.open) this.send(service, 'ADD', { keys: key, fields });
   }
+  /** Several keys in one ADD request (futures options: up to a few hundred symbols). */
+  subscribeMany(service, keys, fields) {
+    if (!keys.length) return;
+    let s = this.subs.get(service); if (!s) this.subs.set(service, s = { keys: new Set(), fields });
+    for (const k of keys) s.keys.add(k); if (this.open) this.send(service, 'ADD', { keys: keys.join(','), fields });
+  }
   unsubscribe(service, key) { this.subs.get(service)?.keys.delete(key); if (this.open) this.send(service, 'UNSUBS', { keys: key }); }
+  unsubscribeMany(service, keys) { if (!keys.length) return; const s = this.subs.get(service); for (const k of keys) s?.keys.delete(k); if (this.open) this.send(service, 'UNSUBS', { keys: keys.join(',') }); }
   close() { const ws = this.ws; this.ws = null; this.open = false; if (ws) { try { this.info && ws.readyState === 1 && this.send('ADMIN', 'LOGOUT', {}); } catch { /* closing */ } try { ws.close(); } catch { /* closing */ } } }
 }
 
@@ -263,6 +291,24 @@ export class SchwabSource {
     this.listeners = new Set(); this.subs = new Set(); this.wanted = false; this.stream = null; this.mode = 'stopped';
     this.quote = new Map(); this.timers = []; this.retryTimer = null; this.attempt = 0; this.store = store;
     this.minutePollMs = minutePollMs; this.lastMinute = new Map(); // symbol → start (ms) of the newest minute bar emitted while polling
+    this.fop = new Map(); // futures option key → Set of record listeners (LEVELONE_FUTURES_OPTIONS; streamer only)
+  }
+  /** True while the streamer is logged in (futures options are streamed only; there is no futures-option chain request). */
+  streaming() { return Boolean(this.stream?.open); }
+  /**
+   * Stream LEVELONE_FUTURES_OPTIONS for `keys` ('./' + code + month + YY + C/P + strike); `onRecord(fields, ts)`
+   * gets each record's named fields (futuresOptionFields). Returns release(keys = all of them). Subscriptions
+   * are kept and re-sent when the streamer reconnects.
+   */
+  watchFuturesOptions(keys, onRecord) {
+    const added = [];
+    for (const k of keys) { let set = this.fop.get(k); if (!set) { this.fop.set(k, set = new Set()); added.push(k); } set.add(onRecord); }
+    if (this.stream) this.stream.subscribeMany('LEVELONE_FUTURES_OPTIONS', added, FUTURES_OPTION_FIELDS);
+    return (subset = keys) => {
+      const gone = [];
+      for (const k of subset) { const set = this.fop.get(k); if (!set) continue; set.delete(onRecord); if (!set.size) { this.fop.delete(k); gone.push(k); } }
+      if (this.stream) this.stream.unsubscribeMany('LEVELONE_FUTURES_OPTIONS', gone);
+    };
   }
   onLine(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   emit(line) { for (const fn of this.listeners) fn(line); }
@@ -286,6 +332,7 @@ export class SchwabSource {
     if (!this.wanted || !this.WebSocketImpl) { this.status('connected', 'login-complete', 'schwab-rest-polling'); return; }
     const stream = new SchwabStream({ api: this.api, auth: this.auth, WebSocketImpl: this.WebSocketImpl, onData: (s, ts, c) => this.data(s, ts, c), onClose: () => this.streamClosed() });
     for (const sym of this.subs) { stream.subscribe('LEVELONE_EQUITIES', sym, EQUITY_QUOTE_FIELDS); stream.subscribe('CHART_EQUITY', sym, EQUITY_CHART_FIELDS); }
+    stream.subscribeMany('LEVELONE_FUTURES_OPTIONS', [...this.fop.keys()], FUTURES_OPTION_FIELDS);
     try {
       await stream.connect();
       if (!this.wanted) { stream.close(); return; }
@@ -310,6 +357,10 @@ export class SchwabSource {
   }
   /** Streamer data blocks → desk lines. Fields arrive only when they change. */
   data(service, ts, content) {
+    if (service === 'LEVELONE_FUTURES_OPTIONS') {
+      for (const r of content) { const f = futuresOptionFields(r), set = this.fop.get(f.key); if (set) for (const fn of set) fn(f, ts); }
+      return;
+    }
     for (const r of content) {
       const sym = String(r.key || '').toUpperCase(); if (!sym || !this.subs.has(sym)) continue;
       if (service === 'LEVELONE_EQUITIES') this.level1(sym, { bid: r['1'], ask: r['2'], last: r['3'], bidSize: r['4'], askSize: r['5'], volume: r['8'], quoteTime: r['34'], tradeTime: r['35'] }, ts);

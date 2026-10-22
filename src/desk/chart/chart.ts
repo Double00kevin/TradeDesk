@@ -26,7 +26,7 @@ import { frameLoop } from '../frame';
 import { renderInfo, type RenderInfo } from '../render-info';
 import { fitScale, initialManualScale } from './scale';
 import { computeStudy, STUDYLIB, needsPriceInput } from '../../core/studylib.mjs';
-import { syncStudyPanes, libPlace, libInputUnit, libDisplayValues, deepDeltaConfig, STUDY_DEFS, isDrawn, outputStyle, studyTitle, keptStateIds, pruneInstanceCaches, chartOutputUnit, dashPattern } from './study-defs';
+import { syncStudyPanes, libPlace, libInputUnit, libDisplayValues, deepDeltaConfig, STUDY_DEFS, isDrawn, outputStyle, studyTitle, keptStateIds, pruneInstanceCaches, chartOutputUnit, dashPattern, OPTION_PANES, LICENSED_PANE_NOTE, optionPaneValues, SUMMARY_REGIME_BAND } from './study-defs';
 import { deepDelta } from '../../core/deepdelta.mjs';
 
 /** Input series of a study-library study from bar values (src: close/open/high/low/hl2/hlc3/ohlc4/volume/delta/trades). */
@@ -1558,6 +1558,7 @@ export class Chart {
       if (st?.type === 'deepdelta') { this.drawDeepDeltaPane(r, st, a, b); this.clearPaneAxis(r); } else this.drawLibPane(r, study.slice(6), a, b);
       ctx.restore(); ctx.textBaseline = 'alphabetic'; return;
     }
+    if (study.startsWith('opt:')) { this.drawOptionPane(r, study, a, b); this.clearPaneAxis(r); ctx.restore(); ctx.textBaseline = 'alphabetic'; return; }
     let values: number[] = [], colors: string[] = [], line: ({ open: number; close: number; high: number; low: number } | null)[] | null = null;
     if (study === 'cvd') { const all = cvd(this.bars, this.segmentOf); const part = all.slice(a, b + 1); line = part; values = part.flatMap(c => c ? [c.high, c.low] : []); } // null = unknown (history without aggressor sides): not drawn
     else if (study === 'cvdh') { // cumulative delta at each bar's close as a histogram from zero; same reset and unknowns as the candles (docs/STUDIES.md#variants)
@@ -1584,6 +1585,45 @@ export class Chart {
     ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.textBaseline = 'top'; ctx.fillText(PANE_LABELS[study] || study, 4, r.y + 3);
     this.clearPaneAxis(r); ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(formatVolume(Math.round(top)), r.w + 6, r.y + 8); if (min < 0) ctx.fillText(formatVolume(Math.round(min)), r.w + 6, r.y + r.h - 8);
     void max; ctx.restore(); ctx.textBaseline = 'alphabetic';
+  }
+  /**
+   * Option panes (F14.07 / E32 / E33; docs/OPTIONS.md §15) from the gamma result's series: Call/Put Volume (calls up, puts
+   * down), Call/Put OI (two lines), Summary (net ÷ gross classic GEX with the regime band) and Summary GEX history (net $ per 1 %).
+   * Licensed rows (Option Delta, classified Summary GEX) draw a notice only. Bars without a sample stay empty.
+   */
+  private drawOptionPane(r: Rect, study: string, a: number, b: number) {
+    const ctx = this.ctx, t = theme(), def = OPTION_PANES[study], g: any = this.host.gex?.();
+    ctx.font = FONT_SMALL; ctx.textBaseline = 'top';
+    const head = (def?.label ?? study) + (g?.label ? ' · ' + g.label : '') + (g?.delayed === true ? ' · DELAYED' : '');
+    if (!def || def.licensed) { ctx.fillStyle = t.textDim; ctx.fillText((def?.label ?? study) + ' — ' + LICENSED_PANE_NOTE, 4, r.y + 3); return; }
+    if (!g || !g.series) { ctx.fillStyle = t.warn; ctx.fillText(def.label + ' — unavailable: needs a gamma source with chain samples (turn on gamma levels; replayed charts have none)' + (g?.reason ? ' · ' + g.reason : ''), 4, r.y + 3); return; }
+    const v = optionPaneValues(g.series, this.bars, study), key = study.replace(/[^a-z]/g, '_');
+    const nums: number[] = [0];
+    for (let i = a; i <= b; i++) { const x = v.a[i], y = v.b[i]; if (x != null) nums.push(x); if (y != null) nums.push(study === 'opt:volume' ? -y : y); }
+    if (study === 'opt:summary') nums.push(1, -1);
+    let lo = Math.min(...nums), hi = Math.max(...nums); if (hi === lo) { hi += 1; lo -= 1; }
+    const top = r.y + 16, yOf = (x: number) => top + (hi - x) / (hi - lo) * (r.h - 20), zero = yOf(0), bw = Math.max(1, this.view.spacing * 0.6);
+    ctx.strokeStyle = rgba(t.textDim, 0.5); ctx.beginPath(); ctx.moveTo(0, Math.round(zero) + 0.5); ctx.lineTo(r.w, Math.round(zero) + 0.5); ctx.stroke();
+    if (study === 'opt:volume' || study === 'opt:gex' || study === 'opt:summary') {
+      if (study === 'opt:summary') { ctx.setLineDash([3, 3]); ctx.strokeStyle = t.warn; for (const l of [SUMMARY_REGIME_BAND, -SUMMARY_REGIME_BAND]) { const y = Math.round(yOf(l)) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(r.w, y); ctx.stroke(); } ctx.setLineDash([]); }
+      for (let i = a; i <= b; i++) {
+        const x0 = Math.round(this.x(i) - bw / 2), up = v.a[i], down = study === 'opt:volume' ? v.b[i] : null;
+        if (up != null) { const y = yOf(up); ctx.fillStyle = study === 'opt:summary' ? (v.regime[i] === 'positive' ? rgba(t.candleUp, 0.8) : v.regime[i] === 'negative' ? rgba(t.candleDown, 0.8) : rgba(t.textDim, 0.6)) : up >= 0 ? rgba(t.candleUp, 0.75) : rgba(t.candleDown, 0.75); ctx.fillRect(x0, Math.min(y, zero), bw, Math.max(1, Math.abs(zero - y))); }
+        if (down != null) { const y = yOf(-down); ctx.fillStyle = rgba(t.candleDown, 0.75); ctx.fillRect(x0, zero, bw, Math.max(1, y - zero)); }
+      }
+    } else { // opt:oi — call and put OI lines
+      for (const [vals, color] of [[v.a, t.candleUp], [v.b, t.candleDown]] as [(number | null)[], string][]) {
+        ctx.strokeStyle = color; ctx.lineWidth = 1.3; ctx.beginPath(); let on = false;
+        for (let i = a; i <= b; i++) { const x = vals[i]; if (x == null) { on = false; continue; } const px = this.x(i), py = yOf(x); if (on) ctx.lineTo(px, py); else { ctx.moveTo(px, py); on = true; } }
+        ctx.stroke();
+      }
+    }
+    let at = -1; for (let i = b; i >= a; i--) if (v.a[i] != null || v.b[i] != null) { at = i; break; }
+    const fmt = (x: number | null) => x == null ? '—' : study === 'opt:summary' ? x.toFixed(2) : formatVolume(Math.round(x));
+    const latest = at < 0 ? 'no sample in view' : study === 'opt:volume' ? 'calls ' + fmt(v.a[at]) + ' / puts ' + fmt(v.b[at]) : study === 'opt:oi' ? 'call OI ' + fmt(v.a[at]) + ' / put OI ' + fmt(v.b[at]) : study === 'opt:summary' ? fmt(v.a[at]) + ' ' + (v.regime[at] ?? '') : '$' + fmt(v.a[at]) + ' per 1%';
+    ctx.fillStyle = t.textDim; ctx.fillText(head + ' · ' + latest, 4, r.y + 3);
+    this.clearPaneAxis(r); ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(fmt(hi), r.w + 6, r.y + 8); ctx.fillText(fmt(lo), r.w + 6, r.y + r.h - 8); ctx.textBaseline = 'top';
+    this.canvas.dataset['opt_' + key] = at < 0 ? '' : JSON.stringify({ i: at, start: this.bars[at].start, a: v.a[at], b: v.b[at], regime: v.regime[at] }); // inspection hook (browser checks)
   }
   /** A study-library study in its own pane: one line per output (histogram for MACD's and Super Trend Difference's bars), reference levels, auto scale. */
   /**

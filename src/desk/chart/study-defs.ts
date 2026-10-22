@@ -402,3 +402,83 @@ export function toggleStudyInstance(studies: StudyConfig[], type: string, on: bo
   if (has) return studies.map(s => s.type === type ? { ...s, enabled: true, hidden: false } : s);
   return [...studies, { id: newId, type, enabled: true, settings: { ...settings } }];
 }
+
+// ---- Option lower panes, gamma-level groups and option presets (step 8b; docs/OPTIONS.md §15–16) -------------------------
+/** Option lower panes ('opt:<id>'). Licensed rows (appendix, outside Complete) draw only a notice. */
+export const OPTION_PANES: Record<string, { label: string; title: string; licensed?: boolean }> = {
+  'opt:volume': { label: 'Call/Put Volume', title: 'Call and put contract volume per bar (E32): session-volume increments between chain samples, calls up / puts down' },
+  'opt:oi': { label: 'Call/Put OI (RT)', title: 'Call and put open interest at each bar (latest chain sample in the bar)' },
+  'opt:summary': { label: 'Option Summary (classic)', title: 'Classic aggregate gamma oscillator (E33): net ÷ gross classic GEX, regime positive / neutral / negative' },
+  'opt:gex': { label: 'Summary GEX history (classic)', title: 'Classic net GEX ($ per 1 % move) at each bar' },
+  'opt:delta': { label: 'Option Delta', title: 'Classified option delta flow', licensed: true },
+  'opt:sgex': { label: 'Summary GEX (classified)', title: 'Classified (observed-positioning) Summary GEX', licensed: true },
+};
+export const LICENSED_PANE_NOTE = 'needs licensed classified option flow — licensed-data appendix, outside Complete (PROJECT, October 17); not built';
+/** Regime band of the Summary oscillator: |net ÷ gross| below it is neutral. */
+export const SUMMARY_REGIME_BAND = 0.1;
+export type OptionSeries = { date: string; fields: string[]; rows: (number | null)[][] } | null | undefined;
+export type OptionPaneValues = { a: (number | null)[]; b: (number | null)[]; regime: (string | null)[]; samples: number };
+/**
+ * Per-bar values of an option pane from the gamma result's series (server: one sample per chain, t in ms; bars: start in µs).
+ * A sample belongs to the bar whose [start, next start) holds it — never to an earlier bar (no future data).
+ * volume: sums of the call / put increments (null when no sample with an increment); oi / summary / gex: the bar's last sample.
+ * Bars with no sample are null (a gap, never 0).
+ */
+export function optionPaneValues(series: OptionSeries, bars: { start: number }[], study: string, band = SUMMARY_REGIME_BAND): OptionPaneValues {
+  const n = bars.length, out: OptionPaneValues = { a: new Array(n).fill(null), b: new Array(n).fill(null), regime: new Array(n).fill(null), samples: 0 };
+  if (!series || !Array.isArray(series.rows) || !n) return out;
+  const f = (name: string) => series.fields.indexOf(name), it = f('t');
+  let i = 0;
+  for (const row of series.rows) {
+    const us = (row[it] as number) * 1000; if (!(us >= bars[0].start)) continue;
+    while (i + 1 < n && bars[i + 1].start <= us) i++;
+    out.samples++;
+    if (study === 'opt:volume') {
+      const cv = row[f('cv')], pv = row[f('pv')];
+      if (cv != null) out.a[i] = (out.a[i] ?? 0) + cv; if (pv != null) out.b[i] = (out.b[i] ?? 0) + pv;
+    } else if (study === 'opt:oi') { out.a[i] = row[f('coi')]; out.b[i] = row[f('poi')]; }
+    else if (study === 'opt:gex') { out.a[i] = row[f('net')]; }
+    else if (study === 'opt:summary') {
+      const net = row[f('net')], gross = row[f('gross')];
+      const r = net != null && gross != null && gross > 0 ? net / gross : null;
+      out.a[i] = r; out.regime[i] = r == null ? null : r >= band ? 'positive' : r <= -band ? 'negative' : 'neutral';
+    }
+  }
+  return out;
+}
+/** Which gamma levels a chart shows (its `gex` settings): TTD-V2 levels unless walls is off; zero gamma, envelopes and expected moves only when on. */
+export function shownGexLevel(kind: string, cfg: { walls?: boolean; zeroGamma?: boolean; envelopes?: boolean; em?: boolean }) {
+  if (kind === 'gzero') return Boolean(cfg.zeroGamma);
+  if (kind.startsWith('env_')) return Boolean(cfg.envelopes);
+  if (kind.startsWith('em_')) return Boolean(cfg.em);
+  return cfg.walls !== false;
+}
+type Cfg = { gex: { enabled: boolean; walls?: boolean; zeroGamma?: boolean; envelopes?: boolean; em?: boolean; [k: string]: any }; panes: { study: string; height: number }[]; profiles: { column: string; width: number }[] };
+type OptionPreset = { id: string; label: string; title: string; active: (c: Cfg) => boolean; toggle: (c: Cfg, on: boolean) => Record<string, any> };
+const gexFlag = (flags: ('walls' | 'zeroGamma' | 'envelopes' | 'em')[]) => ({
+  active: (c: Cfg) => c.gex.enabled && flags.every(k => k === 'walls' ? c.gex.walls !== false : Boolean(c.gex[k])),
+  // On: the group's flags on (from gamma off: only this group, so walls go off unless they are the group). Off: its flags off; gamma stays on while any group is.
+  toggle: (c: Cfg, on: boolean) => {
+    const g: any = { ...c.gex }; if (on && !c.gex.enabled && !flags.includes('walls')) g.walls = false;
+    for (const k of flags) g[k] = on; g.enabled = g.walls !== false || Boolean(g.zeroGamma || g.envelopes || g.em); return { gex: g };
+  },
+});
+const paneToggle = (study: string, height = 0.14) => ({
+  active: (c: Cfg) => c.panes.some(p => p.study === study),
+  toggle: (c: Cfg, on: boolean) => ({ panes: on ? [...c.panes.filter(p => p.study !== study), { study, height }] : c.panes.filter(p => p.study !== study) }),
+});
+/**
+ * The seven option presets (F19.04): the default contents of preset slots P1–P7 while a slot has no template of the
+ * user's. Each toggles only its own part (gamma level groups, an option pane or the GEX column); nothing else changes.
+ */
+export const OPTION_PRESETS: Record<string, OptionPreset> = {
+  P1: { id: 'cpsigma', label: 'C/P Σ', title: 'C/P Sigma: daily and 30-minute expected-move bands (±1σ, ±2σ) from the chain\'s ATM IV', ...gexFlag(['em']) },
+  P2: { id: 'cpl', label: 'C/P L', title: 'C/P Levels: call resistance, put support, 0-cross, peak and concentrations (TTD-V2 method)', ...gexFlag(['walls']) },
+  P3: { id: 'gammap', label: 'GAMMA-P', title: 'Gamma profile: Option Summary pane (classic aggregate gamma regime) and the spot-repriced zero-gamma line', active: c => paneToggle('opt:summary').active(c) && Boolean(c.gex.zeroGamma) && c.gex.enabled,
+    toggle: (c, on) => ({ ...paneToggle('opt:summary', 0.14).toggle(c, on), ...gexFlag(['zeroGamma']).toggle(c, on) }) },
+  P4: { id: 'gammae', label: 'GAMMA-E', title: 'Gamma envelopes: major/minor call and put gamma levels and the spot-repriced zero-gamma line', ...gexFlag(['envelopes', 'zeroGamma']) },
+  P5: { id: 'oirt', label: 'OI(RT)', title: 'Call/put open interest pane, updated with each chain sample', ...paneToggle('opt:oi') },
+  P6: { id: 'gexp', label: 'GEX-P', title: 'Net GEX by strike profile column', active: c => c.profiles.some(p => p.column === 'gex'),
+    toggle: (c, on) => ({ profiles: on ? [...c.profiles.filter(p => p.column !== 'gex'), { column: 'gex', width: 90 }] : c.profiles.filter(p => p.column !== 'gex') }) },
+  P7: { id: 'gexh', label: 'GEX-H', title: 'Summary GEX history pane: classic net GEX at each bar', ...paneToggle('opt:gex') },
+};
