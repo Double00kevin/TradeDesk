@@ -168,6 +168,8 @@ test('store: original rows and file are kept immutable; tampered provenance is r
     assert.deepEqual(await deleteJournalData(runtime, { scope: 'import', id: r3.importId, confirm: 'DELETE' }), { deleted: 'import', fills: 1 });
     j = await readJournal(runtime);
     assert.deepEqual([j.executions.length, j.executions.filter(e => e.status).length, J.roundTrips(j.executions).map(t => t.pnl)], [2, 0, [250]]);
+    assert.deepEqual([j.file, j.importedAt], [j.imports.at(-1).file, j.imports.at(-1).importedAt], 'latest-import fields follow the newest import kept');
+    assert.equal(j.file, 'ninja.csv');
     assert.deepEqual((await readdir(join(runtime, 'desk', 'journal-imports'))).sort(), [sha(NINJA) + '.csv']);
   } finally { await rm(runtime, { recursive: true, force: true }); }
 });
