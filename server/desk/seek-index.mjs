@@ -18,6 +18,7 @@ import { join, dirname, basename } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { createInflateRaw, createGunzip, inflateRaw, constants } from 'node:zlib';
 import { StringDecoder } from 'node:string_decoder';
+import { parseRecord } from './recovery.mjs';
 
 // 2: points carry the gzip member they are in (Oct 16: recordings made before the segment format can hold several members
 // in one file — a desk restart appended one — and a raw-deflate stream started inside one member stops at its end).
@@ -140,7 +141,7 @@ export async function* segmentFromIndex(file, index, skip, batch = 4096, tap = n
   let drop = skip - linesBefore;
   if (tap && at > 0) for await (const c of createReadStream(file, { start: 0, end: at - 1 })) tap.data(c);
   const decoder = new StringDecoder('utf8'); let rest = '', out = [];
-  const parse = text => { if (!text) return; try { out.push(JSON.parse(text)); } catch { /* torn line: skipped, as readSegmentBatches does */ } };
+  const parse = text => { if (!text) return; const r = parseRecord(text); if (r) out.push(r); }; // not a record: skipped, as readSegmentBatches does (recovery.mjs)
   const take = chunk => {
     const parts = (rest + decoder.write(chunk)).split('\n'); rest = parts.pop();
     let k = 0; if (drop > 0) { k = Math.min(drop, parts.length); drop -= k; }

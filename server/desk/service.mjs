@@ -21,6 +21,8 @@ import { ReplaySession, checkSpeed, checkStep, GRID_MS } from './replay.mjs';
 import { SIGNAL_DEFAULTS } from './signals.mjs';
 import { keyframeContext, marketSettings, writeKeyframe, keyframeTimes, readKeyframe, removeKeyframe, identityFor, joinIdentities, enforceDerivedBudget } from './keyframes.mjs';
 import { derivedRoot, readSeekIndex, writeSeekIndex } from './seek-index.mjs';
+import { RECOVERY_VERSION } from './recovery.mjs';
+import { judge, seekKind, missLine, memoryReport, HEAP_BUDGET_BYTES, HEAP_PRESSURE } from './replay-budgets.mjs';
 import { AlertEngine } from './alerts.mjs';
 import { PatternStore } from './patterns.mjs';
 import { GexService } from './gex.mjs';
@@ -91,6 +93,7 @@ export function parseSavedReplays(text) {
     // The groups this session replaced when it was reopened (newest first): restored layouts still naming them are rebound to it.
     if (x.replaced !== undefined && (!Array.isArray(x.replaced) || x.replaced.length > REPLACED_MAX || !x.replaced.every(g => typeof g === 'string' && /^replay-\d{1,9}$/.test(g) && g !== x.group))) bad('replaced');
     return { group: x.group, source: x.source, keys: [...x.keys], fromUs: x.fromUs, toUs: x.toUs, clockUs: x.clockUs, speed: x.speed, savedAt: num(x.savedAt) ? x.savedAt : null, ...(x.replaced?.length ? { replaced: [...x.replaced] } : {}),
+      ...(Number.isInteger(x.reader) ? { reader: x.reader } : {}), // the recording-reader rules the position was counted with (recovery.mjs)
       ...(legacy ? { legacy: true } : { lines: x.lines, lastUs: x.lastUs, nextGridUs: x.nextGridUs }) };
   });
 }
@@ -160,6 +163,9 @@ export class DeskService {
     this.timers.push(setInterval(() => { void this.recorder.flush(); }, 5000));
     this.timers.push(setInterval(() => { void this.recorder.prune().catch(() => {}); }, 3600e3));
     void this.recorder.prune().catch(() => {});
+    // Segments a crash or power loss left without their index (the run that wrote them never closed them) are read now,
+    // recovered up to their last complete record, and reported (server.log, status), never silently dropped (F15.06).
+    this.recoveryScan = this.recorder.recoverTails({ log: line => console.log(line) }).catch(e => { console.error('[desk] recording recovery scan failed: ' + e.message); return []; });
     if (this.settings.schwab?.enabled !== false && process.env.TRADEDESK_DESK_AUTOCONNECT !== '0' && await this.sources.get('schwab').ready()) void this.connect('schwab');
     // TRADEDESK_DESK_AUTOCONNECT=0 (tests, offline sessions) never touches the Rithmic bridge.
     if (this.settings.autoConnect && process.env.TRADEDESK_DESK_AUTOCONNECT !== '0' && await this.sources.get('rithmic').ready() && process.platform === 'win32') void this.connect('rithmic');
@@ -686,7 +692,12 @@ export class DeskService {
   sampleHeat() { const now = Date.now(); for (const m of this.markets.values()) if (!m.replayClock) m.sampleHeat(now); }
   status() {
     const markets = [...this.markets.values()].map(m => ({ ...m.summary(), counters: m.counters, watchers: this.watchers.get(m.id)?.size || 0 }));
-    return { sources: this.sourceStatus, recorder: this.recorder ? { enabled: this.recorder.enabled, lines: this.recorder.lines, failures: this.recorder.failures } : null, markets, replays: [...this.replays.values()].map(r => ({ id: r.ids[0], group: r.group, ids: r.ids, replaced: r.replaced || [], keys: r.session.keys, key: r.session.keys[0], source: r.session.source, state: r.session.state, speed: r.session.speed, clockUs: r.session.clockUs, firstUs: r.session.firstUs, fromUs: r.session.fromUs, toUs: r.session.toUs, missing: r.session.missing(), checkpoints: { count: r.checkpoints.length, bytes: r.checkpointBytes, everyUs: r.checkpointEvery, capBytes: this.checkpointCap() } })) };
+    return { sources: this.sourceStatus, recorder: this.recorder ? { enabled: this.recorder.enabled, lines: this.recorder.lines, failures: this.recorder.failures, recovered: this.recorder.recovered.length, recoveredLast: this.recorder.recovered.slice(-5) } : null, markets,
+      memory: memoryReport(this.memoryNow()),
+      replays: [...this.replays.values()].map(r => ({ id: r.ids[0], group: r.group, ids: r.ids, replaced: r.replaced || [], keys: r.session.keys, key: r.session.keys[0], source: r.session.source, state: r.session.state, speed: r.session.speed, clockUs: r.session.clockUs, firstUs: r.session.firstUs, fromUs: r.session.fromUs, toUs: r.session.toUs, missing: r.session.missing(),
+        checkpoints: { count: r.checkpoints.length, bytes: r.checkpointBytes, everyUs: r.checkpointEvery, capBytes: this.checkpointCap(), memoryThinned: r.memoryThinned || 0 },
+        budgets: { lastOpen: r.lastOpen || null, lastSeek: r.lastSeek || null, misses: r.budgetMisses || 0 },
+        keyframes: r.keyframeResult ? { written: r.keyframeResult.written, bytes: r.keyframeResult.bytes, spacingUs: r.keyframeResult.budget?.spacingUs ?? null, derivedBytes: r.keyframeResult.budget?.totalBytes ?? null } : null })) };
   }
   broadcastStatus() { const s = { t: 'status', status: this.status() }; for (const c of this.clients) c.send(s); }
 
@@ -707,6 +718,7 @@ export class DeskService {
     if (day != null) { if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw Error('Invalid replay day'); fromUs = Date.parse(day + 'T00:00:00Z') * 1000; toUs = fromUs + 86400e6 - 1; }
     fromUs = Number(fromUs); toUs = Number(toUs); speed = checkSpeed(speed);
     if (!(fromUs > 0 && toUs > fromUs && toUs - fromUs <= 7 * 86400e6)) throw Error('Replay range must be 1 µs to 7 days');
+    const started = performance.now();
     const { n, saveError: listError } = await this.allocateReplayGroup(), group = 'replay-' + n;
     const r = { group, n, ids: keys.map(k => group + '|' + k), opts: { source, keys, fromUs, toUs }, tickets: 0, latestSeek: 0, lock: Promise.resolve(),
       // A reopened saved replay gets a new group; the groups it replaces (newest first) let every client rebind panels that
@@ -723,6 +735,7 @@ export class DeskService {
       if (position && !checkpoint) await r.session.restore(position);
       if (this.stopping) throw Error('The desk is stopping'); // checked and registered in one step: persistReplays sees it or it never exists
     } catch (e) { this.dropReplayMarkets(r); r.session.close(); throw e; }
+    this.recordBudget(r, 'open', judge(r.restoredFrom ? 'reopen-' + r.restoredFrom : 'open', performance.now() - started));
     this.replays.set(group, r);
     for (const id of r.ids) this.resnapshot(this.markets.get(id));
     // Opening at a saved position advanced the replay (rebuilt cold, or from a keyframe): the checkpoints it took are
@@ -797,7 +810,10 @@ export class DeskService {
       opened = await this.openReplay({ source: saved.source, keys: saved.keys, fromUs: saved.fromUs, toUs: saved.toUs, speed: saved.speed, position: saved, replaces: saved.group, replaced: saved.replaced || [] });
     }
     await this.removeDurableCheckpoint(saved.group);
-    if (!saved.legacy) return { ...opened, checkpoint: checkpoint ? 'used' : 'not used' + (note ? ': ' + note : '') };
+    // Saved before recording recovery, over a damaged segment: the saved message count was taken by the older reader.
+    const counted = !saved.reader && Object.values(opened.coverage || {}).some(c => c.damaged?.length)
+      ? { readerNote: 'saved before recording recovery and the range holds a damaged recording segment: the position was restored by message count, which the recovery may have changed — check the clock' } : {};
+    if (!saved.legacy) return { ...opened, ...counted, checkpoint: checkpoint ? 'used' : 'not used' + (note ? ': ' + note : '') };
     const r = await this.controlReplay({ id: opened.id, action: 'seek', value: saved.clockUs });
     return { ...opened, clockUs: r.clockUs, approximate: 'saved before exact positions were kept: reopened at its clock time', ...(r.saveError ? { saveError: r.saveError } : {}) };
   }
@@ -826,6 +842,24 @@ export class DeskService {
     r.session = session; r.markets = markets;
     r.checkpoints ??= []; r.checkpointBytes ??= 0; r.checkpointEvery ??= CHECKPOINT_BASE_US;
   }
+  /** Hub memory now (process.memoryUsage(); replaceable in tests). */
+  memoryNow() { return this.memorySource ? this.memorySource() : process.memoryUsage(); }
+  /**
+   * The checkpoint cap for this take: the configured cap, but under heap pressure (heap above HEAP_PRESSURE of the 2 GB hub
+   * budget, docs/DEFINITIONS.md#budgets) half of what this replay's checkpoints hold now, so their spacing doubles and the
+   * memory is given back. Counted on the replay (status: checkpoints.memoryThinned).
+   */
+  checkpointCapNow(r) {
+    const cap = this.checkpointCap();
+    if (this.memoryNow().heapUsed <= HEAP_PRESSURE * HEAP_BUDGET_BYTES || r.checkpoints.length < 2) return cap;
+    r.memoryThinned = (r.memoryThinned || 0) + 1;
+    return Math.min(cap, Math.floor(r.checkpointBytes / 2));
+  }
+  /** Keep a timed open/seek against its budget on the replay; a miss is logged (docs/DEFINITIONS.md#budgets). */
+  recordBudget(r, action, j) {
+    if (action === 'open') r.lastOpen = j; else r.lastSeek = j;
+    if (j.over) { r.budgetMisses = (r.budgetMisses || 0) + 1; console.log(missLine(r.group, action, j)); }
+  }
   /** Replay checkpoint memory cap (bytes): settings.replayCheckpointMB, default 512 MB. */
   checkpointCap() { return this.checkpointCapBytes ?? Math.max(0, Number(this.settings.replayCheckpointMB ?? 512)) * 1024 * 1024; }
   /**
@@ -838,7 +872,7 @@ export class DeskService {
     const copies = r.opts.keys.map(k => r.markets.get(k).checkpoint());
     const cp = { position, states: copies.map(c => c.value), identity: session.trace.snapshot(), bytes: copies.reduce((a, c) => a + c.bytes, 0) };
     r.checkpoints.push(cp); r.checkpoints.sort((a, b) => a.position.atUs - b.position.atUs); r.checkpointBytes += cp.bytes;
-    const cap = this.checkpointCap();
+    const cap = this.checkpointCapNow(r);
     while (r.checkpointBytes > cap && r.checkpoints.length) {
       r.checkpointEvery *= 2;
       r.checkpoints = r.checkpoints.filter(c => c.position.atUs % r.checkpointEvery === 0);
@@ -922,7 +956,7 @@ export class DeskService {
     const { position, speed, identity } = captured, states = [];
     for (const state of captured.states) { await yieldTurn(); states.push(toPortable(state)); }
     await yieldTurn();
-    const raw = serialize({ version: DURABLE_CHECKPOINT_VERSION, group: r.group, source: r.opts.source, keys: r.opts.keys, fromUs: r.opts.fromUs, toUs: r.opts.toUs, speed, position, identity, states });
+    const raw = serialize({ version: DURABLE_CHECKPOINT_VERSION, reader: RECOVERY_VERSION, group: r.group, source: r.opts.source, keys: r.opts.keys, fromUs: r.opts.fromUs, toUs: r.opts.toUs, speed, position, identity, states });
     await yieldTurn();
     const body = await gzipAsync(raw, { level: 1 });
     const path = this.checkpointPath(r.group), temp = path + '.' + randomUUID() + '.tmp';
@@ -942,9 +976,23 @@ export class DeskService {
       && p && p.lines === saved.lines && p.clockUs === saved.clockUs && p.lastUs === saved.lastUs && p.nextGridUs === saved.nextGridUs && Array.isArray(cp.states) && cp.states.length === saved.keys.length;
     if (!same) throw Error('checkpoint is for a different position');
     const change = await verifyReadIdentity(join(this.runtime, 'live-store'), cp.source, cp.identity); if (change) throw Error(change);
+    if (cp.reader !== RECOVERY_VERSION && await this.readsDamagedSegment(cp.source, cp.identity)) throw Error('checkpoint counted a damaged recording segment with the older reader (before recording recovery): rebuilt by replay');
     return { position: p, states: cp.states.map(fromPortable), identity: cp.identity };
   }
   writeCheckpointFile(path, body) { return writeFile(path, body); } // (separate so tests can hold or fail the write)
+  /**
+   * Did a state built from this read identity read a segment that is not intact? Such a segment's records are counted by
+   * the recovery rules (recovery.mjs), so a position counted by an older reader may name a different message.
+   */
+  async readsDamagedSegment(source, identity) {
+    const store = join(this.runtime, 'live-store');
+    for (const x of identity?.segments || []) {
+      const file = join(store, new Date(x.hourUs / 1000).toISOString().slice(0, 10), source, x.key.replace(/[^A-Za-z0-9._-]/g, '_'), x.name);
+      const idx = await hourIndex(file).catch(() => null);
+      if (idx?.damaged) return true;
+    }
+    return false;
+  }
   async removeDurableCheckpoint(group) { await unlink(this.checkpointPath(group)).catch(() => {}); }
   replayFor(id) { return this.replays.get(String(id).split('|')[0]) || null; }
   /**
@@ -1007,6 +1055,7 @@ export class DeskService {
     else if (action === 'step') await s.step(value);
     else if (action === 'seek') {
       if (r.latestSeek !== ticket) return { state: s.state, clockUs: s.clockUs, superseded: true };
+      const started = performance.now();
       const target = Math.max(r.opts.fromUs, Math.min(r.opts.toUs, value));
       await s.interrupt();
       // Backward: resume from the nearest checkpoint at or before the target (else the range start), then
@@ -1041,6 +1090,7 @@ export class DeskService {
       const result = await s.seekForward(target);
       for (const mid of r.ids) this.resnapshot(this.markets.get(mid));
       if (result === 'cancelled') return { state: s.state, clockUs: s.clockUs, cancelled: true };
+      this.recordBudget(r, 'seek', judge(seekKind({ fromKeyframe, fromCheckpoint: Boolean(cp) && !fromKeyframe, backward: before }), performance.now() - started));
     } else if (action === 'close') {
       const saveError = await this.forgetReplay(r.group);
       return { state: 'stopped', clockUs: s.clockUs, ...(saveError ? { saveError } : {}) };
@@ -1198,7 +1248,7 @@ export class DeskService {
   writeReplaysFile(path, text) { return writeFile(path, text); } // (separate so tests can simulate a failing disk)
   saveReplays() {
     return this.updateReplays(saved => {
-      const open = [...this.replays.values()].map(r => ({ group: r.group, ...r.session.describe(), ...(r.replaced?.length ? { replaced: r.replaced } : {}), savedAt: Date.now() }));
+      const open = [...this.replays.values()].map(r => ({ group: r.group, ...r.session.describe(), ...(r.replaced?.length ? { replaced: r.replaced } : {}), reader: RECOVERY_VERSION, savedAt: Date.now() }));
       return [...open, ...saved.filter(x => !this.replays.has(x.group))].slice(0, 50);
     });
   }
