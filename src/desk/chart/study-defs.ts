@@ -111,6 +111,7 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
       { key: 'rowTicks', label: 'Row size (ticks; display only)', type: 'number', min: 1, max: 100, step: 1 },
       { key: 'vaPercent', label: 'Value area (% of volume)', type: 'number', min: 50, max: 95, step: 1 },
       { key: 'pocVa', label: 'POC and value-area lines', type: 'toggle' },
+      { key: 'developing', label: 'Developing POC / value area per bar (visible bars, swing legs, single sessions and dates; not composites or typed ranges)', type: 'toggle' },
       { key: 'naked', label: 'Naked POCs of complete profiles (until traded again after the profile)', type: 'toggle' },
       { key: 'nakedVa', label: 'Also naked value-area highs / lows', type: 'toggle' },
       { key: 'touched', label: 'Also show levels already traded again (up to the bar that reached them)', type: 'toggle' },

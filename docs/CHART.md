@@ -72,6 +72,13 @@ as corrected; bars keep the trades' tape indexes (`first`, `last`). Bars are reb
   levels, which may be prices that never traded; **its volume and footprint hold only the prices that traded**, in the
   column whose time they traded in. Footprint rows at untraded box prices are empty. In candle or body style the columns
   are drawn as X / O per box.
+  **Close method** (`{ kind: 'pnf', box, reversal, method: 'close', base }`, label `4x3PFc1m`; chart residuals batch): the
+  boxes move only on the **close** (last trade) of each completed `base`-second interval (default 60 s, aligned like time
+  bars), with the same extend / reversal rules; an interval's close is read when the first trade of a later interval
+  arrives (the forming interval's close is never used — replay: nothing after the position). A reversing close starts the
+  new column **with that next trade**; the closing interval's trades stay in the column they printed in (trades are never
+  moved). Before the first close the column shows the first trade's box (provisional). Volume and footprint hold every
+  traded price of the column, which may lie outside its boxes (the boxes come from closes).
 - **History precision (F06.04).** A time chart can load provider *minute* history before the tick tape (`minute`, default)
   or show the *tick* tape only (`tick`: no provider history; the chart starts where the tape starts). Minute history bars
   are drawn on a shaded band with the label "minute history" at their boundary; their footprint is minute-profile volume
@@ -89,6 +96,10 @@ Presentation only: no source number or study input changes (tested: every study 
   the neutral colour; bars without aggressor sides are drawn neutral, never as 0).
 - *Volume width*: candle/bar width ∝ the bar's volume ÷ the largest volume among the visible bars, between 20 % and 100 %
   of the bar spacing (an empty Renko brick: the minimum). Bar centres stay where they are.
+- *Colours per element* (View → Series and footprint colours…): body up / down, wick up / down, no-side bars (colour by
+  delta) and the line series, each a chosen `#rgb`/`#rrggbb` or the theme's (`seriesColors`; a malformed saved colour is
+  dropped). The footprint has its own per-part colours (bid / ask bars and delta backgrounds, POC, volume, plain text, sell /
+  buy imbalance marks; `footprint.colors`, reported when malformed). Colours never change a value.
 
 <a id="markers"></a>
 ## Markers (F06.06)
@@ -104,8 +115,11 @@ Presentation only: no source number or study input changes (tested: every study 
   the last bar whose session is before the current one) and the percentage. When no earlier session is loaded it reads
   "prev close: not loaded" — never a value from another source. The exchange's settlement (Instrument stats) is a different
   number and is not used here.
-- **Halted / not trading**: when the market's mode (`stats.marketMode`) is present and not an open/trading state, the readout
-  says so ("market mode: Halted").
+- **Halted / closed / pre-open**: the readout states the market state at the store's clock from the exchange calendar
+  (docs/SESSIONS.md#market-state: holidays, early closes, scheduled halts) with the exchange's market mode, which wins when
+  received ("market halted — Thanksgiving Day halt 12:00 (calendar)"). Without that (no calendar host) the market mode alone
+  ("market mode: Halted"). A pause inferred from silent tape (no trades while open) is not claimed: it needs a definition on
+  real data.
 - **Session-start markers**: unchanged (dashed session breaks at each reset segment).
 
 <a id="navigation"></a>
@@ -129,6 +143,13 @@ replay. (Crosshair linking is separate, F07.04.)
 
 <a id="drawings"></a>
 ## Drawings (F07.01–F07.03, F07.07; `src/desk/chart/drawings.ts`)
+
+**Styles (F07.02).** Drawings → Drawing styles…: every named style with its values and the drawing types it is the default
+for; rename (the defaults follow; a used name or a `default:` name is refused), delete (types that used it go back to the
+theme's style), set it as a type's default. A style is copied onto a drawing when applied, so renaming or deleting it never
+changes an existing drawing. **Profile range tool** (VP↔ in the drawing toolbar, F09.04): drag across bars → the span from
+the first bar's start to the last bar's end becomes a typed range (`from → to`, exchange time, whole minutes: from rounded
+down, to up) of an enabled *Session profiles* study in the typed-ranges layout, or of a new one.
 
 **Anchors.** A drawing's points are `{ time, tick }` in the instrument's units: `time` in µs (the start of the bar under
 the pointer when placed on a bar; beyond the newest bar, the bar time extrapolated by the newest bar's duration) and `tick`
@@ -202,7 +223,11 @@ anchor (they are not bar indexes); a drawing whose times are outside the loaded 
   statistics grid's duration, bar start to its last print ("start to last print 177.0 s"); for other bar types that
   duration only — bar state; **source** (tick tape / minute history / mixed / daily
   history), **as of** (the newest included print's time; for replay also the replay clock), **quality** (corrected, late,
-  unresolved, missing minute profile); the chart's study values at that bar (each study's outputs, "—" when warming up);
+  unresolved, missing minute profile); the chart's study values at that bar (each study's outputs, "—" when warming up) —
+  including the profile / level studies (chart residuals batch): profile levels' developing POC / value area and the naked
+  levels still untraded at that bar; the session profile holding the bar (POC / VAH / VAL, and its developing levels when
+  on); the Initial Balance of that session (and its extensions); session levels (current session); the higher-timeframe
+  candle holding the bar as drawn;
   **execution detail**: the bar's largest print (size, price, side, time) and the number of prints of ≥ the big-trade
   threshold — tape bars only; history bars say "no trade detail".
 - **Higher-timeframe overlay (F07.06).** HTF candles (boxes) per HTF period from the chart's own bars, as before, plus:
@@ -218,6 +243,8 @@ anchor (they are not bar indexes); a drawing whose times are outside the loaded 
 - **Profile columns and panes (F19.02).** Each right-side column and lower pane is configurable in place: drag a column's
   left edge to resize it (40–400 px), drag a pane's top edge to resize it (5–60 % of the chart), and a column/pane menu to
   move it left/right (up/down), set its width (height) or remove it (right-click it). Settings are saved with the chart.
+  The session, visible and delta columns also have **Column settings…**: value area 50–95 % (the desk's one definition on
+  the same rows; default 70 %, shown in the label as "VA95") and volume numbers auto (rows ≥ 11 px) / on (≥ 7 px) / off.
   A study's own pane follows its study: removing it turns the study off.
 - **Versioned objects (F19.03).** Indicator configurations (a study's settings under a name), chart templates, drawing
   styles and shortcut sets are separate libraries, each stored as `{ format, version, items }` (`src/desk/library.ts`).
@@ -246,3 +273,47 @@ anchor (they are not bar indexes); a drawing whose times are outside the loaded 
   included, is in the image (one line keeps the 22 px strip); export the drawings (annotation file, F07.03); export the visible bars as
   CSV (start/end times in UTC and exchange time, OHLC in prices, volume, buy, sell, no side, trades, state, source). Nothing
   is sent anywhere.
+
+<a id="options-on-chart"></a>
+## Options studies on the chart (chart residuals batch; `src/desk/chart/options-chart.ts`)
+
+Definitions: [DEFINITIONS](DEFINITIONS.md#td-hedging) E29 and [E28](DEFINITIONS.md#td-gex-heatmap) (TradeDesk's own, classic);
+the calculations are the gamma panel's (core/hedging.mjs, core/gex-heatmap.mjs).
+
+- **TD Hedging Profile column** (Profile columns / Options gamma → TD Hedging Profile column): for the chain the gamma panel
+  would show (live: refetched when the gamma result's capture changes; replay: the capture at or before the replay clock,
+  per replay minute), the definition's defaults (Black–Scholes for Schwab stock / ETF chains, Black-76 for options on the
+  future; r = q = 0; S0 ± 5 % in 41 points; selection near 2 expiries × 40 strikes ≤ 45 days). Each grid price is
+  projected by the chain's ratio onto the chart's ticks; hedge-change bars buy right / sell left, background by class
+  (amplifying / attenuating), the neutral crossing(s) dashed, the snapshot time on top; hover: price, underlying price, hedge
+  change in shares (and futures through an ETF chain), class, model, contracts and the full label ("estimated, assumed
+  +call/−put dealer position, as of …"). A chain captured after the chart's data clock is refused (no hindsight); without
+  a chain the column says why.
+- **TD GEX Heatmap overlay** (Options gamma → TD GEX Heatmap over the chart; opacity 0.05–1): the E28 buckets (the panel's
+  `gex-heatmap` request; a replay's capped at its clock) drawn under the price series — one tile per (5-minute bucket,
+  strike) at the strike's projected price, spanning half the distance to the neighbouring strikes, diverging colours around
+  0 on the scale of the tiles in view; the provisional bucket outlined dashed; blank buckets stay blank; a bucket whose
+  capture has no futures ratio is not placed (counted, said). Hover: strike → price, value ($ per 1.00 move), bucket,
+  capture time, the OI-is-the-previous-close note.
+- **Call/Put Volume pane**: the live Schwab near-ATM option subset's unsigned per-minute call / put volume (the gamma
+  result's `liveOptions.flow`) when it has rows, else the chain-sample increments — never both (different populations); the
+  pane's label says which ("live near-ATM subset (N contracts, unsigned, per minute from hh:mm)" / "chain samples").
+
+<a id="adjusted-history"></a>
+## Adjusted history in the main chart (chart residuals batch; `src/desk/chart/adjust.ts`)
+
+- **Continuous series** (History → Continuous series; day / week / month charts of futures): the history is the product's
+  continuous series (core/roll.mjs buildContinuous, docs/SESSIONS.md) — unadjusted, back-adjusted or ratio-adjusted — from
+  the contracts' daily rows of the same source, over TradeDesk's default roll dates on the exchange calendar, **ending at the
+  chart's contract** (an older contract's chart ends at it), up to the data clock (nothing later). Volume, trades and
+  aggressor volumes stay each contract's; ratio prices are rounded to the tick grid for drawing (the exact values: Sessions
+  panel CSV). A dashed line marks each roll with the contracts and the adjustment ("ESU6→ESZ6 +4.25"); the readout names
+  the series. Refused (no common bar, the contract not in the chain) → the contract's own history, said in the readout.
+  Intraday charts always show the actual contract; tape, depth and footprint are always the actual contract's.
+- **Corporate actions** (History → Corporate actions; US stocks / ETFs): the Sessions panel's table applied to the history
+  rows — splits by default (prices ÷ ratio, volume × ratio before the ex-date), dividends when chosen (× (1 − D ÷ previous
+  close)), via core/corporate-actions.mjs adjustBars' factors, also to each row's VWAP and per-price profile. Only actions with
+  an ex-date on or before the data clock's trade date apply (replay: a later split has not happened yet). The rows are kept,
+  so editing the table re-adjusts within a second without a new request; the readout names the actions. Prices are placed on
+  the tick grid. Symbol changes are not joined in the chart (they need the other symbol's history: Sessions panel).
+

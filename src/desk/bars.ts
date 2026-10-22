@@ -24,7 +24,8 @@ export type BarSpec =
   | { kind: 'delta'; size: number }
   | { kind: 'period'; unit: 'day' | 'week' | 'month'; count: number }
   | { kind: 'vol'; target: number; reversal: number }
-  | { kind: 'pnf'; box: number; reversal: number };
+  /** Point and figure: box × reversal; `method` 'close' builds the boxes from the closes of `base`-second intervals (default 60), else every trade's price (high / low). */
+  | { kind: 'pnf'; box: number; reversal: number; method?: 'close'; base?: number };
 
 /** Bars of less than a day (a trading date): the TPO, intraday resets and minute history apply to these only. */
 export function isIntraday(s: BarSpec) { return s.kind !== 'period' && !(s.kind === 'time' && s.seconds >= 86400); }
@@ -44,7 +45,9 @@ export function readSpec(x: any): BarSpec | null {
     case 'delta': return pos(x.size) ? { kind: 'delta', size: x.size } : null;
     case 'period': return ['day', 'week', 'month'].includes(x.unit) && whole(x.count) ? { kind: 'period', unit: x.unit, count: x.count } : null;
     case 'vol': return whole(x.target) && whole(x.reversal) ? { kind: 'vol', target: x.target, reversal: x.reversal } : null;
-    case 'pnf': return whole(x.box) && whole(x.reversal) ? { kind: 'pnf', box: x.box, reversal: x.reversal } : null;
+    case 'pnf': if (!whole(x.box) || !whole(x.reversal)) return null;
+      if (x.method === 'close') return whole(x.base ?? 60) && (x.base ?? 60) <= 86400 ? { kind: 'pnf', box: x.box, reversal: x.reversal, method: 'close', base: x.base ?? 60 } : null;
+      return x.method === undefined || x.method === 'hl' ? { kind: 'pnf', box: x.box, reversal: x.reversal } : null;
   }
   return null;
 }
@@ -114,18 +117,19 @@ export class Bar {
   }
 }
 
-export function specLabel(s: BarSpec) {
+export function specLabel(s: BarSpec): string {
   switch (s.kind) {
     case 'time': return s.seconds % 86400 === 0 ? s.seconds / 86400 + 'D' : s.seconds % 3600 === 0 ? s.seconds / 3600 + 'h' : s.seconds % 60 === 0 ? s.seconds / 60 + 'm' : s.seconds + 's';
     case 'tick': return s.count + 'T'; case 'volume': return s.size + 'V'; case 'range': return s.ticks + 'R'; case 'renko': return s.ticks + 'Rk'; case 'delta': return s.size + 'Δ';
     case 'period': return s.count + (s.unit === 'day' ? 'D' : s.unit === 'week' ? 'W' : 'Mo');
     case 'vol': return s.target + '/' + s.reversal + 'VB';
-    case 'pnf': return s.box + 'x' + s.reversal + 'PF';
+    case 'pnf': return s.box + 'x' + s.reversal + 'PF' + (s.method === 'close' ? 'c' + specLabel({ kind: 'time', seconds: s.base ?? 60 }) : '');
   }
 }
 export function parseSpec(text: string): BarSpec | null {
-  const t = text.trim(), two = /^(\d+)(?:\/|x)(\d+)(VB|PF)$/.exec(t);
-  if (two) return readSpec(two[3] === 'VB' ? { kind: 'vol', target: Number(two[1]), reversal: Number(two[2]) } : { kind: 'pnf', box: Number(two[1]), reversal: Number(two[2]) });
+  const t = text.trim(), two = /^(\d+)(?:\/|x)(\d+)(VB|PF)(?:c(\d+)(s|m|h))?$/.exec(t);
+  if (two && two[3] === 'VB' && two[4]) return null;
+  if (two) return readSpec(two[3] === 'VB' ? { kind: 'vol', target: Number(two[1]), reversal: Number(two[2]) } : two[4] ? { kind: 'pnf', box: Number(two[1]), reversal: Number(two[2]), method: 'close', base: Number(two[4]) * (two[5] === 'h' ? 3600 : two[5] === 'm' ? 60 : 1) } : { kind: 'pnf', box: Number(two[1]), reversal: Number(two[2]) });
   const m = /^(\d+(?:\.\d+)?)(s|m|h|D|W|Mo|T|V|R|Rk|Δ|d)$/.exec(t); if (!m) return null;
   const n = Number(m[1]);
   switch (m[2]) {
@@ -145,6 +149,8 @@ export class BarBuilder {
   private volExt = 0;
   /** Point and figure: the current column's direction (1 X, −1 O, 0 not set) and its top / bottom box. */
   private pnf = { dir: 0, top: 0, bottom: 0 };
+  /** Close-method point and figure: the base interval in progress (start µs) and its last trade's tick; whether a close has set the boxes yet. */
+  private pnfBase: { start: number; tick: number } | null = null; private pnfInit = false;
   /** Trading date per UTC minute (day / week / month bars; tradingDate is the same within a minute). */
   private dateMemo = { minute: NaN, date: '' };
   constructor(public spec: BarSpec, public sessionStart = 0, public exchange = 'CME') {}
@@ -152,7 +158,7 @@ export class BarBuilder {
   private carry: { start: number; n: number } | null = null;
   /** Construction state of the newest bar (countdown / progress text, ./chart/series.ts). */
   state() { return { renkoClose: this.renkoClose, renkoDir: this.renkoDir, volExt: this.volExt, pnf: { ...this.pnf } }; }
-  reset() { this.bars = []; this.processed = 0; this.renkoClose = null; this.renkoDir = 0; this.carry = null; this.volExt = 0; this.pnf = { dir: 0, top: 0, bottom: 0 }; }
+  reset() { this.bars = []; this.processed = 0; this.renkoClose = null; this.renkoDir = 0; this.carry = null; this.volExt = 0; this.pnf = { dir: 0, top: 0, bottom: 0 }; this.pnfBase = null; this.pnfInit = false; }
   private dateOf(us: number) {
     const minute = Math.floor(us / 60e6);
     if (minute !== this.dateMemo.minute) this.dateMemo = { minute, date: tradingDate(this.exchange, us / 1000) };
@@ -207,7 +213,23 @@ export class BarBuilder {
           if (!fresh) { if (tick > hi) this.volExt = 1; else if (tick < lo) this.volExt = -1; }
           continue;
         }
-        case 'pnf': {
+        case 'pnf': if (s.method === 'close') {
+          // Close method (docs/CHART.md#bars): the boxes move only on the close (last trade) of each completed base interval,
+          // read when the first trade of a later interval arrives (the forming interval's close is never used). A reversal
+          // starts the new column with that trade; the closing interval's trades stay in the column they printed in.
+          const period = (s.base ?? 60) * 1e6, anchor = 3600 % (s.base ?? 60) === 0 ? 0 : this.sessionStart, start = anchor + Math.floor((time - anchor) / period) * period;
+          if (this.pnfBase && this.pnfBase.start !== start) {
+            const k = Math.floor(this.pnfBase.tick / s.box), p = this.pnf;
+            if (!this.pnfInit) { this.pnf = { dir: 0, top: k, bottom: k }; this.pnfInit = true; }
+            else if (p.dir === 0) { if (k > p.top) { p.dir = 1; p.top = k; } else if (k < p.bottom) { p.dir = -1; p.bottom = k; } }
+            else if (p.dir > 0) { if (k > p.top) p.top = k; else if (k <= p.top - s.reversal) { bar = this.next(time, i); this.pnf = { dir: -1, top: p.top - 1, bottom: k }; } }
+            else { if (k < p.bottom) p.bottom = k; else if (k >= p.bottom + s.reversal) { bar = this.next(time, i); this.pnf = { dir: 1, top: k, bottom: p.bottom + 1 }; } }
+          }
+          if (!bar) { bar = this.next(time, i); const k = Math.floor(tick / s.box); this.pnf = { dir: 0, top: k, bottom: k }; } // before the first close: the first trade's box (provisional)
+          this.pnfBase = { start, tick };
+          this.put(bar, i, time, tick, size, side, flags); this.pnfShape(bar, s.box);
+          continue;
+        } else {
           const k = Math.floor(tick / s.box), p = this.pnf;
           if (!bar) { bar = this.next(time, i); this.pnf = { dir: 0, top: k, bottom: k }; }
           else if (p.dir === 0) { if (k > p.top) { p.dir = 1; p.top = k; } else if (k < p.bottom) { p.dir = -1; p.bottom = k; } }

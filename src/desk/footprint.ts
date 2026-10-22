@@ -31,7 +31,15 @@ export type FootprintSettings = {
   textBy: 'imbalance' | 'side' | 'plain';
   compare: 'diagonal' | 'horizontal'; zeroPolicy: 'minimum' | 'skip' | 'any';
   highlight: 'imbalance' | 'dominant';
+  /** Colour per cell part (F09.02; absent = the theme's): bid / ask bars and delta backgrounds, POC, volume, plain text, imbalance marks. */
+  colors?: FootprintColors;
 };
+export type FootprintColors = { bid?: string; ask?: string; poc?: string; volume?: string; text?: string; imbBid?: string; imbAsk?: string };
+export const FOOTPRINT_COLOR_PARTS: [keyof FootprintColors, string][] = [['bid', 'Bid (sell aggressor) bars and negative delta'], ['ask', 'Ask (buy aggressor) bars and positive delta'], ['poc', 'Point of control'], ['volume', 'Volume bars and background'], ['text', 'Plain text'], ['imbBid', 'Sell imbalance text / marks'], ['imbAsk', 'Buy imbalance text / marks']];
+/** The footprint's colours: each part the user chose, else the theme's (ranges by delta stay the theme's unless bid / ask are chosen). */
+export function footprintPalette(t: Record<string, string>, c?: FootprintColors) {
+  return { bid: c?.bid || t.profileSell, ask: c?.ask || t.profileBuy, poc: c?.poc || t.poc, volume: c?.volume || t.profileVolume, text: c?.text || t.text, imbBid: c?.imbBid || t.imbalanceBid, imbAsk: c?.imbAsk || t.imbalanceAsk, chosenSides: !!(c?.bid || c?.ask) };
+}
 export const defaultFootprintSettings = (): FootprintSettings => ({ mode: 'bidask', rowTicks: 'auto', colorBy: 'delta', imbalanceRatio: 3, imbalanceMin: 5, showPoc: true, showImbalance: true, showCandle: true, stacked: 3,
   display: 'boxes', minSize: 0, filterUnit: 'print', numbers: 'compact', zeros: 'show', textBy: 'imbalance', compare: 'diagonal', zeroPolicy: 'minimum', highlight: 'imbalance' });
 const CHOICES: Record<string, readonly string[]> = { mode: ['bidask', 'delta', 'volume', 'profile', 'deltaVolume'], colorBy: ['delta', 'volume', 'none'], display: ['boxes', 'histogram'], filterUnit: ['print', 'order'],
@@ -48,6 +56,12 @@ export function readFootprintSettings(x: any): { settings: FootprintSettings; pr
     if (Number.isFinite(n) && n >= lo && n <= hi && (!whole || Number.isInteger(n))) s[k] = n; else problems.push('footprint: ' + what + ' must be ' + (whole ? 'a whole number ' : '') + lo + '–' + hi + ': ' + s[k] + ' used'); };
   num('imbalanceRatio', 1.1, 20, false, 'imbalance ratio'); num('imbalanceMin', 0, 1e9, false, 'imbalance minimum volume'); num('stacked', 2, 10, true, 'stacked rows'); num('minSize', 0, 1e9, true, 'size filter');
   for (const k of ['showPoc', 'showImbalance', 'showCandle'] as const) if (x[k] !== undefined) { if (typeof x[k] === 'boolean') s[k] = x[k]; else problems.push('footprint: ' + k + ' must be on or off: ' + (s[k] ? 'on' : 'off') + ' used'); }
+  // Per-part colours (absent in older charts: the theme's, silently); a colour that is not #rgb / #rrggbb is reported and dropped.
+  if (x.colors !== undefined && x.colors !== null && typeof x.colors === 'object') {
+    const c: FootprintColors = {};
+    for (const [k] of FOOTPRINT_COLOR_PARTS) { const v = x.colors[k]; if (v === undefined || v === '') continue; if (typeof v === 'string' && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(v)) c[k] = v; else problems.push('footprint: colour of ' + k + ' must be #rgb or #rrggbb: the theme\'s used'); }
+    if (Object.keys(c).length) s.colors = c;
+  } else if (x.colors !== undefined && x.colors !== null) problems.push('footprint: colours must be a set of part colours: the theme\'s used');
   return { settings: s, problems };
 }
 

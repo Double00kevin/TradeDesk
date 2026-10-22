@@ -14,14 +14,14 @@ import type { Panel } from './panel';
 import { toTick, formatTick, formatVolume } from '../../core/instrument.mjs';
 import { anchorText } from '../../core/vwap.mjs';
 import { replayBadgeText } from './market-panel';
-import { readFootprintSettings } from '../footprint';
+import { readFootprintSettings, FOOTPRINT_COLOR_PARTS } from '../footprint';
 import { readBubbleSettings, readSignalFilters, WINDOW_CHOICES_MS } from '../../core/tapeflow.mjs';
 import { readHeatSettings, HEAT_PALETTES } from '../../core/heat-view.mjs';
 import { readReset } from '../resets';
 import { STAT_DEFS } from '../studies';
 import { readTpoSettings, tpoValueArea, TPO_MIN_PERIOD, TPO_MAX_PERIOD, TPO_VA_MIN, TPO_VA_MAX, TPO_MIN_WIDTH, TPO_MAX_WIDTH, TPO_MIN_SESSIONS, TPO_MAX_SESSIONS, TPO_MAX_PIECES, TPO_MIN_SINGLE, TPO_MAX_SINGLE, TPO_MIN_LEDGE, TPO_MAX_LEDGE, TPO_MAX_NAKED, TPO_MAX_IB_PERIODS, parseClock } from '../tpo';
 import { ibExactPrice, type IbTime } from '../ib';
-import { styleNames, saveStyle, setDefaultStyle, defaultStyleFor, withStyle, styleOf, copyDrawings, clipboardText, incoming } from './drawing-tools';
+import { styleNames, saveStyle, setDefaultStyle, defaultStyleFor, withStyle, styleOf, copyDrawings, clipboardText, incoming, styleList, renameStyle, deleteStyle } from './drawing-tools';
 import { exportAnnotations, instKey } from '../chart/drawings';
 import { loadLibrary, putItem, saveLibrary } from '../library';
 import { templateBody, templatePatch, PRESET_SLOTS, readPresetSlot, rememberFor, readShortcuts, assignShortcut, SHORTCUT_ACTIONS } from '../templates';
@@ -32,9 +32,18 @@ import { theme } from '../theme';
 import { drawingConditions, drawingAlertParams, drawingAlertUpdates, studyAlertStudy, bandPair, optionPaneAlertStudy, alertOutputProvisional } from '../alert-rules';
 import { STUDY_CONDITIONS } from '../../core/conditions.mjs';
 import { outputUnit, isPriceUnit, SOURCE_UNITS } from '../../core/studylib.mjs';
+import { unpackChain } from '../../core/gex.mjs';
+import { readActions } from '../../core/corporate-actions.mjs';
+import { rollCalendar, defaultRollRule } from '../../core/roll.mjs';
+import { tradingDate } from '../../core/session.mjs';
+import { deskCalendar } from '../calendar-install';
+import { marketStateOf, storeClockMs } from '../market-state';
+import { continuousHistoryOf } from '../chart/adjust';
+import { CHART_CHAIN_SELECTION } from '../chart/options-chart';
+import { readColumnSettings } from '../chart/chart';
 
-const SPECS = ['5s', '15s', '30s', '1m', '2m', '3m', '5m', '10m', '15m', '30m', '1h', '4h', '1D', '1W', '1Mo', '100T', '250T', '500T', '1000T', '500V', '1000V', '5000V', '4R', '8R', '16R', '4Rk', '8Rk', '8/4VB', '16/8VB', '4x3PF', '8x3PF', '500Δ', '1000Δ'];
-const TOOLS: [DrawingType | 'cursor' | 'zoom' | 'avwap', string][] = [['cursor', 'Select / pan'], ['hline', 'Horizontal line'], ['hray', 'Horizontal ray'], ['trend', 'Trend line'], ['ray', 'Ray'], ['vline', 'Vertical line'], ['rect', 'Rectangle'], ['fib', 'Fibonacci retracement'], ['measure', 'Measure (price / ticks / bars)'], ['vprange', 'Volume profile of a time / price box'], ['text', 'Text note'], ['channel', 'Parallel channel (drag A→B, click C)'], ['fibext', 'Fibonacci projection (drag A→B, click C)'], ['fan', 'Price fan (1/3, 1/2, 2/3, 1)'], ['rr', 'Reward / risk measurement (drag entry → stop, click target; analysis only)'], ['zoom', 'Zoom selection (or Alt-drag)'], ['avwap', 'Anchored VWAP: click the bar to anchor at']];
+const SPECS = ['5s', '15s', '30s', '1m', '2m', '3m', '5m', '10m', '15m', '30m', '1h', '4h', '1D', '1W', '1Mo', '100T', '250T', '500T', '1000T', '500V', '1000V', '5000V', '4R', '8R', '16R', '4Rk', '8Rk', '8/4VB', '16/8VB', '4x3PF', '8x3PF', '4x3PFc1m', '500Δ', '1000Δ'];
+const TOOLS: [DrawingType | 'cursor' | 'zoom' | 'avwap' | 'vpick', string][] = [['cursor', 'Select / pan'], ['hline', 'Horizontal line'], ['hray', 'Horizontal ray'], ['trend', 'Trend line'], ['ray', 'Ray'], ['vline', 'Vertical line'], ['rect', 'Rectangle'], ['fib', 'Fibonacci retracement'], ['measure', 'Measure (price / ticks / bars)'], ['vprange', 'Volume profile of a time / price box'], ['text', 'Text note'], ['channel', 'Parallel channel (drag A→B, click C)'], ['fibext', 'Fibonacci projection (drag A→B, click C)'], ['fan', 'Price fan (1/3, 1/2, 2/3, 1)'], ['rr', 'Reward / risk measurement (drag entry → stop, click target; analysis only)'], ['zoom', 'Zoom selection (or Alt-drag)'], ['avwap', 'Anchored VWAP: click the bar to anchor at'], ['vpick', 'Profile range: drag across bars to add a session-profile range']];
 
 /** Template presets shown in the bottom bar. Each toggles a coherent set of settings. */
 type Preset = { id: string; label: string; title: string; active: (c: ChartConfig) => boolean; toggle: (c: ChartConfig, on: boolean) => Partial<ChartConfig> };
@@ -80,7 +89,7 @@ function toggleStudy(c: ChartConfig, type: string, on: boolean, settings: Record
 }
 function toggleColumn(c: ChartConfig, column: any, on: boolean) {
   const others = c.profiles.filter(p => p.column !== column);
-  return on ? [...others, { column, width: column === 'book' ? 110 : column === 'tpo' ? 130 : column === 'layouts' ? 160 : 90 }] : others;
+  return on ? [...others, { column, width: column === 'book' || column === 'hedging' ? 110 : column === 'tpo' ? 130 : column === 'layouts' ? 160 : 90 }] : others;
 }
 
 export function createChartPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
@@ -123,7 +132,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   const tools = h('div', { class: 'draw-tools', doc });
   const toolButtons = new Map<string, HTMLElement>();
   for (const [id, label] of TOOLS) {
-    const b = h('button', { class: 'tool' + (id === 'cursor' ? ' active' : ''), title: label, doc, onclick: () => setTool(id === 'cursor' ? null : id) }, icon(id, '', doc));
+    const b = h('button', { class: 'tool' + (id === 'cursor' ? ' active' : ''), title: label, doc, onclick: () => setTool(id === 'cursor' ? null : id) }, id === 'vpick' ? h('span', { class: 'icon', doc, style: { fontSize: '10px', fontWeight: '700' } }, 'VP↔') : icon(id, '', doc));
     toolButtons.set(id, b); tools.append(b);
   }
   tools.append(h('span', { class: 'tool-sep', doc }),
@@ -147,17 +156,69 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     onInspect: info => { if (linkGroup !== 'none') ctx.setInspect(linkGroup, info); ctx.setInspect(inspectChannel, info); },
     markers: () => ctx.markersFor(marketId),
     gex: (): GexResult | null => { const g = (marketId && ctx.stores.gex.get(marketId)) || null; return g && { ...g, levels: g.levels.filter(l => shownGexLevel(l.kind, chart.config.gex)) }; }, // level groups (step 8b)
+    // Options studies on the chart (docs/CHART.md#options-on-chart): the chain behind the hedging column and the E28 buckets, loaded below.
+    optionChain: () => { pollOptions(); return optionChain; }, // polled from the draw: a new gamma stamp or replay minute redraws the chart
+    gexHeat: () => { pollOptions(); return gexHeatReply; },
+    marketState: () => watch ? marketStateOf(watch.store) : null,
+    corporateActions: () => { try { return readActions(JSON.parse(localStorage.getItem('tradedesk.desk.corporateActions') || '[]')).actions; } catch { return []; } },
+    continuousHistory: (store, mode, days, end) => continuousHistory(store, mode, days, end),
     alertLevels: () => {
       const inst = watch?.store.inst; if (!inst || !marketId) return [];
       return ctx.stores.alertRules.filter(r => r.enabled && r.kind === 'price' && r.market === marketId).map(r => ({ tick: toTick(inst, r.params.price), label: (r.note || 'Alert') + ' ' + formatTick(inst, toTick(inst, r.params.price)) }));
     },
   });
+  // ---- option chain and GEX heatmap for the chart (hedging column, E28 overlay) ------------------------------------------
+  // Live: the chain is fetched again when the gamma result's capture changes; a replay: once per replay-clock minute (the
+  // server caps its capture at the clock). The heatmap: once a minute live, once per replay-clock minute.
+  let optionChain: any = null, chainKey = '', chainLoading = 0, gexHeatReply: any = null, heatKey = '', heatLoading = 0;
+  const wantsChain = () => chart.config.profiles.some(p => p.column === 'hedging'), wantsHeat = () => !!chart.config.gexHeat?.enabled;
+  function pollOptions() {
+    if (!marketId || !watch) return;
+    const replay = marketId.startsWith('replay-'), clockMin = Math.floor((watch.store.replayAt?.clockUs ?? 0) / 60e6), g = ctx.stores.gex.get(marketId);
+    if (wantsChain()) {
+      const want = marketId + '|' + (replay ? clockMin : String(g?.stamp ?? g?.capturedAt ?? '') + Math.floor(Date.now() / 300e3));
+      if (want !== chainKey) { chainKey = want; const id = marketId, n = ++chainLoading;
+        void ctx.stores.requestChain(id, null).then(r => { if (n !== chainLoading || id !== marketId) return; optionChain = r && r.chain ? { ...r, chain: Array.isArray(r.chain.contracts) ? r.chain : unpackChain(r.chain) } : r; chart.invalidate(); })
+          .catch(e => { if (n === chainLoading) { optionChain = { chain: null, note: (e as Error).message }; chart.invalidate(); } }); }
+    } else if (optionChain) { optionChain = null; chainKey = ''; }
+    if (wantsHeat()) {
+      const want = marketId + '|' + (replay ? clockMin : Math.floor(Date.now() / 60e3) + String(g?.stamp ?? ''));
+      if (want !== heatKey) { heatKey = want; const id = marketId, n = ++heatLoading, clock = watch.store.replayAt?.clockUs;
+        void ctx.stores.conn.request('gex-heatmap', { id, sel: CHART_CHAIN_SELECTION, bucketMs: 300000, until: replay && clock ? Math.floor(clock / 1000) : null }, 30000)
+          .then((r: any) => { if (n !== heatLoading || id !== marketId) return; gexHeatReply = r; chart.invalidate(); })
+          .catch(e => { if (n === heatLoading) { gexHeatReply = { buckets: [], note: (e as Error).message }; chart.invalidate(); } }); }
+    } else if (gexHeatReply) { gexHeatReply = null; heatKey = ''; }
+  }
+  /**
+   * A continuous series of the chart's product for day / week / month bars (docs/CHART.md#adjusted-history): the roll calendar
+   * (TradeDesk's default date rule on the exchange calendar) up to the store's clock and ending at the chart's contract, each
+   * contract's daily rows from the same source, buildContinuous (core/roll.mjs), then the contracts' rows with the series' prices.
+   */
+  async function continuousHistory(store: MarketStore, mode: 'unadjusted' | 'back' | 'ratio', days: number, end: number) {
+    const inst: any = store.inst, root = rootOf(inst.symbol); if (!root) return { error: inst.symbol + ' is not a futures contract' };
+    const clockMs = Math.min(storeClockMs(store), end * 1000 + 86400e3), source = store.id.split('|')[0], start = end - days * 86400;
+    const rc = rollCalendar(root, inst.exchange, { from: shiftYmd(tradingDate(inst.exchange, start * 1000), -40), count: Math.min(60, Math.ceil(days / 30) + 6), rule: defaultRollRule(root), cal: deskCalendar });
+    return continuousHistoryOf({ symbol: inst.symbol, exchange: inst.exchange, root, tickSize: inst.tickSize, clockMs, mode, rollRows: rc.rows,
+      rollAt: date => deskCalendar.daySchedule(inst.exchange, root, date).open ?? Date.parse(date + 'T00:00:00Z'),
+      fetch: async c => ((await ctx.conn.request('bars', { id: source + '|' + inst.exchange + ':' + c, type: 'daily', period: 1, start, end, startDate: ymd(start), endDate: ymd(end) }, 300000)) as any).rows || [] });
+  }
+  area.addEventListener('chart-pick-range', (e: Event) => pickRange((e as CustomEvent).detail));
+  /** The Profile range tool's span becomes a range of a session-profiles study in typed-ranges layout (added when none). */
+  function pickRange(r: { fromUs: number; toUs: number }) {
+    if (!watch) return;
+    const ex = watch.store.inst.exchange, from = anchorText(Math.floor(r.fromUs / 60e6) * 60e6, ex), to = anchorText(Math.ceil(r.toUs / 60e6) * 60e6, ex), text = from + ' → ' + to;
+    const list = chart.config.studies, i = list.findIndex(st => st.type === 'vprofiles' && st.enabled && st.settings.layout === 'ranges');
+    const studies = i >= 0 ? list.map((st, k) => k === i ? { ...st, settings: { ...st.settings, ranges: [st.settings.ranges, text].filter(Boolean).join('; ') } } : st)
+      : [...list, { id: 'vprofiles-' + Date.now(), type: 'vprofiles', enabled: true, settings: { ...STUDY_DEFS.vprofiles.defaults, layout: 'ranges', ranges: text } }];
+    apply({ studies });
+    toast('Profile range ' + text + ' (' + ex + ' exchange time, whole minutes; [from, to)) added to ' + (i >= 0 ? 'the session profiles' : 'new session profiles (typed ranges)'), 'info', doc);
+  }
   const offAlerts = ctx.stores.onAlerts(() => chart.invalidate());
   const offReplayClock = ctx.stores.onStatus(() => { if (marketId?.startsWith('replay-')) badge.textContent = replayBadgeText(ctx, marketId); });
   // Gamma levels are watched only while the chart shows them.
   let gexRelease: (() => void) | null = null, gexKey = '';
   const syncGex = () => {
-    const want = marketId && !marketId.startsWith('replay-') && (chart.config.gex.enabled || chart.config.profiles.some(p => p.column === 'gex') || chart.config.panes.some(p => p.study.startsWith('opt:'))) ? marketId + '|' + chart.config.gex.mode : '';
+    const want = marketId && !marketId.startsWith('replay-') && (chart.config.gex.enabled || chart.config.profiles.some(p => p.column === 'gex' || p.column === 'hedging') || chart.config.panes.some(p => p.study.startsWith('opt:')) || !!chart.config.gexHeat?.enabled) ? marketId + '|' + chart.config.gex.mode : '';
     if (want === gexKey) return; gexRelease?.(); gexRelease = null; gexKey = want;
     if (want) gexRelease = ctx.stores.watchGex(marketId!, chart.config.gex.mode);
   };
@@ -212,7 +273,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   symbolBtn.addEventListener('click', async () => { const id = await ctx.pickInstrument(doc, marketId || undefined); if (id) setMarket(id); });
   specBtn.addEventListener('click', () => menu(specBtn, [
     ...SPECS.map(s => ({ label: s, checked: specLabel(chart.config.spec) === s, action: () => { apply({ spec: parseSpec(s)! }); updateTitle(); } })),
-    { separator: true }, { label: 'Custom…', action: () => { const v = prompt('Bar type: e.g. 90s, 7m, 1D, 2W, 1Mo, 377T, 2500V, 12R, 6Rk, 10/4VB (vol bars target/reversal), 4x3PF (point and figure box × reversal), 750Δ', specLabel(chart.config.spec)); const spec = v && parseSpec(v); if (spec) { apply({ spec: spec as BarSpec }); updateTitle(); } else if (v) toast('Unrecognized bar type', 'warn', doc); } },
+    { separator: true }, { label: 'Custom…', action: () => { const v = prompt('Bar type: e.g. 90s, 7m, 1D, 2W, 1Mo, 377T, 2500V, 12R, 6Rk, 10/4VB (vol bars target/reversal), 4x3PF (point and figure box × reversal; 4x3PFc1m: boxes from 1-minute closes), 750Δ', specLabel(chart.config.spec)); const spec = v && parseSpec(v); if (spec) { apply({ spec: spec as BarSpec }); updateTitle(); } else if (v) toast('Unrecognized bar type', 'warn', doc); } },
   ]));
   styleBtn.addEventListener('click', () => menu(styleBtn, (['candles', 'footprint', 'bars', 'line', 'body', 'hidden', 'heatmap'] as const).map(s => ({ label: ({ body: 'body only', hidden: 'hidden (studies only)' } as Record<string, string>)[s] || s, checked: chart.config.style === s, action: () => { apply({ style: s, ...(s === 'heatmap' ? { heatmap: { ...chart.config.heatmap, enabled: true } } : {}) }); if (s === 'footprint') chart.fitFootprint(); updateTitle(); } }))));
 
@@ -248,7 +309,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       ] },
     ];
     const panes: MenuItem[] = (['volume', 'delta', 'cvd', 'cvdh', 'trades', 'deltaPct', 'speed', 'spread', 'liqflow'] as const).map(p => ({ label: { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta (candles)', cvdh: 'Cumulative delta (histogram)', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed', spread: 'Bid/ask spread', liqflow: 'Liquidity added − removed' }[p], checked: c.panes.some(x => x.study === p), action: () => apply({ panes: c.panes.some(x => x.study === p) ? c.panes.filter(x => x.study !== p) : [...c.panes, { study: p, height: 0.14 }] }) }));
-    const columns: MenuItem[] = (['session', 'visible', 'delta', 'book', 'tpo', 'layouts', 'htf', 'gex'] as const).map(p => ({ label: { session: 'Session volume profile', visible: 'Visible volume profile', delta: 'Delta profile', book: 'Resting liquidity (book)', tpo: 'TPO (market profile)', layouts: 'Session profiles (VP-LAY, studies placed in the column)', htf: 'Higher-timeframe candles', gex: 'Net GEX by strike' }[p], checked: c.profiles.some(x => x.column === p), action: () => apply({ profiles: toggleColumn(c, p, !c.profiles.some(x => x.column === p)) }) }));
+    const columns: MenuItem[] = (['session', 'visible', 'delta', 'book', 'tpo', 'layouts', 'htf', 'gex', 'hedging'] as const).map(p => ({ label: { session: 'Session volume profile', visible: 'Visible volume profile', delta: 'Delta profile', book: 'Resting liquidity (book)', tpo: 'TPO (market profile)', layouts: 'Session profiles (VP-LAY, studies placed in the column)', htf: 'Higher-timeframe candles', gex: 'Net GEX by strike', hedging: 'TD Hedging Profile (classic; estimated from option chains)' }[p], checked: c.profiles.some(x => x.column === p), action: () => apply({ profiles: toggleColumn(c, p, !c.profiles.some(x => x.column === p)) }) }));
     const optionPanes: MenuItem[] = Object.entries(OPTION_PANES).map(([p, d]) => ({ label: d.label + (d.licensed ? ' (licensed data — not built)' : ''), checked: c.panes.some(x => x.study === p), action: () => apply({ panes: c.panes.some(x => x.study === p) ? c.panes.filter(x => x.study !== p) : [...c.panes, { study: p as any, height: 0.14 }] }) }));
     menu(anchor, [
       { label: 'Instrument…', action: () => symbolBtn.click() },
@@ -260,10 +321,15 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
         { label: 'Concentrations', checked: c.gex.concentrations, action: () => apply({ gex: { ...c.gex, concentrations: !c.gex.concentrations } }) },
         { label: 'Air pockets', checked: c.gex.pockets, action: () => apply({ gex: { ...c.gex, pockets: !c.gex.pockets } }) },
         { label: '0DTE levels', checked: c.gex.zeroDte, action: () => apply({ gex: { ...c.gex, zeroDte: !c.gex.zeroDte } }) },
+        { separator: true },
+        { label: 'TD GEX Heatmap over the chart (classic, own captures)', checked: !!c.gexHeat?.enabled, action: () => apply({ gexHeat: { opacity: c.gexHeat?.opacity ?? 0.45, enabled: !c.gexHeat?.enabled } }) },
+        { label: 'TD GEX Heatmap overlay opacity…', action: () => { const v = Number(prompt('Overlay opacity (0.05–1)', String(c.gexHeat?.opacity ?? 0.45))); if (Number.isFinite(v) && v > 0) apply({ gexHeat: { enabled: c.gexHeat?.enabled ?? true, opacity: Math.max(0.05, Math.min(1, v)) } }); } },
+        { label: 'TD Hedging Profile column (classic)', checked: c.profiles.some(p => p.column === 'hedging'), action: () => apply({ profiles: toggleColumn(c, 'hedging', !c.profiles.some(p => p.column === 'hedging')) }) },
       ] },
       { label: 'Heatmap', submenu: [
         { label: 'Show heatmap', checked: c.heatmap.enabled, action: () => apply({ heatmap: { ...c.heatmap, enabled: !c.heatmap.enabled } }) },
         { label: 'Heatmap settings…', action: () => void heatDialog() },
+        { label: 'TD Regime strip also without the heatmap', checked: !!c.regimeAlways, action: () => apply({ regimeAlways: !c.regimeAlways }) },
         { label: 'Liquidity added − removed pane', checked: c.panes.some(p => p.study === 'liqflow'), action: () => apply({ panes: c.panes.some(p => p.study === 'liqflow') ? c.panes.filter(p => p.study !== 'liqflow') : [...c.panes, { study: 'liqflow', height: 0.14 }] }) },
       ] },
       { label: 'Big trades', submenu: [
@@ -292,6 +358,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
         { separator: true },
         { label: 'Colour bars by delta (else by direction)', checked: c.seriesColor === 'delta', action: () => apply({ seriesColor: c.seriesColor === 'delta' ? 'direction' : 'delta' }) },
         { label: 'Bar width by volume', checked: c.volumeWidth, action: () => apply({ volumeWidth: !c.volumeWidth }) },
+        { label: 'Series and footprint colours…', action: () => void colorsDialog() },
         { separator: true },
         { label: 'Bar details on hover (values, source, studies, prints)', checked: c.hoverDetail, action: () => apply({ hoverDetail: !c.hoverDetail }) },
         { label: 'Zoom selection (or Alt-drag)', action: () => setTool('zoom') },
@@ -306,6 +373,9 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
         ...[1, 3, 5, 10, 20, 60].map(d => ({ label: 'Intraday history: ' + d + ' day' + (d > 1 ? 's' : ''), checked: c.historyDays === d, action: () => apply({ historyDays: d }) })),
         { separator: true },
         ...[90, 365, 730, 1825, 3650].map(d => ({ label: 'Day / week / month history: ' + (d >= 365 ? d / 365 + ' year' + (d > 365 ? 's' : '') : d + ' days'), checked: c.periodDays === d, action: () => apply({ periodDays: d }) })),
+        { separator: true },
+        { label: 'Continuous series (day / week / month bars of futures)', submenu: (['off', 'unadjusted', 'back', 'ratio'] as const).map(m => ({ label: { off: 'Off: this contract\'s own history', unadjusted: 'Unadjusted (actual prices; gaps at the rolls)', back: 'Back-adjusted (roll difference)', ratio: 'Ratio-adjusted (proportional)' }[m], checked: (c.continuous ?? 'off') === m, action: () => apply({ continuous: m }) })) },
+        { label: 'Corporate actions (US stocks; Sessions panel table)', submenu: (['splits', 'splitsDividends', 'off'] as const).map(m => ({ label: { splits: 'Splits (default)', splitsDividends: 'Splits and dividends', off: 'Off: provider prices as received' }[m], checked: (c.corporate ?? 'splits') === m, action: () => apply({ corporate: m }) })) },
       ] },
       { label: 'Time zone', submenu: (['exchange', 'local', 'UTC'] as const).map(z => ({ label: z === 'exchange' ? 'Exchange time' : z === 'local' ? 'Computer time' : 'UTC', checked: c.timeZone === z, action: () => apply({ timeZone: z }) })) },
       { label: 'Grid lines', checked: c.showGrid, action: () => apply({ showGrid: !c.showGrid }) },
@@ -469,8 +539,10 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       { key: 'session', label: 'Session', type: 'select', options: [['eth', 'Whole session (ETH): periods from the session open'], ['rth', 'Regular hours only (RTH): periods from the RTH open'], ['custom', 'Custom daily window (below): periods from its open']], hint: 'RTH uses the desk\'s exchange session table and the exchange calendar (holidays, holiday trade dates and early closes; coverage and sources in the Sessions panel); before today\'s RTH opens, the previous trading day\'s RTH is shown. A custom window is a daily exchange-time window on the same trading dates. Applies to the profile, split columns, POC, value area, hover and notes.' },
       { key: 'windowFrom', label: 'Custom window from (HH:MM, exchange time)', type: 'text' },
       { key: 'windowTo', label: 'Custom window to (HH:MM, exclusive)', type: 'text', hint: 'Per trading date: from < to is that calendar day; from > to starts the calendar day before (e.g. 18:00–02:00). A clock time skipped by DST is the time the clocks jump to; a repeated one its first occurrence (stated).' },
-      { key: 'scope', label: 'Profile', type: 'select', options: [['current', 'Current session (or RTH window)'], ['previous', 'Previous session (or RTH window)'], ['multiple', 'Last N, each its own profile side by side'], ['composite', 'Last N combined into one composite profile'], ['custom', 'Custom range (composite of the sessions it covers)']], hint: 'Every scope uses the Session choice above: whole sessions (ETH) or RTH windows, each with periods from its own open. Composite and custom count one TPO per period of each session; letters restart in each session. A session the loaded data does not reach is reported, never filled: load more history days for older sessions.' },
+      { key: 'scope', label: 'Profile', type: 'select', options: [['current', 'Current session (or RTH window)'], ['previous', 'Previous session (or RTH window)'], ['multiple', 'Last N, each its own profile side by side'], ['composite', 'Last N combined into one composite profile'], ['custom', 'Custom range (composite of the sessions it covers)'], ['dates', 'Chosen trading dates (below), side by side or combined']], hint: 'Last N side by side scrolls back with the mouse wheel over the column. Every scope uses the Session choice above: whole sessions (ETH) or RTH windows, each with periods from its own open. Composite and custom count one TPO per period of each session; letters restart in each session. A session the loaded data does not reach is reported, never filled: load more history days for older sessions.' },
       { key: 'sessions', label: 'N sessions (last N / composite)', type: 'number', min: TPO_MIN_SESSIONS, max: TPO_MAX_SESSIONS, step: 1, hint: 'Including the current one. Side by side, each session gets an equal share of the column width.' },
+      { key: 'dates', label: 'Chosen trading dates (YYYY-MM-DD, comma-separated; up to ' + TPO_MAX_SESSIONS + ')', type: 'text' },
+      { key: 'datesCombine', label: 'Combine the chosen dates into one profile', type: 'toggle' },
       { key: 'customFrom', label: 'Custom range from (YYYY-MM-DD HH:MM, exchange time)', type: 'text' },
       { key: 'customTo', label: 'Custom range to (exclusive)', type: 'text', hint: 'Trades before "from" or from "to" on are not counted; at most the newest ' + TPO_MAX_PIECES + ' sessions of the range are used (stated in the notes).' },
       { key: 'periodMinutes', label: 'Period length (minutes from the session or RTH open)', type: 'number', min: TPO_MIN_PERIOD, max: TPO_MAX_PERIOD, step: 1, hint: 'Each period is one letter; A is the first period after the session (or RTH) open.' },
@@ -486,9 +558,10 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       { key: 'ibPeriods', label: 'IB periods', type: 'number', min: 1, max: TPO_MAX_IB_PERIODS, step: 1, hint: '2 = the first hour at 30-minute periods.' },
       { key: 'nakedPoc', label: 'Naked TPO POCs of earlier windows (chart lines)', type: 'toggle', hint: 'Each complete window\'s TPO POC until a trade at it after the window ends (the profile levels\' touch rule).' },
       { key: 'nakedMax', label: 'Windows checked for naked TPO POCs', type: 'number', min: 1, max: TPO_MAX_NAKED, step: 1 },
+      { key: 'nakedVa', label: 'Also naked TPO VAH / VAL of those windows', type: 'toggle', hint: 'Each window\'s TPO value area at the share above; the same touch rule from the window\'s end.' },
       { key: 'width', label: 'Column width (pixels)', type: 'number', min: TPO_MIN_WIDTH, max: TPO_MAX_WIDTH, step: 10, hint: 'Split columns need about 7 px per period with letters (blocks from 2 px).' },
       { key: 'show', label: 'Show the TPO column', type: 'toggle' },
-    ], { ...c, width: chart.config.profiles.find(p => p.column === 'tpo')?.width ?? 130, show: chart.config.profiles.some(p => p.column === 'tpo') }, doc);
+    ], { ...c, nakedVa: !!c.nakedVa, dates: c.dates ?? '', datesCombine: !!c.datesCombine, width: chart.config.profiles.find(p => p.column === 'tpo')?.width ?? 130, show: chart.config.profiles.some(p => p.column === 'tpo') }, doc);
     const res = chart.tpoProfile(), sc = chart.tpoScoped(), notes = chart.tpoNotesNow(), body = h('div', { class: 'tpo-dialog', doc }, f.el);
     const at = (us: number) => chart.timeLabel(us, 86400) + ' ' + chart.timeLabel(us, 60), rth = c.session === 'rth', cw = c.session === 'custom', what = rth ? 'RTH window' : cw ? 'custom window' : 'session', opens = rth ? 'RTH open' : cw ? 'window open' : 'session open';
     const section = h('div', { class: 'tpo-coverage', doc }, h('div', { class: 'form-label', doc }, (() => { const w = chart.tpoWindowNow(); return !res || !sc || !w ? 'Shown session'
@@ -536,7 +609,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     const nL = Number(v.ledgeMin), okL = Number.isInteger(nL) && nL >= TPO_MIN_LEDGE && nL <= TPO_MAX_LEDGE, nN = Number(v.nakedMax), okN = Number.isInteger(nN) && nN >= 1 && nN <= TPO_MAX_NAKED, nI = Number(v.ibPeriods), okI = Number.isInteger(nI) && nI >= 1 && nI <= TPO_MAX_IB_PERIODS;
     const wf = String(v.windowFrom ?? '').trim(), wt = String(v.windowTo ?? '').trim();
     const read = readTpoSettings({ ...c, periodMinutes: ok ? minutes : c.periodMinutes, display: v.display, source: v.source, vaPercent: okVa ? pct : c.vaPercent, vaShow: v.vaShow, layout: v.layout, session: v.session, scope: v.scope, sessions: okS ? nS : c.sessions, customFrom: v.customFrom ?? '', customTo: v.customTo ?? '', levels: Boolean(v.levels), singleMin: okM ? nM : c.singleMin,
-      windowFrom: parseClock(wf) !== null ? wf : c.windowFrom, windowTo: parseClock(wt) !== null ? wt : c.windowTo, ledgeMin: okL ? nL : c.ledgeMin, nakedPoc: Boolean(v.nakedPoc), nakedMax: okN ? nN : c.nakedMax, ib: Boolean(v.ib), ibPeriods: okI ? nI : c.ibPeriods });
+      windowFrom: parseClock(wf) !== null ? wf : c.windowFrom, windowTo: parseClock(wt) !== null ? wt : c.windowTo, ledgeMin: okL ? nL : c.ledgeMin, nakedPoc: Boolean(v.nakedPoc), nakedVa: Boolean(v.nakedVa), dates: String(v.dates ?? ''), datesCombine: Boolean(v.datesCombine), nakedMax: okN ? nN : c.nakedMax, ib: Boolean(v.ib), ibPeriods: okI ? nI : c.ibPeriods });
     if (parseClock(wf) === null || parseClock(wt) === null) toast('TPO custom window must be HH:MM – HH:MM: ' + c.windowFrom + '–' + c.windowTo + ' kept', 'warn', doc);
     if (!okL || !okN || !okI) toast('TPO ledge (' + TPO_MIN_LEDGE + '–' + TPO_MAX_LEDGE + '), naked windows (1–' + TPO_MAX_NAKED + ') and IB periods (1–' + TPO_MAX_IB_PERIODS + ') must be whole numbers in range: the previous value is kept', 'warn', doc);
     apply({ tpo: read.settings, ...(profiles !== chart.config.profiles ? { profiles } : {}) });
@@ -743,6 +816,48 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     apply({ sessionMode: 'custom', sessionWindow: read.window });
   }
   for (const p of [...tpoRead.problems, ...fpRead.problems, ...resetRead.problems]) toast(p, 'warn', doc);
+  /** A profile column's own settings (F19.02; docs/CHART.md#workspace-objects): value-area share and numbers. */
+  async function columnDialog(k: number) {
+    const col = chart.config.profiles[k]; if (!col) return; const cs = readColumnSettings(col.settings);
+    const f = form([{ key: 'vaPercent', label: 'Value area (% of volume; session and visible columns)', type: 'number', min: 50, max: 95, step: 1 },
+      { key: 'numbers', label: 'Volume numbers in the rows', type: 'select', options: [['auto', 'When rows are 11 px or taller'], ['on', 'Always (rows of 7 px or taller)'], ['off', 'Never']] }], { vaPercent: cs.vaPercent ?? 70, numbers: cs.numbers ?? 'auto' }, doc);
+    if (await dialog('Column: ' + col.column, f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
+    const v = f.get(), next = readColumnSettings({ vaPercent: Number(v.vaPercent), numbers: v.numbers });
+    if (Number(v.vaPercent) !== next.vaPercent) toast('Value area must be a whole percent 50–95: 70 used', 'warn', doc);
+    apply({ profiles: chart.config.profiles.map((p, i) => i === k ? { ...p, settings: next } : p) });
+  }
+  /** Series colours per element (F06.05) and footprint colours per cell part (F09.02); empty = the theme's. */
+  async function colorsDialog() {
+    const c = chart.config, sc = c.seriesColors || {}, fc = c.footprint.colors || {};
+    const SERIES: [string, string][] = [['up', 'Candle / bar up'], ['down', 'Candle / bar down'], ['wickUp', 'Wick up'], ['wickDown', 'Wick down'], ['neutral', 'No aggressor sides (colour by delta)'], ['line', 'Line series']];
+    const f = form([...SERIES.map(([k, l]) => ({ key: 's_' + k, label: 'Series: ' + l, type: 'color' as const })), ...SERIES.map(([k]) => ({ key: 'sx_' + k, label: 'Series: ' + k + ' — use the theme\'s', type: 'toggle' as const })),
+      ...FOOTPRINT_COLOR_PARTS.map(([k, l]) => ({ key: 'f_' + k, label: 'Footprint: ' + l, type: 'color' as const })), ...FOOTPRINT_COLOR_PARTS.map(([k]) => ({ key: 'fx_' + k, label: 'Footprint: ' + k + ' — use the theme\'s', type: 'toggle' as const }))],
+      { ...Object.fromEntries(SERIES.map(([k]) => ['s_' + k, (sc as any)[k] || '#888888'])), ...Object.fromEntries(SERIES.map(([k]) => ['sx_' + k, !(sc as any)[k]])),
+        ...Object.fromEntries(FOOTPRINT_COLOR_PARTS.map(([k]) => ['f_' + k, (fc as any)[k] || '#888888'])), ...Object.fromEntries(FOOTPRINT_COLOR_PARTS.map(([k]) => ['fx_' + k, !(fc as any)[k]])) }, doc);
+    if (await dialog('Series and footprint colours', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
+    const v = f.get(), series: any = {}, fpc: any = {};
+    for (const [k] of SERIES) if (!v['sx_' + k]) series[k] = v['s_' + k];
+    for (const [k] of FOOTPRINT_COLOR_PARTS) if (!v['fx_' + k]) fpc[k] = v['f_' + k];
+    const read = readFootprintSettings({ ...c.footprint, colors: fpc }); for (const p of read.problems) toast(p, 'warn', doc);
+    apply({ seriesColors: Object.keys(series).length ? series : undefined, footprint: read.settings });
+  }
+  /** Named drawing styles (F07.02, docs/CHART.md#drawings "Styles"): values, defaults per type; rename, delete, set a default, new from values. */
+  async function stylesDialog() {
+    const body = h('div', { class: 'study-list', doc });
+    const render = () => {
+      const list = styleList();
+      body.replaceChildren(...(list.length ? list.map(st => h('div', { class: 'form-row', doc },
+        h('span', { doc, style: { display: 'inline-block', width: '14px', height: '10px', background: st.body.color, marginRight: '6px' } }),
+        h('span', { doc }, st.name + ' · width ' + st.body.width + (st.body.dash ? ' · dash ' + st.body.dash : '') + (st.body.fill != null ? ' · fill ' + st.body.fill : '') + (st.body.textSize ? ' · text ' + st.body.textSize + ' px' : '') + (st.body.extend ? ' · extended' : '') + (st.defaultFor.length ? ' · default for ' + st.defaultFor.join(', ') : '')),
+        h('button', { class: 'btn small outline', doc, onclick: () => { const n = prompt('New name for "' + st.name + '"', st.name); if (n == null) return; const r = renameStyle(st.name, n); if ('error' in r) toast(r.error, 'warn', doc); render(); } }, 'Rename'),
+        h('button', { class: 'btn small outline', doc, onclick: () => { const t = (prompt('Default style for which drawing type? (' + TOOLS.map(x => x[0]).filter(x => !['cursor', 'zoom', 'avwap', 'vpick'].includes(x)).join(', ') + ')', '') || '').trim(); if (!t) return; if (!TOOLS.some(x => x[0] === t) || ['cursor', 'zoom', 'avwap', 'vpick'].includes(t)) { toast('Not a drawing type: ' + t, 'warn', doc); return; } setDefaultStyle(t as DrawingType, st.name); render(); } }, 'Default for…'),
+        h('button', { class: 'btn small warn', doc, onclick: () => { if (!confirm('Delete style "' + st.name + '"? Drawings keep their own colours.')) return; const cleared = deleteStyle(st.name); if (cleared.length) toast('New ' + cleared.join(', ') + ' drawings use the theme\'s style again', 'info', doc); render(); } }, 'Delete')))
+        : [h('p', { class: 'form-hint', doc }, 'No saved styles: save one from a drawing\'s dialog (Save these values as style).')]),
+        h('p', { class: 'form-hint', doc }, 'A style is copied onto a drawing when applied: renaming or deleting it never changes existing drawings.'));
+    };
+    render();
+    await dialog('Drawing styles', body, [{ id: 'close', label: 'Close', kind: 'primary' }], doc);
+  }
   /** A profile column's or lower pane's own menu (F19.02). */
   function partMenu(detail: { column: number | null; pane: number | null }): MenuItem[] {
     const c = chart.config;
@@ -751,6 +866,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       return [{ label: 'Column: ' + col.column + ' (' + col.width + ' px)', disabled: true },
         { label: 'Move left', disabled: k === 0, action: () => chart.moveColumn(k, -1) }, { label: 'Move right', disabled: k === c.profiles.length - 1, action: () => chart.moveColumn(k, 1) },
         { label: 'Width…', action: () => { const v = Number(prompt('Column width in pixels (40–400)', String(col.width))); if (Number.isFinite(v) && v > 0) chart.setColumnWidth(k, v); } },
+        ...(['session', 'visible', 'delta'].includes(col.column) ? [{ label: 'Column settings…', action: () => void columnDialog(k) }] : []),
         { label: 'Remove column', action: () => chart.removeColumn(k) }, { separator: true }];
     }
     if (detail.pane !== null && c.panes[detail.pane]) {
@@ -922,6 +1038,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       } },
       { separator: true },
       { label: 'Drawing list…', disabled: !chart.config.drawings.length, action: () => void drawingList() },
+      { label: 'Drawing styles…', action: () => void stylesDialog() },
       { label: 'Delete all drawings on this instrument', disabled: !chart.config.drawings.length, action: () => { if (confirm('Delete all drawings on this instrument?')) chart.editDrawings([]); } },
     ];
   }
@@ -992,3 +1109,4 @@ function ymd(sec: number) { return new Date(sec * 1000).toISOString().slice(0, 1
 
 /** Ask once for system-notification permission (used when alerts fire while the desk is in the background). */
 export function ensureNotify() { try { if ('Notification' in window && Notification.permission === 'default') void Notification.requestPermission(); } catch { /* unsupported */ } }
+function shiftYmd(date: string, days: number) { const [y, m, d] = date.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10); }

@@ -32,6 +32,32 @@ export function defaultStyleFor(type: DrawingType): DrawingStyle | null {
   const items = loadLibrary('drawingStyles').lib.items, name = items['default:' + type]?.body?.style, st = name ? items[name]?.body : null;
   return st ? { name, ...st } : null;
 }
+// ---- style manager (F07.02 residual: beyond the drawing dialog; docs/CHART.md#drawings "Styles") ----------------------
+/** Every named style with its values and the drawing types it is the default for. */
+export function styleList(): { name: string; body: StyleBody; defaultFor: DrawingType[] }[] {
+  const items = loadLibrary('drawingStyles').lib.items, defaults = Object.entries(items).filter(([k]) => k.startsWith('default:'));
+  return styleNames().map(name => ({ name, body: styleOf(items[name]?.body), defaultFor: defaults.filter(([, v]) => v?.body?.style === name).map(([k]) => k.slice(8) as DrawingType).sort() }));
+}
+/** Rename a style; the types that used it as their default follow it. Drawings keep the name they were given (their values are copies). */
+export function renameStyle(from: string, to: string): { ok: true } | { error: string } {
+  const name = to.trim(), { lib } = loadLibrary('drawingStyles');
+  if (!lib.items[from] || from.startsWith('default:')) return { error: 'no style named "' + from + '"' };
+  if (!name) return { error: 'a style needs a name' };
+  if (name.startsWith('default:')) return { error: 'style names cannot start with "default:"' };
+  if (name !== from && lib.items[name]) return { error: 'a style named "' + name + '" exists already' };
+  if (name === from) return { ok: true };
+  lib.items[name] = lib.items[from]; delete lib.items[from];
+  for (const [k, v] of Object.entries(lib.items)) if (k.startsWith('default:') && (v as any)?.body?.style === from) (v as any).body = { style: name };
+  saveLibrary('drawingStyles', lib); return { ok: true };
+}
+/** Delete a style; types that used it as their default go back to the theme's (returned). Drawings keep their copied values. */
+export function deleteStyle(name: string): DrawingType[] {
+  const { lib } = loadLibrary('drawingStyles'), cleared: DrawingType[] = [];
+  if (name.startsWith('default:')) return cleared;
+  delete lib.items[name];
+  for (const [k, v] of Object.entries(lib.items)) if (k.startsWith('default:') && (v as any)?.body?.style === name) { delete lib.items[k]; cleared.push(k.slice(8) as DrawingType); }
+  saveLibrary('drawingStyles', lib); return cleared.sort();
+}
 /** A drawing with a named style's values copied onto it (later changes to the style do not change it). */
 export function withStyle(d: Drawing, name: string): Drawing {
   const st = loadLibrary('drawingStyles').lib.items[name]?.body; if (!st) return d;

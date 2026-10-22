@@ -12,7 +12,9 @@ export type { FootprintMode };
 
 export type ChartStyle = 'candles' | 'footprint' | 'bars' | 'line' | 'heatmap' | 'body' | 'hidden';
 export type PaneStudy = 'volume' | 'delta' | 'cvd' | 'cvdh' | 'trades' | 'deltaPct' | 'speed' | 'spread' | 'liqflow' | `study:${string}` | `opt:${string}`;
-export type ProfileColumn = 'session' | 'visible' | 'delta' | 'book' | 'tpo' | 'htf' | 'gex' | 'layouts';
+export type ProfileColumn = 'session' | 'visible' | 'delta' | 'book' | 'tpo' | 'htf' | 'gex' | 'layouts' | 'hedging';
+/** Per-column settings (F19.02; docs/CHART.md#workspace-objects): value-area share and numbers for the session / visible / delta columns. Absent = the defaults. */
+export type ColumnSettings = { vaPercent?: number; numbers?: 'auto' | 'on' | 'off' };
 export type DrawingType = 'hline' | 'hray' | 'trend' | 'ray' | 'vline' | 'rect' | 'fib' | 'text' | 'measure' | 'vprange' | 'channel' | 'fibext' | 'fan' | 'rr';
 
 export type Drawing = {
@@ -50,7 +52,7 @@ export type ChartConfig = {
   alertLines: boolean;
   studies: StudyConfig[];
   panes: { study: PaneStudy; height: number }[];
-  profiles: { column: ProfileColumn; width: number }[];
+  profiles: { column: ProfileColumn; width: number; settings?: ColumnSettings }[];
   /** TPO column: period length (minutes from the session open), letters or blocks, observed or range-filled prices (../tpo.ts). */
   tpo: TpoSettings;
   /** Statistics grid rows (docs/STUDIES.md#bar-statistics); cotFrom: the Close Of Trade anchor (first or last print at the high / low). */
@@ -83,7 +85,18 @@ export type ChartConfig = {
   periodDays: number;
   /** Bar details (values, source, quality, studies, execution) in a hover box over the plot (docs/CHART.md#inspection). */
   hoverDetail: boolean;
+  /** Series colours chosen per element (F06.05; '' or absent = the theme's): candle bodies, wicks, no-side bars and the line. */
+  seriesColors?: SeriesColors;
+  /** E28 TD GEX Heatmap drawn over the price plot (docs/CHART.md#options-on-chart): off by default. */
+  gexHeat?: { enabled: boolean; opacity: number };
+  /** Day / week / month charts of futures: a continuous series of the product (docs/SESSIONS.md; core/roll.mjs buildContinuous) instead of the contract's own history. */
+  continuous?: 'off' | 'unadjusted' | 'back' | 'ratio';
+  /** US stocks / ETFs: the user's corporate-actions table applied to the history bars (docs/SESSIONS.md#corporate-actions). */
+  corporate?: 'off' | 'splits' | 'splitsDividends';
+  /** TD Regime strip also without the heatmap (docs/HEATMAP.md#regime; the heatmap's own "TD Regime strip" setting turns it off). */
+  regimeAlways?: boolean;
 };
+export type SeriesColors = { up?: string; down?: string; wickUp?: string; wickDown?: string; neutral?: string; line?: string };
 
 /**
  * Move the shown drawings to their instrument's slot and take out the next instrument's.

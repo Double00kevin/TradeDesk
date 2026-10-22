@@ -94,7 +94,7 @@ export type TpoLayout = 'combined' | 'split' | 'both';
 /** Whole trading session (ETH, from the session open), regular hours only (RTH, from the RTH open) or a custom daily window. */
 export type TpoSession = 'eth' | 'rth' | 'custom';
 /** Which sessions the profile covers (rules in the header). */
-export type TpoScope = 'current' | 'previous' | 'multiple' | 'composite' | 'custom';
+export type TpoScope = 'current' | 'previous' | 'multiple' | 'composite' | 'custom' | 'dates';
 export const TPO_MIN_SESSIONS = 2, TPO_MAX_SESSIONS = 20, TPO_MAX_PIECES = 30;
 /** Composite / custom profiles: a TPO key is session index × TPO_KEY_BASE + period index (tpoKeyInfo decodes it). */
 export const TPO_KEY_BASE = 100000;
@@ -109,12 +109,16 @@ export type TpoSettings = { version: number; periodMinutes: number; display: Tpo
   session: TpoSession;
   /** Profile scope; the number of sessions for multiple / composite (2–20); the custom range (exchange time, YYYY-MM-DD HH:MM). */
   scope: TpoScope; sessions: number; customFrom: string; customTo: string;
+  /** Scope 'dates' (chart residuals batch): chosen trading dates (YYYY-MM-DD, comma-separated; at most TPO_MAX_SESSIONS), each side by side or combined. Absent: none. */
+  dates?: string; datesCombine?: boolean;
   /** Mark single prints, tails and poor highs / lows (tpoLevels), and the shortest run of single prints marked (prices). */
   levels: boolean; singleMin: number;
   /** Custom daily window (session 'custom'): from / to as HH:MM exchange time (tpoCustomWindow). */
   windowFrom: string; windowTo: string;
   /** Shortest ledge (prices, tpoLevels); naked TPO POCs of the earlier windows checked (tpoNakedPocs); IB on the TPO over the first IB periods (tpoIb). */
-  ledgeMin: number; nakedPoc: boolean; nakedMax: number; ib: boolean; ibPeriods: number };
+  ledgeMin: number; nakedPoc: boolean; nakedMax: number; ib: boolean; ibPeriods: number;
+  /** Also naked TPO VAH / VAL of the same windows (their TPO value area at vaPercent; absent: off — older saved charts unchanged). */
+  nakedVa?: boolean };
 export const TPO_MIN_LEDGE = 2, TPO_MAX_LEDGE = 20, TPO_MAX_NAKED = 20, TPO_MAX_IB_PERIODS = 8;
 export const defaultTpoSettings = (): TpoSettings => ({ version: TPO_VERSION, periodMinutes: 30, display: 'letters', source: 'observed', vaPercent: 70, vaShow: 'column', layout: 'combined', session: 'eth', scope: 'current', sessions: 3, customFrom: '', customTo: '', levels: false, singleMin: 2,
   windowFrom: '08:30', windowTo: '11:30', ledgeMin: 3, nakedPoc: false, nakedMax: 5, ib: false, ibPeriods: 2 });
@@ -137,7 +141,7 @@ export function readTpoSettings(x: any): { settings: TpoSettings; problems: stri
   for (const k of ['windowFrom', 'windowTo'] as const) if (x[k] !== undefined) { const v = String(x[k]).trim(); if (parseClock(v) !== null) s[k] = v; else problems.push('TPO custom window ' + (k === 'windowFrom' ? 'start' : 'end') + ' ' + JSON.stringify(v) + ' is not a time of day (HH:MM): ' + s[k] + ' used'); }
   if (s.session === 'custom' && parseClock(s.windowFrom) === parseClock(s.windowTo)) { problems.push('TPO custom window ' + s.windowFrom + '–' + s.windowTo + ' is empty (start = end; use ETH for a whole session): ETH used'); s.session = 'eth'; }
   // Profile scope (added later: absent in older saved charts → the current session, silently).
-  if (['current', 'previous', 'multiple', 'composite', 'custom'].includes(x.scope)) s.scope = x.scope; else if (x.scope !== undefined) problems.push('unknown TPO profile scope ' + JSON.stringify(x.scope) + ': current session used');
+  if (['current', 'previous', 'multiple', 'composite', 'custom', 'dates'].includes(x.scope)) s.scope = x.scope; else if (x.scope !== undefined) problems.push('unknown TPO profile scope ' + JSON.stringify(x.scope) + ': current session used');
   if (x.sessions !== undefined) { const n = Number(x.sessions); if (Number.isInteger(n) && n >= TPO_MIN_SESSIONS && n <= TPO_MAX_SESSIONS) s.sessions = n; else problems.push('TPO sessions must be a whole number ' + TPO_MIN_SESSIONS + '–' + TPO_MAX_SESSIONS + ': 3 used'); }
   for (const k of ['customFrom', 'customTo'] as const) if (x[k] !== undefined) {
     const v = String(x[k]).trim(), ok = v === '' || !parseAnchor(v, undefined).error;
@@ -150,7 +154,22 @@ export function readTpoSettings(x: any): { settings: TpoSettings; problems: stri
   const int = (k: 'ledgeMin' | 'nakedMax' | 'ibPeriods', lo: number, hi: number, what: string) => { if (x[k] === undefined) return; const n = Number(x[k]); if (Number.isInteger(n) && n >= lo && n <= hi) s[k] = n; else problems.push('TPO ' + what + ' must be a whole number ' + lo + '–' + hi + ': ' + s[k] + ' used'); };
   int('ledgeMin', TPO_MIN_LEDGE, TPO_MAX_LEDGE, 'shortest ledge'); int('nakedMax', 1, TPO_MAX_NAKED, 'windows checked for naked POCs'); int('ibPeriods', 1, TPO_MAX_IB_PERIODS, 'IB periods');
   for (const k of ['nakedPoc', 'ib'] as const) if (x[k] !== undefined) { if (typeof x[k] === 'boolean') s[k] = x[k]; else problems.push('TPO ' + (k === 'ib' ? 'initial balance' : 'naked POCs') + ' setting must be on or off: off used'); }
+  if (x.dates !== undefined) { if (typeof x.dates === 'string') { const r = parseTpoDates(x.dates); s.dates = r.dates.join(', '); problems.push(...r.problems); } else problems.push('TPO dates must be text: cleared'); }
+  if (x.datesCombine !== undefined) { if (typeof x.datesCombine === 'boolean') s.datesCombine = x.datesCombine; else problems.push('TPO dates combined must be on or off: off used'); }
+  if (x.nakedVa !== undefined) { if (typeof x.nakedVa === 'boolean') s.nakedVa = x.nakedVa; else problems.push('TPO naked value-area highs / lows must be on or off: off used'); }
   return { settings: s, problems };
+}
+/** Trading dates typed as YYYY-MM-DD (comma, semicolon or space separated; real calendar dates; at most TPO_MAX_SESSIONS, sorted, unique). */
+export function parseTpoDates(text: string): { dates: string[]; problems: string[] } {
+  const out = new Set<string>(), problems: string[] = [];
+  for (const d of String(text).split(/[\s,;]+/).filter(Boolean)) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d), ok = m && new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).toISOString().slice(0, 10) === d;
+    if (!ok) { problems.push('TPO date ' + JSON.stringify(d) + ' is not a date (YYYY-MM-DD): left out'); continue; }
+    out.add(d);
+  }
+  const dates = [...out].sort();
+  if (dates.length > TPO_MAX_SESSIONS) { problems.push('more than ' + TPO_MAX_SESSIONS + ' TPO dates: the newest ' + TPO_MAX_SESSIONS + ' are used'); return { dates: dates.slice(-TPO_MAX_SESSIONS), problems }; }
+  return { dates, problems };
 }
 /** A time of day "HH:MM" (00:00–23:59) → minutes after midnight; null when it is not one. */
 export function parseClock(text: string): number | null {
@@ -447,6 +466,8 @@ export function tpoSessionProfile(bars: Bar[], o: Omit<TpoOptions, 'anchorUs' | 
 export type TpoUnit = { result: TpoResult; window: TpoWindow; label: string };
 export type TpoScoped = {
   scope: TpoScope;
+  /** scope 'multiple' scrolled back: how many windows back from the newest the shown ones end (absent: 0). */
+  offset?: number;
   /** The profile every value uses: the one profile, or (multiple) the newest session's. */
   result: TpoResult; window: TpoWindow;
   /** The profiles drawn: one, or (multiple) each session's, oldest first. */
@@ -473,7 +494,9 @@ export function tpoCombine(units: TpoUnit[], header: string): TpoResult {
   const base = units[0]?.result;
   return { periodUs: base?.periodUs ?? 0, anchorUs: base?.anchorUs ?? 0, source: base?.source ?? 'observed', periods, rows, ...tpoShape(rows), skipped, notes, keys: { sessions: units.map(u => ({ anchorUs: u.result.anchorUs, label: u.label })) } };
 }
-type ScopeOptions = Parameters<typeof tpoSessionProfile>[1] & { scope?: TpoScope; sessions?: number; customFrom?: string; customTo?: string; dateLabel?: (us: number) => string };
+type ScopeOptions = Parameters<typeof tpoSessionProfile>[1] & { scope?: TpoScope; sessions?: number; customFrom?: string; customTo?: string; dateLabel?: (us: number) => string;
+  /** scope 'dates': the chosen trading dates and whether they are combined; scope 'multiple': windows scrolled back from the newest (view state). */
+  dates?: string; datesCombine?: boolean; offset?: number };
 type WinRef = { startUs: number; endUs: number | null; date?: string; notes?: string[] };
 /**
  * The session windows every scope (and the naked TPO POCs) are built from (rules in the header): the current profile, the
@@ -481,7 +504,7 @@ type WinRef = { startUs: number; endUs: number | null; date?: string; notes?: st
  */
 function tpoWindows(bars: Bar[], o: ScopeOptions) {
   const cur = tpoSessionProfile(bars, o); if (!cur) return null;
-  const { scope: _s, sessions: _n, customFrom: _f, customTo: _t, dateLabel, session, exchange, sessionOpenUs, windowFrom, windowTo, ...rest } = o;
+  const { scope: _s, sessions: _n, customFrom: _f, customTo: _t, dates: _d, datesCombine: _c, offset: _o, dateLabel, session, exchange, sessionOpenUs, windowFrom, windowTo, ...rest } = o;
   const clock = rest.clock || ((us: number) => new Date(us / 1000).toISOString().slice(11, 16));
   const day = dateLabel || ((us: number) => tradingDate(exchange, Math.floor(us / 1000)));
   const lf = { us: cur.window.loadedFromUs, from: cur.window.loadedFrom };
@@ -522,11 +545,33 @@ export function tpoScopeProfile(bars: Bar[], o: ScopeOptions): TpoScoped | null 
   if (scope === 'multiple' || scope === 'composite') {
     const n = Math.min(TPO_MAX_SESSIONS, Math.max(TPO_MIN_SESSIONS, nSessions ?? 3));
     // The newest is the current profile itself (identical to the current scope); then the earlier windows.
-    const units: TpoUnit[] = [{ result: cur.result, window: cur.window, label: labelOf(w0) }];
-    let w = w0; for (let i = 1; i < n; i++) { w = before(w); units.unshift(unit(w)); }
-    if (scope === 'multiple') return { scope, result: cur.result, window: cur.window, units };
+    // Side by side, scrolled back (F09.06 residual): the N windows ending `offset` windows before the newest — never before
+    // the loaded data (the offset stops at the oldest window that still has data); the values stay the newest shown's.
+    let w = w0, off = 0;
+    if (scope === 'multiple') for (const want = Math.max(0, Math.floor(o.offset ?? 0)); off < want; off++) { const p = before(w); if ((p.endUs ?? Infinity) <= lf.us) break; w = p; }
+    const units: TpoUnit[] = [off ? unit(w) : { result: cur.result, window: cur.window, label: labelOf(w0) }];
+    for (let i = 1; i < n; i++) { w = before(w); units.unshift(unit(w)); }
+    if (scope === 'multiple') return off ? { scope, result: units[units.length - 1].result, window: units[units.length - 1].window, units, offset: off } : { scope, result: cur.result, window: cur.window, units };
     const result = tpoCombine(units, 'composite of ' + n + ' ' + (spec ? spec.plural : 'sessions') + ' (' + units[0].label + ' – ' + units[n - 1].label + '): a TPO is one period of one session; letters restart in each session');
     const window = { ...cur.window, startUs: units[0].window.startUs, previousDay: false };
+    return { scope, result, window, units: [{ result, window, label: '' }] };
+  }
+  // Chosen trading dates (F09.06 residual): the windows whose trading date is chosen, walked back from the current one to the
+  // earliest chosen date or the start of the loaded data; each computed like the current one; side by side or combined.
+  if (scope === 'dates') {
+    const { dates, problems } = parseTpoDates(o.dates ?? ''), want = new Set(dates), found: TpoUnit[] = [];
+    if (!dates.length) { cur.result.notes.unshift({ level: 'warn', text: 'no TPO dates chosen (TPO settings: dates, e.g. 2026-10-06, 2026-10-08): the current ' + scopeName + ' is shown' }); return { scope: 'current', result: cur.result, window: cur.window, units: [{ result: cur.result, window: cur.window, label: '' }] }; }
+    let w = w0, guard = 0;
+    if (want.has(labelOf(w0))) found.push({ result: cur.result, window: cur.window, label: labelOf(w0) });
+    while (guard++ < 400) { w = before(w); const d = labelOf(w); if ((w.endUs ?? Infinity) <= lf.us || d < dates[0]) break; if (want.has(d)) found.unshift(unit(w)); }
+    const missing = dates.filter(d => !found.some(u => u.label === d));
+    const head = 'chosen dates ' + dates.join(', ') + ': ' + found.length + ' ' + (spec ? spec.pieces : 'session(s)') + (missing.length ? ' — not in the loaded data or no ' + scopeName + ' that day: ' + missing.join(', ') : '');
+    if (!found.length) { cur.result.notes.unshift({ level: 'warn', text: head + ': the current one is shown' }); return { scope: 'current', result: cur.result, window: cur.window, units: [{ result: cur.result, window: cur.window, label: '' }] }; }
+    for (const p of problems) found[found.length - 1].result.notes.unshift({ level: 'warn', text: p });
+    if (!o.datesCombine) { found[found.length - 1].result.notes.unshift({ level: missing.length ? 'warn' : 'info', text: head }); const last = found[found.length - 1]; return { scope, result: last.result, window: last.window, units: found }; }
+    const result = found.length === 1 ? found[0].result : tpoCombine(found, head + '; combined: a TPO is one period of one session; letters restart in each session');
+    if (found.length === 1) result.notes.unshift({ level: missing.length ? 'warn' : 'info', text: head });
+    const window: TpoWindow = { ...found[found.length - 1].window, startUs: found[0].window.startUs, previousDay: false };
     return { scope, result, window, units: [{ result, window, label: '' }] };
   }
   // Custom range [from, to) in exchange time, split into the session windows it overlaps (newest first, at most TPO_MAX_PIECES).
@@ -549,13 +594,13 @@ export function tpoScopeProfile(bars: Bar[], o: ScopeOptions): TpoScoped | null 
   return { scope, result, window, units: [{ result, window, label: '' }] };
 }
 
-export type TpoNaked = { label: string; tick: number; endUs: number; touchedAt: number | null; byRange: boolean; partial: boolean };
+export type TpoNaked = { label: string; tick: number; endUs: number; touchedAt: number | null; byRange: boolean; partial: boolean; /** absent: the POC (older callers); 'vah' / 'val' with the nakedVa option. */ kind?: 'poc' | 'vah' | 'val' };
 /**
  * Naked TPO POCs (rules in docs/STUDIES.md "Naked TPO POCs"): the TPO POC of each of the newest n complete windows of the
  * session filter (the current one only once complete, then the earlier ones as the previous scope computes them) until the
  * first trade at that price at or after the window's end (levels.ts firstTouch). Newest first.
  */
-export function tpoNakedPocs(bars: Bar[], o: ScopeOptions & { max?: number }): { levels: TpoNaked[]; notes: TpoNote[] } {
+export function tpoNakedPocs(bars: Bar[], o: ScopeOptions & { max?: number; /** also the windows' TPO VAH / VAL at this value-area share (percent) */ vaPercent?: number | null }): { levels: TpoNaked[]; notes: TpoNote[] } {
   const k = tpoWindows(bars, o), levels: TpoNaked[] = [], notes: TpoNote[] = []; if (!k) return { levels, notes };
   const n = Math.max(1, Math.min(TPO_MAX_NAKED, o.max ?? 5)), list: TpoUnit[] = [];
   if (k.cur.window.complete && k.cur.window.endUs !== null) list.push({ ...k.cur, label: k.labelOf({ startUs: k.cur.window.startUs, date: k.cur.window.date }) });
@@ -569,6 +614,13 @@ export function tpoNakedPocs(bars: Bar[], o: ScopeOptions & { max?: number }): {
     const t = firstTouch(bars, r.poc, Math.max(0, lowerStart(bars, end) - 1), timeBoundary(end), o.tape);
     unknown += t.unknown; if (t.byRange) byRange++;
     levels.push({ label: u.label, tick: r.poc, endUs: end, touchedAt: t.at, byRange: t.byRange, partial: r.notes.some(x => x.level === 'warn') });
+    // Naked TPO VAH / VAL (F09.05 residual): the same window's TPO value area (tpoValueArea) and the same touch rule from its end.
+    const va = o.vaPercent ? tpoValueArea(r, o.vaPercent) : null;
+    if (va) for (const [kind, tick] of [['vah', va.vah], ['val', va.val]] as ['vah' | 'val', number][]) {
+      const q = firstTouch(bars, tick, Math.max(0, lowerStart(bars, end) - 1), timeBoundary(end), o.tape);
+      unknown += q.unknown; if (q.byRange) byRange++;
+      levels.push({ label: u.label, tick, endUs: end, touchedAt: q.at, byRange: q.byRange, partial: r.notes.some(x => x.level === 'warn'), kind });
+    }
   }
   if (empty.length) notes.push({ level: 'info', text: 'naked TPO POCs: no TPO in ' + empty.join(', ') + ' (no bar there): skipped' });
   if (list.length < n) notes.push({ level: 'info', text: 'naked TPO POCs: only ' + list.length + ' of ' + n + ' window(s) checked — the loaded data does not reach earlier ones (load more history days)' });
