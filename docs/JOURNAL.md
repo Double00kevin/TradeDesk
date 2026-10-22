@@ -165,3 +165,146 @@ rate both days are missing and the USD total is 0 with two days listed missing.
 
 **D — time zones:** 2026-10-12 09:30 Chicago = 14:30 UTC; 2026-03-08 02:30 Chicago does not exist; 2026-11-01 01:30
 Chicago = 06:30 UTC (earlier) or 07:30 UTC (later); 2026-10-25 02:30 Berlin = 00:30 or 01:30 UTC.
+
+<a id="hypothetical"></a>
+# Hypothetical scenarios and backtest book (step 9b, F16.04, October 21, 2026)
+
+Written before the code. Code: `src/core/hypothetical.mjs` (shared by the panel and the store: scenario arithmetic,
+backtest-export reading), `src/desk/journal.ts` (trade what-ifs, comparison), `src/desk/panels/journal-panel.ts`,
+`server/desk/journal-store.mjs`. Tests: `tests/desk-journal-step9b.test.mjs` (worked examples E–G below).
+
+**Everything here is hypothetical** and labelled so on every screen, saved record and export. Scenarios and imported
+backtest books are saved in `journal.json` under `scenarios` and `backtests`, apart from `executions`. They never enter
+round trips, the ledger, day results, unrealized, exposure, drawdown, the statistics, USD totals or the trades/days CSV.
+Nothing is an order: there are no order limits, liquidation, copying or account changes.
+
+<a id="scenario"></a>
+## Reward/risk scenario
+
+Inputs: entry *E*, stop *S*, target *T* (prices), quantity *Q* (> 0, default 1), fee per contract per side *F* (≥ 0;
+blank = not included, figures are then **before commissions**), multiplier *M* and currency (journal instrument table →
+desk product table; unknown → points and ticks only, money "—"), tick size when known.
+
+- Side: long when *T* > *E*, short when *T* < *E*; *T* = *E* is refused; the stop must be on the other side of the entry
+  (the same rule as the chart's reward/risk drawing, `rewardRisk` in `src/desk/chart/drawings.ts`).
+- Per unit: risk = |*E* − *S*| points, reward = |*T* − *E*| points; ticks = points ÷ tick size; R:R = reward ÷ risk.
+- Money: risk value = risk × *M* × *Q* + 2 × *F* × *Q*; reward value = reward × *M* × *Q* − 2 × *F* × *Q* (commissions make
+  the loss larger and the win smaller). Net R:R = reward value ÷ risk value. Break-even win rate = risk value ÷ (risk
+  value + reward value); when the reward value is ≤ 0 the scenario never breaks even (shown as such, no number).
+- **What-if**: the dialog keeps the base scenario and recomputes each edit of *Q*, *S*, *T* or *F* by the same rule.
+- **From the chart's drawing**: "Copy selected drawing" on a reward/risk drawing (or a drawings file) — points 1/2/3 are
+  entry/stop/target at the file's prices; symbol and tick size come from the file. A copy holding several reward/risk
+  drawings lists them to choose from; one without a target (2 points) is refused.
+- A scenario can be saved (name, inputs, source) and deleted with confirmation; saved scenarios are recomputed on
+  display from their inputs.
+
+<a id="what-if"></a>
+## What-if on a journal trade
+
+Base: one real round trip (flat to flat). The hypothetical trade simplifies it to a single entry at the trade's average
+entry price *A*ₑ and a single exit, same direction, quantity *Q′* (default: the contracts it traded per side,
+`traded`). The real trade is always shown beside it, unchanged.
+
+- Commission: the trade's commission × *Q′* ÷ traded (its rate per contract); unknown → before commissions.
+- No stop/target: exit at the trade's average exit *A*ₓ. With *Q′* = traded the result equals the real result exactly.
+- New stop *S′* and/or target *T′* (long: *S′* < *A*ₑ < *T′*; short mirrored; else refused). The price path from the entry
+  time to the exit time decides:
+  - Path sources, first available: (1) the prints of an open Rithmic or Schwab market, or a replay, of the same symbol
+    whose trade tape covers the whole trade (exact, print by print; cancelled prints ignored; simulated markets and
+    replays of simulated recordings never);
+    (2) the lowest and highest price while the trade was open, entered by the user (one range, order unknown; it must
+    include the entry and exit prices); (3) none → the
+    stop/target outcome is **unknown** (the size what-if still shows).
+  - Long: the stop is hit by a price ≤ *S′*, the target by a price ≥ *T′* (short: ≥ *S′*, ≤ *T′*). The first hit decides
+    and exits exactly at *S′* or *T′* (no slippage — a real stop can fill worse; stated).
+  - A user-entered range reaching both: order unknown → the result is a range [stop outcome, target outcome], never one
+    number. Reaching only one: that outcome.
+  - Neither before the exit time: exit at *A*ₓ.
+- Result = (exit − *A*ₑ) × direction × *Q′* × *M* − commission′. With a stop: risk value = |*A*ₑ − *S′*| × *M* × *Q′* +
+  commission′ and R multiple = result ÷ risk value.
+
+<a id="backtest-import"></a>
+## Backtest book (Pattern Builder export import)
+
+Reads the Pattern Builder **Export report (JSON)** ([BACKTEST](BACKTEST.md#result-export-journal-import-format-step-9b--f1604)).
+
+- `format` "tradedesk.backtest-result" with `formatVersion` 1 → read. A higher `formatVersion` → refused ("newer than
+  this desk reads"); the format with a missing or non-whole version → refused. No `format` and `kind` "TradeDesk pattern
+  report" → the report exported before step 7a (**version 0**): imported with its no-cost results; costed results "not
+  in file". Anything else (the hits CSV, other JSON, unreadable text) → refused with the reason. A version-1 file saying
+  `hypothetical: false` → refused (inconsistent).
+- Each hit becomes one hypothetical trade: signal time (UTC), sample, entry and exit prices, no-cost ticks and no-cost
+  value per contract, and the costed part (status, reason, quantity, filled, entry/exit fill, net ticks, fees, value).
+  A hit with an unreadable time or price is listed as a problem with its index and not imported; imported + problems =
+  hits.
+- Money is in the book's `instrument.currency`. No currency, or a value of null, → that amount is withheld (counted,
+  never 0). Different currencies are never added.
+- Partial fills (cost model): the costed value is for the filled quantity, as exported; counted as partial and shown
+  as filled/quantity. Not filled → no costed trade (counted). Unknown → left out (counted).
+- **Duplicates**: a book's identity is the SHA-256 of its content (rule id, revision and definition, market, symbol, bars,
+  settings, instrument and hits; not `generatedAt` or the run time). Importing the same run again — the same file or a
+  re-export of it — is refused and nothing is saved. Another run of the same rule is a separate book.
+- **Overlap**: in comparisons a signal time present in several books with the same rule key (rule id or name, market,
+  bars, direction, exit bars) counts once, from the most recently imported book.
+- Saved under `backtests` (≤ 100 books, ≤ 5000 hits each) with the file name, its SHA-256 and the import time; deleted
+  with confirmation (type DELETE); "delete everything" removes them with the journal.
+- Records sent with **Send to journal** (analysis records) now also keep `hypothetical`, the cost settings and the
+  costed results summary.
+
+<a id="comparison"></a>
+## Hypothetical vs real
+
+Per currency, never across currencies; three groupings:
+
+- **Rule**: a real round trip belongs to a rule when one of its tags equals the rule name or `rule:<name>` (ignoring case).
+  Real trades with no such tag form "(no rule tag)".
+- **Day**: the exchange trading date (CME sessions opening 17:00 Chicago count toward the next day). Real trades count on
+  the day of their exit; hypothetical trades on the day of their signal time (the export has no exit time).
+- **Instrument**: the symbol (real trade symbol = book symbol, e.g. ESZ6).
+
+Columns: real trades and real result (net when every commission in the row is known, else before commissions, marked);
+hypothetical costed trades (filled + partial) and costed value, with not-filled and unknown counts; hypothetical
+no-cost hits and no-cost value per contract (a separate column, never mixed with costed); difference real − costed
+when both exist.
+
+<a id="worked-examples-9b"></a>
+## Worked examples (hand-derived; the step 9b tests use these numbers)
+
+**E — scenario (ES, $50 per point, tick 0.25):** *E* 6500, *S* 6495, *T* 6512.50, *Q* 2, *F* 2.10. Long; risk 5 pt =
+20 ticks, reward 12.5 pt = 50 ticks, R:R 2.5. Risk value 5 × 50 × 2 + 2 × 2.10 × 2 = 508.40; reward value 1250 − 8.40 =
+1241.60; net R:R 1241.60 ÷ 508.40 = 2.442171518…; break-even 508.40 ÷ 1750.00 = 0.290514285…. Without *F*: 500.00 /
+1250.00, net R:R 2.5, break-even 0.285714…. Short *E* 6500, *S* 6505, *T* 6490: risk 5, reward 10, R:R 2. Refused:
+*T* = *E*; long with *S* ≥ *E*. *Q* 1, *F* 700: reward value 625 − 1400 < 0 → never breaks even.
+
+**F — what-if (ESZ6 long):** Buy 2 @ 6500 (4.20) 14:00:00, Sell 2 @ 6510 (4.20) 14:20:00 UTC. Real: 1000 − 8.40 = 991.60.
+- *Q′* 3: 1500 − 12.60 = 1487.40. *Q′* 2, no stop/target: 991.60 (equals real).
+- Prints 14:00 6500, 14:05 6497, 14:10 6494.75, 14:15 6508, 14:20 6510. *S′* 6495: hit at 14:10 → −500 − 8.40 = −508.40;
+  risk value 508.40; R −1. *S′* 6494.50 + *T′* 6508: stop not hit, target at 14:15 → 800 − 8.40 = 791.60; risk value
+  5.5 × 100 + 8.40 = 558.40; R 1.417621776…. *T′* 6512 alone: not hit → 991.60.
+- Entered range lowest 6494.75 / highest 6510: *S′* 6495 + *T′* 6508 → range [−508.40, 791.60], order unknown; *S′* 6494 +
+  *T′* 6508 → 791.60.
+- Short NQZ6 ($20): Sell 1 @ 24000, Buy 1 @ 23990, commission 1.00 per fill; prints 24003, 23995, 23990; *S′* 24002 →
+  (24000 − 24002) × 20 − 2 = −42.00.
+- Tape starting after the entry → unknown. Long *S′* 6500 (= *A*ₑ) → refused. A range with highest 6509 (below the exit)
+  → refused.
+
+**G — backtest book vs real (rule "Delta push", rithmic|CME:ESZ6, $50, tick value 12.50, costs quantity 2, fee 2.00, slippage 1):**
+
+| Hit (UTC) | Entry → exit | No-cost | Costed |
+|---|---|---|---|
+| 10-12 14:00 | 6500.00 → 6502.00 | 8 ticks, 100.00 | filled 2: 6500.25 → 6501.75, 6 ticks gross, fees 8.00, value 6 × 12.50 × 2 − 8 = 142.00 |
+| 10-12 15:00 | 6510.00 → 6508.00 | −8 ticks, −100.00 | partial 1 of 2: 6510.25 → 6507.75, −10 ticks, fees 4.00, value −125 − 4 = −129.00 |
+| 10-13 14:00 | 6520.00 → 6521.00 | 4 ticks, 50.00 | not filled (not reached) |
+| 10-13 15:00 | 6530.00 → 6530.00 | 0 ticks, 0.00 | unknown (volume at the price unknown) |
+
+Real ESZ6 trades: Buy 2 @ 6500 10-12 14:01, Sell 2 @ 6503 14:10, commission 4.20 per fill, tagged "delta push" → 300 −
+8.40 = 291.60; Buy 1 @ 6520 10-13 14:05, Sell 1 @ 6518 14:30, 2.10 per fill, untagged → −104.20.
+
+- Rule "Delta push" (USD): real 1 trade 291.60; costed 2 trades 13.00 (1 not filled, 1 unknown); no-cost 4 hits 50.00;
+  difference 278.60. "(no rule tag)": real 1 trade −104.20.
+- Day 2026-10-12: real 291.60 (1); costed 13.00 (2); no-cost 0.00 (2). Day 2026-10-13: real −104.20 (1); costed 0 trades;
+  no-cost 50.00 (2).
+- Instrument ESZ6: real 2 trades 187.40; costed 13.00 (2); no-cost 50.00 (4).
+- The same report re-exported (new `generatedAt`) → refused as a duplicate. The pre-7a report of the first two hits →
+  version 0, no-cost 0.00 over 2 hits, costed "not in file". `formatVersion` 2 → refused. A FDAX (EUR) book beside
+  USD real trades → separate EUR and USD rows. A book without a currency → values withheld, 4 hits counted.
