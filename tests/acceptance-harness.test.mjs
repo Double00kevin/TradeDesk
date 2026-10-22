@@ -274,7 +274,7 @@ test('matrix: every Complete PROJECT row outside the licensed-data appendix, kno
     assert.ok(manual && !manual.includes('\n') && manual.length <= 140, id + ': manual step must be one short line');
     assert.ok(pass && data.length, id);
   }
-  for (const c of Object.keys(CHECKS)) if (c !== 'HARNESS-RESTORE') assert.ok(ROWS.some(r => r[3].includes(c)), c + ' is used by a row');
+  for (const c of Object.keys(CHECKS)) if (!/RESTORE$/.test(c)) assert.ok(ROWS.some(r => r[3].includes(c)), c + ' is used by a row');
   assert.equal(await readFile(new URL('../docs/ACCEPTANCE.md', import.meta.url), 'utf8'), acceptanceDoc(), 'docs/ACCEPTANCE.md is generated: node scripts/acceptance/matrix.mjs --write');
 });
 

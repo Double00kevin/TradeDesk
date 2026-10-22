@@ -8,7 +8,8 @@
 //
 //   node scripts/acceptance/run.mjs --channel chrome [--url http://127.0.0.1:8740] [--day 2026-10-12] [--source rithmic]
 //        [--at "2026-10-12 11:58:00"] (Chicago time) [--keys CME:ESZ6,CME:NQZ6,…] [--primary CME:ESZ6] [--label desk|container]
-//        [--store <live-store folder>] [--executable <chromium>] [--headless] [--out <folder>]
+//        [--store <live-store folder>] [--executable <chromium>] [--headless] [--out <folder>] [--suite charts]
+//   node scripts/acceptance/run.mjs --print-expected charts [--at …] [--primary …]   expected values of that suite's manual steps (no browser)
 // --label defaults to "desk" on Windows and "container" elsewhere; a container / fixture report is never acceptance.
 import { writeFile, rm } from 'node:fs/promises';
 import { join, dirname, resolve } from 'node:path';
@@ -17,6 +18,10 @@ import { args, launch, openDesk, request, hook, waitFor, Changes, runFolder, sle
 import { readRecords, recordedKeys, tapeFrom, bboFrom } from './lib/recording.mjs';
 import { zoneTime, sessionStartUs, sessionTotals, timeBars, thresholdBars, valueArea, volumeProfile, tpoProfile, tapeDigest, toTick } from './lib/expect.mjs';
 import { ROWS, CHECKS } from './matrix.mjs';
+import { SUITE as chartsSuite } from './checks/charts.mjs';
+
+/** Extra suites (`--suite charts[,…]`): run after the checks above on the same replay, panels and expected tape. */
+const SUITES = { charts: chartsSuite };
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const TYPES = ['T', 'TC', 'HTO', 'HTE', 'HTF', 'TX', 'TR', 'BB'];
@@ -40,6 +45,7 @@ export function endAligned(shown, expected, n = Infinity, eq = (a, b) => a === b
 
 async function main() {
   const a = args();
+  if (a.printExpected) { if (!SUITES[a.printExpected]?.printExpected) throw Error('--print-expected <suite>: ' + Object.keys(SUITES).join(', ')); await SUITES[a.printExpected].printExpected(a); return; }
   const label = a.label || (process.platform === 'win32' ? 'desk' : 'container');
   const url = a.url || 'http://127.0.0.1:8740', day = a.day || '2026-10-12', source = a.source || 'rithmic';
   const store = resolve(a.store || join(repo, 'runtime', 'live-store'));
@@ -239,6 +245,10 @@ async function main() {
       const ok = wins.filter(w => !w.main && !w.closed).length >= 3 && inChild.every(x => x.window > 0) && returned.every(x => x.present && x.window === 0);
       report.checks.push(result('WS-POPOUT', primary, ok ? 'PASS' : 'FAIL', { windows: wins, inChild, returned, note: 'drawing in a child window needs the window visible (rAF); draws counts are evidence, not judged in headless runs' }));
     }
+    for (const name of String(a.suite || '').split(',').filter(Boolean)) {
+      if (!SUITES[name]) throw Error('unknown --suite ' + name + ' (' + Object.keys(SUITES).join(', ') + ')');
+      await SUITES[name].run({ page, context, dir, a, keys, primary, idOf, atUs, fromUs, toUs, source, store, exp, report, changes, result, push: c => report.checks.push(c) });
+    }
     report.deskErrors = page.deskErrors.slice(0, 50);
   } catch (e) {
     report.errors.push(String(e.stack || e));
@@ -249,7 +259,7 @@ async function main() {
     await rm(join(dir, 'profile'), { recursive: true, force: true }).catch(() => {});
   }
   report.finishedAt = new Date().toISOString();
-  report.matrix = matrixStatus(report.checks);
+  report.matrix = matrixStatus(report.checks, String(a.suite || '').split(',').filter(Boolean));
   await writeFile(join(dir, 'report.json'), JSON.stringify(report, null, 2));
   await writeFile(join(dir, 'report.md'), markdown(report));
   const counts = report.checks.reduce((c, x) => (c[x.status] = (c[x.status] || 0) + 1, c), {});
@@ -262,11 +272,11 @@ async function main() {
  * failed, SKIP otherwise; '—' when it lists none of this script's checks (budgets / endurance / manual only). The manual
  * step is always still pending: a row is accepted only when its manual step also passes on the desk (docs/ACCEPTANCE.md).
  */
-export function matrixStatus(checks) {
+export function matrixStatus(checks, suites = []) {
   return ROWS.map(([id, , , ids, manual]) => {
-    const mine = ids.filter(c => CHECKS[c]?.script === 'run'), results = checks.filter(c => mine.includes(c.id));
+    const mine = ids.filter(c => CHECKS[c]?.script === 'run' && (!CHECKS[c].suite || suites.includes(CHECKS[c].suite))), results = checks.filter(c => mine.includes(c.id));
     const auto = !mine.length ? '—' : results.some(r => r.status === 'FAIL') ? 'FAIL' : mine.every(c => results.some(r => r.id === c && r.status === 'PASS')) ? 'PASS' : 'SKIP';
-    return { row: id, automated: auto, checks: ids, otherScripts: ids.filter(c => CHECKS[c]?.script !== 'run'), manual, manualStatus: 'pending' };
+    return { row: id, automated: auto, checks: ids, otherScripts: ids.filter(c => !mine.includes(c)), manual, manualStatus: 'pending' };
   });
 }
 
