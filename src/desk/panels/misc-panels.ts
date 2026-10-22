@@ -191,6 +191,7 @@ export function serverRows(o: any, error?: string | null): DiagRow[] {
   const rows: DiagRow[] = [], add = (label: string, value: string, level: DiagRow['level'] = 'info') => rows.push({ section: 'Server', label, value, level });
   if (!o) { add('Observability', 'not available' + (error ? ' (' + error + ')' : ''), 'warn'); return rows; }
   add('Hub process', 'pid ' + o.process?.pid + ' · up ' + Math.round((o.process?.uptimeS || 0) / 60) + ' min · ' + (o.process?.node || ''));
+  if (o.supervision?.restart?.text) add('Restart', String(o.supervision.restart.text), 'warn'); // one line after an unexpected exit (scripts/desk/supervisor.mjs)
   const m = o.memory || {};
   add('Hub heap', MB(m.heapUsed) + ' used of ' + MB(m.heapTotal) + ' (V8 limit ' + MB(m.heapLimit) + '; budget ' + MB(m.heapBudget) + ')' + (m.postGc ? '' : ' · not post-GC'), m.heapOver ? 'bad' : m.pressure ? 'warn' : 'ok');
   add('Hub RSS', MB(m.rss) + ' (budget ' + MB(m.rssBudget) + ')', m.rssOver ? 'bad' : 'ok');

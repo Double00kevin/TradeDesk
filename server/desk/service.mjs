@@ -23,6 +23,7 @@ import { keyframeContext, marketSettings, writeKeyframe, keyframeTimes, readKeyf
 import { derivedRoot, readSeekIndex, writeSeekIndex, readPieceIndex, writePieceIndex } from './seek-index.mjs';
 import { RECOVERY_VERSION } from './recovery.mjs';
 import { judge, seekKind, missLine, memoryReport, HEAP_BUDGET_BYTES, HEAP_PRESSURE } from './replay-budgets.mjs';
+import { HEAP_REFUSE_BYTES } from './hub-metrics.mjs';
 import { AlertEngine } from './alerts.mjs';
 import { PatternStore } from './patterns.mjs';
 import { GexService, CAPTURE_TICK_MS } from './gex.mjs';
@@ -37,6 +38,8 @@ import { OrderFeed } from './order-feed.mjs';
 import { calendarIdentity, calendarText, serverCalendar } from './exchange-calendar.mjs';
 
 export const FLUSH_MS = 50, HEAT_MS = 250, STATUS_MS = 1000;
+/** A replay paused (or ended) with no window viewing it for this long gives back its memory (releaseIdleReplays). */
+export const REPLAY_IDLE_RELEASE_MS = 10 * 60e3, REPLAY_IDLE_CHECK_MS = 30e3;
 export const CHECKPOINT_BASE_US = 300e6; // replay checkpoints every 5 minutes of replay time (spacing doubles under the memory cap)
 export const FORWARD_JUMP_US = 60e6; // a forward seek resumes from a kept checkpoint at least this far ahead of the position
 /** On-disk replay checkpoint format. 2: replay order-flow signals run on recorded receive time (Oct 16); 1 is refused. */
@@ -177,6 +180,7 @@ export class DeskService {
     // Option-chain captures continue without a gamma view (docs/OPTIONS.md §9 capture schedule; ≤ 1 chain a minute per symbol).
     this.timers.push(setInterval(() => { void this.gex.captureTick().catch(() => {}); }, CAPTURE_TICK_MS));
     this.timers.push(setInterval(() => { void this.recorder.flush(); }, 5000));
+    this.timers.push(setInterval(() => this.releaseIdleReplays(), this.replayIdleCheckMs ?? REPLAY_IDLE_CHECK_MS)); // memory guard (launcher-supervision)
     this.timers.push(setInterval(() => { void this.recorder.prune().catch(() => {}); }, 3600e3));
     void this.recorder.prune().catch(() => {});
     // Segments a crash or power loss left without their index (the run that wrote them never closed them) are read now,
@@ -697,10 +701,10 @@ export class DeskService {
         }
         case 'alert-delete': await this.alerts.remove(String(m.id)); return reply({ ok: true });
         case 'replay-catalog': return reply({ ok: true, catalog: await this.recorder.catalog() });
-        case 'replay-open': return reply({ ok: true, ...(await this.stallWatch.track('replay open', () => this.openReplay(m))) });
+        case 'replay-open': this.admitReplay(); return reply({ ok: true, ...(await this.stallWatch.track('replay open', () => this.openReplay(m))) });
         case 'replay-saved': return reply({ ok: true, saved: await this.savedReplays() });
         case 'replay-info': { const r = this.replays.get(String(m.group)); if (!r) throw Error('Unknown replay'); return reply({ ok: true, group: r.group, ids: r.ids, coverage: r.session.coverage }); }
-        case 'replay-reopen': return reply({ ok: true, ...(await this.stallWatch.track('replay reopen ' + String(m.group), () => this.reopenSaved(String(m.group)))) });
+        case 'replay-reopen': this.admitReplay(); return reply({ ok: true, ...(await this.stallWatch.track('replay reopen ' + String(m.group), () => this.reopenSaved(String(m.group)))) });
         case 'replay': return reply({ ok: true, ...(await this.controlReplay(m)) });
         default: throw Error('Unknown op');
       }
@@ -1357,6 +1361,68 @@ export class DeskService {
       const open = [...this.replays.values()].map(r => ({ group: r.group, ...r.session.describe(), ...(r.replaced?.length ? { replaced: r.replaced } : {}), reader: RECOVERY_VERSION, savedAt: Date.now() }));
       return [...open, ...saved.filter(x => !this.replays.has(x.group))].slice(0, 50);
     });
+  }
+
+  // ---- memory guard (batch fix/launcher-supervision; docs/DEFINITIONS.md "Resource budgets") -------------------------
+  /** Heap after the most recent garbage collection (the hub sets heapAfterGc from HubMetrics); else the heap in use now. */
+  heapForAdmission() {
+    const now = this.memoryNow().heapUsed, after = this.heapAfterGc?.() ?? null;
+    return after == null ? now : Math.min(after, now); // heap in use now is never below the live heap: either figure under the limit admits
+  }
+  /** Refuse a new replay (open or reopen) while the hub heap is above HEAP_REFUSE_BYTES, so it does not grow past the 2 GB budget. */
+  admitReplay() {
+    const heap = this.heapForAdmission();
+    if (heap <= HEAP_REFUSE_BYTES) return;
+    const mb = b => Math.round(b / 1048576).toLocaleString('en-US') + ' MB';
+    this.replaysRefused = (this.replaysRefused || 0) + 1;
+    const text = 'Not opening a replay: the desk server is using ' + mb(heap) + ' of memory after garbage collection, above the ' + mb(HEAP_REFUSE_BYTES)
+      + ' limit for new replays (budget ' + mb(HEAP_BUDGET_BYTES) + '). Close a replay you are not using (paused replays nobody views are released after 10 minutes) and try again.';
+    console.warn('[desk] ' + text);
+    throw Error(text);
+  }
+  /** True while any window watches one of the replay's markets or its order feed. */
+  replayViewed(r) { return r.ids.some(id => (this.watchers.get(id)?.size || 0) > 0 || (this.orderSubs.get(id)?.size || 0) > 0); }
+  /**
+   * Release replays idle for REPLAY_IDLE_RELEASE_MS: not playing and viewed by no window. Called every REPLAY_IDLE_CHECK_MS.
+   * A released replay leaves the open list but keeps its saved entry at its exact position and an on-disk checkpoint, so
+   * Reopen restores it as after a desk restart (reopenSaved / reopenReplay); its in-memory state and kept checkpoints go.
+   */
+  releaseIdleReplays(now = Date.now()) {
+    if (this.stopping) return;
+    const idleMs = this.replayIdleMs ?? REPLAY_IDLE_RELEASE_MS;
+    for (const r of [...this.replays.values()]) {
+      if (r.releasing) continue;
+      if (r.session.state === 'playing' || this.replayViewed(r)) { r.idleSince = null; continue; }
+      r.idleSince ??= now;
+      if (now - r.idleSince >= idleMs) void this.releaseReplay(r);
+    }
+  }
+  /** Release one replay (its turn in the replay's control queue; re-checked there). Resolves true when it was released. */
+  async releaseReplay(r) {
+    if (r.releasing || this.stopping) return false;
+    r.releasing = true;
+    const turn = r.lock.then(async () => {
+      if (this.stopping || this.replays.get(r.group) !== r || r.session.state === 'playing' || this.replayViewed(r)) return false;
+      await r.session.interrupt(); clearTimeout(r.durableTimer); await r.durableWrite; await r.keyframeWrite?.catch(() => {});
+      if (this.stopping || r.session.state === 'playing' || this.replayViewed(r)) return false;
+      const cp = this.captureCheckpoint(r);
+      await this.saveReplays(); // the saved entry at this exact position, while the replay is still open
+      await this.writeDurableCheckpoint(r, cp);
+      r.session.close(); this.replays.delete(r.group); this.dropReplayMarkets(r);
+      r.checkpoints = []; r.checkpointBytes = 0;
+      return true;
+    });
+    r.lock = turn.catch(() => {});
+    try {
+      const done = await turn;
+      if (done) { this.replaysReleased = (this.replaysReleased || 0) + 1; console.log('[desk] ' + r.group + ' released after ' + Math.round((this.replayIdleMs ?? REPLAY_IDLE_RELEASE_MS) / 60e3) + ' min paused with no viewer (saved with its checkpoint; Reopen restores it)'); this.broadcastStatus(); }
+      else r.idleSince = null;
+      return done;
+    } catch (e) {
+      r.idleSince = null; r.releaseError = e.message; // kept open; tried again after another idle period
+      console.error('[desk] ' + r.group + ' idle release failed (kept open): ' + e.message);
+      return false;
+    } finally { r.releasing = false; }
   }
 }
 

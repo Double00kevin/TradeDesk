@@ -2,7 +2,7 @@
 #
 #   TradeDesk.cmd                 start (or reopen) the desk and open its window
 #   TradeDesk.cmd stop            stop the desk gracefully and report what its shutdown actually did
-#   TradeDesk.cmd status          show what is running
+#   TradeDesk.cmd status          show what is running, and any automatic restarts
 #   TradeDesk.cmd login           save / replace the R|Trader Pro login in Windows Credential Manager
 #   TradeDesk.cmd forget-login    remove the saved login
 #   TradeDesk.cmd schwab-login    log in to Schwab (stocks/ETFs/options; Schwab requires it every 7 days)
@@ -12,6 +12,10 @@
 # Everything it needs is found or prepared automatically: Node.js, npm packages, the UI
 # build, the Rithmic bridge build and the saved login. It never places orders and never
 # reads the saved password itself (only the bridge does).
+#
+# The desk server runs under scripts\desk\supervisor.mjs (started hidden here): it keeps every server log (rotated to
+# timestamped files, never overwritten), writes a Node crash report on a fatal error, and restarts the server after an
+# unexpected exit (5 s / 15 s / 60 s, at most 5 restarts an hour). "stop" is a requested stop and is never restarted.
 param([string]$Action = 'start')
 $ErrorActionPreference = 'Stop'
 $Repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
@@ -150,6 +154,50 @@ function Focus-DeskWindow([scriptblock]$Activate = { param($title) (New-Object -
   # Bring an open desk window forward instead of opening a second main window (two main windows share one saved layout).
   try { return [bool](& $Activate $MainWindowTitle) } catch { return $false }
 }
+# ---- supervision (scripts\desk\supervisor.mjs) ------------------------------------------------------------------------
+# The supervisor's state file, with Alive = its process still runs; $null when there is none or it cannot be read.
+function Get-SupervisorState([string]$Path = (Join-Path $DeskDir 'supervisor.json')) {
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+  try { $s = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json } catch { return $null }
+  $alive = $false
+  if ($s.supervisorPid) { $alive = [bool](Get-Process -Id ([int]$s.supervisorPid) -ErrorAction SilentlyContinue) }
+  $s | Add-Member -NotePropertyName Alive -NotePropertyValue $alive -Force
+  return $s
+}
+function Format-Clock([double]$ms) { if (-not $ms) { return '?' }; return [DateTimeOffset]::FromUnixTimeMilliseconds([long]$ms).ToLocalTime().ToString('HH:mm') }
+# Plain lines about automatic restarts for "status" (pure: tested in tests\desk-launcher-supervision.test.ps1).
+function Format-SupervisorStatus($s, [double]$NowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) {
+  if (-not $s) { return @('Supervision: no supervisor state (started before automatic restarts existed, or never started).') }
+  $lines = @()
+  $recent = @($s.restarts | Where-Object { $_ -and $_.restarted -and ($NowMs - [double]$_.exitedAtMs) -lt 3600000 })
+  $all = @($s.restarts | Where-Object { $_ -and $_.restarted })
+  $state = "$($s.state)"
+  if ($state -eq 'gave-up') { $lines += "Supervision: STOPPED RESTARTING after more than $($s.perHour) unexpected exits within an hour - start the desk again with TradeDesk.cmd once the cause is known." }
+  elseif ($state -eq 'restarting' -and $s.Alive) { $lines += "Supervision: restarting after an unexpected exit (next start at $(Format-Clock $s.nextRestartAt))." }
+  elseif (($state -eq 'running' -or $state -eq 'restarting') -and -not $s.Alive) { $lines += 'Supervision: the supervisor is not running (no automatic restart until the next start).' }
+  elseif ($state -eq 'running') { $lines += "Supervision: on (hub heap limit $($s.heapMb) MB); $($recent.Count) restart(s) in the last hour, $($all.Count) since this start." }
+  else { $lines += "Supervision: $state." }
+  foreach ($r in @($s.restarts | Select-Object -Last 3)) {
+    if (-not $r) { continue }
+    $how = if ($r.signal) { "signal $($r.signal)" } else { "exit code $($r.code)" }
+    $mem = if ($r.last) { "; last heap $([math]::Round([double]$r.last.heapUsed / 1MB)) MB, RSS $([math]::Round([double]$r.last.rss / 1MB)) MB" } else { '' }
+    $lines += "  unexpected exit at $(Format-Clock $r.exitedAtMs): $how$mem; report: $(if ($r.report) { $r.report } else { 'none written' })$(if ($r.restarted) { '; restarted' } else { '; NOT restarted' })"
+  }
+  return $lines
+}
+# Tell the supervisor that the coming exit is a requested stop (and cancel a restart it is waiting for).
+function Write-StopRequest([string]$Id) { try { Set-Content -LiteralPath (Join-Path $DeskDir 'supervisor.stop') -Value $Id -Encoding ascii -ErrorAction Stop } catch { } }
+function Clear-StopRequest { Remove-Item -LiteralPath (Join-Path $DeskDir 'supervisor.stop') -Force -ErrorAction SilentlyContinue }
+# Keep the previous supervisor.err.log (the supervisor's own errors) under a timestamped name; it prunes old copies.
+function Save-SupervisorErrLog {
+  $f = Join-Path $DeskDir 'supervisor.err.log'
+  $item = Get-Item -LiteralPath $f -ErrorAction SilentlyContinue
+  if ($item -and $item.Length -gt 0) { Rename-Item -LiteralPath $f -NewName ('supervisor.err.' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log') -ErrorAction SilentlyContinue }
+}
+function Wait-DeskHealthy([int]$Seconds) {
+  for ($i = 0; $i -lt $Seconds * 2; $i++) { $h = Get-DeskHealth; if ($h -and $h.desk) { return $h }; Start-Sleep -Milliseconds 500 }
+  return $null
+}
 function Start-Desk {
   $health = Get-DeskHealth
   if ($health -and $health.desk) {
@@ -157,6 +205,12 @@ function Start-Desk {
     Say "TradeDesk is already running at $Base - opening it." 'Green'; Open-Window; return
   }
   if ($health) { throw "Port $Port is used by another TradeDesk mode (not the desk). Stop it first, or set TRADEDESK_PORT." }
+  $sup = Get-SupervisorState
+  if ($sup -and $sup.Alive -and "$($sup.state)" -eq 'restarting') {
+    Say "TradeDesk is restarting after an unexpected exit (next start at $(Format-Clock $sup.nextRestartAt)); waiting for it..." 'Yellow'
+    if (Wait-DeskHealthy 90) { Say "TradeDesk is running at $Base" 'Green'; Open-Window; return }
+    throw 'The desk did not come back from its automatic restart (see runtime\desk\launcher.log and server.err.log).'
+  }
   $node = Find-Node; Say "Node.js: $node"
   Ensure-Dependencies $node
   Ensure-UiBuild $node
@@ -167,13 +221,15 @@ function Start-Desk {
     Ensure-Login
     if (-not (Get-Process -Name 'Rithmic Trader Pro' -ErrorAction SilentlyContinue)) { Say 'R|Trader Pro is not running. Start it (Allow Plug-ins on) - the desk connects as soon as it is up; use the Rithmic chip to retry.' 'Yellow' }
   }
-  Say 'Starting the desk server...' 'Cyan'
+  Say 'Starting the desk server (supervised: restarted automatically after an unexpected exit)...' 'Cyan'
   $env:TRADEDESK_PORT = "$Port"
-  $p = Start-Process -FilePath $node -ArgumentList 'server\hub.mjs' -WorkingDirectory $Repo -WindowStyle Hidden -PassThru `
-    -RedirectStandardOutput (Join-Path $DeskDir 'server.log') -RedirectStandardError (Join-Path $DeskDir 'server.err.log')
-  Set-Content (Join-Path $DeskDir 'server.pid') $p.Id
+  Clear-StopRequest; Save-SupervisorErrLog
+  # The supervisor rotates server.log / server.err.log (never truncated), starts the hub with crash reports and its heap
+  # limit, and writes server.pid and supervisor.json.
+  $p = Start-Process -FilePath $node -ArgumentList 'scripts\desk\supervisor.mjs' -WorkingDirectory $Repo -WindowStyle Hidden -PassThru `
+    -RedirectStandardError (Join-Path $DeskDir 'supervisor.err.log')
   for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Milliseconds 500; $health = Get-DeskHealth; if ($health -and $health.desk) { break }; if ($p.HasExited) { break } }
-  if (-not ($health -and $health.desk)) { Get-Content (Join-Path $DeskDir 'server.err.log') -Tail 20 -ErrorAction SilentlyContinue | ForEach-Object { Say $_ 'Red' }; throw 'The desk server did not start (see runtime\desk\server.err.log).' }
+  if (-not ($health -and $health.desk)) { Get-Content (Join-Path $DeskDir 'server.err.log') -Tail 20 -ErrorAction SilentlyContinue | ForEach-Object { Say $_ 'Red' }; Get-Content (Join-Path $DeskDir 'supervisor.err.log') -Tail 5 -ErrorAction SilentlyContinue | ForEach-Object { Say $_ 'Red' }; throw 'The desk server did not start (see runtime\desk\server.err.log and launcher.log).' }
   Say "TradeDesk is running at $Base" 'Green'
   Open-Window
 }
@@ -196,12 +252,23 @@ function Read-ShutdownResult([string]$Path, [string]$RequestId, [int]$DeskPid) {
 }
 function Stop-Desk([scriptblock]$Health = { Get-DeskHealth }, [int]$WaitMs = 500, [int]$Tries = 40) {
   $h = & $Health
-  if (-not ($h -and $h.desk)) { Say 'TradeDesk is not running.'; return 'not-running' }
+  if (-not ($h -and $h.desk)) {
+    # Between an unexpected exit and its automatic restart nothing answers, but the supervisor would start it again.
+    $sup = Get-SupervisorState
+    if ($sup -and $sup.Alive -and "$($sup.state)" -eq 'restarting') {
+      Write-StopRequest 'stop-during-restart'
+      for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 250; $sup = Get-SupervisorState; if (-not ($sup -and $sup.Alive)) { break } }
+      Say 'TradeDesk was waiting to restart after an unexpected exit; the restart is cancelled and the desk is stopped.' 'Yellow'
+      return 'not-running'
+    }
+    Say 'TradeDesk is not running.'; return 'not-running'
+  }
   $token = Get-Content (Join-Path $DeskDir 'control.token') -ErrorAction Stop
   $id = [guid]::NewGuid().ToString()
   $resultPath = Join-Path $DeskDir 'shutdown-result.json'
+  Write-StopRequest $id # a requested stop: the supervisor does not restart the desk after it exits
   try { $reply = Invoke-RestMethod -UseBasicParsing -Method Post -Uri "$Base/api/desk/shutdown" -Headers @{ 'X-TradeDesk-Token' = $token; 'X-TradeDesk-Request' = $id } -TimeoutSec 5 }
-  catch { Say ('The shutdown request failed (' + $_.Exception.Message + '); recording flush and Rithmic bridge logout are NOT confirmed.') 'Red'; return 'unknown' }
+  catch { Clear-StopRequest; Say ('The shutdown request failed (' + $_.Exception.Message + '); recording flush and Rithmic bridge logout are NOT confirmed.') 'Red'; return 'unknown' }
   # A shutdown already under way keeps its own id: its result is the one to read.
   if ($reply.requestId) { $id = "$($reply.requestId)" }
   $deskPid = [int]$reply.pid
@@ -232,7 +299,11 @@ try {
   switch ($Action) {
     'start' { Start-Desk }
     'stop' { $outcome = Stop-Desk; if ($outcome -eq 'errors' -or $outcome -eq 'unknown') { exit 2 } }
-    'status' { $h = Get-DeskHealth; if ($h -and $h.desk) { Say "Running at $Base (pid $(Get-Content (Join-Path $DeskDir 'server.pid') -ErrorAction SilentlyContinue))" 'Green' } else { Say 'Not running.' } }
+    'status' {
+      $h = Get-DeskHealth; $sup = Get-SupervisorState
+      if ($h -and $h.desk) { Say "Running at $Base (pid $($h.pid))" 'Green' } else { Say 'Not running.' }
+      foreach ($l in (Format-SupervisorStatus $sup)) { Say $l $(if ($sup -and ("$($sup.state)" -eq 'gave-up' -or @($sup.restarts).Count)) { 'Yellow' } else { 'Gray' }) }
+    }
     'login' { if (-not (Ensure-Bridge)) { throw 'Bridge unavailable' }; & $Bridge --store-credentials }
     'forget-login' { & $Bridge --forget-credentials }
     'schwab-login' { Ensure-CredStore; & (Find-Node) (Join-Path $Repo 'scripts\desk\schwab-login.mjs') }
