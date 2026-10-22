@@ -6,7 +6,7 @@ TradeDesk's own rules, written October 22, 2026 for branch `feat/heatmap-mbo-ste
 ## What the heat data is (F12.01)
 
 - The server samples the book into heat columns: **fine** every 250 ms, kept for the last 30 minutes; **coarse** every 2 s for the whole session (`server/desk/market.mjs`). Each column holds, per price, the bid and ask **displayed size**: market-by-price sizes (implied included) inside the MBP book's range, market-by-order sums beyond it when the order book is ready. A column also carries book updates/s (`e`, MBP + MBO updates since the previous fine column) and the inside spread in ticks (`s`).
-- Replay builds the same columns from the recording on the recorded clock, so what the recording holds is what is drawn. A column does **not** record which levels came from MBP and which from MBO (limit; the merge rule above is fixed).
+- Replay builds the same columns from the recording on the recorded clock, so what the recording holds is what is drawn. Since `fix/server-residuals` each column records its MBP range (`m`): levels inside it are MBP, beyond it MBO (`heatLevelSource`).
 - **Coverage** is drawn, never filled: before the first column "no depth recorded"; consecutive columns more than 5 s apart (book not ready, source stopped, nothing recorded) "no depth samples (gap)"; no book updates (`e` = 0) for at least 5 s "stale book". A latest snapshot never stands in for an absent interval. When the fine series is drawn, a dotted line marks where it begins.
 
 <a id="settings"></a>
@@ -21,6 +21,7 @@ Chart → Heatmap → Heatmap settings… (or right-click HEAT). Saved per chart
 | Saturation | Automatic: the chosen percentile (default 98.5) of the visible sizes ÷ contrast. Fixed: the set size ÷ contrast. |
 | Value at a price | Bid size else ask (built behaviour), bid + ask, larger side, bid only, ask only. |
 | Size filter | Smallest / largest shown. **Hidden**: drawn transparent but still in the automatic saturation. **Removed**: not drawn and not in the saturation. |
+| Book levels drawn | All recorded levels (default), market by price only, or market by order only (beyond each column's recorded MBP range; columns from before MBO was ready have none — never filled from later data). Residuals batch 2; the legend names it. |
 | Depth limit | N ticks from each sample's own best bid (down) and best ask (up); 0 = every recorded level. |
 | Price resolution | k ticks per row, sizes summed, row keyed by its lowest tick. |
 | Time resolution | Automatic (250 ms under 30 min visible, else 2 s), 250 ms, 2 s, or 5 s / 15 s / 1 min buckets whose value is the largest, mean (absent = 0) or last sample. |
