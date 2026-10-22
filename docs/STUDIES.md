@@ -544,6 +544,13 @@ Definitions: [docs/DEFINITIONS.md](DEFINITIONS.md#flow) (TradeDesk's own; no ven
 
 The DOM (*Columns* → *TD*; *Catalog* → *TradeDesk own-studies line*) shows the same trackers at default settings: W / w walls (confirmed rows outlined), R*n* reload bands, P / A Pace levels, and a header line with the TD Regime (step 6c), Tracker d, Scan bid / ask with a two-sided bar, instant speed with ★ on a burst, and a 3-second Sprint flash. The MBO panel lists this session's Stop Spotter runs (no Swing Point pools there: they need a chart's bars).
 
+<a id="register-studies"></a>
+## Register studies whose controls remained (`src/core/registerstudies.mjs`, `REGISTER_STUDIES_VERSION` 1 — TradeDesk definitions)
+
+Definitions and validation examples: [DEFINITIONS](DEFINITIONS.md#residuals-platform2). A third own registry, resolved by `studyDef` / `computeStudy` and offered as chart study types `lib:<id>` (Studies dialog): `tdimportant` Important Levels, `tdabsolute` Absolute Levels, `tddeltapct` Delta % Highlight, `tdratio` Ratio Highlight, `tdbarpoc` Bar POC, `tdcvd` Delta Bar / CVD variants, `tdimbtrack` Imbalance Tracker, `tdunfinished` Unfinished Auction, `tdmstats` Market Statistics, `tdcandlestats` On Candle Stats, `tdoverlay` Overlay Chart, `tdnotes` Annotations Overlay, `tdtext` Text on Chart, `tdprofvals` E05 Profile Values. They draw through the chart's library-study path only (lines / step lines per output with Output styles, `_zones` boxes and lines, labelled `_marks`); the earlier built-in types (`imbtracker`, `uatracker`, the CVD panes, text drawings) are unchanged, so saved charts draw as before. Not Pattern Builder / alert inputs (pattern.mjs is another lane). Typed lists (levels, notes) are free-text settings validated by `checkStudyParams` (`text: 'free'` with a check).
+
+**F08.03 settings and units** (`src/core/study-labels.mjs`): every conventional setting is named in words with its unit in the chart form (keys, defaults and saved settings unchanged), and the Studies dialog shows "Units: …" for each output at the configured input ([DEFINITIONS](DEFINITIONS.md#study-units)).
+
 ## Not in this library (tracked in PROJECT)
 
 The BLOCKED context studies above, proprietary models (V-Tracker, Effort, Wall, IVB and others) and the profile/TPO families are tracked as their own PROJECT rows.
