@@ -731,6 +731,11 @@ export class DeskService {
    * Send `market`'s snapshot to client `c` (as `id`). A large one (largeSnapshot: a full day's tape) is captured now and its
    * JSON built in pieces with event-loop turns between them (snapshot-text.mjs); the market's ticks for this client wait
    * meanwhile and follow it, so the client receives what it would have received at once. Returns a promise then.
+   * A client's large snapshots are built one after another (fix/seek-delivery): each is sent as soon as it is built, so the
+   * window parses one while the next is built (built side by side, a seek's twelve full-day snapshots all finished at the
+   * end, together). One whose market is no longer the one under `id` (a seek or reopen replaced it, or it was removed) is
+   * dropped at its turn: its held ticks belong to the new market, and the client, if it still watches `id`, is marked for
+   * the new market's snapshot.
    */
   sendSnapshot(c, market, id = market.id) {
     const end = this.stallWatch.begin('snapshot ' + id);
@@ -738,16 +743,23 @@ export class DeskService {
     const capture = () => captureSnapshot(market, parts => this.snapshotMessage(market, id, parts));
     let steps; try { steps = capture(); } catch (e) { end(); throw e; }
     const held = []; (c.holding ??= new Map()).set(id, held);
+    const before = c.snapshotTail;
+    const replaced = () => this.markets.get(id) !== market;
     const job = (async () => {
+      if (before) await before;
       let r;
       while (true) {
-        do { const start = performance.now(); do r = steps.next(); while (!r.done && performance.now() - start < this.snapshotSliceMs); if (!r.done) await fairTurn(); } while (!r.done);
+        do {
+          if (replaced()) { if (c.holding.get(id) === held) { c.holding.delete(id); if (c.watching.has(id)) c.stale.add(id); } return; }
+          const start = performance.now(); do r = steps.next(); while (!r.done && performance.now() - start < this.snapshotSliceMs); if (!r.done) await fairTurn();
+        } while (!r.done);
         if (r.value) break;
         held.length = 0; steps = capture(); // a trade correction changed captured rows: capture again (it covers the ticks held so far)
       }
       if (typeof c.ws.sendParts === 'function') c.ws.sendParts(r.value.parts); else c.ws.send(Buffer.concat(r.value.parts).toString('utf8'));
       for (const text of held) c.ws.send(text);
-    })().catch(e => console.error('[desk] snapshot ' + id + ' failed: ' + (e?.stack || e))).finally(() => { if (c.holding.get(id) === held) c.holding.delete(id); end(); this.snapshotJobs.delete(job); });
+    })().catch(e => console.error('[desk] snapshot ' + id + ' failed: ' + (e?.stack || e))).finally(() => { if (c.holding.get(id) === held) c.holding.delete(id); end(); this.snapshotJobs.delete(job); if (c.snapshotTail === job) c.snapshotTail = null; });
+    c.snapshotTail = job;
     this.snapshotJobs.add(job);
     return job;
   }
@@ -788,9 +800,14 @@ export class DeskService {
       for (const c of watchers) {
         const held = c.holding?.get(market.id);
         if (held) { if (payload) held.push(text ??= JSON.stringify({ t: 'tick', id: market.id, ...payload, ...this.availability(market) })); continue; } // its snapshot is being built (sendSnapshot)
-        if (c.ws.bufferedAmount > MAX_CLIENT_BACKLOG) { c.stale.add(market.id); continue; }
-        if (c.stale.has(market.id)) { c.stale.delete(market.id); this.sendSnapshot(c, market); continue; }
+        // A backlogged window: a pending snapshot waits until the socket drains, and only a market with something to send
+        // now (a payload this window would miss) is marked for a snapshot. Marking every watched market stale here, payload
+        // or not, made a set of large replay snapshots (> MAX_CLIENT_BACKLOG together: a full-day 12-instrument replay)
+        // re-send itself without end — each round's backlog marked the markets just sent stale again (fix/seek-delivery).
+        const backlogged = c.ws.bufferedAmount > MAX_CLIENT_BACKLOG;
+        if (c.stale.has(market.id)) { if (backlogged) continue; c.stale.delete(market.id); this.sendSnapshot(c, market); continue; }
         if (!payload) continue;
+        if (backlogged) { c.stale.add(market.id); continue; }
         text ??= JSON.stringify({ t: 'tick', id: market.id, ...payload, ...this.availability(market) });
         c.ws.send(text);
       }
