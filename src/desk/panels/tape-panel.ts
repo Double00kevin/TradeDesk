@@ -1,15 +1,30 @@
-// Time & sales: newest prints first, optionally aggregated into aggressive orders (same
-// timestamp and side), filtered by minimum size, with large orders highlighted.
+// Time & sales (F10.01, F10.05; docs/TAPE.md#time-and-sales): newest prints first, raw or grouped into aggressive orders
+// (same exchange time and side), every execution field the browser holds (source and placement time, price range,
+// size, side, prints, back-filled / condition / late / cancelled / corrected / uncertain flags, a corrected print's
+// original values), filters by size, side and kind, large orders highlighted or listed alone, pause with catch-up,
+// scrolling back through the filtered history, and the instant tape speed with burst context in the header.
 
 import { h, icon, dialog, form } from '../ui';
-import { theme, rgba } from '../theme';
+import { theme, rgba, sideColor } from '../theme';
 import { formatTick, formatVolume } from '../../core/instrument.mjs';
 import { clockZone } from '../../core/clock.mjs';
+import { tapeRows, rowNotes, SpeedIndex, instantSpeed } from '../../core/tapeflow.mjs';
 import { marketBinding, frameLoop } from './market-panel';
 import { renderInfo, type RenderInfo } from '../render-info';
 import type { DeskContext } from '../context';
 import type { MarketStore } from '../store';
 import type { Panel } from './panel';
+
+type TapeSettings = { aggregate: boolean; minSize: number; maxSize: number; big: number; bigOnly: boolean; buy: boolean; sell: boolean; unknown: boolean;
+  condition: boolean; history: boolean; hideCancelled: boolean; timeZone: string; timeShown: 'source' | 'placed' | 'both'; speedUnit: 'prints' | 'contracts' | 'orders' };
+
+export function readTapeSettings(state: any): TapeSettings {
+  const n = (v: any, d: number) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : d);
+  return { aggregate: state.aggregate ?? true, minSize: n(state.minSize, 1), maxSize: n(state.maxSize, 0), big: Math.max(1, n(state.big, 50)), bigOnly: Boolean(state.bigOnly),
+    buy: state.buy !== false, sell: state.sell !== false, unknown: state.unknown !== false, condition: state.condition !== false, history: state.history !== false, hideCancelled: Boolean(state.hideCancelled),
+    timeZone: ['exchange', 'local', 'UTC'].includes(state.timeZone) ? state.timeZone : 'exchange', timeShown: ['source', 'placed', 'both'].includes(state.timeShown) ? state.timeShown : 'source',
+    speedUnit: ['prints', 'contracts', 'orders'].includes(state.speedUnit) ? state.speedUnit : 'prints' };
+}
 
 export function createTapePanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
   const root = h('div', { class: 'panel tape-panel', doc });
@@ -17,49 +32,96 @@ export function createTapePanel(ctx: DeskContext, state: any, doc: Document, tit
   const canvas = h('canvas', { class: 'tape-canvas', doc });
   root.append(header, h('div', { class: 'tape-area', doc }, canvas));
   let rendered: RenderInfo | null = null;
-  let store: MarketStore | null = null, seen = -1, minSize: number = state.minSize ?? 1, big: number = state.big ?? 50, aggregate: boolean = state.aggregate ?? true, timeZone: string = state.timeZone || 'exchange';
-  header.append(h('span', { class: 'tb-spacer', doc }), h('button', { class: 'icon-button', title: 'Filters', doc, onclick: () => void settings() }, icon('settings', '', doc)));
-  const binding = marketBinding(ctx, state, doc, header, s => { store = s; seen = -1; }, title, 'Time & Sales');
+  let store: MarketStore | null = null, seen = '', cfg = readTapeSettings(state);
+  // Pause: the view keeps the tape end it had (pausedEnd); scrolling (skip rows) pauses too. Catch up = back to the newest.
+  let pausedEnd: number | null = null, pausedResets = -1, skip = 0, selected: number | null = null, lastNewest = -1, coalesced = 0;
+  let speedIdx: SpeedIndex | null = null, speedKey = '', speed: ReturnType<typeof instantSpeed> | null = null;
+  let drawnRows: { y: number; first: number }[] = [];
+  const status = h('span', { class: 'tape-status dim', doc });
+  const pauseBtn = h('button', { class: 'icon-button', title: 'Pause (the view stops; data keeps arriving)', doc, onclick: () => togglePause() }, icon('pause', '', doc));
+  const latestBtn = h('button', { class: 'icon-button', title: 'Catch up: newest prints, resume', doc, onclick: () => catchUp() }, icon('latest', '', doc));
+  header.append(status, h('span', { class: 'tb-spacer', doc }), pauseBtn, latestBtn, h('button', { class: 'icon-button', title: 'Filters and columns', doc, onclick: () => void settings() }, icon('settings', '', doc)));
+  const binding = marketBinding(ctx, state, doc, header, s => { store = s; seen = ''; catchUp(); speedIdx = null; }, title, 'Time & Sales');
+  function togglePause() { if (pausedEnd === null) pause(); else catchUp(); }
+  function pause() { if (!store?.ready || pausedEnd !== null) return; pausedEnd = store.tape.length; pausedResets = store.resets; seen = ''; }
+  function catchUp() { pausedEnd = null; skip = 0; seen = ''; }
+  canvas.addEventListener('wheel', e => { e.preventDefault(); if (!store?.ready) return; if (e.deltaY < 0 && pausedEnd === null) return; pause(); skip = Math.max(0, skip + (e.deltaY > 0 ? 3 : -3)); seen = ''; }, { passive: false });
+  canvas.addEventListener('click', e => { const y = e.offsetY, r = drawnRows.find(d => y >= d.y && y < d.y + 16); selected = r && r.first !== selected ? r.first : null; seen = ''; });
   async function settings() {
-    const f = form([{ key: 'aggregate', label: 'Aggregate prints into aggressive orders', type: 'toggle' }, { key: 'minSize', label: 'Minimum size shown', type: 'number', min: 1, step: 1 }, { key: 'big', label: 'Highlight orders ≥', type: 'number', min: 1, step: 1 },
-      { key: 'timeZone', label: 'Time zone', type: 'select', options: [['exchange', 'Exchange'], ['local', 'Computer'], ['UTC', 'UTC']] }], { aggregate, minSize, big, timeZone }, doc);
-    if (await dialog('Time & Sales filters', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
-    ({ aggregate, minSize, big, timeZone } = f.get() as any); Object.assign(state, { aggregate, minSize, big, timeZone }); seen = -1;
+    const f = form([
+      { key: 'aggregate', label: 'Group prints into aggressive orders (same exchange time and side)', type: 'toggle', hint: 'The browser receives no aggressor order ids, so orders are grouped by exchange time and side; prints without a side stay single.' },
+      { key: 'minSize', label: 'Minimum size shown', type: 'number', min: 0, step: 1 }, { key: 'maxSize', label: 'Maximum size shown (0 = none)', type: 'number', min: 0, step: 1 },
+      { key: 'big', label: 'Highlight orders ≥', type: 'number', min: 1, step: 1 }, { key: 'bigOnly', label: 'Big trades only (≥ the highlight size)', type: 'toggle' },
+      { key: 'buy', label: 'Show buy-aggressor prints', type: 'toggle' }, { key: 'sell', label: 'Show sell-aggressor prints', type: 'toggle' }, { key: 'unknown', label: 'Show prints without an aggressor side', type: 'toggle' },
+      { key: 'condition', label: 'Show condition trades (COND)', type: 'toggle' }, { key: 'history', label: 'Show back-filled history rows (HIST)', type: 'toggle' }, { key: 'hideCancelled', label: 'Hide cancelled prints (raw view)', type: 'toggle' },
+      { key: 'timeShown', label: 'Time column', type: 'select', options: [['source', 'Exchange (source) time'], ['placed', 'Placement time (a late print: its previous print\'s time)'], ['both', 'Both']] },
+      { key: 'timeZone', label: 'Time zone', type: 'select', options: [['exchange', 'Exchange'], ['local', 'Computer'], ['UTC', 'UTC']] },
+      { key: 'speedUnit', label: 'Speed in the header', type: 'select', options: [['prints', 'Prints per second'], ['contracts', 'Contracts per second'], ['orders', 'Aggressive orders per second']] },
+    ], cfg, doc);
+    if (await dialog('Time & Sales', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
+    cfg = readTapeSettings({ ...cfg, ...(f.get() as any) }); Object.assign(state, cfg); seen = ''; skip = 0;
   }
   const stop = frameLoop(root, () => {
     const w = canvas.clientWidth, hgt = canvas.clientHeight; if (!w || !hgt) return;
-    const v = (store?.tradesVersion ?? -1) * 31 + w + hgt * 3; if (v === seen) return; seen = v;
+    const s = store;
+    if (s?.ready && pausedEnd !== null && s.resets !== pausedResets) { pausedEnd = Math.min(pausedEnd, s.tape.length); pausedResets = s.resets; } // resnapshot (correction / history): keep the position as far as it exists
+    const v = [s?.tradesVersion ?? -1, s?.resets ?? -1, w, hgt, pausedEnd, skip, selected].join(':'); if (v === seen) return; seen = v;
     const dpr = (canvas.ownerDocument.defaultView || window).devicePixelRatio || 1;
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(hgt * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(hgt * dpr); }
     const g = canvas.getContext('2d')!, t = theme(); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.fillStyle = t.panelBg; g.fillRect(0, 0, w, hgt);
-    const s = store; if (!s?.ready) { rendered = renderInfo(s, rendered); return; }
-    const rowH = 16, rows = Math.floor((hgt - 18) / rowH), tape = s.tape;
-    g.font = '11px "Segoe UI", system-ui, sans-serif'; g.textBaseline = 'middle';
+    if (!s?.ready) { rendered = renderInfo(s, rendered); status.textContent = ''; return; }
+    const tape = s.tape, FONT = '11px "Segoe UI", system-ui, sans-serif';
+    // Display under load: the view redraws at most once per frame; every print stays in the data. When more prints arrived
+    // since the last redraw than rows fit, the header says so.
+    const rowH = 16, detailH = selected !== null ? 34 : 0, rows = Math.max(0, Math.floor((hgt - 18 - detailH) / rowH));
+    if (lastNewest >= 0 && pausedEnd === null) coalesced = Math.max(0, tape.length - lastNewest); lastNewest = tape.length;
+    // Instant speed at the data clock (the newest placement time), sampled every 250 ms of data time.
+    if (!speedIdx || speedIdx.tape !== tape) speedIdx = new SpeedIndex(tape);
+    const now = tape.length ? tape.time[tape.length - 1] : 0, key = cfg.speedUnit + ':' + tape.length + ':' + Math.floor(now / 250e3);
+    if (key !== speedKey && tape.length) { speedKey = key; speed = instantSpeed(speedIdx, cfg.speedUnit, now, { sessionStartUs: s.sessionStart || -Infinity }); }
+    const unit = { prints: 'prints', contracts: 'contracts', orders: 'orders' }[cfg.speedUnit];
+    const parts = [speed ? `${speed.value.toFixed(0)} ${unit}/s` + (speed.warmingUp ? ' (burst: warming up)' : speed.burst ? ' · BURST ≥ p95 ' + speed.p95!.toFixed(0) : ' · p95 ' + speed.p95!.toFixed(0)) : ''];
+    if (pausedEnd !== null) parts.push(`PAUSED · ${Math.max(0, tape.length - pausedEnd)} new print(s)` + (skip ? ` · scrolled back ${skip} row(s)` : ''));
+    else if (coalesced > rows && rows > 0) parts.push(`${coalesced} prints since last redraw (display coalesced, none dropped)`);
+    status.textContent = parts.filter(Boolean).join(' · '); status.title = status.textContent + '\n\nInstant speed: ' + unit + ' with exchange time in the last 1 s; burst = at or above the 95th percentile of the trailing 30 minutes (250 ms samples, this session).';
+    pauseBtn.classList.toggle('active', pausedEnd !== null);
+    g.font = FONT; g.textBaseline = 'middle';
     g.fillStyle = t.headerBg; g.fillRect(0, 0, w, 18); g.fillStyle = t.textDim;
-    const cols = [0.02, 0.36, 0.62, 0.86].map(f => f * w); ['Time', 'Price', 'Size', 'Side'].forEach((label, i) => g.fillText(label, cols[i] + 2, 9));
-    let i = tape.length - 1, drawn = 0;
-    while (i >= 0 && drawn < rows) {
-      const flags = tape.flags[i], cancelled = (flags & 8) !== 0, orig = tape.originals.get(i);
-      if (aggregate && cancelled) { i--; continue; } // grouped orders leave cancelled trades out
-      const time = tape.time[i], side = tape.side[i]; let size = cancelled ? (orig ? orig[2] : 0) : tape.size[i], tick = tape.tick[i], prints = 1, j = i - 1;
-      if (aggregate) while (j >= 0 && tape.time[j] === time && tape.side[j] === side) { if (!(tape.flags[j] & 8)) { size += tape.size[j]; prints++; tick = side > 0 ? Math.max(tick, tape.tick[j]) : Math.min(tick, tape.tick[j]); } j--; }
-      const note = aggregate ? '' : cancelled ? ' CXL' : flags & 16 ? ' COR' : flags & 32 ? ' ?' : '';
-      const lateUs = aggregate ? undefined : tape.lateSource.get(i);
-      i = aggregate ? j : i - 1;
-      if (size < minSize) continue;
-      const y = 18 + drawn * rowH, cy = y + rowH / 2, color = side > 0 ? t.candleUp : side < 0 ? t.candleDown : t.textDim;
-      if (size >= big) { g.fillStyle = side > 0 ? t.askRange2 : side < 0 ? t.bidRange2 : rgba(t.textDim, 0.25); g.fillRect(0, y, w, rowH); } // no aggressor: neutral highlight
-      g.fillStyle = t.textDim; g.fillText(clock((lateUs ?? time) / 1000, timeZone, s.inst.exchange) + (lateUs != null ? ' late' : ''), cols[0] + 2, cy); // a late print shows its own source time
-      g.fillStyle = color; g.fillText(formatTick(s.inst, tick), cols[1] + 2, cy);
-      g.font = (size >= big ? 'bold ' : '') + '11px "Segoe UI", system-ui, sans-serif'; g.fillText(formatVolume(size) + (prints > 1 ? ' (' + prints + ')' : ''), cols[2] + 2, cy); g.font = '11px "Segoe UI", system-ui, sans-serif';
-      g.fillText((side > 0 ? 'BUY' : side < 0 ? 'SELL' : '—') + note, cols[3] + 2, cy);
-      // Cancelled (busted) trades stay listed, struck through; corrected ones are marked COR, unresolved corrections '?'.
-      if (note === ' CXL') { g.strokeStyle = t.textDim; g.beginPath(); g.moveTo(cols[1], cy); g.lineTo(w - 4, cy); g.stroke(); }
-      drawn++;
+    const both = cfg.timeShown === 'both', cols = (both ? [0.01, 0.30, 0.5, 0.68, 0.8] : [0.01, 0.27, 0.49, 0.68, 0.8]).map(f => f * w);
+    [both ? 'Time (src / placed)' : cfg.timeShown === 'placed' ? 'Time (placed)' : 'Time', 'Price', 'Size', 'Side', 'Flags'].forEach((label, i) => g.fillText(label, cols[i] + 2, 9));
+    const minSize = cfg.bigOnly ? Math.max(cfg.minSize, cfg.big) : cfg.minSize;
+    const end = pausedEnd ?? tape.length;
+    const { rows: list } = tapeRows(tape, end, { group: cfg.aggregate ? 'order' : 'raw', minSize, maxSize: cfg.maxSize, sides: { buy: cfg.buy, sell: cfg.sell, unknown: cfg.unknown }, condition: cfg.condition, history: cfg.history, hideCancelled: cfg.hideCancelled || cfg.bigOnly, count: rows, skip });
+    const zone = cfg.timeZone, ex = s.inst.exchange, tm = (us: number) => clock(us / 1000, zone, ex);
+    drawnRows = [];
+    list.forEach((r, k) => {
+      const y = 18 + k * rowH, cy = y + rowH / 2, color = sideColor(t, r.side, 'candleUp', 'candleDown'); // no aggressor reported: the semantic unknown colour (F19.05)
+      if (r.first === selected) { g.fillStyle = rgba(t.crosshair, 0.25); g.fillRect(0, y, w, rowH); }
+      else if (!r.cancelled && r.size >= cfg.big) { g.fillStyle = r.side > 0 ? t.askRange2 : r.side < 0 ? t.bidRange2 : rgba(t.unknown, 0.25); g.fillRect(0, y, w, rowH); } // no aggressor: unknown-colour highlight
+      g.fillStyle = t.textDim;
+      g.fillText(both ? tm(r.time) + (r.late ? ' / ' + tm(r.place).slice(-6) : '') : cfg.timeShown === 'placed' ? tm(r.place) : tm(r.time), cols[0] + 2, cy);
+      g.fillStyle = color; g.fillText(formatTick(s.inst, r.tick) + (r.lo !== r.hi ? ' ↕' + (r.hi - r.lo) : ''), cols[1] + 2, cy);
+      g.font = (!r.cancelled && r.size >= cfg.big ? 'bold ' : '') + FONT; g.fillText(formatVolume(r.size) + (r.prints > 1 ? ' (' + r.prints + ')' : ''), cols[2] + 2, cy); g.font = FONT;
+      g.fillText(r.side > 0 ? 'BUY' : r.side < 0 ? 'SELL' : '—', cols[3] + 2, cy);
+      g.fillStyle = t.textDim; g.fillText(rowNotes(r).join(' '), cols[4] + 2, cy);
+      // Cancelled (busted) trades stay listed in the raw view, struck through; they count for nothing.
+      if (r.cancelled) { g.strokeStyle = t.textDim; g.beginPath(); g.moveTo(cols[1], cy); g.lineTo(cols[4] - 4, cy); g.stroke(); }
+      drawnRows.push({ y, first: r.first });
+    });
+    if (selected !== null) {
+      // Detail of the selected row: every field the browser holds for it (no aggressor/passive order ids or receive time reach the browser).
+      const r = list.find(x => x.first === selected), y0 = hgt - detailH;
+      g.fillStyle = t.headerBg; g.fillRect(0, y0, w, detailH); g.fillStyle = t.text;
+      if (r) {
+        const o = r.original, f = (k: number) => formatTick(s.inst, k);
+        const l1 = `rows ${r.first}${r.last !== r.first ? '–' + r.last : ''} · exchange ${tm(r.time)}${r.late ? ' · LATE, placed at ' + tm(r.place) + ' (previous print)' : ''} · ${r.prints} print(s) ${f(r.lo)}${r.hi !== r.lo ? '–' + f(r.hi) : ''}`;
+        const l2 = (o ? `original: ${f(o[1])} × ${formatVolume(o[2])} ${o[3] > 0 ? 'BUY' : o[3] < 0 ? 'SELL' : '—'}; ` : '') + (rowNotes(r).length ? rowNotes(r).join(' ') : 'no flags') + ' · order ids: not supplied to the browser';
+        g.fillText(l1, 4, y0 + 9); g.fillText(l2, 4, y0 + 25);
+      } else g.fillText('Selected row scrolled out of view', 4, y0 + 9);
     }
-    rendered = renderInfo(s, rendered, { rows: drawn, newest: tape.length - 1 });
+    rendered = renderInfo(s, rendered, { rows: list.length, newest: end - 1 });
   });
-  return { element: root, kind: 'tape', state: () => ({ ...state, marketId: binding.id, link: binding.link, minSize, big, aggregate, timeZone }), dispose: () => { stop(); binding.dispose(); }, setMarket: binding.setMarket, retarget: binding.retarget, rendered: () => rendered };
+  return { element: root, kind: 'tape', state: () => ({ ...state, ...cfg, marketId: binding.id, link: binding.link }), dispose: () => { stop(); binding.dispose(); }, setMarket: binding.setMarket, retarget: binding.retarget, rendered: () => rendered };
 }
 
 const fmt = new Map<string, Intl.DateTimeFormat>();

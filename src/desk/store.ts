@@ -55,6 +55,13 @@ export class MarketStore {
   replayAt: { lines: number; clockUs: number } | null = null;
   version = 0; resets = 0; tradesVersion = 0; bookVersion = 0; heatVersion = 0; signalsVersion = 0;
   ready = false; gaps = 0;
+  /**
+   * Book state for the DOM (docs/DOM.md F11.06): bookAtUs = data clock of the latest book, order-book or BBO update (live:
+   * receipt time; replay: the replay position that carried it); desync = a trade update did not continue the tape (everything
+   * after it waits for the next snapshot); rebuilding = the hub counted a feed gap and the browser has not seen a book update since.
+   */
+  bookAtUs: number | null = null; desync = false; rebuilding: string | null = null;
+  private sourceGaps: number | null = null;
   private listeners = new Set<() => void>();
   constructor(public id: string) {}
   /** Last traded price: the latest print that was not cancelled. */
@@ -100,13 +107,14 @@ export class MarketStore {
     this.history = m.history; this.subscription = m.subscription || { state: 'none', reason: '' }; this.historyAmbiguous = m.historyAmbiguous || 0; this.historySideConflicts = m.historySideConflicts || 0; this.sessionStart = this.tape.length ? this.sessionStart : m.sessionStart;
     this.signals = new Map((m.signals || []).map((x: Signal) => [x.id, x])); this.signalsVersion++;
     this.replayAt = m.at || null; // replay availability position of this state (server availability()); null for live markets
+    this.bookAtUs = m.at ? m.at.clockUs : Date.now() * 1000; this.desync = false;
     this.ready = true; this.resets++; this.tradesVersion++; this.bookVersion++; this.heatVersion++;
     this.changed();
   }
   tick(m: any) {
     if (!this.ready) return;
     if (m.trades) {
-      if (m.from > this.tape.length) { this.gaps++; return; } // impossible by protocol; snapshot will follow
+      if (m.from > this.tape.length) { this.gaps++; this.desync = true; this.changed(); return; } // impossible by protocol; snapshot will follow
       const skip = this.tape.length - m.from;
       if (skip <= 0) { const before = this.tape.length; this.tape.decode(m.trades, m.prevTime || 0, m.prevTick || 0); this.addProfile(before); }
       else if (skip < m.trades.n) {
@@ -118,7 +126,10 @@ export class MarketStore {
       this.tradesVersion++;
     }
     if (m.late?.length) for (const [i, t] of m.late) this.tape.lateSource.set(i, t);
+    const bookClock = m.at ? m.at.clockUs : this.replayAt ? this.replayAt.clockUs : Date.now() * 1000;
+    if (m.book?.length || m.mbo?.length || m.bbo) this.bookAtUs = bookClock;
     if (m.book?.length) {
+      this.rebuilding = null; // the first book update after a feed gap the hub counted (approximation: the image itself is not marked)
       for (const [side, tick, size, orders] of m.book) { const map = side ? this.asks : this.bids, counts = side ? this.asksN : this.bidsN; if (size > 0) map.set(tick, size); else map.delete(tick); if (size > 0 && orders > 0) counts.set(tick, orders); else counts.delete(tick); }
       this.bookVersion++;
     }
@@ -153,6 +164,12 @@ export class MarketStore {
     if (m.bookState) this.bookState = m.bookState; if (m.mboState) this.mboState = m.mboState;
     if (m.at) this.replayAt = m.at; // everything this message carried was available at that replay position
     this.changed();
+  }
+  /** The hub's feed-gap count for this market (1 Hz status): an increase marks the book rebuilding until the next book update. */
+  noteSourceGaps(n: number) {
+    if (!Number.isFinite(n)) return;
+    if (this.sourceGaps != null && n > this.sourceGaps) { this.rebuilding = 'feed gap (' + (n - this.sourceGaps) + ')'; this.changed(); }
+    this.sourceGaps = n;
   }
   /** Append a coarse keyframe built from the current fine state (client-side downsample). */
   /** Coarse keyframe at time t from fine columns 0..upto (inclusive) only. */
@@ -198,7 +215,9 @@ export class Stores {
       if (m.t === 'snapshot') this.get(m.id).snapshot(m);
       else if (m.t === 'tick') this.stores.get(m.id)?.tick(m);
       else if (m.t === 'status' || m.t === 'hello') {
-        this.status = m.status; for (const fn of this.statusListeners) fn(m.status);
+        this.status = m.status;
+        for (const mk of m.status?.markets || []) if (mk?.counters) this.stores.get(mk.id)?.noteSourceGaps(Number(mk.counters.gaps)); // feed gaps → DOM "rebuilding"
+        for (const fn of this.statusListeners) fn(m.status);
         if (m.t === 'hello' && m.alerts) { this.alertRules = m.alerts.rules; this.alertLog = m.alerts.log; this.alertsChanged(null); }
       }
       else if (m.t === 'alerts') { this.alertRules = m.rules; this.alertsChanged(null); }

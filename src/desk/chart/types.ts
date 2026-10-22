@@ -2,10 +2,15 @@ import type { BarSpec } from '../bars';
 import { defaultTpoSettings, type TpoSettings } from '../tpo';
 import { defaultFootprintSettings, type FootprintSettings, type FootprintMode } from '../footprint';
 import { defaultResetWindow, type ResetMode, type ResetWindow } from '../resets';
+import { defaultBubbleSettings, defaultSignalFilters } from '../../core/tapeflow.mjs';
+export type BubbleSettings = { enabled: boolean; group: 'raw' | 'order' | 'window'; windowMs: number; mode: 'volume' | 'delta' | 'split'; execMin: number; execMax: number;
+  threshold: number | 'auto'; autoPct: number; autoMinutes: number; autoMinSample: number; autoFloor: number; visualMax: number;
+  scaling: 'sqrt' | 'linear' | 'log'; scale: number; minRadius: number; maxRadius: number; opacity: number; outline: number; showText: boolean };
+export type SignalFilters = ReturnType<typeof defaultSignalFilters>;
 export type { FootprintMode };
 
 export type ChartStyle = 'candles' | 'footprint' | 'bars' | 'line' | 'heatmap' | 'body' | 'hidden';
-export type PaneStudy = 'volume' | 'delta' | 'cvd' | 'cvdh' | 'trades' | 'deltaPct' | 'speed' | 'spread' | `study:${string}`;
+export type PaneStudy = 'volume' | 'delta' | 'cvd' | 'cvdh' | 'trades' | 'deltaPct' | 'speed' | 'spread' | `study:${string}` | `opt:${string}`;
 export type ProfileColumn = 'session' | 'visible' | 'delta' | 'book' | 'tpo' | 'htf' | 'gex' | 'layouts';
 export type DrawingType = 'hline' | 'hray' | 'trend' | 'ray' | 'vline' | 'rect' | 'fib' | 'text' | 'measure' | 'vprange' | 'channel' | 'fibext' | 'fan' | 'rr';
 
@@ -31,9 +36,10 @@ export type ChartConfig = {
   /** Footprint cells, grouping, size filter, numbers, colours and imbalance rules (../footprint.ts, docs/STUDIES.md#footprint). */
   footprint: FootprintSettings;
   heatmap: { enabled: boolean; contrast: number; opacity: number };
-  bubbles: { enabled: boolean; threshold: number | 'auto'; scale: number; showText: boolean };
-  /** Server-detected order-flow signals (our implementation, unvalidated). */
-  signals: { enabled: boolean; iceberg: boolean; sweep: boolean; absorption: boolean; minSize: number };
+  /** Big-trade bubbles: grouping, mode, size filters, threshold and marker style (../../core/tapeflow.mjs, docs/TAPE.md#bubbles). */
+  bubbles: BubbleSettings;
+  /** Server-detected order-flow signals (our implementation, unvalidated); `filters`: E17 absorption and E18 sweep / stop-run display controls (docs/TAPE.md#signals). */
+  signals: { enabled: boolean; iceberg: boolean; sweep: boolean; absorption: boolean; minSize: number; filters?: SignalFilters };
   /** Draw price alerts for this market as lines. */
   alertLines: boolean;
   studies: StudyConfig[];
@@ -59,7 +65,8 @@ export type ChartConfig = {
   /** The custom reset window (exchange time HH:MM), used when sessionMode is 'custom'. */
   sessionWindow: ResetWindow;
   /** Options gamma levels: source 'auto' (Schwab chains — QQQ/SPY projected onto NQ/ES — else options on the future), 'schwab' or 'cme'. */
-  gex: { enabled: boolean; mode: 'auto' | 'schwab' | 'cme'; concentrations: boolean; pockets: boolean; zeroDte: boolean };
+  /** Step 8b (docs/OPTIONS.md §16): walls (TTD-V2 levels, default on), zeroGamma (spot-repriced), envelopes (major/minor), em (expected moves) — unset = off except walls; 'schwab-fop' = CME options on the future from Schwab's streamer. */
+  gex: { enabled: boolean; mode: 'auto' | 'schwab' | 'cme' | 'schwab-fop'; concentrations: boolean; pockets: boolean; zeroDte: boolean; walls?: boolean; zeroGamma?: boolean; envelopes?: boolean; em?: boolean };
   /** Candle / bar colour by direction or by delta (docs/CHART.md#series). */
   seriesColor: 'direction' | 'delta';
   /** Candle / bar width ∝ volume (docs/CHART.md#series). */
@@ -90,8 +97,8 @@ export function defaultChartConfig(): ChartConfig {
     spec: { kind: 'time', seconds: 60 }, style: 'candles',
     footprint: defaultFootprintSettings(),
     heatmap: { enabled: false, contrast: 1, opacity: 0.9 },
-    bubbles: { enabled: false, threshold: 'auto', scale: 1, showText: true },
-    signals: { enabled: false, iceberg: true, sweep: true, absorption: true, minSize: 0 }, alertLines: true,
+    bubbles: defaultBubbleSettings() as BubbleSettings,
+    signals: { enabled: false, iceberg: true, sweep: true, absorption: true, minSize: 0, filters: defaultSignalFilters() }, alertLines: true,
     studies: [{ id: 'vwap-1', type: 'vwap', enabled: true, settings: { bands: [1, 2], showBands: true } }],
     panes: [{ study: 'volume', height: 0.16 }],
     profiles: [{ column: 'session', width: 90 }], tpo: defaultTpoSettings(),

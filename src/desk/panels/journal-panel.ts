@@ -1,12 +1,17 @@
 // Trade journal: import an executions CSV exported from your platform (preset + preview + column mapping), review
 // round trips with tags, notes, screenshots and replay links, see realized/unrealized results, day results, exposure
 // and drawdown (FIFO or average cost), convert with your own dated FX rates, export, and delete with confirmation.
+// Step 9b: hypothetical reward/risk scenarios (from the chart's reward/risk drawing or a trade), what-ifs on trades and
+// imported Pattern Builder backtest books compared with real trades — all labelled hypothetical and kept apart from fills.
 // Rules: docs/JOURNAL.md. Everything stays on this PC.
 
 import { h, toast, dialog, menu } from '../ui';
 import { theme, rgba } from '../theme';
 import { exchangeClock, hasSession, tradingDate } from '../../core/session.mjs';
 import { makeInstrument, toTick, toPrice } from '../../core/instrument.mjs';
+import { scenario, drawingScenarios, whatIfTrade, pathFromTape, compareHypothetical, comparisonCsv, bookSummary, readBacktestExport, instrumentFor, type PricePath, type BacktestBook, type CompareRow } from '../journal';
+import { parseAnnotations } from '../chart/drawings';
+import { clipboardText } from './drawing-tools';
 import { roundTrips, journalStats, byCurrency, previewImport, importEffect, PRESETS, FIELDS, ledger, unrealized, dailyResults, drawdown, validFx, daysInUsd, parseTags, replayLink, tradesCsv, daysCsv, exportBundle, resolveZone, validZone,
   type Execution, type RoundTrip, type Mapping, type PresetId, type Review, type Method, type Mark, type ImportPreview, type FieldKey } from '../journal';
 import type { DeskContext } from '../context';
@@ -26,13 +31,18 @@ export function createJournalPanel(ctx: DeskContext, state: any, doc: Document, 
   const risk = h('div', { class: 'bt-stats journal-risk', doc }), daysBox = h('details', { class: 'journal-days', doc }), openBox = h('div', { class: 'journal-open', doc }), importsBox = h('details', { class: 'journal-imports', doc });
   const table = h('table', { class: 'grid', doc });
   const analysisBox = h('div', { class: 'journal-analysis', doc }); // analysis records (pattern results; no fills)
+  const hypoBox = h('details', { class: 'journal-hypothetical', doc }); // step 9b: scenarios and backtest books (hypothetical)
+  const btInput = h('input', { type: 'file', accept: '.json,application/json', style: { display: 'none' }, doc }) as HTMLInputElement;
+  const hypoBtn = h('button', { class: 'btn small outline journal-hypo-menu', doc, title: 'Hypothetical scenarios and backtest results: never mixed with your fills or results', onclick: () => menu(hypoBtn, [
+    { label: 'Scenario from the copied reward/risk drawing…', action: () => void scenarioFromDrawing() }, { label: 'New reward/risk scenario…', action: () => void scenarioDialog({}) },
+    { separator: true }, { label: 'Import a backtest report (Pattern Builder JSON)…', action: () => btInput.click() }]) }, 'Hypothetical ▾');
   const exportBtn = h('button', { class: 'btn small outline', doc, onclick: () => menu(exportBtn, [
     { label: 'Everything (JSON)', action: () => exportAll() }, { label: 'Trades (CSV)', action: () => download('tradedesk-journal-trades-' + today() + '.csv', tradesCsv(view.trips, reviews), 'text/csv') },
     { label: 'Days (CSV)', action: () => download('tradedesk-journal-days-' + today() + '.csv', daysCsv(view.days, fx), 'text/csv') }]) }, 'Export ▾');
   root.append(fileInput, h('div', { class: 'panel-toolbar', doc }, h('button', { class: 'btn small primary', doc, onclick: () => fileInput.click() }, 'Import fills…'), symbolSel, currencySel, tagSel, methodSel,
-    h('button', { class: 'btn small outline', doc, onclick: () => void editSettings() }, 'Instruments, FX & marks…'), exportBtn,
+    h('button', { class: 'btn small outline', doc, onclick: () => void editSettings() }, 'Instruments, FX & marks…'), exportBtn, hypoBtn,
     h('button', { class: 'btn small outline', doc, onclick: () => void privacy() }, 'Privacy & delete…'), h('span', { class: 'tb-spacer', doc }), h('label', { class: 'dim', doc }, show, ' Executions on charts')),
-    info, stats, risk, equity, hours, openBox, daysBox, h('div', { class: 'grid-wrap', doc }, table), importsBox, analysisBox);
+    info, stats, risk, equity, hours, openBox, daysBox, h('div', { class: 'grid-wrap', doc }, table), importsBox, hypoBox, analysisBox, btInput);
   let executions: Execution[] = [], file: string | null = null, imports: any[] = [], loadError = '', currency: string | null = null;
   let reviews: Record<string, Review> = {}, settings: { method: Method; instruments: Record<string, { pointValue: number; currency: string }>; fx: any[]; marks: Record<string, Mark> } = { method: 'fifo', instruments: {}, fx: [], marks: {} };
   let fx = validFx([]).rates, privacyText = '';
@@ -40,6 +50,8 @@ export function createJournalPanel(ctx: DeskContext, state: any, doc: Document, 
   // Analysis records sent from the Pattern Builder: forward-return results, kept apart from fills
   // and never part of round trips, P&L or the statistics above.
   let analysis: any[] = [];
+  // Step 9b: hypothetical records (saved under scenarios / backtests; never executions).
+  let scenarios: any[] = [], backtests: BacktestBook[] = [];
   // Amounts carry their currency code; different currencies are never added together.
   const money = (v: number | null) => v == null ? '—' : (v < 0 ? '−' : '') + Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + (currency ? ' ' + currency : '');
   const active = () => executions.filter(e => e.status !== 'superseded');
@@ -48,6 +60,7 @@ export function createJournalPanel(ctx: DeskContext, state: any, doc: Document, 
 
   function apply(saved: any) {
     executions = saved.executions || []; file = saved.file; imports = saved.imports || []; analysis = saved.analysis || []; reviews = saved.reviews || {}; loadError = '';
+    scenarios = saved.scenarios || []; backtests = saved.backtests || [];
     settings = { method: saved.settings?.method === 'average' ? 'average' : 'fifo', instruments: saved.settings?.instruments || {}, fx: saved.settings?.fx || [], marks: saved.settings?.marks || {} };
     fx = validFx(settings.fx).rates; privacyText = saved.privacy?.text || ''; methodSel.value = settings.method;
   }
@@ -174,10 +187,11 @@ export function createJournalPanel(ctx: DeskContext, state: any, doc: Document, 
         h('td', { doc }, String(Number(x.entry.toFixed(6)))), h('td', { doc }, String(Number(x.exit.toFixed(6)))), h('td', { doc }, new Date(x.entryTime).toLocaleString()), h('td', { doc }, Math.round((x.exitTime - x.entryTime) / 1000) + ' s'),
         h('td', { doc }, x.points.toFixed(2)), h('td', { doc, style: { color: (x.net ?? x.pnl ?? 0) >= 0 ? t.candleUp : t.candleDown }, title: x.pnl == null ? 'Contract multiplier unknown' : x.net == null ? 'Commission not in file: before commissions' : '' }, x.net != null ? amount(x.net, x.currency) : x.pnl != null ? amount(x.pnl, x.currency) + '*' : '—'),
         h('td', { doc, title: rv?.note || '' }, (rv?.tags || []).map(g => '#' + g).join(' ') + (rv?.note ? ' ✎' : '') + (rv?.screenshots?.length ? ' 🖼' + rv.screenshots.length : '')),
-        h('td', { doc }, h('button', { class: 'btn small outline', doc, onclick: () => void reviewDialog(x) }, 'Review'), ' ', h('button', { class: 'btn small outline', doc, title: 'Open the recording of this trade in replay', onclick: () => void openReplay(x) }, 'Replay'))); }));
+        h('td', { doc }, h('button', { class: 'btn small outline', doc, onclick: () => void reviewDialog(x) }, 'Review'), ' ', h('button', { class: 'btn small outline', doc, title: 'Open the recording of this trade in replay', onclick: () => void openReplay(x) }, 'Replay'), ' ',
+        h('button', { class: 'btn small outline journal-whatif', doc, title: 'Hypothetical: the same trade with another size, stop or target', onclick: () => void whatIfDialog(x) }, 'What-if'))); }));
     renderImports();
     drawEquity(st.equity, valueLabel + ' by trade' + (currency ? ' (' + currency + ')' : '')); drawHours(st.byHour, valueLabel + ' by entry hour (exchange time)'); publish();
-    renderAnalysis();
+    renderAnalysis(); renderHypothetical(allTrips);
   }
   function renderRisk(L: ReturnType<typeof ledger>, daily: ReturnType<typeof dailyResults>) {
     const cur = currency, days = daily.rows.filter(r => r.currency === cur), dd = drawdown(days.map(r => r.net ?? r.realized));
@@ -331,6 +345,134 @@ export function createJournalPanel(ctx: DeskContext, state: any, doc: Document, 
   function download(name: string, text: string, type: string) {
     const win = doc.defaultView || window, url = win.URL.createObjectURL(new win.Blob([text], { type }));
     const a = h('a', { href: url, download: name, style: { display: 'none' }, doc }); doc.body.append(a); a.click(); a.remove(); setTimeout(() => win.URL.revokeObjectURL(url), 5000);
+  }
+
+  // ---- step 9b: hypothetical scenarios, what-ifs and backtest books (docs/JOURNAL.md#hypothetical) ------------------
+  const HYPO = 'Hypothetical — not a real trade, fill or result';
+  const nn = (...xs: (Node | null)[]) => xs.filter((x): x is Node => x != null);
+  const num = (el: HTMLInputElement) => el.value.trim() === '' ? null : Number(el.value);
+  const field = (label: string, value: unknown, cls: string, title = '') => { const i = h('input', { type: 'number', step: 'any', value: value == null ? '' : String(value), class: cls, title, doc, style: { width: '120px' } }) as HTMLInputElement; return [h('label', { class: 'form-row', doc }, h('span', { class: 'form-label', doc }, label), i), i] as const; };
+  const fmt = (v: number | null, cur: string | null) => v == null ? '—' : amount(v, cur);
+  /** One scenario's figures as text lines (docs/JOURNAL.md#scenario). */
+  function scenarioLines(i: { entry: number | null; stop: number | null; target: number | null; qty: number | null; feePerSide: number | null; pointValue: number | null; currency: string | null; tickSize: number | null }) {
+    const r = scenario({ entry: i.entry as number, stop: i.stop as number, target: i.target as number, qty: i.qty ?? 1, feePerSide: i.feePerSide, pointValue: i.pointValue, tickSize: i.tickSize });
+    if ('error' in r) return { error: r.error, lines: [] as string[] };
+    const t = (x: number | null) => x == null ? '' : ' (' + Number(x.toFixed(4)) + ' ticks)';
+    return { error: null, r, lines: [(r.side === 'long' ? 'Long' : 'Short') + ' · R:R ' + r.ratio.toFixed(2) + (r.netRatio != null ? ' · net R:R ' + r.netRatio.toFixed(2) : ''),
+      'Risk ' + r.risk + t(r.riskTicks) + ' per unit · ' + fmt(r.riskValue, i.currency), 'Reward ' + r.reward + t(r.rewardTicks) + ' per unit · ' + fmt(r.rewardValue, i.currency),
+      r.riskValue == null ? 'Multiplier unknown: points and ticks only (set it under Instruments)' : r.neverBreaksEven ? 'Never breaks even: commissions exceed the reward' : 'Break-even win rate ' + (r.breakEven! * 100).toFixed(1) + '%',
+      r.basis === 'before commissions' ? 'Before commissions (no fee entered)' : 'After commissions: ' + fmt(r.fees, i.currency) + ' for the round trip'] };
+  }
+  async function scenarioFromDrawing() {
+    const text = clipboardText(), found = drawingScenarios(text ? parseAnnotations(text) : null);
+    for (const p of found.problems) toast('Scenario: ' + p, 'warn', doc);
+    if (!found.list.length) return;
+    let pick = found.list[0];
+    if (found.list.length > 1) {
+      const s = h('select', { doc }, ...found.list.map((d, k) => h('option', { value: String(k), doc }, d.label))) as HTMLSelectElement;
+      if (await dialog('Which reward/risk drawing?', h('div', { class: 'form', doc }, s), [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'ok', label: 'Use', kind: 'primary' }], doc) !== 'ok') return;
+      pick = found.list[Number(s.value)];
+    }
+    const ins = instrumentFor({ symbol: pick.symbol }, settings.instruments);
+    await scenarioDialog({ source: 'drawing', symbol: pick.symbol, entry: pick.entry, stop: pick.stop, target: pick.target, tickSize: pick.tickSize, pointValue: ins.pointValue, currency: ins.currency });
+  }
+  /** Scenario editor: every edit recomputes (what-if); Save keeps the inputs in the journal's hypothetical list. */
+  async function scenarioDialog(base: any) {
+    const ins = base.symbol ? instrumentFor({ symbol: base.symbol }, settings.instruments) : { pointValue: null, currency: null };
+    const symbolIn = h('input', { type: 'text', value: base.symbol || '', doc, class: 'sc-symbol', style: { width: '120px' } }) as HTMLInputElement;
+    const nameIn = h('input', { type: 'text', value: base.name || '', placeholder: 'optional', doc, style: { width: '220px' } }) as HTMLInputElement;
+    const [rE, e] = field('Entry', base.entry, 'sc-entry'), [rS, st] = field('Stop', base.stop, 'sc-stop'), [rT, tg] = field('Target', base.target, 'sc-target'), [rQ, q] = field('Quantity', base.qty ?? 1, 'sc-qty');
+    const [rF, fee] = field('Fee per contract per side', base.feePerSide, 'sc-fee', 'Blank: figures before commissions'), [rM, mult] = field('Multiplier (per point)', base.pointValue ?? ins.pointValue, 'sc-mult'), [rK, tick] = field('Tick size', base.tickSize, 'sc-tick');
+    const curIn = h('input', { type: 'text', value: base.currency ?? ins.currency ?? '', doc, class: 'sc-cur', style: { width: '60px' } }) as HTMLInputElement;
+    const out = h('div', { class: 'sc-result', doc });
+    const read = () => ({ entry: num(e), stop: num(st), target: num(tg), qty: num(q), feePerSide: num(fee), pointValue: num(mult), currency: curIn.value.trim().toUpperCase() || null, tickSize: num(tick) });
+    const run = () => { const x = scenarioLines(read()); out.replaceChildren(h('p', { class: 'analysis-badge', doc }, HYPO), ...(x.error ? [h('p', { class: 'warn sc-error', doc }, x.error)] : x.lines.map(l => h('div', { doc }, l)))); };
+    for (const i of [e, st, tg, q, fee, mult, tick, curIn]) i.addEventListener('input', run);
+    run();
+    const body = h('div', { class: 'form journal-scenario', doc, style: { minWidth: '420px' } }, h('label', { class: 'form-row', doc }, h('span', { class: 'form-label', doc }, 'Symbol'), symbolIn),
+      h('label', { class: 'form-row', doc }, h('span', { class: 'form-label', doc }, 'Name'), nameIn), rE, rS, rT, rQ, rF, rM, h('label', { class: 'form-row', doc }, h('span', { class: 'form-label', doc }, 'Currency'), curIn), rK, out);
+    for (;;) {
+      if (await dialog('Reward/risk scenario (hypothetical)', body, [{ id: 'close', label: 'Close', kind: 'outline' }, { id: 'save', label: 'Save scenario', kind: 'primary' }], doc) !== 'save') return;
+      try { await ctx.conn.request('journal-analysis-save', { scenario: { ...read(), name: nameIn.value, symbol: symbolIn.value, source: base.source || 'manual', tradeId: base.tradeId || null } }); await reload(); toast('Scenario saved (hypothetical)', 'info', doc); return; }
+      catch (err) { toast((err as Error).message, 'error', doc); }
+    }
+  }
+  /** The price path of a trade from an open Rithmic/Schwab market or a replay of its symbol (never simulated). */
+  function tapePath(trip: RoundTrip): PricePath | null {
+    for (const [id, s] of ctx.stores.stores) {
+      if (!/^(rithmic|schwab|replay-\d+)\|/.test(id) || id.split('|')[1].split(':')[1] !== trip.symbol) continue;
+      if (id.startsWith('replay-') && !['rithmic', 'schwab'].includes(ctx.replayOf(id)?.source)) continue; // a replay of a simulated recording is never a real trade's path
+      const inst = (s as any).inst; if (!inst) continue;
+      const p = pathFromTape((s as any).tape, (tick: number) => toPrice(inst, tick), trip.entryTime, trip.exitTime, 'prints of ' + id);
+      if (p) return p;
+    }
+    return null;
+  }
+  async function whatIfDialog(trip: RoundTrip) {
+    const [rQ, q] = field('Quantity', trip.traded ?? trip.qty, 'wi-qty'), [rS, st] = field('Stop', null, 'wi-stop'), [rT, tg] = field('Target', null, 'wi-target');
+    const [rL, lo] = field('Lowest price while open', null, 'wi-low', 'Only used when no market or replay of this symbol covers the trade'), [rH, hi] = field('Highest price while open', null, 'wi-high');
+    const out = h('div', { class: 'wi-result', doc }), tp = tapePath(trip);
+    const run = () => {
+      const range: PricePath | null = num(lo) != null && num(hi) != null ? { kind: 'range', low: num(lo)!, high: num(hi)!, source: 'entered lowest/highest' } : null;
+      const w = whatIfTrade(trip, { qty: num(q), stop: num(st), target: num(tg) }, tp ?? range), cur = trip.currency;
+      if ('error' in w) { out.replaceChildren(h('p', { class: 'analysis-badge', doc }, HYPO), h('p', { class: 'warn wi-error', doc }, w.error)); return; }
+      const realText = w.real == null ? trip.points.toFixed(2) + ' points (multiplier unknown)' : amount(w.real, cur) + (w.realBasis === 'gross' ? ' before commissions' : '');
+      const hypText = w.outcome === 'range' ? fmt(w.range![0], cur) + ' to ' + fmt(w.range![1], cur) + ' (order unknown)' : w.outcome === 'unknown' ? 'unknown' : w.result == null ? (w.points == null ? '—' : w.points.toFixed(2) + ' points') : amount(w.result, cur) + (w.basis === 'gross' ? ' before commissions' : '');
+      out.replaceChildren(...nn(h('p', { class: 'analysis-badge', doc }, HYPO),
+        h('div', { doc }, 'Real trade (unchanged): ' + realText), h('div', { class: 'wi-hyp', doc }, 'Hypothetical: ' + hypText + ' · ' + w.qty + ' at ' + Number(w.entry.toFixed(6)) + (w.exitPrice != null ? ' → ' + Number(w.exitPrice.toFixed(6)) : '') + ' · ' + w.outcome),
+        w.r != null ? h('div', { doc }, 'R multiple ' + w.r.toFixed(2) + ' (risk ' + fmt(w.riskValue, cur) + ')') : null, h('div', { class: 'dim', doc }, w.note || ''),
+        h('div', { class: 'dim', doc }, 'Price path: ' + (w.pathSource || (tp ? '' : 'none — no open market or replay of ' + trip.symbol + ' covers this trade')))));
+    };
+    for (const i of [q, st, tg, lo, hi]) i.addEventListener('input', run);
+    run();
+    const body = h('div', { class: 'form journal-whatif-dialog', doc, style: { minWidth: '460px' } }, h('p', { doc }, (trip.direction > 0 ? 'Long ' : 'Short ') + trip.symbol + ' · average entry ' + Number(trip.entry.toFixed(6)) + ' · average exit ' + Number(trip.exit.toFixed(6)) + ' · ' + (trip.traded ?? trip.qty) + ' traded per side'),
+      rQ, rS, rT, tp ? h('p', { class: 'dim', doc }, 'Using ' + tp.source) : h('div', { doc }, rL, rH), out);
+    const choice = await dialog('What-if (hypothetical)', body, [{ id: 'close', label: 'Close', kind: 'outline' }, { id: 'scenario', label: 'Save as scenario…', kind: 'outline' }], doc);
+    if (choice === 'scenario') await scenarioDialog({ source: 'trade', tradeId: trip.id, symbol: trip.symbol, entry: Number(trip.entry.toFixed(10)), stop: num(st), target: num(tg), qty: num(q), pointValue: trip.pointValue ?? null, currency: trip.currency });
+  }
+  btInput.addEventListener('change', async () => {
+    const f = btInput.files?.[0]; btInput.value = ''; if (!f) return;
+    let text: string; try { text = await f.text(); } catch (e) { toast('Could not read ' + f.name + ': ' + (e as Error).message, 'error', doc); return; }
+    await importBacktestText(f.name, text);
+  });
+  /** Preview, then import a Pattern Builder report as a hypothetical book (the server checks it again and refuses duplicates). */
+  async function importBacktestText(name: string, text: string) {
+    const r = readBacktestExport(text);
+    if ('error' in r) { toast('Backtest import refused: ' + r.error, 'error', doc); return; }
+    const b = r.book, sum = bookSummary(b as any), cur = b.instrument.currency;
+    const body = h('div', { class: 'form bt-import-preview', doc, style: { maxWidth: '640px' } }, h('p', { class: 'analysis-badge', doc }, b.label),
+      h('p', { doc }, b.rule.name + (b.rule.revision ? ' (rev ' + b.rule.revision + ')' : '') + ' · ' + b.symbol + ' · ' + b.bars + ' · ' + (b.direction > 0 ? 'long' : 'short') + ' · report version ' + b.formatVersion + (b.formatVersion === 0 ? ' (before simulated costs: no-cost results only)' : '')),
+      h('p', { doc }, sum.hits + ' hits imported' + (r.problems.length ? ', ' + r.problems.length + ' with problems (not imported)' : '') + ' · no-cost ' + fmt(sum.noCostValue, cur) + ' per contract' +
+        (b.costedInFile ? ' · costed: ' + sum.filled + ' filled, ' + sum.partial + ' partial, ' + sum.unfilled + ' not filled, ' + sum.unknown + ' unknown, ' + fmt(sum.costedValue, cur) : ' · costed results not in file') + (cur ? '' : ' · currency unknown: amounts withheld')),
+      ...r.problems.slice(0, 50).map(p => h('div', { class: 'warn', doc }, 'hit ' + (p.index + 1) + ': ' + p.reason)),
+      h('p', { class: 'dim', doc }, 'Kept apart from your fills: never in round trips, P&L, day results or exposure.'));
+    if (await dialog('Import backtest report ' + name, body, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'ok', label: 'Import as hypothetical', kind: 'primary' }], doc) !== 'ok') return;
+    try { await ctx.conn.request('journal-analysis-save', { backtest: { text, file: name } }, 120000); await reload(); toast(name + ': imported as a hypothetical book (' + sum.hits + ' hits)', 'info', doc); }
+    catch (e) { toast((e as Error).message, 'error', doc); }
+  }
+  function renderHypothetical(trips: RoundTrip[]) {
+    if (!scenarios.length && !backtests.length) { hypoBox.replaceChildren(); return; }
+    const group = state.hypoGroup || 'rule', cmp = compareHypothetical(trips, reviews, backtests, dayOf);
+    const rows: CompareRow[] = group === 'day' ? cmp.byDay : group === 'symbol' ? cmp.bySymbol : cmp.byRule;
+    const groupSel = h('select', { doc, class: 'hypo-group' }, h('option', { value: 'rule', doc }, 'by rule'), h('option', { value: 'day', doc }, 'by day'), h('option', { value: 'symbol', doc }, 'by instrument')) as HTMLSelectElement;
+    groupSel.value = group; groupSel.addEventListener('change', () => { state.hypoGroup = groupSel.value; refresh(); });
+    const del = (scope: string, id: string, what: string) => async () => { if (!await confirmDelete(what)) return; try { await ctx.conn.request('journal-delete', { scope, id, confirm: 'DELETE' }); await reload(); } catch (e) { toast((e as Error).message, 'error', doc); } };
+    const cell = (v: unknown) => h('td', { doc }, v == null ? '—' : String(v));
+    hypoBox.replaceChildren(...nn(h('summary', { doc }, 'Hypothetical — ' + scenarios.length + ' scenario(s), ' + backtests.length + ' backtest book(s); not real, never in the results above'),
+      h('p', { class: 'analysis-badge', doc }, HYPO),
+      scenarios.length ? h('table', { class: 'grid hypo-scenarios', doc }, h('tr', { doc }, ...['Scenario', 'Symbol', 'Entry / stop / target', 'Qty', 'Figures', ''].map(x => h('th', { doc }, x))),
+        ...scenarios.slice().reverse().map(sc => { const x = scenarioLines(sc); return h('tr', { doc, 'data-scenario': sc.id }, cell(sc.name + ' (' + sc.source + ')'), cell(sc.symbol), cell(sc.entry + ' / ' + sc.stop + ' / ' + sc.target), cell(sc.qty),
+          h('td', { doc }, x.error || x.lines.join(' · ')), h('td', { doc }, h('button', { class: 'btn small outline', doc, onclick: () => void scenarioDialog(sc) }, 'Open'), ' ', h('button', { class: 'btn small outline', doc, onclick: del('scenario', sc.id, 'the scenario ' + sc.name) }, 'Delete…'))); })) : null,
+      backtests.length ? h('table', { class: 'grid hypo-books', doc }, h('tr', { doc }, ...['Backtest book', 'Symbol', 'Version', 'Hits', 'No-cost / contract', 'Costed', 'Imported', ''].map(x => h('th', { doc }, x))),
+        ...backtests.slice().reverse().map(b => { const s2 = bookSummary(b), cur = b.instrument.currency; return h('tr', { doc, 'data-book': b.id }, cell(b.rule.name + ' · ' + b.bars), cell(b.symbol), cell(b.formatVersion), cell(s2.hits + (b.problems?.length ? ' (+' + b.problems.length + ' problems)' : '')), cell(fmt(s2.noCostValue, cur)),
+          cell(b.costedInFile ? s2.filled + ' filled, ' + s2.partial + ' partial, ' + s2.unfilled + ' not filled, ' + s2.unknown + ' unknown · ' + fmt(s2.costedValue, cur) : 'not in file'), cell(new Date(b.importedAt).toLocaleString() + ' · ' + b.file),
+          h('td', { doc }, h('button', { class: 'btn small outline', doc, onclick: del('backtest', b.id, 'the backtest book ' + b.rule.name + ' (' + b.file + ')') }, 'Delete…'))); })) : null,
+      backtests.length ? h('div', { class: 'panel-toolbar', doc }, h('b', { doc }, 'Hypothetical vs real '), groupSel, h('button', { class: 'btn small outline', doc, onclick: () => download('tradedesk-hypothetical-vs-real-' + today() + '.csv', comparisonCsv(cmp), 'text/csv') }, 'Export CSV'),
+        h('span', { class: 'dim', doc }, 'Real trades join a rule by a tag equal to its name or rule:<name>' + (cmp.overlapping ? ' · ' + cmp.overlapping + ' overlapping hit(s) of older imports not counted' : '') + (cmp.realWithheld ? ' · ' + cmp.realWithheld + ' real trade(s) withheld: multiplier unknown' : ''))) : null,
+      backtests.length ? h('table', { class: 'grid hypo-compare', doc }, h('tr', { doc }, ...[group === 'day' ? 'Day' : group === 'symbol' ? 'Instrument' : 'Rule', 'Currency', 'Real trades', 'Real', 'Hyp. costed trades', 'Hyp. costed', 'Not filled / unknown', 'Hyp. no-cost hits', 'Hyp. no-cost / contract', 'Real − costed'].map(x => h('th', { doc }, x))),
+        ...rows.map(r => h('tr', { doc }, cell(r.key), cell(r.currency ?? 'unknown'), cell(r.realTrades), cell(r.realValue == null ? null : amount(r.realValue, null) + (r.realBasis === 'gross' ? '*' : '')), cell(r.costedTrades), cell(r.costedValue == null ? null : amount(r.costedValue, null)),
+          cell(r.notFilled + ' / ' + r.unknown + (r.withheld ? ' · ' + r.withheld + ' withheld' : '')), cell(r.noCostHits), cell(r.noCostValue == null ? null : amount(r.noCostValue, null)), cell(r.difference == null ? null : amount(r.difference, null))))) : null));
+    hypoBox.open = state.hypoOpen ?? true; hypoBox.ontoggle = () => { state.hypoOpen = hypoBox.open; };
   }
 
   function renderAnalysis() {

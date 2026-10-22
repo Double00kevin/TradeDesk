@@ -1,0 +1,147 @@
+// Per-instrument capability and rights matrix (F17.03): what each source can deliver for an asset, what the desk has
+// observed, and which desk features are therefore enabled, limited or disabled — with the reason in words. Pure; no IO.
+// Not a replay-engine source. Rules and the provider facts behind each row: docs/REFERENCE.md#capabilities.
+//
+// States: yes · entitlement (delivered when the account is entitled; a refusal is shown) · conditional (depends on the
+// route, stated) · not-implemented (the provider offers it, TradeDesk does not use it) · no · synthetic (simulator) ·
+// recorded (replay: present only where the recording holds it) · unknown.
+
+export const CAPS = [
+  ['trades', 'Individual trades'], ['side', 'Aggressor side'], ['quotes', 'Best bid/ask (level 1)'], ['depth', 'Market by price (level 2)'],
+  ['mbo', 'Market by order'], ['orderIds', 'Order ids on trades'], ['sequence', 'Source sequence / gap contract'], ['tradeHistory', 'Trade back-fill'],
+  ['barHistory', 'Minute/daily history'], ['greeksOI', 'Option Greeks / open interest'], ['conditions', 'Trade conditions'], ['corrections', 'Trade cancels/corrections'],
+  ['realtime', 'Real time or delayed'],
+];
+const USABLE = new Set(['yes', 'entitlement', 'conditional', 'synthetic', 'recorded']);
+
+/** Provider facts (sources: docs/LIVE_PROTOCOL.md, docs/PROVIDER_ADAPTERS.md, docs/SCHWAB_TRADER_API_REFERENCE.md, server/desk/service.mjs). */
+const RITHMIC_FUTURE = {
+  trades: ['yes', 'Rithmic trade prints (T/TC lines).'],
+  side: ['yes', 'Exchange aggressor field; a blank side stays unknown, never guessed.'],
+  quotes: ['yes', 'Best bid/offer (BB lines).'],
+  depth: ['entitlement', 'Market by price needs the exchange depth entitlement on the Rithmic account; a refused image shows "price book refused (rp N)".'],
+  mbo: ['conditional', 'Market by order only when R|Trader Pro is not an aggregator (the bridge reports it) and the account is entitled for it.'],
+  orderIds: ['conditional', 'Aggressor/passive exchange order ids arrive with market by order (same conditions).'],
+  sequence: ['no', 'No source sequence or gap contract: the desk detects gaps itself (GAP lines, back-fill).'],
+  tradeHistory: ['yes', 'Session trade back-fill from the history plant; completeness is not certified by the source.'],
+  barHistory: ['yes', 'Minute/daily history with aggressor profile.'],
+  greeksOI: ['conditional', 'Open interest from Rithmic statistics; options on the future need the CME options entitlement (Greeks are modelled, Black-76).'],
+  conditions: ['yes', 'Condition trades arrive separately (TC) and can be excluded.'],
+  corrections: ['no', 'Not supplied: the bridge emits no trade cancels/corrections (Rithmic support unverified).'],
+  realtime: ['yes', 'Real time through R|Trader Pro; the bridge has no delayed mode.'],
+};
+const RITHMIC_OPTION = {
+  ...RITHMIC_FUTURE,
+  depth: ['entitlement', 'Option depth needs the CME options entitlement on the Rithmic account.'],
+  greeksOI: ['entitlement', 'Quotes and open interest need the CME options entitlement; Greeks are modelled (Black-76 from the quote), not provider values.'],
+};
+const SCHWAB_EQUITY = {
+  trades: ['no', 'Schwab level 1 carries no individual trades: volume is the cumulative total.'],
+  side: ['no', 'No aggressor side in Schwab level 1.'],
+  quotes: ['yes', 'Level 1 quotes (LEVELONE_EQUITIES, or 2 s REST polling when the streamer is unavailable).'],
+  depth: ['not-implemented', 'Schwab streams level 2 (NYSE_BOOK, NASDAQ_BOOK) only with level2Permissions; TradeDesk does not subscribe them.'],
+  mbo: ['no', 'Schwab offers no market-by-order data.'],
+  orderIds: ['no', 'No order ids in level 1.'],
+  sequence: ['no', 'No sequence numbers in level 1.'],
+  tradeHistory: ['no', 'No trade-by-trade history.'],
+  barHistory: ['yes', 'Minute/daily price history and live one-minute bars (CHART_EQUITY).'],
+  greeksOI: ['yes', 'Option chains with provider Greeks and open interest (chain refetched at most once a minute; isDelayed shown).'],
+  conditions: ['no', 'No trade conditions in level 1.'],
+  corrections: ['no', 'Not applicable: no individual trades.'],
+  realtime: ['conditional', 'Real time (SIP) when the account is entitled; otherwise NFL quotes — delayed or from a subset of exchanges (quote field "delayed").'],
+};
+const SCHWAB_INDEX = {
+  ...SCHWAB_EQUITY,
+  quotes: ['yes', 'Index value (level 1); no bid/ask size.'],
+  barHistory: ['yes', 'Minute/daily index history (no volume).'],
+  greeksOI: ['yes', 'Index option chains (e.g. SPX) with provider Greeks and open interest.'],
+};
+const SIM = Object.fromEntries(CAPS.map(([k]) => [k, ['synthetic', 'Simulated offline data: not market behaviour.']]));
+SIM.sequence = ['no', 'The simulator has no sequence contract.'];
+
+/** Asset class of a desk instrument: future, option, stock, etf, index, unknown. */
+export function assetClass(inst) {
+  const t = String(inst?.type || '');
+  if (inst?.putCall || /option/i.test(t)) return 'option';
+  if (/etf/i.test(t)) return 'etf';
+  if (/index/i.test(t)) return 'index';
+  if (inst?.exchange === 'US' || /stock|equity/i.test(t)) return 'stock';
+  if (/future/i.test(t) || inst?.root && inst.root !== inst.symbol) return 'future';
+  return 'unknown';
+}
+
+/**
+ * Capability matrix for a source and instrument. `source` is the market id's source (rithmic, schwab, sim, replay-N with
+ * `recordedFrom`), `observed` optional live facts: { aggregated (source status), book, mbo (market summary states),
+ * bookRefused, delayed }.
+ * @param {string} source @param {any} inst @param {any} [observed] @param {string|null} [recordedFrom]
+ * @returns {{ source: string, asset: string, rows: { key: string, label: string, state: string, reason: string }[], get: (k: string) => any }}
+ */
+export function capabilityMatrix(source, inst, observed = {}, recordedFrom = null) {
+  const asset = assetClass(inst), replay = String(source || '').startsWith('replay-'), base = replay ? recordedFrom : source;
+  let table;
+  if (base === 'sim') table = SIM;
+  else if (base === 'rithmic') table = asset === 'option' ? RITHMIC_OPTION : RITHMIC_FUTURE;
+  else if (base === 'schwab') table = asset === 'index' ? SCHWAB_INDEX : SCHWAB_EQUITY;
+  else table = null;
+  const rows = CAPS.map(([key, label]) => {
+    let [state, reason] = table?.[key] || ['unknown', 'Unknown source: no capability is assumed.'];
+    if (replay && state !== 'no' && state !== 'not-implemented') {
+      if (key === 'realtime') { state = 'recorded'; reason = 'Replay of a recording: data-clock time, not live.'; }
+      else if (state !== 'unknown') { state = 'recorded'; reason = 'As recorded: present only where the recording holds it. ' + reason; }
+    }
+    if (!replay && base === 'rithmic') {
+      if ((key === 'mbo' || key === 'orderIds') && observed.aggregated === true) { state = 'no'; reason = 'R|Trader Pro reports it is an aggregator: market by order is not available on this route.'; }
+      if (key === 'mbo' && observed.mbo === 'ready') { state = 'yes'; reason = 'Market by order observed on this instrument.'; }
+      if (key === 'depth' && observed.bookRefused != null) { state = 'no'; reason = 'Price book refused by the source (rp ' + observed.bookRefused + '): not entitled or not available.'; }
+      else if (key === 'depth' && observed.book === 'ready') { state = 'yes'; reason = 'Market by price observed on this instrument.'; }
+    }
+    if (!replay && base === 'schwab' && key === 'realtime' && typeof observed.delayed === 'boolean') {
+      state = observed.delayed ? 'conditional' : 'yes'; reason = observed.delayed ? 'Schwab marks these quotes delayed/NFL (not the consolidated feed).' : 'Schwab marks these quotes SIP (consolidated, real time).';
+    }
+    if (inst?.exchange && !['CME', 'CBOT', 'NYMEX', 'COMEX', 'EUREX', 'ICE', 'CFE', 'US'].includes(inst.exchange) && state === 'yes') { state = 'conditional'; reason = 'Unknown exchange ' + inst.exchange + ': ' + reason; }
+    return { key, label, state, reason };
+  });
+  const map = new Map(rows.map(r => [r.key, r]));
+  return { source: String(source || ''), recordedFrom, asset, rows, get: k => map.get(k) };
+}
+
+/** Desk features and the capabilities each needs (all of `need`; `any` = at least one). */
+export const FEATURES = {
+  candles: { label: 'Candles', any: ['trades', 'barHistory'] },
+  tape: { label: 'Time & sales', need: ['trades'] },
+  footprint: { label: 'Footprint', need: ['trades', 'side'] },
+  delta: { label: 'Delta / cumulative delta', need: ['trades', 'side'] },
+  profile: { label: 'Volume profile', need: ['trades'] },
+  vwap: { label: 'VWAP', any: ['trades', 'barHistory'] },
+  dom: { label: 'DOM', need: ['depth'] },
+  heatmap: { label: 'Heatmap', need: ['depth'] },
+  mbo: { label: 'Market by order / queue', need: ['mbo'] },
+  iceberg: { label: 'Iceberg signal', need: ['mbo', 'orderIds', 'trades'] },
+  sweep: { label: 'Sweep signal', need: ['trades', 'side'] },
+  absorption: { label: 'Absorption signal', need: ['trades', 'side', 'depth'] },
+  gamma: { label: 'Gamma / options', need: ['greeksOI'] },
+  replayTrades: { label: 'Recorded trade replay', need: ['trades'] },
+};
+/**
+ * Whether a desk feature works for this matrix, with the reason (F17.03): enabled, limited (depends on an entitlement or
+ * route, or synthetic/recorded) or disabled — never claiming parity the source does not have.
+ */
+export function featureState(matrix, feature) {
+  const f = FEATURES[feature]; if (!f) return { state: 'unknown', reason: 'Unknown feature ' + feature };
+  const rows = (f.need || f.any).map(k => matrix.get(k)), usable = rows.filter(r => USABLE.has(r.state));
+  const missing = rows.filter(r => !USABLE.has(r.state));
+  if (f.any ? !usable.length : missing.length) {
+    const why = (f.any ? rows : missing).map(r => r.label + ': ' + r.reason).join(' ');
+    return { state: 'disabled', reason: f.label + ' needs ' + (f.any ? 'one of ' : '') + (f.any ? rows : missing).map(r => r.label.toLowerCase()).join(f.any ? ' or ' : ' and ') + '. ' + why };
+  }
+  const soft = (f.any ? usable.slice(0, 1) : rows).filter(r => r.state !== 'yes');
+  if (soft.length) return { state: 'limited', reason: f.label + ': ' + soft.map(r => r.label + ' — ' + r.reason).join(' ') };
+  return { state: 'enabled', reason: f.label + ' available.' };
+}
+/** Compact capability letters for tables: T trades, S side, Q quotes, D depth, M MBO, H history, G Greeks/OI; lower case = conditional. */
+export function capabilityCode(matrix) {
+  return [['trades', 'T'], ['side', 'S'], ['quotes', 'Q'], ['depth', 'D'], ['mbo', 'M'], ['barHistory', 'H'], ['greeksOI', 'G']].map(([k, c]) => {
+    const s = matrix.get(k).state; return s === 'yes' ? c : USABLE.has(s) ? c.toLowerCase() : '·';
+  }).join('');
+}

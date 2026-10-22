@@ -13,7 +13,8 @@ import { segmentStart, exchangeClock, tradingDate, rthWindow } from '../../core/
 import { historyEndS } from './history';
 import { vwapConfig, anchorToUs, anchorText, vwapCoverage } from '../../core/vwap.mjs';
 import { theme, rgba, rangeColor, heatLut, onTheme } from '../theme';
-import { barQuality, vwap, ema, sma, cvd, profile, finishProfile, bigTrades, barStats, sessionStats, STAT_DEFS, higherTimeframe, sessionBucket, unfinished, imbalanceZones, unfinishedLevels, type Profile, type BigTrade, type Stat, type SessionStat } from '../studies';
+import { bigTradeBubbles, bubbleRadius, readBubbleSettings, signalShown } from '../../core/tapeflow.mjs';
+import { barQuality, vwap, ema, sma, cvd, profile, finishProfile, barStats, sessionStats, STAT_DEFS, higherTimeframe, sessionBucket, unfinished, imbalanceZones, unfinishedLevels, type Profile, type Stat, type SessionStat } from '../studies';
 import { footprintCells, footprintImbalances, footprintPoc, dominantSide, cellNumber, formatCount, histogramSpans, filterText, readFootprintSettings, type FootprintCells } from '../footprint';
 import { resetSegmentStart, resetText, readReset } from '../resets';
 import { tpoLoadedFrom, tpoLevels, type TpoLevels, tpoIb, tpoNakedPocs, lastObservationUs, type TpoIb, type TpoNaked, tpoScopeProfile, tpoKeyInfo, TPO_KEY_BASE, tpoDigest, tpoValueArea, readTpoSettings, tpoSplit, tpoSplitWindow, tpoSplitDigest, type TpoResult, type TpoValueArea, type TpoSplitColumn, type TpoWindow, type TpoScoped, type TpoUnit, type TpoNote } from '../tpo';
@@ -25,7 +26,7 @@ import { frameLoop } from '../frame';
 import { renderInfo, type RenderInfo } from '../render-info';
 import { fitScale, initialManualScale } from './scale';
 import { computeStudy, STUDYLIB, needsPriceInput } from '../../core/studylib.mjs';
-import { syncStudyPanes, libPlace, libInputUnit, libDisplayValues, deepDeltaConfig, STUDY_DEFS, isDrawn, outputStyle, studyTitle, keptStateIds, pruneInstanceCaches, chartOutputUnit, dashPattern } from './study-defs';
+import { syncStudyPanes, libPlace, libInputUnit, libDisplayValues, deepDeltaConfig, STUDY_DEFS, isDrawn, outputStyle, studyTitle, keptStateIds, pruneInstanceCaches, chartOutputUnit, dashPattern, OPTION_PANES, LICENSED_PANE_NOTE, optionPaneValues, SUMMARY_REGIME_BAND } from './study-defs';
 import { deepDelta } from '../../core/deepdelta.mjs';
 
 /** Input series of a study-library study from bar values (src: close/open/high/low/hl2/hlc3/ohlc4/volume/delta/trades). */
@@ -71,7 +72,7 @@ export class Chart {
   tool: DrawingType | null = null; private draft: Drawing | null = null; selected: string | null = null;
   private undo: Drawing[][] = []; private redo: Drawing[][] = [];
   private lut = heatLut(theme()); private offTheme: () => void;
-  private cache: { bubbles?: { from: number; to: number; list: BigTrade[] }; sessionProfile?: Profile; sessionProfileVersion?: number; studies?: any; sessionStats?: SessionStat[]; resetProfile?: Profile; tpo?: { key: string; scoped: TpoScoped | null; naked?: { key: string; value: { levels: TpoNaked[]; notes: TpoNote[] } } } } = {};
+  private cache: { bubbles?: { fromUs: number; to: number; key: string; tape: any; result: { bubbles: any[]; status: any } }; sessionProfile?: Profile; sessionProfileVersion?: number; studies?: any; sessionStats?: SessionStat[]; resetProfile?: Profile; tpo?: { key: string; scoped: TpoScoped | null; naked?: { key: string; value: { levels: TpoNaked[]; notes: TpoNote[] } } } } = {};
   /** Per-bar TPO contributions (unchanged bars are not recomputed each frame). */
   private tpoMemo = new WeakMap<Bar, any>();
   /** Where the TPO column's parts were last drawn (split columns and combined profile): used by the hover. */
@@ -82,6 +83,7 @@ export class Chart {
   crosshairTime: number | null = null;
   /** Time (µs) shown by another chart in the same link group; drawn as a vertical line when this chart is not hovered. */
   private linkedTime: number | null = null; private emittedTime: number | null = null; private emittedTick: number | null = null; private linkedTick: number | null = null; private inspectedIndex = -1;
+  syncNow() { return this.syncData(); } // bars up to date without drawing: an Inspector opened from a chart in a hidden tab (workspace step 10c)
   /** The inspection record of bar i (docs/CHART.md#inspection; ./inspect.ts). */
   inspect(i: number): BarInspection | null {
     const s = this.store, bar = this.bars[i]; if (!s || !bar) return null;
@@ -684,33 +686,72 @@ export class Chart {
   }
   private heatCanvas: HTMLCanvasElement | null = null;
   private visibleSpanUs() { return this.timeForX(this.layout.plot.w) - this.timeForX(0); }
+  /**
+   * Big-trade bubbles (docs/TAPE.md#bubbles; core/tapeflow.mjs bigTradeBubbles): grouping, mode, execution-size filter,
+   * manual or trailing-auto threshold, visual-size filter and marker style. Radii are relative to each bubble's own
+   * threshold, so zooming or scrolling never changes a bubble's size or the set of bubbles. Provisional (still growing)
+   * groups are drawn dashed. Drawn positions are kept for the hover (bubbleHover).
+   */
   private drawBubbles(a: number, b: number) {
     const s = this.store!, ctx = this.ctx, t = theme(); if (a > b) return;
-    const from = this.bars[a].first >= 0 ? this.bars[a].first : s.tape.lowerBound(this.bars[a].start), to = s.tape.length;
+    const set = readBubbleSettings(this.config.bubbles), fromUs = Math.floor(this.bars[a].start / 60e6) * 60e6, to = s.tape.length, key = JSON.stringify(set) + ':' + s.resets;
     let cached = this.cache.bubbles;
-    if (!cached || cached.from !== from || cached.to !== to) cached = this.cache.bubbles = { from, to, list: bigTrades(s.tape, from, to, this.config.bubbles.threshold) };
-    const list = cached.list; if (!list.length) return;
-    const minSize = Math.min(...list.map(o => o.size));
+    if (!cached || cached.fromUs !== fromUs || cached.to !== to || cached.key !== key || cached.tape !== s.tape)
+      cached = this.cache.bubbles = { fromUs, to, key, tape: s.tape, result: bigTradeBubbles(s.tape, fromUs, set, { sessionOf: (ms: number) => this.sessionOf(ms * 1000) }) };
+    this.bubblesDrawn = [];
+    const list = cached.result.bubbles; if (!list.length) return;
     ctx.font = FONT_SMALL; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const colorOf = (dir: number) => dir > 0 ? t.bubbleBuy : dir < 0 ? t.bubbleSell : t.bubbleUnknown; // no aggressor reported: neutral, never a side
     for (const o of list) {
-      const x = this.xForTime(o.time), y = this.y(o.tick); if (x < -20 || x > this.layout.plot.w + 20) continue;
-      const r = Math.max(3, Math.min(40, 4 * Math.sqrt(o.size / minSize) * this.config.bubbles.scale));
-      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
-      const color = o.side > 0 ? t.bubbleBuy : o.side < 0 ? t.bubbleSell : t.bubbleUnknown; // no aggressor reported: neutral, never a side
-      ctx.fillStyle = rgba(color, 0.35); ctx.fill();
-      ctx.lineWidth = 1.5; ctx.strokeStyle = color; ctx.stroke();
-      if (this.config.bubbles.showText && r >= 9) { ctx.fillStyle = t.text; ctx.fillText(formatVolume(o.size), x, y); }
+      const x = this.xForTime(o.place), y = this.y(o.tick); if (x < -20 || x > this.layout.plot.w + 20) continue;
+      const r = bubbleRadius(o.q, o.threshold, set);
+      ctx.lineWidth = set.outline; if (o.provisional) ctx.setLineDash([3, 2]);
+      if (set.mode === 'split' && o.volume > 0) {
+        // Bid/ask split: buy, sell and no-side shares of the circle by contracts (never a side for unknown).
+        let start = -Math.PI / 2;
+        for (const [v, c] of [[o.buy, t.bubbleBuy], [o.sell, t.bubbleSell], [o.unknown, t.bubbleUnknown]] as [number, string][]) {
+          if (!v) continue; const end = start + 2 * Math.PI * v / o.volume;
+          ctx.beginPath(); ctx.moveTo(x, y); ctx.arc(x, y, r, start, end); ctx.closePath(); ctx.fillStyle = rgba(c, set.opacity); ctx.fill(); start = end;
+        }
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.strokeStyle = t.text; if (set.outline > 0) ctx.stroke();
+      } else {
+        const color = colorOf(o.dir);
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fillStyle = rgba(color, o.provisional ? set.opacity / 2 : set.opacity); ctx.fill();
+        ctx.strokeStyle = color; if (set.outline > 0) ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      if (set.showText && r >= 9) { ctx.fillStyle = t.text; ctx.fillText((set.mode === 'delta' ? (o.dir < 0 ? '−' : '+') : '') + formatVolume(o.q), x, y); }
+      this.bubblesDrawn.push({ x, y, r, b: o });
     }
     ctx.textAlign = 'left';
+    this.canvas.dataset.bubbles = String(this.bubblesDrawn.length); // inspection hook (browser checks)
   }
-  /** Order-flow signal markers: iceberg ◆, sweep ↕ (stop run bold), absorption □ (dashed once broken). */
+  private bubblesDrawn: { x: number; y: number; r: number; b: any }[] = [];
+  /** Hover text of the big-trade bubble under the pointer (docs/TAPE.md#bubbles), or ''. */
+  private bubbleHover(x: number, y: number) {
+    if (!this.config.bubbles.enabled) return '';
+    let best: { x: number; y: number; r: number; b: any } | null = null, bestD = Infinity;
+    for (const d of this.bubblesDrawn) { const dd = Math.hypot(x - d.x, y - d.y); if (dd <= Math.max(4, d.r) && dd < bestD) { best = d; bestD = dd; } }
+    if (!best) return '';
+    const o = best.b, inst = this.store!.inst, set = readBubbleSettings(this.config.bubbles), f = (v: number) => formatVolume(v);
+    const what = set.group === 'raw' ? 'print' : set.group === 'order' ? (o.prints > 1 ? 'aggressive order (same time and side; no order ids in the browser)' : 'aggressive order') : set.windowMs + ' ms window';
+    const price = o.lo === o.hi ? formatTick(inst, o.lo) : formatTick(inst, o.lo) + '–' + formatTick(inst, o.hi) + ' (avg ' + formatTick(inst, o.tick) + ')';
+    const basis = o.basis === 'manual' ? 'manual ≥ ' + f(o.threshold) : 'auto ' + o.basis.pct + 'th pct of ' + o.basis.n + ' groups, trailing ' + o.basis.minutes + ' min (same session) = ' + f(o.threshold);
+    const flags = [o.late ? o.late + ' late' : '', o.corrected ? o.corrected + ' corrected' : '', o.uncertain ? o.uncertain + ' uncertain' : '', (o.flags & 1) ? 'back-filled' : ''].filter(Boolean);
+    return `<b>Big trade</b> · ${what}${o.provisional ? ' · provisional (may still grow)' : ''}<br>${this.timeLabel(o.time, 1)}.${String(Math.floor(o.time / 1000) % 1000).padStart(3, '0')} · ${price}`
+      + `<br>${set.mode === 'delta' ? 'Δ ' + (o.dir < 0 ? '−' : '+') + f(o.q) + ' · ' : ''}${f(o.volume)} contracts · buy ${f(o.buy)} · sell ${f(o.sell)}${o.unknown ? ' · no side ' + f(o.unknown) : ''} · ${o.prints} print(s)`
+      + `<br>threshold: ${basis}${set.execMin || set.execMax ? '<br>execution filter ' + (set.execMin || 0) + '–' + (set.execMax || '∞') + ' per print' : ''}${flags.length ? '<br>' + flags.join(' · ') : ''}`;
+  }
+  /** Order-flow signal markers: iceberg ◆, sweep ↕, inferred stop run (bold, its own controls), absorption □ (broken: faded / dashed / hidden per the E17 controls). */
   private drawSignals() {
     const s = this.store!, ctx = this.ctx, t = theme(), cfg = this.config.signals, L = this.layout; if (!s.signals.size || !this.bars.length) return;
     const t0 = this.timeForX(-20), t1 = this.timeForX(L.plot.w + 20);
     ctx.font = FONT_SMALL; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
     for (const sig of s.signals.values()) {
-      if (sig.time < t0 || sig.time > t1 || sig.size < cfg.minSize || !(cfg as any)[sig.kind]) continue;
+      if (sig.time < t0 || sig.time > t1) continue;
+      const shown = signalShown(sig, cfg, cfg.filters); if (!shown) continue;
       const x = this.xForTime(sig.time), y = this.y(sig.tick);
+      if (shown.faded) ctx.globalAlpha = 0.4;
       if (sig.kind === 'iceberg') {
         const r = Math.max(4, Math.min(11, 3 + Math.sqrt(sig.size) * 0.6));
         ctx.beginPath(); ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y); ctx.closePath();
@@ -721,13 +762,15 @@ export class Chart {
         ctx.strokeStyle = t.signalSweep; ctx.fillStyle = t.signalSweep; ctx.lineWidth = sig.detail.stopRun ? 3 : 1.5;
         ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y1); ctx.stroke();
         ctx.beginPath(); ctx.moveTo(x, y1 + dir * 6); ctx.lineTo(x - 4, y1 - dir * 1); ctx.lineTo(x + 4, y1 - dir * 1); ctx.closePath(); ctx.fill();
-        if (sig.detail.stopRun || this.view.tickPx >= 6) ctx.fillText((sig.detail.stopRun ? 'STOP RUN ' : '') + formatVolume(sig.size), x + 6, y1);
+        // "STOP RUN?" — inferred (sweep through the session high / low); the source sends no stop flags.
+        if (sig.detail.stopRun || this.view.tickPx >= 6) ctx.fillText((sig.detail.stopRun ? 'STOP RUN? ' : '') + formatVolume(sig.size), x + 6, y1);
       } else {
         const r = Math.max(4, Math.min(10, this.view.tickPx / 2 + 2));
         ctx.strokeStyle = t.signalAbsorption; ctx.lineWidth = 1.5; if (sig.detail.broken) ctx.setLineDash([2, 2]);
         ctx.strokeRect(x - r, y - r, 2 * r, 2 * r); ctx.setLineDash([]);
         if (this.view.tickPx >= 6) { ctx.fillStyle = t.signalAbsorption; ctx.fillText('ABS ' + formatVolume(sig.size), x + r + 3, y); }
       }
+      ctx.globalAlpha = 1;
     }
   }
   /** Markers from analysis panels (backtest hits, journal executions). */
@@ -1516,6 +1559,7 @@ export class Chart {
       if (st?.type === 'deepdelta') { this.drawDeepDeltaPane(r, st, a, b); this.clearPaneAxis(r); } else this.drawLibPane(r, study.slice(6), a, b);
       ctx.restore(); ctx.textBaseline = 'alphabetic'; return;
     }
+    if (study.startsWith('opt:')) { this.drawOptionPane(r, study, a, b); this.clearPaneAxis(r); ctx.restore(); ctx.textBaseline = 'alphabetic'; return; }
     let values: number[] = [], colors: string[] = [], line: ({ open: number; close: number; high: number; low: number } | null)[] | null = null;
     if (study === 'cvd') { const all = cvd(this.bars, this.segmentOf); const part = all.slice(a, b + 1); line = part; values = part.flatMap(c => c ? [c.high, c.low] : []); } // null = unknown (history without aggressor sides): not drawn
     else if (study === 'cvdh') { // cumulative delta at each bar's close as a histogram from zero; same reset and unknowns as the candles (docs/STUDIES.md#variants)
@@ -1542,6 +1586,45 @@ export class Chart {
     ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.textBaseline = 'top'; ctx.fillText(PANE_LABELS[study] || study, 4, r.y + 3);
     this.clearPaneAxis(r); ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(formatVolume(Math.round(top)), r.w + 6, r.y + 8); if (min < 0) ctx.fillText(formatVolume(Math.round(min)), r.w + 6, r.y + r.h - 8);
     void max; ctx.restore(); ctx.textBaseline = 'alphabetic';
+  }
+  /**
+   * Option panes (F14.07 / E32 / E33; docs/OPTIONS.md §15) from the gamma result's series: Call/Put Volume (calls up, puts
+   * down), Call/Put OI (two lines), Summary (net ÷ gross classic GEX with the regime band) and Summary GEX history (net $ per 1 %).
+   * Licensed rows (Option Delta, classified Summary GEX) draw a notice only. Bars without a sample stay empty.
+   */
+  private drawOptionPane(r: Rect, study: string, a: number, b: number) {
+    const ctx = this.ctx, t = theme(), def = OPTION_PANES[study], g: any = this.host.gex?.();
+    ctx.font = FONT_SMALL; ctx.textBaseline = 'top';
+    const head = (def?.label ?? study) + (g?.label ? ' · ' + g.label : '') + (g?.delayed === true ? ' · DELAYED' : '');
+    if (!def || def.licensed) { ctx.fillStyle = t.textDim; ctx.fillText((def?.label ?? study) + ' — ' + LICENSED_PANE_NOTE, 4, r.y + 3); return; }
+    if (!g || !g.series) { ctx.fillStyle = t.warn; ctx.fillText(def.label + ' — unavailable: needs a gamma source with chain samples (turn on gamma levels; replayed charts have none)' + (g?.reason ? ' · ' + g.reason : ''), 4, r.y + 3); return; }
+    const v = optionPaneValues(g.series, this.bars, study), key = study.replace(/[^a-z]/g, '_');
+    const nums: number[] = [0];
+    for (let i = a; i <= b; i++) { const x = v.a[i], y = v.b[i]; if (x != null) nums.push(x); if (y != null) nums.push(study === 'opt:volume' ? -y : y); }
+    if (study === 'opt:summary') nums.push(1, -1);
+    let lo = Math.min(...nums), hi = Math.max(...nums); if (hi === lo) { hi += 1; lo -= 1; }
+    const top = r.y + 16, yOf = (x: number) => top + (hi - x) / (hi - lo) * (r.h - 20), zero = yOf(0), bw = Math.max(1, this.view.spacing * 0.6);
+    ctx.strokeStyle = rgba(t.textDim, 0.5); ctx.beginPath(); ctx.moveTo(0, Math.round(zero) + 0.5); ctx.lineTo(r.w, Math.round(zero) + 0.5); ctx.stroke();
+    if (study === 'opt:volume' || study === 'opt:gex' || study === 'opt:summary') {
+      if (study === 'opt:summary') { ctx.setLineDash([3, 3]); ctx.strokeStyle = t.warn; for (const l of [SUMMARY_REGIME_BAND, -SUMMARY_REGIME_BAND]) { const y = Math.round(yOf(l)) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(r.w, y); ctx.stroke(); } ctx.setLineDash([]); }
+      for (let i = a; i <= b; i++) {
+        const x0 = Math.round(this.x(i) - bw / 2), up = v.a[i], down = study === 'opt:volume' ? v.b[i] : null;
+        if (up != null) { const y = yOf(up); ctx.fillStyle = study === 'opt:summary' ? (v.regime[i] === 'positive' ? rgba(t.candleUp, 0.8) : v.regime[i] === 'negative' ? rgba(t.candleDown, 0.8) : rgba(t.textDim, 0.6)) : up >= 0 ? rgba(t.candleUp, 0.75) : rgba(t.candleDown, 0.75); ctx.fillRect(x0, Math.min(y, zero), bw, Math.max(1, Math.abs(zero - y))); }
+        if (down != null) { const y = yOf(-down); ctx.fillStyle = rgba(t.candleDown, 0.75); ctx.fillRect(x0, zero, bw, Math.max(1, y - zero)); }
+      }
+    } else { // opt:oi — call and put OI lines
+      for (const [vals, color] of [[v.a, t.candleUp], [v.b, t.candleDown]] as [(number | null)[], string][]) {
+        ctx.strokeStyle = color; ctx.lineWidth = 1.3; ctx.beginPath(); let on = false;
+        for (let i = a; i <= b; i++) { const x = vals[i]; if (x == null) { on = false; continue; } const px = this.x(i), py = yOf(x); if (on) ctx.lineTo(px, py); else { ctx.moveTo(px, py); on = true; } }
+        ctx.stroke();
+      }
+    }
+    let at = -1; for (let i = b; i >= a; i--) if (v.a[i] != null || v.b[i] != null) { at = i; break; }
+    const fmt = (x: number | null) => x == null ? '—' : study === 'opt:summary' ? x.toFixed(2) : formatVolume(Math.round(x));
+    const latest = at < 0 ? 'no sample in view' : study === 'opt:volume' ? 'calls ' + fmt(v.a[at]) + ' / puts ' + fmt(v.b[at]) : study === 'opt:oi' ? 'call OI ' + fmt(v.a[at]) + ' / put OI ' + fmt(v.b[at]) : study === 'opt:summary' ? fmt(v.a[at]) + ' ' + (v.regime[at] ?? '') : '$' + fmt(v.a[at]) + ' per 1%';
+    ctx.fillStyle = t.textDim; ctx.fillText(head + ' · ' + latest, 4, r.y + 3);
+    this.clearPaneAxis(r); ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(fmt(hi), r.w + 6, r.y + 8); ctx.fillText(fmt(lo), r.w + 6, r.y + r.h - 8); ctx.textBaseline = 'top';
+    this.canvas.dataset['opt_' + key] = at < 0 ? '' : JSON.stringify({ i: at, start: this.bars[at].start, a: v.a[at], b: v.b[at], regime: v.regime[at] }); // inspection hook (browser checks)
   }
   /** A study-library study in its own pane: one line per output (histogram for MACD's and Super Trend Difference's bars), reference levels, auto scale. */
   /**
@@ -2205,6 +2288,9 @@ export class Chart {
         return;
       }
     }
+    // Big-trade bubble under the pointer (docs/TAPE.md#bubbles).
+    const bh = x < L.plot.w && y < L.plot.h ? this.bubbleHover(x, y) : '';
+    if (bh) { this.tooltip.innerHTML = bh; this.tooltip.dataset.bubble = '1'; this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.min(x + 14, L.width - 260) + 'px'; this.tooltip.style.top = Math.max(0, y - 80) + 'px'; return; }
     // Statistics grid cell: value, definition and data flags.
     const i = this.indexAt(x);
     if (L.stats && x < L.plot.w && y >= L.stats.y && y < L.stats.y + L.stats.h && i >= 0 && i < this.bars.length) {

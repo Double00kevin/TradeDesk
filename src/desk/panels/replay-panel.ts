@@ -192,7 +192,11 @@ export function createReplayPanel(ctx: DeskContext, state: any, doc: Document, t
       }
       return;
     }
-    if (r || !group) return; // (not active, still open: load() picks it up)
+    // Not active yet but its replay is open: the status arrived after load() looked (a reload whose first status came late, or a
+    // panel created before the desk's hello). Pick it up here — before, it stayed on "Open a replay" until the next manual
+    // refresh (the late-status pickup defect; reproduced Oct 14 in production and candidate).
+    if (r && !active) { void pickUp(r); return; }
+    if (r || !group) return;
     const by = replacementMap(replays).get(group);
     if (by) adopt(by);
   });
@@ -233,12 +237,20 @@ export function createReplayPanel(ctx: DeskContext, state: any, doc: Document, t
     await savedLoad;
     // A replay this panel was showing (e.g. after a page reload) is picked up again if it is still open.
     const r = state.group && (ctx.stores.status?.replays || []).find((x: any) => x.group === state.group);
-    if (r && !active) {
-      let coverage = {}; try { coverage = (await ctx.conn.request('replay-info', { group: r.group }) as any).coverage || {}; } catch { /* shown without the coverage notes */ }
-      active = { group: r.group, ids: r.ids, keys: r.keys, source: r.source, fromUs: r.fromUs, toUs: r.toUs, firstUs: r.firstUs, clockUs: r.clockUs, state: r.state, speed: Number(r.speed) || 1, coverage, links: r.keys.map((_: string, i: number) => GROUPS[i % GROUPS.length]) };
-      state.speed = active.speed;
-      renderActive();
-    }
+    if (r && !active) await pickUp(r);
+  }
+  // One pick-up at a time per group; the session's latest status (clock, state, speed) is applied when its coverage arrives.
+  let picking: string | null = null;
+  async function pickUp(r: any) {
+    if (disposed || active || picking === r.group) return;
+    picking = r.group;
+    let coverage = {}; try { coverage = (await ctx.conn.request('replay-info', { group: r.group }) as any).coverage || {}; } catch { /* shown without the coverage notes */ }
+    picking = null;
+    if (disposed || active || (state.group && state.group !== r.group)) return;
+    const now = (ctx.stores.status?.replays || []).find((x: any) => x.group === r.group) || r;
+    active = { group: now.group, ids: now.ids, keys: now.keys, source: now.source, fromUs: now.fromUs, toUs: now.toUs, firstUs: now.firstUs, clockUs: now.clockUs, state: now.state, speed: Number(now.speed) || 1, coverage, links: now.keys.map((_: string, i: number) => GROUPS[i % GROUPS.length]) };
+    state.speed = active.speed;
+    renderActive(); void loadSaved();
   }
   // After the desk restarts, the saved replays (to reopen) are listed again as soon as the connection is back.
   let opened = false; const offConn = ctx.conn.onState(s => { if (s === 'open' && opened) void load(); if (s === 'open') opened = true; });

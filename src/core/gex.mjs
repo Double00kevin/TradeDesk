@@ -264,7 +264,7 @@ const validCount = v => Number.isInteger(v) && v >= 0;
  * sel: { expiries: 'near' | '0dte' | 'all' | 'YYYY-MM-DD', near = 2, strikes: 'count' | 'pct' | 'all', count = 40, pct = 5, days = 45 }.
  */
 export function selectChain(chain, sel = {}) {
-  const { expiries = 'near', near = 2, strikes = 'count', count = 40, pct = 5, days = 45 } = sel;
+  const { expiries = 'near', near = 2, strikes = 'count', count = 40, pct = 5, days = 45, minDte = 0, maxDte = Infinity } = sel;
   const asOf = chain.capturedAt, today = nyDateOf(asOf), lastDate = nyDateOf(zonedTimeMs(today, 12, 0) + days * DAY_MS), std = chain.standardMultiplier ?? 100, S = chain.spot;
   const cov = { rows: chain.contracts.length, badRow: 0, expired: 0, beyondWindow: 0, nonStandard: 0, outsideExpiry: 0, outsideRange: 0, zeroOi: 0, noOi: 0, noVolume: 0, gammaProvider: 0, gammaModelled: 0, noGamma: 0,
     strikes: 0, paired: 0, callOnly: 0, putOnly: 0, partial: false };
@@ -277,8 +277,10 @@ export function selectChain(chain, sel = {}) {
     if (c.nonStandard || c.multiplier !== std) { cov.nonStandard++; continue; }
     live.push({ ...c, expMs });
   }
-  const available = [...new Set(live.map(c => c.expiration))].sort();
-  const chosen = expiries === 'all' ? available : expiries === '0dte' ? available.filter(d => d === today) : expiries === 'near' ? available.slice(0, Math.max(1, near)) : available.filter(d => d === expiries);
+  // Carry window (docs/OPTIONS.md §12): days to expiry within [minDte, maxDte]; applied before the expiry choice.
+  const available = [...new Set(live.map(c => c.expiration))].sort().filter(d => { const n = dayDiff(today, d); return n >= minDte && n <= maxDte; });
+  const ex0 = available.filter(d => d !== today);
+  const chosen = expiries === 'all' ? available : expiries === '0dte' ? available.filter(d => d === today) : expiries === 'ex0dte' ? ex0.slice(0, Math.max(1, near)) : expiries === 'near' ? available.slice(0, Math.max(1, near)) : available.filter(d => d === expiries);
   const out = [];
   for (const exp of chosen) {
     const list = live.filter(c => c.expiration === exp), ks = [...new Set(list.map(c => c.strike))];
@@ -302,7 +304,7 @@ export function selectChain(chain, sel = {}) {
   });
   const sides = new Map();
   for (const c of contracts) { const k = c.expiration + '|' + c.strike, s = sides.get(k) || 0; sides.set(k, s | (c.putCall === 'CALL' ? 1 : 2)); }
-  const v = [...sides.values()], missingExpiry = chosen.length === 0 || (expiries !== 'near' && expiries !== 'all' && expiries !== '0dte' && !available.includes(expiries));
+  const v = [...sides.values()], missingExpiry = chosen.length === 0 || (!['near', 'all', '0dte', 'ex0dte'].includes(expiries) && !available.includes(expiries));
   cov.strikes = v.length; cov.paired = v.filter(x => x === 3).length; cov.callOnly = v.filter(x => x === 1).length; cov.putOnly = v.filter(x => x === 2).length;
   cov.partial = cov.callOnly + cov.putOnly > 0 || missingExpiry;
   return { contracts, expirations: available, chosen, today, coverage: cov };
@@ -363,4 +365,229 @@ export function activityLevels(profile, { count = 3, spot = NaN, project = (/** 
     .forEach((x, i) => out.push({ kind: `act_${key}_${i + 1}`, label: `${key[0].toUpperCase() + key.slice(1)} ${w} #${i + 1}`, source: x.r.strike, price: project(x.r.strike), value: x.v, zeroDte: false }));
   rank('call', r => Math.abs(r.call)); rank('put', r => Math.abs(r.put)); rank('total', r => r.total);
   return out;
+}
+
+// ---- Step 8b: spot-repriced gamma, envelopes, expected move, option series, futures options --
+// F14.02 / E24 (classic), F14.05 / E26, F14.07 / E32 / E33 and Schwab futures options (rules:
+// docs/OPTIONS.md §11–16). TradeDesk's own definitions; no vendor equivalence is claimed.
+
+/** Black–Scholes gamma with carry (r, q); r = q = 0 equals Black-76 gamma with F = S. */
+export function bsGamma(S, K, T, vol, r = 0, q = 0) {
+  if (!(S > 0) || !(K > 0) || !(T > 0) || !(vol > 0)) return 0;
+  const s = vol * Math.sqrt(T), d1 = (Math.log(S / K) + (r - q + 0.5 * vol * vol) * T) / s;
+  return Math.exp(-q * T) * normPdf(d1) / (S * s);
+}
+/** Gamma of one contract at a hypothetical underlying price X: 'black76' (options on futures) or 'bs' (stocks/ETFs/indexes). */
+export function gammaAt(model, X, K, T, vol, r = 0, q = 0) { return model === 'black76' ? black76Gamma(X, K, T, vol, r) : bsGamma(X, K, T, vol, r, q); }
+
+/**
+ * E24 spot-repriced net gamma (docs/OPTIONS.md §11). Each contract keeps its IV (sticky strike) and its
+ * time to expiry at the as-of time; X runs over spot × (1 ± width) in `points` steps. Value at X =
+ * Σ s·γ(X)·OI·m·X²·0.01 ($ per 1 % move), s = +1 call / −1 put (classic). Roots are found on the grid
+ * and refined by bisection; `zero` is the root nearest spot (null when G keeps one sign).
+ */
+export function repricedGamma(contracts, { spot = NaN, model = 'bs', r = 0, q = 0, width = 0.10, points = 201 } = {}) {
+  if (!(spot > 0)) throw Error('repricing needs the as-of underlying price');
+  const used = [], skipped = { noIv: 0, noOi: 0 };
+  for (const c of contracts) {
+    if (!(c.iv > 0) || !(c.T > 0)) { skipped.noIv++; continue; }
+    if (!Number.isInteger(c.openInterest) || c.openInterest < 0) { skipped.noOi++; continue; }
+    used.push(c);
+  }
+  const G = X => { let v = 0; for (const c of used) v += (c.putCall === 'PUT' ? -1 : 1) * gammaAt(model, X, c.strike, c.T, c.iv, r, q) * c.openInterest * c.multiplier; return v * X * X * 0.01; };
+  const n = Math.max(3, points | 0), lo = spot * (1 - width), hi = spot * (1 + width), grid = [];
+  for (let i = 0; i < n; i++) { const x = lo + (hi - lo) * i / (n - 1); grid.push({ x, net: G(x) }); }
+  const roots = [];
+  for (let i = 1; i < grid.length; i++) {
+    const a = grid[i - 1], b = grid[i];
+    if (a.net === 0) { if (!roots.length || roots[roots.length - 1] !== a.x) roots.push(a.x); continue; }
+    if ((a.net < 0) !== (b.net < 0) && b.net !== 0) { let l = a.x, h = b.x, gl = a.net; for (let k = 0; k < 60; k++) { const m = (l + h) / 2, gm = G(m); if ((gm < 0) === (gl < 0)) { l = m; gl = gm; } else h = m; } roots.push((l + h) / 2); }
+  }
+  if (grid[grid.length - 1].net === 0) roots.push(grid[grid.length - 1].x);
+  const atSpot = G(spot), zero = roots.length ? roots.slice().sort((a, b) => Math.abs(a - spot) - Math.abs(b - spot) || a - b)[0] : null;
+  return { grid, roots, zero, atSpot, regime: atSpot > 0 ? 'positive' : atSpot < 0 ? 'negative' : 'neutral', used: used.length, skipped, model, r, q, width };
+}
+
+/** E24 major/minor levels and envelopes from a classic GEX profile (optionProfile weight 'gex', sign 'classic'). */
+export function gammaEnvelopes(profile) {
+  const pos = profile.rows.filter(x => x.net > 0).sort((a, b) => b.net - a.net || a.strike - b.strike);
+  const neg = profile.rows.filter(x => x.net < 0).sort((a, b) => a.net - b.net || b.strike - a.strike);
+  const majorCall = pos[0]?.strike ?? null, minorCall = pos[1]?.strike ?? null, majorPut = neg[0]?.strike ?? null, minorPut = neg[1]?.strike ?? null;
+  const env = (a, b) => a == null || b == null ? null : { low: Math.min(a, b), high: Math.max(a, b) };
+  return { majorCall, majorPut, minorCall, minorPut, major: env(majorPut, majorCall), minor: env(minorPut, minorCall) };
+}
+
+/** Horizons of the expected move, in years of 252 trading days of 390 minutes (docs/OPTIONS.md §13). */
+export const EM_HORIZONS = { day: { label: 'daily', years: 1 / 252 }, m30: { label: '30-minute', years: 30 / 390 / 252 } };
+/**
+ * E26 expected move: ATM IV (mean of the call and put IV at the strike nearest spot, ties → lower) of the
+ * nearest selected expiry still open at the horizon's end; move = spot·σ·√h; bands spot ± k·move.
+ */
+export function expectedMove(contracts, { spot = NaN, horizon = 'day', ks = [1, 2] } = {}) {
+  const h = EM_HORIZONS[horizon]; if (!h) throw Error('unknown horizon ' + horizon);
+  if (!(spot > 0)) return { status: 'unavailable', reason: 'no underlying price' };
+  const byExp = new Map();
+  for (const c of contracts) if (c.iv > 0 && c.T > 0) { if (!byExp.has(c.expiration)) byExp.set(c.expiration, []); byExp.get(c.expiration).push(c); }
+  const horizonCal = horizon === 'day' ? 1 / 365 : 30 / 525600; // the expiry must still be open after the horizon (calendar time)
+  const exps = [...byExp.keys()].sort().filter(e => byExp.get(e)[0].T >= horizonCal);
+  if (!exps.length) return { status: 'unavailable', reason: 'no expiry with IV open beyond the ' + h.label + ' horizon' };
+  const list = byExp.get(exps[0]), strike = [...new Set(list.map(c => c.strike))].sort((a, b) => Math.abs(a - spot) - Math.abs(b - spot) || a - b)[0];
+  const atm = list.filter(c => c.strike === strike), iv = atm.reduce((a, c) => a + c.iv, 0) / atm.length;
+  const move = spot * iv * Math.sqrt(h.years);
+  return { status: 'ok', horizon, label: h.label, expiry: exps[0], strike, iv, sides: atm.length, move, spot, bands: ks.map(k => ({ k, low: spot - k * move, high: spot + k * move })) };
+}
+
+/**
+ * Spot-repriced zero gamma, envelopes and expected moves for one selected chain, as chart levels
+ * (kinds gzero*, env_*, em_*). `project` maps an underlying price to the charted price.
+ */
+export function optionAnalytics(selected, { spot = NaN, model = 'bs', r = 0, q = 0, project = x => x, ks = [1, 2] } = {}) {
+  const levels = [], add = (kind, label, source) => { if (source != null && Number.isFinite(source)) levels.push({ kind, label, source, price: project(source), zeroDte: false }); };
+  const curve = repricedGamma(selected.contracts, { spot, model, r, q });
+  add('gzero', 'Zero Gamma (spot-repriced)', curve.zero);
+  const p = optionProfile(selected, { weight: 'gex', units: 'usd_1pct', sign: 'classic', spot }), env = gammaEnvelopes(p);
+  add('env_major_call', 'Major Gamma Call', env.majorCall); add('env_major_put', 'Major Gamma Put', env.majorPut);
+  add('env_minor_call', 'Minor Gamma Call', env.minorCall); add('env_minor_put', 'Minor Gamma Put', env.minorPut);
+  const em = {};
+  for (const hz of ['day', 'm30']) {
+    const e = em[hz] = expectedMove(selected.contracts, { spot, horizon: hz, ks });
+    if (e.status === 'ok') for (const b of e.bands) { const tag = hz === 'day' ? 'Day' : '30m'; add(`em_${hz}_hi_${b.k}`, `EM ${tag} +${b.k}σ`, b.high); add(`em_${hz}_lo_${b.k}`, `EM ${tag} −${b.k}σ`, b.low); }
+  }
+  return { levels, curve: { zero: curve.zero, roots: curve.roots, regime: curve.regime, atSpot: curve.atSpot, used: curve.used, skipped: curve.skipped, model, r, q }, envelopes: env, em };
+}
+
+/**
+ * One series sample (F14.07 / E32 / E33): call/put volume increments since `prev` (per contract;
+ * a contract whose session volume fell restarted, so its increment is its new volume; contracts
+ * new since prev contribute nothing; first sample → null), call/put OI, and classic GEX ($ per 1 %).
+ * Returns { sample, volumes } (volumes: symbol → volume, the next call's `prev`).
+ */
+export function seriesSample(contracts, { t, spot, prev = null } = {}) {
+  let cv = 0, pv = 0, coi = 0, poi = 0, callG = 0, putG = 0, n = 0, anyVol = false;
+  const volumes = new Map();
+  for (const c of contracts) {
+    const isCall = c.putCall === 'CALL';
+    if (Number.isInteger(c.volume) && c.volume >= 0 && c.symbol) {
+      volumes.set(c.symbol, c.volume);
+      const before = prev?.get(c.symbol);
+      if (before != null) { const inc = c.volume >= before ? c.volume - before : c.volume; if (isCall) cv += inc; else pv += inc; anyVol = true; }
+    }
+    if (Number.isInteger(c.openInterest) && c.openInterest >= 0) { if (isCall) coi += c.openInterest; else poi += c.openInterest; }
+    if (c.gamma != null && Number.isFinite(c.gamma) && Number.isInteger(c.openInterest) && spot > 0) { const g = c.gamma * c.openInterest * c.multiplier * spot * spot * 0.01; if (isCall) callG += g; else putG -= g; n++; }
+  }
+  const first = prev == null;
+  return { sample: { t, spot, cv: first || !anyVol ? null : cv, pv: first || !anyVol ? null : pv, coi, poi, callG, putG, net: callG + putG, gross: callG - putG, n }, volumes };
+}
+export const SERIES_FIELDS = ['t', 'spot', 'cv', 'pv', 'coi', 'poi', 'callG', 'putG', 'net', 'gross', 'n'];
+
+// ---- CME futures options on Schwab's streamer (docs/OPTIONS.md §14) ------------------------------
+/**
+ * Option series per futures root. ES/NQ: daily/weekly, end-of-month and quarterly series (CME Globex
+ * codes; Schwab symbol './' + code + month code + YY + C/P + strike); expiry 15:00 America/Chicago.
+ * Other roots: the standard option on the charted future (expiry taken from the stream's field 26).
+ * The table is an assumption validated by what the stream returns (silent symbols are dropped).
+ */
+export const FOP_PRODUCTS = {
+  ES: { step: 5, quarterly: 'ES', eom: 'EW', weekday: { 1: n => `E${n}A`, 2: n => `E${n}B`, 3: n => `E${n}C`, 4: n => `E${n}D`, 5: n => `EW${n}` } },
+  NQ: { step: 10, quarterly: 'NQ', eom: 'QNE', weekday: { 1: n => `Q${n}A`, 2: n => `Q${n}B`, 3: n => `Q${n}C`, 4: n => `Q${n}D`, 5: n => `QN${n}` } },
+  CL: { step: 0.5, monthly: 'LO' }, GC: { step: 5, monthly: 'OG' }, SI: { step: 0.25, monthly: 'SO' }, NG: { step: 0.05, monthly: 'ON' },
+  ZN: { step: 0.25, monthly: 'OZN' }, ZB: { step: 0.5, monthly: 'OZB' }, ZF: { step: 0.25, monthly: 'OZF' }, ZC: { step: 5, monthly: 'OZC' }, ZS: { step: 10, monthly: 'OZS' }, ZW: { step: 5, monthly: 'OZW' },
+};
+/** Futures root whose options a chart root uses (micros use the full-size options, priced at the micro's price). */
+export const FOP_ROOT_FOR = { MES: 'ES', MNQ: 'NQ', MCL: 'CL', MGC: 'GC' };
+export const FOP_EXPIRY_TZ = 'America/Chicago';
+const MONTH_CODES = 'FGHJKMNQUVXZ';
+/** '6000' / '6012.5' / '4.5' (no trailing zeros). */
+export const fopStrikeText = k => String(Number(Number(k).toFixed(6)));
+export function fopSymbol(code, year, month, putCall, strike) { return './' + code + MONTH_CODES[month - 1] + String(year % 100).padStart(2, '0') + (putCall === 'CALL' ? 'C' : 'P') + fopStrikeText(strike); }
+/** Parse a Schwab futures option key → { code, month, year (2-digit), putCall, strike } or null. */
+export function parseFopSymbol(key) {
+  const m = /^\.\/([A-Z0-9]{1,5}?)([FGHJKMNQUVXZ])(\d{2})([CP])(\d+(?:\.\d+)?)$/.exec(String(key || ''));
+  return m ? { code: m[1], month: MONTH_CODES.indexOf(m[2]) + 1, year: +m[3], putCall: m[4] === 'C' ? 'CALL' : 'PUT', strike: Number(m[5]) } : null;
+}
+/** A futures symbol's contract month (ESZ6 / ESZ26 → { root, month, year }), the decade the nearest one not more than a year past `asOfMs`. */
+export function futureMonth(symbol, asOfMs) {
+  const m = /^([A-Z0-9]{1,6}?)([FGHJKMNQUVXZ])(\d{1,2})$/.exec(symbol); if (!m) return null;
+  const month = MONTH_CODES.indexOf(m[2]) + 1, nowY = +nyDateOf(asOfMs).slice(0, 4);
+  let year = m[3].length === 2 ? 2000 + +m[3] : Math.floor(nowY / 10) * 10 + +m[3];
+  if (m[3].length === 1 && year < nowY - 1) year += 10;
+  return { root: m[1], month, year };
+}
+const ymd = (y, m, d) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+const weekdayOf = date => new Date(date + 'T12:00:00Z').getUTCDay();
+function thirdFriday(y, m) { for (let d = 15; d <= 21; d++) if (weekdayOf(ymd(y, m, d)) === 5) return ymd(y, m, d); return null; }
+function lastBusinessDay(y, m) { const last = new Date(Date.UTC(y, m, 0)).getUTCDate(); for (let d = last; d > 0; d--) { const w = weekdayOf(ymd(y, m, d)); if (w >= 1 && w <= 5) return ymd(y, m, d); } return null; }
+/** ES/NQ series for one expiry date: quarterly (3rd Friday Mar/Jun/Sep/Dec) > end-of-month (last weekday) > weekday weekly (n-th occurrence). */
+export function fopSeriesOn(product, date) {
+  const p = FOP_PRODUCTS[product]; if (!p?.weekday) return null;
+  const [y, m, d] = date.split('-').map(Number), w = weekdayOf(date); if (w < 1 || w > 5) return null;
+  if (m % 3 === 0 && date === thirdFriday(y, m)) return { code: p.quarterly, kind: 'quarterly' };
+  if (date === lastBusinessDay(y, m)) return { code: p.eom, kind: 'end of month' };
+  return { code: p.weekday[w](Math.ceil(d / 7)), kind: 'weekly' };
+}
+/** The quarterly future (year, month) an ES/NQ option expiring on `date` exercises into: the first quarter month whose 3rd Friday is ≥ date. */
+export function fopUnderlyingMonth(date) {
+  let [y, m] = date.split('-').map(Number);
+  for (let i = 0; i < 6; i++) { if (m % 3 === 0 && thirdFriday(y, m) >= date) return { year: y, month: m }; m++; if (m > 12) { m = 1; y++; } }
+  return null;
+}
+/**
+ * Contracts to subscribe for a charted future (docs/OPTIONS.md §14): the nearest `expirations` listed
+ * expiries within `days` that exercise into the charted contract (ES/NQ), or its standard option
+ * (other roots); per expiry the `strikes` grid strikes nearest F (ties → lower). Excluded expiries are reported.
+ */
+export function futuresOptionCandidates(futuresSymbol, { asOf, F, expirations = 2, strikes = 40, days = 45 } = {}) {
+  const fm = futureMonth(futuresSymbol, asOf); if (!fm) return { error: 'not a futures symbol: ' + futuresSymbol, contracts: [] };
+  const product = FOP_ROOT_FOR[fm.root] || fm.root, p = FOP_PRODUCTS[product];
+  if (!p) return { error: 'no futures-option product known for ' + fm.root, contracts: [] };
+  if (!(F > 0)) return { error: 'waiting for the futures price', contracts: [] };
+  const center = Math.round(F / p.step) * p.step, grid = [];
+  for (let i = -strikes; i <= strikes; i++) { const k = Number((center + i * p.step).toFixed(6)); if (k > 0) grid.push(k); }
+  const ks = grid.sort((a, b) => Math.abs(a - F) - Math.abs(b - F) || a - b).slice(0, strikes).sort((a, b) => a - b);
+  const series = [], otherUnderlying = [];
+  if (p.weekday) {
+    const today = nyDateOf(asOf);
+    for (let i = 0; i <= days && series.length < expirations; i++) {
+      const date = nyDateOf(zonedTimeMs(today, 12, 0) + i * DAY_MS), s = fopSeriesOn(product, date); if (!s) continue;
+      const expiryMs = zonedTimeMs(date, 15, 0, FOP_EXPIRY_TZ); if (asOf >= expiryMs) continue;
+      const u = fopUnderlyingMonth(date);
+      if (!u || u.year !== fm.year || u.month !== fm.month) { otherUnderlying.push(date); continue; }
+      const [y, m] = date.split('-').map(Number);
+      series.push({ code: s.code, kind: s.kind, date, year: y, month: m, expiryMs, expiryKnown: true });
+    }
+  } else series.push({ code: p.monthly, kind: 'standard', date: null, year: fm.year, month: fm.month, expiryMs: null, expiryKnown: false });
+  const contracts = [];
+  for (const s of series) for (const k of ks) for (const pc of ['CALL', 'PUT']) contracts.push({ key: fopSymbol(s.code, s.year, s.month, pc, k), series: s.code, kind: s.kind, expiration: s.date, expiryMs: s.expiryMs, putCall: pc, strike: k });
+  return { product, step: p.step, center, series, otherUnderlying, contracts, underlying: '/' + fm.root.replace(/^M(ES|NQ)$/, '$1') + MONTH_CODES[fm.month - 1] + String(fm.year % 100).padStart(2, '0') };
+}
+/** Price used for IV (docs/OPTIONS.md §14): mid of a two-sided quote, else mark, last, settlement. */
+export function fopPrice(q) {
+  if (q.bid > 0 && q.ask > 0 && q.ask >= q.bid) return { price: (q.bid + q.ask) / 2, from: 'mid' };
+  for (const k of ['mark', 'last', 'settle']) if (q[k] > 0) return { price: q[k], from: k };
+  return null;
+}
+/**
+ * Black-76 IV and gamma for a set of quoted futures options at one F (docs/OPTIONS.md §14). A contract
+ * whose own IV cannot be solved (price at/below intrinsic or above the bound, typically deep ITM)
+ * takes the IV of the other side at the same strike and expiry (put–call parity: same IV) and is
+ * counted 'otmSide'; otherwise it has no gamma.
+ */
+export function priceFuturesOptions(quotes, { F, asOf, r = 0 }) {
+  const out = [], cov = { quoted: 0, noPrice: 0, ivSolved: 0, otmSide: 0, noIv: 0, expired: 0 };
+  const iv = new Map();
+  for (const q of quotes) {
+    if (!(q.expiryMs > asOf)) { cov.expired++; continue; }
+    const T = (q.expiryMs - asOf) / YEAR_365_MS, px = fopPrice(q);
+    const v = px ? black76ImpliedVol(px.price, F, q.strike, T, r, q.putCall === 'CALL') : null;
+    if (!px) cov.noPrice++; else cov.quoted++;
+    if (v != null) iv.set(q.expiration + '|' + q.strike + '|' + q.putCall, v);
+    out.push({ ...q, T, price: px?.price ?? null, priceFrom: px?.from ?? null, ownIv: v });
+  }
+  for (const c of out) {
+    let v = c.ownIv, from = 'own';
+    if (v == null) { v = iv.get(c.expiration + '|' + c.strike + '|' + (c.putCall === 'CALL' ? 'PUT' : 'CALL')) ?? null; from = v == null ? 'none' : 'otm-side'; }
+    c.iv = v; c.ivFrom = from; c.gamma = v == null ? null : black76Gamma(F, c.strike, c.T, v, r);
+    if (from === 'own') cov.ivSolved++; else if (from === 'otm-side') cov.otmSide++; else cov.noIv++;
+  }
+  return { contracts: out, coverage: cov };
 }

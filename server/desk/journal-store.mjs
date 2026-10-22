@@ -14,11 +14,15 @@
 // archived write-once under runtime/desk/journal-imports/; corrections supersede (never edit) earlier rows; trade
 // reviews (tags, notes, screenshots under runtime/desk/journal-media/), settings (matching method, instrument table,
 // user FX rates, marks) and user-confirmed deletion. Everything stays on this PC: nothing here sends data anywhere.
+//
+// Step 9b (F16.04; docs/JOURNAL.md#hypothetical): hypothetical reward/risk scenarios (`scenarios`) and imported Pattern
+// Builder backtest books (`backtests`) are kept beside, never inside, `executions`; duplicates of a run are refused.
 
 import { readFile, writeFile, mkdir, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { executionKey, mergeFills } from '../../src/core/executions.mjs';
+import { readBacktestExport, scenarioResult } from '../../src/core/hypothetical.mjs';
 
 const locks = new Map(); // journal path → tail of its save queue
 
@@ -31,7 +35,7 @@ export async function readJournal(runtime) {
   catch (e) { if (e.code === 'ENOENT') return null; throw Error('The saved journal could not be read (' + (e.code || e.message) + '); nothing was changed'); }
   let data;
   try { data = JSON.parse(text); } catch { throw Error('The saved journal file is damaged (not valid JSON); nothing was changed'); }
-  if (!data || !Array.isArray(data.executions) || (data.analysis !== undefined && !Array.isArray(data.analysis))) throw Error('The saved journal file has an unexpected format; nothing was changed');
+  if (!data || !Array.isArray(data.executions) || [data.analysis, data.backtests, data.scenarios].some(x => x !== undefined && !Array.isArray(x))) throw Error('The saved journal file has an unexpected format; nothing was changed');
   return withIds(data);
 }
 /** Fills saved before step 9a have no id: give each a stable one from its content and occurrence (not written until the next save). */
@@ -144,7 +148,21 @@ export function cleanAnalysis(r, now = Date.now()) {
     flags: (Array.isArray(r.flags) ? r.flags : []).slice(0, 20).map(f => text(f, 400)),
     replayPosition: r.replayPosition == null ? null : { lines: finite(r.replayPosition.lines, 'replayPosition.lines'), clockUs: finite(r.replayPosition.clockUs, 'replayPosition.clockUs') }, // replay runs: where the inputs were read
     hits: r.hits.map((h, i) => ({ time: finite(h.time, 'hits[' + i + '].time'), entryTick: finite(h.entryTick, 'hits[' + i + '].entryTick'), exitTick: finite(h.exitTick, 'hits[' + i + '].exitTick'), ticks: finite(h.ticks, 'hits[' + i + '].ticks'), sample: ['all', 'in', 'out'].includes(h.sample) ? h.sample : 'all' })),
+    // Step 9b (docs/JOURNAL.md#backtest-import): the cost settings and costed summary sent with the record (hypothetical).
+    hypothetical: true, costs: cleanCosts(r.costs), costedResults: cleanCosted(r.costedResults),
   };
+}
+const optNum = v => v == null || !Number.isFinite(Number(v)) ? null : Number(v);
+function cleanCosts(c) {
+  if (c == null || typeof c !== 'object') return null;
+  return { version: optNum(c.version), quantity: optNum(c.quantity), feePerUnit: optNum(c.feePerUnit), feeBasis: 'per side', slippageTicks: optNum(c.slippageTicks), slippageBasis: 'per fill', fill: c.fill === 'through' ? 'through' : 'touch', delayBars: optNum(c.delayBars) };
+}
+function cleanCosted(c) {
+  if (c == null || typeof c !== 'object') return null;
+  const sum = x => x == null || typeof x !== 'object' ? null : { hits: optNum(x.hits), winRate: optNum(x.winRate), avgTicks: optNum(x.avgTicks), totalTicks: optNum(x.totalTicks), units: optNum(x.units), totalValue: optNum(x.totalValue), totalFees: optNum(x.totalFees) };
+  const k = c.counts || {};
+  return { all: sum(c.all), inSample: sum(c.inSample), outOfSample: sum(c.outOfSample), counts: Object.fromEntries(['filled', 'partial', 'unfilled', 'unknown', 'notReached', 'delayPastExit', 'sessionEnded'].map(n => [n, optNum(k[n]) ?? 0])),
+    units: optNum(c.units), totalValue: optNum(c.totalValue), totalFees: optNum(c.totalFees), flags: (Array.isArray(c.flags) ? c.flags : []).slice(0, 20).map(f => String(f).slice(0, 400)) };
 }
 /** Add an analysis record to the journal (kept apart from executions). Resolves to the saved record. */
 export function saveAnalysis(runtime, record) {
@@ -292,7 +310,57 @@ export async function deleteJournalData(runtime, { scope, id, confirm }) {
       return { deleted: 'screenshot' };
     });
   }
+  if (scope === 'backtest' || scope === 'scenario') {
+    const list = scope === 'backtest' ? 'backtests' : 'scenarios';
+    return change(runtime, async saved => {
+      const before = saved[list] || []; if (!before.some(x => x.id === id)) throw Error(scope === 'backtest' ? 'Unknown backtest book' : 'Unknown scenario');
+      saved[list] = before.filter(x => x.id !== id);
+      return { deleted: scope };
+    });
+  }
   throw Error('Unknown deletion scope');
+}
+
+// ---- step 9b: hypothetical scenarios and the backtest book (docs/JOURNAL.md#hypothetical) --------------------------------
+// Kept under `scenarios` and `backtests`, never in `executions`: nothing here changes a fill or a real result.
+export const MAX_BACKTESTS = 100, MAX_SCENARIOS = 500, MAX_BACKTEST_BYTES = 16 * 1024 * 1024;
+/** Import a Pattern Builder export report as a hypothetical book. Refuses unknown/newer formats and duplicates (nothing saved). */
+export async function importBacktest(runtime, { text, file }) {
+  if (typeof text !== 'string' || !text) throw Error('Backtest import: the report text is missing');
+  if (Buffer.byteLength(text, 'utf8') > MAX_BACKTEST_BYTES) throw Error('Backtest import: the report is larger than 16 MB');
+  const r = readBacktestExport(text);
+  if (r.error) throw Error('Backtest import refused: ' + r.error + '; nothing was saved');
+  const fileSha = sha256(Buffer.from(text, 'utf8')), contentSha = sha256(Buffer.from(r.contentKey, 'utf8'));
+  return change(runtime, async saved => {
+    const books = saved.backtests || [];
+    const dup = books.find(b => b.contentSha256 === contentSha || b.sha256 === fileSha);
+    if (dup) throw Error('Backtest import refused: this run is already in the journal (imported ' + new Date(dup.importedAt).toISOString() + ' from ' + dup.file + '); nothing was saved');
+    if (books.length >= MAX_BACKTESTS) throw Error('At most ' + MAX_BACKTESTS + ' backtest books: delete some first');
+    const book = { id: newId('bt'), ...r.book, file: String(file || '').slice(0, 200), sha256: fileSha, contentSha256: contentSha, importedAt: Date.now(), problems: r.problems.slice(0, 5000) };
+    saved.backtests = [...books, book];
+    return book;
+  });
+}
+/** Validate a scenario from a client (inputs only; results are recomputed on display). Throws with the reason. */
+export function cleanScenario(x) {
+  if (!x || typeof x !== 'object') throw Error('Scenario: missing');
+  const n = (v, name) => { const k = Number(v); if (v == null || v === '' || !Number.isFinite(k)) throw Error('Scenario: ' + name + ' must be a number'); return k; };
+  const opt = v => v == null || v === '' ? null : Number(v);
+  const out = { id: newId('sc'), kind: 'scenario', label: 'hypothetical', hypothetical: true, createdAt: Date.now(), name: String(x.name ?? '').slice(0, 80) || 'Scenario',
+    source: ['drawing', 'trade', 'manual'].includes(x.source) ? x.source : 'manual', symbol: String(x.symbol ?? '').toUpperCase().slice(0, 48), tradeId: x.tradeId ? String(x.tradeId).slice(0, 80) : null,
+    entry: n(x.entry, 'entry'), stop: n(x.stop, 'stop'), target: n(x.target, 'target'), qty: x.qty == null ? 1 : n(x.qty, 'quantity'), feePerSide: opt(x.feePerSide),
+    pointValue: opt(x.pointValue), currency: /^[A-Z]{3}$/.test(String(x.currency || '')) ? String(x.currency) : null, tickSize: opt(x.tickSize), note: String(x.note ?? '').slice(0, 2000) };
+  if (out.pointValue != null && !(out.pointValue > 0)) throw Error('Scenario: the multiplier must be positive');
+  if (out.tickSize != null && !(out.tickSize > 0)) throw Error('Scenario: the tick size must be positive');
+  const r = scenarioResult(out); if (r.error) throw Error('Scenario: ' + r.error);
+  return out;
+}
+export async function saveScenario(runtime, scenario) {
+  const clean = cleanScenario(scenario);
+  return change(runtime, async saved => {
+    const list = saved.scenarios || []; if (list.length >= MAX_SCENARIOS) throw Error('At most ' + MAX_SCENARIOS + ' scenarios: delete some first');
+    saved.scenarios = [...list, clean]; return clean;
+  });
 }
 
 /** Where the journal keeps its data and what it never does (shown in the panel; docs/JOURNAL.md#retention-and-privacy). */
@@ -304,14 +372,18 @@ export async function journalRequest(runtime, m) {
   switch (m.op) {
     case 'journal-get': {
       const saved = await readJournal(runtime); // missing → empty journal; damaged → error (never replaced silently)
-      return { analysis: [], reviews: {}, settings: cleanSettings({}), ...(saved || { executions: [], file: null, importedAt: null, imports: [] }), privacy: PRIVACY };
+      return { analysis: [], reviews: {}, settings: cleanSettings({}), scenarios: [], backtests: [], ...(saved || { executions: [], file: null, importedAt: null, imports: [] }), privacy: PRIVACY };
     }
     case 'journal-save': {
       const list = Array.isArray(m.executions) ? m.executions : null;
       if (!list || list.length > 200000) throw Error('Journal: 0–200000 executions');
       return saveJournal(runtime, { executions: list, file: m.file, mode: m.mode === 'replace' ? 'replace' : 'merge', source: m.source ?? null, meta: m.meta });
     }
-    case 'journal-analysis-save': return { record: await saveAnalysis(runtime, m.record) };
+    // Step 9b: hypothetical records travel on the analysis route (service.mjs routes a fixed list of journal ops).
+    case 'journal-analysis-save':
+      if (m.backtest) return { backtest: await importBacktest(runtime, m.backtest) };
+      if (m.scenario) return { scenario: await saveScenario(runtime, m.scenario) };
+      return { record: await saveAnalysis(runtime, m.record) };
     case 'journal-analysis-delete': await removeAnalysis(runtime, String(m.id)); return {};
     case 'journal-review-save': return { review: await saveReview(runtime, m) };
     case 'journal-screenshot-save': return { screenshot: await saveScreenshot(runtime, m) };

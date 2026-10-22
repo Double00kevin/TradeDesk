@@ -1,6 +1,6 @@
 # Options profiles, GEX and as-of history — rules
 
-Written October 21, 2026 for branch `feat/options-step8a` (F14.01, F14.03, F14.13, E21, E22, E27). These are TradeDesk's own conventions; no vendor equivalence is claimed. Code: `src/core/gex.mjs` (calculations, shared by server and panel), `server/desk/gex.mjs` (sources, captures), `server/desk/schwab.mjs` (chain read path), `src/desk/panels/gamma-panel.ts` (panel). Tests: `tests/options-profiles.test.mjs`. Levels for the chart (call resistance, put support, 0-cross, …) keep the TTD-V2 method in [LIVE_PROTOCOL](LIVE_PROTOCOL.md) unchanged.
+Written October 21, 2026 for branch `feat/options-step8a` (F14.01, F14.03, F14.13, E21, E22, E27); §11–16 added for `feat/options-step8b` (F14.02/E24, F14.05/E26, F14.07/E32/E33, option presets, Schwab futures options). These are TradeDesk's own conventions; no vendor equivalence is claimed. Code: `src/core/gex.mjs` (calculations, shared by server and panel), `server/desk/gex.mjs` (sources, captures), `server/desk/schwab.mjs` (chain read path), `src/desk/panels/gamma-panel.ts` (panel). Tests: `tests/options-profiles.test.mjs`. Levels for the chart (call resistance, put support, 0-cross, …) keep the TTD-V2 method in [LIVE_PROTOCOL](LIVE_PROTOCOL.md) unchanged.
 
 ## 1. Sources and contract identity
 
@@ -60,7 +60,7 @@ Activity weights are always ≥ 0: calls on one side, puts on the other; **net**
 - Dollar gamma per contract: γ × OI × m × S², S = the chain's underlying price **at the as-of time, the same S for every strike** (never the strike, never a later price).
 - **Units:** `usd_1pct` = × 0.01 — dollars of delta change for a 1 % move (panel default); `usd_1x` = no 0.01 — per 1.00 (100 %) move (TTD-V2 units; the chart's levels and GEX column); `units_1pt` = γ × OI × m / u — shares/futures per 1.00 point. Scaling never changes level choices.
 - **Position (sign) models:** `classic` = +calls / −puts, the conventional assumption that dealers are long the calls and short the puts customers trade — a labelling convention, not observed inventory; `gross` = all positive (size of exposure regardless of side). Net per strike = call + put under the chosen model.
-- **Cumulative strikes vs spot repricing:** the 0-cross level is where the running sum of net GEX across ascending strikes changes sign, at the fixed as-of S. A spot-repricing zero-gamma level (re-evaluate every contract's gamma at hypothetical prices) needs a repricer and belongs to E24 / branch `feat/options-step8b` (wave 2); it is not computed here.
+- **Cumulative strikes vs spot repricing:** the 0-cross level is where the running sum of net GEX across ascending strikes changes sign, at the fixed as-of S. The spot-repriced zero-gamma level (every contract's gamma re-evaluated at hypothetical prices) is §11; the two differ and are labelled separately.
 
 ## 8. Activity levels (E22)
 
@@ -83,3 +83,48 @@ From the selected profile and weight: Call #1–#3 (largest call value), Put #1�
 | Modelled gamma across DST | as-of 2026-11-02 20:00 UTC (15:00 EST), PM expiry 2026-11-06 16:00 EST = 21:00 UTC → T = 97 h / 8760 h | γ = 0.1895493115 (a fixed EDT offset would give 96 h → 0.1905340986) |
 | Expired | PM expiry 2026-11-02, as-of 2026-11-02 20:59:59 UTC (15:59:59 EST) / 21:00:00 UTC | included (0DTE) / expired |
 | AM settlement | expiry 2026-10-16 `A`, as-of 13:29 UTC / 13:30 UTC | included / expired |
+
+## 11. Spot-repriced gamma, zero gamma and envelopes (F14.02 / E24, classic)
+
+- **Model.** Stocks/ETFs/indexes: Black–Scholes gamma with carry r, q (default 0, 0); options on futures (`cme`, `schwab-fop`): Black-76 gamma, discount r (default 0). Each contract keeps its IV (sticky strike: Schwab `volatility`, or the Black-76 IV TradeDesk solved) and its time to expiry at the as-of time (§3, ACT/365F). Contracts without IV or valid OI are left out and counted.
+- **Curve.** G(X) = Σ s·γ(X)·OI·m·X²·0.01 ($ per 1 % move), s = +1 call / −1 put (classic labelling, §7), on X = S × (1 ± 10 %) in 201 points. Roots: grid sign changes refined by bisection (60 steps). **Zero gamma** = the root nearest S (ties → lower); none → "none within ±10 %". **Regime at spot** = sign of G(S).
+- **Envelopes.** From the classic net GEX profile of the same selection: Major Gamma Call = largest positive net strike, Major Gamma Put = most negative; Minor = the second of each (ties → lower call strike / higher put strike). Major envelope = [Major Put, Major Call] (sorted), Minor envelope likewise.
+- **Not the same as** the cumulative-strike 0-cross (§7, TTD-V2) — both are shown, with different labels. Classified/advanced levels (observed positioning) are licensed-appendix rows and are not built.
+- **Chart.** Levels `gzero`, `env_*` (default selection: nearest 2 expiries × 40 strikes) projected like the other levels; shown when the chart's gamma groups "Zero gamma" / "Major/minor gamma envelopes" are on.
+
+## 12. Expiry and carry filters (F14.02)
+
+- **Expiry:** nearest *N*, nearest *N* excluding 0DTE (`ex0dte`), 0DTE only, all ≤ 45 days, or one date (§5).
+- **Carry window:** days to expiry within [min, max] (panel: 0–45, 0–1, 0–7, 2–7, 8–45), applied before the expiry choice.
+- **Carry inputs:** the repricer's r and q (panel: 0/0, 4 %/0, 4 %/1.3 %, 5 %/0). They change §11 only; provider gamma and the TTD-V2 levels are unchanged.
+
+## 13. Expected move (F14.05 / E26)
+
+- **IV:** ATM IV = mean of the call and put IV at the strike nearest S (ties → lower) of the nearest selected expiry still open after the horizon (daily: ≥ 1 calendar day left; 30-minute: ≥ 30 minutes left).
+- **Horizons:** h = 1/252 (daily) and 30/390/252 (30 minutes) — a 252-day trading year of 390-minute days. Move = S·σ·√h; bands S ± k·move, k = 1, 2.
+- **Anchor:** the chain's as-of price S (the band moves with each chain); projected to futures like the other levels. A coverage band from the option market's IV, **not a probability guarantee**. Empirical calibration needs IV history (TradeDesk's own captures, §9) and is a later item.
+- Hand values: S 100, IV 0.20 → daily 1.259882, 30-minute 0.349428.
+
+## 14. CME futures options from Schwab's streamer (source `schwab-fop`)
+
+- **Contract list.** Schwab has no futures-option chain request, so TradeDesk builds it: ES/NQ (MES/MNQ use the full-size options at the micro's price) — every weekday has one series: quarterly (3rd Friday of Mar/Jun/Sep/Dec: `ES`/`NQ`) > end of month (last weekday: `EW`/`QNE`) > weekly by weekday and occurrence n (Mon `EnA`/`QnA`, Tue `EnB`, Wed `EnC`, Thu `EnD`, Fri `EWn`/`QNn`). Expiry 15:00 America/Chicago (DST-exact). Only expiries exercising into the charted contract count (the first quarter month whose 3rd Friday is on/after the expiry); later ones are reported as on the next future. Other roots (CL `LO`, GC `OG`, ZN `OZN`, …): the standard option on the charted contract's month; expiry date from the stream's field 26. Holidays are not modelled: a series that is not listed simply never answers.
+- **Symbols:** `./` + code + month code + YY + C/P + strike (no trailing zeros), e.g. `./E4DV26C6700` (reference §11.11, §12.1). Nearest 2 expiries × 40 grid strikes (ES step 5, NQ 10) nearest F (ties → lower) = 160 symbols, one ADD request; the grid re-centres when F moves 8 steps and rolls when a series expires.
+- **Validation by the stream:** a symbol with no record 20 s after subscribing is counted *not listed* and unsubscribed; a record whose strike/type differs is dropped (mismatch); one whose underlying (field 24) is another future is dropped; a field-26 date that differs from the rule is counted, the rule's date is kept.
+- **Fields read:** bid 1, ask 2, last 3, volume 8, quote/trade time 10/11, close 14, OI 18, mark 19, multiplier 22, settlement 23, underlying 24, strike 25, expiry 26, style 27, type 28, status 29, and the record's `delayed` flag.
+- **Pricing:** price = mid of a two-sided, uncrossed quote; else mark; else last; else settlement; none → no IV. F = the charted future's live price (Rithmic or simulator). Black-76 IV by bisection (as the `cme` source); a contract whose own IV fails (price at/below intrinsic or above the bound — deep ITM) takes the other side's IV at the same strike and expiry (put–call parity) and is counted; otherwise no gamma. OI must be an integer ≥ 0 (zero kept). Multiplier: the record's, else the product's point value (ES 50, NQ 20).
+- **Delayed data:** each record's `delayed` (true = NFL, typically delayed for futures options; false = real-time). The result and the panel badge show **REAL-TIME**, **DELAYED**, **MIXED** or **DELAY UNKNOWN**; delayed option quotes against a live F skew IVs and gamma, and the reason says so.
+- **Pipeline:** the same levels (TTD-V2 method), profiles, coverage, §11–13 and §15 as the other sources; the panel's source selector "Schwab futures options (CME, streamed)" and the chart menu's source list choose it. Not captured to disk (captures, §9, stay Schwab ETF/index chains).
+- **Rithmic (`cme`) lookup fix:** options are listed by product + expiry month (`options`, e.g. ES 202612 → the options on ESZ6), asked for the future's root and month and for the ES/NQ series codes of the nearest expiries; rows on another underlying are dropped; `chain` by the future's symbol (which lists nothing on Rithmic) is the fallback (the simulator answers it).
+
+## 15. Option series and lower panes (F14.07 / E32 / E33)
+
+- **Series.** One sample per chain (Schwab: each fetch, ≤ 1/min, seeded at start from today's captures; `cme` / `schwab-fop`: at most one a minute), per New York day: t (as-of, ms), S, call/put volume increments, call/put OI, classic call/put/net/gross GEX ($ per 1 %), contract count. Contracts: all live standard ones ≤ 45 days (Schwab chain window; futures: the subscribed list).
+- **Volume increments:** per contract between consecutive samples; a fall in session volume is a reset (increment = the new volume); a contract new since the last sample adds nothing; the first sample of the day has no increment (null, not 0).
+- **Panes** (chart menu → Lower panes): **Call/Put Volume** (E32; per bar the sum of the increments of the samples in the bar: calls up, puts down), **Call/Put OI (RT)** (lines; the bar's last sample), **Option Summary (classic)** (E33; oscillator net ÷ gross classic GEX ∈ [−1, 1]; regime positive ≥ +0.1, negative ≤ −0.1, else neutral), **Summary GEX history** (classic net GEX). A sample belongs to the bar whose [start, next start) holds it, never an earlier one; bars with no sample stay empty. Session reset: a new series each New York day.
+- **Licensed rows:** **Option Delta** and **classified Summary GEX** need classified option flow (licensed-data appendix, outside Complete); their panes exist and say so, drawing no data.
+- Replayed charts have no live gamma result, so the option panes are empty there (stated in the pane).
+
+## 16. Option presets and level groups (F19.04)
+
+- Chart gamma level groups: call/put levels (TTD-V2, default on), zero gamma, major/minor envelopes, expected move (default off).
+- Preset slots P1–P7 hold the seven option presets until the user assigns a template to the slot (right-click; "Clear slot" returns the preset): **P1 C/P Σ** expected-move bands · **P2 C/P L** call/put levels · **P3 GAMMA-P** Summary pane + zero gamma · **P4 GAMMA-E** envelopes + zero gamma · **P5 OI(RT)** call/put OI pane · **P6 GEX-P** net GEX column · **P7 GEX-H** Summary GEX history pane. Each toggles only its own part (from gamma off, only its group is shown); studies, drawings and other settings never change.

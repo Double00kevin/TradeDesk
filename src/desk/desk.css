@@ -97,6 +97,8 @@ button.feed-chip { cursor: pointer; }
 /* DOM / tape */
 .dom-area, .tape-area { position: relative; flex: 1; min-height: 0; }
 .dom-canvas, .tape-canvas { position: absolute; inset: 0; width: 100%; height: 100%; outline: none; }
+.tape-status { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
+.tape-panel .icon-button.active { color: var(--accent, #ff9f1a); }
 
 /* MBO */
 .mbo-body { flex: 1; overflow: auto; padding: 6px 8px; }
@@ -169,6 +171,18 @@ input.toggle:checked { background: var(--accent); } input.toggle:checked::after 
 .pick-group-label { width: 90px; color: var(--textDim); font-size: 11px; }
 .pick-results { max-height: 300px; overflow: auto; border: 1px solid var(--panelBorder); border-radius: 3px; min-height: 40px; }
 .pick-row { display: grid; grid-template-columns: 110px 1fr 160px; gap: 8px; padding: 4px 8px; cursor: pointer; }
+.pick-row.ref { grid-template-columns: 110px 1fr 260px 22px; align-items: center; }
+.pick-row.expired { opacity: 0.6; }
+.pick-row.typed { border-bottom: 1px solid var(--panelBorder); }
+.pick-note { padding: 4px 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.pick-info { padding: 0 3px; }
+.instrument-info { width: 760px; max-width: 88vw; max-height: 70vh; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+.instrument-info h4 { margin: 6px 0 0; font-weight: 500; }
+.instrument-info table.grid td { white-space: normal; }
+.instrument-info table.grid th { position: static; }
+.info-warn { margin: 0; padding-left: 18px; }
+tr.cap-no td:nth-child(2), tr.feat-disabled td:nth-child(2) { color: var(--danger); }
+tr.cap-entitlement td:nth-child(2), tr.cap-conditional td:nth-child(2), tr.cap-not-implemented td:nth-child(2), tr.feat-limited td:nth-child(2) { color: var(--warn); }
 .pick-row:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .theme-editor { width: 560px; max-width: 86vw; }
 .theme-grid { display: grid; grid-template-columns: 1fr; gap: 2px; max-height: 60vh; overflow: auto; margin-top: 8px; }
@@ -244,6 +258,12 @@ th.sorted { color: var(--text); }
 .corr-chip { display: inline-flex; align-items: center; gap: 2px; border: 1px solid; border-radius: 10px; padding: 0 2px 0 8px; font-size: 11px; }
 .corr-chart { flex: 1; min-height: 120px; width: 100%; display: block; }
 .corr-matrix { flex: none; }
+.corr-fx { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; padding: 0 8px; font-size: 11px; }
+.corr-fx:empty { display: none; }
+.corr-fx input { background: var(--panelBg); border: 1px solid var(--panelBorder); border-radius: 3px; padding: 2px 4px; }
+.corr-caption { flex: none; padding: 2px 8px; font-size: 11px; white-space: normal; }
+td.row-actions { padding: 0 2px; }
+td.row-actions .icon-button { padding: 0 3px; }
 .journal-panel { overflow: auto; }
 .journal-info { padding: 4px 8px; font-size: 11.5px; }
 .journal-hours { width: calc(100% - 16px); height: 80px; margin: 0 8px 6px; display: block; border: 1px solid var(--panelBorder); }

@@ -5,6 +5,9 @@
 import { PRODUCTS } from '../core/instrument.mjs';
 import { zoneOffset } from '../core/session.mjs';
 import { mergeFills } from '../core/executions.mjs';
+import { scenarioResult, readBacktestExport, ruleKey, HYPOTHETICAL } from '../core/hypothetical.mjs';
+import type { ParsedAnnotations } from './chart/drawings';
+import { FLAG } from '../core/tape.mjs';
 
 /** commission null = the file did not report it (never assumed to be 0). */
 export type Execution = { time: number; symbol: string; side: 1 | -1; qty: number; price: number; commission: number | null; account?: string;
@@ -12,7 +15,9 @@ export type Execution = { time: number; symbol: string; side: 1 | -1; qty: numbe
   id?: string; fillId?: string; orderId?: string; orderLevel?: boolean; multiplier?: number | null; currency?: string | null;
   src?: { importId?: string; line: number; raw: string }; status?: 'superseded'; supersededBy?: string; supersedes?: string; revision?: number };
 /** pnl null = contract multiplier unknown; commission null = not reported for some fill; net null if either is unknown. */
-export type RoundTrip = { id: string; fillIds: string[]; account: string; symbol: string; currency: string | null; exchange: string | null; direction: 1 | -1; entryTime: number; exitTime: number; qty: number; entry: number; exit: number; points: number; pnl: number | null; commission: number | null; net: number | null; fills: number };
+export type RoundTrip = { id: string; fillIds: string[]; account: string; symbol: string; currency: string | null; exchange: string | null; direction: 1 | -1; entryTime: number; exitTime: number; qty: number; entry: number; exit: number; points: number; pnl: number | null; commission: number | null; net: number | null; fills: number;
+  /** Step 9b: contracts traded per side (= bought = sold over the flat-to-flat trade) and the multiplier used (null unknown). */
+  traded?: number; pointValue?: number | null };
 /**
  * basis: 'net' when every included trade has a known commission; 'gross' when some
  * commissions are unknown (all figures are then before commissions, never a mix);
@@ -138,7 +143,7 @@ export function roundTrips(executions: Execution[], table?: InstrumentTable): Ro
         const ins = instrumentFor(e, table), pv = ins.pointValue, points = st.sells - st.buys;
         const entry = st.direction > 0 ? st.buys / st.buyQty : st.sells / st.sellQty, exit = st.direction > 0 ? st.sells / st.sellQty : st.buys / st.buyQty;
         const pnl = pv == null ? null : points * pv, commission = st.commissionUnknown ? null : st.commission;
-        out.push({ id: st.first, fillIds: st.ids, account: e.account || '', symbol: e.symbol, currency: ins.currency, exchange: ins.exchange, direction: st.direction, entryTime: st.entryTime, exitTime: e.time, qty: st.maxQty, entry, exit, points: (exit - entry) * st.direction, pnl, commission, net: pnl == null || commission == null ? null : pnl - commission, fills: st.fills });
+        out.push({ id: st.first, fillIds: st.ids, account: e.account || '', symbol: e.symbol, currency: ins.currency, exchange: ins.exchange, direction: st.direction, entryTime: st.entryTime, exitTime: e.time, qty: st.maxQty, entry, exit, points: (exit - entry) * st.direction, pnl, commission, net: pnl == null || commission == null ? null : pnl - commission, fills: st.fills, traded: st.buyQty, pointValue: pv });
         open.delete(key); st = undefined; part++;
       }
     }
@@ -606,5 +611,171 @@ export function daysCsv(rows: DayRow[], rates: FxRate[]) {
 export function exportBundle(saved: any, computed: { method: Method; trips: RoundTrip[]; days: DayRow[]; exposure: Exposure }, now = Date.now()) {
   return { schema: 'tradedesk-journal-export/1', exportedAt: iso(now), note: 'Local export made by the user. Times are UTC ISO 8601; amounts are in each row\'s currency; USD conversions use the user-entered FX table only.',
     settings: saved.settings || {}, imports: saved.imports || [], executions: saved.executions || [], reviews: saved.reviews || {}, analysis: saved.analysis || [],
+    // Step 9b: kept apart from executions and every computed result below; every record is hypothetical.
+    hypothetical: { label: 'Hypothetical — scenarios and imported backtest results; not real trades or fills, not in any result above', scenarios: saved.scenarios || [], backtests: saved.backtests || [] },
     computed: { method: computed.method, trades: computed.trips, days: computed.days, exposure: computed.exposure } };
+}
+
+// =====================================================================================================================
+// Step 9b (October 21, F16.04): hypothetical reward/risk scenarios, what-ifs on journal trades and the imported
+// backtest book compared with real trades. Rules: docs/JOURNAL.md#hypothetical (written before this code). Nothing here
+// touches executions or any real result: every value is labelled hypothetical and kept apart.
+// =====================================================================================================================
+export { scenarioResult, readBacktestExport, ruleKey, HYPOTHETICAL };
+
+export type ScenarioInput = { entry: number; stop: number; target: number; qty?: number; feePerSide?: number | null; pointValue?: number | null; tickSize?: number | null };
+export type ScenarioResult = { hypothetical: true; side: 'long' | 'short'; direction: 1 | -1; risk: number; reward: number; riskTicks: number | null; rewardTicks: number | null; ratio: number;
+  riskValue: number | null; rewardValue: number | null; netRatio: number | null; breakEven: number | null; neverBreaksEven: boolean; fees: number | null; basis: string } | { error: string };
+/** Typed wrapper of the shared scenario rule (docs/JOURNAL.md#scenario). */
+export function scenario(i: ScenarioInput): ScenarioResult { return scenarioResult(i as any) as ScenarioResult; }
+
+export type DrawingScenario = { id: string; symbol: string; exchange: string; tickSize: number; entry: number; stop: number; target: number; label: string };
+/**
+ * Reward/risk drawings of a parsed annotation text (parseAnnotations of the chart's "Copy selected drawing" or a drawings file): points 1/2/3 are
+ * entry/stop/target at the file's prices (docs/JOURNAL.md#scenario). Drawings without a target are listed in problems.
+ */
+export function drawingScenarios(p: ParsedAnnotations | { error: string } | null): { list: DrawingScenario[]; problems: string[] } {
+  if (!p) return { list: [], problems: ['no drawing copied: select a reward/risk drawing on a chart and use Drawings → Copy selected drawing'] };
+  if ('error' in p) return { list: [], problems: [p.error] };
+  const list: DrawingScenario[] = [], problems = [...p.problems], inst = p.instrument;
+  const price = (tick: number) => Number((tick * inst.tickSize).toFixed(10));
+  p.drawings.forEach((d, k) => {
+    if (d.type !== 'rr') return;
+    if (d.points.length < 3) { problems.push('reward/risk drawing ' + (k + 1) + ' has no target'); return; }
+    const [e, s, t] = d.points.map(x => price(x.tick));
+    list.push({ id: d.id, symbol: inst.symbol, exchange: inst.exchange, tickSize: inst.tickSize, entry: e, stop: s, target: t, label: inst.symbol + ' entry ' + e + ' · stop ' + s + ' · target ' + t });
+  });
+  if (!list.length && !problems.length) problems.push('the copied drawings hold no reward/risk drawing');
+  return { list, problems };
+}
+
+/** The price path during a trade: exact prints, or the lowest/highest price entered by the user (order unknown). */
+export type PricePath = { kind: 'prints'; points: [number, number][]; source: string } | { kind: 'range'; low: number; high: number; source: string };
+/**
+ * Prints of a trade tape between two times (ms), as prices; null unless the tape covers the whole range (its first print
+ * at or before `fromMs`, its last at or after `toMs`). Cancelled prints are left out.
+ */
+export function pathFromTape(tape: { length: number; time: ArrayLike<number>; tick: ArrayLike<number>; flags: ArrayLike<number> } | null | undefined, toPrice: (tick: number) => number, fromMs: number, toMs: number, source: string): PricePath | null {
+  if (!tape || !tape.length || tape.time[0] > fromMs * 1000 || tape.time[tape.length - 1] < toMs * 1000) return null;
+  const points: [number, number][] = [];
+  for (let i = 0; i < tape.length; i++) { const t = tape.time[i]; if (t < fromMs * 1000) continue; if (t > toMs * 1000) break; if (tape.flags[i] & FLAG.CANCELLED) continue; points.push([t / 1000, toPrice(tape.tick[i])]); }
+  return { kind: 'prints', points, source };
+}
+
+export type WhatIf = { hypothetical: true; qty: number; entry: number; stop: number | null; target: number | null; outcome: 'as-traded' | 'stop' | 'target' | 'range' | 'unknown';
+  exitPrice: number | null; exitTime: number | null; points: number | null; result: number | null; range: [number | null, number | null] | null; commission: number | null; basis: 'net' | 'gross' | 'none';
+  riskValue: number | null; r: number | null; real: number | null; realBasis: 'net' | 'gross' | 'none'; pathSource: string | null; note: string } | { error: string };
+/**
+ * What-if on a real round trip (docs/JOURNAL.md#what-if): one entry at the trade's average entry, quantity qty (default
+ * the contracts traded), optional new stop/target decided by the price path; exits at the stop/target exactly or, if
+ * neither is hit, at the trade's average exit. The real trade is returned beside it, unchanged.
+ */
+export function whatIfTrade(trip: RoundTrip, o: { qty?: number | null; stop?: number | null; target?: number | null } = {}, path: PricePath | null = null): WhatIf {
+  const traded = trip.traded ?? trip.qty, q = o.qty == null ? traded : o.qty, d = trip.direction, A = trip.entry;
+  const stop = o.stop ?? null, target = o.target ?? null;
+  if (!(Number.isFinite(q) && q > 0)) return { error: 'quantity must be positive' };
+  if (stop != null && !(Number.isFinite(stop) && (d > 0 ? stop < A : stop > A))) return { error: 'the stop must be ' + (d > 0 ? 'below' : 'above') + ' the average entry ' + Number(A.toFixed(6)) + ' for a ' + (d > 0 ? 'long' : 'short') };
+  if (target != null && !(Number.isFinite(target) && (d > 0 ? target > A : target < A))) return { error: 'the target must be ' + (d > 0 ? 'above' : 'below') + ' the average entry ' + Number(A.toFixed(6)) + ' for a ' + (d > 0 ? 'long' : 'short') };
+  if (path?.kind === 'range') {
+    const lo = Math.min(A, trip.exit), hi = Math.max(A, trip.exit);
+    if (!(path.low <= lo && path.high >= hi)) return { error: 'the lowest/highest prices must include the entry and exit prices (' + Number(lo.toFixed(6)) + '–' + Number(hi.toFixed(6)) + ')' };
+  }
+  const pv = trip.pointValue ?? null, commission = trip.commission == null ? null : r9(trip.commission * q / traded);
+  const basis: 'net' | 'gross' | 'none' = pv == null ? 'none' : commission == null ? 'gross' : 'net';
+  const resultAt = (exit: number) => { const pts = r9((exit - A) * d); return { pts, value: pv == null ? null : Math.round(((exit - A) * d * q * pv - (commission ?? 0)) * 1e6) / 1e6 }; };
+  const stopHit = (p: number) => stop != null && (d > 0 ? p <= stop : p >= stop), targetHit = (p: number) => target != null && (d > 0 ? p >= target : p <= target);
+  let outcome: 'as-traded' | 'stop' | 'target' | 'range' | 'unknown' = 'as-traded', exitPrice: number | null = trip.exit, exitTime: number | null = trip.exitTime, range: [number | null, number | null] | null = null, note = '';
+  if (stop != null || target != null) {
+    if (!path) { outcome = 'unknown'; exitPrice = null; exitTime = null; note = 'no price path for this trade: open a market or replay of ' + trip.symbol + ' covering it, or enter its lowest/highest price'; }
+    else if (path.kind === 'prints') {
+      for (const [t, p] of path.points) {
+        if (t < trip.entryTime || t > trip.exitTime) continue;
+        if (stopHit(p)) { outcome = 'stop'; exitPrice = stop; exitTime = t; break; }
+        if (targetHit(p)) { outcome = 'target'; exitPrice = target; exitTime = t; break; }
+      }
+      note = outcome === 'as-traded' ? 'neither hit before the real exit' : outcome + ' hit by the print at ' + new Date(exitTime!).toISOString() + ' (exact; no slippage)';
+    } else {
+      const s = stop != null && (d > 0 ? path.low <= stop : path.high >= stop), t = target != null && (d > 0 ? path.high >= target : path.low <= target);
+      if (s && t) { outcome = 'range'; exitPrice = null; exitTime = null; range = [resultAt(stop!).value, resultAt(target!).value]; note = 'both reached within the entered range: which came first is unknown'; }
+      else if (s) { outcome = 'stop'; exitPrice = stop; exitTime = null; note = 'stop reached within the entered range (no slippage)'; }
+      else if (t) { outcome = 'target'; exitPrice = target; exitTime = null; note = 'target reached within the entered range'; }
+      else note = 'neither reached within the entered range';
+    }
+  }
+  const at = exitPrice == null ? null : resultAt(exitPrice);
+  const riskValue = stop == null || pv == null ? null : Math.round((Math.abs(A - stop) * pv * q + (commission ?? 0)) * 1e6) / 1e6;
+  const result = at?.value ?? null;
+  return { hypothetical: true, qty: q, entry: A, stop, target, outcome, exitPrice, exitTime, points: at?.pts ?? null, result, range, commission, basis, riskValue,
+    r: result == null || riskValue == null || !riskValue ? null : result / riskValue, real: trip.net ?? trip.pnl, realBasis: trip.pnl == null ? 'none' : trip.net == null ? 'gross' : 'net', pathSource: path?.source ?? null, note };
+}
+
+export type BacktestTrade = { time: number; sample: string; entry: number; exit: number; ticks: number; noCostValue: number | null;
+  costed: { status: 'filled' | 'partial' | 'unfilled' | 'unknown'; reason: string | null; quantity: number | null; filled: number; entryFill: number | null; exitFill: number | null; netTicks: number | null; fees: number | null; value: number | null } | null };
+export type BacktestBook = { id: string; kind: 'backtest'; label: string; hypothetical: true; formatVersion: number; file: string; sha256: string; contentSha256: string; importedAt: number;
+  rule: { id: string | null; name: string; revision: number | null }; market: string; symbol: string; exchange: string | null; bars: string; direction: 1 | -1; horizon: number | null;
+  instrument: { tickSize: number | null; pointValue: number | null; currency: string | null; tickValue: number | null }; costs: any; costedInFile: boolean; generatedAt: string | null; problems: { index: number; reason: string }[]; trades: BacktestTrade[] };
+
+/** Totals of a book's trades (one currency: the book's). */
+export function bookSummary(b: Pick<BacktestBook, 'trades' | 'instrument' | 'costedInFile'>) {
+  const out = { hits: b.trades.length, noCostValue: null as number | null, noCostTicks: 0, filled: 0, partial: 0, unfilled: 0, unknown: 0, costedValue: null as number | null, costedFees: null as number | null, units: 0, withheld: 0 };
+  let nv = 0, nvKnown = 0, cv = 0, cf = 0, cKnown = 0;
+  for (const t of b.trades) {
+    out.noCostTicks = r9(out.noCostTicks + t.ticks); if (t.noCostValue != null) { nv += t.noCostValue; nvKnown++; }
+    const c = t.costed; if (!c) continue;
+    out[c.status]++;
+    if (c.status === 'filled' || c.status === 'partial') { out.units += c.filled; if (c.value == null) out.withheld++; else { cv += c.value; cf += c.fees ?? 0; cKnown++; } }
+  }
+  if (nvKnown) out.noCostValue = Math.round(nv * 100) / 100;
+  if (cKnown) { out.costedValue = Math.round(cv * 100) / 100; out.costedFees = Math.round(cf * 100) / 100; } else if (b.costedInFile && b.instrument.currency && out.filled + out.partial === 0) { out.costedValue = 0; out.costedFees = 0; } // nothing filled: 0, not unknown
+  return out;
+}
+
+export type CompareRow = { key: string; currency: string | null; realTrades: number; realValue: number | null; realBasis: 'net' | 'gross' | null; costedTrades: number; costedValue: number | null;
+  notFilled: number; unknown: number; withheld: number; noCostHits: number; noCostValue: number | null; difference: number | null };
+const NO_RULE = '(no rule tag)';
+/**
+ * Hypothetical (imported backtest books) vs real round trips, by rule, day and instrument, one row per key and currency
+ * (docs/JOURNAL.md#comparison). Overlapping signal times of books with the same rule key count once, from the latest import.
+ */
+export function compareHypothetical(trips: RoundTrip[], reviews: Record<string, Review | undefined>, books: BacktestBook[], dayOf: (ms: number, exchange: string | null) => string) {
+  const ruleNames = new Map<string, string>(); for (const b of books) ruleNames.set(b.rule.name.toLowerCase(), b.rule.name);
+  const groups = { rule: new Map<string, CompareRow>(), day: new Map<string, CompareRow>(), symbol: new Map<string, CompareRow>() };
+  const row = (g: Map<string, CompareRow>, key: string, currency: string | null) => {
+    const k = key + '\u0000' + (currency ?? ''); let r = g.get(k);
+    if (!r) g.set(k, r = { key, currency, realTrades: 0, realValue: null, realBasis: null, costedTrades: 0, costedValue: null, notFilled: 0, unknown: 0, withheld: 0, noCostHits: 0, noCostValue: null, difference: null });
+    return r;
+  };
+  let realWithheld = 0;
+  for (const t of trips) {
+    if (t.pnl == null || t.currency == null) { realWithheld++; continue; }
+    const v = t.net ?? t.pnl, gross = t.net == null;
+    const rules = new Set<string>();
+    for (const tag of reviews[t.id]?.tags || []) { const m = /^rule:\s*(.+)$/i.exec(tag); const n = (m ? m[1] : tag).trim().toLowerCase(); if (m || ruleNames.has(n)) rules.add(ruleNames.get(n) ?? (m ? m[1].trim() : tag)); }
+    const keys: [Map<string, CompareRow>, string][] = [[groups.day, dayOf(t.exitTime, t.exchange)], [groups.symbol, t.symbol], ...(rules.size ? [...rules].map(n => [groups.rule, n] as [Map<string, CompareRow>, string]) : [[groups.rule, NO_RULE] as [Map<string, CompareRow>, string]])];
+    for (const [g, k] of keys) { const r = row(g, k, t.currency); r.realTrades++; r.realValue = Math.round(((r.realValue ?? 0) + v) * 1e6) / 1e6; r.realBasis = gross || r.realBasis === 'gross' ? 'gross' : 'net'; }
+  }
+  const seen = new Set<string>(); let overlapping = 0;
+  for (const b of books.slice().sort((x, y) => y.importedAt - x.importedAt)) {
+    const rk = ruleKey(b), cur = b.instrument.currency;
+    for (const t of b.trades) {
+      const sk = rk + '|' + t.time; if (seen.has(sk)) { overlapping++; continue; } seen.add(sk);
+      for (const [g, k] of [[groups.rule, b.rule.name], [groups.day, dayOf(t.time, b.exchange)], [groups.symbol, b.symbol]] as [Map<string, CompareRow>, string][]) {
+        const r = row(g, k, cur); r.noCostHits++;
+        if (t.noCostValue != null) r.noCostValue = Math.round(((r.noCostValue ?? 0) + t.noCostValue) * 1e6) / 1e6;
+        const c = t.costed; if (!c) continue;
+        if (c.status === 'unfilled') r.notFilled++; else if (c.status === 'unknown') r.unknown++;
+        else if (c.value == null) r.withheld++; else { r.costedTrades++; r.costedValue = Math.round(((r.costedValue ?? 0) + c.value) * 1e6) / 1e6; }
+      }
+    }
+  }
+  const done = (g: Map<string, CompareRow>) => [...g.values()].map(r => ({ ...r, difference: r.currency && r.realValue != null && r.costedValue != null ? Math.round((r.realValue - r.costedValue) * 1e6) / 1e6 : null }))
+    .sort((a, b) => a.key.localeCompare(b.key) || String(a.currency).localeCompare(String(b.currency)));
+  return { byRule: done(groups.rule), byDay: done(groups.day), bySymbol: done(groups.symbol), realWithheld, overlapping, label: 'Hypothetical (backtest) vs real — hypothetical results are simulations, not fills' };
+}
+/** The comparison as CSV (one table per grouping, a hypothetical marker on every row). */
+export function comparisonCsv(c: ReturnType<typeof compareHypothetical>) {
+  const rows: (string | number | null)[][] = [['grouping', 'key', 'currency', 'real_trades', 'real_value', 'real_basis', 'hyp_costed_trades', 'hyp_costed_value', 'hyp_not_filled', 'hyp_unknown', 'hyp_withheld', 'hyp_nocost_hits', 'hyp_nocost_value_per_contract', 'difference_real_minus_costed', 'hypothetical']];
+  for (const [name, list] of [['rule', c.byRule], ['day', c.byDay], ['instrument', c.bySymbol]] as [string, CompareRow[]][])
+    for (const r of list) rows.push([name, r.key, r.currency, r.realTrades, r.realValue, r.realBasis, r.costedTrades, r.costedValue, r.notFilled, r.unknown, r.withheld, r.noCostHits, r.noCostValue, r.difference, 'yes']);
+  return toCsv(rows);
 }

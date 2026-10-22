@@ -1,10 +1,11 @@
-// Read-only depth-of-market ladder with order-flow columns (no order entry by design).
-// Resting size comes from market-by-price (includes implied) inside the published depth
-// and market-by-order beyond it; traded volume, session volume/delta profiles, pull/stack
-// and order counts are shown per price. Multiple profile columns can be reordered.
+// Read-only depth-of-market ladder with order-flow columns (no order entry by design). Rules: docs/DOM.md (DOM_VERSION 1).
+// Resting size comes from market-by-price (includes implied) inside the published depth and market-by-order beyond it, or
+// from one book only (per DOM); executed volume, user profiles, pull/stack, order counts, change from prior close / open,
+// big trades and detector marks are shown per price, each column with its unit. Lower strips: Deep Delta, Delta Bar, CVD,
+// Book Speed and Spread. Calculations live in src/desk/dom.ts.
 
-import { h, icon, menu, dialog, form, toast } from '../ui';
-import { theme, rgba } from '../theme';
+import { h, icon, menu, dialog, form, toast, type Field } from '../ui';
+import { theme, rgba, sideColor } from '../theme';
 import { formatTick, formatVolume } from '../../core/instrument.mjs';
 import { marketBinding, frameLoop } from './market-panel';
 import { renderInfo, type RenderInfo } from '../render-info';
@@ -13,36 +14,78 @@ import { vwapConfig, anchorToUs, parseAnchor, ladderMarks, vwapCoverage } from '
 import { segmentStart } from '../../core/session.mjs';
 import { deepDelta } from '../../core/deepdelta.mjs';
 import { bookStateText } from '../../core/source-status.mjs';
+import {
+  DOM_VERSION, TradedSince, tradedRows, spreadInfo, bookSource, levelAt, mbpRange, coverage, filterOrders, cleanProfiles, profileFromUs, profileValue, profileLabel,
+  instrumentContext, changeFrom, DomNav, marketOpen, bookHealth, signalRows, signalText, BigTradesSince, FlowBuckets, deltaBars, cvdSeries, bookSpeedSeries, spreadSeries,
+  PROFILE_KINDS, PROFILE_SCOPES, type BookChoice, type ChangeUnit, type ProfileSpec, type TradedRow,
+} from '../dom';
 import type { DeskContext } from '../context';
 import type { MarketStore } from '../store';
 import type { Panel } from './panel';
 
-type Column = 'sellTraded' | 'bid' | 'price' | 'ask' | 'buyTraded' | 'noSideTraded' | 'volume' | 'delta' | 'pullstack' | 'orders' | 'lastSize' | 'vwap';
-const COLUMN_INFO: Record<Column, { label: string; width: number }> = {
-  sellTraded: { label: 'Sold', width: 52 }, bid: { label: 'Bid', width: 64 }, price: { label: 'Price', width: 76 }, ask: { label: 'Ask', width: 64 }, buyTraded: { label: 'Bought', width: 52 },
-  noSideTraded: { label: 'No side', width: 52 },
-  volume: { label: 'VP', width: 80 }, delta: { label: 'Δ', width: 56 }, pullstack: { label: 'P/S', width: 50 }, orders: { label: '#Ord', width: 44 }, lastSize: { label: 'Last', width: 44 }, vwap: { label: 'VWAP', width: 58 },
+type Fixed = 'sellTraded' | 'bid' | 'price' | 'ask' | 'buyTraded' | 'noSideTraded' | 'volume' | 'delta' | 'pullstack' | 'orders' | 'lastSize' | 'vwap' | 'chgClose' | 'chgOpen' | 'bigTrades' | 'signals';
+type Column = Fixed | `prof:${string}`;
+/** kind: what the numbers are — resting (passive state), executed (trades), change (of resting size), count, mark (price marks / detector marks), price. */
+type Info = { label: string; width: number; unit: string; kind: 'resting' | 'executed' | 'change' | 'count' | 'mark' | 'price'; def: string };
+const COLUMN_INFO: Record<Fixed, Info> = {
+  sellTraded: { label: 'Sold', width: 52, unit: 'exec ct', kind: 'executed', def: 'Contracts executed at the price by seller-aggressor orders (hit the bid) since the traded reset' },
+  bid: { label: 'Bid', width: 64, unit: 'rest ct', kind: 'resting', def: 'Resting bid contracts at the price (MBP includes implied; MBO individual orders)' },
+  price: { label: 'Price', width: 76, unit: 'price', kind: 'price', def: 'Price row (tick)' },
+  ask: { label: 'Ask', width: 64, unit: 'rest ct', kind: 'resting', def: 'Resting ask contracts at the price' },
+  buyTraded: { label: 'Bought', width: 52, unit: 'exec ct', kind: 'executed', def: 'Contracts executed at the price by buyer-aggressor orders (lifted the offer) since the traded reset' },
+  noSideTraded: { label: 'No side', width: 52, unit: 'exec ct', kind: 'executed', def: 'Contracts executed at the price with no aggressor side reported, since the traded reset (never assigned a side)' },
+  volume: { label: 'VP', width: 80, unit: 'exec ct', kind: 'executed', def: 'Session volume profile: every contract executed at the price this session (no side included)' },
+  delta: { label: 'Δ', width: 56, unit: 'exec ct', kind: 'executed', def: 'Session delta at the price: buyer − seller aggressor contracts; no-side contracts left out' },
+  pullstack: { label: 'P/S', width: 50, unit: 'Δ rest ct', kind: 'change', def: 'Change of resting contracts at the price over the pull/stack window' },
+  orders: { label: '#Ord', width: 44, unit: 'orders', kind: 'count', def: 'Resting orders at the price as the source reports them (MBP counts or MBO orders); never inferred' },
+  lastSize: { label: 'Last', width: 44, unit: 'exec ct', kind: 'executed', def: 'Size of the latest print at the price since the traded reset' },
+  vwap: { label: 'VWAP', width: 58, unit: 'mark', kind: 'mark', def: 'Rows nearest the VWAP and each envelope' },
+  chgClose: { label: 'Chg cls', width: 54, unit: '', kind: 'mark', def: 'Change of the row price from the prior close (prior settlement or the previous session\'s last trade)' },
+  chgOpen: { label: 'Chg opn', width: 54, unit: '', kind: 'mark', def: 'Change of the row price from the session open' },
+  bigTrades: { label: 'Big', width: 52, unit: 'orders', kind: 'executed', def: 'Aggressive orders of at least the Big Trades size at their volume-weighted price: count, largest' },
+  signals: { label: 'Sig', width: 44, unit: 'marks', kind: 'mark', def: 'Detector marks in the lookback: A absorption, S stop run, W sweep, I iceberg (our unvalidated rules)' },
 };
 const DEFAULT_COLUMNS: Column[] = ['pullstack', 'sellTraded', 'bid', 'price', 'ask', 'buyTraded', 'volume', 'delta', 'orders'];
+const STRIP_H: Record<string, number> = { deepDelta: 72, deltaBar: 56, cvd: 56, bookSpeed: 50, spread: 50 };
+const clamp = (x: any, lo: number, hi: number, d: number) => { const n = Number(x); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
 
 export function createDomPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
   const root = h('div', { class: 'panel dom-panel', doc });
   const header = h('div', { class: 'panel-toolbar', doc });
   const canvas = h('canvas', { class: 'dom-canvas', tabIndex: 0, doc });
   root.append(header, h('div', { class: 'dom-area', doc }, canvas));
-  let columns: Column[] = state.columns || DEFAULT_COLUMNS, rowH: number = state.rowH || 17, psSeconds: number = state.psSeconds || 5;
-  let store: MarketStore | null = null, center: number | null = null, follow = true, tradedFrom = state.tradedFrom || 0, seen = -1, lastW = 0, lastH = 0;
+  let profiles: ProfileSpec[] = cleanProfiles(state.profiles);
+  const isColumn = (c: unknown): c is Column => typeof c === 'string' && (c in COLUMN_INFO || (c.startsWith('prof:') && profiles.some(p => 'prof:' + p.id === c)));
+  let columns: Column[] = Array.isArray(state.columns) ? state.columns.filter(isColumn) : [...DEFAULT_COLUMNS]; if (!columns.includes('price')) columns.push('price');
+  let widths: Record<string, number> = { ...(state.widths || {}) };
+  let rowH: number = state.rowH || 17, psSeconds: number = state.psSeconds || 5, psMode: 'net' | 'exFills' = state.psMode === 'exFills' ? 'exFills' : 'net';
+  let source: BookChoice = ['auto', 'mbp', 'mbo'].includes(state.source) ? state.source : 'auto', minOrder = clamp(state.minOrder, 0, 1e6, 0);
+  let chgUnit: ChangeUnit = ['ticks', 'price', 'percent'].includes(state.chgUnit) ? state.chgUnit : 'ticks';
+  let big = { min: clamp(state.big?.min, 1, 1e6, 20), scope: state.big?.scope === 'minutes' ? 'minutes' : 'reset', minutes: clamp(state.big?.minutes, 1, 1440, 15) };
+  let sig = { lookback: clamp(state.signals?.lookback, 1, 86400, 300), kinds: typeof state.signals?.kinds === 'string' ? state.signals.kinds.replace(/[^ASWI]/g, '') : 'ASWI' };
+  let strips = { deltaBar: false, cvd: false, bookSpeed: false, spread: false, ...(state.strips || {}) } as Record<'deltaBar' | 'cvd' | 'bookSpeed' | 'spread', boolean>;
+  let flow = { cvdFrom: clamp(state.flow?.cvdFrom, 0, 1e18, 0), cvdBucket: clamp(state.flow?.cvdBucket, 1, 3600, 30), cvdCount: clamp(state.flow?.cvdCount, 5, 400, 60), dbSeconds: clamp(state.flow?.dbSeconds, 1, 3600, 60), dbCount: clamp(state.flow?.dbCount, 5, 200, 30),
+    speedWindow: clamp(state.flow?.speedWindow, 5, 3600, 120), speedSmooth: clamp(state.flow?.speedSmooth, 1, 100, 4), spreadWindow: clamp(state.flow?.spreadWindow, 5, 3600, 120) };
+  let showUnits = state.showUnits !== false, showContext = state.showContext !== false;
+  let store: MarketStore | null = null, seen = '', tradedFrom: number = state.tradedFrom || 0, lastW = 0, lastH = 0;
+  const nav = new DomNav();
+  /** Pull/stack samples on the data clock: { t µs, levels tick → signed resting size (bid +, ask −) }. */
   const history: { t: number; levels: Map<number, number> }[] = [];
-  // Traded since reset per price: [sold (hit bid), bought (lifted offer), no aggressor reported, size of the latest print].
-  let tradedState = { resets: -1, from: -1, session: 0, index: 0, map: new Map<number, [number, number, number, number]>(), lastTick: null as number | null };
+  const traded = new TradedSince(), profAcc = new Map<string, TradedSince>(), bigAcc = new BigTradesSince(), cvdAcc = new FlowBuckets(), dbAcc = new FlowBuckets();
+  /** Individual orders of visible levels (minimum order size filter): 'side:tick' → orders, refreshed once a second. */
+  const orderCache = new Map<string, { size: number }[]>(); let visibleRows: number[] = [], orderTimer: any = null, fetching = false;
+  const save = () => Object.assign(state, { columns, widths, rowH, psSeconds, psMode, source, minOrder, chgUnit, big, signals: sig, strips, flow, showUnits, showContext, profiles, tradedFrom });
+  const redraw = () => { seen = ''; };
+  /** The data clock (docs/DOM.md): replay → the replay clock; live → the wall clock. */
+  const nowUs = () => { const r = binding ? ctx.replayOf(binding.id) : null; return r?.clockUs ?? store?.replayAt?.clockUs ?? Date.now() * 1000; };
+
   header.append(h('span', { class: 'tb-spacer', doc }),
-    h('button', { class: 'btn small outline', title: 'Reset traded columns', doc, onclick: () => { tradedFrom = Date.now() * 1000; state.tradedFrom = tradedFrom; seen = -1; } }, 'Reset'),
-    h('button', { class: 'btn small outline', title: 'Center on last price (C)', doc, onclick: () => { follow = true; center = null; seen = -1; } }, 'Center'),
-    h('button', { class: 'icon-button', title: 'Columns and settings', doc, onclick: () => void settings() }, icon('settings', '', doc)));
-  const binding = marketBinding(ctx, state, doc, header, (s, keepView) => { store = s; if (!keepView) { center = null; follow = true; } history.length = 0; seen = -1; }, title, 'DOM');
-  // VWAP + envelopes on the ladder (DeepDOM-style "VWAP + Envelopes"; src/core/vwap.mjs, the same
-  // calculation as the chart study): the rows nearest the VWAP and each envelope are marked in the
-  // VWAP column; the exact VWAP price is in the footer.
+    h('button', { class: 'btn small outline', title: 'Reset traded columns (Sold, Bought, No side, Last, Big Trades since reset) at the data clock', doc, onclick: () => { tradedFrom = nowUs(); save(); redraw(); } }, 'Reset'),
+    h('button', { class: 'btn small outline', title: 'Center on last price and follow (C)', doc, onclick: () => { nav.recenter(); redraw(); } }, 'Center'),
+    h('button', { class: 'icon-button', title: 'Columns and settings', doc, onclick: (e: MouseEvent) => openSettingsMenu(e) }, icon('settings', '', doc)));
+  const binding = marketBinding(ctx, state, doc, header, (s, keepView) => { store = s; if (!keepView) nav.recenter(); history.length = 0; orderCache.clear(); redraw(); }, title, 'DOM');
+
+  // VWAP + envelopes on the ladder (src/core/vwap.mjs, the chart study's calculation; docs/STUDIES.md#vwap).
   let vwapCfg: { mode: string; value: number; anchor: string; envelope: string; bands: number[] } = { mode: 'session', value: 30, anchor: '', envelope: 'sd', bands: [1, 2, 0], ...(state.vwap || {}) };
   let vwapState: { resets: number; tape: unknown; builder: BarBuilder; cache: Record<string, any> } | null = null, vwapCov: { complete: boolean; text: string } | null = null;
   function vwapNow(s: MarketStore) {
@@ -50,15 +93,13 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     vwapState.builder.update(s.tape);
     const bars = vwapState.builder.bars; if (!bars.length) return null;
     const exchange = String(s.inst.exchange), bands = vwapCfg.bands.filter(b => b > 0);
-    // Session (ETH), RTH (the RTH split: overnight, regular hours and post-close each reset), weekly and monthly anchors (docs/STUDIES.md#vwap).
     const rth = vwapCfg.mode === 'rth', cfg = { mode: rth ? 'session' : vwapCfg.mode, value: vwapCfg.value, anchorUs: anchorToUs(vwapCfg.anchor, exchange), envelope: vwapCfg.envelope as 'sd' | 'percent', bands, sessionOf: (start: number) => segmentStart(exchange, start / 1000, rth ? 'rth' : 'eth'), exchange };
     const r = vwapConfig(bars, s.tape, cfg, vwapState.cache);
     vwapCov = vwapCoverage(bars, s.tape, cfg, r);
     const k = bars.length - 1; if (r.mid[k] == null) return null;
     return { mid: r.mid[k]!, bands, upper: r.upper.map(u => u[k]), lower: r.lower.map(l => l[k]), last: bars[k].last };
   }
-  // Deep Delta strip (the DOM's own Deep Delta, settings separate from any chart's; src/core/deepdelta.mjs):
-  // the last N time bars of `seconds` each, one slim bar per enabled range, under the ladder.
+  // Deep Delta strip (the DOM's own Deep Delta, settings separate from any chart's; src/core/deepdelta.mjs).
   type DdCfg = { on: boolean; seconds: number; count: number; mode: string; input: string; ranges: { enabled: boolean; min: number; max: number }[]; threshold: number };
   let ddCfg: DdCfg = { on: false, seconds: 60, count: 30, mode: 'ranges', input: 'volume', ranges: [{ enabled: true, min: 1, max: 5 }, { enabled: true, min: 5, max: 20 }, { enabled: true, min: 20, max: 0 }, { enabled: false, min: 0, max: 0 }], threshold: 0, ...(state.deepDelta || {}) };
   let ddState: { resets: number; tape: unknown; builder: BarBuilder; cache: Record<string, any> } | null = null;
@@ -69,13 +110,87 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
   }
   const vwapLabel = () => vwapCfg.mode === 'session' || vwapCfg.mode === 'rth' || vwapCfg.mode === 'week' || vwapCfg.mode === 'month' ? ({ session: 'session', rth: 'RTH', week: 'weekly', month: 'monthly' } as Record<string, string>)[vwapCfg.mode] + (vwapCov && !vwapCov.complete ? ' ⚠' : '') : vwapCfg.mode === 'anchored' ? 'from ' + (vwapCfg.anchor || '(no anchor set)') : 'rolling ' + vwapCfg.value + ({ seconds: 's', minutes: 'm', orders: ' orders' } as Record<string, string>)[vwapCfg.mode];
 
-  async function settings() {
-    const fields = (Object.keys(COLUMN_INFO) as Column[]).map(c => ({ key: c, label: 'Show ' + COLUMN_INFO[c].label + ' column', type: 'toggle' as const }));
-    const values: any = Object.fromEntries((Object.keys(COLUMN_INFO) as Column[]).map(c => [c, columns.includes(c)]));
-    values.rowH = rowH; values.psSeconds = psSeconds;
+  function info(c: Column): Info {
+    if (c.startsWith('prof:')) { const p = profiles.find(q => 'prof:' + q.id === c); return { label: p ? profileLabel(p) : '?', width: 70, unit: 'exec ct', kind: 'executed', def: p ? 'Profile ' + p.id + ': ' + p.kind + ' of executed contracts, ' + (p.scope === 'reset' ? 'since its own reset' + (p.resetUs ? '' : ' (not reset yet: session start)') : p.scope === 'rth' ? 'RTH segment' : 'session') : '' }; }
+    const i = COLUMN_INFO[c as Fixed];
+    if (c === 'chgClose' || c === 'chgOpen') return { ...i, unit: chgUnit === 'percent' ? '%' : chgUnit };
+    if (c === 'pullstack') return { ...i, label: psMode === 'exFills' ? 'P/S ex' : 'P/S', def: i.def + (psMode === 'exFills' ? ', excluding executions (approximate: MBP change + volume executed against that side in the window)' : ' (net: includes fills)') };
+    return i;
+  }
+  const baseWidth = (c: Column) => clamp(widths[c], 24, 240, info(c).width);
+  function scaleX() { const total = columns.reduce((n, c) => n + baseWidth(c), 0); return Math.max(0.6, canvas.clientWidth / total); }
+  function columnAt(x: number) { let left = 0; const sx = scaleX(); for (const c of columns) { const w = baseWidth(c) * sx; if (x >= left && x < left + w) return { col: c, left, w }; left += w; } return null; }
+
+  // ---- settings ----
+  function openSettingsMenu(e: MouseEvent) {
+    menu({ x: e?.clientX ?? 0, y: e?.clientY ?? 0, doc }, [
+      { label: 'Columns and layout…', action: () => void columnSettings() }, { label: 'Book source and order filter…', action: () => void bookSettings() },
+      { label: 'Profiles…', action: () => void profileSettings() }, { label: 'Catalog: big trades, signals, strips…', action: () => void catalogSettings() },
+      { label: 'VWAP and Deep Delta…', action: () => void studySettings() },
+    ]);
+  }
+  async function ask(titleText: string, fields: Field[], values: Record<string, any>, hint = '') {
+    const f = form(fields, values, doc), body = h('div', { doc }, f.el, hint ? h('p', { class: 'form-hint', doc }, hint) : null);
+    return await dialog(titleText, body, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) === 'save' ? f.get() : null;
+  }
+  async function columnSettings() {
+    const all = [...Object.keys(COLUMN_INFO), ...profiles.map(p => 'prof:' + p.id)] as Column[];
+    const v = await ask('DOM columns', [...all.map(c => ({ key: 'show:' + c, label: 'Show ' + info(c).label + ' (' + (info(c).unit || 'change') + ')', type: 'toggle' as const })), ...all.map(c => ({ key: 'w:' + c, label: info(c).label + ' width (px)', type: 'number' as const, min: 24, max: 240, step: 1 })),
+      { key: 'rowH', label: 'Row height (px)', type: 'number', min: 11, max: 32, step: 1 }, { key: 'psSeconds', label: 'Pull/stack window (seconds, data clock)', type: 'number', min: 1, max: 60, step: 1 },
+      { key: 'psMode', label: 'Pull/stack', type: 'select', options: [['net', 'Net change (includes fills)'], ['exFills', 'Excluding executions (approximate)']] },
+      { key: 'chgUnit', label: 'Change columns unit', type: 'select', options: [['ticks', 'Ticks'], ['price', 'Price'], ['percent', 'Percent']] },
+      { key: 'showUnits', label: 'Unit line under the headers', type: 'toggle' }, { key: 'showContext', label: 'Instrument context line', type: 'toggle' }],
+    { ...Object.fromEntries(all.flatMap(c => [['show:' + c, columns.includes(c)], ['w:' + c, Math.round(baseWidth(c))]])), rowH, psSeconds, psMode, chgUnit, showUnits, showContext },
+    'Move columns with the menu on a column header; resize by dragging a header edge. No column sends orders.');
+    if (!v) return;
+    const next = columns.filter(c => v['show:' + c]); for (const c of all) if (v['show:' + c] && !next.includes(c)) next.push(c); if (!next.includes('price')) next.push('price');
+    columns = next; for (const c of all) { const w = clamp(v['w:' + c], 24, 240, info(c).width); if (w !== info(c).width) widths[c] = w; else delete widths[c]; }
+    rowH = clamp(v.rowH, 11, 32, 17); psSeconds = clamp(v.psSeconds, 1, 60, 5); psMode = v.psMode === 'exFills' ? 'exFills' : 'net'; chgUnit = ['ticks', 'price', 'percent'].includes(v.chgUnit) ? v.chgUnit : 'ticks';
+    showUnits = Boolean(v.showUnits); showContext = Boolean(v.showContext); save(); redraw();
+  }
+  async function bookSettings() {
+    const v = await ask('DOM book source', [{ key: 'source', label: 'Book', type: 'select', options: [['auto', 'Auto: MBP inside the published depth, MBO beyond'], ['mbp', 'MBP only (aggregated, includes implied)'], ['mbo', 'MBO only (individual orders, implied excluded)']] },
+      { key: 'minOrder', label: 'Minimum order size (0 = off; needs MBO)', type: 'number', min: 0, max: 1e6, step: 1 }], { source, minOrder },
+    'The minimum order size filters individual MBO orders (implied liquidity excluded). Market-maker exclusion is not offered: order ids do not identify participants.');
+    if (!v) return;
+    source = ['auto', 'mbp', 'mbo'].includes(v.source) ? v.source : 'auto'; minOrder = clamp(v.minOrder, 0, 1e6, 0); orderCache.clear(); save(); redraw(); armOrders();
+  }
+  async function profileSettings() {
+    const slots = [0, 1, 2, 3], cur = slots.map(i => profiles[i]);
+    const v = await ask('DOM profiles', slots.flatMap(i => [{ key: 'on' + i, label: 'Profile ' + (i + 1), type: 'toggle' as const }, { key: 'kind' + i, label: 'Profile ' + (i + 1) + ' shows', type: 'select' as const, options: PROFILE_KINDS.map(k => [k, ({ volume: 'Volume (every side)', delta: 'Delta (buy − sell)', bid: 'Bid (sell aggressor)', ask: 'Ask (buy aggressor)', bidask: 'Bid / ask' } as Record<string, string>)[k]] as [string, string]) },
+      { key: 'scope' + i, label: 'Profile ' + (i + 1) + ' scope', type: 'select' as const, options: PROFILE_SCOPES.map(k => [k, ({ session: 'Session (ETH)', rth: 'RTH segment', reset: 'Since its own reset' } as Record<string, string>)[k]] as [string, string]) }]),
+    Object.fromEntries(slots.flatMap(i => [['on' + i, !!cur[i]], ['kind' + i, cur[i]?.kind || 'volume'], ['scope' + i, cur[i]?.scope || 'reset']])), 'Each profile resets on its own (menu on its column header); a reset deletes no recorded data.');
+    if (!v) return;
+    const next: ProfileSpec[] = []; for (const i of slots) if (v['on' + i]) { const old = cur[i]; next.push({ id: old?.id || 'p' + (Math.max(0, ...profiles.map(p => +p.id.slice(1)), ...next.map(p => +p.id.slice(1))) + 1), kind: v['kind' + i], scope: v['scope' + i], resetUs: old?.resetUs || 0 }); }
+    profiles = cleanProfiles(next);
+    columns = columns.filter(c => !c.startsWith('prof:') || profiles.some(p => 'prof:' + p.id === c));
+    for (const p of profiles) if (!columns.includes(('prof:' + p.id) as Column)) columns.push(('prof:' + p.id) as Column);
+    save(); redraw();
+  }
+  async function catalogSettings() {
+    const v = await ask('DOM catalog', [
+      { key: 'bigMin', label: 'Big Trades: minimum aggressive order (contracts)', type: 'number', min: 1, max: 1e6, step: 1 }, { key: 'bigScope', label: 'Big Trades: scope', type: 'select', options: [['reset', 'Since the traded reset'], ['minutes', 'Last N minutes']] },
+      { key: 'bigMinutes', label: 'Big Trades: minutes', type: 'number', min: 1, max: 1440, step: 1 },
+      { key: 'sigLookback', label: 'Signals: lookback (seconds)', type: 'number', min: 1, max: 86400, step: 1 },
+      ...(['A', 'S', 'W', 'I'] as const).map(k => ({ key: 'sig' + k, label: 'Signals: ' + ({ A: 'Absorption (A)', S: 'Stop Run (S)', W: 'other sweeps (W)', I: 'Icebergs (I)' } as const)[k], type: 'toggle' as const })),
+      { key: 'deltaBar', label: 'Delta Bar strip', type: 'toggle' }, { key: 'dbSeconds', label: 'Delta Bar: seconds per bar', type: 'number', min: 1, max: 3600, step: 1 }, { key: 'dbCount', label: 'Delta Bar: bars', type: 'number', min: 5, max: 200, step: 1 },
+      { key: 'cvd', label: 'CVD strip', type: 'toggle' }, { key: 'cvdBucket', label: 'CVD: seconds per point', type: 'number', min: 1, max: 3600, step: 1 }, { key: 'cvdCount', label: 'CVD: points', type: 'number', min: 5, max: 400, step: 1 },
+      { key: 'bookSpeed', label: 'Book Speed strip', type: 'toggle' }, { key: 'speedWindow', label: 'Book Speed: window (seconds)', type: 'number', min: 5, max: 3600, step: 1 }, { key: 'speedSmooth', label: 'Book Speed: smoothing (columns of 250 ms)', type: 'number', min: 1, max: 100, step: 1 },
+      { key: 'spread', label: 'Spread Bid/Ask strip', type: 'toggle' }, { key: 'spreadWindow', label: 'Spread: window (seconds)', type: 'number', min: 5, max: 3600, step: 1 }],
+    { bigMin: big.min, bigScope: big.scope, bigMinutes: big.minutes, sigLookback: sig.lookback, sigA: sig.kinds.includes('A'), sigS: sig.kinds.includes('S'), sigW: sig.kinds.includes('W'), sigI: sig.kinds.includes('I'), ...strips, ...flow },
+    'The CVD resets with its own Reset (menu on the strip). Signals come from the hub\'s detectors (our unvalidated rules).');
+    if (!v) return;
+    big = { min: clamp(v.bigMin, 1, 1e6, 20), scope: v.bigScope === 'minutes' ? 'minutes' : 'reset', minutes: clamp(v.bigMinutes, 1, 1440, 15) };
+    sig = { lookback: clamp(v.sigLookback, 1, 86400, 300), kinds: (['A', 'S', 'W', 'I'] as const).filter(k => v['sig' + k]).join('') };
+    strips = { deltaBar: !!v.deltaBar, cvd: !!v.cvd, bookSpeed: !!v.bookSpeed, spread: !!v.spread };
+    flow = { ...flow, cvdBucket: clamp(v.cvdBucket, 1, 3600, 30), cvdCount: clamp(v.cvdCount, 5, 400, 60), dbSeconds: clamp(v.dbSeconds, 1, 3600, 60), dbCount: clamp(v.dbCount, 5, 200, 30), speedWindow: clamp(v.speedWindow, 5, 3600, 120), speedSmooth: clamp(v.speedSmooth, 1, 100, 4), spreadWindow: clamp(v.spreadWindow, 5, 3600, 120) };
+    save(); redraw();
+  }
+  async function studySettings() {
+    const values: any = {};
     Object.assign(values, { ddOn: ddCfg.on, ddSeconds: ddCfg.seconds, ddCount: ddCfg.count, ddMode: ddCfg.mode, ddInput: ddCfg.input, ddThreshold: ddCfg.threshold, ...Object.fromEntries(ddCfg.ranges.flatMap((r, k) => [['dd' + k + 'On', r.enabled], ['dd' + k + 'Min', r.min], ['dd' + k + 'Max', r.max]])) });
     Object.assign(values, { vwapMode: vwapCfg.mode, vwapValue: vwapCfg.value, vwapAnchor: vwapCfg.anchor, vwapEnvelope: vwapCfg.envelope, vwapBand1: vwapCfg.bands[0] ?? 0, vwapBand2: vwapCfg.bands[1] ?? 0, vwapBand3: vwapCfg.bands[2] ?? 0 });
-    const f = form([...fields, { key: 'rowH', label: 'Row height (px)', type: 'number', min: 11, max: 32, step: 1 }, { key: 'psSeconds', label: 'Pull/stack window (seconds)', type: 'number', min: 1, max: 60, step: 1 },
+    const v = await ask('DOM VWAP and Deep Delta', [
       { key: 'vwapMode', label: 'VWAP column: period', type: 'select', options: [['session', 'Session (ETH)'], ['rth', 'RTH (resets at the RTH open and close)'], ['week', 'Weekly'], ['month', 'Monthly'], ['anchored', 'Anchored (from a chosen time)'], ['seconds', 'Rolling — seconds'], ['minutes', 'Rolling — minutes'], ['orders', 'Rolling — aggressive orders']] },
       { key: 'vwapValue', label: 'VWAP column: rolling length (seconds, minutes or orders)', type: 'number', min: 1, max: 100000, step: 1 },
       { key: 'vwapAnchor', label: 'VWAP column: anchor (exchange time, YYYY-MM-DD HH:MM[:SS])', type: 'text' },
@@ -86,16 +201,9 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
       { key: 'ddMode', label: 'Deep Delta: mode', type: 'select', options: [['classic', 'Classic (all executions)'], ['ranges', 'Size ranges (each its own filter)'], ['bands', 'Magnitude bands of the bar\'s delta |Δ|']] },
       { key: 'ddInput', label: 'Deep Delta: execution unit', type: 'select', options: [['volume', 'Volume (each print)'], ['aggregate', 'Aggregated orders'], ['trades', 'Trades (count)']] },
       ...[0, 1, 2, 3].flatMap(k => [{ key: 'dd' + k + 'On', label: 'Deep Delta range ' + (k + 1) + ' on', type: 'toggle' as const }, { key: 'dd' + k + 'Min', label: 'Deep Delta range ' + (k + 1) + ' minimum size (≥, 0 = none)', type: 'number' as const, min: 0, max: 1e7, step: 1 }, { key: 'dd' + k + 'Max', label: 'Deep Delta range ' + (k + 1) + ' maximum size (<, 0 = none)', type: 'number' as const, min: 0, max: 1e7, step: 1 }]),
-      { key: 'ddThreshold', label: 'Deep Delta: marker threshold (0 = off)', type: 'number', min: 0, max: 1e9, step: 1 }], values, doc);
-    const order = h('p', { class: 'form-hint', doc }, 'Column order: drag is not needed — use the menu on a column header to move it left/right.');
-    const body = h('div', { doc }, f.el, order);
-    if (await dialog('DOM settings', body, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
-    const v = f.get();
-    const next = columns.filter(c => v[c]); for (const c of Object.keys(COLUMN_INFO) as Column[]) if (v[c] && !next.includes(c)) next.push(c);
-    if (!next.includes('price')) next.push('price');
-    columns = next; rowH = v.rowH; psSeconds = v.psSeconds; state.columns = columns; state.rowH = rowH; state.psSeconds = psSeconds; seen = -1;
+      { key: 'ddThreshold', label: 'Deep Delta: marker threshold (0 = off)', type: 'number', min: 0, max: 1e9, step: 1 }], values);
+    if (!v) return;
     // VWAP settings: an anchor that is not a real date/time (or a skipped clock hour) is refused and the previous one kept.
-    const clamp = (x: any, lo: number, hi: number, d: number) => { const n = Number(x); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
     const typed = String(v.vwapAnchor ?? '').trim(), parsed = parseAnchor(typed, store ? String(store.inst.exchange) : undefined);
     if (parsed.error) toast(parsed.error + ' — the previous anchor is kept', 'warn', doc); else if (parsed.note) toast(parsed.note, 'info', doc);
     vwapCfg = { mode: ['session', 'rth', 'week', 'month', 'anchored', 'seconds', 'minutes', 'orders'].includes(v.vwapMode) ? v.vwapMode : 'session', value: Math.round(clamp(v.vwapValue, 1, 100000, 30)), anchor: parsed.error ? vwapCfg.anchor : typed,
@@ -103,136 +211,266 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     state.vwap = vwapCfg; vwapState = null;
     ddCfg = { on: Boolean(v.ddOn), seconds: Math.round(clamp(v.ddSeconds, 1, 3600, 60)), count: Math.round(clamp(v.ddCount, 5, 200, 30)), mode: v.ddMode === 'classic' ? 'classic' : v.ddMode === 'bands' ? 'bands' : 'ranges', input: ['volume', 'aggregate', 'trades'].includes(v.ddInput) ? v.ddInput : 'volume',
       ranges: [0, 1, 2, 3].map(k => ({ enabled: Boolean(v['dd' + k + 'On']), min: clamp(v['dd' + k + 'Min'], 0, 1e7, 0), max: clamp(v['dd' + k + 'Max'], 0, 1e7, 0) })), threshold: clamp(v.ddThreshold, 0, 1e9, 0) };
-    state.deepDelta = ddCfg; ddState = null;
+    state.deepDelta = ddCfg; ddState = null; redraw();
   }
-  canvas.addEventListener('wheel', e => { e.preventDefault(); if (center === null) return; center += Math.sign(e.deltaY) * 3; follow = false; seen = -1; }, { passive: false });
-  canvas.addEventListener('dblclick', () => { follow = true; center = null; seen = -1; });
-  canvas.addEventListener('keydown', e => { if (e.key === 'c' || e.key === 'C') { follow = true; center = null; seen = -1; } });
-  canvas.addEventListener('contextmenu', e => {
-    e.preventDefault(); const col = columnAt(e.offsetX); if (!col) return;
-    const i = columns.indexOf(col);
+
+  // ---- minimum order size: orders of the visible levels, fetched once a second ----
+  function armOrders() {
+    if (orderTimer) { clearInterval(orderTimer); orderTimer = null; }
+    if (minOrder > 0) { orderTimer = setInterval(() => void fetchOrders(), 1000); void fetchOrders(); }
+  }
+  async function fetchOrders() {
+    const s = store, id = binding.id; if (fetching || !s?.ready || !id || minOrder <= 0 || s.mboState !== 'ready') return;
+    fetching = true;
+    try {
+      const want: [0 | 1, number][] = [];
+      for (const k of visibleRows) { if (s.mboBid.get(k)) want.push([0, k]); if (s.mboAsk.get(k)) want.push([1, k]); }
+      const got = await Promise.all(want.slice(0, 80).map(([side, tick]) => ctx.conn.request('level', { id, side, tick }, 5000).then((r: any) => [side, tick, r.orders || []] as const).catch(() => null)));
+      orderCache.clear(); for (const g of got) if (g) orderCache.set(g[0] + ':' + g[1], g[2]);
+      redraw();
+    } finally { fetching = false; }
+  }
+  /** fetchOrders(): exposed for tests (the timer runs it every second). */
+  (canvas as any).fetchOrders = fetchOrders;
+  armOrders();
+
+  // ---- input: wheel / drag scroll, recentre, column menus, header resize ----
+  const headerHeight = () => (showContext ? 14 : 0) + (showUnits ? 28 : 18);
+  canvas.addEventListener('wheel', (e: WheelEvent) => { e.preventDefault(); nav.scroll(Math.sign(e.deltaY) * 3); redraw(); }, { passive: false });
+  canvas.addEventListener('dblclick', () => { nav.recenter(); redraw(); });
+  canvas.addEventListener('keydown', (e: KeyboardEvent) => { if (e.key === 'c' || e.key === 'C') { nav.recenter(); redraw(); } });
+  let drag: { mode: 'scroll' | 'resize'; y0: number; x0: number; applied: number; col?: Column; w0?: number } | null = null;
+  canvas.addEventListener('pointerdown', (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    const c = columnAt(e.offsetX), hy = headerHeight();
+    if (c && e.offsetY < hy && Math.abs(e.offsetX - (c.left + c.w)) <= 4) { drag = { mode: 'resize', x0: e.offsetX, y0: e.offsetY, applied: 0, col: c.col, w0: baseWidth(c.col) }; }
+    else if (e.offsetY >= hy) drag = { mode: 'scroll', x0: e.offsetX, y0: e.offsetY, applied: 0 };
+    if (drag) canvas.setPointerCapture?.(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', (e: PointerEvent) => {
+    if (!drag) { const c = columnAt(e.offsetX); canvas.title = c && e.offsetY < headerHeight() ? info(c.col).label + ' — ' + info(c.col).def + (info(c.col).unit ? ' [' + info(c.col).unit + ']' : '') : ''; return; }
+    if (drag.mode === 'resize' && drag.col) { widths[drag.col] = Math.round(clamp(drag.w0! + (e.offsetX - drag.x0) / scaleX(), 24, 240, drag.w0!)); save(); redraw(); return; }
+    const rows = Math.round((e.offsetY - drag.y0) / rowH); if (rows !== drag.applied) { nav.scroll(rows - drag.applied); drag.applied = rows; redraw(); } // drag down → higher prices come into view
+  });
+  canvas.addEventListener('pointerup', () => { drag = null; });
+  canvas.addEventListener('contextmenu', (e: MouseEvent) => {
+    e.preventDefault(); const hit = columnAt(e.offsetX); if (!hit) return; const col = hit.col, i = columns.indexOf(col);
+    const prof = col.startsWith('prof:') ? profiles.find(p => 'prof:' + p.id === col) : null;
     menu({ x: e.clientX, y: e.clientY, doc }, [
-      { label: 'Move left', disabled: i <= 0, action: () => { columns.splice(i, 1); columns.splice(i - 1, 0, col); state.columns = columns; seen = -1; } },
-      { label: 'Move right', disabled: i >= columns.length - 1, action: () => { columns.splice(i, 1); columns.splice(i + 1, 0, col); state.columns = columns; seen = -1; } },
-      { label: 'Hide column', disabled: col === 'price', action: () => { columns = columns.filter(c => c !== col); state.columns = columns; seen = -1; } },
+      ...(prof ? [{ label: 'Reset this profile (data clock)', disabled: prof.scope !== 'reset', action: () => { prof.resetUs = nowUs(); save(); redraw(); } }, { separator: true }] : []),
+      ...(strips.cvd ? [{ label: 'Reset CVD strip (data clock)', action: () => { flow.cvdFrom = nowUs(); save(); redraw(); } }, { label: 'CVD strip from the session start', action: () => { flow.cvdFrom = 0; save(); redraw(); } }, { separator: true }] : []),
+      { label: 'Move left', disabled: i <= 0, action: () => { columns.splice(i, 1); columns.splice(i - 1, 0, col); save(); redraw(); } },
+      { label: 'Move right', disabled: i >= columns.length - 1, action: () => { columns.splice(i, 1); columns.splice(i + 1, 0, col); save(); redraw(); } },
+      { label: 'Reset width', disabled: widths[col] == null, action: () => { delete widths[col]; save(); redraw(); } },
+      { label: 'Hide column', disabled: col === 'price', action: () => { columns = columns.filter(c => c !== col); save(); redraw(); } },
     ]);
   });
-  function columnAt(x: number) { let left = 0; for (const c of columns) { const w = COLUMN_INFO[c].width * scaleX(); if (x >= left && x < left + w) return c; left += w; } return null; }
-  function scaleX() { const total = columns.reduce((n, c) => n + COLUMN_INFO[c].width, 0); return Math.max(0.6, canvas.clientWidth / total); }
 
-  let lastHistory = 0, rendered: RenderInfo | null = null;
+  let rendered: RenderInfo | null = null;
   const stop = frameLoop(root, () => {
     const s = store, w = canvas.clientWidth, hgt = canvas.clientHeight; if (!w || !hgt) return;
-    const now = Date.now();
-    if (s?.ready && now - lastHistory >= 1000) {
-      lastHistory = now; const levels = new Map<number, number>();
-      for (const [t, q] of (s.mboState === 'ready' ? s.mboBid : s.bids)) levels.set(t, q);
-      for (const [t, q] of (s.mboState === 'ready' ? s.mboAsk : s.asks)) levels.set(t, -q);
-      history.push({ t: now, levels }); while (history.length > 70) history.shift();
-    }
-    const version = (s?.version ?? -1) + w * 7 + hgt * 13;
-    if (version === seen && w === lastW && hgt === lastH) return; seen = version; lastW = w; lastH = hgt;
-    draw(w, hgt);
+    const now = nowUs();
+    if (s?.ready) sample(s, now);
+    // Redraw on a store change, a resize, or a new data-clock second (staleness and windows move with the clock).
+    const key = (s?.version ?? -1) + ':' + w + 'x' + hgt + ':' + Math.floor(now / 1e6);
+    if (key === seen && w === lastW && hgt === lastH) return; seen = key; lastW = w; lastH = hgt;
+    draw(w, hgt, now);
   });
+  /** Pull/stack sample once per data-clock second (cleared when the clock goes back: a replay seek). */
+  function sample(s: MarketStore, now: number) {
+    if (history.length && now < history[history.length - 1].t) history.length = 0;
+    if (history.length && now - history[history.length - 1].t < 1e6) return;
+    // The same book the ladder shows (levelAt): MBP inside the published depth, MBO beyond it when used.
+    const src = bookSource(source, s.mboState), range = mbpRange(s), levels = new Map<number, number>();
+    const ticks = new Set<number>([...(src.mbp ? [...s.bids.keys(), ...s.asks.keys()] : []), ...(src.mbo ? [...s.mboBid.keys(), ...s.mboAsk.keys()] : [])]);
+    for (const k of ticks) { const q = (levelAt(0, k, s, src, range).size || 0) - (levelAt(1, k, s, src, range).size || 0); if (q) levels.set(k, q); }
+    history.push({ t: now, levels }); while (history.length > 70) history.shift();
+  }
 
-  function draw(w: number, hgt: number) {
+  function draw(w: number, hgt: number, now: number) {
     const dpr = (canvas.ownerDocument.defaultView || window).devicePixelRatio || 1;
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(hgt * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(hgt * dpr); }
     const g = canvas.getContext('2d')!, t = theme(); g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.fillStyle = t.panelBg; g.fillRect(0, 0, w, hgt);
-    const s = store; if (!s?.ready) { g.fillStyle = t.textDim; g.font = '12px "Segoe UI", system-ui'; g.fillText(s ? 'Waiting for market data…' : 'Select an instrument', 10, 24); rendered = renderInfo(s, rendered); return; }
-    // The status footer gets its own strip below the last row.
-    const headerH = 18, footerH = 14, stripH = ddCfg.on ? 72 : 0, rows = Math.max(1, Math.floor((hgt - headerH - footerH - stripH) / rowH)), last = s.last ?? s.bbo.bid ?? s.bbo.ask ?? 0;
-    if (center === null || (follow && (last > center + rows * 0.25 || last < center - rows * 0.25))) center = last;
-    const top = center + Math.floor(rows / 2);
-    const useMbo = s.mboState === 'ready';
+    const s = store; if (!s?.ready) { g.fillStyle = t.textDim; g.font = '12px "Segoe UI", system-ui'; g.fillText(s ? 'Waiting for market data…' : 'Select an instrument', 10, 24); canvas.dataset.dom = ''; rendered = renderInfo(s, rendered); return; }
+    const inst = s.inst, fmt = (k: number) => formatTick(inst, k);
+    const ctxH = showContext ? 14 : 0, headH = showUnits ? 28 : 18, top0 = ctxH + headH, footerH = 28;
+    const stripList = [ddCfg.on && 'deepDelta', strips.deltaBar && 'deltaBar', strips.cvd && 'cvd', strips.bookSpeed && 'bookSpeed', strips.spread && 'spread'].filter(Boolean) as string[];
+    const stripH = stripList.reduce((n, k) => n + STRIP_H[k], 0);
+    const rows = Math.max(1, Math.floor((hgt - top0 - footerH - stripH) / rowH)), last = s.last ?? s.bbo.bid ?? s.bbo.ask ?? 0;
+    const top = nav.place(last, rows);
+    const visible: number[] = []; for (let i = 0; i < rows; i++) visible.push(top - i); visibleRows = visible;
+    // Book source, coverage, spread, health.
+    const src = bookSource(source, s.mboState), useMbo = src.mbo, cov = coverage(s, src, inst, s.source, fmt);
+    const filter = minOrder > 0 ? (s.mboState === 'ready' ? 'on' : 'unavailable') : 'off';
+    const spread = spreadInfo(s.bbo, inst.tickSize, { bid: cov.bestBid, ask: cov.bestAsk });
+    const health = bookHealth({ bookState: s.bookState, mboState: s.mboState, desync: s.desync, rebuilding: s.rebuilding, bookAtUs: s.bookAtUs }, useMbo, now, marketOpen(inst.exchange, now / 1000), bookStateText(s.bookState, s.bookRefused));
+    const level = (side: 0 | 1, k: number) => {
+      if (filter === 'on') { const sz = (side ? s.mboAsk : s.mboBid).get(k) || 0, orders = orderCache.get(side + ':' + k);
+        if (!sz) return { size: 0, orders: 0, covered: true, from: 'mbo' as const, text: '' };
+        if (!orders) return { size: sz, orders: (side ? s.mboAskN : s.mboBidN).get(k) || 0, covered: true, from: 'mbo' as const, text: '', pending: true };
+        const f = filterOrders(orders, minOrder); return { size: f.size, orders: f.count, covered: true, from: 'mbo' as const, text: f.text, partial: f.partial }; }
+      return { ...levelAt(side, k, s, src, cov), text: '' };
+    };
+    // Traded since the traded reset, user profiles, big trades, signals, context.
+    const reset = Math.max(tradedFrom, s.sessionStart), tr = traded.update(s.tape, reset, String(s.resets));
+    const profRows = new Map<string, Map<number, TradedRow>>();
+    for (const p of profiles) if (columns.includes(('prof:' + p.id) as Column)) { let a = profAcc.get(p.id); if (!a) profAcc.set(p.id, a = new TradedSince()); profRows.set(p.id, a.update(s.tape, profileFromUs(p, s.sessionStart, inst.exchange, now), String(s.resets))); }
+    const bigRows = columns.includes('bigTrades') ? bigAcc.update(s.tape, big.scope === 'minutes' ? Math.max(s.sessionStart, Math.floor(now / 1e6) * 1e6 - big.minutes * 60e6) : reset, big.min, String(s.resets)) : null;
+    const sigRows = columns.includes('signals') ? signalRows(s.signals.values(), now, sig.lookback * 1e6, sig.kinds) : null;
+    const cx = instrumentContext({ exchange: inst.exchange, tape: s.tape, sessionStartUs: s.sessionStart, stats: s.stats, session: s.session });
     const vw = columns.includes('vwap') ? vwapNow(s) : null, vwMarks = vw ? ladderMarks(vw, vwapCfg.envelope as 'sd' | 'percent') : null;
     canvas.dataset.vwap = vw ? [vw.mid, ...vw.upper, ...vw.lower, vw.last].map(x => x == null ? '' : String(x)).join('|') : ''; // inspection hook
     canvas.dataset.vwapCoverage = vw && vwapCov ? JSON.stringify(vwapCov) : ''; // inspection hook: coverage (footer ⚠ when incomplete)
-    let lowBid = Infinity, highAsk = -Infinity; for (const k of s.bids.keys()) lowBid = Math.min(lowBid, k); for (const k of s.asks.keys()) highAsk = Math.max(highAsk, k);
-    const bidAt = (k: number) => s.bids.get(k) ?? (useMbo && k < lowBid ? s.mboBid.get(k) : undefined);
-    const askAt = (k: number) => s.asks.get(k) ?? (useMbo && k > highAsk ? s.mboAsk.get(k) : undefined);
-    // Traded volume since reset, accumulated incrementally (rebuilt after a reset/snapshot).
-    if (tradedState.resets !== s.resets || tradedState.from !== tradedFrom || tradedState.session !== s.sessionStart || tradedState.index > s.tape.length) { tradedState = { resets: s.resets, from: tradedFrom, session: s.sessionStart, index: s.tape.lowerBound(Math.max(tradedFrom, s.sessionStart)), map: new Map(), lastTick: null }; }
-    for (let i = tradedState.index; i < s.tape.length; i++) {
-      const size = s.tape.size[i]; if (!(size > 0)) continue; // price-only prints (level 1) carry no size
-      let r = tradedState.map.get(s.tape.tick[i]); if (!r) tradedState.map.set(s.tape.tick[i], r = [0, 0, 0, 0]);
-      if (s.tape.side[i] > 0) r[1] += size; else if (s.tape.side[i] < 0) r[0] += size; else r[2] += size;
-      r[3] = size; tradedState.lastTick = s.tape.tick[i];
-    }
-    tradedState.index = s.tape.length;
-    const traded = tradedState.map;
-    const visible: number[] = []; for (let i = 0; i < rows; i++) visible.push(top - i);
-    let maxBook = 1, maxTraded = 1, maxVol = 1, maxDelta = 1;
+    // Pull/stack: change of resting size since the sample psSeconds of data clock ago (ex fills: + volume executed against that side in the window).
+    const old = history.find(x => x.t >= now - psSeconds * 1e6) || history[0], psTraded = psMode === 'exFills' && old ? tradedRows(s.tape, old.t).rows : null;
+    let maxBook = 1, maxTraded = 1, maxVol = 1, maxDelta = 1; const maxProf = new Map<string, number>();
     for (const k of visible) {
-      maxBook = Math.max(maxBook, bidAt(k) || 0, askAt(k) || 0);
-      const tr = traded.get(k); if (tr) maxTraded = Math.max(maxTraded, tr[0], tr[1], tr[2]);
+      maxBook = Math.max(maxBook, level(0, k).size || 0, level(1, k).size || 0);
+      const r = tr.get(k); if (r) maxTraded = Math.max(maxTraded, r[0], r[1], r[2]);
       const p = s.profile.get(k); if (p) { maxVol = Math.max(maxVol, p[0] + p[1] + p[2]); maxDelta = Math.max(maxDelta, Math.abs(p[1] - p[0])); }
+      for (const [id, m] of profRows) { const pv = profileValue(profiles.find(q => q.id === id)!.kind, m.get(k)); if (pv) maxProf.set(id, Math.max(maxProf.get(id) || 1, Math.abs(pv.value), pv.bid || 0, pv.ask || 0)); }
     }
-    const old = history.find(x => x.t >= Date.now() - psSeconds * 1000) || history[0];
-    const sx = scaleX(); g.font = Math.min(12, rowH - 4) + 'px "Segoe UI", system-ui, sans-serif'; g.textBaseline = 'middle';
+    const sx = scaleX(); g.textBaseline = 'middle';
+    const cells: Record<string, Record<string, string>> = {}; // inspection: visible cell texts by price
     let x = 0;
     for (const col of columns) {
-      const cw = COLUMN_INFO[col].width * sx;
-      g.fillStyle = t.headerBg; g.fillRect(x, 0, cw, headerH); g.fillStyle = t.textDim; g.textAlign = 'center'; g.fillText(COLUMN_INFO[col].label, x + cw / 2, headerH / 2);
+      const cw = baseWidth(col) * sx, ci = info(col);
+      g.fillStyle = t.headerBg; g.fillRect(x, ctxH, cw, headH);
+      g.fillStyle = ci.kind === 'resting' ? t.text : t.textDim; g.textAlign = 'center'; g.font = '11px "Segoe UI", system-ui';
+      g.fillText(ci.label, x + cw / 2, ctxH + (showUnits ? 9 : headH / 2));
+      if (showUnits) { g.font = '9px "Segoe UI", system-ui'; g.fillStyle = t.textDim; g.fillText(ci.unit || '·', x + cw / 2, ctxH + 21); }
+      // Kind marker: resting columns are underlined in the bid/ask colour, executed ones in the text colour, changes dashed.
+      g.strokeStyle = ci.kind === 'resting' ? rgba(t.domBid, 0.7) : ci.kind === 'executed' ? rgba(t.text, 0.4) : rgba(t.textDim, 0.3); g.lineWidth = 1; g.beginPath(); g.moveTo(x + 2, top0 - 0.5); g.lineTo(x + cw - 2, top0 - 0.5); g.stroke();
+      g.font = Math.min(12, rowH - 4) + 'px "Segoe UI", system-ui, sans-serif';
+      const prof = col.startsWith('prof:') ? profiles.find(p => 'prof:' + p.id === col) : null;
       visible.forEach((k, i) => {
-        const y = headerH + i * rowH, cy = y + rowH / 2;
-        const bid = bidAt(k), ask = askAt(k), tr = traded.get(k), p = s.profile.get(k);
-        let bg = '', text = '', fg = t.text, bar = 0, barColor = '';
-        switch (col) {
-          case 'price': bg = t.domPriceBg; text = formatTick(s.inst, k); fg = k === s.bbo.bid ? t.domBid : k === s.bbo.ask ? t.domAsk : t.text; break;
-          case 'bid': bg = t.domBidBg; if (bid) { text = formatVolume(bid); bar = bid / maxBook; barColor = rgba(t.domBid, 0.35); fg = k > lowBid - 1 || !useMbo ? t.text : t.textDim; } break;
-          case 'ask': bg = t.domAskBg; if (ask) { text = formatVolume(ask); bar = ask / maxBook; barColor = rgba(t.domAsk, 0.35); fg = k < highAsk + 1 || !useMbo ? t.text : t.textDim; } break;
-          case 'sellTraded': if (tr?.[0]) { text = formatVolume(tr[0]); bar = tr[0] / maxTraded; barColor = rgba(t.bidStrong, 0.45); } break;
-          case 'buyTraded': if (tr?.[1]) { text = formatVolume(tr[1]); bar = tr[1] / maxTraded; barColor = rgba(t.askStrong, 0.4); } break;
-          case 'noSideTraded': if (tr?.[2]) { text = formatVolume(tr[2]); bar = tr[2] / maxTraded; barColor = rgba(t.textDim, 0.35); fg = t.textDim; } break;
-          case 'lastSize': if (tr?.[3]) { text = formatVolume(tr[3]); fg = k === tradedState.lastTick ? t.domLast : t.textDim; } break;
+        const y = top0 + i * rowH, cy = y + rowH / 2, r = tr.get(k), p = s.profile.get(k);
+        let bg = '', text = '', fg = t.text, bar = 0, barColor = '', align: 'left' | 'right' | 'center' = 'left';
+        if (prof) {
+          const pv = profileValue(prof.kind, profRows.get(prof.id)?.get(k)), mx = maxProf.get(prof.id) || 1;
+          if (pv) {
+            if (prof.kind === 'bidask') { text = formatVolume(pv.bid!) + '×' + formatVolume(pv.ask!); bar = (pv.bid! + pv.ask!) / (2 * mx); barColor = rgba(pv.ask! >= pv.bid! ? t.askRange3 : t.bidRange3, 0.6); }
+            else if (prof.kind === 'delta') { if (pv.value || pv.unknown) { text = (pv.value > 0 ? '+' : '') + formatVolume(pv.value); fg = sideColor(t, pv.value > 0 ? 1 : pv.value < 0 ? -1 : 0); bar = Math.abs(pv.value) / mx; barColor = rgba(pv.value >= 0 ? t.askRange3 : t.bidRange3, 0.6); } }
+            else if (pv.value) { text = formatVolume(pv.value); bar = pv.value / mx; barColor = rgba(prof.kind === 'bid' ? t.bidRange3 : prof.kind === 'ask' ? t.askRange3 : t.profileVolume, 0.7); }
+            if (pv.unknown && prof.kind !== 'volume') text += (text ? ' ' : '') + '(?' + formatVolume(pv.unknown) + ')';
+          }
+        } else switch (col as Fixed) {
+          case 'price': bg = t.domPriceBg; text = fmt(k); align = 'center'; fg = k === s.bbo.bid ? t.domBid : k === s.bbo.ask ? t.domAsk : t.text; break;
+          case 'bid': case 'ask': {
+            const side = col === 'ask' ? 1 : 0, lv = level(side, k) as any; bg = side ? t.domAskBg : t.domBidBg; align = side ? 'left' : 'right';
+            if (!lv.covered) { bg = rgba(t.textDim, 0.08); text = ''; cells[k] = { ...(cells[k] || {}), [col]: '·' }; break; }
+            if (lv.size || lv.text) { text = lv.size ? formatVolume(lv.size) : ''; if (filter === 'on' && lv.partial) text += '*'; bar = lv.size / maxBook; barColor = rgba(side ? t.domAsk : t.domBid, 0.35); fg = lv.from === 'mbo' && src.mbp ? t.textDim : t.text; if (lv.pending) fg = t.textDim; }
+            break; }
+          case 'sellTraded': align = 'right'; if (r?.[0]) { text = formatVolume(r[0]); bar = r[0] / maxTraded; barColor = rgba(t.bidStrong, 0.45); } break;
+          case 'buyTraded': if (r?.[1]) { text = formatVolume(r[1]); bar = r[1] / maxTraded; barColor = rgba(t.askStrong, 0.4); } break;
+          case 'noSideTraded': if (r?.[2]) { text = formatVolume(r[2]); bar = r[2] / maxTraded; barColor = rgba(t.unknown, 0.35); fg = t.unknown; } break;
+          case 'lastSize': if (r?.[3]) { text = formatVolume(r[3]); fg = k === traded.lastTick ? t.domLast : t.textDim; } break;
           case 'volume': if (p) { const v = p[0] + p[1] + p[2]; text = formatVolume(Math.round(v)); bar = v / maxVol; barColor = rgba(t.profileVolume, 0.8); } break;
-          case 'delta': if (p) { const d = Math.round(p[1] - p[0]); text = (d > 0 ? '+' : '') + formatVolume(d); fg = d >= 0 ? t.imbalanceAsk : t.imbalanceBid; bar = Math.abs(d) / maxDelta; barColor = rgba(d >= 0 ? t.askRange3 : t.bidRange3, 0.6); } break;
-          case 'pullstack': if (old) { const now = (bid || 0) - (ask || 0), then = old.levels.get(k) || 0, change = Math.abs(now) - Math.abs(then); if (change && (bid || ask || then)) { text = (change > 0 ? '+' : '') + formatVolume(change); fg = change > 0 ? t.imbalanceAsk : t.danger; } } break;
-          case 'vwap': { const marks = vwMarks?.get(k); if (marks) { text = marks.join(' '); fg = t.vwap; bg = rgba(t.vwap, marks.includes('VWAP') ? 0.22 : 0.1); } } break; // rows nearest the VWAP and each envelope
-          case 'orders': { // individual-order counts: MBO when ready, else the counts the MBP feed reports (never inferred)
-            const n = useMbo ? (s.mboBidN.get(k) || s.mboAskN.get(k)) : (s.bidsN.get(k) || s.asksN.get(k));
-            if (n) { text = String(n); fg = t.textDim; } break; }
+          case 'delta': if (p) { const d = Math.round(p[1] - p[0]); text = (d > 0 ? '+' : '') + formatVolume(d) + (p[2] ? ' (?' + formatVolume(p[2]) + ')' : ''); fg = d > 0 ? t.imbalanceAsk : d < 0 ? t.imbalanceBid : t.unknown; bar = Math.abs(d) / maxDelta; barColor = rgba(d >= 0 ? t.askRange3 : t.bidRange3, 0.6); } break;
+          case 'pullstack': if (old) {
+            const b = level(0, k), a = level(1, k), nowQ = (b.size || 0) - (a.size || 0), then = old.levels.get(k) || 0;
+            let change = Math.abs(nowQ) - Math.abs(then);
+            if (psTraded) { const q = psTraded.get(k); const sideNow = nowQ > 0 || (nowQ === 0 && then > 0) ? 0 : 1; if (q) change += sideNow === 0 ? q[0] : q[1]; }
+            if (change && (b.size || a.size || then)) { text = (change > 0 ? '+' : '') + formatVolume(change); fg = change > 0 ? t.imbalanceAsk : t.danger; } } break;
+          case 'vwap': { const marks = vwMarks?.get(k); if (marks) { text = marks.join(' '); fg = t.vwap; bg = rgba(t.vwap, marks.includes('VWAP') ? 0.22 : 0.1); } } break;
+          case 'orders': { const b = level(0, k), a = level(1, k), n = b.size ? (b.text || b.orders) : a.size ? (a.text || a.orders) : 0; if (n) { text = String(n); fg = t.textDim; } break; }
+          case 'chgClose': case 'chgOpen': { const ref = col === 'chgClose' ? cx.prior : cx.open; if (ref) { const c = changeFrom(k, ref.tick, chgUnit, inst.tickSize, inst.priceDecimals ?? 2); if (c != null) { text = c; fg = k > ref.tick ? t.imbalanceAsk : k < ref.tick ? t.imbalanceBid : t.textDim; if (k === ref.tick) bg = rgba(t.textDim, 0.15); } } break; }
+          case 'bigTrades': { const b = bigRows?.get(k); if (b) { const n = b.buy + b.sell + b.unknown; text = n + ' · ' + formatVolume(b.largest); fg = sideColor(t, b.largestSide, 'bubbleBuy', 'bubbleSell'); bg = rgba(sideColor(t, b.largestSide, 'bubbleBuy', 'bubbleSell'), 0.15); } break; }
+          case 'signals': { const m = sigRows?.get(k); if (m) { text = signalText(m); fg = m.S ? t.signalSweep : m.A ? t.signalAbsorption : m.I ? t.signalIceberg : t.signalSweep; } break; }
         }
+        if (health.grey && (col === 'bid' || col === 'ask' || col === 'orders' || col === 'pullstack')) fg = t.textDim;
         if (bg) { g.fillStyle = bg; g.fillRect(x, y, cw, rowH); }
-        if (bar > 0) { g.fillStyle = barColor; const bw = (cw - 2) * Math.min(1, bar); if (col === 'bid' || col === 'sellTraded') g.fillRect(x + cw - 1 - bw, y + 1, bw, rowH - 2); else g.fillRect(x + 1, y + 1, bw, rowH - 2); }
-        if (text) { g.fillStyle = fg; g.textAlign = col === 'bid' || col === 'sellTraded' ? 'right' : col === 'price' ? 'center' : 'left'; g.fillText(text, col === 'bid' || col === 'sellTraded' ? x + cw - 4 : col === 'price' ? x + cw / 2 : x + 4, cy); }
+        if (bar > 0) { g.fillStyle = barColor; const bw = (cw - 2) * Math.min(1, bar); if (align === 'right') g.fillRect(x + cw - 1 - bw, y + 1, bw, rowH - 2); else g.fillRect(x + 1, y + 1, bw, rowH - 2); }
+        if (text) { g.fillStyle = fg; g.textAlign = align; g.fillText(text, align === 'right' ? x + cw - 4 : align === 'center' ? x + cw / 2 : x + 4, cy); (cells[k] ||= {})[col] = text; }
         if (col === 'price' && k === last) { g.strokeStyle = t.domLast; g.lineWidth = 1.5; g.strokeRect(x + 1, y + 1, cw - 2, rowH - 2); }
       });
-      g.strokeStyle = t.panelBorder; g.lineWidth = 1; g.beginPath(); g.moveTo(Math.round(x + cw) + 0.5, 0); g.lineTo(Math.round(x + cw) + 0.5, hgt); g.stroke();
+      g.strokeStyle = t.panelBorder; g.lineWidth = 1; g.beginPath(); g.moveTo(Math.round(x + cw) + 0.5, ctxH); g.lineTo(Math.round(x + cw) + 0.5, hgt - footerH - stripH); g.stroke();
       x += cw;
     }
+    if (health.grey) { g.fillStyle = rgba(t.panelBg, 0.35); g.fillRect(0, top0, w, rows * rowH); }
     // Spread separator between best bid and best ask.
-    if (s.bbo.ask != null) { const i = top - s.bbo.ask; if (i >= 0 && i < rows) { g.strokeStyle = rgba(t.text, 0.25); g.beginPath(); g.moveTo(0, headerH + (i + 1) * rowH + 0.5); g.lineTo(w, headerH + (i + 1) * rowH + 0.5); g.stroke(); } }
-    g.textAlign = 'left';
-    const lag = s.tape.length ? Date.now() - s.tape.time[s.tape.length - 1] / 1000 : null;
+    if (s.bbo.ask != null) { const i = top - s.bbo.ask; if (i >= 0 && i < rows) { g.strokeStyle = rgba(t.text, 0.25); g.beginPath(); g.moveTo(0, top0 + (i + 1) * rowH + 0.5); g.lineTo(w, top0 + (i + 1) * rowH + 0.5); g.stroke(); } }
+    // Context line (F11.05).
+    const chg = (ref: { tick: number } | null) => ref && s.last != null ? changeFrom(s.last, ref.tick, 'price', inst.tickSize, inst.priceDecimals ?? 2) + ' (' + (changeFrom(s.last, ref.tick, 'percent', inst.tickSize, 2) ?? '—') + ')' : '—';
+    const ctxText = [s.last != null ? 'last ' + fmt(s.last) : 'no trade', cx.prior ? 'vs ' + cx.prior.label + ' ' + fmt(cx.prior.tick) + ': ' + chg(cx.prior) : 'prior close —', cx.open ? 'vs open ' + fmt(cx.open.tick) + ': ' + chg(cx.open) : 'open —',
+      'vol ' + formatVolume(cx.volume) + (cx.unknown ? ' (?' + formatVolume(cx.unknown) + ')' : '') + ' · ' + formatVolume(cx.trades) + ' trades', cx.exchangeVolume != null ? 'exch vol ' + formatVolume(cx.exchangeVolume) : '', cx.limits].filter(Boolean).join(' · ');
+    if (showContext) { g.fillStyle = t.headerBg; g.fillRect(0, 0, w, ctxH); g.fillStyle = t.textDim; g.font = '10px "Segoe UI", system-ui'; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(ctxText, 4, ctxH / 2); }
+    // Strips.
+    let y0 = hgt - footerH - stripH; const stripInfo: Record<string, any> = {};
+    for (const k of stripList) { const sh = STRIP_H[k]; stripInfo[k] = drawStrip(g, k, s, y0, sh, w, now); y0 += sh; }
+    if (!ddCfg.on) canvas.dataset.dd = '';
+    // Footer: book state, spread, coverage, filters.
     g.fillStyle = t.panelBg; g.fillRect(0, hgt - footerH, w, footerH);
-    if (ddCfg.on) { // Deep Delta strip: last N bars, slim bar per range (not stacked), intrabar shadow, ▲ two-sided / ◆ opposite markers
-      const y0 = hgt - footerH - stripH, dd = ddNow(s), n = dd.series.length, from = Math.max(0, dd.bars.length - ddCfg.count), cols = [t.studyA, t.studyB, t.vwap, t.studyC];
-      g.fillStyle = t.panelBg; g.fillRect(0, y0, w, stripH); g.strokeStyle = t.panelBorder; g.beginPath(); g.moveTo(0, y0 + 0.5); g.lineTo(w, y0 + 0.5); g.stroke();
-      const nums = [0]; for (const ser of dd.series) for (let i = from; i < dd.bars.length; i++) { const x = ser[i]; if (x) nums.push(x.delta, x.max ?? x.delta, x.min ?? x.delta); }
-      let lo = Math.min(...nums), hi = Math.max(...nums); if (hi === lo) { hi += 1; lo -= 1; }
-      const yOf = (x: number) => y0 + 12 + (hi - x) / (hi - lo) * (stripH - 16), zero = yOf(0), bw = w / ddCfg.count, slot = Math.max(1, bw * 0.8 / Math.max(1, n));
-      g.strokeStyle = rgba(t.textDim, 0.5); g.beginPath(); g.moveTo(0, Math.round(zero) + 0.5); g.lineTo(w, Math.round(zero) + 0.5); g.stroke();
-      for (let i = from; i < dd.bars.length; i++) {
-        const x0 = (i - from) * bw + bw * 0.1;
-        dd.series.forEach((ser, k) => { const x = ser[i]; if (!x) return; const cx = x0 + slot * (k + 0.5), c = cols[dd.ranges[k].index % cols.length];
-          if (x.max != null && x.min != null) { g.strokeStyle = rgba(c, 0.55); g.beginPath(); g.moveTo(Math.round(cx) + 0.5, yOf(x.max)); g.lineTo(Math.round(cx) + 0.5, yOf(x.min)); g.stroke(); }
-          const y = yOf(x.delta); g.fillStyle = rgba(c, x.delta >= 0 ? 0.95 : 0.6); g.fillRect(cx - Math.max(1, slot * 0.4), Math.min(y, zero), Math.max(1, slot * 0.8), Math.max(1, Math.abs(zero - y))); });
-        const m = dd.markers[i]; g.font = '9px "Segoe UI", system-ui'; g.textBaseline = 'top';
-        if (m?.twoSided.length) { g.fillStyle = t.warn; g.fillText('▲', x0, y0 + 1); } if (m?.opposite.length) { g.fillStyle = t.studyB; g.fillText('◆', x0 + 6, y0 + 1); }
-      }
-      const k = dd.bars.length - 1, latest = dd.series.map(ser => ser[k]);
-      g.fillStyle = t.textDim; g.font = '10px "Segoe UI", system-ui'; g.textBaseline = 'top';
-      g.fillText('Deep Delta ' + ddCfg.seconds + 's · ' + (n ? latest.map((x, j) => 'R' + (dd.ranges[j].index + 1) + ' ' + (x ? (x.delta > 0 ? '+' : '') + x.delta + (x.unknown ? ' (?' + x.unknown + ')' : '') : '—')).join('  ') : 'no range on'), w * 0.25, y0 + 1);
-      canvas.dataset.dd = JSON.stringify({ i: k, last: dd.bars[k]?.last ?? null, start: dd.bars[k]?.start ?? null, ranges: dd.ranges.map(r => r.index), values: latest.map(x => x && [x.delta, x.max, x.min, x.unknown]), markers: dd.markers[k] ?? null }); // inspection hook
-    } else canvas.dataset.dd = '';
-    canvas.dataset.lastRowBottom = String(headerH + rows * rowH); canvas.dataset.footerTop = String(hgt - footerH); // inspection hook: rows never reach the footer
-    g.fillStyle = t.textDim; g.font = '10px "Segoe UI", system-ui'; g.textBaseline = 'bottom';
-    const spread = s.bbo.bid != null && s.bbo.ask != null && s.bbo.ask >= s.bbo.bid ? s.bbo.ask - s.bbo.bid : null;
-    g.fillText(`${bookStateText(s.bookState, s.bookRefused)}${useMbo ? ' + MBO' : ''} · spread ${spread == null ? '—' : spread + (spread === 1 ? ' tick' : ' ticks')} · traded since ${tradedFrom ? new Date(tradedFrom / 1000).toLocaleTimeString() : 'session'}${lag != null && lag < 60000 ? '' : ''}${vw ? ' · VWAP ' + (vw.mid * s.inst.tickSize).toFixed((s.inst.priceDecimals ?? 2) + 2) + ' (' + vwapLabel() + ')' : columns.includes('vwap') ? ' · VWAP — (' + vwapLabel() + ': not available yet)' : ''}`, 4, hgt - 2);
-    rendered = renderInfo(s, rendered, { top, bottom: top - rows + 1, rows, bid: s.bbo.bid, ask: s.bbo.ask, last: s.last, follow });
+    g.font = '10px "Segoe UI", system-ui'; g.textBaseline = 'bottom'; g.textAlign = 'left';
+    const filterText = filter === 'on' ? ' · orders ≥ ' + minOrder + ' (MBO, implied excluded)' : filter === 'unavailable' ? ' · order filter unavailable: needs MBO' : '';
+    const line1 = health.text + ' · spread ' + spread.text + (spread.mismatch ? ' · BBO ≠ book' : '') + ' · traded since ' + (tradedFrom > s.sessionStart ? new Date(tradedFrom / 1000).toISOString().slice(11, 19) + 'Z' : 'session') + filterText
+      + (vw ? ' · VWAP ' + (vw.mid * inst.tickSize).toFixed((inst.priceDecimals ?? 2) + 2) + ' (' + vwapLabel() + ')' : columns.includes('vwap') ? ' · VWAP — (' + vwapLabel() + ': not available yet)' : '');
+    g.fillStyle = health.state === 'stale' ? t.warn : health.state === 'rebuilding' ? t.danger : t.textDim; g.fillText(line1, 4, hgt - 15);
+    g.fillStyle = t.textDim; g.fillText(cov.text + (nav.follow ? '' : ' · follow off (C to recentre)'), 4, hgt - 2);
+    canvas.dataset.lastRowBottom = String(top0 + rows * rowH); canvas.dataset.footerTop = String(hgt - footerH); // inspection hook: rows never reach the footer
+    canvas.dataset.dom = JSON.stringify({ v: DOM_VERSION, top, rows, follow: nav.follow, health, spread, coverage: cov.text, filter, context: { prior: cx.prior, priorNote: cx.priorNote, open: cx.open, limits: cx.limits, text: ctxText }, columns, widths: Object.fromEntries(columns.map(c => [c, Math.round(baseWidth(c) * sx)])), cells, strips: stripInfo, footer: [line1, cov.text] });
+    rendered = renderInfo(s, rendered, { top, bottom: top - rows + 1, rows, bid: s.bbo.bid, ask: s.bbo.ask, last: s.last, follow: nav.follow });
   }
-  return { element: root, kind: 'dom', state: () => ({ ...state, marketId: binding.id, link: binding.link, columns, rowH, psSeconds }), dispose: () => { stop(); binding.dispose(); }, setMarket: binding.setMarket, retarget: binding.retarget, rendered: () => rendered };
+
+  /** One lower strip; returns its inspection data. */
+  function drawStrip(g: CanvasRenderingContext2D, kind: string, s: MarketStore, y0: number, sh: number, w: number, now: number) {
+    const t = theme(); g.fillStyle = t.panelBg; g.fillRect(0, y0, w, sh); g.strokeStyle = t.panelBorder; g.lineWidth = 1; g.beginPath(); g.moveTo(0, y0 + 0.5); g.lineTo(w, y0 + 0.5); g.stroke();
+    g.font = '10px "Segoe UI", system-ui'; g.textBaseline = 'top'; g.textAlign = 'left';
+    const label = (text: string) => { g.fillStyle = t.textDim; g.fillText(text, 4, y0 + 2); };
+    const line = (pts: (number | null)[], color: string, lo: number, hi: number) => {
+      if (hi === lo) { hi += 1; lo -= 1; } const yOf = (v: number) => y0 + 14 + (hi - v) / (hi - lo) * (sh - 18), dx = w / Math.max(1, pts.length - 1);
+      g.strokeStyle = color; g.lineWidth = 1.2; g.beginPath(); let pen = false;
+      pts.forEach((v, i) => { if (v == null) { pen = false; return; } const xx = i * dx, yy = yOf(v); if (pen) g.lineTo(xx, yy); else g.moveTo(xx, yy); pen = true; }); g.stroke();
+      return yOf;
+    };
+    if (kind === 'deepDelta') { drawDeepDelta(g, s, y0, sh, w); return { on: true }; }
+    if (kind === 'deltaBar') {
+      const B = flow.dbSeconds * 1e6, bars = deltaBars(dbAcc.update(s.tape, s.sessionStart, B, String(s.resets)), s.sessionStart, now, B, flow.dbCount);
+      const vals = bars.map(b => b.delta ?? 0), hi = Math.max(1, ...vals.map(Math.abs)), mid = y0 + 14 + (sh - 18) / 2, bw = w / bars.length;
+      bars.forEach((b, i) => { if (b.delta == null) return; const hh = Math.abs(b.delta) / hi * (sh - 18) / 2; g.fillStyle = b.delta >= 0 ? t.imbalanceAsk : t.imbalanceBid; g.fillRect(i * bw + bw * 0.15, b.delta >= 0 ? mid - hh : mid, bw * 0.7, Math.max(1, hh)); });
+      const lastBar = bars[bars.length - 1]; label('Delta Bar ' + flow.dbSeconds + 's · ' + (lastBar.delta == null ? '—' : (lastBar.delta > 0 ? '+' : '') + lastBar.delta) + (lastBar.unknown ? ' (?' + lastBar.unknown + ')' : ''));
+      return { bars: bars.map(b => [b.start, b.delta, b.unknown]) };
+    }
+    if (kind === 'cvd') {
+      const from = Math.max(s.sessionStart, flow.cvdFrom || 0), B = flow.cvdBucket * 1e6, c = cvdSeries(cvdAcc.update(s.tape, from, B, String(s.resets)), from, now, B, flow.cvdCount);
+      const known = c.points.filter((v): v is number => v != null); line(c.points, t.studyA, Math.min(0, ...known), Math.max(0, ...known));
+      label('CVD ' + (flow.cvdFrom > s.sessionStart ? 'since reset' : 'session') + ' · ' + (c.value > 0 ? '+' : '') + formatVolume(c.value) + (c.unknown ? ' (?' + formatVolume(c.unknown) + ')' : ''));
+      return { value: c.value, unknown: c.unknown, from, points: c.points };
+    }
+    if (kind === 'bookSpeed') {
+      const r = bookSpeedSeries(s.fine, now / 1000, flow.speedWindow * 1000, flow.speedSmooth, s.fineRes);
+      const known = r.points.filter((v): v is number => v != null);
+      if (!s.fine.length) { label('Book Speed — unavailable: needs book heat columns'); return { current: null, points: [] }; }
+      line(r.points, t.studyB, 0, Math.max(1, ...known));
+      label('Book Speed ' + (r.current == null ? '—' : r.current.toFixed(1)) + ' upd/s (' + flow.speedSmooth + '-col mean' + (r.gaps ? ', ' + r.gaps + ' gap' + (r.gaps > 1 ? 's' : '') : '') + ')');
+      return { current: r.current, gaps: r.gaps, points: r.points };
+    }
+    const r = spreadSeries(s.fine, now / 1000, flow.spreadWindow * 1000);
+    if (!s.fine.length) { label('Spread — unavailable: needs book heat columns'); return { current: null }; }
+    const known = r.points.filter((v): v is number => v != null); line(r.points, t.vwap, Math.min(0, ...known), Math.max(1, ...known));
+    label('Spread ' + (r.current == null ? 'one-sided' : r.current + ' t') + ' · min ' + (r.min ?? '—') + ' max ' + (r.max ?? '—') + ' mean ' + (r.mean == null ? '—' : r.mean.toFixed(2)));
+    return { current: r.current, min: r.min, max: r.max, mean: r.mean };
+  }
+  function drawDeepDelta(g: CanvasRenderingContext2D, s: MarketStore, y0: number, stripH: number, w: number) {
+    const t = theme(), dd = ddNow(s), n = dd.series.length, from = Math.max(0, dd.bars.length - ddCfg.count), cols = [t.studyA, t.studyB, t.vwap, t.studyC];
+    const nums = [0]; for (const ser of dd.series) for (let i = from; i < dd.bars.length; i++) { const x = ser[i]; if (x) nums.push(x.delta, x.max ?? x.delta, x.min ?? x.delta); }
+    let lo = Math.min(...nums), hi = Math.max(...nums); if (hi === lo) { hi += 1; lo -= 1; }
+    const yOf = (x: number) => y0 + 12 + (hi - x) / (hi - lo) * (stripH - 16), zero = yOf(0), bw = w / ddCfg.count, slot = Math.max(1, bw * 0.8 / Math.max(1, n));
+    g.strokeStyle = rgba(t.textDim, 0.5); g.beginPath(); g.moveTo(0, Math.round(zero) + 0.5); g.lineTo(w, Math.round(zero) + 0.5); g.stroke();
+    for (let i = from; i < dd.bars.length; i++) {
+      const x0 = (i - from) * bw + bw * 0.1;
+      dd.series.forEach((ser, k) => { const x = ser[i]; if (!x) return; const cx = x0 + slot * (k + 0.5), c = cols[dd.ranges[k].index % cols.length];
+        if (x.max != null && x.min != null) { g.strokeStyle = rgba(c, 0.55); g.beginPath(); g.moveTo(Math.round(cx) + 0.5, yOf(x.max)); g.lineTo(Math.round(cx) + 0.5, yOf(x.min)); g.stroke(); }
+        const y = yOf(x.delta); g.fillStyle = rgba(c, x.delta >= 0 ? 0.95 : 0.6); g.fillRect(cx - Math.max(1, slot * 0.4), Math.min(y, zero), Math.max(1, slot * 0.8), Math.max(1, Math.abs(zero - y))); });
+      const m = dd.markers[i]; g.font = '9px "Segoe UI", system-ui'; g.textBaseline = 'top';
+      if (m?.twoSided.length) { g.fillStyle = t.warn; g.fillText('▲', x0, y0 + 1); } if (m?.opposite.length) { g.fillStyle = t.studyB; g.fillText('◆', x0 + 6, y0 + 1); }
+    }
+    const k = dd.bars.length - 1, latest = dd.series.map(ser => ser[k]);
+    g.fillStyle = t.textDim; g.font = '10px "Segoe UI", system-ui'; g.textBaseline = 'top';
+    g.fillText('Deep Delta ' + ddCfg.seconds + 's · ' + (n ? latest.map((x, j) => 'R' + (dd.ranges[j].index + 1) + ' ' + (x ? (x.delta > 0 ? '+' : '') + x.delta + (x.unknown ? ' (?' + x.unknown + ')' : '') : '—')).join('  ') : 'no range on'), w * 0.25, y0 + 1);
+    canvas.dataset.dd = JSON.stringify({ i: k, last: dd.bars[k]?.last ?? null, start: dd.bars[k]?.start ?? null, ranges: dd.ranges.map(r => r.index), values: latest.map(x => x && [x.delta, x.max, x.min, x.unknown]), markers: dd.markers[k] ?? null }); // inspection hook
+  }
+  save();
+  return { element: root, kind: 'dom', state: () => ({ ...state, marketId: binding.id, link: binding.link, columns, widths, rowH, psSeconds }), dispose: () => { stop(); binding.dispose(); if (orderTimer) clearInterval(orderTimer); }, setMarket: binding.setMarket, retarget: binding.retarget, rendered: () => rendered };
 }
