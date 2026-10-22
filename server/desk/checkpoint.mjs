@@ -89,7 +89,8 @@ const UNPACKERS = new Map(); // id -> unpack
 
 /**
  * Register a compact portable form for one field of a registered class (perf/replay-seek-budgets): `pack(value, owner)` returns
- * plain data (typed arrays, arrays of primitives) or undefined to keep the field's ordinary form; `unpack(data)` gives the
+ * plain data (typed arrays, arrays of primitives) or undefined to keep the field's ordinary form; `unpack(data, owner)` (the
+ * owner restored up to that field, in field order) gives the
  * value back. For fields with many small objects (heat columns, order maps), whose generic portable form and v8
  * (de)serialization took most of a full-day state's write and load time. Object identity inside a packed field is not kept
  * (its objects must not be referenced from anywhere else in the state).
@@ -105,7 +106,7 @@ export function registerFieldPacker(cls, field, id, pack, unpack) {
  * Options (as copyState's, for a state that is not a copy, e.g. a live market): omit(owner, key) leaves a property out;
  * binaryLength(owner, key) copies only that many leading elements of a typed array.
  */
-export function toPortable(value, { omit = null, binaryLength = null, defer = null, seen = new Map(), part = null } = {}) {
+export function toPortable(value, { omit = null, binaryLength = null, defer = null, seen = new Map(), part = null, pack = true } = {}) {
   const conv = v => {
     if (typeof v === 'function') throw Error('Checkpoint: unexpected function in a portable state');
     if (v === null || typeof v !== 'object' || ArrayBuffer.isView(v)) return v;
@@ -117,7 +118,7 @@ export function toPortable(value, { omit = null, binaryLength = null, defer = nu
     const proto = Object.getPrototypeOf(v), name = NAMES.get(proto);
     const out = {}; seen.set(v, out);
     if (name) out[TAG] = name; else if (!PLAIN.has(proto)) throw Error('Checkpoint: unregistered class ' + proto?.constructor?.name);
-    const packers = PACKERS.get(proto);
+    const packers = pack ? PACKERS.get(proto) : null; // pack: false gives the form written before packed fields (tests)
     for (const key of Object.keys(v)) {
       if (omit && omit(v, key)) continue;
       const x = v[key];
@@ -142,16 +143,22 @@ export function fromPortable(value, { inPlace = false } = {}) {
     if (v instanceof Map) { const out = new Map(); seen.set(v, out); for (const [k, x] of v) out.set(conv(k), conv(x)); return out; }
     if (v instanceof Set) { const out = new Set(); seen.set(v, out); for (const x of v) out.add(conv(x)); return out; }
     if (Array.isArray(v)) { const out = new Array(v.length); seen.set(v, out); for (let i = 0; i < v.length; i++) out[i] = conv(v[i]); return out; }
-    if (Object.hasOwn(v, PACK)) { const unpack = UNPACKERS.get(v[PACK]); if (!unpack) throw Error('Checkpoint: unknown packed field ' + v[PACK]); return unpack(v.data); }
+    if (Object.hasOwn(v, PACK)) { const unpack = UNPACKERS.get(v[PACK]); if (!unpack) throw Error('Checkpoint: unknown packed field ' + v[PACK]); return unpack(v.data, null); }
     let proto = Object.prototype;
     if (Object.hasOwn(v, TAG)) { const cls = CLASSES.get(v[TAG]); if (!cls) throw Error('Checkpoint: unknown class ' + v[TAG]); proto = cls.prototype; }
     const out = Object.create(proto); seen.set(v, out);
-    for (const key of Object.keys(v)) if (key !== TAG) out[key] = conv(v[key]);
+    for (const key of Object.keys(v)) if (key !== TAG) out[key] = unpackIn(v[key], out) ?? conv(v[key]);
     return out;
   };
   return conv(value);
 }
 
+/** A packed field of a class instance being restored: unpack(data, owner) — the owner's earlier fields are restored already. */
+function unpackIn(v, owner) {
+  if (v === null || typeof v !== 'object' || !Object.hasOwn(v, PACK)) return undefined;
+  const unpack = UNPACKERS.get(v[PACK]); if (!unpack) throw Error('Checkpoint: unknown packed field ' + v[PACK]);
+  return unpack(v.data, owner);
+}
 /**
  * fromPortable for a portable value nothing else holds (just deserialized): plain objects, arrays, maps and sets are kept and
  * only their contents converted where needed (class instances made, packed fields unpacked) — about half the allocation of
@@ -178,7 +185,7 @@ function fromPortableInPlace(value) {
     if (Object.hasOwn(v, TAG)) {
       const cls = CLASSES.get(v[TAG]); if (!cls) throw Error('Checkpoint: unknown class ' + v[TAG]);
       const out = Object.create(cls.prototype); seen.set(v, out);
-      for (const key of Object.keys(v)) if (key !== TAG) out[key] = conv(v[key]);
+      for (const key of Object.keys(v)) if (key !== TAG) out[key] = unpackIn(v[key], out) ?? conv(v[key]);
       return out;
     }
     seen.set(v, v);

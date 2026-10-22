@@ -42,8 +42,9 @@ export const REPLAY_ENGINE_HISTORY = {
 export const REPLAY_ENGINE_SOURCES = ['server/desk/market.mjs', 'server/desk/signals.mjs', 'server/desk/checkpoint.mjs', 'server/desk/replay.mjs', 'server/desk/history-merge.mjs',
   'server/desk/recovery.mjs', // which recorded lines a replay gets from a segment, and how they are counted (step 7c)
   'src/core/tape.mjs', 'src/core/book.mjs', 'src/core/heatmap.mjs', 'src/core/instrument.mjs', 'src/core/session.mjs',
-  'server/desk/exchange-calendar.mjs', 'src/core/calendar.mjs']; // the server's session rules follow the exchange calendar (v11); the table itself is identified in each keyframe's context
-export const REPLAY_ENGINE_METHODS = ['replayLine', 'buildReplay'];
+  'server/desk/exchange-calendar.mjs', 'src/core/calendar.mjs', // the server's session rules follow the exchange calendar (v11); the table itself is identified in each keyframe's context
+  'server/desk/replay-apply.mjs', 'server/desk/replay-worker.mjs']; // how a line changes a replay market, and instruments replayed in worker threads (v12)
+export const REPLAY_ENGINE_METHODS = ['replayLine', 'buildReplay', 'openReplaySession', 'installReplay', 'parallelSeek', 'takeCheckpoint'];
 
 // 2 (perf/replay-seek-budgets): the state is encodeState bytes (packed heat columns, print fields and orders), compressed on
 // its own (zstd where available) and stored as a Buffer in the file's object, which is gzip-framed without compression

@@ -987,6 +987,41 @@ export function unpackTapeMeta({ keys, agg, pass, recv, none, cond }) {
   for (let i = 0; i < keys.length; i++) meta.set(keys[i], [agg[i], pass[i], none[i] ? null : recv[i], cond[i]]);
   return meta;
 }
+/**
+ * Order-flow signal state per passive order id (SignalEngine.orders: id → { tick, side, filled, peak, reloads, readds, last,
+ * signal, gone }; up to ~20,000 per market): columns, with `signal` as the id of a signal the engine's byId holds (restored
+ * before this field). Undefined when an entry has another shape or names a signal byId does not hold.
+ */
+const SIGNAL_ORDER_KEYS = ['tick', 'side', 'filled', 'peak', 'reloads', 'readds', 'last', 'signal', 'gone'];
+export function packSignalOrders(orders, engine) {
+  if (!(orders instanceof Map) || orders.size < 64 || !(engine?.byId instanceof Map)) return undefined;
+  const n = orders.size, ids = new Array(n), cols = SIGNAL_ORDER_KEYS.map(() => new Float64Array(n)), sig = new Array(n);
+  let i = 0;
+  for (const [id, o] of orders) {
+    if (typeof id !== 'string' || !o || Object.getPrototypeOf(o) !== Object.prototype) return undefined;
+    let j = 0;
+    for (const key in o) { if (key !== SIGNAL_ORDER_KEYS[j++]) return undefined; }
+    if (j !== SIGNAL_ORDER_KEYS.length) return undefined;
+    for (let k = 0; k < SIGNAL_ORDER_KEYS.length; k++) {
+      const key = SIGNAL_ORDER_KEYS[k], x = o[key];
+      if (key === 'signal') { if (x === null) sig[i] = null; else if (x && typeof x.id === 'string' && engine.byId.get(x.id) === x) sig[i] = x.id; else return undefined; }
+      else if (typeof x === 'number') cols[k][i] = x; else return undefined;
+    }
+    ids[i++] = id;
+  }
+  return { ids, cols, sig };
+}
+export function unpackSignalOrders({ ids, cols, sig }, engine) {
+  const out = new Map(), K = SIGNAL_ORDER_KEYS, S = K.indexOf('signal');
+  for (let i = 0; i < ids.length; i++) {
+    const o = {};
+    for (let k = 0; k < K.length; k++) o[K[k]] = k === S ? (sig[i] === null ? null : engine.byId.get(sig[i])) : cols[k][i];
+    if (o.signal === undefined) throw Error('Checkpoint: signal ' + sig[i] + ' missing');
+    out.set(ids[i], o);
+  }
+  return out;
+}
 registerFieldPacker(HeatSeries, 'columns', 'heat-columns-2', packHeatColumns, unpackHeatColumns);
+registerFieldPacker(SignalEngine, 'orders', 'signal-orders-1', packSignalOrders, unpackSignalOrders);
 registerFieldPacker(Tape, 'meta', 'tape-meta-1', packTapeMeta, unpackTapeMeta);
 registerFieldPacker(OrderBook, 'orders', 'uniform-map-1', packUniformMap, unpackUniformMap);

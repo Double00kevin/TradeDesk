@@ -33,9 +33,12 @@ process.env.TRADEDESK_DESK_AUTOCONNECT = '0';
 await rm(join(runtime, 'live-store-derived'), { recursive: true, force: true }); await rm(join(runtime, 'desk'), { recursive: true, force: true });
 const log = console.log; const deskLog = []; console.log = (...a) => { const t = a.join(' '); deskLog.push(t); if (/over budget|stalled|parallel seek/.test(t)) log('   desk: ' + t); };
 const probe = stallProbe({ reportMs: 100 });
-let heapPeak = 0, rssPeak = 0, postGcPeak = 0;
-const gc = new PerformanceObserver(() => { postGcPeak = Math.max(postGcPeak, process.memoryUsage().heapUsed); }); gc.observe({ entryTypes: ['gc'] });
-const mem = setInterval(() => { const m = process.memoryUsage(); heapPeak = Math.max(heapPeak, m.heapUsed); rssPeak = Math.max(rssPeak, m.rss); }, 100);
+// Memory: heap read just after every collection (as the acceptance harness's hub metrics read it: server/desk/hub-metrics.mjs),
+// and after full (mark-compact) collections only — the live heap; RSS sampled every 100 ms. Peaks per probe phase too.
+let heapPeak = 0, rssPeak = 0, postGcPeak = 0, postMajorPeak = 0; const byPhase = {};
+const phaseMem = () => (byPhase[probe.label] ??= { postGc: 0, postMajor: 0, rss: 0 });
+const gc = new PerformanceObserver(list => { for (const e of list.getEntries()) { const h = process.memoryUsage().heapUsed, p = phaseMem(); postGcPeak = Math.max(postGcPeak, h); p.postGc = Math.max(p.postGc, h); if (e.detail?.kind === 4) { postMajorPeak = Math.max(postMajorPeak, h); p.postMajor = Math.max(p.postMajor, h); } } }); gc.observe({ entryTypes: ['gc'] });
+const mem = setInterval(() => { const m = process.memoryUsage(); heapPeak = Math.max(heapPeak, m.heapUsed); rssPeak = Math.max(rssPeak, m.rss); const p = phaseMem(); p.rss = Math.max(p.rss, m.rss); }, 100);
 const rows = [];
 const ms = t => Math.round(performance.now() - t);
 
@@ -101,6 +104,7 @@ try {
   log('durable checkpoint + keyframes', ms(t), 'ms'); probe.phase('desk stop');
   t = performance.now(); await desk.persistReplays(); for (const x of desk.replays.values()) x.session.close(); d.stop(); desk.stallWatch.stop(); for (const tm of desk.timers || []) clearInterval(tm);
   log('persistReplays', ms(t), 'ms');
+  desk.markets.clear(); desk.replays.clear(); // the stopped desk's state goes, as with a real restart (a new process)
   // A new desk on the same runtime (a restart): exact reopen with its own checkpoint.
   desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none' }); d = deskWith(desk);
   probe.phase('reopen exact'); t = performance.now();
@@ -114,10 +118,11 @@ try {
   for (const tm of desk.timers || []) clearInterval(tm);
   const stalls = probe.stalls.filter(s => s.ms > BUDGET.stall);
   rows.push({ name: 'hub event loop: no stall > 1 s', budgetMs: BUDGET.stall, ms: Math.round(probe.max), phase: probe.maxPhase, pass: !stalls.length, over: stalls });
-  rows.push({ name: 'post-GC heap ≤ 2 GB', budget: BUDGET.heap, bytes: postGcPeak, pass: postGcPeak <= BUDGET.heap }, { name: 'RSS ≤ 3 GB', budget: BUDGET.rss, bytes: rssPeak, pass: rssPeak <= BUDGET.rss });
+  rows.push({ name: 'post-GC heap ≤ 2 GB', budget: BUDGET.heap, bytes: postGcPeak, afterFullGc: postMajorPeak, pass: postGcPeak <= BUDGET.heap }, { name: 'RSS ≤ 3 GB', budget: BUDGET.rss, bytes: rssPeak, pass: rssPeak <= BUDGET.rss });
+  log('memory by phase (MB: heap after any GC / after full GC / RSS):', Object.entries(byPhase).map(([k, v]) => k + ' ' + [v.postGc, v.postMajor, v.rss].map(x => Math.round(x / 1048576)).join('/')).join(' · '));
   log('longest stall', Math.round(probe.max), 'ms during', probe.maxPhase, '· stalls > 1 s:', stalls.length);
   log('stalls ≥ 100 ms by phase:', JSON.stringify(Object.fromEntries(Object.entries(probe.byPhase).map(([k, v]) => [k, Math.round(v)]))));
-  log('heap peak', Math.round(heapPeak / 1048576), 'MB · post-GC heap peak', Math.round(postGcPeak / 1048576), 'MB · RSS peak', Math.round(rssPeak / 1048576), 'MB · total', Math.round((performance.now() - startAll) / 1000), 's');
-  const out = opt('json', null); if (out) await writeFile(out, JSON.stringify({ runtime, keys, atUs, rows, stalls: probe.stalls, deskLog: deskLog.filter(l => /over budget|stalled/.test(l)) }, null, 1));
+  log('heap peak', Math.round(heapPeak / 1048576), 'MB · post-GC heap peak', Math.round(postGcPeak / 1048576), 'MB (after full GCs', Math.round(postMajorPeak / 1048576), 'MB) · RSS peak', Math.round(rssPeak / 1048576), 'MB · total', Math.round((performance.now() - startAll) / 1000), 's');
+  const out = opt('json', null); if (out) await writeFile(out, JSON.stringify({ runtime, keys, atUs, rows, stalls: probe.stalls, memoryByPhase: byPhase, deskLog: deskLog.filter(l => /over budget|stalled|parallel seek/.test(l)) }, null, 1));
   process.exit(0);
 }

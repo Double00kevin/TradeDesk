@@ -969,7 +969,9 @@ export class DeskService {
     for (const r of [...this.replays.values()]) {
       const turn = r.lock.then(async () => {
         await r.session.interrupt(); clearTimeout(r.durableTimer); await r.durableWrite;
-        return this.replays.get(r.group) === r ? this.captureCheckpoint(r) : null;
+        // The live markets themselves, not copies (twelve full-day copies in one piece stalled the hub): from here nothing
+        // changes them — every replay is interrupted and the desk refuses controls — and the write encodes them in parts.
+        return this.replays.get(r.group) === r ? this.captureCheckpoint(r, { live: true }) : null;
       });
       r.lock = turn.catch(() => {});
       try { const cp = await turn; if (cp) captured.set(r, cp); }
@@ -1006,11 +1008,12 @@ export class DeskService {
    * Capture a replay's position, market state and read identity together, synchronously (one message boundary;
    * the session must not be playing). The state copies are independent of the live markets.
    */
-  captureCheckpoint(r) {
+  captureCheckpoint(r, { live = false } = {}) {
     const s = r.session;
     if (s.state === 'playing') throw Error('cannot capture a playing replay');
     const position = { atUs: s.clockUs, clockUs: s.clockUs, firstUs: s.firstUs, lines: s.lines, consumed: [...s.consumed], lastByKey: [...s.lastByKey], lastUs: s.lastUs, nextGridUs: s.nextGridUs };
-    return { position, speed: s.speed, states: r.opts.keys.map(k => r.markets.get(k).checkpoint().value), identity: s.trace.snapshot() };
+    // live (desk shutdown only): the markets themselves, for a caller that knows nothing changes them before they are written.
+    return { position, speed: s.speed, states: r.opts.keys.map(k => live ? r.markets.get(k) : r.markets.get(k).checkpoint().value), identity: s.trace.snapshot() };
   }
   /**
    * captureCheckpoint's capture with each market's state encoded (Market.encode) instead of copied, one market per event-loop
@@ -1073,9 +1076,6 @@ export class DeskService {
       if (n) written++;
     }
     (r.ownKeyframes ??= new Set()).add(position.clockUs);
-    // The segments this position points into get their seek index (a resume there decodes from the nearest flush point
-    // instead of the segment's start); written behind, one at a time.
-    if (written) r.positionIndexing = (r.positionIndexing || Promise.resolve()).then(() => this.indexSegmentsFor(r, { position, identity })).catch(() => 0);
     return written;
   }
   /** The on-disk checkpoint for a saved entry, only if it matches the entry exactly and the recording it depends on is unchanged. */
@@ -1095,11 +1095,15 @@ export class DeskService {
     if (!cp.calendar) throw Error('checkpoint written before the server used the exchange calendar: rebuilt by replay');
     if (cp.calendar.version !== cal.version || cp.calendar.sha256 !== cal.sha256) throw Error('exchange calendar changed since the checkpoint was written (v' + (cp.calendar.version ?? 'none') + ' → v' + (cal.version ?? 'none') + (cp.calendar.sha256 !== cal.sha256 ? ', table text differs' : '') + '): rebuilt by replay');
     if ((cp.calendar.live ?? null) !== (cal.live ?? null)) throw Error('live market hours for the range changed since the checkpoint was written: rebuilt by replay');
+    // Format 3: the states decompress (threadpool, all at once) while the recording's identity is verified; decoded only
+    // when it is (one part per event-loop turn, each as soon as it is decompressed).
+    const plains = cp.version === 3 ? cp.states.map((b, i) => decompressBody(cp.codecs[i], b)) : [];
+    for (const x of plains) x.catch(() => {}); // awaited below, or abandoned when the checkpoint is refused
     const change = await verifyReadIdentity(join(this.runtime, 'live-store'), cp.source, cp.identity); if (change) throw Error(change);
     if (cp.reader !== RECOVERY_VERSION && await this.readsDamagedSegment(cp.source, cp.identity)) throw Error('checkpoint counted a damaged recording segment with the older reader (before recording recovery): rebuilt by replay');
     if (cp.version === 2) return { position: p, states: cp.states.map(fromPortable), identity: cp.identity, fresh: true };
     const out = [];
-    try { for (let i = 0; i < cp.states.length; i++) { out.push(await stepped(decodeSteps(await decompressBody(cp.codecs[i], cp.states[i])))); cp.states[i] = null; } } // a part per turn
+    try { for (let i = 0; i < plains.length; i++) { out.push(await stepped(decodeSteps(await plains[i]))); cp.states[i] = null; plains[i] = null; } } // a part per turn
     catch (e) { throw Error('checkpoint damaged' + (/zstd not available/.test(e?.message) ? ' (written with zstd, which this Node cannot read)' : '')); }
     return { position: p, states: out, identity: cp.identity, fresh: true };
   }
@@ -1184,12 +1188,15 @@ export class DeskService {
       // A persisted keyframe of an earlier replay of this range (keyframes.mjs), when it is closer to the target than any
       // kept checkpoint (forward: also at least FORWARD_JUMP_US ahead of the position).
       let fromKeyframe = false, kf = null;
+      const phase = { find: 0, load: 0, build: 0, forward: 0 }; let mark = performance.now(); // where a seek's time went (status replays[].lastRebuild.ms)
+      const lap = name => { const now = performance.now(); phase[name] += Math.round(now - mark); mark = now; };
       if (this.keyframesOn()) {
         const floor = cp ? cp.position.atUs : -Infinity;
         kf = await this.findKeyframe(r, target, { afterUs: before ? floor : Math.max(floor, s.clockUs + FORWARD_JUMP_US - 1), seedUs: s.firstUs, load: false }).catch(() => null);
         if (r.latestSeek !== ticket) return { state: s.state, clockUs: s.clockUs, superseded: true };
         if (kf) fromKeyframe = true;
       }
+      lap('find');
       // A refused checkpoint means the recording changed after this replay read it: the open session's own state
       // came from the earlier bytes too, so it is rebuilt from the range start (in either direction).
       const rebuild = before || Boolean(cp) || Boolean(kf) || Boolean(refused);
@@ -1204,18 +1211,31 @@ export class DeskService {
         if (parallel) s = r.session;
       }
       if (!parallel) {
-        if (kf) { const states = await this.loadKeyframeStates(join(this.runtime, 'live-store'), kf.ctxs, kf.atUs); if (states) cp = { ...kf, states }; else { kf = null; fromKeyframe = false; } }
-        if (r.latestSeek !== ticket) return { state: s.state, clockUs: s.clockUs, superseded: true };
-        if (before || cp || refused) {
+        let opened = null;
+        if (kf) {
+          // The keyframe's states are read and decoded while the new session's readers open at its position (both from
+          // its header): the two waits overlap.
+          const session = this.openReplaySession(r, s.speed, kf); session.catch(() => {});
+          const states = await this.loadKeyframeStates(join(this.runtime, 'live-store'), kf.ctxs, kf.atUs);
+          if (states) { cp = { ...kf, states }; opened = await session.catch(() => null); if (!opened) cp = null; }
+          else (await session.catch(() => null))?.close();
+          if (!cp) { kf = null; fromKeyframe = false; }
+        }
+        lap('load');
+        if (r.latestSeek !== ticket) { opened?.close(); return { state: s.state, clockUs: s.clockUs, superseded: true }; }
+        if (opened) { s.close(); this.installReplay(r, opened, cp.states.map(x => Market.adopt(x)), false); s = r.session; }
+        else if (before || cp || refused) {
           const speed = s.speed; s.close();
           await this.buildReplay(r, speed, cp); s = r.session;
         }
-      }
-      if (before || cp || kf || refused || parallel) {
-        const from = kf || cp;
-        r.lastRebuild = { fromCheckpointUs: from ? from.position.atUs : null, targetUs: target, direction: before ? 'backward' : 'forward', ...(fromKeyframe ? { from: 'keyframe' } : {}), ...(refused ? { refused } : {}), ...(parallel ? { parallel } : {}) };
+        lap('build');
       }
       const result = await s.seekForward(target);
+      lap('forward');
+      if (before || cp || kf || refused || parallel) {
+        const from = kf || cp;
+        r.lastRebuild = { fromCheckpointUs: from ? from.position.atUs : null, targetUs: target, direction: before ? 'backward' : 'forward', ...(fromKeyframe ? { from: 'keyframe' } : {}), ...(refused ? { refused } : {}), ...(parallel ? { parallel } : {}), ms: phase };
+      }
       for (const mid of r.ids) this.resnapshot(this.markets.get(mid));
       if (result === 'cancelled') return { state: s.state, clockUs: s.clockUs, cancelled: true };
       // A keyframe this replay wrote itself (its own earlier pass) serves a seek in a range it already replayed: that row's budget.
@@ -1268,7 +1288,7 @@ export class DeskService {
       const position = { atUs, clockUs: atUs, firstUs: parts[0].position.firstUs, lines, consumed: parts.map(p => p.position.consumed), lastByKey: parts.map(p => p.position.lastUs),
         lastUs: last.length ? Math.max(...last) : 0, nextGridUs: parts[0].position.nextGridUs };
       const kf = { atUs, ctxs, position, identity, fresh: true };
-      if (!load) return kf; // a parallel seek's workers decode the states themselves
+      if (!load) return kf; // a parallel seek's workers decode the states themselves; a seek on the desk thread loads them with loadKeyframeStates
       const states = await this.loadKeyframeStates(store, ctxs, atUs);
       if (states) return { ...kf, states };
     }

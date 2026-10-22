@@ -112,8 +112,13 @@ if (!isMainThread && workerData?.replayWorker) {
   });
 }
 
-/** Worker threads for a parallel seek: one per core but at least two, at most one per instrument. */
-export function workerCount(instruments, cores = availableParallelism()) { return Math.max(1, Math.min(instruments, Math.max(2, cores))); }
+/**
+ * Worker threads for a parallel seek: at least two, at most six (each is a V8 isolate with its own heap: memory, while the
+ * seek's time is set by its busiest instrument once that one has a worker of its own — six cover the twelve busiest
+ * instruments of a day), at most one per instrument, and two cores left for the desk's own event loop and the
+ * decompression threads.
+ */
+export function workerCount(instruments, cores = availableParallelism()) { return Math.max(1, Math.min(instruments, 6, Math.max(2, cores - 2))); }
 
 /**
  * Run instrument jobs on `workers` worker threads (longest first, each to the least loaded worker by `job.cost`), calling
