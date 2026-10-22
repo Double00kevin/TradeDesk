@@ -6,6 +6,7 @@ import type { Bar } from './bars';
 import { FLAG, type Tape } from '../core/tape.mjs';
 // Shared with the desk server (pattern alerts) so a rule gives the same answer in both places.
 import { sma, ema, vwap, cvd, unfinished } from '../core/indicators.mjs';
+import { finishProfile as finishProfileCore } from '../core/profile.mjs';
 // vwap: session VWAP and standard-deviation bands from footprint volume-at-price (exact at the
 // trade level, because every trade's price and size is in the footprint); resets when a bar
 // starts a new session (sessionOf changes).
@@ -37,17 +38,7 @@ export function profile(bars: Bar[], valueArea = 0.7): Profile {
  *  above-pair 30 vs below 10 → add ticks 2–3 → 70/80 = 87.5% ≥ 70% → VAL 1, VAH 3.
  */
 export function finishProfile(rows: Map<number, [number, number, number]>, total: number, valueArea = 0.7): Profile {
-  if (!rows.size) return { rows, total: 0, max: 0, poc: null, vah: null, val: null };
-  let poc = 0, max = -1;
-  for (const [t, r] of rows) { const v = r[0] + r[1] + r[2]; if (v > max || (v === max && t < poc)) { max = v; poc = t; } }
-  const vol = (t: number) => { const r = rows.get(t); return r ? r[0] + r[1] + r[2] : 0; };
-  let hi = poc, lo = poc, inside = max;
-  const top = Math.max(...rows.keys()), bottom = Math.min(...rows.keys());
-  while (inside < total * valueArea && (hi < top || lo > bottom)) {
-    const up = hi < top ? vol(hi + 1) + vol(hi + 2) : -1, down = lo > bottom ? vol(lo - 1) + vol(lo - 2) : -1;
-    if (up >= down) { hi = Math.min(top, hi + 2); inside += Math.max(0, up); } else { lo = Math.max(bottom, lo - 2); inside += Math.max(0, down); }
-  }
-  return { rows, total, max, poc, vah: hi, val: lo };
+  return finishProfileCore(rows, total, valueArea) as Profile; // one implementation, shared with core studies (src/core/profile.mjs)
 }
 
 /**
