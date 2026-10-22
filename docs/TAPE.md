@@ -1,16 +1,16 @@
 # Tape, big trades and order-flow signal controls (step 6a)
 
-Rules for F10.01 (time and sales), F10.02/F10.03 (big-trade bubbles: modes, filters, styling, hover; raw versus grouped prints), F10.05 (tape speed, burst context, previous-print placement), the E17 absorption and E18 stop-run controls and the Big Trades tool. Version `TAPEFLOW_VERSION 1` (`src/core/tapeflow.mjs`). Conventions are [DEFINITIONS](DEFINITIONS.md#conventions) C2–C8 and the [F10.05 default](DEFINITIONS.md#f10-05); this page states how they apply. Branch report: [handoff](handoff/2026-10-21-tape-step6a.md).
+Rules for F10.01 (time and sales), F10.02/F10.03 (big-trade bubbles: modes, filters, styling, hover; raw versus grouped prints), F10.05 (tape speed, burst context, previous-print placement), the E17 absorption and E18 stop-run controls and the Big Trades tool. Version `TAPEFLOW_VERSION 2` (`src/core/tapeflow.mjs`; 2 = order grouping by aggressor order id, [DEFINITIONS R1](DEFINITIONS.md#td-order-grouping), batch `feat/residuals-tape-dom2`). Conventions are [DEFINITIONS](DEFINITIONS.md#conventions) C2–C8 and the [F10.05 default](DEFINITIONS.md#f10-05); this page states how they apply. Branch report: [handoff](handoff/2026-10-21-tape-step6a.md).
 
 <a id="data"></a>
 ## What the browser holds per print
 
 The Time & Sales panel and the chart read the market store's tape (`src/core/tape.mjs`): **placement time** (µs), price tick, size, aggressor side (buy / sell / none), flags (back-filled history, condition trade, late, cancelled, corrected, uncertain), a late print's own **source time** (`lateSource`) and a corrected print's original values (`originals`).
 
-<a id="limits"></a>**Not in the browser (stated limit):** the bridge's aggressor order id, passive order id, receive time and condition text reach the desk server (signal engine) but are not sent to windows (`server/desk/market.mjs` and `src/desk/store.ts`, outside this batch). So:
-- an aggressive order in the browser is always the fallback rule: consecutive prints with the same **source time** and the same **known** side. Two separate orders on one side at one exchange time are one group (cannot be told apart; on CME one order's fills share one exchange time);
-- order linkage / provider classifications (F10.04's four classes) are not shown; F10.04 stays in the licensed-data appendix;
-- receive time is not shown in the tape; replay positions use it on the server.
+<a id="limits"></a>**Order ids (since `fix/server-residuals` and `feat/residuals-tape-dom2`).** The browser also holds each print's aggressor order id, passive order id, receive time and condition text where the feed supplied them, for the newest 50,000 prints per market (`tape.meta`). So:
+- an aggressive order = consecutive prints with a known side and the same **aggressor order id**; a print without an id falls back to the same **source time** and side and joins only other id-less prints ([DEFINITIONS R1](DEFINITIONS.md#td-order-grouping)). Every order row, the bubbles' status and the DOM Big Trades footer say which rule was used;
+- the Time & Sales detail line shows the order's TD execution structure (single / block / sweep, levels, passive orders filled; [R2](DEFINITIONS.md#td-execution-structure)). F10.04's four order-linked classes stay in the licensed-data appendix;
+- prints older than the kept 50,000 (or from a feed without ids) group by time and side, as before.
 
 <a id="times"></a>
 ## Times: source and placement (previous-print placement)
@@ -22,10 +22,11 @@ The Time & Sales panel and the chart read the market store's tape (`src/core/tap
 <a id="time-and-sales"></a>
 ## Time & Sales (F10.01)
 
-- **Rows**, newest first. *Grouped* (default): aggressive orders as above; price = the order's furthest price, `↕n` = ticks spanned, `(n)` = prints. *Raw*: every print. A print without a side is never grouped.
-- **Columns:** time, price, size, side (BUY / SELL / —), flags `HIST` back-filled, `COND` condition trade, `LATE`, `CXL` cancelled, `COR` corrected, `?` uncertain correction. Click a row for its detail line: row indices, source and placement time, prints and price range, a corrected print's original price × size × side, and "order ids: not supplied to the browser".
+- **Rows**, newest first. *Grouped* (default): aggressive orders as above (the header counts orders by id and by time + side); price = the order's furthest price, `↕n` = ticks spanned, `(n)` = prints. *Raw*: every print. A print without a side is never grouped.
+- **Columns:** time, price, size, side (BUY / SELL / —), flags `HIST` back-filled, `COND` condition trade, `LATE`, `CXL` cancelled, `COR` corrected, `?` uncertain correction. Click a row for its detail line: row indices, source and placement time, prints and price range, a corrected print's original price × size × side, the order ids / receive time / condition text, and the grouping rule with the execution structure.
 - **Corrections:** a cancelled print counts for nothing. Raw view lists it struck through with its original size (option: hide); the grouped view never lists it. A corrected print shows its corrected values and `COR`.
 - **Filters:** minimum and maximum size (of the row: order or print), sides (buy / sell / none), condition trades, back-filled rows, hide cancelled, *Big trades only* (rows ≥ the highlight size; also hides cancelled). Highlight size: rows ≥ it are shaded and bold.
+- **Keys** ([SHORTCUTS](SHORTCUTS.md)): Space pause / catch up, End catch up, ↓ / ↑ scroll back / forward, G grouped / raw, B big trades only, O filters, ? the list.
 - **Pause and catch-up:** Pause freezes the view at the tape length when pressed; data keeps arriving and the header counts "n new print(s)". Wheel down scrolls back through the *filtered* rows (pauses first); wheel up scrolls toward the pause point. Catch up (→| button, or Pause again) returns to the newest rows. A resnapshot (correction, history insert) keeps the paused position where it still exists.
 - **Display under load:** the view redraws at most once per animation frame and always from the data; no print is dropped. When more prints arrived since the previous redraw than rows fit, the header says "n prints since last redraw (display coalesced, none dropped)".
 
@@ -40,7 +41,7 @@ Instant speed per [DEFINITIONS Speed of Tape (Instant)](DEFINITIONS.md#speed-of-
 
 Chart menu → Big trades → *Big-trade settings…* (toolbar bubble button toggles them).
 1. **Execution-size filter.** Prints with size < smallest or > largest (0 = no bound) are left out *before* grouping (they make no group and no reference value).
-2. **Grouping** (raw versus grouped prints): *order* (default; aggressive orders), *raw* (each print) or *time window* — all prints, both sides, whose **source time** falls in the same epoch-aligned window of 10, 25, 50, 100 (default), 250, 500 or 1000 ms and the same trading session. Every choice divides a minute, so a window never crosses a minute or session start, and the grouping never depends on where a scan began.
+2. **Grouping** (raw versus grouped prints): *order* (default; aggressive orders by id, else time + side; `status.groupedBy` counts each), *raw* (each print) or *time window* — all prints, both sides, whose **source time** falls in the same epoch-aligned window of 10, 25, 50, 100 (default), 250, 500 or 1000 ms and the same trading session. Every choice divides a minute, so a window never crosses a minute or session start, and the grouping never depends on where a scan began.
 3. **Mode (quantity q).** *Volume*: q = contracts, colour = side (mixed or none: neutral). *Delta*: q = |buy − sell|, colour = sign; unknown-side contracts are never in delta, and a group with no known side has no delta (no bubble, never 0). *Split*: q = contracts, drawn as a pie of buy / sell / no-side shares.
 4. **Threshold.** *Manual*: q ≥ n. *Automatic* (C8): for a group placed in minute M, the reference set is the q of every completed group placed in minutes [M − 30, M) of the **same session**; threshold = max(floor 10, nearest-rank 99.5th percentile). Fewer than 100 reference groups → warming up (no bubble). Settings: percentile, trailing minutes, minimum sample, floor. Because the window ends before M, a bubble's threshold never uses its own or later data, and it is the same whatever part of the chart is in view (the scan starts at the minute boundary 30 minutes before the view).
 5. **Visual-size filter.** Bubbles with q above a maximum (0 = none) are hidden (isolate a size band).

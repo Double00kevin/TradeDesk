@@ -1,6 +1,6 @@
 # DOM ladder — rules (F11.01–F11.06, DOM catalog variants)
 
-Code: `src/desk/dom.ts` (`DOM_VERSION` 1 — the calculations), `src/desk/panels/dom-panel.ts` (drawing, settings), `src/desk/store.ts` (book health). Written October 21, 2026 for branch `feat/dom-step6b` before the code. TradeDesk's own rules; no vendor formula or equivalence is claimed. The DOM is read-only: nothing in it sends an order (D02).
+Code: `src/desk/dom.ts` (`DOM_VERSION` 2 — the calculations), `src/core/domstudies.mjs` (the October 22 variants and strip settings), `src/desk/panels/dom-panel.ts` (drawing, settings), `src/desk/store.ts` (book health). Written October 21, 2026 for branch `feat/dom-step6b` before the code. TradeDesk's own rules; no vendor formula or equivalence is claimed. The DOM is read-only: nothing in it sends an order (D02).
 
 ## Conventions
 
@@ -19,7 +19,7 @@ Code: `src/desk/dom.ts` (`DOM_VERSION` 1 — the calculations), `src/desk/panels
 ## F11.02 — book source and minimum order size
 
 - **Source per DOM:** *Auto* (MBP inside the published depth, MBO beyond it when ready — the earlier behaviour), *MBP only*, *MBO only* (individual orders, implied liquidity excluded). MBO only while MBO is not ready falls back to MBP and says so.
-- **Minimum order size** (0 = off) filters individual resting orders: a level shows Σ size and the count of its orders with size ≥ N. It needs MBO; with MBP alone it is "unavailable: needs MBO" and the ladder stays unfiltered (stated in the footer). With the filter on, every bid/ask row uses MBO orders (implied excluded, stated). Orders of the visible rows are fetched once a second (`level` requests), so a filtered row may lag the book by up to a second. An order whose size the source did not supply (MBO size −1, held as 0 by the hub) shows "?" in the count ("3+?1") and is left out of the size sum, which is labelled partial.
+- **Minimum order size** (0 = off) filters individual resting orders: a level shows Σ size and the count of its orders with size ≥ N. It needs MBO; with MBP alone it is "unavailable: needs MBO" and the ladder stays unfiltered (stated in the footer). With the filter on, every bid/ask row uses MBO orders (implied excluded, stated). Orders of the visible rows are read (`level` requests) when a row has no read, as soon as its MBO size or order count changes, and every 5 s ([DEFINITIONS R11](DEFINITIONS.md#td-order-filter-incremental)); a row whose read is stale shows the unfiltered MBO total, dim, until the new read answers — never a stale filtered value. An order whose size the source did not supply (MBO size −1, held as 0 by the hub) shows "?" in the count ("3+?1") and is left out of the size sum, which is labelled partial.
 - **Market-maker exclusion** is not offered: MBO order ids do not identify participants (BLOCKED, licensed-data appendix).
 
 ## F11.03 — columns
@@ -35,7 +35,7 @@ Code: `src/desk/dom.ts` (`DOM_VERSION` 1 — the calculations), `src/desk/panels
 
 - **Prior close**: the exchange settlement when its date is before the current trading date ("prior settlement 2026-10-09"); otherwise the last trade of the immediately previous session if the loaded tape holds it ("last trade of previous session 15:59:58"); otherwise none (stated). A settlement without a date or dated today is not used as a prior close.
 - **Open**: the provider's session open when current, else the first trade of the session in the loaded data (labelled).
-- Change columns show each row's change from the reference in ticks, price or percent (percent of the reference price; none for a reference ≤ 0).
+- Change columns show each row's change from the reference in ticks, price or percent (percent of the reference price; none for a reference ≤ 0). Treasuries (32nds display) show price units in 32nds, e.g. +0'01.5 ([R10](DEFINITIONS.md#td-treasury-change)); so does the context line.
 - The context line: last, change vs prior close and open, session volume and trades (no side included, cancelled excluded), exchange volume when supplied.
 - **Price limits** are not supplied by either feed: shown as "price limits: not supplied by the feed", never estimated.
 
@@ -44,7 +44,7 @@ Code: `src/desk/dom.ts` (`DOM_VERSION` 1 — the calculations), `src/desk/panels
 - **Follow** is on by default: with R rows, the ladder recentres on the last price when that price's row leaves the middle half (row index < ⌊R/4⌋ or ≥ R − ⌊R/4⌋ from the top). Wheel and drag scroll and turn follow off; C, double-click or Center turn it on and recentre; an instrument change resets.
 - **Book state** (footer, rows greyed while rebuilding):
   - *rebuilding — update out of sequence*: a trade update arrived that does not continue the store's tape; everything after it is ignored until the next full snapshot.
-  - *rebuilding — feed gap*: the hub counted a feed gap (GAP) for the market and asked for a new image; it ends at the first book update after the gap is seen (the hub does not tell the browser when the image itself landed — approximation, stated).
+  - *rebuilding — feed gap*: the hub counted a feed gap (GAP) for the market and waits for a new image (it drops MBP updates until then); it ends exactly when the image arrives (the hub's `ready` comes with the image's levels; `fix/server-residuals`). A browser on an older hub keeps the earlier approximation (first book update after the gap).
   - *rebuilding — order book*: MBO is rebuilding and is in use.
   - *stale*: no book or BBO update for more than 5 s of data clock while the market is open (CME family 17:00–16:00 exchange time, Sunday–Friday; EUREX 01:10–22:00; US stocks 04:00–20:00; no holiday calendar).
   - Deltas that reach the browser before its first snapshot are discarded.
@@ -52,13 +52,16 @@ Code: `src/desk/dom.ts` (`DOM_VERSION` 1 — the calculations), `src/desk/panels
 ## DOM catalog variants
 
 - **Absorption**, **Stop Run**, sweeps and icebergs: the *Signals* column marks rows where the hub's detectors (server/desk/signals.mjs, our unvalidated rules) placed a signal within the last N seconds of data clock: A absorption, S stop run (a sweep that took out the session high/low), W other sweep, I iceberg; counts per row.
-- **Big Trades**: aggressive orders (prints with the same source time and side, cancelled prints left out — the shared `bigTrades`) of at least N contracts, since the traded reset or in the last N minutes, at their volume-weighted price: count and largest per row, coloured buy / sell / unknown.
-- **Book Speed**: book updates per second from the 250 ms heat columns, the last N seconds, smoothed over k columns; a gap of more than two columns breaks the line.
-- **Spread Bid/Ask**: the inside spread in ticks sampled with the heat columns; a one-sided sample is a gap; current, minimum, maximum and mean of the window.
-- **CVD (DOM)**: cumulative buy − sell since the session or the CVD's own reset, unknown left out and shown "(?n)", sampled in buckets of N seconds.
+- **Big Trades**: aggressive orders (by aggressor order id, else the same source time and side — tapeflow `orderKey`, [R1](DEFINITIONS.md#td-order-grouping); cancelled prints left out; a no-side print is a trade of its own) of at least N contracts; the footer says which grouping was used; since the traded reset or in the last N minutes, at their volume-weighted price: count and largest per row, coloured buy / sell / unknown.
+- **Book Speed**: book updates per second from the 250 ms heat columns, the last N seconds, smoothed over k columns; a gap of more than two columns breaks the line. The label shows the window's coverage (columns present, gaps, where the data starts; [R8](DEFINITIONS.md#td-book-speed-coverage)).
+- **Spread Bid/Ask**: the inside spread in ticks sampled with the heat columns; a one-sided sample is a gap; current, minimum, maximum and mean of the window; optional EMA / SMA smoothing that restarts after a gap ([R9](DEFINITIONS.md#td-dom-spread-smoothing)).
+- **CVD (DOM)**: cumulative buy − sell since the session or the CVD's own reset, unknown left out and shown "(?n)", sampled in buckets of N seconds; size filter per print or per aggressive order, minimum / maximum ([R7](DEFINITIONS.md#td-dom-cvd-filter)).
+- **Cumulative Iceberg / Stop (E19)**: strip of the E19 ledger on the DOM's buckets ([R6](DEFINITIONS.md#td-dom-ice-stop)); iceberg unavailable without MBO.
+- **POC Dynamic**, **Session Imbalance**, **Volume Swing**: columns `POC`, `S.Imb`, `V.Swing` — the chart definitions adapted to the ladder ([R3–R5](DEFINITIONS.md#td-dom-variants)); POC scope / value area and Volume Swing bar seconds / reversal in Catalog settings.
+- **Keys** ([SHORTCUTS](SHORTCUTS.md)): C centre, R reset traded, ↑ ↓ PageUp PageDown scroll, B book source, V / K / P / I strips, X reset CVD, O settings, ? the list.
 - **Delta Bar (DOM)**: delta of time bars of N seconds (its own settings, separate from the Deep Delta strip and from any chart).
 - **VWAP + Envelopes**: the VWAP column (docs/STUDIES.md#vwap), unchanged.
 
 ## Version
 
-`DOM_VERSION` 1. A change to any calculation above bumps it.
+`DOM_VERSION` 2 (October 22: Big Trades grouping by order id, treasury 32nds). `DOM_STUDIES_VERSION` 1 for `src/core/domstudies.mjs`. A change to any calculation above bumps the matching one.

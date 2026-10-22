@@ -1,13 +1,14 @@
-// DOM ladder calculations (docs/DOM.md, DOM_VERSION 1 — TradeDesk's own rules): spread and coverage, book source and
+// DOM ladder calculations (docs/DOM.md, DOM_VERSION 2 — TradeDesk's own rules): spread and coverage, book source and
 // minimum-order filter, traded/profile accumulation, instrument context, navigation, book state and the DOM catalog
 // variants (signals, big trades, CVD, delta bars, book speed, spread). Pure functions and small incremental caches over
 // the store's state, so the panel, tests and the replay no-future-data check all use the same code.
 
 import { FLAG, type Tape } from '../core/tape.mjs';
 import { sessionStart, segmentStart, tradingDate, sessionFor, sessionCalendar } from '../core/session.mjs';
-import { bigTrades } from './studies';
+import { groupPrints } from '../core/tapeflow.mjs';
+import { formatTick } from '../core/instrument.mjs';
 
-export const DOM_VERSION = 1;
+export const DOM_VERSION = 2; // 2: Big Trades grouped by aggressor order id (tapeflow orderKey), treasury change in 32nds (feat/residuals-tape-dom2)
 
 /** Traded quantity at one price: [sold (seller aggressor, hit the bid), bought (buyer aggressor), no side reported, size of the latest print]. */
 export type TradedRow = [number, number, number, number];
@@ -171,10 +172,12 @@ export function instrumentContext(x: { exchange: string; tape: Tape; sessionStar
     volume: x.session.volume, trades: x.session.trades, unknown: x.session.unknown, exchangeVolume: st.exchangeVolume ?? null };
 }
 export type ChangeUnit = 'ticks' | 'price' | 'percent';
-/** A row's change from a reference: ticks, price units or percent of the reference price (null when the reference is ≤ 0). */
-export function changeFrom(k: number, ref: number, unit: ChangeUnit, tickSize: number, decimals: number): string | null {
+/** A row's change from a reference: ticks, price units (treasuries in 32nds) or percent of the reference price (null when the reference is ≤ 0). */
+export function changeFrom(k: number, ref: number, unit: ChangeUnit, tickSize: number, decimals: number, display = ''): string | null {
   const d = k - ref, sign = d > 0 ? '+' : d < 0 ? '−' : '';
   if (unit === 'ticks') return d === 0 ? '0' : sign + Math.abs(d);
+  // Treasuries (display 'treasury'): price units in 32nds, the instrument's own notation (DEFINITIONS #td-treasury-change): 3/64 = +0'01.5.
+  if (unit === 'price' && display === 'treasury') return d === 0 ? '0' : sign + formatTick({ tickSize, display, priceDecimals: decimals }, Math.abs(d));
   if (unit === 'price') return d === 0 ? '0' : sign + (Math.abs(d) * tickSize).toFixed(decimals);
   if (ref <= 0) return null;
   return d === 0 ? '0.00%' : sign + (Math.abs(d) / ref * 100).toFixed(2) + '%';
@@ -240,24 +243,41 @@ export function signalRows(signals: Iterable<SignalLike>, nowUs: number, lookbac
 export const signalText = (r: SignalMarks) => (['A', 'S', 'W', 'I'] as const).filter(k => r[k]).map(k => k + (r[k] > 1 ? r[k] : '')).join(' ');
 
 export type BigRow = { buy: number; sell: number; unknown: number; largest: number; largestSide: number };
-function addBig(rows: Map<number, BigRow>, list: { tick: number; size: number; side: number }[]) {
-  for (const o of list) { let r = rows.get(o.tick); if (!r) rows.set(o.tick, r = { buy: 0, sell: 0, unknown: 0, largest: 0, largestSide: 0 });
-    if (o.side > 0) r.buy++; else if (o.side < 0) r.sell++; else r.unknown++; if (o.size > r.largest) { r.largest = o.size; r.largestSide = o.side; } }
+/** How many big trades each grouping rule made: aggressor order id, or the exchange time + side fallback. */
+export type Grouping = { id: number; time: number };
+type Group = { tick: number; volume: number; side: number; grouping: string | null; first: number };
+function addBig(rows: Map<number, BigRow>, list: Group[], min: number, by: Grouping) {
+  for (const o of list) { if (o.volume < min) continue; let r = rows.get(o.tick); if (!r) rows.set(o.tick, r = { buy: 0, sell: 0, unknown: 0, largest: 0, largestSide: 0 });
+    if (o.side > 0) r.buy++; else if (o.side < 0) r.sell++; else r.unknown++; if (o.grouping === 'id') by.id++; else if (o.grouping === 'time') by.time++;
+    if (o.volume > r.largest) { r.largest = o.volume; r.largestSide = o.side; } }
 }
-/** Big trades per row: aggressive orders (shared `bigTrades`: same source time and side) of ≥ min contracts with time ≥ fromUs. */
-export function bigTradeRows(tape: Tape, fromUs: number, min: number, to = tape.length) {
-  const rows = new Map<number, BigRow>(); addBig(rows, bigTrades(tape, tape.lowerBound(fromUs), to, Math.max(1, min))); return rows;
+const orderGroups = (tape: Tape, from: number, to: number) => groupPrints(tape, from, to, { group: 'order' }).groups as Group[];
+/**
+ * Big trades per row: aggressive orders of ≥ min contracts with time ≥ fromUs at their volume-weighted price, grouped by the
+ * tape rule (core/tapeflow.mjs orderKey: aggressor order id where the print carries one, else the same source time and
+ * side; a print without a side is a trade of its own, never an order). `grouping` (optional) receives how many were
+ * grouped by each rule.
+ */
+export function bigTradeRows(tape: Tape, fromUs: number, min: number, to = tape.length, grouping: Grouping = { id: 0, time: 0 }) {
+  const rows = new Map<number, BigRow>(); addBig(rows, orderGroups(tape, tape.lowerBound(fromUs), to), Math.max(1, min), grouping); return rows;
 }
-/** Incremental bigTradeRows: orders before the newest print time are final and kept; the newest time's prints are recomputed each update. */
+/** Incremental bigTradeRows: every order before the newest one is final and kept; the newest order (it may still grow) is recomputed each update. */
 export class BigTradesSince {
-  key = ''; done = 0; rows = new Map<number, BigRow>();
+  key = ''; done = 0; rows = new Map<number, BigRow>(); by: Grouping = { id: 0, time: 0 };
+  /** The grouping counts of the last update's rows. */
+  grouping: Grouping = { id: 0, time: 0 };
   update(tape: Tape, fromUs: number, min: number, key: string) {
-    const k = key + '|' + fromUs + '|' + min, n = tape.length;
-    if (k !== this.key || this.done > n) { this.key = k; this.done = tape.lowerBound(fromUs); this.rows = new Map(); }
-    const settled = n ? Math.max(this.done, tape.lowerBound(tape.time[n - 1])) : this.done;
-    if (settled > this.done) { addBig(this.rows, bigTrades(tape, this.done, settled, Math.max(1, min))); this.done = settled; }
-    const out = new Map([...this.rows].map(([t, r]) => [t, { ...r }])); addBig(out, bigTrades(tape, this.done, n, Math.max(1, min))); return out;
+    const k = key + '|' + fromUs + '|' + min, n = tape.length, m = Math.max(1, min);
+    if (k !== this.key || this.done > n) { this.key = k; this.done = tape.lowerBound(fromUs); this.rows = new Map(); this.by = { id: 0, time: 0 }; }
+    const groups = orderGroups(tape, this.done, n), open = groups.length ? groups[groups.length - 1] : null;
+    if (groups.length > 1) { addBig(this.rows, groups.slice(0, -1), m, this.by); this.done = open!.first; }
+    const out = new Map([...this.rows].map(([t, r]) => [t, { ...r }])); this.grouping = { ...this.by }; if (open) addBig(out, [open], m, this.grouping); return out;
   }
+}
+/** Which grouping rule the big trades used, as text ('' when there are none). */
+export function groupingText(g: Grouping | null) {
+  if (!g || g.id + g.time === 0) return '';
+  return g.id && g.time ? 'grouped by aggressor id ' + g.id + ', by time + side ' + g.time : g.id ? 'grouped by aggressor id' : 'grouped by time + side (no aggressor ids)';
 }
 
 /** Per-bucket buy / sell / unknown over prints with time ≥ fromUs, buckets aligned to multiples of bucketUs (UTC epoch). */

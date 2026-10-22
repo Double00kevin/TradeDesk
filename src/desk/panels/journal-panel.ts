@@ -6,6 +6,7 @@
 // Rules: docs/JOURNAL.md. Everything stays on this PC.
 
 import { h, toast, dialog, menu } from '../ui';
+import { attachShortcuts } from '../shortcuts';
 import { theme, rgba } from '../theme';
 import { exchangeClock, hasSession, tradingDate } from '../../core/session.mjs';
 import { makeInstrument, toTick, toPrice } from '../../core/instrument.mjs';
@@ -533,5 +534,9 @@ export function createJournalPanel(ctx: DeskContext, state: any, doc: Document, 
   const offStatus = ctx.stores.onStatus(st => { const k = (st?.markets || []).map((m: any) => m.id).join(','); if (k !== marketKey) { marketKey = k; if (executions.length && show.checked) publishSoon(); } });
   let timer = 0; const publishSoon = () => { clearTimeout(timer); timer = window.setTimeout(publish, 500); };
   void ctx.conn.request('journal-get').then((r: any) => { apply(r); refresh(); }).catch((e: Error) => { loadError = e.message; refresh(); });
-  return { element: root, kind: 'journal', state: () => ({ ...state, show: show.checked, symbol: symbolSel.value, currency, tag: tagSel.value }), dispose: () => { offStatus(); clearTimeout(timer); for (const m of ctx.stores.status?.markets || []) ctx.setMarkers(m.id, 'journal', []); } };
+  // Keyboard shortcuts (F19.04, src/desk/shortcuts.ts; ? lists them).
+  const toggle = (el: HTMLInputElement | HTMLSelectElement, next: () => void) => { next(); el.dispatchEvent(new Event('change')); };
+  const unshortcut = attachShortcuts('journal', root, { import: () => fileInput.click(), export: () => exportAll(), executions: () => toggle(show, () => { show.checked = !show.checked; }),
+    method: () => toggle(methodSel, () => { methodSel.value = methodSel.value === 'fifo' ? 'average' : 'fifo'; }), settings: () => void editSettings() }, doc);
+  return { element: root, kind: 'journal', state: () => ({ ...state, show: show.checked, symbol: symbolSel.value, currency, tag: tagSel.value }), dispose: () => { unshortcut(); offStatus(); clearTimeout(timer); for (const m of ctx.stores.status?.markets || []) ctx.setMarkers(m.id, 'journal', []); } };
 }
