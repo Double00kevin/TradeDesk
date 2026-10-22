@@ -92,13 +92,30 @@ export async function recordedKeys(store, day, source, { busiestFirst = false } 
 
 const SIDE = { B: 1, S: -1 };
 /**
+ * Indices of `sizes` summing exactly to `target`, or null — the same bounded search as the desk's planHistory (≤ 64 rows,
+ * target ≤ 200,000; the first subset found by ascending partial sums), written here again so the reader stays independent of
+ * src/core/tape.mjs while choosing the same rows (docs/LIVE_PROTOCOL.md back-fill merge, DEFINITIONS #history-partly-held).
+ */
+function subsetSum(sizes, target) {
+  if (sizes.length > 64 || target > 200000) return null;
+  const from = new Map([[0, -1]]), via = new Map();
+  for (let j = 0; j < sizes.length; j++) {
+    for (const [sum] of [...from]) { const next = sum + sizes[j]; if (next <= target && !from.has(next)) { from.set(next, sum); via.set(next, j); } }
+    if (from.has(target)) break;
+  }
+  if (!from.has(target)) return null;
+  const pick = []; for (let sum = target; sum > 0; sum = from.get(sum)) pick.push(via.get(sum));
+  return pick.reverse();
+}
+/**
  * The trade tape a desk replay holds at clock `untilUs` (records with receiveUs ≤ untilUs), from the documented rules:
  * - live prints: `T`/`TC` with cb ≠ I, a price and size > 0; bar time = source time (receive time when absent); a print
  *   whose time is earlier than the tape's previous row is placed at that row's time (late print, own time kept);
  * - history back-fill: rows (`T` cb H, field 13 = request id) of an HTO window, merged when its HTE/HTF arrives: per
  *   (time, price, side) group up to the time of the first live print after the window opened, only the quantity the tape
  *   does not hold (live prints and rows an earlier window inserted alike) is inserted — a group the tape does not hold is inserted whole; rows equal to unmatched tape prints are
- *   dropped first; a remainder that is not exactly the missing quantity is ambiguous (nothing inserted, counted).
+ *   dropped first; a remainder that is not exactly the missing quantity is ambiguous (counted): the first subset of it with
+ *   exactly the missing quantity is inserted (the desk's bounded search), nothing when none has it.
  *   History order: a window whose rows run newest first (more descending than ascending time steps; with no direction to see,
  *   a `rithmic` recording — Rithmic sends newest first) is reversed to exchange order before merging; inserted rows of one
  *   time keep that order.
@@ -123,10 +140,14 @@ export function tapeFrom(records, untilUs = Infinity, { source = null } = {}) {
       const histQty = hist.reduce((a, r) => a + r.size, 0), heldQty = held.reduce((a, b) => a + b, 0);
       if (!held.length) { add.push(...hist); continue; }
       if (histQty <= heldQty) continue;
-      const unmatched = [...held], rest = [];
-      for (const h of hist) { const k = unmatched.indexOf(h.size); if (k >= 0) unmatched.splice(k, 1); else rest.push(h); }
+      // Rows equal to the tape's prints are dropped first (for each held print in tape order, the first remaining row of its
+      // size); the rest go in when they make exactly the missing quantity; otherwise the group is ambiguous and the first
+      // subset (bounded search, the desk's) making exactly the missing quantity goes in, or nothing when none does.
+      const rest = [...hist];
+      for (const size of held) { const k = rest.findIndex(h => h.size === size); if (k >= 0) rest.splice(k, 1); }
       const missing = histQty - heldQty, restQty = rest.reduce((a, r) => a + r.size, 0);
-      if (restQty === missing) add.push(...rest); else ambiguous++;
+      if (restQty === missing) add.push(...rest);
+      else { ambiguous++; const pick = subsetSum(rest.map(r => r.size), missing); if (pick) add.push(...pick.sort((a, b) => a - b).map(j => rest[j])); }
     }
     if (!add.length) return;
     // One merge in time order: an inserted row goes after tape rows with the same or an earlier time (in the window's exchange order).

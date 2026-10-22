@@ -138,7 +138,8 @@ function groupBars(r, n) {
 /** The Order unit (see the header): per range the rows' net liquidity change; markers as for executions. */
 function orderUnit(bars, tape, cfg, ranges, bandsMode) {
   const mirror = tape && tape.orders;
-  if (!mirror) { tape?.wantOrders?.(); throw Error(ORDER_UNIT_REASON); }
+  tape?.wantOrders?.(); // every calculation renews the demand (the store drops a feed nobody asked for in 2 minutes; residuals-final)
+  if (!mirror) throw Error(ORDER_UNIT_REASON);
   const T = cfg.threshold > 0 ? cfg.threshold : 0;
   const all = bandsMode ? orderDeltaBars(bars, mirror, null) : null;
   const series = ranges.map(r => bandsMode ? all.map(x => x === null ? null : inRange(Math.abs(x.delta), r) ? x : { delta: 0, max: 0, min: 0, unknown: 0, buy: 0, sell: 0, out: true })

@@ -1,10 +1,9 @@
 // Read-only server observability for the Diagnostics panel (docs/WORKSPACE.md#diagnostics, batch feat/residuals-platform2):
-// hub process memory against the hub budgets, event-loop delay, the stall watch, source health as the server holds it and the
+// hub process memory against the hub budgets, event-loop delay (read from hub-metrics.mjs), the stall watch, source health as the server holds it and the
 // redacted tail of runtime/desk/server.log / server.err.log. Reads only those two log files (bounded from their end); never a
 // credential file or any other path. Served by GET /api/desk/observability (server/hub.mjs).
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
-import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { getHeapStatistics } from 'node:v8';
 import { memoryReport } from './replay-budgets.mjs';
 
@@ -32,18 +31,20 @@ export async function tail(path, lines, maxBytes = MAX_READ_BYTES) {
     return { file: path.split(/[\\/]/).pop(), bytes: size, lines: out, truncated: start > 0 || parts.length > lines, state: 'read' };
   } finally { await fh.close(); }
 }
-let delay = null;
-/** Event-loop delay since the previous call (ms), from a histogram started on the first call. */
-export function loopDelay() {
-  if (!delay) { delay = monitorEventLoopDelay({ resolution: 20 }); delay.enable(); return { p50: null, p99: null, max: null, since: 'started now' }; }
-  const ms = n => Math.round(n / 1e4) / 100, r = { p50: ms(delay.percentile(50)), p99: ms(delay.percentile(99)), max: ms(delay.max), samples: delay.count };
-  delay.reset(); return r;
+/**
+ * Event-loop delay as the hub's metrics measure it (server/desk/hub-metrics.mjs loopFigures; residuals-final item 8): one
+ * measurement for both routes (GET /api/desk/metrics and this report). Without the metrics object: not measured (stated).
+ */
+export function loopDelay(metrics) {
+  if (!metrics || typeof metrics.loopFigures !== 'function') return { p50: null, p99: null, max: null, samples: 0, window: 'not measured (hub metrics not running)', lastMinute: null, maxLagMs: null };
+  return metrics.loopFigures();
 }
 /**
- * The observability report. desk: the DeskService (or null when the desk is disabled); deskDir: runtime/desk.
+ * The observability report. desk: the DeskService (or null when the desk is disabled); deskDir: runtime/desk; metrics: the hub's
+ * HubMetrics (its event-loop figures are reported, not measured again).
  * memory/heapLimit are injectable for tests.
  */
-export async function observability({ desk, deskDir, memory = () => process.memoryUsage(), heapLimit = () => getHeapStatistics().heap_size_limit, now = () => Date.now() }) {
+export async function observability({ desk, deskDir, metrics = null, memory = () => process.memoryUsage(), heapLimit = () => getHeapStatistics().heap_size_limit, now = () => Date.now() }) {
   const m = memory();
   const budgets = memoryReport({ heapUsed: m.heapUsed, rss: m.rss });
   const sw = desk?.stallWatch;
@@ -54,7 +55,7 @@ export async function observability({ desk, deskDir, memory = () => process.memo
     at: new Date(now()).toISOString(), readOnly: true,
     process: { pid: process.pid, uptimeS: Math.round(process.uptime()), node: process.version },
     memory: { heapUsed: m.heapUsed, heapTotal: m.heapTotal, heapLimit: heapLimit(), rss: m.rss, external: m.external, postGc: false, heapBudget: budgets.heapBudget, heapOver: budgets.heapOver, rssBudget: budgets.rssBudget, rssOver: budgets.rssOver, pressure: budgets.pressure },
-    eventLoop: loopDelay(),
+    eventLoop: loopDelay(metrics),
     stalls: sw ? { thresholdMs: sw.thresholdMs, running: sw.timer != null, last: sw.stalls.slice(-20) } : null,
     sources,
     recorder: desk?.recorder ? { enabled: desk.recorder.enabled, lines: desk.recorder.lines, failures: desk.recorder.failures, recovered: desk.recorder.recovered?.length ?? 0 } : null,

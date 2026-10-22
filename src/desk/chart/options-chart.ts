@@ -4,7 +4,7 @@
 // #td-gex-heatmap (TradeDesk's own, classic). The calculations are the shared ones (core/hedging.mjs, core/gex-heatmap.mjs,
 // core/gex.mjs — the gamma panel's); this module only selects inputs, places results on the chart's price / time axes and
 // keeps the no-future-data rule. Pure: tested without a browser.
-import { selectChain, unpackChain } from '../../core/gex.mjs';
+import { selectChain, unpackChain, nyDateOf, zonedTimeMs } from '../../core/gex.mjs';
 import { hedgingProfile, hedgingCaption } from '../../core/hedging.mjs';
 import { heatScale } from '../../core/gex-heatmap.mjs';
 import { toTick } from '../../core/instrument.mjs';
@@ -108,4 +108,35 @@ export function optionVolumeSource(g: any): { series: any | null; source: 'live'
   }
   if (g?.series) return { series: g.series, source: 'chain', from: null, symbols: null, note: 'chain samples: volume increments between chain polls (whole selection)' };
   return { series: null, source: 'none', from: null, symbols: null, note: '' };
+}
+
+// ---- option panes over past days (residuals-final item 2; docs/OPTIONS.md §15, DEFINITIONS #residuals-final) ---------------
+const DAY_MS = 86400e3;
+/**
+ * The range of earlier New York days a chart's option panes ask the server for (request `gex-series`, built from TradeDesk's
+ * own stored chain captures): from the chart's first bar to the end of the day before the data clock's New York day (that
+ * day comes from the gamma result's own series, live or the replay's, already capped at the clock). At most the 3 days the
+ * server serves (the earliest days are dropped). null: the chart starts on the clock's day (nothing earlier to ask for).
+ */
+export function optionPastRange(firstBarMs: number | null | undefined, clockMs: number): { from: number; until: number } | null {
+  if (firstBarMs == null || !Number.isFinite(firstBarMs) || !Number.isFinite(clockMs)) return null;
+  const dayStart = zonedTimeMs(nyDateOf(clockMs), 0, 0), until = dayStart - 1;
+  if (!(firstBarMs <= until)) return null;
+  return { from: Math.max(firstBarMs, until - 3 * DAY_MS + 1), until };
+}
+type Series = { date: string; fields: string[]; rows: (number | null)[][] } | null | undefined;
+/**
+ * The series an option pane reads: the earlier days' rows (`past`, from gex-series) before the first row of the current
+ * series, then the current series' rows — every row at or before the data clock `clockMs` (no future data, even if a reply
+ * was built for a later clock). Rows of `past` are mapped to the current series' field order by name. Each New York day keeps
+ * its own first increment null (the server starts every day fresh), so the join adds no volume across days.
+ */
+export function joinOptionSeries(past: Series, current: Series, clockMs: number): Series {
+  const fields = current?.fields ?? past?.fields; if (!fields) return current ?? null;
+  const it = fields.indexOf('t'), cur = (current?.rows ?? []).filter(r => (r[it] as number) <= clockMs);
+  if (!past?.rows?.length) return current ? { ...current, rows: cur } : null;
+  const map = fields.map(f => past.fields.indexOf(f)), pt = past.fields.indexOf('t'), first = cur.length ? (cur[0][it] as number) : Infinity;
+  const early = past.rows.filter(r => (r[pt] as number) < first && (r[pt] as number) <= clockMs).map(r => map.map(k => k < 0 ? null : r[k]));
+  early.sort((a, b) => (a[it] as number) - (b[it] as number));
+  return { date: current?.date ?? past.date, fields, rows: [...early, ...cur] };
 }

@@ -375,7 +375,7 @@ export class GexService {
    */
   seriesOf(marketId) {
     const r = this.results.get(marketId);
-    if (marketId.startsWith('replay')) return r?.series ?? null;
+    if (marketId.startsWith('replay')) return this.replaySeriesNow(marketId, r?.series ?? null);
     const key = r?.source === 'cme' ? 'cme|' + marketId : r?.source === 'schwab-fop' ? 'fop|' + marketId : 'schwab:' + (r?.source === 'schwab' && r.chainSymbol ? r.chainSymbol : this.underlyingOf(marketId).etf);
     const s = this.series.get(key);
     return s ? { date: s.date, fields: SERIES_FIELDS, rows: s.rows } : r?.series ?? null;
@@ -403,6 +403,24 @@ export class GexService {
     const list = [futures && INDEX_FOR_FUTURE[root], etf, futures && fopCaptureKey('schwab-fop', futures), futures && fopCaptureKey('cme', futures)].filter(k => k && SAFE.test(k));
     for (const k of list) if ((await this.captures.times(k, date)).some(t => t <= cap)) return k;
     return null;
+  }
+  /**
+   * A replayed market's option series for a synchronous reader (the alert engine; residuals-final item 3): the newer of the
+   * gamma result's series (a chart watching it) and the one this reader loaded, rows at or before the replay clock only (a
+   * backward seek never shows later samples). A series older than a minute of replay time, or of another New York day, is
+   * loaded again in the background (replaySeries, the same capture reads); until it arrives the older one, capped, is used.
+   */
+  replaySeriesNow(marketId, fromResult = null) {
+    const cap = this.replayCap(marketId); if (cap == null) return null;
+    const reads = this.replayReads ??= new Map();
+    let e = reads.get(marketId); if (!e) { reads.set(marketId, e = { series: null, pending: null }); for (const k of reads.keys()) if (!this.service.markets.has(k)) reads.delete(k); }
+    const until = x => x ? (x.until ?? x.rows?.at(-1)?.[0] ?? 0) : -Infinity;
+    const best = [fromResult, e.series].filter(x => x && x.date === nyDateOf(cap)).sort((a, b) => until(b) - until(a))[0] ?? null;
+    if ((!best || until(best) < cap - 60e3 || until(best) > cap) && !e.pending && this.captures)
+      e.pending = this.replaySeries(marketId).then(rs => { e.series = rs.series; }, () => {}).finally(() => { e.pending = null; });
+    if (!best) return null;
+    const it = best.fields.indexOf('t');
+    return { ...best, rows: best.rows.filter(row => row[it] <= cap), until: Math.min(until(best), cap) };
   }
   /** A replayed market's option series: its replay day's captures at or before the replay clock (docs/OPTIONS.md §15). */
   async replaySeries(marketId) {

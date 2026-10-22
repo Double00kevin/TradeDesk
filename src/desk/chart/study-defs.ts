@@ -9,7 +9,13 @@ import { REGISTER_STUDIES } from '../../core/registerstudies.mjs';
 import { RUNTIME_STUDIES } from '../../core/runtime-studies.mjs';
 import { paramLabel, studyUnitsLine } from '../../core/study-labels.mjs';
 import { parseAnchor } from '../../core/vwap.mjs';
-import { activeRanges } from '../../core/deepdelta.mjs';
+import { activeRanges, DEEPDELTA_UNITS } from '../../core/deepdelta.mjs';
+/**
+ * Deep Delta units offered by the chart and DOM forms (residuals-final item 1): the three execution units and Order (resting
+ * liquidity from the hub's per-order MBO feed; DEFINITIONS F08.05 default). Order is unavailable, with the reason, where the
+ * feed does not reach (no MBO, or before the feed's coverage starts).
+ */
+export const DEEPDELTA_UNIT_OPTIONS: [string, string][] = [['volume', 'Volume (each print)'], ['aggregate', 'Aggregated orders (same time and side)'], ['trades', 'Trades (count of prints)'], ['order', 'Order (resting liquidity added − pulled; needs per-order MBO)']];
 import { parseIbMultiples, IB_EXT_REFS } from '../ib';
 
 /** optional: a blank value means "not set" — the key is removed and the study's documented fallback applies. */
@@ -50,7 +56,7 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
     defaults: { mode: 'ranges', input: 'volume', r1On: true, r1Min: 1, r1Max: 5, r2On: true, r2Min: 5, r2Max: 20, r3On: true, r3Min: 20, r3Max: 0, r4On: false, r4Min: 0, r4Max: 0, upper: 0, lower: 0, marker: 0, group: 1, r1Color: '', r2Color: '', r3Color: '', r4Color: '' },
     fields: [
       { key: 'mode', label: 'Mode', type: 'select', options: [['classic', 'Classic (all executions)'], ['ranges', 'Size ranges (up to four, each its own filter of execution sizes)'], ['bands', 'Magnitude bands (up to four, on the size of the bar\'s whole delta |Δ|)']] },
-      { key: 'input', label: 'Execution unit', type: 'select', options: [['volume', 'Volume (each print)'], ['aggregate', 'Aggregated orders (same time and side)'], ['trades', 'Trades (count of prints)']] },
+      { key: 'input', label: 'Execution unit', type: 'select', options: DEEPDELTA_UNIT_OPTIONS },
       ...[1, 2, 3, 4].flatMap(k => [
         { key: 'r' + k + 'On', label: 'Range ' + k + ' on', type: 'toggle' as const },
         { key: 'r' + k + 'Min', label: 'Range ' + k + ' minimum size (≥, 0 = none)', type: 'number' as const, min: 0, max: 1e7, step: 1 },
@@ -318,7 +324,7 @@ export function deepDeltaRanges(s: Record<string, any>) {
 }
 /** A chart Deep Delta study's settings as the calculation's configuration. */
 export function deepDeltaConfig(s: Record<string, any>) {
-  return { mode: s.mode === 'classic' ? 'classic' : s.mode === 'bands' ? 'bands' : 'ranges', input: ['volume', 'aggregate', 'trades'].includes(s.input) ? s.input : 'volume', ...(Math.floor(Number(s.group) || 1) > 1 ? { group: Math.min(500, Math.floor(Number(s.group))) } : {}),
+  return { mode: s.mode === 'classic' ? 'classic' : s.mode === 'bands' ? 'bands' : 'ranges', input: (DEEPDELTA_UNITS as readonly string[]).includes(s.input) ? s.input : 'volume', ...(Math.floor(Number(s.group) || 1) > 1 ? { group: Math.min(500, Math.floor(Number(s.group))) } : {}),
     ranges: [1, 2, 3, 4].map(k => ({ enabled: Boolean(s['r' + k + 'On']), min: Number(s['r' + k + 'Min']) || 0, max: Number(s['r' + k + 'Max']) || 0 })), threshold: Number(s.marker) || 0 } as const;
 }
 /** Lower panes for study-library instances shown in a pane: one per enabled instance ('study:<id>'), kept in order; others removed. */

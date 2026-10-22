@@ -69,6 +69,17 @@ export class HubMetrics {
     const m = this.memory(), g = this.postGc.at(-1) || null;
     return { atMs: this.now(), heapUsed: m.heapUsed, rss: m.rss, postGcHeap: g?.heapUsed ?? null, postGcAtMs: g?.atMs ?? null, peakRss: this.peak.rss, peakPostGcHeap: this.peak.postGcHeap };
   }
+  /**
+   * Event-loop delay figures for other readers (the Diagnostics route, server/desk/observability.mjs; residuals-final item 8):
+   * the same per-minute histogram this class rings every minute — the current minute so far — and the last completed minute,
+   * so the hub has one event-loop measurement. ms, 2 decimals; null before start().
+   */
+  loopFigures() {
+    const h = this.eldMinute; if (!h) return { p50: null, p99: null, max: null, samples: 0, window: 'hub metrics not started', lastMinute: null, maxLagMs: null };
+    const ms = n => Math.round(n / 1e4) / 100, n = h.count;
+    return { p50: n ? ms(h.percentile(50)) : null, p99: n ? ms(h.percentile(99)) : null, max: n ? ms(h.max) : null, samples: n, window: 'this minute so far',
+      lastMinute: this.minutes.at(-1) || null, maxLagMs: Math.round(this.maxLagMs) };
+  }
   stop() { clearInterval(this.timer); clearInterval(this.sourceTimer); clearInterval(this.minuteTimer); this.timer = null; this.eld?.disable(); this.eldMinute?.disable(); this.gcObserver?.disconnect(); }
   /** Count Rithmic bridge stops caused by a lost hub heartbeat (status reason server-heartbeat-lost), once per occurrence. */
   watchSources() {

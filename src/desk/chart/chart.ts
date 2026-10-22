@@ -13,7 +13,7 @@ import { smoothSeries } from '../../core/regime.mjs';
 import { flowBars, FLOW_LABELS } from '../../core/heat-flow.mjs';
 import { regimeOf, flowOf, paletteLuts, lutColor, REGIME_COLORS } from './heat-derived';
 import { formatTick, formatVolume, toTick } from '../../core/instrument.mjs';
-import { segmentStart, exchangeClock, tradingDate, rthWindow } from '../../core/session.mjs';
+import { segmentStart, exchangeClock, tradingDate, rthWindow, sessionKey } from '../../core/session.mjs';
 import { historyEndS } from './history';
 import { vwapConfig, anchorToUs, anchorText, vwapCoverage } from '../../core/vwap.mjs';
 import { theme, rgba, rangeColor, heatLut, onTheme } from '../theme';
@@ -32,7 +32,9 @@ import { fitScale, initialManualScale } from './scale';
 import { computeStudy, studyDef, needsPriceInput, checkStudyParams, studyParams } from '../../core/studylib.mjs';
 import { mboSourcePart, parseMonitoredPrices, syncStudyPanes, libPlace, libInputUnit, libDisplayValues, deepDeltaConfig, STUDY_DEFS, isDrawn, outputStyle, studyTitle, keptStateIds, pruneInstanceCaches, chartOutputUnit, dashPattern, OPTION_PANES, LICENSED_PANE_NOTE, optionPaneValues, SUMMARY_REGIME_BAND } from './study-defs';
 import { deepDelta } from '../../core/deepdelta.mjs';
-import { chartHedging, gammaChoiceOf, gammaChoiceText, hedgingBands, heatOverlayCells, heatOverlayScale, optionVolumeSource, type ChartHedging, type HeatBucket } from './options-chart';
+import { barsWithoutAuctions, auctionScanner, maskedTape, readAuctionSetting } from './auction-bars';
+import { overlayLine, readOverlaySettings, type OverlayLine } from './overlay-symbol';
+import { chartHedging, gammaChoiceOf, gammaChoiceText, hedgingBands, heatOverlayCells, heatOverlayScale, optionVolumeSource, joinOptionSeries, type ChartHedging, type HeatBucket } from './options-chart';
 import { adjustHistoryRows, exactOhlc, symbolJoins, joinSymbolRows, type CorporateMode, type SymbolJoin } from './adjust';
 import { sessionImbalanceEdge } from './edge-marks';
 import { legLabel } from '../../core/ownstudies.mjs';
@@ -86,6 +88,10 @@ export type DrawingStyle = { name?: string; color?: string; width?: number; dash
 export type ChartHost = { drawingStyle?: (type: DrawingType) => DrawingStyle | null; requestHistory: (store: MarketStore, days: number, seconds: number, endS: number) => Promise<any[]>; onConfig: (c: ChartConfig) => void; onCrosshair?: (time: number | null, at?: CrosshairAt) => void; onInspect?: (info: BarInspection | null) => void; alertLevels?: () => { tick: number; label: string }[]; markers?: () => { time: number; tick: number; side: number; label: string; color?: string }[]; gex?: () => GexResult | null;
   /** The option chain behind the TD Hedging Profile column (the gamma panel's `gex-chain` reply: live, or a replay's capture ≤ its clock). */
   optionChain?: () => any | null;
+  /** The Overlay Symbol's market store (config.overlay; the panel watches it), or null while none is received (residuals-final item 6). */
+  overlayStore?: () => MarketStore | null;
+  /** Option series of the earlier New York days from `fromMs` (the chart's first bar) — the server's `gex-series` reply, or null while none (residuals-final item 2). */
+  optionHistory?: (fromMs: number) => { series: any; note?: string } | null;
   /** The gamma panel's chain selection and carry for this market (null: none shows it; the definition's defaults apply). */
   gammaChoice?: () => { sel?: any; r?: number; q?: number } | null;
   /** E28 TD GEX Heatmap buckets for the overlay (the gamma panel's `gex-heatmap` reply; a replay's capped at its clock). */
@@ -127,7 +133,7 @@ export class Chart {
   tool: DrawingType | null = null; private draft: Drawing | null = null; selected: string | null = null;
   private undo: Drawing[][] = []; private redo: Drawing[][] = [];
   private lut = heatLut(theme()); private offTheme: () => void;
-  private cache: { bubbles?: { fromUs: number; to: number; key: string; tape: any; result: { bubbles: any[]; status: any } }; sessionProfile?: Profile; sessionProfileVersion?: number; studies?: any; sessionStats?: SessionStat[]; resetProfile?: Profile; tpo?: { key: string; scoped: TpoScoped | null; naked?: { key: string; value: { levels: TpoNaked[]; notes: TpoNote[] } } } } = {};
+  private cache: { bubbles?: { fromUs: number; to: number; key: string; tape: any; result: { bubbles: any[]; status: any } }; sessionProfile?: Profile; sessionProfileVersion?: number | string; studies?: any; sessionStats?: SessionStat[]; resetProfile?: Profile; tpo?: { key: string; scoped: TpoScoped | null; naked?: { key: string; value: { levels: TpoNaked[]; notes: TpoNote[] } } } } = {};
   /** Per-bar TPO contributions (unchanged bars are not recomputed each frame). */
   private tpoMemo = new WeakMap<Bar, any>();
   /** Where the TPO column's parts were last drawn (split columns and combined profile): used by the hover. */
@@ -144,7 +150,7 @@ export class Chart {
   /** The inspection record of bar i (docs/CHART.md#inspection; ./inspect.ts). */
   inspect(i: number): BarInspection | null {
     const s = this.store, bar = this.bars[i]; if (!s || !bar) return null;
-    const spec = this.config.spec, state = barState(spec, this.bars, i, this.clock(), String(s.inst.exchange || 'CME'));
+    const spec = this.config.spec, state = barState(spec, this.bars, i, this.clock(), this.sessKey());
     // Time bars: durationUs is the period (labelled so); the statistics grid's duration (bar start to last print) is inspectBar's spanUs.
     const duration = bar.history ? null : spec.kind === 'time' ? this.barDuration(i) : bar.trades ? bar.end - bar.start : null;
     return inspectBar({ bar, index: i, market: s.id.split('|')[1] || s.id, spec: specLabel(spec), state, tape: s.tape, tickSize: s.inst.tickSize, decimals: s.inst.priceDecimals ?? 2, replayClockUs: s.replayAt?.clockUs ?? null,
@@ -339,7 +345,7 @@ export class Chart {
   }
   private layoutStale = false;
   private rebuild() {
-    this.builder = new BarBuilder(this.config.spec, this.store?.sessionStart || 0, String(this.store?.inst?.exchange || 'CME'));
+    this.builder = new BarBuilder(this.config.spec, this.store?.sessionStart || 0, this.sessKey());
     this.seenVersion = -1; this.cache = {}; this.dirty = true;
     this.levelCaches.clear(); this.layoutGeom = []; this.layoutDrawn.clear(); // owned by the bars being replaced (another instrument, a snapshot after corrections, another bar type)
     // The bars are the new builder's (none yet) and the history kept: the previous store's or bar type's bars are not drawn,
@@ -387,12 +393,12 @@ export class Chart {
   private corporateDigest() {
     const mode = this.corporateMode(), s = this.store; if (mode === 'off' || !s) return 'off';
     const sym = String(s.inst.symbol || '').toUpperCase(), joined = new Set(this.joins().map(j => j.oldSymbol)), acts = (this.host.corporateActions?.() || []).filter((a: any) => a.symbol === sym || joined.has(a.symbol));
-    return mode + '|' + tradingDate(String(s.inst.exchange), this.clock() / 1000) + '|' + JSON.stringify(acts) + '|' + this.joinsKey();
+    return mode + '|' + tradingDate(this.sessKey(), this.clock() / 1000) + '|' + JSON.stringify(acts) + '|' + this.joinsKey();
   }
   /** Symbol changes / mergers into this stock due at the data clock (adjust.ts symbolJoins; F18.04). */
   joins(): SymbolJoin[] {
     const s = this.store; if (!s || this.corporateMode() === 'off' || !this.host.requestSymbolHistory) return [];
-    return symbolJoins(this.host.corporateActions?.() || [], String(s.inst.symbol || '').toUpperCase(), tradingDate(String(s.inst.exchange), this.clock() / 1000));
+    return symbolJoins(this.host.corporateActions?.() || [], String(s.inst.symbol || '').toUpperCase(), tradingDate(this.sessKey(), this.clock() / 1000));
   }
   private joinsKey() { return JSON.stringify(this.joins()); }
   /** The joins the kept rows were loaded with, and their notes. */
@@ -414,7 +420,7 @@ export class Chart {
     notes.push(...this.joinNotes);
     if (this.continuousInfo) notes.push(this.continuousInfo.error ? 'continuous series refused: ' + this.continuousInfo.error + ' — the contract\'s own history is shown' : this.continuousInfo.label + '');
     this.historyNotes = notes;
-    this.history = spec.kind === 'period' ? periodHistoryBars(rows, s.inst.tickSize, spec.unit, spec.count, String(s.inst.exchange || 'CME'))
+    this.history = spec.kind === 'period' ? periodHistoryBars(rows, s.inst.tickSize, spec.unit, spec.count, this.sessKey())
       : historyBars(rows, s.inst.tickSize, (spec as any).seconds, s.sessionStart);
     // Ratio-adjusted continuous rows are not on the tick grid: the bars keep grid ticks for calculations and carry their exact
     // open / high / low / close for drawing and the readout (adjust.ts exactOhlc; never rounded there).
@@ -434,7 +440,7 @@ export class Chart {
     // session's open; when the session changes (first print in a later session, a roll) history is
     // requested again for the new session (Oct 12: a fresh replay asked for 3 days before firstUs,
     // a reopened one for 3 days before the session open; 288 vs 1,380 ES history minutes).
-    const endS = historyEndS(String(s.inst?.exchange || ''), s.sessionStart), cont = this.continuousMode();
+    const endS = historyEndS(this.sessKey(), s.sessionStart), cont = this.continuousMode();
     // Symbol changes / mergers into a stock (F18.04): the older symbols' rows of the same window are joined before it (adjust.ts joinSymbolRows).
     const joins = cont === 'off' ? this.joins() : [], jk = JSON.stringify(joins);
     const rule = this.config.rollRule ?? 'default', key = s.id + '|' + JSON.stringify(spec) + '|' + days + '|' + endS + '|' + cont + (cont !== 'off' ? '|' + rule : '') + (joins.length ? '|' + jk : ''); if (key === this.historyKey) return; this.historyKey = key; this.historySettled = false;
@@ -559,6 +565,7 @@ export class Chart {
     this.bookStudyRefresh();
     // A new gamma result recomputes a Confluence Identifier that takes gamma levels (confluenceMarket).
     if (this.config.studies.some(st => st.enabled && st.type === 'lib:tdconfluence' && st.settings.gamma !== 0)) { const g = this.host.gex?.(), k = g ? String(g.stamp ?? g.capturedAt ?? '') + g.status : ''; if (k !== this.seenGammaKey) { this.seenGammaKey = k; this.cache.studies = undefined; this.dirty = true; } }
+    if (this.config.overlay) { const o = this.host.overlayStore?.(), v = o ? o.id + ':' + o.version : ''; if (v !== this.seenOverlay) { this.seenOverlay = v; this.dirty = true; } } // the overlay instrument's prints redraw the chart
     if (this.store && this.store.signalsVersion !== this.seenSignals) { this.seenSignals = this.store.signalsVersion; if (this.config.signals?.enabled) this.dirty = true; }
     if (this.dirty) {
       this.dirty = false; this.overlayDirty = true; this.render(); this.updateReadout();
@@ -572,7 +579,7 @@ export class Chart {
   invalidate() { this.dirty = true; }
   /** Wall clock (ms) of the book-study throttle (tests replace it). */
   wallNow = () => Date.now();
-  private seenGammaKey = ''; private studyHeat = -1; private studySignals = -1; private studyRecalcAt = -Infinity;
+  private seenOverlay = ''; private seenGammaKey = ''; private studyHeat = -1; private studySignals = -1; private studyRecalcAt = -Infinity;
   /**
    * Studies that read the book (TD Wall, TD Reload, TD Liquidity Scan, TD Liquidity Tracker) or the hub's signals (Stop
    * Spotter, cumulative iceberg / stop, MBO-derived inputs) recompute when only the book or the signals changed — not only
@@ -581,17 +588,21 @@ export class Chart {
    */
   private bookStudyRefresh() {
     const s = this.store; if (!s) return;
-    const hv = s.heatVersion, sv = s.signalsVersion;
-    if (hv === this.studyHeat && sv === this.studySignals) return;
-    const want = (hv !== this.studyHeat && this.studiesRead('book')) || (sv !== this.studySignals && this.studiesRead('signals'));
-    if (!want) { this.studyHeat = hv; this.studySignals = sv; return; }
+    const hv = s.heatVersion, sv = s.signalsVersion, ov = s.ordersVersion ?? 0;
+    if (hv === this.studyHeat && sv === this.studySignals && ov === this.studyOrders) return;
+    const want = (hv !== this.studyHeat && this.studiesRead('book')) || (sv !== this.studySignals && this.studiesRead('signals')) || (ov !== this.studyOrders && this.studiesRead('orders'));
+    if (!want) { this.studyHeat = hv; this.studySignals = sv; this.studyOrders = ov; return; }
     const now = this.wallNow(); if (now - this.studyRecalcAt < BOOK_STUDY_MS) return;
-    this.studyHeat = hv; this.studySignals = sv; this.studyRecalcAt = now; this.cache.studies = undefined; this.dirty = true;
+    this.studyHeat = hv; this.studySignals = sv; this.studyOrders = ov; this.studyRecalcAt = now; this.cache.studies = undefined; this.dirty = true;
   }
+  private studyOrders = -1;
   /** Whether an enabled study reads the book columns or the hub's signals (directly or as its MBO-derived input). */
-  studiesRead(what: 'book' | 'signals') {
+  studiesRead(what: 'book' | 'signals' | 'orders') {
     return this.config.studies.some(st => {
       if (!st.enabled) return false;
+      // The per-order feed (store.ordersVersion): Deep Delta's Order unit and the book studies that use it (Wall pull, Reload refresh, Scan age).
+      if (what === 'orders') return (st.type === 'deepdelta' && st.settings?.input === 'order') || BOOK_STUDIES.has(this.libIdOf(st.type) || '');
+      if (st.type === 'deepdelta') return false;
       const id = this.libIdOf(st.type); if (!id) return false;
       if (what === 'book') return BOOK_STUDIES.has(id);
       return SIGNAL_STUDIES.has(id) || String(st.settings?.src || '').startsWith('mbo:');
@@ -629,6 +640,7 @@ export class Chart {
     // 'hidden': no price series (studies, profiles and drawings are still drawn; docs/CHART.md#series)
     else if (this.config.style === 'heatmap') this.drawLine(a, b, true);
     this.drawStudies(a, b, 'over');
+    if (this.config.overlay) this.drawOverlaySymbol(a, b);
     if (this.config.bubbles.enabled) this.drawBubbles(a, b);
     if (this.config.signals?.enabled) this.drawSignals();
     if (this.config.gex?.enabled) this.drawGex();
@@ -670,10 +682,60 @@ export class Chart {
     }
     return 100000;
   }
+  /**
+   * The chart's session key (residuals-final item 4, F18.01; docs/SESSIONS.md#groups): the exchange plus the root for a product
+   * with its own session group (CBOT grains 19:00 / 13:20 CT with the 07:45–08:30 break; YM / MYM on CME equity hours), else
+   * the bare exchange — the key the hub's markets and the store's session tracker use, so the chart's session lines, resets,
+   * trade dates, bar periods, IB / TPO windows and countdowns agree with them.
+   */
+  sessKey(): string { const inst: any = this.store?.inst; return inst ? sessionKey(String(inst.exchange || 'CME'), inst.root || inst.symbol || null) : 'CME'; }
+  // ---- Overlay Symbol (residuals-final item 6; overlay-symbol.ts, DEFINITIONS #overlay-symbol) -----------------------------
+  /** The overlay line of the visible bars (also read by tests and the browser checks through canvas.dataset.overlay). */
+  overlayNow(a: number, b: number): OverlayLine | null {
+    const set = readOverlaySettings(this.config.overlay); if (!set || !this.store) return null;
+    const o = this.host.overlayStore?.() ?? null, oi: any = o?.ready ? o.inst : null, bi: any = this.store.inst;
+    return overlayLine(this.bars, bi.tickSize, oi ? { tape: o!.tape, tickSize: oi.tickSize, symbol: String(oi.symbol), currency: oi.currency } : null, { symbol: String(bi.symbol), currency: bi.currency }, set, this.clock(), a, b, us => this.timeLabel(us, 86400) + ' ' + this.timeLabel(us, 60));
+  }
+  private drawOverlaySymbol(a: number, b: number) {
+    const ctx = this.ctx, t = theme(), L = this.layout, set = readOverlaySettings(this.config.overlay)!, line = this.overlayNow(a, b);
+    ctx.font = FONT_SMALL; ctx.textBaseline = 'top';
+    if (!line || !line.ok) { const why = line && !line.ok ? line.reason : 'no overlay'; ctx.fillStyle = t.warn; ctx.fillText('Overlay ' + set.key + ': ' + why, L.plot.x + 6, L.plot.y + L.plot.h - 30); this.canvas.dataset.overlay = JSON.stringify({ ok: false, reason: why }); return; }
+    const tick = this.store!.inst.tickSize, own = line.own, h = L.plot.h;
+    const yOf = (v: number) => line.onPrice ? this.y(v / tick) : 6 + (own!.hi - v) / (own!.hi - own!.lo) * (h - 12);
+    ctx.strokeStyle = set.color; ctx.lineWidth = 1.5; ctx.beginPath(); let on = false;
+    for (let i = a; i <= b && i < line.values.length; i++) { const v = line.values[i]; if (v == null) { on = false; continue; } const x = this.x(i), y = yOf(v); if (on) ctx.lineTo(x, y); else { ctx.moveTo(x, y); on = true; } }
+    ctx.stroke();
+    if (own) { ctx.fillStyle = set.color; ctx.fillText(String(+own.hi.toFixed(6)), L.plot.x + 4, L.plot.y + 4); ctx.textBaseline = 'bottom'; ctx.fillText(String(+own.lo.toFixed(6)), L.plot.x + 4, L.plot.y + h - 4); ctx.textBaseline = 'top'; }
+    ctx.fillStyle = set.color; ctx.fillText('⊕ ' + line.label + (line.latest ? ' · ' + line.latest.text : '') + (line.notes.length ? ' · ' + line.notes.join(' ') : ''), L.plot.x + 6, L.plot.y + h - 30);
+    this.canvas.dataset.overlay = JSON.stringify({ ok: true, mode: line.mode, onPrice: line.onPrice, factor: line.factor, anchor: line.anchor, latest: line.latest, label: line.label }); // inspection hook
+  }
+  // ---- auction prints in the footprint and volume profiles (residuals-final item 5; auction-bars.ts) ----------------------
+  /** Whether the chart leaves auction prints out of its footprint and volume profiles (config.auctions 'exclude'). */
+  auctionsOut() { return readAuctionSetting(this.config.auctions) === 'exclude' && !!this.store; }
+  /** The store tape's auction scanner (TradeDesk's rule; null when the chart includes them). */
+  auctionScan() { const s = this.store; return this.auctionsOut() && s ? auctionScanner(s.tape, String(s.inst.exchange || 'CME'), (s.inst as any).root || null) : null; }
+  private fpCache: { bars: Bar[]; n: number; last: number; vol: number; rows: number; tape: unknown; out: Bar[] } | null = null;
+  /** The bars the footprint and volume profiles read: this.bars, or (exclude) copies of the bars holding auction prints without them. */
+  fpBars(): Bar[] {
+    const sc = this.auctionScan(); if (!sc || !this.store) return this.bars;
+    const tape = this.store.tape, b = this.bars, lb = b[b.length - 1], c = this.fpCache;
+    if (c && c.bars === b && c.n === b.length && c.last === (lb?.last ?? -1) && c.vol === (lb?.volume ?? 0) && c.rows === sc.rows.size && c.tape === tape) return c.out;
+    const out = barsWithoutAuctions(b, tape, sc.rows).bars;
+    this.fpCache = { bars: b, n: b.length, last: lb?.last ?? -1, vol: lb?.volume ?? 0, rows: sc.rows.size, tape, out }; return out;
+  }
+  /** The tape the footprint size filter and trade-time profile edges read: the store's, or (exclude) its auction-masked view. */
+  fpTape(): any { const s = this.store; if (!s) return null; const sc = this.auctionScan(); return sc ? maskedTape(s.tape, sc) : s.tape; }
+  /** The session column (ETH reset): the store's session profile, less the session's auction prints when they are excluded. */
+  private sessionColumnProfile(): Profile {
+    const s = this.store!, rows = new Map([...s.profile].map(([k, r]) => [k, [r[0], r[1], r[2]] as [number, number, number]])); let total = s.session.volume;
+    const sc = this.auctionScan();
+    if (sc) for (const i of sc.rows) { if (i >= s.tape.length || s.tape.time[i] < s.sessionStart) continue; const row = rows.get(s.tape.tick[i]); if (!row) continue; const q = Math.min(row[2], s.tape.size[i]); row[2] -= q; total -= q; if (row[0] + row[1] + row[2] === 0) rows.delete(s.tape.tick[i]); }
+    return finishProfile(rows, total);
+  }
   // Session boundaries are whole minutes, so results are memoised per minute (Intl lookups are slow).
   private sessionMemo = new Map<string, number>();
   private memoSegment(start: number, mode: 'eth' | 'rth' | 'custom') {
-    const exchange = this.store!.inst.exchange, minute = Math.floor(start / 60e6), w = this.config.sessionWindow;
+    const exchange = this.sessKey(), minute = Math.floor(start / 60e6), w = this.config.sessionWindow;
     const key = exchange + mode + (mode === 'custom' ? w.from + '-' + w.to : '') + minute;
     let v = this.sessionMemo.get(key);
     if (v === undefined) { if (this.sessionMemo.size > 200000) this.sessionMemo.clear(); v = mode === 'custom' ? resetSegmentStart(exchange, minute * 60e3, 'custom', w) : segmentStart(exchange, minute * 60e3, mode); this.sessionMemo.set(key, v!); }
@@ -822,7 +884,7 @@ export class Chart {
   private fpCells = new Map<number, FootprintCells>();
   private footprintCellsOf(i: number, rt: number) {
     const fp = this.config.footprint;
-    return footprintCells(this.bars[i], rt, { minSize: fp.minSize, unit: fp.filterUnit, tape: this.store?.tape });
+    return footprintCells(this.fpBars()[i] ?? this.bars[i], rt, { minSize: fp.minSize, unit: fp.filterUnit, tape: this.fpTape() });
   }
   private drawFootprint(a: number, b: number) {
     const ctx = this.ctx, t = theme(), fp = this.config.footprint, pal = footprintPalette(t, fp.colors), sp = this.view.spacing, rt = this.rowTicks();
@@ -1272,7 +1334,7 @@ export class Chart {
     let cache = this.vwapCaches.get(id); if (!cache) this.vwapCaches.set(id, cache = {});
     const bands = [s.band1, s.band2, s.band3].filter((b: any) => typeof b === 'number' && b > 0);
     try {
-      const cfg = { mode: s.mode || 'minutes', value: s.value, anchorUs: this.anchorUs(s.anchor), envelope: s.envelope, bands, sessionOf: s.mode === 'week' || s.mode === 'month' ? this.sessionOf : this.segmentOf, exchange: String(this.store.inst.exchange || 'CME') };
+      const cfg = { mode: s.mode || 'minutes', value: s.value, anchorUs: this.anchorUs(s.anchor), envelope: s.envelope, bands, sessionOf: s.mode === 'week' || s.mode === 'month' ? this.sessionOf : this.segmentOf, exchange: this.sessKey() };
       const r = vwapConfig(this.bars, this.store.tape, cfg, cache);
       return { ...r, coverage: vwapCoverage(this.bars, this.store.tape, cfg, r, us => this.timeLabel(us, 60)) };
     }
@@ -1359,7 +1421,7 @@ export class Chart {
   /** Initial Balance of the newest data (../ib.ts): settings read safely (problems are reported with the result, never guessed). */
   private ibValues(settings: Record<string, any>): { result: IbResult | null; problems: string[]; color: string; extend: boolean; extensions: ReturnType<typeof ibExtensions> | null } {
     const read = readIbSettings(settings), s = this.store;
-    const result = s ? computeIb(this.bars, { exchange: s.inst.exchange, anchor: read.settings.session, minutes: read.settings.minutes, tape: s.tape, clock: us => this.timeLabel(us, 60) }) : null;
+    const result = s ? computeIb(this.bars, { exchange: this.sessKey(), anchor: read.settings.session, minutes: read.settings.minutes, tape: s.tape, clock: us => this.timeLabel(us, 60) }) : null;
     // Range extensions: only from this result (no second opening-range calculation), with its status.
     // The window's open (extension reference 'open'): the first bar starting inside the window that traded (its open; a tape bar's first trade).
     let openTick: number | null = null; if (result && read.settings.extRef === 'open') { const b = this.bars.find(x => x.start >= result.startUs && x.start < result.endUs && (x.trades > 0 || x.history)); openTick = b ? b.open : null; }
@@ -1401,17 +1463,17 @@ export class Chart {
   private layoutValues(id: string, settings: Record<string, any>) {
     const read = readLayoutSettings(settings), set = read.settings, s = this.store;
     if (!s || !this.bars.length) return { set, problems: read.problems, profiles: [] as DrawnProfile[], notes: [] as LayoutNote[], rows: [] as VariantRow[][], levels: null as ProfileLevels[] | null, levelNotes: [] as LayoutNote[] };
-    const exchange = s.inst.exchange, loadedFromUs = tpoLoadedFrom(this.bars, s.tape).us, label = (us: number) => this.timeLabel(us, 86400) + ' ' + this.timeLabel(us, 60);
+    const exchange = this.sessKey(), loadedFromUs = tpoLoadedFrom(this.bars, s.tape).us, label = (us: number) => this.timeLabel(us, 86400) + ' ' + this.timeLabel(us, 60);
     const defn = 'POC and value area ' + set.vaPercent + '% from all volume (every side), the desk\'s one profile definition';
     let out: { profiles: DrawnProfile[]; notes: LayoutNote[] };
     if (set.layout === 'visible') out = { profiles: [], notes: [{ level: 'info', text: 'the visible bars (whole bars), recomputed as the chart scrolls; ' + defn }] };
     else if (set.layout === 'ranges') {
-      out = rangesLayout(this.bars, set, { exchange, tape: s.tape, loadedFromUs, fmt: us => anchorText(us, exchange) });
+      out = rangesLayout(this.fpBars(), set, { exchange, tape: this.fpTape(), loadedFromUs, fmt: us => anchorText(us, exchange) });
       out.notes.unshift({ level: 'info', text: 'ranges in ' + exchange + ' exchange time, each [start, end): every trade counts by its own time; ' + defn });
-    } else if (set.layout === 'swings') { out = swingsLayout(this.bars, set, { fmt: us => this.timeLabel(us, 60) }); out.notes.push({ level: 'info', text: defn }); }
+    } else if (set.layout === 'swings') { out = swingsLayout(this.fpBars(), set, { fmt: us => this.timeLabel(us, 60) }); out.notes.push({ level: 'info', text: defn }); }
     else {
-      let cache = this.levelCaches.get('layout:' + id); if (!cache) this.levelCaches.set('layout:' + id, cache = new Map());
-      const r = sessionLevels(this.bars, { segmentOf: us => this.segmentOf(us), keyUs: 1000, tape: s.tape, valueArea: set.vaPercent / 100, loadedFromUs, cache, developing: false });
+      const ck = 'layout:' + id + (this.auctionsOut() ? ':xa' : ''); let cache = this.levelCaches.get(ck); if (!cache) this.levelCaches.set(ck, cache = new Map());
+      const r = sessionLevels(this.fpBars(), { segmentOf: us => this.segmentOf(us), keyUs: 1000, tape: this.fpTape(), valueArea: set.vaPercent / 100, loadedFromUs, cache, developing: false });
       out = set.layout === 'dates' ? datesLayout(r.sessions, set, us => tradingDate(exchange, us / 1000), label) : profileLayout(r.sessions, set, label);
       const reset = this.resetWords();
       out.notes.unshift({ level: 'info', text: 'sessions reset at ' + reset + ', as VWAP and CVD do; ' + defn });
@@ -1422,7 +1484,7 @@ export class Chart {
   /** Levels on drawn profiles (../profiles.ts layoutLevels): naked POC (VAH / VAL) of complete profiles and each profile's nodes; null when both are off. */
   private layoutLevelsFor(profiles: DrawnProfile[], set: LayoutSettings): { levels: ProfileLevels[] | null; levelNotes: LayoutNote[] } {
     if (!(set.naked || set.nodes) || !this.store) return { levels: null, levelNotes: [] };
-    const r = layoutLevels(this.bars, profiles, { naked: set.naked, kinds: set.nakedVa ? ['poc', 'vah', 'val'] : ['poc'], nodes: set.nodes ? { smooth: set.smooth, minPct: set.minPct } : null, tape: this.store.tape, segmentOf: us => this.segmentOf(us) });
+    const r = layoutLevels(this.fpBars(), profiles, { naked: set.naked, kinds: set.nakedVa ? ['poc', 'vah', 'val'] : ['poc'], nodes: set.nodes ? { smooth: set.smooth, minPct: set.minPct } : null, tape: this.fpTape(), segmentOf: us => this.segmentOf(us) });
     return { levels: r.levels, levelNotes: r.notes };
   }
   /** Each enabled session-profiles study's profiles and notes (status dialog). */
@@ -1554,8 +1616,8 @@ export class Chart {
       if (st.type === 'vpfloat' && layer === 'over') this.drawFloatProfile(st, v, a, b);
       if (st.type === 'vpvisible' && layer === 'under') {
         // The footprint's size filter on this profile when chosen (F09.02 for other studies; profiles.ts sizeFilteredProfile).
-        const fpf = this.config.footprint, sf = st.settings.sizeFilter === true && fpf.minSize > 0 ? sizeFilteredProfile(this.bars, a, b, { minSize: fpf.minSize, unit: fpf.filterUnit, tape: this.store?.tape }) : null;
-        const p = sf ? sf.profile : profile(this.bars.slice(a, b + 1));
+        const fpf = this.config.footprint, sf = st.settings.sizeFilter === true && fpf.minSize > 0 ? sizeFilteredProfile(this.fpBars(), a, b, { minSize: fpf.minSize, unit: fpf.filterUnit, tape: this.fpTape() }) : null;
+        const p = sf ? sf.profile : profile(this.fpBars().slice(a, b + 1));
         this.canvas.dataset.vpvisible = JSON.stringify({ poc: p.poc, val: p.val, vah: p.vah, total: p.total, filter: sf ? { minSize: fpf.minSize, unit: fpf.filterUnit, shown: sf.shown, all: sf.all, unfiltered: sf.unfiltered } : st.settings.sizeFilter ? 'off (footprint size filter is 0)' : null });
         if (!p.total) continue;
         const width = this.layout.plot.w * (st.settings.width || 0.22), right = this.layout.plot.w;
@@ -1632,7 +1694,7 @@ export class Chart {
     let v = v0;
     if (set.layout === 'visible') {
       // The bars whose centre is inside the plot (the drawing range a..b also holds a partly or wholly off-screen bar each side).
-      const R = this.view.rightIndex, sp = this.view.spacing, lo = Math.max(0, a, Math.ceil(R - (W - sp / 2) / sp)), hi = Math.min(this.bars.length - 1, b, Math.floor(R + 0.5)), profiles = lo <= hi ? [barsProfile(this.bars, lo, hi, set.vaPercent / 100, hi === this.bars.length - 1)] : [];
+      const R = this.view.rightIndex, sp = this.view.spacing, lo = Math.max(0, a, Math.ceil(R - (W - sp / 2) / sp)), hi = Math.min(this.bars.length - 1, b, Math.floor(R + 0.5)), profiles = lo <= hi ? [barsProfile(this.fpBars(), lo, hi, set.vaPercent / 100, hi === this.bars.length - 1)] : [];
       v = { ...v0, profiles, rows: profiles.map(d => variantRows(d.profile, set.rowTicks)), ...this.layoutLevelsFor(profiles, set) };
     }
     this.layoutDrawn.set(id, v);
@@ -1690,11 +1752,11 @@ export class Chart {
   developingOf(id: string, d: DrawnProfile, set: LayoutSettings) {
     if (this.devCache.has(d)) return this.devCache.get(d)!;
     let r: { poc: (number | null)[]; vah: (number | null)[]; val: (number | null)[] } | null = null;
-    if (set.layout === 'visible' || set.layout === 'swings') r = developingWholeBars(this.bars, d.first, d.last, set.vaPercent / 100);
+    if (set.layout === 'visible' || set.layout === 'swings') r = developingWholeBars(this.fpBars(), d.first, d.last, set.vaPercent / 100);
     // Typed ranges (each or combined) and composites of several sessions (DEFINITIONS #developing-composite): every member
     // segment's trades up to each bar, split as the profile is (profiles.ts developingKeys).
-    else if (set.layout === 'ranges' && d.devScope && this.store) { const sc = d.devScope; r = developingKeys(this.bars.slice(sc.i0, sc.i1), { segmentOf: sc.segmentOf, keyUs: 1, tape: this.store.tape }, sc.keys, d.first - sc.i0, d.last - sc.i0, set.vaPercent / 100); }
-    else if (set.layout !== 'ranges' && d.keys.length > 1 && this.store) r = developingKeys(this.bars, { segmentOf: us => this.segmentOf(us), keyUs: 1000, tape: this.store.tape }, d.keys, d.first, d.last, set.vaPercent / 100);
+    else if (set.layout === 'ranges' && d.devScope && this.store) { const sc = d.devScope; r = developingKeys(this.fpBars().slice(sc.i0, sc.i1), { segmentOf: sc.segmentOf, keyUs: 1, tape: this.fpTape() }, sc.keys, d.first - sc.i0, d.last - sc.i0, set.vaPercent / 100); }
+    else if (set.layout !== 'ranges' && d.keys.length > 1 && this.store) r = developingKeys(this.fpBars(), { segmentOf: us => this.segmentOf(us), keyUs: 1000, tape: this.fpTape() }, d.keys, d.first, d.last, set.vaPercent / 100);
     else if (set.layout !== 'ranges' && d.keys.length <= 1 && this.store) {
       // A session's developing levels are the profile levels' (sessionLevels developing): trade-time splitting at the reset, as its profile.
       let cache = this.levelCaches.get('layoutdev:' + id); if (!cache) this.levelCaches.set('layoutdev:' + id, cache = new Map());
@@ -1773,9 +1835,9 @@ export class Chart {
   private drawFloatProfile(st: StudyConfig, v: any, a: number, b: number) {
     const s = this.store!, set = readLayoutSettings(floatLayout(st.settings)).settings, W = this.layout.plot.w, t = theme(), ctx = this.ctx;
     const fpf = this.config.footprint, filt = st.settings.scope === 'visible' && st.settings.sizeFilter === true && fpf.minSize > 0;
-    let d: DrawnProfile | null = st.settings.scope === 'visible' ? (a <= b ? barsProfile(this.bars, a, b, set.vaPercent / 100, b === this.bars.length - 1) : null) : v?.profiles?.[v.profiles.length - 1] ?? null;
+    let d: DrawnProfile | null = st.settings.scope === 'visible' ? (a <= b ? barsProfile(this.fpBars(), a, b, set.vaPercent / 100, b === this.bars.length - 1) : null) : v?.profiles?.[v.profiles.length - 1] ?? null;
     // The footprint's size filter (visible scope; F09.02 for other studies): the same bars' filtered rows.
-    if (filt && d) { const f = sizeFilteredProfile(this.bars, a, b, { minSize: fpf.minSize, unit: fpf.filterUnit, tape: s.tape, va: set.vaPercent / 100 }); d = { ...d, profile: f.profile, notes: [...d.notes, { level: 'info', text: 'size filter ≥ ' + fpf.minSize + ' ' + fpf.filterUnit + 's: ' + f.shown + ' of ' + f.all + ' contracts' + (f.unfiltered ? '; ' + f.unfiltered + ' bar(s) without trade sizes left out' : '') }] }; }
+    if (filt && d) { const f = sizeFilteredProfile(this.fpBars(), a, b, { minSize: fpf.minSize, unit: fpf.filterUnit, tape: this.fpTape(), va: set.vaPercent / 100 }); d = { ...d, profile: f.profile, notes: [...d.notes, { level: 'info', text: 'size filter ≥ ' + fpf.minSize + ' ' + fpf.filterUnit + 's: ' + f.shown + ' of ' + f.all + ' contracts' + (f.unfiltered ? '; ' + f.unfiltered + ' bar(s) without trade sizes left out' : '') }] }; }
     const key = 'vpfloat_' + st.id.replace(/[^a-zA-Z0-9]/g, '_');
     this.floatGeom = this.floatGeom.filter(g => g.id !== st.id);
     if (!d || !d.profile.total) { this.canvas.dataset[key] = JSON.stringify({ empty: true, notes: (v?.notes || []).map((n: any) => n.text) }); return; }
@@ -1932,7 +1994,7 @@ export class Chart {
    * before the first bar at or after it; a bar spanning one (a long bar) is marked at the next bar.
    */
   sessionMarks(s: Record<string, any>): { index: number; kind: string; label: string }[] {
-    const out: { index: number; kind: string; label: string }[] = [], ex = String(this.store?.inst.exchange || 'CME');
+    const out: { index: number; kind: string; label: string }[] = [], ex = this.sessKey();
     const dayNo = (date: string) => { const [y, m, d] = date.split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
     let prevEth: number | null = null, date = '', prevDate = '', win: [number, number] = [0, 0], prevPart = -1;
     this.bars.forEach((b, i) => {
@@ -2002,7 +2064,7 @@ export class Chart {
     if (bbo.ask != null && this.view.tickPx >= 6) tag(bbo.ask, rgba(t.domAsk, 0.25), t.text);
     if (last != null) { const bar = this.bars[this.bars.length - 1]; tag(last, bar && bar.close < bar.open ? t.candleDown : t.candleUp, '#000'); }
     // The newest bar's countdown / progress under the last price (docs/CHART.md#markers).
-    const n = this.bars.length - 1, ex = String(inst.exchange || 'CME');
+    const n = this.bars.length - 1, ex = this.sessKey();
     if (last != null && n >= 0 && barState(this.config.spec, this.bars, n, this.clock(), ex) === 'forming') {
       const text = progressText(this.config.spec, this.bars[n], this.clock(), ex, tk => formatTick(inst, tk), this.builder.state()), y = this.y(last) + 16;
       this.canvas.dataset.progress = text; // inspection hook
@@ -2026,7 +2088,7 @@ export class Chart {
   private clockSeconds(tsec: number) {
     if (this.config.timeZone === 'UTC') return tsec;
     if (this.config.timeZone === 'local') return tsec - new Date(tsec * 1000).getTimezoneOffset() * 60;
-    const p = exchangeClock(this.store!.inst.exchange, tsec * 1000);
+    const p = exchangeClock(this.sessKey(), tsec * 1000);
     return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) / 1000;
   }
   timeLabel(us: number, step = 60) {
@@ -2101,8 +2163,13 @@ export class Chart {
     const head = (def?.label ?? study) + (g?.label ? ' · ' + g.label : '') + (g?.delayed === true ? ' · DELAYED' : '');
     if (!def || def.licensed) { ctx.fillStyle = t.textDim; ctx.fillText((def?.label ?? study) + ' — ' + LICENSED_PANE_NOTE, 4, r.y + 3); return; }
     // Call/Put Volume: the live Schwab option subset's per-minute flow when the gamma result has it, else chain-sample increments (options-chart.ts).
-    const vs = study === 'opt:volume' ? optionVolumeSource(g) : { series: g?.series ?? null, source: g?.series ? 'chain' as const : 'none' as const, note: '', from: null, symbols: null };
-    if (!g || !vs.series) { ctx.fillStyle = t.warn; ctx.fillText(def.label + ' — unavailable: needs a gamma source with chain samples (turn on gamma levels; replayed charts have none)' + (g?.reason ? ' · ' + g.reason : ''), 4, r.y + 3); return; }
+    // Earlier days in view (live and replay charts): the server's capture-based series of those days (host.optionHistory →
+    // gex-series), joined before the current series and capped at the data clock (options-chart.ts joinOptionSeries). Not for
+    // the live near-ATM subset (another population than the chain samples).
+    const clockMs = this.clock() / 1000, past = this.bars.length ? this.host.optionHistory?.(this.bars[0].start / 1000) ?? null : null;
+    const vs0 = study === 'opt:volume' ? optionVolumeSource(g) : { series: g?.series ?? null, source: g?.series ? 'chain' as const : 'none' as const, note: '', from: null, symbols: null };
+    const vs = vs0.source === 'live' ? vs0 : { ...vs0, series: joinOptionSeries(past?.series, vs0.series, clockMs), source: vs0.series || past?.series?.rows?.length ? 'chain' as const : 'none' as const };
+    if (!vs.series) { ctx.fillStyle = t.warn; ctx.fillText(def.label + ' — unavailable: ' + (!g ? 'needs a gamma source with chain samples (turn on gamma levels)' : 'no chain samples (option series come only from TradeDesk\'s own chain captures)') + (g?.reason ? ' · ' + g.reason : '') + (past?.note ? ' · ' + past.note : ''), 4, r.y + 3); return; }
     const v = optionPaneValues(vs.series, this.bars, study), key = study.replace(/[^a-z]/g, '_');
     const nums: number[] = [0];
     for (let i = a; i <= b; i++) { const x = v.a[i], y = v.b[i]; if (x != null) nums.push(x); if (y != null) nums.push(study === 'opt:volume' ? -y : y); }
@@ -2206,7 +2273,7 @@ export class Chart {
   resetProfile(): Profile {
     if (this.cache.resetProfile) return this.cache.resetProfile;
     const s = this.store; if (!s || !this.bars.length) return finishProfile(new Map(), 0);
-    const r = sessionLevels(this.bars, { segmentOf: us => this.segmentOf(us), keyUs: 1000, tape: s.tape, valueArea: 0.7, loadedFromUs: tpoLoadedFrom(this.bars, s.tape).us, developing: false });
+    const r = sessionLevels(this.fpBars(), { segmentOf: us => this.segmentOf(us), keyUs: 1000, tape: this.fpTape(), valueArea: 0.7, loadedFromUs: tpoLoadedFrom(this.bars, s.tape).us, developing: false });
     return this.cache.resetProfile = r.sessions[r.sessions.length - 1]?.profile ?? finishProfile(new Map(), 0);
   }
   /** Session totals of every bar at the chart's reset (../studies sessionStats), recomputed when the bars change. */
@@ -2286,12 +2353,12 @@ export class Chart {
   tpoScoped(): TpoScoped | null {
     const s = this.store, spec = this.config.spec as any, last = this.bars[this.bars.length - 1];
     if (!s || !last || !isIntraday(spec)) return null;
-    const set = this.config.tpo, key = [set.periodMinutes, set.source, set.session, set.windowFrom, set.windowTo, set.scope, set.sessions, set.customFrom, set.customTo, set.dates, set.datesCombine, set.scope === 'multiple' ? this.tpoMultiOffset : 0, s.inst.exchange, this.bars.length, this.bars[0].start, last.start, last.trades, last.last, last.end, last.volume, last.fp.size, this.config.timeZone].join('|');
+    const set = this.config.tpo, key = [set.periodMinutes, set.source, set.session, set.windowFrom, set.windowTo, set.scope, set.sessions, set.customFrom, set.customTo, set.dates, set.datesCombine, set.scope === 'multiple' ? this.tpoMultiOffset : 0, this.sessKey(), this.bars.length, this.bars[0].start, last.start, last.trades, last.last, last.end, last.volume, last.fp.size, this.config.timeZone].join('|');
     if (this.cache.tpo?.key === key) return this.cache.tpo.scoped;
     // The session filter (ETH: sessions from their open; RTH: RTH windows) — the windows every scope is built from; the
     // current one is that of the newest observation (not of the last bar's start: a bar may cross the session open).
     // Coverage starts at the first loaded trade or history row (tpoLoadedFrom), not at the first chart bucket.
-    const scoped = tpoScopeProfile(this.bars, { session: set.session, exchange: s.inst.exchange, sessionOpenUs: us => this.sessionOf(us) * 1000, periodMinutes: set.periodMinutes, source: set.source, tape: s.tape,
+    const scoped = tpoScopeProfile(this.bars, { session: set.session, exchange: this.sessKey(), sessionOpenUs: us => this.sessionOf(us) * 1000, periodMinutes: set.periodMinutes, source: set.source, tape: s.tape,
       barSeconds: spec.kind === 'time' ? spec.seconds : null, clock: us => this.timeLabel(us, 60), memo: this.tpoMemo, scope: set.scope, sessions: set.sessions, customFrom: set.customFrom, customTo: set.customTo, windowFrom: set.windowFrom, windowTo: set.windowTo, dates: set.dates, datesCombine: set.datesCombine, offset: set.scope === 'multiple' ? this.tpoMultiOffset : 0 });
     this.cache.tpo = { key, scoped, naked: undefined }; return scoped;
   }
@@ -2299,7 +2366,7 @@ export class Chart {
   tpoNakedNow(): { levels: TpoNaked[]; notes: TpoNote[] } | null {
     const set = this.config.tpo, s = this.store, spec = this.config.spec as any; if (!set.nakedPoc || !s || !this.tpoScoped()) return null;
     const c = this.cache.tpo!, key = set.nakedMax + '|' + set.session + '|' + (set.nakedVa ? set.vaPercent : ''); if (c.naked && c.naked.key === key) return c.naked.value;
-    const value = tpoNakedPocs(this.bars, { session: set.session, exchange: s.inst.exchange, sessionOpenUs: us => this.sessionOf(us) * 1000, periodMinutes: set.periodMinutes, source: set.source, tape: s.tape,
+    const value = tpoNakedPocs(this.bars, { session: set.session, exchange: this.sessKey(), sessionOpenUs: us => this.sessionOf(us) * 1000, periodMinutes: set.periodMinutes, source: set.source, tape: s.tape,
       barSeconds: spec.kind === 'time' ? spec.seconds : null, clock: us => this.timeLabel(us, 60), memo: this.tpoMemo, windowFrom: set.windowFrom, windowTo: set.windowTo, max: set.nakedMax, vaPercent: set.nakedVa ? set.vaPercent : null });
     // A composite TPO profile (composite / dates combined / custom range): its own naked levels first (tpoCompositeNaked).
     const comp = tpoCompositeNaked(this.bars, this.tpoScoped(), { tape: s.tape, vaPercent: set.nakedVa ? set.vaPercent : null });
@@ -2583,11 +2650,12 @@ export class Chart {
         // RTH split / custom window (docs/STUDIES.md#session-reset): the newest reset segment's profile, split by trade time as the profile levels do.
         if (this.config.sessionMode !== 'eth') p = this.resetProfile();
         else {
-          if (!this.cache.sessionProfile || this.cache.sessionProfileVersion !== s.profileVersion) { this.cache.sessionProfile = finishProfile(new Map([...s.profile].map(([k, r]) => [k, [r[0], r[1], r[2]] as [number, number, number]])), s.session.volume); this.cache.sessionProfileVersion = s.profileVersion; }
+          const pk = s.profileVersion + (this.auctionsOut() ? ':xa' + (this.auctionScan()?.rows.size ?? 0) : '');
+          if (!this.cache.sessionProfile || this.cache.sessionProfileVersion !== pk) { this.cache.sessionProfile = this.sessionColumnProfile(); this.cache.sessionProfileVersion = pk; }
           p = this.cache.sessionProfile!;
         }
       }
-      else p = profile(this.bars.slice(a, b + 1));
+      else p = profile(this.fpBars().slice(a, b + 1));
       // Per-column value area (F19.02): the same profile rows, the desk's one value-area definition at the column's share.
       if (colSet?.vaPercent && colSet.vaPercent !== 70 && column !== 'delta') p = finishProfile(p.rows, p.total, colSet.vaPercent / 100);
       if (column === 'session' || column === 'visible') this.canvas.dataset['col_' + column] = JSON.stringify({ poc: p.poc, vah: p.vah, val: p.val, total: p.total, va: colSet?.vaPercent ?? 70 }); // inspection hook
@@ -2708,7 +2776,7 @@ export class Chart {
     const ctx = this.ctx, t = theme(), out: any[] = [], mode = this.config.continuous;
     ctx.font = FONT_SMALL; ctx.strokeStyle = rgba(t.warn, 0.7); ctx.setLineDash([2, 3]); ctx.lineWidth = 1;
     for (const r of info.rolls) {
-      const i = this.barIndexAtTime(dateStartUs(String(s.inst.exchange), tradingDate(String(s.inst.exchange), r.atMs))); if (i < 0) continue; // the bar of the roll's trading date (a week / month bar may span it)
+      const i = this.barIndexAtTime(dateStartUs(this.sessKey(), tradingDate(this.sessKey(), r.atMs))); if (i < 0) continue; // the bar of the roll's trading date (a week / month bar may span it)
       const adj = mode === 'back' && r.diff != null ? (r.diff >= 0 ? '+' : '') + Number(r.diff.toFixed(8)) : mode === 'ratio' && r.ratio != null ? '×' + r.ratio.toFixed(5) : 'unadjusted';
       out.push([r.from, r.to, i, adj]);
       if (i < a || i > b) continue;
@@ -2972,7 +3040,7 @@ export class Chart {
     // Unknown sides read "—", never +0 (docs/CHART.md#bars); a mixed bar whose history part has no sides names its tape part's delta on hover.
     const tp = bar.mixed && bar.noAggressor && bar.tapePart && !bar.tapePart.noAggressor ? bar.tapePart : null, sgn = (v: number) => (v >= 0 ? '+' : '') + formatVolume(v);
     const delta = bar.noAggressor ? `<b class="chart-delta-unknown" title="${tp ? 'unknown: the history part has no aggressor sides; tape part Δ ' + sgn(tp.buy - tp.sell) + ' of ' + formatVolume(tp.volume) : 'unknown: no aggressor sides'}">—</b>` : `<b style="color:${bar.delta >= 0 ? t.candleUp : t.candleDown}">${sgn(bar.delta)}</b>`;
-    this.readout.innerHTML = `<span>O <b>${f(p.open)}</b></span><span>H <b>${f(p.high)}</b></span><span>L <b>${f(p.low)}</b></span><span>C <b style="color:${up ? t.candleUp : t.candleDown}">${f(p.close)}</b></span><span>%<b>${pct.toFixed(2)}%</b></span><span>ΣV <b>${formatVolume(bar.volume)}</b></span><span>ΔV ${delta}</span><span class="dim">${this.timeLabel(bar.start, 1)} ${tradingDate(s.inst.exchange, bar.start / 1000)}</span>${barQuality(bar)}`
+    this.readout.innerHTML = `<span>O <b>${f(p.open)}</b></span><span>H <b>${f(p.high)}</b></span><span>L <b>${f(p.low)}</b></span><span>C <b style="color:${up ? t.candleUp : t.candleDown}">${f(p.close)}</b></span><span>%<b>${pct.toFixed(2)}%</b></span><span>ΣV <b>${formatVolume(bar.volume)}</b></span><span>ΔV ${delta}</span><span class="dim">${this.timeLabel(bar.start, 1)} ${tradingDate(this.sessKey(), bar.start / 1000)}</span>${barQuality(bar)}`
       + this.markerSpans(i).map(([cls, text]) => `<span class="${cls}">${text}</span>`).join('');
   }
   /** The data clock (docs/CHART.md#bars "Bar state"): the replay position for a replay market, else the computer's clock. Tests may replace it. */
@@ -2983,7 +3051,7 @@ export class Chart {
    */
   markerSpans(i: number): [string, string][] {
     const s = this.store, bar = this.bars[i]; if (!s || !bar) return [];
-    const spec = this.config.spec, ex = String(s.inst.exchange || 'CME'), f = (tick: number) => formatTick(s.inst, tick), out: [string, string][] = [];
+    const spec = this.config.spec, ex = this.sessKey(), f = (tick: number) => formatTick(s.inst, tick), out: [string, string][] = [];
     const state = barState(spec, this.bars, i, this.clock(), ex);
     out.push(['dim chart-state', state + (bar.mixed ? ' · history + tape' : bar.history ? (spec.kind === 'period' ? ' · daily history' : ' · minute history') : '')]);
     if (i === this.bars.length - 1 && state === 'forming') out.push(['dim chart-progress', progressText(spec, bar, this.clock(), ex, f, this.builder.state())]);

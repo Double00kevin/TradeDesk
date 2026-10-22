@@ -41,7 +41,9 @@ import { tradingDate } from '../../core/session.mjs';
 import { deskCalendar } from '../calendar-install';
 import { marketStateOf, storeClockMs } from '../market-state';
 import { continuousHistoryOf, chartRollRule, CHART_ROLL_RULES } from '../chart/adjust';
-import { gammaChoiceOf } from '../chart/options-chart';
+import { gammaChoiceOf, optionPastRange } from '../chart/options-chart';
+import { readOverlaySettings, overlayMarketId, OVERLAY_MODES } from '../chart/overlay-symbol';
+import { AUCTION_RULE_TEXT } from '../../core/auctions.mjs';
 import { capabilityMatrix } from '../../core/capabilities.mjs';
 import { sourceOf, observedFor } from '../instrument-info';
 import { readColumnSettings } from '../chart/chart';
@@ -173,7 +175,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       const r: any = await ctx.conn.request('bars', { id, type, period: type === 'minute' ? Math.min(60, seconds / 60) : 1, start, end, profile: type === 'minute', startDate: ymd(start), endDate: ymd(end) }, 300000);
       return r.rows || [];
     },
-    onConfig: c => { state.config = c; renderTemplates(); syncGex(); syncDrawingAlerts(); },
+    onConfig: c => { state.config = c; renderTemplates(); syncGex(); syncOverlay(); syncDrawingAlerts(); },
     onCrosshair: (time, at) => ctx.setCrosshair(linkGroup, time, onCrosshair, at),
     onInspect: info => { if (linkGroup !== 'none') ctx.setInspect(linkGroup, info); ctx.setInspect(inspectChannel, info); },
     markers: () => ctx.markersFor(marketId),
@@ -181,6 +183,8 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     // Options studies on the chart (docs/CHART.md#options-on-chart): the chain behind the hedging column and the E28 buckets, loaded below.
     optionChain: () => { pollOptions(); return optionChain; }, // polled from the draw: a new gamma stamp or replay minute redraws the chart
     gexHeat: () => { pollOptions(); return gexHeatReply; },
+    optionHistory: fromMs => optionHistory(fromMs),
+    overlayStore: () => overlayWatch?.store ?? null,
     gammaChoice: () => ctx.gammaChoice?.(marketId) ?? null,
     marketState: () => watch ? marketStateOf(watch.store) : null,
     corporateActions: () => { try { return readActions(JSON.parse(localStorage.getItem('tradedesk.desk.corporateActions') || '[]')).actions; } catch { return []; } },
@@ -214,6 +218,23 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
           .then((r: any) => { if (n !== heatLoading || id !== marketId) return; gexHeatReply = r; chart.invalidate(); })
           .catch(e => { if (n === heatLoading) { gexHeatReply = { buckets: [], note: (e as Error).message }; chart.invalidate(); } }); }
     } else if (gexHeatReply) { gexHeatReply = null; heatKey = ''; }
+  }
+  // Option panes over earlier days (residuals-final item 2; docs/OPTIONS.md §15): the server's capture-based series of the days
+  // before the data clock's New York day that the chart shows (gex-series, ≤ 3 days, a replay capped at its clock by the
+  // server). Asked again when the range changes (the chart's first bar, the clock's day) — past days do not change.
+  let optionPast: { series: any; note?: string } | null = null, pastKey = '', pastLoading = 0;
+  function optionHistory(fromMs: number) {
+    if (!marketId || !watch || !chart.config.panes.some(p => p.study.startsWith('opt:'))) return null;
+    const replay = marketId.startsWith('replay-'), clockMs = replay ? Math.floor((watch.store.replayAt?.clockUs ?? 0) / 1000) : Date.now();
+    const range = replay && !watch.store.replayAt ? null : optionPastRange(fromMs, clockMs);
+    const want = range ? marketId + '|' + Math.floor(range.from / 60e3) + '|' + range.until : '';
+    if (want !== pastKey) {
+      pastKey = want; optionPast = null; const id = marketId, n = ++pastLoading;
+      if (range) void ctx.stores.conn.request('gex-series', { id, from: range.from, until: range.until }, 30000)
+        .then((r: any) => { if (n !== pastLoading || id !== marketId) return; optionPast = { series: r?.series ?? null, note: r?.note || '' }; chart.invalidate(); })
+        .catch(e => { if (n === pastLoading) { optionPast = { series: null, note: (e as Error).message }; chart.invalidate(); } });
+    }
+    return optionPast;
   }
   // Polled once a second as well, not only from the draw: a chart that does not redraw (no new prints, the view still) still
   // fetches a new gamma capture, a replay minute or a changed gamma selection, and redraws when the reply arrives.
@@ -259,6 +280,34 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     if (want) { const id = marketId!, mode = chart.config.gex.mode; gexRelease = holdWhileShown(root, () => ctx.stores.watchGex(id, mode), { label: 'Chart GEX ' + id }).dispose; }
   };
   const offGex = ctx.stores.onGex(id => { if (id === marketId) chart.invalidate(); });
+  // Overlay Symbol (residuals-final item 6): the overlay instrument's market on the chart's source (a replay chart: the same
+  // replay's market), watched only while the chart shows it.
+  let overlayWatch: { store: MarketStore; release: () => void } | null = null, overlayKey = '';
+  const syncOverlay = () => {
+    const set = readOverlaySettings(chart.config.overlay), want = set ? overlayMarketId(marketId, set.key) ?? '' : '';
+    if (want === overlayKey) return; overlayWatch?.release(); overlayWatch = null; overlayKey = want;
+    if (want) { let st: MarketStore | null = null; const hold = holdWhileShown(root, () => { const w = ctx.stores.watch(want); st = w.store; return w.release; }, { label: 'Chart overlay ' + want }); overlayWatch = { store: st!, release: hold.dispose }; }
+    chart.invalidate();
+  };
+  async function overlayDialog() {
+    const cur = readOverlaySettings(chart.config.overlay);
+    const id = await ctx.pickInstrument(doc, cur && marketId ? overlayMarketId(marketId, cur.key) ?? undefined : undefined); if (!id) return;
+    const key = id.split('|')[1]; if (!key) return;
+    const fx = cur?.fx;
+    const f = form([
+      { key: 'mode', label: 'Scale', type: 'select', options: OVERLAY_MODES, hint: 'Anchor: the first loaded bar where both instruments have a price. % change, indexed and ratio draw the same line on the chart\'s price scale (each reads its own numbers); own scale has no comparability; FX needs a stated rate.' },
+      { key: 'fxRate', label: 'FX rate (1 unit of "from" = rate units of "to")', type: 'number', min: 0, step: 0.0001 }, { key: 'fxFrom', label: 'FX from currency', type: 'text' }, { key: 'fxTo', label: 'FX to currency (the chart\'s)', type: 'text' },
+      { key: 'fxSource', label: 'FX rate source', type: 'text' }, { key: 'fxAsOf', label: 'FX rate as of (YYYY-MM-DD HH:MM UTC)', type: 'text' },
+      { key: 'color', label: 'Colour', type: 'select', options: [['#ff8a3d', 'Orange'], ['#29b6f6', 'Blue'], ['#22d3ee', 'Cyan'], ['#f2d01b', 'Yellow'], ['#e0e0e0', 'Grey'], ['#ff4fa3', 'Pink']] },
+    ], { mode: cur?.mode ?? 'percent', fxRate: fx?.rate ?? 0, fxFrom: fx?.from ?? '', fxTo: fx?.to ?? String((watch?.store.inst as any)?.currency || 'USD'), fxSource: fx?.source ?? '', fxAsOf: fx?.asOf ? new Date(fx.asOf).toISOString().slice(0, 16).replace('T', ' ') : '', color: cur?.color ?? '#ff8a3d' }, doc);
+    const r = await dialog('Overlay ' + key, f.el, [{ id: 'remove', label: 'Remove overlay', kind: 'outline' }, { id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc);
+    if (r === 'remove') { apply({ overlay: null }); return; }
+    if (r !== 'save') return;
+    const v = f.get(), asOf = Date.parse(String(v.fxAsOf || '').trim().replace(' ', 'T') + ':00Z');
+    const fxSet = v.mode === 'fx' ? { rate: Number(v.fxRate), from: String(v.fxFrom || '').trim().toUpperCase(), to: String(v.fxTo || '').trim().toUpperCase(), source: String(v.fxSource || '').trim(), asOf } : null;
+    if (fxSet && (!(fxSet.rate > 0) || !fxSet.from || !fxSet.to || !fxSet.source || !Number.isFinite(asOf))) toast('An FX mapping needs a positive rate, both currencies, its source and as-of time: the overlay will say so until they are given', 'warn', doc);
+    apply({ overlay: { key, mode: String(v.mode), fx: fxSet, color: String(v.color) } });
+  }
   const offMarkers = ctx.onMarkers(() => chart.invalidate());
   area.addEventListener('chart-tool', () => setTool(null));
   // Shortcut set (F19.04): view keys run in the chart; tools, presets and images here.
@@ -292,7 +341,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     const keep = keepView && !!id && from === to;
     // Hidden-panel policy (docs/WORKSPACE.md#hidden-panels): released after 30 s hidden, taken again when shown.
     if (id) { let st: MarketStore | null = null; const hold = holdWhileShown(root, () => { const w = ctx.stores.watch(id); st = w.store; return w.release; }, { label: 'Chart ' + id }); watch = { store: st!, release: hold.dispose }; chart.setStore(watch.store, { keepView: keep }); } else chart.setStore(null);
-    updateTitle(); syncGex();
+    updateTitle(); syncGex(); syncOverlay();
     if (broadcast && id) ctx.setLinked(linkGroup, id, onLink);
   }
   function updateTitle() {
@@ -354,7 +403,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     const optionPanes: MenuItem[] = Object.entries(OPTION_PANES).map(([p, d]) => ({ label: d.label + (d.licensed ? ' (licensed data — not built)' : ''), checked: c.panes.some(x => x.study === p), action: () => apply({ panes: c.panes.some(x => x.study === p) ? c.panes.filter(x => x.study !== p) : [...c.panes, { study: p as any, height: 0.14 }] }) }));
     menu(anchor, [
       { label: 'Instrument…', action: () => symbolBtn.click() },
-      { label: 'Studies', submenu: studies }, { label: 'Lower panes', submenu: [...panes, { separator: true }, ...optionPanes] }, { label: 'Profile columns', submenu: [...columns, { separator: true }, { label: 'TPO settings and coverage…', action: () => void tpoDialog() }] },
+      { label: 'Studies', submenu: studies }, { label: c.overlay ? 'Overlay symbol: ' + c.overlay.key + '…' : 'Overlay symbol…', action: () => void overlayDialog() }, { label: 'Lower panes', submenu: [...panes, { separator: true }, ...optionPanes] }, { label: 'Profile columns', submenu: [...columns, { separator: true }, { label: 'TPO settings and coverage…', action: () => void tpoDialog() }] },
       { label: 'Options gamma', submenu: [
         { label: 'Show gamma levels', checked: c.gex.enabled, action: () => apply({ gex: { ...c.gex, enabled: !c.gex.enabled } }) },
         ...(['auto', 'schwab', 'cme', 'schwab-fop'] as const).map(m => ({ label: { auto: 'Source: automatic', schwab: 'Source: Schwab options (QQQ/SPY → NQ/ES, stocks/ETFs)', cme: 'Source: options on this future (Rithmic, if your account has CME options data)', 'schwab-fop': 'Source: Schwab futures options (CME options on this future, streamed)' }[m], checked: c.gex.mode === m, action: () => apply({ gex: { ...c.gex, enabled: true, mode: m } }) })),
@@ -741,6 +790,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       { key: 'display', label: 'Footprint presentation', type: 'select', options: [['boxes', 'Boxes (cells with numbers)'], ['histogram', 'Histograms (bars ∝ value)']], hint: 'For Bid × Ask, Delta and Delta + volume; the two profile styles are histograms already.' },
       { key: 'minSize', label: 'Size filter: minimum contracts (0 = off)', type: 'number', min: 0, step: 1 },
       { key: 'filterUnit', label: 'Size filter counts', type: 'select', options: [['print', 'Prints (each trade)'], ['order', 'Aggressive orders (same time and side, inside the bar)']], hint: 'Filtered and total contracts are in the hover. History bars carry no trade sizes: under a filter they show "no trade sizes", never unfiltered cells.' },
+      { key: 'auctions', label: 'Auction prints in the footprint and volume profiles', type: 'select', options: [['include', 'Include (default)'], ['exclude', 'Exclude']], hint: AUCTION_RULE_TEXT + '. Excluded prints leave the footprint rows, profile columns, VP studies and session profiles; candles are unchanged.' },
       { key: 'numbers', label: 'Footprint numbers', type: 'select', options: [['compact', 'Compact (12.3K)'], ['full', 'Full (12345)']] },
       { key: 'zeros', label: 'Zero values in a traded row', type: 'select', options: [['show', '0'], ['blank', 'Blank'], ['dash', '–']] },
       { key: 'colorBy', label: 'Cell background', type: 'select', options: [['delta', 'By delta (green/purple ranges)'], ['volume', 'By volume'], ['none', 'None']] },
@@ -759,7 +809,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       { key: 'rightMargin', label: 'Right margin (pixels)', type: 'number', min: 0, max: 800, step: 10 },
     ], { rowTicks: fp.rowTicks === 'auto' ? 0 : fp.rowTicks, mode: fp.mode, colorBy: fp.colorBy, imbalanceRatio: fp.imbalanceRatio, imbalanceMin: fp.imbalanceMin, stacked: fp.stacked, showPoc: fp.showPoc, showImbalance: fp.showImbalance, showCandle: fp.showCandle,
       display: fp.display, minSize: fp.minSize, filterUnit: fp.filterUnit, numbers: fp.numbers, zeros: fp.zeros, textBy: fp.textBy, highlight: fp.highlight, compare: fp.compare, zeroPolicy: fp.zeroPolicy, cotFrom: c.stats.cotFrom ?? 'first',
-      heatContrast: c.heatmap.contrast, heatOpacity: c.heatmap.opacity, historyDays: c.historyDays, rightMargin: c.rightMargin,
+      heatContrast: c.heatmap.contrast, heatOpacity: c.heatmap.opacity, historyDays: c.historyDays, rightMargin: c.rightMargin, auctions: c.auctions === 'exclude' ? 'exclude' : 'include',
       ...Object.fromEntries(STAT_ROWS.map(([k]) => ['stat_' + k, c.stats.rows.includes(k)])) }, doc);
     if (await dialog('Chart settings', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
     const v = f.get();
@@ -767,7 +817,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     const read = readFootprintSettings({ ...fp, rowTicks: v.rowTicks > 0 ? v.rowTicks : 'auto', mode: v.mode, colorBy: v.colorBy, imbalanceRatio: v.imbalanceRatio, imbalanceMin: v.imbalanceMin, stacked: v.stacked, showPoc: v.showPoc, showImbalance: v.showImbalance, showCandle: v.showCandle,
       display: v.display, minSize: v.minSize, filterUnit: v.filterUnit, numbers: v.numbers, zeros: v.zeros, textBy: v.textBy, highlight: v.highlight, compare: v.compare, zeroPolicy: v.zeroPolicy });
     for (const p of read.problems) toast(p, 'warn', doc);
-    apply({ footprint: read.settings,
+    apply({ footprint: read.settings, auctions: v.auctions === 'exclude' ? 'exclude' : 'include',
       heatmap: { ...c.heatmap, contrast: v.heatContrast, opacity: v.heatOpacity }, historyDays: v.historyDays, rightMargin: v.rightMargin,
       // Keep the user's existing row order; add newly chosen rows in the standard order.
       stats: { ...c.stats, cotFrom: v.cotFrom === 'last' ? 'last' : 'first', rows: [...c.stats.rows.filter(k => v['stat_' + k]), ...STAT_ROWS.map(([k]) => k).filter(k => v['stat_' + k] && !c.stats.rows.includes(k))] } });
@@ -1003,7 +1053,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   async function studyAlertDialog() {
     if (!marketId) return;
     const cands = chart.config.studies.filter(st => st.enabled).map(st => ({ id: st.id, a: chartStudyAlert(st, chart.config.studies, watch?.store) })); // residuals batch: IB, study of a study, flow studies (accept or refuse with the reason)
-    // Option lower panes (step 7b): value comparisons on the pane's series (live markets with an option series).
+    // Option lower panes (step 7b): value comparisons on the pane's series (live markets; replays from the replay day's captures, residuals-final).
     for (const pane of chart.config.panes) { const a = optionPaneAlertStudy(pane.study); if (a) cands.push({ id: pane.study, a }); }
     const ok = cands.filter(x => !('error' in x.a)) as { id: string; a: { study: string; p: Record<string, any>; outputs: [string, string][]; title: string } }[];
     if (!ok.length) { toast(cands.length ? (cands[0].a as any).error : 'Add a library study (e.g. RSI, a moving average), a VWAP or an option pane to this chart first', 'warn', doc); return; }
@@ -1147,7 +1197,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   return {
     element: root, kind: 'chart',
     state: () => ({ ...state, marketId, link: linkGroup, config: chart.config, view: chart.viewState() }),
-    dispose: () => { clearInterval(optionTimer); offOwnInspect(); offGroupInspect(); offRuntimeStudies(); offAlerts(); offMarkers(); offGex(); offReplayClock(); gexRelease?.(); unlink(); uncross(); ctx.setCrosshair(linkGroup, null, onCrosshair); watch?.release(); chart.dispose(); },
+    dispose: () => { clearInterval(optionTimer); offOwnInspect(); offGroupInspect(); offRuntimeStudies(); offAlerts(); offMarkers(); offGex(); offReplayClock(); gexRelease?.(); overlayWatch?.release(); unlink(); uncross(); ctx.setCrosshair(linkGroup, null, onCrosshair); watch?.release(); chart.dispose(); },
     setMarket: (id: string) => setMarket(id),
     retarget: (id: string) => setMarket(id, false, true),
     rendered: () => chart.rendered,

@@ -14,7 +14,10 @@ import { renderInfo, type RenderInfo } from '../render-info';
 import { BarBuilder } from '../bars';
 import { vwapConfig, anchorToUs, parseAnchor, ladderMarks, vwapCoverage } from '../../core/vwap.mjs';
 import { segmentStart } from '../../core/session.mjs';
-import { deepDelta } from '../../core/deepdelta.mjs';
+import { deepDelta, DEEPDELTA_UNITS } from '../../core/deepdelta.mjs';
+import { DEEPDELTA_UNIT_OPTIONS } from '../chart/study-defs';
+/** A saved or typed Deep Delta unit: one the calculation takes (Order included, residuals-final item 1), else Volume. */
+export const ddUnit = (x: unknown) => (DEEPDELTA_UNITS as readonly string[]).includes(String(x)) ? String(x) : 'volume';
 import { bookStateText } from '../../core/source-status.mjs';
 import {
   DOM_VERSION, TradedSince, tradedRows, spreadInfo, bookSource, levelAt, mbpRange, coverage, filterOrders, cleanProfiles, profileFromUs, profileValue, profileLabel,
@@ -122,6 +125,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
   // Deep Delta strip (the DOM's own Deep Delta, settings separate from any chart's; src/core/deepdelta.mjs).
   type DdCfg = { on: boolean; seconds: number; count: number; mode: string; input: string; ranges: { enabled: boolean; min: number; max: number }[]; threshold: number };
   let ddCfg: DdCfg = { on: false, seconds: 60, count: 30, mode: 'ranges', input: 'volume', ranges: [{ enabled: true, min: 1, max: 5 }, { enabled: true, min: 5, max: 20 }, { enabled: true, min: 20, max: 0 }, { enabled: false, min: 0, max: 0 }], threshold: 0, ...(state.deepDelta || {}) };
+  ddCfg.input = ddUnit(ddCfg.input);
   let ddState: { resets: number; tape: unknown; builder: BarBuilder; cache: Record<string, any> } | null = null;
   function ddNow(s: MarketStore) {
     if (!ddState || ddState.resets !== s.resets || ddState.tape !== s.tape) ddState = { resets: s.resets, tape: s.tape, builder: new BarBuilder({ kind: 'time', seconds: ddCfg.seconds }, s.sessionStart), cache: {} };
@@ -237,7 +241,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
       { key: 'ddOn', label: 'Deep Delta strip under the ladder', type: 'toggle' },
       { key: 'ddSeconds', label: 'Deep Delta: seconds per bar', type: 'number', min: 1, max: 3600, step: 1 }, { key: 'ddCount', label: 'Deep Delta: bars shown', type: 'number', min: 5, max: 200, step: 1 },
       { key: 'ddMode', label: 'Deep Delta: mode', type: 'select', options: [['classic', 'Classic (all executions)'], ['ranges', 'Size ranges (each its own filter)'], ['bands', 'Magnitude bands of the bar\'s delta |Δ|']] },
-      { key: 'ddInput', label: 'Deep Delta: execution unit', type: 'select', options: [['volume', 'Volume (each print)'], ['aggregate', 'Aggregated orders'], ['trades', 'Trades (count)']] },
+      { key: 'ddInput', label: 'Deep Delta: execution unit', type: 'select', options: DEEPDELTA_UNIT_OPTIONS },
       ...[0, 1, 2, 3].flatMap(k => [{ key: 'dd' + k + 'On', label: 'Deep Delta range ' + (k + 1) + ' on', type: 'toggle' as const }, { key: 'dd' + k + 'Min', label: 'Deep Delta range ' + (k + 1) + ' minimum size (≥, 0 = none)', type: 'number' as const, min: 0, max: 1e7, step: 1 }, { key: 'dd' + k + 'Max', label: 'Deep Delta range ' + (k + 1) + ' maximum size (<, 0 = none)', type: 'number' as const, min: 0, max: 1e7, step: 1 }]),
       { key: 'ddThreshold', label: 'Deep Delta: marker threshold (0 = off)', type: 'number', min: 0, max: 1e9, step: 1 }], values);
     if (!v) return;
@@ -247,7 +251,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     vwapCfg = { mode: ['session', 'rth', 'week', 'month', 'anchored', 'seconds', 'minutes', 'orders'].includes(v.vwapMode) ? v.vwapMode : 'session', value: Math.round(clamp(v.vwapValue, 1, 100000, 30)), anchor: parsed.error ? vwapCfg.anchor : typed,
       envelope: v.vwapEnvelope === 'percent' ? 'percent' : 'sd', bands: [v.vwapBand1, v.vwapBand2, v.vwapBand3].map(b => clamp(b, 0, 20, 0)) };
     state.vwap = vwapCfg; vwapState = null;
-    ddCfg = { on: Boolean(v.ddOn), seconds: Math.round(clamp(v.ddSeconds, 1, 3600, 60)), count: Math.round(clamp(v.ddCount, 5, 200, 30)), mode: v.ddMode === 'classic' ? 'classic' : v.ddMode === 'bands' ? 'bands' : 'ranges', input: ['volume', 'aggregate', 'trades'].includes(v.ddInput) ? v.ddInput : 'volume',
+    ddCfg = { on: Boolean(v.ddOn), seconds: Math.round(clamp(v.ddSeconds, 1, 3600, 60)), count: Math.round(clamp(v.ddCount, 5, 200, 30)), mode: v.ddMode === 'classic' ? 'classic' : v.ddMode === 'bands' ? 'bands' : 'ranges', input: ddUnit(v.ddInput),
       ranges: [0, 1, 2, 3].map(k => ({ enabled: Boolean(v['dd' + k + 'On']), min: clamp(v['dd' + k + 'Min'], 0, 1e7, 0), max: clamp(v['dd' + k + 'Max'], 0, 1e7, 0) })), threshold: clamp(v.ddThreshold, 0, 1e9, 0) };
     state.deepDelta = ddCfg; ddState = null; redraw();
   }
@@ -559,7 +563,10 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     return { current: r.last, smoothed: r.current, points: r.points, min: r.min, max: r.max, mean: r.mean, gaps: r.gaps };
   }
   function drawDeepDelta(g: CanvasRenderingContext2D, s: MarketStore, y0: number, stripH: number, w: number) {
-    const t = theme(), dd = ddNow(s), n = dd.series.length, from = Math.max(0, dd.bars.length - ddCfg.count), cols = [t.studyA, t.studyB, t.vwap, t.studyC];
+    const t = theme();
+    let dd: ReturnType<typeof ddNow>;
+    try { dd = ddNow(s); } catch (e) { g.font = '10px "Segoe UI", system-ui'; g.textBaseline = 'top'; g.fillStyle = t.warn; g.fillText('Deep Delta ' + (e as Error).message, 4, y0 + 2); return; } // Order unit without the feed: the reason
+    const n = dd.series.length, from = Math.max(0, dd.bars.length - ddCfg.count), cols = [t.studyA, t.studyB, t.vwap, t.studyC];
     const nums = [0]; for (const ser of dd.series) for (let i = from; i < dd.bars.length; i++) { const x = ser[i]; if (x) nums.push(x.delta, x.max ?? x.delta, x.min ?? x.delta); }
     let lo = Math.min(...nums), hi = Math.max(...nums); if (hi === lo) { hi += 1; lo -= 1; }
     const yOf = (x: number) => y0 + 12 + (hi - x) / (hi - lo) * (stripH - 16), zero = yOf(0), bw = w / ddCfg.count, slot = Math.max(1, bw * 0.8 / Math.max(1, n));

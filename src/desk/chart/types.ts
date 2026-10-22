@@ -42,6 +42,10 @@ export type ChartConfig = {
   style: ChartStyle;
   /** Footprint cells, grouping, size filter, numbers, colours and imbalance rules (../footprint.ts, docs/STUDIES.md#footprint). */
   footprint: FootprintSettings;
+  /** Auction prints (TradeDesk's rule, F18.02) in the footprint and volume profiles: 'include' (default, absent) or 'exclude' (./auction-bars.ts). */
+  auctions?: 'include' | 'exclude';
+  /** Overlay Symbol (./overlay-symbol.ts): a second instrument's prices with a stated scale mapping; null / absent = none. */
+  overlay?: { key: string; mode: string; fx?: { rate: number; from: string; to: string; source: string; asOf: number } | null; color?: string } | null;
   /** Heatmap display, coverage, regime, smoothing and liquidity-flow settings (../../core/heat-view.mjs readHeatSettings, docs/HEATMAP.md). */
   heatmap: HeatmapSettings;
   /** Big-trade bubbles: grouping, mode, size filters, threshold and marker style (../../core/tapeflow.mjs, docs/TAPE.md#bubbles). */

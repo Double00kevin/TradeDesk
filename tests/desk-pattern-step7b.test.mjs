@@ -351,7 +351,7 @@ test('study alerts: own studies with the provisional choice, option panes (refus
     // Option panes: value comparisons only; refused on a replay and while the gamma service is not connected.
     const opt = { market: 'sim|CME:ESZ6', kind: 'study', params: { study: 'opt:summary', out: 'summary', subject: 'value', condition: 'below', value: -0.1, seconds: 60 } };
     assert.throws(() => normaliseRule({ ...opt, params: { ...opt.params, subject: 'price' } }), /is not a price/);
-    assert.throws(() => normaliseRule({ ...opt, market: 'replay-1|CME:ESZ6', replay: true }), /no option series for replayed markets/);
+    assert.equal(normaliseRule({ ...opt, market: 'replay-1|CME:ESZ6', replay: true }).replay, true); // accepted on replays since feat/residuals-final (DEFINITIONS H3)
     const store = new PatternStore(runtime); await store.load();
     await assert.rejects(new AlertEngine(runtime, { patterns: store }).upsert(opt), new RegExp(OPTION_HOOK_REASON.replace(/[()']/g, '.')));
     // With the hook: the Option Summary falls below −0.1 on the 15:01 bar (net −30 ÷ gross 50) → fires when that bar completes.

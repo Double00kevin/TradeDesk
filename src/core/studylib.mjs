@@ -403,7 +403,7 @@ export const STUDYLIB = {
  * Settings added as variants in step 5 (docs/STUDIES.md#variants). Each default reproduces the earlier study exactly; rule
  * wording names them only when they differ from it, and chart forms that do not carry them leave them unset.
  */
-export const VARIANT_PARAMS = { tapespeed: ['auctions'], tapespeedi: ['auctions'], vwapx: ['auctions'], ma: ['offset'], bollinger: ['maType', 'sample'], rsi: ['smoothing'], macd: ['oscType', 'signalType'], regchannel: ['width'], atr: ['smoothing'],
+export const VARIANT_PARAMS = { tapespeed: ['auctions'], tapespeedi: ['auctions'], vwapx: ['auctions'], tdpace: ['auctions'], tdsprint: ['auctions'], tdspeed: ['auctions'], tdspeedi: ['auctions'], ma: ['offset'], bollinger: ['maType', 'sample'], rsi: ['smoothing'], macd: ['oscType', 'signalType'], regchannel: ['width'], atr: ['smoothing'],
   keltner: ['maType', 'bands'], stochastic: ['smoothType'], supertrend: ['atrSmoothing'], stdiff: ['atrSmoothing'], zigzag: ['mode', 'percent', 'atrMult', 'atrLength'], pivots: ['period'], pml: ['time', 'grow'], adr: ['period'] };
 /** Outputs with no price unit (oscillators, percentages, volume-based or ±1 states). Every other output is in ticks. */
 const UNITLESS = new Set(['gaps.fill', 'fvg.count', 'divergence.*', 'volswing.*', 'tapespeed.*', 'tapespeedi.*', 'rsi.*', 'roc.*', 'kst.*', 'icycle.*', 'icycle2.*', 'stochastic.*', 'williams.*', 'cci.*', 'adx.*', 'aroon.*', 'aroonosc.*', 'chaikin.*', 'psar.trend', 'supertrend.trend', 'zigzag.dir']);
