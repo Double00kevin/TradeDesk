@@ -3,6 +3,7 @@
 import { marketStateOf, stateText } from '../market-state';
 import { h, icon, toast, dialog, form } from '../ui';
 import { theme } from '../theme';
+import { budgetText } from '../tools-budget';
 import { formatTick, formatVolume, parseFutureSymbol } from '../../core/instrument.mjs';
 import { daysToExpiry } from './scanner-panels';
 import { marketBinding, frameLoop } from './market-panel';
@@ -11,6 +12,7 @@ import type { MarketStore } from '../store';
 import type { Panel } from './panel';
 import { finishProfile } from '../studies';
 import { sourceAlertText, sourceStatusText, bookStateText } from '../../core/source-status.mjs';
+import { auctionPrintsCached, sessionTotals, AUCTION_RULE_TEXT } from '../../core/auctions.mjs';
 
 const fmtPrice = (m: any, tick: number | null) => tick == null ? '—' : formatTick({ tickSize: m.tickSize, priceDecimals: m.priceDecimals, display: m.display } as any, tick);
 
@@ -71,11 +73,20 @@ export function createStatsPanel(ctx: DeskContext, state: any, doc: Document, ti
   root.append(header, body);
   let store: MarketStore | null = null, seen = -1, lastDraw = 0;
   const binding = marketBinding(ctx, state, doc, header, s => { store = s; seen = -1; }, title, 'Session stats');
+  // Auction prints (F18.02, docs/SESSIONS.md#auction-prints): included by default (the store's totals, unchanged); excluded →
+  // the session's totals, VWAP and profile are recounted from the tape without them. The rule is TradeDesk's (no feed flag).
+  const auctionSel = h('select', { doc, class: 'stats-auctions', title: AUCTION_RULE_TEXT, onchange: () => { state.auctions = auctionSel.value; seen = -1; lastDraw = 0; } },
+    h('option', { value: 'include', doc }, 'Auction prints: include'), h('option', { value: 'exclude', doc }, 'Auction prints: exclude')) as HTMLSelectElement;
+  auctionSel.value = state.auctions === 'exclude' ? 'exclude' : 'include'; header.append(auctionSel);
   const stop = frameLoop(root, () => {
     const s = store; if (!s?.ready || (s.version === seen) || Date.now() - lastDraw < 500) return; seen = s.version; lastDraw = Date.now();
     // Current trading session only (the store restarts these at each session open).
-    const t = theme(), inst = s.inst, ss = s.session;
-    const prof = finishProfile(new Map([...s.profile].map(([k, r]) => [k, [r[0], r[1], r[2]] as [number, number, number]])), ss.volume);
+    const t = theme(), inst = s.inst, exclude = auctionSel.value === 'exclude';
+    const ap = auctionPrintsCached(s.tape, inst.exchange, inst.root), apn = ap ? ap.count(s.session.index, s.tape.length - 1) : { prints: 0, volume: 0 };
+    const recount = exclude && ap && apn.prints ? sessionTotals(s.tape, s.session.index, ap) : null;
+    const ss = recount ? { ...s.session, ...recount.totals } : s.session;
+    const prof = finishProfile(new Map([...(recount ? recount.profile : s.profile)].map(([k, r]) => [k, [r[0], r[1], r[2]] as [number, number, number]])), ss.volume);
+    const auctionText = !ap?.available ? '— (no exchange calendar: not identified)' : formatVolume(apn.prints) + ' print(s) · ' + formatVolume(apn.volume) + ' contracts ' + (exclude ? 'excluded from volume, VWAP, profile and print rows' : 'included');
     const f = (x: number | null | undefined) => x == null || !isFinite(x) ? '—' : formatTick(inst, x);
     const delta = ss.buy - ss.sell;
     const sessionField = (field: 'open' | 'high' | 'low', fromPrints: number | null) => s.stats[field] != null ? f(s.stats[field]) : fromPrints != null ? f(fromPrints) + ' (prints)' : (s.stats.notCurrent || []).includes(field) ? '— (earlier session)' : '—';
@@ -84,7 +95,7 @@ export function createStatsPanel(ctx: DeskContext, state: any, doc: Document, ti
       // (server: Market.publishStats); otherwise the value from this session's prints is shown and labelled.
       ['Last', f(s.last)], ['Open', sessionField('open', ss.open)], ['High', sessionField('high', ss.high)], ['Low', sessionField('low', ss.low)], ['Settlement', s.stats.settle != null ? f(s.stats.settle) + (s.stats.settleDate ? ' (' + s.stats.settleDate + ')' : '') : '—'],
       ['Volume', formatVolume(ss.volume)], ['Exchange volume', s.stats.exchangeVolume != null ? formatVolume(s.stats.exchangeVolume) + (s.stats.exchangeVolumeSource === 'minute bars' ? ' (minute bars)' : '') : (s.stats.notCurrent || []).includes('exchangeVolume') ? '— (last value is from an earlier session)' : '—'], ['Buy volume', formatVolume(ss.buy), t.candleUp], ['Sell volume', formatVolume(ss.sell), t.candleDown],
-      ['No aggressor reported', formatVolume(ss.unknown)],
+      ['No aggressor reported', formatVolume(ss.unknown)], ['Auction prints (TradeDesk rule)', auctionText],
       ['Delta', (delta >= 0 ? '+' : '') + formatVolume(delta), delta >= 0 ? t.candleUp : t.candleDown], ['Trades', formatVolume(ss.trades)], ['Average trade', ss.trades ? (ss.volume / ss.trades).toFixed(2) : '—'], ['Largest print', formatVolume(ss.largest)],
       ['VWAP', ss.volume ? formatTick(inst, Math.round(ss.pv / ss.volume)) : '—'], ['POC', f(prof.poc)], ['Value area', prof.vah != null ? f(prof.val) + ' – ' + f(prof.vah) : '—'],
       ['Spread', s.bbo.bid != null && s.bbo.ask != null && s.bbo.ask >= s.bbo.bid ? (s.bbo.ask - s.bbo.bid) + ' tick(s) · ' + f(s.bbo.bid) + ' × ' + f(s.bbo.ask) : '— (bid or ask missing)'],
@@ -119,12 +130,13 @@ export async function connectionDialog(ctx: DeskContext, doc: Document = documen
   ], { schwab: ctx.conn.hello?.settings?.schwab?.enabled ?? true, autoConnect: ctx.conn.hello?.settings?.autoConnect ?? true, recorderEnabled: rec.enabled ?? true, retentionDays: rec.retentionDays ?? 30, maxGB: rec.maxGB ?? 50, includeConditionTrades: ctx.conn.hello?.settings?.includeConditionTrades ?? true }, doc);
   const body = h('div', { doc }, info, f.el);
   const choice = await dialog('Connection & recording', body, [
-    { id: 'connect', label: 'Connect Rithmic', kind: 'primary' }, { id: 'disconnect', label: 'Disconnect', kind: 'outline' }, { id: 'save', label: 'Save settings', kind: 'primary' }], doc);
+    { id: 'signals', label: 'Signal detection…', kind: 'outline' }, { id: 'connect', label: 'Connect Rithmic', kind: 'primary' }, { id: 'disconnect', label: 'Disconnect', kind: 'outline' }, { id: 'save', label: 'Save settings', kind: 'primary' }], doc);
   const v = f.get();
   if (choice === 'save' || choice === 'connect' || choice === 'disconnect') {
     await ctx.conn.request('settings', { patch: { autoConnect: v.autoConnect, includeConditionTrades: v.includeConditionTrades, recorder: { enabled: v.recorderEnabled, retentionDays: v.retentionDays, maxGB: v.maxGB }, schwab: { enabled: v.schwab } } })
       .then((r: any) => { if (ctx.conn.hello && r?.settings) ctx.conn.hello.settings = r.settings; }).catch(e => toast((e as Error).message, 'error', doc));
   }
+  if (choice === 'signals') await signalSettingsDialog(ctx, doc);
   if (choice === 'connect') await ctx.conn.request('connect', { source: 'rithmic' }).catch(e => toast((e as Error).message, 'error', doc));
   if (choice === 'disconnect') await ctx.conn.request('disconnect', { source: 'rithmic' }).catch(e => toast((e as Error).message, 'error', doc));
 }
@@ -159,29 +171,116 @@ export function diagnosticsRows(r: any): DiagRow[] {
     add('Panels', p.title || p.kind, p.kind + ' · ' + p.window + ' · ' + what + (p.rebuilds ? ' · rebuilt ' + p.rebuilds + '×' : '') + (p.failures ? ' · failed ' + p.failures + '×' : '') + (p.source ? ' · ' + p.source : '') + ' · id ' + p.id, lvl);
     if (p.tool) add('Tools', p.tool.tool || '(none chosen)', p.tool.state + (p.tool.detail ? ' — ' + p.tool.detail : '') + ' · started ' + p.tool.starts + '× · failed ' + p.tool.failures + '×', p.tool.state === 'running' ? 'ok' : p.tool.state === 'loading' || p.tool.state === 'none' ? 'info' : 'bad');
   }
+  for (const p of r.panels || []) if (p.tool?.budget) add('Tools', (p.tool.tool || '?') + ' budget', (p.tool.sandboxed ? 'sandboxed · ' : '') + 'API ' + (p.tool.api ?? 1) + ' · ' + budgetText(p.tool.budget) + (p.tool.budget.stopped ? ' · stopped: ' + p.tool.budget.stopped : ''), p.tool.budget.stopped ? 'bad' : p.tool.budget.throttled || p.tool.budget.overFrames ? 'warn' : 'ok');
+  for (const m of r.studyModules || []) add('Tools', 'Study module ' + m.tool + ' ' + m.version, m.state + (m.ids.length ? ' · ' + m.ids.length + ' stud' + (m.ids.length === 1 ? 'y' : 'ies') : '') + (m.errors.length ? ' · ' + m.errors.join('; ') : ''), m.state === 'registered' && !m.errors.length ? 'ok' : m.state === 'registered' ? 'warn' : 'bad');
   for (const i of r.popouts?.positions || []) add('Pop-outs', 'Position ' + i.panels.join(', '), i.state + (i.reason ? ' (' + i.reason + ')' : ''), i.state === 'confirmed' ? 'ok' : i.state === 'pending' ? 'info' : 'warn');
   for (const s of r.popouts?.sizes || []) add('Pop-outs', 'Size ' + s.panels.join(', '), s.width + '×' + s.height + ' ' + s.state + (s.result ? ' (opened at ' + s.result.before.width + '×' + s.result.before.height + (s.result.resized ? ', corrected to ' + s.result.after.width + '×' + s.result.after.height : '') + ')' : ''), s.state === 'confirmed' ? 'ok' : s.state === 'pending' ? 'info' : 'warn');
   for (const b of (r.rebinds || []).slice(-5)) add('Replay', 'Rebound ' + b.panel, b.from + ' → ' + b.to + ' at ' + b.utc);
+  const hr = r.hiddenRelease;
+  if (hr) add('Panels', 'Hidden-panel release', hr.holds + ' watch(es) by panels · ' + hr.parked + ' released while hidden (> ' + Math.round(hr.graceMs / 1000) + ' s) · ' + hr.releases + ' releases, ' + hr.reacquires + ' re-watches so far', 'info');
+  for (const m of (r.monitors?.recoveries || []).slice(-5)) add('Pop-outs', 'Monitor recovery ' + m.panels.join(', '), m.reason + ': ' + m.from.left + ',' + m.from.top + ' ' + m.from.width + '×' + m.from.height + ' → ' + m.to.left + ',' + m.to.top + ' ' + m.to.width + '×' + m.to.height, 'warn');
+  if (r.monitors?.dpiChanges) add('Pop-outs', 'Pixel-ratio changes', r.monitors.dpiChanges + ' (last ' + r.monitors.lastDpr + '×); workspace re-laid out', 'info');
   return rows;
 }
+const MB = (b: number) => Math.round(b / 1048576).toLocaleString('en-US') + ' MB';
+/**
+ * Rows for the server's observability report (GET /api/desk/observability; docs/WORKSPACE.md#diagnostics). `error`: why it
+ * could not be read. Pure: hand-worked in tests/desk-residuals-workspace.test.mjs.
+ */
+export function serverRows(o: any, error?: string | null): DiagRow[] {
+  const rows: DiagRow[] = [], add = (label: string, value: string, level: DiagRow['level'] = 'info') => rows.push({ section: 'Server', label, value, level });
+  if (!o) { add('Observability', 'not available' + (error ? ' (' + error + ')' : ''), 'warn'); return rows; }
+  add('Hub process', 'pid ' + o.process?.pid + ' · up ' + Math.round((o.process?.uptimeS || 0) / 60) + ' min · ' + (o.process?.node || ''));
+  const m = o.memory || {};
+  add('Hub heap', MB(m.heapUsed) + ' used of ' + MB(m.heapTotal) + ' (V8 limit ' + MB(m.heapLimit) + '; budget ' + MB(m.heapBudget) + ')' + (m.postGc ? '' : ' · not post-GC'), m.heapOver ? 'bad' : m.pressure ? 'warn' : 'ok');
+  add('Hub RSS', MB(m.rss) + ' (budget ' + MB(m.rssBudget) + ')', m.rssOver ? 'bad' : 'ok');
+  const e = o.eventLoop || {};
+  add('Event-loop delay', e.p50 == null ? 'measuring (first read)' : 'p50 ' + e.p50 + ' ms · p99 ' + e.p99 + ' ms · max ' + e.max + ' ms since the last read', e.max > 1000 ? 'bad' : e.p99 > 100 ? 'warn' : 'ok');
+  const st = o.stalls;
+  if (st) {
+    add('Stall watch', (st.running ? 'running' : 'not running') + ' · threshold ' + st.thresholdMs + ' ms · ' + st.last.length + ' stall(s) logged', st.last.length ? 'warn' : 'ok');
+    for (const x of st.last.slice(-5)) add('Stall', x.ms.toLocaleString('en-US') + ' ms (running: ' + (x.running?.length ? x.running.join(', ') : 'not known') + ')', x.ms > 1000 ? 'bad' : 'warn');
+  }
+  for (const [name, s] of Object.entries<any>(o.sources || {})) add('Source ' + name, s.state + (s.reason ? ' (' + s.reason + ')' : '') + (s.detail ? ' — ' + s.detail : ''), s.state === 'connected' ? 'ok' : s.state === 'stopped' ? 'info' : ['connecting', 'reconnecting', 'degraded'].includes(s.state) ? 'warn' : 'bad');
+  if (o.recorder) add('Recorder', (o.recorder.enabled ? 'on' : 'off') + ' · ' + o.recorder.lines + ' lines · ' + o.recorder.failures + ' failures · ' + o.recorder.recovered + ' recovered segment(s)', o.recorder.failures ? 'warn' : 'ok');
+  for (const [key, label] of [['server', 'server.log'], ['errors', 'server.err.log']] as const) {
+    const l = o.logs?.[key];
+    if (!l) continue;
+    add(label, l.state === 'read' ? l.lines.length + ' last line(s)' + (l.truncated ? ' (end of file)' : '') : l.state, l.state === 'read' || l.state === 'not written yet' ? 'info' : 'warn');
+  }
+  return rows;
+}
+export const OBSERVABILITY_EVERY_MS = 5000;
 export function createDiagnosticsPanel(ctx: DeskContext, _state: any, doc: Document, title: (t: string) => void): Panel {
   title('Diagnostics');
   const body = h('div', { class: 'diag-body', doc });
   const copy = h('button', { class: 'btn small outline diag-copy', doc, onclick: () => {
-    const text = JSON.stringify((ctx as any).diagnostics?.() ?? null, null, 2), nav: any = (doc.defaultView || window).navigator;
+    const text = JSON.stringify({ ...((ctx as any).diagnostics?.() ?? {}), server }, null, 2), nav: any = (doc.defaultView || window).navigator;
     Promise.resolve(nav?.clipboard?.writeText?.(text)).then(() => toast('Diagnostics report copied (JSON).', 'info', doc), () => toast('The browser did not allow copying here.', 'warn', doc));
   } }, 'Copy report');
   const root = h('div', { class: 'panel diagnostics-panel', doc }, h('div', { class: 'panel-toolbar', doc }, h('span', { doc }, 'Diagnostics (read-only)'), h('span', { class: 'tb-spacer', doc }), copy), body);
+  // Server observability (read-only GET; refreshed every 5 s while this panel is open).
+  let server: any = null, serverError: string | null = 'not read yet', disposed = false;
+  const logBox = h('pre', { class: 'diag-log dim', doc, 'aria-label': 'server.log (last lines, redacted)' });
+  const readServer = async () => {
+    try {
+      const r = await (doc.defaultView || window).fetch('/api/desk/observability', { cache: 'no-store' });
+      if (!r.ok) throw Error('HTTP ' + r.status);
+      server = await r.json(); serverError = null;
+    } catch (e) { server = null; serverError = (e as Error).message; }
+    if (!disposed) render();
+  };
+  void readServer();
+  const timer = (doc.defaultView || window).setInterval(() => void readServer(), OBSERVABILITY_EVERY_MS);
   const render = () => {
     let report: any = null; try { report = (ctx as any).diagnostics?.() ?? null; } catch (e) { report = null; body.dataset.error = (e as Error).message; }
-    const rows = diagnosticsRows(report); let section = '';
+    if (report) report.server = server;
+    const rows = [...diagnosticsRows(report), ...serverRows(server, serverError)]; let section = '';
     body.replaceChildren(...rows.flatMap(r => {
       const out: HTMLElement[] = [];
       if (r.section !== section) { section = r.section; out.push(h('div', { class: 'replay-section-head diag-section', doc }, section)); }
       out.push(h('div', { class: 'diag-row ' + r.level, doc, 'data-level': r.level }, h('span', { class: 'diag-label', doc }, r.label + ': '), h('span', { class: r.level === 'bad' || r.level === 'warn' ? 'warn' : 'dim', doc }, r.value)));
       return out;
-    }));
+    }), ...(server?.logs?.server?.lines?.length ? [h('div', { class: 'replay-section-head diag-section', doc }, 'server.log (last lines, redacted)'), logBox] : []));
+    logBox.textContent = [...(server?.logs?.server?.lines || []).slice(-40), ...(server?.logs?.errors?.lines?.length ? ['— server.err.log —', ...server.logs.errors.lines.slice(-10)] : [])].join('\n');
   };
   const off = ctx.stores.onStatus(() => render());
-  return { element: root, kind: 'diagnostics', state: () => ({}), dispose: () => off() };
+  return { element: root, kind: 'diagnostics', state: () => ({}), dispose: () => { disposed = true; (doc.defaultView || window).clearInterval(timer); off(); } };
+}
+
+/**
+ * Order-flow detection parameters (hub2 item 4; server/desk/signal-settings.mjs): sweep, stop run, absorption and iceberg
+ * rules, defaults unchanged. Saved settings apply to live markets from now on (published signals are not recomputed) and to
+ * replays opened afterwards. An empty field returns that setting to its default.
+ */
+export async function signalSettingsDialog(ctx: DeskContext, doc: Document = document) {
+  const cur = ctx.conn.hello?.settings?.signals || {};
+  const D: Record<string, any> = { sweepLevels: 3, stopRunTicks: 1, absorptionWindowUs: 10e6, absorption: 'auto', absorptionFactor: 4, absorptionFloor: 25, icebergMinFilled: 2, synthetic: false, synthWindowUs: 500e3, synthMinRatio: 0.5, synthMaxRatio: 2, synthMinReloads: 2 };
+  const v = { ...D, ...cur }, sec = (x: number) => x / 1e6;
+  const f = form([
+    { key: 'sweepLevels', label: 'Sweep: price levels one aggressive order trades through (default 3)', type: 'number', min: 2, max: 20, step: 1 },
+    { key: 'stopRunTicks', label: 'Stop run: ticks beyond the session high / low (default 1)', type: 'number', min: 1, max: 50, step: 1 },
+    { key: 'absorptionWindow', label: 'Absorption: window, seconds (default 10)', type: 'number', min: 1, max: 120, step: 1 },
+    { key: 'absorption', label: 'Absorption: threshold in contracts, or auto (default auto)', type: 'text' },
+    { key: 'absorptionFactor', label: 'Absorption auto: × 99th percentile order size (default 4)', type: 'number', min: 0.5, max: 50 },
+    { key: 'absorptionFloor', label: 'Absorption auto: at least, contracts (default 25)', type: 'number', min: 1, step: 1 },
+    { key: 'icebergMinFilled', label: 'Iceberg: minimum filled, contracts (default 2)', type: 'number', min: 1, step: 1 },
+    { key: 'synthetic', label: 'Iceberg: detect synthetic (new-id) replenishment — a hypothesis, off by default', type: 'toggle' },
+    { key: 'synthWindow', label: 'Synthetic: new order within, seconds (default 0.5)', type: 'number', min: 0.05, max: 5 },
+    { key: 'synthMinRatio', label: 'Synthetic: new size at least × previous (default 0.5)', type: 'number', min: 0.1, max: 1 },
+    { key: 'synthMaxRatio', label: 'Synthetic: new size at most × previous (default 2)', type: 'number', min: 1, max: 10 },
+    { key: 'synthMinReloads', label: 'Synthetic: replacements before the signal (default 2)', type: 'number', min: 1, max: 20, step: 1 },
+  ], { ...v, absorptionWindow: sec(v.absorptionWindowUs), synthWindow: sec(v.synthWindowUs) }, doc);
+  const body = h('div', { doc }, h('p', { class: 'form-hint', doc }, 'TradeDesk\'s own detectors (not validated against any vendor). Changes apply to live markets from now on — signals already shown are not recomputed — and to replays opened afterwards.'), f.el);
+  const choice = await dialog('Signal detection', body, [{ id: 'defaults', label: 'Defaults', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc);
+  if (choice !== 'save' && choice !== 'defaults') return;
+  const x = f.get(), patch: Record<string, any> = {};
+  if (choice === 'defaults') for (const k of Object.keys(D)) patch[k] = null;
+  else {
+    for (const k of ['sweepLevels', 'stopRunTicks', 'absorptionFactor', 'absorptionFloor', 'icebergMinFilled', 'synthMinRatio', 'synthMaxRatio', 'synthMinReloads', 'synthetic']) patch[k] = x[k];
+    patch.absorptionWindowUs = Math.round(Number(x.absorptionWindow) * 1e6); patch.synthWindowUs = Math.round(Number(x.synthWindow) * 1e6);
+    const a = String(x.absorption).trim(); patch.absorption = a === 'auto' || a === '' ? 'auto' : Number(a);
+  }
+  await ctx.conn.request('settings', { patch: { signals: patch } })
+    .then((r: any) => { if (ctx.conn.hello && r?.settings) ctx.conn.hello.settings = r.settings; toast('Signal detection saved', 'info', doc); }).catch(e => toast((e as Error).message, 'error', doc));
 }

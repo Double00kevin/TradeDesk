@@ -15,6 +15,7 @@ import { attachShortcuts, cycleValue } from '../shortcuts';
 import type { DeskContext } from '../context';
 import type { MarketStore, GexResult, OptionChainReply } from '../store';
 import type { Panel } from './panel';
+import { holdWhileShown } from '../hidden-release';
 
 type Row = { strike: number; price: number; call: number; put: number; net: number; total: number; byExpiry: Record<string, number> };
 const opt = (doc: Document, value: string, label: string) => h('option', { value, doc }, label);
@@ -34,6 +35,8 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   const split = sel(doc, 'Profile split', [['net', 'Net'], ['callput', 'Calls / puts'], ['expiry', 'By expiry']], state.split || 'net');
   const EXPIRY_CHOICES: [string, string][] = [['near', 'Nearest 2 expiries'], ['ex0dte', 'Nearest 2, excluding 0DTE'], ['0dte', '0DTE only'], ['all', 'All ≤ 45 days']];
   const expiry = sel(doc, 'Expirations', EXPIRY_CHOICES, state.expiry || 'near');
+  // F14.01: a chosen expiry date is kept on reopen: the select only has the date once a chain is read, so it waits here.
+  let pendingExpiry: string | null = /^\d{4}-\d{2}-\d{2}$/.test(String(state.expiry || '')) ? state.expiry : null, expiryNote = '';
   // Carry filters (docs/OPTIONS.md §12): days-to-expiry window, and the repricer's carry (r, q).
   const dteWindow = sel(doc, 'Days to expiry (carry window)', [['0:45', 'DTE 0–45'], ['0:1', 'DTE 0–1'], ['0:7', 'DTE 0–7'], ['2:7', 'DTE 2–7'], ['8:45', 'DTE 8–45']], state.window || '0:45');
   const carry = sel(doc, 'Repricer carry r / q (annual)', [['0:0', 'r 0 / q 0'], ['0.04:0', 'r 4 % / q 0'], ['0.04:0.013', 'r 4 % / q 1.3 %'], ['0.05:0', 'r 5 % / q 0']], state.carry || '0:0');
@@ -54,12 +57,13 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   let store: MarketStore | null = null, release: (() => void) | null = null, seen = '', marketId: string | null = null;
   let reply: OptionChainReply | null = null, chainKey = '', loading = 0;
   let heat: HeatReply | null = null, heatKey = '', heatLoading = 0, hover: { x: number; y: number } | null = null, heatCells: HeatCell[] = [];
-  const watchGex = () => { release?.(); release = null; if (marketId && !marketId.startsWith('replay-')) release = ctx.stores.watchGex(marketId, mode.value); seen = ''; chainKey = ''; reply = null; void loadChain(); };
+  const watchGex = () => { release?.(); release = null; if (marketId && !marketId.startsWith('replay-')) { const id = marketId, m = mode.value; release = holdWhileShown(root, () => ctx.stores.watchGex(id, m), { label: 'Gamma ' + id }).dispose; } seen = ''; chainKey = ''; reply = null; void loadChain(); };
   // The chart's hedging column and E28 overlay follow this panel's selection and carry for its market (DeskContext.setGammaChoice).
   const owner = 'gamma-' + Math.random().toString(36).slice(2, 10);
   const publish = () => { const [r, q] = carry.value.split(':').map(Number); ctx.setGammaChoice?.(marketId, owner, marketId ? { sel: selection(), r, q } : null); };
   const binding = marketBinding(ctx, state, doc, header, s => { store = s; marketId = s?.id || null; asOf.value = 'live'; watchGex(); publish(); }, title, 'Gamma');
   mode.addEventListener('change', () => { state.mode = mode.value; watchGex(); });
+  expiry.addEventListener('change', () => { pendingExpiry = null; expiryNote = ''; });
   for (const [el, key] of [[weight, 'weight'], [split, 'split'], [expiry, 'expiry'], [dteWindow, 'window'], [range, 'range'], [units, 'units'], [sign, 'sign'], [carry, 'carry']] as [HTMLSelectElement, string][]) el.addEventListener('change', () => { state[key] = el.value; seen = ''; publish(); });
   asOf.addEventListener('change', () => { chainKey = ''; void loadChain(); });
   view.addEventListener('change', () => { state.view = view.value; seen = ''; heatKey = ''; });
@@ -110,7 +114,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   function selection() {
     const [kind, n] = range.value.split(':');
     const [minDte, maxDte] = dteWindow.value.split(':').map(Number);
-    return { expiries: expiry.value, strikes: kind, count: kind === 'count' ? Number(n) : 40, pct: kind === 'pct' ? Number(n) : 5, minDte, maxDte };
+    return { expiries: pendingExpiry ?? expiry.value, strikes: kind, count: kind === 'count' ? Number(n) : 40, pct: kind === 'pct' ? Number(n) : 5, minDte, maxDte };
   }
   function render(g: GexResult | null, s: MarketStore | null) {
     const t = theme(), chain = reply?.chain;
@@ -138,8 +142,15 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     if (!chain) { coverage.replaceChildren(); actTable.replaceChildren(); envTable.replaceChildren(); if (view.value !== 'profile') { if (view.value === 'hedging') clear(); return; } if (g) drawProfile(g.profile.map(r => ({ ...r, total: Math.abs(r.call) + Math.abs(r.put), byExpiry: {} })), 'gex', 'net', [], s, null); else clear(); return; }
     // Profiles from the chain.
     const ratio = reply?.ratio ?? 1, project = (x: number) => x * ratio;
-    const picked = selectChain(chain, selection());
-    const prevExp = expiry.value, dates = picked.expirations as string[];
+    let picked = selectChain(chain, selection());
+    // A saved expiry date (reopen; docs/OPTIONS.md#expiry-reopen) is chosen once the chain shows it; else say so and fall back.
+    let restored: string | null = null;
+    if (pendingExpiry) {
+      const want = pendingExpiry; pendingExpiry = null;
+      if ((picked.expirations as string[]).includes(want)) { restored = want; expiryNote = ''; }
+      else { expiryNote = 'Saved expiry ' + want + ' is not in this chain (expired or outside the days-to-expiry window); showing the nearest 2 expiries.'; restored = 'near'; picked = selectChain(chain, { ...selection(), expiries: 'near' }); }
+    }
+    const prevExp = restored ?? expiry.value, dates = picked.expirations as string[];
     // Expiration and settlement types from Schwab's expiration chain when the desk has it (W weekly, S 3rd Friday, M end of month, Q quarterly; AM/PM).
     const xinfo = new Map<string, any>((reply?.expirations || []).map((x: any) => [x.date, x]));
     const expLabel = (d: string) => { const x = xinfo.get(d); return x ? d + ' · ' + (x.type || '?') + (x.settlement ? ' ' + x.settlement : '') + (x.standard === false ? ' · non-standard' : '') : d; };
@@ -150,6 +161,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     coverage.replaceChildren(
       h('div', { doc }, `${PROFILE_WEIGHTS[weight.value as keyof typeof PROFILE_WEIGHTS].label}${p.unit ? ' (' + p.unit + ')' : ''}${weight.value === 'gex' ? ' · ' + (sign.value === 'classic' ? '+calls/−puts' : 'gross') : ''} · net ${fmtBig(p.totals.net)} · calls ${fmtBig(p.totals.call)} · puts ${fmtBig(p.totals.put)} · expiries ${picked.chosen.join(', ') || 'none'}`),
       h('div', { doc, style: { color: c.partial ? t.warn : '' } }, `${p.rows.length} strikes; per expiry ${c.paired} paired, ${c.callOnly} call-only, ${c.putOnly} put-only${c.partial ? ' · PARTIAL' : ''} · ${picked.contracts.length} contracts used · gamma ${c.gammaProvider} ${chain.gammaFrom || 'provider'} / ${c.gammaModelled} modelled from IV / ${c.noGamma} none · OI zero ${c.zeroOi}, missing ${c.noOi} · volume missing ${c.noVolume} · excluded: ${c.expired} expired, ${c.nonStandard} non-standard, ${c.beyondWindow} > 45 days, ${c.badRow} bad${p.skipped ? ` · ${p.skipped} lack this weight's inputs` : ''}`));
+    if (expiryNote) coverage.append(h('div', { class: 'gamma-expiry-note', doc, style: { color: t.warn } }, expiryNote));
     const act = activityLevels(p, { spot: chain.spot, project });
     actTable.replaceChildren(h('tr', { doc }, ...['Level', 'Price', 'Strike', 'Value'].map(x => h('th', { doc }, x))),
       ...act.map((l: any) => { const tick = inst && ratio ? toTick(inst, l.price) : null; return h('tr', { doc }, h('td', { doc }, l.label), h('td', { doc }, inst && tick != null ? formatTick(inst, tick) : l.price.toFixed(2)), h('td', { class: 'dim', doc }, Number(l.source.toFixed(4)).toString()), h('td', { class: 'dim', doc }, fmtBig(l.value))); }));
@@ -297,7 +309,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   // Keyboard shortcuts (F19.04, src/desk/shortcuts.ts; ? lists them): each one picks the next choice of a selector, as a click would.
   const unshortcut = attachShortcuts('gamma', root, { view: () => cycleValue(view), weight: () => cycleValue(weight), split: () => cycleValue(split), expiry: () => cycleValue(expiry),
     live: () => { if (asOf.value !== 'live') { asOf.value = 'live'; asOf.dispatchEvent(new Event('change')); } } }, doc);
-  return { element: root, kind: 'gamma', state: () => ({ ...state, marketId: binding.id, link: binding.link, mode: mode.value, weight: weight.value, split: split.value, expiry: expiry.value, window: dteWindow.value, range: range.value, units: units.value, sign: sign.value, carry: carry.value, view: view.value }), dispose: () => { stop(); off(); release?.(); ctx.setGammaChoice?.(null, owner, null); binding.dispose(); unshortcut(); }, setMarket: binding.setMarket, retarget: binding.retarget };
+  return { element: root, kind: 'gamma', state: () => ({ ...state, marketId: binding.id, link: binding.link, mode: mode.value, weight: weight.value, split: split.value, expiry: pendingExpiry ?? expiry.value, window: dteWindow.value, range: range.value, units: units.value, sign: sign.value, carry: carry.value, view: view.value }), dispose: () => { stop(); off(); release?.(); ctx.setGammaChoice?.(null, owner, null); binding.dispose(); unshortcut(); }, setMarket: binding.setMarket, retarget: binding.retarget };
 }
 type HeatTile = { strike: number; price: number | null; value: number };
 type HeatBucket = { start: number; end: number; final: boolean; capturedAt: number | null; tiles: HeatTile[]; spot: number | null; ratio: number | null; partial: boolean; error: string | null };

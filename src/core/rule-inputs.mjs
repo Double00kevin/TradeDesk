@@ -9,7 +9,7 @@ import { imbalances } from './orderflow.mjs';
 import { finishProfile } from './profile.mjs';
 import { signalEvidence } from './signal-models.mjs';
 import { FlowTracker } from './heat-flow.mjs';
-import { sessionCalendar, plainSessionStart } from './session.mjs';
+import { sessionCalendar, plainSessionStart, sessionKey } from './session.mjs';
 import { readDefinition, segmentWindows, SESSION_PRESETS, parseHHMM } from './calendar-sessions.mjs';
 
 const nulls = n => new Array(n).fill(null);
@@ -246,7 +246,7 @@ export function liqSeries(bars, steps, f, ends) {
 export const OPT_OUTPUTS = { callVolume: 'Call volume', putVolume: 'Put volume', callOi: 'Call open interest', putOi: 'Put open interest', summary: 'Option Summary (classic net ÷ gross GEX)', gex: 'Summary GEX (classic, $ per 1 %)' };
 /** The chart's option pane each output reads, and which of its values (a / b). */
 export const OPT_PANE = { callVolume: ['opt:volume', 'a'], putVolume: ['opt:volume', 'b'], callOi: ['opt:oi', 'a'], putOi: ['opt:oi', 'b'], summary: ['opt:summary', 'a'], gex: ['opt:gex', 'a'] };
-export const OPT_REPLAY_REASON = 'unavailable: no option series for replayed markets (chain captures are not replayed)';
+export const OPT_REPLAY_REASON = 'unavailable: no option series for replayed markets in alerts; Pattern Builder reads one only when a chain was captured on the replay day at or before its position (a chart with an option pane loads it)';
 export const OPT_NONE_REASON = 'unavailable: no option series loaded for this market (open the gamma panel or an option pane)';
 /** Regime band of the Summary oscillator: |net ÷ gross| below it is neutral. */
 export const SUMMARY_REGIME_BAND = 0.1;
@@ -320,8 +320,9 @@ export class SessionClock {
     const minute = Math.floor(ms / 60000); let x = this.byMinute.get(minute);
     if (!x) {
       const gid = this.g?.id;
-      const start = gid ? this.cal.startFor(gid, this.exchange, ms) : this.cal.sessionStart(this.exchange, ms, plainSessionStart(this.exchange, ms));
-      const date = gid ? this.cal.dateFor(gid, this.exchange, start) : this.cal.tradingDate(this.exchange, start);
+      const sk = sessionKey(this.exchange, this.root); // grains / YM: their own session group (docs/SESSIONS.md#groups)
+      const start = gid ? this.cal.startFor(gid, sk, ms) : this.cal.sessionStart(sk, ms, plainSessionStart(sk, ms));
+      const date = gid ? this.cal.dateFor(gid, sk, start) : this.cal.tradingDate(sk, start);
       x = { start, date, schedule: this.day(date) }; this.byMinute.set(minute, x);
       if (this.byMinute.size > 20000) this.byMinute.clear();
     }

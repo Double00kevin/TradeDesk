@@ -17,7 +17,7 @@ import { mkdir, readdir, rm, stat, readFile, writeFile, rename, unlink, open } f
 import { randomUUID, createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
-import { readSeekIndex, segmentFromIndex } from './seek-index.mjs';
+import { readSeekIndex, segmentFromIndex, readPieceIndex, segmentFromPieces } from './seek-index.mjs';
 import { pruneDerived } from './keyframes.mjs';
 import { segmentRecords, newReport, recoveryFigures, RECOVERY_VERSION } from './recovery.mjs';
 
@@ -399,6 +399,15 @@ export async function* readRangeBatches(root, source, key, fromUs, toUs, batch =
             yield* segmentFromIndex(seg.file, ix, n, batch, trace?.segment(key, h, seg.name, seg.part));
             continue;
           }
+        } else if (idx.damaged) {
+          // A damaged segment (read piece by piece): its piece index starts the piece reader at its last restart point
+          // before the skip (seek-index.mjs, segmentFromPieces); the same records as reading it from its start.
+          const px = await readPieceIndex(root, iso.slice(0, 10), source, key, seg.name, seg.file, idx.lines);
+          if (px) {
+            const n = skip; skip = 0; progress.skipped += n; progress.indexed = (progress.indexed || 0) + 1; progress.pieces = (progress.pieces || 0) + 1;
+            yield* segmentFromPieces(seg.file, px, n, batch, trace?.segment(key, h, seg.name, seg.part), progress);
+            continue;
+          }
         }
       }
       for await (const lines of readSegmentBatches(seg.file, batch, trace?.segment(key, h, seg.name, seg.part))) {
@@ -481,6 +490,8 @@ export async function* readRange(root, source, key, fromUs, toUs) {
 // files. An index is used only while the file's size and modification time still match it.
 
 export const INDEX_VERSION = 1, QUIET_US = 120e6; // a stretch of ≥ 2 minutes without any message is reported
+/** Stamp on hour indexes written by this code: an "intact" index without it is from older code (hourIndex). */
+export const INTACT_CHECK = 1;
 
 
 /**
@@ -507,7 +518,7 @@ export async function scanHour(file) {
   let { out, report } = await scan(true);
   if (!report.bytes && !(await stat(file).then(() => true, () => false))) return null; // removed since listed
   if (report.damaged) ({ out, report } = await scan(false));
-  return report.recovered || out.unparsable ? { ...out, ...recoveryFigures(report) } : out;
+  return { ...(report.recovered || out.unparsable ? { ...out, ...recoveryFigures(report) } : out), checked: INTACT_CHECK };
 }
 
 /** One line for server.log about a recovered segment (Recorder.recoverTails). */
@@ -528,7 +539,7 @@ function sidecarOf(file) { return /\.ndjson\.gz$/.test(file) ? file.replace(/\.n
 export async function writeHourIndex(file, figures) {
   const side = sidecarOf(file); if (!side) throw Error('not a recording segment: ' + file);
   const st = await retrying(() => stat(file)), temp = side + '.' + randomUUID() + '.tmp';
-  try { await writeFile(temp, JSON.stringify({ version: INDEX_VERSION, size: st.size, mtimeMs: st.mtimeMs, ...figures })); await retrying(() => rename(temp, side)); }
+  try { await writeFile(temp, JSON.stringify({ version: INDEX_VERSION, size: st.size, mtimeMs: st.mtimeMs, ...figures, checked: INTACT_CHECK })); await retrying(() => rename(temp, side)); }
   catch (e) { await unlink(temp).catch(() => {}); throw e; }
 }
 /** The index for one hour file (from its sidecar when still valid, otherwise scanned and saved). Null when the file does not exist. */
@@ -540,17 +551,36 @@ export async function hourIndex(file, { write = true, info = null } = {}) {
   try {
     const idx = JSON.parse(await readFile(side, 'utf8'));
     // A damaged segment's figures depend on the recovery rules: an index from older rules is rebuilt (recovery.mjs).
-    if (idx.version === INDEX_VERSION && idx.size === st.size && idx.mtimeMs === st.mtimeMs && (!(idx.damaged || idx.unparsable) || idx.recovery === RECOVERY_VERSION)) return idx;
+    if (idx.version === INDEX_VERSION && idx.size === st.size && idx.mtimeMs === st.mtimeMs && (!(idx.damaged || idx.unparsable) || idx.recovery === RECOVERY_VERSION)) {
+      if (idx.damaged || idx.unparsable || idx.checked === INTACT_CHECK) return idx;
+      // An "intact" index without the check stamp was written by older code, whose reader missed bytes after a complete
+      // final member. Stale (rescanned once below, then rewritten) when the file ends in a power-loss zero fill (its last
+      // 32 bytes are zero); otherwise it is stamped as checked (docs/LIVE_PROTOCOL.md#recording-recovery).
+      if (!(await zeroTail(file, st.size))) {
+        const stamped = { ...idx, checked: INTACT_CHECK };
+        if (write) await saveIndex(file, side, st, stamped);
+        return stamped;
+      }
+      if (info) info.stale = true;
+    }
   } catch { /* missing or unreadable sidecar: rebuild */ }
   const scanned = await scanHour(file); if (!scanned) return null; // removed since the stat (retention)
   if (info) info.scanned = true;
   const idx = { version: INDEX_VERSION, size: st.size, mtimeMs: st.mtimeMs, ...scanned };
-  if (write) {
-    const after = await stat(file).catch(() => null);
-    if (after && after.size === st.size && after.mtimeMs === st.mtimeMs) { // still the same file: keep the index
-      const temp = side + '.' + randomUUID() + '.tmp';
-      try { await writeFile(temp, JSON.stringify(idx)); await retrying(() => rename(temp, side)); } catch { await unlink(temp).catch(() => {}); } // the index is a cache: rebuilt next time
-    }
-  }
+  if (write) await saveIndex(file, side, st, idx);
   return idx;
+}
+/** Write an hour index while the file is still the one it describes (the index is a cache: on failure, rebuilt next time). */
+async function saveIndex(file, side, st, idx) {
+  const after = await stat(file).catch(() => null);
+  if (!after || after.size !== st.size || after.mtimeMs !== st.mtimeMs) return;
+  const temp = side + '.' + randomUUID() + '.tmp';
+  try { await writeFile(temp, JSON.stringify(idx)); await retrying(() => rename(temp, side)); } catch { await unlink(temp).catch(() => {}); }
+}
+/** True when a file's last 32 bytes (all of it when shorter) are zero bytes: recovery.mjs's power-loss fill. */
+async function zeroTail(file, size) {
+  if (!size) return false;
+  const n = Math.min(32, size), fh = await open(file, 'r');
+  try { const buf = Buffer.alloc(n); const { bytesRead } = await fh.read(buf, 0, n, size - n); return bytesRead === n && buf.every(b => b === 0); }
+  finally { await fh.close().catch(() => {}); }
 }

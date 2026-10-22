@@ -21,9 +21,10 @@ export function ema(values, length) {
  * Session-anchored VWAP of the footprint volume, with standard-deviation bands. A bar that
  * traded but has no footprint (history without a volume profile) leaves the session's VWAP
  * unknown from that bar to the session's end: it is null, never a value computed without that
- * volume. The next session starts complete again.
+ * volume. The next session starts complete again. `skip` (with the bars' `tape`): tape rows to leave out (auction prints
+ * when a setting excludes them, src/core/auctions.mjs) — each is taken back out of its bar's footprint sums.
  */
-export function vwap(bars, sessionOf, bands = [1, 2]) {
+export function vwap(bars, sessionOf, bands = [1, 2], tape = null, skip = null) {
   const mid = [], upper = bands.map(() => []), lower = bands.map(() => []), segment = [];
   let session = NaN, pv = 0, v = 0, p2v = 0, missing = false;
   for (const bar of bars) {
@@ -32,6 +33,7 @@ export function vwap(bars, sessionOf, bands = [1, 2]) {
     segment.push(s);
     if (bar.fpMissing || (bar.volume > 0 && !bar.fp.size)) missing = true; // some of the bar's volume has no price
     for (const [t, r] of bar.fp) { const q = r[0] + r[1] + r[2]; pv += t * q; v += q; p2v += t * t * q; }
+    if (skip && tape && bar.first >= 0 && bar.last >= 0) for (let i = bar.first; i <= bar.last; i++) if (skip.has(i)) { const t = tape.tick[i], q = tape.size[i]; pv -= t * q; v -= q; p2v -= t * t * q; }
     if (!v || missing) { mid.push(null); bands.forEach((_, j) => { upper[j].push(null); lower[j].push(null); }); continue; }
     const m = pv / v, sd = Math.sqrt(Math.max(0, p2v / v - m * m));
     mid.push(m); bands.forEach((b, j) => { upper[j].push(m + b * sd); lower[j].push(m - b * sd); });

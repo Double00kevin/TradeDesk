@@ -16,6 +16,8 @@ import { sourceStatusText, sourceChipText } from '../core/source-status.mjs';
 import { originals, originalName } from './workspace-file';
 import { marketStateOf, stateText, stateTitle, STATE_CLASS } from './market-state';
 import './acceptance-hook'; // read-only final-acceptance hook: does nothing unless the page is opened with ?acceptance=1 (docs/ACCEPTANCE.md)
+import { startStudyModules } from './tool-studies';
+import { openToolManager } from './tools-manage';
 
 applyTheme(activeTheme());
 window.addEventListener('storage', e => { if (e.key?.startsWith('tradedesk.desk.theme')) applyTheme(activeTheme()); });
@@ -54,6 +56,7 @@ conn.on(m => {
     // First run: a live E-mini S&P chart when Rithmic is up, otherwise the clearly labelled simulator.
     const first = m.settings?.instruments?.[0]?.id || (live ? 'rithmic|CME:ESZ6' : 'sim|CME:ESZ6');
     workspace.start(first);
+    startStudyModules(); // study modules installed at runtime (docs/TOOLS.md#studies), followed live
     wsName.textContent = workspace.name + ' ▾';
     if (live && !m.settings?.instruments?.length) void conn.request('resolve', { source: 'rithmic', root: 'ES', exchange: 'CME' }).then((r: any) => { if (r.symbol && r.symbol !== 'ESZ6') ctx.setLinked('green', 'rithmic|' + (r.exchange || 'CME') + ':' + r.symbol); }).catch(() => {});
   }
@@ -108,6 +111,8 @@ function newMenu(anchor: HTMLElement) {
     { label: 'Heatmap chart (liquidity + big trades)', action: () => workspace.open('chart', { preset: 'heatmap' }) },
     { separator: true },
     ...(['dom', 'tape', 'mbo', 'stats', 'watchlist', 'scanner', 'correlation', 'signals', 'gamma', 'alerts', 'backtest', 'composite', 'journal', 'replay', 'sessions'] as const).map(k => ({ label: PANEL_KINDS[k].label, action: () => workspace.open(k, {}) })),
+    { label: PANEL_KINDS.prep.label, action: () => workspace.open('prep', {}) },
+    { label: PANEL_KINDS.review.label, action: () => workspace.open('review', {}) },
     { separator: true },
     { label: PANEL_KINDS.tool.label, action: () => workspace.open('tool', {}) },
     { label: PANEL_KINDS.diagnostics.label, action: () => workspace.open('diagnostics', {}) },
@@ -118,6 +123,7 @@ function optionsMenu(anchor: HTMLElement) {
     { label: 'Connection & recording…', action: () => void connectionDialog(ctx) },
     { label: 'Replay tick data', action: () => workspace.open('replay', {}) },
     { label: 'Skin / theme settings…', action: () => void themeEditor() },
+    { label: 'Manage runtime tools…', hint: 'install, update, roll back', action: () => void openToolManager(document, null) },
     { separator: true },
     { label: 'Reset to default layout', action: () => { if (confirm('Replace the current layout with the default layout?')) workspace.defaultLayout(ctx.defaultSource() + '|CME:ESZ6'); } },
   ]);
@@ -130,6 +136,7 @@ function windowMenu(anchor: HTMLElement) {
     workspace.placement.unresolved
       ? { label: 'Place pop-outs on their monitors (' + workspace.placement.unresolved + ' not where the layout put them)', hint: 'browser permission', action: () => void workspace.placePopouts(true) }
       : { label: 'Allow pop-outs on all monitors', hint: 'browser permission', action: () => void workspace.placePopouts(true) },
+    { label: 'Compact sizing', checked: workspace.compact, hint: 'smaller toolbars and tabs', action: () => workspace.setCompact(!workspace.compact) },
     { label: 'Save workspace', action: () => void saveWorkspace(workspace.name) },
     { label: 'Save workspace as…', action: () => { const n = prompt('Workspace name', workspace.name); if (n) void saveWorkspace(n); } },
     { label: 'Open workspace…', action: () => void openWorkspace() },

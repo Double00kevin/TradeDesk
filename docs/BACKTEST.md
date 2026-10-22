@@ -85,7 +85,7 @@ hits [{ time, timeExchange, sample, entry, exit, ticks, value, mfeTicks, maeTick
 - A costed summary is `{ hits, winRate, avgTicks, medianTicks, totalTicks, avgMfeTicks, avgMaeTicks, profitFactor, units, totalValue, totalFees }` (ticks per unit filled; value and fees in currency).
 - **Export hits (CSV)** keeps its first nine columns and appends `costed_status, costed_reason, costed_filled, costed_entry, costed_exit, costed_net_ticks, costed_value_<CUR>, costed_fees_<CUR>, hypothetical` (the last is always `yes`).
 - A journal importer must keep these records apart from executions and out of P&L (as the existing analysis records are), and should refuse an unknown `format` or a higher `formatVersion`.
-- **Send to journal** still saves the existing analysis record; it now also carries `costs` and `costedResults`, which the current journal store does not keep yet (F16.04 adds them).
+- **Send to journal** saves the analysis record with `costs`, `costedResults`, `tickValue` and, per hit, `costed` (prices in ticks, fill times in UTC µs); the journal keeps and shows them, hypothetical ([JOURNAL](JOURNAL.md#analysis-costed)).
 
 ## Not built / limits
 

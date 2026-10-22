@@ -118,6 +118,19 @@ Scope: every PROJECT step-11 row (F08.06/E08, F08.07/E09/E10/E11, F13.03/E15, F1
 - **Replay.** Each increment is booked at its own data-clock time, so a bar never receives quantity from a later update.
 - **Validation.** Session reset, 1-minute bars. Iceberg A (bid) detected 10:00:05 with 40, grows to 70 at 10:01:10; iceberg B (ask) 10:01:30 with 50; sell stop run 120 at 10:00:40. Expect iceberg cum: 10:00 → +40; 10:01 → 40 + 30 − 50 = 20. Stop cum: 10:00 → −120. A correction at 10:02:05 reducing B to 35 → 10:02 bar +15, cum 35. Pass = exact values and that A's 70 counts once.
 
+<a id="td-synthetic-iceberg"></a>
+### F13.01 / E14 — TD Synthetic Iceberg (new-id replenishment; batch `fix/residuals-hub2`)
+
+- **Purpose.** Flag a price where resting orders are filled out and replaced at once by **new** order ids of a similar size — the pattern a trader-managed ("synthetic") iceberg leaves when each tranche is a new order. Native icebergs (same id refilled, rules v2) stay separate.
+- **Inputs.** MBO adds/deletes with order ids and displayed sizes; passive order id on each trade. Without either: silent (never guessed from price levels).
+- **Calculation** (hub detector, `server/desk/signals.mjs`, rules v3). Settings (Connection → Signal detection): on/off (**default off**), window W = 0.5 s, size ratio 0.5–2, replacements R = 2, minimum filled 2 (the iceberg setting).
+  1. An order is **filled out** when the fills naming it as passive order reach its largest displayed size (data time of that fill).
+  2. A **replacement**: the next order **added** at the same side and price is a new id (not seen filled before), added within W of the fill-out, with size in [0.5, 2] × the filled-out order's displayed size. It joins that order's chain; any other add (late, different size, the same id) ends the wait at that price.
+  3. The signal is emitted (kind iceberg, `basis: 'synthetic'`, side: bid +1 / ask −1) at the add that makes R replacements; its size is every contract filled across the chain so far, growing with later fills of the chain; detail lists the chain's ids.
+- **States.** Confirmed when emitted (C4); grows in place (E19 books each growth once). A correction to a chain print revises it (C6).
+- **Why off by default.** Different traders' orders chain the same way: the simulator's random order flow (seed 7, 10 minutes) produced 658 synthetic chains beside 353 native or unclassified iceberg signals. It is a hypothesis to inspect, labelled "synthetic (hypothesis)" in the MBO panel, never "native".
+- **Validation.** Bid 5000: order A displays 10; prints naming A as passive 6 + 4 at 0.10 s → filled out. Order B (new id) added at 0.25 s with 10 → replacement 1. B filled 10 at 1.00 s; C added at 1.30 s with 10 → replacement 2 → signal at 1.30 s, size 20, side +1, orders A → B → C. C filled 7 at 2.00 s → size 27. Fail cases: C added at 1.70 s (0.70 s > W) or with 40 (> 2 × 10), or B re-using A's id: no synthetic signal.
+
 <a id="td-liquidity-regime"></a>
 ### E20 — TD Liquidity Tracker and TD Regime (two named outputs; also the F12.04 regime)
 
@@ -341,7 +354,7 @@ Where a running batch (`feat/studies-step5`, `feat/journal-step9a`) has already 
 | Item | TradeDesk default |
 |---|---|
 | **F08.04 VWAP weighting and variance** | Keep the built rules: every traded contract once at its trade price, cancels excluded, corrections at corrected values; σ = volume-weighted **population** deviation √(Σq·p²/Σq − VWAP²). History bars contribute their per-price rows when present, else the window is unknown. Weekly anchor = first session of the trading week (trading dates Monday–Friday); monthly = first session of the trading date's calendar month. |
-| **F08.05 magnitude bands and "Order" input** | Size ranges stay execution-size filters. The other reading is offered as a **display option** "colour classic delta by magnitude band" (bar coloured by which [min, max) band its \|delta\| falls in; no new arithmetic). **Order input** = net passive-liquidity change per bar: (bid quantity added − bid quantity pulled) − (ask added − ask pulled), fills excluded via passive order ids (MBO); MBP fallback: level-size changes minus traded volume, labelled approximate; size ranges apply to the order size. |
+| **F08.05 magnitude bands and "Order" input** | (Order unit built in `fix/residuals-hub2` from the per-order feed: [LIVE_PROTOCOL](LIVE_PROTOCOL.md#order-events).) Size ranges stay execution-size filters. The other reading is offered as a **display option** "colour classic delta by magnitude band" (bar coloured by which [min, max) band its \|delta\| falls in; no new arithmetic). **Order input** = net passive-liquidity change per bar: (bid quantity added − bid quantity pulled) − (ask added − ask pulled), fills excluded via passive order ids (MBO); MBP fallback: level-size changes minus traded volume, labelled approximate; size ranges apply to the order size. |
 | **Inverse Cyber Cycle two-line** | Two instances of the built single-line calculation: Cycle A α = 2/(10 + 1), Cycle B α = 2/(28 + 1) (lengths settable), each 100·tanh(cycle); marker where A crosses B. Pass: a line with α 0.07 equals the built `icycle` bar for bar; the cross is at the bar where sign(A − B) changes. |
 | **F12.04 market regime** | The [TD Regime](#td-liquidity-regime) model (E20), shown beside the heatmap; book-update speed stays distinct from execution speed. |
 | <a id="f10-05"></a>**F10.05 clock and grouping** | Speeds use source time; late prints count at their bar coordinate; a cancel removes a print's count once, a correction leaves counts unchanged. An aggressive order = prints sharing the aggressor order id when supplied, otherwise the same source time and side (equal on CME, where one order's fills share one exchange time). Times displayed in exchange time by default (tape setting). Display under load: never drop prints from data; the tape view may coalesce redraws, and states it ("display behind by n prints"). |
@@ -566,3 +579,98 @@ Written by Claude under Kevin's October 21 delegation; TradeDesk's own, no vendo
 - **Recording gap for bar studies.** The market's 2 s heat columns more than 5 s apart ("no samples") inside one trading session; the bar after (or holding) the gap is flagged. TD Effort's window, FVG's three bars, the Gap Detector's bar pair, Shift Candle's run and a Divergence swing pair are not computed across a flagged bar (they restart after it). Rules / offline (no heat columns): no gap known (unchanged).
 - **Deep Delta divergence.** Indicator option "Deep Delta": the session-cumulative delta of prints of at least ddMin contracts (default 20; core/deepdelta.mjs, one size range); null from a bar without trade sizes or sides to the session's end. Validation: buy 25 / sell 3 then sell 30 / buy 5 → +25, −5.
 - **Validation (gap).** Columns missing 09:01:30–09:02:00 (30 s): bar 09:02 flagged; a 4 s hole is not a gap; the FVG over bars 09:00–09:02 is not formed.
+
+<a id="residuals-platform2"></a>
+## Residual register definitions — batch `feat/residuals-platform2`
+
+**Written October 22, 2026 (Claude, delegated by Kevin on October 21).** TradeDesk's own definitions for the register rows whose controls remained; a familiar name is a comparison reference only. Code: `src/core/registerstudies.mjs` (`REGISTER_STUDIES_VERSION` 1), chart study types `lib:<id>` (Studies dialog). Conventions C1–C10 apply: prices in ticks (shown × tick size), causal (the value at bar i uses bars ≤ i only), unknown is null, the newest bar is forming. Shared rules:
+
+- **R1 Session profile.** A session's per-price volume from its bars' price rows (every side, unknown included). Bars without price rows are left out and counted.
+- **R2 Value area.** Start at the POC; repeatedly compare the volume of the next two rows above with the next two rows below and add the larger pair (a tie adds the upper pair; at an edge, the remaining side, one row when only one remains) until the area holds ≥ VA % (default 70 %) of the total. VAH / VAL are its top and bottom rows.
+- **R3 POC tie.** Equal largest rows: `low` the lowest (default, the profile levels' rule), `high` the highest, `center` the one nearest the profile's midpoint (then the lower); bar POCs also offer `close`, nearest the bar's close (then the lower).
+- **R4 Nodes.** Rows smoothed ±s (mean of the rows present; default s = 0). A peak is a row larger than both neighbours (an edge row: than its one neighbour). **HVN** = the largest peak other than the POC with volume ≥ minPct % of the POC's (default 10). **LVN** = the smallest row strictly between the POC and the HVN (ties: nearest the POC). No HVN → no LVN.
+- **R5 Touched.** A level is touched by the first later bar whose low ≤ level ≤ high.
+- **R6 Revisited zone.** A zone made at bar i is revisited by the first later bar whose range overlaps it; it then stays drawn faded ("filled") or is hidden (setting).
+
+<a id="important-levels"></a>
+### Important Levels — `lib:tdimportant`
+- **Purpose.** One study holding the session reference levels marked every day, each independently on/off and styled (Output styles).
+- **Inputs.** Bars with their sessions, price rows (profile levels), the exchange session table (RTH open).
+- **Calculation (each bar of session S).** *Prior*: the previous completed session's high, low, close (PDH / PDL / PDC) and its POC (R3 low), VAH, VAL (R2). *Open*: S's first traded price. *Current*: S's high / low so far. *Overnight*: high / low of S's bars before the RTH open. *Custom*: a typed price list (`5012.25; 5000 Big figure`). Option *until touched* (R5, from S's first bar): a prior or overnight level is drawn through the bar that touched it and ends after it.
+- **States.** Prior, open and custom: confirmed from S's first bar. Current: provisional. Overnight: provisional before the RTH open, confirmed from it.
+- **Drawn.** Step lines per session with right-edge labels; custom levels as labelled lines.
+- **Validation.** S1 bars (o12 h20 l10 c15), (o15 h25 l14 c22); S2 bars (o21 h24 l18 c22), (o23 h30 l23 c29), (o28 h28 l26 c27). On S2: PDH 25, PDL 10, PDC 22, open 21; current high 24, 30, 30, low 18. Until touched: PDH 25 on S2 bars 0 and 1 (bar 1, 23–30, touches it), null on bar 2; PDL 10 stays. Overnight (CME, RTH 08:30 CT): a 17:00 CT bar h30 l20, then an 08:30 CT bar h35 l25 → ONH 30, ONL 20 on both.
+
+<a id="absolute-levels"></a>
+### Absolute Levels — `lib:tdabsolute`
+- **Purpose.** Levels at fixed absolute prices, independent of sessions: a round-number grid, typed prices and the loaded extremes.
+- **Calculation.** Grid step G in price units (0 = auto: 100 ticks); levels at every multiple of G, *major* when the multiple's index is divisible by M (default 4). At bar i: `below` = the largest grid level ≤ close[i], `above` = the next one up. Drawn grid: N levels each side (default 5): below − (N−1)·G … below and above … above + (N−1)·G, around the newest close. *Custom*: typed absolute prices. *Loaded extremes*: highest high / lowest low of the bars so far.
+- **States.** Grid and custom levels are confirmed (they depend on no data); extremes are provisional (they may be exceeded).
+- **Validation.** Tick 0.25, G 25 (100 ticks), close 5007.50 (20030) → below 5000 (20000; major, 200 ÷ 4), above 5025 (20100); N 2 → 19900, 20000, 20100, 20200. Close exactly 5000 → below 5000, above 5025. Custom "5012.25" → 20049.
+
+<a id="delta-pct-highlight"></a>
+### Delta % Highlight — `lib:tddeltapct`
+- **Calculation.** Per bar Δ% = (buy − sell) ÷ volume × 100 (no-side volume in the denominator, as Bar statistics); null without sides. Highlighted when |Δ%| ≥ T (default 25), volume ≥ V (default 0) and the side filter (both / buy / sell) passes.
+- **Drawn.** Δ% histogram in a lower pane; highlighted bars marked on the price pane (▲ under the low for buying, ▼ over the high for selling) with the value; the forming bar hollow.
+- **Validation.** Volume 200, buy 130, sell 70 → +30 %: highlighted at T 25 ("+30%"), not at T 35, not with V 250, not with side "sell"; unknown sides → null, no mark.
+
+<a id="ratio-highlight"></a>
+### Ratio Highlight — `lib:tdratio`
+- **Calculation.** From the bar's price rows: top ratio = ask volume at the high ÷ ask volume one tick below; bottom ratio = bid volume at the low ÷ bid volume one tick above. Null when the denominator is < V (default 1) or the bar has no sides / rows. Highlight *thin* when ratio ≤ W (default 0.3) and *heavy* when ratio ≥ H (default 3); 0 switches either off. Distinct from imbalances (diagonal within a bar) and from Unfinished Auction (both sides at the extreme).
+- **Drawn.** Both ratios in a lower pane; marks at the high / low labelled "thin 0.20" / "heavy 3.50".
+- **Validation.** Rows bid/ask 100 30/5, 101 60/20, 103 10/40, 104 2/8; low 100, high 104 → bottom 30 ÷ 60 = 0.5 (no mark); top 8 ÷ 40 = 0.2 → thin high. V 50 → top null (denominator 40).
+
+<a id="bar-poc"></a>
+### Bar POC — `lib:tdbarpoc`
+- **Calculation.** Each bar's POC from its price rows by basis: volume (all sides), bid, ask, or delta (largest |ask − bid|); ties by R3 (low / high / close). Option *naked*: a bar POC not traded by a later bar (R5) extends right until traded; at most K newest (default 20).
+- **Drawn.** The POC series as a line (hide it in Output styles), optional marks at each POC, naked lines (faded once traded).
+- **Validation.** Rows 100 10/20 (30), 101 25/5 (30), 102 3/4 (7), close 102: volume tie → low 100, high 101, close 101; bid → 101; ask → 100; delta → 101 (|5 − 25| = 20). Naked (tie high): POC 101 at bar 0; bar 1 103–106 → open; bar 2 low 101 → traded at bar 2.
+
+<a id="delta-cvd-variants"></a>
+### Delta Bar / CVD variants — `lib:tdcvd`
+- **Calculation.** Mode *delta*: per bar buy − sell; high / low = the intrabar maximum / minimum running delta (tape-built bars). Mode *cvd*: cumulative from the reset; open = previous close, close = open + delta, high = open + max(0, intrabar max), low = open + min(0, intrabar min) (the CVD candles' rule). Reset: chart session reset, session, none, or trading week. After a bar without sides the cumulative value is unknown until the next reset (C2). Style: histogram, line, or band (close plus high and low lines).
+- **Validation.** Deltas +50, −20, +30 (session 1), +10 (session 2): session reset → 50, 30, 60, 10; none → 50, 30, 60, 70; delta → 50, −20, 30, 10. Intrabar max 60 and min −5 at CVD open 0 → high 60, low −5.
+
+<a id="imbalance-tracker"></a>
+### Imbalance Tracker — `lib:tdimbtrack`
+- **Calculation.** Stacked imbalances of each bar by the footprint's rule (ratio, default 3; minimum volume, default 5; stacked rows, default 3; diagonal or horizontal; zero policy). Filters: side (both / buy / sell). A zone extends right until revisited (R6); optionally ends at the next session, or expires after A bars (0 = never); at most K newest (default 50); revisited zones faded or hidden.
+- **Validation.** Rows bid/ask 100 10/0, 101 10/40, 102 10/40, 103 5/40 → buy imbalances 101, 102, 103 (40 ≥ 3 × 10) → zone 101–103; side "sell" → none; bar 1 110–115 → open; bar 2 low 102 → revisited at bar 2; A 1 → expired at bar 1 instead.
+
+<a id="unfinished-auction"></a>
+### Unfinished Auction — `lib:tdunfinished`
+- **Calculation.** A bar's high (low) is unfinished when bid and ask both traded at it, each ≥ V (default 1). It stays open until a later bar trades beyond it (above a high, below a low); optionally ends at the next session or after A bars; side filter (both / highs / lows); repaired ones faded or hidden; at most K newest.
+- **Validation.** High 105 with bid/ask 3/2 → unfinished at V 1, not at V 3; next bar high 106 → repaired at bar 1; low 100 with ask 0 → finished.
+
+<a id="market-statistics"></a>
+### Market Statistics — `lib:tdmstats`
+- **Calculation.** Cumulative from the reset (chart session reset, session, none, or the last N bars): volume, delta, Δ%, buy ÷ sell, volume per minute and trades per minute over the elapsed source time (the first bar's start → this bar's last print), average trade size. Quality outputs: unknown-side share of volume (%) and bars without price rows. `value` is the chosen statistic; quality is always reported. A bar without sides makes delta, Δ% and buy ÷ sell unknown until the next reset.
+- **Validation.** Bar 0: start 0, last print 30 s, volume 100 (buy 60, sell 30, 10 unknown), 20 trades; bar 1: start 60 s, last print 120 s, volume 50 (buy 10, sell 40), 10 trades. Bar 0: 100 ÷ 0.5 min = 200/min, delta 30, Δ% 30, buy/sell 2, unknown 10 %. Bar 1: 150 ÷ 2 = 75/min, delta 0, Δ% 0, buy/sell 1, unknown 6.667 %, average trade 5.
+
+<a id="on-candle-stats"></a>
+### On Candle Stats — `lib:tdcandlestats`
+- **Calculation.** Up to three per-bar statistics (volume, delta, Δ%, trades, buy, sell, duration s) written next to each bar, above the high or below the low; bars with volume < V skipped; every Nth bar (default 1, counted from the first bar). Numbers ≥ 1,000 shown in k with one decimal; delta and Δ% signed; unknown "—".
+- **Validation.** Volume 1,234, delta +60 → "V 1.2k · Δ +60"; Δ% → "Δ% +4.9".
+
+<a id="overlay-chart"></a>
+### Overlay Chart — `lib:tdoverlay`
+- **Calculation.** A higher period P (minutes, counted from the session open) of the same instrument: at each bar its period's open, high, low and close so far (provisional until the period ends) and midpoint; plus the previous completed period's high and low. Scope: only the newest N sessions drawn (0 = all; display only).
+- **Validation.** P 2, one-minute bars (o10 h12 l9 c11), (o11 h14 l10 c13), (o13 h13 l8 c9), (o9 h15 l9 c14): period A high 12, 14, low 9; period B open 13, high 13, 15, low 8, close 9, 14, previous high 14, previous low 9.
+
+<a id="annotations-overlay"></a>
+### Annotations Overlay — `lib:tdnotes`
+- **Calculation.** Its own list of notes "YYYY-MM-DD HH:MM | price | text" (exchange time; ";" between notes), each placed at the bar its time falls in (the last bar starting at or before it) and shown from that bar once its last print has reached the note's time, else from the next bar (a note ahead of the data is not shown yet); scope all or the newest session (drawing only); notes before the loaded bars are counted, not drawn. Independent of the chart's drawings. Copy / import: the list is the study's setting — "Save these settings" puts it in the indicator library, from which any chart adds it.
+- **Validation.** CME, "2026-10-12 08:30 | 5012.25 | Open drive" → 13:30Z (CDT), placed at the bar starting 13:30Z, tick 20049 at 0.25; a note on 2026-10-01 with bars from 2026-10-12 → outside 1.
+
+<a id="text-on-chart"></a>
+### Text on Chart — `lib:tdtext`
+- **Calculation.** One text pinned to a price (0 = the newest close) at the newest bar or the newest session's first bar, optionally with a line to the right edge. A separate study, so each text has its own settings, name and visibility.
+- **Validation.** "Watch 5000" at 5000 (tick 20000), newest bar index 4 → label at (4, 20000); price 0 with close 20010 → (4, 20010).
+
+<a id="profile-values"></a>
+### E05 Profile Values — `lib:tdprofvals`
+- **Calculation.** The R1 profile of the current session (developing at each bar) or the prior completed session (constant through the session): POC (R3 tie rule), VAH / VAL (R2), HVN / LVN (R4), profile high / low and midpoint — each output independently on/off and styled.
+- **Validation.** Rows 100:10, 101:30, 102:50, 103:20, 104:40, 105:5 (155) → POC 102; VA 70 % (108.5): above pair 103 + 104 = 60 > below 101 + 100 = 40 → 102–104 holds 110 → VAH 104, VAL 102; HVN 104 (40 ≥ 10 % of 50), LVN 103; high 105, low 100, mid 102.5.
+
+<a id="study-units"></a>
+### F08.03 settings and units of the conventional register
+Every conventional study's settings are named in words with their unit (bars, ticks, price units, × ATR, %, on/off), and the Studies dialog lists each output's unit for the chosen input (price, price difference, contracts, count, unit-free), from `outputUnit` (docs/STUDIES.md#units); nothing is recomputed and saved settings keep their keys. Validation: RSI → "RSI — unit-free"; ATR → "ATR — price difference"; SMA (`ma`) of volume → "Average — contracts"; Bollinger `length` → "Length (bars)".

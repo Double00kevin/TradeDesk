@@ -14,25 +14,26 @@ import { Market, MERGE_PIECES_FROM, priceGrid } from './market.mjs';
 import { captureSnapshot, largeSnapshot } from './snapshot-text.mjs';
 import { fairTurn } from './turns.mjs';
 import { BridgeProcess } from './bridge.mjs';
-import { Simulator } from './simulator.mjs';
+import { AdapterRegistry, simAdapter } from './adapters.mjs';
 import { Recorder, ReadTrace, verifyReadIdentity, rangeCoverage, hourIndex } from './recorder.mjs';
 import { toPortable, fromPortable } from './checkpoint.mjs';
 import { ReplaySession, checkSpeed, checkStep, GRID_MS } from './replay.mjs';
-import { SIGNAL_DEFAULTS } from './signals.mjs';
+import { normaliseSignalSettings, signalOptions } from './signal-settings.mjs';
 import { keyframeContext, marketSettings, writeKeyframe, keyframeTimes, readKeyframe, removeKeyframe, identityFor, joinIdentities, enforceDerivedBudget } from './keyframes.mjs';
-import { derivedRoot, readSeekIndex, writeSeekIndex } from './seek-index.mjs';
+import { derivedRoot, readSeekIndex, writeSeekIndex, readPieceIndex, writePieceIndex } from './seek-index.mjs';
 import { RECOVERY_VERSION } from './recovery.mjs';
 import { judge, seekKind, missLine, memoryReport, HEAP_BUDGET_BYTES, HEAP_PRESSURE } from './replay-budgets.mjs';
 import { AlertEngine } from './alerts.mjs';
 import { PatternStore } from './patterns.mjs';
-import { GexService } from './gex.mjs';
+import { GexService, CAPTURE_TICK_MS } from './gex.mjs';
 import { SchwabSource } from './schwab.mjs';
 import { WindowsCredStore } from './credstore.mjs';
-import { sessionStart } from '../../src/core/session.mjs';
+import { sessionStart, sessionKey } from '../../src/core/session.mjs';
 import { journalRequest } from './journal-store.mjs';
 import { splitKey, decimalsFor } from '../../src/core/instrument.mjs';
 import { sourceAlertText, stopCauseText } from '../../src/core/source-status.mjs';
 import { StallWatch } from './stall-watch.mjs';
+import { OrderFeed } from './order-feed.mjs';
 import { calendarIdentity, calendarText, serverCalendar } from './exchange-calendar.mjs';
 
 export const FLUSH_MS = 50, HEAT_MS = 250, STATUS_MS = 1000;
@@ -117,16 +118,19 @@ export const CORRECTION_SUPPORT = {
 };
 
 export class DeskService {
-  constructor({ runtime, bridgeExe, bridgeConfig, simulatorOptions = {}, bridgeOptions = {}, schwabOptions = {} }) {
+  constructor({ runtime, bridgeExe, bridgeConfig, simulatorOptions = {}, bridgeOptions = {}, schwabOptions = {}, adapters = [] }) {
     this.runtime = runtime;
     this.settingsPath = join(runtime, 'desk', 'settings.json');
     this.settings = structuredClone(DEFAULT_SETTINGS);
     this.sources = new Map();
     this.sources.set('rithmic', new BridgeProcess({ exe: bridgeExe, configPath: bridgeConfig, ...bridgeOptions }));
-    this.sources.set('sim', new Simulator(simulatorOptions));
+    this.sources.set('sim', simAdapter.create(simulatorOptions)); // the reference adapter (docs/ADAPTERS.md): the same Simulator as before
     this.sources.set('schwab', new SchwabSource({ store: new WindowsCredStore(join(runtime, 'desk', 'bin', 'TradeDesk.CredStore.exe')), fetch: globalThis.fetch, WebSocketImpl: globalThis.WebSocket, ...schwabOptions }));
     this.sourceStatus = { rithmic: { state: 'stopped', reason: 'not-started', detail: null }, sim: { state: 'stopped', reason: 'not-started', detail: null }, schwab: { state: 'stopped', reason: 'not-started', detail: null } };
-    this.markets = new Map(); this.watchers = new Map(); this.clients = new Set();
+    // Further instrument sources (docs/ADAPTERS.md#register): each registered adapter is one more source beside the built-in three.
+    this.adapters = new AdapterRegistry();
+    for (const a of adapters) { this.adapters.register(a); this.sources.set(a.id, a.create(a.options || {})); this.sourceStatus[a.id] = { state: 'stopped', reason: 'not-started', detail: null, ...this.adapters.describe(a.id) }; }
+    this.markets = new Map(); this.watchers = new Map(); this.clients = new Set(); this.orderSubs = new Map(); // orderSubs: market id → windows subscribed to its order feed
     this.requests = new Map(); this.nextRequest = 1;
     this.subRequests = new Map(); // `${source}:${request id}` → market id of a 'sub' command awaiting its ACK
     this.replays = new Map(); this.nextReplay = 1; this.reopening = new Map();
@@ -144,7 +148,7 @@ export class DeskService {
     this.alerts = new AlertEngine(runtime, {
       patterns: this.patterns,
       // Option series for study alerts on option panes (pattern step 7b's hook).
-      optionSeries: id => this.gex.results.get(id)?.series ?? null,
+      optionSeries: id => this.gex.seriesOf(id),
       // Replay alerts fire only during paced playback; every seek, step or rebuild moves the epoch (docs/STUDIES.md#alert-conditions).
       replayGate: id => { for (const r of this.replays.values()) if (r.ids.includes(id)) return { playing: r.session?.state === 'playing' && !r.alertBusy, epoch: r.alertEpoch || 0 }; return null; },
       onFire: event => this.broadcast({ t: 'alert', event }),
@@ -170,6 +174,8 @@ export class DeskService {
     this.timers.push(setInterval(() => { this.sampleHeat(); this.alerts.evaluate(this.markets); }, HEAT_MS));
     this.timers.push(setInterval(() => this.broadcastStatus(), STATUS_MS));
     this.timers.push(setInterval(() => { void this.gex.tick(); }, 2000));
+    // Option-chain captures continue without a gamma view (docs/OPTIONS.md §9 capture schedule; ≤ 1 chain a minute per symbol).
+    this.timers.push(setInterval(() => { void this.gex.captureTick().catch(() => {}); }, CAPTURE_TICK_MS));
     this.timers.push(setInterval(() => { void this.recorder.flush(); }, 5000));
     this.timers.push(setInterval(() => { void this.recorder.prune().catch(() => {}); }, 3600e3));
     void this.recorder.prune().catch(() => {});
@@ -276,7 +282,7 @@ export class DeskService {
         return;
       }
       const pending = this.requests.get(name + ':' + line[1]);
-      if (pending && line[3] === false) { this.requests.delete(name + ':' + line[1]); pending.reject(Error(line[4] || 'refused')); }
+      if (pending && line[3] === false) { clearTimeout(pending.timer); this.requests.delete(name + ':' + line[1]); pending.reject(Error(line[4] || 'refused')); } // its timeout no longer applies
       return;
     }
     if (type === 'AGG') { this.sourceStatus[name].aggregated = line[1] === 0; return; }
@@ -446,9 +452,9 @@ export class DeskService {
     let market = this.markets.get(id);
     if (!market) {
       const [source, key] = id.split('|');
-      market = new Market(key, { depth: options.depth !== false, mbo: options.mbo !== false, includeConditionTrades: this.settings.includeConditionTrades, heatHalfWindow: this.settings.heatHalfWindow });
+      market = new Market(key, { depth: options.depth !== false, mbo: options.mbo !== false, includeConditionTrades: this.settings.includeConditionTrades, heatHalfWindow: this.settings.heatHalfWindow, signals: signalOptions(this.settings.signals) });
       market.source = source; market.id = id; market.correctionSupport = CORRECTION_SUPPORT[source] || 'not supplied';
-      market.sessionStart = sessionStart(market.inst.exchange) * 1000;
+      market.sessionStart = sessionStart(sessionKey(market.inst.exchange, market.inst.root || market.inst.symbol)) * 1000; // grains / YM: their own session group
       this.markets.set(id, market);
     }
     return market;
@@ -509,10 +515,10 @@ export class DeskService {
     this.mergeLive(name, market, id, 'abandoned');
   }
   async addInstrument(id, options = {}) {
-    if (!/^(rithmic|sim|schwab)\|[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(id)) throw Error('Invalid instrument id');
+    if (!/^[a-z][a-z0-9-]{1,31}\|[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(id) || id.startsWith('replay-') || !this.sources.has(id.split('|')[0])) throw Error('Invalid instrument id'); // any registered source (docs/ADAPTERS.md)
     if (!this.settings.instruments.some(e => e.id === id)) { this.settings.instruments.push({ id, depth: options.depth !== false, mbo: options.mbo !== false }); await this.saveSettings(); }
     const name = id.split('|')[0], status = this.sourceStatus[name];
-    if (name === 'sim' && status.state !== 'connected') await this.connect('sim');
+    if (this.adapters.get(name)?.connectOnWatch && status.state !== 'connected') await this.connect(name); // the simulator, and adapters that ask for it
     const state = this.sourceStatus[name].state;
     if (state === 'connected' || state === 'degraded') await this.subscribe(id, options);
     else { // subscribed when the source connects (sourceState); the market says so meanwhile
@@ -536,11 +542,11 @@ export class DeskService {
     const client = { ws, watching: new Set(), stale: new Set(), send: value => ws.send(JSON.stringify(value)) };
     this.clients.add(client);
     ws.onmessage = text => { void this.clientMessage(client, text); };
-    ws.onclose = () => { this.clients.delete(client); for (const id of client.watching) this.watchers.get(id)?.delete(client); this.gex.dropClient(client); };
+    ws.onclose = () => { this.clients.delete(client); for (const id of client.watching) this.watchers.get(id)?.delete(client); for (const id of client.orders || []) this.orderUnwatch(client, id); this.gex.dropClient(client); };
     client.send({ t: 'hello', version: 2, platform: process.platform, status: this.status(), settings: this.publicSettings(), alerts: { rules: this.alerts.rules, log: this.alerts.log.slice(-50) } });
     return client;
   }
-  publicSettings() { return { instruments: this.settings.instruments, recorder: this.settings.recorder, autoConnect: this.settings.autoConnect, includeConditionTrades: this.settings.includeConditionTrades, schwab: this.settings.schwab }; }
+  publicSettings() { return { instruments: this.settings.instruments, recorder: this.settings.recorder, autoConnect: this.settings.autoConnect, includeConditionTrades: this.settings.includeConditionTrades, schwab: this.settings.schwab, signals: this.settings.signals || {} }; }
   async clientMessage(client, text) {
     let m; try { m = JSON.parse(text); } catch { return; }
     const reply = (value) => client.send({ t: 'reply', rid: m.rid, ...value });
@@ -557,6 +563,16 @@ export class DeskService {
           return reply({ ok: true });
         }
         case 'unwatch': client.watching.delete(m.id); this.watchers.get(m.id)?.delete(client); return reply({ ok: true });
+        // Per-order MBO events (hub2 item 1; server/desk/order-feed.mjs): subscribe-on-demand, a bounded window then rows.
+        case 'orders-watch': {
+          const market = this.markets.get(m.id); if (!market) throw Error('Unknown market');
+          (client.orders ??= new Set()).add(m.id);
+          let set = this.orderSubs.get(m.id); if (!set) this.orderSubs.set(m.id, set = new Set()); set.add(client);
+          const feed = this.orderFeedFor(market);
+          client.send({ t: 'orders', id: m.id, reset: true, ...feed.snapshot() });
+          return reply({ ok: true });
+        }
+        case 'orders-unwatch': this.orderUnwatch(client, m.id); return reply({ ok: true });
         case 'remove': await this.removeInstrument(m.id); return reply({ ok: true });
         case 'connect': await this.connect(m.source); return reply({ ok: true });
         case 'disconnect': await this.disconnect(m.source); return reply({ ok: true });
@@ -585,7 +601,7 @@ export class DeskService {
               .catch(e => { throw Error('History for replay: ' + e.message); });
             return reply({ ok: true, rows: clampReplayBars(rows, replay.session.firstUs) });
           }
-          const rows = await this.request(['sim', 'rithmic', 'schwab'].includes(source) ? source : exchange === 'US' ? 'schwab' : 'rithmic', { op: 'bars', ex: exchange, sym: symbol, type: m.type, period: m.period || 1, start: m.start || 0, end: m.end || 0, startDate: m.startDate, endDate: m.endDate, profile: Boolean(m.profile), range: m.range }, 300000);
+          const rows = await this.request(this.sources.has(source) ? source : exchange === 'US' ? 'schwab' : 'rithmic', { op: 'bars', ex: exchange, sym: symbol, type: m.type, period: m.period || 1, start: m.start || 0, end: m.end || 0, startDate: m.startDate, endDate: m.endDate, profile: Boolean(m.profile), range: m.range }, 300000);
           return reply({ ok: true, rows });
         }
         case 'level': {
@@ -598,6 +614,11 @@ export class DeskService {
           const patch = m.patch || {};
           if (typeof patch.autoConnect === 'boolean') this.settings.autoConnect = patch.autoConnect;
           if (typeof patch.includeConditionTrades === 'boolean') this.settings.includeConditionTrades = patch.includeConditionTrades;
+          if (patch.signals && typeof patch.signals === 'object') { // detection parameters (hub2 item 4): live markets from now on; replays opened later
+            this.settings.signals = normaliseSignalSettings(patch.signals, this.settings.signals || {});
+            const o = signalOptions(this.settings.signals);
+            for (const m of this.markets.values()) if (!m.replayClock) m.signals.o = { ...o };
+          }
           if (patch.schwab && typeof patch.schwab.enabled === 'boolean') {
             const cur = this.settings.schwab ||= { enabled: true };
             if (patch.schwab.enabled !== cur.enabled) { cur.enabled = patch.schwab.enabled; if (cur.enabled) void this.connect('schwab'); else void this.disconnect('schwab'); }
@@ -646,6 +667,11 @@ export class DeskService {
           if (typeof m.id !== 'string' || !this.markets.has(m.id)) throw Error('Unknown market');
           const at = m.at == null ? null : Number(m.at); if (at != null && !(Number.isFinite(at) && at > 0)) throw Error('Invalid time');
           return reply({ ok: true, ...(await this.gex.chainFor(m.id, at)) });
+        }
+        case 'gex-series': { // option series from stored captures for a range (past days; a replay capped at its clock) — docs/OPTIONS.md §15
+          if (typeof m.id !== 'string' || !this.markets.has(m.id)) throw Error('Unknown market');
+          const num = v => v == null ? null : Number.isFinite(Number(v)) ? Number(v) : null;
+          return reply({ ok: true, ...(await this.gex.seriesFor(m.id, { from: num(m.from), until: num(m.until) })) });
         }
         case 'gex-heatmap': { // E28 TD GEX Heatmap from TradeDesk's own chain captures (server/desk/gex.mjs heatmapFor)
           if (typeof m.id !== 'string' || !this.markets.has(m.id)) throw Error('Unknown market');
@@ -713,10 +739,34 @@ export class DeskService {
     return job;
   }
   snapshotsPending() { return this.snapshotJobs.size; }
+  /** The market's order feed, started when its first subscriber asks (coverage from then). */
+  orderFeedFor(market) { return market.orderFeed ??= new OrderFeed(market); }
+  orderUnwatch(client, id) {
+    client.orders?.delete(id); const set = this.orderSubs.get(id); if (!set) return;
+    set.delete(client); if (!set.size) { this.orderSubs.delete(id); const m = this.markets.get(id); if (m) m.orderFeed = null; }
+  }
+  /** Send each subscribed window its market's final order rows; a new market object (replay seek) or a rebuild sends a fresh window. */
+  flushOrders() {
+    for (const [id, set] of this.orderSubs) {
+      const market = this.markets.get(id);
+      if (!market) { for (const c of set) { c.orders?.delete(id); c.send({ t: 'orders', id, gone: true }); } this.orderSubs.delete(id); continue; }
+      let feed = market.orderFeed, reset = false;
+      if (!feed) { feed = this.orderFeedFor(market); reset = true; } // a market rebuilt by a replay seek / restore: coverage restarts here
+      if (!market.replayClock) feed.advance(Date.now() * 1000 - 1e6); // live: a quiet market's rows become final by the wall clock (replay: only by its data)
+      const rows = feed.drain();
+      if (reset || feed.needSnapshot) { feed.needSnapshot = false; const snap = { t: 'orders', id, reset: true, ...feed.snapshot() }; for (const c of set) c.send(snap); continue; }
+      const fresh = new Set();
+      for (const c of set) if (c.orderStale && c.ws.bufferedAmount <= MAX_CLIENT_BACKLOG) { c.orderStale = false; c.send({ t: 'orders', id, reset: true, ...feed.snapshot() }); fresh.add(c); } // the snapshot holds the rows just drained
+      if (!rows.length) continue;
+      const text = JSON.stringify({ t: 'orders', id, rows, through: feed.through() });
+      for (const c of set) if (fresh.has(c)) continue; else if (c.ws.bufferedAmount <= MAX_CLIENT_BACKLOG) c.ws.send(text); else c.orderStale = true;
+    }
+  }
   resnapshot(market) {
     for (const c of this.watchers.get(market.id) || []) c.stale.add(market.id);
   }
   flush() {
+    if (this.orderSubs.size) this.flushOrders();
     for (const market of this.markets.values()) {
       const watchers = this.watchers.get(market.id);
       const payload = market.flush();
@@ -759,13 +809,13 @@ export class DeskService {
   async openReplay({ day, fromUs, toUs, source = 'rithmic', key, keys, speed = 1, position, checkpoint, replaces, replaced = [] }) {
     keys = keys?.length ? keys : [key];
     if (this.stopping) throw Error('The desk is stopping');
-    if (!/^(rithmic|sim|schwab)$/.test(source) || !Array.isArray(keys) || keys.length > 12 || !keys.every(k => /^[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(String(k))) || new Set(keys).size !== keys.length) throw Error('Invalid replay request');
+    if (!(/^(rithmic|sim|schwab)$/.test(source) || (this.adapters.has(source) && this.sources.has(source))) || !Array.isArray(keys) || keys.length > 12 || !keys.every(k => /^[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(String(k))) || new Set(keys).size !== keys.length) throw Error('Invalid replay request');
     if (day != null) { if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw Error('Invalid replay day'); fromUs = Date.parse(day + 'T00:00:00Z') * 1000; toUs = fromUs + 86400e6 - 1; }
     fromUs = Number(fromUs); toUs = Number(toUs); speed = checkSpeed(speed);
     if (!(fromUs > 0 && toUs > fromUs && toUs - fromUs <= 7 * 86400e6)) throw Error('Replay range must be 1 µs to 7 days');
     const started = performance.now();
     const { n, saveError: listError } = await this.allocateReplayGroup(), group = 'replay-' + n;
-    const r = { group, n, ids: keys.map(k => group + '|' + k), opts: { source, keys, fromUs, toUs }, tickets: 0, latestSeek: 0, lock: Promise.resolve(),
+    const r = { group, n, ids: keys.map(k => group + '|' + k), opts: { source, keys, fromUs, toUs, signals: signalOptions(this.settings.signals) }, tickets: 0, latestSeek: 0, lock: Promise.resolve(),
       // A reopened saved replay gets a new group; the groups it replaces (newest first) let every client rebind panels that
       // still name them (src/desk/replay-rebind.ts). Only this session's own earlier names: other sessions are never touched.
       replaced: replaces ? [replaces, ...replaced.filter(g => g !== replaces && g !== group)].slice(0, REPLACED_MAX) : [] };
@@ -875,7 +925,7 @@ export class DeskService {
     if (from) await session.openAt(from.position); else await session.open();
     const markets = new Map();
     for (const [i, key] of r.opts.keys.entries()) {
-      const id = r.ids[i], market = from ? Market.restore(from.states[i]) : new Market(key, { depth: true, mbo: true, includeConditionTrades: this.settings.includeConditionTrades, heatHalfWindow: this.settings.heatHalfWindow });
+      const id = r.ids[i], market = from ? Market.restore(from.states[i]) : new Market(key, { depth: true, mbo: true, includeConditionTrades: this.settings.includeConditionTrades, heatHalfWindow: this.settings.heatHalfWindow, signals: r.opts.signals || signalOptions(null) });
       Object.assign(market, { id, source: r.opts.source, replayClock: () => session.clockUs / 1000, replayPosition: () => ({ lines: session.lines, clockUs: session.clockUs }), correctionSupport: 'replay of ' + r.opts.source + ': ' + (CORRECTION_SUPPORT[r.opts.source] || 'not supplied') });
       if (!from) market.sessionStart = session.firstUs; // a restored market keeps its own (it may have rolled to a later session)
       market.useReplayTime(); // order-flow signals on recorded receive time, not the wall clock (SignalEngine.replayTime)
@@ -1160,7 +1210,7 @@ export class DeskService {
   derivedBudgetBytes() { return 0.15 * (Number(this.settings.recorder?.maxGB) || 50) * 1024 ** 3; }
   /** The keyframe context of one instrument as this desk would build its replay market now. */
   keyframeContextFor(r, key) {
-    return keyframeContext({ source: r.opts.source, key, fromUs: r.opts.fromUs, gridUs: GRID_MS * 1000, includeConditionTrades: this.settings.includeConditionTrades !== false, heatHalfWindow: this.settings.heatHalfWindow || 400, signals: { ...SIGNAL_DEFAULTS }, calendar: replayCalendar(r) });
+    return keyframeContext({ source: r.opts.source, key, fromUs: r.opts.fromUs, gridUs: GRID_MS * 1000, includeConditionTrades: this.settings.includeConditionTrades !== false, heatHalfWindow: this.settings.heatHalfWindow || 400, signals: r.opts.signals || signalOptions(null), calendar: replayCalendar(r) });
   }
   /** First recorded message of a replay range over all its instruments (the session seed a fresh replay would have). */
   async rangeFirstUs({ source, keys, fromUs, toUs }) {
@@ -1250,11 +1300,14 @@ export class DeskService {
           if (idx.lines <= left) { left -= idx.lines; continue; }
           left = -1; // the position is inside this segment
           const closed = Date.now() * 1000 > l.hourUs + 3600e6 + 300e6 || k < l.names.length - 1;
-          if (!closed || idx.damaged || idx.unparsable || await readSeekIndex(store, day, r.opts.source, key, name, file, idx.lines)) break;
+          // A damaged segment (read piece by piece) gets a piece index (seek-index.mjs, F15.06 hub2); an intact one a seek index.
+          const pieces = Boolean(idx.damaged);
+          if (!closed || (!pieces && idx.unparsable) || (pieces && idx.recovery !== RECOVERY_VERSION)) break;
+          if (await (pieces ? readPieceIndex : readSeekIndex)(store, day, r.opts.source, key, name, file, idx.lines)) break;
           // A segment that could not be indexed is not tried again while it is unchanged (one attempt per desk run).
           const failKey = file + '|' + idx.size + '|' + idx.mtimeMs; this.seekIndexFailures ??= new Map();
           if (this.seekIndexFailures.has(failKey)) break;
-          const w = await writeSeekIndex(store, day, r.opts.source, key, name, file);
+          const w = pieces ? await writePieceIndex(store, day, r.opts.source, key, name, file, idx.lines) : await writeSeekIndex(store, day, r.opts.source, key, name, file);
           if (w.written) n++; else this.seekIndexFailures.set(failKey, w.reason);
           break;
         }

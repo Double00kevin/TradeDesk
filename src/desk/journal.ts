@@ -779,3 +779,57 @@ export function comparisonCsv(c: ReturnType<typeof compareHypothetical>) {
     for (const r of list) rows.push([name, r.key, r.currency, r.realTrades, r.realValue, r.realBasis, r.costedTrades, r.costedValue, r.notFilled, r.unknown, r.withheld, r.noCostHits, r.noCostValue, r.difference, 'yes']);
   return toCsv(rows);
 }
+
+// =====================================================================================================================
+// Hub2 (F15.05 / F16.02): the costed part of analysis records, and original files over 8 MB uploaded in chunks.
+// Rules: docs/JOURNAL.md#analysis-costed and #provenance.
+// =====================================================================================================================
+const money2 = (v: number, cur: string | null) => (v < 0 ? '−' : '') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + (cur ? ' ' + cur : '');
+const priceOf = (tick: number | null, tickSize: number) => tick == null ? '—' : String(Number((tick * tickSize).toFixed(10)));
+/**
+ * What an analysis record says about its simulated costs, as lines for the panel (hypothetical; never in P&L): the
+ * settings, the counts and costed summary (beside the no-cost one), and one line per costed hit. Null without costs.
+ */
+export function analysisCosted(a: any): { settings: string; summary: string; outOfSample: string | null; hits: string[] } | null {
+  if (!a?.costs) return null;
+  const c = a.costs, cur = a.currency || null, r = a.costedResults, k = r?.counts || {};
+  const settings = 'Hypothetical costs: ' + c.quantity + ' per hit · fee ' + c.feePerUnit + (cur ? ' ' + cur : '') + ' per contract/share per side · slippage ' + c.slippageTicks + ' tick(s) per fill · ' +
+    (c.fill === 'through' ? 'fill on trade-through' : 'fill on touch') + ' · delay ' + c.delayBars + ' bar(s)';
+  const sum = (s: any) => s ? s.hits + ' costed, avg ' + Number(s.avgTicks).toFixed(2) + ' net ticks, total ' + (s.totalValue == null ? 'value unknown' : money2(s.totalValue, cur)) + (s.totalFees == null ? '' : ', fees ' + money2(s.totalFees, cur)) : 'not in record';
+  const summary = r ? (k.filled ?? 0) + ' filled, ' + (k.partial ?? 0) + ' partial, ' + (k.unfilled ?? 0) + ' not filled, ' + (k.unknown ?? 0) + ' unknown · ' + sum(r.all) : 'costed results not in record';
+  const hits = (a.hits || []).filter((h: any) => h.costed).map((h: any) => {
+    const x = h.costed, when = new Date(h.time / 1000).toISOString().replace('T', ' ').slice(0, 19);
+    const head = when + ' · no-cost ' + h.ticks + ' ticks · ' + x.status + (x.status === 'partial' ? ' ' + x.filled + ' of ' + x.quantity : x.status === 'filled' ? ' ' + x.filled : '');
+    if (x.status !== 'filled' && x.status !== 'partial') return head + (x.reason ? ' (' + String(x.reason).replace(/-/g, ' ') + ')' : '');
+    return head + ': ' + priceOf(x.entryFillTick, a.tickSize) + ' → ' + priceOf(x.exitFillTick, a.tickSize) + ', net ' + x.netTicks + ' ticks, fees ' + (x.fees == null ? '—' : money2(x.fees, cur)) + ', value ' + (x.value == null ? '—' : money2(x.value, cur));
+  });
+  return { settings, summary, outOfSample: r?.outOfSample ? 'out-of-sample costed: ' + sum(r.outOfSample) : null, hits };
+}
+
+/** Originals up to this size travel as text with the save; larger ones are uploaded in chunks first (journal-store.mjs). */
+export const INLINE_SOURCE_BYTES = 8 * 1024 * 1024, MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
+const hex = (b: ArrayBuffer) => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('');
+function base64(bytes: Uint8Array) { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); }
+type Request = (op: string, msg: any, timeoutMs?: number) => Promise<any>;
+/**
+ * Upload an original file's exact bytes in chunks (journal-save `upload` steps), each with its offset and SHA-256; the
+ * server checks the size and the whole file's SHA-256. Resolves to { sha256, bytes } for the save's `source`. A failed
+ * upload is aborted (the server removes what it received). Memory: the file's bytes once (for its SHA-256), then one chunk.
+ */
+export async function uploadOriginal(request: Request, file: Blob, onProgress: (sent: number, total: number) => void = () => {}): Promise<{ sha256: string; bytes: number }> {
+  const bytes = file.size;
+  if (bytes > MAX_UPLOAD_BYTES) throw Error('The original file is larger than ' + MAX_UPLOAD_BYTES / 1048576 + ' MB and cannot be archived');
+  const sha256 = hex(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
+  const begin = (await request('journal-save', { upload: { action: 'begin', sha256, bytes } })).upload;
+  if (begin.existing) { onProgress(bytes, bytes); return { sha256, bytes }; }
+  const id = begin.uploadId, size = begin.chunkBytes;
+  try {
+    for (let off = 0; off < bytes; off += size) {
+      const chunk = new Uint8Array(await file.slice(off, Math.min(bytes, off + size)).arrayBuffer());
+      await request('journal-save', { upload: { action: 'chunk', uploadId: id, offset: off, data: base64(chunk), sha256: hex(await crypto.subtle.digest('SHA-256', chunk)) } }, 120000);
+      onProgress(off + chunk.length, bytes);
+    }
+    await request('journal-save', { upload: { action: 'finish', uploadId: id } }, 120000);
+  } catch (e) { await request('journal-save', { upload: { action: 'abort', uploadId: id } }).catch(() => {}); throw e; }
+  return { sha256, bytes };
+}

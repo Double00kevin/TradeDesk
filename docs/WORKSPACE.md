@@ -66,6 +66,37 @@ Chart templates, indicator configurations, drawing styles, presets and shortcuts
   the measured size let a browser that rounds the content box down (fractional display scaling) shrink the window by up to
   2 px per reload. A user resize of more than 2 px replaces the intent (saved as the window reports it).
 
+<a id="monitors"></a>
+### Monitor and DPI recovery (F19.08 code; `src/desk/workspace-monitors.ts`; batch `feat/residuals-platform2`)
+
+- **When.** Each pop-out window, once it has opened and its size check has run (after `fitSize`), is compared with the
+  visible monitors. Screens: the work areas listed by the browser when the window-management permission is granted; without
+  it, only the work area of the screen the window is on (`screen.availLeft/availTop/availWidth/availHeight`) — the browser
+  itself keeps a window it opens without the permission on a connected screen.
+- **Rule** (`clampToScreens(rect, screens)`, outer window rectangle, CSS px; title-bar strip `TITLE_STRIP_PX` = 40 px,
+  reachable width `MIN_VISIBLE_PX` = 100 px):
+  1. Target screen: the one with the largest overlap with the window; when none overlaps, the nearest (distance from the
+     window's centre to the screen's rectangle).
+  2. Oversize: width and height are reduced to the target's work area; a reduced window is then moved so it lies wholly
+     inside it.
+  3. Reachable: a window whose title-bar strip (its top 40 px) lies on some screen with ≥ 100 px of its width, top edge not
+     above that screen's top and not lower than 40 px above its bottom, is **kept where it is** (partly off-screen is fine).
+  4. Otherwise it is moved onto the target: left/top clamped to [screen left/top, screen right/bottom − window size].
+- **Examples** (work area A = 0,0 1920×1040; the left monitor B −1920,0 was disconnected):
+  window −1294,100 800×600 → no overlap, nearest A → moved to 0,100 800×600 · window 100,50 2500×1200 on A → 1920×1040 at
+  0,0 · window 1700,200 800×600 → 220 px of its title bar on A → kept · window 1860,200 800×600 → 60 px → moved to 1120,200 ·
+  window 100,−30 800×600 → title bar above A → moved to 100,0.
+- **Originals kept.** The recovery moves the window only (`moveTo` / `resizeTo`); the layout's intended position stays the
+  pop-out's placement intent (section 3; marked "monitor not connected", also when a check had confirmed it), so the saved layout keeps the original position until the user moves the window
+  themselves, and Window → Allow pop-outs on all monitors places it back once that monitor is connected. Each recovery is
+  logged (console) and listed in Diagnostics. A size reduced for an oversize window becomes its saved size (section 3: a
+  size change after the check replaces the requested one), since no connected monitor can show it larger.
+- **DPI change.** A change of `devicePixelRatio` in the main window or a pop-out (a `matchMedia('(resolution: Xdppx)')`
+  change: moved to a monitor with another scale, or the scale changed) re-lays out the workspace (Dockview layout at its
+  current size) and sends a `resize` event to that window, so panels that size their canvases from the pixel ratio redraw
+  at the new one (chart, DOM, gamma, scanner, composite, journal, backtest read it each frame). Logged and counted in
+  Diagnostics. Time & Sales redraws at the new ratio on its next data or size change (its redraw key is in another lane).
+
 ## 4. Replay panel late status
 
 A Replay panel that should show an open replay (its saved group) shows it as soon as a status names that replay — also when
@@ -73,16 +104,29 @@ the status arrives after the panel's first look (reload with a slow first status
 hello). One pick-up at a time; the session's latest clock, state and speed are applied when its coverage arrives.
 
 <a id="hidden-panels"></a>
-## 5. Hidden-panel resource policy (`src/desk/frame.ts`)
+## 5. Hidden-panel resource policy (`src/desk/frame.ts`, `src/desk/hidden-release.ts`)
 
 - A panel in a background tab (Dockview visibility) does **no frame work**: its loop parks instead of being called every
   frame (before: every hidden panel ran its frame callback 60 times a second and read its size, which forces layout).
 - It resumes within one watchdog check (250 ms) of being shown and draws the latest state.
-- Data subscriptions are not changed: the panel's market data stays current while hidden, so showing it is immediate and
-  nothing is re-requested. (Server-side subscription release for hidden panels is not part of this policy.)
+- **Server subscriptions (batch `feat/residuals-platform2`).** A panel is *hidden* while it is in a background tab, or while
+  the pop-out window holding it is hidden or minimized (`document.visibilityState` of a pop-out; the main window's own
+  visibility does not count). After it has been hidden for `HIDDEN_RELEASE_MS` = **30 s** (checked every second) it releases
+  its market watch and its gamma (GEX) watch: the desk's reference count drops, and when no other panel of this browser
+  watches that market the server is sent `unwatch` (`gex-unwatch`) and stops sending it. A panel shown on the same market
+  keeps the subscription (counts are per market). Shown again, the panel watches again at once: the server sends a full
+  snapshot, which replaces the market's state in the browser (the same path as a reconnect: `resets` changes and every panel
+  of that market rebuilds from it), so nothing is doubled or lost — the server keeps the market, its recording and alerts
+  all the time (server-side alerts, recorder and replay do not depend on a browser watch).
+- Applies to every panel bound through the shared market binding (DOM, Time & Sales, MBO, Session stats, Signals, Gamma,
+  Composite, Backtest, Sessions, Prep, Review) and to charts (market and GEX watches). **Exempt:** runtime tool panels (a tool
+  may need continuous data; the tool host decides), Scanner / Correlation lists (their own watches), Alerts, Journal, Replay
+  and Diagnostics (no market watch).
 - A hidden or minimized pop-out window's frames pause in the browser; the watchdog does not override that.
 - The Inspector opened from a chart in a background tab: the chart brings its bars up to date without drawing, so the
   Inspector starts on the newest bar (before: on its hint text).
+- Limit: Chrome may report an occluded (fully covered) pop-out as hidden; such a window then releases after 30 s and takes
+  one snapshot when uncovered.
 
 <a id="keyboard"></a>
 ## 6. Keyboard and focus
@@ -110,7 +154,9 @@ hello). One pick-up at a time; the session's latest clock, state and speed are a
   its abort signal fired, `destroy()` called — and shows the error with "Restart tool"; other panels are unaffected. A tool not
   installed or refused by the catalog says which, and keeps its settings. A bundle whose sha changed is restarted on the next
   catalog read. The catalog being unavailable is shown with a retry; nothing is lost.
-- Trusted local same-origin bundles are not sandboxed (AGENTS).
+- Trusted local same-origin bundles are not sandboxed (AGENTS). Since `feat/residuals-platform2`: install / update / roll back /
+  remove from the desk with every version kept, tool API 2 beside API 1, a per-tool resource budget, an opaque-origin sandbox
+  for untrusted tools, live pick-up without refresh and study modules — [TOOLS](TOOLS.md).
 
 <a id="diagnostics"></a>
 ## 8. Read-only diagnostics
@@ -120,6 +166,18 @@ the 1 Hz status: server link; each source's state, reason and detail; the worksp
 kept originals; every panel (type, window, drawing / hidden / stalled / placeholder, rebuilds, failures, accessible name, id);
 runtime tools (state, starts, failures); pop-out position and size checks; the last replay rebinds.
 
+- **Server observability (batch `feat/residuals-platform2`).** Read from `GET /api/desk/observability` (hub; GET only,
+  every other method 405; `server/desk/observability.mjs`), every 5 s while a Diagnostics panel is open, and shown under
+  "Server": hub process (pid, uptime), memory (heap used / total / V8 limit, RSS, external) against the hub budgets
+  (DEFINITIONS#budgets: heap 2.0 GB, RSS 3 GB) — values are as of the request, **not post-GC** (the hub does not run with
+  `--expose-gc`); event-loop delay over the last interval (p50 / p99 / max, `monitorEventLoopDelay`); the stall watch (threshold,
+  the last 20 stalls with what was running); each source's state, reason and detail as the server holds them; recorder
+  counters; and the last 200 lines of `runtime/desk/server.log` and 50 of `server.err.log` (at most 256 KB read from each
+  file's end). Lines are **redacted** before they leave the hub: any `token`, `password`/`passwd`/`pwd`, `secret`, `api key`,
+  `authorization`, `access_token`, `refresh_token`, `client_secret`, `credential` value (`key=value`, `key: value`, JSON
+  `"key":"value"`), `Bearer …`, and runs of ≥ 32 base64/hex characters become `[redacted]`. Credential files and any other
+  path are never read. A missing log is reported as "not written yet".
+
 <a id="identity"></a>
 ## 9. Accessible identity (F02)
 
@@ -127,3 +185,11 @@ Each panel host's accessible name is its title and its source state: "ESZ6 · Ch
 "…, waiting for data", "…, failed: <reason>" (refused subscription), "no instrument selected". Changes after the first are
 announced politely (an `aria-live` region inside the host). Chart-internal accessibility (axes, values by keyboard) is not
 part of this.
+
+<a id="compact"></a>
+## 10. Compact sizing (F19.08 code; batch `feat/residuals-platform2`)
+
+Window → Compact sizing (on/off, saved in this browser as `tradedesk.desk.density.v1`, applied to the main window and every
+pop-out). Compact: the desk font is 11 px instead of 12 px, the menu and status bars 24 / 20 px instead of 30 / 22 px, panel toolbars 22 px instead of 30 px, Dockview tabs 22 px
+instead of 26 px, toolbar gaps and paddings are halved and small buttons are 20 px high. Panel content (charts, DOM rows) keeps its own sizes and
+settings; nothing in the workspace file changes, so a workspace opens the same in either density.

@@ -13,7 +13,11 @@
 //   aggregate — an aggressive order: consecutive prints with the same time and side within the bar
 //               (as bars count orders); the order's size decides; it adds ±size;
 //   trades    — each print; its size decides; it adds ±1 (a count of prints).
-//   ('Order' — resting-order quantities — has no specification here: not offered, BLOCKED.)
+//   order     — resting liquidity, not executions (version 3; DEFINITIONS F08.05 default, hub2 item 1): per bar the net change of
+//               resting orders, (bid added − bid pulled) − (ask added − ask pulled), from the hub's per-order MBO feed
+//               (src/core/orderfeed.mjs orderDeltaBars; fills excluded by passive order id); size ranges filter by the order's
+//               size. It needs that feed on the tape (`tape.orders`, an OrderMirror the browser store attaches): without it the
+//               study is unavailable (tape.wantOrders() asks the hub for it); bars outside the feed's coverage are unknown (null).
 // Unknown aggressor side: not in the delta (neither buy nor sell); its volume (or count) is kept in
 // `unknown` so it is disclosed, never silently dropped.
 // Shadow: the running delta inside the bar (in tape order, starting at 0) — its maximum and minimum.
@@ -32,8 +36,13 @@
 // Grouping (`group` N > 1): each value is the sum over the last N bars (a rolling window, causal); running high/low are
 // not defined for a sum (null); a window holding an unknown bar is unknown.
 
-export const DEEPDELTA_VERSION = 2; // 2: magnitude bands and bar grouping
-export const DEEPDELTA_INPUTS = ['volume', 'aggregate', 'trades'];
+import { orderDeltaBars } from './orderfeed.mjs';
+
+export const DEEPDELTA_VERSION = 3; // 2: magnitude bands and bar grouping; 3: the Order unit (per-order MBO feed)
+export const DEEPDELTA_INPUTS = ['volume', 'aggregate', 'trades']; // execution units (rules and forms offer these)
+/** Every unit the calculation takes: the execution units and 'order' (offered where a form or rule editor lists it). */
+export const DEEPDELTA_UNITS = [...DEEPDELTA_INPUTS, 'order'];
+export const ORDER_UNIT_REASON = 'unavailable: the Order unit needs the hub\'s per-order market-by-order feed (asked for now; it covers from that moment)';
 const CANCELLED = 8;
 
 /** Whether an execution unit of this size is in the range [min, max) (min 0: no lower; max 0: no upper). */
@@ -52,10 +61,11 @@ export function activeRanges(ranges = []) {
  *   series[r][i]: range r (classic: one series) at bar i.
  */
 export function deepDelta(bars, tape, cfg, cache) {
-  if (!DEEPDELTA_INPUTS.includes(cfg.input)) throw Error('unknown Deep Delta input ' + cfg.input);
+  if (!DEEPDELTA_UNITS.includes(cfg.input)) throw Error('unknown Deep Delta input ' + cfg.input);
   const bandsMode = cfg.mode === 'bands', ranges = cfg.mode === 'ranges' || bandsMode ? activeRanges(cfg.ranges) : [{ enabled: true, min: 0, max: 0, index: 0 }];
   const group = Math.max(1, Math.floor(cfg.group || 1));
   if (group > 1) return groupBars(deepDelta(bars, tape, { ...cfg, group: 1 }, cache), group);
+  if (cfg.input === 'order') return orderUnit(bars, tape, cfg, ranges, bandsMode);
   let series = ranges.map(() => []), markers = [], from = 0;
   const T = cfg.threshold > 0 ? cfg.threshold : 0;
   let next = 0; // each tape row once
@@ -123,4 +133,20 @@ function groupBars(r, n) {
     return out;
   }));
   return { series, ranges: r.ranges, markers: r.markers.map(() => ({ twoSided: [], opposite: [] })) };
+}
+
+/** The Order unit (see the header): per range the rows' net liquidity change; markers as for executions. */
+function orderUnit(bars, tape, cfg, ranges, bandsMode) {
+  const mirror = tape && tape.orders;
+  if (!mirror) { tape?.wantOrders?.(); throw Error(ORDER_UNIT_REASON); }
+  const T = cfg.threshold > 0 ? cfg.threshold : 0;
+  const all = bandsMode ? orderDeltaBars(bars, mirror, null) : null;
+  const series = ranges.map(r => bandsMode ? all.map(x => x === null ? null : inRange(Math.abs(x.delta), r) ? x : { delta: 0, max: 0, min: 0, unknown: 0, buy: 0, sell: 0, out: true })
+    : orderDeltaBars(bars, mirror, cfg.mode === 'ranges' ? r : null));
+  const markers = bars.map((_, i) => {
+    const m = { twoSided: [], opposite: [] }; if (!T) return m;
+    series.forEach((ser, r) => { const x = ser[i]; if (x && x.max >= T && x.min <= -T) m.twoSided.push(ranges[r].index); });
+    return m;
+  });
+  return { series, ranges, markers };
 }

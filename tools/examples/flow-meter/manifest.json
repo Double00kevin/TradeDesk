@@ -1,0 +1,7 @@
+{ "id": "flow-meter", "title": "Flow meter (example, API 2)", "version": "1.0.0", "apiVersion": 2, "entry": "bundle.js", "delivery": "latest",
+  "subscriptions": ["quote", "trades"],
+  "settings": [
+    { "key": "window", "label": "Window (seconds)", "type": "number", "default": 30, "min": 5, "max": 600 },
+    { "key": "side", "label": "Count", "type": "select", "options": ["both", "buy", "sell"], "default": "both" },
+    { "key": "showQuote", "label": "Show quote", "type": "boolean", "default": true }
+  ] }

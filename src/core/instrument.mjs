@@ -129,3 +129,47 @@ export function pickFrontMonth(contracts, today = new Date()) {
   if (withVolume.length) return withVolume.sort((a, b) => b.volume - a.volume)[0];
   return live.sort((a, b) => Number(String(a.expiration).slice(0, 8)) - Number(String(b.expiration).slice(0, 8)))[0] || null;
 }
+
+// ---- band ticks on the engine grid (hub2 item 7, F17.02) -------------------------------------------------------------
+// A variable-tick instrument's engine index is one exact grid (the gcd of its increments; server priceGrid). Distances a user
+// gives in ticks ("±400 ticks of heat", "10 ticks from the best") mean BAND ticks: the tick that applies where the price is.
+// gridBands converts the INC rows ([firstPrice, firstOp, lastPrice, lastOp, increment, precision]) to grid-index bands
+// { lo, hi, step } (lo inclusive, hi exclusive; null = open); bandOffset steps n band ticks from a grid index. A fixed-tick
+// instrument (no increments) has no bands: every helper is the identity on index ± n, so its results never change.
+const gridBandCache = new WeakMap();
+/** Grid-index bands of an instrument with INC bands, or null (fixed tick). */
+export function gridBands(inst) {
+  const rows = inst && Array.isArray(inst.increments) && inst.increments.length ? inst.increments : null;
+  if (!rows || !(inst.tickSize > 0)) return null;
+  let b = gridBandCache.get(rows); if (b !== undefined) return b;
+  const g = inst.tickSize, idx = p => p == null ? null : Math.round(Number(p) / g);
+  b = rows.map(r => ({ lo: idx(r[0]), hi: idx(r[2]), step: Math.max(1, Math.round(Number(r[4]) / g)) })).sort((x, y) => (x.lo ?? -Infinity) - (y.lo ?? -Infinity));
+  if (b.every(x => x.step === 1)) b = null; // every band on the grid's own tick: the identity
+  gridBandCache.set(rows, b); return b;
+}
+/** The grid index `n` band ticks from `index` (n may be negative). bands null → index + n. */
+export function bandOffset(bands, index, n) {
+  if (!bands || !n) return index + n;
+  let i = index, left = Math.abs(n);
+  const up = n > 0;
+  for (let guard = 0; left > 0 && guard < 64; guard++) {
+    const b = up ? bands.find(x => (x.lo == null || i >= x.lo) && (x.hi == null || i < x.hi)) : bands.find(x => (x.lo == null || i > x.lo) && (x.hi == null || i <= x.hi));
+    if (!b) return i + (up ? left : -left); // outside every band: one grid unit per tick
+    const edge = up ? b.hi : b.lo, room = edge == null ? Infinity : Math.ceil(Math.abs(edge - i) / b.step);
+    const take = Math.min(left, Math.max(1, room));
+    i += (up ? 1 : -1) * take * b.step; left -= take;
+  }
+  return i;
+}
+/** Band ticks between grid indices a and b (signed; b − a when fixed tick). */
+export function bandTicks(bands, a, b) {
+  if (!bands || a === b) return b - a;
+  const up = b > a; let i = a, n = 0;
+  for (let guard = 0; guard < 64 && (up ? i < b : i > b); guard++) {
+    const x = up ? bands.find(y => (y.lo == null || i >= y.lo) && (y.hi == null || i < y.hi)) : bands.find(y => (y.lo == null || i > y.lo) && (y.hi == null || i <= y.hi));
+    if (!x) return n + (b - i); // outside every band: one grid unit per tick
+    const edge = up ? (x.hi == null ? b : Math.min(x.hi, b)) : (x.lo == null ? b : Math.max(x.lo, b));
+    const k = Math.ceil(Math.abs(edge - i) / x.step); n += up ? k : -k; i += (up ? 1 : -1) * k * x.step;
+  }
+  return n;
+}

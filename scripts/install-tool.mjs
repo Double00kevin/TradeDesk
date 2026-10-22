@@ -1,24 +1,20 @@
-import { readFile, mkdir, copyFile, rename, rm } from 'node:fs/promises';
+// Command-line install / rollback of a built tool (npm run install:tool / rollback:tool). Uses the same versioned store as the
+// desk's Manage tools dialog (server/tool-store.mjs, docs/TOOLS.md#store): every version is kept; the active copy is
+// runtime/tools/<id>. Command-line installs are trusted (they come from this repository's own build).
+import { readFile } from 'node:fs/promises';
 import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validateManifest } from '../server/catalog.mjs';
+import { ToolStore } from '../server/tool-store.mjs';
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const id = process.argv[2];
 if (!/^[a-z][a-z0-9-]{0,47}$/.test(id || '')) throw Error('Invalid tool ID');
-const installed = join(repo, 'runtime', 'tools', id), previous = join(repo, 'runtime', 'tool-backups', id), staging = join(repo, 'runtime', 'tool-staging', id);
-const rollback = process.argv.includes('--rollback');
-const source = rollback ? previous : join(repo, 'tools', id, 'dist');
-const manifest = validateManifest(JSON.parse(await readFile(join(source, 'manifest.json'), 'utf8')));
-if (manifest.id !== id) throw Error('Tool ID mismatch');
-await readFile(join(source, 'bundle.js'));
-await mkdir(staging, { recursive: true });
-for (const file of ['manifest.json', 'bundle.js']) await copyFile(join(source, file), join(staging, file));
-if (!rollback) {
-  await mkdir(previous, { recursive: true });
-  try { for (const file of ['manifest.json', 'bundle.js']) await copyFile(join(installed, file), join(previous, file)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+const store = new ToolStore({ runtime: join(repo, 'runtime') });
+if (process.argv.includes('--rollback')) {
+  const r = await store.rollback(id);
+  console.log(`Rolled back ${id} to ${r.active}; every version kept in runtime/tool-store/${id}. The desk picks it up within seconds.`);
+} else {
+  const source = join(repo, 'tools', id, 'dist');
+  const manifest = await readFile(join(source, 'manifest.json'), 'utf8'), bundle = await readFile(join(source, 'bundle.js'));
+  const r = await store.install(id, { manifest, bundle, trust: 'trusted', how: 'command line' });
+  console.log(`Installed ${id} ${r.active}; host build untouched; earlier versions kept. The desk picks it up within seconds.`);
 }
-await mkdir(dirname(installed), { recursive: true });
-// Only delete the explicitly resolved, validated tool destination inside this new repo.
-await rm(installed, { recursive: true, force: true });
-await rename(staging, installed);
-console.log(`${rollback ? 'Rolled back' : 'Installed'} ${id} ${manifest.version}; host build untouched. Refresh catalog in the desk.`);

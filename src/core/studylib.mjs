@@ -15,8 +15,12 @@ export const STUDYLIB_VERSION = 4; // 2: tape-input VWAP configurations (vwapx);
 import { vwapConfig, anchorToUs, parseAnchor } from './vwap.mjs';
 import { tradingDate, sessionFor, localToUtc, rthWindow } from './session.mjs';
 import { FLAG } from './tape.mjs';
+import { auctionExclusion } from './auctions.mjs';
 // TradeDesk's own-definition studies (step 11b; docs/STUDIES.md#own-studies): their own registry, resolved by computeStudy too.
 import { OWN_STUDIES, OWN_FLOW_STUDIES } from './ownstudies.mjs';
+// Register studies whose controls remained (feat/residuals-platform2; docs/DEFINITIONS.md#residuals-platform2): a third own registry.
+import { REGISTER_STUDIES } from './registerstudies.mjs';
+import { RUNTIME_STUDIES } from './runtime-studies.mjs'; // study modules installed at runtime (docs/TOOLS.md#studies)
 
 // ---- primitives (null-tolerant) -----------------------------------------------------------------
 
@@ -146,6 +150,8 @@ function movingAverage(x, n, type, bars) {
 function runLengths(x) { const out = new Array(x.length); let r = 0; for (let i = 0; i < x.length; i++) { r = x[i] == null ? 0 : r + 1; out[i] = r; } return out; }
 const P = (min, max, def, int = false) => [min, max, def, int ? 'int' : undefined];
 const O = (options, def) => ({ options, default: def });
+/** Auction prints (F18.02; docs/SESSIONS.md#auction-prints): 'include' (default, results unchanged) or 'exclude' — prints TradeDesk's rule marks (no aggressor side within 1 s after a scheduled auction of the exchange calendar; the feed has no auction flag). */
+const AUCTIONS = O(['include', 'exclude'], 'include');
 const hl2 = bars => bars.map(b => (b.high + b.low) / 2);
 /** Smoothing of a series by type: wilder / smma (seeded by the SMA), sma, ema (seeded by the first value), wma. */
 function smoothN(x, n, type) { return type === 'sma' ? smaN(x, n) : type === 'ema' ? emaN(x, n) : type === 'wma' ? wmaN(x, n) : rmaN(x, n); }
@@ -373,22 +379,22 @@ export const STUDYLIB = {
     outputs: [['leg', 'Current leg volume (provisional)'], ['lastLeg', 'Last confirmed leg volume']], params: { mode: O(['percent', 'ticks'], 'percent'), percent: P(0.01, 50, 0.1), reversal: P(1, 100000, 20, true) }, warmup: () => 0,
     compute: ({ bars, p }) => volumeSwings(bars, p.mode === 'percent' ? ext => ext * p.percent / 100 : p.reversal) },
   tapespeed: { label: 'Speed of Tape (prints and contracts per second)', place: 'pane', input: 'tape', chart: true,
-    outputs: [['prints', 'Prints per second'], ['volume', 'Contracts per second']], params: { window: P(1, 3600, 60, true) }, warmup: () => 0,
-    compute: ({ bars, p, tape }) => tapeSpeed(bars, tape, p.window) },
+    outputs: [['prints', 'Prints per second'], ['volume', 'Contracts per second']], params: { window: P(1, 3600, 60, true), auctions: AUCTIONS }, warmup: () => 0,
+    compute: ({ bars, p, tape, exchange, market }) => tapeSpeed(bars, tape, p.window, auctionExclusion(p.auctions, tape, exchange, market)) },
   tapespeedi: { label: 'Speed of Tape (Instant)', place: 'pane', input: 'tape', chart: true,
-    outputs: [['prints', 'Prints per second'], ['volume', 'Contracts per second']], params: { window: P(1, 60, 3, true) }, warmup: () => 0,
-    compute: ({ bars, p, tape }) => tapeSpeed(bars, tape, p.window) },
+    outputs: [['prints', 'Prints per second'], ['volume', 'Contracts per second']], params: { window: P(1, 60, 3, true), auctions: AUCTIONS }, warmup: () => 0,
+    compute: ({ bars, p, tape, exchange, market }) => tapeSpeed(bars, tape, p.window, auctionExclusion(p.auctions, tape, exchange, market)) },
   // Rolling / anchored / session VWAP with one envelope, for rules and alerts (charts use their own
   // 'vwapx' study with three envelopes; same calculation, src/core/vwap.mjs). Input: the trade tape
   // (every print once), so it is unknown on history bars and wherever no tape is given.
   vwapx: { label: 'VWAP (session, anchored or rolling)', place: 'overlay', input: 'tape',
     outputs: [['mid', 'VWAP'], ['upper', 'Upper envelope'], ['lower', 'Lower envelope'], ['sd', 'Deviation (σ)']],
     params: { mode: { options: ['session', 'week', 'month', 'anchored', 'seconds', 'minutes', 'orders'], default: 'minutes' }, value: P(1, 100000, 30, true), anchor: { text: 'anchor', default: '' },
-      envelope: { options: ['sd', 'percent'], default: 'sd' }, band: P(0, 20, 1) },
+      envelope: { options: ['sd', 'percent'], default: 'sd' }, band: P(0, 20, 1), auctions: AUCTIONS },
     warmup: () => 0,
-    compute: ({ bars, p, sessionOf, tape, exchange }) => {
+    compute: ({ bars, p, sessionOf, tape, exchange, market }) => {
       if (!tape) return { mid: nulls(bars.length), upper: nulls(bars.length), lower: nulls(bars.length), sd: nulls(bars.length) };
-      const r = vwapConfig(bars, tape, { mode: p.mode, value: p.value, anchorUs: p.mode === 'anchored' ? anchorToUs(p.anchor, exchange || 'CME') : null, envelope: p.envelope, bands: [p.band], sessionOf, exchange: exchange || 'CME' });
+      const r = vwapConfig(bars, tape, { mode: p.mode, value: p.value, anchorUs: p.mode === 'anchored' ? anchorToUs(p.anchor, exchange || 'CME') : null, envelope: p.envelope, bands: [p.band], sessionOf, exchange: exchange || 'CME', skip: auctionExclusion(p.auctions, tape, exchange, market) });
       return { mid: r.mid, upper: r.upper[0] ?? r.mid.map(() => null), lower: r.lower[0] ?? r.mid.map(() => null), sd: r.sd };
     } },
 };
@@ -397,7 +403,7 @@ export const STUDYLIB = {
  * Settings added as variants in step 5 (docs/STUDIES.md#variants). Each default reproduces the earlier study exactly; rule
  * wording names them only when they differ from it, and chart forms that do not carry them leave them unset.
  */
-export const VARIANT_PARAMS = { ma: ['offset'], bollinger: ['maType', 'sample'], rsi: ['smoothing'], macd: ['oscType', 'signalType'], regchannel: ['width'], atr: ['smoothing'],
+export const VARIANT_PARAMS = { tapespeed: ['auctions'], tapespeedi: ['auctions'], vwapx: ['auctions'], ma: ['offset'], bollinger: ['maType', 'sample'], rsi: ['smoothing'], macd: ['oscType', 'signalType'], regchannel: ['width'], atr: ['smoothing'],
   keltner: ['maType', 'bands'], stochastic: ['smoothType'], supertrend: ['atrSmoothing'], stdiff: ['atrSmoothing'], zigzag: ['mode', 'percent', 'atrMult', 'atrLength'], pivots: ['period'], pml: ['time', 'grow'], adr: ['period'] };
 /** Outputs with no price unit (oscillators, percentages, volume-based or ±1 states). Every other output is in ticks. */
 const UNITLESS = new Set(['gaps.fill', 'fvg.count', 'divergence.*', 'volswing.*', 'tapespeed.*', 'tapespeedi.*', 'rsi.*', 'roc.*', 'kst.*', 'icycle.*', 'icycle2.*', 'stochastic.*', 'williams.*', 'cci.*', 'adx.*', 'aroon.*', 'aroonosc.*', 'chaikin.*', 'psar.trend', 'supertrend.trend', 'zigzag.dir']);
@@ -414,8 +420,8 @@ export const SOURCE_UNITS = { close: 'level', open: 'level', high: 'level', low:
 /** Studies whose calculation assumes a price input (Keltner adds price ATR bands; the cycle filter converts ticks to prices). */
 export const needsPriceInput = id => Boolean(studyDef(id)?.priceOnly);
 /** A study's definition: the conventional library, or TradeDesk's own-definition studies (src/core/ownstudies.mjs). */
-export function studyDef(id) { return Object.prototype.hasOwnProperty.call(STUDYLIB, id) ? STUDYLIB[id] : Object.prototype.hasOwnProperty.call(OWN_STUDIES, id) ? OWN_STUDIES[id] : Object.prototype.hasOwnProperty.call(OWN_FLOW_STUDIES, id) ? OWN_FLOW_STUDIES[id] : undefined; }
-export { OWN_STUDIES, OWN_FLOW_STUDIES };
+export function studyDef(id) { return Object.prototype.hasOwnProperty.call(STUDYLIB, id) ? STUDYLIB[id] : Object.prototype.hasOwnProperty.call(OWN_STUDIES, id) ? OWN_STUDIES[id] : Object.prototype.hasOwnProperty.call(OWN_FLOW_STUDIES, id) ? OWN_FLOW_STUDIES[id] : Object.prototype.hasOwnProperty.call(REGISTER_STUDIES, id) ? REGISTER_STUDIES[id] : Object.prototype.hasOwnProperty.call(RUNTIME_STUDIES, id) ? RUNTIME_STUDIES[id] : undefined; }
+export { OWN_STUDIES, OWN_FLOW_STUDIES, REGISTER_STUDIES };
 /**
  * Unit of one study output, given the unit of its input series (studies that use the bars: price).
  * A level- or distance-shaped output of a series study takes its input's unit: an average of volume
@@ -425,6 +431,8 @@ export { OWN_STUDIES, OWN_FLOW_STUDIES };
 export function outputUnit(id, out, input = 'level') {
   if (OWN_STUDIES[id]) return OWN_STUDIES[id].units?.[out] ?? 'none'; // own-definition studies declare each output's unit
   if (Object.prototype.hasOwnProperty.call(OWN_FLOW_STUDIES, id)) return OWN_FLOW_STUDIES[id].units?.[out] ?? 'none';
+  if (Object.prototype.hasOwnProperty.call(REGISTER_STUDIES, id)) return REGISTER_STUDIES[id].units?.[out] ?? 'none';
+  if (Object.prototype.hasOwnProperty.call(RUNTIME_STUDIES, id)) return RUNTIME_STUDIES[id].units?.[out] ?? 'none'; // declared by the module
   if (UNITLESS.has(id + '.*') || UNITLESS.has(id + '.' + out)) return 'none';
   const base = DISTANCE.has(id + '.' + out) ? 'distance' : 'level';
   if (STUDYLIB[id]?.input !== 'series' || input === 'level') return base;
@@ -625,14 +633,14 @@ function volumeSwings(bars, rev) {
  * time in (t − W, t]). Unknown on bars without tape rows (history) and while the desk holds no trade from before the
  * window (it would understate the speed). Cancelled prints count for nothing. The Instant variant is a short window.
  */
-function tapeSpeed(bars, tape, window) {
+function tapeSpeed(bars, tape, window, skip = null) {
   const n = bars.length, prints = nulls(n), volume = nulls(n); if (!tape || !tape.length) return { prints, volume };
   const W = window * 1e6; let first = -1; for (let i = 0; i < tape.length; i++) if (!(tape.flags[i] & FLAG.CANCELLED)) { first = i; break; }
   if (first < 0) return { prints, volume };
   bars.forEach((b, i) => {
     if (!(b.last >= 0) || b.last >= tape.length) return;
     const t = tape.time[b.last]; if (tape.time[first] > t - W) return; // the window reaches before the first trade held
-    let c = 0, v = 0; for (let k = b.last; k >= 0 && tape.time[k] > t - W; k--) { if (tape.flags[k] & FLAG.CANCELLED) continue; c++; v += tape.size[k]; }
+    let c = 0, v = 0; for (let k = b.last; k >= 0 && tape.time[k] > t - W; k--) { if ((tape.flags[k] & FLAG.CANCELLED) || (skip && skip.has(k))) continue; c++; v += tape.size[k]; }
     prints[i] = c / window; volume[i] = v / window;
   });
   return { prints, volume };
@@ -692,6 +700,7 @@ export function checkStudyParams(id, p = {}) {
     if (Array.isArray(s)) { if (typeof v !== 'number' || !Number.isFinite(v) || v < s[0] || v > s[1]) errors.push(k + ' must be a number ' + s[0] + '–' + s[1]); else if (s[3] === 'int' && !Number.isInteger(v)) errors.push(k + ' must be a whole number'); }
     else if (s.text === 'anchor') { const e = typeof v === 'string' ? parseAnchor(v).error : 'must be text'; if (e) errors.push(k + ': ' + e); }
     else if (s.text === 'clock') { if (typeof v !== 'string' || clockMinutes(v) === null) errors.push(k + ' must be a time of day HH:MM'); }
+    else if (s.text === 'free') { if (typeof v !== 'string' || v.length > 4000) errors.push(k + ' must be text (at most 4,000 characters)'); else { const e = s.check?.(v); if (e) errors.push(k + ': ' + e); } } // register studies' typed lists (registerstudies.mjs)
     else if (!s.options.includes(v)) errors.push(k + ' must be one of ' + s.options.join(', '));
   }
   return errors;

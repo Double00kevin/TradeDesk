@@ -32,12 +32,15 @@ export function classifyMinute(d, u, v, book = true) {
 }
 
 /** Depth (displayed size, both sides) within ±near ticks of the column's mid; null when either side is missing or the book is crossed. */
-export function nearDepth(levels, near) {
+import { bandOffset } from './instrument.mjs';
+/** `bands` (grid bands of a variable-tick instrument, instrument.mjs gridBands): ±near BAND ticks of the mid; null: ±near index units. */
+export function nearDepth(levels, near, bands = null) {
   let bb = -Infinity, ba = Infinity;
   for (const [tick, [b, a]] of levels) { if (b > 0 && tick > bb) bb = tick; if (a > 0 && tick < ba) ba = tick; }
   if (bb === -Infinity || ba === Infinity || ba <= bb) return null;
   const mid = (bb + ba) / 2;
   let depth = 0;
+  if (bands) { const lo = bandOffset(bands, Math.ceil(mid), -near), hi = bandOffset(bands, Math.floor(mid), near); for (const [t, l] of levels) if (t >= lo && t <= hi) depth += l[0] + l[1]; return depth; }
   for (let t = Math.ceil(mid - near); t <= Math.floor(mid + near); t++) { const l = levels.get(t); if (l) depth += l[0] + l[1]; }
   return depth;
 }
@@ -91,6 +94,7 @@ export class RegimeTracker {
     if (this.prevT != null && t - this.prevT > o.gapMs) gapFrom = this.prevT;
     if (col.e === 0) { if (this.staleFrom == null) this.staleFrom = this.prevT ?? t; if (t - this.staleFrom >= o.staleMs) gapFrom = gapFrom ?? this.staleFrom; }
     else this.staleFrom = null;
+    if (col.i && this.prevT != null) gapFrom = gapFrom ?? t; // a book image / MBO rebuild in this column (hub2 item 3; C7): medians restart, the minute is "no data"
     if (gapFrom != null) {
       const last = this.gaps[this.gaps.length - 1];
       if (last && gapFrom <= last[1]) last[1] = Math.max(last[1], t); else this.gaps.push([gapFrom, t]);
@@ -100,7 +104,7 @@ export class RegimeTracker {
       if (this.prevT != null && Math.floor(this.prevT / MINUTE) * MINUTE === startMinute && this.byMinute.has(startMinute)) this.byMinute.get(startMinute).gap = true;
     }
     this.prevT = t; this.lastT = t;
-    const depth = nearDepth(levels, o.nearTicks);
+    const depth = nearDepth(levels, o.nearTicks, o.bands || null);
     if (depth != null) m.depths.push(depth);
     if (col.e != null) { m.eSum += col.e; m.eN++; }
     m.columns++;
@@ -190,12 +194,13 @@ export function smoothSeries(values, gap, { kind = 'none', n = 3 } = {}) {
  * ("no samples": book not ready, source stopped, or nothing recorded), and runs of columns with no book updates (e = 0)
  * lasting at least staleMs ("stale"). Returns [{ from, to, kind }] in ms, merged per kind.
  */
-export function heatGaps(columns, { gapMs = REGIME_DEFAULTS.gapMs, staleMs = REGIME_DEFAULTS.staleMs } = {}) {
+export function heatGaps(columns, { gapMs = REGIME_DEFAULTS.gapMs, staleMs = REGIME_DEFAULTS.staleMs, images = false } = {}) {
   const out = [];
   let prev = null, staleFrom = null;
   const push = (from, to, kind) => { const last = out[out.length - 1]; if (last && last.kind === kind && from <= last.to) last.to = Math.max(last.to, to); else out.push({ from, to, kind }); };
   for (const c of columns) {
     if (prev != null && c.t - prev > gapMs) push(prev, c.t, 'no samples');
+    if (images && c.i && prev != null) push(c.t, c.t, 'book image'); // a book image / MBO rebuild (hub2 item 3; C7): trackers restart at it
     if (c.e === 0) { if (staleFrom == null) staleFrom = prev ?? c.t; if (c.t - staleFrom >= staleMs) push(staleFrom, c.t, 'stale'); }
     else staleFrom = null;
     prev = c.t;

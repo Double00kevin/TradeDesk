@@ -17,6 +17,7 @@
 // Pure: no DOM, no wall clock. Incremental trackers equal a fresh run over the same data (tested); a non-append change
 // of the tape (history inserted, a correction) rebuilds them.
 
+import { bandOffset, bandTicks } from './instrument.mjs';
 import { FLAG } from './tape.mjs';
 import { SpeedIndex, nearestRank } from './tapeflow.mjs';
 import { swingPoints } from './studylib.mjs';
@@ -211,7 +212,7 @@ export class PaceTracker {
     if (p && t > p.t + o.follow * SEC) this.pending = null;
     else if (p && I != null && I <= o.slow) {
       this.events.push({ kind: 'slowdown', t, d: p.d, I, ref: p.t });
-      const moved = p.d > 0 ? p.beyond >= p.extreme + o.ext : p.beyond <= p.extreme - o.ext;
+      const moved = p.d > 0 ? p.beyond >= bandOffset(o.bands, p.extreme, o.ext) : p.beyond <= bandOffset(o.bands, p.extreme, -o.ext); // band ticks (o.bands: variable tick; null: ± ext)
       if (!moved) this.events.push({ kind: 'exhaustion', t, d: p.d, I, ref: p.t, extreme: p.extreme });
       this.pending = null;
     }
@@ -239,7 +240,7 @@ export class PaceTracker {
     }
     let level = null, best = -1;
     for (const [k, q] of byTick) if (q > best || (q === best && (Math.abs(k - last) < Math.abs(level - last) || (Math.abs(k - last) === Math.abs(level - last) && k < level)))) { level = k; best = q; }
-    const advance = first == null ? null : d > 0 ? ext - first : first - ext;
+    const advance = first == null ? null : d > 0 ? bandTicks(this.o.bands, first, ext) : bandTicks(this.o.bands, ext, first);
     return { level, levelVolume: best < 0 ? null : best, first, extreme: ext, advance, absorption: advance != null && advance <= this.o.absTicks };
   }
   result() {
@@ -390,21 +391,24 @@ export function stopSpotter(signals, tape, bars, sessionOf, exchange = 'CME', o 
     if (sizes.ses !== k) { sizes = []; sizes.ses = k; }
     while (si < swings.length && swings[si].at <= sw.time) { const m = swings[si++]; if (m.kind === 'high') swH = m.tick; else swL = m.tick; }
     const up = sw.side > 0, from = sw.detail.from, to = sw.detail.to, pools = [];
-    const add = (name, tick) => { if (tick == null) return; if (up ? tick >= from && tick - from <= o.near && to >= tick + o.beyond : tick <= from && from - tick <= o.near && to <= tick - o.beyond) pools.push({ name, tick }); };
+    const bt = (a, b) => bandTicks(o.bands, a, b); // band ticks (variable-tick instruments; o.bands null → b − a)
+    const add = (name, tick) => { if (tick == null) return; if (up ? tick >= from && bt(from, tick) <= o.near && bt(tick, to) >= o.beyond : tick <= from && bt(tick, from) <= o.near && bt(to, tick) >= o.beyond) pools.push({ name, tick }); };
     if (up) { add('session high', hi); add('previous session high', prev?.hi); add('IB high', ibOf(sw.time)?.hi); add('swing high', swH); }
     else { add('session low', lo); add('previous session low', prev?.lo); add('IB low', ibOf(sw.time)?.lo); add('swing low', swL); }
     const p95 = sizes.length >= o.minSweeps ? nearestRank(sizes, o.pct) : null;
-    sizes.push(sw.size);
+    if (sw.withdrawn == null) sizes.push(sw.size); // a sweep withdrawn by a correction is not a sweep size
     if (!pools.length) continue;
     const qualifies = p95 != null && sw.size >= p95;
     const pool = pools.slice().sort((a, b) => Math.abs(a.tick - from) - Math.abs(b.tick - from))[0];
-    const e = { id: sw.id, t: sw.time, at: sw.at ?? sw.time, side: sw.side, size: sw.size, from, to, levels: sw.detail.levels, pool: pool.name, pools: pools.map(p => p.name), tick: pool.tick, p95, qualifies, warming: p95 == null, outcome: null, price: null };
-    if (qualifies) {
+    // Hub corrections (signals rules v3): a withdrawn sweep stays listed, marked, and never qualifies; a revised one uses its new values.
+    const status = sw.withdrawn != null ? 'withdrawn (correction)' : (sw.revisions || []).length ? 'revised (correction)' : null;
+    const e = { id: sw.id, t: sw.time, at: sw.at ?? sw.time, side: sw.side, size: sw.size, from, to, levels: sw.detail.levels, pool: pool.name, pools: pools.map(p => p.name), tick: pool.tick, p95, qualifies: qualifies && status !== 'withdrawn (correction)', warming: p95 == null, outcome: null, price: null, status };
+    if (e.qualifies) {
       const T = sw.time + o.follow * SEC;
       if (clock >= T) {
         let j = upperBound(tape, T) - 1; while (j >= 0 && (tape.flags[j] & CXL)) j--;
         e.price = j >= 0 ? tape.tick[j] : null;
-        e.outcome = e.price == null ? null : (up ? e.price >= pool.tick + o.beyond : e.price <= pool.tick - o.beyond) ? 'run continued' : 'run reversed';
+        e.outcome = e.price == null ? null : (up ? bt(pool.tick, e.price) >= o.beyond : bt(e.price, pool.tick) >= o.beyond) ? 'run continued' : 'run reversed';
       } else e.outcome = 'pending';
     }
     out.push(e);
@@ -435,6 +439,8 @@ export function cumulativeIceStop(signals, bars, { segmentOf = () => 0, reset = 
     const steps = (Array.isArray(sig.hist) && sig.hist.length ? sig.hist : [[sig.at ?? sig.time, sig.size]]).map(([at, size]) => [at, size, false]);
     for (const [at, size] of sig.revisions || []) steps.push([at, size, true]);
     if (sig.withdrawn != null) steps.push([typeof sig.withdrawn === 'number' ? sig.withdrawn : sig.withdrawn.at, 0, true]);
+    // A sweep a correction left short of the session extreme is no longer a stop run from then on (hub signals rules v3).
+    if (stop && sig.detail.stopRunWithdrawn != null) { const w = sig.detail.stopRunWithdrawn; for (let j = steps.length - 1; j >= 0; j--) if (steps[j][0] >= w) steps.splice(j, 1); steps.push([w, 0, true]); }
     steps.sort((a, b) => a[0] - b[0]);
     let counted = 0;
     for (const [at, size, corr] of steps) {
