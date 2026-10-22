@@ -73,9 +73,14 @@ async function main() {
       await sleep(5000);
       const minutes = Number(a.minutes || 10), sampler = new Sampler({ context, page, url, serverLog: a.serverLog ? resolve(a.serverLog) : join(runtime, 'desk', 'server.log') });
       await sampler.begin();
+      // --profile <seconds>: a CPU profile of the main window's renderer (pop-outs share its JS thread) over the first seconds
+      // of the run, with the busiest functions by self time (profile.json, profile-top.json) — diagnosis, not a budget.
+      const profiling = Number(a.profile) > 0 ? await startProfile(context, page) : null;
+      const profileUntil = profiling ? Date.now() + Number(a.profile) * 1000 : 0;
       const samples = [], until = Date.now() + minutes * 60e3; let next = Date.now() + Math.min(60e3, minutes * 60e3), k = 0;
       while (Date.now() < until) {
         await scriptedInput(context, page, k++);
+        if (profiling && Date.now() >= profileUntil && !profiling.done) { profiling.done = true; report.profile = await stopProfile(profiling, dir); }
         if (Date.now() >= next) { samples.push(await sampler.sample()); next += 60e3; }
         await sleep(2000);
       }
@@ -222,3 +227,29 @@ async function finish(dir, report) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) await main();
+
+/** CDP CPU profile of a page (Profiler domain, 1 ms sampling). */
+async function startProfile(context, page) {
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 1000 }); await cdp.send('Profiler.start');
+  return { cdp, startedAt: Date.now(), done: false };
+}
+/** Stop the profile, write it, and summarise self time by function (url:line) and by script. */
+async function stopProfile(p, dir) {
+  const { profile } = await p.cdp.send('Profiler.stop');
+  await writeFile(join(dir, 'profile.cpuprofile'), JSON.stringify(profile));
+  const dt = new Map(); // node id → self time (µs)
+  const deltas = profile.timeDeltas || [], samples = profile.samples || [];
+  for (let i = 0; i < samples.length; i++) dt.set(samples[i], (dt.get(samples[i]) || 0) + (deltas[i + 1] ?? deltas[i] ?? 0));
+  const byFn = new Map(), byUrl = new Map(); let total = 0;
+  for (const n of profile.nodes) {
+    const t = dt.get(n.id) || 0; if (!t) continue; total += t;
+    const cf = n.callFrame, url = (cf.url || '').replace(/^.*\/(assets|src)\//, '$1/') || '(' + (cf.functionName || 'native') + ')';
+    const key = (cf.functionName || '(anonymous)') + ' ' + url + ':' + (cf.lineNumber + 1) + ':' + (cf.columnNumber + 1);
+    byFn.set(key, (byFn.get(key) || 0) + t); byUrl.set(url, (byUrl.get(url) || 0) + t);
+  }
+  const top = m => [...m].sort((x, y) => y[1] - x[1]).slice(0, 40).map(([k, v]) => ({ k, ms: Math.round(v / 1000), pct: total ? Math.round(1000 * v / total) / 10 : 0 }));
+  const summary = { seconds: Math.round((Date.now() - p.startedAt) / 1000), sampledMs: Math.round(total / 1000), byFunction: top(byFn), byScript: top(byUrl) };
+  await writeFile(join(dir, 'profile-top.json'), JSON.stringify(summary, null, 1));
+  return { file: 'profile.cpuprofile', top: 'profile-top.json', sampledMs: summary.sampledMs, seconds: summary.seconds };
+}
