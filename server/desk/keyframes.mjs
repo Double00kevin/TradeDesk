@@ -24,7 +24,7 @@ import { derivedRoot } from './seek-index.mjs';
  * engine changes can never resume from state built by older code. tests/desk-replay-engine-lock.test.mjs fails when a
  * replay-state source changes without a new entry here: add the new version and its fingerprint (the test prints it).
  */
-export const REPLAY_ENGINE_VERSION = 6;
+export const REPLAY_ENGINE_VERSION = 7;
 export const REPLAY_ENGINE_HISTORY = {
   1: 'a868ac06640e3592972e03f266b803155becf22675e850fd59c7f18bd40b95eb', // Oct 16: replay signals on recorded receive time (item 2), per-instrument positions (item 4)
   2: '35b0a1406ee03ba0f014e2db9a39eaead31c692aea52235666cf14ad931d1408', // Oct 16: heat sampling skips MBO levels inside the MBP range (item 5; digest-identical)
@@ -32,6 +32,7 @@ export const REPLAY_ENGINE_HISTORY = {
   4: '97524dbf2263f68f5398dde3e8fbc617dfacdb7a707a755a3bb9e47e823d9b82', // Oct 16: sessionStart reuses its result within a UTC minute (item 5; digest-identical)
   5: '807cff9d9f58e06d9582fc0b18576299d16b4173f877350e9af2a5c9d1832c0f', // Oct 21: heat samples across a recording gap fire in batches with event-loop turns between (feed-drop fix; same order, digest-identical)
   6: '9c554d0169adef61bbb628366283ced73cd2be8a513c2b3aff23209be47ab8fd', // Oct 21: back-fill merges in pieces (history-merge.mjs; columnar window rows, tape-order trade-id list; the replay waits for a merge) — results identical to v5, but the saved market state has new shapes (fix/backfill-stall)
+  7: 'a23e334559ea1aaac26d1edf02243eca51567a1f45896dcdab706fb4fdd13ea7', // Oct 22 (merged on top of v6 back-fill): formatTick keeps a negative treasury value's sign (-0'16, was -1'16); display text only (alert messages), replay state digest-identical (reference step 10a)
 };
 /** Files (and DeskService methods) that define replay state, fingerprinted by the lock test. */
 export const REPLAY_ENGINE_SOURCES = ['server/desk/market.mjs', 'server/desk/signals.mjs', 'server/desk/checkpoint.mjs', 'server/desk/replay.mjs', 'server/desk/history-merge.mjs',

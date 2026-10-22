@@ -5,6 +5,8 @@ import { Connection } from './net';
 import { Stores } from './store';
 import { h, dialog, toast } from './ui';
 import { PRODUCTS } from '../core/instrument.mjs';
+import { SERIES, KNOWN_EXCHANGES, listContracts, annotateResults, decideTyped } from '../core/reference.mjs';
+import { showInstrumentInfo } from './instrument-info';
 
 export const LINK_COLORS: Record<string, string> = { none: 'transparent', red: '#ff4d4d', green: '#2ecc40', blue: '#3d8bff', yellow: '#ffd200', purple: '#b061ff', orange: '#ff8c1a' };
 
@@ -65,46 +67,105 @@ export class DeskContext {
   /** Preferred live source: Rithmic when connected (or connecting), otherwise the simulator. */
   defaultSource() { const r = this.stores.status?.sources?.rithmic; return r && ['connected', 'connecting', 'reconnecting', 'degraded'].includes(r.state) ? 'rithmic' : 'sim'; }
 
-  /** Instrument picker: quick product buttons resolve to the active contract; search covers everything else. */
+  /**
+   * Instrument picker (F17.01): quick product buttons resolve to the active contract; "Contracts" browses a product's
+   * months with their last trading days; search shows asset, venue and contract on every row before selecting. A typed
+   * text is selected only when it names one exact contract (or a US ticker): a product code, an ambiguous year, a symbol
+   * on several venues or an unknown symbol is never silently resolved (docs/REFERENCE.md#search).
+   */
   async pickInstrument(doc: Document = document, current?: string): Promise<string | null> {
     const source = h('select', { doc }, h('option', { value: 'rithmic', doc }, 'Live (Rithmic via R|Trader Pro)'), h('option', { value: 'schwab', doc }, 'Stocks / ETFs (Schwab)'), h('option', { value: 'sim', doc }, 'Simulated (offline)'));
     source.value = current?.split('|')[0] === 'sim' ? 'sim' : this.defaultSource();
-    const exchange = h('select', { doc }, ...['CME', 'CBOT', 'NYMEX', 'COMEX', 'EUREX', 'ICE', 'CFE', 'US'].map(e => h('option', { value: e, doc }, e === 'US' ? 'US equities' : e)));
+    const exchange = h('select', { doc }, ...KNOWN_EXCHANGES.map(e => h('option', { value: e, doc }, e === 'US' ? 'US equities' : e)));
     source.addEventListener('change', () => { if (source.value === 'schwab') exchange.value = 'US'; else if (exchange.value === 'US') exchange.value = 'CME'; });
-    const query = h('input', { type: 'search', placeholder: 'Symbol, product code or description (e.g. ESZ6, NQ, crude)', doc });
+    const query = h('input', { type: 'search', placeholder: 'Exact contract, product code or description (e.g. ESZ6, NQ, crude)', doc });
     const results = h('div', { class: 'pick-results', doc });
-    let chosen: string | null = null;
+    let chosen: string | null = null, lastRows: any[] = [];
     const choose = (id: string) => { chosen = id; (doc.querySelector('.modal-shade .btn.primary') as HTMLButtonElement | null)?.click(); };
+    const info = (row: any) => h('button', { class: 'icon-button pick-info', title: 'Details: contract, tick table, capabilities', doc, onclick: (e: Event) => { e.stopPropagation?.(); void showInstrumentInfo({ row, source: source.value }, this.stores.status, doc); } }, 'ⓘ');
     const quick = h('div', { class: 'pick-quick', doc });
     const groups = new Map<string, string[]>(); for (const [root, p] of Object.entries(PRODUCTS)) { const g = (p as any).group; if (!groups.has(g)) groups.set(g, []); groups.get(g)!.push(root); }
     for (const [group, roots] of groups) {
-      quick.append(h('div', { class: 'pick-group', doc }, h('span', { class: 'pick-group-label', doc }, group), ...roots.map(root => h('button', { class: 'chip', doc, onclick: async () => {
+      quick.append(h('div', { class: 'pick-group', doc }, h('span', { class: 'pick-group-label', doc }, group), ...roots.map(root => h('button', { class: 'chip', title: 'Active contract of ' + root + ' (shift-click: browse its contracts)', doc, onclick: async (e: MouseEvent) => {
         const p = (PRODUCTS as any)[root];
+        if (e.shiftKey) { browse(root); return; }
         try {
           const r: any = await this.conn.request('resolve', { source: source.value, root, exchange: p.exchange }, 20000);
           if (!r.symbol) throw Error('no active contract'); choose(source.value + '|' + (r.exchange || p.exchange) + ':' + r.symbol);
         } catch (e) { toast('Could not resolve ' + root + ': ' + (e as Error).message, 'warn', doc); }
       } }, root))));
     }
+    const browseSel = h('select', { doc, title: 'Browse the contract months of a product' }, h('option', { value: '', doc }, 'Contracts…'), ...Object.keys(SERIES).map(r => h('option', { value: r, doc }, r + ' — ' + (PRODUCTS as any)[r].name))) as HTMLSelectElement;
+    browseSel.addEventListener('change', () => { if (browseSel.value) browse(browseSel.value); });
+    const contractRow = (row: any, label: string, extra: string, badges: string[]) => h('div', { class: 'pick-row ref' + (row.expired ? ' expired' : ''), doc, onclick: () => choose(source.value + '|' + row.exchange + ':' + row.symbol) },
+      h('b', { doc }, row.symbol), h('span', { doc }, label), h('span', { class: 'dim', doc }, extra + (badges.length ? ' · ' + badges.join(' · ') : '')), info(row));
+    const browse = (root: string) => {
+      const p = (PRODUCTS as any)[root]; exchange.value = p.exchange; browseSel.value = root;
+      const list = listContracts(root, { count: 8 });
+      const lookup = h('button', { class: 'btn small outline', doc, onclick: () => void listed(root) }, 'Listed contracts from ' + source.value);
+      results.replaceChildren(h('div', { class: 'dim pick-note', doc }, root + ' contract months on its cycle — last trading days are estimates (weekdays only, no holiday calendar); the source\'s reference data wins. ', lookup),
+        ...list.map((c: any) => contractRow({ exchange: p.exchange, symbol: c.symbol, description: p.name + ' ' + c.label, type: 'Future', expiration: c.expiry.replace(/-/g, ''), expired: c.expired, currency: p.currency, pointValue: p.pointValue, product: root },
+          p.name + ' · ' + c.label, 'Future · ' + p.exchange + ' · last trade ' + c.expiry + ' (est.)', [c.front ? 'front' : '', c.expired ? 'expired' : ''].filter(Boolean))));
+    };
+    const listed = async (root: string) => {
+      results.replaceChildren(h('div', { class: 'dim', doc }, 'Looking up ' + root + ' contracts…'));
+      try {
+        const r: any = await this.conn.request('search', { source: source.value, exchange: exchange.value, text: root }, 25000);
+        const rows = annotateResults((r.results || []).filter((x: any) => String(x.product || '').toUpperCase() === root && x.type !== 'Spread' && !x.putCall), root);
+        results.replaceChildren(...rows.map((x: any) => contractRow(x, x.description || '', [x.asset, x.venue, x.contract, x.expiry ? 'expiry ' + x.expiry : ''].filter(Boolean).join(' · '), [x.expired ? 'expired' : '', x.ambiguous ? 'several venues' : ''].filter(Boolean))));
+        if (!rows.length) results.replaceChildren(h('div', { class: 'dim', doc }, 'No ' + root + ' contracts returned by ' + source.value + ' on ' + exchange.value + '.'));
+      } catch (e) { results.replaceChildren(h('div', { class: 'warn', doc }, 'Lookup unavailable: ' + (e as Error).message)); }
+    };
+    // The row for what was typed: its classification, never a silent guess.
+    const typedRow = (text: string) => {
+      const d: any = decideTyped(text, exchange.value, lastRows);
+      if (d.status === 'resolved') return h('div', { class: 'pick-row ref typed', doc, onclick: () => choose(source.value + '|' + d.exchange + ':' + d.symbol) }, h('b', { doc }, d.symbol), h('span', { doc }, d.reason), h('span', { class: 'dim', doc }, (d.info.kind === 'stock' ? 'Stock/ETF' : 'Future') + ' · ' + d.exchange + ' (exact)'), info({ exchange: d.exchange, symbol: d.symbol, type: d.info.kind === 'stock' ? 'Stock' : 'Future' }));
+      if (d.info?.kind === 'future' && d.status === 'ambiguous') return h('div', { class: 'pick-row ref typed warn', doc, title: 'Look up the reference data to settle the year', onclick: () => void settle(text.toUpperCase()) }, h('b', { doc }, text.toUpperCase()), h('span', { doc }, d.reason), h('span', { class: 'dim', doc }, 'click: look up reference data'), h('span', { doc }));
+      if (text.length >= 2 && d.info?.kind === 'product') return h('div', { class: 'pick-row typed warn', doc, onclick: () => browse(d.info.root) }, h('b', { doc }, text.toUpperCase()), h('span', { doc }, d.reason), h('span', { class: 'dim', doc }, 'click: browse contracts'));
+      return null;
+    };
+    const settle = async (sym: string) => {
+      try {
+        const r: any = await this.conn.request('resolve', { source: source.value, root: sym, exchange: exchange.value }, 20000);
+        const d: any = decideTyped(sym, exchange.value, r.ref ? [{ ...r.ref, exchange: r.ref.exchange || exchange.value, symbol: r.ref.symbol || sym }] : []);
+        if (d.status === 'resolved') choose(source.value + '|' + d.exchange + ':' + d.symbol); else toast(d.reason, 'warn', doc);
+      } catch (e) { toast('No reference data for ' + sym + ': ' + (e as Error).message + '. Type the two-digit year (e.g. CLZ25) to choose.', 'warn', doc); }
+    };
     let timer = 0;
     query.addEventListener('input', () => {
       clearTimeout(timer); timer = window.setTimeout(async () => {
         const text = query.value.trim(); if (text.length < 2) { results.replaceChildren(); return; }
-        // An exact contract like ESZ6 can be added directly.
-        const direct = /^[A-Z0-9]{1,6}[FGHJKMNQUVXZ]\d{1,2}$/.test(text.toUpperCase()) || (exchange.value === 'US' && /^[A-Z][A-Z0-9.\-]{0,9}$/.test(text.toUpperCase())) ? h('div', { class: 'pick-row', doc, onclick: () => choose(source.value + '|' + exchange.value + ':' + text.toUpperCase()) }, h('b', { doc }, text.toUpperCase()), ' on ' + exchange.value + ' (exact contract)') : null;
+        lastRows = []; const direct = typedRow(text);
         results.replaceChildren(...(direct ? [direct] : []), h('div', { class: 'dim', doc }, 'Searching…'));
         try {
           const r: any = await this.conn.request('search', { source: source.value, exchange: exchange.value, text }, 25000);
-          const rows = (r.results || []).filter((x: any) => x.type !== 'Spread').slice(0, 200);
-          results.replaceChildren(...(direct ? [direct] : []), ...rows.map((x: any) => h('div', { class: 'pick-row', doc, onclick: () => choose(source.value + '|' + x.exchange + ':' + x.symbol) },
-            h('b', { doc }, x.symbol), h('span', { doc }, x.description || ''), h('span', { class: 'dim', doc }, [x.type, x.expiration].filter(Boolean).join(' · ')))));
-          if (!rows.length && !direct) results.replaceChildren(h('div', { class: 'dim', doc }, 'No instruments found on ' + exchange.value + '.'));
+          lastRows = r.results || [];
+          const rows = annotateResults(lastRows, text).slice(0, 200), again = typedRow(text);
+          results.replaceChildren(...(again ? [again] : []), ...rows.map((x: any) => contractRow(x, x.description || '', [x.asset, x.venue, x.contract].filter(Boolean).join(' · '), [x.exact ? 'exact' : '', x.expired ? 'expired' : '', x.ambiguous ? 'several venues' : ''].filter(Boolean))));
+          if (!rows.length && !again) results.replaceChildren(h('div', { class: 'dim', doc }, 'No instruments found on ' + exchange.value + '.'));
         } catch (e) { results.replaceChildren(...(direct ? [direct] : []), h('div', { class: 'warn', doc }, 'Search unavailable: ' + (e as Error).message)); }
       }, 300);
     });
-    const body = h('div', { class: 'pick', doc }, h('div', { class: 'pick-top', doc }, source, exchange, query), quick, results);
+    const body = h('div', { class: 'pick', doc }, h('div', { class: 'pick-top', doc }, source, exchange, query, browseSel), quick, results);
     const button = await dialog('Select instrument', body, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'ok', label: 'Select', kind: 'primary' }], doc);
-    if (button === 'ok' && !chosen && query.value.trim()) chosen = source.value + '|' + exchange.value + ':' + query.value.trim().toUpperCase();
+    if (button === 'ok' && !chosen && query.value.trim()) {
+      const d: any = decideTyped(query.value, exchange.value, lastRows);
+      if (d.status === 'resolved') chosen = source.value + '|' + d.exchange + ':' + d.symbol;
+      else toast('Not selected — ' + d.reason, 'warn', doc);
+    }
     return button === 'ok' || chosen ? chosen : null;
   }
+
+  // ---- coordinated discovery (F17.05): scanner ⇄ correlation in the same link group ----------------------------------
+  /** Instruments sent to compare, per link group (the scanner's Compare action; the correlation panel listens). */
+  compareListeners = new Map<string, Set<(ids: string[]) => void>>();
+  /** The scanner's current visible order per link group, so a correlation panel can take its top rows. */
+  discovery = new Map<string, string[]>();
+  joinCompare(group: string, fn: (ids: string[]) => void) {
+    let set = this.compareListeners.get(group); if (!set) this.compareListeners.set(group, set = new Set()); set.add(fn);
+    return () => { set!.delete(fn); };
+  }
+  /** Send instruments to every correlation panel of the group; false when none is open. */
+  sendCompare(group: string, ids: string[]) { const set = this.compareListeners.get(group); for (const fn of set || []) fn(ids); return Boolean(set?.size); }
+  setDiscovery(group: string, ids: string[]) { this.discovery.set(group, ids); }
 }

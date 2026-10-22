@@ -97,10 +97,11 @@ export function toTick(inst, price) { return Math.round(price / inst.tickSize); 
 /** Tick index → price as a number. */
 export function toPrice(inst, tick) { return tick * inst.tickSize; }
 
-/** Format a tick index for display. Treasuries use 32nds notation (e.g. 112'16.5). */
+/** Format a tick index for display. Treasuries use 32nds notation (e.g. 112'16.5); a negative value keeps its sign on the whole (−16/32 is -0'16). */
 export function formatTick(inst, tick) {
   const price = tick * inst.tickSize;
   if (inst.display === 'treasury') {
+    if (price < 0) return '-' + formatTick(inst, -tick);
     const whole = Math.floor(price + 1e-12);
     const thirtySeconds = (price - whole) * 32;
     const thirty = Math.floor(thirtySeconds + 1e-9);
