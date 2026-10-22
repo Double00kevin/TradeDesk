@@ -250,9 +250,9 @@ test('two recorders writing the same instrument hour (multiwriter) each get thei
   } finally { await rm(runtime, { recursive: true, force: true }); }
 });
 
-test('engine: the recovery rules are part of the replay engine fingerprint (version 8)', () => {
+test('engine: the recovery rules are part of the replay engine fingerprint (version 9 on main; later versions keep them)', () => {
   assert.ok(REPLAY_ENGINE_SOURCES.includes('server/desk/recovery.mjs'));
-  assert.equal(REPLAY_ENGINE_VERSION, 8);
+  assert.ok(REPLAY_ENGINE_VERSION >= 9, 'recovery entered the engine at v9 (merged on top of v8 heatmap-mbo)');
 });
 
 test('budgets: seeks and opens are timed against the DEFINITIONS.md budgets and misses are counted and logged', async () => {
