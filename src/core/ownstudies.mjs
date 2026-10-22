@@ -15,6 +15,8 @@ import { emaN, zigzagPivots, swingPoints, trueRangeAtr, STUDYLIB } from './study
 import { finishProfile } from './profile.mjs';
 import { imbalances } from './orderflow.mjs';
 import { rthWindow } from './session.mjs';
+import { anchorToUs } from './vwap.mjs';
+import { tdPaceStudy, tdSprintStudy, tdSpeedStudy, tdSpeedInstantStudy, tdStopStudy, tdIceStopStudy, tdWallStudy, tdReloadStudy, tdScanStudy, tdTrackerStudy } from './ownflow.mjs';
 
 export const OWN_STUDIES_VERSION = 1; // TD_DEFS 1 (docs/DEFINITIONS.md); a change to a calculation bumps it
 
@@ -548,4 +550,56 @@ export const OWN_STUDIES = {
     outputs: [['signal', 'Rejection (+1 at a buy zone, −1 at a sell zone)'], ['active', 'Active zones']], units: { signal: 'none', active: 'count' },
     params: { ratio: P(1.1, 20, 3), minVolume: P(0, 1e7, 5, true), stack: P(2, 20, 3, true), within: P(1, 50, 3, true), keep: P(1, 500, 50, true) },
     warmup: () => 0, compute: ({ bars, p }) => imbalanceRejections(bars, p) },
+};
+
+/**
+ * Step 11a: own flow studies (DEFINITIONS #flow; src/core/ownflow.mjs), a registry of their own (resolved by studyDef and
+ * the chart's 'lib:<id>' types like OWN_STUDIES). They read the desk's market store (tape, heat columns, hub signals)
+ * passed by the chart as `market`, not the bars alone: without one (rules, offline) their outputs are null with
+ * `_status`, and a market lacking the data they need makes them report "unavailable: needs …" (C2). Never 0 for unknown.
+ */
+export const OWN_FLOW_STUDIES = {
+  tdpace: { label: 'TD Pace & Pressure — tape, aggressor sides as supplied (TradeDesk definition)', place: 'pane', input: 'bars', flow: true, priceMarks: true, histogram: ['I'], levels: [2, 0.75, -0.75, -2],
+    outputs: [['I', 'Intensity r ÷ baseline, signed by pressure'], ['P', 'Pressure (buy − sell) ÷ (buy + sell)'], ['r', 'Rate (contracts per second)'], ['b', 'Baseline rate (median)']],
+    units: { I: 'none', P: 'none', r: 'none', b: 'none' },
+    params: { window: P(2, 120, 10, true), baseline: P(5, 240, 30, true), baselineMin: P(1, 120, 10, true), accel: P(1, 20, 2), rise: P(1, 10, 1.5), slow: P(0.05, 1, 0.75), follow: P(5, 600, 60, true),
+      ext: P(0, 50, 1, true), absTicks: P(0, 50, 2, true), minPressure: P(0, 1, 0.3), breakTicks: P(1, 50, 2, true), expiry: P(1, 480, 60, true) },
+    warmup: () => 0, compute: tdPaceStudy },
+  tdsprint: { label: 'Volume/Delta Sprint — 10 s bursts against the trailing median (TradeDesk definition)', place: 'pane', input: 'bars', flow: true, priceMarks: true, histogram: ['D'],
+    outputs: [['V', 'Volume over the window'], ['D', 'Delta over the window (buy − sell)'], ['medV', 'Median volume (trailing)'], ['medD', 'Median |delta| (trailing)']],
+    units: { V: 'volume', D: 'volume', medV: 'volume', medD: 'volume' },
+    params: { window: P(2, 120, 10, true), baseline: P(5, 240, 30, true), baselineMin: P(1, 120, 10, true), mult: P(1, 20, 3), rearm: P(0.1, 10, 1) },
+    warmup: () => 0, compute: tdSprintStudy },
+  tdspeed: { label: 'Speed of Tape — units per second of each bar (TradeDesk definition)', place: 'pane', input: 'bars', flow: true, histogram: ['speed'],
+    outputs: [['speed', 'Units per second']], units: { speed: 'none' }, params: { unit: O(['prints', 'contracts', 'orders'], 'prints') },
+    warmup: () => 0, compute: tdSpeedStudy },
+  tdspeedi: { label: 'Speed of Tape (Instant) — last 1 s at each 250 ms, burst ≥ trailing p95 (TradeDesk definition)', place: 'pane', input: 'bars', flow: true,
+    outputs: [['instant', 'Instant speed at the bar\'s last sample'], ['p95', 'Trailing 30-min p95'], ['peak', 'Highest sample in the bar']], units: { instant: 'none', p95: 'none', peak: 'none' },
+    params: { unit: O(['prints', 'contracts', 'orders'], 'prints') }, warmup: () => 0, compute: tdSpeedInstantStudy },
+  tdstops: { label: 'Stop Spotter — sweeps through stop pools, inferred (TradeDesk definition)', place: 'pane', input: 'bars', flow: true, priceMarks: true, histogram: ['runs'],
+    outputs: [['runs', 'Qualified runs (contracts, + buy / − sell)'], ['p95', 'Session sweep-size p95 at the sweep']], units: { runs: 'volume', p95: 'volume' },
+    params: { beyond: P(1, 50, 1, true), near: P(0, 50, 2, true), pct: P(50, 99.9, 95), minSweeps: P(1, 1000, 20, true), follow: P(1, 600, 30, true), ibMinutes: P(1, 240, 60, true), swingLeft: P(1, 20, 2, true), swingRight: P(1, 20, 2, true), showAll: P(0, 1, 0, true) },
+    warmup: () => 0, compute: tdStopStudy },
+  tdicestop: { label: 'TD Cumulative Iceberg / Stop series — inferred, with correction rebooking (TradeDesk definition)', place: 'pane', input: 'bars', flow: true, histogram: ['iceInc', 'stopInc'],
+    outputs: [['iceCum', 'Cumulative iceberg (+ bid, − ask)'], ['stopCum', 'Cumulative stop runs (+ buy, − sell)'], ['iceInc', 'Iceberg increment in the bar'], ['stopInc', 'Stop-run increment in the bar']],
+    units: { iceCum: 'volume', stopCum: 'volume', iceInc: 'volume', stopInc: 'volume' },
+    params: { reset: O(['session', 'none', 'anchor'], 'session'), anchor: { text: 'anchor', default: '' }, increments: P(0, 1, 0, true) },
+    warmup: () => 0, compute: a => tdIceStopStudy({ ...a, p: { ...a.p, anchorUs: a.p.reset === 'anchor' && a.p.anchor ? anchorToUs(a.p.anchor, a.exchange || 'CME') : null } }) },
+  tdwall: { label: 'TD Wall — MBP-inferred resting walls (TradeDesk definition)', place: 'pane', input: 'bars', flow: true, priceMarks: true,
+    outputs: [['active', 'Confirmed walls active'], ['bidThr', 'Bid wall threshold (newest)'], ['askThr', 'Ask wall threshold (newest)']], units: { active: 'count', bidThr: 'volume', askThr: 'volume' },
+    params: { k: P(1, 50, 5), floor: P(1, 1e6, 50, true), persist: P(1, 600, 10, true), maxDist: P(1, 200, 10, true), hold: P(1, 100, 4, true), pullShare: P(0.01, 1, 0.25), levels: P(1, 50, 10, true), expire: P(1, 3600, 60, true) },
+    warmup: () => 0, compute: tdWallStudy },
+  tdreload: { label: 'TD Reload — MBP-inferred removal and reload bands (TradeDesk definition)', place: 'pane', input: 'bars', flow: true, priceMarks: true, histogram: ['pulled'],
+    outputs: [['reloads', 'Reloads in the bar'], ['pulled', 'Pulled contracts in the bar'], ['threshold', 'Pull threshold (newest)']], units: { reloads: 'count', pulled: 'volume', threshold: 'volume' },
+    params: { range: P(1, 200, 20, true), threshold: P(0, 1e7, 0, true), autoFloor: P(1, 1e6, 20, true), autoMult: P(0.1, 50, 3), autoMinutes: P(1, 120, 5, true), lookback: P(0.25, 10, 1), window: P(0.5, 120, 5), fraction: P(0.05, 2, 0.5),
+      bands: P(1, 20, 2, true), bandWindow: P(5, 3600, 60, true), through: P(1, 50, 2, true), trend: P(0, 1, 0, true) },
+    warmup: () => 0, compute: tdReloadStudy },
+  tdscan: { label: 'TD Liquidity Scan — weighted bid vs ask depth, MBP-inferred (TradeDesk definition)', place: 'pane', input: 'bars', flow: true, histogram: ['diff'],
+    outputs: [['B', 'Bid (smoothed, or % of reference)'], ['A', 'Ask (smoothed, or % of reference)'], ['diff', 'Difference B − A (smoothed)'], ['ratio', 'Ratio B ÷ (B + A)']], units: { B: 'none', A: 'none', diff: 'none', ratio: 'none' },
+    params: { depth: P(1, 100, 10, true), weighting: O(['linear', 'flat', 'exponential'], 'linear'), halfLife: P(0.5, 100, 5), smoothing: P(1, 200, 8, true), reference: O(['peak', 'last'], 'peak'), show: O(['size', 'percent'], 'size'), minAge: P(0, 3600, 0) },
+    warmup: () => 0, compute: tdScanStudy },
+  tdtracker: { label: 'TD Liquidity Tracker — near-market depth ÷ its trailing median (TradeDesk definition)', place: 'pane', input: 'bars', flow: true, levels: [0.5, 1, 1.5],
+    outputs: [['d', 'Depth ratio d'], ['depth', 'Depth within ±near ticks of mid']], units: { d: 'none', depth: 'volume' },
+    params: { near: P(1, 100, 10, true), trailing: P(5, 240, 30, true), minMinutes: P(1, 120, 10, true), thin: P(0.01, 1, 0.5), thick: P(1, 20, 1.5), hold: P(1, 600, 5, true), columns: O(['250ms', '2s'], '250ms') },
+    warmup: () => 0, compute: tdTrackerStudy },
 };
