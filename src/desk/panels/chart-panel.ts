@@ -14,6 +14,7 @@ import { toTick, formatTick, formatVolume } from '../../core/instrument.mjs';
 import { anchorText } from '../../core/vwap.mjs';
 import { replayBadgeText } from './market-panel';
 import { readFootprintSettings } from '../footprint';
+import { readBubbleSettings, readSignalFilters, WINDOW_CHOICES_MS } from '../../core/tapeflow.mjs';
 import { readReset } from '../resets';
 import { STAT_DEFS } from '../studies';
 import { readTpoSettings, tpoValueArea, TPO_MIN_PERIOD, TPO_MAX_PERIOD, TPO_VA_MIN, TPO_VA_MAX, TPO_MIN_WIDTH, TPO_MAX_WIDTH, TPO_MIN_SESSIONS, TPO_MAX_SESSIONS, TPO_MAX_PIECES, TPO_MIN_SINGLE, TPO_MAX_SINGLE, TPO_MIN_LEDGE, TPO_MAX_LEDGE, TPO_MAX_NAKED, TPO_MAX_IB_PERIODS, parseClock } from '../tpo';
@@ -83,6 +84,7 @@ function toggleColumn(c: ChartConfig, column: any, on: boolean) {
 export function createChartPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
   const config: ChartConfig = { ...defaultChartConfig(), ...(state.config || {}) };
   config.gex = { ...defaultChartConfig().gex, ...(config.gex || {}) }; config.signals = { ...defaultChartConfig().signals, ...(config.signals || {}) };
+  config.bubbles = readBubbleSettings(config.bubbles) as ChartConfig['bubbles']; config.signals.filters = readSignalFilters(config.signals.filters); // older charts: new fields get their defaults
   const tpoRead = readTpoSettings(config.tpo); config.tpo = tpoRead.settings; // saved TPO settings; anything malformed is reported (below) and replaced by the default
   // Footprint and session-reset settings: older charts get the new fields' defaults; malformed values are reported (below) and replaced.
   const fpRead = readFootprintSettings(config.footprint); config.footprint = fpRead.settings;
@@ -255,9 +257,15 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
         { label: 'Air pockets', checked: c.gex.pockets, action: () => apply({ gex: { ...c.gex, pockets: !c.gex.pockets } }) },
         { label: '0DTE levels', checked: c.gex.zeroDte, action: () => apply({ gex: { ...c.gex, zeroDte: !c.gex.zeroDte } }) },
       ] },
+      { label: 'Big trades', submenu: [
+        { label: 'Show big trades', checked: c.bubbles.enabled, action: () => apply({ bubbles: { ...c.bubbles, enabled: !c.bubbles.enabled } }) },
+        { label: 'Big-trade settings…', action: () => void bubbleDialog() },
+      ] },
       { label: 'Order-flow signals', submenu: [
         { label: 'Show signals', checked: c.signals.enabled, action: () => apply({ signals: { ...c.signals, enabled: !c.signals.enabled } }) },
-        ...(['iceberg', 'sweep', 'absorption'] as const).map(k => ({ label: { iceberg: 'Icebergs', sweep: 'Sweeps / stop runs', absorption: 'Absorption' }[k], checked: c.signals[k], action: () => apply({ signals: { ...c.signals, enabled: true, [k]: !c.signals[k] } }) })),
+        ...(['iceberg', 'sweep', 'absorption'] as const).map(k => ({ label: { iceberg: 'Icebergs', sweep: 'Sweeps (not through the session high / low)', absorption: 'Absorption' }[k], checked: c.signals[k], action: () => apply({ signals: { ...c.signals, enabled: true, [k]: !c.signals[k] } }) })),
+        { label: 'Stop runs (inferred)', checked: readSignalFilters(c.signals.filters).stopRun.show, action: () => { const f = readSignalFilters(c.signals.filters); apply({ signals: { ...c.signals, enabled: true, filters: { ...f, stopRun: { ...f.stopRun, show: !f.stopRun.show } } } }); } },
+        { label: 'Absorption and stop-run controls…', action: () => void signalDialog() },
         { label: 'Minimum size…', action: () => { const v = Number(prompt('Hide signals smaller than (lots)', String(c.signals.minSize))); if (Number.isFinite(v) && v >= 0) apply({ signals: { ...c.signals, minSize: v } }); } },
         { label: 'Price alert lines', checked: c.alertLines !== false, action: () => apply({ alertLines: c.alertLines === false }) },
       ] },
@@ -616,15 +624,13 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       { key: 'stacked', label: 'Stacked imbalance rows', type: 'number', min: 2, max: 10, step: 1 },
       { key: 'showPoc', label: 'Bar point of control', type: 'toggle' }, { key: 'showImbalance', label: 'Show imbalances', type: 'toggle' }, { key: 'showCandle', label: 'Candle strip in footprint', type: 'toggle' },
       { key: 'heatContrast', label: 'Heatmap contrast', type: 'number', min: 0.1, max: 10, step: 0.1 }, { key: 'heatOpacity', label: 'Heatmap opacity', type: 'number', min: 0.1, max: 1, step: 0.05 },
-      { key: 'bubbleThreshold', label: 'Big trade minimum size (0 = automatic)', type: 'number', min: 0, step: 1 }, { key: 'bubbleScale', label: 'Bubble size', type: 'number', min: 0.2, max: 5, step: 0.1 },
-      { key: 'bubbleText', label: 'Show size inside big-trade bubbles', type: 'toggle' },
       ...STAT_ROWS.map(([k, label]) => ({ key: 'stat_' + k, label: 'Stats grid row: ' + label, type: 'toggle' as const })),
       { key: 'cotFrom', label: 'Close of trade from', type: 'select', options: [['first', 'The first print at the high / low'], ['last', 'The last print at the high / low']] },
       { key: 'historyDays', label: 'History days to load (time bars)', type: 'number', min: 0, max: 60, step: 1 },
       { key: 'rightMargin', label: 'Right margin (pixels)', type: 'number', min: 0, max: 800, step: 10 },
     ], { rowTicks: fp.rowTicks === 'auto' ? 0 : fp.rowTicks, mode: fp.mode, colorBy: fp.colorBy, imbalanceRatio: fp.imbalanceRatio, imbalanceMin: fp.imbalanceMin, stacked: fp.stacked, showPoc: fp.showPoc, showImbalance: fp.showImbalance, showCandle: fp.showCandle,
       display: fp.display, minSize: fp.minSize, filterUnit: fp.filterUnit, numbers: fp.numbers, zeros: fp.zeros, textBy: fp.textBy, highlight: fp.highlight, compare: fp.compare, zeroPolicy: fp.zeroPolicy, cotFrom: c.stats.cotFrom ?? 'first',
-      heatContrast: c.heatmap.contrast, heatOpacity: c.heatmap.opacity, bubbleThreshold: c.bubbles.threshold === 'auto' ? 0 : c.bubbles.threshold, bubbleScale: c.bubbles.scale, bubbleText: c.bubbles.showText !== false, historyDays: c.historyDays, rightMargin: c.rightMargin,
+      heatContrast: c.heatmap.contrast, heatOpacity: c.heatmap.opacity, historyDays: c.historyDays, rightMargin: c.rightMargin,
       ...Object.fromEntries(STAT_ROWS.map(([k]) => ['stat_' + k, c.stats.rows.includes(k)])) }, doc);
     if (await dialog('Chart settings', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
     const v = f.get();
@@ -633,9 +639,52 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       display: v.display, minSize: v.minSize, filterUnit: v.filterUnit, numbers: v.numbers, zeros: v.zeros, textBy: v.textBy, highlight: v.highlight, compare: v.compare, zeroPolicy: v.zeroPolicy });
     for (const p of read.problems) toast(p, 'warn', doc);
     apply({ footprint: read.settings,
-      heatmap: { ...c.heatmap, contrast: v.heatContrast, opacity: v.heatOpacity }, bubbles: { ...c.bubbles, threshold: v.bubbleThreshold > 0 ? v.bubbleThreshold : 'auto', scale: v.bubbleScale, showText: Boolean(v.bubbleText) }, historyDays: v.historyDays, rightMargin: v.rightMargin,
+      heatmap: { ...c.heatmap, contrast: v.heatContrast, opacity: v.heatOpacity }, historyDays: v.historyDays, rightMargin: v.rightMargin,
       // Keep the user's existing row order; add newly chosen rows in the standard order.
       stats: { ...c.stats, cotFrom: v.cotFrom === 'last' ? 'last' : 'first', rows: [...c.stats.rows.filter(k => v['stat_' + k]), ...STAT_ROWS.map(([k]) => k).filter(k => v['stat_' + k] && !c.stats.rows.includes(k))] } });
+  }
+  /** Big-trade bubbles (docs/TAPE.md#bubbles): grouping, mode, execution and visual size filters, threshold and marker style. */
+  async function bubbleDialog() {
+    const b = readBubbleSettings(chart.config.bubbles);
+    const f = form([
+      { key: 'group', label: 'Bubble per', type: 'select', options: [['order', 'Aggressive order (same time and side)'], ['raw', 'Print (each trade, raw)'], ['window', 'Time window (all prints, both sides)']], hint: 'The browser has no aggressor order ids, so an order is consecutive prints with the same exchange time and side. Prints without a side are never an order.' },
+      { key: 'windowMs', label: 'Time window (ms)', type: 'select', options: WINDOW_CHOICES_MS.map(v => [String(v), v + ' ms'] as [string, string]) },
+      { key: 'mode', label: 'Size by', type: 'select', options: [['volume', 'Volume (colour = side)'], ['delta', 'Delta |buy − sell| (colour = sign)'], ['split', 'Volume, drawn split buy / sell / no side']] },
+      { key: 'execMin', label: 'Execution filter: smallest print counted (0 = off)', type: 'number', min: 0, step: 1 },
+      { key: 'execMax', label: 'Execution filter: largest print counted (0 = off)', type: 'number', min: 0, step: 1 },
+      { key: 'threshold', label: 'Big-trade minimum (0 = automatic)', type: 'number', min: 0, step: 1 },
+      { key: 'autoPct', label: 'Automatic: percentile', type: 'number', min: 50, max: 99.99, step: 0.1 },
+      { key: 'autoMinutes', label: 'Automatic: trailing minutes (same session)', type: 'number', min: 1, max: 480, step: 1 },
+      { key: 'autoMinSample', label: 'Automatic: minimum groups before bubbles show', type: 'number', min: 1, step: 1 },
+      { key: 'autoFloor', label: 'Automatic: never below', type: 'number', min: 0, step: 1 },
+      { key: 'visualMax', label: 'Visual filter: hide bubbles above (0 = off)', type: 'number', min: 0, step: 1 },
+      { key: 'scaling', label: 'Bubble scaling', type: 'select', options: [['sqrt', 'Area ∝ size'], ['linear', 'Radius ∝ size'], ['log', 'Logarithmic']] },
+      { key: 'scale', label: 'Bubble size', type: 'number', min: 0.1, max: 10, step: 0.1 },
+      { key: 'minRadius', label: 'Smallest radius (px)', type: 'number', min: 1, max: 100, step: 1 }, { key: 'maxRadius', label: 'Largest radius (px)', type: 'number', min: 1, max: 200, step: 1 },
+      { key: 'opacity', label: 'Fill opacity', type: 'number', min: 0, max: 1, step: 0.05 }, { key: 'outline', label: 'Outline width (px, 0 = none)', type: 'number', min: 0, max: 10, step: 0.5 },
+      { key: 'showText', label: 'Show size inside bubbles', type: 'toggle', hint: 'Colours: Theme → Trades (big trade buy / sell / no aggressor).' },
+    ], { ...b, windowMs: String(b.windowMs), threshold: b.threshold === 'auto' ? 0 : b.threshold }, doc);
+    if (await dialog('Big trades', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
+    const v = f.get() as any;
+    apply({ bubbles: readBubbleSettings({ ...b, ...v, windowMs: Number(v.windowMs), threshold: v.threshold > 0 ? v.threshold : 'auto', enabled: true }) as ChartConfig['bubbles'] });
+  }
+  /** E17 absorption and E18 sweep / stop-run display controls (docs/TAPE.md#signals). Detection parameters are the server's, fixed. */
+  async function signalDialog() {
+    const g = readSignalFilters(chart.config.signals.filters);
+    const f = form([
+      { key: 'absMin', label: 'Absorption: minimum traded into the level', type: 'number', min: 0, step: 1, hint: 'The desk server detects absorption with fixed rules (traded ≥ max(25, 4 × 99th pct order size) at one level within 10 s, price not through). These controls only hide or fade what it found.' },
+      { key: 'absPrints', label: 'Absorption: minimum prints', type: 'number', min: 0, step: 1 },
+      { key: 'absMultiple', label: 'Absorption: at least × the detection threshold (0 = off)', type: 'number', min: 0, step: 0.1 },
+      { key: 'absBroken', label: 'Absorption broken later (price traded through)', type: 'select', options: [['faded', 'Faded'], ['show', 'Shown'], ['hide', 'Hidden']] },
+      { key: 'swMin', label: 'Sweeps: minimum size', type: 'number', min: 0, step: 1 },
+      { key: 'swLevels', label: 'Sweeps: minimum price levels (≥ 3)', type: 'number', min: 3, step: 1 },
+      { key: 'stShow', label: 'Stop runs: show', type: 'toggle', hint: 'Inferred: a sweep (≥ 3 levels) that took out the session high or low. Rithmic sends no stop-order flag, so a stop origin is never confirmed.' },
+      { key: 'stMin', label: 'Stop runs: minimum size', type: 'number', min: 0, step: 1 },
+      { key: 'stLevels', label: 'Stop runs: minimum price levels (≥ 3)', type: 'number', min: 3, step: 1 },
+    ], { absMin: g.absorption.minSize, absPrints: g.absorption.minPrints, absMultiple: g.absorption.minMultiple, absBroken: g.absorption.broken, swMin: g.sweep.minSize, swLevels: g.sweep.minLevels, stShow: g.stopRun.show, stMin: g.stopRun.minSize, stLevels: g.stopRun.minLevels }, doc);
+    if (await dialog('Absorption and stop runs', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
+    const v = f.get() as any;
+    apply({ signals: { ...chart.config.signals, enabled: true, filters: readSignalFilters({ absorption: { minSize: v.absMin, minPrints: v.absPrints, minMultiple: v.absMultiple, broken: v.absBroken }, sweep: { minSize: v.swMin, minLevels: v.swLevels }, stopRun: { show: Boolean(v.stShow), minSize: v.stMin, minLevels: v.stLevels } }) } });
   }
   /** Custom-window session reset (docs/STUDIES.md#session-reset): from / to in exchange time; an unusable window is reported and the reset is unchanged. */
   async function resetDialog() {

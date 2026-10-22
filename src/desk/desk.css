@@ -97,6 +97,8 @@ button.feed-chip { cursor: pointer; }
 /* DOM / tape */
 .dom-area, .tape-area { position: relative; flex: 1; min-height: 0; }
 .dom-canvas, .tape-canvas { position: absolute; inset: 0; width: 100%; height: 100%; outline: none; }
+.tape-status { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
+.tape-panel .icon-button.active { color: var(--accent, #ff9f1a); }
 
 /* MBO */
 .mbo-body { flex: 1; overflow: auto; padding: 6px 8px; }

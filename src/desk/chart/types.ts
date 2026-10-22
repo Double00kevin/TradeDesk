@@ -2,6 +2,11 @@ import type { BarSpec } from '../bars';
 import { defaultTpoSettings, type TpoSettings } from '../tpo';
 import { defaultFootprintSettings, type FootprintSettings, type FootprintMode } from '../footprint';
 import { defaultResetWindow, type ResetMode, type ResetWindow } from '../resets';
+import { defaultBubbleSettings, defaultSignalFilters } from '../../core/tapeflow.mjs';
+export type BubbleSettings = { enabled: boolean; group: 'raw' | 'order' | 'window'; windowMs: number; mode: 'volume' | 'delta' | 'split'; execMin: number; execMax: number;
+  threshold: number | 'auto'; autoPct: number; autoMinutes: number; autoMinSample: number; autoFloor: number; visualMax: number;
+  scaling: 'sqrt' | 'linear' | 'log'; scale: number; minRadius: number; maxRadius: number; opacity: number; outline: number; showText: boolean };
+export type SignalFilters = ReturnType<typeof defaultSignalFilters>;
 export type { FootprintMode };
 
 export type ChartStyle = 'candles' | 'footprint' | 'bars' | 'line' | 'heatmap' | 'body' | 'hidden';
@@ -31,9 +36,10 @@ export type ChartConfig = {
   /** Footprint cells, grouping, size filter, numbers, colours and imbalance rules (../footprint.ts, docs/STUDIES.md#footprint). */
   footprint: FootprintSettings;
   heatmap: { enabled: boolean; contrast: number; opacity: number };
-  bubbles: { enabled: boolean; threshold: number | 'auto'; scale: number; showText: boolean };
-  /** Server-detected order-flow signals (our implementation, unvalidated). */
-  signals: { enabled: boolean; iceberg: boolean; sweep: boolean; absorption: boolean; minSize: number };
+  /** Big-trade bubbles: grouping, mode, size filters, threshold and marker style (../../core/tapeflow.mjs, docs/TAPE.md#bubbles). */
+  bubbles: BubbleSettings;
+  /** Server-detected order-flow signals (our implementation, unvalidated); `filters`: E17 absorption and E18 sweep / stop-run display controls (docs/TAPE.md#signals). */
+  signals: { enabled: boolean; iceberg: boolean; sweep: boolean; absorption: boolean; minSize: number; filters?: SignalFilters };
   /** Draw price alerts for this market as lines. */
   alertLines: boolean;
   studies: StudyConfig[];
@@ -90,8 +96,8 @@ export function defaultChartConfig(): ChartConfig {
     spec: { kind: 'time', seconds: 60 }, style: 'candles',
     footprint: defaultFootprintSettings(),
     heatmap: { enabled: false, contrast: 1, opacity: 0.9 },
-    bubbles: { enabled: false, threshold: 'auto', scale: 1, showText: true },
-    signals: { enabled: false, iceberg: true, sweep: true, absorption: true, minSize: 0 }, alertLines: true,
+    bubbles: defaultBubbleSettings() as BubbleSettings,
+    signals: { enabled: false, iceberg: true, sweep: true, absorption: true, minSize: 0, filters: defaultSignalFilters() }, alertLines: true,
     studies: [{ id: 'vwap-1', type: 'vwap', enabled: true, settings: { bands: [1, 2], showBands: true } }],
     panes: [{ study: 'volume', height: 0.16 }],
     profiles: [{ column: 'session', width: 90 }], tpo: defaultTpoSettings(),

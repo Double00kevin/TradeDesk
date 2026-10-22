@@ -11,6 +11,7 @@ import './helpers/ts.mjs';
 import { segmentStart } from '../src/core/session.mjs';
 import { evaluateRule, PATTERN_VERSION } from '../src/core/pattern.mjs';
 import { STUDYLIB, computeStudy } from '../src/core/studylib.mjs';
+import { bigTradeBubbles, tapeRows, SpeedIndex, instantSpeed } from '../src/core/tapeflow.mjs';
 import { H13, HOUR, A, B, temp, recordLines, recordSimulated, allLines, deskFor, shutdown, digests, sameState } from './helpers/replay-fixtures.mjs';
 
 const { BarBuilder } = await import('../src/desk/bars.ts');
@@ -51,6 +52,14 @@ function derived(store) {
   }
   out.bubbles = studies.bigTrades(store.tape, 0, store.tape.length, 20);
   out.dom = domOf(store);
+  // Step 6a (docs/TAPE.md): big-trade bubbles with the trailing automatic threshold (orders; 100 ms windows by delta; raw
+  // prints split), the Time & Sales rows (grouped and raw, newest 200) and the instant speed with burst context at the data clock.
+  const tf = store.tape, t0 = tf.length ? tf.time[0] : 0, sessionOf = ms => segmentStart(store.inst.exchange, ms), clock = tf.length ? tf.time[tf.length - 1] : 0;
+  out.tapeflow = {
+    bubbles: [{ threshold: 'auto', autoMinSample: 20 }, { group: 'window', windowMs: 100, mode: 'delta', threshold: 'auto', autoMinSample: 20 }, { group: 'raw', mode: 'split', threshold: 8, execMin: 2 }].map(set => bigTradeBubbles(tf, t0, set, { sessionOf })),
+    rows: ['order', 'raw'].map(group => tapeRows(tf, tf.length, { group, count: 200 }).rows),
+    speed: ['prints', 'contracts', 'orders'].map(unit => instantSpeed(new SpeedIndex(tf), unit, clock, { sessionStartUs: store.sessionStart })),
+  };
   out.sessionProfile = [...store.profile]; out.session = store.session; out.last = store.last; out.corrections = store.corrections; out.signals = [...store.signals.values()];
   return JSON.parse(JSON.stringify(out));
 }
@@ -166,6 +175,7 @@ test('state at replay clock C equals the state from a recording ending at C — 
         if (C > H13 + HOUR) assert.ok(pl.scopeLevels[1].levels[0].naked.length === 3 && sc[8].all.rows.length > 0, 'scope levels and the custom window have data at ' + C);
         // The DOM digest has substance: traded rows after the reset, profiles, big trades, both deltas and spread / speed samples.
         if (C > H13 + HOUR) assert.ok(x.dom.traded.length && x.dom.profiles.every(p => p.length) && x.dom.big.length && x.dom.cvd.points.some(v => v !== 0) && x.dom.speed.points.length && x.dom.spreadSeries.points.length && x.dom.coverage.includes('MBP'), 'DOM digest has data at ' + C);
+        if (C > H13 + HOUR) assert.ok(x.tapeflow.bubbles.every(b => b.bubbles.length > 0) && x.tapeflow.rows[0].length > 0 && x.tapeflow.speed[0].samples > 0, 'big trades, tape rows and speed have data at ' + C);
         const extra = x['{"kind":"time","seconds":60}'].tpo[4];
         if (C > H13 + 2 * HOUR) assert.ok(extra.naked[2].levels.length >= 1 && extra.ib[1].ib && extra.ib[1].ib.status === 'completed', 'naked TPO POC and IB of the custom window at ' + C);
       }
