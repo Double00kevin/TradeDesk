@@ -303,3 +303,163 @@ test('F18.03 ratio-adjusted bars are drawn and read out at exact prices (off the
     c.hover = { x: c.x(1), y: 100 }; c.updateReadout(); assert.ok(c.readout.innerHTML.includes('>' + exactPriceText(4001 * k) + '</b>'), c.readout.innerHTML);
   } finally { c.dispose(); }
 });
+
+// ---- F18.04 symbol changes joined in the chart; merger treatment (DEFINITIONS #merger) ----------------------------------
+
+const US = { key: 'US:NEWCO', exchange: 'US', symbol: 'NEWCO', tickSize: 0.01, priceDecimals: 2, pointValue: 1, currency: 'USD' };
+const urow = (d, c, v = 1000) => ['BAR', 'x', 'k', 'daily', Date.parse(d + 'T13:30:00Z') * 1000, Date.parse(d + 'T20:00:00Z') * 1000, c, c + 1, c - 1, c, v, 10, -1, -1, c, null, d.replace(/-/g, ''), null];
+test('F18.04 symbol change and merger joins (hand-worked): old rows before the date, new from it; merger as new-share equivalents; acquirer not joined', async () => {
+  const { symbolJoins, joinSymbolRows } = await import('../src/desk/chart/adjust.ts');
+  const { readActions } = await import('../src/core/corporate-actions.mjs');
+  const acts = readActions([{ type: 'symbol', oldSymbol: 'OLDCO', newSymbol: 'XYZ', exDate: '2026-03-02' }, { type: 'merger', oldSymbol: 'XYZ', newSymbol: 'NEWCO', exDate: '2026-06-10', ratio: 0.5, cash: 10 }, { type: 'merger', oldSymbol: 'A', newSymbol: 'B', exDate: '2026-06-10', ratio: 0 }]);
+  assert.deepEqual(acts.problems, ['row 3: merger ratio must be positive (new shares per old share)']);
+  // Clock 2026-06-09: the merger has not happened → no join. From 06-10: NEWCO ← XYZ ← OLDCO.
+  assert.deepEqual(symbolJoins(acts.actions, 'NEWCO', '2026-06-09'), []);
+  const joins = symbolJoins(acts.actions, 'NEWCO', '2026-06-12');
+  assert.deepEqual(joins.map(j => [j.kind, j.oldSymbol, j.exDate]), [['merger', 'XYZ', '2026-06-10'], ['symbol', 'OLDCO', '2026-03-02']]);
+  // OLDCO 02-27 close 40; XYZ 03-02 close 45 (vol 2,000), 06-09 close 50 (vol 1,000); NEWCO 06-10 close 81.
+  // XYZ / OLDCO rows → (price − 10) ÷ 0.5: 40 → 60, 45 → 70, 50 → 80; volume × 0.5. NEWCO's own row unchanged.
+  const by = { OLDCO: [urow('2026-02-27', 40), urow('2026-03-02', 41)], XYZ: [urow('2026-02-27', 39), urow('2026-03-02', 45, 2000), urow('2026-06-09', 50)], NEWCO: [urow('2026-06-10', 81)] };
+  const r = joinSymbolRows(by, 'NEWCO', joins, 'US');
+  assert.deepEqual(r.rows.map(x => [x[16], x[18] ?? 'NEWCO', x[9], x[10]]), [['20260227', 'OLDCO', 60, 500], ['20260302', 'XYZ', 70, 1000], ['20260609', 'XYZ', 80, 500], ['20260610', 'NEWCO', 81, 1000]]);
+  assert.equal(r.rows[2][14], 80); // VWAP transformed too
+  assert.ok(r.notes[0].startsWith('merger XYZ → NEWCO from 2026-06-10: XYZ as NEWCO-share equivalents'));
+  // An acquirer with its own earlier history: not joined (stated), its own rows stand.
+  const acq = joinSymbolRows({ ...by, NEWCO: [urow('2026-06-08', 79), urow('2026-06-10', 81)] }, 'NEWCO', joins, 'US');
+  assert.deepEqual(acq.rows.map(x => x[16]), ['20260608', '20260610']); assert.match(acq.notes[0], /not joined \(NEWCO has its own history before it/);
+});
+test('F18.04 on a stock chart: the older symbol\'s rows are requested and joined, its splits applied; nothing before the change\'s date at the clock', async () => {
+  const META = { ...US, key: 'US:META', symbol: 'META' };
+  // FB → META from 2026-06-09; FB split 2:1 ex 2026-06-08: FB's 06-05 close 190 → 95 (volume × 2); 06-08 close 96 as is.
+  const table = [{ type: 'symbol', oldSymbol: 'FB', newSymbol: 'META', exDate: '2026-06-09' }, { type: 'split', symbol: 'FB', exDate: '2026-06-08', ratio: 2 }];
+  const { readActions } = await import('../src/core/corporate-actions.mjs');
+  const asked = [];
+  const mk = async iso => chartWith({ inst: META, id: 'schwab|US:META', t0: us(iso), store: { replayAt: { clockUs: us(iso) } }, trades: [[1, 9800, 1, 1]], config: { spec: { kind: 'period', unit: 'day', count: 1 }, periodDays: 30, historyPrecision: 'minute' },
+    host: { corporateActions: () => readActions(table).actions, requestHistory: async () => [urow('2026-06-09', 97), urow('2026-06-10', 98)], requestSymbolHistory: async (s, sym) => { asked.push(sym); return [urow('2026-06-05', 190), urow('2026-06-08', 96)]; } } });
+  const { c } = await mk('2026-06-11T15:00:00Z');
+  try {
+    await new Promise(q => setTimeout(q, 10)); redraw(c);
+    assert.deepEqual(asked, ['FB']);
+    assert.deepEqual(c.bars.slice(0, 4).map(b => b.close), [9500, 9600, 9700, 9800]);
+    assert.ok(c.historyNotes.some(n => n === 'symbol change FB → META from 2026-06-09 joined'));
+  } finally { c.dispose(); }
+  // Data clock 2026-06-08 (a replay before the change): META's history is its own; FB is not requested.
+  asked.length = 0;
+  const { c: d } = await mk('2026-06-08T15:00:00Z');
+  try { await new Promise(q => setTimeout(q, 10)); assert.deepEqual(asked, []); } finally { d.dispose(); }
+});
+
+// ---- F17.02 / F01 band-aware tick counts (chart, footprint, DOM helper) -------------------------------------------------
+
+// A variable-tick table (INC rows): 0.05 below 3.00, 0.10 from 3.00; the engine grid is the gcd 0.05 (index 60 = 3.00).
+// 2.90 → 3.10 is 2.90, 2.95, 3.00 (two 0.05 ticks) + 3.10 (one 0.10 tick) = 3 ticks; on the grid that is 4 indices.
+const VT = { key: 'CME:VTZ6', exchange: 'CME', symbol: 'VTZ6', tickSize: 0.05, priceDecimals: 2, pointValue: 1000, currency: 'USD', increments: [[-1e300, 'GE', 3, 'LT', 0.05, 2], [3, 'GE', 1e300, 'LT', 0.1, 2]] };
+test('F17.02/F01 tick counts across tick bands: reward / risk, the footprint row hover and the DOM spread / change helpers', async () => {
+  const { bandTickCount, onBandGrid } = await import('../src/core/reference.mjs');
+  assert.equal(bandTickCount(VT, 58, 62), 3); assert.equal(bandTickCount(VT, 62, 58), -3); assert.equal(bandTickCount(VT, 60, 61), null); assert.equal(onBandGrid(VT, 61), false);
+  assert.equal(bandTickCount(ES, 100, 104), 4); // one band: unchanged
+  const { rewardRisk } = await import('../src/desk/chart/drawings.ts');
+  // Long: entry 2.95 (59), stop 2.85 (57), target 3.20 (64). Risk 2 ticks / 0.10; reward 2.95 → 3.00 (1) + 3.00 → 3.20 (2) = 3 ticks / 0.25. Ratio by price 2.5.
+  const rr = rewardRisk(59, 57, 64, VT);
+  assert.deepEqual([rr.riskTicks, rr.rewardTicks, rr.ratio, +rr.risk.toFixed(10), +rr.reward.toFixed(10), +rr.rewardValue.toFixed(6)], [2, 3, 2.5, 0.1, 0.25, 250]);
+  assert.deepEqual([rewardRisk(100, 96, 110, ES).riskTicks, rewardRisk(100, 96, 110, ES).rewardTicks], [4, 10]);
+  const { rowTickText } = await import('../src/desk/chart/chart.ts');
+  assert.equal(rowTickText(VT, 60, 4), '2 prices (4 grid ticks)'); assert.equal(rowTickText(VT, 56, 4), '4 ticks'); assert.equal(rowTickText(ES, 100, 4), '4 ticks');
+  const { spreadInfo, changeFrom } = await import('../src/desk/dom.ts');
+  // Bid 2.95 (59), ask 3.10 (62): 1 + 1 = 2 band ticks, 0.15; without the instrument the grid's 3 (the built behaviour).
+  assert.equal(spreadInfo({ bid: 59, ask: 62 }, 0.05, undefined, VT).text, '2 ticks (0.15)'); assert.equal(spreadInfo({ bid: 59, ask: 62 }, 0.05).text, '3 ticks (0.15)');
+  assert.equal(changeFrom(64, 58, 'ticks', 0.05, 2, VT), '+4'); assert.equal(changeFrom(61, 58, 'ticks', 0.05, 2, VT), '?'); assert.equal(changeFrom(64, 58, 'ticks', 0.05, 2), '+6');
+});
+
+// ---- F17.03 disabled-feature reasons in the chart and the heatmap ---------------------------------------------------------
+
+test('F17.03 the chart names disabled / limited features from the capability matrix (featureState\'s reasons); none for a source that has them', async () => {
+  const { capabilityMatrix, featureState } = await import('../src/core/capabilities.mjs');
+  const spy = { key: 'US:SPY', exchange: 'US', symbol: 'SPY', tickSize: 0.01, priceDecimals: 2, pointValue: 1, currency: 'USD', type: 'ETF' };
+  const m = capabilityMatrix('schwab', spy, {});
+  const { c } = await chartWith({ inst: spy, id: 'schwab|US:SPY', trades: [[1, 50000, 100, 0]], config: { style: 'footprint', heatmap: { ...(await import('../src/core/heat-view.mjs')).readHeatSettings({ enabled: true }).settings }, panes: [{ study: 'cvd', height: 0.2 }] }, host: { capabilities: () => m } });
+  redraw(c);
+  const f = JSON.parse(c.canvas.dataset.features), heat = f.find(x => x.feature === 'heatmap');
+  assert.deepEqual(new Set(f.map(x => x.feature)), new Set(['footprint', 'heatmap', 'delta'].filter(k => featureState(m, k).state !== 'enabled')));
+  assert.equal(heat.state, featureState(m, 'heatmap').state); assert.equal(heat.reason, featureState(m, 'heatmap').reason); assert.equal(heat.state, 'disabled');
+  assert.ok(c.calls.some(x => x[0] === 'text' && x[1].startsWith('Disabled — ' + heat.reason.slice(0, 20))));
+  // A simulated ES market has trades, sides and depth: nothing disabled, nothing written.
+  const sim = capabilityMatrix('sim', ES, {});
+  const { c: d } = await chartWith({ config: { style: 'footprint', heatmap: { ...(await import('../src/core/heat-view.mjs')).readHeatSettings({ enabled: true }).settings } }, trades: TR3, host: { capabilities: () => sim } });
+  redraw(d); assert.ok(!d.calls.some(x => x[0] === 'text' && x[1].startsWith('Disabled —')));
+  assert.deepEqual((d.canvas.dataset.features ? JSON.parse(d.canvas.dataset.features) : []).filter(x => x.state === 'disabled'), []);
+});
+
+// ---- F19.01 the chart's horizontal view saved across a reload ----------------------------------------------------------
+
+test('F19.01 the horizontal view (spacing, follow, right-edge time) is saved with the panel and restored on reload; malformed views ignored', async () => {
+  const { readTimeView } = await import('../src/desk/chart/chart.ts');
+  assert.equal(readTimeView({ spacing: 0, follow: true }), null); assert.equal(readTimeView({ spacing: 10, follow: false }), null); assert.equal(readTimeView('x'), null);
+  assert.deepEqual(readTimeView({ spacing: 12, follow: true, right: { t: 5, d: 1 } }), { spacing: 12, follow: true, right: null });
+  // Ten 1-minute bars; the user scrolled back so bar 4 (09:04) is at the right edge, 0.25 bar past its centre, spacing 14.
+  const trades = Array.from({ length: 10 }, (_, k) => [k * 60 + 1, 100 + k, 1, 1]);
+  const { c } = await chartWith({ trades, config: { spec: { kind: 'time', seconds: 60 } } });
+  c.view.spacing = 14; c.view.follow = false; c.view.rightIndex = 4.25;
+  const saved = JSON.parse(JSON.stringify(c.viewState()));
+  assert.deepEqual(saved, { spacing: 14, follow: false, right: { t: T0 + 240e6, d: 0.25 } });
+  // A new chart (reload) with two more earlier bars of history in front: the same time stays at the right edge (index 6.25).
+  const { installFakeDom: fd } = await import('./helpers/fake-dom.mjs'); const { doc } = fd();
+  const { Chart } = await import('../src/desk/chart/chart.ts'); const { defaultChartConfig } = await import('../src/desk/chart/types.ts'); const { MarketStore } = await import('../src/desk/store.ts');
+  const root = doc.createElement('div'); root.clientWidth = 900; root.clientHeight = 500; doc.body.append(root);
+  const d = new Chart(root, { ...defaultChartConfig(), historyDays: 0, panes: [], profiles: [], studies: [], spec: { kind: 'time', seconds: 60 } }, { requestHistory: async () => [], onConfig() {} });
+  assert.equal(d.restoreView(saved), true);
+  const store = new MarketStore('sim|CME:ESZ6'); Object.assign(store, { inst: ES, sessionStart: segmentStart('CME', T0 / 1000) * 1000, tape: tapeOf([[-120 + 1, 98, 1, 1], [-60 + 1, 99, 1, 1], ...trades]), ready: true, version: 1 });
+  d.setStore(store); d.frame();
+  assert.equal(d.view.spacing, 14); assert.equal(d.view.follow, false); assert.equal(d.view.rightIndex, 6.25);
+  // Following when saved: following again (newest bar at the right margin).
+  const e = new Chart(root, { ...defaultChartConfig(), historyDays: 0, panes: [], profiles: [], studies: [] }, { requestHistory: async () => [], onConfig() {} });
+  e.restoreView({ spacing: 9, follow: true }); e.setStore(store); e.frame(); assert.equal(e.view.spacing, 9); assert.equal(e.view.follow, true);
+  c.dispose(); d.dispose(); e.dispose();
+});
+
+// ---- F02 chart-internal keyboard accessibility -----------------------------------------------------------------------------
+
+test('F02 keyboard bar cursor: Shift+arrows / Home / End move bar by bar, scroll it into view, feed the readout and Inspector, and read the bar aloud', async () => {
+  const trades = Array.from({ length: 10 }, (_, k) => [k * 60 + 1, 100 + k, 2, k % 2 ? -1 : 1]);
+  const inspected = [];
+  const { c } = await chartWith({ trades, config: { spec: { kind: 'time', seconds: 60 } }, host: { onInspect: x => inspected.push(x) } });
+  const key = (k, shift = true) => c.overlay.dispatchEvent({ type: 'keydown', key: k, shiftKey: shift, preventDefault() {} });
+  redraw(c);
+  assert.equal(c.overlay.getAttribute('role'), 'application'); assert.match(c.overlay.getAttribute('aria-label'), /^ESZ6 \(CME\) · 1m candles chart · 10 bars\. Shift\+Left \/ Right: previous \/ next bar/);
+  assert.equal(c.live.getAttribute('aria-live'), 'polite');
+  key('End'); assert.equal(c.kbCursor, 9);
+  // Bar 9: 09:09, one trade at 109 (price 27.25), 2 contracts sold → delta −2.
+  assert.match(c.live.textContent, /^Bar 10 of 10, .*09:09.*: open 27\.25, high 27\.25, low 27\.25, close 27\.25, volume 2, delta -2$/);
+  key('ArrowLeft'); key('ArrowLeft'); assert.equal(c.kbCursor, 7); assert.equal(c.view.follow, false);
+  c.frame(); assert.equal(inspected.at(-1).index, 7); // the Inspector follows the cursor like the pointer
+  key('Home'); assert.equal(c.kbCursor, 0); assert.ok(c.view.rightIndex - Math.floor(c.layout.plot.w / c.view.spacing) + 1 <= 0, 'bar 0 scrolled into view');
+  key('ArrowLeft'); assert.equal(c.kbCursor, 0); // clamped
+  key('Escape', false); assert.equal(c.kbCursor, null); assert.equal(c.live.textContent, '');
+  // A user shortcut on Shift+ArrowLeft wins over the cursor.
+  c.keymap = { ...c.keymap, 'Shift+ArrowLeft': 'zoomIn' }; const sp = c.view.spacing; key('ArrowLeft'); assert.equal(c.kbCursor, null); assert.ok(c.view.spacing > sp);
+});
+
+// ---- F07.04 a group Inspector opened from the panel menu starts on the newest bar of a background-tab chart -----------
+
+test('F07.04 a group Inspector opened while the group\'s chart is in a background tab (never drawn) starts on its newest bar, not the hint', async () => {
+  const { doc } = installFakeDom();
+  const { MarketStore } = await import('../src/desk/store.ts');
+  const { DeskContext } = await import('../src/desk/context.ts');
+  const { createChartPanel } = await import('../src/desk/panels/chart-panel.ts');
+  const { createInspectorPanel } = await import('../src/desk/panels/inspector-panel.ts');
+  const store = new MarketStore('sim|CME:ESZ6'); Object.assign(store, { inst: ES, sessionStart: segmentStart('CME', T0 / 1000) * 1000, tape: tapeOf(TR3), ready: true, version: 1 });
+  const stores = { status: { replays: [] }, onStatus: () => () => {}, onAlerts: () => () => {}, onGex: () => () => {}, alertRules: [], gex: new Map(), watchGex: () => () => {}, watch: () => ({ store, release() {} }) };
+  const ctx = new DeskContext({ request: async () => ({ rows: [] }), onState: () => () => {} }, stores);
+  const panel = createChartPanel(ctx, { marketId: 'sim|CME:ESZ6', link: 'blue', config: { historyDays: 0, spec: { kind: 'time', seconds: 60 } } }, doc, () => {});
+  doc.body.append(panel.element); // a background tab: the chart area has no size, so the chart never draws or builds bars itself
+  try {
+    const insp = createInspectorPanel(ctx, { link: 'blue' }, doc, () => {}), body = insp.element.querySelector('.inspector-body');
+    // Newest of the three 1-minute bars: 09:02 (trade at 130 s).
+    assert.equal(body.dataset.start, String(T0 + 120e6));
+    // Another group with no chart: the hint stays.
+    const other = createInspectorPanel(ctx, { link: 'red' }, doc, () => {}); assert.equal(other.element.querySelector('.inspector-body').dataset.start, undefined);
+    insp.dispose(); other.dispose();
+  } finally { panel.dispose(); }
+  // After the chart closes it no longer answers.
+  assert.equal([...(ctx.inspectProviders.get('blue') || [])].length, 0);
+});

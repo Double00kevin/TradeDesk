@@ -32,9 +32,11 @@ import { computeStudy, studyDef, needsPriceInput, checkStudyParams, studyParams 
 import { mboSourcePart, parseMonitoredPrices, syncStudyPanes, libPlace, libInputUnit, libDisplayValues, deepDeltaConfig, STUDY_DEFS, isDrawn, outputStyle, studyTitle, keptStateIds, pruneInstanceCaches, chartOutputUnit, dashPattern, OPTION_PANES, LICENSED_PANE_NOTE, optionPaneValues, SUMMARY_REGIME_BAND } from './study-defs';
 import { deepDelta } from '../../core/deepdelta.mjs';
 import { chartHedging, gammaChoiceOf, gammaChoiceText, hedgingBands, heatOverlayCells, heatOverlayScale, optionVolumeSource, type ChartHedging, type HeatBucket } from './options-chart';
-import { adjustHistoryRows, exactOhlc, type CorporateMode } from './adjust';
+import { adjustHistoryRows, exactOhlc, symbolJoins, joinSymbolRows, type CorporateMode, type SymbolJoin } from './adjust';
 import { sessionImbalanceEdge } from './edge-marks';
 import { legLabel } from '../../core/ownstudies.mjs';
+import { onBandGrid } from '../../core/reference.mjs';
+import { featureState } from '../../core/capabilities.mjs';
 import { mboSeries, mboNeedsBook, MBO_REASON } from '../../core/rule-inputs.mjs';
 
 /** Input series of a study-library study from bar values (src: close/open/high/low/hl2/hlc3/ohlc4/volume/delta/trades). */
@@ -52,6 +54,14 @@ type Layout = { width: number; height: number; plot: Rect; axis: Rect; time: Rec
  * 2 px at w ≤ 1 rising linearly to 14 px at w ≥ 5, whatever the zoom (the band stays centred on the wall price).
  */
 export function wallBandPx(w: number) { return 2 + 12 * Math.min(1, Math.max(0, (w - 1) / 4)); }
+/**
+ * A grouped footprint row's size as the hover states it (F17.02): its rt grid ticks; with variable tick bands, the
+ * tradable prices of their bands inside the row (bandTickCount's grid), e.g. "4 ticks" or "2 prices (4 grid ticks)".
+ */
+export function rowTickText(inst: any, key: number, rt: number) {
+  let n = 0; for (let k = key; k < key + rt; k++) if (onBandGrid(inst, k)) n++;
+  return n === rt ? rt + ' ticks' : n + ' price' + (n === 1 ? '' : 's') + ' (' + rt + ' grid ticks)';
+}
 /** A bar's open / high / low / close in ticks for drawing: exact (ratio-adjusted continuous rows) when carried, else its grid ticks. */
 export function ohlcOf(b: Bar): { open: number; high: number; low: number; close: number } { return (b as any).exact ?? b; }
 /** An exact price for display: up to 6 decimals, trailing zeros dropped (never rounded to the tick grid). */
@@ -74,6 +84,10 @@ export type ChartHost = { drawingStyle?: (type: DrawingType) => DrawingStyle | n
   gexHeat?: () => { buckets: HeatBucket[]; note?: string; underlying?: string | null; projectedTo?: string | null; missingRatio?: number; bucketMs?: number } | null;
   /** The exchange calendar's market state at the store's clock (desk/market-state.ts; the exchange's mode wins when received). */
   marketState?: () => { state: string; phase?: string | null; reason?: string | null; source?: string } | null;
+  /** The market's capability matrix (core/capabilities.mjs capabilityMatrix; F17.03 disabled-feature reasons). */
+  capabilities?: () => any | null;
+  /** Another symbol's history rows of the same window (symbol changes / mergers into a stock, F18.04). */
+  requestSymbolHistory?: (store: MarketStore, symbol: string, days: number, seconds: number, endS: number) => Promise<any[]>;
   /** The user's corporate-actions table (Sessions panel; core/corporate-actions.mjs readActions form). */
   corporateActions?: () => any[];
   /** A continuous series of the chart's product as day / week / month history rows (docs/CHART.md#adjusted-history). */
@@ -185,6 +199,35 @@ export class Chart {
     this.tooltip.innerHTML = inspectionHtml(info, us => this.timeLabel(us, 1)); this.tooltip.dataset.detail = String(i);
     this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.min(x + 14, L.width - 280) + 'px'; this.tooltip.style.top = Math.max(0, y - 120) + 'px';
   }
+  /** Keyboard bar cursor (F02): the bar index it is on (null: none), and the live region that reads it. */
+  kbCursor: number | null = null; readonly live = document.createElement('div');
+  /** The plot's accessible name: instrument, bar type, style, bar count, follow and the keys (docs/CHART.md#keyboard). */
+  accessibleName() {
+    const s = this.store, bars = this.bars.length;
+    return (s ? (s.ready ? this.instKey().split(':')[1] + ' (' + this.instKey().split(':')[0] + ')' : 'loading ' + s.id.split('|')[1]) : 'no instrument') + ' · ' + specLabel(this.config.spec) + ' ' + this.config.style + ' chart · ' + bars + ' bar' + (bars === 1 ? '' : 's')
+      + (this.view.follow ? ' · following the newest bar' : '') + '. Shift+Left / Right: previous / next bar, Shift+Home / End: first / newest bar, Escape: leave the bar cursor; arrows pan, + / − zoom.';
+  }
+  /**
+   * Move the keyboard bar cursor (F02): to bar `to` (clamped), scrolling it into view; the crosshair, readout, Inspector
+   * and linked charts follow it as they follow the pointer, and the live region reads the bar (barSpeech).
+   */
+  barCursor(to: number) {
+    if (!this.bars.length || !this.layout) return;
+    const i = Math.max(0, Math.min(this.bars.length - 1, Math.round(to))), v = this.view, vis = Math.floor(this.layout.plot.w / v.spacing);
+    if (i > v.rightIndex - 0.5) v.rightIndex = Math.max(i + 0.5, v.rightIndex);
+    if (i < v.rightIndex - vis + 1) { v.rightIndex = i + vis - 1; }
+    if (i < this.bars.length - 1) { v.follow = false; this.userView(); }
+    this.kbCursor = i; const b = this.bars[i], p = ohlcOf(b);
+    this.hover = { x: this.x(i), y: Math.max(0, Math.min(this.layout.plot.h - 1, this.y(p.close))) };
+    this.dirty = true; this.overlayDirty = true; this.updateReadout();
+    this.live.textContent = this.barSpeech(i);
+  }
+  /** What the live region reads for bar i: time, open / high / low / close, volume, delta (unknown said as unknown). */
+  barSpeech(i: number) {
+    const b = this.bars[i], s = this.store; if (!b || !s) return '';
+    const p = ohlcOf(b), f = (t: number) => (b as any).exact && !Number.isInteger(t) ? exactPriceText(t * s.inst.tickSize) : formatTick(s.inst, t);
+    return 'Bar ' + (i + 1) + ' of ' + this.bars.length + ', ' + this.timeLabel(b.start, 1) + (b.trades || b.history ? ': open ' + f(p.open) + ', high ' + f(p.high) + ', low ' + f(p.low) + ', close ' + f(p.close) + ', volume ' + formatVolume(b.volume) + ', delta ' + (b.noAggressor ? 'unknown' : (b.delta >= 0 ? '+' : '') + formatVolume(b.delta)) : ': no trades');
+  }
   instKey() { const i = this.store?.inst; return i ? String(i.key || i.exchange + ':' + i.symbol) : ''; }
 
   constructor(public root: HTMLElement, public config: ChartConfig, private host: ChartHost) {
@@ -195,7 +238,12 @@ export class Chart {
     root.classList.add('chart-root');
     this.canvas.className = 'chart-canvas'; this.overlay.className = 'chart-overlay';
     this.readout.className = 'chart-readout'; this.tooltip.className = 'chart-tooltip';
-    root.append(this.canvas, this.overlay, this.readout, this.tooltip);
+    // F02 keyboard access: the plot is focusable, named, and a polite live region reads the keyboard bar cursor (barCursor).
+    this.live.className = 'chart-live'; this.live.setAttribute('aria-live', 'polite');
+    Object.assign(this.live.style, { position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' });
+    this.overlay.setAttribute('role', 'application'); this.overlay.setAttribute('aria-roledescription', 'chart');
+    this.overlay.setAttribute('aria-keyshortcuts', 'Shift+ArrowLeft Shift+ArrowRight Shift+Home Shift+End Escape ArrowLeft ArrowRight ArrowUp ArrowDown + -');
+    root.append(this.canvas, this.overlay, this.readout, this.tooltip, this.live);
     this.ctx = this.canvas.getContext('2d')!; this.octx = this.overlay.getContext('2d')!;
     this.builder = new BarBuilder(config.spec);
     this.offTheme = onTheme(t => { this.lut = heatLut(t); this.dirty = true; });
@@ -221,8 +269,18 @@ export class Chart {
     if (!keep) this.wanted = null;
     this.store = store; this.scaleReady = false; this.seenResets = -1; this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = '';
     if (!keep) { this.view.follow = true; this.tpoMultiOffset = 0; }
+    // A horizontal view saved with the workspace (F19.01; restoreView): applied to the first market the chart gets.
+    const pv = this.pendingView; if (pv && store) { this.pendingView = null; this.view.spacing = pv.spacing; this.keepSpacing = true; this.view.follow = pv.follow; this.anchor = pv.follow ? null : pv.right; this.wanted = null; }
     this.rebuild();
   }
+  /**
+   * The horizontal view to save with the workspace (F19.01, docs/CHART.md#navigation): bar spacing, follow, and when not
+   * following the time at the right edge (bar start + offset in bars) — a time, so it holds when more bars arrive.
+   */
+  viewState(): TimeView { return { spacing: this.view.spacing, follow: this.view.follow, right: this.view.follow ? null : this.anchor ?? this.wanted ?? (this.bars.length ? this.timeAnchor() : null) }; }
+  private pendingView: TimeView | null = null;
+  /** A saved horizontal view (readTimeView), applied when the chart next gets a market (setStore); a malformed one is ignored. */
+  restoreView(v: unknown) { const r = readTimeView(v); if (r) { this.pendingView = r; if (this.store) { const s = this.store; this.setStore(null); this.setStore(s); } } return r !== null; }
   /** Same-instrument retarget: the time at the right edge (bar start) and the offset from that bar, kept until the new data holds it. */
   private anchor: { t: number; d: number } | null = null; private keepSpacing = false; private historySettled = true;
   /**
@@ -319,9 +377,17 @@ export class Chart {
   /** What the corporate adjustment depends on: the mode, the actions for this symbol and the data clock's trade date. */
   private corporateDigest() {
     const mode = this.corporateMode(), s = this.store; if (mode === 'off' || !s) return 'off';
-    const sym = String(s.inst.symbol || '').toUpperCase(), acts = (this.host.corporateActions?.() || []).filter((a: any) => a.symbol === sym);
-    return mode + '|' + tradingDate(String(s.inst.exchange), this.clock() / 1000) + '|' + JSON.stringify(acts);
+    const sym = String(s.inst.symbol || '').toUpperCase(), joined = new Set(this.joins().map(j => j.oldSymbol)), acts = (this.host.corporateActions?.() || []).filter((a: any) => a.symbol === sym || joined.has(a.symbol));
+    return mode + '|' + tradingDate(String(s.inst.exchange), this.clock() / 1000) + '|' + JSON.stringify(acts) + '|' + this.joinsKey();
   }
+  /** Symbol changes / mergers into this stock due at the data clock (adjust.ts symbolJoins; F18.04). */
+  joins(): SymbolJoin[] {
+    const s = this.store; if (!s || this.corporateMode() === 'off' || !this.host.requestSymbolHistory) return [];
+    return symbolJoins(this.host.corporateActions?.() || [], String(s.inst.symbol || '').toUpperCase(), tradingDate(String(s.inst.exchange), this.clock() / 1000));
+  }
+  private joinsKey() { return JSON.stringify(this.joins()); }
+  /** The joins the kept rows were loaded with, and their notes. */
+  private historyJoins = '[]'; private joinNotes: string[] = []; private joinedSymbols: string[] = [];
   /** Bars from the kept history rows: corporate actions applied (US), then the bar type's history bars. */
   private buildHistory() {
     const s = this.store, spec = this.config.spec, rows0 = this.historyRows; if (!s || !rows0) { this.history = []; return; }
@@ -329,11 +395,14 @@ export class Chart {
     const mode = this.corporateMode(); this.corporateKey = this.corporateDigest();
     if (mode !== 'off') {
       const sym = String(s.inst.symbol || '').toUpperCase(), ex = String(s.inst.exchange);
-      const r = adjustHistoryRows(rows0, sym, this.host.corporateActions?.() || [], { mode, clockDate: tradingDate(ex, this.clock() / 1000), exchange: ex });
+      // Splits / dividends entered under a joined older symbol apply to its rows (they are before the change).
+      const acts = (this.host.corporateActions?.() || []).map((a: any) => this.joinedSymbols.includes(a.symbol) ? { ...a, symbol: sym } : a);
+      const r = adjustHistoryRows(rows0, sym, acts, { mode, clockDate: tradingDate(ex, this.clock() / 1000), exchange: ex });
       rows = r.rows;
       if (r.factors.length) notes.push((mode === 'splitsDividends' ? 'split- and dividend-adjusted' : 'split-adjusted') + ' history: ' + r.factors.map((f: any) => (f.type === 'split' ? 'split ' + f.ratio + ':1' : 'dividend ' + f.amount) + ' ex ' + f.exDate).join(', ') + ' · ' + r.applied + ' row(s) before the ex-date(s), prices on the tick grid' + (r.notes.length ? ' · ' + r.notes.join('; ') : ''));
       else if (r.notes.length) notes.push(r.notes.join('; '));
     }
+    notes.push(...this.joinNotes);
     if (this.continuousInfo) notes.push(this.continuousInfo.error ? 'continuous series refused: ' + this.continuousInfo.error + ' — the contract\'s own history is shown' : this.continuousInfo.label + '');
     this.historyNotes = notes;
     this.history = spec.kind === 'period' ? periodHistoryBars(rows, s.inst.tickSize, spec.unit, spec.count, String(s.inst.exchange || 'CME'))
@@ -357,9 +426,17 @@ export class Chart {
     // requested again for the new session (Oct 12: a fresh replay asked for 3 days before firstUs,
     // a reopened one for 3 days before the session open; 288 vs 1,380 ES history minutes).
     const endS = historyEndS(String(s.inst?.exchange || ''), s.sessionStart), cont = this.continuousMode();
-    const rule = this.config.rollRule ?? 'default', key = s.id + '|' + JSON.stringify(spec) + '|' + days + '|' + endS + '|' + cont + (cont !== 'off' ? '|' + rule : ''); if (key === this.historyKey) return; this.historyKey = key; this.historySettled = false;
+    // Symbol changes / mergers into a stock (F18.04): the older symbols' rows of the same window are joined before it (adjust.ts joinSymbolRows).
+    const joins = cont === 'off' ? this.joins() : [], jk = JSON.stringify(joins);
+    const rule = this.config.rollRule ?? 'default', key = s.id + '|' + JSON.stringify(spec) + '|' + days + '|' + endS + '|' + cont + (cont !== 'off' ? '|' + rule : '') + (joins.length ? '|' + jk : ''); if (key === this.historyKey) return; this.historyKey = key; this.historySettled = false;
     // A continuous series (day / week / month of a future): the host builds it from the contracts' daily rows; refused → the contract's own history.
-    const load = cont === 'off' ? (this.continuousInfo = null, this.host.requestHistory(s, days, seconds, endS))
+    const own = () => this.host.requestHistory(s, days, seconds, endS);
+    const loadOwn = !joins.length ? own : () => Promise.all([own(), ...joins.map(j => this.host.requestSymbolHistory!(s, j.oldSymbol, days, seconds, endS).catch(() => [] as any[]))]).then(([mine, ...olds]) => {
+      const by: Record<string, any[][]> = { [String(s.inst.symbol).toUpperCase()]: mine }; joins.forEach((j, k) => { by[j.oldSymbol] = olds[k]; });
+      const r = joinSymbolRows(by, String(s.inst.symbol), joins, String(s.inst.exchange)); this.joinNotes = r.notes; this.joinedSymbols = r.joined.map(x => x.oldSymbol); return r.rows;
+    });
+    this.historyJoins = jk; this.joinNotes = []; this.joinedSymbols = [];
+    const load = cont === 'off' ? (this.continuousInfo = null, loadOwn())
       : this.host.continuousHistory!(s, cont, days, endS, { seconds: spec.kind === 'time' ? seconds : undefined, rule }).then(r => { if ('error' in r) { this.continuousInfo = { label: '', notes: [], rolls: [], error: r.error }; return this.host.requestHistory(s, days, seconds, endS); } this.continuousInfo = r; return r.rows; });
     void load.then(rows => {
       if (this.historyKey !== key || !this.store) return;
@@ -465,7 +542,7 @@ export class Chart {
     }
     if (this.syncData()) this.dirty = true;
     // Corporate actions edited in the Sessions panel, or the data clock passing an ex-date: the kept rows are adjusted again (checked once a second).
-    if (this.historyRows && (this.corporateKey !== 'off' || this.corporateMode() !== 'off')) { const now = Date.now(); if (now - this.corporateCheck >= 1000) { this.corporateCheck = now; if (this.corporateDigest() !== this.corporateKey) { this.holdView(); this.buildHistory(); this.combine(); this.placeView(); } } }
+    if (this.historyRows && (this.corporateKey !== 'off' || this.corporateMode() !== 'off')) { const now = Date.now(); if (now - this.corporateCheck >= 1000) { this.corporateCheck = now; if (this.corporateDigest() !== this.corporateKey) { if (this.joinsKey() !== this.historyJoins) { this.historyKey = ''; this.requestHistory(); } else { this.holdView(); this.buildHistory(); this.combine(); this.placeView(); } } } }
     // Time bars: the countdown moves with the clock (once a second; docs/CHART.md#markers).
     if (this.config.spec.kind === 'time' && this.store?.ready) { const sec = Math.floor(this.clock() / 1e6); if (sec !== this.clockSec) { this.clockSec = sec; this.dirty = true; } }
     if (this.store && this.store.heatVersion !== this.seenHeat) { this.seenHeat = this.store.heatVersion; if (this.config.heatmap.enabled || this.config.style === 'heatmap' || this.config.panes.some(p => p.study === 'speed' || p.study === 'spread' || p.study === 'liqflow')) this.dirty = true; }
@@ -473,6 +550,7 @@ export class Chart {
     if (this.store && this.store.signalsVersion !== this.seenSignals) { this.seenSignals = this.store.signalsVersion; if (this.config.signals?.enabled) this.dirty = true; }
     if (this.dirty) {
       this.dirty = false; this.overlayDirty = true; this.render(); this.updateReadout();
+      const name = this.accessibleName(); if (this.overlay.getAttribute('aria-label') !== name) this.overlay.setAttribute('aria-label', name);
       const s = this.store, v = this.view;
       this.rendered = renderInfo(s, this.rendered, { top: v.top, bottom: v.top - this.layout.plot.h / v.tickPx, tickPx: v.tickPx, bars: this.bars.length, autoScale: this.config.autoScale, last: s?.last ?? null,
         spacing: v.spacing, rightIndex: v.rightIndex, rightTime: this.bars[Math.max(0, Math.min(this.bars.length - 1, Math.floor(v.rightIndex)))]?.start ?? null, follow: v.follow });
@@ -548,6 +626,7 @@ export class Chart {
     this.drawLastPrice();
     if (this.config.heatmap.enabled || this.config.style === 'heatmap') this.drawHeatDecor(a, b);
     ctx.restore();
+    this.drawDisabledFeatures();
     this.drawRegimeStrip();
     this.drawPriceAxis();
     this.drawTimeAxis(a, b);
@@ -671,6 +750,31 @@ export class Chart {
   }
   /** Delta bars on a market with no sided trade at all: none can close (docs/CHART.md#bars). */
   deltaWithoutSides() { return this.config.spec.kind === 'delta' && this.bars.length > 0 && this.bars.every(b => b.buy + b.sell === 0); }
+  /** Desk features this chart's settings use (core/capabilities.mjs FEATURES keys). */
+  featuresInUse(): string[] {
+    const c = this.config, out: string[] = [];
+    if (c.style === 'footprint') out.push('footprint');
+    if (c.heatmap.enabled || c.style === 'heatmap') out.push('heatmap');
+    if (c.panes.some(p => ['delta', 'cvd', 'cvdh', 'deltaPct'].includes(p.study)) || c.profiles.some(p => p.column === 'delta')) out.push('delta');
+    if (c.profiles.some(p => p.column === 'book')) out.push('dom');
+    if (c.signals?.enabled) out.push('iceberg', 'sweep', 'absorption');
+    if (c.gex?.enabled || c.gexHeat?.enabled || c.profiles.some(p => p.column === 'gex' || p.column === 'hedging')) out.push('gamma');
+    return out;
+  }
+  /**
+   * F17.03: the features in use that this market's capability matrix (host `capabilities`, the instrument details' matrix)
+   * disables or limits, each with featureState's reason. Disabled ones are written on the plot; all are in the canvas data.
+   */
+  featureStates(): { feature: string; state: string; reason: string }[] {
+    const m = this.host.capabilities?.(); if (!m) return [];
+    return this.featuresInUse().map(f => ({ feature: f, ...featureState(m, f) })).filter(x => x.state !== 'enabled');
+  }
+  private drawDisabledFeatures() {
+    const list = this.featureStates(), off = list.filter(x => x.state === 'disabled'); this.canvas.dataset.features = list.length ? JSON.stringify(list) : '';
+    if (!off.length) return;
+    const ctx = this.ctx, t = theme(), W = this.layout.plot.w; ctx.font = FONT_SMALL; ctx.fillStyle = t.warn;
+    off.forEach((x, k) => { const text = 'Disabled — ' + x.reason, max = Math.max(20, Math.floor((W - 24) / 5.6)); ctx.fillText(text.length > max ? text.slice(0, max - 1) + '…' : text, 12, 58 + k * 14); });
+  }
   private drawNotice(text: string) { const ctx = this.ctx; ctx.font = FONT; ctx.fillStyle = theme().warn; ctx.fillText(text, 12, 40); this.canvas.dataset.notice = text; }
   /**
    * Minute-history bars on a shaded band, labelled at the boundary with the tick tape (docs/CHART.md#bars "History
@@ -2760,7 +2864,7 @@ export class Chart {
       const rt = isFp ? this.rowTicks() : 1, key = Math.floor(tick / rt) * rt, c = isFp ? this.footprintCellsOf(i, rt) : footprintCells(bar, 1);
       const r = c.rows.get(key) ?? [0, 0, 0], [sell, buy, none] = r, f = (v: number) => formatCount(v, fp.numbers);
       if (tick >= bar.low - 1 && tick <= bar.high + 1) {
-        const lines = [`<b>${formatTick(inst, key)}${rt > 1 ? '–' + formatTick(inst, key + rt - 1) + '</b> · ' + rt + ' ticks' : '</b>'}`,
+        const lines = [`<b>${formatTick(inst, key)}${rt > 1 ? '–' + formatTick(inst, key + rt - 1) + '</b> · ' + rowTickText(inst, key, rt) : '</b>'}`,
           `Bid ${f(sell)} × Ask ${f(buy)}${none ? ' · no side ' + f(none) : ''}`, `Δ ${buy - sell >= 0 ? '+' : ''}${f(buy - sell)} · Vol ${f(sell + buy + none)}`];
         if (isFp && fp.showImbalance && fp.highlight === 'imbalance' && c.filter !== 'unavailable') {
           const imb = footprintImbalances(c.rows, fp, rt), same = fp.compare === 'horizontal';
@@ -2822,7 +2926,7 @@ export class Chart {
   // ---- interaction ---------------------------------------------------------------------------
   private bindEvents() {
     const el = this.overlay;
-    el.addEventListener('pointermove', e => this.pointerMove(e));
+    el.addEventListener('pointermove', e => { this.kbCursor = null; this.pointerMove(e); });
     el.addEventListener('pointerdown', e => this.pointerDown(e));
     el.addEventListener('pointerup', e => this.pointerUp(e));
     el.addEventListener('pointerleave', () => { this.hover = null; this.overlayDirty = true; this.updateReadout(); });
@@ -3056,9 +3160,15 @@ export class Chart {
     const combo = keyCombo(e);
     if (this.selected && this.nudgeSelected(e)) { e.preventDefault?.(); return; }
     if ((e.key === 'Delete' || e.key === 'Backspace') && this.selected) { this.pushUndo(); this.config.drawings = this.config.drawings.filter(d => d.id !== this.selected); this.selected = null; this.dirty = true; this.host.onConfig(this.config); return; }
+    if (e.key === 'Escape' && this.kbCursor !== null) { this.kbCursor = null; this.hover = null; this.live.textContent = ''; this.overlayDirty = true; this.updateReadout(); return; }
     if (e.key === 'Escape') { this.tool = null; this.draft = null; this.selected = null; this.zoomBox = null; this.dirty = true; this.overlayDirty = true; this.root.dispatchEvent(new CustomEvent('chart-tool', { detail: null })); return; }
     if (e.key === 'z' && (e.ctrlKey || e.metaKey)) { this.undoDrawings(); return; }
     if (e.key === 'y' && (e.ctrlKey || e.metaKey)) { this.redoDrawings(); return; }
+    // Keyboard bar cursor (F02), unless the user's shortcut set gives these keys another action.
+    if (!this.keymap[combo] && e.shiftKey && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && this.bars.length) {
+      e.preventDefault?.(); const cur = this.kbCursor ?? (this.hover ? Math.max(0, Math.min(this.bars.length - 1, this.indexAt(this.hover.x))) : Math.min(this.bars.length - 1, Math.floor(this.view.rightIndex)));
+      this.barCursor(e.key === 'Home' ? 0 : e.key === 'End' ? this.bars.length - 1 : cur + (e.key === 'ArrowLeft' ? -1 : 1)); return;
+    }
     const action = this.keymap[combo]; if (!action) return;
     e.preventDefault?.();
     if (!this.runAction(action)) this.root.dispatchEvent(new CustomEvent('chart-action', { detail: action })); // tools, presets, screenshot: the panel's
@@ -3121,6 +3231,13 @@ const el = (e: HTMLElement) => e;
 
 
 /** Newer view fields on an older or malformed config: their defaults (docs/CHART.md#series, #bars). Changes the config in place. */
+export type TimeView = { spacing: number; follow: boolean; right: { t: number; d: number } | null };
+/** A saved horizontal view: spacing 1–400 px, follow, right-edge time (µs) and offset (bars); null when malformed. */
+export function readTimeView(v: any): TimeView | null {
+  if (!v || typeof v !== 'object' || !Number.isFinite(v.spacing) || v.spacing < 1 || v.spacing > 400 || typeof v.follow !== 'boolean') return null;
+  const r = v.right; if (!v.follow && !(r && Number.isFinite(r.t) && Number.isFinite(r.d) && Math.abs(r.d) < 1e5)) return null;
+  return { spacing: v.spacing, follow: v.follow, right: v.follow ? null : { t: r.t, d: r.d } };
+}
 export function readChartView(c: ChartConfig) {
   c.spec = readSpec(c.spec) ?? { kind: 'time', seconds: 60 };
   if (!['candles', 'footprint', 'bars', 'line', 'heatmap', 'body', 'hidden'].includes(c.style)) c.style = 'candles';

@@ -40,6 +40,8 @@ import { deskCalendar } from '../calendar-install';
 import { marketStateOf, storeClockMs } from '../market-state';
 import { continuousHistoryOf, chartRollRule, CHART_ROLL_RULES } from '../chart/adjust';
 import { gammaChoiceOf } from '../chart/options-chart';
+import { capabilityMatrix } from '../../core/capabilities.mjs';
+import { sourceOf, observedFor } from '../instrument-info';
 import { readColumnSettings } from '../chart/chart';
 
 /** The heatmap dialog's book projection (F12.01; core/heat-view.mjs projectColumn by each column's recorded MBP range). */
@@ -115,6 +117,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   if (typeof state.inspectId !== 'string' || !state.inspectId) state.inspectId = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const inspectChannel = 'chart:' + state.inspectId;
   let watch: { store: MarketStore; release: () => void } | null = null;
+  let capMemo: { status: any; key: string; m: any } | null = null; // the capability matrix of the 1 Hz status (F17.03)
 
   const root = h('div', { class: 'panel chart-panel', doc });
   const symbolBtn = h('button', { class: 'tb-symbol', title: 'Select instrument', doc }, '—');
@@ -153,6 +156,18 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       const start = end - days * 86400;
       const type = seconds >= 86400 ? 'daily' : 'minute';
       const r: any = await ctx.conn.request('bars', { id: store.id, type, period: type === 'minute' ? Math.min(60, seconds / 60) : 1, start, end, profile: type === 'minute', startDate: ymd(start), endDate: ymd(end) }, 300000);
+      return r.rows || [];
+    },
+    capabilities: () => {
+      if (!marketId || !watch) return null;
+      const st = ctx.stores.status, key = marketId + '|' + (watch.store.inst as any).key;
+      if (capMemo && capMemo.status === st && capMemo.key === key) return capMemo.m;
+      const { source, recordedFrom } = sourceOf(marketId, st), m = capabilityMatrix(source, watch.store.inst, observedFor(marketId, st), recordedFrom);
+      capMemo = { status: st, key, m }; return m;
+    },
+    requestSymbolHistory: async (store, symbol, days, seconds, end) => {
+      const start = end - days * 86400, type = seconds >= 86400 ? 'daily' : 'minute', id = store.id.split('|')[0] + '|' + store.inst.exchange + ':' + symbol;
+      const r: any = await ctx.conn.request('bars', { id, type, period: type === 'minute' ? Math.min(60, seconds / 60) : 1, start, end, profile: type === 'minute', startDate: ymd(start), endDate: ymd(end) }, 300000);
       return r.rows || [];
     },
     onConfig: c => { state.config = c; renderTemplates(); syncGex(); syncDrawingAlerts(); },
@@ -286,8 +301,12 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   }
   const onLink = (id: string) => setMarket(id, false);
   const onCrosshair = (time: number | null, at?: { key: string; tick: number | null }) => chart.setCrosshairTime(time, at);
+  // The newest bar for an Inspector that joins this chart's group or channel before anything was hovered (F07.04).
+  const newestInspection = () => { chart.syncNow(); return chart.inspect(chart.bars.length - 1); };
+  const offOwnInspect = ctx.provideInspect?.(inspectChannel, newestInspection) ?? (() => {});
+  let offGroupInspect = linkGroup !== 'none' ? ctx.provideInspect?.(linkGroup, newestInspection) ?? (() => {}) : () => {};
   let unlink = ctx.joinLink(linkGroup, onLink), uncross = ctx.joinCrosshair(linkGroup, onCrosshair);
-  linkChip.addEventListener('click', () => menu(linkChip, Object.keys(LINK_COLORS).map(g => ({ label: g, checked: g === linkGroup, action: () => { unlink(); uncross(); chart.setCrosshairTime(null); linkGroup = g; state.link = g; unlink = ctx.joinLink(g, onLink); uncross = ctx.joinCrosshair(g, onCrosshair); updateTitle(); } }))));
+  linkChip.addEventListener('click', () => menu(linkChip, Object.keys(LINK_COLORS).map(g => ({ label: g, checked: g === linkGroup, action: () => { unlink(); uncross(); offGroupInspect(); chart.setCrosshairTime(null); linkGroup = g; state.link = g; offGroupInspect = g !== 'none' ? ctx.provideInspect?.(g, newestInspection) ?? (() => {}) : () => {}; unlink = ctx.joinLink(g, onLink); uncross = ctx.joinCrosshair(g, onCrosshair); updateTitle(); } }))));
   symbolBtn.addEventListener('click', async () => { const id = await ctx.pickInstrument(doc, marketId || undefined); if (id) setMarket(id); });
   specBtn.addEventListener('click', () => menu(specBtn, [
     ...SPECS.map(s => ({ label: s, checked: specLabel(chart.config.spec) === s, action: () => { apply({ spec: parseSpec(s)! }); updateTitle(); } })),
@@ -1114,12 +1133,13 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
 
 
   renderTemplates(); updateTitle();
+  if (state.view && marketId) chart.restoreView(state.view); // the saved horizontal view (F19.01): applied when the market arrives
   if (marketId) setMarket(marketId, false);
   else if (ctx.lastByGroup.get(linkGroup)) setMarket(ctx.lastByGroup.get(linkGroup)!, false);
   return {
     element: root, kind: 'chart',
-    state: () => ({ ...state, marketId, link: linkGroup, config: chart.config }),
-    dispose: () => { clearInterval(optionTimer); offAlerts(); offMarkers(); offGex(); offReplayClock(); gexRelease?.(); unlink(); uncross(); ctx.setCrosshair(linkGroup, null, onCrosshair); watch?.release(); chart.dispose(); },
+    state: () => ({ ...state, marketId, link: linkGroup, config: chart.config, view: chart.viewState() }),
+    dispose: () => { clearInterval(optionTimer); offOwnInspect(); offGroupInspect(); offAlerts(); offMarkers(); offGex(); offReplayClock(); gexRelease?.(); unlink(); uncross(); ctx.setCrosshair(linkGroup, null, onCrosshair); watch?.release(); chart.dispose(); },
     setMarket: (id: string) => setMarket(id),
     retarget: (id: string) => setMarket(id, false, true),
     rendered: () => chart.rendered,

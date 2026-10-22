@@ -37,7 +37,16 @@ export class DeskContext {
   inspectors = new Map<string, Set<(info: any) => void>>(); lastInspection = new Map<string, any>();
   joinInspect(group: string, fn: (info: any) => void) {
     let set = this.inspectors.get(group); if (!set) this.inspectors.set(group, set = new Set()); set.add(fn);
+    // Nothing inspected in the group yet (e.g. an Inspector opened from the panel menu while the group's chart is in a
+    // background tab): it starts on a chart's newest bar (F07.04) — asked of the group's charts, the first that has bars.
+    if (!this.lastInspection.has(group)) for (const p of this.inspectProviders.get(group) || []) { let info = null; try { info = p(); } catch { /* chart closing */ } if (info) { this.lastInspection.set(group, info); break; } }
     if (this.lastInspection.has(group)) fn(this.lastInspection.get(group));
+    return () => { set!.delete(fn); };
+  }
+  /** Charts able to give their newest bar's inspection, per inspection channel (a link group or 'chart:<id>'). */
+  inspectProviders = new Map<string, Set<() => any>>();
+  provideInspect(group: string, fn: () => any) {
+    let set = this.inspectProviders.get(group); if (!set) this.inspectProviders.set(group, set = new Set()); set.add(fn);
     return () => { set!.delete(fn); };
   }
   setInspect(group: string, info: any) { if (info) this.lastInspection.set(group, info); for (const fn of this.inspectors.get(group) || []) fn(info); }
