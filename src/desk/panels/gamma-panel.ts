@@ -14,6 +14,7 @@ import { marketBinding, frameLoop } from './market-panel';
 import type { DeskContext } from '../context';
 import type { MarketStore, GexResult, OptionChainReply } from '../store';
 import type { Panel } from './panel';
+import { holdWhileShown } from '../hidden-release';
 
 type Row = { strike: number; price: number; call: number; put: number; net: number; total: number; byExpiry: Record<string, number> };
 const opt = (doc: Document, value: string, label: string) => h('option', { value, doc }, label);
@@ -55,7 +56,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   let store: MarketStore | null = null, release: (() => void) | null = null, seen = '', marketId: string | null = null;
   let reply: OptionChainReply | null = null, chainKey = '', loading = 0;
   let heat: HeatReply | null = null, heatKey = '', heatLoading = 0, hover: { x: number; y: number } | null = null, heatCells: HeatCell[] = [];
-  const watchGex = () => { release?.(); release = null; if (marketId && !marketId.startsWith('replay-')) release = ctx.stores.watchGex(marketId, mode.value); seen = ''; chainKey = ''; reply = null; void loadChain(); };
+  const watchGex = () => { release?.(); release = null; if (marketId && !marketId.startsWith('replay-')) { const id = marketId, m = mode.value; release = holdWhileShown(root, () => ctx.stores.watchGex(id, m), { label: 'Gamma ' + id }).dispose; } seen = ''; chainKey = ''; reply = null; void loadChain(); };
   const binding = marketBinding(ctx, state, doc, header, s => { store = s; marketId = s?.id || null; asOf.value = 'live'; watchGex(); }, title, 'Gamma');
   mode.addEventListener('change', () => { state.mode = mode.value; watchGex(); });
   expiry.addEventListener('change', () => { pendingExpiry = null; expiryNote = ''; });

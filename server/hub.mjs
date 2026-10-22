@@ -15,6 +15,7 @@ import {DeskService} from './desk/service.mjs';
 import {acceptUpgrade} from './desk/ws.mjs';
 import {stopDeskRecorded,validRequestId} from './desk/shutdown.mjs';
 import {access} from 'node:fs/promises';
+import {observability} from './desk/observability.mjs';
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // S00 acceptance confines every runtime read/write, including legacy layouts.
 const acceptance=process.env.TRADEDESK_OFFLINE_ACCEPTANCE_NAMESPACE;
@@ -212,6 +213,13 @@ const server = createServer(async (req, res) => {
       try{adapterEvidence=JSON.parse(await readFile(join(runtime,'phase4','provider-adapters.json'),'utf8'));}catch(e){if(e.code!=='ENOENT')adapterEvidence={status:'unavailable'};}
       const connection=await readLive(liveRuntime);
       return send(200,{...boundary,recorder,optionsAudit,adapterEvidence,rithmicConnection:{state:connection.state,stale:connection.stale,sequence:connection.sequence,epoch:connection.epoch,history:connection.history,books:connection.books,gaps:connection.gaps,cleanup:connection.cleanup,terminalReason:connection.terminalReason,scope:'Separate owned .NET plug-in operator; offline Protocol mock remains inert'}});
+    }
+    // Read-only server observability for the desk's Diagnostics panel (docs/WORKSPACE.md#diagnostics): memory, event-loop delay,
+    // stall watch, source health and the redacted tail of runtime/desk/server.log; GET only.
+    if (url.pathname === '/api/desk/observability') {
+      if (req.method !== 'GET') return send(405, { error: 'Read-only diagnostics' });
+      if (!desk) return send(404, { error: 'The desk is not running in this hub' });
+      return send(200, await observability({ desk, deskDir }));
     }
     if (url.pathname === '/api/datasets') return send(200, (await datasets(fixtureWorkspace)).map(({ bars, ...meta }) => ({ ...meta, count: bars.length })));
     if (url.pathname === '/api/options') { try { const data=JSON.parse(await readFile(join(runtime, 'options', 'chains.json'), 'utf8'));try{const inputs=JSON.parse(await readFile(join(runtime,'options','projection-inputs.json'),'utf8'));for(const chain of data.chains){chain.projectionInputs=inputs.rows.find(row=>row.id===chain.id);chain.projectionMethod=inputs.method;chain.quoteTimestamp=inputs.quoteTimestamp;}}catch(e){if(e.code!=='ENOENT')throw e;}return send(200,data); } catch(e) { if(e.code==='ENOENT') return send(200,{chains:[]}); throw e; } }
