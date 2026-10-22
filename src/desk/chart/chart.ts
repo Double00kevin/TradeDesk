@@ -7,7 +7,10 @@ import { barState, progressText, prevSessionClose, candleTone, volumeWidths, exc
 import { inspectBar, inspectionHtml, type BarInspection, type StudyAt } from './inspect';
 import { pointsNeeded, channelLine, lineTickAt, fibRetracement, fibProjection, fanRays, rewardRisk, firstTouch, boxProfile, type Pt } from './drawings';
 import type { MarketStore, GexResult } from '../store';
-import { HeatCursor } from '../../core/heatmap.mjs';
+import { readHeatSettings, chooseResolution, aggregate, heatScale, heatLegend, heatCoverage } from '../../core/heat-view.mjs';
+import { smoothSeries } from '../../core/regime.mjs';
+import { flowBars, FLOW_LABELS } from '../../core/heat-flow.mjs';
+import { regimeOf, flowOf, paletteLuts, lutColor, REGIME_COLORS } from './heat-derived';
 import { formatTick, formatVolume, toTick } from '../../core/instrument.mjs';
 import { segmentStart, exchangeClock, tradingDate, rthWindow } from '../../core/session.mjs';
 import { historyEndS } from './history';
@@ -40,7 +43,7 @@ type Rect = { x: number; y: number; w: number; h: number };
 type Layout = { width: number; height: number; plot: Rect; axis: Rect; time: Rect; panes: Rect[]; stats: Rect | null; profiles: Rect[] };
 
 const AXIS_W = 66, TIME_H = 22, STAT_ROW = 15, FONT = '11px "Segoe UI", system-ui, sans-serif', FONT_SMALL = '10px "Segoe UI", system-ui, sans-serif';
-const PANE_LABELS: Record<string, string> = { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta', cvdh: 'Cumulative delta (histogram)', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed (updates/s)', spread: 'Spread (ticks, mean per bar)' };
+const PANE_LABELS: Record<string, string> = { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta', cvdh: 'Cumulative delta (histogram)', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed (updates/s)', spread: 'Spread (ticks, mean per bar)', liqflow: 'Liquidity added − removed (contracts)' };
 
 /** A linked crosshair's instrument and price: shown by charts of the same instrument only (docs/CHART.md#inspection). */
 export type CrosshairAt = { key: string; tick: number | null };
@@ -347,7 +350,7 @@ export class Chart {
     if (this.syncData()) this.dirty = true;
     // Time bars: the countdown moves with the clock (once a second; docs/CHART.md#markers).
     if (this.config.spec.kind === 'time' && this.store?.ready) { const sec = Math.floor(this.clock() / 1e6); if (sec !== this.clockSec) { this.clockSec = sec; this.dirty = true; } }
-    if (this.store && this.store.heatVersion !== this.seenHeat) { this.seenHeat = this.store.heatVersion; if (this.config.heatmap.enabled || this.config.style === 'heatmap' || this.config.panes.some(p => p.study === 'speed' || p.study === 'spread')) this.dirty = true; }
+    if (this.store && this.store.heatVersion !== this.seenHeat) { this.seenHeat = this.store.heatVersion; if (this.config.heatmap.enabled || this.config.style === 'heatmap' || this.config.panes.some(p => p.study === 'speed' || p.study === 'spread' || p.study === 'liqflow')) this.dirty = true; }
     if (this.store && this.store.signalsVersion !== this.seenSignals) { this.seenSignals = this.store.signalsVersion; if (this.config.signals?.enabled) this.dirty = true; }
     if (this.dirty) {
       this.dirty = false; this.overlayDirty = true; this.render(); this.updateReadout();
@@ -395,6 +398,7 @@ export class Chart {
     this.drawMarkers();
     this.drawDrawings();
     this.drawLastPrice();
+    if (this.config.heatmap.enabled || this.config.style === 'heatmap') this.drawHeatDecor(a, b);
     ctx.restore();
     this.drawPriceAxis();
     this.drawTimeAxis(a, b);
@@ -640,49 +644,100 @@ export class Chart {
     this.canvas.dataset.footprint = JSON.stringify({ rowTicks: rt, mode: fp.mode, display: histogram ? 'histogram' : 'boxes', bars: inspect }); // inspection hook (tests, browser checks)
     ctx.textAlign = 'left';
   }
+  /**
+   * Liquidity heatmap (docs/HEATMAP.md): fine (250 ms) or coarse (2 s) columns per the time-resolution setting,
+   * aggregated into buckets when asked, projected through the depth / price-row / side / size-filter rules and coloured
+   * by the chosen palette on the stated scale. The legend, coverage and regime strip are drawn by drawHeatDecor.
+   */
   private drawHeat() {
-    const s = this.store!, L = this.layout, cols = this.visibleSpanUs() < 30 * 60e6 && s.fine.length ? s.fine : s.coarse;
-    if (!cols.length) return;
+    const s = this.store!, L = this.layout, hs = this.config.heatmap;
     const t0 = this.timeForX(0), t1 = this.timeForX(L.plot.w);
-    // Start at the keyframe preceding the visible window.
-    let start = 0, lo = 0, hi = cols.length - 1;
-    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (cols[mid].t * 1000 <= t0) lo = mid; else hi = mid - 1; }
-    start = lo; while (start > 0 && !cols[start].k) start--;
+    const res = chooseResolution(hs, t1 - t0, s), cols = res.cols;
+    this.heatInfo = { res, scale: null, drawn: 0 };
+    if (!cols.length) return;
+    const frames = aggregate(cols, t0 / 1000, t1 / 1000, res.bucketMs, res.resMs, hs);
     const w = Math.max(1, Math.round(L.plot.w * this.dpr)), h = Math.max(1, Math.round(L.plot.h * this.dpr));
-    const image = this.ctx.createImageData(w, h), px = new Uint32Array(image.data.buffer), lut = this.lut;
-    const lut32 = new Uint32Array(256); for (let i = 0; i < 256; i++) lut32[i] = (lut[i * 4 + 3] << 24) | (lut[i * 4 + 2] << 16) | (lut[i * 4 + 1] << 8) | lut[i * 4];
-    // Pass 1: scale reference (98th percentile of visible sizes).
-    const cursor = new HeatCursor(), sample: number[] = [], topTick = this.tickAt(0), bottomTick = this.tickAt(L.plot.h);
-    for (let i = start; i < cols.length && cols[i].t * 1000 <= t1; i++) {
-      const levels = cursor.apply(cols[i]);
-      if (cols[i].t * 1000 < t0 || i % 3) continue;
-      for (const [tick, [bv, av]] of levels) if (tick <= topTick && tick >= bottomTick) sample.push(bv || av);
-    }
-    if (!sample.length) return;
-    sample.sort((x, y) => x - y);
-    const ref = Math.max(1, sample[Math.floor(sample.length * 0.985)] / Math.max(0.1, this.config.heatmap.contrast));
-    const logRef = Math.log1p(ref);
-    // Pass 2: paint columns.
-    const run = new HeatCursor(), dpr = this.dpr;
-    for (let i = start; i < cols.length; i++) {
-      const col = cols[i], levels = run.apply(col), ct = col.t * 1000;
-      if (ct > t1) break;
-      const next = i + 1 < cols.length ? cols[i + 1].t * 1000 : Date.now() * 1000;
+    const topTick = this.tickAt(0), bottomTick = this.tickAt(L.plot.h), rowSpan = hs.priceRows;
+    // Scale reference: visible rows (every third frame, as before); 'remove'd rows are already gone, 'hide'd ones count.
+    const sample: number[] = [];
+    frames.forEach((f, i) => { if (f.t1 * 1000 < t0 || i % 3) return; for (const [row, [v]] of f.rows) if (row <= topTick && row + rowSpan - 1 >= bottomTick) sample.push(v); });
+    const scale = heatScale(sample, hs); this.heatInfo.scale = scale;
+    if (!scale) return;
+    const image = this.ctx.createImageData(w, h), px = new Uint32Array(image.data.buffer), luts = this.heatLuts(), dpr = this.dpr;
+    let drawn = 0;
+    for (let i = 0; i < frames.length; i++) {
+      const f = frames[i], ct = f.t * 1000, next = Math.min(i + 1 < frames.length ? frames[i + 1].t * 1000 : Math.max(f.t1 * 1000, Date.now() * 1000), ct + Math.max(60e6, res.bucketMs * 1000));
       if (next < t0) continue;
-      const x0 = Math.max(0, Math.floor(this.xForTime(ct) * dpr)), x1 = Math.min(w, Math.ceil(this.xForTime(Math.min(next, ct + 60e6)) * dpr));
+      const x0 = Math.max(0, Math.floor(this.xForTime(ct) * dpr)), x1 = Math.min(w, Math.ceil(this.xForTime(next) * dpr));
       if (x1 <= x0) continue;
-      for (const [tick, [bv, av]] of levels) {
-        if (tick > topTick + 1 || tick < bottomTick - 1) continue;
-        const v = bv || av, level = Math.min(255, Math.max(1, Math.round(255 * Math.log1p(v) / logRef)));
-        const y0 = Math.max(0, Math.floor(this.y(tick + 0.5) * dpr)), y1 = Math.min(h, Math.ceil(this.y(tick - 0.5) * dpr));
-        const c = lut32[level];
+      for (const [row, [v, filtered, side]] of f.rows) {
+        if (filtered || row > topTick + 1 || row + rowSpan - 1 < bottomTick - 1) continue;
+        const lut = side < 0 ? luts.ask || luts.lut : luts.bid || luts.lut, c = lut[scale.level(v)];
+        const y0 = Math.max(0, Math.floor(this.y(row + rowSpan - 0.5) * dpr)), y1 = Math.min(h, Math.ceil(this.y(row - 0.5) * dpr));
         for (let y = y0; y < y1; y++) px.fill(c, y * w + x0, y * w + x1);
+        drawn++;
       }
     }
+    this.heatInfo.drawn = drawn;
     const off = this.heatCanvas || (this.heatCanvas = document.createElement('canvas'));
     if (off.width !== w || off.height !== h) { off.width = w; off.height = h; }
     off.getContext('2d')!.putImageData(image, 0, 0);
-    this.ctx.save(); this.ctx.setTransform(1, 0, 0, 1, 0, 0); this.ctx.globalAlpha = this.config.heatmap.opacity; this.ctx.drawImage(off, 0, 0); this.ctx.restore();
+    this.ctx.save(); this.ctx.setTransform(1, 0, 0, 1, 0, 0); this.ctx.globalAlpha = hs.opacity; this.ctx.drawImage(off, 0, 0); this.ctx.restore();
+  }
+  private heatInfo: { res: any; scale: any; drawn: number } | null = null;
+  private lutKey = ''; private luts: { lut: Uint32Array; bid?: Uint32Array; ask?: Uint32Array } | null = null;
+  private heatLuts() {
+    const k = this.config.heatmap.palette + '|' + this.lut.length + '|' + this.lut[255 * 4] + ',' + this.lut[255 * 4 + 1];
+    if (!this.luts || k !== this.lutKey) { this.luts = paletteLuts(this.config.heatmap.palette, theme()); this.lutKey = k; }
+    return this.luts;
+  }
+  /**
+   * Heatmap coverage (shaded: no depth recorded / no samples / stale book), the TD Regime strip along the plot's bottom
+   * edge (one cell per completed minute, "no data" grey, warming hatched) with its status label, and the legend
+   * (units, aggregation, saturation, filter, depth). Inspection hook: canvas.dataset.heat (browser checks).
+   */
+  private drawHeatDecor(a: number, b: number) {
+    const ctx = this.ctx, t = theme(), L = this.layout, hs = this.config.heatmap, s = this.store!;
+    const t0 = this.timeForX(0), t1 = this.timeForX(L.plot.w), inspect: any = { coverage: [], regime: null, legend: [] };
+    if (hs.coverage) {
+      const cov = heatCoverage(s, t0 / 1000, t1 / 1000);
+      ctx.save(); ctx.font = FONT_SMALL; ctx.textBaseline = 'top';
+      for (const g of cov.intervals) {
+        const x0 = Math.max(0, this.xForTime(g.from * 1000)), x1 = Math.min(L.plot.w, this.xForTime(g.to * 1000));
+        if (x1 - x0 < 1) continue;
+        ctx.fillStyle = rgba(t.textDim, g.kind === 'stale' ? 0.10 : 0.16); ctx.fillRect(x0, 0, x1 - x0, L.plot.h);
+        if (x1 - x0 > 60) { ctx.fillStyle = t.textDim; ctx.fillText(g.kind === 'stale' ? 'stale book (no updates ≥ 5 s)' : g.kind === 'no samples' ? 'no depth samples (gap)' : 'no depth recorded', x0 + 4, 44); } // below the readout line
+        inspect.coverage.push(g);
+      }
+      if (cov.fineFrom != null && this.heatInfo?.res.which === 'fine' && cov.fineFrom * 1000 > t0) { const x = this.xForTime(cov.fineFrom * 1000); ctx.strokeStyle = rgba(t.textDim, 0.6); ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, L.plot.h); ctx.stroke(); ctx.setLineDash([]); }
+      ctx.restore();
+    }
+    if (hs.regime) {
+      const r = regimeOf(s), H = 6, y = L.plot.h - H;
+      if (r.pending) this.dirty = true; // a long session is applied over several frames
+      for (const m of r.minutes) {
+        if ((m.start + 60000) * 1000 < t0 || m.start * 1000 > t1) continue;
+        const x0 = this.xForTime(m.start * 1000), x1 = this.xForTime((m.start + 60000) * 1000);
+        ctx.fillStyle = m.status === 'no data' ? rgba(t.textDim, 0.25) : m.status === 'warming' ? rgba(t.textDim, 0.12) : rgba(REGIME_COLORS[m.regime ?? m.cls] || t.textDim, m.regime ? 0.85 : 0.35);
+        ctx.fillRect(x0, y, Math.max(1, x1 - x0 - 0.5), H);
+      }
+      const label = r.pending ? 'Regime: reading the session…' : r.regime ? 'Regime ' + r.regime + (r.provisional && r.provisional !== r.regime ? ' (forming: ' + r.provisional + ')' : '') : r.mode === 'range' && !r.minutes.length ? 'Regime: no data' : 'Regime: warming up (10 min of data)';
+      ctx.font = FONT_SMALL; ctx.textBaseline = 'bottom'; ctx.fillStyle = r.regime ? REGIME_COLORS[r.regime] : t.textDim; ctx.fillText(label + (r.mode === 'range' ? ' · range only (no book)' : ''), 4, y - 2); ctx.textBaseline = 'alphabetic';
+      inspect.regime = { regime: r.regime, provisional: r.provisional, mode: r.mode, minutes: r.minutes.length, last: r.last ? { start: r.last.start, cls: r.last.cls, status: r.last.status } : null };
+    }
+    if (hs.legend && this.heatInfo) {
+      const lines = heatLegend(hs, this.heatInfo.scale, this.heatInfo.res), luts = this.heatLuts();
+      inspect.legend = lines;
+      ctx.save(); ctx.font = FONT_SMALL;
+      const wMax = Math.min(L.plot.w - 8, Math.max(...lines.map(l => ctx.measureText(l).width)) + 12), lh = 12, x = L.plot.w - wMax - 4, y = 42; // below the readout line
+      ctx.fillStyle = rgba(t.chartBg, 0.82); ctx.fillRect(x, y, wMax, lh * lines.length + 14);
+      const bar = luts.bid ? [luts.bid, luts.ask!] : [luts.lut];
+      bar.forEach((lut, k) => { const bw = (wMax - 12) / bar.length; for (let i = 0; i < 64; i++) { ctx.fillStyle = lutColor(lut, Math.round(1 + i * 254 / 63)); ctx.fillRect(x + 6 + k * bw + i * bw / 64, y + 4, bw / 64 + 0.5, 6); } });
+      ctx.fillStyle = t.textDim; ctx.textBaseline = 'top'; lines.forEach((l, i) => ctx.fillText(l, x + 6, y + 12 + i * lh));
+      ctx.restore();
+    }
+    void a; void b;
+    this.canvas.dataset.heat = JSON.stringify({ ...inspect, drawn: this.heatInfo?.drawn ?? 0, res: this.heatInfo?.res ? { which: this.heatInfo.res.which, bucketMs: this.heatInfo.res.bucketMs } : null, sat: this.heatInfo?.scale?.sat ?? null });
   }
   private heatCanvas: HTMLCanvasElement | null = null;
   private visibleSpanUs() { return this.timeForX(this.layout.plot.w) - this.timeForX(0); }
@@ -842,6 +897,28 @@ export class Chart {
       out.push(n ? sum / n : null);
     }
     return out;
+  }
+  /**
+   * heatMean with the heatmap's smoothing setting and gap handling: a bar containing a heat gap (column gap or stale
+   * book, docs/HEATMAP.md#coverage) is null and the smoothing restarts after it.
+   */
+  heatSmoothed(a: number, b: number, field: 'e' | 's') {
+    const hs = this.config.heatmap, raw = this.heatMean(a, b, field), s = this.store!;
+    const gaps = heatCoverage(s, this.bars[a] ? this.bars[a].start / 1000 : 0, (this.bars[b + 1]?.start ?? Infinity) / 1000).intervals.filter(g => g.kind !== 'no depth recorded');
+    const gap = raw.map((_, k) => { const st = this.bars[a + k]?.start / 1000, en = (this.bars[a + k + 1]?.start ?? Infinity) / 1000; return gaps.some(g => g.from < en && g.to > st); });
+    return smoothSeries(raw, gap, { kind: hs.smoothing, n: hs.smoothN });
+  }
+  /** Liquidity added − removed per bar (F12.03, core/heat-flow.mjs) with the cumulative line's reset/decay in the inspection hook. */
+  private liquidityFlow(a: number, b: number) {
+    const t = theme(), fs = this.config.heatmap.flow, s = this.store!;
+    const flow = flowOf(s, fs.depthTicks, fs.side), steps = flow.steps, starts = this.bars.map(x => x.start);
+    if (flow.pending) this.dirty = true; // a long session is applied over several frames
+    const fb = flowBars(steps, starts, { series: fs.series || 'net', reset: fs.reset, decaySec: fs.decaySec, anchorMs: fs.anchorUs / 1000, segmentOf: (us: number) => this.segmentOf(us) });
+    const part = fb.bars.slice(a, b + 1), values = part.map(x => x ? x.net : 0);
+    const colors = part.map(x => !x || x.gap ? 'transparent' : x.net >= 0 ? rgba(t.candleUp, 0.7) : rgba(t.candleDown, 0.7));
+    this.canvas.dataset.liqflow = JSON.stringify({ depthTicks: fs.depthTicks, side: fs.side, reset: fs.reset, decaySec: fs.decaySec, bars: part.map((x, k) => x ? { i: a + k, ...x, cumulative: fb.cumulative[a + k] } : null).filter(Boolean),
+      note: 'removal not linked to a print at that price and side is unknown cause (' + FLOW_LABELS.unknown + '); 2 s samples' });
+    return { values, colors };
   }
   private studyValues() {
     if (this.cache.studies) return this.cache.studies;
@@ -1566,8 +1643,13 @@ export class Chart {
       const all = cvd(this.bars, this.segmentOf).slice(a, b + 1); values = all.map(c => c ? c.close : 0); colors = all.map(c => c == null ? 'transparent' : c.close >= 0 ? rgba(t.candleUp, 0.75) : rgba(t.candleDown, 0.75));
       this.canvas.dataset.cvdh = all.map(c => c == null ? '' : String(c.close)).join('|'); // inspection hook
     }
-    else if (study === 'speed') { values = this.bookSpeed(a, b); const top = Math.max(1, ...values); colors = values.map(v => rgba(t.signalSweep, 0.25 + 0.7 * v / top)); }
-    else if (study === 'spread') { const raw = this.heatMean(a, b, 's'); values = raw.map(v => v ?? 0); this.canvas.dataset.spreadBars = String(raw.filter(v => v != null).length); /* inspection hook */ const top = Math.max(1, ...values); colors = raw.map(v => v == null ? 'transparent' : rgba(t.studyA, 0.3 + 0.6 * Math.min(1, v / top))); }
+    else if (study === 'speed' || study === 'spread') { // smoothing and gap handling: docs/HEATMAP.md#smoothing (gap bars drawn empty, smoothing restarts after them)
+      const raw = this.heatSmoothed(a, b, study === 'speed' ? 'e' : 's'); values = raw.map(v => v ?? 0);
+      if (study === 'spread') this.canvas.dataset.spreadBars = String(raw.filter(v => v != null).length); /* inspection hook */
+      this.canvas.dataset[study + 'Series'] = raw.map(v => v == null ? '' : String(Math.round(v * 100) / 100)).join('|');
+      const top = Math.max(1, ...values); colors = raw.map(v => v == null ? 'transparent' : study === 'speed' ? rgba(t.signalSweep, 0.25 + 0.7 * v / top) : rgba(t.studyA, 0.3 + 0.6 * Math.min(1, v / top)));
+    }
+    else if (study === 'liqflow') { const f = this.liquidityFlow(a, b); values = f.values; colors = f.colors; line = null; }
     else for (let i = a; i <= b; i++) {
       const bar = this.bars[i];
       const v = study === 'volume' ? bar.volume : study === 'delta' ? bar.delta : study === 'trades' ? bar.trades : bar.volume ? bar.delta / bar.volume * 100 : 0;
@@ -2646,6 +2728,7 @@ export function readChartView(c: ChartConfig) {
   c.historyPrecision = c.historyPrecision === 'tick' ? 'tick' : 'minute';
   c.hoverDetail = c.hoverDetail === true;
   c.periodDays = Number.isFinite(c.periodDays) ? Math.max(1, Math.min(3650, Math.round(c.periodDays))) : 365;
+  c.heatmap = readHeatSettings(c.heatmap).settings as ChartConfig['heatmap']; // older saved charts get the new heatmap fields' defaults (docs/HEATMAP.md#settings)
   return c;
 }
 

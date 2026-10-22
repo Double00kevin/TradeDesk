@@ -15,6 +15,7 @@ import { anchorText } from '../../core/vwap.mjs';
 import { replayBadgeText } from './market-panel';
 import { readFootprintSettings } from '../footprint';
 import { readBubbleSettings, readSignalFilters, WINDOW_CHOICES_MS } from '../../core/tapeflow.mjs';
+import { readHeatSettings, HEAT_PALETTES } from '../../core/heat-view.mjs';
 import { readReset } from '../resets';
 import { STAT_DEFS } from '../studies';
 import { readTpoSettings, tpoValueArea, TPO_MIN_PERIOD, TPO_MAX_PERIOD, TPO_VA_MIN, TPO_VA_MAX, TPO_MIN_WIDTH, TPO_MAX_WIDTH, TPO_MIN_SESSIONS, TPO_MAX_SESSIONS, TPO_MAX_PIECES, TPO_MIN_SINGLE, TPO_MAX_SINGLE, TPO_MIN_LEDGE, TPO_MAX_LEDGE, TPO_MAX_NAKED, TPO_MAX_IB_PERIODS, parseClock } from '../tpo';
@@ -178,7 +179,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     templates.replaceChildren(h('button', { class: 'tpl-menu', doc, onclick: (e: MouseEvent) => templateMenu(e.currentTarget as HTMLElement) }, '▤ Templates'));
     for (const p of PRESETS) {
       const on = p.active(chart.config);
-      const b = h('button', { class: 'tpl' + (on ? ' on' : ''), title: p.title + ' (right-click for settings)', doc, onclick: () => apply(p.toggle(chart.config, !on)), oncontextmenu: (e: MouseEvent) => { e.preventDefault(); void (p.id === 'tpo' ? tpoDialog() : p.id === 'ib' ? ibDialog() : p.id === 'plv' ? levelsDialog() : p.id === 'vpl' ? layoutDialog() : settingsDialog()); } }, h('i', { doc }), p.label);
+      const b = h('button', { class: 'tpl' + (on ? ' on' : ''), title: p.title + ' (right-click for settings)', doc, onclick: () => apply(p.toggle(chart.config, !on)), oncontextmenu: (e: MouseEvent) => { e.preventDefault(); void (p.id === 'tpo' ? tpoDialog() : p.id === 'ib' ? ibDialog() : p.id === 'plv' ? levelsDialog() : p.id === 'vpl' ? layoutDialog() : p.id === 'heat' ? heatDialog() : settingsDialog()); } }, h('i', { doc }), p.label);
       templates.append(b);
     }
     templates.append(h('span', { class: 'tool-sep', doc }), ...presetSlots());
@@ -245,7 +246,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
         { label: 'Custom window ' + c.sessionWindow.from + '–' + c.sessionWindow.to + '…', checked: c.sessionMode === 'custom', action: () => void resetDialog() },
       ] },
     ];
-    const panes: MenuItem[] = (['volume', 'delta', 'cvd', 'cvdh', 'trades', 'deltaPct', 'speed', 'spread'] as const).map(p => ({ label: { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta (candles)', cvdh: 'Cumulative delta (histogram)', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed', spread: 'Bid/ask spread' }[p], checked: c.panes.some(x => x.study === p), action: () => apply({ panes: c.panes.some(x => x.study === p) ? c.panes.filter(x => x.study !== p) : [...c.panes, { study: p, height: 0.14 }] }) }));
+    const panes: MenuItem[] = (['volume', 'delta', 'cvd', 'cvdh', 'trades', 'deltaPct', 'speed', 'spread', 'liqflow'] as const).map(p => ({ label: { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta (candles)', cvdh: 'Cumulative delta (histogram)', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed', spread: 'Bid/ask spread', liqflow: 'Liquidity added − removed' }[p], checked: c.panes.some(x => x.study === p), action: () => apply({ panes: c.panes.some(x => x.study === p) ? c.panes.filter(x => x.study !== p) : [...c.panes, { study: p, height: 0.14 }] }) }));
     const columns: MenuItem[] = (['session', 'visible', 'delta', 'book', 'tpo', 'layouts', 'htf', 'gex'] as const).map(p => ({ label: { session: 'Session volume profile', visible: 'Visible volume profile', delta: 'Delta profile', book: 'Resting liquidity (book)', tpo: 'TPO (market profile)', layouts: 'Session profiles (VP-LAY, studies placed in the column)', htf: 'Higher-timeframe candles', gex: 'Net GEX by strike' }[p], checked: c.profiles.some(x => x.column === p), action: () => apply({ profiles: toggleColumn(c, p, !c.profiles.some(x => x.column === p)) }) }));
     const optionPanes: MenuItem[] = Object.entries(OPTION_PANES).map(([p, d]) => ({ label: d.label + (d.licensed ? ' (licensed data — not built)' : ''), checked: c.panes.some(x => x.study === p), action: () => apply({ panes: c.panes.some(x => x.study === p) ? c.panes.filter(x => x.study !== p) : [...c.panes, { study: p as any, height: 0.14 }] }) }));
     menu(anchor, [
@@ -258,6 +259,11 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
         { label: 'Concentrations', checked: c.gex.concentrations, action: () => apply({ gex: { ...c.gex, concentrations: !c.gex.concentrations } }) },
         { label: 'Air pockets', checked: c.gex.pockets, action: () => apply({ gex: { ...c.gex, pockets: !c.gex.pockets } }) },
         { label: '0DTE levels', checked: c.gex.zeroDte, action: () => apply({ gex: { ...c.gex, zeroDte: !c.gex.zeroDte } }) },
+      ] },
+      { label: 'Heatmap', submenu: [
+        { label: 'Show heatmap', checked: c.heatmap.enabled, action: () => apply({ heatmap: { ...c.heatmap, enabled: !c.heatmap.enabled } }) },
+        { label: 'Heatmap settings…', action: () => void heatDialog() },
+        { label: 'Liquidity added − removed pane', checked: c.panes.some(p => p.study === 'liqflow'), action: () => apply({ panes: c.panes.some(p => p.study === 'liqflow') ? c.panes.filter(p => p.study !== 'liqflow') : [...c.panes, { study: 'liqflow', height: 0.14 }] }) },
       ] },
       { label: 'Big trades', submenu: [
         { label: 'Show big trades', checked: c.bubbles.enabled, action: () => apply({ bubbles: { ...c.bubbles, enabled: !c.bubbles.enabled } }) },
@@ -648,6 +654,37 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       heatmap: { ...c.heatmap, contrast: v.heatContrast, opacity: v.heatOpacity }, historyDays: v.historyDays, rightMargin: v.rightMargin,
       // Keep the user's existing row order; add newly chosen rows in the standard order.
       stats: { ...c.stats, cotFrom: v.cotFrom === 'last' ? 'last' : 'first', rows: [...c.stats.rows.filter(k => v['stat_' + k]), ...STAT_ROWS.map(([k]) => k).filter(k => v['stat_' + k] && !c.stats.rows.includes(k))] } });
+  }
+  /** Heatmap display, coverage, regime, smoothing and liquidity-flow settings (docs/HEATMAP.md#settings; core/heat-view.mjs readHeatSettings). */
+  async function heatDialog() {
+    const hm = chart.config.heatmap;
+    const f = form([
+      { key: 'palette', label: 'Palette', type: 'select', options: Object.entries(HEAT_PALETTES).map(([k, p]) => [k, p.label] as [string, string]) },
+      { key: 'scale', label: 'Intensity scale', type: 'select', options: [['log', 'Logarithmic'], ['sqrt', 'Square root'], ['linear', 'Linear']] },
+      { key: 'saturation', label: 'Saturation (top colour)', type: 'select', options: [['auto', 'Automatic: percentile of the visible sizes'], ['fixed', 'Fixed size']], hint: 'Both are divided by the contrast. The legend shows the size that gets the top colour.' },
+      { key: 'satPct', label: 'Automatic: percentile', type: 'number', min: 50, max: 100, step: 0.5 }, { key: 'satFixed', label: 'Fixed: contracts', type: 'number', min: 1, step: 1 },
+      { key: 'contrast', label: 'Contrast', type: 'number', min: 0.1, max: 10, step: 0.1 }, { key: 'opacity', label: 'Opacity', type: 'number', min: 0.05, max: 1, step: 0.05 },
+      { key: 'sides', label: 'Value at a price', type: 'select', options: [['bidFirst', 'Bid size, else ask size'], ['sum', 'Bid + ask'], ['max', 'Larger side'], ['bid', 'Bid only'], ['ask', 'Ask only']] },
+      { key: 'minSize', label: 'Size filter: smallest shown (0 = off)', type: 'number', min: 0, step: 1 }, { key: 'maxSize', label: 'Size filter: largest shown (0 = off)', type: 'number', min: 0, step: 1 },
+      { key: 'filterMode', label: 'Filtered sizes', type: 'select', options: [['hide', 'Hidden (still count in the automatic saturation)'], ['remove', 'Removed (not in the saturation either)']] },
+      { key: 'depthTicks', label: 'Depth limit: ticks from the best bid / ask (0 = all recorded)', type: 'number', min: 0, max: 10000, step: 1 },
+      { key: 'priceRows', label: 'Price resolution: ticks per row', type: 'number', min: 1, max: 1000, step: 1 },
+      { key: 'timeRes', label: 'Time resolution', type: 'select', options: [['auto', 'Automatic (250 ms under 30 min visible, else 2 s)'], ['fine', '250 ms (last 30 minutes only)'], ['coarse', '2 s (whole session)'], ['5s', '5 s buckets'], ['15s', '15 s buckets'], ['60s', '1 min buckets']] },
+      { key: 'timeAgg', label: 'Bucket value', type: 'select', options: [['max', 'Largest sample'], ['mean', 'Mean of samples'], ['last', 'Last sample']] },
+      { key: 'legend', label: 'Legend (units, saturation, filter)', type: 'toggle' }, { key: 'coverage', label: 'Show coverage gaps (no depth / stale book)', type: 'toggle' }, { key: 'regime', label: 'TD Regime strip', type: 'toggle' },
+      { key: 'smoothing', label: 'Book speed / spread panes: smoothing', type: 'select', options: [['none', 'None'], ['ema', 'Exponential'], ['sma', 'Simple moving average']], hint: 'A bar containing a heat gap is left empty and the smoothing restarts after it.' },
+      { key: 'smoothN', label: 'Smoothing length (bars)', type: 'number', min: 2, max: 200, step: 1 },
+      { key: 'flowDepth', label: 'Liquidity flow: ticks from the best bid / ask', type: 'number', min: 1, max: 400, step: 1 },
+      { key: 'flowSide', label: 'Liquidity flow: side', type: 'select', options: [['both', 'Bid and ask'], ['bid', 'Bid'], ['ask', 'Ask']] },
+      { key: 'flowSeries', label: 'Liquidity flow: cumulative series', type: 'select', options: [['net', 'Net (added − removed)'], ['added', 'Added'], ['removed', 'Removed'], ['executed', 'Removed by executions'], ['unknown', 'Removed, unknown cause']], hint: 'Removal not linked to a print at that price and side is "unknown cause": the heat data cannot tell a cancel from a modify.' },
+      { key: 'flowReset', label: 'Liquidity flow: reset', type: 'select', options: [['session', 'Each session (chart reset)'], ['none', 'Never'], ['anchor', 'From an anchor time']] },
+      { key: 'flowDecay', label: 'Liquidity flow: decay half-life (s, 0 = none)', type: 'number', min: 0, max: 86400, step: 1 },
+    ], { ...hm, flowDepth: hm.flow.depthTicks, flowSide: hm.flow.side, flowSeries: hm.flow.series || 'net', flowReset: hm.flow.reset, flowDecay: hm.flow.decaySec }, doc);
+    if (await dialog('Heatmap settings', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
+    const v = f.get();
+    const read = readHeatSettings({ ...hm, ...v, flow: { ...hm.flow, depthTicks: v.flowDepth, side: v.flowSide, series: v.flowSeries, reset: v.flowReset, decaySec: v.flowDecay, anchorUs: v.flowReset === 'anchor' && !hm.flow.anchorUs ? chart.clock() : hm.flow.anchorUs } });
+    for (const p of read.problems) toast(p, 'warn', doc);
+    apply({ heatmap: read.settings as ChartConfig['heatmap'] });
   }
   /** Big-trade bubbles (docs/TAPE.md#bubbles): grouping, mode, execution and visual size filters, threshold and marker style. */
   async function bubbleDialog() {
