@@ -106,10 +106,9 @@ const SIDE = { B: 1, S: -1 };
  */
 export function tapeFrom(records, untilUs = Infinity, { source = null } = {}) {
   const rows = [], windows = new Map(); let ambiguous = 0, corrections = 0, lastReceiveUs = null;
-  const firstLiveAfter = new Map(); // window id → time of the first live print received after its HTO
   const merge = id => {
     const w = windows.get(id); if (!w || w.done) return; w.done = true;
-    const limit = firstLiveAfter.has(id) ? firstLiveAfter.get(id) : Infinity;
+    const limit = w.firstLive ?? Infinity; // this window's own cut-off (a request id can be reused by a later window)
     const groups = new Map(), heldBy = new Map(), add = [];
     let down = 0, up = 0;
     for (let i = 1; i < w.rows.length; i++) { if (w.rows[i].t < w.rows[i - 1].t) down++; else if (w.rows[i].t > w.rows[i - 1].t) up++; }
@@ -141,7 +140,7 @@ export function tapeFrom(records, untilUs = Infinity, { source = null } = {}) {
     if (r[0] > untilUs) break;
     lastReceiveUs = r[0];
     const type = r[1];
-    if (type === 'HTO') { windows.set(r[5], { rows: [], done: false }); continue; }
+    if (type === 'HTO') { windows.set(r[5], { rows: [], done: false, firstLive: null }); continue; }
     if (type === 'HTE') { merge(r[2]); continue; }
     if (type === 'HTF') { merge(r[3]); continue; }
     if (type === 'TX' || type === 'TR') { corrections++; continue; }
@@ -150,7 +149,7 @@ export function tapeFrom(records, untilUs = Infinity, { source = null } = {}) {
     if (cb === 'I' || price == null || !(size > 0)) continue;
     const time = src > 0 ? src : r[11], side = SIDE[r[7]] || 0, cond = type === 'TC' || (r[10] || '') !== '';
     if (cb === 'H') { const w = windows.get(r[14]); if (w && !w.done) w.rows.push({ t: time, srcT: time, price, size, side, cond, hist: true }); continue; }
-    for (const [id, w] of windows) if (!w.done && !firstLiveAfter.has(id)) firstLiveAfter.set(id, time);
+    for (const w of windows.values()) if (!w.done && w.firstLive == null) w.firstLive = time; // first live print after this window opened
     const prev = rows.length ? rows[rows.length - 1].t : -Infinity;
     rows.push({ t: Math.max(time, prev), srcT: time, price, size, side, cond, hist: false });
   }
