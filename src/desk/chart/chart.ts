@@ -8,7 +8,7 @@ import { FLAG } from '../../core/tape.mjs';
 import { inspectBar, inspectionHtml, type BarInspection, type StudyAt } from './inspect';
 import { pointsNeeded, channelLine, lineTickAt, fibRetracement, fibProjection, fanRays, rewardRisk, firstTouch, boxProfile, type Pt } from './drawings';
 import type { MarketStore, GexResult } from '../store';
-import { readHeatSettings, chooseResolution, aggregate, heatScale, heatLegend, heatCoverage } from '../../core/heat-view.mjs';
+import { readHeatSettings, chooseResolution, heatScaleOf, heatLegend, heatCoverage, HeatFrames, HEAT_ROW_FILTERED, HEAT_ROW_ASK } from '../../core/heat-view.mjs';
 import { smoothSeries } from '../../core/regime.mjs';
 import { flowBars, FLOW_LABELS } from '../../core/heat-flow.mjs';
 import { regimeOf, flowOf, paletteLuts, lutColor, REGIME_COLORS } from './heat-derived';
@@ -17,7 +17,8 @@ import { segmentStart, exchangeClock, tradingDate, rthWindow, sessionKey } from 
 import { historyEndS } from './history';
 import { vwapConfig, anchorToUs, anchorText, vwapCoverage } from '../../core/vwap.mjs';
 import { theme, rgba, rangeColor, heatLut, onTheme } from '../theme';
-import { bigTradeBubbles, bubbleRadius, readBubbleSettings, signalShown } from '../../core/tapeflow.mjs';
+import { BigTradeTracker, bubbleRadius, readBubbleSettings, signalShown } from '../../core/tapeflow.mjs';
+import { VwapKeeper } from '../../core/indicators.mjs';
 import { barQuality, vwap, ema, sma, cvd, profile, finishProfile, barStats, sessionStats, STAT_DEFS, higherTimeframe, sessionBucket, unfinished, imbalanceZones, unfinishedLevels, type Profile, type Stat, type SessionStat } from '../studies';
 import { footprintCells, footprintImbalances, footprintPoc, dominantSide, cellNumber, formatCount, histogramSpans, filterText, readFootprintSettings, footprintPalette, type FootprintCells } from '../footprint';
 import { resetSegmentStart, resetText, readReset } from '../resets';
@@ -133,7 +134,7 @@ export class Chart {
   tool: DrawingType | null = null; private draft: Drawing | null = null; selected: string | null = null;
   private undo: Drawing[][] = []; private redo: Drawing[][] = [];
   private lut = heatLut(theme()); private offTheme: () => void;
-  private cache: { bubbles?: { fromUs: number; to: number; key: string; tape: any; result: { bubbles: any[]; status: any } }; sessionProfile?: Profile; sessionProfileVersion?: number | string; studies?: any; sessionStats?: SessionStat[]; resetProfile?: Profile; tpo?: { key: string; scoped: TpoScoped | null; naked?: { key: string; value: { levels: TpoNaked[]; notes: TpoNote[] } } } } = {};
+  private cache: { sessionProfile?: Profile; sessionProfileVersion?: number | string; studies?: any; sessionStats?: SessionStat[]; resetProfile?: Profile; tpo?: { key: string; scoped: TpoScoped | null; naked?: { key: string; value: { levels: TpoNaked[]; notes: TpoNote[] } } } } = {};
   /** Per-bar TPO contributions (unchanged bars are not recomputed each frame). */
   private tpoMemo = new WeakMap<Bar, any>();
   /** Where the TPO column's parts were last drawn (split columns and combined profile): used by the hover. */
@@ -367,7 +368,6 @@ export class Chart {
     if (changed || this.bars.length === 0) this.combine();
     if (this.view.follow && this.bars.length !== before) this.view.rightIndex = this.bars.length - 1 + this.marginBars();
     else if (this.anchor) this.placeAnchor(this.historyKey !== '' && !this.historySettled);
-    if (changed) this.cache.bubbles = undefined;
     return true;
   }
   private combine() {
@@ -733,12 +733,24 @@ export class Chart {
     return finishProfile(rows, total);
   }
   // Session boundaries are whole minutes, so results are memoised per minute (Intl lookups are slow).
-  private sessionMemo = new Map<string, number>();
+  // Keyed by exchange + mode (+ custom window), then by the minute (numbers: no string per call); the last answer per mode is
+  // kept apart, as consecutive calls mostly ask for the same minute.
+  private sessionMemo = new Map<string, Map<number, number>>(); private sessionMemoSize = 0;
+  private sessKeyInst: unknown = undefined; private sessKeyValue = 'CME';
+  private lastSeg: Record<string, { prefix: string; minute: number; value: number }> = {};
+  /** sessKey(), kept per instrument object. */
+  private sessKeyNow() { const inst = this.store?.inst; if (inst !== this.sessKeyInst) { this.sessKeyInst = inst; this.sessKeyValue = this.sessKey(); } return this.sessKeyValue; }
   private memoSegment(start: number, mode: 'eth' | 'rth' | 'custom') {
-    const exchange = this.sessKey(), minute = Math.floor(start / 60e6), w = this.config.sessionWindow;
-    const key = exchange + mode + (mode === 'custom' ? w.from + '-' + w.to : '') + minute;
-    let v = this.sessionMemo.get(key);
-    if (v === undefined) { if (this.sessionMemo.size > 200000) this.sessionMemo.clear(); v = mode === 'custom' ? resetSegmentStart(exchange, minute * 60e3, 'custom', w) : segmentStart(exchange, minute * 60e3, mode); this.sessionMemo.set(key, v!); }
+    const exchange = this.sessKeyNow(), minute = Math.floor(start / 60e6), w = this.config.sessionWindow;
+    const prefix = mode === 'custom' ? exchange + mode + w.from + '-' + w.to : exchange + mode, last = this.lastSeg[mode];
+    if (last && last.minute === minute && last.prefix === prefix) return last.value;
+    let byMinute = this.sessionMemo.get(prefix); if (!byMinute) this.sessionMemo.set(prefix, byMinute = new Map());
+    let v = byMinute.get(minute);
+    if (v === undefined) {
+      if (this.sessionMemoSize > 200000) { this.sessionMemo.clear(); this.sessionMemoSize = 0; this.sessionMemo.set(prefix, byMinute = new Map()); }
+      v = mode === 'custom' ? resetSegmentStart(exchange, minute * 60e3, 'custom', w) : segmentStart(exchange, minute * 60e3, mode); byMinute.set(minute, v!); this.sessionMemoSize++;
+    }
+    this.lastSeg[mode] = { prefix, minute, value: v! };
     return v!;
   }
   /** Trading-session start (ms) of a bar start (µs): breaks, prior-day levels. */
@@ -982,34 +994,110 @@ export class Chart {
     const res = chooseResolution(hs, t1 - t0, s), cols = res.cols;
     this.heatInfo = { res, scale: null, drawn: 0 };
     if (!cols.length) return;
-    const frames = aggregate(cols, t0 / 1000, t1 / 1000, res.bucketMs, res.resMs, hs);
-    const w = Math.max(1, Math.round(L.plot.w * this.dpr)), h = Math.max(1, Math.round(L.plot.h * this.dpr));
-    const topTick = this.tickAt(0), bottomTick = this.tickAt(L.plot.h), rowSpan = hs.priceRows;
-    // Scale reference: visible rows (every third frame, as before); 'remove'd rows are already gone, 'hide'd ones count.
-    const sample: number[] = [];
-    frames.forEach((f, i) => { if (f.t1 * 1000 < t0 || i % 3) return; for (const [row, [v]] of f.rows) if (row <= topTick && row + rowSpan - 1 >= bottomTick) sample.push(v); });
-    const scale = heatScale(sample, hs); this.heatInfo.scale = scale;
-    if (!scale) return;
-    const image = this.ctx.createImageData(w, h), px = new Uint32Array(image.data.buffer), luts = this.heatLuts(), dpr = this.dpr;
-    let drawn = 0;
-    for (let i = 0; i < frames.length; i++) {
-      const f = frames[i], ct = f.t * 1000, next = Math.min(i + 1 < frames.length ? frames[i + 1].t * 1000 : Math.max(f.t1 * 1000, Date.now() * 1000), ct + Math.max(60e6, res.bucketMs * 1000));
-      if (next < t0) continue;
-      const x0 = Math.max(0, Math.floor(this.xForTime(ct) * dpr)), x1 = Math.min(w, Math.ceil(this.xForTime(next) * dpr));
-      if (x1 <= x0) continue;
-      for (const [row, [v, filtered, side]] of f.rows) {
-        if (filtered || row > topTick + 1 || row + rowSpan - 1 < bottomTick - 1) continue;
-        const lut = side < 0 ? luts.ask || luts.lut : luts.bid || luts.lut, c = lut[scale.level(v)];
-        const y0 = Math.max(0, Math.floor(this.y(row + rowSpan - 0.5) * dpr)), y1 = Math.min(h, Math.ceil(this.y(row - 0.5) * dpr));
-        for (let y = y0; y < y1; y++) px.fill(c, y * w + x0, y * w + x1);
-        drawn++;
-      }
+    const w = Math.max(1, Math.round(L.plot.w * this.dpr)), h = Math.max(1, Math.round(L.plot.h * this.dpr)), dpr = this.dpr;
+    const topTick = this.tickAt(0), bottomTick = this.tickAt(L.plot.h), rowSpan = hs.priceRows, luts = this.heatLuts();
+    const nowUs = Date.now() * 1000, minExt = Math.max(60e6, res.bucketMs * 1000), sp = this.config.spec, lastBar = this.bars[this.bars.length - 1];
+    // Everything the frames and their pixel columns depend on, but the wall clock (the newest frame reaches to now).
+    const key = [s.heatVersion, s.resets, res.which, res.bucketMs, res.resMs, cols.length, cols[0]?.t, t0, t1, w, h, dpr, topTick, bottomTick, this.view.spacing, this.view.rightIndex,
+      this.bars.length, this.bars[0]?.start, lastBar?.start, sp.kind === 'time' ? sp.seconds : s.tape.length + ':' + lastBar?.end, JSON.stringify(hs), this.lutKey].join('|');
+    let k = this.heatKept;
+    if (k && k.key === key && k.cols === cols) {
+      // Nothing changed but the time: only the newest frame's right edge can move.
+      const n = k.frames.length, f = k.frames[n - 1];
+      if (!n) { this.heatStats.kept++; this.blitHeat(k, hs); return; }
+      const ct = f.t * 1000, next = Math.min(Math.max(f.t1 * 1000, nowUs), ct + minExt);
+      if (next < t0 || Math.min(w, Math.ceil(this.xForTime(next) * dpr)) === k.xs[2 * n - 1]) { this.heatStats.kept++; this.blitHeat(k, hs); return; }
     }
+    // Frames (kept per column: core/heat-view.mjs HeatFrames — the same frames as aggregate()) and their pixel columns.
+    const rowLo = Math.floor(bottomTick) - rowSpan - 1, rowHi = Math.ceil(topTick) + 1;
+    const frames = this.heatFrames.frames(cols, t0 / 1000, t1 / 1000, res.bucketMs, res.resMs, hs, rowLo, rowHi), n = frames.length;
+    const xs = new Int32Array(2 * n);
+    for (let i = 0; i < n; i++) {
+      const f = frames[i], ct = f.t * 1000, next = Math.min(i + 1 < n ? frames[i + 1].t * 1000 : Math.max(f.t1 * 1000, nowUs), ct + minExt);
+      if (next < t0) { xs[2 * i] = 0; xs[2 * i + 1] = -1; continue; } // not drawn
+      xs[2 * i] = Math.max(0, Math.floor(this.xForTime(ct) * dpr)); xs[2 * i + 1] = Math.min(w, Math.ceil(this.xForTime(next) * dpr));
+    }
+    // What can be kept from the last image: the frames before the first one that changed (same frame, same pixel columns).
+    const geom = [w, h, dpr, topTick, bottomTick, rowSpan, JSON.stringify(hs), this.lutKey, t0].join('|');
+    const same = k && k.geom === geom && k.cols === cols ? k : null;
+    let c = 0;
+    if (same) { const m = Math.min(n, same.frames.length); while (c < m && frames[c] === same.frames[c] && xs[2 * c] === same.xs[2 * c] && xs[2 * c + 1] === same.xs[2 * c + 1]) c++; }
+    else c = 0;
+    // Scale reference: visible rows of every third frame (as before); 'remove'd rows are already gone, 'hide'd ones count.
+    let raw = same ? same.raw : new Float64Array(4096), cum = new Int32Array(n + 1), nv = 0;
+    if (same && c > 0) { cum.set(same.cum.subarray(0, c + 1)); nv = cum[c]; }
+    const topRow = topTick, bottomRow = bottomTick;
+    for (let i = c; i < n; i++) {
+      const f = frames[i];
+      if (!(f.t1 * 1000 < t0 || i % 3)) {
+        const keys = f.keys, vals = f.vals;
+        if (nv + keys.length > raw.length) { let len = raw.length; while (len < nv + keys.length) len *= 2; const nb = new Float64Array(len); nb.set(raw.subarray(0, nv)); raw = nb; }
+        for (let j = 0; j < keys.length; j++) { const row = keys[j]; if (row <= topRow && row + rowSpan - 1 >= bottomRow) raw[nv++] = vals[j]; }
+      }
+      cum[i + 1] = nv;
+    }
+    let scale: any;
+    if (same && c === n && nv === same.nv) scale = same.scale;
+    else { const buf = this.heatScratch.length >= nv ? this.heatScratch : (this.heatScratch = new Float64Array(Math.max(nv, 2 * this.heatScratch.length))); buf.set(raw.subarray(0, nv)); scale = heatScaleOf(buf, nv, hs); }
+    this.heatInfo.scale = scale;
+    if (!scale) { this.heatKept = null; return; }
+    // Same scale: repaint from the first changed frame's pixel column on; else everything.
+    const keepPixels = !!same && same.scale && same.scale.sat === scale.sat && same.w === w && same.h === h;
+    if (keepPixels) scale = same!.scale; // the same level function
+    let X = 0, from = 0;
+    if (keepPixels) {
+      X = w; for (let i = c; i < n; i++) if (xs[2 * i + 1] > xs[2 * i]) { X = Math.min(X, xs[2 * i]); break; }
+      for (let i = c; i < same!.frames.length; i++) if (same!.xs[2 * i + 1] > same!.xs[2 * i]) { X = Math.min(X, same!.xs[2 * i]); break; }
+      from = c; while (from > 0 && xs[2 * (from - 1) + 1] > X) from--; // earlier frames reaching into the repainted columns
+    }
+    const image = keepPixels ? same!.image : this.ctx.createImageData(w, h), px = keepPixels ? same!.px : new Uint32Array(image.data.buffer);
+    const perDrawn = new Int32Array(n); if (keepPixels) perDrawn.set(same!.perDrawn.subarray(0, Math.min(c, same!.perDrawn.length)));
+    if (keepPixels && X < w) for (let y = 0; y < h; y++) px.fill(0, y * w + X, y * w + w);
+    // Row → pixel rows (as before: floor / ceil of the row's edges) and value → colour level (pure; kept per value).
+    const ylo = rowLo, Y0 = new Int32Array(rowHi - rowLo + 1), Y1 = new Int32Array(rowHi - rowLo + 1);
+    for (let row = rowLo; row <= rowHi; row++) { Y0[row - ylo] = Math.max(0, Math.floor(this.y(row + rowSpan - 0.5) * dpr)); Y1[row - ylo] = Math.min(h, Math.ceil(this.y(row - 0.5) * dpr)); }
+    const levelOf = this.heatLevelCache(scale), lutAsk = luts.ask || luts.lut, lutBid = luts.bid || luts.lut, top1 = topTick + 1, bottom1 = bottomTick - 1;
+    for (let i = keepPixels ? from : 0; i < n; i++) {
+      const x0 = xs[2 * i], x1 = xs[2 * i + 1];
+      if (x1 <= x0) continue;
+      const f = frames[i], keys = f.keys, vals = f.vals, flags = f.flags, xa = Math.max(x0, X), count = i >= c || !keepPixels;
+      let d = 0;
+      for (let j = 0; j < keys.length; j++) {
+        const row = keys[j];
+        if ((flags[j] & HEAT_ROW_FILTERED) || row > top1 || row + rowSpan - 1 < bottom1) continue;
+        d++;
+        if (xa >= x1) continue;
+        const color = (flags[j] & HEAT_ROW_ASK ? lutAsk : lutBid)[levelOf(vals[j])], y0 = Y0[row - ylo], y1 = Y1[row - ylo];
+        if (x1 - xa < 8) { for (let y = y0; y < y1; y++) { const o = y * w; for (let x = xa; x < x1; x++) px[o + x] = color; } }
+        else for (let y = y0; y < y1; y++) px.fill(color, y * w + xa, y * w + x1);
+      }
+      if (count) perDrawn[i] = d;
+    }
+    let drawn = 0; for (let i = 0; i < n; i++) drawn += perDrawn[i];
+    if (keepPixels) this.heatStats.partial++; else this.heatStats.full++;
     this.heatInfo.drawn = drawn;
     const off = this.heatCanvas || (this.heatCanvas = document.createElement('canvas'));
     if (off.width !== w || off.height !== h) { off.width = w; off.height = h; }
-    off.getContext('2d')!.putImageData(image, 0, 0);
-    this.ctx.save(); this.ctx.setTransform(1, 0, 0, 1, 0, 0); this.ctx.globalAlpha = hs.opacity; this.ctx.drawImage(off, 0, 0); this.ctx.restore();
+    if (keepPixels) { if (X < w) off.getContext('2d')!.putImageData(image, 0, 0, X, 0, w - X, h); } else off.getContext('2d')!.putImageData(image, 0, 0);
+    k = this.heatKept = { key, geom, cols, frames, xs, raw, cum, nv, scale, image, px, perDrawn, w, h, drawn, res };
+    this.blitHeat(k, hs);
+  }
+  /** The kept heat image onto the chart (and the inspection numbers of the last draw). */
+  private blitHeat(k: { scale: any; drawn: number; res: any }, hs: any) {
+    this.heatInfo = { res: this.heatInfo?.res ?? k.res, scale: k.scale, drawn: k.drawn };
+    this.ctx.save(); this.ctx.setTransform(1, 0, 0, 1, 0, 0); this.ctx.globalAlpha = hs.opacity; this.ctx.drawImage(this.heatCanvas!, 0, 0); this.ctx.restore();
+  }
+  private heatFrames = new HeatFrames();
+  /** Heatmap draws: kept image (nothing changed), partly repainted (from the first changed column), drawn in full. */
+  heatStats = { kept: 0, partial: 0, full: 0 };
+  private heatKept: any = null;
+  private heatScratch = new Float64Array(4096);
+  private levelScale: any = null; private levelMemo = new Int16Array(0);
+  /** scale.level, remembered for whole values below 65,536 (sizes); others computed. */
+  private heatLevelCache(scale: any) {
+    if (this.levelScale !== scale) { this.levelScale = scale; if (!this.levelMemo.length) this.levelMemo = new Int16Array(65536); this.levelMemo.fill(-1); }
+    const memo = this.levelMemo, level = scale.level;
+    return (v: number) => { if (v >= 0 && v < 65536 && (v | 0) === v) { let l = memo[v]; if (l < 0) l = memo[v] = level(v); return l; } return level(v); };
   }
   private heatInfo: { res: any; scale: any; drawn: number } | null = null;
   private lutKey = ''; private luts: { lut: Uint32Array; bid?: Uint32Array; ask?: Uint32Array } | null = null;
@@ -1094,12 +1182,12 @@ export class Chart {
    */
   private drawBubbles(a: number, b: number) {
     const s = this.store!, ctx = this.ctx, t = theme(); if (a > b) return;
-    const set = readBubbleSettings(this.config.bubbles), fromUs = Math.floor(this.bars[a].start / 60e6) * 60e6, to = s.tape.length, key = JSON.stringify(set) + ':' + s.resets;
-    let cached = this.cache.bubbles;
-    if (!cached || cached.fromUs !== fromUs || cached.to !== to || cached.key !== key || cached.tape !== s.tape)
-      cached = this.cache.bubbles = { fromUs, to, key, tape: s.tape, result: bigTradeBubbles(s.tape, fromUs, set, { sessionOf: (ms: number) => this.sessionOf(ms * 1000) }) };
+    const set = readBubbleSettings(this.config.bubbles), fromUs = Math.floor(this.bars[a].start / 60e6) * 60e6;
+    // Kept between frames: only prints added since the last frame are grouped (core/tapeflow.mjs BigTradeTracker; the same
+    // result as bigTradeBubbles). The session rule depends on the instrument's session key.
+    const result = this.bubbleTracker.update(s.tape, fromUs, set, { sessionOf: this.sessionOfMs, key: s.resets + ':' + this.sessKey() });
     this.bubblesDrawn = [];
-    const list = cached.result.bubbles; if (!list.length) return;
+    const list = result.bubbles; if (!list.length) return;
     ctx.font = FONT_SMALL; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     const colorOf = (dir: number) => dir > 0 ? t.bubbleBuy : dir < 0 ? t.bubbleSell : t.bubbleUnknown; // no aggressor reported: neutral, never a side
     for (const o of list) {
@@ -1127,6 +1215,9 @@ export class Chart {
     this.canvas.dataset.bubbles = String(this.bubblesDrawn.length); // inspection hook (browser checks)
   }
   private bubblesDrawn: { x: number; y: number; r: number; b: any }[] = [];
+  private bubbleTracker = new BigTradeTracker();
+  /** Session start (ms) of a time in ms (big-trade bubbles' same-session rule). */
+  private sessionOfMs = (ms: number) => this.sessionOf(ms * 1000);
   /** Hover text of the big-trade bubble under the pointer (docs/TAPE.md#bubbles), or ''. */
   private bubbleHover(x: number, y: number) {
     if (!this.config.bubbles.enabled) return '';
@@ -1265,12 +1356,14 @@ export class Chart {
       note: 'removal not linked to a print at that price and side is unknown cause (' + FLOW_LABELS.unknown + '); 2 s samples' });
     return { values, colors };
   }
+  /** Session VWAP per study instance, kept between recomputes (core/indicators.mjs VwapKeeper). */
+  private vwapKeepers = new Map<string, VwapKeeper>();
   private studyValues() {
     if (this.cache.studies) return this.cache.studies;
     const closes = this.bars.map(b => b.close), out: any = {};
     for (const st of this.config.studies) {
       if (!st.enabled) continue;
-      if (st.type === 'vwap') out[st.id] = vwap(this.bars, this.segmentOf, st.settings.bands || [1, 2]);
+      if (st.type === 'vwap') { let k = this.vwapKeepers.get(st.id); if (!k) this.vwapKeepers.set(st.id, k = new VwapKeeper()); out[st.id] = k.update(this.bars, this.segmentOf, st.settings.bands || [1, 2], null, null, this.sessKey() + '|' + this.config.sessionMode + '|' + JSON.stringify(this.config.sessionWindow)); } // = vwap(), resumed at the newest bar
       if (st.type === 'vwapx') out[st.id] = this.vwapxValues(st.id, st.settings);
       if (st.type === 'deepdelta') out[st.id] = this.deepDeltaValues(st.id, st.settings);
       if (st.type === 'ema') out[st.id] = ema(closes, st.settings.length || 20);
@@ -2085,11 +2178,25 @@ export class Chart {
     }
     return out;
   }
+  /**
+   * Exchange wall-clock seconds of a time (s): the whole second's wall clock in the exchange zone, read as UTC. The zone's
+   * offset is kept per UTC minute (zone offsets change on whole minutes): the second plus that minute's offset is the same
+   * value as reading the second's own wall clock (an Intl conversion per call, per visible bar for the time axis).
+   */
+  private clockMemo = new Map<number, number>(); private clockMemoKey = '';
   private clockSeconds(tsec: number) {
     if (this.config.timeZone === 'UTC') return tsec;
     if (this.config.timeZone === 'local') return tsec - new Date(tsec * 1000).getTimezoneOffset() * 60;
-    const p = exchangeClock(this.sessKey(), tsec * 1000);
-    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) / 1000;
+    const key = this.sessKeyNow(); if (key !== this.clockMemoKey) { this.clockMemoKey = key; this.clockMemo.clear(); }
+    const ms = Math.trunc(tsec * 1000); // as new Date(tsec * 1000)
+    if (!(ms >= 0)) { const p = exchangeClock(key, tsec * 1000); return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) / 1000; }
+    const sec = Math.floor(ms / 1000), minute = Math.floor(sec / 60);
+    let off = this.clockMemo.get(minute);
+    if (off === undefined) {
+      const p = exchangeClock(key, minute * 60000); off = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) / 1000 - minute * 60;
+      if (this.clockMemo.size > 100000) this.clockMemo.clear(); this.clockMemo.set(minute, off);
+    }
+    return sec + off;
   }
   timeLabel(us: number, step = 60) {
     const sec = this.clockSeconds(us / 1e6), d = new Date(sec * 1000);
@@ -2297,10 +2404,24 @@ export class Chart {
     if (kind === 'rate') return a >= 100 ? formatVolume(Math.round(v)) : v.toFixed(1);
     return (kind === 'signed' && v > 0 ? '+' : '') + formatVolume(Math.round(v));
   }
+  /**
+   * barStats of a bar, kept per bar object while everything it reads is unchanged (a completed bar's prints never change in
+   * place in the browser tape; a resnapshot is another tape): only the forming bar is computed again on a new print.
+   */
+  private statMemo = new WeakMap<Bar, { tape: unknown; key: string; stat: Stat }>();
+  private statOf(bar: Bar, tape: any, cotFrom: 'first' | 'last' | undefined): Stat {
+    const end = tape ? Math.min(bar.last, tape.length - 1) : -1, b: any = bar;
+    const key = [bar.start, bar.end, bar.volume, bar.buy, bar.sell, bar.trades, b.orders, bar.first, bar.last, end, b.history ? 1 : 0, b.noAggressor ? 1 : 0, b.deltaMax, b.deltaMin, cotFrom].join(',');
+    const m = this.statMemo.get(bar);
+    if (m && m.tape === tape && m.key === key) return m.stat;
+    const stat = barStats(bar, tape, { cotFrom });
+    this.statMemo.set(bar, { tape, key, stat });
+    return stat;
+  }
   private drawStats(r: Rect, a: number, b: number) {
     const ctx = this.ctx, t = theme(), rows = this.config.stats.rows, s = this.store!;
     ctx.fillStyle = t.chartBg; ctx.fillRect(r.x, r.y, r.w + AXIS_W, r.h);
-    const stats: Stat[] = []; for (let i = a; i <= b; i++) stats.push(barStats(this.bars[i], this.bars[i].first >= 0 ? s.tape : undefined, { cotFrom: this.config.stats.cotFrom }));
+    const stats: Stat[] = []; for (let i = a; i <= b; i++) stats.push(this.statOf(this.bars[i], this.bars[i].first >= 0 ? s.tape : undefined, this.config.stats.cotFrom));
     const inspect: Record<string, (number | null)[]> = {}, flags: Record<string, string[]> = {};
     ctx.font = FONT_SMALL; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
     // The cells are clipped to the plot's width: scrolled back, the bars right of the plot's edge (visibleRange keeps one
@@ -2885,10 +3006,15 @@ export class Chart {
     if (this.linkedTick != null) { const y = this.y(this.linkedTick); if (y >= 0 && y <= L.plot.h) { ctx.fillStyle = rgba(t.crosshair, 0.7); ctx.fillRect(L.axis.x + 1, y - 8, L.axis.w - 2, 16); ctx.fillStyle = t.chartBg; ctx.fillText(formatTick(this.store!.inst, this.linkedTick), L.axis.x + 6, y); } }
     ctx.textBaseline = 'alphabetic';
   }
+  /** The overlay canvas holds nothing (its last draw drew nothing): clearing it again is skipped (no canvas update to commit). */
+  private overlayBlank = false;
   private renderOverlay() {
     const ctx = this.octx, t = theme(), L = this.layout; if (!L) return;
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); ctx.clearRect(0, 0, L.width, L.height);
-    this.tooltip.style.display = 'none'; this.tooltip.dataset.tpoPeriod = '';
+    const willDraw = !!this.zoomBox || !!(this.hover && this.store?.ready) || (this.linkedTime !== null && !!this.store?.ready);
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); if (willDraw || !this.overlayBlank) ctx.clearRect(0, 0, L.width, L.height);
+    this.overlayBlank = !willDraw;
+    if (this.tooltip.style.display !== 'none') this.tooltip.style.display = 'none';
+    if (this.tooltip.dataset.tpoPeriod !== '') this.tooltip.dataset.tpoPeriod = '';
     if (this.zoomBox) { const z = this.zoomBox; ctx.strokeStyle = t.crosshair; ctx.setLineDash([4, 3]); ctx.strokeRect(Math.min(z.x0, z.x1), Math.min(z.y0, z.y1), Math.abs(z.x1 - z.x0), Math.abs(z.y1 - z.y0)); ctx.setLineDash([]); }
     if (!this.hover || !this.store?.ready) {
       if (this.emittedTime !== null) { this.emittedTime = null; this.emittedTick = null; this.overlay.dataset.crosshairTime = ''; this.host.onCrosshair?.(null); }
@@ -3029,10 +3155,11 @@ export class Chart {
     // Bar details on hover (docs/CHART.md#inspection): only where no other hover text is shown.
     if (this.config.hoverDetail && detailAt >= 0 && this.tooltip.style.display === 'none') this.showHoverDetail(detailAt, x, y);
   }
+  private readoutHtml = '';
   private updateReadout() {
-    const s = this.store; if (!s?.ready) { this.readout.textContent = ''; return; }
+    const s = this.store; if (!s?.ready) { this.readout.textContent = ''; this.readoutHtml = ''; return; }
     const i = this.hover && this.hover.x < this.layout.plot.w ? Math.min(this.bars.length - 1, Math.max(0, this.indexAt(this.hover.x))) : this.bars.length - 1;
-    const bar = this.bars[i]; if (!bar) { this.readout.textContent = ''; return; }
+    const bar = this.bars[i]; if (!bar) { this.readout.textContent = ''; this.readoutHtml = ''; return; }
     const ex = (bar as any).exact, f = (tick: number) => ex && !Number.isInteger(tick) ? exactPriceText(tick * s.inst.tickSize) : formatTick(s.inst, tick), prev = this.bars[i - 1], p = ohlcOf(bar);
     const pct = prev ? ((bar.close - prev.close) / prev.close * 100) : 0;
     const t = theme(), up = bar.close >= bar.open;
@@ -3040,8 +3167,9 @@ export class Chart {
     // Unknown sides read "—", never +0 (docs/CHART.md#bars); a mixed bar whose history part has no sides names its tape part's delta on hover.
     const tp = bar.mixed && bar.noAggressor && bar.tapePart && !bar.tapePart.noAggressor ? bar.tapePart : null, sgn = (v: number) => (v >= 0 ? '+' : '') + formatVolume(v);
     const delta = bar.noAggressor ? `<b class="chart-delta-unknown" title="${tp ? 'unknown: the history part has no aggressor sides; tape part Δ ' + sgn(tp.buy - tp.sell) + ' of ' + formatVolume(tp.volume) : 'unknown: no aggressor sides'}">—</b>` : `<b style="color:${bar.delta >= 0 ? t.candleUp : t.candleDown}">${sgn(bar.delta)}</b>`;
-    this.readout.innerHTML = `<span>O <b>${f(p.open)}</b></span><span>H <b>${f(p.high)}</b></span><span>L <b>${f(p.low)}</b></span><span>C <b style="color:${up ? t.candleUp : t.candleDown}">${f(p.close)}</b></span><span>%<b>${pct.toFixed(2)}%</b></span><span>ΣV <b>${formatVolume(bar.volume)}</b></span><span>ΔV ${delta}</span><span class="dim">${this.timeLabel(bar.start, 1)} ${tradingDate(this.sessKey(), bar.start / 1000)}</span>${barQuality(bar)}`
+    const html = `<span>O <b>${f(p.open)}</b></span><span>H <b>${f(p.high)}</b></span><span>L <b>${f(p.low)}</b></span><span>C <b style="color:${up ? t.candleUp : t.candleDown}">${f(p.close)}</b></span><span>%<b>${pct.toFixed(2)}%</b></span><span>ΣV <b>${formatVolume(bar.volume)}</b></span><span>ΔV ${delta}</span><span class="dim">${this.timeLabel(bar.start, 1)} ${tradingDate(this.sessKey(), bar.start / 1000)}</span>${barQuality(bar)}`
       + this.markerSpans(i).map(([cls, text]) => `<span class="${cls}">${text}</span>`).join('');
+    if (html !== this.readoutHtml) { this.readoutHtml = html; this.readout.innerHTML = html; } // unchanged text: no DOM write (layout)
   }
   /** The data clock (docs/CHART.md#bars "Bar state"): the replay position for a replay market, else the computer's clock. Tests may replace it. */
   clock: () => number = () => this.store?.replayAt?.clockUs ?? Date.now() * 1000;

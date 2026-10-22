@@ -199,6 +199,434 @@ export function bigTradeBubbles(tape, fromUs, settings, { sessionOf = null, to =
 /** Index of the first row with placement time ≥ t. */
 export function lowerBoundTime(tape, t) { let lo = 0, hi = tape.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (tape.time[mid] < t) lo = mid + 1; else hi = mid; } return lo; }
 
+// ---- Incremental big-trade bubbles (perf/live-render) ------------------------------------------------------------------
+
+/**
+ * The k-th smallest (0-based) of the first n values of a Float64Array, reordered in place: the value a numeric ascending
+ * sort puts at index k (Hoare quickselect, median-of-three pivot). Values must not be NaN.
+ * @param {Float64Array} a @param {number} n @param {number} k
+ */
+export function selectKth(a, n, k) {
+  let lo = 0, hi = n - 1;
+  while (hi > lo) {
+    const mid = (lo + hi) >> 1, x = a[lo], y = a[mid], z = a[hi];
+    const pivot = x < y ? (y < z ? y : x < z ? z : x) : (x < z ? x : y < z ? z : y);
+    let i = lo, j = hi;
+    while (i <= j) {
+      while (a[i] < pivot) i++;
+      while (a[j] > pivot) j--;
+      if (i <= j) { const t = a[i]; a[i] = a[j]; a[j] = t; i++; j--; }
+    }
+    if (k <= j) hi = j; else if (k >= i) lo = i; else return a[k];
+  }
+  return a[k];
+}
+
+/** The comparison the string keys of orderKey / groupPrints make ('i<id>:<side>', 't<µs>:<side>', '<bucket>:<session>'). */
+const sameVal = (a, b) => a === b || (typeof a === 'number' && typeof b === 'number' ? (a !== a && b !== b) : String(a) === String(b));
+
+/**
+ * Big-trade bubbles kept from one call to the next (the chart asks on every frame). update() returns exactly what
+ * bigTradeBubbles(tape, fromUs, settings, { sessionOf }) returns for the tape as it is now (to = tape.length, default data
+ * clock) — tests/desk-perf-live-render.test.mjs compares the two on random and live-like sequences — at a cost that does
+ * not grow with the tape:
+ *  - a group that can no longer change (closed — a later group exists — and not provisional at the data clock; provisional
+ *    status only ends as the clock moves on) is "committed" once, its quantity counted in its minute's histogram; only the
+ *    open tail (normally the last group) is grouped again on each call;
+ *  - the auto threshold of a minute M reads only the committed groups of earlier minutes (placement times never decrease,
+ *    so all of them precede M's groups): it is computed once per minute and session, from the minutes' value histograms;
+ *  - a later fromUs (the view moved right) drops the groups placed before the new scan start instead of starting over, when
+ *    no group straddles the new scan start (else everything is computed again);
+ *  - 'order' grouping reads aggressor order ids, which the browser keeps for the newest TAPE_META_KEEP prints only: when
+ *    older prints lose theirs (oldest first), their groups are grouped again; a changed grouping rule is relabelled, and a
+ *    changed split updates the histograms, the thresholds whose trailing window holds those minutes, and the bubbles of the
+ *    minutes whose threshold (or sample size) changed.
+ * Assumed of the tape (the browser MarketStore): rows are only appended; placement times never decrease; late source times
+ * and source fields arrive with their rows; source fields are dropped oldest first. A replaced tape or notes Map, a shorter
+ * tape, or a decreasing data clock or placement starts again from scratch; anything else unexpected falls back to
+ * bigTradeBubbles itself. `sessionOf` must be a pure function (the same answer for the same argument), as the chart's is.
+ */
+export class BigTradeTracker {
+  constructor() { this.st = null; this.result = null; this.stats = { calls: 0, rebuilds: 0, retargets: 0, relabels: 0, resplits: 0, fallbacks: 0 }; }
+  /**
+   * @param {any} tape @param {number} fromUs @param {any} settings
+   * @param {{ sessionOf?: ((ms: number) => number) | null, key?: string }} [opts] key: what else the caller's sessionOf depends on
+   */
+  update(tape, fromUs, settings, { sessionOf = null, key = '' } = {}) {
+    this.stats.calls++;
+    const s = readBubbleSettings(settings), fullKey = JSON.stringify(s) + '|' + key;
+    let st = this.st;
+    const fresh = !st || st.key !== fullKey || st.tape !== tape || st.lateMap !== tape.lateSource || st.metaMap !== tape.meta || st.sessionOf !== sessionOf || tape.length < st.to || fromUs < st.fromUs;
+    if (!fresh && tape.length === st.to && fromUs === st.fromUs && (s.group !== 'order' || metaFirst(tape) === st.metaFirst) && this.result) return this.result;
+    let ok = !fresh && !st.broken;
+    if (ok && fromUs > st.fromUs) { ok = retarget(st, fromUs); if (ok) this.stats.retargets++; }
+    if (ok && s.group === 'order') { const r = evictions(st); if (r === 'relabel') this.stats.relabels++; else if (r === 'resplit') this.stats.resplits++; ok = r !== 'rebuild'; }
+    if (ok) ok = extend(st);
+    if (!ok) {
+      this.stats.rebuilds++;
+      st = this.st = newState(tape, fromUs, s, fullKey, sessionOf);
+      if (!extend(st)) st.broken = true;
+    }
+    if (st.broken) { // an assumption above does not hold for this tape: the from-scratch function, until it is replaced
+      this.stats.fallbacks++; st.to = tape.length; st.fromUs = fromUs; st.metaFirst = metaFirst(tape);
+      return this.result = bigTradeBubbles(tape, fromUs, settings, { sessionOf });
+    }
+    return this.result = resultOf(st);
+  }
+}
+
+/** First key of the source-fields Map (insertion order: the oldest print kept), Infinity when empty. */
+function metaFirst(tape) { const m = tape.meta; if (!m || !m.size) return Infinity; return m.keys().next().value; }
+
+function newState(tape, fromUs, s, key, sessionOf) {
+  const auto = s.threshold === 'auto', scanFromUs = auto ? Math.floor(fromUs / MIN_US) * MIN_US - s.autoMinutes * MIN_US : fromUs;
+  const fromRow = lowerBoundTime(tape, scanFromUs);
+  return {
+    tape, key, s, auto, sessionOf, lateMap: tape.lateSource, metaMap: tape.meta, broken: false,
+    fromUs, scanFromUs, fromRow, to: fromRow, clock: -Infinity, metaFirst: metaFirst(tape),
+    // Committed groups: first / last row, placement, grouping rule (0 none, 1 'id', 2 'time'), quantity (NaN: none), session,
+    // and what each adds to the result (0 nothing, 1 warming up, 2 judged against a threshold).
+    F: [], L: [], P: [], B: [], Q: [], S: [], O: [],
+    tailStart: fromRow, skipC: 0, skipF: 0, // committed rows are [fromRow, tailStart)
+    buckets: new Map(), // minute → Map(session → Map(quantity → count)) of committed groups
+    thr: new Map(),     // minute → Map(session → { thr, n, raw, lt, le }) (final thresholds)
+    bubbles: [], warmCount: 0, lastElig: null, // bubbles and warming-up count of committed groups; lastElig { place, thr } (thresholdNow)
+    tailOut: null, sessArg: NaN, sessVal: 0, merged: new Map(),
+  };
+}
+
+function sessionAt(st, ms) {
+  if (ms === st.sessArg) return st.sessVal;
+  st.sessArg = ms; st.sessVal = st.sessionOf(ms); return st.sessVal;
+}
+const sessionOfGroup = (st, g) => st.sessionOf ? sessionAt(st, g.time / 1000) : null;
+const minuteOf = place => Math.floor(place / MIN_US) * MIN_US;
+
+/**
+ * groupPrints over rows [from, to) — the same rules and group objects, without string keys — plus the skipped counts
+ * before each group's first row (cumC / cumF, counted from `from`). kKind / kA / kB: the key of the last group (joinsKey).
+ */
+function groupRange(st, from, to) {
+  const tape = st.tape, s = st.s, group = s.group, W = s.windowMs * 1000, execMin = s.execMin, execMax = s.execMax, meta = tape.meta, late = tape.lateSource;
+  const time = tape.time, ticks = tape.tick, sizes = tape.size, sides = tape.side, flagsA = tape.flags;
+  const groups = [], cumC = [], cumF = [];
+  let skipC = 0, skipF = 0, g = null, pv = 0, kKind = 0, kA = null, kB = null, lastKind = 0, lastA = null, lastB = null;
+  const close = () => { if (g) { g.tick = Math.round(pv / g.volume); groups.push(g); } g = null; kKind = 0; };
+  for (let i = Math.max(0, from), end = Math.min(to, tape.length); i < end; i++) {
+    const f = flagsA[i];
+    if (f & CXL) { skipC++; continue; }
+    const size = sizes[i];
+    if ((execMin > 0 && size < execMin) || (execMax > 0 && size > execMax)) { skipF++; continue; }
+    const ls = late.size ? late.get(i) : undefined, src = ls ?? time[i], side = sides[i], tick = ticks[i];
+    // key kind: 0 none (raw, or an order print without a side) · 1 aggressor id (a id, b side) · 2 source time (a µs, b side) · 3 window (a bucket, b session)
+    let kind = 0, a = null, b = null;
+    if (group === 'order') {
+      if (side) { const mv = meta && meta.size ? meta.get(i) : undefined, id = (mv && mv[0]) || ''; if (id) { kind = 1; a = typeof id === 'string' ? id : String(id); } else { kind = 2; a = src; } b = side; }
+    } else if (group !== 'raw') { kind = 3; a = Math.floor(src / W); b = st.sessionOf ? sessionAt(st, src / 1000) : 0; }
+    if (kind === 0 || kind !== kKind || !sameVal(a, kA) || !sameVal(b, kB)) close();
+    if (!g) {
+      g = { first: i, last: i, time: src, place: time[i], tick, lo: tick, hi: tick, buy: 0, sell: 0, unknown: 0, volume: 0, prints: 0, side, flags: 0, late: 0, corrected: 0, uncertain: 0, grouping: group === 'order' ? (kind === 1 ? 'id' : kind === 2 ? 'time' : null) : null };
+      pv = 0; kKind = kind; kA = a; kB = b; cumC.push(skipC); cumF.push(skipF);
+    }
+    g.last = i; g.prints++; g.volume += size; pv += size * tick; g.flags |= f;
+    if (side > 0) g.buy += size; else if (side < 0) g.sell += size; else g.unknown += size;
+    if (side !== g.side) g.side = 0;
+    if (tick < g.lo) g.lo = tick; if (tick > g.hi) g.hi = tick;
+    if (f & FLAG.LATE) g.late++; if (f & FLAG.CORRECTED) g.corrected++; if (f & FLAG.UNCERTAIN) g.uncertain++;
+    lastKind = kind; lastA = a; lastB = b;
+    if (kind === 0) close();
+  }
+  close();
+  return { groups, cumC, cumF, skipC, skipF, kKind: lastKind, kA: lastA, kB: lastB };
+}
+
+/** Whether row i would join a group whose key is (kind, a, b) (false for a skipped row or a print that never groups). */
+function joinsKey(st, i, kind, a, b) {
+  const tape = st.tape, s = st.s;
+  if (kind === 0 || i >= tape.length || (tape.flags[i] & CXL)) return false;
+  const size = tape.size[i]; if ((s.execMin > 0 && size < s.execMin) || (s.execMax > 0 && size > s.execMax)) return false;
+  const src = sourceTime(tape, i), side = tape.side[i];
+  if (s.group === 'order') { if (!side) return false; const id = aggressorId(tape, i); return id ? kind === 1 && sameVal(String(id), a) && sameVal(side, b) : kind === 2 && sameVal(src, a) && sameVal(side, b); }
+  if (s.group === 'raw') return false;
+  return kind === 3 && sameVal(Math.floor(src / (s.windowMs * 1000)), a) && sameVal(st.sessionOf ? sessionAt(st, src / 1000) : 0, b);
+}
+
+/** bigTradeBubbles' provisional rule at the data clock (same expression). */
+function provisionalAt(st, g, clock, to) {
+  const s = st.s;
+  return s.group === 'window' ? Math.floor(g.time / (s.windowMs * 1000)) * s.windowMs * 1000 + s.windowMs * 1000 > clock : s.group === 'order' && sourceTime(st.tape, g.last) >= clock && g.last === to - 1;
+}
+
+function bucketAdd(st, minute, session, q, sign) {
+  let b = st.buckets.get(minute); if (!b) st.buckets.set(minute, b = new Map());
+  let h = b.get(session); if (!h) b.set(session, h = new Map());
+  const c = (h.get(q) || 0) + sign; if (c > 0) h.set(q, c); else h.delete(q);
+}
+
+/**
+ * bigTradeBubbles' thresholdFor (the same trailing minutes and session rule; nearest rank of the merged histograms): the
+ * committed groups plus `extra` ([minute, q, session] of uncommitted, non-provisional groups). raw: the percentile value,
+ * lt / le: how many values are below / at most it.
+ */
+function computeEntry(st, minute, session, extra) {
+  const s = st.s, merged = st.merged; merged.clear(); let n = 0;
+  for (let m = minute - s.autoMinutes * MIN_US; m < minute; m += MIN_US) {
+    const b = st.buckets.get(m);
+    if (b) for (const [sess, h] of b) if (session == null || sess === session) for (const [v, c] of h) { merged.set(v, (merged.get(v) || 0) + c); n += c; }
+    if (extra) for (const e of extra) if (e[0] === m && (session == null || e[2] === session)) { merged.set(e[1], (merged.get(e[1]) || 0) + 1); n++; }
+  }
+  if (n < s.autoMinSample) return { thr: null, n, raw: null, lt: 0, le: 0 };
+  const k = Math.max(0, Math.ceil(s.autoPct / 100 * n) - 1), keys = Float64Array.from(merged.keys()).sort();
+  let cum = 0;
+  for (const v of keys) { const c = merged.get(v); if (cum + c > k) return { thr: Math.max(s.autoFloor, v), n, raw: v, lt: cum, le: cum + c }; cum += c; }
+  return { thr: null, n, raw: null, lt: 0, le: 0 }; // not reached
+}
+/** The threshold of a minute whose earlier minutes are all committed (final: kept). */
+function finalThreshold(st, minute, session) {
+  let bySess = st.thr.get(minute); if (!bySess) st.thr.set(minute, bySess = new Map());
+  let v = bySess.get(session); if (!v) bySess.set(session, v = computeEntry(st, minute, session, null));
+  return v;
+}
+/** Whether thresholdFor's loop for minute M reads minute m. */
+function readsMinute(st, M, m) { for (let x = M - st.s.autoMinutes * MIN_US; x < M; x += MIN_US) if (x === m) return true; return false; }
+
+function bubbleOf(st, g, q, thr, basis, prov) {
+  const dir = st.s.mode === 'delta' ? Math.sign(g.buy - g.sell) : g.side;
+  return { ...g, q, threshold: thr, basis, provisional: prov, dir };
+}
+/** The group object of committed group i (its rows grouped again: one group). */
+function groupAt(st, i) { return groupRange(st, st.F[i], st.L[i] + 1).groups[0]; }
+
+/** The threshold committed group i is judged against: undefined (not shown: placed before fromUs, or no quantity), null (warming up) or a number. */
+function thresholdAt(st, i) {
+  const place = st.P[i], q = st.Q[i];
+  if (place < st.fromUs || q !== q) return undefined;
+  return st.auto ? finalThreshold(st, minuteOf(place), st.S[i]).thr : st.s.threshold;
+}
+/** Committed group i's output code (0 / 1 warming up / 2 judged) and its bubble, if it is one (g: its group object, if at hand). */
+function outputOf(st, i, g) {
+  const s = st.s, place = st.P[i], q = st.Q[i];
+  if (place < st.fromUs || q !== q) return { code: 0, thr: null, bubble: null };
+  let thr = s.threshold, basis = 'manual';
+  if (st.auto) { const v = finalThreshold(st, minuteOf(place), st.S[i]); thr = v.thr; basis = { pct: s.autoPct, n: v.n, minutes: s.autoMinutes }; }
+  if (thr == null) return { code: 1, thr, bubble: null };
+  if (q < thr || (s.visualMax > 0 && q > s.visualMax)) return { code: 2, thr, bubble: null };
+  return { code: 2, thr, bubble: bubbleOf(st, g || groupAt(st, i), q, thr, basis, false) };
+}
+
+/** Commit a closed, final group (bigTradeBubbles' loop body for it): appended to the lists, counted in its minute's histogram. */
+function commit(st, g) {
+  const i = st.F.length, q = bubbleQuantity(g, st.s.mode), session = sessionOfGroup(st, g);
+  st.F.push(g.first); st.L.push(g.last); st.P.push(g.place); st.B.push(g.grouping === 'id' ? 1 : g.grouping === 'time' ? 2 : 0); st.Q.push(q == null ? NaN : q); st.S.push(session); st.O.push(0);
+  if (st.auto && q != null) bucketAdd(st, minuteOf(g.place), session, q, 1);
+  const o = outputOf(st, i, g);
+  st.O[i] = o.code;
+  if (o.code === 1) st.warmCount++;
+  else if (o.code === 2) { st.lastElig = { place: g.place, thr: o.thr }; if (o.bubble) st.bubbles.push(o.bubble); }
+}
+
+/** Group the rows added since the last call, commit what can no longer change, and evaluate the open tail. */
+function extend(st) {
+  const tape = st.tape, to = tape.length, clock = to > 0 ? tape.time[to - 1] : 0;
+  if (clock < st.clock) return false;
+  // A scan start past the data (the view ahead of the newest print): rows appended since may still be placed before it.
+  const fromRow = lowerBoundTime(tape, st.scanFromUs);
+  if (fromRow !== st.fromRow) {
+    if (fromRow < st.fromRow || (st.F.length && st.F[0] < fromRow)) return false;
+    if (st.tailStart <= fromRow) { st.tailStart = fromRow; st.skipC = 0; st.skipF = 0; }
+    else { const [c, f] = skippedIn(st, st.fromRow, fromRow); st.skipC -= c; st.skipF -= f; }
+    st.fromRow = fromRow;
+  }
+  const t = groupRange(st, st.tailStart, to), gs = t.groups;
+  let lastPlace = st.P.length ? st.P[st.P.length - 1] : -Infinity, k = 0;
+  while (k < gs.length - 1 && !provisionalAt(st, gs[k], clock, to)) {
+    if (gs[k].place < lastPlace) return false;
+    lastPlace = gs[k].place; commit(st, gs[k]); k++;
+  }
+  if (k > 0) { st.skipC += t.cumC[k]; st.skipF += t.cumF[k]; st.tailStart = gs[k].first; }
+  // The tail: what bigTradeBubbles computes for these groups now (not kept).
+  const s = st.s, out = { bubbles: [], warm: 0, lastThr: undefined, skipC: t.skipC - (k > 0 ? t.cumC[k] : 0), skipF: t.skipF - (k > 0 ? t.cumF[k] : 0) };
+  const extra = []; let firstMinute = null;
+  for (let j = k; j < gs.length; j++) {
+    const g = gs[j];
+    if (g.place < lastPlace) return false;
+    lastPlace = g.place;
+    const prov = provisionalAt(st, g, clock, to), q = bubbleQuantity(g, s.mode), minute = minuteOf(g.place), session = sessionOfGroup(st, g);
+    if (firstMinute == null) firstMinute = minute;
+    const shown = g.place >= st.fromUs && q != null;
+    let thr = s.threshold, basis = 'manual';
+    // Every group of the minutes before the tail's first minute is committed: that minute's threshold is final.
+    if (st.auto && shown) { const v = minute === firstMinute ? finalThreshold(st, minute, session) : computeEntry(st, minute, session, extra); thr = v.thr; basis = { pct: s.autoPct, n: v.n, minutes: s.autoMinutes }; }
+    if (!prov && q != null) extra.push([minute, q, session]);
+    if (!shown) continue;
+    if (thr == null) { out.warm++; continue; }
+    out.lastThr = thr;
+    if (q < thr || (s.visualMax > 0 && q > s.visualMax)) continue;
+    out.bubbles.push(bubbleOf(st, g, q, thr, basis, prov));
+  }
+  st.tailOut = out; st.to = to; st.clock = clock;
+  return true;
+}
+
+/** Skipped rows (cancelled, outside the execution filter) in [a, b). */
+function skippedIn(st, a, b) {
+  const tape = st.tape, s = st.s; let c = 0, f = 0;
+  for (let i = a; i < b; i++) { if (tape.flags[i] & CXL) { c++; continue; } const size = tape.size[i]; if ((s.execMin > 0 && size < s.execMin) || (s.execMax > 0 && size > s.execMax)) f++; }
+  return [c, f];
+}
+const firstAtLeast = (arr, v) => { let lo = 0, hi = arr.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (arr[mid] < v) lo = mid + 1; else hi = mid; } return lo; };
+const firstBy = (list, field, v) => { let lo = 0, hi = list.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid][field] < v) lo = mid + 1; else hi = mid; } return lo; };
+
+/** A later fromUs: the state bigTradeBubbles would have for it, made from this one (false: a group straddles the new scan start). */
+function retarget(st, fromUs) {
+  const s = st.s, scanFromUs = st.auto ? Math.floor(fromUs / MIN_US) * MIN_US - s.autoMinutes * MIN_US : fromUs;
+  const fromRow = lowerBoundTime(st.tape, scanFromUs);
+  if (fromRow < st.fromRow) return false;
+  const j = firstAtLeast(st.F, fromRow), n = st.F.length;
+  if (j > 0 && st.L[j - 1] >= fromRow) return false; // a committed group straddles the new start
+  if (j === n) {
+    // Every committed group is before the new start: the tail is grouped from the new start (or its own, later, start).
+    if (st.tailStart <= fromRow) { st.tailStart = fromRow; st.skipC = 0; st.skipF = 0; }
+    else { const [c, f] = skippedIn(st, fromRow, st.tailStart); st.skipC = c; st.skipF = f; }
+  } else { const [c, f] = skippedIn(st, st.fromRow, fromRow); st.skipC -= c; st.skipF -= f; }
+  for (let i = 0; i < j; i++) if (st.O[i] === 1) st.warmCount--;
+  for (const a of [st.F, st.L, st.P, st.B, st.Q, st.S, st.O]) a.splice(0, j);
+  // Groups placed before the new fromUs are no longer shown.
+  for (let i = 0, end = firstAtLeast(st.P, fromUs); i < end; i++) { if (st.O[i] === 1) st.warmCount--; st.O[i] = 0; }
+  for (const m of st.buckets.keys()) if (m < scanFromUs) st.buckets.delete(m);
+  for (const m of st.thr.keys()) if (m < fromUs) st.thr.delete(m);
+  st.bubbles = st.bubbles.slice(firstBy(st.bubbles, 'place', fromUs));
+  if (st.lastElig && st.lastElig.place < fromUs) st.lastElig = null;
+  st.fromUs = fromUs; st.scanFromUs = scanFromUs; st.fromRow = fromRow;
+  return true;
+}
+
+/**
+ * Source fields dropped since the last call (oldest first): the committed 'id' groups among those rows are grouped again.
+ * Returns 'none' | 'relabel' (only grouping rules changed) | 'resplit' (groups changed; thresholds and bubbles updated) | 'rebuild'.
+ */
+function evictions(st) {
+  const mf = metaFirst(st.tape);
+  if (mf === st.metaFirst) return 'none';
+  if (mf < st.metaFirst) return 'rebuild';
+  const a = st.metaFirst, b = mf, F = st.F, L = st.L, B = st.B, n = F.length;
+  st.metaFirst = mf;
+  let jA = -1, jZ = -1;
+  for (let j = firstAtLeast(L, a); j < n && F[j] < b; j++) if (B[j] === 1) { if (jA < 0) jA = j; jZ = j; }
+  if (jA < 0) return 'none';
+  // The boundary before group jA − 1 is unchanged (neither side lost an id), so grouping starts afresh there. The groups after
+  // the regrouped rows must still start a group of their own: while the next one would join the last regrouped group (an
+  // id-less print right after prints that just lost their id), it is grouped again with them.
+  const jS = Math.max(0, jA - 1);
+  let jEnd = jZ, endRow = jEnd + 1 < n ? F[jEnd + 1] : st.tailStart, r = groupRange(st, F[jS], endRow);
+  while (r.groups.length && joinsKey(st, firstGroupRow(st, endRow), r.kKind, r.kA, r.kB)) {
+    if (jEnd + 1 >= n) return 'rebuild'; // it would join the open tail
+    jEnd++; endRow = jEnd + 1 < n ? F[jEnd + 1] : st.tailStart; r = groupRange(st, F[jS], endRow);
+  }
+  const gs = r.groups;
+  if (!gs.length) return 'rebuild';
+  let same = gs.length === jEnd - jS + 1;
+  for (let k = 0; same && k < gs.length; k++) same = gs[k].first === F[jS + k] && gs[k].last === L[jS + k];
+  if (same) {
+    let changed = false;
+    for (let k = 0; k < gs.length; k++) {
+      const g = gs[k], j = jS + k, basis = g.grouping === 'id' ? 1 : g.grouping === 'time' ? 2 : 0;
+      if (basis === B[j]) continue;
+      B[j] = basis; changed = true;
+      const at = firstBy(st.bubbles, 'first', g.first);
+      if (at < st.bubbles.length && st.bubbles[at].first === g.first) st.bubbles[at] = { ...st.bubbles[at], grouping: g.grouping };
+    }
+    return changed ? 'relabel' : 'none';
+  }
+  resplit(st, jS, jEnd, gs);
+  return 'resplit';
+}
+/** The first row at or after i that is not skipped (where a group would start), or i. */
+function firstGroupRow(st, i) {
+  const tape = st.tape, s = st.s;
+  for (let r = i; r < tape.length; r++) { if (tape.flags[r] & CXL) continue; const size = tape.size[r]; if ((s.execMin > 0 && size < s.execMin) || (s.execMax > 0 && size > s.execMax)) continue; return r; }
+  return i;
+}
+
+/**
+ * Committed groups jS…jZ replaced by `gs` (the same rows grouped again). Histograms updated; every kept threshold whose
+ * trailing window reads a changed minute is updated (by counts when its percentile value cannot have moved, else
+ * computed again); bubbles of minutes whose threshold changed are evaluated again, and those whose sample size changed get
+ * their new basis; the replaced groups' own outputs are evaluated again.
+ */
+function resplit(st, jS, jZ, gs) {
+  const s = st.s, changes = [];
+  for (let j = jS; j <= jZ; j++) if (st.Q[j] === st.Q[j]) changes.push([minuteOf(st.P[j]), st.Q[j], st.S[j], -1]);
+  const oldRowLo = st.F[jS], oldRowHi = st.L[jZ];
+  for (let j = jS; j <= jZ; j++) if (st.O[j] === 1) st.warmCount--;
+  if (st.auto) for (const [m, q, sess] of changes) bucketAdd(st, m, sess, q, -1);
+  // One splice per list (the replaced groups are old: most of each list follows them).
+  const nF = [], nL = [], nP = [], nB = [], nQ = [], nS = [], nO = [];
+  for (const g of gs) {
+    const q = bubbleQuantity(g, s.mode), session = sessionOfGroup(st, g);
+    nF.push(g.first); nL.push(g.last); nP.push(g.place); nB.push(g.grouping === 'id' ? 1 : g.grouping === 'time' ? 2 : 0); nQ.push(q == null ? NaN : q); nS.push(session); nO.push(0);
+    if (st.auto && q != null) bucketAdd(st, minuteOf(g.place), session, q, 1);
+  }
+  const cut = jZ - jS + 1;
+  st.F.splice(jS, cut, ...nF); st.L.splice(jS, cut, ...nL); st.P.splice(jS, cut, ...nP); st.B.splice(jS, cut, ...nB); st.Q.splice(jS, cut, ...nQ); st.S.splice(jS, cut, ...nS); st.O.splice(jS, cut, ...nO);
+  for (let k = 0; k < gs.length; k++) { const j = jS + k; if (st.Q[j] === st.Q[j]) changes.push([minuteOf(st.P[j]), st.Q[j], st.S[j], 1]); }
+  const full = new Set(), basisOnly = new Map(); // minute → sessions whose sample size changed
+  if (st.auto) {
+    for (const [M, bySess] of st.thr) for (const [sess, e] of bySess) {
+      let dn = 0, dlt = 0, dle = 0, hit = false;
+      for (const [m, q, cs, sign] of changes) {
+        if (!(sess == null || cs === sess) || !readsMinute(st, M, m)) continue;
+        hit = true; dn += sign; if (e.raw != null) { if (q < e.raw) dlt += sign; if (q <= e.raw) dle += sign; }
+      }
+      if (!hit || !dn && !dlt && !dle) continue;
+      const n2 = e.n + dn, k2 = Math.max(0, Math.ceil(s.autoPct / 100 * n2) - 1);
+      let next;
+      if (e.raw == null ? n2 < s.autoMinSample : n2 >= s.autoMinSample && e.lt + dlt <= k2 && k2 < e.le + dle) next = { thr: e.thr, n: n2, raw: e.raw, lt: e.lt + dlt, le: e.le + dle };
+      else next = computeEntry(st, M, sess, null);
+      bySess.set(sess, next);
+      if (next.thr !== e.thr) full.add(M);
+      else if (next.n !== e.n) { let set = basisOnly.get(M); if (!set) basisOnly.set(M, set = []); set.push(sess); }
+    }
+  }
+  // Outputs evaluated again: the replaced rows, and every committed group of a minute whose threshold changed.
+  const ranges = [[firstAtLeast(st.F, oldRowLo), firstAtLeast(st.F, oldRowHi + 1)]];
+  for (const M of full) ranges.push([firstAtLeast(st.P, M), firstAtLeast(st.P, M + MIN_US)]);
+  const objs = new Map(gs.map((g, k) => [jS + k, g]));
+  for (const [i0, i1] of ranges) reevaluate(st, i0, i1, objs);
+  for (const [M, sessions] of basisOnly) {
+    if (full.has(M)) continue;
+    for (let at = firstBy(st.bubbles, 'place', M); at < st.bubbles.length && st.bubbles[at].place < M + MIN_US; at++) {
+      const bub = st.bubbles[at], sess = sessionOfGroup(st, bub);
+      if (!sessions.some(x => x === sess || (x == null && sess == null))) continue;
+      const v = finalThreshold(st, M, sess);
+      st.bubbles[at] = { ...bub, basis: { pct: s.autoPct, n: v.n, minutes: s.autoMinutes } };
+    }
+  }
+  // The last committed group judged against a threshold (thresholdNow), looked for from the newest back.
+  st.lastElig = null;
+  for (let i = st.F.length - 1; i >= 0 && st.P[i] >= st.fromUs; i--) if (st.O[i] === 2) { st.lastElig = { place: st.P[i], thr: thresholdAt(st, i) }; break; }
+}
+/** Outputs of committed groups [i0, i1) evaluated again (bubbles, output codes). */
+function reevaluate(st, i0, i1, objs) {
+  if (i0 >= i1) return;
+  const nb = [];
+  for (let i = i0; i < i1; i++) {
+    const o = outputOf(st, i, objs.get(i));
+    if (st.O[i] === 1) st.warmCount--; if (o.code === 1) st.warmCount++;
+    st.O[i] = o.code; if (o.bubble) nb.push(o.bubble);
+  }
+  const b0 = firstBy(st.bubbles, 'first', st.F[i0]), b1 = firstBy(st.bubbles, 'first', st.L[i1 - 1] + 1);
+  st.bubbles.splice(b0, b1 - b0, ...nb);
+}
+
+function resultOf(st) {
+  const s = st.s, t = st.tailOut, bubbles = t.bubbles.length ? st.bubbles.concat(t.bubbles) : st.bubbles.slice();
+  const groupedBy = { id: 0, time: 0 };
+  for (const b of bubbles) if (b.grouping) groupedBy[b.grouping]++;
+  const thresholdNow = st.auto ? (t.lastThr !== undefined ? t.lastThr : st.lastElig ? st.lastElig.thr : null) : s.threshold;
+  return { bubbles, status: { warmingUp: st.warmCount + t.warm, skipped: { cancelled: st.skipC + t.skipC, filtered: st.skipF + t.skipF }, thresholdNow, auto: st.auto, group: s.group, mode: s.mode, groupedBy } };
+}
+
 /**
  * Big trades per price (a DOM column / price-ladder tool): bubbles summed by tick into { buy, sell, unknown, count }.
  * Split by the prints' own sides (a 'window' bubble can hold both). Pure; the DOM panel's wiring is outside step 6a.
@@ -343,9 +771,22 @@ export function instantSpeed(index, unit, nowUs, { sessionStartUs = -Infinity, w
   const value = index.count(unit, nowUs - windowUs, nowUs) * (1e6 / windowUs);
   const t = index.tape, earliest = Math.max(sessionStartUs, t.length ? t.time[0] : nowUs, nowUs - spanUs);
   const last = Math.floor(nowUs / stepUs) * stepUs, vals = [];
-  for (let at = last; at >= earliest + windowUs; at -= stepUs) vals.push(index.count(unit, at - windowUs, at) * (1e6 / windowUs));
+  // A sample whose window ends before the newest print's time is final (prints are appended at or after that time): kept
+  // on the index per unit and window (the Time & Sales header asks on every print; 7,200 samples over 30 minutes).
+  // Slots by the sample's time (a ring of 16,384: 68 minutes of 250 ms samples; a slot holds its time, so a reused one is
+  // never read for another sample).
+  const newest = index.n ? t.time[index.n - 1] : -Infinity, mk = unit + ':' + windowUs + ':' + stepUs;
+  let memo = index.memo?.get(mk); if (!memo) (index.memo ??= new Map()).set(mk, memo = { at: new Float64Array(16384).fill(NaN), v: new Float64Array(16384) });
+  for (let at = last; at >= earliest + windowUs; at -= stepUs) {
+    const slot = ((Math.floor(at / stepUs) % 16384) + 16384) % 16384;
+    let v;
+    if (at < newest && memo.at[slot] === at) v = memo.v[slot];
+    else { v = index.count(unit, at - windowUs, at) * (1e6 / windowUs); if (at < newest) { memo.at[slot] = at; memo.v[slot] = v; } }
+    vals.push(v);
+  }
   const warmingUp = vals.length * stepUs < minSpanUs;
-  const p95 = warmingUp ? null : nearestRank(vals, 95);
+  let p95 = null;
+  if (!warmingUp) { const buf = Float64Array.from(vals); p95 = vals.length ? selectKth(buf, vals.length, Math.max(0, Math.ceil(95 / 100 * vals.length) - 1)) : null; } // = nearestRank(vals, 95)
   return { value, p95, burst: p95 == null ? null : value > 0 && value >= p95, samples: vals.length, warmingUp };
 }
 

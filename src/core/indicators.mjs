@@ -42,6 +42,52 @@ export function vwap(bars, sessionOf, bands = [1, 2], tape = null, skip = null) 
 }
 
 /**
+ * vwap() kept between calls (a chart recomputes its studies on every print, and only the newest bar changes): the sums
+ * after all but the last bar are kept and the run resumes there when those bars are the same objects with the same
+ * start, volume, trades, footprint size and rows; otherwise it starts over. The same operations in the same order, so
+ * the same numbers as vwap() (tests/desk-perf-live-render.test.mjs).
+ */
+export class VwapKeeper {
+  constructor() { this.m = null; this.stats = { calls: 0, resumed: 0 }; }
+  /** @param {any[]} bars @param {(start: number) => number} sessionOf @param {number[]} [bands] @param {any} [tape] @param {Set<number> | null} [skip] @param {string} [key] what sessionOf depends on */
+  update(bars, sessionOf, bands = [1, 2], tape = null, skip = null, key = '') {
+    this.stats.calls++;
+    const k = key + '|' + bands.join(',') + '|' + (skip ? skip.size : -1), m = this.m;
+    let from = 0, st = { session: NaN, pv: 0, v: 0, p2v: 0, missing: false };
+    if (m && m.key === k && m.sessionOf === sessionOf && m.tape === tape && m.skip === skip && bars.length > m.n) {
+      let ok = true;
+      for (let i = 0; i < m.n && ok; i++) ok = bars[i] === m.objs[i] && sameSig(bars[i], m.sigs, i);
+      if (ok) { from = m.n; st = { ...m.st }; this.stats.resumed++; }
+    }
+    // The returned arrays are new on every call (the kept prefix copied once) and never changed afterwards.
+    const mid = from ? m.out.mid.slice(0, from) : [], upper = bands.map((_, j) => from ? m.out.upper[j].slice(0, from) : []), lower = bands.map((_, j) => from ? m.out.lower[j].slice(0, from) : []), segment = from ? m.out.segment.slice(0, from) : [];
+    const keep = Math.max(0, bars.length - 1), objs = from ? m.objs : [], sigs = from ? m.sigs : [];
+    if (from) { objs.length = from; sigs.length = 7 * from; } // the kept lists are this keeper's own (never returned)
+    let kept = from ? m.st : null;
+    for (let i = from; i < bars.length; i++) {
+      if (i === keep) kept = { ...st };
+      const bar = bars[i], s = sessionOf(bar.start);
+      if (s !== st.session) { st.session = s; st.pv = 0; st.v = 0; st.p2v = 0; st.missing = false; }
+      segment.push(s);
+      if (bar.fpMissing || (bar.volume > 0 && !bar.fp.size)) st.missing = true;
+      for (const [t, r] of bar.fp) { const q = r[0] + r[1] + r[2]; st.pv += t * q; st.v += q; st.p2v += t * t * q; }
+      if (skip && tape && bar.first >= 0 && bar.last >= 0) for (let j = bar.first; j <= bar.last; j++) if (skip.has(j)) { const t = tape.tick[j], q = tape.size[j]; st.pv -= t * q; st.v -= q; st.p2v -= t * t * q; }
+      if (i < keep) { objs.push(bar); pushSig(bar, sigs); }
+      if (!st.v || st.missing) { mid.push(null); bands.forEach((_, j) => { upper[j].push(null); lower[j].push(null); }); continue; }
+      const mm = st.pv / st.v, sd = Math.sqrt(Math.max(0, st.p2v / st.v - mm * mm));
+      mid.push(mm); bands.forEach((b, j) => { upper[j].push(mm + b * sd); lower[j].push(mm - b * sd); });
+    }
+    if (kept == null) kept = { ...st }; // no bars
+    const out = { mid, upper, lower, segment };
+    this.m = { key: k, sessionOf, tape, skip, n: keep, objs, sigs, st: kept, out };
+    return out;
+  }
+}
+/** What vwap() reads of a bar (a bar changed in place changes some of these): 7 numbers per bar. */
+function pushSig(b, out) { out.push(b.start, b.volume, b.trades, b.first, b.last, b.fp ? b.fp.size : -1, b.fpMissing ? 1 : 0); }
+function sameSig(b, sigs, i) { const o = 7 * i; return sigs[o] === b.start && sigs[o + 1] === b.volume && sigs[o + 2] === b.trades && sigs[o + 3] === b.first && sigs[o + 4] === b.last && sigs[o + 5] === (b.fp ? b.fp.size : -1) && sigs[o + 6] === (b.fpMissing ? 1 : 0); }
+
+/**
  * Cumulative delta candles (reset each session when sessionOf is given). After a bar whose
  * aggressor sides are unknown (history without them) the session's cumulative delta is unknown:
  * those entries are null, never a total that silently treats the bar's delta as 0.

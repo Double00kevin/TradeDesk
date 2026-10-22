@@ -9,6 +9,7 @@
 
 import { HeatCursor, heatLevelSource } from './heatmap.mjs';
 import { heatGaps, REGIME_DEFAULTS } from './regime.mjs';
+import { selectKth } from './tapeflow.mjs';
 
 /** Palettes: colour stops from low to high intensity. 'theme' uses the theme's heat1…heat6 colours. */
 export const HEAT_PALETTES = {
@@ -177,6 +178,137 @@ export function heatScale(values, s) {
   return { sat, level: v => Math.min(255, Math.max(1, Math.round(255 * f(v)))) };
 }
 
+/**
+ * heatScale over the first n values of a Float64Array (reordered in place): the same saturation and level function, with the
+ * percentile found by selection instead of a full sort.
+ * @param {Float64Array} buf @param {number} n
+ */
+export function heatScaleOf(buf, n, s) {
+  let sat;
+  if (s.saturation === 'fixed') sat = s.satFixed / Math.max(0.1, s.contrast);
+  else {
+    if (!n) return null;
+    sat = selectKth(buf, n, Math.min(n - 1, Math.floor(n * s.satPct / 100))) / Math.max(0.1, s.contrast);
+  }
+  sat = Math.max(1, sat);
+  const f = s.scale === 'linear' ? x => x / sat : s.scale === 'sqrt' ? x => Math.sqrt(x / sat) : x => Math.log1p(x) / Math.log1p(sat);
+  return { sat, level: v => Math.min(255, Math.max(1, Math.round(255 * f(v)))) };
+}
+
+/** Row flags of HeatFrames' compact frames. */
+export const HEAT_ROW_FILTERED = 1, HEAT_ROW_ASK = 2;
+
+/**
+ * aggregate() kept between calls (the chart's heatmap redraws on every new column and view change). frames() returns the
+ * frames aggregate(cols, t0Ms, t1Ms, bucketMs, resMs, s) returns, in a compact form: { t, t1, n, removed, keys: Int32Array,
+ * vals: Float64Array, flags: Uint8Array (HEAT_ROW_FILTERED, HEAT_ROW_ASK) }, rows in the order of aggregate's Map — every
+ * row in rowLo…rowHi (the ones a chart can draw or scale by) and possibly others of the kept tick window, which the caller
+ * skips (tests/desk-perf-live-render.test.mjs compares them). Each column is decoded and projected once (kept per column object,
+ * rows of a tick window around the asked range); single-column frames and complete buckets are kept as made. A column's
+ * decoded state does not depend on where decoding starts (it starts at the latest keyframe at or before it, or at the
+ * first column when there is none — as aggregate's walk from the keyframe before t0), so the kept projections are exact.
+ */
+export class HeatFrames {
+  constructor() { this.key = ''; this.lo = 0; this.hi = -1; this.proj = new Map(); this.gen = 0; this.cols = null; this.cursor = null; this.cursorAt = -1; this.cursorCol = null; this.buckets = new Map(); this.stats = { calls: 0, projected: 0 }; }
+  /** @param {any[]} cols @param {number} t0Ms @param {number} t1Ms @param {number} bucketMs @param {number} resMs @param {any} s @param {number} [rowLo] @param {number} [rowHi] */
+  frames(cols, t0Ms, t1Ms, bucketMs, resMs, s, rowLo = -Infinity, rowHi = Infinity) {
+    this.stats.calls++;
+    const key = [s.depthTicks, s.priceRows, s.sides, s.minSize, s.maxSize, s.filterMode, s.book, s.timeAgg, bucketMs, resMs].join('|');
+    if (key !== this.key || rowLo < this.lo || rowHi > this.hi) {
+      // Another projection, or a range outside the kept window: a new window with room around the asked range.
+      const m = Number.isFinite(rowHi - rowLo) ? Math.max(64, rowHi - rowLo) : 0;
+      this.key = key; this.lo = rowLo - m; this.hi = rowHi + m; this.proj.clear(); this.buckets.clear();
+    }
+    if (cols !== this.cols) { this.cols = cols; this.cursor = null; this.cursorCol = null; this.buckets.clear(); }
+    const gen = ++this.gen, out = [];
+    if (!cols.length) return out;
+    let lo = 0, hi = cols.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (cols[mid].t <= t0Ms) lo = mid; else hi = mid - 1; }
+    let start = lo; while (start > 0 && !cols[start].k) start--;
+    const single = bucketMs <= resMs;
+    let cur = null;
+    for (let i = start; i < cols.length; i++) {
+      const col = cols[i];
+      if (col.t > t1Ms) break;
+      const next = i + 1 < cols.length ? cols[i + 1].t : col.t + resMs;
+      if (next < t0Ms && col.t < t0Ms) continue;
+      const bkey = single ? col.t : Math.floor(col.t / bucketMs) * bucketMs;
+      if (!cur || cur.t !== bkey) {
+        if (cur) out.push(this.finish(cur, s));
+        // A complete bucket kept from an earlier call (bucketed time resolution): same first and last column, closed by a
+        // column of the next bucket that is not past t1.
+        if (!single) {
+          const kept = this.buckets.get(bkey);
+          if (kept && kept.first === col && i + kept.n < cols.length && cols[i + kept.n - 1] === kept.last && cols[i + kept.n].t <= t1Ms && Math.floor(cols[i + kept.n].t / bucketMs) * bucketMs !== bkey) {
+            kept.gen = gen; out.push(kept.frame); i += kept.n - 1; cur = null; continue;
+          }
+        }
+        cur = { t: bkey, t1: single ? next : bkey + bucketMs, n: 0, removed: 0, cols: [], first: col, i };
+      }
+      const p = this.projection(cols, i, s, gen);
+      cur.n++; cur.removed += p.removed; if (single) cur.t1 = next; cur.cols.push(p);
+      cur.last = col; cur.end = i;
+    }
+    if (cur) out.push(this.finish(cur, s, true));
+    // Forget columns and buckets not used lately (the kept set follows the view).
+    if (this.proj.size > 2 * out.length + 2000) for (const [c, p] of this.proj) if (p.gen < gen) this.proj.delete(c);
+    if (this.buckets.size > 2 * out.length + 200) for (const [k, b] of this.buckets) if (b.gen < gen) this.buckets.delete(k);
+    return out;
+  }
+  /** A frame from its columns' projections (aggregate's finish); single columns and complete buckets are kept. */
+  finish(cur, s, last = false) {
+    if (cur.n === 1) {
+      const p = cur.cols[0];
+      if (!p.frame || p.frame.t1 !== cur.t1 || p.frame.t !== cur.t) p.frame = { t: cur.t, t1: cur.t1, n: 1, removed: p.removed, keys: p.keys, vals: p.vals, flags: p.flags };
+      return p.frame;
+    }
+    // Several columns: per row max / mean / last, in first-appearance order (aggregate's acc Map).
+    const acc = new Map();
+    cur.cols.forEach((p, k) => {
+      const n = k + 1;
+      for (let j = 0; j < p.keys.length; j++) {
+        const row = p.keys[j], v = p.vals[j], filtered = (p.flags[j] & HEAT_ROW_FILTERED) !== 0, side = p.flags[j] & HEAT_ROW_ASK ? -1 : 1, a = acc.get(row);
+        if (!a) acc.set(row, { max: v, sum: v, last: v, lastN: n, filtered, side });
+        else { if (v > a.max) { a.max = v; a.side = side; } a.sum += v; a.last = v; a.lastN = n; a.filtered = a.filtered && filtered; }
+      }
+    });
+    const keys = [], vals = [], flags = [];
+    for (const [row, a] of acc) {
+      const v = s.timeAgg === 'mean' ? a.sum / cur.n : s.timeAgg === 'last' ? (a.lastN === cur.n ? a.last : 0) : a.max;
+      if (v > 0) { keys.push(row); vals.push(v); flags.push((a.filtered ? HEAT_ROW_FILTERED : 0) | (a.side < 0 ? HEAT_ROW_ASK : 0)); }
+    }
+    const frame = { t: cur.t, t1: cur.t1, n: cur.n, removed: cur.removed, keys: Int32Array.from(keys), vals: Float64Array.from(vals), flags: Uint8Array.from(flags) };
+    // Kept when complete: closed by the next bucket (not the last frame) and not cut at t0 (its first column is the bucket's first).
+    const bucketMs = cur.t1 - cur.t;
+    if (!last && (cur.i === 0 || Math.floor(this.cols[cur.i - 1].t / bucketMs) * bucketMs !== cur.t)) this.buckets.set(cur.t, { first: cur.first, last: cur.last, n: cur.n, frame, gen: this.gen });
+    return frame;
+  }
+  /** Column i's projected rows inside the kept tick window (decoded with a cursor kept between calls). */
+  projection(cols, i, s, gen) {
+    const col = cols[i];
+    let p = this.proj.get(col);
+    if (p) { p.gen = gen; return p; }
+    // The cursor must stand at column i − 1 (decoded from its keyframe), else decoding starts at the latest keyframe ≤ i.
+    let at = this.cursorCol && cols[this.cursorAt] === this.cursorCol ? this.cursorAt : -1;
+    if (at < 0 && this.cursorCol) { const k = indexOfColumn(cols, this.cursorCol); if (k >= 0) at = k; }
+    let kf = i; while (kf > 0 && !cols[kf].k) kf--;
+    if (!(at >= kf && at < i) || !this.cursor) { this.cursor = new HeatCursor(); at = kf - 1; }
+    let levels = null;
+    for (let j = at + 1; j <= i; j++) levels = this.cursor.apply(cols[j]);
+    this.cursorAt = i; this.cursorCol = col;
+    const pr = projectColumn(levels, s, col), keys = [], vals = [], flags = [];
+    for (const [row, v, filtered, side] of pr.rows) if (row >= this.lo && row <= this.hi) { keys.push(row); vals.push(v); flags.push((filtered ? HEAT_ROW_FILTERED : 0) | (side < 0 ? HEAT_ROW_ASK : 0)); }
+    p = { keys: Int32Array.from(keys), vals: Float64Array.from(vals), flags: Uint8Array.from(flags), removed: pr.removed, gen, frame: null };
+    this.proj.set(col, p); this.stats.projected++;
+    return p;
+  }
+}
+/** Column objects are in time order: find one by its time. */
+function indexOfColumn(cols, col) {
+  let lo = 0, hi = cols.length - 1;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (cols[mid].t < col.t) lo = mid + 1; else if (cols[mid].t > col.t) hi = mid - 1; else { for (let k = mid; k >= 0 && cols[k].t === col.t; k--) if (cols[k] === col) return k; for (let k = mid + 1; k < cols.length && cols[k].t === col.t; k++) if (cols[k] === col) return k; return -1; } }
+  return -1;
+}
 /** The legend lines: unit, side rule, aggregation, saturation and what the filter does (F12.02). */
 export function heatLegend(s, scale, res) {
   const sideText = { bidFirst: 'bid size, else ask size', sum: 'bid + ask size', max: 'larger of bid / ask', bid: 'bid size only', ask: 'ask size only' }[s.sides];
