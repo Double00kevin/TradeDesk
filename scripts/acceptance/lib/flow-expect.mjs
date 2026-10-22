@@ -81,8 +81,11 @@ export class Books {
         return;
       }
       case 'D': {
-        if (this.mboState === 'empty') this.rebuild();
-        const op = r[3], side = r[4] === 'A' ? 1 : 0, tick = r[5] == null ? 0 : this.tick(r[5]), id = r[7];
+        const op = r[3];
+        // An image (op I) replaces the order book whenever it comes: after a feed gap, a (re)subscription or a desk restart
+        // (the 2026-10-12 recording restarts at 16:12 with a new image and no GAP: a crossed, stale book otherwise).
+        if (this.mboState === 'empty' || (op === 'I' && this.mboState === 'ready')) this.rebuild();
+        const side = r[4] === 'A' ? 1 : 0, tick = r[5] == null ? 0 : this.tick(r[5]), id = r[7];
         let size = r[6];
         if (r[11] !== 'I') this.updates++; // an update, not a line of a rebuild image
         if (op === 'I') {
