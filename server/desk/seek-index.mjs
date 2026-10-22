@@ -27,6 +27,7 @@ const inflateRawInfo = (input) => new Promise((resolve, reject) => inflateRaw(in
   (e, r) => (e ? reject(e) : resolve({ buffer: r.buffer, used: r.engine.bytesWritten })))); // used: compressed bytes consumed
 const FLUSH_MARK = Buffer.from([0, 0, 0xff, 0xff]);
 const PROBE = 64 * 1024; // compressed bytes decoded from a candidate to confirm decoding can start there
+const PREFIX_READ = 4 << 20; // bytes per read of the prefix a resume hashes for the read trace (segmentFromIndex)
 const safe = key => key.replace(/[^A-Za-z0-9._-]/g, '_');
 
 /** The derived root for a recording root, or null when the root is not a desk store (<runtime>/live-store). */
@@ -139,7 +140,9 @@ export function pointFor(index, skip) {
 export async function* segmentFromIndex(file, index, skip, batch = 4096, tap = null) {
   const [at, , linesBefore, deflateEnd, memberEnd] = pointFor(index, skip);
   let drop = skip - linesBefore;
-  if (tap && at > 0) for await (const c of createReadStream(file, { start: 0, end: at - 1 })) tap.data(c);
+  // (in 4 MiB reads: the default 64 KiB made a resume deep into a large segment hundreds of dependent reads, each waiting an
+  // event-loop iteration — slow while the desk is busy, as at a start; perf/reopen-desk. The same bytes, in order.)
+  if (tap && at > 0) for await (const c of createReadStream(file, { start: 0, end: at - 1, highWaterMark: PREFIX_READ })) tap.data(c);
   const decoder = new StringDecoder('utf8'); let rest = '', out = [];
   const parse = text => { if (!text) return; const r = parseRecord(text); if (r) out.push(r); }; // not a record: skipped, as readSegmentBatches does (recovery.mjs)
   const take = chunk => {
