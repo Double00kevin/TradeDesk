@@ -20,7 +20,7 @@ import { heatGaps } from './regime.mjs';
 import { deepDelta } from './deepdelta.mjs';
 import { tdPaceStudy, tdSprintStudy, tdSpeedStudy, tdSpeedInstantStudy, tdStopStudy, tdIceStopStudy, tdWallStudy, tdReloadStudy, tdScanStudy, tdTrackerStudy } from './ownflow.mjs';
 
-export const OWN_STUDIES_VERSION = 1; // TD_DEFS 1 (docs/DEFINITIONS.md); a change to a calculation bumps it
+export const OWN_STUDIES_VERSION = 2; // 2: residuals-chart2 (C6 corrections, C7 gaps, gamma Confluence, Deep Delta divergence, ORP early close); TD_DEFS 1 (docs/DEFINITIONS.md); a change to a calculation bumps it
 
 const nulls = n => new Array(n).fill(null);
 const P = (min, max, def, int = false) => [min, max, def, int ? 'int' : undefined];

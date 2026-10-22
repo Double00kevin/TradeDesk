@@ -30,7 +30,7 @@ const hl = (i, h, l, o = {}) => ({ start: o.start ?? i * 60e6, end: o.start ?? i
 const lib = (id, bars, p = {}, extra = {}) => computeStudy(id, bars, { p, ...extra });
 
 test('registry: own studies are separate, versioned, resolvable by computeStudy, declare a unit per output and are chart study types', () => {
-  assert.equal(OWN_STUDIES_VERSION, 1);
+  assert.equal(OWN_STUDIES_VERSION, 2); // bumped at the residuals-chart2 merge (calculations changed)
   for (const [id, d] of Object.entries(OWN_STUDIES)) {
     assert.ok(!STUDYLIB[id], id + ' not in the conventional library');
     assert.equal(studyDef(id), d);
