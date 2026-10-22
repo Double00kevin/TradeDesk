@@ -52,7 +52,7 @@ async function startSource(f, opts = {}) {
 }
 
 // ---- (1) CHART_EQUITY ------------------------------------------------------------------------
-test('CHART_EQUITY follows the documented layout (1–5 OHLCV, 6 sequence, 7 time) and logs once which layout a live frame matches', async () => {
+test('CHART_EQUITY: starts on the live-verified legacy layout, adopts the layout the first decisive live frame matches unless one is pinned, and logs once', async () => {
   const minute = Math.floor(Date.now() / 60e3) * 60e3;
   // A frame laid out as Schwab's table says: open 749.0, high 750.0, low 748.5, close 749.6, volume 50000, sequence 641, chart day 20383.
   const docsFrame = { key: 'QQQ', 1: 749.0, 2: 750.0, 3: 748.5, 4: 749.6, 5: 50000, 6: 641, 7: minute, 8: 20383 };
@@ -79,8 +79,9 @@ test('CHART_EQUITY follows the documented layout (1–5 OHLCV, 6 sequence, 7 tim
   assert.deepEqual(mb, ['MB', 'US:QQQ', minute * 1000, 749, 750, 748.5, 749.6, 50000]);
   assert.equal(m.minuteVolume.get(minute * 1000), 50000); // the minute's volume, not the sequence number
   const layoutLogs = logs.filter(t => /CHART_EQUITY layout check/.test(t));
-  assert.equal(layoutLogs.length, 1); assert.match(layoutLogs[0], /matches "docs".*the desk reads "docs"$/);
-  assert.equal(facts().chartLayout.matched, 'docs');
+  assert.equal(layoutLogs.length, 1); assert.match(layoutLogs[0], /matches "docs".*the desk reads "docs" \(switched from "legacy": no layout pinned/);
+  assert.doesNotMatch(layoutLogs[0], /MISMATCH/);
+  assert.deepEqual([facts().chartLayout.matched, facts().chartLayout.reads], ['docs', 'docs']);
   await src.stop(); f.close();
   // settings.schwab.chartEquityLayout 'legacy' reads the old layout; a docs-shaped frame is then reported as a mismatch.
   const g = await fakeSchwab(), s2 = await startSource(g, { chartEquityLayout: 'legacy' });
@@ -92,11 +93,19 @@ test('CHART_EQUITY follows the documented layout (1–5 OHLCV, 6 sequence, 7 tim
   assert.deepEqual(s2.lines.filter(l => l[0] === 'MB')[0], ['MB', 'US:QQQ', minute * 1000, 749, 750, 748.5, 749.6, 50000]);
   assert.match(s2.logs.find(t => /layout check/.test(t)), /matches "legacy".*reads "legacy"$/);
   await s2.src.stop(); g.close();
+  // No setting and a legacy feed (what Kevin's account sent on October 22): read as legacy from the first frame, no switch.
+  const k = await fakeSchwab(), s4 = await startSource(k);
+  s4.src.send({ op: 'sub', id: 1, ex: 'US', sym: 'QQQ' }); await until(() => k.calls.ws.some(r => r.command === 'ADD' && r.service === 'CHART_EQUITY'));
+  k.push({ data: [{ service: 'CHART_EQUITY', timestamp: Date.now(), content: [legacyFrame] }] });
+  await until(() => s4.lines.some(l => l[0] === 'MB') && s4.logs.some(t => /layout check/.test(t)));
+  assert.deepEqual(s4.lines.find(l => l[0] === 'MB'), ['MB', 'US:QQQ', minute * 1000, 749, 750, 748.5, 749.6, 50000]);
+  assert.match(s4.logs.find(t => /layout check/.test(t)), /matches "legacy".*reads "legacy"$/);
+  await s4.src.stop(); k.close();
   const h = await fakeSchwab(), s3 = await startSource(h, { chartEquityLayout: 'legacy' });
   s3.src.send({ op: 'sub', id: 1, ex: 'US', sym: 'QQQ' }); await until(() => h.calls.ws.some(r => r.service === 'CHART_EQUITY'));
   h.push({ data: [{ service: 'CHART_EQUITY', timestamp: Date.now(), content: [docsFrame] }] });
   await until(() => s3.logs.some(t => /layout check/.test(t)));
-  assert.match(s3.logs.find(t => /layout check/.test(t)), /MISMATCH: set settings.schwab.chartEquityLayout to "docs"/);
+  assert.match(s3.logs.find(t => /layout check/.test(t)), /MISMATCH: settings.schwab.chartEquityLayout pins "legacy"; set it to "docs" or remove it/);
   await s3.src.stop(); h.close();
 });
 

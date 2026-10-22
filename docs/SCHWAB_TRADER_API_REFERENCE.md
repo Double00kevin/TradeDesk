@@ -1868,7 +1868,7 @@ Level 2, delivery **Whole**. Keys: symbols, upper case, e.g. `AAPL,TSLA,IBM`. Co
 
 One-minute candles, delivery **All Sequence**. Keys: equity symbols.
 
-**TradeDesk layout note (October 22).** TradeDesk follows this table by default (`CHART_EQUITY_LAYOUTS.docs`: 1–5 OHLCV, 6 sequence, 7 chart time, 8 chart day). Before, it read the CHART_FUTURES-like order (1 sequence, 2–5 OHLC, 6 volume — TTD-V2's observation), kept as `legacy` and selectable with `settings.schwab.chartEquityLayout`. Which one live data uses is not yet confirmed: the first live frame that tells them apart (high ≥ open/close ≥ low, volume ≥ 0, chart time a whole minute containing the receive time) is written once to server.log as `[desk] schwab CHART_EQUITY layout check: … matches "<layout>"`, with `MISMATCH` if it differs from what the desk reads.
+**TradeDesk layout note (October 22).** Live data does NOT follow this table: on October 22 (Kevin's account, first live frame QQQ 12:23Z) the desk's layout check matched `legacy` — 1 sequence, 2–5 OHLC, 6 volume, 7 chart time, 8 chart day (TTD-V2's observation; the CHART_FUTURES order). TradeDesk therefore starts on `legacy` and, unless `settings.schwab.chartEquityLayout` pins `docs` or `legacy`, adopts whichever layout the first live frame that tells them apart matches (high ≥ open/close ≥ low, volume ≥ 0, chart time a whole minute containing the receive time). The result is written once to server.log as `[desk] schwab CHART_EQUITY layout check: … matches "<layout>"`, with `switched from …` when it adopted another layout and `MISMATCH` when a pinned layout differs.
 
 | # | Field | Type | Notes |
 |---|---|---|---|

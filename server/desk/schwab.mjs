@@ -406,6 +406,8 @@ export const EQUITY_CHART_FIELDS = '0,1,2,3,4,5,6,7,8';
  * 7 chart time (ms); 8 chart day. `legacy` is the layout TradeDesk read before (TTD-V2's observation, also the layout of
  * CHART_FUTURES): 1 sequence, 2–5 OHLC, 6 volume. The desk follows `docs` unless settings.schwab.chartEquityLayout says
  * 'legacy'; the first sane live frame is checked against both and the result is written to server.log once.
+ * October 22 (Kevin's desk, first live frame QQQ 12:23Z): Schwab sends `legacy`. So the desk now starts on `legacy` and,
+ * unless settings.schwab.chartEquityLayout pins a layout, adopts whichever layout the first decisive live frame matches.
  */
 export const CHART_EQUITY_LAYOUTS = Object.freeze({
   docs: Object.freeze({ open: '1', high: '2', low: '3', close: '4', volume: '5', sequence: '6', time: '7', day: '8', label: 'Schwab docs: 1–5 OHLCV, 6 sequence, 7 chart time, 8 chart day' }),
@@ -573,7 +575,7 @@ const LOGIN_EXPIRED = 'Schwab login expired — run TradeDesk.cmd schwab-login';
  * status, market hours, streamer notices) go to the desk as one 'SCAP' line whenever they change.
  */
 export class SchwabSource {
-  constructor({ store, fetch: fetchImpl, WebSocketImpl, urls = SCHWAB_URLS, pollMs = 2000, minutePollMs = 60000, now = () => Date.now(), retryDelays = [5, 10, 30, 60], chartEquityLayout = 'docs', log = text => console.log(text), factsDelayMs = 200 }) {
+  constructor({ store, fetch: fetchImpl, WebSocketImpl, urls = SCHWAB_URLS, pollMs = 2000, minutePollMs = 60000, now = () => Date.now(), retryDelays = [5, 10, 30, 60], chartEquityLayout = null, log = text => console.log(text), factsDelayMs = 200 }) {
     this.auth = new SchwabAuth({ store, fetch: fetchImpl, urls, now });
     this.api = new SchwabApi(this.auth, { fetch: fetchImpl, urls, now });
     this.WebSocketImpl = WebSocketImpl; this.pollMs = pollMs; this.now = now; this.retryDelays = retryDelays;
@@ -582,7 +584,7 @@ export class SchwabSource {
     this.minutePollMs = minutePollMs; this.lastMinute = new Map(); // symbol → start (ms) of the newest minute bar emitted while polling
     this.fop = new Map(); // futures option key → Set of record listeners (LEVELONE_FUTURES_OPTIONS; streamer only)
     this.opt = new Map(); // option key → Set of record listeners (LEVELONE_OPTIONS; streamer only)
-    this.log = log; this.chartLayout = CHART_EQUITY_LAYOUTS[chartEquityLayout] ? chartEquityLayout : 'docs'; this.layoutCheck = { state: 'waiting', frames: 0 };
+    this.log = log; this.chartLayout = CHART_EQUITY_LAYOUTS[chartEquityLayout] ? chartEquityLayout : 'legacy'; this.layoutPinned = Boolean(CHART_EQUITY_LAYOUTS[chartEquityLayout]); this.layoutCheck = { state: 'waiting', frames: 0 };
     this.calendar = new MarketCalendar(this.api, { now });
     // Live hours for the exchange calendar (installed by the desk while Schwab is connected; DeskService.useSchwabHours).
     this.hours = new SchwabHoursProvider(this.calendar, { onChange: (date, row) => this.onHours?.(date, row) });
@@ -590,9 +592,9 @@ export class SchwabSource {
     this.facts = { login: null, level2: null, mktData: null, delayed: {}, quotes: {}, chartLayout: { reads: this.chartLayout, matched: null }, notice: null, symbolLimit: null, hours: null, at: null };
     this.factsDelayMs = factsDelayMs; this.factsTimer = null;
   }
-  /** Settings (settings.schwab): chartEquityLayout 'docs' (default) or 'legacy'. */
+  /** Settings (settings.schwab): chartEquityLayout 'docs' or 'legacy' pins the layout; absent: start on 'legacy', follow the live check. */
   configure(settings = {}) {
-    if (CHART_EQUITY_LAYOUTS[settings?.chartEquityLayout]) { this.chartLayout = settings.chartEquityLayout; this.facts.chartLayout.reads = this.chartLayout; this.noteFacts(); }
+    if (CHART_EQUITY_LAYOUTS[settings?.chartEquityLayout]) { this.chartLayout = settings.chartEquityLayout; this.layoutPinned = true; this.facts.chartLayout.reads = this.chartLayout; this.noteFacts(); }
   }
   /** True while the streamer is logged in (futures options are streamed only; there is no futures-option chain request). */
   streaming() { return Boolean(this.stream?.open); }
@@ -739,10 +741,13 @@ export class SchwabSource {
       if (m.length === 1 || this.layoutCheck.frames === 200) {
         const matched = m.length === 1 ? m[0] : null, minute = chartEquityBar(r, 'docs')?.time;
         this.layoutCheck = { state: 'done', matched };
+        const adopt = matched && matched !== this.chartLayout && !this.layoutPinned, before = this.chartLayout;
+        if (adopt) this.chartLayout = matched;
         this.facts.chartLayout = { reads: this.chartLayout, matched, symbol: sym, at: this.now() }; this.noteFacts();
         this.log('[desk] schwab CHART_EQUITY layout check: first live frame (' + sym + (minute ? ' ' + new Date(minute).toISOString().slice(0, 16) + 'Z' : '') + ') matches '
           + (matched ? '"' + matched + '" (' + CHART_EQUITY_LAYOUTS[matched].label + ')' : 'neither layout in 200 frames') + '; the desk reads "' + this.chartLayout + '"'
-          + (matched && matched !== this.chartLayout ? ' — MISMATCH: set settings.schwab.chartEquityLayout to "' + matched + '"' : ''));
+          + (adopt ? ' (switched from "' + before + '": no layout pinned in settings.schwab.chartEquityLayout)' : '')
+          + (matched && matched !== this.chartLayout ? ' — MISMATCH: settings.schwab.chartEquityLayout pins "' + this.chartLayout + '"; set it to "' + matched + '" or remove it' : ''));
       }
     }
     const b = chartEquityBar(r, this.chartLayout);
