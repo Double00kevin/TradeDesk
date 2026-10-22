@@ -9,6 +9,8 @@ import { makeInstrument, splitKey, toTick } from '../../src/core/instrument.mjs'
 import { SignalEngine } from './signals.mjs';
 import { SessionTracker, sessionStart as sessionOpenAt } from '../../src/core/session.mjs';
 import { copyState, registerStateClass } from './checkpoint.mjs';
+import { HistoryRows, historyOrder, planHistorySteps, buildInserted, sessionFigures } from './history-merge.mjs';
+import { fairTurn } from './turns.mjs';
 
 export const FINE_MS = 250, COARSE_MS = 2000, FINE_KEEP = 4 * 60 * 30; // 30 minutes of 250 ms columns
 
@@ -20,10 +22,12 @@ const SIDE = { B: 1, S: -1 };
  * taken); a tape's typed arrays are copied up to its length (at least 64), not its capacity.
  */
 const CHECKPOINT_COPY = market => ({
-  omit: (owner, key) => (owner === market && (key === 'bookView' || key === 'replayClock' || key === 'replayPosition')) || (owner === market.mbo && key === 'onEvent'),
+  omit: (owner, key) => (owner === market && (key === 'bookView' || key === 'replayClock' || key === 'replayPosition' || key === 'merging' || key === 'mergeQueue' || key === 'mergeProfile')) || (owner === market.mbo && key === 'onEvent'),
   shareItems: (owner, key) => owner instanceof HeatSeries && key === 'columns',
-  binaryLength: (owner, key) => owner instanceof Tape ? Math.max(owner.length, 64) : undefined,
+  binaryLength: (owner, key) => owner instanceof Tape || owner instanceof HistoryRows ? Math.max(owner.length, 64) : undefined,
 });
+/** Merges at or above this size (window rows + tape rows) run in pieces when the caller can wait (mergeHistoryAsync). */
+export const MERGE_PIECES_FROM = 50000;
 
 export class Market {
   constructor(key, options = {}) {
@@ -67,6 +71,9 @@ export class Market {
     // Trade corrections (see correction()): source trade id → tape index, the correction log,
     // corrections waiting for a trade not seen yet, and a counter that changes with every applied one.
     this.tradeIds = new Map(); this.corrections = []; this.pendingCorrections = new Map(); this.correctionSeq = 0; this.duplicateTradeIds = 0;
+    // Every trade id assignment in tape order (index, id; indices only grow as trades are appended), so a history insert
+    // moves only the ids at or after its first position instead of every id of the day (see mergeSteps).
+    this.tradeIdIndex = []; this.tradeIdKeys = [];
     this.correctionSupport = 'not supplied'; // set by the desk per source (what the source is known to send)
     this.newLate = []; // late prints not yet flushed to clients: [index, source µs]
     // Order-flow signals (our implementation; see signals.mjs) and book update rate.
@@ -84,7 +91,17 @@ export class Market {
     return copyState(this, CHECKPOINT_COPY(this));
   }
   /** A working market from a checkpoint (the checkpoint itself stays unchanged, so it can be used again). */
-  static restore(state) { const m = copyState(state, CHECKPOINT_COPY(state)).value; m.wire(); return m; }
+  static restore(state) { const m = copyState(state, CHECKPOINT_COPY(state)).value; m.wire(); m.upgradeState(); return m; }
+  /**
+   * A state saved before October 21 (durable replay checkpoints, format 2): history window rows were arrays and trade ids
+   * had no tape-order list. Bring them to the current shapes (same values), so the state behaves as a fresh one would.
+   */
+  upgradeState() {
+    for (const w of this.historyWindows?.values() || []) {
+      if (Array.isArray(w.rows) && w.rows.every(r => HistoryRows.plain(r[0], r[1], r[2], r[3], r[4]))) { const h = new HistoryRows(Math.max(64, w.rows.length)); for (const r of w.rows) h.push(r[0], r[1], r[2], r[3], r[4]); w.rows = h; }
+    }
+    if (!this.tradeIdIndex) { const e = [...this.tradeIds].sort((a, b) => a[1] - b[1]); this.tradeIdIndex = e.map(x => x[1]); this.tradeIdKeys = e.map(x => x[0]); }
+  }
   /** Instrument reference data from this market's source (REF): labelled with that source — sim, rithmic or a replay's recorded source. */
   setReference(ref) { this.inst = makeInstrument(this.inst.exchange, this.inst.symbol, { ...ref, source: this.source || 'unknown source' }); }
   tick(price) { return toTick(this.inst, price); }
@@ -214,7 +231,11 @@ export class Market {
       if (!window && !this.sawHistoryMarker && !this.historyClosed.has(m[13] ?? null)) { // a recording without HTO: inferred window (historyPoint)
         this.openHistoryWindow(this.historyCandidate ?? this.tape.length, m[13] ?? null); window = this.historyWindowFor(m[13]);
       }
-      if (window) window.rows.push([time, tick, m[5], side, 1 | (condition ? 2 : 0)]); else this.historyDropped++;
+      if (window) {
+        const flags = 1 | (condition ? 2 : 0), r = window.rows;
+        if (r instanceof HistoryRows && HistoryRows.plain(time, tick, m[5], side, flags)) r.push(time, tick, m[5], side, flags);
+        else { if (r instanceof HistoryRows) window.rows = r.toArray(); window.rows.push([time, tick, m[5], side, flags]); } // anything else: the earlier rows (merged by the earlier code)
+      } else this.historyDropped++;
       return false;
     }
     // Exchange timestamps can tie or (rarely) arrive slightly out of order; keep the
@@ -226,7 +247,7 @@ export class Market {
     const tradeId = m[14] == null || m[14] === '' ? '' : String(m[14]);
     if (tradeId) {
       if (this.tradeIds.has(tradeId)) this.duplicateTradeIds++; // the newest trade with an id is the one a correction names
-      this.tradeIds.set(tradeId, index);
+      this.tradeIds.set(tradeId, index); this.tradeIdIndex.push(index); this.tradeIdKeys.push(tradeId);
     }
     if (!condition) this.signals.trade(Math.max(time, last), tick, m[5], side, m[7] || '', m[8] || '', this.bookView, { high: this.sessionHigh, low: this.sessionLow });
     this.lastTick = tick; this.stats.lastTime = time; this.counters.trades++; this.pv += tick * m[5];
@@ -292,7 +313,7 @@ export class Market {
    */
   openHistoryWindow(at = this.tape.length, request = null) {
     const key = request ?? null;
-    this.historyWindows.set(key, { index: at, rows: [], request: key });
+    this.historyWindows.set(key, { index: at, rows: new HistoryRows(), request: key });
     this.historyClosed.delete(key);
     this.historyState = 'loading'; this.historyCandidate = null;
   }
@@ -323,11 +344,87 @@ export class Market {
    * that request's rows only (planHistory). The provider sends history newest first, ties included,
    * so rows arriving in descending time order are reversed (exchange order) before merging — see
    * docs/LIVE_PROTOCOL.md. Other open windows keep their own rows and move with the inserts.
-   * Returns rows inserted.
+   * Returns rows inserted. All at once; mergeHistoryAsync gives the same result in pieces.
    */
   mergeHistory(request = null, rp = 0) {
+    const steps = this.mergeSteps(request, rp);
+    let r; do r = steps.next(); while (!r.done);
+    return r.value;
+  }
+  /** Size of the merge `request` would run (window rows + tape rows); 0 when it has no window. */
+  mergeSize(request = null) { const w = this.historyWindowFor(request); return w ? w.rows.length + this.tape.length : 0; }
+  /**
+   * mergeHistory in pieces of about `budgetMs`, with an event-loop turn between them (fairTurn; October 21 startup stall). The
+   * market is not changed until the last piece, which applies the whole result at once; the caller must hold back
+   * everything else that changes this market meanwhile (DeskService queues its lines; a replay waits). `mergeProfile`,
+   * when set, receives each merge's timing: { rows, inserted, totalMs, pieces, longestMs, steps: step → longest piece }.
+   */
+  async mergeHistoryAsync(request = null, rp = 0, { budgetMs = 40, turn = fairTurn } = {}) {
+    const steps = this.mergeSteps(request, rp), longest = {}, began = performance.now(), rows = this.historyWindowFor(request)?.rows.length ?? 0;
+    let pieces = 0, longestMs = 0;
+    while (true) {
+      const start = performance.now(), labels = new Set(); let r;
+      do { r = steps.next(); if (!r.done) labels.add(r.value); } while (!r.done && r.value !== 'commit' && performance.now() - start < budgetMs);
+      const ms = performance.now() - start; pieces++; longestMs = Math.max(longestMs, ms);
+      if (r.done) labels.add('commit');
+      for (const label of labels) longest[label] = Math.max(longest[label] || 0, ms);
+      if (r.done) { this.mergeProfile?.({ rows, inserted: r.value, totalMs: performance.now() - began, pieces, longestMs, steps: longest }); return r.value; }
+      await turn();
+    }
+  }
+  /**
+   * The merge as a generator: every piece of work yields its step name, and nothing in the market changes until the last
+   * piece (after the 'commit' yield), which applies the result in one step — so between pieces every reader sees the
+   * market as it was. Window rows kept as HistoryRows take the planner of history-merge.mjs (identical results to
+   * planHistory, without per-row objects); rows kept as arrays (a non-plain row arrived) take the earlier code at once.
+   */
+  *mergeSteps(request = null, rp = 0) {
     const window = this.historyWindowFor(request);
     if (!window) return 0; // an end for a request with no window (finished, abandoned or never opened)
+    if (!(window.rows instanceof HistoryRows)) return this.mergeRowsArray(window, request, rp);
+    const tape = this.tape, rows = window.rows;
+    const seen = [tape.length, tape.time, tape.originals.size, tape.lateSource.size, this.corrections.length, this.tradeIds.size, rows.length];
+    const order = yield* historyOrder(rows, this.source === 'rithmic');
+    const index = Math.min(window.index, tape.length);
+    const plan = yield* planHistorySteps(rows, order, tape, index);
+    const built = plan.count ? yield* buildInserted(tape, rows, plan.kept, plan.positions) : null;
+    const session = built ? yield* sessionFigures(built.fields, this.sessionStart) : null;
+    yield 'commit';
+    // Nothing may have changed the market while the pieces ran; if something did (a caller that did not hold its lines
+    // back), plan again from the market as it is now rather than apply a stale plan.
+    const now = [tape.length, tape.time, tape.originals.size, tape.lateSource.size, this.corrections.length, this.tradeIds.size, rows.length];
+    if (this.historyWindowFor(request) !== window || now.some((x, i) => x !== seen[i])) return yield* this.mergeSteps(request, rp);
+    // ---- the one step that changes the market ----
+    const key = window.request;
+    this.historyWindows.delete(key); this.historyClosed.add(request ?? null); this.historyClosed.add(key);
+    const count = plan.count;
+    this.historyAmbiguous += plan.ambiguous; this.historySideConflicts += plan.sideConflicts;
+    this.historyLast = { request: key, rows: rows.length, inserted: count, ambiguous: plan.ambiguous, sideConflicts: plan.sideConflicts, result: rp === 0 || rp === 7 ? 'ok' : String(rp) };
+    if (count) { // row positions move: trade ids, logged corrections and other windows follow their rows
+      const { shift, blocks, fields } = built;
+      Object.assign(tape, fields);
+      // Trade ids: only those at or after the first insert position move (the rest keep their index).
+      const ids = this.tradeIdIndex, keys = this.tradeIdKeys;
+      let j = 0; { let lo = 0, hi = ids.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (ids[mid] < plan.positions[0]) lo = mid + 1; else hi = mid; } j = lo; }
+      for (; j < ids.length; j++) { const i = ids[j], moved = shift(i); if (this.tradeIds.get(keys[j]) === i) this.tradeIds.set(keys[j], moved); ids[j] = moved; }
+      for (const e of this.corrections) if (e.index >= 0) e.index = shift(e.index);
+      this.newLate = this.newLate.map(([i, t]) => [shift(i), t]);
+      for (const w of this.historyWindows.values()) w.index = shift(w.index);
+      if (this.historyCandidate != null) this.historyCandidate = shift(this.historyCandidate);
+      // Consumers that keep tape positions (alert cursors) apply the blocks in order (the log keeps the last 64).
+      const skip = Math.max(0, blocks.length - 64); this.insertSeq += skip;
+      for (let b = skip; b < blocks.length; b++) { this.insertLog.push({ seq: ++this.insertSeq, index: blocks[b].index, count: blocks[b].count }); if (this.insertLog.length > 64) this.insertLog.shift(); }
+      this.sessionIndex = session.sessionIndex; this.sessionBase = session.sessionBase;
+      this.pv = session.pv; this.sessionHigh = session.sessionHigh; this.sessionLow = session.sessionLow;
+    }
+    this.flushedTrades = tape.length; // indices shifted: every watcher is re-snapshotted
+    if (rp !== 0 && rp !== 7) this.historyFailed = true; // 7: no data in the range (not a failure)
+    this.historyState = this.historyWindows.size ? 'loading' : this.historyFailed ? 'failed' : 'merged';
+    if (!this.historyWindows.size) this.historyFailed = false;
+    return count;
+  }
+  /** The merge of a window whose rows are arrays (see trade): the earlier code, unchanged apart from moving trade ids through their tape-order list. */
+  mergeRowsArray(window, request, rp) {
     const key = window.request;
     this.historyWindows.delete(key); this.historyClosed.add(request ?? null); this.historyClosed.add(key);
     let rows = window.rows, down = 0, up = 0;
@@ -344,6 +441,7 @@ export class Market {
     this.historyLast = { request: key, rows: rows.length, inserted: count, ambiguous: plan.ambiguous, sideConflicts: plan.sideConflicts, result: rp === 0 || rp === 7 ? 'ok' : String(rp) };
     if (count) { // row positions move: trade ids, logged corrections and other windows follow their rows
       for (const [id, i] of this.tradeIds) this.tradeIds.set(id, shift(i));
+      for (let j = 0; j < this.tradeIdIndex.length; j++) this.tradeIdIndex[j] = shift(this.tradeIdIndex[j]);
       for (const e of this.corrections) if (e.index >= 0) e.index = shift(e.index);
       this.newLate = this.newLate.map(([i, t]) => [shift(i), t]);
       for (const w of this.historyWindows.values()) w.index = shift(w.index);
@@ -455,12 +553,12 @@ export class Market {
    * the overlap using `from` (trade index) and `heatFrom` (heat column index); book and
    * MBO level values are absolute and therefore idempotent.
    */
-  snapshot() {
+  snapshot(parts = null) { // parts (snapshot-text.mjs): stand-ins for the tape and heat lists, which are then serialized in pieces
     return {
-      key: this.key, inst: this.inst, tape: this.tape.encode(0, this.tape.length), tapeLength: this.tape.length,
+      key: this.key, inst: this.inst, tape: parts ? parts.tape : this.tape.encode(0, this.tape.length), tapeLength: this.tape.length,
       book: this.book.snapshot(), bbo: this.bbo, stats: this.stats,
       mbo: { state: this.mbo.state, available: this.mboAvailable, levels: this.mboLevels() },
-      heat: { fineRes: FINE_MS, coarseRes: COARSE_MS, fine: this.fine.since(0), coarse: this.coarse.since(0), fineEnd: this.fine.end, coarseEnd: this.coarse.end },
+      heat: { fineRes: FINE_MS, coarseRes: COARSE_MS, fine: parts ? parts.fine : this.fine.since(0), coarse: parts ? parts.coarse : this.coarse.since(0), fineEnd: this.fine.end, coarseEnd: this.coarse.end },
       history: this.historyState, historyAmbiguous: this.historyAmbiguous || 0, historySideConflicts: this.historySideConflicts || 0, subscription: this.subscription, depth: this.depth, sessionStart: this.sessionStart,
       signals: this.signals.snapshot(), tapeNotes: this.tape.notes(), corrections: this.correctionSummary(),
     };
@@ -476,7 +574,7 @@ export class Market {
     const { id: _id, ...summary } = this.summary(); // the market id names the replay run, not its state
     return canonical({ snap, summary, orders, session: this.session, sessionIndex: this.sessionIndex, sessionBase: this.sessionBase, sessionValues: this.sessionValues,
       pv: this.pv, lastTick: this.lastTick, counters: this.counters, tradeIds: this.tradeIds, pendingCorrections: this.pendingCorrections, allCorrections: this.corrections, bookEvents: this.bookEvents, lastSampleMs: this.lastSampleMs, minuteVolume: [...this.minuteVolume].sort((a, b) => a[0] - b[0]),
-      historyWindows: [...(this.historyWindows || new Map()).values()].map(w => [w.request, w.index, w.rows]), historyCounts: [this.historyState, this.historyCandidate ?? null, Boolean(this.sawHistoryMarker), [...(this.historyClosed || [])], this.historyAmbiguous || 0, this.historySideConflicts || 0, this.historyDropped || 0] });
+      historyWindows: [...(this.historyWindows || new Map()).values()].map(w => [w.request, w.index, w.rows instanceof HistoryRows ? w.rows.toArray() : w.rows]), historyCounts: [this.historyState, this.historyCandidate ?? null, Boolean(this.sawHistoryMarker), [...(this.historyClosed || [])], this.historyAmbiguous || 0, this.historySideConflicts || 0, this.historyDropped || 0] });
   }
   mboLevels() {
     const out = [];
@@ -542,4 +640,4 @@ export function canonical(value) {
   return JSON.stringify(norm(value));
 }
 
-for (const cls of [Market, Tape, PriceBook, OrderBook, HeatSeries, SignalEngine, SessionTracker]) registerStateClass(cls);
+for (const cls of [Market, Tape, PriceBook, OrderBook, HeatSeries, SignalEngine, SessionTracker, HistoryRows]) registerStateClass(cls);

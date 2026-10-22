@@ -34,7 +34,7 @@ const probe = stallProbe({ reportMs: 250 });
 let gcMax = 0, gcTotal = 0;
 const gc = new PerformanceObserver(list => { for (const e of list.getEntries()) { gcMax = Math.max(gcMax, e.duration); gcTotal += e.duration; } }); gc.observe({ entryTypes: ['gc'] });
 let sent = 0, biggest = 0, heapPeak = 0;
-const client = { watching: new Set(), stale: new Set(), ws: { bufferedAmount: 0, send: t => { sent += t.length; } }, send: m => { const t = JSON.stringify(m); sent += t.length; biggest = Math.max(biggest, t.length); } };
+const client = { watching: new Set(), stale: new Set(), ws: { bufferedAmount: 0, send: t => { sent += t.length; if (t.startsWith('{"t":"snapshot"')) biggest = Math.max(biggest, t.length); } }, send: m => { const t = JSON.stringify(m); sent += t.length; biggest = Math.max(biggest, t.length); } };
 const flushTimer = setInterval(() => { desk.flush(); heapPeak = Math.max(heapPeak, process.memoryUsage().heapUsed); }, 50);
 const watch = id => { client.watching.add(id); let set = desk.watchers.get(id); if (!set) desk.watchers.set(id, set = new Set()); set.add(client); client.send(desk.snapshotMessage(desk.markets.get(id), id)); };
 const timed = async (label, fn) => { probe.phase(label); const t = performance.now(); const v = await fn(); console.log(label.padEnd(34), String(ms(t)).padStart(7), 'ms'); probe.phase('idle'); return v; };
