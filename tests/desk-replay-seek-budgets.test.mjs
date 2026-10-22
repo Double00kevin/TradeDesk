@@ -12,7 +12,7 @@ import { rm, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import v8 from 'node:v8';
-import { Market, canonical } from '../server/desk/market.mjs';
+import { Market, canonical, packHeatColumns, unpackHeatColumns } from '../server/desk/market.mjs';
 import { Tape, TAPE_META_KEEP } from '../src/core/tape.mjs';
 import { decodeState, encodeSteps, toPortable } from '../server/desk/checkpoint.mjs';
 import { readRangeBatches, ReadTrace, Recorder } from '../server/desk/recorder.mjs';
@@ -288,4 +288,19 @@ test('in-memory checkpoints copied one market per turn hold the checkpoint posit
       assert.equal(r.lastRebuild.fromCheckpointUs, H13 + 10 * MIN);
     } finally { await shutdown(cold, d); }
   } finally { await rm(runtime, { recursive: true, force: true }); }
+});
+
+test('packed heat columns keep book image marks (i, hub2) after e/s and m, exactly', () => {
+  const cols = [
+    { t: 1, k: 1, r: [10, 2, 0] },
+    { t: 2, k: 0, r: [10, 3, 0], e: 4, s: 1, m: [9, 12], i: 1 },
+    { t: 3, k: 0, r: [], e: 0, s: null, i: 3 },
+    { t: 4, k: 0, r: [11, 0, 5], m: [null, 12], i: 2 },
+    { t: 5, k: 0, r: [11, 0, 6], e: 2, s: 1, m: [9, 12] },
+  ];
+  const packed = packHeatColumns(cols);
+  assert.ok(packed, 'every shape packs');
+  assert.equal(JSON.stringify(unpackHeatColumns(packed)), JSON.stringify(cols));
+  assert.equal(packHeatColumns([{ t: 1, k: 0, r: [], i: 1, m: [1, 2] }]), undefined, 'i only last');
+  assert.equal(packHeatColumns([{ t: 1, k: 0, r: [], i: 0.5 }]), undefined, 'i an integer mark');
 });
