@@ -150,6 +150,11 @@ test('Auction Gap Tracker: previous close 4500.00, open 4510.00, low 4504.00 →
   const s = lib('tdagap', small, {}, { exchange: 'CME' }); assert.deepEqual([s.gap[1], s.fillPct[1], s._zones.length], [3, _, 0]);
   const e = lib('tdagap', bars, { basis: 'eth' }, { exchange: 'CME', sessionOf: x => x >= us('2026-10-05T22:00:00Z') ? 2 : 1 });
   assert.deepEqual([e.gap[1], e.prevClose[1]], [18100 - 18000, 18000]);
+  // Boundary (definition: "filled when price trades at the previous close"): a low exactly at 4500.00 fills; one tick above does not.
+  const at = lib('tdagap', [...bars.slice(0, 2), ...day('2026-10-06', [[18045, 18030, 18040, 18035], [18036, 18000, 18035, 18020]])], {}, { exchange: 'CME' });
+  assert.deepEqual(at.filled.slice(2, 4), [0, 1], 'low = previous close fills');
+  const above = lib('tdagap', [...bars.slice(0, 2), ...day('2026-10-06', [[18045, 18030, 18040, 18035], [18036, 18001, 18035, 18020]])], {}, { exchange: 'CME' });
+  assert.deepEqual([above.filled[3], above.fillPct[3]], [0, 97.5], 'one tick above: (18040 − 18001) ÷ 40 = 97.5 %, not filled');
 });
 
 // ---- Confluence Identifier ------------------------------------------------------------------------------------------
