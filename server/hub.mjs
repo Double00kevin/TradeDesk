@@ -233,7 +233,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === '/api/desk/observability') {
       if (req.method !== 'GET') return send(405, { error: 'Read-only diagnostics' });
       if (!desk) return send(404, { error: 'The desk is not running in this hub' });
-      return send(200, { ...(await observability({ desk, deskDir })), supervision: { supervised: supervisor.supervised, restart: restartNotice } });
+      return send(200, { ...(await observability({ desk, deskDir, metrics: hubMetrics })), supervision: { supervised: supervisor.supervised, restart: restartNotice } });
     }
     if (url.pathname === '/api/datasets') return send(200, (await datasets(fixtureWorkspace)).map(({ bars, ...meta }) => ({ ...meta, count: bars.length })));
     if (url.pathname === '/api/options') { try { const data=JSON.parse(await readFile(join(runtime, 'options', 'chains.json'), 'utf8'));try{const inputs=JSON.parse(await readFile(join(runtime,'options','projection-inputs.json'),'utf8'));for(const chain of data.chains){chain.projectionInputs=inputs.rows.find(row=>row.id===chain.id);chain.projectionMethod=inputs.method;chain.quoteTimestamp=inputs.quoteTimestamp;}}catch(e){if(e.code!=='ENOENT')throw e;}return send(200,data); } catch(e) { if(e.code==='ENOENT') return send(200,{chains:[]}); throw e; } }

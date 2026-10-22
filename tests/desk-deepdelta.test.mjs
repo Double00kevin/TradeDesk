@@ -134,7 +134,7 @@ test('chart settings: Deep Delta is its own lower pane; the form maps to the cal
   assert.deepEqual(deepDeltaConfig(s), { mode: 'ranges', input: 'aggregate', ranges: [{ enabled: true, min: 1, max: 5 }, { enabled: false, min: 5, max: 20 }, { enabled: true, min: 20, max: 0 }, { enabled: true, min: 50, max: 0 }], threshold: 25 });
   assert.equal(def.describe(s), 'Deep Delta 1–5, 20+, 50+ · aggregate');
   assert.equal(def.describe(set({ mode: 'classic' })), 'Deep Delta classic · volume');
-  assert.equal(set({ input: 'order' }).input, 'volume'); // "Order" is not offered (BLOCKED)
+  assert.equal(set({ input: 'order' }).input, 'order'); // "Order" offered since feat/residuals-final (DEFINITIONS H7; the calculation is hub2's)
   assert.deepEqual(syncStudyPanes([], addStudy([], 'deepdelta', 'd1')).map(p => p.study), ['study:d1']);
   assert.equal(def.multiple, true);
 });

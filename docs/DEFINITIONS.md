@@ -674,3 +674,51 @@ Written by Claude under Kevin's October 21 delegation; TradeDesk's own, no vendo
 <a id="study-units"></a>
 ### F08.03 settings and units of the conventional register
 Every conventional study's settings are named in words with their unit (bars, ticks, price units, × ATR, %, on/off), and the Studies dialog lists each output's unit for the chosen input (price, price difference, contracts, count, unit-free), from `outputUnit` (docs/STUDIES.md#units); nothing is recomputed and saved settings keep their keys. Validation: RSI → "RSI — unit-free"; ATR → "ATR — price difference"; SMA (`ma`) of volume → "Average — contracts"; Bollinger `length` → "Length (bars)".
+
+<a id="residuals-final"></a>
+## Final residuals (October 22, `feat/residuals-final`)
+
+TradeDesk's own definitions (Claude, delegated October 21) for the decisions the earlier rules left open. Each has a validation example the tests use. None changes the replay engine (`REPLAY_ENGINE_VERSION` stays 12).
+
+<a id="history-partly-held"></a>
+### H1. A partly-held history group that cannot be made up exactly (LIVE_PROTOCOL back-fill merge)
+
+- **Rule (kept: the desk's).** For one (source time, price, aggressor side) group that the tape holds partly: history rows equal to an unmatched tape print are dropped first (for each held print in tape order, the first remaining row of its size). If the remaining rows add up exactly to the missing quantity (history quantity − held quantity) they are inserted. Otherwise the group is counted **ambiguous** and the first subset of the remaining rows found by the bounded search (≤ 64 rows, missing ≤ 200,000; ascending partial sums, rows in history order) whose sizes add up exactly to the missing quantity is inserted; when no subset does, nothing is inserted.
+- **Why this rule and not "insert nothing".** Both keep every row a real history row (nothing invented or split) and both count the doubt. The subset rule keeps the tape's quantity at that time and price equal to the provider's history — a volume figure that is known — instead of leaving a known shortfall; only *which* rows carry it is a choice, and that is what `historyAmbiguous` discloses. It is also what the desk has done since engine v6 (live and replay alike, `planHistory` and `planHistorySteps`), so recorded results, keyframes and checkpoints stay valid: the documentation and the acceptance reader change, the engine does not.
+- **Validation.** History rows at one (t, price, buy): 5, 3, 2, 4 (14); the tape holds one print of 6. Missing 14 − 6 = 8; no row equals 6, so nothing is dropped; the rows sum 14 ≠ 8 → ambiguous; the first subset making 8 is {5, 3} → rows 5 and 3 inserted (the group then holds 6 + 8 = 14), ambiguous 1. Rows 7, 7 against a held 5: missing 9, no subset makes 9 → nothing inserted, ambiguous 1.
+
+<a id="option-past-days"></a>
+### H2. Option lower panes over earlier days (F14.07, E32, E33)
+
+- **Rule.** A chart's option panes read the gamma result's own series for the data clock's New York day (live: the in-memory series; a replay: the series built from captures at or before the replay clock) and, for the bars of earlier New York days it shows, the server's `gex-series` reply for [the chart's first bar, the end of the previous New York day] (at most the 3 days the server serves; earlier days stay empty). The earlier rows come before the current series' first row; every row at or after the data clock is dropped (no future data). Each New York day starts with a null increment (the server starts every day fresh), so no volume is carried across days. The live near-ATM Call/Put Volume subset is a different population and is never joined to chain samples. No capture → the pane says so (series exist only from when TradeDesk captured chains).
+- **Validation.** Clock 2026-10-14 10:00 New York, chart from 2026-10-13 09:30: the request covers 2026-10-13 09:30 to 2026-10-13 23:59:59.999 New York. Earlier rows at 13th 10:00 and 13th 15:00 and current rows at 14th 09:31 and 14th 09:45 give four rows in time order; a current row at 14th 10:05 (after the clock) is dropped. A chart starting on the clock's day asks for nothing.
+
+<a id="replay-option-alerts"></a>
+### H3. Server option alerts on replays (F15.04, 7b option inputs)
+
+- **Rule.** A study or pattern alert with an option input is accepted on a replay market (it still fires only while the replay plays, never for a seek or step). It reads the series built from the replay day's captures at or before the replay clock — the gamma result's when a chart watches it, else one the gamma service loads for the alert engine — and every row after the market's replay clock is dropped again in the alert engine. Until a series is there the input is unavailable (reason stated once in the desk log) and the rule cannot fire on it. The bar mapping is the 7b one: a sample belongs to the bar whose [start, end) holds it.
+- **Validation.** Replay clock 15:01:40; samples at 15:00:30 (summary 0.2) and 15:01:30 (−0.6) and, already loaded for a later clock, 15:02:30 (−0.9): the engine sees the first two only; "Option Summary below −0.1" fires when the 15:01 bar completes, not on the 15:02:30 sample.
+
+<a id="chart-session-key"></a>
+### H4. The chart's session group (F18.01)
+
+- **Rule.** The chart's session lines, resets (VWAP, CVD, profiles), trade dates, day / week / month bars, bar countdowns, IB and TPO windows use the instrument's session key — the exchange plus the root for a product in a session group (CBOT grains; YM / MYM on CME equity hours) — as the hub's markets and the browser store already do (`sessionKey` in `src/core/session.mjs`). Other instruments: the bare exchange, unchanged.
+- **Validation.** ZCZ6, a bar at 18:30 CT on Monday belongs to Monday's trade date (grains open 19:00); ESZ6 at 18:30 CT belongs to Tuesday's (CME 17:00). YM's session start is the CME equity open (17:00 CT).
+
+<a id="chart-auction-prints"></a>
+### H5. Auction prints in the chart's footprint and profiles, and in the own flow studies (F18.02)
+
+- **Rule.** TradeDesk's auction-print rule (SESSIONS: no aggressor side, within 1 s after an auction the exchange calendar schedules) decides which prints are auction prints; no feed marks them. *Include* (default) leaves every result as before. *Exclude* (chart setting) takes them out of each bar's footprint rows (no-side column), the bar's volume and trade count for the footprint, the profile columns (session, visible, delta), the visible / floating / session-layout volume profiles and their trade-time edges and size filter; candles are unchanged. In TD Pace & Pressure, Volume/Delta Sprint and Speed of Tape (bar and instant) the `auctions` setting *exclude* treats them as cancelled prints (they count for nothing). Without an exchange calendar none is identified (stated in the study status).
+- **Validation.** ESZ6, the one-minute bar at the 17:00 CT session open (the Globex opening auction the calendar schedules): prints 17:00:00.200 side none 40 at 5000, 17:00:00.500 buy 3 at 5000, 17:00:01.400 side none 2 at 5000.25. The first print is an auction print, the third is not (≥ 1 s after the auction). Exclude: row 5000 [sell 0, buy 3, none 0], row 5000.25 [0, 0, 2], volume 5, trades 2; include: row 5000 [0, 3, 40], volume 45, trades 3.
+
+<a id="overlay-symbol"></a>
+### H6. Overlay Symbol (register row Overlay Chart/Symbol, F17.05)
+
+- **Rule.** A second instrument drawn on a chart. Its value at a bar is its last traded price (cancelled prints skipped) before the next bar's start — the newest bar's at or before the data clock; before its first print a bar is empty. The anchor is the first loaded bar where both instruments have a price (its time is shown). % change, indexed = 100 and mapped by ratio put it on the chart's price scale by factor = chart close at the anchor ÷ overlay price at the anchor (on a price scale the three coincide; the readout gives each mode's numbers: % change of both, indexes of both, mapped price). Mapped by FX multiplies by a user-stated rate (currencies, source and as-of required; refused when the currencies do not need it). Own price scale draws it on its own visible high / low with its own labels (no comparability). A replay chart overlays only a market of the same replay (the same clock); the overlay instrument must differ from the chart's.
+- **Validation.** Chart closes 5000, 5010, 5020; overlay last prices 20000, 20100, 19900. Anchor bar 0: factor 0.25; drawn 5000, 5025, 4975; % change overlay +0.50 % / −0.50 %, chart +0.20 % / +0.40 %; indexed 100.5 / 99.5. Own scale: low 19900, high 20100. FX EUR→USD 1.1 (source "ECB", as of 2026-10-21) on an EUR overlay of a USD chart: 20000 → 22000.
+
+<a id="deepdelta-order-forms"></a>
+### H7. Deep Delta "Order" unit in the chart and DOM forms (F08.05, E01)
+
+- **Rule.** The chart study and the DOM strip offer Order beside the execution units; it is the existing calculation (`deepDelta(…, { input: 'order' })`, resting liquidity added − pulled per bar from the hub's per-order MBO feed). Without the feed the pane / strip shows the reason; bars outside the feed's coverage are unknown. Each calculation renews the feed request (a store drops a feed nobody asked for in 2 minutes) and a new feed message redraws the chart (throttled like the book studies). Pattern Builder still refuses Order (its rule format is another lane).
+- **Validation.** As DEFINITIONS F08.05: a bid of 7 added and 3 of it pulled inside a bar, an ask of 5 added → (7 − 3) − 5 = −1.

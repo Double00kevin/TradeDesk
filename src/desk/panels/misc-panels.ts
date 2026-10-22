@@ -196,7 +196,7 @@ export function serverRows(o: any, error?: string | null): DiagRow[] {
   add('Hub heap', MB(m.heapUsed) + ' used of ' + MB(m.heapTotal) + ' (V8 limit ' + MB(m.heapLimit) + '; budget ' + MB(m.heapBudget) + ')' + (m.postGc ? '' : ' · not post-GC'), m.heapOver ? 'bad' : m.pressure ? 'warn' : 'ok');
   add('Hub RSS', MB(m.rss) + ' (budget ' + MB(m.rssBudget) + ')', m.rssOver ? 'bad' : 'ok');
   const e = o.eventLoop || {};
-  add('Event-loop delay', e.p50 == null ? 'measuring (first read)' : 'p50 ' + e.p50 + ' ms · p99 ' + e.p99 + ' ms · max ' + e.max + ' ms since the last read', e.max > 1000 ? 'bad' : e.p99 > 100 ? 'warn' : 'ok');
+  add('Event-loop delay', e.p50 == null ? (e.window && e.window !== 'this minute so far' ? e.window : 'measuring (first read)') : 'p50 ' + e.p50 + ' ms · p99 ' + e.p99 + ' ms · max ' + e.max + ' ms ' + (e.window || 'since the last read') + (e.lastMinute ? ' · last minute max ' + Math.round(e.lastMinute.maxMs) + ' ms' : ''), e.max > 1000 ? 'bad' : e.p99 > 100 ? 'warn' : 'ok');
   const st = o.stalls;
   if (st) {
     add('Stall watch', (st.running ? 'running' : 'not running') + ' · threshold ' + st.thresholdMs + ' ms · ' + st.last.length + ' stall(s) logged', st.last.length ? 'warn' : 'ok');

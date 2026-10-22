@@ -84,6 +84,17 @@ function readStudyInput(x, depth = 1) {
 }
 /** The Pattern Builder part of an input study ({ k: 'study', … in }). */
 const inputNode = x => ({ k: 'study', s: x.study, p: x.p || {}, out: x.out, off: 0, ...(x.input ? { in: inputNode(x.input) } : {}) });
+/** A replay market's data clock in ms: its replay clock, else its last print; Infinity when neither is known. */
+function replayClockMs(market) {
+  const c = typeof market.replayClock === 'function' ? Number(market.replayClock()) : NaN;
+  if (Number.isFinite(c) && c > 0) return c;
+  return market.stats?.lastTime > 0 ? market.stats.lastTime / 1000 : Infinity;
+}
+/** An option series with only the rows at or before `capMs` (t in ms); null stays null. */
+export function capOptionSeries(series, capMs) {
+  if (!series || !Array.isArray(series.rows) || !(capMs < Infinity)) return series ?? null;
+  const it = series.fields.indexOf('t'); return { ...series, rows: series.rows.filter(r => r[it] <= capMs) };
+}
 export const OPTION_HOOK_REASON = 'option inputs need the gamma service\'s option series, which is not connected to the alert engine on this desk';
 /** The bars of a pattern or study alert: `seconds` (time bars) or `bars` { kind, n } (count bars). Throws with the reason. */
 function readAlertBars(p, what) {
@@ -164,7 +175,6 @@ export function normaliseRule(input) {
       const subject = p.subject === 'value' ? 'value' : 'price';
       if (opt && subject !== 'value') throw Error(def.label + ' is not a price: compare its value with a threshold');
       if ((p.condition === 'inside' || p.condition === 'outside') && (subject !== 'price' || !outs.includes(p.upper) || !outs.includes(p.lower))) throw Error('Inside / outside need the band\'s upper and lower outputs (price against the band)');
-      if (opt && replay) throw Error(OPT_REPLAY_REASON);
       params = { study: p.study, p: src !== undefined ? { ...sp, src } : sp, out, subject, condition: p.condition, value: subject === 'value' ? num(p.value ?? 0, 'Threshold', -1e12) : 0, upper: p.upper ?? null, lower: p.lower ?? null, ...readAlertBars(p, 'Study'), label: String(p.label || '').slice(0, 80),
         ...(p.prov === true ? { prov: true } : {}), ...(p.intrabar === true ? { intrabar: true } : {}), ...(input ? { input } : {}) };
       // The rule it evaluates must be valid (e.g. a provisional output needs the provisional choice).
@@ -227,10 +237,10 @@ export class AlertEngine {
   async upsert(input) {
     const rule = normaliseRule(input), i = this.rules.findIndex(r => r.id === rule.id);
     if (rule.kind === 'pattern' && !this.patterns?.get(rule.params.ruleId)) throw Error('Unknown pattern rule');
-    // Option inputs: refused on replays (no option series) and while the gamma service is not connected to this engine.
+    // Option inputs: refused while the gamma service is not connected to this engine. Replays read the series built from the
+    // replay day's captures at or before the replay clock (residuals-final item 3; gex.mjs replaySeriesNow).
     const ruleObj = rule.kind === 'pattern' ? this.patterns.ruleOf(rule.params.ruleId) : rule.kind === 'study' ? studyAlertPattern(rule.params) : null;
     if (ruleObj && validateRule(ruleObj, id => this.patterns?.ruleOf(id)).needs.has('options')) {
-      if (rule.market.startsWith('replay-')) throw Error('Alert not saved: ' + OPT_REPLAY_REASON);
       if (!this.optionSeries) throw Error('Alert not saved: ' + OPTION_HOOK_REASON);
     }
     if (i >= 0) this.rules[i] = rule; else { if (this.rules.length >= 500) throw Error('At most 500 alerts'); this.rules.push(rule); }
@@ -354,12 +364,13 @@ export class AlertEngine {
       return v;
     };
     const coarse = market.coarse, liq = st.liq ??= new Map();
-    const series = this.optionSeries && !rule.market.startsWith('replay-') ? this.optionSeries(rule.market) : null;
+    // A replay's series is capped again at the market's data clock here (no future data even if the hook's copy is newer).
+    const replay = rule.market.startsWith('replay-'), series = this.optionSeries ? capOptionSeries(this.optionSeries(rule.market), replay ? replayClockMs(market) : Infinity) : null;
     return { periodUs: p.bars ? undefined : p.seconds * 1e6, tickSize: market.inst.tickSize, tape: market.tape, exchange, root: market.inst.root || null, sessionOf, toTick: price => toTick(market.inst, price),
       signals: [...market.signals.list].sort((a, b) => a.time - b.time), resolveRule: id => this.patterns?.ruleOf(id), calendar: cal,
       mbo: market.mbo?.state === 'ready', heat: coarse && coarse.columns?.length ? { columns: coarse.columns, base: coarse.base } : null, tapeRevision: revision,
       liqSteps: depth => { let x = liq.get(depth); if (!x) liq.set(depth, x = new LiqSteps(depth)); return x; },
-      optionSeries: series ?? null, optionReason: rule.market.startsWith('replay-') ? OPT_REPLAY_REASON : !this.optionSeries ? 'unavailable: ' + OPTION_HOOK_REASON : undefined,
+      optionSeries: series ?? null, optionReason: !this.optionSeries ? 'unavailable: ' + OPTION_HOOK_REASON : replay && !series ? OPT_REPLAY_REASON : undefined,
       // Residuals batch: the 11a flow studies read the Market through an adapter (its trackers advance incrementally); TD Regime replays per alert.
       mboByTime: true, market: serverFlowMarket(market), regimeReplay: prov => { const r = st.regime ??= {}; return r[prov ? 1 : 0] ??= new RegimeReplay(tMs => sessionOf(tMs * 1000)); } };
   }

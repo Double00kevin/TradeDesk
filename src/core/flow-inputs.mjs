@@ -94,9 +94,9 @@ export function flowSeries(study, out, p, bars, ends, market, o = {}) {
   switch (study) {
     case 'tdpace': { const r = paceOf(market, q); return lastInBars(bars, ends, r.t, out === 'I' ? r.I.map((x, j) => x == null ? null : r.P[j] == null ? x : x * (r.P[j] < 0 ? -1 : 1)) : r[out]); }
     case 'tdsprint': { const r = sprintOf(market, q); return lastInBars(bars, ends, r.t, r[out]); }
-    case 'tdspeedi': { const s = instantOf(market, q.unit); return out === 'peak' ? lastInBars(bars, ends, s.s, s.v, 'max') : lastInBars(bars, ends, s.s, out === 'instant' ? s.v : s.p95); }
+    case 'tdspeedi': { const s = instantOf(market, q.unit, q.auctions); return out === 'peak' ? lastInBars(bars, ends, s.s, s.v, 'max') : lastInBars(bars, ends, s.s, out === 'instant' ? s.v : s.p95); }
     case 'tdspeed': {
-      const idx = instantOf(market, q.unit).idx; idx.update(); const arr = idx[q.unit] || idx.prints, cov = tapeCovered(bars, tape);
+      const idx = instantOf(market, q.unit, q.auctions).idx; idx.update(); const arr = idx[q.unit] || idx.prints, cov = tapeCovered(bars, tape);
       return bars.map((b, i) => { const e = ends[i]; if (e == null || !cov[i] || !(b.last >= b.first) || b.last >= idx.n) return null; const sec = (e - b.start) / 1e6; return sec > 0 ? (arr[b.last + 1] - arr[b.first]) / sec : null; });
     }
     case 'tdstops': {
