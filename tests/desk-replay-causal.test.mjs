@@ -90,7 +90,12 @@ function step7bInputs(bars, store, seg) {
     mbo: store.mboState === 'ready', heat: store.coarse.length ? { columns: store.coarse, base: store.coarseBase } : null };
   return [{ k: 'fp', f: 'buyImb', p: { compare: 'horizontal', zero: 'any', minSize: 2 } }, { k: 'fp', f: 'poc', p: { rows: 2 } }, { k: 'stat', f: 'cotLow', p: { cotFrom: 'last' } }, { k: 'stat', f: 'cotHigh' }, { k: 'stat', f: 'sessionDelta' },
     { k: 'mbo', f: 'iceberg' }, { k: 'mbo', f: 'stop' }, { k: 'mbo', f: 'icebergCum' }, { k: 'mbo', f: 'count', p: { kind: 'any' } }, { k: 'liq', f: 'net', p: { depth: 5 } }, { k: 'time', f: 'sinceRthOpen' },
-    { k: 'study', s: 'tdswing', out: 'provHigh', prov: true }, { k: 'study', s: 'tdconfluence', out: 'price' }].map(node => inputSeries(node, bars, ctx));
+    { k: 'study', s: 'tdswing', out: 'provHigh', prov: true }, { k: 'study', s: 'tdconfluence', out: 'price' }].map(node => inputSeries(node, bars, ctx))
+    // Residuals batch (docs/DEFINITIONS.md#residuals-pattern2): the 11a flow studies read from the store (R1), TD Regime replayed per bar (R2),
+    // Initial Balance levels (R3) and MBO availability by time (R6), as a Run on the desk reads them.
+    .concat([{ k: 'study', s: 'tdspeed', out: 'speed' }, { k: 'study', s: 'tdpace', out: 'r', p: { baselineMin: 1 } }, { k: 'study', s: 'tdsprint', out: 'V', p: { baselineMin: 1 } }, { k: 'study', s: 'tdscan', out: 'B' },
+      { k: 'study', s: 'tdtracker', out: 'depth', p: { columns: '2s' } }, { k: 'study', s: 'tdstops', out: 'runs', p: { minSweeps: 1 } }, { k: 'study', s: 'tdicestop', out: 'stopCum' }, { k: 'regime', f: 'd' }, { k: 'regime', f: 'normal' },
+      { k: 'ib', f: 'high', p: { session: 'rth', minutes: 30 }, prov: true }, { k: 'mbo', f: 'iceberg' }].map(node => inputSeries(node, bars, { ...ctx, market: store, mboByTime: true })));
 }
 /**
  * Everything the DOM ladder derives (docs/DOM.md, step 6b) at a data clock: traded columns since a
@@ -210,6 +215,10 @@ test('state at replay clock C equals the state from a recording ending at C — 
         if (C > H13 + HOUR) assert.ok(own.tdeffort.z.some(v => v != null) && own.tdsessimb.ratio.some(v => v != null) && own.tdvolswing.lastVolume.some(v => v != null) && own.tdswing.high.some(v => v != null), 'own studies have data at ' + C);
         // Step 11a own flow studies have values by then too (speed per bar, liquidity scan, tracker depth, stop-spotter entries).
         const fl = x['{"kind":"time","seconds":60}'].ownFlow;
+        // Residuals batch rule inputs have values by then (speed, pace, sprint, tracker depth, stop runs and the RTH IB high through the rule
+        // path; the fixture's 250 ms columns lie in the outage hour and its book is often stale, so Scan and TD Regime compare as unknown).
+        const ri = x['{"kind":"time","seconds":60}'].inputs7b;
+        if (C > H13 + HOUR) assert.ok([13, 14, 15, 17, 18, 22].every(j => ri[j].some(v => v != null)), 'residuals rule inputs have data at ' + C);
         if (C > H13 + HOUR) assert.ok(fl.tdspeed.speed.some(v => v != null) && fl.tdspeedi.instant.some(v => v != null) && fl.tdscan.B.some(v => v != null) && fl.tdtracker.depth.some(v => v != null) && fl.tdpace.r.some(v => v != null) && fl.tdsprint.V.some(v => v != null), 'own flow studies have data at ' + C + ': ' + JSON.stringify(Object.fromEntries(Object.entries(fl).map(([k, v]) => [k, v.error || Object.keys(v)]))));
         // Chart residuals: point-and-figure columns from 1-minute closes, developing levels and the session imbalance ratio have data.
         if (C > H13 + HOUR) assert.ok(x.residuals.pnfClose.length >= 1 && x.residuals.developing.poc.some(v => v != null) && x.residuals.sessImb.ratio !== null, 'chart residuals have data at ' + C);

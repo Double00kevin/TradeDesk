@@ -27,6 +27,10 @@
 // per bar on the forming bar, labelled PROVISIONAL; that bar never fires again at completion). Rules are evaluated with the
 // checked-in exchange calendar (sessions, windows) and the market's tape, signals, MBO state, heat columns and, through the
 // `optionSeries` hook, the gamma service's option series.
+// Residuals batch (docs/DEFINITIONS.md#residuals-pattern2): `bars` also Renko / vol / point-and-figure (src/core/synthbars.mjs, R5);
+// the forming bar's end is the data time + 1 µs for intrabar signal inputs (R7); rules read the 11a flow studies through an
+// adapter over the Market (R1) and TD Regime through a per-alert causal replay (R2); study alerts take an Initial Balance
+// study (`study: 'ib:levels'`, R3) and another study's output as the input series (`input`, R4).
 // Debounce, re-arm and replay (docs/STUDIES.md#alert-conditions): `repeat` once | cooldown; the
 // cooldown counts replay time on replay markets and wall time live. Replay markets carry alerts only
 // by explicit opt-in (rule.replay, set when the alert is made on a replay chart); data applied by a
@@ -43,7 +47,9 @@ import { serverCalendar as installServerCalendar } from './exchange-calendar.mjs
 import { DrawingWatch, DRAWING_CONDITIONS, shapeKind, STUDY_CONDITIONS, studyAlertRule } from '../../src/core/conditions.mjs';
 import { studyDef, checkStudyParams } from '../../src/core/studylib.mjs';
 import { FLAG } from '../../src/core/tape.mjs';
-import { CountBarBuilder, readCountSpec, countSpecText } from '../../src/core/countbars.mjs';
+import { alertBarBuilder, readAlertBarSpec, alertBarSpecText } from '../../src/core/synthbars.mjs';
+import { serverFlowMarket, RegimeReplay } from '../../src/core/flow-inputs.mjs';
+import { IB_OUTPUTS, checkIbParams } from '../../src/core/ib-rule.mjs';
 import { Calendar } from '../../src/core/calendar.mjs';
 import { LiqSteps, OPT_REPLAY_REASON } from '../../src/core/rule-inputs.mjs';
 
@@ -57,16 +63,37 @@ const ID = /^[A-Za-z0-9_-]{1,40}$/;
 /** Option panes a study alert can read (value comparisons): pane → its outputs (rule-inputs OPT_OUTPUTS). */
 export const OPTION_ALERT_STUDIES = { 'opt:volume': { label: 'Call/Put Volume', outputs: [['callVolume', 'Call volume'], ['putVolume', 'Put volume']] }, 'opt:oi': { label: 'Call/Put OI (RT)', outputs: [['callOi', 'Call open interest'], ['putOi', 'Put open interest']] },
   'opt:summary': { label: 'Option Summary (classic)', outputs: [['summary', 'Net ÷ gross classic GEX']] }, 'opt:gex': { label: 'Summary GEX history (classic)', outputs: [['gex', 'Net classic GEX ($ per 1 %)']] } };
+/** The Initial Balance study as a study alert's study (DEFINITIONS R3): its levels, settings { session, minutes, multiple }. */
+export const IB_ALERT_STUDY = 'ib:levels';
+const IB_ALERT_DEF = { label: 'Initial Balance', input: 'bars', outputs: Object.entries(IB_OUTPUTS).map(([k, v]) => [k, v[0]]) };
+const MAX_INPUT_DEPTH = 3;
+/**
+ * A study alert's input study (DEFINITIONS R4): { study, p, out, input? } — another study's output as the input series,
+ * up to three deep; the innermost may read a bar value (p.src). Throws with the reason.
+ */
+function readStudyInput(x, depth = 1) {
+  if (!x || typeof x !== 'object' || Array.isArray(x)) throw Error('The input study must be { study, p, out }');
+  if (depth > MAX_INPUT_DEPTH) throw Error('A study alert reads at most ' + MAX_INPUT_DEPTH + ' studies of studies');
+  const def = studyDef(x.study); if (!def) throw Error('Unknown input study ' + x.study);
+  const sp = x.p && typeof x.p === 'object' ? { ...x.p } : {}, src = sp.src; delete sp.src;
+  const errs = checkStudyParams(x.study, sp); if (errs.length) throw Error(def.label + ': ' + errs.join('; '));
+  const outs = def.outputs.map(o => o[0]), out = x.out ?? outs[0]; if (!outs.includes(out)) throw Error('Input output must be one of ' + outs.join(', '));
+  if (src !== undefined && (def.input !== 'series' || !STUDY_SOURCES.includes(src))) throw Error('The innermost input study reads a bar value (' + STUDY_SOURCES.join(', ') + ')');
+  if (x.input !== undefined && x.input !== null && def.input !== 'series') throw Error(def.label + ' uses the bars, not an input series');
+  return { study: x.study, p: src !== undefined ? { ...sp, src } : sp, out, ...(x.input ? { input: readStudyInput(x.input, depth + 1) } : {}) };
+}
+/** The Pattern Builder part of an input study ({ k: 'study', … in }). */
+const inputNode = x => ({ k: 'study', s: x.study, p: x.p || {}, out: x.out, off: 0, ...(x.input ? { in: inputNode(x.input) } : {}) });
 export const OPTION_HOOK_REASON = 'option inputs need the gamma service\'s option series, which is not connected to the alert engine on this desk';
 /** The bars of a pattern or study alert: `seconds` (time bars) or `bars` { kind, n } (count bars). Throws with the reason. */
 function readAlertBars(p, what) {
-  if (p.bars !== undefined && p.bars !== null) return { bars: readCountSpec(p.bars) };
+  if (p.bars !== undefined && p.bars !== null) return { bars: readAlertBarSpec(p.bars) };
   const seconds = Number(p.seconds);
   if (!Number.isInteger(seconds) || seconds < 10 || seconds > 86400) throw Error(what + ' bars must be whole seconds from 10 to 86400 (or tick, volume, range or delta bars)');
   return { seconds };
 }
 /** Words for an alert's bars: "60s" or "500T". */
-export const alertBarsText = p => p.bars ? countSpecText(p.bars) : p.seconds + 's';
+export const alertBarsText = p => p.bars ? alertBarSpecText(p.bars) : p.seconds + 's';
 /**
  * The Pattern Builder rule of a study alert (conditions.mjs studyAlertRule), with option panes read as option parts and the
  * provisional choice applied to the study's parts (docs/PATTERN.md#confirmation).
@@ -74,7 +101,11 @@ export const alertBarsText = p => p.bars ? countSpecText(p.bars) : p.seconds + '
 export function studyAlertPattern(p) {
   const rule = studyAlertRule(p), walk = n => {
     if (!n || typeof n !== 'object') return n;
-    if (n.k === 'study' && n.s === p.study) return p.study.startsWith('opt:') ? { k: 'opt', f: n.out, off: n.off || 0 } : { ...n, ...(p.prov ? { prov: true } : {}) };
+    if (n.k === 'study' && n.s === p.study) {
+      if (p.study.startsWith('opt:')) return { k: 'opt', f: n.out, off: n.off || 0 };
+      if (p.study === IB_ALERT_STUDY) return { k: 'ib', f: n.out, ...(p.p && Object.keys(p.p).length ? { p: { ...p.p } } : {}), off: n.off || 0, ...(p.prov ? { prov: true } : {}) };
+      return { ...n, ...(p.prov ? { prov: true } : {}), ...(p.input ? { in: inputNode(p.input) } : {}) };
+    }
     const out = { ...n }; if (Array.isArray(n.args)) out.args = n.args.map(walk); for (const k of ['a', 'b', 'in']) if (n[k]) out[k] = walk(n[k]);
     return out;
   };
@@ -118,11 +149,14 @@ export function normaliseRule(input) {
       break;
     }
     case 'study': {
-      const opt = typeof p.study === 'string' && Object.prototype.hasOwnProperty.call(OPTION_ALERT_STUDIES, p.study);
-      const def = opt ? OPTION_ALERT_STUDIES[p.study] : studyDef(p.study); if (!def) throw Error('Unknown study ' + p.study);
+      const opt = typeof p.study === 'string' && Object.prototype.hasOwnProperty.call(OPTION_ALERT_STUDIES, p.study), ib = p.study === IB_ALERT_STUDY;
+      const def = opt ? OPTION_ALERT_STUDIES[p.study] : ib ? IB_ALERT_DEF : studyDef(p.study); if (!def) throw Error('Unknown study ' + p.study);
       const sp = p.p && typeof p.p === 'object' ? { ...p.p } : {}, src = sp.src; delete sp.src;
       if (opt && Object.keys(sp).length) throw Error(def.label + ' has no settings');
-      const errs = opt ? [] : checkStudyParams(p.study, sp); if (errs.length) throw Error(def.label + ': ' + errs.join('; '));
+      const errs = opt ? [] : ib ? checkIbParams(sp) : checkStudyParams(p.study, sp); if (errs.length) throw Error(def.label + ': ' + errs.join('; '));
+      const input = p.input !== undefined && p.input !== null ? readStudyInput(p.input) : null;
+      if (input && (opt || ib || def.input !== 'series')) throw Error(def.label + ' uses the bars, not an input series: it cannot read another study');
+      if (input && src !== undefined) throw Error('Give the input as a bar value or as another study, not both');
       if (src !== undefined && (def.input !== 'series' || !STUDY_SOURCES.includes(src))) throw Error('Study input must be a bar value (' + STUDY_SOURCES.join(', ') + '); a study of another chart study cannot be an alert');
       const outs = def.outputs.map(o => o[0]), out = p.out ?? outs[0];
       if (!outs.includes(out)) throw Error('Output must be one of ' + outs.join(', '));
@@ -132,7 +166,7 @@ export function normaliseRule(input) {
       if ((p.condition === 'inside' || p.condition === 'outside') && (subject !== 'price' || !outs.includes(p.upper) || !outs.includes(p.lower))) throw Error('Inside / outside need the band\'s upper and lower outputs (price against the band)');
       if (opt && replay) throw Error(OPT_REPLAY_REASON);
       params = { study: p.study, p: src !== undefined ? { ...sp, src } : sp, out, subject, condition: p.condition, value: subject === 'value' ? num(p.value ?? 0, 'Threshold', -1e12) : 0, upper: p.upper ?? null, lower: p.lower ?? null, ...readAlertBars(p, 'Study'), label: String(p.label || '').slice(0, 80),
-        ...(p.prov === true ? { prov: true } : {}), ...(p.intrabar === true ? { intrabar: true } : {}) };
+        ...(p.prov === true ? { prov: true } : {}), ...(p.intrabar === true ? { intrabar: true } : {}), ...(input ? { input } : {}) };
       // The rule it evaluates must be valid (e.g. a provisional output needs the provisional choice).
       const check = validateRule(studyAlertPattern(params)); if (!check.ok) throw Error(check.errors.map(e => e.message).join('; '));
       break;
@@ -264,7 +298,7 @@ export class AlertEngine {
     const saved = study ? (st.studyRule ??= { name: studyAlertName(rule), revision: 1, rule: studyAlertPattern(p) }) : this.patterns?.get(p.ruleId);
     if (!saved || saved.invalid || market.historyState === 'loading') return [];
     const count = Boolean(p.bars);
-    if (!st.bars || (!count && st.bars.sessionStart !== market.sessionStart)) st.bars = count ? new CountBarBuilder(p.bars) : new TimeBarBuilder(p.seconds, market.sessionStart);
+    if (!st.bars || (!count && st.bars.sessionStart !== market.sessionStart)) st.bars = count ? alertBarBuilder(p.bars, market.sessionStart) : new TimeBarBuilder(p.seconds, market.sessionStart);
     const revision = market.insertSeq + ':' + (market.correctionSeq || 0); // history inserts and trade corrections rebuild the bars
     st.bars.update(market.tape, revision);
     const done = count ? st.bars.completed() : st.bars.completed(dataTime(market)), key = done + ':' + revision + ':' + saved.revision;
@@ -295,7 +329,8 @@ export class AlertEngine {
       const forming = all[n - 1], dataKey = market.tape.length + ':' + revision + ':' + (market.signals?.version ?? 0) + ':' + saved.revision;
       if (forming.start >= st.armedUs && !st.firedRuns.has(forming.start) && dataKey !== st.intraKey && nowMs - (st.intraAt || 0) >= 1000) {
         st.intraKey = dataKey; st.intraAt = nowMs;
-        const bars = all.slice(0, n), ends = count ? [...st.bars.ends(n - 1), null] : undefined;
+        // The forming bar's end: the data time + 1 µs (DEFINITIONS R7), so signals known so far count in it (time bars: start + period).
+        const bars = all.slice(0, n), ends = count ? [...st.bars.ends(n - 1), dataTime(market) + 1] : undefined;
         const { values } = evaluateRule(ruleObj, bars, { ...ctx, ...(ends ? { barEnds: ends } : {}) });
         const i = n - 1, edgeOk = ruleObj.trigger !== 'edge' || values[i - 1] !== true;
         if (values[i] === true && edgeOk) {
@@ -324,7 +359,9 @@ export class AlertEngine {
       signals: [...market.signals.list].sort((a, b) => a.time - b.time), resolveRule: id => this.patterns?.ruleOf(id), calendar: cal,
       mbo: market.mbo?.state === 'ready', heat: coarse && coarse.columns?.length ? { columns: coarse.columns, base: coarse.base } : null, tapeRevision: revision,
       liqSteps: depth => { let x = liq.get(depth); if (!x) liq.set(depth, x = new LiqSteps(depth)); return x; },
-      optionSeries: series ?? null, optionReason: rule.market.startsWith('replay-') ? OPT_REPLAY_REASON : !this.optionSeries ? 'unavailable: ' + OPTION_HOOK_REASON : undefined };
+      optionSeries: series ?? null, optionReason: rule.market.startsWith('replay-') ? OPT_REPLAY_REASON : !this.optionSeries ? 'unavailable: ' + OPTION_HOOK_REASON : undefined,
+      // Residuals batch: the 11a flow studies read the Market through an adapter (its trackers advance incrementally); TD Regime replays per alert.
+      mboByTime: true, market: serverFlowMarket(market), regimeReplay: prov => { const r = st.regime ??= {}; return r[prov ? 1 : 0] ??= new RegimeReplay(tMs => sessionOf(tMs * 1000)); } };
   }
   /** Say once per rule (desk log) why one of its inputs is unavailable on its market: it cannot fire on that input. */
   reportNotes(rule, notes) {
@@ -421,9 +458,10 @@ export class AlertEngine {
 
 /** A study alert's words, e.g. 'RSI 14: value crosses above 70'. */
 export function studyAlertName(rule) {
-  const p = rule.params, def = OPTION_ALERT_STUDIES[p.study] || studyDef(p.study), out = def?.outputs.find(o => o[0] === p.out)?.[1] || p.out;
+  const p = rule.params, def = OPTION_ALERT_STUDIES[p.study] || (p.study === IB_ALERT_STUDY ? IB_ALERT_DEF : studyDef(p.study)), out = def?.outputs.find(o => o[0] === p.out)?.[1] || p.out;
   const settings = Object.entries(p.p || {}).filter(([k]) => k !== 'src').map(([, v]) => v).join(' ');
-  const what = (p.label || (def?.label || p.study) + (settings ? ' ' + settings : '') + (p.out !== def?.outputs[0][0] ? ' ' + out : '')) + (p.prov ? ' (provisional values)' : '');
+  const of = x => (studyDef(x.study)?.label || x.study) + (x.input ? ' of ' + of(x.input) : x.p?.src ? ' of ' + x.p.src : '');
+  const what = (p.label || (def?.label || p.study) + (settings ? ' ' + settings : '') + (p.out !== def?.outputs[0][0] ? ' ' + out : '')) + (p.input ? ' of ' + of(p.input) : '') + (p.prov ? ' (provisional values)' : '');
   const cond = STUDY_CONDITIONS[p.condition]?.toLowerCase() || p.condition;
   return p.subject === 'value' ? what + ': value ' + cond + ' ' + p.value : p.condition === 'inside' || p.condition === 'outside' ? 'close ' + cond + ' of ' + what : 'close ' + cond + ' ' + what;
 }

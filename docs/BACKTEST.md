@@ -92,5 +92,5 @@ hits [{ time, timeExchange, sample, entry, exit, ticks, value, mfeTicks, maeTick
 - Bars only: within a bar the order of trades is unknown, so a fill and the exit in bar *j* are both assumed possible; no tick-by-tick replay of the order.
 - No queue position, market-impact, exchange or broker fee schedule, tiered or minimum fees, borrow costs, or currency conversion.
 - Exit is always a market order at the exit bar's close; no stop or target orders.
-- Delay is in bars only (not seconds).
+- Delay in seconds and fills from recorded prints with the exit on the triggering print: optional settings `delaySeconds` and `fills: 'prints'` ([DEFINITIONS R8](DEFINITIONS.md#r8-print-fills); residuals batch). Defaults keep the rules above, so earlier results are unchanged; exported settings and per-hit `basis` / `exitBasis` appear only when used. The hits CSV from the panel carries the journal-import columns ([R9](DEFINITIONS.md#r9-csv-import)).
 - Offline evidence only; Windows/browser/desk acceptance remains (handoff checklist).
