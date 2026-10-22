@@ -249,6 +249,15 @@ test('option presets P1–P7 (C/P Σ, C/P L, GAMMA-P, GAMMA-E, OI(RT), GEX-P, GE
   const p1 = sd.OPTION_PRESETS.P1, on = { ...base, ...p1.toggle(base, true) };
   assert.equal(on.gex.enabled, true); assert.equal(on.gex.em, true); assert.equal(on.gex.walls, false); assert.equal(p1.active(on), true);
   const off = { ...on, ...p1.toggle(on, false) }; assert.equal(off.gex.enabled, false); assert.equal(p1.active(off), false);
+  // Toggle restores settings (F19.04; acceptance PL-PRESETS): on then off leaves the chart's gamma settings as before, for every preset.
+  for (const [id, p] of Object.entries(sd.OPTION_PRESETS)) {
+    const once = { ...base, ...p.toggle(base, true) }, back = { ...once, ...p.toggle(once, false) };
+    assert.deepEqual(back, base, id + ' on then off');
+  }
+  const p1p2 = (() => { let c = { ...base, ...sd.OPTION_PRESETS.P1.toggle(base, true) }; c = { ...c, ...sd.OPTION_PRESETS.P2.toggle(c, true) }; assert.equal(c.gex.walls, true); assert.equal(c.gex.em, true);
+    c = { ...c, ...sd.OPTION_PRESETS.P1.toggle(c, false) }; assert.equal(c.gex.enabled, true); assert.equal(c.gex.em, undefined); assert.equal(sd.OPTION_PRESETS.P2.active(c), true);
+    return { ...c, ...sd.OPTION_PRESETS.P2.toggle(c, false) }; })();
+  assert.deepEqual(p1p2, base, 'P1, P2 on; P1, P2 off');
   const p3 = { ...base, ...sd.OPTION_PRESETS.P3.toggle(base, true) }; assert.ok(p3.panes.some(p => p.study === 'opt:summary')); assert.equal(p3.gex.zeroGamma, true); assert.ok(p3.panes.some(p => p.study === 'volume'));
   const p6 = sd.OPTION_PRESETS.P6.toggle(base, true); assert.deepEqual(p6.profiles, [{ column: 'gex', width: 90 }]);
   const p2on = { ...base, ...sd.OPTION_PRESETS.P2.toggle(base, true) }; assert.equal(p2on.gex.walls, true); assert.equal(p2on.gex.enabled, true);

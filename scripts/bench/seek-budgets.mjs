@@ -25,6 +25,7 @@ import { DeskService } from '../../server/desk/service.mjs';
 import { stallProbe } from '../../tests/helpers/synthetic-day.mjs';
 import { KEYS, TARGET_US, DAY_US } from './busy-day.mjs';
 import { contextHash } from '../../server/desk/keyframes.mjs';
+import { startLiveLoad } from './live-load.mjs';
 
 const argv = process.argv.slice(2), opt = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 ? argv[i + 1] : d; };
 const runtime = resolve(argv[0] || 'busy-day');
@@ -32,6 +33,12 @@ const keys = opt('keys', null)?.split(',') ?? KEYS, atUs = Number(opt('at', TARG
 const fromA = DAY_US + 1 + 7, toUs = DAY_US + 86400e6 - 1;
 const BUDGET = { cold: 60000, checkpoint: 15000, forwardDelivered: 20000, keyframe: 2000, reopenExact: 10000, stall: 1000, heap: 2 * 1024 ** 3, rss: 3 * 1024 ** 3 };
 process.env.TRADEDESK_DESK_AUTOCONNECT = '0';
+// --live <rate> [--live-n 12]: a heavy live feed in the same desk during every step (live-load.mjs: the simulator source at
+// <rate> messages/s per unit activity on n instruments with depth and MBO, recorded, one live window). The desk is started
+// (desk.start(): its own flush / heat / status timers and recorder) as the hub starts it. --only seeks: stop after step 3.
+// --live-options N: N recorded option streams; --live-resnapshot MS: the live window re-asks every live market's snapshot every MS.
+const liveRate = Number(opt('live', 0)), liveN = Number(opt('live-n', 12)), only = opt('only', null), liveOptions = Number(opt('live-options', 0)), liveResnapshot = Number(opt('live-resnapshot', 0));
+let live = null;
 
 await rm(join(runtime, 'live-store-derived'), { recursive: true, force: true }); await rm(join(runtime, 'desk'), { recursive: true, force: true });
 const log = console.log; const deskLog = []; console.log = (...a) => { const t = a.join(' '); deskLog.push(t); if (/over budget|stalled|parallel seek/.test(t)) log('   desk: ' + t); };
@@ -39,17 +46,18 @@ const probe = stallProbe({ reportMs: 100 });
 // Memory: heap read just after every collection (as the acceptance harness's hub metrics read it: server/desk/hub-metrics.mjs),
 // and after full (mark-compact) collections only — the live heap; RSS sampled every 100 ms. Peaks per probe phase too.
 let heapPeak = 0, rssPeak = 0, postGcPeak = 0, postMajorPeak = 0; const byPhase = {};
-const phaseMem = () => (byPhase[probe.label] ??= { postGc: 0, postMajor: 0, rss: 0 });
-const gc = new PerformanceObserver(list => { for (const e of list.getEntries()) { const h = process.memoryUsage().heapUsed, p = phaseMem(); postGcPeak = Math.max(postGcPeak, h); p.postGc = Math.max(p.postGc, h); if (e.detail?.kind === 4) { postMajorPeak = Math.max(postMajorPeak, h); p.postMajor = Math.max(p.postMajor, h); } } }); gc.observe({ entryTypes: ['gc'] });
+const phaseMem = () => (byPhase[probe.label] ??= { postGc: 0, postMajor: 0, rss: 0, gcMs: 0, majorGcMs: 0 });
+const gc = new PerformanceObserver(list => { for (const e of list.getEntries()) { const h = process.memoryUsage().heapUsed, p = phaseMem(); p.gcMs += e.duration; if (e.detail?.kind === 4) p.majorGcMs += e.duration; postGcPeak = Math.max(postGcPeak, h); p.postGc = Math.max(p.postGc, h); if (e.detail?.kind === 4) { postMajorPeak = Math.max(postMajorPeak, h); p.postMajor = Math.max(p.postMajor, h); } } }); gc.observe({ entryTypes: ['gc'] });
 const mem = setInterval(() => { const m = process.memoryUsage(); heapPeak = Math.max(heapPeak, m.heapUsed); rssPeak = Math.max(rssPeak, m.rss); const p = phaseMem(); p.rss = Math.max(p.rss, m.rss); }, 100);
 const rows = [];
 const ms = t => Math.round(performance.now() - t);
 
-function deskWith(desk) {
+async function deskWith(desk) {
   desk.durableDelayMs = 2000;
+  if (liveRate) { await desk.start(); live = await startLiveLoad(desk, { rate: liveRate, n: liveN, options: liveOptions, resnapshotMs: liveResnapshot }); log('live load:', live.ids.length, 'instruments, rate', liveRate); await new Promise(r => setTimeout(r, 5000)); }
   desk.stallWatch.thresholdMs = 400; desk.stallWatch.start(); // the desk's own stall log names what was running (logged below)
   const clients = [];
-  const flush = setInterval(() => desk.flush(), 50);
+  const flush = liveRate ? null : setInterval(() => desk.flush(), 50); // a started desk flushes itself
   const watch = (client, id) => { client.watching.add(id); let set = desk.watchers.get(id); if (!set) desk.watchers.set(id, set = new Set()); set.add(client); };
   const workload = ids => {
     for (const c of clients) for (const id of c.watching) desk.watchers.get(id)?.delete(c);
@@ -62,21 +70,25 @@ function deskWith(desk) {
     for (const c of clients) for (const id of c.watching) c.stale.add(id); // first snapshots
   };
   /** Time from t0 until every client has a snapshot of every watched market sent after `since`. */
-  const delivered = async (since, t0) => { while (!clients.every(c => [...c.watching].every(id => (c.got.get(id) || 0) > since)) || desk.snapshotsPending()) await new Promise(r => setTimeout(r, 10)); return ms(t0); };
+  const delivered = async (since, t0) => { while (!clients.every(c => [...c.watching].every(id => (c.got.get(id) || 0) > since)) || (!liveResnapshot && desk.snapshotsPending())) await new Promise(r => setTimeout(r, 10)); return ms(t0); };
   return { workload, delivered, stop: () => clearInterval(flush), clients };
 }
+async function stopDesk(desk) {
+  if (live) { log('live latency by phase (ms):', JSON.stringify(live.report())); await live.stop(); live = null; }
+  if (liveRate) await desk.stop().catch(e => log('desk stop: ' + e.message));
+}
 async function seek(desk, d, r, value, label) {
-  probe.phase(label); const t0 = performance.now();
+  probe.phase(label); live?.phase(label); const t0 = performance.now();
   await desk.controlReplay({ id: r.ids[0], action: 'seek', value });
   const stateMs = ms(t0), deliveredMs = await d.delivered(t0, t0);
-  probe.phase('idle');
+  probe.phase('idle'); live?.phase('idle');
   const x = desk.replays.get(r.group);
   return { stateMs, deliveredMs, served: x.lastSeek?.kind ?? null, serverMs: x.lastSeek?.ms ?? null, lines: x.session.lines, rebuild: x.lastRebuild ?? null };
 }
 const row = (name, budgetMs, measured, expect, extra = {}) => { const pass = measured.ms <= budgetMs && (!expect || expect.includes(measured.served)); rows.push({ name, budgetMs, ...measured, expect, pass, ...extra }); log(name.padEnd(28), String(measured.ms).padStart(8), 'ms', '(budget', budgetMs + ')', measured.served ? 'served ' + measured.served : '', pass ? 'PASS' : 'FAIL', JSON.stringify(extra)); };
 
 const startAll = performance.now();
-let desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none' }), d = deskWith(desk);
+let desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none' }), d = await deskWith(desk);
 try {
   probe.phase('open A'); let t = performance.now();
   const A = await desk.openReplay({ source: 'rithmic', keys, fromUs: fromA, toUs }); log('open A', ms(t), 'ms'); probe.phase('idle');
@@ -90,6 +102,7 @@ try {
   row('seek back (already replayed)', BUDGET.checkpoint, { ms: back.deliveredMs, served: back.served }, ['checkpoint'], { stateMs: back.stateMs, rebuild: back.rebuild });
   const fwd = await seek(desk, d, A, atUs, 'A forward warmed');
   row('forward seek, delivered 12/6/3', BUDGET.forwardDelivered, { ms: fwd.deliveredMs, served: fwd.served }, ['checkpoint', 'keyframe'], { stateMs: fwd.stateMs, rebuild: fwd.rebuild });
+  if (only === 'seeks') throw 'only seeks';
   probe.phase('A pause + keyframe write'); t = performance.now();
   await desk.controlReplay({ id: A.ids[0], action: 'pause' });
   while (rA.keyframeBusy) await rA.keyframeWrite;
@@ -124,7 +137,8 @@ try {
     for (const key of keys) await rm(join(runtime, 'live-store-derived', new Date(fromA / 1000).toISOString().slice(0, 10), 'rithmic', key.replace(/[^A-Za-z0-9._-]/g, '_'), 'keyframes', contextHash(desk.keyframeContextFor({ opts: { source: 'rithmic', fromUs: fromA + 1, toUs } }, key))), { recursive: true, force: true });
   }
   // A new desk on the same runtime (a restart): exact reopen with its own checkpoint.
-  desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none' }); d = deskWith(desk);
+  await stopDesk(desk);
+  desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none' }); d = await deskWith(desk);
   probe.phase('reopen exact'); t = performance.now();
   const re = await desk.reopenSaved(B.group);
   const reMs = ms(t), rr = desk.replays.get(re.group), reKind = rr.lastOpen?.kind;
@@ -137,7 +151,8 @@ try {
     row('cold reopen (state)', BUDGET.cold, { ms: cMs, served: rrc.lastOpen?.kind ?? null }, ['reopen-replay'], { checkpoint: rc.checkpoint, rebuild: rrc.lastRebuild ?? null });
     row('cold reopen (delivered)', 90000, { ms: cDelivered, served: rrc.lastOpen?.kind ?? null }, ['reopen-replay']);
   }
-} finally {
+} catch (e) { if (e !== 'only seeks') throw e; } finally {
+  await stopDesk(desk).catch(() => {});
   probe.stop(); clearInterval(mem); gc.disconnect(); d.stop();
   for (const r of desk.replays.values()) r.session.close();
   for (const tm of desk.timers || []) clearInterval(tm);
@@ -145,6 +160,7 @@ try {
   rows.push({ name: 'hub event loop: no stall > 1 s', budgetMs: BUDGET.stall, ms: Math.round(probe.max), phase: probe.maxPhase, pass: !stalls.length, over: stalls });
   rows.push({ name: 'post-GC heap ≤ 2 GB', budget: BUDGET.heap, bytes: postGcPeak, afterFullGc: postMajorPeak, pass: postGcPeak <= BUDGET.heap }, { name: 'RSS ≤ 3 GB', budget: BUDGET.rss, bytes: rssPeak, pass: rssPeak <= BUDGET.rss });
   log('memory by phase (MB: heap after any GC / after full GC / RSS):', Object.entries(byPhase).map(([k, v]) => k + ' ' + [v.postGc, v.postMajor, v.rss].map(x => Math.round(x / 1048576)).join('/')).join(' · '));
+  log('GC pause by phase (ms, all / mark-compact):', Object.entries(byPhase).map(([k, v]) => k + ' ' + Math.round(v.gcMs) + '/' + Math.round(v.majorGcMs)).join(' · '));
   log('longest stall', Math.round(probe.max), 'ms during', probe.maxPhase, '· stalls > 1 s:', stalls.length);
   log('stalls ≥ 100 ms by phase:', JSON.stringify(Object.fromEntries(Object.entries(probe.byPhase).map(([k, v]) => [k, Math.round(v)]))));
   log('heap peak', Math.round(heapPeak / 1048576), 'MB · post-GC heap peak', Math.round(postGcPeak / 1048576), 'MB (after full GCs', Math.round(postMajorPeak / 1048576), 'MB) · RSS peak', Math.round(rssPeak / 1048576), 'MB · total', Math.round((performance.now() - startAll) / 1000), 's');

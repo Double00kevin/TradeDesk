@@ -72,6 +72,44 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | `BUD-REOPEN-EXACT` | budgets.mjs | exact reopen with its checkpoint (after a desk restart) ≤ 10 s |
 | `BUD-REOPEN-COLD` | budgets.mjs | cold reopen (no checkpoint, no keyframe; after a desk restart) ≤ 60 s to state, ≤ 90 s delivered |
 | `END-RUN` | endurance.mjs | 6.5 h RTH run on the 12/6/3 workload: every budget above sampled each minute; memory growth hour 1 → end (hub post-GC ≤ 10 % or ≤ 200 MB; browser ≤ 15 %) |
+| `PL-REPLAY-CONTROLS` | platform.mjs | Replay panel (its own controls): open the 12 instruments for the day, Go to the target, +10 s, Next 5-min bar, speed 10×, play, pause — the primary's tape equals the recording at every resulting clock; speed reported as replay ÷ wall seconds (≤ 10) |
+| `PL-REPLAY-SYNC` | platform.mjs | after play / pause every replay market is at the one clock and each tape equals the recording there; an Unlinked chart from a Replay row is panned / zoomed without moving the clock or any linked panel |
+| `PL-SEEK-SUPERSEDE` | platform.mjs | Go to a time two hours into the day, then at once Go to the target: the clock ends exactly at the newer target and the tape equals the recording there |
+| `PL-PATTERN-RULE` | platform.mjs | Pattern Builder editor (its selects / inputs): AND[ close > SMA(close, 20), OR[ volume > V, trades > T ] ] (V, T = 40th percentile of the day's 5-min bars), saved: the saved rule tree equals what was built, no validation problems |
+| `PL-PATTERN-STATS` | platform.mjs | Run on 5-min bars (long, exit after 3, every bar, session tape) and Export report (JSON): every hit (bar time, ticks), count, total, win rate, complete bars and exit-pending = the harness's own evaluation of the rule on the recording's bars (last bar forming); hit markers on a chart = hit count |
+| `PL-PATTERN-COSTS` | platform.mjs | the same run with costs qty 2, fee 2.10 / side, slippage 1 tick, touch, delay 0: each hit's costed status, filled quantity, net ticks, fees and value, and the totals = docs/BACKTEST.md's simulated order re-derived on the recording's bars (volume at the order price from the footprint) |
+| `PL-JOURNAL-IMPORT` | platform.mjs | Journal (only when empty before the run): harness CSV (worked example A + one NQZ6 round trip) imported twice with the R|Trader Pro preset through the file input and preview: 6 fills / 0 problems, then 0 new / 6 already there |
+| `PL-JOURNAL-REVIEW` | platform.mjs | Review dialog: tags, note and a PNG screenshot saved on the NQZ6 trade; its Replay opens the Rithmic recording of NQZ6 from entry − 2 min to exit + 2 min |
+| `PL-JOURNAL-LEDGER` | platform.mjs | ESZ6 only: FIFO and average cost — realized 200.00, day nets 989.50 / −802.10 vs 789.50 / −602.10, day drawdown 802.10 vs 602.10, round trip net 187.40 (docs/JOURNAL.md worked example A, hand-derived) |
+| `PL-JOURNAL-HYPO` | platform.mjs | Hypothetical ▾ → New reward/risk scenario 6500 / 6490 / 6530, fee 2.10: R:R 3.00, net R:R 2.97, risk 504.20, reward 1,495.80, break-even 25.2 % (docs/JOURNAL.md#scenario); saved hypothetical, fills unchanged; the PL-PATTERN-STATS report imported as a hypothetical backtest book |
+| `PL-JOURNAL-EXPORT` | platform.mjs | Export ▾ Trades (CSV) / Everything (JSON): 2 trades, nets 187.40 and 198.00, tags; Delete review with a wrong word keeps it, with DELETE removes it; Delete everything empties the journal |
+| `PL-PICKER` | platform.mjs | Instrument picker (offline source): 'NQ' is classified as a product and Select refuses it (chart unchanged); 'NQZ6' resolves exactly; Contracts… NQ lists NQZ6 with last trade 2026-12-18 (third Friday, harness rule) |
+| `PL-REGISTRY` | platform.mjs | Picker ⓘ details of ZNZ6, 6JZ6, ESZ6: tick, tick value, point value and currency = CME Group specifications held by the harness (ZN 1/64 = $15.625, 6J 0.0000005 = $6.25, ES 0.25 = $12.50); ZN notation 32nds |
+| `PL-OVERLAY` | platform.mjs | Chart → Overlay symbol… (picker) on the primary 5-min chart, % change: anchor bar, factor (chart close ÷ overlay price at the anchor) and the latest % changes = the harness's own bars and prints (DEFINITIONS H6) |
+| `PL-SESSIONS` | platform.mjs | Sessions panel on the replay at the target: trade date, session 17:00 CT → 16:00 CT, RTH 08:30–15:00 CT, clock, and the CME Globex preset segments (Asia / London / US regular / Post) = the harness's weekday table |
+| `PL-MARKET-STATE` | platform.mjs | market state at the replay clock in the Sessions panel, Session stats and the status-bar chip = the harness's CME equity schedule (open · regular in RTH) |
+| `PL-ROLLS` | platform.mjs | Sessions panel roll calendar for the primary (default 8 calendar days, then '5 business days'): expiry (third Friday) and roll date → next contract for three quarters = the harness's rule |
+| `PL-WORKSPACE` | platform.mjs | chart + DOM (popped out) + tape: Window → Save workspace as…, pop-out closed, page reloaded, Window → Open workspace…: same panel ids / kinds / markets, pop-out reopened, dragged sizes restored, chart draws, file version 3 (the named file is removed at restore) |
+| `PL-PANES` | platform.mjs | drag the session profile column's left edge 40 px and the CVD pane's top edge 50 px (found by their resize cursor): width +40 px (40–400) and height +50 px ÷ chart height (5–60 %) in the chart's saved settings |
+| `PL-CONFIG-OBJECTS` | platform.mjs | Save as chart template… → { format tradedesk.templates, version, items } without drawings; Load chart template → Merge onto a new chart adds its column / pane; a theme saved by name is active after reload; the named workspace reads back as version 3 |
+| `PL-PRESETS` | platform.mjs | preset slots P1–P7 (built-in option presets) each on a fresh chart: on changes its part, off restores the chart's settings (compared by meaning); a template slot in toggle mode applies and restores |
+| `PL-THEME` | platform.mjs | Options → Skin / theme → High Contrast → Set as default: main window and a popped-out DOM carry High Contrast (--chartBg #000000, --text #ffffff, --panelBg #000000) and the chart canvas background is #000000 |
+| `PL-EXPORT` | platform.mjs | Chart → Export → Visible bars as CSV: every tick-tape bar's OHLC, volume, buy, sell, no side and trades = the harness's 5-min bars; Save image (PNG) width = chart canvas; Copy image puts a PNG on the clipboard |
+| `PL-TOOL` | platform.mjs | Options → Manage runtime tools… installs the harness's probe tool (API 2, quote channel, trusted); a Runtime tool panel runs it on the primary (quote last = the recording's last print); Remove → the panel says not installed (stored versions deleted at restore) |
+| `PL-KEYS` | platform.mjs | Ctrl+F6, Ctrl+F6, Ctrl+Shift+F6 move the active panel along the workspace order (wrapping); store versions, tapes and every panel's market unchanged |
+| `PL-PRECISION` | platform.mjs | treasury and currency futures of the replay: Session stats Last and every DOM price cell = the price written by the harness's rule (ZN 112'16.5 32nds; 6J 7 decimals); tick / point value = CME specs |
+| `PL-A11Y` | platform.mjs | each Session stats panel's accessible name = title — KEY, replay <group>, data ready |
+| `PL-SCANNER` | platform.mjs | Scanner, List… = the replay's 12 instruments, sorted by Volume (▼): every volume and the order = session volumes re-derived from the recording |
+| `PL-CORRELATION` | platform.mjs | Correlation panel (30 min, 1 min, log, forward-fill) fed by the Scanner's ⇄: ρ (2 decimals) and n of primary × NQ = the harness's sampling and Pearson on the recording (docs/SCANNER.md#correlation) |
+| `PL-DIAGNOSTICS` | platform.mjs | Diagnostics panel: a row for every panel (by id), workspace file version 3, server link connected, every source; Copy report (clipboard JSON) lists the same panels |
+| `PL-COVERAGE` | platform.mjs | Replay panel coverage notes for every instrument of the day (UTC): recording start / end, stretches ≥ 2 min without a message, hours not recorded, damaged segments, GAP count = the harness's own reading of the files |
+| `PL-DAY-COVERAGE` | platform.mjs | a replay of the primary for the target's whole session (17:00 CT → 16:00 CT): its notes equal the files, and the files cover the session (start ≤ 1 min after the open, end ≤ 5 min before the close, no stretch ≥ 2 min, no hour, damage) |
+| `PLL-WATCHLIST` | platform-live.mjs | Watchlist (live): each row's Last and Volume = today's recording at the moment read (± 3 s receive time); equity futures: days to expiry and the ≤ 8-day roll warning = the harness's third-Friday rule |
+| `PLL-SCANNER` | platform-live.mjs | Scanner (desk markets, live) sorted by Volume ▼: order descending, volumes = recording (± 3 s), contract title names the expiry, Data codes present |
+| `PLL-SEARCH` | platform-live.mjs | picker on the live source, Contracts… NQ → Listed contracts: NQZ6 with expiry 2026-12-18 (read-only reference lookup) |
+| `PLL-CAPS` | platform-live.mjs | instrument details from the Scanner for each live source: capability header names the source; every desk feature not enabled gives its reason |
+| `PLL-ADD` | platform-live.mjs | a non-ES/NQ product (default COMEX:HGZ6) chosen in a chart's picker and opened in a DOM: data arrives, DOM draws; removed from the watch list at restore |
+| `PLL-MARKET-STATE` | platform-live.mjs | status-bar chips of live CME equity-index markets = the harness's weekday schedule at this moment |
 | `END-LOSS` | endurance.mjs | zero recorder write failures (dropped durable trades) and zero heartbeat-lost bridge exits over the run |
 | `FL-TAPE-RAW` | run.mjs --suite flow | Time & Sales set to raw prints and a minimum size in its settings dialog: the rows drawn (time, price, size, side) = the newest recorded prints of at least that size |
 | `FL-TAPE-DETAIL` | run.mjs --suite flow | Time & Sales: a click on the newest row opens its detail line, which names the print's aggressor and passive order ids as recorded |
@@ -97,6 +135,129 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | `FL-SIG-SEEK` | run.mjs --suite flow | Replay sought back 10 min and forward again: no signal later than the clock; the signals held then = those known by then; MBO panel cumulative iceberg / stop = Σ side × size known by then; restored at the target |
 | `FL-DEEPDELTA` | run.mjs --suite flow | DOM Deep Delta strip from its dialog (60 s bars, ranges [1,5), [5,20), [20,∞), all sizes): newest bar delta, shadow high / low and no-side volume per range = recorded prints |
 | `FL-LIQFLOW` | run.mjs --suite flow | Liquidity added − removed pane from the Heatmap menu: per bar added, removed, removed by executions = independent steps between the 2 s heat samples (10 ticks from the previous best bid / ask; removals linked to prints at that price and side) |
+| `RP-CLOCK` | run.mjs | every replay market in the browser is at the seek target (store replay position clock = target) |
+| `RP-TAPE` | run.mjs | each instrument's browser tape (all rows: time, price, size, side) = the tape re-derived from the recording files (order-independent digest, counts, volume, buy, sell) |
+| `RP-SESSION` | run.mjs | session volume, buy, sell, trades, open, high, low, last per instrument = independent session totals (session from the 17:00 CT open) |
+| `CH-TIMEBARS` | run.mjs | 5-minute bars: last bar start and the statistics grid (volume, delta, trades, orders, buy, sell, no-side, delta high / low) of the visible tape bars = independent bars |
+| `CH-TICKBARS` | run.mjs | trade-count bars (500 T): volume and trades of the visible tape bars = independent bars (no trade split) |
+| `CH-VOLBARS` | run.mjs | volume bars (1,000 V): volume and trades of the visible tape bars = independent bars (crossing trade kept whole) |
+| `CH-PROFILE` | run.mjs | session volume profile column: total, POC, VAH, VAL (70 %, pairs rule, lower-price POC tie) = independent profile |
+| `CH-CVD` | run.mjs | CVD lower pane: value at the newest bar = session buy − sell |
+| `CH-FOOTPRINT` | run.mjs | footprint cells (sell / buy / no side per price) of every visible tape bar = independent cells |
+| `CH-TPO` | run.mjs | TPO column (30 min, ETH): periods, prices, TPO count, value area = independent observed-price TPO profile |
+| `DOM-BBO` | run.mjs | DOM draws the best bid / ask = the last recorded best bid / offer at the target |
+| `DOM-VWAP` | run.mjs | DOM session VWAP (when drawn) = Σ price·size ÷ Σ size of the session |
+| `TAPE-NEWEST` | run.mjs | Time & Sales drew the newest tape row; last price = the last recorded print |
+| `WS-POPOUT` | run.mjs | three panels popped out keep drawing in their own windows; returned to the main window they draw again |
+| `HARNESS-RESTORE` | run.mjs | after the run the desk's watch list and saved replays equal those before it (harness integrity, not a PROJECT row) |
+| `A11Y-NAMES` | run.mjs | chart / DOM / Time & Sales regions are named "<symbol> · <what> — <KEY>, replay <group>, data ready"; the plot's name gives bar type, style and bar count; the keyboard bar cursor (Shift+End, Shift+←) reads the newest bars' OHLC, volume and delta = independent 5 m bars |
+| `CH-LIBPIN` | run.mjs | chart library pinned at lightweight-charts 5.2.0 in package.json and package-lock (no automatic version change; F03 stays a recorded decision) |
+| `CH-RANGE` | run.mjs | 8R range bars (Bar type menu, Fit all, Export → Visible bars as CSV): start, OHLC, volume, trades of every exported bar = independent range bars |
+| `CH-RENKO` | run.mjs | 4Rk Renko bricks (CSV): brick open / close levels, volume, trades (empty bricks: no prices, 0 volume) = independent bricks; the forming brick's close is its open (docs/CHART.md#bars) |
+| `CH-VOLBAR` | run.mjs | 8/4VB vol bars (CSV): start, OHLC, volume, trades = independent target / reversal bars |
+| `CH-PNF` | run.mjs | 4x3PF point-and-figure columns (CSV): start, box-edge OHLC, volume, trades = independent columns |
+| `CH-PRECISION` | run.mjs | History → Tick data only: no shaded history band, every exported bar from the tape = independent 5 m bars; tape bars identical in minute mode; minute history (when present) inside the band |
+| `CH-SERIES` | run.mjs | Chart style line / candles / bars / body / hidden, colour by delta, width by volume: statistics grid, CVD pane and readout identical in every mode; each mode draws a different image |
+| `CH-MARKERS` | run.mjs | paused replay: readout bar state and countdown = bar end − replay clock, unchanged 3 s later; price line = last print; prev-close readout (tape-only: "not loaded") |
+| `CH-HOVER` | run.mjs | the 11:55 bar (3 min before the target) through the keyboard bar cursor and the pointer: OHLC, volume, buy / sell / no side, delta, trades, orders, duration, as-of, largest print, session VWAP = independent; tooltip text matches |
+| `DRAW-TYPES` | run.mjs | each of the 14 drawing tools placed with the pointer: anchors on bar starts and whole ticks; Fibonacci / projection / fan / channel levels from the anchors; Ctrl+Z / Ctrl+Y exact; ↑ / Shift+↑ / → nudges; delete all and undo |
+| `DRAW-BOX` | run.mjs | volume-profile box over 11:00–11:50 (58 → 8 min before the target): total, POC and every row = the recording's trades in the box |
+| `DRAW-STYLE` | run.mjs | drawing dialog: colour / width saved as a named style, applied to another drawing (values copied); the style deleted again |
+| `DRAW-COPY` | run.mjs | 3 drawings copied ESZ6 → ESZ6 (identical, new ids); to another instrument: the keep-prices question (declined: nothing; accepted: same prices); export file (format, version, prices) and import (replace) identical |
+| `DRAW-RR` | run.mjs | reward / risk drawing: side, risk / reward ticks, ratio, which of target / stop traded first and when = the recording's prints after the entry bar |
+| `CH-CROSSHAIR` | run.mjs | link group (link chip): hovering one ESZ6 chart draws the linked time and price on the other ESZ6 chart, time only on another instrument; the group Inspector follows the hovered bar; Alt-drag zoom fills the plot with the box's bars and prices |
+| `CH-HTF` | run.mjs | HTF 30 m vertical, newest 3, prior extended (Studies dialog): settings saved; the HTF candle of hovered bars = independent 30 m bars |
+| `STUDY-INSTANCES` | run.mjs | two VWAP instances (menu) renamed, one hidden, reordered, a moving average moved to a lower pane (Studies dialog): saved as set, both = session VWAP, in the workspace file, one off leaves the other unchanged |
+| `STUDY-INPUTS` | run.mjs | moving average of volume (lower pane) and of the session VWAP study's output = independent SMA of those inputs |
+| `STUDY-REGISTER` | run.mjs | SMA 20, RSI 14, Bollinger 20/2, Donchian 20, Williams %R 14, Momentum 10, ROC 10: newest values = independent formulas (docs/STUDIES.md, TA-Lib definitions) |
+| `STUDY-VWAP` | run.mjs | session VWAP (menu) and anchored VWAP from 09:00 (toolbar tool, click the bar): value and ±1σ at the 11:55 bar = Σp·v ÷ Σv and the volume-weighted σ |
+| `STUDY-DEEPDELTA` | run.mjs | Deep Delta four size ranges, volume and aggregated-order units: newest bar per range (delta, unknown) = the bar's prints filtered by size |
+| `STUDY-CONTEXT` | run.mjs | Swing Point 3/3 confirmed high / low, Speed of Tape 60 s prints / contracts per second at the newest bars = independent; Gap Detector unknown without a prior session |
+| `STUDY-OWN` | run.mjs | TD Effort (effort, z, direction), TD Pace & Pressure (r, P at the bar's last evaluated second) and TD ORP opening range at the newest bars = DEFINITIONS F08.06 / F08.07 from the prints |
+| `FP-GROUP` | run.mjs | footprint 4-tick rows with size filter ≥ 10 (prints, then aggressive orders; chart Settings): every visible bar's cells and shown / total disclosure = raw prints; unfiltered rows conserve volume |
+| `FP-IMBALANCE` | run.mjs | imbalances ratio 3, minimum 5, diagonal, stacked 3 over 11:00–11:50: buy / sell rows and stacked runs per bar = independent rule |
+| `PROF-KINDS` | run.mjs | VP-LAY composite (fixed column) and visible-range profile: POC, VAH, VAL (and total) = the recording's trades |
+| `PROF-LEVELS` | run.mjs | Profile levels developing POC / VAH / VAL at 10:00 (118 min before the target) and at the newest bar = the session's trades so far |
+| `TPO-IB` | run.mjs | RTH TPO (30 min) with its IB (2 periods) and the Initial Balance study (RTH 60): TPO prices, count, periods, VA (POC when untied), IB high / low = the recording |
+| `STATS-COT` | run.mjs | statistics grid COT H / L and COT % H / L, from the first and from the last print at the extreme: every visible bar = raw prints |
+| `RESET-SEGMENTS` | run.mjs | Session reset RTH split and custom 09:00–11:00: the grid's session volume / delta restart at each segment = bars summed by segment |
+| `ALERT-DRAWING` | run.mjs | horizontal line → Alert… (crosses, re-arm 0, once, replay opt-in), replay played at 60×: fires once, at the first crossing print (time, price) of the recording, REPLAY-marked, with its toast |
+| `CHARTS-RESTORE` | run.mjs | after the chart suite: none of its panels, alert rules or styles left; the replay back at the target (harness integrity, not a PROJECT row) |
+| `BUD-FRAME` | budgets.mjs | frame time per visible window p95 ≤ 16.7 ms, p99 ≤ 33 ms; long tasks > 200 ms ≤ 1 per 10 min (12/6/3 workload) |
+| `BUD-INPUT` | budgets.mjs | input latency (key / pointer → next painted frame, Event Timing API) p95 ≤ 50 ms, p99 ≤ 100 ms |
+| `BUD-DATALAT` | budgets.mjs | live data latency (print receive time → a completed panel draw holding it) p95 ≤ 250 ms, p99 ≤ 500 ms |
+| `BUD-BHEAP` | budgets.mjs | browser JS heap: main window ≤ 1 GB, each child ≤ 512 MB |
+| `BUD-HUB` | budgets.mjs | hub post-GC heap ≤ 2.0 GB, RSS ≤ 3 GB; no event-loop stall > 1 s |
+| `BUD-SEEK-COLD` | budgets.mjs | cold first seek, full day: ≤ 60 s to state, ≤ 90 s with browser delivery |
+| `BUD-SEEK-CKPT` | budgets.mjs | seek in a range already replayed ≤ 15 s |
+| `BUD-SEEK-KF` | budgets.mjs | keyframe seek ≤ 2 s |
+| `BUD-SEEK-FWD` | budgets.mjs | forward seek with delivery to the 12/6/3 workload (warmed) ≤ 20 s |
+| `BUD-REOPEN-EXACT` | budgets.mjs | exact reopen with its checkpoint (after a desk restart) ≤ 10 s |
+| `BUD-REOPEN-COLD` | budgets.mjs | cold reopen (no checkpoint, no keyframe; after a desk restart) ≤ 60 s to state, ≤ 90 s delivered |
+| `END-RUN` | endurance.mjs | 6.5 h RTH run on the 12/6/3 workload: every budget above sampled each minute; memory growth hour 1 → end (hub post-GC ≤ 10 % or ≤ 200 MB; browser ≤ 15 %) |
+| `PL-REPLAY-CONTROLS` | run.mjs --suite platform | Replay panel (its own controls): open the 12 instruments for the day, Go to the target, +10 s, Next 5-min bar, speed 10×, play, pause — the primary's tape equals the recording at every resulting clock; speed reported as replay ÷ wall seconds (≤ 10) |
+| `PL-REPLAY-SYNC` | run.mjs --suite platform | after play / pause every replay market is at the one clock and each tape equals the recording there; an Unlinked chart from a Replay row is panned / zoomed without moving the clock or any linked panel |
+| `PL-SEEK-SUPERSEDE` | run.mjs --suite platform | Go to a time two hours into the day, then at once Go to the target: the clock ends exactly at the newer target and the tape equals the recording there |
+| `PL-PATTERN-RULE` | run.mjs --suite platform | Pattern Builder editor (its selects / inputs): AND[ close > SMA(close, 20), OR[ volume > V, trades > T ] ] (V, T = 40th percentile of the day's 5-min bars), saved: the saved rule tree equals what was built, no validation problems |
+| `PL-PATTERN-STATS` | run.mjs --suite platform | Run on 5-min bars (long, exit after 3, every bar, session tape) and Export report (JSON): every hit (bar time, ticks), count, total, win rate, complete bars and exit-pending = the harness's own evaluation of the rule on the recording's bars (last bar forming); hit markers on a chart = hit count |
+| `PL-PATTERN-COSTS` | run.mjs --suite platform | the same run with costs qty 2, fee 2.10 / side, slippage 1 tick, touch, delay 0: each hit's costed status, filled quantity, net ticks, fees and value, and the totals = docs/BACKTEST.md's simulated order re-derived on the recording's bars (volume at the order price from the footprint) |
+| `PL-JOURNAL-IMPORT` | run.mjs --suite platform | Journal (only when empty before the run): harness CSV (worked example A + one NQZ6 round trip) imported twice with the R|Trader Pro preset through the file input and preview: 6 fills / 0 problems, then 0 new / 6 already there |
+| `PL-JOURNAL-REVIEW` | run.mjs --suite platform | Review dialog: tags, note and a PNG screenshot saved on the NQZ6 trade; its Replay opens the Rithmic recording of NQZ6 from entry − 2 min to exit + 2 min |
+| `PL-JOURNAL-LEDGER` | run.mjs --suite platform | ESZ6 only: FIFO and average cost — realized 200.00, day nets 989.50 / −802.10 vs 789.50 / −602.10, day drawdown 802.10 vs 602.10, round trip net 187.40 (docs/JOURNAL.md worked example A, hand-derived) |
+| `PL-JOURNAL-HYPO` | run.mjs --suite platform | Hypothetical ▾ → New reward/risk scenario 6500 / 6490 / 6530, fee 2.10: R:R 3.00, net R:R 2.97, risk 504.20, reward 1,495.80, break-even 25.2 % (docs/JOURNAL.md#scenario); saved hypothetical, fills unchanged; the PL-PATTERN-STATS report imported as a hypothetical backtest book |
+| `PL-JOURNAL-EXPORT` | run.mjs --suite platform | Export ▾ Trades (CSV) / Everything (JSON): 2 trades, nets 187.40 and 198.00, tags; Delete review with a wrong word keeps it, with DELETE removes it; Delete everything empties the journal |
+| `PL-PICKER` | run.mjs --suite platform | Instrument picker (offline source): 'NQ' is classified as a product and Select refuses it (chart unchanged); 'NQZ6' resolves exactly; Contracts… NQ lists NQZ6 with last trade 2026-12-18 (third Friday, harness rule) |
+| `PL-REGISTRY` | run.mjs --suite platform | Picker ⓘ details of ZNZ6, 6JZ6, ESZ6: tick, tick value, point value and currency = CME Group specifications held by the harness (ZN 1/64 = $15.625, 6J 0.0000005 = $6.25, ES 0.25 = $12.50); ZN notation 32nds |
+| `PL-OVERLAY` | run.mjs --suite platform | Chart → Overlay symbol… (picker) on the primary 5-min chart, % change: anchor bar, factor (chart close ÷ overlay price at the anchor) and the latest % changes = the harness's own bars and prints (DEFINITIONS H6) |
+| `PL-SESSIONS` | run.mjs --suite platform | Sessions panel on the replay at the target: trade date, session 17:00 CT → 16:00 CT, RTH 08:30–15:00 CT, clock, and the CME Globex preset segments (Asia / London / US regular / Post) = the harness's weekday table |
+| `PL-MARKET-STATE` | run.mjs --suite platform | market state at the replay clock in the Sessions panel, Session stats and the status-bar chip = the harness's CME equity schedule (open · regular in RTH) |
+| `PL-ROLLS` | run.mjs --suite platform | Sessions panel roll calendar for the primary (default 8 calendar days, then '5 business days'): expiry (third Friday) and roll date → next contract for three quarters = the harness's rule |
+| `PL-WORKSPACE` | run.mjs --suite platform | chart + DOM (popped out) + tape: Window → Save workspace as…, pop-out closed, page reloaded, Window → Open workspace…: same panel ids / kinds / markets, pop-out reopened, dragged sizes restored, chart draws, file version 3 (the named file is removed at restore) |
+| `PL-PANES` | run.mjs --suite platform | drag the session profile column's left edge 40 px and the CVD pane's top edge 50 px (found by their resize cursor): width +40 px (40–400) and height +50 px ÷ chart height (5–60 %) in the chart's saved settings |
+| `PL-CONFIG-OBJECTS` | run.mjs --suite platform | Save as chart template… → { format tradedesk.templates, version, items } without drawings; Load chart template → Merge onto a new chart adds its column / pane; a theme saved by name is active after reload; the named workspace reads back as version 3 |
+| `PL-PRESETS` | run.mjs --suite platform | preset slots P1–P7 (built-in option presets) each on a fresh chart: on changes its part, off restores the chart's settings (compared by meaning); a template slot in toggle mode applies and restores |
+| `PL-THEME` | run.mjs --suite platform | Options → Skin / theme → High Contrast → Set as default: main window and a popped-out DOM carry High Contrast (--chartBg #000000, --text #ffffff, --panelBg #000000) and the chart canvas background is #000000 |
+| `PL-EXPORT` | run.mjs --suite platform | Chart → Export → Visible bars as CSV: every tick-tape bar's OHLC, volume, buy, sell, no side and trades = the harness's 5-min bars; Save image (PNG) width = chart canvas; Copy image puts a PNG on the clipboard |
+| `PL-TOOL` | run.mjs --suite platform | Options → Manage runtime tools… installs the harness's probe tool (API 2, quote channel, trusted); a Runtime tool panel runs it on the primary (quote last = the recording's last print); Remove → the panel says not installed (stored versions deleted at restore) |
+| `PL-KEYS` | run.mjs --suite platform | Ctrl+F6, Ctrl+F6, Ctrl+Shift+F6 move the active panel along the workspace order (wrapping); store versions, tapes and every panel's market unchanged |
+| `PL-PRECISION` | run.mjs --suite platform | treasury and currency futures of the replay: Session stats Last and every DOM price cell = the price written by the harness's rule (ZN 112'16.5 32nds; 6J 7 decimals); tick / point value = CME specs |
+| `PL-A11Y` | run.mjs --suite platform | each Session stats panel's accessible name = title — KEY, replay <group>, data ready |
+| `PL-SCANNER` | run.mjs --suite platform | Scanner, List… = the replay's 12 instruments, sorted by Volume (▼): every volume and the order = session volumes re-derived from the recording |
+| `PL-CORRELATION` | run.mjs --suite platform | Correlation panel (30 min, 1 min, log, forward-fill) fed by the Scanner's ⇄: ρ (2 decimals) and n of primary × NQ = the harness's sampling and Pearson on the recording (docs/SCANNER.md#correlation) |
+| `PL-DIAGNOSTICS` | run.mjs --suite platform | Diagnostics panel: a row for every panel (by id), workspace file version 3, server link connected, every source; Copy report (clipboard JSON) lists the same panels |
+| `PL-COVERAGE` | run.mjs --suite platform | Replay panel coverage notes for every instrument of the day (UTC): recording start / end, stretches ≥ 2 min without a message, hours not recorded, damaged segments, GAP count = the harness's own reading of the files |
+| `PL-DAY-COVERAGE` | run.mjs --suite platform | a replay of the primary for the target's whole session (17:00 CT → 16:00 CT): its notes equal the files, and the files cover the session (start ≤ 1 min after the open, end ≤ 5 min before the close, no stretch ≥ 2 min, no hour, damage) |
+| `PLL-WATCHLIST` | run.mjs --suite platform-live | Watchlist (live): each row's Last and Volume = today's recording at the moment read (± 3 s receive time); equity futures: days to expiry and the ≤ 8-day roll warning = the harness's third-Friday rule |
+| `PLL-SCANNER` | run.mjs --suite platform-live | Scanner (desk markets, live) sorted by Volume ▼: order descending, volumes = recording (± 3 s), contract title names the expiry, Data codes present |
+| `PLL-SEARCH` | run.mjs --suite platform-live | picker on the live source, Contracts… NQ → Listed contracts: NQZ6 with expiry 2026-12-18 (read-only reference lookup) |
+| `PLL-CAPS` | run.mjs --suite platform-live | instrument details from the Scanner for each live source: capability header names the source; every desk feature not enabled gives its reason |
+| `PLL-ADD` | run.mjs --suite platform-live | a non-ES/NQ product (default COMEX:HGZ6) chosen in a chart's picker and opened in a DOM: data arrives, DOM draws; removed from the watch list at restore |
+| `PLL-MARKET-STATE` | run.mjs --suite platform-live | status-bar chips of live CME equity-index markets = the harness's weekday schedule at this moment |
+| `END-LOSS` | endurance.mjs | zero recorder write failures (dropped durable trades) and zero heartbeat-lost bridge exits over the run |
+| `FL-TAPE-RAW` | run.mjs | Time & Sales set to raw prints and a minimum size in its settings dialog: the rows drawn (time, price, size, side) = the newest recorded prints of at least that size |
+| `FL-TAPE-DETAIL` | run.mjs | Time & Sales: a click on the newest row opens its detail line, which names the print's aggressor and passive order ids as recorded |
+| `FL-TAPE-SCROLL` | run.mjs | Time & Sales ↓ key with the size filter on: view pauses and scrolls back 3 rows per press through the filtered rows = the filtered recorded prints after the skipped rows; End catches up |
+| `FL-TAPE-SPEED` | run.mjs | Time & Sales header instant speed (prints, then contracts chosen in the dialog) = recorded prints / contracts placed in the last 1 s before the newest print |
+| `FL-BUBBLES-MANUAL` | run.mjs | Chart big-trade bubbles set in their dialog to one per print, volume, manual minimum: bubbles drawn = recorded prints at or above it from the first visible minute |
+| `FL-BUBBLES-AUTO` | run.mjs | Same with the automatic threshold (99.5th nearest-rank pct of the trailing 30 min, same session, floor 10, 100 groups minimum): bubbles drawn = independent count |
+| `FL-DOM-SPREAD` | run.mjs | DOM spread (ticks, state) and the BBO it is taken from = the recorded best bid / offer at the target |
+| `FL-DOM-MBP` | run.mjs | DOM book source switched with B to MBP only: every visible bid / ask cell = the market-by-price book rebuilt from QI / Q lines (beyond its range: not covered) |
+| `FL-DOM-MBO` | run.mjs | B again (MBO only): every visible bid / ask cell = the market-by-order level totals rebuilt from D lines |
+| `FL-DOM-MINORDER` | run.mjs | Book dialog minimum order size 5 (MBO): every visible bid / ask cell = Σ size of the recorded resting orders ≥ 5 at that price |
+| `FL-DOM-COLUMNS` | run.mjs | DOM column moved (header menu), width changed and a column hidden (Columns dialog); after save and a page reload the DOM draws the same columns and widths |
+| `FL-DOM-PROFILES` | run.mjs | Two DOM profiles (session; since reset) from the Profiles dialog; the reset profile reset from its header menu: it shows nothing, the session one = the independent session volume per price |
+| `FL-DOM-CONTEXT` | run.mjs | DOM context line: last, open (provider OP of the session, else first trade), prior close (dated settlement, else previous-session trade), session volume and trades = the recording |
+| `FL-DOM-RECENTER` | run.mjs | Wheel on the ladder turns follow off and scrolls; C recentres: follow on, last price row inside the middle half |
+| `FL-HEAT-BAND` | run.mjs | Heatmap chart: the newest heat column (time on the 250 ms grid) holds, at every MBP level within ±10 ticks of the best prices, the size of the MBP book rebuilt at that time |
+| `FL-HEAT-SETTINGS` | run.mjs | Heatmap settings dialog: palette, size filter ≥ 50, depth 20 ticks, 2 ticks per row: legend states each, heat still drawn |
+| `FL-HEAT-SPREAD` | run.mjs | Bid/ask spread and book speed panes added from the menu, TD Regime strip shown: newest heat column spread = recorded best ask − best bid at its time; panes drawn |
+| `FL-HEAT-CLOCK` | run.mjs | Heatmaps of two instruments after the seek: both stores at the seek target and their newest heat column at the last 250 ms grid time ≤ the target |
+| `FL-SIG-SWEEPS` | run.mjs | The hub's sweep / stop-run signals (time, side, from, to, levels, size, prints, stop run) = sweeps re-derived from the live prints (aggressor id else time + side, ≥ 3 prices; stop run beyond the session extreme) |
+| `FL-SIG-ABSORPTION` | run.mjs | The hub's absorption signals (time, price, absorbing side, size, prints, threshold, broken) = flows re-derived from the live prints (one level within 10 s, not traded through; threshold max(25, 4 × p99 of closed aggressive orders)) |
+| `FL-SIG-ICEBERG` | run.mjs | Native icebergs filled beyond their displayed peak: size and shown peak = fills naming the order as passive and its largest displayed size in the D lines; MBO panel lists each with its model id / version |
+| `FL-SIG-SEEK` | run.mjs | Replay sought back 10 min and forward again: no signal later than the clock; the signals held then = those known by then; MBO panel cumulative iceberg / stop = Σ side × size known by then; restored at the target |
+| `FL-DEEPDELTA` | run.mjs | DOM Deep Delta strip from its dialog (60 s bars, ranges [1,5), [5,20), [20,∞), all sizes): newest bar delta, shadow high / low and no-side volume per range = recorded prints |
+| `FL-LIQFLOW` | run.mjs | Liquidity added − removed pane from the Heatmap menu: per bar added, removed, removed by executions = independent steps between the 2 s heat samples (10 ticks from the previous best bid / ask; removals linked to prints at that price and side) |
 
 ## Matrix
 
@@ -154,42 +315,42 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | F13.04 | TD Liquidity Scan | rec 2026-10-12 | — | Add TD Liquidity Scan at 11:58: value vs definition (no independent TD Liquidity Scan in the harness yet). | Matches the definition. |
 | F13.05 | Absorption, wall, regime studies | rec 2026-10-12 | `FL-SIG-ABSORPTION` | TD Wall on the DOM TD column at 11:58 vs DEFINITIONS (absorption itself is automated). | Matches the definitions. |
 | F13.06 | Model version, evidence, invalidation | rec 2026-10-12 | `FL-SIG-SEEK` `FL-SIG-ICEBERG` | Click a signal in the MBO panel: model id / version, evidence and invalidation lines shown. | No future signal after seek back. |
-| F14.01 | Chain / expiry / strike profiles | Schwab, live RTH | — | Gamma panel QQQ→NQ: OI / volume / gamma profiles per expiry. | Totals equal the captured chain. |
-| F14.02 | Option levels and gamma envelopes | Schwab, live RTH | — | Zero / Major / Minor gamma levels shown with expiry filter. | Levels from the captured chain. |
-| F14.03 | GEX profiles and heatmap | Schwab, live RTH | — | Net / split GEX and TD GEX Heatmap after two captures. | Profile equals the captured chain. |
-| F14.04 | TD Hedging Profile | Schwab, live RTH | — | Gamma panel Hedging view: class at spot and crossings. | Per docs/DEFINITIONS.md. |
-| F14.05 | Expected move | Schwab, live RTH | — | Daily / 30 min expected move band vs IV from the chain. | Band = spot × IV × √t. |
-| F14.07 | Option lower panes | Schwab, live RTH | — | Call/Put Volume and Summary panes on NQ chart. | Values from the captured chain. |
-| F14.13 | As-of options history, paired views | Schwab | — | Gamma panel as-of an earlier capture; paired QQQ / NQ view. | As-of uses only that capture. |
-| F15.01 | Replay dates, controls, reconstruction | rec 2026-10-12 | `RP-CLOCK` `RP-TAPE` `BUD-SEEK-COLD` | Replay panel: play 10×, pause, step, speed change. | State equals the recording at every position. |
-| F15.02 | Synchronized multi-symbol replay | rec 2026-10-12 | `RP-CLOCK` `BUD-SEEK-FWD` | Unlinked chart inspection while 12 instruments replay. | All windows on one clock. |
-| F15.03 | Pattern editor | rec 2026-10-12 | — | Build an AND / OR rule with a study and a constant; run on the replay. | Hits equal the rule on independent bars. |
-| F15.04 | Pattern markers, alerts, statistics | rec 2026-10-12 | — | Save the rule, run, markers and statistics; alert from the rule. | Statistics equal hits re-derived. |
-| F15.05 | Simulated report, comparison, journal handoff | rec 2026-10-12 | — | Costed report (fee, slippage) and export to journal. | Labelled hypothetical; numbers re-derived. |
-| F15.06 | Durable checkpoints, restart, bounded loading | rec 2026-10-12 | `BUD-SEEK-KF` `BUD-SEEK-CKPT` `BUD-REOPEN-EXACT` `BUD-REOPEN-COLD` `BUD-HUB` | Cancel a long seek with a newer one. | Seek budgets met; reopen exact. |
-| F16.01 | Journal import, preview, dedup | user CSV | — | Import Kevin's execution CSV twice: preview, second import adds 0. | Repeat import deduplicated. |
-| F16.02 | Trade review, tags, screenshots, replay links | user CSV, rec 2026-10-12 | — | Tag a trade, add a screenshot, open its replay link. | Link opens the replay at the trade. |
-| F16.03 | Results, commissions, FX, drawdown | user CSV | — | Ledger FIFO vs average; drawdown on the imported trades. | Totals equal hand sums. |
-| F16.04 | Hypothetical scenarios, backtest import | rec 2026-10-12 | — | What-if from a reward / risk drawing; import a Pattern Builder report. | Labelled hypothetical; separate book. |
-| F16.05 | Export, retention, privacy | user CSV | — | Export journal; delete with confirmation. | Export complete; deletion confirmed. |
-| F17.01 | Search / browse exact contracts | live RTH | — | Instrument picker: search "NQ", choose NQZ6; ambiguous text not auto-picked. | Exact venue / expiry shown. |
-| F17.02 | Registry fields | live RTH | — | Instrument info for ZN (fractional) and 6J: tick value / multiplier. | Equal the exchange specification. |
-| F17.03 | Capability matrix | live RTH, Schwab | — | Diagnostics / capability column for Rithmic and Schwab instruments. | Disabled features give reasons. |
-| F17.04 | No fixed instrument allowlist | live RTH | — | Add a non-ES/NQ product (e.g. HGZ6) to a chart and DOM. | Works without host changes. |
-| F17.05 | Compare / overlay scales | rec 2026-10-12, live RTH | — | Overlay NQ on ES in % and mapped scales. | Mapping stated; values correct. |
-| F18.01 | Calendars, trading dates, RTH / ETH / custom | rec 2026-10-12 | — | Sessions panel for 2026-10-12: segments and DST; RTH filter at 08:30. | Equal the checked-in calendar. |
-| F18.02 | Auction, halt / price-limit context | live RTH | — | Market-state chip shows open / pre-open / halted at the right times. | State equals the calendar. |
-| F18.03 | Rollover vs continuous series | live RTH | — | Continuous ES chart: roll marks at the roll dates; adjusted vs unadjusted. | Roll per the roll calendar. |
-| F18.04 | Corporate actions, symbol changes | Schwab | — | Sessions panel corporate actions for a stock with a split. | Adjustment stated and applied. |
-| F18.05 | Option exercise style, expiry, multiplier | Schwab | — | Instrument info of an SPX option: style / settlement / multiplier. | Equal the contract specification. |
-| F19.01 | Tabs, docking, pop-outs, saved arrangement | rec 2026-10-12 | `WS-POPOUT` | Save workspace, restart desk, layout and pop-outs restored. | Stable panel ids; pop-outs redraw. |
-| F19.02 | Profile columns and lower panes | rec 2026-10-12 | `CH-PROFILE` `CH-CVD` | Resize a profile column and a pane; saved with the chart. | Saved sizes restored. |
-| F19.03 | Versioned configuration objects | none | — | Save template, style and workspace; reload each separately. | Each object versioned and independent. |
-| F19.04 | Option preset shortcuts | Schwab | — | Click each of the 7 presets on an NQ chart; right-click settings. | Toggle restores settings. |
-| F19.05 | Themes | none | — | High Contrast theme across chart, DOM and a pop-out. | Applied in every window. |
-| F19.06 | Screenshot / export | rec 2026-10-12 | — | Copy image and CSV of visible bars. | CSV rows equal the recording. |
-| F19.07 | Runtime tools | none | — | Install the sample tool and open it in a panel; remove it. | Runs without rebuild; removal clean. |
-| F19.08 | Keyboard, focus, DPI, hidden panels, endurance | live RTH | `BUD-FRAME` `BUD-INPUT` `BUD-DATALAT` `BUD-BHEAP` `BUD-HUB` `END-RUN` | Ctrl+F6 cycling; move a pop-out to the second monitor and back. | Budgets met; focus never changes data. |
+| F14.01 | Chain / expiry / strike profiles | Schwab, live RTH | — | Gamma panel QQQ→NQ at the latest capture: OI, volume and GEX totals of 3 expiries = the capture's own sums (as-of shown). | Totals equal the captured chain. |
+| F14.02 | Option levels and gamma envelopes | Schwab, live RTH | — | NQZ6 chart GAMMA levels, expiry filter all / 0DTE: zero, major and minor levels = the gamma panel's for the same capture. | Levels from the captured chain. |
+| F14.03 | GEX profiles and heatmap | Schwab, live RTH | — | After ≥ 2 captures: net / split GEX profile and TD GEX Heatmap; heatmap buckets = captures (5 min), net = profile sum. | Profile equals the captured chain. |
+| F14.04 | TD Hedging Profile | Schwab, live RTH | — | Gamma panel Hedging view: class at spot and both crossings = docs/DEFINITIONS.md TD Hedging Profile on that capture. | Per docs/DEFINITIONS.md. |
+| F14.05 | Expected move | Schwab, live RTH | — | Expected move: daily band = spot × ATM IV × √(1/365); 30 min = spot × IV × √(1/17520) at the capture time. | Band = spot × IV × √t. |
+| F14.07 | Option lower panes | Schwab, live RTH | — | NQ chart Call/Put Volume and Option Summary panes: last values = the capture's call / put volume sums and summary. | Values from the captured chain. |
+| F14.13 | As-of options history, paired views | Schwab | — | Gamma panel as-of an earlier capture: values from that capture only; paired QQQ / NQ shows both at one as-of. | As-of uses only that capture. |
+| F15.01 | Replay dates, controls, reconstruction | rec 2026-10-12 | `RP-CLOCK` `RP-TAPE` `BUD-SEEK-COLD` `PL-REPLAY-CONTROLS` | Watch one 10× play for a minute: clock and panels advance smoothly (pacing is visual; state is PL-REPLAY-CONTROLS). | State equals the recording at every position. |
+| F15.02 | Synchronized multi-symbol replay | rec 2026-10-12 | `RP-CLOCK` `BUD-SEEK-FWD` `PL-REPLAY-SYNC` | None beyond PL-REPLAY-SYNC on the desk's 12 instruments. | All windows on one clock. |
+| F15.03 | Pattern editor | rec 2026-10-12 | `PL-PATTERN-RULE` | None beyond PL-PATTERN-RULE (optional: a study-of-a-study input reads as described). | Hits equal the rule on independent bars. |
+| F15.04 | Pattern markers, alerts, statistics | rec 2026-10-12 | `PL-PATTERN-STATS` | Alert on this market from the saved rule on a live market: fires once at the bar close, logged (replays refuse). | Statistics equal hits re-derived. |
+| F15.05 | Simulated report, comparison, journal handoff | rec 2026-10-12 | `PL-PATTERN-COSTS` | None beyond PL-PATTERN-COSTS (report labelled hypothetical; journal import in PL-JOURNAL-HYPO). | Labelled hypothetical; numbers re-derived. |
+| F15.06 | Durable checkpoints, restart, bounded loading | rec 2026-10-12 | `BUD-SEEK-KF` `BUD-SEEK-CKPT` `BUD-REOPEN-EXACT` `BUD-REOPEN-COLD` `BUD-HUB` `PL-SEEK-SUPERSEDE` | None beyond PL-SEEK-SUPERSEDE and the seek / reopen budget runs. | Seek budgets met; reopen exact. |
+| F16.01 | Journal import, preview, dedup | user CSV | `PL-JOURNAL-IMPORT` | Import Kevin's own R|Trader Pro CSV twice: preview counts match his file; the second import adds 0. | Repeat import deduplicated. |
+| F16.02 | Trade review, tags, screenshots, replay links | user CSV, rec 2026-10-12 | `PL-JOURNAL-REVIEW` | On one of Kevin's trades: tag + screenshot; Replay opens his recording 2 min before entry. | Link opens the replay at the trade. |
+| F16.03 | Results, commissions, FX, drawdown | user CSV | `PL-JOURNAL-LEDGER` | Kevin's trades: FIFO and average totals equal his platform statement (commissions included). | Totals equal hand sums. |
+| F16.04 | Hypothetical scenarios, backtest import | rec 2026-10-12 | `PL-JOURNAL-HYPO` | Copy a chart reward/risk drawing → Scenario from the copied drawing: entry / stop / target carried over. | Labelled hypothetical; separate book. |
+| F16.05 | Export, retention, privacy | user CSV | `PL-JOURNAL-EXPORT` | Export Kevin's journal (JSON, trades CSV) and keep the files; never delete his data in acceptance. | Export complete; deletion confirmed. |
+| F17.01 | Search / browse exact contracts | live RTH | `PL-PICKER` `PLL-SEARCH` | None beyond PL-PICKER and PLL-SEARCH (live listed contracts). | Exact venue / expiry shown. |
+| F17.02 | Registry fields | live RTH | `PL-REGISTRY` | None beyond PL-REGISTRY (ZN, 6J, ES against CME specifications). | Equal the exchange specification. |
+| F17.03 | Capability matrix | live RTH, Schwab | `PLL-CAPS` | With Schwab connected and a stock watched, PLL-CAPS lists the Schwab row; reasons read sensibly. | Disabled features give reasons. |
+| F17.04 | No fixed instrument allowlist | live RTH | `PLL-ADD` | None beyond PLL-ADD (HGZ6 chart + DOM during RTH). | Works without host changes. |
+| F17.05 | Compare / overlay scales | rec 2026-10-12, live RTH | `PL-OVERLAY` | Overlay mapped by FX: refused until rate, source and as-of are given; label names them. | Mapping stated; values correct. |
+| F18.01 | Calendars, trading dates, RTH / ETH / custom | rec 2026-10-12 | `PL-SESSIONS` | None beyond PL-SESSIONS (2026-10-12: 17:00 → 16:00 CT, RTH 08:30–15:00, CDT). | Equal the checked-in calendar. |
+| F18.02 | Auction, halt / price-limit context | live RTH | `PL-MARKET-STATE` `PLL-MARKET-STATE` | On a holiday or halt day the chip shows closed / halted with the reason from the calendar table. | State equals the calendar. |
+| F18.03 | Rollover vs continuous series | live RTH | `PL-ROLLS` | Continuous ES chart (daily, live history): roll marks at 2026-09-10 and 2026-12-10 with back / ratio labels. | Roll per the roll calendar. |
+| F18.04 | Corporate actions, symbol changes | Schwab | — | Sessions panel actions [AAPL split 2020-08-31 ratio 4]: adjusted closes before 08-31 = close ÷ 4 (Schwab daily bars). | Adjustment stated and applied. |
+| F18.05 | Option exercise style, expiry, multiplier | Schwab | — | Instrument info of an SPX option (Schwab): European, cash-settled, multiplier 100 (SPXW PM, SPX AM). | Equal the contract specification. |
+| F19.01 | Tabs, docking, pop-outs, saved arrangement | rec 2026-10-12 | `WS-POPOUT` `PL-WORKSPACE` | Desk restart (TradeDesk.cmd stop / start) between Save and Open workspace: layout and pop-out return. | Stable panel ids; pop-outs redraw. |
+| F19.02 | Profile columns and lower panes | rec 2026-10-12 | `CH-PROFILE` `CH-CVD` `PL-PANES` | None beyond PL-PANES (sizes restored in PL-WORKSPACE). | Saved sizes restored. |
+| F19.03 | Versioned configuration objects | none | `PL-CONFIG-OBJECTS` | Save a drawing style from a drawing's style dialog; a new drawing uses it after a reload. | Each object versioned and independent. |
+| F19.04 | Option preset shortcuts | Schwab | `PL-PRESETS` | With Schwab connected each preset draws its chain part on the NQ chart (P1 bands … P7 GEX history). | Toggle restores settings. |
+| F19.05 | Themes | none | `PL-THEME` | Look at High Contrast on Kevin's monitors: chart, DOM and a pop-out legible. | Applied in every window. |
+| F19.06 | Screenshot / export | rec 2026-10-12 | `PL-EXPORT` | Paste the copied image into Paint: the caption strip (instrument, bars, time) is in the image. | CSV rows equal the recording. |
+| F19.07 | Runtime tools | none | `PL-TOOL` | None beyond PL-TOOL (probe tool installed, run and removed through the desk). | Runs without rebuild; removal clean. |
+| F19.08 | Keyboard, focus, DPI, hidden panels, endurance | live RTH | `BUD-FRAME` `BUD-INPUT` `BUD-DATALAT` `BUD-BHEAP` `BUD-HUB` `END-RUN` `PL-KEYS` | Move a pop-out to the second monitor and back: it redraws (Ctrl+F6 is PL-KEYS). | Budgets met; focus never changes data. |
 | E01 | Deep Delta (TD) | rec 2026-10-12 | `CH-CVD` `FL-DEEPDELTA` | Chart Deep Delta study, same four ranges, 1-min bars: newest bar = deepDelta60s of --print-expected. | Filtered deltas equal raw. |
 | E02 | Footprint (TD) | rec 2026-10-12 | `CH-FOOTPRINT` `CH-TIMEBARS` | See F09.01–F09.03. | Cells and statistics equal raw. |
 | E03 | Volume profile (TD) | rec 2026-10-12 | `CH-PROFILE` | See F09.04. | Profile equals raw. |
@@ -200,8 +361,8 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | E09 | TD Effort | rec 2026-10-12 | — | See F08.07 (NQ, 40 Range). | Per definition. |
 | E10 | TD Wall | rec 2026-10-12 | — | See F13.05. | Per definition (MBP-inferred stated). |
 | E11 | TD Opening Range Projections | rec 2026-10-12 | — | See F08.07. | Per definition. |
-| E12 | Pattern Builder | rec 2026-10-12 | — | See F15.03. | Per F15.03. |
-| E13 | Auto-backtester | rec 2026-10-12 | — | See F15.05. | Per F15.05. |
+| E12 | Pattern Builder | rec 2026-10-12 | `PL-PATTERN-RULE` `PL-PATTERN-STATS` | See F15.03 / F15.04. | Per F15.03. |
+| E13 | Auto-backtester | rec 2026-10-12 | `PL-PATTERN-COSTS` | See F15.05. | Per F15.05. |
 | E14 | Iceberg detector (TD) | rec 2026-10-12 | `FL-SIG-ICEBERG` | See F13.01. | Per F13.01. |
 | E15 | TD Reload | rec 2026-10-12 | — | See F13.03. | Per definition. |
 | E16 | TD Liquidity Scan | rec 2026-10-12 | — | See F13.04. | Per definition. |
@@ -218,19 +379,19 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | E29 | TD Hedging Profile | Schwab, live RTH | — | See F14.04. | Per definition. |
 | E32 | Option volume pane | Schwab, live RTH | — | See F14.07. | Per F14.07. |
 | E33 | Option summary (classic) | Schwab, live RTH | — | See F14.07. | Per F14.07. |
-| F01 instrument-aware precision | Exact ticks / fractions | live RTH | `RP-TAPE` | ZN and 6J prices in DOM / tape / chart axis without rounding. | Prices exact on the tick grid. |
-| F02 accessible chart identity | Accessible names | none | `A11Y-NAMES` | Narrator on: Tab into a chart, Shift+← / → read bars aloud; panel names read with instrument and state. | Names present and current. |
+| F01 instrument-aware precision | Exact ticks / fractions | live RTH | `RP-TAPE` `PL-PRECISION` `PL-REGISTRY` | ZN and 6J must be among the replay's instruments for PL-PRECISION; else open their live DOM and compare. | Prices exact on the tick grid. |
+| F02 accessible chart identity | Accessible names | none | `A11Y-NAMES` `PL-A11Y` | Narrator on: Tab into a chart, Shift+← / → read bars aloud; panel names read with instrument and state. | Names present and current. |
 | F03 chart-library patch evaluation | Engineering backlog | none | `CH-LIBPIN` | Not an end-user check: 5.2.0 → 5.2.1 stays UNRESOLVED (decided outside acceptance). | Recorded decision; no automatic version change. |
 | F04 chart workflow | Chart workflow (F06–F19) | rec 2026-10-12 | `CH-TIMEBARS` | Covered by F06–F19 rows. | All F06–F19 rows pass. |
 | F05 flow/options exploration | Flow / options (F09–F15, E rows) | rec 2026-10-12, Schwab | `CH-FOOTPRINT` `FP-GROUP` `FP-IMBALANCE` `CH-PROFILE` `PROF-KINDS` `PROF-LEVELS` `TPO-IB` `STATS-COT` `RESET-SEGMENTS` | Covered by F09–F15 and E rows (their manual steps). | Those rows pass. |
-| Watchlist and confluence | Watchlist, roll warning, confluence | live RTH | — | Watchlist with 12 instruments; roll warning ≤ 8 days; Confluence Identifier. | Values current; warning shown. |
-| Scanner | Scanner | live RTH | — | Scanner sort by volume; contract / capability columns. | Sorted values equal stats. |
-| Correlation viewer | Correlation viewer | rec 2026-10-12 | — | Correlation of ES / NQ over 30 min, scale selector. | Coefficient equals independent calculation. |
-| Runtime tool installation | Runtime tools | none | — | See F19.07. | Per F19.07. |
-| Read-only diagnostics | Diagnostics | live RTH | — | Diagnostics panel: sources, workspace file, panel health; copy report. | Report matches state. |
+| Watchlist and confluence | Watchlist, roll warning, confluence | live RTH | `PLL-WATCHLIST` | Confluence Identifier on an ESZ6 chart: its levels are the inputs it names (visual). | Values current; warning shown. |
+| Scanner | Scanner | live RTH | `PL-SCANNER` `PLL-SCANNER` | None beyond PL-SCANNER and PLL-SCANNER. | Sorted values equal stats. |
+| Correlation viewer | Correlation viewer | rec 2026-10-12 | `PL-CORRELATION` | Change the scale selector (%, indexed, ratio): caption states the mapping. | Coefficient equals independent calculation. |
+| Runtime tool installation | Runtime tools | none | `PL-TOOL` | See F19.07. | Per F19.07. |
+| Read-only diagnostics | Diagnostics | live RTH | `PL-DIAGNOSTICS` | None beyond PL-DIAGNOSTICS. | Report matches state. |
 | Manual prep and session review | Prep / review | user files | — | Open the local prep / review output for the last session. | No fabricated facts. |
-| Preserved history and provenance | Preserved data, provenance | rec 2026-10-12 | — | Replay panel coverage / recovery lines for a damaged segment, if any. | Drops counted and shown. |
-| Full trading-day coverage | Overnight and extended hours | live RTH | — | Overnight session recorded and replayed from 17:00 CT. | No gap in coverage. |
+| Preserved history and provenance | Preserved data, provenance | rec 2026-10-12 | `PL-COVERAGE` | A damaged segment (if any) is named with records read / dropped; PL-COVERAGE compares counts. | Drops counted and shown. |
+| Full trading-day coverage | Overnight and extended hours | live RTH | `PL-DAY-COVERAGE` | None beyond PL-DAY-COVERAGE for the target's session. | No gap in coverage. |
 | Durable history and shared events | Durable history | rec 2026-10-12, live RTH | `BUD-REOPEN-EXACT` `END-LOSS` | Kill-free restart: replay reopens exactly. | Zero dropped durable trades. |
 | One provider owner and controlled transition | Provider ownership | live RTH | `END-LOSS` | R|Trader Pro stays connected through a desk stop / start. | Zero heartbeat-lost exits. |
 | Backup and recovery | Backup and recovery | none | — | Not exercised by the harness: bounded preservation evidence only. | Recorded scope. |

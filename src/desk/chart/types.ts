@@ -78,7 +78,7 @@ export type ChartConfig = {
   sessionWindow: ResetWindow;
   /** Options gamma levels: source 'auto' (Schwab chains — QQQ/SPY projected onto NQ/ES — else options on the future), 'schwab' or 'cme'. */
   /** Step 8b (docs/OPTIONS.md §16): walls (TTD-V2 levels, default on), zeroGamma (spot-repriced), envelopes (major/minor), em (expected moves) — unset = off except walls; 'schwab-fop' = CME options on the future from Schwab's streamer. */
-  gex: { enabled: boolean; mode: 'auto' | 'schwab' | 'cme' | 'schwab-fop'; concentrations: boolean; pockets: boolean; zeroDte: boolean; walls?: boolean; zeroGamma?: boolean; envelopes?: boolean; em?: boolean };
+  gex: { enabled: boolean; mode: 'auto' | 'schwab' | 'cme' | 'schwab-fop'; concentrations: boolean; pockets: boolean; zeroDte: boolean; walls?: boolean; zeroGamma?: boolean; envelopes?: boolean; em?: boolean; presetAdded?: string[] };
   /** Candle / bar colour by direction or by delta (docs/CHART.md#series). */
   seriesColor: 'direction' | 'delta';
   /** Candle / bar width ∝ volume (docs/CHART.md#series). */

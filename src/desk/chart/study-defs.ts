@@ -547,10 +547,22 @@ type Cfg = { gex: { enabled: boolean; walls?: boolean; zeroGamma?: boolean; enve
 type OptionPreset = { id: string; label: string; title: string; active: (c: Cfg) => boolean; toggle: (c: Cfg, on: boolean) => Record<string, any> };
 const gexFlag = (flags: ('walls' | 'zeroGamma' | 'envelopes' | 'em')[]) => ({
   active: (c: Cfg) => c.gex.enabled && flags.every(k => k === 'walls' ? c.gex.walls !== false : Boolean(c.gex[k])),
-  // On: the group's flags on (from gamma off: only this group, so walls go off unless they are the group). Off: its flags off; gamma stays on while any group is.
+  // On: the group's flags on (from gamma off: only this group, so walls go off unless they are the group). Off: its flags off;
+  // gamma stays on while any group is. Toggling back restores the settings (F19.04): the flags a preset added that were not
+  // set before are kept in `presetAdded` and removed again — an unset flag stays unset (walls unset = shown when gamma is on).
   toggle: (c: Cfg, on: boolean) => {
-    const g: any = { ...c.gex }; if (on && !c.gex.enabled && !flags.includes('walls')) g.walls = false;
-    for (const k of flags) g[k] = on; g.enabled = g.walls !== false || Boolean(g.zeroGamma || g.envelopes || g.em); return { gex: g };
+    const g: any = { ...c.gex }, added = new Set<string>(Array.isArray(c.gex.presetAdded) ? c.gex.presetAdded : []);
+    if (on) {
+      if (!c.gex.enabled && !flags.includes('walls') && g.walls === undefined) { g.walls = false; added.add('walls'); }
+      for (const k of flags) { if (g[k] === undefined) added.add(k); g[k] = true; }
+    } else for (const k of flags) g[k] = false;
+    g.enabled = g.walls !== false || Boolean(g.zeroGamma || g.envelopes || g.em);
+    if (!on) {
+      if (!g.enabled) { for (const k of added) delete g[k]; added.clear(); } // nothing on: back to the settings before the presets
+      else for (const k of flags) if (k !== 'walls' && added.has(k)) { delete g[k]; added.delete(k); } // unset = off
+    }
+    if (added.size) g.presetAdded = [...added]; else delete g.presetAdded;
+    return { gex: g };
   },
 });
 const paneToggle = (study: string, height = 0.14) => ({

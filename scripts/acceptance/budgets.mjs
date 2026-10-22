@@ -101,7 +101,8 @@ async function main() {
         await waitDrawn(page, r.ids, { clockUs: value, since, timeoutMs: 600_000 });
         const deliveredMs = Date.now() - t0;
         const st = (await hook(page, 'status')).replays?.find(x => x.group === r.group);
-        return { stateMs, deliveredMs, served: st?.budgets?.lastSeek?.kind ?? null, serverMs: st?.budgets?.lastSeek?.ms ?? null };
+        // where the server's time went (find / load / states / readersOpen / build / forward; parallel: workers per instrument)
+        return { stateMs, deliveredMs, served: st?.budgets?.lastSeek?.kind ?? null, serverMs: st?.budgets?.lastSeek?.ms ?? null, rebuild: st?.lastRebuild ?? null };
       };
       // 1. Cold first seek (replay A, its own range), with the 12/6/3 workload on A.
       const A = await open(fromA); report.replayA = A.group;
@@ -150,6 +151,7 @@ async function main() {
         const deliveredMs = Date.now() - t0;
         const s = (await hook(page, 'status')).replays?.find(x => x.group === r.group);
         report.results[rowId] = { group: r.group, replaces: saved.group, checkpoint: r.checkpoint ?? null, stateMs, deliveredMs, served: s?.budgets?.lastOpen?.kind ?? null, serverMs: s?.budgets?.lastOpen?.ms ?? null,
+          phases: s?.budgets?.lastOpen?.phases ?? null, rebuild: s?.lastRebuild ?? null, // read / unpack / verify / decode / prepare / workers / load / build / restore
           state: judgeMs(stateMs, budgetState), ...(budgetDelivered ? { delivered: judgeMs(deliveredMs, budgetDelivered) } : {}) };
       };
       await reopen(st.exact, 'BUD-REOPEN-EXACT', BUDGETS.seek.reopenExactMs, null);

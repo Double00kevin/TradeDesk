@@ -10,6 +10,8 @@ import { marketBinding, frameLoop } from './market-panel';
 import type { DeskContext } from '../context';
 import type { MarketStore } from '../store';
 import type { Panel } from './panel';
+/** A number as plain decimal text (6J's tick 0.0000005, not 5e-7). */
+const plainNumber = (n: any) => typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('en-US', { maximumFractionDigits: 20, useGrouping: false }) : String(n);
 import { finishProfile } from '../studies';
 import { sourceAlertText, sourceStatusText, bookStateText } from '../../core/source-status.mjs';
 import { auctionPrintsCached, sessionTotals, AUCTION_RULE_TEXT } from '../../core/auctions.mjs';
@@ -104,7 +106,7 @@ export function createStatsPanel(ctx: DeskContext, state: any, doc: Document, ti
       ['Book', bookStateText(s.bookState, s.bookRefused).replace(/^book /, '') + (s.mboState === 'ready' ? ' · MBO ready' : s.mboState !== 'empty' ? ' · MBO ' + s.mboState : '')], ['History', s.history + (s.historyAmbiguous ? ' · ' + s.historyAmbiguous + ' back-fill group(s) ambiguous' : '') + (s.historySideConflicts ? ' · ' + s.historySideConflicts + ' contract(s) with conflicting aggressor side' : '')],
       ...(s.replayAt || s.subscription.state === 'none' ? [] : [['Subscription', s.subscription.state + (s.subscription.reason ? ' (' + s.subscription.reason + ')' : '')] as [string, string]]),
       ['Trade corrections', correctionText(s.corrections)],
-      ['Tick / point value', inst.tickSize + ' / ' + inst.pointValue + ' ' + inst.currency], ['Reference data', inst.source],
+      ['Tick / point value', plainNumber(inst.tickSize) + ' / ' + plainNumber(inst.pointValue) + ' ' + inst.currency], ['Reference data', inst.source],
     ];
     body.replaceChildren(...items.map(([k, v, color]) => h('div', { class: 'stat-row', doc }, h('span', { class: 'dim', doc }, k), h('b', { doc, style: color ? { color } : {} }, v))));
   });

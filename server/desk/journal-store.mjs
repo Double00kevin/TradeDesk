@@ -427,6 +427,8 @@ export async function deleteJournalData(runtime, { scope, id, confirm }) {
         const { status, supersededBy, supersededAt, ...rest } = e; return rest; // the correction is gone: the earlier row is active again
       });
       saved.imports = saved.imports.filter(x => x.id !== id);
+      // The journal's latest-import fields follow the newest import still kept (none left: cleared).
+      const latest = saved.imports.at(-1); saved.file = latest ? latest.file : ''; saved.importedAt = latest ? latest.importedAt : null;
       if (entry.sha256 && !saved.imports.some(x => x.sha256 === entry.sha256)) await rm(join(importsDir(runtime), entry.sha256 + '.csv'), { force: true });
       return { deleted: 'import', fills: gone.size };
     });
