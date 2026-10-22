@@ -134,6 +134,7 @@ export class SynthBarBuilder {
           else if (tick <= down) { bar.open = this.renkoDir > 0 ? close - n : close; bar.close = down; bar.low = Math.min(bar.low, down); this.renkoClose = down; this.renkoDir = -1; bar = this.next(time, -1); bar.open = down; bar.close = down; }
           else break;
         }
+        bar.open = bar.close = this.renkoClose; // the forming brick shows its brick level until it completes (docs/CHART.md#bars)
       }
     }
     this.processed = tape.length;
