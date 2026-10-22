@@ -18,6 +18,11 @@ export const GRID_MS = 250; // heat sampling cadence in replay time (matches the
  * Yielding changes no state: samples, checkpoints and messages keep their order.
  */
 export const GRID_BATCH = 2000;
+/**
+ * Longest piece of a fast advance before the event loop gets a turn (perf/replay-seek-budgets: counting lines and samples
+ * alone let a piece run past a second when lines were expensive — history merges, deep books, twelve full-day markets).
+ */
+export const SLICE_MS = 50;
 const turn = () => new Promise(resolve => setImmediate(resolve));
 export const MIN_SPEED = 0.1, MAX_SPEED = 1000, MAX_STEP_EVENTS = 10_000_000, MAX_STEP_SECONDS = 7 * 86400;
 
@@ -59,6 +64,8 @@ export class ReplaySession {
     this.consumed = this.keys.map(() => 0); // messages applied per instrument (for checkpoints)
     this.lastByKey = this.keys.map(() => null); // receive time of each instrument's last applied message (per-instrument keyframes); undefined = not known
     this.checkpointListeners = new Set(); this.checkpointUs = 0;
+    this.sliceAt = 0; // start of the current piece of work (fireGrids yields after SLICE_MS of it)
+    this.checkpointWaits = []; // checkpoint listeners still copying (checkpointsDone)
   }
   /**
    * fn(position) at every heat-sample time that is a multiple of `everyUs`. At that moment every
@@ -66,6 +73,11 @@ export class ReplaySession {
    * `position` is a resumable checkpoint (see openAt).
    */
   onCheckpoint(everyUs, fn) { this.checkpointUs = everyUs; this.checkpointListeners.add(fn); return () => this.checkpointListeners.delete(fn); }
+  /**
+   * A checkpoint listener may return a promise (DeskService copies one market per event-loop turn): the advance waits for it
+   * before it applies anything more, so the copies are all of the checkpoint's position (perf/replay-seek-budgets).
+   */
+  async checkpointsDone() { while (this.checkpointWaits.length) await this.checkpointWaits.shift(); }
   position(atUs) { return { atUs, clockUs: atUs, firstUs: this.firstUs, lines: this.lines, consumed: [...this.consumed], lastByKey: [...this.lastByKey], lastUs: this.lastUs, nextGridUs: atUs + this.gridUs }; }
   /** fn(key, message, fast, receiveUs) for each recorded message, in merged order (receiveUs: its recorded receive time). */
   onLine(fn) { this.lineListeners.add(fn); return () => this.lineListeners.delete(fn); }
@@ -80,18 +92,21 @@ export class ReplaySession {
     this.state = 'paused';
   }
   async openReaders(skips) {
-    const skipped = [];
+    // Every instrument's reader opens (and skips to its position) at once: the skips decompress on the threadpool in
+    // parallel instead of one instrument after another (perf/replay-seek-budgets). The read trace's entries are kept in
+    // a fixed order (ReadTrace.snapshot), so the identity is the same either way.
+    const progress = this.keys.map(() => ({ skipped: 0 }));
     for (const [i, key] of this.keys.entries()) {
-      const progress = { skipped: 0 };
-      const it = readRangeBatches(this.root, this.source, key, this.fromUs, this.toUs, 4096, skips[i], progress, this.trace);
-      this.iterators.push(it); this.buffers.push([]); this.positions.push(0); this.pending.push(null);
-      await this.refill(i);
-      skipped.push(progress.skipped);
+      this.iterators.push(readRangeBatches(this.root, this.source, key, this.fromUs, this.toUs, 4096, skips[i], progress[i], this.trace));
+      this.buffers.push([]); this.positions.push(0); this.pending.push(null);
+    }
+    await Promise.all(this.keys.map((_, i) => this.refill(i)));
+    for (const key of this.keys) {
       this.coverage[key] = await rangeCoverage(this.root, this.source, key, this.fromUs, this.toUs);
       const bad = this.coverage[key].unreadable;
       if (bad.length) throw Error(key + ': ' + bad.length + ' recorded hour(s) could not be read (' + [...new Set(bad.map(u => u.code || 'error'))].join(', ') + ') — the replay was not opened; try again');
     }
-    return skipped;
+    return progress.map(p => p.skipped);
   }
   /**
    * Open directly at a checkpoint position (the caller restores the markets' state taken at that
@@ -133,8 +148,9 @@ export class ReplaySession {
       for (const fn of this.gridListeners) fn(g / 1000, fast);
       this.nextGridUs += this.gridUs;
       let checkpoint = false;
-      if (this.checkpointUs && g % this.checkpointUs === 0) { const p = this.position(g); for (const fn of this.checkpointListeners) fn(p); checkpoint = true; }
-      if ((checkpoint || ++n >= GRID_BATCH) && (inclusive ? this.nextGridUs <= beforeUs : this.nextGridUs < beforeUs)) return true;
+      if (this.checkpointUs && g % this.checkpointUs === 0) { const p = this.position(g); for (const fn of this.checkpointListeners) { const w = fn(p); if (w?.then) this.checkpointWaits.push(w); } checkpoint = true; }
+      const more = inclusive ? this.nextGridUs <= beforeUs : this.nextGridUs < beforeUs;
+      if (more && (checkpoint || ++n >= GRID_BATCH || ((n & 31) === 0 && performance.now() - this.sliceAt > SLICE_MS))) return true;
     }
     return false;
   }
@@ -151,6 +167,7 @@ export class ReplaySession {
   }
   async run(untilUs, fast, maxEvents, generation) {
     let emitted = 0, sinceYield = 0;
+    this.sliceAt = performance.now();
     while (true) {
       if (generation !== this.generation) break;
       const i = this.nextIndex(); if (i < 0) break;
@@ -158,12 +175,14 @@ export class ReplaySession {
       if (t > untilUs || emitted >= maxEvents) break;
       // Grid times strictly before this event (all earlier events are in), with a turn for the event loop between batches.
       let superseded = false;
-      while (this.fireGrids(t, fast, false)) { await turn(); if (generation !== this.generation) { superseded = true; break; } }
+      while (this.fireGrids(t, fast, false)) { await this.checkpointsDone(); await turn(); this.sliceAt = performance.now(); if (generation !== this.generation) { superseded = true; break; } }
+      if (this.checkpointWaits.length) await this.checkpointsDone(); // a checkpoint at the last sample before this line: copied before it is applied
       if (superseded) break;
       for (const fn of this.lineListeners) { const done = fn(this.keys[i], line.slice(1), fast, t); if (done) await done; } // a large history merge runs in pieces (Market.mergeHistoryAsync)
       this.lastUs = t; this.lines++; this.consumed[i]++; this.lastByKey[i] = t; emitted++;
       if (this.positions[i] < this.buffers[i].length) this.pending[i] = this.buffers[i][this.positions[i]++]; else await this.refill(i);
-      if (++sinceYield >= 20000) { sinceYield = 0; await new Promise(r => setImmediate(r)); } // let a newer seek supersede this one
+      // A turn for the event loop (and a newer seek) every SLICE_MS of work, checked every 256 lines; at the latest every 20,000.
+      if ((++sinceYield & 255) === 0 && (sinceYield >= 20000 || performance.now() - this.sliceAt > SLICE_MS)) { sinceYield = 0; await turn(); this.sliceAt = performance.now(); }
     }
     // Cancelled: the clock still covers every event already applied, so a later seek can tell
     // forward from backward correctly (a tie group may be partly applied; a forward advance
@@ -177,10 +196,11 @@ export class ReplaySession {
     const before = this.clockUs;
     this.clockUs = stoppedEarly ? Math.max(this.clockUs, this.lastUs) : Math.max(this.clockUs, target);
     while (this.fireGrids(this.clockUs, fast, !stoppedEarly)) {
-      await turn();
+      await this.checkpointsDone(); await turn(); this.sliceAt = performance.now();
       // Superseded part-way through the samples up to the target: the clock covers only what was applied.
       if (generation !== this.generation) { this.clockUs = Math.max(before, this.lastUs, this.nextGridUs - this.gridUs); return 'cancelled'; }
     }
+    await this.checkpointsDone(); // a checkpoint at the last sample
     if (this.nextIndex() < 0) { this.state = 'ended'; this.pause(); return 'ended'; }
     return 'done';
   }
