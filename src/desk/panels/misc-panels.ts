@@ -129,12 +129,13 @@ export async function connectionDialog(ctx: DeskContext, doc: Document = documen
   ], { schwab: ctx.conn.hello?.settings?.schwab?.enabled ?? true, autoConnect: ctx.conn.hello?.settings?.autoConnect ?? true, recorderEnabled: rec.enabled ?? true, retentionDays: rec.retentionDays ?? 30, maxGB: rec.maxGB ?? 50, includeConditionTrades: ctx.conn.hello?.settings?.includeConditionTrades ?? true }, doc);
   const body = h('div', { doc }, info, f.el);
   const choice = await dialog('Connection & recording', body, [
-    { id: 'connect', label: 'Connect Rithmic', kind: 'primary' }, { id: 'disconnect', label: 'Disconnect', kind: 'outline' }, { id: 'save', label: 'Save settings', kind: 'primary' }], doc);
+    { id: 'signals', label: 'Signal detection…', kind: 'outline' }, { id: 'connect', label: 'Connect Rithmic', kind: 'primary' }, { id: 'disconnect', label: 'Disconnect', kind: 'outline' }, { id: 'save', label: 'Save settings', kind: 'primary' }], doc);
   const v = f.get();
   if (choice === 'save' || choice === 'connect' || choice === 'disconnect') {
     await ctx.conn.request('settings', { patch: { autoConnect: v.autoConnect, includeConditionTrades: v.includeConditionTrades, recorder: { enabled: v.recorderEnabled, retentionDays: v.retentionDays, maxGB: v.maxGB }, schwab: { enabled: v.schwab } } })
       .then((r: any) => { if (ctx.conn.hello && r?.settings) ctx.conn.hello.settings = r.settings; }).catch(e => toast((e as Error).message, 'error', doc));
   }
+  if (choice === 'signals') await signalSettingsDialog(ctx, doc);
   if (choice === 'connect') await ctx.conn.request('connect', { source: 'rithmic' }).catch(e => toast((e as Error).message, 'error', doc));
   if (choice === 'disconnect') await ctx.conn.request('disconnect', { source: 'rithmic' }).catch(e => toast((e as Error).message, 'error', doc));
 }
@@ -194,4 +195,41 @@ export function createDiagnosticsPanel(ctx: DeskContext, _state: any, doc: Docum
   };
   const off = ctx.stores.onStatus(() => render());
   return { element: root, kind: 'diagnostics', state: () => ({}), dispose: () => off() };
+}
+
+/**
+ * Order-flow detection parameters (hub2 item 4; server/desk/signal-settings.mjs): sweep, stop run, absorption and iceberg
+ * rules, defaults unchanged. Saved settings apply to live markets from now on (published signals are not recomputed) and to
+ * replays opened afterwards. An empty field returns that setting to its default.
+ */
+export async function signalSettingsDialog(ctx: DeskContext, doc: Document = document) {
+  const cur = ctx.conn.hello?.settings?.signals || {};
+  const D: Record<string, any> = { sweepLevels: 3, stopRunTicks: 1, absorptionWindowUs: 10e6, absorption: 'auto', absorptionFactor: 4, absorptionFloor: 25, icebergMinFilled: 2, synthetic: false, synthWindowUs: 500e3, synthMinRatio: 0.5, synthMaxRatio: 2, synthMinReloads: 2 };
+  const v = { ...D, ...cur }, sec = (x: number) => x / 1e6;
+  const f = form([
+    { key: 'sweepLevels', label: 'Sweep: price levels one aggressive order trades through (default 3)', type: 'number', min: 2, max: 20, step: 1 },
+    { key: 'stopRunTicks', label: 'Stop run: ticks beyond the session high / low (default 1)', type: 'number', min: 1, max: 50, step: 1 },
+    { key: 'absorptionWindow', label: 'Absorption: window, seconds (default 10)', type: 'number', min: 1, max: 120, step: 1 },
+    { key: 'absorption', label: 'Absorption: threshold in contracts, or auto (default auto)', type: 'text' },
+    { key: 'absorptionFactor', label: 'Absorption auto: × 99th percentile order size (default 4)', type: 'number', min: 0.5, max: 50 },
+    { key: 'absorptionFloor', label: 'Absorption auto: at least, contracts (default 25)', type: 'number', min: 1, step: 1 },
+    { key: 'icebergMinFilled', label: 'Iceberg: minimum filled, contracts (default 2)', type: 'number', min: 1, step: 1 },
+    { key: 'synthetic', label: 'Iceberg: detect synthetic (new-id) replenishment — a hypothesis, off by default', type: 'toggle' },
+    { key: 'synthWindow', label: 'Synthetic: new order within, seconds (default 0.5)', type: 'number', min: 0.05, max: 5 },
+    { key: 'synthMinRatio', label: 'Synthetic: new size at least × previous (default 0.5)', type: 'number', min: 0.1, max: 1 },
+    { key: 'synthMaxRatio', label: 'Synthetic: new size at most × previous (default 2)', type: 'number', min: 1, max: 10 },
+    { key: 'synthMinReloads', label: 'Synthetic: replacements before the signal (default 2)', type: 'number', min: 1, max: 20, step: 1 },
+  ], { ...v, absorptionWindow: sec(v.absorptionWindowUs), synthWindow: sec(v.synthWindowUs) }, doc);
+  const body = h('div', { doc }, h('p', { class: 'form-hint', doc }, 'TradeDesk\'s own detectors (not validated against any vendor). Changes apply to live markets from now on — signals already shown are not recomputed — and to replays opened afterwards.'), f.el);
+  const choice = await dialog('Signal detection', body, [{ id: 'defaults', label: 'Defaults', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc);
+  if (choice !== 'save' && choice !== 'defaults') return;
+  const x = f.get(), patch: Record<string, any> = {};
+  if (choice === 'defaults') for (const k of Object.keys(D)) patch[k] = null;
+  else {
+    for (const k of ['sweepLevels', 'stopRunTicks', 'absorptionFactor', 'absorptionFloor', 'icebergMinFilled', 'synthMinRatio', 'synthMaxRatio', 'synthMinReloads', 'synthetic']) patch[k] = x[k];
+    patch.absorptionWindowUs = Math.round(Number(x.absorptionWindow) * 1e6); patch.synthWindowUs = Math.round(Number(x.synthWindow) * 1e6);
+    const a = String(x.absorption).trim(); patch.absorption = a === 'auto' || a === '' ? 'auto' : Number(a);
+  }
+  await ctx.conn.request('settings', { patch: { signals: patch } })
+    .then((r: any) => { if (ctx.conn.hello && r?.settings) ctx.conn.hello.settings = r.settings; toast('Signal detection saved', 'info', doc); }).catch(e => toast((e as Error).message, 'error', doc));
 }

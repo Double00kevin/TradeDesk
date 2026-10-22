@@ -1,6 +1,6 @@
 // Replay digest comparison (server-residuals batch): replays the replay-test fixtures through a desk and prints, per
 // fixture, instrument and replay time, the SHA-256 of Market.stateDigest() in full and with the fields this batch adds
-// removed ("comparable": tape.meta, heat-column m, bookWait / bookRebuilt, counters.droppedBeforeImage,
+// removed ("comparable": tape.meta, heat-column m and i (hub2), bookWait / bookRebuilt, counters.droppedBeforeImage,
 // inst.increments). Run it against two checkouts and compare:
 //
 //   node scripts/bench/replay-digests.mjs [--root <repo checkout>] > digests.json
@@ -61,7 +61,7 @@ function comparable(digest) {
   const d = JSON.parse(digest), s = d.snap || {};
   if (s.tapeNotes) delete s.tapeNotes.meta;
   delete s.bookWait; delete s.bookRebuilt;
-  for (const col of [...(s.heat?.fine || []), ...(s.heat?.coarse || [])]) delete col.m;
+  for (const col of [...(s.heat?.fine || []), ...(s.heat?.coarse || [])]) { delete col.m; delete col.i; } // i: book image / MBO rebuild mark (hub2)
   if (s.inst) delete s.inst.increments;
   if (d.counters) delete d.counters.droppedBeforeImage;
   return JSON.stringify(d);

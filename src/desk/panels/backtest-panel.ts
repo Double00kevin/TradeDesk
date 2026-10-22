@@ -104,7 +104,7 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
     const s = store; if (!s) return {};
     const replay = s.id.startsWith('replay-'), g: any = (ctx.stores as any).gex?.get(s.id);
     return { mbo: s.mboState === 'ready' ? null : MBO_REASON, heat: s.coarse?.length ? null : LIQ_REASON,
-      options: replay ? OPT_REPLAY_REASON : g?.series?.rows?.length ? null : OPT_NONE_REASON, calendar: sessionCalendar() ? null : CAL_REASON };
+      options: g?.series?.rows?.length ? null : replay ? OPT_REPLAY_REASON : OPT_NONE_REASON, calendar: sessionCalendar() ? null : CAL_REASON };
   }
 
   // ---- run settings --------------------------------------------------------------------------------

@@ -5,7 +5,7 @@
 // shows, plus the cumulative iceberg / stop series built from the signals' own size histories (E19 groundwork). Pure
 // functions: no DOM, no clock.
 
-export const SIGNAL_RULES_VERSION = 2; // must equal server/desk/signals.mjs SIGNAL_RULES_VERSION (tested)
+export const SIGNAL_RULES_VERSION = 3; // must equal server/desk/signals.mjs SIGNAL_RULES_VERSION (tested)
 
 /** One entry per detector the desk runs. `labels` explains each evidence class the signal can carry. */
 export const SIGNAL_MODELS = {
@@ -17,12 +17,13 @@ export const SIGNAL_MODELS = {
     labels: {
       native: 'native evidence — the feed\'s own order id was filled beyond its displayed peak or refilled in place',
       unclassified: 'unclassified reload — the same id was re-added after a delete; not a documented exchange refill pattern',
+      synthetic: 'synthetic (hypothesis) — orders filled out and replaced by NEW order ids at the same price with similar sizes (TradeDesk rule, DEFINITIONS td-synthetic-iceberg); one trader\'s reloads cannot be told from several traders\' orders',
     },
     limitations: [
       'Hidden total is never known: the size shown is what has been filled so far, not the order\'s full quantity.',
-      'Synthetic (trader-managed) icebergs — a new order id re-adding at the same price — are not detected (needs the TD Reload definition, step 11).',
+      'Synthetic (trader-managed) icebergs — new order ids re-adding at the same price — are a hypothesis (basis synthetic): orders from different traders can chain the same way.',
       'Without market-by-order data or passive order ids on trades this detector is silent (never guessed from price levels).',
-      'Not revised by trade corrections; not validated against labelled data or any vendor detector.',
+      'Revised or withdrawn by trade corrections that name a print it used (by trade id; prints without one cannot be corrected); not validated against labelled data or any vendor detector.',
     ],
   },
   sweep: {
@@ -34,7 +35,7 @@ export const SIGNAL_MODELS = {
       'order-id': 'native grouping — prints share the aggressor order id supplied by the feed',
       'time-side': 'inferred grouping — prints with the same exchange time and side (no aggressor order id supplied)',
     },
-    limitations: ['Grouping by time and side can join two orders that traded in the same microsecond.', 'Not revised by trade corrections.'],
+    limitations: ['Grouping by time and side can join two orders that traded in the same microsecond.', 'Revised or withdrawn by trade corrections that name one of its prints by trade id; a correction never creates a sweep afterwards.'],
   },
   stopRun: {
     id: 'td-stop-run', name: 'Stop run (inferred, E18)', version: SIGNAL_RULES_VERSION,
@@ -67,11 +68,12 @@ export function signalEvidence(sig) {
   const evidence = [], history = [];
   let basis, invalidation = null;
   if (kind === 'iceberg') {
-    basis = d.basis === 'native' || d.basis === 'unclassified' ? d.basis : 'unlabelled';
+    basis = d.basis === 'native' || d.basis === 'unclassified' || d.basis === 'synthetic' ? d.basis : 'unlabelled';
     evidence.push('order id ' + (d.order ?? '?') + ' (from the feed)', 'filled ' + sig.size + ' · largest displayed ' + (d.shown || 0));
     if (d.overfill) evidence.push('filled beyond its displayed peak');
     if (d.refills) evidence.push(d.refills + ' refill' + (d.refills > 1 ? 's' : '') + ' in place (size up / priority reset at the same price)');
     if (d.readds) evidence.push(d.readds + ' re-add' + (d.readds > 1 ? 's' : '') + ' under the same id after a delete');
+    if (d.basis === 'synthetic') evidence.push(d.reloads + ' replacement order' + (d.reloads > 1 ? 's' : '') + ' (new ids) after fills: ' + (d.orders || []).join(' → '));
   } else if (kind === 'sweep' || kind === 'stopRun') {
     const grouping = d.grouping === 'order-id' || d.grouping === 'time-side' ? d.grouping : 'unlabelled';
     basis = kind === 'stopRun' ? 'inferred' : grouping;
@@ -83,6 +85,11 @@ export function signalEvidence(sig) {
     if (d.broken) invalidation = 'broken: price later traded through the level';
   }
   if (Array.isArray(sig.hist)) for (const [at, size] of sig.hist) history.push({ at, size });
+  // Corrections (server rules v3): revisions and withdrawal are evidence too, with the data time they became known.
+  for (const [at, size] of sig.revisions || []) { history.push({ at, size, correction: true }); evidence.push('revised (correction) to ' + size + ' at ' + at + ' µs'); }
+  if (d.stopRunWithdrawn != null) evidence.push('stop run withdrawn (correction) at ' + d.stopRunWithdrawn + ' µs: no longer beyond the session extreme');
+  if (sig.withdrawn != null) invalidation = 'withdrawn (correction) at ' + sig.withdrawn + ' µs: the corrected prints no longer meet the rule';
+  history.sort((a, b) => a.at - b.at);
   if (sig.histGap) evidence.push('size history incomplete between ' + sig.histGap[0] + ' and ' + sig.histGap[1] + ' µs (older changes dropped)');
   const label = model.labels[basis] || (basis === 'unlabelled' ? 'not labelled — published before rules v' + SIGNAL_RULES_VERSION : basis);
   return { model: { id: model.id, name: model.name, version: model.version, rule: model.rule, inputs: model.inputs }, basis, label, evidence, history, limitations: model.limitations, invalidation, knownAt: sig.at ?? sig.time };
