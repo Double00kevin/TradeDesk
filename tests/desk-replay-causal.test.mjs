@@ -24,6 +24,7 @@ const { tpoLevels, tpoLoadedFrom } = await import('../src/desk/tpo.ts');
 const { computeIb, ibDigest, ibExtensions, ibExtensionsDigest } = await import('../src/desk/ib.ts');
 const { footprintCells, footprintImbalances, defaultFootprintSettings } = await import('../src/desk/footprint.ts');
 const { resetSegmentStart } = await import('../src/desk/resets.ts');
+const dom = await import('../src/desk/dom.ts');
 /** The Initial Balance with its range extensions (×0.5, 1, 2), as the chart draws them. */
 const ibWithExt = r => ({ ...ibDigest(r), ext: ibExtensionsDigest(ibExtensions(r, [0.5, 1, 2])) });
 const { barQuality } = studies;
@@ -49,8 +50,29 @@ function derived(store) {
     };
   }
   out.bubbles = studies.bigTrades(store.tape, 0, store.tape.length, 20);
+  out.dom = domOf(store);
   out.sessionProfile = [...store.profile]; out.session = store.session; out.last = store.last; out.corrections = store.corrections; out.signals = [...store.signals.values()];
   return JSON.parse(JSON.stringify(out));
+}
+/**
+ * Everything the DOM ladder derives (docs/DOM.md, step 6b) at a data clock: traded columns since a
+ * reset 15 minutes after the first print, the data clock being the newest print or heat column, independent profiles (session, RTH, own reset), big trades, detector marks, context
+ * and change references, spread and coverage, Delta Bar / CVD buckets, Book Speed and Spread series.
+ */
+function domOf(store) {
+  const t = store.tape; if (!t.length) return null;
+  const now = Math.max(t.time[t.length - 1], (store.fine.at(-1)?.t ?? 0) * 1000), reset = t.time[0] + 15 * 60e6, ex = store.inst.exchange, sorted = m => [...m].sort((a, b) => a[0] - b[0]);
+  const profiles = [{ id: 'p1', kind: 'delta', scope: 'session', resetUs: 0 }, { id: 'p2', kind: 'bidask', scope: 'rth', resetUs: 0 }, { id: 'p3', kind: 'volume', scope: 'reset', resetUs: reset }]
+    .map(p => sorted(dom.tradedRows(t, dom.profileFromUs(p, store.sessionStart, ex, now)).rows).map(([k, r]) => [k, dom.profileValue(p.kind, r)]));
+  const src = dom.bookSource('auto', store.mboState), fmt = k => String(k), cov = dom.coverage(store, src, store.inst, store.source, fmt);
+  const cx = dom.instrumentContext({ exchange: ex, tape: t, sessionStartUs: store.sessionStart, stats: store.stats, session: store.session });
+  const buckets = new dom.FlowBuckets().update(t, store.sessionStart, 60e6, 'k');
+  return { traded: sorted(dom.tradedRows(t, Math.max(reset, store.sessionStart)).rows), profiles, big: sorted(dom.bigTradeRows(t, store.sessionStart, 5)),
+    signals: sorted(dom.signalRows(store.signals.values(), now, 600e6)), context: { prior: cx.prior, open: cx.open, volume: cx.volume, trades: cx.trades },
+    changes: cx.prior ? [cx.prior.tick - 4, cx.prior.tick + 4].map(k => dom.changeFrom(k, cx.prior.tick, 'percent', store.inst.tickSize, 2)) : null,
+    spread: dom.spreadInfo(store.bbo, store.inst.tickSize, { bid: cov.bestBid, ask: cov.bestAsk }), coverage: cov.text,
+    deltaBars: dom.deltaBars(buckets, store.sessionStart, now, 60e6, 10), cvd: dom.cvdSeries(buckets, store.sessionStart, now, 60e6, 10),
+    speed: dom.bookSpeedSeries(store.fine, now / 1000, 120e3, 4, store.fineRes), spreadSeries: dom.spreadSeries(store.fine, now / 1000, 120e3) };
 }
 /** Footprint cells under a size filter (per print and per aggressive order) with their disclosure, and imbalances with the non-default options. */
 function footprintOf(bars, store) {
@@ -142,6 +164,8 @@ test('state at replay clock C equals the state from a recording ending at C — 
         // After the first typed range ends (H13 + 50 min) its naked levels exist; after the custom window ends (H13 + 100 min) its naked
         // TPO POC and its IB exist — so the comparison above covers them.
         if (C > H13 + HOUR) assert.ok(pl.scopeLevels[1].levels[0].naked.length === 3 && sc[8].all.rows.length > 0, 'scope levels and the custom window have data at ' + C);
+        // The DOM digest has substance: traded rows after the reset, profiles, big trades, both deltas and spread / speed samples.
+        if (C > H13 + HOUR) assert.ok(x.dom.traded.length && x.dom.profiles.every(p => p.length) && x.dom.big.length && x.dom.cvd.points.some(v => v !== 0) && x.dom.speed.points.length && x.dom.spreadSeries.points.length && x.dom.coverage.includes('MBP'), 'DOM digest has data at ' + C);
         const extra = x['{"kind":"time","seconds":60}'].tpo[4];
         if (C > H13 + 2 * HOUR) assert.ok(extra.naked[2].levels.length >= 1 && extra.ib[1].ib && extra.ib[1].ib.status === 'completed', 'naked TPO POC and IB of the custom window at ' + C);
       }

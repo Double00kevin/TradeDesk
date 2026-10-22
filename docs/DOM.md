@@ -1,0 +1,64 @@
+# DOM ladder — rules (F11.01–F11.06, DOM catalog variants)
+
+Code: `src/desk/dom.ts` (`DOM_VERSION` 1 — the calculations), `src/desk/panels/dom-panel.ts` (drawing, settings), `src/desk/store.ts` (book health). Written October 21, 2026 for branch `feat/dom-step6b` before the code. TradeDesk's own rules; no vendor formula or equivalence is claimed. The DOM is read-only: nothing in it sends an order (D02).
+
+## Conventions
+
+- **Units and events are kept apart.** Every column has a unit and says whether it shows *resting* quantity (passive, a state of the book), *executed* quantity (trades, events), a *change* of resting quantity, a *count* or a *price mark*. The unit line under each header says which; the header hover gives the full definition. Resting and executed numbers are never added together.
+- **Unknown is never a side.** Prints without an aggressor stay in their own quantity (*No side*, "(?n)") and are drawn in the theme's semantic **unknown** colour (`unknown`, the same key as the chart). They count in volume, never in delta, bid/ask-traded or buy/sell.
+- **Cancelled prints count for nothing** (they stay in the tape for the record). Corrected prints count at their corrected values; a correction re-sends the market (resnapshot), and every DOM column is rebuilt from the tape.
+- **Data clock.** "Now" for windows, resets and staleness is the data clock: live, the wall clock; replay, the replay clock. A reset pressed during a replay starts at the replay clock, never at the computer's time.
+- **No future data.** Every value is a function of the store's state at the replay position (tape, book, signals, heat columns, statistics) and the data clock; `tests/desk-replay-causal.test.mjs` compares the DOM digest of a replay paused at C with one built from a recording ending at C.
+
+## F11.01 — spread, ticks and coverage
+
+- **Spread** = best ask − best bid from the BBO, in ticks and in price units (ticks × tick size): "1 tick (0.25)". Locked (0) and crossed (< 0) books are named; one side missing → "one-sided"; none → "—". When the book's own best levels differ from the BBO the footer says "BBO ≠ book" (the two arrive on different lines; a moment's difference is normal).
+- **Coverage.** Market-by-price (MBP) rows exist from the deepest published level to the best price on each side; inside that range an empty row is a real zero. Beyond it, rows are covered only by market-by-order (MBO) when it is ready and the source allows it; otherwise they are **not covered** (drawn with a faint background, value "·" in the inspection data, never 0). The footer's coverage line: venue (exchange) and source, tick size, MBP levels per side with their price range, and MBO levels beyond the MBP range.
+- **Order counts** are the source's own: MBP per-level counts when the feed reports them, MBO counts when MBO is used. An MBP level without a count shows nothing (never inferred from size).
+
+## F11.02 — book source and minimum order size
+
+- **Source per DOM:** *Auto* (MBP inside the published depth, MBO beyond it when ready — the earlier behaviour), *MBP only*, *MBO only* (individual orders, implied liquidity excluded). MBO only while MBO is not ready falls back to MBP and says so.
+- **Minimum order size** (0 = off) filters individual resting orders: a level shows Σ size and the count of its orders with size ≥ N. It needs MBO; with MBP alone it is "unavailable: needs MBO" and the ladder stays unfiltered (stated in the footer). With the filter on, every bid/ask row uses MBO orders (implied excluded, stated). Orders of the visible rows are fetched once a second (`level` requests), so a filtered row may lag the book by up to a second. An order whose size the source did not supply (MBO size −1, held as 0 by the hub) shows "?" in the count ("3+?1") and is left out of the size sum, which is labelled partial.
+- **Market-maker exclusion** is not offered: MBO order ids do not identify participants (BLOCKED, licensed-data appendix).
+
+## F11.03 — columns
+
+- Columns: Pull/stack, Sold, Bid, Price, Ask, Bought, No side, Last, session VP and Δ, order counts, VWAP, change from prior close / open, Big Trades, Signals, and the user profiles below. Each can be shown, hidden, moved (header menu) and **resized** (drag a header edge, or the width in settings; 24–240 px, saved).
+- **Pull/stack** (change of resting size at the price over the window, data clock): *net* — includes fills; *excluding executions* (approximate, MBP) — the net change plus the volume executed against that side at that price in the window. Sampled once per data-clock second.
+
+## F11.04 — profiles
+
+- Up to four user profiles, each its own column: kind *volume*, *delta* (buy − sell; unknown left out and shown "(?n)"), *bid* (sell-aggressor volume), *ask* (buy-aggressor volume) or *bid/ask*; scope *session* (ETH trading session), *RTH segment* (the session's overnight, regular and post-close parts each reset) or *since reset*. Each reset is independent: resetting one profile changes no other column and deletes no recorded event. The reset time (data clock, µs) is saved with the DOM; before the first reset a *since reset* profile starts at the session start.
+
+## F11.05 — instrument context
+
+- **Prior close**: the exchange settlement when its date is before the current trading date ("prior settlement 2026-10-09"); otherwise the last trade of the immediately previous session if the loaded tape holds it ("last trade of previous session 15:59:58"); otherwise none (stated). A settlement without a date or dated today is not used as a prior close.
+- **Open**: the provider's session open when current, else the first trade of the session in the loaded data (labelled).
+- Change columns show each row's change from the reference in ticks, price or percent (percent of the reference price; none for a reference ≤ 0).
+- The context line: last, change vs prior close and open, session volume and trades (no side included, cancelled excluded), exchange volume when supplied.
+- **Price limits** are not supplied by either feed: shown as "price limits: not supplied by the feed", never estimated.
+
+## F11.06 — navigation and book state (docs/DEFINITIONS.md F11.06)
+
+- **Follow** is on by default: with R rows, the ladder recentres on the last price when that price's row leaves the middle half (row index < ⌊R/4⌋ or ≥ R − ⌊R/4⌋ from the top). Wheel and drag scroll and turn follow off; C, double-click or Center turn it on and recentre; an instrument change resets.
+- **Book state** (footer, rows greyed while rebuilding):
+  - *rebuilding — update out of sequence*: a trade update arrived that does not continue the store's tape; everything after it is ignored until the next full snapshot.
+  - *rebuilding — feed gap*: the hub counted a feed gap (GAP) for the market and asked for a new image; it ends at the first book update after the gap is seen (the hub does not tell the browser when the image itself landed — approximation, stated).
+  - *rebuilding — order book*: MBO is rebuilding and is in use.
+  - *stale*: no book or BBO update for more than 5 s of data clock while the market is open (CME family 17:00–16:00 exchange time, Sunday–Friday; EUREX 01:10–22:00; US stocks 04:00–20:00; no holiday calendar).
+  - Deltas that reach the browser before its first snapshot are discarded.
+
+## DOM catalog variants
+
+- **Absorption**, **Stop Run**, sweeps and icebergs: the *Signals* column marks rows where the hub's detectors (server/desk/signals.mjs, our unvalidated rules) placed a signal within the last N seconds of data clock: A absorption, S stop run (a sweep that took out the session high/low), W other sweep, I iceberg; counts per row.
+- **Big Trades**: aggressive orders (prints with the same source time and side, cancelled prints left out — the shared `bigTrades`) of at least N contracts, since the traded reset or in the last N minutes, at their volume-weighted price: count and largest per row, coloured buy / sell / unknown.
+- **Book Speed**: book updates per second from the 250 ms heat columns, the last N seconds, smoothed over k columns; a gap of more than two columns breaks the line.
+- **Spread Bid/Ask**: the inside spread in ticks sampled with the heat columns; a one-sided sample is a gap; current, minimum, maximum and mean of the window.
+- **CVD (DOM)**: cumulative buy − sell since the session or the CVD's own reset, unknown left out and shown "(?n)", sampled in buckets of N seconds.
+- **Delta Bar (DOM)**: delta of time bars of N seconds (its own settings, separate from the Deep Delta strip and from any chart).
+- **VWAP + Envelopes**: the VWAP column (docs/STUDIES.md#vwap), unchanged.
+
+## Version
+
+`DOM_VERSION` 1. A change to any calculation above bumps it.

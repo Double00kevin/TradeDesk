@@ -2,7 +2,7 @@
 // timestamp and side), filtered by minimum size, with large orders highlighted.
 
 import { h, icon, dialog, form } from '../ui';
-import { theme, rgba } from '../theme';
+import { theme, rgba, sideColor } from '../theme';
 import { formatTick, formatVolume } from '../../core/instrument.mjs';
 import { clockZone } from '../../core/clock.mjs';
 import { marketBinding, frameLoop } from './market-panel';
@@ -47,8 +47,8 @@ export function createTapePanel(ctx: DeskContext, state: any, doc: Document, tit
       const lateUs = aggregate ? undefined : tape.lateSource.get(i);
       i = aggregate ? j : i - 1;
       if (size < minSize) continue;
-      const y = 18 + drawn * rowH, cy = y + rowH / 2, color = side > 0 ? t.candleUp : side < 0 ? t.candleDown : t.textDim;
-      if (size >= big) { g.fillStyle = side > 0 ? t.askRange2 : side < 0 ? t.bidRange2 : rgba(t.textDim, 0.25); g.fillRect(0, y, w, rowH); } // no aggressor: neutral highlight
+      const y = 18 + drawn * rowH, cy = y + rowH / 2, color = sideColor(t, side, 'candleUp', 'candleDown'); // no aggressor reported: the semantic unknown colour (F19.05)
+      if (size >= big) { g.fillStyle = side > 0 ? t.askRange2 : side < 0 ? t.bidRange2 : rgba(t.unknown, 0.25); g.fillRect(0, y, w, rowH); } // no aggressor: unknown-colour highlight
       g.fillStyle = t.textDim; g.fillText(clock((lateUs ?? time) / 1000, timeZone, s.inst.exchange) + (lateUs != null ? ' late' : ''), cols[0] + 2, cy); // a late print shows its own source time
       g.fillStyle = color; g.fillText(formatTick(s.inst, tick), cols[1] + 2, cy);
       g.font = (size >= big ? 'bold ' : '') + '11px "Segoe UI", system-ui, sans-serif'; g.fillText(formatVolume(size) + (prints > 1 ? ' (' + prints + ')' : ''), cols[2] + 2, cy); g.font = '11px "Segoe UI", system-ui, sans-serif';

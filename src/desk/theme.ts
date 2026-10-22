@@ -125,7 +125,7 @@ export function themeAudit(t: Theme): string[] {
   for (const [fg, bg] of [['text', 'panelBg'], ['text', 'chartBg'], ['axisText', 'chartBg'], ['textDim', 'panelBg'], ['accentText', 'accent']] as [string, string][]) {
     const r = contrastRatio(full[fg], full[bg]); if (r < 4.5) out.push(fg + ' on ' + bg + ': contrast ' + r.toFixed(2) + ' : 1 (below 4.5 : 1)');
   }
-  for (const [a, b] of [['candleUp', 'candleDown'], ['candleUp', 'unknown'], ['candleDown', 'unknown'], ['imbalanceAsk', 'imbalanceBid'], ['domBid', 'domAsk']] as [string, string][]) {
+  for (const [a, b] of [['candleUp', 'candleDown'], ['candleUp', 'unknown'], ['candleDown', 'unknown'], ['imbalanceAsk', 'imbalanceBid'], ['imbalanceAsk', 'unknown'], ['imbalanceBid', 'unknown'], ['domBid', 'domAsk']] as [string, string][]) {
     const d = colorDistance(full[a], full[b]); if (d < 60) out.push(a + ' and ' + b + ' are too close (RGB distance ' + d.toFixed(0) + ', below 60)');
   }
   return out;
@@ -164,6 +164,11 @@ export function rgb(hex: string): [number, number, number] {
   const v = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h.slice(0, 6), 16);
   return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
 }
+/**
+ * Aggressor-side colour (F19.05): buy → `buy`, sell → `sell` keys, no side reported → the semantic `unknown` key. The DOM and
+ * the tape use it so "unknown" looks the same everywhere (docs/DOM.md conventions).
+ */
+export function sideColor(t: Theme, side: number, buy = 'imbalanceAsk', sell = 'imbalanceBid') { return side > 0 ? t[buy] : side < 0 ? t[sell] : t.unknown; }
 export function rgba(hex: string, alpha: number) { const [r, g, b] = rgb(hex); return `rgba(${r},${g},${b},${alpha})`; }
 /** Pick a color from a 5-step range by intensity 0..1 (the order-flow "Range 1..Strong" scale). */
 export function rangeColor(t: Theme, side: 'ask' | 'bid', intensity: number) {
