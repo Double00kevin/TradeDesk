@@ -127,6 +127,10 @@ export class Supervisor {
   writeState(extra = {}) {
     const s = { version: 1, supervisorPid: process.pid, startedAt: this.startedAt, state: this.state, hubPid: this.child?.pid ?? null, hubStartedAt: this.hubStartedAt ?? null,
       heapMb: this.heapMb, restartsLastHour: this.recentExits().length, perHour: this.perHour, restarts: this.restarts.slice(-20), nextRestartAt: this.nextRestartAt ?? null, ...extra };
+    // A newer supervisor owns the state file (TradeDesk.cmd started again while this one was still finishing its stop): its
+    // state stands — an older supervisor's last "stopped" must not overwrite it (October 22: status then said "stopped" for a
+    // supervised desk).
+    try { const cur = JSON.parse(fs.readFileSync(this.path(STATE_FILE), 'utf8')); if (cur && cur.supervisorPid !== process.pid && Number(cur.startedAt) > this.startedAt) return; } catch { /* none or unreadable: write */ }
     try { const p = this.path(STATE_FILE), tmp = p + '.' + process.pid + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(s, null, 2)); fs.renameSync(tmp, p); } catch { /* best effort */ }
   }
   recentExits() { const t = this.now(); this.exits = this.exits.filter(x => t - x < HOUR_MS); return this.exits; }
