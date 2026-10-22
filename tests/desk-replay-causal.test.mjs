@@ -11,6 +11,7 @@ import './helpers/ts.mjs';
 import { segmentStart } from '../src/core/session.mjs';
 import { evaluateRule, PATTERN_VERSION } from '../src/core/pattern.mjs';
 import { STUDYLIB, computeStudy } from '../src/core/studylib.mjs';
+import { OWN_STUDIES } from '../src/core/ownstudies.mjs';
 import { H13, HOUR, A, B, temp, recordLines, recordSimulated, allLines, deskFor, shutdown, digests, sameState } from './helpers/replay-fixtures.mjs';
 
 const { BarBuilder } = await import('../src/desk/bars.ts');
@@ -44,6 +45,8 @@ function derived(store) {
       footprint: footprintOf(bars, store), statsLast: bars.map(x => studies.barStats(x, store.tape, { cotFrom: 'last' })), resets: resetsOf(bars, store),
       // Every study-library study (charts, rules and alerts share these).
       library: spec.kind === 'time' && spec.seconds === 60 ? Object.fromEntries(Object.keys(STUDYLIB).map(id => [id, computeStudy(id, bars, { p: {}, sessionOf: seg, tickSize: store.inst.tickSize })])) : null,
+      // TradeDesk's own-definition studies (step 11b), with their zones / marks; ORP with a 1-session minimum so it has levels on the recording.
+      own: spec.kind === 'time' && spec.seconds === 60 ? Object.fromEntries(Object.keys(OWN_STUDIES).map(id => [id, computeStudy(id, bars, { p: id === 'tdorp' ? { minSessions: 1 } : id === 'tdvolswing' || id === 'tddiv' ? { reversal: 4 } : {}, sessionOf: seg, segmentOf: us => segmentStart(store.inst.exchange, us / 1000, 'rth'), tickSize: store.inst.tickSize, exchange: store.inst.exchange })])) : null,
       pattern: evaluateRule({ version: PATTERN_VERSION, name: 'x', trigger: 'every', expr: { k: 'and', args: [{ k: 'cmp', op: '>', a: { k: 'field', f: 'close' }, b: { k: 'study', s: 'vwap', p: {}, off: 0 } }, { k: 'flow', f: 'signal', p: { kind: 'any', minSize: 0 } }] } },
         bars.slice(0, -1), { sessionOf: seg, signals: [...store.signals.values()].sort((x, y) => x.time - y.time), periodUs: spec.kind === 'time' ? spec.seconds * 1e6 : undefined, barEnds: spec.kind === 'time' ? undefined : bars.slice(1).map(x => x.start) }).values,
     };
@@ -142,6 +145,9 @@ test('state at replay clock C equals the state from a recording ending at C — 
         // After the first typed range ends (H13 + 50 min) its naked levels exist; after the custom window ends (H13 + 100 min) its naked
         // TPO POC and its IB exist — so the comparison above covers them.
         if (C > H13 + HOUR) assert.ok(pl.scopeLevels[1].levels[0].naked.length === 3 && sc[8].all.rows.length > 0, 'scope levels and the custom window have data at ' + C);
+        // Own-definition studies have values by then (so the comparison covers them, with the newest bar still forming at C).
+        const own = x['{"kind":"time","seconds":60}'].own;
+        if (C > H13 + HOUR) assert.ok(own.tdeffort.z.some(v => v != null) && own.tdsessimb.ratio.some(v => v != null) && own.tdvolswing.lastVolume.some(v => v != null) && own.tdswing.high.some(v => v != null), 'own studies have data at ' + C);
         const extra = x['{"kind":"time","seconds":60}'].tpo[4];
         if (C > H13 + 2 * HOUR) assert.ok(extra.naked[2].levels.length >= 1 && extra.ib[1].ib && extra.ib[1].ib.status === 'completed', 'naked TPO POC and IB of the custom window at ' + C);
       }

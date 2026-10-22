@@ -1,6 +1,7 @@
 <a id="oct10-resume"></a>
 ## Current status — October 21, 2026
 
+- **Own studies step 11b (`feat/own-studies-step11b`, offline-verified only):** TradeDesk's own E09 Effort zones, E11 Opening Range Projections, E04 swing-leg completion, Auction Gap, Confluence, Divergence/FVG/Gap/Swing (TD), Session Imbalance, Shift Candle, Volume Swing, Imbalance Rejector and two-line Inverse Cyber Cycle, per [DEFINITIONS](docs/DEFINITIONS.md#context). [Report](docs/handoff/2026-10-21-own-studies-step11b.md).
 - **Journal step 9a (`feat/journal-step9a`, offline-verified only):** F16.01/F16.02/F16.03/F16.05 — import presets with preview/mapping, fill identity and corrections, original provenance, tags/notes/screenshots/replay links, FIFO/average ledger, unrealized, exposure, drawdown, user FX table, export and confirmed deletion; rules in [JOURNAL](docs/JOURNAL.md). [Report](docs/handoff/2026-10-21-journal-step9a.md).
 
 **STATUS: PARTIAL — current desk implemented with bounded offline evidence; the full agreed scope is incomplete.** Start with `TradeDesk.cmd` ([RUNBOOK](RUNBOOK.md#oct10-launch-stop)). Scope: [PROJECT](PROJECT.md#oct10-scope); defaults: [DECISIONS](DECISIONS.md#oct10-shared-host-decision); protocol/methods: [LIVE_PROTOCOL](docs/LIVE_PROTOCOL.md).

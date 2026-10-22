@@ -41,7 +41,7 @@ import { finishProfile, profile as barsVolumeProfile, type Profile } from './stu
 import { groupRows, parseRange, MAX_RANGES } from './composite';
 import { sessionLevels, firstTouch, timeBoundary, sessionBoundary, barBoundary, volumeNodes, type SessionProfile, type NakedKind, type VolumeNode, type TouchBoundary } from './levels';
 import { imbalances } from '../core/orderflow.mjs';
-import { computeStudy } from '../core/studylib.mjs';
+import { swingLegs, legStats, legLabel, reversalOf } from '../core/ownstudies.mjs';
 import type { Bar } from './bars';
 import type { Tape } from '../core/tape.mjs';
 import { lastObservationUs } from './tpo';
@@ -55,6 +55,8 @@ export type LayoutSettings = { layout: ProfileLayout; sessions: number; variant:
   dates: string; ranges: string; combine: boolean;
   /** swings: the Zig Zag reversal (ticks) that confirms a swing; placement of every profile. */
   reversal: number; placement: Placement;
+  /** swings (E04, step 11b): reversal mode — ticks (`reversal`), percent of the swing's price (`revPercent`, 0.1) or a multiple of ATR(14) at the swing bar (`revAtr`, 3). Absent: ticks (older saved studies). */
+  revMode?: 'ticks' | 'percent' | 'atr'; revPercent?: number; revAtr?: number;
   /** ratio: the length at which a ratio bar is full; imbalances: ratio, minimum volume and stacked rows (the footprint rule's inputs). */
   ratioCap: number; imbRatio: number; imbMin: number; imbStack: number;
   /** Levels on every drawn profile: naked POC (and VAH / VAL), levels already traded again shown, volume nodes with their smoothing / prominence. */
@@ -80,6 +82,9 @@ export function readLayoutSettings(x: any): { settings: LayoutSettings; problems
   for (const k of ['dates', 'ranges'] as const) if (x[k] !== undefined) { if (typeof x[k] === 'string') s[k] = x[k].trim(); else problems.push('session profiles: ' + k + ' must be text: cleared'); }
   if (x.combine !== undefined) { if (typeof x.combine === 'boolean') s.combine = x.combine; else problems.push('session profiles: combine must be on or off: off used'); }
   if (x.reversal !== undefined) { const n = Number(x.reversal); if (Number.isInteger(n) && n >= 1 && n <= 100000) s.reversal = n; else problems.push('session profiles: swing reversal must be a whole number of ticks 1–100000: 20 used'); }
+  if (x.revMode !== undefined) { if (['ticks', 'percent', 'atr'].includes(x.revMode)) s.revMode = x.revMode; else problems.push('session profiles: unknown swing reversal mode ' + JSON.stringify(x.revMode) + ': ticks used'); }
+  if (x.revPercent !== undefined) { const n = Number(x.revPercent); if (Number.isFinite(n) && n >= 0.01 && n <= 50) s.revPercent = n; else problems.push('session profiles: swing reversal percent must be 0.01–50: 0.1 used'); }
+  if (x.revAtr !== undefined) { const n = Number(x.revAtr); if (Number.isFinite(n) && n >= 0.1 && n <= 100) s.revAtr = n; else problems.push('session profiles: swing reversal ATR multiple must be 0.1–100: 3 used'); }
   if (x.placement !== undefined) { if (PLACEMENTS.includes(x.placement)) s.placement = x.placement; else problems.push('session profiles: unknown placement ' + JSON.stringify(x.placement) + ': start used'); }
   // Ratio / imbalance inputs and levels (added later: absent in older saved studies → the defaults, silently).
   const num = (k: 'ratioCap' | 'imbRatio' | 'imbMin' | 'imbStack' | 'smooth' | 'minPct', lo: number, hi: number, whole: boolean, what: string) => {
@@ -127,7 +132,10 @@ export type DrawnProfile = {
   notes: LayoutNote[];
   /** Where the profile ends, for its naked levels: after its last session (reset key), at a time (a range's end), or after its last bar. */
   boundary: { kind: 'session'; key: number } | { kind: 'time'; us: number } | { kind: 'bars' };
+  /** Swing legs (E04): the leg's start and end swing (null while developing), each with the bar that confirmed it, and the leg's statistics. */
+  swing?: { from: SwingPoint; to: SwingPoint | null; stats: ReturnType<typeof legStats> };
 };
+export type SwingPoint = { index: number; price: number; kind: 'high' | 'low'; confirmedAt: number };
 const sides = (p: Profile) => { let sell = 0, buy = 0, unknown = 0; for (const r of p.rows.values()) { sell += r[0]; buy += r[1]; unknown += r[2]; } return { sell, buy, unknown }; };
 
 /** The profiles a layout draws (rules in the header), oldest first, with their coverage notes. */
@@ -240,18 +248,29 @@ export function rangesLayout(bars: Bar[], s: LayoutSettings, o: { exchange: stri
 const lowerBound = (bars: Bar[], us: number) => { let lo = 0, hi = bars.length; while (lo < hi) { const m = (lo + hi) >> 1; if (bars[m].start < us) lo = m + 1; else hi = m; } return lo; };
 const overlapNote = (notes: LayoutNote[]) => { if (!notes.some(n => n.text.startsWith('ranges overlap'))) notes.push({ level: 'info', text: 'ranges overlap: a trade inside two of them counts once' }); };
 
-/** Swing-scoped profiles (rules in the header): legs between the Zig Zag study's confirmed swings, the last N (the newest developing). */
-export function swingsLayout(bars: Bar[], s: LayoutSettings) {
-  const notes: LayoutNote[] = [{ level: 'info', text: 'swing legs from the Zig Zag study\'s confirmed swings (reversal ' + s.reversal + ' ticks): a leg holds the bars after one swing bar up to and including the next; whole bars' }];
+/**
+ * Swing-scoped profiles (rules in the header; E04, docs/STUDIES.md#e04): legs between the Zig Zag study's confirmed swings, the
+ * last N (the newest developing). Reversal by ticks, percent of the swing's price or a multiple of ATR(14) at the swing bar.
+ * Each leg states its swings with the bar (and time) that confirmed them, and its statistics (volume, delta, duration, ticks
+ * travelled — the Volume Swing study's legStats). Whole bars: the swing bar's volume belongs to the leg it ends; a bar's
+ * trades are not split at the extreme.
+ */
+export function swingsLayout(bars: Bar[], s: LayoutSettings, o: { fmt?: (us: number) => string } = {}) {
+  const mode = s.revMode ?? 'ticks', fmt = o.fmt ?? ((us: number) => new Date(us / 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC');
+  const what = mode === 'percent' ? (s.revPercent ?? 0.1) + ' % of the swing price' : mode === 'atr' ? (s.revAtr ?? 3) + ' × ATR(14) at the swing bar' : s.reversal + ' ticks';
+  const notes: LayoutNote[] = [{ level: 'info', text: 'swing legs from the Zig Zag study\'s confirmed swings (reversal ' + what + '): a leg holds the bars after one swing bar up to and including the next; whole bars' }];
   if (!bars.length) return { profiles: [] as DrawnProfile[], notes };
-  const piv = (computeStudy('zigzag', bars, { p: { reversal: s.reversal } }) as any)._pivots as { index: number; price: number; kind: 'high' | 'low'; confirmedAt: number }[];
-  if (!piv.length) { notes.push({ level: 'info', text: 'no swing confirmed yet at this reversal' }); return { profiles: [] as DrawnProfile[], notes }; }
-  const legs: [number, number, boolean][] = [];
-  for (let k = 0; k + 1 < piv.length; k++) legs.push([piv[k].index + 1, piv[k + 1].index, false]);
-  const lastPivot = piv[piv.length - 1].index;
-  if (lastPivot + 1 <= bars.length - 1) legs.push([lastPivot + 1, bars.length - 1, true]);
+  const rev = reversalOf(bars, mode, mode === 'percent' ? (s.revPercent ?? 0.1) : mode === 'atr' ? (s.revAtr ?? 3) : s.reversal, 14) as any;
+  const { pivots, legs } = swingLegs(bars, rev) as { pivots: SwingPoint[]; legs: { a: number; b: number; from: SwingPoint; to: SwingPoint | null; developing: boolean }[] };
+  if (!pivots.length) { notes.push({ level: 'info', text: 'no swing confirmed yet at this reversal' }); return { profiles: [] as DrawnProfile[], notes }; }
+  notes.push({ level: 'info', text: 'whole bars: the swing bar\'s volume belongs to the leg it ends; a bar\'s trades are not split at the extreme' });
   const va = s.vaPercent / 100, chosen = legs.slice(-Math.max(1, Math.min(50, s.sessions)));
-  const profiles = chosen.map(([a, b, dev]) => { const d = barsProfile(bars, a, b, va, dev, dev ? [{ level: 'info', text: 'the newest leg is still developing (its end is not a confirmed swing)' }] : []); unknownNote(d, s.variant); return d; });
+  const sw = (q: SwingPoint) => 'swing ' + q.kind + ' ' + q.price + 't at ' + fmt(bars[q.index].start) + ', confirmed by the bar of ' + fmt(bars[q.confirmedAt].start);
+  const profiles = chosen.map(l => {
+    const stats = legStats(bars, l), own: LayoutNote[] = [{ level: 'info', text: 'leg from ' + sw(l.from) + (l.to ? ' to ' + sw(l.to) : ' (end not confirmed yet)') + ' · ' + legLabel(stats) }];
+    if (l.developing) own.push({ level: 'info', text: 'the newest leg is still developing (its end is not a confirmed swing)' }, { level: 'info', text: 'provisional: when its end swing is confirmed, the bars after that swing bar move to the next leg' });
+    const d = barsProfile(bars, l.a, l.b, va, l.developing, own); d.swing = { from: l.from, to: l.to, stats }; unknownNote(d, s.variant); return d;
+  });
   return { profiles, notes };
 }
 

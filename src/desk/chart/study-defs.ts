@@ -3,7 +3,7 @@
 // Pure data + helpers (no DOM) so the settings logic is unit-tested.
 
 import type { StudyConfig } from './types';
-import { STUDYLIB, SOURCE_UNITS, outputUnit, isPriceUnit, VARIANT_PARAMS, clockMinutes } from '../../core/studylib.mjs';
+import { STUDYLIB, OWN_STUDIES, studyDef, SOURCE_UNITS, outputUnit, isPriceUnit, VARIANT_PARAMS, clockMinutes } from '../../core/studylib.mjs';
 import { parseAnchor } from '../../core/vwap.mjs';
 import { activeRanges } from '../../core/deepdelta.mjs';
 import { parseIbMultiples } from '../ib';
@@ -86,7 +86,7 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
       { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS }],
     describe: s => 'Profile levels' + [s.developing && 'dPOC', s.developingVa && 'dVA', s.naked && 'naked ' + (s.nakedVa ? 'POC/VA' : 'POC') + ' ×' + s.nakedMax, s.nodes && 'nodes'].filter(Boolean).map(x => ' · ' + x).join('') + ' · VA ' + s.vaPercent + '%' },
   vprofiles: { label: 'Session volume profiles on the chart — sessions, chosen dates, typed ranges, visible bars or swing legs; each or composite; volume, bid, ask, bid/ask, delta, ratio or imbalances; levels (our implementation)', multiple: true,
-    defaults: { layout: 'multiple', sessions: 5, variant: 'volume', scale: 'each', width: 0.6, rowTicks: 1, vaPercent: 70, pocVa: true, color: '', dates: '', ranges: '', combine: false, reversal: 20, placement: 'start',
+    defaults: { layout: 'multiple', sessions: 5, variant: 'volume', scale: 'each', width: 0.6, rowTicks: 1, vaPercent: 70, pocVa: true, color: '', dates: '', ranges: '', combine: false, reversal: 20, revMode: 'ticks', revPercent: 0.1, revAtr: 3, placement: 'start',
       ratioCap: 4, imbRatio: 3, imbMin: 5, imbStack: 3, naked: false, nakedVa: false, touched: false, nodes: false, smooth: 2, minPct: 10 },
     fields: [{ key: 'layout', label: 'Layout', type: 'select', options: [['latest', 'Latest session'], ['multiple', 'Each of the last N sessions, at its own bars'], ['composite', 'Composite of the last N sessions'],
         ['dates', 'Chosen trading dates'], ['ranges', 'Typed time ranges'], ['visible', 'Visible bars'], ['swings', 'Swing legs (Zig Zag)']] },
@@ -95,6 +95,9 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
       { key: 'ranges', label: 'Ranges in exchange time ("2026-10-06 08:30 → 2026-10-06 10:00", ";" between ranges)', type: 'text' },
       { key: 'combine', label: 'Combine the chosen dates / ranges into one profile', type: 'toggle' },
       { key: 'reversal', label: 'Swing reversal (ticks; swing legs layout)', type: 'number', min: 1, max: 100000, step: 1 },
+      { key: 'revMode', label: 'Swing reversal measured in', type: 'select', options: [['ticks', 'Ticks (above)'], ['percent', 'Percent of the swing price'], ['atr', 'Multiple of ATR(14) at the swing bar']] },
+      { key: 'revPercent', label: 'Swing reversal percent (percent mode)', type: 'number', min: 0.01, max: 50, step: 0.01 },
+      { key: 'revAtr', label: 'Swing reversal ATR multiple (ATR mode)', type: 'number', min: 0.1, max: 100, step: 0.1 },
       { key: 'placement', label: 'Placement', type: 'select', options: [['start', 'From its first bar, to the right'], ['end', 'Ending at its last bar'], ['right', 'At the chart\'s right edge'], ['column', 'In the fixed profile column (VP-LAY column)']] },
       { key: 'variant', label: 'Show', type: 'select', options: [['volume', 'Volume (all sides)'], ['bid', 'Bid — sell-aggressor volume'], ['ask', 'Ask — buy-aggressor volume'], ['bidask', 'Bid / ask stacked (unknown side shown)'], ['delta', 'Delta (ask − bid)'],
         ['ratio', 'Ratio — larger side ÷ smaller side, toward the larger'], ['imbalance', 'Imbalances — bid / ask with the footprint\'s diagonal rule']] },
@@ -115,7 +118,7 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
       { key: 'minPct', label: 'Node prominence (% of the highest smoothed volume)', type: 'number', min: 1, max: 100, step: 1 },
       { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS }],
     describe: s => 'Session profiles · ' + ({ latest: 'latest', multiple: 'each of last ' + s.sessions, composite: 'composite of last ' + s.sessions, dates: (s.combine ? 'combined ' : '') + 'dates ' + (s.dates || '(none)'),
-      ranges: (s.combine ? 'combined ' : '') + 'ranges', visible: 'visible bars', swings: 'last ' + s.sessions + ' swing legs (' + s.reversal + 't)' } as Record<string, string>)[s.layout] + ' · ' + ({ volume: 'volume', bid: 'bid', ask: 'ask', bidask: 'bid/ask', delta: 'delta', ratio: 'ratio', imbalance: 'imbalances' } as Record<string, string>)[s.variant]
+      ranges: (s.combine ? 'combined ' : '') + 'ranges', visible: 'visible bars', swings: 'last ' + s.sessions + ' swing legs (' + (s.revMode === 'percent' ? s.revPercent + '%' : s.revMode === 'atr' ? s.revAtr + '×ATR' : s.reversal + 't') + ')' } as Record<string, string>)[s.layout] + ' · ' + ({ volume: 'volume', bid: 'bid', ask: 'ask', bidask: 'bid/ask', delta: 'delta', ratio: 'ratio', imbalance: 'imbalances' } as Record<string, string>)[s.variant]
       + (s.placement === 'column' ? ' · in the column' : '') + (s.naked ? ' · naked ' + (s.nakedVa ? 'POC/VA' : 'POC') : '') + (s.nodes ? ' · nodes' : '') },
   dpoc: { label: 'Dynamic POC — developing point of control (and value area) of the session so far (our implementation)', multiple: true, defaults: { va: false, vaPercent: 70, color: '' },
     fields: [{ key: 'va', label: 'Also the developing value-area high / low', type: 'toggle' },
@@ -146,8 +149,9 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
 
 /** Input series a chart study-library study can use (bar values). */
 export const CHART_SOURCES: [string, string][] = [['close', 'Close'], ['open', 'Open'], ['high', 'High'], ['low', 'Low'], ['hl2', 'Median (H+L)/2'], ['hlc3', 'Typical (H+L+C)/3'], ['ohlc4', 'Average (O+H+L+C)/4'], ['volume', 'Volume'], ['delta', 'Delta'], ['trades', 'Trades'], ['orders', 'Aggressive orders']];
-// Every study-library study (src/core/studylib.mjs; the same definitions Pattern Builder uses) as a chart study type 'lib:<id>'.
-for (const [id, d] of Object.entries(STUDYLIB) as [string, any][]) {
+// Every study-library study (src/core/studylib.mjs; the same definitions Pattern Builder uses) as a chart study type 'lib:<id>',
+// and TradeDesk's own-definition studies (src/core/ownstudies.mjs, step 11b) the same way.
+for (const [id, d] of [...Object.entries(STUDYLIB), ...Object.entries(OWN_STUDIES)] as [string, any][]) {
   if (d.input === 'tape' && !d.chart) continue; // tape-input studies have their own chart study (VWAP: 'vwapx', three envelopes); Speed of Tape is drawn as its own type
   const defaults: Record<string, any> = { place: d.place, color: '' }, fields: StudyField[] = [];
   const variants: string[] = (VARIANT_PARAMS as any)[id] || [];
@@ -167,7 +171,7 @@ for (const [id, d] of Object.entries(STUDYLIB) as [string, any][]) {
 /** The study-library id of a chart study type: 'lib:<id>', or a tape study drawn as its own chart type (STUDYLIB flag `chart`). */
 export function libIdOfType(type: string): string | null {
   if (type.startsWith('lib:')) return type.slice(4);
-  return (STUDYLIB as any)[type]?.chart ? type : null;
+  return (studyDef(type) as any)?.chart ? type : null;
 }
 /**
  * Unit of a library study's input series as configured ('level' for studies that use the bars). An input that is another
@@ -175,7 +179,7 @@ export function libIdOfType(type: string): string | null {
  * it is looked up, a missing or circular one is 'mixed' (refused by price-only studies, never drawn on the price scale).
  */
 export function libInputUnit(type: string, settings: Record<string, any>, studies?: StudyConfig[], seen: Set<string> = new Set()): string {
-  const d = (STUDYLIB as any)[libIdOfType(type) ?? '']; if (!d || d.input !== 'series') return 'level';
+  const d = studyDef(libIdOfType(type) ?? '') as any; if (!d || d.input !== 'series') return 'level';
   const src = String(settings.src || d.defaultSrc || 'close');
   if (src.startsWith('study:')) {
     const m = /^study:(.+)#(\w+)$/.exec(src), ref = m && studies?.find(x => x.id === m[1]);
@@ -206,7 +210,7 @@ export function studyInputChoices(self: StudyConfig, studies: StudyConfig[]): [s
   for (const st of studies) {
     if (st.id === self.id || readsSelf(st)) continue;
     const id = libIdOfType(st.type), title = studyTitle(st);
-    if (id) for (const [k, label] of (STUDYLIB as any)[id].outputs as [string, string][]) out.push(['study:' + st.id + '#' + k, title + ' → ' + label]);
+    if (id) for (const [k, label] of (studyDef(id) as any).outputs as [string, string][]) out.push(['study:' + st.id + '#' + k, title + ' → ' + label]);
     else if (st.type === 'ema' || st.type === 'sma') out.push(['study:' + st.id + '#value', title]);
     else if (st.type === 'vwapx') for (const [k, label] of [['mid', 'VWAP'], ['upper', 'Upper envelope 1'], ['lower', 'Lower envelope 1'], ['sd', 'σ']]) out.push(['study:' + st.id + '#' + k, title + ' → ' + label]);
     else if (st.type === 'dpoc') for (const [k, label] of [['poc', 'POC'], ['vah', 'VAH'], ['val', 'VAL']]) out.push(['study:' + st.id + '#' + k, title + ' → ' + label]);
@@ -216,7 +220,7 @@ export function studyInputChoices(self: StudyConfig, studies: StudyConfig[]): [s
 }
 /** Where a library study is drawn: its setting, except that a study of a non-price input never goes on the price scale. */
 export function libPlace(type: string, settings: Record<string, any>, studies?: StudyConfig[]): 'overlay' | 'pane' {
-  const place = settings.place ?? (STUDYLIB as any)[libIdOfType(type) ?? '']?.place;
+  const place = settings.place ?? (studyDef(libIdOfType(type) ?? '') as any)?.place;
   return place === 'overlay' && libInputUnit(type, settings, studies) === 'level' ? 'overlay' : 'pane';
 }
 /**
@@ -333,7 +337,7 @@ export const isComputed = (st: StudyConfig) => st.enabled !== false;
 export const isDrawn = (st: StudyConfig) => st.enabled !== false && !st.hidden;
 /** Outputs an instance can style: [key, label]. */
 export function studyOutputs(type: string): [string, string][] {
-  if (type.startsWith('lib:')) return ((STUDYLIB as any)[type.slice(4)]?.outputs || []).map((o: [string, string]) => [o[0], o[1]]);
+  if (type.startsWith('lib:')) return ((studyDef(type.slice(4)) as any)?.outputs || []).map((o: [string, string]) => [o[0], o[1]]);
   if (type === 'vwapx' || type === 'vwap') return [['mid', 'VWAP'], ['bands', 'Envelopes']];
   if (type === 'ema' || type === 'sma') return [['value', 'Average']];
   if (type === 'dpoc') return [['poc', 'Dynamic POC'], ['vah', 'Value-area high'], ['val', 'Value-area low']];

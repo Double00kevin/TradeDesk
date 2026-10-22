@@ -11,10 +11,12 @@
 //    while a null is in the window; recursive smoothing restarts after it.
 //  - Warm-up: values are null until enough inputs exist (documented per study).
 
-export const STUDYLIB_VERSION = 3; // 2: tape-input VWAP configurations (vwapx); 3: step 5 variants (docs/STUDIES.md#variants) and context studies (#context-studies)
+export const STUDYLIB_VERSION = 4; // 2: tape-input VWAP configurations (vwapx); 3: step 5 variants (docs/STUDIES.md#variants) and context studies (#context-studies); 4: Zig Zag ATR reversal, two-line Inverse Cyber Cycle (step 11b)
 import { vwapConfig, anchorToUs, parseAnchor } from './vwap.mjs';
 import { tradingDate, sessionFor, localToUtc, rthWindow } from './session.mjs';
 import { FLAG } from './tape.mjs';
+// TradeDesk's own-definition studies (step 11b; docs/STUDIES.md#own-studies): their own registry, resolved by computeStudy too.
+import { OWN_STUDIES } from './ownstudies.mjs';
 
 // ---- primitives (null-tolerant) -----------------------------------------------------------------
 
@@ -148,6 +150,10 @@ const hl2 = bars => bars.map(b => (b.high + b.low) / 2);
 /** Smoothing of a series by type: wilder / smma (seeded by the SMA), sma, ema (seeded by the first value), wma. */
 function smoothN(x, n, type) { return type === 'sma' ? smaN(x, n) : type === 'ema' ? emaN(x, n) : type === 'wma' ? wmaN(x, n) : rmaN(x, n); }
 const atrOf = (bars, n, type = 'wilder') => smoothN(trueRange(bars), n, type);
+/** ATR (Wilder) of the bars (shared with the own-definition studies: Zig Zag ATR reversal). */
+export function trueRangeAtr(bars, n) { return atrOf(bars, n); }
+/** Zig Zag ATR reversal: mult × ATR(length) at the swing bar; Infinity (no confirmation) while the ATR warms up. */
+function atrReversal(bars, mult, length) { const atr = atrOf(bars, length); return (_, at) => atr[at] == null ? Infinity : mult * atr[at]; }
 function supertrend(bars, n, m, type = 'wilder') {
   const atr = atrOf(bars, n, type), value = nulls(bars.length), trend = nulls(bars.length);
   let pu = null, pl = null, pst = null;
@@ -229,6 +235,19 @@ export const STUDYLIB = {
       }
       return { icycle: out };
     } },
+  // Two-line form (TradeDesk's own definition, docs/DEFINITIONS.md#defaults, step 11b): two instances of the single-line calculation above,
+  // Cycle A α = 2/(lengthA + 1), Cycle B α = 2/(lengthB + 1); signal +1 / −1 at the bar where sign(A − B) changes to + / −.
+  icycle2: { label: 'Inverse Cyber Cycle — two lines (TradeDesk definition)', place: 'pane', input: 'series', priceOnly: true, outputs: [['a', 'Cycle A (fast)'], ['b', 'Cycle B (slow)'], ['signal', 'A crosses B (+1 up, −1 down)']],
+    params: { lengthA: P(1, 500, 10), lengthB: P(1, 500, 28) }, levels: [-50, 0, 50], warmup: () => 0, defaultSrc: 'hl2',
+    compute: ({ x, p, tickSize }) => {
+      const one = len => STUDYLIB.icycle.compute({ x, p: { alpha: 2 / (len + 1) }, tickSize }).icycle, a = one(p.lengthA), b = one(p.lengthB), signal = nulls(x.length);
+      let prev = 0; // the sign of A − B before this bar (0: none yet, or equal)
+      for (let i = 0; i < x.length; i++) {
+        if (a[i] == null || b[i] == null) { prev = 0; continue; }
+        const s = Math.sign(a[i] - b[i]); signal[i] = prev !== 0 && s !== 0 && s !== prev ? s : 0; if (s !== 0) prev = s;
+      }
+      return { a, b, signal };
+    } },
   atr: { label: 'ATR (Wilder)', place: 'pane', input: 'bars', outputs: [['atr', 'ATR']], params: { length: P(1, 500, 14, true), smoothing: O(['wilder', 'sma', 'ema'], 'wilder') }, warmup: p => p.length - 1,
     compute: ({ bars, p }) => ({ atr: atrOf(bars, p.length, p.smoothing) }) },
   keltner: { label: 'Keltner Channel', place: 'overlay', input: 'series', priceOnly: true, outputs: [['mid', 'Middle'], ['upper', 'Upper'], ['lower', 'Lower']],
@@ -291,9 +310,10 @@ export const STUDYLIB = {
   stdiff: { label: 'Super Trend Difference', place: 'pane', input: 'bars', outputs: [['diff', 'Close − Super Trend']], params: { length: P(1, 500, 10, true), mult: P(0.1, 20, 3), atrSmoothing: O(['wilder', 'sma'], 'wilder') }, levels: [0], warmup: p => p.length - 1, histogram: true,
     compute: ({ bars, p }) => { const s = supertrend(bars, p.length, p.mult, p.atrSmoothing); return { diff: bars.map((b, i) => s.value[i] == null ? null : b.close - s.value[i]) }; } },
   zigzag: { label: 'Zig Zag (confirmed swings)', place: 'overlay', input: 'bars', outputs: [['last', 'Last confirmed swing'], ['dir', 'Leg direction (+1 up, −1 down)'], ['extreme', 'Current leg extreme (provisional)']],
-    params: { reversal: P(1, 100000, 20, true), mode: O(['ticks', 'percent'], 'ticks'), percent: P(0.01, 50, 1) }, warmup: () => 0,
-    // mode percent: the reversal is `percent` % of the leg's extreme (in ticks, so the same share of the price).
-    compute: ({ bars, p }) => zigzag(bars, p.mode === 'percent' ? ext => ext * p.percent / 100 : p.reversal) },
+    params: { reversal: P(1, 100000, 20, true), mode: O(['ticks', 'percent', 'atr'], 'ticks'), percent: P(0.01, 50, 1), atrMult: P(0.1, 100, 3), atrLength: P(1, 500, 14, true) }, warmup: () => 0,
+    // mode percent: the reversal is `percent` % of the leg's extreme (in ticks, so the same share of the price); mode atr (step 11b,
+    // E04): atrMult × ATR(atrLength, Wilder) of the same bars at the swing bar (no swing is confirmed while that ATR is warming up).
+    compute: ({ bars, p }) => zigzag(bars, p.mode === 'percent' ? ext => ext * p.percent / 100 : p.mode === 'atr' ? atrReversal(bars, p.atrMult, p.atrLength) : p.reversal) },
   pivots: { label: 'Pivot Points (prior session)', place: 'overlay', input: 'bars', outputs: [['p', 'P'], ['r1', 'R1'], ['r2', 'R2'], ['r3', 'R3'], ['s1', 'S1'], ['s2', 'S2'], ['s3', 'S3']],
     params: { method: { options: ['classic', 'fibonacci', 'camarilla', 'woodie'], default: 'classic' }, period: O(['session', 'week', 'month'], 'session') }, warmup: () => 0, steps: true,
     compute: ({ bars, p, sessionOf, exchange }) => pivots(bars, p.method, sessionOf, groupKeys(bars, sessionOf, p.period, exchange)) },
@@ -378,9 +398,9 @@ export const STUDYLIB = {
  * wording names them only when they differ from it, and chart forms that do not carry them leave them unset.
  */
 export const VARIANT_PARAMS = { ma: ['offset'], bollinger: ['maType', 'sample'], rsi: ['smoothing'], macd: ['oscType', 'signalType'], regchannel: ['width'], atr: ['smoothing'],
-  keltner: ['maType', 'bands'], stochastic: ['smoothType'], supertrend: ['atrSmoothing'], stdiff: ['atrSmoothing'], zigzag: ['mode', 'percent'], pivots: ['period'], pml: ['time', 'grow'], adr: ['period'] };
+  keltner: ['maType', 'bands'], stochastic: ['smoothType'], supertrend: ['atrSmoothing'], stdiff: ['atrSmoothing'], zigzag: ['mode', 'percent', 'atrMult', 'atrLength'], pivots: ['period'], pml: ['time', 'grow'], adr: ['period'] };
 /** Outputs with no price unit (oscillators, percentages, volume-based or ±1 states). Every other output is in ticks. */
-const UNITLESS = new Set(['gaps.fill', 'fvg.count', 'divergence.*', 'volswing.*', 'tapespeed.*', 'tapespeedi.*', 'rsi.*', 'roc.*', 'kst.*', 'icycle.*', 'stochastic.*', 'williams.*', 'cci.*', 'adx.*', 'aroon.*', 'aroonosc.*', 'chaikin.*', 'psar.trend', 'supertrend.trend', 'zigzag.dir']);
+const UNITLESS = new Set(['gaps.fill', 'fvg.count', 'divergence.*', 'volswing.*', 'tapespeed.*', 'tapespeedi.*', 'rsi.*', 'roc.*', 'kst.*', 'icycle.*', 'icycle2.*', 'stochastic.*', 'williams.*', 'cci.*', 'adx.*', 'aroon.*', 'aroonosc.*', 'chaikin.*', 'psar.trend', 'supertrend.trend', 'zigzag.dir']);
 /** Outputs that are a price distance (a difference of prices), in ticks — not a price level. */
 const DISTANCE = new Set(['gaps.gap', 'vwapx.sd', 'stdev.sd', 'macd.macd', 'macd.signal', 'macd.hist', 'momentum.mom', 'linreg.slope', 'atr.atr', 'ao.ao', 'stdiff.diff', 'adr.adr']);
 /**
@@ -392,7 +412,10 @@ const DISTANCE = new Set(['gaps.gap', 'vwapx.sd', 'stdev.sd', 'macd.macd', 'macd
  */
 export const SOURCE_UNITS = { close: 'level', open: 'level', high: 'level', low: 'level', hl2: 'level', hlc3: 'level', ohlc4: 'level', volume: 'volume', delta: 'volume', trades: 'count', orders: 'count' };
 /** Studies whose calculation assumes a price input (Keltner adds price ATR bands; the cycle filter converts ticks to prices). */
-export const needsPriceInput = id => Boolean(STUDYLIB[id]?.priceOnly);
+export const needsPriceInput = id => Boolean(studyDef(id)?.priceOnly);
+/** A study's definition: the conventional library, or TradeDesk's own-definition studies (src/core/ownstudies.mjs). */
+export function studyDef(id) { return Object.prototype.hasOwnProperty.call(STUDYLIB, id) ? STUDYLIB[id] : Object.prototype.hasOwnProperty.call(OWN_STUDIES, id) ? OWN_STUDIES[id] : undefined; }
+export { OWN_STUDIES };
 /**
  * Unit of one study output, given the unit of its input series (studies that use the bars: price).
  * A level- or distance-shaped output of a series study takes its input's unit: an average of volume
@@ -400,6 +423,7 @@ export const needsPriceInput = id => Boolean(STUDYLIB[id]?.priceOnly);
  * @param {string} id @param {string} out @param {string} [input] @returns {string}
  */
 export function outputUnit(id, out, input = 'level') {
+  if (OWN_STUDIES[id]) return OWN_STUDIES[id].units?.[out] ?? 'none'; // own-definition studies declare each output's unit
   if (UNITLESS.has(id + '.*') || UNITLESS.has(id + '.' + out)) return 'none';
   const base = DISTANCE.has(id + '.' + out) ? 'distance' : 'level';
   if (STUDYLIB[id]?.input !== 'series' || input === 'level') return base;
@@ -444,27 +468,29 @@ function psar(bars, p) {
  */
 function zigzag(bars, rev) {
   const last = nulls(bars.length), dir = nulls(bars.length), extreme = nulls(bars.length), pivots = [];
-  // rev: ticks, or a function of the leg's extreme (percent mode): the reversal measured from the swing being confirmed.
+  // rev: ticks, or a function of the swing's price and bar (percent / ATR modes): the reversal measured from the swing being confirmed.
   const th = typeof rev === 'function' ? rev : () => rev;
   let d = 0, hi = -Infinity, hiAt = -1, lo = Infinity, loAt = -1, lastPivot = null;
   bars.forEach((b, i) => {
     if (d === 0) {
       if (b.high > hi) { hi = b.high; hiAt = i; } if (b.low < lo) { lo = b.low; loAt = i; }
-      if (hiAt !== loAt && hi - lo >= th(hiAt < loAt ? hi : lo)) {
+      if (hiAt !== loAt && hi - lo >= th(hiAt < loAt ? hi : lo, hiAt < loAt ? hiAt : loAt)) {
         if (hiAt < loAt) { pivots.push({ index: hiAt, price: hi, kind: 'high', confirmedAt: i }); lastPivot = hi; d = -1; }
         else { pivots.push({ index: loAt, price: lo, kind: 'low', confirmedAt: i }); lastPivot = lo; d = 1; }
       }
     } else if (d === 1) { // a bar that makes a new high extends the leg (whether it also fell back within the bar is unknown)
       if (b.high > hi) { hi = b.high; hiAt = i; }
-      else if (hi - b.low >= th(hi)) { pivots.push({ index: hiAt, price: hi, kind: 'high', confirmedAt: i }); lastPivot = hi; d = -1; lo = b.low; loAt = i; }
+      else if (hi - b.low >= th(hi, hiAt)) { pivots.push({ index: hiAt, price: hi, kind: 'high', confirmedAt: i }); lastPivot = hi; d = -1; lo = b.low; loAt = i; }
     } else {
       if (b.low < lo) { lo = b.low; loAt = i; }
-      else if (b.high - lo >= th(lo)) { pivots.push({ index: loAt, price: lo, kind: 'low', confirmedAt: i }); lastPivot = lo; d = 1; hi = b.high; hiAt = i; }
+      else if (b.high - lo >= th(lo, loAt)) { pivots.push({ index: loAt, price: lo, kind: 'low', confirmedAt: i }); lastPivot = lo; d = 1; hi = b.high; hiAt = i; }
     }
     last[i] = lastPivot; dir[i] = d === 0 ? null : d; extreme[i] = d === 1 ? hi : d === -1 ? lo : null;
   });
   return { last, dir, extreme, _pivots: pivots };
 }
+/** Confirmed Zig Zag swings [{ index, price, kind, confirmedAt }] (shared with the own-definition studies: E04 legs, Volume Swing, Divergence). */
+export function zigzagPivots(bars, rev) { return zigzag(bars, rev)._pivots; }
 /**
  * Swing points (docs/STUDIES.md#context-studies): bar j is a swing high when its high is strictly above the highs of the
  * `left` bars before it and of the `right` bars after it (a tie is no swing); confirmed at bar j + right, and only known
@@ -472,7 +498,7 @@ function zigzag(bars, rev) {
  * still be withdrawn by a higher high, so it is reported as provisional, never as a swing. Lows mirror.
  * Outputs at bar i: the last swing high / low confirmed by bar i, and the provisional ones at i.
  */
-function swingPoints(bars, L, R) {
+export function swingPoints(bars, L, R) {
   const n = bars.length, high = nulls(n), low = nulls(n), provHigh = nulls(n), provLow = nulls(n), marks = [];
   let lastH = null, lastL = null;
   const isPivot = (j, get, upto, sign) => { const v = get(bars[j]); for (let k = j - L; k < j; k++) if (!(sign * (v - get(bars[k])) > 0)) return false; for (let k = j + 1; k <= upto; k++) if (!(sign * (v - get(bars[k])) > 0)) return false; return true; };
@@ -652,13 +678,13 @@ function pivots(bars, method, sessionOf, groups = null) {
 
 /** Parameters with defaults filled in (unknown names ignored). */
 export function studyParams(id, p = {}) {
-  const def = STUDYLIB[id]; if (!def) throw Error('unknown study ' + id);
+  const def = studyDef(id); if (!def) throw Error('unknown study ' + id);
   const out = {}; for (const [k, s] of Object.entries(def.params)) out[k] = p[k] ?? (Array.isArray(s) ? s[2] : s.default);
   return out;
 }
 /** Check parameters; returns error messages ([] when valid). */
 export function checkStudyParams(id, p = {}) {
-  const def = STUDYLIB[id]; if (!def) return ['unknown study ' + id];
+  const def = studyDef(id); if (!def) return ['unknown study ' + id];
   const errors = [];
   for (const [k, v] of Object.entries(p || {})) {
     const s = def.params[k]; if (!s) { if (k !== 'src') errors.push('unknown setting ' + k); continue; }
@@ -673,12 +699,13 @@ export function checkStudyParams(id, p = {}) {
  * Compute a study on bars. `x` is the input series for 'series' studies (default: closes).
  * Returns { output: values } (+ `_pivots` for zigzag).
  * @param {string} id @param {any[]} bars
- * @param {{ p?: Record<string, any>, x?: (number | null)[], sessionOf?: (startUs: number) => any, tickSize?: number, tape?: any, exchange?: string | null }} [opts]
+ * segmentOf: the chart's session reset segments (own studies that reset there, e.g. Session Imbalance; default: sessionOf).
+ * @param {{ p?: Record<string, any>, x?: (number | null)[], sessionOf?: (startUs: number) => any, segmentOf?: (startUs: number) => any, tickSize?: number, tape?: any, exchange?: string | null }} [opts]
  * @returns {Record<string, any>}
  */
-export function computeStudy(id, bars, { p = {}, x, sessionOf = () => 0, tickSize = 1, tape = null, exchange = null } = {}) {
-  const def = STUDYLIB[id]; if (!def) throw Error('unknown study ' + id);
+export function computeStudy(id, bars, { p = {}, x, sessionOf = () => 0, segmentOf, tickSize = 1, tape = null, exchange = null } = {}) {
+  const def = studyDef(id); if (!def) throw Error('unknown study ' + id);
   const errors = checkStudyParams(id, p); if (errors.length) throw Error(def.label + ': ' + errors.join('; '));
   const pp = studyParams(id, p), series = def.input === 'series' ? (x ?? bars.map(b => b.close)) : null;
-  return def.compute({ x: series, bars, p: pp, sessionOf, tickSize, tape, exchange });
+  return def.compute({ x: series, bars, p: pp, sessionOf, segmentOf: segmentOf ?? sessionOf, tickSize, tape, exchange });
 }
