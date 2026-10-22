@@ -251,6 +251,10 @@ export async function* readRecorded(root, day, source, key, fromHour = 0, toHour
 
 /** Path of one recorded hour file. */
 export function hourFile(root, day, source, key, hour) { return join(root, day, source, safe(key), String(hour).padStart(2, '0') + '.ndjson.gz'); }
+/** Hours whose listings and indexes rangeCoverage / cutIntervals read at once (perf/seek-under-load). */
+const COVERAGE_BATCH = 24;
+/** First/last receive time inside a range of a segment cut by the range edge, per file size, modification time and range. */
+const edgeScans = new Map();
 /** UTC hour starts (µs) in [fromUs, toUs]. */
 function hourStarts(fromUs, toUs) {
   const out = [], step = 3600e6; for (let h = Math.floor(fromUs / step) * step; h <= toUs; h += step) out.push(h); return out;
@@ -280,24 +284,37 @@ export async function rangeCoverage(root, source, key, fromUs, toUs) {
   const present = [], quiet = [], gaps = [], damaged = [], unreadable = [], uncertain = [], recovery = [];
   let firstUs = null, lastUs = null, prevLast = null, prevHour = null;
   const addQuiet = (a, b) => { const from = Math.max(a, fromUs), to = Math.min(b, toUs); if (to - from >= QUIET_US) quiet.push({ fromUs: from, toUs: to }); };
-  for (const h of hourStarts(fromUs, toUs)) {
+  // The hours' listings and indexes are read COVERAGE_BATCH hours at a time and used below in hour order, as when they were
+  // read one after another (perf/seek-under-load: a replay's session open walks twelve instruments' days this way, each
+  // listing and index read a step that waited an event-loop iteration behind live work). Same result.
+  const starts = hourStarts(fromUs, toUs), read = [];
+  for (let i = 0; i < starts.length; i += COVERAGE_BATCH) read.push(...await Promise.all(starts.slice(i, i + COVERAGE_BATCH).map(async h => {
     const iso = new Date(h / 1000).toISOString(), hh = Number(iso.slice(11, 13));
     let segments;
-    try { segments = await hourSegments(root, iso.slice(0, 10), source, key, hh); }
-    catch (e) { unreadable.push({ hourUs: h, part: null, code: e.code ?? null, message: String(e.message ?? e) }); prevLast = null; continue; } // folder exists but could not be listed
+    try { segments = await hourSegments(root, iso.slice(0, 10), source, key, hh); } catch (e) { return { h, error: e }; }
+    return { h, segments, idxs: await Promise.all(segments.map(seg => hourIndex(seg.file).then(idx => ({ idx }), error => ({ error })))) };
+  })));
+  for (const { h, segments, idxs, error } of read) {
+    if (error) { const e = error; unreadable.push({ hourUs: h, part: null, code: e.code ?? null, message: String(e.message ?? e) }); prevLast = null; continue; } // folder exists but could not be listed
     let counted = false;
     const whole = h >= fromUs && h + 3600e6 - 1 <= toUs;
-    for (const seg of segments) {
-      let idx;
-      try { idx = await hourIndex(seg.file); }
-      catch (e) { unreadable.push({ hourUs: h, part: seg.part, file: seg.name, code: e.code ?? null, message: String(e.message ?? e) }); prevLast = null; continue; } // exists but could not be read: neither present nor missing
+    for (const [k, seg] of segments.entries()) {
+      if (idxs[k].error) { const e = idxs[k].error; unreadable.push({ hourUs: h, part: seg.part, file: seg.name, code: e.code ?? null, message: String(e.message ?? e) }); prevLast = null; continue; } // exists but could not be read: neither present nor missing
+      const idx = idxs[k].idx;
       if (!idx) continue; // removed since listed
       if (!counted) { present.push(h); counted = true; }
       let first = idx.firstUs, last = idx.lastUs;
       if (idx.lines && !whole) { // a segment cut by the range edge: find its first/last line inside the range
-        first = null; last = null;
-        try { for await (const lines of readSegmentBatches(seg.file)) for (const l of lines) if (l[0] >= fromUs && l[0] <= toUs) { if (first == null) first = l[0]; last = last == null ? l[0] : Math.max(last, l[0]); } }
-        catch (e) { unreadable.push({ hourUs: h, part: seg.part, file: seg.name, code: e.code ?? null, message: String(e.message ?? e) }); prevLast = null; continue; }
+        // (kept per file size, modification time and range: a range starting inside an hour — the acceptance harness's — read
+        // and parsed its whole first hour at every session open: every seek that opens a session, every reopen)
+        const ck = seg.file + '|' + idx.size + '|' + idx.mtimeMs + '|' + fromUs + '|' + toUs, hit = edgeScans.get(ck);
+        if (hit) ({ first, last } = hit);
+        else {
+          first = null; last = null;
+          try { for await (const lines of readSegmentBatches(seg.file)) for (const l of lines) if (l[0] >= fromUs && l[0] <= toUs) { if (first == null) first = l[0]; last = last == null ? l[0] : Math.max(last, l[0]); } }
+          catch (e) { unreadable.push({ hourUs: h, part: seg.part, file: seg.name, code: e.code ?? null, message: String(e.message ?? e) }); prevLast = null; continue; }
+          if (Number.isFinite(idx.size) && Number.isFinite(idx.mtimeMs)) { if (edgeScans.size >= 4096) edgeScans.clear(); edgeScans.set(ck, { first, last }); }
+        }
       }
       const hasLines = idx.lines > 0 && first != null;
       if (hasLines) {
@@ -343,13 +360,16 @@ export async function rangeCoverage(root, source, key, fromUs, toUs) {
  */
 async function cutIntervals(root, source, key, fromUs, toUs) {
   const DAY = 86400e6, timeline = [], out = [];
-  for (const h of hourStarts(fromUs - DAY, toUs + DAY)) {
-    const iso = new Date(h / 1000).toISOString();
-    let segments; try { segments = await hourSegments(root, iso.slice(0, 10), source, key, Number(iso.slice(11, 13))); } catch { continue; }
-    for (const seg of segments) {
-      let idx; try { idx = await hourIndex(seg.file); } catch { continue; }
-      if (idx) timeline.push({ hourUs: h, part: seg.part, file: seg.name, lines: idx.lines, firstUs: idx.firstUs, lastUs: idx.lastUs, cut: idx.recovery ? Boolean(idx.endCut) : idx.damaged, inner: idx.cutTimes || [] });
-    }
+  // Read COVERAGE_BATCH hours at a time, used in hour order (as rangeCoverage: the same timeline as one after another).
+  const starts = hourStarts(fromUs - DAY, toUs + DAY);
+  for (let i = 0; i < starts.length; i += COVERAGE_BATCH) {
+    const hours = await Promise.all(starts.slice(i, i + COVERAGE_BATCH).map(async h => {
+      const iso = new Date(h / 1000).toISOString();
+      let segments; try { segments = await hourSegments(root, iso.slice(0, 10), source, key, Number(iso.slice(11, 13))); } catch { return []; }
+      return Promise.all(segments.map(async seg => { let idx; try { idx = await hourIndex(seg.file); } catch { return null; }
+        return idx ? { hourUs: h, part: seg.part, file: seg.name, lines: idx.lines, firstUs: idx.firstUs, lastUs: idx.lastUs, cut: idx.recovery ? Boolean(idx.endCut) : idx.damaged, inner: idx.cutTimes || [] } : null; }));
+    }));
+    for (const list of hours) for (const x of list) if (x) timeline.push(x);
   }
   for (const [k, seg] of timeline.entries()) {
     // Inside a recovered segment: each place reading did not continue (a cut-off member read past, a damaged region).
@@ -467,26 +487,33 @@ export async function prefixHash(file, size) {
  * and a segment read to its end has not grown unless nothing after it was read for that instrument (it may still
  * be recording; anything it gains comes after every message already applied).
  */
+const VERIFY_BATCH = 32;
 export async function verifyReadIdentity(root, source, identity, cache = null) {
   if (!identity || identity.version !== 1) return 'checkpoint has no recording fingerprints (older format): rebuilt by replay';
   const changed = 'recording changed since the checkpoint', dirOf = (key, hourUs) => join(root, new Date(hourUs / 1000).toISOString().slice(0, 10), source, safe(key));
-  for (const l of identity.listings) {
+  // Listings and stats a batch at a time (perf/seek-under-load: one after another, a full day of twelve instruments was ~400
+  // dependent steps, each waiting a whole event-loop iteration behind live work). Same verdict: every check must pass.
+  const batched = async (list, check) => { for (let i = 0; i < list.length; i += VERIFY_BATCH) if ((await Promise.all(list.slice(i, i + VERIFY_BATCH).map(check))).some(ok => !ok)) return false; return true; };
+  const listed = await batched(identity.listings, async l => {
     const iso = new Date(l.hourUs / 1000).toISOString();
     const now = await hourSegments(root, iso.slice(0, 10), source, l.key, Number(iso.slice(11, 13))).catch(() => null);
-    if (!now || now.length !== l.names.length || now.some((x, i) => x.name !== l.names[i])) return changed;
-  }
+    return !(!now || now.length !== l.names.length || now.some((x, i) => x.name !== l.names[i]));
+  });
+  if (!listed) return changed;
   const order = x => x.hourUs + x.part, lastRead = new Map(); // part numbers are far below an hour in µs
   for (const x of identity.segments) if (x.bytes > 0) lastRead.set(x.key, Math.max(lastRead.get(x.key) ?? -Infinity, order(x)));
   const hashes = [];
-  for (const x of identity.segments) {
+  const statted = await batched(identity.segments, async x => {
     const file = join(dirOf(x.key, x.hourUs), x.name), st = await stat(file).catch(() => null);
-    if (!st || st.size < x.bytes) return changed;
-    if (x.complete && st.size > x.bytes && order(x) < (lastRead.get(x.key) ?? -Infinity)) return changed; // grew before data already applied
+    if (!st || st.size < x.bytes) return false;
+    if (x.complete && st.size > x.bytes && order(x) < (lastRead.get(x.key) ?? -Infinity)) return false; // grew before data already applied
     // cache (optional): prefixes already verified while the file kept the same size and modification time
     const ck = file + '|' + x.bytes, hit = cache?.get(ck);
-    if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs && hit.sha256 === x.sha256) continue;
+    if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs && hit.sha256 === x.sha256) return true;
     hashes.push({ file, x, st, ck });
-  }
+    return true;
+  });
+  if (!statted) return changed;
   // The prefixes are hashed a few at a time, off the event loop where Web Crypto is there (perf/replay-seek-budgets: a
   // full day's 600 MB took a second one after another on the main thread). Same verdict: every prefix must match.
   let bad = false, next = 0;
