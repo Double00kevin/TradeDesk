@@ -24,7 +24,7 @@ import { derivedRoot } from './seek-index.mjs';
  * engine changes can never resume from state built by older code. tests/desk-replay-engine-lock.test.mjs fails when a
  * replay-state source changes without a new entry here: add the new version and its fingerprint (the test prints it).
  */
-export const REPLAY_ENGINE_VERSION = 14;
+export const REPLAY_ENGINE_VERSION = 15;
 export const REPLAY_ENGINE_HISTORY = {
   1: 'a868ac06640e3592972e03f266b803155becf22675e850fd59c7f18bd40b95eb', // Oct 16: replay signals on recorded receive time (item 2), per-instrument positions (item 4)
   2: '35b0a1406ee03ba0f014e2db9a39eaead31c692aea52235666cf14ad931d1408', // Oct 16: heat sampling skips MBO levels inside the MBP range (item 5; digest-identical)
@@ -40,6 +40,7 @@ export const REPLAY_ENGINE_HISTORY = {
   12: 'bdce12cf252647b91307c10b282cd654a3ea66589acf36ae4da795d513bb5373', // Oct 22 (residuals-hub2): heat columns mark book images / MBO rebuilds (i); order-flow signals rules v3 — revised or withdrawn by trade corrections (revisions, withdrawn, stopRunWithdrawn; the correction log names them), settable detection options with stop-run ticks and synthetic (new-id) icebergs (off by default) in the keyframe context; the heat window is ±400 band ticks on variable-tick instruments (instrument.mjs gridBands); CBOT grain / YM markets take their session group (session.mjs keys, calendar v2); the per-order feed hooks (never state); recovery.mjs gains seek-point hooks for damaged segments (records unchanged). Fixed-tick, correction-free replays: digest-identical apart from the i marks (scripts/bench/replay-digests.mjs comparable)
   13: 'dcdd29cf60353dabc61840b83360e03a11623e18dca003b7e257f1556bd0f55f', // Oct 22 (perf/replay-seek-budgets): same replay results (digest-identical on the replay fixtures and the full-scale synthetic day), new code paths and saved shapes — tape.meta trimmed through a kept iterator; heat columns from dense window arrays (previous column kept as Market.heatPrev, the series' maps emptied); instruments replayed in worker threads for long seeks (replay-apply.mjs, replay-worker.mjs); checkpoint copies one market per turn (the session waits); keyframe format 2 / durable format 3 with packed, part-encoded states; advances yield every 50 ms
   14: 'e20db398003ec3652ba9aba2d7c8ba8bd3092112d5f0fc4c3df735359aef5048', // Oct 22 (fix/coarse-book-speed): a coarse heat column's book speed (e) is the mean of the fine columns' speeds over its 2 s, as the browser builds it (was the last 250 ms column's)
+  15: '585ee73e0379ae69ef9c42c9a9de5285b6a17986aa8f28a278fe04f58710c792', // Oct 22 (fix/iceberg-peak): a market-by-order image starts a rebuild also when the book is ready (resubscription without a GAP)
 };
 /** Files (and DeskService methods) that define replay state, fingerprinted by the lock test. */
 export const REPLAY_ENGINE_SOURCES = ['server/desk/market.mjs', 'server/desk/signals.mjs', 'server/desk/checkpoint.mjs', 'server/desk/replay.mjs', 'server/desk/history-merge.mjs',
