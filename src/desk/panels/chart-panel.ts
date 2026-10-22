@@ -4,7 +4,7 @@
 import { rollTransformPoints, rootOf } from '../../core/roll.mjs';
 import { Chart } from '../chart/chart';
 import { defaultChartConfig, swapDrawings, type ChartConfig, type DrawingType, type StudyConfig } from '../chart/types';
-import { STUDY_DEFS, STUDY_COLORS, DASHES, addStudy, studyFormValues, studyFormFields, applyStudyForm, studyFormProblems, studyInputChoices, studyOutputs, readStyles, orderStudyPanes, toggleStudyInstance, OPTION_PANES, OPTION_PRESETS, shownGexLevel } from '../chart/study-defs';
+import { STUDY_DEFS, STUDY_COLORS, DASHES, addStudy, studyFormValues, studyFormFields, applyStudyForm, studyFormProblems, studyInputChoices, studyOutputs, readStyles, orderStudyPanes, toggleStudyInstance, OPTION_PANES, OPTION_PRESETS, shownGexLevel, studyUnitsText } from '../chart/study-defs';
 import { parseSpec, specLabel, type BarSpec } from '../bars';
 import { h, icon, menu, dialog, form, toast, type MenuItem } from '../ui';
 import type { DeskContext } from '../context';
@@ -493,7 +493,8 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       row.el = h('fieldset', { class: 'study-row', doc },
         h('legend', { doc }, h('label', { doc }, enabled, ' ' + label)),
         h('div', { class: 'form-row', doc }, name, ' ', h('label', { class: 'dim', doc }, hidden, ' Hidden'), ' ', h('label', { class: 'dim', doc }, labels, ' Value labels'), ' ', up, down, ' ', keep, ' ', remove),
-        f ? f.el : '', styles ? h('details', { doc }, h('summary', { doc }, 'Output styles'), styles.el) : '');
+        f ? f.el : '', (() => { const u = def ? studyUnitsText(study.type, study.settings, current()) : ''; return u ? h('p', { class: 'form-hint study-units', doc }, u) : ''; })(), // F08.03 output units
+        styles ? h('details', { doc }, h('summary', { doc }, 'Output styles'), styles.el) : '');
       rows.push(row); list.append(row.el);
     };
     for (const s of chart.config.studies) addRow(s);

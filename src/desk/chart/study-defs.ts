@@ -5,6 +5,8 @@
 import type { StudyConfig } from './types';
 import { optionPaneValues as coreOptionPaneValues, SUMMARY_REGIME_BAND as CORE_SUMMARY_BAND } from '../../core/rule-inputs.mjs';
 import { STUDYLIB, OWN_STUDIES, OWN_FLOW_STUDIES, studyDef, SOURCE_UNITS, outputUnit, isPriceUnit, VARIANT_PARAMS, clockMinutes } from '../../core/studylib.mjs';
+import { REGISTER_STUDIES } from '../../core/registerstudies.mjs';
+import { paramLabel, studyUnitsLine } from '../../core/study-labels.mjs';
 import { parseAnchor } from '../../core/vwap.mjs';
 import { activeRanges } from '../../core/deepdelta.mjs';
 import { parseIbMultiples } from '../ib';
@@ -153,7 +155,8 @@ export const STUDY_DEFS: Record<string, StudyDef> = {
 export const CHART_SOURCES: [string, string][] = [['close', 'Close'], ['open', 'Open'], ['high', 'High'], ['low', 'Low'], ['hl2', 'Median (H+L)/2'], ['hlc3', 'Typical (H+L+C)/3'], ['ohlc4', 'Average (O+H+L+C)/4'], ['volume', 'Volume'], ['delta', 'Delta'], ['trades', 'Trades'], ['orders', 'Aggressive orders']];
 // Every study-library study (src/core/studylib.mjs; the same definitions Pattern Builder uses) as a chart study type 'lib:<id>',
 // and TradeDesk's own-definition studies (src/core/ownstudies.mjs: step 11b OWN_STUDIES, step 11a OWN_FLOW_STUDIES) the same way.
-for (const [id, d] of [...Object.entries(STUDYLIB), ...Object.entries(OWN_STUDIES), ...Object.entries(OWN_FLOW_STUDIES)] as [string, any][]) {
+// Register studies whose controls remained (src/core/registerstudies.mjs; docs/DEFINITIONS.md#residuals-platform2) are added the same way.
+for (const [id, d] of [...Object.entries(STUDYLIB), ...Object.entries(OWN_STUDIES), ...Object.entries(OWN_FLOW_STUDIES), ...Object.entries(REGISTER_STUDIES)] as [string, any][]) {
   if (d.input === 'tape' && !d.chart) continue; // tape-input studies have their own chart study (VWAP: 'vwapx', three envelopes); Speed of Tape is drawn as its own type
   const defaults: Record<string, any> = { place: d.place, color: '' }, fields: StudyField[] = [];
   const variants: string[] = (VARIANT_PARAMS as any)[id] || [];
@@ -184,6 +187,17 @@ const OWN_FLOW_LABELS: Record<string, Record<string, string>> = {
   tdtracker: { near: 'Depth within (± ticks of mid)', trailing: 'Trailing median (minutes)', minMinutes: 'Minimum data (minutes)', thin: 'Thin below', thick: 'Thick above', hold: 'Event after (seconds held)', columns: 'Book columns (250 ms held, or 2 s whole session)' },
 };
 for (const [id, labels] of Object.entries(OWN_FLOW_LABELS)) for (const f of STUDY_DEFS['lib:' + id]?.fields || []) if (labels[f.key]) f.label = labels[f.key];
+// F08.03 (docs/DEFINITIONS.md#study-units): the conventional register's and the register studies' settings named in words with
+// their units (labels only; keys, defaults and saved settings unchanged). A clock setting keeps its "(HH:MM exchange time)".
+for (const id of [...Object.keys(STUDYLIB), ...Object.keys(REGISTER_STUDIES)]) {
+  const def = STUDY_DEFS[(studyDef(id) as any)?.input === 'tape' ? id : 'lib:' + id]; if (!def) continue;
+  for (const f of def.fields) { const label = paramLabel(id, f.key); if (label && f.label.startsWith(f.key)) f.label = label + (f.clock && !/HH:MM/.test(label) ? ' (HH:MM exchange time)' : ''); }
+}
+/** The units of a chart study's outputs in words for its configured input (Studies dialog; '' for studies outside the registries). */
+export function studyUnitsText(type: string, settings: Record<string, any>, studies?: StudyConfig[]): string {
+  const id = libIdOfType(type); if (!id || !studyDef(id)) return '';
+  return 'Units: ' + studyUnitsLine(id, libInputUnit(type, settings, studies));
+}
 /** The study-library id of a chart study type: 'lib:<id>', or a tape study drawn as its own chart type (STUDYLIB flag `chart`). */
 export function libIdOfType(type: string): string | null {
   if (type.startsWith('lib:')) return type.slice(4);
