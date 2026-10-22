@@ -282,3 +282,24 @@ test('real hub: killed from outside, it comes back by itself with the Diagnostic
     assert.equal(st.state, 'stopped'); assert.equal(st.restarts.length, 1);
   } finally { s.signal('SIGTERM'); await rm(root, { recursive: true, force: true }); }
 });
+
+test('an older supervisor finishing its stop never overwrites a newer supervisor\'s state (status said "stopped" for a supervised desk)', async () => {
+  const r = await rig();
+  try {
+    r.s.start(); r.ready();
+    // TradeDesk.cmd started again: a newer supervisor (another process) has written its state.
+    const newer = { version: 1, supervisorPid: process.pid + 1, startedAt: r.s.startedAt + 3000, state: 'running', hubPid: 4242 };
+    await writeFile(join(r.deskDir, STATE_FILE), JSON.stringify(newer));
+    r.hub().emit('message', { t: 'stopping', id: 'abc-12345' }); r.exit(0);
+    assert.equal(await r.s.done, 'stopped');
+    assert.deepEqual(await r.state(), newer, 'the newer supervisor\'s state stands');
+  } finally { await r.done(); }
+  // Its own (or an older) state file is still written as before.
+  const q = await rig();
+  try {
+    q.s.start(); q.ready();
+    await writeFile(join(q.deskDir, STATE_FILE), JSON.stringify({ supervisorPid: process.pid + 1, startedAt: q.s.startedAt - 1000, state: 'stopped' }));
+    q.hub().emit('message', { t: 'stopping', id: 'abc-12345' }); q.exit(0); await q.s.done;
+    assert.equal((await q.state()).state, 'stopped'); assert.equal((await q.state()).supervisorPid, process.pid);
+  } finally { await q.done(); }
+});
