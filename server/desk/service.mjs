@@ -143,6 +143,8 @@ export class DeskService {
     this.patterns = new PatternStore(runtime);
     this.alerts = new AlertEngine(runtime, {
       patterns: this.patterns,
+      // Option series for study alerts on option panes (pattern step 7b's hook).
+      optionSeries: id => this.gex.results.get(id)?.series ?? null,
       // Replay alerts fire only during paced playback; every seek, step or rebuild moves the epoch (docs/STUDIES.md#alert-conditions).
       replayGate: id => { for (const r of this.replays.values()) if (r.ids.includes(id)) return { playing: r.session?.state === 'playing' && !r.alertBusy, epoch: r.alertEpoch || 0 }; return null; },
       onFire: event => this.broadcast({ t: 'alert', event }),
