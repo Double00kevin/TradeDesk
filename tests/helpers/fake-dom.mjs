@@ -40,8 +40,8 @@ export class FakeElement {
   getContext() { return this._ctx ??= noopCtx(); }
   toBlob(cb) { cb(null); }
   get isConnected() { let n = this; while (n.parentNode) n = n.parentNode; return n === this.ownerDocument.body; }
-  /** Simple selectors only: ".a.b", "tag.a", "[data-x=y]", ".a[data-x=y]", and descendant chains of those. */
-  querySelectorAll(sel) { const out = []; const parts = sel.trim().split(/\s+/); walk(this, el => { if (matchChain(el, parts, this)) out.push(el); }); return out; }
+  /** Simple selectors only: ".a.b", "tag.a", "[data-x=y]", ".a[data-x=y]", descendant chains of those, and comma lists. */
+  querySelectorAll(sel) { const out = []; const lists = sel.split(',').map(x => x.trim().split(/\s+/)); walk(this, el => { if (lists.some(parts => matchChain(el, parts, this))) out.push(el); }); return out; } // "a, b": either, in document order
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
 }
 class FakeText { constructor(t) { this._t = String(t); this.parentNode = null; this.children = []; } get textContent() { return this._t; } set textContent(v) { this._t = String(v); } remove() { this.parentNode?.removeChild(this); } }
