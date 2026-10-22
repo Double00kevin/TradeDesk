@@ -1,0 +1,1508 @@
+{
+ "format": "tradedesk-exchange-calendar",
+ "version": 1,
+ "published": "2026-10-22",
+ "author": "TradeDesk (sessions step 10b), transcribed from the sources below",
+ "rules": "Dates are exchange-local calendar dates. status: closed = no session for that trade date; merged = not a trade date: trading halts at haltFrom (exchange time) and everything since the previous open counts for trade date `into`; early-close = the trade date ends at `close`; modified = hours differ but the times are not confirmed (normal times used, stated); open = normal hours (note only). verified false = TradeDesk could not confirm the time from a primary source; the desk labels it. Dates after `ends` are NOT covered: the desk says so and never extends the table. See docs/SESSIONS.md.",
+ "groups": {
+  "cme-equity": {
+   "label": "CME Group equity index futures",
+   "exchanges": [
+    "CME",
+    "CBOT"
+   ],
+   "roots": [
+    "ES",
+    "MES",
+    "NQ",
+    "MNQ",
+    "RTY",
+    "M2K",
+    "YM",
+    "MYM",
+    "EMD"
+   ],
+   "zone": "America/Chicago",
+   "starts": "2026-01-01",
+   "ends": "2027-01-03",
+   "normalClose": "16:00",
+   "preOpenMinutes": 15
+  },
+  "cme-rates": {
+   "label": "CME Group interest-rate futures",
+   "exchanges": [
+    "CBOT",
+    "CME"
+   ],
+   "roots": [
+    "ZT",
+    "ZF",
+    "ZN",
+    "ZB",
+    "UB",
+    "TN",
+    "Z3N",
+    "SR3",
+    "SR1",
+    "ZQ"
+   ],
+   "zone": "America/Chicago",
+   "starts": "2026-01-01",
+   "ends": "2027-01-03",
+   "normalClose": "16:00",
+   "preOpenMinutes": 15
+  },
+  "cme-fx": {
+   "label": "CME FX futures",
+   "exchanges": [
+    "CME"
+   ],
+   "roots": [
+    "6E",
+    "6J",
+    "6B",
+    "6A",
+    "6C",
+    "6S",
+    "6N",
+    "6M",
+    "M6E"
+   ],
+   "zone": "America/Chicago",
+   "starts": "2026-01-01",
+   "ends": "2027-01-03",
+   "normalClose": "16:00",
+   "preOpenMinutes": 15
+  },
+  "cme-crypto": {
+   "label": "CME cryptocurrency futures",
+   "exchanges": [
+    "CME"
+   ],
+   "roots": [
+    "BTC",
+    "MBT",
+    "ETH",
+    "MET"
+   ],
+   "zone": "America/Chicago",
+   "starts": "2026-01-01",
+   "ends": "2027-01-03",
+   "normalClose": "16:00",
+   "preOpenMinutes": 15
+  },
+  "nymex-energy": {
+   "label": "NYMEX energy futures",
+   "exchanges": [
+    "NYMEX"
+   ],
+   "roots": [
+    "CL",
+    "MCL",
+    "NG",
+    "QG",
+    "RB",
+    "HO",
+    "BZ"
+   ],
+   "zone": "America/Chicago",
+   "starts": "2026-01-01",
+   "ends": "2027-01-03",
+   "normalClose": "16:00",
+   "preOpenMinutes": 15
+  },
+  "comex-metals": {
+   "label": "COMEX/NYMEX metals futures",
+   "exchanges": [
+    "COMEX",
+    "NYMEX"
+   ],
+   "roots": [
+    "GC",
+    "MGC",
+    "SI",
+    "SIL",
+    "HG",
+    "MHG",
+    "PL",
+    "PA"
+   ],
+   "zone": "America/Chicago",
+   "starts": "2026-01-01",
+   "ends": "2027-01-03",
+   "normalClose": "16:00",
+   "preOpenMinutes": 15
+  },
+  "cbot-grains": {
+   "label": "CBOT grains and oilseeds",
+   "exchanges": [
+    "CBOT"
+   ],
+   "roots": [
+    "ZC",
+    "ZS",
+    "ZW",
+    "ZM",
+    "ZL",
+    "KE",
+    "ZO"
+   ],
+   "zone": "America/Chicago",
+   "starts": "2026-01-01",
+   "ends": "2027-01-03",
+   "normalClose": "16:00",
+   "preOpenMinutes": 15,
+   "note": "Day/night grain hours (19:00–07:45, 08:30–13:20 CT) are not in the desk session table; this group gives holiday closures and early closes only."
+  },
+  "us-equities": {
+   "label": "US stocks and ETFs (NYSE / Nasdaq regular hours)",
+   "exchanges": [
+    "US"
+   ],
+   "roots": [],
+   "zone": "America/New_York",
+   "starts": "2025-01-01",
+   "ends": "2028-12-31",
+   "normalClose": "20:00",
+   "preOpenMinutes": 0
+  }
+ },
+ "exchangeDefaults": {
+  "CME": "cme-equity",
+  "CBOT": "cme-rates",
+  "NYMEX": "nymex-energy",
+  "COMEX": "comex-metals",
+  "US": "us-equities"
+ },
+ "days": {
+  "cme-equity": [
+   {
+    "date": "2026-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "note": "no session for Jan 1; Globex reopens Thu Jan 1 17:00 CT for trade date Fri Jan 2"
+   },
+   {
+    "date": "2026-01-19",
+    "status": "merged",
+    "name": "Martin Luther King Jr. Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-01-20",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-01-20 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-02-16",
+    "status": "merged",
+    "name": "Presidents' Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-02-17",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-02-17 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-04-03",
+    "status": "early-close",
+    "name": "Good Friday (abbreviated session, trade date April 3)",
+    "basis": "ironbeam-2026-good-friday",
+    "verified": true,
+    "close": "08:15",
+    "note": "CME memo: equities open for an abbreviated session with trade date April 3, not settled (April 2 settlement used)"
+   },
+   {
+    "date": "2026-05-25",
+    "status": "merged",
+    "name": "Memorial Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-05-26",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-05-26 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-06-19",
+    "status": "merged",
+    "name": "Juneteenth",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-06-22",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-06-22 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-07-03",
+    "status": "merged",
+    "name": "Independence Day (observed)",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-07-06",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-07-06 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-09-07",
+    "status": "merged",
+    "name": "Labor Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-09-08",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-09-08 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-11-26",
+    "status": "merged",
+    "name": "Thanksgiving Day",
+    "basis": "cme-2026-thanksgiving",
+    "verified": true,
+    "into": "2026-11-27",
+    "haltFrom": "12:00",
+    "note": "halt 12:00 CT, reopen 17:00 CT; trades count for trade date Friday (CME 2023 schedule, Ironbeam 2024; CME 2026 clearing advisory: Thursday trades clear Friday)"
+   },
+   {
+    "date": "2026-11-27",
+    "status": "early-close",
+    "name": "Day after Thanksgiving",
+    "basis": "cme-2026-thanksgiving",
+    "verified": true,
+    "close": "12:15",
+    "note": "CME 2026 settlement 12:00 CT; close 12:15 CT (CME 2023 schedule, Ironbeam 2024)"
+   },
+   {
+    "date": "2026-12-24",
+    "status": "early-close",
+    "name": "Christmas Eve",
+    "basis": "cme-2026-christmas",
+    "verified": false,
+    "close": "12:15",
+    "note": "CME 2026 settlement 12:00 CT; the 12:15 CT close follows the 15-minute pattern of the Thanksgiving schedules — not confirmed"
+   },
+   {
+    "date": "2026-12-25",
+    "status": "closed",
+    "name": "Christmas Day",
+    "basis": "cme-2026-christmas",
+    "verified": true,
+    "note": "no settlement prices (CME 2026 notice); no session for Dec 25; reopens Sunday Dec 27"
+   },
+   {
+    "date": "2027-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "cme-2026-new-years-eve",
+    "verified": true,
+    "note": "no settlement prices (CME notice); reopens Sunday Jan 3 2027"
+   }
+  ],
+  "cme-rates": [
+   {
+    "date": "2026-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "note": "no session for Jan 1; Globex reopens Thu Jan 1 17:00 CT for trade date Fri Jan 2"
+   },
+   {
+    "date": "2026-01-19",
+    "status": "merged",
+    "name": "Martin Luther King Jr. Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-01-20",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-01-20 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-02-16",
+    "status": "merged",
+    "name": "Presidents' Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-02-17",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-02-17 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-04-03",
+    "status": "early-close",
+    "name": "Good Friday (abbreviated session)",
+    "basis": "ironbeam-2026-good-friday",
+    "verified": true,
+    "close": "10:15",
+    "note": "CME memo: interest-rate markets settled on April 3"
+   },
+   {
+    "date": "2026-05-25",
+    "status": "merged",
+    "name": "Memorial Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-05-26",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-05-26 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-06-19",
+    "status": "merged",
+    "name": "Juneteenth",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-06-22",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-06-22 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-07-02",
+    "status": "modified",
+    "name": "Independence Day eve (interest rates)",
+    "basis": "cme-2026-independence-day",
+    "verified": false,
+    "note": "interest-rate products settle at 12:00 CT; the early close time is not confirmed by a source TradeDesk holds, so the normal close is used for boundaries"
+   },
+   {
+    "date": "2026-07-03",
+    "status": "merged",
+    "name": "Independence Day (observed)",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-07-06",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-07-06 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-09-07",
+    "status": "merged",
+    "name": "Labor Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-09-08",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-09-08 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-10-12",
+    "status": "open",
+    "name": "Columbus Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "note": "US bond-market holiday; CME Globex keeps normal hours (no holiday listed by CME); settlement times per CME notice"
+   },
+   {
+    "date": "2026-11-11",
+    "status": "open",
+    "name": "Veterans Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "note": "US bond-market holiday; CME Globex keeps normal hours (no holiday listed by CME); settlement times per CME notice"
+   },
+   {
+    "date": "2026-11-26",
+    "status": "merged",
+    "name": "Thanksgiving Day",
+    "basis": "cme-2026-thanksgiving",
+    "verified": true,
+    "into": "2026-11-27",
+    "haltFrom": "12:00",
+    "note": "halt 12:00 CT, reopen 17:00 CT; trades count for trade date Friday"
+   },
+   {
+    "date": "2026-11-27",
+    "status": "early-close",
+    "name": "Day after Thanksgiving",
+    "basis": "cme-2026-thanksgiving",
+    "verified": true,
+    "close": "12:15",
+    "note": "CME 2026 settlement 12:00 CT; close 12:15 CT"
+   },
+   {
+    "date": "2026-12-24",
+    "status": "early-close",
+    "name": "Christmas Eve",
+    "basis": "cme-2026-christmas",
+    "verified": false,
+    "close": "12:15",
+    "note": "CME 2026 settlement 12:00 CT; the 12:15 CT close follows the 15-minute pattern of the Thanksgiving schedules — not confirmed"
+   },
+   {
+    "date": "2026-12-25",
+    "status": "closed",
+    "name": "Christmas Day",
+    "basis": "cme-2026-christmas",
+    "verified": true,
+    "note": "no settlement prices (CME 2026 notice); no session for Dec 25; reopens Sunday Dec 27"
+   },
+   {
+    "date": "2026-12-31",
+    "status": "modified",
+    "name": "New Year's Eve (interest rates)",
+    "basis": "cme-2026-new-years-eve",
+    "verified": false,
+    "note": "interest-rate settlement 12:00 CT; early close time not confirmed — normal close used for boundaries"
+   },
+   {
+    "date": "2027-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "cme-2026-new-years-eve",
+    "verified": true,
+    "note": "no settlement prices (CME notice); reopens Sunday Jan 3 2027"
+   }
+  ],
+  "cme-fx": [
+   {
+    "date": "2026-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "note": "no session for Jan 1; Globex reopens Thu Jan 1 17:00 CT for trade date Fri Jan 2"
+   },
+   {
+    "date": "2026-01-19",
+    "status": "merged",
+    "name": "Martin Luther King Jr. Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-01-20",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-01-20 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-02-16",
+    "status": "merged",
+    "name": "Presidents' Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-02-17",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-02-17 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-04-03",
+    "status": "early-close",
+    "name": "Good Friday (abbreviated session)",
+    "basis": "ironbeam-2026-good-friday",
+    "verified": true,
+    "close": "10:15",
+    "note": "CME memo: FX settled on April 3"
+   },
+   {
+    "date": "2026-05-25",
+    "status": "merged",
+    "name": "Memorial Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-05-26",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-05-26 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-06-19",
+    "status": "merged",
+    "name": "Juneteenth",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-06-22",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-06-22 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-07-03",
+    "status": "merged",
+    "name": "Independence Day (observed)",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-07-06",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-07-06 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-09-07",
+    "status": "merged",
+    "name": "Labor Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "into": "2026-09-08",
+    "haltFrom": "12:00",
+    "note": "Globex trades from the previous open to 12:00 CT; reopens at the normal 17:00 open; all of it counts for trade date 2026-09-08 (CME holiday trade-date rule)"
+   },
+   {
+    "date": "2026-11-26",
+    "status": "merged",
+    "name": "Thanksgiving Day",
+    "basis": "cme-2026-thanksgiving",
+    "verified": false,
+    "into": "2026-11-27",
+    "haltFrom": null,
+    "note": "trades count for trade date Friday; halt time not confirmed by a source TradeDesk holds (CME 2023 schedule and the 2024 broker summary differ)"
+   },
+   {
+    "date": "2026-11-27",
+    "status": "early-close",
+    "name": "Day after Thanksgiving",
+    "basis": "cme-2026-thanksgiving",
+    "verified": true,
+    "close": "12:15",
+    "note": "CME 2026 settlement 12:00 CT; close 12:15 CT (CME 2023 schedule)"
+   },
+   {
+    "date": "2026-12-24",
+    "status": "early-close",
+    "name": "Christmas Eve",
+    "basis": "cme-2026-christmas",
+    "verified": false,
+    "close": "12:15",
+    "note": "CME 2026 settlement 12:00 CT; the 12:15 CT close follows the 15-minute pattern of the Thanksgiving schedules — not confirmed"
+   },
+   {
+    "date": "2026-12-25",
+    "status": "closed",
+    "name": "Christmas Day",
+    "basis": "cme-2026-christmas",
+    "verified": true,
+    "note": "no settlement prices (CME 2026 notice); no session for Dec 25; reopens Sunday Dec 27"
+   },
+   {
+    "date": "2027-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "cme-2026-new-years-eve",
+    "verified": true,
+    "note": "no settlement prices (CME notice); reopens Sunday Jan 3 2027"
+   }
+  ],
+  "cme-crypto": [
+   {
+    "date": "2026-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "note": "no session for Jan 1; Globex reopens Thu Jan 1 17:00 CT for trade date Fri Jan 2"
+   },
+   {
+    "date": "2026-01-19",
+    "status": "merged",
+    "name": "Martin Luther King Jr. Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-01-20",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-01-20; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-02-16",
+    "status": "merged",
+    "name": "Presidents' Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-02-17",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-02-17; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-04-03",
+    "status": "early-close",
+    "name": "Good Friday (abbreviated session)",
+    "basis": "ironbeam-2026-good-friday",
+    "verified": true,
+    "close": "10:15"
+   },
+   {
+    "date": "2026-05-25",
+    "status": "merged",
+    "name": "Memorial Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-05-26",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-05-26; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-06-19",
+    "status": "merged",
+    "name": "Juneteenth",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-06-22",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-06-22; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-07-03",
+    "status": "merged",
+    "name": "Independence Day (observed)",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-07-06",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-07-06; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-09-07",
+    "status": "merged",
+    "name": "Labor Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-09-08",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-09-08; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-11-26",
+    "status": "merged",
+    "name": "Thanksgiving Day",
+    "basis": "cme-2026-thanksgiving",
+    "verified": false,
+    "into": "2026-11-27",
+    "haltFrom": null,
+    "note": "trades count for trade date Friday; halt time not confirmed by a source TradeDesk holds (CME 2023 schedule and the 2024 broker summary differ)"
+   },
+   {
+    "date": "2026-11-27",
+    "status": "modified",
+    "name": "Day after Thanksgiving",
+    "basis": "cme-2026-thanksgiving",
+    "verified": false,
+    "note": "settlement 12:00 CT; close time not confirmed — normal close used for boundaries"
+   },
+   {
+    "date": "2026-12-24",
+    "status": "modified",
+    "name": "Christmas Eve",
+    "basis": "cme-2026-christmas",
+    "verified": false,
+    "note": "settlement 12:00 CT; close time not confirmed — normal close used for boundaries"
+   },
+   {
+    "date": "2026-12-25",
+    "status": "closed",
+    "name": "Christmas Day",
+    "basis": "cme-2026-christmas",
+    "verified": true,
+    "note": "no settlement prices (CME 2026 notice); no session for Dec 25; reopens Sunday Dec 27"
+   },
+   {
+    "date": "2027-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "cme-2026-new-years-eve",
+    "verified": true,
+    "note": "no settlement prices (CME notice); reopens Sunday Jan 3 2027"
+   }
+  ],
+  "nymex-energy": [
+   {
+    "date": "2026-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "note": "no session for Jan 1; Globex reopens Thu Jan 1 17:00 CT for trade date Fri Jan 2"
+   },
+   {
+    "date": "2026-01-19",
+    "status": "merged",
+    "name": "Martin Luther King Jr. Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-01-20",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-01-20; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-02-16",
+    "status": "merged",
+    "name": "Presidents' Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-02-17",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-02-17; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-04-03",
+    "status": "closed",
+    "name": "Good Friday",
+    "basis": "ironbeam-2026-good-friday",
+    "verified": true,
+    "note": "Thursday April 2 closes at its normal time; no session for April 3; reopens Sunday April 5"
+   },
+   {
+    "date": "2026-05-25",
+    "status": "merged",
+    "name": "Memorial Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-05-26",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-05-26; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-06-19",
+    "status": "merged",
+    "name": "Juneteenth",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-06-22",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-06-22; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-07-03",
+    "status": "merged",
+    "name": "Independence Day (observed)",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-07-06",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-07-06; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-09-07",
+    "status": "merged",
+    "name": "Labor Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-09-08",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-09-08; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-11-26",
+    "status": "merged",
+    "name": "Thanksgiving Day",
+    "basis": "cme-2026-thanksgiving",
+    "verified": false,
+    "into": "2026-11-27",
+    "haltFrom": null,
+    "note": "trades count for trade date Friday; halt time not confirmed by a source TradeDesk holds (CME 2023 schedule and the 2024 broker summary differ)"
+   },
+   {
+    "date": "2026-11-27",
+    "status": "early-close",
+    "name": "Day after Thanksgiving",
+    "basis": "cme-2023-thanksgiving-hours",
+    "verified": false,
+    "close": "12:45",
+    "note": "12:45 CT from the CME 2023 schedule; the 2024 broker summary says 12:15; CME 2026 lists normal settlement — not confirmed"
+   },
+   {
+    "date": "2026-12-24",
+    "status": "early-close",
+    "name": "Christmas Eve",
+    "basis": "cme-2026-christmas",
+    "verified": false,
+    "close": "12:45",
+    "note": "CME 2026 settlement 13:30 ET (12:30 CT); 12:45 CT close not confirmed"
+   },
+   {
+    "date": "2026-12-25",
+    "status": "closed",
+    "name": "Christmas Day",
+    "basis": "cme-2026-christmas",
+    "verified": true,
+    "note": "no settlement prices (CME 2026 notice); no session for Dec 25; reopens Sunday Dec 27"
+   },
+   {
+    "date": "2027-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "cme-2026-new-years-eve",
+    "verified": true,
+    "note": "no settlement prices (CME notice); reopens Sunday Jan 3 2027"
+   }
+  ],
+  "comex-metals": [
+   {
+    "date": "2026-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "note": "no session for Jan 1; Globex reopens Thu Jan 1 17:00 CT for trade date Fri Jan 2"
+   },
+   {
+    "date": "2026-01-19",
+    "status": "merged",
+    "name": "Martin Luther King Jr. Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-01-20",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-01-20; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-02-16",
+    "status": "merged",
+    "name": "Presidents' Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-02-17",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-02-17; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-04-03",
+    "status": "closed",
+    "name": "Good Friday",
+    "basis": "ironbeam-2026-good-friday",
+    "verified": true,
+    "note": "Thursday April 2 closes at its normal time; no session for April 3; reopens Sunday April 5"
+   },
+   {
+    "date": "2026-05-25",
+    "status": "merged",
+    "name": "Memorial Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-05-26",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-05-26; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-06-19",
+    "status": "merged",
+    "name": "Juneteenth",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-06-22",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-06-22; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-07-03",
+    "status": "merged",
+    "name": "Independence Day (observed)",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-07-06",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-07-06; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-09-07",
+    "status": "merged",
+    "name": "Labor Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "into": "2026-09-08",
+    "haltFrom": null,
+    "note": "holiday: early halt, trades count for 2026-09-08; halt time not confirmed by a source TradeDesk holds"
+   },
+   {
+    "date": "2026-11-26",
+    "status": "merged",
+    "name": "Thanksgiving Day",
+    "basis": "cme-2026-thanksgiving",
+    "verified": false,
+    "into": "2026-11-27",
+    "haltFrom": null,
+    "note": "trades count for trade date Friday; halt time not confirmed by a source TradeDesk holds (CME 2023 schedule and the 2024 broker summary differ)"
+   },
+   {
+    "date": "2026-11-27",
+    "status": "early-close",
+    "name": "Day after Thanksgiving",
+    "basis": "cme-2023-thanksgiving-hours",
+    "verified": false,
+    "close": "12:45",
+    "note": "12:45 CT from the CME 2023 schedule; the 2024 broker summary says 13:45 — not confirmed"
+   },
+   {
+    "date": "2026-12-24",
+    "status": "early-close",
+    "name": "Christmas Eve",
+    "basis": "cme-2026-christmas",
+    "verified": false,
+    "close": "12:45",
+    "note": "CME 2026 gold settlement 12:30 ET; 12:45 CT close not confirmed"
+   },
+   {
+    "date": "2026-12-25",
+    "status": "closed",
+    "name": "Christmas Day",
+    "basis": "cme-2026-christmas",
+    "verified": true,
+    "note": "no settlement prices (CME 2026 notice); no session for Dec 25; reopens Sunday Dec 27"
+   },
+   {
+    "date": "2027-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "cme-2026-new-years-eve",
+    "verified": true,
+    "note": "no settlement prices (CME notice); reopens Sunday Jan 3 2027"
+   }
+  ],
+  "cbot-grains": [
+   {
+    "date": "2026-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "crosstrade-2026-summary",
+    "verified": true,
+    "note": "no session for Jan 1; Globex reopens Thu Jan 1 17:00 CT for trade date Fri Jan 2"
+   },
+   {
+    "date": "2026-01-19",
+    "status": "closed",
+    "name": "Martin Luther King Jr. Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date"
+   },
+   {
+    "date": "2026-02-16",
+    "status": "closed",
+    "name": "Presidents' Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date"
+   },
+   {
+    "date": "2026-04-03",
+    "status": "closed",
+    "name": "Good Friday",
+    "basis": "ironbeam-2026-good-friday",
+    "verified": true,
+    "note": "Thursday April 2 closes at its normal time; no session for April 3; reopens Sunday April 5"
+   },
+   {
+    "date": "2026-05-25",
+    "status": "closed",
+    "name": "Memorial Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date"
+   },
+   {
+    "date": "2026-06-19",
+    "status": "closed",
+    "name": "Juneteenth",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date"
+   },
+   {
+    "date": "2026-07-03",
+    "status": "closed",
+    "name": "Independence Day (observed)",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date"
+   },
+   {
+    "date": "2026-09-07",
+    "status": "closed",
+    "name": "Labor Day",
+    "basis": "cme-2026-globex-holiday-list",
+    "verified": false,
+    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date"
+   },
+   {
+    "date": "2026-11-26",
+    "status": "closed",
+    "name": "Thanksgiving Day",
+    "basis": "cme-2023-thanksgiving-hours",
+    "verified": false,
+    "note": "grains closed Thursday; Friday opens 08:30 CT (2023 schedule pattern)"
+   },
+   {
+    "date": "2026-11-27",
+    "status": "early-close",
+    "name": "Day after Thanksgiving",
+    "basis": "cme-2026-thanksgiving",
+    "verified": true,
+    "close": "12:05",
+    "note": "CME 2026 settlement 12:00 CT; close 12:05 CT (CME 2023 schedule)"
+   },
+   {
+    "date": "2026-12-24",
+    "status": "early-close",
+    "name": "Christmas Eve",
+    "basis": "cme-2026-christmas",
+    "verified": false,
+    "close": "12:05",
+    "note": "CME 2026 settlement 12:00 CT; 12:05 CT close not confirmed"
+   },
+   {
+    "date": "2026-12-25",
+    "status": "closed",
+    "name": "Christmas Day",
+    "basis": "cme-2026-christmas",
+    "verified": true,
+    "note": "no settlement prices (CME 2026 notice); no session for Dec 25; reopens Sunday Dec 27"
+   },
+   {
+    "date": "2027-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "cme-2026-new-years-eve",
+    "verified": true,
+    "note": "no settlement prices (CME notice); reopens Sunday Jan 3 2027"
+   }
+  ],
+  "us-equities": [
+   {
+    "date": "2025-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "nyse-2025-2027",
+    "verified": true
+   },
+   {
+    "date": "2025-01-09",
+    "status": "closed",
+    "name": "National Day of Mourning (President Carter)",
+    "basis": "nyse-2025-mourning",
+    "verified": false,
+    "note": "NYSE closed by later announcement (December 2024); the notice was not retrieved in this batch"
+   },
+   {
+    "date": "2025-01-20",
+    "status": "closed",
+    "name": "Martin Luther King Jr. Day",
+    "basis": "nyse-2025-2027",
+    "verified": true
+   },
+   {
+    "date": "2025-02-17",
+    "status": "closed",
+    "name": "Washington's Birthday",
+    "basis": "nyse-2025-2027",
+    "verified": true
+   },
+   {
+    "date": "2025-04-18",
+    "status": "closed",
+    "name": "Good Friday",
+    "basis": "nyse-2025-2027",
+    "verified": true
+   },
+   {
+    "date": "2025-05-26",
+    "status": "closed",
+    "name": "Memorial Day",
+    "basis": "nyse-2025-2027",
+    "verified": true
+   },
+   {
+    "date": "2025-06-19",
+    "status": "closed",
+    "name": "Juneteenth",
+    "basis": "nyse-2025-2027",
+    "verified": true
+   },
+   {
+    "date": "2025-07-03",
+    "status": "early-close",
+    "name": "Independence Day eve",
+    "basis": "nyse-2025-2027",
+    "verified": true,
+    "close": "13:00",
+    "postClose": "17:00",
+    "note": "regular session closes 13:00 ET (13:15 eligible options); late trading sessions close 17:00 ET"
+   },
+   {
+    "date": "2025-07-04",
+    "status": "closed",
+    "name": "Independence Day",
+    "basis": "nyse-2025-2027",
+    "verified": true
+   },
+   {
+    "date": "2025-09-01",
+    "status": "closed",
+    "name": "Labor Day",
+    "basis": "nyse-2025-2027",
+    "verified": true
+   },
+   {
+    "date": "2025-11-27",
+    "status": "closed",
+    "name": "Thanksgiving Day",
+    "basis": "nyse-2025-2027",
+    "verified": true
+   },
+   {
+    "date": "2025-11-28",
+    "status": "early-close",
+    "name": "Day after Thanksgiving",
+    "basis": "nyse-2025-2027",
+    "verified": true,
+    "close": "13:00",
+    "postClose": "17:00",
+    "note": "regular session closes 13:00 ET (13:15 eligible options); late trading sessions close 17:00 ET"
+   },
+   {
+    "date": "2025-12-24",
+    "status": "early-close",
+    "name": "Christmas Eve",
+    "basis": "nyse-2025-2027",
+    "verified": true,
+    "close": "13:00",
+    "postClose": "17:00",
+    "note": "regular session closes 13:00 ET (13:15 eligible options); late trading sessions close 17:00 ET"
+   },
+   {
+    "date": "2025-12-25",
+    "status": "closed",
+    "name": "Christmas Day",
+    "basis": "nyse-2025-2027",
+    "verified": true
+   },
+   {
+    "date": "2026-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2026-01-19",
+    "status": "closed",
+    "name": "Martin Luther King Jr. Day",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2026-02-16",
+    "status": "closed",
+    "name": "Washington's Birthday",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2026-04-03",
+    "status": "closed",
+    "name": "Good Friday",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2026-05-25",
+    "status": "closed",
+    "name": "Memorial Day",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2026-06-19",
+    "status": "closed",
+    "name": "Juneteenth",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2026-07-03",
+    "status": "closed",
+    "name": "Independence Day (observed)",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2026-09-07",
+    "status": "closed",
+    "name": "Labor Day",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2026-11-26",
+    "status": "closed",
+    "name": "Thanksgiving Day",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2026-11-27",
+    "status": "early-close",
+    "name": "Day after Thanksgiving",
+    "basis": "nyse-2026-2028",
+    "verified": true,
+    "close": "13:00",
+    "postClose": "17:00",
+    "note": "regular session closes 13:00 ET (13:15 eligible options); late trading sessions close 17:00 ET"
+   },
+   {
+    "date": "2026-12-24",
+    "status": "early-close",
+    "name": "Christmas Eve",
+    "basis": "nyse-2026-2028",
+    "verified": true,
+    "close": "13:00",
+    "postClose": "17:00",
+    "note": "regular session closes 13:00 ET (13:15 eligible options); late trading sessions close 17:00 ET"
+   },
+   {
+    "date": "2026-12-25",
+    "status": "closed",
+    "name": "Christmas Day",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2027-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2027-01-18",
+    "status": "closed",
+    "name": "Martin Luther King Jr. Day",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2027-02-15",
+    "status": "closed",
+    "name": "Washington's Birthday",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2027-03-26",
+    "status": "closed",
+    "name": "Good Friday",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2027-05-31",
+    "status": "closed",
+    "name": "Memorial Day",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2027-06-18",
+    "status": "closed",
+    "name": "Juneteenth (observed)",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2027-07-05",
+    "status": "closed",
+    "name": "Independence Day (observed)",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2027-09-06",
+    "status": "closed",
+    "name": "Labor Day",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2027-11-25",
+    "status": "closed",
+    "name": "Thanksgiving Day",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2027-11-26",
+    "status": "early-close",
+    "name": "Day after Thanksgiving",
+    "basis": "nyse-2026-2028",
+    "verified": true,
+    "close": "13:00",
+    "postClose": "17:00",
+    "note": "regular session closes 13:00 ET (13:15 eligible options); late trading sessions close 17:00 ET"
+   },
+   {
+    "date": "2027-12-24",
+    "status": "closed",
+    "name": "Christmas Day (observed)",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2028-01-17",
+    "status": "closed",
+    "name": "Martin Luther King Jr. Day",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2028-02-21",
+    "status": "closed",
+    "name": "Washington's Birthday",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2028-04-14",
+    "status": "closed",
+    "name": "Good Friday",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2028-05-29",
+    "status": "closed",
+    "name": "Memorial Day",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2028-06-19",
+    "status": "closed",
+    "name": "Juneteenth",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2028-07-03",
+    "status": "early-close",
+    "name": "Independence Day eve",
+    "basis": "nyse-2026-2028",
+    "verified": true,
+    "close": "13:00",
+    "postClose": "17:00",
+    "note": "regular session closes 13:00 ET (13:15 eligible options); late trading sessions close 17:00 ET"
+   },
+   {
+    "date": "2028-07-04",
+    "status": "closed",
+    "name": "Independence Day",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2028-09-04",
+    "status": "closed",
+    "name": "Labor Day",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2028-11-23",
+    "status": "closed",
+    "name": "Thanksgiving Day",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   },
+   {
+    "date": "2028-11-24",
+    "status": "early-close",
+    "name": "Day after Thanksgiving",
+    "basis": "nyse-2026-2028",
+    "verified": true,
+    "close": "13:00",
+    "postClose": "17:00",
+    "note": "regular session closes 13:00 ET (13:15 eligible options); late trading sessions close 17:00 ET"
+   },
+   {
+    "date": "2028-12-25",
+    "status": "closed",
+    "name": "Christmas Day",
+    "basis": "nyse-2026-2028",
+    "verified": true
+   }
+  ]
+ },
+ "sources": [
+  {
+   "id": "nyse-2026-2028",
+   "title": "NYSE Group Announces 2026, 2027 and 2028 Holiday and Early Closings Calendar (Business Wire, Dec 23 2025)",
+   "url": "https://www.businesswire.com/news/home/20251223981478/en/NYSE-Group-Announces-2026-2027-and-2028-Holiday-and-Early-Closings-Calendar",
+   "retrieved": "2026-10-22",
+   "kind": "exchange (primary)"
+  },
+  {
+   "id": "nyse-2025-2027",
+   "title": "NYSE Group Announces 2025, 2026 and 2027 Holiday and Early Closings Calendar (ICE, 2024)",
+   "url": "https://ir.theice.com/press/news-details/2024/NYSE-Group-Announces-2025-2026-and-2027-Holiday-and-Early-Closings-Calendar/default.aspx",
+   "retrieved": "2026-10-22",
+   "kind": "exchange (primary)"
+  },
+  {
+   "id": "nyse-2025-mourning",
+   "title": "NYSE closure, National Day of Mourning, January 9 2025",
+   "url": null,
+   "retrieved": null,
+   "kind": "exchange notice (not retrieved)"
+  },
+  {
+   "id": "cme-2026-globex-holiday-list",
+   "title": "CME Group Holiday and Trading Hours page (2026 Globex US holiday list)",
+   "url": "https://www.cmegroup.com/trading-hours.html",
+   "retrieved": "2026-10-22",
+   "kind": "exchange (primary; dates only)"
+  },
+  {
+   "id": "cme-2026-good-friday",
+   "title": "CME Clearing advisory, Good Friday 2026",
+   "url": "https://www.cmegroup.com/tools-information/holiday-calendar/files/2026/2026-good-friday-clearing-advisory.pdf",
+   "retrieved": "2026-10-22",
+   "kind": "exchange (primary; trade dates and settlements, no hours)"
+  },
+  {
+   "id": "cme-2026-thanksgiving",
+   "title": "CME Thanksgiving 2026 settlement times and clearing advisory",
+   "url": "https://www.cmegroup.com/tools-information/holiday-calendar/files/2026/thanksgiving-holiday-settlement-times-2026.pdf",
+   "retrieved": "2026-10-22",
+   "kind": "exchange (primary; settlements, no hours)"
+  },
+  {
+   "id": "cme-2026-christmas",
+   "title": "CME Christmas 2026 settlement times",
+   "url": "https://www.cmegroup.com/tools-information/holiday-calendar/files/2026/christmas-holiday-settlement-times-2026.pdf",
+   "retrieved": "2026-10-22",
+   "kind": "exchange (primary; settlements, no hours)"
+  },
+  {
+   "id": "cme-2026-independence-day",
+   "title": "CME Independence Day 2026 settlement times",
+   "url": "https://www.cmegroup.com/tools-information/holiday-calendar/files/2026/us-independence-day-settlement-times-2026.pdf",
+   "retrieved": "2026-10-22",
+   "kind": "exchange (primary; settlements, no hours)"
+  },
+  {
+   "id": "cme-2026-new-years-eve",
+   "title": "CME New Year's Eve 2026 / New Year's Day 2027 settlement times",
+   "url": "https://www.cmegroup.com/tools-information/holiday-calendar/files/2026/new-years-eve-holiday-settlement-times-2027.pdf",
+   "retrieved": "2026-10-22",
+   "kind": "exchange (primary; settlements, no hours)"
+  },
+  {
+   "id": "cme-2023-thanksgiving-hours",
+   "title": "CME Globex Thanksgiving 2023 trading hours",
+   "url": "https://www.cmegroup.com/trading-hours/files/thanksgiving-day-2023.pdf",
+   "retrieved": "2026-10-22",
+   "kind": "exchange (primary, earlier year; used as the pattern)"
+  },
+  {
+   "id": "ironbeam-2024-thanksgiving",
+   "title": "Ironbeam, Thanksgiving holiday futures trading hours 2024",
+   "url": "https://www.ironbeam.com/thanksgiving-holiday-futures-trading-hours-2024/",
+   "retrieved": "2026-10-22",
+   "kind": "broker summary (secondary)"
+  },
+  {
+   "id": "ironbeam-2026-good-friday",
+   "title": "Ironbeam, Good Friday 2026 futures trading hours",
+   "url": "https://www.ironbeam.com/good-friday-2026-futures-trading-hours/",
+   "retrieved": "2026-10-22",
+   "kind": "broker summary (secondary) agreeing with the CME memo"
+  },
+  {
+   "id": "crosstrade-2026-summary",
+   "title": "CrossTrade, CME trading hours 2026",
+   "url": "https://crosstrade.io/blog/cme-trading-hours-2026",
+   "retrieved": "2026-10-22",
+   "kind": "broker summary (secondary)"
+  }
+ ]
+}

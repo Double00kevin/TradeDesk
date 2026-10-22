@@ -71,7 +71,7 @@ From the selected profile and weight: Call #1–#3 (largest call value), Put #1�
 - Every Schwab chain TradeDesk fetches (at most once a minute per symbol while a gamma view is open) is stored as `runtime/options-chains/<SYMBOL>/<New York date>/<capturedAt>.json.gz` (format `v: 1`, packed rows with the fields in §1). Days older than 30 are pruned; nothing else is deleted. Write failures are reported in the result, never silently retried.
 - The panel lists the captures of the shown day (and the previous day) and can show any of them. A request for time *t* returns the latest capture **at or before** *t* — never a later one (no future data); before the first capture of the stored range it returns "no capture".
 - Replayed charts get no live gamma; the panel can open the stored captures of the mapped underlying for any time.
-- Only TradeDesk's own captures are used. Licensed historical options data and licensed related-market views stay outside (appendix). The time/strike GEX heatmap (E28) is a later wave.
+- Only TradeDesk's own captures are used. Licensed historical options data and licensed related-market views stay outside (appendix). The time/strike GEX heatmap (E28) reads these captures (§17).
 
 ## 10. Hand-worked values (used by the tests)
 
@@ -128,3 +128,11 @@ From the selected profile and weight: Call #1–#3 (largest call value), Put #1�
 
 - Chart gamma level groups: call/put levels (TTD-V2, default on), zero gamma, major/minor envelopes, expected move (default off).
 - Preset slots P1–P7 hold the seven option presets until the user assigns a template to the slot (right-click; "Clear slot" returns the preset): **P1 C/P Σ** expected-move bands · **P2 C/P L** call/put levels · **P3 GAMMA-P** Summary pane + zero gamma · **P4 GAMMA-E** envelopes + zero gamma · **P5 OI(RT)** call/put OI pane · **P6 GEX-P** net GEX column · **P7 GEX-H** Summary GEX history pane. Each toggles only its own part (from gamma off, only its group is shown); studies, drawings and other settings never change.
+
+## 17. Step 11c — TD Hedging Profile and TD GEX Heatmap (classic; definitions in [DEFINITIONS](DEFINITIONS.md#options))
+
+- **Code:** `src/core/hedging.mjs` (F14.04 / E29, `td_hedging_profile_classic_v1`), `src/core/gex-heatmap.mjs` (E28, `td_gex_heatmap_classic_v1`), `GexService.heatmapFor` (request `gex-heatmap`), gamma panel "Canvas view". Tests: `tests/own-studies-step11c.test.mjs`.
+- **Hedging:** the panel's selection of the shown snapshot (live chain, chosen capture, or a replay's capture at or before its clock); Black–Scholes for Schwab chains, Black-76 for `cme` / `schwab-fop`; time to expiry as §3 (PM 16:00 New York = 15:00 Chicago; AM 09:30); units shares (stocks/ETFs) or futures (options on futures); ETF chains on NQ/ES also in futures = shares ÷ (ratio × point value).
+- **Heatmap:** buckets [start, end) — a capture exactly at a bucket end belongs to the next bucket; strikes from each capture's own selection (expiry rolls follow); a capture without a recorded futures ratio keeps ETF strikes and is flagged; a replayed market is capped at its replay clock on the server.
+- **Capture store:** the §9 store (`runtime/options-chains/…`) is the chain-capture store DEFINITIONS names; step 11c adds per-contract provider delta, bid, ask and last (field-listed, older captures still read). Contract mark and Schwab's chain quote time are not in the chain read path (`schwab.mjs`) and are not stored.
+

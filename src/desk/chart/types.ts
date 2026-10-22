@@ -3,6 +3,7 @@ import { defaultTpoSettings, type TpoSettings } from '../tpo';
 import { defaultFootprintSettings, type FootprintSettings, type FootprintMode } from '../footprint';
 import { defaultResetWindow, type ResetMode, type ResetWindow } from '../resets';
 import { defaultBubbleSettings, defaultSignalFilters } from '../../core/tapeflow.mjs';
+import { readHeatSettings } from '../../core/heat-view.mjs';
 export type BubbleSettings = { enabled: boolean; group: 'raw' | 'order' | 'window'; windowMs: number; mode: 'volume' | 'delta' | 'split'; execMin: number; execMax: number;
   threshold: number | 'auto'; autoPct: number; autoMinutes: number; autoMinSample: number; autoFloor: number; visualMax: number;
   scaling: 'sqrt' | 'linear' | 'log'; scale: number; minRadius: number; maxRadius: number; opacity: number; outline: number; showText: boolean };
@@ -10,7 +11,7 @@ export type SignalFilters = ReturnType<typeof defaultSignalFilters>;
 export type { FootprintMode };
 
 export type ChartStyle = 'candles' | 'footprint' | 'bars' | 'line' | 'heatmap' | 'body' | 'hidden';
-export type PaneStudy = 'volume' | 'delta' | 'cvd' | 'cvdh' | 'trades' | 'deltaPct' | 'speed' | 'spread' | `study:${string}` | `opt:${string}`;
+export type PaneStudy = 'volume' | 'delta' | 'cvd' | 'cvdh' | 'trades' | 'deltaPct' | 'speed' | 'spread' | 'liqflow' | `study:${string}` | `opt:${string}`;
 export type ProfileColumn = 'session' | 'visible' | 'delta' | 'book' | 'tpo' | 'htf' | 'gex' | 'layouts';
 export type DrawingType = 'hline' | 'hray' | 'trend' | 'ray' | 'vline' | 'rect' | 'fib' | 'text' | 'measure' | 'vprange' | 'channel' | 'fibext' | 'fan' | 'rr';
 
@@ -27,6 +28,10 @@ export type Drawing = {
  * One study instance (docs/STUDIES.md#instances): `enabled` false = off (not computed, settings kept); `hidden` = computed
  * but not drawn; `name` replaces the generated title; `labels` false turns value labels off; `styles` per output.
  */
+export type HeatmapSettings = { enabled: boolean; contrast: number; opacity: number; palette: string; scale: 'log' | 'sqrt' | 'linear'; saturation: 'auto' | 'fixed'; satPct: number; satFixed: number;
+  sides: 'bidFirst' | 'sum' | 'max' | 'bid' | 'ask'; minSize: number; filterMode: 'hide' | 'remove'; maxSize: number; depthTicks: number; priceRows: number;
+  timeRes: string; timeAgg: 'max' | 'mean' | 'last'; legend: boolean; coverage: boolean; regime: boolean; smoothing: 'none' | 'ema' | 'sma'; smoothN: number;
+  flow: { depthTicks: number; side: 'both' | 'bid' | 'ask'; reset: 'session' | 'none' | 'anchor'; decaySec: number; anchorUs: number; series?: string } };
 export type StudyConfig = { id: string; type: string; enabled: boolean; settings: Record<string, any>; name?: string; hidden?: boolean; labels?: boolean;
   styles?: Record<string, { color?: string; width?: number; dash?: number; show?: boolean }>; placeholder?: boolean };
 
@@ -35,7 +40,8 @@ export type ChartConfig = {
   style: ChartStyle;
   /** Footprint cells, grouping, size filter, numbers, colours and imbalance rules (../footprint.ts, docs/STUDIES.md#footprint). */
   footprint: FootprintSettings;
-  heatmap: { enabled: boolean; contrast: number; opacity: number };
+  /** Heatmap display, coverage, regime, smoothing and liquidity-flow settings (../../core/heat-view.mjs readHeatSettings, docs/HEATMAP.md). */
+  heatmap: HeatmapSettings;
   /** Big-trade bubbles: grouping, mode, size filters, threshold and marker style (../../core/tapeflow.mjs, docs/TAPE.md#bubbles). */
   bubbles: BubbleSettings;
   /** Server-detected order-flow signals (our implementation, unvalidated); `filters`: E17 absorption and E18 sweep / stop-run display controls (docs/TAPE.md#signals). */
@@ -96,7 +102,7 @@ export function defaultChartConfig(): ChartConfig {
   return {
     spec: { kind: 'time', seconds: 60 }, style: 'candles',
     footprint: defaultFootprintSettings(),
-    heatmap: { enabled: false, contrast: 1, opacity: 0.9 },
+    heatmap: readHeatSettings({}).settings as HeatmapSettings,
     bubbles: defaultBubbleSettings() as BubbleSettings,
     signals: { enabled: false, iceberg: true, sweep: true, absorption: true, minSize: 0, filters: defaultSignalFilters() }, alertLines: true,
     studies: [{ id: 'vwap-1', type: 'vwap', enabled: true, settings: { bands: [1, 2], showBands: true } }],

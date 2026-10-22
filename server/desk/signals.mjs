@@ -16,9 +16,17 @@
 // Signals are plain objects { id, kind, time (µs), tick, side (1 buy / -1 sell aggressor
 // direction the signal opposes or follows — see each kind), size, detail } and are
 // updated in place while they grow; `dirty` collects ids changed since the last drain.
+//
+// Evidence labels (rules v2, docs/HEATMAP.md#evidence): iceberg detail.basis 'native' when the feed's own order id
+// shows it (filled beyond its displayed peak, or refilled in place: size up / priority reset at the same price),
+// 'unclassified' when the only evidence is the same id re-added after a delete (once native, it stays native); sweep detail.grouping 'order-id'
+// (aggressor order id supplied) or 'time-side' (inferred: same exchange time and side). Stop runs are always inferred
+// (no stop flag is supplied); model descriptions live in src/core/signal-models.mjs.
 
 const HIST = 4096;
 const HIST_KEEP = 128; // size changes kept per signal (see resize)
+/** Version of the detector rules and evidence labels (shown with each model in the product). */
+export const SIGNAL_RULES_VERSION = 2;
 
 export const SIGNAL_DEFAULTS = { sweepLevels: 3, absorptionWindowUs: 10e6, absorption: 'auto', absorptionFactor: 4, absorptionFloor: 25, icebergMinFilled: 2, keep: 4000 };
 /** Live: the desk flushes every 50 ms and an aggressive order idle for more than 25 ms is closed (idle). Replay emulates both (replayTime). */
@@ -124,7 +132,7 @@ export class SignalEngine {
     // --- iceberg via passive order id
     if (passiveId) {
       let r = this.orders.get(passiveId);
-      if (!r) this.orders.set(passiveId, r = { tick, side: -side, filled: 0, peak: 0, reloads: 0, last: time, signal: null, gone: 0 });
+      if (!r) this.orders.set(passiveId, r = { tick, side: -side, filled: 0, peak: 0, reloads: 0, readds: 0, last: time, signal: null, gone: 0 });
       r.filled += size; r.last = time; r.tick = tick; r.peak = Math.max(r.peak, book.peak(passiveId));
       this.checkIceberg(r, passiveId, time);
     }
@@ -153,22 +161,24 @@ export class SignalEngine {
     const sameLevel = kind === 'change' && previous && order.tick === previous.tick;
     // Queue priority only resets when displayed size grows (or price changes): after a fill
     // at the same price that is a replenishment even when the new tranche is smaller.
-    const replenished = (kind === 'add' && r.gone) || (sameLevel && (order.size > previous.size || (order.priority && order.priority !== previous.priority)));
-    if (replenished && r.filled > 0) { r.reloads++; r.gone = 0; r.last = time; this.checkIceberg(r, id, time); }
+    const readd = kind === 'add' && !!r.gone;
+    const replenished = readd || (sameLevel && (order.size > previous.size || (order.priority && order.priority !== previous.priority)));
+    if (replenished && r.filled > 0) { r.reloads++; if (readd) r.readds = (r.readds || 0) + 1; r.gone = 0; r.last = time; this.checkIceberg(r, id, time); }
   }
   checkIceberg(r, id, time) {
     const hidden = r.peak > 0 && r.filled > r.peak;
     if (!hidden && r.reloads < 1) return;
     if (r.filled < this.o.icebergMinFilled) return;
-    if (!r.signal) r.signal = this.emit('iceberg', time, r.tick, r.side, r.filled, { shown: r.peak, reloads: r.reloads, order: id });
-    else { this.resize(r.signal, r.filled); r.signal.detail.reloads = r.reloads; r.signal.detail.shown = r.peak; this.touch(r.signal); }
+    const readds = r.readds || 0, refills = r.reloads - readds, basis = hidden || refills > 0 ? 'native' : 'unclassified';
+    if (!r.signal) r.signal = this.emit('iceberg', time, r.tick, r.side, r.filled, { shown: r.peak, reloads: r.reloads, order: id, basis, overfill: hidden, refills, readds });
+    else { const d = r.signal.detail; this.resize(r.signal, r.filled); d.reloads = r.reloads; d.shown = r.peak; d.overfill = !!d.overfill || hidden; d.basis = d.basis === 'native' || basis === 'native' ? 'native' : 'unclassified'; d.refills = refills; d.readds = readds; this.touch(r.signal); }
   }
   finishGroup() {
     const g = this.group; this.group = null; if (!g) return;
     if (g.size > 0) { const b = Math.min(HIST - 1, g.size); this.hist[b]++; this.histN++; }
     if (g.ticks.size >= this.o.sweepLevels) {
       const stopRun = g.side > 0 ? (g.high != null && g.hi > g.high) : (g.low != null && g.lo < g.low);
-      this.emit('sweep', g.time, g.last, g.side, g.size, { from: g.first, to: g.last, levels: g.ticks.size, prints: g.prints, stopRun });
+      this.emit('sweep', g.time, g.last, g.side, g.size, { from: g.first, to: g.last, levels: g.ticks.size, prints: g.prints, stopRun, grouping: g.key[0] === 'a' ? 'order-id' : 'time-side' });
     }
   }
   /** Called on every live flush: close an aggressive order that has stopped printing; prune state. (Replay: replayTime.) */

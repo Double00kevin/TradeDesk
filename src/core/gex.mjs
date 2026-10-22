@@ -242,11 +242,14 @@ const dayDiff = (from, to) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.p
 /** Normalised Schwab chain (server/desk/schwab.mjs normaliseChain) → core contracts. */
 export function chainContracts(chain) {
   return chain.contracts.map(c => ({ symbol: c.symbol ?? '', expiration: typeof c.expiration_date === 'string' ? c.expiration_date.slice(0, 10) : '', settlement: c.settlement_type === 'A' ? 'A' : 'P',
-    putCall: c.put_call, strike: c.strike, multiplier: c.multiplier, nonStandard: c.non_standard === true, gamma: c.gamma, iv: c.iv ?? null, openInterest: c.open_interest, volume: c.volume ?? null }));
+    putCall: c.put_call, strike: c.strike, multiplier: c.multiplier, nonStandard: c.non_standard === true, gamma: c.gamma, iv: c.iv ?? null, openInterest: c.open_interest, volume: c.volume ?? null,
+    // Step 11c capture fields (docs/DEFINITIONS.md#td-gex-heatmap): provider delta and the contract's bid/ask/last.
+    delta: c.delta ?? null, bid: c.bid ?? null, ask: c.ask ?? null, lastPrice: c.last ?? null }));
 }
 
 // Packed chain (wire and capture format v1).
-export const PACK_FIELDS = ['symbol', 'expiration', 'settlement', 'putCall', 'strike', 'multiplier', 'nonStandard', 'gamma', 'iv', 'openInterest', 'volume'];
+// Fields are listed in each capture, so older captures (without the step-11c fields) still unpack; those read as absent.
+export const PACK_FIELDS = ['symbol', 'expiration', 'settlement', 'putCall', 'strike', 'multiplier', 'nonStandard', 'gamma', 'iv', 'openInterest', 'volume', 'delta', 'bid', 'ask', 'lastPrice'];
 export function packChain(c) {
   return { v: 1, source: c.source, underlying: c.underlying, spot: c.spot, last: c.last ?? null, capturedAt: c.capturedAt, delayed: c.delayed ?? null, standardMultiplier: c.standardMultiplier ?? 100, underlyingPointValue: c.underlyingPointValue ?? 1, gammaFrom: c.gammaFrom ?? null,
     fields: PACK_FIELDS, rows: c.contracts.map(x => PACK_FIELDS.map(f => x[f] ?? null)) };

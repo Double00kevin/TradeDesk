@@ -15,12 +15,39 @@ import { gzip, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { computeGex, gexLevels, black76ImpliedVol, black76Gamma, selectNear, GEX_METHOD, chainContracts, packChain, unpackChain, nyDateOf, selectChain, optionAnalytics, seriesSample, SERIES_FIELDS,
   futuresOptionCandidates, futureMonth, priceFuturesOptions, FOP_ROOT_FOR, FOP_PRODUCTS, zonedTimeMs } from '../../src/core/gex.mjs';
+import { GEX_HEATMAP_VERSION, HEATMAP_BUCKET_MS, heatmapBuckets, captureTiles } from '../../src/core/gex-heatmap.mjs';
 import { splitKey, makeInstrument, PRODUCTS } from '../../src/core/instrument.mjs';
 import { tradingDate } from '../../src/core/session.mjs';
-import { normaliseChain } from './schwab.mjs';
+import { normaliseChain, OPTION_SYMBOL } from './schwab.mjs';
 
 /** Futures charted with ETF options (TTD-V2 profiles NQ_FUTURES / ES_FUTURES). */
 export const ETF_FOR_FUTURE = { NQ: 'QQQ', MNQ: 'QQQ', ES: 'SPY', MES: 'SPY' };
+/**
+ * Index option chains tried first for ES/NQ (settings.schwab.indexChains, default on): used when the capability check
+ * passes (an index quote within 5 % of the future, then a chain with usable contracts) — levels at index strikes, no ETF
+ * ratio; otherwise the ETF route above, with the reason stated. Checked once per New York date.
+ */
+export const INDEX_FOR_FUTURE = { ES: '$SPX', MES: '$SPX', NQ: '$NDX', MNQ: '$NDX' };
+const clampInt = (v, lo, hi, d) => Number.isInteger(v) ? Math.min(hi, Math.max(lo, v)) : d;
+
+/**
+ * Near-ATM LEVELONE_OPTIONS keys for a normalised chain: the nearest `expirations` expiries from today (0DTE included when
+ * listed) × the `strikes` strikes nearest spot, calls and puts, standard contracts with Schwab option symbols only.
+ */
+export function liveOptionKeys(chain, { strikes = 5, expirations = 1, now = Date.now() } = {}) {
+  const today = nyDateOf(now), byExp = new Map();
+  for (const c of chain.contracts) {
+    const exp = String(c.expiration_date || '').slice(0, 10);
+    if (exp < today || !OPTION_SYMBOL.test(c.symbol || '') || c.non_standard || c.multiplier !== 100 || !(c.strike > 0)) continue;
+    if (!byExp.has(exp)) byExp.set(exp, []); byExp.get(exp).push(c);
+  }
+  const keys = [];
+  for (const exp of [...byExp.keys()].sort().slice(0, expirations)) {
+    const list = byExp.get(exp), near = [...new Set(list.map(c => c.strike))].sort((a, b) => Math.abs(a - chain.spot) - Math.abs(b - chain.spot) || a - b).slice(0, strikes);
+    for (const c of list) if (near.includes(c.strike)) keys.push(c.symbol);
+  }
+  return [...new Set(keys)];
+}
 const YEAR_MS = 365 * 86400e3;
 
 /** Assumed expiry time used only for the option model's time-to-expiry when the data gives a date without a time. */
@@ -176,16 +203,18 @@ export class OptionsBoard {
 function median(xs) { const s = xs.slice().sort((a, b) => a - b); return s[Math.floor(s.length / 2)] ?? null; }
 
 /** Schwab chain → result for `marketId`, levels mapped through `project`. */
-export function schwabResult(marketId, chain, selected, { ratio = 1, basis = '', projectedTo = null, now = Date.now(), extra = null } = {}) {
+export function schwabResult(marketId, chain, selected, { ratio = 1, basis = '', projectedTo = null, now = Date.now(), extra = null, projection = null, chainSymbol = null, live = null } = {}) {
   const g = computeGex(selected.contracts, chain.spot);
   const project = x => x * ratio, ageMin = (now - chain.capturedAt) / 60e3;
   const extraLevels = (extra?.levels ?? []).map(l => ({ ...l, price: project(l.source) }));
   return { market: marketId, source: 'schwab', status: ageMin > 5 ? 'stale' : 'ok', label: chain.underlying + ' options (Schwab)' + (projectedTo ? ' → ' + projectedTo : ''),
-    reason: `chain ${new Date(chain.capturedAt).toISOString().slice(11, 19)} UTC · ${selected.expirations.join(', ')} · ${basis}` + (chain.delayed ? ' · Schwab marks this chain delayed' : '') + (ageMin > 5 ? ` · ${Math.round(ageMin)} min old` : ''),
-    computedAt: now, stamp: chain.capturedAt + ':' + ratio.toFixed(4), capturedAt: chain.capturedAt, underlying: chain.underlying, spot: chain.spot, ratio, projectedTo: projectedTo || chain.underlying,
-    method: { ...GEX_METHOD, greeks: 'provider gamma and open interest (Schwab chain)', selection: 'nearest 2 expirations × 40 strikes within 45 days (TTD-V2 near2_40)', projection: projectedTo ? 'ETF strike × (futures last / ETF last)' : 'none' },
+    reason: `chain ${new Date(chain.capturedAt).toISOString().slice(11, 19)} UTC · ${selected.expirations.join(', ')} · ${basis}` + (chain.delayed ? ' · Schwab marks this chain delayed' : '') + (ageMin > 5 ? ` · ${Math.round(ageMin)} min old` : '')
+      + (live?.updated ? ` · live level 1 on ${live.symbols} near-ATM contracts (latest ${new Date(live.at).toISOString().slice(11, 19)} UTC)` : ''),
+    computedAt: now, stamp: chain.capturedAt + ':' + ratio.toFixed(4) + (live?.updated ? ':' + live.at : ''), capturedAt: chain.capturedAt, underlying: chain.underlying, spot: chain.spot, ratio, projectedTo: projectedTo || chain.underlying, chainSymbol: chainSymbol || chain.underlying,
+    method: { ...GEX_METHOD, greeks: 'provider gamma and open interest (Schwab chain' + (live?.updated ? '; near-ATM contracts updated from LEVELONE_OPTIONS between chain polls' : '') + ')', selection: 'nearest 2 expirations × 40 strikes within 45 days (TTD-V2 near2_40)', projection: projection || (projectedTo ? 'ETF strike × (futures last / ETF last)' : 'none') },
     levels: [...gexLevels(g, project), ...extraLevels], profile: g.strikes.map(s => ({ ...s, price: project(s.strike) })), totals: { call: g.totalCall, put: g.totalPut, net: g.netTotal }, contracts: selected.contracts.length,
-    delayed: chain.delayed ?? null, analytics: extra?.analytics ? { ...extra.analytics, ratio } : null, series: extra?.series ?? null };
+    delayed: chain.delayed ?? null, analytics: extra?.analytics ? { ...extra.analytics, ratio } : null, series: extra?.series ?? null,
+    liveOptions: live ? { symbols: live.symbols, at: live.at, updated: live.updated, flow: live.flow } : null };
 }
 
 /** Picks and refreshes the gamma source for each watched market. mode: 'auto' | 'schwab' | 'cme'. */
@@ -195,6 +224,77 @@ export class GexService {
     this.chains = new Map(); this.chainMaxAge = chainMaxAgeMs; this.ratios = new Map();
     this.captures = service.runtime ? new ChainStore(join(service.runtime, 'options-chains')) : null; this.captureError = null;
     this.fopBoards = new Map(); this.series = new Map(); // series key → { date, rows, volumes, lastT }
+    this.indexCaps = new Map(); // index → { date, state: 'works' | 'failed', reason } (capability check, once per New York date)
+    this.expiryLists = new Map(); // symbol → { date, list | null, error } (GET /expirationchain, once per New York date)
+    this.live = new Map(); // underlying → near-ATM LEVELONE_OPTIONS subset { keys, recs, vol, flow, at, release }
+  }
+  /** settings.schwab.optionStream: { enabled (default true), symbols (default SPY, QQQ), strikes per expiry (1–10, default 5), expirations (1–2, default 1) }. */
+  optionStreamSettings() {
+    const s = this.service.settings?.schwab?.optionStream || {};
+    return { enabled: s.enabled !== false, symbols: Array.isArray(s.symbols) ? s.symbols.filter(x => typeof x === 'string' && /^[A-Z]{1,5}$/.test(x)).slice(0, 4) : ['SPY', 'QQQ'],
+      strikes: clampInt(s.strikes, 1, 10, 5), expirations: clampInt(s.expirations, 1, 2, 1) };
+  }
+  indexChainsEnabled() { return this.service.settings?.schwab?.indexChains !== false; }
+  /** Expirations of `symbol` from GET /expirationchain (dates, W/M/Q/S type, AM/PM settlement), cached per New York date. */
+  async expiryList(symbol, now = Date.now()) {
+    const date = nyDateOf(now), hit = this.expiryLists.get(symbol);
+    if (hit?.date === date && (hit.list || hit.pending || now - hit.at < 10 * 60e3)) return hit.pending ? hit.pending : hit.list;
+    const pending = (async () => {
+      try { const list = await this.schwab.expirations(symbol); this.expiryLists.set(symbol, { date, list, error: null, at: now }); return list; }
+      catch (e) { this.expiryLists.set(symbol, { date, list: null, error: String(e.message || e), at: now }); return null; }
+    })();
+    this.expiryLists.set(symbol, { date, pending, at: now });
+    return pending;
+  }
+  /**
+   * Keep the near-ATM LEVELONE_OPTIONS subset of `symbol` subscribed and centred on the latest chain (streamer only;
+   * settings.schwab.optionStream). Records update IV, Greeks, OI and volume between chain polls; volume increments
+   * feed an unsigned per-minute call/put flow (E32 between chain samples; no aggressor side exists in level 1).
+   */
+  liveOptions(symbol, entry) {
+    const cfg = this.optionStreamSettings(), cur = this.live.get(symbol), schwab = this.schwab;
+    if (!cfg.enabled || !cfg.symbols.includes(symbol) || typeof schwab?.watchOptions !== 'function' || !schwab.streaming?.()) { if (cur) { cur.release?.([...cur.keys]); this.live.delete(symbol); } return null; }
+    const L = cur || { keys: new Set(), recs: new Map(), vol: new Map(), flow: { date: null, rows: [] }, at: null, release: null, fn: null };
+    if (!cur) { L.fn = (f, ts) => this.onOptionRecord(L, f, ts); this.live.set(symbol, L); }
+    const want = new Set(liveOptionKeys(entry.chain, { ...cfg, now: entry.at }));
+    const gone = [...L.keys].filter(k => !want.has(k)), added = [...want].filter(k => !L.keys.has(k));
+    if (gone.length && L.release) { L.release(gone); for (const k of gone) { L.keys.delete(k); L.recs.delete(k); L.vol.delete(k); } }
+    if (added.length) { L.release = schwab.watchOptions(added, L.fn); for (const k of added) L.keys.add(k); }
+    return L;
+  }
+  onOptionRecord(L, f, ts) {
+    if (!L.keys.has(f.key)) return;
+    L.recs.set(f.key, { ...L.recs.get(f.key), ...f, at: ts }); L.at = Math.max(L.at ?? 0, ts);
+    if (Number.isInteger(f.volume) && f.volume >= 0) {
+      const prev = L.vol.get(f.key); L.vol.set(f.key, f.volume);
+      const date = nyDateOf(ts); if (L.flow.date !== date) L.flow = { date, rows: [] };
+      if (prev != null && f.putCall) { // a fall means the session restarted: the new volume is the increment
+        const inc = f.volume >= prev ? f.volume - prev : f.volume, t = Math.floor(ts / 60e3) * 60e3, rows = L.flow.rows;
+        let row = rows[rows.length - 1]; if (!row || row[0] !== t) { rows.push(row = [t, 0, 0]); if (rows.length > 1500) rows.shift(); }
+        row[f.putCall === 'CALL' ? 1 : 2] += inc;
+      }
+    }
+  }
+  /** Fold the subset's records newer than the chain into its contracts (levels between polls); summary for the result. */
+  applyLive(symbol, entry) {
+    const L = this.live.get(symbol); if (!L) return null;
+    const by = entry.bySymbol ||= new Map(entry.chain.contracts.map(c => [c.symbol, c]));
+    let updated = 0;
+    for (const [key, r] of L.recs) {
+      const c = by.get(key); if (!c || !(r.at > entry.at)) continue;
+      for (const [from, to] of [['delta', 'delta'], ['theta', 'theta'], ['vega', 'vega'], ['rho', 'rho'], ['bid', 'bid'], ['ask', 'ask'], ['last', 'last'], ['mark', 'mark']]) if (r[from] != null) c[to] = r[from];
+      if (r.gamma != null && r.gamma >= 0) c.gamma = r.gamma;
+      if (r.iv !== undefined) c.iv = r.iv;
+      if (Number.isInteger(r.oi) && r.oi >= 0) c.open_interest = r.oi;
+      if (Number.isInteger(r.volume) && r.volume >= 0) c.volume = r.volume;
+      c.live_at = r.at; updated++;
+    }
+    return { symbols: L.keys.size, at: L.at, updated, flow: { date: L.flow.date, fields: ['t', 'cv', 'pv'], rows: L.flow.rows, note: 'unsigned call/put contract volume per minute on the near-ATM subset (level 1 has no aggressor side)' } };
+  }
+  /** Live subset values for the gamma panel's chain view: symbol → { iv, gamma, delta, openInterest, volume, at }. */
+  liveRows(symbol) {
+    const L = this.live.get(symbol); if (!L) return null;
+    return { at: L.at, symbols: L.keys.size, contracts: [...L.recs.values()].map(r => ({ symbol: r.key, iv: r.iv ?? null, gamma: r.gamma ?? null, delta: r.delta ?? null, openInterest: r.oi ?? null, volume: r.volume ?? null, at: r.at })) };
   }
   /**
    * Step 8b extras for a packed chain (docs/OPTIONS.md §11–13, §15): spot-repriced zero gamma,
@@ -247,9 +347,12 @@ export class GexService {
         try { await this.captures.save(packed); this.captureError = null; } catch (e) { this.captureError = 'chain capture not saved: ' + String(e.message || e); }
       }
       if (!selected.contracts.length) throw Error('no usable contracts in the ' + symbol + ' chain');
+      void this.expiryList(symbol, received);
       await this.seedSeries(symbol, received).catch(() => {});
       const extra = this.analyticsFor(packed, 'bs', this.rate, 'schwab:' + symbol, { minGapMs: 0 });
-      const entry = { chain, selected, packed, extra, at: received }; this.chains.set(symbol, entry); return entry;
+      const entry = { chain, selected, packed, extra, at: received }; this.chains.set(symbol, entry);
+      try { this.liveOptions(symbol, entry); } catch { /* the subset never blocks the chain */ }
+      return entry;
     })();
     this.chains.set(symbol, { ...(c || {}), pending });
     try { return await pending; } catch (e) { this.chains.set(symbol, { ...(c || {}), pending: null, error: String(e.message || e) }); throw e; }
@@ -286,14 +389,47 @@ export class GexService {
   async fromSchwab(marketId, futuresSymbol, etf) {
     if (!etf) return this.unavailable(marketId, 'schwab', 'Schwab options cover stocks and ETFs; only NQ/MNQ and ES/MES are projected from QQQ/SPY');
     if (!this.schwab || !this.schwabReady()) return this.unavailable(marketId, 'schwab', this.service.sourceStatus.schwab?.reason === 'login-needed' ? 'Schwab login needed — run TradeDesk.cmd schwab-login' : 'Schwab is not connected');
+    let indexNote = '';
+    const root = futuresSymbol ? makeInstrument(splitKey(marketId.split('|')[1]).exchange, futuresSymbol).root : null, index = root ? INDEX_FOR_FUTURE[root] : null;
+    if (index && this.indexChainsEnabled()) {
+      const ix = await this.fromIndex(marketId, futuresSymbol, index);
+      if (ix.result) return ix.result;
+      indexNote = ' · ' + index + ' chain not used: ' + ix.reason;
+    }
     let entry;
-    try { entry = await this.chain(etf); } catch (e) { return this.unavailable(marketId, 'schwab', etf + ' chain: ' + String(e.message || e)); }
-    if (!futuresSymbol) return schwabResult(marketId, entry.chain, entry.selected, { basis: 'levels at ' + etf + ' strikes', extra: entry.extra });
+    try { entry = await this.chain(etf); } catch (e) { return this.unavailable(marketId, 'schwab', etf + ' chain: ' + String(e.message || e) + indexNote); }
+    const live = this.applyLive(etf, entry);
+    if (!futuresSymbol) return schwabResult(marketId, entry.chain, entry.selected, { basis: 'levels at ' + etf + ' strikes', extra: entry.extra, live });
     const r = this.projection(marketId, etf, entry.chain);
-    if (!r) return this.unavailable(marketId, 'schwab', 'waiting for a live ' + futuresSymbol + ' price to project ' + etf + ' levels');
-    const root = makeInstrument(splitKey(marketId.split('|')[1]).exchange, futuresSymbol).root;
+    if (!r) return this.unavailable(marketId, 'schwab', 'waiting for a live ' + futuresSymbol + ' price to project ' + etf + ' levels' + indexNote);
     if (this.captures && entry.ratioNoted?.[root] == null) { (entry.ratioNoted ||= {})[root] = r.ratio; void this.captures.noteRatio(etf, entry.chain.capturedAt, root, r.ratio, r.basis).catch(() => {}); }
-    return schwabResult(marketId, entry.chain, entry.selected, { ratio: r.ratio, basis: r.basis, projectedTo: futuresSymbol, extra: entry.extra });
+    return schwabResult(marketId, entry.chain, entry.selected, { ratio: r.ratio, basis: r.basis + indexNote, projectedTo: futuresSymbol, extra: entry.extra, live });
+  }
+  /**
+   * ES/NQ from the index chain ($SPX/$NDX) behind a capability check (once per New York date): the index quote must exist and
+   * sit within 5 % of the future, then the chain must have usable contracts. Works → { result } with levels at index strikes
+   * (no ETF ratio; the futures−index basis is stated, not applied). Fails → { reason }, and the ETF route is used.
+   */
+  async fromIndex(marketId, futuresSymbol, index, now = Date.now()) {
+    const today = nyDateOf(now), cap = this.indexCaps.get(index);
+    if (cap?.date === today && cap.state === 'failed') return { reason: cap.reason };
+    const fut = this.service.markets.get(marketId);
+    if (fut?.lastTick == null) return { reason: 'waiting for a live ' + futuresSymbol + ' price' };
+    const F = Number((fut.lastTick * fut.inst.tickSize).toFixed(fut.inst.priceDecimals ?? 2));
+    const fail = reason => { if (cap?.date !== today || cap.state !== 'works') this.indexCaps.set(index, { date: today, state: 'failed', reason, at: now }); return { reason }; };
+    const near = x => x > 0 && Math.abs(F / x - 1) <= 0.05;
+    if (cap?.date !== today) {
+      let q; try { q = await this.schwab.api.quotes([index]); } catch (e) { return fail(index + ' quote refused (' + String(e.message || e) + ')'); }
+      const last = Number(q?.[index]?.quote?.lastPrice);
+      if (!(last > 0)) return fail('no ' + index + ' quote from Schwab');
+      if (!near(last)) return fail(`${index} ${last} is not within 5 % of ${futuresSymbol} ${F}`);
+    }
+    let entry; try { entry = await this.chain(index); } catch (e) { return fail(index + ' chain: ' + String(e.message || e)); }
+    if (!near(entry.chain.spot)) return fail(`${index} chain spot ${entry.chain.spot} is not within 5 % of ${futuresSymbol} ${F}`);
+    this.indexCaps.set(index, { date: today, state: 'works', reason: index + ' chain with provider Greeks and open interest', at: now });
+    const live = this.applyLive(index, entry);
+    return { result: schwabResult(marketId, entry.chain, entry.selected, { ratio: 1, projectedTo: futuresSymbol, extra: entry.extra, chainSymbol: index, live,
+      basis: `levels at ${index} strikes (index options, no ETF ratio; ${futuresSymbol} − ${index} = ${(F - entry.chain.spot).toFixed(2)} basis not applied)`, projection: 'none: index strikes on the future (basis stated, not applied)' }) };
   }
   /** Where a market's option chains come from: { etf, root, futures } (etf null when only options on the future apply). */
   underlyingOf(marketId) {
@@ -308,12 +444,17 @@ export class GexService {
   async chainFor(marketId, at = null) {
     const { etf, root, futures } = this.underlyingOf(marketId), replay = marketId.startsWith('replay');
     const out = { underlying: etf, chain: null, ratio: null, ratioBasis: null, captures: [], asOf: at, note: '', captureError: this.captureError };
-    if (at == null && replay) { const t = this.service.markets.get(marketId)?.stats?.lastTime; if (t > 0) { at = Math.floor(t / 1000); out.asOf = at; } else out.note = 'replay position unknown — choose a captured time'; }
+    if (at == null && replay) { const t = this.replayCap(marketId); if (t > 0) { at = t; out.asOf = at; } else out.note = 'replay position unknown — choose a captured time'; }
     if (at == null) {
       const result = this.results.get(marketId);
       if (result?.source === 'schwab-fop') { const b = this.fopBoards.get(marketId); out.chain = b?.lastChain ?? null; out.underlying = b?.cand?.underlying ?? futures; out.ratio = 1; if (!out.chain) out.note = 'Schwab futures options: ' + (result.reason || 'no chain yet'); }
       else if (result?.source === 'cme') { const b = this.boards.get(marketId); out.chain = b?.lastChain ?? null; out.underlying = futures; out.ratio = 1; if (!out.chain) out.note = 'options on ' + futures + ': ' + (result.reason || 'no chain yet'); }
-      else if (etf) { const e = this.chains.get(etf); out.chain = e?.packed ?? null; out.ratio = result?.source === 'schwab' ? result.ratio ?? 1 : futures ? null : 1; out.ratioBasis = result?.reason ?? null; if (!out.chain) out.note = result?.reason || 'no chain fetched yet'; }
+      else if (etf) {
+        const sym = result?.source === 'schwab' && result.chainSymbol ? result.chainSymbol : etf, e = this.chains.get(sym);
+        out.underlying = sym; out.chain = e?.packed ?? null; out.ratio = result?.source === 'schwab' ? result.ratio ?? 1 : futures ? null : 1; out.ratioBasis = result?.reason ?? null; if (!out.chain) out.note = result?.reason || 'no chain fetched yet';
+        out.live = this.liveRows(sym);
+        const x = this.expiryLists.get(sym); out.expirations = x?.list ?? null; if (x?.error) out.expirationsNote = 'expiration chain unavailable: ' + x.error;
+      }
       else out.note = result?.reason || 'no option chain for this market';
     } else if (etf && this.captures) {
       const found = await this.captures.at(etf, at);
@@ -324,6 +465,65 @@ export class GexService {
       } else out.note = 'no ' + etf + ' chain captured at or before ' + new Date(at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
     } else out.note = etf ? 'no chain captures available' : 'chain captures cover Schwab chains only';
     if (etf && this.captures) out.captures = await this.captures.recent(etf, replay && at != null ? at : Date.now()).catch(() => []);
+    return out;
+  }
+  /**
+   * A replayed market's as-of cap (ms): its replay clock (receive time, docs/DEFINITIONS.md C5) when the
+   * replay supplies one, else its last trade time; never later than either. null when unknown.
+   */
+  replayCap(marketId) {
+    const m = this.service.markets.get(marketId); if (!m) return null;
+    const clock = typeof m.replayClock === 'function' ? Number(m.replayClock()) : NaN, last = m.stats?.lastTime > 0 ? Math.floor(m.stats.lastTime / 1000) : NaN;
+    const v = Math.min(Number.isFinite(clock) && clock > 0 ? Math.floor(clock) : Infinity, Number.isFinite(last) ? last : Infinity);
+    return Number.isFinite(v) ? v : null;
+  }
+  /**
+   * E28 TD GEX Heatmap (docs/DEFINITIONS.md#td-gex-heatmap) from TradeDesk's own Schwab chain captures
+   * (F14.13 store). from/until in ms (until defaults to now; a replayed market is capped at its replay
+   * clock — no capture received later is read); bucketMs default 5 min; sel = the panel's selection.
+   * Each bucket uses its last capture in [start, end) ≤ until; empty buckets stay blank. NQ/ES: strikes
+   * projected with each capture's own recorded ratio (none recorded → that bucket keeps ETF strikes, flagged).
+   */
+  async heatmapFor(marketId, { from = null, until = null, bucketMs = HEATMAP_BUCKET_MS, sel = {} } = {}) {
+    const { etf, root, futures } = this.underlyingOf(marketId), replay = marketId.startsWith('replay');
+    const out = { version: GEX_HEATMAP_VERSION, underlying: etf, projectedTo: futures, bucketMs, from, until: null, buckets: [], note: '', captures: 0, missingRatio: 0 };
+    if (!etf) { out.note = 'the heatmap uses Schwab ETF/stock chain captures; none apply to this market'; return out; }
+    if (!this.captures) { out.note = 'no chain captures available'; return out; }
+    let cap = Date.now();
+    if (until != null && Number.isFinite(Number(until))) cap = Math.min(cap, Number(until));
+    if (replay) { const c = this.replayCap(marketId); if (c == null) { out.note = 'replay position unknown'; return out; } cap = Math.min(cap, c); }
+    const start = from != null && Number.isFinite(Number(from)) ? Number(from) : zonedTimeMs(nyDateOf(cap), 0, 0);
+    if (!(bucketMs >= 60e3 && bucketMs <= 3600e3)) bucketMs = HEATMAP_BUCKET_MS;
+    out.from = start; out.until = cap; out.bucketMs = bucketMs;
+    if (cap - start > 3 * 86400e3) { out.note = 'range limited to 3 days'; return out; }
+    const times = [], dates = (await this.captures.dates(etf)).filter(d => d >= nyDateOf(start) && d <= nyDateOf(cap));
+    for (const d of dates) times.push(...await this.captures.times(etf, d));
+    const plan = heatmapBuckets(times.filter(t => t >= start), { from: start, until: cap, bucketMs });
+    out.captures = times.filter(t => t >= start && t <= cap).length;
+    sel = heatmapSelection(sel);
+    const key = JSON.stringify(sel) + '|' + root, cache = (this.heatCache ||= new Map()), ratios = new Map();
+    for (const b of plan) {
+      const row = { start: b.start, end: b.end, final: b.final, capturedAt: b.capturedAt, tiles: [], spot: null, ratio: null, partial: false, error: null };
+      if (b.capturedAt != null) {
+        const ck = etf + ':' + b.capturedAt + ':' + key;
+        let tiles = cache.get(ck);
+        if (!tiles) {
+          let ratio = null;
+          if (futures) {
+            const d = nyDateOf(b.capturedAt);
+            if (!ratios.has(d)) ratios.set(d, await this.captures.ratiosOf(etf, d));
+            ratio = ratios.get(d).find(r => r.capturedAt === b.capturedAt && r.root === root)?.ratio ?? null;
+          }
+          try { tiles = captureTiles(await this.captures.load(etf, b.capturedAt), { sel, ratio }); } catch (e) { tiles = { tiles: [], error: 'capture unreadable: ' + String(e.message || e) }; }
+          if (!futures || tiles.ratio) { cache.set(ck, tiles); if (cache.size > 2000) cache.delete(cache.keys().next().value); } // a ratio may still be recorded later
+        }
+        Object.assign(row, { tiles: tiles.tiles, spot: tiles.spot ?? null, ratio: tiles.ratio ?? null, partial: Boolean(tiles.partial), error: tiles.error ?? null, expiries: tiles.expiries ?? [] });
+        if (futures && !row.ratio) out.missingRatio++;
+      }
+      out.buckets.push(row);
+    }
+    if (!out.captures) out.note = 'no ' + etf + ' chain captured in this range (captures exist only from when TradeDesk fetched chains)';
+    else if (out.missingRatio) out.note = out.missingRatio + ' bucket(s) have no ' + root + '/' + etf + ' ratio recorded with their capture — shown at ' + etf + ' strikes';
     return out;
   }
   /**
@@ -363,7 +563,7 @@ export class GexService {
   remove(client, marketId) { const w = this.watch.get(marketId); if (!w) return; w.clients.delete(client); if (!w.clients.size) { this.watch.delete(marketId); const b = this.boards.get(marketId); if (b) { b.stop(); this.boards.delete(marketId); } const f = this.fopBoards.get(marketId); if (f) { f.stop(); this.fopBoards.delete(marketId); } } }
   dropClient(client) { for (const id of [...this.watch.keys()]) this.remove(client, id); }
   async tick() { for (const [id, w] of this.watch) await this.refresh(id, w.mode).catch(() => {}); }
-  close() { for (const b of this.boards.values()) b.stop(); for (const b of this.fopBoards.values()) b.stop(); }
+  close() { for (const b of this.boards.values()) b.stop(); for (const b of this.fopBoards.values()) b.stop(); for (const L of this.live.values()) L.release?.([...L.keys]); this.live.clear(); }
 }
 
 /**
@@ -439,6 +639,15 @@ export class SchwabFuturesOptionsBoard {
   }
 }
 
+/** The panel's selection, reduced to selectChain's known keys and types (anything else → the default). */
+export function heatmapSelection(sel) {
+  const o = {}, s = sel && typeof sel === 'object' ? sel : {}, n = (v, lo, hi) => Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi ? Number(v) : undefined;
+  if (['near', 'ex0dte', '0dte', 'all'].includes(s.expiries) || /^\d{4}-\d{2}-\d{2}$/.test(String(s.expiries ?? ''))) o.expiries = s.expiries;
+  if (['count', 'pct', 'all'].includes(s.strikes)) o.strikes = s.strikes;
+  for (const [k, lo, hi] of [['near', 1, 20], ['count', 1, 500], ['pct', 0.1, 100], ['days', 0, 45], ['minDte', 0, 45], ['maxDte', 0, 45]]) { const v = n(s[k], lo, hi); if (v != null) o[k] = v; }
+  return o;
+}
+
 const gzipAsync = promisify(gzip), gunzipAsync = promisify(gunzip);
 const SAFE = /^[A-Z0-9$.\-]{1,16}$/;
 /**
@@ -478,6 +687,12 @@ export class ChainStore {
     return out;
   }
   async noteRatio(symbol, capturedAt, root, ratio, basis) { const dir = this.dir(symbol, nyDateOf(capturedAt)); await mkdir(dir, { recursive: true }); await appendFile(join(dir, 'ratios.jsonl'), JSON.stringify({ capturedAt, root, ratio, basis }) + '\n'); }
+  /** Every ratio recorded on a New York date (partial lines skipped). */
+  async ratiosOf(symbol, date) {
+    let text = ''; try { text = await readFile(join(this.dir(symbol, date), 'ratios.jsonl'), 'utf8'); } catch { return []; }
+    const out = []; for (const line of text.split('\n')) { try { const r = JSON.parse(line); if (r.ratio > 0) out.push(r); } catch { /* partial line */ } }
+    return out;
+  }
   async ratioFor(symbol, capturedAt, root) {
     let text = ''; try { text = await readFile(join(this.dir(symbol, nyDateOf(capturedAt)), 'ratios.jsonl'), 'utf8'); } catch { return null; }
     for (const line of text.split('\n')) { try { const r = JSON.parse(line); if (r.capturedAt === capturedAt && r.root === root && r.ratio > 0) return r; } catch { /* partial line */ } }

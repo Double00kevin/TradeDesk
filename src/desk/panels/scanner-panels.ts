@@ -1,12 +1,12 @@
 // Market scanner (every subscribed instrument, sortable) and correlation viewer.
 
-import { h, toast } from '../ui';
+import { h, toast, dialog } from '../ui';
 import { theme } from '../theme';
 import { formatTick, formatVolume, makeInstrument } from '../../core/instrument.mjs';
 import { contractInfo, SERIES } from '../../core/reference.mjs';
 import { capabilityMatrix, capabilityCode, featureState, FEATURES } from '../../core/capabilities.mjs';
 import { overlay, SCALE_MODES } from '../../core/overlay.mjs';
-import { showInstrumentInfo, sourceOf, observedFor } from '../instrument-info';
+import { showInstrumentInfo, sourceOf, observedFor, realtimeTag } from '../instrument-info';
 import { frameLoop } from './market-panel';
 import type { DeskContext } from '../context';
 import type { MarketStore } from '../store';
@@ -28,7 +28,21 @@ export function createScannerPanel(ctx: DeskContext, state: any, doc: Document, 
   // Coordinated discovery (F17.05): send rows to the correlation panels of the same link group.
   const compare = (ids: string[]) => { if (!ids.length) return; if (!ctx.sendCompare(group.value, ids)) ctx.openPanel?.('correlation', { ids: ids.slice(0, 6), link: group.value }); };
   const compareTop = h('button', { class: 'btn small outline', title: 'Compare the top six rows (as sorted) in a correlation panel of this link group', doc, onclick: () => compare((ctx.discovery.get(group.value) || []).slice(0, 6)) }, 'Compare top 6');
-  root.append(h('div', { class: 'panel-toolbar', doc }, filter, compareTop, h('span', { class: 'tb-spacer', doc }), group), h('div', { class: 'grid-wrap', doc }, table));
+  // Discovery from Schwab movers (F17.05): the top 10 for an index/exchange; choosing a row drives this link group.
+  const moversIndex = h('select', { doc, title: 'Schwab movers: index or exchange' }, ...['$SPX', '$COMPX', '$DJI', 'NYSE', 'NASDAQ', 'EQUITY_ALL'].map(v => h('option', { value: v, doc }, v))) as HTMLSelectElement; moversIndex.value = state.moversIndex || '$SPX';
+  const moversSort = h('select', { doc, title: 'Schwab movers: sort' }, ...[['VOLUME', 'Volume'], ['TRADES', 'Trades'], ['PERCENT_CHANGE_UP', '% up'], ['PERCENT_CHANGE_DOWN', '% down']].map(([v, l]) => h('option', { value: v, doc }, l))) as HTMLSelectElement; moversSort.value = state.moversSort || 'VOLUME';
+  const movers = h('button', { class: 'btn small outline', title: 'Top 10 movers from Schwab (needs the Schwab connection); choose one to show it in this link group', doc, onclick: () => void showMovers() }, 'Movers');
+  async function showMovers() {
+    Object.assign(state, { moversIndex: moversIndex.value, moversSort: moversSort.value });
+    let r: any; try { r = await ctx.conn.request('schwab-movers', { index: moversIndex.value, sort: moversSort.value }, 20000); } catch (e: any) { toast('Movers: ' + String(e?.message || e), 'warn', doc); return; }
+    const list = h('table', { class: 'grid', doc }, h('tr', { doc }, ...['Symbol', 'Description', 'Last', 'Change', 'Volume', ''].map(t => h('th', { doc }, t))),
+      ...(r.rows || []).map((x: any) => h('tr', { doc }, h('td', { doc }, x.symbol), h('td', { class: 'dim', doc }, x.description), h('td', { doc }, x.last == null ? '—' : String(x.last)),
+        h('td', { doc }, x.change == null ? '—' : (x.change > 0 ? '+' : '') + x.change.toFixed(2)), h('td', { doc }, x.volume == null ? '—' : formatVolume(x.volume)),
+        h('td', { doc }, /^[A-Z][A-Z0-9.\-]{0,9}$/.test(x.symbol) ? h('button', { class: 'btn small', doc, onclick: () => { ctx.setLinked(group.value, 'schwab|US:' + x.symbol); (doc.querySelector('.modal-shade .btn.primary') as HTMLButtonElement | null)?.click(); } }, 'Show') : ''))));
+    if (!(r.rows || []).length) list.append(h('tr', { doc }, h('td', { colSpan: 6, class: 'dim', doc }, 'Schwab returned no movers.')));
+    await dialog('Schwab movers — ' + r.index + ' · ' + moversSort.selectedOptions[0]?.textContent + ' (top 10, ' + new Date(r.at).toLocaleTimeString() + ')', list, [{ id: 'close', label: 'Close', kind: 'primary' }], doc);
+  }
+  root.append(h('div', { class: 'panel-toolbar', doc }, filter, compareTop, moversIndex, moversSort, movers, h('span', { class: 'tb-spacer', doc }), group), h('div', { class: 'grid-wrap', doc }, table));
   let sortKey: string = state.sort || 'chg', sortDir: number = state.dir ?? -1;
   const t = () => theme();
   const up = (v: any) => v == null ? undefined : v > 0 ? t().candleUp : v < 0 ? t().candleDown : undefined;
@@ -49,7 +63,7 @@ export function createScannerPanel(ctx: DeskContext, state: any, doc: Document, 
     { key: 'abs', label: 'ABS', title: 'Absorption signals this session', value: m => m.signals?.absorption ?? 0, fmt: v => String(v) },
     { key: 'exp', label: 'Expires', title: 'Days to expiration (roll warning ≤ 8)', value: m => daysToExpiry(m.expiration), fmt: v => v == null ? '—' : v + 'd', color: v => v != null && v <= 8 ? t().warn : undefined },
     { key: 'contract', label: 'Contract', title: 'Contract month and last trading day (reference data, or estimated)', value: m => contractOf(m).sort, fmt: (_v, m) => contractOf(m).text },
-    { key: 'data', label: 'Data', title: 'T trades · S side · Q quotes · D depth · M MBO · H history · G Greeks/OI (lower case: depends on entitlement/route; hover a row cell for reasons)', value: m => capsOf(m).code, fmt: v => v },
+    { key: 'data', label: 'Data', title: 'T trades · S side · Q quotes · D depth · M MBO · H history · G Greeks/OI (lower case: depends on entitlement/route; hover a row cell for reasons) · RT real time / DLY delayed (Schwab, per symbol)', value: m => capsOf(m).code, fmt: (v, m) => { const rt = realtimeTag(m.id, last); return rt ? v + ' ' + rt : v; } },
   ];
   // Per-row reference and capability facts (cached per id; recomputed when the status' facts change).
   const contractCache = new Map<string, { k: string; v: { text: string; sort: string | null; title: string } }>();
@@ -83,7 +97,7 @@ export function createScannerPanel(ctx: DeskContext, state: any, doc: Document, 
   filter.addEventListener('input', () => { state.filter = filter.value; render(last); });
   group.addEventListener('change', () => { state.link = group.value; });
   const off = ctx.stores.onStatus(render);
-  return { element: root, kind: 'scanner', state: () => ({ ...state, link: group.value, filter: filter.value, sort: sortKey, dir: sortDir }), dispose: () => off() };
+  return { element: root, kind: 'scanner', state: () => ({ ...state, link: group.value, filter: filter.value, sort: sortKey, dir: sortDir, moversIndex: moversIndex.value, moversSort: moversSort.value }), dispose: () => off() };
 }
 
 /**

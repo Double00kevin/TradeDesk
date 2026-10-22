@@ -96,6 +96,16 @@ test('damage of other kinds in an earlier segment (cut mid-block, bad CRC, parti
       const file = await placeFirstSegment(root, bytes), before = await sha(file);
       await recordLines(root, later1);
       const got = await read(root), n = got.length - later1.length;
+      // Step 7c (recovery.mjs): a member whose data is whole but whose checksum is wrong is read to its end (every record,
+      // reported as possibly altered) instead of losing the records zlib held when it found the checksum. Both other
+      // cases still lose their cut-off part.
+      if (label === 'bad CRC') {
+        assert.equal(n, many.length, label + ': every record of the damaged segment');
+        const cov = await rangeCoverage(root, 'sim', A, at(13), at(14) - 1);
+        assert.deepEqual([cov.damaged.length, cov.recovery.length, cov.recovery[0].altered, cov.recovery[0].lines, cov.uncertain], [1, 1, true, many.length, []], label);
+        assert.deepEqual(got, rows([...many, ...later1]), label); assert.equal(await sha(file), before, label);
+        continue;
+      }
       assert.ok(n >= 0 && n < many.length, label + ': a readable prefix of the damaged segment (' + n + ' lines)');
       assert.deepEqual(got, rows([...many.slice(0, n), ...later1]), label + ': exactly the first ' + n + ' recorded lines, then the later segment');
       const cov = await rangeCoverage(root, 'sim', A, at(13), at(14) - 1);

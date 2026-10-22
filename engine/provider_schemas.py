@@ -179,6 +179,9 @@ def schwab_chain(payload,instrument,received,session,max_contracts=12000):
                     row={'symbol':text(c.get('symbol')),'expiration_date':exp,'put_call':side,'strike':strike,'multiplier':multiplier,'oiAsOf':'unknown'}
                     for key in ('delta','gamma','theta','vega','rho'):row[key]=number(c.get(key),nullable=True)
                     row['open_interest']=number(c.get('openInterest'),nullable=True,integer=True)
+                    # Spec OptionContract names first (bidPrice/askPrice/lastPrice/markPrice), the V2-era bid/ask/last/mark accepted.
+                    for key,names in (('bid',('bidPrice','bid')),('ask',('askPrice','ask')),('last',('lastPrice','last')),('mark',('markPrice','mark'))):
+                        raw=next((c[n] for n in names if c.get(n) is not None),None);row[key]=number(raw,nullable=True)
                     if row['gamma'] is not None and row['gamma']<0:row['gamma']=None
                     if row['open_interest'] is not None and row['open_interest']<0:row['open_interest']=None
                     row['quoteTime']=millis(c.get('quoteTimeInLong',c.get('quoteTime')),True)
@@ -189,6 +192,20 @@ def schwab_chain(payload,instrument,received,session,max_contracts=12000):
     # Chain capture source time is receipt; underlying/contract quote times remain separate.
     return [{'kind':'options_snapshot','instrument':instrument,'session':session,'source_time':received,'receipt_time':received,'spot':spot,'contracts':contracts,
              'source_context':{'schema':'Schwab REST chains v1','sourceCommit':V2_COMMIT,'underlyingQuoteTime':millis(underlying.get('quoteTime'),True),'underlyingTradeTime':millis(underlying.get('tradeTime'),True),'timeBasis':'receipt','greekSource':'provider supplied native Greeks; absent stays unknown','oiEffectiveDate':'unknown','projectionRatio':'not inferred from computation spot','realtime':payload.get('isChainRealtime'),'delayed':payload.get('isDelayed'),'expiryConvention':'market date only; exact expiry time unknown','transport':'offline injected IO'}}]
+
+# CHART_EQUITY layouts (docs/SCHWAB_TRADER_API_REFERENCE.md §11.14; same table as server/desk/schwab.mjs).
+CHART_EQUITY_LAYOUTS={SCHWAB_EQUITY_TABLE:('1','2','3','4','5'),SCHWAB_EQUITY_V2:('2','3','4','5','6')}
+def chart_equity_layouts_matching(c,received_ms=None):
+    """Layouts a live CHART_EQUITY record is consistent with (OHLC sane, volume >= 0, field 7 a whole minute containing the receipt)."""
+    out=[]
+    for name,idx in CHART_EQUITY_LAYOUTS.items():
+        try:o,h,l,cl,v=(float(c[k]) for k in idx);t=int(c['7'])
+        except (KeyError,TypeError,ValueError):continue
+        if not all(math.isfinite(x) and x>0 for x in (o,h,l,cl)) or not (math.isfinite(v) and v>=0):continue
+        if not (h>=max(o,cl) and min(o,cl)>=l) or t%60000:continue
+        if received_ms is not None and not (t<=received_ms<t+180000):continue
+        out.append(name)
+    return out
 
 class SchwabStreamMapper:
     SERVICES={'LEVELONE_EQUITIES','LEVELONE_FUTURES','CHART_EQUITY','CHART_FUTURES'}

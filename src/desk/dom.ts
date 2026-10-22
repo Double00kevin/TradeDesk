@@ -4,7 +4,7 @@
 // the store's state, so the panel, tests and the replay no-future-data check all use the same code.
 
 import { FLAG, type Tape } from '../core/tape.mjs';
-import { sessionStart, segmentStart, tradingDate, sessionFor } from '../core/session.mjs';
+import { sessionStart, segmentStart, tradingDate, sessionFor, sessionCalendar } from '../core/session.mjs';
 import { bigTrades } from './studies';
 
 export const DOM_VERSION = 1;
@@ -197,9 +197,15 @@ export class DomNav {
   recenter() { this.follow = true; this.center = null; }
 }
 
-/** Session length (minutes from the session open) per exchange family; the market is open inside it. No holiday calendar. */
+/**
+ * Session length (minutes from the session open) per exchange family; the market is open inside it. With the exchange
+ * calendar installed (desk pages), its market state instead (holidays, holiday halts, early closes), reused per second.
+ */
 const SESSION_MINUTES: Record<string, number> = { EUREX: 20 * 60 + 50, US: 16 * 60 };
+const openCache = new Map<string, [number, boolean]>();
 export function marketOpen(exchange: string, ms: number) {
+  const cal: any = sessionCalendar();
+  if (cal && cal.groupFor(exchange)) { const sec = Math.floor(ms / 1000), hit = openCache.get(exchange); if (hit && hit[0] === sec) return hit[1]; const open = cal.marketState(exchange, null, ms).state === 'open'; openCache.set(exchange, [sec, open]); return open; }
   const start = sessionStart(exchange, ms), len = SESSION_MINUTES[exchange] ?? (sessionFor(exchange).openHour >= 12 ? 23 * 60 : 16 * 60);
   return ms >= start && ms < start + len * 60000;
 }

@@ -1,6 +1,7 @@
 // Chart window: instrument/bar-type toolbar, left drawing toolbar, the chart canvas and
 // the bottom templates bar (one-click study presets; right-click opens settings).
 
+import { rollTransformPoints, rootOf } from '../../core/roll.mjs';
 import { Chart } from '../chart/chart';
 import { defaultChartConfig, swapDrawings, type ChartConfig, type DrawingType, type StudyConfig } from '../chart/types';
 import { STUDY_DEFS, STUDY_COLORS, DASHES, addStudy, studyFormValues, studyFormFields, applyStudyForm, studyFormProblems, studyInputChoices, studyOutputs, readStyles, orderStudyPanes, toggleStudyInstance, OPTION_PANES, OPTION_PRESETS, shownGexLevel } from '../chart/study-defs';
@@ -15,6 +16,7 @@ import { anchorText } from '../../core/vwap.mjs';
 import { replayBadgeText } from './market-panel';
 import { readFootprintSettings } from '../footprint';
 import { readBubbleSettings, readSignalFilters, WINDOW_CHOICES_MS } from '../../core/tapeflow.mjs';
+import { readHeatSettings, HEAT_PALETTES } from '../../core/heat-view.mjs';
 import { readReset } from '../resets';
 import { STAT_DEFS } from '../studies';
 import { readTpoSettings, tpoValueArea, TPO_MIN_PERIOD, TPO_MAX_PERIOD, TPO_VA_MIN, TPO_VA_MAX, TPO_MIN_WIDTH, TPO_MAX_WIDTH, TPO_MIN_SESSIONS, TPO_MAX_SESSIONS, TPO_MAX_PIECES, TPO_MIN_SINGLE, TPO_MAX_SINGLE, TPO_MIN_LEDGE, TPO_MAX_LEDGE, TPO_MAX_NAKED, TPO_MAX_IB_PERIODS, parseClock } from '../tpo';
@@ -178,7 +180,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     templates.replaceChildren(h('button', { class: 'tpl-menu', doc, onclick: (e: MouseEvent) => templateMenu(e.currentTarget as HTMLElement) }, '▤ Templates'));
     for (const p of PRESETS) {
       const on = p.active(chart.config);
-      const b = h('button', { class: 'tpl' + (on ? ' on' : ''), title: p.title + ' (right-click for settings)', doc, onclick: () => apply(p.toggle(chart.config, !on)), oncontextmenu: (e: MouseEvent) => { e.preventDefault(); void (p.id === 'tpo' ? tpoDialog() : p.id === 'ib' ? ibDialog() : p.id === 'plv' ? levelsDialog() : p.id === 'vpl' ? layoutDialog() : settingsDialog()); } }, h('i', { doc }), p.label);
+      const b = h('button', { class: 'tpl' + (on ? ' on' : ''), title: p.title + ' (right-click for settings)', doc, onclick: () => apply(p.toggle(chart.config, !on)), oncontextmenu: (e: MouseEvent) => { e.preventDefault(); void (p.id === 'tpo' ? tpoDialog() : p.id === 'ib' ? ibDialog() : p.id === 'plv' ? levelsDialog() : p.id === 'vpl' ? layoutDialog() : p.id === 'heat' ? heatDialog() : settingsDialog()); } }, h('i', { doc }), p.label);
       templates.append(b);
     }
     templates.append(h('span', { class: 'tool-sep', doc }), ...presetSlots());
@@ -245,7 +247,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
         { label: 'Custom window ' + c.sessionWindow.from + '–' + c.sessionWindow.to + '…', checked: c.sessionMode === 'custom', action: () => void resetDialog() },
       ] },
     ];
-    const panes: MenuItem[] = (['volume', 'delta', 'cvd', 'cvdh', 'trades', 'deltaPct', 'speed', 'spread'] as const).map(p => ({ label: { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta (candles)', cvdh: 'Cumulative delta (histogram)', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed', spread: 'Bid/ask spread' }[p], checked: c.panes.some(x => x.study === p), action: () => apply({ panes: c.panes.some(x => x.study === p) ? c.panes.filter(x => x.study !== p) : [...c.panes, { study: p, height: 0.14 }] }) }));
+    const panes: MenuItem[] = (['volume', 'delta', 'cvd', 'cvdh', 'trades', 'deltaPct', 'speed', 'spread', 'liqflow'] as const).map(p => ({ label: { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta (candles)', cvdh: 'Cumulative delta (histogram)', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed', spread: 'Bid/ask spread', liqflow: 'Liquidity added − removed' }[p], checked: c.panes.some(x => x.study === p), action: () => apply({ panes: c.panes.some(x => x.study === p) ? c.panes.filter(x => x.study !== p) : [...c.panes, { study: p, height: 0.14 }] }) }));
     const columns: MenuItem[] = (['session', 'visible', 'delta', 'book', 'tpo', 'layouts', 'htf', 'gex'] as const).map(p => ({ label: { session: 'Session volume profile', visible: 'Visible volume profile', delta: 'Delta profile', book: 'Resting liquidity (book)', tpo: 'TPO (market profile)', layouts: 'Session profiles (VP-LAY, studies placed in the column)', htf: 'Higher-timeframe candles', gex: 'Net GEX by strike' }[p], checked: c.profiles.some(x => x.column === p), action: () => apply({ profiles: toggleColumn(c, p, !c.profiles.some(x => x.column === p)) }) }));
     const optionPanes: MenuItem[] = Object.entries(OPTION_PANES).map(([p, d]) => ({ label: d.label + (d.licensed ? ' (licensed data — not built)' : ''), checked: c.panes.some(x => x.study === p), action: () => apply({ panes: c.panes.some(x => x.study === p) ? c.panes.filter(x => x.study !== p) : [...c.panes, { study: p as any, height: 0.14 }] }) }));
     menu(anchor, [
@@ -258,6 +260,11 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
         { label: 'Concentrations', checked: c.gex.concentrations, action: () => apply({ gex: { ...c.gex, concentrations: !c.gex.concentrations } }) },
         { label: 'Air pockets', checked: c.gex.pockets, action: () => apply({ gex: { ...c.gex, pockets: !c.gex.pockets } }) },
         { label: '0DTE levels', checked: c.gex.zeroDte, action: () => apply({ gex: { ...c.gex, zeroDte: !c.gex.zeroDte } }) },
+      ] },
+      { label: 'Heatmap', submenu: [
+        { label: 'Show heatmap', checked: c.heatmap.enabled, action: () => apply({ heatmap: { ...c.heatmap, enabled: !c.heatmap.enabled } }) },
+        { label: 'Heatmap settings…', action: () => void heatDialog() },
+        { label: 'Liquidity added − removed pane', checked: c.panes.some(p => p.study === 'liqflow'), action: () => apply({ panes: c.panes.some(p => p.study === 'liqflow') ? c.panes.filter(p => p.study !== 'liqflow') : [...c.panes, { study: 'liqflow', height: 0.14 }] }) },
       ] },
       { label: 'Big trades', submenu: [
         { label: 'Show big trades', checked: c.bubbles.enabled, action: () => apply({ bubbles: { ...c.bubbles, enabled: !c.bubbles.enabled } }) },
@@ -459,7 +466,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   async function tpoDialog() {
     const c = chart.config.tpo;
     const f = form([
-      { key: 'session', label: 'Session', type: 'select', options: [['eth', 'Whole session (ETH): periods from the session open'], ['rth', 'Regular hours only (RTH): periods from the RTH open'], ['custom', 'Custom daily window (below): periods from its open']], hint: 'RTH uses the desk\'s exchange session table (no holiday or early-close calendar); before today\'s RTH opens, the previous trading day\'s RTH is shown. A custom window is a daily exchange-time window on the same trading dates. Applies to the profile, split columns, POC, value area, hover and notes.' },
+      { key: 'session', label: 'Session', type: 'select', options: [['eth', 'Whole session (ETH): periods from the session open'], ['rth', 'Regular hours only (RTH): periods from the RTH open'], ['custom', 'Custom daily window (below): periods from its open']], hint: 'RTH uses the desk\'s exchange session table and the exchange calendar (holidays, holiday trade dates and early closes; coverage and sources in the Sessions panel); before today\'s RTH opens, the previous trading day\'s RTH is shown. A custom window is a daily exchange-time window on the same trading dates. Applies to the profile, split columns, POC, value area, hover and notes.' },
       { key: 'windowFrom', label: 'Custom window from (HH:MM, exchange time)', type: 'text' },
       { key: 'windowTo', label: 'Custom window to (HH:MM, exclusive)', type: 'text', hint: 'Per trading date: from < to is that calendar day; from > to starts the calendar day before (e.g. 18:00–02:00). A clock time skipped by DST is the time the clocks jump to; a repeated one its first occurrence (stated).' },
       { key: 'scope', label: 'Profile', type: 'select', options: [['current', 'Current session (or RTH window)'], ['previous', 'Previous session (or RTH window)'], ['multiple', 'Last N, each its own profile side by side'], ['composite', 'Last N combined into one composite profile'], ['custom', 'Custom range (composite of the sessions it covers)']], hint: 'Every scope uses the Session choice above: whole sessions (ETH) or RTH windows, each with periods from its own open. Composite and custom count one TPO per period of each session; letters restart in each session. A session the loaded data does not reach is reported, never filled: load more history days for older sessions.' },
@@ -649,6 +656,37 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       // Keep the user's existing row order; add newly chosen rows in the standard order.
       stats: { ...c.stats, cotFrom: v.cotFrom === 'last' ? 'last' : 'first', rows: [...c.stats.rows.filter(k => v['stat_' + k]), ...STAT_ROWS.map(([k]) => k).filter(k => v['stat_' + k] && !c.stats.rows.includes(k))] } });
   }
+  /** Heatmap display, coverage, regime, smoothing and liquidity-flow settings (docs/HEATMAP.md#settings; core/heat-view.mjs readHeatSettings). */
+  async function heatDialog() {
+    const hm = chart.config.heatmap;
+    const f = form([
+      { key: 'palette', label: 'Palette', type: 'select', options: Object.entries(HEAT_PALETTES).map(([k, p]) => [k, p.label] as [string, string]) },
+      { key: 'scale', label: 'Intensity scale', type: 'select', options: [['log', 'Logarithmic'], ['sqrt', 'Square root'], ['linear', 'Linear']] },
+      { key: 'saturation', label: 'Saturation (top colour)', type: 'select', options: [['auto', 'Automatic: percentile of the visible sizes'], ['fixed', 'Fixed size']], hint: 'Both are divided by the contrast. The legend shows the size that gets the top colour.' },
+      { key: 'satPct', label: 'Automatic: percentile', type: 'number', min: 50, max: 100, step: 0.5 }, { key: 'satFixed', label: 'Fixed: contracts', type: 'number', min: 1, step: 1 },
+      { key: 'contrast', label: 'Contrast', type: 'number', min: 0.1, max: 10, step: 0.1 }, { key: 'opacity', label: 'Opacity', type: 'number', min: 0.05, max: 1, step: 0.05 },
+      { key: 'sides', label: 'Value at a price', type: 'select', options: [['bidFirst', 'Bid size, else ask size'], ['sum', 'Bid + ask'], ['max', 'Larger side'], ['bid', 'Bid only'], ['ask', 'Ask only']] },
+      { key: 'minSize', label: 'Size filter: smallest shown (0 = off)', type: 'number', min: 0, step: 1 }, { key: 'maxSize', label: 'Size filter: largest shown (0 = off)', type: 'number', min: 0, step: 1 },
+      { key: 'filterMode', label: 'Filtered sizes', type: 'select', options: [['hide', 'Hidden (still count in the automatic saturation)'], ['remove', 'Removed (not in the saturation either)']] },
+      { key: 'depthTicks', label: 'Depth limit: ticks from the best bid / ask (0 = all recorded)', type: 'number', min: 0, max: 10000, step: 1 },
+      { key: 'priceRows', label: 'Price resolution: ticks per row', type: 'number', min: 1, max: 1000, step: 1 },
+      { key: 'timeRes', label: 'Time resolution', type: 'select', options: [['auto', 'Automatic (250 ms under 30 min visible, else 2 s)'], ['fine', '250 ms (last 30 minutes only)'], ['coarse', '2 s (whole session)'], ['5s', '5 s buckets'], ['15s', '15 s buckets'], ['60s', '1 min buckets']] },
+      { key: 'timeAgg', label: 'Bucket value', type: 'select', options: [['max', 'Largest sample'], ['mean', 'Mean of samples'], ['last', 'Last sample']] },
+      { key: 'legend', label: 'Legend (units, saturation, filter)', type: 'toggle' }, { key: 'coverage', label: 'Show coverage gaps (no depth / stale book)', type: 'toggle' }, { key: 'regime', label: 'TD Regime strip', type: 'toggle' },
+      { key: 'smoothing', label: 'Book speed / spread panes: smoothing', type: 'select', options: [['none', 'None'], ['ema', 'Exponential'], ['sma', 'Simple moving average']], hint: 'A bar containing a heat gap is left empty and the smoothing restarts after it.' },
+      { key: 'smoothN', label: 'Smoothing length (bars)', type: 'number', min: 2, max: 200, step: 1 },
+      { key: 'flowDepth', label: 'Liquidity flow: ticks from the best bid / ask', type: 'number', min: 1, max: 400, step: 1 },
+      { key: 'flowSide', label: 'Liquidity flow: side', type: 'select', options: [['both', 'Bid and ask'], ['bid', 'Bid'], ['ask', 'Ask']] },
+      { key: 'flowSeries', label: 'Liquidity flow: cumulative series', type: 'select', options: [['net', 'Net (added − removed)'], ['added', 'Added'], ['removed', 'Removed'], ['executed', 'Removed by executions'], ['unknown', 'Removed, unknown cause']], hint: 'Removal not linked to a print at that price and side is "unknown cause": the heat data cannot tell a cancel from a modify.' },
+      { key: 'flowReset', label: 'Liquidity flow: reset', type: 'select', options: [['session', 'Each session (chart reset)'], ['none', 'Never'], ['anchor', 'From an anchor time']] },
+      { key: 'flowDecay', label: 'Liquidity flow: decay half-life (s, 0 = none)', type: 'number', min: 0, max: 86400, step: 1 },
+    ], { ...hm, flowDepth: hm.flow.depthTicks, flowSide: hm.flow.side, flowSeries: hm.flow.series || 'net', flowReset: hm.flow.reset, flowDecay: hm.flow.decaySec }, doc);
+    if (await dialog('Heatmap settings', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
+    const v = f.get();
+    const read = readHeatSettings({ ...hm, ...v, flow: { ...hm.flow, depthTicks: v.flowDepth, side: v.flowSide, series: v.flowSeries, reset: v.flowReset, decaySec: v.flowDecay, anchorUs: v.flowReset === 'anchor' && !hm.flow.anchorUs ? chart.clock() : hm.flow.anchorUs } });
+    for (const p of read.problems) toast(p, 'warn', doc);
+    apply({ heatmap: read.settings as ChartConfig['heatmap'] });
+  }
   /** Big-trade bubbles (docs/TAPE.md#bubbles): grouping, mode, execution and visual size filters, threshold and marker style. */
   async function bubbleDialog() {
     const b = readBubbleSettings(chart.config.bubbles);
@@ -830,14 +868,33 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     const placeText = (text: string | null, what: string, replace: boolean) => {
       if (!inst) return;
       let r = incoming(text, inst, false, () => crypto.randomUUID());
+      let roll: { note: string } | null = null;
       if (r.needsKeepPrices && r.from) {
-        if (!confirm('These drawings belong to ' + instKey(r.from) + ', not ' + instKey(inst) + '. Place them at the same prices on ' + instKey(inst) + '? (No roll or back-adjustment is applied.)')) { toast(what + ': refused (another instrument)', 'warn', doc); return; }
-        r = incoming(text, inst, true, () => crypto.randomUUID());
+        const from = r.from, sameProduct = !!rootOf(from.symbol) && rootOf(from.symbol) === rootOf(inst.symbol) && from.exchange === inst.exchange && from.tickSize === inst.tickSize;
+        if (sameProduct) {
+          // Another contract of the same product (a roll): back-adjust by the roll difference, ratio-adjust, or keep prices
+          // (docs/SESSIONS.md#roll-transforms). The default difference is the two markets' last prices when both are loaded.
+          const lastOf = (key: string) => { for (const st of ctx.stores.stores.values()) if (st.ready && (st.inst as any).key === key && st.last != null) return st.last * st.inst.tickSize; return null; };
+          const a = lastOf(instKey(from)), b = lastOf(instKey(inst));
+          const choice = (prompt('These drawings belong to ' + instKey(from) + ' (same product, another contract). Roll transform onto ' + instKey(inst) + ':\n  back = shift by the roll difference\n  ratio = scale by the roll ratio\n  same = same prices (no adjustment)\n(empty = cancel)', 'back') || '').trim().toLowerCase();
+          if (!['back', 'ratio', 'same'].includes(choice)) { toast(what + ': cancelled', 'warn', doc); return; }
+          r = incoming(text, inst, true, () => crypto.randomUUID());
+          if (choice !== 'same') {
+            const dflt = a != null && b != null ? (choice === 'back' ? String(+(b - a).toFixed(8)) : String(+(b / a).toFixed(8))) : '';
+            const v = Number(prompt((choice === 'back' ? 'Roll difference (price of ' + instKey(inst) + ' − price of ' + instKey(from) + ')' : 'Roll ratio (' + instKey(inst) + ' ÷ ' + instKey(from) + ')') + (dflt ? ' — prefilled from both markets\' last prices' : ''), dflt));
+            const out: any[] = [];
+            for (const d of r.drawings) { const t = rollTransformPoints(d.points, { mode: choice, diff: v, ratio: v, tickSize: inst.tickSize }); if ('error' in t) { toast(what + ': ' + t.error, 'error', doc); return; } out.push({ ...d, points: t.points }); roll = { note: t.note }; }
+            r = { ...r, drawings: out };
+          } else roll = { note: 'same prices (no roll adjustment)' };
+        } else {
+          if (!confirm('These drawings belong to ' + instKey(from) + ', not ' + instKey(inst) + '. Place them at the same prices on ' + instKey(inst) + '? (No roll or back-adjustment is applied.)')) { toast(what + ': refused (another instrument)', 'warn', doc); return; }
+          r = incoming(text, inst, true, () => crypto.randomUUID());
+        }
       }
       for (const p of r.problems) toast(what + ': ' + p, 'warn', doc);
       if (!r.drawings.length) return;
       chart.editDrawings(replace ? r.drawings : [...chart.config.drawings, ...r.drawings]);
-      toast(what + ': ' + r.drawings.length + ' drawing(s)' + (r.transformed ? ' placed at the same prices' : ''), 'info', doc);
+      toast(what + ': ' + r.drawings.length + ' drawing(s)' + (roll ? ' — roll transform: ' + roll.note : r.transformed ? ' placed at the same prices' : ''), 'info', doc);
     };
     return [
       { label: 'Copy selected drawing', disabled: !sel || !inst, action: () => { copyDrawings([sel!], inst!); toast('Drawing copied', 'info', doc); } },

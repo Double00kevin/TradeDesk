@@ -1,5 +1,6 @@
 // TradeDesk desk application (main window): menu bar, dockable workspace, status bar.
 
+import './calendar-install'; // first: the exchange calendar is in the session rules before any panel runs
 import './desk.css';
 import { Connection } from './net';
 import { Stores } from './store';
@@ -13,6 +14,7 @@ import { chime, alertSoundEnabled, claimAlertSound } from './panels/alerts-panel
 import { exchangeClock } from '../core/session.mjs';
 import { sourceStatusText, sourceChipText } from '../core/source-status.mjs';
 import { originals, originalName } from './workspace-file';
+import { marketStateOf, stateText, stateTitle, STATE_CLASS } from './market-state';
 
 applyTheme(activeTheme());
 window.addEventListener('storage', e => { if (e.key?.startsWith('tradedesk.desk.theme')) applyTheme(activeTheme()); });
@@ -80,11 +82,22 @@ function renderFeed() {
   status.replaceChildren(
     h('span', {}, 'CME ' + String(clock.hour).padStart(2, '0') + ':' + String(clock.minute).padStart(2, '0') + ':' + String(clock.second).padStart(2, '0') + ' CT'),
     h('span', {}, markets.length + ' instruments'),
+    ...marketStates(),
     rec ? h('span', { title: 'Recorder lines written this run' }, rec.enabled ? 'REC ● ' + rec.lines.toLocaleString() + ' msgs' + (rec.failures ? ' · ' + rec.failures + ' write errors' : '') : 'Recording off') : '',
     h('span', { class: 'tb-spacer' }),
     h('span', { class: 'dim' }, 'Analysis only — no order entry'));
 }
 setInterval(renderFeed, 1000);
+/** Open / pre-open / closed / halted per watched instrument (F18.02; docs/SESSIONS.md#market-state), at most 6. */
+function marketStates() {
+  const out: HTMLElement[] = [];
+  for (const s of stores.stores.values()) {
+    if (!s.ready || out.length >= 6) continue;
+    const st = marketStateOf(s); if (!st) continue;
+    out.push(h('span', { class: 'market-state', title: stateTitle(st), 'data-state': st.state }, h('i', { class: 'dot ' + (STATE_CLASS[st.state] || 'off') }), (s.inst as any).symbol + ' ' + st.state + (st.phase && st.state === 'open' ? ' · ' + st.phase : '')));
+  }
+  return out;
+}
 
 function newMenu(anchor: HTMLElement) {
   menu(anchor, [
@@ -92,7 +105,7 @@ function newMenu(anchor: HTMLElement) {
     { label: 'Footprint chart', action: () => workspace.open('chart', { preset: 'footprint' }) },
     { label: 'Heatmap chart (liquidity + big trades)', action: () => workspace.open('chart', { preset: 'heatmap' }) },
     { separator: true },
-    ...(['dom', 'tape', 'mbo', 'stats', 'watchlist', 'scanner', 'correlation', 'signals', 'gamma', 'alerts', 'backtest', 'composite', 'journal', 'replay'] as const).map(k => ({ label: PANEL_KINDS[k].label, action: () => workspace.open(k, {}) })),
+    ...(['dom', 'tape', 'mbo', 'stats', 'watchlist', 'scanner', 'correlation', 'signals', 'gamma', 'alerts', 'backtest', 'composite', 'journal', 'replay', 'sessions'] as const).map(k => ({ label: PANEL_KINDS[k].label, action: () => workspace.open(k, {}) })),
     { separator: true },
     { label: PANEL_KINDS.tool.label, action: () => workspace.open('tool', {}) },
     { label: PANEL_KINDS.diagnostics.label, action: () => workspace.open('diagnostics', {}) },

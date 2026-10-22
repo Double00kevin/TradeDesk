@@ -7,7 +7,10 @@
 //
 // Schwab rules this follows: access tokens last 30 minutes and are renewed with the refresh
 // token; the refresh token lasts 7 days, after which Kevin logs in again (TradeDesk.cmd
-// schwab-login); about 120 market-data requests per minute.
+// schwab-login). Schwab publishes no market-data REST rate limit: 110 requests per minute is
+// TradeDesk's own cap (HTTP 429 is still handled). One streamer connection per Schwab login
+// (a second one gets code 12 and the first is closed). Field layouts and rules:
+// docs/SCHWAB_TRADER_API_REFERENCE.md (market data OpenAPI 3.0.3, trading 3.0.1).
 
 import { createHash } from 'node:crypto';
 import { sessionStart } from '../../src/core/session.mjs';
@@ -159,10 +162,21 @@ export class SchwabApi {
     return res.json();
   }
   quotes(symbols) { return this.get('/marketdata/v1/quotes', { symbols: symbols.join(','), fields: 'quote,reference' }); }
+  /** Candles; needPreviousClose adds previousClose / previousCloseDate (the previous-close change). */
   history(symbol, type, startMs, endMs) {
     return type === 'daily'
-      ? this.get('/marketdata/v1/pricehistory', { symbol, periodType: 'year', frequencyType: 'daily', frequency: 1, startDate: startMs, endDate: endMs })
-      : this.get('/marketdata/v1/pricehistory', { symbol, periodType: 'day', frequencyType: 'minute', frequency: 1, startDate: startMs, endDate: endMs, needExtendedHoursData: 'true' });
+      ? this.get('/marketdata/v1/pricehistory', { symbol, periodType: 'year', frequencyType: 'daily', frequency: 1, startDate: startMs, endDate: endMs, needPreviousClose: 'true' })
+      : this.get('/marketdata/v1/pricehistory', { symbol, periodType: 'day', frequencyType: 'minute', frequency: 1, startDate: startMs, endDate: endMs, needExtendedHoursData: 'true', needPreviousClose: 'true' });
+  }
+  /** Option expirations only (no contracts): dates, expiration and settlement types. */
+  expirationChain(symbol) { return this.get('/marketdata/v1/expirationchain', { symbol }); }
+  /** Market hours for `markets` (equity, option, future, …) on `date` (YYYY-MM-DD; Schwab: today to one year ahead). */
+  marketHours(markets, date) { return this.get('/marketdata/v1/markets', { markets: markets.join(','), date }); }
+  /** Top 10 movers for an index or exchange ($DJI, $COMPX, $SPX, NYSE, NASDAQ, …). */
+  movers(index, { sort = 'VOLUME', frequency = 0 } = {}) {
+    if (!MOVER_INDEXES.includes(index)) throw Error('unknown movers index ' + index);
+    if (!MOVER_SORTS.includes(sort) || !MOVER_FREQUENCIES.includes(frequency)) throw Error('invalid movers request');
+    return this.get('/marketdata/v1/movers/' + encodeURIComponent(index), { sort, frequency });
   }
   /** Option chain: 80 strikes around the price, expirations within 45 days (TTD-V2's capture window). */
   chain(symbol, nowMs = this.now()) {
@@ -173,10 +187,115 @@ export class SchwabApi {
   search(text) { return this.get('/marketdata/v1/instruments', { symbol: text, projection: /^[A-Z.\-]{1,10}$/.test(text) ? 'symbol-regex' : 'desc-regex' }); }
 }
 export function nyDate(ms) { return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms)); }
+export const MOVER_INDEXES = ['$DJI', '$COMPX', '$SPX', 'NYSE', 'NASDAQ', 'OTCBB', 'INDEX_ALL', 'EQUITY_ALL', 'OPTION_ALL', 'OPTION_PUT', 'OPTION_CALL'];
+export const MOVER_SORTS = ['VOLUME', 'TRADES', 'PERCENT_CHANGE_UP', 'PERCENT_CHANGE_DOWN'];
+export const MOVER_FREQUENCIES = [0, 1, 5, 10, 30, 60];
+
+// ---- REST payloads → TradeDesk shapes ---------------------------------------------------------
+const finite = v => v == null || v === '' || v === 'NaN' || !Number.isFinite(Number(v)) ? null : Number(v);
+const EXPIRATION_TYPES = { M: 'end of month', Q: 'quarterly', S: 'standard (3rd Friday)', W: 'weekly' };
+
+/**
+ * GET /expirationchain → [{ date, dte, type, typeLabel, standard, settlement, roots }] sorted by date. The spec's
+ * Expiration schema names the date `expiration`; its example sends `expirationDate` — both are accepted.
+ */
+export function normaliseExpirationChain(payload) {
+  const list = Array.isArray(payload?.expirationList) ? payload.expirationList : [];
+  const out = [];
+  for (const e of list) {
+    if (!e || typeof e !== 'object') continue;
+    const date = String(e.expiration ?? e.expirationDate ?? '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const type = typeof e.expirationType === 'string' && EXPIRATION_TYPES[e.expirationType] ? e.expirationType : null;
+    out.push({ date, dte: Number.isInteger(e.daysToExpiration) ? e.daysToExpiration : null, type, typeLabel: type ? EXPIRATION_TYPES[type] : 'unknown',
+      standard: typeof e.standard === 'boolean' ? e.standard : null, settlement: e.settlementType === 'A' ? 'AM' : e.settlementType === 'P' ? 'PM' : null,
+      roots: typeof e.optionRoots === 'string' && e.optionRoots ? e.optionRoots.split(',').map(s => s.trim()).filter(Boolean) : [] });
+  }
+  return out.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+}
+
+const SESSION_KEYS = { preMarket: 'pre', regularMarket: 'regular', postMarket: 'post' };
+/**
+ * GET /markets → { market: { product: { date, isOpen, name, sessions: { pre|regular|post|<other>: [[startMs, endMs]] } } } }.
+ * Interval times are ISO-8601 with an offset (Date.parse keeps the instant). A closed day (holiday) has isOpen false.
+ */
+export function normaliseMarketHours(payload) {
+  const out = {};
+  for (const [market, products] of Object.entries(payload && typeof payload === 'object' ? payload : {})) {
+    if (!products || typeof products !== 'object') continue;
+    for (const [product, h] of Object.entries(products)) {
+      if (!h || typeof h !== 'object') continue;
+      const sessions = {};
+      for (const [k, list] of Object.entries(h.sessionHours && typeof h.sessionHours === 'object' ? h.sessionHours : {})) {
+        const spans = (Array.isArray(list) ? list : []).map(i => [Date.parse(i?.start), Date.parse(i?.end)]).filter(([s, e]) => Number.isFinite(s) && Number.isFinite(e) && e > s);
+        if (spans.length) sessions[SESSION_KEYS[k] || k] = spans;
+      }
+      (out[market] ||= {})[product] = { date: String(h.date || '').slice(0, 10), isOpen: h.isOpen === true, name: String(h.productName || product), sessions };
+    }
+  }
+  return out;
+}
+/** Phase of one product's day at `ms`: the session it is in ('pre', 'regular', 'post', …) or 'closed'. */
+export function hoursPhase(day, ms) {
+  if (!day?.isOpen) return 'closed';
+  for (const [phase, spans] of Object.entries(day.sessions)) if (spans.some(([s, e]) => ms >= s && ms < e)) return phase;
+  return 'closed';
+}
+
+/** GET /movers → the top 10 rows: { symbol, description, last, change, direction, volume }. */
+export function normaliseMovers(payload) {
+  const rows = Array.isArray(payload?.screeners) ? payload.screeners : Array.isArray(payload) ? payload : [];
+  return rows.filter(r => r && typeof r.symbol === 'string' && r.symbol).slice(0, 10).map(r => ({ symbol: r.symbol.toUpperCase(), description: String(r.description || ''),
+    last: finite(r.last ?? r.lastPrice), change: finite(r.change ?? r.netPercentChange), direction: r.direction === 'up' || r.direction === 'down' ? r.direction : null, volume: finite(r.totalVolume ?? r.volume) }));
+}
+
+/**
+ * userPreference → market-data entitlement facts: `level2` is true when any offer has level2Permissions true
+ * (false when offers say false; null when there are no offers); `mktData` the mktDataPermission value(s).
+ */
+export function entitlementFacts(pref) {
+  const offers = [].concat(pref?.offers ?? []).filter(o => o && typeof o === 'object');
+  const flags = offers.map(o => o.level2Permissions).filter(v => typeof v === 'boolean');
+  const perms = [...new Set(offers.map(o => o.mktDataPermission).filter(v => typeof v === 'string' && v))];
+  return { level2: flags.length ? flags.some(Boolean) : null, mktData: perms.length ? perms.join(',') : null };
+}
+/** LOGIN response message → { status: 'PN' | 'NP' | 'PP' | null, server }; PN Non-Paying Pro, NP Non-Pro, PP Paying Pro. */
+export function loginFacts(msg) {
+  const text = String(msg ?? ''), status = /status=([A-Z]{2})/.exec(text)?.[1] ?? null, server = /server=([^;]+)/.exec(text)?.[1] ?? null;
+  return { status: ['PN', 'NP', 'PP'].includes(status) ? status : null, server };
+}
+export const LOGIN_STATUS_TEXT = { PN: 'Non-Paying Professional', NP: 'Non-Professional', PP: 'Paying Professional' };
+
+/**
+ * Market calendar from GET /markets (F18.01, F18.02): equity, option and future hours for one New York date, fetched once per
+ * date and cached. Schwab answers from today to one year ahead only: past dates (and failures) return null, and the caller
+ * keeps the configured session table (src/core/session.mjs).
+ */
+export class MarketCalendar {
+  constructor(api, { now = () => Date.now(), markets = ['equity', 'option', 'future'] } = {}) { this.api = api; this.now = now; this.markets = markets; this.days = new Map(); }
+  inRange(date) { const today = nyDate(this.now()), last = nyDate(Date.parse(today + 'T12:00:00Z') + 365 * 86400e3); return date >= today && date <= last; }
+  /** Hours for `date` ({ date, hours, fetchedAt }) or null (outside today…+1 year, or not available). */
+  async day(date = nyDate(this.now())) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !this.inRange(date)) return null;
+    let d = this.days.get(date);
+    if (d?.hours || d?.pending) return d.pending ? d.pending : d;
+    if (d?.error && this.now() - d.at < 10 * 60e3) return null; // a failure is retried after 10 minutes
+    const pending = this.api.marketHours(this.markets, date).then(p => { const v = { date, hours: normaliseMarketHours(p), fetchedAt: this.now() }; this.days.set(date, v); return v; })
+      .catch(e => { this.days.set(date, { error: String(e.message || e), at: this.now() }); return null; });
+    this.days.set(date, { pending });
+    for (const k of this.days.keys()) if (k < nyDate(this.now())) this.days.delete(k); // past days are not kept
+    return pending;
+  }
+  /** Cached hours for `date` (no request), or null. */
+  cached(date = nyDate(this.now())) { return this.days.get(date)?.hours ? this.days.get(date) : null; }
+  error(date = nyDate(this.now())) { return this.days.get(date)?.error ?? null; }
+}
 
 /** Schwab chain JSON → { underlying, spot, last, capturedAt, contracts[] } (contract fields as the V2 capture stores them). */
 export function normaliseChain(payload, symbol, receivedMs) {
-  if (!payload || typeof payload !== 'object' || String(payload.symbol || '').toUpperCase() !== symbol) throw Error('chain-symbol-mismatch');
+  // An index chain ($SPX) may come back named with or without the '$'.
+  const named = String(payload?.symbol || '').toUpperCase();
+  if (!payload || typeof payload !== 'object' || !(named === symbol || (symbol.startsWith('$') && named === symbol.slice(1)))) throw Error('chain-symbol-mismatch');
   const spot = Number(payload.underlyingPrice);
   if (!(spot > 0)) throw Error('chain-without-underlying-price');
   const contracts = [];
@@ -188,7 +307,10 @@ export function normaliseChain(payload, symbol, receivedMs) {
         const num = v => v == null || v === 'NaN' || !Number.isFinite(Number(v)) ? null : Number(v);
         contracts.push({ symbol: String(c.symbol || ''), expiration_date: exp, put_call: c.putCall || side, strike: num(c.strikePrice ?? strikeKey), multiplier: num(c.multiplier),
           delta: num(c.delta), gamma: num(c.gamma), theta: num(c.theta), vega: num(c.vega), rho: num(c.rho), open_interest: Number.isInteger(c.openInterest) ? c.openInterest : null,
-          days_to_expiration: Number.isInteger(c.daysToExpiration) ? c.daysToExpiration : null, bid: num(c.bid), ask: num(c.ask), last: num(c.last),
+          // Prices: the spec's OptionContract names (bidPrice/askPrice/lastPrice/markPrice) first; bid/ask/last/mark (the
+          // TTD-V2-era names) are still accepted (docs/SCHWAB_TRADER_API_REFERENCE.md §10.2, §13 #19).
+          days_to_expiration: Number.isInteger(c.daysToExpiration) ? c.daysToExpiration : null, bid: num(c.bidPrice ?? c.bid), ask: num(c.askPrice ?? c.ask), last: num(c.lastPrice ?? c.last), mark: num(c.markPrice ?? c.mark),
+          expiration_type: typeof c.expirationType === 'string' && /^[MQSW]$/.test(c.expirationType) ? c.expirationType : null,
           // Read-only additions for option profiles (docs/OPTIONS.md): session volume, IV as a decimal (Schwab sends percent; ≤ 0 / −999 = none), settlement style, non-standard flag
           // (schema names totalVolume, volatility, settlementType, isNonStandard — docs/SCHWAB_TRADER_API_REFERENCE.md; not yet checked against a live chain response).
           volume: Number.isInteger(c.totalVolume) && c.totalVolume >= 0 ? c.totalVolume : null, iv: num(c.volatility) > 0 ? num(c.volatility) / 100 : null,
@@ -196,12 +318,91 @@ export function normaliseChain(payload, symbol, receivedMs) {
       }
     }
   }
-  return { underlying: symbol, spot, last: Number(payload.underlying?.last) || null, capturedAt: receivedMs, realtime: payload.isChainRealtime ?? null, delayed: payload.isDelayed ?? null, contracts };
+  return { underlying: symbol, spot, last: Number(payload.underlying?.last) || null, capturedAt: receivedMs, realtime: payload.isChainRealtime ?? null, delayed: payload.isDelayed ?? null, isIndex: payload.isIndex ?? null, contracts };
 }
 
 // ---- streamer ---------------------------------------------------------------------------------
-export const EQUITY_QUOTE_FIELDS = '0,1,2,3,4,5,8,34,35';
+/**
+ * LEVELONE_EQUITIES fields read (§11.8): 1 bid, 2 ask, 3 last, 4/5 bid/ask size (lots), 8 total volume, 9 last size,
+ * 10/11 regular-session high/low (0 = none yet), 12 previous close, 17 regular open (0 = none), 18 net change,
+ * 32 security status (Normal/Halted/Closed), 33 mark, 34/35 quote/trade time. Every record also carries `delayed`.
+ */
+export const EQUITY_QUOTE_FIELDS = '0,1,2,3,4,5,8,9,10,11,12,17,18,32,33,34,35';
 export const EQUITY_CHART_FIELDS = '0,1,2,3,4,5,6,7,8';
+/**
+ * CHART_EQUITY field layouts. `docs` is Schwab's streamer table (§11.14): 1–5 open, high, low, close, volume; 6 sequence;
+ * 7 chart time (ms); 8 chart day. `legacy` is the layout TradeDesk read before (TTD-V2's observation, also the layout of
+ * CHART_FUTURES): 1 sequence, 2–5 OHLC, 6 volume. The desk follows `docs` unless settings.schwab.chartEquityLayout says
+ * 'legacy'; the first sane live frame is checked against both and the result is written to server.log once.
+ */
+export const CHART_EQUITY_LAYOUTS = Object.freeze({
+  docs: Object.freeze({ open: '1', high: '2', low: '3', close: '4', volume: '5', sequence: '6', time: '7', day: '8', label: 'Schwab docs: 1–5 OHLCV, 6 sequence, 7 chart time, 8 chart day' }),
+  legacy: Object.freeze({ sequence: '1', open: '2', high: '3', low: '4', close: '5', volume: '6', time: '7', day: '8', label: 'legacy (TTD-V2): 1 sequence, 2–5 OHLC, 6 volume' }),
+});
+/** One CHART_EQUITY record → { time (ms), open, high, low, close, volume, sequence } under `layout`, or null without a chart time. */
+export function chartEquityBar(r, layout = 'docs') {
+  const L = CHART_EQUITY_LAYOUTS[layout] || CHART_EQUITY_LAYOUTS.docs, time = finite(r?.[L.time]);
+  if (time == null) return null;
+  return { time, open: finite(r[L.open]), high: finite(r[L.high]), low: finite(r[L.low]), close: finite(r[L.close]), volume: finite(r[L.volume]), sequence: finite(r[L.sequence]) };
+}
+/**
+ * Layouts a live CHART_EQUITY record is consistent with: prices positive with high ≥ open/close ≥ low, volume ≥ 0, and a
+ * chart time that is a whole minute with the frame's receive time inside that minute (or up to two minutes after it,
+ * for a minute that just closed). Several names → the frame does not tell them apart (e.g. a flat minute).
+ */
+export function chartLayoutsMatching(r, receivedMs = null) {
+  return Object.keys(CHART_EQUITY_LAYOUTS).filter(name => {
+    const b = chartEquityBar(r, name);
+    if (!b || [b.open, b.high, b.low, b.close].some(v => !(v > 0)) || !(b.volume >= 0)) return false;
+    if (!(b.high >= Math.max(b.open, b.close) && Math.min(b.open, b.close) >= b.low)) return false;
+    if (b.time % 60000 !== 0) return false;
+    return receivedMs == null || (receivedMs >= b.time && receivedMs < b.time + 180e3);
+  });
+}
+/** Level-1 equity record → the named fields it carries (a Change delivery: only changed fields arrive). */
+export function equityFields(r) {
+  const map = { 1: 'bid', 2: 'ask', 3: 'last', 4: 'bidSize', 5: 'askSize', 8: 'volume', 9: 'lastSize', 10: 'high', 11: 'low', 12: 'close', 17: 'open', 18: 'netChange', 33: 'mark', 34: 'quoteTime', 35: 'tradeTime' };
+  const out = {};
+  for (const [f, name] of Object.entries(map)) if (f in r) { const v = finite(r[f]); if (v != null) out[name] = v; }
+  if ('32' in r && typeof r['32'] === 'string' && r['32'].trim()) out.status = r['32'].trim();
+  if (typeof r.delayed === 'boolean') out.delayed = r.delayed;
+  return out;
+}
+/**
+ * LEVELONE_OPTIONS fields read (§11.9): 2/3/4 bid/ask/last, 8 total volume, 9 open interest, 10 volatility (percent, as in
+ * the chain), 16/17 bid/ask size, 27 days to expiration, 28–32 delta/gamma/theta/vega/rho, 35 underlying price, 37 mark,
+ * 38/39 quote/trade time.
+ */
+export const OPTION_FIELDS = '0,2,3,4,8,9,10,16,17,27,28,29,30,31,32,35,37,38,39';
+/** One LEVELONE_OPTIONS record → its named fields (only those sent); iv as a decimal, ≤ 0 = none. */
+export function optionFields(r) {
+  const out = { key: String(r.key || '').toUpperCase() };
+  const map = { 2: 'bid', 3: 'ask', 4: 'last', 8: 'volume', 9: 'oi', 16: 'bidSize', 17: 'askSize', 27: 'dte', 28: 'delta', 29: 'gamma', 30: 'theta', 31: 'vega', 32: 'rho', 35: 'underlyingPrice', 37: 'mark', 38: 'quoteTime', 39: 'tradeTime' };
+  for (const [f, name] of Object.entries(map)) if (f in r) { const v = finite(r[f]); if (v != null) out[name] = v; }
+  if ('10' in r) { const v = finite(r['10']); if (v != null) out.iv = v > 0 ? v / 100 : null; }
+  if ('volume' in out) out.volume = Math.round(out.volume);
+  if ('oi' in out) out.oi = Math.round(out.oi);
+  if (typeof r.delayed === 'boolean') out.delayed = r.delayed;
+  const pc = /^[A-Z.]{1,6} *\d{6}([CP])\d{8}$/.exec(out.key)?.[1]; if (pc) out.putCall = pc === 'C' ? 'CALL' : 'PUT';
+  return out;
+}
+/** Schwab option symbol: root padded to 6, YYMMDD, C/P, strike × 1000 in 8 digits (`SPY   261023C00580000`). */
+export const OPTION_SYMBOL = /^[A-Z.]{1,6} {0,5}\d{6}[CP]\d{8}$/;
+/** Level-2 BOOK fields (NASDAQ_BOOK / NYSE_BOOK, delivery Whole: throttled aggregated snapshots by price). */
+export const BOOK_FIELDS = '0,1,2,3';
+export const BOOK_SERVICES = ['NASDAQ_BOOK', 'NYSE_BOOK'];
+/** One BOOK record → { time (ms), bids [[price, size, makers]], asks } (levels as arrays or objects keyed "0".."3"). */
+export function bookSnapshot(r) {
+  const level = l => { const p = finite(Array.isArray(l) ? l[0] : l?.['0'] ?? l?.price), s = finite(Array.isArray(l) ? l[1] : l?.['1'] ?? l?.size), n = finite(Array.isArray(l) ? l[2] : l?.['2'] ?? l?.count); return p > 0 && s > 0 ? [p, s, n ?? 0] : null; };
+  const side = v => (Array.isArray(v) ? v : []).map(level).filter(Boolean);
+  return { time: finite(r?.['1']), bids: side(r?.['2']).sort((a, b) => b[0] - a[0]), asks: side(r?.['3']).sort((a, b) => a[0] - b[0]) };
+}
+/** Streamer response codes TradeDesk acts on (§11.5). */
+export const STREAMER_CODES = {
+  12: 'another connection took over the Schwab streamer (one streamer connection per Schwab login): TradeDesk stays on REST polling and does not take it back by itself — reconnect Schwab to take it back',
+  19: 'Schwab streamer symbol limit reached (code 19): these symbols were not subscribed',
+  30: 'Schwab stopped streaming (code 30: admin action, inactivity or slowness — typically no subscriptions)',
+};
 /** LEVELONE_FUTURES_OPTIONS fields read (docs/SCHWAB_TRADER_API_REFERENCE.md §11.11; Schwab sends no Greeks for futures options). */
 export const FUTURES_OPTION_FIELDS = '0,1,2,3,4,5,8,10,11,14,18,19,22,23,24,25,26,27,28,29';
 const numOrNull = v => v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v);
@@ -225,12 +426,14 @@ export function futuresOptionFields(r) {
 }
 
 export class SchwabStream {
-  constructor({ api, auth, WebSocketImpl = globalThis.WebSocket, onData = () => {}, onClose = () => {} }) {
-    this.api = api; this.auth = auth; this.WS = WebSocketImpl; this.onData = onData; this.onClose = onClose;
+  constructor({ api, auth, WebSocketImpl = globalThis.WebSocket, onData = () => {}, onClose = () => {}, onNotice = () => {} }) {
+    this.api = api; this.auth = auth; this.WS = WebSocketImpl; this.onData = onData; this.onClose = onClose; this.onNotice = onNotice;
     this.ws = null; this.info = null; this.requestId = 1; this.subs = new Map(); this.open = false;
+    this.pref = null; this.login = null; this.closeCode = null; this.sent = new Map(); // requestid → { service, keys } (ADD/SUBS, for code 19)
   }
   async connect() {
     const pref = await this.api.userPreference();
+    this.pref = pref;
     const info = Array.isArray(pref?.streamerInfo) ? pref.streamerInfo[0] : pref?.streamerInfo;
     if (!info?.streamerSocketUrl || !info.schwabClientCustomerId) throw Error('streamer-info-unavailable');
     this.info = info;
@@ -244,20 +447,30 @@ export class SchwabStream {
       ws.onmessage = event => {
         let m; try { m = JSON.parse(typeof event.data === 'string' ? event.data : Buffer.from(event.data).toString('utf8')); } catch { return; }
         for (const r of m.response || []) {
+          const code = r.content?.code, msg = r.content?.msg;
           if (r.command === 'LOGIN' && !this.open) {
             clearTimeout(timer);
-            const code = r.content?.code;
-            if (code === 0 || code == null) { this.open = true; resolve(); for (const [service, s] of this.subs) this.send(service, 'ADD', { keys: [...s.keys].join(','), fields: s.fields }); }
-            else reject(Error(code === 3 || code === 30 ? 'streamer-login-denied' : 'streamer-login-refused-' + code));
-          } else if (r.command === 'LOGOUT' || (r.service === 'ADMIN' && r.content?.code === 12)) { try { ws.close(); } catch { /* closing */ } }
+            if (code === 0 || code == null) {
+              this.open = true; this.login = loginFacts(msg); resolve();
+              for (const [service, s] of this.subs) if (s.keys.size) this.send(service, 'ADD', { keys: [...s.keys].join(','), fields: s.fields });
+            } else { this.closeCode = code; reject(Error(code === 3 ? 'streamer-login-denied' : code === 12 ? 'streamer-taken-over' : code === 30 ? 'streamer-stopped' : 'streamer-login-refused-' + code)); }
+          } else if (code === 12 || code === 30) { // the streamer severs the connection (§11.5)
+            this.closeCode = code; this.onNotice({ code, service: r.service, message: String(msg ?? '') });
+            try { ws.close(); } catch { /* closing */ }
+          } else if (code === 19) { // symbol limit: these keys were not subscribed
+            const req = this.sent.get(String(r.requestid));
+            this.onNotice({ code, service: r.service ?? req?.service, keys: req?.keys ?? [], message: String(msg ?? '') });
+          } else if (r.command === 'LOGOUT') { try { ws.close(); } catch { /* closing */ } }
+          if (r.requestid != null) this.sent.delete(String(r.requestid));
         }
         for (const block of m.data || []) this.onData(block.service, Number(block.timestamp) || Date.now(), block.content || []);
       };
     });
   }
   send(service, command, parameters) {
-    const i = this.info;
-    this.ws?.send(JSON.stringify({ requests: [{ service, command, requestid: String(this.requestId++), SchwabClientCustomerId: i.schwabClientCustomerId, SchwabClientCorrelId: i.schwabClientCorrelId, parameters }] }));
+    const i = this.info, requestid = String(this.requestId++);
+    if ((command === 'ADD' || command === 'SUBS') && parameters?.keys) { this.sent.set(requestid, { service, keys: String(parameters.keys).split(',') }); if (this.sent.size > 500) this.sent.delete(this.sent.keys().next().value); }
+    this.ws?.send(JSON.stringify({ requests: [{ service, command, requestid, SchwabClientCustomerId: i.schwabClientCustomerId, SchwabClientCorrelId: i.schwabClientCorrelId, parameters }] }));
   }
   subscribe(service, key, fields) {
     let s = this.subs.get(service); if (!s) this.subs.set(service, s = { keys: new Set(), fields });
@@ -269,22 +482,26 @@ export class SchwabStream {
     let s = this.subs.get(service); if (!s) this.subs.set(service, s = { keys: new Set(), fields });
     for (const k of keys) s.keys.add(k); if (this.open) this.send(service, 'ADD', { keys: keys.join(','), fields });
   }
-  unsubscribe(service, key) { this.subs.get(service)?.keys.delete(key); if (this.open) this.send(service, 'UNSUBS', { keys: key }); }
+  unsubscribe(service, key) { const s = this.subs.get(service); if (!s?.keys.has(key)) return; s.keys.delete(key); if (this.open) this.send(service, 'UNSUBS', { keys: key }); }
   unsubscribeMany(service, keys) { if (!keys.length) return; const s = this.subs.get(service); for (const k of keys) s?.keys.delete(k); if (this.open) this.send(service, 'UNSUBS', { keys: keys.join(',') }); }
   close() { const ws = this.ws; this.ws = null; this.open = false; if (ws) { try { this.info && ws.readyState === 1 && this.send('ADMIN', 'LOGOUT', {}); } catch { /* closing */ } try { ws.close(); } catch { /* closing */ } } }
 }
 
 // ---- desk source ------------------------------------------------------------------------------
 const SYMBOL = /^[A-Z$/][A-Z0-9.\-]{0,11}$/;
+const LOGIN_EXPIRED = 'Schwab login expired — run TradeDesk.cmd schwab-login';
 
 /**
  * Equities/ETFs (exchange "US") from Schwab, speaking the same line protocol as the Rithmic
  * bridge: 'BB' best bid/offer, 'LP' last price (level 1: no trade size or aggressor), 'TV' day
- * volume, 'MB' one-minute bars, plus history bars, search and reference rows. Streams when
- * the streamer is available, otherwise polls quotes (every 2 s).
+ * volume, 'HI'/'LO'/'OP' regular-session high/low/open, 'SP' previous close, 'MB' one-minute
+ * bars, 'QI' level-2 book snapshots (only with level2Permissions), plus history bars, search and
+ * reference rows. Streams when the streamer is available, otherwise polls quotes (every 2 s).
+ * Entitlement and data-state facts (LOGIN status, offers, real-time/delayed per symbol, security
+ * status, market hours, streamer notices) go to the desk as one 'SCAP' line whenever they change.
  */
 export class SchwabSource {
-  constructor({ store, fetch: fetchImpl, WebSocketImpl, urls = SCHWAB_URLS, pollMs = 2000, minutePollMs = 60000, now = () => Date.now(), retryDelays = [5, 10, 30, 60] }) {
+  constructor({ store, fetch: fetchImpl, WebSocketImpl, urls = SCHWAB_URLS, pollMs = 2000, minutePollMs = 60000, now = () => Date.now(), retryDelays = [5, 10, 30, 60], chartEquityLayout = 'docs', log = text => console.log(text), factsDelayMs = 200 }) {
     this.auth = new SchwabAuth({ store, fetch: fetchImpl, urls, now });
     this.api = new SchwabApi(this.auth, { fetch: fetchImpl, urls, now });
     this.WebSocketImpl = WebSocketImpl; this.pollMs = pollMs; this.now = now; this.retryDelays = retryDelays;
@@ -292,59 +509,127 @@ export class SchwabSource {
     this.quote = new Map(); this.timers = []; this.retryTimer = null; this.attempt = 0; this.store = store;
     this.minutePollMs = minutePollMs; this.lastMinute = new Map(); // symbol → start (ms) of the newest minute bar emitted while polling
     this.fop = new Map(); // futures option key → Set of record listeners (LEVELONE_FUTURES_OPTIONS; streamer only)
+    this.opt = new Map(); // option key → Set of record listeners (LEVELONE_OPTIONS; streamer only)
+    this.log = log; this.chartLayout = CHART_EQUITY_LAYOUTS[chartEquityLayout] ? chartEquityLayout : 'docs'; this.layoutCheck = { state: 'waiting', frames: 0 };
+    this.calendar = new MarketCalendar(this.api, { now });
+    this.bookVenue = new Map(); // symbol → the BOOK service that delivers it
+    this.facts = { login: null, level2: null, mktData: null, delayed: {}, quotes: {}, chartLayout: { reads: this.chartLayout, matched: null }, notice: null, symbolLimit: null, hours: null, at: null };
+    this.factsDelayMs = factsDelayMs; this.factsTimer = null;
+  }
+  /** Settings (settings.schwab): chartEquityLayout 'docs' (default) or 'legacy'. */
+  configure(settings = {}) {
+    if (CHART_EQUITY_LAYOUTS[settings?.chartEquityLayout]) { this.chartLayout = settings.chartEquityLayout; this.facts.chartLayout.reads = this.chartLayout; this.noteFacts(); }
   }
   /** True while the streamer is logged in (futures options are streamed only; there is no futures-option chain request). */
   streaming() { return Boolean(this.stream?.open); }
+  /** Level-2 entitlement from userPreference offers: true, false, or null (not known yet). */
+  level2() { return this.facts.level2; }
   /**
    * Stream LEVELONE_FUTURES_OPTIONS for `keys` ('./' + code + month + YY + C/P + strike); `onRecord(fields, ts)`
    * gets each record's named fields (futuresOptionFields). Returns release(keys = all of them). Subscriptions
    * are kept and re-sent when the streamer reconnects.
    */
-  watchFuturesOptions(keys, onRecord) {
+  watchFuturesOptions(keys, onRecord) { return this.watchKeys(this.fop, 'LEVELONE_FUTURES_OPTIONS', FUTURES_OPTION_FIELDS, keys, onRecord); }
+  /** Stream LEVELONE_OPTIONS for Schwab option symbols (OPTION_SYMBOL); same contract as watchFuturesOptions (records: optionFields). */
+  watchOptions(keys, onRecord) { return this.watchKeys(this.opt, 'LEVELONE_OPTIONS', OPTION_FIELDS, keys.filter(k => OPTION_SYMBOL.test(k)), onRecord); }
+  watchKeys(map, service, fields, keys, onRecord) {
     const added = [];
-    for (const k of keys) { let set = this.fop.get(k); if (!set) { this.fop.set(k, set = new Set()); added.push(k); } set.add(onRecord); }
-    if (this.stream) this.stream.subscribeMany('LEVELONE_FUTURES_OPTIONS', added, FUTURES_OPTION_FIELDS);
+    for (const k of keys) { let set = map.get(k); if (!set) { map.set(k, set = new Set()); added.push(k); } set.add(onRecord); }
+    if (this.stream) this.stream.subscribeMany(service, added, fields);
     return (subset = keys) => {
       const gone = [];
-      for (const k of subset) { const set = this.fop.get(k); if (!set) continue; set.delete(onRecord); if (!set.size) { this.fop.delete(k); gone.push(k); } }
-      if (this.stream) this.stream.unsubscribeMany('LEVELONE_FUTURES_OPTIONS', gone);
+      for (const k of subset) { const set = map.get(k); if (!set) continue; set.delete(onRecord); if (!set.size) { map.delete(k); gone.push(k); } }
+      if (this.stream) this.stream.unsubscribeMany(service, gone);
     };
   }
   onLine(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   emit(line) { for (const fn of this.listeners) fn(line); }
   async ready() { return this.store.available(); }
   status(state, reason, detail = null) { this.mode = state; this.emit(['S', state, reason, detail]); }
+  /** Facts changed: one 'SCAP' line shortly after (several changes in one burst → one line). */
+  noteFacts() {
+    if (this.factsTimer) return;
+    this.factsTimer = setTimeout(() => { this.factsTimer = null; this.emitFacts(); }, this.factsDelayMs);
+  }
+  emitFacts() { this.facts.at = this.now(); this.emit(['SCAP', structuredClone(this.facts)]); }
   async start() {
     if (this.wanted) return; this.wanted = true;
     this.status('connecting', 'schwab-login', null);
     const state = await this.auth.load();
     if (state === 'login-needed') { this.wanted = false; this.status('stopped', 'login-needed', 'Schwab login needed — run TradeDesk.cmd schwab-login'); return; }
     try { await this.auth.accessToken(); }
-    catch (e) { this.wanted = false; this.status('stopped', e.message === 'login-needed' ? 'login-needed' : 'token-renewal-failed', e.message === 'login-needed' ? 'Schwab login expired — run TradeDesk.cmd schwab-login' : String(e.message)); return; }
+    catch (e) { this.wanted = false; this.status('stopped', e.message === 'login-needed' ? 'login-needed' : 'token-renewal-failed', e.message === 'login-needed' ? LOGIN_EXPIRED : String(e.message)); return; }
     // Keep the access token renewed ahead of expiry (Schwab: 30 minutes).
-    this.timers.push(setInterval(() => { void this.auth.accessToken().catch(e => { if (e.message === 'login-needed') { this.status('stopped', 'login-needed', 'Schwab login expired — run TradeDesk.cmd schwab-login'); void this.stop(true); } }); }, 60e3));
+    this.timers.push(setInterval(() => { void this.auth.accessToken().catch(e => { if (e.message === 'login-needed') { this.status('stopped', 'login-needed', LOGIN_EXPIRED); void this.stop(true); } }); }, 60e3));
     this.timers.push(setInterval(() => { if (this.wanted && !this.stream?.open) void this.poll(); }, this.pollMs));
     // Without the streamer, minute bars (volume per minute) come from price history once a minute.
     this.timers.push(setInterval(() => { if (this.wanted && !this.stream?.open) void this.pollMinutes(); }, this.minutePollMs));
+    // Market hours (today's, cached per day) and the open/closed phase, refreshed each minute.
+    this.timers.push(setInterval(() => { if (this.wanted) void this.refreshHours(); }, 60e3));
+    void this.refreshHours();
     await this.openStream();
+  }
+  /** Today's market hours from Schwab (F18.01/F18.02) and each product's phase now; the configured table when unavailable. */
+  async refreshHours() {
+    const now = this.now(), day = await this.calendar.day(nyDate(now)).catch(() => null);
+    const products = {};
+    for (const [market, list] of Object.entries(day?.hours || {})) for (const [product, d] of Object.entries(list)) products[market + ':' + product] = { name: d.name, isOpen: d.isOpen, phase: hoursPhase(d, now), sessions: d.sessions };
+    const next = day ? { date: day.date, source: 'schwab', fetchedAt: day.fetchedAt, products } : { date: nyDate(now), source: 'configured', reason: this.calendar.error() ? 'Schwab market hours unavailable: ' + this.calendar.error() : 'Schwab market hours not fetched', products: {} };
+    if (JSON.stringify(next) !== JSON.stringify(this.facts.hours)) { this.facts.hours = next; this.noteFacts(); }
+    return next;
   }
   async openStream() {
     if (!this.wanted || !this.WebSocketImpl) { this.status('connected', 'login-complete', 'schwab-rest-polling'); return; }
-    const stream = new SchwabStream({ api: this.api, auth: this.auth, WebSocketImpl: this.WebSocketImpl, onData: (s, ts, c) => this.data(s, ts, c), onClose: () => this.streamClosed() });
+    const stream = new SchwabStream({ api: this.api, auth: this.auth, WebSocketImpl: this.WebSocketImpl, onData: (s, ts, c) => this.data(s, ts, c), onClose: () => this.streamClosed(stream), onNotice: n => this.notice(n) });
     for (const sym of this.subs) { stream.subscribe('LEVELONE_EQUITIES', sym, EQUITY_QUOTE_FIELDS); stream.subscribe('CHART_EQUITY', sym, EQUITY_CHART_FIELDS); }
     stream.subscribeMany('LEVELONE_FUTURES_OPTIONS', [...this.fop.keys()], FUTURES_OPTION_FIELDS);
+    stream.subscribeMany('LEVELONE_OPTIONS', [...this.opt.keys()], OPTION_FIELDS);
     try {
       await stream.connect();
+      this.entitlement(stream);
       if (!this.wanted) { stream.close(); return; }
-      this.stream = stream; this.attempt = 0; this.status('connected', 'login-complete', 'schwab-stream');
+      this.stream = stream; this.attempt = 0;
+      if (this.facts.level2) for (const sym of this.subs) this.subscribeBooks(sym); // level 2 only when entitled
+      this.status('connected', 'login-complete', 'schwab-stream');
     } catch (e) {
-      stream.close();
+      stream.close(); this.entitlement(stream);
       if (e.message === 'streamer-login-denied') { try { await this.auth.renew(); } catch { /* reported by the renewal timer */ } }
-      this.status('connected', 'login-complete', 'schwab-rest-polling (' + e.message + ')');
+      if (e.message === 'streamer-taken-over') { this.takenOver(); return; }
+      this.status('connected', 'login-complete', 'schwab-rest-polling (' + (e.message === 'streamer-stopped' ? STREAMER_CODES[30] : e.message) + ')');
       this.scheduleRetry();
     }
   }
-  streamClosed() { this.stream = null; if (this.wanted) { this.status('connected', 'login-complete', 'schwab-rest-polling (stream closed)'); this.scheduleRetry(); } }
+  /** Entitlement facts from the streamer bootstrap: userPreference offers and the LOGIN status (PN/NP/PP). */
+  entitlement(stream) {
+    if (stream.pref) Object.assign(this.facts, entitlementFacts(stream.pref));
+    if (stream.login) this.facts.login = { ...stream.login, text: stream.login.status ? LOGIN_STATUS_TEXT[stream.login.status] : 'not stated (no entitlement: NFL/delayed quotes)' };
+    this.noteFacts();
+  }
+  /** Streamer notices: 12 (connection taken over), 19 (symbol limit), 30 (streaming stopped). */
+  notice(n) {
+    const text = STREAMER_CODES[n.code] || 'Schwab streamer code ' + n.code;
+    if (n.code === 19) {
+      this.facts.symbolLimit = { service: n.service ?? null, keys: (n.keys || []).slice(0, 50), count: (n.keys || []).length, at: this.now(), message: n.message || '' };
+      this.log('[desk] schwab ' + text + ' — ' + (n.service || 'service unknown') + ': ' + (n.keys || []).slice(0, 10).join(',') + ((n.keys || []).length > 10 ? ' …' : '') + (n.message ? ' (' + n.message + ')' : ''));
+    } else {
+      this.facts.notice = { code: n.code, text, message: n.message || '', at: this.now() };
+      this.log('[desk] schwab streamer closed: ' + text + (n.message ? ' (' + n.message + ')' : ''));
+    }
+    this.noteFacts();
+  }
+  takenOver() {
+    this.facts.notice = { code: 12, text: STREAMER_CODES[12], message: '', at: this.now() }; this.noteFacts();
+    clearTimeout(this.retryTimer); // no automatic retry: a retry would close the other connection in turn
+    this.status('connected', 'login-complete', 'schwab-rest-polling (' + STREAMER_CODES[12] + ')');
+  }
+  streamClosed(stream) {
+    if (this.stream && this.stream !== stream) return;
+    this.stream = null;
+    if (!this.wanted) return;
+    if (stream?.closeCode === 12) { this.takenOver(); return; }
+    this.status('connected', 'login-complete', 'schwab-rest-polling (' + (stream?.closeCode === 30 ? STREAMER_CODES[30] : 'stream closed') + ')');
+    this.scheduleRetry();
+  }
   scheduleRetry() {
     clearTimeout(this.retryTimer); if (!this.wanted) return;
     const delay = this.retryDelays[Math.min(this.attempt++, this.retryDelays.length - 1)];
@@ -352,30 +637,67 @@ export class SchwabSource {
   }
   async stop(silent = false) {
     this.wanted = false; for (const t of this.timers) clearInterval(t); this.timers = []; clearTimeout(this.retryTimer);
+    clearTimeout(this.factsTimer); this.factsTimer = null;
     this.stream?.close(); this.stream = null;
     if (!silent) this.status('stopped', 'operator-stop', 'schwab');
   }
+  subscribeBooks(sym) { if (this.stream && this.facts.level2 === true) for (const s of BOOK_SERVICES) this.stream.subscribe(s, sym, BOOK_FIELDS); }
   /** Streamer data blocks → desk lines. Fields arrive only when they change. */
   data(service, ts, content) {
-    if (service === 'LEVELONE_FUTURES_OPTIONS') {
-      for (const r of content) { const f = futuresOptionFields(r), set = this.fop.get(f.key); if (set) for (const fn of set) fn(f, ts); }
+    if (service === 'LEVELONE_FUTURES_OPTIONS' || service === 'LEVELONE_OPTIONS') {
+      const [map, parse] = service === 'LEVELONE_OPTIONS' ? [this.opt, optionFields] : [this.fop, futuresOptionFields];
+      for (const r of content) { const f = parse(r), set = map.get(f.key); if (set) for (const fn of set) fn(f, ts); }
       return;
     }
     for (const r of content) {
       const sym = String(r.key || '').toUpperCase(); if (!sym || !this.subs.has(sym)) continue;
-      if (service === 'LEVELONE_EQUITIES') this.level1(sym, { bid: r['1'], ask: r['2'], last: r['3'], bidSize: r['4'], askSize: r['5'], volume: r['8'], quoteTime: r['34'], tradeTime: r['35'] }, ts);
-      else if (service === 'CHART_EQUITY' && Number.isFinite(r['7'])) this.emit(['MB', 'US:' + sym, r['7'] * 1000, r['2'], r['3'], r['4'], r['5'], r['6'] ?? 0]);
+      if (service === 'LEVELONE_EQUITIES') this.level1(sym, equityFields(r), ts);
+      else if (service === 'CHART_EQUITY') this.chartBar(sym, r, ts);
+      else if (BOOK_SERVICES.includes(service)) this.book(service, sym, r, ts);
     }
+  }
+  /** CHART_EQUITY → 'MB' under the configured layout; the first live frames are checked against both layouts (logged once). */
+  chartBar(sym, r, ts) {
+    if (this.layoutCheck.state === 'waiting' && this.layoutCheck.frames++ < 200) {
+      const m = chartLayoutsMatching(r, ts);
+      if (m.length === 1 || this.layoutCheck.frames === 200) {
+        const matched = m.length === 1 ? m[0] : null, minute = chartEquityBar(r, 'docs')?.time;
+        this.layoutCheck = { state: 'done', matched };
+        this.facts.chartLayout = { reads: this.chartLayout, matched, symbol: sym, at: this.now() }; this.noteFacts();
+        this.log('[desk] schwab CHART_EQUITY layout check: first live frame (' + sym + (minute ? ' ' + new Date(minute).toISOString().slice(0, 16) + 'Z' : '') + ') matches '
+          + (matched ? '"' + matched + '" (' + CHART_EQUITY_LAYOUTS[matched].label + ')' : 'neither layout in 200 frames') + '; the desk reads "' + this.chartLayout + '"'
+          + (matched && matched !== this.chartLayout ? ' — MISMATCH: set settings.schwab.chartEquityLayout to "' + matched + '"' : ''));
+      }
+    }
+    const b = chartEquityBar(r, this.chartLayout);
+    if (b) this.emit(['MB', 'US:' + sym, b.time * 1000, b.open, b.high, b.low, b.close, b.volume ?? 0]);
+  }
+  /** BOOK snapshot → 'QI' (a throttled aggregated snapshot, replacing the previous one). The first venue to deliver a symbol is kept. */
+  book(service, sym, r, ts) {
+    const snap = bookSnapshot(r), venue = this.bookVenue.get(sym);
+    if (venue && venue !== service) return;
+    if (!venue) { if (!snap.bids.length && !snap.asks.length) return; this.bookVenue.set(sym, service); }
+    this.emit(['QI', 'US:' + sym, 0, (snap.time || ts) * 1000, snap.bids.map(([p, s, n]) => [p, s, n, 0]), snap.asks.map(([p, s, n]) => [p, s, n, 0])]);
   }
   level1(sym, q, ts) {
     const key = 'US:' + sym, prev = this.quote.get(sym) || {}, cur = { ...prev };
-    for (const [k, v] of Object.entries(q)) if (v != null && Number.isFinite(Number(v))) cur[k] = Number(v);
+    for (const [k, v] of Object.entries(q)) if (k !== 'delayed' && k !== 'status' && v != null && Number.isFinite(Number(v))) cur[k] = Number(v);
     this.quote.set(sym, cur);
     const t = (cur.quoteTime || ts) * 1000;
     if (cur.bid !== prev.bid || cur.bidSize !== prev.bidSize) this.emit(['BB', key, 'B', cur.bid > 0 ? cur.bid : null, cur.bidSize ?? 0, 0, 0, t, 'U']);
     if (cur.ask !== prev.ask || cur.askSize !== prev.askSize) this.emit(['BB', key, 'A', cur.ask > 0 ? cur.ask : null, cur.askSize ?? 0, 0, 0, t, 'U']);
     if (cur.last > 0 && (cur.last !== prev.last || cur.tradeTime !== prev.tradeTime)) this.emit(['LP', key, cur.last, (cur.tradeTime || ts) * 1000]);
     if (cur.volume != null && cur.volume !== prev.volume) this.emit(['TV', key, cur.volume, t, 'U']);
+    // Regular-session high/low/open (0 = none yet) and the previous close (Schwab field 12) as the prior settle.
+    for (const [f, line] of [['high', 'HI'], ['low', 'LO'], ['open', 'OP']]) if (cur[f] > 0 && cur[f] !== prev[f]) this.emit([line, key, cur[f], t, 'U']);
+    if (cur.close > 0 && cur.close !== prev.close) this.emit(['SP', key, cur.close, 'previous-close', '', t, 'U']);
+    // Per-symbol facts: real time (SIP) or delayed/NFL, security status, mark, net change, last size.
+    const f = this.facts.quotes[sym] || {}, next = { ...f };
+    if (typeof q.status === 'string') next.status = q.status;
+    for (const k of ['mark', 'netChange', 'lastSize']) if (cur[k] != null) next[k] = cur[k];
+    const delayedChanged = typeof q.delayed === 'boolean' && this.facts.delayed[sym] !== q.delayed;
+    if (delayedChanged) this.facts.delayed[sym] = q.delayed;
+    if (delayedChanged || next.status !== f.status) { this.facts.quotes[sym] = next; this.noteFacts(); } else this.facts.quotes[sym] = next; // mark/net change ride along with the next fact change
   }
   async poll() {
     if (!this.subs.size || this.polling) return; this.polling = true;
@@ -383,9 +705,12 @@ export class SchwabSource {
       const res = await this.api.quotes([...this.subs]);
       for (const [sym, row] of Object.entries(res || {})) {
         const q = row?.quote; if (!q) continue;
-        this.level1(sym.toUpperCase(), { bid: q.bidPrice, ask: q.askPrice, last: q.lastPrice, bidSize: q.bidSize, askSize: q.askSize, volume: q.totalVolume, quoteTime: q.quoteTime, tradeTime: q.tradeTime }, Date.now());
+        const status = typeof q.securityStatus === 'string' ? q.securityStatus : undefined;
+        // REST quotes carry `realtime` (true = real time); the stream's `delayed` flag is its opposite.
+        this.level1(sym.toUpperCase(), { bid: q.bidPrice, ask: q.askPrice, last: q.lastPrice, bidSize: q.bidSize, askSize: q.askSize, volume: q.totalVolume, quoteTime: q.quoteTime, tradeTime: q.tradeTime,
+          high: q.highPrice, low: q.lowPrice, open: q.openPrice, close: q.closePrice, mark: q.mark, netChange: q.netChange, lastSize: q.lastSize, status, delayed: typeof row.realtime === 'boolean' ? !row.realtime : undefined }, Date.now());
       }
-    } catch (e) { if (e.message === 'login-needed') { this.status('stopped', 'login-needed', 'Schwab login expired — run TradeDesk.cmd schwab-login'); void this.stop(true); } }
+    } catch (e) { if (e.message === 'login-needed') { this.status('stopped', 'login-needed', LOGIN_EXPIRED); void this.stop(true); } }
     finally { this.polling = false; }
   }
   /**
@@ -405,11 +730,21 @@ export class SchwabSource {
           this.emit(['MB', 'US:' + sym, k.datetime * 1000, k.open, k.high, k.low, k.close, k.volume ?? 0]);
           this.lastMinute.set(sym, Math.max(this.lastMinute.get(sym) ?? 0, k.datetime));
         }
+        this.previousClose('US:' + sym, r);
       }
-    } catch (e) { if (e.message === 'login-needed') { this.status('stopped', 'login-needed', 'Schwab login expired — run TradeDesk.cmd schwab-login'); void this.stop(true); } }
+    } catch (e) { if (e.message === 'login-needed') { this.status('stopped', 'login-needed', LOGIN_EXPIRED); void this.stop(true); } }
     finally { this.pollingMinutes = false; }
   }
+  /** pricehistory with needPreviousClose → 'SP' previous close (dated) for the previous-close change. */
+  previousClose(key, r) {
+    const pc = finite(r?.previousClose), at = finite(r?.previousCloseDate);
+    if (pc > 0) this.emit(['SP', key, pc, 'previous-close', at ? nyDate(at) : '', (at || this.now()) * 1000, 'H']);
+  }
   refRow(sym, description = '') { return ['US', sym, description || sym, sym, 'Stock', '', '', 'USD', 1, '', '', null, 'false', 'US', sym, 1, 1, '', '', null, null, null]; }
+  /** Expirations for an optionable symbol (GET /expirationchain), normalised. */
+  async expirations(symbol) { return normaliseExpirationChain(await this.api.expirationChain(symbol)); }
+  /** Top 10 movers (F17.05 discovery). */
+  async movers(index = '$SPX', opts = {}) { return { index, sort: opts.sort || 'VOLUME', frequency: opts.frequency ?? 0, at: this.now(), rows: normaliseMovers(await this.api.movers(index, opts)) }; }
   /** Source command interface (same objects the Rithmic bridge accepts). */
   send(c) {
     const ack = (ok, error = '') => this.emit(['ACK', c.id || 0, c.op, ok, error]);
@@ -418,14 +753,15 @@ export class SchwabSource {
       case 'sub':
         if (c.ex !== 'US' || !SYMBOL.test(sym)) { ack(false, 'equities and ETFs only (exchange US)'); return true; }
         this.subs.add(sym);
-        if (this.stream) { this.stream.subscribe('LEVELONE_EQUITIES', sym, EQUITY_QUOTE_FIELDS); this.stream.subscribe('CHART_EQUITY', sym, EQUITY_CHART_FIELDS); }
+        if (this.stream) { this.stream.subscribe('LEVELONE_EQUITIES', sym, EQUITY_QUOTE_FIELDS); this.stream.subscribe('CHART_EQUITY', sym, EQUITY_CHART_FIELDS); this.subscribeBooks(sym); }
         ack(true); this.emit(['REF', c.id || 0, 0, this.refRow(sym)]);
         void this.poll(); // first quote immediately
         if (!this.stream) void this.pollMinutes(); // and today's minute bars when not streaming
         return true;
       case 'unsub':
-        this.subs.delete(sym); this.quote.delete(sym); this.lastMinute.delete(sym);
-        if (this.stream) { this.stream.unsubscribe('LEVELONE_EQUITIES', sym); this.stream.unsubscribe('CHART_EQUITY', sym); }
+        this.subs.delete(sym); this.quote.delete(sym); this.lastMinute.delete(sym); this.bookVenue.delete(sym);
+        if (sym in this.facts.delayed || sym in this.facts.quotes) { delete this.facts.delayed[sym]; delete this.facts.quotes[sym]; this.noteFacts(); }
+        if (this.stream) { this.stream.unsubscribe('LEVELONE_EQUITIES', sym); this.stream.unsubscribe('CHART_EQUITY', sym); for (const s of BOOK_SERVICES) this.stream.unsubscribe(s, sym); }
         ack(true); return true;
       case 'trades': ack(true); this.emit(['HTE', c.id, key, 0]); return true; // Schwab has no tick history
       case 'bars': ack(true); void this.bars(c, key, sym); return true;
@@ -447,6 +783,7 @@ export class SchwabSource {
       const step = daily ? 86400e6 : 60e6;
       for (const k of r?.candles || []) this.emit(['BAR', c.id, key, daily ? 'daily' : 'minute', k.datetime * 1000, k.datetime * 1000 + step, k.open, k.high, k.low, k.close, k.volume ?? 0, 0, -1, -1, null, null, '', null]);
       this.emit(['BARE', c.id, key, 0]);
+      if (this.subs.has(sym)) this.previousClose(key, r);
     } catch { this.emit(['BARE', c.id, key, 7]); }
   }
 }

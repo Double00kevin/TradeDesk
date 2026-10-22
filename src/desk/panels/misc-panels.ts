@@ -1,5 +1,6 @@
 // Watchlist, session statistics and connection/recorder panels (the replay panel is in replay-panel.ts).
 
+import { marketStateOf, stateText } from '../market-state';
 import { h, icon, toast, dialog, form } from '../ui';
 import { theme } from '../theme';
 import { formatTick, formatVolume, parseFutureSymbol } from '../../core/instrument.mjs';
@@ -88,6 +89,7 @@ export function createStatsPanel(ctx: DeskContext, state: any, doc: Document, ti
       ['VWAP', ss.volume ? formatTick(inst, Math.round(ss.pv / ss.volume)) : '—'], ['POC', f(prof.poc)], ['Value area', prof.vah != null ? f(prof.val) + ' – ' + f(prof.vah) : '—'],
       ['Spread', s.bbo.bid != null && s.bbo.ask != null && s.bbo.ask >= s.bbo.bid ? (s.bbo.ask - s.bbo.bid) + ' tick(s) · ' + f(s.bbo.bid) + ' × ' + f(s.bbo.ask) : '— (bid or ask missing)'],
       ['Open interest', s.stats.openInterest != null ? formatVolume(s.stats.openInterest) : '—'], ['Market mode', s.stats.marketMode || '—'],
+      ...((st => st ? [['Market state', stateText(st)] as [string, string], ['Trade date', st.tradeDate + (st.day.name ? ' · ' + st.day.name : '') + (st.day.earlyClose ? ' · early close ' + st.day.earlyClose : '') + (st.day.covered === 'after' ? ' · beyond the calendar end' : '')] as [string, string]] : [])(marketStateOf(s))),
       ['Book', bookStateText(s.bookState, s.bookRefused).replace(/^book /, '') + (s.mboState === 'ready' ? ' · MBO ready' : s.mboState !== 'empty' ? ' · MBO ' + s.mboState : '')], ['History', s.history + (s.historyAmbiguous ? ' · ' + s.historyAmbiguous + ' back-fill group(s) ambiguous' : '') + (s.historySideConflicts ? ' · ' + s.historySideConflicts + ' contract(s) with conflicting aggressor side' : '')],
       ...(s.replayAt || s.subscription.state === 'none' ? [] : [['Subscription', s.subscription.state + (s.subscription.reason ? ' (' + s.subscription.reason + ')' : '')] as [string, string]]),
       ['Trade corrections', correctionText(s.corrections)],
