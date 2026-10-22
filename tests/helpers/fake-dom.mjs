@@ -31,6 +31,7 @@ export class FakeElement {
   replaceChildren(...nodes) { for (const c of this.children) c.parentNode = null; this.children = []; this._text = ''; this.append(...nodes); }
   removeChild(n) { this.children = this.children.filter(c => c !== n); n.parentNode = null; }
   remove() { this.parentNode?.removeChild(this); }
+  after(...nodes) { const p = this.parentNode; if (!p) return; const at = p.children.indexOf(this) + 1, list = nodes.filter(n => n != null).map(n => typeof n === 'string' ? this.ownerDocument.createTextNode(n) : n); for (const n of list) { n.parentNode?.removeChild?.(n); n.parentNode = p; } p.children.splice(at, 0, ...list); }
   addEventListener(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, []); this.listeners.get(type).push(fn); }
   removeEventListener(type, fn) { this.listeners.set(type, (this.listeners.get(type) || []).filter(f => f !== fn)); }
   dispatchEvent(ev) { for (const fn of this.listeners.get(ev.type) || []) fn(ev); return true; }

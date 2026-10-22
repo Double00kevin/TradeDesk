@@ -2,7 +2,7 @@
 
 **Written October 21, 2026 (Claude, Kevin's direction of October 21). These are TradeDesk's own definitions, written from public descriptions. No vendor formula, parameter set or equivalence is claimed; a familiar name is a comparison reference only. Kevin may change any of them.** Definition set version: `TD_DEFS 1`. A batch that implements a definition gives the study its own version constant, as the [study library](STUDIES.md) does; a change to a calculation here bumps it.
 
-Scope: every PROJECT step-11 row (F08.06/E08, F08.07/E09/E10/E11, F13.03/E15, F13.04/E16, E04, E19, E20, F14.04/E29, E28), the 14 BLOCKED register names, the delegated open decisions and the resource budgets for final acceptance. Contents: [conventions](#conventions) · [flow studies (11a)](#flow) · [context and chart studies (11b)](#context) · [options studies (11c)](#options) · [register names](#register) · [open-decision defaults](#defaults) · [resource budgets](#budgets) · [build map](#build-map).
+Scope: every PROJECT step-11 row (F08.06/E08, F08.07/E09/E10/E11, F13.03/E15, F13.04/E16, E04, E19, E20, F14.04/E29, E28), the 14 BLOCKED register names, the delegated open decisions and the resource budgets for final acceptance. Contents: [conventions](#conventions) · [flow studies (11a)](#flow) · [context and chart studies (11b)](#context) · [options studies (11c)](#options) · [register names](#register) · [open-decision defaults](#defaults) · [resource budgets](#budgets) · [tape and DOM residuals](#tape-dom-residuals) · [build map](#build-map).
 
 <a id="conventions"></a>
 ## Conventions (apply to every definition below)
@@ -375,6 +375,62 @@ Workload: 12 instruments, 6 charts, 3 child windows (D06), live Rithmic with rec
 
 A budget miss is a defect for the final acceptance wave, not a reason to change the budget without Kevin.
 
+<a id="tape-dom-residuals"></a>
+## Tape and DOM residuals — batch `feat/residuals-tape-dom2` (October 22)
+
+Additive, written before the code (Kevin delegated own definitions to Claude on October 21). Conventions C1–C10 apply. Versions: `TAPEFLOW_VERSION 2` (grouping), `DOM_STUDIES_VERSION 1` (`src/core/domstudies.mjs`).
+
+<a id="td-order-grouping"></a>
+### R1 — Order grouping with aggressor order ids (F10.01, F10.05, Big Trades, bubbles)
+- **Rule.** An aggressive order = consecutive prints (tape order; cancelled prints skipped, they never split an order) with a **known** aggressor side and the same key: the **aggressor order id** when the print carries one (the browser keeps them for the newest 50,000 prints per market), else the **same source time and side** (the [F10.05](#f10-05) fallback). An id key and a time key never match: an id-less print joins only id-less prints of its time and side, never an id-linked order (partial ids are kept apart, not guessed). The same id on another side is another order. A print without a side is never an order. Each order says which rule made it (`id` / `time`); Time & Sales, the DOM Big Trades footer and the bubbles' status count them.
+- **Consecutive only.** The same id resumed after another order's print is a second order (CME sends one order's fills together).
+- **Corrections, resets.** Ids are per print index, so a correction (resnapshot) regroups from the corrected tape; a print whose ids were dropped (older than the prints kept) falls back to time + side.
+- **Validation.** Prints at one exchange time T, buy: 5 (id A), 3 (A), 4 (B), 2 (no id), 1 (no id); sell 6 (C) at T + 1 ms, sell 2 (C) at T + 2 ms; no side 9 (D) at T + 2 ms. Orders: A 8 (id), B 4 (id), 3 (time), C 8 (id), D a print. Without ids: 15, 6, 2 and the print. Speed in orders at T + 2 ms: 4 (3 without ids). Pass = exact.
+
+<a id="td-execution-structure"></a>
+### R2 — TD execution structure (the F10.05 classification)
+- **Classes per aggressive order:** *single* (one print), *block* (several prints at one price), *sweep* (prints at ≥ 2 prices); with levels traded, the number of distinct **passive order ids** filled (shown only when every print has one; else "passive ids on n of m prints") and the largest quantity filled from one passive order. Shown in the Time & Sales detail line with the grouping rule.
+- These are TradeDesk's structural classes. They are **not** F10.04's four order-linked classes (licensed-data appendix) and say nothing about participants.
+- **Validation.** R1's A: block, 1 level, 2 passive orders, largest 5. C: sweep, 2 levels, 2 passive orders, largest 6. The fallback order: block, passive ids not supplied. Pass = exact.
+
+<a id="td-dom-variants"></a>
+### R3–R5 — DOM variants of POC Dynamic, Session Imbalance and Volume Swing (DOM adaptation of the chart definitions)
+- **POC Dynamic (DOM)** — column `POC`. The chart's [Dynamic POC](STUDIES.md#dynamic-poc) rule (core `finishProfile`: most volume, ties → lower price; value area grown by pairs, default 70 %) on the DOM's own profile: the tape's prints from the DOM session start (or its RTH segment, setting), cancelled ones out, no-side ones in. *Adaptation:* the ladder marks `POC`, `VAH`, `VAL` (developing, provisional) and up to three earlier POCs `p1`–`p3` from the **path**: at the end of each data-clock minute, the POC of every print placed before it, kept when it differs from the previous entry (final once the clock passes the minute end). Validation: 14:00 only 20000 (700) → POC 20000; by 14:02 rows 700 / 1,457 / 620 / 510 → POC 20001, VAH 20003, VAL 20001 (2,587 ≥ 70 % of 3,287), path 14:01:00 → 20000, 14:02:00 → 20001.
+- **Session Imbalance (DOM)** — column `S.Imb`. [Session Imbalance](#session-imbalance) (ratio 3, minimum 50, stacked 3, zero opposite skipped) on the DOM session's per-price traded rows: `B` / `S` per row, stacked runs shaded, ratio and no-side contracts in the footer. *Adaptation:* rows come from the tape (no bars); no-side contracts are never compared and are counted apart. Validation: the definition's rows → B at 5001–5003 (stacked), ratio 0.567.
+- **Volume Swing (DOM)** — column `V.Swing`. [Volume Swing](#volume-swing) on the DOM's own time bars (default 60 s, setting) of the session, Zig Zag reversal in ticks (default 20, setting). *Adaptation:* the last four legs are written at the price of the swing that ends them, `H` / `L` + leg volume (confirmed), and the developing leg at its extreme so far in lower case with `…` (provisional). Validation: the E04 example (reversal 4) → `L 800` at the b3 low, `h 2…` at the b4 high.
+
+<a id="td-dom-ice-stop"></a>
+### R6 — DOM Cumulative Iceberg / Stop strip (E19)
+- The [E19 ledger](#td-cumulative-ice-stop) (each signal counted once, increments at the time they became known, corrections rebooked negative and marked) on the DOM's time buckets (default 60 s, last 60 points) from the session start to the data clock; increments known after the data clock are left out. Iceberg line unavailable (stated) without MBO. Label: "inferred, not exchange-confirmed". Validation: the E19 example → iceberg 40, 20, 35; stop −120; one revised bucket.
+
+<a id="td-dom-cvd-filter"></a>
+### R7 — DOM CVD size filters
+- Settings: unit *each print* or *each aggressive order* (R1 grouping; an order counts in the bucket of its first print), minimum and maximum size (0 = no bound). An order whose total is outside the band counts for nothing; prints without a side count in "(?n)" only (unit order: as a trade of its own). The strip label names the filter. Validation: buy 5 (A), buy 3 (A), sell 12 (B), buy 2 (C), no side 7, minimum 4 → prints −7, orders −4; maximum 10 per print → +10; unknown 7 each time.
+
+<a id="td-book-speed-coverage"></a>
+### R8 — Book Speed coverage
+- Coverage of the strip's window: 250 ms columns present with a book-update count ÷ window ÷ 250 ms, gaps (breaks of > 2 columns) and, when the data begins inside the window, from when. Validation: 10 s window, 16 + 4 counted columns of 40, one gap, data from 92.0 s → "coverage 50% of 10 s, 1 gap".
+
+<a id="td-dom-spread-smoothing"></a>
+### R9 — DOM Spread strip smoothing
+- None / EMA (α = 2 ÷ (n + 1), seeded with the first value) / SMA (last n values since the restart, none until n exist) over the 250 ms spread samples; a one-sided sample is empty and does not advance; a break of > 2 columns is a gap after which the smoothing restarts (the chart pane's rule, `smoothSeries`). Current, min, max and mean stay the raw samples'. Validation: 1, 1, 3, one-sided, 5, gap, 3, 1 with EMA 3 → 1, 1, 2, —, 3.5, gap, 3, 2.
+
+<a id="td-treasury-change"></a>
+### R10 — Treasury change in 32nds (F11.05)
+- For instruments displayed in 32nds (ZT, ZF, ZN, ZB, UB), DOM change columns and the context line in price units use the instrument's own notation (`formatTick`): whole'32nds with a fraction of a 32nd. Ticks and percent are unchanged. Validation (ZN, 1/64): +3 ticks → +0'01.5; −40 → −0'20; +70 → +1'03.
+
+<a id="td-order-filter-incremental"></a>
+### R11 — Minimum-order filter without the once-a-second lag (F11.02)
+- The browser holds MBO level totals (size, count) but not individual orders. A visible level's orders are read (`level` request) when it has no read, **as soon as its MBO size or order count differs from the values when its last read was answered** (next frame, not the next second), and every 5 s regardless (a change keeping both size and count). A level whose read is stale shows the unfiltered MBO total, dim, until the new read answers — a stale filtered value is never shown. At most 80 levels per pass, one read per level in flight. Validation: bid 20003 = 5, 1, 4, ? (size 10, 4 orders), minimum 4 → 9 in 2 (+?1); an order of 6 joins (16, 5) → the next frame shows 16 (dim) and reads only 20003 → 15 in 3 (+?1).
+
+<a id="td-mbo-swing-pools"></a>
+### R12 — Stop Spotter in the MBO panel with swing-point pools
+- The [Stop Spotter](#stop-spotter) pools in the MBO panel add confirmed Swing Points (L 2 / R 2) from the bars of a chart in the panel's link group showing the same market (the first such chart): its bar type, bars rebuilt in the panel from the loaded tape. No such chart (or an unlinked panel) → no swing pools, stated. Validation: swing high 20020 (session high 20040), buy sweep 20019 → 20022 of 380 above a p95 of 10 → "swing high" with a linked 1-minute chart; nothing without one.
+
+<a id="td-panel-shortcuts"></a>
+### R13 — Keyboard shortcuts for the non-chart panels (F19.04)
+- DOM, Time & Sales, order book (MBO), gamma and journal each have an action list with default keys ([SHORTCUTS](SHORTCUTS.md)); a key works only while focus is inside that panel (click it) and not in a text field, list or check box. Keys are customisable per panel (the shortcut list, `?`, → Change keys…): one key per action; a key another action of the panel uses is refused, naming it; Tab, Escape, Enter, Delete, Backspace, Ctrl+Z/Y, Ctrl+C/V/X/A and Ctrl+(Shift+)F6 are reserved. Key names are the chart's (`keyCombo`). No shortcut sends an order. Validation: DOM C recentres, R resets traded at the replay clock, ↑ scrolls and turns follow off, B cycles Auto → MBP → MBO; a key typed in a field does nothing; a saved set {Q: centre} makes Q centre and C do nothing.
+
 <a id="build-map"></a>
 ## Build map
 
@@ -383,6 +439,7 @@ A budget miss is a defect for the final acceptance wave, not a reason to change 
 | `feat/own-studies-step11a` (flow; after step 6 DOM/MBO) | F08.06/E08 TD Pace & Pressure · E10 TD Wall · F13.03/E15 TD Reload · F13.04/E16 TD Liquidity Scan · E19 cumulative iceberg/stop · E20 Liquidity Tracker and Regime (F12.04) · Speed of Tape, Speed of Tape (Instant) · Volume/Delta Sprint · Stop Spotter |
 | `feat/own-studies-step11b` (context/chart) | F08.07/E09 TD Effort · E11 TD Opening Range Projections · E04 swing-leg profile completion · Auction Gap Tracker · Confluence Identifier · Divergence Detector · FVG Identifier · Gap Detector · Session Imbalance · Shift Candle · Swing Point · Volume Swing · Imbalance Rejector · Inverse Cyber Cycle two-line (or `feat/studies-step5` if it is still open) |
 | `feat/own-studies-step11c` (options) | F14.04/E29 TD Hedging Profile · E28 TD GEX Heatmap and the chain-capture store |
+| `feat/residuals-tape-dom2` (tape/DOM residuals) | R1 order grouping with ids · R2 execution structure · R3–R5 DOM POC Dynamic / Session Imbalance / Volume Swing · R6 DOM E19 strip · R7 CVD filters · R8 Book Speed coverage · R9 Spread smoothing · R10 treasury 32nds · R11 incremental order filter · R12 MBO swing pools · R13 panel shortcuts |
 | Other batches (defaults above) | F08.04, F08.05 → `feat/studies-step5`; F10.05 → `feat/tape-step6a`; F11.06 → `feat/dom-step6b`; F15.04 → `feat/pattern-step7b`; F16.01/F16.03/F16.05 → `feat/journal-step9a`; F18.04 → `feat/sessions-step10b`; budgets → final acceptance wave |
 
 <a id="residuals-pattern2"></a>

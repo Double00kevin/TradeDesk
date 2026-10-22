@@ -15,6 +15,8 @@ import { Calendar } from '../src/core/calendar.mjs';
 const calendar7b = new Calendar(createRequire(import.meta.url)('../data/calendar/exchange-calendar.v1.json')); // step 7b session windows (the desk pages' calendar)
 import { STUDYLIB, computeStudy } from '../src/core/studylib.mjs';
 import { bigTradeBubbles, tapeRows, SpeedIndex, instantSpeed } from '../src/core/tapeflow.mjs';
+import { PocDynamic, sessionImbalanceRows, volumeSwingMarks, iceStopBuckets, CvdFlow, bookSpeedCoverage, spreadSmoothed } from '../src/core/domstudies.mjs';
+import { studyParams } from '../src/core/studylib.mjs';
 import { OWN_STUDIES, OWN_FLOW_STUDIES } from '../src/core/ownstudies.mjs';
 import { H13, HOUR, A, B, temp, recordLines, recordSimulated, allLines, deskFor, shutdown, digests, sameState } from './helpers/replay-fixtures.mjs';
 
@@ -115,7 +117,17 @@ function domOf(store) {
     changes: cx.prior ? [cx.prior.tick - 4, cx.prior.tick + 4].map(k => dom.changeFrom(k, cx.prior.tick, 'percent', store.inst.tickSize, 2)) : null,
     spread: dom.spreadInfo(store.bbo, store.inst.tickSize, { bid: cov.bestBid, ask: cov.bestAsk }), coverage: cov.text,
     deltaBars: dom.deltaBars(buckets, store.sessionStart, now, 60e6, 10), cvd: dom.cvdSeries(buckets, store.sessionStart, now, 60e6, 10),
-    speed: dom.bookSpeedSeries(store.fine, now / 1000, 120e3, 4, store.fineRes), spreadSeries: dom.spreadSeries(store.fine, now / 1000, 120e3) };
+    speed: dom.bookSpeedSeries(store.fine, now / 1000, 120e3, 4, store.fineRes), spreadSeries: dom.spreadSeries(store.fine, now / 1000, 120e3),
+    // Residuals batch (docs/handoff/2026-10-22-residuals-tape-dom2.md): POC Dynamic with its path, Session Imbalance, Volume Swing on
+    // 1-minute bars, the E19 strip, CVD of aggressive orders ≥ 2 (aggressor ids where present), Book Speed coverage and EMA spread.
+    residuals2: (() => {
+      const m1 = new BarBuilder({ kind: 'time', seconds: 60 }, store.sessionStart); m1.update(t);
+      const si = sessionImbalanceRows(dom.tradedRows(t, store.sessionStart).rows, studyParams('tdsessimb', { minVolume: 5 }));
+      return { poc: new PocDynamic().update(t, store.sessionStart, now, 'k'), sessImb: { ...si, buy: [...si.buy], sell: [...si.sell], stacked: [...si.stacked] },
+        vswing: volumeSwingMarks(m1.bars, studyParams('tdvolswing', { reversal: 4 })).legs, ice: iceStopBuckets([...store.signals.values()], store.sessionStart, now, 60e6, 10, store.mboState === 'ready'),
+        cvd: dom.cvdSeries(new CvdFlow().update(t, store.sessionStart, 60e6, { unit: 'order', min: 2 }, 'k'), store.sessionStart, now, 60e6, 10), coverage: bookSpeedCoverage(store.fine, now / 1000, 120e3, store.fineRes),
+        spread: spreadSmoothed(store.fine, now / 1000, 120e3, store.fineRes, { kind: 'ema', n: 4 }) };
+    })() };
 }
 /** Footprint cells under a size filter (per print and per aggressive order) with their disclosure, and imbalances with the non-default options. */
 function footprintOf(bars, store) {

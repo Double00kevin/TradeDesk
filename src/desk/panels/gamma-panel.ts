@@ -11,6 +11,7 @@ import { selectChain, optionProfile, activityLevels, unpackChain, optionAnalytic
 import { hedgingProfile, hedgingCaption, HEDGING_VERSION } from '../../core/hedging.mjs';
 import { heatScale, GEX_HEATMAP_VERSION } from '../../core/gex-heatmap.mjs';
 import { marketBinding, frameLoop } from './market-panel';
+import { attachShortcuts, cycleValue } from '../shortcuts';
 import type { DeskContext } from '../context';
 import type { MarketStore, GexResult, OptionChainReply } from '../store';
 import type { Panel } from './panel';
@@ -290,7 +291,10 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
       if (lastPx <= top && lastPx >= bottom && top > bottom) { const y = top0 + (top - lastPx) / (top - bottom) * (rows.length - 1) * rowH + rowH / 2; c.strokeStyle = t.lastPrice; c.setLineDash([3, 3]); c.beginPath(); c.moveTo(0, y); c.lineTo(width, y); c.stroke(); c.setLineDash([]); }
     }
   }
-  return { element: root, kind: 'gamma', state: () => ({ ...state, marketId: binding.id, link: binding.link, mode: mode.value, weight: weight.value, split: split.value, expiry: expiry.value, window: dteWindow.value, range: range.value, units: units.value, sign: sign.value, carry: carry.value, view: view.value }), dispose: () => { stop(); off(); release?.(); binding.dispose(); }, setMarket: binding.setMarket, retarget: binding.retarget };
+  // Keyboard shortcuts (F19.04, src/desk/shortcuts.ts; ? lists them): each one picks the next choice of a selector, as a click would.
+  const unshortcut = attachShortcuts('gamma', root, { view: () => cycleValue(view), weight: () => cycleValue(weight), split: () => cycleValue(split), expiry: () => cycleValue(expiry),
+    live: () => { if (asOf.value !== 'live') { asOf.value = 'live'; asOf.dispatchEvent(new Event('change')); } } }, doc);
+  return { element: root, kind: 'gamma', state: () => ({ ...state, marketId: binding.id, link: binding.link, mode: mode.value, weight: weight.value, split: split.value, expiry: expiry.value, window: dteWindow.value, range: range.value, units: units.value, sign: sign.value, carry: carry.value, view: view.value }), dispose: () => { stop(); off(); release?.(); binding.dispose(); unshortcut(); }, setMarket: binding.setMarket, retarget: binding.retarget };
 }
 type HeatTile = { strike: number; price: number | null; value: number };
 type HeatBucket = { start: number; end: number; final: boolean; capturedAt: number | null; tiles: HeatTile[]; spot: number | null; ratio: number | null; partial: boolean; error: string | null };

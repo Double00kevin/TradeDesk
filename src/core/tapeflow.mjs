@@ -6,21 +6,41 @@
 //    Its PLACEMENT time (tape.time[i]) is the previous print's time for a late print (its bar coordinate).
 //  - Grouping uses source time; windows, speeds and bar coordinates use placement time ("late prints count at
 //    their bar coordinate").
-//  - An aggressive order = consecutive prints with the same source time and the same KNOWN aggressor side. The
-//    browser's tape carries no aggressor order ids (stated limit, docs/TAPE.md#limits), so the id rule cannot apply.
-//    Prints without an aggressor side are never an aggressive order: each stays a print of its own.
+//  - An aggressive order (docs/DEFINITIONS.md#td-order-grouping, TAPEFLOW_VERSION 2) = consecutive prints with the same
+//    KNOWN aggressor side and the same aggressor order id where the print carries one (tape.meta, the newest 50,000 prints
+//    per market); a print without an id falls back to the same source time and side, joining only other id-less prints.
+//    Every group says which rule made it (grouping 'id' | 'time'). Prints without an aggressor side are never an aggressive
+//    order: each stays a print of its own.
 //  - Cancelled prints count for nothing (they are listed struck through only in raw view); corrected prints count at
 //    their corrected values.
 //  - "auto" thresholds come only from data before the bubble's minute (trailing window, same session), never later.
 
 import { FLAG } from './tape.mjs';
 
-export const TAPEFLOW_VERSION = 1;
+export const TAPEFLOW_VERSION = 2;
 const CXL = FLAG.CANCELLED;
 const MIN_US = 60e6;
 
 /** Source time of row i (a late print's own exchange time). */
 export const sourceTime = (tape, i) => tape.lateSource.get(i) ?? tape.time[i];
+
+/** A print's aggressor order id ('' when the feed supplied none, or the print is older than the source fields kept). */
+export const aggressorId = (tape, i) => (tape.meta && tape.meta.get(i)?.[0]) || '';
+/** A print's passive (resting) order id, or ''. */
+export const passiveId = (tape, i) => (tape.meta && tape.meta.get(i)?.[1]) || '';
+/**
+ * The aggressive-order key of print i (DEFINITIONS #td-order-grouping): 'i<id>:<side>' when it carries an aggressor order
+ * id, else 't<source µs>:<side>' (fallback); null for a print without an aggressor side (never an order). Consecutive
+ * prints with one key are one order; an id key and a time key never match, so a print without an id never joins an
+ * id-linked order (partial ids are kept apart, not guessed).
+ */
+export function orderKey(tape, i) {
+  const side = tape.side[i]; if (!side) return null;
+  const id = aggressorId(tape, i);
+  return id ? 'i' + id + ':' + side : 't' + sourceTime(tape, i) + ':' + side;
+}
+/** Which rule an order key used: 'id' (aggressor order id) or 'time' (same source time and side). */
+export const keyBasis = key => key == null ? null : key[0] === 'i' ? 'id' : 'time';
 
 /** Grouping windows allowed for 'window' grouping (ms): each divides a minute, so windows never cross a minute or session start. */
 export const WINDOW_CHOICES_MS = [10, 25, 50, 100, 250, 500, 1000];
@@ -72,8 +92,9 @@ export function nearestRank(values, p) {
  * Group prints in tape rows [from, to) (placement order). Returns groups in tape order:
  * { first, last (row indices), time (source µs of the first print), place (placement µs of the first print),
  *   tick (volume-weighted, rounded), lo, hi, buy, sell, unknown, volume, prints, side (1 / −1 / 0 mixed or unknown),
- *   flags (OR of the rows' flags), late, corrected, uncertain }.
- * group 'raw': one group per print; 'order': same source time and known side, consecutive; 'window': consecutive prints
+ *   flags (OR of the rows' flags), late, corrected, uncertain, grouping ('id' | 'time' for an order — which rule made it; null otherwise) }.
+ * group 'raw': one group per print; 'order': consecutive prints with one orderKey (aggressor order id, else source time,
+ * with a known side); 'window': consecutive prints
  * whose source time falls in the same windowMs bucket (aligned to the epoch, so inside one minute) and the same session
  * (sessionOf(sourceMs) when given). Cancelled prints and prints outside [execMin, execMax] are left out (counted in
  * `skipped`: { cancelled, filtered }).
@@ -92,10 +113,10 @@ export function groupPrints(tape, from, to, { group = 'order', windowMs = 100, e
     const src = sourceTime(tape, i), side = tape.side[i], tick = tape.tick[i];
     let key;
     if (group === 'raw') key = null;
-    else if (group === 'order') key = side ? src + ':' + side : null;
+    else if (group === 'order') key = orderKey(tape, i);
     else { const b = Math.floor(src / W); key = b + ':' + (sessionOf ? sessionOf(src / 1000) : 0); }
     if (key === null || key !== gKey) close();
-    if (!g) { g = { first: i, last: i, time: src, place: tape.time[i], tick, lo: tick, hi: tick, buy: 0, sell: 0, unknown: 0, volume: 0, prints: 0, side, flags: 0, late: 0, corrected: 0, uncertain: 0, pv: 0 }; gKey = key; }
+    if (!g) { g = { first: i, last: i, time: src, place: tape.time[i], tick, lo: tick, hi: tick, buy: 0, sell: 0, unknown: 0, volume: 0, prints: 0, side, flags: 0, late: 0, corrected: 0, uncertain: 0, pv: 0, grouping: group === 'order' ? keyBasis(key) : null }; gKey = key; }
     g.last = i; g.prints++; g.volume += size; g.pv += size * tick; g.flags |= f;
     if (side > 0) g.buy += size; else if (side < 0) g.sell += size; else g.unknown += size;
     if (side !== g.side) g.side = 0;
@@ -127,7 +148,8 @@ export function bubbleRadius(q, threshold, s) {
  * start ms; reference windows never reach before the bubble's session start) and dataClockUs (largest source time
  * applied; default the last row's placement time).
  * Returns { bubbles, status } where bubble = group + { q, threshold, basis: 'manual' | { pct, n, minutes }, provisional,
- * dir (1 / −1 / 0 colour side) } and status = { warmingUp (groups not judged for lack of sample), skipped, thresholdNow }.
+ * dir (1 / −1 / 0 colour side) } and status = { warmingUp (groups not judged for lack of sample), skipped, thresholdNow,
+ * groupedBy: { id, time } (bubbles whose order was grouped by aggressor order id / by the time + side fallback) }.
  * A group is provisional while it can still grow: order/raw groups at the data clock's source time, window groups
  * whose window has not ended at the data clock.
  * @param {any} tape @param {number} fromUs @param {any} settings
@@ -139,8 +161,10 @@ export function bigTradeBubbles(tape, fromUs, settings, { sessionOf = null, to =
   const from = lowerBoundTime(tape, scanFromUs);
   const { groups, skipped } = groupPrints(tape, from, to, { group: s.group, windowMs: s.windowMs, execMin: s.execMin, execMax: s.execMax, sessionOf });
   const clock = dataClockUs ?? (to > 0 ? tape.time[to - 1] : 0);
-  const provisional = g => s.group === 'window' ? Math.floor(g.time / (s.windowMs * 1000)) * s.windowMs * 1000 + s.windowMs * 1000 > clock : s.group === 'order' && g.time >= clock && g.last === to - 1;
+  const provisional = g => s.group === 'window' ? Math.floor(g.time / (s.windowMs * 1000)) * s.windowMs * 1000 + s.windowMs * 1000 > clock : s.group === 'order' && sourceTime(tape, g.last) >= clock && g.last === to - 1; // an id-linked order's prints may span times: its newest print decides
   const bubbles = []; let warmingUp = 0, thresholdNow = auto ? null : s.threshold;
+  // Which grouping rule made the bubbles' groups (DEFINITIONS #td-order-grouping): aggressor order ids or the time + side fallback.
+  const groupedBy = { id: 0, time: 0 };
   // Auto: completed groups' quantities in minute buckets (by the group's placement minute).
   const buckets = new Map(); let refMinute = null, refThreshold = null, refN = 0;
   const thresholdFor = (minute, session) => {
@@ -167,8 +191,9 @@ export function bigTradeBubbles(tape, fromUs, settings, { sessionOf = null, to =
     if (q < thr || (s.visualMax > 0 && q > s.visualMax)) continue;
     const dir = s.mode === 'delta' ? Math.sign(g.buy - g.sell) : g.side;
     bubbles.push({ ...g, q, threshold: thr, basis, provisional: prov, dir });
+    if (g.grouping) groupedBy[g.grouping]++;
   }
-  return { bubbles, status: { warmingUp, skipped, thresholdNow, auto, group: s.group, mode: s.mode } };
+  return { bubbles, status: { warmingUp, skipped, thresholdNow, auto, group: s.group, mode: s.mode, groupedBy } };
 }
 
 /** Index of the first row with placement time ≥ t. */
@@ -193,7 +218,9 @@ export function bigTradesByPrice(bubbles) {
  * matching rows. Raw rows include cancelled prints (struck through) unless hideCancelled; order rows never do.
  * Returns { rows, scanned (rows looked at), more (true when older rows remain) }. A row is
  * { first, last, time (source µs), place (placement µs), tick, lo, hi, size, prints, side, flags, cancelled,
- *   corrected, uncertain, late, history, condition, original ([time, tick, size, side, flags] of a corrected print) }.
+ *   corrected, uncertain, late, history, condition, original ([time, tick, size, side, flags] of a corrected print),
+ *   meta (the newest print's source fields), grouping ('id' | 'time' for an order row, else null) }.
+ * Order rows follow orderKey: the aggressor order id where the print carries one, else the same source time and side.
  * @param {any} tape @param {number} end @param {{ group?: string, minSize?: number, maxSize?: number, sides?: { buy?: boolean, sell?: boolean, unknown?: boolean }, condition?: boolean, history?: boolean, hideCancelled?: boolean, count?: number, skip?: number }} [opts]
  */
 export function tapeRows(tape, end, { group = 'order', minSize = 0, maxSize = 0, sides = { buy: true, sell: true, unknown: true }, condition = true, history = true, hideCancelled = false, count = 50, skip = 0 } = {}) {
@@ -203,13 +230,17 @@ export function tapeRows(tape, end, { group = 'order', minSize = 0, maxSize = 0,
     if (cancelled && (group !== 'raw' || hideCancelled)) { i--; scanned++; continue; }
     const src = sourceTime(tape, i), side = tape.side[i];
     const r = { first: i, last: i, time: src, place: tape.time[i], tick: tape.tick[i], lo: tape.tick[i], hi: tape.tick[i], size: cancelled ? (tape.originals.get(i)?.[2] ?? 0) : tape.size[i], prints: 1, side, flags: f,
-      cancelled, corrected: (f & FLAG.CORRECTED) !== 0, uncertain: (f & FLAG.UNCERTAIN) !== 0, late: (f & FLAG.LATE) !== 0, history: (f & FLAG.HISTORY) !== 0, condition: (f & FLAG.CONDITION) !== 0, original: tape.originals.get(i) || null, meta: tape.meta?.get(i) || null };
+      cancelled, corrected: (f & FLAG.CORRECTED) !== 0, uncertain: (f & FLAG.UNCERTAIN) !== 0, late: (f & FLAG.LATE) !== 0, history: (f & FLAG.HISTORY) !== 0, condition: (f & FLAG.CONDITION) !== 0, original: tape.originals.get(i) || null, meta: tape.meta?.get(i) || null,
+      /** 'id' / 'time': which grouping rule made this order row (DEFINITIONS #td-order-grouping); null for a raw row or a print without a side. */
+      grouping: null };
     let j = i - 1;
-    if (group === 'order' && side) {
+    const key = group === 'order' && !cancelled ? orderKey(tape, i) : null;
+    if (key) {
+      r.grouping = keyBasis(key);
       while (j >= 0) {
         const fj = tape.flags[j];
         if (fj & CXL) { j--; continue; }
-        if (tape.side[j] !== side || sourceTime(tape, j) !== src) break;
+        if (orderKey(tape, j) !== key) break;
         r.first = j; r.size += tape.size[j]; r.prints++; r.flags |= fj; r.place = tape.time[j];
         const k = tape.tick[j]; if (k < r.lo) r.lo = k; if (k > r.hi) r.hi = k;
         r.corrected ||= (fj & FLAG.CORRECTED) !== 0; r.uncertain ||= (fj & FLAG.UNCERTAIN) !== 0; r.late ||= (fj & FLAG.LATE) !== 0; r.history ||= (fj & FLAG.HISTORY) !== 0; r.condition ||= (fj & FLAG.CONDITION) !== 0;
@@ -238,6 +269,33 @@ export function metaText(meta, timeText = us => String(us)) {
   const [a, p, r, c] = meta;
   return ['aggressor order ' + (a || '—'), 'passive order ' + (p || '—'), 'received ' + (r != null ? timeText(r) : '—'), ...(c ? ['condition "' + c + '"'] : [])].join(' · ');
 }
+/**
+ * TD execution structure of one aggressive order (DEFINITIONS #td-execution-structure; F10.05 classification) over tape
+ * rows [first, last] (cancelled prints skipped): class 'single' (one print), 'block' (several prints at one price) or
+ * 'sweep' (prints at ≥ 2 prices); levels = prices traded; passive = distinct passive order ids (null when any print lacks
+ * one — then passiveKnown counts the prints that had one); largestPassive = the most contracts filled from one passive
+ * order in this order (null without passive ids). TradeDesk's structural classes, not F10.04's four order-linked classes.
+ * @param {any} tape @param {number} first @param {number} last
+ */
+export function orderStructure(tape, first, last) {
+  const byPassive = new Map(), prices = new Set(); let prints = 0, withPassive = 0, size = 0;
+  for (let i = first; i <= last; i++) {
+    if (tape.flags[i] & CXL) continue;
+    prints++; size += tape.size[i]; prices.add(tape.tick[i]);
+    const p = passiveId(tape, i); if (p) { withPassive++; byPassive.set(p, (byPassive.get(p) || 0) + tape.size[i]); }
+  }
+  const cls = prints <= 1 ? 'single' : prices.size > 1 ? 'sweep' : 'block';
+  return { cls, prints, size, levels: prices.size, passive: prints && withPassive === prints ? byPassive.size : null, passiveKnown: withPassive,
+    largestPassive: byPassive.size ? Math.max(...byPassive.values()) : null };
+}
+/** A row's grouping and structure as detail text: "order by aggressor id · sweep, 2 levels, 2 passive orders (largest 6)". */
+export function structureText(row, st) {
+  if (!row.grouping) return row.side ? 'single print (raw view)' : 'no aggressor side: a print of its own, never an order';
+  const how = row.grouping === 'id' ? 'order by aggressor id' : 'order by exchange time + side (no aggressor id)';
+  const passive = st.passive != null ? st.passive + ' passive order' + (st.passive === 1 ? '' : 's') + (st.largestPassive != null && st.passive > 1 ? ' (largest ' + st.largestPassive + ')' : '')
+    : st.passiveKnown ? 'passive ids on ' + st.passiveKnown + ' of ' + st.prints + ' prints' : 'passive ids not supplied';
+  return how + ' · ' + st.cls + (st.levels > 1 ? ', ' + st.levels + ' levels' : '') + ', ' + passive;
+}
 /** The flags of a tape row as short labels: HIST back-filled, COND condition trade, LATE, CXL cancelled, COR corrected, ? uncertain. */
 export function rowNotes(r) {
   const n = [];
@@ -249,7 +307,8 @@ export function rowNotes(r) {
 
 /**
  * Prefix counts over a tape for speed windows, appended incrementally. Units: prints (non-cancelled rows), contracts
- * (their sizes, corrected values) and aggressive orders (first print of each order; prints without a side are not orders).
+ * (their sizes, corrected values) and aggressive orders (first print of each order by orderKey — aggressor order id, else
+ * source time and side; prints without a side are not orders).
  * Rebuild (new SpeedIndex) when the tape object changes (snapshot, correction resnapshot, history insert).
  */
 export class SpeedIndex {
@@ -260,7 +319,7 @@ export class SpeedIndex {
     for (let i = this.n; i < t.length; i++) {
       const c = (t.flags[i] & CXL) !== 0, side = t.side[i];
       let order = 0;
-      if (!c && side) { const key = sourceTime(t, i) + ':' + side; if (key !== this.lastKey) order = 1; this.lastKey = key; }
+      if (!c && side) { const key = orderKey(t, i); if (key !== this.lastKey) order = 1; this.lastKey = key; }
       else if (!c) this.lastKey = null;
       this.prints[i + 1] = this.prints[i] + (c ? 0 : 1); this.contracts[i + 1] = this.contracts[i] + (c ? 0 : t.size[i]); this.orders[i + 1] = this.orders[i] + order;
     }
