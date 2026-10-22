@@ -63,3 +63,25 @@ test('heat columns equal the previous sampler: random MBP/MBO books, levels leav
     assert.ok(emptied > 1000, 'levels that empty or leave the window are exercised: ' + emptied);
   }
 });
+
+test('coarse book speed (e) = the mean of the fine columns of its 2 s, as the browser builds it (FL-LIQFLOW, October 22)', () => {
+  const m = new Market('CME:ESZ6', { heatHalfWindow: 30 });
+  m.book.state = 'ready'; m.mbo.state = 'empty'; m.lastTick = 1000;
+  for (let i = 1; i <= 10; i++) { m.book.bids.set(1000 - i, 5); m.book.asks.set(1000 + i, 5); }
+  let t = 1791820800000, seed = 7; const rnd = n => (seed = (seed * 1103515245 + 12345) >>> 0) % n;
+  let checked = 0, quietLast = 0;
+  for (let step = 0; step < 2000; step++) {
+    t += 250;
+    // Bursty book: busy for a while, then a quiet last instant before some coarse samples.
+    m.bookEvents += step % 8 === 7 ? 0 : rnd(40);
+    const cEnd = m.coarse.end; m.sampleHeat(t);
+    if (m.coarse.end > cEnd) {
+      const c = m.coarse.columns.at(-1), fine = m.fine.columns.filter(x => x.t > t - m.coarse.res && x.t <= t && x.e != null);
+      const mean = fine.length ? Math.round(fine.reduce((s, x) => s + x.e, 0) / fine.length) : 0;
+      assert.equal(c.e, mean, 'coarse column at ' + t);
+      if (fine.at(-1)?.e === 0 && mean > 0) quietLast++;
+      checked++;
+    }
+  }
+  assert.ok(checked > 200 && quietLast > 20, 'coarse columns checked ' + checked + ', with a quiet last fine column ' + quietLast);
+});

@@ -659,10 +659,10 @@ export class Market {
       column.s = this.spreadTicks(); // best ask − best bid in ticks at this instant; null when either side is missing
       if (w.mbp) column.m = w.mbp; // the MBP-covered range of this column's levels; levels outside it came from MBO (heatLevelSource)
       if (this.imageFine) { column.i = this.imageFine; this.imageFine = 0; } // a book image / MBO rebuild since the previous column (markImage)
-      this.lastSampleMs = nowMs; this.lastSampleEvents = this.bookEvents;
+      this.lastSampleMs = nowMs; this.lastSampleEvents = this.bookEvents; this.noteFineSpeed(nowMs, column.e);
     }
     const coarse = coarseDue ? this.heatColumn(this.coarse, 'coarse', nowMs, w) : null;
-    if (coarse && column) { coarse.e = column.e; coarse.s = column.s; }
+    if (coarse) { coarse.e = this.coarseSpeed(nowMs); if (column) coarse.s = column.s; }
     if (coarse && w.mbp) coarse.m = w.mbp; // the same books at the same instant
     if (coarse && this.imageCoarse) { coarse.i = this.imageCoarse; this.imageCoarse = 0; }
     return column;
@@ -680,13 +680,32 @@ export class Market {
       column.s = this.spreadTicks();
       if (w.mbp) column.m = w.mbp;
       if (this.imageFine) { column.i = this.imageFine; this.imageFine = 0; }
-      this.lastSampleMs = nowMs; this.lastSampleEvents = this.bookEvents;
+      this.lastSampleMs = nowMs; this.lastSampleEvents = this.bookEvents; this.noteFineSpeed(nowMs, column.e);
     }
     const coarse = this.coarse.half === half ? this.coarse.sampleWindow(nowMs, w.bid, w.ask) : this.coarse.sample(nowMs, [...this.levels()], center);
-    if (coarse && column) { coarse.e = column.e; coarse.s = column.s; }
+    if (coarse) { coarse.e = this.coarseSpeed(nowMs); if (column) coarse.s = column.s; }
     if (coarse && w.mbp) coarse.m = w.mbp;
     if (coarse && this.imageCoarse) { coarse.i = this.imageCoarse; this.imageCoarse = 0; }
     return column;
+  }
+  /** Keep the fine columns' book speeds of the last two coarse intervals ([t, e, …]) for coarseSpeed. */
+  noteFineSpeed(t, e) {
+    const w = this.fineSpeeds ??= [];
+    w.push(t, e);
+    const keep = t - 2 * this.coarse.res; let cut = 0; while (cut < w.length && w[cut] <= keep) cut += 2;
+    if (cut) w.splice(0, cut);
+  }
+  /**
+   * A coarse column's book speed: the mean of the fine columns' speeds with t in (t − coarse resolution, t], rounded —
+   * the same rule the browser uses when it builds coarse columns from live fine columns (store.ts appendCoarse), so a
+   * coarse series sent in a snapshot and one built live agree (acceptance FL-LIQFLOW, October 22: before, the hub's coarse
+   * column took the speed of its last 250 ms column only, and quiet last instants read as a stale book).
+   */
+  coarseSpeed(t) {
+    const w = this.fineSpeeds; if (!w) return 0;
+    const since = t - this.coarse.res; let sum = 0, n = 0;
+    for (let k = w.length - 2; k >= 0 && w[k] > since; k -= 2) if (w[k] <= t) { sum += w[k + 1]; n++; }
+    return n ? Math.round(sum / n) : 0;
   }
   /**
    * heatWindow's levels in dense form: for window [lo, lo + n), bid[i] / ask[i] = size at tick lo + i (> 0, else 0) and
