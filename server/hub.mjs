@@ -19,6 +19,7 @@ import {stopDeskRecorded,validRequestId} from './desk/shutdown.mjs';
 import {access} from 'node:fs/promises';
 import {HubMetrics} from './desk/hub-metrics.mjs';
 import {observability} from './desk/observability.mjs';
+import {connectSupervisor,readRestartNotice,startupLine,crashTest} from './desk/supervised.mjs';
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // S00 acceptance confines every runtime read/write, including legacy layouts.
 const acceptance=process.env.TRADEDESK_OFFLINE_ACCEPTANCE_NAMESPACE;
@@ -70,6 +71,10 @@ if (deskEnabled) {
 // Read-only acceptance metrics (GET /api/desk/metrics; docs/ACCEPTANCE.md): memory, post-GC heap, event-loop stalls ≥ 1 s,
 // bridge heartbeat exits, recorder failures. Observes only.
 const hubMetrics = new HubMetrics({ desk }).start();
+// Launcher supervision (scripts/desk/supervisor.mjs): IPC to the supervisor, the restart notice, the memory guard's post-GC heap.
+const supervisor = connectSupervisor({ metrics: hubMetrics });
+const restartNotice = readRestartNotice();
+if (desk) desk.heapAfterGc = () => hubMetrics.postGcHeap();
 const fixtureDir = join(runtime, 'fixtures');
 const toolDir = join(runtime, 'tools');
 // Runtime tool versions (docs/TOOLS.md#store): install / update / activate / rollback / remove from the desk; every version kept.
@@ -228,7 +233,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === '/api/desk/observability') {
       if (req.method !== 'GET') return send(405, { error: 'Read-only diagnostics' });
       if (!desk) return send(404, { error: 'The desk is not running in this hub' });
-      return send(200, await observability({ desk, deskDir }));
+      return send(200, { ...(await observability({ desk, deskDir })), supervision: { supervised: supervisor.supervised, restart: restartNotice } });
     }
     if (url.pathname === '/api/datasets') return send(200, (await datasets(fixtureWorkspace)).map(({ bars, ...meta }) => ({ ...meta, count: bars.length })));
     if (url.pathname === '/api/options') { try { const data=JSON.parse(await readFile(join(runtime, 'options', 'chains.json'), 'utf8'));try{const inputs=JSON.parse(await readFile(join(runtime,'options','projection-inputs.json'),'utf8'));for(const chain of data.chains){chain.projectionInputs=inputs.rows.find(row=>row.id===chain.id);chain.projectionMethod=inputs.method;chain.quoteTimestamp=inputs.quoteTimestamp;}}catch(e){if(e.code!=='ENOENT')throw e;}return send(200,data); } catch(e) { if(e.code==='ENOENT') return send(200,{chains:[]}); throw e; } }
@@ -292,10 +297,14 @@ server.on('upgrade',(req,socket)=>{
   const ws=acceptUpgrade(req,socket,{origin});if(ws)desk.attach(ws);
 });
 await new Promise((yes,no)=>{server.once('error',no);server.listen(port, '127.0.0.1', () => {console.log(desk?`TradeDesk ${origin} PID ${process.pid}; desk ready`:`TradeDesk OFFLINE ${origin} PID ${process.pid}; live transports disabled`);yes();});});
+console.log(startupLine());
+if (restartNotice) console.log('[hub] ' + restartNotice.text + (restartNotice.restarts ? '; restart ' + restartNotice.restarts + ' this hour' : ''));
+supervisor.ready();
+if (process.env.TRADEDESK_CRASH_TEST) crashTest(process.env.TRADEDESK_CRASH_TEST);
 // The desk's actual shutdown outcome is recorded for the launcher (runtime/desk/shutdown-result.json); a failed desk
 // stop is no longer swallowed: it is logged, recorded and gives exit code 1.
 async function stop() {
-  if(stopping)return;stopping=true;hubMetrics.stop();shutdownId??='signal-'+crypto.randomUUID();const id=shutdownId;
+  if(stopping)return;stopping=true;hubMetrics.stop();shutdownId??='signal-'+crypto.randomUUID();const id=shutdownId;supervisor.stopping(id); // a requested stop: the supervisor does not restart
   let code=0;
   if(desk){const result=await stopDeskRecorded({desk,dir:deskDir,requestId:id});if(!result.ok){code=1;console.error('[desk] stopped with errors: '+result.errors.join('; '));}}
   server.close(() => process.exit(code)); setTimeout(()=>process.exit(code),20000).unref();
