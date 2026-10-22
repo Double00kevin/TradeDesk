@@ -256,3 +256,15 @@ test('browser hook: absent without ?acceptance=1; with it, read-only digest equa
   assert.deepEqual(got.digest, want);
   assert.deepEqual(got.rows, [[H, 24000, 2, 1, 0], [H, 24001, 3, -1, 0]]);
 });
+
+test('recording reader decodes a segment line by line across chunks and members; torn last line dropped and counted', async () => {
+  const { gzipSync } = await import('node:zlib');
+  const { decodeSegment } = await import('../scripts/acceptance/lib/recording.mjs');
+  const big = Array.from({ length: 20000 }, (_, i) => JSON.stringify([i, 'T', 'x'.repeat(40)])).join('\n') + '\n';
+  const bytes = Buffer.concat([gzipSync(big), gzipSync('[20000,"T","y"]\n[20001,"T","tor')]); // two members; the second ends mid-line
+  const seen = []; const d = await decodeSegment(bytes, l => seen.push(l));
+  assert.equal(seen.length, 20001); assert.equal(seen[0], JSON.stringify([0, 'T', 'x'.repeat(40)])); assert.equal(seen.at(-1), '[20000,"T","y"]');
+  assert.deepEqual([d.lines.length, d.torn, d.complete], [0, 1, false]);
+  const collected = await decodeSegment(gzipSync('a\n\nb\n'));
+  assert.deepEqual([collected.lines, collected.complete], [['a', 'b'], true]);
+});

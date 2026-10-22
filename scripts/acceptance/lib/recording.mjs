@@ -7,7 +7,7 @@
 // Layout: <store>/<YYYY-MM-DD of receive time, UTC>/<source>/<KEY with ':' → '_'>/<HH>.ndjson.gz, then <HH>.p001.ndjson.gz …
 // Each line is one JSON array [receiveUs, TYPE, …fields of the bridge line]. Segments of one hour are read in part order;
 // a segment that does not decode to its end is read up to its last complete line and the rest is reported (never guessed).
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createGunzip } from 'node:zlib';
 import { Readable } from 'node:stream';
@@ -22,23 +22,28 @@ export function segmentOrder(names) {
 }
 
 /**
- * Decode one gzip segment (all members). Returns { lines, complete, error }: on a decode error the text decoded before it
- * is kept up to its last newline; a partial last line is dropped and counted (`torn`).
+ * Decode one gzip segment (all members), line by line (a busy hour can exceed the largest string a JS engine holds, so the
+ * text is never joined). Returns { lines, complete, error, torn }: with `onLine` each complete line is passed to it and
+ * `lines` is empty; without it the lines are collected. On a decode error the lines decoded before it are kept; a partial
+ * last line is dropped and counted (`torn`).
  */
-export async function decodeSegment(bytes) {
-  const chunks = []; let error = null;
+export async function decodeSegment(bytes, onLine = null) {
+  const lines = [], emit = onLine || (l => lines.push(l));
+  let error = null, rest = Buffer.alloc(0);
   await new Promise(resolve => {
     const z = createGunzip();
-    z.on('data', c => chunks.push(c));
+    z.on('data', c => {
+      let buf = rest.length ? Buffer.concat([rest, c]) : c, from = 0, nl;
+      while ((nl = buf.indexOf(10, from)) >= 0) { if (nl > from) emit(buf.toString('utf8', from, nl)); from = nl + 1; }
+      rest = buf.subarray(from);
+    });
     z.on('error', e => { error = e.message; resolve(); });
     z.on('end', resolve);
     Readable.from([bytes]).pipe(z);
   });
-  let text = Buffer.concat(chunks).toString('utf8'), torn = 0;
-  if (text.length && !text.endsWith('\n')) { const cut = text.lastIndexOf('\n'); text = cut < 0 ? '' : text.slice(0, cut + 1); torn = 1; }
-  return { lines: text.split('\n').filter(Boolean), complete: !error && !torn, error, torn };
+  const torn = rest.length ? 1 : 0;
+  return { lines, complete: !error && !torn, error, torn };
 }
-
 /** Days (UTC folders) a receive-time range touches, one either side for safety. */
 function daysFor(fromUs, toUs) {
   const out = [], first = Math.floor(fromUs / 86400e6) - 1, last = Math.floor(toUs / 86400e6) + 1;
@@ -60,26 +65,29 @@ export async function readRecords(store, { source, key, fromUs, toUs, types = nu
     for (const seg of segmentOrder(names)) {
       const hourStart = Date.parse(day + 'T' + String(seg.hour).padStart(2, '0') + ':00:00Z') * 1000;
       if (hourStart > toUs || hourStart + 3600e6 <= fromUs) continue;
-      const d = await decodeSegment(await readFile(join(dir, seg.name)));
+      const d = await decodeSegment(await readFile(join(dir, seg.name)), line => {
+        if (want) { const m = TYPE.exec(line); if (m && !want.has(m[1])) { report.lines++; return; } } // a type not asked for: counted, not parsed
+        let r; try { r = JSON.parse(line); } catch { report.unparsable++; return; }
+        if (!Array.isArray(r) || typeof r[0] !== 'number' || typeof r[1] !== 'string') { report.unparsable++; return; }
+        report.lines++;
+        if (r[0] < fromUs || r[0] > toUs) return;
+        out.push(r);
+      });
       report.segments++; report.torn += d.torn;
       if (!d.complete) report.damaged.push({ file: day + '/' + seg.name, error: d.error, torn: d.torn });
-      for (const line of d.lines) {
-        if (want) { const m = TYPE.exec(line); if (m && !want.has(m[1])) { report.lines++; continue; } } // a type not asked for: counted, not parsed
-        let r; try { r = JSON.parse(line); } catch { report.unparsable++; continue; }
-        if (!Array.isArray(r) || typeof r[0] !== 'number' || typeof r[1] !== 'string') { report.unparsable++; continue; }
-        report.lines++;
-        if (r[0] < fromUs || r[0] > toUs) continue;
-        out.push(r);
-      }
     }
   }
   return { records: out, report };
 }
 
 /** Instruments recorded for a UTC day and source: ['CME:ESZ6', …] (folder names back to keys). */
-export async function recordedKeys(store, day, source) {
+export async function recordedKeys(store, day, source, { busiestFirst = false } = {}) {
   let names = []; try { names = await readdir(join(store, day, source)); } catch { return []; }
-  return names.map(n => n.replace('_', ':')).sort();
+  if (!busiestFirst) return names.map(n => n.replace('_', ':')).sort();
+  // Busiest first (recorded bytes that day), so a default run picks instruments with data rather than idle aliases.
+  const sized = [];
+  for (const n of names) { let bytes = 0; try { for (const f of await readdir(join(store, day, source, n))) { if (SEGMENT.test(f)) bytes += (await stat(join(store, day, source, n, f))).size; } } catch {} sized.push({ key: n.replace('_', ':'), bytes }); }
+  return sized.sort((a, b) => b.bytes - a.bytes || (a.key < b.key ? -1 : 1)).map(x => x.key);
 }
 
 const SIDE = { B: 1, S: -1 };

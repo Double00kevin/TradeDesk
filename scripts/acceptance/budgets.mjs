@@ -86,7 +86,7 @@ async function main() {
     }
 
     if (phase === 'seeks') {
-      const keys = a.keys ? String(a.keys).split(',') : (await recordedKeys(store, day, source)).slice(0, 12);
+      const keys = a.keys ? String(a.keys).split(',') : (await recordedKeys(store, day, source, { busiestFirst: true })).slice(0, 12);
       const atUs = a.at ? chicagoUs(a.at) : chicagoUs(day + ' 11:58:00'), backUs = atUs - Number(a.backMinutes || 30) * 60e6;
       const dayUs = Date.parse(day + 'T00:00:00Z') * 1000, toUs = dayUs + 86400e6 - 1;
       // A range start of its own (a few µs after midnight, before any recorded message): replay contexts — and so keyframes —

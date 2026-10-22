@@ -47,7 +47,7 @@ async function main() {
   if (a.perturb && label === 'desk') throw Error('--perturb is a harness self-test; never on a desk run');
   const report = { kind: 'acceptance-run', label, acceptance: label === 'desk', note: label === 'desk' ? 'Run on Kevin\'s desk' : 'OFFLINE HARNESS CHECK — NOT ACCEPTANCE (container / synthetic data)',
     startedAt: new Date().toISOString(), url, day, source, store, checks: [], restore: null, errors: [] };
-  const keys = a.keys ? String(a.keys).split(',') : (await recordedKeys(store, day, source)).slice(0, 12);
+  const keys = a.keys ? String(a.keys).split(',') : (await recordedKeys(store, day, source, { busiestFirst: true })).slice(0, 12);
   if (!keys.length) throw Error('No recording for ' + day + ' / ' + source + ' under ' + store);
   const primary = a.primary || keys.find(k => /:ESZ?\w*$/.test(k) && !/MES/.test(k)) || keys[0];
   const dayUs = Date.parse(day + 'T00:00:00Z') * 1000, fromUs = dayUs, toUs = dayUs + 86400e6 - 1;
@@ -208,8 +208,11 @@ async function main() {
     // TAPE-NEWEST
     {
       const t = shown.tape.rendered || {}, st = stores.find(s => s.id === pid), last = rows.at(-1);
-      const ok = t.newest === st.tapeLength - 1 && st.last === toTick(last.price, tick);
-      report.checks.push(result('TAPE-NEWEST', primary, ok ? 'PASS' : 'FAIL', { shown: { newest: t.newest, tapeLength: st.tapeLength, last: st.last }, expected: { newest: rows.length - 1, last: toTick(last.price, tick) } }));
+      if (!last || !st) report.checks.push(result('TAPE-NEWEST', primary, 'SKIP', { note: 'no prints for ' + primary + ' before the target (choose --primary with data)' }));
+      else {
+        const ok = t.newest === st.tapeLength - 1 && st.last === toTick(last.price, tick);
+        report.checks.push(result('TAPE-NEWEST', primary, ok ? 'PASS' : 'FAIL', { shown: { newest: t.newest, tapeLength: st.tapeLength, last: st.last }, expected: { newest: rows.length - 1, last: toTick(last.price, tick) } }));
+      }
     }
 
     // ---- WS-POPOUT: three panels in their own windows, then returned ---------------------------------------------------------
