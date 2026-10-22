@@ -39,6 +39,8 @@ import { legLabel } from '../../core/ownstudies.mjs';
 import { onBandGrid } from '../../core/reference.mjs';
 import { featureState } from '../../core/capabilities.mjs';
 import { mboSeries, mboNeedsBook, MBO_REASON } from '../../core/rule-inputs.mjs';
+import { OWN_STUDIES } from '../../core/ownstudies.mjs';
+import { confirmedSnapshot, diffSnapshots, applyRevisions, type Snapshot, type Revisions } from './revisions';
 
 /** Input series of a study-library study from bar values (src: close/open/high/low/hl2/hlc3/ohlc4/volume/delta/trades). */
 export function chartSource(bars: Bar[], src: string): (number | null)[] {
@@ -273,6 +275,7 @@ export class Chart {
     // A right-edge time still waiting for its history (an earlier retarget) is kept: the bars now drawn may not hold it yet.
     this.anchor = !keep ? null : this.anchor ?? this.wanted ?? (!this.view.follow && this.bars.length ? this.timeAnchor() : null);
     if (!keep) this.wanted = null;
+    if (!keep || this.store?.id !== store?.id) { this.revSnaps.clear(); this.revs.clear(); } // corrections are tracked per market
     this.store = store; this.scaleReady = false; this.seenResets = -1; this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = '';
     if (!keep) { this.view.follow = true; this.tpoMultiOffset = 0; }
     // A horizontal view saved with the workspace (F19.01; restoreView): applied to the first market the chart gets.
@@ -554,6 +557,8 @@ export class Chart {
     if ((this.config.spec.kind === 'time' || this.host.marketState) && this.store?.ready) { const sec = Math.floor(this.clock() / 1e6); if (sec !== this.clockSec) { this.clockSec = sec; this.dirty = true; } }
     if (this.store && this.store.heatVersion !== this.seenHeat) { this.seenHeat = this.store.heatVersion; if (this.config.heatmap.enabled || this.config.style === 'heatmap' || this.config.panes.some(p => p.study === 'speed' || p.study === 'spread' || p.study === 'liqflow')) this.dirty = true; }
     this.bookStudyRefresh();
+    // A new gamma result recomputes a Confluence Identifier that takes gamma levels (confluenceMarket).
+    if (this.config.studies.some(st => st.enabled && st.type === 'lib:tdconfluence' && st.settings.gamma !== 0)) { const g = this.host.gex?.(), k = g ? String(g.stamp ?? g.capturedAt ?? '') + g.status : ''; if (k !== this.seenGammaKey) { this.seenGammaKey = k; this.cache.studies = undefined; this.dirty = true; } }
     if (this.store && this.store.signalsVersion !== this.seenSignals) { this.seenSignals = this.store.signalsVersion; if (this.config.signals?.enabled) this.dirty = true; }
     if (this.dirty) {
       this.dirty = false; this.overlayDirty = true; this.render(); this.updateReadout();
@@ -567,7 +572,7 @@ export class Chart {
   invalidate() { this.dirty = true; }
   /** Wall clock (ms) of the book-study throttle (tests replace it). */
   wallNow = () => Date.now();
-  private studyHeat = -1; private studySignals = -1; private studyRecalcAt = -Infinity;
+  private seenGammaKey = ''; private studyHeat = -1; private studySignals = -1; private studyRecalcAt = -Infinity;
   /**
    * Studies that read the book (TD Wall, TD Reload, TD Liquidity Scan, TD Liquidity Tracker) or the hub's signals (Stop
    * Spotter, cumulative iceberg / stop, MBO-derived inputs) recompute when only the book or the signals changed — not only
@@ -1302,8 +1307,32 @@ export class Chart {
       }
       catch (e) { return { error: (e as Error).message }; }
     }
-    try { return { values: computeStudy(id, this.bars, { p, x, sessionOf: this.sessionOf, segmentOf: this.segmentOf, tickSize: this.store?.inst.tickSize || 1, tape: this.store?.tape ?? null, exchange: this.store?.inst.exchange ?? null, market: this.store ?? null, spec: this.config.spec }), def, p }; }
+    try { const values = computeStudy(id, this.bars, { p, x, sessionOf: this.sessionOf, segmentOf: this.segmentOf, tickSize: this.store?.inst.tickSize || 1, tape: this.store?.tape ?? null, exchange: this.store?.inst.exchange ?? null, market: id === 'tdconfluence' ? this.confluenceMarket() : this.store ?? null, spec: this.config.spec });
+      return { values: id in OWN_STUDIES ? this.trackRevisions(st.id, values) : values, def, p };
+    }
     catch (e) { return { error: (e as Error).message }; }
+  }
+  /** C6 on the 11b bar studies (revisions.ts): per instance, the last confirmed marks / zones and the revisions corrections made. */
+  private revSnaps = new Map<string, Snapshot>(); private revs = new Map<string, Revisions>();
+  private trackRevisions(id: string, values: any) {
+    const s = this.store; if (!s) return values;
+    const starts = this.bars.map(b => b.start), seq = s.corrections?.seq ?? 0, snap = confirmedSnapshot(values, starts, seq), prev = this.revSnaps.get(id);
+    let rev = this.revs.get(id);
+    if (prev && seq > prev.seq) { rev = diffSnapshots(prev, snap, rev); this.revs.set(id, rev); } // a correction arrived since: what it changed
+    this.revSnaps.set(id, snap);
+    return applyRevisions(values, starts, rev);
+  }
+  /**
+   * The Confluence Identifier's gamma levels (DEFINITIONS #confluence-identifier "gamma levels (call / put walls, zero
+   * cross)"): the chart's gamma result (host gex) as call wall / put wall / zero-cross sources at their chart prices, known
+   * from its capture time (bars before it never see them). Null without a gamma result.
+   */
+  confluenceMarket() {
+    const g = this.host.gex?.(), s = this.store; if (!s) return null;
+    if (!g || g.status === 'unavailable' || !g.levels?.length) return { confluenceGamma: null };
+    const map: [RegExp, string, string][] = [[/call_wall/, 'callWall', 'call wall'], [/put_wall/, 'putWall', 'put wall'], [/flip|zero/, 'zeroGamma', 'zero γ']];
+    const levels = g.levels.filter(l => !l.zeroDte).map(l => { const m = map.find(([re]) => re.test(l.kind)); return m ? { type: m[1], name: m[2], tick: toTick(s.inst, l.price) } : null; }).filter(Boolean);
+    return { confluenceGamma: levels.length ? { levels, fromUs: (g.capturedAt ?? g.computedAt ?? 0) * 1000, stale: g.status !== 'ok' } : null };
   }
   /**
    * An MBO-derived input series (F08.02, docs/STUDIES.md#chart-inputs): Pattern Builder's `mboSeries` on this chart's bars
@@ -1852,7 +1881,7 @@ export class Chart {
       if (z.known >= n) continue;
       const x0 = this.x(z.from) - this.view.spacing / 2, x1 = z.to == null ? W : this.x(z.to) + this.view.spacing / 2;
       if (x1 < 0 || x0 > W) continue;
-      const up = z.kind === 'up' || z.kind === 'bull', c = up ? t.candleUp : t.candleDown;
+      const up = z.kind === 'up' || z.kind === 'bull', c = z.withdrawn ? t.textDim : up ? t.candleUp : t.candleDown;
       // A band with a weight (TD Wall: peak ÷ threshold) is drawn centred on its price with its thickness by that weight (wallBandPx); others span their ticks.
       const wpx = z.weight != null && z.top === z.bottom ? wallBandPx(z.weight) : null, yc = this.y(z.top);
       const y0 = wpx != null ? yc - wpx / 2 : this.y(z.top + 0.5), y1 = wpx != null ? yc + wpx / 2 : this.y(z.bottom - 0.5);
@@ -1863,7 +1892,7 @@ export class Chart {
     if (marks) for (const m of marks) {
       if (m.known >= n || m.index < 0 || m.index >= n) continue;
       const x = this.x(m.index); if (x < -8 || x > W + 8) continue;
-      const high = m.kind === 'high' || m.kind === 'bear', y = this.y(m.tick) + (high ? -8 : 8), c = m.color || (high ? t.candleDown : t.candleUp);
+      const high = m.kind === 'high' || m.kind === 'bear', y = this.y(m.tick) + (high ? -8 : 8), c = m.withdrawn ? rgba(t.textDim, 0.7) : m.color || (high ? t.candleDown : t.candleUp);
       ctx.beginPath(); ctx.moveTo(x, y + (high ? -5 : 5)); ctx.lineTo(x - 5, y + (high ? 3 : -3)); ctx.lineTo(x + 5, y + (high ? 3 : -3)); ctx.closePath();
       if (m.confirmed === false) { ctx.strokeStyle = c; ctx.lineWidth = 1; ctx.stroke(); } else { ctx.fillStyle = c; ctx.fill(); }
       if (m.label && st.labels !== false) { ctx.font = FONT_SMALL; ctx.fillStyle = c; ctx.textBaseline = 'middle'; ctx.fillText(m.label, x + 7, y); ctx.textBaseline = 'alphabetic'; }

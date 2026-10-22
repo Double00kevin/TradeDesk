@@ -16,6 +16,8 @@ import { finishProfile } from './profile.mjs';
 import { imbalances } from './orderflow.mjs';
 import { rthWindow } from './session.mjs';
 import { anchorToUs } from './vwap.mjs';
+import { heatGaps } from './regime.mjs';
+import { deepDelta } from './deepdelta.mjs';
 import { tdPaceStudy, tdSprintStudy, tdSpeedStudy, tdSpeedInstantStudy, tdStopStudy, tdIceStopStudy, tdWallStudy, tdReloadStudy, tdScanStudy, tdTrackerStudy } from './ownflow.mjs';
 
 export const OWN_STUDIES_VERSION = 1; // TD_DEFS 1 (docs/DEFINITIONS.md); a change to a calculation bumps it
@@ -44,6 +46,31 @@ function rthOf(exchange) {
   return us => { const k = Math.floor(us / 3600e6); let w = memo.get(k); if (!w) memo.set(k, w = rthWindow(exchange || 'CME', us / 1000).map(x => x * 1000)); return w; };
 }
 
+// ---- C7 recording gaps for bar studies (residuals batch 2) ----------------------------------------------------------
+
+/**
+ * Which bars follow a recording gap (C7 "a recording gap of > 5 s while the market is open"; DEFINITIONS #c7-bar-studies):
+ * the market's 2 s heat columns more than 5 s apart ("no samples": nothing recorded, or the source stopped) inside one
+ * trading session (the break between sessions is not a gap). flags[i] is true when such a gap overlaps the time from bar
+ * i − 1's last observation to bar i's (bar i is the first bar after the gap, or holds it). Without a market (rules,
+ * offline) or heat columns: null — no gap is known, and the studies compute as before.
+ */
+export function barGapFlags(bars, market, sessionOf = () => 0) {
+  const c = market?.coarse; if (!c || !c.length || !bars.length) return null;
+  const gaps = heatGaps(c, { gapMs: 5000, staleMs: Infinity }).filter(g => g.kind === 'no samples' && g.to - g.from > 5000 && sessionOf(g.from * 1000) === sessionOf(g.to * 1000));
+  if (!gaps.length) return null;
+  const lastObs = b => Math.max(b.start, b.end || 0), flags = new Array(bars.length).fill(false);
+  let g = 0;
+  for (let i = 0; i < bars.length; i++) {
+    const lo = i ? lastObs(bars[i - 1]) / 1000 : -Infinity, hi = lastObs(bars[i]) / 1000;
+    while (g < gaps.length && gaps[g].to <= lo) g++;
+    for (let k = g; k < gaps.length && gaps[k].from < hi; k++) if (gaps[k].to > lo) { flags[i] = true; break; }
+  }
+  return flags;
+}
+/** Whether any bar in (from, to] follows a gap (a window over bars from..to spans one). */
+const spansGap = (flags, from, to) => { if (!flags) return false; for (let k = Math.max(0, from + 1); k <= to; k++) if (flags[k]) return true; return false; };
+
 // ---- E09 TD Effort zones ------------------------------------------------------------------------------------------
 
 /**
@@ -53,11 +80,12 @@ function rthOf(exchange) {
  * without price rows (labelled). Zones are made from completed bars only (the newest bar shows z only); a buy zone ends
  * when a completed bar closes below its low, a sell zone above its high; the newest `keep` zones are kept.
  */
-export function effortZones(bars, p) {
+export function effortZones(bars, p, gaps = null) {
   const n = bars.length, effort = nulls(n), z = nulls(n), dir = nulls(n);
   bars.forEach((b, i) => { if (traded(b)) effort[i] = b.volume / Math.max(1, Math.abs(b.close - b.open)); });
   for (let i = p.length; i < n; i++) {
     if (effort[i] == null) continue;
+    if (spansGap(gaps, i - p.length, i)) continue; // C7: the window (previous N bars and this one) spans a recording gap — not computed until it lies wholly after it
     let s = 0, ok = true; for (let k = i - p.length; k < i; k++) { if (effort[k] == null) { ok = false; break; } s += effort[k]; }
     if (ok && s > 0) z[i] = effort[i] / (s / p.length);
   }
@@ -104,7 +132,13 @@ export function openingRangeProjections(bars, p, exchange) {
     if (!cur.done && cur.H != null) {
       cur.done = true;
       // Today's levels from the earlier sessions that ended before today's open (never later ones).
-      const prior = sessions.filter(s => s !== cur && s.close <= cur.open && usable(s)).slice(-p.sessions);
+      // Early-close sessions (DEFINITIONS #orp-early-close): shorter regular hours than the longest session seen (the exchange
+      // calendar clips an early close) — left out of the calibration by default (their extensions are not comparable), counted.
+      const regular = Math.max(...sessions.map(s => s.close - s.open)), early = s => s.close - s.open < regular;
+      const pool = sessions.filter(s => s !== cur && s.close <= cur.open && usable(s)), skippedEarly = p.earlyClose === 'include' ? 0 : pool.filter(early).length;
+      const prior = (p.earlyClose === 'include' ? pool : pool.filter(s => !early(s))).slice(-p.sessions);
+      if (skippedEarly) notes.push(skippedEarly + ' early-close session(s) left out of the calibration before the session opening ' + new Date(cur.open / 1000).toISOString());
+      if (early(cur)) notes.push('the session opening ' + new Date(cur.open / 1000).toISOString() + ' closes early (' + new Date(cur.close / 1000).toISOString().slice(11, 16) + ' UTC): levels end at its close');
       const ups = prior.map(s => Math.max(0, s.after - s.H) / (s.H - s.L)).sort((a, b) => a - b), dns = prior.map(s => Math.max(0, s.L - s.afterLo) / (s.H - s.L)).sort((a, b) => a - b);
       const R = cur.H - cur.L;
       cur.levels = { n: prior.length, ok: prior.length >= p.minSessions, up: qs.map(q => quantile(ups, q)), dn: qs.map(q => quantile(dns, q)),
@@ -192,7 +226,7 @@ export function confluenceClusters(levels, tolerance = 4, minTypes = 3) {
  * POC / VAH / VAL; naked POCs of up to 5 earlier sessions (until traded again); this trading date's RTH initial balance
  * (developing until its end); session VWAP and developing POC from price rows (developing); opening-range projections.
  */
-function confluenceLevels(bars, p, sessionOf, exchange) {
+function confluenceLevels(bars, p, sessionOf, exchange, gamma = null) {
   const n = bars.length, at = new Array(n), rth = rthOf(exchange);
   const orp = p.orp ? openingRangeProjections(bars, { minutes: 30, sessions: 60, minSessions: 20, q1: 50, q2: 75, q3: 90 }, exchange) : null;
   let key, prev = null, cur = null, prevEntry = null; const done = []; // completed sessions' POCs: naked until a later bar trades at them
@@ -220,13 +254,15 @@ function confluenceLevels(bars, p, sessionOf, exchange) {
     if (p.ib && cur.ib) lv.push({ price: cur.ib.high, type: 'ibHigh', name: 'IB H', final: cur.ib.final }, { price: cur.ib.low, type: 'ibLow', name: 'IB L', final: cur.ib.final });
     if (p.vwap && cur.rowsOk && cur.v > 0) lv.push({ price: cur.pv / cur.v, type: 'vwap', name: 'VWAP', final: false });
     if (p.dpoc && cur.rowsOk && cur.rows.size) lv.push({ price: finishProfile(cur.rows, cur.total, 0.7).poc, type: 'dpoc', name: 'dev POC', final: false });
+    // Gamma levels (call / put walls, zero cross) from the chart's gamma result, known from its capture time (no hindsight).
+    if (p.gamma && gamma?.levels?.length && Math.max(b.start, b.end || 0) >= gamma.fromUs) for (const g of gamma.levels) lv.push({ price: g.tick, type: g.type, name: g.name + (gamma.stale ? ' (stale)' : '') });
     if (orp) for (const [o, name] of [['up1', 'ORP↑1'], ['up2', 'ORP↑2'], ['up3', 'ORP↑3'], ['dn1', 'ORP↓1'], ['dn2', 'ORP↓2'], ['dn3', 'ORP↓3']]) if (orp[o][i] != null) lv.push({ price: orp[o][i], type: 'orp', name });
     at[i] = lv;
   });
   return at;
 }
-export function confluence(bars, p, sessionOf, exchange) {
-  const n = bars.length, price = nulls(n), score = nulls(n), count = nulls(n), confirmed = nulls(n), lv = confluenceLevels(bars, p, sessionOf, exchange);
+export function confluence(bars, p, sessionOf, exchange, gamma = null) {
+  const n = bars.length, price = nulls(n), score = nulls(n), count = nulls(n), confirmed = nulls(n), lv = confluenceLevels(bars, p, sessionOf, exchange, gamma);
   let last = [];
   bars.forEach((b, i) => {
     const cl = confluenceClusters(lv[i], p.tolerance, p.minTypes); count[i] = cl.length; last = cl;
@@ -250,18 +286,32 @@ export function sessionCvd(bars, sessionOf) {
   return out;
 }
 /**
+ * Deep Delta as the Divergence indicator (DEFINITIONS #divergence-detector "alternatives RSI(14) or Deep Delta"; TradeDesk's
+ * reading, residuals batch 2): the session-cumulative delta of executions of at least `ddMin` contracts (core/deepdelta.mjs,
+ * one size range [ddMin, ∞), each print) — the large-print CVD. A bar without trade sizes (history) or without sides makes
+ * it null to the session's end (C2), as the session CVD.
+ */
+export function sessionDeepDelta(bars, tape, sessionOf, ddMin = 20) {
+  const out = nulls(bars.length); if (!tape) return out;
+  const r = deepDelta(bars, tape, { mode: 'ranges', input: 'volume', ranges: [{ enabled: true, min: ddMin, max: 0 }] });
+  let key, acc = 0, ok = true;
+  bars.forEach((b, i) => { const k = sessionOf(b.start); if (i === 0 || k !== key) { key = k; acc = 0; ok = true; } const c = r.series[0][i]; if (!c || b.noAggressor || b.history) ok = false; else acc += c.delta; out[i] = ok ? acc : null; });
+  return out;
+}
+/**
  * Divergence Detector, TradeDesk version (DEFINITIONS #divergence-detector): confirmed Zig Zag swings (reversal in ticks);
  * each swing is compared with the previous swing of its kind at most maxBars earlier. Regular bearish: higher high with a
  * lower indicator (−1); bullish: lower low with a higher indicator (+1); hidden (option): lower high / higher indicator
  * (−2), higher low / lower indicator (+2). The signal is at swing 2's confirmation bar, never earlier.
  */
-export function tdDivergences(bars, p, sessionOf) {
+export function tdDivergences(bars, p, sessionOf, { tape = null, gaps = null } = {}) {
   const n = bars.length, signal = new Array(n).fill(0), marks = [];
-  const ind = p.indicator === 'rsi' ? STUDYLIB.rsi.compute({ x: bars.map(b => b.close), p: { length: 14, smoothing: 'wilder' } }).rsi : sessionCvd(bars, sessionOf);
+  const ind = p.indicator === 'rsi' ? STUDYLIB.rsi.compute({ x: bars.map(b => b.close), p: { length: 14, smoothing: 'wilder' } }).rsi
+    : p.indicator === 'deepdelta' ? sessionDeepDelta(bars, tape, sessionOf, p.ddMin) : sessionCvd(bars, sessionOf);
   const piv = zigzagPivots(bars, p.reversal); let prevH = null, prevL = null;
   for (const m of piv) {
     const prev = m.kind === 'high' ? prevH : prevL;
-    if (prev && m.index - prev.index <= p.maxBars && ind[m.index] != null && ind[prev.index] != null) {
+    if (prev && m.index - prev.index <= p.maxBars && ind[m.index] != null && ind[prev.index] != null && !spansGap(gaps, prev.index, m.index)) { // C7: never across a recording gap
       const dp = m.price - prev.price, di = ind[m.index] - ind[prev.index];
       const s = m.kind === 'high' ? (dp > 0 && di < 0 ? -1 : p.hidden && dp < 0 && di > 0 ? -2 : 0) : (dp < 0 && di > 0 ? 1 : p.hidden && dp > 0 && di < 0 ? 2 : 0);
       if (s && m.confirmedAt < n) { signal[m.confirmedAt] = s; marks.push({ index: m.index, tick: m.price, kind: s > 0 ? 'low' : 'high', confirmed: m.confirmedAt < n - 1, known: m.confirmedAt, from: prev.index, label: { 1: 'bull div', 2: 'hidden bull', '-1': 'bear div', '-2': 'hidden bear' }[s] + ' (vs ' + prev.price + 't)' }); }
@@ -278,7 +328,7 @@ export function tdDivergences(bars, p, sessionOf) {
  * low[i]]; bearish when low[i−2] − high[i] ≥ minTicks. Mitigated when a later bar trades to the zone's midpoint; filled
  * when a later bar trades through the whole zone. Outputs: the newest open zone of each side and the open count.
  */
-export function tdFairValueGaps(bars, p) {
+export function tdFairValueGaps(bars, p, gaps = null) {
   const n = bars.length, out = { bullTop: nulls(n), bullBottom: nulls(n), bearTop: nulls(n), bearBottom: nulls(n), count: nulls(n), mitigated: nulls(n) }, zones = []; let open = [];
   for (let i = 0; i < n; i++) {
     const b = bars[i];
@@ -288,7 +338,7 @@ export function tdFairValueGaps(bars, p) {
       else if (!z.mitigated && (z.kind === 'bull' ? b.low <= mid : b.high >= mid)) { z.mitigated = i; z.label = 'FVG 50 % mitigated'; }
     }
     open = open.filter(z => z.to == null);
-    if (i >= 2 && traded(b) && traded(bars[i - 2])) {
+    if (i >= 2 && traded(b) && traded(bars[i - 2]) && !spansGap(gaps, i - 2, i)) { // C7: no pattern across a recording gap
       const a = bars[i - 2], forming = i === n - 1 ? ' (forming)' : '';
       if (b.low - a.high >= p.minTicks) { const z = { from: i - 1, to: null, top: b.low, bottom: a.high, kind: 'bull', filled: false, mitigated: null, known: i, label: 'FVG' + forming }; zones.push(z); open.push(z); }
       else if (a.low - b.high >= p.minTicks) { const z = { from: i - 1, to: null, top: a.low, bottom: b.high, kind: 'bear', filled: false, mitigated: null, known: i, label: 'FVG' + forming }; zones.push(z); open.push(z); }
@@ -305,8 +355,8 @@ export function tdFairValueGaps(bars, p) {
  * through fills it. A gap found on the forming bar is provisional. Outputs: the newest open gap of each side (its
  * remaining part), its remaining share of the original and the open count.
  */
-export function barGaps(bars, p) {
-  const n = bars.length, out = { upTop: nulls(n), upBottom: nulls(n), dnTop: nulls(n), dnBottom: nulls(n), remaining: nulls(n), count: nulls(n) }, zones = []; let open = [], prev = null;
+export function barGaps(bars, p, gaps = null) {
+  const n = bars.length, out = { upTop: nulls(n), upBottom: nulls(n), dnTop: nulls(n), dnBottom: nulls(n), remaining: nulls(n), count: nulls(n) }, zones = []; let open = [], prev = null, prevI = -1;
   for (let i = 0; i < n; i++) {
     const b = bars[i];
     if (traded(b)) {
@@ -316,12 +366,12 @@ export function barGaps(bars, p) {
         z.label = z.filled ? 'gap filled' : 'gap ' + Math.round((z.top - z.bottom) / z.size * 100) + '%';
       }
       open = open.filter(z => z.to == null);
-      if (prev) {
+      if (prev && !spansGap(gaps, prevI, i)) { // C7: a recording gap is missing data, not a price gap
         const forming = i === n - 1 ? ' (forming)' : '';
         if (b.low - prev.high >= p.minTicks) { const z = { from: i, to: null, top: b.low, bottom: prev.high, size: b.low - prev.high, kind: 'up', filled: false, known: i, label: 'gap 100%' + forming }; zones.push(z); open.push(z); }
         else if (prev.low - b.high >= p.minTicks) { const z = { from: i, to: null, top: prev.low, bottom: b.high, size: prev.low - b.high, kind: 'down', filled: false, known: i, label: 'gap 100%' + forming }; zones.push(z); open.push(z); }
       }
-      prev = b;
+      prev = b; prevI = i;
     }
     const up = open.filter(z => z.kind === 'up').pop(), dn = open.filter(z => z.kind === 'down').pop(), newest = open[open.length - 1];
     out.upTop[i] = up?.top ?? null; out.upBottom[i] = up?.bottom ?? null; out.dnTop[i] = dn?.top ?? null; out.dnBottom[i] = dn?.bottom ?? null;
@@ -371,11 +421,12 @@ export function sessionImbalances(bars, p, segmentOf) {
  * `beyond`) closes beyond the previous bar's high (bullish) / low (bearish). +1 bullish, −1 bearish, 0 none; null when
  * bar i or a run bar has unknown sides (never qualifies, never belongs to a run).
  */
-export function shiftCandles(bars, p) {
+export function shiftCandles(bars, p, gaps = null) {
   const n = bars.length, signal = nulls(n), marks = [], K = p.run;
   const dirOf = b => sign(b.close - b.open);
   for (let i = K; i < n; i++) {
     const b = bars[i], s = sidesOf(b); if (!s || !traded(b)) continue;
+    if (spansGap(gaps, i - K, i)) continue; // C7: the run and the shift bar must lie wholly after a recording gap
     let d = null, sum = 0, ok = true;
     for (let k = i - K; k < i; k++) {
       const x = bars[k], sx = sidesOf(x); if (!sx || !traded(x)) { ok = false; break; }
@@ -494,12 +545,12 @@ export const OWN_STUDIES = {
     outputs: [['z', 'Effort z (÷ mean of previous N)'], ['avg', 'Effort average (EMA of effort)'], ['effort', 'Effort (volume per tick of body)'], ['dir', 'Direction (+1 buy, −1 sell, 0 none)']],
     units: { z: 'none', avg: 'none', effort: 'none', dir: 'none' }, levels: [1, 2],
     params: { length: P(2, 500, 20, true), zMin: P(0.1, 100, 2), share: P(0, 1, 0.2), avgLength: P(1, 500, 20, true), keep: P(1, 100, 10, true) },
-    warmup: p => p.length, compute: ({ bars, p }) => effortZones(bars, p) },
+    warmup: p => p.length, compute: ({ bars, p, market, sessionOf }) => effortZones(bars, p, barGapFlags(bars, market, sessionOf)) },
   tdorp: { label: 'TD Opening Range Projections (TradeDesk definition)', place: 'overlay', input: 'bars', steps: true,
     outputs: [['orHigh', 'OR high'], ['orLow', 'OR low'], ['up1', 'Up q1'], ['up2', 'Up q2'], ['up3', 'Up q3'], ['dn1', 'Down q1'], ['dn2', 'Down q2'], ['dn3', 'Down q3'],
       ['pAbove', 'Sessions that broke above (%)'], ['pBelow', 'Sessions that broke below (%)'], ['pBoth', 'Sessions that broke both (%)'], ['sessions', 'Earlier sessions used']],
     units: { orHigh: 'level', orLow: 'level', up1: 'level', up2: 'level', up3: 'level', dn1: 'level', dn2: 'level', dn3: 'level', pAbove: 'none', pBelow: 'none', pBoth: 'none', sessions: 'count' },
-    params: { minutes: O(['15', '30', '60'], '30'), sessions: P(1, 250, 60, true), minSessions: P(1, 250, 20, true), q1: P(1, 99, 50), q2: P(1, 99, 75), q3: P(1, 99, 90) },
+    params: { minutes: O(['15', '30', '60'], '30'), sessions: P(1, 250, 60, true), minSessions: P(1, 250, 20, true), q1: P(1, 99, 50), q2: P(1, 99, 75), q3: P(1, 99, 90), earlyClose: O(['skip', 'include'], 'skip') },
     warmup: () => 0, compute: ({ bars, p, exchange }) => openingRangeProjections(bars, { ...p, minutes: Number(p.minutes) }, exchange) },
   tdagap: { label: 'Auction Gap Tracker (TradeDesk definition)', place: 'overlay', input: 'bars', steps: true,
     outputs: [['prevClose', 'Previous close (gap reference)'], ['open', 'Session open'], ['gap', 'Gap (open − previous close)'], ['fillPct', 'Fill %'], ['filled', 'Filled (1) or not (0)'], ['histFill', 'Past same-direction gaps ≥ this size filled (%)']],
@@ -509,21 +560,21 @@ export const OWN_STUDIES = {
   tdconfluence: { label: 'Confluence Identifier (TradeDesk definition)', place: 'overlay', input: 'bars',
     outputs: [['price', 'Strongest confluence (price)'], ['score', 'Its score (distinct source types)'], ['count', 'Confluences'], ['confirmed', 'Confirmed (1) or provisional (0)']],
     units: { price: 'level', score: 'count', count: 'count', confirmed: 'none' },
-    params: { tolerance: P(0, 1000, 4, true), minTypes: P(2, 20, 3, true), prior: P(0, 1, 1, true), profile: P(0, 1, 1, true), naked: P(0, 1, 1, true), ib: P(0, 1, 1, true), ibMinutes: P(1, 240, 60, true), vwap: P(0, 1, 1, true), dpoc: P(0, 1, 1, true), orp: P(0, 1, 1, true) },
-    warmup: () => 0, compute: ({ bars, p, sessionOf, exchange }) => confluence(bars, p, sessionOf, exchange) },
-  tddiv: { label: 'Divergence Detector — Zig Zag swings vs session CVD or RSI (TradeDesk definition)', place: 'overlay', input: 'bars',
-    outputs: [['signal', 'Signal at swing 2 confirmation (+1 bull, −1 bear, ±2 hidden)'], ['ind', 'Indicator (session CVD or RSI)']],
+    params: { tolerance: P(0, 1000, 4, true), minTypes: P(2, 20, 3, true), prior: P(0, 1, 1, true), profile: P(0, 1, 1, true), naked: P(0, 1, 1, true), ib: P(0, 1, 1, true), ibMinutes: P(1, 240, 60, true), vwap: P(0, 1, 1, true), dpoc: P(0, 1, 1, true), orp: P(0, 1, 1, true), gamma: P(0, 1, 1, true) },
+    warmup: () => 0, compute: ({ bars, p, sessionOf, exchange, market }) => confluence(bars, p, sessionOf, exchange, market?.confluenceGamma ?? null) },
+  tddiv: { label: 'Divergence Detector — Zig Zag swings vs session CVD, RSI or Deep Delta (TradeDesk definition)', place: 'overlay', input: 'bars',
+    outputs: [['signal', 'Signal at swing 2 confirmation (+1 bull, −1 bear, ±2 hidden)'], ['ind', 'Indicator (session CVD, RSI or session Deep Delta)']],
     units: { signal: 'none', ind: 'none' },
-    params: { reversal: P(1, 100000, 20, true), indicator: O(['cvd', 'rsi'], 'cvd'), maxBars: P(2, 5000, 50, true), hidden: P(0, 1, 0, true) },
-    warmup: () => 0, compute: ({ bars, p, sessionOf }) => tdDivergences(bars, p, sessionOf) },
+    params: { reversal: P(1, 100000, 20, true), indicator: O(['cvd', 'rsi', 'deepdelta'], 'cvd'), maxBars: P(2, 5000, 50, true), hidden: P(0, 1, 0, true), ddMin: P(1, 1e6, 20, true) },
+    warmup: () => 0, compute: ({ bars, p, sessionOf, tape, market }) => tdDivergences(bars, p, sessionOf, { tape, gaps: barGapFlags(bars, market, sessionOf) }) },
   tdfvg: { label: 'FVG Identifier — with 50 % mitigation (TradeDesk definition)', place: 'overlay', input: 'bars',
     outputs: [['bullTop', 'Newest open bullish FVG — top'], ['bullBottom', 'Newest open bullish FVG — bottom'], ['bearTop', 'Newest open bearish FVG — top'], ['bearBottom', 'Newest open bearish FVG — bottom'], ['count', 'Open FVGs'], ['mitigated', 'Open FVGs mitigated 50 %']],
     units: { bullTop: 'level', bullBottom: 'level', bearTop: 'level', bearBottom: 'level', count: 'count', mitigated: 'count' },
-    params: { minTicks: P(1, 100000, 1, true) }, warmup: () => 2, compute: ({ bars, p }) => tdFairValueGaps(bars, p) },
+    params: { minTicks: P(1, 100000, 1, true) }, warmup: () => 2, compute: ({ bars, p, market, sessionOf }) => tdFairValueGaps(bars, p, barGapFlags(bars, market, sessionOf)) },
   tdgap: { label: 'Gap Detector — bar to bar, remaining part (TradeDesk definition)', place: 'overlay', input: 'bars',
     outputs: [['upTop', 'Newest open gap up — top'], ['upBottom', 'Newest open gap up — bottom'], ['dnTop', 'Newest open gap down — top'], ['dnBottom', 'Newest open gap down — bottom'], ['remaining', 'Newest gap remaining (%)'], ['count', 'Open gaps']],
     units: { upTop: 'level', upBottom: 'level', dnTop: 'level', dnBottom: 'level', remaining: 'none', count: 'count' },
-    params: { minTicks: P(1, 100000, 1, true) }, warmup: () => 1, compute: ({ bars, p }) => barGaps(bars, p) },
+    params: { minTicks: P(1, 100000, 1, true) }, warmup: () => 1, compute: ({ bars, p, market, sessionOf }) => barGaps(bars, p, barGapFlags(bars, market, sessionOf)) },
   tdsessimb: { label: 'Session Imbalance (TradeDesk definition)', place: 'pane', input: 'bars', priceMarks: true,
     outputs: [['ratio', 'Session delta ratio (ask − bid) ÷ (ask + bid)'], ['buyRows', 'Buy imbalance rows'], ['sellRows', 'Sell imbalance rows'], ['stackedBuy', 'Stacked buy zones'], ['stackedSell', 'Stacked sell zones'], ['unsided', 'Bars without sides left out']],
     units: { ratio: 'none', buyRows: 'count', sellRows: 'count', stackedBuy: 'count', stackedSell: 'count', unsided: 'count' }, levels: [0],
@@ -531,7 +582,7 @@ export const OWN_STUDIES = {
     warmup: () => 0, compute: ({ bars, p, sessionOf, segmentOf }) => sessionImbalances(bars, p, segmentOf || sessionOf) },
   tdshift: { label: 'Shift Candle (TradeDesk definition)', place: 'overlay', input: 'bars',
     outputs: [['signal', 'Shift candle (+1 bullish, −1 bearish)']], units: { signal: 'none' },
-    params: { run: P(1, 50, 3, true), mult: P(0, 100, 1.5), beyond: P(0, 1, 1, true) }, warmup: p => p.run, compute: ({ bars, p }) => shiftCandles(bars, p) },
+    params: { run: P(1, 50, 3, true), mult: P(0, 100, 1.5), beyond: P(0, 1, 1, true) }, warmup: p => p.run, compute: ({ bars, p, market, sessionOf }) => shiftCandles(bars, p, barGapFlags(bars, market, sessionOf)) },
   tdswing: { label: 'Swing Point — fractal 2/2 (TradeDesk definition)', place: 'overlay', input: 'bars', steps: true,
     outputs: [['high', 'Last confirmed swing high'], ['low', 'Last confirmed swing low'], ['provHigh', 'Provisional swing high'], ['provLow', 'Provisional swing low']],
     units: { high: 'level', low: 'level', provHigh: 'level', provLow: 'level' },

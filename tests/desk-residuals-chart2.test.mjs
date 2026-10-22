@@ -607,3 +607,91 @@ test('F06.06 inferred halt: a silent tape for ≥ 30 s while open on an instrume
   assert.ok(c.markerSpans(c.bars.length - 1).some(([k, t]) => k === 'warn chart-halt' && /^no prints for 45 s while open \(usually every 0\.2 s\) — possibly halted \(inferred from a silent tape; not the exchange's state\)$/.test(t)));
   c.clock = () => us('2026-10-07T14:59:00Z') + 7.8e6 + 10e6; assert.ok(!c.markerSpans(c.bars.length - 1).some(([k]) => k === 'warn chart-halt'));
 });
+
+// ---- 11b gaps: C6 correction marks, C7 recording gaps, gamma Confluence sources, Deep Delta divergence, ORP early close -----
+
+// FVG fixture, 1-minute bars from 09:00: bar 0 high 100, bar 1 101–106, bar 2 low 104 → a bullish FVG [100, 104] known at bar 2;
+// bars 3, 4 trade 105 (no fill, no mitigation, no second gap). A correction then cancels bar 2's 104 low (its print moves to 108): the FVG becomes [100, 108]
+// (revised); a second correction moves bar 2 to 99 (no FVG): withdrawn — kept at its bar, faded, labelled.
+const fvgTrades = low2 => [[1, 100, 1, 1], [61, 101, 1, 1], [62, 106, 1, 1], [121, low2, 1, 1], [122, 110, 1, 1], [181, 105, 1, 1], [241, 105, 1, 1]];
+test('C6 on the 11b bar studies: a correction that changes a confirmed zone marks it "revised (correction)"; one that removes it keeps it "withdrawn (correction)"', async () => {
+  const { c, store } = await chartWith({ trades: fvgTrades(104), config: { spec: { kind: 'time', seconds: 60 }, studies: [lib('lib:tdfvg', {}, 'fv')] } });
+  const zones = () => c.studyValues().fv.values._zones.filter(z => z.from === 1).map(z => [z.from, z.top, z.bottom, z.label]); // the zone of bars 0–2 (later bars may form their own)
+  assert.deepEqual(zones(), [[1, 104, 100, 'FVG']]);
+  const correct = low2 => { store.tape = tapeOf(fvgTrades(low2)); store.corrections = { ...store.corrections, seq: store.corrections.seq + 1, total: store.corrections.total + 1 }; store.resets++; store.version++; c.frame(); };
+  correct(108); assert.deepEqual(zones(), [[1, 108, 100, 'FVG · revised (correction)']]);
+  correct(99); const z = c.studyValues().fv.values._zones.filter(x => x.from === 1); assert.deepEqual(z.map(x => [x.from, x.top, x.bottom, x.withdrawn ?? false, x.label]), [[1, 108, 100, true, 'FVG · withdrawn (correction)']]); // its last confirmed values
+  // A rebuild that is not a correction (another bar type) does not mark anything; a new market clears the history.
+  c.setStore(null); c.setStore(store); c.frame(); assert.deepEqual(c.studyValues().fv.values._zones.filter(x => x.from === 1), []);
+});
+test('C7 for bar studies: a recording gap > 5 s inside a session flags the next bar; windows across it are not computed (FVG, Effort)', async () => {
+  const { barGapFlags, tdFairValueGaps, effortZones } = await import('../src/core/ownstudies.mjs');
+  const { c } = await chartWith({ trades: fvgTrades(104), config: { spec: { kind: 'time', seconds: 60 } } });
+  const sessionOf = us => segmentStart('CME', us / 1000);
+  // 2 s columns from 09:00 to 09:05 with nothing recorded 09:01:30 → 09:02:00 (30 s): bar 2 (09:02, its first print 09:02:01) follows the gap.
+  const T0ms = T0 / 1000, full = []; for (let t = T0ms; t <= T0ms + 300000; t += 2000) full.push({ t, k: 1, r: [100, 1, 0], e: 1 });
+  const cols = full.filter(x => x.t <= T0ms + 90000 || x.t >= T0ms + 120000);
+  const flags = barGapFlags(c.bars, { coarse: cols }, sessionOf);
+  assert.deepEqual(flags, [false, false, true, false, false]);
+  assert.equal(barGapFlags(c.bars, { coarse: full.filter(x => x.t !== T0ms + 92000) }, sessionOf), null); // 4 s: not a gap
+  assert.equal(barGapFlags(c.bars, null, sessionOf), null);
+  // FVG across the gap (bars 0–2): not formed; without gap information it is (the built behaviour).
+  assert.equal(tdFairValueGaps(c.bars, { minTicks: 1 }, flags)._zones.length, 0); assert.equal(tdFairValueGaps(c.bars, { minTicks: 1 })._zones.length, 1);
+  // Effort z with N = 1: bar 2's window (bars 1–2) spans the gap → null; bar 3 (window 2–3, after the gap) computed.
+  const e = effortZones(c.bars, { length: 1, zMin: 99, share: 0.2, avgLength: 2, keep: 10 }, flags), e0 = effortZones(c.bars, { length: 1, zMin: 99, share: 0.2, avgLength: 2, keep: 10 });
+  assert.equal(e.z[2], null); assert.notEqual(e0.z[2], null); assert.equal(e.z[3], e0.z[3]);
+  // On the chart (the store's 2 s columns are the market's): the same.
+  c.store.coarse = cols; c.store.coarseBase = 0; c.setConfig({ studies: [lib('lib:tdfvg', {}, 'fv')] }); assert.equal(c.studyValues().fv.values._zones.length, 0);
+});
+test('Confluence Identifier with gamma levels (call wall, zero cross) from the chart\'s gamma result, from its capture time only', async () => {
+  // Session 10-06: high 5012.75 (tick 20051), close and low 5010.00 (20040). Session 10-07 trades 20045–20046. Gamma captured
+  // 10-07 09:01:30 CDT: call wall 5011.75 (20047), zero cross 5012.25 (20049). Sources: previous high / low / close only (+ gamma).
+  // Near 5012: prev high + call wall + zero γ = 3 types within 4 ticks → score 3 at 20049 (mean of 20047, 20049, 20051) from bar 4
+  // (its trade at 09:02, after the capture); bars 2 and 3 (09:00, 09:01) have only the previous session's levels.
+  const t6 = us('2026-10-06T14:00:00Z'), t7 = us('2026-10-07T14:00:00Z'), tape = new Tape(4);
+  for (const [t, k] of [[t6, 20051], [t6 + 300e6, 20040], [t7, 20045], [t7 + 60e6, 20046], [t7 + 120e6, 20045]]) tape.push(t, k, 1, 1, 0);
+  const gex = { status: 'ok', capturedAt: Date.parse('2026-10-07T14:01:30Z'), stamp: 'a', levels: [{ kind: 'call_wall', label: 'Call wall', source: 0, price: 5011.75, zeroDte: false }, { kind: 'flip', label: '0 cross', source: 0, price: 5012.25, zeroDte: false }] };
+  const p = { tolerance: 4, minTypes: 3, prior: 1, profile: 0, naked: 0, ib: 0, vwap: 0, dpoc: 0, orp: 0 };
+  const { c } = await chartWith({ t0: t6, config: { spec: { kind: 'time', seconds: 60 }, studies: [lib('lib:tdconfluence', p, 'cf')] }, host: { gex: () => gex } });
+  c.store.tape = tape; c.store.version++; c.store.resets++; c.frame();
+  const v = c.studyValues().cf.values;
+  assert.deepEqual(v.score, [null, null, null, null, 3]); assert.deepEqual(v.price.slice(4), [20049]);
+  assert.ok(v._zones.some(z => /call wall/.test(z.label) && /zero γ/.test(z.label)));
+  // Gamma off: no confluence.
+  c.setConfig({ studies: [lib('lib:tdconfluence', { ...p, gamma: 0 }, 'cf')] }); assert.deepEqual(c.studyValues().cf.values.score, [null, null, null, null, null]);
+});
+test('Divergence with Deep Delta: the session-cumulative delta of prints of at least ddMin contracts (hand-worked); history bars unknown', async () => {
+  const { sessionDeepDelta } = await import('../src/core/ownstudies.mjs');
+  // Bar 0: buy 25, sell 3 → large-print delta +25; bar 1: sell 30, buy 5 → −30; cumulative +25, −5. ddMin 20.
+  const { c } = await chartWith({ trades: [[1, 100, 25, 1], [2, 100, 3, -1], [61, 99, 30, -1], [62, 99, 5, 1]], config: { spec: { kind: 'time', seconds: 60 } } });
+  assert.deepEqual(sessionDeepDelta(c.bars, c.store.tape, us => segmentStart('CME', us / 1000), 20), [25, -5]);
+  assert.deepEqual(sessionDeepDelta(c.bars, null, () => 0, 20), [null, null]);
+  const { studyDef } = await import('../src/core/studylib.mjs');
+  assert.ok(studyDef('tddiv').params.indicator.options.includes('deepdelta'));
+  c.setConfig({ studies: [lib('lib:tddiv', { indicator: 'deepdelta', ddMin: 20 }, 'dv')] }); assert.deepEqual(c.studyValues().dv.values.ind, [25, -5]);
+});
+test('ORP early-close sessions (DEFINITIONS #orp-early-close): left out of the calibration by default and counted; "include" keeps them', async () => {
+  const { setSessionCalendar } = await import('../src/core/session.mjs');
+  const { installCalendar } = await import('../src/core/calendar.mjs');
+  const { readFileSync } = await import('node:fs');
+  const cal = installCalendar(JSON.parse(readFileSync(new URL('../data/calendar/exchange-calendar.v1.json', import.meta.url), 'utf8')));
+  try {
+    const { openingRangeProjections } = await import('../src/core/ownstudies.mjs');
+    const { BarBuilder } = await import('../src/desk/bars.ts');
+    // ES RTH 08:30–15:00 CT. Sessions 11-24, 11-25 (normal), 11-27 (early close 12:15 CT) and 11-30 (today). Each earlier
+    // session: OR 08:30–09:00 at 100–110 (prints 08:31, 08:59), then a high of 110 + 5·k at 10:00 and a print at 14:59
+    // (12:14 on the early-close day). Minimum 1 session. Skip (default): 2 sessions used (24th up 0.5 R, 25th 1.0 R);
+    // include: 3 (the 27th, up 1.5 R, counted).
+    const days = [['2026-11-24', 1], ['2026-11-25', 2], ['2026-11-27', 3]], tape = new Tape(4), at = (d, hm) => Date.parse(d + 'T' + hm + ':00-06:00') * 1000;
+    for (const [d, k] of days) for (const [hm, tick] of [['08:31', 100], ['08:59', 110], ['10:00', 110 + 5 * k], [d === '2026-11-27' ? '12:14' : '14:59', 105]]) tape.push(at(d, hm), tick, 1, 1, 0);
+    for (const [hm, tick] of [['08:31', 200], ['08:59', 210], ['09:05', 205]]) tape.push(at('2026-11-30', hm), tick, 1, 1, 0);
+    const b = new BarBuilder({ kind: 'time', seconds: 60 }, 0, 'CME'); b.update(tape);
+    const P = { minutes: 30, sessions: 60, minSessions: 1, q1: 50, q2: 75, q3: 90 };
+    const skip = openingRangeProjections(b.bars, P, 'CME'), inc = openingRangeProjections(b.bars, { ...P, earlyClose: 'include' }, 'CME');
+    const last = b.bars.length - 1;
+    assert.equal(skip.sessions[last], 2); assert.equal(inc.sessions[last], 3);
+    assert.ok(skip._notes.some(n => /^1 early-close session\(s\) left out of the calibration/.test(n)));
+    // Today's OR 200–210 (R 10): skip → median of 0.5, 1.0 = 0.75 → 217.5 → 218 (rounded); include → median 1.0 → 220.
+    assert.equal(skip.up1[last], 218); assert.equal(inc.up1[last], 220);
+  } finally { setSessionCalendar(null); void cal; }
+});
