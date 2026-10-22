@@ -1,0 +1,1 @@
+{ "id": "bar-range", "title": "Bar range (example study module)", "version": "1.0.0", "apiVersion": 2, "kind": "study", "entry": "bundle.js", "delivery": "latest", "settings": [] }

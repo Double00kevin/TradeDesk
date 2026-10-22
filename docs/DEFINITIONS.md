@@ -404,7 +404,7 @@ A budget miss is a defect for the final acceptance wave, not a reason to change 
 - **Calculation (each bar of session S).** *Prior*: the previous completed session's high, low, close (PDH / PDL / PDC) and its POC (R3 low), VAH, VAL (R2). *Open*: S's first traded price. *Current*: S's high / low so far. *Overnight*: high / low of S's bars before the RTH open. *Custom*: a typed price list (`5012.25; 5000 Big figure`). Option *until touched* (R5, from S's first bar): a prior or overnight level is drawn through the bar that touched it and ends after it.
 - **States.** Prior, open and custom: confirmed from S's first bar. Current: provisional. Overnight: provisional before the RTH open, confirmed from it.
 - **Drawn.** Step lines per session with right-edge labels; custom levels as labelled lines.
-- **Validation.** S1 bars (o12 h20 l10 c15), (o15 h25 l14 c22); S2 bars (o21 h24 l18 c22), (o22 h30 l23 c29), (o29 h28 l26 c27). On S2: PDH 25, PDL 10, PDC 22, open 21; current high 24, 30, 30, low 18. Until touched: PDH 25 on S2 bars 0 and 1 (bar 1, 23–30, touches it), null on bar 2; PDL 10 stays. Overnight (CME, RTH 08:30 CT): a 17:00 CT bar h30 l20, then an 08:30 CT bar h35 l25 → ONH 30, ONL 20 on both.
+- **Validation.** S1 bars (o12 h20 l10 c15), (o15 h25 l14 c22); S2 bars (o21 h24 l18 c22), (o23 h30 l23 c29), (o28 h28 l26 c27). On S2: PDH 25, PDL 10, PDC 22, open 21; current high 24, 30, 30, low 18. Until touched: PDH 25 on S2 bars 0 and 1 (bar 1, 23–30, touches it), null on bar 2; PDL 10 stays. Overnight (CME, RTH 08:30 CT): a 17:00 CT bar h30 l20, then an 08:30 CT bar h35 l25 → ONH 30, ONL 20 on both.
 
 <a id="absolute-levels"></a>
 ### Absolute Levels — `lib:tdabsolute`

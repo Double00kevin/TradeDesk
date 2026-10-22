@@ -2,7 +2,9 @@ import { createServer } from 'node:http';
 import { readFile, writeFile, mkdir, rename, readdir, lstat, realpath } from 'node:fs/promises';
 import { resolve, dirname, extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { catalog } from './catalog.mjs';
+import { catalog, catalogRevision } from './catalog.mjs';
+import { ToolStore } from './tool-store.mjs';
+import { SANDBOX_HTML, SANDBOX_CSP } from './tool-sandbox.mjs';
 import { syntheticDataset, validateDataset } from '../src/math.mjs';
 import {readLive,liveUpdates,stopLive} from './rithmic-live.mjs';
 import {createRegistry,validId} from '../src/instruments.mjs';
@@ -66,6 +68,8 @@ if (deskEnabled) {
 }
 const fixtureDir = join(runtime, 'fixtures');
 const toolDir = join(runtime, 'tools');
+// Runtime tool versions (docs/TOOLS.md#store): install / update / activate / rollback / remove from the desk; every version kept.
+const toolStore = new ToolStore({ runtime });
 const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml' };
 async function datasets(includeFixture=false) {
@@ -125,8 +129,8 @@ export function validateLayout(value) {
   }
   return value;
 }
-async function body(req) {
-  let text = ''; for await (const chunk of req) { text += chunk; if (text.length > 32768) throw Error('Request too large'); } return JSON.parse(text);
+async function body(req, limit = 32768) {
+  let text = ''; for await (const chunk of req) { text += chunk; if (text.length > limit) throw Error('Request too large'); } return JSON.parse(text);
 }
 const server = createServer(async (req, res) => {
   res.setHeader('Content-Security-Policy', csp); res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Cache-Control', 'no-store');
@@ -225,6 +229,21 @@ const server = createServer(async (req, res) => {
     if (url.pathname === '/api/options') { try { const data=JSON.parse(await readFile(join(runtime, 'options', 'chains.json'), 'utf8'));try{const inputs=JSON.parse(await readFile(join(runtime,'options','projection-inputs.json'),'utf8'));for(const chain of data.chains){chain.projectionInputs=inputs.rows.find(row=>row.id===chain.id);chain.projectionMethod=inputs.method;chain.quoteTimestamp=inputs.quoteTimestamp;}}catch(e){if(e.code!=='ENOENT')throw e;}return send(200,data); } catch(e) { if(e.code==='ENOENT') return send(200,{chains:[]}); throw e; } }
     if (url.pathname === '/api/history') { const data = (await datasets(fixtureWorkspace)).find(d => d.id === url.searchParams.get('dataset')); return data ? send(200, data) : send(404, { error: 'Unknown dataset' }); }
     if (url.pathname === '/api/catalog') return send(200, await catalog(toolDir));
+    if (url.pathname === '/api/catalog/revision') return send(200, { revision: await catalogRevision(toolDir) });
+    // Tool versions (docs/TOOLS.md#store). Reads: GET /api/tools. Changes: same-origin POST with X-TradeDesk-Tools: 1, JSON only.
+    if (url.pathname === '/api/tools') return req.method === 'GET' ? send(200, await toolStore.list()) : send(405, { error: 'Method refused' });
+    if (url.pathname.startsWith('/api/tools/')) {
+      if (req.method !== 'POST') return send(405, { error: 'Method refused' });
+      if (req.headers.origin !== origin || req.headers['x-tradedesk-tools'] !== '1') return send(403, { error: 'Same-origin desk request required' });
+      if (!/^application\/json\b/.test(String(req.headers['content-type'] || ''))) return send(415, { error: 'JSON required' });
+      const action = url.pathname.slice('/api/tools/'.length), b = await body(req, 2 * 1024 * 1024);
+      const tool = action === 'install' ? await toolStore.install(b.id, { manifest: b.manifest, bundle: b.bundle, trust: b.trust, how: 'desk' })
+        : action === 'activate' ? await toolStore.activate(b.id, b.version)
+        : action === 'rollback' ? await toolStore.rollback(b.id)
+        : action === 'remove' ? await toolStore.remove(b.id) : null;
+      if (!tool) return send(404, { error: 'Unknown tool action' });
+      return send(200, { ok: true, tool, revision: await catalogRevision(toolDir) });
+    }
     if (url.pathname === '/api/layouts') {
       const folder=join(runtime,'layouts');await mkdir(folder,{recursive:true});const name=url.searchParams.get('name');
       if(!name&&req.method==='GET') return send(200,(await readdir(folder)).filter(n=>/^[a-zA-Z0-9 _-]{1,48}\.json$/.test(n)).map(n=>n.slice(0,-5)));
@@ -245,11 +264,14 @@ const server = createServer(async (req, res) => {
       return send(405, { error: 'Method refused' });
     }
     if (req.method !== 'GET') return send(405, { error: 'Read-only route' });
+    if (url.pathname === '/tool-sandbox.html') { res.setHeader('Content-Security-Policy', SANDBOX_CSP); return send(200, SANDBOX_HTML, 'text/html'); }
     if (url.pathname.startsWith('/tools/')) {
       const match = /^\/tools\/([a-z][a-z0-9-]{0,47})\/bundle\.js$/.exec(url.pathname);
       if (!match) return send(404, { error: 'Unknown tool asset' });
       const entry = (await catalog(toolDir)).tools.find(m => m.id === match[1]);
       if (!entry || url.searchParams.get('sha') !== entry.sha256) return send(409, { error: 'Tool changed; refresh catalog' });
+      // An untrusted tool runs only in the sandbox frame (it receives the text over its port), never as a desk-page script.
+      if (entry.trust === 'untrusted' && req.headers['sec-fetch-dest'] === 'script') return send(403, { error: 'Untrusted tool: runs sandboxed only' });
       const bytes = await readFile(join(toolDir, entry.id, entry.entry));
       return send(200, bytes, 'text/javascript');
     }

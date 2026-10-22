@@ -1,6 +1,7 @@
 // Chart window: instrument/bar-type toolbar, left drawing toolbar, the chart canvas and
 // the bottom templates bar (one-click study presets; right-click opens settings).
 
+import { onRuntimeStudies } from '../../core/runtime-studies.mjs';
 import { rollTransformPoints, rootOf } from '../../core/roll.mjs';
 import { Chart } from '../chart/chart';
 import { defaultChartConfig, swapDrawings, type ChartConfig, type DrawingType, type StudyConfig } from '../chart/types';
@@ -1099,10 +1100,13 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   renderTemplates(); updateTitle();
   if (marketId) setMarket(marketId, false);
   else if (ctx.lastByGroup.get(linkGroup)) setMarket(ctx.lastByGroup.get(linkGroup)!, false);
+  // Study modules installed at runtime (docs/TOOLS.md#studies): a registered, changed or removed module recomputes this chart's
+  // studies of that kind at once (a removed module's saved study is kept, off, as an unknown type).
+  const offRuntimeStudies = onRuntimeStudies(() => { if (chart.config.studies.some(s => s.type.startsWith('lib:rt.'))) chart.setConfig({}); });
   return {
     element: root, kind: 'chart',
     state: () => ({ ...state, marketId, link: linkGroup, config: chart.config }),
-    dispose: () => { offAlerts(); offMarkers(); offGex(); offReplayClock(); gexRelease?.(); unlink(); uncross(); ctx.setCrosshair(linkGroup, null, onCrosshair); watch?.release(); chart.dispose(); },
+    dispose: () => { offRuntimeStudies(); offAlerts(); offMarkers(); offGex(); offReplayClock(); gexRelease?.(); unlink(); uncross(); ctx.setCrosshair(linkGroup, null, onCrosshair); watch?.release(); chart.dispose(); },
     setMarket: (id: string) => setMarket(id),
     retarget: (id: string) => setMarket(id, false, true),
     rendered: () => chart.rendered,

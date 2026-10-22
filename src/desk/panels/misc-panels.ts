@@ -3,6 +3,7 @@
 import { marketStateOf, stateText } from '../market-state';
 import { h, icon, toast, dialog, form } from '../ui';
 import { theme } from '../theme';
+import { budgetText } from '../tools-budget';
 import { formatTick, formatVolume, parseFutureSymbol } from '../../core/instrument.mjs';
 import { daysToExpiry } from './scanner-panels';
 import { marketBinding, frameLoop } from './market-panel';
@@ -159,6 +160,8 @@ export function diagnosticsRows(r: any): DiagRow[] {
     add('Panels', p.title || p.kind, p.kind + ' · ' + p.window + ' · ' + what + (p.rebuilds ? ' · rebuilt ' + p.rebuilds + '×' : '') + (p.failures ? ' · failed ' + p.failures + '×' : '') + (p.source ? ' · ' + p.source : '') + ' · id ' + p.id, lvl);
     if (p.tool) add('Tools', p.tool.tool || '(none chosen)', p.tool.state + (p.tool.detail ? ' — ' + p.tool.detail : '') + ' · started ' + p.tool.starts + '× · failed ' + p.tool.failures + '×', p.tool.state === 'running' ? 'ok' : p.tool.state === 'loading' || p.tool.state === 'none' ? 'info' : 'bad');
   }
+  for (const p of r.panels || []) if (p.tool?.budget) add('Tools', (p.tool.tool || '?') + ' budget', (p.tool.sandboxed ? 'sandboxed · ' : '') + 'API ' + (p.tool.api ?? 1) + ' · ' + budgetText(p.tool.budget) + (p.tool.budget.stopped ? ' · stopped: ' + p.tool.budget.stopped : ''), p.tool.budget.stopped ? 'bad' : p.tool.budget.throttled || p.tool.budget.overFrames ? 'warn' : 'ok');
+  for (const m of r.studyModules || []) add('Tools', 'Study module ' + m.tool + ' ' + m.version, m.state + (m.ids.length ? ' · ' + m.ids.length + ' stud' + (m.ids.length === 1 ? 'y' : 'ies') : '') + (m.errors.length ? ' · ' + m.errors.join('; ') : ''), m.state === 'registered' && !m.errors.length ? 'ok' : m.state === 'registered' ? 'warn' : 'bad');
   for (const i of r.popouts?.positions || []) add('Pop-outs', 'Position ' + i.panels.join(', '), i.state + (i.reason ? ' (' + i.reason + ')' : ''), i.state === 'confirmed' ? 'ok' : i.state === 'pending' ? 'info' : 'warn');
   for (const s of r.popouts?.sizes || []) add('Pop-outs', 'Size ' + s.panels.join(', '), s.width + '×' + s.height + ' ' + s.state + (s.result ? ' (opened at ' + s.result.before.width + '×' + s.result.before.height + (s.result.resized ? ', corrected to ' + s.result.after.width + '×' + s.result.after.height : '') + ')' : ''), s.state === 'confirmed' ? 'ok' : s.state === 'pending' ? 'info' : 'warn');
   for (const b of (r.rebinds || []).slice(-5)) add('Replay', 'Rebound ' + b.panel, b.from + ' → ' + b.to + ' at ' + b.utc);

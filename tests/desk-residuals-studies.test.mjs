@@ -80,8 +80,8 @@ test('E05 Profile Values study: developing per bar, prior session constant, each
 // ---- Important Levels ---------------------------------------------------------------------------------------------------
 
 test('Important Levels: prior high / low / close, open, current, until touched — the DEFINITIONS example', () => {
-  // S1 (o12 h20 l10 c15), (o15 h25 l14 c22); S2 (o21 h24 l18 c22), (o22 h30 l23 c29), (o29 h28 l26 c27).
-  const bars = [ohlc(0, 12, 20, 10, 15), ohlc(1, 15, 25, 14, 22), ohlc(2, 21, 24, 18, 22), ohlc(3, 22, 30, 23, 29), ohlc(4, 29, 28, 26, 27)];
+  // S1 (o12 h20 l10 c15), (o15 h25 l14 c22); S2 (o21 h24 l18 c22), (o23 h30 l23 c29), (o28 h28 l26 c27).
+  const bars = [ohlc(0, 12, 20, 10, 15), ohlc(1, 15, 25, 14, 22), ohlc(2, 21, 24, 18, 22), ohlc(3, 23, 30, 23, 29), ohlc(4, 28, 28, 26, 27)];
   const sessionOf = s => s < 120e6 ? 0 : 1;
   const r = lib('tdimportant', bars, { current: 1 }, { sessionOf });
   assert.deepEqual(r.pdh, [null, null, 25, 25, 25]); assert.deepEqual(r.pdl, [null, null, 10, 10, 10]); assert.deepEqual(r.pdc, [null, null, 22, 22, 22]);

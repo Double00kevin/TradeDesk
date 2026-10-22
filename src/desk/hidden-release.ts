@@ -42,6 +42,8 @@ export function holdWhileShown(el: any, acquire: () => () => void, opts: { exemp
   x.release = acquire(); holds.add(x); ensureTimer();
   return {
     get held() { return !!x.release; },
+    /** Change the exemption (a runtime tool learns from its manifest whether it keeps data while hidden). Exempting re-acquires at once. */
+    setExempt: (b: boolean) => { x.exempt = b; if (b) { x.hiddenSince = null; if (!x.release && !x.dead) { counts.reacquires++; x.release = x.acquire(); } } },
     dispose: () => { if (x.dead) return; x.dead = true; holds.delete(x); const r = x.release; x.release = null; r?.(); },
   };
 }

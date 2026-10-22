@@ -15,6 +15,8 @@ import { exchangeClock } from '../core/session.mjs';
 import { sourceStatusText, sourceChipText } from '../core/source-status.mjs';
 import { originals, originalName } from './workspace-file';
 import { marketStateOf, stateText, stateTitle, STATE_CLASS } from './market-state';
+import { startStudyModules } from './tool-studies';
+import { openToolManager } from './tools-manage';
 
 applyTheme(activeTheme());
 window.addEventListener('storage', e => { if (e.key?.startsWith('tradedesk.desk.theme')) applyTheme(activeTheme()); });
@@ -53,6 +55,7 @@ conn.on(m => {
     // First run: a live E-mini S&P chart when Rithmic is up, otherwise the clearly labelled simulator.
     const first = m.settings?.instruments?.[0]?.id || (live ? 'rithmic|CME:ESZ6' : 'sim|CME:ESZ6');
     workspace.start(first);
+    startStudyModules(); // study modules installed at runtime (docs/TOOLS.md#studies), followed live
     wsName.textContent = workspace.name + ' ▾';
     if (live && !m.settings?.instruments?.length) void conn.request('resolve', { source: 'rithmic', root: 'ES', exchange: 'CME' }).then((r: any) => { if (r.symbol && r.symbol !== 'ESZ6') ctx.setLinked('green', 'rithmic|' + (r.exchange || 'CME') + ':' + r.symbol); }).catch(() => {});
   }
@@ -119,6 +122,7 @@ function optionsMenu(anchor: HTMLElement) {
     { label: 'Connection & recording…', action: () => void connectionDialog(ctx) },
     { label: 'Replay tick data', action: () => workspace.open('replay', {}) },
     { label: 'Skin / theme settings…', action: () => void themeEditor() },
+    { label: 'Manage runtime tools…', hint: 'install, update, roll back', action: () => void openToolManager(document, null) },
     { separator: true },
     { label: 'Reset to default layout', action: () => { if (confirm('Replace the current layout with the default layout?')) workspace.defaultLayout(ctx.defaultSource() + '|CME:ESZ6'); } },
   ]);

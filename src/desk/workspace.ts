@@ -29,6 +29,7 @@ import { createPrepPanel } from './panels/prep-panel';
 import { createReviewPanel } from './panels/review-panel';
 import { PanelHost, accessibleSource, STALL_MS } from './panel-host';
 import { setHidden } from './frame';
+import { studyModulesReport } from './tool-studies';
 import { recoverWindow, watchPixelRatio, applyDensity, compactSaved, type Recovery } from './workspace-monitors';
 import { hiddenReleaseReport } from './hidden-release';
 import { readWorkspace, workspaceFile, keepOriginal, originals, LOCAL_KEY, LOCAL_KEY_V2, type WorkspaceFile } from './workspace-file';
@@ -253,7 +254,7 @@ export class Workspace {
     return { at: new Date().toISOString(), connection: this.ctx.conn.state, sources: this.ctx.stores.status?.sources || {},
       workspace: { name: this.name, file: this.file, originalsKept: originals(localStorage).map(o => ({ key: o.key, version: o.version, keptAt: o.keptAt })) },
       panels, popouts: { positions: this.placement.intents.map(i => ({ panels: i.panels, state: i.state, reason: i.reason })), sizes: this.placement.sizes.map(x => ({ panels: x.panels, width: x.width, height: x.height, state: x.state, result: x.result })) },
-      rebinds: this.rebinds.slice(-10), hiddenRelease: hiddenReleaseReport(), monitors: { recoveries: this.monitors.recoveries.slice(-10), dpiChanges: this.monitors.dpiChanges, lastDpr: this.monitors.lastDpr }, compact: this.compact };
+      rebinds: this.rebinds.slice(-10), hiddenRelease: hiddenReleaseReport(), monitors: { recoveries: this.monitors.recoveries.slice(-10), dpiChanges: this.monitors.dpiChanges, lastDpr: this.monitors.lastDpr }, compact: this.compact, studyModules: studyModulesReport() };
   }
   defaultLayout(market: string) {
     this.api.clear(); this.states.clear(); this.placement.reset(); this.file = { version: 3, notes: [] }; this.pendingOriginal = null;

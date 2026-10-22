@@ -6,6 +6,7 @@ import type { StudyConfig } from './types';
 import { optionPaneValues as coreOptionPaneValues, SUMMARY_REGIME_BAND as CORE_SUMMARY_BAND } from '../../core/rule-inputs.mjs';
 import { STUDYLIB, OWN_STUDIES, OWN_FLOW_STUDIES, studyDef, SOURCE_UNITS, outputUnit, isPriceUnit, VARIANT_PARAMS, clockMinutes } from '../../core/studylib.mjs';
 import { REGISTER_STUDIES } from '../../core/registerstudies.mjs';
+import { RUNTIME_STUDIES } from '../../core/runtime-studies.mjs';
 import { paramLabel, studyUnitsLine } from '../../core/study-labels.mjs';
 import { parseAnchor } from '../../core/vwap.mjs';
 import { activeRanges } from '../../core/deepdelta.mjs';
@@ -156,8 +157,10 @@ export const CHART_SOURCES: [string, string][] = [['close', 'Close'], ['open', '
 // Every study-library study (src/core/studylib.mjs; the same definitions Pattern Builder uses) as a chart study type 'lib:<id>',
 // and TradeDesk's own-definition studies (src/core/ownstudies.mjs: step 11b OWN_STUDIES, step 11a OWN_FLOW_STUDIES) the same way.
 // Register studies whose controls remained (src/core/registerstudies.mjs; docs/DEFINITIONS.md#residuals-platform2) are added the same way.
-for (const [id, d] of [...Object.entries(STUDYLIB), ...Object.entries(OWN_STUDIES), ...Object.entries(OWN_FLOW_STUDIES), ...Object.entries(REGISTER_STUDIES)] as [string, any][]) {
-  if (d.input === 'tape' && !d.chart) continue; // tape-input studies have their own chart study (VWAP: 'vwapx', three envelopes); Speed of Tape is drawn as its own type
+for (const [id, d] of [...Object.entries(STUDYLIB), ...Object.entries(OWN_STUDIES), ...Object.entries(OWN_FLOW_STUDIES), ...Object.entries(REGISTER_STUDIES)] as [string, any][]) addLibraryStudyType(id, d);
+/** One study-library definition as chart study type 'lib:<id>' (also used for study modules installed at runtime). */
+export function addLibraryStudyType(id: string, d: any) {
+  if (d.input === 'tape' && !d.chart) return; // tape-input studies have their own chart study (VWAP: 'vwapx', three envelopes); Speed of Tape is drawn as its own type
   const defaults: Record<string, any> = { place: d.place, color: '' }, fields: StudyField[] = [];
   const variants: string[] = (VARIANT_PARAMS as any)[id] || [];
   for (const [k, spec] of Object.entries(d.params) as [string, any][]) {
@@ -172,6 +175,16 @@ for (const [id, d] of [...Object.entries(STUDYLIB), ...Object.entries(OWN_STUDIE
   fields.push({ key: 'place', label: 'Show (a study of volume, counts or other non-price input is always in a lower pane)', type: 'select', options: [['overlay', 'On the price chart'], ['pane', 'In a lower pane']] }, { key: 'color', label: 'Color', type: 'select', options: STUDY_COLORS });
   STUDY_DEFS[d.input === 'tape' ? id : 'lib:' + id] = { label: d.label, multiple: true, defaults, fields,
     describe: st => d.label + ' ' + Object.keys(d.params).map(k => st[k] ?? '').filter((v: any) => v !== '').join(' ') + (d.input === 'series' && st.src && st.src !== (d.defaultSrc || 'close') ? ' of ' + st.src : '') };
+}
+/**
+ * Study modules installed at runtime (docs/TOOLS.md#studies; src/core/runtime-studies.mjs): their 'lib:rt.<tool>.<id>' chart
+ * types follow the registry — added when registered, removed when the module is removed (a saved chart study of a removed module
+ * is then kept, off, as any unknown type). Returns the chart types present now.
+ */
+export function syncRuntimeStudyTypes(): string[] {
+  for (const t of Object.keys(STUDY_DEFS)) if (t.startsWith('lib:rt.') && !(RUNTIME_STUDIES as any)[t.slice(4)]) delete STUDY_DEFS[t];
+  for (const [id, d] of Object.entries(RUNTIME_STUDIES) as [string, any][]) { addLibraryStudyType(id, d); for (const f of STUDY_DEFS['lib:' + id].fields) { const p = d.params?.[f.key]; if (Array.isArray(p) && f.label === f.key) f.label = f.key + ' (' + p[0] + '–' + p[1] + ')'; } }
+  return Object.keys(STUDY_DEFS).filter(t => t.startsWith('lib:rt.'));
 }
 // Step 11a own flow studies (src/core/ownflow.mjs): readable setting labels (the generic loop above names them by key).
 const OWN_FLOW_LABELS: Record<string, Record<string, string>> = {

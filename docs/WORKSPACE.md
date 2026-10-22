@@ -154,7 +154,9 @@ hello). One pick-up at a time; the session's latest clock, state and speed are a
   its abort signal fired, `destroy()` called — and shows the error with "Restart tool"; other panels are unaffected. A tool not
   installed or refused by the catalog says which, and keeps its settings. A bundle whose sha changed is restarted on the next
   catalog read. The catalog being unavailable is shown with a retry; nothing is lost.
-- Trusted local same-origin bundles are not sandboxed (AGENTS).
+- Trusted local same-origin bundles are not sandboxed (AGENTS). Since `feat/residuals-platform2`: install / update / roll back /
+  remove from the desk with every version kept, tool API 2 beside API 1, a per-tool resource budget, an opaque-origin sandbox
+  for untrusted tools, live pick-up without refresh and study modules — [TOOLS](TOOLS.md).
 
 <a id="diagnostics"></a>
 ## 8. Read-only diagnostics
