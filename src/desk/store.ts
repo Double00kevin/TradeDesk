@@ -63,6 +63,8 @@ export class MarketStore {
   replayAt: { lines: number; clockUs: number } | null = null;
   version = 0; resets = 0; tradesVersion = 0; bookVersion = 0; heatVersion = 0; signalsVersion = 0;
   ready = false; gaps = 0;
+  /** The source-fields trim's iterator (tick), for the tape.meta Map it was made from. */
+  private metaTrim: { map: Map<number, unknown>; keys: IterableIterator<number> } | null = null;
   /**
    * Book state for the DOM (docs/DOM.md F11.06): bookAtUs = data clock of the latest book, order-book or BBO update (live:
    * receipt time; replay: the replay position that carried it); desync = a trade update did not continue the tape (everything
@@ -152,7 +154,13 @@ export class MarketStore {
       this.tradesVersion++;
     }
     if (m.late?.length) for (const [i, t] of m.late) this.tape.lateSource.set(i, t);
-    if (m.meta?.length) { for (const [i, agg, pass, recv, cond] of m.meta) this.tape.meta.set(i, [agg, pass, recv, cond]); while (this.tape.meta.size > TAPE_META_KEEP) this.tape.meta.delete(this.tape.meta.keys().next().value); }
+    if (m.meta?.length) {
+      const meta = this.tape.meta;
+      for (const [i, agg, pass, recv, cond] of m.meta) meta.set(i, [agg, pass, recv, cond]);
+      // Oldest first, through one iterator kept across ticks (as the hub's Market.setPrintMeta): a fresh keys().next() per
+      // drop rescans the deleted entries at the front of the Map's table. The same entries go, in the same order.
+      if (meta.size > TAPE_META_KEEP) { if (this.metaTrim?.map !== meta) this.metaTrim = { map: meta, keys: meta.keys() }; while (meta.size > TAPE_META_KEEP) meta.delete(this.metaTrim.keys.next().value); }
+    }
     const bookClock = m.at ? m.at.clockUs : this.replayAt ? this.replayAt.clockUs : Date.now() * 1000;
     if (m.book?.length || m.mbo?.length || m.bbo) this.bookAtUs = bookClock;
     if (m.book?.length) {
