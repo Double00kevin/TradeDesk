@@ -2,9 +2,9 @@
 // book, best bid/offer, session statistics and liquidity heatmap series. Fed by bridge
 // protocol messages (Rithmic, simulator or recorded replay — all speak the same lines).
 
-import { Tape, planHistory, FLAG } from '../../src/core/tape.mjs';
+import { Tape, planHistory, FLAG, TAPE_META_KEEP } from '../../src/core/tape.mjs';
 import { PriceBook, OrderBook } from '../../src/core/book.mjs';
-import { HeatSeries } from '../../src/core/heatmap.mjs';
+import { HeatSeries, KEY_EVERY } from '../../src/core/heatmap.mjs';
 import { makeInstrument, splitKey, toTick, decimalsFor } from '../../src/core/instrument.mjs';
 import { SignalEngine } from './signals.mjs';
 import { SessionTracker, sessionStart as sessionOpenAt } from '../../src/core/session.mjs';
@@ -27,7 +27,7 @@ const SIDE = { B: 1, S: -1 };
  * taken); a tape's typed arrays are copied up to its length (at least 64), not its capacity.
  */
 const CHECKPOINT_COPY = market => ({
-  omit: (owner, key) => (owner === market && (key === 'bookView' || key === 'replayClock' || key === 'replayPosition' || key === 'merging' || key === 'mergeQueue' || key === 'mergeProfile')) || (owner === market.mbo && key === 'onEvent'),
+  omit: (owner, key) => (owner === market && (key === 'bookView' || key === 'replayClock' || key === 'replayPosition' || key === 'merging' || key === 'mergeQueue' || key === 'mergeProfile' || key === 'metaTrim' || key === 'heatScratch' || key === 'heatPrevScratch')) || (owner === market.mbo && key === 'onEvent'),
   shareItems: (owner, key) => (owner instanceof HeatSeries && key === 'columns') || (owner instanceof Tape && key === 'meta'), // tape.meta entries are replaced, never changed
   binaryLength: (owner, key) => owner instanceof Tape || owner instanceof HistoryRows ? Math.max(owner.length, 64) : undefined,
 });
@@ -308,7 +308,7 @@ export class Market {
     const index = this.tape.push(Math.max(time, last), tick, m[5], side, (condition ? FLAG.CONDITION : 0) | (late ? FLAG.LATE : 0));
     if (late) { this.tape.lateSource.set(index, time); this.newLate.push([index, time]); } // placed at the previous print's time; its own source time is kept
     // The print's own source fields, sent to the browser (aggressor/passive order ids, receive time, condition text; T fields 7–10).
-    if (this.tape.setMeta(index, m[7] == null ? '' : String(m[7]), m[8] == null ? '' : String(m[8]), m[10], m[9] == null ? '' : String(m[9]))) this.newMeta.push(index);
+    if (this.setPrintMeta(index, m[7] == null ? '' : String(m[7]), m[8] == null ? '' : String(m[8]), m[10], m[9] == null ? '' : String(m[9]))) this.newMeta.push(index);
     const tradeId = m[14] == null || m[14] === '' ? '' : String(m[14]);
     if (tradeId) {
       if (this.tradeIds.has(tradeId)) this.duplicateTradeIds++; // the newest trade with an id is the one a correction names
@@ -321,6 +321,22 @@ export class Market {
     if (tradeId && this.pendingCorrections.has(tradeId)) { // corrections that arrived before this trade
       const seqs = this.pendingCorrections.get(tradeId); this.pendingCorrections.delete(tradeId);
       for (const seq of seqs) this.applyCorrection(this.corrections[seq - 1], index, true);
+    }
+    return true;
+  }
+  /**
+   * tape.setMeta (the newest TAPE_META_KEEP prints' source fields), with its oldest-first trim done through one Map iterator
+   * kept across calls. A fresh keys().next() for every trim rescans the deleted entries at the front of the Map's table:
+   * 100 s of a 31 M-line twelve-instrument seek (perf/replay-seek-budgets). The same entries are dropped in the same order:
+   * everything before the kept iterator's position was returned by it and deleted; new and re-set entries come after it.
+   * The iterator is not state (left out of checkpoints, made again for a restored market or a replaced Map).
+   */
+  setPrintMeta(i, aggressorId, passiveId, receiveUs, condition) {
+    if (!this.tape.setMeta(i, aggressorId, passiveId, receiveUs, condition, Infinity)) return false;
+    const meta = this.tape.meta;
+    if (meta.size > TAPE_META_KEEP) {
+      if (this.metaTrim?.map !== meta) this.metaTrim = { map: meta, keys: meta.keys() };
+      while (meta.size > TAPE_META_KEEP) meta.delete(this.metaTrim.keys.next().value);
     }
     return true;
   }
@@ -600,9 +616,14 @@ export class Market {
   sampleHeat(nowMs) {
     const center = this.center();
     if (center == null || (this.book.state !== 'ready' && this.mbo.state !== 'ready')) return null;
-    if (!this.fine.due(nowMs) && !this.coarse.due(nowMs)) return null;
-    const half = this.fine.half, w = this.heatWindow(center - half, center + half);
-    const column = this.fine.sampleWindow(nowMs, w.bid, w.ask);
+    const fineDue = this.fine.due(nowMs), coarseDue = this.coarse.due(nowMs);
+    if (!fineDue && !coarseDue) return null;
+    if (this.coarse.half !== this.fine.half) return this.sampleHeatMaps(nowMs, center);
+    // Both series sample the same window (perf/replay-seek-budgets): the levels are gathered once into dense arrays and
+    // each series' column is taken against its previous column there (heatColumn), instead of building two maps per sample
+    // and comparing map lookups — 90 s of a 31 M-line twelve-market seek. Same columns, values and level order.
+    const half = this.fine.half, w = this.heatDense(center - half, 2 * half + 1);
+    const column = fineDue ? this.heatColumn(this.fine, 'fine', nowMs, w) : null;
     if (column) {
       // Book speed: market-by-price + market-by-order updates per second since the last column.
       const dt = this.lastSampleMs ? nowMs - this.lastSampleMs : 0;
@@ -611,10 +632,158 @@ export class Market {
       if (w.mbp) column.m = w.mbp; // the MBP-covered range of this column's levels; levels outside it came from MBO (heatLevelSource)
       this.lastSampleMs = nowMs; this.lastSampleEvents = this.bookEvents;
     }
+    const coarse = coarseDue ? this.heatColumn(this.coarse, 'coarse', nowMs, w) : null;
+    if (coarse && column) { coarse.e = column.e; coarse.s = column.s; }
+    if (coarse && w.mbp) coarse.m = w.mbp; // the same books at the same instant
+    return column;
+  }
+  /** The sampler before perf/replay-seek-budgets (maps per sample); used only when the two series have different windows. */
+  sampleHeatMaps(nowMs, center) {
+    const half = this.fine.half, w = this.heatWindow(center - half, center + half);
+    const column = this.fine.sampleWindow(nowMs, w.bid, w.ask);
+    if (column) {
+      const dt = this.lastSampleMs ? nowMs - this.lastSampleMs : 0;
+      column.e = dt > 0 ? Math.round((this.bookEvents - this.lastSampleEvents) * 1000 / dt) : 0;
+      column.s = this.spreadTicks();
+      if (w.mbp) column.m = w.mbp;
+      this.lastSampleMs = nowMs; this.lastSampleEvents = this.bookEvents;
+    }
     const coarse = this.coarse.half === half ? this.coarse.sampleWindow(nowMs, w.bid, w.ask) : this.coarse.sample(nowMs, [...this.levels()], center);
     if (coarse && column) { coarse.e = column.e; coarse.s = column.s; }
-    if (coarse && w.mbp) coarse.m = w.mbp; // the same books at the same instant (levels() uses the same rule)
+    if (coarse && w.mbp) coarse.m = w.mbp;
     return column;
+  }
+  /**
+   * heatWindow's levels in dense form: for window [lo, lo + n), bid[i] / ask[i] = size at tick lo + i (> 0, else 0) and
+   * bidOrder / askOrder = the ticks in the order heatWindow's maps hold them (first insertion: MBP bids, MBP asks, MBO bids,
+   * MBO asks; a later set of the same tick changes only its size). Scratch arrays, reused; valid until the next call.
+   */
+  heatDense(lo, n) {
+    const mbpBid = this.book.bids, mbpAsk = this.book.asks, mboBid = this.mbo.bidSize, mboAsk = this.mbo.askSize;
+    let w = this.heatScratch;
+    if (!w || w.bid.length !== n) w = this.heatScratch = { bid: new Float64Array(n), ask: new Float64Array(n), bidOrder: [], askOrder: [], lo: 0, n, mbp: null };
+    const bid = w.bid, ask = w.ask, bo = w.bidOrder, ao = w.askOrder;
+    for (let k = 0; k < bo.length; k++) bid[bo[k] - w.lo] = 0; // clear the previous call's levels only
+    for (let k = 0; k < ao.length; k++) ask[ao[k] - w.lo] = 0;
+    bo.length = 0; ao.length = 0; w.lo = lo;
+    const hi = lo + n - 1;
+    let lowBid = Infinity, highAsk = -Infinity;
+    for (const t of mbpBid.keys()) if (t < lowBid) lowBid = t;
+    for (const t of mbpAsk.keys()) if (t > highAsk) highAsk = t;
+    const useMbo = this.mbo.state === 'ready';
+    // set(t, b, a): a size > 0 is kept (first time: the tick joins that side's order); 0 leaves the side as it is.
+    for (const t of mbpBid.keys()) {
+      if (t < lo || t > hi) continue;
+      const fromMbp = (t >= lowBid && t <= highAsk) || !useMbo, b = (fromMbp ? mbpBid.get(t) : mboBid.get(t)) || 0, a = (fromMbp ? mbpAsk.get(t) : mboAsk.get(t)) || 0, i = t - lo;
+      if (b > 0) { if (bid[i] === 0) bo.push(t); bid[i] = b; }
+      if (a > 0) { if (ask[i] === 0) ao.push(t); ask[i] = a; }
+    }
+    for (const t of mbpAsk.keys()) {
+      if (t < lo || t > hi) continue;
+      const fromMbp = (t >= lowBid && t <= highAsk) || !useMbo, b = (fromMbp ? mbpBid.get(t) : mboBid.get(t)) || 0, a = (fromMbp ? mbpAsk.get(t) : mboAsk.get(t)) || 0, i = t - lo;
+      if (b > 0) { if (bid[i] === 0) bo.push(t); bid[i] = b; }
+      if (a > 0) { if (ask[i] === 0) ao.push(t); ask[i] = a; }
+    }
+    if (useMbo) { // levels beyond the MBP range only (inside it the MBP sizes are already set, or 0): heatWindow's rule
+      for (const t of mboBid.keys()) {
+        if (!((t < lowBid || t > highAsk) && t >= lo && t <= hi)) continue;
+        const b = mboBid.get(t) || 0, a = mboAsk.get(t) || 0, i = t - lo;
+        if (b > 0) { if (bid[i] === 0) bo.push(t); bid[i] = b; }
+        if (a > 0) { if (ask[i] === 0) ao.push(t); ask[i] = a; }
+      }
+      for (const t of mboAsk.keys()) {
+        if (!((t < lowBid || t > highAsk) && t >= lo && t <= hi)) continue;
+        const b = mboBid.get(t) || 0, a = mboAsk.get(t) || 0, i = t - lo;
+        if (b > 0) { if (bid[i] === 0) bo.push(t); bid[i] = b; }
+        if (a > 0) { if (ask[i] === 0) ao.push(t); ask[i] = a; }
+      }
+    }
+    w.mbp = useMbo ? [lowBid === Infinity ? null : lowBid, highAsk === -Infinity ? null : highAsk] : null;
+    return w;
+  }
+  /**
+   * Append a column to `series` from the dense window `w`, exactly as HeatSeries.sampleWindow does with heatWindow's maps:
+   * a keyframe lists every level in tick order; a delta lists each tick whose (bid, ask) changed since the series' previous
+   * column, in first-appearance order over bid, ask, previous bid, previous ask. The previous column's levels are kept per
+   * series in this.heatPrev[name] ({ lo, bt, bv, at, av }: ticks and sizes in map order; state, checkpointed) with a dense
+   * copy for lookups (scratch). The series' own previous-level maps are no longer used (left empty).
+   */
+  heatColumn(series, name, t, w) {
+    series.lastT = t;
+    const key = series.sinceKey >= KEY_EVERY, r = [], lo = w.lo, n = w.n, bid = w.bid, ask = w.ask;
+    if (key) {
+      for (let i = 0; i < n; i++) { const b = bid[i], a = ask[i]; if (b > 0 || a > 0) r.push(lo + i, b, a); }
+      series.sinceKey = 1;
+    } else {
+      const p = this.heatPrevDense(name, n), plo = p.lo, pn = p.n, pb = p.bid, pa = p.ask, prev = this.heatPrev[name];
+      // Current sizes at x: bid[x - lo] inside the window, else 0; previous: pb[x - plo] inside the previous window, else 0.
+      const bo = w.bidOrder, ao = w.askOrder;
+      for (let k = 0; k < bo.length; k++) { // every tick here is inside the window with a bid size
+        const x = bo[k], i = x - lo, j = x - plo, b = bid[i], a = ask[i], qb = j >= 0 && j < pn ? pb[j] : 0, qa = j >= 0 && j < pn ? pa[j] : 0;
+        if (b !== qb || a !== qa) r.push(x, b, a);
+      }
+      for (let k = 0; k < ao.length; k++) {
+        const x = ao[k], i = x - lo; if (bid[i] > 0) continue;
+        const j = x - plo, a = ask[i], qb = j >= 0 && j < pn ? pb[j] : 0, qa = j >= 0 && j < pn ? pa[j] : 0;
+        if (0 !== qb || a !== qa) r.push(x, 0, a);
+      }
+      const pbt = prev.bt, pat = prev.at;
+      for (let k = 0; k < pbt.length; k++) { // previous bid ticks no longer in either current map: now (0, 0)
+        const x = pbt[k], i = x - lo;
+        if (i >= 0 && i < n && (bid[i] > 0 || ask[i] > 0)) continue;
+        r.push(x, 0, 0); // a previous bid size is > 0, so it changed
+      }
+      for (let k = 0; k < pat.length; k++) {
+        const x = pat[k], i = x - lo;
+        if (i >= 0 && i < n && (bid[i] > 0 || ask[i] > 0)) continue;
+        const j = x - plo; if (j >= 0 && j < pn && pb[j] > 0) continue;
+        r.push(x, 0, 0); // a previous ask size is > 0, so it changed
+      }
+      series.sinceKey++;
+    }
+    this.heatKeep(name, w);
+    if (series.prevBid.size || series.prevAsk.size) { series.prevBid = new Map(); series.prevAsk = new Map(); } // the earlier sampler's maps (a restored older state)
+    const column = { t, k: key ? 1 : 0, r };
+    series.columns.push(column);
+    series.trim();
+    return column;
+  }
+  /** Keep window `w` as series `name`'s previous column (lists in state, dense copy in scratch). */
+  heatKeep(name, w) {
+    this.heatPrev ??= {};
+    const bt = w.bidOrder.slice(), at = w.askOrder.slice(), bv = new Array(bt.length), av = new Array(at.length);
+    for (let k = 0; k < bt.length; k++) bv[k] = w.bid[bt[k] - w.lo];
+    for (let k = 0; k < at.length; k++) av[k] = w.ask[at[k] - w.lo];
+    const prev = this.heatPrev[name] = { lo: w.lo, bt, bv, at, av };
+    const d = this.heatDenseFor(name, w.n, prev);
+    d.bid.set(w.bid); d.ask.set(w.ask); d.lo = w.lo; d.of = prev;
+  }
+  heatDenseFor(name, n, prev) {
+    const all = this.heatPrevScratch ??= {};
+    let d = all[name];
+    if (!d || d.n !== n) d = all[name] = { bid: new Float64Array(n), ask: new Float64Array(n), lo: 0, n, of: null };
+    return d;
+  }
+  /**
+   * The dense copy of series `name`'s previous column (rebuilt from the lists after a restore, or from the series' maps for a
+   * market saved before perf/replay-seek-budgets).
+   */
+  heatPrevDense(name, n) {
+    this.heatPrev ??= {};
+    let prev = this.heatPrev[name];
+    if (!prev) { // a state saved by the earlier sampler: its previous column is the series' maps
+      const series = this[name], bt = [...series.prevBid.keys()], at = [...series.prevAsk.keys()];
+      prev = this.heatPrev[name] = { lo: Math.min(Infinity, ...bt, ...at), bt, bv: bt.map(x => series.prevBid.get(x)), at, av: at.map(x => series.prevAsk.get(x)) };
+      if (prev.lo === Infinity) prev.lo = 0;
+      series.prevBid = new Map(); series.prevAsk = new Map();
+    }
+    const d = this.heatDenseFor(name, n, prev);
+    if (d.of !== prev) { // rebuild: every previous tick lies within n of the lowest one (they came from one window)
+      d.bid.fill(0); d.ask.fill(0); d.lo = prev.lo; d.of = prev;
+      for (let k = 0; k < prev.bt.length; k++) d.bid[prev.bt[k] - prev.lo] = prev.bv[k];
+      for (let k = 0; k < prev.at.length; k++) d.ask[prev.at[k] - prev.lo] = prev.av[k];
+    }
+    return d;
   }
 
   // ---- client payloads --------------------------------------------------------------------------
