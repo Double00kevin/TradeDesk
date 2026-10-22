@@ -3,6 +3,7 @@
 // Pure data + helpers (no DOM) so the settings logic is unit-tested.
 
 import type { StudyConfig } from './types';
+import { optionPaneValues as coreOptionPaneValues, SUMMARY_REGIME_BAND as CORE_SUMMARY_BAND } from '../../core/rule-inputs.mjs';
 import { STUDYLIB, OWN_STUDIES, studyDef, SOURCE_UNITS, outputUnit, isPriceUnit, VARIANT_PARAMS, clockMinutes } from '../../core/studylib.mjs';
 import { parseAnchor } from '../../core/vwap.mjs';
 import { activeRanges } from '../../core/deepdelta.mjs';
@@ -418,37 +419,18 @@ export const OPTION_PANES: Record<string, { label: string; title: string; licens
   'opt:sgex': { label: 'Summary GEX (classified)', title: 'Classified (observed-positioning) Summary GEX', licensed: true },
 };
 export const LICENSED_PANE_NOTE = 'needs licensed classified option flow — licensed-data appendix, outside Complete (PROJECT, October 17); not built';
-/** Regime band of the Summary oscillator: |net ÷ gross| below it is neutral. */
-export const SUMMARY_REGIME_BAND = 0.1;
+/** Regime band of the Summary oscillator: |net ÷ gross| below it is neutral (one value, core/rule-inputs.mjs). */
+export const SUMMARY_REGIME_BAND: number = CORE_SUMMARY_BAND;
 export type OptionSeries = { date: string; fields: string[]; rows: (number | null)[][] } | null | undefined;
 export type OptionPaneValues = { a: (number | null)[]; b: (number | null)[]; regime: (string | null)[]; samples: number };
 /**
  * Per-bar values of an option pane from the gamma result's series (server: one sample per chain, t in ms; bars: start in µs).
  * A sample belongs to the bar whose [start, next start) holds it — never to an earlier bar (no future data).
  * volume: sums of the call / put increments (null when no sample with an increment); oi / summary / gex: the bar's last sample.
- * Bars with no sample are null (a gap, never 0).
+ * Bars with no sample are null (a gap, never 0). One implementation (core/rule-inputs.mjs), shared with Pattern Builder rules and alerts.
  */
 export function optionPaneValues(series: OptionSeries, bars: { start: number }[], study: string, band = SUMMARY_REGIME_BAND): OptionPaneValues {
-  const n = bars.length, out: OptionPaneValues = { a: new Array(n).fill(null), b: new Array(n).fill(null), regime: new Array(n).fill(null), samples: 0 };
-  if (!series || !Array.isArray(series.rows) || !n) return out;
-  const f = (name: string) => series.fields.indexOf(name), it = f('t');
-  let i = 0;
-  for (const row of series.rows) {
-    const us = (row[it] as number) * 1000; if (!(us >= bars[0].start)) continue;
-    while (i + 1 < n && bars[i + 1].start <= us) i++;
-    out.samples++;
-    if (study === 'opt:volume') {
-      const cv = row[f('cv')], pv = row[f('pv')];
-      if (cv != null) out.a[i] = (out.a[i] ?? 0) + cv; if (pv != null) out.b[i] = (out.b[i] ?? 0) + pv;
-    } else if (study === 'opt:oi') { out.a[i] = row[f('coi')]; out.b[i] = row[f('poi')]; }
-    else if (study === 'opt:gex') { out.a[i] = row[f('net')]; }
-    else if (study === 'opt:summary') {
-      const net = row[f('net')], gross = row[f('gross')];
-      const r = net != null && gross != null && gross > 0 ? net / gross : null;
-      out.a[i] = r; out.regime[i] = r == null ? null : r >= band ? 'positive' : r <= -band ? 'negative' : 'neutral';
-    }
-  }
-  return out;
+  return coreOptionPaneValues(series, bars, study, band) as OptionPaneValues;
 }
 /** Which gamma levels a chart shows (its `gex` settings): TTD-V2 levels unless walls is off; zero gamma, envelopes and expected moves only when on. */
 export function shownGexLevel(kind: string, cfg: { walls?: boolean; zeroGamma?: boolean; envelopes?: boolean; em?: boolean }) {

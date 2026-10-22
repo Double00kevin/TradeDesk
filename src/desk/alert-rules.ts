@@ -2,8 +2,9 @@
 // desk server and how a drawing's alert follows the drawing. Pure (no DOM) so the rules are unit-tested.
 import type { Drawing, StudyConfig } from './chart/types';
 import { shapeKind, DRAWING_CONDITIONS } from '../core/conditions.mjs';
-import { STUDYLIB } from '../core/studylib.mjs';
-import { libIdOfType, studyTitle } from './chart/study-defs';
+import { STUDYLIB, studyDef } from '../core/studylib.mjs';
+import { libIdOfType, studyTitle, OPTION_PANES } from './chart/study-defs';
+import { provisionalOf } from '../core/rule-inputs.mjs';
 
 /** Bar values a study alert may read (the server's time bars carry these). */
 export const ALERT_SOURCES = ['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4', 'volume', 'delta', 'trades', 'orders'];
@@ -46,7 +47,8 @@ export function studyAlertStudy(st: StudyConfig): { study: string; p: Record<str
     return { study: 'vwapx', p: { mode: s.mode || 'minutes', value: Math.max(1, Math.round(Number(s.value) || 30)), anchor: s.anchor || '', envelope: s.envelope === 'percent' ? 'percent' : 'sd', band: Number(s.band1) > 0 ? Number(s.band1) : 1 }, outputs: (STUDYLIB as any).vwapx.outputs, title };
   }
   const id = libIdOfType(st.type); if (!id) return { error: title + ' cannot carry an alert (library studies and VWAP configurations can)' };
-  const def = (STUDYLIB as any)[id], p: Record<string, any> = {};
+  const def = studyDef(id) as any, p: Record<string, any> = {}; // library studies and TradeDesk's own studies (step 7b)
+  if (!def) return { error: title + ' cannot carry an alert (library studies and VWAP configurations can)' };
   for (const k of Object.keys(def.params)) if (st.settings[k] !== undefined) p[k] = st.settings[k];
   if (def.input === 'series') {
     const src = String(st.settings.src || def.defaultSrc || 'close');
@@ -55,6 +57,15 @@ export function studyAlertStudy(st: StudyConfig): { study: string; p: Record<str
   }
   return { study: id, p, outputs: def.outputs, title };
 }
+/** Outputs of the option panes a study alert can read (server OPTION_ALERT_STUDIES; value comparisons only). */
+export const OPTION_ALERT_OUTPUTS: Record<string, [string, string][]> = { 'opt:volume': [['callVolume', 'Call volume'], ['putVolume', 'Put volume']], 'opt:oi': [['callOi', 'Call open interest'], ['putOi', 'Put open interest']], 'opt:summary': [['summary', 'Net ÷ gross classic GEX']], 'opt:gex': [['gex', 'Net classic GEX ($ per 1 %)']] };
+/** A chart's option lower pane as a study alert's study (step 7b), or null for panes that are not option panes or carry no alert (licensed). */
+export function optionPaneAlertStudy(pane: string): { study: string; p: Record<string, any>; outputs: [string, string][]; title: string } | null {
+  const outs = OPTION_ALERT_OUTPUTS[pane]; if (!outs) return null;
+  return { study: pane, p: {}, outputs: outs, title: (OPTION_PANES as any)[pane]?.label || pane };
+}
+/** Whether a study output can be provisional (docs/PATTERN.md#confirmation): the alert dialog then offers "use provisional values". */
+export function alertOutputProvisional(study: string, out: string) { return Boolean(provisionalOf(study, out)); }
 /** Outputs that make an upper / lower band pair for inside / outside conditions. */
 export function bandPair(outputs: [string, string][]): { upper: string; lower: string } | null {
   const keys = outputs.map(o => o[0]);

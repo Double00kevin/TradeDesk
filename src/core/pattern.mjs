@@ -26,6 +26,18 @@
 //                                        unfinishedHigh/unfinishedLow · signal {kind, minSize}
 //            and/or {args}  not {a}      composition, nested to any depth
 //            rule {id}                   another saved rule (cycles are refused)
+//   step 7b (docs/PATTERN.md; src/core/rule-inputs.mjs):
+//   numbers  fp {f, p, off}              footprint cells: imbalance rows / stacks (diagonal or same price, zero policy),
+//                                        dominant rows, filtered volume / delta, POC (rows, size filter)
+//            stat {f, p, off}            bar statistics grid: no-side volume, duration, rates, averages, buy ÷ sell, COT, session totals
+//            mbo {f, p, off}             order-flow signals as known: iceberg / stop-run contracts booked per bar and per session,
+//                                        signal counts by kind and evidence (icebergs need market-by-order data)
+//            liq {f, p, off}             liquidity added / removed near the inside (heat columns; approximate)
+//            opt {f, off}                option panes: call / put volume and OI, Option Summary, Summary GEX (live series)
+//            time {f, off}               minutes since the session / RTH open, to the close; bar number in the session
+//   booleans when {w, p}                 session / calendar windows: RTH, overnight, a time window, a preset segment, weekdays,
+//                                        early-close dates, holiday halts (exchange calendar)
+//   study parts also take TradeDesk's own studies (ownstudies.mjs); `prov: true` reads provisional outputs (docs/PATTERN.md#confirmation)
 //
 // Unavailable values are null, never 0: before warm-up, a missing input (a history bar
 // without aggressor sides or footprint, no prior session yet), division by zero. Arithmetic
@@ -35,7 +47,9 @@
 
 import { sma, ema, vwap, cvd, unfinished, highest, lowest, poc } from './indicators.mjs';
 import { imbalances } from './orderflow.mjs';
-import { STUDYLIB, checkStudyParams, studyParams, computeStudy, outputUnit, needsPriceInput, VARIANT_PARAMS } from './studylib.mjs';
+import { STUDYLIB, OWN_STUDIES, studyDef, checkStudyParams, studyParams, computeStudy, outputUnit, needsPriceInput, VARIANT_PARAMS } from './studylib.mjs';
+import { provisionalOf, FP_OUTPUTS, FP_PARAMS, checkFpParams, fpValue, fpSettings, STAT_OUTPUTS, statSeries, MBO_OUTPUTS, MBO_KINDS, MBO_BASES, MBO_REASON, mboNeedsBook, mboSeries,
+  LIQ_OUTPUTS, LIQ_REASON, LiqSteps, liqSeries, OPT_OUTPUTS, OPT_NONE_REASON, optSeries, WHEN_KINDS, TIME_OUTPUTS, CAL_REASON, checkWhen, SessionClock, whenAt, timeAt } from './rule-inputs.mjs';
 import { deepDelta, DEEPDELTA_INPUTS, DEEPDELTA_VERSION } from './deepdelta.mjs';
 
 export const PATTERN_VERSION = 1;
@@ -65,11 +79,14 @@ export const STUDIES = {
   priorHigh: { label: 'Prior session high', params: {} }, priorLow: { label: 'Prior session low', params: {} }, priorClose: { label: 'Prior session close', params: {} },
   // The study library (one definition for charts, rules and alerts): numeric settings as [min, max, default].
   ...Object.fromEntries(Object.entries(STUDYLIB).map(([id, d]) => [id, { label: d.label, lib: true, params: Object.fromEntries(Object.entries(d.params).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, v.slice(0, 3)])), src: d.input === 'series', outputs: d.outputs.map(o => o[0]) }])),
+  // TradeDesk's own-definition studies (step 11b; ownstudies.mjs), resolved by the same computeStudy (step 7b).
+  ...Object.fromEntries(Object.entries(OWN_STUDIES).map(([id, d]) => [id, { label: d.label, lib: true, own: true, params: Object.fromEntries(Object.entries(d.params).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, v.slice(0, 3)])), src: false, outputs: d.outputs.map(o => o[0]) }])),
 };
 /** Order-flow conditions (booleans): name → { label, params }. */
 export const FLOWS = {
-  stackedBuy: { label: 'Stacked buy imbalances', params: { rows: [2, 20, 3], ratio: [1.1, 20, 3], minVolume: [0, 1e6, 5] }, needs: 'footprint' },
-  stackedSell: { label: 'Stacked sell imbalances', params: { rows: [2, 20, 3], ratio: [1.1, 20, 3], minVolume: [0, 1e6, 5] }, needs: 'footprint' },
+  // choices (step 7b, F09.03 options; defaults = the earlier rule): compare diagonal | horizontal, zero minimum | skip | any.
+  stackedBuy: { label: 'Stacked buy imbalances', params: { rows: [2, 20, 3], ratio: [1.1, 20, 3], minVolume: [0, 1e6, 5] }, choices: { compare: ['diagonal', 'horizontal'], zero: ['minimum', 'skip', 'any'] }, needs: 'footprint' },
+  stackedSell: { label: 'Stacked sell imbalances', params: { rows: [2, 20, 3], ratio: [1.1, 20, 3], minVolume: [0, 1e6, 5] }, choices: { compare: ['diagonal', 'horizontal'], zero: ['minimum', 'skip', 'any'] }, needs: 'footprint' },
   unfinishedHigh: { label: 'Unfinished auction at the high', params: {}, needs: 'footprint' },
   unfinishedLow: { label: 'Unfinished auction at the low', params: {}, needs: 'footprint' },
   signal: { label: 'Order-flow signal in the bar', params: { minSize: [0, 1e9, 0] }, kinds: ['any', 'iceberg', 'sweep', 'absorption'] },
@@ -93,6 +110,8 @@ const DD_SIDES = { delta: ['buy', 'sell'], buy: ['buy'], sell: ['sell'], unknown
 /** A Deep Delta node's size interval [min, max) (max Infinity when open); classic covers every size. */
 const ddInterval = n => { if (n.p?.mode === 'classic' || n.p?.mode === 'bands') return [0, Infinity]; const r = Array.isArray(n.p?.ranges) ? n.p.ranges[n.range - 1] : null; return r ? [r.min || 0, r.max > 0 ? r.max : Infinity] : null; };
 export const MATH = ['+', '-', '*', '/', 'min', 'max', 'abs', 'neg'];
+/** Step 7b inputs (docs/PATTERN.md): output tables for the editor and descriptions. */
+export const INPUTS = { fp: FP_OUTPUTS, stat: STAT_OUTPUTS, mbo: MBO_OUTPUTS, liq: LIQ_OUTPUTS, opt: OPT_OUTPUTS, time: TIME_OUTPUTS, when: WHEN_KINDS, fpParams: FP_PARAMS, mboKinds: MBO_KINDS, mboBases: MBO_BASES };
 export const CMP = ['>', '>=', '<', '<=', '==', '!='];
 
 // ---- validation ----------------------------------------------------------------------------------
@@ -145,14 +164,17 @@ export function validateRule(rule, resolveRule = () => null) {
   const visiting = new Set([rule.id].filter(Boolean));
   const err = (path, message) => { errors.push({ path, message }); return { type: null, warmup: 0 }; };
   const off = (n, path) => { if (n.off === undefined) return 0; if (!Number.isInteger(n.off) || n.off < 0 || n.off > MAX_OFFSET) { err(path + '.off', 'bars ago must be a whole number 0–' + MAX_OFFSET); return 0; } return n.off; };
-  const params = (def, p, path) => {
+  const params = (def, p, path, choices = {}) => {
     for (const [name, [min, max]] of Object.entries(def)) {
       const v = p?.[name]; if (v === undefined) continue;
       if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max) err(path + '.p.' + name, name + ' must be a number ' + min + '–' + max);
       else if ((name === 'length' || name === 'rows') && !Number.isInteger(v)) err(path + '.p.' + name, name + ' must be a whole number');
     }
-    for (const name of Object.keys(p || {})) if (!(name in def) && name !== 'src' && name !== 'kind') err(path + '.p.' + name, 'unknown setting ' + name);
+    for (const [name, list] of Object.entries(choices)) if (p?.[name] !== undefined && !list.includes(p[name])) err(path + '.p.' + name, name + ' must be one of ' + list.join(', '));
+    for (const name of Object.keys(p || {})) if (!(name in def) && !(name in choices) && name !== 'src' && name !== 'kind') err(path + '.p.' + name, 'unknown setting ' + name);
   };
+  /** Only these parts may appear on a node (step 7b kinds are checked strictly). */
+  const parts = (n, path, allowed) => { for (const name of Object.keys(n)) if (!allowed.includes(name)) err(path + '.' + name, 'unknown part ' + name); };
   const walk = (n, path, depth) => {
     if (++count > MAX_NODES) return err(path, 'rule too large (more than ' + MAX_NODES + ' parts)');
     if (depth > MAX_DEPTH) return err(path, 'rule nested too deeply');
@@ -165,11 +187,17 @@ export function validateRule(rule, resolveRule = () => null) {
         return { type: 'num', warmup: off(n, path) };
       }
       case 'study': {
-        const s = STUDIES[n.s]; if (!s) return err(path + '.s', 'unknown study ' + n.s);
+        const s = Object.prototype.hasOwnProperty.call(STUDIES, n.s) ? STUDIES[n.s] : null; if (!s) return err(path + '.s', 'unknown study ' + n.s);
         if (s.lib) {
+          const def = studyDef(n.s);
           for (const m of checkStudyParams(n.s, n.p)) err(path + '.p', m);
-          if (STUDYLIB[n.s].input === 'tape') needs.add('tape'); // reads the trade tape: unknown on history bars
+          if (def.input === 'tape') needs.add('tape'); // reads the trade tape: unknown on history bars
           if (n.out !== undefined && !s.outputs.includes(n.out)) err(path + '.out', 'unknown output ' + n.out + ' (one of ' + s.outputs.join(', ') + ')');
+          // Confirmed vs provisional (docs/PATTERN.md#confirmation): an always-provisional output needs the explicit choice.
+          const out = n.out ?? s.outputs[0], prov = provisionalOf(n.s, out);
+          if (n.prov !== undefined && n.prov !== true) err(path + '.prov', 'provisional choice must be true (or left out)');
+          else if (n.prov === true && !prov) err(path + '.prov', (def.outputs.find(o => o[0] === out)?.[1] || out) + ' has no provisional values');
+          else if (prov === 'always' && n.prov !== true) err(path + '.out', '"' + (def.outputs.find(o => o[0] === out)?.[1] || out) + '" is a provisional value (it can change or disappear later): choose a confirmed output or tick "use provisional values"');
           let inner = 0;
           if (n.in !== undefined) {
             if (!s.src) err(path + '.in', s.label + ' uses the bars, not an input series');
@@ -179,15 +207,69 @@ export function validateRule(rule, resolveRule = () => null) {
               if (u === 'mixed') err(path + '.in', 'mixes units (e.g. volume and price): give ' + s.label + ' one kind of value');
               else if (u && needsPriceInput(n.s) && u !== 'level') err(path + '.in', s.label + ' needs a price input');
             }
-          } else if (s.src) { const src = n.p?.src ?? STUDYLIB[n.s].defaultSrc ?? 'close'; if (!FIELDS[src]) err(path + '.p.src', 'unknown source ' + src); else { if (FIELDS[src].needs) needs.add(FIELDS[src].needs); if (needsPriceInput(n.s) && FIELD_UNITS[src] !== 'level') err(path + '.p.src', s.label + ' needs a price input'); } }
-          let w = 0; try { w = STUDYLIB[n.s].warmup(studyParams(n.s, n.p)); } catch { /* reported above */ }
+          } else if (s.src) { const src = n.p?.src ?? def.defaultSrc ?? 'close'; if (!FIELDS[src]) err(path + '.p.src', 'unknown source ' + src); else { if (FIELDS[src].needs) needs.add(FIELDS[src].needs); if (needsPriceInput(n.s) && FIELD_UNITS[src] !== 'level') err(path + '.p.src', s.label + ' needs a price input'); } }
+          let w = 0; try { w = def.warmup(studyParams(n.s, n.p)); } catch { /* reported above */ }
           return { type: 'num', warmup: off(n, path) + inner + w };
         }
         if (n.in !== undefined || n.out !== undefined) err(path, (n.in !== undefined ? 'in' : 'out') + ' is only for study-library studies');
+        if (n.prov !== undefined) err(path + '.prov', 'built-in studies have no provisional values');
         params(s.params, n.p, path); if (s.needs) needs.add(s.needs);
         if (s.src) { const src = n.p?.src ?? 'close'; if (!FIELDS[src]) err(path + '.p.src', 'unknown source ' + src); else if (FIELDS[src].needs) needs.add(FIELDS[src].needs); }
         const length = s.params.length ? (n.p?.length ?? s.params.length[2]) : 1;
         return { type: 'num', warmup: off(n, path) + (s.params.length ? length - 1 : 0) };
+      }
+      case 'fp': {
+        parts(n, path, ['k', 'f', 'p', 'off']);
+        if (!Object.prototype.hasOwnProperty.call(FP_OUTPUTS, n.f)) return err(path + '.f', 'unknown footprint value ' + n.f);
+        for (const m of checkFpParams(n.p)) err(path + '.p', m);
+        needs.add('footprint'); if ((n.p?.minSize ?? 0) > 0) needs.add('tape');
+        return { type: 'num', warmup: off(n, path) };
+      }
+      case 'stat': {
+        parts(n, path, ['k', 'f', 'p', 'off']);
+        if (!Object.prototype.hasOwnProperty.call(STAT_OUTPUTS, n.f)) return err(path + '.f', 'unknown bar statistic ' + n.f);
+        for (const name of Object.keys(n.p || {})) if (name !== 'cotFrom') err(path + '.p.' + name, 'unknown setting ' + name);
+        if (n.p?.cotFrom !== undefined && n.p.cotFrom !== 'first' && n.p.cotFrom !== 'last') err(path + '.p.cotFrom', 'COT anchor must be first or last');
+        if (n.f.startsWith('cot')) needs.add('tape');
+        if (['buySell', 'unknown', 'cotHigh', 'cotLow', 'cotHighPct', 'cotLowPct', 'sessionDelta'].includes(n.f)) needs.add('aggressor');
+        return { type: 'num', warmup: off(n, path) };
+      }
+      case 'mbo': {
+        parts(n, path, ['k', 'f', 'p', 'off']);
+        if (!Object.prototype.hasOwnProperty.call(MBO_OUTPUTS, n.f)) return err(path + '.f', 'unknown order-flow signal value ' + n.f);
+        const p = n.p || {};
+        for (const name of Object.keys(p)) if (n.f !== 'count' || !['kind', 'basis', 'minSize'].includes(name)) err(path + '.p.' + name, 'unknown setting ' + name);
+        if (p.kind !== undefined && !MBO_KINDS.includes(p.kind)) err(path + '.p.kind', 'signal kind must be one of ' + MBO_KINDS.join(', '));
+        if (p.basis !== undefined && !MBO_BASES.includes(p.basis)) err(path + '.p.basis', 'evidence must be one of ' + MBO_BASES.join(', '));
+        if (p.minSize !== undefined && !(typeof p.minSize === 'number' && Number.isFinite(p.minSize) && p.minSize >= 0 && p.minSize <= 1e9)) err(path + '.p.minSize', 'minSize must be a number 0–1000000000');
+        needs.add('signals'); if (mboNeedsBook(n)) needs.add('mbo');
+        return { type: 'num', warmup: off(n, path) };
+      }
+      case 'liq': {
+        parts(n, path, ['k', 'f', 'p', 'off']);
+        if (!Object.prototype.hasOwnProperty.call(LIQ_OUTPUTS, n.f)) return err(path + '.f', 'unknown liquidity value ' + n.f);
+        for (const name of Object.keys(n.p || {})) if (name !== 'depth') err(path + '.p.' + name, 'unknown setting ' + name);
+        if (n.p?.depth !== undefined && !(Number.isInteger(n.p.depth) && n.p.depth >= 1 && n.p.depth <= 50)) err(path + '.p.depth', 'depth must be a whole number 1–50 (ticks)');
+        needs.add('heat'); needs.add('tape');
+        return { type: 'num', warmup: off(n, path) };
+      }
+      case 'opt': {
+        parts(n, path, ['k', 'f', 'off']);
+        if (!Object.prototype.hasOwnProperty.call(OPT_OUTPUTS, n.f)) return err(path + '.f', 'unknown option value ' + n.f);
+        needs.add('options');
+        return { type: 'num', warmup: off(n, path) };
+      }
+      case 'time': {
+        parts(n, path, ['k', 'f', 'off']);
+        if (!Object.prototype.hasOwnProperty.call(TIME_OUTPUTS, n.f)) return err(path + '.f', 'unknown session time ' + n.f);
+        needs.add('calendar');
+        return { type: 'num', warmup: off(n, path) };
+      }
+      case 'when': {
+        parts(n, path, ['k', 'w', 'p']);
+        for (const m of checkWhen(n)) err(path + (Object.prototype.hasOwnProperty.call(WHEN_KINDS, n.w) ? '.p' : '.w'), m);
+        needs.add('calendar');
+        return { type: 'bool', warmup: 0 };
       }
       case 'dd': {
         const p = n.p;
@@ -221,7 +303,7 @@ export function validateRule(rule, resolveRule = () => null) {
       }
       case 'flow': {
         const f = FLOWS[n.f]; if (!f) return err(path + '.f', 'unknown order-flow condition ' + n.f);
-        params(f.params, n.p, path); if (f.needs) needs.add(f.needs);
+        params(f.params, n.p, path, f.choices); if (f.needs) needs.add(f.needs);
         if (n.f === 'signal' && n.p?.kind !== undefined && !f.kinds.includes(n.p.kind)) err(path + '.p.kind', 'signal kind must be one of ' + f.kinds.join(', '));
         return { type: 'bool', warmup: off(n, path) };
       }
@@ -290,13 +372,18 @@ const or3 = vals => { let unknown = false; for (const v of vals) { if (v === tru
  * boundary (order-flow signals) are unavailable on the last bar rather than guessed.
  * A signal counts for a bar when it happened inside the bar's interval, was known (`at`) before
  * the bar ended, and its size at that moment (`hist`) met the minimum.
- * @param {{ sessionOf?: (startUs: number) => any, toTick?: (price: number) => number, signals?: {time: number, at?: number, kind: string, size: number, hist?: [number, number][], histGap?: [number, number]}[], resolveRule?: (id: string) => any, periodUs?: number, barEnds?: number[], tickSize?: number, tape?: any, exchange?: string | null }} [ctx]
+ * Step 7b inputs (docs/PATTERN.md) read: mbo (the market has a market-by-order book), heat ({ columns, base }: 2 s heat
+ * columns), liqSteps(depth) (a cached LiqSteps provider, the server's), tapeRevision, optionSeries (the gamma result's
+ * series), calendar (an exchange Calendar; default the installed one) and root (instrument root, for the calendar group);
+ * *Reason texts replace the default unavailability reasons. The result's `notes` say why inputs were unavailable.
+ * @param {{ sessionOf?: (startUs: number) => any, segmentOf?: (startUs: number) => any, toTick?: (price: number) => number, signals?: any[], resolveRule?: (id: string) => any, periodUs?: number, barEnds?: number[], tickSize?: number, tape?: any, exchange?: string | null,
+ *   mbo?: boolean, mboReason?: string, heat?: { columns: any[], base: number } | null, heatReason?: string, liqSteps?: (depth: number) => any, tapeRevision?: any, optionSeries?: any, optionReason?: string, calendar?: any, root?: string | null }} [ctx]
  * @returns {{ values: (boolean | null)[], warmup: number }}
  */
 export function evaluateRule(rule, bars, ctx = {}) {
   const check = validateRule(rule, ctx.resolveRule);
   if (!check.ok) throw Error('Invalid rule: ' + check.errors.map(e => e.path + ' ' + e.message).join('; '));
-  const n = bars.length, cache = new Map(), sessionOf = ctx.sessionOf || (() => 0);
+  const n = bars.length, cache = new Map(), sessionOf = ctx.sessionOf || (() => 0), signals = ctx.signals || [], notes = new Set();
   const memo = (key, make) => { let v = cache.get(key); if (!v) cache.set(key, v = make()); return v; };
   const noAgg = i => Boolean(bars[i].noAggressor), noFp = i => Boolean(bars[i].fpMissing) || !bars[i].fp || bars[i].fp.size === 0; // no or an incomplete footprint
   const fieldAt = (f, i) => {
@@ -355,11 +442,42 @@ export function evaluateRule(rule, bars, ctx = {}) {
   });
   /** A number-valued rule part as a series over all bars (input of a study of a study). */
   const seriesOf = node => memo('n:' + JSON.stringify(node), () => bars.map((_, i) => value(node, i)));
-  const libSeries = node => memo('L:' + JSON.stringify([node.s, node.p, node.out, node.in]), () => {
-    const def = STUDYLIB[node.s], x = def.input === 'series' ? (node.in !== undefined ? seriesOf(node.in) : fieldSeries(node.p?.src ?? def.defaultSrc ?? 'close')) : undefined;
-    const r = computeStudy(node.s, bars, { p: Object.fromEntries(Object.entries(node.p || {}).filter(([k]) => k !== 'src')), x, sessionOf, tickSize: ctx.tickSize || 1, tape: ctx.tape || null, exchange: ctx.exchange || null });
-    return r[node.out ?? def.outputs[0][0]];
+  const libSeries = node => memo('L:' + JSON.stringify([node.s, node.p, node.out, node.in, node.prov]), () => {
+    const def = studyDef(node.s), x = def.input === 'series' ? (node.in !== undefined ? seriesOf(node.in) : fieldSeries(node.p?.src ?? def.defaultSrc ?? 'close')) : undefined;
+    const r = computeStudy(node.s, bars, { p: Object.fromEntries(Object.entries(node.p || {}).filter(([k]) => k !== 'src')), x, sessionOf, segmentOf: ctx.segmentOf, tickSize: ctx.tickSize || 1, tape: ctx.tape || null, exchange: ctx.exchange || null });
+    const out = node.out ?? def.outputs[0][0], v = r[out], prov = provisionalOf(node.s, out);
+    // A conditionally provisional output (e.g. a confluence with a developing member) is unknown where it is provisional, unless chosen.
+    if (prov && prov !== 'always' && node.prov !== true) { const ok = r[prov]; return v.map((x, i) => ok?.[i] === 1 ? x : null); }
+    return v;
   });
+  // ---- step 7b inputs (docs/PATTERN.md; rule-inputs.mjs) ----
+  /** Exclusive end of every bar (null where unknown). */
+  const ends = () => memo('ends', () => bars.map((_, i) => barEnd(i) ?? null));
+  const fpSeries = node => memo('F:' + JSON.stringify([node.f, fpSettings(node.p)]), () => bars.map(b => fpValue(b, node.f, node.p, ctx.tape || null)));
+  const statOf = node => memo('S:' + JSON.stringify([node.f, node.p]), () => statSeries(bars, node.f, node.p || {}, { tape: ctx.tape || null, sessionOf }));
+  const mboOf = node => memo('M:' + JSON.stringify([node.f, node.p]), () => {
+    if (mboNeedsBook(node) && !ctx.mbo) { notes.add(ctx.mboReason || MBO_REASON); return new Array(n).fill(null); }
+    return mboSeries(bars, signals, node.f, node.p || {}, { ends: ends(), sessionOf, mbo: Boolean(ctx.mbo) });
+  });
+  const liqOf = node => memo('Q:' + node.f + ':' + (node.p?.depth ?? 10), () => {
+    const depth = node.p?.depth ?? 10;
+    if (!ctx.heat || !ctx.heat.columns?.length || !ctx.tape) { notes.add(ctx.heatReason || LIQ_REASON); return new Array(n).fill(null); }
+    const steps = memo('QS:' + depth, () => (ctx.liqSteps ? ctx.liqSteps(depth) : new LiqSteps(depth)).steps(ctx.heat, ctx.tape, ctx.tapeRevision ?? null));
+    notes.add('Liquidity added / removed inputs are approximate: market-by-price sizes of the 2 s heat columns, not order events (docs/PATTERN.md#liquidity).');
+    return liqSeries(bars, steps, node.f, ends());
+  });
+  const optOf = node => memo('O:' + node.f, () => {
+    if (!ctx.optionSeries) { notes.add(ctx.optionReason || OPT_NONE_REASON); return new Array(n).fill(null); }
+    return optSeries(ctx.optionSeries, bars, node.f, ends());
+  });
+  const clock = () => memo('clock', () => new SessionClock(ctx.exchange || 'CME', ctx.root || null, ctx.calendar !== undefined ? ctx.calendar : undefined));
+  const calOk = () => { const c = clock(); if (!c.cal) { notes.add(CAL_REASON); return false; } return true; };
+  const timeOf = node => memo('T:' + node.f, () => {
+    if (!calOk()) return new Array(n).fill(null);
+    if (node.f === 'barOfSession') { const c = clock(); let prev = null, k = 0; return bars.map(b => { const st = c.at(b.start / 1000)?.start; if (st !== prev) { prev = st; k = 0; } return ++k; }); }
+    return bars.map(b => timeAt(clock(), node.f, b.start / 1000));
+  });
+  const whenOf = node => memo('W:' + JSON.stringify([node.w, node.p]), () => calOk() ? bars.map(b => whenAt(clock(), node, b.start / 1000)) : new Array(n).fill(null));
   // Deep Delta: the chart/DOM calculation on these bars and the given tape, one run per settings. A bar
   // whose tape rows are not in the tape given (or no tape at all) is unavailable, never zero.
   const ddDiag = { noDetail: new Set(), unknownSide: new Set() };
@@ -375,7 +493,6 @@ export function evaluateRule(rule, bars, ctx = {}) {
       const v = x[node.out]; return v == null ? (ddDiag.noDetail.add(i), null) : v;
     });
   });
-  const signals = ctx.signals || [];
   /** Exclusive end of bar i's interval, or null when it cannot be known from the inputs. */
   const barEnd = i => ctx.periodUs ? bars[i].start + ctx.periodUs : ctx.barEnds?.[i] ?? (bars[i + 1] ? bars[i + 1].start : null);
   /** A signal's size as known before `end` (from its size history; the current size when it has none). */
@@ -391,7 +508,7 @@ export function evaluateRule(rule, bars, ctx = {}) {
     if (FLOWS[f].needs === 'footprint' && noFp(i)) return null;
     switch (f) {
       case 'stackedBuy': case 'stackedSell': {
-        const d = FLOWS[f].params, imb = imbalances(b.fp, p.ratio ?? d.ratio[2], p.minVolume ?? d.minVolume[2], 1, p.rows ?? d.rows[2]);
+        const d = FLOWS[f].params, imb = imbalances(b.fp, p.ratio ?? d.ratio[2], p.minVolume ?? d.minVolume[2], 1, p.rows ?? d.rows[2], { compare: p.compare, zero: p.zero }); // step 7b: comparison and zero policy (defaults unchanged)
         return (f === 'stackedBuy' ? imb.stackedBuy : imb.stackedSell).length > 0;
       }
       case 'unfinishedHigh': return unfinished(b).high;
@@ -420,6 +537,13 @@ export function evaluateRule(rule, bars, ctx = {}) {
       case 'study': { const j = i - (node.off || 0); return j < 0 ? null : (STUDIES[node.s]?.lib ? libSeries(node) : studySeries(node.s, node.p))[j]; }
       case 'flow': { const j = i - (node.off || 0); return j < 0 ? null : flowAt(node.f, node.p, j); }
       case 'dd': { const j = i - (node.off || 0); return j < 0 ? null : ddSeries(node)[j]; }
+      case 'fp': { const j = i - (node.off || 0); return j < 0 ? null : fpSeries(node)[j]; }
+      case 'stat': { const j = i - (node.off || 0); return j < 0 ? null : statOf(node)[j]; }
+      case 'mbo': { const j = i - (node.off || 0); return j < 0 ? null : mboOf(node)[j]; }
+      case 'liq': { const j = i - (node.off || 0); return j < 0 ? null : liqOf(node)[j]; }
+      case 'opt': { const j = i - (node.off || 0); return j < 0 ? null : optOf(node)[j]; }
+      case 'time': { const j = i - (node.off || 0); return j < 0 ? null : timeOf(node)[j]; }
+      case 'when': return whenOf(node)[i];
       case 'math': {
         const a = value(node.a, i); if (a === null) return null;
         if (node.op === 'abs') return Math.abs(a); if (node.op === 'neg') return -a;
@@ -453,8 +577,21 @@ export function evaluateRule(rule, bars, ctx = {}) {
   for (let i = 0; i < n; i++) values[i] = i < check.warmup || unsure[i] ? null : value(rule.expr, i);
   // Deep Delta inputs read: bars where a Deep Delta value was unavailable (no trade detail) and bars
   // whose range held executions of unknown aggressor side (counted apart, never in delta).
-  if (memoHasDd(cache)) return { values, warmup: check.warmup, deepDelta: { noDetail: [...ddDiag.noDetail].sort((a, b) => a - b), unknownSide: [...ddDiag.unknownSide].sort((a, b) => a - b) } };
-  return { values, warmup: check.warmup };
+  // notes: why inputs were unavailable (no MBO book, no heat columns, no option series, no calendar) or how they are limited.
+  const extra = { ...(notes.size ? { notes: [...notes] } : {}), ...(ctx.probe ? { probes: ctx.probe.map(node => bars.map((_, i) => value(node, i))) } : {}) };
+  if (ctx.probe && notes.size) extra.notes = [...notes]; // a probe may add notes
+  if (memoHasDd(cache)) return { values, warmup: check.warmup, deepDelta: { noDetail: [...ddDiag.noDetail].sort((a, b) => a - b), unknownSide: [...ddDiag.unknownSide].sort((a, b) => a - b) }, ...extra };
+  return { values, warmup: check.warmup, ...extra };
+}
+
+/**
+ * The values of one number-valued rule part over the bars, through the same evaluation as a rule (validated as part of a
+ * comparison; unknown is null). For inspection and tests (docs/PATTERN.md).
+ * @param {any} node @param {any[]} bars @param {any} [ctx] @returns {(number | null)[]}
+ */
+export function inputSeries(node, bars, ctx = {}) {
+  const r = evaluateRule({ version: PATTERN_VERSION, trigger: 'every', expr: { k: 'cmp', op: '==', a: node, b: { k: 'num', v: 0 } } }, bars, { ...ctx, probe: [node] });
+  return /** @type {any} */ (r).probes[0];
 }
 
 /**
@@ -484,7 +621,7 @@ export function tapeInputs(rule, resolveRule = () => null) {
   const walk = n => {
     if (!n || typeof n !== 'object') return;
     if (n.k === 'dd') out.deepDelta = true;
-    if (n.k === 'study' && STUDIES[n.s]?.lib && STUDYLIB[n.s].input === 'tape') out.tapeStudy = true;
+    if (n.k === 'study' && STUDIES[n.s]?.lib && studyDef(n.s).input === 'tape') out.tapeStudy = true;
     if (n.k === 'rule' && !seen.has(n.id)) { seen.add(n.id); walk(resolveRule(n.id)?.expr); }
     if (Array.isArray(n.args)) n.args.forEach(walk);
     for (const k of ['a', 'b', 'in']) walk(n[k]);
@@ -541,10 +678,15 @@ export function unitOf(n) {
     case 'price': return 'level';
     case 'field': return FIELD_UNITS[n.f] ?? 'none';
     case 'dd': return n.p?.input === 'trades' ? 'count' : 'volume'; // contracts, or a count of prints
+    case 'fp': return FP_OUTPUTS[n.f]?.[1] ?? 'none';
+    case 'stat': return STAT_OUTPUTS[n.f]?.[1] ?? 'none';
+    case 'mbo': return MBO_OUTPUTS[n.f]?.[1] ?? 'none';
+    case 'liq': return 'volume';
+    case 'opt': case 'time': return 'none'; // option contracts and dollars are not this instrument's units; minutes and counts are unit-free here
     case 'study': {
-      const s = STUDIES[n.s]; if (!s) return 'none';
+      const s = Object.prototype.hasOwnProperty.call(STUDIES, n.s) ? STUDIES[n.s] : null; if (!s) return 'none';
       if (s.lib) {
-        const def = STUDYLIB[n.s], input = def.input !== 'series' ? 'level' : n.in !== undefined ? unitOf(n.in) : FIELD_UNITS[n.p?.src ?? def.defaultSrc ?? 'close'] ?? 'none';
+        const def = studyDef(n.s), input = def.input !== 'series' ? 'level' : n.in !== undefined ? unitOf(n.in) : FIELD_UNITS[n.p?.src ?? def.defaultSrc ?? 'close'] ?? 'none';
         return outputUnit(n.s, n.out || def.outputs[0][0], input);
       }
       if (n.s in BUILTIN_UNITS) return BUILTIN_UNITS[n.s];
@@ -582,11 +724,11 @@ export function describeNode(n, resolveRule = () => null) {
       if (s?.lib) {
         // Settings added as variants (studylib VARIANT_PARAMS) are named only when they differ from their default.
         const quiet = VARIANT_PARAMS[n.s] || [], dflt = studyParams(n.s, {});
-        const def = STUDYLIB[n.s], settings = Object.entries(safeParams(n.s, p)).filter(([k, v]) => k !== 'src' && !(quiet.includes(k) && v === dflt[k])).map(([k, v]) => k === 'length' || k === 'type' ? String(v) : k + ' ' + v).join(' ');
+        const def = studyDef(n.s), settings = Object.entries(safeParams(n.s, p)).filter(([k, v]) => k !== 'src' && !(quiet.includes(k) && v === dflt[k])).map(([k, v]) => k === 'length' || k === 'type' ? String(v) : k + ' ' + v).join(' ');
         const outLabel = n.out && n.out !== def.outputs[0][0] ? ' ' + (def.outputs.find(o => o[0] === n.out)?.[1] || n.out) : '';
         const of = n.in !== undefined ? ' of (' + describeNode(n.in, resolveRule) + ')' : p.src && p.src !== (def.defaultSrc ?? 'close') ? ' of ' + p.src : '';
         const u = unitOf(n), unit = u === 'distance' ? ' (ticks)' : u === 'mixed' ? ' (mixed units)' : '';
-        return s.label + (settings ? ' ' + settings : '') + outLabel + unit + of + ago(n.off);
+        return s.label + (settings ? ' ' + settings : '') + outLabel + unit + of + (n.prov === true ? ' (provisional values)' : '') + ago(n.off);
       }
       const ps = [p.length, p.band ? (p.band > 0 ? '+' : '') + p.band + 'σ' : null, p.src && p.src !== 'close' ? 'of ' + p.src : null].filter(x => x != null).join(' ');
       return (s?.label || n.s) + (ps ? ' ' + ps : '') + ago(n.off);
@@ -597,7 +739,21 @@ export function describeNode(n, resolveRule = () => null) {
       const unit = p.input === 'trades' ? 'trades, counted' : p.input === 'aggregate' ? 'aggregated orders, contracts' : 'volume, contracts';
       return 'Deep Delta ' + which + ' ' + (ddChoice(DD.outputs, n.out) ? DD.outputs[n.out] : String(n.out)).toLowerCase() + ' (' + unit + ')' + ago(n.off);
     }
-    case 'flow': { const f = FLOWS[n.f]; const p = n.p || {}; return (f?.label || n.f) + (n.f.startsWith('stacked') ? ' (' + (p.rows ?? 3) + ' rows, ' + (p.ratio ?? 3) + ':1, min ' + (p.minVolume ?? 5) + ')' : n.f === 'signal' ? ' (' + (p.kind ?? 'any') + (p.minSize ? ' ≥ ' + p.minSize : '') + ')' : '') + ago(n.off); }
+    case 'fp': {
+      const p = fpSettings(n.p), d = fpSettings({}), extra = [p.rows !== 1 ? p.rows + '-tick rows' : null, p.minSize > 0 ? 'size ≥ ' + p.minSize + ' per ' + p.unit : null,
+        /Imb|stacked/.test(n.f) ? p.ratio + ':1, min ' + p.minVolume + (n.f.startsWith('stacked') ? ', ' + p.stack + ' rows' : '') + (p.compare !== d.compare ? ', same price' : '') + (p.zero !== d.zero ? ', zero opposite ' + p.zero : '') : null].filter(Boolean);
+      return 'footprint ' + FP_OUTPUTS[n.f]?.[0].toLowerCase() + (extra.length ? ' (' + extra.join('; ') + ')' : '') + ago(n.off);
+    }
+    case 'stat': return 'bar statistic ' + STAT_OUTPUTS[n.f]?.[0].toLowerCase() + (n.f.startsWith('cot') && n.p?.cotFrom === 'last' ? ' (from the last print at the extreme)' : '') + ago(n.off);
+    case 'mbo': { const p = n.p || {}; return MBO_OUTPUTS[n.f]?.[0].replace(/ \(kind.*\)$/, '').toLowerCase() + (n.f === 'count' ? ' (' + (p.kind ?? 'any') + (p.basis && p.basis !== 'any' ? ', ' + p.basis : '') + (p.minSize ? ', ≥ ' + p.minSize : '') + ')' : '') + ago(n.off); }
+    case 'liq': return LIQ_OUTPUTS[n.f]?.toLowerCase() + ' within ' + (n.p?.depth ?? 10) + ' ticks (approximate)' + ago(n.off);
+    case 'opt': return OPT_OUTPUTS[n.f]?.toLowerCase() + ago(n.off);
+    case 'time': return TIME_OUTPUTS[n.f]?.toLowerCase() + ago(n.off);
+    case 'when': {
+      const p = n.p || {};
+      return n.w === 'window' ? 'bar starts ' + p.from + '–' + p.to + (p.zone ? ' ' + p.zone : '') : n.w === 'segment' ? 'bar starts in ' + p.name + ' (' + p.preset + ')' : n.w === 'weekday' ? 'trade date on ' + (p.days || []).map(d => ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri'][d]).join('/') : (WHEN_KINDS[n.w] || n.w).toLowerCase();
+    }
+    case 'flow': { const f = FLOWS[n.f]; const p = n.p || {}; return (f?.label || n.f) + (n.f.startsWith('stacked') ? ' (' + (p.rows ?? 3) + ' rows, ' + (p.ratio ?? 3) + ':1, min ' + (p.minVolume ?? 5) + (p.compare === 'horizontal' ? ', same price' : '') + (p.zero && p.zero !== 'minimum' ? ', zero opposite ' + p.zero : '') + ')' : n.f === 'signal' ? ' (' + (p.kind ?? 'any') + (p.minSize ? ' ≥ ' + p.minSize : '') + ')' : '') + ago(n.off); }
     case 'math': return n.op === 'abs' ? '|' + describeNode(n.a, resolveRule) + '|' : n.op === 'neg' ? '−(' + describeNode(n.a, resolveRule) + ')' : n.op === 'min' || n.op === 'max' ? n.op + '(' + describeNode(n.a, resolveRule) + ', ' + describeNode(n.b, resolveRule) + ')' : '(' + describeNode(n.a, resolveRule) + ' ' + n.op.replace('*', '×').replace('/', '÷') + ' ' + describeNode(n.b, resolveRule) + ')';
     case 'cmp': return describeNode(n.a, resolveRule) + ' ' + OPS[n.op] + ' ' + describeNode(n.b, resolveRule);
     case 'cross': return describeNode(n.a, resolveRule) + ' crosses ' + n.dir + ' ' + describeNode(n.b, resolveRule);
@@ -624,6 +780,7 @@ export function paramTargets(rule) {
     if (!n || typeof n !== 'object') return;
     if (n.k === 'num' || n.k === 'price') out.push({ path: [...path, 'v'], value: n.v, label: where(path) + ': ' + (n.k === 'price' ? 'price ' : '') + n.v });
     if ((n.k === 'study' || n.k === 'flow') && n.p) for (const [k, v] of Object.entries(n.p)) if (typeof v === 'number') out.push({ path: [...path, 'p', k], value: v, label: where(path) + ': ' + ((n.k === 'study' ? STUDIES[n.s]?.label : FLOWS[n.f]?.label) || '') + ' ' + k + ' ' + v });
+    if ((n.k === 'fp' || n.k === 'mbo' || n.k === 'liq') && n.p) for (const [k, v] of Object.entries(n.p)) if (typeof v === 'number') out.push({ path: [...path, 'p', k], value: v, label: where(path) + ': ' + describeNode({ ...n, off: 0 }) + ' ' + k + ' ' + v });
     if (n.k === 'dd' && n.p?.mode === 'ranges' && Array.isArray(n.p.ranges) && n.p.ranges[n.range - 1]) for (const b of ['min', 'max']) out.push({ path: [...path, 'p', 'ranges', n.range - 1, b], value: n.p.ranges[n.range - 1][b], label: where(path) + ': Deep Delta range ' + n.range + ' ' + b + ' size ' + n.p.ranges[n.range - 1][b] });
     if (n.k === 'study' && n.p?.length === undefined && STUDIES[n.s]?.params.length) out.push({ path: [...path, 'p', 'length'], value: STUDIES[n.s].params.length[2], label: where(path) + ': ' + STUDIES[n.s].label + ' length ' + STUDIES[n.s].params.length[2] });
     if (Array.isArray(n.args)) n.args.forEach((x, i) => walk(x, [...path, 'args', i]));

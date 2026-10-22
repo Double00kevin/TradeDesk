@@ -29,7 +29,7 @@ import { defaultKeymap, keyCombo as keyComboOf } from '../chart/chart';
 import { captionText, barsCsv, composeImage } from '../chart/export';
 import { barState } from '../chart/series';
 import { theme } from '../theme';
-import { drawingConditions, drawingAlertParams, drawingAlertUpdates, studyAlertStudy, bandPair } from '../alert-rules';
+import { drawingConditions, drawingAlertParams, drawingAlertUpdates, studyAlertStudy, bandPair, optionPaneAlertStudy, alertOutputProvisional } from '../alert-rules';
 import { STUDY_CONDITIONS } from '../../core/conditions.mjs';
 import { outputUnit, isPriceUnit, SOURCE_UNITS } from '../../core/studylib.mjs';
 
@@ -842,24 +842,34 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   }
   async function studyAlertDialog() {
     if (!marketId) return;
-    const cands = chart.config.studies.filter(st => st.enabled).map(st => ({ st, a: studyAlertStudy(st) })), ok = cands.filter(x => !('error' in x.a)) as { st: StudyConfig; a: { study: string; p: Record<string, any>; outputs: [string, string][]; title: string } }[];
-    if (!ok.length) { toast(cands.length ? (cands[0].a as any).error : 'Add a library study (e.g. RSI, a moving average) or a VWAP to this chart first', 'warn', doc); return; }
-    const outs: [string, string][] = ok.flatMap(({ st, a }) => a.outputs.map(([k, label]) => [st.id + '#' + k, a.title + ' → ' + label] as [string, string]));
+    const cands = chart.config.studies.filter(st => st.enabled).map(st => ({ id: st.id, a: studyAlertStudy(st) }));
+    // Option lower panes (step 7b): value comparisons on the pane's series (live markets with an option series).
+    for (const pane of chart.config.panes) { const a = optionPaneAlertStudy(pane.study); if (a) cands.push({ id: pane.study, a }); }
+    const ok = cands.filter(x => !('error' in x.a)) as { id: string; a: { study: string; p: Record<string, any>; outputs: [string, string][]; title: string } }[];
+    if (!ok.length) { toast(cands.length ? (cands[0].a as any).error : 'Add a library study (e.g. RSI, a moving average), a VWAP or an option pane to this chart first', 'warn', doc); return; }
+    const outs: [string, string][] = ok.flatMap(({ id, a }) => a.outputs.map(([k, label]) => [id + '#' + k, a.title + ' → ' + label + (alertOutputProvisional(a.study, k) ? ' (provisional)' : '')] as [string, string]));
     const spec = chart.config.spec, seconds = spec.kind === 'time' && spec.seconds >= 10 ? spec.seconds : 60;
+    // Bars: time bars of N seconds, or the chart's own tick / volume / range / delta bars (built on the server with the chart's rules).
+    const countBars = spec.kind === 'tick' ? { kind: 'tick', n: spec.count } : spec.kind === 'volume' ? { kind: 'volume', n: spec.size } : spec.kind === 'range' ? { kind: 'range', n: spec.ticks } : spec.kind === 'delta' ? { kind: 'delta', n: spec.size } : null;
     const f = form([{ key: 'what', label: 'Study output', type: 'select', options: outs },
       { key: 'subject', label: 'Compare', type: 'select', options: [['price', 'The bar\'s close with the study'], ['value', 'The study\'s value with a threshold']] },
       { key: 'condition', label: 'Condition', type: 'select', options: Object.entries(STUDY_CONDITIONS) as [string, string][] },
       { key: 'value', label: 'Threshold (value comparisons; in the study\'s units — prices as prices)', type: 'number', step: 0.01 },
-      { key: 'seconds', label: 'Time bars of (seconds; completed bars only)', type: 'number', min: 10, max: 86400, step: 1 }, ...repeatFields],
-      { what: outs[0][0], subject: 'price', condition: 'crossAbove', value: 0, seconds, repeat: 'cooldown', cooldownSec: 0, note: '' }, doc);
+      ...(countBars ? [{ key: 'barsKind', label: 'Bars', type: 'select' as const, options: [['count', 'This chart\'s bars (' + countBars.n + ' ' + countBars.kind + ')'], ['time', 'Time bars (seconds below)']] as [string, string][] }] : []),
+      { key: 'seconds', label: 'Time bars of (seconds; completed bars only)', type: 'number', min: 10, max: 86400, step: 1 },
+      { key: 'prov', label: 'Use provisional values (outputs marked provisional; they can change or disappear later)', type: 'toggle' },
+      { key: 'intrabar', label: 'Also alert intrabar (first true in the forming bar, once per bar, labelled provisional)', type: 'toggle' }, ...repeatFields],
+      { what: outs[0][0], subject: 'price', condition: 'crossAbove', value: 0, seconds, barsKind: 'count', prov: false, intrabar: false, repeat: 'cooldown', cooldownSec: 0, note: '' }, doc);
     if (await dialog('Alert on a study', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save' || !replayOptIn()) return;
-    const v = f.get(), [id, out] = String(v.what).split('#'), pick = ok.find(x => x.st.id === id)!, band = bandPair(pick.a.outputs), inst = watch!.store.inst;
+    const v = f.get(), [id, out] = String(v.what).split('#'), pick = ok.find(x => x.id === id)!, band = bandPair(pick.a.outputs), inst = watch!.store.inst;
     // A price threshold is typed as a price; the server compares in ticks (study units: prices are ticks).
-    const unitIsPrice = isPriceUnit(outputUnit(pick.a.study, out, (SOURCE_UNITS as any)[pick.a.p.src || 'close'] ?? 'level')); // prices and price distances are typed as prices
+    const unitIsPrice = !pick.a.study.startsWith('opt:') && isPriceUnit(outputUnit(pick.a.study, out, (SOURCE_UNITS as any)[pick.a.p.src || 'close'] ?? 'level')); // prices and price distances are typed as prices
     const value = v.subject === 'value' && unitIsPrice ? Number(v.value) / inst.tickSize : Number(v.value);
+    const bars = countBars && v.barsKind === 'count' ? { bars: countBars } : { seconds: Math.round(Number(v.seconds) || seconds) };
     try {
-      await ctx.conn.request('alert-save', { rule: { market: marketId, kind: 'study', params: { study: pick.a.study, p: pick.a.p, out, subject: v.subject, condition: v.condition, value, upper: band?.upper ?? null, lower: band?.lower ?? null, seconds: Math.round(Number(v.seconds) || seconds), label: pick.a.title }, repeat: v.repeat, cooldownSec: v.cooldownSec, note: v.note, ...(marketId.startsWith('replay-') ? { replay: true } : {}) } });
-      toast('Study alert set (' + pick.a.title + ', ' + Math.round(Number(v.seconds) || seconds) + ' s bars)', 'info', doc); ensureNotify();
+      await ctx.conn.request('alert-save', { rule: { market: marketId, kind: 'study', params: { study: pick.a.study, p: pick.a.p, out, subject: pick.a.study.startsWith('opt:') ? 'value' : v.subject, condition: v.condition, value, upper: band?.upper ?? null, lower: band?.lower ?? null, ...bars, label: pick.a.title,
+        ...(v.prov && alertOutputProvisional(pick.a.study, out) ? { prov: true } : {}), ...(v.intrabar ? { intrabar: true } : {}) }, repeat: v.repeat, cooldownSec: v.cooldownSec, note: v.note, ...(marketId.startsWith('replay-') ? { replay: true } : {}) } });
+      toast('Study alert set (' + pick.a.title + ', ' + ('bars' in bars ? countBars!.n + ' ' + countBars!.kind + ' bars' : bars.seconds + ' s bars') + ')', 'info', doc); ensureNotify();
     } catch (e) { toast((e as Error).message, 'error', doc); }
   }
   /** Copy / paste / export / import / list (docs/CHART.md#drawings F07.03). */

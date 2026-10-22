@@ -13,7 +13,10 @@ import { marketBinding } from './market-panel';
 import { BarBuilder, historyBars, parseSpec, type Bar } from '../bars';
 import { captureRun, finishRun, replayRewound, RunGate, hitClock, snapshotReport, snapshotCompare, snapshotRecord, comparisonCsv, tickValueOf, describeCosts, HYPOTHETICAL_LABEL, type RunSnapshot, type RunRequest, type RuleRunOptions, type ScanResult, type CostedSummary, type Costs, type Variant } from '../backtest';
 import { PATTERN_VERSION, migrateConditions, describeNode, paramTargets, normalizeCosts, checkCosts, DEFAULT_COSTS, COSTS_VERSION } from '../../core/pattern.mjs';
-import { patternEditor, newGroup } from './pattern-editor';
+import { patternEditor, newGroup, type InputAvailability } from './pattern-editor';
+import { validateRule } from '../../core/pattern.mjs';
+import { MBO_REASON, LIQ_REASON, OPT_REPLAY_REASON, OPT_NONE_REASON, CAL_REASON } from '../../core/rule-inputs.mjs';
+import { sessionCalendar } from '../../core/session.mjs';
 import type { DeskContext } from '../context';
 import type { MarketStore } from '../store';
 import type { Panel } from './panel';
@@ -37,6 +40,7 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
   }
   delete state.conditions;
   let rule: any = state.rule || blankRule();
+  let store: MarketStore | null = null; // the linked market (set by the market binding below); read by the editor's input availability
   let savedId: string | null = state.ruleId || null;
   let editedAt = state.editedAt ?? Date.now(), oosSeenAt: number | null = state.oosSeenAt ?? null;
   const saved = () => ctx.stores.patterns as any[];
@@ -47,12 +51,12 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
   const nameIn = h('input', { type: 'text', class: 'pb-name', placeholder: 'Rule name', value: rule.name || '', maxlength: 80, doc }) as HTMLInputElement;
   const revEl = h('span', { class: 'dim pb-rev', doc });
   const editorHost = h('div', { class: 'pb-editor', doc });
-  let editor = patternEditor(doc, rule, () => { editedAt = Date.now(); state.rule = rule; renderRev(); renderStale(); }, () => saved());
+  let editor = patternEditor(doc, rule, () => { editedAt = Date.now(); state.rule = rule; renderRev(); renderStale(); }, () => saved(), () => availability());
   editorHost.append(editor.element);
   const setRule = (r: any, id: string | null) => {
     rule = structuredClone(r); savedId = id; state.rule = rule; state.ruleId = id; nameIn.value = rule.name || '';
     const e = savedEntry(); editedAt = e ? e.updated : Date.now(); oosSeenAt = e ? e.oosSeenAt ?? null : null;
-    editor = patternEditor(doc, rule, () => { editedAt = Date.now(); state.rule = rule; renderRev(); renderStale(); }, () => saved());
+    editor = patternEditor(doc, rule, () => { editedAt = Date.now(); state.rule = rule; renderRev(); renderStale(); }, () => saved(), () => availability());
     editorHost.replaceChildren(editor.element); showCosts(); renderRules(); renderRev(); renderStale();
   };
   function renderRules() {
@@ -85,9 +89,22 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
     const e = savedEntry(), id = binding.id, spec = parseSpec(specIn.value.trim());
     if (!e) { toast('Save the rule first; alerts use saved rules.', 'warn', doc); return; }
     if (!id || id.startsWith('replay-')) { toast('Alerts need a live or simulated instrument (not a replay).', 'warn', doc); return; }
-    if (!spec || spec.kind !== 'time') { toast('Pattern alerts use time bars (e.g. 1m, 5m).', 'warn', doc); return; }
-    try { await ctx.conn.request('alert-save', { rule: { market: id, kind: 'pattern', params: { ruleId: e.id, seconds: spec.seconds }, repeat: 'cooldown', cooldownSec: 0, note: '' } }); toast('Alert created: "' + e.name + '" on ' + specIn.value + ' bars of ' + id.split('|')[1] + '.', 'info', doc); }
+    // Bars (docs/PATTERN.md#alerts): time bars, or tick / volume / range / delta bars built on the server with the chart's rules.
+    const bars = spec && (spec.kind === 'tick' ? { kind: 'tick', n: spec.count } : spec.kind === 'volume' ? { kind: 'volume', n: spec.size } : spec.kind === 'range' ? { kind: 'range', n: spec.ticks } : spec.kind === 'delta' ? { kind: 'delta', n: spec.size } : null);
+    if (!spec || (spec.kind !== 'time' && !bars)) { toast('Pattern alerts use time bars (e.g. 1m, 5m) or tick, volume, range or delta bars (e.g. 500T, 2000V, 8R, 300Δ).', 'warn', doc); return; }
+    // An input this market cannot supply would never let the alert fire: refused here with the reason.
+    const a = availability(), needs = validateRule({ ...e.rule }, resolveSaved).needs;
+    const missing = (needs.has('mbo') && a.mbo) || (needs.has('heat') && a.heat) || (needs.has('options') && a.options) || null;
+    if (missing) { toast('Alert not created: ' + missing, 'warn', doc); return; }
+    try { await ctx.conn.request('alert-save', { rule: { market: id, kind: 'pattern', params: { ruleId: e.id, ...(bars ? { bars } : { seconds: (spec as any).seconds }), ...(intrabarIn.checked ? { intrabar: true } : {}) }, repeat: 'cooldown', cooldownSec: 0, note: '' } }); toast('Alert created: "' + e.name + '" on ' + specIn.value + ' bars of ' + id.split('|')[1] + (intrabarIn.checked ? ' (also intrabar, provisional)' : '') + '.', 'info', doc); }
     catch (err) { toast((err as Error).message, 'error', doc); }
+  }
+  /** What the linked market can supply to step-7b inputs (docs/PATTERN.md): a reason for each missing one. */
+  function availability(): InputAvailability {
+    const s = store; if (!s) return {};
+    const replay = s.id.startsWith('replay-'), g: any = (ctx.stores as any).gex?.get(s.id);
+    return { mbo: s.mboState === 'ready' ? null : MBO_REASON, heat: s.coarse?.length ? null : LIQ_REASON,
+      options: replay ? OPT_REPLAY_REASON : g?.series?.rows?.length ? null : OPT_NONE_REASON, calendar: sessionCalendar() ? null : CAL_REASON };
   }
 
   // ---- run settings --------------------------------------------------------------------------------
@@ -100,6 +117,8 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
   const days = h('input', { type: 'number', min: 0, max: 60, value: state.days ?? 5, style: { width: '52px' }, class: 'pb-days', title: 'Days of minute history (time bars ≥ 1m); 0 = session tape only', doc }) as HTMLInputElement;
   const split = h('input', { type: 'date', value: state.split || '', class: 'pb-split', title: 'Out-of-sample from this date (UTC); empty = no split', doc }) as HTMLInputElement;
   const show = h('input', { type: 'checkbox', doc }) as HTMLInputElement; show.checked = state.show ?? true;
+  const intrabarIn = h('input', { type: 'checkbox', class: 'pb-intrabar', title: 'Alert also on the forming bar, the first time the rule is true in it (once per bar, labelled provisional)', doc }) as HTMLInputElement; intrabarIn.checked = Boolean(state.intrabar);
+  intrabarIn.addEventListener('change', () => { state.intrabar = intrabarIn.checked; });
   // Simulated-cost settings, saved with the rule (rule.costs; docs/BACKTEST.md). A rule without them runs with the defaults.
   const num = (cls: string, title: string, step: string, min: number, max: number) => h('input', { type: 'number', class: cls, title, step, min, max, style: { width: '64px' }, doc }) as HTMLInputElement;
   const qtyIn = num('pb-cost-qty', 'Contracts or shares per hit', '1', 1, 100000), feeIn = num('pb-cost-fee', 'Fee per contract/share per side (instrument currency)', '0.01', 0, 10000);
@@ -124,7 +143,7 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
   header.append(h('span', { class: 'tb-spacer', doc }));
   root.append(header,
     h('div', { class: 'pb-rulebar', doc }, ruleSel, nameIn, h('button', { class: 'btn small primary pb-save', doc, onclick: () => void save(false) }, 'Save'), h('button', { class: 'btn small outline pb-saveas', doc, onclick: () => void save(true) }, 'Save as new'),
-      h('button', { class: 'btn small outline pb-delete', doc, onclick: () => void remove() }, 'Delete'), h('button', { class: 'btn small outline pb-alert', title: 'Server-side alert on completed bars of this market', doc, onclick: () => void alertOnThis() }, 'Alert on this market'), revEl),
+      h('button', { class: 'btn small outline pb-delete', doc, onclick: () => void remove() }, 'Delete'), h('button', { class: 'btn small outline pb-alert', title: 'Server-side alert on completed bars of this market', doc, onclick: () => void alertOnThis() }, 'Alert on this market'), h('label', { class: 'dim', doc }, ' ', intrabarIn, ' intrabar'), revEl),
     editorHost,
     h('div', { class: 'bt-controls', doc }, h('label', { doc }, 'Bars ', specIn), h('label', { doc }, ' ', dir), h('label', { doc }, ' Exit after ', horizon, ' bars'), h('label', { doc }, ' Gap ', gap), h('label', { doc }, ' Trigger ', trig),
       h('label', { doc }, ' History days ', days), h('label', { doc }, ' Out-of-sample from ', split), h('label', { doc }, show, ' Hits on chart'), h('button', { class: 'btn small primary pb-run', doc, onclick: () => void run() }, 'Run')),
@@ -134,7 +153,7 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
   // The last run, frozen with everything it depends on (rule and referenced rules as run, market,
   // instrument, bars, settings): results, exports, comparisons, chart markers and the journal
   // handoff always describe exactly what was run.
-  let store: MarketStore | null = null, snap: RunSnapshot | null = null;
+  let snap: RunSnapshot | null = null;
   // Each Run takes a ticket; a newer Run, a market change or closing the panel makes older ones stale (dropped on completion).
   const gate = new RunGate(); let pendingMarket: string | null = null;
   const staleNote = h('div', { class: 'warn pb-stale', doc });
@@ -148,6 +167,7 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
   specIn.addEventListener('input', () => renderStale());
   for (const el of [dir, horizon, gap, split, days]) { el.addEventListener('input', () => renderStale()); el.addEventListener('change', () => renderStale()); }
   const offPatterns = ctx.stores.onPatterns(() => { renderRules(); renderRev(); editor.render(); });
+  const offGex = (ctx.stores as any).onGex?.((id: string) => { if (id === binding.id) editor.render(); }) ?? (() => {}); // option series arriving: the editor's availability changes
   void ctx.stores.loadPatterns();
   renderRules(); renderRev();
   /**
@@ -186,8 +206,11 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
   }
   /** Calculation inputs bound to captured values only (exchange name, period); tick conversion is added by captureRun from the captured tick size. */
   function runCtx(s: MarketStore, spec: ReturnType<typeof parseSpec>) {
-    const exchange = String(s.inst.exchange);
-    return { sessionOf: (start: number) => segmentStart(exchange, start / 1000), signals: [...s.signals.values()], periodUs: spec && spec.kind === 'time' ? spec.seconds * 1e6 : undefined, tape: s.tape, exchange }; // the tape is copied by captureRun only when the rule reads it
+    const exchange = String(s.inst.exchange), a = availability(), g: any = (ctx.stores as any).gex?.get(s.id);
+    return { sessionOf: (start: number) => segmentStart(exchange, start / 1000), signals: [...s.signals.values()], periodUs: spec && spec.kind === 'time' ? spec.seconds * 1e6 : undefined, tape: s.tape, exchange, // the tape is copied by captureRun only when the rule reads it
+      // Step 7b inputs (docs/PATTERN.md): captured by captureRun only when the rule reads them.
+      mbo: !a.mbo, mboReason: a.mbo ?? undefined, heat: a.heat ? null : { columns: s.coarse, base: s.coarseBase }, heatReason: a.heat ?? undefined,
+      optionSeries: a.options ? null : g?.series ?? null, optionReason: a.options ?? undefined, root: s.inst.root || null };
   }
   const resolveSaved = (id: string) => { const e = saved().find(x => x.id === id); return e ? { id: e.id, name: e.name, revision: e.revision, ...e.rule } : null; };
   function exportReport(kind: 'json' | 'csv') {
@@ -276,6 +299,10 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
       h('div', { class: 'warn pb-hypothetical', doc }, HYPOTHETICAL_LABEL + '.'),
       h('div', { class: 'pb-section-head', doc }, 'No-cost (forward movement only)'),
       h('div', { class: 'pb-stats-row', doc }, statsTable('All', r.all, money), statsTable('In-sample', r.inSample, money), statsTable('Out-of-sample', r.outSample, money)),
+      // Held-out split by sessions (docs/PATTERN.md#heldout).
+      ...(r.heldOut ? [h('div', { class: 'dim pb-heldout-head', doc }, 'Held-out split: first ' + r.heldOut.inSessions + ' of ' + r.heldOut.sessions + ' sessions in-sample, last ' + (r.heldOut.sessions - r.heldOut.inSessions) + ' held out (from ' + hitClock(r.heldOut.fromUs, inst.exchange) + ')'),
+        h('div', { class: 'pb-stats-row pb-heldout', doc }, statsTable('Sessions in-sample', r.heldOut.inSample, money), statsTable('Held-out sessions', r.heldOut.outSample, money),
+          ...(cs && r.heldOut.costedOut ? [statsTable('Costed held-out', r.heldOut.costedOut, money, r.heldOut.costedOut, cur)] : []))] : []),
       ...(cs ? [h('div', { class: 'pb-section-head', doc }, 'Costed (simulated orders)'), h('div', { class: 'dim pb-costs-used', doc }, 'Cost settings used: ' + describeCosts(cs.costs, inst.currency) + (cs.tickValue != null ? ' · tick value ' + cs.tickValue + ' ' + (inst.currency || '') : ' · contract value unknown')),
         h('div', { class: 'dim pb-cost-counts', doc }, cs.counts.filled + ' filled · ' + cs.counts.partial + ' partial · ' + cs.counts.unfilled + ' not filled · ' + cs.counts.unknown + ' unknown, of ' + cs.hits.length + ' hits'),
         h('div', { class: 'pb-stats-row', doc }, statsTable('Costed all', cs.all, money, cs.all, cur), statsTable('Costed in-sample', cs.inSample, money, cs.inSample, cur), statsTable('Costed out-of-sample', cs.outSample, money, cs.outSample, cur))] : []),
@@ -316,7 +343,7 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
   }
   const panelId = Math.random().toString(36).slice(2);
   return { element: root, kind: 'backtest', state: () => ({ ...state, marketId: binding.id, link: binding.link, rule, ruleId: savedId, spec: specIn.value, direction: Number(dir.value), horizon: Number(horizon.value), minGap: Number(gap.value), days: Number(days.value), split: split.value, show: show.checked, editedAt, oosSeenAt }),
-    dispose: () => { gate.invalidate(); offStore?.(); offPatterns(); if (snap) ctx.setMarkers(snap.market, 'backtest-' + panelId, []); binding.dispose(); },
+    dispose: () => { gate.invalidate(); offStore?.(); offPatterns(); offGex(); if (snap) ctx.setMarkers(snap.market, 'backtest-' + panelId, []); binding.dispose(); },
     setMarket: (id: string) => { if (id !== binding.id) { gate.invalidate(); pendingMarket = null; clearResults(); } binding.setMarket(id); },
     retarget: (id: string) => { if (id !== binding.id) { gate.invalidate(); pendingMarket = null; clearResults(); } binding.retarget(id); } };
 }
