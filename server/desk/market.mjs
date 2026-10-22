@@ -8,7 +8,7 @@ import { HeatSeries, KEY_EVERY } from '../../src/core/heatmap.mjs';
 import { makeInstrument, splitKey, toTick, decimalsFor } from '../../src/core/instrument.mjs';
 import { SignalEngine } from './signals.mjs';
 import { SessionTracker, sessionStart as sessionOpenAt } from '../../src/core/session.mjs';
-import { copyState, registerStateClass } from './checkpoint.mjs';
+import { copyState, registerStateClass, registerFieldPacker, packUniformMap, unpackUniformMap, encodeState } from './checkpoint.mjs';
 import { HistoryRows, historyOrder, planHistorySteps, buildInserted, sessionFigures } from './history-merge.mjs';
 import { fairTurn } from './turns.mjs';
 import { serverCalendar } from './exchange-calendar.mjs';
@@ -118,6 +118,10 @@ export class Market {
   }
   /** A working market from a checkpoint (the checkpoint itself stays unchanged, so it can be used again). */
   static restore(state) { const m = copyState(state, CHECKPOINT_COPY(state)).value; m.wire(); m.upgradeState(); return m; }
+  /** This market's state encoded for storage or a worker transfer (encodeState with the checkpoint copy's rules: closures left out, tape capacity not copied). */
+  encode() { return encodeState(this, CHECKPOINT_COPY(this)); }
+  /** A working market from a state that nothing else holds (decoded from a keyframe, a durable checkpoint or a worker): used as it is, not copied. */
+  static adopt(state) { if (!(state instanceof Market)) throw Error('Not a market state'); state.wire(); state.upgradeState(); return state; }
   /**
    * A state saved before October 21 (durable replay checkpoints, format 2): history window rows were arrays and trade ids
    * had no tape-order list. Bring them to the current shapes (same values), so the state behaves as a fresh one would.
@@ -892,3 +896,93 @@ export function canonical(value) {
 }
 
 for (const cls of [Market, Tape, PriceBook, OrderBook, HeatSeries, SignalEngine, SessionTracker, HistoryRows]) registerStateClass(cls);
+
+// Compact portable forms (keyframes, durable checkpoints, worker transfers; perf/replay-seek-budgets): a full day's heat
+// columns, print source fields and resting orders are hundreds of thousands of small objects, most of a state's write and
+// load time in their generic form. Packed and unpacked exactly (same columns, entries, key order and values).
+const COLUMN_KEYS = [['t', 'k', 'r'], ['t', 'k', 'r', 'm'], ['t', 'k', 'r', 'e', 's'], ['t', 'k', 'r', 'e', 's', 'm']];
+const HEAT_CHUNK = 1024; // columns per packed chunk, aligned on the series' lifetime column index
+let heatChunkCache = null; // first column of a chunk → { last, packed } (replay workers: a column never changes once sampled)
+/** Keep packed heat-column chunks between encodes of the same markets (worker threads writing keyframes as they go). */
+export function cacheHeatChunks(on = true) { heatChunkCache = on ? new WeakMap() : null; }
+/** Pack columns[from, to) → { t, flags, len, extra, r } (r as Int32Array when every value fits), or undefined for another shape. */
+function packColumnRange(columns, from, to) {
+  const n = to - from, t = new Float64Array(n), flags = new Uint8Array(n), len = new Int32Array(n), extra = new Float64Array(4 * n);
+  let total = 0, ints = true;
+  for (let i = 0; i < n; i++) {
+    const c = columns[from + i]; if (!c || typeof c !== 'object' || Object.getPrototypeOf(c) !== Object.prototype || !Array.isArray(c.r) || typeof c.t !== 'number' || (c.k !== 0 && c.k !== 1)) return undefined;
+    let nk = 0, es = false, m = false;
+    for (const key in c) { // the keys, in order, must be one of COLUMN_KEYS
+      const want = nk < 3 ? COLUMN_KEYS[0][nk] : null;
+      if (want) { if (key !== want) return undefined; }
+      else if (key === 'e' && nk === 3) es = true;
+      else if (key === 's' && es && nk === 4) { /* with e */ }
+      else if (key === 'm' && nk === (es ? 5 : 3)) m = true;
+      else return undefined;
+      nk++;
+    }
+    if (nk !== 3 + (es ? 2 : 0) + (m ? 1 : 0)) return undefined;
+    let f = c.k;
+    if (es) { if (typeof c.e !== 'number' || !(typeof c.s === 'number' || c.s === null)) return undefined; f |= 2; extra[4 * i] = c.e; if (c.s === null) f |= 4; else extra[4 * i + 1] = c.s; }
+    if (m) {
+      if (!Array.isArray(c.m) || c.m.length !== 2 || !c.m.every(x => typeof x === 'number' || x === null)) return undefined;
+      f |= 8; if (c.m[0] === null) f |= 16; else extra[4 * i + 2] = c.m[0]; if (c.m[1] === null) f |= 32; else extra[4 * i + 3] = c.m[1];
+    }
+    const r = c.r;
+    for (let j = 0; j < r.length; j++) { const x = r[j]; if (typeof x !== 'number') return undefined; if (ints && !((x | 0) === x && !Object.is(x, -0))) ints = false; }
+    t[i] = c.t; flags[i] = f; len[i] = r.length; total += r.length;
+  }
+  const r = ints ? new Int32Array(total) : new Float64Array(total); let p = 0;
+  for (let i = 0; i < n; i++) { r.set(columns[from + i].r, p); p += len[i]; }
+  return { t, flags, len, extra, r };
+}
+/**
+ * Heat columns { t, k, r, [e, s], [m] } → packed chunks (typed arrays); undefined for any other column shape (the field
+ * keeps its ordinary form). With cacheHeatChunks on, a whole chunk packed before is reused while its first and last
+ * columns are the same objects at the same lifetime indices (columns are only appended, or trimmed from the front).
+ */
+export function packHeatColumns(columns, series = null) {
+  if (!Array.isArray(columns)) return undefined;
+  const base = series && Number.isInteger(series.base) ? series.base : 0, chunks = [];
+  for (let i = 0; i < columns.length;) {
+    const end = Math.min(columns.length, (Math.floor((base + i) / HEAT_CHUNK) + 1) * HEAT_CHUNK - base), whole = end - i === HEAT_CHUNK;
+    let packed = null;
+    if (whole && heatChunkCache) { const hit = heatChunkCache.get(columns[i]); if (hit && hit.last === columns[end - 1]) packed = hit.packed; }
+    if (!packed) { packed = packColumnRange(columns, i, end); if (!packed) return undefined; if (whole && heatChunkCache) heatChunkCache.set(columns[i], { last: columns[end - 1], packed }); }
+    chunks.push(packed); i = end;
+  }
+  return { chunks };
+}
+export function unpackHeatColumns({ chunks }) {
+  const out = []; let k = 0;
+  for (const { t, flags, len, extra, r } of chunks) {
+    const n = t.length; let p = 0;
+    for (let i = 0; i < n; i++) {
+      const L = len[i], rr = new Array(L); for (let j = 0; j < L; j++) rr[j] = r[p + j]; p += L;
+      const f = flags[i], c = { t: t[i], k: f & 1, r: rr };
+      if (f & 2) { c.e = extra[4 * i]; c.s = f & 4 ? null : extra[4 * i + 1]; }
+      if (f & 8) c.m = [f & 16 ? null : extra[4 * i + 2], f & 32 ? null : extra[4 * i + 3]];
+      out[k++] = c;
+    }
+  }
+  return out;
+}
+/** Print source fields (tape.meta: index → [aggressorId, passiveId, receiveUs | null, condition]) → columns. */
+export function packTapeMeta(meta) {
+  if (!(meta instanceof Map) || meta.size < 64) return undefined;
+  const n = meta.size, keys = new Float64Array(n), agg = new Array(n), pass = new Array(n), recv = new Float64Array(n), cond = new Array(n), none = new Uint8Array(n);
+  let i = 0;
+  for (const [k, v] of meta) {
+    if (typeof k !== 'number' || !Array.isArray(v) || v.length !== 4 || typeof v[0] !== 'string' || typeof v[1] !== 'string' || typeof v[3] !== 'string' || !(typeof v[2] === 'number' || v[2] === null)) return undefined;
+    keys[i] = k; agg[i] = v[0]; pass[i] = v[1]; if (v[2] === null) none[i] = 1; else recv[i] = v[2]; cond[i] = v[3]; i++;
+  }
+  return { keys, agg, pass, recv, none, cond };
+}
+export function unpackTapeMeta({ keys, agg, pass, recv, none, cond }) {
+  const meta = new Map();
+  for (let i = 0; i < keys.length; i++) meta.set(keys[i], [agg[i], pass[i], none[i] ? null : recv[i], cond[i]]);
+  return meta;
+}
+registerFieldPacker(HeatSeries, 'columns', 'heat-columns-2', packHeatColumns, unpackHeatColumns);
+registerFieldPacker(Tape, 'meta', 'tape-meta-1', packTapeMeta, unpackTapeMeta);
+registerFieldPacker(OrderBook, 'orders', 'uniform-map-1', packUniformMap, unpackUniformMap);

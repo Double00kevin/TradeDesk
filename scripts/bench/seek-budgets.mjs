@@ -31,7 +31,7 @@ const BUDGET = { cold: 60000, checkpoint: 15000, forwardDelivered: 20000, keyfra
 process.env.TRADEDESK_DESK_AUTOCONNECT = '0';
 
 await rm(join(runtime, 'live-store-derived'), { recursive: true, force: true }); await rm(join(runtime, 'desk'), { recursive: true, force: true });
-const log = console.log; const deskLog = []; console.log = (...a) => { const t = a.join(' '); deskLog.push(t); if (/over budget|stalled/.test(t)) log('   desk: ' + t); };
+const log = console.log; const deskLog = []; console.log = (...a) => { const t = a.join(' '); deskLog.push(t); if (/over budget|stalled|parallel seek/.test(t)) log('   desk: ' + t); };
 const probe = stallProbe({ reportMs: 100 });
 let heapPeak = 0, rssPeak = 0, postGcPeak = 0;
 const gc = new PerformanceObserver(() => { postGcPeak = Math.max(postGcPeak, process.memoryUsage().heapUsed); }); gc.observe({ entryTypes: ['gc'] });
@@ -41,6 +41,7 @@ const ms = t => Math.round(performance.now() - t);
 
 function deskWith(desk) {
   desk.durableDelayMs = 2000;
+  desk.stallWatch.thresholdMs = 400; desk.stallWatch.start(); // the desk's own stall log names what was running (logged below)
   const clients = [];
   const flush = setInterval(() => desk.flush(), 50);
   const watch = (client, id) => { client.watching.add(id); let set = desk.watchers.get(id); if (!set) desk.watchers.set(id, set = new Set()); set.add(client); };
@@ -75,14 +76,14 @@ try {
   const A = await desk.openReplay({ source: 'rithmic', keys, fromUs: fromA, toUs }); log('open A', ms(t), 'ms'); probe.phase('idle');
   d.workload(A.ids); await d.delivered(0, performance.now());
   const cold = await seek(desk, d, A, atUs, 'A cold seek');
-  row('cold first seek (state)', BUDGET.cold, { ms: cold.stateMs, served: cold.served }, ['forward', 'cold'], { lines: cold.lines });
+  row('cold first seek (state)', BUDGET.cold, { ms: cold.stateMs, served: cold.served }, ['forward', 'cold'], { lines: cold.lines, parallel: cold.rebuild?.parallel ?? null });
   row('cold first seek (delivered)', 90000, { ms: cold.deliveredMs, served: cold.served }, ['forward', 'cold']);
   const rA = desk.replays.get(A.group);
   log('  checkpoints kept:', rA.checkpoints.length, 'every', rA.checkpointEvery / 60e6, 'min', Math.round(rA.checkpointBytes / 1048576), 'MB');
   const back = await seek(desk, d, A, backUs, 'A seek back');
-  row('seek back (already replayed)', BUDGET.checkpoint, { ms: back.deliveredMs, served: back.served }, ['checkpoint'], { stateMs: back.stateMs });
+  row('seek back (already replayed)', BUDGET.checkpoint, { ms: back.deliveredMs, served: back.served }, ['checkpoint'], { stateMs: back.stateMs, rebuild: back.rebuild });
   const fwd = await seek(desk, d, A, atUs, 'A forward warmed');
-  row('forward seek, delivered 12/6/3', BUDGET.forwardDelivered, { ms: fwd.deliveredMs, served: fwd.served }, ['checkpoint', 'keyframe'], { stateMs: fwd.stateMs });
+  row('forward seek, delivered 12/6/3', BUDGET.forwardDelivered, { ms: fwd.deliveredMs, served: fwd.served }, ['checkpoint', 'keyframe'], { stateMs: fwd.stateMs, rebuild: fwd.rebuild });
   probe.phase('A pause + keyframe write'); t = performance.now();
   await desk.controlReplay({ id: A.ids[0], action: 'pause' });
   while (rA.keyframeBusy) await rA.keyframeWrite;
@@ -98,7 +99,7 @@ try {
   const rB = desk.replays.get(B.group);
   await new Promise(r => setTimeout(r, 2100)); await rB.durableWrite; while (rB.keyframeBusy) await rB.keyframeWrite;
   log('durable checkpoint + keyframes', ms(t), 'ms'); probe.phase('desk stop');
-  t = performance.now(); await desk.persistReplays(); for (const x of desk.replays.values()) x.session.close(); d.stop(); for (const tm of desk.timers || []) clearInterval(tm);
+  t = performance.now(); await desk.persistReplays(); for (const x of desk.replays.values()) x.session.close(); d.stop(); desk.stallWatch.stop(); for (const tm of desk.timers || []) clearInterval(tm);
   log('persistReplays', ms(t), 'ms');
   // A new desk on the same runtime (a restart): exact reopen with its own checkpoint.
   desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none' }); d = deskWith(desk);

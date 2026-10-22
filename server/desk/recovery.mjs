@@ -225,7 +225,7 @@ export function newReport() { return { truncated: false, cuts: [], altered: [], 
  * `tap` ({ data(chunk), end() }) receives every byte of the file from its start, once, in order; end() when the whole
  * file was taken into account (not when the reader stopped early).
  */
-export async function* segmentRecords(fh, { batch = 4096, tap = null, report = newReport(), intact = false } = {}) {
+export async function* segmentRecords(fh, { batch = 4096, tap = null, report = newReport(), intact = false, skip = 0 } = {}) {
   const size = (await fh.stat()).size; report.bytes = size;
   let decoder = new StringDecoder('utf8'), rest = '', out = [], resumed = false, lastUs = null, open = null;
   const keep = r => { out.push(r); if (resumed) report.recoveredLines++; if (open) { open.afterUs = r[0]; open = null; } lastUs = r[0]; };
@@ -243,13 +243,28 @@ export async function* segmentRecords(fh, { batch = 4096, tap = null, report = n
       }
       z.end();
     })().catch(e => { readError = e; z.destroy(e); });
-    let failed = false;
-    try { for await (const c of z) { lines(c); if (out.length >= batch) { yield out; out = []; } } }
+    // skip (intact segments whose every line is a record — the caller knows from the hour index): the first `skip` lines are
+    // counted in the decoded bytes and dropped without being decoded to text or parsed (a resume inside a segment).
+    let failed = false, skipLeft = skip > 0 ? skip : 0;
+    try {
+      for await (const c of z) {
+        let chunk = c;
+        if (skipLeft > 0) {
+          let p = -1;
+          while (skipLeft > 0) { const q = chunk.indexOf(10, p + 1); if (q < 0) break; p = q; skipLeft--; }
+          if (skipLeft > 0) continue; // all of it belongs to lines being skipped
+          report.skipped = skip; report.skipDone?.(skip); // before any record is passed on
+          chunk = chunk.subarray(p + 1);
+        }
+        lines(chunk); if (out.length >= batch) { yield out; out = []; }
+      }
+    }
     catch (e) { await feed; if (readError) throw readError; failed = true; void e; } // a read error is not damage
     await feed; if (readError) throw readError;
     if (failed || z.bytesWritten < size || !size) { report.damaged = true; report.truncated = failed || !size; tear(); }
     else take(rest + decoder.end());
     if (tap && tapped >= size) tap.end();
+    if (skipLeft > 0) { report.skipped = skip - skipLeft; report.skipDone?.(skip - skipLeft); } // the segment ended first
     if (out.length) yield out;
     return;
   }

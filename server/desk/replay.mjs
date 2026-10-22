@@ -18,6 +18,11 @@ export const GRID_MS = 250; // heat sampling cadence in replay time (matches the
  * Yielding changes no state: samples, checkpoints and messages keep their order.
  */
 export const GRID_BATCH = 2000;
+/**
+ * Longest piece of a fast advance before the event loop gets a turn (perf/replay-seek-budgets: counting lines and samples
+ * alone let a piece run past a second when lines were expensive — history merges, deep books, twelve full-day markets).
+ */
+export const SLICE_MS = 50;
 const turn = () => new Promise(resolve => setImmediate(resolve));
 export const MIN_SPEED = 0.1, MAX_SPEED = 1000, MAX_STEP_EVENTS = 10_000_000, MAX_STEP_SECONDS = 7 * 86400;
 
@@ -59,6 +64,7 @@ export class ReplaySession {
     this.consumed = this.keys.map(() => 0); // messages applied per instrument (for checkpoints)
     this.lastByKey = this.keys.map(() => null); // receive time of each instrument's last applied message (per-instrument keyframes); undefined = not known
     this.checkpointListeners = new Set(); this.checkpointUs = 0;
+    this.sliceAt = 0; // start of the current piece of work (fireGrids yields after SLICE_MS of it)
   }
   /**
    * fn(position) at every heat-sample time that is a multiple of `everyUs`. At that moment every
@@ -134,7 +140,8 @@ export class ReplaySession {
       this.nextGridUs += this.gridUs;
       let checkpoint = false;
       if (this.checkpointUs && g % this.checkpointUs === 0) { const p = this.position(g); for (const fn of this.checkpointListeners) fn(p); checkpoint = true; }
-      if ((checkpoint || ++n >= GRID_BATCH) && (inclusive ? this.nextGridUs <= beforeUs : this.nextGridUs < beforeUs)) return true;
+      const more = inclusive ? this.nextGridUs <= beforeUs : this.nextGridUs < beforeUs;
+      if (more && (checkpoint || ++n >= GRID_BATCH || ((n & 31) === 0 && performance.now() - this.sliceAt > SLICE_MS))) return true;
     }
     return false;
   }
@@ -151,6 +158,7 @@ export class ReplaySession {
   }
   async run(untilUs, fast, maxEvents, generation) {
     let emitted = 0, sinceYield = 0;
+    this.sliceAt = performance.now();
     while (true) {
       if (generation !== this.generation) break;
       const i = this.nextIndex(); if (i < 0) break;
@@ -158,12 +166,13 @@ export class ReplaySession {
       if (t > untilUs || emitted >= maxEvents) break;
       // Grid times strictly before this event (all earlier events are in), with a turn for the event loop between batches.
       let superseded = false;
-      while (this.fireGrids(t, fast, false)) { await turn(); if (generation !== this.generation) { superseded = true; break; } }
+      while (this.fireGrids(t, fast, false)) { await turn(); this.sliceAt = performance.now(); if (generation !== this.generation) { superseded = true; break; } }
       if (superseded) break;
       for (const fn of this.lineListeners) { const done = fn(this.keys[i], line.slice(1), fast, t); if (done) await done; } // a large history merge runs in pieces (Market.mergeHistoryAsync)
       this.lastUs = t; this.lines++; this.consumed[i]++; this.lastByKey[i] = t; emitted++;
       if (this.positions[i] < this.buffers[i].length) this.pending[i] = this.buffers[i][this.positions[i]++]; else await this.refill(i);
-      if (++sinceYield >= 20000) { sinceYield = 0; await new Promise(r => setImmediate(r)); } // let a newer seek supersede this one
+      // A turn for the event loop (and a newer seek) every SLICE_MS of work, checked every 256 lines; at the latest every 20,000.
+      if ((++sinceYield & 255) === 0 && (sinceYield >= 20000 || performance.now() - this.sliceAt > SLICE_MS)) { sinceYield = 0; await turn(); this.sliceAt = performance.now(); }
     }
     // Cancelled: the clock still covers every event already applied, so a later seek can tell
     // forward from backward correctly (a tie group may be partly applied; a forward advance
@@ -177,7 +186,7 @@ export class ReplaySession {
     const before = this.clockUs;
     this.clockUs = stoppedEarly ? Math.max(this.clockUs, this.lastUs) : Math.max(this.clockUs, target);
     while (this.fireGrids(this.clockUs, fast, !stoppedEarly)) {
-      await turn();
+      await turn(); this.sliceAt = performance.now();
       // Superseded part-way through the samples up to the target: the clock covers only what was applied.
       if (generation !== this.generation) { this.clockUs = Math.max(before, this.lastUs, this.nextGridUs - this.gridUs); return 'cancelled'; }
     }

@@ -1,0 +1,139 @@
+// Long replay seeks in worker threads, one instrument at a time per worker (perf/replay-seek-budgets).
+//
+// A replay market's state depends only on its own instrument's recorded lines and on the replay's heat-grid times: the
+// merged order of a multi-instrument replay (ReplaySession) decides when other instruments' lines are applied, never what
+// a market holds. Grid time g is applied to a market after exactly its lines with receive time ≤ g (also with a wall-clock
+// step back inside a stream: the grids applied before a line are those before the latest receive time read so far for that
+// instrument, in the merged order as here), its checkpoints are taken at the same grid times, and a seek ends with every
+// line at or before the target and every grid time up to it. So each instrument can be replayed on its own, in parallel,
+// to the same state the merged replay reaches (tests/desk-replay-workers.test.mjs compares them digest for digest).
+//
+// The main thread chooses where each instrument starts (range start, a persisted keyframe, or a state it sends), the
+// workers replay to the target — writing the replay's keyframes on the way — and send back each market's state at the
+// target, encoded (checkpoint.mjs encodeState; packed heat columns, print fields and orders). The desk's event loop stays
+// free meanwhile: it only decodes the results, one market per turn.
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { availableParallelism } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { Market, cacheHeatChunks } from './market.mjs';
+import { readRangeBatches, ReadTrace } from './recorder.mjs';
+import { decodeState } from './checkpoint.mjs';
+import { applyReplayLine } from './replay-apply.mjs';
+import { writeKeyframe, readKeyframe } from './keyframes.mjs';
+
+/** Lines between flushes of a worker market's client-delivery state (book change sets, signal dirty list, new prints): the desk flushes every 50 ms. */
+export const WORKER_FLUSH_EVERY = 20000;
+const noop = () => {};
+
+/**
+ * Replay one instrument to `job.targetUs`. job:
+ *   { root, source, key, id, fromUs, toUs, gridUs, firstUs, targetUs, checkpointUs,
+ *     options: { includeConditionTrades, heatHalfWindow }, correctionSupport,
+ *     start: { kind: 'fresh', nextGridUs } | { kind: 'state', raw, consumed, lastUs, nextGridUs, identity }
+ *          | { kind: 'keyframe', store, ctx, atUs },
+ *     keyframes: { store, ctx, everyUs, existing: number[] } | null }
+ * Returns { key, raw, consumed, lastUs, nextGridUs, identity, applied, keyframes: { written, bytes }, ms }: the market's
+ * encoded state with every line at or before the target and every grid time up to it applied; `consumed` lines of the
+ * range applied in all; `lastUs` its last applied receive time (or the start's); `identity` what its state was built from.
+ */
+export async function replayInstrument(job, { cancelled = () => false } = {}) {
+  const started = performance.now();
+  const { root, source, key, fromUs, toUs, gridUs, firstUs, targetUs, checkpointUs = 0 } = job, start = job.start;
+  let market, consumed = 0, lastUs = null, nextGridUs, inherited = null;
+  if (start.kind === 'state') {
+    market = Market.adopt(decodeState(start.raw)); consumed = start.consumed; lastUs = start.lastUs; nextGridUs = start.nextGridUs; inherited = start.identity;
+  } else if (start.kind === 'keyframe') {
+    const kf = await readKeyframe(start.store, start.ctx, start.atUs);
+    if (!kf) throw Error(key + ': keyframe ' + start.atUs + ' could not be read');
+    market = Market.adopt(kf.state); consumed = kf.position.consumed; lastUs = kf.position.lastUs; nextGridUs = kf.position.nextGridUs; inherited = kf.identity;
+  } else {
+    market = new Market(key, { depth: true, mbo: true, includeConditionTrades: job.options.includeConditionTrades, heatHalfWindow: job.options.heatHalfWindow });
+    market.sessionStart = firstUs; nextGridUs = start.nextGridUs;
+  }
+  Object.assign(market, { id: job.id, source, correctionSupport: job.correctionSupport }); // as DeskService.buildReplay sets them
+  market.useReplayTime();
+  const trace = new ReadTrace(inherited), progress = { skipped: 0 };
+  const kfo = job.keyframes, existing = new Set(kfo?.existing || []);
+  let written = 0, bytes = 0, pending = null;
+  const keyframe = async g => { // the state at grid time g, written while the replay goes on (one write at a time)
+    if (!kfo || existing.has(g) || g % kfo.everyUs !== 0) return;
+    const raw = market.encode(), position = { atUs: g, firstUs, consumed, lastUs, nextGridUs: g + gridUs, identity: trace.snapshot() }; // now, before the next line
+    await pending;
+    pending = writeKeyframe(kfo.store, kfo.ctx, { ...position, raw }).then(n => { if (n) { written++; bytes += n; } }, noop);
+  };
+  const grid = async g => {
+    market.replayTime(g); market.sampleHeat(g / 1000);
+    if (checkpointUs && g % checkpointUs === 0) await keyframe(g);
+  };
+  let applied = 0;
+  const it = readRangeBatches(root, source, key, fromUs, toUs, 4096, consumed, progress, trace);
+  try {
+    let first = true;
+    outer: for await (const batch of it) {
+      if (first) { first = false; if (progress.skipped !== consumed) throw Error(key + ': the recording now has fewer messages than the start position'); }
+      for (let n = 0; n < batch.length; n++) {
+        const rec = batch[n], t = rec[0];
+        if (t > targetUs) break outer;
+        while (nextGridUs < t) { await grid(nextGridUs); nextGridUs += gridUs; }
+        market.replayTime(t);
+        const done = applyReplayLine(market, rec.slice(1), noop); if (done) await done;
+        consumed++; lastUs = t;
+        if (++applied % WORKER_FLUSH_EVERY === 0) { market.flush(); if (cancelled()) throw Error('cancelled'); }
+      }
+    }
+    if (first && consumed && progress.skipped !== consumed) throw Error(key + ': the recording now has fewer messages than the start position');
+  } finally { await it.return?.(); }
+  while (nextGridUs <= targetUs) { await grid(nextGridUs); nextGridUs += gridUs; }
+  await pending;
+  market.flush();
+  const raw = market.encode();
+  return { key, raw, consumed, lastUs, nextGridUs, identity: trace.snapshot(), applied, keyframes: { written, bytes }, ms: Math.round(performance.now() - started) };
+}
+
+// ---- worker thread entry ----------------------------------------------------------------------------------------------
+if (!isMainThread && workerData?.replayWorker) {
+  cacheHeatChunks(true); // keyframes of the same market share their packed heat-column chunks
+  let cancel = false;
+  parentPort.on('message', async m => {
+    if (m.cancel) { cancel = true; return; }
+    try {
+      const r = await replayInstrument(m.job, { cancelled: () => cancel });
+      const ab = r.raw.byteOffset === 0 && r.raw.byteLength === r.raw.buffer.byteLength ? r.raw.buffer : r.raw.buffer.slice(r.raw.byteOffset, r.raw.byteOffset + r.raw.byteLength);
+      parentPort.postMessage({ id: m.id, result: { ...r, raw: ab } }, [ab]);
+    } catch (e) { parentPort.postMessage({ id: m.id, error: String(e?.stack || e?.message || e) }); }
+  });
+}
+
+/** Worker threads for a parallel seek: one per core but at least two, at most one per instrument. */
+export function workerCount(instruments, cores = availableParallelism()) { return Math.max(1, Math.min(instruments, Math.max(2, cores))); }
+
+/**
+ * Run instrument jobs on `workers` worker threads (longest first, each to the least loaded worker by `job.cost`), calling
+ * onResult(result) as each instrument finishes (its `raw` as a Buffer). Resolves when all are done; rejects on the first
+ * failure. cancelled() is polled every 100 ms: when true the workers are stopped and the run rejects with 'cancelled'.
+ */
+export function parallelReplay(jobs, { workers = workerCount(jobs.length), onResult = noop, cancelled = () => false } = {}) {
+  const queues = Array.from({ length: Math.min(workers, jobs.length) }, () => ({ jobs: [], cost: 0 }));
+  for (const job of [...jobs].sort((a, b) => (b.cost || 0) - (a.cost || 0))) { const q = queues.reduce((a, b) => (b.cost < a.cost ? b : a)); q.jobs.push(job); q.cost += job.cost || 0; }
+  const threads = [];
+  return new Promise((resolve, reject) => {
+    let left = jobs.length, failed = false, nextId = 1;
+    const stop = () => { clearInterval(poll); for (const w of threads) w.terminate().catch(noop); };
+    const fail = e => { if (failed) return; failed = true; stop(); reject(e instanceof Error ? e : Error(String(e))); };
+    const poll = setInterval(() => { if (cancelled()) fail(Error('cancelled')); }, 100);
+    for (const q of queues) {
+      const w = new Worker(fileURLToPath(import.meta.url), { workerData: { replayWorker: true } });
+      threads.push(w);
+      const next = () => { const job = q.jobs.shift(); if (job) w.postMessage({ id: nextId++, job }); };
+      w.on('message', m => {
+        if (failed) return;
+        if (m.error) return fail(Error(m.error));
+        try { onResult({ ...m.result, raw: Buffer.from(m.result.raw) }); } catch (e) { return fail(e); }
+        if (--left === 0) { stop(); resolve(); } else next();
+      });
+      w.on('error', fail);
+      w.on('exit', code => { if (!failed && left > 0 && code !== 0) fail(Error('replay worker stopped (exit ' + code + ')')); });
+      next();
+    }
+  });
+}

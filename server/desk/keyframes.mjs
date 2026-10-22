@@ -16,7 +16,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { serialize, deserialize } from 'node:v8';
 import { gzip, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import { toPortable, fromPortable } from './checkpoint.mjs';
+import { encodeState, decodeState, compressBody, decompressBody } from './checkpoint.mjs';
 import { derivedRoot } from './seek-index.mjs';
 
 /**
@@ -45,7 +45,11 @@ export const REPLAY_ENGINE_SOURCES = ['server/desk/market.mjs', 'server/desk/sig
   'server/desk/exchange-calendar.mjs', 'src/core/calendar.mjs']; // the server's session rules follow the exchange calendar (v11); the table itself is identified in each keyframe's context
 export const REPLAY_ENGINE_METHODS = ['replayLine', 'buildReplay'];
 
-const KEYFRAME_FORMAT = 1;
+// 2 (perf/replay-seek-budgets): the state is encodeState bytes (packed heat columns, print fields and orders), compressed on
+// its own (zstd where available) and stored as a Buffer in the file's object, which is gzip-framed without compression
+// (level 0); a small header file (<atUs>.kfh: context, position, identity) lets a keyframe be found and verified without
+// reading its state.
+const KEYFRAME_FORMAT = 2;
 const gzipAsync = promisify(gzip), gunzipAsync = promisify(gunzip);
 const turn = () => new Promise(resolve => setImmediate(resolve));
 const safe = key => key.replace(/[^A-Za-z0-9._-]/g, '_');
@@ -75,38 +79,62 @@ export function identityFor(identity, key) {
 /** Combine per-instrument identities into one (the trace a resumed replay inherits). */
 export function joinIdentities(parts) { return { version: 1, listings: parts.flatMap(p => p.listings), segments: parts.flatMap(p => p.segments) }; }
 
-/** Write one instrument's keyframe (atomic; an existing one is kept). Returns bytes written, or 0 when it already existed. */
-export async function writeKeyframe(store, ctx, { atUs, firstUs, consumed, lastUs, nextGridUs, identity, state }) {
+/**
+ * Write one instrument's keyframe (atomic; an existing one is kept). Returns bytes written, or 0 when it already existed.
+ * The state is given as `state` (read at once — a live market is captured in this call, before anything else runs) or
+ * already encoded (`raw`: encodeState bytes; `body`: { codec, body } from compressBody, shared with a durable checkpoint).
+ * Files: <atUs>.kf = gzip-framed v8 { format, codec, context, position, identity, state: compressed bytes }, then
+ * <atUs>.kfh = v8 { format, context, position, identity } (the header a lookup reads).
+ */
+export async function writeKeyframe(store, ctx, { atUs, firstUs, consumed, lastUs, nextGridUs, identity, state = null, raw = null, body = null }) {
   const dir = contextDir(store, ctx); if (!dir) return 0;
+  if (!body && !raw) raw = encodeState(state); // synchronous: the state as it is now
   const path = join(dir, atUs + '.kf');
   if (await stat(path).then(() => true, () => false)) return 0;
-  // The event loop gets a turn between the portable copy and the serialization (each is a large part of a full-day state's
-  // work); the compression runs off the main thread (docs/LIVE_PROTOCOL.md#bridge-supervision).
-  const portable = toPortable(state); await turn();
-  const raw = serialize({ format: KEYFRAME_FORMAT, context: ctx, position: { atUs, firstUs, consumed, lastUs, nextGridUs }, identity, state: portable }); await turn();
-  const body = await gzipAsync(raw, { level: 1 });
+  const packed = body || await compressBody(raw); // off the event loop
+  const position = { atUs, firstUs, consumed, lastUs, nextGridUs };
+  const file = await gzipAsync(serialize({ format: KEYFRAME_FORMAT, codec: packed.codec, context: ctx, position, identity, state: packed.body }), { level: 0 });
+  const header = serialize({ format: KEYFRAME_FORMAT, context: ctx, position, identity });
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'context.json'), JSON.stringify(ctx)).catch(() => {});
-  const temp = path + '.' + randomUUID() + '.tmp';
-  try { await writeFile(temp, body); await rename(temp, path); } catch (e) { await unlink(temp).catch(() => {}); throw e; }
-  return body.length;
+  for (const [p, data] of [[path, file], [join(dir, atUs + '.kfh'), header]]) {
+    const temp = p + '.' + randomUUID() + '.tmp';
+    try { await writeFile(temp, data); await rename(temp, p); } catch (e) { await unlink(temp).catch(() => {}); throw e; }
+  }
+  return file.length + header.length;
 }
 /** Times (µs) with a keyframe for this context, ascending. */
 export async function keyframeTimes(store, ctx) {
   const dir = contextDir(store, ctx); if (!dir) return [];
   return (await readdir(dir).catch(() => [])).filter(n => /^\d+\.kf$/.test(n)).map(n => Number(n.slice(0, -3))).sort((a, b) => a - b);
 }
-/** One keyframe: { position, identity, state } (state ready for Market.restore), or null when missing/damaged/not this context. */
+const fits = (kf, ctx, atUs) => kf && kf.format === KEYFRAME_FORMAT && canonical(kf.context) === canonical(ctx) && kf.position?.atUs === atUs;
+/** A keyframe's header only ({ position, identity }), or null when missing/damaged/not this context (the file itself when it has no header file). */
+export async function readKeyframeHeader(store, ctx, atUs) {
+  const dir = contextDir(store, ctx); if (!dir) return null;
+  try {
+    const kf = deserialize(await readFile(join(dir, atUs + '.kfh')));
+    if (fits(kf, ctx, atUs) && await stat(join(dir, atUs + '.kf')).then(() => true, () => false)) return { position: kf.position, identity: kf.identity };
+  } catch { /* no header file: read the keyframe */ }
+  const kf = await readKeyframeFile(dir, ctx, atUs);
+  return kf ? { position: kf.position, identity: kf.identity } : null;
+}
+async function readKeyframeFile(dir, ctx, atUs) {
+  try { const kf = deserialize(await gunzipAsync(await readFile(join(dir, atUs + '.kf')))); return fits(kf, ctx, atUs) ? kf : null; } catch { return null; }
+}
+/**
+ * One keyframe: { position, identity, state } (state: fresh objects, ready for Market.adopt), or null when missing/damaged/not
+ * this context. Decompression runs off the event loop; decoding the state is one synchronous step per instrument.
+ */
 export async function readKeyframe(store, ctx, atUs) {
   const dir = contextDir(store, ctx); if (!dir) return null;
   try {
-    const plain = await gunzipAsync(await readFile(join(dir, atUs + '.kf'))); await turn(); // decompressed off the main thread
-    const kf = deserialize(plain);
-    if (kf.format !== KEYFRAME_FORMAT || canonical(kf.context) !== canonical(ctx) || kf.position?.atUs !== atUs) return null;
-    return { position: kf.position, identity: kf.identity, state: fromPortable(kf.state) };
+    const kf = await readKeyframeFile(dir, ctx, atUs); if (!kf || !Buffer.isBuffer(kf.state) && !(kf.state instanceof Uint8Array)) return null;
+    const raw = await decompressBody(kf.codec, kf.state); await turn();
+    return { position: kf.position, identity: kf.identity, state: decodeState(raw) };
   } catch { return null; }
 }
-export async function removeKeyframe(store, ctx, atUs) { const dir = contextDir(store, ctx); if (dir) await unlink(join(dir, atUs + '.kf')).catch(() => {}); }
+export async function removeKeyframe(store, ctx, atUs) { const dir = contextDir(store, ctx); if (dir) { await unlink(join(dir, atUs + '.kf')).catch(() => {}); await unlink(join(dir, atUs + '.kfh')).catch(() => {}); } }
 
 async function dirSize(path) {
   let total = 0;
@@ -147,7 +175,7 @@ export async function enforceDerivedBudget(store, maxBytes, baseSpacingUs = 300e
         const ctx = JSON.parse(await readFile(join(dir, 'context.json'), 'utf8').catch(() => 'null'));
         for (const n of (await readdir(dir).catch(() => [])).filter(x => /^\d+\.kf$/.test(x))) {
           const at = Number(n.slice(0, -3));
-          if (!ctx || (at - ctx.fromUs) % spacingUs !== 0) { const p = join(dir, n), s = (await stat(p).catch(() => ({ size: 0 }))).size; await unlink(p).catch(() => {}); total -= s; }
+          if (!ctx || (at - ctx.fromUs) % spacingUs !== 0) { for (const p of [join(dir, n), join(dir, n + 'h')]) { const s = (await stat(p).catch(() => ({ size: 0 }))).size; await unlink(p).catch(() => {}); total -= s; } }
         }
       }
     }

@@ -70,9 +70,9 @@ async function openSegment(file) {
  * Records of one segment file (recovery.mjs). `intact`: the file is known to decode cleanly (its hour index); otherwise
  * it is read piece by piece: up to its last complete record, past damage, everything dropped counted in `report`.
  */
-async function* segmentRead(file, batch, tap, report, intact) {
+async function* segmentRead(file, batch, tap, report, intact, skip = 0) {
   const fh = await openSegment(file); if (!fh) return; // removed since listed (retention)
-  try { yield* segmentRecords(fh, { batch, tap, report, intact }); } finally { await fh.close().catch(() => {}); } // closed even when the reader stops early (Windows keeps open files locked)
+  try { yield* segmentRecords(fh, { batch, tap, report, intact, skip }); } finally { await fh.close().catch(() => {}); } // closed even when the reader stops early (Windows keeps open files locked)
 }
 
 export class Recorder {
@@ -399,6 +399,13 @@ export async function* readRangeBatches(root, source, key, fromUs, toUs, batch =
             yield* segmentFromIndex(seg.file, ix, n, batch, trace?.segment(key, h, seg.name, seg.part));
             continue;
           }
+          // No seek index: the segment is decoded from its start, but the lines up to the skip are only counted, not
+          // decoded to text or parsed (every line of an intact segment without unparsable lines is a record; the hour
+          // index says so). perf/replay-seek-budgets: parsing them was most of a resume's time.
+          const n = skip, report = newReport(); skip = 0;
+          report.skipDone = k => { progress.skipped += k; progress.counted = (progress.counted || 0) + 1; };
+          yield* segmentRead(seg.file, batch, trace?.segment(key, h, seg.name, seg.part), report, true, n);
+          continue;
         }
       }
       for await (const lines of readSegmentBatches(seg.file, batch, trace?.segment(key, h, seg.name, seg.part))) {
