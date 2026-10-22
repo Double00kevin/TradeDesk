@@ -40,6 +40,12 @@ test('range bars cap high-low at the range; Renko bricks need 2N to reverse', ()
   renko.update(tape([[1, 100, 1, 1], [2, 102, 1, 1], [3, 104, 1, 1], [4, 103, 1, -1], [5, 101, 1, -1], [6, 100, 1, -1]]));
   const done = renko.bars.slice(0, -1).map(b => [b.open, b.close]);
   assert.deepEqual(done, [[100, 102], [102, 104], [102, 100]]); // reversal from 104 needs 100 (2 bricks)
+  // The forming brick shows its brick level (the last brick's close) until it completes; its wicks are the traded extremes.
+  const forming = new BarBuilder({ kind: 'renko', ticks: 4 });
+  forming.update(tape([[1, 100, 1, 1], [2, 104, 1, 1], [3, 106, 1, 1], [4, 103, 1, -1], [5, 105, 1, 1]]));
+  const f = forming.bars.at(-1);
+  assert.deepEqual([f.open, f.close, f.high, f.low], [104, 104, 106, 103]);
+  assert.deepEqual(forming.bars.slice(0, -1).map(b => [b.open, b.close]), [[100, 104]]);
 });
 
 test('bar spec labels round-trip', () => {

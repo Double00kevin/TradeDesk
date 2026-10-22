@@ -254,6 +254,8 @@ export class BarBuilder {
             else if (tick <= down) { bar.open = this.renkoDir > 0 ? close - n : close; bar.close = down; bar.low = Math.min(bar.low, down); this.renkoClose = down; this.renkoDir = -1; bar = this.next(time, -1); bar.open = down; bar.close = down; }
             else break;
           }
+          // The forming brick shows its brick level until it completes (docs/CHART.md#bars): open = close = the last brick's close.
+          bar.open = bar.close = this.renkoClose as number;
           continue;
         }
       }
