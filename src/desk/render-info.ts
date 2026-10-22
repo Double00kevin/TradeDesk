@@ -10,6 +10,8 @@ export type RenderInfo = {
   rows?: number; bid?: number | null; ask?: number | null; last?: number | null; newest?: number;
   /** Horizontal view drawn (chart: bar spacing px, right-edge bar index and its bar start µs; chart/dom: following the latest). */
   spacing?: number; rightIndex?: number; rightTime?: number | null; follow?: boolean;
+  /** tape: the rows drawn, newest first (inspection only). */
+  shown?: number[][];
 };
 export function renderInfo(store: { version: number; tradesVersion: number; resets: number; ready: boolean } | null, prev: RenderInfo | null, extra: Partial<RenderInfo> = {}): RenderInfo {
   return { at: performance.now(), draws: (prev?.draws || 0) + 1, ready: Boolean(store?.ready), version: store?.version ?? -1, tradesVersion: store?.tradesVersion ?? -1, resets: store?.resets ?? -1, ...extra };

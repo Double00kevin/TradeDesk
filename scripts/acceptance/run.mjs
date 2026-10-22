@@ -8,7 +8,7 @@
 //
 //   node scripts/acceptance/run.mjs --channel chrome [--url http://127.0.0.1:8740] [--day 2026-10-12] [--source rithmic]
 //        [--at "2026-10-12 11:58:00"] (Chicago time) [--keys CME:ESZ6,CME:NQZ6,…] [--primary CME:ESZ6] [--label desk|container]
-//        [--store <live-store folder>] [--executable <chromium>] [--headless] [--out <folder>] [--suite charts]
+//        [--store <live-store folder>] [--executable <chromium>] [--headless] [--out <folder>] [--suite charts,flow[,…]]
 //   node scripts/acceptance/run.mjs --print-expected charts [--at …] [--primary …]   expected values of that suite's manual steps (no browser)
 // --label defaults to "desk" on Windows and "container" elsewhere; a container / fixture report is never acceptance.
 import { writeFile, rm } from 'node:fs/promises';
@@ -19,9 +19,10 @@ import { readRecords, recordedKeys, tapeFrom, bboFrom } from './lib/recording.mj
 import { zoneTime, sessionStartUs, sessionTotals, timeBars, thresholdBars, valueArea, volumeProfile, tpoProfile, tapeDigest, toTick } from './lib/expect.mjs';
 import { ROWS, CHECKS } from './matrix.mjs';
 import { SUITE as chartsSuite } from './checks/charts.mjs';
+import * as flowSuite from './checks/flow.mjs';
 
-/** Extra suites (`--suite charts[,…]`): run after the checks above on the same replay, panels and expected tape. */
-const SUITES = { charts: chartsSuite };
+/** Check suites run after the core checks with --suite a,b (default: none — the core run is unchanged), on the same replay, panels and expected tape. */
+const SUITES = { charts: chartsSuite, flow: flowSuite };
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const TYPES = ['T', 'TC', 'HTO', 'HTE', 'HTF', 'TX', 'TR', 'BB'];
@@ -51,8 +52,10 @@ async function main() {
   const store = resolve(a.store || join(repo, 'runtime', 'live-store'));
   const { dir } = await runFolder(repo, 'run', a.out ? resolve(a.out) : null);
   if (a.perturb && label === 'desk') throw Error('--perturb is a harness self-test; never on a desk run');
+  const suites = a.suite ? String(a.suite).split(',').filter(Boolean) : [];
+  for (const n of suites) if (!SUITES[n]) throw Error('Unknown --suite ' + n + ' (known: ' + Object.keys(SUITES).join(', ') + ')');
   const report = { kind: 'acceptance-run', label, acceptance: label === 'desk', note: label === 'desk' ? 'Run on Kevin\'s desk' : 'OFFLINE HARNESS CHECK — NOT ACCEPTANCE (container / synthetic data)',
-    startedAt: new Date().toISOString(), url, day, source, store, checks: [], restore: null, errors: [] };
+    startedAt: new Date().toISOString(), url, day, source, store, suites, checks: [], restore: null, errors: [] };
   const keys = a.keys ? String(a.keys).split(',') : (await recordedKeys(store, day, source, { busiestFirst: true })).slice(0, 12);
   if (!keys.length) throw Error('No recording for ' + day + ' / ' + source + ' under ' + store);
   const primary = a.primary || keys.find(k => /:ESZ?\w*$/.test(k) && !/MES/.test(k)) || keys[0];
@@ -245,10 +248,7 @@ async function main() {
       const ok = wins.filter(w => !w.main && !w.closed).length >= 3 && inChild.every(x => x.window > 0) && returned.every(x => x.present && x.window === 0);
       report.checks.push(result('WS-POPOUT', primary, ok ? 'PASS' : 'FAIL', { windows: wins, inChild, returned, note: 'drawing in a child window needs the window visible (rAF); draws counts are evidence, not judged in headless runs' }));
     }
-    for (const name of String(a.suite || '').split(',').filter(Boolean)) {
-      if (!SUITES[name]) throw Error('unknown --suite ' + name + ' (' + Object.keys(SUITES).join(', ') + ')');
-      await SUITES[name].run({ page, context, dir, a, keys, primary, idOf, atUs, fromUs, toUs, source, store, exp, report, changes, result, push: c => report.checks.push(c) });
-    }
+    for (const n of suites) await SUITES[n].run({ page, context, dir, a, args: a, label, keys, primary, idOf, atUs, fromUs, toUs, source, store, exp, tick, sessionUs, report, changes, result, push: c => report.checks.push(c) });
     report.deskErrors = page.deskErrors.slice(0, 50);
   } catch (e) {
     report.errors.push(String(e.stack || e));
@@ -259,7 +259,7 @@ async function main() {
     await rm(join(dir, 'profile'), { recursive: true, force: true }).catch(() => {});
   }
   report.finishedAt = new Date().toISOString();
-  report.matrix = matrixStatus(report.checks, String(a.suite || '').split(',').filter(Boolean));
+  report.matrix = matrixStatus(report.checks, suites);
   await writeFile(join(dir, 'report.json'), JSON.stringify(report, null, 2));
   await writeFile(join(dir, 'report.md'), markdown(report));
   const counts = report.checks.reduce((c, x) => (c[x.status] = (c[x.status] || 0) + 1, c), {});
@@ -276,7 +276,7 @@ export function matrixStatus(checks, suites = []) {
   return ROWS.map(([id, , , ids, manual]) => {
     const mine = ids.filter(c => CHECKS[c]?.script === 'run' && (!CHECKS[c].suite || suites.includes(CHECKS[c].suite))), results = checks.filter(c => mine.includes(c.id));
     const auto = !mine.length ? '—' : results.some(r => r.status === 'FAIL') ? 'FAIL' : mine.every(c => results.some(r => r.id === c && r.status === 'PASS')) ? 'PASS' : 'SKIP';
-    return { row: id, automated: auto, checks: ids, otherScripts: ids.filter(c => !mine.includes(c)), manual, manualStatus: 'pending' };
+    return { row: id, automated: auto, checks: ids, otherScripts: ids.filter(c => !mine.includes(c) && !(CHECKS[c]?.script === 'run' && !CHECKS[c].suite)), manual, manualStatus: 'pending' };
   });
 }
 

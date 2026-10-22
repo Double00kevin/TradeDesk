@@ -134,7 +134,8 @@ export function createTapePanel(ctx: DeskContext, state: any, doc: Document, tit
         canvas.dataset.detail = JSON.stringify({ first: r.first, last: r.last, grouping: r.grouping, structure: st, text: [l1, l2, l3] }); // inspection hook
       } else g.fillText('Selected row scrolled out of view', 4, y0 + 9);
     }
-    rendered = renderInfo(s, rendered, { rows: list.length, newest: end - 1 });
+    // shown: the drawn rows, newest first [source time, placement time, tick, size, side, prints, first index] (inspection hook, acceptance/flow).
+    rendered = renderInfo(s, rendered, { rows: list.length, newest: end - 1, shown: list.map(r => [r.time, r.place, r.tick, r.size, r.side, r.prints, r.first]) });
   });
   return { element: root, kind: 'tape', state: () => ({ ...state, ...cfg, marketId: binding.id, link: binding.link }), dispose: () => { stop(); binding.dispose(); unshortcut(); }, setMarket: binding.setMarket, retarget: binding.retarget, rendered: () => rendered };
 }
