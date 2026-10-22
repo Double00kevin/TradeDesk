@@ -112,7 +112,7 @@ async function main() {
     const exp = {};
     for (const k of keys) {
       const { records, report: rr } = await readRecords(store, { source, key: k, fromUs, toUs: Math.min(toUs, atUs), types: TYPES });
-      const tape = tapeFrom(records, atUs);
+      const tape = tapeFrom(records, atUs, { source });
       // Harness self-test only (--perturb): one expected print removed, so every check that reads it must FAIL.
       if (a.perturb && k === primary) { tape.rows.splice(tape.rows.length - 1, 1); report.perturbed = 'the last print of ' + k + ' removed from the expected side (harness self-test; results are not about the desk)'; }
       const st = stores.find(s => s.id === idOf[k]);

@@ -89,19 +89,28 @@ const SIDE = { B: 1, S: -1 };
  *   whose time is earlier than the tape's previous row is placed at that row's time (late print, own time kept);
  * - history back-fill: rows (`T` cb H, field 13 = request id) of an HTO window, merged when its HTE/HTF arrives: per
  *   (time, price, side) group up to the time of the first live print after the window opened, only the quantity the tape
- *   does not hold is inserted — a group the tape does not hold is inserted whole; rows equal to unmatched tape prints are
+ *   does not hold (live prints and rows an earlier window inserted alike) is inserted — a group the tape does not hold is inserted whole; rows equal to unmatched tape prints are
  *   dropped first; a remainder that is not exactly the missing quantity is ambiguous (nothing inserted, counted).
+ *   History order: a window whose rows run newest first (more descending than ascending time steps; with no direction to see,
+ *   a `rithmic` recording — Rithmic sends newest first) is reversed to exchange order before merging; inserted rows of one
+ *   time keep that order.
  * Returns { rows: [{ t, srcT, price, size, side, cond, hist }], ambiguous, lastReceiveUs, corrections }.
  */
-export function tapeFrom(records, untilUs = Infinity) {
+export function tapeFrom(records, untilUs = Infinity, { source = null } = {}) {
   const rows = [], windows = new Map(); let ambiguous = 0, corrections = 0, lastReceiveUs = null;
   const firstLiveAfter = new Map(); // window id → time of the first live print received after its HTO
   const merge = id => {
     const w = windows.get(id); if (!w || w.done) return; w.done = true;
     const limit = firstLiveAfter.has(id) ? firstLiveAfter.get(id) : Infinity;
     const groups = new Map(), heldBy = new Map(), add = [];
-    for (const h of w.rows) { if (h.t > limit) continue; const g = h.t + '|' + h.price + '|' + h.side; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(h); }
-    for (const r of rows) { if (r.hist) continue; const g = r.srcT + '|' + r.price + '|' + r.side; if (groups.has(g)) { if (!heldBy.has(g)) heldBy.set(g, []); heldBy.get(g).push(r.size); } }
+    let down = 0, up = 0;
+    for (let i = 1; i < w.rows.length; i++) { if (w.rows[i].t < w.rows[i - 1].t) down++; else if (w.rows[i].t > w.rows[i - 1].t) up++; }
+    const ordered = down > up || (down === up && source === 'rithmic') ? [...w.rows].reverse() : w.rows;
+    ordered.forEach((h, k) => { h.ord = k; });
+    for (const h of ordered) { if (h.t > limit) continue; const g = h.t + '|' + h.price + '|' + h.side; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(h); }
+    // Held = every print the tape holds, live or inserted by an earlier window (a re-subscribe or a desk restart asks for
+    // the same history again: its rows are already on the tape and are not trades the tape lacks).
+    for (const r of rows) { const g = r.srcT + '|' + r.price + '|' + r.side; if (groups.has(g)) { if (!heldBy.has(g)) heldBy.set(g, []); heldBy.get(g).push(r.size); } }
     for (const [g, hist] of groups) {
       const held = heldBy.get(g) || [];
       const histQty = hist.reduce((a, r) => a + r.size, 0), heldQty = held.reduce((a, b) => a + b, 0);
@@ -113,8 +122,8 @@ export function tapeFrom(records, untilUs = Infinity) {
       if (restQty === missing) add.push(...rest); else ambiguous++;
     }
     if (!add.length) return;
-    // One merge in time order: an inserted row goes after tape rows with the same or an earlier time (stable among itself).
-    const ins = add.map((h, k) => ({ h, k })).sort((a, b) => a.h.t - b.h.t || a.k - b.k).map(x => ({ ...x.h }));
+    // One merge in time order: an inserted row goes after tape rows with the same or an earlier time (in the window's exchange order).
+    const ins = [...add].sort((a, b) => a.t - b.t || a.ord - b.ord).map(({ ord, ...h }) => h);
     const merged = []; let j = 0;
     for (const r of rows) { while (j < ins.length && ins[j].t < r.t) merged.push(ins[j++]); merged.push(r); }
     while (j < ins.length) merged.push(ins[j++]);
