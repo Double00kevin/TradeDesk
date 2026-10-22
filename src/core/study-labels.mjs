@@ -10,6 +10,7 @@ export const UNIT_WORDS = { level: 'price', distance: 'price difference', volume
 const ONOFF = ' (1 = on, 0 = off)';
 /** Conventional settings by key (most keys mean the same in every study that has them). */
 const BY_KEY = {
+  auctions: 'Auction prints (opening/closing auction trades, where the feed marks them)',
   length: 'Length (bars)', type: 'Average type', offset: 'Offset (bars forward)', vfactor: 'Volume factor (0–1)', sample: 'Sample standard deviation ÷ (n − 1)' + ONOFF,
   mult: 'Multiplier (× standard deviation)', maType: 'Average type', smoothing: 'Smoothing', fast: 'Fast length (bars)', slow: 'Slow length (bars)', signal: 'Signal length (bars)',
   oscType: 'Oscillator averages', signalType: 'Signal average', roc1: 'ROC 1 length (bars)', roc2: 'ROC 2 length (bars)', roc3: 'ROC 3 length (bars)', roc4: 'ROC 4 length (bars)',
