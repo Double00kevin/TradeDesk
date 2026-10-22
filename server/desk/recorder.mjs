@@ -302,6 +302,31 @@ function hourStarts(fromUs, toUs) {
  * - unreadable: segment files that exist but could not be read at all (I/O error), with the error.
  */
 export async function rangeCoverage(root, source, key, fromUs, toUs) {
+  const t0 = performance.now(), ck = root + '|' + source + '|' + key + '|' + fromUs + '|' + toUs, early = coverageAhead.get(ck);
+  if (early) coverageAhead.delete(ck);
+  const out = early && performance.now() - early.at < COVERAGE_AHEAD_MS ? await early.result : await coverageOf(root, source, key, fromUs, toUs);
+  for (const w of readWatchers) w.coverage[key] = { ms: Math.round(performance.now() - t0), prefetched: Boolean(early) };
+  return out;
+}
+/**
+ * Start the coverage walks of a replay's instruments now, all at once, for the session that opens next (perf/reopen-desk2):
+ * ReplaySession.openReaders walks them one instrument after another after its readers' first batches — twelve chains of
+ * dependent listings and index reads, each step a whole event-loop iteration while the desk is busy (at a start). Each
+ * result is taken by the first rangeCoverage call for that instrument and range within COVERAGE_AHEAD_MS (else computed
+ * then, as before); release() drops what was not taken. The same function computes it, a little earlier.
+ */
+export function prefetchCoverage(root, source, keys, fromUs, toUs) {
+  const mine = [];
+  for (const key of keys) {
+    const ck = root + '|' + source + '|' + key + '|' + fromUs + '|' + toUs;
+    if (coverageAhead.has(ck)) continue;
+    const result = coverageOf(root, source, key, fromUs, toUs); result.catch(() => {});
+    coverageAhead.set(ck, { at: performance.now(), result }); mine.push([ck, result]);
+  }
+  return { release() { for (const [ck, result] of mine) if (coverageAhead.get(ck)?.result === result) coverageAhead.delete(ck); } };
+}
+const coverageAhead = new Map(), COVERAGE_AHEAD_MS = 60_000;
+async function coverageOf(root, source, key, fromUs, toUs) {
   const present = [], quiet = [], gaps = [], damaged = [], unreadable = [], uncertain = [], recovery = [];
   let firstUs = null, lastUs = null, prevLast = null, prevHour = null;
   const addQuiet = (a, b) => { const from = Math.max(a, fromUs), to = Math.min(b, toUs); if (to - from >= QUIET_US) quiet.push({ fromUs: from, toUs: to }); };
@@ -419,7 +444,27 @@ async function cutIntervals(root, source, key, fromUs, toUs) {
  * files inside the range are skipped by their index without being read. `progress.skipped`
  * reports how many were actually skipped (fewer when the recording is shorter).
  */
-export async function* readRangeBatches(root, source, key, fromUs, toUs, batch = 4096, skip = 0, progress = { skipped: 0 }, trace = null) {
+export function readRangeBatches(root, source, key, fromUs, toUs, batch = 4096, skip = 0, progress = { skipped: 0 }, trace = null) {
+  const it = rangeBatches(root, source, key, fromUs, toUs, batch, skip, progress, trace);
+  return readWatchers.size ? watchedReader(key, it, progress, [...readWatchers]) : it;
+}
+/** A reader timed for watchReads: how long until its first batch (or its end), and how it resumed. */
+async function* watchedReader(key, it, progress, list) {
+  const t0 = performance.now(); let first = true;
+  const note = () => { if (!first) return; first = false; const x = { firstMs: Math.round(performance.now() - t0), skipped: progress.skipped, indexed: progress.indexed || 0, counted: progress.counted || 0, partial: progress.partialSegments || 0 }; for (const w of list) w.readers[key] = x; };
+  try { for await (const b of it) { note(); yield b; } } finally { note(); }
+}
+const readWatchers = new Set();
+/**
+ * Watch the recording reads that start from now (diagnostics: where a replay open's time goes). stop() → { readers:
+ * { key: { firstMs, skipped, indexed, counted, partial } } — each reader's time to its first batch and how it resumed —,
+ * coverage: { key: { ms, prefetched } } }. Readers and coverage walks of any replay opened meanwhile are included.
+ */
+export function watchReads() {
+  const w = { readers: {}, coverage: {} }; readWatchers.add(w);
+  return { stop() { readWatchers.delete(w); return w; } };
+}
+async function* rangeBatches(root, source, key, fromUs, toUs, batch, skip, progress, trace) {
   // While a resume skips whole hours, the listings and saved indexes of the hours ahead are read SKIP_PREFETCH hours at a
   // time (perf/reopen-desk: one hour after another, a resume into the afternoon was ~50 dependent waits per instrument,
   // each a whole event-loop iteration while the desk was busy at a start). They are used, in hour order as before, only for
@@ -476,6 +521,7 @@ export async function* readRangeBatches(root, source, key, fromUs, toUs, batch =
           }
         }
       }
+      if (skip > 0) progress.partialSegments = (progress.partialSegments || 0) + 1; // a skip through a segment read line by line
       for await (const lines of readSegmentBatches(seg.file, batch, trace?.segment(key, h, seg.name, seg.part))) {
         // (no early return on > toUs: a wall-clock step back can follow a later line)
         let kept = whole ? lines : lines.filter(l => l[0] >= fromUs && l[0] <= toUs);

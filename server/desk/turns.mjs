@@ -22,6 +22,8 @@
 export const MAX_REST_MS = 50;
 const fg = [], bg = [];
 let immediate = false, timer = null, restUntil = 0, foreground = 0, lastBg = false;
+// Diagnostics (watchTurns): what the pieces of each class did while a window was being watched.
+const watchers = new Set();
 const now = () => performance.now();
 const resting = () => foreground > 0 && now() < restUntil;
 function arm() {
@@ -34,13 +36,13 @@ function pump() {
   const rest = resting();
   const takeBg = bg.length && !rest && (!fg.length || !lastBg);
   const resume = takeBg ? bg.shift() : fg.shift();
-  if (resume) lastBg = Boolean(takeBg);
+  if (resume) { lastBg = Boolean(takeBg); for (const w of watchers) { if (takeBg) w.bgPieces++; else w.fgPieces++; } }
   arm();
   if (!resume) return;
   resume();
   if (takeBg) { // the piece runs in the microtask resume() queued, before this one: its length sets the rest
     const t0 = now();
-    queueMicrotask(() => { const t = now(); restUntil = t + Math.min(MAX_REST_MS, t - t0); });
+    queueMicrotask(() => { const t = now(), d = t - t0; restUntil = t + Math.min(MAX_REST_MS, d); for (const w of watchers) { w.bgMs += d; if (d > w.bgLongestMs) w.bgLongestMs = d; } });
   }
 }
 /** Resolves on a later event-loop iteration, after the pieces of its class that asked before it (replay work). */
@@ -71,5 +73,13 @@ export async function idleTurn() {
 }
 /** Pieces waiting for their turn now (diagnostics and benches). */
 export const fairTurnWaiting = () => fg.length + bg.length;
+/**
+ * Watch the turns from now (diagnostics: what ran beside a replay open). stop() → { fgPieces, bgPieces, bgMs, bgLongestMs }:
+ * pieces resumed per class meanwhile and the background pieces' measured time (ms, rounded).
+ */
+export function watchTurns() {
+  const w = { fgPieces: 0, bgPieces: 0, bgMs: 0, bgLongestMs: 0 }; watchers.add(w);
+  return { stop() { watchers.delete(w); return { fgPieces: w.fgPieces, bgPieces: w.bgPieces, bgMs: Math.round(w.bgMs), bgLongestMs: Math.round(w.bgLongestMs) }; } };
+}
 /** A foreground operation is running (diagnostics and tests). */
 export const foregroundActive = () => foreground > 0;
