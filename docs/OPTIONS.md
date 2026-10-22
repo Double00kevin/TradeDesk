@@ -40,6 +40,11 @@ Each contract keeps: option symbol, underlying, expiry date, settlement style (P
 - **Expirations:** nearest *N* (default 2, TTD-V2), 0DTE only, all within 45 days, or one listed date. Expired contracts never count.
 - **Strike range** per expiration: nearest *N* strikes to spot (ties → lower strike; default 40, TTD-V2), within ± *p* % of spot, or all fetched strikes.
 - The chart's gamma levels and GEX column keep TTD-V2's near2_40 selection; the panel's choices apply to the panel's profiles and activity levels.
+- <a id="expiry-reopen"></a>**Chosen expiry kept on reopen (October 22).** The panel saves the chosen Expirations value; a listed date
+  (YYYY-MM-DD) is held until the first chain is read and then selected when that chain lists it (within the days-to-expiry
+  window). When it does not (expired, or outside the window), the panel says "Saved expiry … is not in this chain …",
+  shows the nearest 2 expiries as before, and saves that. The four named choices (nearest 2, excluding 0DTE, 0DTE, all) were
+  already kept.
 
 ## 6. Profile weights (E21) and splits (F14.03)
 

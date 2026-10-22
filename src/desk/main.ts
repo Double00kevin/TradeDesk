@@ -107,6 +107,8 @@ function newMenu(anchor: HTMLElement) {
     { label: 'Heatmap chart (liquidity + big trades)', action: () => workspace.open('chart', { preset: 'heatmap' }) },
     { separator: true },
     ...(['dom', 'tape', 'mbo', 'stats', 'watchlist', 'scanner', 'correlation', 'signals', 'gamma', 'alerts', 'backtest', 'composite', 'journal', 'replay', 'sessions'] as const).map(k => ({ label: PANEL_KINDS[k].label, action: () => workspace.open(k, {}) })),
+    { label: PANEL_KINDS.prep.label, action: () => workspace.open('prep', {}) },
+    { label: PANEL_KINDS.review.label, action: () => workspace.open('review', {}) },
     { separator: true },
     { label: PANEL_KINDS.tool.label, action: () => workspace.open('tool', {}) },
     { label: PANEL_KINDS.diagnostics.label, action: () => workspace.open('diagnostics', {}) },

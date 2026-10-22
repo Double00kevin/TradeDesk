@@ -25,6 +25,8 @@ import { createCompositePanel } from './panels/composite-panel';
 import { createToolPanel } from './panels/tool-panel';
 import { createDiagnosticsPanel } from './panels/misc-panels';
 import { createSessionsPanel } from './panels/sessions-panel';
+import { createPrepPanel } from './panels/prep-panel';
+import { createReviewPanel } from './panels/review-panel';
 import { PanelHost, accessibleSource, STALL_MS } from './panel-host';
 import { setHidden } from './frame';
 import { readWorkspace, workspaceFile, keepOriginal, originals, LOCAL_KEY, LOCAL_KEY_V2, type WorkspaceFile } from './workspace-file';
@@ -49,6 +51,8 @@ export const PANEL_KINDS: Record<string, { label: string; create: (ctx: DeskCont
   tool: { label: 'Runtime tool (installed tools)', create: createToolPanel },
   diagnostics: { label: 'Diagnostics (read-only)', create: createDiagnosticsPanel },
   sessions: { label: 'Sessions, calendar & rolls', create: createSessionsPanel },
+  prep: { label: 'Prep (prior-session levels and your plan)', create: createPrepPanel },
+  review: { label: 'Session review (journal trades, replay, plan vs outcome)', create: createReviewPanel },
 };
 /** Automatic rebuilds of a panel found not drawing: at most this many per panel in REBUILD_WINDOW_MS (then reported only). */
 export const MAX_AUTO_REBUILDS = 3, REBUILD_WINDOW_MS = 10 * 60e3, HEALTH_EVERY_MS = 5000, RECHECK_MS = 500;
