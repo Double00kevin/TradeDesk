@@ -6,12 +6,20 @@
 import { monitorEventLoopDelay, PerformanceObserver } from 'node:perf_hooks';
 
 const RING = 2000;
+const GiB = 1024 ** 3;
+/** Hub heap guard (docs/DEFINITIONS.md "Resource budgets": post-GC heap ≤ 2 GB): a server.log warning above 1.6 GB post-GC,
+ *  and no new replay is opened above 1.9 GB (DeskService.admitReplay). */
+export const HEAP_WARN_BYTES = 1.6 * GiB, HEAP_REFUSE_BYTES = 1.9 * GiB;
+/** While the post-GC heap stays above the warning level, the warning repeats at most this often. */
+export const HEAP_WARN_EVERY_MS = 10 * 60e3;
+const mb = b => Math.round(b / 1048576).toLocaleString('en-US') + ' MB';
 const ring = (a, v) => { a.push(v); if (a.length > RING) a.shift(); };
 
 export class HubMetrics {
   /** @param {{ desk?: any, stallMs?: number, everyMs?: number, now?: () => number, memory?: () => NodeJS.MemoryUsage }} [o] */
-  constructor({ desk = null, stallMs = 1000, everyMs = 100, now = () => Date.now(), memory = () => process.memoryUsage() } = {}) {
-    Object.assign(this, { desk, stallMs, everyMs, now, memory });
+  constructor({ desk = null, stallMs = 1000, everyMs = 100, now = () => Date.now(), memory = () => process.memoryUsage(), warn = m => console.warn(m) } = {}) {
+    Object.assign(this, { desk, stallMs, everyMs, now, memory, warn });
+    this.heapWarnedAt = null; this.heapWarnings = 0;
     this.startedAt = now();
     this.stalls = []; this.maxLagMs = 0; this.postGc = []; this.gcCount = 0; this.minutes = [];
     this.heartbeatLost = []; this.lastReason = null; this.rithmicExits = [];
@@ -36,13 +44,30 @@ export class HubMetrics {
       this.gcObserver = new PerformanceObserver(list => {
         for (const e of list.getEntries()) {
           this.gcCount++;
-          const m = this.memory(); ring(this.postGc, { atMs: this.now(), heapUsed: m.heapUsed, rss: m.rss, gcMs: Math.round(e.duration * 10) / 10 });
-          if (m.heapUsed > this.peak.postGcHeap) this.peak.postGcHeap = m.heapUsed;
+          this.afterGc(this.memory(), e.duration);
         }
       });
       this.gcObserver.observe({ entryTypes: ['gc'] });
     } catch { this.gcObserver = null; }
     return this;
+  }
+  /** One garbage collection's figures: kept in the post-GC ring, the peak, and the heap warning (above HEAP_WARN_BYTES). */
+  afterGc(m, durationMs = 0) {
+    const atMs = this.now();
+    ring(this.postGc, { atMs, heapUsed: m.heapUsed, rss: m.rss, gcMs: Math.round(durationMs * 10) / 10 });
+    if (m.heapUsed > this.peak.postGcHeap) this.peak.postGcHeap = m.heapUsed;
+    if (m.heapUsed <= HEAP_WARN_BYTES) { this.heapWarnedAt = null; return; }
+    if (this.heapWarnedAt != null && atMs - this.heapWarnedAt < HEAP_WARN_EVERY_MS) return;
+    this.heapWarnedAt = atMs; this.heapWarnings++;
+    this.warn('[hub] heap after garbage collection is ' + mb(m.heapUsed) + ' (RSS ' + mb(m.rss) + '): above the ' + mb(HEAP_WARN_BYTES) + ' warning level of the ' + mb(2 * GiB)
+      + ' budget; new replays are refused above ' + mb(HEAP_REFUSE_BYTES) + ' (close replays you are not using; paused replays nobody views are released after 10 minutes)');
+  }
+  /** Heap in use after the most recent garbage collection (bytes), or null before the first one. */
+  postGcHeap() { return this.postGc.at(-1)?.heapUsed ?? null; }
+  /** The few figures the launcher's supervisor keeps from the hub (sent over its IPC channel; logged if the hub dies). */
+  brief() {
+    const m = this.memory(), g = this.postGc.at(-1) || null;
+    return { atMs: this.now(), heapUsed: m.heapUsed, rss: m.rss, postGcHeap: g?.heapUsed ?? null, postGcAtMs: g?.atMs ?? null, peakRss: this.peak.rss, peakPostGcHeap: this.peak.postGcHeap };
   }
   stop() { clearInterval(this.timer); clearInterval(this.sourceTimer); clearInterval(this.minuteTimer); this.timer = null; this.eld?.disable(); this.eldMinute?.disable(); this.gcObserver?.disconnect(); }
   /** Count Rithmic bridge stops caused by a lost hub heartbeat (status reason server-heartbeat-lost), once per occurrence. */

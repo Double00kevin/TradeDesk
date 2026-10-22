@@ -10,7 +10,7 @@ $Repo = Split-Path $PSScriptRoot -Parent
 $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Launcher, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw 'Launcher syntax errors' }
-foreach ($name in 'Get-DeskHealth', 'Read-ShutdownResult', 'Stop-Desk') {
+foreach ($name in 'Get-DeskHealth', 'Read-ShutdownResult', 'Stop-Desk', 'Get-SupervisorState', 'Write-StopRequest', 'Clear-StopRequest') {
   $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
   if (-not $fn) { throw "$name missing from the launcher" }
   Invoke-Expression $fn.Extent.Text
