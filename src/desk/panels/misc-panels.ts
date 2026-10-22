@@ -162,26 +162,74 @@ export function diagnosticsRows(r: any): DiagRow[] {
   for (const i of r.popouts?.positions || []) add('Pop-outs', 'Position ' + i.panels.join(', '), i.state + (i.reason ? ' (' + i.reason + ')' : ''), i.state === 'confirmed' ? 'ok' : i.state === 'pending' ? 'info' : 'warn');
   for (const s of r.popouts?.sizes || []) add('Pop-outs', 'Size ' + s.panels.join(', '), s.width + '×' + s.height + ' ' + s.state + (s.result ? ' (opened at ' + s.result.before.width + '×' + s.result.before.height + (s.result.resized ? ', corrected to ' + s.result.after.width + '×' + s.result.after.height : '') + ')' : ''), s.state === 'confirmed' ? 'ok' : s.state === 'pending' ? 'info' : 'warn');
   for (const b of (r.rebinds || []).slice(-5)) add('Replay', 'Rebound ' + b.panel, b.from + ' → ' + b.to + ' at ' + b.utc);
+  const hr = r.hiddenRelease;
+  if (hr) add('Panels', 'Hidden-panel release', hr.holds + ' watch(es) by panels · ' + hr.parked + ' released while hidden (> ' + Math.round(hr.graceMs / 1000) + ' s) · ' + hr.releases + ' releases, ' + hr.reacquires + ' re-watches so far', 'info');
+  for (const m of (r.monitors?.recoveries || []).slice(-5)) add('Pop-outs', 'Monitor recovery ' + m.panels.join(', '), m.reason + ': ' + m.from.left + ',' + m.from.top + ' ' + m.from.width + '×' + m.from.height + ' → ' + m.to.left + ',' + m.to.top + ' ' + m.to.width + '×' + m.to.height, 'warn');
+  if (r.monitors?.dpiChanges) add('Pop-outs', 'Pixel-ratio changes', r.monitors.dpiChanges + ' (last ' + r.monitors.lastDpr + '×); workspace re-laid out', 'info');
   return rows;
 }
+const MB = (b: number) => Math.round(b / 1048576).toLocaleString('en-US') + ' MB';
+/**
+ * Rows for the server's observability report (GET /api/desk/observability; docs/WORKSPACE.md#diagnostics). `error`: why it
+ * could not be read. Pure: hand-worked in tests/desk-residuals-workspace.test.mjs.
+ */
+export function serverRows(o: any, error?: string | null): DiagRow[] {
+  const rows: DiagRow[] = [], add = (label: string, value: string, level: DiagRow['level'] = 'info') => rows.push({ section: 'Server', label, value, level });
+  if (!o) { add('Observability', 'not available' + (error ? ' (' + error + ')' : ''), 'warn'); return rows; }
+  add('Hub process', 'pid ' + o.process?.pid + ' · up ' + Math.round((o.process?.uptimeS || 0) / 60) + ' min · ' + (o.process?.node || ''));
+  const m = o.memory || {};
+  add('Hub heap', MB(m.heapUsed) + ' used of ' + MB(m.heapTotal) + ' (V8 limit ' + MB(m.heapLimit) + '; budget ' + MB(m.heapBudget) + ')' + (m.postGc ? '' : ' · not post-GC'), m.heapOver ? 'bad' : m.pressure ? 'warn' : 'ok');
+  add('Hub RSS', MB(m.rss) + ' (budget ' + MB(m.rssBudget) + ')', m.rssOver ? 'bad' : 'ok');
+  const e = o.eventLoop || {};
+  add('Event-loop delay', e.p50 == null ? 'measuring (first read)' : 'p50 ' + e.p50 + ' ms · p99 ' + e.p99 + ' ms · max ' + e.max + ' ms since the last read', e.max > 1000 ? 'bad' : e.p99 > 100 ? 'warn' : 'ok');
+  const st = o.stalls;
+  if (st) {
+    add('Stall watch', (st.running ? 'running' : 'not running') + ' · threshold ' + st.thresholdMs + ' ms · ' + st.last.length + ' stall(s) logged', st.last.length ? 'warn' : 'ok');
+    for (const x of st.last.slice(-5)) add('Stall', x.ms.toLocaleString('en-US') + ' ms (running: ' + (x.running?.length ? x.running.join(', ') : 'not known') + ')', x.ms > 1000 ? 'bad' : 'warn');
+  }
+  for (const [name, s] of Object.entries<any>(o.sources || {})) add('Source ' + name, s.state + (s.reason ? ' (' + s.reason + ')' : '') + (s.detail ? ' — ' + s.detail : ''), s.state === 'connected' ? 'ok' : s.state === 'stopped' ? 'info' : ['connecting', 'reconnecting', 'degraded'].includes(s.state) ? 'warn' : 'bad');
+  if (o.recorder) add('Recorder', (o.recorder.enabled ? 'on' : 'off') + ' · ' + o.recorder.lines + ' lines · ' + o.recorder.failures + ' failures · ' + o.recorder.recovered + ' recovered segment(s)', o.recorder.failures ? 'warn' : 'ok');
+  for (const [key, label] of [['server', 'server.log'], ['errors', 'server.err.log']] as const) {
+    const l = o.logs?.[key];
+    if (!l) continue;
+    add(label, l.state === 'read' ? l.lines.length + ' last line(s)' + (l.truncated ? ' (end of file)' : '') : l.state, l.state === 'read' || l.state === 'not written yet' ? 'info' : 'warn');
+  }
+  return rows;
+}
+export const OBSERVABILITY_EVERY_MS = 5000;
 export function createDiagnosticsPanel(ctx: DeskContext, _state: any, doc: Document, title: (t: string) => void): Panel {
   title('Diagnostics');
   const body = h('div', { class: 'diag-body', doc });
   const copy = h('button', { class: 'btn small outline diag-copy', doc, onclick: () => {
-    const text = JSON.stringify((ctx as any).diagnostics?.() ?? null, null, 2), nav: any = (doc.defaultView || window).navigator;
+    const text = JSON.stringify({ ...((ctx as any).diagnostics?.() ?? {}), server }, null, 2), nav: any = (doc.defaultView || window).navigator;
     Promise.resolve(nav?.clipboard?.writeText?.(text)).then(() => toast('Diagnostics report copied (JSON).', 'info', doc), () => toast('The browser did not allow copying here.', 'warn', doc));
   } }, 'Copy report');
   const root = h('div', { class: 'panel diagnostics-panel', doc }, h('div', { class: 'panel-toolbar', doc }, h('span', { doc }, 'Diagnostics (read-only)'), h('span', { class: 'tb-spacer', doc }), copy), body);
+  // Server observability (read-only GET; refreshed every 5 s while this panel is open).
+  let server: any = null, serverError: string | null = 'not read yet', disposed = false;
+  const logBox = h('pre', { class: 'diag-log dim', doc, 'aria-label': 'server.log (last lines, redacted)' });
+  const readServer = async () => {
+    try {
+      const r = await (doc.defaultView || window).fetch('/api/desk/observability', { cache: 'no-store' });
+      if (!r.ok) throw Error('HTTP ' + r.status);
+      server = await r.json(); serverError = null;
+    } catch (e) { server = null; serverError = (e as Error).message; }
+    if (!disposed) render();
+  };
+  void readServer();
+  const timer = (doc.defaultView || window).setInterval(() => void readServer(), OBSERVABILITY_EVERY_MS);
   const render = () => {
     let report: any = null; try { report = (ctx as any).diagnostics?.() ?? null; } catch (e) { report = null; body.dataset.error = (e as Error).message; }
-    const rows = diagnosticsRows(report); let section = '';
+    if (report) report.server = server;
+    const rows = [...diagnosticsRows(report), ...serverRows(server, serverError)]; let section = '';
     body.replaceChildren(...rows.flatMap(r => {
       const out: HTMLElement[] = [];
       if (r.section !== section) { section = r.section; out.push(h('div', { class: 'replay-section-head diag-section', doc }, section)); }
       out.push(h('div', { class: 'diag-row ' + r.level, doc, 'data-level': r.level }, h('span', { class: 'diag-label', doc }, r.label + ': '), h('span', { class: r.level === 'bad' || r.level === 'warn' ? 'warn' : 'dim', doc }, r.value)));
       return out;
-    }));
+    }), ...(server?.logs?.server?.lines?.length ? [h('div', { class: 'replay-section-head diag-section', doc }, 'server.log (last lines, redacted)'), logBox] : []));
+    logBox.textContent = [...(server?.logs?.server?.lines || []).slice(-40), ...(server?.logs?.errors?.lines?.length ? ['— server.err.log —', ...server.logs.errors.lines.slice(-10)] : [])].join('\n');
   };
   const off = ctx.stores.onStatus(() => render());
-  return { element: root, kind: 'diagnostics', state: () => ({}), dispose: () => off() };
+  return { element: root, kind: 'diagnostics', state: () => ({}), dispose: () => { disposed = true; (doc.defaultView || window).clearInterval(timer); off(); } };
 }

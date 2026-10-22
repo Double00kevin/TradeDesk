@@ -41,6 +41,7 @@ import { marketStateOf, storeClockMs } from '../market-state';
 import { continuousHistoryOf } from '../chart/adjust';
 import { CHART_CHAIN_SELECTION } from '../chart/options-chart';
 import { readColumnSettings } from '../chart/chart';
+import { holdWhileShown } from '../hidden-release';
 
 const SPECS = ['5s', '15s', '30s', '1m', '2m', '3m', '5m', '10m', '15m', '30m', '1h', '4h', '1D', '1W', '1Mo', '100T', '250T', '500T', '1000T', '500V', '1000V', '5000V', '4R', '8R', '16R', '4Rk', '8Rk', '8/4VB', '16/8VB', '4x3PF', '8x3PF', '4x3PFc1m', '500Δ', '1000Δ'];
 const TOOLS: [DrawingType | 'cursor' | 'zoom' | 'avwap' | 'vpick', string][] = [['cursor', 'Select / pan'], ['hline', 'Horizontal line'], ['hray', 'Horizontal ray'], ['trend', 'Trend line'], ['ray', 'Ray'], ['vline', 'Vertical line'], ['rect', 'Rectangle'], ['fib', 'Fibonacci retracement'], ['measure', 'Measure (price / ticks / bars)'], ['vprange', 'Volume profile of a time / price box'], ['text', 'Text note'], ['channel', 'Parallel channel (drag A→B, click C)'], ['fibext', 'Fibonacci projection (drag A→B, click C)'], ['fan', 'Price fan (1/3, 1/2, 2/3, 1)'], ['rr', 'Reward / risk measurement (drag entry → stop, click target; analysis only)'], ['zoom', 'Zoom selection (or Alt-drag)'], ['avwap', 'Anchored VWAP: click the bar to anchor at'], ['vpick', 'Profile range: drag across bars to add a session-profile range']];
@@ -220,7 +221,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   const syncGex = () => {
     const want = marketId && !marketId.startsWith('replay-') && (chart.config.gex.enabled || chart.config.profiles.some(p => p.column === 'gex' || p.column === 'hedging') || chart.config.panes.some(p => p.study.startsWith('opt:')) || !!chart.config.gexHeat?.enabled) ? marketId + '|' + chart.config.gex.mode : '';
     if (want === gexKey) return; gexRelease?.(); gexRelease = null; gexKey = want;
-    if (want) gexRelease = ctx.stores.watchGex(marketId!, chart.config.gex.mode);
+    if (want) { const id = marketId!, mode = chart.config.gex.mode; gexRelease = holdWhileShown(root, () => ctx.stores.watchGex(id, mode), { label: 'Chart GEX ' + id }).dispose; }
   };
   const offGex = ctx.stores.onGex(id => { if (id === marketId) chart.invalidate(); });
   const offMarkers = ctx.onMarkers(() => chart.invalidate());
@@ -254,7 +255,8 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     if (from !== to) { chart.replaceDrawings(swapDrawings(chart.config.drawingsByMarket, chart.config.drawings, from, to)); state.config = chart.config; }
     watch?.release(); watch = null; marketId = id; state.marketId = id;
     const keep = keepView && !!id && from === to;
-    if (id) { watch = ctx.stores.watch(id); chart.setStore(watch.store, { keepView: keep }); } else chart.setStore(null);
+    // Hidden-panel policy (docs/WORKSPACE.md#hidden-panels): released after 30 s hidden, taken again when shown.
+    if (id) { let st: MarketStore | null = null; const hold = holdWhileShown(root, () => { const w = ctx.stores.watch(id); st = w.store; return w.release; }, { label: 'Chart ' + id }); watch = { store: st!, release: hold.dispose }; chart.setStore(watch.store, { keepView: keep }); } else chart.setStore(null);
     updateTitle(); syncGex();
     if (broadcast && id) ctx.setLinked(linkGroup, id, onLink);
   }

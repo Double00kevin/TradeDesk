@@ -131,6 +131,7 @@ function windowMenu(anchor: HTMLElement) {
     workspace.placement.unresolved
       ? { label: 'Place pop-outs on their monitors (' + workspace.placement.unresolved + ' not where the layout put them)', hint: 'browser permission', action: () => void workspace.placePopouts(true) }
       : { label: 'Allow pop-outs on all monitors', hint: 'browser permission', action: () => void workspace.placePopouts(true) },
+    { label: 'Compact sizing', checked: workspace.compact, hint: 'smaller toolbars and tabs', action: () => workspace.setCompact(!workspace.compact) },
     { label: 'Save workspace', action: () => void saveWorkspace(workspace.name) },
     { label: 'Save workspace as…', action: () => { const n = prompt('Workspace name', workspace.name); if (n) void saveWorkspace(n); } },
     { label: 'Open workspace…', action: () => void openWorkspace() },
