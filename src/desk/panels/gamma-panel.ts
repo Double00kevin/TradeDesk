@@ -1,12 +1,15 @@
 // Options gamma panel (DeepGamma-style): levels for the linked market, option profiles by strike
 // (volume, open interest, gamma-weighted or GEX; net, call/put or by expiry) with expiry,
 // strike-range, unit and sign-model selectors, activity levels (E22), coverage, and any captured
-// as-of time (F14.13). Rules: docs/OPTIONS.md.
+// as-of time (F14.13). Rules: docs/OPTIONS.md. Step 11c views (docs/DEFINITIONS.md#options): TD Hedging
+// Profile (F14.04 / E29) of the shown snapshot and TD GEX Heatmap (E28) from TradeDesk's own captures.
 
 import { h } from '../ui';
 import { theme, rgba } from '../theme';
 import { formatTick, toTick } from '../../core/instrument.mjs';
 import { selectChain, optionProfile, activityLevels, unpackChain, optionAnalytics, PROFILE_WEIGHTS, EXPOSURE_UNITS, SIGN_MODELS, PROFILE_SOURCE_NOTE } from '../../core/gex.mjs';
+import { hedgingProfile, hedgingCaption, HEDGING_VERSION } from '../../core/hedging.mjs';
+import { heatScale, GEX_HEATMAP_VERSION } from '../../core/gex-heatmap.mjs';
 import { marketBinding, frameLoop } from './market-panel';
 import type { DeskContext } from '../context';
 import type { MarketStore, GexResult, OptionChainReply } from '../store';
@@ -37,20 +40,38 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   const units = sel(doc, 'GEX units', Object.entries(EXPOSURE_UNITS).map(([k, v]: [string, any]) => [k, v.label]), state.units || 'usd_1pct');
   const sign = sel(doc, 'Position (sign) model', [['classic', '+calls / −puts'], ['gross', 'Gross (no sign)']], state.sign || 'classic');
   const asOf = sel(doc, 'As-of time (captured chains)', [['live', 'Live / current']], 'live');
-  const controls = h('div', { class: 'panel-toolbar', doc, style: { flexWrap: 'wrap', gap: '4px' } }, weight, split, expiry, dteWindow, range, units, sign, carry, asOf);
+  // Step 11c (docs/DEFINITIONS.md#options): what the canvas shows.
+  const view = sel(doc, 'Canvas view', [['profile', 'Strike profile'], ['hedging', 'TD Hedging Profile (classic)'], ['heatmap', 'TD GEX Heatmap (classic)']], state.view || 'profile');
+  const controls = h('div', { class: 'panel-toolbar', doc, style: { flexWrap: 'wrap', gap: '4px' } }, view, weight, split, expiry, dteWindow, range, units, sign, carry, asOf);
+  const viewInfo = h('div', { class: 'gamma-view-info', doc });
   const info = h('div', { class: 'gamma-info', doc }), table = h('table', { class: 'grid', doc }), actTable = h('table', { class: 'grid', doc }), canvas = h('canvas', { class: 'gamma-profile', doc }) as HTMLCanvasElement;
   const coverage = h('div', { class: 'dim', doc }), envTable = h('table', { class: 'grid', doc });
   root.append(header, controls, info, h('div', { class: 'gamma-body', doc }, h('div', { class: 'grid-wrap', doc }, table, h('div', { class: 'dim', doc, style: { padding: '6px 4px 2px' } }, 'Activity levels (selected profile)'), actTable,
     h('div', { class: 'dim', doc, style: { padding: '6px 4px 2px' } }, 'Gamma envelopes and expected move (classic; this selection and carry)'), envTable), canvas),
     h('p', { class: 'form-hint', doc }, 'Profiles are ' + PROFILE_SOURCE_NOTE + '. GEX sign models: ' + SIGN_MODELS.classic + '. Levels use TradeDesk\'s port of the TTD-V2 method; zero gamma is spot-repriced with each contract\'s IV held; envelopes and expected moves are TradeDesk\'s classic definitions — classified (observed-positioning) levels need licensed data and are not built. No vendor equivalence is claimed. Rules: docs/OPTIONS.md.'));
-  info.after(coverage);
+  info.after(coverage); coverage.after(viewInfo);
   let store: MarketStore | null = null, release: (() => void) | null = null, seen = '', marketId: string | null = null;
   let reply: OptionChainReply | null = null, chainKey = '', loading = 0;
+  let heat: HeatReply | null = null, heatKey = '', heatLoading = 0, hover: { x: number; y: number } | null = null, heatCells: HeatCell[] = [];
   const watchGex = () => { release?.(); release = null; if (marketId && !marketId.startsWith('replay-')) release = ctx.stores.watchGex(marketId, mode.value); seen = ''; chainKey = ''; reply = null; void loadChain(); };
   const binding = marketBinding(ctx, state, doc, header, s => { store = s; marketId = s?.id || null; asOf.value = 'live'; watchGex(); }, title, 'Gamma');
   mode.addEventListener('change', () => { state.mode = mode.value; watchGex(); });
   for (const [el, key] of [[weight, 'weight'], [split, 'split'], [expiry, 'expiry'], [dteWindow, 'window'], [range, 'range'], [units, 'units'], [sign, 'sign'], [carry, 'carry']] as [HTMLSelectElement, string][]) el.addEventListener('change', () => { state[key] = el.value; seen = ''; });
   asOf.addEventListener('change', () => { chainKey = ''; void loadChain(); });
+  view.addEventListener('change', () => { state.view = view.value; seen = ''; heatKey = ''; });
+  canvas.addEventListener('mousemove', e => { const r = canvas.getBoundingClientRect(); hover = { x: e.clientX - r.left, y: e.clientY - r.top }; if (view.value === 'heatmap') seen = ''; });
+  canvas.addEventListener('mouseleave', () => { hover = null; if (view.value === 'heatmap') seen = ''; });
+  /** E28: buckets of the shown day from the server (replay: capped at the replay clock there and here). */
+  async function loadHeat(want: string) {
+    if (!marketId) return;
+    const id = marketId, n = ++heatLoading, replay = id.startsWith('replay-'), clock = store?.replayAt?.clockUs;
+    try {
+      const r = await ctx.stores.conn.request('gex-heatmap', { id, sel: selection(), bucketMs: 300000, until: replay && clock ? Math.floor(clock / 1000) : null }, 30000) as any;
+      if (n !== heatLoading || id !== marketId) return;
+      heat = r as HeatReply;
+    } catch (e) { if (n === heatLoading) heat = { version: GEX_HEATMAP_VERSION, underlying: null, projectedTo: null, bucketMs: 300000, from: null, until: null, buckets: [], note: (e as Error).message, captures: 0, missingRatio: 0 }; }
+    if (want === heatKey) seen = '';
+  }
   /** Fetch the chain behind the profiles: the current one (live) or the chosen capture. */
   async function loadChain() {
     if (!marketId) return;
@@ -74,7 +95,11 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     // Live: refetch the chain when the result's capture changes (once a minute at most).
     const want = asOf.value === 'live' ? String(g?.stamp ?? g?.capturedAt ?? '') + g?.source + (marketId?.startsWith('replay-') ? Math.floor((s?.replayAt?.clockUs ?? 0) / 60e6) : '') : asOf.value;
     if (marketId && want !== chainKey) { chainKey = want; void loadChain(); }
-    const key = (g ? (g.computedAt ?? 0) + g.status + g.reason : 'none') + (s?.last ?? '') + canvas.clientWidth + 'x' + canvas.clientHeight + (reply?.chain?.capturedAt ?? '') + (reply?.ratio ?? '');
+    if (marketId && view.value === 'heatmap') { // refresh once a minute (live) or per replay-clock minute
+      const hk = marketId + JSON.stringify(selection()) + (marketId.startsWith('replay-') ? Math.floor((s?.replayAt?.clockUs ?? 0) / 60e6) : Math.floor(Date.now() / 60e3) + String(g?.stamp ?? ''));
+      if (hk !== heatKey) { heatKey = hk; void loadHeat(hk); }
+    }
+    const key = (g ? (g.computedAt ?? 0) + g.status + g.reason : 'none') + (s?.last ?? '') + canvas.clientWidth + 'x' + canvas.clientHeight + (reply?.chain?.capturedAt ?? '') + (reply?.ratio ?? '') + view.value + (view.value === 'heatmap' ? (heat?.until ?? '') + (hover ? hover.x + ',' + hover.y : '') : '');
     if (key === seen) return; seen = key;
     render(g || null, s);
   });
@@ -87,6 +112,8 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     const t = theme(), chain = reply?.chain;
     const replay = marketId?.startsWith('replay-');
     showDelay(g, chain);
+    if (view.value === 'heatmap') { renderHeat(s); if (!g && !chain) { info.replaceChildren(h('span', { class: 'dim', doc }, marketId ? 'GEX heatmap from TradeDesk\'s own chain captures' : 'Choose an instrument.')); coverage.replaceChildren(); table.replaceChildren(); actTable.replaceChildren(); return; } }
+    else { viewInfo.replaceChildren(); canvas.title = ''; if (view.value !== 'hedging') root.dataset.hedging = ''; }
     if (!g && !chain) { info.replaceChildren(h('span', { class: 'dim', doc }, marketId ? (replay ? reply?.note || 'Replay: loading captured chains…' : 'Loading gamma…') : 'Choose an instrument.')); coverage.replaceChildren(); table.replaceChildren(); actTable.replaceChildren(); clear(); return; }
     const lines: (Node | string)[] = [];
     if (g && asOf.value === 'live' && !replay) {
@@ -103,7 +130,8 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     const levels = g && asOf.value === 'live' && !replay ? g.levels : [];
     table.replaceChildren(h('tr', { doc }, ...['Level', 'Price', g?.source === 'schwab' && g.projectedTo !== g.underlying ? (g.underlying || 'ETF') + ' strike' : 'Strike', 'From last'].map(x => h('th', { doc }, x))), ...levels.map(l => levelRow(l, inst, last, t)));
     if (!levels.length) table.append(h('tr', { doc }, h('td', { colSpan: 4, class: 'dim', doc }, asOf.value === 'live' && !replay ? 'No levels.' : 'GEX levels are live-only; activity levels below use the chosen capture.')));
-    if (!chain) { coverage.replaceChildren(); actTable.replaceChildren(); envTable.replaceChildren(); if (g) drawProfile(g.profile.map(r => ({ ...r, total: Math.abs(r.call) + Math.abs(r.put), byExpiry: {} })), 'gex', 'net', [], s, null); else clear(); return; }
+    if (!chain && view.value === 'hedging') viewInfo.replaceChildren(h('div', { class: 'dim', doc }, 'TD Hedging Profile: unavailable — needs an option chain with IV (' + (reply?.note || 'no chain yet') + ')'));
+    if (!chain) { coverage.replaceChildren(); actTable.replaceChildren(); envTable.replaceChildren(); if (view.value !== 'profile') { if (view.value === 'hedging') clear(); return; } if (g) drawProfile(g.profile.map(r => ({ ...r, total: Math.abs(r.call) + Math.abs(r.put), byExpiry: {} })), 'gex', 'net', [], s, null); else clear(); return; }
     // Profiles from the chain.
     const ratio = reply?.ratio ?? 1, project = (x: number) => x * ratio;
     const picked = selectChain(chain, selection());
@@ -123,7 +151,87 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
       ...act.map((l: any) => { const tick = inst && ratio ? toTick(inst, l.price) : null; return h('tr', { doc }, h('td', { doc }, l.label), h('td', { doc }, inst && tick != null ? formatTick(inst, tick) : l.price.toFixed(2)), h('td', { class: 'dim', doc }, Number(l.source.toFixed(4)).toString()), h('td', { class: 'dim', doc }, fmtBig(l.value))); }));
     if (!act.length) actTable.append(h('tr', { doc }, h('td', { colSpan: 4, class: 'dim', doc }, 'No activity in this selection.')));
     renderEnvelopes(picked, chain, project, inst);
-    drawProfile(p.rows, weight.value, split.value, picked.chosen, s, chain.spot * ratio);
+    if (view.value === 'hedging') renderHedging(picked, chain, ratio, s);
+    else if (view.value === 'profile') drawProfile(p.rows, weight.value, split.value, picked.chosen, s, chain.spot * ratio);
+  }
+  /**
+   * F14.04 / E29 TD Hedging Profile (docs/DEFINITIONS.md#td-hedging) of the shown snapshot: Black–Scholes (Schwab
+   * stock/ETF chains) or Black-76 (options on futures), each contract's IV held, the panel's carry; ETF chains on a
+   * future also in futures (capture ratio and the future's point value).
+   */
+  function renderHedging(picked: any, chain: any, ratio: number, s: MarketStore | null) {
+    const t = theme(), [r, q] = carry.value.split(':').map(Number), model = chain.source === 'schwab' ? 'bs' : 'black76';
+    const fut = chain.source === 'schwab' && s?.inst && s.inst.exchange !== 'US' && reply?.ratio && reply.ratio > 0 && s.inst.pointValue > 0 ? { ratio: reply.ratio, pointValue: s.inst.pointValue } : null;
+    const hp: any = hedgingProfile(picked.contracts, { spot: chain.spot, asOf: chain.capturedAt, model, r, q, underlyingPointValue: chain.underlyingPointValue ?? 1, project: (x: number) => x * ratio, futures: fut });
+    root.dataset.hedging = hp.status === 'ok' ? JSON.stringify({ v: HEDGING_VERSION, asOf: hp.asOf, cls: hp.atSpot.cls, D: hp.atSpot.D, G: hp.atSpot.G, used: hp.used, excluded: hp.excluded, crossings: hp.crossings.map((c: any) => c.price) }) : ''; // inspection hook (desk checks)
+    const ex = hp.excluded ? `${hp.excluded.noIv} without IV, ${hp.excluded.noOi} without OI, ${hp.excluded.noTime} at/after expiry left out` : '';
+    if (hp.status !== 'ok') { viewInfo.replaceChildren(h('div', { doc, style: { color: t.warn } }, 'TD Hedging Profile: unavailable — ' + hp.reason + (ex ? ' · ' + ex : ''))); clear(); return; }
+    const unit = hp.units, step = hp.grid[(hp.grid.length - 1) / 2 + 1], one = fut ? ` (${fmtBig(step.changeFutures)} futures)` : '';
+    viewInfo.replaceChildren(
+      h('div', { doc }, h('b', { doc }, 'TD Hedging Profile (classic) '), hedgingCaption(hp.asOf)),
+      h('div', { doc }, `At spot ${chain.spot}: ${hp.atSpot.cls.toUpperCase()} · dealer delta ${fmtBig(hp.atSpot.D)} ${unit} · gamma ${fmtBig(hp.atSpot.G)} ${unit}/pt · hedge change to ${Number(step.x.toFixed(4))} (+${(hp.width * 100 / ((hp.grid.length - 1) / 2)).toFixed(2)} %): ${step.change >= 0 ? 'buy ' : 'sell '}${fmtBig(Math.abs(step.change))} ${unit}${one}`),
+      h('div', { class: 'dim', doc }, `${model === 'bs' ? 'Black–Scholes' : 'Black-76'}, IV held per contract, r ${r} q ${q}, ACT/365 · grid ±${hp.width * 100} % in ${hp.grid.length} points · neutral band ±${fmtBig(hp.band)} (5 % of max |gamma|) · neutral crossing ${hp.crossings.length ? hp.crossings.map((c: any) => c.price.toFixed(2)).join(', ') : 'none on the grid'} · ${hp.used} contracts, ${ex} · an estimate from public chains, not observed dealer trades`));
+    drawHedging(hp, s, chain.spot * ratio);
+  }
+  function drawHedging(hp: any, s: MarketStore | null, chainSpot: number) {
+    const width = canvas.clientWidth, hh = canvas.clientHeight; if (!width || !hh) return;
+    const dpr = (doc.defaultView || window).devicePixelRatio || 1; canvas.width = width * dpr; canvas.height = hh * dpr;
+    const c = canvas.getContext('2d')!, t = theme(); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.fillStyle = t.chartBg; c.fillRect(0, 0, width, hh);
+    const rows = hp.grid.slice().sort((a: any, b: any) => b.price - a.price), top = rows[0].price, bottom = rows[rows.length - 1].price, rowH = (hh - 20) / rows.length, y0 = 10;
+    const yOf = (price: number) => y0 + (top - price) / (top - bottom) * (rows.length - 1) * rowH + rowH / 2;
+    const max = Math.max(1e-12, ...rows.map((r: any) => Math.abs(r.change))), mid = width / 2, span = width / 2 - 50;
+    c.font = '10px "Segoe UI", system-ui, sans-serif'; c.textBaseline = 'middle';
+    rows.forEach((r: any, i: number) => {
+      const y = y0 + i * rowH;
+      c.fillStyle = r.cls === 'amplifying' ? rgba(t.candleDown, 0.12) : r.cls === 'attenuating' ? rgba(t.candleUp, 0.12) : 'transparent'; c.fillRect(0, y, width, Math.max(1, rowH));
+      const len = span * Math.abs(r.change) / max; c.fillStyle = r.change >= 0 ? rgba(t.candleUp, 0.8) : rgba(t.candleDown, 0.85); // buy right, sell left
+      c.fillRect(r.change >= 0 ? mid : mid - len, y + 1, len, Math.max(1, rowH - 2));
+      if (rowH >= 9 && i % Math.ceil(12 / rowH) === 0) { c.fillStyle = t.textDim; c.fillText(r.price.toFixed(2), 2, y + rowH / 2); }
+    });
+    c.fillStyle = rgba(t.textDim, 0.6); c.fillRect(mid, 0, 1, hh);
+    c.strokeStyle = t.warn; c.setLineDash([4, 3]);
+    for (const x of hp.crossings) { const y = Math.round(yOf(x.price)) + 0.5; c.beginPath(); c.moveTo(0, y); c.lineTo(width, y); c.stroke(); c.fillStyle = t.warn; c.fillText('neutral ' + x.price.toFixed(2), width - 90, y - 6); }
+    c.setLineDash([]);
+    const lastPx = asOf.value === 'live' && s?.last != null && s.inst ? s.last * s.inst.tickSize : chainSpot;
+    if (lastPx <= top && lastPx >= bottom) { const y = yOf(lastPx); c.strokeStyle = t.lastPrice; c.setLineDash([3, 3]); c.beginPath(); c.moveTo(0, y); c.lineTo(width, y); c.stroke(); c.setLineDash([]); }
+    c.fillStyle = t.textDim; c.fillText('sell ←  hedge change  → buy', mid - 70, hh - 6);
+  }
+  /** E28 TD GEX Heatmap (docs/DEFINITIONS.md#td-gex-heatmap): tiles (bucket × strike), diverging colours around 0, provisional bucket dashed. */
+  function renderHeat(s: MarketStore | null) {
+    const t = theme(), hm = heat;
+    if (!hm) { viewInfo.replaceChildren(h('div', { class: 'dim', doc }, 'TD GEX Heatmap: loading captures…')); clear(); return; }
+    const filled = hm.buckets.filter(b => b.capturedAt != null), units = hm.projectedTo && hm.missingRatio === 0 ? hm.projectedTo : hm.underlying || '';
+    viewInfo.replaceChildren(h('div', { doc }, h('b', { doc }, 'TD GEX Heatmap (classic) '), `${hm.underlying ?? ''} captures · ${hm.buckets.length} buckets of ${Math.round(hm.bucketMs / 60e3)} min, ${filled.length} with a capture, ${hm.buckets.length - filled.length} blank · net GEX per strike, $ per 1.00 move (+call/−put) · strikes in ${units} · OI is the previous close's (Schwab)`),
+      hm.note ? h('div', { class: 'dim', doc }, hm.note) : '', h('div', { class: 'dim', doc }, 'Each bucket uses its last capture; no capture = blank (never carried forward); the current bucket is provisional (dashed) until its end.'));
+    const width = canvas.clientWidth, hh = canvas.clientHeight; if (!width || !hh) return;
+    const dpr = (doc.defaultView || window).devicePixelRatio || 1; canvas.width = width * dpr; canvas.height = hh * dpr;
+    const c = canvas.getContext('2d')!; c.setTransform(dpr, 0, 0, dpr, 0, 0); c.fillStyle = t.chartBg; c.fillRect(0, 0, width, hh);
+    heatCells = []; root.dataset.heatmap = '';
+    if (!hm.buckets.length || !filled.length) { c.fillStyle = t.textDim; c.font = '11px "Segoe UI", system-ui, sans-serif'; c.fillText(hm.note || 'no captures in range', 8, 16); return; }
+    const y = (tile: HeatTile) => tile.price ?? tile.strike, ys = [...new Set(filled.flatMap(b => b.tiles.map(y)))].sort((a, b) => b - a);
+    if (!ys.length) return;
+    // Shown from the first bucket with a capture (at least the last 12 buckets); earlier blanks are only the time before capturing started.
+    const first = Math.max(0, Math.min(hm.buckets.findIndex(b => b.capturedAt != null), hm.buckets.length - 12)), shown = hm.buckets.slice(first);
+    const left = 46, colW = Math.max(1, (width - left - 4) / shown.length), rowH = Math.max(1, (hh - 22) / ys.length), max = heatScale(filled);
+    const rowOf = new Map(ys.map((v, i) => [v, i]));
+    shown.forEach((b, j) => {
+      const x = left + j * colW;
+      for (const tile of b.tiles) {
+        const i = rowOf.get(y(tile))!, a = max > 0 ? Math.min(1, Math.abs(tile.value) / max) : 0;
+        c.fillStyle = tile.value >= 0 ? rgba(t.candleUp, 0.08 + 0.87 * a) : rgba(t.candleDown, 0.08 + 0.87 * a); c.fillRect(x, 4 + i * rowH, Math.max(1, colW - 0.5), Math.max(1, rowH - 0.5));
+        heatCells.push({ x, y: 4 + i * rowH, w: colW, h: rowH, b, tile });
+      }
+      if (!b.final && b.capturedAt != null) { c.strokeStyle = t.warn; c.setLineDash([3, 2]); c.strokeRect(x + 0.5, 4.5, colW - 1, ys.length * rowH - 1); c.setLineDash([]); }
+    });
+    c.font = '10px "Segoe UI", system-ui, sans-serif'; c.textBaseline = 'middle'; c.fillStyle = t.textDim;
+    ys.forEach((v, i) => { if (rowH >= 9 && i % Math.ceil(12 / rowH) === 0) c.fillText(Number(v.toFixed(2)).toString(), 2, 4 + i * rowH + rowH / 2); });
+    const hmTime = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    for (let j = 0; j < shown.length; j += Math.max(1, Math.ceil(60 / colW))) c.fillText(hmTime.format(new Date(shown[j].start)), left + j * colW, hh - 8);
+    const lastPx = s?.last != null && s.inst ? s.last * s.inst.tickSize : null;
+    if (lastPx != null && ys.length > 1 && lastPx <= ys[0] && lastPx >= ys[ys.length - 1]) { const yy = 4 + (ys[0] - lastPx) / (ys[0] - ys[ys.length - 1]) * (ys.length - 1) * rowH + rowH / 2; c.strokeStyle = t.lastPrice; c.setLineDash([3, 3]); c.beginPath(); c.moveTo(left, yy); c.lineTo(width, yy); c.stroke(); c.setLineDash([]); }
+    const at = hover ? heatCells.find(k => hover!.x >= k.x && hover!.x < k.x + k.w && hover!.y >= k.y && hover!.y < k.y + k.h) : null;
+    canvas.title = at ? `${Number(at.tile.strike.toFixed(4))} strike${at.tile.price != null && at.tile.price !== at.tile.strike ? ' → ' + at.tile.price.toFixed(2) : ''} · net GEX ${fmtBig(at.tile.value)} $/1.00 · capture ${NY_TIME.format(new Date(at.b.capturedAt!))}${at.b.final ? '' : ' (provisional)'} · OI as of the previous close (Schwab)` : '';
+    const last = filled[filled.length - 1]; root.dataset.heatmap = JSON.stringify({ v: GEX_HEATMAP_VERSION, buckets: hm.buckets.length, filled: filled.length, scale: max, last: last.capturedAt, provisional: !last.final }); // inspection hook
   }
   /** E24 / E26 for the panel's selection and carry (docs/OPTIONS.md §11–13): zero gamma, regime, major/minor envelopes, expected moves. */
   function renderEnvelopes(picked: any, chain: any, project: (x: number) => number, inst: any) {
@@ -182,6 +290,10 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
       if (lastPx <= top && lastPx >= bottom && top > bottom) { const y = top0 + (top - lastPx) / (top - bottom) * (rows.length - 1) * rowH + rowH / 2; c.strokeStyle = t.lastPrice; c.setLineDash([3, 3]); c.beginPath(); c.moveTo(0, y); c.lineTo(width, y); c.stroke(); c.setLineDash([]); }
     }
   }
-  return { element: root, kind: 'gamma', state: () => ({ ...state, marketId: binding.id, link: binding.link, mode: mode.value, weight: weight.value, split: split.value, expiry: expiry.value, window: dteWindow.value, range: range.value, units: units.value, sign: sign.value, carry: carry.value }), dispose: () => { stop(); off(); release?.(); binding.dispose(); }, setMarket: binding.setMarket, retarget: binding.retarget };
+  return { element: root, kind: 'gamma', state: () => ({ ...state, marketId: binding.id, link: binding.link, mode: mode.value, weight: weight.value, split: split.value, expiry: expiry.value, window: dteWindow.value, range: range.value, units: units.value, sign: sign.value, carry: carry.value, view: view.value }), dispose: () => { stop(); off(); release?.(); binding.dispose(); }, setMarket: binding.setMarket, retarget: binding.retarget };
 }
+type HeatTile = { strike: number; price: number | null; value: number };
+type HeatBucket = { start: number; end: number; final: boolean; capturedAt: number | null; tiles: HeatTile[]; spot: number | null; ratio: number | null; partial: boolean; error: string | null };
+type HeatReply = { version: string; underlying: string | null; projectedTo: string | null; bucketMs: number; from: number | null; until: number | null; buckets: HeatBucket[]; note: string; captures: number; missingRatio: number };
+type HeatCell = { x: number; y: number; w: number; h: number; b: HeatBucket; tile: HeatTile };
 function fmtBig(v: number) { const a = Math.abs(v); return (v < 0 ? '−' : '') + (a >= 1e12 ? (a / 1e12).toFixed(2) + 'T' : a >= 1e9 ? (a / 1e9).toFixed(2) + 'B' : a >= 1e6 ? (a / 1e6).toFixed(2) + 'M' : a >= 1e3 ? (a / 1e3).toFixed(1) + 'K' : a.toFixed(a >= 10 ? 0 : 2)); }

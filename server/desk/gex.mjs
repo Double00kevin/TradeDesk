@@ -15,6 +15,7 @@ import { gzip, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { computeGex, gexLevels, black76ImpliedVol, black76Gamma, selectNear, GEX_METHOD, chainContracts, packChain, unpackChain, nyDateOf, selectChain, optionAnalytics, seriesSample, SERIES_FIELDS,
   futuresOptionCandidates, futureMonth, priceFuturesOptions, FOP_ROOT_FOR, FOP_PRODUCTS, zonedTimeMs } from '../../src/core/gex.mjs';
+import { GEX_HEATMAP_VERSION, HEATMAP_BUCKET_MS, heatmapBuckets, captureTiles } from '../../src/core/gex-heatmap.mjs';
 import { splitKey, makeInstrument, PRODUCTS } from '../../src/core/instrument.mjs';
 import { tradingDate } from '../../src/core/session.mjs';
 import { normaliseChain, OPTION_SYMBOL } from './schwab.mjs';
@@ -443,7 +444,7 @@ export class GexService {
   async chainFor(marketId, at = null) {
     const { etf, root, futures } = this.underlyingOf(marketId), replay = marketId.startsWith('replay');
     const out = { underlying: etf, chain: null, ratio: null, ratioBasis: null, captures: [], asOf: at, note: '', captureError: this.captureError };
-    if (at == null && replay) { const t = this.service.markets.get(marketId)?.stats?.lastTime; if (t > 0) { at = Math.floor(t / 1000); out.asOf = at; } else out.note = 'replay position unknown — choose a captured time'; }
+    if (at == null && replay) { const t = this.replayCap(marketId); if (t > 0) { at = t; out.asOf = at; } else out.note = 'replay position unknown — choose a captured time'; }
     if (at == null) {
       const result = this.results.get(marketId);
       if (result?.source === 'schwab-fop') { const b = this.fopBoards.get(marketId); out.chain = b?.lastChain ?? null; out.underlying = b?.cand?.underlying ?? futures; out.ratio = 1; if (!out.chain) out.note = 'Schwab futures options: ' + (result.reason || 'no chain yet'); }
@@ -464,6 +465,65 @@ export class GexService {
       } else out.note = 'no ' + etf + ' chain captured at or before ' + new Date(at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
     } else out.note = etf ? 'no chain captures available' : 'chain captures cover Schwab chains only';
     if (etf && this.captures) out.captures = await this.captures.recent(etf, replay && at != null ? at : Date.now()).catch(() => []);
+    return out;
+  }
+  /**
+   * A replayed market's as-of cap (ms): its replay clock (receive time, docs/DEFINITIONS.md C5) when the
+   * replay supplies one, else its last trade time; never later than either. null when unknown.
+   */
+  replayCap(marketId) {
+    const m = this.service.markets.get(marketId); if (!m) return null;
+    const clock = typeof m.replayClock === 'function' ? Number(m.replayClock()) : NaN, last = m.stats?.lastTime > 0 ? Math.floor(m.stats.lastTime / 1000) : NaN;
+    const v = Math.min(Number.isFinite(clock) && clock > 0 ? Math.floor(clock) : Infinity, Number.isFinite(last) ? last : Infinity);
+    return Number.isFinite(v) ? v : null;
+  }
+  /**
+   * E28 TD GEX Heatmap (docs/DEFINITIONS.md#td-gex-heatmap) from TradeDesk's own Schwab chain captures
+   * (F14.13 store). from/until in ms (until defaults to now; a replayed market is capped at its replay
+   * clock — no capture received later is read); bucketMs default 5 min; sel = the panel's selection.
+   * Each bucket uses its last capture in [start, end) ≤ until; empty buckets stay blank. NQ/ES: strikes
+   * projected with each capture's own recorded ratio (none recorded → that bucket keeps ETF strikes, flagged).
+   */
+  async heatmapFor(marketId, { from = null, until = null, bucketMs = HEATMAP_BUCKET_MS, sel = {} } = {}) {
+    const { etf, root, futures } = this.underlyingOf(marketId), replay = marketId.startsWith('replay');
+    const out = { version: GEX_HEATMAP_VERSION, underlying: etf, projectedTo: futures, bucketMs, from, until: null, buckets: [], note: '', captures: 0, missingRatio: 0 };
+    if (!etf) { out.note = 'the heatmap uses Schwab ETF/stock chain captures; none apply to this market'; return out; }
+    if (!this.captures) { out.note = 'no chain captures available'; return out; }
+    let cap = Date.now();
+    if (until != null && Number.isFinite(Number(until))) cap = Math.min(cap, Number(until));
+    if (replay) { const c = this.replayCap(marketId); if (c == null) { out.note = 'replay position unknown'; return out; } cap = Math.min(cap, c); }
+    const start = from != null && Number.isFinite(Number(from)) ? Number(from) : zonedTimeMs(nyDateOf(cap), 0, 0);
+    if (!(bucketMs >= 60e3 && bucketMs <= 3600e3)) bucketMs = HEATMAP_BUCKET_MS;
+    out.from = start; out.until = cap; out.bucketMs = bucketMs;
+    if (cap - start > 3 * 86400e3) { out.note = 'range limited to 3 days'; return out; }
+    const times = [], dates = (await this.captures.dates(etf)).filter(d => d >= nyDateOf(start) && d <= nyDateOf(cap));
+    for (const d of dates) times.push(...await this.captures.times(etf, d));
+    const plan = heatmapBuckets(times.filter(t => t >= start), { from: start, until: cap, bucketMs });
+    out.captures = times.filter(t => t >= start && t <= cap).length;
+    sel = heatmapSelection(sel);
+    const key = JSON.stringify(sel) + '|' + root, cache = (this.heatCache ||= new Map()), ratios = new Map();
+    for (const b of plan) {
+      const row = { start: b.start, end: b.end, final: b.final, capturedAt: b.capturedAt, tiles: [], spot: null, ratio: null, partial: false, error: null };
+      if (b.capturedAt != null) {
+        const ck = etf + ':' + b.capturedAt + ':' + key;
+        let tiles = cache.get(ck);
+        if (!tiles) {
+          let ratio = null;
+          if (futures) {
+            const d = nyDateOf(b.capturedAt);
+            if (!ratios.has(d)) ratios.set(d, await this.captures.ratiosOf(etf, d));
+            ratio = ratios.get(d).find(r => r.capturedAt === b.capturedAt && r.root === root)?.ratio ?? null;
+          }
+          try { tiles = captureTiles(await this.captures.load(etf, b.capturedAt), { sel, ratio }); } catch (e) { tiles = { tiles: [], error: 'capture unreadable: ' + String(e.message || e) }; }
+          if (!futures || tiles.ratio) { cache.set(ck, tiles); if (cache.size > 2000) cache.delete(cache.keys().next().value); } // a ratio may still be recorded later
+        }
+        Object.assign(row, { tiles: tiles.tiles, spot: tiles.spot ?? null, ratio: tiles.ratio ?? null, partial: Boolean(tiles.partial), error: tiles.error ?? null, expiries: tiles.expiries ?? [] });
+        if (futures && !row.ratio) out.missingRatio++;
+      }
+      out.buckets.push(row);
+    }
+    if (!out.captures) out.note = 'no ' + etf + ' chain captured in this range (captures exist only from when TradeDesk fetched chains)';
+    else if (out.missingRatio) out.note = out.missingRatio + ' bucket(s) have no ' + root + '/' + etf + ' ratio recorded with their capture — shown at ' + etf + ' strikes';
     return out;
   }
   /**
@@ -579,6 +639,15 @@ export class SchwabFuturesOptionsBoard {
   }
 }
 
+/** The panel's selection, reduced to selectChain's known keys and types (anything else → the default). */
+export function heatmapSelection(sel) {
+  const o = {}, s = sel && typeof sel === 'object' ? sel : {}, n = (v, lo, hi) => Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi ? Number(v) : undefined;
+  if (['near', 'ex0dte', '0dte', 'all'].includes(s.expiries) || /^\d{4}-\d{2}-\d{2}$/.test(String(s.expiries ?? ''))) o.expiries = s.expiries;
+  if (['count', 'pct', 'all'].includes(s.strikes)) o.strikes = s.strikes;
+  for (const [k, lo, hi] of [['near', 1, 20], ['count', 1, 500], ['pct', 0.1, 100], ['days', 0, 45], ['minDte', 0, 45], ['maxDte', 0, 45]]) { const v = n(s[k], lo, hi); if (v != null) o[k] = v; }
+  return o;
+}
+
 const gzipAsync = promisify(gzip), gunzipAsync = promisify(gunzip);
 const SAFE = /^[A-Z0-9$.\-]{1,16}$/;
 /**
@@ -618,6 +687,12 @@ export class ChainStore {
     return out;
   }
   async noteRatio(symbol, capturedAt, root, ratio, basis) { const dir = this.dir(symbol, nyDateOf(capturedAt)); await mkdir(dir, { recursive: true }); await appendFile(join(dir, 'ratios.jsonl'), JSON.stringify({ capturedAt, root, ratio, basis }) + '\n'); }
+  /** Every ratio recorded on a New York date (partial lines skipped). */
+  async ratiosOf(symbol, date) {
+    let text = ''; try { text = await readFile(join(this.dir(symbol, date), 'ratios.jsonl'), 'utf8'); } catch { return []; }
+    const out = []; for (const line of text.split('\n')) { try { const r = JSON.parse(line); if (r.ratio > 0) out.push(r); } catch { /* partial line */ } }
+    return out;
+  }
   async ratioFor(symbol, capturedAt, root) {
     let text = ''; try { text = await readFile(join(this.dir(symbol, nyDateOf(capturedAt)), 'ratios.jsonl'), 'utf8'); } catch { return null; }
     for (const line of text.split('\n')) { try { const r = JSON.parse(line); if (r.capturedAt === capturedAt && r.root === root && r.ratio > 0) return r; } catch { /* partial line */ } }

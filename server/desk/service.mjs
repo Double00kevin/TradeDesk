@@ -616,6 +616,11 @@ export class DeskService {
           const at = m.at == null ? null : Number(m.at); if (at != null && !(Number.isFinite(at) && at > 0)) throw Error('Invalid time');
           return reply({ ok: true, ...(await this.gex.chainFor(m.id, at)) });
         }
+        case 'gex-heatmap': { // E28 TD GEX Heatmap from TradeDesk's own chain captures (server/desk/gex.mjs heatmapFor)
+          if (typeof m.id !== 'string' || !this.markets.has(m.id)) throw Error('Unknown market');
+          const num = v => v == null ? null : Number.isFinite(Number(v)) ? Number(v) : null;
+          return reply({ ok: true, ...(await this.gex.heatmapFor(m.id, { from: num(m.from), until: num(m.until), bucketMs: num(m.bucketMs) ?? undefined, sel: m.sel && typeof m.sel === 'object' ? m.sel : {} })) });
+        }
         // Journal (step 9a): every journal-* request is handled in journal-store.mjs (journalRequest).
         case 'journal-get': case 'journal-save': case 'journal-analysis-save': case 'journal-analysis-delete': case 'journal-review-save':
         case 'journal-screenshot-save': case 'journal-screenshot-get': case 'journal-settings-save': case 'journal-delete':
