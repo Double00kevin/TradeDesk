@@ -1,6 +1,7 @@
 <a id="oct10-resume"></a>
 ## Current status — October 21, 2026
 
+- **Wave 2 `feat/tape-step6a` (offline-verified only):** Time & Sales with full browser-held metadata, filters, pause/scroll-back/catch-up and instant speed with burst; big-trade bubbles by order/print/window in volume/delta/split modes with execution and visual filters, trailing auto threshold, styling and hover; separate absorption and stop-run controls. Rules [TAPE](docs/TAPE.md) · [report](docs/handoff/2026-10-21-tape-step6a.md).
 - **Journal step 9a (`feat/journal-step9a`, offline-verified only):** F16.01/F16.02/F16.03/F16.05 — import presets with preview/mapping, fill identity and corrections, original provenance, tags/notes/screenshots/replay links, FIFO/average ledger, unrealized, exposure, drawdown, user FX table, export and confirmed deletion; rules in [JOURNAL](docs/JOURNAL.md). [Report](docs/handoff/2026-10-21-journal-step9a.md).
 
 **STATUS: PARTIAL — current desk implemented with bounded offline evidence; the full agreed scope is incomplete.** Start with `TradeDesk.cmd` ([RUNBOOK](RUNBOOK.md#oct10-launch-stop)). Scope: [PROJECT](PROJECT.md#oct10-scope); defaults: [DECISIONS](DECISIONS.md#oct10-shared-host-decision); protocol/methods: [LIVE_PROTOCOL](docs/LIVE_PROTOCOL.md).

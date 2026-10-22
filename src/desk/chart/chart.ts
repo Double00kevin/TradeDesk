@@ -13,7 +13,8 @@ import { segmentStart, exchangeClock, tradingDate, rthWindow } from '../../core/
 import { historyEndS } from './history';
 import { vwapConfig, anchorToUs, anchorText, vwapCoverage } from '../../core/vwap.mjs';
 import { theme, rgba, rangeColor, heatLut, onTheme } from '../theme';
-import { barQuality, vwap, ema, sma, cvd, profile, finishProfile, bigTrades, barStats, sessionStats, STAT_DEFS, higherTimeframe, sessionBucket, unfinished, imbalanceZones, unfinishedLevels, type Profile, type BigTrade, type Stat, type SessionStat } from '../studies';
+import { bigTradeBubbles, bubbleRadius, readBubbleSettings, signalShown } from '../../core/tapeflow.mjs';
+import { barQuality, vwap, ema, sma, cvd, profile, finishProfile, barStats, sessionStats, STAT_DEFS, higherTimeframe, sessionBucket, unfinished, imbalanceZones, unfinishedLevels, type Profile, type Stat, type SessionStat } from '../studies';
 import { footprintCells, footprintImbalances, footprintPoc, dominantSide, cellNumber, formatCount, histogramSpans, filterText, readFootprintSettings, type FootprintCells } from '../footprint';
 import { resetSegmentStart, resetText, readReset } from '../resets';
 import { tpoLoadedFrom, tpoLevels, type TpoLevels, tpoIb, tpoNakedPocs, lastObservationUs, type TpoIb, type TpoNaked, tpoScopeProfile, tpoKeyInfo, TPO_KEY_BASE, tpoDigest, tpoValueArea, readTpoSettings, tpoSplit, tpoSplitWindow, tpoSplitDigest, type TpoResult, type TpoValueArea, type TpoSplitColumn, type TpoWindow, type TpoScoped, type TpoUnit, type TpoNote } from '../tpo';
@@ -71,7 +72,7 @@ export class Chart {
   tool: DrawingType | null = null; private draft: Drawing | null = null; selected: string | null = null;
   private undo: Drawing[][] = []; private redo: Drawing[][] = [];
   private lut = heatLut(theme()); private offTheme: () => void;
-  private cache: { bubbles?: { from: number; to: number; list: BigTrade[] }; sessionProfile?: Profile; sessionProfileVersion?: number; studies?: any; sessionStats?: SessionStat[]; resetProfile?: Profile; tpo?: { key: string; scoped: TpoScoped | null; naked?: { key: string; value: { levels: TpoNaked[]; notes: TpoNote[] } } } } = {};
+  private cache: { bubbles?: { fromUs: number; to: number; key: string; tape: any; result: { bubbles: any[]; status: any } }; sessionProfile?: Profile; sessionProfileVersion?: number; studies?: any; sessionStats?: SessionStat[]; resetProfile?: Profile; tpo?: { key: string; scoped: TpoScoped | null; naked?: { key: string; value: { levels: TpoNaked[]; notes: TpoNote[] } } } } = {};
   /** Per-bar TPO contributions (unchanged bars are not recomputed each frame). */
   private tpoMemo = new WeakMap<Bar, any>();
   /** Where the TPO column's parts were last drawn (split columns and combined profile): used by the hover. */
@@ -684,33 +685,72 @@ export class Chart {
   }
   private heatCanvas: HTMLCanvasElement | null = null;
   private visibleSpanUs() { return this.timeForX(this.layout.plot.w) - this.timeForX(0); }
+  /**
+   * Big-trade bubbles (docs/TAPE.md#bubbles; core/tapeflow.mjs bigTradeBubbles): grouping, mode, execution-size filter,
+   * manual or trailing-auto threshold, visual-size filter and marker style. Radii are relative to each bubble's own
+   * threshold, so zooming or scrolling never changes a bubble's size or the set of bubbles. Provisional (still growing)
+   * groups are drawn dashed. Drawn positions are kept for the hover (bubbleHover).
+   */
   private drawBubbles(a: number, b: number) {
     const s = this.store!, ctx = this.ctx, t = theme(); if (a > b) return;
-    const from = this.bars[a].first >= 0 ? this.bars[a].first : s.tape.lowerBound(this.bars[a].start), to = s.tape.length;
+    const set = readBubbleSettings(this.config.bubbles), fromUs = Math.floor(this.bars[a].start / 60e6) * 60e6, to = s.tape.length, key = JSON.stringify(set) + ':' + s.resets;
     let cached = this.cache.bubbles;
-    if (!cached || cached.from !== from || cached.to !== to) cached = this.cache.bubbles = { from, to, list: bigTrades(s.tape, from, to, this.config.bubbles.threshold) };
-    const list = cached.list; if (!list.length) return;
-    const minSize = Math.min(...list.map(o => o.size));
+    if (!cached || cached.fromUs !== fromUs || cached.to !== to || cached.key !== key || cached.tape !== s.tape)
+      cached = this.cache.bubbles = { fromUs, to, key, tape: s.tape, result: bigTradeBubbles(s.tape, fromUs, set, { sessionOf: (ms: number) => this.sessionOf(ms * 1000) }) };
+    this.bubblesDrawn = [];
+    const list = cached.result.bubbles; if (!list.length) return;
     ctx.font = FONT_SMALL; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const colorOf = (dir: number) => dir > 0 ? t.bubbleBuy : dir < 0 ? t.bubbleSell : t.bubbleUnknown; // no aggressor reported: neutral, never a side
     for (const o of list) {
-      const x = this.xForTime(o.time), y = this.y(o.tick); if (x < -20 || x > this.layout.plot.w + 20) continue;
-      const r = Math.max(3, Math.min(40, 4 * Math.sqrt(o.size / minSize) * this.config.bubbles.scale));
-      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
-      const color = o.side > 0 ? t.bubbleBuy : o.side < 0 ? t.bubbleSell : t.bubbleUnknown; // no aggressor reported: neutral, never a side
-      ctx.fillStyle = rgba(color, 0.35); ctx.fill();
-      ctx.lineWidth = 1.5; ctx.strokeStyle = color; ctx.stroke();
-      if (this.config.bubbles.showText && r >= 9) { ctx.fillStyle = t.text; ctx.fillText(formatVolume(o.size), x, y); }
+      const x = this.xForTime(o.place), y = this.y(o.tick); if (x < -20 || x > this.layout.plot.w + 20) continue;
+      const r = bubbleRadius(o.q, o.threshold, set);
+      ctx.lineWidth = set.outline; if (o.provisional) ctx.setLineDash([3, 2]);
+      if (set.mode === 'split' && o.volume > 0) {
+        // Bid/ask split: buy, sell and no-side shares of the circle by contracts (never a side for unknown).
+        let start = -Math.PI / 2;
+        for (const [v, c] of [[o.buy, t.bubbleBuy], [o.sell, t.bubbleSell], [o.unknown, t.bubbleUnknown]] as [number, string][]) {
+          if (!v) continue; const end = start + 2 * Math.PI * v / o.volume;
+          ctx.beginPath(); ctx.moveTo(x, y); ctx.arc(x, y, r, start, end); ctx.closePath(); ctx.fillStyle = rgba(c, set.opacity); ctx.fill(); start = end;
+        }
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.strokeStyle = t.text; if (set.outline > 0) ctx.stroke();
+      } else {
+        const color = colorOf(o.dir);
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fillStyle = rgba(color, o.provisional ? set.opacity / 2 : set.opacity); ctx.fill();
+        ctx.strokeStyle = color; if (set.outline > 0) ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      if (set.showText && r >= 9) { ctx.fillStyle = t.text; ctx.fillText((set.mode === 'delta' ? (o.dir < 0 ? '−' : '+') : '') + formatVolume(o.q), x, y); }
+      this.bubblesDrawn.push({ x, y, r, b: o });
     }
     ctx.textAlign = 'left';
+    this.canvas.dataset.bubbles = String(this.bubblesDrawn.length); // inspection hook (browser checks)
   }
-  /** Order-flow signal markers: iceberg ◆, sweep ↕ (stop run bold), absorption □ (dashed once broken). */
+  private bubblesDrawn: { x: number; y: number; r: number; b: any }[] = [];
+  /** Hover text of the big-trade bubble under the pointer (docs/TAPE.md#bubbles), or ''. */
+  private bubbleHover(x: number, y: number) {
+    if (!this.config.bubbles.enabled) return '';
+    let best: { x: number; y: number; r: number; b: any } | null = null, bestD = Infinity;
+    for (const d of this.bubblesDrawn) { const dd = Math.hypot(x - d.x, y - d.y); if (dd <= Math.max(4, d.r) && dd < bestD) { best = d; bestD = dd; } }
+    if (!best) return '';
+    const o = best.b, inst = this.store!.inst, set = readBubbleSettings(this.config.bubbles), f = (v: number) => formatVolume(v);
+    const what = set.group === 'raw' ? 'print' : set.group === 'order' ? (o.prints > 1 ? 'aggressive order (same time and side; no order ids in the browser)' : 'aggressive order') : set.windowMs + ' ms window';
+    const price = o.lo === o.hi ? formatTick(inst, o.lo) : formatTick(inst, o.lo) + '–' + formatTick(inst, o.hi) + ' (avg ' + formatTick(inst, o.tick) + ')';
+    const basis = o.basis === 'manual' ? 'manual ≥ ' + f(o.threshold) : 'auto ' + o.basis.pct + 'th pct of ' + o.basis.n + ' groups, trailing ' + o.basis.minutes + ' min (same session) = ' + f(o.threshold);
+    const flags = [o.late ? o.late + ' late' : '', o.corrected ? o.corrected + ' corrected' : '', o.uncertain ? o.uncertain + ' uncertain' : '', (o.flags & 1) ? 'back-filled' : ''].filter(Boolean);
+    return `<b>Big trade</b> · ${what}${o.provisional ? ' · provisional (may still grow)' : ''}<br>${this.timeLabel(o.time, 1)}.${String(Math.floor(o.time / 1000) % 1000).padStart(3, '0')} · ${price}`
+      + `<br>${set.mode === 'delta' ? 'Δ ' + (o.dir < 0 ? '−' : '+') + f(o.q) + ' · ' : ''}${f(o.volume)} contracts · buy ${f(o.buy)} · sell ${f(o.sell)}${o.unknown ? ' · no side ' + f(o.unknown) : ''} · ${o.prints} print(s)`
+      + `<br>threshold: ${basis}${set.execMin || set.execMax ? '<br>execution filter ' + (set.execMin || 0) + '–' + (set.execMax || '∞') + ' per print' : ''}${flags.length ? '<br>' + flags.join(' · ') : ''}`;
+  }
+  /** Order-flow signal markers: iceberg ◆, sweep ↕, inferred stop run (bold, its own controls), absorption □ (broken: faded / dashed / hidden per the E17 controls). */
   private drawSignals() {
     const s = this.store!, ctx = this.ctx, t = theme(), cfg = this.config.signals, L = this.layout; if (!s.signals.size || !this.bars.length) return;
     const t0 = this.timeForX(-20), t1 = this.timeForX(L.plot.w + 20);
     ctx.font = FONT_SMALL; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
     for (const sig of s.signals.values()) {
-      if (sig.time < t0 || sig.time > t1 || sig.size < cfg.minSize || !(cfg as any)[sig.kind]) continue;
+      if (sig.time < t0 || sig.time > t1) continue;
+      const shown = signalShown(sig, cfg, cfg.filters); if (!shown) continue;
       const x = this.xForTime(sig.time), y = this.y(sig.tick);
+      if (shown.faded) ctx.globalAlpha = 0.4;
       if (sig.kind === 'iceberg') {
         const r = Math.max(4, Math.min(11, 3 + Math.sqrt(sig.size) * 0.6));
         ctx.beginPath(); ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y); ctx.closePath();
@@ -721,13 +761,15 @@ export class Chart {
         ctx.strokeStyle = t.signalSweep; ctx.fillStyle = t.signalSweep; ctx.lineWidth = sig.detail.stopRun ? 3 : 1.5;
         ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y1); ctx.stroke();
         ctx.beginPath(); ctx.moveTo(x, y1 + dir * 6); ctx.lineTo(x - 4, y1 - dir * 1); ctx.lineTo(x + 4, y1 - dir * 1); ctx.closePath(); ctx.fill();
-        if (sig.detail.stopRun || this.view.tickPx >= 6) ctx.fillText((sig.detail.stopRun ? 'STOP RUN ' : '') + formatVolume(sig.size), x + 6, y1);
+        // "STOP RUN?" — inferred (sweep through the session high / low); the source sends no stop flags.
+        if (sig.detail.stopRun || this.view.tickPx >= 6) ctx.fillText((sig.detail.stopRun ? 'STOP RUN? ' : '') + formatVolume(sig.size), x + 6, y1);
       } else {
         const r = Math.max(4, Math.min(10, this.view.tickPx / 2 + 2));
         ctx.strokeStyle = t.signalAbsorption; ctx.lineWidth = 1.5; if (sig.detail.broken) ctx.setLineDash([2, 2]);
         ctx.strokeRect(x - r, y - r, 2 * r, 2 * r); ctx.setLineDash([]);
         if (this.view.tickPx >= 6) { ctx.fillStyle = t.signalAbsorption; ctx.fillText('ABS ' + formatVolume(sig.size), x + r + 3, y); }
       }
+      ctx.globalAlpha = 1;
     }
   }
   /** Markers from analysis panels (backtest hits, journal executions). */
@@ -2205,6 +2247,9 @@ export class Chart {
         return;
       }
     }
+    // Big-trade bubble under the pointer (docs/TAPE.md#bubbles).
+    const bh = x < L.plot.w && y < L.plot.h ? this.bubbleHover(x, y) : '';
+    if (bh) { this.tooltip.innerHTML = bh; this.tooltip.dataset.bubble = '1'; this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.min(x + 14, L.width - 260) + 'px'; this.tooltip.style.top = Math.max(0, y - 80) + 'px'; return; }
     // Statistics grid cell: value, definition and data flags.
     const i = this.indexAt(x);
     if (L.stats && x < L.plot.w && y >= L.stats.y && y < L.stats.y + L.stats.h && i >= 0 && i < this.bars.length) {
