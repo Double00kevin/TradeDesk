@@ -132,3 +132,54 @@ export function correctionText(c: { support: string; total: number; byStatus: Re
   const parts = Object.entries(c.byStatus).map(([k, n]) => n + ' ' + k);
   return c.support + (c.total ? ' · ' + c.total + ' received: ' + parts.join(', ') + (c.pending ? ' · ' + c.pending + ' waiting for their trade' : '') : ' · none received');
 }
+
+// ---- Read-only diagnostics (docs/WORKSPACE.md#diagnostics) -------------------------------------------------------------------
+// What the desk knows about itself, in one place, without changing anything: sources and their state, the workspace file
+// (version, migration notes), every panel (type, window, drawing / hidden / stalled, rebuilds, failures, placeholder), runtime
+// tools, pop-out placement and size checks, replay rebinds. Refreshed with the 1 Hz status. "Copy report" copies the same
+// facts as JSON (nothing is sent anywhere). The report comes from the workspace (ctx.diagnostics, set by main.ts).
+export type DiagRow = { section: string; label: string; value: string; level: 'ok' | 'warn' | 'bad' | 'info' };
+export function diagnosticsRows(r: any): DiagRow[] {
+  const rows: DiagRow[] = [], add = (section: string, label: string, value: string, level: DiagRow['level'] = 'info') => rows.push({ section, label, value, level });
+  if (!r) { add('Desk', 'Report', 'not available (the workspace has not started)', 'warn'); return rows; }
+  add('Desk', 'Server link', r.connection === 'open' ? 'connected' : r.connection || 'unknown', r.connection === 'open' ? 'ok' : 'bad');
+  for (const [name, s] of Object.entries<any>(r.sources || {})) {
+    const st = String(s?.state || 'unknown'), lvl = st === 'connected' ? 'ok' : ['connecting', 'reconnecting', 'degraded'].includes(st) ? 'warn' : st === 'stopped' ? 'info' : 'bad';
+    add('Sources', name, st + (s?.reason ? ' (' + s.reason + ')' : '') + (s?.detail ? ' — ' + s.detail : ''), lvl);
+  }
+  const f = r.workspace?.file || {};
+  add('Workspace', 'Name', String(r.workspace?.name ?? '—'));
+  add('Workspace', 'File version', String(f.version ?? '—') + (f.migratedFrom ? ' (upgraded from ' + (f.migratedFrom.version ?? 'unversioned') + ' at ' + f.migratedFrom.at + '; original kept)' : ''), f.migratedFrom ? 'info' : 'ok');
+  for (const n of f.notes || []) add('Workspace', 'Note', n, 'warn');
+  for (const p of r.panels || []) {
+    const lvl = p.placeholder ? 'bad' : p.health === 'stalled' ? 'bad' : p.failures ? 'warn' : p.health === 'hidden' ? 'info' : 'ok';
+    const what = p.placeholder ? 'placeholder: ' + p.placeholder : p.lostCanvases ? p.lostCanvases + ' canvas(es) lost by the browser (blank)' : p.health === 'stalled' ? 'shown but not drawing for ' + Math.round((p.lastRunAgoMs || 0) / 100) / 10 + ' s' : p.health === 'hidden' ? 'hidden (no drawing; data kept current)' : p.health === 'static' ? 'shown' : 'drawing';
+    add('Panels', p.title || p.kind, p.kind + ' · ' + p.window + ' · ' + what + (p.rebuilds ? ' · rebuilt ' + p.rebuilds + '×' : '') + (p.failures ? ' · failed ' + p.failures + '×' : '') + (p.source ? ' · ' + p.source : '') + ' · id ' + p.id, lvl);
+    if (p.tool) add('Tools', p.tool.tool || '(none chosen)', p.tool.state + (p.tool.detail ? ' — ' + p.tool.detail : '') + ' · started ' + p.tool.starts + '× · failed ' + p.tool.failures + '×', p.tool.state === 'running' ? 'ok' : p.tool.state === 'loading' || p.tool.state === 'none' ? 'info' : 'bad');
+  }
+  for (const i of r.popouts?.positions || []) add('Pop-outs', 'Position ' + i.panels.join(', '), i.state + (i.reason ? ' (' + i.reason + ')' : ''), i.state === 'confirmed' ? 'ok' : i.state === 'pending' ? 'info' : 'warn');
+  for (const s of r.popouts?.sizes || []) add('Pop-outs', 'Size ' + s.panels.join(', '), s.width + '×' + s.height + ' ' + s.state + (s.result ? ' (opened at ' + s.result.before.width + '×' + s.result.before.height + (s.result.resized ? ', corrected to ' + s.result.after.width + '×' + s.result.after.height : '') + ')' : ''), s.state === 'confirmed' ? 'ok' : s.state === 'pending' ? 'info' : 'warn');
+  for (const b of (r.rebinds || []).slice(-5)) add('Replay', 'Rebound ' + b.panel, b.from + ' → ' + b.to + ' at ' + b.utc);
+  return rows;
+}
+export function createDiagnosticsPanel(ctx: DeskContext, _state: any, doc: Document, title: (t: string) => void): Panel {
+  title('Diagnostics');
+  const body = h('div', { class: 'diag-body', doc });
+  const copy = h('button', { class: 'btn small outline diag-copy', doc, onclick: () => {
+    const text = JSON.stringify((ctx as any).diagnostics?.() ?? null, null, 2), nav: any = (doc.defaultView || window).navigator;
+    Promise.resolve(nav?.clipboard?.writeText?.(text)).then(() => toast('Diagnostics report copied (JSON).', 'info', doc), () => toast('The browser did not allow copying here.', 'warn', doc));
+  } }, 'Copy report');
+  const root = h('div', { class: 'panel diagnostics-panel', doc }, h('div', { class: 'panel-toolbar', doc }, h('span', { doc }, 'Diagnostics (read-only)'), h('span', { class: 'tb-spacer', doc }), copy), body);
+  const render = () => {
+    let report: any = null; try { report = (ctx as any).diagnostics?.() ?? null; } catch (e) { report = null; body.dataset.error = (e as Error).message; }
+    const rows = diagnosticsRows(report); let section = '';
+    body.replaceChildren(...rows.flatMap(r => {
+      const out: HTMLElement[] = [];
+      if (r.section !== section) { section = r.section; out.push(h('div', { class: 'replay-section-head diag-section', doc }, section)); }
+      out.push(h('div', { class: 'diag-row ' + r.level, doc, 'data-level': r.level }, h('span', { class: 'diag-label', doc }, r.label + ': '), h('span', { class: r.level === 'bad' || r.level === 'warn' ? 'warn' : 'dim', doc }, r.value)));
+      return out;
+    }));
+  };
+  const off = ctx.stores.onStatus(() => render());
+  return { element: root, kind: 'diagnostics', state: () => ({}), dispose: () => off() };
+}

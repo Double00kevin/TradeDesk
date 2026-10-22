@@ -22,6 +22,11 @@ import { createGammaPanel } from './panels/gamma-panel';
 import { createScannerPanel, createCorrelationPanel } from './panels/scanner-panels';
 import { createJournalPanel } from './panels/journal-panel';
 import { createCompositePanel } from './panels/composite-panel';
+import { createToolPanel } from './panels/tool-panel';
+import { createDiagnosticsPanel } from './panels/misc-panels';
+import { PanelHost, accessibleSource, STALL_MS } from './panel-host';
+import { setHidden } from './frame';
+import { readWorkspace, workspaceFile, keepOriginal, originals, LOCAL_KEY, LOCAL_KEY_V2, type WorkspaceFile } from './workspace-file';
 
 export const PANEL_KINDS: Record<string, { label: string; create: (ctx: DeskContext, state: any, doc: Document, title: (t: string) => void) => Panel }> = {
   chart: { label: 'Chart', create: createChartPanel },
@@ -40,8 +45,23 @@ export const PANEL_KINDS: Record<string, { label: string; create: (ctx: DeskCont
   journal: { label: 'Trade journal', create: createJournalPanel },
   composite: { label: 'Composite volume profile', create: createCompositePanel },
   inspector: { label: 'Inspector (bar details of a link group)', create: createInspectorPanel },
+  tool: { label: 'Runtime tool (installed tools)', create: createToolPanel },
+  diagnostics: { label: 'Diagnostics (read-only)', create: createDiagnosticsPanel },
 };
-const STORE_KEY = 'tradedesk.desk.workspace.v2';
+/** Automatic rebuilds of a panel found not drawing: at most this many per panel in REBUILD_WINDOW_MS (then reported only). */
+export const MAX_AUTO_REBUILDS = 3, REBUILD_WINDOW_MS = 10 * 60e3, HEALTH_EVERY_MS = 5000, RECHECK_MS = 500;
+/** Checks after a panel moves (a lost canvas is found at the first; a stopped loop needs STALL_MS to show). */
+export const MOVE_CHECKS_MS = [300, STALL_MS + 100, 2 * STALL_MS + RECHECK_MS];
+/**
+ * Keyboard panel cycling (docs/WORKSPACE.md#keyboard): the next (dir 1) or previous (dir −1) panel id after `active` in the
+ * workspace's order, wrapping; the first (or last) when nothing is active. Moving focus never changes any panel's data.
+ */
+export function cyclePanel(order: string[], active: string | null | undefined, dir: 1 | -1): string | null {
+  if (!order.length) return null;
+  const i = active ? order.indexOf(active) : -1;
+  if (i < 0) return dir > 0 ? order[0] : order[order.length - 1];
+  return order[(i + dir + order.length) % order.length];
+}
 
 export class Workspace {
   api!: DockviewApi;
@@ -55,43 +75,139 @@ export class Workspace {
       theme: themeDark,
       popoutUrl: '/desk-popout.html',
       createComponent: options => {
-        const element = h('div', { class: 'dv-panel-host' });
-        let panel: Panel | null = null;
+        const element = h('div', { class: 'dv-panel-host', tabindex: '-1' });
+        let host: PanelHost | null = null;
         return {
           element,
           init: (params: any) => {
             const id = params.api.id, kind = params.params?.kind || options.name;
             const state = this.states.get(id) || params.params?.state || {};
             this.states.set(id, state);
-            const factory = PANEL_KINDS[kind] || PANEL_KINDS.chart;
-            panel = factory.create(this.ctx, state, element.ownerDocument, title => params.api.setTitle(title));
-            element.append(panel.element); this.panels.set(id, panel);
+            // An unknown panel type is a placeholder that keeps its settings (never another panel type: that would replace them).
+            host = new PanelHost({ id, kind, element, doc: document, ctx: this.ctx, state, factory: PANEL_KINDS[kind]?.create, label: PANEL_KINDS[kind]?.label || kind,
+              setTitle: t => params.api.setTitle(t), onState: st => this.states.set(id, st),
+              onEvent: () => { if (host?.panel) this.panels.set(id, host.panel); else this.panels.delete(id); } });
+            this.hosts.set(id, host); host.mount();
+            if (host.panel) this.panels.set(id, host.panel);
+            // Hidden-panel policy (frame.ts): a background tab does no frame work; it draws the latest state when shown.
+            setHidden(element, params.api.isVisible === false);
+            params.api.onDidVisibilityChange?.((e: any) => setHidden(element, !e.isVisible));
           },
-          dispose: () => { const id = [...this.panels.entries()].find(([, p]) => p === panel)?.[0]; if (id) { this.panels.delete(id); } panel?.dispose(); },
+          dispose: () => { const id = [...this.hosts.entries()].find(([, x]) => x === host)?.[0]; if (id) { this.hosts.delete(id); this.panels.delete(id); } host?.dispose(); },
         };
       },
     });
     this.api.onDidLayoutChange(() => this.scheduleSave());
     // Pop-out windows get the content size they were opened for (popout-placement.ts fitSize); a size the user sets wins.
     const groupPanels = (g: any): string[] => (g?.panels || []).map((p: any) => p.id);
-    this.api.onDidAddPopoutGroup(e => { void this.placement.fitSize(groupPanels(e.group), e.window as any).then(r => { if (r?.resized) this.scheduleSave(); }); });
+    this.api.onDidAddPopoutGroup(e => {
+      void this.placement.fitSize(groupPanels(e.group), e.window as any).then(r => { if (r?.resized) this.scheduleSave(); });
+      try { (e.window as any)?.document?.addEventListener('keydown', (k: KeyboardEvent) => this.onKey(k)); } catch { /* window closing */ }
+    });
+    // A panel moved (popped out, returned, re-docked) is checked for drawing shortly after (the Oct 12 6C DOM returned blank).
+    this.api.onDidMovePanel?.((e: any) => { const id = e?.panel?.id; if (id) for (const ms of MOVE_CHECKS_MS) window.setTimeout(() => this.checkHealth([id], 'after moving it'), ms); });
     this.api.onDidPopoutGroupSizeChange(e => this.placement.sizeChanged(groupPanels(e.group), e.width, e.height));
     // A reopened replay replaces its earlier group name: panels still naming it follow (replay-rebind.ts). Runs on every status
     // (1 Hz), so a layout restored or loaded before, during or after the reopen is rebound once the replay is open.
     this.ctx.stores.onStatus(s => this.rebindReplays(s?.replays));
-    this.api.onDidRemovePanel(e => { this.states.delete(e.id); this.scheduleSave(); });
+    this.api.onDidRemovePanel(e => { this.states.delete(e.id); this.hosts.delete(e.id); this.scheduleSave(); });
     let restored = false;
-    try {
-      const saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
-      if (saved?.layout) { this.name = saved.name || 'Default'; for (const [id, s] of Object.entries(saved.states || {})) this.states.set(id, s); this.api.fromJSON(saved.layout); restored = true; this.placement.restore(saved.layout); }
-    } catch (e) { console.warn('Saved workspace unreadable; default layout used', e); }
+    const local = this.readLocal();
+    if (local) {
+      try { this.applyFile(local.file); restored = true; this.placement.restore(local.file.layout); }
+      catch (e) { console.warn('Saved workspace unreadable; default layout used (the saved copy is kept)', e); keepOriginal(localStorage, 'local-refused:' + Date.now(), local.raw); this.api.clear(); this.hosts.clear(); }
+    }
     if (!restored) this.defaultLayout(defaultMarket);
     this.rebindReplays(this.ctx.stores.status?.replays);
     window.addEventListener('beforeunload', () => this.save());
     setInterval(() => this.save(), 15000);
+    document.addEventListener('keydown', k => this.onKey(k));
+    setInterval(() => this.checkHealth(null, 'periodic check'), HEALTH_EVERY_MS);
+    this.ctx.stores.onStatus(() => this.updateIdentities());
+  }
+  /** The file the workspace was read from (version, migration notes) — diagnostics. */
+  file: { version: number; migratedFrom?: WorkspaceFile['migratedFrom']; notes: string[] } = { version: 3, notes: [] };
+  /** A named workspace read as an older version: its original, saved under "<name>.v2-original" before it is first overwritten. */
+  pendingOriginal: { name: string; raw: any } | null = null;
+  /** The local autosave: the v3 key; else the pre-v3 (v2) key, migrated (that key is never written, so it stays the original). */
+  private readLocal(): { file: WorkspaceFile; raw: any } | null {
+    for (const key of [LOCAL_KEY, LOCAL_KEY_V2]) {
+      let raw: any = null;
+      try { raw = JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { console.warn('Saved workspace ' + key + ' is not JSON; kept as it is', e); keepOriginal(localStorage, 'local-unreadable:' + key, localStorage.getItem(key)); continue; }
+      if (!raw) continue;
+      const r = readWorkspace(raw, Object.keys(PANEL_KINDS));
+      if (!r.ok) { console.warn('Saved workspace ' + key + ' not used: ' + r.reason); keepOriginal(localStorage, 'local-refused:' + key, raw); toast('The saved workspace was not opened: ' + r.reason + '. It is kept unchanged.', 'warn'); continue; }
+      if (r.migrated) keepOriginal(localStorage, 'local', raw);
+      this.file = { version: 3, migratedFrom: r.file.migratedFrom, notes: r.notes };
+      if (r.notes.length) console.info('[workspace] read', key, r.notes);
+      return { file: r.file, raw };
+    }
+    return null;
+  }
+  private applyFile(f: WorkspaceFile) {
+    this.name = f.name || 'Default';
+    for (const [id, st] of Object.entries(f.states)) this.states.set(id, st);
+    this.kinds = { ...f.kinds };
+    this.api.fromJSON(f.layout);
+  }
+  private kinds: Record<string, string> = {};
+  /** Keyboard (docs/WORKSPACE.md#keyboard): Ctrl+F6 / Ctrl+Shift+F6 move to the next / previous panel; focus only, no data change. */
+  onKey(k: KeyboardEvent) {
+    if (!(k.ctrlKey && k.key === 'F6')) return;
+    k.preventDefault?.();
+    const order = this.api.groups.flatMap((g: any) => g.panels.map((p: any) => p.id));
+    const next = cyclePanel(order, this.api.activePanel?.id, k.shiftKey ? -1 : 1); if (!next) return;
+    const panel = this.api.getPanel(next); panel?.api.setActive();
+    const el = this.hosts.get(next)?.element; try { (el as any)?.focus?.({ preventScroll: true }); } catch { /* window closing */ }
+  }
+  /** Panel hosts by panel id (the panel itself, its placeholder, health and identity). */
+  readonly hosts = new Map<string, PanelHost>();
+  private autoRebuilds = new Map<string, number[]>();
+  /**
+   * Find shown panels that are not drawing (panel-host.ts health) and rebuild them in place (same id, settings, link and
+   * position). A stall must hold at a second look RECHECK_MS later (a long task delays every loop at once, then they run).
+   * At most MAX_AUTO_REBUILDS per panel in REBUILD_WINDOW_MS; beyond that it is reported (diagnostics, console) only.
+   */
+  checkHealth(ids: string[] | null, why: string) {
+    for (const [id, host] of this.hosts) {
+      if (ids && !ids.includes(id)) continue;
+      const first = host.health(); if (first.status !== 'stalled') continue;
+      window.setTimeout(() => {
+        if (this.hosts.get(id) !== host) return;
+        const again = host.health(); if (again.status !== 'stalled' || (!again.lostCanvases && (again.lastRunAgoMs ?? 0) < (first.lastRunAgoMs ?? 0))) return;
+        const now = Date.now(), recent = (this.autoRebuilds.get(id) || []).filter(t => now - t < REBUILD_WINDOW_MS);
+        if (recent.length >= MAX_AUTO_REBUILDS) { console.warn('[workspace] panel still not drawing; automatic rebuilds used up', id); this.autoRebuilds.set(id, recent); return; }
+        recent.push(now); this.autoRebuilds.set(id, recent);
+        const what = again.lostCanvases ? again.lostCanvases + ' canvas(es) lost by the browser' : 'not drawing for ' + Math.round(again.lastRunAgoMs ?? 0) + ' ms';
+        console.warn('[workspace] panel ' + what + ' (' + why + '); rebuilt in place', id);
+        host.rebuild(what + ' (' + why + ')'); this.scheduleSave();
+      }, RECHECK_MS);
+    }
+  }
+  /** The accessible names' source part (F02): which instrument and source each market panel shows, and whether it is ready. */
+  updateIdentities() {
+    for (const host of this.hosts.values()) {
+      if (!host.panel) continue;
+      let id: string | null = null; try { id = host.panel.state()?.marketId ?? null; } catch { continue; }
+      if (id === undefined || (id === null && !['chart', 'dom', 'tape', 'mbo', 'stats', 'gamma', 'composite', 'tool'].includes(host.kind))) continue;
+      host.setSource(accessibleSource(id, id ? this.ctx.stores.stores.get(id) : null));
+    }
+  }
+  /** Read-only diagnostics report (Diagnostics panel; docs/WORKSPACE.md#diagnostics). */
+  diagnostics() {
+    const panels = [...this.hosts.values()].map(host => {
+      const h0 = host.health(), win = host.element.ownerDocument?.defaultView;
+      const tool = (host.panel as any)?.toolStatus?.() ?? null;
+      return { id: host.id, kind: host.kind, title: host.title, window: win && win !== window ? 'pop-out' : 'main', health: h0.status, lastRunAgoMs: h0.lastRunAgoMs, loops: h0.loops,
+        lostCanvases: h0.lostCanvases, rebuilds: host.rebuilds, failures: host.failures, placeholder: host.placeholder ? host.placeholder.message : null, source: host.element.getAttribute('aria-label') || '', events: host.events.slice(-5), tool };
+    });
+    return { at: new Date().toISOString(), connection: this.ctx.conn.state, sources: this.ctx.stores.status?.sources || {},
+      workspace: { name: this.name, file: this.file, originalsKept: originals(localStorage).map(o => ({ key: o.key, version: o.version, keptAt: o.keptAt })) },
+      panels, popouts: { positions: this.placement.intents.map(i => ({ panels: i.panels, state: i.state, reason: i.reason })), sizes: this.placement.sizes.map(x => ({ panels: x.panels, width: x.width, height: x.height, state: x.state, result: x.result })) },
+      rebinds: this.rebinds.slice(-10) };
   }
   defaultLayout(market: string) {
-    this.api.clear(); this.states.clear(); this.placement.reset();
+    this.api.clear(); this.states.clear(); this.placement.reset(); this.file = { version: 3, notes: [] }; this.pendingOriginal = null;
     const chart = this.add('chart', { marketId: market, link: 'green', preset: 'footprint' });
     const dom = this.add('dom', { marketId: market, link: 'green' }, { referencePanel: chart, direction: 'right' }, 430);
     const tape = this.add('tape', { marketId: market, link: 'green' }, { referencePanel: dom, direction: 'below' });
@@ -139,7 +255,7 @@ export class Workspace {
   }
   /** Restored pop-outs: where each was meant to be, whether it got there, and keeping that intent in saved layouts (see popout-placement.ts). */
   readonly placement = new PopoutPlacement({
-    windowOf: panels => { for (const id of panels) { const win = this.panels.get(id)?.element.ownerDocument.defaultView; if (win && win !== window && !win.closed) return win; } return null; },
+    windowOf: panels => { for (const id of panels) { const win = (this.hosts.get(id)?.element ?? this.panels.get(id)?.element)?.ownerDocument.defaultView; if (win && win !== window && !win.closed) return win; } return null; },
     permission: async ask => {
       if (ask && (window as any).getScreenDetails) await (window as any).getScreenDetails().catch(() => null); // asks once (needs the user's click)
       try { return (await navigator.permissions.query({ name: 'window-management' as PermissionName })).state; } catch { return 'unknown'; }
@@ -153,17 +269,29 @@ export class Workspace {
   });
   /** Window → Allow pop-outs on all monitors: ask for the permission (this click) and place the pop-outs again. */
   placePopouts(askPermission: boolean) { return this.placement.check(askPermission); }
+  /** The workspace file (version 3; workspace-file.ts). Placeholders save exactly the settings they were given. */
   serialize() {
-    const states: Record<string, any> = {};
-    for (const [id, p] of this.panels) states[id] = p.state();
-    return { version: 2, name: this.name, layout: this.placement.preserve(this.api.toJSON()), states };
+    const states: Record<string, any> = {}, kinds: Record<string, string> = {};
+    for (const [id, host] of this.hosts) { states[id] = host.state(); kinds[id] = host.kind; }
+    return workspaceFile(this.name, this.placement.preserve(this.api.toJSON()), states, kinds, this.file.migratedFrom);
   }
   scheduleSave() { clearTimeout(this.saveTimer); this.saveTimer = window.setTimeout(() => this.save(), 800); }
-  save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(this.serialize())); } catch (e) { console.warn('Workspace save failed', e); } }
-  load(data: any) {
-    this.api.clear(); this.states.clear();
-    for (const [id, s] of Object.entries(data.states || {})) this.states.set(id, s);
-    this.name = data.name || 'Workspace'; this.placement.reset(); this.api.fromJSON(data.layout); this.placement.restore(data.layout);
+  save() { try { localStorage.setItem(LOCAL_KEY, JSON.stringify(this.serialize())); } catch (e) { console.warn('Workspace save failed', e); } }
+  /**
+   * Open a named workspace (any version this desk reads). A file it cannot read is refused and the current workspace stays
+   * (returns the reason). An older file is upgraded in memory; its original is kept (this browser) and, before the name is
+   * first saved over, on the desk as "<name>.v2-original" (main.ts saveWorkspace).
+   */
+  load(data: any, name?: string): string | null {
+    const r = readWorkspace(data, Object.keys(PANEL_KINDS));
+    if (!r.ok) return r.reason;
+    this.api.clear(); this.states.clear(); this.hosts.clear(); this.placement.reset();
+    this.applyFile(r.file); if (name) this.name = name;
+    this.file = { version: 3, migratedFrom: r.file.migratedFrom, notes: r.notes };
+    this.pendingOriginal = r.migrated && name ? { name, raw: data } : null;
+    if (r.migrated && name) keepOriginal(localStorage, 'named:' + name, data);
+    this.placement.restore(r.file.layout);
     this.rebindReplays(this.ctx.stores.status?.replays); this.save();
+    return null;
   }
 }

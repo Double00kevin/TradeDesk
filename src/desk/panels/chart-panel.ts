@@ -881,6 +881,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   function openInspector(st: any) {
     if (!ctx.openPanel) { toast('Open an Inspector from the panel menu.', 'info', doc); return; }
     ctx.openPanel('inspector', st);
+    chart.syncNow(); // a chart in a background tab does not draw, so its bars may be unbuilt or behind the tape
     const newest = chart.inspect(chart.bars.length - 1);
     if (newest) ctx.setInspect(linkGroup === 'none' ? inspectChannel : linkGroup, newest);
   }

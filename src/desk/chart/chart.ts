@@ -83,6 +83,7 @@ export class Chart {
   crosshairTime: number | null = null;
   /** Time (µs) shown by another chart in the same link group; drawn as a vertical line when this chart is not hovered. */
   private linkedTime: number | null = null; private emittedTime: number | null = null; private emittedTick: number | null = null; private linkedTick: number | null = null; private inspectedIndex = -1;
+  syncNow() { return this.syncData(); } // bars up to date without drawing: an Inspector opened from a chart in a hidden tab (workspace step 10c)
   /** The inspection record of bar i (docs/CHART.md#inspection; ./inspect.ts). */
   inspect(i: number): BarInspection | null {
     const s = this.store, bar = this.bars[i]; if (!s || !bar) return null;
