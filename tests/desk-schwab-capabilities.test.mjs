@@ -309,9 +309,10 @@ function indexChain(symbol, spot) {
 }
 test('ES/NQ gamma: $SPX/$NDX index chains used when the capability check passes (no ETF ratio); otherwise stated and the ETF route used', async () => {
   assert.deepEqual(INDEX_FOR_FUTURE, { ES: '$SPX', MES: '$SPX', NQ: '$NDX', MNQ: '$NDX' });
-  let spxPrice = 5800;
+  let spxPrice = 5800, spxOiZero = false;
+  const zeroOi = ch => { for (const m of [ch.callExpDateMap, ch.putExpDateMap]) for (const e of Object.values(m)) for (const rows of Object.values(e)) for (const c of rows) c.openInterest = 0; return ch; };
   const f = await fakeSchwab({ routes: {
-    '/marketdata/v1/chains': u => { const s = u.searchParams.get('symbol'); return s === '$SPX' ? [200, indexChain('$SPX', spxPrice)] : s === '$NDX' ? [400, { errors: [{ status: '400', title: 'not entitled' }] }] : [404, {}]; },
+    '/marketdata/v1/chains': u => { const s = u.searchParams.get('symbol'); return s === '$SPX' ? [200, spxOiZero ? zeroOi(indexChain('$SPX', spxPrice)) : indexChain('$SPX', spxPrice)] : s === '$NDX' ? [400, { errors: [{ status: '400', title: 'not entitled' }] }] : [404, {}]; },
   } });
   // Quotes: $SPX near ES; $NDX near NQ (its chain then fails).
   const dir = mkdtempSync(join(tmpdir(), 'schwabix-'));
@@ -342,6 +343,12 @@ test('ES/NQ gamma: $SPX/$NDX index chains used when the capability check passes 
   svc.gex.indexCaps.clear(); svc.gex.chains.clear(); spxPrice = 3000;
   const far = await svc.gex.fromIndex(es.id, 'ESZ6', '$SPX');
   assert.match(far.reason, /\$SPX 3000 is not within 5 % of ESZ6 5830/);
+  // An index chain whose contracts carry no open interest (Schwab's $NDX chain on October 21: OI on 19 of 4,614) would give a
+  // zero GEX profile: the check fails, it is stated, and the ETF route answers.
+  svc.gex.indexCaps.clear(); svc.gex.chains.clear(); spxPrice = 5800; spxOiZero = true;
+  const noOi = await svc.gex.fromIndex(es.id, 'ESZ6', '$SPX');
+  assert.match(noOi.reason, /\$SPX chain has open interest on only 0 of \d+ selected contracts/); assert.equal(svc.gex.indexCaps.get('$SPX').state, 'failed');
+  spxOiZero = false;
   // settings.schwab.indexChains false: the ETF route only.
   svc.settings.schwab.indexChains = false; svc.gex.indexCaps.clear(); spxPrice = 5800;
   const etfOnly = await svc.gex.refresh(es.id, 'schwab'); assert.doesNotMatch(etfOnly.reason, /\$SPX/); assert.equal(svc.gex.indexCaps.size, 0);
