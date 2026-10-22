@@ -38,6 +38,29 @@ What start does: finds Node.js ≥ 22.13 (Program Files, PATH, or downloads a SH
 
 Bridge fails to build: `TradeDesk.cmd rebuild` and read the compiler output; the SDK must be `runtime\rithmic-plugin-probe\sdk\rapiplus.dll` (SHA-256 CE3E9A45…D770). Rithmic chip red with `credentials-missing`: `TradeDesk.cmd login`. `login-rejected`: the saved login differs from R|Trader Pro's — save it again. Rithmic chip "reconnecting — hub heartbeat lost — restarting": the hub's event loop was blocked for 20 s or more; the desk restarts the bridge by itself (5, 10, 30, 60 s back-off) — look in `runtime\desk\server.log` for the `event loop stalled` line just before it (what was running) and report it. "stopped — operator stop" is a Disconnect or a desk stop; any other stopped/error cause is named on the chip and in `server.log` with the exit code ([supervision rules](docs/LIVE_PROTOCOL.md#bridge-supervision)). Server will not start: `runtime\desk\server.err.log`; port busy → `TradeDesk.cmd stop` or set `TRADEDESK_PORT`. The pre-desk bridge binaries are kept in `runtime\rithmic-live\bin.before-desk`; archives listed in the historical sections below are untouched.
 
+<a id="final-acceptance"></a>
+### Final acceptance (wave 5 harness, October 22, 2026)
+
+Matrix and pass criteria: [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md); budgets: [DEFINITIONS](docs/DEFINITIONS.md#budgets); what each script does: [handoff](docs/handoff/2026-10-22-acceptance-harness.md). The scripts drive the **running** desk (http://127.0.0.1:8740) in their own fresh Chrome or Edge profile (`--channel msedge` for Edge) — never Kevin's profile, layout or browser storage — through a read-only hook that exists only with `?acceptance=1`. They open their own replays and panels, and at the end close those replays and remove any instrument they added to the watch list (each report's "Restore" section lists what was done). No order, login or provider action. Reports and screenshots: `runtime\acceptance\<date>\<script>-<time>\` (`report.md`, `report.json`, `screens\`). From `C:\Users\doubl\Projects\TradeDesk` in PowerShell, with the desk started by `TradeDesk.cmd` (its start runs `npm ci` once for the new dev dependency `playwright-core`; it downloads no browser):
+
+```powershell
+# 1. Correctness on the 2026-10-12 recording (replay at 11:58:00 CT; any time: --at "2026-10-12 10:30:00")
+node scripts\acceptance\run.mjs --channel chrome
+# 2. Live budgets on the 12 watched instruments, 6 charts, 3 child windows (during RTH; leave the windows uncovered)
+node scripts\acceptance\budgets.mjs --phase live --channel chrome --minutes 15
+# 3. Seek budgets on the recording, then the two reopen budgets across one desk restart
+node scripts\acceptance\budgets.mjs --phase seeks --channel chrome
+.\TradeDesk.cmd stop
+node scripts\acceptance\budgets.mjs --phase set-aside
+.\TradeDesk.cmd
+node scripts\acceptance\budgets.mjs --phase reopen --channel chrome
+# 4. Endurance: start before 08:30 CT; samples every minute for 6.5 h, then judges the budgets
+node scripts\acceptance\endurance.mjs --channel chrome --hours 6.5
+node scripts\acceptance\endurance.mjs summary runtime\acceptance\<date>\endurance-<time>\endurance.ndjson
+```
+
+`set-aside` runs only while the desk is stopped and moves just the checkpoint and keyframes the seeks phase made for its own cold-reopen replay into that run's folder. Hub metrics for any run: `Invoke-RestMethod http://127.0.0.1:8740/api/desk/metrics` (read-only). A report labelled `container` is a harness check, never acceptance.
+
 Procedures below this point are historical.
 
 <a id="rithmic-shared-host-restored"></a>

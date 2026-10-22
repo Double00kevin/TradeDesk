@@ -15,6 +15,7 @@ import { exchangeClock } from '../core/session.mjs';
 import { sourceStatusText, sourceChipText } from '../core/source-status.mjs';
 import { originals, originalName } from './workspace-file';
 import { marketStateOf, stateText, stateTitle, STATE_CLASS } from './market-state';
+import './acceptance-hook'; // read-only final-acceptance hook: does nothing unless the page is opened with ?acceptance=1 (docs/ACCEPTANCE.md)
 
 applyTheme(activeTheme());
 window.addEventListener('storage', e => { if (e.key?.startsWith('tradedesk.desk.theme')) applyTheme(activeTheme()); });

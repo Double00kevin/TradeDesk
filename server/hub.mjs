@@ -15,6 +15,7 @@ import {DeskService} from './desk/service.mjs';
 import {acceptUpgrade} from './desk/ws.mjs';
 import {stopDeskRecorded,validRequestId} from './desk/shutdown.mjs';
 import {access} from 'node:fs/promises';
+import {HubMetrics} from './desk/hub-metrics.mjs';
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // S00 acceptance confines every runtime read/write, including legacy layouts.
 const acceptance=process.env.TRADEDESK_OFFLINE_ACCEPTANCE_NAMESPACE;
@@ -63,6 +64,9 @@ if (deskEnabled) {
   await mkdir(deskDir, { recursive: true });
   await writeFile(join(deskRuntime, 'desk', 'control.token'), deskToken, { mode: 0o600 });
 }
+// Read-only acceptance metrics (GET /api/desk/metrics; docs/ACCEPTANCE.md): memory, post-GC heap, event-loop stalls ≥ 1 s,
+// bridge heartbeat exits, recorder failures. Observes only.
+const hubMetrics = new HubMetrics({ desk }).start();
 const fixtureDir = join(runtime, 'fixtures');
 const toolDir = join(runtime, 'tools');
 const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -199,6 +203,7 @@ const server = createServer(async (req, res) => {
       shutdownId ??= requestId || 'request-' + crypto.randomUUID();
       send(200, { stopping: true, requestId: shutdownId, pid: process.pid }); setTimeout(() => void stop(), 50); return;
     }
+    if (url.pathname === '/api/desk/metrics') { if (req.method !== 'GET') return send(405, { error: 'Read-only metrics' }); return send(200, hubMetrics.snapshot()); }
     if (url.pathname === '/api/health') return send(200, { desk: Boolean(desk), mode: 'offline', providers: [], providerAccess:'Hub has no credentials/SDK; optional owned recorder is reported separately at /api/rithmic/state', pid: process.pid, runtime: acceptance?'S00 isolated acceptance':'TradeDesk runtime', acceptance:Boolean(acceptance),workspaceOffline,fixturesAvailable:workspaceOffline, apiVersion: 1 });
     if (url.pathname === '/api/diagnostics') {
       if(req.method!=='GET')return send(405,{error:'Read-only diagnostics'});
@@ -260,7 +265,7 @@ await new Promise((yes,no)=>{server.once('error',no);server.listen(port, '127.0.
 // The desk's actual shutdown outcome is recorded for the launcher (runtime/desk/shutdown-result.json); a failed desk
 // stop is no longer swallowed: it is logged, recorded and gives exit code 1.
 async function stop() {
-  if(stopping)return;stopping=true;shutdownId??='signal-'+crypto.randomUUID();const id=shutdownId;
+  if(stopping)return;stopping=true;hubMetrics.stop();shutdownId??='signal-'+crypto.randomUUID();const id=shutdownId;
   let code=0;
   if(desk){const result=await stopDeskRecorded({desk,dir:deskDir,requestId:id});if(!result.ok){code=1;console.error('[desk] stopped with errors: '+result.errors.join('; '));}}
   server.close(() => process.exit(code)); setTimeout(()=>process.exit(code),20000).unref();

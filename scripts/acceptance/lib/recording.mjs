@@ -1,0 +1,153 @@
+// Independent reader of TradeDesk recordings (runtime/live-store) for final acceptance (docs/ACCEPTANCE.md).
+//
+// Written from the documented format (docs/LIVE_PROTOCOL.md "Bridge lines", "Recorder and replay", "Five different times")
+// and NOT from the desk's reader: it imports nothing from server/ or src/. It is the EXPECTED side of every automated
+// check: what the desk displays is compared with what this reader and ./expect.mjs derive from the raw files.
+//
+// Layout: <store>/<YYYY-MM-DD of receive time, UTC>/<source>/<KEY with ':' → '_'>/<HH>.ndjson.gz, then <HH>.p001.ndjson.gz …
+// Each line is one JSON array [receiveUs, TYPE, …fields of the bridge line]. Segments of one hour are read in part order;
+// a segment that does not decode to its end is read up to its last complete line and the rest is reported (never guessed).
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createGunzip } from 'node:zlib';
+import { Readable } from 'node:stream';
+
+const SEGMENT = /^(\d{2})(?:\.p(\d{3}))?\.ndjson\.gz$/;
+export const folderOf = key => String(key).replace(/[^A-Za-z0-9._-]/g, '_');
+
+/** Segment names of a folder in recorded order (hour, then part). */
+export function segmentOrder(names) {
+  return names.map(name => { const m = SEGMENT.exec(name); return m ? { name, hour: Number(m[1]), part: m[2] ? Number(m[2]) : 0 } : null; })
+    .filter(Boolean).sort((a, b) => a.hour - b.hour || a.part - b.part);
+}
+
+/**
+ * Decode one gzip segment (all members). Returns { lines, complete, error }: on a decode error the text decoded before it
+ * is kept up to its last newline; a partial last line is dropped and counted (`torn`).
+ */
+export async function decodeSegment(bytes) {
+  const chunks = []; let error = null;
+  await new Promise(resolve => {
+    const z = createGunzip();
+    z.on('data', c => chunks.push(c));
+    z.on('error', e => { error = e.message; resolve(); });
+    z.on('end', resolve);
+    Readable.from([bytes]).pipe(z);
+  });
+  let text = Buffer.concat(chunks).toString('utf8'), torn = 0;
+  if (text.length && !text.endsWith('\n')) { const cut = text.lastIndexOf('\n'); text = cut < 0 ? '' : text.slice(0, cut + 1); torn = 1; }
+  return { lines: text.split('\n').filter(Boolean), complete: !error && !torn, error, torn };
+}
+
+/** Days (UTC folders) a receive-time range touches, one either side for safety. */
+function daysFor(fromUs, toUs) {
+  const out = [], first = Math.floor(fromUs / 86400e6) - 1, last = Math.floor(toUs / 86400e6) + 1;
+  for (let d = first; d <= last; d++) out.push(new Date(d * 86400e3).toISOString().slice(0, 10));
+  return out;
+}
+
+/**
+ * Every record of one instrument with fromUs ≤ receiveUs ≤ toUs, in recorded order: [receiveUs, TYPE, …]; with `types`,
+ * only records of those types (others are counted, not parsed). `report` gets segment, line and damage counts.
+ */
+export async function readRecords(store, { source, key, fromUs, toUs, types = null }) {
+  const want = types ? new Set(types) : null, TYPE = /^\[\s*-?[\d.e+]+\s*,\s*"([A-Z]+)"/;
+  const report = { segments: 0, lines: 0, unparsable: 0, damaged: [], torn: 0 };
+  const out = [];
+  for (const day of daysFor(fromUs, toUs)) {
+    const dir = join(store, day, source, folderOf(key));
+    let names; try { names = await readdir(dir); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+    for (const seg of segmentOrder(names)) {
+      const hourStart = Date.parse(day + 'T' + String(seg.hour).padStart(2, '0') + ':00:00Z') * 1000;
+      if (hourStart > toUs || hourStart + 3600e6 <= fromUs) continue;
+      const d = await decodeSegment(await readFile(join(dir, seg.name)));
+      report.segments++; report.torn += d.torn;
+      if (!d.complete) report.damaged.push({ file: day + '/' + seg.name, error: d.error, torn: d.torn });
+      for (const line of d.lines) {
+        if (want) { const m = TYPE.exec(line); if (m && !want.has(m[1])) { report.lines++; continue; } } // a type not asked for: counted, not parsed
+        let r; try { r = JSON.parse(line); } catch { report.unparsable++; continue; }
+        if (!Array.isArray(r) || typeof r[0] !== 'number' || typeof r[1] !== 'string') { report.unparsable++; continue; }
+        report.lines++;
+        if (r[0] < fromUs || r[0] > toUs) continue;
+        out.push(r);
+      }
+    }
+  }
+  return { records: out, report };
+}
+
+/** Instruments recorded for a UTC day and source: ['CME:ESZ6', …] (folder names back to keys). */
+export async function recordedKeys(store, day, source) {
+  let names = []; try { names = await readdir(join(store, day, source)); } catch { return []; }
+  return names.map(n => n.replace('_', ':')).sort();
+}
+
+const SIDE = { B: 1, S: -1 };
+/**
+ * The trade tape a desk replay holds at clock `untilUs` (records with receiveUs ≤ untilUs), from the documented rules:
+ * - live prints: `T`/`TC` with cb ≠ I, a price and size > 0; bar time = source time (receive time when absent); a print
+ *   whose time is earlier than the tape's previous row is placed at that row's time (late print, own time kept);
+ * - history back-fill: rows (`T` cb H, field 13 = request id) of an HTO window, merged when its HTE/HTF arrives: per
+ *   (time, price, side) group up to the time of the first live print after the window opened, only the quantity the tape
+ *   does not hold is inserted — a group the tape does not hold is inserted whole; rows equal to unmatched tape prints are
+ *   dropped first; a remainder that is not exactly the missing quantity is ambiguous (nothing inserted, counted).
+ * Returns { rows: [{ t, srcT, price, size, side, cond, hist }], ambiguous, lastReceiveUs, corrections }.
+ */
+export function tapeFrom(records, untilUs = Infinity) {
+  const rows = [], windows = new Map(); let ambiguous = 0, corrections = 0, lastReceiveUs = null;
+  const firstLiveAfter = new Map(); // window id → time of the first live print received after its HTO
+  const merge = id => {
+    const w = windows.get(id); if (!w || w.done) return; w.done = true;
+    const limit = firstLiveAfter.has(id) ? firstLiveAfter.get(id) : Infinity;
+    const groups = new Map(), heldBy = new Map(), add = [];
+    for (const h of w.rows) { if (h.t > limit) continue; const g = h.t + '|' + h.price + '|' + h.side; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(h); }
+    for (const r of rows) { if (r.hist) continue; const g = r.srcT + '|' + r.price + '|' + r.side; if (groups.has(g)) { if (!heldBy.has(g)) heldBy.set(g, []); heldBy.get(g).push(r.size); } }
+    for (const [g, hist] of groups) {
+      const held = heldBy.get(g) || [];
+      const histQty = hist.reduce((a, r) => a + r.size, 0), heldQty = held.reduce((a, b) => a + b, 0);
+      if (!held.length) { add.push(...hist); continue; }
+      if (histQty <= heldQty) continue;
+      const unmatched = [...held], rest = [];
+      for (const h of hist) { const k = unmatched.indexOf(h.size); if (k >= 0) unmatched.splice(k, 1); else rest.push(h); }
+      const missing = histQty - heldQty, restQty = rest.reduce((a, r) => a + r.size, 0);
+      if (restQty === missing) add.push(...rest); else ambiguous++;
+    }
+    if (!add.length) return;
+    // One merge in time order: an inserted row goes after tape rows with the same or an earlier time (stable among itself).
+    const ins = add.map((h, k) => ({ h, k })).sort((a, b) => a.h.t - b.h.t || a.k - b.k).map(x => ({ ...x.h }));
+    const merged = []; let j = 0;
+    for (const r of rows) { while (j < ins.length && ins[j].t < r.t) merged.push(ins[j++]); merged.push(r); }
+    while (j < ins.length) merged.push(ins[j++]);
+    rows.length = 0; for (const r of merged) rows.push(r);
+  };
+  for (const r of records) {
+    if (r[0] > untilUs) break;
+    lastReceiveUs = r[0];
+    const type = r[1];
+    if (type === 'HTO') { windows.set(r[5], { rows: [], done: false }); continue; }
+    if (type === 'HTE') { merge(r[2]); continue; }
+    if (type === 'HTF') { merge(r[3]); continue; }
+    if (type === 'TX' || type === 'TR') { corrections++; continue; }
+    if (type !== 'T' && type !== 'TC') continue;
+    const cb = r[3], src = r[4], price = r[5], size = r[6];
+    if (cb === 'I' || price == null || !(size > 0)) continue;
+    const time = src > 0 ? src : r[11], side = SIDE[r[7]] || 0, cond = type === 'TC' || (r[10] || '') !== '';
+    if (cb === 'H') { const w = windows.get(r[14]); if (w && !w.done) w.rows.push({ t: time, srcT: time, price, size, side, cond, hist: true }); continue; }
+    for (const [id, w] of windows) if (!w.done && !firstLiveAfter.has(id)) firstLiveAfter.set(id, time);
+    const prev = rows.length ? rows[rows.length - 1].t : -Infinity;
+    rows.push({ t: Math.max(time, prev), srcT: time, price, size, side, cond, hist: false });
+  }
+  return { rows, ambiguous, lastReceiveUs, corrections };
+}
+
+/** Best bid/offer at the cutoff from BB lines (price null = side empty). */
+export function bboFrom(records, untilUs = Infinity) {
+  const bbo = { bid: null, bidSize: 0, ask: null, askSize: 0, time: null };
+  for (const r of records) {
+    if (r[0] > untilUs) break;
+    if (r[1] !== 'BB') continue;
+    if (r[3] === 'B') { bbo.bid = r[4]; bbo.bidSize = r[4] == null ? 0 : r[5]; } else { bbo.ask = r[4]; bbo.askSize = r[4] == null ? 0 : r[5]; }
+    bbo.time = r[8];
+  }
+  return bbo;
+}
