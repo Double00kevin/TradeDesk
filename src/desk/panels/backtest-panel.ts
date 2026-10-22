@@ -106,7 +106,7 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
     const replay = s.id.startsWith('replay-'), g: any = (ctx.stores as any).gex?.get(s.id);
     // MBO: ready now, or recorded in the heat columns for part of the session (availability split by time, DEFINITIONS R6).
     return { mbo: s.mboState === 'ready' || s.coarse?.some((c: any) => c.m) ? null : MBO_REASON, heat: s.coarse?.length ? null : LIQ_REASON,
-      options: replay ? OPT_REPLAY_REASON : g?.series?.rows?.length ? null : OPT_NONE_REASON, calendar: sessionCalendar() ? null : CAL_REASON };
+      options: g?.series?.rows?.length ? null : replay ? OPT_REPLAY_REASON : OPT_NONE_REASON, calendar: sessionCalendar() ? null : CAL_REASON };
   }
 
   // ---- run settings --------------------------------------------------------------------------------

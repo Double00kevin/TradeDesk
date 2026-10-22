@@ -10,7 +10,7 @@
 // server/desk/schwab.mjs SchwabHoursProvider, US equities) may override dates from today to today + 365 days; past dates
 // always use the table.
 
-import { plainSessionStart, plainDateOfStart, sessionFor, localToUtc, exchangeClock, setSessionCalendar, sessionCalendar } from './session.mjs';
+import { plainSessionStart, plainDateOfStart, sessionFor, localToUtc, exchangeClock, setSessionCalendar, sessionCalendar, resolveSession, sessionKey, SESSION_GROUPS } from './session.mjs';
 
 export const CALENDAR_FORMAT = 'tradedesk-exchange-calendar';
 const STATUSES = ['closed', 'merged', 'early-close', 'modified', 'open'];
@@ -59,7 +59,8 @@ export const coverageText = (cal, gid) => { const g = cal.groups[gid]; return g 
 /**
  * A loaded calendar. groupFor resolves an instrument (root first, then the exchange default); entry gives a covered date's
  * row (null = a normal weekday or not covered — see covered()). The session-hook methods (sessionStart / tradingDate /
- * rthWindow) use the exchange's default group, because session.mjs is keyed by exchange only.
+ * rthWindow) get a session key (session.mjs): a product with its own session group (grains, YM/MYM) uses that group's
+ * calendar group; any other key the exchange's default group, as before.
  */
 export class Calendar {
   constructor(table) {
@@ -74,6 +75,8 @@ export class Calendar {
   /** The group of an instrument: { id, basis } — by its root on its exchange, else the exchange's default; null = none. */
   /** @param {string} exchange @param {string|null} [root] @returns {{ id: string, basis: string }|null} */
   groupFor(exchange, root = null) {
+    if (exchange && exchange.includes(':')) { const k = resolveSession(exchange); exchange = k.exchange; root = root ?? k.root; }
+    if (root && !this.rootGroup.has(exchange + ':' + root)) { const k = resolveSession(exchange + ':' + root); if (k.group) root = k.root; } // a session-group contract (ZCZ6) → its root; others as before
     if (root && this.rootGroup.has(exchange + ':' + root)) return { id: this.rootGroup.get(exchange + ':' + root), basis: 'product' };
     const d = this.table.exchangeDefaults?.[exchange]; return d ? { id: d, basis: root ? 'exchange default (' + root + ' not listed in a group)' : 'exchange default' } : null;
   }
@@ -137,10 +140,16 @@ export class Calendar {
     const c = Math.min(close, wallMs(this.groups[gid].zone, date, e.close));
     return c <= open ? [c, c] : [open, c];
   }
-  // ---- session.mjs hook (exchange → default group) --------------------------------------------------------------------
-  sessionStart(exchange, ms, plain) { const g = this.table.exchangeDefaults?.[exchange]; return g ? this.startFor(g, exchange, ms, plain) : plain; }
-  tradingDate(exchange, start) { const g = this.table.exchangeDefaults?.[exchange]; return g ? this.dateFor(g, exchange, start) : plainDateOfStart(exchange, start); }
-  rthWindow(exchange, date, w) { const g = this.table.exchangeDefaults?.[exchange]; return g ? this.rthFor(g, date, w) : w; }
+  // ---- session.mjs hook (session key → its group's calendar group, else the exchange default) ---------------------------
+  /** The calendar group the session hook uses for a session key (null: none, the weekday table). */
+  hookGroup(key) {
+    const d = this.table.exchangeDefaults?.[key]; if (d) return d;
+    const k = resolveSession(key), g = k.group ? SESSION_GROUPS[k.group].calendarGroup : null;
+    return g && this.groups[g] ? g : this.table.exchangeDefaults?.[k.exchange] ?? null;
+  }
+  sessionStart(exchange, ms, plain) { const g = this.hookGroup(exchange); return g ? this.startFor(g, exchange, ms, plain) : plain; }
+  tradingDate(exchange, start) { const g = this.hookGroup(exchange); return g ? this.dateFor(g, exchange, start) : plainDateOfStart(exchange, start); }
+  rthWindow(exchange, date, w) { const g = this.hookGroup(exchange); return g ? this.rthFor(g, date, w) : w; }
 
   /**
    * The schedule of one trade date for an instrument: open (the session start), close (early close, or the normal close),
@@ -149,30 +158,34 @@ export class Calendar {
    */
   /** @returns {any} */
   daySchedule(exchange, root, date) {
-    const g = this.groupFor(exchange, root), s = sessionFor(exchange), gid = g?.id;
+    ({ exchange, root } = splitKey(exchange, root)); const sk = sessionKey(exchange, root);
+    const g = this.groupFor(exchange, root), s = sessionFor(sk), gid = g?.id;
     const cov = gid ? this.covered(gid, date) : 'none', e = gid ? this.entry(gid, date) : null, notes = [];
     if (!gid) notes.push('no exchange calendar for ' + exchange + ': the weekday session table only (holidays not known)');
     else if (cov === 'after') notes.push(date + ' is after the calendar end (' + this.groups[gid].ends + '): not covered — the weekday session table is used, holidays not known');
     else if (cov === 'before') notes.push(date + ' is before the calendar start (' + this.groups[gid].starts + '): not covered — the weekday session table is used');
     const weekday = new Date(Date.parse(date + 'T12:00:00Z')).getUTCDay();
     const base = { date, group: gid ?? null, groupBasis: g?.basis ?? null, covered: cov, entry: e, notes };
-    if (weekday === 0 || weekday === 6) return { ...base, status: 'weekend', open: null, close: null, halts: [], rth: null };
-    if (e?.status === 'closed') return { ...base, status: 'closed', open: null, close: null, halts: [], rth: null, name: e.name };
-    if (e?.status === 'merged') return { ...base, status: 'not a trade date', into: e.into, open: null, close: null, halts: [], rth: null, name: e.name };
+    if (weekday === 0 || weekday === 6) return { ...base, status: 'weekend', open: null, close: null, halts: [], breaks: [], rth: null };
+    if (e?.status === 'closed') return { ...base, status: 'closed', open: null, close: null, halts: [], breaks: [], rth: null, name: e.name };
+    if (e?.status === 'merged') return { ...base, status: 'not a trade date', into: e.into, open: null, close: null, halts: [], breaks: [], rth: null, name: e.name };
     // The weekday-table open of this date's own session (evening exchanges: the calendar day before), moved back by the rules.
     const evening = s.openHour >= 12, ownOpen = localToUtc(...shiftDate(date, evening ? -1 : 0).split('-').map(Number), s.openHour, s.openMinute, s.zone);
-    const open = gid ? this.startFor(gid, exchange, ownOpen, ownOpen) : ownOpen;
+    const open = gid ? this.startFor(gid, sk, ownOpen, ownOpen) : ownOpen;
     const zone = gid ? this.groups[gid].zone : s.zone, normalClose = gid ? this.groups[gid].normalClose : FALLBACK_CLOSE[exchange] ?? (evening ? '16:00' : null);
     if (!gid && normalClose) notes.push('daily close ' + normalClose + ' is TradeDesk\'s assumption for ' + exchange);
     let close = normalClose ? wallMs(zone, date, normalClose) : null;
     if (e?.status === 'early-close') close = wallMs(zone, date, e.postClose ?? e.close);
-    const halts = gid ? this.mergedIn(gid, exchange, open).map(m => ({ name: m.name, date: m.date, from: m.haltFrom ? wallMs(zone, m.date, m.haltFrom) : null, to: nextPlainOpenAfter(exchange, m.haltFrom ? wallMs(zone, m.date, m.haltFrom) : wallMs(zone, m.date, '12:00')), verified: m.verified && m.haltFrom != null, note: m.note })) : [];
+    const halts = gid ? this.mergedIn(gid, sk, open).map(m => ({ name: m.name, date: m.date, from: m.haltFrom ? wallMs(zone, m.date, m.haltFrom) : null, to: nextPlainOpenAfter(sk, m.haltFrom ? wallMs(zone, m.date, m.haltFrom) : wallMs(zone, m.date, '12:00')), verified: m.verified && m.haltFrom != null, note: m.note })) : [];
     const [y, mo, d] = date.split('-').map(Number), rth0 = [localToUtc(y, mo, d, s.rthOpen[0], s.rthOpen[1], s.zone), localToUtc(y, mo, d, s.rthClose[0], s.rthClose[1], s.zone)];
     const rth = gid ? this.rthFor(gid, date, rth0) : rth0;
     const status = e?.status === 'early-close' ? 'early close' : e?.status === 'modified' ? 'modified hours (times not confirmed)' : halts.length ? 'holiday halt inside' : 'normal';
+    // Daily breaks of a session group (grains 07:45–08:30 CT) on the trade date, before the close.
+    const breaks = (s.breaks || []).map(([[h1, m1], [h2, m2]]) => ({ from: localToUtc(y, mo, d, h1, m1, s.zone), to: localToUtc(y, mo, d, h2, m2, s.zone) })).filter(b => close == null || b.from < close);
+    if (s.basis && s !== sessionFor(exchange)) notes.push('session hours: ' + s.basis);
     if (e && !e.verified) notes.push((e.name || 'holiday') + ': ' + (e.note || 'not confirmed by a primary source'));
     for (const h of halts) if (!h.verified) notes.push(h.name + ' (' + h.date + '): ' + (h.note || 'halt time not confirmed'));
-    return { ...base, status, open, close, halts, rth, name: e?.name ?? (halts[0]?.name ?? null), earlyClose: e?.status === 'early-close' ? e.close : null };
+    return { ...base, status, open, close, halts, breaks, rth, name: e?.name ?? (halts[0]?.name ?? null), earlyClose: e?.status === 'early-close' ? e.close : null };
   }
 
   /**
@@ -183,18 +196,20 @@ export class Calendar {
    */
   /** @param {string} exchange @param {string|null} root @param {number} ms @param {{ mode: string, atMs: number }|null} [observed] */
   marketState(exchange, root, ms, observed = null) {
-    const g = this.groupFor(exchange, root), gid = g?.id, s = sessionFor(exchange);
-    const start = gid ? this.startFor(gid, exchange, ms) : plainSessionStart(exchange, ms);
-    const date = gid ? this.dateFor(gid, exchange, start) : plainDateOfStart(exchange, start);
+    ({ exchange, root } = splitKey(exchange, root)); const sk = sessionKey(exchange, root);
+    const g = this.groupFor(exchange, root), gid = g?.id;
+    const start = gid ? this.startFor(gid, sk, ms) : plainSessionStart(sk, ms);
+    const date = gid ? this.dateFor(gid, sk, start) : plainDateOfStart(sk, start);
     const day = this.daySchedule(exchange, root, date), notes = [...day.notes];
     let state = 'open', phase = null, reason = '', next = null;
     const preOpen = (gid ? this.groups[gid].preOpenMinutes : 0) * 60e3;
-    const nextOpen = () => nextRealOpen(this, gid, exchange, ms);
+    const nextOpen = () => nextRealOpen(this, gid, sk, ms);
     if (day.open == null || day.close == null) { state = 'unknown'; reason = day.close == null ? 'no daily close known for ' + exchange : 'no session'; }
     else if (ms >= day.close) { next = nextOpen(); state = next != null && ms >= next - preOpen ? 'pre-open' : 'closed'; reason = state === 'pre-open' ? 'pre-open before the ' + clockText(exchange, next) + ' open' : (day.earlyClose ? 'early close ' + day.earlyClose + (day.name ? ' (' + day.name + ')' : '') : 'after the session close') + (next != null ? '; next open ' + clockText(exchange, next) : ''); }
     else {
-      const h = day.halts.find(x => x.from != null && ms >= x.from && ms < x.to);
-      if (h) { next = h.to; state = ms >= h.to - preOpen ? 'pre-open' : 'closed'; reason = h.name + ' holiday halt, reopens ' + clockText(exchange, h.to) + ' for trade date ' + date; }
+      const h = day.halts.find(x => x.from != null && ms >= x.from && ms < x.to), br = day.breaks.find(x => ms >= x.from && ms < x.to);
+      if (br) { next = br.to; state = ms >= br.to - preOpen ? 'pre-open' : 'closed'; reason = 'daily break ' + clockText(exchange, br.from).slice(11) + '–' + clockText(exchange, br.to).slice(11) + (state === 'pre-open' ? '; pre-open before the ' : '; the day session opens ') + clockText(exchange, br.to); }
+      else if (h) { next = h.to; state = ms >= h.to - preOpen ? 'pre-open' : 'closed'; reason = h.name + ' holiday halt, reopens ' + clockText(exchange, h.to) + ' for trade date ' + date; }
       else {
         const unknownHalt = day.halts.find(x => x.from == null && sameDate(exchange, ms, x.date));
         if (unknownHalt) notes.push(unknownHalt.name + ': trading halts early today; the time is not confirmed — shown as open until the exchange says otherwise');
@@ -223,12 +238,15 @@ export class Calendar {
    * cross at 09:30) and, for US stocks, the closing cross at the regular close (13:00 on early-close days).
    */
   auctions(exchange, root, date) {
+    ({ exchange, root } = splitKey(exchange, root));
     const d = this.daySchedule(exchange, root, date); if (d.open == null) return [];
     if (exchange === 'US') return [{ kind: 'opening cross', ms: d.rth[0] }, { kind: 'closing cross', ms: d.rth[1] }];
-    return [{ kind: 'opening auction', ms: d.open }, ...d.halts.filter(h => h.to != null && h.from != null).map(h => ({ kind: 'reopening auction (' + h.name + ')', ms: h.to }))];
+    return [{ kind: 'opening auction', ms: d.open }, ...d.breaks.filter(b => d.close == null || b.to < d.close).map(b => ({ kind: 'day-session opening', ms: b.to })), ...d.halts.filter(h => h.to != null && h.from != null).map(h => ({ kind: 'reopening auction (' + h.name + ')', ms: h.to }))];
   }
 }
 
+/** (exchange, root) from a session key given as the exchange ('CBOT:ZC', null → 'CBOT', 'ZC'). */
+function splitKey(exchange, root) { if (exchange && exchange.includes(':')) { const k = resolveSession(exchange); return { exchange: k.exchange, root: root ?? k.root }; } return { exchange, root }; }
 /** Daily close for exchanges without a calendar group (TradeDesk's assumption, stated). */
 const FALLBACK_CLOSE = { EUREX: '22:00' };
 function exchangeClockZone(ms, zone) {

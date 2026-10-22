@@ -97,7 +97,8 @@ export function vwapCoverage(bars, tape, cfg, r, clock = us => new Date(us / 100
 /**
  * @param {any[]} bars  chart bars (live bars carry first/last tape indices; history bars only a footprint)
  * @param {any} tape
- * @param {{ mode: string, value?: number, anchorUs?: number | null, envelope?: 'sd' | 'percent', bands?: number[], sessionOf?: (startUs: number) => any }} cfg
+ * @param {{ mode: string, value?: number, anchorUs?: number | null, envelope?: 'sd' | 'percent', bands?: number[], sessionOf?: (startUs: number) => any, exchange?: string, skip?: { has: (i: number) => boolean } | null }} cfg
+ *   skip: tape rows left out (auction prints when excluded, src/core/auctions.mjs); null/absent = every counted print (default).
  * @param {Record<string, any>} [cache]  optional object kept by the caller between calls: completed bars are
  *   not recomputed while the tape object, the settings and the completed bars are the same (see resumable()).
  * @returns {{ mid: (number | null)[], sd: (number | null)[], upper: (number | null)[][], lower: (number | null)[][], segment: any[] }}
@@ -108,15 +109,16 @@ export function vwapConfig(bars, tape, cfg, cache) {
   if (cfg.mode === 'session' || cfg.mode === 'week' || cfg.mode === 'month') {
     // Weekly / monthly anchor: the session calculation over the week or month the bar's session belongs to.
     const of = cfg.mode === 'session' ? cfg.sessionOf || (() => 0) : calendarOf(cfg.mode, cfg.sessionOf || (() => 0), cfg.exchange);
-    const r = sessionVwap(bars, of, [1]);
+    const r = sessionVwap(bars, of, [1], tape, cfg.skip || null);
     mid = r.mid; segment = r.segment; sd = r.mid.map((m, i) => m == null ? null : r.upper[0][i] - m);
   } else {
     let step;
-    if (cfg.mode === 'anchored') step = anchoredStep(tape, cfg.anchorUs ?? null);
-    else if (cfg.mode === 'seconds' || cfg.mode === 'minutes') step = rollingStep(tape, 'time', (cfg.value ?? 0) * (cfg.mode === 'minutes' ? 60e6 : 1e6));
-    else if (cfg.mode === 'orders') step = rollingStep(tape, 'orders', Math.round(cfg.value ?? 0));
+    const skip = cfg.skip || null;
+    if (cfg.mode === 'anchored') step = anchoredStep(tape, cfg.anchorUs ?? null, skip);
+    else if (cfg.mode === 'seconds' || cfg.mode === 'minutes') step = rollingStep(tape, 'time', (cfg.value ?? 0) * (cfg.mode === 'minutes' ? 60e6 : 1e6), skip);
+    else if (cfg.mode === 'orders') step = rollingStep(tape, 'orders', Math.round(cfg.value ?? 0), skip);
     else throw Error('unknown VWAP mode ' + cfg.mode);
-    ({ mid, sd } = resumable(bars, tape, cfg.mode + '|' + cfg.value + '|' + cfg.anchorUs, step, cache));
+    ({ mid, sd } = resumable(bars, tape, cfg.mode + '|' + cfg.value + '|' + cfg.anchorUs + (skip ? '|skip' : ''), step, cache));
     segment = bars.map(() => 0);
   }
   const upper = bands.map(k => mid.map((m, i) => m == null ? null : env === 'percent' ? m * (1 + k / 100) : sd[i] == null ? null : m + k * sd[i]));
@@ -149,13 +151,14 @@ function resumable(bars, tape, key, step, cache) {
  * scanned like any other. A bar with no rows and no volume (an intermediate Renko brick) is empty.
  */
 const tapeLess = bar => bar.last < 0 && (bar.history || bar.volume > 0);
-const counted = (tape, i) => !(tape.flags[i] & FLAG.CANCELLED) && tape.size[i] > 0;
+const countedRow = (tape, i) => !(tape.flags[i] & FLAG.CANCELLED) && tape.size[i] > 0;
 // Sums are kept relative to a reference tick: ticks and sizes are integers, so the sums stay exact
 // integers (no drift when a rolling window drops prints) while they are below 2^53.
 const result = (pv, v, p2v, ref) => { const m = pv / v; return [ref + m, Math.sqrt(Math.max(0, p2v / v - m * m))]; };
-const firstCounted = tape => { for (let i = 0; i < tape.length; i++) if (counted(tape, i)) return i; return -1; };
+const firstCounted = tape => { for (let i = 0; i < tape.length; i++) if (countedRow(tape, i)) return i; return -1; };
 
-function anchoredStep(tape, A) {
+function anchoredStep(tape, A, skip = null) {
+  const counted = (tape, i) => countedRow(tape, i) && !(skip && skip.has(i));
   const f = firstCounted(tape), ref = f >= 0 ? tape.tick[f] : 0; let st = { pv: 0, v: 0, p2v: 0, unknown: false, next: 0 };
   return {
     save: () => ({ ...st }), restore: x => { st = { ...x }; },
@@ -178,7 +181,8 @@ function anchoredStep(tape, A) {
   };
 }
 
-function rollingStep(tape, kind, size) {
+function rollingStep(tape, kind, size, skip = null) {
+  const counted = (tape, i) => countedRow(tape, i) && !(skip && skip.has(i));
   // A window [lo, hi] of tape indices, moved forward as each bar's last trade is reached.
   const first = firstCounted(tape), ref = first >= 0 ? tape.tick[first] : 0;
   let orderStarts = []; // tape indices where an aggressive order starts (counted prints only); entries at ≥ st.n are stale

@@ -51,6 +51,21 @@ export function liveOptionKeys(chain, { strikes = 5, expirations = 1, now = Date
   return [...new Set(keys)];
 }
 const YEAR_MS = 365 * 86400e3;
+/** Samples kept per series (one New York day at ≤ 1 a minute fits). */
+const SERIES_MAX = 1500;
+/** Day series built from captures kept in memory (replay / past days; least recently used dropped). */
+const DAY_CACHE = 8;
+/** Capture-schedule check interval (docs/OPTIONS.md §9); chains are still fetched at most once a minute per symbol. */
+export const CAPTURE_TICK_MS = 15e3;
+/** Append one series sample of `chain` to state `s` ({ rows, volumes, lastT }) when it is newer than the last and ≥ minGapMs after it. */
+function appendSample(s, chain, minGapMs = 0) {
+  if (!(chain.capturedAt > s.lastT && chain.capturedAt - s.lastT >= minGapMs)) return false;
+  const all = selectChain(chain, { expiries: 'all', strikes: 'all' });
+  const { sample, volumes } = seriesSample(all.contracts, { t: chain.capturedAt, spot: chain.spot, prev: s.volumes });
+  s.rows.push(SERIES_FIELDS.map(f => sample[f])); s.volumes = volumes; s.lastT = chain.capturedAt;
+  if (s.rows.length > SERIES_MAX) s.rows.splice(0, s.rows.length - SERIES_MAX);
+  return true;
+}
 
 /** Assumed expiry time used only for the option model's time-to-expiry when the data gives a date without a time. */
 export const ASSUMED_EXPIRY_TIME = '15:00 America/Chicago';
@@ -230,6 +245,17 @@ export class GexService {
     this.indexCaps = new Map(); // index → { date, state: 'works' | 'failed', reason } (capability check, once per New York date)
     this.expiryLists = new Map(); // symbol → { date, list | null, error } (GET /expirationchain, once per New York date)
     this.live = new Map(); // underlying → near-ATM LEVELONE_OPTIONS subset { keys, recs, vol, flow, at, release }
+    this.clock = () => Date.now(); // tests replace it (fake clock)
+    this.kept = new Map(); // marketId → 'cme' | 'schwab-fop': futures-option board kept for the capture schedule after its view closed
+    this.seedPending = new Map(); // series key → seeding promise
+    this.dayCache = new Map(); // '<capture key>|<date>' → { date, rows, volumes, lastT } built from stored captures (≤ DAY_CACHE entries)
+    this.closed = false;
+  }
+  /** settings.schwab.chainSchedule: { enabled (default true), maxSymbols (0–10, default 6) } — docs/OPTIONS.md §9 capture schedule. */
+  scheduleSettings() {
+    const s = this.service.settings?.schwab?.chainSchedule || {};
+    const maxSymbols = clampInt(s.maxSymbols, 0, 10, 6);
+    return { enabled: s.enabled !== false && maxSymbols > 0, maxSymbols };
   }
   /** settings.schwab.optionStream: { enabled (default true), symbols (default SPY, QQQ), strikes per expiry (1–10, default 5), expirations (1–2, default 1) }. */
   optionStreamSettings() {
@@ -319,58 +345,143 @@ export class GexService {
   addSample(key, chain, minGapMs = 0) {
     const date = nyDateOf(chain.capturedAt);
     let s = this.series.get(key); if (!s || s.date !== date) this.series.set(key, s = { date, rows: [], volumes: null, lastT: 0 });
-    if (chain.capturedAt > s.lastT && chain.capturedAt - s.lastT >= minGapMs) {
-      const all = selectChain(chain, { expiries: 'all', strikes: 'all' });
-      const { sample, volumes } = seriesSample(all.contracts, { t: chain.capturedAt, spot: chain.spot, prev: s.volumes });
-      s.rows.push(SERIES_FIELDS.map(f => sample[f])); s.volumes = volumes; s.lastT = chain.capturedAt;
-      if (s.rows.length > 1500) s.rows.splice(0, s.rows.length - 1500);
-    }
+    appendSample(s, chain, minGapMs);
     return { date: s.date, fields: SERIES_FIELDS, rows: s.rows };
   }
-  /** Rebuild today's Schwab series from stored captures (once per symbol and day) so the panes have the session so far. */
-  async seedSeries(symbol, now) {
-    const key = 'schwab:' + symbol, date = nyDateOf(now), s = this.series.get(key);
-    if (!this.captures || (s && s.date === date) || this.seeding?.has(key)) return;
-    (this.seeding ||= new Set()).add(key);
-    try { for (const t of (await this.captures.times(symbol, date)).slice(-600)) { try { this.addSample(key, await this.captures.load(symbol, t)); } catch { /* unreadable capture: skipped */ } } }
-    finally { this.seeding.delete(key); }
+  /**
+   * Seed a series (key 'schwab:<SYMBOL>', 'cme|<market>' or 'fop|<market>') from all of the day's stored captures under
+   * `captureKey` (docs/OPTIONS.md §15), once per key and New York day; callers await it before adding live samples.
+   */
+  seedSeries(key, captureKey, now = this.clock()) {
+    const date = nyDateOf(now), s = this.series.get(key);
+    if (!this.captures || (s && s.date === date) || !SAFE.test(String(captureKey))) return Promise.resolve();
+    const running = this.seedPending.get(key); if (running) return running;
+    const p = (async () => {
+      const st = { date, rows: [], volumes: null, lastT: 0 };
+      for (const t of await this.captures.times(captureKey, date)) { if (t > now) break; try { appendSample(st, await this.captures.load(captureKey, t)); } catch { /* unreadable capture: skipped */ } }
+      const cur = this.series.get(key);
+      if (cur && cur.date === date) { // a sample arrived meanwhile: keep the seeded rows before it
+        const later = cur.rows.filter(r => r[0] > st.lastT); st.rows.push(...later); if (later.length) { st.volumes = cur.volumes; st.lastT = cur.lastT; }
+        if (st.rows.length > SERIES_MAX) st.rows.splice(0, st.rows.length - SERIES_MAX);
+      }
+      if (st.rows.length || !cur || cur.date !== date) this.series.set(key, st);
+    })().catch(() => {}).finally(() => this.seedPending.delete(key));
+    this.seedPending.set(key, p);
+    return p;
+  }
+  /**
+   * The option series a market's panes and rules read (live: the in-memory series of its current source, else the result's;
+   * a replay: its result's series, built from captures at or before the replay clock).
+   */
+  seriesOf(marketId) {
+    const r = this.results.get(marketId);
+    if (marketId.startsWith('replay')) return r?.series ?? null;
+    const key = r?.source === 'cme' ? 'cme|' + marketId : r?.source === 'schwab-fop' ? 'fop|' + marketId : 'schwab:' + (r?.source === 'schwab' && r.chainSymbol ? r.chainSymbol : this.underlyingOf(marketId).etf);
+    const s = this.series.get(key);
+    return s ? { date: s.date, fields: SERIES_FIELDS, rows: s.rows } : r?.series ?? null;
+  }
+  /**
+   * One New York day's series built from the stored captures under `key` up to `cap` (ms): only captures at or before `cap`
+   * are read; the build is incremental (captures already read are not read again) and the rows returned are those ≤ cap.
+   */
+  async daySeries(key, date, cap) {
+    const ck = key + '|' + date, cache = this.dayCache;
+    let e = cache.get(ck); if (e) cache.delete(ck); else e = { date, rows: [], volumes: null, lastT: 0 };
+    cache.set(ck, e); while (cache.size > DAY_CACHE) cache.delete(cache.keys().next().value); // least recently used goes
+    for (const t of await this.captures.times(key, date)) {
+      if (t > cap) break; if (t <= e.lastT) continue;
+      let chain; try { chain = await this.captures.load(key, t); } catch { e.lastT = t; continue; } // unreadable capture: skipped
+      appendSample(e, chain);
+    }
+    return e.rows.filter(r => r[0] <= cap);
+  }
+  /** Capture key whose series a market reads on `date` (≤ cap): the live source's; else index chain, ETF/stock, SFOP-, CME- with a capture that day. */
+  async seriesCaptureKey(marketId, date, cap) {
+    const { etf, root, futures } = this.underlyingOf(marketId), r = marketId.startsWith('replay') ? null : this.results.get(marketId);
+    if (r?.source === 'schwab') return r.chainSymbol || etf;
+    if (futures && (r?.source === 'cme' || r?.source === 'schwab-fop')) return fopCaptureKey(r.source, futures);
+    const list = [futures && INDEX_FOR_FUTURE[root], etf, futures && fopCaptureKey('schwab-fop', futures), futures && fopCaptureKey('cme', futures)].filter(k => k && SAFE.test(k));
+    for (const k of list) if ((await this.captures.times(k, date)).some(t => t <= cap)) return k;
+    return null;
+  }
+  /** A replayed market's option series: its replay day's captures at or before the replay clock (docs/OPTIONS.md §15). */
+  async replaySeries(marketId) {
+    if (!this.captures) return { series: null, note: 'no chain captures available' };
+    const cap = this.replayCap(marketId); if (cap == null) return { series: null, note: 'replay position unknown' };
+    const date = nyDateOf(cap), key = await this.seriesCaptureKey(marketId, date, cap);
+    if (!key) return { series: null, note: 'no option chain captured on ' + date + ' at or before the replay position' };
+    const rows = await this.daySeries(key, date, cap);
+    return { series: { date, fields: SERIES_FIELDS, rows, captureKey: key, until: cap }, note: 'option series from ' + key + ' captures up to the replay position (' + rows.length + ' samples)', stamp: 'replay:' + key + ':' + rows.length + ':' + (rows.at(-1)?.[0] ?? 0) };
+  }
+  /**
+   * Request gex-series: the series from stored captures in [from, until] (≤ 3 days; default the cap's New York day), capped at
+   * now and at a replay's clock; each New York day starts fresh (its first increment null). Past days for live and replayed markets.
+   */
+  async seriesFor(marketId, { from = null, until = null } = {}) {
+    const out = { id: marketId, from: null, until: null, series: null, keys: [], note: '' };
+    if (!this.captures) { out.note = 'no chain captures available'; return out; }
+    let cap = this.clock();
+    if (until != null && Number.isFinite(Number(until))) cap = Math.min(cap, Number(until));
+    if (marketId.startsWith('replay')) { const c = this.replayCap(marketId); if (c == null) { out.note = 'replay position unknown'; return out; } cap = Math.min(cap, c); }
+    const start = from != null && Number.isFinite(Number(from)) ? Number(from) : zonedTimeMs(nyDateOf(cap), 0, 0);
+    out.from = start; out.until = cap;
+    if (cap - start > 3 * 86400e3) { out.note = 'range limited to 3 days'; return out; }
+    const rows = [], dates = [];
+    if (start <= cap) for (let t = start; ; t += 86400e3) { const d = nyDateOf(Math.min(t, cap)); if (!dates.includes(d)) dates.push(d); if (t >= cap) break; }
+    for (const d of dates) {
+      const key = await this.seriesCaptureKey(marketId, d, cap); if (!key) continue;
+      out.keys.push(key); rows.push(...(await this.daySeries(key, d, cap)).filter(r => r[0] >= start));
+    }
+    out.series = { date: nyDateOf(cap), fields: SERIES_FIELDS, rows };
+    if (!rows.length) out.note = 'no option chain captured in this range (captures exist only from when TradeDesk fetched chains)';
+    return out;
   }
   get schwab() { return this.service.sources.get('schwab'); }
   schwabReady() { return this.service.sourceStatus.schwab?.state === 'connected'; }
-  /** Cached Schwab chain (refetched after chainMaxAge; one request per symbol at a time). */
-  async chain(symbol) {
+  /**
+   * Cached Schwab chain: at most one request per symbol per chainMaxAge (a failed request included: its error is answered
+   * until then); one request per symbol at a time. scheduled (the capture schedule): no live option subset, no expiration list.
+   */
+  async chain(symbol, { scheduled = false } = {}) {
     let c = this.chains.get(symbol);
     if (c?.pending) return c.pending;
-    if (c?.chain && Date.now() - c.at < this.chainMaxAge) { if (!this.live.has(symbol)) { try { this.liveOptions(symbol, c); } catch { /* the subset never blocks the chain */ } } return c; }
+    const now = this.clock();
+    if (c?.chain && now - c.at < this.chainMaxAge) { if (!scheduled && !this.live.has(symbol)) { try { this.liveOptions(symbol, c); } catch { /* the subset never blocks the chain */ } } return c; }
+    if (c?.error && now - c.errorAt < this.chainMaxAge) throw Error(c.error);
     const pending = (async () => {
-      const raw = await this.schwab.api.chain(symbol), received = Date.now();
+      const raw = await this.schwab.api.chain(symbol), received = this.clock();
+      if (this.closed) throw Error('desk stopping: chain not used');
       const chain = normaliseChain(raw, symbol, received), selected = selectNear(chain);
       const packed = packChain({ source: 'schwab', underlying: symbol, spot: chain.spot, last: chain.last, capturedAt: received, quoteTime: chain.quoteTime, delayed: chain.delayed, gammaFrom: 'provider (Schwab chain)', contracts: chainContracts(chain) });
       if (this.captures) { // F14.13: keep every fetched chain with its as-of time (docs/OPTIONS.md §9)
         try { await this.captures.save(packed); this.captureError = null; } catch (e) { this.captureError = 'chain capture not saved: ' + String(e.message || e); }
       }
       if (!selected.contracts.length) throw Error('no usable contracts in the ' + symbol + ' chain');
-      void this.expiryList(symbol, received);
-      await this.seedSeries(symbol, received).catch(() => {});
+      if (!scheduled) void this.expiryList(symbol, received);
+      await this.seedSeries('schwab:' + symbol, symbol, received);
       const extra = this.analyticsFor(packed, 'bs', this.rate, 'schwab:' + symbol, { minGapMs: 0 });
       const entry = { chain, selected, packed, extra, at: received }; this.chains.set(symbol, entry);
-      try { this.liveOptions(symbol, entry); } catch { /* the subset never blocks the chain */ }
+      if (!scheduled) { try { this.liveOptions(symbol, entry); } catch { /* the subset never blocks the chain */ } }
       return entry;
     })();
     this.chains.set(symbol, { ...(c || {}), pending });
-    try { return await pending; } catch (e) { this.chains.set(symbol, { ...(c || {}), pending: null, error: String(e.message || e) }); throw e; }
+    try { return await pending; } catch (e) { this.chains.set(symbol, { ...(c || {}), pending: null, error: String(e.message || e), errorAt: now }); throw e; }
     finally { const now = this.chains.get(symbol); if (now?.pending === pending) now.pending = null; }
   }
   unavailable(marketId, source, reason) { return { market: marketId, source, status: 'unavailable', reason, levels: [], profile: [] }; }
   async refresh(marketId, mode = 'auto') {
     const [source, key] = marketId.split('|'), { exchange, symbol } = splitKey(key), root = makeInstrument(exchange, symbol).root;
-    if (source.startsWith('replay')) return this.publish(marketId, this.unavailable(marketId, 'none', 'no gamma source for replayed data'));
+    if (source.startsWith('replay')) { // no live gamma; the option series from captures at or before the replay clock (docs/OPTIONS.md §15)
+      const rs = await this.replaySeries(marketId).catch(e => ({ series: null, note: 'option series: ' + String(e.message || e) }));
+      return this.publish(marketId, { ...this.unavailable(marketId, 'none', 'no gamma source for replayed data · ' + rs.note), series: rs.series, ...(rs.stamp ? { stamp: rs.stamp } : {}) });
+    }
     if (mode === 'schwab-fop') { // CME options on this future from Schwab's streamer (docs/OPTIONS.md §14)
       if (exchange === 'US') return this.publish(marketId, this.unavailable(marketId, 'schwab-fop', 'Schwab futures options apply to futures charts'));
       let board = this.fopBoards.get(marketId);
       if (!board) { board = new SchwabFuturesOptionsBoard(this, marketId, { rate: this.rate }); this.fopBoards.set(marketId, board); }
-      const r = board.compute(); if (r.status === 'ok') this.captureFop(marketId, 'schwab-fop', board.lastChain);
-      return this.publish(marketId, r);
+      await this.seedSeries('fop|' + marketId, fopCaptureKey('schwab-fop', symbol), this.clock()); // the day's stored captures first
+      const r = board.compute(this.clock()); if (r.status === 'ok') this.captureFop(marketId, 'schwab-fop', board.lastChain);
+      return this.publish(marketId, this.noteKept(marketId, r));
     }
     if (this.fopBoards.has(marketId)) { this.fopBoards.get(marketId).stop(); this.fopBoards.delete(marketId); } // source changed away
     const etf = exchange === 'US' ? symbol : ETF_FOR_FUTURE[root];
@@ -385,10 +496,11 @@ export class GexService {
     let board = this.boards.get(marketId);
     if (!board) { board = new OptionsBoard(this.service, marketId, { rate: this.rate }); this.boards.set(marketId, board); }
     if (board.state === 'idle' || (board.state === 'error' && Date.now() - board.started > 60e3)) void board.start().then(() => { if (this.boards.get(marketId) === board) void this.refresh(marketId, this.watch.get(marketId)?.mode || mode); });
-    const cme = board.compute();
+    await this.seedSeries('cme|' + marketId, fopCaptureKey('cme', symbol), this.clock()); // the day's stored captures first
+    const cme = board.compute(this.clock());
     if (cme.status === 'ok') this.captureFop(marketId, 'cme', board.lastChain);
-    if (schwabResultOrError && cme.status !== 'ok') return this.publish(marketId, { ...schwabResultOrError, reason: schwabResultOrError.reason + ' · options on ' + symbol + ': ' + cme.reason });
-    return this.publish(marketId, cme);
+    if (schwabResultOrError && cme.status !== 'ok') return this.publish(marketId, this.noteKept(marketId, { ...schwabResultOrError, reason: schwabResultOrError.reason + ' · options on ' + symbol + ': ' + cme.reason }));
+    return this.publish(marketId, this.noteKept(marketId, cme));
   }
   /** Schwab chain for `etf`; projected onto `futuresSymbol` when charting a future. */
   async fromSchwab(marketId, futuresSymbol, etf) {
@@ -573,7 +685,73 @@ export class GexService {
   /** Route an option feed line; true when consumed. */
   handle(key, line) { for (const b of this.boards.values()) if (b.handle(key, line)) return true; return false; }
   add(client, marketId, mode) { let w = this.watch.get(marketId); if (!w) this.watch.set(marketId, w = { clients: new Set(), mode }); w.clients.add(client); w.mode = mode || w.mode; }
-  remove(client, marketId) { const w = this.watch.get(marketId); if (!w) return; w.clients.delete(client); if (!w.clients.size) { this.watch.delete(marketId); const b = this.boards.get(marketId); if (b) { b.stop(); this.boards.delete(marketId); } const f = this.fopBoards.get(marketId); if (f) { f.stop(); this.fopBoards.delete(marketId); } this.releaseUnwatchedLive(); } }
+  remove(client, marketId) {
+    const w = this.watch.get(marketId); if (!w) return; w.clients.delete(client);
+    if (!w.clients.size) { // a futures-option board the capture schedule keeps stays; every other board is released
+      this.watch.delete(marketId);
+      const keep = this.scheduleSettings().enabled && this.service.markets.has(marketId) ? this.kept.get(marketId) : null;
+      if (!keep) this.kept.delete(marketId);
+      this.stopBoards(marketId, keep);
+      this.releaseUnwatchedLive();
+    }
+  }
+  /** Stop a market's futures-option boards except the `except` source's ('cme' | 'schwab-fop'). */
+  stopBoards(marketId, except = null) {
+    const b = this.boards.get(marketId); if (b && except !== 'cme') { b.stop(); this.boards.delete(marketId); }
+    const f = this.fopBoards.get(marketId); if (f && except !== 'schwab-fop') { f.stop(); this.fopBoards.delete(marketId); }
+  }
+  /** A watched live market whose result came from options on the future: its board is kept for the capture schedule. */
+  noteKept(marketId, result) {
+    if (this.watch.has(marketId) && !marketId.startsWith('replay')) {
+      if (result.status === 'ok' && (result.source === 'cme' || result.source === 'schwab-fop')) this.kept.set(marketId, result.source);
+      else if (result.status === 'ok') this.kept.delete(marketId);
+    }
+    return result;
+  }
+  /**
+   * Capture schedule (docs/OPTIONS.md §9), every CAPTURE_TICK_MS while the desk runs: kept futures-option boards of unwatched
+   * markets are computed and captured (≤ 1 a minute, captureFop) while their source is connected; scheduled Schwab symbols
+   * whose chain is ≥ chainMaxAge old are fetched (chain(): ≤ 1 request a minute per symbol). Never logs in; one tick at a time.
+   */
+  async captureTick(now = this.clock()) {
+    if (this.closed || this.ticking) return;
+    const cfg = this.scheduleSettings(); if (!cfg.enabled) return;
+    this.ticking = true;
+    try {
+      for (const [id, src] of [...this.kept]) {
+        if (this.closed) return;
+        if (this.watch.has(id)) continue; // the view's own refresh runs it
+        if (!this.service.markets.has(id)) { this.kept.delete(id); this.stopBoards(id); continue; }
+        const feed = id.split('|')[0];
+        const up = src === 'schwab-fop' ? Boolean(this.schwab && this.schwabReady() && this.schwab.streaming?.()) : this.service.sourceStatus?.[feed]?.state === 'connected';
+        if (!up) { this.stopBoards(id); continue; } // started fresh once connected again: no stale quotes are captured
+        await this.refresh(id, src).catch(() => {});
+      }
+      if (!this.schwab?.api || !this.schwabReady()) return;
+      for (const sym of this.scheduledSymbols(cfg.maxSymbols, now)) {
+        if (this.closed || !this.schwabReady()) return;
+        const c = this.chains.get(sym);
+        if (c?.pending || (c?.chain && now - c.at < this.chainMaxAge) || (c?.error && now - c.errorAt < this.chainMaxAge)) continue;
+        await this.chain(sym, { scheduled: true }).catch(() => {});
+      }
+    } finally { this.ticking = false; }
+  }
+  /**
+   * Schwab chain symbols the schedule keeps captured (≤ max), in order: chains a gamma view used this run for markets still on
+   * the desk; live Rithmic ES/MES/NQ/MNQ → the index chain when today's capability check passed, else the ETF; US stocks/ETFs.
+   */
+  scheduledSymbols(max, now = this.clock()) {
+    const desk = [...this.service.markets.keys()].filter(id => !id.startsWith('replay')), out = [];
+    const add = s => { if (s && SAFE.test(s) && !out.includes(s)) out.push(s); };
+    for (const id of desk) { const r = this.results.get(id); if (r?.source === 'schwab' && !this.kept.has(id)) add(r.chainSymbol || this.underlyingOf(id).etf); }
+    for (const id of desk) {
+      const u = this.underlyingOf(id); if (!u.futures || !u.etf || !id.startsWith('rithmic|') || this.kept.has(id)) continue;
+      const ix = INDEX_FOR_FUTURE[u.root], cap = this.indexCaps.get(ix);
+      add(this.indexChainsEnabled() && cap?.date === nyDateOf(now) && cap.state === 'works' ? ix : u.etf);
+    }
+    for (const id of desk) { const u = this.underlyingOf(id); if (!u.futures && id.startsWith('schwab|')) add(u.etf); }
+    return out.slice(0, max);
+  }
   /**
    * Chain symbols a watched gamma view can use: each market's ETF/stock and the index chain its result came from. The live
    * option subset (LEVELONE_OPTIONS) of any other symbol is released — when the last gamma view on it closes, not only when
@@ -613,7 +791,11 @@ export class GexService {
   }
   dropClient(client) { for (const id of [...this.watch.keys()]) this.remove(client, id); }
   async tick() { for (const [id, w] of this.watch) await this.refresh(id, w.mode).catch(() => {}); }
-  close() { for (const b of this.boards.values()) b.stop(); for (const b of this.fopBoards.values()) b.stop(); for (const L of this.live.values()) L.release?.([...L.keys]); this.live.clear(); }
+  close() {
+    this.closed = true; // the capture schedule stops; a chain answer arriving later is not saved
+    for (const b of this.boards.values()) b.stop(); for (const b of this.fopBoards.values()) b.stop(); this.boards.clear(); this.fopBoards.clear(); this.kept.clear();
+    for (const L of this.live.values()) L.release?.([...L.keys]); this.live.clear();
+  }
 }
 
 /**

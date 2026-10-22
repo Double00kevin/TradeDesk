@@ -24,6 +24,11 @@ import { decimalsFor } from '../src/core/instrument.mjs';
 import { backfillScenario, linesOf } from './helpers/backfill-day.mjs';
 import { recordSyntheticDay } from './helpers/synthetic-day.mjs';
 
+// hub2 (engine v12): the frozen 9774f8b reference predates signal revisions by trade corrections (rules v3) and book-image marks
+// in heat columns (i); the current market is compared with corrections not revising signals, and without the i marks (both
+// covered by tests/desk-residuals-hub2.test.mjs). Nothing the merge does is excluded.
+const V3_OFF = { signals: { corrections: false } };
+const noImageMarks = digest => { const d = JSON.parse(digest); for (const c of [...(d.snap?.heat?.fine || []), ...(d.snap?.heat?.coarse || [])]) delete c.i; return JSON.stringify(d); };
 const K = 'CME:ESZ6', FROM = Date.UTC(2026, 9, 20, 22) * 1000;
 const SEEDS = Number(process.env.TD_SEEDS || 200);
 const SIDES = ['B', 'S', ''];
@@ -50,7 +55,7 @@ async function run(m, op, pieces) {
 
 /** Feed `ops` to a 9774f8b market and a current one; compare after every merge and at the end. */
 async function same(ops, { pieces, source = 'rithmic', label = '' } = {}) {
-  const a = new ReferenceMarket(K), b = new Market(K);
+  const a = new ReferenceMarket(K), b = new Market(K, V3_OFF);
   a.source = b.source = source;
   let merges = 0;
   for (const [i, op] of ops.entries()) {
@@ -173,7 +178,7 @@ test('full-scale days (desk start and late gap, with and without trade ids): pie
     const s = backfillScenario({ key: K, fromUs: FROM, n, tape, hole, historyFrom: mode === 'gap' ? tape - 2000 : 0, id: 9 });
     let k = 0; const withId = l => (ids ? [...l, 'I' + (k++ % Math.floor(n * 0.9))] : l); // some ids repeat
     const ops = [{ session: FROM + 3600e6 }, ...linesOf(s.live).map(l => ({ line: withId(l) })), { open: 9 }, ...linesOf(s.during).map(l => ({ line: withId(l) })), ...linesOf(s.history).map(l => ({ line: l })), { merge: 9, rp: 0 }];
-    const a = new ReferenceMarket(K), b = new Market(K); a.source = b.source = 'rithmic';
+    const a = new ReferenceMarket(K), b = new Market(K, V3_OFF); a.source = b.source = 'rithmic';
     for (const op of ops) { await run(a, op, false); if (op.merge === undefined) await run(b, op, true); }
     let profile = null; b.mergeProfile = p => { profile = p; };
     assert.ok(b.mergeSize(9) >= MERGE_PIECES_FROM);
@@ -185,7 +190,7 @@ test('full-scale days (desk start and late gap, with and without trade ids): pie
 });
 
 test('a window that received a non-plain row (fractional size) keeps the earlier rows and merge; others are columnar', async () => {
-  const m = new Market(K); m.source = 'rithmic'; m.openHistoryWindow(0, 1); m.openHistoryWindow(0, 2);
+  const m = new Market(K, V3_OFF); m.source = 'rithmic'; m.openHistoryWindow(0, 1); m.openHistoryWindow(0, 2);
   m.apply(['T', K, 'H', FROM + 1, 6000, 2, 'B', '', '', '', FROM + 2, 0, 0, 1]);
   m.apply(['T', K, 'H', FROM + 1, 6000, 2, 'B', '', '', '', FROM + 2, 0, 0, 2]);
   m.apply(['T', K, 'H', FROM + 3, 6000, 1.5, 'B', '', '', '', FROM + 4, 0, 0, 2]);
@@ -198,7 +203,7 @@ test('a market changed during a merge in pieces (a caller that did not hold its 
   const s = backfillScenario({ key: K, fromUs: FROM, n: 90_000, tape: 60_000, hole: 27_000, historyFrom: 59_000, id: 4 });
   const prefix = [...linesOf(s.live).map(l => ({ line: l })), { open: 4 }, ...linesOf(s.during).map(l => ({ line: l })), ...linesOf(s.history).map(l => ({ line: l }))];
   const extra = ['T', K, 'U', FROM + 86400e6, 6001, 3, 'B', '', '', '', FROM + 86400e6, 0, 0, 0];
-  const a = new ReferenceMarket(K), b = new Market(K); a.source = b.source = 'rithmic';
+  const a = new ReferenceMarket(K), b = new Market(K, V3_OFF); a.source = b.source = 'rithmic';
   for (const op of prefix) { await run(a, op, false); await run(b, op, false); }
   a.apply(extra); a.mergeHistory(4, 0);
   let turns = 0;
@@ -235,14 +240,14 @@ test('replay (service.mjs replayLine): a recorded day whose desk-restart back-fi
     await session.advance(day + 86400e6 - 1, true); session.close();
     assert.ok(parseInt(mergeRows) >= MERGE_PIECES_FROM, 'the back-fill merge is large enough to run in pieces: ' + mergeRows);
     t.diagnostic('back-fill merge: window rows + tape rows = ' + mergeRows);
-    const desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none' }); desk.settings.replayKeyframes = false;
+    const desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none' }); desk.settings.replayKeyframes = false; desk.settings.signals = { corrections: false };
     const o = await desk.openReplay({ day: DAY, source: 'rithmic', key: K });
     let pieces = 0; const market = desk.markets.get(o.id); market.mergeProfile = p => { pieces = p.pieces; };
     await desk.controlReplay({ id: o.id, action: 'seek', value: day + 86400e6 - 1 });
     assert.ok(pieces > 1, 'merged in pieces: ' + pieces);
-    const mine = JSON.parse(market.stateDigest()), theirs = JSON.parse(ref.stateDigest());
+    const mine = JSON.parse(noImageMarks(market.stateDigest())), theirs = JSON.parse(ref.stateDigest());
     for (const k of Object.keys(theirs)) assert.equal(JSON.stringify(mine[k]), JSON.stringify(theirs[k]), 'digest part ' + k);
-    assert.equal(market.stateDigest(), ref.stateDigest());
+    assert.equal(noImageMarks(market.stateDigest()), ref.stateDigest());
     assert.equal(market.tape.length, ref.tape.length);
     for (const r of desk.replays.values()) { clearTimeout(r.durableTimer); await r.durableWrite; await r.keyframeWrite; r.session.close(); }
     await desk.replayWrites;
@@ -253,7 +258,7 @@ test('a state saved before the fix (durable replay checkpoint format 2: window r
   const ops = randomDay(4242).filter(op => op.abandon === undefined);
   const cut = ops.findIndex((op, i) => i > ops.length / 3 && op.line?.[2] === 'H'); // inside an open window
   assert.ok(cut > 0);
-  const a = new ReferenceMarket(K), b = new Market(K); a.source = b.source = 'rithmic';
+  const a = new ReferenceMarket(K), b = new Market(K, V3_OFF); a.source = b.source = 'rithmic';
   for (const op of ops.slice(0, cut)) { await run(a, op, false); await run(b, op, false); }
   const saved = b.checkpoint().value; // as written before October 21:
   for (const w of saved.historyWindows.values()) w.rows = w.rows.toArray();

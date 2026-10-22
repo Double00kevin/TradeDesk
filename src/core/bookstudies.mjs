@@ -9,7 +9,10 @@
 // Input: the heat columns the browser already holds ({ t ms, k, r [tick, bid, ask]…, e book updates/s }, decoded with
 // HeatCursor) and the tape. Data basis: the columns carry displayed sizes per price — market-by-price, with market-by-
 // order sizes beyond the MBP depth (the hub's merge) — so every quantity here is MBP-inferred: order ids, ages and
-// exact deletes are not sent to the browser (DEFINITIONS C1/C2; the MBO-exact variants need a hub feed, stated).
+// exact deletes come only with the hub's per-order feed (hub2 item 1; src/core/orderfeed.mjs OrderMirror, `orders` below):
+// where it covers, TD Wall's pull rule uses order deletes / decreases not matched to fills (MBO), TD Reload labels same-id
+// re-adds "refresh", and the Liquidity Scan's minimum order age counts only orders resting that long; elsewhere MBP-inferred.
+// A column inside the feed's coverage is applied only once the feed's rows are complete through it (`through`).
 // Data clock: the newest column applied. A study that matches trades (Wall, Reload) applies a column only once the
 // tape's newest print is past it, so the prints at or before it are all present and a result never changes later; the
 // columns' time is the hub's receive / replay clock and the prints' is exchange time (a stated limit, as in step 6c).
@@ -21,6 +24,8 @@ import { HeatCursor } from './heatmap.mjs';
 import { FLAG } from './tape.mjs';
 import { nearDepth } from './regime.mjs';
 import { RollingQuantile, appendOnly, tapeFingerprint } from './flowstudies.mjs';
+import { OrderCursor } from './orderfeed.mjs';
+import { bandOffset, bandTicks } from './instrument.mjs';
 
 export const BOOK_STUDIES_VERSION = 1; // TD_DEFS 1
 const CXL = FLAG.CANCELLED, SEC = 1000;
@@ -45,8 +50,8 @@ class ColumnLoop {
     this.gapMs = gapMs; this.staleMs = staleMs; this.images = images; this.sessionOf = sessionOf;
     this.cursor = new HeatCursor(); this.colIndex = -1; this.prevT = null; this.staleFrom = null; this.staleFired = false; this.nextSec = null; this.img = 0; this.session = undefined; this.pending = false;
   }
-  /** False when the columns were trimmed past what was applied (rebuild). */
-  run(columns, base, tape, cb, tapeGate) {
+  /** False when the columns were trimmed past what was applied (rebuild). `orders`: an OrderMirror whose coverage gates columns. */
+  run(columns, base, tape, cb, tapeGate, orders = null) {
     if (this.colIndex >= 0 && this.colIndex < base) return false;
     if (this.colIndex < 0) { let i = 0; while (i < columns.length && !columns[i].k) i++; this.colIndex = base + i; }
     const clock = tape && tape.length ? tape.time[tape.length - 1] : -Infinity;
@@ -54,9 +59,11 @@ class ColumnLoop {
     for (; i < columns.length; i++) {
       const c = columns[i], t = c.t;
       if (tapeGate && !(clock > t * 1000)) break;
+      if (orders && t * 1000 >= orders.from && t * 1000 > orders.through) break; // order rows not complete through this column yet
       let gap = null;
       if (this.prevT != null && t - this.prevT > this.gapMs) gap = 'no samples';
       while (this.img < this.images.length && this.images[this.img] <= t) { if (this.prevT != null) gap = gap || 'book image'; this.img++; }
+      if (c.i && this.prevT != null) gap = gap || 'book image'; // the hub marks a book image / MBO rebuild in the column (hub2 item 3)
       if (this.sessionOf) { const s = this.sessionOf(t * 1000); if (this.session !== undefined && s !== this.session) gap = gap || 'session'; this.session = s; }
       if (this.nextSec == null) this.nextSec = Math.ceil(t / SEC) * SEC;
       if (gap) { cb.onGap?.(t, gap); this.nextSec = Math.ceil(t / SEC) * SEC; }
@@ -106,12 +113,17 @@ export const WALL_DEFAULTS = Object.freeze({ k: 5, floor: 50, persist: 10, maxDi
  */
 export class WallTracker {
   constructor(o = {}, gapOpts = {}) { this.o = { ...WALL_DEFAULTS, ...o }; this.gapOpts = gapOpts; this.reset(); }
-  reset() { this.seenTape = null; this.loop = new ColumnLoop(this.gapOpts); this.walls = []; this.live = new Map(); this.id = 0; this.thr = [null, null]; this.ti = 0; this.prevSec = null; this.lastSec = null; }
-  /** A non-append change of the tape (history inserted, a correction) or trimmed columns: rebuilt from the data held. */
-  update(columns, base, tape) {
+  reset() { this.seenTape = null; this.loop = new ColumnLoop(this.gapOpts); this.walls = []; this.live = new Map(); this.id = 0; this.thr = [null, null]; this.ti = 0; this.prevSec = null; this.lastSec = null; this.ordersSeen = undefined; }
+  /**
+   * A non-append change of the tape (history inserted, a correction), trimmed columns or a new order-feed window: rebuilt
+   * from the data held. `orders`: the per-order feed (OrderMirror) or null.
+   */
+  update(columns, base, tape, orders = null) {
     if (this.seenTape && !appendOnly(this.seenTape, tape)) this.reset();
+    const os = orders ? orders.resets : null; if (this.ordersSeen !== undefined && this.ordersSeen !== os) this.reset(); // a new order-feed window (or none): rebuilt
+    this.ordersSeen = os; this.orders = orders;
     const cb = { onSecond: (s, lv) => this.onSecond(s, lv, tape), onGap: t => this.onGap(t) };
-    if (!this.loop.run(columns, base, tape, cb, true)) { this.reset(); this.loop.run(columns, base, tape, cb, true); }
+    if (!this.loop.run(columns, base, tape, cb, true, orders)) { this.reset(); this.ordersSeen = os; this.loop.run(columns, base, tape, cb, true, orders); }
     this.seenTape = tapeFingerprint(tape);
     return this;
   }
@@ -124,11 +136,13 @@ export class WallTracker {
     // Prints in (s − 1 s, s] (µs).
     const tr = tradesIn(tape, (s - SEC) * 1000, s * 1000, this.ti); this.ti = tr.next;
     const consecutive = this.prevSec === s - SEC;
+    // MBO: per level, the quantity pulled (decreases / deletes not matched to fills) and filled in (s − 1 s, s] (order feed).
+    const ob = this.orders && this.orders.covers((s - SEC) * 1000, s * 1000) ? this.orders.levelsBetween((s - SEC) * 1000, s * 1000) : null;
     for (const side of [0, 1]) {
       const best = side ? ba : bb; if (best == null) { this.thr[side] = null; continue; }
       const sizes = [...levels].filter(([, l]) => l[side] > 0).map(([k, l]) => [k, l[side]]).sort((a, b) => side ? a[0] - b[0] : b[0] - a[0]).slice(0, o.levels).map(x => x[1]);
       const thr = Math.max(o.floor, o.k * median10(sizes)); this.thr[side] = thr;
-      const within = k => side ? k - best : best - k;
+      const B = this.gapOpts.bands || null, within = k => side ? bandTicks(B, best, k) : bandTicks(B, k, best); // band ticks from the best (variable tick)
       // Existing walls of this side.
       for (const [key, w] of [...this.live]) {
         if (w.side !== side) continue;
@@ -142,7 +156,10 @@ export class WallTracker {
         w.peak = Math.max(w.peak, size);
         let end = null;
         for (const [k, q] of tr.byTick) if (q.any > 0 && (side ? k > w.tick : k < w.tick)) end = 'broken';
-        if (!end && consecutive && size < o.pullShare * w.peak && w.prev - size > (at ? at.any : 0)) end = 'pulled';
+        if (!end && consecutive && size < o.pullShare * w.peak) {
+          if (ob) { const x = ob.get(side + ':' + w.tick); if (x && x.pull > x.fill) { end = 'pulled'; w.pullBasis = 'MBO'; } } // MBO rule: removed by deletes / decreases not matched to fills > the filled part
+          else if (w.prev - size > (at ? at.any : 0)) { end = 'pulled'; w.pullBasis = 'MBP'; }
+        }
         if (!end && w.traded >= thr && within(w.tick) >= o.hold) end = 'held';
         if (!end) { if (Math.abs(within(w.tick)) > 2 * o.maxDist) { w.far ??= s; if (s - w.far >= o.expire * SEC) end = 'expired'; } else w.far = null; }
         w.prev = size; w.thr = thr;
@@ -150,7 +167,7 @@ export class WallTracker {
       }
       // New candidates.
       for (let d = 0; d <= o.maxDist; d++) {
-        const k = side ? best + d : best - d, size = sizeAt(levels, k, side), key = side + ':' + k;
+        const k = bandOffset(B, best, side ? d : -d), size = sizeAt(levels, k, side), key = side + ':' + k;
         if (size >= thr && !this.live.has(key)) { const w = { id: ++this.id, side, tick: k, first: s, conf: null, state: 'candidate', peak: size, traded: 0, unk: 0, prev: size, far: null, end: null, endAt: null, thr }; this.live.set(key, w); this.walls.push(w); }
       }
     }
@@ -163,7 +180,7 @@ export class WallTracker {
       if (w.dropped && w.state !== 'confirmed') continue;
       const absorbed = w.peak > 0 ? w.traded / w.peak : null;
       const revised = w.conf != null && tape ? correctedIn(tape, w.conf * 1000, (w.endAt ?? Infinity) * 1000, w.tick) : false;
-      out.push({ id: w.id, side: w.side, tick: w.tick, first: w.first, conf: w.conf, state: w.state, peak: w.peak, traded: w.traded, unknown: w.unk, absorbed, end: w.end, endAt: w.endAt, thr: w.thr, revised });
+      out.push({ id: w.id, side: w.side, tick: w.tick, first: w.first, conf: w.conf, state: w.state, peak: w.peak, traded: w.traded, unknown: w.unk, absorbed, end: w.end, endAt: w.endAt, thr: w.thr, revised, pullBasis: w.pullBasis || null });
     }
     return { walls: out, thr: this.thr.slice(), clock: this.lastSec };
   }
@@ -186,14 +203,16 @@ export const RELOAD_DEFAULTS = Object.freeze({ range: 20, threshold: 'auto', aut
 export class ReloadTracker {
   constructor(o = {}, gapOpts = {}, sessionOf = () => 0) { this.o = { ...RELOAD_DEFAULTS, ...o }; this.gapOpts = gapOpts; this.sessionOf = sessionOf; this.reset(); }
   reset() {
-    this.seenTape = null; this.loop = new ColumnLoop(this.gapOpts); this.removals = []; this.reloads = []; this.bands = []; this.ti = 0; this.vw = { ses: undefined, pv: 0, v: 0, last: null };
+    this.seenTape = null; this.loop = new ColumnLoop(this.gapOpts); this.removals = []; this.reloads = []; this.bands = []; this.ti = 0; this.vw = { ses: undefined, pv: 0, v: 0, last: null }; this.ordersSeen = undefined;
     this.win = { lo: 0, hi: 0, by: new Map() }; this.restart(); this.lastT = null;
   }
   restart() { this.lv = new Map(); for (const b of this.bands) if (b.end == null) { b.end = 'gap'; b.endAt = this.lastT; } this.rq = new RollingQuantile(); this.snap = []; this.snapHead = 0; this.snapFrom = null; this.lastSnapSec = null; }
-  update(columns, base, tape) {
+  update(columns, base, tape, orders = null) {
     if (this.seenTape && !appendOnly(this.seenTape, tape)) this.reset();
+    const os = orders ? orders.resets : null; if (this.ordersSeen !== undefined && this.ordersSeen !== os) this.reset(); // a new order-feed window (or none): rebuilt
+    this.ordersSeen = os; this.orders = orders;
     const cb = { onColumn: (t, lv) => this.onColumn(t, lv, tape), onGap: t => { this.lastT = t; this.restart(); } };
-    if (!this.loop.run(columns, base, tape, cb, true)) { this.reset(); this.loop.run(columns, base, tape, cb, true); }
+    if (!this.loop.run(columns, base, tape, cb, true, orders)) { this.reset(); this.ordersSeen = os; this.loop.run(columns, base, tape, cb, true, orders); }
     this.seenTape = tapeFingerprint(tape);
     return this;
   }
@@ -210,13 +229,13 @@ export class ReloadTracker {
       const i = w.hi++; if (tape.flags[i] & CXL) continue;
       const k = tape.tick[i], q = tape.size[i]; w.by.set(k, (w.by.get(k) || 0) + q);
       const ses = this.sessionOf(tape.time[i]); if (ses !== this.vw.ses) { this.vw = { ses, pv: 0, v: 0, last: null }; } this.vw.pv += k * q; this.vw.v += q; this.vw.last = k;
-      for (const b of this.bands) if (b.end == null && tape.time[i] > b.from * 1000 && (b.side ? k >= b.tick + o.through : k <= b.tick - o.through)) { b.end = 'through'; b.endAt = t; }
+      for (const b of this.bands) if (b.end == null && tape.time[i] > b.from * 1000 && (b.side ? k >= bandOffset(this.gapOpts.bands || null, b.tick, o.through) : k <= bandOffset(this.gapOpts.bands || null, b.tick, -o.through))) { b.end = 'through'; b.endAt = t; }
     }
     while (w.lo < w.hi && tape.time[w.lo] <= us - 1e6) { const i = w.lo++; if (tape.flags[i] & CXL) continue; const k = tape.tick[i], v = (w.by.get(k) || 0) - tape.size[i]; if (v > 0) w.by.set(k, v); else w.by.delete(k); }
     const { bb, ba } = bestOf(levels);
     let ticks;
     if (Array.isArray(o.monitored) && o.monitored.length) ticks = o.monitored;
-    else if (bb != null && ba != null) { const mid = Math.round((bb + ba) / 2); ticks = []; for (let k = mid - o.range; k <= mid + o.range; k++) ticks.push(k); }
+    else if (bb != null && ba != null) { const mid = Math.round((bb + ba) / 2), B = this.gapOpts.bands || null; ticks = []; if (B) { for (let n = -o.range; n <= o.range; n++) ticks.push(bandOffset(B, mid, n)); } else for (let k = mid - o.range; k <= mid + o.range; k++) ticks.push(k); }
     else ticks = [];
     // Auto threshold samples: once per whole second, the monitored non-empty level sizes.
     const sec = Math.floor(t / SEC) * SEC;
@@ -233,14 +252,14 @@ export class ReloadTracker {
       // Reload of a pending removal.
       if (s.pending && t > s.pending.t + o.window * SEC) s.pending = null;
       if (s.pending && size >= s.pending.base + o.fraction * s.pending.A) {
-        const r = { side, tick: k, t, removal: s.pending.t, A: s.pending.A }; this.reloads.push(r); s.reloads.push(t); s.pending = null;
+        const r = { side, tick: k, t, removal: s.pending.t, A: s.pending.A, refresh: this.refreshAt(side, k, s.pending.t, t) }; this.reloads.push(r); s.reloads.push(t); s.pending = null;
         while (s.reloads.length && s.reloads[0] <= t - o.bandWindow * SEC) s.reloads.shift();
         const near = this.removals.filter(x => x.side === side && x.tick === k && x.t > t - o.bandWindow * SEC);
-        if (s.band && s.band.end == null) { s.band.reloads++; s.band.last = t; }
+        if (s.band && s.band.end == null) { s.band.reloads++; s.band.last = t; if (r.refresh) s.band.refresh = (s.band.refresh || 0) + 1; }
         else if (s.reloads.length >= o.bands) {
           const vwap = this.vw.v ? this.vw.pv / this.vw.v : null, px = this.vw.last;
           const trendOk = !o.trend || (vwap != null && px != null && (side ? px < vwap : px > vwap));
-          if (trendOk) { s.band = { side, tick: k, from: t, last: t, reloads: s.reloads.length, pulled: near.reduce((a, x) => a + x.pulled, 0), consumed: near.reduce((a, x) => a + x.consumed, 0), end: null, endAt: null }; this.bands.push(s.band); }
+          if (trendOk) { s.band = { side, tick: k, from: t, last: t, reloads: s.reloads.length, pulled: near.reduce((a, x) => a + x.pulled, 0), consumed: near.reduce((a, x) => a + x.consumed, 0), end: null, endAt: null, refresh: this.reloads.filter(x => x.side === side && x.tick === k && x.t > t - o.bandWindow * SEC && x.refresh).length }; this.bands.push(s.band); }
         }
       }
       // Removal (needs a threshold: auto warming up → none).
@@ -257,6 +276,17 @@ export class ReloadTracker {
     // Inactive bands; levels that left the monitored range keep their band, not their samples.
     for (const b of this.bands) if (b.end == null && t - b.last >= o.bandWindow * SEC) { b.end = 'inactive'; b.endAt = t; }
     for (const [key, s] of this.lv) if (!monitored.has(s.tick)) { if (!s.band || s.band.end != null) this.lv.delete(key); else { s.samples = []; s.pending = null; } }
+  }
+  /**
+   * MBO "refresh" (DEFINITIONS #td-reload step 2): a reload at (side, tick) at t whose added orders include an order id removed
+   * there in the removal's second (rt − 1 s, rt]. null where the order feed does not cover that span (MBP: unknown).
+   */
+  refreshAt(side, tick, rt, t) {
+    const m = this.orders; if (!m || !m.covers((rt - SEC) * 1000, t * 1000)) return null;
+    const key = side + ':' + tick, rem = m.levelsBetween((rt - SEC) * 1000, rt * 1000).get(key), add = m.levelsBetween(rt * 1000, t * 1000).get(key);
+    if (!rem || !add) return false;
+    for (const id of add.addedIds) if (rem.removedIds.has(id)) return true;
+    return false;
   }
   result(tape = null) {
     const thr = this.threshold(this.lastT ?? 0);
@@ -286,7 +316,8 @@ export function scanSample(levels, o = SCAN_DEFAULTS, tMs = 0, orders = null) {
     let q = 0; for (const x of orders(side, tick) || []) if (tMs - x.born >= o.minAge * SEC) q += x.size; return q;
   };
   let B = 0, A = 0;
-  for (let k = 1; k <= o.depth; k++) { const w = scanWeight(k, o.depth, o.weighting, o.halfLife); B += w * qty(0, bb - (k - 1)); A += w * qty(1, ba + (k - 1)); }
+  const bands = o.bands || null; // k-th BAND tick from each best (variable tick); null: index steps
+  for (let k = 1; k <= o.depth; k++) { const w = scanWeight(k, o.depth, o.weighting, o.halfLife); B += w * qty(0, bandOffset(bands, bb, -(k - 1))); A += w * qty(1, bandOffset(bands, ba, k - 1)); }
   return { B, A, diff: B - A, ratio: B + A > 0 ? B / (B + A) : null };
 }
 /**
@@ -295,17 +326,33 @@ export function scanSample(levels, o = SCAN_DEFAULTS, tMs = 0, orders = null) {
  * sample's smoothed value), shown as % of it. Restarts (EMA and peak) at session starts, gaps, images and reset(t).
  */
 export class LiquidityScan {
-  constructor(o = {}, gapOpts = {}, orders = null) { this.o = { ...SCAN_DEFAULTS, ...o }; this.gapOpts = gapOpts; this.orders = orders; this.reset(); }
-  reset() { this.loop = new ColumnLoop(this.gapOpts); this.t = []; this.B = []; this.A = []; this.diff = []; this.ratio = []; this.sB = []; this.sA = []; this.sD = []; this.pB = []; this.pA = []; this.restart(); }
+  /** `orders`: a function (side, tick) → [{ size, born ms }] (tests), or set per update from the order feed (OrderMirror). */
+  constructor(o = {}, gapOpts = {}, orders = null) { this.o = { ...SCAN_DEFAULTS, ...o, bands: gapOpts.bands || null }; this.gapOpts = gapOpts; this.orders = orders; this.reset(); }
+  reset() { this.loop = new ColumnLoop(this.gapOpts); this.t = []; this.B = []; this.A = []; this.diff = []; this.ratio = []; this.sB = []; this.sA = []; this.sD = []; this.pB = []; this.pA = []; this.cursor = null; this.mirrorSeen = null; this.uncovered = 0; this.restart(); }
   restart() { this.ema = null; this.peak = null; this.prevS = null; }
-  update(columns, base) {
-    if (this.o.minAge > 0 && !this.orders) throw Error('unavailable: the minimum order age needs per-order market-by-order data (order ages), which the hub does not send to the browser');
+  /** `mirror`: the order feed (OrderMirror) for the minimum order age; a new window of it rebuilds the scan. */
+  update(columns, base, mirror = null) {
+    const age = this.o.minAge > 0;
+    if (age && !this.orders && !mirror) throw Error('unavailable: the minimum order age needs per-order market-by-order data (order ages) — the hub\'s order feed was asked for; it covers from that moment');
+    if (age && mirror && this.mirrorSeen !== mirror.resets) { if (this.mirrorSeen != null || this.t.length) this.reset(); this.mirrorSeen = mirror.resets; }
+    this.mirror = age ? mirror : null;
     const cb = { onColumn: (t, lv) => this.onColumn(t, lv), onGap: () => this.restart() };
-    if (!this.loop.run(columns, base, null, cb, false)) { this.reset(); this.loop.run(columns, base, null, cb, false); }
+    if (!this.loop.run(columns, base, null, cb, false, this.mirror)) { this.reset(); this.mirrorSeen = mirror?.resets ?? null; this.loop.run(columns, base, null, cb, false, this.mirror); }
     return this;
   }
+  /** Orders resting at (side, tick) at column time t (ms) from the feed; null when the feed does not cover t. */
+  ordersAt(t) {
+    const m = this.mirror; if (!m) return this.orders;
+    const us = t * 1000; if (!m.covers(us)) return null;
+    if (!this.cursor || !this.cursor.valid() || this.cursor.at > us) this.cursor = new OrderCursor(m);
+    const c = this.cursor.advance(us);
+    return (side, tick) => c.level(side, tick).map(x => ({ size: x.size, born: x.since / 1000 }));
+  }
   onColumn(t, levels) {
-    const o = this.o, x = scanSample(levels, o, t, this.orders), a = 2 / (o.smoothing + 1);
+    const o = this.o, a = 2 / (o.smoothing + 1);
+    const orders = o.minAge > 0 ? this.ordersAt(t) : null;
+    if (o.minAge > 0 && !orders) { this.uncovered++; this.t.push(t); for (const k of ['B', 'A', 'diff', 'ratio', 'sB', 'sA', 'sD', 'pB', 'pA']) this[k].push(null); return; } // no order data here: unknown, never 0
+    const x = scanSample(levels, o, t, orders);
     this.t.push(t);
     if (!x) { for (const k of ['B', 'A', 'diff', 'ratio', 'sB', 'sA', 'sD', 'pB', 'pA']) this[k].push(null); return; }
     this.B.push(x.B); this.A.push(x.A); this.diff.push(x.diff); this.ratio.push(x.ratio);
@@ -338,7 +385,7 @@ export class LiquidityTracker {
     return this;
   }
   onColumn(t, levels) {
-    const o = this.o, depth = nearDepth(levels, o.near);
+    const o = this.o, depth = nearDepth(levels, o.near, this.gapOpts.bands || null);
     while (this.qHead < this.q.length && this.q[this.qHead][0] < t - o.trailing * 60 * SEC) this.rq.remove(this.q[this.qHead++][1]);
     if (this.qHead > 8192) { this.q = this.q.slice(this.qHead); this.qHead = 0; }
     const ok = this.from != null && t - this.from >= o.minMinutes * 60 * SEC && this.rq.n > 0, med = ok ? this.rq.median() : null;

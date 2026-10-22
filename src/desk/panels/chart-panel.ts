@@ -252,7 +252,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   // Gamma levels are watched only while the chart shows them.
   let gexRelease: (() => void) | null = null, gexKey = '';
   const syncGex = () => {
-    const want = marketId && !marketId.startsWith('replay-') && (chart.config.gex.enabled || chart.config.profiles.some(p => p.column === 'gex' || p.column === 'hedging') || chart.config.panes.some(p => p.study.startsWith('opt:')) || !!chart.config.gexHeat?.enabled) ? marketId + '|' + chart.config.gex.mode : '';
+    const want = marketId && (!marketId.startsWith('replay-') || chart.config.panes.some(p => p.study.startsWith('opt:'))) && (chart.config.gex.enabled || chart.config.profiles.some(p => p.column === 'gex' || p.column === 'hedging') || chart.config.panes.some(p => p.study.startsWith('opt:')) || !!chart.config.gexHeat?.enabled) ? marketId + '|' + chart.config.gex.mode : '';
     if (want === gexKey) return; gexRelease?.(); gexRelease = null; gexKey = want;
     if (want) gexRelease = ctx.stores.watchGex(marketId!, chart.config.gex.mode);
   };

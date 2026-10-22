@@ -8,7 +8,7 @@ import { h, toast } from '../ui';
 import { marketBinding, frameLoop } from './market-panel';
 import { deskCalendar } from '../calendar-install';
 import { marketStateOf, storeClockMs, stateText, STATE_CLASS } from '../market-state';
-import { exchangeClock, tradingDate } from '../../core/session.mjs';
+import { exchangeClock, tradingDate, sessionKey } from '../../core/session.mjs';
 import { SESSION_PRESETS, readDefinition, segmentWindows } from '../../core/calendar-sessions.mjs';
 import { rollCalendar, defaultRollRule, ruleText, buildContinuous, rollByActivity, CONTINUOUS_MODES } from '../../core/roll.mjs';
 import { readActions, adjustBars } from '../../core/corporate-actions.mjs';
@@ -109,9 +109,9 @@ export function createSessionsPanel(ctx: DeskContext, state: any, doc: Document,
   async function buildSeries() {
     const i = inst(), s = store; if (!i || !s || i.exchange === 'US') { toast('Select a futures contract first', 'warn', doc); return; }
     const source = (binding.id || '').split('|')[0], ms = storeClockMs(s);
-    const rc = rollCalendar(i.root, i.exchange, { from: shiftDate(tradingDate(i.exchange, ms), -380), count: 6, rule: rule().kind === 'date' ? rule() : defaultRollRule(i.root), cal: deskCalendar });
-    const rows = rc.rows.filter((x: any) => x.rollDate <= tradingDate(i.exchange, ms)); // rolls up to the store's own clock only
-    if (!rows.length) { seriesBox.replaceChildren(h('p', { class: 'dim', doc }, 'No roll inside the last year before ' + tradingDate(i.exchange, ms) + '.')); return; }
+    const rc = rollCalendar(i.root, i.exchange, { from: shiftDate(tradingDate(sessionKey(i.exchange, i.root), ms), -380), count: 6, rule: rule().kind === 'date' ? rule() : defaultRollRule(i.root), cal: deskCalendar });
+    const rows = rc.rows.filter((x: any) => x.rollDate <= tradingDate(sessionKey(i.exchange, i.root), ms)); // rolls up to the store's own clock only
+    if (!rows.length) { seriesBox.replaceChildren(h('p', { class: 'dim', doc }, 'No roll inside the last year before ' + tradingDate(sessionKey(i.exchange, i.root), ms) + '.')); return; }
     const contracts = [rows[0].from, ...rows.map((x: any) => x.to)], end = Math.floor(ms / 1000), start = end - 400 * 86400;
     seriesBox.replaceChildren(h('p', { class: 'dim', doc }, 'Loading daily bars of ' + contracts.join(', ') + ' from ' + source + '…'));
     const bars: Record<string, any[]> = {};
@@ -122,7 +122,7 @@ export function createSessionsPanel(ctx: DeskContext, state: any, doc: Document,
     const extra: string[] = [];
     if (state.rule === 'volume') {
       const act = rollByActivity(contracts.flatMap(c => bars[c].map(b => ({ date: b.date, contract: c, volume: b.v }))), contracts, { field: 'volume', expiries: Object.fromEntries(rc.rows.map((x: any) => [x.from, x.expiry])), nextTradeDate: (d: string) => { let n = shiftDate(d, 1); for (let k = 0; k < 10 && deskCalendar.daySchedule(i.exchange, i.root, n).open == null; k++) n = shiftDate(n, 1); return n; } });
-      rolls = act.rolls.filter(r => r.effective <= tradingDate(i.exchange, ms)).map(r => ({ from: r.from, to: r.to, at: deskCalendar.daySchedule(i.exchange, i.root, r.effective).open ?? Date.parse(r.effective + 'T00:00:00Z'), date: r.effective + ' (' + r.reason + ')' }));
+      rolls = act.rolls.filter(r => r.effective <= tradingDate(sessionKey(i.exchange, i.root), ms)).map(r => ({ from: r.from, to: r.to, at: deskCalendar.daySchedule(i.exchange, i.root, r.effective).open ?? Date.parse(r.effective + 'T00:00:00Z'), date: r.effective + ' (' + r.reason + ')' }));
       extra.push(...act.skipped.slice(0, 5).map(x => 'skipped ' + x));
     }
     const res: any = buildContinuous({ root: i.root, bars, rolls, mode: state.mode, tickSize: i.tickSize, untilMs: ms });

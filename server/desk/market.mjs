@@ -5,9 +5,9 @@
 import { Tape, planHistory, FLAG } from '../../src/core/tape.mjs';
 import { PriceBook, OrderBook } from '../../src/core/book.mjs';
 import { HeatSeries } from '../../src/core/heatmap.mjs';
-import { makeInstrument, splitKey, toTick, decimalsFor } from '../../src/core/instrument.mjs';
+import { makeInstrument, splitKey, toTick, decimalsFor, gridBands, bandOffset } from '../../src/core/instrument.mjs';
 import { SignalEngine } from './signals.mjs';
-import { SessionTracker, sessionStart as sessionOpenAt } from '../../src/core/session.mjs';
+import { SessionTracker, sessionStart as sessionOpenAt, sessionKey } from '../../src/core/session.mjs';
 import { copyState, registerStateClass } from './checkpoint.mjs';
 import { HistoryRows, historyOrder, planHistorySteps, buildInserted, sessionFigures } from './history-merge.mjs';
 import { fairTurn } from './turns.mjs';
@@ -27,7 +27,7 @@ const SIDE = { B: 1, S: -1 };
  * taken); a tape's typed arrays are copied up to its length (at least 64), not its capacity.
  */
 const CHECKPOINT_COPY = market => ({
-  omit: (owner, key) => (owner === market && (key === 'bookView' || key === 'replayClock' || key === 'replayPosition' || key === 'merging' || key === 'mergeQueue' || key === 'mergeProfile')) || (owner === market.mbo && key === 'onEvent'),
+  omit: (owner, key) => (owner === market && (key === 'bookView' || key === 'replayClock' || key === 'replayPosition' || key === 'merging' || key === 'mergeQueue' || key === 'mergeProfile')) || (owner === market && key === 'orderFeed') || (owner === market.mbo && key === 'onEvent'),
   shareItems: (owner, key) => (owner instanceof HeatSeries && key === 'columns') || (owner instanceof Tape && key === 'meta'), // tape.meta entries are replaced, never changed
   binaryLength: (owner, key) => owner instanceof Tape || owner instanceof HistoryRows ? Math.max(owner.length, 64) : undefined,
 });
@@ -89,7 +89,8 @@ export class Market {
     this.sessionStart = 0; this.pv = 0; // Σ tick × size for the session VWAP
     // Session rollover: when a print belongs to a later trading session, the session
     // figures (VWAP, high/low, volume totals) restart at that print. The tape is kept.
-    this.session = new SessionTracker(this.inst.exchange);
+    // Keyed by the instrument's session group (CBOT grains / YM have their own hours; hub2): every other root resolves to the bare exchange.
+    this.session = new SessionTracker(sessionKey(this.inst.exchange, this.inst.root));
     this.sessionIndex = 0; this.sessionBase = { volume: 0, buy: 0, sell: 0 }; this.sessionChanged = false;
     this.minuteVolume = new Map(); // level-1 sources: minute start µs → volume
     this.insertSeq = 0; this.insertLog = []; // history inserts into the tape (see mergeHistory)
@@ -109,7 +110,8 @@ export class Market {
   }
   /** Closures that refer to this market. Re-created (never copied) when a checkpoint is restored. */
   wire() {
-    this.mbo.onEvent = (kind, order, previous, time, id) => this.signals.orderEvent(kind, id, order, previous, time);
+    // orderFeed (server/desk/order-feed.mjs): per-order events for subscribed browser windows — set by DeskService, never replay state.
+    this.mbo.onEvent = (kind, order, previous, time, id) => { this.signals.orderEvent(kind, id, order, previous, time); this.orderFeed?.event(kind, id, order, previous, time); };
     this.bookView = { peak: id => this.mbo.orders.get(id)?.peak || 0, shown: (side, tick) => (side ? this.book.asks : this.book.bids).get(tick) || 0 };
   }
   /** Exact copy of this market's state ({ value, bytes }); closures are left out. */
@@ -179,6 +181,7 @@ export class Market {
           this.book.image(bids, asks, m[3]);
           // The exact end of a rebuild: the image (its own source time); the book is 'ready' in the same flush that carries its levels.
           if (this.bookWait) { this.bookRebuilt = { reason: this.bookWait.reason, fromUs: this.bookWait.atUs, toUs: m[3] || null, dropped: this.counters.droppedBeforeImage || 0 }; this.bookWait = null; }
+          this.markImage(1);
         }
         return true;
       }
@@ -190,7 +193,7 @@ export class Market {
         this.mbo.apply(m[2], m[6], m[3] === 'A' ? 1 : 0, tick, m[5], m[7] || '', m[9]);
         return true;
       }
-      case 'DE': this.mbo.endRebuild(); if (m[2] !== 0) this.mbo.state = 'error'; return true;
+      case 'DE': this.mbo.endRebuild(); if (m[2] !== 0) this.mbo.state = 'error'; this.markImage(2); this.orderFeed?.rebuilt(this, this.stats.lastTime || 0); return true;
       case 'HI': return this.sessionValue('high', m[2] == null ? null : this.tick(m[2]), m[3]);
       case 'LO': return this.sessionValue('low', m[2] == null ? null : this.tick(m[2]), m[3]);
       case 'OP': return this.sessionValue('open', m[2] == null ? null : this.tick(m[2]), m[3]);
@@ -233,10 +236,16 @@ export class Market {
     this.bookWait = { reason, atUs };
     if (this.book.state === 'ready') this.book.state = 'rebuilding';
   }
+  /**
+   * A book image was applied (1: market-by-price image QI; 2: market-by-order rebuild ended, DE): the next heat columns (fine
+   * and coarse each) carry `i` (bitmask), so studies restart their book trackers there (DEFINITIONS C7 "new MBP image / MBO
+   * rebuild"; hub2 item 3). The flags are market state (kept in checkpoints), so a replay marks the same columns however reached.
+   */
+  markImage(bit) { this.imageFine = (this.imageFine || 0) | bit; this.imageCoarse = (this.imageCoarse || 0) | bit; }
   /** Store a provider session value with the session its own timestamp places it in. */
   sessionValue(field, value, timeUs) {
     const ms = timeUs > 0 ? timeUs / 1000 : null;
-    this.sessionValues[field] = { value, sessionStart: ms == null ? null : sessionOpenAt(this.inst.exchange, ms) };
+    this.sessionValues[field] = { value, sessionStart: ms == null ? null : sessionOpenAt(sessionKey(this.inst.exchange, this.inst.root), ms) };
     this.publishStats(); return true;
   }
   /** The market's current session start (ms): from prints when seen, else the subscription's session. */
@@ -314,7 +323,8 @@ export class Market {
       if (this.tradeIds.has(tradeId)) this.duplicateTradeIds++; // the newest trade with an id is the one a correction names
       this.tradeIds.set(tradeId, index); this.tradeIdIndex.push(index); this.tradeIdKeys.push(tradeId);
     }
-    if (!condition) this.signals.trade(Math.max(time, last), tick, m[5], side, m[7] || '', m[8] || '', this.bookView, { high: this.sessionHigh, low: this.sessionLow });
+    if (this.orderFeed) { if (m[8] != null && m[8] !== '') this.orderFeed.fill(String(m[8]), m[5], Math.max(time, last)); this.orderFeed.advance(Math.max(time, last)); }
+    if (!condition) this.signals.trade(Math.max(time, last), tick, m[5], side, m[7] || '', m[8] || '', this.bookView, { high: this.sessionHigh, low: this.sessionLow }, tradeId);
     this.lastTick = tick; this.stats.lastTime = time; this.counters.trades++; this.pv += tick * m[5];
     if (this.sessionHigh == null || tick > this.sessionHigh) this.sessionHigh = tick;
     if (this.sessionLow == null || tick < this.sessionLow) this.sessionLow = tick;
@@ -364,6 +374,13 @@ export class Market {
     }
     this.correctionSeq++;
     if (entry.status !== 'duplicate') this.recomputeSession();
+    // Order-flow signals built from this print are revised or withdrawn (rules v3; signals.mjs correct()). An incomplete
+    // correction (values unknown) leaves them as they are; the print is UNCERTAIN.
+    if (entry.status === 'applied' || entry.status === 'applied-late') {
+      const revised = entry.kind === 'cancel' ? this.signals.correct(entry.tradeId, true, 0, 0, 0, entry.time || 0)
+        : this.signals.correct(entry.tradeId, false, t.tick[index], t.size[index], t.side[index], entry.time || 0);
+      if (revised.length) entry.signals = revised.map(x => x.id);
+    }
   }
   /** Correction counts and the latest log entries, for clients. */
   correctionSummary() {
@@ -601,7 +618,9 @@ export class Market {
     const center = this.center();
     if (center == null || (this.book.state !== 'ready' && this.mbo.state !== 'ready')) return null;
     if (!this.fine.due(nowMs) && !this.coarse.due(nowMs)) return null;
-    const half = this.fine.half, w = this.heatWindow(center - half, center + half);
+    // The window is ±half BAND ticks around the centre (hub2 item 7): a variable-tick instrument steps by the tick of each band
+    // on its common grid; a fixed-tick one is center ± half exactly as before.
+    const half = this.fine.half, bands = gridBands(this.inst), w = this.heatWindow(bandOffset(bands, center, -half), bandOffset(bands, center, half));
     const column = this.fine.sampleWindow(nowMs, w.bid, w.ask);
     if (column) {
       // Book speed: market-by-price + market-by-order updates per second since the last column.
@@ -609,11 +628,13 @@ export class Market {
       column.e = dt > 0 ? Math.round((this.bookEvents - this.lastSampleEvents) * 1000 / dt) : 0;
       column.s = this.spreadTicks(); // best ask − best bid in ticks at this instant; null when either side is missing
       if (w.mbp) column.m = w.mbp; // the MBP-covered range of this column's levels; levels outside it came from MBO (heatLevelSource)
+      if (this.imageFine) { column.i = this.imageFine; this.imageFine = 0; } // a book image / MBO rebuild since the previous column (markImage)
       this.lastSampleMs = nowMs; this.lastSampleEvents = this.bookEvents;
     }
-    const coarse = this.coarse.half === half ? this.coarse.sampleWindow(nowMs, w.bid, w.ask) : this.coarse.sample(nowMs, [...this.levels()], center);
+    const coarse = this.coarse.half === half ? this.coarse.sampleWindow(nowMs, w.bid, w.ask) : this.coarse.sample(nowMs, [...this.levels()], center); // (coarse.half differs only when built so; then grid units, as before)
     if (coarse && column) { coarse.e = column.e; coarse.s = column.s; }
     if (coarse && w.mbp) coarse.m = w.mbp; // the same books at the same instant (levels() uses the same rule)
+    if (coarse && this.imageCoarse) { coarse.i = this.imageCoarse; this.imageCoarse = 0; }
     return column;
   }
 

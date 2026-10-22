@@ -12,9 +12,10 @@
 import { PaceTracker, SprintTracker, InstantSeries, tapeSpeedBars, stopSpotter, cumulativeIceStop, originalView, reconcileCorrections, barAt, FLOW_STUDIES_VERSION } from './flowstudies.mjs';
 import { WallTracker, ReloadTracker, LiquidityScan, LiquidityTracker } from './bookstudies.mjs';
 import { heatGaps } from './regime.mjs';
-import { sessionStart } from './session.mjs';
+import { sessionStart, sessionKey } from './session.mjs';
 import { studyParams } from './studylib.mjs';
 import { instantSpeed } from './tapeflow.mjs';
+import { gridBands } from './instrument.mjs';
 
 export const OWN_FLOW_VERSION = 1;
 const nulls = n => new Array(n).fill(null);
@@ -27,7 +28,7 @@ function cached(market, key, stamp, make) {
 }
 const exchangeOf = m => m?.inst?.exchange || 'CME';
 /** Session start (ms) of a time in µs, by the exchange's session table. */
-export const sessionMsOf = market => { const ex = exchangeOf(market); return us => sessionStart(ex, us / 1000); };
+export const sessionMsOf = market => { const ex = sessionKey(exchangeOf(market), market?.inst?.root || market?.inst?.symbol || null); return us => sessionStart(ex, us / 1000); };
 /** Whether the tape carries aggressor sides (Level 1 stock / ETF data has none: flow studies are unavailable there, C2). */
 export function tapeHasSides(market) {
   const t = market?.tape; if (!t || !t.length) return null;
@@ -37,7 +38,7 @@ export function tapeHasSides(market) {
 /** Gaps (C7) as the heat columns show them: [fromMs, toMs] from the 2 s columns (no samples > 5 s, stale book ≥ 5 s). */
 export function marketGaps(market) {
   const c = market?.coarse; if (!c || !c.length) return [];
-  return cached(market, 'gaps', c.length + ':' + market.coarseBase, () => heatGaps(c).map(g => [g.from, g.to]));
+  return cached(market, 'gaps', c.length + ':' + market.coarseBase, () => heatGaps(c, { images: true }).map(g => [g.from, g.to]));
 }
 const needTape = (market, what) => {
   if (!market) return 'no market (rules / offline evaluation)';
@@ -65,10 +66,10 @@ export function perBar(bars, times, values) {
 
 export function paceOf(market, p) {
   const gaps = marketGaps(market), key = 'pace:' + JSON.stringify(p);
-  const tr = cached(market, key, gaps.length, () => new PaceTracker(p, sessionMsOf(market), gaps));
+  const tr = cached(market, key, gaps.length, () => new PaceTracker({ ...p, bands: gridBands(market.inst) }, sessionMsOf(market), gaps));
   tr.update(market.tape);
   const r = tr.result(), ov = originalView(market.tape);
-  if (ov) r.events = cached(market, key + ':orig', market.tape.length + ':' + market.tape.originals.size, () => reconcileCorrections(r.events, new PaceTracker(p, sessionMsOf(market), gaps).update(ov).result().events, (a, b) => a.d === b.d && a.level === b.level && Math.abs((a.I ?? 0) - (b.I ?? 0)) < 1e-9));
+  if (ov) r.events = cached(market, key + ':orig', market.tape.length + ':' + market.tape.originals.size, () => reconcileCorrections(r.events, new PaceTracker({ ...p, bands: gridBands(market.inst) }, sessionMsOf(market), gaps).update(ov).result().events, (a, b) => a.d === b.d && a.level === b.level && Math.abs((a.I ?? 0) - (b.I ?? 0)) < 1e-9));
   return r;
 }
 export function sprintOf(market, p) {
@@ -83,10 +84,22 @@ export function instantOf(market, unit) {
   const tr = cached(market, 'instant:' + unit, 0, () => new InstantSeries(unit, sessionMsOf(market)));
   return tr.update(market.tape);
 }
-const gapOpts = market => ({ sessionOf: sessionMsOf(market) });
-export function wallOf(market, p) { return cached(market, 'wall:' + JSON.stringify(p), 0, () => new WallTracker(p, gapOpts(market))).update(market.fine, market.fineBase, market.tape).result(market.tape); }
-export function reloadOf(market, p) { return cached(market, 'reload:' + JSON.stringify(p), 0, () => new ReloadTracker(p, gapOpts(market), sessionMsOf(market))).update(market.fine, market.fineBase, market.tape).result(market.tape); }
-export function scanOf(market, p) { return cached(market, 'scan:' + JSON.stringify(p), 0, () => new LiquidityScan(p, gapOpts(market))).update(market.fine, market.fineBase); }
+/** Gap options for the book trackers; `bands`: a variable-tick instrument's grid bands (tick-distance parameters in band ticks, hub2 item 7). */
+const gapOpts = market => ({ sessionOf: sessionMsOf(market), bands: gridBands(market?.inst) });
+/**
+ * The per-order feed (hub2 item 1) for a market with an order book: asked for on demand (MarketStore.wantOrders; the hub covers
+ * from that moment) and returned when present. Wall's MBO pull rule, Reload's "refresh" and the Scan's minimum age use it.
+ */
+export function ordersOf(market, need = false) {
+  if (!market) return null;
+  if ((need || market.mboState === 'ready') && typeof market.wantOrders === 'function') market.wantOrders();
+  return market.orders || null;
+}
+/** Status text: where the order feed covers. */
+export const orderBasis = (o, what) => o && o.through > o.from ? what + ': MBO from ' + new Date(o.from / 1000).toISOString().slice(11, 19) + ' UTC (order feed), MBP-inferred before' : what + ': MBP-inferred (no per-order feed here)';
+export function wallOf(market, p) { return cached(market, 'wall:' + JSON.stringify(p), 0, () => new WallTracker(p, gapOpts(market))).update(market.fine, market.fineBase, market.tape, ordersOf(market)).result(market.tape); }
+export function reloadOf(market, p) { return cached(market, 'reload:' + JSON.stringify(p), 0, () => new ReloadTracker(p, gapOpts(market), sessionMsOf(market))).update(market.fine, market.fineBase, market.tape, ordersOf(market)).result(market.tape); }
+export function scanOf(market, p) { return cached(market, 'scan:' + JSON.stringify(p), 0, () => new LiquidityScan(p, gapOpts(market))).update(market.fine, market.fineBase, p.minAge > 0 ? ordersOf(market, true) : null); }
 /** Liquidity Tracker on the 250 ms columns held (default, as defined) or the 2 s columns of the whole session. */
 export function trackerOf(market, p) {
   const cols = p.columns === '2s' ? 'coarse' : 'fine', q = { ...p }; delete q.columns;
@@ -145,7 +158,7 @@ export function tdSpeedInstantStudy({ bars, p, market }) {
 export function tdStopStudy({ bars, p, market, sessionOf }) {
   const keys = ['runs', 'p95']; const why = needTape(market, 'tape with aggressor sides and the hub\'s sweeps'); if (why) return why.startsWith('no market') ? empty(bars, keys, why) : fail(why);
   const sig = market.signals instanceof Map ? [...market.signals.values()] : market.signals || [];
-  const ev = stopSpotter(sig, market.tape, bars, sessionOf ? (us => sessionOf(us)) : sessionMsOf(market), exchangeOf(market), p);
+  const ev = stopSpotter(sig, market.tape, bars, sessionOf ? (us => sessionOf(us)) : sessionMsOf(market), exchangeOf(market), { ...p, bands: gridBands(market.inst) });
   const runs = nulls(bars.length), p95 = nulls(bars.length), marks = [];
   for (const e of ev) {
     const i = barAt(bars, e.t); if (i < 0) continue;
@@ -153,7 +166,7 @@ export function tdStopStudy({ bars, p, market, sessionOf }) {
     if (!e.qualifies && !p.showAll) continue;
     if (e.qualifies) runs[i] = (runs[i] ?? 0) + e.side * e.size;
     const k = barAt(bars, e.at);
-    marks.push({ index: i, known: Math.max(i, k), tick: e.tick, kind: e.side > 0 ? 'low' : 'high', confirmed: e.qualifies, label: (e.side > 0 ? '↑' : '↓') + ' probable stop run · ' + e.pool + ' · ' + e.size + (e.p95 != null ? ' ≥ p95 ' + e.p95 : ' (warming up)') + (e.outcome ? ' · ' + e.outcome : '') + (e.qualifies ? '' : ' (below p95)') });
+    marks.push({ index: i, known: Math.max(i, k), tick: e.tick, kind: e.side > 0 ? 'low' : 'high', confirmed: e.qualifies, label: (e.side > 0 ? '↑' : '↓') + ' probable stop run · ' + e.pool + ' · ' + e.size + (e.p95 != null ? ' ≥ p95 ' + e.p95 : ' (warming up)') + (e.outcome ? ' · ' + e.outcome : '') + (e.status ? ' · ' + e.status : e.qualifies ? '' : ' (below p95)') });
   }
   return { runs, p95, _marks: marks, _status: 'inferred from sweeps through stop pools — never a claim of stop-order origin' };
 }
@@ -175,11 +188,11 @@ export function tdWallStudy({ bars, p, market }) {
     const to = w.endAt == null ? null : Math.max(from, barAt(bars, ms(w.endAt)));
     // weight: peak ÷ threshold — the chart draws the band's thickness by it (DEFINITIONS E10 "thickness by peak size").
     zones.push({ from, to, top: w.tick, bottom: w.tick, kind: w.side ? 'bear' : 'bull', filled: w.state === 'candidate' || w.end != null, known: from, weight: w.thr > 0 ? w.peak / w.thr : null,
-      label: (w.state === 'candidate' ? 'wall candidate ' : (w.side ? 'ask' : 'bid') + ' wall ') + w.peak + ' · absorbed ' + (w.absorbed == null ? '—' : pct(w.absorbed)) + (w.unknown ? ' (?' + w.unknown + ')' : '') + (w.end ? ' · ' + w.end : '') + (w.revised ? ' · revised (correction)' : '') + ' · thr ' + w.thr });
+      label: (w.state === 'candidate' ? 'wall candidate ' : (w.side ? 'ask' : 'bid') + ' wall ') + w.peak + ' · absorbed ' + (w.absorbed == null ? '—' : pct(w.absorbed)) + (w.unknown ? ' (?' + w.unknown + ')' : '') + (w.end ? ' · ' + w.end + (w.end === 'pulled' && w.pullBasis ? ' (' + w.pullBasis + ')' : '') : '') + (w.revised ? ' · revised (correction)' : '') + ' · thr ' + w.thr });
     if (w.conf != null) for (let i = from; i <= (to ?? bars.length - 1); i++) active[i] = (active[i] ?? 0) + 1;
   }
   const bidThr = nulls(bars.length), askThr = nulls(bars.length); if (bars.length) { bidThr[bars.length - 1] = r.thr[0]; askThr[bars.length - 1] = r.thr[1]; }
-  return { bidThr, askThr, active, _zones: zones, _status: 'MBP-inferred (displayed sizes; no order deletes in the browser) · 250 ms columns held' };
+  return { bidThr, askThr, active, _zones: zones, _status: orderBasis(market.orders, 'pull rule') + ' · walls from displayed sizes · 250 ms columns held' };
 }
 /** TD Reload: bands, and per bar the reloads and pulled contracts. */
 export function tdReloadStudy({ bars, p, market }) {
@@ -189,16 +202,16 @@ export function tdReloadStudy({ bars, p, market }) {
   for (const x of r.removals) { const i = barAt(bars, ms(x.t)); if (i >= 0) pulled[i] = (pulled[i] ?? 0) + x.pulled; }
   for (const b of r.bands) {
     const from = barAt(bars, ms(b.from)); if (from < 0) continue;
-    zones.push({ from, to: b.endAt == null ? null : Math.max(from, barAt(bars, ms(b.endAt))), top: b.tick, bottom: b.tick, kind: b.side ? 'bear' : 'bull', filled: b.end != null, known: from, label: 'reload ×' + b.reloads + ' · pulled ' + b.pulled + ' / consumed ' + b.consumed + (b.end ? ' · ' + b.end : '') + (b.revised ? ' · revised (correction)' : '') });
+    zones.push({ from, to: b.endAt == null ? null : Math.max(from, barAt(bars, ms(b.endAt))), top: b.tick, bottom: b.tick, kind: b.side ? 'bear' : 'bull', filled: b.end != null, known: from, label: 'reload ×' + b.reloads + (b.refresh ? ' (refresh ' + b.refresh + ')' : '') + ' · pulled ' + b.pulled + ' / consumed ' + b.consumed + (b.end ? ' · ' + b.end : '') + (b.revised ? ' · revised (correction)' : '') });
   }
   const threshold = nulls(bars.length); if (bars.length) threshold[bars.length - 1] = r.threshold;
-  return { reloads, pulled, threshold, _zones: zones, _status: 'MBP-inferred: pulled = removed − traded at the level in that second · threshold ' + (r.warming ? 'warming up' : r.threshold) };
+  return { reloads, pulled, threshold, _zones: zones, _status: orderBasis(market.orders, 'refresh (same-id re-adds)') + ' · pulled = removed − traded at the level in that second · threshold ' + (r.warming ? 'warming up' : r.threshold) };
 }
 /** TD Liquidity Scan: smoothed bid / ask (or % of reference) and the smoothed difference per bar. */
 export function tdScanStudy({ bars, p, market }) {
   const keys = ['B', 'A', 'diff', 'ratio']; const why = needBook(market); if (why) return why.startsWith('no market') ? empty(bars, keys, why) : fail(why);
   const s = scanOf(market, p), t = s.t.map(ms), pctMode = p.show === 'percent';
-  return { B: perBar(bars, t, pctMode ? s.pB : s.sB), A: perBar(bars, t, pctMode ? s.pA : s.sA), diff: perBar(bars, t, s.sD), ratio: perBar(bars, t, s.ratio), _status: 'MBP-inferred (displayed sizes); ' + (p.reference === 'last' ? '% of the previous sample' : '% of the peak since the last reset') };
+  return { B: perBar(bars, t, pctMode ? s.pB : s.sB), A: perBar(bars, t, pctMode ? s.pA : s.sA), diff: perBar(bars, t, s.sD), ratio: perBar(bars, t, s.ratio), _status: (p.minAge > 0 ? 'orders resting ≥ ' + p.minAge + ' s (order feed; unknown where it does not cover) · ' : 'MBP (displayed sizes); ') + (p.reference === 'last' ? '% of the previous sample' : '% of the peak since the last reset') };
 }
 /** TD Liquidity Tracker: depth ratio d per bar; thin / thick events. */
 export function tdTrackerStudy({ bars, p, market }) {

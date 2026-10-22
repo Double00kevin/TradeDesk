@@ -602,11 +602,18 @@ export function snapshotReport(s: RunSnapshot, generatedAt = Date.now()) {
 export function snapshotCompare(s: RunSnapshot, path: (string | number)[], values: number[]) { return compareParams(s.rule, path, values, s.bars, s.ctx, s.opts); }
 /** The journal analysis record of a frozen run. */
 export function snapshotRecord(s: RunSnapshot) {
-  const r = snapshotReport(s), split = s.run.splitUs;
+  const r = snapshotReport(s), split = s.run.splitUs, cs = s.run.costed || null;
   return { rule: { id: s.ruleId, name: s.ruleName, revision: s.revision, reads: r.json.rule.reads }, market: s.market, symbol: s.inst.symbol, bars: s.spec, direction: s.opts.direction, horizon: s.opts.horizon,
     splitUs: split, tickSize: s.inst.tickSize, pointValue: s.inst.pointValue, currency: s.inst.currency, results: r.json.results, flags: s.run.flags,
     replayPosition: s.replayAt ? { lines: s.replayAt.lines, clockUs: s.replayAt.clockUs } : null,
-    hits: s.run.all.hits.map(x => ({ time: x.time, entryTick: x.entry, exitTick: x.exit, ticks: x.ret, sample: split == null ? 'all' : x.time < split ? 'in' : 'out' })),
-    // Costed results (hypothetical; docs/BACKTEST.md): carried for the journal import (F16.04); the current journal store keeps the no-cost parts only.
-    hypothetical: true, costs: r.json.settings.costs ?? null, costedResults: r.json.costed ?? null };
+    hits: s.run.all.hits.map((x, k) => ({ time: x.time, entryTick: x.entry, exitTick: x.exit, ticks: x.ret, sample: split == null ? 'all' : x.time < split ? 'in' : 'out',
+      ...(cs ? { costed: costedHitRecord(cs.hits[k], s.bars) } : {}) })),
+    // Costed results (hypothetical; docs/BACKTEST.md), kept by the journal store beside the no-cost ones (docs/JOURNAL.md#analysis-costed).
+    hypothetical: true, costs: r.json.settings.costs ?? null, costedResults: r.json.costed ?? null, tickValue: cs ? cs.tickValue : null };
+}
+/** One hit's costed part for the journal record: prices in ticks, fill times in UTC µs (the fill bar's start). */
+function costedHitRecord(c: CostedHit, bars: Bar[]) {
+  const known = c.entryFill != null;
+  return { status: c.status, reason: c.reason, quantity: c.quantity, filled: c.filled, fills: c.fills.map(([k, q]) => [bars[k]?.start ?? null, q]),
+    entryFillTick: c.entryFill, exitFillTick: c.exitFill, grossTicks: c.grossTicks, netTicks: known ? c.ret : null, fees: c.fees, value: c.value, mfeTicks: known ? c.mfe : null, maeTicks: known ? c.mae : null };
 }

@@ -42,7 +42,7 @@ import { imbalances, aggressiveOrders } from '../../src/core/orderflow.mjs';
 import { formatTick, toTick } from '../../src/core/instrument.mjs';
 import { TimeBarBuilder } from '../../src/core/timebars.mjs';
 import { evaluateRule, ruleHits, validateRule } from '../../src/core/pattern.mjs';
-import { segmentStart, plainSessionStart } from '../../src/core/session.mjs';
+import { segmentStart, plainSessionStart, sessionKey } from '../../src/core/session.mjs';
 import { serverCalendar as installServerCalendar } from './exchange-calendar.mjs';
 import { DrawingWatch, DRAWING_CONDITIONS, shapeKind, STUDY_CONDITIONS, studyAlertRule } from '../../src/core/conditions.mjs';
 import { studyDef, checkStudyParams } from '../../src/core/studylib.mjs';
@@ -347,10 +347,10 @@ export class AlertEngine {
    * signals, MBO state, heat columns (liquidity flow, cached per alert) and the option series.
    */
   ruleContext(rule, market, st, p, revision) {
-    const exchange = market.inst.exchange, cal = this.calendar, memo = st.sessionMemo ??= new Map();
+    const exchange = market.inst.exchange, sk = sessionKey(exchange, market.inst.root || market.inst.symbol), cal = this.calendar, memo = st.sessionMemo ??= new Map();
     const sessionOf = start => { // the session start (ms) of a bar start (µs), calendar rules as the desk's pages use them
       const minute = Math.floor(start / 60e6); let v = memo.get(minute);
-      if (v === undefined) { const ms = start / 1000; v = cal ? cal.sessionStart(exchange, ms, plainSessionStart(exchange, ms)) : segmentStart(exchange, ms); memo.set(minute, v); if (memo.size > 50000) memo.clear(); }
+      if (v === undefined) { const ms = start / 1000; v = cal ? cal.sessionStart(sk, ms, plainSessionStart(sk, ms)) : segmentStart(sk, ms); memo.set(minute, v); if (memo.size > 50000) memo.clear(); } // sk: grains / YM session group
       return v;
     };
     const coarse = market.coarse, liq = st.liq ??= new Map();

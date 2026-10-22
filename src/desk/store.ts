@@ -3,12 +3,13 @@
 // heat columns by lifetime index). Panels read from these stores.
 
 import { Tape, FLAG, TAPE_META_KEEP } from '../core/tape.mjs';
-import { SessionTracker } from '../core/session.mjs';
+import { SessionTracker, sessionKey } from '../core/session.mjs';
 import { Connection } from './net';
+import { OrderMirror } from '../core/orderfeed.mjs';
 
 export type Inst = { key: string; exchange: string; symbol: string; root: string; description: string; type: string; currency: string; pointValue: number; tickSize: number; priceDecimals: number; display: string; source: string; expiration?: string | null };
 /** Heat column: time ms, keyframe flag, rows [tick, bid, ask]…, book updates/s (e), inside spread in ticks (s, null = one side missing). */
-export type HeatColumn = { t: number; k: number; r: number[]; e?: number; s?: number | null; m?: [number | null, number | null] }; // m: MBP range (heatLevelSource, src/core/heatmap.mjs)
+export type HeatColumn = { t: number; k: number; r: number[]; e?: number; s?: number | null; m?: [number | null, number | null]; i?: number }; // i: book image (1) / MBO rebuild (2) since the previous column (hub2) // m: MBP range (heatLevelSource, src/core/heatmap.mjs)
 /** Server-detected order-flow signal (our implementation, unvalidated): see server/desk/signals.mjs. */
 export type Signal = { id: string; kind: 'iceberg' | 'sweep' | 'absorption'; time: number; at?: number; tick: number; side: number; size: number; hist?: [number, number][]; histGap?: [number, number]; detail: any; u: number };
 export type AlertRule = { id: string; market: string; kind: string; params: any; enabled: boolean; repeat: 'once' | 'cooldown'; cooldownSec: number; note: string; created: number };
@@ -24,6 +25,9 @@ export type AlertEvent = { id: string; rule: string; kind: string; market: strin
 
 export type CorrectionEntry = { seq: number; kind: 'cancel' | 'correct'; tradeId: string; time: number | null; receiveUs: number | null; reason: string; index: number; status: string; price?: number | null; size?: number | null; side?: string };
 export type CorrectionSummary = { support: string; total: number; byStatus: Record<string, number>; pending: number; duplicateTradeIds: number; seq: number; log: CorrectionEntry[] };
+
+/** A window's order feed is dropped after this long without a study asking for it. */
+export const ORDER_IDLE_MS = 120000;
 
 export class MarketStore {
   inst!: Inst;
@@ -66,7 +70,24 @@ export class MarketStore {
   bookAtUs: number | null = null; desync = false; rebuilding: string | null = null;
   private sourceGaps: number | null = null; private hubBookStates = false;
   private listeners = new Set<() => void>();
+  /**
+   * The hub's per-order MBO feed (hub2 item 1; src/core/orderfeed.mjs), present while this window subscribes to it. Studies
+   * that need it call wantOrders() (subscribe-on-demand); Stores drops the subscription after ORDER_IDLE_MS without demand.
+   */
+  orders: OrderMirror | null = null; ordersWanted = 0; ordersVersion = 0;
+  /** Set by Stores: ask the hub for this market's order feed. */
+  requestOrders: (() => void) | null = null;
   constructor(public id: string) {}
+  wantOrders() { this.ordersWanted = Date.now(); if (!this.orders) this.requestOrders?.(); }
+  /** An 'orders' message: a window (reset) or final rows. */
+  ordersMessage(m: any) {
+    if (m.gone) { this.orders = null; this.attachOrders(); this.ordersVersion++; this.changed(); return; }
+    if (m.reset || !this.orders) { (this.orders ??= new OrderMirror()).reset(m); }
+    else this.orders.append(m.rows || [], m.through);
+    this.attachOrders(); this.ordersVersion++; this.changed();
+  }
+  /** Deep Delta's Order unit reads the feed through the tape (every caller passes store.tape). */
+  private attachOrders() { const t: any = this.tape; t.orders = this.orders; t.wantOrders = () => this.wantOrders(); }
   /** Last traded price: the latest print that was not cancelled. */
   get last(): number | null { const t = this.tape; for (let i = t.length - 1; i >= 0; i--) if (!(t.flags[i] & FLAG.CANCELLED)) return t.tick[i]; return null; }
   onChange(fn: () => void) { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
@@ -77,7 +98,7 @@ export class MarketStore {
   }
   private addProfile(from: number) {
     const t = this.tape;
-    if (from === 0 || !this.tracker) { this.tracker = new SessionTracker(this.inst?.exchange || 'CME'); this.resetSession(0); }
+    if (from === 0 || !this.tracker) { this.tracker = new SessionTracker(this.inst ? sessionKey(this.inst.exchange || 'CME', this.inst.root || this.inst.symbol) : 'CME'); this.resetSession(0); } // grains / YM: their own session group (docs/SESSIONS.md#groups)
     for (let i = from; i < t.length; i++) {
       if (this.tracker.update(t.time[i] / 1000) || i === 0) {
         if (i > 0) this.resetSession(i);
@@ -94,7 +115,7 @@ export class MarketStore {
   }
   snapshot(m: any) {
     this.inst = m.inst; this.source = m.source;
-    this.tape = new Tape(Math.max(1 << 14, m.tapeLength + 4096)); this.tape.decode(m.tape);
+    this.tape = new Tape(Math.max(1 << 14, m.tapeLength + 4096)); this.tape.decode(m.tape); this.attachOrders();
     // The original observation of corrected rows and late prints' own source times (shown in the tape; numbers use the corrected values).
     this.tape.originals = new Map(m.tapeNotes?.originals || []); this.tape.lateSource = new Map(m.tapeNotes?.lateSource || []);
     this.tape.meta = new Map(m.tapeNotes?.meta || []); // each print's aggressor/passive order ids, receive time and condition text, where the feed supplies them
@@ -203,10 +224,13 @@ export class MarketStore {
     // Book speed for the coarse column: mean of the fine columns it covers.
     let sum = 0, n = 0; const since = t - this.coarseRes;
     for (let i = upto; i >= 0 && this.fine[i].t > since; i--) if (this.fine[i].e != null) { sum += this.fine[i].e!; n++; }
+    // Book images / MBO rebuilds (i) in the fine columns since the previous coarse column (exclusive) through this one.
+    const prevT = this.coarse.length ? this.coarse[this.coarse.length - 1].t : -Infinity; let img = 0;
+    for (let i = upto; i >= 0 && this.fine[i].t > prevT; i--) img |= this.fine[i].i || 0;
     // Spread: the value sampled at time t (the triggering column), not a later one.
     // Level source (MBP range) as sampled with the triggering column, like the spread.
     const m = this.fine[upto]?.m;
-    this.coarse.push({ t, k: 1, r, e: n ? Math.round(sum / n) : 0, s: this.fine[upto]?.s ?? null, ...(m ? { m } : {}) });
+    this.coarse.push({ t, k: 1, r, e: n ? Math.round(sum / n) : 0, s: this.fine[upto]?.s ?? null, ...(m ? { m } : {}), ...(img ? { i: img } : {}) });
   }
   /** Traded volume at price over trades with time >= fromUs: tick → [sell, buy, noAggressor]. */
   recentTraded(fromUs: number) {
@@ -234,6 +258,7 @@ export class Stores {
     conn.on(m => {
       if (m.t === 'snapshot') this.get(m.id).snapshot(m);
       else if (m.t === 'tick') this.stores.get(m.id)?.tick(m);
+      else if (m.t === 'orders') this.stores.get(m.id)?.ordersMessage(m);
       else if (m.t === 'status' || m.t === 'hello') {
         this.status = m.status;
         for (const mk of m.status?.markets || []) if (mk?.counters) this.stores.get(mk.id)?.noteSourceGaps(Number(mk.counters.gaps)); // feed-gap count (the rebuilding state comes with the book state)
@@ -249,11 +274,34 @@ export class Stores {
       if (s !== 'open') return;
       void (async () => {
         for (const id of this.refs.keys()) await conn.request('watch', { id }).catch(() => {});
+        for (const id of this.orderSubs) await conn.request('orders-watch', { id }).catch(() => {}); // a fresh window after a reconnect
         for (const [id, r] of this.gexRefs) void this.requestGex(id, r.mode);
       })();
     });
   }
-  get(id: string) { let s = this.stores.get(id); if (!s) this.stores.set(id, s = new MarketStore(id)); return s; }
+  get(id: string) {
+    let s = this.stores.get(id);
+    if (!s) { this.stores.set(id, s = new MarketStore(id)); const st = s; st.requestOrders = () => this.subscribeOrders(st); }
+    return s;
+  }
+  /** Order-feed subscriptions (subscribe-on-demand): market id → true while subscribed. */
+  private orderSubs = new Set<string>(); private orderTimer: any = null;
+  private subscribeOrders(s: MarketStore) {
+    if (this.orderSubs.has(s.id) || !this.refs.has(s.id)) return;
+    this.orderSubs.add(s.id);
+    void this.conn.request('orders-watch', { id: s.id }).catch(() => { this.orderSubs.delete(s.id); });
+    this.orderTimer ??= setInterval(() => this.idleOrders(), 15000);
+  }
+  /** Drop feeds no study asked for in the last ORDER_IDLE_MS (and those of markets no longer watched). */
+  private idleOrders() {
+    const now = Date.now();
+    for (const id of [...this.orderSubs]) {
+      const s = this.stores.get(id);
+      if (s && this.refs.has(id) && now - s.ordersWanted < ORDER_IDLE_MS) continue;
+      this.orderSubs.delete(id); this.conn.send({ op: 'orders-unwatch', id }); if (s) { s.orders = null; s.ordersVersion++; }
+    }
+    if (!this.orderSubs.size) { clearInterval(this.orderTimer); this.orderTimer = null; }
+  }
   /** Start watching; returns a release function. */
   watch(id: string, options: { depth?: boolean; mbo?: boolean } = {}) {
     const n = (this.refs.get(id) || 0) + 1; this.refs.set(id, n);

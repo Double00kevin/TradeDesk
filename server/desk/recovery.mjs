@@ -132,10 +132,17 @@ const CUT = Symbol('cut');
 /**
  * Decoded text of a segment that is not intact, piece by piece (see the rules above), with CUT where the text does
  * not continue (a torn record before it is dropped). Fills report.truncated / holes / unreadBytes / zeroBytes.
+ *
+ * Restart points (piece seek index, F15.06 hub2; docs/LIVE_PROTOCOL.md#recording-recovery): everything this reader does
+ * after a piece is a function of its state (pos, p, memberStart, limit, crc, length, whole) and the file's bytes. `mark`
+ * receives that state after each whole piece or member was taken; `start` (such a state) begins the reading there, and
+ * the text from it is exactly the text a read from the file's start gives after that point.
  */
-async function* recoverText(fh, size, report) {
+async function* recoverText(fh, size, report, start = null, mark = null) {
   let pos = 0, p = null; // pos: where a gzip member is expected; p: raw restart point inside a member
   let memberStart = 0, limit = size, crc = 0, length = 0, whole = false; // the member being read: is it read whole (CRC check)?
+  if (start) ({ pos, p, memberStart, limit, crc, length, whole } = start);
+  const state = () => ({ pos, p, memberStart, limit, crc, length, whole });
   const hole = async from => { // [from, …) is not read: resume at the next restart point
     const next = await nextRestart(fh, size, from), to = next ? next.at : size;
     const zero = await zeroRunIn(fh, from, to);
@@ -170,12 +177,13 @@ async function* recoverText(fh, size, report) {
     // run's, recordings before the segment format) ends this member's data: its pieces are decoded up to there.
     const zero = await zeroRunIn(fh, p, Math.min(limit, p + MAX_PIECE)), end = zero >= 0 ? zero : limit;
     const piece = await nextPiece(fh, p, end);
-    if (piece.kind === 'piece') { if (sound(piece.out, p, piece.next)) yield emit(piece.out); else { emit(piece.out); yield CUT; } p = piece.next; continue; }
+    if (piece.kind === 'piece') { if (sound(piece.out, p, piece.next)) yield emit(piece.out); else { emit(piece.out); yield CUT; } p = piece.next; mark?.(state()); continue; }
     if (piece.kind === 'member') {
       if (sound(piece.out, p, piece.next)) yield emit(piece.out); else { emit(piece.out); yield CUT; }
       p = null; pos = piece.next;
       if (pos > size) report.truncated = true; // the trailer itself cut off
       else if (whole) { const t = await readAt(fh, pos - 8, 8); if (t.readUInt32LE(0) !== crc >>> 0 || t.readUInt32LE(4) !== length >>> 0) report.altered.push({ fromByte: memberStart, toByte: pos }); }
+      if (pos <= size) mark?.(state());
       continue;
     }
     if (piece.kind === 'tail') {
@@ -216,6 +224,10 @@ export function newReport() { return { truncated: false, cuts: [], altered: [], 
 
 /**
  * Records of one segment file (an open FileHandle) in batches of up to `batch`.
+ * Piece seek index (read piece by piece only): `onPoint({ lines, state })` is called at each restart point — after a
+ * whole piece or member, with no partial line or character pending — where `lines` records came before it; `start`
+ * (one such point) reads from there: the records are exactly those a read from the start gives after its first
+ * `start.lines` (the report then covers only what was read from the point).
  * `intact`: true → one gunzip stream (the file is known to decode cleanly: its hour index says so); should it not, the
  * read stops at the failure and report.damaged is set (the index is out of date). false → piece by piece (recoverText).
  * `report` (newReport()) is final when the iterator ends:
@@ -225,12 +237,13 @@ export function newReport() { return { truncated: false, cuts: [], altered: [], 
  * `tap` ({ data(chunk), end() }) receives every byte of the file from its start, once, in order; end() when the whole
  * file was taken into account (not when the reader stopped early).
  */
-export async function* segmentRecords(fh, { batch = 4096, tap = null, report = newReport(), intact = false } = {}) {
+export async function* segmentRecords(fh, { batch = 4096, tap = null, report = newReport(), intact = false, start = null, onPoint = null } = {}) {
   const size = (await fh.stat()).size; report.bytes = size;
   let decoder = new StringDecoder('utf8'), rest = '', out = [], resumed = false, lastUs = null, open = null;
-  const keep = r => { out.push(r); if (resumed) report.recoveredLines++; if (open) { open.afterUs = r[0]; open = null; } lastUs = r[0]; };
+  let count = start ? start.lines : 0, clean = true; // records so far; clean: no partial character pending in the decoder
+  const keep = r => { out.push(r); count++; if (resumed) report.recoveredLines++; if (open) { open.afterUs = r[0]; open = null; } lastUs = r[0]; };
   const take = text => { if (!text) return; const r = parseRecord(text); if (r) keep(r); else report.unparsable++; };
-  const tear = () => { const tail = rest + decoder.end(); rest = ''; decoder = new StringDecoder('utf8'); if (tail) { const r = parseRecord(tail); if (r) keep(r); else { report.unparsable++; report.torn++; } } };
+  const tear = () => { const tail = rest + decoder.end(); rest = ''; decoder = new StringDecoder('utf8'); clean = true; if (tail) { const r = parseRecord(tail); if (r) keep(r); else { report.unparsable++; report.torn++; } } };
   const lines = text => { const parts = (rest + decoder.write(text)).split('\n'); rest = parts.pop(); for (const x of parts) take(x); };
   if (intact) {
     const z = createGunzip(); let readError = null, tapped = 0;
@@ -256,8 +269,10 @@ export async function* segmentRecords(fh, { batch = 4096, tap = null, report = n
   report.recovered = true;
   if (tap) { for (let p = 0; p < size; p += SLICE) tap.data(await readAt(fh, p, Math.min(SLICE, size - p))); tap.end(); } // what the records below depend on
   if (!size) report.truncated = true; // created and never written: cut off before its first flush
-  for await (const piece of recoverText(fh, size, report)) {
+  const mark = onPoint && (state => { if (clean && rest === '') onPoint({ lines: count, state }); });
+  for await (const piece of recoverText(fh, size, report, start?.state ?? null, mark || null)) {
     if (piece === CUT) { tear(); resumed = true; if (!open && report.cutTimes.length < 50) report.cutTimes.push(open = { beforeUs: lastUs, afterUs: null }); continue; }
+    if (piece.length) clean = piece[piece.length - 1] === 10;
     lines(piece);
     if (out.length >= batch) { yield out; out = []; }
   }
