@@ -10,7 +10,7 @@ export const CAPS = [
   ['trades', 'Individual trades'], ['side', 'Aggressor side'], ['quotes', 'Best bid/ask (level 1)'], ['depth', 'Market by price (level 2)'],
   ['mbo', 'Market by order'], ['orderIds', 'Order ids on trades'], ['sequence', 'Source sequence / gap contract'], ['tradeHistory', 'Trade back-fill'],
   ['barHistory', 'Minute/daily history'], ['greeksOI', 'Option Greeks / open interest'], ['conditions', 'Trade conditions'], ['corrections', 'Trade cancels/corrections'],
-  ['realtime', 'Real time or delayed'],
+  ['realtime', 'Real time or delayed'], ['entitlement', 'Market-data entitlement'], ['session', 'Session hours / open state'],
 ];
 const USABLE = new Set(['yes', 'entitlement', 'conditional', 'synthetic', 'recorded']);
 
@@ -29,6 +29,8 @@ const RITHMIC_FUTURE = {
   conditions: ['yes', 'Condition trades arrive separately (TC) and can be excluded.'],
   corrections: ['no', 'Not supplied: the bridge emits no trade cancels/corrections (Rithmic support unverified).'],
   realtime: ['yes', 'Real time through R|Trader Pro; the bridge has no delayed mode.'],
+  entitlement: ['entitlement', 'Per-exchange entitlements on the Rithmic account; a refused subscription or book is shown per instrument.'],
+  session: ['conditional', 'Configured exchange session table (src/core/session.mjs); exchange holidays/early closes are not known.'],
 };
 const RITHMIC_OPTION = {
   ...RITHMIC_FUTURE,
@@ -39,7 +41,7 @@ const SCHWAB_EQUITY = {
   trades: ['no', 'Schwab level 1 carries no individual trades: volume is the cumulative total.'],
   side: ['no', 'No aggressor side in Schwab level 1.'],
   quotes: ['yes', 'Level 1 quotes (LEVELONE_EQUITIES, or 2 s REST polling when the streamer is unavailable).'],
-  depth: ['not-implemented', 'Schwab streams level 2 (NYSE_BOOK, NASDAQ_BOOK) only with level2Permissions; TradeDesk does not subscribe them.'],
+  depth: ['unknown', 'Schwab streams level 2 (NASDAQ_BOOK, NYSE_BOOK) only with level2Permissions; TradeDesk does not subscribe them until userPreference shows that permission (not known yet).'],
   mbo: ['no', 'Schwab offers no market-by-order data.'],
   orderIds: ['no', 'No order ids in level 1.'],
   sequence: ['no', 'No sequence numbers in level 1.'],
@@ -49,6 +51,8 @@ const SCHWAB_EQUITY = {
   conditions: ['no', 'No trade conditions in level 1.'],
   corrections: ['no', 'Not applicable: no individual trades.'],
   realtime: ['conditional', 'Real time (SIP) when the account is entitled; otherwise NFL quotes — delayed or from a subset of exchanges (quote field "delayed").'],
+  entitlement: ['entitlement', 'Streamer LOGIN status (PN/NP/PP) and userPreference offers (level2Permissions, mktDataPermission) decide what is delivered; not known until Schwab connects.'],
+  session: ['conditional', 'Schwab market hours (GET /markets, today to one year ahead) when fetched; otherwise the configured US table (04:00 day start, 09:30–16:00 regular; no holidays).'],
 };
 const SCHWAB_INDEX = {
   ...SCHWAB_EQUITY,
@@ -58,6 +62,30 @@ const SCHWAB_INDEX = {
 };
 const SIM = Object.fromEntries(CAPS.map(([k]) => [k, ['synthetic', 'Simulated offline data: not market behaviour.']]));
 SIM.sequence = ['no', 'The simulator has no sequence contract.'];
+SIM.entitlement = ['synthetic', 'Simulated offline data: no entitlement applies.'];
+
+const LOGIN_TEXT = { PN: 'Non-Paying Professional', NP: 'Non-Professional', PP: 'Paying Professional' };
+/**
+ * Schwab facts observed by the desk (server/desk/schwab.mjs 'SCAP'): observed.level2 (userPreference offers level2Permissions),
+ * observed.login (streamer LOGIN status PN/NP/PP), observed.mktData, observed.book (market book state), observed.hours
+ * ({ source, phase, name }) and observed.securityStatus (Normal/Halted/Closed).
+ */
+function schwabObserved(key, o, asset, set) {
+  if (key === 'depth' && asset !== 'index') {
+    if (o.level2 === true) set(['conditional', 'Schwab level 2 (NASDAQ_BOOK / NYSE_BOOK): throttled aggregated snapshots by price, not event-by-event' + (o.book === 'ready' ? ' (snapshots arriving for this instrument).' : '.')]);
+    else if (o.level2 === false) set(['no', 'Schwab userPreference offers level2Permissions false: no level 2 (NASDAQ_BOOK / NYSE_BOOK) for this account.']);
+  }
+  if (key === 'entitlement' && (o.login || o.level2 != null || o.mktData)) {
+    const st = o.login?.status, parts = [st ? 'Streamer LOGIN status ' + st + ' (' + LOGIN_TEXT[st] + ')' : o.login ? 'Streamer LOGIN gave no entitlement status: NFL/delayed quotes' : null,
+      o.mktData ? 'mktDataPermission ' + o.mktData : null, o.level2 != null ? 'level2Permissions ' + o.level2 : null].filter(Boolean);
+    set([st ? 'yes' : 'conditional', parts.join(' · ') + '.']);
+  }
+  if (key === 'session' && o.hours) {
+    const h = o.hours, halted = o.securityStatus && o.securityStatus !== 'Normal' ? ' · security status ' + o.securityStatus : '';
+    set(h.source === 'schwab' ? ['yes', 'Schwab market hours for ' + h.date + (h.name ? ' (' + h.name + ')' : '') + ': ' + (h.phase === 'closed' ? 'closed' : h.phase + ' session') + halted + '.']
+      : ['conditional', 'Configured US table (' + (h.reason || 'Schwab hours not fetched') + ')' + halted + '.']);
+  }
+}
 
 /** Asset class of a desk instrument: future, option, stock, etf, index, unknown. */
 export function assetClass(inst) {
@@ -99,6 +127,7 @@ export function capabilityMatrix(source, inst, observed = {}, recordedFrom = nul
     if (!replay && base === 'schwab' && key === 'realtime' && typeof observed.delayed === 'boolean') {
       state = observed.delayed ? 'conditional' : 'yes'; reason = observed.delayed ? 'Schwab marks these quotes delayed/NFL (not the consolidated feed).' : 'Schwab marks these quotes SIP (consolidated, real time).';
     }
+    if (!replay && base === 'schwab') schwabObserved(key, observed, asset, r => { state = r[0]; reason = r[1]; });
     if (inst?.exchange && !['CME', 'CBOT', 'NYMEX', 'COMEX', 'EUREX', 'ICE', 'CFE', 'US'].includes(inst.exchange) && state === 'yes') { state = 'conditional'; reason = 'Unknown exchange ' + inst.exchange + ': ' + reason; }
     return { key, label, state, reason };
   });

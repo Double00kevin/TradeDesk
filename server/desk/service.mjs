@@ -147,6 +147,7 @@ export class DeskService {
     try { this.settings = { ...structuredClone(DEFAULT_SETTINGS), ...JSON.parse(await readFile(this.settingsPath, 'utf8')) }; } catch { /* first run */ }
     // settings.simCorrections (0–0.2): fraction of simulated trades later cancelled/corrected (synthetic test data; default 0).
     const simCorrections = Number(this.settings.simCorrections); if (simCorrections > 0 && simCorrections <= 0.2) this.sources.get('sim').corrections = simCorrections;
+    this.sources.get('schwab').configure?.(this.settings.schwab || {}); // chartEquityLayout (docs/SCHWAB_TRADER_API_REFERENCE.md §11.14)
     await this.patterns.load();
     if (this.patterns.error) console.error('[desk] ' + this.patterns.error);
     await this.alerts.load();
@@ -264,6 +265,8 @@ export class DeskService {
       return;
     }
     if (type === 'AGG') { this.sourceStatus[name].aggregated = line[1] === 0; return; }
+    // Schwab entitlement and data-state facts (LOGIN status, offers, real-time/delayed per symbol, hours, streamer notices).
+    if (type === 'SCAP') { this.sourceStatus[name].facts = line[1] && typeof line[1] === 'object' ? line[1] : null; return; }
     // Request/response messages.
     const request = typeof line[1] === 'number' && line[1] > 0 ? this.requests.get(name + ':' + line[1]) : null;
     switch (type) {
@@ -596,6 +599,18 @@ export class DeskService {
           return reply({ ok: true, result: await this.gex.refresh(m.id, mode) });
         }
         case 'gex-unwatch': this.gex.remove(client, m.id); return reply({ ok: true });
+        // Schwab market data for discovery and calendars (docs/SCHWAB_TRADER_API_REFERENCE.md §9): top 10 movers (F17.05),
+        // today's market hours (F18.01/F18.02) and an underlying's option expirations.
+        case 'schwab-movers': {
+          const sw = this.sources.get('schwab'); if (this.sourceStatus.schwab?.state !== 'connected') throw Error('Schwab is not connected');
+          return reply({ ok: true, ...(await sw.movers(String(m.index || '$SPX'), { sort: String(m.sort || 'VOLUME'), frequency: Number.isInteger(m.frequency) ? m.frequency : 0 })) });
+        }
+        case 'schwab-hours': return reply({ ok: true, hours: this.sourceStatus.schwab?.state === 'connected' ? await this.sources.get('schwab').refreshHours() : null });
+        case 'schwab-expirations': {
+          if (this.sourceStatus.schwab?.state !== 'connected') throw Error('Schwab is not connected');
+          const sym = String(m.symbol || '').toUpperCase(); if (!/^\$?[A-Z]{1,6}$/.test(sym)) throw Error('Invalid symbol');
+          return reply({ ok: true, symbol: sym, expirations: await this.sources.get('schwab').expirations(sym) });
+        }
         case 'gex-chain': { // option chain for the gamma panel's profiles; at = null (current) or a captured time (ms)
           if (typeof m.id !== 'string' || !this.markets.has(m.id)) throw Error('Unknown market');
           const at = m.at == null ? null : Number(m.at); if (at != null && !(Number.isFinite(at) && at > 0)) throw Error('Invalid time');
