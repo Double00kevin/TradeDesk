@@ -71,7 +71,7 @@ The existing order-flow conditions (`flow` stacked buy/sell) also take `compare`
 
 **Booking:** an increase known at time *a* counts in the first bar whose end is after *a*; increases known at or after the end of the last completed bar are not used. Totals reset at the bar's session. A size history with a gap (`histGap`) makes the bar where it is booked, and that session's running total from there, unknown.
 
-**Availability:** iceberg values need market-by-order data with passive order ids on trades (the market's MBO book `ready`). Without it they are **unavailable, with that reason** — the editor disables them for that market, a Run returns null and says so in its flags, the Pattern Builder's *Alert on this market* refuses with the reason, and a server alert that reads them on such a market never fires on them (the desk log says why, once). Stop runs, sweeps and absorption work from trades and depth. A replay has MBO exactly when its recording carries it (`D` lines). MBO availability is the market's state when the Run is made (a book that became ready mid-session is not split by time).
+**Availability:** iceberg values need market-by-order data with passive order ids on trades (the market's MBO book `ready`; on the desk, split by time from the heat columns — [R6](DEFINITIONS.md#r6-mbo-by-time)). Without it they are **unavailable, with that reason** — the editor disables them for that market, a Run returns null and says so in its flags, the Pattern Builder's *Alert on this market* refuses with the reason, and a server alert that reads them on such a market never fires on them (the desk log says why, once). Stop runs, sweeps and absorption work from trades and depth. A replay has MBO exactly when its recording carries it (`D` lines). MBO availability is the market's state when the Run is made (a book that became ready mid-session is not split by time).
 
 **Hand-worked:** 1-minute bars 0, 1 complete, 2 forming. Bid iceberg A, hist (00:30, 3), (00:50, 7), (01:20, 10). Sell stop run at 01:10, size 20. Ask iceberg B, (02:30, 5). → `iceberg` 7, 3; `icebergCum` 7, 10; `stop` 0, −20; `stopCum` 0, −20; B is not used (known after the last complete bar). Without MBO: `iceberg` null, `stop` unchanged.
 
@@ -117,10 +117,19 @@ A bar belongs to the window containing its **start** (the rule used by VWAP, CVD
 
 Beside the optional date split, every Run reports a **held-out split by sessions**: the run's complete bars are grouped by session (the rule's session rule); with *N* ≥ 2 sessions, the first ⌊0.7 *N*⌋ (at least 1) are in-sample and the rest held out. A hit belongs to the session of its signal bar. Shown and exported (`results.heldOut`, `settings.heldOut`) with both samples' statistics and costed statistics; fewer than 30 held-out hits is flagged; fewer than 2 sessions: no held-out split (stated). Example: 10 sessions → sessions 1–7 in-sample, 8–10 held out.
 
+<a id="residuals"></a>
+## 11. Residuals batch (October 22, `feat/residuals-pattern2`)
+
+Definitions, with validation examples, in [DEFINITIONS](DEFINITIONS.md#residuals-pattern2) (R1–R9); code `src/core/flow-inputs.mjs`, `src/core/ib-rule.mjs`, `src/core/synthbars.mjs`, `src/core/backtest-csv.mjs`.
+
+- **The 11a flow studies** (`tdpace`, `tdsprint`, `tdspeed`, `tdspeedi`, `tdstops`, `tdicestop`, `tdwall`, `tdreload`, `tdscan`, `tdtracker`) are `study` parts read from the market (a Run's frozen copy; the server's Market), mapped onto the bars by their **ends** (R1). TD Wall `bidThr` / `askThr` and TD Reload `threshold` are refused (newest only).
+- **TD Regime** `{ k: 'regime', f }` — per-bar causal replay (R2). **Initial Balance** `{ k: 'ib', f, p }` — levels as known at the bar's end, developing values provisional (R3).
+- Study alerts on another study (`input`, R4); Renko / vol / point-and-figure alert bars and typed bars in "+ New alert" (R5); MBO availability split by time from the heat columns (R6); the forming bar's end for intrabar signal inputs (R7).
+
 ## Not built / limits
 
 - Chart study inputs from MBO-derived series (the chart's input list lives in `chart.ts`, another lane): the series exists (`mboSeries`); Pattern Builder studies of studies can take it now.
-- TD Regime (E20) as a rule input: its confirmation depends on the data clock of heat columns arriving after a bar's end; replaying the tracker per bar is not built.
+- TD Regime (E20) as a rule input: built (residuals batch, R2).
 - Option inputs in backtests of past days: chain captures are not turned into a per-bar series for days other than today.
 - Server option inputs need the gamma service's series handed to the alert engine (`optionSeries` hook): one wiring line in `service.mjs` (another lane), stated in the handoff; until wired, option alerts are refused with that reason.
 - Offline evidence only; Windows/browser/desk acceptance remains.

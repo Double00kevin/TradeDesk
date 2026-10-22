@@ -139,11 +139,11 @@ export function sizeKnownAt(sg, end) {
  * bar starts at the session open. A booking inside a size-history gap makes the bar (and the session total from there)
  * unknown. mbo false: iceberg values are null (MBO_REASON).
  */
-export function mboSeries(bars, signals, f, p = {}, { ends, sessionOf = () => 0, mbo = false } = {}) {
+export function mboSeries(bars, signals, f, p = {}, { ends, sessionOf = () => 0, mbo = false, cover = null } = {}) {
   const n = bars.length, out = nulls(n);
   if (!n) return out;
-  const node = { f, p };
-  if (mboNeedsBook(node) && !mbo) return out;
+  const node = { f, p }, byTime = mboNeedsBook(node) && Array.isArray(cover); // MBO availability split by time (DEFINITIONS R6)
+  if (mboNeedsBook(node) && !mbo && !byTime) return out;
   if (f === 'count') {
     const kind = p.kind ?? 'any', basis = p.basis ?? 'any', min = p.minSize ?? 0;
     const list = signals.filter(sg => (kind === 'any' || signalKind(sg) === kind) && (basis === 'any' || signalEvidence(sg).basis === basis));
@@ -154,7 +154,7 @@ export function mboSeries(bars, signals, f, p = {}, { ends, sessionOf = () => 0,
         if (sg.time < bars[i].start || sg.time >= end || (sg.at ?? sg.time) >= end) continue;
         const size = sizeKnownAt(sg, end); if (size == null) unknown = true; else if (size >= min) c++;
       }
-      out[i] = unknown ? null : c;
+      out[i] = unknown || (byTime && cover[i] !== true) ? null : c;
     }
     return out;
   }
@@ -180,9 +180,29 @@ export function mboSeries(bars, signals, f, p = {}, { ends, sessionOf = () => 0,
     if (ends[i] == null) { broken = true; continue; }
     const s = sessionOf(bars[i].start);
     if (i === 0 || s !== seg) { seg = s; run = 0; broken = false; partial = i === 0 && !(typeof s === 'number' && bars[i].start <= s * 1000); }
-    if (gap[i]) broken = true;
+    const covered = !byTime || cover[i] === true;
+    if (gap[i] || !covered) broken = true;
     run += inc[i];
-    out[i] = cum ? (partial || broken ? null : run) : gap[i] ? null : inc[i];
+    out[i] = cum ? (partial || broken ? null : run) : gap[i] || !covered ? null : inc[i];
+  }
+  return out;
+}
+
+/**
+ * MBO coverage per bar from the heat columns (DEFINITIONS R6): the desk engine (v11+) records on every column whether the
+ * market-by-order book was in use when it was sampled (its MBP range `m`). true: every column with time in [start, end)
+ * carries it (no column inside: the latest column before the start, when within 5 s); false: none does; null: partly, or
+ * unknown (no column). Returns null without columns: the caller then uses the market's state.
+ */
+export function mboCoverage(bars, ends, heat) {
+  const cols = heat?.columns; if (!cols || !cols.length) return null;
+  const n = bars.length, out = nulls(n); let j = 0;
+  for (let i = 0; i < n; i++) {
+    const start = bars[i].start / 1000, end = ends[i] == null ? null : ends[i] / 1000; if (end == null) continue;
+    while (j < cols.length && cols[j].t < start) j++;
+    let yes = 0, no = 0; for (let k = j; k < cols.length && cols[k].t < end; k++) { if (cols[k].m) yes++; else no++; }
+    if (!yes && !no) { const prev = cols[j - 1]; out[i] = prev && start - prev.t <= 5000 ? Boolean(prev.m) : null; }
+    else out[i] = no === 0 ? true : yes === 0 ? false : null;
   }
   return out;
 }

@@ -29,7 +29,8 @@ import { defaultKeymap, keyCombo as keyComboOf } from '../chart/chart';
 import { captionText, barsCsv, composeImage } from '../chart/export';
 import { barState } from '../chart/series';
 import { theme } from '../theme';
-import { drawingConditions, drawingAlertParams, drawingAlertUpdates, studyAlertStudy, bandPair, optionPaneAlertStudy, alertOutputProvisional } from '../alert-rules';
+import { drawingConditions, drawingAlertParams, drawingAlertUpdates, chartStudyAlert, alertValueIsPrice, bandPair, optionPaneAlertStudy, alertOutputProvisional } from '../alert-rules';
+import { alertBarsOfSpec, alertBarSpecText } from '../../core/synthbars.mjs';
 import { STUDY_CONDITIONS } from '../../core/conditions.mjs';
 import { outputUnit, isPriceUnit, SOURCE_UNITS } from '../../core/studylib.mjs';
 import { unpackChain } from '../../core/gex.mjs';
@@ -958,7 +959,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   }
   async function studyAlertDialog() {
     if (!marketId) return;
-    const cands = chart.config.studies.filter(st => st.enabled).map(st => ({ id: st.id, a: studyAlertStudy(st) }));
+    const cands = chart.config.studies.filter(st => st.enabled).map(st => ({ id: st.id, a: chartStudyAlert(st, chart.config.studies, watch?.store) })); // residuals batch: IB, study of a study, flow studies (accept or refuse with the reason)
     // Option lower panes (step 7b): value comparisons on the pane's series (live markets with an option series).
     for (const pane of chart.config.panes) { const a = optionPaneAlertStudy(pane.study); if (a) cands.push({ id: pane.study, a }); }
     const ok = cands.filter(x => !('error' in x.a)) as { id: string; a: { study: string; p: Record<string, any>; outputs: [string, string][]; title: string } }[];
@@ -966,12 +967,12 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     const outs: [string, string][] = ok.flatMap(({ id, a }) => a.outputs.map(([k, label]) => [id + '#' + k, a.title + ' → ' + label + (alertOutputProvisional(a.study, k) ? ' (provisional)' : '')] as [string, string]));
     const spec = chart.config.spec, seconds = spec.kind === 'time' && spec.seconds >= 10 ? spec.seconds : 60;
     // Bars: time bars of N seconds, or the chart's own tick / volume / range / delta bars (built on the server with the chart's rules).
-    const countBars = spec.kind === 'tick' ? { kind: 'tick', n: spec.count } : spec.kind === 'volume' ? { kind: 'volume', n: spec.size } : spec.kind === 'range' ? { kind: 'range', n: spec.ticks } : spec.kind === 'delta' ? { kind: 'delta', n: spec.size } : null;
+    const ab = alertBarsOfSpec(spec) as any, countBars = ab && ab.bars ? ab.bars : null; // also Renko / vol / point-and-figure (DEFINITIONS R5)
     const f = form([{ key: 'what', label: 'Study output', type: 'select', options: outs },
       { key: 'subject', label: 'Compare', type: 'select', options: [['price', 'The bar\'s close with the study'], ['value', 'The study\'s value with a threshold']] },
       { key: 'condition', label: 'Condition', type: 'select', options: Object.entries(STUDY_CONDITIONS) as [string, string][] },
       { key: 'value', label: 'Threshold (value comparisons; in the study\'s units — prices as prices)', type: 'number', step: 0.01 },
-      ...(countBars ? [{ key: 'barsKind', label: 'Bars', type: 'select' as const, options: [['count', 'This chart\'s bars (' + countBars.n + ' ' + countBars.kind + ')'], ['time', 'Time bars (seconds below)']] as [string, string][] }] : []),
+      ...(countBars ? [{ key: 'barsKind', label: 'Bars', type: 'select' as const, options: [['count', 'This chart\'s bars (' + alertBarSpecText(countBars) + ')'], ['time', 'Time bars (seconds below)']] as [string, string][] }] : []),
       { key: 'seconds', label: 'Time bars of (seconds; completed bars only)', type: 'number', min: 10, max: 86400, step: 1 },
       { key: 'prov', label: 'Use provisional values (outputs marked provisional; they can change or disappear later)', type: 'toggle' },
       { key: 'intrabar', label: 'Also alert intrabar (first true in the forming bar, once per bar, labelled provisional)', type: 'toggle' }, ...repeatFields],
@@ -979,13 +980,13 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     if (await dialog('Alert on a study', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save' || !replayOptIn()) return;
     const v = f.get(), [id, out] = String(v.what).split('#'), pick = ok.find(x => x.id === id)!, band = bandPair(pick.a.outputs), inst = watch!.store.inst;
     // A price threshold is typed as a price; the server compares in ticks (study units: prices are ticks).
-    const unitIsPrice = !pick.a.study.startsWith('opt:') && isPriceUnit(outputUnit(pick.a.study, out, (SOURCE_UNITS as any)[pick.a.p.src || 'close'] ?? 'level')); // prices and price distances are typed as prices
+    const unitIsPrice = alertValueIsPrice(pick.a, out); // prices and price distances are typed as prices (a study of a study: its input's unit, R4)
     const value = v.subject === 'value' && unitIsPrice ? Number(v.value) / inst.tickSize : Number(v.value);
     const bars = countBars && v.barsKind === 'count' ? { bars: countBars } : { seconds: Math.round(Number(v.seconds) || seconds) };
     try {
-      await ctx.conn.request('alert-save', { rule: { market: marketId, kind: 'study', params: { study: pick.a.study, p: pick.a.p, out, subject: pick.a.study.startsWith('opt:') ? 'value' : v.subject, condition: v.condition, value, upper: band?.upper ?? null, lower: band?.lower ?? null, ...bars, label: pick.a.title,
+      await ctx.conn.request('alert-save', { rule: { market: marketId, kind: 'study', params: { study: pick.a.study, p: pick.a.p, out, ...((pick.a as any).input ? { input: (pick.a as any).input } : {}), subject: pick.a.study.startsWith('opt:') ? 'value' : v.subject, condition: v.condition, value, upper: band?.upper ?? null, lower: band?.lower ?? null, ...bars, label: pick.a.title,
         ...(v.prov && alertOutputProvisional(pick.a.study, out) ? { prov: true } : {}), ...(v.intrabar ? { intrabar: true } : {}) }, repeat: v.repeat, cooldownSec: v.cooldownSec, note: v.note, ...(marketId.startsWith('replay-') ? { replay: true } : {}) } });
-      toast('Study alert set (' + pick.a.title + ', ' + ('bars' in bars ? countBars!.n + ' ' + countBars!.kind + ' bars' : bars.seconds + ' s bars') + ')', 'info', doc); ensureNotify();
+      toast('Study alert set (' + pick.a.title + ', ' + ('bars' in bars ? alertBarSpecText(countBars) + ' bars' : bars.seconds + ' s bars') + ')', 'info', doc); ensureNotify();
     } catch (e) { toast((e as Error).message, 'error', doc); }
   }
   /** Copy / paste / export / import / list (docs/CHART.md#drawings F07.03). */

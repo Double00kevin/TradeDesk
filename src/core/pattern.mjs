@@ -38,6 +38,10 @@
 //   booleans when {w, p}                 session / calendar windows: RTH, overnight, a time window, a preset segment, weekdays,
 //                                        early-close dates, holiday halts (exchange calendar)
 //   study parts also take TradeDesk's own studies (ownstudies.mjs); `prov: true` reads provisional outputs (docs/PATTERN.md#confirmation)
+//   residuals batch (docs/DEFINITIONS.md#residuals-pattern2; src/core/flow-inputs.mjs, src/core/ib-rule.mjs):
+//            study parts take the step-11a own flow studies (OWN_FLOW_STUDIES; ctx.market, mapped by bar ends; R1)
+//   numbers  regime {f, prov?}           TD Regime (E20) per-bar causal replay: class indicators (1/0) or the minute's d / u / v (R2)
+//            ib {f, p, off, prov?}       Initial Balance high / low / range / mid / extensions as known at the bar's end (R3)
 //
 // Unavailable values are null, never 0: before warm-up, a missing input (a history bar
 // without aggressor sides or footprint, no prior session yet), division by zero. Arithmetic
@@ -47,9 +51,11 @@
 
 import { sma, ema, vwap, cvd, unfinished, highest, lowest, poc } from './indicators.mjs';
 import { imbalances } from './orderflow.mjs';
-import { STUDYLIB, OWN_STUDIES, studyDef, checkStudyParams, studyParams, computeStudy, outputUnit, needsPriceInput, VARIANT_PARAMS } from './studylib.mjs';
+import { STUDYLIB, OWN_STUDIES, OWN_FLOW_STUDIES, studyDef, checkStudyParams, studyParams, computeStudy, outputUnit, needsPriceInput, VARIANT_PARAMS } from './studylib.mjs';
 import { provisionalOf, FP_OUTPUTS, FP_PARAMS, checkFpParams, fpValue, fpSettings, STAT_OUTPUTS, statSeries, MBO_OUTPUTS, MBO_KINDS, MBO_BASES, MBO_REASON, mboNeedsBook, mboSeries,
-  LIQ_OUTPUTS, LIQ_REASON, LiqSteps, liqSeries, OPT_OUTPUTS, OPT_NONE_REASON, optSeries, WHEN_KINDS, TIME_OUTPUTS, CAL_REASON, checkWhen, SessionClock, whenAt, timeAt } from './rule-inputs.mjs';
+  LIQ_OUTPUTS, LIQ_REASON, LiqSteps, liqSeries, OPT_OUTPUTS, OPT_NONE_REASON, optSeries, WHEN_KINDS, TIME_OUTPUTS, CAL_REASON, checkWhen, SessionClock, whenAt, timeAt, mboCoverage } from './rule-inputs.mjs';
+import { flowSeries, flowRefusal, flowBasis, flowBasisNote, REGIME_OUTPUTS, RegimeReplay, regimeValue } from './flow-inputs.mjs';
+import { IB_OUTPUTS, IB_DEFAULTS, checkIbParams, ibStates, ibValue } from './ib-rule.mjs';
 import { deepDelta, DEEPDELTA_INPUTS, DEEPDELTA_VERSION } from './deepdelta.mjs';
 
 export const PATTERN_VERSION = 1;
@@ -81,6 +87,8 @@ export const STUDIES = {
   ...Object.fromEntries(Object.entries(STUDYLIB).map(([id, d]) => [id, { label: d.label, lib: true, params: Object.fromEntries(Object.entries(d.params).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, v.slice(0, 3)])), src: d.input === 'series', outputs: d.outputs.map(o => o[0]) }])),
   // TradeDesk's own-definition studies (step 11b; ownstudies.mjs), resolved by the same computeStudy (step 7b).
   ...Object.fromEntries(Object.entries(OWN_STUDIES).map(([id, d]) => [id, { label: d.label, lib: true, own: true, params: Object.fromEntries(Object.entries(d.params).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, v.slice(0, 3)])), src: false, outputs: d.outputs.map(o => o[0]) }])),
+  // The step-11a own flow studies (ownflow.mjs; DEFINITIONS R1): they read the market (ctx.market), mapped onto the rule's bars by their ends.
+  ...Object.fromEntries(Object.entries(OWN_FLOW_STUDIES).map(([id, d]) => [id, { label: d.label, lib: true, own: true, flow: true, params: Object.fromEntries(Object.entries(d.params).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, v.slice(0, 3)])), src: false, outputs: d.outputs.map(o => o[0]) }])),
 };
 /** Order-flow conditions (booleans): name → { label, params }. */
 export const FLOWS = {
@@ -111,7 +119,9 @@ const DD_SIDES = { delta: ['buy', 'sell'], buy: ['buy'], sell: ['sell'], unknown
 const ddInterval = n => { if (n.p?.mode === 'classic' || n.p?.mode === 'bands') return [0, Infinity]; const r = Array.isArray(n.p?.ranges) ? n.p.ranges[n.range - 1] : null; return r ? [r.min || 0, r.max > 0 ? r.max : Infinity] : null; };
 export const MATH = ['+', '-', '*', '/', 'min', 'max', 'abs', 'neg'];
 /** Step 7b inputs (docs/PATTERN.md): output tables for the editor and descriptions. */
-export const INPUTS = { fp: FP_OUTPUTS, stat: STAT_OUTPUTS, mbo: MBO_OUTPUTS, liq: LIQ_OUTPUTS, opt: OPT_OUTPUTS, time: TIME_OUTPUTS, when: WHEN_KINDS, fpParams: FP_PARAMS, mboKinds: MBO_KINDS, mboBases: MBO_BASES };
+export const INPUTS = { fp: FP_OUTPUTS, stat: STAT_OUTPUTS, mbo: MBO_OUTPUTS, liq: LIQ_OUTPUTS, opt: OPT_OUTPUTS, time: TIME_OUTPUTS, when: WHEN_KINDS, fpParams: FP_PARAMS, mboKinds: MBO_KINDS, mboBases: MBO_BASES,
+  regime: REGIME_OUTPUTS, ib: Object.fromEntries(Object.entries(IB_OUTPUTS).map(([k, v]) => [k, v[0]])), ibDefaults: IB_DEFAULTS };
+const REGIME_CLASS_OUTPUTS = ['stressed', 'thin', 'active', 'thick', 'normal', 'quiet'];
 export const CMP = ['>', '>=', '<', '<=', '==', '!='];
 
 // ---- validation ----------------------------------------------------------------------------------
@@ -122,7 +132,13 @@ export const CMP = ['>', '>=', '<', '<=', '==', '!='];
 export const COSTS_VERSION = 1;
 export const DEFAULT_COSTS = Object.freeze({ version: COSTS_VERSION, quantity: 1, feePerUnit: 0, slippageTicks: 0, fill: 'touch', delayBars: 0 });
 /** [min, max, whole number] for each numeric cost setting. */
-export const COST_LIMITS = Object.freeze({ quantity: [1, 100000, true], feePerUnit: [0, 10000, false], slippageTicks: [0, 1000, true], delayBars: [0, 500, true] });
+export const COST_LIMITS = Object.freeze({ quantity: [1, 100000, true], feePerUnit: [0, 10000, false], slippageTicks: [0, 1000, true], delayBars: [0, 500, true], delaySeconds: [0, 3600, false] });
+/**
+ * Optional cost settings added later (DEFINITIONS R8; version 1, additive): `fills` 'bars' (default, the earlier rule) or
+ * 'prints' (fills from the recorded trades where the run holds them), `delaySeconds` (default 0). Absent = the default, so
+ * earlier saved rules and results are unchanged; they are not filled in by normalizeCosts.
+ */
+export const OPTIONAL_COSTS = Object.freeze({ fills: 'bars', delaySeconds: 0 });
 /**
  * Problems with a costs object (empty when valid). Every setting is optional except `version`.
  * @param {any} c @returns {{path: string, message: string}[]}
@@ -137,7 +153,8 @@ export function checkCosts(c) {
     else if (whole && !Number.isInteger(v)) errors.push({ path: '$.costs.' + name, message: name + ' must be a whole number' });
   }
   if (c.fill !== undefined && c.fill !== 'touch' && c.fill !== 'through') errors.push({ path: '$.costs.fill', message: 'fill must be touch or through' });
-  for (const name of Object.keys(c)) if (!(name in DEFAULT_COSTS)) errors.push({ path: '$.costs.' + name, message: 'unknown cost setting ' + name });
+  if (c.fills !== undefined && c.fills !== 'bars' && c.fills !== 'prints') errors.push({ path: '$.costs.fills', message: 'fills must be bars or prints' });
+  for (const name of Object.keys(c)) if (!(name in DEFAULT_COSTS) && !(name in OPTIONAL_COSTS)) errors.push({ path: '$.costs.' + name, message: 'unknown cost setting ' + name });
   return errors;
 }
 /** Every cost setting, defaults filled in (throws when invalid). @param {any} [c] */
@@ -192,6 +209,12 @@ export function validateRule(rule, resolveRule = () => null) {
           const def = studyDef(n.s);
           for (const m of checkStudyParams(n.s, n.p)) err(path + '.p', m);
           if (def.input === 'tape') needs.add('tape'); // reads the trade tape: unknown on history bars
+          if (s.flow) { // step-11a flow study (DEFINITIONS R1): reads the market; the "newest only" outputs are refused
+            needs.add('flow'); needs.add('tape'); needs.add('signals'); if (flowBasis(n.s) === 'book') needs.add('book');
+            const why = flowRefusal(n.s, n.out ?? s.outputs[0]); if (why) err(path + '.out', why);
+            if (n.s === 'tdtracker' && n.p?.columns === '2s') needs.add('heat');
+            if (n.s === 'tdicestop') needs.add('mbo');
+          }
           if (n.out !== undefined && !s.outputs.includes(n.out)) err(path + '.out', 'unknown output ' + n.out + ' (one of ' + s.outputs.join(', ') + ')');
           // Confirmed vs provisional (docs/PATTERN.md#confirmation): an always-provisional output needs the explicit choice.
           const out = n.out ?? s.outputs[0], prov = provisionalOf(n.s, out);
@@ -263,6 +286,22 @@ export function validateRule(rule, resolveRule = () => null) {
         parts(n, path, ['k', 'f', 'off']);
         if (!Object.prototype.hasOwnProperty.call(TIME_OUTPUTS, n.f)) return err(path + '.f', 'unknown session time ' + n.f);
         needs.add('calendar');
+        return { type: 'num', warmup: off(n, path) };
+      }
+      case 'regime': {
+        parts(n, path, ['k', 'f', 'prov']);
+        if (!Object.prototype.hasOwnProperty.call(REGIME_OUTPUTS, n.f)) return err(path + '.f', 'unknown TD Regime value ' + n.f);
+        if (n.prov !== undefined && n.prov !== true) err(path + '.prov', 'provisional choice must be true (or left out)');
+        else if (n.prov === true && !REGIME_CLASS_OUTPUTS.includes(n.f)) err(path + '.prov', REGIME_OUTPUTS[n.f] + ' has no provisional values');
+        needs.add('heat'); needs.add('tape'); needs.add('regime');
+        return { type: 'num', warmup: 0 };
+      }
+      case 'ib': {
+        parts(n, path, ['k', 'f', 'p', 'off', 'prov']);
+        if (!Object.prototype.hasOwnProperty.call(IB_OUTPUTS, n.f)) return err(path + '.f', 'unknown Initial Balance value ' + n.f);
+        for (const m of checkIbParams(n.p)) err(path + '.p', m);
+        if (n.prov !== undefined && n.prov !== true) err(path + '.prov', 'provisional choice must be true (or left out)');
+        needs.add('tape'); needs.add('ib');
         return { type: 'num', warmup: off(n, path) };
       }
       case 'when': {
@@ -377,7 +416,11 @@ const or3 = vals => { let unknown = false; for (const v of vals) { if (v === tru
  * series), calendar (an exchange Calendar; default the installed one) and root (instrument root, for the calendar group);
  * *Reason texts replace the default unavailability reasons. The result's `notes` say why inputs were unavailable.
  * @param {{ sessionOf?: (startUs: number) => any, segmentOf?: (startUs: number) => any, toTick?: (price: number) => number, signals?: any[], resolveRule?: (id: string) => any, periodUs?: number, barEnds?: number[], tickSize?: number, tape?: any, exchange?: string | null,
- *   mbo?: boolean, mboReason?: string, heat?: { columns: any[], base: number } | null, heatReason?: string, liqSteps?: (depth: number) => any, tapeRevision?: any, optionSeries?: any, optionReason?: string, calendar?: any, root?: string | null }} [ctx]
+ *   mbo?: boolean, mboReason?: string, heat?: { columns: any[], base: number } | null, heatReason?: string, liqSteps?: (depth: number) => any, tapeRevision?: any, optionSeries?: any, optionReason?: string, calendar?: any, root?: string | null,
+ *   market?: any, regimeReplay?: (provisional: boolean) => any, probe?: any[], mboByTime?: boolean }} [ctx]
+ * Residuals batch (docs/DEFINITIONS.md#residuals-pattern2): market (the market's fields for the 11a flow studies: tape, fine / coarse heat
+ * columns, signals, mboState, inst — a Run's frozen copy or the server's adapter), regimeReplay(prov) (a cached TD Regime replay, the server's),
+ * mboByTime (the heat columns come from the desk engine, which records on each column whether MBO was in use: MBO availability is split by time, R6).
  * @returns {{ values: (boolean | null)[], warmup: number }}
  */
 export function evaluateRule(rule, bars, ctx = {}) {
@@ -443,6 +486,7 @@ export function evaluateRule(rule, bars, ctx = {}) {
   /** A number-valued rule part as a series over all bars (input of a study of a study). */
   const seriesOf = node => memo('n:' + JSON.stringify(node), () => bars.map((_, i) => value(node, i)));
   const libSeries = node => memo('L:' + JSON.stringify([node.s, node.p, node.out, node.in, node.prov]), () => {
+    if (STUDIES[node.s]?.flow) return flowOf(node);
     const def = studyDef(node.s), x = def.input === 'series' ? (node.in !== undefined ? seriesOf(node.in) : fieldSeries(node.p?.src ?? def.defaultSrc ?? 'close')) : undefined;
     const r = computeStudy(node.s, bars, { p: Object.fromEntries(Object.entries(node.p || {}).filter(([k]) => k !== 'src')), x, sessionOf, segmentOf: ctx.segmentOf, tickSize: ctx.tickSize || 1, tape: ctx.tape || null, exchange: ctx.exchange || null });
     const out = node.out ?? def.outputs[0][0], v = r[out], prov = provisionalOf(node.s, out);
@@ -453,11 +497,40 @@ export function evaluateRule(rule, bars, ctx = {}) {
   // ---- step 7b inputs (docs/PATTERN.md; rule-inputs.mjs) ----
   /** Exclusive end of every bar (null where unknown). */
   const ends = () => memo('ends', () => bars.map((_, i) => barEnd(i) ?? null));
+  // ---- residuals batch (docs/DEFINITIONS.md#residuals-pattern2) ----
+  /** MBO coverage per bar from the heat columns' recorded book source (R6), or null (not recorded: the market's state decides). */
+  const mboCover = () => memo('MC', () => ctx.mboByTime ? mboCoverage(bars, ends(), ctx.heat) : null); // only for columns from the desk engine, which records the source (R6)
+  /** A step-11a flow study output (R1): the market's trackers, mapped by bar ends; missing data → unknown with the reason. */
+  const flowOf = node => {
+    const def = studyDef(node.s), out = node.out ?? def.outputs[0][0];
+    try {
+      const v = flowSeries(node.s, out, node.p || {}, bars, ends(), ctx.market, { sessionOf, exchange: ctx.exchange || ctx.market?.inst?.exchange || 'CME', signals, mboCover: mboCover(), mbo: Boolean(ctx.mbo) });
+      notes.add(flowBasisNote(node.s));
+      return v;
+    } catch (e) { notes.add(String(/** @type {any} */ (e).message || e).startsWith('unavailable') ? String(/** @type {any} */ (e).message) : 'unavailable: ' + String(/** @type {any} */ (e).message)); return new Array(n).fill(null); }
+  };
+  /** TD Regime known at each bar end (R2): a per-bar causal replay of the tracker. */
+  const regimeOf = node => memo('R:' + node.f + ':' + (node.prov ? 1 : 0), () => {
+    const prov = node.prov === true, key = 'RS:' + (prov ? 1 : 0);
+    if (!ctx.heat?.columns?.length && !ctx.tape) { notes.add('unavailable: TD Regime needs heat columns or the tape'); return new Array(n).fill(null); }
+    const states = memo(key, () => (ctx.regimeReplay ? ctx.regimeReplay(prov) : new RegimeReplay(tMs => sessionOf(tMs * 1000))).at(ends(), ctx.heat || null, ctx.tape || null, ctx.tapeRevision ?? null, prov));
+    notes.add('TD Regime inputs are replayed per bar: only heat columns before each bar\'s end (a regime confirmed at a minute\'s end is read from the next bar that ends after it; DEFINITIONS R2).');
+    if (!ctx.heat?.columns?.length) notes.add('TD Regime runs range-only (no heat columns): Active / Normal / Quiet from the minute ranges.');
+    return states.map(st => regimeValue(st, node.f, prov));
+  });
+  /** Initial Balance levels known at each bar end (R3). */
+  const ibOf = node => memo('I:' + JSON.stringify([node.f, node.p, node.prov]), () => {
+    const p = { ...IB_DEFAULTS, ...(node.p || {}) };
+    const states = memo('IS:' + p.session + ':' + p.minutes, () => ibStates(bars, ends(), { exchange: ctx.exchange || 'CME', session: p.session, minutes: p.minutes, tape: ctx.tape || null }));
+    return states.map(st => ibValue(st, node.f, p, node.prov === true));
+  });
   const fpSeries = node => memo('F:' + JSON.stringify([node.f, fpSettings(node.p)]), () => bars.map(b => fpValue(b, node.f, node.p, ctx.tape || null)));
   const statOf = node => memo('S:' + JSON.stringify([node.f, node.p]), () => statSeries(bars, node.f, node.p || {}, { tape: ctx.tape || null, sessionOf }));
   const mboOf = node => memo('M:' + JSON.stringify([node.f, node.p]), () => {
-    if (mboNeedsBook(node) && !ctx.mbo) { notes.add(ctx.mboReason || MBO_REASON); return new Array(n).fill(null); }
-    return mboSeries(bars, signals, node.f, node.p || {}, { ends: ends(), sessionOf, mbo: Boolean(ctx.mbo) });
+    const cover = mboNeedsBook(node) ? mboCover() : null; // MBO availability split by time where the heat columns record it (R6)
+    if (mboNeedsBook(node) && !cover && !ctx.mbo) { notes.add(ctx.mboReason || MBO_REASON); return new Array(n).fill(null); }
+    if (cover) { notes.add('MBO availability is split by time from the heat columns\' recorded book source: iceberg values only on bars fully covered by the MBO book (DEFINITIONS R6).'); if (!cover.some(x => x === true)) notes.add(ctx.mboReason || MBO_REASON); }
+    return mboSeries(bars, signals, node.f, node.p || {}, { ends: ends(), sessionOf, mbo: Boolean(ctx.mbo), cover });
   });
   const liqOf = node => memo('Q:' + node.f + ':' + (node.p?.depth ?? 10), () => {
     const depth = node.p?.depth ?? 10;
@@ -544,6 +617,8 @@ export function evaluateRule(rule, bars, ctx = {}) {
       case 'opt': { const j = i - (node.off || 0); return j < 0 ? null : optOf(node)[j]; }
       case 'time': { const j = i - (node.off || 0); return j < 0 ? null : timeOf(node)[j]; }
       case 'when': return whenOf(node)[i];
+      case 'regime': return regimeOf(node)[i];
+      case 'ib': { const j = i - (node.off || 0); return j < 0 ? null : ibOf(node)[j]; }
       case 'math': {
         const a = value(node.a, i); if (a === null) return null;
         if (node.op === 'abs') return Math.abs(a); if (node.op === 'neg') return -a;
@@ -682,6 +757,8 @@ export function unitOf(n) {
     case 'stat': return STAT_OUTPUTS[n.f]?.[1] ?? 'none';
     case 'mbo': return MBO_OUTPUTS[n.f]?.[1] ?? 'none';
     case 'liq': return 'volume';
+    case 'regime': return 'none';
+    case 'ib': return IB_OUTPUTS[n.f]?.[1] ?? 'none';
     case 'opt': case 'time': return 'none'; // option contracts and dollars are not this instrument's units; minutes and counts are unit-free here
     case 'study': {
       const s = Object.prototype.hasOwnProperty.call(STUDIES, n.s) ? STUDIES[n.s] : null; if (!s) return 'none';
@@ -749,6 +826,8 @@ export function describeNode(n, resolveRule = () => null) {
     case 'liq': return LIQ_OUTPUTS[n.f]?.toLowerCase() + ' within ' + (n.p?.depth ?? 10) + ' ticks (approximate)' + ago(n.off);
     case 'opt': return OPT_OUTPUTS[n.f]?.toLowerCase() + ago(n.off);
     case 'time': return TIME_OUTPUTS[n.f]?.toLowerCase() + ago(n.off);
+    case 'regime': return 'TD Regime: ' + (REGIME_OUTPUTS[n.f] || n.f).replace(/^Regime /, '').toLowerCase() + (n.prov ? ' (provisional: the forming minute)' : '');
+    case 'ib': { const p = { ...IB_DEFAULTS, ...(n.p || {}) }; return 'Initial Balance ' + p.session.toUpperCase() + ' ' + p.minutes + ' min ' + (IB_OUTPUTS[n.f]?.[0] || n.f).replace(/^IB /, '') + (n.f === 'extUp' || n.f === 'extDown' ? ' ×' + p.multiple : '') + (n.prov ? ' (provisional values)' : '') + ago(n.off); }
     case 'when': {
       const p = n.p || {};
       return n.w === 'window' ? 'bar starts ' + p.from + '–' + p.to + (p.zone ? ' ' + p.zone : '') : n.w === 'segment' ? 'bar starts in ' + p.name + ' (' + p.preset + ')' : n.w === 'weekday' ? 'trade date on ' + (p.days || []).map(d => ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri'][d]).join('/') : (WHEN_KINDS[n.w] || n.w).toLowerCase();
@@ -780,7 +859,7 @@ export function paramTargets(rule) {
     if (!n || typeof n !== 'object') return;
     if (n.k === 'num' || n.k === 'price') out.push({ path: [...path, 'v'], value: n.v, label: where(path) + ': ' + (n.k === 'price' ? 'price ' : '') + n.v });
     if ((n.k === 'study' || n.k === 'flow') && n.p) for (const [k, v] of Object.entries(n.p)) if (typeof v === 'number') out.push({ path: [...path, 'p', k], value: v, label: where(path) + ': ' + ((n.k === 'study' ? STUDIES[n.s]?.label : FLOWS[n.f]?.label) || '') + ' ' + k + ' ' + v });
-    if ((n.k === 'fp' || n.k === 'mbo' || n.k === 'liq') && n.p) for (const [k, v] of Object.entries(n.p)) if (typeof v === 'number') out.push({ path: [...path, 'p', k], value: v, label: where(path) + ': ' + describeNode({ ...n, off: 0 }) + ' ' + k + ' ' + v });
+    if ((n.k === 'fp' || n.k === 'mbo' || n.k === 'liq' || n.k === 'ib') && n.p) for (const [k, v] of Object.entries(n.p)) if (typeof v === 'number') out.push({ path: [...path, 'p', k], value: v, label: where(path) + ': ' + describeNode({ ...n, off: 0 }) + ' ' + k + ' ' + v });
     if (n.k === 'dd' && n.p?.mode === 'ranges' && Array.isArray(n.p.ranges) && n.p.ranges[n.range - 1]) for (const b of ['min', 'max']) out.push({ path: [...path, 'p', 'ranges', n.range - 1, b], value: n.p.ranges[n.range - 1][b], label: where(path) + ': Deep Delta range ' + n.range + ' ' + b + ' size ' + n.p.ranges[n.range - 1][b] });
     if (n.k === 'study' && n.p?.length === undefined && STUDIES[n.s]?.params.length) out.push({ path: [...path, 'p', 'length'], value: STUDIES[n.s].params.length[2], label: where(path) + ': ' + STUDIES[n.s].label + ' length ' + STUDIES[n.s].params.length[2] });
     if (Array.isArray(n.args)) n.args.forEach((x, i) => walk(x, [...path, 'args', i]));

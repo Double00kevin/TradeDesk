@@ -17,6 +17,7 @@ import { patternEditor, newGroup, type InputAvailability } from './pattern-edito
 import { validateRule } from '../../core/pattern.mjs';
 import { MBO_REASON, LIQ_REASON, OPT_REPLAY_REASON, OPT_NONE_REASON, CAL_REASON } from '../../core/rule-inputs.mjs';
 import { sessionCalendar } from '../../core/session.mjs';
+import { alertBarsOfSpec } from '../../core/synthbars.mjs';
 import type { DeskContext } from '../context';
 import type { MarketStore } from '../store';
 import type { Panel } from './panel';
@@ -89,9 +90,9 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
     const e = savedEntry(), id = binding.id, spec = parseSpec(specIn.value.trim());
     if (!e) { toast('Save the rule first; alerts use saved rules.', 'warn', doc); return; }
     if (!id || id.startsWith('replay-')) { toast('Alerts need a live or simulated instrument (not a replay).', 'warn', doc); return; }
-    // Bars (docs/PATTERN.md#alerts): time bars, or tick / volume / range / delta bars built on the server with the chart's rules.
-    const bars = spec && (spec.kind === 'tick' ? { kind: 'tick', n: spec.count } : spec.kind === 'volume' ? { kind: 'volume', n: spec.size } : spec.kind === 'range' ? { kind: 'range', n: spec.ticks } : spec.kind === 'delta' ? { kind: 'delta', n: spec.size } : null);
-    if (!spec || (spec.kind !== 'time' && !bars)) { toast('Pattern alerts use time bars (e.g. 1m, 5m) or tick, volume, range or delta bars (e.g. 500T, 2000V, 8R, 300Δ).', 'warn', doc); return; }
+    // Bars (docs/PATTERN.md#alerts; DEFINITIONS R5): time bars, or tick / volume / range / delta / Renko / vol / point-and-figure bars built on the server with the chart's rules.
+    const ab = alertBarsOfSpec(spec), bars = ab && 'bars' in ab ? ab.bars : null;
+    if (!spec || !ab) { toast('Pattern alerts use time bars (10 s to 1 day, e.g. 1m, 5m) or tick, volume, range, delta, Renko, vol or point-and-figure bars (e.g. 500T, 2000V, 8R, 300Δ, 4Rk, 10/3VB, 4x3PF).', 'warn', doc); return; }
     // An input this market cannot supply would never let the alert fire: refused here with the reason.
     const a = availability(), needs = validateRule({ ...e.rule }, resolveSaved).needs;
     const missing = (needs.has('mbo') && a.mbo) || (needs.has('heat') && a.heat) || (needs.has('options') && a.options) || null;
@@ -103,7 +104,8 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
   function availability(): InputAvailability {
     const s = store; if (!s) return {};
     const replay = s.id.startsWith('replay-'), g: any = (ctx.stores as any).gex?.get(s.id);
-    return { mbo: s.mboState === 'ready' ? null : MBO_REASON, heat: s.coarse?.length ? null : LIQ_REASON,
+    // MBO: ready now, or recorded in the heat columns for part of the session (availability split by time, DEFINITIONS R6).
+    return { mbo: s.mboState === 'ready' || s.coarse?.some((c: any) => c.m) ? null : MBO_REASON, heat: s.coarse?.length ? null : LIQ_REASON,
       options: replay ? OPT_REPLAY_REASON : g?.series?.rows?.length ? null : OPT_NONE_REASON, calendar: sessionCalendar() ? null : CAL_REASON };
   }
 
@@ -125,14 +127,19 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
   const slipIn = num('pb-cost-slip', 'Slippage in ticks on each fill (entry and exit), against the position', '1', 0, 1000), delayIn = num('pb-cost-delay', 'Complete bars after the signal bar before the order can fill', '1', 0, 500);
   const fillSel = h('select', { doc, class: 'pb-cost-fill', title: 'Touch: a trade at the order price fills, up to the volume traded there. Trade-through: only a trade beyond the price fills.' },
     h('option', { value: 'touch', doc }, 'fill on touch'), h('option', { value: 'through', doc }, 'fill on trade-through')) as HTMLSelectElement;
+  // Fills from the recorded prints and a delay in seconds (DEFINITIONS R8); defaults keep the earlier bar rules.
+  const fillsSel = h('select', { doc, class: 'pb-cost-fills', title: 'Bars: fills judged per bar, exit at the exit bar\'s close. Recorded prints: fills on the run\'s prints where it holds them (bar fills elsewhere, labelled), exit on the first print after the exit bar.' },
+    h('option', { value: 'bars', doc }, 'bar fills'), h('option', { value: 'prints', doc }, 'fills from recorded prints')) as HTMLSelectElement;
+  const delaySecIn = num('pb-cost-delay-sec', 'Seconds after the signal (and after the exit bar) before an order reaches the market', '0.1', 0, 3600);
   const costNote = h('span', { class: 'warn pb-cost-error', doc });
-  function showCosts() { const c = normalizeCosts(rule.costs); qtyIn.value = String(c.quantity); feeIn.value = String(c.feePerUnit); slipIn.value = String(c.slippageTicks); delayIn.value = String(c.delayBars); fillSel.value = c.fill; costNote.textContent = ''; }
+  function showCosts() { const c = normalizeCosts(rule.costs); qtyIn.value = String(c.quantity); feeIn.value = String(c.feePerUnit); slipIn.value = String(c.slippageTicks); delayIn.value = String(c.delayBars); fillSel.value = c.fill; fillsSel.value = c.fills || 'bars'; delaySecIn.value = String(c.delaySeconds ?? 0); costNote.textContent = ''; }
   /** The cost settings on screen, or null (with the reason shown) when one is not valid. */
   function readCosts(): Costs | null {
-    const c = { version: COSTS_VERSION, quantity: Number(qtyIn.value), feePerUnit: Number(feeIn.value), slippageTicks: Number(slipIn.value), fill: fillSel.value, delayBars: Number(delayIn.value) };
+    const c: any = { version: COSTS_VERSION, quantity: Number(qtyIn.value), feePerUnit: Number(feeIn.value), slippageTicks: Number(slipIn.value), fill: fillSel.value, delayBars: Number(delayIn.value) };
+    if (fillsSel.value === 'prints') c.fills = 'prints'; if (Number(delaySecIn.value)) c.delaySeconds = Number(delaySecIn.value); // only when used: unchanged rules keep their costs
     const e = checkCosts(c); costNote.textContent = e.length ? e[0].message : ''; return e.length ? null : c as Costs;
   }
-  for (const el of [qtyIn, feeIn, slipIn, delayIn, fillSel]) el.addEventListener('change', () => {
+  for (const el of [qtyIn, feeIn, slipIn, delayIn, fillSel, fillsSel, delaySecIn]) el.addEventListener('change', () => {
     const c = readCosts(); if (!c) return;
     rule.costs = JSON.stringify(c) === JSON.stringify(DEFAULT_COSTS) && !rule.costs ? undefined : c; // an untouched older rule stays without costs
     state.rule = rule; editedAt = Date.now(); renderRev(); renderStale();
@@ -147,7 +154,7 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
     editorHost,
     h('div', { class: 'bt-controls', doc }, h('label', { doc }, 'Bars ', specIn), h('label', { doc }, ' ', dir), h('label', { doc }, ' Exit after ', horizon, ' bars'), h('label', { doc }, ' Gap ', gap), h('label', { doc }, ' Trigger ', trig),
       h('label', { doc }, ' History days ', days), h('label', { doc }, ' Out-of-sample from ', split), h('label', { doc }, show, ' Hits on chart'), h('button', { class: 'btn small primary pb-run', doc, onclick: () => void run() }, 'Run')),
-    h('div', { class: 'bt-controls pb-costs', title: 'Simulated costs (saved with the rule)', doc }, h('span', { class: 'dim', doc }, 'Simulated costs: '), h('label', { doc }, 'Qty ', qtyIn), h('label', { doc }, ' Fee/side ', feeIn), h('label', { doc }, ' Slippage ', slipIn, ' ticks'), h('label', { doc }, ' ', fillSel), h('label', { doc }, ' Delay ', delayIn, ' bars'), costNote),
+    h('div', { class: 'bt-controls pb-costs', title: 'Simulated costs (saved with the rule)', doc }, h('span', { class: 'dim', doc }, 'Simulated costs: '), h('label', { doc }, 'Qty ', qtyIn), h('label', { doc }, ' Fee/side ', feeIn), h('label', { doc }, ' Slippage ', slipIn, ' ticks'), h('label', { doc }, ' ', fillSel), h('label', { doc }, ' Delay ', delayIn, ' bars'), h('label', { doc }, ' + ', delaySecIn, ' s'), h('label', { doc }, ' ', fillsSel), costNote),
     equity, out, compareBox,
     h('p', { class: 'form-hint', doc }, 'Hypothetical results only — nothing is sent to a broker. Evaluated on completed bars. No-cost: entry at the signal bar close, exit at the close N bars later, no fills, slippage or fees. Costed: each hit as a limit order at that close under the cost settings, exit at the same close (see docs/BACKTEST.md). Ticks per contract/share; currency per the instrument\'s multiplier.'));
   // The last run, frozen with everything it depends on (rule and referenced rules as run, market,
@@ -210,7 +217,8 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
     return { sessionOf: (start: number) => segmentStart(exchange, start / 1000), signals: [...s.signals.values()], periodUs: spec && spec.kind === 'time' ? spec.seconds * 1e6 : undefined, tape: s.tape, exchange, // the tape is copied by captureRun only when the rule reads it
       // Step 7b inputs (docs/PATTERN.md): captured by captureRun only when the rule reads them.
       mbo: !a.mbo, mboReason: a.mbo ?? undefined, heat: a.heat ? null : { columns: s.coarse, base: s.coarseBase }, heatReason: a.heat ?? undefined,
-      optionSeries: a.options ? null : g?.series ?? null, optionReason: a.options ?? undefined, root: s.inst.root || null };
+      optionSeries: a.options ? null : g?.series ?? null, optionReason: a.options ?? undefined, root: s.inst.root || null,
+      mboByTime: true, market: s }; // the 11a flow studies' market: captureRun freezes the parts a rule reads (DEFINITIONS R1)
   }
   const resolveSaved = (id: string) => { const e = saved().find(x => x.id === id); return e ? { id: e.id, name: e.name, revision: e.revision, ...e.rule } : null; };
   function exportReport(kind: 'json' | 'csv') {

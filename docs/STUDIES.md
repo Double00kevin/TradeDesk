@@ -544,6 +544,8 @@ Definitions: [docs/DEFINITIONS.md](DEFINITIONS.md#flow) (TradeDesk's own; no ven
 
 The DOM (*Columns* → *TD*; *Catalog* → *TradeDesk own-studies line*) shows the same trackers at default settings: W / w walls (confirmed rows outlined), R*n* reload bands, P / A Pace levels, and a header line with the TD Regime (step 6c), Tracker d, Scan bid / ask with a two-sided bar, instant speed with ★ on a burst, and a 3-second Sprint flash. The MBO panel lists this session's Stop Spotter runs (no Swing Point pools there: they need a chart's bars).
 
+**Rule and alert inputs (residuals batch, October 22).** Pattern Builder parts, server pattern / study alerts and the chart's *Alert on a study…* read these studies from the same trackers, mapped onto the rule's bars by each bar's end (not the next bar's start, as the chart draws them) — [DEFINITIONS R1](DEFINITIONS.md#r1-flow-inputs). TD Wall `bidThr` / `askThr` and TD Reload `threshold` (newest only) are refused; a market without the data refuses the alert with the study's reason. TD Regime is a rule input through a per-bar replay ([R2](DEFINITIONS.md#r2-regime-input)), the Initial Balance study through `ib` parts and its study alert ([R3](DEFINITIONS.md#r3-ib-input)).
+
 ## Not in this library (tracked in PROJECT)
 
 The BLOCKED context studies above, proprietary models (V-Tracker, Effort, Wall, IVB and others) and the profile/TPO families are tracked as their own PROJECT rows.

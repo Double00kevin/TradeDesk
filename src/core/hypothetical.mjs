@@ -2,6 +2,8 @@
 // Shared by the journal panel (src/desk/journal.ts) and the journal store (server/desk/journal-store.mjs) so the panel's
 // preview and the server's checks follow one rule. Pure functions: no I/O, no network, no orders.
 
+import { hitsCsvReport } from './backtest-csv.mjs';
+
 export const HYPOTHETICAL = 'hypothetical';
 export const BACKTEST_FORMAT = 'tradedesk.backtest-result', BACKTEST_FORMAT_MAX = 1, LEGACY_KIND = 'TradeDesk pattern report';
 export const MAX_BOOK_HITS = 5000;
@@ -51,8 +53,8 @@ export function readBacktestExport(input) {
   let j = input;
   if (typeof input === 'string') {
     const t = input.replace(/^﻿/, '').trim();
-    if (!t.startsWith('{')) return { error: /^time_utc,/.test(t) ? 'this is the hits CSV: export the report as JSON (Export report) to import it' : 'not a Pattern Builder report (JSON expected)' };
-    try { j = JSON.parse(t); } catch { return { error: 'not valid JSON' }; }
+    if (!t.startsWith('{')) { if (!/^time_utc,/.test(t)) return { error: 'not a Pattern Builder report (JSON expected)' }; const c = hitsCsvReport(t); if (c.error) return { error: c.error }; j = c.report; } // the hits CSV (residuals batch, DEFINITIONS R9)
+    else try { j = JSON.parse(t); } catch { return { error: 'not valid JSON' }; }
   }
   if (!j || typeof j !== 'object' || Array.isArray(j)) return { error: 'not a Pattern Builder report' };
   let version;

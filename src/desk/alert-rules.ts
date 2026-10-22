@@ -5,6 +5,11 @@ import { shapeKind, DRAWING_CONDITIONS } from '../core/conditions.mjs';
 import { STUDYLIB, studyDef } from '../core/studylib.mjs';
 import { libIdOfType, studyTitle, OPTION_PANES } from './chart/study-defs';
 import { provisionalOf } from '../core/rule-inputs.mjs';
+import { OWN_FLOW_STUDIES, isPriceUnit } from '../core/studylib.mjs';
+import { unitOf } from '../core/pattern.mjs';
+import { flowUnavailable, flowRefusal } from '../core/flow-inputs.mjs';
+import { IB_OUTPUTS } from '../core/ib-rule.mjs';
+import { readIbSettings, parseIbMultiples } from './ib';
 
 /** Bar values a study alert may read (the server's time bars carry these). */
 export const ALERT_SOURCES = ['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4', 'volume', 'delta', 'trades', 'orders'];
@@ -70,4 +75,54 @@ export function alertOutputProvisional(study: string, out: string) { return Bool
 export function bandPair(outputs: [string, string][]): { upper: string; lower: string } | null {
   const keys = outputs.map(o => o[0]);
   return keys.includes('upper') && keys.includes('lower') ? { upper: 'upper', lower: 'lower' } : null;
+}
+
+// ---- residuals batch (docs/DEFINITIONS.md#residuals-pattern2): every chart study either carries an alert or says why not ----
+
+type AlertStudy = { study: string; p: Record<string, any>; outputs: [string, string][]; title: string; input?: any };
+/** The study an alert reads for a chart study instance, as `input` (R4): { study, p, out, input? }, or an error. */
+function inputOf(st: StudyConfig, studies: StudyConfig[], depth: number): { study: string; p: Record<string, any>; out: string; input?: any } | { error: string } {
+  const src = String(st.settings?.src || ''), m = /^study:(.+)#(\w+)$/.exec(src);
+  if (!m) return { error: 'no study input' };
+  const ref = studies.find(x => x.id === m[1]);
+  if (!ref) return { error: studyTitle(st) + ' reads another chart study that is not on this chart: an alert can only use a bar value or a study on this chart as the input' };
+  if (depth > 3) return { error: studyTitle(st) + ' reads studies of studies more than three deep: an alert reads at most three' };
+  const inner = chartStudyAlert(ref, studies, null, depth + 1);
+  if ('error' in inner) return { error: studyTitle(st) + ' reads ' + studyTitle(ref) + ', which cannot be an alert input: ' + inner.error };
+  if (inner.study.startsWith('opt:') || inner.study === 'ib:levels') return { error: studyTitle(st) + ' reads ' + studyTitle(ref) + ', which is not a library study' };
+  if (!inner.outputs.some(o => o[0] === m[2])) return { error: studyTitle(ref) + ' has no output ' + m[2] };
+  return { study: inner.study, p: inner.p, out: m[2], ...(inner.input ? { input: inner.input } : {}) };
+}
+/**
+ * A chart study as a study alert's study, accepting or refusing each study cleanly (F08.08; R1, R3, R4): library and own
+ * studies (studyAlertStudy), a study whose input is another study on this chart (`input`, up to three deep), the Initial
+ * Balance study ('ib:levels': high, low, range, mid, extensions), and the 11a flow studies — their "newest only" outputs
+ * left out with the reason, and the study refused with the chart's reason when this market lacks its data (`store`).
+ */
+export function chartStudyAlert(st: StudyConfig, studies: StudyConfig[] = [], store: any = null, depth = 1): AlertStudy | { error: string } {
+  const title = studyTitle(st);
+  if (st.type === 'ib') {
+    const { settings } = readIbSettings(st.settings), mult = settings.extensions ? parseIbMultiples(settings.multiples).multiples[0] ?? 1 : 1;
+    return { study: 'ib:levels', p: { session: settings.session, minutes: settings.minutes, ...(mult !== 1 ? { multiple: mult } : {}) }, outputs: Object.entries(IB_OUTPUTS).map(([k, v]) => [k, (v as any)[0]] as [string, string]), title };
+  }
+  const id = libIdOfType(st.type), def = id ? studyDef(id) as any : null;
+  if (id && def && (OWN_FLOW_STUDIES as any)[id]) {
+    const why = store ? flowUnavailable(store, id) : null; if (why) return { error: title + ': ' + why };
+    const outputs = (def.outputs as [string, string][]).filter(([o]) => !flowRefusal(id, o));
+    const p: Record<string, any> = {}; for (const k of Object.keys(def.params)) if (st.settings[k] !== undefined) p[k] = st.settings[k];
+    return { study: id, p, outputs, title };
+  }
+  if (id && def && def.input === 'series' && /^study:/.test(String(st.settings?.src || ''))) {
+    const input = inputOf(st, studies, depth); if ('error' in input) return input;
+    const p: Record<string, any> = {}; for (const k of Object.keys(def.params)) if (st.settings[k] !== undefined) p[k] = st.settings[k];
+    return { study: id, p, outputs: def.outputs, title, input };
+  }
+  return studyAlertStudy(st);
+}
+/** Whether a study alert's value is a price or a price distance (typed as a price in the dialog): the rule's unit of the study part. */
+export function alertValueIsPrice(a: { study: string; p: Record<string, any>; input?: any }, out: string): boolean {
+  if (a.study.startsWith('opt:')) return false;
+  if (a.study === 'ib:levels') return true;
+  const node = (x: any): any => ({ k: 'study', s: x.study, p: x.p || {}, out: x.out, ...(x.input ? { in: node(x.input) } : {}) });
+  return isPriceUnit(unitOf({ ...node({ ...a, out }) }));
 }
