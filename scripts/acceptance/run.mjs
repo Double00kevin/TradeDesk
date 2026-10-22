@@ -20,9 +20,12 @@ import { zoneTime, sessionStartUs, sessionTotals, timeBars, thresholdBars, value
 import { ROWS, CHECKS } from './matrix.mjs';
 import { SUITE as chartsSuite } from './checks/charts.mjs';
 import * as flowSuite from './checks/flow.mjs';
+import { runPlatform } from './checks/platform.mjs';
 
 /** Check suites run after the core checks with --suite a,b (default: none — the core run is unchanged), on the same replay, panels and expected tape. */
 const SUITES = { charts: chartsSuite, flow: flowSuite };
+/** Suites that run on their own (--suite <name> alone, or --print-expected <name>): their own replays and checks. */
+const STANDALONE = { platform: a => runPlatform(a), 'platform-live': a => runPlatform(a, { live: true }) };
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const TYPES = ['T', 'TC', 'HTO', 'HTE', 'HTF', 'TX', 'TR', 'BB'];
@@ -46,7 +49,9 @@ export function endAligned(shown, expected, n = Infinity, eq = (a, b) => a === b
 
 async function main() {
   const a = args();
-  if (a.printExpected) { if (!SUITES[a.printExpected]?.printExpected) throw Error('--print-expected <suite>: ' + Object.keys(SUITES).join(', ')); await SUITES[a.printExpected].printExpected(a); return; }
+  const own = STANDALONE[a.suite] ? a.suite : typeof a.printExpected === 'string' && STANDALONE[a.printExpected] ? a.printExpected : null;
+  if (own) return STANDALONE[own](a);
+  if (a.printExpected) { if (!SUITES[a.printExpected]?.printExpected) throw Error('--print-expected <suite>: ' + [...Object.keys(SUITES), ...Object.keys(STANDALONE)].join(', ')); await SUITES[a.printExpected].printExpected(a); return; }
   const label = a.label || (process.platform === 'win32' ? 'desk' : 'container');
   const url = a.url || 'http://127.0.0.1:8740', day = a.day || '2026-10-12', source = a.source || 'rithmic';
   const store = resolve(a.store || join(repo, 'runtime', 'live-store'));
