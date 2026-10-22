@@ -109,6 +109,29 @@ test('back-fill: a second window over the same history (re-subscribe, desk resta
   assert.equal(ambiguous, 0);
 });
 
+test('back-fill: a window that reuses a request id gets its own first-live-print cut-off (desk restart fills its outage)', () => {
+  // The Oct 12 6SZ6 case: both subscribe windows carry request 23. Before the fix the reader kept the cut-off of the first
+  // window (its first live print, 16:12:47) for the second one too, so the second window's rows of the restart outage
+  // (16:32:06–16:34:04: 14 prints, 18 contracts) were dropped as "live already" while the desk filled them.
+  const h = (recv, src, price, size, side) => T(recv, src, price, size, side, { cb: 'H', req: 23 });
+  const recs = [
+    [H + 100, 'HTO', 'CME:ESZ6', 'subscribe', 0, 23],
+    T(H + 101, H + 101, 6000.25, 2, 'B'), // first live print after window 1 (before its HTE): window 1's cut-off
+    h(H + 102, H + 50, 6000, 1, 'B'),
+    [H + 103, 'HTE', 23, 'CME:ESZ6', 0],
+    // desk restart: nothing recorded from H+120 to H+300
+    [H + 300, 'HTO', 'CME:ESZ6', 'subscribe', 0, 23],
+    h(H + 301, H + 50, 6000, 1, 'B'), h(H + 301, H + 101, 6000.25, 2, 'B'), // held already
+    h(H + 301, H + 200, 6000.5, 1, 'S'), h(H + 301, H + 200, 6000.5, 1, 'S'), // traded during the outage
+    h(H + 301, H + 450, 6001.25, 5, 'B'), // after window 2's first live print: live already, ignored
+    T(H + 400, H + 400, 6001, 5, 'B'), // first live print after window 2 (before its HTE)
+    [H + 410, 'HTE', 23, 'CME:ESZ6', 0],
+  ];
+  const { rows, ambiguous } = tapeFrom(recs);
+  assert.deepEqual(rows.map(r => [r.t - H, r.size, r.side, r.hist]), [[50, 1, 1, true], [101, 2, 1, false], [200, 1, -1, true], [200, 1, -1, true], [400, 5, 1, false]]);
+  assert.equal(ambiguous, 0);
+});
+
 test('back-fill order: a newest-first window is reversed to exchange order (ties included); one time only is reversed for rithmic', () => {
   // Before the fix the reader kept the provider's newest-first order inside a time, so every multi-row tie of the history
   // was reversed against the desk (Oct 12 6EZ6: 4,405 of 7,732 tie groups) and a session open at a tie could differ.
