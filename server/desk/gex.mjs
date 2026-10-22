@@ -28,6 +28,8 @@ export const ETF_FOR_FUTURE = { NQ: 'QQQ', MNQ: 'QQQ', ES: 'SPY', MES: 'SPY' };
  * ratio; otherwise the ETF route above, with the reason stated. Checked once per New York date.
  */
 export const INDEX_FOR_FUTURE = { ES: '$SPX', MES: '$SPX', NQ: '$NDX', MNQ: '$NDX' };
+/** Share of the selected index-chain contracts that must carry open interest for the index chain to be used. */
+export const INDEX_MIN_OI_SHARE = 0.5;
 const clampInt = (v, lo, hi, d) => Number.isInteger(v) ? Math.min(hi, Math.max(lo, v)) : d;
 
 /**
@@ -426,6 +428,10 @@ export class GexService {
     }
     let entry; try { entry = await this.chain(index); } catch (e) { return fail(index + ' chain: ' + String(e.message || e)); }
     if (!near(entry.chain.spot)) return fail(`${index} chain spot ${entry.chain.spot} is not within 5 % of ${futuresSymbol} ${F}`);
+    // Usable contracts: GEX weights by open interest, so a chain whose selected contracts mostly carry OI 0 (Schwab's $NDX
+    // chain on October 21: 19 of 4,614 contracts with OI) would give a zero profile. Require OI on at least half of them.
+    const sel = entry.selected.contracts, withOi = sel.filter(c => Number(c.openInterest) > 0).length;
+    if (withOi < sel.length * INDEX_MIN_OI_SHARE) return fail(`${index} chain has open interest on only ${withOi} of ${sel.length} selected contracts`);
     this.indexCaps.set(index, { date: today, state: 'works', reason: index + ' chain with provider Greeks and open interest', at: now });
     const live = this.applyLive(index, entry);
     return { result: schwabResult(marketId, entry.chain, entry.selected, { ratio: 1, projectedTo: futuresSymbol, extra: entry.extra, chainSymbol: index, live,
