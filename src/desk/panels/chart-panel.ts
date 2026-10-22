@@ -1,6 +1,7 @@
 // Chart window: instrument/bar-type toolbar, left drawing toolbar, the chart canvas and
 // the bottom templates bar (one-click study presets; right-click opens settings).
 
+import { rollTransformPoints, rootOf } from '../../core/roll.mjs';
 import { Chart } from '../chart/chart';
 import { defaultChartConfig, swapDrawings, type ChartConfig, type DrawingType, type StudyConfig } from '../chart/types';
 import { STUDY_DEFS, STUDY_COLORS, DASHES, addStudy, studyFormValues, studyFormFields, applyStudyForm, studyFormProblems, studyInputChoices, studyOutputs, readStyles, orderStudyPanes, toggleStudyInstance, OPTION_PANES, OPTION_PRESETS, shownGexLevel } from '../chart/study-defs';
@@ -459,7 +460,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   async function tpoDialog() {
     const c = chart.config.tpo;
     const f = form([
-      { key: 'session', label: 'Session', type: 'select', options: [['eth', 'Whole session (ETH): periods from the session open'], ['rth', 'Regular hours only (RTH): periods from the RTH open'], ['custom', 'Custom daily window (below): periods from its open']], hint: 'RTH uses the desk\'s exchange session table (no holiday or early-close calendar); before today\'s RTH opens, the previous trading day\'s RTH is shown. A custom window is a daily exchange-time window on the same trading dates. Applies to the profile, split columns, POC, value area, hover and notes.' },
+      { key: 'session', label: 'Session', type: 'select', options: [['eth', 'Whole session (ETH): periods from the session open'], ['rth', 'Regular hours only (RTH): periods from the RTH open'], ['custom', 'Custom daily window (below): periods from its open']], hint: 'RTH uses the desk\'s exchange session table and the exchange calendar (holidays, holiday trade dates and early closes; coverage and sources in the Sessions panel); before today\'s RTH opens, the previous trading day\'s RTH is shown. A custom window is a daily exchange-time window on the same trading dates. Applies to the profile, split columns, POC, value area, hover and notes.' },
       { key: 'windowFrom', label: 'Custom window from (HH:MM, exchange time)', type: 'text' },
       { key: 'windowTo', label: 'Custom window to (HH:MM, exclusive)', type: 'text', hint: 'Per trading date: from < to is that calendar day; from > to starts the calendar day before (e.g. 18:00–02:00). A clock time skipped by DST is the time the clocks jump to; a repeated one its first occurrence (stated).' },
       { key: 'scope', label: 'Profile', type: 'select', options: [['current', 'Current session (or RTH window)'], ['previous', 'Previous session (or RTH window)'], ['multiple', 'Last N, each its own profile side by side'], ['composite', 'Last N combined into one composite profile'], ['custom', 'Custom range (composite of the sessions it covers)']], hint: 'Every scope uses the Session choice above: whole sessions (ETH) or RTH windows, each with periods from its own open. Composite and custom count one TPO per period of each session; letters restart in each session. A session the loaded data does not reach is reported, never filled: load more history days for older sessions.' },
@@ -830,14 +831,33 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     const placeText = (text: string | null, what: string, replace: boolean) => {
       if (!inst) return;
       let r = incoming(text, inst, false, () => crypto.randomUUID());
+      let roll: { note: string } | null = null;
       if (r.needsKeepPrices && r.from) {
-        if (!confirm('These drawings belong to ' + instKey(r.from) + ', not ' + instKey(inst) + '. Place them at the same prices on ' + instKey(inst) + '? (No roll or back-adjustment is applied.)')) { toast(what + ': refused (another instrument)', 'warn', doc); return; }
-        r = incoming(text, inst, true, () => crypto.randomUUID());
+        const from = r.from, sameProduct = !!rootOf(from.symbol) && rootOf(from.symbol) === rootOf(inst.symbol) && from.exchange === inst.exchange && from.tickSize === inst.tickSize;
+        if (sameProduct) {
+          // Another contract of the same product (a roll): back-adjust by the roll difference, ratio-adjust, or keep prices
+          // (docs/SESSIONS.md#roll-transforms). The default difference is the two markets' last prices when both are loaded.
+          const lastOf = (key: string) => { for (const st of ctx.stores.stores.values()) if (st.ready && (st.inst as any).key === key && st.last != null) return st.last * st.inst.tickSize; return null; };
+          const a = lastOf(instKey(from)), b = lastOf(instKey(inst));
+          const choice = (prompt('These drawings belong to ' + instKey(from) + ' (same product, another contract). Roll transform onto ' + instKey(inst) + ':\n  back = shift by the roll difference\n  ratio = scale by the roll ratio\n  same = same prices (no adjustment)\n(empty = cancel)', 'back') || '').trim().toLowerCase();
+          if (!['back', 'ratio', 'same'].includes(choice)) { toast(what + ': cancelled', 'warn', doc); return; }
+          r = incoming(text, inst, true, () => crypto.randomUUID());
+          if (choice !== 'same') {
+            const dflt = a != null && b != null ? (choice === 'back' ? String(+(b - a).toFixed(8)) : String(+(b / a).toFixed(8))) : '';
+            const v = Number(prompt((choice === 'back' ? 'Roll difference (price of ' + instKey(inst) + ' − price of ' + instKey(from) + ')' : 'Roll ratio (' + instKey(inst) + ' ÷ ' + instKey(from) + ')') + (dflt ? ' — prefilled from both markets\' last prices' : ''), dflt));
+            const out: any[] = [];
+            for (const d of r.drawings) { const t = rollTransformPoints(d.points, { mode: choice, diff: v, ratio: v, tickSize: inst.tickSize }); if ('error' in t) { toast(what + ': ' + t.error, 'error', doc); return; } out.push({ ...d, points: t.points }); roll = { note: t.note }; }
+            r = { ...r, drawings: out };
+          } else roll = { note: 'same prices (no roll adjustment)' };
+        } else {
+          if (!confirm('These drawings belong to ' + instKey(from) + ', not ' + instKey(inst) + '. Place them at the same prices on ' + instKey(inst) + '? (No roll or back-adjustment is applied.)')) { toast(what + ': refused (another instrument)', 'warn', doc); return; }
+          r = incoming(text, inst, true, () => crypto.randomUUID());
+        }
       }
       for (const p of r.problems) toast(what + ': ' + p, 'warn', doc);
       if (!r.drawings.length) return;
       chart.editDrawings(replace ? r.drawings : [...chart.config.drawings, ...r.drawings]);
-      toast(what + ': ' + r.drawings.length + ' drawing(s)' + (r.transformed ? ' placed at the same prices' : ''), 'info', doc);
+      toast(what + ': ' + r.drawings.length + ' drawing(s)' + (roll ? ' — roll transform: ' + roll.note : r.transformed ? ' placed at the same prices' : ''), 'info', doc);
     };
     return [
       { label: 'Copy selected drawing', disabled: !sel || !inst, action: () => { copyDrawings([sel!], inst!); toast('Drawing copied', 'info', doc); } },

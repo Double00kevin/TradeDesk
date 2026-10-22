@@ -7,7 +7,8 @@
 //  * Window: [open, open + N minutes), N 1–240. ETH: the open of the trading session of the newest observation.
 //    RTH: the regular-hours open (desk session table) of the newest observation's trading day; before that day's RTH
 //    open, the previous trading day's RTH window (the newest one that has begun). An RTH window never runs past the
-//    RTH close (it is cut there, and said so). No holiday/early-close calendar: the desk's fixed session table applies.
+//    RTH close (it is cut there, and said so). On desk pages the exchange calendar is in the session rules (src/core/calendar.mjs):
+//    an early close cuts the RTH window; a holiday is not a trade date. Without it (tests), the fixed session table applies.
 //  * Prices: only executions inside the window. Tape trades are placed by their own time (a bar crossing a window
 //    boundary contributes only its trades inside). A history bar wholly inside the window gives its high/low (the
 //    source's traded extremes for those minutes; "inside" judged by its first and last source rows, not its bucket).

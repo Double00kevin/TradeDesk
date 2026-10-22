@@ -43,6 +43,14 @@ export function localToUtc(year, month, day, hour, minute, zone) {
  * (about 35 µs), which was most of the cost of an exchange-volume update in replay (item 5, Oct 16).
  */
 const lastStart = new Map(); // exchange → [UTC minute, session start]
+/**
+ * Exchange calendar hook (sessions step 10b; table and rules in src/core/calendar.mjs, docs/SESSIONS.md). null (the default,
+ * and always on the desk server, so replay state is unchanged): the plain weekday table above. When installed (the desk's
+ * browser pages), holidays, merged holiday trade dates and early closes adjust sessionStart, tradingDate and rthWindow.
+ */
+let calendar = null;
+export function setSessionCalendar(c) { calendar = c || null; lastStart.clear(); }
+export const sessionCalendar = () => calendar;
 export function sessionStart(exchange, ms = Date.now()) {
   const minute = Math.floor(ms / 60000), hit = lastStart.get(exchange);
   if (hit && hit[0] === minute) return hit[1];
@@ -52,6 +60,11 @@ export function sessionStart(exchange, ms = Date.now()) {
 }
 /** sessionStart without the per-minute reuse (the computation itself). */
 export function computeSessionStart(exchange, ms) {
+  const start = plainSessionStart(exchange, ms);
+  return calendar ? calendar.sessionStart(exchange, ms, start) : start;
+}
+/** The weekday table's session start (no calendar). */
+export function plainSessionStart(exchange, ms) {
   const s = sessionFor(exchange), p = parts(ms, s.zone);
   let day = p.day;
   let start = localToUtc(p.year, p.month, day, s.openHour, s.openMinute, s.zone);
@@ -65,13 +78,20 @@ export function computeSessionStart(exchange, ms) {
 /** Trading date (YYYY-MM-DD) a timestamp belongs to: sessions opening in the evening count toward the next day. */
 export function tradingDate(exchange, ms = Date.now()) {
   const s = sessionFor(exchange), start = sessionStart(exchange, ms);
+  if (calendar) return calendar.tradingDate(exchange, start);
+  return plainDateOfStart(exchange, start);
+}
+/** The weekday table's trading date of a session opening at `start`. */
+export function plainDateOfStart(exchange, start) {
+  const s = sessionFor(exchange);
   const p = parts(start + (s.openHour >= 12 ? 12 * 3600e3 : 0), s.zone);
   return p.year + '-' + String(p.month).padStart(2, '0') + '-' + String(p.day).padStart(2, '0');
 }
-/** Regular trading hours window [startMs, endMs] for the trading date containing `ms`. */
+/** Regular trading hours window [startMs, endMs] for the trading date containing `ms`. @returns {[number, number]} */
 export function rthWindow(exchange, ms = Date.now()) {
-  const s = sessionFor(exchange), [y, m, d] = tradingDate(exchange, ms).split('-').map(Number);
-  return [localToUtc(y, m, d, s.rthOpen[0], s.rthOpen[1], s.zone), localToUtc(y, m, d, s.rthClose[0], s.rthClose[1], s.zone)];
+  const s = sessionFor(exchange), date = tradingDate(exchange, ms), [y, m, d] = date.split('-').map(Number);
+  const w = [localToUtc(y, m, d, s.rthOpen[0], s.rthOpen[1], s.zone), localToUtc(y, m, d, s.rthClose[0], s.rthClose[1], s.zone)];
+  return calendar ? calendar.rthWindow(exchange, date, w) : w;
 }
 /** Wall-clock parts in the exchange zone (for axis labels in exchange time). */
 export function exchangeClock(exchange, ms) { return parts(ms, sessionFor(exchange).zone); }

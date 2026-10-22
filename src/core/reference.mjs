@@ -78,7 +78,8 @@ const ds = (y, m, d) => String(y).padStart(4, '0') + '-' + String(m).padStart(2,
 const dayMs = (y, m, d) => Date.UTC(y, m - 1, d);
 const dow = (y, m, d) => new Date(dayMs(y, m, d)).getUTCDay();
 const daysIn = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
-const isBd = (y, m, d) => { const w = dow(y, m, d); return w !== 0 && w !== 6; };
+const isWeekday = (y, m, d) => { const w = dow(y, m, d); return w !== 0 && w !== 6; };
+let isBd = isWeekday; // business-day test: weekdays, or a caller's calendar (estimateLastTradeDate's 4th argument)
 const shift = (y, m, d, n) => { const t = new Date(dayMs(y, m, d) + n * 86400e3); return [t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate()]; };
 /** Move n business days (n < 0 backwards) from a date (the date itself is not counted). */
 function addBd([y, m, d], n) { let c = [y, m, d], step = n < 0 ? -1 : 1; for (let k = 0; k < Math.abs(n);) { c = shift(c[0], c[1], c[2], step); if (isBd(c[0], c[1], c[2])) k++; } return c; }
@@ -88,13 +89,22 @@ function lastWeekday(y, m, weekday) { const last = daysIn(y, m), d = last - ((do
 const lastBd = (y, m) => prevOrSameBd([y, m, daysIn(y, m)]);
 const prior = (y, m) => (m === 1 ? [y - 1, 12] : [y, m - 1]);
 
-/** Estimated last trading day (YYYY-MM-DD) of root's contract month/year by its built-in rule; null for unknown roots. */
-export function estimateLastTradeDate(root, year, month) {
+/**
+ * Estimated last trading day (YYYY-MM-DD) of root's contract month/year by its built-in rule; null for unknown roots.
+ * businessDay (optional, YYYY-MM-DD → boolean): an exchange calendar's business-day test (src/core/roll.mjs passes the
+ * exchange calendar's), used instead of weekdays.
+ */
+export function estimateLastTradeDate(root, year, month, businessDay = null) {
+  if (!businessDay) return estimateRule(root, year, month);
+  const before = isBd; isBd = (y, m, d) => businessDay(ds(y, m, d));
+  try { return estimateRule(root, year, month); } finally { isBd = before; }
+}
+function estimateRule(root, year, month) {
   const s = SERIES[root]; if (!s || !(month >= 1 && month <= 12)) return null;
   let r;
   switch (s.rule) {
-    case 'third-friday': r = nthWeekday(year, month, 5, 3); break;
-    case 'cl': case 'mcl': { const [py, pm] = prior(year, month), n = s.rule === 'cl' ? 3 : 4; r = isBd(py, pm, 25) ? addBd([py, pm, 25], -n) : addBd(prevOrSameBd([py, pm, 25]), -n); break; }
+    case 'third-friday': r = prevOrSameBd(nthWeekday(year, month, 5, 3)); break; // a holiday Friday: the business day before (only with a calendar)
+    case 'cl': case 'mcl': { const [py, pm] = prior(year, month), n = s.rule === 'cl' ? 3 : 4; r = addBd([py, pm, 25], isBd(py, pm, 25) ? -n : -(n + 1)); break; } // n (n + 1 when the 25th is not a business day) business days before the 25th
     case 'ng': r = addBd([year, month, 1], -3); break;
     case 'last-bd-prior': { const [py, pm] = prior(year, month); r = lastBd(py, pm); break; }
     case 'third-last-bd': r = addBd(lastBd(year, month), -2); break;
@@ -103,7 +113,7 @@ export function estimateLastTradeDate(root, year, month) {
     case 'bd-before-15th': r = addBd([year, month, 15], -1); break;
     case 'fx-2bd-3rd-wed': r = addBd(nthWeekday(year, month, 3, 3), -2); break;
     case 'fx-1bd-3rd-wed': r = addBd(nthWeekday(year, month, 3, 3), -1); break;
-    case 'last-friday': r = lastWeekday(year, month, 5); break;
+    case 'last-friday': r = prevOrSameBd(lastWeekday(year, month, 5)); break;
     case 'eurex-bund': { let d = [year, month, 10]; while (!isBd(d[0], d[1], d[2])) d = shift(d[0], d[1], d[2], 1); r = addBd(d, -2); break; }
     default: return null;
   }
