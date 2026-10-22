@@ -128,6 +128,7 @@ export class DeskService {
     this.timers = []; this.recorder = null;
     this.stallWatch = new StallWatch(); // event-loop stalls over 2 s → server.log, with what was running (started by start())
     this.snapshotJobs = new Set(); // snapshots being built in pieces (sendSnapshot)
+    this.snapshotSliceMs = 30; // longest piece of a snapshot build before an event-loop turn (tests set 0 to force pieces)
     for (const [name, source] of this.sources) source.onLine(line => this.handle(name, line));
     this.gex = new GexService(this);
     this.patterns = new PatternStore(runtime);
@@ -650,7 +651,7 @@ export class DeskService {
     const job = (async () => {
       let r;
       while (true) {
-        do { const start = performance.now(); do r = steps.next(); while (!r.done && performance.now() - start < 30); if (!r.done) await fairTurn(); } while (!r.done);
+        do { const start = performance.now(); do r = steps.next(); while (!r.done && performance.now() - start < this.snapshotSliceMs); if (!r.done) await fairTurn(); } while (!r.done);
         if (r.value) break;
         held.length = 0; steps = capture(); // a trade correction changed captured rows: capture again (it covers the ticks held so far)
       }

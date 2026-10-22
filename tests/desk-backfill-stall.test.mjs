@@ -122,6 +122,7 @@ test('a large snapshot built in pieces is byte for byte JSON.stringify of the me
 
 test('watch and resnapshot of a large market: the snapshot arrives whole before the reply, ticks during the build follow it, a correction during the build gives a fresh capture', async () => {
   const d = desk(), m = bigMarket(120_000); d.markets.set(m.id, m);
+  d.snapshotSliceMs = 0; // force the build into pieces on any machine speed (otherwise a fast machine finishes it in one slice)
   const w = window(d);
   const expected = JSON.stringify(d.snapshotMessage(m));
   const reply = await w.call('watch', { id: m.id });
