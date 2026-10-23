@@ -186,7 +186,8 @@ export class SchwabApi {
   userPreference() { return this.get('/trader/v1/userPreference'); }
   search(text) { return this.get('/marketdata/v1/instruments', { symbol: text, projection: /^[A-Z.\-]{1,10}$/.test(text) ? 'symbol-regex' : 'desc-regex' }); }
 }
-export function nyDate(ms) { return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms)); }
+const NY_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
+export function nyDate(ms) { return NY_DATE.format(new Date(ms)); }
 export const MOVER_INDEXES = ['$DJI', '$COMPX', '$SPX', 'NYSE', 'NASDAQ', 'OTCBB', 'INDEX_ALL', 'EQUITY_ALL', 'OPTION_ALL', 'OPTION_PUT', 'OPTION_CALL'];
 export const MOVER_SORTS = ['VOLUME', 'TRADES', 'PERCENT_CHANGE_UP', 'PERCENT_CHANGE_DOWN'];
 export const MOVER_FREQUENCIES = [0, 1, 5, 10, 30, 60];

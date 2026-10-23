@@ -386,6 +386,8 @@ Workload: 12 instruments, 6 charts, 3 child windows (D06), live Rithmic with rec
 | Cold first seek / cold reopen, full day | ≤ 60 s to state and ≤ 90 s including browser delivery | 56.8 s headless; 70–95 s desk |
 | Forward seek with delivery to 12/6/3 windows (warmed) | ≤ 20 s | 15.4–15.9 s warmed, 63.5 s cold |
 
+Visible means visible: a window's minute in which it was hidden for over 10 % (minimised, or fully covered — Chrome reports an occluded window as hidden) or drew under 60 % of its median frames per minute (Chrome throttles covered, background or display-off windows without always reporting them) is left out of the frame-time and input-latency figures and reported as throttled minutes; a minute in which every window was throttled is left out of live data latency. A window measured for under half the run gets no frame verdict (`scripts/acceptance/lib/measure.mjs` `throttledWindows`, October 23).
+
 A budget miss is a defect for the final acceptance wave, not a reason to change the budget without Kevin.
 
 What a desk page keeps per market, and the limits that keep its heap bounded over a session: [HEATMAP retention](HEATMAP.md#retention) (`fix/browser-heap-growth`, October 23).
