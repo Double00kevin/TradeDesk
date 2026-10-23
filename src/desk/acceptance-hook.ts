@@ -8,9 +8,14 @@
 type Win = Window & typeof globalThis;
 type WinRec = { win: Win; index: number; frames: number[]; lastTs: number | null; long: { start: number; duration: number }[]; events: { name: string; duration: number; id: number }[]; inputs: number; observers: PerformanceObserver[]; raf: number; closed: boolean };
 type LatencyWait = { id: string; version: number; receiveUs: number; at: number };
+/** A slow live-latency sample kept whole: [market id, print receive time from the source line (µs), draw (epoch ms), tick arrival in the page (epoch ms)]. */
+type SlowRow = [string, number, number, number];
 
 const enabled = (() => { try { return new URLSearchParams(location.search).get('acceptance') === '1'; } catch { return false; } })();
 const CAP = 200_000; // samples kept per series (oldest dropped)
+// Live samples above this (source line → draw) are also kept whole (SlowRow), so the harness can take the part before the hub
+// received the line out of them (scripts/acceptance/lib/measure.mjs, from the recording's own receive times).
+const SLOW_MS = 100;
 const push = (a: number[] | any[], v: any) => { a.push(v); if (a.length > CAP) a.splice(0, a.length - CAP); };
 
 function td(): any { return (window as any).tradedesk || {}; }
@@ -18,7 +23,7 @@ function parse(v: string) { const s = v.trim(); if ((s.startsWith('{') || s.star
 
 if (enabled) {
   const wins: WinRec[] = [];
-  const latency: number[] = [], latencyWaits: LatencyWait[] = [];
+  const latency: number[] = [], pageLatency: number[] = [], slow: SlowRow[] = [], latencyWaits: LatencyWait[] = [];
   let latencyDropped = 0, since = performance.now();
 
   const watchWindow = (win: Win) => {
@@ -85,7 +90,14 @@ if (enabled) {
     for (let i = latencyWaits.length - 1; i >= 0; i--) {
       const w = latencyWaits[i];
       const d = draws.filter(x => x.id === w.id && x.version >= w.version && x.at >= w.at).sort((a, b) => a.at - b.at)[0];
-      if (d) { push(latency, performance.timeOrigin + d.at - w.receiveUs / 1000); latencyWaits.splice(i, 1); } // ms
+      if (d) {
+        // Epoch time of the draw from the wall clock now (performance.timeOrigin + now drifts from the system clock over a long
+        // run; the source line's receive time and the hub's recorder use the system clock).
+        const nowMs = Date.now(), perfNow = performance.now(), drawMs = nowMs - (perfNow - d.at), ms = drawMs - w.receiveUs / 1000;
+        push(latency, ms); push(pageLatency, d.at - w.at); // page: the tick's arrival in this window → the completed draw
+        if (ms > SLOW_MS) push(slow, [w.id, w.receiveUs, drawMs, nowMs - (perfNow - w.at)]);
+        latencyWaits.splice(i, 1);
+      }
       else if (performance.now() - w.at > 10_000) { latencyWaits.splice(i, 1); latencyDropped++; } // no panel drew it (not shown)
     }
   };
@@ -178,7 +190,7 @@ if (enabled) {
     },
     metrics: {
       /** Forget every sample (start of a measured interval). */
-      reset: () => { for (const r of wins) { r.frames.length = 0; r.long.length = 0; r.events.length = 0; r.inputs = 0; r.lastTs = null; } latency.length = 0; latencyDropped = 0; since = performance.now(); },
+      reset: () => { for (const r of wins) { r.frames.length = 0; r.long.length = 0; r.events.length = 0; r.inputs = 0; r.lastTs = null; } latency.length = 0; pageLatency.length = 0; slow.length = 0; latencyDropped = 0; since = performance.now(); },
       /** Samples since the last reset, per window, plus live data latency and the main window's JS heap. */
       snapshot: (raw = false) => {
         scan();
@@ -194,7 +206,12 @@ if (enabled) {
             ...(raw ? { frameSamples: [...f], longSamples: [...r.long], eventSamples: [...r.events] } : {}) };
         });
         const mem = (performance as any).memory;
-        return { elapsedMs, windows, dataLatency: { n: latency.length, p50: pct(latency, 50), p95: pct(latency, 95), p99: pct(latency, 99), max: latency.length ? Math.max(...latency) : null, pending: latencyWaits.length, dropped: latencyDropped, ...(raw ? { samples: [...latency] } : {}) },
+        // dataLatency: source line receive time (T field 10 — for Rithmic the Rithmic system's own time stamp, not this PC's) →
+        // completed draw; page: the tick's arrival in the page → completed draw; slow: the samples over SLOW_MS kept whole;
+        // dropped: ticks no panel drew within 10 s (not in the samples).
+        return { elapsedMs, windows, dataLatency: { n: latency.length, p50: pct(latency, 50), p95: pct(latency, 95), p99: pct(latency, 99), max: latency.length ? Math.max(...latency) : null, pending: latencyWaits.length, dropped: latencyDropped, slowMs: SLOW_MS,
+          page: { n: pageLatency.length, p95: pct(pageLatency, 95), p99: pct(pageLatency, 99), max: pageLatency.length ? Math.max(...pageLatency) : null, ...(raw ? { samples: [...pageLatency] } : {}) },
+          ...(raw ? { samples: [...latency], slow: slow.map(r => [...r]) } : {}) },
           heap: mem ? { used: mem.usedJSHeapSize, total: mem.totalJSHeapSize, limit: mem.jsHeapSizeLimit } : null };
       },
     },

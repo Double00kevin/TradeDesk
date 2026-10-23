@@ -5,20 +5,21 @@
 // heartbeat-lost bridge exits and new server.log stall lines. The browser keeps scripted input going (one action / 10 s).
 //
 //   node scripts/acceptance/endurance.mjs --channel chrome [--hours 6.5] [--every 60] [--ids a,b,…] [--url …] [--server-log …]
-//   node scripts/acceptance/endurance.mjs summary <endurance.ndjson>     judges the budgets, growth hour 1 → end
+//   node scripts/acceptance/endurance.mjs summary <endurance.ndjson> [--store <live-store>]   judges the budgets, growth hour 1 → end
+//        (live data latency from the hub's receive times in the recording; --store defaults to the run's own)
 import { writeFile, readFile, appendFile } from 'node:fs/promises';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { args, launch, openDesk, Changes, runFolder, sleep } from './lib/browser.mjs';
 import { buildWorkload, waitDrawn } from './lib/workload.mjs';
-import { Sampler, judgeSamples } from './lib/measure.mjs';
+import { Sampler, judgeSamples, hubReceiveTimes } from './lib/measure.mjs';
 import { BUDGETS } from './lib/budgets.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-export function summarize(lines) {
+export function summarize(lines, { hubRecv = null } = {}) {
   const start = lines.find(l => l.kind === 'start'), samples = lines.filter(l => l.kind === 'sample');
-  const judged = judgeSamples(samples, { startMs: start?.atMs ?? samples[0]?.sinceMs });
+  const judged = judgeSamples(samples, { startMs: start?.atMs ?? samples[0]?.sinceMs, hubRecv });
   const verdicts = [];
   for (const w of judged['BUD-FRAME']) verdicts.push(['BUD-FRAME', w.window, w]);
   verdicts.push(['BUD-INPUT', 'all windows', judged['BUD-INPUT']], ['BUD-DATALAT', 'live markets', judged['BUD-DATALAT']]);
@@ -31,9 +32,12 @@ export function summarize(lines) {
   return { label: start?.label ?? null, acceptance: start?.label === 'desk', hours: Math.round(hours * 100) / 100, complete: hours >= 6.5 - 0.05, judged, verdicts: verdicts.map(([id, what, v]) => ({ id, what, status: v?.status ?? 'SKIP', v })) };
 }
 
-async function summaryCommand(file) {
+async function summaryCommand(file, storeArg = null) {
   const lines = (await readFile(file, 'utf8')).split('\n').filter(Boolean).map(l => JSON.parse(l));
-  const s = summarize(lines);
+  // Live data latency from the hub's receive time: the slow samples' prints are looked up in the recording (lib/measure.mjs).
+  const store = storeArg || lines.find(l => l.kind === 'start')?.store || join(repo, 'runtime', 'live-store');
+  const hubRecv = await hubReceiveTimes(store, lines.filter(l => l.kind === 'sample')).catch(() => null);
+  const s = summarize(lines, { hubRecv });
   await writeFile(join(dirname(file), 'summary.json'), JSON.stringify(s, null, 2));
   const md = ['# Endurance summary — ' + (s.label || '?'), '', s.acceptance ? 'Run on Kevin\'s desk.' : '**OFFLINE HARNESS CHECK — NOT ACCEPTANCE.**', '',
     '- Duration: ' + s.hours + ' h' + (s.complete ? '' : ' — **shorter than the 6.5 h RTH run: not an endurance result**'), '',
@@ -46,7 +50,7 @@ async function summaryCommand(file) {
 
 async function main() {
   const a = args();
-  if (a._[0] === 'summary') return summaryCommand(resolve(a._[1]));
+  if (a._[0] === 'summary') return summaryCommand(resolve(a._[1]), a.store ? resolve(a.store) : null);
   const label = a.label || (process.platform === 'win32' ? 'desk' : 'container');
   const url = a.url || 'http://127.0.0.1:8740', hours = Number(a.hours || 6.5), every = Number(a.every || 60);
   const { dir } = await runFolder(repo, 'endurance', a.out ? resolve(a.out) : null);
@@ -62,7 +66,7 @@ async function main() {
     const sampler = new Sampler({ context, page, url, serverLog: a.serverLog ? resolve(a.serverLog) : join(repo, 'runtime', 'desk', 'server.log') });
     await sampler.begin();
     const startMs = Date.now();
-    await appendFile(file, JSON.stringify({ kind: 'start', atMs: startMs, label, url, ids, hours, everyS: every, budgets: BUDGETS }) + '\n');
+    await appendFile(file, JSON.stringify({ kind: 'start', atMs: startMs, label, url, ids, hours, everyS: every, store: a.store ? resolve(a.store) : join(repo, 'runtime', 'live-store'), budgets: BUDGETS }) + '\n');
     console.log('[endurance] ' + label + ' · ' + hours + ' h · ' + file);
     let k = 0, next = startMs + every * 1e3;
     while (Date.now() < startMs + hours * 3600e3) {
@@ -78,7 +82,8 @@ async function main() {
     await context.close().catch(() => {});
     const { rm } = await import('node:fs/promises'); await rm(join(dir, 'profile'), { recursive: true, force: true }).catch(() => {});
   }
-  await summaryCommand(file);
+  await sleep(10_000); // the recorder writes behind: the last minute's prints reach the recording files
+  await summaryCommand(file, a.store ? resolve(a.store) : null);
 }
 
 /** One scripted input every 10 s, rotating through the windows (keeps input-latency samples coming). */

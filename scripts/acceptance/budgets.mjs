@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { args, launch, openDesk, request, hook, waitFor, Changes, runFolder, sleep } from './lib/browser.mjs';
 import { recordedKeys, folderOf } from './lib/recording.mjs';
 import { buildWorkload, waitDrawn } from './lib/workload.mjs';
-import { Sampler, judgeSamples, hubMetrics } from './lib/measure.mjs';
+import { Sampler, judgeSamples, hubMetrics, hubReceiveTimes } from './lib/measure.mjs';
 import { BUDGETS, judgeMs } from './lib/budgets.mjs';
 import { chicagoUs } from './run.mjs';
 
@@ -85,7 +85,11 @@ async function main() {
         await sleep(2000);
       }
       samples.push(await sampler.sample());
-      report.results = judgeSamples(samples);
+      // Live data latency is judged from the hub's own receive time: the slow samples' prints are looked up in the recording
+      // (the recorder writes behind — up to 5 s — so it is read after a pause). See lib/measure.mjs dataLatencyOf.
+      await sleep(10_000);
+      const hubRecv = await hubReceiveTimes(store, samples).catch(e => { report.errors.push('hub receive times: ' + e.message); return null; });
+      report.results = judgeSamples(samples, { hubRecv });
       await writeFile(join(dir, 'samples.ndjson'), samples.map(s => JSON.stringify(s)).join('\n') + '\n');
       for (const [i, p] of context.pages().entries()) await p.screenshot({ path: join(dir, 'screens', 'window-' + i + '.png') }).catch(() => {});
     }
@@ -216,7 +220,7 @@ async function finish(dir, report) {
   const md = ['# Budgets — ' + report.phase + ' — ' + report.label, '', '**' + report.note + '**', '', '- Desk ' + report.url + ' · ' + report.startedAt + ' → ' + report.finishedAt, '',
     '| Check | Part | Status | Measured |', '|---|---|---|---|',
     ...report.verdicts.map(v => '| ' + v.id + ' | ' + v.what + ' | **' + v.status + '** | ' + JSON.stringify(v.v || {}).replace(/\|/g, '/').slice(0, 300) + ' |'),
-    '', 'Frame time: rAF intervals per visible window; a frame is within 16.7 ms when ≤ 16.7 + ' + 0.3 + ' ms (vsync timestamp quantisation; raw percentiles shown). Input latency: Event Timing API (interactions under 16 ms are not reported and count as 16 ms). Live data latency: print receive time (source line field 10) → the first completed draw of a panel holding it. Browser heap: CDP JSHeapUsedSize per window; same-origin pop-outs share the main window\'s JS heap, so their figures are the shared heap.',
+    '', 'Frame time: rAF intervals per visible window; a frame is within 16.7 ms when ≤ 16.7 + ' + 0.3 + ' ms (vsync timestamp quantisation; raw percentiles shown). Input latency: Event Timing API (interactions under 16 ms are not reported and count as 16 ms). Live data latency (BUD-DATALAT): the hub\'s receive time of the print (the recording\'s receiveUs) → the first completed draw of a panel holding it; the hook measures from the source line\'s field 10, which for Rithmic is the Rithmic system\'s own time stamp, so `source` (field 10 → draw) also holds Rithmic / R|Trader Pro / bridge delay, `upstream` is hub receive − field 10 of the slow samples, `page` the tick\'s arrival in the page → draw, `dropped` the ticks no panel drew within 10 s (not in any percentile). Percentiles are histogram bin upper edges (250 ms bins above 1 s: 2000 means 1750–2000 ms). Browser heap: CDP JSHeapUsedSize per window; same-origin pop-outs share the main window\'s JS heap, so their figures are the shared heap.',
     ...(report.next ? ['', 'Next:', ...report.next.map(x => '- `' + x + '`')] : []),
     ...(report.restore ? ['', '## Restore', '', '```json', JSON.stringify(report.restore, null, 2), '```'] : []),
     ...(report.errors.length ? ['', '## Errors', '', '```', ...report.errors, '```'] : [])];
