@@ -6,7 +6,7 @@
 // desk's own automation handle (window.tradedesk) and real input, never through this hook.
 
 type Win = Window & typeof globalThis;
-type WinRec = { win: Win; index: number; frames: number[]; lastTs: number | null; long: { start: number; duration: number }[]; events: { name: string; duration: number; id: number }[]; inputs: number; observers: PerformanceObserver[]; raf: number; closed: boolean };
+type WinRec = { win: Win; index: number; frames: number[]; lastTs: number | null; long: { start: number; duration: number }[]; events: { name: string; duration: number; id: number }[]; inputs: number; observers: PerformanceObserver[]; raf: number; closed: boolean; hiddenMs: number; hiddenSince: number | null };
 type LatencyWait = { id: string; version: number; receiveUs: number; at: number };
 /** A slow live-latency sample kept whole: [market id, print receive time from the source line (µs), draw (epoch ms), tick arrival in the page (epoch ms)]. */
 type SlowRow = [string, number, number, number];
@@ -28,7 +28,8 @@ if (enabled) {
 
   const watchWindow = (win: Win) => {
     if (wins.some(w => w.win === win)) return;
-    const rec: WinRec = { win, index: wins.length, frames: [], lastTs: null, long: [], events: [], inputs: 0, observers: [], raf: 0, closed: false };
+    const rec: WinRec = { win, index: wins.length, frames: [], lastTs: null, long: [], events: [], inputs: 0, observers: [], raf: 0, closed: false, hiddenMs: 0, hiddenSince: null };
+    try { if (win.document.visibilityState === 'hidden') rec.hiddenSince = performance.now(); } catch { /* closing */ }
     wins.push(rec);
     const loop = (ts: number) => {
       if (rec.closed) return;
@@ -38,7 +39,15 @@ if (enabled) {
     };
     try { rec.raf = win.requestAnimationFrame(loop); } catch { rec.closed = true; }
     // A hidden window draws nothing: the gap after it becomes visible again is not a frame.
-    try { win.document.addEventListener('visibilitychange', () => { rec.lastTs = null; }); } catch { /* closing */ }
+    // Hidden time (minimised, or occluded: Chrome reports a fully covered window as hidden) is counted so the judge can leave
+    // those minutes out of the visible-window budgets (DEFINITIONS: frame time per visible window).
+    try {
+      win.document.addEventListener('visibilitychange', () => {
+        rec.lastTs = null; const now = performance.now();
+        if (win.document.visibilityState === 'hidden') { if (rec.hiddenSince == null) rec.hiddenSince = now; }
+        else if (rec.hiddenSince != null) { rec.hiddenMs += now - rec.hiddenSince; rec.hiddenSince = null; }
+      });
+    } catch { /* closing */ }
     const PO = (win as any).PerformanceObserver as typeof PerformanceObserver | undefined;
     if (PO) {
       try { const o = new PO(list => { for (const e of list.getEntries()) push(rec.long, { start: e.startTime, duration: e.duration }); }); o.observe({ type: 'longtask', buffered: false } as any); rec.observers.push(o); } catch { /* unsupported */ }
@@ -190,7 +199,7 @@ if (enabled) {
     },
     metrics: {
       /** Forget every sample (start of a measured interval). */
-      reset: () => { for (const r of wins) { r.frames.length = 0; r.long.length = 0; r.events.length = 0; r.inputs = 0; r.lastTs = null; } latency.length = 0; pageLatency.length = 0; slow.length = 0; latencyDropped = 0; since = performance.now(); },
+      reset: () => { for (const r of wins) { r.frames.length = 0; r.long.length = 0; r.events.length = 0; r.inputs = 0; r.lastTs = null; r.hiddenMs = 0; if (r.hiddenSince != null) r.hiddenSince = performance.now(); } latency.length = 0; pageLatency.length = 0; slow.length = 0; latencyDropped = 0; since = performance.now(); },
       /** Samples since the last reset, per window, plus live data latency and the main window's JS heap. */
       snapshot: (raw = false) => {
         scan();
@@ -200,7 +209,8 @@ if (enabled) {
           // Interactions below the API's 16 ms floor are not reported: counted as 16 ms (an upper bound) to fill the distribution.
           const interactions = new Set(r.events.map(e => e.id)).size, filled = [...new Map(r.events.map(e => [e.id, e.duration])).values()];
           while (filled.length < r.inputs) filled.push(16);
-          return { index: r.index, main: r.win === window, closed: r.closed, frames: f.length, frameP50: pct(f, 50), frameP95: pct(f, 95), frameP99: pct(f, 99), frameMax: f.length ? Math.max(...f) : null,
+          const hiddenMs = Math.round(r.hiddenMs + (r.hiddenSince != null ? performance.now() - r.hiddenSince : 0));
+          return { index: r.index, main: r.win === window, closed: r.closed, hiddenMs, frames: f.length, frameP50: pct(f, 50), frameP95: pct(f, 95), frameP99: pct(f, 99), frameMax: f.length ? Math.max(...f) : null,
             longTasks: r.long.length, longOver200: r.long.filter(x => x.duration > 200).length, longMax: r.long.length ? Math.max(...r.long.map(x => x.duration)) : null,
             inputs: r.inputs, interactionsOver16: interactions, inputP95: pct(filled, 95), inputP99: pct(filled, 99), inputMax: durations.length ? Math.max(...durations) : null,
             ...(raw ? { frameSamples: [...f], longSamples: [...r.long], eventSamples: [...r.events] } : {}) };
