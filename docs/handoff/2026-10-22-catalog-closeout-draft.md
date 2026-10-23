@@ -40,6 +40,32 @@ Branch `docs/project-state-oct22`, October 22, 2026. Docs only.
 | 18 | Option Dynamic Walls | E38 | F14.11 | BLOCKED, appendix | Model inputs would need explicit agreement. |
 | 19 | Option Exhaustion Detector | E39 | F14.12 | BLOCKED, appendix | Classified side/action markers. |
 
+## Web titles checked against the vendor's DeepGamma Web pricing page (fetched October 22, 2026)
+
+Source: https://www.deepcharts.com/pricing/deepgamma-web. The page lists 16 indicator titles and one feature, "Convert to Futures Prices". The help-center indicator page (which may list all 19) was not read. Mapping by title, proposed:
+
+| Web title (vendor page) | Record | Note |
+|---|---|---|
+| Gamma Profile - OI | E21 (Option Profile) | |
+| Gamma Levels | E22 (Option Levels) | |
+| Put & Call Walls | E22 (Option Levels, call/put #1) — **to confirm** | May be a separate study (highest call/put OI strikes). If so, it needs its own record or a note in E22. |
+| Gamma Envelopes | E24 (Option Envelopes) | |
+| Expected Move | E26 (Option Expected Move) | |
+| GEX Profile | E27 | |
+| GEX Heatmap | E28 | |
+| GEX Hedging Profile | E29 | |
+| Big Flows | E30 | BLOCKED (appendix) |
+| Option Delta | E31 | BLOCKED (appendix) |
+| Options Volume | E32 | |
+| Total GEX Summary | E34 (Option Summary GEX) — **to confirm** (could be E33 Option Summary) | |
+| Net Flow | E35 | BLOCKED (appendix) |
+| Market Maker Pressure | E36 | BLOCKED (appendix) |
+| Dynamic Walls | E38 | BLOCKED (appendix) |
+| Exhaustion Detector | E39 | BLOCKED (appendix) |
+| Convert to Futures Prices (feature) | the ETF/index → futures price projection (docs/OPTIONS.md: futures price = ETF strike × futures last / ETF last; server/desk/gex.mjs, src/core/hedging.mjs) | Built; part of the F14 rows rather than a study of its own. |
+
+Records with no title on this page: E23 Levels Advanced, E25 Envelopes Advanced, E33 Option Summary, E37 Market Maker Sentiment. They may be on the help-center page, which holds the full 19.
+
 ## Other named option targets kept in the same clause
 
 | Target | Record | State | Note |

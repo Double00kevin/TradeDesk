@@ -708,7 +708,7 @@ PROJECT's complete study inventory (conventional, auction / context, flow / insp
 | Context: FVG Identifier | FVG Identifier | rec 2026-10-12 | `ST-FVG` | None beyond ST-FVG. | Per DEFINITIONS#fvg-identifier. |
 | Context: Gap Detector | Gap Detector | rec 2026-10-12, rec, 2 sessions | `ST-GAPS` | None beyond ST-GAPS (session gaps need an earlier recorded day). | Per STUDIES#context-studies, DEFINITIONS#gap-detector. |
 | Context: Important Levels | Important Levels | rec, 2 sessions | `ST-IMPORTANT` | None beyond ST-IMPORTANT (needs an earlier recorded day). | Per DEFINITIONS#important-levels. |
-| Context: Session Marker | Session Marker | rec 2026-10-12 | — | Session Marker on a two-session chart: lines at 17:00 CT and 08:30 CT labelled with the trading date (batch acceptance/charts2). | Boundaries equal the exchange calendar. |
+| Context: Session Marker | Session Marker | rec 2026-10-12 | `CH-SESSMARK` | None beyond CH-SESSMARK (lines at 17:00 CT and 08:30 CT labelled with the trading date). | Boundaries equal the exchange calendar. |
 | Context: Session Imbalance | Session Imbalance | rec 2026-10-12 | `ST-SESSIMB` | None beyond ST-SESSIMB (the profile-edge marks are visual). | Per DEFINITIONS#session-imbalance. |
 | Context: Shift Candle | Shift Candle | rec 2026-10-12 | `ST-SHIFT` | None beyond ST-SHIFT. | Per DEFINITIONS#shift-candle. |
 | Context: Swing Point | Swing Point | rec 2026-10-12 | `ST-SWING` | None beyond ST-SWING. | Confirmed at j + R only. |
@@ -727,11 +727,11 @@ PROJECT's complete study inventory (conventional, auction / context, flow / insp
 | Flow: Speed of Tape (Instant) | Speed of Tape (Instant) | rec 2026-10-12 | `ST-SPEEDI` `FL-TAPE-SPEED` | None beyond ST-SPEEDI and FL-TAPE-SPEED. | Per DEFINITIONS#speed-of-tape. |
 | Flow: Stop Spotter | Stop Spotter | rec 2026-10-12 | `ST-E18` `FL-SIG-SWEEPS` | MBO panel Stop Spotter list at 11:58: see E18. | Per DEFINITIONS#stop-spotter (inferred). |
 | Flow: Unfinished Auction | Unfinished Auction | rec 2026-10-12 | `ST-UNFINISHED` | None beyond ST-UNFINISHED. | Per DEFINITIONS#unfinished-auction. |
-| Flow: Volume | Volume | rec 2026-10-12 | `CH-TIMEBARS` | Volume pane drawn per bar (no settings yet: batch feat/chart-studies-final adds the definition). | Bar volume equals the tape. |
+| Flow: Volume | Volume | rec 2026-10-12 | `CH-TIMEBARS` `CH-VOLUME-PANE` | None beyond CH-VOLUME-PANE (definition and settings: feat/chart-studies-final, PR #42). | Bar volume equals the tape. |
 | Flow: Market Statistics | Market Statistics | rec 2026-10-12 | `ST-MSTATS` | None beyond ST-MSTATS. | Per DEFINITIONS#market-statistics. |
 | Flow: On Candle Stats | On Candle Stats | rec 2026-10-12 | `ST-CANDLESTATS` | Look: the written numbers at the candles (k format, signed delta). | Per DEFINITIONS#on-candle-stats. |
 | Flow: Overlay Chart | Overlay Chart | rec 2026-10-12 | `ST-OVERLAY` | None beyond ST-OVERLAY. | Per DEFINITIONS#overlay-chart. |
-| Flow: Overlay Symbol | Overlay Symbol | rec 2026-10-12 | `PL-OVERLAY` | Multi-day overlay from history bars: batch feat/chart-studies-final. | Per DEFINITIONS#overlay-symbol. |
+| Flow: Overlay Symbol | Overlay Symbol | rec 2026-10-12 | `PL-OVERLAY` | Multi-day overlay from history bars (feat/chart-studies-final, PR #42): look at a two-day overlay. | Per DEFINITIONS#overlay-symbol. |
 | Flow: Annotations Overlay | Annotations Overlay | rec 2026-10-12 | `ST-NOTES` | Look: the note drawn at its bar and price. | Per DEFINITIONS#annotations-overlay. |
 | Flow: Text on Chart | Text on Chart | rec 2026-10-12 | `ST-TEXT` | Look: the text drawn at its price. | Per DEFINITIONS#text-on-chart. |
 | DOM: Absorption | DOM Absorption | rec 2026-10-12 | `FL-SIG-ABSORPTION` | See E17 (DOM Sig column at the absorption prices). | Per docs/TAPE.md rule. |
@@ -746,14 +746,14 @@ PROJECT's complete study inventory (conventional, auction / context, flow / insp
 | DOM: Session Imbalance | DOM Session Imbalance | rec 2026-10-12 | `ST-SESSIMB` | DOM Session Imbalance column rows = ST-SESSIMB rows (batch acceptance/flow2). | Per DEFINITIONS#td-dom-variants. |
 | DOM: Spread Bid/Ask | DOM Spread | rec 2026-10-12 | `FL-DOM-SPREAD` `FL-HEAT-SPREAD` | None beyond FL-DOM-SPREAD and FL-HEAT-SPREAD. | Spread equals ask − bid. |
 | DOM: Stop Run | DOM Stop Run | rec 2026-10-12 | `FL-SIG-SWEEPS` | None beyond FL-SIG-SWEEPS. | Per E18. |
-| DOM: Volume | DOM Volume | rec 2026-10-12 | `FL-DOM-PROFILES` | DOM Volume column settings: batch feat/chart-studies-final. | Equals traded volume per price. |
+| DOM: Volume | DOM Volume | rec 2026-10-12 | `FL-DOM-PROFILES` | DOM Volume column settings (feat/chart-studies-final, PR #42): look at the column per setting. | Equals traded volume per price. |
 | DOM: Volume Swing | DOM Volume Swing | rec 2026-10-12 | `ST-VOLSWING` | DOM Volume Swing column = ST-VOLSWING legs (batch acceptance/flow2). | Per DEFINITIONS#td-dom-variants. |
 | DOM: VWAP + Envelopes | DOM VWAP + Envelopes | rec 2026-10-12 | `DOM-VWAP` | DOM VWAP RTH / week / rolling periods (batch acceptance/flow2). | Session VWAP = Σp·v ÷ Σv. |
-| Named: Session VWAP and deviation bands | Session VWAP and deviation bands | rec 2026-10-12 | `STUDY-VWAP` `DOM-VWAP` | Rolling and percent envelopes (batch acceptance/charts2). | Per docs/STUDIES.md#vwap. |
+| Named: Session VWAP and deviation bands | Session VWAP and deviation bands | rec 2026-10-12 | `STUDY-VWAP` `DOM-VWAP` `STUDY-VWAP-ROLLING` | None beyond STUDY-VWAP-ROLLING (rolling and percent envelopes). | Per docs/STUDIES.md#vwap. |
 | Named: Imbalance and stacked imbalance | Imbalance and stacked imbalance | rec 2026-10-12 | `FP-IMBALANCE` `ST-IMBTRACK` | None beyond FP-IMBALANCE and ST-IMBTRACK. | Marks at exactly those rows. |
 | Named: Unfinished Auction Tracker | Unfinished Auction Tracker | rec 2026-10-12 | `ST-UNFINISHED` | Look: the built-in tracker's lines end where ST-UNFINISHED repairs them. | Per DEFINITIONS#unfinished-auction. |
 | Named: Higher timeframe overlay | Higher timeframe overlay | rec 2026-10-12 | `CH-HTF` `ST-OVERLAY` | None beyond CH-HTF and ST-OVERLAY. | HTF OHLC equal the higher period. |
-| Named: Session levels | Session levels | rec, 2 sessions | `ST-IMPORTANT` | Session levels study on a two-session replay: prior H / L / C (batch acceptance/charts2). | Equal the prior session. |
+| Named: Session levels | Session levels | rec, 2 sessions | `ST-IMPORTANT` `STUDY-SESSIONLEVELS` | None beyond STUDY-SESSIONLEVELS (prior H / L / C on a two-session replay). | Equal the prior session. |
 | Named: Visible range volume profile | Visible range volume profile | rec 2026-10-12 | `PROF-KINDS` | None beyond PROF-KINDS. | Profile equals the visible bars. |
 | Named: Net GEX | Net GEX | Schwab, live RTH | — | Gamma panel Net GEX = Σ the capture's per-strike GEX (Schwab during RTH). | Equals the captured chain. |
 | Named: Sweep | Sweep | rec 2026-10-12 | `FL-SIG-SWEEPS` | None beyond FL-SIG-SWEEPS. | Grouped by aggressor id. |
