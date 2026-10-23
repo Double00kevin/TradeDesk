@@ -8,4 +8,6 @@ export type Panel = {
   retarget?: (id: string) => void;
   /** The last completed draw of this panel (render-info.ts); absent for panels without a market drawing. */
   rendered?: () => import('../render-info').RenderInfo | null;
+  /** Read-only: the price marks of a chart's library studies (the ?acceptance=1 hook's studyMarks). */
+  studyMarks?: () => unknown;
 };

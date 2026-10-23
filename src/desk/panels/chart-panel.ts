@@ -1201,6 +1201,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     setMarket: (id: string) => setMarket(id),
     retarget: (id: string) => setMarket(id, false, true),
     rendered: () => chart.rendered,
+    studyMarks: () => chart.studyMarks(), // read-only, for the ?acceptance=1 hook (studyMarks)
   };
 }
 function ymd(sec: number) { return new Date(sec * 1000).toISOString().slice(0, 10).replace(/-/g, ''); }

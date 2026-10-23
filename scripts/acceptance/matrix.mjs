@@ -4,6 +4,7 @@
 // tests/acceptance-harness.test.mjs checks that every PROJECT row is here and that the document is current.
 
 import { FLOW_CHECKS } from './checks/flow.mjs';
+import { CHARTS2_CHECKS } from './checks/charts2.mjs';
 
 /** Automated checks: id → script and what it compares. Expected values never come from desk code. */
 export const CHECKS = {
@@ -108,44 +109,45 @@ export const CHECKS = {
   'PLL-MARKET-STATE': { script: 'platform-live', what: "status-bar chips of live CME equity-index markets = the harness's weekday schedule at this moment" },
   'END-LOSS': { script: 'endurance', what: 'zero recorder write failures (dropped durable trades) and zero heartbeat-lost bridge exits over the run' },
   ...FLOW_CHECKS, // run.mjs --suite flow (scripts/acceptance/checks/flow.mjs)
+  ...CHARTS2_CHECKS, // run.mjs --suite charts, second batch (scripts/acceptance/checks/charts2.mjs)
 };
 
 const R = 'rec 2026-10-12', L = 'live RTH', S = 'Schwab', N = 'none';
 // [id, short title, data, automated checks, manual step (≤ 1 line), pass criteria]
 export const ROWS = [
-  ['F06.01', 'Second … monthly bars; history window', [R], ['CH-TIMEBARS'], '1D / 1W / 1Mo on ESZ6 at 11:58: day bar OHLCV = recording; history window menu changes days loaded.', 'Bars equal independent values; empty periods have no bar.'],
-  ['F06.02', 'Trade-count, volume, absolute-delta bars', [R], ['CH-TICKBARS', 'CH-VOLBARS'], 'Delta bars 500: readout overshoot shown; "no side" note when sides are absent.', 'No trade split; volumes sum to the tape.'],
-  ['F06.03', 'Range, Renko, Vol Bars, P&F', [R], ['CH-RANGE', 'CH-RENKO', 'CH-VOLBAR', 'CH-PNF'], 'Automated; look at screens/charts-ch-*.png: Renko empty bricks drawn, P&F as columns.', 'OHLC / rows equal the rules in docs/CHART.md#bars.'],
+  ['F06.01', 'Second … monthly bars; history window', [R, L], ['CH-TIMEBARS', 'CH-PERIODBARS', 'CH-HISTWINDOW'], 'Live RTH: Intraday history 5 days on a minute-history chart loads 5 days (the band reaches 5 sessions back).', 'Bars equal independent values; empty periods have no bar.'],
+  ['F06.02', 'Trade-count, volume, absolute-delta bars', [R], ['CH-TICKBARS', 'CH-VOLBARS', 'CH-DELTABARS'], 'None beyond CH-DELTABARS (the no-side note shows only where a bar has prints without a side).', 'No trade split; volumes sum to the tape.'],
+  ['F06.03', 'Range, Renko, Vol Bars, P&F', [R], ['CH-RANGE', 'CH-RENKO', 'CH-VOLBAR', 'CH-PNF', 'LOOK-RENKO-PNF'], 'None beyond LOOK-RENKO-PNF (pixels); screens/charts2-renko.png and charts2-pnf.png for the record.', 'OHLC / rows equal the rules in docs/CHART.md#bars.'],
   ['F06.04', 'Tick vs minute history precision', [R, L], ['CH-PRECISION'], 'Live RTH chart: minute history before the tape shaded and labelled "minute history"; hover a band bar: source minute history.', 'Band and source shown; tape bars unchanged.'],
-  ['F06.05', 'Series modes, delta colour, volume width', [R], ['CH-SERIES'], 'Look at screens/charts-series-1…7.png: each mode drawn as named; delta colours up / down / neutral.', 'Studies identical across modes; drawn as named.'],
-  ['F06.06', 'Price line, countdown, prev-close change, session markers', [R], ['CH-MARKERS'], 'Minute-history chart: "vs prev close" = Friday close (--print-expected charts); session break at 17:00.', 'Values equal the recording / history.'],
-  ['F06.07', 'Pan, scale, fit, return-to-latest, follow', [R], ['BUD-INPUT'], 'Drag / wheel / PgUp / End / F fit on a chart; other charts unchanged.', 'Navigation local to the chart; input latency in budget.'],
-  ['F07.01', 'Drawing types', [R], ['DRAW-TYPES'], 'Automated; look at screens/charts-drawings.png (each type drawn as named); drag one handle moves one point.', 'Anchors on bars and whole ticks; undo exact.'],
+  ['F06.05', 'Series modes, delta colour, volume width', [R], ['CH-SERIES', 'LOOK-SERIES'], 'None beyond LOOK-SERIES (pixels per mode); screens/charts-series-1…7.png for the record.', 'Studies identical across modes; drawn as named.'],
+  ['F06.06', 'Price line, countdown, prev-close change, session markers', [R], ['CH-MARKERS', 'CH-PREVCLOSE', 'STUDY-SESSIONLEVELS', 'CH-SESSMARK'], 'Two-session checks SKIP without the previous session recorded: then re-run with --two-at on a day that has it.', 'Values equal the recording / history.'],
+  ['F06.07', 'Pan, scale, fit, return-to-latest, follow', [R], ['BUD-INPUT', 'CH-NAV'], 'None beyond CH-NAV and the input-latency budget.', 'Navigation local to the chart; input latency in budget.'],
+  ['F07.01', 'Drawing types', [R], ['DRAW-TYPES', 'DRAW-HANDLE'], 'Look at screens/charts-drawings.png: each type drawn as named (handle drag is DRAW-HANDLE).', 'Anchors on bars and whole ticks; undo exact.'],
   ['F07.02', 'Box profile, drawing styles', [R], ['DRAW-BOX', 'DRAW-STYLE'], 'Automated (box 11:00–11:50 and a saved / applied style); nothing manual.', 'Box totals equal the recording.'],
-  ['F07.03', 'Copy drawings, annotation files', [R], ['DRAW-COPY'], 'Paste ESZ6 drawings on another ES contract (needs one): roll question back / ratio / same.', 'Identical drawings; another instrument asks first.'],
-  ['F07.04', 'Crosshairs, zoom selection, detached readout', [R], ['CH-CROSSHAIR'], 'Automated; look: the linked line on the other chart, Escape cancels a zoom box in progress.', 'Linked line only on same instrument.'],
+  ['F07.03', 'Copy drawings, annotation files', [R], ['DRAW-COPY', 'DRAW-ROLLPASTE'], 'DRAW-ROLLPASTE SKIPs without another ES contract in the replay: --keys with a recorded ESH7 (or live).', 'Identical drawings; another instrument asks first.'],
+  ['F07.04', 'Crosshairs, zoom selection, detached readout', [R], ['CH-CROSSHAIR', 'CH-ZOOMESC'], 'Look once with real windows: the linked line on the other chart (values are CH-CROSSHAIR).', 'Linked line only on same instrument.'],
   ['F07.05', 'Hover OHLCV, study values, execution detail', [R], ['CH-TIMEBARS', 'CH-HOVER'], 'Automated (11:55 bar); nothing manual.', 'Hover values equal the statistics grid and recording.'],
-  ['F07.06', 'HTF overlay, highlighting, extend prior values', [R], ['CH-HTF'], 'Look at screens/charts-htf.png: vertical HTF 30 m, newest 3, prior values extended.', 'HTF OHLC equal 30 m bars.'],
+  ['F07.06', 'HTF overlay, highlighting, extend prior values', [R], ['CH-HTF', 'LOOK-HTF'], 'None beyond LOOK-HTF (pixels); screens/charts2-htf.png for the record.', 'HTF OHLC equal 30 m bars.'],
   ['F07.07', 'Reward / risk measurement', [R], ['DRAW-RR'], 'Automated (first touch vs recording); nothing manual.', 'Touch times equal the recording.'],
-  ['F08.01', 'Study instances', [R], ['STUDY-INSTANCES'], 'Automated; reload the desk once: the instances come back named, hidden and ordered.', 'Each instance independent; saved with workspace.'],
-  ['F08.02', 'Study inputs', [R], ['STUDY-INPUTS'], 'Replay chart: SMA input "MBO-derived: icebergs" shows values or the stated reason (needs MBO signals).', 'Values follow the chosen input.'],
+  ['F08.01', 'Study instances', [R], ['STUDY-INSTANCES', 'STUDY-RELOAD'], 'None beyond STUDY-INSTANCES and STUDY-RELOAD (page reload).', 'Each instance independent; saved with workspace.'],
+  ['F08.02', 'Study inputs', [R], ['STUDY-INPUTS', 'STUDY-MBOINPUT'], 'None beyond STUDY-INPUTS and STUDY-MBOINPUT.', 'Values follow the chosen input.'],
   ['F08.03', 'MA family and conventional studies', [R], ['STUDY-REGISTER'], 'Automated (7 studies vs independent formulas); nothing manual.', 'Within the documented tolerance.'],
-  ['F08.04', 'Rolling / session / anchored VWAP', [R], ['DOM-VWAP', 'STUDY-VWAP'], 'Rolling VWAP 30 min on the chart: value at 11:55 vs the readout of --print-expected (optional).', 'Session VWAP = Σp·v ÷ Σv.'],
-  ['F08.05', 'Classic / filtered delta', [R], ['CH-CVD', 'STUDY-DEEPDELTA'], 'Automated (four ranges, two units); nothing manual.', 'Classic CVD = session delta; filtered by size.'],
-  ['F08.06', 'TD Pace & Pressure', [R], ['STUDY-OWN'], 'Live RTH: acceleration / slowdown / exhaustion marks vs the definition (intensity needs the 30-min baseline).', 'Matches the definition\'s pass example.'],
+  ['F08.04', 'Rolling / session / anchored VWAP', [R], ['DOM-VWAP', 'STUDY-VWAP', 'STUDY-VWAP-ROLLING'], 'None beyond STUDY-VWAP and STUDY-VWAP-ROLLING (rolling 30 min, percent envelopes).', 'Session VWAP = Σp·v ÷ Σv.'],
+  ['F08.05', 'Classic / filtered delta', [R], ['CH-CVD', 'STUDY-DEEPDELTA', 'STUDY-DD-ORDER'], 'Automated (four ranges, volume / aggregate / Order units); nothing manual.', 'Classic CVD = session delta; filtered by size.'],
+  ['F08.06', 'TD Pace & Pressure', [R], ['STUDY-OWN', 'STUDY-PACE-EVENTS'], 'None beyond STUDY-PACE-EVENTS (marks after the 30-min baseline; DEFINITIONS #td-pace-acceptance).', 'Matches the definition\'s pass example.'],
   ['F08.07', 'TD Effort, Wall, opening-range projection', [R], ['STUDY-OWN'], 'TD ORP projections with ≥ 20 sessions of history on a minute-history chart; TD Wall: see F13.05.', 'Matches definitions\' pass examples.'],
   ['F08.08', 'Study / drawing alert conditions', [R], ['ALERT-DRAWING'], 'Hear the chime once when ALERT-DRAWING fires (sound); a study alert (RSI crosses 50) likewise.', 'Fires once at the crossing print.'],
   ['F08.09', 'Session / gap / swing / speed studies', [R], ['STUDY-CONTEXT'], 'Gap Detector on a minute-history chart: gap = --print-expected charts F08_09 values.', 'Match the register definitions.'],
-  ['F09.01', 'Footprint modes and displays', [R], ['CH-FOOTPRINT'], 'Cycle bid/ask, volume, delta, delta + volume; boxes ↔ histograms.', 'Cells equal the recording in every mode.'],
-  ['F09.02', 'Grouping, size filters, formats, colours', [R], ['FP-GROUP'], 'Look: numbers compact / full and colour choices drawn (chart Settings).', 'Grouped / filtered totals equal raw; disclosed.'],
-  ['F09.03', 'Imbalance / dominant highlights', [R], ['FP-IMBALANCE'], 'Look: Highlight → dominant side marks the larger side per row.', 'Marks at exactly those rows.'],
-  ['F09.04', 'Profile kinds and scopes', [R], ['CH-PROFILE', 'PROF-KINDS'], 'Composite of earlier sessions on a minute-history chart: drawn and labelled with its sessions.', 'POC / VA per the desk definition.'],
-  ['F09.05', 'POC, developing POC, VA, nodes, values', [R], ['CH-PROFILE', 'PROF-LEVELS'], 'Minute-history chart: naked POC of the prior session and its touch time = --print-expected charts.', 'Equal to independent values.'],
-  ['F09.06', 'TPO, splitting, filters, IB', [R], ['CH-TPO', 'TPO-IB'], 'Look: TPO split layout and letters / blocks drawn.', 'TPO counts and VA equal; IB equal.'],
+  ['F09.01', 'Footprint modes and displays', [R], ['CH-FOOTPRINT', 'FP-MODES'], 'None beyond FP-MODES (every mode, histograms by pixels).', 'Cells equal the recording in every mode.'],
+  ['F09.02', 'Grouping, size filters, formats, colours', [R], ['FP-GROUP', 'LOOK-FP-FORMAT'], 'None beyond LOOK-FP-FORMAT (compact differs from full only on rows of 1,000 or more).', 'Grouped / filtered totals equal raw; disclosed.'],
+  ['F09.03', 'Imbalance / dominant highlights', [R], ['FP-IMBALANCE', 'LOOK-FP-DOMINANT'], 'None beyond LOOK-FP-DOMINANT (pixels).', 'Marks at exactly those rows.'],
+  ['F09.04', 'Profile kinds and scopes', [R], ['CH-PROFILE', 'PROF-KINDS', 'PROF-COMPOSITE2'], 'PROF-COMPOSITE2 SKIPs without the previous session recorded: re-run with --two-at.', 'POC / VA per the desk definition.'],
+  ['F09.05', 'POC, developing POC, VA, nodes, values', [R], ['CH-PROFILE', 'PROF-LEVELS', 'PROF-NAKED'], 'PROF-NAKED SKIPs without the previous session recorded: re-run with --two-at.', 'Equal to independent values.'],
+  ['F09.06', 'TPO, splitting, filters, IB', [R], ['CH-TPO', 'TPO-IB', 'LOOK-TPO-SPLIT'], 'Look at screens/charts2-tpo-letters.png: letters drawn (blocks are probed by LOOK-TPO-SPLIT).', 'TPO counts and VA equal; IB equal.'],
   ['F09.07', 'Bar statistics, COT', [R], ['CH-TIMEBARS', 'STATS-COT'], 'Automated (COT and COT % both anchors); nothing manual.', 'Every grid value equals raw.'],
-  ['F09.08', 'Overlays honour exchange time / ETH-RTH reset', [R], ['RESET-SEGMENTS'], 'Look: VWAP and CVD restart at the RTH split (session breaks drawn).', 'Segments start at the reset times.'],
+  ['F09.08', 'Overlays honour exchange time / ETH-RTH reset', [R], ['RESET-SEGMENTS', 'LOOK-RESET-LINES'], 'None beyond LOOK-RESET-LINES (values and the break line at the RTH split).', 'Segments start at the reset times.'],
   ['F10.01', 'Time & Sales', [R, L], ['RP-TAPE', 'TAPE-NEWEST', 'FL-TAPE-RAW', 'FL-TAPE-DETAIL', 'BUD-DATALAT'], 'Live RTH only: new ESZ6 prints appear in T&S within 1 s with BUY / SELL (replay steps are automated).', 'Rows equal the recording; metadata shown.'],
-  ['F10.02', 'Bubbles modes and filters', [R], ['FL-BUBBLES-MANUAL'], 'Visual only: delta bubbles coloured by sign, split bubbles as buy / sell / no-side pies (counts automated).', 'Bubble count equals qualifying prints.'],
+  ['F10.02', 'Bubbles modes and filters', [R], ['FL-BUBBLES-MANUAL', 'LOOK-BUBBLES'], 'None beyond LOOK-BUBBLES (colours and pie shares by pixels).', 'Bubble count equals qualifying prints.'],
   ['F10.03', 'Large-trade thresholds and styling', [R], ['FL-BUBBLES-AUTO'], 'Hover a bubble of the newest minute: its threshold = bubbleAutoThreshold of flow.mjs --print-expected.', 'Threshold per docs/TAPE.md.'],
   ['F10.05', 'Tape speed, burst, filtered history', [R], ['FL-TAPE-SPEED', 'FL-TAPE-SCROLL'], 'Optional --at "2026-10-12 11:55:00": header speed / p95 = tape.speed of --print-expected; BURST when ≥ p95.', 'Speed equals prints per window from the recording.'],
   ['F11.01', 'Ladder, spread, resting sizes', [R, L], ['DOM-BBO', 'FL-DOM-SPREAD', 'BUD-DATALAT'], 'Live RTH only: DOM footer reads "book ready + MBO" and the spread line follows the live BBO.', 'Best bid / ask equal the recording.'],
@@ -181,13 +183,13 @@ export const ROWS = [
   ['F16.01', 'Journal import, preview, dedup', ['user CSV'], ['PL-JOURNAL-IMPORT'], 'Import Kevin\'s own R|Trader Pro CSV twice: preview counts match his file; the second import adds 0.', 'Repeat import deduplicated.'],
   ['F16.02', 'Trade review, tags, screenshots, replay links', ['user CSV', R], ['PL-JOURNAL-REVIEW'], 'On one of Kevin\'s trades: tag + screenshot; Replay opens his recording 2 min before entry.', 'Link opens the replay at the trade.'],
   ['F16.03', 'Results, commissions, FX, drawdown', ['user CSV'], ['PL-JOURNAL-LEDGER'], 'Kevin\'s trades: FIFO and average totals equal his platform statement (commissions included).', 'Totals equal hand sums.'],
-  ['F16.04', 'Hypothetical scenarios, backtest import', [R], ['PL-JOURNAL-HYPO'], 'Copy a chart reward/risk drawing → Scenario from the copied drawing: entry / stop / target carried over.', 'Labelled hypothetical; separate book.'],
+  ['F16.04', 'Hypothetical scenarios, backtest import', [R], ['PL-JOURNAL-HYPO', 'JRNL-RR-SCENARIO'], 'None beyond PL-JOURNAL-HYPO and JRNL-RR-SCENARIO.', 'Labelled hypothetical; separate book.'],
   ['F16.05', 'Export, retention, privacy', ['user CSV'], ['PL-JOURNAL-EXPORT'], 'Export Kevin\'s journal (JSON, trades CSV) and keep the files; never delete his data in acceptance.', 'Export complete; deletion confirmed.'],
   ['F17.01', 'Search / browse exact contracts', [L], ['PL-PICKER', 'PLL-SEARCH'], 'None beyond PL-PICKER and PLL-SEARCH (live listed contracts).', 'Exact venue / expiry shown.'],
   ['F17.02', 'Registry fields', [L], ['PL-REGISTRY'], 'None beyond PL-REGISTRY (ZN, 6J, ES against CME specifications).', 'Equal the exchange specification.'],
   ['F17.03', 'Capability matrix', [L, S], ['PLL-CAPS'], 'With Schwab connected and a stock watched, PLL-CAPS lists the Schwab row; reasons read sensibly.', 'Disabled features give reasons.'],
   ['F17.04', 'No fixed instrument allowlist', [L], ['PLL-ADD'], 'None beyond PLL-ADD (HGZ6 chart + DOM during RTH).', 'Works without host changes.'],
-  ['F17.05', 'Compare / overlay scales', [R, L], ['PL-OVERLAY'], 'Overlay mapped by FX: refused until rate, source and as-of are given; label names them.', 'Mapping stated; values correct.'],
+  ['F17.05', 'Compare / overlay scales', [R, L], ['PL-OVERLAY', 'CH-OVERLAY-FX'], 'The mapped FX case needs a market in another currency in the replay or live (e.g. EUREX FDAX).', 'Mapping stated; values correct.'],
   ['F18.01', 'Calendars, trading dates, RTH / ETH / custom', [R], ['PL-SESSIONS'], 'None beyond PL-SESSIONS (2026-10-12: 17:00 → 16:00 CT, RTH 08:30–15:00, CDT).', 'Equal the checked-in calendar.'],
   ['F18.02', 'Auction, halt / price-limit context', [L], ['PL-MARKET-STATE', 'PLL-MARKET-STATE'], 'On a holiday or halt day the chip shows closed / halted with the reason from the calendar table.', 'State equals the calendar.'],
   ['F18.03', 'Rollover vs continuous series', [L], ['PL-ROLLS'], 'Continuous ES chart (daily, live history): roll marks at 2026-09-10 and 2026-12-10 with back / ratio labels.', 'Roll per the roll calendar.'],
@@ -195,10 +197,10 @@ export const ROWS = [
   ['F18.05', 'Option exercise style, expiry, multiplier', [S], [], 'Instrument info of an SPX option (Schwab): European, cash-settled, multiplier 100 (SPXW PM, SPX AM).', 'Equal the contract specification.'],
   ['F19.01', 'Tabs, docking, pop-outs, saved arrangement', [R], ['WS-POPOUT', 'PL-WORKSPACE'], 'Desk restart (TradeDesk.cmd stop / start) between Save and Open workspace: layout and pop-out return.', 'Stable panel ids; pop-outs redraw.'],
   ['F19.02', 'Profile columns and lower panes', [R], ['CH-PROFILE', 'CH-CVD', 'PL-PANES'], 'None beyond PL-PANES (sizes restored in PL-WORKSPACE).', 'Saved sizes restored.'],
-  ['F19.03', 'Versioned configuration objects', [N], ['PL-CONFIG-OBJECTS'], 'Save a drawing style from a drawing\'s style dialog; a new drawing uses it after a reload.', 'Each object versioned and independent.'],
+  ['F19.03', 'Versioned configuration objects', [N], ['PL-CONFIG-OBJECTS', 'DRAW-DEFAULTSTYLE'], 'None beyond PL-CONFIG-OBJECTS and DRAW-DEFAULTSTYLE.', 'Each object versioned and independent.'],
   ['F19.04', 'Option preset shortcuts', [S], ['PL-PRESETS'], 'With Schwab connected each preset draws its chain part on the NQ chart (P1 bands … P7 GEX history).', 'Toggle restores settings.'],
   ['F19.05', 'Themes', [N], ['PL-THEME'], 'Look at High Contrast on Kevin\'s monitors: chart, DOM and a pop-out legible.', 'Applied in every window.'],
-  ['F19.06', 'Screenshot / export', [R], ['PL-EXPORT'], 'Paste the copied image into Paint: the caption strip (instrument, bars, time) is in the image.', 'CSV rows equal the recording.'],
+  ['F19.06', 'Screenshot / export', [R], ['PL-EXPORT', 'CH-COPYIMAGE'], 'Optional: paste into Paint once on Windows (CH-COPYIMAGE decodes the copied PNG and its caption strip).', 'CSV rows equal the recording.'],
   ['F19.07', 'Runtime tools', [N], ['PL-TOOL'], 'None beyond PL-TOOL (probe tool installed, run and removed through the desk).', 'Runs without rebuild; removal clean.'],
   ['F19.08', 'Keyboard, focus, DPI, hidden panels, endurance', [L], ['BUD-FRAME', 'BUD-INPUT', 'BUD-DATALAT', 'BUD-BHEAP', 'BUD-HUB', 'END-RUN', 'PL-KEYS'], 'Move a pop-out to the second monitor and back: it redraws (Ctrl+F6 is PL-KEYS).', 'Budgets met; focus never changes data.'],
   ['E01', 'Deep Delta (TD)', [R], ['CH-CVD', 'FL-DEEPDELTA'], 'Chart Deep Delta study, same four ranges, 1-min bars: newest bar = deepDelta60s of --print-expected.', 'Filtered deltas equal raw.'],
@@ -236,7 +238,7 @@ export const ROWS = [
   ['F05 flow/options exploration', 'Flow / options (F09–F15, E rows)', [R, S], ['CH-FOOTPRINT', 'FP-GROUP', 'FP-IMBALANCE', 'CH-PROFILE', 'PROF-KINDS', 'PROF-LEVELS', 'TPO-IB', 'STATS-COT', 'RESET-SEGMENTS'], 'Covered by F09–F15 and E rows (their manual steps).', 'Those rows pass.'],
   ['Watchlist and confluence', 'Watchlist, roll warning, confluence', [L], ['PLL-WATCHLIST'], 'Confluence Identifier on an ESZ6 chart: its levels are the inputs it names (visual).', 'Values current; warning shown.'],
   ['Scanner', 'Scanner', [L], ['PL-SCANNER', 'PLL-SCANNER'], 'None beyond PL-SCANNER and PLL-SCANNER.', 'Sorted values equal stats.'],
-  ['Correlation viewer', 'Correlation viewer', [R], ['PL-CORRELATION'], 'Change the scale selector (%, indexed, ratio): caption states the mapping.', 'Coefficient equals independent calculation.'],
+  ['Correlation viewer', 'Correlation viewer', [R], ['PL-CORRELATION', 'CORR-CAPTIONS'], 'None beyond PL-CORRELATION and CORR-CAPTIONS.', 'Coefficient equals independent calculation.'],
   ['Runtime tool installation', 'Runtime tools', [N], ['PL-TOOL'], 'See F19.07.', 'Per F19.07.'],
   ['Read-only diagnostics', 'Diagnostics', [L], ['PL-DIAGNOSTICS'], 'None beyond PL-DIAGNOSTICS.', 'Report matches state.'],
   ['Manual prep and session review', 'Prep / review', ['user files'], [], 'Open the local prep / review output for the last session.', 'No fabricated facts.'],
@@ -264,7 +266,7 @@ export function acceptanceDoc() {
   out.push('');
   out.push('## Automated checks');
   out.push('');
-  out.push('Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite charts` (after the base checks, through the desk\'s real UI); `node scripts/acceptance/run.mjs --print-expected charts` prints the expected values its remaining manual steps need.');
+  out.push('Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite charts` (after the base checks, through the desk\'s real UI; `--two-at "<Chicago time>"` chooses the two-session target, default the run\'s); `node scripts/acceptance/run.mjs --print-expected charts` prints the expected values its remaining manual steps need.');
   out.push('');
   out.push('| Check | Script | What is compared (expected side from `scripts/acceptance/lib/recording.mjs` + `expect.mjs`, never desk code) |');
   out.push('|---|---|---|');

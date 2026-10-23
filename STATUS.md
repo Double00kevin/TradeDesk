@@ -1,6 +1,7 @@
 <a id="oct10-resume"></a>
 ## Current status — October 21, 2026
 
+- **`acceptance/charts2` (container only, not acceptance; batch B1 of the [remaining-rows plan](docs/handoff/2026-10-22-remaining-rows-plan.md)):** `run.mjs --suite charts` gains 31 checks — every B1 row incl. pixel probes for the eight "look" rows and a two-session replay (prev close, naked POC, composite, session levels, Session Marker, day bars). Fixture: 110 PASS / 2 FAIL — two desk defects for the PM: Deep Delta "Order" size ranges judge an in-place increase by the new size (F08.05), no session break drawn at the RTH split (F09.08). Needs a desk restart (read-only `studyMarks` hook). [Report](docs/handoff/2026-10-22-acceptance-charts2.md).
 - **Desk acceptance, October 22 afternoon (engine v15; evidence runtime\acceptance\2026-10-22):**
   - Seeks under live RTH load (13:21) and after the close (15:04): **4/4 PASS** — cold 48–49 s (≤ 60), seek back 4.3–4.8 s delivered (≤ 15), forward 4.4–4.8 s (≤ 20), keyframe 0.9 s (≤ 2). PRs #25 (delivery loop), #30 (seeks under live load).
   - `run.mjs --suite charts,flow`: **105/105 PASS** after fixes found by the suites — Renko forming brick (PR #28), coarse heat book speed (v14, PR #30), MBO image on a ready book (v15, PR #32: 90 of 233 icebergs were false), reader fix (PR #34).

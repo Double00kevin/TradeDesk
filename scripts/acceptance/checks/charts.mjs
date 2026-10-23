@@ -11,15 +11,16 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sleep, waitFor, args, request } from '../lib/browser.mjs';
+import { sleep, waitFor, args, request, hook } from '../lib/browser.mjs';
 import { readRecords, tapeFrom } from '../lib/recording.mjs';
 import { ChartUI, parseBarsCsv } from '../lib/chart-ui.mjs';
 import { toTick, timeBars, sessionStartUs, valueArea, volumeProfile, tpoProfile, initialBalance, zoneTime } from '../lib/expect.mjs';
+import { charts2Checks, closeTwo } from './charts2.mjs';
 import { rangeBars, renkoBricks, volBars, pnfColumns, countdownText, vwapOf, deepDelta, firstTouch, boxProfile, sameDayAt, sma, rsi, bollinger, momentum, roc, donchian, williams, lastConfirmedSwings, tapeSpeedAt, tdEffort, paceAt, footprintCells, imbalances, cot } from '../lib/expect-charts.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-const STAT_ROWS = ['volume', 'delta', 'trades', 'orders', 'buy', 'sell', 'unknown', 'maxDelta', 'minDelta'];
-const near = (a, b, tol) => a != null && b != null && Math.abs(a - b) <= tol;
+export const STAT_ROWS = ['volume', 'delta', 'trades', 'orders', 'buy', 'sell', 'unknown', 'maxDelta', 'minDelta'];
+export const near = (a, b, tol) => a != null && b != null && Math.abs(a - b) <= tol;
 const ms = us => Math.floor(us / 1000);
 const hash = buf => createHash('sha1').update(buf).digest('hex').slice(0, 12);
 /** "12.3K" / "1.25M" / "980" → number (display rounding of formatVolume). */
@@ -27,7 +28,7 @@ const compact = s => { const m = /^([+−-]?[\d.]+)([KMB]?)$/.exec(String(s).tri
 const compactEq = (shown, want) => { const v = compact(shown); if (v == null) return false; const a = Math.abs(want); return a >= 1e4 ? Math.abs(v - want) <= (a >= 1e6 ? 0.005e6 : 50) : v === want; };
 
 /** End-aligned comparison of shown bars (CSV / inspection) with expected bars on the given fields. */
-function compareBars(shown, expected, fields, { n = Infinity } = {}) {
+export function compareBars(shown, expected, fields, { n = Infinity } = {}) {
   const k = Math.min(n, shown.length, expected.length), mismatches = [];
   for (let j = 1; j <= k; j++) {
     const a = shown[shown.length - j], b = expected[expected.length - j];
@@ -245,7 +246,7 @@ const TOOL = { hline: 'Horizontal line', hray: 'Horizontal ray', vline: 'Vertica
   vprange: 'Volume profile of a time / price box', text: 'Text note', channel: 'Parallel channel (drag A→B, click C)', fibext: 'Fibonacci projection (drag A→B, click C)', fan: 'Price fan (1/3, 1/2, 2/3, 1)', rr: 'Reward / risk measurement (drag entry → stop, click target; analysis only)' };
 const NPTS = { hline: 1, hray: 1, vline: 1, text: 1, trend: 2, ray: 2, rect: 2, fib: 2, measure: 2, vprange: 2, fan: 2, channel: 3, fibext: 3, rr: 3 };
 /** Place one drawing with the pointer: click (1 point), drag A → B (2), drag A → B then click C (3). pts: [[barIndex, tick], …]. */
-async function place(S, id, type, pts, text = null) {
+export async function place(S, id, type, pts, text = null) {
   await S.ui.panel(id).locator('button[title="' + TOOL[type] + '"]').click();
   const g = await S.ui.geom(id), m = S.ui.page.mouse, at = ([i, k]) => [g.x(i), g.y(k)];
   if (text) S.ui.answer({ value: text });
@@ -256,13 +257,13 @@ async function place(S, id, type, pts, text = null) {
   const st = await S.ui.state(id); return st.config.drawings.at(-1);
 }
 /** Chart for drawing checks: 5 m, tape bars only (History → Tick data only), so bar slot i is independent bar i. */
-async function drawChart(S, extra = {}, ref = null, direction = 'within') {
+export async function drawChart(S, extra = {}, ref = null, direction = 'within') {
   const id = await S.chart({ historyPrecision: 'tick', ...extra }, {}, ref, direction);
   const info = await S.ui.info(id, false); if (info.rendered.bars !== S.bars5().length) throw Error('chart bars ' + info.rendered.bars + ' ≠ independent 5 m tape bars ' + S.bars5().length);
   return id;
 }
 /** Visible plan: bar indices `back` bars before the newest, ticks around the middle of the visible price range. */
-async function plan(S, id) {
+export async function plan(S, id) {
   const g = await S.ui.geom(id), n = g.r.bars, mid = Math.round((g.r.top + g.r.bottom) / 2), span = Math.max(4, Math.round((g.r.top - g.r.bottom) / 8));
   const vis = Math.floor(g.plotW / g.r.spacing), i = back => Math.max(n - 1 - back, n - vis + 1, 0);
   return { n, mid, span, i, g };
@@ -462,8 +463,8 @@ async function htf(S) {
 }
 
 // ---- F08 studies --------------------------------------------------------------------------------------------------------------------
-const studyAt = (x, re) => x?.studies?.find(s => re.test(s.label)) ?? null;
-const val = (st, key = '') => st ? (st.values.find(v => v[0] === key)?.[1] ?? null) : null;
+export const studyAt = (x, re) => x?.studies?.find(s => re.test(s.label)) ?? null;
+export const val = (st, key = '') => st ? (st.values.find(v => v[0] === key)?.[1] ?? null) : null;
 /** Session VWAP (ticks) through each 5 m tape bar: Σp·v ÷ Σv of the session's trades before the bar's end. */
 function vwapPerBar(S) { const out = []; let q = 0, pq = 0, k = 0; const rows = S.sessionRows; for (const b of S.bars5()) { const end = b.start + 300e6; while (k < rows.length && rows[k].t < end) { q += rows[k].size; pq += toTick(rows[k].price, S.tick) * rows[k].size; k++; } out.push(q ? pq / q : null); } return out; }
 
@@ -623,12 +624,12 @@ async function ownStudies(S) {
 
 // ---- F09 footprint, profiles, TPO / IB, statistics, resets ---------------------------------------------------------------------------
 /** The prints of a time bar [start, start + sec): from a per-bucket index built once (the desk's day has hundreds of thousands of prints). */
-const rowsOfBar = (S, b, sec = 300) => {
+export const rowsOfBar = (S, b, sec = 300) => {
   const key = 'idx' + sec; if (!S[key]) { const m = new Map(); for (const r of S.rows) { const k = Math.floor(r.t / (sec * 1e6)) * sec * 1e6, a = m.get(k); if (a) a.push(r); else m.set(k, [r]); } S[key] = m; }
   return S[key].get(b.start) || [];
 };
 const cellsEqual = (shownRows, want) => { const got = new Map((shownRows || []).map(r => [r[0], [r[1], r[2], r[3]]])); if (got.size !== want.size) return false; for (const [k, c] of want) if ((got.get(k) || []).join() !== c.join()) return false; return true; };
-async function settings(S, id, fields) { await S.ui.chart(id, 'Settings…'); await S.ui.fill(fields); const before = await S.ui.draws(id); await S.ui.button('Save'); return S.ui.redrawn(id, before).catch(() => null); }
+export async function settings(S, id, fields) { await S.ui.chart(id, 'Settings…'); await S.ui.fill(fields); const before = await S.ui.draws(id); await S.ui.button('Save'); return S.ui.redrawn(id, before).catch(() => null); }
 
 /** F09.02 footprint 4-tick rows and the size filter ≥ 10 (prints, then aggressive orders): every visible bar's cells = raw prints grouped / filtered; disclosed. */
 async function fpGroup(S) {
@@ -812,11 +813,13 @@ async function restoreCheck(S) {
   const hosts = await S.page.evaluate(() => [...window.tradedesk.workspace.hosts.keys()]), rules = await S.page.evaluate(() => window.tradedesk.stores.alertRules.map(r => r.id)).catch(() => []);
   const clock = (await S.ui.store(S.pid))?.replayAt?.clockUs;
   const left = hosts.filter(h => !S.hostsBefore.includes(h)), extraRules = rules.filter(r => !S.rulesBefore.includes(r)), styles = await S.page.evaluate(() => Object.keys(localStorage).filter(k => /style/i.test(k)).map(k => [k, (localStorage.getItem(k) || '').includes('acceptance-style')])).catch(() => []);
-  const ok = !left.length && !extraRules.length && clock === S.atUs && !styles.some(x => x[1]);
-  S.out('CHARTS-RESTORE', ok ? 'PASS' : 'FAIL', { panelsLeft: left, alertRulesAdded: extraRules, replayClock: { shown: clock, expected: S.atUs }, acceptanceStylesLeft: styles.filter(x => x[1]).map(x => x[0]) }, null);
+  // charts2's two-session replay (when one was opened) is closed again.
+  const replays = S.twoGroup ? ((await hook(S.page, 'status').catch(() => null))?.replays || []).filter(r => r.group === S.twoGroup).map(r => r.group) : [];
+  const ok = !left.length && !extraRules.length && clock === S.atUs && !styles.some(x => x[1]) && !replays.length;
+  S.out('CHARTS-RESTORE', ok ? 'PASS' : 'FAIL', { panelsLeft: left, alertRulesAdded: extraRules, replayClock: { shown: clock, expected: S.atUs }, acceptanceStylesLeft: styles.filter(x => x[1]).map(x => x[0]), twoSessionReplayLeft: replays }, null);
 }
 
-export const CHECK_ORDER = [a11y, libPin, barTypes, precision, series, markers, hover, drawTypes, boxStyles, copyFiles, rewardRiskCheck, crosshair, htf, instances, inputs, register, vwaps, deepDeltaCheck, contextStudies, ownStudies, fpGroup, fpImbalance, profileKinds, profileLevels, tpoIb, statsCot, resets, drawingAlert];
+export const CHECK_ORDER = [a11y, libPin, barTypes, precision, series, markers, hover, drawTypes, boxStyles, copyFiles, rewardRiskCheck, crosshair, htf, instances, inputs, register, vwaps, deepDeltaCheck, contextStudies, ownStudies, fpGroup, fpImbalance, profileKinds, profileLevels, tpoIb, statsCot, resets, ...charts2Checks(), drawingAlert];
 
 /** Run the chart suite on run.mjs's open replay. */
 export async function run(ctx) {
@@ -830,6 +833,7 @@ export async function run(ctx) {
     try { await fn(S); }
     catch (e) { S.out('CHARTS-' + fn.name, 'FAIL', { error: String(e.stack || e).slice(0, 600) }); try { await S.closeAll(); } catch { /* next check */ } }
   }
+  await closeTwo(S).catch(() => {}); // charts2's two-session replay, when a filtered run (--charts …) skipped its own close
   await restoreCheck(S).catch(e => S.out('CHARTS-RESTORE', 'FAIL', { error: String(e.message || e) }, null));
   ctx.report.chartsDialogs = S.ui.seenDialogs;
 }
