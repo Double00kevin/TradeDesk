@@ -339,3 +339,29 @@ export function spreadSeries(fine: HeatCol[], nowMs: number, windowMs: number) {
   }
   return { points, current: points.length ? points[points.length - 1] : null, min, max, mean: n ? sum / n : null };
 }
+
+/**
+ * F17.03 (DEFINITIONS #dom-disabled-reasons): the capability-matrix features (core/capabilities.mjs FEATURES) a DOM's columns,
+ * strips and filters use, each with the column / strip ids that need it (for the ⊘ header marks).
+ */
+const DOM_COLUMN_FEATURES: Record<string, string[]> = {
+  bid: ['dom'], ask: ['dom'], orders: ['dom'], pullstack: ['dom'], td: ['dom'],
+  sellTraded: ['tape'], buyTraded: ['tape'], noSideTraded: ['tape'], lastSize: ['tape'], volume: ['tape'], bigTrades: ['tape'],
+  delta: ['delta'], sessImb: ['delta'], vswing: ['delta'], important: ['profile'],
+};
+const DOM_STRIP_FEATURES: Record<string, string[]> = { deepDelta: ['delta'], deltaBar: ['delta'], cvd: ['delta'], bookSpeed: ['dom'], spread: ['spread'], iceStop: ['mbo'] };
+export function domFeaturesInUse(columns: string[], strips: string[], o: { sigKinds?: string; minOrder?: number } = {}): Map<string, string[]> {
+  const out = new Map<string, string[]>(), add = (f: string, by: string) => { const a = out.get(f); if (a) { if (!a.includes(by)) a.push(by); } else out.set(f, [by]); };
+  for (const c of columns) {
+    for (const f of DOM_COLUMN_FEATURES[c] || []) add(f, c);
+    if (c === 'signals') { const k = o.sigKinds ?? 'ASWI'; if (k.includes('I')) add('iceberg', c); if (k.includes('W') || k.includes('S')) add('sweep', c); if (k.includes('A')) add('absorption', c); }
+  }
+  for (const s of strips) for (const f of DOM_STRIP_FEATURES[s] || []) add(f, s);
+  if ((o.minOrder ?? 0) > 0) add('mbo', 'minOrder');
+  return out;
+}
+/** Features in use that the matrix disables or limits, with featureState's reason and what uses them (none without a matrix). */
+export function domFeatureStates(matrix: any, inUse: Map<string, string[]>, featureState: (m: any, f: string) => { state: string; reason: string }) {
+  if (!matrix) return [];
+  return [...inUse].map(([feature, by]) => ({ feature, by, ...featureState(matrix, feature) })).filter(x => x.state !== 'enabled');
+}

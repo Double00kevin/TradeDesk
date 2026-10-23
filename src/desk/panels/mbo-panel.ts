@@ -7,7 +7,7 @@
 
 import { h } from '../ui';
 import { theme } from '../theme';
-import { formatTick, formatVolume } from '../../core/instrument.mjs';
+import { formatTick, formatVolume, gridBands } from '../../core/instrument.mjs';
 import { marketBinding } from './market-panel';
 import type { DeskContext } from '../context';
 import type { MarketStore } from '../store';
@@ -56,7 +56,7 @@ export function createMboPanel(ctx: DeskContext, state: any, doc: Document, titl
     const spec = linkedChartSpec(panelsOf(), binding.link, binding.id);
     if (!spec) { swing = null; return { bars: [] as any[], note: 'Swing-point pools off: no chart of this market in this panel\'s link group.' }; }
     const label = specLabel(spec);
-    if (!swing || swing.tape !== s.tape || swing.resets !== s.resets || swing.label !== label) swing = { tape: s.tape, resets: s.resets, label, builder: new BarBuilder(spec, s.sessionStart || 0, String(s.inst.exchange || 'CME')) };
+    if (!swing || swing.tape !== s.tape || swing.resets !== s.resets || swing.label !== label) swing = { tape: s.tape, resets: s.resets, label, builder: new BarBuilder(spec, s.sessionStart || 0, String(s.inst.exchange || 'CME'), gridBands(s.inst)) };
     swing.builder.update(s.tape);
     return { bars: swing.builder.bars, note: 'Swing-point pools from the linked chart\'s ' + label + ' bars (rebuilt here from the loaded tape; confirmed Swing Points, L 2 / R 2).' };
   }

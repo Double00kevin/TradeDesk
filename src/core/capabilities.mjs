@@ -165,6 +165,7 @@ export const FEATURES = {
   absorption: { label: 'Absorption signal', need: ['trades', 'side', 'depth'] },
   gamma: { label: 'Gamma / options', need: ['greeksOI'] },
   replayTrades: { label: 'Recorded trade replay', need: ['trades'] },
+  spread: { label: 'Spread', need: ['quotes'] }, // DOM Spread strip (F17.03 DOM reasons)
 };
 /**
  * Whether a desk feature works for this matrix, with the reason (F17.03): enabled, limited (depends on an entitlement or

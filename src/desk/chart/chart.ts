@@ -12,7 +12,9 @@ import { readHeatSettings, chooseResolution, heatScaleOf, heatLegend, heatCovera
 import { smoothSeries } from '../../core/regime.mjs';
 import { flowBars, FLOW_LABELS } from '../../core/heat-flow.mjs';
 import { regimeOf, flowOf, paletteLuts, lutColor, REGIME_COLORS } from './heat-derived';
-import { formatTick, formatVolume, toTick } from '../../core/instrument.mjs';
+import { formatTick, formatVolume, toTick, gridBands } from '../../core/instrument.mjs';
+import { bandOrdinal, ordinalIndex, snapToBand, bandStepLcm } from '../../core/band-grid.mjs';
+import { bandSpreadFor } from './band-spread';
 import { segmentStart, exchangeClock, tradingDate, rthWindow, sessionKey } from '../../core/session.mjs';
 import { historyEndS } from './history';
 import { vwapConfig, anchorToUs, anchorText, vwapCoverage } from '../../core/vwap.mjs';
@@ -349,7 +351,7 @@ export class Chart {
   }
   private layoutStale = false;
   private rebuild() {
-    this.builder = new BarBuilder(this.config.spec, this.store?.sessionStart || 0, this.sessKey());
+    this.builder = new BarBuilder(this.config.spec, this.store?.sessionStart || 0, this.sessKey(), this.bandsNow());
     this.seenVersion = -1; this.cache = {}; this.dirty = true;
     this.levelCaches.clear(); this.layoutGeom = []; this.layoutDrawn.clear(); // owned by the bars being replaced (another instrument, a snapshot after corrections, another bar type)
     // The bars are the new builder's (none yet) and the history kept: the previous store's or bar type's bars are not drawn,
@@ -363,6 +365,7 @@ export class Chart {
       if (first && this.config.style === 'footprint' && !this.keepSpacing) this.view.spacing = 96;
       this.keepSpacing = false;
     }
+    if (this.builder.bands !== this.bandsNow()) this.rebuild(); // the instrument's tick bands arrived or changed (INC): box sizes are band ticks
     if (s.sessionStart !== this.seenSession) { this.seenSession = s.sessionStart; this.requestHistory(); } // same session open: same key, no request
     if (s.version === this.seenVersion) return s.heatVersion !== this.seenHeat;
     this.seenVersion = s.version;
@@ -714,9 +717,14 @@ export class Chart {
     for (const [x] of this.timeTicks(a, b)) { ctx.moveTo(Math.round(x) + 0.5, 0); ctx.lineTo(Math.round(x) + 0.5, L.plot.h); }
     ctx.stroke();
   }
+  /** Grid bands of a variable-tick instrument (core/instrument.mjs gridBands; null = fixed tick). F17.02 / F01. */
+  bandsNow() { return gridBands(this.store?.inst); }
+  /** The tradable price (grid index) nearest a fractional index: band ticks on a variable-tick instrument, else rounding. */
+  snapTick(k: number) { return snapToBand(this.bandsNow(), k); }
   private priceStep() {
-    const minPx = 26; const inst = this.store!.inst;
+    const minPx = 26; const inst = this.store!.inst, lcm = bandStepLcm(this.bandsNow()); // variable tick: steps that land on every band's grid
     for (const m of [1, 2, 4, 5, 10, 20, 25, 40, 50, 100, 200, 250, 400, 500, 1000, 2000, 2500, 5000, 10000, 20000, 50000, 100000]) {
+      if (m % lcm) continue;
       // Prefer round price steps (e.g. whole points) when the tick is fractional.
       if (m * this.view.tickPx >= minPx && (Math.abs(m * inst.tickSize * 1e6 - Math.round(m * inst.tickSize) * 1e6) < 1 || m * inst.tickSize < 1)) return m;
     }
@@ -882,12 +890,13 @@ export class Chart {
   /** Point and figure columns: an X (up) or O (down) per box from the column's low to its high (docs/CHART.md#bars). */
   private drawPnf(a: number, b: number) {
     const spec = this.config.spec; if (spec.kind !== 'pnf') return;
-    const ctx = this.ctx, pal = seriesPalette(theme(), this.config.seriesColors), box = spec.box, h = box * this.view.tickPx, w = Math.min(this.view.spacing * 0.8, Math.max(4, h));
+    const ctx = this.ctx, pal = seriesPalette(theme(), this.config.seriesColors), box = spec.box, B = this.bandsNow(), ord = (k: number) => bandOrdinal(B, k), idx = (o: number) => ordinalIndex(B, o);
+    const h = (B ? idx(box) - idx(0) : box) * this.view.tickPx, w = Math.min(this.view.spacing * 0.8, Math.max(4, h)); // boxes of `box` band ticks (F17.02)
     ctx.lineWidth = 1.2;
     for (let i = a; i <= b; i++) {
       const bar = this.bars[i], x = this.x(i), dn = bar.close < bar.open; ctx.strokeStyle = dn ? pal.down : pal.up; ctx.beginPath();
-      for (let k = Math.floor(bar.low / box); k * box <= bar.high; k++) {
-        const y0 = this.y((k + 1) * box - 0.5), y1 = this.y(k * box - 0.5), cy = (y0 + y1) / 2, r = Math.max(1.5, Math.min(w, Math.abs(y1 - y0)) / 2 - 1);
+      for (let k = Math.floor(ord(bar.low) / box); k * box <= ord(bar.high); k++) {
+        const y0 = this.y(idx((k + 1) * box) - 0.5), y1 = this.y(idx(k * box) - 0.5), cy = (y0 + y1) / 2, r = Math.max(1.5, Math.min(w, Math.abs(y1 - y0)) / 2 - 1);
         if (dn) { ctx.moveTo(x + r, cy); ctx.arc(x, cy, r, 0, Math.PI * 2); } else { ctx.moveTo(x - r, cy - r); ctx.lineTo(x + r, cy + r); ctx.moveTo(x + r, cy - r); ctx.lineTo(x - r, cy + r); }
       }
       ctx.stroke();
@@ -1384,11 +1393,13 @@ export class Chart {
   heatMean(a: number, b: number, field: 'e' | 's') {
     const s = this.store!, out: (number | null)[] = [];
     const cols = s.fine.length && this.bars[a] && s.fine[0].t * 1000 <= this.bars[a].start ? s.fine : s.coarse.length ? s.coarse : s.fine;
+    // Spread on a variable-tick instrument: band ticks counted from each column's best bid (band-spread.ts; F17.02), not grid units.
+    const B = field === 's' ? gridBands(s.inst) : null, base = cols === s.fine ? s.fineBase : s.coarseBase, bs = B ? bandSpreadFor(cols as any, base, B) : null;
     let k = 0, lo = 0, hi = cols.length;
     if (this.bars[a]) { while (lo < hi) { const mid = (lo + hi) >> 1; if (cols[mid].t * 1000 < this.bars[a].start) lo = mid + 1; else hi = mid; } k = lo; }
     for (let i = a; i <= b; i++) {
       const end = i + 1 < this.bars.length ? this.bars[i + 1].start : Infinity; let sum = 0, n = 0;
-      while (k < cols.length && cols[k].t * 1000 < end) { const v = cols[k][field]; if (v != null) { sum += v; n++; } k++; }
+      while (k < cols.length && cols[k].t * 1000 < end) { const v = bs ? bs.get(base + k) : cols[k][field]; if (v != null) { sum += v; n++; } k++; }
       out.push(n ? sum / n : null);
     }
     return out;
@@ -3120,11 +3131,11 @@ export class Chart {
     if (y < L.plot.h) { ctx.moveTo(0, Math.round(y) + 0.5); ctx.lineTo(L.plot.w, Math.round(y) + 0.5); }
     ctx.stroke(); ctx.setLineDash([]);
     ctx.font = FONT; ctx.textBaseline = 'middle';
-    if (y < L.plot.h) { const tick = Math.round(this.tickAt(y)); ctx.fillStyle = t.crosshair; ctx.fillRect(L.axis.x + 1, y - 8, L.axis.w - 2, 16); ctx.fillStyle = t.chartBg; ctx.fillText(formatTick(inst, tick), L.axis.x + 6, y); }
+    if (y < L.plot.h) { const tick = this.snapTick(this.tickAt(y)); ctx.fillStyle = t.crosshair; ctx.fillRect(L.axis.x + 1, y - 8, L.axis.w - 2, 16); ctx.fillStyle = t.chartBg; ctx.fillText(formatTick(inst, tick), L.axis.x + 6, y); }
     if (x < L.plot.w) {
       const time = this.timeForX(x), label = this.timeLabel(time, 1); const w = ctx.measureText(label).width + 10;
       ctx.fillStyle = t.crosshair; ctx.fillRect(x - w / 2, L.time.y + 2, w, L.time.h - 4); ctx.fillStyle = t.chartBg; ctx.textAlign = 'center'; ctx.fillText(label, x, L.time.y + L.time.h / 2); ctx.textAlign = 'left';
-      const tick = y < L.plot.h ? Math.round(this.tickAt(y)) : null;
+      const tick = y < L.plot.h ? this.snapTick(this.tickAt(y)) : null;
       this.crosshairTime = time; if (time !== this.emittedTime || tick !== this.emittedTick) { this.emittedTime = time; this.emittedTick = tick; this.overlay.dataset.crosshairTime = String(time); this.host.onCrosshair?.(time, { key: this.instKey(), tick }); }
       // Detached inspection (Inspector panel) and the hover details (docs/CHART.md#inspection).
       const i = Math.max(0, Math.min(this.bars.length - 1, this.indexAt(x)));

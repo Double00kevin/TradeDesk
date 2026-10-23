@@ -187,7 +187,7 @@ export const ROWS = [
   ['F16.05', 'Export, retention, privacy', ['user CSV'], ['PL-JOURNAL-EXPORT'], 'Export Kevin\'s journal (JSON, trades CSV) and keep the files; never delete his data in acceptance.', 'Export complete; deletion confirmed.'],
   ['F17.01', 'Search / browse exact contracts', [L], ['PL-PICKER', 'PLL-SEARCH'], 'None beyond PL-PICKER and PLL-SEARCH (live listed contracts).', 'Exact venue / expiry shown.'],
   ['F17.02', 'Registry fields', [L], ['PL-REGISTRY'], 'None beyond PL-REGISTRY (ZN, 6J, ES against CME specifications).', 'Equal the exchange specification.'],
-  ['F17.03', 'Capability matrix', [L, S], ['PLL-CAPS'], 'With Schwab connected and a stock watched, PLL-CAPS lists the Schwab row; reasons read sensibly.', 'Disabled features give reasons.'],
+  ['F17.03', 'Capability matrix', [L, S], ['PLL-CAPS', 'FL-DOM-FEATURES'], 'With Schwab connected and a stock watched, PLL-CAPS lists the Schwab row; reasons read sensibly.', 'Disabled features give reasons.'],
   ['F17.04', 'No fixed instrument allowlist', [L], ['PLL-ADD'], 'None beyond PLL-ADD (HGZ6 chart + DOM during RTH).', 'Works without host changes.'],
   ['F17.05', 'Compare / overlay scales', [R, L], ['PL-OVERLAY'], 'Overlay mapped by FX: refused until rate, source and as-of are given; label names them.', 'Mapping stated; values correct.'],
   ['F18.01', 'Calendars, trading dates, RTH / ETH / custom', [R], ['PL-SESSIONS'], 'None beyond PL-SESSIONS (2026-10-12: 17:00 → 16:00 CT, RTH 08:30–15:00, CDT).', 'Equal the checked-in calendar.'],

@@ -2,10 +2,11 @@
 // change, candle tone by direction or delta, volume width. Pure functions of bars and a clock; nothing here changes a bar.
 import { dateStartUs, type Bar, type BarSpec } from '../bars';
 import { exchangeClock } from '../../core/session.mjs';
+import { bandOrdinal, ordinalIndex } from '../../core/band-grid.mjs';
 
 export type BarState = 'forming' | 'complete';
 export type SeriesStyle = 'candles' | 'bars' | 'line' | 'body' | 'hidden';
-export type BuilderState = { renkoClose: number | null; renkoDir: number; volExt: number; pnf: { dir: number; top: number; bottom: number } };
+export type BuilderState = { renkoClose: number | null; renkoDir: number; volExt: number; pnf: { dir: number; top: number; bottom: number }; bands?: any };
 
 const pad = (n: number) => String(n).padStart(2, '0');
 /** 'YYYY-MM-DD' of a µs time in the exchange's zone. */
@@ -35,29 +36,31 @@ export function clockText(us: number) {
  * clock ("ended" once passed); day / week / month: the trading date reached; other types: progress toward their close.
  */
 export function progressText(spec: BarSpec, bar: Bar, clockUs: number, exchange: string, price: (tick: number) => string, st?: BuilderState): string {
+  // Variable-tick instruments: sizes are band ticks (docs/DEFINITIONS.md#band-tick-bars); ord / idx are the identity for a fixed tick.
+  const B = st?.bands ?? null, ord = (k: number) => bandOrdinal(B, k), idx = (o: number) => ordinalIndex(B, o);
   switch (spec.kind) {
     case 'time': { const left = bar.start + spec.seconds * 1e6 - clockUs; return left > 0 ? clockText(left) : 'ended'; }
     case 'period': return bar.lastDate ? 'to ' + bar.lastDate.slice(5) : 'forming';
     case 'tick': return bar.trades + '/' + spec.count + ' T';
     case 'volume': return bar.volume + '/' + spec.size + ' V';
     case 'delta': return bar.noAggressor ? 'Δ unknown' : Math.abs(bar.delta) + '/' + spec.size + ' Δ';
-    case 'range': return bar.trades ? (bar.high - bar.low) + '/' + spec.ticks + ' ticks' : '0/' + spec.ticks + ' ticks';
+    case 'range': return bar.trades ? (ord(bar.high) - ord(bar.low)) + '/' + spec.ticks + ' ticks' : '0/' + spec.ticks + ' ticks';
     case 'renko': {
       if (!st || st.renkoClose === null) return '—';
-      const c = st.renkoClose, n = spec.ticks, up = st.renkoDir >= 0 ? c + n : c + 2 * n, down = st.renkoDir <= 0 ? c - n : c - 2 * n;
+      const c = ord(st.renkoClose), n = spec.ticks, up = idx(st.renkoDir >= 0 ? c + n : c + 2 * n), down = idx(st.renkoDir <= 0 ? c - n : c - 2 * n);
       return '↑ ' + price(up) + ' ↓ ' + price(down);
     }
     case 'vol': {
-      const r = bar.trades ? bar.high - bar.low : 0;
+      const r = bar.trades ? ord(bar.high) - ord(bar.low) : 0;
       if (r < spec.target) return 'range ' + r + '/' + spec.target + ' ticks';
       if (!st || !st.volExt) return 'target reached';
-      return st.volExt > 0 ? 'reversal ≤ ' + price(bar.high - spec.reversal) : 'reversal ≥ ' + price(bar.low + spec.reversal);
+      return st.volExt > 0 ? 'reversal ≤ ' + price(idx(ord(bar.high) - spec.reversal)) : 'reversal ≥ ' + price(idx(ord(bar.low) + spec.reversal));
     }
     case 'pnf': {
       if (!st) return '—'; const p = st.pnf, b = spec.box;
-      if (p.dir > 0) return 'X ↑ ' + price((p.top + 1) * b) + ' · O ≤ ' + price((p.top - spec.reversal + 1) * b - 1);
-      if (p.dir < 0) return 'O ↓ ' + price(p.bottom * b - 1) + ' · X ≥ ' + price((p.bottom + spec.reversal) * b);
-      return '↑ ' + price((p.top + 1) * b) + ' ↓ ' + price(p.bottom * b - 1);
+      if (p.dir > 0) return 'X ↑ ' + price(idx((p.top + 1) * b)) + ' · O ≤ ' + price(idx((p.top - spec.reversal + 1) * b - 1));
+      if (p.dir < 0) return 'O ↓ ' + price(idx(p.bottom * b - 1)) + ' · X ≥ ' + price(idx((p.bottom + spec.reversal) * b));
+      return '↑ ' + price(idx((p.top + 1) * b)) + ' ↓ ' + price(idx(p.bottom * b - 1));
     }
   }
 }

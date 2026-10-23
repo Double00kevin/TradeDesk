@@ -39,7 +39,7 @@
 import { readFile, writeFile, mkdir, rename, appendFile, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { imbalances, aggressiveOrders } from '../../src/core/orderflow.mjs';
-import { formatTick, toTick } from '../../src/core/instrument.mjs';
+import { formatTick, toTick, gridBands } from '../../src/core/instrument.mjs';
 import { TimeBarBuilder } from '../../src/core/timebars.mjs';
 import { evaluateRule, ruleHits, validateRule } from '../../src/core/pattern.mjs';
 import { segmentStart, plainSessionStart, sessionKey } from '../../src/core/session.mjs';
@@ -328,7 +328,7 @@ export class AlertEngine {
     const saved = study ? (st.studyRule ??= { name: studyAlertName(rule), revision: 1, rule: studyAlertPattern(p) }) : this.patterns?.get(p.ruleId);
     if (!saved || saved.invalid || market.historyState === 'loading') return [];
     const count = Boolean(p.bars);
-    if (!st.bars || (!count && st.bars.sessionStart !== market.sessionStart)) st.bars = count ? alertBarBuilder(p.bars, market.sessionStart) : new TimeBarBuilder(p.seconds, market.sessionStart);
+    if (!st.bars || (!count && st.bars.sessionStart !== market.sessionStart)) st.bars = count ? alertBarBuilder(p.bars, market.sessionStart, gridBands(market.inst)) : new TimeBarBuilder(p.seconds, market.sessionStart);
     const revision = market.insertSeq + ':' + (market.correctionSeq || 0); // history inserts and trade corrections rebuild the bars
     st.bars.update(market.tape, revision);
     const ruleObj = study ? saved.rule : this.patterns.ruleOf(p.ruleId), barsText = alertBarsText(p);
@@ -396,7 +396,7 @@ export class AlertEngine {
       liqSteps: depth => { let x = liq.get(depth); if (!x) liq.set(depth, x = new LiqSteps(depth)); return x; },
       optionSeries: series ?? null, optionReason: !this.optionSeries ? 'unavailable: ' + OPTION_HOOK_REASON : replay && !series ? OPT_REPLAY_REASON : undefined,
       // Residuals batch: the 11a flow studies read the Market through an adapter (its trackers advance incrementally); TD Regime replays per alert.
-      mboByTime: true, market: serverFlowMarket(market), regimeReplay: prov => { const r = st.regime ??= {}; return r[prov ? 1 : 0] ??= new RegimeReplay(tMs => sessionOf(tMs * 1000)); },
+      mboByTime: true, market: serverFlowMarket(market), regimeReplay: prov => { const r = st.regime ??= {}; return r[prov ? 1 : 0] ??= new RegimeReplay(tMs => sessionOf(tMs * 1000), { bands: gridBands(market.inst) }); },
       // Deep Delta "Order" (DEFINITIONS B1): the hub's per-order feed for this market, asked for while the alert reads it.
       ...(readsOrders ? this.ordersFor(rule.market) : {}) };
   }

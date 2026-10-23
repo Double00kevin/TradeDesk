@@ -1,8 +1,8 @@
 {
  "format": "tradedesk-exchange-calendar",
- "version": 2,
- "published": "2026-10-22",
- "author": "TradeDesk (sessions step 10b), transcribed from the sources below",
+ "version": 3,
+ "published": "2026-10-23",
+ "author": "TradeDesk (sessions step 10b; v3 dom-reference-final: EUREX group, sources re-checked 2026-10-23), transcribed from the sources below",
  "rules": "Dates are exchange-local calendar dates. status: closed = no session for that trade date; merged = not a trade date: trading halts at haltFrom (exchange time) and everything since the previous open counts for trade date `into`; early-close = the trade date ends at `close`; modified = hours differ but the times are not confirmed (normal times used, stated); open = normal hours (note only). verified false = TradeDesk could not confirm the time from a primary source; the desk labels it. Dates after `ends` are NOT covered: the desk says so and never extends the table. See docs/SESSIONS.md.",
  "groups": {
   "cme-equity": {
@@ -158,6 +158,28 @@
    "preOpenMinutes": 15,
    "note": "Grain hours Sun–Fri 19:00–07:45 CT and Mon–Fri 08:30–13:20 CT (CME Group published hours, unconfirmed: transcribed, not re-checked against the exchange) are the session table's cbot-grains group (src/core/session.mjs SESSION_GROUPS); this group gives the daily close, holiday closures and early closes. Version 2 (2026-10-22): normal close 16:00 → 13:20, roots ZR, XC, XK, XW added."
   },
+  "eurex": {
+   "label": "Eurex index and fixed-income futures (FDAX, FDXM, FESX, FGBL, FGBM, FGBS, FGBX)",
+   "exchanges": [
+    "EUREX"
+   ],
+   "roots": [
+    "FDAX",
+    "FDXM",
+    "FDXS",
+    "FESX",
+    "FGBL",
+    "FGBM",
+    "FGBS",
+    "FGBX"
+   ],
+   "zone": "Europe/Berlin",
+   "starts": "2026-01-01",
+   "ends": "2026-12-31",
+   "normalClose": "22:00",
+   "preOpenMinutes": 0,
+   "note": "Continuous trading 01:10–22:00 Berlin time (CET/CEST) for FDAX, FDXM, FESX and FGBL/FGBM/FGBS/FGBX: Eurex Trading Calendar 2026 (eurex-2026-trading-calendar, verified 2026-10-23); the 01:10 open is the session table's EUREX row (src/core/session.mjs). Pre-trading start is not stated in that document: no pre-open is assumed (0 minutes). Last-trading-day early ends (FGBL 12:30, FESX 12:00, FDAX 13:00) are contract-expiry rules, not calendar days."
+  },
   "us-equities": {
    "label": "US stocks and ETFs (NYSE / Nasdaq regular hours)",
    "exchanges": [
@@ -176,7 +198,8 @@
   "CBOT": "cme-rates",
   "NYMEX": "nymex-energy",
   "COMEX": "comex-metals",
-  "US": "us-equities"
+  "US": "us-equities",
+  "EUREX": "eurex"
  },
  "days": {
   "cme-equity": [
@@ -283,7 +306,7 @@
     "basis": "cme-2026-christmas",
     "verified": false,
     "close": "12:15",
-    "note": "CME 2026 settlement 12:00 CT; the 12:15 CT close follows the 15-minute pattern of the Thanksgiving schedules — not confirmed"
+    "note": "CME 2026 settlement 12:00 CT; the 12:15 CT close follows the 15-minute pattern of the Thanksgiving schedules — not confirmed. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-12-25",
@@ -366,7 +389,7 @@
     "name": "Independence Day eve (interest rates)",
     "basis": "cme-2026-independence-day",
     "verified": false,
-    "note": "interest-rate products settle at 12:00 CT; the early close time is not confirmed by a source TradeDesk holds, so the normal close is used for boundaries"
+    "note": "interest-rate products settle at 12:00 CT; the early close time is not confirmed by a source TradeDesk holds, so the normal close is used for boundaries. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-07-03",
@@ -392,17 +415,17 @@
     "date": "2026-10-12",
     "status": "open",
     "name": "Columbus Day",
-    "basis": "cme-2026-globex-holiday-list",
-    "verified": false,
-    "note": "US bond-market holiday; CME Globex keeps normal hours (no holiday listed by CME); settlement times per CME notice"
+    "basis": "cme-2026-columbus-day",
+    "verified": true,
+    "note": "US bond-market holiday; CME 2026 notice: all products settle at their normal times (Term SOFR benchmark rates not published that day); not in CME's 2026 Globex holiday list (cme-2026-globex-holiday-list): normal hours"
    },
    {
     "date": "2026-11-11",
     "status": "open",
     "name": "Veterans Day",
-    "basis": "cme-2026-globex-holiday-list",
-    "verified": false,
-    "note": "US bond-market holiday; CME Globex keeps normal hours (no holiday listed by CME); settlement times per CME notice"
+    "basis": "cme-2026-veterans-day",
+    "verified": true,
+    "note": "US bond-market holiday; CME 2026 notice: all products settle at their normal times (Term SOFR benchmark rates not published that day); not in CME's 2026 Globex holiday list (cme-2026-globex-holiday-list): normal hours"
    },
    {
     "date": "2026-11-26",
@@ -430,7 +453,7 @@
     "basis": "cme-2026-christmas",
     "verified": false,
     "close": "12:15",
-    "note": "CME 2026 settlement 12:00 CT; the 12:15 CT close follows the 15-minute pattern of the Thanksgiving schedules — not confirmed"
+    "note": "CME 2026 settlement 12:00 CT; the 12:15 CT close follows the 15-minute pattern of the Thanksgiving schedules — not confirmed. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-12-25",
@@ -446,7 +469,7 @@
     "name": "New Year's Eve (interest rates)",
     "basis": "cme-2026-new-years-eve",
     "verified": false,
-    "note": "interest-rate settlement 12:00 CT; early close time not confirmed — normal close used for boundaries"
+    "note": "interest-rate settlement 12:00 CT; early close time not confirmed — normal close used for boundaries. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2027-01-01",
@@ -543,7 +566,7 @@
     "verified": false,
     "into": "2026-11-27",
     "haltFrom": null,
-    "note": "trades count for trade date Friday; halt time not confirmed by a source TradeDesk holds (CME 2023 schedule and the 2024 broker summary differ)"
+    "note": "trades count for trade date Friday; halt time not confirmed by a source TradeDesk holds (CME 2023 schedule and the 2024 broker summary differ). Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-11-27",
@@ -561,7 +584,7 @@
     "basis": "cme-2026-christmas",
     "verified": false,
     "close": "12:15",
-    "note": "CME 2026 settlement 12:00 CT; the 12:15 CT close follows the 15-minute pattern of the Thanksgiving schedules — not confirmed"
+    "note": "CME 2026 settlement 12:00 CT; the 12:15 CT close follows the 15-minute pattern of the Thanksgiving schedules — not confirmed. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-12-25",
@@ -597,7 +620,7 @@
     "verified": false,
     "into": "2026-01-20",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-01-20; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-01-20; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-02-16",
@@ -607,7 +630,7 @@
     "verified": false,
     "into": "2026-02-17",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-02-17; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-02-17; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-04-03",
@@ -625,7 +648,7 @@
     "verified": false,
     "into": "2026-05-26",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-05-26; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-05-26; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-06-19",
@@ -635,7 +658,7 @@
     "verified": false,
     "into": "2026-06-22",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-06-22; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-06-22; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-07-03",
@@ -645,7 +668,7 @@
     "verified": false,
     "into": "2026-07-06",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-07-06; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-07-06; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-09-07",
@@ -655,7 +678,7 @@
     "verified": false,
     "into": "2026-09-08",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-09-08; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-09-08; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-11-26",
@@ -665,7 +688,7 @@
     "verified": false,
     "into": "2026-11-27",
     "haltFrom": null,
-    "note": "trades count for trade date Friday; halt time not confirmed by a source TradeDesk holds (CME 2023 schedule and the 2024 broker summary differ)"
+    "note": "trades count for trade date Friday; halt time not confirmed by a source TradeDesk holds (CME 2023 schedule and the 2024 broker summary differ). Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-11-27",
@@ -673,7 +696,7 @@
     "name": "Day after Thanksgiving",
     "basis": "cme-2026-thanksgiving",
     "verified": false,
-    "note": "settlement 12:00 CT; close time not confirmed — normal close used for boundaries"
+    "note": "settlement 12:00 CT; close time not confirmed — normal close used for boundaries. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-12-24",
@@ -681,7 +704,7 @@
     "name": "Christmas Eve",
     "basis": "cme-2026-christmas",
     "verified": false,
-    "note": "settlement 12:00 CT; close time not confirmed — normal close used for boundaries"
+    "note": "settlement 12:00 CT; close time not confirmed — normal close used for boundaries. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-12-25",
@@ -717,7 +740,7 @@
     "verified": false,
     "into": "2026-01-20",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-01-20; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-01-20; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-02-16",
@@ -727,7 +750,7 @@
     "verified": false,
     "into": "2026-02-17",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-02-17; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-02-17; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-04-03",
@@ -745,7 +768,7 @@
     "verified": false,
     "into": "2026-05-26",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-05-26; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-05-26; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-06-19",
@@ -755,7 +778,7 @@
     "verified": false,
     "into": "2026-06-22",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-06-22; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-06-22; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-07-03",
@@ -765,7 +788,7 @@
     "verified": false,
     "into": "2026-07-06",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-07-06; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-07-06; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-09-07",
@@ -775,7 +798,7 @@
     "verified": false,
     "into": "2026-09-08",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-09-08; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-09-08; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-11-26",
@@ -785,7 +808,7 @@
     "verified": false,
     "into": "2026-11-27",
     "haltFrom": null,
-    "note": "trades count for trade date Friday; halt time not confirmed by a source TradeDesk holds (CME 2023 schedule and the 2024 broker summary differ)"
+    "note": "trades count for trade date Friday; halt time not confirmed by a source TradeDesk holds (CME 2023 schedule and the 2024 broker summary differ). Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-11-27",
@@ -794,7 +817,7 @@
     "basis": "cme-2023-thanksgiving-hours",
     "verified": false,
     "close": "12:45",
-    "note": "12:45 CT from the CME 2023 schedule; the 2024 broker summary says 12:15; CME 2026 lists normal settlement — not confirmed"
+    "note": "12:45 CT from the CME 2023 schedule; the 2024 broker summary says 12:15; CME 2026 lists normal settlement — not confirmed. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-12-24",
@@ -803,7 +826,7 @@
     "basis": "cme-2026-christmas",
     "verified": false,
     "close": "12:45",
-    "note": "CME 2026 settlement 13:30 ET (12:30 CT); 12:45 CT close not confirmed"
+    "note": "CME 2026 settlement 13:30 ET (12:30 CT); 12:45 CT close not confirmed. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-12-25",
@@ -839,7 +862,7 @@
     "verified": false,
     "into": "2026-01-20",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-01-20; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-01-20; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-02-16",
@@ -849,7 +872,7 @@
     "verified": false,
     "into": "2026-02-17",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-02-17; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-02-17; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-04-03",
@@ -867,7 +890,7 @@
     "verified": false,
     "into": "2026-05-26",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-05-26; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-05-26; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-06-19",
@@ -877,7 +900,7 @@
     "verified": false,
     "into": "2026-06-22",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-06-22; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-06-22; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-07-03",
@@ -887,7 +910,7 @@
     "verified": false,
     "into": "2026-07-06",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-07-06; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-07-06; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-09-07",
@@ -897,7 +920,7 @@
     "verified": false,
     "into": "2026-09-08",
     "haltFrom": null,
-    "note": "holiday: early halt, trades count for 2026-09-08; halt time not confirmed by a source TradeDesk holds"
+    "note": "holiday: early halt, trades count for 2026-09-08; halt time not confirmed by a source TradeDesk holds. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-11-26",
@@ -907,7 +930,7 @@
     "verified": false,
     "into": "2026-11-27",
     "haltFrom": null,
-    "note": "trades count for trade date Friday; halt time not confirmed by a source TradeDesk holds (CME 2023 schedule and the 2024 broker summary differ)"
+    "note": "trades count for trade date Friday; halt time not confirmed by a source TradeDesk holds (CME 2023 schedule and the 2024 broker summary differ). Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-11-27",
@@ -916,7 +939,7 @@
     "basis": "cme-2023-thanksgiving-hours",
     "verified": false,
     "close": "12:45",
-    "note": "12:45 CT from the CME 2023 schedule; the 2024 broker summary says 13:45 — not confirmed"
+    "note": "12:45 CT from the CME 2023 schedule; the 2024 broker summary says 13:45 — not confirmed. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-12-24",
@@ -925,7 +948,7 @@
     "basis": "cme-2026-christmas",
     "verified": false,
     "close": "12:45",
-    "note": "CME 2026 gold settlement 12:30 ET; 12:45 CT close not confirmed"
+    "note": "CME 2026 gold settlement 12:30 ET; 12:45 CT close not confirmed. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-12-25",
@@ -959,7 +982,7 @@
     "name": "Martin Luther King Jr. Day",
     "basis": "cme-2026-globex-holiday-list",
     "verified": false,
-    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date"
+    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-02-16",
@@ -967,7 +990,7 @@
     "name": "Presidents' Day",
     "basis": "cme-2026-globex-holiday-list",
     "verified": false,
-    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date"
+    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-04-03",
@@ -983,7 +1006,7 @@
     "name": "Memorial Day",
     "basis": "cme-2026-globex-holiday-list",
     "verified": false,
-    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date"
+    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-06-19",
@@ -991,7 +1014,7 @@
     "name": "Juneteenth",
     "basis": "cme-2026-globex-holiday-list",
     "verified": false,
-    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date"
+    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-07-03",
@@ -999,7 +1022,7 @@
     "name": "Independence Day (observed)",
     "basis": "cme-2026-globex-holiday-list",
     "verified": false,
-    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date"
+    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-09-07",
@@ -1007,7 +1030,7 @@
     "name": "Labor Day",
     "basis": "cme-2026-globex-holiday-list",
     "verified": false,
-    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date"
+    "note": "grains do not trade on US holidays (CME practice); not confirmed for this date. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-11-26",
@@ -1015,7 +1038,7 @@
     "name": "Thanksgiving Day",
     "basis": "cme-2023-thanksgiving-hours",
     "verified": false,
-    "note": "grains closed Thursday; Friday opens 08:30 CT (2023 schedule pattern)"
+    "note": "grains closed Thursday; Friday opens 08:30 CT (2023 schedule pattern). Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-11-27",
@@ -1033,7 +1056,7 @@
     "basis": "cme-2026-christmas",
     "verified": false,
     "close": "12:05",
-    "note": "CME 2026 settlement 12:00 CT; 12:05 CT close not confirmed"
+    "note": "CME 2026 settlement 12:00 CT; 12:05 CT close not confirmed. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
    },
    {
     "date": "2026-12-25",
@@ -1414,6 +1437,64 @@
     "basis": "nyse-2026-2028",
     "verified": true
    }
+  ],
+  "eurex": [
+   {
+    "date": "2026-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "eurex-2026-trading-calendar",
+    "verified": true,
+    "note": "Eurex closed for trading and clearing"
+   },
+   {
+    "date": "2026-04-03",
+    "status": "closed",
+    "name": "Good Friday",
+    "basis": "eurex-2026-trading-calendar",
+    "verified": true,
+    "note": "Eurex closed for trading and clearing"
+   },
+   {
+    "date": "2026-04-06",
+    "status": "closed",
+    "name": "Easter Monday",
+    "basis": "eurex-2026-trading-calendar",
+    "verified": true,
+    "note": "Eurex closed for trading and clearing"
+   },
+   {
+    "date": "2026-05-01",
+    "status": "closed",
+    "name": "Labour Day",
+    "basis": "eurex-2026-trading-calendar",
+    "verified": true,
+    "note": "Eurex closed for trading and clearing"
+   },
+   {
+    "date": "2026-12-24",
+    "status": "closed",
+    "name": "Christmas Eve",
+    "basis": "eurex-2026-trading-calendar",
+    "verified": true,
+    "note": "Eurex closed for trading in all derivatives (clearing open)"
+   },
+   {
+    "date": "2026-12-25",
+    "status": "closed",
+    "name": "Christmas Day",
+    "basis": "eurex-2026-trading-calendar",
+    "verified": true,
+    "note": "Eurex closed for trading and clearing"
+   },
+   {
+    "date": "2026-12-31",
+    "status": "closed",
+    "name": "New Year's Eve",
+    "basis": "eurex-2026-trading-calendar",
+    "verified": true,
+    "note": "Eurex closed for trading in all derivatives (clearing open)"
+   }
   ]
  },
  "sources": [
@@ -1507,6 +1588,34 @@
    "url": "https://crosstrade.io/blog/cme-trading-hours-2026",
    "retrieved": "2026-10-22",
    "kind": "broker summary (secondary)"
+  },
+  {
+   "id": "eurex-2026-trading-calendar",
+   "title": "Eurex, Trading Calendar 2026 / Eurex trading hours 2026 (PDF dated 2026-07-01)",
+   "url": "https://www.eurex.com/resource/blob/4873184/0ca7669a8cb9a2f917d99a801fb3f2de/data/tradingcalendar_2026_en.pdf",
+   "retrieved": "2026-10-23",
+   "kind": "exchange (primary; holidays and continuous trading hours)"
+  },
+  {
+   "id": "eurex-holiday-regulations",
+   "title": "Eurex, Trading calendar — holiday regulations",
+   "url": "https://www.eurex.com/ex-en/trade/trading-calendar/holiday-regulations",
+   "retrieved": "2026-10-23",
+   "kind": "exchange (primary; US holidays close only US/Brazilian/Canadian equity derivatives)"
+  },
+  {
+   "id": "cme-2026-columbus-day",
+   "title": "CME Columbus Day 2026 settlement times",
+   "url": "https://www.cmegroup.com/tools-information/holiday-calendar/files/2026/columbus-day-holiday-settlement-times-2026.pdf",
+   "retrieved": "2026-10-23",
+   "kind": "exchange (primary; 'All products will settle at their normal times')"
+  },
+  {
+   "id": "cme-2026-veterans-day",
+   "title": "CME Veterans Day 2026 settlement times",
+   "url": "https://www.cmegroup.com/tools-information/holiday-calendar/files/2026/veterans-day-holiday-settlement-times-2026.pdf",
+   "retrieved": "2026-10-23",
+   "kind": "exchange (primary; 'All products will settle at their normal times')"
   }
  ]
 }

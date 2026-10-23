@@ -127,6 +127,7 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | `FL-DOM-PROFILES` | run.mjs --suite flow | Two DOM profiles (session; since reset) from the Profiles dialog; the reset profile reset from its header menu: it shows nothing, the session one = the independent session volume per price |
 | `FL-DOM-CONTEXT` | run.mjs --suite flow | DOM context line: last, open (provider OP of the session, else first trade), prior close (dated settlement, else previous-session trade), session volume and trades = the recording |
 | `FL-DOM-RECENTER` | run.mjs --suite flow | Wheel on the ladder turns follow off and scrolls; C recentres: follow on, last price row inside the middle half |
+| `FL-DOM-FEATURES` | run.mjs --suite flow | DOM Sig column (all kinds) and Spread strip turned on from its dialogs, on a replay of a recording: every feature it uses is listed "limited — as recorded" (replays hold only what was recorded), none disabled, no ⊘ header and no "Disabled —" line |
 | `FL-HEAT-BAND` | run.mjs --suite flow | Heatmap chart: the newest heat column (time on the 250 ms grid) holds, at every MBP level within ±10 ticks of the best prices, the size of the MBP book rebuilt at that time |
 | `FL-HEAT-SETTINGS` | run.mjs --suite flow | Heatmap settings dialog: palette, size filter ≥ 50, depth 20 ticks, 2 ticks per row: legend states each, heat still drawn |
 | `FL-HEAT-SPREAD` | run.mjs --suite flow | Bid/ask spread and book speed panes added from the menu, TD Regime strip shown: newest heat column spread = recorded best ask − best bid at its time; panes drawn |
@@ -252,6 +253,7 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | `FL-DOM-PROFILES` | run.mjs | Two DOM profiles (session; since reset) from the Profiles dialog; the reset profile reset from its header menu: it shows nothing, the session one = the independent session volume per price |
 | `FL-DOM-CONTEXT` | run.mjs | DOM context line: last, open (provider OP of the session, else first trade), prior close (dated settlement, else previous-session trade), session volume and trades = the recording |
 | `FL-DOM-RECENTER` | run.mjs | Wheel on the ladder turns follow off and scrolls; C recentres: follow on, last price row inside the middle half |
+| `FL-DOM-FEATURES` | run.mjs | DOM Sig column (all kinds) and Spread strip turned on from its dialogs, on a replay of a recording: every feature it uses is listed "limited — as recorded" (replays hold only what was recorded), none disabled, no ⊘ header and no "Disabled —" line |
 | `FL-HEAT-BAND` | run.mjs | Heatmap chart: the newest heat column (time on the 250 ms grid) holds, at every MBP level within ±10 ticks of the best prices, the size of the MBP book rebuilt at that time |
 | `FL-HEAT-SETTINGS` | run.mjs | Heatmap settings dialog: palette, size filter ≥ 50, depth 20 ticks, 2 ticks per row: legend states each, heat still drawn |
 | `FL-HEAT-SPREAD` | run.mjs | Bid/ask spread and book speed panes added from the menu, TD Regime strip shown: newest heat column spread = recorded best ask − best bid at its time; panes drawn |
@@ -339,7 +341,7 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | F16.05 | Export, retention, privacy | user CSV | `PL-JOURNAL-EXPORT` | Export Kevin's journal (JSON, trades CSV) and keep the files; never delete his data in acceptance. | Export complete; deletion confirmed. |
 | F17.01 | Search / browse exact contracts | live RTH | `PL-PICKER` `PLL-SEARCH` | None beyond PL-PICKER and PLL-SEARCH (live listed contracts). | Exact venue / expiry shown. |
 | F17.02 | Registry fields | live RTH | `PL-REGISTRY` | None beyond PL-REGISTRY (ZN, 6J, ES against CME specifications). | Equal the exchange specification. |
-| F17.03 | Capability matrix | live RTH, Schwab | `PLL-CAPS` | With Schwab connected and a stock watched, PLL-CAPS lists the Schwab row; reasons read sensibly. | Disabled features give reasons. |
+| F17.03 | Capability matrix | live RTH, Schwab | `PLL-CAPS` `FL-DOM-FEATURES` | With Schwab connected and a stock watched, PLL-CAPS lists the Schwab row; reasons read sensibly. | Disabled features give reasons. |
 | F17.04 | No fixed instrument allowlist | live RTH | `PLL-ADD` | None beyond PLL-ADD (HGZ6 chart + DOM during RTH). | Works without host changes. |
 | F17.05 | Compare / overlay scales | rec 2026-10-12, live RTH | `PL-OVERLAY` | Overlay mapped by FX: refused until rate, source and as-of are given; label names them. | Mapping stated; values correct. |
 | F18.01 | Calendars, trading dates, RTH / ETH / custom | rec 2026-10-12 | `PL-SESSIONS` | None beyond PL-SESSIONS (2026-10-12: 17:00 → 16:00 CT, RTH 08:30–15:00, CDT). | Equal the checked-in calendar. |

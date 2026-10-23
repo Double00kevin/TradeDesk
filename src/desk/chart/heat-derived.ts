@@ -9,10 +9,11 @@ import { RegimeTracker } from '../../core/regime.mjs';
 import { FlowTracker } from '../../core/heat-flow.mjs';
 import { HEAT_PALETTES } from '../../core/heat-view.mjs';
 import { sessionStart } from '../../core/session.mjs';
+import { gridBands } from '../../core/instrument.mjs';
 import { rgb, heatLut, type Theme } from '../theme';
 
 type FlowEntry = { tracker: FlowTracker; key: string; out: any[] | null; at: number; side: string };
-type Entry = { resets: number; regime: RegimeTracker; regimeOut: any; regimeKey: string; regimeAt: number; flows: Map<number, FlowEntry> };
+type Entry = { resets: number; bands: unknown; regime: RegimeTracker; regimeOut: any; regimeKey: string; regimeAt: number; flows: Map<number, FlowEntry> };
 const cache = new WeakMap<MarketStore, Entry>();
 const EVAL_MS = 1000; // re-evaluate at most once a second per market (minutes complete once a minute)
 /** Columns applied per call: a full session (≈ 41,000 coarse columns) is spread over frames instead of one long task. */
@@ -20,9 +21,10 @@ export const COLUMN_BUDGET = 1000;
 
 function entry(store: MarketStore): Entry {
   let e = cache.get(store);
-  if (!e || e.resets !== store.resets) {
+  const bands = gridBands(store.inst); // a variable-tick instrument: TD Regime's near depth is ±near BAND ticks (F17.02)
+  if (!e || e.resets !== store.resets || e.bands !== bands) {
     const ex = store.inst?.exchange || 'CME';
-    e = { resets: store.resets, regime: new RegimeTracker({}, (t: number) => sessionStart(ex, t)), regimeOut: null, regimeKey: '', regimeAt: 0, flows: new Map() };
+    e = { resets: store.resets, bands, regime: new RegimeTracker({ bands }, (t: number) => sessionStart(ex, t)), regimeOut: null, regimeKey: '', regimeAt: 0, flows: new Map() };
     cache.set(store, e);
   }
   return e;

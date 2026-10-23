@@ -51,7 +51,7 @@ test('server calendar: a Thanksgiving print at 18:00 CT stays in the session tha
 test('server calendar: alert segment resets follow it (alerts.mjs installs it on its own), and the engine sources include the calendar rules', () => {
   const code = "const s = await import('./src/core/session.mjs'); await import('./server/desk/alerts.mjs'); console.log(s.segmentStart('CME', Date.UTC(2026, 10, 27, 0)) === Date.UTC(2026, 10, 25, 23), s.sessionCalendar() ? s.sessionCalendar().version : null);";
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: join(import.meta.dirname, '..'), encoding: 'utf8' });
-  assert.equal(r.stdout.trim(), 'true 2', r.stderr);
+  assert.equal(r.stdout.trim(), 'true 3', r.stderr);
   assert.ok(REPLAY_ENGINE_SOURCES.includes('server/desk/exchange-calendar.mjs') && REPLAY_ENGINE_SOURCES.includes('src/core/calendar.mjs'));
   assert.ok(REPLAY_ENGINE_VERSION >= 11);
 });
@@ -59,19 +59,19 @@ test('server calendar: alert segment resets follow it (alerts.mjs installs it on
 test('server calendar identity: version + SHA-256 of the table text in keyframe contexts; a durable checkpoint built under another table (or before) is rebuilt', async () => {
   const text = readFileSync(join(import.meta.dirname, '..', 'data', 'calendar', 'exchange-calendar.v1.json'), 'utf8').replace(/\r\n/g, '\n');
   const sha = createHash('sha256').update(text).digest('hex'), cal = serverCalendar();
-  assert.deepEqual(calendarIdentity(0, 1), { version: 2, sha256: sha, live: null });
+  assert.deepEqual(calendarIdentity(0, 1), { version: 3, sha256: sha, live: null });
   const runtime = await temp();
   try {
     const t0 = utc(2026, 9, 6, 13, 10);
     await recordLines(join(runtime, 'live-store'), [[t0, trade(ES, t0, 6000, 1, 'B')], [t0 + 60e6, trade(ES, t0 + 60e6, 6000.25, 2, 'S')]]);
     const d = deskWithoutKeyframes(runtime), o = await d.openReplay({ source: 'sim', keys: [ES], fromUs: utc(2026, 9, 6, 13), toUs: utc(2026, 9, 6, 14) }), r = d.replays.get(o.group);
-    assert.deepEqual(d.keyframeContextFor(r, ES).calendar, { version: 2, sha256: sha, live: null });
+    assert.deepEqual(d.keyframeContextFor(r, ES).calendar, { version: 3, sha256: sha, live: null });
     await d.controlReplay({ id: o.id, action: 'seek', value: t0 + 90e6 });
     await d.writeDurableCheckpoint(r);
     const saved = (await d.savedReplays()).find(x => x.group === o.group);
     assert.ok(await d.readDurableCheckpoint(saved), 'same table: used');
     const real = cal.sha256; cal.sha256 = 'edited';
-    try { await assert.rejects(d.readDurableCheckpoint(saved), /exchange calendar changed since the checkpoint was written \(v2 → v2, table text differs\)/); }
+    try { await assert.rejects(d.readDurableCheckpoint(saved), /exchange calendar changed since the checkpoint was written \(v3 → v3, table text differs\)/); }
     finally { cal.sha256 = real; }
     const { gzipSync, gunzipSync } = await import('node:zlib'), v8 = await import('node:v8'), fs = await import('node:fs/promises');
     const cp = v8.deserialize(gunzipSync(await fs.readFile(d.checkpointPath(o.group)))); delete cp.calendar;

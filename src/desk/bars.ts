@@ -14,6 +14,9 @@
 
 import { FLAG, type Tape } from '../core/tape.mjs';
 import { tradingDate, sessionFor, localToUtc } from '../core/session.mjs';
+import { bandOrdinal, ordinalIndex } from '../core/band-grid.mjs';
+/** Grid-index tick bands of a variable-tick instrument (core/instrument.mjs gridBands); null = fixed tick. */
+export type GridBands = { lo: number | null; hi: number | null; step: number }[] | null;
 
 export type BarSpec =
   | { kind: 'time'; seconds: number }
@@ -153,11 +156,19 @@ export class BarBuilder {
   private pnfBase: { start: number; tick: number } | null = null; private pnfInit = false;
   /** Trading date per UTC minute (day / week / month bars; tradingDate is the same within a minute). */
   private dateMemo = { minute: NaN, date: '' };
-  constructor(public spec: BarSpec, public sessionStart = 0, public exchange = 'CME') {}
+  /**
+   * `bands`: a variable-tick instrument's grid bands (gridBands). Range, Renko, vol and point-and-figure sizes are then BAND
+   * ticks (docs/DEFINITIONS.md#band-tick-bars): the rules run on band-tick ordinals (core/band-grid.mjs) and prices stay
+   * exact grid indices. null (fixed tick): ordinal = index, the bars are unchanged.
+   */
+  constructor(public spec: BarSpec, public sessionStart = 0, public exchange = 'CME', public bands: GridBands = null) {}
+  /** Band-tick ordinal of a grid index, and back (identity for a fixed tick). */
+  ord(k: number) { return this.bands ? bandOrdinal(this.bands, k) : k; }
+  idx(o: number) { return this.bands ? ordinalIndex(this.bands, o) : o; }
   /** Cancelled trades seen in a time period before its first counted trade: noted on that bar when it appears. */
   private carry: { start: number; n: number } | null = null;
   /** Construction state of the newest bar (countdown / progress text, ./chart/series.ts). */
-  state() { return { renkoClose: this.renkoClose, renkoDir: this.renkoDir, volExt: this.volExt, pnf: { ...this.pnf } }; }
+  state() { return { renkoClose: this.renkoClose, renkoDir: this.renkoDir, volExt: this.volExt, pnf: { ...this.pnf }, bands: this.bands }; }
   reset() { this.bars = []; this.processed = 0; this.renkoClose = null; this.renkoDir = 0; this.carry = null; this.volExt = 0; this.pnf = { dir: 0, top: 0, bottom: 0 }; this.pnfBase = null; this.pnfInit = false; }
   private dateOf(us: number) {
     const minute = Math.floor(us / 60e6);
@@ -178,7 +189,7 @@ export class BarBuilder {
   }
   /** Point and figure: a column's open / high / low / close from its boxes (docs/CHART.md#bars). */
   private pnfShape(bar: Bar, box: number) {
-    const p = this.pnf; bar.low = p.bottom * box; bar.high = (p.top + 1) * box - 1;
+    const p = this.pnf; bar.low = this.idx(p.bottom * box); bar.high = this.idx((p.top + 1) * box - 1);
     if (p.dir >= 0) { bar.open = bar.low; bar.close = bar.high; } else { bar.open = bar.high; bar.close = bar.low; }
   }
   /** Consume trades [processed, tape.length). Returns true when bars changed. */
@@ -203,11 +214,11 @@ export class BarBuilder {
         case 'tick': if (!bar || bar.trades >= s.count) { bar = this.next(time, i); } break;
         case 'volume': if (!bar || bar.volume >= s.size) { bar = this.next(time, i); } break;
         case 'delta': if (!bar || Math.abs(bar.delta) >= s.size) { bar = this.next(time, i); } break;
-        case 'range': if (!bar || (bar.high - bar.low >= s.ticks && bar.trades > 0) || (bar.trades > 0 && Math.max(bar.high, tick) - Math.min(bar.low, tick) > s.ticks)) { bar = this.next(time, i); } break;
+        case 'range': if (!bar || (this.ord(bar.high) - this.ord(bar.low) >= s.ticks && bar.trades > 0) || (bar.trades > 0 && this.ord(Math.max(bar.high, tick)) - this.ord(Math.min(bar.low, tick)) > s.ticks)) { bar = this.next(time, i); } break;
         case 'vol': {
           // Target reached: a move of `reversal` ticks back from the most recent extreme closes the bar; that trade opens the next.
           if (!bar) { bar = this.next(time, i); this.volExt = 0; }
-          else if (bar.high - bar.low >= s.target && ((this.volExt > 0 && tick <= bar.high - s.reversal) || (this.volExt < 0 && tick >= bar.low + s.reversal))) { bar = this.next(time, i); this.volExt = 0; }
+          else if (this.ord(bar.high) - this.ord(bar.low) >= s.target && ((this.volExt > 0 && this.ord(tick) <= this.ord(bar.high) - s.reversal) || (this.volExt < 0 && this.ord(tick) >= this.ord(bar.low) + s.reversal))) { bar = this.next(time, i); this.volExt = 0; }
           const fresh = bar.trades === 0, hi = bar.high, lo = bar.low;
           this.put(bar, i, time, tick, size, side, flags);
           if (!fresh) { if (tick > hi) this.volExt = 1; else if (tick < lo) this.volExt = -1; }
@@ -219,18 +230,18 @@ export class BarBuilder {
           // starts the new column with that trade; the closing interval's trades stay in the column they printed in.
           const period = (s.base ?? 60) * 1e6, anchor = 3600 % (s.base ?? 60) === 0 ? 0 : this.sessionStart, start = anchor + Math.floor((time - anchor) / period) * period;
           if (this.pnfBase && this.pnfBase.start !== start) {
-            const k = Math.floor(this.pnfBase.tick / s.box), p = this.pnf;
+            const k = Math.floor(this.ord(this.pnfBase.tick) / s.box), p = this.pnf;
             if (!this.pnfInit) { this.pnf = { dir: 0, top: k, bottom: k }; this.pnfInit = true; }
             else if (p.dir === 0) { if (k > p.top) { p.dir = 1; p.top = k; } else if (k < p.bottom) { p.dir = -1; p.bottom = k; } }
             else if (p.dir > 0) { if (k > p.top) p.top = k; else if (k <= p.top - s.reversal) { bar = this.next(time, i); this.pnf = { dir: -1, top: p.top - 1, bottom: k }; } }
             else { if (k < p.bottom) p.bottom = k; else if (k >= p.bottom + s.reversal) { bar = this.next(time, i); this.pnf = { dir: 1, top: k, bottom: p.bottom + 1 }; } }
           }
-          if (!bar) { bar = this.next(time, i); const k = Math.floor(tick / s.box); this.pnf = { dir: 0, top: k, bottom: k }; } // before the first close: the first trade's box (provisional)
+          if (!bar) { bar = this.next(time, i); const k = Math.floor(this.ord(tick) / s.box); this.pnf = { dir: 0, top: k, bottom: k }; } // before the first close: the first trade's box (provisional)
           this.pnfBase = { start, tick };
           this.put(bar, i, time, tick, size, side, flags); this.pnfShape(bar, s.box);
           continue;
         } else {
-          const k = Math.floor(tick / s.box), p = this.pnf;
+          const k = Math.floor(this.ord(tick) / s.box), p = this.pnf;
           if (!bar) { bar = this.next(time, i); this.pnf = { dir: 0, top: k, bottom: k }; }
           else if (p.dir === 0) { if (k > p.top) { p.dir = 1; p.top = k; } else if (k < p.bottom) { p.dir = -1; p.bottom = k; } }
           else if (p.dir > 0) { if (k > p.top) p.top = k; else if (k <= p.top - s.reversal) { bar = this.next(time, i); this.pnf = { dir: -1, top: p.top - 1, bottom: k }; } }
@@ -248,10 +259,11 @@ export class BarBuilder {
           // Complete as many bricks as the move allows.
           while (true) {
             const close: number = this.renkoClose as number;
-            const up: number = this.renkoDir >= 0 ? close + n : close + 2 * n;
-            const down: number = this.renkoDir <= 0 ? close - n : close - 2 * n;
-            if (tick >= up) { bar.open = this.renkoDir < 0 ? close + n : close; bar.close = up; bar.high = Math.max(bar.high, up); this.renkoClose = up; this.renkoDir = 1; bar = this.next(time, -1); bar.open = up; bar.close = up; }
-            else if (tick <= down) { bar.open = this.renkoDir > 0 ? close - n : close; bar.close = down; bar.low = Math.min(bar.low, down); this.renkoClose = down; this.renkoDir = -1; bar = this.next(time, -1); bar.open = down; bar.close = down; }
+            const oc = this.ord(close); // band-tick ordinal of the last brick close (= close for a fixed tick)
+            const up: number = this.idx(this.renkoDir >= 0 ? oc + n : oc + 2 * n);
+            const down: number = this.idx(this.renkoDir <= 0 ? oc - n : oc - 2 * n);
+            if (tick >= up) { bar.open = this.renkoDir < 0 ? this.idx(oc + n) : close; bar.close = up; bar.high = Math.max(bar.high, up); this.renkoClose = up; this.renkoDir = 1; bar = this.next(time, -1); bar.open = up; bar.close = up; }
+            else if (tick <= down) { bar.open = this.renkoDir > 0 ? this.idx(oc - n) : close; bar.close = down; bar.low = Math.min(bar.low, down); this.renkoClose = down; this.renkoDir = -1; bar = this.next(time, -1); bar.open = down; bar.close = down; }
             else break;
           }
           // The forming brick shows its brick level until it completes (docs/CHART.md#bars): open = close = the last brick's close.
