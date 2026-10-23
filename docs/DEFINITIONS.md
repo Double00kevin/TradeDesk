@@ -722,3 +722,66 @@ TradeDesk's own definitions (Claude, delegated October 21) for the decisions the
 
 - **Rule.** The chart study and the DOM strip offer Order beside the execution units; it is the existing calculation (`deepDelta(…, { input: 'order' })`, resting liquidity added − pulled per bar from the hub's per-order MBO feed). Without the feed the pane / strip shows the reason; bars outside the feed's coverage are unknown. Each calculation renews the feed request (a store drops a feed nobody asked for in 2 minutes) and a new feed message redraws the chart (throttled like the book studies). Pattern Builder still refuses Order (its rule format is another lane).
 - **Validation.** As DEFINITIONS F08.05: a bid of 7 added and 3 of it pulled inside a bar, an ask of 5 added → (7 − 3) − 5 = −1.
+
+<a id="acceptance-platform2"></a>
+## Acceptance pass rules — platform batch B4 (October 23, `acceptance/platform2`)
+
+TradeDesk's own pass rules for the platform rows the harness now measures (`run.mjs --suite platform`); Kevin may change them.
+Expected values are re-derived by the harness from the recording files, the capture files and these rules, never by desk code.
+
+<a id="replay-pacing"></a>
+### P1. Replay pacing at 10× (F15.01, `PL-REPLAY-PACING`)
+
+Speed 10× chosen in the Replay panel, Play for 60 s of wall time, then Pause. Every 250 ms the harness reads, in one step in the
+page, the replay clock (status), the primary store's clock (`replayAt`, what panels draw from), the store's tape length and
+version, and the primary chart's last completed draw. Passes when: (1) replay seconds ÷ wall seconds over the play is 9.0–11.0;
+(2) every 5-s wall window (sliding: one starting at each sample while playing) advances 25–75 replay seconds (5–15×: no stall, no jump); (3) no
+wall interval longer than 1.0 s has the store's clock unchanged while playing; (4) in every 5-s window in which the store's tape
+grew, the chart completed a draw of a store version at least the one the window started with plus one; (5) after Pause the
+store's tape equals the recording at the paused clock (tape digest).
+
+<a id="popout-size"></a>
+### P2. Pop-out window size across refreshes (F19.01, `PL-POPOUT-SIZE`)
+
+A panel popped out with Window → Pop out active panel; its window resized as the user does (window bounds through the browser,
+not page code) to a content size W × H. After each of 3 page refreshes (F5 of the main window; the pop-out reopens from the
+saved layout) the reopened window's content size is within ±2 px of W × H (docs/WORKSPACE.md §3 tolerance) and does not drift:
+refresh n is within ±2 px of W × H, not of refresh n − 1. The saved layout's pop-out position holds W × H (±2 px).
+
+<a id="desk-restart"></a>
+### P3. Desk restart between Save and Open workspace (F19.01, `PL-RESTART`, opt-in `--with-restart`)
+
+Opt-in only: the harness asks the desk to stop with `TradeDesk.cmd stop` (on Windows; `--stop-command` overrides) and never
+starts it with anything that could prompt for a login — it waits (≤ `--restart-wait` s, default 600) until the desk answers
+again: the PM starts it (`TradeDesk.cmd`, detached), or `--start-command` when given. Then: the replay saved by the desk is
+reopened from the Replay panel (its Reopen), Window → Open workspace… the name saved before the stop. Passes when the panel ids
+and kinds equal the saved ones, every panel shows the same instrument (replay ids rebound to the reopened group), the pop-out
+reopened with its content size ±2 px of before, the chart draws, and the reopened replay's clock equals the clock saved.
+
+<a id="asof-captures"></a>
+### P4. As-of from stored captures (F14.13, `PL-ASOF`)
+
+Store: `<desk runtime>/options-chains/<SYMBOL>/<New York date>/<capturedAt ms>.json.gz` (docs/OPTIONS.md §9, packed format v1:
+`fields` + `rows`), ratios in `ratios.jsonl` of the same folder. The harness picks QQQ (paired with NQ; else SPY with ES), the
+latest capture day before today whose UTC day has a recording of that future with at least one earlier capture, and capture
+c_k on it (the latest with an earlier one, c_{k−1}); it opens a replay of the future from c_k − 30 min to c_k + 30 min at
+c_k + 30 s. Cap = min(replay clock, the future's last recorded trade time at or before it). Passes when: (1) the gamma panel's
+As-of list = every stored capture time ≤ cap of the cap's New York date and of the previous stored date; (2) the AS-OF line
+names the latest capture ≤ cap (New York time to the second, spot exactly) and, when a ratio for the future's root was recorded
+with it, `×ratio` (4 decimals) to the future — the pair shown at one as-of; (3) choosing c_{k−1} from the list shows c_{k−1}'s
+time and spot, never a later capture; (4) `gex-chain` at c_{k−1} + 1 ms returns c_{k−1} with rows equal to the file, and at
+(first stored capture − 1 ms) returns none. With no such day the check is SKIP (stated), never PASS.
+
+<a id="prep-review-acceptance"></a>
+### P5. Prep and Review panels from the loaded tape (Manual prep and session review, `PL-PREP`, `PL-REVIEW`)
+
+A replay of the primary (CME equity-index future) from 00:00 UTC of the day to 10 min after the next 17:00 CT open
+(`--prep-day`, default the run's day). At 30 min before the session's 16:00 CT close the Prep panel says the levels are
+unavailable (no completed session; nothing guessed). Two key levels are typed (the session high so far, and that price + 200
+ticks) and Save prep makes version 1 for the session's trade date. At 5 min after the 17:00 CT open the Prep panel's prior-session
+row = the harness's own ETH levels of the completed session from the recording (open = first trade, high, low, close = last
+trade, volume, trades, POC / VAH / VAL by docs/SCANNER.md#prep's 70 % pairs rule with the lower-price POC tie; cancelled trades
+left out) with coverage "partial (data starts n min after the session open)" when the first trade is more than 60 s after the
+17:00 CT open. The Review panel for that session shows its O / H / L / C / volume, the saved prep labelled "written after the
+open", and for each key level "first at hh:mm:ss UTC" of the first trade at that tick in the session (or "not touched") = the
+recording. Prep and review live in the harness's own browser profile (deleted at the end); Kevin's journal is only read.

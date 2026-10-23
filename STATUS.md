@@ -1,6 +1,7 @@
 <a id="oct10-resume"></a>
 ## Current status — October 21, 2026
 
+- **`acceptance/platform2` (batch B4; container / fixture only — harness, not acceptance):** `run.mjs --suite platform` adds PL-REPLAY-PACING (F15.01), PL-POPOUT-SIZE (F19.01, headed), PL-ASOF (F14.13, stored captures), PL-PREP / PL-REVIEW (Manual prep and session review) and the opt-in PL-RESTART (`--with-restart`: stops the desk with TradeDesk.cmd, the PM starts it); pass rules DEFINITIONS P1–P5; F14.05 harness formula now √(1/252) / √(30/390/252); `--tool-runtime` defaults to the hub's own tool store. Container: all six PASS, each FAILs when perturbed. Desk commands: [handoff](docs/handoff/2026-10-22-acceptance-platform2.md).
 - **Desk acceptance, October 22 afternoon (engine v15; evidence runtime\acceptance\2026-10-22):**
   - Seeks under live RTH load (13:21) and after the close (15:04): **4/4 PASS** — cold 48–49 s (≤ 60), seek back 4.3–4.8 s delivered (≤ 15), forward 4.4–4.8 s (≤ 20), keyframe 0.9 s (≤ 2). PRs #25 (delivery loop), #30 (seeks under live load).
   - `run.mjs --suite charts,flow`: **105/105 PASS** after fixes found by the suites — Renko forming brick (PR #28), coarse heat book speed (v14, PR #30), MBO image on a ready book (v15, PR #32: 90 of 233 icebergs were false), reader fix (PR #34).

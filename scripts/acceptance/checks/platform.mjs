@@ -8,7 +8,13 @@
 //   node scripts/acceptance/run.mjs --print-expected platform                        (exact expected values of the manual steps)
 // Options as run.mjs (--url --day --source --at --keys --primary --store --label --executable --headless --out) plus
 //   --desk-runtime <dir>   the desk's runtime folder (default: the parent of --store) — named workspaces it saves are removed here
-//   --tool-runtime <dir>   the hub's runtime folder for runtime tools (default <repo>/runtime)
+//   --tool-runtime <dir>   the hub's runtime folder for runtime tools (its tool store is <dir>/tool-store). Default: found —
+//                          the folder among the desk runtime, <repo>/runtime and <repo>/runtime/acceptance/* whose tool store
+//                          holds the harness's probe tool (an isolated hub keeps tools in its own runtime, not the desk runtime)
+//   --with-restart         also run PL-RESTART (F19.01): the desk is stopped (TradeDesk.cmd stop on Windows) between Save and
+//                          Open workspace; the harness waits until the desk answers again (the PM starts it). Never without it.
+//   --stop-command "<cmd>" / --start-command "<cmd>" / --restart-wait <s>   PL-RESTART overrides (container: a test hub)
+//   --prep-day YYYY-MM-DD  PL-PREP / PL-REVIEW day (default the run's day; needs the recording through 17:10 CT)
 //   --only ID,ID           run only these checks (comma list)
 //   --perturb all|ID,…     harness self-test: those checks' expected values are changed so they must FAIL (refused with --label desk)
 //   --live-source <src>    platform-live: the live source (default rithmic; 'sim' only for container checks)
@@ -24,9 +30,9 @@ import { writeFile, rm, readFile, readdir } from 'node:fs/promises';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
-import { launch, openDesk, request, hook, waitFor, Changes, runFolder, sleep } from '../lib/browser.mjs';
+import { launch, openDesk, request, hook, waitFor, Changes, runFolder, sleep, placeWindow } from '../lib/browser.mjs';
 import { readRecords, recordedKeys, tapeFrom, segmentOrder, decodeSegment, folderOf } from '../lib/recording.mjs';
-import { zoneTime, zoneParts, sessionStartUs, sessionTotals, timeBars, tapeDigest, toTick } from '../lib/expect.mjs';
+import { zoneTime, zoneParts, sessionStartUs, sessionTotals, timeBars, tapeDigest, toTick, valueArea, volumeProfile } from '../lib/expect.mjs';
 import { ROWS, CHECKS } from '../matrix.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -271,7 +277,7 @@ export async function runPlatform(a, { live = false } = {}) {
   const label = a.label || (process.platform === 'win32' ? 'desk' : 'container');
   if (a.perturb && label === 'desk') throw Error('--perturb is a harness self-test; never on a desk run');
   const url = a.url || 'http://127.0.0.1:8740', day = a.day || '2026-10-12', source = a.source || 'rithmic';
-  const store = resolve(a.store || join(repo, 'runtime', 'live-store')), deskRuntime = resolve(a.deskRuntime || dirname(store)), toolRuntime = resolve(a.toolRuntime || join(repo, 'runtime'));
+  const store = resolve(a.store || join(repo, 'runtime', 'live-store')), deskRuntime = resolve(a.deskRuntime || dirname(store)), toolRuntime = a.toolRuntime ? resolve(a.toolRuntime) : null;
   const { dir } = await runFolder(repo, suite, a.out ? resolve(a.out) : null);
   const only = a.only ? new Set(String(a.only).split(',')) : null;
   const report = { kind: 'acceptance-' + suite, label, acceptance: label === 'desk', note: label === 'desk' ? 'Run on Kevin\'s desk' : 'OFFLINE HARNESS CHECK — NOT ACCEPTANCE (container / synthetic data)',
@@ -351,11 +357,13 @@ async function restoreAll(S) {
   for (const g of S.made.replays) { const r = ((await hook(page, 'status'))?.replays || []).find(x => x.group === g); if (r) await request(page, 'replay', { id: r.ids[0], action: 'close' }).catch(e => { if (!/Unknown replay/.test(e.message)) throw e; }); }
   // Named workspaces this run saved: the desk has no delete route, so the file the harness made is removed.
   for (const name of S.made.workspaces) { try { await rm(join(S.deskRuntime, 'desk', 'workspaces', name + '.json'), { force: true }); extra.removedWorkspaces.push(name); } catch (e) { extra.removedWorkspaces.push(name + ': ' + e.message); } }
-  // The probe tool: removed through the desk (if still active), then its stored versions (made only by this run) deleted.
+  // The probe tool: removed through the desk (if still active), then its stored versions deleted from the hub's own tool store
+  // (found among the candidate runtimes: the folder whose tool store holds the probe; the id is the harness's own).
   if (S.made.tool) {
     try { await page.evaluate(async id => { const r = await fetch('/api/tools/remove', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-TradeDesk-Tools': '1' }, body: JSON.stringify({ id }) }); return r.status; }, PROBE_ID); } catch { /* already removed */ }
-    for (const d of [join(S.toolRuntime, 'tools', PROBE_ID), join(S.toolRuntime, 'tool-store', PROBE_ID)]) await rm(d, { recursive: true, force: true }).catch(() => {});
-    extra.tool = 'removed ' + PROBE_ID + ' and its stored versions';
+    const found = await probeStores(S);
+    for (const root of found) for (const d of [join(root, 'tools', PROBE_ID), join(root, 'tool-store', PROBE_ID)]) await rm(d, { recursive: true, force: true }).catch(() => {});
+    extra.tool = found.length ? 'removed ' + PROBE_ID + ' and its stored versions from ' + found.join(', ') : 'the probe tool was not found in any candidate tool store (' + (await toolRuntimes(S)).join(', ') + ')';
   }
   // Pattern rules this run saved (normally deleted by the check through the panel's Delete).
   for (const pid of S.made.patterns || []) await request(page, 'pattern-delete', { id: pid }).catch(() => {});
@@ -372,7 +380,7 @@ async function restoreAll(S) {
   const r = await S.changes.restore();
   const after = await deskSnapshot(S).catch(e => ({ error: e.message }));
   const problems = [...(r.problems || [])];
-  for (const k of ['workspaces', 'alerts', 'patterns', 'tools']) if (JSON.stringify(after[k]) !== JSON.stringify(S.before[k])) problems.push(k + ' differ after restore: ' + JSON.stringify(after[k]) + ' (before ' + JSON.stringify(S.before[k]) + ')');
+  for (const k of ['workspaces', 'alerts', 'patterns', 'tools']) if (JSON.stringify(after[k]) !== JSON.stringify(S.before[k])) problems.push(k + ' differ after restore: ' + JSON.stringify(after[k]) + ' (before ' + JSON.stringify(S.before[k]) + ')' + (k === 'tools' && (after.tools || []).some(t => t.startsWith(PROBE_ID + ':')) ? ' — the hub still lists ' + PROBE_ID + ': its tool store is not among ' + (await toolRuntimes(S)).join(', ') + '; pass --tool-runtime <the hub\'s runtime folder> or remove <runtime>\\tool-store\\' + PROBE_ID + ' by hand' : ''));
   if (JSON.stringify(after.journal) !== JSON.stringify(S.before.journal)) problems.push('journal differs after restore: ' + JSON.stringify(after.journal) + ' (before ' + JSON.stringify(S.before.journal) + ')');
   if (after.settings !== S.before.settings) problems.push('desk settings differ after restore');
   return { ...r, ...extra, problems };
@@ -578,7 +586,7 @@ export async function printExpected(a) {
   li('Continuous ES chart roll marks (manual step): ' + equityRolls('ES', 2026, 9, 2).map(r => r.roll + ' ' + r.contract + '→' + r.next).join(', '));
   h('F17.02 / F01 specifications (CME Group)'); for (const [k, v] of Object.entries(SPECS)) li(k + ': tick ' + v.tick + ', tick value ' + v.tickValue + ' ' + v.currency + ', point value ' + v.pointValue + ' — ' + v.basis);
   li("Treasury price text: 112.515625 → " + treasuryText(112.515625) + ', 112.5 → ' + treasuryText(112.5) + '; 6J 0.0066945 → ' + priceText('6J', 0.0066945, 0.0000005));
-  h('F14.05 expected move'); li('daily = spot × ATM IV × √(1/365); 30 min = spot × ATM IV × √(1/17520) (365 × 48 half-hours); e.g. spot 600, IV 0.20 → daily ±' + (600 * 0.2 * Math.sqrt(1 / 365)).toFixed(2) + ', 30 min ±' + (600 * 0.2 * Math.sqrt(1 / 17520)).toFixed(2));
+  { const e = expectedMoveOf(100, 0.2), f = expectedMoveOf(600, 0.2); h('F14.05 expected move (docs/OPTIONS.md §13)'); li('daily = spot × ATM IV × √(1/252); 30 min = spot × ATM IV × √(30/390/252) (252 trading days of 390 minutes); bands spot ± k·move, k = 1, 2'); li('S 100, IV 0.20 → daily ±' + e.daily.toFixed(6) + ', 30 min ±' + e.m30.toFixed(6) + '; S 600, IV 0.20 → daily ±' + f.daily.toFixed(2) + ', 30 min ±' + f.m30.toFixed(2)); }
   h('F18.04 corporate actions'); li('AAPL split 2020-08-31 ratio 4: adjusted close before 2020-08-31 = close ÷ 4, adjusted volume = volume × 4; from 2020-08-31 unchanged');
   h('F16 journal (worked example A, ESZ6, $50 per point)'); for (const m of ['fifo', 'average']) li(m + ': realized ' + JOURNAL_A[m].realized.toFixed(2) + ', day nets ' + Object.entries(JOURNAL_A[m].dayNet).map(([k, v]) => k + ' ' + v.toFixed(2)).join(' / ') + ', day drawdown ' + JOURNAL_A[m].dayDrawdown.toFixed(2));
   li('round trip: qty 3, gross 200.00, commission 12.60, net 187.40');
@@ -618,12 +626,15 @@ PLATFORM_STEPS.push(async S => {
   await check(S, 'PL-MARKET-STATE', S.primary, async () => {
     const want = cmeEquityState(S.atUs) + (perturbed(S, 'PL-MARKET-STATE') ? 'x' : '');
     const st = Object.fromEntries((await statRows(page, id, '.sessions-state .stat-row')).slice(0, 1).map(([a, b]) => ['state', b]));
-    const chip = (await page.locator('footer.statusbar .market-state').allInnerTexts()).find(t => t.startsWith(sym + ' ')) ?? null;
+    // The status bar shows one chip per ready store with an exchange, in store order, at most 6: the replay primary's chip is the
+    // one at its index (a live store of the same symbol — e.g. the desk's default chart — has its own chip at the live clock).
+    const chips = await page.locator('footer.statusbar .market-state').allInnerTexts(), shownStores = (await hook(page, 'stores')).filter(x => x.ready && x.exchange).slice(0, 6).map(x => x.id);
+    const chipAt = shownStores.indexOf(S.pid), chip = chipAt >= 0 && chips.length === shownStores.length ? chips[chipAt] : chipAt >= 0 ? chips.find(t => t.startsWith(sym + ' ')) ?? null : null;
     await showPanel(page, S.statsPanels[0]);
     const stats = Object.fromEntries(await statRows(page, S.statsPanels[0]));
     const shown = { sessionsPanel: st.state, statusBar: chip, sessionStats: stats['Market state'] ?? null };
     const ok = shown.sessionsPanel === want && shown.sessionStats === want && (chip == null || chip === sym + ' ' + want);
-    return pass(ok, { at: zoneText(S.atUs) + ' CT (replay clock)', shown, expected: want, note: chip == null ? 'status bar shows at most 6 chips; ' + sym + ' not among them' : undefined });
+    return pass(ok, { at: zoneText(S.atUs) + ' CT (replay clock)', shown, expected: want, chips, chipStores: shownStores, note: chip == null ? 'status bar shows at most 6 chips; ' + sym + ' not among them' : undefined });
   });
   await check(S, 'PL-ROLLS', S.primary, async () => {
     await showPanel(page, id);
@@ -1510,3 +1521,389 @@ LIVE_STEPS.push(async S => {
     return pass(out.every(x => x.ok), { at: zoneText(at) + ' CT', chips: out, note: 'a holiday or halt day needs the calendar table (docs/SESSIONS.md); the harness knows the weekday table only' });
   });
 });
+
+// =============================================================================================================================
+// acceptance/platform2 (batch B4): F15.01 pacing, F19.01 pop-out sizes and desk restart, F14.13 as-of from stored captures,
+// Manual prep and session review. Pass rules: docs/DEFINITIONS.md#acceptance-platform2 (TradeDesk's own).
+// =============================================================================================================================
+
+/** F14.05 expected move (docs/OPTIONS.md §13): move = S·σ·√h, h = 1/252 (daily) and 30/390/252 (30 minutes). */
+export function expectedMoveOf(spot, iv) { return { daily: spot * iv * Math.sqrt(1 / 252), m30: spot * iv * Math.sqrt(30 / 390 / 252) }; }
+
+/** Folders that may be the hub's runtime (its tool store is <runtime>/tool-store): --tool-runtime when given, else the candidates. */
+export async function toolRuntimes(S) {
+  if (S.toolRuntime) return [S.toolRuntime];
+  const c = [S.deskRuntime, join(repo, 'runtime')];
+  try { for (const d of await readdir(join(repo, 'runtime', 'acceptance'), { withFileTypes: true })) if (d.isDirectory()) c.push(join(repo, 'runtime', 'acceptance', d.name)); } catch { /* none */ }
+  return [...new Set(c.map(x => resolve(x)))];
+}
+/** The candidate runtimes whose tool store (or tools folder) holds the harness's probe tool. */
+async function probeStores(S) {
+  const out = [];
+  for (const root of await toolRuntimes(S)) for (const sub of ['tool-store', 'tools']) { try { await readdir(join(root, sub, PROBE_ID)); out.push(root); break; } catch { /* not here */ } }
+  return out;
+}
+
+// ---- P1 (F15.01): replay pacing at 10× ------------------------------------------------------------------------------------------
+/**
+ * Judge pacing samples (DEFINITIONS P1). samples: [{ w ms wall, clock µs replay, store µs store clock, playing, len tape length,
+ * ver store version, drawn chart's drawn version }] taken every ~250 ms while playing.
+ */
+export function judgePacing(samples, { speed = 10, windowMs = 5000, stallMs = 1000 } = {}) {
+  const play = samples.filter(x => x.playing && x.clock != null);
+  if (play.length < 3) return { ok: false, reason: 'fewer than 3 samples while playing', samples: play.length };
+  const wallS = (play.at(-1).w - play[0].w) / 1000, replayS = (play.at(-1).clock - play[0].clock) / 1e6, rate = wallS > 0 ? replayS / wallS : 0;
+  // Sliding 5-s windows: one starting at every sample (a freeze followed by a catch-up cannot hide between window edges).
+  const windows = [];
+  for (let i = 0, j = 0; i < play.length; i++) {
+    const start = play[i]; if (j < i) j = i; while (j + 1 < play.length && play[j + 1].w - start.w <= windowMs) j++;
+    if (play[j].w - start.w < windowMs - 300 || j === i) break; // the last partial windows are left out
+    const end = play[j], adv = (end.clock - start.clock) / 1e6, grew = end.len > start.len, redrew = end.drawn != null && start.ver != null && end.drawn >= start.ver + 1;
+    windows.push({ fromS: +((start.w - play[0].w) / 1000).toFixed(2), replayS: +adv.toFixed(2), x: +(adv / ((end.w - start.w) / 1000)).toFixed(2), tapeGrew: grew, chartRedrew: redrew });
+  }
+  let stall = 0, since = play[0].w, last = play[0].store;
+  // Unchanged interval = from the first sample showing a store clock to the first sample showing a different one.
+  for (const x of play) if (x.store !== last) { stall = Math.max(stall, x.w - since); last = x.store; since = x.w; }
+  stall = Math.max(stall, play.at(-1).w - since);
+  const lo = speed * 0.9, hi = speed * 1.1, wlo = speed * windowMs / 1000 * 0.5, whi = speed * windowMs / 1000 * 1.5;
+  const badWindows = windows.filter(wd => wd.replayS < wlo || wd.replayS > whi), noRedraw = windows.filter(wd => wd.tapeGrew && !wd.chartRedrew);
+  const ok = rate >= lo && rate <= hi && windows.length > 0 && !badWindows.length && stall <= stallMs && !noRedraw.length;
+  return { ok, wallS: +wallS.toFixed(2), replayS: +replayS.toFixed(2), rate: +rate.toFixed(3), windows: windows.length, windowRange: windows.length ? [Math.min(...windows.map(x => x.replayS)), Math.max(...windows.map(x => x.replayS))] : null,
+    badWindows: badWindows.length, firstBadWindows: badWindows.slice(0, 5), noRedraw: noRedraw.length, firstNoRedraw: noRedraw.slice(0, 5), longestStoreStallMs: Math.round(stall), samples: play.length,
+    rule: 'rate ' + lo + '–' + hi + '; each ' + windowMs / 1000 + '-s window ' + wlo + '–' + whi + ' replay s; store clock unchanged ≤ ' + stallMs + ' ms; chart redraw in every window the tape grew (DEFINITIONS P1)' };
+}
+PLATFORM_STEPS.push(Object.assign(async S => {
+  const { page } = S, rp = S.replayPanel, P = panelEl(page, rp);
+  await check(S, 'PL-REPLAY-PACING', S.primary, async () => {
+    await showPanel(page, rp);
+    const chart = await page.evaluate(([rp, state]) => window.tradedesk.workspace.add('chart', state, { referencePanel: rp, direction: 'below' }), [rp, { link: 'none', marketId: S.pid, config: { spec: { kind: 'time', seconds: 60 } } }]);
+    await drawn(page, chart, S.pid, 120_000);
+    await showPanel(page, rp);
+    await P.locator('select.replay-speed').selectOption('10');
+    await waitFor(async () => Number((await replayStatus(S))?.speed) === 10, { timeoutMs: 15_000, what: 'speed 10×' });
+    // Sampler in the page: one read per 250 ms of the replay status, the primary store and the chart's last completed draw.
+    await page.evaluate(([group, pid, chart]) => {
+      const out = window.__tdHarnessPacing = [];
+      window.__tdHarnessPacingTimer = setInterval(() => {
+        const r = (window.__tdAcceptance.status()?.replays || []).find(x => x.group === group), st = window.tradedesk.stores.stores.get(pid);
+        let d = null; try { d = window.tradedesk.workspace.hosts.get(chart)?.panel?.rendered?.() ?? null; } catch { /* rebuilding */ }
+        out.push({ w: performance.now(), clock: r?.clockUs ?? null, playing: r?.state === 'playing', store: st?.replayAt?.clockUs ?? null, len: st?.tape?.length ?? null, ver: st?.version ?? null, drawn: d?.version ?? null });
+      }, 250);
+    }, [S.group, S.pid, chart]);
+    await P.locator('button.replay-play').click();
+    await waitFor(async () => (await replayStatus(S))?.state === 'playing', { timeoutMs: 15_000, what: 'playing' });
+    await sleep(60_000);
+    await P.locator('button.replay-pause').click();
+    const paused = await waitFor(async () => { const r = await replayStatus(S); return r?.state === 'paused' ? r : null; }, { timeoutMs: 30_000, what: 'paused' });
+    const samples = await page.evaluate(() => { clearInterval(window.__tdHarnessPacingTimer); const s = window.__tdHarnessPacing; delete window.__tdHarnessPacing; return s; });
+    await waitClock(S, paused.clockUs, [S.pid], 120_000);
+    const d = await waitFor(async () => { const x = await digestCheck(S, S.primary, paused.clockUs, 'PL-REPLAY-PACING'); return x.same ? x : null; }, { timeoutMs: 20_000, everyMs: 1000, what: 'tape at the paused clock' }).catch(() => digestCheck(S, S.primary, paused.clockUs, 'PL-REPLAY-PACING'));
+    const j = judgePacing(samples, { speed: perturbed(S, 'PL-REPLAY-PACING') ? 20 : 10 });
+    await closePanel(page, chart);
+    await P.locator('select.replay-speed').selectOption('1');
+    await seek(S, S.atUs); await waitClock(S, S.atUs);
+    S.exp.forget(S.primary);
+    return pass(j.ok && d.same, { ...j, pausedAt: new Date(paused.clockUs / 1000).toISOString(), tapeAtPause: d.same ? { same: true, n: d.shown?.n } : { same: false, shown: d.shown, expected: d.expected } });
+  });
+}, { order: 5 }));
+/** Go to a replay time with the main Replay panel's own control. */
+async function seek(S, us) { const P = panelEl(S.page, S.replayPanel); await showPanel(S.page, S.replayPanel); await setValue(P.locator('input.replay-seek'), utcInput(us)); await P.locator('button.replay-go').click(); }
+
+// ---- P2 (F19.01): pop-out window size across refreshes ---------------------------------------------------------------------------
+/** The pop-out pages of the browser context (every page but the main desk page). */
+const popups = S => S.context.pages().filter(p => p !== S.page);
+const innerSize = async p => p.evaluate(() => ({ width: innerWidth, height: innerHeight })).catch(() => null);
+/** The pop-out size the saved layout holds for a panel (Dockview popoutGroups[].position width / height). */
+async function savedPopoutSize(page, panelId) {
+  const w = await serialized(page), g = (w.layout?.popoutGroups || []).find(x => JSON.stringify(x).includes('"' + panelId + '"'));
+  return g?.position ? { width: g.position.width, height: g.position.height } : null;
+}
+/** Wait until a reopened pop-out page holds the panel and its size check settled; returns its content size. */
+async function popoutOf(S, panelId, timeoutMs = 30_000) {
+  const p = await waitFor(async () => { for (const x of popups(S)) { try { if (await x.evaluate(id => Boolean(document.querySelector('[data-panel-id="' + id + '"]')), panelId)) return x; } catch { /* loading */ } } return null; }, { timeoutMs, what: 'pop-out of ' + panelId });
+  await sleep(2500); // fitSize: 250 ms settle, one correction, 250 ms (popout-placement.ts), with margin
+  return { page: p, size: await innerSize(p) };
+}
+const within2 = (a, b) => Boolean(a && b) && Math.abs(a.width - b.width) <= 2 && Math.abs(a.height - b.height) <= 2;
+PLATFORM_STEPS.push(Object.assign(async S => {
+  const { page, context } = S;
+  await check(S, 'PL-POPOUT-SIZE', S.primary, async () => {
+    if (S.a.headless) return skip('headless browser: pop-out windows get a fixed emulated viewport, so a window size cannot be set or kept — run without --headless (e.g. --only PL-POPOUT-SIZE)');
+    await showPanel(page, S.mainRef);
+    const tape = await addPanel(page, 'tape', { link: 'none', marketId: S.pid });
+    await drawn(page, tape, S.pid, 60_000).catch(() => null);
+    await showPanel(page, tape); const n0 = popups(S).length;
+    await menuBar(page, 'Window', 'Pop out active panel');
+    await waitFor(async () => popups(S).length > n0, { timeoutMs: 20_000, what: 'pop-out window' });
+    const first = await popoutOf(S, tape);
+    // The user's resize: the window's bounds through the browser (CDP), 140 × 90 px larger than it opened.
+    const opened = first.size;
+    const placed = await placeWindow(context, first.page, { width: opened.width + 140 + 16, height: opened.height + 90 + 80 });
+    await sleep(2000);
+    const userSize = await innerSize(first.page);
+    const want = perturbed(S, 'PL-POPOUT-SIZE') ? { width: userSize.width + 10, height: userSize.height } : userSize;
+    const savedBefore = await savedPopoutSize(page, tape);
+    const refreshes = [];
+    for (let i = 1; i <= 3; i++) {
+      await reloadDesk(S);
+      const r = await popoutOf(S, tape, 60_000).catch(e => ({ error: e.message }));
+      refreshes.push({ refresh: i, size: r.size ?? null, error: r.error, within2px: within2(r.size, want) });
+    }
+    const savedAfter = await savedPopoutSize(page, tape);
+    for (const p of popups(S)) await p.close().catch(() => {});
+    await sleep(800); await closePanel(page, tape);
+    const changed = userSize && opened && (Math.abs(userSize.width - opened.width) > 2 || Math.abs(userSize.height - opened.height) > 2);
+    const ok = placed && changed && refreshes.every(x => x.within2px) && within2(savedAfter, want);
+    return pass(ok, { opened, userResizedTo: userSize, resizeApplied: Boolean(changed), savedLayout: { afterResize: savedBefore, afterRefreshes: savedAfter }, refreshes,
+      rule: 'content size after each refresh within ±2 px of the size the user set (no drift); saved layout holds it (DEFINITIONS P2, docs/WORKSPACE.md §3)' });
+  });
+}, { order: 60 }));
+
+// ---- P4 (F14.13): as-of from stored captures ------------------------------------------------------------------------------------
+const NY = 'America/New_York';
+const NY_TEXT = new Intl.DateTimeFormat('en-US', { timeZone: NY, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
+const nyDate = ms => { const p = zoneParts(ms * 1000, NY); return ymd(p.y, p.m, p.d); };
+/** The documented ETF of a future (docs/OPTIONS.md: QQQ for NQ / MNQ, SPY for ES / MES) — the pairs PL-ASOF tries. */
+export const ASOF_PAIRS = [['QQQ', 'NQ'], ['SPY', 'ES']];
+/** Stored capture times (ms) per New York date of one symbol: { date: [ms…] } (file names <capturedAt>.json.gz). */
+export async function storedCaptures(root, symbol) {
+  const out = {}; let dates = [];
+  try { dates = (await readdir(join(root, symbol))).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort(); } catch { return out; }
+  for (const d of dates) { const t = (await readdir(join(root, symbol, d))).map(f => /^(\d+)\.json\.gz$/.exec(f)?.[1]).filter(Boolean).map(Number).sort((a, b) => a - b); if (t.length) out[d] = t; }
+  return out;
+}
+/** A capture file read by the harness itself (gzip JSON, packed v1: fields + rows). */
+export async function readCapture(root, symbol, ms) {
+  const { gunzipSync } = await import('node:zlib');
+  const p = JSON.parse(gunzipSync(await readFile(join(root, symbol, nyDate(ms), ms + '.json.gz'))).toString('utf8'));
+  if (p.v !== 1 || !Array.isArray(p.fields) || !Array.isArray(p.rows)) throw Error('capture ' + ms + ': not packed format v1');
+  return p;
+}
+/** The recorded ratio for a capture and root (ratios.jsonl of its folder), or null. */
+async function ratioOf(root, symbol, ms, futRoot) {
+  let text = ''; try { text = await readFile(join(root, symbol, nyDate(ms), 'ratios.jsonl'), 'utf8'); } catch { return null; }
+  let hit = null; for (const line of text.split('\n')) { try { const r = JSON.parse(line); if (r.capturedAt === ms && r.root === futRoot && r.ratio > 0) { hit = r; break; } } catch { /* partial line */ } } return hit;
+}
+/** Expected As-of list (docs/OPTIONS.md §9): capture times ≤ cap of the cap's New York date and the previous stored date, newest first. */
+export function asOfList(byDate, capMs) {
+  const day = nyDate(capMs), dates = Object.keys(byDate).sort().filter(d => d <= day).slice(-2);
+  return dates.flatMap(d => byDate[d].filter(t => t <= capMs)).sort((a, b) => b - a);
+}
+/** Latest stored capture ≤ t over every stored date up to t's New York date (ChainStore.at rule, docs/OPTIONS.md §9), or null. */
+export function captureAt(byDate, t) { let best = null; for (const d of Object.keys(byDate)) if (d <= nyDate(t)) for (const x of byDate[d]) if (x <= t && (best == null || x > best)) best = x; return best; }
+PLATFORM_STEPS.push(Object.assign(async S => {
+  const { page } = S;
+  await check(S, 'PL-ASOF', null, async () => {
+    const root = join(S.deskRuntime, 'options-chains'), today = new Date().toISOString().slice(0, 10);
+    // Pick the pair, day and capture: the latest capture (with an earlier one) on a UTC day before today with a recording of the future around it.
+    let pick = null; const tried = [];
+    for (const [etf, futRoot] of ASOF_PAIRS) {
+      const byDate = await storedCaptures(root, etf), all = Object.values(byDate).flat().sort((a, b) => a - b);
+      for (let i = all.length - 1; i >= 1 && tried.length < 12 && !pick; i--) {
+        const c = all[i], utcDay = new Date(c).toISOString().slice(0, 10); if (utcDay >= today) continue;
+        const key = (await recordedKeys(S.store, utcDay, S.source)).find(k => new RegExp(':' + futRoot + '[FGHJKMNQUVXZ]\\d{1,2}$').test(k));
+        tried.push({ etf, capture: new Date(c).toISOString(), key: key || null }); if (!key) continue;
+        const cov = await coverageOf(S.store, S.source, key, c * 1000 - 1800e6, c * 1000 + 30e6);
+        if (cov.firstUs == null || cov.lastUs < c * 1000) { tried.at(-1).note = 'recording does not reach the capture'; continue; }
+        pick = { etf, futRoot, key, byDate, all, k: i, c, prev: all[i - 1] };
+      }
+      if (pick) break;
+    }
+    if (!pick) return skip('no stored QQQ / SPY capture (with an earlier one) on a recorded day before today under ' + root, { tried: tried.slice(0, 6) });
+    const atUs = pick.c * 1000 + 30e6;
+    const extra = await openReplayUI(S, [pick.key], pick.c * 1000 - 1800e6, pick.c * 1000 + 1800e6, atUs), id = extra.idOf[pick.key];
+    try {
+      // Cap = min(replay clock, the future's last recorded trade time at or before it) — never a later capture.
+      const recs = (await readRecords(S.store, { source: S.source, key: pick.key, fromUs: pick.c * 1000 - 1800e6, toUs: atUs, types: TYPES })).records;
+      const lastTrade = tapeFrom(recs, atUs, { source: S.source }).rows.reduce((m, r) => Math.max(m, r.srcT ?? r.t), -Infinity);
+      const capMs = Math.floor(Math.min(atUs, lastTrade) / 1000), wantNow = captureAt(pick.byDate, capMs), wantList = asOfList(pick.byDate, capMs);
+      const gp = await addPanel(page, 'gamma', { link: 'none', marketId: id });
+      const G = panelEl(page, gp), asSel = G.locator('select[title="As-of time (captured chains)"]');
+      const lineOf = async () => (await G.locator('.gamma-info').innerText().catch(() => '')).split('\n').find(l => l.startsWith('AS-OF')) || '';
+      const parse = l => ({ time: /chain (.+?) · spot/.exec(l)?.[1] ?? null, spot: Number(/ · spot ([0-9.]+)/.exec(l)?.[1] ?? NaN), ratio: /×([0-9.]+) to (\S+)/.exec(l)?.slice(1) ?? null });
+      const expectLine = async ms => { const f = await readCapture(root, pick.etf, ms), r = await ratioOf(root, pick.etf, ms, pick.futRoot); return { time: NY_TEXT.format(new Date(ms)), spot: f.spot, ratio: r && r.ratio !== 1 ? [r.ratio.toFixed(4), pick.key.split(':')[1]] : null, underlying: f.underlying }; };
+      const same = (shown, want) => shown.time === want.time && shown.spot === want.spot && JSON.stringify(shown.ratio) === JSON.stringify(want.ratio);
+      const want1 = wantNow == null ? null : await expectLine(wantNow);
+      if (want1 && perturbed(S, 'PL-ASOF')) want1.spot += 1;
+      const line1 = want1 ? await waitFor(async () => { const l = await lineOf(); return l && same(parse(l), want1) ? l : null; }, { timeoutMs: 30_000, what: 'AS-OF line' }).catch(lineOf) : await lineOf();
+      const listShown = (await asSel.locator('option').evaluateAll(os => os.map(o => o.value))).filter(v => v !== 'live').map(Number);
+      // An earlier capture chosen from the list: that capture only.
+      const want2 = await expectLine(pick.prev);
+      let line2 = '';
+      if (listShown.includes(pick.prev)) { await asSel.selectOption(String(pick.prev)); line2 = await waitFor(async () => { const l = await lineOf(); return l && same(parse(l), want2) ? l : null; }, { timeoutMs: 30_000, what: 'AS-OF of the earlier capture' }).catch(lineOf); }
+      // The server's as-of rule on the files: between captures → the earlier one, rows equal; before the first stored capture → none.
+      const file2 = await readCapture(root, pick.etf, pick.prev), r2 = await request(page, 'gex-chain', { id, at: pick.prev + 1 }), r0 = await request(page, 'gex-chain', { id, at: pick.all[0] - 1 });
+      const rowsEqual = Boolean(r2.chain) && r2.chain.capturedAt === pick.prev && r2.chain.spot === file2.spot && JSON.stringify(r2.chain.fields) === JSON.stringify(file2.fields) && JSON.stringify(r2.chain.rows) === JSON.stringify(file2.rows);
+      await closePanel(page, gp);
+      const s1 = parse(line1), s2 = parse(line2);
+      const listOk = JSON.stringify([...listShown].sort((a, b) => b - a)) === JSON.stringify(wantList);
+      const ok = want1 != null && same(s1, want1) && listOk && same(s2, want2) && rowsEqual && r0.chain == null;
+      return pass(ok, { pair: pick.etf + ' / ' + pick.key, replayAt: new Date(atUs / 1000).toISOString(), cap: new Date(capMs).toISOString(), current: { shown: line1, expected: want1 && { capture: new Date(wantNow).toISOString(), ...want1 } },
+        asOfList: { shown: listShown.length, expected: wantList.length, same: listOk, ...(listOk ? {} : { shownTimes: listShown.slice(0, 8), expectedTimes: wantList.slice(0, 8) }) },
+        earlierChosen: { capture: new Date(pick.prev).toISOString(), shown: line2, expected: want2, offered: listShown.includes(pick.prev) }, gexChainBetween: { capturedAt: r2.chain?.capturedAt ?? null, rowsEqualFile: rowsEqual, rows: file2.rows.length }, gexChainBeforeFirst: r0.chain == null ? 'none' : r0.chain.capturedAt,
+        rule: 'DEFINITIONS P4 / docs/OPTIONS.md §9: latest capture at or before the time, never a later one; capture files read by the harness' });
+    } finally { await extra.close(); }
+  });
+}, { order: 80 }));
+
+// ---- P5 (Manual prep and session review): Prep and Review panels from the loaded tape ------------------------------------------
+/** CT trade date of a session that starts at `startUs` (17:00 CT open → the next calendar day). */
+const tradeDateOf = startUs => { const p = zoneParts(startUs + 12 * 3600e6, CT); return ymd(p.y, p.m, p.d); };
+/** The harness's own ETH session levels (docs/SCANNER.md#prep) of rows with startUs ≤ t < endUs, prices in ticks. */
+export function sessionLevels(rows, tickSize, startUs, endUs) {
+  const mine = rows.filter(r => r.t >= startUs && r.t < endUs); if (!mine.length) return null;
+  let high = -Infinity, low = Infinity, volume = 0;
+  for (const r of mine) { const k = toTick(r.price, tickSize); high = Math.max(high, k); low = Math.min(low, k); volume += r.size; }
+  const va = valueArea(volumeProfile(mine, tickSize, { fromUs: startUs, toUs: endUs }), 70, 'low'), late = (mine[0].t - startUs) / 60e6;
+  return { open: toTick(mine[0].price, tickSize), high, low, close: toTick(mine.at(-1).price, tickSize), volume, trades: mine.length, poc: va.poc, vah: va.vah, val: va.val, firstUs: mine[0].t, partialMin: late > 1 ? Math.round(late) : 0 };
+}
+/** First trade time (µs) at each tick in [startUs, endUs); null = not touched. */
+export function firstTouchesOf(rows, tickSize, startUs, endUs, ticks) { const out = new Map(ticks.map(t => [t, null])); for (const r of rows) { if (r.t < startUs || r.t >= endUs) continue; const k = toTick(r.price, tickSize); if (out.has(k) && out.get(k) == null) out.set(k, r.t); } return out; }
+/** Add a panel next to another (both stay visible). */
+const addBeside = (page, kind, state, ref, direction) => page.evaluate(([kind, state, ref, direction]) => window.tradedesk.workspace.add(kind, state, { referencePanel: ref, direction }), [kind, state, ref, direction]);
+const utcClock = us => new Date(Math.floor(us / 1000)).toISOString().slice(11, 19) + ' UTC';
+PLATFORM_STEPS.push(Object.assign(async S => {
+  const { page } = S, ids = ['PL-PREP', 'PL-REVIEW'];
+  if (!wants(S, ids)) return;
+  const root = rootOf(S.primary);
+  if (!EQUITY_ROOTS.has(root)) { for (const id of ids) await check(S, id, S.primary, async () => skip('primary is not a CME equity-index future (the harness re-derives that session calendar only)')); return; }
+  const day = S.a.prepDay || S.day, d = cmeEquityDay(day), next = d.close + 3600e6; // 16:00 CT close; next session opens 17:00 CT
+  const prepAt = d.close - 1800e6, reviewAt = next + 300e6, fromUs = Date.parse(day + 'T00:00:00Z') * 1000, toUs = next + 600e6;
+  const cov = await coverageOf(S.store, S.source, S.primary, prepAt, reviewAt);
+  if (cov.lastUs == null || cov.lastUs < next) { for (const id of ids) await check(S, id, S.primary, async () => skip('the recording of ' + S.primary + ' on ' + day + ' does not reach the 17:00 CT open (needs data through ' + zoneText(reviewAt) + ' CT)', { recordedUntil: cov.lastUs && fmtUtc(cov.lastUs) })); return; }
+  let extra = null, prepPanel = null, saved = null;
+  try {
+    extra = await openReplayUI(S, [S.primary], fromUs, toUs, prepAt);
+    const id = extra.idOf[S.primary];
+    prepPanel = await addBeside(page, 'prep', { link: 'none', marketId: id }, extra.panel, 'below'); // shown beside its Replay panel (a hidden panel releases its market)
+    const st = await waitFor(async () => (await hook(page, 'stores')).find(s => s.id === id && s.ready && s.tickSize), { timeoutMs: 60_000, what: 'prep replay market' }), tick = st.tickSize;
+    const recs = (await readRecords(S.store, { source: S.source, key: S.primary, fromUs, toUs: reviewAt, types: TYPES })).records;
+    const tape = tapeFrom(recs, reviewAt, { source: S.source }).rows, sessStart = d.open, sessEnd = next;
+    const goTo = async us => { await setValue(extra.P.locator('input.replay-seek'), utcInput(us)); await extra.P.locator('button.replay-go').click(); await waitFor(async () => ((await hook(page, 'status'))?.replays || []).find(r => r.group === extra.group)?.clockUs === us, { timeoutMs: 600_000, what: 'prep replay at ' + utcInput(us) }); await waitClock(S, us, [id], 120_000); };
+    const px = t => t == null ? null : +(t * tick).toFixed(10);
+    await check(S, 'PL-PREP', S.primary, async () => {
+      const Pp = panelEl(page, prepPanel);
+      const info1 = await waitFor(async () => { const t = await Pp.locator('.prep-info').innerText(); return /^Prep for /.test(t) ? t : null; }, { timeoutMs: 30_000, what: 'Prep panel' });
+      const row1 = await texts(page, prepPanel, '.prep-levels td');
+      const soFar = sessionLevels(tape.filter(r => r.t <= prepAt), tick, sessStart, sessEnd);
+      const unavailable = /unavailable: no completed session loaded/.test(info1) && row1.length === 1 && /nothing is guessed/.test(row1[0]);
+      // Two key levels typed as the user does, then Save prep → version 1 for this session's trade date.
+      const keys = soFar ? [{ tick: soFar.high, label: 'acceptance high so far' }, { tick: soFar.high + 200, label: 'acceptance far level' }] : [];
+      await Pp.locator('textarea.prep-keys').fill(keys.map(k => px(k.tick).toFixed(Math.max(0, decimalsOf(tick))) + ' ' + k.label).join('\n'));
+      await Pp.locator('select.prep-bias').selectOption('long');
+      const t0 = Date.now(); await Pp.locator('button.prep-save').click();
+      const toast1 = await waitFor(async () => (await toastsSince(page, t0)).find(t => /^Prep saved \(version \d+\)/.test(t)), { timeoutMs: 10_000, what: 'prep saved' }).catch(() => null);
+      saved = { keys, date: tradeDateOf(sessStart) };
+      const versions = await Pp.locator('.prep-versions').innerText();
+      // Next session open + 5 min: the completed session's levels.
+      await goTo(reviewAt);
+      const want = sessionLevels(tape, tick, sessStart, sessEnd), wantCov = want.partialMin ? 'partial (data starts ' + want.partialMin + ' min after the session open)' : 'from the open';
+      if (perturbed(S, 'PL-PREP')) want.volume += 1;
+      const wantRow = [px(want.open), px(want.high), px(want.low), px(want.close), px(want.poc), px(want.vah), px(want.val), want.volume, want.trades];
+      const got = await waitFor(async () => { const r = await texts(page, prepPanel, '.prep-levels td'); return r.length === 9 ? r : null; }, { timeoutMs: 30_000, what: 'prior-session row' }).catch(() => texts(page, prepPanel, '.prep-levels td'));
+      const info2 = await Pp.locator('.prep-info').innerText();
+      const gotRow = got.map(num), rowOk = got.length === 9 && wantRow.every((v, i) => Math.abs(gotRow[i] - v) < 1e-9);
+      const infoWant = 'prior session ' + tradeDateOf(sessStart) + ' (ETH, ' + wantCov + ')', infoOk = info2.includes(infoWant) && info2.includes('session ' + tradeDateOf(next));
+      const ok = unavailable && Boolean(toast1) && /version 1\)/.test(toast1 || '') && rowOk && infoOk;
+      return pass(ok, { beforeClose: { at: zoneText(prepAt) + ' CT', info: info1, unavailable }, saved: { toast: toast1, versions, keyLevels: keys.map(k => px(k.tick) + ' ' + k.label) },
+        afterOpen: { at: zoneText(reviewAt) + ' CT', info: info2, infoExpected: infoWant, shown: got, expected: wantRow, same: rowOk }, rule: 'docs/SCANNER.md#prep: completed session only, ETH, 70 % pairs value area (lower-price POC tie), coverage stated (DEFINITIONS P5)' });
+    });
+    await check(S, 'PL-REVIEW', S.primary, async () => {
+      if (!saved) return skip('PL-PREP did not run (its saved prep is the review\'s input)');
+      const rv = await addBeside(page, 'review', { link: 'none', marketId: id }, prepPanel, 'right'), R = panelEl(page, rv);
+      const info = await waitFor(async () => { const t = await R.locator('.review-info').innerText(); return /^Review /.test(t) && /journal trade|Journal/.test(t) ? t : null; }, { timeoutMs: 30_000, what: 'Review panel' });
+      const want = sessionLevels(tape, tick, sessStart, sessEnd), touches = firstTouchesOf(tape, tick, sessStart, sessEnd, saved.keys.map(k => k.tick));
+      if (perturbed(S, 'PL-REVIEW')) want.close += 1;
+      const plan = await R.locator('.review-plan').innerText();
+      const rows = (await tablesOf(page, rv, 'table.review-levels'))[0]?.rows || [];
+      const levelRows = saved.keys.map(k => { const shown = rows.find(r => r[0] === k.label) || null, t = touches.get(k.tick); const wantText = t == null ? 'not touched' : 'first at ' + utcClock(t); return { label: k.label, price: px(k.tick), shown, expected: wantText, ok: Boolean(shown) && Math.abs(num(shown[1]) - px(k.tick)) < 1e-9 && shown[2] === 'plan' && shown[3] === wantText }; });
+      const ohlc = /· O (\S+) H (\S+) L (\S+) C (\S+) · volume (\d+)/.exec(info), wantO = [px(want.open), px(want.high), px(want.low), px(want.close), want.volume];
+      const ohlcOk = Boolean(ohlc) && ohlc.slice(1).map(num).every((v, i) => Math.abs(v - wantO[i]) < 1e-9);
+      const ok = info.includes('session ' + saved.date) && ohlcOk && /Prep v1 .*written after the open/.test(plan) && /bias long/.test(plan) && levelRows.every(x => x.ok);
+      await closePanel(page, rv);
+      return pass(ok, { info, expected: { session: saved.date, ohlcVolume: wantO }, plan, keyLevels: levelRows, note: 'Kevin\'s journal is only read (journal-get); the prep lives in the harness\'s own browser profile' });
+    });
+  } finally {
+    if (prepPanel) await closePanel(page, prepPanel);
+    if (extra) await extra.close();
+  }
+}, { order: 82 }));
+
+// ---- P3 (F19.01): desk restart between Save and Open workspace (opt-in --with-restart) --------------------------------------------
+const deskUp = async url => { try { const r = await fetch(url.replace(/\/$/, '') + '/api/health', { signal: AbortSignal.timeout(3000) }); return r.ok && Boolean((await r.json()).desk); } catch { return false; } };
+/** Run a shell command (the PM's own CLI): resolves with { code, out } (never throws). */
+async function shell(cmd, { detached = false } = {}) {
+  const { spawn } = await import('node:child_process');
+  return new Promise(res => {
+    const c = spawn(cmd, { shell: true, cwd: repo, detached, stdio: detached ? 'ignore' : ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    if (detached) { c.unref(); res({ code: null, out: 'started detached' }); return; }
+    let out = ''; c.stdout.on('data', b => { out += b; }); c.stderr.on('data', b => { out += b; });
+    c.on('error', e => res({ code: -1, out: String(e.message) })); c.on('close', code => res({ code, out: out.slice(-2000) }));
+  });
+}
+PLATFORM_STEPS.push(Object.assign(async S => {
+  const { page, context } = S;
+  await check(S, 'PL-RESTART', null, async () => {
+    if (!S.a.withRestart) return skip('opt-in: run with --with-restart (the PM, on the desk: the desk is stopped with TradeDesk.cmd stop between Save and Open workspace)');
+    const stopCmd = S.a.stopCommand || (process.platform === 'win32' ? '"' + join(repo, 'TradeDesk.cmd') + '" stop' : null);
+    if (!stopCmd) return skip('no stop command on this platform: pass --stop-command');
+    const waitS = Number(S.a.restartWait || 600);
+    // The arrangement: chart (primary), DOM popped out, tape; Save workspace as…
+    await showPanel(page, S.mainRef);
+    const chart = await addPanel(page, 'chart', { link: 'none', marketId: S.pid, config: { spec: { kind: 'time', seconds: 300 } } }), dom = await addPanel(page, 'dom', { link: 'none', marketId: S.pid }), tape = await addPanel(page, 'tape', { link: 'none', marketId: S.pid });
+    await drawn(page, chart, S.pid, 120_000).catch(() => null);
+    await showPanel(page, dom); const n0 = popups(S).length;
+    await menuBar(page, 'Window', 'Pop out active panel');
+    await waitFor(async () => popups(S).length > n0, { timeoutMs: 20_000, what: 'pop-out window' });
+    const popBefore = (await popoutOf(S, dom)).size;
+    const name = WS_NAME(); S.made.workspaces.push(name);
+    const off = answerPrompts(page, [name]); const t0 = Date.now();
+    await menuBar(page, 'Window', 'Save workspace as…');
+    await waitFor(async () => (await toastsSince(page, t0)).some(t => t === 'Workspace saved: ' + name), { timeoutMs: 15_000, what: 'workspace saved' }); off();
+    const saved = await serialized(page), keyOf = new Map(S.keys.map(k => [S.idOf[k], k]));
+    const before = await replayStatus(S), clockBefore = before.clockUs;
+    const panelKeys = st => Object.fromEntries(Object.entries(st.states).map(([pid, x]) => [pid, x?.marketId ? (keyOf.get(x.marketId) ?? x.marketId) : null]));
+    const savedKeys = panelKeys(saved);
+    // Stop the desk (its own launcher), wait until it is gone, then until it answers again (the PM starts it, or --start-command).
+    for (const p of popups(S)) await p.close().catch(() => {});
+    const stop = await shell(stopCmd);
+    const down = await waitFor(async () => !(await deskUp(S.url)), { timeoutMs: 120_000, everyMs: 1000, what: 'desk stopped' }).then(() => true, () => false);
+    if (!down) return pass(false, { stop, note: 'the desk still answered 120 s after the stop command' });
+    let start = null;
+    if (S.a.startCommand) start = await shell(S.a.startCommand, { detached: true });
+    else console.log('[platform] PL-RESTART: the desk is stopped — start it now with TradeDesk.cmd (the harness waits up to ' + waitS + ' s)');
+    const up = await waitFor(() => deskUp(S.url), { timeoutMs: waitS * 1000, everyMs: 2000, what: 'desk started again' }).then(() => true, () => false);
+    if (!up) return pass(false, { stop, start, note: 'the desk did not answer within ' + waitS + ' s' });
+    await page.goto(S.url.replace(/\/$/, '') + '/?acceptance=1', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => Boolean(window.__tdAcceptance?.ready?.()), null, { timeout: 120_000 }); await watchToasts(page); await sleep(1500);
+    for (const p of popups(S)) await p.close().catch(() => {}); // the harness layout's own pop-out reopened by the reload
+    // Reopen the replay the desk saved at its stop (Replay panel → Reopen), then Window → Open workspace… <name>.
+    const rp = await newPanel(page, 'Replay'), RP = panelEl(page, rp);
+    const reopenBtn = RP.locator('.replay-saved-row[data-group="' + S.group + '"] button.replay-reopen');
+    await reopenBtn.waitFor({ timeout: 60_000 });
+    const groupsBefore = new Set(((await hook(page, 'status'))?.replays || []).map(r => r.group));
+    await reopenBtn.click();
+    const re = await waitFor(async () => ((await hook(page, 'status'))?.replays || []).find(r => !groupsBefore.has(r.group) && r.source === S.source), { timeoutMs: 600_000, what: 'replay reopened' });
+    // The reopened replay replaces the old group: the harness follows it (later checks and the restore close it).
+    const oldGroup = S.group; S.group = re.group; S.changes.openedReplay(re.group); S.made.replays.push(re.group);
+    S.idOf = Object.fromEntries(re.keys.map((k, i) => [k, re.ids[i]])); S.ids = S.keys.map(k => S.idOf[k]); S.pid = S.idOf[S.primary];
+    for (const [k, nid] of Object.entries(S.idOf)) keyOf.set(nid, k);
+    await closePanel(page, rp);
+    const pagesBefore = popups(S).length;
+    await menuBar(page, 'Window', 'Open workspace…');
+    await modal(page).locator('button.ws-item', { hasText: exact(name) }).click();
+    await sleep(3000);
+    const loaded = await serialized(page), loadedKeys = panelKeys(loaded);
+    const popAfter = popups(S).length > pagesBefore ? (await popoutOf(S, dom).catch(() => ({ size: null }))).size : null;
+    await showPanel(page, chart); const chartDrawn = await drawn(page, chart, S.pid, 120_000).then(() => true, () => false);
+    const clockAfter = (await replayStatus(S))?.clockUs ?? null;
+    const sameIds = JSON.stringify(Object.keys(saved.states).sort()) === JSON.stringify(Object.keys(loaded.states).sort()) && Object.keys(saved.states).every(pid => loaded.kinds[pid] === saved.kinds[pid]);
+    const sameKeys = Object.keys(savedKeys).every(pid => loadedKeys[pid] === savedKeys[pid]);
+    const ok = sameIds && sameKeys && within2(popAfter, popBefore) && chartDrawn && clockAfter === clockBefore && !perturbed(S, 'PL-RESTART');
+    for (const p of popups(S)) await p.close().catch(() => {});
+    await sleep(800); for (const pid of [chart, dom, tape]) await closePanel(page, pid);
+    S.exp.forget(S.primary);
+    return pass(ok, { name, stop: { command: stopCmd, code: stop.code }, start: start ? { command: S.a.startCommand } : 'started by the PM', replay: { savedGroup: oldGroup, reopenedGroup: re.group, clockBefore: new Date(clockBefore / 1000).toISOString(), clockAfter: clockAfter && new Date(clockAfter / 1000).toISOString() },
+      panels: { saved: Object.keys(saved.states).length, sameIdsKinds: sameIds, sameInstruments: sameKeys, ...(sameKeys ? {} : { savedKeys, loadedKeys }) }, popout: { before: popBefore, after: popAfter }, chartDrawn, rule: 'DEFINITIONS P3' });
+  });
+}, { order: 99 }));
