@@ -1378,6 +1378,73 @@ PLATFORM_STEPS.push(Object.assign(async S => {
   await closePanel(page, id);
 }, { order: 40 }));
 
+// ---- F15.03 / E12 / Dynamic POC (feat/rules-inputs-final, DEFINITIONS B1, B2, B4): the editor offers the new inputs; a rule on the
+// Dynamic POC is run and its hits equal the harness's own developing POC on the recording's 5-minute bars --------------------------
+/**
+ * Harness-side Dynamic POC rule "close > developing POC" (DEFINITIONS B4, re-derived here from the recorded prints, never with
+ * desk code): per session (17:00 CT open), the volume per price of every complete bar through bar i (all sides); POC = the price
+ * with the most volume, ties → the lower price. A hit at bar i when its close (ticks) is above it; exit after `horizon` bars.
+ */
+export function dpocExpect(rows, tick, { horizon = 3, sessionOf = us => sessionStartUs(us) } = {}) {
+  const bars = timeBars(rows, 300, { tickSize: tick }), complete = bars.slice(0, Math.max(0, bars.length - 1)), n = complete.length;
+  const c = complete.map(b => toTick(b.close, tick)), poc = [];
+  let key = null, vol = new Map();
+  for (const b of complete) {
+    const k = sessionOf(b.start); if (k !== key) { key = k; vol = new Map(); }
+    for (const [t, cell] of b.cells) vol.set(t, (vol.get(t) || 0) + cell[0] + cell[1] + cell[2]);
+    let best = null, bv = -1; for (const [t, v] of vol) if (v > bv || (v === bv && t < best)) { best = t; bv = v; }
+    poc.push(bv > 0 ? best : null);
+  }
+  const hits = []; let exitPending = 0;
+  for (let i = 0; i < n; i++) {
+    if (poc[i] == null || !(c[i] > poc[i])) continue;
+    const j = i + horizon; if (j >= n) { exitPending++; continue; }
+    hits.push({ time: new Date(complete[i].start / 1000).toISOString(), ticks: c[j] - c[i] });
+  }
+  return { completeBars: n, exitPending, hits, poc };
+}
+const INPUT_IDS = ['PL-PATTERN-INPUTS'];
+PLATFORM_STEPS.push(Object.assign(async S => {
+  const { page } = S; if (!wants(S, INPUT_IDS)) return;
+  const st = (await hook(page, 'stores')).find(s => s.id === S.pid), tick = st.tickSize;
+  const rows = (await S.exp.tape(S.primary, S.atUs)).rows;
+  if (timeBars(rows, 300, { tickSize: tick }).length < 10) { await check(S, 'PL-PATTERN-INPUTS', S.primary, async () => skip('fewer than 10 five-minute bars before the target')); return; }
+  const want = dpocExpect(rows, tick, { horizon: 3 });
+  await showPanel(page, S.mainRef);
+  const id = await addPanel(page, 'backtest', { link: 'none', marketId: S.pid }), P = panelEl(page, id);
+  await showPanel(page, id); await sleep(800);
+  const setNum = async (loc, v) => { await loc.fill(String(v)); await loc.dispatchEvent('change'); await sleep(150); };
+  await check(S, 'PL-PATTERN-INPUTS', S.primary, async () => {
+    const top = P.locator('.pe-group.pe-depth-0').first(), row1 = () => top.locator(':scope > .pe-children > .pe-row.pe-cmp').first();
+    const studySel = () => row1().locator('.pe-operand').nth(1).locator('select.pe-study');
+    const offered = await studySel().locator('option').evaluateAll(os => os.map(o => o.value));
+    // Register studies (DEFINITIONS B2) and Dynamic POC (B4) are rule studies; Deep Delta offers the Order unit (B1).
+    const needStudies = ['tddeltapct', 'tdimportant', 'tdprofvals', 'dpoc'], missing = needStudies.filter(x => !offered.includes(x));
+    await studySel().selectOption('dpoc'); await sleep(200);
+    const outSel = row1().locator('.pe-operand').nth(1).locator('select.pe-output');
+    if (await outSel.count()) await outSel.selectOption('poc');
+    // Deep Delta's units, from a Deep Delta operand added to a scratch comparison and removed again is not needed: the option list is read from a fresh editor part.
+    await top.locator(':scope > .pe-group-head button.pe-add', { hasText: exact('+ Comparison') }).click(); await sleep(200);
+    const row2 = () => top.locator(':scope > .pe-children > .pe-row.pe-cmp').nth(1);
+    await row2().locator('.pe-operand').first().locator('select.pe-kind').first().selectOption('dd'); await sleep(200);
+    const ddUnits = await row2().locator('select.pe-dd-input').locator('option').evaluateAll(os => os.map(o => o.value));
+    await row2().locator('button.pe-remove').first().click().catch(() => {}); await sleep(200);
+    const rowsLeft = await top.locator(':scope > .pe-children > .pe-row.pe-cmp').count();
+    await P.locator('input.pb-spec').fill('5m'); await P.locator('select.pb-dir').selectOption('1'); await setNum(P.locator('input.pb-horizon'), 3); await setNum(P.locator('input.pb-gap'), 1);
+    await P.locator('select.pb-trigger').selectOption('every'); await setNum(P.locator('input.pb-days'), 0); await setValue(P.locator('input.pb-split'), '');
+    const problems = await P.locator('.pe-problem').allInnerTexts();
+    await P.locator('button.pb-run').click();
+    await waitFor(async () => (await P.locator('.pb-reads').count()) > 0, { timeoutMs: 120_000, what: 'run finished' });
+    const report = JSON.parse((await download(page, () => P.locator('button.pb-export-json').click())).text);
+    const shown = report.hits.map(h => ({ time: h.time, ticks: h.ticks })), wanted = want.hits.map(h => ({ time: h.time, ticks: h.ticks + (perturbed(S, 'PL-PATTERN-INPUTS') ? 1 : 0) }));
+    const sameHits = JSON.stringify(shown) === JSON.stringify(wanted);
+    const ok = !missing.length && ddUnits.includes('order') && rowsLeft === 1 && !problems.length && sameHits && report.coverage?.completeBars === want.completeBars && report.coverage?.exitPending === want.exitPending;
+    return pass(ok, { missingStudies: missing, ddUnits, rowsLeft, problems, shown: { hits: shown.length, first: shown.slice(0, 5), completeBars: report.coverage?.completeBars, exitPending: report.coverage?.exitPending },
+      expected: { hits: wanted.length, first: wanted.slice(0, 5), completeBars: want.completeBars, exitPending: want.exitPending }, rule: 'close > Dynamic POC (developing, trading session; harness re-derivation from the recorded prints, DEFINITIONS B4)' });
+  });
+  await closePanel(page, id);
+}, { order: 41 }));
+
 // ---- F19.04: preset slots P1–P7 (built-in option presets) toggle on and off; a template slot in toggle mode restores ----------------
 const PRESET_PARTS = { P3: c => c.panes?.some(p => p.study === 'opt:summary'), P5: c => c.panes?.some(p => p.study === 'opt:oi'), P6: c => c.profiles?.some(p => p.column === 'gex'), P7: c => c.panes?.some(p => p.study === 'opt:gex') }; // docs/OPTIONS.md §presets
 PLATFORM_STEPS.push(async S => {

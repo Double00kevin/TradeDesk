@@ -40,6 +40,7 @@ import type { Bar } from './bars';
 import type { Tape } from '../core/tape.mjs';
 import { FLAG } from '../core/tape.mjs';
 import { finishProfile, type Profile } from './studies';
+import { levelContributions } from '../core/dpoc.mjs';
 
 export const LEVELS_VERSION = 1;
 export type LevelNote = { level: 'info' | 'warn'; text: string };
@@ -71,25 +72,8 @@ export type LevelsInput = {
 /** Per bar: which sessions it gives volume to, and how (whole bar, trade by trade, or left out). Internal. */
 /** Each bar's volume per reset segment (trade-time split at boundaries; profiles.ts developingKeys reuses it). */
 export function contributions(bars: Bar[], o: LevelsInput) {
-  const out: { i: number; key: number; rows: Map<number, [number, number, number]>; noPrice: boolean; unlocated: number; unsplit: boolean }[] = [];
-  bars.forEach((bar, i) => {
-    const ka = o.segmentOf(bar.start), kb = o.segmentOf(lastObs(bar));
-    const located = () => { let v = 0; for (const r of bar.fp.values()) v += r[0] + r[1] + r[2]; return v; };
-    if (ka === kb) {
-      const loc = located(), noPrice = bar.history ? bar.fpMissing || bar.volume > loc : bar.trades > 0 && !bar.fp.size;
-      out.push({ i, key: kb, rows: bar.fp, noPrice, unlocated: noPrice ? Math.max(0, bar.volume - loc) : 0, unsplit: false });
-    } else if (!bar.history && bar.first >= 0 && o.tape) {
-      const t = o.tape, per = new Map<number, Map<number, [number, number, number]>>();
-      for (let j = bar.first; j <= bar.last && j < t.length; j++) {
-        if (t.flags[j] & FLAG.CANCELLED) continue;
-        const k = o.segmentOf(t.time[j]); let m = per.get(k); if (!m) per.set(k, m = new Map());
-        let r = m.get(t.tick[j]); if (!r) m.set(t.tick[j], r = [0, 0, 0]);
-        const side = t.side[j]; r[side > 0 ? 1 : side < 0 ? 0 : 2] += t.size[j];
-      }
-      for (const [k, rows] of [...per].sort((x, y) => x[0] - y[0])) out.push({ i, key: k, rows, noPrice: false, unlocated: 0, unsplit: false });
-    } else out.push({ i, key: kb, rows: new Map(), noPrice: false, unlocated: 0, unsplit: true }); // cannot be split: left out (reported in the session it ends in)
-  });
-  return out;
+  // One rule, shared with the Dynamic POC rule output (core/dpoc.mjs levelContributions; DEFINITIONS B4).
+  return levelContributions(bars, o) as { i: number; key: number; rows: Map<number, [number, number, number]>; noPrice: boolean; unlocated: number; unsplit: boolean }[];
 }
 
 /** Resumable state for sessionLevels: a session whose exact inputs are unchanged is not recomputed (chart redraws). */

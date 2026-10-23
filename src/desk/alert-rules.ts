@@ -3,7 +3,7 @@
 import type { Drawing, StudyConfig } from './chart/types';
 import { shapeKind, DRAWING_CONDITIONS } from '../core/conditions.mjs';
 import { STUDYLIB, studyDef } from '../core/studylib.mjs';
-import { libIdOfType, studyTitle, OPTION_PANES } from './chart/study-defs';
+import { libIdOfType, studyTitle, OPTION_PANES, mboSourcePart } from './chart/study-defs';
 import { provisionalOf } from '../core/rule-inputs.mjs';
 import { OWN_FLOW_STUDIES, isPriceUnit } from '../core/studylib.mjs';
 import { unitOf } from '../core/pattern.mjs';
@@ -45,7 +45,7 @@ export function drawingAlertUpdates(rules: RuleLike[], market: string, drawings:
  * (an error): studies outside the library, and studies whose input is another chart study (the server evaluates bar
  * values only). VWAP configurations use their first envelope.
  */
-export function studyAlertStudy(st: StudyConfig): { study: string; p: Record<string, any>; outputs: [string, string][]; title: string } | { error: string } {
+export function studyAlertStudy(st: StudyConfig): { study: string; p: Record<string, any>; outputs: [string, string][]; title: string; input?: any } | { error: string } {
   const title = studyTitle(st);
   if (st.type === 'vwapx') {
     const s = st.settings;
@@ -57,7 +57,10 @@ export function studyAlertStudy(st: StudyConfig): { study: string; p: Record<str
   for (const k of Object.keys(def.params)) if (st.settings[k] !== undefined) p[k] = st.settings[k];
   if (def.input === 'series') {
     const src = String(st.settings.src || def.defaultSrc || 'close');
-    if (src.startsWith('mbo:')) return { error: title + ' reads an MBO-derived input: a chart study alert can only use a bar value as the input (Pattern Builder rules take MBO inputs)' };
+    if (src.startsWith('mbo:')) { // an MBO-derived input series (DEFINITIONS B3): the server reads the same Pattern Builder MBO part
+      const part = mboSourcePart(src); if (!part) return { error: title + ' reads an unknown MBO-derived input ' + src };
+      return { study: id, p, outputs: def.outputs, title, input: { mbo: part } };
+    }
     if (!ALERT_SOURCES.includes(src)) return { error: title + ' reads another chart study: an alert can only use a bar value as the input' };
     if (src !== (def.defaultSrc || 'close')) p.src = src;
   }
@@ -100,8 +103,13 @@ function inputOf(st: StudyConfig, studies: StudyConfig[], depth: number): { stud
  * Balance study ('ib:levels': high, low, range, mid, extensions), and the 11a flow studies — their "newest only" outputs
  * left out with the reason, and the study refused with the chart's reason when this market lacks its data (`store`).
  */
-export function chartStudyAlert(st: StudyConfig, studies: StudyConfig[] = [], store: any = null, depth = 1): AlertStudy | { error: string } {
+export function chartStudyAlert(st: StudyConfig, studies: StudyConfig[] = [], store: any = null, depth = 1, sessionMode = 'eth'): AlertStudy | { error: string } {
   const title = studyTitle(st);
+  if (st.type === 'dpoc') { // Dynamic POC (DEFINITIONS B4): the rule output resets at the trading session
+    if (sessionMode && sessionMode !== 'eth') return { error: title + ': the alert\'s Dynamic POC resets at the trading session; this chart resets at ' + (sessionMode === 'rth' ? 'the RTH split' : 'a custom window') + ', so its values would differ (use a chart with the ETH session reset)' };
+    const va = Math.min(95, Math.max(50, Math.round(Number(st.settings?.vaPercent) || 70)));
+    return { study: 'dpoc', p: va !== 70 ? { va } : {}, outputs: [['poc', 'Dynamic POC'], ['vah', 'Value-area high'], ['val', 'Value-area low']], title };
+  }
   if (st.type === 'ib') {
     const { settings } = readIbSettings(st.settings), mult = settings.extensions ? parseIbMultiples(settings.multiples).multiples[0] ?? 1 : 1;
     return { study: 'ib:levels', p: { session: settings.session, minutes: settings.minutes, ...(mult !== 1 ? { multiple: mult } : {}) }, outputs: Object.entries(IB_OUTPUTS).map(([k, v]) => [k, (v as any)[0]] as [string, string]), title };
@@ -124,6 +132,6 @@ export function chartStudyAlert(st: StudyConfig, studies: StudyConfig[] = [], st
 export function alertValueIsPrice(a: { study: string; p: Record<string, any>; input?: any }, out: string): boolean {
   if (a.study.startsWith('opt:')) return false;
   if (a.study === 'ib:levels') return true;
-  const node = (x: any): any => ({ k: 'study', s: x.study, p: x.p || {}, out: x.out, ...(x.input ? { in: node(x.input) } : {}) });
+  const node = (x: any): any => x.mbo ? { k: 'mbo', f: x.mbo.f, p: x.mbo.p || {} } : ({ k: 'study', s: x.study, p: x.p || {}, out: x.out, ...(x.input ? { in: node(x.input) } : {}) });
   return isPriceUnit(unitOf({ ...node({ ...a, out }) }));
 }

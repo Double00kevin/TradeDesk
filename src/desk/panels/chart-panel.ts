@@ -1052,7 +1052,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   }
   async function studyAlertDialog() {
     if (!marketId) return;
-    const cands = chart.config.studies.filter(st => st.enabled).map(st => ({ id: st.id, a: chartStudyAlert(st, chart.config.studies, watch?.store) })); // residuals batch: IB, study of a study, flow studies (accept or refuse with the reason)
+    const cands = chart.config.studies.filter(st => st.enabled).map(st => ({ id: st.id, a: chartStudyAlert(st, chart.config.studies, watch?.store, 1, chart.config.sessionMode || 'eth') })); // residuals batch: IB, study of a study, flow studies (accept or refuse with the reason)
     // Option lower panes (step 7b): value comparisons on the pane's series (live markets; replays from the replay day's captures, residuals-final).
     for (const pane of chart.config.panes) { const a = optionPaneAlertStudy(pane.study); if (a) cands.push({ id: pane.study, a }); }
     const ok = cands.filter(x => !('error' in x.a)) as { id: string; a: { study: string; p: Record<string, any>; outputs: [string, string][]; title: string } }[];

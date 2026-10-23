@@ -218,6 +218,7 @@ export function createBacktestPanel(ctx: DeskContext, state: any, doc: Document,
       // Step 7b inputs (docs/PATTERN.md): captured by captureRun only when the rule reads them.
       mbo: !a.mbo, mboReason: a.mbo ?? undefined, heat: a.heat ? null : { columns: s.coarse, base: s.coarseBase }, heatReason: a.heat ?? undefined,
       optionSeries: a.options ? null : g?.series ?? null, optionReason: a.options ?? undefined, root: s.inst.root || null,
+      orders: s.orders ?? null, // Deep Delta "Order" (DEFINITIONS B1): the store's per-order feed, copied by captureRun
       mboByTime: true, market: s }; // the 11a flow studies' market: captureRun freezes the parts a rule reads (DEFINITIONS R1)
   }
   const resolveSaved = (id: string) => { const e = saved().find(x => x.id === id); return e ? { id: e.id, name: e.name, revision: e.revision, ...e.rule } : null; };

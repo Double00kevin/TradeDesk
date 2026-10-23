@@ -124,7 +124,7 @@ Still open in the register rows: vendor-specific variants not published. (The In
 <a id="dynamic-poc"></a>
 ### Dynamic POC (flow register; chart study `dpoc`)
 
-The developing point of control of the chart's reset session (*Session reset*: ETH, RTH split or custom window) from its first trade through each bar, and optionally the developing value-area high / low (50–95 %, default 70 %). It is the profile-levels calculation (`levels.ts` `sessionLevels`, POC / value area by `finishProfile`; trades split at session edges by their own times), not a second formula, so it always equals the P-LVL developing POC. Drawn as steps broken at each new session; several instances may differ in value area and style. Chart only: not a rule or alert input (the calculation lives in the browser).
+The developing point of control of the chart's reset session (*Session reset*: ETH, RTH split or custom window) from its first trade through each bar, and optionally the developing value-area high / low (50–95 %, default 70 %). It is the profile-levels calculation (`levels.ts` `sessionLevels`, POC / value area by `finishProfile`; trades split at session edges by their own times), not a second formula, so it always equals the P-LVL developing POC. Drawn as steps broken at each new session; several instances may differ in value area and style. Also a rule and alert output (`dpoc`: poc, vah, val; `src/core/dpoc.mjs`, the same contributions and `finishProfile`): there it resets at the trading session, so an alert is made only from a chart with the ETH reset (DEFINITIONS [B4](DEFINITIONS.md#rule-dpoc)).
 
 <a id="vwap"></a>
 ## VWAP configurations (F08.04; `src/core/vwap.mjs`, `VWAP_VERSION` 2)

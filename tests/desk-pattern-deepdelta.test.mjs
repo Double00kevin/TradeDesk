@@ -175,7 +175,7 @@ test('GPT review regressions: unsupported Deep Delta mode/output names — inher
   const cases = [[{}, 'constructor', '$.expr.a.out output must be one of delta, buy, sell, unknown, max, min'], [{}, '__proto__', '$.expr.a.out output must be one of delta, buy, sell, unknown, max, min'],
     [{}, 'toString', '$.expr.a.out output must be one of delta, buy, sell, unknown, max, min'], [{}, 'hasOwnProperty', '$.expr.a.out output must be one of delta, buy, sell, unknown, max, min'],
     [{ mode: '__proto__' }, 'delta', '$.expr.a.p.mode mode must be classic or ranges'], [{ mode: 'constructor' }, 'delta', '$.expr.a.p.mode mode must be classic or ranges'],
-    [{ input: 'constructor' }, 'delta', '$.expr.a.p.input execution unit must be one of volume, aggregate, trades'], [{}, 7, '$.expr.a.out output must be one of delta, buy, sell, unknown, max, min']];
+    [{ input: 'constructor' }, 'delta', '$.expr.a.p.input execution unit must be one of volume, aggregate, trades, order'], [{}, 7, '$.expr.a.out output must be one of delta, buy, sell, unknown, max, min']];
   for (const [p, out, message] of cases) {
     const v = validateRule(bad(p, out));
     assert.deepEqual(v.errors.map(e => e.path + ' ' + e.message), [message], JSON.stringify([p, out]));
@@ -269,7 +269,7 @@ test('no future data: a bar\'s value uses its own rows only — prefixes give th
   }
 });
 
-test('units, wording, comparison targets and validation (the "Order" unit is blocked; off ranges and bad bounds refused with paths)', () => {
+test('units, wording, comparison targets and validation (the "Order" unit accepted since feat/rules-inputs-final; off ranges and bad bounds refused with paths)', () => {
   assert.deepEqual([unitOf(dd(3)), unitOf(dd(3, 'delta', { input: 'aggregate' })), unitOf(dd(3, 'unknown', { input: 'trades' })), unitOf(classic('trades', 'max'))], ['volume', 'volume', 'count', 'count']);
   // A study of Deep Delta keeps its unit (an SMA of counts is a count); a price-input study refuses it.
   assert.equal(unitOf({ k: 'study', s: 'sma', p: { length: 3, src: 'close' }, off: 0 }), 'level');
@@ -284,7 +284,7 @@ test('units, wording, comparison targets and validation (the "Order" unit is blo
   assert.equal(rule.expr.a.p.ranges[2].min, 20, 'withParam leaves the rule unchanged');
   const v = validateRule(rule); assert.deepEqual([v.ok, [...v.needs], v.warmup], [true, ['tape'], 0]);
   const errs = node => validateRule(R({ k: 'cmp', op: '>', a: node, b: num(0) })).errors.map(e => e.path + ' ' + e.message);
-  assert.deepEqual(errs(dd(3, 'delta', { input: 'order' })), ['$.expr.a.p.input the "Order" execution unit has no specification and is not available (blocked)']);
+  assert.deepEqual(errs(dd(3, 'delta', { input: 'order' })), [], 'Order: DEFINITIONS B1 (feat/rules-inputs-final)');
   assert.deepEqual(errs(dd(4)), ['$.expr.a.range size range 4 is off: turn it on or choose another']);
   assert.deepEqual(errs(dd(undefined)), ['$.expr.a.range choose a size range 1–4']);
   assert.deepEqual(errs(dd(3, 'total')), ['$.expr.a.out output must be one of delta, buy, sell, unknown, max, min']);
@@ -315,7 +315,7 @@ test('saved rules: Deep Delta settings round-trip through the saved-rule file ex
     const r2 = await again.save({ id: saved.id, name: 'Large buyers above VWAP', rule: edited }, 2000);
     assert.deepEqual([r2.revision, r2.history[0].expr.args[0].a.p.ranges[1].min, r2.rule.expr.args[0].a.p.ranges[1].min], [2, 20, 25]);
     const before = await readFile(join(runtime, 'desk', 'patterns.json'), 'utf8');
-    await assert.rejects(again.save({ name: 'Order unit', rule: R({ k: 'cmp', op: '>', a: dd(3, 'delta', { input: 'order' }), b: num(1) }) }), /Rule not saved: \$\.expr\.a\.p\.input the "Order" execution unit has no specification/);
+    await assert.rejects(again.save({ name: 'Unknown unit', rule: R({ k: 'cmp', op: '>', a: dd(3, 'delta', { input: 'orders' }), b: num(1) }) }), /Rule not saved: \$\.expr\.a\.p\.input execution unit must be one of/);
     await assert.rejects(again.save({ name: 'Off range', rule: R({ k: 'cmp', op: '>', a: dd(4), b: num(1) }) }), /size range 4 is off/);
     assert.equal(await readFile(join(runtime, 'desk', 'patterns.json'), 'utf8'), before);
   } finally { await rm(runtime, { recursive: true, force: true }); }

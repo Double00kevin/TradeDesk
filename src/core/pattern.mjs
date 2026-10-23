@@ -51,12 +51,12 @@
 
 import { sma, ema, vwap, cvd, unfinished, highest, lowest, poc } from './indicators.mjs';
 import { imbalances } from './orderflow.mjs';
-import { STUDYLIB, OWN_STUDIES, OWN_FLOW_STUDIES, studyDef, checkStudyParams, studyParams, computeStudy, outputUnit, needsPriceInput, VARIANT_PARAMS } from './studylib.mjs';
+import { STUDYLIB, OWN_STUDIES, OWN_FLOW_STUDIES, REGISTER_STUDIES, RULE_STUDIES, RUNTIME_STUDIES, studyDef, checkStudyParams, studyParams, computeStudy, outputUnit, needsPriceInput, VARIANT_PARAMS } from './studylib.mjs';
 import { provisionalOf, FP_OUTPUTS, FP_PARAMS, checkFpParams, fpValue, fpSettings, STAT_OUTPUTS, statSeries, MBO_OUTPUTS, MBO_KINDS, MBO_BASES, MBO_REASON, mboNeedsBook, mboSeries,
   LIQ_OUTPUTS, LIQ_REASON, LiqSteps, liqSeries, OPT_OUTPUTS, OPT_NONE_REASON, optSeries, WHEN_KINDS, TIME_OUTPUTS, CAL_REASON, checkWhen, SessionClock, whenAt, timeAt, mboCoverage } from './rule-inputs.mjs';
 import { flowSeries, flowRefusal, flowBasis, flowBasisNote, REGIME_OUTPUTS, RegimeReplay, regimeValue } from './flow-inputs.mjs';
 import { IB_OUTPUTS, IB_DEFAULTS, checkIbParams, ibStates, ibValue } from './ib-rule.mjs';
-import { deepDelta, DEEPDELTA_INPUTS, DEEPDELTA_VERSION } from './deepdelta.mjs';
+import { deepDelta, DEEPDELTA_INPUTS, DEEPDELTA_UNITS, DEEPDELTA_VERSION, ORDER_UNIT_REASON } from './deepdelta.mjs';
 
 export const PATTERN_VERSION = 1;
 export const MAX_OFFSET = 500, MAX_NODES = 400, MAX_DEPTH = 24, MAX_LENGTH = 1000;
@@ -89,7 +89,30 @@ export const STUDIES = {
   ...Object.fromEntries(Object.entries(OWN_STUDIES).map(([id, d]) => [id, { label: d.label, lib: true, own: true, params: Object.fromEntries(Object.entries(d.params).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, v.slice(0, 3)])), src: false, outputs: d.outputs.map(o => o[0]) }])),
   // The step-11a own flow studies (ownflow.mjs; DEFINITIONS R1): they read the market (ctx.market), mapped onto the rule's bars by their ends.
   ...Object.fromEntries(Object.entries(OWN_FLOW_STUDIES).map(([id, d]) => [id, { label: d.label, lib: true, own: true, flow: true, params: Object.fromEntries(Object.entries(d.params).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, v.slice(0, 3)])), src: false, outputs: d.outputs.map(o => o[0]) }])),
+  // Register studies (registerstudies.mjs, chart types lib:td*) and rule-only studies (Dynamic POC) — DEFINITIONS B2, B4.
+  ...Object.fromEntries(Object.entries(REGISTER_STUDIES).map(([id, d]) => [id, libEntry(d, { register: true })])),
+  ...Object.fromEntries(Object.entries(RULE_STUDIES).map(([id, d]) => [id, libEntry(d)])),
 };
+/**
+ * A rule study's entry: the static table above, or a study registered at runtime by an installed study module
+ * ('rt.<tool>.<id>', runtime-studies.mjs; DEFINITIONS B2) — looked up when asked, so modules installed or removed later count.
+ * @param {string} id @returns {any}
+ */
+export function studyOf(id) {
+  if (typeof id !== 'string') return null;
+  if (Object.prototype.hasOwnProperty.call(STUDIES, id)) return STUDIES[id];
+  if (!Object.prototype.hasOwnProperty.call(RUNTIME_STUDIES, id)) return null;
+  const d = RUNTIME_STUDIES[id]; let e = runtimeEntries.get(d);
+  if (!e) runtimeEntries.set(d, e = libEntry(d, { runtime: true }));
+  return e;
+}
+const runtimeEntries = new WeakMap();
+/** Every rule study now (the table and the installed modules' studies), for the editor's list. */
+export function ruleStudies() { const out = { ...STUDIES }; for (const id of Object.keys(RUNTIME_STUDIES)) out[id] = studyOf(id); return out; }
+/** A study-library-shaped definition as a rule study entry (numeric settings as [min, max, default]). */
+function libEntry(d, extra = {}) {
+  return { label: d.label, lib: true, ...extra, params: Object.fromEntries(Object.entries(d.params || {}).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, v.slice(0, 3)])), src: d.input === 'series', outputs: d.outputs.map(o => o[0]) };
+}
 /** Order-flow conditions (booleans): name → { label, params }. */
 export const FLOWS = {
   // choices (step 7b, F09.03 options; defaults = the earlier rule): compare diagonal | horizontal, zero minimum | skip | any.
@@ -101,11 +124,12 @@ export const FLOWS = {
 };
 /**
  * Deep Delta inputs (node {k: 'dd'}): the chart/DOM Deep Delta (src/core/deepdelta.mjs), one range's
- * per-bar output. The vendor's "Order" execution unit has no specification and stays blocked.
+ * per-bar output. "Order" (DEFINITIONS B1): resting liquidity added − pulled from the per-order MBO feed (ctx.orders, or the
+ * tape's attached feed), each bar ending at the rule's bar end.
  */
 export const DD = {
   modes: { classic: 'Classic (all executions)', ranges: 'Size ranges (each its own filter)', bands: 'Magnitude bands of the bar\'s delta (each its own filter)' },
-  inputs: { volume: 'Volume (each print, contracts)', aggregate: 'Aggregated orders (same time and side, contracts)', trades: 'Trades (count of prints)' },
+  inputs: { volume: 'Volume (each print, contracts)', aggregate: 'Aggregated orders (same time and side, contracts)', trades: 'Trades (count of prints)', order: 'Order (resting liquidity added − pulled, per-order MBO feed, contracts)' },
   outputs: { delta: 'Net delta', buy: 'Buy-aggressor', sell: 'Sell-aggressor', unknown: 'Unknown side (not in delta)', max: 'Highest running delta in bar', min: 'Lowest running delta in bar' },
   maxRanges: 4, maxSize: 1e7, version: DEEPDELTA_VERSION,
 };
@@ -204,7 +228,7 @@ export function validateRule(rule, resolveRule = () => null) {
         return { type: 'num', warmup: off(n, path) };
       }
       case 'study': {
-        const s = Object.prototype.hasOwnProperty.call(STUDIES, n.s) ? STUDIES[n.s] : null; if (!s) return err(path + '.s', 'unknown study ' + n.s);
+        const s = studyOf(n.s); if (!s) return err(path + '.s', 'unknown study ' + n.s + (typeof n.s === 'string' && n.s.startsWith('rt.') ? ' (a study module that is not installed)' : ''));
         if (s.lib) {
           const def = studyDef(n.s);
           for (const m of checkStudyParams(n.s, n.p)) err(path + '.p', m);
@@ -317,8 +341,8 @@ export function validateRule(rule, resolveRule = () => null) {
         if (p.group !== undefined && !(Number.isInteger(p.group) && p.group >= 1 && p.group <= 500)) err(path + '.p.group', 'bars grouped must be a whole number 1–500');
         for (const name of Object.keys(n)) if (!['k', 'p', 'range', 'out', 'off'].includes(name)) err(path + '.' + name, 'unknown part ' + name);
         if (!ddChoice(DD.modes, p.mode)) err(path + '.p.mode', 'mode must be classic or ranges'); // (or bands; the message is kept as the existing tests state it)
-        if (p.input === 'order' || p.input === 'orders') err(path + '.p.input', 'the "Order" execution unit has no specification and is not available (blocked)');
-        else if (!DEEPDELTA_INPUTS.includes(p.input)) err(path + '.p.input', 'execution unit must be one of ' + DEEPDELTA_INPUTS.join(', '));
+        if (!DEEPDELTA_UNITS.includes(p.input)) err(path + '.p.input', 'execution unit must be one of ' + DEEPDELTA_UNITS.join(', '));
+        if (p.input === 'order') { needs.add('orders'); needs.add('mbo'); } // DEFINITIONS B1: the hub's per-order MBO feed
         if (!ddChoice(DD.outputs, n.out)) err(path + '.out', 'output must be one of ' + Object.keys(DD.outputs).join(', '));
         const ranges = p.ranges, listOk = Array.isArray(ranges) && ranges.length >= 1 && ranges.length <= DD.maxRanges;
         if (ranges !== undefined || p.mode === 'ranges' || p.mode === 'bands') {
@@ -488,12 +512,21 @@ export function evaluateRule(rule, bars, ctx = {}) {
   const libSeries = node => memo('L:' + JSON.stringify([node.s, node.p, node.out, node.in, node.prov]), () => {
     if (STUDIES[node.s]?.flow) return flowOf(node);
     const def = studyDef(node.s), x = def.input === 'series' ? (node.in !== undefined ? seriesOf(node.in) : fieldSeries(node.p?.src ?? def.defaultSrc ?? 'close')) : undefined;
+    // A register / module / rule-only study that fails (a module over budget, a wrong shape) is unknown for this run with its reason (DEFINITIONS B2).
+    if (!STUDYLIB[node.s] && !OWN_STUDIES[node.s]) {
+      try { return libOutput(node, def, computeStudy(node.s, bars, { p: Object.fromEntries(Object.entries(node.p || {}).filter(([k]) => k !== 'src')), x, sessionOf, segmentOf: ctx.segmentOf, tickSize: ctx.tickSize || 1, tape: ctx.tape || null, exchange: ctx.exchange || null })); }
+      catch (e) { notes.add('unavailable: ' + (def?.label || node.s) + ': ' + String(/** @type {any} */ (e)?.message || e)); return new Array(n).fill(null); }
+    }
     const r = computeStudy(node.s, bars, { p: Object.fromEntries(Object.entries(node.p || {}).filter(([k]) => k !== 'src')), x, sessionOf, segmentOf: ctx.segmentOf, tickSize: ctx.tickSize || 1, tape: ctx.tape || null, exchange: ctx.exchange || null });
+    return libOutput(node, def, r);
+  });
+  /** The chosen output of a computed study (provisional handling, docs/PATTERN.md#confirmation). */
+  const libOutput = (node, def, r) => {
     const out = node.out ?? def.outputs[0][0], v = r[out], prov = provisionalOf(node.s, out);
     // A conditionally provisional output (e.g. a confluence with a developing member) is unknown where it is provisional, unless chosen.
     if (prov && prov !== 'always' && node.prov !== true) { const ok = r[prov]; return v.map((x, i) => ok?.[i] === 1 ? x : null); }
     return v;
-  });
+  };
   // ---- step 7b inputs (docs/PATTERN.md; rule-inputs.mjs) ----
   /** Exclusive end of every bar (null where unknown). */
   const ends = () => memo('ends', () => bars.map((_, i) => barEnd(i) ?? null));
@@ -555,6 +588,7 @@ export function evaluateRule(rule, bars, ctx = {}) {
   // whose tape rows are not in the tape given (or no tape at all) is unavailable, never zero.
   const ddDiag = { noDetail: new Set(), unknownSide: new Set() };
   const ddSeries = node => memo('D:' + JSON.stringify([node.p.mode, node.p.input, node.p.ranges, node.p.group, node.range, node.out]), () => {
+    if (node.p.input === 'order') return orderSeries(node);
     const tape = ctx.tape;
     if (!tape) { bars.forEach((_, i) => ddDiag.noDetail.add(i)); return new Array(n).fill(null); }
     const full = memo('DD:' + JSON.stringify([node.p.mode, node.p.input, node.p.ranges, node.p.group]), () => deepDelta(bars, tape, { mode: node.p.mode, input: node.p.input, ranges: node.p.ranges || [], group: node.p.group || 1 }));
@@ -566,6 +600,19 @@ export function evaluateRule(rule, bars, ctx = {}) {
       const v = x[node.out]; return v == null ? (ddDiag.noDetail.add(i), null) : v;
     });
   });
+  /**
+   * Deep Delta "Order" (DEFINITIONS B1): the chart's Order calculation with the rule's bar ends (never "so far"), from
+   * ctx.orders (a run's frozen copy, the alert engine's mirror) or the tape's attached feed; unknown without one.
+   */
+  const orderSeries = node => {
+    const mirror = ctx.orders || ctx.tape?.orders || null;
+    ctx.tape?.wantOrders?.(); // a live store keeps (or starts) the feed while rules read it
+    if (!mirror) { { const why = ctx.ordersReason || ORDER_UNIT_REASON; notes.add(why.startsWith('unavailable') ? why : 'unavailable: ' + why); } bars.forEach((_, i) => ddDiag.noDetail.add(i)); return new Array(n).fill(null); }
+    const full = memo('DO:' + JSON.stringify([node.p.mode, node.p.ranges, node.p.group]), () => deepDelta(bars, ctx.tape || null, { mode: node.p.mode, input: 'order', ranges: node.p.ranges || [], group: node.p.group || 1, orders: mirror, ends: ends() }));
+    const k = node.p.mode === 'classic' ? 0 : full.ranges.findIndex(r => r.index === node.range - 1);
+    notes.add('Deep Delta "Order" reads the per-order MBO feed: bars before its coverage (it starts when first asked for) or not yet final through their end are unknown (DEFINITIONS B1).');
+    return bars.map((_, i) => { const x = k < 0 ? null : full.series[k][i]; if (!x) { ddDiag.noDetail.add(i); return null; } const v = x[node.out]; return v == null ? (ddDiag.noDetail.add(i), null) : v; });
+  };
   /** Exclusive end of bar i's interval, or null when it cannot be known from the inputs. */
   const barEnd = i => ctx.periodUs ? bars[i].start + ctx.periodUs : ctx.barEnds?.[i] ?? (bars[i + 1] ? bars[i + 1].start : null);
   /** A signal's size as known before `end` (from its size history; the current size when it has none). */
@@ -607,7 +654,7 @@ export function evaluateRule(rule, bars, ctx = {}) {
       case 'num': return node.v;
       case 'price': return ctx.toTick ? ctx.toTick(node.v) : null;
       case 'field': { const j = i - (node.off || 0); return j < 0 ? null : fieldSeries(node.f)[j]; }
-      case 'study': { const j = i - (node.off || 0); return j < 0 ? null : (STUDIES[node.s]?.lib ? libSeries(node) : studySeries(node.s, node.p))[j]; }
+      case 'study': { const j = i - (node.off || 0); return j < 0 ? null : (studyOf(node.s)?.lib ? libSeries(node) : studySeries(node.s, node.p))[j]; }
       case 'flow': { const j = i - (node.off || 0); return j < 0 ? null : flowAt(node.f, node.p, j); }
       case 'dd': { const j = i - (node.off || 0); return j < 0 ? null : ddSeries(node)[j]; }
       case 'fp': { const j = i - (node.off || 0); return j < 0 ? null : fpSeries(node)[j]; }
@@ -696,7 +743,7 @@ export function tapeInputs(rule, resolveRule = () => null) {
   const walk = n => {
     if (!n || typeof n !== 'object') return;
     if (n.k === 'dd') out.deepDelta = true;
-    if (n.k === 'study' && STUDIES[n.s]?.lib && studyDef(n.s).input === 'tape') out.tapeStudy = true;
+    if (n.k === 'study' && studyOf(n.s)?.lib && studyDef(n.s).input === 'tape') out.tapeStudy = true;
     if (n.k === 'rule' && !seen.has(n.id)) { seen.add(n.id); walk(resolveRule(n.id)?.expr); }
     if (Array.isArray(n.args)) n.args.forEach(walk);
     for (const k of ['a', 'b', 'in']) walk(n[k]);
@@ -761,7 +808,7 @@ export function unitOf(n) {
     case 'ib': return IB_OUTPUTS[n.f]?.[1] ?? 'none';
     case 'opt': case 'time': return 'none'; // option contracts and dollars are not this instrument's units; minutes and counts are unit-free here
     case 'study': {
-      const s = Object.prototype.hasOwnProperty.call(STUDIES, n.s) ? STUDIES[n.s] : null; if (!s) return 'none';
+      const s = studyOf(n.s); if (!s) return 'none';
       if (s.lib) {
         const def = studyDef(n.s), input = def.input !== 'series' ? 'level' : n.in !== undefined ? unitOf(n.in) : FIELD_UNITS[n.p?.src ?? def.defaultSrc ?? 'close'] ?? 'none';
         return outputUnit(n.s, n.out || def.outputs[0][0], input);
@@ -792,7 +839,7 @@ export function describeNode(n, resolveRule = () => null) {
     case 'price': return 'price ' + n.v;
     case 'field': return FIELDS[n.f]?.label.toLowerCase() + ago(n.off);
     case 'study': {
-      const s = STUDIES[n.s]; const p = n.p || {};
+      const s = studyOf(n.s); const p = n.p || {};
       if (s?.lib && n.s === 'vwapx') {
         const q = safeParams(n.s, p), out = n.out && n.out !== 'mid' ? ' ' + (STUDYLIB.vwapx.outputs.find(o => o[0] === n.out)?.[1] || n.out) + (n.out === 'upper' || n.out === 'lower' ? ' (' + (q.envelope === 'percent' ? '±' + q.band + '%' : '±' + q.band + 'σ') + ')' : '') : '';
         const period = q.mode === 'session' ? 'session' : q.mode === 'anchored' ? 'from ' + (q.anchor || '(no anchor set)') : 'rolling ' + q.value + { seconds: 's', minutes: 'm', orders: ' orders' }[q.mode];
@@ -813,7 +860,7 @@ export function describeNode(n, resolveRule = () => null) {
     case 'dd': {
       const p = n.p || {}, r = p.mode === 'classic' ? null : p.ranges?.[n.range - 1];
       const which = (p.mode === 'classic' ? 'classic' : p.mode === 'bands' ? 'band ' + n.range + ' (|Δ| ' + (r ? (r.min || 0) + (r.max > 0 ? '–' + r.max : '+') : '?') + ')' : 'range ' + n.range + ' (sizes ' + (r ? (r.min || 0) + (r.max > 0 ? '–' + r.max : '+') : '?') + ')') + (p.group > 1 ? ', sum of ' + p.group + ' bars' : '');
-      const unit = p.input === 'trades' ? 'trades, counted' : p.input === 'aggregate' ? 'aggregated orders, contracts' : 'volume, contracts';
+      const unit = p.input === 'trades' ? 'trades, counted' : p.input === 'aggregate' ? 'aggregated orders, contracts' : p.input === 'order' ? 'resting orders added − pulled, contracts' : 'volume, contracts';
       return 'Deep Delta ' + which + ' ' + (ddChoice(DD.outputs, n.out) ? DD.outputs[n.out] : String(n.out)).toLowerCase() + ' (' + unit + ')' + ago(n.off);
     }
     case 'fp': {
@@ -858,7 +905,7 @@ export function paramTargets(rule) {
   const walk = (n, path) => {
     if (!n || typeof n !== 'object') return;
     if (n.k === 'num' || n.k === 'price') out.push({ path: [...path, 'v'], value: n.v, label: where(path) + ': ' + (n.k === 'price' ? 'price ' : '') + n.v });
-    if ((n.k === 'study' || n.k === 'flow') && n.p) for (const [k, v] of Object.entries(n.p)) if (typeof v === 'number') out.push({ path: [...path, 'p', k], value: v, label: where(path) + ': ' + ((n.k === 'study' ? STUDIES[n.s]?.label : FLOWS[n.f]?.label) || '') + ' ' + k + ' ' + v });
+    if ((n.k === 'study' || n.k === 'flow') && n.p) for (const [k, v] of Object.entries(n.p)) if (typeof v === 'number') out.push({ path: [...path, 'p', k], value: v, label: where(path) + ': ' + ((n.k === 'study' ? studyOf(n.s)?.label : FLOWS[n.f]?.label) || '') + ' ' + k + ' ' + v });
     if ((n.k === 'fp' || n.k === 'mbo' || n.k === 'liq' || n.k === 'ib') && n.p) for (const [k, v] of Object.entries(n.p)) if (typeof v === 'number') out.push({ path: [...path, 'p', k], value: v, label: where(path) + ': ' + describeNode({ ...n, off: 0 }) + ' ' + k + ' ' + v });
     if (n.k === 'dd' && n.p?.mode === 'ranges' && Array.isArray(n.p.ranges) && n.p.ranges[n.range - 1]) for (const b of ['min', 'max']) out.push({ path: [...path, 'p', 'ranges', n.range - 1, b], value: n.p.ranges[n.range - 1][b], label: where(path) + ': Deep Delta range ' + n.range + ' ' + b + ' size ' + n.p.ranges[n.range - 1][b] });
     if (n.k === 'study' && n.p?.length === undefined && STUDIES[n.s]?.params.length) out.push({ path: [...path, 'p', 'length'], value: STUDIES[n.s].params.length[2], label: where(path) + ': ' + STUDIES[n.s].label + ' length ' + STUDIES[n.s].params.length[2] });

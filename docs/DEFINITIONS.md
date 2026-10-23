@@ -722,3 +722,40 @@ TradeDesk's own definitions (Claude, delegated October 21) for the decisions the
 
 - **Rule.** The chart study and the DOM strip offer Order beside the execution units; it is the existing calculation (`deepDelta(…, { input: 'order' })`, resting liquidity added − pulled per bar from the hub's per-order MBO feed). Without the feed the pane / strip shows the reason; bars outside the feed's coverage are unknown. Each calculation renews the feed request (a store drops a feed nobody asked for in 2 minutes) and a new feed message redraws the chart (throttled like the book studies). Pattern Builder still refuses Order (its rule format is another lane).
 - **Validation.** As DEFINITIONS F08.05: a bid of 7 added and 3 of it pulled inside a bar, an ask of 5 added → (7 − 3) − 5 = −1.
+
+<a id="rules-inputs-final"></a>
+## Rule inputs, alert inputs and adapter sources (October 23, `feat/rules-inputs-final`)
+
+TradeDesk's own definitions (Claude, delegated October 21; Kevin may change them) for plan build batch 1 (F15.03 / E12, F08.08, Dynamic POC, F17.04). Each has the validation example its tests use. None changes the replay engine (`REPLAY_ENGINE_VERSION` unchanged) or an own-study calculation (`OWN_STUDIES_VERSION` unchanged).
+
+<a id="rule-order-unit"></a>
+### B1. Deep Delta "Order" unit in Pattern Builder rules and alerts (F15.03, E12)
+
+- **Rule.** A rule's Deep Delta part takes `input: 'order'`: the chart's Order calculation (resting liquidity added − pulled per bar from the hub's per-order MBO feed, fills excluded; size ranges / bands as on the chart; DEFINITIONS H7, F08.05), with one difference that rules need: each bar's interval ends at the rule's bar end (time bars start + period, count bars the next bar's start) — never "so far" — so order rows after a completed bar's end never count in it. A bar not wholly inside the feed's coverage (before the feed started, or rows not yet final through its end) is unknown (null). Without the feed the part is unknown with the reason ("needs the hub's per-order MBO feed").
+- **Where the feed comes from.** Pattern Builder runs: the linked market's feed (asked for when the rule is run; a frozen copy of its rows is taken with the run). Server alerts: the alert engine asks the hub for the market's feed itself (a server-side subscriber, kept while an enabled alert reads it and released 2 minutes after the last use) and judges a bar only once the feed's rows are final through the bar's end (≤ 1 s after the bar closes, the feed's reconcile window), so the value an alert fires on is the value a later run shows. Coverage starts when the feed starts: bars before it are unknown, so an alert armed mid-bar first judges the next full bar.
+- **Validation.** One-minute bars 10:00, 10:01 complete, 10:02 forming. Rows: 10:00:10 bid add 7; 10:00:40 the same bid −3 pulled; 10:00:50 ask add 5; 10:01:20 bid add 4; 10:02:05 bid add 9. Rule values: 10:00 → (7 − 3) − 5 = −1; 10:01 → +4 (the 10:02:05 row belongs to the forming bar, not to 10:01). Size ranges filter by the order's size (an add by the quantity added, a pull by the order's size before the decrease): range [5, no max) holds all three 10:00 rows (orders of 7, 7 and 5) → −1, and nothing at 10:01 → 0; range [1, 5) → 10:00 0, 10:01 +4.
+
+<a id="rule-register-runtime"></a>
+### B2. Register studies and runtime study modules as rule inputs (F15.03, E12)
+
+- **Rule.** Every register study (`registerstudies.mjs`, chart types `lib:td*`) and every study registered by an installed study module (`rt.<tool>.<id>`) is a rule study part, computed by the same `computeStudy` as the chart on the rule's completed bars (settings checked by the same rules, text settings included). Units are each study's declared units. A register study reading footprint rows gives unknown where a bar has none (its own rule). A runtime module that is not installed (or was removed) is an unknown study: a saved rule naming it is invalid until the module is installed again (the saved rule is kept). A module compute that fails (over budget, wrong shape) makes that part unknown for the run with the module's reason; it never stops the rule's other parts.
+- **Server.** The hub loads the same trusted study modules from `runtime/tools` (catalog, kind `study`, trusted only — untrusted modules are never run in the hub), re-reading on a catalog change, so server alerts and saved rules see the same module studies as the chart.
+- **Validation.** Bars with highs 14, 13, 17 and lows 9, 11, 11 (ticks); module "bands" study `range` (high − low): rule "range > 4" is true, false, true. Register `tddeltapct` (Delta % of volume): a bar with buy 30, sell 10, volume 40 → 50 %; "pct ≥ 25" true.
+
+<a id="alert-mbo-register"></a>
+### B3. Study alerts on register studies, module studies and studies of an MBO-derived input (F08.08)
+
+- **Rule.** The chart's "Alert on this study" accepts a register study, a module study and a library study whose input is an MBO-derived series (`mbo:<output>[:<kind>]`, F08.02). The alert evaluates the same rule part on the server's bars: the MBO-derived input is the Pattern Builder MBO part (`{k: 'mbo', f, p}`) — signals booked per bar as known at the bar's end; iceberg parts need the market's MBO book (refused with that reason when the market has none). The server alert form is `input: { mbo: { f, p } }`, also allowed as the innermost input of a study of a study (≤ 3 deep).
+- **Validation.** SMA 2 of "MBO-derived: stop-run contracts" with bars booking 0, 10, 20 → SMA null, 5, 15; "value crosses above 10" fires on the third bar.
+
+<a id="rule-dpoc"></a>
+### B4. Dynamic POC as a rule and alert output (register row Dynamic POC)
+
+- **Rule.** Rule study `dpoc` (outputs `poc`, `vah`, `val`; setting `va` 50–95 %, default 70): the chart study's calculation — the profile-levels contributions (a bar wholly inside one session gives its footprint; a tape-built bar crossing a session edge is split trade by trade; a history bar crossing one is left out) and `finishProfile` (ties → lower price; value area grown two prices at a time) — developing through each bar. The session is the rule's trading session (the exchange calendar's session start); a chart with the RTH split or a custom reset window resets differently, so its alert dialog refuses "Alert on Dynamic POC" there with that reason (ETH charts are accepted). Levels in ticks (price unit).
+- **Validation.** One-minute bars, session from 17:00 CT: 17:10 100×5, 17:20 101×2, 17:30 100×3, 18:00 102×10 → developing POC 100, 100, 100, 102 (at 18:00: 102 has 10 against 100's 8); VAH/VAL at 18:00 with 70 %: 102 / 100 (total 20, 14 needed: 102 (10) then the pair below 101+100 (10) → 20).
+
+<a id="adapter-sources"></a>
+### B5. Registered adapter sources in alerts, journal analysis records and replays (F17.04)
+
+- **Rule.** A market id `<source>|EX:SYM` is accepted by alerts, journal analysis records and saved replays when `<source>` is a built-in source (rithmic, sim, schwab), a replay group (alerts and analysis only) or an adapter source registered on this desk (`AdapterRegistry`). Saved entries naming a source that is not registered now are kept unchanged (an alert stays saved and simply has no market; a saved replay stays in the list and Reopen says the source is not registered); they are never deleted or reported as a damaged file. The replay panel offers recordings of every source the recording catalog holds (adapter sources by their label). The journal never treats a source whose `realtime` capability is `synthetic` as a real price path (as for the simulator).
+- **Validation.** Desk with adapter `xconst`: an alert on `xconst|XTST:WIDGET` is saved; `nosuch|XTST:WIDGET` is refused ("not a registered source"); a saved-replay file holding an `xconst` entry parses, and on a desk without `xconst` the entry is listed and its Reopen is refused with "source xconst is not registered on this desk".

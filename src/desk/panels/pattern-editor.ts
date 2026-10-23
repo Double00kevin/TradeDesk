@@ -9,7 +9,7 @@
 
 import { studyDef } from '../../core/studylib.mjs';
 import { h } from '../ui';
-import { FIELDS, STUDIES, FLOWS, CMP, DD, INPUTS, ddDefaultRanges, unitOf, validateRule, describeNode } from '../../core/pattern.mjs';
+import { FIELDS, ruleStudies, studyOf, FLOWS, CMP, DD, INPUTS, ddDefaultRanges, unitOf, validateRule, describeNode } from '../../core/pattern.mjs';
 import { provisionalOf, mboNeedsBook, FP_CHOICES } from '../../core/rule-inputs.mjs';
 import { SESSION_PRESETS } from '../../core/calendar-sessions.mjs';
 
@@ -72,6 +72,7 @@ export function patternEditor(doc: Document, rule: any, onChange: () => void, sa
     if (n.k === 'mbo' && mboNeedsBook(n)) return a.mbo ?? null;
     if (n.k === 'liq') return a.heat ?? null;
     if (n.k === 'opt') return a.options ?? null;
+    if (n.k === 'dd' && n.p?.input === 'order') return a.mbo ?? null; // the per-order feed needs the market's MBO book (DEFINITIONS B1)
     if (n.k === 'time' || n.k === 'when') return a.calendar ?? null;
     return null;
   };
@@ -113,17 +114,20 @@ export function patternEditor(doc: Document, rule: any, onChange: () => void, sa
       box.append(select(Object.entries(INPUTS.time) as [string, string][], n.f, v => { n.f = v; }, 'pe-time'), ago(n), why(n) || '');
     }
     else if (n.k === 'study') {
-      const def: any = (STUDIES as any)[n.s], lib: any = studyDef(n.s);
-      box.append(select(Object.entries(STUDIES).map(([k, s]: [string, any]) => [k, s.label]), n.s, v => {
-        n.s = v; delete n.out; delete n.in; delete n.prov; const d: any = (STUDIES as any)[v];
+      const all: Record<string, any> = ruleStudies(), def: any = studyOf(n.s), lib: any = studyDef(n.s);
+      const list: [string, string][] = Object.entries(all).map(([k, s]: [string, any]) => [k, s.label]); if (!def) list.push([n.s, n.s + ' (not installed)']);
+      box.append(select(list, n.s, v => {
+        n.s = v; delete n.out; delete n.in; delete n.prov; const d: any = studyOf(v);
         n.p = Object.fromEntries(Object.entries(d.params).map(([p, r]: [string, any]) => [p, r[2]]));
       }, 'pe-study'));
       for (const [p, r] of Object.entries(def?.params || {}) as [string, any][]) box.append(h('span', { class: 'dim', doc }, ' ' + p + ' '), num(n.p?.[p] ?? r[2], v => { n.p = { ...n.p, [p]: v }; }, { min: r[0], max: r[1], step: lib?.params[p]?.[3] === 'int' || p === 'length' ? 1 : 0.01, style: { width: '58px' }, 'data-param': p }));
       // Study-library choices (moving-average type, pivot method…) and which output to use.
       if (lib) for (const [p, spec] of Object.entries(lib.params) as [string, any][]) {
         if (Array.isArray(spec)) continue;
-        if (spec.text) { // an anchor time typed in exchange time; checked when the rule is validated (impossible dates are refused)
-          const t = h('input', { type: 'text', class: 'pe-text', 'data-param': p, value: n.p?.[p] ?? spec.default, placeholder: 'YYYY-MM-DD HH:MM', size: 16, title: 'Anchor time in exchange time (YYYY-MM-DD HH:MM[:SS])', doc }) as HTMLInputElement;
+        if (spec.text) { // an anchor / clock time typed in exchange time, or a register study's typed list; checked when the rule is validated
+          const anchor = spec.text === 'anchor', clock = spec.text === 'clock';
+          const t = h('input', { type: 'text', class: 'pe-text', 'data-param': p, value: n.p?.[p] ?? spec.default, placeholder: anchor ? 'YYYY-MM-DD HH:MM' : clock ? 'HH:MM' : '', size: anchor ? 16 : clock ? 6 : 24,
+            title: anchor ? 'Anchor time in exchange time (YYYY-MM-DD HH:MM[:SS])' : clock ? 'Time of day in exchange time (HH:MM)' : 'Text setting (as in the chart study)', doc }) as HTMLInputElement;
           t.addEventListener('change', () => { n.p = { ...n.p, [p]: t.value.trim() }; changed(); });
           box.append(h('span', { class: 'dim', doc }, ' ' + p + ' '), t); continue;
         }
@@ -161,7 +165,7 @@ export function patternEditor(doc: Document, rule: any, onChange: () => void, sa
 
   /**
    * Deep Delta settings (the chart study's: mode, execution unit, four size ranges [min, max)), the
-   * range read and its output. Ranges are independent filters; the vendor's "Order" unit is blocked.
+   * range read and its output. Ranges are independent filters; "Order" reads the per-order MBO feed (DEFINITIONS B1).
    */
   function deepDeltaEditor(n: Node): HTMLElement {
     n.p ??= { mode: 'ranges', input: 'volume', ranges: ddDefaultRanges() };
@@ -171,7 +175,8 @@ export function patternEditor(doc: Document, rule: any, onChange: () => void, sa
       n.p = { ...n.p, mode: v };
       if (v === 'classic') delete n.range; else n.range = n.p.ranges.findIndex((r: any) => r.enabled) + 1 || 1;
     }, 'pe-dd-mode'));
-    box.append(select(Object.entries(DD.inputs) as [string, string][], n.p.input, v => { n.p = { ...n.p, input: v }; }, 'pe-dd-input'));
+    const orderWhy = availability().mbo ?? null; // Order needs the per-order MBO feed (DEFINITIONS B1)
+    box.append(selectWhy(Object.entries(DD.inputs).map(([k, l]) => [k, l, k === 'order' && n.p.input !== 'order' ? orderWhy : null] as [string, string, string | null]), n.p.input, v => { n.p = { ...n.p, input: v }; }, 'pe-dd-input'));
     if (n.p.mode === 'ranges') {
       const ranges = h('span', { class: 'pe-dd-ranges', doc });
       n.p.ranges.forEach((r: any, i: number) => {
@@ -186,7 +191,7 @@ export function patternEditor(doc: Document, rule: any, onChange: () => void, sa
         select(n.p.ranges.map((r: any, i: number) => [String(i + 1), 'range ' + (i + 1) + (r.enabled ? '' : ' (off)')] as [string, string]), String(n.range ?? 1), v => { n.range = Number(v); }, 'pe-dd-range-sel'));
     }
     box.append(h('span', { class: 'dim', doc }, ' · '), select(Object.entries(DD.outputs) as [string, string][], n.out, v => { n.out = v; }, 'pe-dd-out'),
-      h('span', { class: 'dim pe-dd-unit', doc }, unitOf(n) === 'count' ? ' (count of trades)' : ' (contracts)'), ago(n));
+      h('span', { class: 'dim pe-dd-unit', doc }, unitOf(n) === 'count' ? ' (count of trades)' : n.p.input === 'order' ? ' (resting contracts added − pulled)' : ' (contracts)'), ago(n), why(n) || '');
     return box;
   }
 

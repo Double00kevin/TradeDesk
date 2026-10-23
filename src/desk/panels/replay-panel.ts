@@ -82,6 +82,13 @@ export function createReplayPanel(ctx: DeskContext, state: any, doc: Document, t
   // ---- open ------------------------------------------------------------------------------------
   const sourceSel = h('select', { doc, class: 'replay-source' }, h('option', { value: 'rithmic', doc }, 'Rithmic recordings'), h('option', { value: 'sim', doc }, 'Simulated recordings'), h('option', { value: 'schwab', doc }, 'Schwab recordings'));
   sourceSel.value = state.source || 'rithmic';
+  /** Recordings of every source the catalog holds (adapter sources by their label; DEFINITIONS B5). */
+  function syncSources() {
+    const have = new Set([...sourceSel.options].map(o => o.value)), statusSources: Record<string, any> = (ctx.stores as any).status?.sources || {};
+    const ids = new Set<string>([...catalog.map((c: any) => String(c.source)), ...Object.keys(statusSources).filter(k => statusSources[k]?.adapter)]);
+    for (const id of ids) if (id && !have.has(id)) sourceSel.append(h('option', { value: id, doc }, (statusSources[id]?.adapter?.label || id) + ' recordings'));
+    if (state.source && sourceSel.value !== state.source && [...sourceSel.options].some(o => o.value === state.source)) sourceSel.value = state.source;
+  }
   const fromIn = h('input', { type: 'datetime-local', step: 1, class: 'replay-from', doc }), toIn = h('input', { type: 'datetime-local', step: 1, class: 'replay-to', doc });
   const speedSel = h('select', { doc, class: 'replay-open-speed' }, ...[0.5, 1, 2, 5, 10, 25, 60, 120, 300, 1000].map(s => h('option', { value: String(s), doc }, s + '×'))); speedSel.value = '1';
   const chosen = new Set<string>(state.keys || []);
@@ -263,6 +270,7 @@ export function createReplayPanel(ctx: DeskContext, state: any, doc: Document, t
     const savedLoad = loadSaved(); // the saved replays (Reopen) do not wait for the recording catalog, which can take seconds
     try { catalog = (await ctx.conn.request('replay-catalog') as any).catalog || []; }
     catch (e) { catalog = []; openBox.replaceChildren(h('p', { class: 'warn', doc }, 'Recordings unavailable: ' + (e as Error).message)); }
+    syncSources();
     if (catalog.length) renderOpen();
     await savedLoad;
     // A replay this panel was showing (e.g. after a page reload) is picked up again if it is still open.
