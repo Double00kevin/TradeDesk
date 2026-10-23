@@ -615,7 +615,9 @@ export class Chart {
       const name = this.accessibleName(); if (this.overlay.getAttribute('aria-label') !== name) this.overlay.setAttribute('aria-label', name);
       const s = this.store, v = this.view;
       this.rendered = renderInfo(s, this.rendered, { top: v.top, bottom: v.top - this.layout.plot.h / v.tickPx, tickPx: v.tickPx, bars: this.bars.length, autoScale: this.config.autoScale, last: s?.last ?? null,
-        spacing: v.spacing, rightIndex: v.rightIndex, rightTime: this.bars[Math.max(0, Math.min(this.bars.length - 1, Math.floor(v.rightIndex)))]?.start ?? null, follow: v.follow });
+        spacing: v.spacing, rightIndex: v.rightIndex, rightTime: this.bars[Math.max(0, Math.min(this.bars.length - 1, Math.floor(v.rightIndex)))]?.start ?? null, follow: v.follow,
+        // Inspection only (acceptance/flow2 pixel probes): the plot, regime band and lower panes as drawn, CSS px of the canvas.
+        layout: { plot: { ...this.layout.plot }, regime: this.layout.regime ? { ...this.layout.regime } : null, panes: this.layout.panes.map((r, k) => ({ ...r, study: this.config.panes[k]?.study ?? null })) } });
     }
     if (this.overlayDirty) { this.overlayDirty = false; this.renderOverlay(); }
   }
@@ -2195,6 +2197,20 @@ export class Chart {
   }
   /** Per-instance resumable state the chart keeps (tests: removal drops it, docs/STUDIES.md#instances). */
   instanceStateIds() { return { vwap: [...this.vwapCaches.keys()], deepDelta: [...this.ddCaches.keys()], levels: [...this.levelCaches.keys()] }; }
+  /**
+   * The price marks and zones the chart's library studies computed (read-only; the acceptance hook's studyMarks reads them
+   * for the browser checks — e.g. TD Pace's acceleration / slowdown / exhaustion marks): per enabled study, each mark's bar
+   * index and start, kind, price tick, confirmed flag and label.
+   */
+  studyMarks(): { id: string; type: string; marks: { index: number; start: number | null; kind: string; tick: number | null; confirmed: boolean; label: string }[]; zones: number }[] {
+    const vals = this.studyValues(), out: { id: string; type: string; marks: any[]; zones: number }[] = [];
+    for (const st of this.config.studies) {
+      const v = st.enabled ? vals[st.id] : null, marks = v?.values?._marks, zones = v?.values?._zones;
+      if (!Array.isArray(marks) && !Array.isArray(zones)) continue;
+      out.push({ id: st.id, type: st.type, zones: Array.isArray(zones) ? zones.length : 0, marks: (Array.isArray(marks) ? marks : []).map((m: any) => ({ index: m.index, start: this.bars[m.index]?.start ?? null, kind: String(m.kind ?? ''), tick: m.tick ?? null, confirmed: m.confirmed !== false, label: String(m.label ?? '') })) });
+    }
+    return out;
+  }
   /** A right-edge value label: the name and the latest visible value (price units). Returns the text drawn, or null. */
   private valueLabel(values: (number | null)[], a: number, b: number, color: string, name: string): string | null {
     let last = null as number | null; for (let i = b; i >= a && last == null; i--) last = values[i] ?? null;

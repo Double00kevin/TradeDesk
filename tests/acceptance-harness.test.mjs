@@ -13,6 +13,7 @@ import { sessionStartUs, rthWindow, zoneTime, zoneParts, sessionTotals, timeBars
 import { percentile, histogram, histPercentile, mergeHist, binOf, judgeFrame, judgeGrowth, judgeStalls, judgeInput, judgeMs, BUDGETS, FRAME_QUANTUM_MS, MB } from '../scripts/acceptance/lib/budgets.mjs';
 import { fillInputs, judgeSamples } from '../scripts/acceptance/lib/measure.mjs';
 import { ROWS, CHECKS, acceptanceDoc } from '../scripts/acceptance/matrix.mjs';
+import { STUDY_SECTIONS } from '../scripts/acceptance/study-matrix.mjs';
 import { endAligned, matrixStatus, chicagoUs } from '../scripts/acceptance/run.mjs';
 import { summarize } from '../scripts/acceptance/endurance.mjs';
 import { HubMetrics } from '../server/desk/hub-metrics.mjs';
@@ -266,8 +267,16 @@ test('matrix: every Complete PROJECT row outside the licensed-data appendix, kno
   const appendix = project.slice(project.indexOf('## Appendix — requires licensed data'));
   const mine = new Set(ROWS.map(r => r[0]));
   assert.equal(ids.size, 132, 'PROJECT rows found (88 F, 28 E, 16 retained capabilities)');
+  // Study inventory rows (batch B2): "<section prefix>: <name>" for every row of the five inventory sections.
+  const inv = new Set(); let sec = null; const prefix = Object.fromEntries(Object.entries(STUDY_SECTIONS).map(([k, v]) => [v, k]));
+  for (const line of body.slice(body.indexOf('## Complete study inventory'), body.indexOf('## Additional retained capabilities')).split('\n')) {
+    const h = /^### (.+)$/.exec(line); if (h) { sec = prefix[h[1].trim()] ?? null; continue; }
+    const m = /^\| *([^|]+?) *\| *(BUILT|PARTIAL|MISSING|BLOCKED|UNRESOLVED) *\|/.exec(line); if (m && sec) inv.add(sec + ': ' + m[1]);
+  }
+  assert.equal(inv.size, 88, 'inventory rows found (31 conventional, 13 context, 20 flow, 15 DOM, 9 named)');
   for (const id of ids) assert.ok(mine.has(id), id + ' missing from the matrix');
-  for (const id of mine) { assert.ok(ids.has(id), id + ' is not a PROJECT row'); assert.ok(!new RegExp('^\\| *' + id.replace('.', '\\.') + '[ |]', 'm').test(appendix), id + ' is a licensed-data appendix row'); }
+  for (const id of inv) assert.ok(mine.has(id), id + ' missing from the matrix (study inventory)');
+  for (const id of mine) { if (inv.has(id)) continue; assert.ok(ids.has(id), id + ' is not a PROJECT row'); assert.ok(!new RegExp('^\\| *' + id.replace('.', '\\.') + '[ |]', 'm').test(appendix), id + ' is a licensed-data appendix row'); }
   assert.equal(mine.size, ROWS.length, 'no duplicates');
   for (const [id, , data, checks, manual, pass] of ROWS) {
     for (const c of checks) assert.ok(CHECKS[c], id + ': unknown check ' + c);

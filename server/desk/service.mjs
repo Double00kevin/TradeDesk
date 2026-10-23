@@ -5,6 +5,7 @@
 // "replay-3|CME:ESZ6". The UI labels the source on every panel.
 
 import { readFile, writeFile, mkdir, rename, readdir, unlink, stat, open } from 'node:fs/promises';
+import { readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { serialize, deserialize } from 'node:v8';
@@ -182,10 +183,10 @@ export class DeskService {
     this.closingReplays = new Set(); // Close work still running (pending checkpoint write, saved-entry and checkpoint removal)
     this.timers = []; this.recorder = null;
     this.openReplaySession = this.openReplaySessionWatched; // every session open: coverage walks beside the readers, the open's waits recorded
-    this.stallWatch = new StallWatch(); // event-loop stalls over 2 s → server.log, with what was running (started by start())
+    this.stallWatch = new StallWatch({ thresholdMs: 1000 }); // event-loop stalls over 1 s (the budget) → server.log, with what was running (started by start())
     this.snapshotJobs = new Set(); // snapshots being built in pieces (sendSnapshot)
     this.snapshotSliceMs = 30; // longest piece of a snapshot build before an event-loop turn (tests set 0 to force pieces)
-    for (const [name, source] of this.sources) source.onLine(line => this.handle(name, line));
+    for (const [name, source] of this.sources) source.onLine(line => this.handleTimed(name, line));
     // Schwab market hours answer the server's exchange calendar while Schwab is connected (useSchwabHours); an answer that
     // arrives later only clears the session rules' per-minute cache.
     const schwab = this.sources.get('schwab'); if (schwab?.hours) schwab.onHours = () => serverCalendar().calendar?.liveChanged();
@@ -224,14 +225,16 @@ export class DeskService {
     this.verifiedReadsOn = true; this.verifiedReadsLoaded = this.loadVerifiedReads();
     this.stallWatch.start();
     console.log('[desk] session rules: ' + calendarText()); // the exchange calendar replay and live state are built with (keyframes and checkpoints record it)
-    this.timers.push(setInterval(() => this.flush(), FLUSH_MS));
-    this.timers.push(setInterval(() => { this.sampleHeat(); this.alerts.evaluate(this.markets); }, HEAT_MS));
-    this.timers.push(setInterval(() => this.broadcastStatus(), STATUS_MS));
+    // (Each timer's synchronous part is named in the stall log when it runs 100 ms or more: StallWatch.measure.)
+    const w = this.stallWatch;
+    this.timers.push(setInterval(() => w.measure('flush', () => this.flush()), FLUSH_MS));
+    this.timers.push(setInterval(() => { w.measure('heat sampling', () => this.sampleHeat()); w.measure('alerts', () => this.alerts.evaluate(this.markets)); }, HEAT_MS));
+    this.timers.push(setInterval(() => w.measure('status broadcast', () => this.broadcastStatus()), STATUS_MS));
     this.timers.push(setInterval(() => { this.studyModules.refresh().catch(() => {}); }, 5000)); // installed study modules follow the catalog
-    this.timers.push(setInterval(() => { void this.gex.tick(); }, 2000));
+    this.timers.push(setInterval(() => { w.measure('gamma tick', () => { void this.gex.tick(); }); }, 2000));
     // Option-chain captures continue without a gamma view (docs/OPTIONS.md §9 capture schedule; ≤ 1 chain a minute per symbol).
     this.timers.push(setInterval(() => { void this.gex.captureTick().catch(() => {}); }, CAPTURE_TICK_MS));
-    this.timers.push(setInterval(() => { void this.recorder.flush(); }, 5000));
+    this.timers.push(setInterval(() => { w.measure('recorder flush', () => { void this.recorder.flush(); }); }, 5000));
     this.timers.push(setInterval(() => this.releaseIdleReplays(), this.replayIdleCheckMs ?? REPLAY_IDLE_CHECK_MS)); // memory guard (launcher-supervision)
     this.timers.push(setInterval(() => { void this.recorder.prune().catch(() => {}); }, 3600e3));
     void this.recorder.prune().catch(() => {});
@@ -326,6 +329,20 @@ export class DeskService {
   async disconnect(name) { await this.sources.get(name)?.stop(); }
 
   // ---- source messages ------------------------------------------------------------------------
+  /**
+   * handle() for a source's lines, timed per burst (the lines one I/O callback or timer turn delivers): a burst that held
+   * the event loop for 100 ms or more is named in the stall log ("rithmic lines 2,400 (1,180 ms)"; perf/start-and-live-budgets).
+   */
+  handleTimed(name, line) {
+    let b = this.lineBurst;
+    if (!b) { b = this.lineBurst = { name, lines: 0, start: performance.now() }; queueMicrotask(() => this.endLineBurst(b)); }
+    b.lines++;
+    return this.handle(name, line);
+  }
+  endLineBurst(b) {
+    if (this.lineBurst === b) this.lineBurst = null;
+    const end = performance.now(); if (end - b.start >= 100) this.stallWatch.ended(b.name + ' lines ' + b.lines.toLocaleString('en-US') + ' (' + Math.round(end - b.start).toLocaleString('en-US') + ' ms)', b.start, end);
+  }
   handle(name, line) {
     const type = line[0];
     if (type === 'S') return this.sourceState(name, line);
@@ -419,10 +436,34 @@ export class DeskService {
       this.resnapshot(market); return;
     }
     if (!market.mergeQueue) { market.mergeQueue = []; market.mergeQueueAt = 0; }
-    const end = this.stallWatch.begin(label);
-    market.merging = market.mergeHistoryAsync(request, rp, { turn: backgroundTurn }).then(inserted => { if (!abandoned) market.historyRows = inserted; }, e => console.error('[desk] ' + label + ' failed: ' + (e?.stack || e)))
+    const end = this.stallWatch.begin(label), size = market.mergeSize(request);
+    // One large merge at a time, the smallest waiting one next (mergeLane): the market is unchanged while it waits (its
+    // lines wait in its mergeQueue from the HTE on, as during the merge), so the result is the same.
+    market.merging = this.mergeLane(size).then(release => market.mergeHistoryAsync(request, rp, { turn: backgroundTurn }).finally(release))
+      .then(inserted => { if (!abandoned) market.historyRows = inserted; }, e => console.error('[desk] ' + label + ' failed: ' + (e?.stack || e)))
       .finally(() => { end(); market.merging = null; this.resnapshot(market); this.drainMergeQueue(market); });
   }
+  /**
+   * The live merge lane (perf/start-and-live-budgets, F19.08): resolves with a release function when this merge may run.
+   * A market's live lines wait from its HTE until its merge ends. Twelve back-fill merges of a desk start running side by
+   * side took turns piece by piece, so every one of them ended near the end of all of them and each market's lines waited
+   * about the whole time (container, scripts/bench/start-load.mjs). One at a time, smallest first (rows to merge: window +
+   * tape), each market waits only for the merges before it and its own; the small ones are done first.
+   */
+  mergeLane(size) {
+    const lane = (this.mergeLaneState ??= { busy: false, waiting: [] });
+    return new Promise(resolve => {
+      const grant = () => { lane.busy = true; let done = false; resolve(() => { if (done) return; done = true; lane.busy = false; this.nextMerge(); }); };
+      if (!lane.busy) grant(); else lane.waiting.push({ size, grant });
+    });
+  }
+  nextMerge() {
+    const lane = this.mergeLaneState; if (!lane || lane.busy || !lane.waiting.length) return;
+    let k = 0; for (let i = 1; i < lane.waiting.length; i++) if (lane.waiting[i].size < lane.waiting[k].size) k = i;
+    lane.waiting.splice(k, 1)[0].grant();
+  }
+  /** Large live merges waiting for the lane (diagnostics). */
+  mergesWaiting() { return this.mergeLaneState?.waiting.length ?? 0; }
   /** Apply what waited during a merge, in order (20,000 items per event-loop turn); stops when an item starts another merge. */
   drainMergeQueue(market) {
     const queue = market.mergeQueue; if (!queue) return;
@@ -1546,10 +1587,14 @@ export class DeskService {
   async loadKeyframeStates(store, ctxs, atUs) {
     // Files read and decompressed for all instruments at once (threadpool); decoded one part per event-loop turn.
     // Decoding starts with the first instrument as soon as it is read, while the others are still being read.
-    const reads = ctxs.map(c => readKeyframeRaw(store, c, atUs)), states = [];
-    for (const read of reads) {
-      const kf = await read; if (!kf) { await Promise.all(reads); return null; }
-      try { states.push(await stepped(decodeSteps(kf.raw))); } catch { await Promise.all(reads); return null; }
+    // Decoded in the order the reads finish (perf/start-and-live-budgets): the first instrument is often the largest file,
+    // and waiting for it first left the event loop idle while the smaller ones were ready. The same states, in key order.
+    const reads = ctxs.map(c => readKeyframeRaw(store, c, atUs)), states = new Array(reads.length);
+    const pending = new Map(reads.map((read, i) => [i, read.then(kf => ({ i, kf }))]));
+    while (pending.size) {
+      const { i, kf } = await Promise.race(pending.values()); pending.delete(i);
+      if (!kf) { await Promise.all(reads); return null; }
+      try { states[i] = await stepped(decodeSteps(kf.raw)); } catch { await Promise.all(reads); return null; }
       kf.raw = null;
     }
     return states;
@@ -1780,9 +1825,15 @@ export class DeskService {
    * Saved replay sessions. No file yet = none saved. A file that cannot be read or is not a
    * valid saved-replay list is reported (and left exactly as it is): nothing is written over it.
    */
+  // The saved-replay list (runtime/desk/replays.json, at most 50 small entries: a few KB) is read and written with the
+  // synchronous file calls (perf/start-and-live-budgets, F15.06): every replay seek, step, pause and open saves it before it
+  // replies, and as ~9 dependent asynchronous steps (open, stat, read, close, mkdir, open, write, close, rename) each waiting
+  // an event-loop iteration it added 0.6 s to a keyframe seek's reply while the loop was busy (container, 60 ms of other work
+  // per iteration; the desk's first minutes after a start: 1.6–2.2 s between the seek's end and its reply). A few KB
+  // synchronously is well under a millisecond of the event loop.
   async savedReplays() {
     let text;
-    try { text = await readFile(this.replaysPath(), 'utf8'); } catch (e) { if (e.code === 'ENOENT') return []; throw Error('Saved replays could not be read (' + (e.code || e.message) + '); the file was left unchanged: ' + this.replaysPath()); }
+    try { text = readFileSync(this.replaysPath(), 'utf8'); } catch (e) { if (e.code === 'ENOENT') return []; throw Error('Saved replays could not be read (' + (e.code || e.message) + '); the file was left unchanged: ' + this.replaysPath()); }
     try { return parseSavedReplays(text); } catch (e) { throw Error('Saved replays file is damaged (' + e.message + '); it was left unchanged: ' + this.replaysPath()); }
   }
   /** Saved-replay file updates run one at a time (read-modify-write), each via a unique temp file + rename. */
@@ -1790,13 +1841,13 @@ export class DeskService {
     const run = (this.replayWrites || Promise.resolve()).then(async () => {
       const sessions = change(await this.savedReplays());
       const path = this.replaysPath(), temp = path + '.' + randomUUID() + '.tmp';
-      try { await mkdir(join(this.runtime, 'desk'), { recursive: true }); await this.writeReplaysFile(temp, JSON.stringify({ version: 2, sessions })); await rename(temp, path); }
-      catch (e) { await unlink(temp).catch(() => {}); throw Error('Replay sessions could not be saved (' + (e.code || e.message) + ')'); }
+      try { mkdirSync(join(this.runtime, 'desk'), { recursive: true }); await this.writeReplaysFile(temp, JSON.stringify({ version: 2, sessions })); renameSync(temp, path); }
+      catch (e) { try { unlinkSync(temp); } catch { /* none */ } throw Error('Replay sessions could not be saved (' + (e.code || e.message) + ')'); }
     });
     this.replayWrites = run.catch(() => {});
     return run;
   }
-  writeReplaysFile(path, text) { return writeFile(path, text); } // (separate so tests can simulate a failing disk)
+  writeReplaysFile(path, text) { writeFileSync(path, text); return Promise.resolve(); } // (separate so tests can simulate a failing disk)
   saveReplays() {
     return this.updateReplays(saved => {
       const open = [...this.replays.values()].map(r => ({ group: r.group, ...r.session.describe(), ...(r.replaced?.length ? { replaced: r.replaced } : {}), reader: RECOVERY_VERSION, savedAt: Date.now() }));

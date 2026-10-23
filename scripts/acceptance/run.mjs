@@ -10,6 +10,8 @@
 //        [--at "2026-10-12 11:58:00"] (Chicago time) [--keys CME:ESZ6,CME:NQZ6,…] [--primary CME:ESZ6] [--label desk|container]
 //        [--store <live-store folder>] [--executable <chromium>] [--headless] [--out <folder>] [--suite charts,flow[,…]]
 //   node scripts/acceptance/run.mjs --print-expected charts [--at …] [--primary …]   expected values of that suite's manual steps (no browser)
+// --suite charts also takes [--two-at "<Chicago time>"] (target of its two-session replay; default --at), [--charts fn,…] (only those
+// check functions) and, container only, [--perturb-charts <id,…|all>] (its second batch's expected values changed on purpose: each must FAIL).
 // --label defaults to "desk" on Windows and "container" elsewhere; a container / fixture report is never acceptance.
 import { writeFile, rm } from 'node:fs/promises';
 import { join, dirname, resolve } from 'node:path';
@@ -22,9 +24,10 @@ import { SUITE as chartsSuite } from './checks/charts.mjs';
 import * as flowSuite from './checks/flow.mjs';
 import { runPlatform } from './checks/platform.mjs';
 import { runPlatformFinal } from './checks/platform-final.mjs';
+import * as studiesSuite from './checks/studies.mjs';
 
 /** Check suites run after the core checks with --suite a,b (default: none — the core run is unchanged), on the same replay, panels and expected tape. */
-const SUITES = { charts: chartsSuite, flow: flowSuite };
+const SUITES = { charts: chartsSuite, flow: flowSuite, studies: studiesSuite };
 /** Suites that run on their own (--suite <name> alone, or --print-expected <name>): their own replays and checks. */
 const STANDALONE = { platform: a => runPlatform(a), 'platform-live': a => runPlatform(a, { live: true }), 'platform-final': a => runPlatformFinal(a) };
 

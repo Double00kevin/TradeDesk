@@ -207,12 +207,13 @@ export function nearestRank(xs, p) { if (!xs.length) return null; const s = [...
  * Big-trade bubbles with one bubble per print (docs/TAPE.md#bubbles, grouping "raw", mode volume / delta / split, no execution filter):
  * prints placed at or after `fromUs`; manual threshold q ≥ n, or automatic (C8): for a print placed in minute M the
  * reference set is every print placed in minutes [M − minutes, M) of the same session, threshold = max(floor, nearest-rank
- * pct) and fewer than minSample references → warming up (no bubble). Returns { count, warming, thresholds: Map minute → value }.
+ * pct) and fewer than minSample references → warming up (no bubble). Returns { count, warming, thresholds: Map minute → value,
+ * refs: Map minute → number of reference prints }.
  */
 export function rawBubbles(rows, fromUs, { threshold = 'auto', mode = 'volume', pct = 99.5, minutes = 30, minSample = 100, floor = 10, sessionOf: sessionAt }) {
   // q per print: volume / split = contracts; delta = |buy − sell| = contracts of a print with a side, none without one.
   const qOf = r => mode === 'delta' ? (r.side ? r.size : null) : r.size;
-  let count = 0, warming = 0; const thresholds = new Map(), sorted = rows; // tape rows are in placement order
+  let count = 0, warming = 0; const thresholds = new Map(), refs = new Map(), sorted = rows; // tape rows are in placement order
   const memo = new Map(), sessionOf = t => { const m = Math.floor(t / 60e6); let s = memo.get(m); if (s === undefined) memo.set(m, s = sessionAt(m * 60e6)); return s; }; // sessions start on a minute
   const minuteOf = t => Math.floor(t / 60e6) * 60e6;
   let lo = 0;
@@ -225,12 +226,12 @@ export function rawBubbles(rows, fromUs, { threshold = 'auto', mode = 'volume', 
       const from = M - minutes * 60e6, session = sessionOf(r.t), q = [];
       while (lo < sorted.length && sorted[lo].t < from) lo++;
       for (let j = lo; j < sorted.length && sorted[j].t < M; j++) { const x = qOf(sorted[j]); if (x != null && sessionOf(sorted[j].t) === session) q.push(x); }
-      thresholds.set(M, q.length < minSample ? null : Math.max(floor, nearestRank(q, pct)));
+      thresholds.set(M, q.length < minSample ? null : Math.max(floor, nearestRank(q, pct))); refs.set(M, q.length);
     }
     const th = thresholds.get(M);
     if (th == null) warming++; else if (q >= th) count++;
   }
-  return { count, warming, thresholds };
+  return { count, warming, thresholds, refs };
 }
 
 /**
@@ -373,3 +374,298 @@ export function liquidityFlowSteps(samples, rows, { depth = 10, gapMs = 5000, st
   }
   return out;
 }
+
+// ---- acceptance/flow2 (docs/DEFINITIONS.md#acceptance-flow2): DOM catalog strips and columns, VWAP periods, signals ----------
+
+/**
+ * Tape rows ({ t, srcT, price, size, side, hist } from ./recording.mjs tapeFrom) with `tick` and the aggressor order id
+ * `agg` of each live print, taken from the recorded `T` / `TC` lines in order (history rows carry none). The browser keeps
+ * ids only for its newest `keep` prints (docs/DEFINITIONS.md#td-order-grouping; TAPE_META_KEEP 50,000): older rows get ''.
+ * Returns { rows, live, ids } (live = live rows matched, ids = live prints in the lines; equal when the zip is exact).
+ */
+export function withAggressorIds(rows, lines, tickSize, keep = 50000) {
+  const ids = [];
+  for (const r of lines) { if (r[1] !== 'T' && r[1] !== 'TC') continue; const cb = r[3]; if (cb === 'I' || cb === 'H' || r[5] == null || !(r[6] > 0)) continue; ids.push(r[8] == null ? '' : String(r[8])); }
+  let j = 0; const n = rows.length, out = new Array(n);
+  for (let i = 0; i < n; i++) { const r = rows[i], agg = r.hist ? '' : (ids[j++] ?? ''); out[i] = { ...r, tick: toTick(r.price, tickSize), agg: i >= n - keep ? agg : '' }; }
+  return { rows: out, live: j, ids: ids.length };
+}
+
+/** First index of rows (placement order) with t ≥ us. */
+export function lowerIndex(rows, us) { let lo = 0, hi = rows.length; while (lo < hi) { const m = (lo + hi) >> 1; if (rows[m].t < us) lo = m + 1; else hi = m; } return lo; }
+
+/**
+ * Aggressive orders (DEFINITIONS R1): consecutive rows with a known side and the same key — 'i' + aggressor id + side when
+ * the row carries an id, else 't' + source time + side; a row without a side is a group of its own (never an order).
+ * Each: { first, place (placement µs of its first row), side, volume, buy, sell, unknown, prints, tick (volume-weighted
+ * price rounded to the nearest tick, halves up), grouping 'id' | 'time' | null }. rows need `tick` and `agg`.
+ */
+export function aggressiveOrders(rows, from = 0, to = rows.length) {
+  const out = []; let g = null, key = null;
+  const close = () => { if (g) { g.tick = Math.round(g.pv / g.volume); delete g.pv; out.push(g); } g = null; key = null; };
+  for (let i = Math.max(0, from); i < Math.min(to, rows.length); i++) {
+    const r = rows[i], k = r.side ? (r.agg ? 'i' + r.agg + ':' + r.side : 't' + r.srcT + ':' + r.side) : null;
+    if (k === null || k !== key) close();
+    if (!g) { g = { first: i, place: r.t, side: r.side, volume: 0, buy: 0, sell: 0, unknown: 0, prints: 0, pv: 0, grouping: k == null ? null : k[0] === 'i' ? 'id' : 'time' }; key = k; }
+    g.volume += r.size; g.pv += r.size * r.tick; g.prints++;
+    if (r.side > 0) g.buy += r.size; else if (r.side < 0) g.sell += r.size; else g.unknown += r.size;
+    if (k === null) close();
+  }
+  close(); return out;
+}
+
+/**
+ * DOM Big Trades column (docs/DOM.md catalog): aggressive orders placed from the first row with t ≥ fromUs, of at least
+ * max(1, min) contracts, per tick of their volume-weighted price: { buy, sell, unknown (counts), largest, largestSide }
+ * (the first order of the largest size keeps it). Returns { rows: Map tick → row, grouping: { id, time } }.
+ */
+export function bigTradeRowsExp(rows, fromUs, min) {
+  const out = new Map(), grouping = { id: 0, time: 0 }, m = Math.max(1, min);
+  for (const o of aggressiveOrders(rows, lowerIndex(rows, fromUs))) {
+    if (o.volume < m) continue;
+    let r = out.get(o.tick); if (!r) out.set(o.tick, r = { buy: 0, sell: 0, unknown: 0, largest: 0, largestSide: 0 });
+    if (o.side > 0) r.buy++; else if (o.side < 0) r.sell++; else r.unknown++;
+    if (o.grouping === 'id') grouping.id++; else if (o.grouping === 'time') grouping.time++;
+    if (o.volume > r.largest) { r.largest = o.volume; r.largestSide = o.side; }
+  }
+  return { rows: out, grouping };
+}
+
+/**
+ * DOM Delta Bar strip (docs/DOM.md): buckets of `seconds` aligned to multiples of the period (epoch), rows with
+ * t ≥ fromUs (the session start); the last `count` buckets up to the one holding nowUs: [start, delta (buy − sell; null for
+ * a bucket that ends at or before fromUs), no-side volume].
+ */
+export function deltaBarsExp(rows, fromUs, nowUs, seconds, count) {
+  const B = seconds * 1e6, m = new Map();
+  for (let i = lowerIndex(rows, fromUs); i < rows.length; i++) { const r = rows[i]; const b = Math.floor(r.t / B); let x = m.get(b); if (!x) m.set(b, x = [0, 0, 0]); if (r.side > 0) x[1] += r.size; else if (r.side < 0) x[0] += r.size; else x[2] += r.size; }
+  const last = Math.floor(nowUs / B), out = [];
+  for (let b = last - count + 1; b <= last; b++) { const x = m.get(b); out.push([b * B, (b + 1) * B <= fromUs ? null : x ? x[1] - x[0] : 0, x ? x[2] : 0]); }
+  return out;
+}
+
+/**
+ * DOM CVD strip with its size filter (DEFINITIONS R7 and #acceptance-flow2): unit 'print' (each print) or 'order' (each
+ * aggressive order of aggressiveOrders, booked at its first row's placement time); a print / order counts when its size
+ * is in [min, max] (0 = no bound, both ends inclusive; no-side prints are filtered the same way and go to "(?n)").
+ * Cumulative buy − sell from fromUs; points = the cumulative value at the end of each of the last `count` buckets of
+ * `seconds` up to nowUs (null for a bucket ending at or before fromUs). Returns { value, unknown, points }.
+ */
+export function cvdExp(rows, fromUs, nowUs, seconds, count, { unit = 'print', min = 0, max = 0 } = {}) {
+  const B = seconds * 1e6, m = new Map(), ok = q => q > 0 && (!min || q >= min) && (!max || q <= max);
+  const add = (place, side, q) => { const b = Math.floor(place / B); let x = m.get(b); if (!x) m.set(b, x = [0, 0, 0]); if (side > 0) x[1] += q; else if (side < 0) x[0] += q; else x[2] += q; };
+  const i0 = lowerIndex(rows, fromUs);
+  if (unit === 'order') { for (const o of aggressiveOrders(rows, i0)) if (ok(o.volume)) add(o.place, o.side, o.volume); }
+  else for (let i = i0; i < rows.length; i++) { const r = rows[i]; if (ok(r.size)) add(r.t, r.side, r.size); }
+  const last = Math.floor(nowUs / B), first = last - count + 1; let cum = 0, unknown = 0;
+  for (const b of [...m.keys()].sort((a, c) => a - c)) if (b < first) { const x = m.get(b); cum += x[1] - x[0]; unknown += x[2]; }
+  const points = [];
+  for (let b = first; b <= last; b++) { const x = m.get(b); if (x) { cum += x[1] - x[0]; unknown += x[2]; } points.push((b + 1) * B <= fromUs ? null : cum); }
+  return { value: cum, unknown, points };
+}
+
+/**
+ * DOM Book Speed strip (docs/DOM.md, DEFINITIONS R8): columns (times ms, oldest first; e = updates/s of each, null = no
+ * count) in (now − window, now]; a break of more than two columns (> 2 × resMs) restarts the moving mean over `smooth`
+ * columns (null point); current = the newest point. Coverage: expected = window ÷ res columns, covered = columns with a
+ * count, gaps, startsAt (first column later than the window start + 2 columns), text "coverage N% of W s[, g gap(s)]".
+ */
+export function bookSpeedExp(cols, nowMs, windowMs, smooth, resMs = 250) {
+  const points = []; let run = [], prev = null, gaps = 0, covered = 0, firstT = null;
+  for (const c of cols) {
+    if (c.t > nowMs) break; if (c.t <= nowMs - windowMs) continue;
+    if (firstT == null) firstT = c.t;
+    if (prev != null && c.t - prev > 2 * resMs) { run = []; points.push(null); gaps++; }
+    prev = c.t;
+    if (c.e == null) { run = []; points.push(null); continue; }
+    covered++; run.push(c.e); if (run.length > Math.max(1, smooth)) run.shift();
+    points.push(run.reduce((a, b) => a + b, 0) / run.length);
+  }
+  const expected = Math.max(1, Math.round(windowMs / resMs)), pct = Math.min(100, covered / expected * 100);
+  const text = covered ? 'coverage ' + Math.round(pct) + '% of ' + Math.round(windowMs / 1000) + ' s' + (gaps ? ', ' + gaps + ' gap' + (gaps > 1 ? 's' : '') : '') : 'no book columns in the window';
+  return { points, current: points.length ? points[points.length - 1] : null, gaps, coverage: { expected, covered, gaps, startsAt: firstT != null && firstT - (nowMs - windowMs) > 2 * resMs ? firstT : null, text } };
+}
+
+/**
+ * DOM Spread strip (DEFINITIONS R9): the spread (ticks; null = one-sided) of each column (times ms) in (now − window, now];
+ * a break of > 2 columns inserts a gap point after which the smoothing restarts; smoothing none / EMA (α = 2 ÷ (n + 1),
+ * seeded with the first value; a null sample does not advance it) / SMA (last n values since the restart, null until n).
+ * Returns { points (smoothed), raw, current (the smoothed value of the newest sample since the last gap), last (newest raw),
+ * min, max, mean (raw samples), gaps }.
+ */
+export function spreadStripExp(cols, nowMs, windowMs, { kind = 'none', n = 4 } = {}, resMs = 250) {
+  const raw = [], gap = []; let prev = null, min = null, max = null, sum = 0, cnt = 0;
+  for (const c of cols) {
+    if (c.t > nowMs) break; if (c.t <= nowMs - windowMs) continue;
+    if (prev != null && c.t - prev > 2 * resMs) { raw.push(null); gap.push(true); }
+    prev = c.t; raw.push(c.s ?? null); gap.push(false);
+    if (c.s != null) { min = min == null ? c.s : Math.min(min, c.s); max = max == null ? c.s : Math.max(max, c.s); sum += c.s; cnt++; }
+  }
+  const points = []; let e = null, win = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (gap[i]) { e = null; win = []; points.push(null); continue; }
+    const v = raw[i]; if (v == null) { points.push(null); continue; }
+    if (kind === 'ema') { e = e == null ? v : e + 2 / (n + 1) * (v - e); points.push(e); }
+    else if (kind === 'sma') { win.push(v); if (win.length > n) win.shift(); points.push(win.length < n ? null : win.reduce((a, b) => a + b, 0) / n); }
+    else points.push(v);
+  }
+  let current = null; for (let i = points.length - 1; i >= 0; i--) { if (gap[i]) break; if (raw[i] != null) { current = points[i]; break; } }
+  return { points, raw, current, last: raw.length ? raw[raw.length - 1] : null, min, max, mean: cnt ? sum / cnt : null, gaps: gap.filter(Boolean).length };
+}
+
+/**
+ * E19 ledger on the DOM strip's buckets (DEFINITIONS #td-dom-ice-stop, #td-cumulative-ice-stop): every iceberg and stop-run
+ * signal known by nowUs books each size increase of its size history (`hist` [[at, size]], else [[at ?? time, size]])
+ * at its own time, signed (iceberg: side > 0 +; stop run: buy +); only increments in or after the bucket holding fromUs
+ * (the session start) and at or before nowUs count. Returns, for the last `count` buckets up to the one holding nowUs,
+ * { starts, ice (cumulative; null without MBO), stop, iceNow, stopNow }.
+ */
+export function iceStopExp(signals, fromUs, nowUs, seconds, count, mbo) {
+  const B = seconds * 1e6, inc = [], from = Math.floor(fromUs / B);
+  for (const s of signals) {
+    if ((s.at ?? s.time) > nowUs) continue;
+    const ice = s.kind === 'iceberg', stop = s.kind === 'sweep' && s.detail?.stopRun; if (!ice && !stop) continue;
+    let counted = 0;
+    for (const [t, size] of (s.hist?.length ? s.hist : [[s.at ?? s.time, s.size]])) { if (t > nowUs) break; const d = size - counted; counted = size; if (d && Math.floor(t / B) >= from) inc.push([Math.floor(t / B), ice ? 'i' : 's', (s.side > 0 ? 1 : -1) * d]); }
+  }
+  const last = Math.floor(nowUs / B), shownFrom = Math.max(from, last - count + 1), starts = [], ice = [], stop = [];
+  for (let b = shownFrom; b <= last; b++) { let a = 0, c = 0; for (const [k, w, d] of inc) if (k <= b) { if (w === 'i') a += d; else c += d; } starts.push(b * B); ice.push(mbo ? a : null); stop.push(c); }
+  return { starts, ice, stop, iceNow: ice.length ? ice[ice.length - 1] : null, stopNow: stop.length ? stop[stop.length - 1] : 0 };
+}
+
+/**
+ * DOM POC Dynamic (DEFINITIONS R3): developing POC / VAH / VAL of the rows placed at or after fromUs (valueArea of
+ * ./expect.mjs: lower-price ties, pairs rule, `pct` %) and the path: at the end of each minute holding a print, once a later
+ * print or the data clock (nowUs) has passed it, the POC of every print placed before that end — kept when it differs from
+ * the previous entry ({ at, from, to }). Returns { poc, vah, val, total, path }.
+ */
+export function pocDynamicExp(rows, fromUs, nowUs, pct, valueAreaOf) {
+  const prof = new Map(), path = []; let total = 0, minute = null, last = null;
+  const close = at => { const p = valueAreaOf(prof, pct).poc; if (p != null && p !== last) { path.push({ at, from: last, to: p }); last = p; } };
+  for (let i = lowerIndex(rows, fromUs); i < rows.length; i++) {
+    const r = rows[i]; if (!(r.size > 0)) continue; const m = Math.floor(r.t / 60e6);
+    if (minute != null && m > minute) close((minute + 1) * 60e6);
+    minute = m; prof.set(r.tick, (prof.get(r.tick) || 0) + r.size); total += r.size;
+  }
+  const cur = valueAreaOf(prof, pct);
+  if (minute != null && nowUs >= (minute + 1) * 60e6 && cur.poc != null && cur.poc !== last) path.push({ at: (minute + 1) * 60e6, from: last, to: cur.poc });
+  return { poc: cur.poc, vah: cur.vah, val: cur.val, total, path };
+}
+
+/**
+ * DOM Session Imbalance (DEFINITIONS #session-imbalance, R4): per-price session rows [sold, bought, no side] of rows with
+ * t ≥ fromUs; diagonal rule: buy imbalance at k when bought(k) ≥ min and bought(k) ≥ ratio × sold(k − 1) with sold(k − 1) > 0
+ * (zero opposite skipped); sell at k when sold(k) ≥ min and sold(k) ≥ ratio × bought(k + 1) > 0; stacked = runs of ≥ stack
+ * consecutive ticks; ratio = (bought − sold) ÷ (bought + sold) of the session; unknown = no-side contracts.
+ */
+export function sessionImbalanceExp(rows, fromUs, { ratio = 3, min = 50, stack = 3 } = {}) {
+  const m = new Map(); let ask = 0, bid = 0, unknown = 0;
+  for (let i = lowerIndex(rows, fromUs); i < rows.length; i++) { const r = rows[i]; let x = m.get(r.tick); if (!x) m.set(r.tick, x = [0, 0, 0]); if (r.side > 0) { x[1] += r.size; ask += r.size; } else if (r.side < 0) { x[0] += r.size; bid += r.size; } else { x[2] += r.size; unknown += r.size; } }
+  const buy = [], sell = [];
+  for (const [k, [s, b]] of m) {
+    const below = m.get(k - 1)?.[0] ?? 0, above = m.get(k + 1)?.[1] ?? 0;
+    if (b >= min && below > 0 && b >= ratio * below) buy.push(k);
+    if (s >= min && above > 0 && s >= ratio * above) sell.push(k);
+  }
+  buy.sort((a, c) => a - c); sell.sort((a, c) => a - c);
+  const runs = ks => { const out = []; let a = null, p = null; for (const k of ks) { if (p !== null && k === p + 1) { p = k; continue; } if (a !== null && p - a + 1 >= stack) out.push([a, p]); a = p = k; } if (a !== null && p - a + 1 >= stack) out.push([a, p]); return out; };
+  return { buy, sell, stackedBuy: runs(buy), stackedSell: runs(sell), ratio: ask + bid > 0 ? (ask - bid) / (ask + bid) : null, unknown };
+}
+
+/** Time bars of `seconds` (epoch-aligned) of rows with t ≥ fromUs: [{ start, high, low (ticks), volume, buy, sell, unknown }]. */
+export function tickBars(rows, fromUs, seconds) {
+  const P = seconds * 1e6, out = []; let bar = null;
+  for (let i = lowerIndex(rows, fromUs); i < rows.length; i++) {
+    const r = rows[i], start = Math.floor(r.t / P) * P;
+    if (!bar || bar.start !== start) out.push(bar = { start, high: r.tick, low: r.tick, volume: 0, buy: 0, sell: 0, unknown: 0 });
+    bar.high = Math.max(bar.high, r.tick); bar.low = Math.min(bar.low, r.tick); bar.volume += r.size;
+    if (r.side > 0) bar.buy += r.size; else if (r.side < 0) bar.sell += r.size; else bar.unknown += r.size;
+  }
+  return out;
+}
+
+/**
+ * Zig Zag swings (docs/STUDIES.md zigzag, DEFINITIONS E04 and #acceptance-flow2; whole bars, ticks). Before the first swing
+ * the highest high and lowest low since the first bar are tracked; once they lie on different bars and are ≥ reversal
+ * apart, the extreme that came first is the first swing (confirmed at this bar). Then a bar that makes a new extreme of the
+ * leg only extends it; otherwise a swing high is confirmed when the bar's low is ≤ the leg high − reversal (the new leg's
+ * low starts at this bar), a swing low when its high is ≥ the leg low + reversal. Returns { swings: [{ kind, index, tick,
+ * confirmedAt }], dir (+1 rising leg, −1 falling, 0 none), hi, hiIndex, lo, loIndex }.
+ */
+export function zigzagSwings(bars, reversal) {
+  const swings = []; let dir = 0, hi = -Infinity, hiI = -1, lo = Infinity, loI = -1;
+  bars.forEach((b, i) => {
+    if (dir === 0) {
+      if (b.high > hi) { hi = b.high; hiI = i; } if (b.low < lo) { lo = b.low; loI = i; }
+      if (hiI !== loI && hi - lo >= reversal) { if (hiI < loI) { swings.push({ kind: 'high', index: hiI, tick: hi, confirmedAt: i }); dir = -1; } else { swings.push({ kind: 'low', index: loI, tick: lo, confirmedAt: i }); dir = 1; } }
+    } else if (dir > 0) {
+      if (b.high > hi) { hi = b.high; hiI = i; }
+      else if (hi - b.low >= reversal) { swings.push({ kind: 'high', index: hiI, tick: hi, confirmedAt: i }); dir = -1; lo = b.low; loI = i; }
+    } else {
+      if (b.low < lo) { lo = b.low; loI = i; }
+      else if (b.high - lo >= reversal) { swings.push({ kind: 'low', index: loI, tick: lo, confirmedAt: i }); dir = 1; hi = b.high; hiI = i; }
+    }
+  });
+  return { swings, dir, hi, hiIndex: hiI, lo, loIndex: loI };
+}
+
+/**
+ * DOM Volume Swing column (DEFINITIONS R5, #volume-swing): legs between consecutive confirmed swings (bars after one swing
+ * bar up to and including the next), marked at the ending swing's tick 'H <volume>' / 'L <volume>'; the developing leg (bars
+ * after the last swing bar) at its extreme so far, lower case 'h <volume>…' / 'l <volume>…'; the last `keep` marks.
+ * Returns [{ tick, kind, confirmed, text }].
+ */
+export function volumeSwingExp(bars, reversal, keep = 4) {
+  const z = zigzagSwings(bars, reversal), marks = [], vol = (a, b) => { let v = 0; for (let i = a; i <= b; i++) v += bars[i].volume; return v; };
+  for (let j = 1; j < z.swings.length; j++) { const s = z.swings[j]; marks.push({ tick: s.tick, kind: s.kind, confirmed: true, text: (s.kind === 'high' ? 'H ' : 'L ') + vol(z.swings[j - 1].index + 1, s.index) }); }
+  if (z.swings.length) {
+    const s = z.swings.at(-1), up = s.kind === 'low', from = s.index + 1;
+    if (from < bars.length) marks.push({ tick: up ? z.hi : z.lo, kind: up ? 'high' : 'low', confirmed: false, text: (up ? 'h ' : 'l ') + vol(from, bars.length - 1) + '…' });
+  }
+  return { marks: marks.slice(-keep), swings: z.swings };
+}
+
+/**
+ * DOM VWAP column (docs/STUDIES.md#vwap; DEFINITIONS #acceptance-flow2): mid and envelopes in ticks over the rows the period
+ * selects at the data clock: session (t ≥ session start), rth (t ≥ the start of the RTH segment holding now: overnight,
+ * regular hours, post-close), week / month (trading date — the day after the session's 17:00 open — in now's Monday–Sunday
+ * week / calendar month), anchored (t ≥ anchorUs), seconds / minutes (t in (tLast − W, tLast], tLast = newest row), orders
+ * (the rows of the last N runs of consecutive prints with the same placement time and side; fewer than N → null).
+ * σ = √(Σq·k²/Σq − mid²); envelopes mid ± b·σ (sd) or mid × (1 ± b/100) (percent). Returns { mid, upper[], lower[], rows } or null.
+ */
+export function vwapPeriodExp(rows, { mode, value = 30, anchorUs = null, envelope = 'sd', bands = [], nowUs, sessionStartOf, rthSegmentStartOf, tradingDateOf }) {
+  let pick = [];
+  if (!rows.length) return null;
+  if (mode === 'session') { const s = sessionStartOf(nowUs); pick = rows.filter(r => r.t >= s); }
+  else if (mode === 'rth') { const s = rthSegmentStartOf(nowUs); pick = rows.filter(r => r.t >= s); }
+  else if (mode === 'week' || mode === 'month') {
+    const key = d => { if (mode === 'month') return d.slice(0, 7); const x = new Date(d + 'T00:00:00Z'), wd = (x.getUTCDay() + 6) % 7; return new Date(x.getTime() - wd * 86400e3).toISOString().slice(0, 10); };
+    const want = key(tradingDateOf(nowUs)); pick = rows.filter(r => key(tradingDateOf(r.t)) === want);
+  } else if (mode === 'anchored') pick = anchorUs == null ? [] : rows.filter(r => r.t >= anchorUs);
+  else if (mode === 'seconds' || mode === 'minutes') { const W = value * (mode === 'minutes' ? 60e6 : 1e6), tl = rows[rows.length - 1].t; pick = rows.filter(r => r.t > tl - W && r.t <= tl); }
+  else if (mode === 'orders') {
+    const runs = []; let prev = null;
+    for (const r of rows) { if (!prev || prev.t !== r.t || prev.side !== r.side) runs.push([]); runs[runs.length - 1].push(r); prev = r; }
+    if (runs.length < value) return null; pick = runs.slice(-value).flat();
+  }
+  let q = 0, qk = 0, qk2 = 0; for (const r of pick) { q += r.size; qk += r.size * r.tick; qk2 += r.size * r.tick * r.tick; }
+  if (!q) return null;
+  const mid = qk / q, sigma = Math.sqrt(Math.max(0, qk2 / q - mid * mid));
+  const on = bands.filter(b => b > 0), off = b => envelope === 'percent' ? mid * b / 100 : b * sigma;
+  return { mid, sigma, upper: on.map(b => mid + off(b)), lower: on.map(b => mid - off(b)), rows: pick.length };
+}
+
+/**
+ * DOM Signals column (docs/DOM.md catalog; DEFINITIONS #acceptance-flow2): marks per tick for signals with time in
+ * (now − lookback, now]: A absorption (at its level), S stop-run sweep / W other sweep (at the sweep's last price), I iceberg
+ * (at its level). list: [{ kind: 'A'|'S'|'W'|'I', time, tick }]. Returns Map tick → text ('A', 'A2 W', …: kinds in the
+ * order A S W I, a count after the letter when > 1).
+ */
+export function signalMarksExp(list, nowUs, lookbackUs) {
+  const m = new Map();
+  for (const x of list) { if (!(x.time > nowUs - lookbackUs && x.time <= nowUs)) continue; let r = m.get(x.tick); if (!r) m.set(x.tick, r = { A: 0, S: 0, W: 0, I: 0 }); r[x.kind]++; }
+  return new Map([...m].map(([k, r]) => [k, ['A', 'S', 'W', 'I'].filter(c => r[c]).map(c => c + (r[c] > 1 ? r[c] : '')).join(' ')]));
+}
+
+/** Burst state of the instant speed (docs/TAPE.md#speed): BURST when the value is > 0 and ≥ a known p95. */
+export const burstOf = (value, p95) => value != null && value > 0 && p95 != null && value >= p95;
