@@ -41,7 +41,7 @@ export class Sampler {
     await hook(this.page, 'metrics.reset').catch(() => {});
     const pages = this.context.pages(), heaps = [];
     for (const [i, p] of pages.entries()) heaps.push({ page: i, main: p === this.page, ...(await pageHeap(this.context, p)) });
-    const windows = (snap.windows || []).map(w => ({ index: w.index, main: w.main, closed: w.closed, frames: w.frames, frameHist: histogram(w.frameSamples || []), longTasks: (w.longSamples || []).map(x => Math.round(x.duration)),
+    const windows = (snap.windows || []).map(w => ({ index: w.index, main: w.main, closed: w.closed, hiddenMs: w.hiddenMs ?? null, frames: w.frames, frameHist: histogram(w.frameSamples || []), longTasks: (w.longSamples || []).map(x => Math.round(x.duration)),
       inputs: w.inputs, inputHist: histogram(fillInputs(w.eventSamples || [], w.inputs)), frameP95: w.frameP95, frameP99: w.frameP99 }));
     return { kind: 'sample', atMs, sinceMs: since, elapsedMs: atMs - since,
       hub: hub.error ? { error: hub.error } : { heapUsed: hub.memory.heapUsed, rss: hub.memory.rss, peak: hub.peak, postGc: (hub.gc?.postGc || []).filter(x => x.atMs > since).map(x => [x.atMs, x.heapUsed]), lastPostGc: hub.gc?.lastPostGc || null,
@@ -115,15 +115,39 @@ export function fillInputs(events, inputs) {
 }
 
 /** Judge a list of samples against every budget (budgets.mjs). `startMs`: when the run started (growth baseline). */
+/**
+ * A window's sample is throttled when the window was hidden for over 10 % of it (minimised, or occluded: Chrome reports a fully
+ * covered window as hidden) or drew under 60 % of that window's median frames per sample (Chrome throttles covered, background
+ * or display-off windows without always reporting them hidden). DEFINITIONS measure frame time per visible window, so throttled
+ * samples are left out of BUD-FRAME and BUD-INPUT (an input's Event Timing duration runs to the next paint, which a throttled
+ * window delays by up to seconds) and reported as throttled minutes; a sample in which every window was throttled is left out of
+ * BUD-DATALAT too (a draw that waits for a throttled frame is not desk latency).
+ */
+export function throttledWindows(samples) {
+  const frames = new Map();
+  for (const s of samples) for (const w of s.windows || []) { const k = winKey(w); if (!frames.has(k)) frames.set(k, []); if (w.frames) frames.get(k).push(w.frames); }
+  const median = new Map([...frames].map(([k, xs]) => [k, percentile(xs, 50) ?? 0]));
+  return (s, w) => (w.hiddenMs != null && s.elapsedMs > 0 && w.hiddenMs > 0.1 * s.elapsedMs) || (median.get(winKey(w)) > 0 && (w.frames || 0) < 0.6 * median.get(winKey(w)));
+}
+const winKey = w => (w.main ? 'main' : 'child-' + w.index);
 export function judgeSamples(samples, { startMs = samples[0]?.sinceMs ?? 0, hubRecv = null } = {}) {
-  const byWin = new Map();
+  const byWin = new Map(), throttled = throttledWindows(samples);
   for (const s of samples) for (const w of s.windows || []) {
-    const k = (w.main ? 'main' : 'child-' + w.index); const x = byWin.get(k) || { hist: {}, long200: 0, minutes: 0, frames: 0 };
+    const k = winKey(w); const x = byWin.get(k) || { hist: {}, long200: 0, minutes: 0, frames: 0, throttledMinutes: 0 };
+    if (throttled(s, w)) { x.throttledMinutes += s.elapsedMs / 60e3; byWin.set(k, x); continue; }
     x.hist = mergeHist(x.hist, w.frameHist); x.long200 += (w.longTasks || []).filter(d => d > 200).length; if (w.frames) x.minutes += s.elapsedMs / 60e3; x.frames += w.frames || 0; byWin.set(k, x);
   }
-  const frame = [...byWin.entries()].map(([k, x]) => ({ window: k, frames: x.frames, ...judgeFrame({ p95: histPercentile(x.hist, 95), p99: histPercentile(x.hist, 99), longOver200: x.long200, minutes: x.minutes }) }));
-  const inputHist = mergeHist(...samples.flatMap(s => (s.windows || []).map(w => w.inputHist)));
-  const lat = dataLatencyOf(samples, hubRecv), { hist: latHist, ...latSplit } = lat;
+  // Under half the window's minutes visible and unthrottled: no verdict (too little of the run measured).
+  const frame = [...byWin.entries()].map(([k, x]) => {
+    const j = judgeFrame({ p95: histPercentile(x.hist, 95), p99: histPercentile(x.hist, 99), longOver200: x.long200, minutes: x.minutes });
+    const few = x.minutes < 0.5 * (x.minutes + x.throttledMinutes);
+    return { window: k, frames: x.frames, throttledMinutes: Math.round(x.throttledMinutes * 10) / 10, ...j, ...(few ? { status: 'SKIP', note: 'visible and unthrottled for under half the run (' + Math.round(x.minutes) + ' of ' + Math.round(x.minutes + x.throttledMinutes) + ' min): no verdict' } : {}) };
+  });
+  const inputHist = mergeHist(...samples.flatMap(s => (s.windows || []).filter(w => !throttled(s, w)).map(w => w.inputHist)));
+  const allThrottled = s => (s.windows || []).length > 0 && s.windows.every(w => throttled(s, w));
+  const latSamples = samples.filter(s => !allThrottled(s));
+  const lat = dataLatencyOf(latSamples, hubRecv), { hist: latHist, ...latSplit } = lat;
+  latSplit.throttledSamplesLeftOut = samples.length - latSamples.length;
   const postGc = samples.flatMap(s => s.hub?.postGc || []).map(([atMs, bytes]) => ({ atMs, bytes }));
   const maxPostGc = Math.max(0, ...postGc.map(x => x.bytes), ...samples.map(s => s.hub?.peak?.postGcHeap || 0));
   const maxRss = Math.max(0, ...samples.map(s => Math.max(s.hub?.rss || 0, s.hub?.peak?.rss || 0)));
