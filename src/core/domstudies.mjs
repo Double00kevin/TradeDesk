@@ -18,6 +18,7 @@ import { groupPrints } from './tapeflow.mjs';
 import { volumeSwingLegs } from './ownstudies.mjs';
 import { cumulativeIceStop } from './flowstudies.mjs';
 import { smoothSeries } from './regime.mjs';
+import { computeStudy } from './studylib.mjs';
 
 export const DOM_STUDIES_VERSION = 1;
 const CXL = FLAG.CANCELLED, MIN_US = 60e6;
@@ -233,4 +234,23 @@ export class OrderFilterCache {
    */
   put(side, tick, orders, sizeNow, countNow, nowMs) { const id = side + ':' + tick; this.flight.delete(id); this.entries.set(id, { orders, size: sizeNow, count: countNow, at: nowMs }); }
   fail(side, tick) { this.flight.delete(side + ':' + tick); }
+}
+
+// ---- DOM Important Levels (DEFINITIONS #dom-important-levels; feat/dom-reference-final) ---------------------------------
+/** Row labels of the Important Levels outputs (lib:tdimportant). */
+export const IMPORTANT_MARKS = { pdh: 'PDH', pdl: 'PDL', pdc: 'PDC', ppoc: 'pPOC', pvah: 'pVAH', pval: 'pVAL', open: 'OPEN', high: 'H', low: 'L', onh: 'ONH', onl: 'ONL' };
+/**
+ * The chart study Important Levels (`computeStudy('tdimportant', …)`, the chart's call) on the DOM's bars; the newest bar's
+ * value of each enabled output marked at its price row. Returns { rows: Map tick → labels, values: output → tick,
+ * priorLoaded: an earlier session with trades is in the bars }. `sessionOf(startUs)` is the chart's session rule (ETH
+ * session start of the instrument's session key).
+ */
+export function domImportantLevels(bars, p, sessionOf, tickSize, exchange) {
+  const rows = new Map(), values = {}, put = (t, label) => { let a = rows.get(t); if (!a) rows.set(t, a = []); a.push(label); };
+  const n = bars.length - 1; if (n < 0) return { rows, values, priorLoaded: false };
+  const out = computeStudy('tdimportant', bars, { p, sessionOf, tickSize, exchange });
+  for (const [k, label] of Object.entries(IMPORTANT_MARKS)) { const v = out[k]?.[n]; if (v != null) { values[k] = v; put(Math.round(v), label); } }
+  for (const z of out._zones || []) put(z.top, String(z.label || '').replace(/\s*\S+$/, '') || 'L');
+  const cur = sessionOf(bars[n].start), priorLoaded = bars.some(b => b.trades > 0 && sessionOf(b.start) !== cur);
+  return { rows, values, priorLoaded };
 }

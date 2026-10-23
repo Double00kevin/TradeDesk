@@ -255,11 +255,14 @@ export const MAX_ANALYSIS = 200, MAX_ANALYSIS_HITS = 5000;
 const finite = (v, name) => { const n = Number(v); if (!Number.isFinite(n)) throw Error('Analysis record: ' + name + ' must be a number'); return n; };
 const summary = (x, name) => x == null ? null : { hits: finite(x.hits, name + '.hits'), winRate: finite(x.winRate, name + '.winRate'), avgTicks: finite(x.avgTicks, name + '.avgTicks'), totalTicks: finite(x.totalTicks, name + '.totalTicks') };
 /** Validate an analysis record from a client (throws with the reason). Ticks, not money; no fills. */
-export function cleanAnalysis(r, now = Date.now()) {
+/** Built-in source ids; an adapter source counts when `isSource` says it is registered (DEFINITIONS B5). */
+const BUILTIN = ['rithmic', 'sim', 'schwab'];
+export function cleanAnalysis(r, now = Date.now(), { isSource = id => BUILTIN.includes(id) } = {}) {
   if (!r || typeof r !== 'object') throw Error('Analysis record: missing');
   if (!Array.isArray(r.hits) || r.hits.length > MAX_ANALYSIS_HITS) throw Error('Analysis record: 0–' + MAX_ANALYSIS_HITS + ' hits');
   const text = (v, n) => String(v ?? '').slice(0, n);
-  if (!/^(rithmic|sim|schwab|replay-\d+)\|[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(String(r.market))) throw Error('Analysis record: unknown market');
+  const mm = /^([a-z][a-z0-9-]{1,31})\|[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.exec(String(r.market));
+  if (!mm || !(/^replay-\d+$/.test(mm[1]) || isSource(mm[1]))) throw Error('Analysis record: unknown market');
   return {
     id: 'an' + randomUUID().replace(/-/g, '').slice(0, 16), kind: 'analysis', label: 'analysis — no fills', createdAt: now,
     rule: { id: r.rule?.id ? text(r.rule.id, 40) : null, name: text(r.rule?.name, 80) || 'Unsaved rule', revision: r.rule?.revision == null ? null : finite(r.rule.revision, 'rule.revision'), reads: text(r.rule?.reads, 2000) },
@@ -303,8 +306,8 @@ function cleanCostedHit(c, name) {
     netTicks: optNum(c.netTicks), fees: optNum(c.fees), value: optNum(c.value), mfeTicks: optNum(c.mfeTicks), maeTicks: optNum(c.maeTicks) };
 }
 /** Add an analysis record to the journal (kept apart from executions). Resolves to the saved record. */
-export function saveAnalysis(runtime, record) {
-  const clean = cleanAnalysis(record);
+export function saveAnalysis(runtime, record, opts = {}) {
+  const clean = cleanAnalysis(record, Date.now(), opts);
   return queued(journalPath(runtime), async () => {
     const saved = await readJournal(runtime) ?? { version: 2, file: '', importedAt: null, imports: [], executions: [] }; // throws → nothing written
     const analysis = [...(saved.analysis || []), clean];
@@ -509,7 +512,7 @@ export const PRIVACY = { storage: ['runtime/desk/journal.json', 'runtime/desk/jo
   text: 'Kept only on this PC under runtime/desk. Nothing is uploaded or sent anywhere; exports are files you save yourself. Nothing is deleted automatically; you delete with confirmation.' };
 
 /** The journal's desk routes (service.mjs hands every journal-* op here). Resolves to the reply fields. */
-export async function journalRequest(runtime, m) {
+export async function journalRequest(runtime, m, opts = {}) {
   switch (m.op) {
     case 'journal-get': {
       const saved = await readJournal(runtime); // missing → empty journal; damaged → error (never replaced silently)
@@ -526,7 +529,7 @@ export async function journalRequest(runtime, m) {
     case 'journal-analysis-save':
       if (m.backtest) return { backtest: await importBacktest(runtime, m.backtest) };
       if (m.scenario) return { scenario: await saveScenario(runtime, m.scenario) };
-      return { record: await saveAnalysis(runtime, m.record) };
+      return { record: await saveAnalysis(runtime, m.record, opts) };
     case 'journal-analysis-delete': await removeAnalysis(runtime, String(m.id)); return {};
     case 'journal-review-save': return { review: await saveReview(runtime, m) };
     case 'journal-screenshot-save': return { screenshot: await saveScreenshot(runtime, m) };

@@ -79,13 +79,16 @@ export class OrderCursor {
  * (decreases matched to prints by passive order id) are excluded; a size range filters by the order's size (added: the
  * quantity added; pulled: the order's size before the decrease). Bars not wholly inside the feed's coverage are null.
  * Returns per bar { delta, max, min, unknown: 0, buy: bid net, sell: ask net } like the execution units.
+ * `ends` (rules; DEFINITIONS B1): each bar's exclusive end (µs; null = unknown → the bar is null) instead of the next bar's
+ * start, with no "so far" newest bar: rows after a completed bar's end never count in it.
  */
-export function orderDeltaBars(bars, mirror, range = null) {
+export function orderDeltaBars(bars, mirror, range = null, ends = null) {
   const n = bars.length, out = new Array(n).fill(null);
   if (!mirror) return out;
   const inR = q => !range || (q >= (range.min || 0) && (!(range.max > 0) || q < range.max));
   for (let i = 0; i < n; i++) {
-    const start = bars[i].start, last = i === n - 1, end = last ? Infinity : bars[i + 1].start;
+    const start = bars[i].start, last = !ends && i === n - 1, end = ends ? ends[i] : last ? Infinity : bars[i + 1].start;
+    if (end == null || !(end > start)) continue; // an unknown end (rules): unknown
     if (start < mirror.from || (!last && end - 1 > mirror.through)) continue; // before the coverage, or rows not complete yet (the forming bar: so far)
     let d = 0, max = 0, min = 0, bid = 0, ask = 0;
     for (let j = mirror.after(start - 1); j < mirror.rows.length && mirror.rows[j][2] < end; j++) {

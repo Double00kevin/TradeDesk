@@ -7,6 +7,7 @@ import { vwap, imbalances, unfinished } from './studies';
 import { evaluateRule, ruleHits, validateRule, withParam, describeNode, tapeInputs, normalizeCosts } from '../core/pattern.mjs';
 import { clockZone, wallClock } from '../core/clock.mjs';
 import { FLAG } from '../core/tape.mjs';
+import { OrderMirror } from '../core/orderfeed.mjs';
 
 export type Condition =
   | { type: 'delta'; op: '>=' | '<='; value: number }
@@ -119,7 +120,9 @@ type Ctx = { sessionOf: (startUs: number) => number; toTick?: (price: number) =>
   /** Residuals batch (docs/DEFINITIONS.md#residuals-pattern2): the market the 11a flow studies read (the panel hands its store; captureRun freezes the parts a rule reads). */
   market?: any;
   /** The heat columns come from the desk engine, which records on each column whether MBO was in use (R6: MBO availability by time). */
-  mboByTime?: boolean };
+  mboByTime?: boolean;
+  /** Deep Delta "Order" (DEFINITIONS B1): the per-order MBO feed (an OrderMirror; captureRun takes its own copy) and why it is missing. */
+  orders?: any; ordersReason?: string };
 /** A copy of a tape's rows (what tape-input studies read). */
 export type FrozenTape = { length: number; time: Float64Array; tick: Int32Array; size: Int32Array; side: Int8Array; flags: Uint8Array; lowerBound(t: number): number;
   /** Late prints' source times and corrected rows' first observations (row index → …), copied for the rows kept (flow studies read them). */
@@ -555,7 +558,10 @@ export function captureRun(a: { rule: any; resolveRule: (id: string) => any; rul
     ...(needs.has('flow') && c.market ? { market: { tape, fine: (c.market.fine || []).slice(), fineBase: c.market.fineBase ?? 0, coarse: (c.market.coarse || []).slice(), coarseBase: c.market.coarseBase ?? 0,
       signals: structuredClone(c.signals || []), mboState: c.market.mboState, source: c.market.source || c.market.inst?.source || '', inst: { exchange: inst.exchange, tickSize, source: c.market.inst?.source || c.market.source || '' }, resets: 0 } } : {}),
     optionSeries: needs.has('options') && c.optionSeries ? structuredClone(c.optionSeries) : null, ...(c.optionReason ? { optionReason: c.optionReason } : {}),
-    calendar: c.calendar, root: c.root ?? (a.inst.root || null) };
+    calendar: c.calendar, root: c.root ?? (a.inst.root || null),
+    // Deep Delta "Order" (DEFINITIONS B1): the store keeps (or starts) its per-order feed, and the run reads a copy of its rows taken now.
+    ...(needs.has('orders') ? { orders: copyOrders(c.orders ?? (c.tape as any)?.orders), ...(c.ordersReason ? { ordersReason: c.ordersReason } : {}) } : {}) };
+  if (needs.has('orders')) { const w = (c.market as any)?.wantOrders ?? (c.tape as any)?.wantOrders; if (typeof w === 'function') w.call((c.market as any)?.wantOrders ? c.market : c.tape); }
   return { rule, refs, ruleName: a.ruleName, ruleId: a.ruleId, revision: a.revision, market: a.market, inst, spec: a.spec, opts: { ...a.opts, ...(a.opts.costs ? { costs: { ...a.opts.costs } } : {}) }, ctx, historyDays: a.historyDays ?? null,
     replayAt: a.replayAt ? { lines: a.replayAt.lines, clockUs: a.replayAt.clockUs } : null };
 }
@@ -568,6 +574,12 @@ export function captureRun(a: { rule: any; resolveRule: (id: string) => any; rul
  */
 export function replayRewound(snap: Pick<RunSnapshot, 'replayAt'>, now: ReplayPosition | null): boolean {
   return Boolean(snap.replayAt && now && now.lines < snap.replayAt.lines);
+}
+/** An independent copy of an order feed's window (rows and the resting orders at its start), or null. */
+export function copyOrders(m: any): OrderMirror | null {
+  if (!m || !Array.isArray(m.rows)) return null;
+  const c = new OrderMirror(); c.reset({ from: m.from, through: m.through, base: [...m.base].map(([id, o]: [string, any[]]) => [id, ...o]), rows: m.rows.map((r: any[]) => r.slice()) });
+  return c;
 }
 /** Run a captured request on bars; the snapshot owns independent copies of the bars. */
 export function finishRun(req: RunRequest, bars: Bar[], now = Date.now()): RunSnapshot {

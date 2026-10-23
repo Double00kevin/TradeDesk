@@ -44,6 +44,10 @@ export class PatternStore {
       for (const e of this.entries) { const v = validateRule({ id: e.id, ...e.rule }, id => this.ruleOf(id)); if (!v.ok) e.invalid = v.errors.map(x => x.path + ' ' + x.message).join('; '); }
     } catch (e) { this.entries = []; this.error = 'Saved pattern rules file is damaged (' + e.message + '); it was left unchanged: ' + this.path; }
   }
+  /** Check every saved rule again (an installed study module appeared or went: DEFINITIONS B2). Rules are never changed or removed. */
+  recheck() {
+    for (const e of this.entries) { const v = validateRule({ id: e.id, ...e.rule }, id => this.ruleOf(id)); if (v.ok) delete e.invalid; else e.invalid = v.errors.map(x => x.path + ' ' + x.message).join('; '); }
+  }
   list() { if (this.error) throw Error(this.error); return this.entries; }
   get(id) { return this.entries.find(e => e.id === id) || null; }
   /** The rule of a saved entry, for {k:'rule'} references. */

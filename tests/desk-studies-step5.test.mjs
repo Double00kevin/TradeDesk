@@ -350,8 +350,9 @@ test('Deep Delta magnitude bands and bars grouped, by hand; chart, DOM settings 
   assert.match(validateRule(rule({ k: 'cmp', op: '>', a: { k: 'math', op: '+', a: dd(1), b: dd(4) }, b: { k: 'num', v: 0 } })).errors.map(e => e.message).join(), /overlap/);
   assert.deepEqual(validateRule(rule({ k: 'cmp', op: '>', a: { k: 'math', op: '+', a: dd(1), b: dd(3) }, b: { k: 'num', v: 0 } })).errors, []);
   assert.equal(describeNode(dd(2, { group: 2 })), 'Deep Delta band 2 (|Δ| 20–50), sum of 2 bars net delta (volume, contracts)');
-  // The vendor's "Order" unit (resting-order quantities): the tape carries no order ids or resting sizes — refused.
-  assert.match(validateRule(rule({ k: 'cmp', op: '>', a: { ...dd(1), p: { mode: 'ranges', input: 'order', ranges: bands } }, b: { k: 'num', v: 0 } })).errors.map(e => e.message).join(), /"Order" execution unit/);
+  // The "Order" unit reads the per-order MBO feed (feat/rules-inputs-final, DEFINITIONS B1): accepted, and it needs that feed.
+  const order = validateRule(rule({ k: 'cmp', op: '>', a: { ...dd(1), p: { mode: 'ranges', input: 'order', ranges: bands } }, b: { k: 'num', v: 0 } }));
+  assert.deepEqual(order.errors, []); assert.ok(order.needs.has('orders'));
 });
 
 // ---- F08.09 context studies ---------------------------------------------------------------------------------------------

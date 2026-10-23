@@ -39,7 +39,13 @@ import { sourceAlertText, stopCauseText } from '../../src/core/source-status.mjs
 import { StallWatch } from './stall-watch.mjs';
 import { loadVerifiedReads, saveVerifiedReads } from './verified-reads.mjs';
 import { OrderFeed } from './order-feed.mjs';
+import { AlertOrderFeeds, ServerStudyModules, sourceChecker } from './rule-sources.mjs';
+import { TickHistoryRequests, tickHistoryRequest } from './tick-history.mjs';
 import { calendarIdentity, calendarText, serverCalendar } from './exchange-calendar.mjs';
+// Platform batch (docs/DEFINITIONS.md#platform-final): browser-state mirror (backup), recording provenance, EM calibration.
+import { BrowserState } from './browser-state.mjs';
+import { writerLog, buildDayManifest, provenanceDays } from './provenance.mjs';
+import { emCalibration } from './em-calibration.mjs';
 
 export const FLUSH_MS = 50, HEAT_MS = 250, STATUS_MS = 1000;
 /** A replay paused (or ended) with no window viewing it for this long gives back its memory (releaseIdleReplays). */
@@ -126,7 +132,7 @@ export function parseSavedReplays(text) {
     const bad = what => { throw Error('entry ' + (i + 1) + ': ' + what); };
     if (!x || typeof x !== 'object') bad('not an object');
     if (typeof x.group !== 'string' || !/^replay-\d{1,9}$/.test(x.group) || groups.has(x.group)) bad('group'); groups.add(x.group);
-    if (!/^(rithmic|sim|schwab)$/.test(x.source)) bad('source');
+    if (typeof x.source !== 'string' || !/^[a-z][a-z0-9-]{1,31}$/.test(x.source) || x.source.startsWith('replay-')) bad('source'); // any source id: one not registered now is kept, and Reopen says so (DEFINITIONS B5)
     if (!Array.isArray(x.keys) || !x.keys.length || x.keys.length > 12 || !x.keys.every(k => typeof k === 'string' && REPLAY_KEY.test(k)) || new Set(x.keys).size !== x.keys.length) bad('instruments');
     const num = v => typeof v === 'number' && Number.isFinite(v);
     if (!num(x.fromUs) || !num(x.toUs) || !(x.fromUs > 0 && x.toUs > x.fromUs && x.toUs - x.fromUs <= 7 * 86400e6)) bad('range');
@@ -155,8 +161,9 @@ export const CORRECTION_SUPPORT = {
 };
 
 export class DeskService {
-  constructor({ runtime, bridgeExe, bridgeConfig, simulatorOptions = {}, bridgeOptions = {}, schwabOptions = {}, adapters = [] }) {
+  constructor({ runtime, bridgeExe, bridgeConfig, simulatorOptions = {}, bridgeOptions = {}, schwabOptions = {}, adapters = [], toolDir = null }) {
     this.runtime = runtime;
+    this.studyModules = new ServerStudyModules(toolDir || join(runtime, 'tools'), { onChange: () => this.patterns?.recheck() }); // trusted study modules, also in the hub (DEFINITIONS B2)
     this.settingsPath = join(runtime, 'desk', 'settings.json');
     this.settings = structuredClone(DEFAULT_SETTINGS);
     this.sources = new Map();
@@ -169,6 +176,7 @@ export class DeskService {
     for (const a of adapters) { this.adapters.register(a); this.sources.set(a.id, a.create(a.options || {})); this.sourceStatus[a.id] = { state: 'stopped', reason: 'not-started', detail: null, ...this.adapters.describe(a.id) }; }
     this.markets = new Map(); this.watchers = new Map(); this.clients = new Set(); this.orderSubs = new Map(); // orderSubs: market id → windows subscribed to its order feed
     this.requests = new Map(); this.nextRequest = 1;
+    this.tickHistory = new TickHistoryRequests(); // F06.04 earlier sessions' prints on demand (tick-history.mjs; never applied or recorded)
     this.subRequests = new Map(); // `${source}:${request id}` → market id of a 'sub' command awaiting its ACK
     this.replays = new Map(); this.nextReplay = 1; this.reopening = new Map();
     this.closingReplays = new Set(); // Close work still running (pending checkpoint write, saved-entry and checkpoint removal)
@@ -183,8 +191,11 @@ export class DeskService {
     const schwab = this.sources.get('schwab'); if (schwab?.hours) schwab.onHours = () => serverCalendar().calendar?.liveChanged();
     this.gex = new GexService(this);
     this.patterns = new PatternStore(runtime);
+    this.isSource = sourceChecker(this); // built-in and registered adapter sources (DEFINITIONS B5)
+    this.alertOrders = new AlertOrderFeeds(this); // Deep Delta "Order" alerts: the engine's own per-order feed (DEFINITIONS B1)
+    this.browserState = new BrowserState(runtime); this.provenanceRun = Promise.resolve(); // P1 browser mirror; P2 builds one at a time
     this.alerts = new AlertEngine(runtime, {
-      patterns: this.patterns,
+      patterns: this.patterns, isSource: this.isSource, orderMirror: id => this.alertOrders.mirror(id),
       // Option series for study alerts on option panes (pattern step 7b's hook).
       optionSeries: id => this.gex.seriesOf(id),
       // Replay alerts fire only during paced playback; every seek, step or rebuild moves the epoch (docs/STUDIES.md#alert-conditions).
@@ -201,11 +212,14 @@ export class DeskService {
     // settings.simCorrections (0–0.2): fraction of simulated trades later cancelled/corrected (synthetic test data; default 0).
     const simCorrections = Number(this.settings.simCorrections); if (simCorrections > 0 && simCorrections <= 0.2) this.sources.get('sim').corrections = simCorrections;
     this.sources.get('schwab').configure?.(this.settings.schwab || {}); // chartEquityLayout (docs/SCHWAB_TRADER_API_REFERENCE.md §11.14)
+    await this.studyModules.refresh(true).catch(e => console.warn('[studies] ' + e.message)); // before saved rules are checked (module studies)
     await this.patterns.load();
     if (this.patterns.error) console.error('[desk] ' + this.patterns.error);
     await this.alerts.load();
+    await this.browserState.load().catch(() => null);
     const r = this.settings.recorder;
-    this.recorder = new Recorder(join(this.runtime, 'live-store'), { enabled: r.enabled, retentionDays: r.retentionDays, maxBytes: r.maxGB * 1024 ** 3 });
+    this.writerLog = writerLog(this.runtime); // P2: which desk run wrote each recording segment
+    this.recorder = new Recorder(join(this.runtime, 'live-store'), { enabled: r.enabled, retentionDays: r.retentionDays, maxBytes: r.maxGB * 1024 ** 3, onSegment: this.writerLog });
     // The recording prefixes earlier runs verified (perf/reopen-desk): the first reopen after a start need not hash its day again.
     this.verifiedReadsOn = true; this.verifiedReadsLoaded = this.loadVerifiedReads();
     this.stallWatch.start();
@@ -213,6 +227,7 @@ export class DeskService {
     this.timers.push(setInterval(() => this.flush(), FLUSH_MS));
     this.timers.push(setInterval(() => { this.sampleHeat(); this.alerts.evaluate(this.markets); }, HEAT_MS));
     this.timers.push(setInterval(() => this.broadcastStatus(), STATUS_MS));
+    this.timers.push(setInterval(() => { this.studyModules.refresh().catch(() => {}); }, 5000)); // installed study modules follow the catalog
     this.timers.push(setInterval(() => { void this.gex.tick(); }, 2000));
     // Option-chain captures continue without a gamma view (docs/OPTIONS.md §9 capture schedule; ≤ 1 chain a minute per symbol).
     this.timers.push(setInterval(() => { void this.gex.captureTick().catch(() => {}); }, CAPTURE_TICK_MS));
@@ -326,11 +341,13 @@ export class DeskService {
         }
         return;
       }
+      if (line[3] === false) this.tickHistory.refuse(name, line[1], line[4]);
       const pending = this.requests.get(name + ':' + line[1]);
       if (pending && line[3] === false) { clearTimeout(pending.timer); this.requests.delete(name + ':' + line[1]); pending.reject(Error(line[4] || 'refused')); } // its timeout no longer applies
       return;
     }
     if (type === 'AGG') { this.sourceStatus[name].aggregated = line[1] === 0; return; }
+    if ((type === 'T' || type === 'TC' || type === 'HTE') && this.tickHistory.open.size && this.tickHistory.take(name, line)) return; // a tick-history request's rows (DEFINITIONS #tick-history)
     // Schwab entitlement and data-state facts (LOGIN status, offers, real-time/delayed per symbol, hours, streamer notices).
     if (type === 'SCAP') { this.sourceStatus[name].facts = line[1] && typeof line[1] === 'object' ? line[1] : null; return; }
     // Request/response messages.
@@ -588,7 +605,7 @@ export class DeskService {
     this.clients.add(client);
     ws.onmessage = text => { void this.clientMessage(client, text); };
     ws.onclose = () => { this.clients.delete(client); for (const id of client.watching) this.watchers.get(id)?.delete(client); for (const id of client.orders || []) this.orderUnwatch(client, id); this.gex.dropClient(client); };
-    client.send({ t: 'hello', version: 2, platform: process.platform, status: this.status(), settings: this.publicSettings(), alerts: { rules: this.alerts.rules, log: this.alerts.log.slice(-50) } });
+    client.send({ t: 'hello', version: 2, platform: process.platform, status: this.status(), settings: this.publicSettings(), alerts: { rules: this.alerts.rules, log: this.alerts.log.slice(-50) }, browserRestore: this.browserState.pending });
     return client;
   }
   publicSettings() { return { instruments: this.settings.instruments, recorder: this.settings.recorder, autoConnect: this.settings.autoConnect, includeConditionTrades: this.settings.includeConditionTrades, schwab: this.settings.schwab, signals: this.settings.signals || {} }; }
@@ -649,6 +666,7 @@ export class DeskService {
           const rows = await this.request(this.sources.has(source) ? source : exchange === 'US' ? 'schwab' : 'rithmic', { op: 'bars', ex: exchange, sym: symbol, type: m.type, period: m.period || 1, start: m.start || 0, end: m.end || 0, startDate: m.startDate, endDate: m.endDate, profile: Boolean(m.profile), range: m.range }, 300000);
           return reply({ ok: true, rows });
         }
+        case 'tick-history': return reply(await tickHistoryRequest(this, m)); // F06.04 (DEFINITIONS #tick-history)
         case 'level': {
           const market = this.markets.get(m.id); if (!market) throw Error('Unknown market');
           return reply({ ok: true, orders: market.mbo.level(m.side, m.tick).slice(0, 500) });
@@ -726,7 +744,7 @@ export class DeskService {
         // Journal (step 9a): every journal-* request is handled in journal-store.mjs (journalRequest).
         case 'journal-get': case 'journal-save': case 'journal-analysis-save': case 'journal-analysis-delete': case 'journal-review-save':
         case 'journal-screenshot-save': case 'journal-screenshot-get': case 'journal-settings-save': case 'journal-delete':
-          return reply({ ok: true, ...(await journalRequest(this.runtime, m)) });
+          return reply({ ok: true, ...(await journalRequest(this.runtime, m, { isSource: this.isSource })) });
         case 'alerts': return reply({ ok: true, rules: this.alerts.rules, log: this.alerts.log });
         case 'pattern-list': return reply({ ok: true, rules: this.patterns.list() });
         case 'pattern-save': { const saved = await this.patterns.save({ id: m.id, name: m.name, rule: m.rule }); this.broadcast({ t: 'patterns', rules: this.patterns.entries }); return reply({ ok: true, rule: saved }); }
@@ -742,6 +760,17 @@ export class DeskService {
         }
         case 'alert-delete': await this.alerts.remove(String(m.id)); return reply({ ok: true });
         case 'replay-catalog': return reply({ ok: true, catalog: await this.recorder.catalog() });
+        // Platform batch (docs/DEFINITIONS.md#platform-final).
+        case 'browser-state-save': { const r = await this.browserState.save(m.keys, { applied: typeof m.applied === 'string' ? m.applied : null }); return reply({ ok: true, saved: r.ok, ...(r.restorePending ? { restorePending: r.restorePending } : {}) }); }
+        case 'browser-state-load': return reply({ ok: true, state: await this.browserState.get(), restore: this.browserState.pending });
+        case 'browser-state-keep': await this.browserState.keepBeforeRestore(m.id, m.keys); return reply({ ok: true });
+        case 'provenance': return reply({ ok: true, days: await provenanceDays(this.runtime) });
+        case 'provenance-build': {
+          const day = String(m.day || ''); if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw Error('day must be YYYY-MM-DD');
+          const run = this.provenanceRun.catch(() => {}).then(() => buildDayManifest(this.runtime, day, { turn: idleTurn })); this.provenanceRun = run;
+          const r = await run; return reply({ ok: true, day, version: r.version, written: r.written, change: r.change, totals: r.manifest.totals });
+        }
+        case 'em-calibration': return reply({ ok: true, report: await emCalibration(this.runtime, { turn: idleTurn }) });
         case 'replay-open': this.admitReplay(); return reply({ ok: true, ...(await this.stallWatch.track('replay open', () => this.openReplay(m))) });
         case 'replay-saved': return reply({ ok: true, saved: await this.savedReplays() });
         case 'replay-info': { const r = this.replays.get(String(m.group)); if (!r) throw Error('Unknown replay'); return reply({ ok: true, group: r.group, ids: r.ids, coverage: r.session.coverage }); }
@@ -823,6 +852,7 @@ export class DeskService {
     for (const c of this.watchers.get(market.id) || []) c.stale.add(market.id);
   }
   flush() {
+    if (this.alertOrders.subs.size) this.alertOrders.sweep();
     if (this.orderSubs.size) this.flushOrders();
     for (const market of this.markets.values()) {
       const watchers = this.watchers.get(market.id);
@@ -872,6 +902,7 @@ export class DeskService {
   async openReplayNow({ day, fromUs, toUs, source = 'rithmic', key, keys, speed = 1, position, checkpoint, replaces, replaced = [], phases = null, started: startedAt = null }) {
     keys = keys?.length ? keys : [key];
     if (this.stopping) throw Error('The desk is stopping');
+    if (typeof source === 'string' && /^[a-z][a-z0-9-]{1,31}$/.test(source) && !source.startsWith('replay-') && !this.isSource(source)) throw Error('Invalid replay request: source ' + source + ' is not registered on this desk');
     if (!(/^(rithmic|sim|schwab)$/.test(source) || (this.adapters.has(source) && this.sources.has(source))) || !Array.isArray(keys) || keys.length > 12 || !keys.every(k => /^[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(String(k))) || new Set(keys).size !== keys.length) throw Error('Invalid replay request');
     if (day != null) { if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw Error('Invalid replay day'); fromUs = Date.parse(day + 'T00:00:00Z') * 1000; toUs = fromUs + 86400e6 - 1; }
     fromUs = Number(fromUs); toUs = Number(toUs); speed = checkSpeed(speed);

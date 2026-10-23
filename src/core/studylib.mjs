@@ -21,6 +21,9 @@ import { OWN_STUDIES, OWN_FLOW_STUDIES } from './ownstudies.mjs';
 // Register studies whose controls remained (feat/residuals-platform2; docs/DEFINITIONS.md#residuals-platform2): a third own registry.
 import { REGISTER_STUDIES } from './registerstudies.mjs';
 import { RUNTIME_STUDIES } from './runtime-studies.mjs'; // study modules installed at runtime (docs/TOOLS.md#studies)
+import { DPOC_STUDY } from './dpoc.mjs';
+/** Rule-only studies (no chart type of their own; DEFINITIONS B4): the chart's Dynamic POC as a rule / alert output. */
+export const RULE_STUDIES = { dpoc: DPOC_STUDY };
 
 // ---- primitives (null-tolerant) -----------------------------------------------------------------
 
@@ -420,8 +423,8 @@ export const SOURCE_UNITS = { close: 'level', open: 'level', high: 'level', low:
 /** Studies whose calculation assumes a price input (Keltner adds price ATR bands; the cycle filter converts ticks to prices). */
 export const needsPriceInput = id => Boolean(studyDef(id)?.priceOnly);
 /** A study's definition: the conventional library, or TradeDesk's own-definition studies (src/core/ownstudies.mjs). */
-export function studyDef(id) { return Object.prototype.hasOwnProperty.call(STUDYLIB, id) ? STUDYLIB[id] : Object.prototype.hasOwnProperty.call(OWN_STUDIES, id) ? OWN_STUDIES[id] : Object.prototype.hasOwnProperty.call(OWN_FLOW_STUDIES, id) ? OWN_FLOW_STUDIES[id] : Object.prototype.hasOwnProperty.call(REGISTER_STUDIES, id) ? REGISTER_STUDIES[id] : Object.prototype.hasOwnProperty.call(RUNTIME_STUDIES, id) ? RUNTIME_STUDIES[id] : undefined; }
-export { OWN_STUDIES, OWN_FLOW_STUDIES, REGISTER_STUDIES };
+export function studyDef(id) { return Object.prototype.hasOwnProperty.call(STUDYLIB, id) ? STUDYLIB[id] : Object.prototype.hasOwnProperty.call(OWN_STUDIES, id) ? OWN_STUDIES[id] : Object.prototype.hasOwnProperty.call(OWN_FLOW_STUDIES, id) ? OWN_FLOW_STUDIES[id] : Object.prototype.hasOwnProperty.call(REGISTER_STUDIES, id) ? REGISTER_STUDIES[id] : Object.prototype.hasOwnProperty.call(RULE_STUDIES, id) ? RULE_STUDIES[id] : Object.prototype.hasOwnProperty.call(RUNTIME_STUDIES, id) ? RUNTIME_STUDIES[id] : undefined; }
+export { OWN_STUDIES, OWN_FLOW_STUDIES, REGISTER_STUDIES, RUNTIME_STUDIES };
 /**
  * Unit of one study output, given the unit of its input series (studies that use the bars: price).
  * A level- or distance-shaped output of a series study takes its input's unit: an average of volume
@@ -432,6 +435,7 @@ export function outputUnit(id, out, input = 'level') {
   if (OWN_STUDIES[id]) return OWN_STUDIES[id].units?.[out] ?? 'none'; // own-definition studies declare each output's unit
   if (Object.prototype.hasOwnProperty.call(OWN_FLOW_STUDIES, id)) return OWN_FLOW_STUDIES[id].units?.[out] ?? 'none';
   if (Object.prototype.hasOwnProperty.call(REGISTER_STUDIES, id)) return REGISTER_STUDIES[id].units?.[out] ?? 'none';
+  if (Object.prototype.hasOwnProperty.call(RULE_STUDIES, id)) return RULE_STUDIES[id].units?.[out] ?? 'none';
   if (Object.prototype.hasOwnProperty.call(RUNTIME_STUDIES, id)) return RUNTIME_STUDIES[id].units?.[out] ?? 'none'; // declared by the module
   if (UNITLESS.has(id + '.*') || UNITLESS.has(id + '.' + out)) return 'none';
   const base = DISTANCE.has(id + '.' + out) ? 'distance' : 'level';

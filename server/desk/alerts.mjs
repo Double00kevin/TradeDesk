@@ -39,7 +39,7 @@
 import { readFile, writeFile, mkdir, rename, appendFile, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { imbalances, aggressiveOrders } from '../../src/core/orderflow.mjs';
-import { formatTick, toTick } from '../../src/core/instrument.mjs';
+import { formatTick, toTick, gridBands } from '../../src/core/instrument.mjs';
 import { TimeBarBuilder } from '../../src/core/timebars.mjs';
 import { evaluateRule, ruleHits, validateRule } from '../../src/core/pattern.mjs';
 import { segmentStart, plainSessionStart, sessionKey } from '../../src/core/session.mjs';
@@ -51,7 +51,7 @@ import { alertBarBuilder, readAlertBarSpec, alertBarSpecText } from '../../src/c
 import { serverFlowMarket, RegimeReplay } from '../../src/core/flow-inputs.mjs';
 import { IB_OUTPUTS, checkIbParams } from '../../src/core/ib-rule.mjs';
 import { Calendar } from '../../src/core/calendar.mjs';
-import { LiqSteps, OPT_REPLAY_REASON } from '../../src/core/rule-inputs.mjs';
+import { LiqSteps, OPT_REPLAY_REASON, MBO_OUTPUTS } from '../../src/core/rule-inputs.mjs';
 
 // Segment resets of pattern/study alerts (sessionOf → segmentStart) follow the exchange calendar, as the engine's do.
 installServerCalendar();
@@ -74,6 +74,7 @@ const MAX_INPUT_DEPTH = 3;
 function readStudyInput(x, depth = 1) {
   if (!x || typeof x !== 'object' || Array.isArray(x)) throw Error('The input study must be { study, p, out }');
   if (depth > MAX_INPUT_DEPTH) throw Error('A study alert reads at most ' + MAX_INPUT_DEPTH + ' studies of studies');
+  if (x.mbo !== undefined) return { mbo: readMboInput(x.mbo) }; // an MBO-derived input series (DEFINITIONS B3)
   const def = studyDef(x.study); if (!def) throw Error('Unknown input study ' + x.study);
   const sp = x.p && typeof x.p === 'object' ? { ...x.p } : {}, src = sp.src; delete sp.src;
   const errs = checkStudyParams(x.study, sp); if (errs.length) throw Error(def.label + ': ' + errs.join('; '));
@@ -82,8 +83,17 @@ function readStudyInput(x, depth = 1) {
   if (x.input !== undefined && x.input !== null && def.input !== 'series') throw Error(def.label + ' uses the bars, not an input series');
   return { study: x.study, p: src !== undefined ? { ...sp, src } : sp, out, ...(x.input ? { input: readStudyInput(x.input, depth + 1) } : {}) };
 }
-/** The Pattern Builder part of an input study ({ k: 'study', … in }). */
-const inputNode = x => ({ k: 'study', s: x.study, p: x.p || {}, out: x.out, off: 0, ...(x.input ? { in: inputNode(x.input) } : {}) });
+/**
+ * An MBO-derived input (DEFINITIONS B3; F08.02 chart inputs `mbo:<output>[:<kind>]`): { f, p } — the Pattern Builder MBO part,
+ * signals booked per bar as known at the bar's end. Throws with the reason.
+ */
+function readMboInput(m) {
+  if (!m || typeof m !== 'object' || Array.isArray(m) || typeof m.f !== 'string' || !Object.prototype.hasOwnProperty.call(MBO_OUTPUTS, m.f)) throw Error('The MBO-derived input must be { f: one of ' + Object.keys(MBO_OUTPUTS).join(', ') + ' }');
+  const p = m.p && typeof m.p === 'object' && !Array.isArray(m.p) ? { ...m.p } : {};
+  return { f: m.f, p };
+}
+/** The Pattern Builder part of an input study ({ k: 'study', … in }) or of an MBO-derived input ({ k: 'mbo', f, p }). */
+const inputNode = x => x.mbo ? { k: 'mbo', f: x.mbo.f, p: { ...x.mbo.p }, off: 0 } : ({ k: 'study', s: x.study, p: x.p || {}, out: x.out, off: 0, ...(x.input ? { in: inputNode(x.input) } : {}) });
 /** A replay market's data clock in ms: its replay clock, else its last print; Infinity when neither is known. */
 function replayClockMs(market) {
   const c = typeof market.replayClock === 'function' ? Number(market.replayClock()) : NaN;
@@ -129,11 +139,19 @@ export function serverCalendar() {
   return deskCalendar;
 }
 
-/** Validate and normalise a rule from a client. Throws with a readable message. */
-export function normaliseRule(input) {
+/** A market id's form: `<source>|EX:SYM` — a source id (built-in or adapter, docs/ADAPTERS.md) or a replay group. */
+export const MARKET_ID = /^([a-z][a-z0-9-]{1,31})\|[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/;
+export const BUILTIN_SOURCES = ['rithmic', 'sim', 'schwab'];
+/**
+ * Validate and normalise a rule from a client. Throws with a readable message. `isSource(id)` says whether a source id is
+ * registered on this desk (DEFINITIONS B5; default: the built-in sources only); `anySource` keeps a saved rule of a source
+ * that is not registered now (load: such a rule stays saved, it simply has no market).
+ */
+export function normaliseRule(input, { isSource = id => BUILTIN_SOURCES.includes(id), anySource = false } = {}) {
   const r = input || {};
   if (!ALERT_KINDS.includes(r.kind)) throw Error('Unknown alert type');
-  if (typeof r.market !== 'string' || !/^(rithmic|sim|schwab|replay-\d{1,9})\|[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(r.market)) throw Error('Alerts need a live or simulated instrument (or a replay, by opt-in)');
+  const mm = typeof r.market === 'string' ? MARKET_ID.exec(r.market) : null, src = mm?.[1] ?? '';
+  if (!mm || !(/^replay-\d{1,9}$/.test(src) || anySource || isSource(src))) throw Error(mm && !src.startsWith('replay-') ? 'Alerts need an instrument of a registered source: ' + src + ' is not a registered source on this desk' : 'Alerts need a live or simulated instrument (or a replay, by opt-in)');
   const replay = r.market.startsWith('replay-');
   if (replay && r.replay !== true) throw Error('Alerts need a live or simulated instrument; an alert on a replay is made only on purpose, from the replay chart (replay opt-in)');
   const p = r.params || {}, num = (v, name, min = 0) => { const n = Number(v); if (!Number.isFinite(n) || n < min) throw Error(name + ' must be a number ≥ ' + min); return n; };
@@ -212,7 +230,9 @@ export class AlertEngine {
    * service's option series for a market (its result's `series`), or null; absent → option inputs are refused. calendar:
    * an exchange Calendar for rule sessions and windows (default the checked-in one; null: the weekday session table).
    */
-  constructor(runtime, { onFire = () => {}, onChange = () => {}, patterns = null, replayGate = () => null, optionSeries = null, calendar } = {}) {
+  constructor(runtime, { onFire = () => {}, onChange = () => {}, patterns = null, replayGate = () => null, optionSeries = null, calendar, isSource = null, orderMirror = null } = {}) {
+    this.isSource = typeof isSource === 'function' ? isSource : id => BUILTIN_SOURCES.includes(id); // registered sources (DEFINITIONS B5)
+    this.orderMirror = typeof orderMirror === 'function' ? orderMirror : null; // Deep Delta "Order": the market's per-order feed (DEFINITIONS B1)
     this.patterns = patterns; this.replayGate = replayGate; // replayGate(marketId) → { playing, epoch } for a replay market
     this.optionSeries = typeof optionSeries === 'function' ? optionSeries : null; this.calendar = calendar === undefined ? serverCalendar() : calendar;
     this.warned = new Set(); // rules whose inputs were reported unavailable (once each)
@@ -225,7 +245,7 @@ export class AlertEngine {
   /** Resolves when every background write started so far (and any it started) has finished — before the runtime folder is closed or removed. */
   async idle() { while (this.pending.size) await Promise.allSettled([...this.pending]); }
   async load() {
-    try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.rules = (data.rules || []).map(r => { try { return normaliseRule(r); } catch { return null; } }).filter(Boolean); } catch { /* none yet */ }
+    try { const data = JSON.parse(await readFile(this.path, 'utf8')); this.rules = (data.rules || []).map(r => { try { return normaliseRule(r, { anySource: true }); } catch { return null; } }).filter(Boolean); } catch { /* none yet */ }
     this.log = await readLogTail(this.logPath, 300);
   }
   async save() {
@@ -235,7 +255,7 @@ export class AlertEngine {
     this.onChange(this.rules);
   }
   async upsert(input) {
-    const rule = normaliseRule(input), i = this.rules.findIndex(r => r.id === rule.id);
+    const rule = normaliseRule(input, { isSource: this.isSource }), i = this.rules.findIndex(r => r.id === rule.id);
     if (rule.kind === 'pattern' && !this.patterns?.get(rule.params.ruleId)) throw Error('Unknown pattern rule');
     // Option inputs: refused while the gamma service is not connected to this engine. Replays read the series built from the
     // replay day's captures at or before the replay clock (residuals-final item 3; gex.mjs replaySeriesNow).
@@ -308,12 +328,16 @@ export class AlertEngine {
     const saved = study ? (st.studyRule ??= { name: studyAlertName(rule), revision: 1, rule: studyAlertPattern(p) }) : this.patterns?.get(p.ruleId);
     if (!saved || saved.invalid || market.historyState === 'loading') return [];
     const count = Boolean(p.bars);
-    if (!st.bars || (!count && st.bars.sessionStart !== market.sessionStart)) st.bars = count ? alertBarBuilder(p.bars, market.sessionStart) : new TimeBarBuilder(p.seconds, market.sessionStart);
+    if (!st.bars || (!count && st.bars.sessionStart !== market.sessionStart)) st.bars = count ? alertBarBuilder(p.bars, market.sessionStart, gridBands(market.inst)) : new TimeBarBuilder(p.seconds, market.sessionStart);
     const revision = market.insertSeq + ':' + (market.correctionSeq || 0); // history inserts and trade corrections rebuild the bars
     st.bars.update(market.tape, revision);
-    const done = count ? st.bars.completed() : st.bars.completed(dataTime(market)), key = done + ':' + revision + ':' + saved.revision;
     const ruleObj = study ? saved.rule : this.patterns.ruleOf(p.ruleId), barsText = alertBarsText(p);
-    const ctx = this.ruleContext(rule, market, st, p, revision);
+    if (st.ordersRev !== saved.revision) { st.ordersRev = saved.revision; st.readsOrders = validateRule(ruleObj, id => this.patterns?.ruleOf(id)).needs.has('orders'); }
+    const ctx = this.ruleContext(rule, market, st, p, revision, st.readsOrders);
+    let done = count ? st.bars.completed() : st.bars.completed(dataTime(market));
+    // Deep Delta "Order" (DEFINITIONS B1): a bar is judged once the order feed's rows are final through its end.
+    if (ctx.orders && done) { const through = ctx.orders.through, endOf = i => count ? st.bars.bars[i + 1]?.start : st.bars.bars[i].start + p.seconds * 1e6; while (done > 0 && !(endOf(done - 1) - 1 <= through)) done--; }
+    const key = done + ':' + revision + ':' + saved.revision;
     const out = [];
     if (key !== st.seen && done) {
       st.seen = key;
@@ -356,7 +380,7 @@ export class AlertEngine {
    * What a rule reads on this market (docs/PATTERN.md#alerts): sessions and windows from the exchange calendar, the tape,
    * signals, MBO state, heat columns (liquidity flow, cached per alert) and the option series.
    */
-  ruleContext(rule, market, st, p, revision) {
+  ruleContext(rule, market, st, p, revision, readsOrders = false) {
     const exchange = market.inst.exchange, sk = sessionKey(exchange, market.inst.root || market.inst.symbol), cal = this.calendar, memo = st.sessionMemo ??= new Map();
     const sessionOf = start => { // the session start (ms) of a bar start (µs), calendar rules as the desk's pages use them
       const minute = Math.floor(start / 60e6); let v = memo.get(minute);
@@ -372,7 +396,14 @@ export class AlertEngine {
       liqSteps: depth => { let x = liq.get(depth); if (!x) liq.set(depth, x = new LiqSteps(depth)); return x; },
       optionSeries: series ?? null, optionReason: !this.optionSeries ? 'unavailable: ' + OPTION_HOOK_REASON : replay && !series ? OPT_REPLAY_REASON : undefined,
       // Residuals batch: the 11a flow studies read the Market through an adapter (its trackers advance incrementally); TD Regime replays per alert.
-      mboByTime: true, market: serverFlowMarket(market), regimeReplay: prov => { const r = st.regime ??= {}; return r[prov ? 1 : 0] ??= new RegimeReplay(tMs => sessionOf(tMs * 1000)); } };
+      mboByTime: true, market: serverFlowMarket(market), regimeReplay: prov => { const r = st.regime ??= {}; return r[prov ? 1 : 0] ??= new RegimeReplay(tMs => sessionOf(tMs * 1000), { bands: gridBands(market.inst) }); },
+      // Deep Delta "Order" (DEFINITIONS B1): the hub's per-order feed for this market, asked for while the alert reads it.
+      ...(readsOrders ? this.ordersFor(rule.market) : {}) };
+  }
+  /** The order-feed part of a rule context: { orders } (an OrderMirror) or { ordersReason }. */
+  ordersFor(marketId) {
+    const mirror = this.orderMirror ? this.orderMirror(marketId) : null;
+    return mirror ? { orders: mirror } : { orders: null, ordersReason: this.orderMirror ? 'unavailable: the per-order MBO feed of this market is not available (no MBO book)' : 'unavailable: the per-order MBO feed is not connected to the alert engine on this desk' };
   }
   /** Say once per rule (desk log) why one of its inputs is unavailable on its market: it cannot fire on that input. */
   reportNotes(rule, notes) {
@@ -471,7 +502,7 @@ export class AlertEngine {
 export function studyAlertName(rule) {
   const p = rule.params, def = OPTION_ALERT_STUDIES[p.study] || (p.study === IB_ALERT_STUDY ? IB_ALERT_DEF : studyDef(p.study)), out = def?.outputs.find(o => o[0] === p.out)?.[1] || p.out;
   const settings = Object.entries(p.p || {}).filter(([k]) => k !== 'src').map(([, v]) => v).join(' ');
-  const of = x => (studyDef(x.study)?.label || x.study) + (x.input ? ' of ' + of(x.input) : x.p?.src ? ' of ' + x.p.src : '');
+  const of = x => x.mbo ? 'MBO-derived ' + (MBO_OUTPUTS[x.mbo.f]?.[0] || x.mbo.f).toLowerCase() + (x.mbo.p?.kind ? ' (' + x.mbo.p.kind + ')' : '') : (studyDef(x.study)?.label || x.study) + (x.input ? ' of ' + of(x.input) : x.p?.src ? ' of ' + x.p.src : '');
   const what = (p.label || (def?.label || p.study) + (settings ? ' ' + settings : '') + (p.out !== def?.outputs[0][0] ? ' ' + out : '')) + (p.input ? ' of ' + of(p.input) : '') + (p.prov ? ' (provisional values)' : '');
   const cond = STUDY_CONDITIONS[p.condition]?.toLowerCase() || p.condition;
   return p.subject === 'value' ? what + ': value ' + cond + ' ' + p.value : p.condition === 'inside' || p.condition === 'outside' ? 'close ' + cond + ' of ' + what : 'close ' + cond + ' ' + what;

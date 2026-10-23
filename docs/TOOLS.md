@@ -142,5 +142,6 @@ deliveries/s, messages/s):
 - It appears in the chart's Studies dialog as `lib:rt.<tool>.<id>` ("<label> (tool <tool> <version>)") and draws through the
   library-study path (lines, pane, output styles, units). Its values are checked: wrong length or a non-number → the study shows
   the error, nothing drawn. A compute taking ≥ 50 ms is stopped for that chart until the module changes ("over budget").
+- The hub loads the same trusted modules (`server/desk/rule-sources.mjs`, re-read on a catalog change), so a module study is also a Pattern Builder input and a study-alert study on the server (DEFINITIONS [B2](DEFINITIONS.md#rule-register-runtime)); untrusted modules never run in the hub.
 - Removing or changing the module: its studies are unregistered (and registered again for a new version); a saved chart study of
   a module that is not installed is kept, off ("not available"), as any unknown study type.

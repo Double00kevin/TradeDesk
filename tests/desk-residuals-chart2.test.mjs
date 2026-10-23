@@ -77,9 +77,9 @@ test('F08.02 icebergs need the MBO book: refused with the reason (never zeros); 
   const t2 = await chartWith({ trades: [...TR3, [140, 103, 1, 1], [150, 103, 1, 1], [160, 103, 1, 1]], config: { spec: { kind: 'tick', count: 3 }, studies } });
   t2.store.signals = new Map(ICE.map(x => [x.id, x])); t2.store.signalsVersion++; t2.c.wallNow = () => 1e14; t2.c.frame();
   assert.equal(t2.c.bars.length, 2); assert.deepEqual(t2.c.studyValues().m2.values.ma, [12, null]);
-  // A chart study alert cannot carry an MBO input (Pattern Builder rules can).
+  // A chart study alert carries an MBO input as the server's MBO part (feat/rules-inputs-final, DEFINITIONS B3).
   const { studyAlertStudy } = await import('../src/desk/alert-rules.ts');
-  assert.match(studyAlertStudy(studies[0]).error, /MBO-derived input/);
+  assert.deepEqual(studyAlertStudy(studies[0]).input, { mbo: { f: 'iceberg', p: {} } });
 });
 
 // ---- book-only updates recompute book / signal studies, throttled ----------------------------------------------------

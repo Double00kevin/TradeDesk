@@ -21,11 +21,12 @@ import { ROWS, CHECKS } from './matrix.mjs';
 import { SUITE as chartsSuite } from './checks/charts.mjs';
 import * as flowSuite from './checks/flow.mjs';
 import { runPlatform } from './checks/platform.mjs';
+import { runPlatformFinal } from './checks/platform-final.mjs';
 
 /** Check suites run after the core checks with --suite a,b (default: none — the core run is unchanged), on the same replay, panels and expected tape. */
 const SUITES = { charts: chartsSuite, flow: flowSuite };
 /** Suites that run on their own (--suite <name> alone, or --print-expected <name>): their own replays and checks. */
-const STANDALONE = { platform: a => runPlatform(a), 'platform-live': a => runPlatform(a, { live: true }) };
+const STANDALONE = { platform: a => runPlatform(a), 'platform-live': a => runPlatform(a, { live: true }), 'platform-final': a => runPlatformFinal(a) };
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const TYPES = ['T', 'TC', 'HTO', 'HTE', 'HTF', 'TX', 'TR', 'BB'];

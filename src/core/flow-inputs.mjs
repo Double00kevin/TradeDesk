@@ -189,8 +189,9 @@ function tapeBefore(tape, end) {
  * when an earlier end is asked for, or when `revision` (tape corrections / history inserts) changes.
  */
 export class RegimeReplay {
-  constructor(sessionOfMs = () => 0) { this.sessionOfMs = sessionOfMs; this.reset(); this.revision = null; }
-  reset() { this.tracker = new RegimeTracker({}, this.sessionOfMs); this.memo = new Map(); this.lastEnd = -Infinity; this.key = null; this.out = null; this.ci = 0; }
+  /** `settings`: RegimeTracker settings — { bands } (gridBands) makes the near depth ±near BAND ticks on a variable-tick instrument. */
+  constructor(sessionOfMs = () => 0, settings = {}) { this.sessionOfMs = sessionOfMs; this.settings = settings; this.reset(); this.revision = null; }
+  reset() { this.tracker = new RegimeTracker(this.settings || {}, this.sessionOfMs); this.memo = new Map(); this.lastEnd = -Infinity; this.key = null; this.out = null; this.ci = 0; }
   /** Apply the columns with time before E (false when they were trimmed past what was applied). */
   advance(cols, base, E) {
     if (!cols.length) return true;

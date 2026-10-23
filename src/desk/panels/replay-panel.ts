@@ -8,6 +8,7 @@ import { LINK_COLORS, type DeskContext } from '../context';
 import type { Panel } from './panel';
 import { fmtReplayTime, fromInputValue, replayTz, setReplayTz, toInputValue, tzLabel, type ReplayTz } from '../replay-time';
 import { replacementMap } from '../replay-rebind';
+import { showProvenance } from '../platform-views';
 
 type Range = { fromUs: number; toUs: number };
 type Coverage = { present: number[]; missing: Range[]; absent: boolean; firstUs: number | null; lastUs: number | null; before: Range | null; after: Range | null; quiet: Range[]; gaps: number[]; damaged: Damaged[]; recovery?: Recovered[]; uncertain?: { hourUs: number; part: number; fromUs: number; toUs: number; lostFromUs: number | null; resumedUs: number | null; startsBeforeRange: boolean; endsAfterRange: boolean; inside?: boolean }[] };
@@ -77,11 +78,19 @@ export function createReplayPanel(ctx: DeskContext, state: any, doc: Document, t
   const tzSel = h('select', { doc, class: 'replay-tz', title: 'Time zone for replay times' }, h('option', { value: 'local', doc }, 'Times: this computer (' + tzLabel('local') + ')'), h('option', { value: 'utc', doc }, 'Times: UTC'));
   tzSel.value = tz;
   tzSel.addEventListener('change', () => { tz = tzSel.value as ReplayTz; setReplayTz(tz); renderOpen(); renderActive(); renderSaved(); });
-  root.append(h('div', { class: 'panel-toolbar', doc }, h('button', { class: 'btn small outline', doc, onclick: () => void load() }, 'Refresh recordings'), h('span', { class: 'tb-spacer', doc }), tzSel), activeBox, openBox, savedBox);
+  root.append(h('div', { class: 'panel-toolbar', doc }, h('button', { class: 'btn small outline', doc, onclick: () => void load() }, 'Refresh recordings'),
+    h('button', { class: 'btn small outline', doc, title: 'Recording manifests and lineage: files, sizes, SHA-256, writers, gaps (docs/DEFINITIONS.md#recording-provenance)', onclick: () => void showProvenance((op, a, ms) => ctx.conn.request(op, a, ms), doc) }, 'Provenance'), h('span', { class: 'tb-spacer', doc }), tzSel), activeBox, openBox, savedBox);
 
   // ---- open ------------------------------------------------------------------------------------
   const sourceSel = h('select', { doc, class: 'replay-source' }, h('option', { value: 'rithmic', doc }, 'Rithmic recordings'), h('option', { value: 'sim', doc }, 'Simulated recordings'), h('option', { value: 'schwab', doc }, 'Schwab recordings'));
   sourceSel.value = state.source || 'rithmic';
+  /** Recordings of every source the catalog holds (adapter sources by their label; DEFINITIONS B5). */
+  function syncSources() {
+    const have = new Set([...sourceSel.options].map(o => o.value)), statusSources: Record<string, any> = (ctx.stores as any).status?.sources || {};
+    const ids = new Set<string>([...catalog.map((c: any) => String(c.source)), ...Object.keys(statusSources).filter(k => statusSources[k]?.adapter)]);
+    for (const id of ids) if (id && !have.has(id)) sourceSel.append(h('option', { value: id, doc }, (statusSources[id]?.adapter?.label || id) + ' recordings'));
+    if (state.source && sourceSel.value !== state.source && [...sourceSel.options].some(o => o.value === state.source)) sourceSel.value = state.source;
+  }
   const fromIn = h('input', { type: 'datetime-local', step: 1, class: 'replay-from', doc }), toIn = h('input', { type: 'datetime-local', step: 1, class: 'replay-to', doc });
   const speedSel = h('select', { doc, class: 'replay-open-speed' }, ...[0.5, 1, 2, 5, 10, 25, 60, 120, 300, 1000].map(s => h('option', { value: String(s), doc }, s + '×'))); speedSel.value = '1';
   const chosen = new Set<string>(state.keys || []);
@@ -263,6 +272,7 @@ export function createReplayPanel(ctx: DeskContext, state: any, doc: Document, t
     const savedLoad = loadSaved(); // the saved replays (Reopen) do not wait for the recording catalog, which can take seconds
     try { catalog = (await ctx.conn.request('replay-catalog') as any).catalog || []; }
     catch (e) { catalog = []; openBox.replaceChildren(h('p', { class: 'warn', doc }, 'Recordings unavailable: ' + (e as Error).message)); }
+    syncSources();
     if (catalog.length) renderOpen();
     await savedLoad;
     // A replay this panel was showing (e.g. after a page reload) is picked up again if it is still open.

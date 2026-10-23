@@ -8,6 +8,14 @@
 #   TradeDesk.cmd schwab-login    log in to Schwab (stocks/ETFs/options; Schwab requires it every 7 days)
 #   TradeDesk.cmd shortcut        put a TradeDesk shortcut on the desktop
 #   TradeDesk.cmd rebuild         force dependency, UI and bridge rebuild (with bridge checks)
+#   TradeDesk.cmd backup <folder> [with-recordings]   back up desk state into a new subfolder of <folder> (no default
+#                                 folder; it must exist), verified by restoring it into a scratch runtime (hashes equal)
+#   TradeDesk.cmd backup-verify <backup folder>       re-check a backup against its manifest
+#   TradeDesk.cmd restore <backup folder> [exact]     restore desk state (refused while the desk runs; what it replaces is
+#                                 backed up first to runtime\backups\pre-restore-<time>)
+#   TradeDesk.cmd provenance [<YYYY-MM-DD>|view]      recording manifests (files, sizes, SHA-256, sources, gaps) and lineage
+#   TradeDesk.cmd em-calibration  expected-move calibration from TradeDesk's own chain captures
+#   (docs/DEFINITIONS.md#platform-final)
 #
 # Everything it needs is found or prepared automatically: Node.js, npm packages, the UI
 # build, the Rithmic bridge build and the saved login. It never places orders and never
@@ -16,7 +24,7 @@
 # The desk server runs under scripts\desk\supervisor.mjs (started hidden here): it keeps every server log (rotated to
 # timestamped files, never overwritten), writes a Node crash report on a fatal error, and restarts the server after an
 # unexpected exit (5 s / 15 s / 60 s, at most 5 restarts an hour). "stop" is a requested stop and is never restarted.
-param([string]$Action = 'start')
+param([Parameter(Position = 0)][string]$Action = 'start', [Parameter(Position = 1, ValueFromRemainingArguments = $true)][string[]]$Rest = @())
 $ErrorActionPreference = 'Stop'
 $Repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $Port = if ($env:TRADEDESK_PORT) { [int]$env:TRADEDESK_PORT } else { 8740 }
@@ -287,6 +295,29 @@ function Stop-Desk([scriptblock]$Health = { Get-DeskHealth }, [int]$WaitMs = 500
   }
   return $out.Status
 }
+# Platform verbs (docs/DEFINITIONS.md#platform-final): node scripts under scripts\desk; their exit code is returned.
+function Invoke-DeskScript([string]$Script, [string[]]$ScriptArgs) {
+  $node = Find-Node
+  # The script's lines go to the console (Write-Host), so the function returns only the exit code (for "exit").
+  Push-Location $Repo; try { & $node (Join-Path (Join-Path (Join-Path $Repo 'scripts') 'desk') $Script) @ScriptArgs 2>&1 | ForEach-Object { Write-Host "$_" }; $code = $LASTEXITCODE } finally { Pop-Location }
+  return [int]$code
+}
+function Get-PlatformArgs([string]$Verb, [string[]]$Words) {
+  $words = @($Words | Where-Object { $_ })
+  switch ($Verb) {
+    'backup' {
+      if (-not $words.Count) { throw 'Name the backup folder: TradeDesk.cmd backup <folder> [with-recordings] (there is no default folder).' }
+      $a = @('backup', $words[0], '--runtime', $Runtime); if ($words -contains 'with-recordings') { $a += '--include-recordings' }; return $a
+    }
+    'backup-verify' { if (-not $words.Count) { throw 'Name the backup: TradeDesk.cmd backup-verify <backup folder>' }; return @('backup-verify', $words[0]) }
+    'restore' {
+      if (-not $words.Count) { throw 'Name the backup: TradeDesk.cmd restore <backup folder> [exact]' }
+      $a = @('restore', $words[0], '--runtime', $Runtime, '--port', "$Port"); if ($words -contains 'exact') { $a += '--exact' }; return $a
+    }
+    'provenance' { $a = @('--runtime', $Runtime); foreach ($w in $words) { if ($w -eq 'view') { $a += '--view' } elseif ($w -eq 'rehash') { $a += '--rehash' } else { $a += $w } }; return $a }
+    'em-calibration' { return @('--runtime', $Runtime) }
+  }
+}
 function New-Shortcut {
   $shell = New-Object -ComObject WScript.Shell
   $lnk = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'TradeDesk.lnk'))
@@ -308,8 +339,16 @@ try {
     'forget-login' { & $Bridge --forget-credentials }
     'schwab-login' { Ensure-CredStore; & (Find-Node) (Join-Path $Repo 'scripts\desk\schwab-login.mjs') }
     'shortcut' { New-Shortcut }
+    'backup' { exit (Invoke-DeskScript 'backup.mjs' (Get-PlatformArgs 'backup' $Rest)) }
+    'backup-verify' { exit (Invoke-DeskScript 'backup.mjs' (Get-PlatformArgs 'backup-verify' $Rest)) }
+    'restore' {
+      $h = Get-DeskHealth; if ($h) { throw 'The desk is running: stop it first (TradeDesk.cmd stop), then restore. Nothing was restored.' }
+      exit (Invoke-DeskScript 'backup.mjs' (Get-PlatformArgs 'restore' $Rest))
+    }
+    'provenance' { exit (Invoke-DeskScript 'provenance.mjs' (Get-PlatformArgs 'provenance' $Rest)) }
+    'em-calibration' { exit (Invoke-DeskScript 'em-calibration.mjs' (Get-PlatformArgs 'em-calibration' $Rest)) }
     'rebuild' { $node = Find-Node; Ensure-Dependencies $node -Force; Ensure-UiBuild $node -Force; Ensure-Bridge -Force | Out-Null; if (Test-Path $CredStore) { Remove-Item $CredStore }; Ensure-CredStore; Say 'Rebuild complete.' 'Green' }
-    default { Say "Unknown action '$Action'. Use: start | stop | status | login | forget-login | shortcut | rebuild" 'Yellow' }
+    default { Say "Unknown action '$Action'. Use: start | stop | status | login | forget-login | shortcut | rebuild | backup <folder> | backup-verify <backup> | restore <backup> | provenance | em-calibration" 'Yellow' }
   }
 } catch {
   Say ('TradeDesk: ' + $_.Exception.Message) 'Red'

@@ -326,7 +326,7 @@ export class Workspace {
     return workspaceFile(this.name, this.placement.preserve(this.api.toJSON()), states, kinds, this.file.migratedFrom);
   }
   scheduleSave() { clearTimeout(this.saveTimer); this.saveTimer = window.setTimeout(() => this.save(), 800); }
-  save() { try { localStorage.setItem(LOCAL_KEY, JSON.stringify(this.serialize())); } catch (e) { console.warn('Workspace save failed', e); } }
+  save() { if ((globalThis as any).__tradedeskRestoring) return; /* a restored browser state is being applied (browser-state.ts) */ try { localStorage.setItem(LOCAL_KEY, JSON.stringify(this.serialize())); } catch (e) { console.warn('Workspace save failed', e); } }
   /**
    * Open a named workspace (any version this desk reads). A file it cannot read is refused and the current workspace stays
    * (returns the reason). An older file is upgraded in memory; its original is kept (this browser) and, before the name is

@@ -35,6 +35,7 @@ export const FLOW_CHECKS = {
   'FL-DOM-PROFILES': { what: 'Two DOM profiles (session; since reset) from the Profiles dialog; the reset profile reset from its header menu: it shows nothing, the session one = the independent session volume per price' },
   'FL-DOM-CONTEXT': { what: 'DOM context line: last, open (provider OP of the session, else first trade), prior close (dated settlement, else previous-session trade), session volume and trades = the recording' },
   'FL-DOM-RECENTER': { what: 'Wheel on the ladder turns follow off and scrolls; C recentres: follow on, last price row inside the middle half' },
+  'FL-DOM-FEATURES': { what: 'DOM Sig column (all kinds) and Spread strip turned on from its dialogs, on a replay of a recording: every feature it uses is listed "limited — as recorded" (replays hold only what was recorded), none disabled, no ⊘ header and no "Disabled —" line' },
   'FL-HEAT-BAND': { what: 'Heatmap chart: the newest heat column (time on the 250 ms grid) holds, at every MBP level within ±10 ticks of the best prices, the size of the MBP book rebuilt at that time' },
   'FL-HEAT-SETTINGS': { what: 'Heatmap settings dialog: palette, size filter ≥ 50, depth 20 ticks, 2 ticks per row: legend states each, heat still drawn' },
   'FL-HEAT-SPREAD': { what: 'Bid/ask spread and book speed panes added from the menu, TD Regime strip shown: newest heat column spread = recorded best ask − best bid at its time; panes drawn' },
@@ -247,6 +248,28 @@ export async function run(ctx) {
     await page.locator(sel(domId) + ' button[title="Columns and settings"]').click();
     await menuPath(page, ['Book source and order filter…']);
     await dialogSet(page, 'DOM book source', { 'Book': 'auto', 'Minimum order size (0 = off; needs MBO)': 0 });
+  });
+
+  // ---- F17.03 DOM disabled-feature reasons on a replay (DEFINITIONS #dom-disabled-reasons) ---------------------------------
+  await guard(['FL-DOM-FEATURES'], async () => {
+    await page.locator(sel(domId) + ' button[title="Columns and settings"]').click();
+    await menuPath(page, ['Columns and layout…']);
+    await dialogSet(page, 'DOM columns', { 'Show Sig (marks)': true });
+    await page.locator(sel(domId) + ' button[title="Columns and settings"]').click();
+    await menuPath(page, ['Catalog: big trades, signals, strips…']);
+    await dialogSet(page, 'DOM catalog', { 'Spread Bid/Ask strip': true, 'Signals: Absorption (A)': true, 'Signals: Stop Run (S)': true, 'Signals: other sweeps (W)': true, 'Signals: Icebergs (I)': true });
+    const p = await drawn(page, domId, pid, 'DOM features', async p => (domData(p)?.columns || []).includes('signals') && domData(p)?.strips?.spread !== undefined); const d = domData(p);
+    // Expected (docs/REFERENCE.md#capabilities, independent of the desk's tables): a replay holds only what was recorded, so
+    // every capability the source had becomes "recorded" (usable, stated) — each DOM feature in use is limited, none disabled.
+    const used = new Set(['dom', 'tape', 'spread', 'iceberg', 'sweep', 'absorption']); for (const c of d.columns) if (['delta', 'sessImb', 'vswing'].includes(c)) used.add('delta');
+    const shown = (d.features || []).map(f => ({ feature: f.feature, state: f.state, recorded: /As recorded/.test(f.reason) }));
+    const want = [...used].sort().map(f => ({ feature: f, state: P.has('FL-DOM-FEATURES') && f === 'iceberg' ? 'disabled' : 'limited', recorded: true }));
+    const got = shown.filter(x => used.has(x.feature)).sort((a, b) => a.feature.localeCompare(b.feature));
+    const header = (d.footer || []).join(' ') + ' ' + JSON.stringify(d.cells || {});
+    add('FL-DOM-FEATURES', JSON.stringify(got) === JSON.stringify(want) && !shown.some(x => x.state === 'disabled') && !/⊘|Disabled —/.test(header) ? 'PASS' : 'FAIL', { shown, expected: want });
+    await page.locator(sel(domId) + ' button[title="Columns and settings"]').click();
+    await menuPath(page, ['Catalog: big trades, signals, strips…']);
+    await dialogSet(page, 'DOM catalog', { 'Spread Bid/Ask strip': false });
   });
 
   // ---- F11.03 columns and F11.04 profiles; E01 Deep Delta strip ----------------------------------------------------------

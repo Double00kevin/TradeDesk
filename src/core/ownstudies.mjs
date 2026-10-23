@@ -20,7 +20,7 @@ import { heatGaps } from './regime.mjs';
 import { deepDelta } from './deepdelta.mjs';
 import { tdPaceStudy, tdSprintStudy, tdSpeedStudy, tdSpeedInstantStudy, tdStopStudy, tdIceStopStudy, tdWallStudy, tdReloadStudy, tdScanStudy, tdTrackerStudy } from './ownflow.mjs';
 
-export const OWN_STUDIES_VERSION = 2; // 2: residuals-chart2 (C6 corrections, C7 gaps, gamma Confluence, Deep Delta divergence, ORP early close); TD_DEFS 1 (docs/DEFINITIONS.md); a change to a calculation bumps it
+export const OWN_STUDIES_VERSION = 3; // 3: chart-studies-final (C7 gaps in Auction Gap Tracker, Confluence Identifier, Volume Swing); 2: 2: residuals-chart2 (C6 corrections, C7 gaps, gamma Confluence, Deep Delta divergence, ORP early close); TD_DEFS 1 (docs/DEFINITIONS.md); a change to a calculation bumps it
 
 const nulls = n => new Array(n).fill(null);
 const P = (min, max, def, int = false) => [min, max, def, int ? 'int' : undefined];
@@ -167,8 +167,11 @@ export function openingRangeProjections(bars, p, exchange) {
  * gap the lowest low (gap up) / highest high (gap down) since the open has retraced, 0–100, only rising; filled when price
  * trades at the previous close. Ends filled or at the session's end ("unfilled"). histFill: the share of the last
  * `history` earlier sessions' gaps of the same direction and at least this size that filled the same session.
+ * C7 (DEFINITIONS #c7-final): `gaps` (barGapFlags) — a session whose open bar follows a recording gap has no known open
+ * (not tracked); a recording gap while a tracked gap is still unfilled ends the tracking "recording gap: fill unknown"
+ * (fill % and filled null to the session's end) and the session is left out of the statistics. A fill before it stays.
  */
-export function auctionGaps(bars, p, sessionOf, exchange) {
+export function auctionGaps(bars, p, sessionOf, exchange, gaps = null) {
   const n = bars.length, keys = ['gap', 'prevClose', 'open', 'fillPct', 'filled', 'histFill'], out = Object.fromEntries(keys.map(k => [k, nulls(n)]));
   const rth = rthOf(exchange), zones = [], done = []; let cur = null, prevClose = null;
   bars.forEach((b, i) => {
@@ -176,8 +179,9 @@ export function auctionGaps(bars, p, sessionOf, exchange) {
     let key;
     if (p.basis === 'rth') { const [o, c] = rth(b.start); if (b.start < o || b.start >= c) return; key = o; } else key = sessionOf(b.start);
     if (!cur || cur.key !== key) {
-      if (cur) { prevClose = cur.close; if (cur.tracked) { done.push({ gap: cur.gap, filled: cur.filledAt != null }); if (cur.zone && cur.filledAt == null) cur.zone.label += ' · unfilled'; } }
-      cur = { key, open: b.open, close: b.close, prior: prevClose, gap: prevClose == null ? null : b.open - prevClose, tracked: false, ext: b.open, filledAt: null, zone: null, hist: null };
+      if (cur) { prevClose = cur.close; if (cur.tracked && cur.gapAt == null) { done.push({ gap: cur.gap, filled: cur.filledAt != null }); if (cur.zone && cur.filledAt == null) cur.zone.label += ' · unfilled'; } }
+      const openGap = !!gaps?.[i]; // C7: the session's open bar follows a recording gap — its open is not known
+      cur = { key, open: b.open, close: b.close, prior: prevClose, gap: prevClose == null || openGap ? null : b.open - prevClose, tracked: false, ext: b.open, filledAt: null, zone: null, hist: null, gapAt: null };
       cur.tracked = cur.gap != null && Math.abs(cur.gap) >= p.minTicks && cur.gap !== 0;
       if (cur.tracked) {
         const same = done.slice(-p.history).filter(g => sign(g.gap) === sign(cur.gap) && Math.abs(g.gap) >= Math.abs(cur.gap));
@@ -191,6 +195,8 @@ export function auctionGaps(bars, p, sessionOf, exchange) {
     out.gap[i] = cur.gap; out.prevClose[i] = cur.prior; out.open[i] = cur.open;
     if (!cur.tracked) return;
     const up = cur.gap > 0;
+    if (cur.filledAt == null && cur.gapAt == null && gaps?.[i]) { cur.gapAt = i; cur.zone.to = i; cur.zone.label = 'gap ' + (up ? '+' : '') + cur.gap + 't · recording gap: fill unknown'; } // C7
+    if (cur.gapAt != null) { out.histFill[i] = null; return; } // fill % and filled unknown to the session's end
     if (cur.filledAt == null) {
       cur.ext = up ? Math.min(cur.ext, b.low) : Math.max(cur.ext, b.high);
       if (up ? b.low <= cur.prior : b.high >= cur.prior) cur.filledAt = i;
@@ -226,7 +232,7 @@ export function confluenceClusters(levels, tolerance = 4, minTypes = 3) {
  * POC / VAH / VAL; naked POCs of up to 5 earlier sessions (until traded again); this trading date's RTH initial balance
  * (developing until its end); session VWAP and developing POC from price rows (developing); opening-range projections.
  */
-function confluenceLevels(bars, p, sessionOf, exchange, gamma = null) {
+function confluenceLevels(bars, p, sessionOf, exchange, gamma = null, gaps = null) {
   const n = bars.length, at = new Array(n), rth = rthOf(exchange);
   const orp = p.orp ? openingRangeProjections(bars, { minutes: 30, sessions: 60, minSessions: 20, q1: 50, q2: 75, q3: 90 }, exchange) : null;
   let key, prev = null, cur = null, prevEntry = null; const done = []; // completed sessions' POCs: naked until a later bar trades at them
@@ -235,23 +241,29 @@ function confluenceLevels(bars, p, sessionOf, exchange, gamma = null) {
     const k = sessionOf(b.start);
     if (i === 0 || k !== key) {
       if (cur && cur.high != null) { const pr = profileOf(cur); prev = { ...cur, prof: pr }; prevEntry = pr ? { tick: pr.poc, touched: false } : null; if (prevEntry) done.push(prevEntry); }
-      key = k; cur = { high: null, low: null, close: null, rows: new Map(), total: 0, rowsOk: true, pv: 0, v: 0, ib: null };
+      key = k; cur = { high: null, low: null, close: null, rows: new Map(), total: 0, rowsOk: true, pv: 0, v: 0, ib: null, gapped: false, ibGapOpen: null };
+    }
+    if (gaps?.[i]) { // C7 (DEFINITIONS #c7-final): prints during a recording gap are unknown
+      const [o] = rth(b.start), inIb = b.start >= o && b.start < o + p.ibMinutes * 60e6;
+      cur.rowsOk = false; cur.gapped = true; // VWAP and developing POC left out to the session's end; as the previous session: its high / low and profile levels left out
+      if (cur.ib && !cur.ib.final) cur.ib.gapped = true; else if (inIb) cur.ibGapOpen = o; // an initial balance holding the gap is left out
+      for (const d of done) d.unknown = true; // whether earlier naked POCs were traded during the gap is unknown: dropped
     }
     if (traded(b)) {
       cur.high = cur.high == null ? b.high : Math.max(cur.high, b.high); cur.low = cur.low == null ? b.low : Math.min(cur.low, b.low); cur.close = b.close;
       if (hasRows(b)) for (const [t, r] of b.fp) { let row = cur.rows.get(t); if (!row) cur.rows.set(t, row = [0, 0, 0]); row[0] += r[0]; row[1] += r[1]; row[2] += r[2]; const v = r[0] + r[1] + r[2]; cur.total += v; cur.pv += t * v; cur.v += v; }
       else cur.rowsOk = false;
       const [o] = rth(b.start), ibEnd = o + p.ibMinutes * 60e6;
-      if (b.start >= o && b.start < ibEnd) { if (!cur.ib || cur.ib.open !== o) cur.ib = { open: o, high: b.high, low: b.low, final: false }; else { cur.ib.high = Math.max(cur.ib.high, b.high); cur.ib.low = Math.min(cur.ib.low, b.low); } }
+      if (b.start >= o && b.start < ibEnd) { if (!cur.ib || cur.ib.open !== o) cur.ib = { open: o, high: b.high, low: b.low, final: false, gapped: cur.ibGapOpen === o }; else { cur.ib.high = Math.max(cur.ib.high, b.high); cur.ib.low = Math.min(cur.ib.low, b.low); } }
       else if (cur.ib && cur.ib.open === o && b.start >= ibEnd) cur.ib.final = true;
       for (const d of done) if (!d.touched && b.low <= d.tick && b.high >= d.tick) d.touched = true;
     }
-    const naked = done.filter(d => d !== prevEntry && !d.touched).slice(-5); // sessions before the previous one (it is "prev POC")
+    const naked = done.filter(d => d !== prevEntry && !d.touched && !d.unknown).slice(-5); // sessions before the previous one (it is "prev POC")
     const lv = [];
-    if (prev && p.prior) lv.push({ price: prev.high, type: 'prevHigh', name: 'prev H' }, { price: prev.low, type: 'prevLow', name: 'prev L' }, { price: prev.close, type: 'prevClose', name: 'prev C' });
+    if (prev && p.prior) { if (!prev.gapped) lv.push({ price: prev.high, type: 'prevHigh', name: 'prev H' }, { price: prev.low, type: 'prevLow', name: 'prev L' }); lv.push({ price: prev.close, type: 'prevClose', name: 'prev C' }); }
     if (prev?.prof && p.profile) lv.push({ price: prev.prof.poc, type: 'prevPoc', name: 'prev POC' }, { price: prev.prof.vah, type: 'prevVah', name: 'prev VAH' }, { price: prev.prof.val, type: 'prevVal', name: 'prev VAL' });
     if (p.naked) for (const x of naked) lv.push({ price: x.tick, type: 'nakedPoc', name: 'naked POC' });
-    if (p.ib && cur.ib) lv.push({ price: cur.ib.high, type: 'ibHigh', name: 'IB H', final: cur.ib.final }, { price: cur.ib.low, type: 'ibLow', name: 'IB L', final: cur.ib.final });
+    if (p.ib && cur.ib && !cur.ib.gapped) lv.push({ price: cur.ib.high, type: 'ibHigh', name: 'IB H', final: cur.ib.final }, { price: cur.ib.low, type: 'ibLow', name: 'IB L', final: cur.ib.final });
     if (p.vwap && cur.rowsOk && cur.v > 0) lv.push({ price: cur.pv / cur.v, type: 'vwap', name: 'VWAP', final: false });
     if (p.dpoc && cur.rowsOk && cur.rows.size) lv.push({ price: finishProfile(cur.rows, cur.total, 0.7).poc, type: 'dpoc', name: 'dev POC', final: false });
     // Gamma levels (call / put walls, zero cross) from the chart's gamma result, known from its capture time (no hindsight).
@@ -261,8 +273,8 @@ function confluenceLevels(bars, p, sessionOf, exchange, gamma = null) {
   });
   return at;
 }
-export function confluence(bars, p, sessionOf, exchange, gamma = null) {
-  const n = bars.length, price = nulls(n), score = nulls(n), count = nulls(n), confirmed = nulls(n), lv = confluenceLevels(bars, p, sessionOf, exchange, gamma);
+export function confluence(bars, p, sessionOf, exchange, gamma = null, gaps = null) {
+  const n = bars.length, price = nulls(n), score = nulls(n), count = nulls(n), confirmed = nulls(n), lv = confluenceLevels(bars, p, sessionOf, exchange, gamma, gaps);
   let last = [];
   bars.forEach((b, i) => {
     const cl = confluenceClusters(lv[i], p.tolerance, p.minTypes); count[i] = cl.length; last = cl;
@@ -471,19 +483,22 @@ export function swingLegs(bars, rev) {
 /**
  * Statistics of a leg (Volume Swing and the E04 leg label): volume; delta (null when any bar's sides are unknown — then
  * partial, with the known part); duration in seconds from its first bar's start to its last bar's last trade; ticks between
- * its start swing and its end swing (a developing leg: its extreme so far); volume per tick.
+ * its start swing and its end swing (a developing leg: its extreme so far); volume per tick. C7 (DEFINITIONS #c7-final):
+ * a leg holding a bar that follows a recording gap (`gaps`, barGapFlags; its first bar included — the gap then lies
+ * between the swing bar and it) has unknown volume, delta and volume per tick (`gap` true); duration and travel stay.
  */
-export function legStats(bars, leg) {
-  let volume = 0, known = 0, partial = false, hi = -Infinity, lo = Infinity;
-  for (let i = leg.a; i <= leg.b; i++) { const b = bars[i]; volume += b.volume || 0; const s = sidesOf(b); if (s) known += s.delta; else if (traded(b)) partial = true; if (traded(b)) { hi = Math.max(hi, b.high); lo = Math.min(lo, b.low); } }
+export function legStats(bars, leg, gaps = null) {
+  let volume = 0, known = 0, partial = false, hi = -Infinity, lo = Infinity, gap = false;
+  for (let i = leg.a; i <= leg.b; i++) { const b = bars[i]; if (gaps?.[i]) gap = true; volume += b.volume || 0; const s = sidesOf(b); if (s) known += s.delta; else if (traded(b)) partial = true; if (traded(b)) { hi = Math.max(hi, b.high); lo = Math.min(lo, b.low); } }
   const startUs = bars[leg.a]?.start, last = bars[leg.b], endUs = last ? Math.max(last.start, last.end || 0) : startUs;
   const endPrice = leg.to ? leg.to.price : leg.from.kind === 'low' ? hi : lo;
   const ticks = Number.isFinite(endPrice) ? Math.abs(endPrice - leg.from.price) : null;
-  return { volume, delta: partial ? null : known, knownDelta: known, partial, seconds: startUs == null ? null : (endUs - startUs) / 1e6, ticks, perTick: ticks ? volume / ticks : null, endPrice: Number.isFinite(endPrice) ? endPrice : null };
+  if (gap) return { volume: null, delta: null, knownDelta: null, partial: false, gap: true, seconds: startUs == null ? null : (endUs - startUs) / 1e6, ticks, perTick: null, endPrice: Number.isFinite(endPrice) ? endPrice : null };
+  return { volume, delta: partial ? null : known, knownDelta: known, partial, gap: false, seconds: startUs == null ? null : (endUs - startUs) / 1e6, ticks, perTick: ticks ? volume / ticks : null, endPrice: Number.isFinite(endPrice) ? endPrice : null };
 }
-export const legLabel = st => 'V ' + st.volume + ' · Δ ' + (st.delta == null ? (st.partial ? 'partial ' + (st.knownDelta >= 0 ? '+' : '') + st.knownDelta : '—') : (st.delta >= 0 ? '+' : '') + st.delta) + ' · ' + (st.seconds == null ? '—' : Math.round(st.seconds) + 's') + ' · ' + (st.ticks ?? '—') + 't' + (st.perTick == null ? '' : ' · ' + st.perTick.toFixed(2) + '/t');
+export const legLabel = st => st.gap ? 'recording gap: V and Δ unknown · ' + (st.seconds == null ? '—' : Math.round(st.seconds) + 's') + ' · ' + (st.ticks ?? '—') + 't' : 'V ' + st.volume + ' · Δ ' + (st.delta == null ? (st.partial ? 'partial ' + (st.knownDelta >= 0 ? '+' : '') + st.knownDelta : '—') : (st.delta >= 0 ? '+' : '') + st.delta) + ' · ' + (st.seconds == null ? '—' : Math.round(st.seconds) + 's') + ' · ' + (st.ticks ?? '—') + 't' + (st.perTick == null ? '' : ' · ' + st.perTick.toFixed(2) + '/t');
 /** Volume Swing (DEFINITIONS #volume-swing): per E04 leg; the developing leg provisional. */
-export function volumeSwingLegs(bars, p) {
+export function volumeSwingLegs(bars, p, gaps = null) {
   const n = bars.length, keys = ['legVolume', 'legDelta', 'lastVolume', 'lastDelta', 'lastTicks', 'lastPerTick'], out = Object.fromEntries(keys.map(k => [k, nulls(n)]));
   const { pivots, legs } = swingLegs(bars, reversalOf(bars, p.mode, p.mode === 'ticks' ? p.reversal : p.mode === 'percent' ? p.percent : p.atrMult, p.atrLength));
   // Outputs at bar i from the swings confirmed by bar i only (the leg structure as it was known then).
@@ -492,10 +507,10 @@ export function volumeSwingLegs(bars, p) {
     while (k < pivots.length && pivots[k].confirmedAt <= i) known.push(pivots[k++]);
     if (!known.length) continue;
     const lastP = known[known.length - 1];
-    if (lastP.index + 1 <= i) { const s = legStats(bars, { a: lastP.index + 1, b: i, from: lastP, to: null }); out.legVolume[i] = s.volume; out.legDelta[i] = s.delta; }
-    if (known.length >= 2) { const s = legStats(bars, { a: known[known.length - 2].index + 1, b: lastP.index, from: known[known.length - 2], to: lastP }); out.lastVolume[i] = s.volume; out.lastDelta[i] = s.delta; out.lastTicks[i] = s.ticks; out.lastPerTick[i] = s.perTick; }
+    if (lastP.index + 1 <= i) { const s = legStats(bars, { a: lastP.index + 1, b: i, from: lastP, to: null }, gaps); out.legVolume[i] = s.volume; out.legDelta[i] = s.delta; }
+    if (known.length >= 2) { const s = legStats(bars, { a: known[known.length - 2].index + 1, b: lastP.index, from: known[known.length - 2], to: lastP }, gaps); out.lastVolume[i] = s.volume; out.lastDelta[i] = s.delta; out.lastTicks[i] = s.ticks; out.lastPerTick[i] = s.perTick; }
   }
-  const marks = legs.map(l => { const s = legStats(bars, l), at = l.to ? l.to.index : (l.from.kind === 'low' ? argExt(bars, l.a, l.b, 1) : argExt(bars, l.a, l.b, -1));
+  const marks = legs.map(l => { const s = legStats(bars, l, gaps), at = l.to ? l.to.index : (l.from.kind === 'low' ? argExt(bars, l.a, l.b, 1) : argExt(bars, l.a, l.b, -1));
     return { index: at, tick: s.endPrice ?? bars[at].close, kind: (l.to ? l.to.kind : l.from.kind === 'low' ? 'high' : 'low'), confirmed: !l.developing, known: l.to ? l.to.confirmedAt : n - 1, label: legLabel(s) + (l.developing ? ' (developing)' : ''), stats: s }; });
   return { ...out, _marks: marks, _legs: legs.map(l => ({ a: l.a, b: l.b, from: l.from, to: l.to, developing: l.developing })) };
 }
@@ -556,12 +571,12 @@ export const OWN_STUDIES = {
     outputs: [['prevClose', 'Previous close (gap reference)'], ['open', 'Session open'], ['gap', 'Gap (open − previous close)'], ['fillPct', 'Fill %'], ['filled', 'Filled (1) or not (0)'], ['histFill', 'Past same-direction gaps ≥ this size filled (%)']],
     units: { prevClose: 'level', open: 'level', gap: 'distance', fillPct: 'none', filled: 'none', histFill: 'none' },
     params: { basis: O(['rth', 'eth'], 'rth'), minTicks: P(1, 100000, 4, true), history: P(1, 500, 60, true) },
-    warmup: () => 0, compute: ({ bars, p, sessionOf, exchange }) => auctionGaps(bars, p, sessionOf, exchange) },
+    warmup: () => 0, compute: ({ bars, p, sessionOf, exchange, market }) => auctionGaps(bars, p, sessionOf, exchange, barGapFlags(bars, market, sessionOf)) },
   tdconfluence: { label: 'Confluence Identifier (TradeDesk definition)', place: 'overlay', input: 'bars',
     outputs: [['price', 'Strongest confluence (price)'], ['score', 'Its score (distinct source types)'], ['count', 'Confluences'], ['confirmed', 'Confirmed (1) or provisional (0)']],
     units: { price: 'level', score: 'count', count: 'count', confirmed: 'none' },
     params: { tolerance: P(0, 1000, 4, true), minTypes: P(2, 20, 3, true), prior: P(0, 1, 1, true), profile: P(0, 1, 1, true), naked: P(0, 1, 1, true), ib: P(0, 1, 1, true), ibMinutes: P(1, 240, 60, true), vwap: P(0, 1, 1, true), dpoc: P(0, 1, 1, true), orp: P(0, 1, 1, true), gamma: P(0, 1, 1, true) },
-    warmup: () => 0, compute: ({ bars, p, sessionOf, exchange, market }) => confluence(bars, p, sessionOf, exchange, market?.confluenceGamma ?? null) },
+    warmup: () => 0, compute: ({ bars, p, sessionOf, exchange, market }) => confluence(bars, p, sessionOf, exchange, market?.confluenceGamma ?? null, barGapFlags(bars, market, sessionOf)) },
   tddiv: { label: 'Divergence Detector — Zig Zag swings vs session CVD, RSI or Deep Delta (TradeDesk definition)', place: 'overlay', input: 'bars',
     outputs: [['signal', 'Signal at swing 2 confirmation (+1 bull, −1 bear, ±2 hidden)'], ['ind', 'Indicator (session CVD, RSI or session Deep Delta)']],
     units: { signal: 'none', ind: 'none' },
@@ -596,7 +611,7 @@ export const OWN_STUDIES = {
   tdvolswing: { label: 'Volume Swing — volume, delta, duration and travel per Zig Zag leg (TradeDesk definition)', place: 'pane', input: 'bars', priceMarks: true,
     outputs: [['legVolume', 'Developing leg volume (provisional)'], ['legDelta', 'Developing leg delta'], ['lastVolume', 'Last completed leg volume'], ['lastDelta', 'Last completed leg delta'], ['lastTicks', 'Last completed leg travel'], ['lastPerTick', 'Last completed leg volume per tick']],
     units: { legVolume: 'volume', legDelta: 'volume', lastVolume: 'volume', lastDelta: 'volume', lastTicks: 'distance', lastPerTick: 'none' },
-    params: REV, warmup: () => 0, compute: ({ bars, p }) => volumeSwingLegs(bars, p) },
+    params: REV, warmup: () => 0, compute: ({ bars, p, market, sessionOf }) => volumeSwingLegs(bars, p, barGapFlags(bars, market, sessionOf)) },
   tdimbrej: { label: 'Imbalance Rejector (TradeDesk definition)', place: 'overlay', input: 'bars',
     outputs: [['signal', 'Rejection (+1 at a buy zone, −1 at a sell zone)'], ['active', 'Active zones']], units: { signal: 'none', active: 'count' },
     params: { ratio: P(1.1, 20, 3), minVolume: P(0, 1e7, 5, true), stack: P(2, 20, 3, true), within: P(1, 50, 3, true), keep: P(1, 500, 50, true) },

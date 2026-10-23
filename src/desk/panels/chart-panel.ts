@@ -44,6 +44,7 @@ import { continuousHistoryOf, chartRollRule, CHART_ROLL_RULES } from '../chart/a
 import { gammaChoiceOf, optionPastRange } from '../chart/options-chart';
 import { readOverlaySettings, overlayMarketId, OVERLAY_MODES } from '../chart/overlay-symbol';
 import { AUCTION_RULE_TEXT } from '../../core/auctions.mjs';
+import { readVolumeSettings, VOLUME_COLOURS } from '../../core/volumestudy.mjs';
 import { capabilityMatrix } from '../../core/capabilities.mjs';
 import { sourceOf, observedFor } from '../instrument-info';
 import { readColumnSettings } from '../chart/chart';
@@ -170,6 +171,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       const { source, recordedFrom } = sourceOf(marketId, st), m = capabilityMatrix(source, watch.store.inst, observedFor(marketId, st), recordedFrom);
       capMemo = { status: st, key, m }; return m;
     },
+    requestTickHistory: async (store, sessions) => { const r: any = await ctx.conn.request('tick-history', { id: store.id, sessions }, 1600000); return r; },
     requestSymbolHistory: async (store, symbol, days, seconds, end) => {
       const start = end - days * 86400, type = seconds >= 86400 ? 'daily' : 'minute', id = store.id.split('|')[0] + '|' + store.inst.exchange + ':' + symbol;
       const r: any = await ctx.conn.request('bars', { id, type, period: type === 'minute' ? Math.min(60, seconds / 60) : 1, start, end, profile: type === 'minute', startDate: ymd(start), endDate: ymd(end) }, 300000);
@@ -403,7 +405,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     const optionPanes: MenuItem[] = Object.entries(OPTION_PANES).map(([p, d]) => ({ label: d.label + (d.licensed ? ' (licensed data — not built)' : ''), checked: c.panes.some(x => x.study === p), action: () => apply({ panes: c.panes.some(x => x.study === p) ? c.panes.filter(x => x.study !== p) : [...c.panes, { study: p as any, height: 0.14 }] }) }));
     menu(anchor, [
       { label: 'Instrument…', action: () => symbolBtn.click() },
-      { label: 'Studies', submenu: studies }, { label: c.overlay ? 'Overlay symbol: ' + c.overlay.key + '…' : 'Overlay symbol…', action: () => void overlayDialog() }, { label: 'Lower panes', submenu: [...panes, { separator: true }, ...optionPanes] }, { label: 'Profile columns', submenu: [...columns, { separator: true }, { label: 'TPO settings and coverage…', action: () => void tpoDialog() }] },
+      { label: 'Studies', submenu: studies }, { label: c.overlay ? 'Overlay symbol: ' + c.overlay.key + '…' : 'Overlay symbol…', action: () => void overlayDialog() }, { label: 'Lower panes', submenu: [...panes, { label: 'Volume pane settings…', action: () => void volumeDialog() }, { separator: true }, ...optionPanes] }, { label: 'Profile columns', submenu: [...columns, { separator: true }, { label: 'TPO settings and coverage…', action: () => void tpoDialog() }] },
       { label: 'Options gamma', submenu: [
         { label: 'Show gamma levels', checked: c.gex.enabled, action: () => apply({ gex: { ...c.gex, enabled: !c.gex.enabled } }) },
         ...(['auto', 'schwab', 'cme', 'schwab-fop'] as const).map(m => ({ label: { auto: 'Source: automatic', schwab: 'Source: Schwab options (QQQ/SPY → NQ/ES, stocks/ETFs)', cme: 'Source: options on this future (Rithmic, if your account has CME options data)', 'schwab-fop': 'Source: Schwab futures options (CME options on this future, streamed)' }[m], checked: c.gex.mode === m, action: () => apply({ gex: { ...c.gex, enabled: true, mode: m } }) })),
@@ -458,7 +460,8 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       ] },
       { label: 'History', submenu: [
         { label: 'Minute history before the tick data (time bars)', checked: c.historyPrecision === 'minute', action: () => apply({ historyPrecision: 'minute' }) },
-        { label: 'Tick data only (no provider history)', checked: c.historyPrecision === 'tick', action: () => apply({ historyPrecision: 'tick' }) },
+        { label: 'Tick data only (no provider history)', checked: c.historyPrecision === 'tick' && !c.tickSessions, action: () => apply({ historyPrecision: 'tick', tickSessions: 0 }) },
+        ...[1, 2, 3, 5].map(n => ({ label: 'Tick data with ' + n + ' earlier session' + (n > 1 ? 's' : '') + ' of tick history (provider trades; ≤ 1,000,000 prints)', checked: c.historyPrecision === 'tick' && c.tickSessions === n, action: () => apply({ historyPrecision: 'tick', tickSessions: n }) })),
         { separator: true },
         ...[1, 3, 5, 10, 20, 60].map(d => ({ label: 'Intraday history: ' + d + ' day' + (d > 1 ? 's' : ''), checked: c.historyDays === d, action: () => apply({ historyDays: d }) })),
         { separator: true },
@@ -790,7 +793,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       { key: 'display', label: 'Footprint presentation', type: 'select', options: [['boxes', 'Boxes (cells with numbers)'], ['histogram', 'Histograms (bars ∝ value)']], hint: 'For Bid × Ask, Delta and Delta + volume; the two profile styles are histograms already.' },
       { key: 'minSize', label: 'Size filter: minimum contracts (0 = off)', type: 'number', min: 0, step: 1 },
       { key: 'filterUnit', label: 'Size filter counts', type: 'select', options: [['print', 'Prints (each trade)'], ['order', 'Aggressive orders (same time and side, inside the bar)']], hint: 'Filtered and total contracts are in the hover. History bars carry no trade sizes: under a filter they show "no trade sizes", never unfiltered cells.' },
-      { key: 'auctions', label: 'Auction prints in the footprint and volume profiles', type: 'select', options: [['include', 'Include (default)'], ['exclude', 'Exclude']], hint: AUCTION_RULE_TEXT + '. Excluded prints leave the footprint rows, profile columns, VP studies and session profiles; candles are unchanged.' },
+      { key: 'auctions', label: 'Auction prints in the footprint and volume profiles', type: 'select', options: [['include', 'Include (default)'], ['exclude', 'Exclude']], hint: AUCTION_RULE_TEXT + '. Excluded prints leave the footprint rows, profile columns, VP studies, session profiles, the Volume pane and the VWAP studies; candles are unchanged.' },
       { key: 'numbers', label: 'Footprint numbers', type: 'select', options: [['compact', 'Compact (12.3K)'], ['full', 'Full (12345)']] },
       { key: 'zeros', label: 'Zero values in a traded row', type: 'select', options: [['show', '0'], ['blank', 'Blank'], ['dash', '–']] },
       { key: 'colorBy', label: 'Cell background', type: 'select', options: [['delta', 'By delta (green/purple ranges)'], ['volume', 'By volume'], ['none', 'None']] },
@@ -898,6 +901,18 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     apply({ signals: { ...chart.config.signals, enabled: true, filters: readSignalFilters({ absorption: { minSize: v.absMin, minPrints: v.absPrints, minMultiple: v.absMultiple, broken: v.absBroken }, sweep: { minSize: v.swMin, minLevels: v.swLevels }, stopRun: { show: Boolean(v.stShow), minSize: v.stMin, minLevels: v.stLevels } }) } });
   }
   /** Custom-window session reset (docs/STUDIES.md#session-reset): from / to in exchange time; an unusable window is reported and the reset is unchanged. */
+  /** Volume pane settings (DEFINITIONS #volume-study): colour, no-side volume, average; units are the instrument's. */
+  async function volumeDialog() {
+    const c = chart.config, cur = readVolumeSettings(c.panes.find(p => p.study === 'volume')?.settings);
+    const f = form([
+      { key: 'colour', label: 'Colour', type: 'select', options: VOLUME_COLOURS as [string, string][] },
+      { key: 'noSide', label: 'No-side volume', type: 'select', options: [['include', 'Include (default)'], ['exclude', 'Leave out (buy + sell only; unknown sides not drawn)']] },
+      { key: 'average', label: 'Average (bars, 0 = off)', type: 'number', min: 0, max: 500, step: 1, hint: 'Simple average of the last N values; none while one of them is unknown. Volume is in the instrument\'s units (contracts / shares); auction prints follow the chart\'s auction setting.' },
+    ], cur, doc);
+    if (await dialog('Volume pane', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
+    const set = readVolumeSettings(f.get()), has = c.panes.some(p => p.study === 'volume');
+    apply({ panes: has ? c.panes.map(p => p.study === 'volume' ? { ...p, settings: set } : p) : [...c.panes, { study: 'volume', height: 0.14, settings: set }] });
+  }
   async function resetDialog() {
     const c = chart.config;
     const f = form([
@@ -1052,7 +1067,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   }
   async function studyAlertDialog() {
     if (!marketId) return;
-    const cands = chart.config.studies.filter(st => st.enabled).map(st => ({ id: st.id, a: chartStudyAlert(st, chart.config.studies, watch?.store) })); // residuals batch: IB, study of a study, flow studies (accept or refuse with the reason)
+    const cands = chart.config.studies.filter(st => st.enabled).map(st => ({ id: st.id, a: chartStudyAlert(st, chart.config.studies, watch?.store, 1, chart.config.sessionMode || 'eth') })); // residuals batch: IB, study of a study, flow studies (accept or refuse with the reason)
     // Option lower panes (step 7b): value comparisons on the pane's series (live markets; replays from the replay day's captures, residuals-final).
     for (const pane of chart.config.panes) { const a = optionPaneAlertStudy(pane.study); if (a) cands.push({ id: pane.study, a }); }
     const ok = cands.filter(x => !('error' in x.a)) as { id: string; a: { study: string; p: Record<string, any>; outputs: [string, string][]; title: string } }[];

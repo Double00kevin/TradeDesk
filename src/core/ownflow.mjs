@@ -73,6 +73,8 @@ const views = new WeakMap(); // scanner → masked tape view
  * view is one object per scanner, advanced in place (its flags copy grows with the tape; a correction or a shorter tape
  * copies again), so incremental trackers keep resuming. Rows other than auction prints are unchanged.
  */
+/** lowerBound on the masked view (the tape's own: first row with time ≥ t), for readers that seek by time (DOM accumulators). */
+function viewLowerBound(t) { let lo = 0, hi = this.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (this.time[mid] < t) lo = mid + 1; else hi = mid; } return lo; }
 export function auctionMaskedTape(tape, scanner) {
   if (!tape || !scanner) return tape;
   scanner.scan(tape);
@@ -84,7 +86,7 @@ export function auctionMaskedTape(tape, scanner) {
   if (len > v.n) v.flags.set(tape.flags.subarray(v.n, len), v.n);
   for (const i of scanner.rows) if (i < len) v.flags[i] |= FLAG.CANCELLED;
   v.n = len; v.length = len;
-  Object.assign(v, { time: tape.time, tick: tape.tick, size: tape.size, side: tape.side, originals: tape.originals, lateSource: tape.lateSource, meta: tape.meta });
+  Object.assign(v, { time: tape.time, tick: tape.tick, size: tape.size, side: tape.side, originals: tape.originals, lateSource: tape.lateSource, meta: tape.meta , lowerBound: viewLowerBound });
   return v;
 }
 /** The tape a study with an `auctions` setting reads: the market's tape, or (exclude) its auction-masked view. */

@@ -8,6 +8,7 @@
 // rebuilds from the start.
 
 import { FLAG } from './tape.mjs';
+import { bandOrdinal } from './band-grid.mjs';
 
 /** Bar kinds alerts accept: kind → [label, unit]. Renko, vol and point-and-figure bars are built from synthetic prices: not offered. */
 export const COUNT_BAR_KINDS = { tick: ['tick', 'trades'], volume: ['volume', 'contracts'], range: ['range', 'ticks'], delta: ['delta', 'contracts of |delta|'] };
@@ -26,14 +27,14 @@ function newBar(start, index) {
 }
 
 export class CountBarBuilder {
-  /** @param {{ kind: 'tick' | 'volume' | 'range' | 'delta', n: number }} spec */
-  constructor(spec) { this.spec = readCountSpec(spec); this.bars = []; this.processed = 0; this.revision = null; }
+  /** @param {{ kind: 'tick' | 'volume' | 'range' | 'delta', n: number }} spec @param {any[]|null} [bands] variable-tick grid bands: range sizes in BAND ticks (docs/DEFINITIONS.md#band-tick-bars) */
+  constructor(spec, bands = null) { this.spec = readCountSpec(spec); this.bands = bands; this.bars = []; this.processed = 0; this.revision = null; }
   reset() { this.bars = []; this.processed = 0; }
   /** Consume trades [processed, tape.length). Returns true when bars changed. */
   update(tape, revision = null) {
     if (tape.length < this.processed || revision !== this.revision) { this.reset(); this.revision = revision; }
     if (tape.length === this.processed) return false;
-    const s = this.spec;
+    const s = this.spec, ord = k => this.bands ? bandOrdinal(this.bands, k) : k;
     for (let i = this.processed; i < tape.length; i++) {
       const time = tape.time[i], tick = tape.tick[i], size = tape.size[i], side = tape.side[i], flags = tape.flags[i];
       if (flags & FLAG.CANCELLED) continue; // kept for the record; counts for nothing (the chart's rule for these bars)
@@ -42,7 +43,7 @@ export class CountBarBuilder {
         : s.kind === 'tick' ? bar.trades >= s.n
         : s.kind === 'volume' ? bar.volume >= s.n
         : s.kind === 'delta' ? Math.abs(bar.buy - bar.sell) >= s.n
-        : (bar.high - bar.low >= s.n && bar.trades > 0) || (bar.trades > 0 && Math.max(bar.high, tick) - Math.min(bar.low, tick) > s.n);
+        : (ord(bar.high) - ord(bar.low) >= s.n && bar.trades > 0) || (bar.trades > 0 && ord(Math.max(bar.high, tick)) - ord(Math.min(bar.low, tick)) > s.n);
       if (full) { bar = newBar(time, i); this.bars.push(bar); }
       if (bar.trades === 0) bar.open = tick;
       bar.close = tick; bar.end = time;

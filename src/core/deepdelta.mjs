@@ -137,13 +137,14 @@ function groupBars(r, n) {
 
 /** The Order unit (see the header): per range the rows' net liquidity change; markers as for executions. */
 function orderUnit(bars, tape, cfg, ranges, bandsMode) {
-  const mirror = tape && tape.orders;
+  const mirror = cfg.orders || (tape && tape.orders); // cfg.orders: a rule's own copy of the feed (Pattern Builder runs, server alerts)
   tape?.wantOrders?.(); // every calculation renews the demand (the store drops a feed nobody asked for in 2 minutes; residuals-final)
   if (!mirror) throw Error(ORDER_UNIT_REASON);
   const T = cfg.threshold > 0 ? cfg.threshold : 0;
-  const all = bandsMode ? orderDeltaBars(bars, mirror, null) : null;
+  const ends = Array.isArray(cfg.ends) ? cfg.ends : null; // rules (DEFINITIONS B1): explicit bar ends, no forming bar
+  const all = bandsMode ? orderDeltaBars(bars, mirror, null, ends) : null;
   const series = ranges.map(r => bandsMode ? all.map(x => x === null ? null : inRange(Math.abs(x.delta), r) ? x : { delta: 0, max: 0, min: 0, unknown: 0, buy: 0, sell: 0, out: true })
-    : orderDeltaBars(bars, mirror, cfg.mode === 'ranges' ? r : null));
+    : orderDeltaBars(bars, mirror, cfg.mode === 'ranges' ? r : null, ends));
   const markers = bars.map((_, i) => {
     const m = { twoSided: [], opposite: [] }; if (!T) return m;
     series.forEach((ser, r) => { const x = ser[i]; if (x && x.max >= T && x.min <= -T) m.twoSided.push(ranges[r].index); });

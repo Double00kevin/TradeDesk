@@ -13,7 +13,8 @@ import type { MarketStore } from '../store';
 import type { Panel } from './panel';
 
 type Col = { key: string; label: string; title?: string; value: (m: any) => number | string | null; fmt?: (v: any, m: any) => string; color?: (v: any) => string | undefined };
-import { METRICS, SOURCES, CAP_LETTERS, readScan, scanRows, daysToExpiry, type ScanOptions } from '../scanner-filter';
+import { METRICS, SOURCES, CAP_LETTERS, readScan, scanRows, daysToExpiry, rowConfluence, type ScanOptions, type GammaLevel } from '../scanner-filter';
+import { toTick } from '../../core/instrument.mjs';
 import { correlationMatrix, MISSING_MODES, RETURN_KINDS } from '../../core/correlation.mjs';
 export { daysToExpiry };
 
@@ -118,6 +119,7 @@ export function createScannerPanel(ctx: DeskContext, state: any, doc: Document, 
     { key: 'ice', label: 'ICE', title: 'Iceberg signals this session', value: m => m.signals?.iceberg ?? 0, fmt: v => String(v) },
     { key: 'swp', label: 'SWP', title: 'Sweep signals this session', value: m => m.signals?.sweep ?? 0, fmt: v => String(v) },
     { key: 'abs', label: 'ABS', title: 'Absorption signals this session', value: m => m.signals?.absorption ?? 0, fmt: v => String(v) },
+    { key: 'conf', label: 'Conf', title: 'Confluence nearest the last price (DEFINITIONS #watchlist-confluence): distance in ticks (cluster − last) × distinct source types; ~ provisional (a developing member); hover: members', value: METRICS.conf.value, fmt: (_v, m) => m.confluence ? m.confluence.text : '—' },
     { key: 'exp', label: 'Expires', title: 'Days to expiration (roll warning ≤ 8)', value: m => daysToExpiry(m.expiration), fmt: v => v == null ? '—' : v + 'd', color: v => v != null && v <= 8 ? t().warn : undefined },
     { key: 'contract', label: 'Contract', title: 'Contract month and last trading day (reference data, or estimated)', value: m => contractOf(m).sort, fmt: (_v, m) => contractOf(m).text },
     { key: 'data', label: 'Data', title: 'T trades · S side · Q quotes · D depth · M MBO · H history · G Greeks/OI (lower case: depends on entitlement/route; hover a row cell for reasons) · RT real time / DLY delayed (Schwab, per symbol)', value: m => capsOf(m).code, fmt: (v, m) => { const rt = realtimeTag(m.id, last); return rt ? v + ' ' + rt : v; } },
@@ -142,14 +144,14 @@ export function createScannerPanel(ctx: DeskContext, state: any, doc: Document, 
   let last: any = null;
   const render = (status: any) => {
     last = status; scan.text = filter.value;
-    const rows = scanRows(status?.markets || [], scan, m => capsOf(m).code, m => realtimeTag(m.id, last) || '');
+    const rows = scanRows((status?.markets || []).map((m: any) => ({ ...m, confluence: rowConfluence(m, gammaOf(ctx, m)) })), scan, m => capsOf(m).code, m => realtimeTag(m.id, last) || '');
     const active = [scan.universe === 'list' ? scan.list.length + ' listed' : scan.universe === 'replay' ? 'replay markets' : 'desk markets', ...scan.conditions.map(c => METRICS[c.key].label + (c.min != null ? ' ≥ ' + c.min : '') + (c.max != null ? ' ≤ ' + c.max : '')),
       scan.sources.length ? 'sources ' + scan.sources.join('/') : '', scan.needs ? 'needs ' + scan.needs : '', scan.quality !== 'any' ? scan.quality : ''].filter(Boolean);
     summary.textContent = rows.length + ' shown · ' + active.join(' · ');
     const col = cols.find(c => c.key === sortKey) || cols[2];
     rows.sort((a: any, b: any) => { const x = col.value(a), y = col.value(b); if (x == null) return 1; if (y == null) return -1; return (x > y ? 1 : x < y ? -1 : 0) * sortDir; });
     table.replaceChildren(h('tr', { doc }, ...cols.map(c => h('th', { class: 'sortable' + (c.key === sortKey ? ' sorted' : ''), title: c.title || '', doc, onclick: () => { if (sortKey === c.key) sortDir = -sortDir; else { sortKey = c.key; sortDir = -1; } Object.assign(state, { sort: sortKey, dir: sortDir }); render(last); } }, c.label + (c.key === sortKey ? (sortDir > 0 ? ' ▲' : ' ▼') : ''))), h('th', { doc }, '')),
-      ...rows.map((m: any) => h('tr', { class: 'clickable', title: m.description, doc, onclick: () => ctx.setLinked(group.value, m.id) }, ...cols.map(c => { const v = c.value(m); return h('td', { doc, title: c.key === 'data' ? capsOf(m).title : c.key === 'contract' ? contractOf(m).title : undefined, style: { color: c.color?.(v) || '' } }, c.fmt ? c.fmt(v, m) : String(v ?? '—')); }),
+      ...rows.map((m: any) => h('tr', { class: 'clickable', title: m.description, doc, onclick: () => ctx.setLinked(group.value, m.id) }, ...cols.map(c => { const v = c.value(m); return h('td', { doc, title: c.key === 'data' ? capsOf(m).title : c.key === 'contract' ? contractOf(m).title : c.key === 'conf' ? (m.confluence ? m.confluence.members.join(', ') + (m.confluence.confirmed ? '' : ' (provisional)') : 'No level cluster of ≥ 3 source types within 4 ticks') : undefined, style: { color: c.color?.(v) || '' } }, c.fmt ? c.fmt(v, m) : String(v ?? '—')); }),
         h('td', { class: 'row-actions', doc }, h('button', { class: 'icon-button', title: 'Compare in the correlation panel of this link group', doc, onclick: (e: Event) => { e.stopPropagation?.(); compare([m.id]); } }, '⇄'),
           h('button', { class: 'icon-button', title: 'Instrument details: contract, tick table, capabilities', doc, onclick: (e: Event) => { e.stopPropagation?.(); void showInstrumentInfo({ id: m.id }, last, doc); } }, 'ⓘ')))));
     ctx.setDiscovery(group.value, rows.map((m: any) => m.id));
@@ -163,6 +165,13 @@ export function createScannerPanel(ctx: DeskContext, state: any, doc: Document, 
     dispose: () => { off(); for (const w of listWatches.values()) w.release(); listWatches.clear(); }, applyFilters, setList } as Panel & { applyFilters: typeof applyFilters; setList: typeof setList };
 }
 
+/** The market's gamma levels for its row confluence (the chart's mapping; DEFINITIONS #watchlist-confluence), or null. */
+export function gammaOf(ctx: DeskContext, m: any): GammaLevel[] | null {
+  const g: any = (ctx.stores as any).gex?.get?.(m.id); if (!g || g.status === 'unavailable' || !g.levels?.length || !(m.tickSize > 0)) return null;
+  const map: [RegExp, string, string][] = [[/call_wall/, 'callWall', 'call wall'], [/put_wall/, 'putWall', 'put wall'], [/flip|zero/, 'zeroGamma', 'zero γ']];
+  const out: GammaLevel[] = []; for (const l of g.levels) { if (l.zeroDte) continue; const k = map.find(([re]) => re.test(l.kind)); if (k && Number.isFinite(l.price)) out.push({ type: k[1], name: k[2], tick: toTick({ tickSize: m.tickSize } as any, l.price) }); }
+  return out.length ? out : null;
+}
 /**
  * Correlation viewer: price overlay on a chosen scale (F17.05: % change, indexed, own price scales, mapped by a ratio at
  * the anchor or by a stated FX rate — every mapping labelled with its anchor/rate, source and as-of) and the Pearson

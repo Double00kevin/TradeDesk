@@ -152,12 +152,22 @@ export function createJournalPanel(ctx: DeskContext, state: any, doc: Document, 
   });
   show.addEventListener('change', () => { state.show = show.checked; publish(); });
 
-  /** Marks for unrealized results: the live last trade of the symbol (Rithmic/Schwab, never simulated), else the user's entered price. */
+  /**
+   * Whether a source's prices are a real market's (DEFINITIONS B5): Rithmic, Schwab, or a registered adapter source whose
+   * declared `realtime` capability is not synthetic (never the simulator).
+   */
+  function realSource(src: string | undefined): boolean {
+    if (src === 'rithmic' || src === 'schwab') return true;
+    const st: any = src ? (ctx.stores as any).status?.sources?.[src] : null;
+    const rt = st?.adapter ? st.capabilities?.realtime?.[0] : null;
+    return Boolean(rt && rt !== 'synthetic' && rt !== 'no');
+  }
+  /** Marks for unrealized results: the live last trade of the symbol (Rithmic/Schwab or a real adapter source, never simulated), else the user's entered price. */
   function marks(): Record<string, Mark> {
     const out: Record<string, Mark> = {};
     for (const [sym, m] of Object.entries(settings.marks || {})) out[sym] = { price: m.price, time: m.time ?? null, source: 'entered' };
     for (const [id, s] of ctx.stores.stores) {
-      if (!/^(rithmic|schwab)\|/.test(id)) continue;
+      if (id.startsWith('replay-') || !realSource(id.split('|')[0])) continue;
       const sym = id.split('|')[1].split(':')[1], last = s.last, inst = (s as any).inst;
       if (last != null && inst) out[sym] = { price: toPrice(inst, last), time: Date.now(), source: 'live last trade (' + id.split('|')[0] + ')' };
     }
@@ -413,8 +423,8 @@ export function createJournalPanel(ctx: DeskContext, state: any, doc: Document, 
   /** The price path of a trade from an open Rithmic/Schwab market or a replay of its symbol (never simulated). */
   function tapePath(trip: RoundTrip): PricePath | null {
     for (const [id, s] of ctx.stores.stores) {
-      if (!/^(rithmic|schwab|replay-\d+)\|/.test(id) || id.split('|')[1].split(':')[1] !== trip.symbol) continue;
-      if (id.startsWith('replay-') && !['rithmic', 'schwab'].includes(ctx.replayOf(id)?.source)) continue; // a replay of a simulated recording is never a real trade's path
+      if (!id.includes('|') || id.split('|')[1].split(':')[1] !== trip.symbol) continue;
+      if (id.startsWith('replay-') ? !realSource(ctx.replayOf(id)?.source) : !realSource(id.split('|')[0])) continue; // a replay of a simulated recording is never a real trade's path
       const inst = (s as any).inst; if (!inst) continue;
       const p = pathFromTape((s as any).tape, (tick: number) => toPrice(inst, tick), trip.entryTime, trip.exitTime, 'prints of ' + id);
       if (p) return p;
