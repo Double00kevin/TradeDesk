@@ -388,6 +388,22 @@ Workload: 12 instruments, 6 charts, 3 child windows (D06), live Rithmic with rec
 
 A budget miss is a defect for the final acceptance wave, not a reason to change the budget without Kevin.
 
+<a id="hub-watchdog"></a>
+### Hub heartbeat watchdog (TradeDesk's own rule, batch `perf/start-and-live-budgets`, October 23; Kevin may change it)
+For Full trading-day coverage: the launcher's supervisor already restarts a hub that **exits**; this covers a hub that is still running but **hung** (its event loop no longer runs, so it records nothing and the Rithmic bridge stops itself after 20 s without the hub's heartbeat).
+- **Heartbeat.** Every **5 s** the supervisor sends the hub a ping over its IPC channel; the hub answers from its event loop. A hub answers only when its event loop runs, so a busy hub answers late and a hung hub never does.
+- **Hung.** A hub that said it answers pings (its `ready` message, `heartbeat: 1`) and has answered **nothing for 60 s** (counted from its `ready` or its last answer). 60 s is three times the bridge's own 20 s limit and 60 times the stall budget: a hub that is only slow (stalls of seconds, GC, a long merge) always answers within it.
+- **Action.** The supervisor logs the silence (since when, the last answer, the hub's last heap/RSS figures), ends the hub (SIGKILL / TerminateProcess) and restarts it as after an unexpected exit — 5 / 15 / 60 s, at most 5 restarts an hour — with the restart notice "restarted at HH:MM after the hub stopped answering its heartbeat for N s (ended by the supervisor)" in Diagnostics, and `cause: hung` in supervisor.json.
+- **Never ended:** a hub that answers (however late within 60 s); a hub that is stopping (its `stopping` message, a stop file, a signal); a hub before its first `ready`; a hub that does not answer pings at all (an older hub); a hub whose IPC channel has closed.
+- **Validation.** Fake hubs on a hand clock: silent for 60 s → ended on that tick and restarted after 5 s; answers 55 s apart for an hour → never ended; each "never ended" case above → no ping-based end. Real Node: a hub whose event loop blocks for good is ended and restarted with the notice; a hub with repeated 1.2 s stalls keeps running (tests/desk-hub-watchdog.test.mjs).
+
+<a id="start-up-order"></a>
+### Work order right after a desk start (batch `perf/start-and-live-budgets`, October 23)
+Engineering rules, not new budgets (the budgets above stand). Results are unchanged (replay digests identical).
+- **Live history merges** (the back-fills of a desk start) run **one at a time, the smallest waiting one next**. A market's live lines wait from its HTE to the end of its merge in every case (that order is what a replay of the recording gives); one at a time, each market waits only for the merges before it and its own, not for all of them.
+- **Keyframe reads** (a keyframe seek or a reopen from a keyframe) read each file in one read and decompress it in one output chunk, and decode the instruments in the order their reads finish; the saved-replay list a seek writes before it replies (a few KB) is written synchronously.
+- **Stall evidence.** The desk logs every event-loop stall over 1 s (the budget) with what ran during it: named activities, timer jobs that took ≥ 100 ms (flush, heat sampling, alerts, status, gamma tick, recorder flush), source-line bursts that took ≥ 100 ms (with their line count) and the garbage-collection time inside the stall when it is ≥ 100 ms or ≥ a quarter of the stall; `/api/desk/metrics` stall entries carry the same (`running`, `gcMs`).
+
 <a id="tape-dom-residuals"></a>
 ## Tape and DOM residuals — batch `feat/residuals-tape-dom2` (October 22)
 

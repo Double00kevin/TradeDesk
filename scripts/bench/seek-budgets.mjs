@@ -18,6 +18,8 @@
 // The event loop is probed every 5 ms (stalls ≥ 100 ms listed, the budget is none > 1 s); heap after each GC and RSS peaks.
 //
 // Every run starts with no keyframes, seek indexes, saved replays or checkpoints (removed first). Offline only.
+// --state FILE: also writes the reopen-at-start bench's reopen-state.json (after step 7; copy <runtime>/desk and
+// live-store-derived to a snapshot folder with it, then reopen-at-start.mjs --kf --only none runs the keyframe seek after a start).
 import { rm, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { PerformanceObserver } from 'node:perf_hooks';
@@ -128,6 +130,8 @@ try {
     await desk.controlReplay({ id: C.ids[0], action: 'pause' }); let rC = desk.replays.get(C.group);
     await new Promise(r => setTimeout(r, 2100)); await rC.durableWrite; while (rC.keyframeBusy) await rC.keyframeWrite; rC = null;
   }
+  // --state FILE: the reopen-at-start bench's reopen-state.json (as budgets.mjs --phase seeks writes it for the desk).
+  if (opt('state', null)) await writeFile(resolve(opt('state')), JSON.stringify({ day: new Date(DAY_US / 1000).toISOString().slice(0, 10), source: 'rithmic', keys, atUs, exact: { group: B.group, fromUs: fromA }, cold: C ? { group: C.group, fromUs: fromA + 1 } : null }, null, 2));
   probe.phase('desk stop');
   t = performance.now(); await desk.persistReplays(); for (const x of desk.replays.values()) x.session.close(); d.stop(); desk.stallWatch.stop(); for (const tm of desk.timers || []) clearInterval(tm);
   log('persistReplays', ms(t), 'ms');

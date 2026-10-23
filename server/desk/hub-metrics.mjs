@@ -33,7 +33,10 @@ export class HubMetrics {
     this.timer = setInterval(() => {
       const t = performance.now(), lag = t - last - this.everyMs; last = t;
       if (lag > this.maxLagMs) this.maxLagMs = lag;
-      if (lag >= this.stallMs) ring(this.stalls, { atMs: this.now(), ms: Math.round(lag) });
+      if (lag >= this.stallMs) { // with what ran during it (the desk's StallWatch: named activities, GC time; perf/start-and-live-budgets)
+        let why = null; try { why = this.desk?.stallWatch?.runningBetween?.(t - lag - this.everyMs, t) ?? null; } catch { why = null; }
+        ring(this.stalls, { atMs: this.now(), ms: Math.round(lag), ...(why ? { running: why.running.slice(0, 12), gcMs: why.gcMs } : {}) });
+      }
       const m = this.memory(); if (m.heapUsed > this.peak.heapUsed) this.peak.heapUsed = m.heapUsed; if (m.rss > this.peak.rss) this.peak.rss = m.rss;
     }, this.everyMs); this.timer.unref?.();
     this.sourceTimer = setInterval(() => this.watchSources(), 1000); this.sourceTimer.unref?.();

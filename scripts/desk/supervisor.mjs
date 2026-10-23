@@ -15,6 +15,11 @@
 //     (runtime/desk/shutdown-result.json), or the launcher's stop file (runtime/desk/supervisor.stop) written after this
 //     hub started. A hub that exits before its very first 'ready' is not restarted (a start failure the launcher shows).
 //   * State for the launcher: runtime/desk/supervisor.json (state, hub pid, restarts with their causes).
+//   * Heartbeat watchdog (perf/start-and-live-budgets; docs/DEFINITIONS.md#hub-watchdog): every 5 s the supervisor pings the
+//     hub over IPC; the hub answers from its event loop. A hub that said it answers pings (its 'ready') and has answered
+//     nothing for 60 s — its event loop no longer runs: hung, not busy — is ended (logged with its last figures) and
+//     restarted like an unexpected exit (5/15/60 s, at most 5 an hour). A hub that answers late (busy, long stalls) is never
+//     ended; nor is a hub that is stopping, before its first 'ready', or whose IPC channel has closed.
 //
 // The R|Trader Pro plug-in reconnects on every hub start as on a normal start (DeskService.start, autoConnect).
 // It never places orders and never reads credentials.
@@ -26,6 +31,8 @@ import { availableParallelism } from 'node:os';
 
 export const RESTART_DELAYS_MS = [5000, 15000, 60000];
 export const RESTARTS_PER_HOUR = 5, HOUR_MS = 3600e3;
+/** Heartbeat watchdog: a ping every HEARTBEAT_EVERY_MS; a hub with no answer for HUNG_AFTER_MS is hung (DEFINITIONS #hub-watchdog). */
+export const HEARTBEAT_EVERY_MS = 5000, HUNG_AFTER_MS = 60e3;
 export const LOG_KEEP_FILES = 20, LOG_KEEP_DAYS = 14;
 /**
  * The hub's V8 heap limit (MB). The hub budget is 2 GB post-GC heap and 3 GB RSS (docs/DEFINITIONS.md "Resource budgets");
@@ -123,12 +130,14 @@ export class Supervisor {
       heapMb: o.heapMb ?? (Number(env.TRADEDESK_HUB_HEAP_MB) > 0 ? Math.round(Number(env.TRADEDESK_HUB_HEAP_MB)) : HUB_HEAP_MB),
       spawn: o.spawn ?? nodeSpawn, now: o.now ?? (() => Date.now()), setTimer: o.setTimer ?? setTimeout, clearTimer: o.clearTimer ?? clearTimeout,
       delays: o.delays ?? RESTART_DELAYS_MS, perHour: o.perHour ?? RESTARTS_PER_HOUR, pollMs: o.pollMs ?? 1000,
+      heartbeatEveryMs: o.heartbeatEveryMs ?? HEARTBEAT_EVERY_MS, hungAfterMs: o.hungAfterMs ?? HUNG_AFTER_MS,
     });
+    this.heartbeat = null;
     this.crashDir = join(this.deskDir, 'crash');
     this.logLine = o.log ?? (line => { try { fs.appendFileSync(join(this.deskDir, 'launcher.log'), logTime(this.now()) + ' ' + line + '\r\n'); } catch { /* best effort */ } });
-    this.child = null; this.everReady = false; this.exits = []; this.restarts = []; this.timer = null; this.poll = null;
+    this.child = null; this.everReady = false; this.exits = []; this.restarts = []; this.timer = null; this.poll = null; this.pings = 0;
     this.state = 'starting'; this.startedAt = this.now();
-    this.done = new Promise(r => { this.finish = outcome => { this.clearTimer(this.timer); clearInterval(this.poll); this.state = outcome; this.writeState(); r(outcome); }; });
+    this.done = new Promise(r => { this.finish = outcome => { this.clearTimer(this.timer); clearInterval(this.poll); clearInterval(this.heartbeat); this.heartbeat = null; this.state = outcome; this.writeState(); r(outcome); }; });
   }
   log(line) { this.logLine('[supervisor] ' + line); }
   path(name) { return join(this.deskDir, name); }
@@ -152,7 +161,31 @@ export class Supervisor {
     try { if (fs.statSync(this.path('launcher.log')).size > 5 * 1024 * 1024) rotateLogs(this.deskDir, ['launcher.log'], { now: this.now() }); } catch { /* none yet */ }
     for (const n of ['launcher.log', 'supervisor.err.log']) pruneFiles(this.deskDir, rotatedPattern(n), { now: this.now() }); // supervisor.err.log: rotated by the launcher (this process holds it open)
     this.launch(null);
+    if (this.heartbeatEveryMs > 0) { this.heartbeat = setInterval(() => this.checkHeartbeat(), this.heartbeatEveryMs); this.heartbeat.unref?.(); }
     return this;
+  }
+  /**
+   * One heartbeat tick: ping the hub, and end a hub that has answered nothing for hungAfterMs (counted from its 'ready' or
+   * its last answer). Returns what it did: 'ping', 'hung' or a reason it did not watch.
+   */
+  checkHeartbeat() {
+    const child = this.child, at = this.now();
+    if (!child || child.handled) return 'no-hub';
+    if (!this.ready || !child.heartbeat) return 'not-watched'; // before 'ready', or a hub that does not answer pings
+    if (this.stopping || this.signalled || this.stopFileSince(this.hubStartedAt)) return 'stopping';
+    if (child.hung) return 'ending';
+    if (typeof child.send !== 'function' || child.connected === false) return 'no-channel';
+    const since = child.lastAnswerAt ?? child.readyAt, silent = at - since;
+    if (silent >= this.hungAfterMs) {
+      child.hung = { silentMs: silent, atMs: at };
+      const l = this.last;
+      this.log('hub pid ' + child.pid + ' HAS NOT ANSWERED ITS HEARTBEAT for ' + Math.round(silent / 1000) + ' s (since ' + hms(since) + '; ' + (child.lastAnswerAt != null ? 'last answer ' + hms(child.lastAnswerAt) : 'no answer since it was ready')
+        + '; last hub figures' + (l ? ' (' + hms(l.atMs) + '): heap ' + mb(l.heapUsed) + ', RSS ' + mb(l.rss) + ', post-GC heap ' + mb(l.postGcHeap) : ': none received') + '): its event loop no longer runs; ending it to restart it');
+      try { child.kill('SIGKILL'); } catch (e) { this.log('could not end hub pid ' + child.pid + ' (' + (e.code || e.message) + ')'); }
+      return 'hung';
+    }
+    try { child.send({ t: 'ping', id: ++this.pings, atMs: at }); } catch { /* channel closing: the exit follows */ }
+    return 'ping';
   }
   /** Start one hub; `notice` (restart after an unexpected exit) is passed to it as TRADEDESK_RESTART_NOTICE. */
   launch(notice) {
@@ -178,7 +211,8 @@ export class Supervisor {
   }
   message(child, m) {
     if (child !== this.child || !m || typeof m !== 'object') return;
-    if (m.t === 'ready') { this.ready = true; this.everReady = true; this.writeState(); }
+    if (m.t === 'ready') { this.ready = true; this.everReady = true; child.readyAt = this.now(); child.heartbeat = m.heartbeat === 1; this.writeState(); }
+    else if (m.t === 'pong') child.lastAnswerAt = this.now();
     else if (m.t === 'stopping') this.stopping = true;
     else if (m.t === 'metrics') this.last = { atMs: Number(m.atMs) || this.now(), heapUsed: m.heapUsed ?? null, rss: m.rss ?? null, postGcHeap: m.postGcHeap ?? null, peakRss: m.peakRss ?? null };
   }
@@ -200,12 +234,13 @@ export class Supervisor {
     const full = report ? join(this.crashDir, report) : null, inRepo = full ? relative(this.repo, full) : null;
     const rel = full ? (inRepo.startsWith('..') ? full : inRepo).split('\\').join('/') : null; // runtime/desk/crash/report.….json
     const sum = report ? summarizeReport(join(this.crashDir, report)) : null, l = this.last;
-    this.log('hub pid ' + pid + ' EXITED UNEXPECTEDLY at ' + hms(at) + ': ' + describeExit(code, signal) + ' after ' + up + ' s; last hub figures'
+    const hung = child.hung || null;
+    this.log('hub pid ' + pid + (hung ? ' ENDED BY THE SUPERVISOR (no heartbeat answer for ' + Math.round(hung.silentMs / 1000) + ' s)' : ' EXITED UNEXPECTEDLY') + ' at ' + hms(at) + ': ' + describeExit(code, signal) + ' after ' + up + ' s; last hub figures'
       + (l ? ' (' + hms(l.atMs) + '): heap ' + mb(l.heapUsed) + ', RSS ' + mb(l.rss) + ', post-GC heap ' + mb(l.postGcHeap) + (l.peakRss ? ', peak RSS ' + mb(l.peakRss) : '') : ': none received')
       + '; crash report: ' + (rel || 'none written') + (sum ? ' (' + sum.trigger + ': ' + sum.event + '; heap ' + mb(sum.heapUsed) + ' of ' + mb(sum.heapLimit) + ', RSS ' + mb(sum.rss) + ')' : ''));
     this.exits.push(at);
     const n = this.recentExits().length;
-    const entry = { exitedAtMs: at, code: code ?? null, signal: signal ?? null, report: rel, uptimeS: up, last: l, crash: sum };
+    const entry = { exitedAtMs: at, code: code ?? null, signal: signal ?? null, report: rel, uptimeS: up, last: l, crash: sum, ...(hung ? { cause: 'hung', silentMs: hung.silentMs } : {}) };
     this.child = null;
     if (n > this.perHour) {
       this.restarts.push({ ...entry, restarted: false });
@@ -217,7 +252,7 @@ export class Supervisor {
     this.restarts.push({ ...entry, restarted: true, delayMs: delay });
     this.log('restarting the hub in ' + delay / 1000 + ' s (restart ' + n + ' of at most ' + this.perHour + ' this hour)');
     this.writeState();
-    const notice = { exitedAtMs: at, code: code ?? null, signal: signal ?? null, report: rel, restarts: n };
+    const notice = { exitedAtMs: at, code: code ?? null, signal: signal ?? null, report: rel, restarts: n, ...(hung ? { cause: 'hung', silentMs: hung.silentMs } : {}) };
     // TradeDesk.cmd stop during the wait cancels the restart.
     this.poll = setInterval(() => { if (this.stopFileSince(at)) { this.log('restart cancelled: TradeDesk.cmd stop'); try { fs.unlinkSync(this.path(STOP_FILE)); } catch { /* gone */ } this.finish('stopped'); } }, this.pollMs);
     this.poll.unref?.();
@@ -241,7 +276,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const s = new Supervisor({ repo, deskDir });
   process.on('uncaughtException', e => { s.log('supervisor error: ' + (e?.stack || e)); process.exitCode = 1; });
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) try { process.on(sig, () => s.signal(sig)); } catch { /* not on this platform */ }
-  s.log('supervisor started (pid ' + process.pid + '; restarts after 5/15/60 s, at most ' + RESTARTS_PER_HOUR + ' an hour; hub heap limit ' + s.heapMb + ' MB)');
+  s.log('supervisor started (pid ' + process.pid + '; restarts after 5/15/60 s, at most ' + RESTARTS_PER_HOUR + ' an hour; a hub that answers no heartbeat for ' + HUNG_AFTER_MS / 1000 + ' s is ended and restarted; hub heap limit ' + s.heapMb + ' MB)');
   s.start();
   const outcome = await s.done;
   s.log('supervisor exits (' + outcome + ')');
