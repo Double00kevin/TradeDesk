@@ -14,7 +14,7 @@ import { chime, alertSoundEnabled, claimAlertSound } from './panels/alerts-panel
 import { exchangeClock } from '../core/session.mjs';
 import { sourceStatusText, sourceChipText } from '../core/source-status.mjs';
 import { originals, originalName } from './workspace-file';
-import { marketStateOf, stateText, stateTitle, STATE_CLASS } from './market-state';
+import { marketStateOf, stateText, stateChip, STATE_CLASS } from './market-state';
 import './acceptance-hook'; // read-only final-acceptance hook: does nothing unless the page is opened with ?acceptance=1 (docs/ACCEPTANCE.md)
 import { startStudyModules } from './tool-studies';
 import { openToolManager } from './tools-manage';
@@ -117,7 +117,8 @@ function marketStates() {
   for (const s of stores.stores.values()) {
     if (!s.ready || out.length >= 6) continue;
     const st = marketStateOf(s); if (!st) continue;
-    out.push(h('span', { class: 'market-state', title: stateTitle(st), 'data-state': st.state }, h('i', { class: 'dot ' + (STATE_CLASS[st.state] || 'off') }), (s.inst as any).symbol + ' ' + st.state + (st.phase && st.state === 'open' ? ' · ' + st.phase : '')));
+    const chip = stateChip(s.id, (s.inst as any).symbol, st); // replay markets: "REPLAY …" (O1)
+    out.push(h('span', { class: 'market-state' + (chip.replay ? ' replay' : ''), title: chip.title, 'data-state': st.state }, h('i', { class: 'dot ' + (STATE_CLASS[st.state] || 'off') }), chip.text));
   }
   return out;
 }

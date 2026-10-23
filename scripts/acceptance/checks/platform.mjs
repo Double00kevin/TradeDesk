@@ -627,13 +627,13 @@ PLATFORM_STEPS.push(async S => {
     const want = cmeEquityState(S.atUs) + (perturbed(S, 'PL-MARKET-STATE') ? 'x' : '');
     const st = Object.fromEntries((await statRows(page, id, '.sessions-state .stat-row')).slice(0, 1).map(([a, b]) => ['state', b]));
     // The status bar shows one chip per ready store with an exchange, in store order, at most 6: the replay primary's chip is the
-    // one at its index (a live store of the same symbol — e.g. the desk's default chart — has its own chip at the live clock).
+    // one at its index (a live store of the same symbol — e.g. the desk's default chart — has its own chip at the live clock). A replay chip is marked REPLAY (O1).
     const chips = await page.locator('footer.statusbar .market-state').allInnerTexts(), shownStores = (await hook(page, 'stores')).filter(x => x.ready && x.exchange).slice(0, 6).map(x => x.id);
-    const chipAt = shownStores.indexOf(S.pid), chip = chipAt >= 0 && chips.length === shownStores.length ? chips[chipAt] : chipAt >= 0 ? chips.find(t => t.startsWith(sym + ' ')) ?? null : null;
+    const chipAt = shownStores.indexOf(S.pid), chip = chipAt >= 0 && chips.length === shownStores.length ? chips[chipAt] : chipAt >= 0 ? chips.find(t => t.startsWith('REPLAY ' + sym + ' ')) ?? null : null;
     await showPanel(page, S.statsPanels[0]);
     const stats = Object.fromEntries(await statRows(page, S.statsPanels[0]));
     const shown = { sessionsPanel: st.state, statusBar: chip, sessionStats: stats['Market state'] ?? null };
-    const ok = shown.sessionsPanel === want && shown.sessionStats === want && (chip == null || chip === sym + ' ' + want);
+    const ok = shown.sessionsPanel === want && shown.sessionStats === want && (chip == null || chip === 'REPLAY ' + sym + ' ' + want);
     return pass(ok, { at: zoneText(S.atUs) + ' CT (replay clock)', shown, expected: want, chips, chipStores: shownStores, note: chip == null ? 'status bar shows at most 6 chips; ' + sym + ' not among them' : undefined });
   });
   await check(S, 'PL-ROLLS', S.primary, async () => {
