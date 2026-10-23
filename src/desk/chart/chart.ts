@@ -572,7 +572,9 @@ export class Chart {
       const name = this.accessibleName(); if (this.overlay.getAttribute('aria-label') !== name) this.overlay.setAttribute('aria-label', name);
       const s = this.store, v = this.view;
       this.rendered = renderInfo(s, this.rendered, { top: v.top, bottom: v.top - this.layout.plot.h / v.tickPx, tickPx: v.tickPx, bars: this.bars.length, autoScale: this.config.autoScale, last: s?.last ?? null,
-        spacing: v.spacing, rightIndex: v.rightIndex, rightTime: this.bars[Math.max(0, Math.min(this.bars.length - 1, Math.floor(v.rightIndex)))]?.start ?? null, follow: v.follow });
+        spacing: v.spacing, rightIndex: v.rightIndex, rightTime: this.bars[Math.max(0, Math.min(this.bars.length - 1, Math.floor(v.rightIndex)))]?.start ?? null, follow: v.follow,
+        // Inspection only (acceptance/flow2 pixel probes): the plot, regime band and lower panes as drawn, CSS px of the canvas.
+        layout: { plot: { ...this.layout.plot }, regime: this.layout.regime ? { ...this.layout.regime } : null, panes: this.layout.panes.map((r, k) => ({ ...r, study: this.config.panes[k]?.study ?? null })) } });
     }
     if (this.overlayDirty) { this.overlayDirty = false; this.renderOverlay(); }
   }

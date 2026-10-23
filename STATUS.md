@@ -1,6 +1,7 @@
 <a id="oct10-resume"></a>
 ## Current status — October 21, 2026
 
+- **`acceptance/flow2` (container / fixture only; no engine change):** 23 new `--suite flow` checks perform the remaining B3 steps (bubble hover, burst, header drag, reset while playing, heatmap / flow-pane / regime pixels, pop-outs, signal evidence clicks, DOM catalog columns and strips, nine DOM VWAP periods, chart Deep Delta); container 94 PASS / 1 FAIL = desk defect: a DOM profile reset while the replay plays uses the 1 Hz status clock. [Report](docs/handoff/2026-10-22-acceptance-flow2.md).
 - **Desk acceptance, October 22 afternoon (engine v15; evidence runtime\acceptance\2026-10-22):**
   - Seeks under live RTH load (13:21) and after the close (15:04): **4/4 PASS** — cold 48–49 s (≤ 60), seek back 4.3–4.8 s delivered (≤ 15), forward 4.4–4.8 s (≤ 20), keyframe 0.9 s (≤ 2). PRs #25 (delivery loop), #30 (seeks under live load).
   - `run.mjs --suite charts,flow`: **105/105 PASS** after fixes found by the suites — Renko forming brick (PR #28), coarse heat book speed (v14, PR #30), MBO image on a ready book (v15, PR #32: 90 of 233 icebergs were false), reader fix (PR #34).

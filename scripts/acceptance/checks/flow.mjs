@@ -17,7 +17,8 @@ import { fileURLToPath } from 'node:url';
 import { hook, request, waitFor, sleep } from '../lib/browser.mjs';
 import { readRecords, tapeFrom, bboFrom } from '../lib/recording.mjs';
 import { sessionStartUs, sessionTotals, timeBars, volumeProfile, valueArea, toTick, zoneTime } from '../lib/expect.mjs';
-import { booksAt, streamRecords, sizeText, rawTapeRows, instantSpeed, rawBubbles, sweepsFrom, icebergEvidence, deepDeltaBars, nearestRank, liquidityFlowSteps, coarseUpdateRates, signalsFrom, speedP95 } from '../lib/flow-expect.mjs';
+import { booksAt, streamRecords, sizeText, rawTapeRows, instantSpeed, rawBubbles, sweepsFrom, icebergEvidence, deepDeltaBars, nearestRank, liquidityFlowSteps, coarseUpdateRates, signalsFrom, speedP95, burstOf } from '../lib/flow-expect.mjs';
+import { FLOW2_CHECKS, run2 } from './flow2.mjs';
 
 /** The suite's checks (merged into the matrix's CHECKS by matrix.mjs). Every one is run by run.mjs --suite flow. */
 export const FLOW_CHECKS = {
@@ -46,6 +47,7 @@ export const FLOW_CHECKS = {
   'FL-DEEPDELTA': { what: 'DOM Deep Delta strip from its dialog (60 s bars, ranges [1,5), [5,20), [20,∞), all sizes): newest bar delta, shadow high / low and no-side volume per range = recorded prints' },
   'FL-LIQFLOW': { what: 'Liquidity added − removed pane from the Heatmap menu: per bar added, removed, removed by executions = independent steps between the 2 s heat samples (10 ticks from the previous best bid / ask; removals linked to prints at that price and side)' },
 };
+Object.assign(FLOW_CHECKS, FLOW2_CHECKS); // acceptance/flow2 (./flow2.mjs): the remaining flow / DOM steps, run at the end of this suite
 for (const c of Object.values(FLOW_CHECKS)) Object.assign(c, { script: 'run', suite: 'flow' });
 
 // ---- UI helpers (real input) ----------------------------------------------------------------------------------------------
@@ -300,7 +302,7 @@ export async function run(ctx) {
 
   // ---- F12: heatmap -----------------------------------------------------------------------------------------------------
   const other = ctx.keys.find(k => k !== primary && /:(NQ|ES|YM|RTY)Z/.test(k)) || ctx.keys.find(k => k !== primary);
-  const heatId = await addPanel(page, 'chart', { link: 'none', marketId: pid, preset: 'heatmap' });
+  const heatId = await addPanel(page, 'chart', { link: 'none', marketId: pid, preset: 'heatmap' }); let heatId2 = null;
   await guard(['FL-HEAT-BAND', 'FL-HEAT-CLOCK', 'FL-HEAT-SPREAD', 'FL-HEAT-SETTINGS'], async () => {
     let p = await drawn(page, heatId, pid, 'heatmap', async p => p.data?.heat && typeof p.data.heat === 'object');
     const col = await hook(page, 'heat', [pid, 'fine', 0]), c = col?.column;
@@ -345,7 +347,7 @@ export async function run(ctx) {
     });
     // Clock (F12.05): a heatmap of a second instrument; both at the target, newest heat column on the last grid time.
     if (other) {
-      const id2 = await addPanel(page, 'chart', { link: 'none', marketId: idOf[other], preset: 'heatmap' });
+      const id2 = heatId2 = await addPanel(page, 'chart', { link: 'none', marketId: idOf[other], preset: 'heatmap' });
       await drawn(page, id2, idOf[other], 'heatmap 2', async p => p.data?.heat);
       const st = await hook(page, 'stores'), out = [];
       for (const [k, id] of [[primary, pid], [other, idOf[other]]]) { const h = await hook(page, 'heat', [id, 'fine', 0]); out.push({ key: k, clockUs: st.find(s => s.id === id)?.replayAt?.clockUs, heatT: h?.column?.t ?? null }); }
@@ -364,7 +366,7 @@ export async function run(ctx) {
 
   // ---- F13 / E14 / E18: the hub's signals --------------------------------------------------------------------------------
   const mboId = await addPanel(page, 'mbo', { link: 'none', marketId: pid });
-  await guard(['FL-SIG-SWEEPS', 'FL-SIG-ABSORPTION', 'FL-SIG-ICEBERG', 'FL-SIG-SEEK'], async () => {
+  await guard(['FL-SIG-SWEEPS', 'FL-SIG-ABSORPTION', 'FL-SIG-ICEBERG', 'FL-SIG-SEEK', 'FL-TAPE-SPEED-EARLIER', 'FL-SIG-CUMTEXT'], async () => {
     // The MBO panel has no draw record: it renders its signal list once a second; wait for its inspection data.
     const mboData = async () => { await show(page, mboId); return waitFor(async () => { const p = await panelOf(page, mboId); return p?.visible && p.data?.signals !== undefined && p.data?.cumulative !== undefined ? p : null; }, { timeoutMs: 60_000, what: 'MBO panel signal list' }); };
     const mp = await mboData();
@@ -407,7 +409,17 @@ export async function run(ctx) {
     await request(page, 'replay', { id: rep.ids[0], action: 'seek', value: backUs });
     await waitFor(async () => (await hook(page, 'stores')).find(s => s.id === pid)?.replayAt?.clockUs === backUs, { timeoutMs: 600_000, what: 'seek back' });
     await sleep(2500);
-    const mp2 = await mboData();
+    const mp2 = await mboData(), cumText2 = await page.locator(sel(mboId) + ' .sig-cum').textContent().catch(() => null);
+    // F10.05 at an earlier clock: the tape header after the seek back = speed / p95 / burst re-derived at that clock.
+    await guard('FL-TAPE-SPEED-EARLIER', async () => {
+      await drawn(page, tapeId, pid, 'Time & Sales after the seek back');
+      const txt = await waitFor(async () => { const t = await page.locator(sel(tapeId) + ' .tape-status').textContent(); return /^\d+ (contracts|prints)\/s/.test(t || '') ? t : null; }, { timeoutMs: 10_000, what: 'tape header' });
+      const unit = /contracts\/s/.test(txt) ? 'contracts' : 'prints', { records: rb } = await readRecords(store, { source, key: primary, fromUs, toUs: backUs, types: ['T', 'TC', 'HTO', 'HTE', 'HTF', 'TX', 'TR'] }), rowsB = tapeFrom(rb, backUs, { source }).rows;
+      const v = instantSpeed(rowsB, unit)?.value ?? null, q = speedP95(rowsB, unit, sessionStartUs(backUs)), p95 = q?.warmingUp ? null : q?.p95;
+      const m = new RegExp('^(\\d+) ' + unit + '/s').exec(txt), pm = /p95 (\d+)/.exec(txt), burst = /BURST ≥ p95/.test(txt);
+      const ok = m && Number(m[1]) === bump('FL-TAPE-SPEED-EARLIER', v) && (q?.warmingUp ? /warming up/.test(txt) : pm && Number(pm[1]) === p95) && burst === burstOf(v, p95);
+      add('FL-TAPE-SPEED-EARLIER', ok ? 'PASS' : 'FAIL', { clockUs: backUs, header: txt, expected: { unit, value: v, p95: q?.warmingUp ? 'warming up' : p95, burst: burstOf(v, p95), prints: rowsB.length } });
+    });
     const sigs2 = await hook(page, 'signals', pid), future = sigs2.filter(s => s.time > backUs || (s.at ?? s.time) > backUs);
     const knownThen = before.filter(s => (s.at ?? s.time) <= backUs).map(s => s.id), heldThen = sigs2.map(s => s.id);
     const lostOrNew = { missing: multisetMinus(knownThen, heldThen), extra: multisetMinus(heldThen, knownThen) };
@@ -416,11 +428,22 @@ export async function run(ctx) {
     await request(page, 'replay', { id: rep.ids[0], action: 'seek', value: atUs });
     await waitFor(async () => (await hook(page, 'stores')).find(s => s.id === pid)?.replayAt?.clockUs === atUs, { timeoutMs: 600_000, what: 'seek forward to the target' });
     await sleep(2500);
-    const mp3 = await mboData(), sigs3 = await hook(page, 'signals', pid), cum3 = mp3.data?.cumulative ?? null;
+    const mp3 = await mboData(), sigs3 = await hook(page, 'signals', pid), cum3 = mp3.data?.cumulative ?? null, cumText3 = await page.locator(sel(mboId) + ' .sig-cum').textContent().catch(() => null);
+    // F13.02 as read: the panel's cumulative line (text) at the seek-back clock and back at the target.
+    { const fmt = v => v == null ? '—' : (v >= 0 ? '+' : '') + sizeText(v), mboOk = books.mboState === 'ready';
+      const line = c => 'iceberg ' + (mboOk ? fmt(c.iceberg) : '—') + ' (', stop = c => 'stop runs ' + fmt(c.stop) + ' (';
+      const w2 = { iceberg: cumWant.iceberg, stop: bump('FL-SIG-CUMTEXT', cumWant.stop) }, w3 = cumTarget;
+      const ok = (cumText2 || '').includes(line(w2)) && (cumText2 || '').includes(stop(w2)) && (cumText3 || '').includes(line(w3)) && (cumText3 || '').includes(stop(w3));
+      add('FL-SIG-CUMTEXT', ok ? 'PASS' : 'FAIL', { afterSeekBack: { text: cumText2, expected: [line(w2), stop(w2)] }, atTarget: { text: cumText3, expected: [line(w3), stop(w3)] } }); }
     const restored = sigs3.length === before.length && cum3?.stop === cumTarget.stop && (cum3?.iceberg === null || cum3?.iceberg === cumTarget.iceberg);
     add('FL-SIG-SEEK', !future.length && !lostOrNew.missing.length && !lostOrNew.extra.length && cumOk && restored ? 'PASS' : 'FAIL', { soughtBackTo: backUs, signalsAtTarget: before.length, signalsAfterSeekBack: sigs2.length, laterThanClock: future.slice(0, 5).map(s => ({ id: s.id, time: s.time, at: s.at })),
       knownByThenMissing: lostOrNew.missing.slice(0, 8), notKnownByThen: lostOrNew.extra.slice(0, 8), cumulative: { afterSeekBack: cum2, expected: cumWant, afterReturn: cum3, expectedAtTarget: cumTarget }, signalsAfterReturn: sigs3.length });
   });
+  // ---- acceptance/flow2: the remaining steps (./flow2.mjs), on the same panels and expected inputs ----------------------
+  const derived2 = signalsFrom(lines, { tickSize: tick, sessionStartOf: t => sessionStartUs(t), untilUs: atUs });
+  await run2(ctx, { page, add, guard, bump, P, show, drawn, dialogSet, menuPath, panelKey, addPanel, panelOf, domData, sel, hook, request, waitFor, sleep,
+    pid, primary, atUs, fromUs, store, source, tick, rows, lines, BK, books, derived: derived2, gridMs, idOf, other, id2: other ? heatId2 : null,
+    tapeId, chartId, domId, heatId, mboId });
   report.flow = { primary, minSize, lines: recs.records, bookSamples: BK.samples.size, mboState: books.mboState, gridMs, other };
 }
 
