@@ -25,12 +25,13 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 import { launch, openDesk, request, hook, waitFor, Changes, runFolder, sleep } from '../lib/browser.mjs';
-import { readRecords, recordedKeys, tapeFrom, segmentOrder, decodeSegment, folderOf } from '../lib/recording.mjs';
+import { forEachRecord, TapeBuilder, recordedKeys, tapeFrom, segmentOrder, decodeSegment, folderOf } from '../lib/recording.mjs';
 import { zoneTime, zoneParts, sessionStartUs, sessionTotals, timeBars, tapeDigest, toTick } from '../lib/expect.mjs';
 import { ROWS, CHECKS } from '../matrix.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const TYPES = ['T', 'TC', 'HTO', 'HTE', 'HTF', 'TX', 'TR', 'BB'];
+const TAPE_FIELDS = new Set(['T', 'TC', 'HTO', 'HTE', 'HTF']); // record types whose fields tapeFrom reads
 const CT = 'America/Chicago';
 const pad = (n, w = 2) => String(n).padStart(w, '0');
 const MINE = new Set(['platform', 'platform-live']);
@@ -254,7 +255,9 @@ class Expected {
   constructor(store, source, day) { this.store = store; this.source = source; this.dayUs = Date.parse(day + 'T00:00:00Z') * 1000; this.cache = new Map(); }
   async records(key, untilUs) {
     const hit = this.cache.get(key); if (hit && hit.untilUs >= untilUs) return hit;
-    const fromUs = this.dayUs, { records, report } = await readRecords(this.store, { source: this.source, key, fromUs, toUs: untilUs, types: TYPES });
+    // BB / TX / TR records matter to tapeFrom only by their receive time (its cut-off) and type (corrections are counted):
+    // they are kept as [receiveUs, TYPE] so a whole recorded day does not hold every best-bid/offer line's fields.
+    const records = [], report = await forEachRecord(this.store, { source: this.source, key, fromUs: this.dayUs, toUs: untilUs, types: TYPES }, r => { records.push(TAPE_FIELDS.has(r[1]) ? r : [r[0], r[1]]); });
     const v = { records, report, untilUs }; this.cache.set(key, v); return v;
   }
   async tape(key, atUs) { const r = await this.records(key, atUs); return tapeFrom(r.records, atUs, { source: this.source }); }
@@ -551,16 +554,30 @@ async function liveChecks(S) {
   if (!ids.length) { for (const id of Object.keys(PLATFORM).filter(k => CHECKS[k].script === 'platform-live')) await check(S, id, null, async () => skip('no ' + src + ' market on the desk\'s watch list')); return; }
   for (const fn of LIVE_STEPS) await fn(S);
 }
-/** Session totals of a live market from today's recording up to receive time `atUs` (the harness's own reader). */
-async function liveTotals(S, key, atUs) {
-  const all = (await readRecords(S.store, { source: S.liveSource, key, fromUs: sessionStartUs(atUs) - 6 * 3600e6, toUs: atUs + 5e6, types: TYPES })).records;
-  // The desk's market holds what its current subscription received: the history window it asked for at subscribe (HTO
-  // 'subscribe') and everything after (docs/LIVE_PROTOCOL.md). Records of an earlier subscription (before a desk restart or a
-  // re-watch) are not in it except through that window, so the expected tape starts at the last subscribe window.
-  let from = 0; for (let i = 0; i < all.length; i++) if (all[i][1] === 'HTO' && all[i][3] === 'subscribe' && all[i][0] <= atUs) from = i;
-  const records = all.slice(from);
-  const at = t => { const tape = tapeFrom(records, t, { source: S.liveSource }); return { ...sessionTotals(tape.rows, sessionStartUs(atUs)), lastPrice: tape.rows.at(-1)?.price ?? null }; };
-  return { minus: at(atUs - 3e6), at: at(atUs), plus: at(atUs + 3e6) };
+/**
+ * Session totals of a live market from today's recording at receive times atUs − 3 s, atUs and atUs + 3 s (the harness's own
+ * reader). The desk's market holds what its current subscription received: the history window it asked for at subscribe (HTO
+ * 'subscribe') and everything after (docs/LIVE_PROTOCOL.md). Records of an earlier subscription (before a desk restart or a
+ * re-watch) are not in it except through that window, so the expected tape starts at the last subscribe window at or before atUs.
+ *
+ * Definition (unchanged): records = readRecords(TYPES, sessionStart − 6 h … atUs + 5 s) from the last such HTO on; each value =
+ * sessionTotals(tapeFrom(records, cut-off).rows) + the tape's last price. Computed in one streamed pass: the records are never
+ * held (a live ES / NQ day with MBO depth is millions of lines — holding them ran the harness out of its 4 GB heap), only the
+ * tape of the current subscription; every subscribe window at or before atUs restarts the tape and the three cut-offs, which
+ * is the same as starting at the last one; a cut-off's tape is read when the first record past it arrives (tapeFrom stops there).
+ */
+export async function liveTotals(S, key, atUs) {
+  const start = sessionStartUs(atUs), cuts = [atUs - 3e6, atUs, atUs + 3e6];
+  const value = tape => ({ ...sessionTotals(tape.rows, start), lastPrice: tape.rows.at(-1)?.price ?? null });
+  let tape = new TapeBuilder({ source: S.liveSource }), taken = [];
+  await forEachRecord(S.store, { source: S.liveSource, key, fromUs: start - 6 * 3600e6, toUs: atUs + 5e6, types: TYPES }, r => {
+    if (r[1] === 'HTO' && r[3] === 'subscribe' && r[0] <= atUs) { tape = new TapeBuilder({ source: S.liveSource }); taken = []; }
+    if (taken.length === cuts.length) return; // every cut-off read: only a later subscribe window can change the answer
+    while (taken.length < cuts.length && r[0] > cuts[taken.length]) taken.push(value(tape));
+    if (taken.length < cuts.length) tape.push(r);
+  });
+  while (taken.length < cuts.length) taken.push(value(tape));
+  return { minus: taken[0], at: taken[1], plus: taken[2] };
 }
 const withinLive = (shownText, t, f, fmt) => [t.minus, t.at, t.plus].some(x => x[f] != null && fmt(x[f]) === shownText);
 
