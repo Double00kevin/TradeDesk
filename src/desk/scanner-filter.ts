@@ -1,5 +1,6 @@
 // Scanner universe and filters (docs/SCANNER.md#universe, #filters). Pure: the panel passes the status markets and
 // the per-row helpers it already has (capability code, real-time tag), so the rules are unit-tested.
+import { confluenceClusters } from '../core/ownstudies.mjs';
 
 export type Universe = 'desk' | 'list' | 'replay';
 export type Condition = { key: string; min: number | null; max: number | null };
@@ -10,6 +11,25 @@ const pct = (a: number | null | undefined, b: number | null | undefined) => a ==
 export function daysToExpiry(exp: string | null | undefined, now = Date.now()) {
   const d = String(exp || '').replace(/[^0-9]/g, '').slice(0, 8); if (d.length !== 8) return null;
   return Math.ceil((Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8)) - now) / 86400e3);
+}
+/** A gamma level for a row's confluence (the chart's mapping: call wall, put wall, zero γ; prices in ticks). */
+export type GammaLevel = { type: string; name: string; tick: number };
+export type RowConfluence = { price: number; distance: number; score: number; confirmed: boolean; members: string[]; text: string };
+/**
+ * Watchlist / scanner confluence (TradeDesk's own; docs/DEFINITIONS.md#watchlist-confluence): the Confluence Identifier's
+ * cluster rule (tolerance 4 ticks, ≥ 3 distinct source types) over the row's own levels — prior settlement, session open,
+ * high, low, VWAP — and the market's gamma levels when the desk holds them. The cluster nearest the last price; null: none.
+ */
+export function rowConfluence(m: any, gamma: GammaLevel[] | null = null, tolerance = 4, minTypes = 3): RowConfluence | null {
+  if (m?.last == null) return null;
+  const lv: { price: number; type: string; name: string; final: boolean }[] = [];
+  const add = (price: any, type: string, name: string, final: boolean) => { if (typeof price === 'number' && Number.isFinite(price)) lv.push({ price, type, name, final }); };
+  add(m.settle, 'settle', 'prior settle', true); add(m.open, 'open', 'open', true); add(m.high, 'high', 'session high', false); add(m.low, 'low', 'session low', false); add(m.vwap, 'vwap', 'VWAP', false);
+  for (const g of gamma || []) add(g.tick, g.type, g.name, true);
+  const cl = confluenceClusters(lv, tolerance, minTypes); if (!cl.length) return null;
+  const best = cl.slice().sort((a: any, b: any) => Math.abs(a.price - m.last) - Math.abs(b.price - m.last) || b.score - a.score)[0];
+  const distance = best.price - m.last;
+  return { price: best.price, distance, score: best.score, confirmed: best.confirmed, members: best.members.map((x: any) => x.name), text: (best.confirmed ? '' : '~') + (distance > 0 ? '+' : distance < 0 ? '−' : '') + Math.abs(distance) + 't ×' + best.score };
 }
 /** Numeric scanner metrics (the same values as the scanner's columns); null = unknown. */
 export const METRICS: Record<string, { label: string; value: (m: any) => number | null }> = {
@@ -25,6 +45,7 @@ export const METRICS: Record<string, { label: string; value: (m: any) => number 
   swp: { label: 'SWP', value: m => m.signals?.sweep ?? 0 },
   abs: { label: 'ABS', value: m => m.signals?.absorption ?? 0 },
   exp: { label: 'Expires (days)', value: m => daysToExpiry(m.expiration) },
+  conf: { label: 'Confluence distance (ticks)', value: m => m.confluence ? Math.abs(m.confluence.distance) : null },
 };
 export const SOURCES = ['rithmic', 'schwab', 'sim'];
 export const CAP_LETTERS = ['T', 'S', 'Q', 'D', 'M', 'H', 'G'];

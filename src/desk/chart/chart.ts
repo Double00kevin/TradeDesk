@@ -4,7 +4,7 @@
 
 import { Bar, BarBuilder, historyBars, periodHistoryBars, joinPeriodBars, overshoot, readSpec, isIntraday, specLabel, dateStartUs } from '../bars';
 import { barState, progressText, prevSessionClose, candleTone, volumeWidths, exchangeDate, seriesPalette, readSeriesColors, silentTapeHalt } from './series';
-import { FLAG } from '../../core/tape.mjs';
+import { FLAG, Tape } from '../../core/tape.mjs';
 import { inspectBar, inspectionHtml, type BarInspection, type StudyAt } from './inspect';
 import { pointsNeeded, channelLine, lineTickAt, fibRetracement, fibProjection, fanRays, rewardRisk, firstTouch, boxProfile, type Pt } from './drawings';
 import type { MarketStore, GexResult } from '../store';
@@ -34,11 +34,12 @@ import { computeStudy, studyDef, needsPriceInput, checkStudyParams, studyParams 
 import { mboSourcePart, parseMonitoredPrices, syncStudyPanes, libPlace, libInputUnit, libDisplayValues, deepDeltaConfig, STUDY_DEFS, isDrawn, outputStyle, studyTitle, keptStateIds, pruneInstanceCaches, chartOutputUnit, dashPattern, OPTION_PANES, LICENSED_PANE_NOTE, optionPaneValues, SUMMARY_REGIME_BAND } from './study-defs';
 import { deepDelta } from '../../core/deepdelta.mjs';
 import { barsWithoutAuctions, auctionScanner, maskedTape, readAuctionSetting } from './auction-bars';
-import { overlayLine, readOverlaySettings, type OverlayLine } from './overlay-symbol';
+import { overlayLine, readOverlaySettings, overlayHistory, type OverlayLine, type OverlayHistoryBar } from './overlay-symbol';
 import { chartHedging, gammaChoiceOf, gammaChoiceText, hedgingBands, heatOverlayCells, heatOverlayScale, optionVolumeSource, joinOptionSeries, type ChartHedging, type HeatBucket } from './options-chart';
 import { adjustHistoryRows, exactOhlc, symbolJoins, joinSymbolRows, type CorporateMode, type SymbolJoin } from './adjust';
 import { sessionImbalanceEdge } from './edge-marks';
 import { legLabel } from '../../core/ownstudies.mjs';
+import { volumeSeries } from '../../core/volumestudy.mjs';
 import { onBandGrid } from '../../core/reference.mjs';
 import { featureState } from '../../core/capabilities.mjs';
 import { mboSeries, mboNeedsBook, MBO_REASON } from '../../core/rule-inputs.mjs';
@@ -101,6 +102,8 @@ export type ChartHost = { drawingStyle?: (type: DrawingType) => DrawingStyle | n
   marketState?: () => { state: string; phase?: string | null; reason?: string | null; source?: string } | null;
   /** The market's capability matrix (core/capabilities.mjs capabilityMatrix; F17.03 disabled-feature reasons). */
   capabilities?: () => any | null;
+  /** Tick history of N earlier sessions (F06.04; the hub's 'tick-history' reply, DEFINITIONS #tick-history). */
+  requestTickHistory?: (store: MarketStore, sessions: number) => Promise<{ sessions: any[]; truncated: boolean; total: number; limits: any }>;
   /** Another symbol's history rows of the same window (symbol changes / mergers into a stock, F18.04). */
   requestSymbolHistory?: (store: MarketStore, symbol: string, days: number, seconds: number, endS: number) => Promise<any[]>;
   /** The user's corporate-actions table (Sessions panel; core/corporate-actions.mjs readActions form). */
@@ -321,7 +324,7 @@ export class Chart {
     const specChanged = patch.spec && JSON.stringify(patch.spec) !== JSON.stringify(this.config.spec);
     // Only the settings in this bar type's history request (docs/CHART.md#bars): intraday days for time bars, period days for
     // day / week / month bars (the desk's case: "History days" 10 → 3 on 1D re-requested the same daily window).
-    const kind = (patch.spec ?? this.config.spec).kind, windowKeys = ['historyPrecision', kind === 'period' ? 'periodDays' : 'historyDays'] as const;
+    const kind = (patch.spec ?? this.config.spec).kind, windowKeys = ['historyPrecision', 'tickSessions', kind === 'period' ? 'periodDays' : 'historyDays'] as const;
     const historyChanged = windowKeys.some(k => patch[k] !== undefined && patch[k] !== this.config[k]);
     const continuousChanged = (patch.continuous !== undefined && (patch.continuous ?? 'off') !== (this.config.continuous ?? 'off')) || (patch.rollRule !== undefined && patch.rollRule !== (this.config.rollRule ?? 'default') && (this.config.continuous ?? 'off') !== 'off'), corporateChanged = patch.corporate !== undefined && patch.corporate !== (this.config.corporate ?? 'splits');
     this.config = { ...this.config, ...patch }; readChartView(this.config);
@@ -372,7 +375,7 @@ export class Chart {
   }
   private combine() {
     const live = this.builder.bars, first = live.length ? live[0].start : Infinity;
-    const hist = this.config.historyPrecision === 'tick' ? [] : this.history;
+    const hist = this.config.historyPrecision === 'tick' ? this.tickBars() : this.history;
     // Day / week / month: the current period's earlier days (history) and today's trades (tape) are one bar (docs/CHART.md#bars).
     const join = this.config.spec.kind === 'period' && live.length ? hist.find(b => b.start === first) : undefined;
     this.bars = join ? hist.filter(b => b.start < first).concat([joinPeriodBars(join, live[0])], live.slice(1)) : hist.filter(b => b.start < first).concat(live);
@@ -431,7 +434,8 @@ export class Chart {
     }
   }
   private requestHistory() {
-    const s = this.store, spec = this.config.spec; if (!s?.ready || this.config.historyPrecision === 'tick') return; // tick precision: the tape only (docs/CHART.md#bars); not ready: the first reset asks
+    const s = this.store, spec = this.config.spec; if (!s?.ready) return; // not ready: the first reset asks
+    if (this.config.historyPrecision === 'tick') { this.requestTickHistory(); return; } // tick precision: the tape only (docs/CHART.md#bars), plus the earlier sessions' prints when asked (F06.04)
     if (spec.kind !== 'time' && spec.kind !== 'period') return;
     const seconds = spec.kind === 'period' ? 86400 : spec.seconds, days = spec.kind === 'period' ? this.config.periodDays : this.config.historyDays;
     if (days <= 0 || (seconds % 60 !== 0 && seconds < 86400)) return;
@@ -460,6 +464,42 @@ export class Chart {
       // and 8 — before, the view moved by the change in the bar count, past the data or towards the newest bars).
       this.holdView(); this.combine(); this.historySettled = true; this.placeView();
     }).catch(() => { if (this.historyKey === key) { this.historySettled = true; this.placeView(); } /* history optional */ });
+  }
+  // ---- tick history of earlier sessions (F06.04; DEFINITIONS #tick-history) ----------------------------------------------
+  /** The earlier sessions' prints (one tape, oldest first), their bars for the current bar type, and the notes. */
+  private tickHist: { key: string; tape: any; from: number; bars: Bar[] | null; spec: string } | null = null; private tickKey = ''; tickNotes: string[] = [];
+  /** Bars of the kept tick history for the chart's bar type (built once per bar type); none when not asked. */
+  private tickBars(): Bar[] {
+    const th = this.tickHist, n = Math.max(0, Math.min(5, Math.floor(Number(this.config.tickSessions) || 0)));
+    if (!th || !n || !this.store || th.key !== this.tickKey) return [];
+    const spec = JSON.stringify(this.config.spec);
+    if (!th.bars || th.spec !== spec) {
+      const b = new BarBuilder(this.config.spec, th.from, this.sessKey()); b.update(th.tape);
+      // Their prints are in their own tape: no row of the store's tape (auction / VWAP skips and tape readers leave them alone).
+      for (const bar of b.bars) { bar.first = -1; bar.last = -1; (bar as any).tickHistory = true; }
+      th.bars = b.bars; th.spec = spec;
+    }
+    return th.bars;
+  }
+  private requestTickHistory() {
+    const s = this.store, n = Math.max(0, Math.min(5, Math.floor(Number(this.config.tickSessions) || 0)));
+    if (!s || !n || !this.host.requestTickHistory || !s.sessionStart) { if (this.tickHist) { this.tickHist = null; this.tickNotes = []; this.combine(); } return; }
+    const key = s.id + '|' + n + '|' + s.sessionStart; if (key === this.tickKey) { this.combine(); return; } this.tickKey = key; this.historySettled = false;
+    this.tickNotes = ['tick history: asking the provider for ' + n + ' earlier session(s)…'];
+    void this.host.requestTickHistory(s, n).then(r => {
+      if (this.tickKey !== key || !this.store) return;
+      const tape = new Tape(Math.max(1024, r.total || 0)), notes: string[] = []; let from = 0;
+      for (const ss of r.sessions || []) {
+        const when = this.timeLabel(ss.fromUs, 86400);
+        if (ss.status !== 'ok') { notes.push('tick history ' + when + ': ' + (ss.reason || ss.status)); continue; }
+        if (!from) from = ss.fromUs;
+        for (let i = 0; i < ss.time.length; i++) tape.push(ss.time[i], ss.tick[i], ss.size[i], ss.side[i], 0);
+        notes.push('tick history ' + when + ': ' + formatVolume(ss.prints) + ' prints from the provider' + (ss.condition ? ' (' + ss.condition + ' condition trades left out)' : ''));
+      }
+      if (r.truncated) notes.push('tick history limit: ' + formatVolume(r.limits?.maxPrints ?? 0) + ' prints, ' + (r.limits?.maxSessions ?? 5) + ' sessions');
+      this.tickHist = { key, tape, from: from || s.sessionStart, bars: null, spec: '' }; this.tickNotes = notes;
+      this.holdView(); this.combine(); this.historySettled = true; this.placeView();
+    }).catch(e => { if (this.tickKey === key) { this.tickNotes = ['tick history unavailable: ' + String(e?.message || e)]; this.historySettled = true; this.placeView(); } });
   }
   /** A view that does not follow keeps the time at its right edge across a change of the bars (placed by placeView). */
   private holdView() { if (!this.view.follow && !this.anchor) this.anchor = this.wanted ?? (this.bars.length ? this.timeAnchor() : null); }
@@ -654,7 +694,7 @@ export class Chart {
     this.drawRegimeStrip();
     this.drawPriceAxis();
     this.drawTimeAxis(a, b);
-    L.panes.forEach((r, i) => this.drawPane(r, this.config.panes[i].study, a, b));
+    L.panes.forEach((r, i) => this.drawPane(r, this.config.panes[i].study, a, b, this.config.panes[i].settings));
     if (L.stats) this.drawStats(L.stats, a, b);
     this.tpoGeom = { split: null, combined: null, units: [] }; // set again by the TPO column when it is drawn
     L.profiles.forEach((r, i) => this.drawProfile(r, this.config.profiles[i].column, a, b));
@@ -694,7 +734,9 @@ export class Chart {
   overlayNow(a: number, b: number): OverlayLine | null {
     const set = readOverlaySettings(this.config.overlay); if (!set || !this.store) return null;
     const o = this.host.overlayStore?.() ?? null, oi: any = o?.ready ? o.inst : null, bi: any = this.store.inst;
-    return overlayLine(this.bars, bi.tickSize, oi ? { tape: o!.tape, tickSize: oi.tickSize, symbol: String(oi.symbol), currency: oi.currency } : null, { symbol: String(bi.symbol), currency: bi.currency }, set, this.clock(), a, b, us => this.timeLabel(us, 86400) + ' ' + this.timeLabel(us, 60));
+    if (o?.ready) this.requestOverlayHistory(o);
+    const hist = o && this.overlayHist && this.overlayHist.id === o.id ? this.overlayHist.bars : null;
+    return overlayLine(this.bars, bi.tickSize, oi ? { tape: o!.tape, tickSize: oi.tickSize, symbol: String(oi.symbol), currency: oi.currency, history: hist } : null, { symbol: String(bi.symbol), currency: bi.currency }, set, this.clock(), a, b, us => this.timeLabel(us, 86400) + ' ' + this.timeLabel(us, 60));
   }
   private drawOverlaySymbol(a: number, b: number) {
     const ctx = this.ctx, t = theme(), L = this.layout, set = readOverlaySettings(this.config.overlay)!, line = this.overlayNow(a, b);
@@ -708,6 +750,23 @@ export class Chart {
     if (own) { ctx.fillStyle = set.color; ctx.fillText(String(+own.hi.toFixed(6)), L.plot.x + 4, L.plot.y + 4); ctx.textBaseline = 'bottom'; ctx.fillText(String(+own.lo.toFixed(6)), L.plot.x + 4, L.plot.y + h - 4); ctx.textBaseline = 'top'; }
     ctx.fillStyle = set.color; ctx.fillText('⊕ ' + line.label + (line.latest ? ' · ' + line.latest.text : '') + (line.notes.length ? ' · ' + line.notes.join(' ') : ''), L.plot.x + 6, L.plot.y + h - 30);
     this.canvas.dataset.overlay = JSON.stringify({ ok: true, mode: line.mode, onPrice: line.onPrice, factor: line.factor, anchor: line.anchor, latest: line.latest, label: line.label }); // inspection hook
+  }
+  /**
+   * The overlay instrument's history bars of the chart's window (DEFINITIONS #overlay-history): the chart's own history request
+   * (days, bar size) for the overlay's store, ending at its session open; asked once per overlay / window. Tick-precision charts ask none.
+   */
+  private overlayHist: { key: string; id: string; bars: OverlayHistoryBar[] } | null = null; private overlayHistKey = '';
+  private requestOverlayHistory(o: MarketStore) {
+    const spec = this.config.spec; if (this.config.historyPrecision === 'tick' || (spec.kind !== 'time' && spec.kind !== 'period')) return;
+    const seconds = spec.kind === 'period' ? 86400 : spec.seconds, days = spec.kind === 'period' ? this.config.periodDays : this.config.historyDays;
+    if (days <= 0 || (seconds % 60 !== 0 && seconds < 86400) || !o.sessionStart) return;
+    const endS = historyEndS(sessionKey(String(o.inst.exchange), (o.inst as any).root || String(o.inst.symbol)), o.sessionStart), key = o.id + '|' + seconds + '|' + days + '|' + endS;
+    if (key === this.overlayHistKey) return; this.overlayHistKey = key;
+    void this.host.requestHistory(o, days, seconds, endS).then(rows => {
+      if (this.overlayHistKey !== key) return;
+      const bars = spec.kind === 'period' ? historyBars(rows, o.inst.tickSize, 86400, o.sessionStart) : historyBars(rows, o.inst.tickSize, seconds, o.sessionStart);
+      this.overlayHist = { key, id: o.id, bars: overlayHistory(bars, seconds) }; this.dirty = true;
+    }).catch(() => { /* history optional: the overlay starts at its tape */ });
   }
   // ---- auction prints in the footprint and volume profiles (residuals-final item 5; auction-bars.ts) ----------------------
   /** Whether the chart leaves auction prints out of its footprint and volume profiles (config.auctions 'exclude'). */
@@ -1363,7 +1422,8 @@ export class Chart {
     const closes = this.bars.map(b => b.close), out: any = {};
     for (const st of this.config.studies) {
       if (!st.enabled) continue;
-      if (st.type === 'vwap') { let k = this.vwapKeepers.get(st.id); if (!k) this.vwapKeepers.set(st.id, k = new VwapKeeper()); out[st.id] = k.update(this.bars, this.segmentOf, st.settings.bands || [1, 2], null, null, this.sessKey() + '|' + this.config.sessionMode + '|' + JSON.stringify(this.config.sessionWindow)); } // = vwap(), resumed at the newest bar
+      // Auction prints (DEFINITIONS #auction-vwap-dom): the chart's Exclude setting takes them out of the VWAP sums too (skip rows).
+      if (st.type === 'vwap') { let k = this.vwapKeepers.get(st.id); if (!k) this.vwapKeepers.set(st.id, k = new VwapKeeper()); const sc = this.auctionScan(); out[st.id] = k.update(this.bars, this.segmentOf, st.settings.bands || [1, 2], sc ? this.store!.tape : null, sc ? sc.rows : null, this.sessKey() + '|' + this.config.sessionMode + '|' + JSON.stringify(this.config.sessionWindow)); } // = vwap(), resumed at the newest bar
       if (st.type === 'vwapx') out[st.id] = this.vwapxValues(st.id, st.settings);
       if (st.type === 'deepdelta') out[st.id] = this.deepDeltaValues(st.id, st.settings);
       if (st.type === 'ema') out[st.id] = ema(closes, st.settings.length || 20);
@@ -1427,7 +1487,8 @@ export class Chart {
     let cache = this.vwapCaches.get(id); if (!cache) this.vwapCaches.set(id, cache = {});
     const bands = [s.band1, s.band2, s.band3].filter((b: any) => typeof b === 'number' && b > 0);
     try {
-      const cfg = { mode: s.mode || 'minutes', value: s.value, anchorUs: this.anchorUs(s.anchor), envelope: s.envelope, bands, sessionOf: s.mode === 'week' || s.mode === 'month' ? this.sessionOf : this.segmentOf, exchange: this.sessKey() };
+      const sc = this.auctionScan(); // auction prints out when the chart excludes them (DEFINITIONS #auction-vwap-dom)
+      const cfg = { mode: s.mode || 'minutes', value: s.value, anchorUs: this.anchorUs(s.anchor), envelope: s.envelope, bands, sessionOf: s.mode === 'week' || s.mode === 'month' ? this.sessionOf : this.segmentOf, exchange: this.sessKey(), skip: sc ? sc.rows : null };
       const r = vwapConfig(this.bars, this.store.tape, cfg, cache);
       return { ...r, coverage: vwapCoverage(this.bars, this.store.tape, cfg, r, us => this.timeLabel(us, 60)) };
     }
@@ -2218,7 +2279,7 @@ export class Chart {
   /** A lower pane's axis column, cleared before its value labels: scrolled back, the bar right of the plot's edge
    *  (visibleRange keeps one beyond it) would otherwise paint into it — the same rule as the statistics grid. */
   private clearPaneAxis(r: Rect) { this.ctx.fillStyle = theme().chartBg; this.ctx.fillRect(r.x + r.w + 1, r.y + 1, AXIS_W - 1, r.h - 1); }
-  private drawPane(r: Rect, study: string, a: number, b: number) {
+  private drawPane(r: Rect, study: string, a: number, b: number, settings?: Record<string, any>) {
     const ctx = this.ctx, t = theme(); ctx.save(); ctx.beginPath(); ctx.rect(r.x, r.y, r.w + AXIS_W, r.h); ctx.clip();
     ctx.fillStyle = t.chartBg; ctx.fillRect(r.x, r.y, r.w + AXIS_W, r.h);
     if (study.startsWith('study:')) {
@@ -2240,6 +2301,7 @@ export class Chart {
       const top = Math.max(1, ...values); colors = raw.map(v => v == null ? 'transparent' : study === 'speed' ? rgba(t.signalSweep, 0.25 + 0.7 * v / top) : rgba(t.studyA, 0.3 + 0.6 * Math.min(1, v / top)));
     }
     else if (study === 'liqflow') { const f = this.liquidityFlow(a, b); values = f.values; colors = f.colors; line = null; }
+    else if (study === 'volume') { this.drawVolumePane(r, a, b, settings); ctx.restore(); ctx.textBaseline = 'alphabetic'; return; }
     else for (let i = a; i <= b; i++) {
       const bar = this.bars[i];
       const v = study === 'volume' ? bar.volume : study === 'delta' ? bar.delta : study === 'trades' ? bar.trades : bar.volume ? bar.delta / bar.volume * 100 : 0;
@@ -2258,6 +2320,35 @@ export class Chart {
     ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.textBaseline = 'top'; ctx.fillText(PANE_LABELS[study] || study, 4, r.y + 3);
     this.clearPaneAxis(r); ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(formatVolume(Math.round(top)), r.w + 6, r.y + 8); if (min < 0) ctx.fillText(formatVolume(Math.round(min)), r.w + 6, r.y + r.h - 8);
     void max; ctx.restore(); ctx.textBaseline = 'alphabetic';
+  }
+  /**
+   * Volume pane (DEFINITIONS #volume-study; core/volumestudy.mjs): V per bar in the instrument's units (auction prints left
+   * out when the chart excludes them: the footprint bars), coloured by delta (default), stacked buy / sell / no side, by bar
+   * direction or plain; no-side volume included or not; an optional simple average. Unknown values are not drawn.
+   */
+  private drawVolumePane(r: Rect, a: number, b: number, settings?: Record<string, any>) {
+    const ctx = this.ctx, t = theme(), bars = this.fpBars(), v = volumeSeries(bars, settings), set = v.settings;
+    let top = 1; for (let i = a; i <= b; i++) { const x = v.value[i]; if (x != null && x > top) top = x; const m = v.avg[i]; if (m != null && m > top) top = m; }
+    const yOf = (x: number) => r.y + 4 + (top - x) / top * (r.h - 8), zero = yOf(0), bw = Math.max(1, this.view.spacing * 0.72);
+    for (let i = a; i <= b; i++) {
+      const x = v.value[i]; if (x == null || i >= bars.length) continue;
+      const x0 = Math.round(this.x(i) - bw / 2), p = v.parts[i], c = v.colour[i];
+      if (c === 'stack' && !p.unknown) { // sell at the bottom, then buy, then no side (included only)
+        let y = zero; for (const [q, col] of [[p.sell!, rgba(t.candleDown, 0.7)], [p.buy!, rgba(t.candleUp, 0.6)], [set.noSide === 'exclude' ? 0 : p.none!, rgba(t.unknown, 0.6)]] as [number, string][]) {
+          if (!q) continue; const h = zero - yOf(q); ctx.fillStyle = col; ctx.fillRect(x0, y - h, bw, Math.max(1, h)); y -= h; }
+        continue;
+      }
+      ctx.fillStyle = c === 'up' ? rgba(t.candleUp, 0.55) : c === 'down' ? rgba(t.candleDown, 0.6) : rgba(p.unknown ? t.unknown : t.textDim, 0.55);
+      const y = yOf(x); ctx.fillRect(x0, Math.min(y, zero), bw, Math.max(1, Math.abs(zero - y)));
+    }
+    if (set.average > 0) { ctx.strokeStyle = t.studyA; ctx.lineWidth = 1.2; ctx.beginPath(); let on = false;
+      for (let i = a; i <= b; i++) { const m = v.avg[i]; if (m == null) { on = false; continue; } const X = this.x(i), Y = yOf(m); if (on) ctx.lineTo(X, Y); else ctx.moveTo(X, Y); on = true; }
+      ctx.stroke(); }
+    const unit = String((this.store?.inst as any)?.type || '').toLowerCase().includes('stock') || (this.store?.inst as any)?.exchange === 'US' ? 'shares' : 'contracts';
+    const label = 'Volume (' + unit + ')' + (set.noSide === 'exclude' ? ' · no-side left out' : '') + (set.average > 0 ? ' · avg ' + set.average : '') + (this.auctionsOut() ? ' · auction prints out' : '');
+    ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.textBaseline = 'top'; ctx.fillText(label, 4, r.y + 3);
+    this.canvas.dataset.volumePane = JSON.stringify({ settings: set, unit, values: v.value.slice(a, b + 1), avg: v.avg.slice(a, b + 1) }); // inspection hook
+    this.clearPaneAxis(r); ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(formatVolume(Math.round(top)), r.w + 6, r.y + 8);
   }
   /**
    * Option panes (F14.07 / E32 / E33; docs/OPTIONS.md §15) from the gamma result's series: Call/Put Volume (calls up, puts
@@ -3198,6 +3289,7 @@ export class Chart {
     if (i === this.bars.length - 1 && st && st.state === 'open') { const h = silentTapeHalt(s.tape, this.clock(), st.state, { cancelFlag: FLAG.CANCELLED }); if (h) out.push(['warn chart-halt', 'no prints for ' + h.silentSec + ' s while open (usually every ' + +h.medianGapSec.toFixed(2) + ' s) — possibly halted (inferred from a silent tape; not the exchange\'s state)']); }
     if (this.regimeShown()) { const r = this.regimeNow(); if (r) out.push(['dim chart-regime', r.label]); }
     for (const n of this.historyNotes) out.push(['dim chart-adjusted', n]);
+    if (this.config.historyPrecision === 'tick') for (const n of this.tickNotes) out.push(['dim chart-tick-history', n]);
     return out;
   }
 
@@ -3526,6 +3618,7 @@ export function readChartView(c: ChartConfig) {
   c.seriesColor = c.seriesColor === 'delta' ? 'delta' : 'direction';
   c.volumeWidth = c.volumeWidth === true;
   c.historyPrecision = c.historyPrecision === 'tick' ? 'tick' : 'minute';
+  c.tickSessions = Math.max(0, Math.min(5, Math.floor(Number(c.tickSessions) || 0))); // F06.04: earlier sessions of tick history (0 = none)
   c.hoverDetail = c.hoverDetail === true;
   c.periodDays = Number.isFinite(c.periodDays) ? Math.max(1, Math.min(3650, Math.round(c.periodDays))) : 365;
   c.heatmap = readHeatSettings(c.heatmap).settings as ChartConfig['heatmap'];

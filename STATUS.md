@@ -1,6 +1,7 @@
 <a id="oct10-resume"></a>
 ## Current status — October 21, 2026
 
+- **Build batch 2 `feat/chart-studies-final` (October 23, cloud; offline only, not merged):** C7 gaps in Auction Gap / Confluence / Volume Swing (`OWN_STUDIES_VERSION` 3), Volume pane and DOM VP settings, Overlay Symbol over history bars, tick history of up to 5 earlier sessions (F06.04), auction prints out of the built-in VWAP and DOM columns (F18.02), watchlist / scanner confluence; definitions [DEFINITIONS](docs/DEFINITIONS.md#chart-studies-final); engine unchanged (v15). Handoff and desk commands: [docs/handoff/2026-10-22-feat-chart-studies-final.md](docs/handoff/2026-10-22-feat-chart-studies-final.md).
 - **Desk acceptance, October 22 afternoon (engine v15; evidence runtime\acceptance\2026-10-22):**
   - Seeks under live RTH load (13:21) and after the close (15:04): **4/4 PASS** — cold 48–49 s (≤ 60), seek back 4.3–4.8 s delivered (≤ 15), forward 4.4–4.8 s (≤ 20), keyframe 0.9 s (≤ 2). PRs #25 (delivery loop), #30 (seeks under live load).
   - `run.mjs --suite charts,flow`: **105/105 PASS** after fixes found by the suites — Renko forming brick (PR #28), coarse heat book speed (v14, PR #30), MBO image on a ready book (v15, PR #32: 90 of 233 icebergs were false), reader fix (PR #34).

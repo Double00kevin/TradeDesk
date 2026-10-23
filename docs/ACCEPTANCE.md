@@ -34,6 +34,7 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | `CH-VOLBAR` | run.mjs --suite charts | 8/4VB vol bars (CSV): start, OHLC, volume, trades = independent target / reversal bars |
 | `CH-PNF` | run.mjs --suite charts | 4x3PF point-and-figure columns (CSV): start, box-edge OHLC, volume, trades = independent columns |
 | `CH-PRECISION` | run.mjs --suite charts | History → Tick data only: no shaded history band, every exported bar from the tape = independent 5 m bars; tape bars identical in minute mode; minute history (when present) inside the band |
+| `CH-VOLUME-PANE` | run.mjs --suite charts | Volume pane with no-side volume left out and a 3-bar average (DEFINITIONS #volume-study): the newest 12 visible 5-min values = buy + sell per bar and their 3-bar means; units contracts |
 | `CH-SERIES` | run.mjs --suite charts | Chart style line / candles / bars / body / hidden, colour by delta, width by volume: statistics grid, CVD pane and readout identical in every mode; each mode draws a different image |
 | `CH-MARKERS` | run.mjs --suite charts | paused replay: readout bar state and countdown = bar end − replay clock, unchanged 3 s later; price line = last print; prev-close readout (tape-only: "not loaded") |
 | `CH-HOVER` | run.mjs --suite charts | the 11:55 bar (3 min before the target) through the keyboard bar cursor and the pointer: OHLC, volume, buy / sell / no side, delta, trades, orders, duration, as-of, largest print, session VWAP = independent; tooltip text matches |
@@ -157,6 +158,7 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | `CH-VOLBAR` | run.mjs | 8/4VB vol bars (CSV): start, OHLC, volume, trades = independent target / reversal bars |
 | `CH-PNF` | run.mjs | 4x3PF point-and-figure columns (CSV): start, box-edge OHLC, volume, trades = independent columns |
 | `CH-PRECISION` | run.mjs | History → Tick data only: no shaded history band, every exported bar from the tape = independent 5 m bars; tape bars identical in minute mode; minute history (when present) inside the band |
+| `CH-VOLUME-PANE` | run.mjs | Volume pane with no-side volume left out and a 3-bar average (DEFINITIONS #volume-study): the newest 12 visible 5-min values = buy + sell per bar and their 3-bar means; units contracts |
 | `CH-SERIES` | run.mjs | Chart style line / candles / bars / body / hidden, colour by delta, width by volume: statistics grid, CVD pane and readout identical in every mode; each mode draws a different image |
 | `CH-MARKERS` | run.mjs | paused replay: readout bar state and countdown = bar end − replay clock, unchanged 3 s later; price line = last print; prev-close readout (tape-only: "not loaded") |
 | `CH-HOVER` | run.mjs | the 11:55 bar (3 min before the target) through the keyboard bar cursor and the pointer: OHLC, volume, buy / sell / no side, delta, trades, orders, duration, as-of, largest print, session VWAP = independent; tooltip text matches |
@@ -267,7 +269,7 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | F06.02 | Trade-count, volume, absolute-delta bars | rec 2026-10-12 | `CH-TICKBARS` `CH-VOLBARS` | Delta bars 500: readout overshoot shown; "no side" note when sides are absent. | No trade split; volumes sum to the tape. |
 | F06.03 | Range, Renko, Vol Bars, P&F | rec 2026-10-12 | `CH-RANGE` `CH-RENKO` `CH-VOLBAR` `CH-PNF` | Automated; look at screens/charts-ch-*.png: Renko empty bricks drawn, P&F as columns. | OHLC / rows equal the rules in docs/CHART.md#bars. |
 | F06.04 | Tick vs minute history precision | rec 2026-10-12, live RTH | `CH-PRECISION` | Live RTH chart: minute history before the tape shaded and labelled "minute history"; hover a band bar: source minute history. | Band and source shown; tape bars unchanged. |
-| F06.05 | Series modes, delta colour, volume width | rec 2026-10-12 | `CH-SERIES` | Look at screens/charts-series-1…7.png: each mode drawn as named; delta colours up / down / neutral. | Studies identical across modes; drawn as named. |
+| F06.05 | Series modes, delta colour, volume width | rec 2026-10-12 | `CH-SERIES` `CH-VOLUME-PANE` | Look at screens/charts-series-1…7.png: each mode drawn as named; delta colours up / down / neutral. | Studies identical across modes; drawn as named. |
 | F06.06 | Price line, countdown, prev-close change, session markers | rec 2026-10-12 | `CH-MARKERS` | Minute-history chart: "vs prev close" = Friday close (--print-expected charts); session break at 17:00. | Values equal the recording / history. |
 | F06.07 | Pan, scale, fit, return-to-latest, follow | rec 2026-10-12 | `BUD-INPUT` | Drag / wheel / PgUp / End / F fit on a chart; other charts unchanged. | Navigation local to the chart; input latency in budget. |
 | F07.01 | Drawing types | rec 2026-10-12 | `DRAW-TYPES` | Automated; look at screens/charts-drawings.png (each type drawn as named); drag one handle moves one point. | Anchors on bars and whole ticks; undo exact. |
