@@ -176,7 +176,7 @@ export function gexLevels(g, project = x => x) {
  * the `strikes` strikes nearest the underlying price (ties → lower strike).
  */
 export function selectNear(chain, { expirations = 2, strikes = 40, days = 45 } = {}) {
-  const ny = ms => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+  const ny = nyDateOf;
   const today = ny(chain.capturedAt), last = ny(Date.parse(today + 'T12:00:00Z') + days * 86400e3);
   const groups = new Map(); let excluded = 0;
   for (const c of chain.contracts) {
@@ -221,20 +221,31 @@ export const PROFILE_WEIGHTS = {
 };
 export const PROFILE_SOURCE_NOTE = 'modelled from open interest/volume — not observed positions';
 
+// fix/hub-periodic-stalls: one Intl.DateTimeFormat per zone, reused. Constructing one costs ~0.1–0.5 ms, and selectChain
+// called zonedTimeMs (two constructions) for every contract — twice per chain fetch (levels, series sample): a 2,000–10,000
+// contract Schwab chain spent 1–9 s in one synchronous piece (the desk's ~1 s hub stalls every ~64 s, October 23). A reused
+// formatter gives the same parts; zonedTimeMs results are also remembered (pure: same date, time and zone → same instant).
+const offsetFormats = new Map(), zonedMemo = new Map(), ZONED_MEMO_MAX = 4096;
 function tzOffsetMinutes(ms, tz) {
-  const f = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  let f = offsetFormats.get(tz);
+  if (!f) offsetFormats.set(tz, f = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }));
   const p = Object.fromEntries(f.formatToParts(new Date(ms)).map(x => [x.type, x.value]));
   return Math.round((Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(ms / 1000) * 1000) / 60e3);
 }
 /** Wall-clock time in `tz` on `date` ('YYYY-MM-DD') → UTC ms (DST-exact via the IANA zone). */
 export function zonedTimeMs(date, hh, mm, tz = NY_TZ) {
+  const key = date + '|' + hh + '|' + mm + '|' + tz, hit = zonedMemo.get(key);
+  if (hit !== undefined) return hit;
   const [y, m, d] = date.split('-').map(Number), guess = Date.UTC(y, m - 1, d, hh, mm);
   let ms = guess - tzOffsetMinutes(guess, tz) * 60e3;
   const again = guess - tzOffsetMinutes(ms, tz) * 60e3; if (again !== ms) ms = again;
+  if (zonedMemo.size >= ZONED_MEMO_MAX) zonedMemo.clear();
+  zonedMemo.set(key, ms);
   return ms;
 }
+const NY_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: NY_TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
 /** New York calendar date of an instant. */
-export const nyDateOf = ms => new Intl.DateTimeFormat('en-CA', { timeZone: NY_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+export const nyDateOf = ms => NY_DATE.format(new Date(ms));
 /** Expiry instant: PM-settled 16:00 New York, AM-settled 09:30 New York on the expiry date. */
 export function optionExpiryMs(date, settlement = 'P') { return settlement === 'A' ? zonedTimeMs(date, 9, 30) : zonedTimeMs(date, 16, 0); }
 const dayDiff = (from, to) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / DAY_MS);
