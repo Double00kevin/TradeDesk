@@ -1,6 +1,7 @@
 <a id="oct10-resume"></a>
 ## Current status — October 21, 2026
 
+- **`acceptance/studies` (plan batch B2; container only, no `src/`/`server/` change):** `run.mjs --suite studies` adds every inventory study through the Studies dialog and compares each output over the newest bars with re-derivations from the recording ([pass rules](docs/DEFINITIONS.md#b2-study-acceptance)); the 88 inventory rows are matrix rows now (ACCEPTANCE "Study inventory"). Fixture B 116/116 PASS, self-test FAILs as it must; no desk defect found. [Report](docs/handoff/2026-10-22-acceptance-studies.md).
 - **Desk acceptance, October 22 afternoon (engine v15; evidence runtime\acceptance\2026-10-22):**
   - Seeks under live RTH load (13:21) and after the close (15:04): **4/4 PASS** — cold 48–49 s (≤ 60), seek back 4.3–4.8 s delivered (≤ 15), forward 4.4–4.8 s (≤ 20), keyframe 0.9 s (≤ 2). PRs #25 (delivery loop), #30 (seeks under live load).
   - `run.mjs --suite charts,flow`: **105/105 PASS** after fixes found by the suites — Renko forming brick (PR #28), coarse heat book speed (v14, PR #30), MBO image on a ready book (v15, PR #32: 90 of 233 icebergs were false), reader fix (PR #34).

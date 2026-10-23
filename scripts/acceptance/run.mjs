@@ -21,9 +21,10 @@ import { ROWS, CHECKS } from './matrix.mjs';
 import { SUITE as chartsSuite } from './checks/charts.mjs';
 import * as flowSuite from './checks/flow.mjs';
 import { runPlatform } from './checks/platform.mjs';
+import * as studiesSuite from './checks/studies.mjs';
 
 /** Check suites run after the core checks with --suite a,b (default: none — the core run is unchanged), on the same replay, panels and expected tape. */
-const SUITES = { charts: chartsSuite, flow: flowSuite };
+const SUITES = { charts: chartsSuite, flow: flowSuite, studies: studiesSuite };
 /** Suites that run on their own (--suite <name> alone, or --print-expected <name>): their own replays and checks. */
 const STANDALONE = { platform: a => runPlatform(a), 'platform-live': a => runPlatform(a, { live: true }) };
 

@@ -4,6 +4,7 @@
 // tests/acceptance-harness.test.mjs checks that every PROJECT row is here and that the document is current.
 
 import { FLOW_CHECKS } from './checks/flow.mjs';
+import { STUDY_CHECKS, STUDY_ROWS, STUDY_ROW_CHECKS } from './study-matrix.mjs';
 
 /** Automated checks: id → script and what it compares. Expected values never come from desk code. */
 export const CHECKS = {
@@ -108,6 +109,7 @@ export const CHECKS = {
   'PLL-MARKET-STATE': { script: 'platform-live', what: "status-bar chips of live CME equity-index markets = the harness's weekday schedule at this moment" },
   'END-LOSS': { script: 'endurance', what: 'zero recorder write failures (dropped durable trades) and zero heartbeat-lost bridge exits over the run' },
   ...FLOW_CHECKS, // run.mjs --suite flow (scripts/acceptance/checks/flow.mjs)
+  ...STUDY_CHECKS, // run.mjs --suite studies (scripts/acceptance/checks/studies.mjs; batch B2, scripts/acceptance/study-matrix.mjs)
 };
 
 const R = 'rec 2026-10-12', L = 'live RTH', S = 'Schwab', N = 'none';
@@ -247,6 +249,11 @@ export const ROWS = [
   ['Backup and recovery', 'Backup and recovery', [N], [], 'Not exercised by the harness: bounded preservation evidence only.', 'Recorded scope.'],
 ];
 
+// ---- study inventory (batch B2, scripts/acceptance/study-matrix.mjs): the suite's checks on register rows above, then the inventory rows ----
+for (const [id, checks, manual, pass] of STUDY_ROW_CHECKS) { const r = ROWS.find(x => x[0] === id); if (!r) throw Error('study-matrix: no row ' + id); for (const c of checks) if (!r[3].includes(c)) r[3].push(c); r[4] = manual; r[5] = pass; }
+const STUDY_IDS = new Set(STUDY_ROWS.map(r => r[0]));
+ROWS.push(...STUDY_ROWS);
+
 export function rowsTable() {
   return ROWS.map(([id, title, data, checks, manual, pass]) => ({ id, title, data, checks, manual, pass }));
 }
@@ -275,7 +282,16 @@ export function acceptanceDoc() {
   out.push('');
   out.push('| Row | Target | Data | Automated | Manual step | Pass |');
   out.push('|---|---|---|---|---|---|');
-  for (const r of rowsTable()) out.push('| ' + r.id + ' | ' + r.title + ' | ' + r.data.join(', ') + ' | ' + (r.checks.length ? r.checks.map(c => '`' + c + '`').join(' ') : '—') + ' | ' + r.manual + ' | ' + r.pass + ' |');
+  const line = r => '| ' + r.id + ' | ' + r.title + ' | ' + r.data.join(', ') + ' | ' + (r.checks.length ? r.checks.map(c => '`' + c + '`').join(' ') : '—') + ' | ' + r.manual + ' | ' + r.pass + ' |';
+  for (const r of rowsTable().filter(r => !STUDY_IDS.has(r.id))) out.push(line(r));
+  out.push('');
+  out.push('## Study inventory');
+  out.push('');
+  out.push('PROJECT\'s complete study inventory (conventional, auction / context, flow / inspection, exact DOM catalog names, additional named implementations; the register studies E01–E33 are the E rows above). Checks `ST-*` run with `node scripts/acceptance/run.mjs --suite studies`: each study is added through the chart\'s Studies dialog and its values over the newest bars (keyboard bar cursor, hover details) are compared with independent re-derivations; pass rules and tolerances: [DEFINITIONS](DEFINITIONS.md#b2-study-acceptance). *rec, 2 sessions* = the suite\'s own replay of the primary from the newest earlier recorded day.');
+  out.push('');
+  out.push('| Row | Target | Data | Automated | Manual step | Pass |');
+  out.push('|---|---|---|---|---|---|');
+  for (const r of rowsTable().filter(r => STUDY_IDS.has(r.id))) out.push(line(r));
   out.push('');
   out.push('A row passes when every automated check listed PASSes on a `desk` run and its manual step passes on the desk; SKIP (data or panel not present) is not a pass. A budget miss is a defect for the acceptance wave, not a reason to change the budget (DEFINITIONS).');
   out.push('');
