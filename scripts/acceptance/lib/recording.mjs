@@ -7,7 +7,8 @@
 // Layout: <store>/<YYYY-MM-DD of receive time, UTC>/<source>/<KEY with ':' → '_'>/<HH>.ndjson.gz, then <HH>.p001.ndjson.gz …
 // Each line is one JSON array [receiveUs, TYPE, …fields of the bridge line]. Segments of one hour are read in part order;
 // a segment that does not decode to its end is read up to its last complete line and the rest is reported (never guessed).
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
 import { createGunzip } from 'node:zlib';
 import { Readable } from 'node:stream';
@@ -27,19 +28,23 @@ export function segmentOrder(names) {
  * `lines` is empty; without it the lines are collected. On a decode error the lines decoded before it are kept; a partial
  * last line is dropped and counted (`torn`).
  */
-export async function decodeSegment(bytes, onLine = null) {
+export async function decodeSegment(bytes, onLine = null) { return decodeFrom(Readable.from([bytes]), onLine); }
+/** decodeSegment of a segment file, streamed from disk (the compressed file is never held whole either). */
+export async function decodeSegmentFile(path, onLine = null) { return decodeFrom(createReadStream(path), onLine); }
+async function decodeFrom(input, onLine) {
   const lines = [], emit = onLine || (l => lines.push(l));
   let error = null, rest = Buffer.alloc(0);
-  await new Promise(resolve => {
+  await new Promise((resolve, reject) => {
     const z = createGunzip();
     z.on('data', c => {
       let buf = rest.length ? Buffer.concat([rest, c]) : c, from = 0, nl;
       while ((nl = buf.indexOf(10, from)) >= 0) { if (nl > from) emit(buf.toString('utf8', from, nl)); from = nl + 1; }
       rest = buf.subarray(from);
     });
-    z.on('error', e => { error = e.message; resolve(); });
+    z.on('error', e => { error = e.message; input.destroy?.(); resolve(); });
     z.on('end', resolve);
-    Readable.from([bytes]).pipe(z);
+    input.on('error', reject); // the file itself cannot be read: an error, as readFile's was
+    input.pipe(z);
   });
   const torn = rest.length ? 1 : 0;
   return { lines, complete: !error && !torn, error, torn };
@@ -55,29 +60,37 @@ function daysFor(fromUs, toUs) {
  * Every record of one instrument with fromUs ≤ receiveUs ≤ toUs, in recorded order: [receiveUs, TYPE, …]; with `types`,
  * only records of those types (others are counted, not parsed). `report` gets segment, line and damage counts.
  */
-export async function readRecords(store, { source, key, fromUs, toUs, types = null }) {
+export async function readRecords(store, opts) {
+  const out = [], report = await forEachRecord(store, opts, r => { out.push(r); });
+  return { records: out, report };
+}
+/**
+ * readRecords without holding the records: each record (same selection, same order) is passed to `onRecord` as it is decoded,
+ * segment files are streamed from disk. Returns the report. For a live day (millions of book / MBO / BBO lines) this keeps the
+ * harness's memory at one segment's decode buffers plus whatever `onRecord` keeps.
+ */
+export async function forEachRecord(store, { source, key, fromUs, toUs, types = null }, onRecord) {
   const want = types ? new Set(types) : null, TYPE = /^\[\s*-?[\d.e+]+\s*,\s*"([A-Z]+)"/;
   const report = { segments: 0, lines: 0, unparsable: 0, damaged: [], torn: 0 };
-  const out = [];
   for (const day of daysFor(fromUs, toUs)) {
     const dir = join(store, day, source, folderOf(key));
     let names; try { names = await readdir(dir); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
     for (const seg of segmentOrder(names)) {
       const hourStart = Date.parse(day + 'T' + String(seg.hour).padStart(2, '0') + ':00:00Z') * 1000;
       if (hourStart > toUs || hourStart + 3600e6 <= fromUs) continue;
-      const d = await decodeSegment(await readFile(join(dir, seg.name)), line => {
+      const d = await decodeSegmentFile(join(dir, seg.name), line => {
         if (want) { const m = TYPE.exec(line); if (m && !want.has(m[1])) { report.lines++; return; } } // a type not asked for: counted, not parsed
         let r; try { r = JSON.parse(line); } catch { report.unparsable++; return; }
         if (!Array.isArray(r) || typeof r[0] !== 'number' || typeof r[1] !== 'string') { report.unparsable++; return; }
         report.lines++;
         if (r[0] < fromUs || r[0] > toUs) return;
-        out.push(r);
+        onRecord(r);
       });
       report.segments++; report.torn += d.torn;
       if (!d.complete) report.damaged.push({ file: day + '/' + seg.name, error: d.error, torn: d.torn });
     }
   }
-  return { records: out, report };
+  return report;
 }
 
 /** Instruments recorded for a UTC day and source: ['CME:ESZ6', …] (folder names back to keys). */
@@ -122,14 +135,27 @@ function subsetSum(sizes, target) {
  * Returns { rows: [{ t, srcT, price, size, side, cond, hist }], ambiguous, lastReceiveUs, corrections }.
  */
 export function tapeFrom(records, untilUs = Infinity, { source = null } = {}) {
-  const rows = [], windows = new Map(); let ambiguous = 0, corrections = 0, lastReceiveUs = null;
-  const merge = id => {
-    const w = windows.get(id); if (!w || w.done) return; w.done = true;
+  const tape = new TapeBuilder({ source });
+  for (const r of records) { if (r[0] > untilUs) break; tape.push(r); }
+  return tape.result();
+}
+/**
+ * The tapeFrom rules applied one record at a time (records in recorded order, the caller stops at its cut-off), so a caller
+ * can stream a recording and read the tape at several cut-offs in one pass without holding the records. `rows` is the tape
+ * so far (live array; do not change it).
+ */
+export class TapeBuilder {
+  constructor({ source = null } = {}) { this.source = source; this.rows = []; this.windows = new Map(); this.ambiguous = 0; this.corrections = 0; this.lastReceiveUs = null; }
+  result() { return { rows: this.rows, ambiguous: this.ambiguous, lastReceiveUs: this.lastReceiveUs, corrections: this.corrections }; }
+  merge(id) {
+    const rows = this.rows, source = this.source;
+    const w = this.windows.get(id); if (!w || w.done) return; w.done = true;
+    const wrows = w.rows; w.rows = null; // a merged window takes no more rows: release them
     const limit = w.firstLive ?? Infinity; // this window's own cut-off (a request id can be reused by a later window)
     const groups = new Map(), heldBy = new Map(), add = [];
     let down = 0, up = 0;
-    for (let i = 1; i < w.rows.length; i++) { if (w.rows[i].t < w.rows[i - 1].t) down++; else if (w.rows[i].t > w.rows[i - 1].t) up++; }
-    const ordered = down > up || (down === up && source === 'rithmic') ? [...w.rows].reverse() : w.rows;
+    for (let i = 1; i < wrows.length; i++) { if (wrows[i].t < wrows[i - 1].t) down++; else if (wrows[i].t > wrows[i - 1].t) up++; }
+    const ordered = down > up || (down === up && source === 'rithmic') ? [...wrows].reverse() : wrows;
     ordered.forEach((h, k) => { h.ord = k; });
     for (const h of ordered) { if (h.t > limit) continue; const g = h.t + '|' + h.price + '|' + h.side; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(h); }
     // Held = every print the tape holds, live or inserted by an earlier window (a re-subscribe or a desk restart asks for
@@ -147,7 +173,7 @@ export function tapeFrom(records, untilUs = Infinity, { source = null } = {}) {
       for (const size of held) { const k = rest.findIndex(h => h.size === size); if (k >= 0) rest.splice(k, 1); }
       const missing = histQty - heldQty, restQty = rest.reduce((a, r) => a + r.size, 0);
       if (restQty === missing) add.push(...rest);
-      else { ambiguous++; const pick = subsetSum(rest.map(r => r.size), missing); if (pick) add.push(...pick.sort((a, b) => a - b).map(j => rest[j])); }
+      else { this.ambiguous++; const pick = subsetSum(rest.map(r => r.size), missing); if (pick) add.push(...pick.sort((a, b) => a - b).map(j => rest[j])); }
     }
     if (!add.length) return;
     // One merge in time order: an inserted row goes after tape rows with the same or an earlier time (in the window's exchange order).
@@ -155,26 +181,25 @@ export function tapeFrom(records, untilUs = Infinity, { source = null } = {}) {
     const merged = []; let j = 0;
     for (const r of rows) { while (j < ins.length && ins[j].t < r.t) merged.push(ins[j++]); merged.push(r); }
     while (j < ins.length) merged.push(ins[j++]);
-    rows.length = 0; for (const r of merged) rows.push(r);
-  };
-  for (const r of records) {
-    if (r[0] > untilUs) break;
-    lastReceiveUs = r[0];
+    this.rows = merged;
+  }
+  /** One record (the caller has checked its cut-off). */
+  push(r) {
+    this.lastReceiveUs = r[0];
     const type = r[1];
-    if (type === 'HTO') { windows.set(r[5], { rows: [], done: false, firstLive: null }); continue; }
-    if (type === 'HTE') { merge(r[2]); continue; }
-    if (type === 'HTF') { merge(r[3]); continue; }
-    if (type === 'TX' || type === 'TR') { corrections++; continue; }
-    if (type !== 'T' && type !== 'TC') continue;
+    if (type === 'HTO') { this.windows.set(r[5], { rows: [], done: false, firstLive: null }); return; }
+    if (type === 'HTE') { this.merge(r[2]); return; }
+    if (type === 'HTF') { this.merge(r[3]); return; }
+    if (type === 'TX' || type === 'TR') { this.corrections++; return; }
+    if (type !== 'T' && type !== 'TC') return;
     const cb = r[3], src = r[4], price = r[5], size = r[6];
-    if (cb === 'I' || price == null || !(size > 0)) continue;
+    if (cb === 'I' || price == null || !(size > 0)) return;
     const time = src > 0 ? src : r[11], side = SIDE[r[7]] || 0, cond = type === 'TC' || (r[10] || '') !== '';
-    if (cb === 'H') { const w = windows.get(r[14]); if (w && !w.done) w.rows.push({ t: time, srcT: time, price, size, side, cond, hist: true }); continue; }
-    for (const w of windows.values()) if (!w.done && w.firstLive == null) w.firstLive = time; // first live print after this window opened
-    const prev = rows.length ? rows[rows.length - 1].t : -Infinity;
+    if (cb === 'H') { const w = this.windows.get(r[14]); if (w && !w.done) w.rows.push({ t: time, srcT: time, price, size, side, cond, hist: true }); return; }
+    for (const w of this.windows.values()) if (!w.done && w.firstLive == null) w.firstLive = time; // first live print after this window opened
+    const rows = this.rows, prev = rows.length ? rows[rows.length - 1].t : -Infinity;
     rows.push({ t: Math.max(time, prev), srcT: time, price, size, side, cond, hist: false });
   }
-  return { rows, ambiguous, lastReceiveUs, corrections };
 }
 
 /** Best bid/offer at the cutoff from BB lines (price null = side empty). */

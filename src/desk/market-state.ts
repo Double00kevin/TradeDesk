@@ -20,3 +20,14 @@ export function stateText(st: DeskMarketState): string {
 export function stateTitle(st: DeskMarketState): string {
   return [stateText(st), 'trade date ' + st.tradeDate + ' · source: ' + st.source, ...st.notes].join('\n');
 }
+/**
+ * The status-bar chip of a watched market: "ESZ6 open · regular"; a replay market's chip starts with "REPLAY" (text, so
+ * screen readers and the acceptance harness read it too) and its hover says it is recorded data, so a replay window's chip
+ * is never taken for the live market's (residual O1).
+ */
+export function stateChip(marketId: string, symbol: string, st: DeskMarketState) {
+  const replay = marketId.startsWith('replay-');
+  const text = (replay ? 'REPLAY ' : '') + symbol + ' ' + st.state + (st.phase && st.state === 'open' ? ' · ' + st.phase : '');
+  const title = (replay ? 'REPLAY — recorded data at the replay position (' + marketId.split('|')[0] + '), not live\n' : '') + stateTitle(st);
+  return { text, title, replay };
+}

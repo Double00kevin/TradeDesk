@@ -92,7 +92,9 @@ export function orderDeltaBars(bars, mirror, range = null, ends = null) {
     if (start < mirror.from || (!last && end - 1 > mirror.through)) continue; // before the coverage, or rows not complete yet (the forming bar: so far)
     let d = 0, max = 0, min = 0, bid = 0, ask = 0;
     for (let j = mirror.after(start - 1); j < mirror.rows.length && mirror.rows[j][2] < end; j++) {
-      const r = mirror.rows[j], q = r[7] > 0 ? r[7] : r[9]; if (!q || !inR(r[7] > 0 ? r[6] : r[6] - r[7])) continue;
+      // range size: an add by the quantity added (r[7]; not the order's new size r[6], so a small add onto a large resting
+      // order is small), a pull by the order's size before the decrease (r[6] − r[7]) — DEFINITIONS F08.05 validation
+      const r = mirror.rows[j], q = r[7] > 0 ? r[7] : r[9]; if (!q || !inR(r[7] > 0 ? r[7] : r[6] - r[7])) continue;
       const signed = r[7] > 0 ? q : -q, v = r[4] === 0 ? signed : -signed; // bid liquidity up = +, ask liquidity up = −
       if (r[4] === 0) bid += signed; else ask += signed;
       d += v; if (d > max) max = d; if (d < min) min = d;

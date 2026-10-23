@@ -54,12 +54,14 @@ await mkdir(runtime, { recursive: true });
 // isolated acceptance namespaces and when TRADEDESK_DESK=0.
 const deskEnabled = !acceptance && !workspaceOffline && !process.env.TRADEDESK_RITHMIC_TEST_NAMESPACE && process.env.TRADEDESK_DESK !== '0';
 let desk = null, deskToken = null, deskDir = null, stopping = false, shutdownId = null;
+// TRADEDESK_DESK_RUNTIME (absolute) isolates desk state for automated tests and isolated hubs: the desk service, its
+// control token, and the runtime tool store / catalog (runtime/tools, runtime/tool-store) all follow it, so an isolated hub
+// never writes into the live runtime (residual O2). S00 acceptance namespaces keep their own confined runtime.
+const deskRuntime = !acceptance && process.env.TRADEDESK_DESK_RUNTIME && resolve(process.env.TRADEDESK_DESK_RUNTIME) === process.env.TRADEDESK_DESK_RUNTIME ? process.env.TRADEDESK_DESK_RUNTIME : runtime;
 if (deskEnabled) {
   const liveDir = join(runtime, 'rithmic-live');
   const ownConfig = join(liveDir, 'connection.config'), probeConfig = join(runtime, 'rithmic-plugin-probe', 'paper-plugin-candidate.config');
   const bridgeConfig = await access(ownConfig).then(() => ownConfig, () => probeConfig);
-  // TRADEDESK_DESK_RUNTIME (absolute) isolates desk state for automated tests.
-  const deskRuntime = process.env.TRADEDESK_DESK_RUNTIME && resolve(process.env.TRADEDESK_DESK_RUNTIME) === process.env.TRADEDESK_DESK_RUNTIME ? process.env.TRADEDESK_DESK_RUNTIME : runtime;
   desk = new DeskService({ runtime: deskRuntime, bridgeExe: join(liveDir, 'bin', 'TradeDesk.RithmicBridge.exe'), bridgeConfig });
   await desk.start();
   // Local control token for the launcher's graceful "stop" (file readable only by this Windows user).
@@ -76,9 +78,9 @@ const supervisor = connectSupervisor({ metrics: hubMetrics });
 const restartNotice = readRestartNotice();
 if (desk) desk.heapAfterGc = () => hubMetrics.postGcHeap();
 const fixtureDir = join(runtime, 'fixtures');
-const toolDir = join(runtime, 'tools');
+const toolDir = join(deskRuntime, 'tools'); // = the desk service's study-module folder (DeskService runtime/tools)
 // Runtime tool versions (docs/TOOLS.md#store): install / update / activate / rollback / remove from the desk; every version kept.
-const toolStore = new ToolStore({ runtime });
+const toolStore = new ToolStore({ runtime: deskRuntime });
 const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml' };
 async function datasets(includeFixture=false) {

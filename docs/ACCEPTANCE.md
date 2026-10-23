@@ -63,7 +63,7 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | `CHARTS-RESTORE` | run.mjs --suite charts | after the chart suite: none of its panels, alert rules or styles left; the replay back at the target (harness integrity, not a PROJECT row) |
 | `BUD-FRAME` | budgets.mjs | frame time per visible window p95 ≤ 16.7 ms, p99 ≤ 33 ms; long tasks > 200 ms ≤ 1 per 10 min (12/6/3 workload) |
 | `BUD-INPUT` | budgets.mjs | input latency (key / pointer → next painted frame, Event Timing API) p95 ≤ 50 ms, p99 ≤ 100 ms |
-| `BUD-DATALAT` | budgets.mjs | live data latency (print receive time → a completed panel draw holding it) p95 ≤ 250 ms, p99 ≤ 500 ms |
+| `BUD-DATALAT` | budgets.mjs | live data latency (the hub's receive time of the print, from the recording → a completed panel draw holding it) p95 ≤ 250 ms, p99 ≤ 500 ms |
 | `BUD-BHEAP` | budgets.mjs | browser JS heap: main window ≤ 1 GB, each child ≤ 512 MB |
 | `BUD-HUB` | budgets.mjs | hub post-GC heap ≤ 2.0 GB, RSS ≤ 3 GB; no event-loop stall > 1 s |
 | `BUD-SEEK-COLD` | budgets.mjs | cold first seek, full day: ≤ 60 s to state, ≤ 90 s with browser delivery |
@@ -320,7 +320,7 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | `CHARTS-RESTORE` | run.mjs | after the chart suite: none of its panels, alert rules or styles left; the replay back at the target (harness integrity, not a PROJECT row) |
 | `BUD-FRAME` | budgets.mjs | frame time per visible window p95 ≤ 16.7 ms, p99 ≤ 33 ms; long tasks > 200 ms ≤ 1 per 10 min (12/6/3 workload) |
 | `BUD-INPUT` | budgets.mjs | input latency (key / pointer → next painted frame, Event Timing API) p95 ≤ 50 ms, p99 ≤ 100 ms |
-| `BUD-DATALAT` | budgets.mjs | live data latency (print receive time → a completed panel draw holding it) p95 ≤ 250 ms, p99 ≤ 500 ms |
+| `BUD-DATALAT` | budgets.mjs | live data latency (the hub's receive time of the print, from the recording → a completed panel draw holding it) p95 ≤ 250 ms, p99 ≤ 500 ms |
 | `BUD-BHEAP` | budgets.mjs | browser JS heap: main window ≤ 1 GB, each child ≤ 512 MB |
 | `BUD-HUB` | budgets.mjs | hub post-GC heap ≤ 2.0 GB, RSS ≤ 3 GB; no event-loop stall > 1 s |
 | `BUD-SEEK-COLD` | budgets.mjs | cold first seek, full day: ≤ 60 s to state, ≤ 90 s with browser delivery |

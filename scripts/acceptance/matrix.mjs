@@ -61,7 +61,7 @@ export const CHECKS = {
   'CHARTS-RESTORE': { script: 'run', suite: 'charts', what: 'after the chart suite: none of its panels, alert rules or styles left; the replay back at the target (harness integrity, not a PROJECT row)' },
   'BUD-FRAME': { script: 'budgets', what: 'frame time per visible window p95 ≤ 16.7 ms, p99 ≤ 33 ms; long tasks > 200 ms ≤ 1 per 10 min (12/6/3 workload)' },
   'BUD-INPUT': { script: 'budgets', what: 'input latency (key / pointer → next painted frame, Event Timing API) p95 ≤ 50 ms, p99 ≤ 100 ms' },
-  'BUD-DATALAT': { script: 'budgets', what: 'live data latency (print receive time → a completed panel draw holding it) p95 ≤ 250 ms, p99 ≤ 500 ms' },
+  'BUD-DATALAT': { script: 'budgets', what: 'live data latency (the hub\'s receive time of the print, from the recording → a completed panel draw holding it) p95 ≤ 250 ms, p99 ≤ 500 ms' },
   'BUD-BHEAP': { script: 'budgets', what: 'browser JS heap: main window ≤ 1 GB, each child ≤ 512 MB' },
   'BUD-HUB': { script: 'budgets', what: 'hub post-GC heap ≤ 2.0 GB, RSS ≤ 3 GB; no event-loop stall > 1 s' },
   'BUD-SEEK-COLD': { script: 'budgets', what: 'cold first seek, full day: ≤ 60 s to state, ≤ 90 s with browser delivery' },

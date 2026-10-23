@@ -3,7 +3,8 @@
 // heap of every browser window (CDP), and new server.log lines (event-loop stall lines, heartbeat-lost exits).
 import { open, stat } from 'node:fs/promises';
 import { hook, pageHeap } from './browser.mjs';
-import { histogram, mergeHist, histPercentile, histCount, percentile, judgeFrame, judgeInput, judgeDataLatency, judgeStalls, judgeHub, judgeBrowserHeap, judgeGrowth, BUDGETS, FRAME_QUANTUM_MS } from './budgets.mjs';
+import { forEachRecord } from './recording.mjs';
+import { histogram, mergeHist, histPercentile, histCount, binOf, percentile, judgeFrame, judgeInput, judgeDataLatency, judgeStalls, judgeHub, judgeBrowserHeap, judgeGrowth, BUDGETS, FRAME_QUANTUM_MS } from './budgets.mjs';
 
 export async function hubMetrics(url) {
   const r = await fetch(url.replace(/\/$/, '') + '/api/desk/metrics'); if (!r.ok) throw Error('metrics ' + r.status);
@@ -48,8 +49,63 @@ export class Sampler {
         heartbeatLost: hub.rithmic?.heartbeatLost?.length || 0, rithmic: hub.rithmic?.status ? { state: hub.rithmic.status.state, reason: hub.rithmic.status.reason } : null,
         recorder: hub.recorder ? { lines: hub.recorder.lines, failures: hub.recorder.failures } : null, gaps: (hub.markets || []).reduce((a, m) => a + (m.gaps || 0), 0) },
       windows, dataLatencyHist: histogram(snap.dataLatency?.samples || []), dataLatencyN: snap.dataLatency?.n || 0, dataLatencyDropped: snap.dataLatency?.dropped || 0,
+      dataLatencyPending: snap.dataLatency?.pending || 0, pageLatencyHist: histogram(snap.dataLatency?.page?.samples || []), dataLatencySlowMs: snap.dataLatency?.slowMs ?? null,
+      dataLatencySlow: (snap.dataLatency?.slow || []).slice(-SLOW_ROWS_KEPT), dataLatencySlowCut: Math.max(0, (snap.dataLatency?.slow || []).length - SLOW_ROWS_KEPT),
       heaps, log: await this.readLog(), browserError: snap.error || null };
   }
+}
+
+const SLOW_ROWS_KEPT = 50_000; // per sample (one minute); more are counted (dataLatencySlowCut) and judged at their source → draw value
+
+/**
+ * Hub receive time of each slow live-latency sample's print, from the recording (the recorder's receiveUs prefix is the hub's
+ * clock when it applied the line — docs/LIVE_PROTOCOL.md "Five different times"), read by the harness's own reader. A sample
+ * names its print by market id and the source line's receive time (T field 10): the first live T / TC line of that market
+ * with that field-10 value. Returns Map 'id|receiveUs' → hub receive µs (absent: not in the recording).
+ */
+export async function hubReceiveTimes(store, samples, { marginUs = 120e6 } = {}) {
+  const byId = new Map();
+  for (const s of samples) for (const [id, receiveUs, drawMs] of s.dataLatencySlow || []) {
+    const x = byId.get(id) || { want: new Set(), from: Infinity, to: -Infinity }; x.want.add(receiveUs);
+    x.from = Math.min(x.from, receiveUs - marginUs); x.to = Math.max(x.to, drawMs * 1000 + marginUs); byId.set(id, x);
+  }
+  const out = new Map();
+  for (const [id, x] of byId) {
+    const bar = id.indexOf('|'); if (bar < 0) continue;
+    const source = id.slice(0, bar), key = id.slice(bar + 1);
+    await forEachRecord(store, { source, key, fromUs: x.from, toUs: x.to, types: ['T', 'TC'] }, r => {
+      const f10 = r[11]; if (r[3] === 'H' || r[3] === 'I' || !x.want.has(f10)) return;
+      const k = id + '|' + f10; if (!out.has(k)) out.set(k, r[0]);
+    }).catch(() => {});
+  }
+  return out;
+}
+
+/**
+ * Live data latency (DEFINITIONS: hub receive → painted). The hook measures from the source line's receive time (T field 10);
+ * the Rithmic bridge fills that field from the Rithmic system's own time stamp (Ssboe / Usecs), so the hook's figure also holds
+ * everything before the hub received the line (Rithmic, R|Trader Pro, the bridge). With `hubRecv` (hubReceiveTimes), every
+ * slow sample (> the hook's slowMs) is measured again from the hub's own receive time; a sample at or under slowMs keeps its
+ * source → draw value, an upper bound of its hub → draw value. Returns the histograms and the split.
+ */
+export function dataLatencyOf(samples, hubRecv = null) {
+  const source = mergeHist(...samples.map(s => s.dataLatencyHist)), page = mergeHist(...samples.map(s => s.pageLatencyHist));
+  const rows = samples.flatMap(s => s.dataLatencySlow || []), slowMs = samples.find(s => s.dataLatencySlowMs != null)?.dataLatencySlowMs ?? null;
+  const dropped = samples.reduce((a, s) => a + (s.dataLatencyDropped || 0), 0), cut = samples.reduce((a, s) => a + (s.dataLatencySlowCut || 0), 0);
+  const base = { dropped, pendingAtEnd: samples.at(-1)?.dataLatencyPending ?? null, slowMs, slowSamples: rows.length + cut,
+    source: { p95: histPercentile(source, 95), p99: histPercentile(source, 99), n: histCount(source) }, page: { p95: histPercentile(page, 95), p99: histPercentile(page, 99), n: histCount(page) } };
+  if (!hubRecv || slowMs == null) return { hist: source, from: 'source line receive time (T field 10)', ...base };
+  // Hub → draw: the slow samples' source → draw values are replaced by their hub → draw values.
+  const hist = { ...source }, upstream = [], unmatched = [];
+  for (const [id, receiveUs, drawMs] of rows) {
+    const srcMs = drawMs - receiveUs / 1000, b = binOf(srcMs), rx = hubRecv.get(id + '|' + receiveUs);
+    if (rx == null || !(hist[b] > 0)) { unmatched.push(srcMs); continue; } // kept at its source → draw value
+    hist[b] -= 1; if (!hist[b]) delete hist[b];
+    const deskMs = drawMs - rx / 1000, h = binOf(deskMs); hist[h] = (hist[h] || 0) + 1; upstream.push((rx - receiveUs) / 1000);
+  }
+  return { hist, from: 'hub receive time (recording) for samples over ' + slowMs + ' ms; source → draw (an upper bound) at or under it', ...base,
+    matched: rows.length - unmatched.length, unmatched: unmatched.length,
+    upstream: { n: upstream.length, p50: percentile(upstream, 50), p95: percentile(upstream, 95), max: upstream.length ? Math.max(...upstream) : null, note: 'hub receive − source time stamp of the slow samples' } };
 }
 
 /** Event Timing reports interactions ≥ 16 ms only; the remaining counted inputs are filled in at 16 ms (an upper bound). */
@@ -59,7 +115,7 @@ export function fillInputs(events, inputs) {
 }
 
 /** Judge a list of samples against every budget (budgets.mjs). `startMs`: when the run started (growth baseline). */
-export function judgeSamples(samples, { startMs = samples[0]?.sinceMs ?? 0 } = {}) {
+export function judgeSamples(samples, { startMs = samples[0]?.sinceMs ?? 0, hubRecv = null } = {}) {
   const byWin = new Map();
   for (const s of samples) for (const w of s.windows || []) {
     const k = (w.main ? 'main' : 'child-' + w.index); const x = byWin.get(k) || { hist: {}, long200: 0, minutes: 0, frames: 0 };
@@ -67,7 +123,7 @@ export function judgeSamples(samples, { startMs = samples[0]?.sinceMs ?? 0 } = {
   }
   const frame = [...byWin.entries()].map(([k, x]) => ({ window: k, frames: x.frames, ...judgeFrame({ p95: histPercentile(x.hist, 95), p99: histPercentile(x.hist, 99), longOver200: x.long200, minutes: x.minutes }) }));
   const inputHist = mergeHist(...samples.flatMap(s => (s.windows || []).map(w => w.inputHist)));
-  const latHist = mergeHist(...samples.map(s => s.dataLatencyHist));
+  const lat = dataLatencyOf(samples, hubRecv), { hist: latHist, ...latSplit } = lat;
   const postGc = samples.flatMap(s => s.hub?.postGc || []).map(([atMs, bytes]) => ({ atMs, bytes }));
   const maxPostGc = Math.max(0, ...postGc.map(x => x.bytes), ...samples.map(s => s.hub?.peak?.postGcHeap || 0));
   const maxRss = Math.max(0, ...samples.map(s => Math.max(s.hub?.rss || 0, s.hub?.peak?.rss || 0)));
@@ -81,7 +137,7 @@ export function judgeSamples(samples, { startMs = samples[0]?.sinceMs ?? 0 } = {
     frameQuantumMs: FRAME_QUANTUM_MS,
     'BUD-FRAME': frame,
     'BUD-INPUT': judgeInput({ p95: histPercentile(inputHist, 95), p99: histPercentile(inputHist, 99), n: histCount(inputHist) }),
-    'BUD-DATALAT': judgeDataLatency({ p95: histPercentile(latHist, 95), p99: histPercentile(latHist, 99), n: histCount(latHist) }),
+    'BUD-DATALAT': { ...judgeDataLatency({ p95: histPercentile(latHist, 95), p99: histPercentile(latHist, 99), n: histCount(latHist) }), ...latSplit },
     'BUD-BHEAP': [...heapByPage.entries()].map(([k, x]) => ({ window: k, ...judgeBrowserHeap({ bytes: x.max, main: x.main }) })),
     'BUD-HUB': { ...judgeHub({ maxPostGcHeap: maxPostGc || null, maxRss: maxRss || null }), stalls: judgeStalls(stallMs) },
     growth: { hub: judgeGrowth(postGc, { startMs, pct: BUDGETS.growth.hubPct, absBytes: BUDGETS.growth.hubAbsBytes }), browser: [...heapByPage.entries()].map(([k, x]) => ({ window: k, ...judgeGrowth(x.pts, { startMs, pct: BUDGETS.growth.browserPct }) })) },

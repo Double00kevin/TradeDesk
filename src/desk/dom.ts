@@ -120,6 +120,18 @@ export function cleanProfiles(x: unknown): ProfileSpec[] {
   }
   return out;
 }
+/**
+ * The DOM's data clock (µs; docs/DOM.md) for profile / traded / CVD resets, the RTH profile and staleness. A replay market:
+ * the later of the store's replay position (`replayAt`, stamped on every message the window applied — at most one flush
+ * behind for a busy market) and the hub's replay status clock (sent once a second, so up to a second of wall time behind,
+ * more at speed; but the only clock that moves for a quiet market the hub sends nothing for). Both are positions the replay
+ * has reached, so neither is future data. A live market: the wall clock.
+ */
+export function domClockUs(marketId: string | null | undefined, replayAtUs: number | null | undefined, statusClockUs: number | null | undefined, wallMs: number) {
+  if (!marketId || !marketId.startsWith('replay-')) return wallMs * 1000;
+  const a = Number.isFinite(replayAtUs) ? replayAtUs as number : null, b = Number.isFinite(statusClockUs) ? statusClockUs as number : null;
+  return a == null ? b ?? wallMs * 1000 : b == null ? a : Math.max(a, b);
+}
 /** Where a profile starts (µs): its session, the RTH segment containing the data clock, or its own reset (the session start before the first reset). */
 export function profileFromUs(p: ProfileSpec, sessionStartUs: number, exchange: string, nowUs: number) {
   if (p.scope === 'reset') return p.resetUs > 0 ? p.resetUs : sessionStartUs;
