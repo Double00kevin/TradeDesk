@@ -390,6 +390,8 @@ Visible means visible: a window's minute in which it was hidden for over 10 % (m
 
 A budget miss is a defect for the final acceptance wave, not a reason to change the budget without Kevin.
 
+What a desk page keeps per market, and the limits that keep its heap bounded over a session: [HEATMAP retention](HEATMAP.md#retention) (`fix/browser-heap-growth`, October 23).
+
 <a id="hub-watchdog"></a>
 ### Hub heartbeat watchdog (TradeDesk's own rule, batch `perf/start-and-live-budgets`, October 23; Kevin may change it)
 For Full trading-day coverage: the launcher's supervisor already restarts a hub that **exits**; this covers a hub that is still running but **hung** (its event loop no longer runs, so it records nothing and the Rithmic bridge stops itself after 20 s without the hub's heartbeat).
