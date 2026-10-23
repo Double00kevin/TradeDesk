@@ -241,6 +241,16 @@ test('samples are judged together: per-window frames, stalls from the hub and se
   assert.equal(bad['BUD-HUB'].stalls.status, 'FAIL'); assert.equal(bad.loss.status, 'FAIL'); assert.equal(bad.loss.heartbeatExits, 1);
   const lost = judgeSamples([sample(60e3), sample(120e3, { hub: { ...sample(0).hub, recorder: { lines: 1, failures: 2 } } })]);
   assert.equal(lost.loss.recorderFailures, 2); assert.equal(lost.loss.status, 'FAIL');
+  // Throttled windows (hidden, or under 60 % of the window's median frames): left out of BUD-FRAME / BUD-INPUT, and a sample in
+  // which every window was throttled is left out of BUD-DATALAT.
+  const slow = (atMs, extra = {}) => sample(atMs, { windows: [{ ...sample(0).windows[0], frames: 60, frameHist: histogram(Array(60).fill(1000)), inputHist: histogram([90000]) }], dataLatencyHist: histogram([4000]), ...extra });
+  const mixed = judgeSamples([sample(60e3), sample(120e3), sample(180e3), slow(240e3)]);
+  assert.equal(mixed['BUD-FRAME'][0].status, 'PASS'); assert.equal(mixed['BUD-FRAME'][0].throttledMinutes, 1); assert.equal(mixed['BUD-INPUT'].status, 'PASS');
+  assert.equal(mixed['BUD-DATALAT'].status, 'PASS'); assert.equal(mixed['BUD-DATALAT'].throttledSamplesLeftOut, 1);
+  const hidden = judgeSamples([sample(60e3), sample(120e3, { windows: [{ ...sample(0).windows[0], hiddenMs: 30e3, frameHist: histogram(Array(3600).fill(500)) }] }), sample(180e3)]);
+  assert.equal(hidden['BUD-FRAME'][0].status, 'PASS', 'a window hidden for half a minute is left out of that minute'); assert.equal(hidden['BUD-FRAME'][0].throttledMinutes, 1);
+  const mostly = judgeSamples([sample(60e3), slow(120e3, { windows: [{ ...sample(0).windows[0], hiddenMs: 60e3 }] }), slow(180e3, { windows: [{ ...sample(0).windows[0], hiddenMs: 60e3 }] })]);
+  assert.equal(mostly['BUD-FRAME'][0].status, 'SKIP', 'measured for under half the run: no verdict');
   const s = summarize([{ kind: 'start', atMs: 0, label: 'container' }, sample(60e3), sample(120e3)]);
   assert.equal(s.acceptance, false); assert.equal(s.complete, false, 'two minutes is not an endurance run');
 });
