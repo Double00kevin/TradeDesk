@@ -181,7 +181,8 @@ function Format-SupervisorStatus($s, [double]$NowMs = [DateTimeOffset]::UtcNow.T
     if (-not $r) { continue }
     $how = if ($r.signal) { "signal $($r.signal)" } else { "exit code $($r.code)" }
     $mem = if ($r.last) { "; last heap $([math]::Round([double]$r.last.heapUsed / 1MB)) MB, RSS $([math]::Round([double]$r.last.rss / 1MB)) MB" } else { '' }
-    $lines += "  unexpected exit at $(Format-Clock $r.exitedAtMs): $how$mem; report: $(if ($r.report) { $r.report } else { 'none written' })$(if ($r.restarted) { '; restarted' } else { '; NOT restarted' })"
+    $what = if ("$($r.cause)" -eq 'hung') { "hub ended by the supervisor (no heartbeat answer for $([math]::Round([double]$r.silentMs / 1000)) s)" } else { 'unexpected exit' }
+    $lines += "  $what at $(Format-Clock $r.exitedAtMs): $how$mem; report: $(if ($r.report) { $r.report } else { 'none written' })$(if ($r.restarted) { '; restarted' } else { '; NOT restarted' })"
   }
   return $lines
 }

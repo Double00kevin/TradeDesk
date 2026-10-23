@@ -31,7 +31,7 @@ export async function startLiveLoad(desk, { rate = 6000, n = 12, options = 0, op
   const pending = new Map();
   const handle = desk.handle.bind(desk);
   desk.handle = (name, line) => {
-    if (name === 'sim' && typeof line[1] === 'string') { cur().lines++; const id = 'sim|' + line[1]; if (!pending.has(id)) { const t = srcMs(line); if (t) pending.set(id, t); } }
+    if (name === 'sim' && typeof line[1] === 'string' && !(line[0] === 'T' && line[2] === 'H')) { /* history rows are not live data */ cur().lines++; const id = 'sim|' + line[1]; if (!pending.has(id)) { const t = srcMs(line); if (t) pending.set(id, t); } }
     return handle(name, line);
   };
   const client = { name: 'live', watching: new Set(), stale: new Set(), ws: { bufferedAmount: 0, send: text => tick(String(text)), sendParts: () => {} }, send: () => {} };

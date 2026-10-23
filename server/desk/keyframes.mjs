@@ -10,11 +10,11 @@
 // Layout: <derived>/<day of fromUs>/<source>/<KEY>/keyframes/<contextHash>/<atUs>.kf, next to that day's seek indexes,
 // so retention (prune) and the disk budget work per recording day.
 
-import { readFile, writeFile, rename, unlink, mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { readFile, writeFile, rename, unlink, mkdir, readdir, rm, stat, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { serialize, deserialize } from 'node:v8';
-import { gzip, gunzip } from 'node:zlib';
+import zlib, { gzip, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { encodeState, decodeState, compressBody, decompressBody, BIG_CHUNK } from './checkpoint.mjs';
 import { derivedRoot } from './seek-index.mjs';
@@ -98,7 +98,9 @@ export async function writeKeyframe(store, ctx, { atUs, firstUs, consumed, lastU
   if (await stat(path).then(() => true, () => false)) return 0;
   const packed = body || await compressBody(raw); // off the event loop
   const position = { atUs, firstUs, consumed, lastUs, nextGridUs };
-  const file = await gzipAsync(serialize({ format: KEYFRAME_FORMAT, codec: packed.codec, context: ctx, position, identity, state: packed.body }), { level: 0, chunkSize: BIG_CHUNK });
+  // rawBytes: the state's encoded size, so a read can decompress it in one output chunk (readKeyframeRaw); unknown when only
+  // the compressed body was given (null: the read estimates it).
+  const file = await gzipAsync(serialize({ format: KEYFRAME_FORMAT, codec: packed.codec, context: ctx, position, identity, state: packed.body, rawBytes: raw ? raw.length : null }), { level: 0, chunkSize: BIG_CHUNK });
   const header = serialize({ format: KEYFRAME_FORMAT, context: ctx, position, identity });
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'context.json'), JSON.stringify(ctx)).catch(() => {});
@@ -126,8 +128,37 @@ export async function readKeyframeHeader(store, ctx, atUs) {
   const kf = await readKeyframeFile(dir, ctx, atUs);
   return kf ? { position: kf.position, identity: kf.identity } : null;
 }
+/**
+ * A whole file in as few reads as the OS allows (perf/start-and-live-budgets, F15.06). fs.readFile reads 512 KiB at a time,
+ * each read one event-loop iteration: a full-day instrument's keyframe (15–60 MB) was 30–120 dependent reads, and right
+ * after a desk start, when every iteration carries other work, reading a 12-instrument keyframe took seconds (container,
+ * 60 ms of other work per iteration: the states phase 2.3 → 5.8 s). The same bytes.
+ */
+export async function readWholeFile(path) {
+  const fh = await open(path, 'r');
+  try {
+    const size = (await fh.stat()).size, buf = Buffer.allocUnsafe(size); let got = 0;
+    while (got < size) { const { bytesRead } = await fh.read(buf, got, size - got, got); if (!bytesRead) break; got += bytesRead; }
+    return got === size ? buf : buf.subarray(0, got);
+  } finally { await fh.close().catch(() => {}); }
+}
 async function readKeyframeFile(dir, ctx, atUs) {
-  try { const kf = deserialize(await gunzipAsync(await readFile(join(dir, atUs + '.kf')), { chunkSize: BIG_CHUNK })); return fits(kf, ctx, atUs) ? kf : null; } catch { return null; }
+  try { const file = await readWholeFile(join(dir, atUs + '.kf')); const kf = deserialize(await gunzipAsync(file, { chunkSize: oneChunk(file.length) })); return fits(kf, ctx, atUs) ? kf : null; } catch { return null; }
+}
+// Decompression in one output chunk (perf/start-and-live-budgets, F15.06): zlib hands its output to the event loop one
+// chunk at a time, each chunk a callback in a later iteration; with 4 MiB chunks a full-day instrument's keyframe was ~30
+// dependent callbacks (file framing + state), and when every iteration carried 60 ms of other work (a desk start) reading
+// one took 2.4 s instead of 1.0 s. One chunk of the expected size: the same bytes. (An estimate that falls short only
+// means a few more chunks.)
+const MAX_ONE_CHUNK = 1 << 30;
+const oneChunk = bytes => Math.min(MAX_ONE_CHUNK, Math.max(BIG_CHUNK, Math.ceil(bytes) + 65536));
+const unzstdAsync = typeof zlib.zstdDecompress === 'function' ? promisify(zlib.zstdDecompress) : null;
+/** A keyframe's state body decompressed (decompressBody's result) in one output chunk when its size is known or estimated. */
+export function decompressKeyframeBody(codec, body, rawBytes = null) {
+  const size = oneChunk(Number.isFinite(rawBytes) && rawBytes > 0 ? rawBytes : body.length * 5); // (state bodies compress about 4:1)
+  if (codec === 'zstd' && unzstdAsync) return unzstdAsync(body, { chunkSize: size });
+  if (codec === 'gzip') return gunzipAsync(body, { chunkSize: size });
+  return decompressBody(codec, body);
 }
 /**
  * One keyframe: { position, identity, state } (state: fresh objects, ready for Market.adopt), or null when missing/damaged/not
@@ -142,7 +173,7 @@ export async function readKeyframeRaw(store, ctx, atUs) {
   const dir = contextDir(store, ctx); if (!dir) return null;
   try {
     const kf = await readKeyframeFile(dir, ctx, atUs); if (!kf || !Buffer.isBuffer(kf.state) && !(kf.state instanceof Uint8Array)) return null;
-    const raw = await decompressBody(kf.codec, kf.state); await turn();
+    const raw = await decompressKeyframeBody(kf.codec, kf.state, kf.rawBytes); await turn();
     return { position: kf.position, identity: kf.identity, raw };
   } catch { return null; }
 }

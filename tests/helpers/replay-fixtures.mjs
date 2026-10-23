@@ -57,7 +57,9 @@ export function deskFor(runtime) { return new DeskService({ runtime, bridgeExe: 
 /** A test desk that never writes or uses persisted keyframes (for tests of the in-memory and per-replay checkpoint paths themselves). */
 export function deskWithoutKeyframes(runtime) { const d = deskFor(runtime); d.settings.replayKeyframes = false; return d; }
 /** Close a test desk's replays and wait for its pending saved-replay writes (before deleting its folder). */
-export async function shutdown(...desks) { for (const d of desks) { for (const r of d.replays.values()) { clearTimeout(r.durableTimer); await r.durableWrite; await r.keyframeWrite; r.session.close(); } await d.replayWrites; } }
+// (Also the background seek-index builds a keyframe write-behind schedules: with the replay list now saved synchronously,
+// a test reached its temp-folder removal while one was still writing — ENOTEMPTY; perf/start-and-live-budgets.)
+export async function shutdown(...desks) { for (const d of desks) { for (const r of d.replays.values()) { clearTimeout(r.durableTimer); await r.durableWrite; while (r.keyframeBusy) await r.keyframeWrite; await r.keyframeWrite; r.session.close(); } await d.replayWrites; while (d.segmentIndexBusy) await d.segmentIndexing; } }
 /** A desk window over the public message protocol: call(op, fields) → the reply. */
 export function client(desk) {
   const waiting = new Map(); let rid = 0;
