@@ -34,7 +34,8 @@ async function captureTimes(root, key) {
   return dates;
 }
 async function loadCapture(root, key, date, t) { return unpackChain(JSON.parse(String(await gunzipAsync(await readFile(join(root, key, date, t + '.json.gz')))))); }
-const nyDate = ms => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+const NY_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
+const nyDate = ms => NY_DATE.format(new Date(ms));
 
 /**
  * Update the ledger from the stored captures and return the report. `turn` (async) is awaited between capture reads (the

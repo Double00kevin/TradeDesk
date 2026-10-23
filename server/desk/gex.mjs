@@ -19,6 +19,7 @@ import { GEX_HEATMAP_VERSION, HEATMAP_BUCKET_MS, heatmapBuckets, captureTiles } 
 import { splitKey, makeInstrument, PRODUCTS } from '../../src/core/instrument.mjs';
 import { tradingDate } from '../../src/core/session.mjs';
 import { normaliseChain, OPTION_SYMBOL } from './schwab.mjs';
+import { backgroundTurn } from './turns.mjs';
 
 /** Futures charted with ETF options (TTD-V2 profiles NQ_FUTURES / ES_FUTURES). */
 export const ETF_FOR_FUTURE = { NQ: 'QQQ', MNQ: 'QQQ', ES: 'SPY', MES: 'SPY' };
@@ -57,6 +58,18 @@ const SERIES_MAX = 1500;
 const DAY_CACHE = 8;
 /** Capture-schedule check interval (docs/OPTIONS.md §9); chains are still fetched at most once a minute per symbol. */
 export const CAPTURE_TICK_MS = 15e3;
+/** Rows unpacked per piece by unpackChainInTurns. */
+export const UNPACK_ROWS = 1500;
+/** unpackChain in pieces of UNPACK_ROWS rows with `turn()` awaited between them (`timed` wraps each piece); identical result. */
+export async function unpackChainInTurns(p, turn, timed = fn => fn()) {
+  if (!p || p.v !== 1 || !Array.isArray(p.rows) || !Array.isArray(p.fields)) throw Error('unsupported chain capture format');
+  const { rows, fields, ...rest } = p, contracts = [];
+  for (let i = 0; i < rows.length; i += UNPACK_ROWS) {
+    if (i) await turn();
+    timed(() => { const end = Math.min(rows.length, i + UNPACK_ROWS); for (let k = i; k < end; k++) { const r = rows[k]; contracts.push(Object.fromEntries(fields.map((f, j) => [f, r[j]]))); } });
+  }
+  return { ...rest, contracts };
+}
 /** Append one series sample of `chain` to state `s` ({ rows, volumes, lastT }) when it is newer than the last and ≥ minGapMs after it. */
 function appendSample(s, chain, minGapMs = 0) {
   if (!(chain.capturedAt > s.lastT && chain.capturedAt - s.lastT >= minGapMs)) return false;
@@ -94,8 +107,10 @@ export function parseExpiry(expiration, expirationTime) {
 export function expiryMs(expiration, expirationTime) { return parseExpiry(expiration, expirationTime)?.ms ?? null; }
 /** Whole calendar days from `fromDate` to `toDate` (both 'YYYY-MM-DD'): 0 = expires today. */
 export function daysBetween(fromDate, toDate) { return Math.round((Date.parse(toDate + 'T00:00:00Z') - Date.parse(fromDate + 'T00:00:00Z')) / 86400e3); }
+const CHICAGO_PARTS = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+const CHICAGO_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }); // reused (one construction per call cost ~0.1–0.5 ms)
 function chicagoOffsetMinutes(ms) {
-  const f = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const f = CHICAGO_PARTS;
   const p = Object.fromEntries(f.formatToParts(new Date(ms)).map(x => [x.type, x.value]));
   return Math.round((Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute) - Math.floor(ms / 60e3) * 60e3) / 60e3);
 }
@@ -250,6 +265,7 @@ export class GexService {
     this.seedPending = new Map(); // series key → seeding promise
     this.dayCache = new Map(); // '<capture key>|<date>' → { date, rows, volumes, lastT } built from stored captures (≤ DAY_CACHE entries)
     this.closed = false;
+    this.turn = backgroundTurn; // event-loop turn between the pieces of a chain's processing (tests may replace it)
   }
   /** settings.schwab.chainSchedule: { enabled (default true), maxSymbols (0–10, default 6) } — docs/OPTIONS.md §9 capture schedule. */
   scheduleSettings() {
@@ -341,6 +357,25 @@ export class GexService {
     if (seriesKey) { try { out.series = this.addSample(seriesKey, chain, minGapMs); } catch { out.series = null; } } // a series problem never blocks the levels
     return out;
   }
+  /**
+   * analyticsFor in pieces (fix/hub-periodic-stalls): unpack (UNPACK_ROWS rows a piece), selection + analytics, series sample,
+   * with an event-loop turn (this.turn) between pieces. Same steps in the same order as analyticsFor: identical output.
+   */
+  async analyticsInTurns(packed, model, r = 0, seriesKey = null, { minGapMs = 60e3 } = {}, label = 'gamma analytics') {
+    if (!packed) return {};
+    const chain = await unpackChainInTurns(packed, () => this.turn(), fn => this.timed(label + ' unpack', fn)), out = {};
+    await this.turn();
+    try {
+      const sel = this.timed(label + ' select', () => selectChain(chain));
+      await this.turn();
+      const a = this.timed(label + ' analytics', () => optionAnalytics(sel, { spot: chain.spot, model, r }));
+      out.levels = a.levels; out.analytics = { curve: a.curve, envelopes: a.envelopes, em: a.em, asOf: chain.capturedAt, model };
+    } catch (e) { out.analytics = { error: String(e.message || e) }; }
+    if (seriesKey) { await this.turn(); try { out.series = this.timed(label + ' series sample', () => this.addSample(seriesKey, chain, minGapMs)); } catch { out.series = null; } } // a series problem never blocks the levels
+    return out;
+  }
+  /** Run `fn` synchronously; the desk's stall watch names it with its time when it took ≥ 100 ms (StallWatch.measure). */
+  timed(label, fn) { const w = this.service.stallWatch; return typeof w?.measure === 'function' ? w.measure(label, fn) : fn(); }
   /** Append one series sample (all live standard contracts ≤ 45 days); a New York date change starts a new series. */
   addSample(key, chain, minGapMs = 0) {
     const date = nyDateOf(chain.capturedAt);
@@ -469,18 +504,27 @@ export class GexService {
     const pending = (async () => {
       const raw = await this.schwab.api.chain(symbol), received = this.clock();
       if (this.closed) throw Error('desk stopping: chain not used');
-      const chain = normaliseChain(raw, symbol, received), selected = selectNear(chain);
-      const packed = packChain({ source: 'schwab', underlying: symbol, spot: chain.spot, last: chain.last, capturedAt: received, quoteTime: chain.quoteTime, delayed: chain.delayed, gammaFrom: 'provider (Schwab chain)', contracts: chainContracts(chain) });
-      if (this.captures) { // F14.13: keep every fetched chain with its as-of time (docs/OPTIONS.md §9)
-        try { await this.captures.save(packed); this.captureError = null; } catch (e) { this.captureError = 'chain capture not saved: ' + String(e.message || e); }
-      }
-      if (!selected.contracts.length) throw Error('no usable contracts in the ' + symbol + ' chain');
-      if (!scheduled) void this.expiryList(symbol, received);
-      await this.seedSeries('schwab:' + symbol, symbol, received);
-      const extra = this.analyticsFor(packed, 'bs', this.rate, 'schwab:' + symbol, { minGapMs: 0 });
-      const entry = { chain, selected, packed, extra, at: received }; this.chains.set(symbol, entry);
-      if (!scheduled) { try { this.liveOptions(symbol, entry); } catch { /* the subset never blocks the chain */ } }
-      return entry;
+      // fix/hub-periodic-stalls: the chain is processed in pieces with an event-loop turn between them (each piece named in
+      // the desk's stall log when it runs ≥ 100 ms); same steps, same order, same results as one synchronous run.
+      const label = 'gamma chain ' + symbol, done = this.service.stallWatch?.begin?.(label) ?? (() => {});
+      try {
+        await this.turn();
+        const chain = this.timed(label + ' normalise', () => normaliseChain(raw, symbol, received));
+        await this.turn();
+        const { selected, packed } = this.timed(label + ' select/pack', () => ({ selected: selectNear(chain),
+          packed: packChain({ source: 'schwab', underlying: symbol, spot: chain.spot, last: chain.last, capturedAt: received, quoteTime: chain.quoteTime, delayed: chain.delayed, gammaFrom: 'provider (Schwab chain)', contracts: chainContracts(chain) }) }));
+        if (this.captures) { // F14.13: keep every fetched chain with its as-of time (docs/OPTIONS.md §9)
+          await this.turn();
+          try { await this.captures.save(packed); this.captureError = null; } catch (e) { this.captureError = 'chain capture not saved: ' + String(e.message || e); }
+        }
+        if (!selected.contracts.length) throw Error('no usable contracts in the ' + symbol + ' chain');
+        if (!scheduled) void this.expiryList(symbol, received);
+        await this.seedSeries('schwab:' + symbol, symbol, received);
+        const extra = await this.analyticsInTurns(packed, 'bs', this.rate, 'schwab:' + symbol, { minGapMs: 0 }, label);
+        const entry = { chain, selected, packed, extra, at: received }; this.chains.set(symbol, entry);
+        if (!scheduled) { try { this.liveOptions(symbol, entry); } catch { /* the subset never blocks the chain */ } }
+        return entry;
+      } finally { done(); }
     })();
     this.chains.set(symbol, { ...(c || {}), pending });
     try { return await pending; } catch (e) { this.chains.set(symbol, { ...(c || {}), pending: null, error: String(e.message || e), errorAt: now }); throw e; }
@@ -859,7 +903,7 @@ export class SchwabFuturesOptionsBoard {
       if ((r.strike != null && Math.abs(r.strike - q.strike) > 1e-9) || (r.putCall && r.putCall !== q.putCall)) { cov.mismatch++; continue; }
       if (r.underlying && r.underlying.replace(/^\//, '') !== cand.underlying.replace(/^\//, '')) { cov.otherUnderlying++; continue; }
       let expiration = q.expiration, expiryMs = q.expiryMs;
-      if (r.expiryMs > 0) { const d = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(r.expiryMs)); if (expiration == null) { expiration = d; expiryMs = zonedTimeMs(d, 15, 0, 'America/Chicago'); } else if (d !== expiration) cov.expiryDiffers++; }
+      if (r.expiryMs > 0) { const d = CHICAGO_DATE.format(new Date(r.expiryMs)); if (expiration == null) { expiration = d; expiryMs = zonedTimeMs(d, 15, 0, 'America/Chicago'); } else if (d !== expiration) cov.expiryDiffers++; }
       if (expiration == null) { cov.noExpiry++; continue; }
       if (!(Number.isInteger(r.oi) && r.oi >= 0)) cov.noOi++;
       usable.push({ symbol: q.key, expiration, expiryMs, putCall: q.putCall, strike: q.strike, bid: r.bid, ask: r.ask, mark: r.mark, last: r.last, settle: r.settle, oi: Number.isInteger(r.oi) ? r.oi : null, volume: Number.isInteger(r.volume) ? r.volume : null, multiplier: r.multiplier > 0 ? r.multiplier : stdMult });
