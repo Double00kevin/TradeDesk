@@ -722,3 +722,41 @@ TradeDesk's own definitions (Claude, delegated October 21) for the decisions the
 
 - **Rule.** The chart study and the DOM strip offer Order beside the execution units; it is the existing calculation (`deepDelta(…, { input: 'order' })`, resting liquidity added − pulled per bar from the hub's per-order MBO feed). Without the feed the pane / strip shows the reason; bars outside the feed's coverage are unknown. Each calculation renews the feed request (a store drops a feed nobody asked for in 2 minutes) and a new feed message redraws the chart (throttled like the book studies). Pattern Builder still refuses Order (its rule format is another lane).
 - **Validation.** As DEFINITIONS F08.05: a bid of 7 added and 3 of it pulled inside a bar, an ask of 5 added → (7 − 3) − 5 = −1.
+
+<a id="dom-reference-final"></a>
+## DOM and reference rows (October 23, `feat/dom-reference-final`)
+
+TradeDesk's own definitions (Claude, delegated October 21; Kevin may change them). None changes the replay engine (`REPLAY_ENGINE_VERSION` unchanged): the engine's grid and its sampled values (heat column spread `s` in grid units) stay as they are; everything below is computed in the chart, DOM and alert bar builders from them.
+
+<a id="band-tick-bars"></a>
+### R1. Band ticks in box sizes, the price axis, the spread pane and the chart's TD Regime (F17.02, F01)
+
+- **Rule.** On a variable-tick instrument (its INC rows give more than one increment; prices are indices of one exact grid, the gcd of the increments) every size given in **ticks** means **band ticks**: the tick of the band the price is in (bands half-open, a boundary price belongs to the band above). Each grid index k has a band-tick ordinal o(k) = signed band ticks from index 0 (`src/core/band-grid.mjs`); the bar rules run unchanged on ordinals and prices stay exact grid indices:
+  - *Range bars* N: a bar is full when o(high) − o(low) ≥ N, or when the next trade would take o-span beyond N.
+  - *Renko* N: the next brick closes at the price N band ticks above (2N for a reversal) / below the last brick close.
+  - *Vol bars* target T, reversal R: target reached when o(high) − o(low) ≥ T; reversal when the trade is ≥ R band ticks back from the newest extreme.
+  - *Point-and-figure* box B: box number = ⌊o(price) ÷ B⌋; a column's low / high are the prices of ordinals bottom·B and (top+1)·B − 1.
+  - Progress texts (countdowns) use the same prices. The chart, the server alert bars (`synthbars.mjs`, `countbars.mjs`), the backtest and the MBO panel's swing bars use one rule.
+  - *Price axis.* Label steps are multiples of the least common multiple of the bands' steps (every label is a tradable price of its band); the crosshair price snaps to the nearest tradable price of its band.
+  - *Spread pane.* Per heat column: band ticks from the column's best bid level to bid + s (s = the column's spread in grid units); a column without a bid level, or before the array's first keyframe, is unknown (never filled in). Bar values are the mean of the known columns, as before.
+  - *TD Regime (chart, DOM line, server alerts).* The near depth is ±near band ticks of the mid (E20 `nearDepth` with bands), as the book studies already were.
+- A fixed-tick instrument has no bands: every ordinal is the index itself and nothing changes.
+- **Validation.** Grid 0.05; bands: below 5.00 tick 0.05, from 5.00 tick 0.25. *Renko 4* from 4.90: up brick closes at 5.50 (4.95, 5.00, 5.25, 5.50); a reversal down from 5.50 needs 8 band ticks: 5.25, 5.00, 4.95, 4.90, 4.85, 4.80, 4.75, **4.70**. *Range 4*: trades 4.95, 5.25 (span 2 band ticks, same bar), 5.75 (4.95→5.75 = 1 + 3 = 4: same bar, now full), 5.50 → new bar. *P&F box 2*: 4.90 is box ⌊98 ÷ 2⌋ = 49 (4.90–4.95), 5.25 is ordinal 101 → box 50 (5.00–5.25). *Axis*: grid steps 1 and 5 → label steps are multiples of 5 grid units (0.25). Crosshair at 5.12 → 5.00; at 5.14 → 5.25; at 4.93 → 4.95. *Spread*: bid 4.95, s = 6 grid (ask 5.25) → 2 band ticks; bid 5.00, s = 5 → 1.
+
+<a id="dom-disabled-reasons"></a>
+### R2. DOM disabled-feature reasons (F17.03)
+
+- **Rule.** The DOM maps what it shows to the capability matrix's features (`core/capabilities.mjs` FEATURES, the chart's rule): Bid / Ask / #Ord / P/S columns, the Book Speed strip and the TD column → *DOM* (depth); Sold / Bought / No side / Last / VP / Big columns → *Time & sales* (trades); Δ, S.Imb, V.Swing columns, Deep Delta, Delta Bar, CVD strips → *Delta* (trades + side); the Spread strip → *Spread* (quotes); the Sig column → the Iceberg / Sweep / Absorption signals of its kinds (I, W/S, A); the minimum order filter and the Cumulative Iceberg/Stop strip → *Market by order*; the Important Levels column → *Volume profile* (trades). Each feature in use that the market's matrix makes **disabled** is written in the ladder ("Disabled — <the matrix reason>", one line each) and its column headers carry ⊘; **limited** ones are listed in the inspection data only (as the chart). Without a matrix (no market) nothing is shown.
+- **Validation.** A Schwab equity (no MBO, no order ids) with the Sig column (kinds ASWI) and a minimum order filter: Iceberg disabled ("Iceberg signal needs market by order and order ids on trades and individual trades. …"), Market by order disabled; Sweep / Absorption follow their rows. A simulator market with the default columns: nothing disabled.
+
+<a id="dom-important-levels"></a>
+### R3. DOM Important Levels (inventory row DOM Important Levels)
+
+- **Rule.** A DOM column "Lvls" with the chart study Important Levels (`lib:tdimportant`, DEFINITIONS #important-levels) computed by the same function (`computeStudy`) on the DOM's own one-minute bars from the market's tape, the chart's session rule (trading session of the instrument's session key) and the study's defaults (prior high / low / close, prior POC / VAH / VAL, session open on; current and overnight off; settable in the DOM's catalog: current, overnight, typed levels). The newest bar's value of each enabled output is marked at its price row: PDH, PDL, PDC, pPOC, pVAH, pVAL, OPEN, H, L, ONH, ONL and typed levels (their label or "L"); several at one row are joined. The prior levels need the previous session in the tape: when the tape holds no completed earlier session the footer says "levels: prior session not loaded".
+- **Validation.** As #important-levels: S1 bars (o12 h20 l10 c15), (o15 h25 l14 c22); S2 (o21 h24 l18 c22) → rows 25 PDH, 10 PDL, 22 PDC, 21 OPEN; with current on also 24 H and 18 L. Equal to the chart study's last-bar outputs on the same bars.
+
+<a id="calendar-eurex"></a>
+### R4. Exchange calendar v3: EUREX group and the unconfirmed times (F18.01)
+
+- **Rule.** Table data only (`data/calendar/exchange-calendar.v1.json` version 3; the session rules are unchanged, so the engine version stays; the table identity in keyframes changes). EUREX gets its own group (Europe/Berlin, continuous trading 01:10–22:00 for FDAX / FDXM / FESX / FGBL / FGBM / FGBS / FGBX from Eurex's *Trading Calendar 2026*); 2026 days without trading in these products: 1 Jan, 3 Apr, 6 Apr, 1 May, 24 Dec, 25 Dec, 31 Dec (verified there); US holidays do not close them. A CME row is marked verified only where a primary CME document states it; holiday halts and early-close times that CME publishes only in its interactive trading-hours table, which TradeDesk could not read, stay **unconfirmed** (labelled on the desk), with the verified settlement times added to their notes. Columbus Day and Veterans Day (rates): normal hours, verified from CME's 2026 settlement notices ("all products will settle at their normal times") and their absence from CME's 2026 Globex holiday list.
+- **Validation.** FDAXZ6 on Thursday 2026-12-24: no session (closed); on 2026-12-23 the session ends 22:00 Berlin (21:00 UTC). EU summer time ends Sunday 2026-10-25: the 2026-10-23 session ends 20:00 UTC, the 2026-10-26 session ends 21:00 UTC. FDAX on 2026-11-26 (US Thanksgiving): a normal session.

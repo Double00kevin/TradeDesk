@@ -1,6 +1,7 @@
 <a id="oct10-resume"></a>
 ## Current status — October 21, 2026
 
+- **`feat/dom-reference-final` (offline / container only; no engine change):** band ticks in range / Renko / vol / P&F sizes, axis, spread pane and Regime (F17.02, F01); DOM disabled-feature reasons (F17.03, new FL-DOM-FEATURES); DOM Important Levels column; calendar v3 with EUREX, CME holiday times still unconfirmed (F18.01; keyframes rebuilt once under the new table). [Report](docs/handoff/2026-10-22-feat-dom-reference-final.md) · [rules](docs/DEFINITIONS.md#dom-reference-final).
 - **Desk acceptance, October 22 afternoon (engine v15; evidence runtime\acceptance\2026-10-22):**
   - Seeks under live RTH load (13:21) and after the close (15:04): **4/4 PASS** — cold 48–49 s (≤ 60), seek back 4.3–4.8 s delivered (≤ 15), forward 4.4–4.8 s (≤ 20), keyframe 0.9 s (≤ 2). PRs #25 (delivery loop), #30 (seeks under live load).
   - `run.mjs --suite charts,flow`: **105/105 PASS** after fixes found by the suites — Renko forming brick (PR #28), coarse heat book speed (v14, PR #30), MBO image on a ready book (v15, PR #32: 90 of 233 icebergs were false), reader fix (PR #34).

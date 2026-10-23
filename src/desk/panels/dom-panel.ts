@@ -20,20 +20,23 @@ import { DEEPDELTA_UNIT_OPTIONS } from '../chart/study-defs';
 export const ddUnit = (x: unknown) => (DEEPDELTA_UNITS as readonly string[]).includes(String(x)) ? String(x) : 'volume';
 import { bookStateText } from '../../core/source-status.mjs';
 import {
-  DOM_VERSION, TradedSince, tradedRows, spreadInfo, bookSource, levelAt, mbpRange, coverage, filterOrders, cleanProfiles, profileFromUs, profileValue, profileLabel,
+  domFeaturesInUse, domFeatureStates, DOM_VERSION, TradedSince, tradedRows, spreadInfo, bookSource, levelAt, mbpRange, coverage, filterOrders, cleanProfiles, profileFromUs, profileValue, profileLabel,
   instrumentContext, changeFrom, DomNav, marketOpen, bookHealth, signalRows, signalText, BigTradesSince, FlowBuckets, deltaBars, cvdSeries, bookSpeedSeries, groupingText,
   PROFILE_KINDS, PROFILE_SCOPES, type BookChoice, type ChangeUnit, type ProfileSpec, type TradedRow,
 } from '../dom';
 import { domFlow } from '../../core/ownflow.mjs';
-import { PocDynamic, pocMarks, sessionImbalanceRows, volumeSwingMarks, iceStopBuckets, CvdFlow, cvdFilterText, bookSpeedCoverage, spreadSmoothed, OrderFilterCache } from '../../core/domstudies.mjs';
+import { domImportantLevels, PocDynamic, pocMarks, sessionImbalanceRows, volumeSwingMarks, iceStopBuckets, CvdFlow, cvdFilterText, bookSpeedCoverage, spreadSmoothed, OrderFilterCache } from '../../core/domstudies.mjs';
 import { studyParams } from '../../core/studylib.mjs';
 import { attachShortcuts } from '../shortcuts';
 import { regimeOf } from '../chart/heat-derived';
+import { capabilityMatrix, featureState } from '../../core/capabilities.mjs';
+import { sourceOf, observedFor } from '../instrument-info';
+import { sessionKey } from '../../core/session.mjs';
 import type { DeskContext } from '../context';
 import type { MarketStore } from '../store';
 import type { Panel } from './panel';
 
-type Fixed = 'sellTraded' | 'bid' | 'price' | 'ask' | 'buyTraded' | 'noSideTraded' | 'volume' | 'delta' | 'pullstack' | 'orders' | 'lastSize' | 'vwap' | 'chgClose' | 'chgOpen' | 'bigTrades' | 'signals' | 'td' | 'dpoc' | 'sessImb' | 'vswing';
+type Fixed = 'sellTraded' | 'bid' | 'price' | 'ask' | 'buyTraded' | 'noSideTraded' | 'volume' | 'delta' | 'pullstack' | 'orders' | 'lastSize' | 'vwap' | 'chgClose' | 'chgOpen' | 'bigTrades' | 'signals' | 'td' | 'dpoc' | 'sessImb' | 'vswing' | 'important';
 type Column = Fixed | `prof:${string}`;
 /** kind: what the numbers are — resting (passive state), executed (trades), change (of resting size), count, mark (price marks / detector marks), price. */
 type Info = { label: string; width: number; unit: string; kind: 'resting' | 'executed' | 'change' | 'count' | 'mark' | 'price'; def: string };
@@ -57,6 +60,7 @@ const COLUMN_INFO: Record<Fixed, Info> = {
   dpoc: { label: 'POC', width: 54, unit: 'mark', kind: 'mark', def: 'POC Dynamic (DOM): developing POC, VAH and VAL of the DOM session (or RTH segment) from the tape; p1–p3 the previous POCs of its path by minute (developing, provisional)' },
   sessImb: { label: 'S.Imb', width: 46, unit: 'marks', kind: 'mark', def: 'Session Imbalance (DOM, TradeDesk definition): B buy / S sell diagonal imbalance of the session\'s traded rows (ratio 3, minimum 50, zero opposite skipped); stacked runs of 3 shaded; no-side contracts never compared' },
   vswing: { label: 'V.Swing', width: 64, unit: 'leg ct', kind: 'executed', def: 'Volume Swing (DOM): volume of each Zig Zag leg on the DOM\'s own time bars, at the price of the swing ending it (H high, L low); lower case with … = the developing leg (provisional)' },
+  important: { label: 'Lvls', width: 64, unit: 'marks', kind: 'mark', def: 'Important Levels (DOM, TradeDesk definition): the chart study lib:tdimportant on the DOM\'s one-minute bars — PDH / PDL / PDC, prior POC / VAH / VAL, session OPEN (defaults), H / L and ONH / ONL when set, typed levels — at their price rows (newest bar)' },
   td: { label: 'TD', width: 50, unit: 'marks', kind: 'mark', def: 'TradeDesk own studies at the price (step 11a, default settings): W confirmed TD Wall (w candidate; MBP-inferred, the row is outlined), R<n> TD Reload band with n reloads, P pressure / A absorption level of TD Pace' },
 };
 const DEFAULT_COLUMNS: Column[] = ['pullstack', 'sellTraded', 'bid', 'price', 'ask', 'buyTraded', 'volume', 'delta', 'orders'];
@@ -85,6 +89,8 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     spreadSmooth: ['none', 'ema', 'sma'].includes(state.flow?.spreadSmooth) ? state.flow.spreadSmooth : 'none', spreadN: clamp(state.flow?.spreadN, 1, 100, 4), iceBucket: clamp(state.flow?.iceBucket, 1, 3600, 60), iceCount: clamp(state.flow?.iceCount, 5, 400, 60) };
   // DOM variants (DEFINITIONS #tape-dom-residuals): POC Dynamic scope and value area, Volume Swing bars and reversal.
   let variants = { pocScope: state.variants?.pocScope === 'rth' ? 'rth' : 'session', pocVa: clamp(state.variants?.pocVa, 50, 95, 70), swingSeconds: clamp(state.variants?.swingSeconds, 5, 3600, 60), swingReversal: clamp(state.variants?.swingReversal, 1, 100000, 20) };
+  // Important Levels column (DEFINITIONS #dom-important-levels): the chart study's settings that the DOM offers.
+  let levels = { current: state.levels?.current === true, overnight: state.levels?.overnight === true, touched: state.levels?.touched === true, custom: typeof state.levels?.custom === 'string' ? state.levels.custom : '' };
   let showUnits = state.showUnits !== false, showContext = state.showContext !== false, ownLine = state.ownLine === true;
   let store: MarketStore | null = null, seen = '', tradedFrom: number = state.tradedFrom || 0, lastW = 0, lastH = 0;
   const nav = new DomNav();
@@ -97,7 +103,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
    * read again as soon as its MBO size or count changes (no once-a-second wait), and every level every 5 s.
    */
   const orderCache = new OrderFilterCache(5000, 80); let visibleRows: number[] = [], orderTimer: any = null;
-  const save = () => Object.assign(state, { columns, widths, rowH, psSeconds, psMode, source, minOrder, chgUnit, big, signals: sig, strips, flow, variants, showUnits, showContext, ownLine, profiles, tradedFrom });
+  const save = () => Object.assign(state, { columns, widths, rowH, psSeconds, psMode, source, minOrder, chgUnit, big, signals: sig, strips, flow, variants, levels, showUnits, showContext, ownLine, profiles, tradedFrom });
   const redraw = () => { seen = ''; };
   /** The data clock (docs/DOM.md): replay → the replay clock; live → the wall clock. */
   const nowUs = () => { const r = binding ? ctx.replayOf(binding.id) : null; return r?.clockUs ?? store?.replayAt?.clockUs ?? Date.now() * 1000; };
@@ -139,6 +145,26 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     vsState.builder.update(s.tape);
     const bars = vsState.builder.bars.filter(b => b.start >= s.sessionStart);
     return volumeSwingMarks(bars, studyParams('tdvolswing', { mode: 'ticks', reversal: variants.swingReversal }));
+  }
+  // Important Levels (DOM): the chart study on the DOM's own one-minute bars (the chart's session rule), recomputed when the tape grows (at most once a second).
+  let impState: { resets: number; tape: unknown; builder: BarBuilder; key: string; at: number; out: ReturnType<typeof domImportantLevels> | null; err: string } | null = null;
+  function importantNow(s: MarketStore) {
+    if (!impState || impState.resets !== s.resets || impState.tape !== s.tape) impState = { resets: s.resets, tape: s.tape, builder: new BarBuilder({ kind: 'time', seconds: 60 }, s.sessionStart), key: '', at: 0, out: null, err: '' };
+    const key = s.tape.length + ':' + JSON.stringify(levels), t = Date.now();
+    if (impState.out && (impState.key === key || t - impState.at < 1000)) return impState;
+    impState.builder.update(s.tape);
+    const sk = sessionKey(String(s.inst.exchange || 'CME'), (s.inst as any).root || s.inst.symbol || null), sessionOf = (us: number) => segmentStart(sk, Math.floor(us / 60e6) * 60e3, 'eth');
+    try { impState.out = domImportantLevels(impState.builder.bars, { prior: 1, profile: 1, open: 1, current: levels.current ? 1 : 0, overnight: levels.overnight ? 1 : 0, touched: levels.touched ? 1 : 0, custom: levels.custom }, sessionOf, s.inst.tickSize, sk); impState.err = ''; }
+    catch (e) { impState.out = null; impState.err = String((e as Error).message); }
+    impState.key = key; impState.at = t; return impState;
+  }
+  // F17.03 (DEFINITIONS #dom-disabled-reasons): the market's capability matrix, as the chart's (instrument details' rows).
+  let capMemo: { status: unknown; id: string; m: any } | null = null;
+  function capabilities(s: MarketStore) {
+    const st = (ctx.stores as any).status, id = String(s.id || '');
+    if (!id) return null;
+    if (capMemo && capMemo.status === st && capMemo.id === id) return capMemo.m;
+    const { source, recordedFrom } = sourceOf(id, st); capMemo = { status: st, id, m: capabilityMatrix(source, s.inst, observedFor(id, st), recordedFrom) }; return capMemo.m;
   }
   const vwapLabel = () => vwapCfg.mode === 'session' || vwapCfg.mode === 'rth' || vwapCfg.mode === 'week' || vwapCfg.mode === 'month' ? ({ session: 'session', rth: 'RTH', week: 'weekly', month: 'monthly' } as Record<string, string>)[vwapCfg.mode] + (vwapCov && !vwapCov.complete ? ' ⚠' : '') : vwapCfg.mode === 'anchored' ? 'from ' + (vwapCfg.anchor || '(no anchor set)') : 'rolling ' + vwapCfg.value + ({ seconds: 's', minutes: 'm', orders: ' orders' } as Record<string, string>)[vwapCfg.mode];
 
@@ -215,8 +241,10 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
       { key: 'iceStop', label: 'Cumulative Iceberg / Stop strip (E19)', type: 'toggle' }, { key: 'iceBucket', label: 'Cumulative Iceberg / Stop: seconds per point', type: 'number', min: 1, max: 3600, step: 1 }, { key: 'iceCount', label: 'Cumulative Iceberg / Stop: points', type: 'number', min: 5, max: 400, step: 1 },
       { key: 'pocScope', label: 'POC Dynamic column: profile from', type: 'select', options: [['session', 'Session (ETH)'], ['rth', 'RTH segment']] }, { key: 'pocVa', label: 'POC Dynamic: value area (%)', type: 'number', min: 50, max: 95, step: 1 },
       { key: 'swingSeconds', label: 'Volume Swing column: seconds per bar', type: 'number', min: 5, max: 3600, step: 1 }, { key: 'swingReversal', label: 'Volume Swing: Zig Zag reversal (ticks)', type: 'number', min: 1, max: 100000, step: 1 },
+      { key: 'lvCurrent', label: 'Important Levels column: session high / low so far (H / L)', type: 'toggle' }, { key: 'lvOvernight', label: 'Important Levels: overnight high / low (ONH / ONL)', type: 'toggle' },
+      { key: 'lvTouched', label: 'Important Levels: end a prior / overnight level after the bar that touched it', type: 'toggle' }, { key: 'lvCustom', label: 'Important Levels: typed levels ("price [label]; …", price units)', type: 'text' },
       { key: 'ownLine', label: 'TradeDesk own-studies line (TD Regime, Liquidity Tracker, Liquidity Scan, instant speed, Sprint)', type: 'toggle' }],
-    { ownLine, bigMin: big.min, bigScope: big.scope, bigMinutes: big.minutes, sigLookback: sig.lookback, sigA: sig.kinds.includes('A'), sigS: sig.kinds.includes('S'), sigW: sig.kinds.includes('W'), sigI: sig.kinds.includes('I'), ...strips, ...flow, ...variants },
+    { ownLine, bigMin: big.min, bigScope: big.scope, bigMinutes: big.minutes, sigLookback: sig.lookback, sigA: sig.kinds.includes('A'), sigS: sig.kinds.includes('S'), sigW: sig.kinds.includes('W'), sigI: sig.kinds.includes('I'), ...strips, ...flow, ...variants, lvCurrent: levels.current, lvOvernight: levels.overnight, lvTouched: levels.touched, lvCustom: levels.custom },
     'The CVD resets with its own Reset (menu on the strip). Signals and the cumulative iceberg / stop strip come from the hub\'s detectors (our unvalidated rules, inferred). POC Dynamic, Session Imbalance and Volume Swing columns are shown from Columns and layout.');
     if (!v) return;
     big = { min: clamp(v.bigMin, 1, 1e6, 20), scope: v.bigScope === 'minutes' ? 'minutes' : 'reset', minutes: clamp(v.bigMinutes, 1, 1440, 15) };
@@ -225,6 +253,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     flow = { ...flow, cvdBucket: clamp(v.cvdBucket, 1, 3600, 30), cvdCount: clamp(v.cvdCount, 5, 400, 60), dbSeconds: clamp(v.dbSeconds, 1, 3600, 60), dbCount: clamp(v.dbCount, 5, 200, 30), speedWindow: clamp(v.speedWindow, 5, 3600, 120), speedSmooth: clamp(v.speedSmooth, 1, 100, 4), spreadWindow: clamp(v.spreadWindow, 5, 3600, 120),
       cvdUnit: v.cvdUnit === 'order' ? 'order' : 'print', cvdMin: clamp(v.cvdMin, 0, 1e7, 0), cvdMax: clamp(v.cvdMax, 0, 1e7, 0), spreadSmooth: ['none', 'ema', 'sma'].includes(v.spreadSmooth) ? v.spreadSmooth : 'none', spreadN: clamp(v.spreadN, 1, 100, 4),
       iceBucket: clamp(v.iceBucket, 1, 3600, 60), iceCount: clamp(v.iceCount, 5, 400, 60) };
+    levels = { current: !!v.lvCurrent, overnight: !!v.lvOvernight, touched: !!v.lvTouched, custom: String(v.lvCustom ?? '').trim() };
     variants = { pocScope: v.pocScope === 'rth' ? 'rth' : 'session', pocVa: clamp(v.pocVa, 50, 95, 70), swingSeconds: clamp(v.swingSeconds, 5, 3600, 60), swingReversal: clamp(v.swingReversal, 1, 100000, 20) };
     save(); redraw();
   }
@@ -379,6 +408,10 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     const dpoc = columns.includes('dpoc') ? pocAcc.update(s.tape, pocFrom, now, String(s.resets), variants.pocVa / 100) : null, dpocMarks = dpoc ? pocMarks(dpoc) : null;
     const simb = columns.includes('sessImb') ? sessionImbalanceRows(sessAcc.update(s.tape, s.sessionStart, String(s.resets)), studyParams('tdsessimb')) : null;
     const vsw = columns.includes('vswing') ? swingNow(s) : null;
+    const imp = columns.includes('important') ? importantNow(s) : null, impRows = imp?.out?.rows ?? null;
+    // F17.03: features this DOM uses that the market's capability matrix disables (written in the ladder) or limits (inspection data).
+    const featureList = domFeatureStates(capabilities(s), domFeaturesInUse(columns, stripList, { sigKinds: sig.kinds, minOrder }), featureState as any);
+    const offBy = new Set(featureList.filter(x => x.state === 'disabled').flatMap(x => x.by));
     const cx = instrumentContext({ exchange: inst.exchange, tape: s.tape, sessionStartUs: s.sessionStart, stats: s.stats, session: s.session });
     const vw = columns.includes('vwap') ? vwapNow(s) : null, vwMarks = vw ? ladderMarks(vw, vwapCfg.envelope as 'sd' | 'percent') : null;
     // TradeDesk own studies (step 11a; the trackers a chart with default settings uses, src/core/ownflow.mjs).
@@ -402,7 +435,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
       const cw = baseWidth(col) * sx, ci = info(col);
       g.fillStyle = t.headerBg; g.fillRect(x, hTop, cw, headH);
       g.fillStyle = ci.kind === 'resting' ? t.text : t.textDim; g.textAlign = 'center'; g.font = '11px "Segoe UI", system-ui';
-      g.fillText(ci.label, x + cw / 2, hTop + (showUnits ? 9 : headH / 2));
+      g.fillText((offBy.has(col) ? '⊘ ' : '') + ci.label, x + cw / 2, hTop + (showUnits ? 9 : headH / 2));
       if (showUnits) { g.font = '9px "Segoe UI", system-ui'; g.fillStyle = t.textDim; g.fillText(ci.unit || '·', x + cw / 2, hTop + 21); }
       // Kind marker: resting columns are underlined in the bid/ask colour, executed ones in the text colour, changes dashed.
       g.strokeStyle = ci.kind === 'resting' ? rgba(t.domBid, 0.7) : ci.kind === 'executed' ? rgba(t.text, 0.4) : rgba(t.textDim, 0.3); g.lineWidth = 1; g.beginPath(); g.moveTo(x + 2, top0 - 0.5); g.lineTo(x + cw - 2, top0 - 0.5); g.stroke();
@@ -445,6 +478,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
           case 'dpoc': { const m = dpocMarks?.get(k); if (m) { text = m; fg = m.includes('POC') ? t.poc : m.startsWith('p') ? t.textDim : t.vwap; if (m.includes('POC')) bg = rgba(t.poc, 0.18); } break; }
           case 'sessImb': { if (simb) { const b = simb.buy.has(k), sl = simb.sell.has(k); if (b || sl) { text = (b ? 'B' : '') + (sl ? 'S' : ''); fg = b && !sl ? t.imbalanceAsk : !b && sl ? t.imbalanceBid : t.text; if (simb.stacked.has(k)) bg = rgba(b ? t.imbalanceAsk : t.imbalanceBid, 0.18); } } break; }
           case 'vswing': { const m = vsw?.marks.get(k); if (m) { text = m.map((x: any) => x.text).join(' '); fg = m.some((x: any) => x.confirmed) ? (m[0].kind === 'high' ? t.imbalanceAsk : t.imbalanceBid) : t.textDim; } break; }
+          case 'important': { const m = impRows?.get(k); if (m) { text = m.join(' '); fg = t.vwap; bg = rgba(t.vwap, 0.12); } break; }
           case 'td': { const m = own?.rows.get(k); if (m) { text = [m.wall, m.reload != null ? 'R' + m.reload : null, m.pace].filter(Boolean).join(' '); fg = m.wall ? (m.wallSide ? t.domAsk : t.domBid) : m.reload != null ? t.signalIceberg : t.signalAbsorption; } break; }
         }
         if (health.grey && (col === 'bid' || col === 'ask' || col === 'orders' || col === 'pullstack')) fg = t.textDim;
@@ -457,6 +491,12 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
       x += cw;
     }
     if (health.grey) { g.fillStyle = rgba(t.panelBg, 0.35); g.fillRect(0, top0, w, rows * rowH); }
+    // Disabled features (F17.03): one line each over the ladder, the matrix's reason.
+    const off = featureList.filter(x => x.state === 'disabled'); canvas.dataset.features = featureList.length ? JSON.stringify(featureList) : '';
+    if (off.length) {
+      g.font = '10px "Segoe UI", system-ui'; g.textAlign = 'left'; g.textBaseline = 'middle';
+      off.forEach((x, i) => { const y = top0 + 8 + i * 13, text = 'Disabled — ' + x.reason, max = Math.max(20, Math.floor((w - 12) / 5.2)); g.fillStyle = rgba(t.panelBg, 0.85); g.fillRect(0, y - 6, w, 13); g.fillStyle = t.warn; g.fillText(text.length > max ? text.slice(0, max - 1) + '…' : text, 4, y); });
+    }
     // TD Wall: rows of active confirmed walls outlined across the ladder (E10 "DOM: the row outlined while active").
     if (own && columns.includes('td')) visible.forEach((k, i) => { const m = own!.rows.get(k); if (m?.wall === 'W') { g.strokeStyle = rgba(m.wallSide ? t.domAsk : t.domBid, 0.9); g.lineWidth = 1.5; g.strokeRect(1.5, top0 + i * rowH + 1.5, w - 3, rowH - 3); } });
     // TradeDesk own-studies line (step 11a): TD Regime (E20, the heatmap's tracker), Liquidity Tracker d, Liquidity Scan, instant speed, Sprint.
@@ -497,12 +537,14 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     const line1 = health.text + ' · spread ' + spread.text + (spread.mismatch ? ' · BBO ≠ book' : '') + ' · traded since ' + (tradedFrom > s.sessionStart ? new Date(tradedFrom / 1000).toISOString().slice(11, 19) + 'Z' : 'session') + filterText
       + (vw ? ' · VWAP ' + (vw.mid * inst.tickSize).toFixed((inst.priceDecimals ?? 2) + 2) + ' (' + vwapLabel() + ')' : columns.includes('vwap') ? ' · VWAP — (' + vwapLabel() + ': not available yet)' : '')
       + (dpoc ? ' · POC ' + (dpoc.poc == null ? '—' : fmt(dpoc.poc)) + (dpoc.path.length > 1 ? ' (moved ' + dpoc.path.length + '×)' : '') + (variants.pocScope === 'rth' ? ' RTH' : '') : '')
+      + (imp ? (imp.err ? ' · levels: ' + imp.err : imp.out && !imp.out.priorLoaded ? ' · levels: prior session not loaded' : '') : '')
       + (simb ? ' · session imb ratio ' + (simb.ratio == null ? '—' : simb.ratio.toFixed(3)) + (simb.unknown ? ' (?' + formatVolume(simb.unknown) + ' no side)' : '') : '');
     g.fillStyle = health.state === 'stale' ? t.warn : health.state === 'rebuilding' ? t.danger : t.textDim; g.fillText(line1, 4, hgt - 15);
     const bigText = bigRows ? groupingText(bigAcc.grouping) : '';
     g.fillStyle = t.textDim; g.fillText(cov.text + (nav.follow ? '' : ' · follow off (C to recentre)') + (bigText ? ' · big trades ' + bigText : ''), 4, hgt - 2);
     canvas.dataset.lastRowBottom = String(top0 + rows * rowH); canvas.dataset.footerTop = String(hgt - footerH); // inspection hook: rows never reach the footer
     canvas.dataset.dom = JSON.stringify({ v: DOM_VERSION, top, rows, follow: nav.follow, health, spread, coverage: cov.text, filter, context: { prior: cx.prior, priorNote: cx.priorNote, open: cx.open, limits: cx.limits, text: ctxText }, columns, widths: Object.fromEntries(columns.map(c => [c, Math.round(baseWidth(c) * sx)])), cells, strips: stripInfo, footer: [line1, cov.text + (nav.follow ? '' : ' · follow off (C to recentre)') + (bigText ? ' · big trades ' + bigText : '')],
+      important: imp?.out ? { values: imp.out.values, priorLoaded: imp.out.priorLoaded, error: imp.err || null } : imp ? { error: imp.err } : null, features: featureList,
       variants: { dpoc: dpoc && { poc: dpoc.poc, vah: dpoc.vah, val: dpoc.val, path: dpoc.path }, sessImb: simb && { buy: [...simb.buy].sort((a, b) => a - b), sell: [...simb.sell].sort((a, b) => a - b), stackedBuy: simb.stackedBuy, stackedSell: simb.stackedSell, ratio: simb.ratio, unknown: simb.unknown }, vswing: vsw && vsw.legs },
       bigGrouping: bigRows ? { ...bigAcc.grouping, text: bigText } : null });
     rendered = renderInfo(s, rendered, { top, bottom: top - rows + 1, rows, bid: s.bbo.bid, ask: s.bbo.ask, last: s.last, follow: nav.follow });

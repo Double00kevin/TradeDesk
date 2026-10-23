@@ -19,7 +19,7 @@ const withCal = fn => { const cal = installCalendar(TABLE); try { return fn(cal)
 
 test('F18.01 the checked-in table is valid, versioned, dated, sourced and has explicit ends; bad tables are refused', () => {
   assert.deepEqual(validateTable(TABLE), []);
-  assert.equal(TABLE.version, 2); assert.equal(TABLE.published, '2026-10-22');
+  assert.equal(TABLE.version, 3); assert.equal(TABLE.published, '2026-10-23'); // v3: EUREX group (feat/dom-reference-final)
   for (const [id, g] of Object.entries(TABLE.groups)) assert.match(g.ends, /^\d{4}-\d{2}-\d{2}$/, id);
   assert.equal(TABLE.groups['cme-equity'].ends, '2027-01-03'); assert.equal(TABLE.groups['us-equities'].ends, '2028-12-31');
   // Every merged holiday moves its trading to a later date that is itself a trade date.
@@ -103,8 +103,9 @@ test('F18.01 Monday holidays, Juneteenth, Christmas and New Year; US early close
   assert.equal(tradingDate('CME', Z('2027-05-31T15:00:00Z')), '2027-05-31');
   assert.ok(cal.marketState('CME', 'ES', Z('2027-05-31T15:00:00Z')).notes.some(n => /after the calendar end \(2027-01-03\): not covered/.test(n)));
   assert.equal(cal.marketState('US', 'SPY', Z('2027-05-31T15:00:00Z')).state, 'closed');
-  // An exchange without a calendar group (EUREX) is stated.
-  assert.ok(cal.daySchedule('EUREX', 'FDAX', '2026-12-24').notes.some(n => /no exchange calendar for EUREX/.test(n)));
+  // An exchange without a calendar group is stated (EUREX has one since v3: Christmas Eve closed, verified).
+  assert.ok(cal.daySchedule('IDEM', null, '2026-12-24').notes.some(n => /no exchange calendar for IDEM/.test(n)));
+  assert.equal(cal.daySchedule('EUREX', 'FDAX', '2026-12-24').status, 'closed');
 }));
 
 test('F18.03 DST edges: sessions across the March and November changes; wall times skipped or repeated', () => withCal(() => {

@@ -9,6 +9,7 @@
 
 import { FLAG } from './tape.mjs';
 import { CountBarBuilder, COUNT_BAR_KINDS, readCountSpec, countSpecText } from './countbars.mjs';
+import { bandOrdinal, ordinalIndex } from './band-grid.mjs';
 
 export const SYNTH_BAR_KINDS = { renko: 'Renko bricks (ticks)', vol: 'vol bars (target, reversal ticks)', pnf: 'point-and-figure (box, reversal)' };
 const whole = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
@@ -82,11 +83,16 @@ function marks(bar, i, time, side, flags) {
 }
 
 export class SynthBarBuilder {
-  /** @param {{ kind: 'renko' | 'vol' | 'pnf', n: number, reversal?: number, method?: 'close', base?: number }} spec @param {number} [sessionStart] µs (close-method base anchor) */
-  constructor(spec, sessionStart = 0) { this.spec = readAlertBarSpec(spec); this.sessionStart = sessionStart; this.revision = null; this.reset(); }
+  /**
+   * @param {{ kind: 'renko' | 'vol' | 'pnf', n: number, reversal?: number, method?: 'close', base?: number }} spec @param {number} [sessionStart] µs (close-method base anchor)
+   * @param {any[]|null} [bands] grid bands of a variable-tick instrument (instrument.mjs gridBands): sizes in BAND ticks (docs/DEFINITIONS.md#band-tick-bars); null = fixed tick, unchanged
+   */
+  constructor(spec, sessionStart = 0, bands = null) { this.spec = readAlertBarSpec(spec); this.sessionStart = sessionStart; this.bands = bands; this.revision = null; this.reset(); }
+  ord(k) { return this.bands ? bandOrdinal(this.bands, k) : k; }
+  idx(o) { return this.bands ? ordinalIndex(this.bands, o) : o; }
   reset() { this.bars = []; this.processed = 0; this.renkoClose = null; this.renkoDir = 0; this.volExt = 0; this.pnf = { dir: 0, top: 0, bottom: 0 }; this.pnfBase = null; this.pnfInit = false; }
   next(time, index) { const b = newBar(time, index); this.bars.push(b); return b; }
-  pnfShape(bar) { const p = this.pnf, box = this.spec.n; bar.low = p.bottom * box; bar.high = (p.top + 1) * box - 1; if (p.dir >= 0) { bar.open = bar.low; bar.close = bar.high; } else { bar.open = bar.high; bar.close = bar.low; } }
+  pnfShape(bar) { const p = this.pnf, box = this.spec.n; bar.low = this.idx(p.bottom * box); bar.high = this.idx((p.top + 1) * box - 1); if (p.dir >= 0) { bar.open = bar.low; bar.close = bar.high; } else { bar.open = bar.high; bar.close = bar.low; } }
   /** Consume trades [processed, tape.length); a shrunk tape or a new revision rebuilds. Returns true when bars changed. */
   update(tape, revision = null) {
     if (tape.length < this.processed || revision !== this.revision) { this.reset(); this.revision = revision; }
@@ -98,7 +104,7 @@ export class SynthBarBuilder {
       let bar = this.bars[this.bars.length - 1];
       if (s.kind === 'vol') {
         if (!bar) { bar = this.next(time, i); this.volExt = 0; }
-        else if (bar.high - bar.low >= s.n && ((this.volExt > 0 && tick <= bar.high - s.reversal) || (this.volExt < 0 && tick >= bar.low + s.reversal))) { bar = this.next(time, i); this.volExt = 0; }
+        else if (this.ord(bar.high) - this.ord(bar.low) >= s.n && ((this.volExt > 0 && this.ord(tick) <= this.ord(bar.high) - s.reversal) || (this.volExt < 0 && this.ord(tick) >= this.ord(bar.low) + s.reversal))) { bar = this.next(time, i); this.volExt = 0; }
         const fresh = bar.trades === 0, hi = bar.high, lo = bar.low;
         add(bar, time, tick, size, side); marks(bar, i, time, side, flags);
         if (!fresh) { if (tick > hi) this.volExt = 1; else if (tick < lo) this.volExt = -1; }
@@ -107,16 +113,16 @@ export class SynthBarBuilder {
         if (s.method === 'close') {
           const period = (s.base ?? 60) * 1e6, anchor = 3600 % (s.base ?? 60) === 0 ? 0 : this.sessionStart, start = anchor + Math.floor((time - anchor) / period) * period;
           if (this.pnfBase && this.pnfBase.start !== start) {
-            const k = Math.floor(this.pnfBase.tick / box), q = this.pnf;
+            const k = Math.floor(this.ord(this.pnfBase.tick) / box), q = this.pnf;
             if (!this.pnfInit) { this.pnf = { dir: 0, top: k, bottom: k }; this.pnfInit = true; }
             else if (q.dir === 0) { if (k > q.top) { q.dir = 1; q.top = k; } else if (k < q.bottom) { q.dir = -1; q.bottom = k; } }
             else if (q.dir > 0) { if (k > q.top) q.top = k; else if (k <= q.top - s.reversal) { bar = this.next(time, i); this.pnf = { dir: -1, top: q.top - 1, bottom: k }; } }
             else { if (k < q.bottom) q.bottom = k; else if (k >= q.bottom + s.reversal) { bar = this.next(time, i); this.pnf = { dir: 1, top: k, bottom: q.bottom + 1 }; } }
           }
-          if (!bar) { bar = this.next(time, i); const k = Math.floor(tick / box); this.pnf = { dir: 0, top: k, bottom: k }; }
+          if (!bar) { bar = this.next(time, i); const k = Math.floor(this.ord(tick) / box); this.pnf = { dir: 0, top: k, bottom: k }; }
           this.pnfBase = { start, tick };
         } else {
-          const k = Math.floor(tick / box);
+          const k = Math.floor(this.ord(tick) / box);
           if (!bar) { bar = this.next(time, i); this.pnf = { dir: 0, top: k, bottom: k }; }
           else if (p.dir === 0) { if (k > p.top) { p.dir = 1; p.top = k; } else if (k < p.bottom) { p.dir = -1; p.bottom = k; } }
           else if (p.dir > 0) { if (k > p.top) p.top = k; else if (k <= p.top - s.reversal) { bar = this.next(time, i); this.pnf = { dir: -1, top: p.top - 1, bottom: k }; } }
@@ -129,9 +135,9 @@ export class SynthBarBuilder {
         bar = this.bars[this.bars.length - 1];
         add(bar, time, tick, size, side); marks(bar, i, time, side, flags);
         while (true) {
-          const close = this.renkoClose, up = this.renkoDir >= 0 ? close + n : close + 2 * n, down = this.renkoDir <= 0 ? close - n : close - 2 * n;
-          if (tick >= up) { bar.open = this.renkoDir < 0 ? close + n : close; bar.close = up; bar.high = Math.max(bar.high, up); this.renkoClose = up; this.renkoDir = 1; bar = this.next(time, -1); bar.open = up; bar.close = up; }
-          else if (tick <= down) { bar.open = this.renkoDir > 0 ? close - n : close; bar.close = down; bar.low = Math.min(bar.low, down); this.renkoClose = down; this.renkoDir = -1; bar = this.next(time, -1); bar.open = down; bar.close = down; }
+          const close = this.renkoClose, oc = this.ord(close), up = this.idx(this.renkoDir >= 0 ? oc + n : oc + 2 * n), down = this.idx(this.renkoDir <= 0 ? oc - n : oc - 2 * n);
+          if (tick >= up) { bar.open = this.renkoDir < 0 ? this.idx(oc + n) : close; bar.close = up; bar.high = Math.max(bar.high, up); this.renkoClose = up; this.renkoDir = 1; bar = this.next(time, -1); bar.open = up; bar.close = up; }
+          else if (tick <= down) { bar.open = this.renkoDir > 0 ? this.idx(oc - n) : close; bar.close = down; bar.low = Math.min(bar.low, down); this.renkoClose = down; this.renkoDir = -1; bar = this.next(time, -1); bar.open = down; bar.close = down; }
           else break;
         }
         bar.open = bar.close = this.renkoClose; // the forming brick shows its brick level until it completes (docs/CHART.md#bars)
@@ -146,6 +152,6 @@ export class SynthBarBuilder {
   ends(done = this.completed()) { const out = []; for (let i = 0; i < done; i++) out.push(this.bars[i + 1].start); return out; }
 }
 /** The server bar builder of an alert's `bars` spec: count bars (countbars.mjs) or these. */
-export function alertBarBuilder(spec, sessionStart = 0) {
-  return Object.prototype.hasOwnProperty.call(SYNTH_BAR_KINDS, spec?.kind) ? new SynthBarBuilder(spec, sessionStart) : new CountBarBuilder(spec);
+export function alertBarBuilder(spec, sessionStart = 0, bands = null) {
+  return Object.prototype.hasOwnProperty.call(SYNTH_BAR_KINDS, spec?.kind) ? new SynthBarBuilder(spec, sessionStart, bands) : new CountBarBuilder(spec, bands);
 }
