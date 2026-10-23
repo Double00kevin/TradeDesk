@@ -177,6 +177,37 @@ export class ChartUI {
     await chooser.setFiles(files);
   }
   async toasts() { return this.page.locator('.toasts .toast').allTextContents(); }
+
+  // ---- pixel probes and spies (charts2: the "look" steps) ----------------------------------------------------------------------
+  /**
+   * RGBA of the chart canvas (`canvas.chart-canvas`, what the chart drew; the crosshair overlay is a separate canvas) at page
+   * coordinates `pts` [[x, y], …]. Device pixels: (page − canvas box) × the canvas's pixel ratio.
+   */
+  async pixels(id, pts, selector = 'canvas.chart-canvas') {
+    return this.panel(id).locator(selector).first().evaluate((c, pts) => {
+      const r = c.getBoundingClientRect(), kx = c.width / r.width, ky = c.height / r.height, g = c.getContext('2d');
+      return pts.map(([x, y]) => { const px = Math.floor((x - r.left) * kx), py = Math.floor((y - r.top) * ky); if (px < 0 || py < 0 || px >= c.width || py >= c.height) return null; return [...g.getImageData(px, py, 1, 1).data]; });
+    }, pts);
+  }
+  /** A horizontal run of pixels of the chart canvas at page y from page x0 to x1 (device pixels; [[r,g,b,a], …] and the device x of each). */
+  async pixelRow(id, x0, x1, y, selector = 'canvas.chart-canvas') {
+    return this.panel(id).locator(selector).first().evaluate((c, [x0, x1, y]) => {
+      const r = c.getBoundingClientRect(), k = c.width / r.width, a = Math.max(0, Math.floor((x0 - r.left) * k)), b = Math.min(c.width - 1, Math.ceil((x1 - r.left) * k)), py = Math.floor((y - r.top) * k);
+      if (b < a || py < 0 || py >= c.height) return { from: a, ratio: k, px: [] };
+      const d = c.getContext('2d').getImageData(a, py, b - a + 1, 1).data, px = []; for (let i = 0; i < d.length; i += 4) px.push([d[i], d[i + 1], d[i + 2], d[i + 3]]);
+      return { from: a, ratio: k, left: r.left, px };
+    }, [x0, x1, y]);
+  }
+  /** Theme colours as the desk applies them (CSS variables on the document: --candleUp, --chartBg, …). */
+  async theme(...keys) { return this.page.evaluate(keys => Object.fromEntries(keys.map(k => [k, getComputedStyle(document.documentElement).getPropertyValue('--' + k).trim()])), keys); }
+  /**
+   * Record the desk protocol requests the page sends (window.tradedesk.conn.request), read-only: the requests still go out
+   * unchanged. Returns a reader of the requests of operation `op` made since; `stop()` puts the original back.
+   */
+  async spyRequests() {
+    await this.page.evaluate(() => { const c = window.tradedesk.conn; if (c.__accSpy) return; const orig = c.request.bind(c); c.__accSpy = { orig, log: [] }; c.request = (op, args, ...rest) => { try { c.__accSpy.log.push({ op, args: JSON.parse(JSON.stringify(args ?? null)), at: Date.now() }); } catch { /* not cloneable */ } return orig(op, args, ...rest); }; });
+    return { read: (op = null) => this.page.evaluate(op => (window.tradedesk.conn.__accSpy?.log || []).filter(x => !op || x.op === op), op), stop: () => this.page.evaluate(() => { const c = window.tradedesk.conn; if (c.__accSpy) { c.request = c.__accSpy.orig; delete c.__accSpy; } }) };
+  }
 }
 
 /** Parse the chart's "Visible bars as CSV" export (docs/CHART.md#workspace-objects) into rows; prices → ticks. */

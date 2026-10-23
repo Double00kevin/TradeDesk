@@ -6,6 +6,8 @@
 //
 //   node scripts/acceptance/make-fixture.mjs --runtime <absolute dir> [--day 2026-10-12] [--from 13:20] [--minutes 70] [--instruments 12] [--rate 4]
 //                                            [--later 20:20 --later-minutes 110] [--chains]
+//        [--prev-day 2026-10-09 --prev-from 18:00 --prev-minutes 40]   also an earlier session (the chart suite's two-session checks)
+//        [--extra CME:ESH7,EUREX:FDAXZ6]   more instruments after the 12 (another ES contract: roll paste; a EUR market: FX overlay)
 // --later: a second, later recording window of the first instrument(s) (default 2) on the same day — e.g. across the 16:00 CT
 //   close and the 17:00 CT open, so the platform suite's Prep / Review checks have a completed session.
 // --chains: synthetic QQQ chain captures (docs/OPTIONS.md §9 store, packed format v1) with recorded NQ ratios on the day's
@@ -20,25 +22,27 @@ import { args } from './lib/browser.mjs';
 
 export const FIXTURE_KEYS = ['CME:ESZ6', 'CME:NQZ6', 'CBOT:YMZ6', 'CME:RTYZ6', 'NYMEX:CLZ6', 'COMEX:GCZ6', 'CME:6EZ6', 'CBOT:ZNZ6', 'CBOT:ZBZ6', 'CME:MESZ6', 'CME:MNQZ6', 'CME:6JZ6'];
 
-export async function makeFixture({ runtime, day = '2026-10-12', from = '13:20', minutes = 70, instruments = 12, rate = 4, seed = 11, later = null, laterMinutes = 110, laterInstruments = 2, chains = false }) {
-  const main = await recordWindow({ runtime, day, from, minutes, instruments, rate, seed });
+export async function makeFixture({ runtime, day = '2026-10-12', from = '13:20', minutes = 70, instruments = 12, rate = 4, seed = 11, later = null, laterMinutes = 110, laterInstruments = 2, chains = false, prev = null, extra = [] }) {
+  // An earlier session first (its own simulator and recorder run, its own day folder): the previous session of `day`.
+  const before = prev ? await recordWindow({ runtime, day: prev.day, from: prev.from || '18:00', minutes: prev.minutes || 40, instruments, rate, seed: seed + 7, extra }) : null;
+  const main = await recordWindow({ runtime, day, from, minutes, instruments, rate, seed, extra });
   if (later) await recordWindow({ runtime, day, from: later, minutes: laterMinutes, instruments: laterInstruments, rate, seed: seed + 1 });
   const captures = chains ? await chainCaptures(runtime, main.startUs, main.endUs) : [];
   await mkdir(join(runtime, 'desk'), { recursive: true });
   // The desk's own settings for the isolated runtime: no instruments, nothing connects by itself.
   await writeFile(join(runtime, 'desk', 'settings.json'), JSON.stringify({ instruments: [], autoConnect: false, schwab: { enabled: false } }, null, 2));
-  return { ...main, captures };
+  return { ...main, lines: main.lines + (before?.lines || 0), captures, ...(before ? { prev: { startUs: before.startUs, endUs: before.endUs, lines: before.lines } } : {}) };
 }
 
 /** One recording window: a subscription with trade-history back-fill, then `minutes` of live data (a new segment part each run). */
-async function recordWindow({ runtime, day, from, minutes, instruments, rate, seed }) {
+async function recordWindow({ runtime, day, from, minutes, instruments, rate, seed, extra = [] }) {
   const store = join(runtime, 'live-store');
   const startUs = Date.parse(day + 'T' + from + ':00Z') * 1000, endUs = startUs + minutes * 60e6;
   let now = startUs;
   const sim = new Simulator({ seed, rate, historyHours: 1, clock: () => now });
   const rec = new Recorder(store);
   sim.onLine(l => rec.write('sim', l, now));
-  const keys = FIXTURE_KEYS.slice(0, instruments);
+  const keys = [...FIXTURE_KEYS.slice(0, instruments), ...extra.filter(k => !FIXTURE_KEYS.includes(k))];
   keys.forEach((k, i) => {
     const [ex, sym] = k.split(':');
     sim.send({ op: 'sub', id: 10 + i, ex, sym, depth: true, mbo: true });
@@ -71,8 +75,10 @@ async function chainCaptures(runtime, startUs, endUs) {
 
 if (import.meta.url === 'file://' + process.argv[1] || process.argv[1]?.endsWith('make-fixture.mjs')) {
   const a = args();
-  if (!a.runtime) { console.error('usage: make-fixture.mjs --runtime <absolute dir> [--day YYYY-MM-DD] [--from HH:MM (UTC)] [--minutes N] [--instruments N] [--rate N] [--later HH:MM --later-minutes N] [--chains]'); process.exit(2); }
+  if (!a.runtime) { console.error('usage: make-fixture.mjs --runtime <absolute dir> [--day YYYY-MM-DD] [--from HH:MM (UTC)] [--minutes N] [--instruments N] [--rate N] [--later HH:MM --later-minutes N] [--chains] [--prev-day D --prev-from HH:MM --prev-minutes N] [--extra K,K]'); process.exit(2); }
+  const extra = a.extra ? String(a.extra).split(',').filter(Boolean) : [];
+  const prev = a.prevDay ? { day: a.prevDay, from: a.prevFrom, minutes: Number(a.prevMinutes || 40) } : null;
   const r = await makeFixture({ runtime: resolve(a.runtime), day: a.day, from: a.from, minutes: Number(a.minutes || 70), instruments: Number(a.instruments || 12), rate: Number(a.rate || 4),
-    later: a.later || null, laterMinutes: Number(a.laterMinutes || 110), laterInstruments: Number(a.laterInstruments || 2), chains: Boolean(a.chains) });
+    later: a.later || null, laterMinutes: Number(a.laterMinutes || 110), laterInstruments: Number(a.laterInstruments || 2), chains: Boolean(a.chains), prev, extra });
   console.log(JSON.stringify({ ...r, note: 'synthetic simulator recording — offline harness check only, never acceptance' }, null, 2));
 }

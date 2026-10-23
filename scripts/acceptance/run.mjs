@@ -10,6 +10,8 @@
 //        [--at "2026-10-12 11:58:00"] (Chicago time) [--keys CME:ESZ6,CME:NQZ6,…] [--primary CME:ESZ6] [--label desk|container]
 //        [--store <live-store folder>] [--executable <chromium>] [--headless] [--out <folder>] [--suite charts,flow[,…]]
 //   node scripts/acceptance/run.mjs --print-expected charts [--at …] [--primary …]   expected values of that suite's manual steps (no browser)
+// --suite charts also takes [--two-at "<Chicago time>"] (target of its two-session replay; default --at), [--charts fn,…] (only those
+// check functions) and, container only, [--perturb-charts <id,…|all>] (its second batch's expected values changed on purpose: each must FAIL).
 // --label defaults to "desk" on Windows and "container" elsewhere; a container / fixture report is never acceptance.
 import { writeFile, rm } from 'node:fs/promises';
 import { join, dirname, resolve } from 'node:path';
