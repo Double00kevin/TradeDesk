@@ -8,6 +8,7 @@ import { LINK_COLORS, type DeskContext } from '../context';
 import type { Panel } from './panel';
 import { fmtReplayTime, fromInputValue, replayTz, setReplayTz, toInputValue, tzLabel, type ReplayTz } from '../replay-time';
 import { replacementMap } from '../replay-rebind';
+import { showProvenance } from '../platform-views';
 
 type Range = { fromUs: number; toUs: number };
 type Coverage = { present: number[]; missing: Range[]; absent: boolean; firstUs: number | null; lastUs: number | null; before: Range | null; after: Range | null; quiet: Range[]; gaps: number[]; damaged: Damaged[]; recovery?: Recovered[]; uncertain?: { hourUs: number; part: number; fromUs: number; toUs: number; lostFromUs: number | null; resumedUs: number | null; startsBeforeRange: boolean; endsAfterRange: boolean; inside?: boolean }[] };
@@ -77,7 +78,8 @@ export function createReplayPanel(ctx: DeskContext, state: any, doc: Document, t
   const tzSel = h('select', { doc, class: 'replay-tz', title: 'Time zone for replay times' }, h('option', { value: 'local', doc }, 'Times: this computer (' + tzLabel('local') + ')'), h('option', { value: 'utc', doc }, 'Times: UTC'));
   tzSel.value = tz;
   tzSel.addEventListener('change', () => { tz = tzSel.value as ReplayTz; setReplayTz(tz); renderOpen(); renderActive(); renderSaved(); });
-  root.append(h('div', { class: 'panel-toolbar', doc }, h('button', { class: 'btn small outline', doc, onclick: () => void load() }, 'Refresh recordings'), h('span', { class: 'tb-spacer', doc }), tzSel), activeBox, openBox, savedBox);
+  root.append(h('div', { class: 'panel-toolbar', doc }, h('button', { class: 'btn small outline', doc, onclick: () => void load() }, 'Refresh recordings'),
+    h('button', { class: 'btn small outline', doc, title: 'Recording manifests and lineage: files, sizes, SHA-256, writers, gaps (docs/DEFINITIONS.md#recording-provenance)', onclick: () => void showProvenance((op, a, ms) => ctx.conn.request(op, a, ms), doc) }, 'Provenance'), h('span', { class: 'tb-spacer', doc }), tzSel), activeBox, openBox, savedBox);
 
   // ---- open ------------------------------------------------------------------------------------
   const sourceSel = h('select', { doc, class: 'replay-source' }, h('option', { value: 'rithmic', doc }, 'Rithmic recordings'), h('option', { value: 'sim', doc }, 'Simulated recordings'), h('option', { value: 'schwab', doc }, 'Schwab recordings'));

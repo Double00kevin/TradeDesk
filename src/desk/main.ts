@@ -22,6 +22,7 @@ import { openToolManager } from './tools-manage';
 applyTheme(activeTheme());
 window.addEventListener('storage', e => { if (e.key?.startsWith('tradedesk.desk.theme')) applyTheme(activeTheme()); });
 
+import { applyRestore, startMirror, APPLIED_KEY } from './browser-state';
 const conn = new Connection();
 const stores = new Stores(conn);
 stores.statusListeners.add(s => applyHubCalendar(s?.calendar)); // the hub's live market hours (Schwab, today … +1 year) for this page's session rules
@@ -48,8 +49,24 @@ ctx.openPanel = (kind, state) => { workspace.open(kind, state); };
 (ctx as any).diagnostics = () => workspace.diagnostics(); // the Diagnostics panel's read-only report
 let started = false;
 
+// Desk state kept by this browser, mirrored to the hub for backups; a restored copy is applied once (browser-state.ts).
+let mirror: { push: (force?: boolean) => Promise<void> } | null = null, restoring = false;
+// An acceptance-harness page (?acceptance=1, its own browser profile) neither mirrors nor takes a restore: it is not Kevin's window.
+const mirrorOn = !new URLSearchParams(location.search).has('acceptance');
+async function takeRestore(id: string) {
+  if (restoring) return; restoring = true; (globalThis as any).__tradedeskRestoring = true;
+  try { if (await applyRestore(localStorage, (op, args) => conn.request(op, args), id)) { toast('Restored desk state applied; reloading…', 'info'); location.reload(); return; } }
+  catch (e) { toast('The restored browser state could not be applied: ' + (e as Error).message, 'error'); }
+  restoring = false; (globalThis as any).__tradedeskRestoring = false;
+  if (!started && conn.hello) startDesk(conn.hello);
+}
 conn.on(m => {
-  if (m.t === 'hello' && !started) {
+  if (m.t === 'hello' && mirrorOn && m.browserRestore?.id && localStorage.getItem(APPLIED_KEY) !== m.browserRestore.id) { void takeRestore(m.browserRestore.id); return; }
+  if (m.t === 'hello' && !started) startDesk(m);
+});
+window.addEventListener('pagehide', () => { if (!restoring) void mirror?.push(true); });
+function startDesk(m: any) {
+  {
     started = true;
     const rithmic = m.status?.sources?.rithmic;
     const live = rithmic && ['connected', 'connecting', 'reconnecting'].includes(rithmic.state);
@@ -59,8 +76,9 @@ conn.on(m => {
     startStudyModules(); // study modules installed at runtime (docs/TOOLS.md#studies), followed live
     wsName.textContent = workspace.name + ' ▾';
     if (live && !m.settings?.instruments?.length) void conn.request('resolve', { source: 'rithmic', root: 'ES', exchange: 'CME' }).then((r: any) => { if (r.symbol && r.symbol !== 'ESZ6') ctx.setLinked('green', 'rithmic|' + (r.exchange || 'CME') + ':' + r.symbol); }).catch(() => {});
+    if (mirrorOn) mirror = startMirror(localStorage, (op, args) => conn.request(op, args), id => void takeRestore(id));
   }
-});
+}
 // Fired alerts: toast in the desk, a system notification when the desk is in the background, and a chime.
 stores.onAlerts(event => {
   if (!event) return;

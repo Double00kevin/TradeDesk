@@ -16,6 +16,7 @@ import type { DeskContext } from '../context';
 import type { MarketStore, GexResult, OptionChainReply } from '../store';
 import type { Panel } from './panel';
 import { holdWhileShown } from '../hidden-release';
+import { showCalibration } from '../platform-views';
 
 type Row = { strike: number; price: number; call: number; put: number; net: number; total: number; byExpiry: Record<string, number> };
 const opt = (doc: Document, value: string, label: string) => h('option', { value, doc }, label);
@@ -51,9 +52,11 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   const info = h('div', { class: 'gamma-info', doc }), table = h('table', { class: 'grid', doc }), actTable = h('table', { class: 'grid', doc }), canvas = h('canvas', { class: 'gamma-profile', doc }) as HTMLCanvasElement;
   const coverage = h('div', { class: 'dim', doc }), envTable = h('table', { class: 'grid', doc });
   root.append(header, controls, info, h('div', { class: 'gamma-body', doc }, h('div', { class: 'grid-wrap', doc }, table, h('div', { class: 'dim', doc, style: { padding: '6px 4px 2px' } }, 'Activity levels (selected profile)'), actTable,
-    h('div', { class: 'dim', doc, style: { padding: '6px 4px 2px' } }, 'Gamma envelopes and expected move (classic; this selection and carry)'), envTable), canvas),
+    h('div', { class: 'dim', doc, style: { padding: '6px 4px 2px' } }, 'Gamma envelopes and expected move (classic; this selection and carry) ',
+      h('button', { class: 'btn small outline', doc, title: 'Expected-move calibration from TradeDesk\'s own chain captures (docs/DEFINITIONS.md#em-calibration)', onclick: () => void showCalibration((op, a, ms) => ctx.stores.conn.request(op, a, ms), emKey, doc) }, 'Calibration…')), envTable), canvas),
     h('p', { class: 'form-hint', doc }, 'Profiles are ' + PROFILE_SOURCE_NOTE + '. GEX sign models: ' + SIGN_MODELS.classic + '. Levels use TradeDesk\'s port of the TTD-V2 method; zero gamma is spot-repriced with each contract\'s IV held; envelopes and expected moves are TradeDesk\'s classic definitions — classified (observed-positioning) levels need licensed data and are not built. No vendor equivalence is claimed. Rules: docs/OPTIONS.md.'));
   info.after(coverage); coverage.after(viewInfo);
+  let emKey: string | null = null; // capture key of the shown chain (its calibration rows first)
   let store: MarketStore | null = null, release: (() => void) | null = null, seen = '', marketId: string | null = null;
   let reply: OptionChainReply | null = null, chainKey = '', loading = 0;
   let heat: HeatReply | null = null, heatKey = '', heatLoading = 0, hover: { x: number; y: number } | null = null, heatCells: HeatCell[] = [];
@@ -251,6 +254,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   }
   /** E24 / E26 for the panel's selection and carry (docs/OPTIONS.md §11–13): zero gamma, regime, major/minor envelopes, expected moves. */
   function renderEnvelopes(picked: any, chain: any, project: (x: number) => number, inst: any) {
+    emKey = chain.underlying || null;
     const [r, q] = carry.value.split(':').map(Number), model = chain.source === 'schwab' ? 'bs' : 'black76';
     let a: any; try { a = optionAnalytics(picked, { spot: chain.spot, model, r, q, project }); } catch (e) { envTable.replaceChildren(h('tr', { doc }, h('td', { class: 'dim', doc }, (e as Error).message))); return; }
     const px = (x: number) => { const tick = inst ? toTick(inst, project(x)) : null; return inst && tick != null ? formatTick(inst, tick) : project(x).toFixed(2); };

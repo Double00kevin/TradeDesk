@@ -108,6 +108,10 @@ export const CHECKS = {
   'PLL-CAPS': { script: 'platform-live', what: "instrument details from the Scanner for each live source: capability header names the source; every desk feature not enabled gives its reason" },
   'PLL-ADD': { script: 'platform-live', what: "a non-ES/NQ product (default COMEX:HGZ6) chosen in a chart's picker and opened in a DOM: data arrives, DOM draws; removed from the watch list at restore" },
   'PLL-MARKET-STATE': { script: 'platform-live', what: "status-bar chips of live CME equity-index markets = the harness's weekday schedule at this moment" },
+  // run.mjs --suite platform-final (scripts/acceptance/checks/platform-final.mjs; docs/DEFINITIONS.md#platform-final).
+  'PL-PROVENANCE': { script: 'platform-final', what: "the day's provenance manifest the desk builds (hub provenance-build): every recording file's path, bytes and SHA-256, its records, each instrument's GAP count and missing hours = the harness's own reading of the files; Replay panel → Provenance names that version and file count" },
+  'PL-BACKUP': { script: 'platform-final', what: "TradeDesk.cmd backup (scripts/desk/backup.mjs) of the desk runtime into a temporary folder: files = the harness's own listing of the DEFINITIONS P1 desk-state set with equal SHA-256, no credential / log / process / cache file; scratch-restore verification n of n; a restore into a new scratch runtime gives equal hashes; a restore against the running desk is refused" },
+  'PL-EMCAL': { script: 'platform-final', what: "expected-move calibration (hub em-calibration): every observation the capture files allow is kept; z of kept observations = |ΔS| ÷ the harness's own expected move (OPTIONS §3–5, §13); 'insufficient sessions' until 20 daily pairs / 10 sessions + 100 windows, then 1σ / 2σ hits = the kept z" },
   'END-LOSS': { script: 'endurance', what: 'zero recorder write failures (dropped durable trades) and zero heartbeat-lost bridge exits over the run' },
   ...FLOW_CHECKS, // run.mjs --suite flow (scripts/acceptance/checks/flow.mjs)
 };
@@ -225,7 +229,7 @@ export const ROWS = [
   ['E21', 'Option profile', [S, L], [], 'See F14.01.', 'Per F14.01.'],
   ['E22', 'Option levels', [S, L], [], 'See F14.02.', 'Per F14.02.'],
   ['E24', 'Option envelopes', [S, L], [], 'See F14.02.', 'Per F14.02.'],
-  ['E26', 'Expected move', [S, L], [], 'See F14.05.', 'Per F14.05.'],
+  ['E26', 'Expected move', [S, L], ['PL-EMCAL'], 'See F14.05; TradeDesk.cmd em-calibration (insufficient sessions until enough own captures).', 'Per F14.05; calibration per DEFINITIONS P3.'],
   ['E27', 'GEX profile', [S, L], [], 'See F14.03.', 'Per F14.03.'],
   ['E28', 'TD GEX Heatmap', [S, L], [], 'See F14.03.', 'Per definition.'],
   ['E29', 'TD Hedging Profile', [S, L], [], 'See F14.04.', 'Per definition.'],
@@ -242,11 +246,11 @@ export const ROWS = [
   ['Runtime tool installation', 'Runtime tools', [N], ['PL-TOOL'], 'See F19.07.', 'Per F19.07.'],
   ['Read-only diagnostics', 'Diagnostics', [L], ['PL-DIAGNOSTICS'], 'None beyond PL-DIAGNOSTICS.', 'Report matches state.'],
   ['Manual prep and session review', 'Prep / review', ['user files'], [], 'Open the local prep / review output for the last session.', 'No fabricated facts.'],
-  ['Preserved history and provenance', 'Preserved data, provenance', [R], ['PL-COVERAGE'], 'A damaged segment (if any) is named with records read / dropped; PL-COVERAGE compares counts.', 'Drops counted and shown.'],
+  ['Preserved history and provenance', 'Preserved data, provenance', [R], ['PL-COVERAGE', 'PL-PROVENANCE'], 'TradeDesk.cmd provenance view lists each day\'s versions; a damaged segment is named with records read / dropped.', 'Manifest hashes = files; drops counted and shown; versions never overwritten.'],
   ['Full trading-day coverage', 'Overnight and extended hours', [L], ['PL-DAY-COVERAGE'], 'None beyond PL-DAY-COVERAGE for the target\'s session.', 'No gap in coverage.'],
   ['Durable history and shared events', 'Durable history', [R, L], ['BUD-REOPEN-EXACT', 'END-LOSS'], 'Kill-free restart: replay reopens exactly.', 'Zero dropped durable trades.'],
   ['One provider owner and controlled transition', 'Provider ownership', [L], ['END-LOSS'], 'R|Trader Pro stays connected through a desk stop / start.', 'Zero heartbeat-lost exits.'],
-  ['Backup and recovery', 'Backup and recovery', [N], [], 'Not exercised by the harness: bounded preservation evidence only.', 'Recorded scope.'],
+  ['Backup and recovery', 'Backup and recovery', [N], ['PL-BACKUP'], 'Kevin\'s folder: TradeDesk.cmd backup <folder> prints "verified … n of n hashes equal".', 'Restored hashes equal the backup; what a restore replaces is kept.'],
 ];
 
 export function rowsTable() {

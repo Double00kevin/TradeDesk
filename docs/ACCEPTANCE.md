@@ -112,6 +112,9 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | `PLL-CAPS` | platform-live.mjs | instrument details from the Scanner for each live source: capability header names the source; every desk feature not enabled gives its reason |
 | `PLL-ADD` | platform-live.mjs | a non-ES/NQ product (default COMEX:HGZ6) chosen in a chart's picker and opened in a DOM: data arrives, DOM draws; removed from the watch list at restore |
 | `PLL-MARKET-STATE` | platform-live.mjs | status-bar chips of live CME equity-index markets = the harness's weekday schedule at this moment |
+| `PL-PROVENANCE` | platform-final.mjs | the day's provenance manifest the desk builds (hub provenance-build): every recording file's path, bytes and SHA-256, its records, each instrument's GAP count and missing hours = the harness's own reading of the files; Replay panel → Provenance names that version and file count |
+| `PL-BACKUP` | platform-final.mjs | TradeDesk.cmd backup (scripts/desk/backup.mjs) of the desk runtime into a temporary folder: files = the harness's own listing of the DEFINITIONS P1 desk-state set with equal SHA-256, no credential / log / process / cache file; scratch-restore verification n of n; a restore into a new scratch runtime gives equal hashes; a restore against the running desk is refused |
+| `PL-EMCAL` | platform-final.mjs | expected-move calibration (hub em-calibration): every observation the capture files allow is kept; z of kept observations = |ΔS| ÷ the harness's own expected move (OPTIONS §3–5, §13); 'insufficient sessions' until 20 daily pairs / 10 sessions + 100 windows, then 1σ / 2σ hits = the kept z |
 | `END-LOSS` | endurance.mjs | zero recorder write failures (dropped durable trades) and zero heartbeat-lost bridge exits over the run |
 | `FL-TAPE-RAW` | run.mjs --suite flow | Time & Sales set to raw prints and a minimum size in its settings dialog: the rows drawn (time, price, size, side) = the newest recorded prints of at least that size |
 | `FL-TAPE-DETAIL` | run.mjs --suite flow | Time & Sales: a click on the newest row opens its detail line, which names the print's aggressor and passive order ids as recorded |
@@ -238,6 +241,9 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | `PLL-CAPS` | run.mjs --suite platform-live | instrument details from the Scanner for each live source: capability header names the source; every desk feature not enabled gives its reason |
 | `PLL-ADD` | run.mjs --suite platform-live | a non-ES/NQ product (default COMEX:HGZ6) chosen in a chart's picker and opened in a DOM: data arrives, DOM draws; removed from the watch list at restore |
 | `PLL-MARKET-STATE` | run.mjs --suite platform-live | status-bar chips of live CME equity-index markets = the harness's weekday schedule at this moment |
+| `PL-PROVENANCE` | run.mjs --suite platform-final | the day's provenance manifest the desk builds (hub provenance-build): every recording file's path, bytes and SHA-256, its records, each instrument's GAP count and missing hours = the harness's own reading of the files; Replay panel → Provenance names that version and file count |
+| `PL-BACKUP` | run.mjs --suite platform-final | TradeDesk.cmd backup (scripts/desk/backup.mjs) of the desk runtime into a temporary folder: files = the harness's own listing of the DEFINITIONS P1 desk-state set with equal SHA-256, no credential / log / process / cache file; scratch-restore verification n of n; a restore into a new scratch runtime gives equal hashes; a restore against the running desk is refused |
+| `PL-EMCAL` | run.mjs --suite platform-final | expected-move calibration (hub em-calibration): every observation the capture files allow is kept; z of kept observations = |ΔS| ÷ the harness's own expected move (OPTIONS §3–5, §13); 'insufficient sessions' until 20 daily pairs / 10 sessions + 100 windows, then 1σ / 2σ hits = the kept z |
 | `END-LOSS` | endurance.mjs | zero recorder write failures (dropped durable trades) and zero heartbeat-lost bridge exits over the run |
 | `FL-TAPE-RAW` | run.mjs | Time & Sales set to raw prints and a minimum size in its settings dialog: the rows drawn (time, price, size, side) = the newest recorded prints of at least that size |
 | `FL-TAPE-DETAIL` | run.mjs | Time & Sales: a click on the newest row opens its detail line, which names the print's aggressor and passive order ids as recorded |
@@ -379,7 +385,7 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | E21 | Option profile | Schwab, live RTH | — | See F14.01. | Per F14.01. |
 | E22 | Option levels | Schwab, live RTH | — | See F14.02. | Per F14.02. |
 | E24 | Option envelopes | Schwab, live RTH | — | See F14.02. | Per F14.02. |
-| E26 | Expected move | Schwab, live RTH | — | See F14.05. | Per F14.05. |
+| E26 | Expected move | Schwab, live RTH | `PL-EMCAL` | See F14.05; TradeDesk.cmd em-calibration (insufficient sessions until enough own captures). | Per F14.05; calibration per DEFINITIONS P3. |
 | E27 | GEX profile | Schwab, live RTH | — | See F14.03. | Per F14.03. |
 | E28 | TD GEX Heatmap | Schwab, live RTH | — | See F14.03. | Per definition. |
 | E29 | TD Hedging Profile | Schwab, live RTH | — | See F14.04. | Per definition. |
@@ -396,10 +402,10 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | Runtime tool installation | Runtime tools | none | `PL-TOOL` | See F19.07. | Per F19.07. |
 | Read-only diagnostics | Diagnostics | live RTH | `PL-DIAGNOSTICS` | None beyond PL-DIAGNOSTICS. | Report matches state. |
 | Manual prep and session review | Prep / review | user files | — | Open the local prep / review output for the last session. | No fabricated facts. |
-| Preserved history and provenance | Preserved data, provenance | rec 2026-10-12 | `PL-COVERAGE` | A damaged segment (if any) is named with records read / dropped; PL-COVERAGE compares counts. | Drops counted and shown. |
+| Preserved history and provenance | Preserved data, provenance | rec 2026-10-12 | `PL-COVERAGE` `PL-PROVENANCE` | TradeDesk.cmd provenance view lists each day's versions; a damaged segment is named with records read / dropped. | Manifest hashes = files; drops counted and shown; versions never overwritten. |
 | Full trading-day coverage | Overnight and extended hours | live RTH | `PL-DAY-COVERAGE` | None beyond PL-DAY-COVERAGE for the target's session. | No gap in coverage. |
 | Durable history and shared events | Durable history | rec 2026-10-12, live RTH | `BUD-REOPEN-EXACT` `END-LOSS` | Kill-free restart: replay reopens exactly. | Zero dropped durable trades. |
 | One provider owner and controlled transition | Provider ownership | live RTH | `END-LOSS` | R|Trader Pro stays connected through a desk stop / start. | Zero heartbeat-lost exits. |
-| Backup and recovery | Backup and recovery | none | — | Not exercised by the harness: bounded preservation evidence only. | Recorded scope. |
+| Backup and recovery | Backup and recovery | none | `PL-BACKUP` | Kevin's folder: TradeDesk.cmd backup <folder> prints "verified … n of n hashes equal". | Restored hashes equal the backup; what a restore replaces is kept. |
 
 A row passes when every automated check listed PASSes on a `desk` run and its manual step passes on the desk; SKIP (data or panel not present) is not a pass. A budget miss is a defect for the acceptance wave, not a reason to change the budget (DEFINITIONS).
