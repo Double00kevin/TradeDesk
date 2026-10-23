@@ -5,7 +5,8 @@ import { h, icon, toast, dialog, form } from '../ui';
 import { theme } from '../theme';
 import { budgetText } from '../tools-budget';
 import { formatTick, formatVolume, parseFutureSymbol } from '../../core/instrument.mjs';
-import { daysToExpiry } from './scanner-panels';
+import { daysToExpiry, gammaOf } from './scanner-panels';
+import { rowConfluence } from '../scanner-filter';
 import { marketBinding, frameLoop } from './market-panel';
 import type { DeskContext } from '../context';
 import type { MarketStore } from '../store';
@@ -29,7 +30,7 @@ export function createWatchlistPanel(ctx: DeskContext, state: any, doc: Document
   root.append(h('div', { class: 'panel-toolbar', doc }, h('button', { class: 'btn small primary', doc, onclick: async () => { const id = await ctx.pickInstrument(doc); if (id) { await ctx.conn.request('watch', { id }).catch(e => toast(String(e.message), 'error', doc)); ctx.conn.send({ op: 'unwatch', id }); } } }, '+ Add instrument'), h('span', { class: 'tb-spacer', doc }), groupSel), h('div', { class: 'grid-wrap', doc }, table));
   const render = (status: any) => {
     const t = theme(), rows = (status?.markets || []).filter((m: any) => !m.id.startsWith('replay-'));
-    table.replaceChildren(h('tr', { doc }, ...['Symbol', 'Source', 'Last', 'Chg', 'High', 'Low', 'Volume', 'Δ', 'Bid', 'Ask', 'Expires', 'Book', ''].map(x => h('th', { doc }, x))));
+    table.replaceChildren(h('tr', { doc }, ...['Symbol', 'Source', 'Last', 'Chg', 'High', 'Low', 'Volume', 'Δ', 'Bid', 'Ask', 'Conf', 'Expires', 'Book', ''].map(x => h('th', { doc, title: x === 'Conf' ? 'Confluence nearest the last price (DEFINITIONS #watchlist-confluence): distance in ticks × distinct source types; ~ provisional' : undefined }, x))));
     for (const m of rows) {
       const chg = m.last != null && m.open != null ? m.last - m.open : null, source = m.id.split('|')[0];
       const tr = h('tr', { class: 'clickable', doc, onclick: () => ctx.setLinked(groupSel.value, m.id) },
@@ -39,13 +40,15 @@ export function createWatchlistPanel(ctx: DeskContext, state: any, doc: Document
         h('td', { doc, style: { color: chg == null ? '' : chg >= 0 ? t.candleUp : t.candleDown } }, chg == null ? '—' : (chg >= 0 ? '+' : '') + (chg * m.tickSize).toFixed(m.priceDecimals)),
         h('td', { doc }, fmtPrice(m, m.high)), h('td', { doc }, fmtPrice(m, m.low)), h('td', { doc }, formatVolume(m.volume)),
         h('td', { doc, style: { color: m.buy - m.sell >= 0 ? t.candleUp : t.candleDown } }, formatVolume(m.buy - m.sell)),
-        h('td', { doc }, fmtPrice(m, m.bid)), h('td', { doc }, fmtPrice(m, m.ask)), expiryCell(m),
+        h('td', { doc }, fmtPrice(m, m.bid)), h('td', { doc }, fmtPrice(m, m.ask)), confCell(m), expiryCell(m),
         h('td', { class: 'dim', doc }, m.book + (m.mbo === 'ready' ? '+MBO' : '')),
         h('td', { doc }, h('button', { class: 'icon-button', title: 'Remove (stops subscription and recording)', html: '', doc, onclick: (e: MouseEvent) => { e.stopPropagation(); if (confirm('Remove ' + m.symbol + ' from the desk? Recording for it stops.')) void ctx.conn.request('remove', { id: m.id }); } }, icon('close', '', doc))));
       table.append(tr);
     }
-    if (!rows.length) table.append(h('tr', { doc }, h('td', { colSpan: 13, class: 'dim', doc }, 'No instruments yet — add one, or open a chart and pick a symbol.')));
+    if (!rows.length) table.append(h('tr', { doc }, h('td', { colSpan: 14, class: 'dim', doc }, 'No instruments yet — add one, or open a chart and pick a symbol.')));
   };
+  /** Row confluence (DEFINITIONS #watchlist-confluence). */
+  function confCell(m: any) { const c = rowConfluence(m, gammaOf(ctx, m)); return h('td', { class: 'watch-conf' + (c && !c.confirmed ? ' dim' : ''), doc, title: c ? c.members.join(', ') + ' at ' + fmtPrice(m, c.price) + (c.confirmed ? '' : ' (provisional)') : 'No level cluster of ≥ 3 source types within 4 ticks' }, c ? c.text : '—'); }
   /** Days to expiry; within 8 days a roll button resolves the exchange's current front month. */
   function expiryCell(m: any) {
     const days = daysToExpiry(m.expiration), cell = h('td', { doc, style: { color: days != null && days <= 8 ? theme().warn : '' } }, days == null ? '—' : days + 'd');

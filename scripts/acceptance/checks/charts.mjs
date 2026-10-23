@@ -182,6 +182,24 @@ async function series(S) {
   await S.closeAll();
 }
 
+// ---- Volume pane (DEFINITIONS #volume-study): settings no-side left out, average 3 ------------------------------------------------
+/** The newest 12 visible 5-min bars: value = buy + sell (no side left out), average = mean of the last 3 values = independent bars. */
+async function volumePane(S) {
+  const id = await S.chart({ panes: [{ study: 'volume', height: 0.2, settings: { noSide: 'exclude', average: 3, colour: 'side' } }] });
+  await S.fitAll(id);
+  const shown = await waitFor(async () => { const v = await S.ui.data(id, 'volumePane'); return v && Array.isArray(v.values) && v.values.length ? v : null; }, { timeoutMs: 30_000, what: 'volume pane drawn' });
+  const bars = S.bars5().filter(b => b.start >= S.sessionUs), want = bars.map(b => b.buy + b.sell);
+  const avg = want.map((_, i) => i >= 2 ? (want[i] + want[i - 1] + want[i - 2]) / 3 : null), n = 12, mismatches = [];
+  for (let j = 1; j <= n; j++) {
+    const v = shown.values[shown.values.length - j], m = shown.avg[shown.avg.length - j], w = want[want.length - j], wa = avg[avg.length - j];
+    if (v !== w) mismatches.push({ fromEnd: j, field: 'value', shown: v, expected: w });
+    if (wa != null && !near(m, wa, 1e-9)) mismatches.push({ fromEnd: j, field: 'average', shown: m, expected: wa });
+  }
+  const ok = shown.values.length >= n && !mismatches.length && shown.unit === 'contracts' && shown.settings?.noSide === 'exclude' && shown.settings?.average === 3;
+  S.out('CH-VOLUME-PANE', ok ? 'PASS' : 'FAIL', { compared: Math.min(n, shown.values.length), mismatches: mismatches.slice(0, 12), unit: shown.unit, settings: shown.settings, rule: 'value = buy + sell per 5-min bar (no-side volume left out); average = simple mean of the last 3 values' });
+  await S.closeAll();
+}
+
 // ---- F06.06 price line, countdown, previous-close change -------------------------------------------------------------------------
 async function markers(S) {
   // The countdown shows on a forming bar: the documented step uses 5 m at 11:58 (2:00 left); at a target on a 5-minute
@@ -816,7 +834,7 @@ async function restoreCheck(S) {
   S.out('CHARTS-RESTORE', ok ? 'PASS' : 'FAIL', { panelsLeft: left, alertRulesAdded: extraRules, replayClock: { shown: clock, expected: S.atUs }, acceptanceStylesLeft: styles.filter(x => x[1]).map(x => x[0]) }, null);
 }
 
-export const CHECK_ORDER = [a11y, libPin, barTypes, precision, series, markers, hover, drawTypes, boxStyles, copyFiles, rewardRiskCheck, crosshair, htf, instances, inputs, register, vwaps, deepDeltaCheck, contextStudies, ownStudies, fpGroup, fpImbalance, profileKinds, profileLevels, tpoIb, statsCot, resets, drawingAlert];
+export const CHECK_ORDER = [a11y, libPin, barTypes, precision, series, volumePane, markers, hover, drawTypes, boxStyles, copyFiles, rewardRiskCheck, crosshair, htf, instances, inputs, register, vwaps, deepDeltaCheck, contextStudies, ownStudies, fpGroup, fpImbalance, profileKinds, profileLevels, tpoIb, statsCot, resets, drawingAlert];
 
 /** Run the chart suite on run.mjs's open replay. */
 export async function run(ctx) {

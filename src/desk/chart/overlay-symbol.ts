@@ -31,17 +31,30 @@ export function overlayMarketId(chartMarketId: string | null | undefined, key: s
 }
 
 type TapeLike = { length: number; time: ArrayLike<number>; tick: ArrayLike<number>; flags: ArrayLike<number> };
+/** An overlay history bar (DEFINITIONS #overlay-history): its close (ticks) is known at `knownAt` (its end, µs). */
+export type OverlayHistoryBar = { start: number; close: number; knownAt: number };
 /**
- * Per chart bar: the overlay's last traded price (price units) at or before the bar's end — the next bar's start (exclusive),
- * the newest bar's at or before `clockUs`. null before the overlay's first print in its tape.
+ * The overlay's history bars from the provider's rows (bars.ts historyBars output): close known at the bar's end
+ * (start + bar size, or its own end when earlier), sorted by that time.
  */
-export function alignCloses(bars: { start: number }[], tape: TapeLike | null, tickSize: number, clockUs: number): (number | null)[] {
-  const n = bars.length, out: (number | null)[] = new Array(n).fill(null); if (!tape || !tape.length || !n) return out;
-  let j = 0, last: number | null = null;
+export function overlayHistory(bars: { start: number; end?: number; close: number; trades?: number; volume?: number }[], seconds: number): OverlayHistoryBar[] {
+  const period = seconds * 1e6;
+  return bars.filter(b => Number.isFinite(b.close) && (b.volume ?? 1) > 0).map(b => ({ start: b.start, close: b.close, knownAt: (b.end && b.end > b.start ? Math.min(b.end, b.start + period) : b.start + period) - 1 })).sort((a, b) => a.knownAt - b.knownAt);
+}
+/**
+ * Per chart bar: the overlay's newest known price (price units) before the bar's end — the next bar's start (exclusive),
+ * the newest bar's at or before `clockUs`: its last traded price (cancelled prints skipped) or, before its tape, the close of
+ * its newest history bar known by then (`history`, DEFINITIONS #overlay-history). null before the first known price.
+ */
+export function alignCloses(bars: { start: number }[], tape: TapeLike | null, tickSize: number, clockUs: number, history: OverlayHistoryBar[] | null = null): (number | null)[] {
+  const n = bars.length, out: (number | null)[] = new Array(n).fill(null); if ((!tape || !tape.length) && !history?.length || !n) return out;
+  let j = 0, h = 0, lastT = -Infinity, last: number | null = null, histT = -Infinity, hist: number | null = null;
+  const tl = tape?.length ?? 0, hl = history?.length ?? 0;
   for (let i = 0; i < n; i++) {
     const end = i + 1 < n ? bars[i + 1].start : clockUs + 1; // exclusive
-    while (j < tape.length && tape.time[j] < end && tape.time[j] <= clockUs) { if (!(tape.flags[j] & CANCELLED)) last = tape.tick[j] * tickSize; j++; }
-    out[i] = last;
+    while (j < tl && tape!.time[j] < end && tape!.time[j] <= clockUs) { if (!(tape!.flags[j] & CANCELLED)) { last = tape!.tick[j] * tickSize; lastT = tape!.time[j]; } j++; }
+    while (h < hl && history![h].knownAt < end && history![h].knownAt <= clockUs) { hist = history![h].close * tickSize; histT = history![h].knownAt; h++; }
+    out[i] = last != null && lastT >= histT ? last : hist ?? last; // the newer of the two (the tape's print on a tie)
   }
   return out;
 }
@@ -55,11 +68,11 @@ export type OverlayLine =
  * The overlay line on a chart: `values` per bar in the chart's price units (onPrice) or the overlay's own units (own scale,
  * with `own` its high / low over bars [a, b]). Inputs: the chart's bars (close in ticks × baseTick), the overlay's tape.
  */
-export function overlayLine(bars: { start: number; close: number }[], baseTick: number, other: { tape: TapeLike | null; tickSize: number; symbol: string; currency?: string } | null,
+export function overlayLine(bars: { start: number; close: number }[], baseTick: number, other: { tape: TapeLike | null; tickSize: number; symbol: string; currency?: string; history?: OverlayHistoryBar[] | null } | null,
   base: { symbol: string; currency?: string }, set: OverlaySettings, clockUs: number, a = 0, b = bars.length - 1, fmt: (us: number) => string = us => new Date(us / 1000).toISOString()): OverlayLine {
   if (!other) return { ok: false, reason: 'waiting for ' + set.key + ' (not received yet; a replay chart overlays only instruments of the same replay)' };
   if (other.symbol === base.symbol) return { ok: false, reason: set.key + ' is the chart\'s own instrument' };
-  const baseCloses = bars.map(x => x.close * baseTick), oth = alignCloses(bars, other.tape, other.tickSize, clockUs);
+  const baseCloses = bars.map(x => x.close * baseTick), oth = alignCloses(bars, other.tape, other.tickSize, clockUs, other.history ?? null);
   if (!oth.some(v => v != null)) return { ok: false, reason: 'no ' + other.symbol + ' trades at or before the chart\'s bars yet' };
   const insts = [{ symbol: base.symbol, currency: base.currency }, { symbol: other.symbol, currency: other.currency }], times = bars.map(x => x.start);
   const notes: string[] = [];

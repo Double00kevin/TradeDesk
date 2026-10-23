@@ -40,6 +40,7 @@ import { StallWatch } from './stall-watch.mjs';
 import { loadVerifiedReads, saveVerifiedReads } from './verified-reads.mjs';
 import { OrderFeed } from './order-feed.mjs';
 import { AlertOrderFeeds, ServerStudyModules, sourceChecker } from './rule-sources.mjs';
+import { TickHistoryRequests, tickHistoryRequest } from './tick-history.mjs';
 import { calendarIdentity, calendarText, serverCalendar } from './exchange-calendar.mjs';
 
 export const FLUSH_MS = 50, HEAT_MS = 250, STATUS_MS = 1000;
@@ -171,6 +172,7 @@ export class DeskService {
     for (const a of adapters) { this.adapters.register(a); this.sources.set(a.id, a.create(a.options || {})); this.sourceStatus[a.id] = { state: 'stopped', reason: 'not-started', detail: null, ...this.adapters.describe(a.id) }; }
     this.markets = new Map(); this.watchers = new Map(); this.clients = new Set(); this.orderSubs = new Map(); // orderSubs: market id → windows subscribed to its order feed
     this.requests = new Map(); this.nextRequest = 1;
+    this.tickHistory = new TickHistoryRequests(); // F06.04 earlier sessions' prints on demand (tick-history.mjs; never applied or recorded)
     this.subRequests = new Map(); // `${source}:${request id}` → market id of a 'sub' command awaiting its ACK
     this.replays = new Map(); this.nextReplay = 1; this.reopening = new Map();
     this.closingReplays = new Set(); // Close work still running (pending checkpoint write, saved-entry and checkpoint removal)
@@ -332,11 +334,13 @@ export class DeskService {
         }
         return;
       }
+      if (line[3] === false) this.tickHistory.refuse(name, line[1], line[4]);
       const pending = this.requests.get(name + ':' + line[1]);
       if (pending && line[3] === false) { clearTimeout(pending.timer); this.requests.delete(name + ':' + line[1]); pending.reject(Error(line[4] || 'refused')); } // its timeout no longer applies
       return;
     }
     if (type === 'AGG') { this.sourceStatus[name].aggregated = line[1] === 0; return; }
+    if ((type === 'T' || type === 'TC' || type === 'HTE') && this.tickHistory.open.size && this.tickHistory.take(name, line)) return; // a tick-history request's rows (DEFINITIONS #tick-history)
     // Schwab entitlement and data-state facts (LOGIN status, offers, real-time/delayed per symbol, hours, streamer notices).
     if (type === 'SCAP') { this.sourceStatus[name].facts = line[1] && typeof line[1] === 'object' ? line[1] : null; return; }
     // Request/response messages.
@@ -655,6 +659,7 @@ export class DeskService {
           const rows = await this.request(this.sources.has(source) ? source : exchange === 'US' ? 'schwab' : 'rithmic', { op: 'bars', ex: exchange, sym: symbol, type: m.type, period: m.period || 1, start: m.start || 0, end: m.end || 0, startDate: m.startDate, endDate: m.endDate, profile: Boolean(m.profile), range: m.range }, 300000);
           return reply({ ok: true, rows });
         }
+        case 'tick-history': return reply(await tickHistoryRequest(this, m)); // F06.04 (DEFINITIONS #tick-history)
         case 'level': {
           const market = this.markets.get(m.id); if (!market) throw Error('Unknown market');
           return reply({ ok: true, orders: market.mbo.level(m.side, m.tick).slice(0, 500) });

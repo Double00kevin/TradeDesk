@@ -55,7 +55,8 @@ export type ChartConfig = {
   /** Draw price alerts for this market as lines. */
   alertLines: boolean;
   studies: StudyConfig[];
-  panes: { study: PaneStudy; height: number }[];
+  /** settings: the pane's own settings (Volume: core/volumestudy.mjs readVolumeSettings; DEFINITIONS #volume-study). */
+  panes: { study: PaneStudy; height: number; settings?: Record<string, any> }[];
   profiles: { column: ProfileColumn; width: number; settings?: ColumnSettings }[];
   /** TPO column: period length (minutes from the session open), letters or blocks, observed or range-filled prices (../tpo.ts). */
   tpo: TpoSettings;
@@ -85,6 +86,8 @@ export type ChartConfig = {
   volumeWidth: boolean;
   /** Time charts: provider minute history before the tick tape, or the tick tape only (docs/CHART.md#bars). */
   historyPrecision: 'minute' | 'tick';
+  /** Tick precision only: earlier sessions of the provider's trade history before the tape (0–5, default 0; F06.04, DEFINITIONS #tick-history). */
+  tickSessions?: number;
   /** Day / week / month charts: days of daily history to load. */
   periodDays: number;
   /** Bar details (values, source, quality, studies, execution) in a hover box over the plot (docs/CHART.md#inspection). */

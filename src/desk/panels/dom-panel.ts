@@ -24,7 +24,9 @@ import {
   instrumentContext, changeFrom, DomNav, marketOpen, bookHealth, signalRows, signalText, BigTradesSince, FlowBuckets, deltaBars, cvdSeries, bookSpeedSeries, groupingText,
   PROFILE_KINDS, PROFILE_SCOPES, type BookChoice, type ChangeUnit, type ProfileSpec, type TradedRow,
 } from '../dom';
-import { domFlow } from '../../core/ownflow.mjs';
+import { domFlow, auctionMaskedTape } from '../../core/ownflow.mjs';
+import { auctionPrintsCached, AUCTION_RULE_TEXT } from '../../core/auctions.mjs';
+import { readDomVolumeSettings, domVolumeColumn } from '../../core/volumestudy.mjs';
 import { PocDynamic, pocMarks, sessionImbalanceRows, volumeSwingMarks, iceStopBuckets, CvdFlow, cvdFilterText, bookSpeedCoverage, spreadSmoothed, OrderFilterCache } from '../../core/domstudies.mjs';
 import { studyParams } from '../../core/studylib.mjs';
 import { attachShortcuts } from '../shortcuts';
@@ -85,6 +87,13 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     spreadSmooth: ['none', 'ema', 'sma'].includes(state.flow?.spreadSmooth) ? state.flow.spreadSmooth : 'none', spreadN: clamp(state.flow?.spreadN, 1, 100, 4), iceBucket: clamp(state.flow?.iceBucket, 1, 3600, 60), iceCount: clamp(state.flow?.iceCount, 5, 400, 60) };
   // DOM variants (DEFINITIONS #tape-dom-residuals): POC Dynamic scope and value area, Volume Swing bars and reversal.
   let variants = { pocScope: state.variants?.pocScope === 'rth' ? 'rth' : 'session', pocVa: clamp(state.variants?.pocVa, 50, 95, 70), swingSeconds: clamp(state.variants?.swingSeconds, 5, 3600, 60), swingReversal: clamp(state.variants?.swingReversal, 1, 100000, 20) };
+  // Volume column (VP) settings and auction prints (DEFINITIONS #volume-study, #auction-vwap-dom).
+  let volSet = readDomVolumeSettings(state.volume), auctions: 'include' | 'exclude' = state.auctions === 'exclude' ? 'exclude' : 'include';
+  /** The tape the executed columns read: the store's, or (auctions excluded) its auction-masked view; and the accumulators' key. */
+  const scannerOf = (s: MarketStore) => auctions === 'exclude' ? auctionPrintsCached(s.tape, String(s.inst.exchange || 'CME'), (s.inst as any).root || null) : null;
+  const tapeOf = (s: MarketStore): any => { const sc = scannerOf(s); return sc ? auctionMaskedTape(s.tape, sc) : s.tape; };
+  const accKey = (s: MarketStore) => String(s.resets) + (auctions === 'exclude' ? '|xa' : '');
+  const sessX = new TradedSince();
   let showUnits = state.showUnits !== false, showContext = state.showContext !== false, ownLine = state.ownLine === true;
   let store: MarketStore | null = null, seen = '', tradedFrom: number = state.tradedFrom || 0, lastW = 0, lastH = 0;
   const nav = new DomNav();
@@ -97,7 +106,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
    * read again as soon as its MBO size or count changes (no once-a-second wait), and every level every 5 s.
    */
   const orderCache = new OrderFilterCache(5000, 80); let visibleRows: number[] = [], orderTimer: any = null;
-  const save = () => Object.assign(state, { columns, widths, rowH, psSeconds, psMode, source, minOrder, chgUnit, big, signals: sig, strips, flow, variants, showUnits, showContext, ownLine, profiles, tradedFrom });
+  const save = () => Object.assign(state, { columns, widths, rowH, psSeconds, psMode, source, minOrder, chgUnit, big, signals: sig, strips, flow, variants, showUnits, showContext, ownLine, profiles, tradedFrom, volume: volSet, auctions });
   const redraw = () => { seen = ''; };
   /** The data clock (docs/DOM.md): replay → the replay clock; live → the wall clock. */
   const nowUs = () => { const r = binding ? ctx.replayOf(binding.id) : null; return r?.clockUs ?? store?.replayAt?.clockUs ?? Date.now() * 1000; };
@@ -116,7 +125,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     vwapState.builder.update(s.tape);
     const bars = vwapState.builder.bars; if (!bars.length) return null;
     const exchange = String(s.inst.exchange), bands = vwapCfg.bands.filter(b => b > 0);
-    const rth = vwapCfg.mode === 'rth', cfg = { mode: rth ? 'session' : vwapCfg.mode, value: vwapCfg.value, anchorUs: anchorToUs(vwapCfg.anchor, exchange), envelope: vwapCfg.envelope as 'sd' | 'percent', bands, sessionOf: (start: number) => segmentStart(exchange, start / 1000, rth ? 'rth' : 'eth'), exchange };
+    const sc = scannerOf(s), rth = vwapCfg.mode === 'rth', cfg = { mode: rth ? 'session' : vwapCfg.mode, value: vwapCfg.value, anchorUs: anchorToUs(vwapCfg.anchor, exchange), envelope: vwapCfg.envelope as 'sd' | 'percent', bands, sessionOf: (start: number) => segmentStart(exchange, start / 1000, rth ? 'rth' : 'eth'), exchange, skip: sc ? sc.rows : null };
     const r = vwapConfig(bars, s.tape, cfg, vwapState.cache);
     vwapCov = vwapCoverage(bars, s.tape, cfg, r);
     const k = bars.length - 1; if (r.mid[k] == null) return null;
@@ -135,8 +144,9 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
   // Volume Swing (DOM): the DOM's own time bars of the session (BarBuilder, as the chart's time bars) and the chart study's legs.
   let vsState: { resets: number; tape: unknown; seconds: number; builder: BarBuilder } | null = null;
   function swingNow(s: MarketStore) {
-    if (!vsState || vsState.resets !== s.resets || vsState.tape !== s.tape || vsState.seconds !== variants.swingSeconds) vsState = { resets: s.resets, tape: s.tape, seconds: variants.swingSeconds, builder: new BarBuilder({ kind: 'time', seconds: variants.swingSeconds }, s.sessionStart) };
-    vsState.builder.update(s.tape);
+    const tp = tapeOf(s);
+    if (!vsState || vsState.resets !== s.resets || vsState.tape !== tp || vsState.seconds !== variants.swingSeconds) vsState = { resets: s.resets, tape: tp, seconds: variants.swingSeconds, builder: new BarBuilder({ kind: 'time', seconds: variants.swingSeconds }, s.sessionStart) };
+    vsState.builder.update(tp);
     const bars = vsState.builder.bars.filter(b => b.start >= s.sessionStart);
     return volumeSwingMarks(bars, studyParams('tdvolswing', { mode: 'ticks', reversal: variants.swingReversal }));
   }
@@ -215,13 +225,18 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
       { key: 'iceStop', label: 'Cumulative Iceberg / Stop strip (E19)', type: 'toggle' }, { key: 'iceBucket', label: 'Cumulative Iceberg / Stop: seconds per point', type: 'number', min: 1, max: 3600, step: 1 }, { key: 'iceCount', label: 'Cumulative Iceberg / Stop: points', type: 'number', min: 5, max: 400, step: 1 },
       { key: 'pocScope', label: 'POC Dynamic column: profile from', type: 'select', options: [['session', 'Session (ETH)'], ['rth', 'RTH segment']] }, { key: 'pocVa', label: 'POC Dynamic: value area (%)', type: 'number', min: 50, max: 95, step: 1 },
       { key: 'swingSeconds', label: 'Volume Swing column: seconds per bar', type: 'number', min: 5, max: 3600, step: 1 }, { key: 'swingReversal', label: 'Volume Swing: Zig Zag reversal (ticks)', type: 'number', min: 1, max: 100000, step: 1 },
-      { key: 'ownLine', label: 'TradeDesk own-studies line (TD Regime, Liquidity Tracker, Liquidity Scan, instant speed, Sprint)', type: 'toggle' }],
-    { ownLine, bigMin: big.min, bigScope: big.scope, bigMinutes: big.minutes, sigLookback: sig.lookback, sigA: sig.kinds.includes('A'), sigS: sig.kinds.includes('S'), sigW: sig.kinds.includes('W'), sigI: sig.kinds.includes('I'), ...strips, ...flow, ...variants },
+      { key: 'ownLine', label: 'TradeDesk own-studies line (TD Regime, Liquidity Tracker, Liquidity Scan, instant speed, Sprint)', type: 'toggle' },
+      { key: 'volColour', label: 'VP column: colour', type: 'select', options: [['plain', 'Plain (default)'], ['side', 'Split sell / buy / no side']] },
+      { key: 'volNoSide', label: 'VP column: no-side volume', type: 'select', options: [['include', 'Include (default)'], ['exclude', 'Leave out (sell + buy)']] },
+      { key: 'volUnit', label: 'VP column: units', type: 'select', options: [['contracts', 'Contracts / shares (default)'], ['percent', '% of the session (same rule)']] },
+      { key: 'auctions', label: 'Auction prints in the executed columns, profiles, strips and VWAP', type: 'select', options: [['include', 'Include (default)'], ['exclude', 'Exclude (' + AUCTION_RULE_TEXT + ')']] }],
+    { ownLine, volColour: volSet.colour, volNoSide: volSet.noSide, volUnit: volSet.unit, auctions, bigMin: big.min, bigScope: big.scope, bigMinutes: big.minutes, sigLookback: sig.lookback, sigA: sig.kinds.includes('A'), sigS: sig.kinds.includes('S'), sigW: sig.kinds.includes('W'), sigI: sig.kinds.includes('I'), ...strips, ...flow, ...variants },
     'The CVD resets with its own Reset (menu on the strip). Signals and the cumulative iceberg / stop strip come from the hub\'s detectors (our unvalidated rules, inferred). POC Dynamic, Session Imbalance and Volume Swing columns are shown from Columns and layout.');
     if (!v) return;
     big = { min: clamp(v.bigMin, 1, 1e6, 20), scope: v.bigScope === 'minutes' ? 'minutes' : 'reset', minutes: clamp(v.bigMinutes, 1, 1440, 15) };
     sig = { lookback: clamp(v.sigLookback, 1, 86400, 300), kinds: (['A', 'S', 'W', 'I'] as const).filter(k => v['sig' + k]).join('') };
     strips = { deltaBar: !!v.deltaBar, cvd: !!v.cvd, bookSpeed: !!v.bookSpeed, spread: !!v.spread, iceStop: !!v.iceStop }; ownLine = Boolean(v.ownLine);
+    volSet = readDomVolumeSettings({ colour: v.volColour, noSide: v.volNoSide, unit: v.volUnit }); auctions = v.auctions === 'exclude' ? 'exclude' : 'include'; vwapState = null; vsState = null;
     flow = { ...flow, cvdBucket: clamp(v.cvdBucket, 1, 3600, 30), cvdCount: clamp(v.cvdCount, 5, 400, 60), dbSeconds: clamp(v.dbSeconds, 1, 3600, 60), dbCount: clamp(v.dbCount, 5, 200, 30), speedWindow: clamp(v.speedWindow, 5, 3600, 120), speedSmooth: clamp(v.speedSmooth, 1, 100, 4), spreadWindow: clamp(v.spreadWindow, 5, 3600, 120),
       cvdUnit: v.cvdUnit === 'order' ? 'order' : 'print', cvdMin: clamp(v.cvdMin, 0, 1e7, 0), cvdMax: clamp(v.cvdMax, 0, 1e7, 0), spreadSmooth: ['none', 'ema', 'sma'].includes(v.spreadSmooth) ? v.spreadSmooth : 'none', spreadN: clamp(v.spreadN, 1, 100, 4),
       iceBucket: clamp(v.iceBucket, 1, 3600, 60), iceCount: clamp(v.iceCount, 5, 400, 60) };
@@ -369,15 +384,15 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
       return { ...levelAt(side, k, s, src, cov), text: '' };
     };
     // Traded since the traded reset, user profiles, big trades, signals, context.
-    const reset = Math.max(tradedFrom, s.sessionStart), tr = traded.update(s.tape, reset, String(s.resets));
+    const tp = tapeOf(s), ak = accKey(s), reset = Math.max(tradedFrom, s.sessionStart), tr = traded.update(tp, reset, ak);
     const profRows = new Map<string, Map<number, TradedRow>>();
-    for (const p of profiles) if (columns.includes(('prof:' + p.id) as Column)) { let a = profAcc.get(p.id); if (!a) profAcc.set(p.id, a = new TradedSince()); profRows.set(p.id, a.update(s.tape, profileFromUs(p, s.sessionStart, inst.exchange, now), String(s.resets))); }
-    const bigRows = columns.includes('bigTrades') ? bigAcc.update(s.tape, big.scope === 'minutes' ? Math.max(s.sessionStart, Math.floor(now / 1e6) * 1e6 - big.minutes * 60e6) : reset, big.min, String(s.resets)) : null;
+    for (const p of profiles) if (columns.includes(('prof:' + p.id) as Column)) { let a = profAcc.get(p.id); if (!a) profAcc.set(p.id, a = new TradedSince()); profRows.set(p.id, a.update(tp, profileFromUs(p, s.sessionStart, inst.exchange, now), ak)); }
+    const bigRows = columns.includes('bigTrades') ? bigAcc.update(tp, big.scope === 'minutes' ? Math.max(s.sessionStart, Math.floor(now / 1e6) * 1e6 - big.minutes * 60e6) : reset, big.min, ak) : null;
     const sigRows = columns.includes('signals') ? signalRows(s.signals.values(), now, sig.lookback * 1e6, sig.kinds) : null;
     // DOM variants (DEFINITIONS #tape-dom-residuals): POC Dynamic, Session Imbalance, Volume Swing.
     const pocFrom = variants.pocScope === 'rth' ? Math.max(s.sessionStart, segmentStart(inst.exchange, Math.max(now, s.sessionStart) / 1000, 'rth') * 1000) : s.sessionStart;
-    const dpoc = columns.includes('dpoc') ? pocAcc.update(s.tape, pocFrom, now, String(s.resets), variants.pocVa / 100) : null, dpocMarks = dpoc ? pocMarks(dpoc) : null;
-    const simb = columns.includes('sessImb') ? sessionImbalanceRows(sessAcc.update(s.tape, s.sessionStart, String(s.resets)), studyParams('tdsessimb')) : null;
+    const dpoc = columns.includes('dpoc') ? pocAcc.update(tp, pocFrom, now, ak, variants.pocVa / 100) : null, dpocMarks = dpoc ? pocMarks(dpoc) : null;
+    const simb = columns.includes('sessImb') ? sessionImbalanceRows(sessAcc.update(tp, s.sessionStart, ak), studyParams('tdsessimb')) : null;
     const vsw = columns.includes('vswing') ? swingNow(s) : null;
     const cx = instrumentContext({ exchange: inst.exchange, tape: s.tape, sessionStartUs: s.sessionStart, stats: s.stats, session: s.session });
     const vw = columns.includes('vwap') ? vwapNow(s) : null, vwMarks = vw ? ladderMarks(vw, vwapCfg.envelope as 'sd' | 'percent') : null;
@@ -388,11 +403,14 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     canvas.dataset.vwapCoverage = vw && vwapCov ? JSON.stringify(vwapCov) : ''; // inspection hook: coverage (footer ⚠ when incomplete)
     // Pull/stack: change of resting size since the sample psSeconds of data clock ago (ex fills: + volume executed against that side in the window).
     const old = history.find(x => x.t >= now - psSeconds * 1e6) || history[0], psTraded = psMode === 'exFills' && old ? tradedRows(s.tape, old.t).rows : null;
+    // VP and Δ: the store's session profile, or (auctions excluded) the session's rows from the masked tape; VP settings.
+    const sessRows: Map<number, number[]> = auctions === 'exclude' ? sessX.update(tp, s.sessionStart, ak) as any : s.profile as any, vp = domVolumeColumn(sessRows, volSet);
+    canvas.dataset.domVolume = JSON.stringify({ settings: volSet, auctions, total: vp.total }); // inspection hook
     let maxBook = 1, maxTraded = 1, maxVol = 1, maxDelta = 1; const maxProf = new Map<string, number>();
     for (const k of visible) {
       maxBook = Math.max(maxBook, level(0, k).size || 0, level(1, k).size || 0);
       const r = tr.get(k); if (r) maxTraded = Math.max(maxTraded, r[0], r[1], r[2]);
-      const p = s.profile.get(k); if (p) { maxVol = Math.max(maxVol, p[0] + p[1] + p[2]); maxDelta = Math.max(maxDelta, Math.abs(p[1] - p[0])); }
+      const p = sessRows.get(k); if (p) { maxVol = Math.max(maxVol, vp.value(p)); maxDelta = Math.max(maxDelta, Math.abs(p[1] - p[0])); }
       for (const [id, m] of profRows) { const pv = profileValue(profiles.find(q => q.id === id)!.kind, m.get(k)); if (pv) maxProf.set(id, Math.max(maxProf.get(id) || 1, Math.abs(pv.value), pv.bid || 0, pv.ask || 0)); }
     }
     const sx = scaleX(); g.textBaseline = 'middle';
@@ -409,7 +427,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
       g.font = Math.min(12, rowH - 4) + 'px "Segoe UI", system-ui, sans-serif';
       const prof = col.startsWith('prof:') ? profiles.find(p => 'prof:' + p.id === col) : null;
       visible.forEach((k, i) => {
-        const y = top0 + i * rowH, cy = y + rowH / 2, r = tr.get(k), p = s.profile.get(k);
+        const y = top0 + i * rowH, cy = y + rowH / 2, r = tr.get(k), p = sessRows.get(k);
         let bg = '', text = '', fg = t.text, bar = 0, barColor = '', align: 'left' | 'right' | 'center' = 'left';
         if (prof) {
           const pv = profileValue(prof.kind, profRows.get(prof.id)?.get(k)), mx = maxProf.get(prof.id) || 1;
@@ -430,7 +448,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
           case 'buyTraded': if (r?.[1]) { text = formatVolume(r[1]); bar = r[1] / maxTraded; barColor = rgba(t.askStrong, 0.4); } break;
           case 'noSideTraded': if (r?.[2]) { text = formatVolume(r[2]); bar = r[2] / maxTraded; barColor = rgba(t.unknown, 0.35); fg = t.unknown; } break;
           case 'lastSize': if (r?.[3]) { text = formatVolume(r[3]); fg = k === traded.lastTick ? t.domLast : t.textDim; } break;
-          case 'volume': if (p) { const v = p[0] + p[1] + p[2]; text = formatVolume(Math.round(v)); bar = v / maxVol; barColor = rgba(t.profileVolume, 0.8); } break;
+          case 'volume': if (p) { const v = vp.value(p); text = vp.text(p, formatVolume); if (v) { if (volSet.colour === 'side') { let sx0 = x + 1; for (const sg of vp.segments(p, maxVol)) { const sw = (cw - 2) * sg.w; g.fillStyle = rgba(sg.kind === 'sell' ? t.bidStrong : sg.kind === 'buy' ? t.askStrong : t.unknown, 0.45); g.fillRect(sx0, y + 1, sw, rowH - 2); sx0 += sw; } } else { bar = v / maxVol; barColor = rgba(t.profileVolume, 0.8); } } } break;
           case 'delta': if (p) { const d = Math.round(p[1] - p[0]); text = (d > 0 ? '+' : '') + formatVolume(d) + (p[2] ? ' (?' + formatVolume(p[2]) + ')' : ''); fg = d > 0 ? t.imbalanceAsk : d < 0 ? t.imbalanceBid : t.unknown; bar = Math.abs(d) / maxDelta; barColor = rgba(d >= 0 ? t.askRange3 : t.bidRange3, 0.6); } break;
           case 'pullstack': if (old) {
             const b = level(0, k), a = level(1, k), nowQ = (b.size || 0) - (a.size || 0), then = old.levels.get(k) || 0;
@@ -497,6 +515,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     const line1 = health.text + ' · spread ' + spread.text + (spread.mismatch ? ' · BBO ≠ book' : '') + ' · traded since ' + (tradedFrom > s.sessionStart ? new Date(tradedFrom / 1000).toISOString().slice(11, 19) + 'Z' : 'session') + filterText
       + (vw ? ' · VWAP ' + (vw.mid * inst.tickSize).toFixed((inst.priceDecimals ?? 2) + 2) + ' (' + vwapLabel() + ')' : columns.includes('vwap') ? ' · VWAP — (' + vwapLabel() + ': not available yet)' : '')
       + (dpoc ? ' · POC ' + (dpoc.poc == null ? '—' : fmt(dpoc.poc)) + (dpoc.path.length > 1 ? ' (moved ' + dpoc.path.length + '×)' : '') + (variants.pocScope === 'rth' ? ' RTH' : '') : '')
+      + (auctions === 'exclude' ? ' · auction prints out' + (() => { const sc = scannerOf(s); if (!sc) return ''; if (!sc.available) return ' (none identified: no exchange calendar)'; const c = sc.count(); return ' (' + c.prints + ', ' + formatVolume(c.volume) + ' ct)'; })() : '')
       + (simb ? ' · session imb ratio ' + (simb.ratio == null ? '—' : simb.ratio.toFixed(3)) + (simb.unknown ? ' (?' + formatVolume(simb.unknown) + ' no side)' : '') : '');
     g.fillStyle = health.state === 'stale' ? t.warn : health.state === 'rebuilding' ? t.danger : t.textDim; g.fillText(line1, 4, hgt - 15);
     const bigText = bigRows ? groupingText(bigAcc.grouping) : '';
@@ -521,7 +540,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     };
     if (kind === 'deepDelta') { drawDeepDelta(g, s, y0, sh, w); return { on: true }; }
     if (kind === 'deltaBar') {
-      const B = flow.dbSeconds * 1e6, bars = deltaBars(dbAcc.update(s.tape, s.sessionStart, B, String(s.resets)), s.sessionStart, now, B, flow.dbCount);
+      const B = flow.dbSeconds * 1e6, bars = deltaBars(dbAcc.update(tapeOf(s), s.sessionStart, B, accKey(s)), s.sessionStart, now, B, flow.dbCount);
       const vals = bars.map(b => b.delta ?? 0), hi = Math.max(1, ...vals.map(Math.abs)), mid = y0 + 14 + (sh - 18) / 2, bw = w / bars.length;
       bars.forEach((b, i) => { if (b.delta == null) return; const hh = Math.abs(b.delta) / hi * (sh - 18) / 2; g.fillStyle = b.delta >= 0 ? t.imbalanceAsk : t.imbalanceBid; g.fillRect(i * bw + bw * 0.15, b.delta >= 0 ? mid - hh : mid, bw * 0.7, Math.max(1, hh)); });
       const lastBar = bars[bars.length - 1]; label('Delta Bar ' + flow.dbSeconds + 's · ' + (lastBar.delta == null ? '—' : (lastBar.delta > 0 ? '+' : '') + lastBar.delta) + (lastBar.unknown ? ' (?' + lastBar.unknown + ')' : ''));
@@ -530,7 +549,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     if (kind === 'cvd') {
       // Size filter (DEFINITIONS #td-dom-cvd-filter): prints or aggressive orders whose size is in [min, max] (0 = no bound).
       const from = Math.max(s.sessionStart, flow.cvdFrom || 0), B = flow.cvdBucket * 1e6, f = { unit: flow.cvdUnit, min: flow.cvdMin, max: flow.cvdMax };
-      const c = cvdSeries(cvdAcc.update(s.tape, from, B, f, String(s.resets)), from, now, B, flow.cvdCount);
+      const c = cvdSeries(cvdAcc.update(tapeOf(s), from, B, f, accKey(s)), from, now, B, flow.cvdCount);
       const known = c.points.filter((v): v is number => v != null); line(c.points, t.studyA, Math.min(0, ...known), Math.max(0, ...known));
       label('CVD ' + (flow.cvdFrom > s.sessionStart ? 'since reset' : 'session') + ' · ' + cvdFilterText(f) + ' · ' + (c.value > 0 ? '+' : '') + formatVolume(c.value) + (c.unknown ? ' (?' + formatVolume(c.unknown) + ')' : ''));
       return { value: c.value, unknown: c.unknown, from, points: c.points, filter: cvdFilterText(f) };
