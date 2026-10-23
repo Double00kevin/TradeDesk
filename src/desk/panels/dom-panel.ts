@@ -20,7 +20,7 @@ import { DEEPDELTA_UNIT_OPTIONS } from '../chart/study-defs';
 export const ddUnit = (x: unknown) => (DEEPDELTA_UNITS as readonly string[]).includes(String(x)) ? String(x) : 'volume';
 import { bookStateText } from '../../core/source-status.mjs';
 import {
-  domFeaturesInUse, domFeatureStates, DOM_VERSION, TradedSince, tradedRows, spreadInfo, bookSource, levelAt, mbpRange, coverage, filterOrders, cleanProfiles, profileFromUs, profileValue, profileLabel,
+  domFeaturesInUse, domFeatureStates, DOM_VERSION, TradedSince, tradedRows, spreadInfo, bookSource, levelAt, mbpRange, coverage, filterOrders, cleanProfiles, profileFromUs, domClockUs, profileValue, profileLabel,
   instrumentContext, changeFrom, DomNav, marketOpen, bookHealth, signalRows, signalText, BigTradesSince, FlowBuckets, deltaBars, cvdSeries, bookSpeedSeries, groupingText,
   PROFILE_KINDS, PROFILE_SCOPES, type BookChoice, type ChangeUnit, type ProfileSpec, type TradedRow,
 } from '../dom';
@@ -114,8 +114,8 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
   const orderCache = new OrderFilterCache(5000, 80); let visibleRows: number[] = [], orderTimer: any = null;
   const save = () => Object.assign(state, { columns, widths, rowH, psSeconds, psMode, source, minOrder, chgUnit, big, signals: sig, strips, flow, variants, levels, showUnits, showContext, ownLine, profiles, tradedFrom, volume: volSet, auctions });
   const redraw = () => { seen = ''; };
-  /** The data clock (docs/DOM.md): replay → the replay clock; live → the wall clock. */
-  const nowUs = () => { const r = binding ? ctx.replayOf(binding.id) : null; return r?.clockUs ?? store?.replayAt?.clockUs ?? Date.now() * 1000; };
+  /** The data clock (docs/DOM.md): replay → the later of the store's replay position and the hub's replay clock (domClockUs), live → the wall clock. */
+  const nowUs = () => { const id = binding ? binding.id : null; return domClockUs(id, store?.replayAt?.clockUs, ctx.replayOf(id)?.clockUs, Date.now()); };
 
   header.append(h('span', { class: 'tb-spacer', doc }),
     h('button', { class: 'btn small outline', title: 'Reset traded columns (Sold, Bought, No side, Last, Big Trades since reset) at the data clock', doc, onclick: () => { tradedFrom = nowUs(); save(); redraw(); } }, 'Reset'),

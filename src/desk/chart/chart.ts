@@ -820,7 +820,7 @@ export class Chart {
     this.lastSeg[mode] = { prefix, minute, value: v! };
     return v!;
   }
-  /** Trading-session start (ms) of a bar start (µs): breaks, prior-day levels. */
+  /** Trading-session start (ms) of a bar start (µs), not the reset split: prior-day levels, IB, higher-timeframe buckets. */
   private sessionOf = (start: number) => this.memoSegment(start, 'eth');
   /** Reset segment for VWAP / CVD / profiles / stats session rows / trackers (docs/STUDIES.md#session-reset): ETH, the RTH split or a custom window. */
   private segmentOf = (start: number) => this.memoSegment(start, this.config.sessionMode);
@@ -832,8 +832,10 @@ export class Chart {
     // A view whose left edge is past the last bar (zoomed or panned beyond the data) draws no bars: a > b, and bars[a - 1]
     // may not exist (it threw on every frame and blanked the chart; found in the FIX11 normal-UI run).
     if (a > b) { ctx.setLineDash([]); return; }
-    let prev = a > 0 ? this.sessionOf(this.bars[a - 1].start) : NaN;
-    for (let i = a; i <= b; i++) { const s = this.sessionOf(this.bars[i].start); if (s !== prev && !Number.isNaN(prev)) { const x = Math.round(this.x(i) - this.view.spacing / 2) + 0.5; ctx.moveTo(x, 0); ctx.lineTo(x, this.layout.plot.h); } prev = s; }
+    // Breaks mark the reset segments (docs/CHART.md "dashed session breaks at each reset segment"): segmentOf, the same split
+    // VWAP / CVD / profiles reset on (RTH split or custom window included), not the trading session.
+    let prev = a > 0 ? this.segmentOf(this.bars[a - 1].start) : NaN;
+    for (let i = a; i <= b; i++) { const s = this.segmentOf(this.bars[i].start); if (s !== prev && !Number.isNaN(prev)) { const x = Math.round(this.x(i) - this.view.spacing / 2) + 0.5; ctx.moveTo(x, 0); ctx.lineTo(x, this.layout.plot.h); } prev = s; }
     ctx.stroke(); ctx.setLineDash([]);
   }
   /** Candles (bodyOnly: no wicks), coloured by direction or delta and optionally as wide as their volume (docs/CHART.md#series). */

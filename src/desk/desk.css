@@ -294,6 +294,7 @@ td.row-actions .icon-button { padding: 0 3px; }
 .sessions-table { border-collapse: collapse; width: 100%; margin: 4px 0; }
 .sessions-table th, .sessions-table td { text-align: left; padding: 2px 6px; border-bottom: 1px solid color-mix(in srgb, var(--panelBorder) 45%, transparent); }
 .statusbar .market-state { display: inline-flex; align-items: center; gap: 4px; }
+.statusbar .market-state.replay { color: var(--warn); background: #4a3a10; border-radius: 3px; padding: 0 4px; font-weight: 600; } /* replay chip: never mistaken for live (O1) */
 
 /* Compact sizing (F19.08 code; docs/WORKSPACE.md#compact): Window → Compact sizing. Panel content keeps its own sizes. */
 :root.compact { font-size: 11px; }

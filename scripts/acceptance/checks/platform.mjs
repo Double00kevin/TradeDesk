@@ -618,11 +618,11 @@ PLATFORM_STEPS.push(async S => {
   await check(S, 'PL-MARKET-STATE', S.primary, async () => {
     const want = cmeEquityState(S.atUs) + (perturbed(S, 'PL-MARKET-STATE') ? 'x' : '');
     const st = Object.fromEntries((await statRows(page, id, '.sessions-state .stat-row')).slice(0, 1).map(([a, b]) => ['state', b]));
-    const chip = (await page.locator('footer.statusbar .market-state').allInnerTexts()).find(t => t.startsWith(sym + ' ')) ?? null;
+    const chip = (await page.locator('footer.statusbar .market-state').allInnerTexts()).find(t => t.startsWith('REPLAY ' + sym + ' ')) ?? null; // a replay chip is marked REPLAY (O1)
     await showPanel(page, S.statsPanels[0]);
     const stats = Object.fromEntries(await statRows(page, S.statsPanels[0]));
     const shown = { sessionsPanel: st.state, statusBar: chip, sessionStats: stats['Market state'] ?? null };
-    const ok = shown.sessionsPanel === want && shown.sessionStats === want && (chip == null || chip === sym + ' ' + want);
+    const ok = shown.sessionsPanel === want && shown.sessionStats === want && (chip == null || chip === 'REPLAY ' + sym + ' ' + want);
     return pass(ok, { at: zoneText(S.atUs) + ' CT (replay clock)', shown, expected: want, note: chip == null ? 'status bar shows at most 6 chips; ' + sym + ' not among them' : undefined });
   });
   await check(S, 'PL-ROLLS', S.primary, async () => {
