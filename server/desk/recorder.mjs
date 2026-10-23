@@ -76,8 +76,9 @@ async function* segmentRead(file, batch, tap, report, intact, skip = 0) {
 }
 
 export class Recorder {
-  constructor(root, { retentionDays = 30, maxBytes = 50 * 1024 ** 3, enabled = true } = {}) {
+  constructor(root, { retentionDays = 30, maxBytes = 50 * 1024 ** 3, enabled = true, onSegment = null } = {}) {
     this.root = root; this.retentionDays = retentionDays; this.maxBytes = maxBytes; this.enabled = enabled;
+    this.onSegment = onSegment; // called once per segment file created (provenance.mjs writer log; docs/DEFINITIONS.md#recording-provenance)
     this.streams = new Map(); // `${source}|${key}` -> {hour, gzip, file}
     this.lines = 0; this.failures = 0; this.errors = []; this.bytesIn = 0; this.lastPrune = 0; this.closing = new Set();
     this.recovered = []; // segments found cut off or damaged by recoverTails (newest last, at most 200)
@@ -118,6 +119,7 @@ export class Recorder {
             catch (e) { if (e.code !== 'EEXIST' || tries >= 100) throw e; part++; } // created meanwhile by another writer: the next part
           }
           s.fresh = true; s.part = part;
+          try { this.onSegment?.({ file: hour.slice(0, 10) + '/' + source + '/' + safe(key) + '/' + segmentName(hh, part), day: hour.slice(0, 10), source, key, hour: hh, part, createdAt: Date.now() }); } catch { /* provenance is never the recorder's failure */ }
           s.out = fh.createWriteStream();
           s.out.on('error', e => this.fail('write', s.file, e));
           gzip.pipe(s.out);

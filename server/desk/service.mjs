@@ -40,6 +40,10 @@ import { StallWatch } from './stall-watch.mjs';
 import { loadVerifiedReads, saveVerifiedReads } from './verified-reads.mjs';
 import { OrderFeed } from './order-feed.mjs';
 import { calendarIdentity, calendarText, serverCalendar } from './exchange-calendar.mjs';
+// Platform batch (docs/DEFINITIONS.md#platform-final): browser-state mirror (backup), recording provenance, EM calibration.
+import { BrowserState } from './browser-state.mjs';
+import { writerLog, buildDayManifest, provenanceDays } from './provenance.mjs';
+import { emCalibration } from './em-calibration.mjs';
 
 export const FLUSH_MS = 50, HEAT_MS = 250, STATUS_MS = 1000;
 /** A replay paused (or ended) with no window viewing it for this long gives back its memory (releaseIdleReplays). */
@@ -183,6 +187,7 @@ export class DeskService {
     const schwab = this.sources.get('schwab'); if (schwab?.hours) schwab.onHours = () => serverCalendar().calendar?.liveChanged();
     this.gex = new GexService(this);
     this.patterns = new PatternStore(runtime);
+    this.browserState = new BrowserState(runtime); this.provenanceRun = Promise.resolve(); // P1 browser mirror; P2 builds one at a time
     this.alerts = new AlertEngine(runtime, {
       patterns: this.patterns,
       // Option series for study alerts on option panes (pattern step 7b's hook).
@@ -204,8 +209,10 @@ export class DeskService {
     await this.patterns.load();
     if (this.patterns.error) console.error('[desk] ' + this.patterns.error);
     await this.alerts.load();
+    await this.browserState.load().catch(() => null);
     const r = this.settings.recorder;
-    this.recorder = new Recorder(join(this.runtime, 'live-store'), { enabled: r.enabled, retentionDays: r.retentionDays, maxBytes: r.maxGB * 1024 ** 3 });
+    this.writerLog = writerLog(this.runtime); // P2: which desk run wrote each recording segment
+    this.recorder = new Recorder(join(this.runtime, 'live-store'), { enabled: r.enabled, retentionDays: r.retentionDays, maxBytes: r.maxGB * 1024 ** 3, onSegment: this.writerLog });
     // The recording prefixes earlier runs verified (perf/reopen-desk): the first reopen after a start need not hash its day again.
     this.verifiedReadsOn = true; this.verifiedReadsLoaded = this.loadVerifiedReads();
     this.stallWatch.start();
@@ -588,7 +595,7 @@ export class DeskService {
     this.clients.add(client);
     ws.onmessage = text => { void this.clientMessage(client, text); };
     ws.onclose = () => { this.clients.delete(client); for (const id of client.watching) this.watchers.get(id)?.delete(client); for (const id of client.orders || []) this.orderUnwatch(client, id); this.gex.dropClient(client); };
-    client.send({ t: 'hello', version: 2, platform: process.platform, status: this.status(), settings: this.publicSettings(), alerts: { rules: this.alerts.rules, log: this.alerts.log.slice(-50) } });
+    client.send({ t: 'hello', version: 2, platform: process.platform, status: this.status(), settings: this.publicSettings(), alerts: { rules: this.alerts.rules, log: this.alerts.log.slice(-50) }, browserRestore: this.browserState.pending });
     return client;
   }
   publicSettings() { return { instruments: this.settings.instruments, recorder: this.settings.recorder, autoConnect: this.settings.autoConnect, includeConditionTrades: this.settings.includeConditionTrades, schwab: this.settings.schwab, signals: this.settings.signals || {} }; }
@@ -742,6 +749,17 @@ export class DeskService {
         }
         case 'alert-delete': await this.alerts.remove(String(m.id)); return reply({ ok: true });
         case 'replay-catalog': return reply({ ok: true, catalog: await this.recorder.catalog() });
+        // Platform batch (docs/DEFINITIONS.md#platform-final).
+        case 'browser-state-save': { const r = await this.browserState.save(m.keys, { applied: typeof m.applied === 'string' ? m.applied : null }); return reply({ ok: true, saved: r.ok, ...(r.restorePending ? { restorePending: r.restorePending } : {}) }); }
+        case 'browser-state-load': return reply({ ok: true, state: await this.browserState.get(), restore: this.browserState.pending });
+        case 'browser-state-keep': await this.browserState.keepBeforeRestore(m.id, m.keys); return reply({ ok: true });
+        case 'provenance': return reply({ ok: true, days: await provenanceDays(this.runtime) });
+        case 'provenance-build': {
+          const day = String(m.day || ''); if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw Error('day must be YYYY-MM-DD');
+          const run = this.provenanceRun.catch(() => {}).then(() => buildDayManifest(this.runtime, day, { turn: idleTurn })); this.provenanceRun = run;
+          const r = await run; return reply({ ok: true, day, version: r.version, written: r.written, change: r.change, totals: r.manifest.totals });
+        }
+        case 'em-calibration': return reply({ ok: true, report: await emCalibration(this.runtime, { turn: idleTurn }) });
         case 'replay-open': this.admitReplay(); return reply({ ok: true, ...(await this.stallWatch.track('replay open', () => this.openReplay(m))) });
         case 'replay-saved': return reply({ ok: true, saved: await this.savedReplays() });
         case 'replay-info': { const r = this.replays.get(String(m.group)); if (!r) throw Error('Unknown replay'); return reply({ ok: true, group: r.group, ids: r.ids, coverage: r.session.coverage }); }

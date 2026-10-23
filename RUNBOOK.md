@@ -13,6 +13,11 @@ Windows PowerShell 5.1 or a double-click; no administrator rights.
 | Log in to Schwab (stocks/ETFs, options gamma; Schwab asks every 7 days) | `TradeDesk.cmd schwab-login` |
 | Desktop shortcut | `TradeDesk.cmd shortcut` |
 | Force rebuild (packages, UI, bridge + bridge checks) | `TradeDesk.cmd rebuild` |
+| Back up desk state (no default folder; the folder must exist) | `TradeDesk.cmd backup D:\TradeDesk-backups` (add `with-recordings` for recordings and chain captures) — writes a new `TradeDesk-backup-<UTC time>` subfolder and prints "verified … n of n hashes equal" ([DEFINITIONS P1](docs/DEFINITIONS.md#desk-backup)) |
+| Check a backup | `TradeDesk.cmd backup-verify D:\TradeDesk-backups\TradeDesk-backup-…` |
+| Restore desk state (stop the desk first) | `TradeDesk.cmd restore D:\TradeDesk-backups\TradeDesk-backup-…` (add `exact` to drop files not in the backup); what it replaces is kept in `runtime\backups\pre-restore-<UTC time>`; the desk window takes the restored layout on its next connection |
+| Recording provenance | `TradeDesk.cmd provenance` (all days), `provenance 2026-10-22`, `provenance view`; also Replay panel → Provenance ([DEFINITIONS P2](docs/DEFINITIONS.md#recording-provenance)) |
+| Expected-move calibration | `TradeDesk.cmd em-calibration`; also gamma panel → Calibration… ([DEFINITIONS P3](docs/DEFINITIONS.md#em-calibration)) |
 
 **Checkpoint target (verified October 12):** use http://127.0.0.1:8740 for the current desk. The older shared-workspace host remains on 8741 (PID 38068) and reads the same rebuilt dist pages; it is not the checkpoint desk. No agent stopped it. Keep its post-rebuild compatibility unverified and include it as background load in workload reporting.
 
