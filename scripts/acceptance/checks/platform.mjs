@@ -1815,7 +1815,15 @@ PLATFORM_STEPS.push(Object.assign(async S => {
         const key = (await recordedKeys(S.store, utcDay, S.source)).find(k => new RegExp(':' + futRoot + '[FGHJKMNQUVXZ]\\d{1,2}$').test(k));
         tried.push({ etf, capture: new Date(c).toISOString(), key: key || null }); if (!key) continue;
         const cov = await coverageOf(S.store, S.source, key, c * 1000 - 1800e6, c * 1000 + 30e6);
-        if (cov.firstUs == null || cov.lastUs < c * 1000) { tried.at(-1).note = 'recording does not reach the capture'; continue; }
+        if (cov.firstUs == null || cov.lastUs < c * 1000) {
+          // Captures go on after the future's recording stops (Schwab captures run outside futures hours, e.g. Friday evening):
+          // jump straight back to the latest capture the recording reaches (or 30 min back when none of this window is recorded)
+          // instead of spending the tries one capture at a time.
+          tried.at(-1).note = 'recording does not reach the capture';
+          const limitMs = cov.lastUs != null ? cov.lastUs / 1000 : c - 1800e3;
+          while (i - 1 >= 1 && all[i - 1] > limitMs) i--;
+          continue;
+        }
         pick = { etf, futRoot, key, byDate, all, k: i, c, prev: all[i - 1] };
       }
       if (pick) break;
