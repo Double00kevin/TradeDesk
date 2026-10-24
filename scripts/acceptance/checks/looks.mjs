@@ -202,8 +202,22 @@ export class Looks {
    * Seek the run's replay (all its instruments) to clockUs and wait until the markets of `keys` (default: every one) are there
    * (a forward seek moves the page's clock of a market only once it has new lines; panels opened afterwards get their snapshot).
    */
+  /** The market ids some panel of the page shows: the page watches only those (store.ts acquire / release); any other store is frozen at its last message. */
+  async shownMarkets() { return new Set((await hook(this.page, 'panels', [false])).map(p => p.marketId).filter(Boolean)); }
+  /**
+   * A 1-minute chart of `key` opened so the page watches its market (a replay market with no panel is unwatched: its store
+   * keeps the clock of its last message and a seek does not move it), once its snapshot is at the replay's clock. null: the
+   * primary, which the run's own panels show.
+   */
+  async holdKey(key) {
+    const mid = this.idOf[key]; if (key === this.primary || (await this.shownMarkets()).has(mid)) return null;
+    const id = await this.chart({}, { marketId: mid }), at = this.clockUs ?? this.atUs;
+    await waitFor(async () => { const all = await hook(this.page, 'stores'); return all.some(s => s.id === mid && s.ready && s.replayAt?.clockUs === at) ? true : null; }, { timeoutMs: 120_000, what: key + ' watched at ' + new Date(at / 1000).toISOString() });
+    return id;
+  }
   async seekTo(clockUs, keys = this.keys) {
     if ((this.clockUs ?? this.atUs) === clockUs) return;
+    const shown = await this.shownMarkets(); keys = keys.filter(k => k === this.primary || shown.has(this.idOf[k])); // (another instrument: holdKey first)
     console.log('[looks] seek the replay to ' + new Date(clockUs / 1000).toISOString());
     const r = await request(this.page, 'replay', { id: this.idOf[this.keys[0]], action: 'seek', value: clockUs }), at = r?.clockUs ?? clockUs, ids = keys.map(k => this.idOf[k]);
     this.clockUs = at;
@@ -216,7 +230,7 @@ export class Looks {
     if ((this.clockUs ?? this.atUs) === this.atUs) return;
     await this.seekTo(this.atUs, [this.primary]); this.memoBook = null;
     // The other instruments: back at the target too when their page clocks follow (a backward seek sends snapshots); else stated.
-    await waitFor(async () => { const all = await hook(this.page, 'stores'); return Object.values(this.idOf).every(id => all.some(s => s.id === id && s.replayAt?.clockUs === this.atUs)) ? all : null; }, { timeoutMs: 60_000, what: 'every replay market back at the target' }).catch(e => console.log('[looks] ' + e.message)); for (const k of [...(this.bookMemo?.keys() || [])]) if (k.endsWith('@' + this.atUs)) this.bookMemo.delete(k);
+    await waitFor(async () => { const all = await hook(this.page, 'stores'); const shown = await this.shownMarkets(); return Object.values(this.idOf).filter(id => id === this.pid || shown.has(id)).every(id => all.some(s => s.id === id && s.replayAt?.clockUs === this.atUs)) ? all : null; }, { timeoutMs: 60_000, what: 'every replay market back at the target' }).catch(e => console.log('[looks] ' + e.message)); for (const k of [...(this.bookMemo?.keys() || [])]) if (k.endsWith('@' + this.atUs)) this.bookMemo.delete(k);
   }
   /**
    * Where to look for `kind` ('reload': a TD Reload band; 'wall': a confirmed TD Wall, ended held / broken / pulled preferred;
@@ -234,18 +248,19 @@ export class Looks {
       const sc = await this.dayScan(key); if (!sc) { log.push(key + ': no tick size'); continue; }
       log.push(key + ' whole day ' + this.day + ' (synthetic 250 ms sampling, ' + sc.samples + ' samples, ' + sc.restarts + ' restarts): ' + featureCount(sc) + (sc.samples ? '' : ' — no market depth recorded'));
       const x = pickScan(kind, sc); if (!x) continue;
+      const held = await this.holdKey(key); // its store follows the replay from here (the look draws on this chart: sel.panel)
       // The band / wall inside the page's held columns at the target: no seek.
       const times = key === this.primary ? null : (await hook(this.page, 'heatTimes', [this.idOf[key], 'fine'])) || [];
       const firstCol = key === this.primary ? at.from : times[0];
       if (kind !== 'wallActive' && firstCol != null && (x.from ?? x.conf) >= firstCol + 60e3 && (x.endAt ?? Infinity) < this.atUs / 1000) {
         const f = await this.bookAt(key, this.atUs), item = f.ok ? pickNow(kind, f) : null;
-        if (item) return { key, clockUs: this.atUs, f, item, how: key === this.primary ? 'the primary at the target' : key + ' at the target (no band / wall on ' + this.primary + ')', log };
+        if (item) return { key, panel: held, clockUs: this.atUs, f, item, how: key === this.primary ? 'the primary at the target' : key + ' at the target (no band / wall on ' + this.primary + ')', log };
       }
       await this.seekTo(Math.min(this.toUs, Math.round(seekClock(kind, x)) * 1000), [...new Set([this.primary, key])]);
       const C = this.clockUs;
       const f = await this.bookAt(key, C), item = f.ok ? pickNow(kind, f) : null;
       log.push('Day scan found ' + describe(this, key, kind === 'reload' ? 'band' : 'wall', x) + ' → replay sought to ' + ct(C, true) + ' CT for the screenshot' + (item ? '' : '; at that clock the page-column reading has none (sampling differs) — the scan\'s one is framed'));
-      return { key, clockUs: C, f, item: item || x, how: (key === this.primary ? 'the primary' : key) + ' with the replay at ' + ct(C, true) + ' CT (day scan; back to the target afterwards)', log };
+      return { key, panel: held, clockUs: C, f, item: item || x, how: (key === this.primary ? 'the primary' : key) + ' with the replay at ' + ct(C, true) + ' CT (day scan; back to the target afterwards)', log };
     }
     return { none: true, log, f: at.ok ? at : null };
   }
@@ -461,7 +476,7 @@ async function tpoLettersLook(L) {
  */
 async function reloadLook(L) {
   const sel = await L.findBook('reload'), key = sel.key ?? L.primary;
-  const id = await L.chart({}, { marketId: L.idOf[key] }); await L.studies(id, [['lib:tdreload', []]]); await L.zoomBars(id, 14);
+  const id = sel.panel ?? await L.chart({}, { marketId: L.idOf[key] }); await L.studies(id, [['lib:tdreload', []]]); await L.zoomBars(id, 14);
   if (sel.item) await L.frame(id, sel);
   else if (sel.f?.ok) { const { atSec } = await L.book(), { bb, ba } = atSec ? bestOfLevels(atSec.levels) : {}; if (bb != null && ba != null) await L.fitPrice(id, Math.round((bb + ba) / 2) - 20, Math.round((bb + ba) / 2) + 20); } // nothing found: the monitored range at the target
   const shot = await L.shot(id, 'looks-F13.03-reload.png');
@@ -474,7 +489,7 @@ async function reloadLook(L) {
 // ---- F13.05 / F08.07 / E11 and E10 TD Wall -------------------------------------------------------------------------------------
 /** The wall look's chart: TD Wall at its defaults on the chosen instrument, ≥ 14 px per bar, the framed wall in view. */
 async function wallChart(L, sel) {
-  const key = sel.key ?? L.primary, id = await L.chart({}, { marketId: L.idOf[key] }); await L.studies(id, [['lib:tdwall', []]]); await L.zoomBars(id, 14);
+  const key = sel.key ?? L.primary, id = sel.panel ?? await L.chart({}, { marketId: L.idOf[key] }); await L.studies(id, [['lib:tdwall', []]]); await L.zoomBars(id, 14);
   if (sel.item) await L.frame(id, sel);
   return id;
 }
