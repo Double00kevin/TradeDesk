@@ -2,6 +2,7 @@
 // rules only (docs/CHART.md, docs/STUDIES.md, docs/DEFINITIONS.md). Imports nothing from server/ or src/.
 // Input: trade rows from ./recording.mjs tapeFrom ({ t, price, size, side }) — every bar builder below works in ticks.
 import { toTick, zoneParts, zoneTime, sessionStartUs } from './expect.mjs';
+import { maxOf, minOf } from './arrays.mjs';
 
 const newBar = (r, k) => ({ start: r.t, open: k, high: k, low: k, close: k, volume: 0, buy: 0, sell: 0, trades: 0, firstT: r.t, lastT: r.t });
 const add = (b, r, k) => { b.close = k; b.high = Math.max(b.high, k); b.low = Math.min(b.low, k); b.volume += r.size; b.trades++; if (r.side > 0) b.buy += r.size; else if (r.side < 0) b.sell += r.size; b.lastT = r.t; };
@@ -196,7 +197,7 @@ export function imbalances(cells, n, { ratio = 3, min = 5, stacked = 3 } = {}) {
 /** Close of trade (docs/STUDIES.md#bar-statistics): net delta from the first (or last) print at the bar's high / low through its last print; % of those prints' volume. */
 export function cot(rows, from = 'first') {
   if (!rows.length) return null;
-  const hi = Math.max(...rows.map(r => r.price)), lo = Math.min(...rows.map(r => r.price));
+  const hi = maxOf(rows, r => r.price), lo = minOf(rows, r => r.price);
   const at = p => { let j = -1; for (let i = 0; i < rows.length; i++) if (rows[i].price === p) { j = i; if (from === 'first') break; } return j; };
   const part = j => { let d = 0, v = 0; for (let i = j; i < rows.length; i++) { d += rows[i].side > 0 ? rows[i].size : rows[i].side < 0 ? -rows[i].size : 0; v += rows[i].size; } return { cot: d, pct: v ? d / v * 100 : null }; };
   const h = part(at(hi)), l = part(at(lo));

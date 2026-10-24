@@ -9,6 +9,7 @@
 // lastT } — tickBars() turns ./expect.mjs timeBars into these. Every series is an array with one value per bar, null = unknown.
 
 import { toTick, zoneParts, zoneTime } from './expect.mjs';
+import { maxOf } from './arrays.mjs';
 
 const nul = n => new Array(n).fill(null);
 /** expect.mjs timeBars (prices) → bars in ticks, with lastT (the bar's last print) from the rows. */
@@ -393,7 +394,7 @@ export function volumeSwingTd(bars, rev) {
 /** R2 value area and R3 POC tie of a profile Map tick → volume: { poc, vah, val, high, low }. */
 export function profileLevels(rows, pct = 70, tie = 'low') {
   const ks = [...rows.keys()].filter(k => rows.get(k) > 0).sort((a, b) => a - b); if (!ks.length) return { poc: null, vah: null, val: null, high: null, low: null };
-  const lo = ks[0], hi = ks.at(-1), at = k => rows.get(k) || 0, max = Math.max(...ks.map(at)), tied = ks.filter(k => at(k) === max), mid = (lo + hi) / 2;
+  const lo = ks[0], hi = ks.at(-1), at = k => rows.get(k) || 0, max = maxOf(ks, at), tied = ks.filter(k => at(k) === max), mid = (lo + hi) / 2;
   const poc = tie === 'high' ? tied.at(-1) : tie === 'center' ? tied.reduce((b, k) => Math.abs(k - mid) < Math.abs(b - mid) ? k : b, tied[0]) : tied[0];
   let total = 0; for (const k of ks) total += at(k);
   let up = poc, dn = poc, inside = at(poc);
@@ -430,7 +431,7 @@ export function ratioHighlight(bars, V = 1) {
 export function barPoc(bars, by = 'volume', tie = 'low') {
   return bars.map(b => {
     if (!b.cells?.size) return null; const val = c => by === 'bid' ? c[0] : by === 'ask' ? c[1] : by === 'delta' ? Math.abs(c[1] - c[0]) : c[0] + c[1] + c[2];
-    const ks = [...b.cells.keys()].sort((p, q) => p - q), max = Math.max(...ks.map(k => val(b.cells.get(k)))), tied = ks.filter(k => val(b.cells.get(k)) === max);
+    const ks = [...b.cells.keys()].sort((p, q) => p - q), max = maxOf(ks, k => val(b.cells.get(k))), tied = ks.filter(k => val(b.cells.get(k)) === max);
     return tie === 'high' ? tied.at(-1) : tie === 'close' ? tied.reduce((x, k) => Math.abs(k - b.close) < Math.abs(x - b.close) ? k : x, tied[0]) : tied[0];
   });
 }

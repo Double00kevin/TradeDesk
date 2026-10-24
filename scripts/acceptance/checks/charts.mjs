@@ -16,6 +16,7 @@ import { readRecords, tapeFrom } from '../lib/recording.mjs';
 import { ChartUI, parseBarsCsv } from '../lib/chart-ui.mjs';
 import { toTick, timeBars, sessionStartUs, valueArea, volumeProfile, tpoProfile, initialBalance, zoneTime } from '../lib/expect.mjs';
 import { charts2Checks, closeTwo } from './charts2.mjs';
+import { maxOf, minOf } from '../lib/arrays.mjs';
 import { rangeBars, renkoBricks, volBars, pnfColumns, countdownText, vwapOf, deepDelta, firstTouch, boxProfile, sameDayAt, sma, rsi, bollinger, momentum, roc, donchian, williams, lastConfirmedSwings, tapeSpeedAt, tdEffort, paceAt, footprintCells, imbalances, cot } from '../lib/expect-charts.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -343,7 +344,7 @@ async function boxStyles(S) {
   const id = await drawChart(S); const bars = S.bars5();
   const a = bars.findIndex(b => b.start >= S.rel(58)), b = bars.findIndex(b => b.start >= S.rel(8));
   if (a < 0 || b < 0 || b <= a) { S.out('DRAW-BOX', 'SKIP', { note: 'the 58 → 8 minutes before the target are not in the tape bars' }); await S.closeAll(); return; }
-  const lo = Math.min(...bars.slice(a, b).map(x => toTick(x.low, S.tick))) - 2, hi = Math.max(...bars.slice(a, b).map(x => toTick(x.high, S.tick))) + 2;
+  const lo = minOf(bars.slice(a, b), x => toTick(x.low, S.tick)) - 2, hi = maxOf(bars.slice(a, b), x => toTick(x.high, S.tick)) + 2;
   // The box must be visible: fit all bars first (View → Fit all bars).
   await S.fitAll(id);
   const g = await S.ui.geom(id), top = Math.min(hi, Math.floor(g.r.top) - 1), bottom = Math.max(lo, Math.ceil(g.r.bottom) + 1);
@@ -405,7 +406,7 @@ async function copyFiles(S) {
 async function rewardRiskCheck(S) {
   const id = await drawChart(S), P = await plan(S, id), bars = S.bars5(), e = P.i(12);
   const after = S.rows.filter(r => r.t >= bars[e].start), ticks = after.map(r => toTick(r.price, S.tick));
-  const entry = toTick(bars[e].open, S.tick), up = Math.max(...ticks) - entry, dn = entry - Math.min(...ticks);
+  const entry = toTick(bars[e].open, S.tick), up = maxOf(ticks) - entry, dn = entry - minOf(ticks); // loops: a full day's ticks overflow a spread
   // Stop and target inside the moves that followed, so at least one is touched; long (target above the entry).
   const stop = entry - Math.max(1, Math.ceil(dn * 0.6)), target = entry + Math.max(1, Math.ceil(up * 0.6));
   const g = await S.ui.geom(id); if ((g.y(target) < g.box.y || g.y(stop) > g.box.y + g.box.height)) await S.fitAll(id);
@@ -631,7 +632,7 @@ async function ownStudies(S) {
   const { inspection: y } = await S.ui.barCursor(id, 0); await S.ui.escape(id);
   const orp = studyAt(y, /^TD Opening Range/), open = sameDayAt(S.atUs, 8, 30), orRows = S.rows.filter(r => r.t >= open && r.t < open + 30 * 60e6);
   if (S.atUs >= open + 30 * 60e6 && orRows.length) {
-    const H = Math.max(...orRows.map(r => r.price)), L = Math.min(...orRows.map(r => r.price));
+    const H = maxOf(orRows, r => r.price), L = minOf(orRows, r => r.price);
     res.push({ name: 'ORP OR high', shown: val(orp, 'orHigh'), expected: H, ok: near(val(orp, 'orHigh'), H, 1e-9) }, { name: 'ORP OR low', shown: val(orp, 'orLow'), expected: L, ok: near(val(orp, 'orLow'), L, 1e-9) });
     res.push({ name: 'ORP projections without history (insufficient: null)', shown: val(orp, 'up1'), expected: null, ok: val(orp, 'up1') == null && (val(orp, 'sessions') ?? 0) < 20 });
   }
@@ -788,7 +789,7 @@ async function drawingAlert(S) {
   const later = tapeFrom(records, horizon, { source: S.source }).rows.slice(S.rows.length), lastTick = toTick(S.rows.at(-1).price, S.tick);
   const soon = later.filter(r => r.t <= S.atUs + 5 * 60e6).map(r => toTick(r.price, S.tick));
   if (!soon.length) { S.out('ALERT-DRAWING', 'SKIP', { note: 'no prints in the 5 minutes after the target' }); return; }
-  const upward = Math.max(...soon) > lastTick, L = upward ? lastTick + 1 : lastTick - 1;
+  const upward = maxOf(soon) > lastTick, L = upward ? lastTick + 1 : lastTick - 1;
   const hit = later.find(r => upward ? toTick(r.price, S.tick) >= L : toTick(r.price, S.tick) <= L);
   const rulesBefore = await S.page.evaluate(() => window.tradedesk.stores.alertRules.map(r => r.id)), logBefore = await S.page.evaluate(() => window.tradedesk.stores.alertLog.length);
   const id = await drawChart(S), P = await plan(S, id);

@@ -4,7 +4,8 @@
 import { open, stat } from 'node:fs/promises';
 import { hook, pageHeap } from './browser.mjs';
 import { forEachRecord } from './recording.mjs';
-import { histogram, mergeHist, histPercentile, histCount, binOf, percentile, judgeFrame, judgeInput, judgeDataLatency, judgeStalls, judgeHub, judgeBrowserHeap, judgeGrowth, BUDGETS, FRAME_QUANTUM_MS } from './budgets.mjs';
+import { maxOf } from './arrays.mjs';
+import { histogram, mergeHist, mergeHistList, histPercentile, histCount, binOf, percentile, judgeFrame, judgeInput, judgeDataLatency, judgeStalls, judgeHub, judgeBrowserHeap, judgeGrowth, BUDGETS, FRAME_QUANTUM_MS } from './budgets.mjs';
 
 export async function hubMetrics(url) {
   const r = await fetch(url.replace(/\/$/, '') + '/api/desk/metrics'); if (!r.ok) throw Error('metrics ' + r.status);
@@ -89,7 +90,7 @@ export async function hubReceiveTimes(store, samples, { marginUs = 120e6 } = {})
  * source → draw value, an upper bound of its hub → draw value. Returns the histograms and the split.
  */
 export function dataLatencyOf(samples, hubRecv = null) {
-  const source = mergeHist(...samples.map(s => s.dataLatencyHist)), page = mergeHist(...samples.map(s => s.pageLatencyHist));
+  const source = mergeHistList(samples.map(s => s.dataLatencyHist)), page = mergeHistList(samples.map(s => s.pageLatencyHist));
   const rows = samples.flatMap(s => s.dataLatencySlow || []), slowMs = samples.find(s => s.dataLatencySlowMs != null)?.dataLatencySlowMs ?? null;
   const dropped = samples.reduce((a, s) => a + (s.dataLatencyDropped || 0), 0), cut = samples.reduce((a, s) => a + (s.dataLatencySlowCut || 0), 0);
   const base = { dropped, pendingAtEnd: samples.at(-1)?.dataLatencyPending ?? null, slowMs, slowSamples: rows.length + cut,
@@ -105,7 +106,7 @@ export function dataLatencyOf(samples, hubRecv = null) {
   }
   return { hist, from: 'hub receive time (recording) for samples over ' + slowMs + ' ms; source → draw (an upper bound) at or under it', ...base,
     matched: rows.length - unmatched.length, unmatched: unmatched.length,
-    upstream: { n: upstream.length, p50: percentile(upstream, 50), p95: percentile(upstream, 95), max: upstream.length ? Math.max(...upstream) : null, note: 'hub receive − source time stamp of the slow samples' } };
+    upstream: { n: upstream.length, p50: percentile(upstream, 50), p95: percentile(upstream, 95), max: upstream.length ? maxOf(upstream) : null, note: 'hub receive − source time stamp of the slow samples' } };
 }
 
 /** Event Timing reports interactions ≥ 16 ms only; the remaining counted inputs are filled in at 16 ms (an upper bound). */
@@ -143,14 +144,14 @@ export function judgeSamples(samples, { startMs = samples[0]?.sinceMs ?? 0, hubR
     const few = x.minutes < 0.5 * (x.minutes + x.throttledMinutes);
     return { window: k, frames: x.frames, throttledMinutes: Math.round(x.throttledMinutes * 10) / 10, ...j, ...(few ? { status: 'SKIP', note: 'visible and unthrottled for under half the run (' + Math.round(x.minutes) + ' of ' + Math.round(x.minutes + x.throttledMinutes) + ' min): no verdict' } : {}) };
   });
-  const inputHist = mergeHist(...samples.flatMap(s => (s.windows || []).filter(w => !throttled(s, w)).map(w => w.inputHist)));
+  const inputHist = mergeHistList(samples.flatMap(s => (s.windows || []).filter(w => !throttled(s, w)).map(w => w.inputHist)));
   const allThrottled = s => (s.windows || []).length > 0 && s.windows.every(w => throttled(s, w));
   const latSamples = samples.filter(s => !allThrottled(s));
   const lat = dataLatencyOf(latSamples, hubRecv), { hist: latHist, ...latSplit } = lat;
   latSplit.throttledSamplesLeftOut = samples.length - latSamples.length;
   const postGc = samples.flatMap(s => s.hub?.postGc || []).map(([atMs, bytes]) => ({ atMs, bytes }));
-  const maxPostGc = Math.max(0, ...postGc.map(x => x.bytes), ...samples.map(s => s.hub?.peak?.postGcHeap || 0));
-  const maxRss = Math.max(0, ...samples.map(s => Math.max(s.hub?.rss || 0, s.hub?.peak?.rss || 0)));
+  const maxPostGc = Math.max(0, maxOf(postGc, x => x.bytes), maxOf(samples, s => s.hub?.peak?.postGcHeap || 0));
+  const maxRss = Math.max(0, maxOf(samples, s => Math.max(s.hub?.rss || 0, s.hub?.peak?.rss || 0)));
   const stallMs = [...samples.flatMap(s => (s.hub?.stalls || []).map(x => x.ms)), ...samples.flatMap(s => s.log?.stallMs || [])];
   const heapByPage = new Map(); for (const s of samples) for (const h of s.heaps || []) { const k = h.main ? 'main' : 'child-' + h.page; const x = heapByPage.get(k) || { main: h.main, max: null, pts: [] }; if (h.used != null) { x.max = Math.max(x.max ?? 0, h.used); x.pts.push({ atMs: s.atMs, bytes: h.used }); } heapByPage.set(k, x); }
   const first = samples.find(s => s.hub?.recorder), last = [...samples].reverse().find(s => s.hub?.recorder);

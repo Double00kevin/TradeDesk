@@ -14,6 +14,7 @@ import { streamRecords } from '../lib/flow-expect.mjs';
 import { toTick, timeBars, sessionStartUs, valueArea, volumeProfile, zoneTime, tpoProfile } from '../lib/expect.mjs';
 import { renkoBricks, pnfColumns, vwapOf, sma, sameDayAt } from '../lib/expect-charts.mjs';
 import { perMinute, periodBars, deltaBars, rollingVwap, envelope, sessionMarks, sessionLevelsOf, nakedPoc, paceEvents, OrderRowBuilder, orderDelta, icebergBooked, compactCount, sampleWindow, decodePng, rgbOf, blend, close, tradingDateOf } from '../lib/expect-charts2.mjs';
+import { clearSpan } from '../lib/expect-charts2.mjs';
 import { drawChart, place, plan, settings, studyAt, val, rowsOfBar, compareBars, near, STAT_ROWS } from './charts.mjs';
 
 const TYPES = ['T', 'TC', 'HTO', 'HTE', 'HTF', 'TX', 'TR']; // the tape's lines (no BB: these checks need no best bid / offer)
@@ -247,6 +248,8 @@ export async function zoomEscape(S) {
 // ---- F08.02 a study of the MBO-derived iceberg input ------------------------------------------------------------------------------
 export async function mboInput(S) {
   const st = await S.ui.store(S.pid);
+  // Like STUDY-DD-ORDER: the iceberg input needs the replay's MBO book (the desk's 2026-10-23 replay was still `rebuilding`).
+  if (st?.mboState !== 'ready') { S.out('STUDY-MBOINPUT', 'SKIP', { mboState: st?.mboState ?? null, note: 'the replay market has no MBO book (mboState ' + st?.mboState + '): the MBO-derived iceberg input needs market-by-order data' }); return; }
   const id = await drawChart(S);
   let options = null;
   await S.ui.studies(id, async d => { const r = await d.add('lib:ma'); options = await d.options(r, 'Input'); await d.fill(r, [['Length (bars)', 3], ['Input', 'mbo:iceberg']]); await d.name(r, 'MA of icebergs'); });
@@ -659,11 +662,21 @@ export async function lookFpFormat(S) {
   await S.ui.fill([[bidL, '#ff8800'], [askL, '#00a0ff'], [useBid, false], [useAsk, false]]); { const before = await S.ui.draws(id); await S.ui.button('Save'); await S.ui.redrawn(id, before).catch(() => {}); }
   { const before = await S.ui.draws(id); await tplButton(S, id, 'OF-P').click(); await S.ui.redrawn(id, before); }
   const fp2 = await S.ui.data(id, 'footprint'), g = await S.ui.geom(id), probes = [], lastTick = T(S, S.rows.at(-1).price); let maxVol = 1; for (const b of fp2?.bars || []) for (const r of b.rows || []) maxVol = Math.max(maxVol, r[1] + r[2] + r[3]);
+  // The probe height inside a row (October 24, desk 2026-10-23 replay): the row's middle is where its volume number is drawn
+  // (theme text, 12 px, at rows ≥ 9 px and columns ≥ 34 px: here 4 ticks ≈ 36 px × 57 px), and probes on the digits read the
+  // side's colour blended with the text ([37, 170, 249] = #00a0ff + 17 % of #d9d9d9). Probes stay clear of the number's line,
+  // the POC outline on the row's edges, the bar's unfinished-auction marks at its high / low and the last-price line; a row
+  // without 3 clear px is not probed (reported as `rowsWithoutClearHeight`).
+  const rowPx = 4 * g.r.tickPx, numbersDrawn = rowPx >= 9 && g.r.spacing - 3 >= 34, fontPx = Math.max(8, Math.min(12, Math.floor(rowPx - 2))), lastY = g.y(lastTick);
+  let unclear = 0; const clearY = (b, r) => {
+    const y0 = g.y(r[0] + 4 - 0.5), y1 = g.y(r[0] - 0.5), bottom = y0 + Math.max(1, y1 - y0 - (rowPx > 6 ? 1 : 0)), ym = (y0 + y1) / 2, tb = ohlcTicks(S, bars[b.i]), hiY = g.y(tb.high + 0.5), loY = g.y(tb.low - 0.5);
+    return clearSpan(y0, bottom, [[y0 - 1, y0 + 2], [bottom - 2, bottom + 1], [lastY - 2, lastY + 2], [hiY - 3, hiY + 1], [loY - 1, loY + 3], ...(numbersDrawn ? [[ym - fontPx * 0.75, ym + fontPx * 0.75]] : [])], 3); };
   for (const b of (fp2?.bars || []).slice(-3)) { const cellX = g.x(b.i) - g.r.spacing / 2 + 1.5, cellW = Math.max(2, g.r.spacing - 3);
     // Rows holding the last price (± 1 tick) are skipped: the chart's last-price line crosses them.
-    for (const r of (b.rows || []).filter(r => lastTick < r[0] - 1 || lastTick > r[0] + 4).slice(0, 6)) { const v = r[1] + r[2] + r[3], len = cellW * v / maxVol, sellW = v ? len * r[1] / v : 0, y = g.y(r[0] + 4 / 2 - 0.5) - 1; if (sellW < 4 || len - sellW < 4) continue;
-      const [ps, pb] = await S.ui.pixels(id, [[cellX + sellW / 2, y], [cellX + sellW + (len - sellW) / 2, y]]); probes.push({ bar: b.i, row: r[0], sell: ps, buy: pb, ok: close(ps, [255, 136, 0], 3) && close(pb, [0, 160, 255], 3) }); } }
-  res.colours = { chosen: { bid: '#ff8800', ask: '#00a0ff' }, fields: [bidL, askL], probes: probes.length, bad: probes.filter(p => !p.ok).slice(0, 6), sample: probes.slice(0, 3), ok: probes.length > 0 && probes.every(p => p.ok) };
+    for (const r of (b.rows || []).filter(r => lastTick < r[0] - 1 || lastTick > r[0] + 4).slice(0, 6)) { const v = r[1] + r[2] + r[3], len = cellW * v / maxVol, sellW = v ? len * r[1] / v : 0; if (sellW < 4 || len - sellW < 4) continue;
+      const y = clearY(b, r); if (y == null) { unclear++; continue; }
+      const [ps, pb] = await S.ui.pixels(id, [[cellX + sellW / 2, y], [cellX + sellW + (len - sellW) / 2, y]]); probes.push({ bar: b.i, row: r[0], y: +y.toFixed(1), sell: ps, buy: pb, ok: close(ps, [255, 136, 0], 3) && close(pb, [0, 160, 255], 3) }); } }
+  res.colours = { chosen: { bid: '#ff8800', ask: '#00a0ff' }, fields: [bidL, askL], probes: probes.length, rowsWithoutClearHeight: unclear, rowPx: +rowPx.toFixed(1), numbersDrawn, bad: probes.filter(p => !p.ok).slice(0, 6), sample: probes.slice(0, 3), ok: probes.length > 0 && probes.every(p => p.ok) };
   await shot(S, id, 'fp-colours');
   S.out('LOOK-FP-FORMAT', res.numbers.ok && res.colours.ok ? 'PASS' : 'FAIL', res);
   await S.closeAll();
