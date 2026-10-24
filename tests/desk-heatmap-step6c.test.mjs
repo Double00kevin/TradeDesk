@@ -61,6 +61,21 @@ test('regime: an 8 s column gap makes its minute "no data" and restarts the medi
   assert.deepEqual(out.gaps, [[31 * MIN + 19000, 31 * MIN + 27000]]);
 });
 
+test('regime: after a feed gap the trailing medians hold only the minutes wholly after it (the gap minutes never enter; ≥ 10, else warming)', () => {
+  // ESZ6 2026-10-12 shape (fix/regime-median): no columns 32:30–34:20. Minute 34 (partial, range 6) is "no data" and is not in the
+  // baseline: at minute 48 it is minutes 35–47 (13 ranges, median 3) → v 5/3, Active; minute 44 is still warming (9 minutes).
+  const cols = [], tape = new Tape(256), ranges = new Map([...Array.from({ length: 33 }, (_, m) => [m, 4]), [34, 6], ...[2, 4, 3, 2, 5, 3, 4, 2, 3, 4, 5, 3, 4].map((r, i) => [35 + i, r]), ...Array.from({ length: 10 }, (_, i) => [48 + i, 5])]);
+  for (let t = 0; t <= 58 * MIN; t += 1000) if (t <= 32 * MIN + 30000 || t >= 34 * MIN + 20000) cols.push({ t, k: 1, r: [100, 1000, 0, 101, 0, 1000], e: 400 });
+  for (const [m, r] of ranges) { const a = m === 34 ? 30000 : 10000; tape.push((m * MIN + a) * 1000, 1000, 1, -1); tape.push((m * MIN + a + 10000) * 1000, 1000 + r, 1, 1); }
+  const r = new RegimeTracker(); r.addColumns(cols, 0);
+  const by = new Map(r.evaluate(tape).minutes.map(m => [m.start / MIN, m]));
+  assert.deepEqual([by.get(31).cls, by.get(32).status, by.has(33), by.get(34).status], ['Normal', 'no data', false, 'no data']);
+  for (let m = 35; m <= 44; m++) assert.equal(by.get(m).status, 'warming');
+  assert.deepEqual([by.get(45).cls, by.get(45).v], ['Active', 5 / 3]);
+  assert.deepEqual([by.get(48).cls, by.get(48).v, by.get(48).d, by.get(48).uRatio], ['Active', 5 / 3, 1, 1]);
+  assert.equal(by.get(49).v, 5 / 3.5); // 14 ranges: the mean of the two middle values (3, 4)
+});
+
 test('regime: stale book (no updates for ≥ 5 s) is a gap; session change restarts the medians', () => {
   const cols = [];
   for (let m = 0; m < 12; m++) cols.push(...minuteColumns(m, 2000, 400));

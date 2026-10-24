@@ -7,7 +7,7 @@ import { LOOKS, looksMarkdown, pickScan, pickNow, sameItem, sessionPick, paceVie
 import { tpoLettersDrawn } from '../scripts/acceptance/checks/charts2.mjs';
 import { ROWS } from '../scripts/acceptance/matrix.mjs';
 import { regimeMinutes, unfinished, confluenceTd, onTradingDate, ReloadReading, WallReading, RollingMedian, bookReadings } from '../scripts/acceptance/lib/expect-studies.mjs';
-import { stopSpotterOf } from '../scripts/acceptance/checks/studies.mjs';
+import { stopSpotterOf, restarts } from '../scripts/acceptance/checks/studies.mjs';
 import { tpoProfile, sessionStartUs, zoneTime, tradingPhase } from '../scripts/acceptance/lib/expect.mjs';
 
 const cells = list => new Map(list.map(([t, b, a, u = 0]) => [t, [b, a, u]]));
@@ -50,19 +50,41 @@ test('LOOK-TPO-SPLIT judges the drawn letters: letters set but blocks drawn (row
 
 test('TD Regime reading (DEFINITIONS#td-liquidity-regime validation): Stressed twice → regime Stressed; one Normal minute keeps it', () => {
   const samples = [], bars = [], m0 = Math.floor(zoneTime({ y: 2026, m: 10, d: 12, h: 10, mi: 0 }) / 60e6);
-  const minute = (m, depth, upd, range) => { for (let k = 0; k < 4; k++) samples.push({ t: (m * 60e6 + k * 15e6) / 1000, levels: new Map([[100, [depth / 2, 0]], [101, [0, depth / 2]]]), e: upd * 15 }); bars.push({ start: m * 60e6, trades: 1, high: 20000 + range, low: 20000 }); };
+  const minute = (m, depth, upd, range) => { for (let k = 0; k < 60; k++) samples.push({ t: (m * 60e6 + k * 1e6) / 1000, levels: new Map([[100, [depth / 2, 0]], [101, [0, depth / 2]]]), e: upd }); bars.push({ start: m * 60e6, trades: 1, high: 20000 + range, low: 20000 }); };
   for (let i = 0; i < 10; i++) minute(m0 + i, 2000, 400, 6);
   minute(m0 + 10, 900, 1000, 8); minute(m0 + 11, 900, 1000, 8); minute(m0 + 12, 2000, 400, 6);
   const r = regimeMinutes(samples, new Set(), bars, (m0 + 13) * 60e6);
   assert.equal(r.length, 13);
-  assert.ok(r.slice(0, 10).every(x => x.cls === 'no data'), 'fewer than 10 earlier minutes: no data');
+  assert.ok(r.slice(0, 10).every(x => x.cls === 'warming'), 'fewer than 10 earlier minutes: warming up (C8)');
   assert.deepEqual(r.slice(10).map(x => [x.cls, x.regime]), [['Stressed', null], ['Stressed', 'Stressed'], ['Normal', 'Stressed']]);
   assert.equal(r[10].d, 0.45); assert.equal(r[10].u, 2.5); assert.ok(Math.abs(r[10].v - 8 / 6) < 1e-12);
-  // A restart clears the trailing minutes: the restart minute and the next ones are "no data".
+  // A restart (a book image in minute 11) clears the trailing minutes: that minute is "no data", the next ones warm up again.
   const rs = new Set([samples.findIndex(x => x.t * 1000 >= (m0 + 11) * 60e6)]);
-  assert.deepEqual(regimeMinutes(samples, rs, bars, (m0 + 13) * 60e6).slice(10).map(x => x.cls), ['Stressed', 'no data', 'no data']);
+  assert.deepEqual(regimeMinutes(samples, rs, bars, (m0 + 13) * 60e6).slice(10).map(x => x.cls), ['Stressed', 'no data', 'warming']);
   // No book samples: range only.
   assert.deepEqual(regimeMinutes([], new Set(), bars, (m0 + 13) * 60e6).slice(10).map(x => x.cls), ['Normal', 'Normal', 'Normal']);
+});
+
+test('TD Regime reading: a feed gap — its minutes are "no data", the trailing medians use only the minutes wholly after it (≥ 10, else warming)', () => {
+  // ESZ6 2026-10-12 shape (fix/regime-median): no samples from 11:32:30 to 11:34:20 (the next sample restarts, C7). The baseline at
+  // 11:48 is 11:35–11:47 (13 ranges, median 3), not 11:34–11:47 (with the partial post-gap minute's 6: 14 ranges, median 3.5).
+  const MIN = 60e3, m0 = Math.floor(zoneTime({ y: 2026, m: 10, d: 12, h: 11, mi: 0 }) / 60e6), at = m => (m0 + m) * MIN;
+  const ranges = new Map([...Array.from({ length: 33 }, (_, m) => [m, 4]), [34, 6], ...[2, 4, 3, 2, 5, 3, 4, 2, 3, 4, 5, 3, 4].map((r, i) => [35 + i, r]), ...Array.from({ length: 10 }, (_, i) => [48 + i, 5])]);
+  const samples = [], bars = [];
+  for (let t = at(0); t <= at(58); t += 1000) if (t <= at(32) + 30000 || t >= at(34) + 20000) samples.push({ t, levels: new Map([[100, [1000, 0]], [101, [0, 1000]]]), e: 400 });
+  for (const [m, r] of ranges) bars.push({ start: at(m) * 1000, trades: 2, high: 1000 + r, low: 1000 });
+  const rs = restarts(samples); assert.deepEqual([...rs].map(i => samples[i].t), [at(34) + 20000]);
+  const r = new Map(regimeMinutes(samples, rs, bars, at(58) * 1000).map(x => [Math.round(x.minute / 60e6) - m0, x]));
+  assert.equal(r.get(31).cls, 'Normal');
+  assert.deepEqual([r.get(32).cls, r.has(33), r.get(34).cls], ['no data', false, 'no data']); // the minute the gap began in and the one revealing it
+  for (let m = 35; m <= 44; m++) assert.equal(r.get(m).cls, 'warming', m + ': fewer than 10 minutes after the gap');
+  assert.deepEqual([r.get(45).cls, r.get(45).v], ['Active', 5 / 3]); // 11:35–11:44: median 3
+  assert.equal(r.get(48).v, 5 / 3); assert.equal(r.get(48).cls, 'Active'); assert.equal(r.get(48).d, 1); assert.equal(r.get(48).u, 1);
+  assert.ok(Math.abs(r.get(49).v - 5 / 3.5) < 1e-12); // 11:35–11:48: 14 ranges, the even count's two middle values 3 and 4
+  // A stale book (no updates for ≥ 5 s) from 11:20:57: the run's minutes are "no data", the minute before keeps its class.
+  const stale = samples.map(x => (x.t > at(20) + 57000 && x.t < at(21) + 9000 ? { ...x, e: 0 } : x)), rs2 = restarts(stale);
+  const r2 = new Map(regimeMinutes(stale, rs2, bars, at(30) * 1000).map(x => [Math.round(x.minute / 60e6) - m0, x]));
+  assert.deepEqual([r2.get(19).cls, r2.get(20).cls, r2.get(21).cls, r2.get(22).cls], ['Normal', 'Normal', 'no data', 'warming']); // 11:20 was complete before the stale run reached 5 s
 });
 
 test('printed levels and events: unfinished extremes with the repairing bar, Stop Spotter events with pools, confluence members', () => {
