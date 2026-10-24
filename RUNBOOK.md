@@ -40,7 +40,8 @@ Logs (`runtime\desk\`): `launcher.log` (launcher and supervisor; unexpected exit
 | Bridge | `runtime\rithmic-live\bin` (built by `scripts\rithmic_bridge\build.ps1`), connection settings `runtime\rithmic-live\connection.config` (public values only). R\|Trader Pro plug-in ports MD 127.0.0.1:3010, IH 127.0.0.1:3012. |
 | Login | Windows Credential Manager, generic credential `TradeDesk/Rithmic`, read only by the bridge. |
 | Schwab login | Windows Credential Manager `com.tradedesk.local.schwab/oauth_token`, via `runtime\desk\bin\TradeDesk.CredStore.exe` (built by the launcher). `TradeDesk.cmd schwab-login` every 7 days (Schwab's rule); the desk renews the 30-minute access token itself. |
-| Test switches | `TRADEDESK_DESK=0` (no desk), `TRADEDESK_DESK_AUTOCONNECT=0` (never connect sources), `TRADEDESK_DESK_RUNTIME` (isolated runtime). |
+| Test switches | `TRADEDESK_DESK=0` (no desk), `TRADEDESK_DESK_AUTOCONNECT=0` (never connect sources), `TRADEDESK_DESK_RUNTIME` (isolated runtime), `TRADEDESK_DAY_KEYFRAMES=0` (no day-keyframe job). |
+| Day keyframes | Built by the desk itself after each UTC day's recording is complete (about 15 min after 19:00 CT), for the newest 3 recorded days: `runtime\live-store-derived\<day>\<source>\<KEY>\keyframes\<context>\` (`day.json` + `.kf`/`.kfh`), ~1.2 GB for a full 12-instrument day; a 12-instrument day takes ~10–15 min of one background worker. Progress: the desk status `dayKeyframes` (state, current instrument, done); `server.log` "day keyframes <day> <source> <KEY>: …" per instrument. Off: `"dayKeyframes": false` in `settings.json`. Rules: [DEFINITIONS](docs/DEFINITIONS.md#day-keyframes). |
 
 <a id="oct10-recovery"></a>
 ### Recovery
@@ -68,7 +69,7 @@ node scripts\acceptance\endurance.mjs --channel chrome --hours 6.5
 node scripts\acceptance\endurance.mjs summary runtime\acceptance\<date>\endurance-<time>\endurance.ndjson
 ```
 
-`set-aside` runs only while the desk is stopped and moves just the checkpoint and keyframes the seeks phase made for its own cold-reopen replay into that run's folder. Hub metrics for any run: `Invoke-RestMethod http://127.0.0.1:8740/api/desk/metrics` (read-only). A report labelled `container` is a harness check, never acceptance.
+`run.mjs` re-runs itself with a 12 GB heap (`--max-old-space-size=12288`, at most 60 % of the PC's memory; `TRADEDESK_HARNESS_HEAP_MB` overrides) when it was started without a heap limit: a full market-by-order day's expected tapes need several GB (2026-10-23 ran Node's default heap out). `set-aside` runs only while the desk is stopped and moves just the checkpoint and keyframes the seeks phase made for its own cold-reopen replay into that run's folder. Cold seeks of a recorded day start from its precomputed day keyframes once the desk has built them (after the day's close; [DEFINITIONS](docs/DEFINITIONS.md#day-keyframes)); a run right after a desk install sees them only for days the job has finished (`dayKeyframes.done` in status). Headless bench on a copy of a day: `node --max-old-space-size=2560 --expose-gc scripts\bench\full-day-seek.mjs <copy runtime> --day 2026-10-23 --schwab-hours --day-keyframes --json out.json`. Hub metrics for any run: `Invoke-RestMethod http://127.0.0.1:8740/api/desk/metrics` (read-only). A report labelled `container` is a harness check, never acceptance.
 
 Procedures below this point are historical.
 

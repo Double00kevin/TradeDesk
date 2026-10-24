@@ -13,7 +13,7 @@ import { gzip, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { Market, MERGE_PIECES_FROM, priceGrid } from './market.mjs';
 import { captureSnapshot, largeSnapshot } from './snapshot-text.mjs';
-import { fairTurn, backgroundTurn, inForeground, idleTurn } from './turns.mjs';
+import { fairTurn, backgroundTurn, inForeground, idleTurn, foregroundActive } from './turns.mjs';
 import { BridgeProcess } from './bridge.mjs';
 import { AdapterRegistry, simAdapter } from './adapters.mjs';
 import { Recorder, ReadTrace, verifyReadIdentity, rangeCoverage, hourIndex, hourSegments, linesInRange, prefetchCoverage } from './recorder.mjs';
@@ -21,12 +21,13 @@ import { watchOpen } from './open-watch.mjs';
 import { toPortable, fromPortable, decodeSteps, compressBody, decompressBody, BIG_CHUNK } from './checkpoint.mjs';
 import { ReplaySession, checkSpeed, checkStep, GRID_MS } from './replay.mjs';
 import { normaliseSignalSettings, signalOptions } from './signal-settings.mjs';
-import { keyframeContext, marketSettings, writeKeyframe, keyframeExists, keyframeTimes, readKeyframe, readKeyframeRaw, readKeyframeHeader, removeKeyframe, identityFor, joinIdentities, enforceDerivedBudget } from './keyframes.mjs';
+import { keyframeContext, marketSettings, writeKeyframe, keyframeExists, keyframeTimes, readKeyframe, readKeyframeRaw, readKeyframeHeader, removeKeyframe, identityFor, joinIdentities, enforceDerivedBudget, readDayManifest } from './keyframes.mjs';
+import { DayKeyframes, seedServes, isDayKeyframe } from './day-keyframes.mjs';
 import { derivedRoot, readSeekIndex, writeSeekIndex, readPieceIndex, writePieceIndex } from './seek-index.mjs';
 import { RECOVERY_VERSION } from './recovery.mjs';
 import { refFields, applyReplayLine } from './replay-apply.mjs';
 import { parallelReplay, workerCount, keyframeDue } from './replay-worker.mjs';
-import { judge, seekKind, missLine, memoryReport, HEAP_BUDGET_BYTES, HEAP_PRESSURE, CHECKPOINT_ROOM } from './replay-budgets.mjs';
+import { judge, seekKind, missLine, memoryReport, HEAP_BUDGET_BYTES, HEAP_PRESSURE, CHECKPOINT_ROOM, seekWorkersFor } from './replay-budgets.mjs';
 import { HEAP_REFUSE_BYTES } from './hub-metrics.mjs';
 import { AlertEngine } from './alerts.mjs';
 import { PatternStore } from './patterns.mjs';
@@ -183,6 +184,7 @@ export class DeskService {
     this.closingReplays = new Set(); // Close work still running (pending checkpoint write, saved-entry and checkpoint removal)
     this.timers = []; this.recorder = null;
     this.openReplaySession = this.openReplaySessionWatched; // every session open: coverage walks beside the readers, the open's waits recorded
+    this.dayKeyframes = new DayKeyframes(this); // precomputed keyframes of closed recorded days (day-keyframes.mjs; started by start())
     this.stallWatch = new StallWatch({ thresholdMs: 1000 }); // event-loop stalls over 1 s (the budget) → server.log, with what was running (started by start())
     this.snapshotJobs = new Set(); // snapshots being built in pieces (sendSnapshot)
     this.snapshotSliceMs = 30; // longest piece of a snapshot build before an event-loop turn (tests set 0 to force pieces)
@@ -244,6 +246,8 @@ export class DeskService {
     this.recoveryScanRunning = true;
     this.recoveryScan = this.recorder.recoverTails({ log: line => console.log(line), turn: idleTurn }).catch(e => { console.error('[desk] recording recovery scan failed: ' + e.message); return []; })
       .then(found => { this.recoveryScanRunning = false; return found; });
+    // Day keyframes (docs/DEFINITIONS.md#day-keyframes): built in a worker thread for complete recorded days, after the start's own work.
+    if (this.settings.dayKeyframes !== false && process.env.TRADEDESK_DAY_KEYFRAMES !== '0') this.dayKeyframes.start();
     if (this.settings.schwab?.enabled !== false && process.env.TRADEDESK_DESK_AUTOCONNECT !== '0' && await this.sources.get('schwab').ready()) void this.connect('schwab');
     // TRADEDESK_DESK_AUTOCONNECT=0 (tests, offline sessions) never touches the Rithmic bridge.
     if (this.settings.autoConnect && process.env.TRADEDESK_DESK_AUTOCONNECT !== '0' && await this.sources.get('rithmic').ready() && process.platform === 'win32') void this.connect('rithmic');
@@ -267,6 +271,7 @@ export class DeskService {
     // (error.report, error.failures), and the hub hands it to the launcher (shutdown.mjs).
     const failures = [], step = async (label, run) => { try { await run(); } catch (e) { failures.push(label + ': ' + (e?.message || e)); } };
     const report = { replays: null, closes: 0, recorder: null, sources: {} };
+    await step('day keyframes stop', () => this.dayKeyframes.stop()); // its worker ends (a build resumes from its last keyframe next run)
     await step('replay persistence', async () => { report.replays = await this.persistReplays(); });
     // A Close that was already running finishes first (GPT FIX7 review: stop() once resolved while a running
     // Close still waited for its checkpoint write, with the saved entry and checkpoint still on disk).
@@ -922,7 +927,7 @@ export class DeskService {
   status() {
     const markets = [...this.markets.values()].map(m => ({ ...m.summary(), counters: m.counters, watchers: this.watchers.get(m.id)?.size || 0 }));
     return { sources: this.sourceStatus, calendar: this.calendarStatus(), recorder: this.recorder ? { enabled: this.recorder.enabled, lines: this.recorder.lines, failures: this.recorder.failures, recovered: this.recorder.recovered.length, recoveredLast: this.recorder.recovered.slice(-5) } : null, markets,
-      memory: memoryReport(this.memoryNow()),
+      memory: memoryReport(this.memoryNow()), dayKeyframes: this.dayKeyframes.status(),
       replays: [...this.replays.values()].map(r => ({ id: r.ids[0], group: r.group, ids: r.ids, replaced: r.replaced || [], keys: r.session.keys, key: r.session.keys[0], source: r.session.source, state: r.session.state, speed: r.session.speed, clockUs: r.session.clockUs, firstUs: r.session.firstUs, fromUs: r.session.fromUs, toUs: r.session.toUs, missing: r.session.missing(),
         checkpoints: { count: r.checkpoints.length, bytes: r.checkpointBytes, everyUs: r.checkpointEvery, capBytes: this.checkpointCap(), memoryThinned: r.memoryThinned || 0 },
         budgets: { lastOpen: r.lastOpen || null, lastSeek: r.lastSeek || null, misses: r.budgetMisses || 0 }, lastRebuild: r.lastRebuild || null, // where the last rebuild's time went (ms phases; parallel: workers)
@@ -940,7 +945,17 @@ export class DeskService {
    * fromUs/toUs (at most 7 days). Each instrument becomes market 'replay-N|KEY'; all of them
    * are driven by the same ReplaySession. `clockUs` reopens a saved session at its time.
    */
-  openReplay(request) { return inForeground(() => this.openReplayNow(request)); } // someone waits for it: background pieces rest (turns.mjs)
+  openReplay(request) { this.dayKeyframes?.foreground('replay open'); return inForeground(() => this.openReplayNow(request)); } // someone waits for it: background pieces rest (turns.mjs); a day-keyframe build gives way
+  /** A replay seek, step, open or reopen is running (the day-keyframe job gives way: day-keyframes.mjs). */
+  foregroundBusy() { return foregroundActive(); }
+  /** A replay is playing (the day-keyframe job pauses). */
+  replayPlaying() { for (const r of this.replays.values()) if (r.session?.state === 'playing') return true; return false; }
+  /** Sources whose recordings can be replayed (openReplayNow's check). */
+  isReplaySource(source) { return /^(rithmic|sim|schwab)$/.test(source) || (this.adapters.has(source) && this.sources.has(source)); }
+  /** Signal options of a replay opened now (openReplayNow: opts.signals). */
+  replaySignalOptions() { return signalOptions(this.settings.signals); }
+  /** A replay market's correction-support text (wireReplayMarket, parallelSeek). */
+  replayCorrectionSupport(source) { return 'replay of ' + source + ': ' + (CORRECTION_SUPPORT[source] || 'not supplied'); }
   async openReplayNow({ day, fromUs, toUs, source = 'rithmic', key, keys, speed = 1, position, checkpoint, replaces, replaced = [], phases = null, started: startedAt = null }) {
     keys = keys?.length ? keys : [key];
     if (this.stopping) throw Error('The desk is stopping');
@@ -971,6 +986,7 @@ export class DeskService {
       const start = keyframe ? { kind: 'keyframe', kf: keyframe, position: keyframe.position } : { kind: 'fresh', position: null };
       if (this.parallelSeekOn(r, start) && await this.estimateLines(r, start.position ? start.position.clockUs : r.opts.fromUs, position.clockUs) >= this.parallelMinLines()) {
         await this.buildReplay(r, speed, null);
+        await this.sizeSeekWorkers(r, Math.min(position.clockUs, r.opts.toUs));
         const done = await this.parallelSeek(r, Math.min(position.clockUs, r.opts.toUs), start, () => this.stopping).catch(() => null);
         if (done?.phases) done.phases.readers = r.readersOpen; // (the open at the position after the workers: open-watch.mjs)
         const s = r.session;
@@ -990,7 +1006,7 @@ export class DeskService {
       if (this.stopping) throw Error('The desk is stopping'); // checked and registered in one step: persistReplays sees it or it never exists
     } catch (e) { this.dropReplayMarkets(r); r.session.close(); throw e; }
     lap('restore');
-    this.recordBudget(r, 'open', { ...judge(r.restoredFrom ? 'reopen-' + r.restoredFrom : 'open', performance.now() - started), phases });
+    this.recordBudget(r, 'open', { ...judge(r.restoredFrom ? 'reopen-' + (r.restoredFrom === 'keyframe' && keyframe?.day ? 'day-keyframe' : r.restoredFrom) : 'open', performance.now() - started), phases });
     this.replays.set(group, r);
     for (const id of r.ids) this.resnapshot(this.markets.get(id));
     // Opening at a saved position advanced the replay (rebuilt cold, or from a keyframe): the checkpoints it took are
@@ -1441,6 +1457,7 @@ export class DeskService {
       else if (action === 'seek') { value = typeof value === 'string' && value.trim() !== '' ? Number(value) : value; if (typeof value !== 'number' || !Number.isFinite(value)) throw Error('Seek needs a time in µs'); }
     } catch (e) { return Promise.reject(e); }
     const ticket = ++r.tickets;
+    if (action === 'seek' || action === 'step') this.dayKeyframes?.foreground('replay ' + action); // a running day-keyframe build ends (its memory goes back) and waits
     if (action === 'seek' || action === 'close') { r.latestSeek = ticket; r.session.cancel(); }
     // A seek or step is waited for (its reply, then the windows' redraw): background pieces rest while it runs (turns.mjs).
     const control = () => this.runReplayControl(r, ticket, action, value);
@@ -1501,6 +1518,7 @@ export class DeskService {
         : rebuild ? { kind: 'fresh', position: null } : { kind: 'states', position: this.currentPosition(s), states: r.opts.keys.map(k => r.markets.get(k)), identity: s.trace.snapshot() };
       let parallel = null;
       if (this.parallelSeekOn(r, start) && await this.estimateLines(r, start.position ? start.position.clockUs : r.opts.fromUs, target) >= this.parallelMinLines()) {
+        await this.sizeSeekWorkers(r, target);
         parallel = await this.parallelSeek(r, target, start, () => r.latestSeek !== ticket || this.stopping || this.replays.get(r.group) !== r);
         if (parallel?.phases) parallel.phases.readers = r.readersOpen; // (the open at the target after the workers: open-watch.mjs)
         if (parallel === 'cancelled') return { state: s.state, clockUs: s.clockUs, superseded: true };
@@ -1539,7 +1557,8 @@ export class DeskService {
       void this.rememberReads(r, s.trace.snapshot()).catch(() => {}); // a later seek back here need not hash these bytes again
       // A keyframe this replay wrote itself (its own earlier pass) serves a seek in a range it already replayed: that row's budget.
       const own = fromKeyframe && r.ownKeyframes?.has(kf.atUs);
-      this.recordBudget(r, 'seek', judge(seekKind({ fromKeyframe: fromKeyframe && !own, fromCheckpoint: (Boolean(cp) && !fromKeyframe) || own, backward: before }), performance.now() - started));
+      // A precomputed day keyframe serves a cold seek of a day (budget: cold first seek), not a "keyframe seek" of a range replayed before.
+      this.recordBudget(r, 'seek', judge(fromKeyframe && kf.day && !own ? 'day-keyframe' : seekKind({ fromKeyframe: fromKeyframe && !own, fromCheckpoint: (Boolean(cp) && !fromKeyframe) || own, backward: before }), performance.now() - started));
     } else if (action === 'close') {
       const saveError = await this.forgetReplay(r.group);
       return { state: 'stopped', clockUs: s.clockUs, ...(saveError ? { saveError } : {}) };
@@ -1575,19 +1594,25 @@ export class DeskService {
     const store = join(this.runtime, 'live-store'), ctxs = r.opts.keys.map(k => this.keyframeContextFor(r, k));
     const lists = await Promise.all(ctxs.map(c => keyframeTimes(store, c)));
     const times = lists[0].filter(t => t > afterUs && t <= targetUs && lists.every(l => l.includes(t))).reverse();
+    // A precomputed day set (day-keyframes.mjs) is built with its instrument's own first message as the session seed; its
+    // manifest lists the other seeds proven to give the same state (seedServes). Read once per lookup.
+    const manifests = times.length ? await Promise.all(ctxs.map(c => readDayManifest(store, c))) : [];
     for (const atUs of times.slice(0, 4)) {
       // Headers first (keyframe format 2): position and identity are checked before any state is decoded.
       const parts = await Promise.all(ctxs.map(c => readKeyframeHeader(store, c, atUs)));
       if (parts.some(p => !p)) continue;
-      if (seedUs != null && parts.some(p => p.position.firstUs !== seedUs)) continue; // another session seed: not this replay's state
+      if (seedUs != null && parts.some((p, i) => !seedServes(manifests[i], p.position.firstUs, seedUs))) continue; // another session seed, not proven the same: not this replay's state
       const lines = parts.reduce((a, p) => a + p.position.consumed, 0);
       if (lines > maxLines) continue;
       const identity = joinIdentities(parts.map(p => p.identity));
       if (await this.verifyIdentity(r.opts.source, identity)) { await Promise.all(ctxs.map(c => removeKeyframe(store, c, atUs))); continue; }
       const last = parts.map(p => p.position.lastUs).filter(x => x != null);
-      const position = { atUs, clockUs: atUs, firstUs: parts[0].position.firstUs, lines, consumed: parts.map(p => p.position.consumed), lastByKey: parts.map(p => p.position.lastUs),
+      // The replay's own seed (a day set's part may carry its instrument's seed, proven equivalent above).
+      const position = { atUs, clockUs: atUs, firstUs: seedUs ?? parts[0].position.firstUs, lines, consumed: parts.map(p => p.position.consumed), lastByKey: parts.map(p => p.position.lastUs),
         lastUs: last.length ? Math.max(...last) : 0, nextGridUs: parts[0].position.nextGridUs };
-      const kf = { atUs, ctxs, position, identity, fresh: true };
+      // day: some instrument's part is a precomputed day keyframe — a cold seek served from it is judged as a cold seek.
+      const day = parts.some((p, i) => isDayKeyframe(manifests[i], atUs, p.position.firstUs));
+      const kf = { atUs, ctxs, position, identity, fresh: true, day };
       if (!load) return kf; // a parallel seek's workers decode the states themselves; a seek on the desk thread loads them with loadKeyframeStates
       const states = await this.loadKeyframeStates(store, ctxs, atUs);
       if (states) return { ...kf, states };
@@ -1620,6 +1645,27 @@ export class DeskService {
   parallelSeekOn(r, start) {
     if (this.settings.replayWorkers === false || process.env.TRADEDESK_REPLAY_WORKERS === '0' || replayCalendar(r).live != null) return false;
     return !(start.kind === 'states' && start.position.lastByKey.some(x => x === undefined));
+  }
+  /**
+   * Worker threads of the next parallel seek (parallelSeek reads this.replayWorkers): a fixed number when one was set (tests,
+   * benches), else what sizeSeekWorkers chose for this seek's memory, else workerCount.
+   */
+  get replayWorkers() { return this.fixedReplayWorkers ?? this.sizedReplayWorkers; }
+  set replayWorkers(n) { this.fixedReplayWorkers = n; }
+  /**
+   * Size the next parallel seek's worker pool by memory (replay-budgets.mjs seekWorkersFor: the hub's RSS ≤ 3 GB with six
+   * workers each holding a full-day state was 3.3–3.5 GB on the desk, fix/full-day-replay): the instruments' lines from the
+   * range start to where the seek is going decide their workers' size. Same results with any number of workers.
+   */
+  async sizeSeekWorkers(r, targetUs = null) {
+    this.sizedReplayWorkers = undefined;
+    if (this.fixedReplayWorkers != null) return this.fixedReplayWorkers;
+    const to = targetUs ?? r.opts.toUs;
+    const est = await this.estimateLines(r, r.opts.fromUs, to, true).catch(() => null);
+    const max = workerCount(r.opts.keys.length);
+    this.sizedReplayWorkers = est ? seekWorkersFor({ linesByKey: est.byKey, rssNow: this.memoryNow().rss, max }) : max;
+    r.seekWorkers = { chosen: this.sizedReplayWorkers, max, rssMB: Math.round(this.memoryNow().rss / 2 ** 20) };
+    return this.sizedReplayWorkers;
   }
   /** Estimated lines to apply below which a seek stays on the desk thread (worker start-up and the state transfer cost about that much). */
   parallelMinLines() { return this.parallelMinLinesOverride ?? 750_000; }
