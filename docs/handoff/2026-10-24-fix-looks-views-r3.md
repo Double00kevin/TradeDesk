@@ -14,7 +14,7 @@ Branch `fix/looks-views-r3` from main cacf00d (keeps PR #66's holdKey). Harness 
 
 - `node --check` on looks.mjs and expect.mjs.
 - `node --test tests/acceptance-looks.test.mjs tests/acceptance-fullday.test.mjs`: 19 / 19 pass. New tests: tradingPhase edges (CME 16:16 closed, 15:59:59 overnight, 08:30 RTH, Thursday 16:59 / 17:00, weekend and Sunday open, rates, energy, grains close and break, YM, Eurex); day-scan picks (the 16:16 wall loses to an older RTH one, overnight before closed, closed only as fallback, a wall running into the close, ended walls preferred, a reload band whose seek clock is after the close, `sameItem`); E08 lines (30 events in view → 30 lines); confluence day scan (an RTH IB bar on the second instrument beats a post-close band on the primary; post-close alone is a stated fallback).
-- `npm test`: see the report.
+- `npm test`: 1439 / 1454 pass; the 12 known guarded failures (S02×2, S03×2, H08×2, M06, M07×2, A05×3) plus workspace-launch ×3, which need a built `dist/` (fresh worktree): after `npm run build` that file passes 3 / 3.
 
 ## Limits
 
