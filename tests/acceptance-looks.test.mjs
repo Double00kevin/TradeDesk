@@ -3,7 +3,7 @@
 // judgement of LOOK-TPO-SPLIT (charts2: what was drawn, not the setting — run-191533).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LOOKS, looksMarkdown, pickScan, pickNow, sameItem, sessionPick, paceViewLines, confluencePick } from '../scripts/acceptance/checks/looks.mjs';
+import { LOOKS, looksMarkdown, pickScan, pickNow, sameItem, sessionPick, paceViewLines, confluencePick, freeLinkGroup, linkedCharts, specText, paceSpacing, swingSpacing, priceFitStep, drawingPriceRange, uaFrame, domWindow, framedPhase, scanLocated, phaseOfTimes } from '../scripts/acceptance/checks/looks.mjs';
 import { tpoLettersDrawn } from '../scripts/acceptance/checks/charts2.mjs';
 import { ROWS } from '../scripts/acceptance/matrix.mjs';
 import { regimeMinutes, unfinished, confluenceTd, onTradingDate, ReloadReading, WallReading, RollingMedian, bookReadings } from '../scripts/acceptance/lib/expect-studies.mjs';
@@ -157,16 +157,17 @@ const ms = us => us / 1000;
 test('tradingPhase: CME 17:00 → 16:00 CT with 16:00–17:00 closed and RTH 08:30–15:00; grains break and close; Eurex; weekend', () => {
   const ph = (key, us) => tradingPhase(key, us);
   assert.equal(ph('CME:ESZ6', CT(23, 16, 16)), 'closed'); // the reviewed wall: after the 16:00 close
-  assert.equal(ph('CME:ESZ6', CT(23, 15, 59, 59)), 'overnight'); // post-RTH, still the session
+  assert.equal(ph('CME:ESZ6', CT(23, 15, 59, 59)), 'post'); // post-RTH (Globex "Post" 15:00–16:00 CT), still the session
   assert.equal(ph('CME:ESZ6', CT(23, 11, 58)), 'rth');
-  assert.equal(ph('CME:ESZ6', CT(23, 8, 29)), 'overnight'); assert.equal(ph('CME:ESZ6', CT(23, 8, 30)), 'rth'); assert.equal(ph('CME:ESZ6', CT(23, 15, 0)), 'overnight');
+  assert.equal(ph('CME:ESZ6', CT(23, 8, 29)), 'overnight'); assert.equal(ph('CME:ESZ6', CT(23, 8, 30)), 'rth'); assert.equal(ph('CME:ESZ6', CT(23, 15, 0)), 'post'); assert.equal(ph('CME:ESZ6', CT(23, 14, 59, 59)), 'rth'); assert.equal(ph('CME:ESZ6', CT(23, 15, 2)), 'post');
   assert.equal(ph('CME:NQZ6', CT(22, 16, 59)), 'closed'); assert.equal(ph('CME:NQZ6', CT(22, 17, 0)), 'overnight'); // Thursday's maintenance window, then the reopen
   assert.equal(ph('CME:ESZ6', CT(24, 12, 0)), 'closed'); assert.equal(ph('CME:ESZ6', CT(25, 16, 59)), 'closed'); assert.equal(ph('CME:ESZ6', CT(25, 17, 0)), 'overnight'); // weekend, Sunday open
-  assert.equal(ph('CBOT:ZNZ6', CT(23, 16, 30)), 'closed'); assert.equal(ph('NYMEX:CLZ6', CT(23, 14, 0)), 'overnight'); assert.equal(ph('NYMEX:CLZ6', CT(23, 9, 0)), 'rth');
+  assert.equal(ph('CBOT:ZNZ6', CT(23, 16, 30)), 'closed'); assert.equal(ph('NYMEX:CLZ6', CT(23, 14, 0)), 'post'); assert.equal(ph('NYMEX:CLZ6', CT(23, 7, 0)), 'overnight'); assert.equal(ph('NYMEX:CLZ6', CT(23, 9, 0)), 'rth');
   assert.equal(ph('CBOT:ZCZ6', CT(23, 13, 25)), 'closed'); assert.equal(ph('CBOT:ZCZ6', CT(23, 7, 50)), 'closed'); assert.equal(ph('CBOT:ZCZ6', CT(23, 9, 0)), 'rth'); assert.equal(ph('CBOT:ZCZ6', CT(22, 20, 0)), 'overnight');
   assert.equal(ph('CBOT:YMZ6', CT(23, 9, 0)), 'rth'); // CME equity hours
   const berlin = (h, mi = 0) => zoneTime({ y: 2026, m: 10, d: 23, h, mi }, 'Europe/Berlin');
-  assert.equal(ph('EUREX:FDAXZ6', berlin(0, 30)), 'closed'); assert.equal(ph('EUREX:FDAXZ6', berlin(8)), 'overnight'); assert.equal(ph('EUREX:FDAXZ6', berlin(10)), 'rth'); assert.equal(ph('EUREX:FDAXZ6', berlin(22, 5)), 'closed');
+  assert.equal(ph('EUREX:FDAXZ6', berlin(0, 30)), 'closed'); assert.equal(ph('EUREX:FDAXZ6', berlin(8)), 'overnight'); assert.equal(ph('EUREX:FDAXZ6', berlin(10)), 'rth'); assert.equal(ph('EUREX:FDAXZ6', berlin(22, 5)), 'closed'); assert.equal(ph('EUREX:FDAXZ6', berlin(18)), 'post');
+  assert.equal(ph('CME:ESZ6', CT(25, 18, 0)), 'overnight'); assert.equal(ph('CME:ESZ6', CT(22, 17, 30)), 'overnight'); // Sunday / weekday evening: before the next RTH
 });
 
 test('day-scan picks prefer RTH, then the overnight session; a post-close one only as a stated fallback', () => {
@@ -189,7 +190,7 @@ test('day-scan picks prefer RTH, then the overnight session; a post-close one on
   assert.deepEqual(pickScan('reload', { reload: { bands: [early, late] }, wall: { walls: [] } }, 'CME:ESZ6'), { item: early, phase: 'rth' });
   // At a clock (page columns): RTH preferred too, but no seek-clock condition — the late band alone is inside the session there.
   assert.deepEqual(pickNow('reload', { reload: { bands: [early, late] }, wall: { walls: [] } }, 'CME:ESZ6'), { item: early, phase: 'rth' });
-  assert.deepEqual(pickNow('reload', { reload: { bands: [late] }, wall: { walls: [] } }, 'CME:ESZ6'), { item: late, phase: 'overnight' });
+  assert.deepEqual(pickNow('reload', { reload: { bands: [late] }, wall: { walls: [] } }, 'CME:ESZ6'), { item: late, phase: 'post' }); // 15:57–15:59 CT: the post-RTH segment
   assert.equal(pickScan('reload', { reload: { bands: [late] }, wall: { walls: [] } }, 'CME:ESZ6').phase, 'closed');
   assert.equal(sessionPick([], 'CME:ESZ6', () => []), null);
   // The page-column reading at the sought clock: the scan's wall (same side and price, start within 5 s), not merely the newest.
@@ -218,4 +219,108 @@ test('confluence day scan: defaults first, newest bar with a band inside trading
   const fb = confluencePick([post], sessionStartUs);
   assert.deepEqual([fb.key, fb.i, fb.phase], ['CME:ESZ6', 0, 'closed']); assert.match(fb.fallback, /^FALLBACK: no confluence band inside trading hours on any instrument/);
   assert.ok(confluencePick([{ key: 'CME:ESZ6', bars: [] }], sessionStartUs).none);
+});
+
+// ---- round-3 screenshot review (2026-10-23 replay, 11:58 CT) -------------------------------------------------------------------
+test('post-RTH ranks with the overnight session (picks unchanged) and is named so; a scan pick is only where to look', () => {
+  // F13.03: page reading ended 14:59:59 [RTH], replay at 15:02 → the framed view is in the post-RTH segment, not "overnight".
+  const band = { side: 1, tick: 26000, from: ms(CT(23, 14, 58)), endAt: ms(CT(23, 14, 59, 59)), reloads: 2, pulled: 0, consumed: 137, end: 'through' };
+  assert.equal(phaseOfTimes('CME:ESZ6', [band.from, band.endAt]), 'rth');
+  assert.equal(framedPhase('reload', 'CME:ESZ6', band, CT(23, 15, 2)), 'post');
+  assert.equal(framedPhase('reload', 'CME:ESZ6', band, CT(23, 14, 59, 59)), 'rth');
+  const night = { ...band, from: ms(CT(23, 3, 0)), endAt: ms(CT(23, 3, 1)) }, post = { ...band, from: ms(CT(23, 15, 20)), endAt: ms(CT(23, 15, 21)) };
+  assert.deepEqual(sessionPick([night, post], 'CME:ESZ6', x => [x.from, x.endAt]), { item: post, phase: 'post' }); // same rank: the newest
+  const L = { px: (key, k) => (k * 0.25).toFixed(2) };
+  const t = scanLocated(L, 'CME:ESZ6', 'band', { ...band, consumed: 203, endAt: ms(CT(23, 15, 0)) });
+  assert.match(t, /^Day scan \(synthetic 250 ms sampling — only locates it; judge the page reading\) located CME:ESZ6 ask band 6500\.00 confirmed 14:58:00 CT \[RTH\]$/);
+  assert.doesNotMatch(t, /consumed|ended|203/); // the scan's own counts are not repeated beside the page reading's
+  assert.match(scanLocated(L, 'CME:ESZ6', 'wall', { side: 0, tick: 26000, first: ms(CT(23, 15, 1)), conf: null }), /bid wall 6500\.00 first seen 15:01:00 CT \[post-RTH session segment\]$/);
+});
+
+test('E18: the look\'s link group holds no other chart of the market, so its 1-minute chart supplies the pools (R12)', () => {
+  const P = (kind, link, marketId, spec = null, id = kind + link + marketId) => ({ id, kind, link, marketId, spec });
+  // Round 3: a 5-minute ESZ6 chart linked blue came first in the group.
+  const ws = [P('chart', 'none', 'm1', { kind: 'time', seconds: 300 }), P('chart', 'blue', 'm1', { kind: 'time', seconds: 300 }, 'old5m'), P('chart', 'red', 'm2', { kind: 'time', seconds: 60 })];
+  assert.equal(freeLinkGroup(ws, 'm1'), 'green'); // red and blue are used by some panel
+  assert.equal(freeLinkGroup([], 'm1'), 'red');
+  const all = ['red', 'green', 'blue', 'yellow', 'purple', 'orange'];
+  assert.equal(freeLinkGroup(all.map(g => P('stats', g, 'm9')), 'm1'), 'red'); // every group used, none by a chart of m1
+  assert.equal(freeLinkGroup(all.map(g => P('chart', g, 'm1', { kind: 'time', seconds: 60 })), 'm1'), null);
+  // linkedCharts mirrors mbo-panel linkedChartSpecs: workspace order, charts of the market in the group.
+  const look = [...ws, P('chart', 'green', 'm1', { kind: 'time', seconds: 60 }, 'look1m'), P('mbo', 'green', 'm1')];
+  assert.deepEqual(linkedCharts(look, 'green', 'm1').map(p => p.id), ['look1m']);
+  assert.deepEqual(linkedCharts([...ws, ...look], 'blue', 'm1').map(p => p.id), ['old5m', 'old5m']);
+  assert.deepEqual(linkedCharts(look, 'none', 'm1'), []);
+  assert.deepEqual(['1m', '5m', '1h', '30s', '500T', '1000V', '4R'], [{ kind: 'time', seconds: 60 }, { kind: 'time', seconds: 300 }, { kind: 'time', seconds: 3600 }, { kind: 'time', seconds: 30 }, { kind: 'tick', count: 500 }, { kind: 'volume', size: 1000 }, { kind: 'range', ticks: 4 }].map(specText));
+});
+
+test('E18: pools follow the bars of the chart that supplies them (a 5-minute swing high is not a 1-minute one)', () => {
+  // Swing Points L 2 / R 2: a swing high at the middle bar of five. On 1-minute bars the 10:02 bar's high 110 is a swing; on
+  // 5-minute bars (one bar) there is none — the same sweep through 110 is a pool only with the 1-minute chart.
+  const t0 = CT(23, 10, 0), mk = (i, h) => bar(100, h, 99, 100, { start: t0 + i * 60e6 });
+  const b1 = [mk(0, 101), mk(1, 102), mk(2, 110), mk(3, 102), mk(4, 101), mk(5, 101), mk(6, 101)];
+  const rows = [{ t: t0 + 1e6, tick: 100 }, { t: t0 + 6 * 60e6, tick: 100 }]; // (session high 100: not a pool for the sweep)
+  const sizes = Array.from({ length: 20 }, (_, i) => ({ time: t0 + 6 * 60e6 + i * 1e6, side: -1, from: 100, to: 99, size: 5 }));
+  const sw = { time: t0 + 6 * 60e6 + 30e6, side: 1, from: 109, to: 111, size: 50 };
+  const with1 = stopSpotterOf(rows, [...sizes, sw], b1, sessionStartUs, {})._events.filter(e => e.time === sw.time);
+  const b5 = [bar(100, 110, 99, 100, { start: t0 }), bar(100, 101, 99, 100, { start: t0 + 300e6 })];
+  const with5 = stopSpotterOf(rows, [...sizes, sw], b5, sessionStartUs, {})._events.filter(e => e.time === sw.time);
+  assert.deepEqual(with1.map(e => [e.pools, e.qualifies]), [[[110], true]]); // a "swing high" entry with the 1-minute chart
+  assert.deepEqual(with5, []); // none with the 5-minute chart's bars
+});
+
+test('E08 view: ≥ 40 px per bar, about 25 bars across the plot', () => {
+  assert.equal(paceSpacing(800), 40); assert.equal(paceSpacing(1800), 72); assert.equal(paceSpacing(1000), 40);
+  assert.ok(Math.floor(1800 / paceSpacing(1800)) === 25 && Math.floor(800 / paceSpacing(800)) === 20);
+});
+
+test('E04 view: the completed leg and the newest bar fit at ≤ 14 px, never below the minimum', () => {
+  assert.equal(swingSpacing(1400, 60), 14); assert.equal(swingSpacing(1400, 136), 10); assert.equal(swingSpacing(300, 400), 3);
+  for (const [w, n] of [[1400, 60], [1400, 136], [900, 200]]) { const s = swingSpacing(w, n); if (s > 3) assert.ok(s * n <= w); }
+});
+
+test('fitPrice steps: zoom in on a compressed axis, out for levels above it, then centre — converging on a model of the chart', () => {
+  // The chart (chart.ts wheel over the price axis): tickPx × exp(−deltaY / 400), the tick under the pointer kept; ↑ / ↓ a tenth of the plot.
+  const run = (top, bottom, lo, hi, H = 600) => {
+    let v = { top, bottom, tickPx: H / (top - bottom) }, k = 0;
+    for (; k < 60; k++) {
+      const s = priceFitStep(v, lo, hi); if (s.done) break;
+      if (s.wheel != null) { const a = s.anchor ?? (v.top + v.bottom) / 2, ya = (v.top - a) * v.tickPx, px = v.tickPx * Math.exp(-s.wheel / 400); v = { tickPx: px, top: a + ya / px, bottom: a + ya / px - H / px }; }
+      else { const d = (s.key === 'ArrowUp' ? 0.1 : -0.1) * (v.top - v.bottom); v = { ...v, top: v.top + d, bottom: v.bottom + d }; }
+    }
+    return { v, k };
+  };
+  // ua-tracker: 400 ticks shown, levels 26000 … 26012 → zoomed in (about 1.4 × 14 ticks).
+  let { v, k } = run(26200, 25800, 26000, 26012); assert.ok(k < 60); assert.ok(v.top >= 26013 && v.bottom <= 25999); assert.ok((v.top - v.bottom) / 14 <= 2 && (v.top - v.bottom) / 14 >= 1.25);
+  // F07.01: the 261.8 % level far above the plot → zoomed out until every level is in.
+  ({ v, k } = run(26050, 26000, 26005, 26140)); assert.ok(k < 60 && v.top >= 26141 && v.bottom <= 26004);
+  // Range wholly off the plot (dom-important PDL far below).
+  ({ v, k } = run(26050, 26000, 25700, 25720)); assert.ok(k < 60 && v.top >= 25721 && v.bottom <= 25699);
+  assert.deepEqual(priceFitStep({ top: 110, bottom: 90, tickPx: 30 }, 96, 104), { done: true }); // 20 ticks for 10: kept
+});
+
+test('F07.01: the price range of every drawn level includes the 261.8 % projection, the channel line and the rays at the right edge', () => {
+  const want = { hline: [[3, 195]], fib: [[10, 110], [14, 130]], fibext: [[30, 108], [33, 140], [36, 125]], channel: [[24, 156], [28, 173], [26, 190]], ray: [[42, 156], [44, 173]], fan: [[42, 108], [44, 140]], hray: [[1, 104]] };
+  const r = drawingPriceRange(want, 47);
+  const fe = r.levels.find(x => x[0] === 'fibext 261.8 %'); assert.ok(Math.abs(fe[1] - (125 + 32 * 2.618)) < 1e-9);
+  assert.equal(r.hi, Math.ceil(125 + 32 * 2.618)); // 209 > the horizontal line at 195
+  assert.equal(r.levels.find(x => x[0] === 'channel C-line at B')[1], 173 + (190 - (156 + 173) / 2));
+  assert.equal(r.levels.find(x => x[0] === 'fan 1 at the right edge')[1], 108 + 32 * (47 - 42) / 2);
+  assert.equal(r.lo, 104);
+});
+
+test('ua-tracker frame: the levels near the bars in view, not an open level far away', () => {
+  const bars = Array.from({ length: 10 }, (_, i) => bar(0, 1005 + (i % 3), 1000 - (i % 2), 0));
+  const lv = [{ kind: 'high', tick: 1006, at: 6, repairedAt: 8 }, { kind: 'low', tick: 999, at: 7, repairedAt: null }, { kind: 'high', tick: 1100, at: 1, repairedAt: null }, { kind: 'low', tick: 1001, at: 2, repairedAt: 3 }, { kind: 'high', tick: 1009, at: 4, repairedAt: null }];
+  const f = uaFrame(lv, bars, [5, 6, 7, 8, 9]);
+  assert.deepEqual(f.framed.map(x => x.tick), [1006, 999, 1009]); // 1001 repaired before the view; 1100 open but 93 ticks away
+  assert.deepEqual(f.outside.map(x => x.tick), [1100]); assert.deepEqual([f.lo, f.hi, f.barsLo, f.barsHi], [997, 1011, 999, 1007]); // bars 999–1007 and levels 999–1009, ± 2
+  assert.deepEqual([uaFrame([lv[2]], bars, [5, 6, 7, 8, 9]).lo, uaFrame([lv[2]], bars, [5, 6, 7, 8, 9]).hi], [997, 1009]); // no level near: the bars alone
+  assert.deepEqual(uaFrame(lv, bars, []).framed, []);
+});
+
+test('dom-important: the DOM window holding the most levels (ties nearest the last price)', () => {
+  assert.deepEqual(domWindow([100, 129, 105, 112, 300], 30, 110), { centre: 115, count: 4, from: 100, to: 129 });
+  assert.deepEqual(domWindow([100, 200], 30, 190), { centre: 200, count: 1, from: 200, to: 200 });
+  assert.equal(domWindow([], 30), null);
 });

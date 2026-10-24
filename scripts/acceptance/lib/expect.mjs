@@ -49,8 +49,10 @@ export function tradingHoursOf(key) {
   return ex === 'CBOT' && GRAINS.includes(root) ? HOURS.GRAINS : HOURS[ex] || HOURS.CME;
 }
 /**
- * Where µs `us` falls in instrument `key`'s weekly hours: 'rth' (regular hours), 'overnight' (inside the session, outside RTH) or
- * 'closed' (the daily maintenance / settlement window after the close — CME 16:00–17:00 CT —, a daily break, the weekend).
+ * Where µs `us` falls in instrument `key`'s weekly hours: 'rth' (regular hours), 'overnight' (inside the session before the RTH
+ * open — CME 17:00 → 08:30 CT, docs/SESSIONS.md preset segments Asia / London), 'post' (inside the session after the RTH close
+ * to the session close — CME equity index 15:00–16:00 CT, the Globex "Post" segment; US stocks post-market) or 'closed' (the
+ * daily maintenance / settlement window after the close — CME 16:00–17:00 CT —, a daily break, the weekend).
  */
 export function tradingPhase(key, us) {
   const h = tradingHoursOf(key), p = zoneParts(us, h.zone), m = p.h * 60 + p.mi, mm = ([a, b]) => a * 60 + b;
@@ -59,7 +61,8 @@ export function tradingPhase(key, us) {
     if (wd === 'Sat' || (wd === 'Fri' && m >= close) || (wd === 'Sun' && m < open) || (m >= close && m < open)) return 'closed';
   } else if (!weekday || m < open || m >= close) return 'closed';
   if ((h.breaks || []).some(([a, b]) => m >= mm(a) && m < mm(b))) return 'closed';
-  return weekday && m >= mm(h.rth[0]) && m < mm(h.rth[1]) ? 'rth' : 'overnight';
+  if (!weekday) return 'overnight'; // Sunday evening's open (evening exchanges): before Monday's RTH
+  return m >= mm(h.rth[0]) && m < mm(h.rth[1]) ? 'rth' : m >= mm(h.rth[1]) && (open > close ? m < close : true) ? 'post' : 'overnight';
 }
 
 /** Session totals of the rows with t ≥ startUs. VWAP over every print (all sides). */
