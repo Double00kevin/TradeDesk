@@ -12,6 +12,8 @@ export const SEEK_BUDGET_MS = {
   'reopen-keyframe': 15000, // reopen resumed from a keyframe, then replayed to the saved position
   'reopen-replay': 60000, // cold reopen
   open: 60000, // a new replay opened at its range start
+  'day-keyframe': 60000, // cold first seek served from a precomputed day keyframe (day-keyframes.mjs): the cold-seek budget
+  'reopen-day-keyframe': 60000, // cold reopen served from a precomputed day keyframe: the cold-reopen budget
 };
 /** Hub memory budget (bytes): post-GC heap ≤ 2.0 GB, RSS ≤ 3 GB. */
 export const HEAP_BUDGET_BYTES = 2 * 1024 ** 3, RSS_BUDGET_BYTES = 3 * 1024 ** 3;
@@ -42,4 +44,27 @@ export function missLine(group, action, j) {
 /** Memory figures against the budgets, from process.memoryUsage()-like numbers. */
 export function memoryReport({ heapUsed, rss }) {
   return { heapUsed, heapBudget: HEAP_BUDGET_BYTES, heapOver: heapUsed > HEAP_BUDGET_BYTES, rss, rssBudget: RSS_BUDGET_BYTES, rssOver: rss > RSS_BUDGET_BYTES, pressure: heapUsed > HEAP_PRESSURE * HEAP_BUDGET_BYTES };
+}
+
+/**
+ * Worker memory model for a parallel seek (perf/day-keyframes-precompute; TradeDesk's own rule): an instrument's worker holds
+ * its market's state at the target, which grows with the instrument's recorded lines from the range start (tape, heat
+ * columns, book), plus the isolate's own base. Measured on the desk PC on 2026-10-23 (handoff): see WORKER_BYTES_PER_LINE.
+ * The main thread holds each result's encoded bytes until all are in (MAIN_BYTES_PER_LINE).
+ */
+export const WORKER_BASE_BYTES = 64 * 2 ** 20, WORKER_BYTES_PER_LINE = 3.5, MAIN_BYTES_PER_LINE = 0.8;
+/** RSS share a parallel seek may plan up to (the rest is margin for the event loop's own garbage and the decode). */
+export const SEEK_RSS_SHARE = 0.9;
+/**
+ * How many worker threads a parallel seek may run at once so the hub's RSS stays within its budget: the most `max` such that
+ * the RSS now, the results the main thread will hold and the `w` largest instruments' workers (the seek runs the longest
+ * first, so the largest run together) fit SEEK_RSS_SHARE of the RSS budget. At least one. linesByKey: each instrument's
+ * recorded lines from the range start to the target.
+ */
+export function seekWorkersFor({ linesByKey, rssNow, max, budget = RSS_BUDGET_BYTES }) {
+  const est = linesByKey.map(n => WORKER_BASE_BYTES + WORKER_BYTES_PER_LINE * n).sort((a, b) => b - a);
+  const room = SEEK_RSS_SHARE * budget - rssNow - MAIN_BYTES_PER_LINE * linesByKey.reduce((a, b) => a + b, 0);
+  let w = 0, used = 0;
+  while (w < Math.min(max, est.length) && used + est[w] <= room) used += est[w++];
+  return Math.max(1, w);
 }

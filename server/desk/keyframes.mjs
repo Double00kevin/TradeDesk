@@ -78,6 +78,19 @@ export const contextHash = ctx => createHash('sha256').update(canonical(ctx)).di
 function contextDir(store, ctx) {
   const d = derivedRoot(store); return d ? join(d, dayOf(ctx.fromUs), ctx.source, safe(ctx.key), 'keyframes', contextHash(ctx)) : null;
 }
+/** The folder holding one context's keyframes (null when the store has no derived root). */
+export const keyframeDir = contextDir;
+/**
+ * The manifest of a context's precomputed day keyframes (day-keyframes.mjs: written for every recorded instrument of a closed
+ * day by the desk's background job). Its keyframes are ordinary keyframes of this format; the manifest says which times are
+ * the day's set, the session seed they were built with and which other seeds were proven to give the same state.
+ */
+export const DAY_MANIFEST = 'day.json';
+/** A context folder's day manifest, or null. */
+export async function readDayManifest(store, ctx) {
+  const dir = contextDir(store, ctx); if (!dir) return null;
+  try { const m = JSON.parse(await readFile(join(dir, DAY_MANIFEST), 'utf8')); return m && m.kind === 'day-keyframes' && canonical(m.context) === canonical(ctx) ? m : null; } catch { return null; }
+}
 /** The instrument's own part of a ReadTrace snapshot (listings and segments of that key only). */
 export function identityFor(identity, key) {
   return { version: identity.version, listings: identity.listings.filter(l => l.key === key), segments: identity.segments.filter(s => s.key === key) };
@@ -213,12 +226,17 @@ export async function enforceDerivedBudget(store, maxBytes, baseSpacingUs = 300e
   let spacingUs = null;
   if (total > maxBytes && days.length) {
     const dirs = await keyframeDirs(join(root, days[0]));
+    // A day's precomputed keyframes (day-keyframes.mjs) are not thinned: their spacing is what keeps a cold seek of the day
+    // within its budget. When thinning the others is not enough, the day goes whole (below).
+    const dayTimes = new Map();
+    for (const dir of dirs) { const m = JSON.parse(await readFile(join(dir, DAY_MANIFEST), 'utf8').catch(() => 'null')); dayTimes.set(dir, new Set(m?.kind === 'day-keyframes' ? m.times || [] : [])); }
     for (let every = baseSpacingUs; total > maxBytes && every < 86400e6;) {
       every *= 2; spacingUs = every;
       for (const dir of dirs) {
         const ctx = JSON.parse(await readFile(join(dir, 'context.json'), 'utf8').catch(() => 'null'));
         for (const n of (await readdir(dir).catch(() => [])).filter(x => /^\d+\.kf$/.test(x))) {
           const at = Number(n.slice(0, -3));
+          if (dayTimes.get(dir).has(at)) continue;
           if (!ctx || (at - ctx.fromUs) % spacingUs !== 0) { for (const p of [join(dir, n), join(dir, n + 'h')]) { const s = (await stat(p).catch(() => ({ size: 0 }))).size; await unlink(p).catch(() => {}); total -= s; } }
         }
       }
@@ -227,6 +245,30 @@ export async function enforceDerivedBudget(store, maxBytes, baseSpacingUs = 300e
   }
   return { totalBytes: total, removedDays, spacingUs };
 }
+/**
+ * Keyframe folders of one derived day whose context was built by another replay engine version: no replay of this engine can
+ * use them (keyframeContext carries the version), so they only take disk. Removed; returns how many.
+ */
+export async function removeOtherEngineKeyframes(store, day) {
+  const root = derivedRoot(store); if (!root) return 0; let n = 0;
+  for (const dir of await keyframeDirs(join(root, day))) {
+    const ctx = JSON.parse(await readFile(join(dir, 'context.json'), 'utf8').catch(() => 'null'));
+    if (ctx && ctx.engine !== REPLAY_ENGINE_VERSION) { await rm(dir, { recursive: true, force: true }); n++; }
+  }
+  return n;
+}
+/** Every <source>/<KEY>/keyframes/<context> folder of one derived day that holds a day manifest, with the manifest. */
+export async function dayKeyframeSets(store, day) {
+  const root = derivedRoot(store); if (!root) return [];
+  const out = [];
+  for (const dir of await keyframeDirs(join(root, day))) {
+    const m = JSON.parse(await readFile(join(dir, DAY_MANIFEST), 'utf8').catch(() => 'null'));
+    if (m?.kind === 'day-keyframes') out.push({ dir, manifest: m, bytes: await dirSize(dir) });
+  }
+  return out;
+}
+/** Remove one context folder (a day's keyframe set leaving the retention window). */
+export async function removeKeyframeDir(dir) { await rm(dir, { recursive: true, force: true }); }
 /** Retention: remove the derived files of recording days that no longer exist (pruned or deleted). */
 export async function pruneDerived(store, rawDays) {
   const root = derivedRoot(store); if (!root) return [];

@@ -14,6 +14,9 @@
 // check functions) and, container only, [--perturb-charts <id,…|all>] (its second batch's expected values changed on purpose: each must FAIL).
 // --label defaults to "desk" on Windows and "container" elsewhere; a container / fixture report is never acceptance.
 import { writeFile, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { totalmem } from 'node:os';
+import { getHeapStatistics } from 'node:v8';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { args, launch, openDesk, request, hook, waitFor, Changes, runFolder, sleep } from './lib/browser.mjs';
@@ -301,4 +304,29 @@ function markdown(r) {
   return out.join('\n') + '\n';
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) await main();
+/**
+ * The harness's own heap (MB). On a full market-by-order day the expected-tape reader holds several GB (2026-10-23: ~3.4 GB;
+ * Node's default heap ran out in PL-REPLAY-SYNC — docs/handoff/2026-10-23-fix-full-day-replay.md), so the harness re-runs
+ * itself with this limit when it was started without one: 12 GB, at most 60 % of the PC's memory; TRADEDESK_HARNESS_HEAP_MB
+ * overrides. A limit given on the command line or in NODE_OPTIONS is left as it is.
+ */
+export function harnessHeapMb({ env = process.env, totalBytes = totalmem() } = {}) {
+  const asked = Number(env.TRADEDESK_HARNESS_HEAP_MB);
+  return Math.floor(asked > 0 ? asked : Math.min(12288, 0.6 * totalBytes / 2 ** 20));
+}
+/** The node arguments to re-run this harness with a larger heap, or null when it already has one (or is the re-run). */
+export function heapRespawnArgs({ execArgv = process.execArgv, argv = process.argv, env = process.env, limitBytes = getHeapStatistics().heap_size_limit, totalBytes = totalmem() } = {}) {
+  if (env.TRADEDESK_HARNESS_RESPAWNED === '1') return null;
+  if ([...execArgv, ...String(env.NODE_OPTIONS || '').split(/\s+/)].some(a => /^--max-old-space-size=/.test(a))) return null;
+  const mb = harnessHeapMb({ env, totalBytes });
+  if (limitBytes >= 0.95 * mb * 2 ** 20) return null;
+  return ['--max-old-space-size=' + mb, ...execArgv, argv[1], ...argv.slice(2)];
+}
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  const again = heapRespawnArgs();
+  if (again) {
+    const child = spawn(process.execPath, again, { stdio: 'inherit', env: { ...process.env, TRADEDESK_HARNESS_RESPAWNED: '1' } });
+    for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => child.kill(sig));
+    child.on('exit', (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
+  } else await main();
+}
