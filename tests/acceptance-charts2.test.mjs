@@ -8,7 +8,7 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zoneTime } from '../scripts/acceptance/lib/expect.mjs';
-import { tradingDateOf, perMinute, periodBars, deltaBars, rollingVwap, envelope, sessionMarks, sessionLevelsOf, nakedPoc, paceEvents, orderRows, orderDelta, icebergBooked, sampleWindow, decodePng, rgbOf, blend, close } from '../scripts/acceptance/lib/expect-charts2.mjs';
+import { tradingDateOf, perMinute, periodBars, deltaBars, rollingVwap, envelope, sessionMarks, sessionLevelsOf, nakedPoc, paceEvents, orderRows, orderDelta, icebergBooked, compactCount, sampleWindow, decodePng, rgbOf, blend, close } from '../scripts/acceptance/lib/expect-charts2.mjs';
 import { CHARTS2_CHECKS, CHARTS2_IDS, charts2Checks, pert } from '../scripts/acceptance/checks/charts2.mjs';
 import { CHECK_ORDER } from '../scripts/acceptance/checks/charts.mjs';
 import { ROWS, CHECKS } from '../scripts/acceptance/matrix.mjs';
@@ -102,6 +102,14 @@ test('MBO-derived iceberg booking (docs/PATTERN.md#mbo hand-worked example)', ()
   const sigs = [{ kind: 'iceberg', side: 1, hist: [[30e6, 3], [50e6, 7], [80e6, 10]] }, { kind: 'iceberg', side: -1, hist: [[150e6, 5]] }, { kind: 'sweep', side: -1, hist: [[70e6, 20]] }];
   assert.deepEqual(icebergBooked(sigs, bars, 2 * m), [7, 3, null], 'bars 0, 1 complete; 2 forming; B known after the last complete bar');
   assert.deepEqual(icebergBooked(sigs, bars, 3 * m), [7, 3, -5], 'with bar 2 complete');
+  // A size history with a gap (histGap) makes the bar where a change inside it is booked unknown (PATTERN.md#mbo "Booking").
+  const gap = [{ kind: 'iceberg', side: 1, hist: [[30e6, 3], [100e6, 9], [130e6, 12]], histGap: [50e6, 100e6] }];
+  assert.deepEqual(icebergBooked(gap, bars, 3 * m), [3, null, 3], 'the change at 100 s (inside the gap) is booked in bar 1: unknown');
+  assert.deepEqual(icebergBooked([{ ...gap[0], histGap: undefined }], bars, 3 * m), [3, 6, 3], 'the same history without a gap');
+});
+
+test('footprint compact numbers (docs/STUDIES.md#footprint "Numbers": 12,345 → 12.3K)', () => {
+  assert.deepEqual([999, 1661, 9999, 10000, 12345, -12345, 1234567, 2.5e9].map(compactCount), ['999', '1661', '9999', '10.0K', '12.3K', '-12.3K', '1.23M', '2.50B']);
 });
 
 test('correlation window sampling: forward-filled last price per interval and the anchor', () => {

@@ -20,6 +20,10 @@ test('aggressor ids zip onto live rows; orders by id, else time + side; big trad
   assert.deepEqual(z.rows.map(r => [r.tick, r.agg]), [[400, ''], [400, 'A'], [401, '']]);
   assert.deepEqual([z.live, z.ids], [2, 2], 'history rows and H lines skipped');
   assert.equal(withAggressorIds(rows, lines, 0.25, 1).rows[1].agg, '', 'ids only for the newest `keep` rows');
+  // The browser keeps ids for its newest `keep` LIVE prints; history (back-fill) rows carry none and never use up the count (October 23).
+  const rows2 = [rows[1], { t: 10.5, srcT: 10.5, price: 100, size: 4, side: 1, hist: true }, rows[2]];
+  assert.deepEqual(withAggressorIds(rows2, lines, 0.25, 2).rows.map(r => r.agg), ['A', '', ''], 'a history row among the newest does not drop an older live print\'s id');
+  assert.deepEqual(withAggressorIds(rows2, ['A', ''], 0.25, 1).rows.map(r => r.agg), ['', '', ''], 'ids given directly; keep 1: only the newest live print');
   // DEFINITIONS R1 example: buy 5 (A), 3 (A), 4 (B), 2 (no id), 1 (no id) at T; sell 6 (C) T+1, 2 (C) T+2; no side 9 at T+2.
   const t0 = 1000, R = [row(t0, 400, 5, 1, 'A'), row(t0, 401, 3, 1, 'A'), row(t0, 401, 4, 1, 'B'), row(t0, 401, 2, 1), row(t0, 401, 1, 1), row(t0 + 1, 399, 6, -1, 'C'), row(t0 + 2, 398, 2, -1, 'C'), row(t0 + 2, 398, 9, 0, 'D')];
   assert.deepEqual(aggressiveOrders(R).map(o => [o.volume, o.side, o.grouping, o.tick]), [[8, 1, 'id', 400], [4, 1, 'id', 401], [3, 1, 'time', 401], [8, -1, 'id', 399], [9, 0, null, 398]]);

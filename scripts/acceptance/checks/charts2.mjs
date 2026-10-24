@@ -13,7 +13,7 @@ import { readRecords, tapeFrom, folderOf } from '../lib/recording.mjs';
 import { streamRecords } from '../lib/flow-expect.mjs';
 import { toTick, timeBars, sessionStartUs, valueArea, volumeProfile, zoneTime, tpoProfile } from '../lib/expect.mjs';
 import { renkoBricks, pnfColumns, vwapOf, sma, sameDayAt } from '../lib/expect-charts.mjs';
-import { perMinute, periodBars, deltaBars, rollingVwap, envelope, sessionMarks, sessionLevelsOf, nakedPoc, paceEvents, OrderRowBuilder, orderDelta, icebergBooked, sampleWindow, decodePng, rgbOf, blend, close, tradingDateOf } from '../lib/expect-charts2.mjs';
+import { perMinute, periodBars, deltaBars, rollingVwap, envelope, sessionMarks, sessionLevelsOf, nakedPoc, paceEvents, OrderRowBuilder, orderDelta, icebergBooked, compactCount, sampleWindow, decodePng, rgbOf, blend, close, tradingDateOf } from '../lib/expect-charts2.mjs';
 import { drawChart, place, plan, settings, studyAt, val, rowsOfBar, compareBars, near, STAT_ROWS } from './charts.mjs';
 
 const TYPES = ['T', 'TC', 'HTO', 'HTE', 'HTF', 'TX', 'TR']; // the tape's lines (no BB: these checks need no best bid / offer)
@@ -45,8 +45,12 @@ async function colours(S, ...keys) { const t = await S.ui.theme(...keys); return
 async function shot(S, id, name) { await S.ui.panel(id).screenshot({ path: join(S.dir, 'screens', 'charts2-' + name + '.png') }).catch(() => {}); }
 /** Press a chart key (plot focused) and wait for the draw. */
 async function key(S, id, k) { const before = await S.ui.draws(id); await S.ui.focusPlot(id); await S.ui.page.keyboard.press(k); return S.ui.redrawn(id, before, { timeoutMs: 15_000 }).catch(() => S.ui.info(id, false)); }
+/** Bar index i drawn wholly inside the plot (its slot [x − spacing / 2, x + spacing / 2] within the canvas's plot area). */
+const inside = g => i => g.x(i) - g.r.spacing / 2 >= g.box.x && g.x(i) + g.r.spacing / 2 <= g.box.x + g.plotW;
 /** Zoom in with '+' until the chart's spacing reaches `px` (at most 25 presses). */
-async function zoomTo(S, id, px) { for (let k = 0; k < 25; k++) { const r = (await S.ui.info(id, false)).rendered; if (r.spacing >= px) return r; await key(S, id, '+'); } return (await S.ui.info(id, false)).rendered; }
+/** Then End (scroll to the newest bar): '+' keeps the right edge's bar index, so the right margin a fit-all view set in bars widens
+ * with the zoom (434 Renko bricks at 1.5 px → 18 px pushed every brick out of the plot on the desk's recording). */
+async function zoomTo(S, id, px) { for (let k = 0; k < 25; k++) { const r = (await S.ui.info(id, false)).rendered; if (r.spacing >= px) break; await key(S, id, '+'); } await key(S, id, 'End'); return (await S.ui.info(id, false)).rendered; }
 
 // ---- two-session replay (prev close, naked POC, composite, session levels, Session Marker, period bars) --------------------------
 /**
@@ -262,9 +266,10 @@ export async function mboInput(S) {
   const newestVal = val(studyAt(newest, /^MA of icebergs/), 'ma');
   const offered = Array.isArray(options) && options.some(o => o[0] === 'mbo:iceberg' && /MBO-derived/.test(o[1]));
   const ice = sigs.filter(s => s.kind === 'iceberg'), mbo = st?.mboState;
-  const newestOk = near(newestVal, want.at(-1), 1e-9);
+  const newestOk = want.at(-1) == null ? newestVal == null : near(newestVal, want.at(-1), 1e-9);
   const ok = offered && res.length > 0 && res.every(r => r.ok) && newestOk;
-  S.out('STUDY-MBOINPUT', ok ? 'PASS' : 'FAIL', { inputOffered: offered, mboState: mbo, icebergSignals: ice.length, values: res, newestBar: { shown: newestVal, expected: want.at(-1), forming: bars.at(-1).start + 300e6 > S.atUs },
+  const gaps = ice.filter(s => Array.isArray(s.histGap)).map(s => ({ id: s.id, size: s.size, histGap: s.histGap.map(iso) }));
+  S.out('STUDY-MBOINPUT', ok ? 'PASS' : 'FAIL', { inputOffered: offered, mboState: mbo, icebergSignals: ice.length, histGaps: gaps.slice(0, 6), values: res, newestBar: { shown: newestVal, expected: want.at(-1), forming: bars.at(-1).start + 300e6 > S.atUs },
     note: 'expected side: the booking rule of docs/PATTERN.md#mbo with the chart\'s bar ends (STUDIES.md#chart-inputs; each size increase once, in the first bar ending after it was known) applied to the hub\'s published iceberg size histories (FL-SIG-ICEBERG checks those sizes against the recording), then SMA 3' });
   await S.closeAll();
 }
@@ -302,15 +307,22 @@ export async function deepDeltaOrder(S) {
   if (from == null) { S.out('STUDY-DD-ORDER', 'FAIL', { note: 'no per-order feed arrived for the chart\'s Order unit within 30 s' }); await S.closeAll(); return; }
   const firstBar = Math.ceil(from / 300e6) * 300e6, until = firstBar + 150e6;
   const rp = await S.ui.add('replay', { group: S.pid.split('|')[0] }, id, 'below'); S.opened.push(rp); await S.ui.activate(rp); await sleep(1200);
-  const panel = S.ui.panel(rp); await panel.locator('select.replay-speed').selectOption('60'); await sleep(300); await panel.locator('button.replay-play').click();
-  await waitFor(async () => ((await S.ui.store(S.pid))?.replayAt?.clockUs ?? 0) >= until, { timeoutMs: 180_000, what: 'replay played past the first covered bar' }).catch(() => null);
-  await panel.locator('button.replay-pause').click(); await sleep(2500);
+  // Played at 10× and paused as soon as either the market's clock or the order feed reaches `until` (October 23: on the desk's
+  // twelve-instrument day at 60× the market stream ran ~2 min of data behind the order feed, so waiting on the market clock
+  // overshot by minutes and the feed's 50,000-row window had already dropped the bar's start). After the pause the page is
+  // given time to settle: the market clock and the feed's `through` stop moving.
+  const feedAt = () => S.page.evaluate(id => { const m = window.tradedesk.stores.stores.get(id); const o = m?.orders; return { clock: m?.replayAt?.clockUs ?? 0, from: o?.from ?? null, through: o?.through ?? 0 }; }, S.pid);
+  const panel = S.ui.panel(rp); await panel.locator('select.replay-speed').selectOption('10'); await sleep(300); await panel.locator('button.replay-play').click();
+  const reached = await waitFor(async () => { const f = await feedAt(); return Math.max(f.clock, f.through) >= until ? f : null; }, { timeoutMs: 300_000, everyMs: 100, what: 'replay played past the first covered bar' }).catch(() => null);
+  await panel.locator('button.replay-pause').click();
+  const settle = []; let prevF = null, still = 0;
+  for (let k = 0; k < 120 && still < 6; k++) { await sleep(500); const f = await feedAt(); settle.push([+(k * 0.5 + 0.5).toFixed(1), iso(f.clock), iso(f.through)]); still = prevF && prevF.clock === f.clock && prevF.through === f.through ? still + 1 : 0; prevF = f; }
   await S.ui.activate(id); await sleep(800);
   const clock = (await S.ui.store(S.pid))?.replayAt?.clockUs, shown = await S.ui.data(id, key), orders = await S.page.evaluate(id => { const o = window.tradedesk.stores.stores.get(id)?.orders; return o ? { from: o.from, through: o.through } : null; }, S.pid);
   // Expected: the recording's D / T lines from the feed's start (receive time ≥ the seek target) to the clock.
   // Streamed from the replay's start (a desk day holds millions of D lines): the resting book up to the target, then the rows.
   const builder = new OrderRowBuilder(S.atUs); let rebuilt = false;
-  await streamRecords(S.store, { source: S.source, key: S.primary, fromUs: S.fromUs, toUs: clock, types: ['D', 'DE', 'T', 'TC'] }, r => { if (r[1] === 'DE' && r[0] > S.atUs) rebuilt = true; builder.add(r); });
+  await streamRecords(S.store, { source: S.source, key: S.primary, fromUs: S.fromUs, toUs: Math.max(clock ?? 0, orders?.through ?? 0) + 2e6, types: ['D', 'DE', 'T', 'TC'] }, r => { if (r[1] === 'DE' && r[0] > S.atUs) rebuilt = true; builder.add(r); });
   const { rows } = builder.result(), through = orders?.through ?? null, barStart = shown?.start;
   const want = barStart != null && through != null ? R.map(r => orderDelta(rows, barStart, Math.min(barStart + 300e6 - 1, through), r)) : null;
   if (want && pert(S, 'STUDY-DD-ORDER')) want[0] += 1;
@@ -318,8 +330,10 @@ export async function deepDeltaOrder(S) {
   // Replay back to the target (the desk's own seek), as run.mjs left it.
   await request(S.page, 'replay', { id: S.pid, action: 'seek', value: S.atUs });
   await waitFor(async () => (await S.ui.store(S.pid))?.replayAt?.clockUs === S.atUs, { timeoutMs: 600_000, what: 'replay back at the target' });
-  const status = rebuilt ? 'SKIP' : want && got && barStart >= from && want.every((w, k) => got[k] === w) ? 'PASS' : 'FAIL';
-  S.out('STUDY-DD-ORDER', status, { ranges: R, feed: { from: iso(orders?.from ?? from), through: iso(through) }, clock: iso(clock), bar: iso(barStart), shown: got, expected: want, orderRows: rows.length, increasesInBar: rows.filter(x => x.newSize != null && x.t >= barStart && x.t <= through).length,
+  // The newest bar must start inside the feed's window as it is now (the feed keeps 50,000 rows / 10 min, so a busy day trims its start).
+  const covered = barStart != null && orders?.from != null && barStart >= orders.from;
+  const status = rebuilt ? 'SKIP' : want && got && covered && want.every((w, k) => got[k] === w) ? 'PASS' : 'FAIL';
+  S.out('STUDY-DD-ORDER', status, { ranges: R, feed: { from: iso(orders?.from ?? from), through: iso(through), firstFrom: iso(from) }, until: iso(until), reached: reached && { clock: iso(reached.clock), through: iso(reached.through) }, settle: settle.slice(0, 4).concat(settle.length > 4 ? [settle.at(-1)] : []), clock: iso(clock), bar: iso(barStart), covered, shown: got, expected: want, orderRows: rows.length, increasesInBar: rows.filter(x => x.newSize != null && x.t >= barStart && x.t <= through).length,
     ...(status === 'FAIL' && alt && got && alt.every((w, k) => got[k] === w) ? { cause: 'the shown values equal the same rule with an in-place increase filtered by the order\'s new displayed size instead of the size added (docs/STUDIES.md#deep-delta: "added: the size added")', byNewSize: alt } : {}),
     rule: 'per bar (bid added − bid pulled) − (ask added − ask pulled) from the D lines, fills (prints naming the order as passive, also within 1 s after a decrease) excluded; size range on the order size (DEFINITIONS F08.05 / H7, LIVE_PROTOCOL#order-events)', note: rebuilt ? 'an MBO rebuild (DE) inside the played window restarts the feed' : undefined });
   await S.closeAll();
@@ -372,24 +386,30 @@ export async function fpModes(S) {
   }
   // Boxes ↔ histograms (Bid × Ask): rows short enough to hide the numbers, then each row's sell span from the centre = ½ × sell ÷ the largest side (docs/STUDIES.md#footprint "Presentation").
   const before = await S.ui.draws(id); await tplButton(S, id, 'OF-B/A').click(); await S.ui.redrawn(id, before);
-  let r0 = (await S.ui.info(id, false)).rendered; const rt = Math.max(1, Math.floor(8 / r0.tickPx));
-  await settings(S, id, [['Footprint row size (ticks, 0 = auto)', rt], ['Footprint presentation', 'histogram'], ['Cell background', 'none']]); await zoomTo(S, id, 60);
+  // Zoom first, then the row size from the tick height of the zoomed view (zooming re-scales prices: a row size taken
+  // before it left 1-tick rows ~2 px high on the desk, so the probes fell into the neighbouring rows — October 23).
+  // Spacing 18–36 px: the footprint is drawn (≥ 18) without its numbers (a column narrower than 34 px shows none), so a probe never lands on a digit.
+  await settings(S, id, [['Footprint presentation', 'histogram'], ['Cell background', 'none']]); await zoomTo(S, id, 24); for (let k = 0; k < 10 && (await S.ui.info(id, false)).rendered.spacing >= 37; k++) await key(S, id, '-'); await key(S, id, 'End');
+  const r0 = (await S.ui.info(id, false)).rendered, rt = Math.max(1, Math.floor(8 / r0.tickPx));
+  await settings(S, id, [['Footprint row size (ticks, 0 = auto)', rt]]);
   const fp = await S.ui.data(id, 'footprint'), g = await S.ui.geom(id), th = await colours(S, 'profileSell', 'profileBuy', 'chartBg'), probes = [];
   let maxSide = 1; for (const b of fp?.bars || []) for (const r of b.rows || []) maxSide = Math.max(maxSide, r[1], r[2]);
   for (const b of (fp?.bars || []).slice(-3)) {
     const x = g.x(b.i), cellW = Math.max(2, g.r.spacing - 3);
     for (const r of (b.rows || []).filter(r => Math.max(r[1], r[2]) / maxSide * cellW / 2 >= 3).slice(0, 6)) {
-      const y = g.y(r[0] + rt - 0.5) + 1.5, ws = r[1] / maxSide * cellW / 2, wb = r[2] / maxSide * cellW / 2; // the row's top edge: the numbers (centred, when drawn) stay clear of it
+      const rowH = g.y(r[0] - 0.5) - g.y(r[0] + rt - 0.5); if (rowH < 4) continue; // a row too low to probe without touching its neighbours
+      // The middle of the row's bar (drawn [top, top + rowH − 1)): clear of the POC outline on the row's edges; no numbers at this spacing.
+      const y = g.y(r[0] + rt - 0.5) + (rowH - 1) / 2, ws = r[1] / maxSide * cellW / 2, wb = r[2] / maxSide * cellW / 2;
       const [inSell, inBuy, outSell, outBuy] = await S.ui.pixels(id, [[x - ws / 2, y], [x + wb / 2, y], [x - ws - 3, y], [x + wb + 3, y]]);
       // Each side's bar covers its span and stops there (a side under 3 px is only checked as ending).
       const sellOk = (ws < 3 || close(inSell, th.profileSell, 4)) && (ws + 3 >= cellW / 2 - 1 || !close(outSell, th.profileSell, 4)), buyOk = (wb < 3 || close(inBuy, th.profileBuy, 4)) && (wb + 3 >= cellW / 2 - 1 || !close(outBuy, th.profileBuy, 4));
-      probes.push({ bar: b.i, row: r[0], sellPx: +ws.toFixed(1), buyPx: +wb.toFixed(1), ok: sellOk && buyOk });
+      probes.push({ bar: b.i, row: r[0], sellPx: +ws.toFixed(1), buyPx: +wb.toFixed(1), ok: sellOk && buyOk, ...(sellOk && buyOk ? {} : { px: { inSell, inBuy, outSell, outBuy }, want: { sell: th.profileSell, buy: th.profileBuy }, y: +y.toFixed(1), rowH: +rowH.toFixed(1) }) });
     }
   }
   const histOk = fp?.display === 'histogram' && probes.length > 0 && probes.every(p => p.ok);
   await shot(S, id, 'fp-histogram');
   await settings(S, id, [['Footprint presentation', 'boxes']]); const back = await S.ui.data(id, 'footprint');
-  S.out('FP-MODES', res.every(r => r.ok) && histOk && back?.display === 'boxes' ? 'PASS' : 'FAIL', { modes: res, histogram: { rowTicks: rt, maxSide, probes: probes.slice(0, 8), probesOk: histOk }, boxesAgain: back?.display });
+  S.out('FP-MODES', res.every(r => r.ok) && histOk && back?.display === 'boxes' ? 'PASS' : 'FAIL', { modes: res, histogram: { rowTicks: rt, tickPx: +r0.tickPx.toFixed(2), spacing: r0.spacing, maxSide, probes: probes.length, bad: probes.filter(p => !p.ok).slice(0, 6), sample: probes.slice(0, 4), probesOk: histOk }, boxesAgain: back?.display });
   await S.closeAll();
 }
 
@@ -533,27 +553,34 @@ export async function corrCaptions(S) {
 /** F06.03 Renko bodies (empty bricks too) in their direction's colour; P&F columns drawn as X (crossing at each box centre) / O (open centre). */
 export async function lookRenkoPnf(S) {
   const id = await drawChart(S), th = await colours(S, 'candleUp', 'candleDown', 'chartBg'), res = {};
-  { const before = await S.ui.draws(id); await S.ui.spec(id, '4Rk'); await S.ui.redrawn(id, before); await S.fitAll(id);
-    const want = renkoBricks(S.rows, S.tick, 4), g = await S.ui.geom(id), n = g.r.bars, probes = [];
-    for (let i = Math.max(0, n - 40); i < n - 1; i++) { const b = want[want.length - n + i]; if (!b) continue; const up = b.close >= b.open, y0 = g.y(b.open + (up ? -0.5 : 0.5)), y1 = g.y(b.close + (up ? 0.5 : -0.5)); if (Math.abs(y1 - y0) < 4) continue;
+  // Fit all, then zoomed in to ≥ 16 px per bar (October 23: at the desk's fit-all spacing of 2–3 px a probe at the bar's x hits
+  // the brick's anti-aliased edge or the gap between bricks); only bricks / columns wholly inside the plot are probed.
+  { const before = await S.ui.draws(id); await S.ui.spec(id, '4Rk'); await S.ui.redrawn(id, before); await S.fitAll(id); await zoomTo(S, id, 16);
+    const want = renkoBricks(S.rows, S.tick, 4), g = await S.ui.geom(id), n = g.r.bars, probes = [], seen = inside(g);
+    const vis = [...Array(Math.max(0, n - 1)).keys()].filter(seen), skipped = { noBrick: 0, low: 0, lastPrice: 0 }, lastTick = T(S, S.rows.at(-1).price);
+    for (const i of vis.slice(-40)) { const b = want[want.length - n + i]; if (!b) { skipped.noBrick++; continue; } const up = b.close >= b.open, y0 = g.y(b.open + (up ? -0.5 : 0.5)), y1 = g.y(b.close + (up ? 0.5 : -0.5)); if (Math.abs(y1 - y0) < 4) { skipped.low++; continue; }
+      if (lastTick >= Math.min(b.open, b.close) - 1 && lastTick <= Math.max(b.open, b.close) + 1) { skipped.lastPrice++; continue; } // the last-price line crosses this brick
       const [px] = await S.ui.pixels(id, [[Math.round(g.x(i)), (y0 + y1) / 2]]), upC = pert(S, 'LOOK-RENKO-PNF') ? !up : up; probes.push({ i, empty: !b.trades, up, px, ok: close(px, upC ? th.candleUp : th.candleDown, 3) }); }
-    res.renko = { probes: probes.length, emptyBricks: probes.filter(p => p.empty).length, bad: probes.filter(p => !p.ok).slice(0, 5), ok: probes.length > 0 && probes.every(p => p.ok) };
+    res.renko = { spacing: g.r.spacing, tickPx: g.r.tickPx, bars: n, bricks: want.length, visible: vis.length, skipped, probes: probes.length, emptyBricks: probes.filter(p => p.empty).length, bad: probes.filter(p => !p.ok).slice(0, 5), ok: probes.length > 0 && probes.every(p => p.ok) };
     await shot(S, id, 'renko'); }
-  { const before = await S.ui.draws(id); await S.ui.spec(id, '4x3PF'); await S.ui.redrawn(id, before); await S.fitAll(id);
-    const want = pnfColumns(S.rows, S.tick, 4, 3), g = await S.ui.geom(id), n = g.r.bars, probes = [];
-    for (let i = Math.max(0, n - 30); i < n; i++) { const c = want[want.length - n + i]; if (!c || c.dir === 0) continue; const x = g.x(i);
-      for (let k = c.bottom; k <= c.top; k++) { const yc = (g.y((k + 1) * 4 - 0.5) + g.y(k * 4 - 0.5)) / 2, h = Math.abs(g.y(k * 4 - 0.5) - g.y((k + 1) * 4 - 0.5)); if (h < 8) continue;
+  { const before = await S.ui.draws(id); await S.ui.spec(id, '4x3PF'); await S.ui.redrawn(id, before); await S.fitAll(id); await zoomTo(S, id, 16);
+    const want = pnfColumns(S.rows, S.tick, 4, 3), g = await S.ui.geom(id), n = g.r.bars, probes = [], seen = inside(g);
+    for (const i of [...Array(n).keys()].filter(seen).slice(-30)) { const c = want[want.length - n + i]; if (!c || c.dir === 0) continue; const x = g.x(i);
+      // A box is probed when its mark is large enough for an open centre: radius min(0.8 × spacing, box height) ÷ 2 − 1 ≥ 3 px (docs/CHART.md#bars P&F drawing).
+      for (let k = c.bottom; k <= c.top; k++) { const yc = (g.y((k + 1) * 4 - 0.5) + g.y(k * 4 - 0.5)) / 2, h = Math.abs(g.y(k * 4 - 0.5) - g.y((k + 1) * 4 - 0.5)); if (h < 8 || Math.min(0.8 * g.r.spacing, h) / 2 - 1 < 3) continue;
         const [ctr] = await S.ui.pixels(id, [[x, yc]]); const want1 = c.dir > 0 ? th.candleUp : th.chartBg; probes.push({ i, box: k, dir: c.dir, px: ctr, ok: c.dir > 0 ? dist(ctr, th.candleUp) < dist(ctr, th.chartBg) : close(ctr, want1, 6) }); } }
-    res.pnf = { probes: probes.length, bad: probes.filter(p => !p.ok).slice(0, 5), ok: probes.length > 0 && probes.filter(p => p.ok).length >= 0.9 * probes.length, rule: 'X boxes: the strokes cross at the box centre (up colour); O boxes: a ring, the centre is background' };
+    res.pnf = { spacing: g.r.spacing, probes: probes.length, bad: probes.filter(p => !p.ok).slice(0, 5), ok: probes.length > 0 && probes.filter(p => p.ok).length >= 0.9 * probes.length, rule: 'X boxes: the strokes cross at the box centre (up colour); O boxes: a ring, the centre is background' };
     await shot(S, id, 'pnf'); }
   S.out('LOOK-RENKO-PNF', res.renko.ok && res.pnf.ok ? 'PASS' : 'FAIL', res);
   await S.closeAll();
 }
 /** F06.05 each mode drawn as named: candles / body / bars / line / hidden; colour by delta (up / down / neutral); width by volume. */
 export async function lookSeries(S) {
-  const id = await drawChart(S, { showGrid: false }); await S.fitAll(id);
+  // Fit all, then zoomed in to ≥ 14 px per bar (October 23: at the desk's fit-all spacing of 2.7 px a body is 2 px wide, so the
+  // probe beside the centre line sat on its anti-aliased edge and widths by volume were 1–2 px); bars wholly inside the plot only.
+  const id = await drawChart(S, { showGrid: false }); await S.fitAll(id); await zoomTo(S, id, 14);
   const th = await colours(S, 'candleUp', 'candleDown', 'unknown', 'chartBg', 'studyC'), bars = S.bars5().map(b => ohlcTicks(S, b)), res = {};
-  const g = await S.ui.geom(id), n = g.r.bars, idx = [...Array(n).keys()].filter(i => { const b = bars[i]; return b && Math.abs(g.y(b.open) - g.y(b.close)) >= 5; }).slice(-12);
+  const g = await S.ui.geom(id), n = g.r.bars, seen = inside(g), idx = [...Array(n).keys()].filter(i => { const b = bars[i]; return b && seen(i) && Math.abs(g.y(b.open) - g.y(b.close)) >= 5; }).slice(-12);
   // Inside the body, left of the bar's centre line (where OHLC bars draw their stem): a fifth of the spacing.
   const body = i => [Math.round(g.x(i)) - Math.max(1, Math.round(0.2 * g.r.spacing)), (g.y(bars[i].open) + g.y(bars[i].close)) / 2];
   const mode = async (label, judge, extra = null) => { const before = await S.ui.draws(id); if (extra) await extra(); else await S.ui.style(id, label); await S.ui.redrawn(id, before); const px = await S.ui.pixels(id, idx.map(body)); return idx.map((i, k) => ({ i, px: px[k], ok: judge(i, px[k]) })); };
@@ -564,16 +591,16 @@ export async function lookSeries(S) {
   { const before = await S.ui.draws(id); await S.ui.style(id, 'bars'); await S.ui.redrawn(id, before).catch(() => {}); const px = await S.ui.pixels(id, idx.map(i => [Math.round(g.x(i)) + 0.5, (g.y(bars[i].high) + g.y(bars[i].low)) / 2])); res.barsStem = idx.map((i, k) => ({ i, px: px[k], ok: close(px[k], dir(i), 3) })); }
   res.hidden = await mode('hidden (studies only)', (i, p) => close(p, th.chartBg, 3));
   res.line = await mode('line', () => true);
-  { const seg = idx.filter(i => i > 0), px = await S.ui.pixels(id, seg.map(i => [(g.x(i - 1) + g.x(i)) / 2, (g.y(bars[i - 1].close) + g.y(bars[i].close)) / 2])); res.line = seg.map((i, k) => ({ i, px: px[k], ok: dist(px[k], th.studyC) < dist(px[k], th.chartBg) })); }
+  { const seg = idx.filter(i => i > 0 && seen(i - 1)), px = await S.ui.pixels(id, seg.map(i => [(g.x(i - 1) + g.x(i)) / 2, (g.y(bars[i - 1].close) + g.y(bars[i].close)) / 2])); res.line = seg.map((i, k) => ({ i, px: px[k], ok: dist(px[k], th.studyC) < dist(px[k], th.chartBg) })); }
   // Colour by delta (candles): up when buy − sell > 0, down < 0, neutral 0.
   res.delta = await mode('candles', (i, p) => close(p, bars[i].delta > 0 ? th.candleUp : bars[i].delta < 0 ? th.candleDown : th.unknown, 3), async () => { await S.ui.style(id, 'candles'); await sleep(300); await S.ui.chart(id, 'View', 'Colour bars by delta (else by direction)'); });
   // Width by volume: the widest visible body is the largest volume; no body narrower than 20 % of the widest; order follows volume.
   { const before = await S.ui.draws(id); await S.ui.chart(id, 'View', 'Bar width by volume'); await S.ui.redrawn(id, before);
-    // The visible bars (all, after Fit all): width ÷ the widest = clamp(volume ÷ the largest visible volume, 0.2, 1) (±1.5 px).
-    const vis = [...Array(n).keys()].filter(i => bars[i] && Math.abs(g.y(bars[i].open) - g.y(bars[i].close)) >= 3), maxV = Math.max(...bars.slice(0, n).map(b => b.volume)), widths = [];
+    // The visible bars (wholly inside the plot): width ÷ the widest = clamp(volume ÷ the largest visible volume, 0.2, 1) (±1.5 px).
+    const shown = [...Array(n).keys()].filter(i => bars[i] && seen(i)), vis = shown.filter(i => Math.abs(g.y(bars[i].open) - g.y(bars[i].close)) >= 3), maxV = Math.max(...shown.map(i => bars[i].volume)), widths = [];
     for (const i of vis) { const y = (g.y(bars[i].open) + g.y(bars[i].close)) / 2, x = g.x(i), row = await S.ui.pixelRow(id, x - g.r.spacing / 2, x + g.r.spacing / 2, y); const c = bars[i].delta > 0 ? th.candleUp : bars[i].delta < 0 ? th.candleDown : th.unknown; widths.push({ i, vol: bars[i].volume, px: row.px.filter(p => close(p, c, 3)).length / row.ratio }); }
     const maxW = Math.max(...widths.map(w => w.px)), judged = widths.map(w => ({ ...w, want: maxW * Math.max(0.2, Math.min(1, w.vol / maxV)) }));
-    res.volumeWidth = { maxVisibleVolume: maxV, widestPx: maxW, spacing: g.r.spacing, widths: judged.slice(-12).map(w => [w.vol, +w.px.toFixed(1), +w.want.toFixed(1)]), ok: judged.length > 2 && judged.every(w => Math.abs(w.px - w.want) <= 1.5) && judged.some(w => w.vol / maxV > 0.25 && w.vol < maxV) }; }
+    res.volumeWidth = { maxVisibleVolume: maxV, visibleBars: shown.length, widestPx: maxW, spacing: g.r.spacing, widths: judged.slice(-12).map(w => [w.vol, +w.px.toFixed(1), +w.want.toFixed(1)]), ok: judged.length > 2 && judged.every(w => Math.abs(w.px - w.want) <= 1.5) && judged.some(w => w.vol / maxV > 0.25 && w.vol < maxV) }; }
   await shot(S, id, 'series');
   const sum = Object.fromEntries(Object.entries(res).map(([k, v]) => [k, Array.isArray(v) ? { probes: v.length, bad: v.filter(x => !x.ok).slice(0, 3) } : v]));
   const ok = idx.length > 0 && Object.values(res).every(v => Array.isArray(v) ? v.length > 0 && v.every(x => x.ok) : v.ok);
@@ -602,27 +629,41 @@ export async function lookHtf(S) {
 export async function lookFpFormat(S) {
   const id = await drawChart(S, { style: 'footprint' }), bars = S.bars5(), res = {};
   await settings(S, id, [['Footprint row size (ticks, 0 = auto)', 4], ['Candle strip in footprint', false]]); await zoomTo(S, id, 60);
-  // The largest row of the second-newest drawn bar whose middle is inside the plot.
-  const fp = await S.ui.data(id, 'footprint'), g0 = await S.ui.geom(id), bar = (fp?.bars || []).at(-2) ?? fp?.bars?.at(-1), inPlot = r => { const y = g0.y(r[0] + 1.5); return y > g0.box.y + 20 && y < g0.box.y + g0.box.height * 0.7; };
-  const row = (bar?.rows || []).filter(inPlot).reduce((a, r) => !a || r[1] + r[2] + r[3] > a[1] + a[2] + a[3] ? r : a, null);
+  // The largest row of the second-newest drawn bar whose hover point is inside the plot. Compact differs from full only from
+  // 10,000 (docs/STUDIES.md#footprint "Numbers"): when no 4-tick row reaches it, coarser rows (16, 64, 400 ticks) are tried so a
+  // row of ≥ 10,000 is hovered where the recording has one (the desk's 2026-10-12 4-tick rows peak near 1,700).
+  let rt = 4, bar = null, row = null, hoverTick = null; const tried = [];
+  for (const size of [4, 16, 64, 400]) {
+    if (size !== 4) await settings(S, id, [['Footprint row size (ticks, 0 = auto)', size]]);
+    const fp = await S.ui.data(id, 'footprint'), g0 = await S.ui.geom(id), b = (fp?.bars || []).at(-2) ?? fp?.bars?.at(-1); if (!b) break;
+    const tb = ohlcTicks(S, bars[b.i]), mid = r => { const lo = Math.max(r[0], tb.low), hi = Math.min(r[0] + size - 1, tb.high); return lo <= hi ? (lo + hi) / 2 : null; };
+    const plotH = g0.r.layout?.plot?.h ?? g0.box.height * 0.7, inPlot = r => { const m = mid(r); if (m == null) return false; const y = g0.y(m); return y > g0.box.y + 10 && y < g0.box.y + plotH - 10; };
+    const best = (b.rows || []).filter(inPlot).reduce((a, r) => !a || r[1] + r[2] + r[3] > a[1] + a[2] + a[3] ? r : a, null);
+    tried.push([size, best ? best[1] + best[2] + best[3] : null, (b.rows || []).length, +g0.r.tickPx.toFixed(3)]);
+    if (best && (!row || best[1] + best[2] + best[3] > row[1] + row[2] + row[3])) { rt = size; bar = b; row = best; hoverTick = mid(best); }
+    if (row && row[1] + row[2] + row[3] >= 10000) break;
+  }
+  if (tried.at(-1)?.[0] !== rt) await settings(S, id, [['Footprint row size (ticks, 0 = auto)', rt]]); // hover in the row size the chosen row came from
   let vol = row ? row[1] + row[2] + row[3] : null;
-  const tips = [], tip = async () => { const g = await S.ui.geom(id); await S.ui.page.mouse.move(2, 2); await S.ui.page.mouse.move(g.x(bar.i) + 2, g.y(row[0] + 1.5), { steps: 3 }); await sleep(400); const t = await S.ui.panel(id).locator('.chart-tooltip').innerText().catch(() => ''); tips.push(t.split('Vol')[0].slice(0, 60)); await S.ui.page.mouse.move(2, 2); return /Vol ([\d.,]+[KMB]?)/.exec(t)?.[1] ?? null; };
+  const tips = [], tip = async () => { const g = await S.ui.geom(id); await S.ui.page.mouse.move(2, 2); await S.ui.page.mouse.move(g.x(bar.i) + 2, g.y(hoverTick), { steps: 3 }); await sleep(400); const t = await S.ui.panel(id).locator('.chart-tooltip').innerText().catch(() => ''); tips.push(t.split('Vol')[0].slice(0, 60)); await S.ui.page.mouse.move(2, 2); return /Vol ([\d.,]+[KMB]?)/.exec(t)?.[1] ?? null; };
   await settings(S, id, [['Footprint numbers', 'compact']]); const compactText = await tip();
   await settings(S, id, [['Footprint numbers', 'full']]); const fullText = await tip();
   if (pert(S, 'LOOK-FP-FORMAT') && vol != null) vol += 1;
-  const compactOk = compactText != null && (vol >= 1000 ? /[KMB]$/.test(compactText) && compactText !== String(vol) : compactText === String(vol));
-  res.numbers = { row: row?.[0], volume: vol, compact: compactText, full: fullText, tooltips: tips, ok: fullText === String(vol) && compactOk, note: vol >= 1000 ? undefined : 'largest row < 1,000: both formats read the same number' };
+  const compactOk = compactText != null && compactText === compactCount(vol) && (vol < 10000 || compactText !== String(vol));
+  res.numbers = { row: row?.[0], rowTicks: rt, tried, volume: vol, compact: compactText, expectedCompact: vol == null ? null : compactCount(vol), full: fullText, tooltips: tips, ok: fullText === String(vol) && compactOk, note: vol >= 10000 ? undefined : 'largest row < 10,000 even in 400-tick rows: both formats read the same number' };
+  await settings(S, id, [['Footprint row size (ticks, 0 = auto)', 4]]);
   // Chosen colours: Footprint bid / ask (View → Series and footprint colours…), Buy/Sell profile: sell part and buy part of a row.
   await S.ui.chart(id, 'View', 'Series and footprint colours…'); const labels = await S.ui.modal().locator('label.form-row .form-label').allTextContents();
   const bidL = labels.find(l => /^Footprint: .*bid/i.test(l) && !/use the theme/.test(l)), askL = labels.find(l => /^Footprint: .*ask/i.test(l) && !/use the theme/.test(l));
   const useBid = labels.find(l => /^Footprint: bid — use the theme/.test(l)), useAsk = labels.find(l => /^Footprint: ask — use the theme/.test(l));
   await S.ui.fill([[bidL, '#ff8800'], [askL, '#00a0ff'], [useBid, false], [useAsk, false]]); { const before = await S.ui.draws(id); await S.ui.button('Save'); await S.ui.redrawn(id, before).catch(() => {}); }
   { const before = await S.ui.draws(id); await tplButton(S, id, 'OF-P').click(); await S.ui.redrawn(id, before); }
-  const fp2 = await S.ui.data(id, 'footprint'), g = await S.ui.geom(id), probes = []; let maxVol = 1; for (const b of fp2?.bars || []) for (const r of b.rows || []) maxVol = Math.max(maxVol, r[1] + r[2] + r[3]);
+  const fp2 = await S.ui.data(id, 'footprint'), g = await S.ui.geom(id), probes = [], lastTick = T(S, S.rows.at(-1).price); let maxVol = 1; for (const b of fp2?.bars || []) for (const r of b.rows || []) maxVol = Math.max(maxVol, r[1] + r[2] + r[3]);
   for (const b of (fp2?.bars || []).slice(-3)) { const cellX = g.x(b.i) - g.r.spacing / 2 + 1.5, cellW = Math.max(2, g.r.spacing - 3);
-    for (const r of (b.rows || []).slice(0, 6)) { const v = r[1] + r[2] + r[3], len = cellW * v / maxVol, sellW = v ? len * r[1] / v : 0, y = g.y(r[0] + 4 / 2 - 0.5) - 1; if (sellW < 4 || len - sellW < 4) continue;
+    // Rows holding the last price (± 1 tick) are skipped: the chart's last-price line crosses them.
+    for (const r of (b.rows || []).filter(r => lastTick < r[0] - 1 || lastTick > r[0] + 4).slice(0, 6)) { const v = r[1] + r[2] + r[3], len = cellW * v / maxVol, sellW = v ? len * r[1] / v : 0, y = g.y(r[0] + 4 / 2 - 0.5) - 1; if (sellW < 4 || len - sellW < 4) continue;
       const [ps, pb] = await S.ui.pixels(id, [[cellX + sellW / 2, y], [cellX + sellW + (len - sellW) / 2, y]]); probes.push({ bar: b.i, row: r[0], sell: ps, buy: pb, ok: close(ps, [255, 136, 0], 3) && close(pb, [0, 160, 255], 3) }); } }
-  res.colours = { chosen: { bid: '#ff8800', ask: '#00a0ff' }, fields: [bidL, askL], probes: probes.slice(0, 6), ok: probes.length > 0 && probes.every(p => p.ok) };
+  res.colours = { chosen: { bid: '#ff8800', ask: '#00a0ff' }, fields: [bidL, askL], probes: probes.length, bad: probes.filter(p => !p.ok).slice(0, 6), sample: probes.slice(0, 3), ok: probes.length > 0 && probes.every(p => p.ok) };
   await shot(S, id, 'fp-colours');
   S.out('LOOK-FP-FORMAT', res.numbers.ok && res.colours.ok ? 'PASS' : 'FAIL', res);
   await S.closeAll();

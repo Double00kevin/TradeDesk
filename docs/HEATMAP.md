@@ -9,6 +9,18 @@ TradeDesk's own rules, written October 22, 2026 for branch `feat/heatmap-mbo-ste
 - Replay builds the same columns from the recording on the recorded clock, so what the recording holds is what is drawn. Each column records its MBP range (`m`): levels inside it are MBP, beyond it MBO (`heatLevelSource`).
 - **Coverage** is drawn, never filled: before the first column "no depth recorded"; consecutive columns more than 5 s apart (book not ready, source stopped, nothing recorded) "no depth samples (gap)"; no book updates (`e` = 0) for at least 5 s "stale book". A latest snapshot never stands in for an absent interval. When the fine series is drawn, a dotted line marks where it begins.
 
+<a id="retention"></a>
+## What the page keeps (browser retention, `fix/browser-heap-growth`, October 23)
+
+Each window's market store (`src/desk/store.ts`) keeps, per watched market:
+
+- **Fine** columns: the newest 7,200 (≈ 30 min), trimmed when 8,000 are held, always restarting at a keyframe — the hub's own `FINE_KEEP`.
+- **Coarse** columns: the whole session, at most **43,200 (24 h of 2 s columns)**; past 45,000 the oldest are dropped, restarting at a keyframe (a hub up for days gives a page at most its last 24 h). The page builds live coarse columns from the fine ones (each one's book is the fine book at the column that triggered it) and stores them **delta-encoded** like the hub's series: levels whose (bid, ask) changed since the previous coarse column, (0, 0) for one that emptied or left the window, a keyframe every 40 columns and the first one after a snapshot. Until this fix every live coarse column was a full keyframe: with a ±400-tick book (≈ 800 levels) that is ≈ 10 KB per market every 2 s — the page grew ≈ 190 MB/h on the 12-market endurance run (October 23) and never levelled off. Decoded, every column is the same book as before.
+- **Signals**: the newest 4,000 by first arrival (the hub's own list length, `SIGNAL_DEFAULTS.keep`; before: up to 6,000, trimmed to 5,000). Older ones are no longer updated by the hub and are not in a fresh snapshot either.
+- Rows of a column are projected and drawn in price order (`projectColumn`), so a book drawn from a keyframe and the same book reached through delta columns give the same image (two adjacent rows can share a boundary pixel row; the higher one, drawn later, owns it).
+
+Session-length data that is kept whole and grows with the session (it is what the charts show): the tape (typed arrays, outside the JS heap), late prints' source times, chart bars and their footprint cells. Per-print source fields stay at the newest 50,000 prints per market (`TAPE_META_KEEP`), the per-order feed at its window (`ORDER_KEEP` / `ORDER_SPAN_US`).
+
 <a id="settings"></a>
 ## Display settings and legend (F12.02)
 
