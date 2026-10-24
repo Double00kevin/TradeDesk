@@ -11,7 +11,7 @@ import { Tape } from '../src/core/tape.mjs';
 import { tdPaceStudy } from '../src/core/ownflow.mjs';
 
 const sd = await import('../src/desk/chart/study-defs.ts');
-const { markGlyph, markTriangle, LabelSpace } = await import('../src/desk/chart/mark-labels.ts');
+const { markGlyph, markTriangle, markShape, markPaths, fitLabelX, LabelSpace } = await import('../src/desk/chart/mark-labels.ts');
 const us = iso => Date.parse(iso) * 1000;
 const ES = { key: 'CME:ESZ6', symbol: 'ESZ6', exchange: 'CME', tickSize: 0.25, priceDecimals: 2, description: 'E-mini S&P', type: 'future', currency: 'USD', pointValue: 50, display: '', root: 'ES', source: 'sim' };
 
@@ -35,13 +35,14 @@ async function chartOf(trades, studies, { panes = [], width = 900, spacing = 40 
   const c = new Chart(root, { ...defaultChartConfig(), historyDays: 0, panes, profiles: [], studies, autoScale: false, scaleView: { top: 130, tickPx: 10 } }, { requestHistory: async () => [], onConfig() {} });
   const store = new MarketStore('sim|CME:ESZ6');
   Object.assign(store, { inst: ES, sessionStart: us('2026-10-07T13:00:00Z'), tape, ready: true, version: 1 });
-  const rec = { paths: [], texts: [] }; let path = [];
+  const rec = { paths: [], texts: [], ops: [] }; let path = [];
   c.ctx = new Proxy(c.ctx, { get: (o, k) => k === 'beginPath' ? () => { path = []; } : k === 'moveTo' || k === 'lineTo' ? (x, y) => path.push([x, y])
-    : k === 'fill' ? () => rec.paths.push({ path, how: 'fill', style: o.fillStyle }) : k === 'stroke' ? () => rec.paths.push({ path, how: 'stroke', style: o.strokeStyle })
-    : k === 'fillText' ? (s, x, y) => rec.texts.push({ s: String(s), x, y, baseline: o.textBaseline }) : k === 'measureText' ? s => ({ width: String(s).length * 5 }) : o[k],
+    : k === 'fill' ? () => { rec.paths.push({ path, how: 'fill', style: o.fillStyle }); rec.ops.push({ op: 'fill', path }); } : k === 'stroke' ? () => { rec.paths.push({ path, how: 'stroke', style: o.strokeStyle }); rec.ops.push({ op: 'stroke', path }); }
+    : k === 'fillRect' ? (x, y, w, h) => rec.ops.push({ op: 'fillRect', x, y, w, h, style: o.fillStyle })
+    : k === 'fillText' ? (s, x, y) => { rec.texts.push({ s: String(s), x, y, baseline: o.textBaseline }); rec.ops.push({ op: 'fillText', s: String(s), x, y }); } : k === 'measureText' ? s => ({ width: String(s).length * 5 }) : o[k],
   set: (o, k, v) => { o[k] = v; return true; } });
   c.setStore(store); c.frame(); c.view.spacing = spacing; c.view.rightIndex = c.bars.length - 1; c.view.follow = false;
-  const draw = () => { rec.paths.length = 0; rec.texts.length = 0; c.invalidate(); c.frame(); return rec; };
+  const draw = () => { rec.paths.length = 0; rec.texts.length = 0; rec.ops.length = 0; c.invalidate(); c.frame(); return rec; };
   return { c, draw };
 }
 /** The triangle drawn centred on x (three points spanning x − 5 … x + 5). */
@@ -110,11 +111,129 @@ test('chart: labels of library marks never overlap; the newest keep their places
     const a = box(labels[i]), b = box(labels[j]);
     assert.ok(!(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h), 'labels ' + i + ' and ' + j + ' overlap');
   }
-  // The newest bar's label is drawn at its own place (next to its glyph, 8 px over the high).
-  assert.ok(labels.some(l => l.x === c.x(29) + 7 && Math.abs(l.y - (c.y(110) - 8)) < 1e-6), 'newest label in place');
+  // The newest bar's label is drawn at its own place (next to its glyph, 8 px over the high). The newest bar sits at x 830 of
+  // an 834 px plot, so its label (50 px) goes on the left of the glyph (830 − 7 − 50 = 773) instead of past the price axis.
+  assert.equal(c.layout.plot.w, 834); assert.equal(c.x(29), 830);
+  assert.ok(labels.some(l => l.x === c.x(29) - 7 - 50 && Math.abs(l.y - (c.y(110) - 8)) < 1e-6), 'newest label in place');
+  assert.ok(labels.every(l => l.x >= 0 && l.x + l.s.length * 5 <= c.layout.plot.w), 'every label inside the plot');
   // Zoomed in (60 px per bar, 10 bars in view): every visible label fits.
   c.view.spacing = 60; const r2 = draw(), i2 = JSON.parse(c.canvas.dataset.marklabels_cs);
   assert.equal(i2.hidden, 0); assert.ok(r2.texts.filter(x => x.s.startsWith('V 1')).length >= 10);
+});
+
+// ---- fix/look-glyphs-labels: TD Pace glyphs on the bar; labels inside the plot and over the candles ------------------------
+
+test('glyph shapes: a mark\'s own glyph (◇ diamond / ✕ cross) is drawn on the bar; without one the ▲ / ▼ triangle', () => {
+  assert.deepEqual([{ kind: 'low' }, { kind: 'high' }, { kind: 'high', glyph: 'diamond' }, { kind: 'low', glyph: 'cross' }, { kind: 'low', glyph: 'star' }].map(markShape), ['triangle', 'triangle', 'diamond', 'cross', 'triangle']);
+  assert.deepEqual(markPaths(50, 100, { kind: 'high', glyph: 'diamond' }), { shape: 'diamond', runs: [[[50, 95], [55, 100], [50, 105], [45, 100]]] });
+  assert.deepEqual(markPaths(50, 100, { kind: 'low', glyph: 'cross' }), { shape: 'cross', runs: [[[46, 96], [54, 104]], [[46, 104], [54, 96]]] });
+  assert.deepEqual(markPaths(50, 100, { kind: 'low' }), { shape: 'triangle', runs: [markTriangle(50, 100, 'low')] });
+});
+
+test('label x inside the plot: as given when it fits; else on the other side of its glyph; else flush with the right edge', () => {
+  // Plot 834 px, pad 2 → a label must end by x 832.
+  assert.equal(fitLabelX(700, 50, 834), 700); // 700 … 750
+  assert.equal(fitLabelX(800, 50, 834, 830 - 7 - 50), 773); // 800 … 850 crosses the axis → left of the glyph at 830
+  assert.equal(fitLabelX(822, 225, 834), 607); // a zone's label (no other side): shifted left to end at 832
+  assert.equal(fitLabelX(-20, 50, 834, null), 2); // never left of the plot
+  assert.equal(fitLabelX(10, 900, 834), 2); // wider than the plot: starts at the left edge
+  // The label space keeps nudged boxes inside the plot's height.
+  const s = new LabelSpace({ w: 834, h: 100 });
+  assert.equal(s.place(0, -4, 50, 11, -1), 0); // above the top → at the top
+  assert.equal(s.place(0, 95, 50, 11, 1), 89); // below the bottom → at the bottom
+  assert.deepEqual(s.add('x', 100, 40, 5, 11, 1, '#fff'), 40); assert.deepEqual(s.queue, [{ text: 'x', x: 100, y: 40, w: 5, h: 11, color: '#fff' }]);
+});
+
+/** DEFINITIONS#td-pace validation (tests/desk-own-studies-step11a.test.mjs paceFixture), at T = 15:00:00: baseline 20/s, burst before T, slowdown at T + 30 s. */
+function paceTrades(T) {
+  const S = 1e6, rows = [];
+  for (let s = -2400; s <= -11; s++) rows.push([T + s * S + 0.5 * S, 5009, 20, s % 2 ? 1 : -1]);
+  rows.push([T - 15 * S + 0.2 * S, 5009, 50, 1]); rows.sort((a, b) => a[0] - b[0]);
+  rows.push([T - 0.5 * S, 5009, 70, -1], [T - 0.4 * S, 5010, 200, 1], [T - 0.3 * S, 5011, 150, 1], [T - 0.25 * S, 5011, 30, 0], [T - 0.2 * S, 5012, 30, 1]);
+  const after = j => j < 20 ? 20 : j < 28 ? 16 : j === 28 ? 12 : j === 29 ? 0 : 20;
+  for (let j = 0; j < 40; j++) if (after(j)) rows.push([T + j * S + 0.5 * S, 5010, after(j), j % 2 ? 1 : -1]);
+  return rows.map(([t, k, n, sd]) => [new Date(t / 1000).toISOString(), k, n, sd]);
+}
+
+test('TD Pace on the chart: the slowdown is a ◇ and the exhaustion a ✕ on the bar itself (labels off), the acceleration a ▲', async t => {
+  // Validation example: buy acceleration at T (the 15:00 bar, ▲ under its low); slowdown and exhaustion at T + 30 s (the same
+  // bar, over its high: ◇ 8 px over it, ✕ stacked 12 px further out). With the study's labels off nothing but the glyphs tells them apart.
+  const T = us('2026-10-07T15:00:00Z');
+  const { c, draw } = await chartOf(paceTrades(T), [{ id: 'tp', type: 'lib:tdpace', enabled: true, labels: false, settings: { ...sd.STUDY_DEFS['lib:tdpace'].defaults } }], { panes: [{ study: 'study:tp', height: 0.15 }] });
+  t.after(() => c.dispose());
+  const rec = draw(), m = c.studyValues().tp.values._marks, i = c.bars.findLastIndex(b => b.start <= T);
+  assert.deepEqual(m.map(x => [x.index, x.kind, x.glyph ?? null, x.label.slice(0, 2)]), [[i, 'low', null, '▲ '], [i, 'high', 'diamond', '◇ '], [i, 'high', 'cross', '✕ ']]);
+  assert.deepEqual(c.studyMarks().find(s => s.id === 'tp').marks.map(x => x.glyph), ['triangle', 'diamond', 'cross']);
+  const x = c.x(i), hi = c.y(c.bars[i].high), near = (p, q) => Math.abs(p - q) < 1e-6;
+  const tri = triangleAt(rec, x), dia = rec.paths.filter(p => p.how === 'stroke' && p.path.length === 4 && near(p.path[0][0], x) && near(p.path[1][0], x + 5) && near(p.path[3][0], x - 5));
+  const crs = rec.paths.filter(p => p.how === 'stroke' && p.path.length === 4 && near(p.path[0][0], x - 4) && near(p.path[1][0], x + 4) && near(p.path[0][1], p.path[3][1]));
+  assert.equal(tri.length, 1, 'one triangle (the acceleration)'); assert.ok(tri[0].path.every(q => q[1] > c.y(m[0].tick)), '▲ under its price (the window\'s extreme)'); assert.ok(tri[0].path[0][1] < tri[0].path[1][1], 'points up');
+  assert.equal(dia.length, 1, 'the slowdown is a diamond'); assert.ok(near(dia[0].path[1][1], hi - 8), '◇ centred 8 px over the high');
+  assert.equal(crs.length, 1, 'the exhaustion is a cross'); assert.ok(near((crs[0].path[0][1] + crs[0].path[1][1]) / 2, hi - 20), '✕ stacked 12 px further out');
+  assert.equal(rec.texts.filter(x => /pace|slowdown|exhaustion/.test(x.s)).length, 0, 'labels off');
+});
+
+test('corrections (C6) keep a mark\'s glyph: ◇ and ✕ on one bar and side are two marks; a withdrawn one comes back with its glyph', async () => {
+  const { confirmedSnapshot, diffSnapshots, applyRevisions } = await import('../src/desk/chart/revisions.ts');
+  const starts = [0, 60, 120], dia = { index: 1, known: 1, tick: 106, kind: 'high', glyph: 'diamond', label: '◇ slowdown 0.70×' }, crs = { ...dia, glyph: 'cross', label: '✕ exhaustion 0.70×' };
+  const before = confirmedSnapshot({ _marks: [dia, crs] }, starts, 1), after = confirmedSnapshot({ _marks: [dia] }, starts, 2);
+  assert.equal(before.marks.size, 2, 'both tracked (not one key for the bar and side)');
+  const rev = diffSnapshots(before, after), out = applyRevisions({ _marks: [dia] }, starts, rev)._marks;
+  assert.deepEqual(out.map(m => [m.glyph, !!m.withdrawn]), [['diamond', false], ['cross', true]]);
+});
+
+test('TD Wall label: the absorbed ratio as a percent and the end state (DEFINITIONS#td-wall variant "pulled")', async () => {
+  // Bid side best-10 median 40 → threshold 200; 260 at 5000 from 0 s (confirmed 10 s); 20 sold into it at 11.5 s, then 260 → 40
+  // at 11.75 s → pulled (on displayed sizes: "(MBP)"). Absorbed 20 / 260 = 7.7 % → "8%".
+  const { computeStudy } = await import('../src/core/studylib.mjs');
+  const S = 1e6, T = 36000 * S, Tms = T / 1000, cols = [];
+  for (let ms = Tms; ms <= Tms + 25000; ms += 250) {
+    const s = (ms - Tms) / 1000, r = [5002, 40, 0, 5001, 40, 0, 5000, s < 11.75 ? 260 : 40, 0]; for (let k = 4999; k >= 4990; k--) r.push(k, 40, 0); for (let k = 5005; k <= 5014; k++) r.push(k, 0, 40);
+    cols.push({ t: ms, k: 1, r, e: 10 });
+  }
+  const tape = new Tape(64), rows = [[T + 11.5 * S, 5000, 20, -1]]; for (let k = 0; k <= 52; k++) rows.push([T + k * 0.5 * S + 0.1 * S, 5005, 1, 1]);
+  for (const r of rows.sort((a, b) => a[0] - b[0])) tape.push(...r, 0);
+  const market = { tape, fine: cols, fineBase: 0, coarse: [], coarseBase: 0, signals: new Map(), mboState: 'empty', inst: { exchange: 'CME', source: 'rithmic' }, resets: 1 };
+  const v = computeStudy('tdwall', [{ start: T, first: 0, last: 0, open: 5005, high: 5005, low: 5000, close: 5005, volume: 74 }], { market });
+  const bid = v._zones.filter(z => z.kind === 'bull');
+  assert.equal(bid.length, 1);
+  assert.match(bid[0].label, /^bid wall 260 · absorbed 8% · pulled( \([A-Za-z ]+\))? · thr 200$/);
+});
+
+test('labels stay inside the plot and are drawn over the candles on a background (TD Wall band at the right edge, Delta % over the next candle)', async t => {
+  // Bars (1 min, 20 px apart): 0 Δ +50 % (buy 30 @100, sell 10 @98); 1 Δ −50 % (sell 30 @104, buy 10 @106: high 106); 2 opens 105
+  // and closes 110 (body 105 … 110, Δ 0); 3 … 5 balanced. Bar 1's "-50%" label (20 px) starts 7 px right of its ▼, 8 px over 106 —
+  // over bar 2's body (x(2) ± 7.2). A TD Wall band from bar 5 (the newest, x 824 of an 834 px plot) carries a 51-character label (255 px).
+  const trades = [['2026-10-07T14:00:01Z', 100, 30, 1], ['2026-10-07T14:00:02Z', 98, 10, -1], ['2026-10-07T14:01:01Z', 104, 30, -1], ['2026-10-07T14:01:02Z', 106, 10, 1],
+    ['2026-10-07T14:02:01Z', 105, 10, 1], ['2026-10-07T14:02:02Z', 110, 10, -1]];
+  for (const m of [3, 4, 5]) trades.push(['2026-10-07T14:0' + m + ':01Z', 107, 10, 1], ['2026-10-07T14:0' + m + ':02Z', 108, 10, -1]);
+  const { c, draw } = await chartOf(trades, [{ id: 'dp', type: 'lib:tddeltapct', enabled: true, settings: { ...sd.STUDY_DEFS['lib:tddeltapct'].defaults, threshold: 25 } }], { panes: [{ study: 'study:dp', height: 0.15 }], spacing: 20 });
+  t.after(() => c.dispose());
+  const wall = 'bid wall 579 · absorbed 0% · pulled (mbo) · thr 200', real = c.studyValues.bind(c);
+  c.studyValues = () => { const v = real(); return { ...v, dp: { ...v.dp, values: { ...v.dp.values, _zones: [{ from: 5, to: null, top: 108, bottom: 108, kind: 'bull', filled: true, known: 5, weight: 1.3, label: wall }] } } }; };
+  const rec = draw(), W = c.layout.plot.w;
+  assert.deepEqual([W, c.bars.length, c.x(5)], [834, 6, 824]);
+  assert.deepEqual(c.studyValues().dp.values._marks.map(m => [m.index, m.label]), [[0, '+50%'], [1, '-50%']]);
+  const txt = s => rec.ops.findIndex(o => o.op === 'fillText' && o.s === s), at = s => rec.ops[txt(s)];
+  // (a) Inside the plot: the wall label, whole, ends by x 832 (it would start at 816 = 824 − 10 + 2 and run to 1071, under the price axis).
+  assert.ok(txt(wall) >= 0, 'the whole wall label is drawn'); assert.equal(at(wall).x, 834 - 2 - wall.length * 5);
+  for (const o of rec.ops.filter(o => o.op === 'fillText' && (o.s === wall || /%$/.test(o.s)))) assert.ok(o.x >= 0 && o.x + o.s.length * 5 <= W, o.s + ' inside the plot');
+  // (b) Over the candles: bar 2's body is drawn before the "-50%" label, which sits over it on a background of the chart colour.
+  const sp = 20, bw = Math.max(1, Math.min(sp * 0.72, sp - 1)), body2 = rec.ops.findIndex(o => o.op === 'fillRect' && o.x === Math.round(c.x(2) - bw / 2) && o.w === Math.round(bw));
+  const lab = at('-50%');
+  assert.ok(body2 >= 0, 'bar 2 body drawn'); assert.ok(txt('-50%') > body2, 'the label after (over) the next candle');
+  assert.equal(lab.x, c.x(1) + 7); assert.ok(lab.x + 20 > Math.round(c.x(2) - bw / 2), 'the label reaches over bar 2\'s body');
+  const bodyRect = rec.ops[body2], ly = lab.y; assert.ok(ly > bodyRect.y && ly < bodyRect.y + bodyRect.h, 'at a height inside bar 2\'s body');
+  for (const s of [wall, '-50%', '+50%']) {
+    const bg = rec.ops[txt(s) - 1];
+    assert.equal(bg.op, 'fillRect', s + ': a background right before it'); assert.match(String(bg.style), /^rgba\(13,13,13,0\.82\)$/);
+    assert.ok(bg.x <= at(s).x && bg.x + bg.w >= at(s).x + s.length * 5, s + ': the background covers the text');
+  }
+  // Every label comes after every candle body and wick of the price plot (nothing of the price series is drawn over a label;
+  // the Delta % histogram in the lower pane, below the plot, is drawn later and is not counted).
+  const H = c.layout.plot.h, lastCandle = Math.max(...c.bars.map((_, i) => rec.ops.findLastIndex(o => o.op === 'fillRect' && Math.abs(o.x + o.w / 2 - c.x(i)) <= 1 && o.y + o.h <= H && o.style !== 'rgba(13,13,13,0.82)')));
+  assert.ok(lastCandle >= body2);
+  assert.ok([wall, '-50%', '+50%'].every(s => txt(s) > lastCandle));
 });
 
 // ---- 2. TD Pace: events and values restart together at a gap -------------------------------------------------------------

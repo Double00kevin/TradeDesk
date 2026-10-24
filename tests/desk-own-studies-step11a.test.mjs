@@ -308,7 +308,7 @@ test('registration: every 11a study is a chart study with null outputs and a rea
   const pm = { ...market, tape: tapeOf(paceFixture()), resets: 2 }, pb = [{ start: T - 59 * S, high: 5012, low: 5009 }, { start: T + S, high: 5010, low: 5010 }, { start: T + 61 * S, high: 5010, low: 5010 }];
   const v = computeStudy('tdpace', pb, { market: pm });
   assert.ok(Math.abs(v.I[0] - 2.4) < 1e-9, 'the bar [t − 59 s, t + 1 s): its last evaluated second is t');
-  assert.deepEqual(v._marks.map(m => [m.index, m.label.slice(0, 2)]), [[0, '▲ '], [1, '◇ '], [1, '✕ ']]); assert.deepEqual([v._zones[0].top, v._zones[0].from, v._zones[0].to], [5010, 0, null]);
+  assert.deepEqual(v._marks.map(m => [m.index, m.label.slice(0, 2), m.glyph ?? null]), [[0, '▲ ', null], [1, '◇ ', 'diamond'], [1, '✕ ', 'cross']]); // the bar glyph: ▲ / ◇ / ✕ (DEFINITIONS#td-pace Drawn) assert.deepEqual([v._zones[0].top, v._zones[0].from, v._zones[0].to], [5010, 0, null]);
 });
 
 test('DOM summary (domFlow): the confirmed wall\'s row is W (candidate w before 10 s); no depth → book parts unavailable with a reason', async () => {
