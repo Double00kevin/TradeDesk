@@ -32,7 +32,7 @@ import type { ChartConfig, Drawing, DrawingType, StudyConfig } from './types';
 import { frameLoop } from '../frame';
 import { renderInfo, type RenderInfo } from '../render-info';
 import { fitScale, initialManualScale } from './scale';
-import { computeStudy, studyDef, needsPriceInput, checkStudyParams, studyParams } from '../../core/studylib.mjs';
+import { computeStudy, studyDef, needsPriceInput, checkStudyParams, studyParams, isPriceUnit } from '../../core/studylib.mjs';
 import { mboSourcePart, parseMonitoredPrices, syncStudyPanes, libPlace, libInputUnit, libDisplayValues, deepDeltaConfig, STUDY_DEFS, isDrawn, outputStyle, studyTitle, keptStateIds, pruneInstanceCaches, chartOutputUnit, dashPattern, OPTION_PANES, LICENSED_PANE_NOTE, optionPaneValues, SUMMARY_REGIME_BAND } from './study-defs';
 import { deepDelta } from '../../core/deepdelta.mjs';
 import { barsWithoutAuctions, auctionScanner, maskedTape, readAuctionSetting } from './auction-bars';
@@ -40,7 +40,7 @@ import { overlayLine, readOverlaySettings, overlayHistory, type OverlayLine, typ
 import { chartHedging, gammaChoiceOf, gammaChoiceText, hedgingBands, heatOverlayCells, heatOverlayScale, optionVolumeSource, joinOptionSeries, type ChartHedging, type HeatBucket } from './options-chart';
 import { adjustHistoryRows, exactOhlc, symbolJoins, joinSymbolRows, type CorporateMode, type SymbolJoin } from './adjust';
 import { sessionImbalanceEdge } from './edge-marks';
-import { LabelSpace, markGlyph, markPaths, markShape, fitLabelX, GLYPH_STACK } from './mark-labels';
+import { LabelSpace, markGlyph, markPaths, markShape, fitLabelX, glyphBox, GLYPH_STACK, GLYPH_HALO_ALPHA } from './mark-labels';
 import { legLabel } from '../../core/ownstudies.mjs';
 import { volumeSeries } from '../../core/volumestudy.mjs';
 import { onBandGrid } from '../../core/reference.mjs';
@@ -694,7 +694,7 @@ export class Chart {
     this.drawMarkers();
     this.drawDrawings();
     this.drawLastPrice();
-    this.drawMarkLabels(); // library-study mark / zone labels: on top of the price series and every overlay (mark-labels.ts)
+    this.drawMarkLabels(); // library-study mark / zone labels, then their glyphs: on top of the price series and every overlay (mark-labels.ts)
     if (this.config.heatmap.enabled || this.config.style === 'heatmap') this.drawHeatDecor(a, b);
     ctx.restore();
     this.drawDisabledFeatures();
@@ -2087,6 +2087,9 @@ export class Chart {
     // Session-level studies with "draw only the newest N sessions": the first bar of the N-th newest session (0 = all).
     let cutFrom = 0; const keepN = Math.floor(Number(st.settings.lastSessions) || 0);
     if (def.steps && keepN > 0 && this.bars.length) { let seen = 0, prev: any; for (let i = this.bars.length - 1; i >= 0; i--) { const k = this.sessionOf(this.bars[i].start); if (k !== prev) { if (++seen > keepN) { cutFrom = i + 1; break; } prev = k; } } }
+    // Value labels read one bar for every output: the newest bar in view at which the study has any value (a Confluence
+    // Identifier whose newest bar has no cluster — count 0 — labels no "strongest" price left over from an earlier band).
+    const statusAt = this.paneStatusBar(def.outputs.map(([k]: [string]) => (v.values[k] ?? []) as (number | null)[]), a, b, false);
     // Own-definition studies declare units: only price levels are drawn on the price scale (counts, ratios: rules / a lower pane).
     def.outputs.filter(([k]: [string]) => !NOT_PRICE.has(k) && (!def.units || def.units[k] === 'level')).forEach(([k, label]: [string, string], j: number) => {
       const vals: (number | null)[] = v.values[k]; if (!vals) return;
@@ -2096,7 +2099,7 @@ export class Chart {
       if (cutFrom > 0) shown = shown.map((x, i) => i < cutFrom ? null : x); // "draw only the newest N sessions" (display only)
       if (def.steps) this.stepLine(shown, a, b, os.color, os.width, os.dash.length ? os.dash : [6, 3]); else this.line(shown, a, b, os.color, os.width, os.dash);
       // Value label at the right edge: the output's name and its latest visible value (off with the instance's value labels).
-      if (st.labels !== false) { const lab = this.valueLabel(shown, a, b, os.color, label.split(' (')[0]); if (lab) labels.push(lab); }
+      if (st.labels !== false) { const lab = this.valueLabel(shown, a, b, os.color, label.split(' (')[0], s ? undefined : statusAt); if (lab) labels.push(lab); } // a display-shifted line: its latest drawn value
     });
     this.drawLibMarks(st, v, colors);
     this.canvas.dataset['ovl_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = JSON.stringify({ title: studyTitle(st), labels, ...(cutFrom ? { from: cutFrom } : {}) }); // inspection hook (tests, browser checks)
@@ -2122,7 +2125,6 @@ export class Chart {
   private drawLibMarks(st: StudyConfig, v: any, colors: string[]) {
     const ctx = this.ctx, t = theme(), zones = v.values._zones as any[] | undefined, marks = v.values._marks as any[] | undefined, W = this.layout.plot.w, n = this.bars.length;
     const space = this.markLabels, labels: { text: string; x: number; flipX: number | null; y: number; color: string; dir: -1 | 1; baseline: 'top' | 'middle'; order: number }[] = [];
-    const before = { placed: space.placed, hidden: space.hidden };
     if (zones) zones.forEach((z, k) => {
       if (z.known >= n) return;
       const x0 = this.x(z.from) - this.view.spacing / 2, x1 = z.to == null ? W : this.x(z.to) + this.view.spacing / 2;
@@ -2143,19 +2145,16 @@ export class Chart {
       const g = markGlyph(m.kind), sk = m.index + (g.above ? '|a' : '|b'), nth = stacked.get(sk) ?? 0; stacked.set(sk, nth + 1);
       const y = this.y(m.tick) + (g.above ? -1 : 1) * (8 + nth * GLYPH_STACK), c = m.withdrawn ? rgba(t.textDim, 0.7) : m.color || (g.above ? t.candleDown : t.candleUp);
       const gp = markPaths(x, y, m), hollow = m.confirmed === false && !(newestDone && m.index === n - 1);
-      ctx.beginPath();
-      for (const run of gp.runs) { ctx.moveTo(run[0][0], run[0][1]); for (let j = 1; j < run.length; j++) ctx.lineTo(run[j][0], run[j][1]); if (gp.shape !== 'cross') ctx.closePath(); }
-      if (gp.shape === 'triangle') { if (hollow) { ctx.strokeStyle = c; ctx.lineWidth = 1; ctx.stroke(); } else { ctx.fillStyle = c; ctx.fill(); } }
-      else { ctx.strokeStyle = c; ctx.lineWidth = gp.shape === 'cross' ? 2 : 1.6; ctx.setLineDash(hollow ? [2, 2] : []); ctx.stroke(); ctx.setLineDash([]); } // ◇ / ✕ are line glyphs (dashed while provisional)
+      space.glyph({ shape: gp.shape, runs: gp.runs, color: c, hollow, box: glyphBox(gp.runs) }); // drawn in the final pass, over the candles and the labels (drawMarkLabels)
       if (m.label && st.labels !== false) labels.push({ text: m.label, x: x + 7, flipX: x - 7, y, color: c, dir: g.above ? -1 : 1, baseline: 'middle', order: Math.max(m.known, m.index) * 2 + 1 + k / marks.length });
     });
-    // Labels, newest first, each inside the plot in a free place of the frame's label space (or left out); drawn at the end of the plot.
-    ctx.font = FONT_SMALL; const LH = 11;
+    // Labels, newest first, each inside the plot; placed in a free place of the frame's label space (or left out) once every
+    // glyph of the frame is known (they are obstacles), and drawn at the end of the plot (drawMarkLabels).
+    ctx.font = FONT_SMALL; const LH = 11, owner = st.id.replace(/[^a-zA-Z0-9]/g, '_');
     for (const l of labels.sort((p, q) => q.order - p.order)) {
       const w = ctx.measureText(l.text).width, top = l.baseline === 'top' ? l.y : l.y - LH / 2;
-      space.add(l.text, fitLabelX(l.x, w, W, l.flipX == null ? null : l.flipX - w), top, w, LH, l.dir, l.color);
+      space.pending.push({ text: l.text, x: fitLabelX(l.x, w, W, l.flipX == null ? null : l.flipX - w), y: top, w, h: LH, dir: l.dir, color: l.color, owner });
     }
-    if (labels.length) this.canvas.dataset['marklabels_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = JSON.stringify({ placed: space.placed - before.placed, hidden: space.hidden - before.hidden }); // inspection hook
     void colors;
   }
   /**
@@ -2163,11 +2162,24 @@ export class Chart {
    * each on a background of the chart colour so it reads over a candle, a band or a line (docs/STUDIES.md#mark-glyphs).
    */
   private drawMarkLabels() {
-    const q = this.markLabels.queue; if (!q.length) return;
-    const ctx = this.ctx, bg = rgba(theme().chartBg, 0.82);
+    const space = this.markLabels, counts = space.placePending(); // every glyph's box is an obstacle: no label lies over another mark's glyph
+    for (const [owner, c] of counts) this.canvas.dataset['marklabels_' + owner] = JSON.stringify(c); // inspection hook (placed / hidden)
+    const q = space.queue, gl = space.glyphs; if (!q.length && !gl.length) return;
+    const ctx = this.ctx, t = theme(), bg = rgba(t.chartBg, 0.82);
     ctx.font = FONT_SMALL; ctx.textBaseline = 'middle';
     for (const l of q) { ctx.fillStyle = bg; ctx.fillRect(l.x - 1, l.y, l.w + 2, l.h); ctx.fillStyle = l.color; ctx.fillText(l.text, l.x, l.y + l.h / 2); }
     ctx.textBaseline = 'alphabetic';
+    // Glyphs last: over the candles, every overlay and the labels; each first outlined in the chart colour (GLYPH_HALO) so a ▲ on
+    // a candle body of its own colour still reads.
+    const halo = rgba(t.chartBg, GLYPH_HALO_ALPHA);
+    for (const g of gl) {
+      ctx.beginPath();
+      for (const run of g.runs) { ctx.moveTo(run[0][0], run[0][1]); for (let j = 1; j < run.length; j++) ctx.lineTo(run[j][0], run[j][1]); if (g.shape !== 'cross') ctx.closePath(); }
+      ctx.lineJoin = 'round'; ctx.strokeStyle = halo; ctx.lineWidth = g.shape === 'cross' ? 4 : 3; ctx.stroke();
+      if (g.shape === 'triangle') { if (g.hollow) { ctx.strokeStyle = g.color; ctx.lineWidth = 1; ctx.stroke(); } else { ctx.fillStyle = g.color; ctx.fill(); } }
+      else { ctx.strokeStyle = g.color; ctx.lineWidth = g.shape === 'cross' ? 2 : 1.6; ctx.setLineDash(g.hollow ? [2, 2] : []); ctx.stroke(); ctx.setLineDash([]); } // ◇ / ✕ are line glyphs (dashed while provisional)
+      ctx.lineJoin = 'miter';
+    }
   }
   /** Marks a pane study returns (`_marks` with `value` in the pane's units, e.g. divergence ends): drawn on its scale. */
   private drawLibPaneMarks(st: StudyConfig, v: any, r: Rect, a: number, b: number, yOf: (x: number) => number) {
@@ -2253,8 +2265,10 @@ export class Chart {
     return out;
   }
   /** A right-edge value label: the name and the latest visible value (price units). Returns the text drawn, or null. */
-  private valueLabel(values: (number | null)[], a: number, b: number, color: string, name: string): string | null {
-    let last = null as number | null; for (let i = b; i >= a && last == null; i--) last = values[i] ?? null;
+  private valueLabel(values: (number | null)[], a: number, b: number, color: string, name: string, at?: number): string | null {
+    let last = null as number | null;
+    if (at != null) last = at >= a && at <= b ? values[at] ?? null : null; // the value at that bar only (none there: no label)
+    else for (let i = b; i >= a && last == null; i--) last = values[i] ?? null;
     if (last == null || !this.store) return null;
     const inst = this.store.inst, text = name + ' ' + (last * inst.tickSize).toFixed(inst.priceDecimals ?? 2), ctx = this.ctx;
     ctx.font = FONT_SMALL; const w = ctx.measureText(text).width;
@@ -2512,7 +2526,8 @@ export class Chart {
     const def = v.def, colors = this.libColors(st), outs = def.outputs.map((o: [string, string]) => o[0]).filter((k: string) => v.values[k] && outputStyle(st, k, { color: '', width: 1 }).show);
     // Price levels and price distances are computed in ticks; a pane shows them in price units.
     // A study of volume or counts keeps their units: only prices and price differences are × tick size.
-    v = { ...v, values: libDisplayValues(st.type, st.settings, Object.fromEntries(outs.map((k: string) => [k, v.values[k]])), this.store?.inst.tickSize || 1, this.config.studies).values };
+    const disp = libDisplayValues(st.type, st.settings, Object.fromEntries(outs.map((k: string) => [k, v.values[k]])), this.store?.inst.tickSize || 1, this.config.studies);
+    v = { ...v, values: disp.values };
     const nums: number[] = []; for (const k of outs) for (let i = a; i <= b; i++) { const x = v.values[k][i]; if (x != null) nums.push(x); }
     for (const l of def.levels || []) nums.push(l);
     if (!nums.length) { ctx.fillStyle = t.textDim; ctx.fillText(def.label + ' — no values yet (warm-up)', 4, r.y + 3); return; }
@@ -2527,13 +2542,33 @@ export class Chart {
       ctx.stroke(); ctx.setLineDash([]);
     });
     this.drawLibPaneMarks(st, v, r, a, b, yOf);
-    // Name (or the instance's name), settings and latest values (value labels; off: the name only).
-    const latest = outs.map((k: string) => { for (let i = b; i >= a; i--) { const x = v.values[k][i]; if (x != null) return x; } return null; });
+    // Name (or the instance's name), settings and the values at one bar (value labels; off: the name only): the keyboard
+    // cursor's bar when it is in view, else the newest bar in view at which the study has any value — every output read at
+    // that same bar ("—" where it has none), never an older value of one output beside a newer one of another (a Confluence
+    // Identifier with no cluster at the newest bar reads "— / — / 0 / —"). Prices in the instrument's decimals, whole counts as integers.
+    const at = this.paneStatusBar(outs.map((k: string) => v.values[k] as (number | null)[]), a, b);
+    const latest = outs.map((k: string) => at < 0 ? null : v.values[k][at] ?? null);
     const head = st.name?.trim() ? st.name.trim() : def.label + ' ' + Object.values(v.p).join(' ');
-    ctx.fillStyle = t.textDim; ctx.fillText(head + (st.labels === false ? '' : ' · ' + latest.map((x: number | null) => x == null ? '—' : Math.abs(x) >= 1000 ? x.toFixed(0) : x.toFixed(2)).join(' / ')), 4, r.y + 3);
+    const dec = this.store?.inst.priceDecimals ?? 2, fmt = (x: number | null, k: string) => x == null ? '—' : isPriceUnit(disp.units[k]) ? x.toFixed(dec) : disp.units[k] === 'count' && Number.isInteger(x) ? String(x) : Math.abs(x) >= 1000 ? x.toFixed(0) : x.toFixed(2);
+    this.paneStatusText(head + (st.labels === false ? '' : ' · ' + latest.map((x: number | null, j: number) => fmt(x, outs[j])).join(' / ')), 4, r.y + 3, t.textDim);
     this.clearPaneAxis(r); ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(hi.toFixed(2), r.w + 6, r.y + 8); ctx.fillText(lo.toFixed(2), r.w + 6, r.y + r.h - 8);
     this.canvas.dataset['pane_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = latest.map((x: number | null) => x == null ? '' : String(x)).join('|'); // inspection hook (browser checks)
     { let at = -1; for (let i = b; i >= a; i--) if (v.values[outs[0]][i] != null) { at = i; break; } this.canvas.dataset['paneAt_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = at < 0 ? '' : String(this.bars[at].start); this.canvas.dataset['paneLast_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = at < 0 ? '' : String(this.bars[at].last); }
+  }
+  /**
+   * The bar a lower pane's status line reads: the keyboard bar cursor when it is in [a, b] (`cursor`), else the newest bar in
+   * [a, b] at which any of `series` has a value (−1: none). An overlay's right-edge value labels use it without the cursor.
+   */
+  private paneStatusBar(series: (number | null)[][], a: number, b: number, cursor = true): number {
+    if (cursor && this.kbCursor != null && this.kbCursor >= a && this.kbCursor <= b) return this.kbCursor;
+    for (let i = b; i >= a; i--) if (series.some(s => s[i] != null)) return i;
+    return -1;
+  }
+  /** A lower pane's status text on a background of the chart colour, so the pane's own lines never run through it. */
+  private paneStatusText(text: string, x: number, y: number, color: string) {
+    const ctx = this.ctx, w = ctx.measureText(text).width;
+    ctx.fillStyle = rgba(theme().chartBg, 0.82); ctx.fillRect(x - 2, y - 1, w + 4, 12);
+    ctx.fillStyle = color; ctx.fillText(text, x, y);
   }
   /** The session column's profile at an RTH / custom reset: the newest reset segment (../levels sessionLevels: trade-time splitting at its edges). */
   resetProfile(): Profile {
@@ -3365,7 +3400,7 @@ export class Chart {
   // ---- interaction ---------------------------------------------------------------------------
   private bindEvents() {
     const el = this.overlay;
-    el.addEventListener('pointermove', e => { this.kbCursor = null; this.pointerMove(e); });
+    el.addEventListener('pointermove', e => { if (this.kbCursor !== null) this.dirty = true; this.kbCursor = null; this.pointerMove(e); }); // the panes' status lines leave the cursor's bar
     el.addEventListener('pointerdown', e => this.pointerDown(e));
     el.addEventListener('pointerup', e => this.pointerUp(e));
     el.addEventListener('pointerleave', () => { this.hover = null; this.overlayDirty = true; this.updateReadout(); });
@@ -3603,7 +3638,7 @@ export class Chart {
     const combo = keyCombo(e);
     if (this.selected && this.nudgeSelected(e)) { e.preventDefault?.(); return; }
     if ((e.key === 'Delete' || e.key === 'Backspace') && this.selected) { this.pushUndo(); this.config.drawings = this.config.drawings.filter(d => d.id !== this.selected); this.selected = null; this.dirty = true; this.host.onConfig(this.config); return; }
-    if (e.key === 'Escape' && this.kbCursor !== null) { this.kbCursor = null; this.hover = null; this.live.textContent = ''; this.overlayDirty = true; this.updateReadout(); return; }
+    if (e.key === 'Escape' && this.kbCursor !== null) { this.kbCursor = null; this.hover = null; this.dirty = true; this.live.textContent = ''; this.overlayDirty = true; this.updateReadout(); return; }
     if (e.key === 'Escape') { this.tool = null; this.draft = null; this.selected = null; this.zoomBox = null; this.dirty = true; this.overlayDirty = true; this.root.dispatchEvent(new CustomEvent('chart-tool', { detail: null })); return; }
     if (e.key === 'z' && (e.ctrlKey || e.metaKey)) { this.undoDrawings(); return; }
     if (e.key === 'y' && (e.ctrlKey || e.metaKey)) { this.redoDrawings(); return; }

@@ -45,8 +45,10 @@ async function chartOf(trades, studies, { panes = [], width = 900, spacing = 40 
   const draw = () => { rec.paths.length = 0; rec.texts.length = 0; rec.ops.length = 0; c.invalidate(); c.frame(); return rec; };
   return { c, draw };
 }
-/** The triangle drawn centred on x (three points spanning x − 5 … x + 5). */
-const triangleAt = (rec, x) => rec.paths.filter(p => p.path.length === 3 && Math.abs(Math.min(...p.path.map(q => q[0])) - (x - 5)) < 1e-6 && Math.abs(Math.max(...p.path.map(q => q[0])) - (x + 5)) < 1e-6);
+/** The chart-colour outline each glyph is first stroked with (mark-labels.ts GLYPH_HALO_ALPHA; Deep Dark chart colour 13,13,13). */
+const HALO = 'rgba(13,13,13,0.9)';
+/** The triangle drawn centred on x (three points spanning x − 5 … x + 5), its outline left out. */
+const triangleAt = (rec, x) => rec.paths.filter(p => p.style !== HALO).filter(p => p.path.length === 3 && Math.abs(Math.min(...p.path.map(q => q[0])) - (x - 5)) < 1e-6 && Math.abs(Math.max(...p.path.map(q => q[0])) - (x + 5)) < 1e-6);
 
 test('Delta % Highlight on the chart: the buying bar gets ▲ under its low, the selling bar ▼ over its high', async t => {
   // 14:00 bar: buy 30 @100, sell 10 @98 → Δ% +50 (low 98). 14:01: sell 30 @104, buy 10 @106 → −50 (high 106). 14:02: 10 / 10 → 0.
@@ -111,10 +113,11 @@ test('chart: labels of library marks never overlap; the newest keep their places
     const a = box(labels[i]), b = box(labels[j]);
     assert.ok(!(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h), 'labels ' + i + ' and ' + j + ' overlap');
   }
-  // The newest bar's label is drawn at its own place (next to its glyph, 8 px over the high). The newest bar sits at x 830 of
-  // an 834 px plot, so its label (50 px) goes on the left of the glyph (830 − 7 − 50 = 773) instead of past the price axis.
+  // The newest bar sits at x 830 of an 834 px plot, so its label (50 px) goes on the left of its glyph (830 − 7 − 50 = 773)
+  // instead of past the price axis. There, at its glyph's height (8 px over the high), it would lie over bar 28's ▼ (x 822 ± 5,
+  // y − 3 … y + 5): glyphs are obstacles (round 3 review), so the newest label — placed first — moves one line (11 px) up.
   assert.equal(c.layout.plot.w, 834); assert.equal(c.x(29), 830);
-  assert.ok(labels.some(l => l.x === c.x(29) - 7 - 50 && Math.abs(l.y - (c.y(110) - 8)) < 1e-6), 'newest label in place');
+  assert.ok(labels.some(l => l.x === c.x(29) - 7 - 50 && Math.abs(l.y - (c.y(110) - 8 - 11)) < 1e-6), 'newest label one line over the neighbouring glyph');
   assert.ok(labels.every(l => l.x >= 0 && l.x + l.s.length * 5 <= c.layout.plot.w), 'every label inside the plot');
   // Zoomed in (60 px per bar, 10 bars in view): every visible label fits.
   c.view.spacing = 60; const r2 = draw(), i2 = JSON.parse(c.canvas.dataset.marklabels_cs);
@@ -165,8 +168,8 @@ test('TD Pace on the chart: the slowdown is a ◇ and the exhaustion a ✕ on th
   assert.deepEqual(m.map(x => [x.index, x.kind, x.glyph ?? null, x.label.slice(0, 2)]), [[i, 'low', null, '▲ '], [i, 'high', 'diamond', '◇ '], [i, 'high', 'cross', '✕ ']]);
   assert.deepEqual(c.studyMarks().find(s => s.id === 'tp').marks.map(x => x.glyph), ['triangle', 'diamond', 'cross']);
   const x = c.x(i), hi = c.y(c.bars[i].high), near = (p, q) => Math.abs(p - q) < 1e-6;
-  const tri = triangleAt(rec, x), dia = rec.paths.filter(p => p.how === 'stroke' && p.path.length === 4 && near(p.path[0][0], x) && near(p.path[1][0], x + 5) && near(p.path[3][0], x - 5));
-  const crs = rec.paths.filter(p => p.how === 'stroke' && p.path.length === 4 && near(p.path[0][0], x - 4) && near(p.path[1][0], x + 4) && near(p.path[0][1], p.path[3][1]));
+  const tri = triangleAt(rec, x), dia = rec.paths.filter(p => p.how === 'stroke' && p.style !== HALO && p.path.length === 4 && near(p.path[0][0], x) && near(p.path[1][0], x + 5) && near(p.path[3][0], x - 5));
+  const crs = rec.paths.filter(p => p.how === 'stroke' && p.style !== HALO && p.path.length === 4 && near(p.path[0][0], x - 4) && near(p.path[1][0], x + 4) && near(p.path[0][1], p.path[3][1]));
   assert.equal(tri.length, 1, 'one triangle (the acceleration)'); assert.ok(tri[0].path.every(q => q[1] > c.y(m[0].tick)), '▲ under its price (the window\'s extreme)'); assert.ok(tri[0].path[0][1] < tri[0].path[1][1], 'points up');
   assert.equal(dia.length, 1, 'the slowdown is a diamond'); assert.ok(near(dia[0].path[1][1], hi - 8), '◇ centred 8 px over the high');
   assert.equal(crs.length, 1, 'the exhaustion is a cross'); assert.ok(near((crs[0].path[0][1] + crs[0].path[1][1]) / 2, hi - 20), '✕ stacked 12 px further out');
@@ -330,4 +333,80 @@ test('DOM: a theme change repaints the ladder with the new theme on a paused rep
   r = x.frame(); assert.equal(r.rects.length, 0, 'nothing changed: no repaint');
   applyTheme(HIGH_CONTRAST); r = x.frame();
   assert.ok(r.rects.length > 0, 'repainted'); assert.equal(r.rects[0].style, '#000000');
+});
+
+// ---- fix/confluence-status-pace-z (round 3 review, 2026-10-23 replay) -------------------------------------------------------
+
+/**
+ * One RTH session (CME ES: 13:30 UTC, initial balance 60 min). 13:30: 10 bought and 10 sold at 30705 (7676.25); 13:31: 10 at
+ * 30706. Levels at bar 0: IB H = IB L = VWAP = dPOC = 30705 → one cluster, 4 source types, price 30705 (7676.25), provisional.
+ * Bar 1: IB H 30706, IB L 30705, VWAP 30705.33, dPOC 30705 → score 4, price round(30705.33) = 30705. After the IB (14:31): 1000 at
+ * 30800 → VWAP 30797.2 and dPOC 30800 (two types), IB H / L 30706 / 30705 (two types): no cluster → count 0, the rest null.
+ */
+const confluenceTrades = (late = true) => [['2026-10-07T13:30:01Z', 30705, 10, 1], ['2026-10-07T13:30:02Z', 30705, 10, -1], ['2026-10-07T13:31:01Z', 30706, 10, 1],
+  ...(late ? [['2026-10-07T14:31:01Z', 30800, 1000, 1], ['2026-10-07T14:32:01Z', 30800, 10, -1]] : [])];
+
+test('Confluence Identifier pane: the status line reads one bar — no band at the newest bar reads "— / — / 0 / —"; prices in tick decimals; text on a background', async t => {
+  const cf = { id: 'cf', type: 'lib:tdconfluence', enabled: true, settings: { ...sd.STUDY_DEFS['lib:tdconfluence'].defaults, place: 'pane' } };
+  const { c, draw } = await chartOf(confluenceTrades(), [cf], { panes: [{ study: 'study:cf', height: 0.2 }], spacing: 20 });
+  t.after(() => c.dispose());
+  let rec = draw(); const v = c.studyValues().cf.values;
+  assert.deepEqual([v.price, v.score, v.count, v.confirmed], [[30705, 30705, null, null], [4, 4, null, null], [1, 1, 0, 0], [0, 0, null, null]]);
+  const status = r => r.texts.find(x => x.s.startsWith('Confluence Identifier'));
+  // Newest bar (14:32): no cluster → every output read at that bar: price, score, confirmed none; count 0.
+  assert.match(status(rec).s, / · — \/ — \/ 0 \/ —$/);
+  assert.equal(c.canvas.dataset.pane_cf, '||0|');
+  // The keyboard cursor on bar 1 (a cluster): 7676.25 (not "7676"), score 4, count 1, provisional 0.
+  c.barCursor(1); rec = draw();
+  assert.match(status(rec).s, / · 7676\.25 \/ 4 \/ 1 \/ 0\.00$/);
+  // Escape: back to the newest bar.
+  c.kbCursor = null; rec = draw(); assert.match(status(rec).s, / · — \/ — \/ 0 \/ —$/);
+  // Readable over the pane's own line: a background of the chart colour right before the text, covering it, drawn after the line.
+  const ti = rec.ops.findIndex(o => o.op === 'fillText' && o.s.startsWith('Confluence Identifier')), bg = rec.ops[ti - 1], txt = rec.ops[ti];
+  assert.equal(bg.op, 'fillRect'); assert.match(String(bg.style), /^rgba\(13,13,13,0\.82\)$/);
+  assert.ok(bg.x <= txt.x && bg.x + bg.w >= txt.x + txt.s.length * 5 && bg.y <= txt.y && bg.y + bg.h >= txt.y + 11, 'the background covers the text');
+  const pane = c.layout.panes[0], lineOps = rec.ops.map((o, i) => [o, i]).filter(([o]) => o.op === 'stroke' && o.path.length > 1 && o.path.every(q => q[1] >= pane.y && q[1] <= pane.y + pane.h));
+  assert.ok(lineOps.length > 0 && lineOps.every(([, i]) => i < ti), 'the plotted lines are drawn before (under) the status text');
+});
+
+test('Confluence Identifier on the price pane: no "Strongest confluence" value label when the newest bar has no band; its price in tick decimals when it has one', async t => {
+  const cf = () => ({ id: 'cf', type: 'lib:tdconfluence', enabled: true, settings: { ...sd.STUDY_DEFS['lib:tdconfluence'].defaults } });
+  const late = await chartOf(confluenceTrades(), [cf()], { spacing: 20 }); t.after(() => late.c.dispose());
+  let rec = late.draw();
+  assert.equal(rec.texts.filter(x => x.s.startsWith('Strongest confluence')).length, 0, 'no label left over from the band that ended');
+  assert.deepEqual(JSON.parse(late.c.canvas.dataset.ovl_cf).labels, []);
+  const early = await chartOf(confluenceTrades(false), [cf()], { spacing: 20 }); t.after(() => early.c.dispose());
+  rec = early.draw();
+  assert.deepEqual(rec.texts.filter(x => x.s.startsWith('Strongest confluence')).map(x => x.s), ['Strongest confluence 7676.25']);
+});
+
+test('mark glyphs are drawn last (over the candles and every label), and no label lies over another mark\'s glyph (also of a later study)', async t => {
+  // Delta % fixture of the labels-over-candles test (20 px spacing): bar 1's "-50%" label (20 px) starts 7 px right of its ▼
+  // (x(1) + 7 … x(1) + 27) at 8 px over 106. A second study (labels off) has a ▼ on bar 2 over the same high: x(2) ± 5 =
+  // x(1) + 15 … x(1) + 25, y(106) − 8 − 3 … + 5 — under that label's place. The label moves one line (11 px) up.
+  const trades = [['2026-10-07T14:00:01Z', 100, 30, 1], ['2026-10-07T14:00:02Z', 98, 10, -1], ['2026-10-07T14:01:01Z', 104, 30, -1], ['2026-10-07T14:01:02Z', 106, 10, 1],
+    ['2026-10-07T14:02:01Z', 105, 10, 1], ['2026-10-07T14:02:02Z', 106, 10, -1]];
+  const dp = id => ({ id, type: 'lib:tddeltapct', enabled: true, settings: { ...sd.STUDY_DEFS['lib:tddeltapct'].defaults, threshold: 25 } });
+  const { c, draw } = await chartOf(trades, [dp('dp'), { ...dp('dq'), labels: false }], { panes: [{ study: 'study:dp', height: 0.15 }], spacing: 20 });
+  t.after(() => c.dispose());
+  const real = c.studyValues.bind(c);
+  c.studyValues = () => { const v = real(); return { ...v, dq: { ...v.dq, values: { ...v.dq.values, _marks: [{ index: 2, known: 2, tick: 106, kind: 'high', confirmed: true, label: 'x' }] } } }; };
+  const rec = draw(), lab = rec.ops.find(o => o.op === 'fillText' && o.s === '-50%');
+  assert.equal(lab.x, c.x(1) + 7); assert.ok(Math.abs(lab.y - (c.y(106) - 8 - 11)) < 1e-6, 'moved one line up, off bar 2\'s glyph');
+  // No label background intersects any glyph (outline points' box).
+  const glyphs = rec.ops.map((o, i) => [o, i]).filter(([o]) => (o.op === 'fill' || o.op === 'stroke') && rec.paths.some(p => p.path === o.path && p.style !== HALO) && [3, 4].includes(o.path.length) && o.path.every(q => q[1] < c.layout.plot.h));
+  const bgs = rec.ops.map((o, i) => [o, i]).filter(([o]) => o.op === 'fillRect' && o.style === 'rgba(13,13,13,0.82)' && o.y < c.layout.plot.h);
+  assert.ok(glyphs.length >= 3 && bgs.length >= 2);
+  for (const [g] of glyphs) {
+    const xs = g.path.map(q => q[0]), ys = g.path.map(q => q[1]), box = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+    for (const [b] of bgs) assert.ok(!(box.x < b.x + b.w && b.x < box.x + box.w && box.y < b.y + b.h && b.y < box.y + box.h), 'a label background over a glyph at ' + box.x + ',' + box.y);
+  }
+  // Drawn last: every glyph after every candle body / wick of the price plot and after every label.
+  const H = c.layout.plot.h, lastCandle = Math.max(...c.bars.map((_, i) => rec.ops.findLastIndex(o => o.op === 'fillRect' && Math.abs(o.x + o.w / 2 - c.x(i)) <= 1 && o.y + o.h <= H && o.style !== 'rgba(13,13,13,0.82)')));
+  const lastLabel = Math.max(...['-50%', '+50%'].map(s => rec.ops.findIndex(o => o.op === 'fillText' && o.s === s)));
+  assert.ok(lastCandle >= 0 && lastLabel >= 0);
+  for (const [, i] of glyphs) assert.ok(i > lastCandle && i > lastLabel, 'glyph op ' + i + ' after the candles (' + lastCandle + ') and labels (' + lastLabel + ')');
+  // Each glyph is first outlined in the chart colour (it reads on a candle body of its own colour).
+  const tri = rec.paths.filter(p => p.path.length === 3 && Math.abs(Math.min(...p.path.map(q => q[0])) - (c.x(2) - 5)) < 1e-6);
+  assert.deepEqual(tri.map(p => [p.how, p.style === HALO]), [['stroke', true], ['fill', false]]);
 });
