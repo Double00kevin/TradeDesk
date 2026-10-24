@@ -114,13 +114,16 @@ export async function streamWarmup(store, { source, key, fromUs, lookbackUs = In
  *   live update), N new, C change, X delete; size −1 = not supplied (previous size kept); the first `D` starts a rebuild,
  *   `DE` ends it (rp ≠ 0: error); a `GAP` starts a new rebuild;
  * - `BB` best bid / offer (price null = side empty).
- * Each order keeps the largest size it displayed (`peak`, iceberg evidence).
+ * While rebuilding, an image entry is skipped for an order a live update touched (TradeDesk's rule, docs/LIVE_PROTOCOL.md,
+ * re-derived here): a resting order was touched unless its entry came from an image entry; an order no longer resting was
+ * touched when it was deleted within 60 s of the book's clock (source time) and among the last 262,144 deletions — memory
+ * bounded by the book, not the session (a full MBO day overflowed a Set / Map of every id: looks day scan, October 24).
  */
 export class Books {
   constructor(tickSize) {
     this.tick = p => toTick(p, tickSize);
     this.bids = new Map(); this.asks = new Map(); this.bidN = new Map(); this.askN = new Map(); this.mbpReady = false; this.wait = false;
-    this.orders = new Map(); this.mboState = 'empty'; this.touched = new Set(); this.peaks = new Map();
+    this.orders = new Map(); this.mboState = 'empty'; this.clock = 0; this.forgetTouched();
     this.bbo = { bid: null, bidSize: 0, ask: null, askSize: 0 };
     this.updates = 0;
   }
@@ -158,25 +161,40 @@ export class Books {
         if (this.mboState === 'empty' || (op === 'I' && this.mboState === 'ready')) this.rebuild();
         const side = r[4] === 'A' ? 1 : 0, tick = r[5] == null ? 0 : this.tick(r[5]), id = r[7];
         let size = r[6];
+        if (r[10] > this.clock) this.clock = r[10]; // the book's clock: the line's source time
         if (r[11] !== 'I') this.updates++; // an update, not a line of a rebuild image
         if (op === 'I') {
-          if (this.mboState !== 'rebuilding' || this.touched.has(id)) return;
-          this.orders.set(id, { side, tick, size: Math.max(size, 0) });
-          this.peaks.set(id, Math.max(this.peaks.get(id) || 0, size));
+          if (this.mboState !== 'rebuilding' || this.wasTouched(id)) return;
+          this.orders.set(id, { side, tick, size: Math.max(size, 0) }); this.imageIds.add(id);
           return;
         }
-        if (this.mboState === 'rebuilding') this.touched.add(id);
+        if (this.mboState === 'rebuilding') this.touch(id, op === 'X');
         const prev = this.orders.get(id);
         if (op === 'X') { this.orders.delete(id); return; }
         if (size < 0) size = prev ? prev.size : 0;
         this.orders.set(id, { side, tick, size });
-        this.peaks.set(id, Math.max(this.peaks.get(id) || 0, size));
         return;
       }
-      case 'DE': this.mboState = r[3] === 0 || r[3] == null ? 'ready' : 'error'; this.touched.clear(); return;
+      case 'DE': this.mboState = r[3] === 0 || r[3] == null ? 'ready' : 'error'; this.forgetTouched(); return;
     }
   }
-  rebuild() { this.orders = new Map(); this.touched.clear(); this.mboState = 'rebuilding'; }
+  rebuild() { this.orders = new Map(); this.forgetTouched(); this.mboState = 'rebuilding'; }
+  /** Touched while rebuilding (the rule in the class comment). */
+  wasTouched(id) {
+    if (this.orders.has(id)) return !this.imageIds.has(id);
+    const at = this.deletedAt.get(id);
+    return at !== undefined && at >= this.clock - 60e6;
+  }
+  touch(id, deleted) {
+    this.imageIds.delete(id);
+    if (!deleted) return;
+    const t = this.clock, q = this.delQ; this.deletedAt.set(id, t); q.push(id, t);
+    let h = this.delHead;
+    while (h < q.length && (q[h + 1] < t - 60e6 || this.deletedAt.size > 262144)) { if (this.deletedAt.get(q[h]) === q[h + 1]) this.deletedAt.delete(q[h]); h += 2; }
+    if (h > 8192 && h * 2 > q.length) { q.splice(0, h); h = 0; }
+    this.delHead = h;
+  }
+  forgetTouched() { this.imageIds = new Set(); this.deletedAt = new Map(); this.delQ = []; this.delHead = 0; }
   /** A warm-up record (streamWarmup): the price book and BBO when mbp, the order book when mbo; no update is counted. */
   warm(r, mbp, mbo) {
     const n = this.updates;
