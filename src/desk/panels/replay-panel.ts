@@ -15,7 +15,7 @@ type Coverage = { present: number[]; missing: Range[]; absent: boolean; firstUs:
 /** A segment that is not intact, with its recovery figures (server/desk/recovery.mjs) when it was read by the recovery rules. */
 type Damaged = { hourUs: number; part?: number; unreadableLines: number; truncated: boolean };
 type Recovered = { hourUs: number; part: number; lines: number; torn: number; cuts: number; holes: number; unreadBytes: number; zeroBytes: number; droppedRecords: number; recoveredLines: number; altered: boolean };
-type Active = { group: string; ids: string[]; keys: string[]; source: string; fromUs: number; toUs: number; firstUs: number; clockUs: number; state: string; speed: number; coverage: Record<string, Coverage>; links: string[] };
+type Active = { group: string; ids: string[]; keys: string[]; source: string; fromUs: number; toUs: number; firstUs: number; clockUs: number; state: string; speed: number; coverage: Record<string, Coverage>; books?: Record<string, { note?: string | null }>; links: string[] };
 
 const GROUPS = ['green', 'blue', 'red', 'yellow', 'purple', 'orange'];
 const STEPS: [string, any, string][] = [
@@ -139,7 +139,7 @@ export function createReplayPanel(ctx: DeskContext, state: any, doc: Document, t
   function activate(r: any, source: string, speed: number, broadcast = true) {
     if (disposed) return;
     const keys = r.ids.map((id: string) => id.split('|')[1]);
-    active = { group: r.group, ids: r.ids, keys, source, fromUs: r.fromUs, toUs: r.toUs, firstUs: r.firstUs, clockUs: r.clockUs, state: 'paused', speed: Number(r.speed ?? speed) || 1, coverage: r.coverage || {}, links: keys.map((_: string, i: number) => GROUPS[i % GROUPS.length]) };
+    active = { group: r.group, ids: r.ids, keys, source, fromUs: r.fromUs, toUs: r.toUs, firstUs: r.firstUs, clockUs: r.clockUs, state: 'paused', speed: Number(r.speed ?? speed) || 1, coverage: r.coverage || {}, books: r.books || {}, links: keys.map((_: string, i: number) => GROUPS[i % GROUPS.length]) };
     state.group = r.group; state.speed = speed;
     if (broadcast) active.ids.forEach((id, i) => ctx.setLinked(active!.links[i], id));
     renderActive(); void loadSaved();
@@ -183,7 +183,9 @@ export function createReplayPanel(ctx: DeskContext, state: any, doc: Document, t
     speedEl = speed; showSpeed(a.speed);
     speed.addEventListener('change', () => { const v = Number(speed.value); a.speed = v; state.speed = v; pendingSpeed = { v, at: Date.now() }; void send('speed', v); });
     const seekIn = h('input', { type: 'datetime-local', step: 1, class: 'replay-seek', doc, value: toInputValue(a.clockUs, tz) });
-    const notes = a.keys.flatMap(k => a.coverage[k] ? coverageNotes(a.coverage[k], tz).map(n => h('div', { class: 'warn replay-note', doc }, h('b', { doc }, k + ': '), n)) : []);
+    const notes = a.keys.flatMap(k => a.coverage[k] ? coverageNotes(a.coverage[k], tz).map(n => h('div', { class: 'warn replay-note', doc }, h('b', { doc }, k + ': '), n)) : [])
+      // A book the recording has that could not be warmed up at the range start (server book-warmup.mjs: no image, no day-keyframe chain).
+      .concat(a.keys.flatMap(k => a.books?.[k]?.note ? [h('div', { class: 'warn replay-note replay-book-note', doc }, h('b', { doc }, k + ': '), a.books[k].note as string)] : []));
     activeBox.replaceChildren(
       h('div', { class: 'replay-section-head', doc }, 'Replay ', h('b', { doc }, a.keys.join(', ')), h('span', { class: 'dim', doc }, ' · ' + a.source + ' · ' + a.group)),
       h('div', { class: 'replay-row', doc }, clockEl, stateEl), bar, budgetEl,
@@ -213,7 +215,7 @@ export function createReplayPanel(ctx: DeskContext, state: any, doc: Document, t
     if (disposed) return;
     const prev = active, links = x.keys.map((k: string, i: number) => { const j = prev ? prev.keys.indexOf(k) : -1; return j >= 0 ? prev!.links[j] : GROUPS[i % GROUPS.length]; });
     state.group = x.group;
-    active = { group: x.group, ids: x.ids, keys: x.keys, source: x.source, fromUs: x.fromUs, toUs: x.toUs, firstUs: x.firstUs, clockUs: x.clockUs, state: x.state, speed: Number(x.speed) || 1, coverage: prev && prev.fromUs === x.fromUs && prev.toUs === x.toUs ? prev.coverage : {}, links };
+    active = { group: x.group, ids: x.ids, keys: x.keys, source: x.source, fromUs: x.fromUs, toUs: x.toUs, firstUs: x.firstUs, clockUs: x.clockUs, state: x.state, speed: Number(x.speed) || 1, coverage: prev && prev.fromUs === x.fromUs && prev.toUs === x.toUs ? prev.coverage : {}, books: prev && prev.fromUs === x.fromUs && prev.toUs === x.toUs ? prev.books : {}, links };
     state.speed = active.speed;
     renderActive(); void loadSaved();
   }
@@ -284,11 +286,11 @@ export function createReplayPanel(ctx: DeskContext, state: any, doc: Document, t
   async function pickUp(r: any) {
     if (disposed || active || picking === r.group) return;
     picking = r.group;
-    let coverage = {}; try { coverage = (await ctx.conn.request('replay-info', { group: r.group }) as any).coverage || {}; } catch { /* shown without the coverage notes */ }
+    let coverage = {}, books = {}; try { const info = await ctx.conn.request('replay-info', { group: r.group }) as any; coverage = info.coverage || {}; books = info.books || {}; } catch { /* shown without the coverage notes */ }
     picking = null;
     if (disposed || active || (state.group && state.group !== r.group)) return;
     const now = (ctx.stores.status?.replays || []).find((x: any) => x.group === r.group) || r;
-    active = { group: now.group, ids: now.ids, keys: now.keys, source: now.source, fromUs: now.fromUs, toUs: now.toUs, firstUs: now.firstUs, clockUs: now.clockUs, state: now.state, speed: Number(now.speed) || 1, coverage, links: now.keys.map((_: string, i: number) => GROUPS[i % GROUPS.length]) };
+    active = { group: now.group, ids: now.ids, keys: now.keys, source: now.source, fromUs: now.fromUs, toUs: now.toUs, firstUs: now.firstUs, clockUs: now.clockUs, state: now.state, speed: Number(now.speed) || 1, coverage, books, links: now.keys.map((_: string, i: number) => GROUPS[i % GROUPS.length]) };
     state.speed = active.speed;
     renderActive(); void loadSaved();
   }

@@ -73,7 +73,9 @@ async function seek(r, value, name) {
   await timed(name, desk.controlReplay({ id: r.ids[0], action: 'seek', value }));
   const stateMs = ms(t0); await timed(name + ' delivery', delivered(t0)); const deliveredMs = ms(t0);
   const x = desk.replays.get(r.group);
-  const row = { step: name, stateMs, deliveredMs, served: x.lastSeek?.kind ?? null, lines: x.session.lines, fromUs: x.lastRebuild?.fromCheckpointUs ?? null, seekWorkers: x.seekWorkers ?? null, parallel: x.lastRebuild?.parallel ? { workers: x.lastRebuild.parallel.workers, ms: x.lastRebuild.parallel.ms, phases: x.lastRebuild.parallel.phases, instruments: x.lastRebuild.parallel.instruments } : null, rebuildMs: x.lastRebuild?.ms ?? null };
+  // The books at the target (fix/replay-mbo-warmup: ESZ6's order book was still "rebuilding" at 11:58 CT): order book / price book state.
+  const bookStates = Object.fromEntries(x.ids.map((id, i) => { const m = desk.markets.get(id); return [keys[i], (m?.mbo.state ?? '?') + '/' + (m?.book.state ?? '?')]; }));
+  const row = { step: name, stateMs, deliveredMs, books: bookStates, served: x.lastSeek?.kind ?? null, lines: x.session.lines, fromUs: x.lastRebuild?.fromCheckpointUs ?? null, seekWorkers: x.seekWorkers ?? null, parallel: x.lastRebuild?.parallel ? { workers: x.lastRebuild.parallel.workers, ms: x.lastRebuild.parallel.ms, phases: x.lastRebuild.parallel.phases, instruments: x.lastRebuild.parallel.instruments } : null, rebuildMs: x.lastRebuild?.ms ?? null };
   if (argv.includes('--digests')) { // SHA-256 of each market's stateDigest() + metaDigest() at this position (compare runs of two checkouts)
     const { createHash } = await import('node:crypto'); row.digests = {}; label = 'digests'; // (not counted as stalls: the bench's own work)
     for (const [i, id] of x.ids.entries()) { const m = desk.markets.get(id); row.digests[keys[i]] = createHash('sha256').update(m.stateDigest()).update('\n').update(m.metaDigest()).digest('hex'); }
@@ -81,6 +83,7 @@ async function seek(r, value, name) {
     row.position = { lines: x.session.lines, consumed: [...x.session.consumed], clockUs: x.session.clockUs, nextGridUs: x.session.nextGridUs, firstUs: x.session.firstUs };
   }
   rows.push(row); log(name.padEnd(26), String(stateMs).padStart(8), 'ms state', String(deliveredMs).padStart(8), 'ms delivered', row.served || '', row.parallel ? 'workers ' + row.parallel.workers : 'desk thread');
+  log('   books (order/price):', Object.entries(bookStates).map(([k, v]) => k.split(':')[1] + ' ' + v).join(', '));
   label = 'idle'; return row;
 }
 const summary = { root: ROOT, runtime, day, keys, atUs, at: new Date(atUs / 1000).toISOString(), schwabHours: argv.includes('--schwab-hours'), node: process.version };
@@ -100,6 +103,8 @@ try {
   }
   label = 'open A'; let t = performance.now();
   const A = await timed('open A', desk.openReplay({ source: 'rithmic', keys, fromUs, toUs })); summary.openAms = ms(t); log('open A', summary.openAms, 'ms'); label = 'idle';
+  { const w = desk.replays.get(A.group)?.warmup; summary.warmupA = w ?? null; // the book warm-up at the range start (book-warmup.mjs; absent before fix/replay-mbo-warmup)
+    if (w) log('   warm-up', w.ms, 'ms:', Object.entries(w.keys).map(([k, v]) => k.split(':')[1] + ' ' + (v.mbo ? new Date(v.mbo.us / 1000).toISOString().slice(11, 19) : '—') + ' ' + v.lines + ' lines ' + v.ms + ' ms').join(', ')); }
   workload(A.ids); await delivered(0);
   await seek(A, atUs, 'A cold seek');
   if (globalThis.gc) { globalThis.gc(); summary.heapAfterColdMB = MB(process.memoryUsage().heapUsed); log('heap after cold seek + gc', summary.heapAfterColdMB, 'MB'); }

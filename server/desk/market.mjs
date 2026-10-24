@@ -168,45 +168,24 @@ export class Market {
     switch (m[0]) {
       case 'T': case 'TC': return this.trade(m);
       case 'TX': case 'TR': return this.correction(m);
-      case 'BB': {
-        const price = m[3]; if (price == null) { if (m[2] === 'B') this.bbo.bid = null; else this.bbo.ask = null; this.bboDirty = true; return true; }
-        if (m[2] === 'B') { this.bbo.bid = this.tick(price); this.bbo.bidSize = m[4]; } else { this.bbo.ask = this.tick(price); this.bbo.askSize = m[4]; }
-        this.bbo.time = m[7]; this.bboDirty = true; return true;
-      }
+      case 'BB': this.bboLine(m); return true;
       case 'Q': {
         if (m[3] == null) return false;
         this.counters.quotes++; this.bookEvents++;
         // A level update before the book's image (after a subscription, a source stop or a feed gap) belongs to a book the
         // desk does not hold: it is counted and dropped; the image replaces the book (docs/handoff/2026-10-22-server-residuals.md#dom).
         if (this.bookWait) { this.counters.droppedBeforeImage = (this.counters.droppedBeforeImage || 0) + 1; return false; }
-        this.book.set(m[2] === 'A' ? 1 : 0, this.tick(m[3]), m[4], m[5]);
-        if (this.book.state === 'empty') this.book.state = 'ready';
+        this.quoteLine(m);
         return true;
       }
-      case 'QI': {
-        const bids = (m[4] || []).filter(r => r[0] != null).map(r => [this.tick(r[0]), r[1], r[2]]);
-        const asks = (m[5] || []).filter(r => r[0] != null).map(r => [this.tick(r[0]), r[1], r[2]]);
-        if (m[2] === 0 || bids.length || asks.length) {
-          this.book.image(bids, asks, m[3]);
-          // The exact end of a rebuild: the image (its own source time); the book is 'ready' in the same flush that carries its levels.
-          if (this.bookWait) { this.bookRebuilt = { reason: this.bookWait.reason, fromUs: this.bookWait.atUs, toUs: m[3] || null, dropped: this.counters.droppedBeforeImage || 0 }; this.bookWait = null; }
-          this.markImage(1);
-        }
-        return true;
-      }
+      case 'QI': if (this.quoteImage(m, true)) this.markImage(1); return true;
       case 'QE': return false;
       case 'D': {
         this.counters.dbo++; if (m[10] !== 'I') this.bookEvents++;
-        // A market-by-order image (op I) starts a rebuild also when the book is ready: the source sends one after every
-        // (re)subscription — a desk restart, a second subscribe window — not only after a feed gap, and the book it replaces is
-        // stale (acceptance FL-SIG-ICEBERG, October 22: the 2026-10-12 recording restarted at 16:12 without a GAP; the image was
-        // ignored, orders resting since 06:01 stayed, and the image's orders were unknown until their next change).
-        if (this.mbo.state === 'empty' || (m[2] === 'I' && this.mbo.state === 'ready')) this.mbo.beginRebuild();
-        const tick = m[4] == null ? 0 : this.tick(m[4]);
-        this.mbo.apply(m[2], m[6], m[3] === 'A' ? 1 : 0, tick, m[5], m[7] || '', m[9]);
+        this.orderLine(m);
         return true;
       }
-      case 'DE': this.mbo.endRebuild(); if (m[2] !== 0) this.mbo.state = 'error'; this.markImage(2); this.orderFeed?.rebuilt(this, this.stats.lastTime || 0); return true;
+      case 'DE': this.orderEnd(m); this.markImage(2); this.orderFeed?.rebuilt(this, this.stats.lastTime || 0); return true;
       case 'HI': return this.sessionValue('high', m[2] == null ? null : this.tick(m[2]), m[3]);
       case 'LO': return this.sessionValue('low', m[2] == null ? null : this.tick(m[2]), m[3]);
       case 'OP': return this.sessionValue('open', m[2] == null ? null : this.tick(m[2]), m[3]);
@@ -238,6 +217,62 @@ export class Market {
       }
     }
     return false;
+  }
+  // ---- the books' own rules (apply() and the replay warm-up, book-warmup.mjs, share them) ------------------------------------
+  /** BB: best bid / offer (price null = that side empty). */
+  bboLine(m) {
+    const price = m[3]; if (price == null) { if (m[2] === 'B') this.bbo.bid = null; else this.bbo.ask = null; this.bboDirty = true; return; }
+    if (m[2] === 'B') { this.bbo.bid = this.tick(price); this.bbo.bidSize = m[4]; } else { this.bbo.ask = this.tick(price); this.bbo.askSize = m[4]; }
+    this.bbo.time = m[7]; this.bboDirty = true;
+  }
+  /** Q (price present, the book not waiting for its image): set one market-by-price level. */
+  quoteLine(m) {
+    this.book.set(m[2] === 'A' ? 1 : 0, this.tick(m[3]), m[4], m[5]);
+    if (this.book.state === 'empty') this.book.state = 'ready';
+  }
+  /**
+   * QI: a market-by-price image replaces the book when it has rows or rp 0 (else it is not an image: the book is kept). Returns
+   * true when applied. notice: a book that waited for this image (bookWait) keeps the rebuild's figures (bookRebuilt).
+   */
+  quoteImage(m, notice) {
+    const bids = (m[4] || []).filter(r => r[0] != null).map(r => [this.tick(r[0]), r[1], r[2]]);
+    const asks = (m[5] || []).filter(r => r[0] != null).map(r => [this.tick(r[0]), r[1], r[2]]);
+    if (!(m[2] === 0 || bids.length || asks.length)) return false;
+    this.book.image(bids, asks, m[3]);
+    // The exact end of a rebuild: the image (its own source time); the book is 'ready' in the same flush that carries its levels.
+    if (this.bookWait) { if (notice) this.bookRebuilt = { reason: this.bookWait.reason, fromUs: this.bookWait.atUs, toUs: m[3] || null, dropped: this.counters.droppedBeforeImage || 0 }; this.bookWait = null; }
+    return true;
+  }
+  /** D: one market-by-order message. */
+  orderLine(m) {
+    // A market-by-order image (op I) starts a rebuild also when the book is ready: the source sends one after every
+    // (re)subscription — a desk restart, a second subscribe window — not only after a feed gap, and the book it replaces is
+    // stale (acceptance FL-SIG-ICEBERG, October 22: the 2026-10-12 recording restarted at 16:12 without a GAP; the image was
+    // ignored, orders resting since 06:01 stayed, and the image's orders were unknown until their next change).
+    if (this.mbo.state === 'empty' || (m[2] === 'I' && this.mbo.state === 'ready')) this.mbo.beginRebuild();
+    const tick = m[4] == null ? 0 : this.tick(m[4]);
+    this.mbo.apply(m[2], m[6], m[3] === 'A' ? 1 : 0, tick, m[5], m[7] || '', m[9]);
+  }
+  /** DE: the market-by-order rebuild ends (rp ≠ 0: error). */
+  orderEnd(m) { this.mbo.endRebuild(); if (m[2] !== 0) this.mbo.state = 'error'; }
+  /**
+   * One recorded line of a replay's book warm-up (book-warmup.mjs, docs/LIVE_PROTOCOL.md#replay-book-warmup): only the books
+   * change — the market-by-price book and BBO (mbp: the line is at or after the price book's image) and the market-by-order book
+   * (mbo: at or after the order book's image). No counter, image mark, rebuild notice, order event or signal (the caller
+   * detaches the order book's listener).
+   */
+  warmBookLine(m, mbp, mbo) {
+    switch (m[0]) {
+      case 'QI': if (mbp) this.quoteImage(m, false); return;
+      case 'Q': if (mbp && m[3] != null && !this.bookWait) this.quoteLine(m); return;
+      case 'BB': if (mbp) this.bboLine(m); return;
+      case 'D': if (mbo) this.orderLine(m); return;
+      case 'DE': if (mbo) this.orderEnd(m); return;
+      case 'GAP':
+        if (mbp) this.awaitBookImage('feed gap', null);
+        if (mbo && this.wantMbo && this.mbo.state !== 'empty') this.mbo.beginRebuild();
+        return;
+    }
   }
   /**
    * The market-by-price book waits for its next image (QI): level updates (Q) are dropped and counted until it arrives, and

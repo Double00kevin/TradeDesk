@@ -44,8 +44,14 @@ import { RSS_BUDGET_BYTES, HEAP_BUDGET_BYTES, HEAP_PRESSURE, WORKER_BASE_BYTES, 
  * handoff). 15 minutes halved that but doubled the disk (2.8 GB for the 12-instrument day against 1.24 GB).
  */
 export const DAY_KEYFRAME_EVERY_US = 1800e6;
-/** Day sets are kept for the newest this many complete recorded days (retention; older days' sets are removed). */
+/** Day sets are kept for the newest this many complete recorded days (retention; older days keep only their last keyframe: DAY_ANCHOR). */
 export const DAY_KEYFRAME_DAYS = 3;
+/**
+ * Book warm-up chain (fix/book-warmup-chain; book-warmup.mjs): a day whose books need the previous recorded day's set (no image in
+ * the 24 h before it) has that day built first — also a day before the window, at most this many calendar days before the
+ * window's oldest day (a desk that had run for days when the job first ran, or after an engine change).
+ */
+export const DAY_CHAIN_BACK_DAYS = 3;
 /** A UTC day counts as complete (its whole-day range recorded) this long after its end. */
 export const DAY_CLOSED_AFTER_US = 15 * 60e6;
 /** Manifest format. */
@@ -63,7 +69,7 @@ export const QUIET_MS = 30e3;
 const START_DELAY_MS = 60e3, TICK_MS = 5e3;
 /** With nothing left to build, the recordings are looked at again after this long (a day completes once a day). */
 export const IDLE_RECHECK_MS = 5 * 60e3;
-/** Control word states (SharedArrayBuffer, worker side Atomics.wait). */
+/** Control word states (SharedArrayBuffer, worker side Atomics.wait; word 2 is set to 1 by the worker while it is held paused). */
 const RUN = 0, PAUSE = 1, STOP = 2;
 
 const safe = key => key.replace(/[^A-Za-z0-9._-]/g, '_');
@@ -172,21 +178,33 @@ export async function buildDayInstrument(job, { control = () => false, post = ()
   for (const s of segs.slice().reverse()) { const idx = await hourIndex(join(dir, s.name), { write: false }).catch(() => null); if (idx?.lastUs != null) { lastUs = Math.min(idx.lastUs, toUs); break; } }
   const targetUs = Math.min(toUs, Math.floor((lastUs ?? toUs) / everyUs) * everyUs + everyUs);
   const wanted = dayTimes(Math.ceil(seedUs / GRID_US) * GRID_US, targetUs, everyUs);
-  const options = job.options, base = { root, source, key, id: 'day|' + key, fromUs, toUs, gridUs: GRID_US, options, correctionSupport: job.correctionSupport };
+  // chain: a book without an image in the 24 h before the day may be carried over from the previous recorded day's set (book-warmup.mjs).
+  const options = job.options, base = { root, source, key, id: 'day|' + key, fromUs, toUs, gridUs: GRID_US, options, correctionSupport: job.correctionSupport, chain: { verified: job.verified || [] } };
   // Day keyframes on disk with this seed, oldest first: the build resumes after the last one of an unbroken run from the first.
   const headers = new Map();
   for (const g of await keyframeTimes(root, ctx)) { const h = await readKeyframeHeader(root, ctx, g); if (h) headers.set(g, h); }
   let resume = null;
   for (const g of wanted) { const h = headers.get(g); if (!h || h.position.firstUs !== seedUs) break; resume = g; }
-  let lines = 0, keyframes = { written: 0, bytes: 0 };
+  let lines = 0, keyframes = { written: 0, bytes: 0 }, warmup = null;
+  // A build from the range start whose books would need the chain while the previous recorded day has no set yet: that day is
+  // built first (the desk's job plans it; DayKeyframes.needs), then this one — never a set started cold for want of an order.
+  if (resume == null && job.chainWait) {
+    const { chainWanted } = await import('./book-warmup.mjs');
+    const prev = await chainWanted(root, source, key, fromUs, { settings: options, signals: options.signals });
+    if (prev) return { needs: prev, day: job.day, source, key };
+  }
   if (resume !== wanted.at(-1)) {
     post({ phase: 'keyframes', key, fromUs: resume });
     slices.on = true; slices.last = null;
     const r = await replayInstrument({ ...base, firstUs: seedUs, targetUs, checkpointUs: CHECKPOINT_US,
       start: resume == null ? { kind: 'fresh', nextGridUs: Math.ceil(seedUs / GRID_US) * GRID_US } : { kind: 'keyframe', store: root, ctx, atUs: resume },
       keyframes: { store: root, ctx, everyUs, nearUs: 0, nearSpanUs: 0, existing: [...headers.keys()] } }, { cancelled: control });
-    r.raw = null; lines = r.applied; keyframes = r.keyframes; slices.on = false;
+    r.raw = null; lines = r.applied; keyframes = r.keyframes; warmup = r.warmup; slices.on = false; // warmup: the book warm-up of a build from the range start (book-warmup.mjs)
   }
+  // Where the set's books came from at the range start (its warm-up's entry: from this build, else from the keyframe it resumed from).
+  let books = warmup?.entry ?? null;
+  if (!books) { const { warmupEntry } = await import('./book-warmup.mjs'); const g = resume ?? wanted.find(t => headers.has(t)); books = g != null ? warmupEntry(headers.get(g)?.identity ?? (await readKeyframeHeader(root, ctx, g))?.identity, key, fromUs) : null; }
+  if (warmup?.entry) warmup = { ...warmup, entry: undefined };
   stopIf();
   // Seeds: every other instrument's first message before this one's, proven or refused once (kept from an earlier manifest).
   const seeds = old && old.seedUs === seedUs ? { ...(old.seeds || {}) } : {};
@@ -227,8 +245,8 @@ export async function buildDayInstrument(job, { control = () => false, post = ()
     if (w.written) indexed++;
   }
   const manifest = { kind: 'day-keyframes', version: DAY_MANIFEST_VERSION, engine: REPLAY_ENGINE_VERSION, context: ctx, day: job.day, source, key, fromUs, toUs, everyUs,
-    seedUs, firstPrintUs: printUs, lastUs, times, complete: times.length === wanted.length, anchor, seeds, builtAt: new Date().toISOString(),
-    build: { lines, keyframesWritten: keyframes.written, keyframeBytes: keyframes.bytes, indexed, ms: Math.round(performance.now() - t0), maxSliceMs: Math.round(slices.maxMs) } };
+    seedUs, firstPrintUs: printUs, lastUs, times, complete: times.length === wanted.length, anchor, seeds, books, builtAt: new Date().toISOString(),
+    build: { lines, keyframesWritten: keyframes.written, keyframeBytes: keyframes.bytes, warmup, indexed, ms: Math.round(performance.now() - t0), maxSliceMs: Math.round(slices.maxMs) } };
   const kdir = keyframeDir(root, ctx); await mkdir(kdir, { recursive: true });
   await writeFile(join(kdir, 'context.json'), JSON.stringify(ctx)).catch(() => {});
   await writeJson(join(kdir, DAY_MANIFEST), manifest);
@@ -248,10 +266,12 @@ if (!isMainThread && workerData?.dayKeyframes) {
     if (slices.on) { if (slices.last != null) slices.maxMs = Math.max(slices.maxMs, at - slices.last); }
     for (;;) {
       const s = Atomics.load(ctl, 0);
-      if (s === STOP) return true;
+      if (s === STOP) { Atomics.store(ctl, 2, 0); return true; }
       if (s !== PAUSE) break;
+      Atomics.store(ctl, 2, 1); Atomics.notify(ctl, 2); // word 2: 1 while the worker is held in a pause (nothing of its runs meanwhile)
       Atomics.wait(ctl, 0, PAUSE, 1000); sliceStart = performance.now();
     }
+    Atomics.store(ctl, 2, 0);
     const share = Atomics.load(ctl, 1), worked = performance.now() - sliceStart; // share: % of one core the job may use (0 = no limit)
     if (share > 0 && share < 100 && worked >= SLICE_MS) { Atomics.wait(ctl, 0, RUN, worked * (100 - share) / share); sliceStart = performance.now(); }
     else if (worked >= SLICE_MS) sliceStart = performance.now();
@@ -269,7 +289,7 @@ if (!isMainThread && workerData?.dayKeyframes) {
 
 /** Run one instrument's build in a worker thread. Returns { promise, control: Int32Array, worker }. */
 export function startDayWorker(job, { onProgress = () => {}, heapMb = WORKER_HEAP_MB } = {}) {
-  const control = new Int32Array(new SharedArrayBuffer(8));
+  const control = new Int32Array(new SharedArrayBuffer(12)); // [0] RUN / PAUSE / STOP, [1] % of a core, [2] 1 while held in a pause (the worker's answer)
   const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { dayKeyframes: true, control: control.buffer }, resourceLimits: { maxOldGenerationSizeMb: heapMb } });
   const promise = new Promise((resolve, reject) => {
     let settled = false;
@@ -287,13 +307,29 @@ export function startDayWorker(job, { onProgress = () => {}, heapMb = WORKER_HEA
 }
 
 /**
+ * A day set leaving the window keeps only its last keyframe — the one the next day's book warm-up carries its books over from
+ * (book-warmup.mjs) — with its manifest (times: that one; trimmed: true). Every other keyframe of its folder goes.
+ */
+export async function trimToAnchor({ dir, manifest }) {
+  const last = (manifest.times || []).slice().sort((a, b) => a - b).at(-1);
+  if (manifest.trimmed && (manifest.times || []).length <= 1) return;
+  for (const n of await readdir(dir).catch(() => [])) {
+    const m = /^(\d+)\.kfh?$/.exec(n); if (!m || Number(m[1]) === last) continue;
+    await unlink(join(dir, n)).catch(() => {});
+  }
+  await writeJson(join(dir, DAY_MANIFEST), { ...manifest, times: last != null ? [last] : [], complete: false, trimmed: true });
+}
+
+/**
  * The desk's background job (one per DeskService): finds complete recorded days without a full day set (newest first, the
  * newest DAY_KEYFRAME_DAYS), builds them one instrument at a time in a worker thread, removes sets of days leaving the window
  * and keyframes of other engine versions, and keeps the derived files within their budget.
  */
 export class DayKeyframes {
-  constructor(desk, { everyUs = DAY_KEYFRAME_EVERY_US, days = DAY_KEYFRAME_DAYS, quietMs = QUIET_MS, startDelayMs = START_DELAY_MS, tickMs = TICK_MS, now = () => Date.now() } = {}) {
-    Object.assign(this, { desk, everyUs, days, quietMs, tickMs, now });
+  constructor(desk, { everyUs = DAY_KEYFRAME_EVERY_US, days = DAY_KEYFRAME_DAYS, chainBackDays = DAY_CHAIN_BACK_DAYS, quietMs = QUIET_MS, startDelayMs = START_DELAY_MS, tickMs = TICK_MS, now = () => Date.now() } = {}) {
+    Object.assign(this, { desk, everyUs, days, chainBackDays, quietMs, tickMs, now });
+    // Book warm-up chain: builds waiting for an earlier day's set (id → { day, source, key, prev }), and builds that no longer wait (ids).
+    this.needs = new Map(); this.gaveUp = new Set();
     this.quietUntil = now() + startDelayMs; // a desk start's own work first
     this.state = 'idle'; this.current = null; this.done = []; this.failed = new Map(); this.lastError = null; this.stops = 0; this.pauses = 0;
     this.planning = null; this.timer = null; this.nextPlanAt = 0;
@@ -354,54 +390,99 @@ export class DayKeyframes {
     if (this.desk.memoryNow().rss + item.estimateBytes > 0.9 * RSS_BUDGET_BYTES) { this.state = 'waiting: memory for ' + item.key; return; }
     this.run(item);
   }
-  /** Complete recorded days, newest first, within the window. */
+  /**
+   * Complete recorded days within the window (the newest this.days), oldest first: a day's books may be carried over from the
+   * day before it (the book warm-up chain), so that day's set is built first.
+   */
   async windowDays() {
     const cut = this.now() * 1000 - DAY_CLOSED_AFTER_US;
     const days = (await readdir(this.store).catch(() => [])).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && dayRange(d).toUs < cut).sort().reverse();
-    return days.slice(0, this.days);
+    return days.slice(0, this.days).reverse();
   }
   /** The next instrument that needs work, with its job; also cleans up days outside the window. Null when all are done. */
   async plan() {
     const store = this.store, days = await this.windowDays();
     await this.cleanup(days);
-    const signals = this.desk.replaySignalOptions();
+    const signals = this.desk.replaySignalOptions(), window = new Set(days);
+    const ctxOf = (day, source, key) => { const { fromUs, toUs } = dayRange(day); return dayContext({ source, key, fromUs, toUs, settings: this.desk.settings, signals }); };
+    const idOf = (day, source, key) => day + '|' + source + '|' + key + '|' + REPLAY_ENGINE_VERSION;
+    // Builds waiting for an earlier day's set (the book warm-up chain): that day first (its own wait first), within the bound.
+    const floor = days.length ? new Date(Date.parse(days[0] + 'T00:00:00Z') - this.chainBackDays * 86400e3).toISOString().slice(0, 10) : null;
+    for (const [id, n] of this.needs) {
+      if (!window.has(n.day) && !(floor && n.day >= floor)) { this.needs.delete(id); continue; }
+      if (await readDayManifest(store, ctxOf(n.prev, n.source, n.key))) { this.needs.delete(id); continue; } // built: the day is planned below, with its chain
+      const prevId = idOf(n.prev, n.source, n.key);
+      if (this.needs.has(prevId)) continue; // that day waits for its own day before
+      if (!(floor && n.prev >= floor) || this.failed.get(prevId) >= 2) { this.needs.delete(id); this.gaveUp.add(id); continue; } // beyond the bound: built without the chain
+      const item = await this.jobFor(n.prev, n.source, n.key, { seeds: window.has(n.prev) ? null : [] });
+      if (item) return item;
+      this.needs.delete(id); this.gaveUp.add(id);
+    }
     for (const day of days) {
       const { fromUs, toUs } = dayRange(day);
       for (const source of (await readdir(join(store, day)).catch(() => [])).sort()) {
         if (!this.desk.isReplaySource(source)) continue;
-        const insts = [];
-        for (const name of await readdir(join(store, day, source)).catch(() => [])) {
-          const key = name.replace('_', ':');
-          if (!/^[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(key)) continue;
-          const ctx = dayContext({ source, key, fromUs, toUs, settings: this.desk.settings, signals });
-          if (ctx.calendar?.live != null) continue; // depends on live market hours: replayed on the desk thread, never from workers' keyframes
-          let lines = 0; // the day's recorded lines (hour indexes): the worker's memory estimate
-          for (const seg of orderSegments(await readdir(join(store, day, source, name)).catch(() => []))) lines += (await hourIndex(join(store, day, source, name, seg.name), { write: false, scan: false }).catch(() => null))?.lines || 0;
-          insts.push({ key, ctx, lines, manifest: await readDayManifest(store, ctx) });
-        }
-        // The seeds a replay of these instruments can have: their first messages (the manifests' own, else read now).
-        const firsts = [];
-        for (const x of insts) { x.firstUs = x.manifest?.seedUs ?? await firstRecordUs(store, source, x.key, fromUs, toUs).catch(() => null); if (x.firstUs != null) firsts.push(x.firstUs); }
+        const insts = await this.instruments(day, source);
         for (const x of insts) {
           if (x.firstUs == null) continue;
-          const id = day + '|' + source + '|' + x.key + '|' + x.ctx.engine;
-          if (this.failed.get(id) >= 2) continue; // failed twice in this desk run: left alone (reported)
-          const m = x.manifest, seedsLeft = firsts.some(s => s < x.firstUs && !(m && String(s) in (m.seeds || {})));
-          if (m && m.complete && m.seedUs === x.firstUs && !seedsLeft) continue;
-          return { id, day, source, key: x.key, estimateBytes: WORKER_BASE_BYTES + WORKER_BYTES_PER_LINE * x.lines, job: { root: store, source, key: x.key, day, fromUs, toUs, everyUs: this.everyUs, ctx: x.ctx, seeds: firsts,
-            options: { includeConditionTrades: this.desk.settings.includeConditionTrades, heatHalfWindow: this.desk.settings.heatHalfWindow, signals }, correctionSupport: this.desk.replayCorrectionSupport(source) } };
+          const id = idOf(day, source, x.key);
+          if (this.failed.get(id) >= 2 || this.needs.has(id)) continue; // failed twice in this desk run: left alone (reported); or waiting for an earlier day's set
+          const m = x.manifest, seedsLeft = insts.some(y => y.firstUs != null && y.firstUs < x.firstUs && !(m && String(y.firstUs) in (m.seeds || {})));
+          if (m && m.complete && m.seedUs === x.firstUs && !seedsLeft) {
+            // A set whose books started cold for want of a day set to carry them over, where one is now: built again (with the chain).
+            const stale = m.books?.looked ? await import('./book-warmup.mjs').then(b => b.verifyWarmups(store, source, { derived: [m.books] })).catch(() => null) : null;
+            if (!stale) continue;
+            console.log('[desk] day keyframes ' + day + ' ' + source + ' ' + x.key + ': rebuilt (' + stale + ')');
+            await removeKeyframeDir(keyframeDir(store, x.ctx)).catch(() => {});
+            x.manifest = null;
+          }
+          return this.item(day, source, x, insts.map(y => y.firstUs).filter(v => v != null), fromUs, toUs);
         }
       }
     }
     return null;
   }
-  /** Retention: day sets of days outside the window and keyframes of other engine versions go; the derived budget holds. */
+  /** One day's recorded instruments of a source: { key, ctx, lines, manifest, firstUs } (not those whose session rules depend on live market hours). */
+  async instruments(day, source) {
+    const store = this.store, { fromUs, toUs } = dayRange(day), signals = this.desk.replaySignalOptions(), insts = [];
+    for (const name of await readdir(join(store, day, source)).catch(() => [])) {
+      const key = name.replace('_', ':');
+      if (!/^[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(key)) continue;
+      const ctx = dayContext({ source, key, fromUs, toUs, settings: this.desk.settings, signals });
+      if (ctx.calendar?.live != null) continue; // depends on live market hours: replayed on the desk thread, never from workers' keyframes
+      let lines = 0; // the day's recorded lines (hour indexes): the worker's memory estimate
+      for (const seg of orderSegments(await readdir(join(store, day, source, name)).catch(() => []))) lines += (await hourIndex(join(store, day, source, name, seg.name), { write: false, scan: false }).catch(() => null))?.lines || 0;
+      insts.push({ key, ctx, lines, manifest: await readDayManifest(store, ctx) });
+    }
+    // The seeds a replay of these instruments can have: their first messages (the manifests' own, else read now).
+    for (const x of insts) x.firstUs = x.manifest?.seedUs ?? await firstRecordUs(store, source, x.key, fromUs, toUs).catch(() => null);
+    return insts;
+  }
+  /** The job of one instrument's day set (seeds: the other instruments' first messages to prove; [] for a day before the window: its last keyframe only carries a chain). */
+  async jobFor(day, source, key, { seeds = null } = {}) {
+    if (!this.desk.isReplaySource(source)) return null;
+    const insts = await this.instruments(day, source), x = insts.find(y => y.key === key);
+    if (!x || x.firstUs == null) return null;
+    const { fromUs, toUs } = dayRange(day);
+    return this.item(day, source, x, seeds ?? insts.map(y => y.firstUs).filter(v => v != null), fromUs, toUs);
+  }
+  item(day, source, x, firsts, fromUs, toUs) {
+    const signals = this.desk.replaySignalOptions(), id = day + '|' + source + '|' + x.key + '|' + x.ctx.engine;
+    return { id, day, source, key: x.key, estimateBytes: WORKER_BASE_BYTES + WORKER_BYTES_PER_LINE * x.lines, job: { root: this.store, source, key: x.key, day, fromUs, toUs, everyUs: this.everyUs, ctx: x.ctx, seeds: firsts,
+      options: { includeConditionTrades: this.desk.settings.includeConditionTrades, heatHalfWindow: this.desk.settings.heatHalfWindow, signals }, correctionSupport: this.desk.replayCorrectionSupport(source),
+      chainWait: !this.gaveUp.has(id), verified: this.desk.verifiedFor?.(source, x.key) || [] } };
+  }
+  /**
+   * Retention: day sets of days outside the window keep only their last keyframe (DAY_ANCHOR: the next day's book warm-up may
+   * carry its books over from it) and keyframes of other engine versions go; the derived budget holds.
+   */
   async cleanup(days) {
     const root = derivedRoot(this.store); if (!root) return;
     const keep = new Set(days);
     for (const day of (await readdir(root).catch(() => [])).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d))) {
       await removeOtherEngineKeyframes(this.store, day).catch(() => 0);
-      if (!keep.has(day)) for (const set of await dayKeyframeSets(this.store, day).catch(() => [])) await removeKeyframeDir(set.dir).catch(() => {});
+      if (keep.has(day) || [...this.needs.values()].some(n => n.prev === day && keep.has(n.day))) continue;
+      for (const set of await dayKeyframeSets(this.store, day).catch(() => [])) await trimToAnchor(set).catch(() => {});
     }
   }
   run(item) {
@@ -411,6 +492,11 @@ export class DayKeyframes {
     Object.assign(c, w); this.current = c; this.state = 'building';
     Atomics.store(c.control, 1, this.share());
     c.settled = c.promise.then(async manifest => {
+      if (manifest?.needs) { // its books need the set of an earlier day, which is built first (plan)
+        this.needs.set(item.id, { day: item.day, source: item.source, key: item.key, prev: manifest.needs });
+        console.log('[desk] day keyframes ' + item.day + ' ' + item.source + ' ' + item.key + ': waits for ' + manifest.needs + ' (book warm-up chain)');
+        return;
+      }
       if (manifest) {
         this.done.push({ day: item.day, source: item.source, key: item.key, times: manifest.times.length, complete: manifest.complete, seeds: manifest.seeds, bytes: manifest.build.keyframeBytes, lines: manifest.build.lines, indexed: manifest.build.indexed, ms: Math.round(performance.now() - t0) });
         if (this.done.length > 50) this.done.shift();
@@ -428,7 +514,8 @@ export class DayKeyframes {
   status() {
     const c = this.current;
     return { state: this.state, everyUs: this.everyUs, days: this.days, current: c ? { day: c.day, source: c.source, key: c.key, progress: c.progress, workerHeap: c.workerHeap ?? null, sinceMs: this.now() - c.started } : null,
-      done: this.done.slice(-12), stops: this.stops, pauses: this.pauses, lastStop: this.lastStop ?? null, lastError: this.lastError };
+      done: this.done.slice(-12), stops: this.stops, pauses: this.pauses, lastStop: this.lastStop ?? null, lastError: this.lastError,
+      waiting: [...this.needs.values()].map(n => ({ day: n.day, source: n.source, key: n.key, for: n.prev })), withoutChain: [...this.gaveUp] };
   }
   /** Resolves when no build runs or is planned and nothing is left to build (tests, benches). */
   async idle({ timeoutMs = 3600e3 } = {}) {
