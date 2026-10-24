@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { EMA, RMA, SMA, STDEV, MA, conventional, pivotLevels, zigzagOf, swings, volumeSwingLib, volumeSwingTd, sessionImbalance, shiftCandle, fvgTd, barGaps, ratioHighlight, barPoc, cvdOf, imbalanceTracker,
-  unfinished, marketStats, overlayChart, absoluteLevels, deltaPct, profileLevels, nodes, scanOf, wallThreshold, nearDepthOf, reloadSample, paceSeries, sprintSeries, orderCount, divergenceTd, confluenceTd, median, onTradingDate, lastInBar } from '../scripts/acceptance/lib/expect-studies.mjs';
+  unfinished, marketStats, overlayChart, absoluteLevels, deltaPct, profileLevels, nodes, scanOf, wallThreshold, nearDepthOf, reloadSample, paceSeries, sprintSeries, heatGapIntervals, orderCount, divergenceTd, confluenceTd, median, onTradingDate, lastInBar } from '../scripts/acceptance/lib/expect-studies.mjs';
 import { within, importantLevels, auctionGap, profileValues, developingLeg, stopSpotterOf, cvdBand, devPoc, GROUP_CHECKS, conventionalCases, sessionCases } from '../scripts/acceptance/checks/studies.mjs';
 import { STUDY_CHECKS, STUDY_ROWS, STUDY_ROW_CHECKS } from '../scripts/acceptance/study-matrix.mjs';
 import { CHECKS, ROWS } from '../scripts/acceptance/matrix.mjs';
@@ -134,6 +134,27 @@ test('book studies: Liquidity Scan (D 3 linear), Wall threshold, Tracker depth, 
   assert.equal(wallThreshold(bids, 0), 200); assert.equal(wallThreshold(new Map([[100, [5, 0]], [101, [0, 1]]]), 0), 50, 'floor');
   assert.equal(nearDepthOf(new Map([[100, [10, 0]], [101, [0, 20]], [110, [0, 7]], [111, [0, 9]]]), 10), 37); // mid 100.5 → ticks 91 … 110 (111 is out)
   assert.deepEqual(reloadSample(new Map([[100, [30, 0]], [101, [0, 20]], [130, [0, 99]]]), 20), [30, 20]);
+});
+
+test('TD Pace / Sprint baselines restart at C7 gaps (B2 P5, October 23: the desk recording\'s 16:32–16:34 CT gap)', () => {
+  const t0 = zoneTime({ y: 2026, m: 10, d: 12, h: 9, mi: 0 }), rows = [], M = 60e6;
+  for (let s = 0; s < 20 * 60; s++) rows.push({ t: t0 + s * 1e6 + 5e5, size: 10, side: 1 }); // 10 / s for 20 min
+  const g0 = t0 + 20 * M, g1 = t0 + 22 * M; // no prints, no heat columns: a recording gap [g0, g1]
+  for (let s = 0; s < 15 * 60; s++) rows.push({ t: g1 + s * 1e6 + 5e5, size: 30, side: -1 }); // 30 / s after it
+  const gaps = [[g0, g1]], t = g1 + 12 * M, at = (S, s) => S.find(x => x.s === s);
+  const p = paceSeries(rows, { gaps }), sp = sprintSeries(rows, { gaps });
+  close(at(p, t).b, 30); close(at(p, t).r, 30); close(at(p, t).I, -1); assert.equal(at(sp, t).medV, 300);
+  const plain = paceSeries(rows); assert.ok(at(plain, t).b < 30, 'without the restart the baseline still holds the 10 / s samples and the gap\'s empty seconds');
+  assert.equal(at(p, g1 + 5e6), undefined, 'no sample while the window reaches back into the gap');
+  assert.equal(at(p, g1 + 9 * M).b, null, 'fewer than 10 minutes of samples since the restart');
+  assert.equal(at(p, g1 + 11 * M).b, 30);
+  close(at(p, g0 - 1e6).b, 10); // before the gap: unchanged
+  assert.equal(at(p, g0 + 30e6), undefined, 'inside the gap: no sample');
+  // Gap intervals from 2 s heat columns: > 5 s apart, a book image, 5 s without a book update, a session start.
+  const col = (t, e = 5, image = false) => ({ t, e, image });
+  assert.deepEqual(heatGapIntervals([col(0), col(2000), col(4000), col(12000), col(14000, 5, true), col(16000, 0), col(18000, 0), col(20000, 0), col(22000, 3)]),
+    [[4000e3, 12000e3], [14000e3, 14000e3], [14000e3, 20000e3]]);
+  assert.deepEqual(heatGapIntervals([col(0), col(2000), col(4000)], us => us >= 3000e3 ? 3000e3 : 0), [[3000e3, 3000e3]]);
 });
 
 test('TD Pace & Pressure and Volume / Delta Sprint per second (DEFINITIONS #td-pace and #volume-delta-sprint examples)', () => {

@@ -200,19 +200,31 @@ export function orderDelta(rows, fromUs, toUs, [min, max], { increaseBy = 'added
 /**
  * Iceberg contracts booked per bar from the signals' size histories: each increase counts once, in the first bar whose end is
  * after the time it became known (+ bid / passive buyer, − ask); increases known at or after the end of the last completed
- * bar are not used; totals per bar. bars: [{ start, end }] (end of a time bar = start + period). Returns numbers (or null after the last completed bar).
+ * bar are not used; totals per bar; a bar where a change inside a signal's `histGap` is booked is null (unknown). bars: [{ start, end }] (end of a time bar = start + period). Returns numbers (or null after the last completed bar).
  */
 export function icebergBooked(signals, bars, lastCompleteEnd) {
-  const out = bars.map(b => b.end <= lastCompleteEnd ? 0 : null);
+  const out = bars.map(b => b.end <= lastCompleteEnd ? 0 : null), unknown = new Set();
   for (const s of signals) {
     if (s.kind !== 'iceberg' || !Array.isArray(s.hist)) continue;
-    let prev = 0; const sgn = s.side > 0 ? 1 : s.side < 0 ? -1 : 0;
+    let prev = 0; const sgn = s.side > 0 ? 1 : s.side < 0 ? -1 : 0, gap = Array.isArray(s.histGap) ? s.histGap : null;
     for (const [known, size] of s.hist) {
-      const inc = size - prev; prev = size; if (inc <= 0 || known >= lastCompleteEnd) continue;
-      const k = bars.findIndex(b => b.end > known); if (k >= 0 && out[k] != null) out[k] += sgn * inc;
+      const inc = size - prev; prev = size; if (!inc || known >= lastCompleteEnd) continue;
+      const k = bars.findIndex(b => b.end > known); if (k < 0) continue;
+      // A size history with a gap (histGap: older changes dropped by the hub) makes the bar where a change inside it is booked
+      // unknown (docs/PATTERN.md#mbo "Booking": "A size history with a gap (histGap) makes the bar where it is booked … unknown").
+      if (gap && known >= gap[0] && known <= gap[1]) unknown.add(k);
+      if (inc > 0 && out[k] != null) out[k] += sgn * inc;
     }
   }
+  for (const k of unknown) out[k] = null;
   return out;
+}
+
+// ---- footprint numbers (docs/STUDIES.md#footprint "Numbers") -------------------------------------------------------------------
+/** Compact count: below 10,000 the whole number; from 10,000 thousands with one decimal (12,345 → 12.3K), from 1,000,000 millions and from 1,000,000,000 billions with two (1,234,567 → 1.23M). */
+export function compactCount(v) {
+  if (v == null) return null; const a = Math.abs(v);
+  return a >= 1e9 ? (v / 1e9).toFixed(2) + 'B' : a >= 1e6 ? (v / 1e6).toFixed(2) + 'M' : a >= 1e4 ? (v / 1e3).toFixed(1) + 'K' : String(v);
 }
 
 // ---- correlation viewer captions (docs/SCANNER.md#correlation; overlay scales F17.05) -------------------------------------------

@@ -82,6 +82,9 @@ export function bestOf(levels) {
  * bid on the bid side / best ask on the ask side; 0 = all), price rows (priceRows ticks summed into one row keyed by its
  * lowest tick), side rule, and the size filter. Returns { rows: [[rowTick, value, filtered, side]…], removed } (side 1 bid / −1 ask, the larger) — `filtered`
  * true marks a row below/above the filter in 'hide' mode (kept for the scale, drawn transparent); 'remove' drops it.
+ * Rows come in price order (ascending row tick), whatever order the column's encoding left the decoded levels in: a full
+ * book and the same book reached through delta columns draw the same image (adjacent rows can share a boundary pixel row;
+ * the later-drawn one owns it — fix/browser-heap-growth).
  */
 export function projectColumn(levels, s, column = null) {
   const best = s.depthTicks > 0 ? bestOf(levels) : null;
@@ -106,6 +109,7 @@ export function projectColumn(levels, s, column = null) {
     if (outside && s.filterMode === 'remove') { removed++; continue; }
     out.push([row, v, outside, s.sides === 'ask' || (s.sides !== 'bid' && a > b) ? -1 : 1]);
   }
+  out.sort((x, y) => x[0] - y[0]);
   return { rows: out, removed };
 }
 
