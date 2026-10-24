@@ -3,12 +3,12 @@
 // judgement of LOOK-TPO-SPLIT (charts2: what was drawn, not the setting — run-191533).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LOOKS, looksMarkdown } from '../scripts/acceptance/checks/looks.mjs';
+import { LOOKS, looksMarkdown, pickScan, pickNow, sameItem, sessionPick, paceViewLines, confluencePick } from '../scripts/acceptance/checks/looks.mjs';
 import { tpoLettersDrawn } from '../scripts/acceptance/checks/charts2.mjs';
 import { ROWS } from '../scripts/acceptance/matrix.mjs';
 import { regimeMinutes, unfinished, confluenceTd, onTradingDate, ReloadReading, WallReading, RollingMedian, bookReadings } from '../scripts/acceptance/lib/expect-studies.mjs';
 import { stopSpotterOf, restarts } from '../scripts/acceptance/checks/studies.mjs';
-import { tpoProfile, sessionStartUs, zoneTime } from '../scripts/acceptance/lib/expect.mjs';
+import { tpoProfile, sessionStartUs, zoneTime, tradingPhase } from '../scripts/acceptance/lib/expect.mjs';
 
 const cells = list => new Map(list.map(([t, b, a, u = 0]) => [t, [b, a, u]]));
 const bar = (o, h, l, c, x = {}) => ({ start: 0, open: o, high: h, low: l, close: c, volume: 1, buy: 0, sell: 0, trades: 1, cells: new Map(), ...x });
@@ -148,4 +148,74 @@ test('TD Wall reading (DEFINITIONS#td-wall validation): confirmed at 10 s, absor
   assert.deepEqual(g.result().walls.map(x => [x.state, x.end, x.first - T0]), [['confirmed', 'gap', 0], ['candidate', null, 20000]]);
   const c = new WallReading(); for (let s = 0; s <= 5; s++) c.sample(T0 + s * 1000, book(260)); c.sample(T0 + 9500, book(260), true);
   assert.deepEqual(c.result().walls, []);
+});
+
+// ---- session preference of the book / confluence views (review of 2026-10-23: F13.05 framed a wall at 16:16 CT, after the close) ----
+const CT = (d, h, mi = 0, s = 0) => zoneTime({ y: 2026, m: 10, d, h, mi, s }); // October 2026: 23 Fri, 24 Sat, 25 Sun
+const ms = us => us / 1000;
+
+test('tradingPhase: CME 17:00 → 16:00 CT with 16:00–17:00 closed and RTH 08:30–15:00; grains break and close; Eurex; weekend', () => {
+  const ph = (key, us) => tradingPhase(key, us);
+  assert.equal(ph('CME:ESZ6', CT(23, 16, 16)), 'closed'); // the reviewed wall: after the 16:00 close
+  assert.equal(ph('CME:ESZ6', CT(23, 15, 59, 59)), 'overnight'); // post-RTH, still the session
+  assert.equal(ph('CME:ESZ6', CT(23, 11, 58)), 'rth');
+  assert.equal(ph('CME:ESZ6', CT(23, 8, 29)), 'overnight'); assert.equal(ph('CME:ESZ6', CT(23, 8, 30)), 'rth'); assert.equal(ph('CME:ESZ6', CT(23, 15, 0)), 'overnight');
+  assert.equal(ph('CME:NQZ6', CT(22, 16, 59)), 'closed'); assert.equal(ph('CME:NQZ6', CT(22, 17, 0)), 'overnight'); // Thursday's maintenance window, then the reopen
+  assert.equal(ph('CME:ESZ6', CT(24, 12, 0)), 'closed'); assert.equal(ph('CME:ESZ6', CT(25, 16, 59)), 'closed'); assert.equal(ph('CME:ESZ6', CT(25, 17, 0)), 'overnight'); // weekend, Sunday open
+  assert.equal(ph('CBOT:ZNZ6', CT(23, 16, 30)), 'closed'); assert.equal(ph('NYMEX:CLZ6', CT(23, 14, 0)), 'overnight'); assert.equal(ph('NYMEX:CLZ6', CT(23, 9, 0)), 'rth');
+  assert.equal(ph('CBOT:ZCZ6', CT(23, 13, 25)), 'closed'); assert.equal(ph('CBOT:ZCZ6', CT(23, 7, 50)), 'closed'); assert.equal(ph('CBOT:ZCZ6', CT(23, 9, 0)), 'rth'); assert.equal(ph('CBOT:ZCZ6', CT(22, 20, 0)), 'overnight');
+  assert.equal(ph('CBOT:YMZ6', CT(23, 9, 0)), 'rth'); // CME equity hours
+  const berlin = (h, mi = 0) => zoneTime({ y: 2026, m: 10, d: 23, h, mi }, 'Europe/Berlin');
+  assert.equal(ph('EUREX:FDAXZ6', berlin(0, 30)), 'closed'); assert.equal(ph('EUREX:FDAXZ6', berlin(8)), 'overnight'); assert.equal(ph('EUREX:FDAXZ6', berlin(10)), 'rth'); assert.equal(ph('EUREX:FDAXZ6', berlin(22, 5)), 'closed');
+});
+
+test('day-scan picks prefer RTH, then the overnight session; a post-close one only as a stated fallback', () => {
+  const wall = (conf, endAt = null, x = {}) => ({ side: 0, tick: 26000, first: conf - 10e3, conf, state: 'confirmed', end: endAt == null ? null : 'held', endAt, peak: 500, traded: 0, ...x });
+  const sc = walls => ({ wall: { walls }, reload: { bands: [] } });
+  // F13.05 on 2026-10-23: the newest active wall confirmed at 16:16 CT — an RTH one (older) is framed instead.
+  const rth = wall(ms(CT(23, 14, 0)), ms(CT(23, 14, 5))), post = wall(ms(CT(23, 16, 16)), null, { tick: 26010 }), night = wall(ms(CT(22, 20, 0)), ms(CT(22, 20, 3)), { tick: 25990 });
+  assert.deepEqual(pickScan('wallActive', sc([night, rth, post]), 'CME:ESZ6'), { item: rth, phase: 'rth' });
+  assert.deepEqual(pickScan('wallActive', sc([night, post]), 'CME:ESZ6'), { item: night, phase: 'overnight' });
+  assert.deepEqual(pickScan('wallActive', sc([post]), 'CME:ESZ6'), { item: post, phase: 'closed' }); // findBook: only after every instrument has none inside hours, stated
+  // A wall that starts in hours but runs into the close counts as outside (its end / seek clock is in the maintenance window).
+  assert.equal(pickScan('wallActive', sc([wall(ms(CT(23, 15, 59, 55)), ms(CT(23, 16, 0, 30)))]), 'CME:ESZ6').phase, 'closed');
+  // 'wall': ended walls preferred within the same phase; an RTH confirmed-active one beats an ended post-close one.
+  const endedPost = wall(ms(CT(23, 16, 20)), ms(CT(23, 16, 21)), { tick: 26020 }), activeRth = wall(ms(CT(23, 13, 0)), null, { tick: 26030 }), endedRth = wall(ms(CT(23, 12, 0)), ms(CT(23, 12, 1)), { tick: 26040 });
+  assert.equal(pickScan('wall', sc([activeRth, endedPost]), 'CME:ESZ6').item, activeRth);
+  assert.equal(pickScan('wall', sc([endedRth, activeRth, endedPost]), 'CME:ESZ6').item, endedRth);
+  // Reload: a band whose seek clock (end + 2 min) falls after the close loses to an older RTH band.
+  const band = (from, endAt, tick) => ({ side: 1, tick, from, last: endAt, reloads: 2, pulled: 0, consumed: 0, end: 'inactive', endAt });
+  const late = band(ms(CT(23, 15, 57)), ms(CT(23, 15, 59)), 1), early = band(ms(CT(23, 10, 0)), ms(CT(23, 10, 2)), 2);
+  assert.deepEqual(pickScan('reload', { reload: { bands: [early, late] }, wall: { walls: [] } }, 'CME:ESZ6'), { item: early, phase: 'rth' });
+  // At a clock (page columns): RTH preferred too, but no seek-clock condition — the late band alone is inside the session there.
+  assert.deepEqual(pickNow('reload', { reload: { bands: [early, late] }, wall: { walls: [] } }, 'CME:ESZ6'), { item: early, phase: 'rth' });
+  assert.deepEqual(pickNow('reload', { reload: { bands: [late] }, wall: { walls: [] } }, 'CME:ESZ6'), { item: late, phase: 'overnight' });
+  assert.equal(pickScan('reload', { reload: { bands: [late] }, wall: { walls: [] } }, 'CME:ESZ6').phase, 'closed');
+  assert.equal(sessionPick([], 'CME:ESZ6', () => []), null);
+  // The page-column reading at the sought clock: the scan's wall (same side and price, start within 5 s), not merely the newest.
+  const f = sc([wall(rth.conf + 3000, null), wall(rth.conf + 60e3, null, { tick: 26100 })]);
+  assert.equal(sameItem('wallActive', f, rth).conf, rth.conf + 3000); assert.equal(sameItem('wallActive', sc([wall(rth.conf + 9000)]), rth), null);
+});
+
+test('E08 numbers: every expected event on the bars in view, oldest first (no newest-14 cut)', () => {
+  const t0 = CT(23, 10, 0), bars = Array.from({ length: 40 }, (_, i) => ({ start: t0 + i * 300e6 })), vis = Array.from({ length: 30 }, (_, i) => i + 5);
+  const events = Array.from({ length: 40 }, (_, i) => ({ t: t0 + i * 300e6 + 1e6, kind: i % 3 === 0 ? 'accel' : i % 3 === 1 ? 'slowdown' : 'exhaustion', d: 1, I: 1.5 }));
+  const sym = e => e.kind === 'accel' ? (e.d > 0 ? '▲' : '▼') : e.kind === 'slowdown' ? '◇' : '✕';
+  const lines = paceViewLines(events, bars, vis, sym);
+  assert.equal(lines.length, 1 + 30); assert.match(lines[0], /Bars in view: 10:25 – 12:50 CT \(30 bars\)\..*: 30:$/);
+  assert.match(lines[1], /^· ✕ on the 10:25 bar — exhaustion event 10:25:01, I 1\.50$/); assert.match(lines[2], /^· ▲ on the 10:30 bar — accel up event/); assert.match(lines.at(-1), /^· ◇ on the 12:50 bar/);
+  assert.deepEqual(paceViewLines([], bars, vis, sym), ['Bars in view: 10:25 – 12:50 CT (30 bars). Expected marks on them (DEFINITIONS td-pace steps 4–6), every one, oldest first: none.']);
+});
+
+test('confluence day scan: defaults first, newest bar with a band inside trading hours; a post-close band only as a stated fallback', () => {
+  const one = (start, k) => bar(k, k, k, k, { start, cells: cells([[k, 1, 1]]) });
+  // Primary: one print after the close (16:10 CT: VWAP = developing POC → a band at tolerance 12 / 2 types only). Other: an IB-window bar (08:45 CT: IB H / L, VWAP, dev POC → a band at the defaults).
+  const post = { key: 'CME:ESZ6', bars: [one(CT(22, 16, 10), 26000)] }, ib = { key: 'CME:NQZ6', bars: [one(CT(23, 8, 45), 99000), one(CT(23, 8, 46), 99001)] };
+  const r = confluencePick([post, ib], sessionStartUs);
+  assert.deepEqual([r.key, r.i, r.phase, r.settings, r.fallback], ['CME:NQZ6', 1, 'rth', 'defaults (tolerance 4, 3 types)', undefined]);
+  assert.match(r.log[0], /^CME:ESZ6 whole day, defaults \(tolerance 4, 3 types\): 0 of 1 one-minute bars with a band$/);
+  assert.match(r.log[1], /tolerance 12, 2 types: 1 of 1 .* 16:10 CT \(OUTSIDE trading hours\)$/);
+  const fb = confluencePick([post], sessionStartUs);
+  assert.deepEqual([fb.key, fb.i, fb.phase], ['CME:ESZ6', 0, 'closed']); assert.match(fb.fallback, /^FALLBACK: no confluence band inside trading hours on any instrument/);
+  assert.ok(confluencePick([{ key: 'CME:ESZ6', bars: [] }], sessionStartUs).none);
 });
