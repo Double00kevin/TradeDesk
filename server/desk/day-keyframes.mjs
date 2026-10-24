@@ -86,10 +86,13 @@ export function dayContext({ source, key, fromUs, toUs, settings, signals }) {
  */
 export function seedServes(manifest, partFirstUs, seedUs) {
   if (partFirstUs === seedUs || seedUs == null) return true;
-  return Boolean(manifest && manifest.seedUs === partFirstUs && manifest.seeds?.[String(seedUs)] === true);
+  // Both seeds proven to give the day set's own state (its own seed, or one of its proven seeds): the states are the same. A
+  // keyframe a replay wrote from another proven seed serves too (the day set counts such times as its own).
+  return provenSeed(manifest, partFirstUs) && provenSeed(manifest, seedUs);
 }
+const provenSeed = (manifest, us) => Boolean(manifest) && (manifest.seedUs === us || manifest.seeds?.[String(us)] === true);
 /** Is `atUs` one of the manifest's day keyframes (built with its own seed)? */
-export const isDayKeyframe = (manifest, atUs, partFirstUs) => Boolean(manifest && manifest.seedUs === partFirstUs && manifest.times?.includes(atUs));
+export const isDayKeyframe = (manifest, atUs, partFirstUs) => Boolean(manifest && provenSeed(manifest, partFirstUs) && manifest.times?.includes(atUs));
 /** The first recorded message (receive µs) of an instrument in a range, or null. */
 export async function firstRecordUs(root, source, key, fromUs, toUs) {
   const it = readRangeBatches(root, source, key, fromUs, toUs, 64);
@@ -185,8 +188,6 @@ export async function buildDayInstrument(job, { control = () => false, post = ()
     r.raw = null; lines = r.applied; keyframes = r.keyframes; slices.on = false;
   }
   stopIf();
-  const times = [];
-  for (const g of wanted) { const h = await readKeyframeHeader(root, ctx, g); if (h && h.position.firstUs === seedUs) times.push(g); }
   // Seeds: every other instrument's first message before this one's, proven or refused once (kept from an earlier manifest).
   const seeds = old && old.seedUs === seedUs ? { ...(old.seeds || {}) } : {};
   let anchor = old && old.seedUs === seedUs ? old.anchor ?? null : null;
@@ -205,6 +206,11 @@ export async function buildDayInstrument(job, { control = () => false, post = ()
       stopIf();
     }
   } else for (const s of todo) seeds[String(s)] = false; // no live print in the day: no anchor, only its own seed
+  // The day's keyframes: this seed's, or a keyframe a replay wrote at the same time from a seed proven equal above (a replay's
+  // own keyframes share the whole-day context; writeKeyframe never replaces one, so without this such a time stayed missing and
+  // the set was rebuilt as incomplete forever — desk, October 23: 6AZ6 16:00Z / 16:30Z written by a platform-suite seek).
+  const times = [];
+  for (const g of wanted) { const h = await readKeyframeHeader(root, ctx, g); if (h && (h.position.firstUs === seedUs || seeds[String(h.position.firstUs)] === true)) times.push(g); }
   // Seek indexes of every closed segment of the day (a resume from any keyframe skips into its segment without decoding it).
   post({ phase: 'indexes', key });
   let indexed = 0;
