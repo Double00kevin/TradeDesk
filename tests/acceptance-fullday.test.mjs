@@ -100,6 +100,9 @@ const BOUNDED = [
   ['checks/platform.mjs', 'Math.min', '...windows.map(x => x.replayS)'], ['checks/platform.mjs', 'Math.max', '...windows.map(x => x.replayS)'],
   ['checks/studies.mjs', 'Math.min', '...hours'], ['checks/studies.mjs', 'books.apply', ''], ['lib/flow-expect.mjs', 'books.apply', ''],
   ['lib/browser.mjs', 'o[parts.at(-1)]', '...(arg === undefined'], ['lib/chart-ui.mjs', 'this.dialogs.push', '...items'], ['lib/chart-ui.mjs', 'orig', '...rest'],
+  // looks.mjs (screenshot views): on-screen boxes, mouse coordinates, rows in view, and its own short text lists.
+  ['checks/looks.mjs', 'Math.min', '...boxes.map('], ['checks/looks.mjs', 'Math.max', '...boxes.map('], ['checks/looks.mjs', 'm.move', '...'],
+  ['checks/looks.mjs', 'Math.min', '...inView.map('], ['checks/looks.mjs', 'Math.max', '...inView.map('], ['checks/looks.mjs', 'out.push', '...e.lookFor.map('], ['checks/looks.mjs', 'out.push', '...e.numbers.map('],
   ['lib/expect-charts2.mjs', 'Math.max', '...tapes.map('], ['matrix.mjs', 'ROWS.push', '...STUDY_ROWS'], ['run.mjs', 'out.push', '...r.errors'], ['run.mjs', 'out.push', '...r.deskErrors'],
 ];
 test('no call spread (Math.max / Math.min / push / apply …) over data-sized arrays in scripts/acceptance', async () => {
