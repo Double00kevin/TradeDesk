@@ -628,7 +628,7 @@ export function divergenceTd(bars, ind, rev = 20, { maxBars = 50, hidden = 0 } =
  * confirmed when every member is final. Outputs price, score, count (clusters), confirmed.
  */
 export function confluenceTd(bars, keyOf, { tolerance = 4, minTypes = 3, ibMinutes = 60 } = {}) {
-  const n = bars.length, o = { price: nul(n), score: nul(n), count: nul(n), confirmed: nul(n), _members: nul(n) }; let key, rows, pv, v, ib; // _members: the strongest cluster's levels (acceptance/looks; not compared)
+  const n = bars.length, o = { price: nul(n), score: nul(n), count: nul(n), confirmed: nul(n), _members: nul(n), _clusters: [] }; let key, rows, pv, v, ib; // _members: the strongest cluster's levels; _clusters: every cluster at the newest bar (acceptance/looks; not compared)
   for (let i = 0; i < n; i++) {
     const b = bars[i], s = keyOf(b.start);
     if (s !== key) { key = s; rows = new Map(); pv = 0; v = 0; ib = null; }
@@ -644,7 +644,7 @@ export function confluenceTd(bars, keyOf, { tolerance = 4, minTypes = 3, ibMinut
     lv.sort((x, y) => x.price - y.price || x.type.localeCompare(y.type));
     const cl = [];
     for (let k = 0; k < lv.length;) { const st = lv[k].price, m = []; while (k < lv.length && lv[k].price <= st + tolerance) m.push(lv[k++]); const types = new Set(m.map(x => x.type)); if (types.size >= minTypes) cl.push({ price: Math.round(m.reduce((a, x) => a + x.price, 0) / m.length), score: types.size, confirmed: m.every(x => x.final !== false), members: m.map(x => ({ type: x.type, price: x.price, final: x.final !== false })) }); }
-    o.count[i] = cl.length; if (!cl.length) continue;
+    o.count[i] = cl.length; if (i === n - 1) o._clusters = cl; if (!cl.length) continue;
     const best = cl.slice().sort((x, y) => y.score - x.score || Math.abs(x.price - b.close) - Math.abs(y.price - b.close))[0];
     o.price[i] = best.price; o.score[i] = best.score; o.confirmed[i] = best.confirmed ? 1 : 0; o._members[i] = best.members;
   }
@@ -741,4 +741,174 @@ export function regimeMinutes(samples, restartIdx, bars, clockUs) {
     hist.push(cur);
   }
   return out;
+}
+
+// ---- TD Reload bands and TD Wall states over heat samples (docs/DEFINITIONS.md #td-reload, #td-wall) ---------------------------
+// The harness's own reading, printed by acceptance/looks beside the TD Reload / TD Wall screenshots so the bands and walls can be
+// judged (no check compares them: the automated parts are ST-RELOAD / ST-E10). Inputs, as the desk's: heat samples
+// { t ms, levels Map tick → [bid, ask] } (the page's 250 ms columns rebuilt from the recording, or a synthetic 250 ms sampling
+// for a whole-day scan), the C7 restarts (sample indices), and the tape's prints { t µs, tick, size, side } fed in time order
+// before each sample. Market-by-price reading only: the desk's per-order feed (TD Wall's MBO pull rule, TD Reload's "refresh")
+// is not re-derived, so a "pulled (MBO)" wall or a refresh label can differ from this list. Fixed tick size (no tick bands).
+
+/** Rolling median of non-negative integer sizes: counts in a Fenwick tree (values clamped to 2^bits − 1). */
+export class RollingMedian {
+  constructor(bits = 20) { this.size = 1 << bits; this.tree = new Int32Array(this.size + 1); this.n = 0; }
+  add(v, d = 1) { let i = Math.min(this.size - 1, Math.max(0, Math.round(v))) + 1; this.n += d; for (; i <= this.size; i += i & -i) this.tree[i] += d; }
+  remove(v) { this.add(v, -1); }
+  /** The k-th smallest value (1-based). */
+  kth(k) { let pos = 0, rem = k; for (let step = this.size; step > 0; step >>= 1) { const nx = pos + step; if (nx <= this.size && this.tree[nx] < rem) { pos = nx; rem -= this.tree[nx]; } } return pos; }
+  median() { const n = this.n; if (n <= 0) return null; return n % 2 ? this.kth((n + 1) / 2) : (this.kth(n / 2) + this.kth(n / 2 + 1)) / 2; }
+}
+
+export const RELOAD_READING_DEFAULTS = Object.freeze({ range: 20, threshold: 'auto', floor: 20, mult: 3, minutes: 5, minSec: 60, lookback: 1, window: 5, fraction: 0.5, bands: 2, bandWindow: 60, through: 2 });
+/**
+ * TD Reload per DEFINITIONS#td-reload, evaluated at each sample t (ms). Monitored: ticks within ±range of the mid (rounded).
+ * Removal at L: size(t) ≤ max size over (t − lookback, t] (since the last removal at L) − pull threshold; A = that max − size(t);
+ * consumed = volume traded at L in (t − 1 s, t] (≤ A), pulled = A − consumed. Reload: the first sample in (t, t + window] with
+ * size ≥ size(t) + fraction × A. Band: confirmed at the reload that brings L's reloads within bandWindow to `bands`; ends when a
+ * print trades `through` ticks through it ("through"), after bandWindow without a reload ("inactive") or at a restart ("gap").
+ * Auto threshold: max(floor, mult × median of the monitored non-empty level sizes sampled once per whole second over the trailing
+ * `minutes`), null (warming up) for `minSec` after a restart — as ST-RELOAD's reloadThresholdOf.
+ */
+export class ReloadReading {
+  constructor(o = {}) { this.o = { ...RELOAD_READING_DEFAULTS, ...o }; this.bands = []; this.active = []; this.removals = 0; this.reloads = 0; this.trades = []; this.ti = 0; this.wlo = 0; this.win = new Map(); this.lastT = null; this.thr = null; this.restart(); }
+  restart() {
+    for (const b of this.active) if (b.end == null) { b.end = 'gap'; b.endAt = this.lastT; }
+    this.active = []; this.lv = new Map(); this.rm = new RollingMedian(); this.snaps = []; this.snapHead = 0; this.snapFrom = null; this.lastSnapSec = null;
+  }
+  /** One print (time order): t µs, price tick, size. */
+  trade(t, tick, size) { this.trades.push([t, tick, size]); }
+  sample(t, levels, restart = false) {
+    const o = this.o, us = t * 1000;
+    if (restart && this.lastT != null) this.restart();
+    this.lastT = t;
+    while (this.ti < this.trades.length && this.trades[this.ti][0] <= us) {
+      const [pt, k, q] = this.trades[this.ti++]; this.win.set(k, (this.win.get(k) || 0) + q);
+      for (const b of this.active) if (b.end == null && pt > b.from * 1000 && (b.side ? k >= b.tick + o.through : k <= b.tick - o.through)) { b.end = 'through'; b.endAt = t; }
+    }
+    while (this.wlo < this.ti && this.trades[this.wlo][0] <= us - 1e6) { const [, k, q] = this.trades[this.wlo++], v = (this.win.get(k) || 0) - q; if (v > 0) this.win.set(k, v); else this.win.delete(k); }
+    if (this.wlo > 20000) { this.trades.splice(0, this.wlo); this.ti -= this.wlo; this.wlo = 0; }
+    const { bb, ba } = bestOfLevels(levels), ticks = [];
+    if (bb != null && ba != null) { const mid = Math.round((bb + ba) / 2); for (let k = mid - o.range; k <= mid + o.range; k++) ticks.push(k); }
+    const sec = Math.floor(t / 1000) * 1000;
+    if (o.threshold === 'auto' && sec !== this.lastSnapSec) {
+      this.lastSnapSec = sec; if (this.snapFrom == null) this.snapFrom = t;
+      const vals = []; for (const k of ticks) { const l = levels.get(k); if (l) { if (l[0] > 0) vals.push(l[0]); if (l[1] > 0) vals.push(l[1]); } }
+      this.snaps.push([t, vals]); for (const v of vals) this.rm.add(v);
+      while (this.snapHead < this.snaps.length && this.snaps[this.snapHead][0] <= t - o.minutes * 60e3) { for (const v of this.snaps[this.snapHead][1]) this.rm.remove(v); this.snapHead++; }
+      if (this.snapHead > 2000) { this.snaps.splice(0, this.snapHead); this.snapHead = 0; }
+    }
+    const thr = o.threshold === 'auto' ? (this.snapFrom == null || t - this.snapFrom < o.minSec * 1000 || !this.rm.n ? null : Math.max(o.floor, o.mult * this.rm.median())) : Number(o.threshold);
+    this.thr = thr;
+    const mon = new Set(ticks), W = o.bandWindow * 1000;
+    for (const side of [0, 1]) for (const k of ticks) {
+      const key = side + ':' + k; let s = this.lv.get(key);
+      if (!s) this.lv.set(key, s = { side, tick: k, samples: [], refFrom: -Infinity, pending: null, reloads: [], rems: [], band: null });
+      const size = levels.get(k)?.[side] || 0;
+      if (s.pending && t > s.pending.t + o.window * 1000) s.pending = null;
+      if (s.pending && size >= s.pending.base + o.fraction * s.pending.A) {
+        this.reloads++; s.reloads.push(t); s.pending = null;
+        while (s.reloads.length && s.reloads[0] <= t - W) s.reloads.shift();
+        if (s.band && s.band.end == null) { s.band.reloads++; s.band.last = t; }
+        else if (s.reloads.length >= o.bands) {
+          let pulled = 0, consumed = 0; for (const x of s.rems) if (x.t > t - W) { pulled += x.pulled; consumed += x.consumed; }
+          s.band = { side, tick: k, from: t, last: t, reloads: s.reloads.length, pulled, consumed, end: null, endAt: null }; this.bands.push(s.band); this.active.push(s.band);
+        }
+      }
+      s.samples.push([t, size]); while (s.samples.length && (s.samples[0][0] <= t - o.lookback * 1000 || s.samples[0][0] < s.refFrom)) s.samples.shift();
+      if (thr != null) {
+        let max = -Infinity; for (const x of s.samples) if (x[1] > max) max = x[1];
+        if (size <= max - thr) {
+          const A = max - size, consumed = Math.min(A, this.win.get(k) || 0);
+          this.removals++; s.rems.push({ t, pulled: A - consumed, consumed }); while (s.rems.length && s.rems[0].t <= t - W) s.rems.shift();
+          s.pending = { t, base: size, A }; s.refFrom = t; s.samples = [[t, size]];
+          if (s.band && s.band.end == null) { s.band.pulled += A - consumed; s.band.consumed += consumed; }
+        }
+      }
+    }
+    for (const b of this.active) if (b.end == null && t - b.last >= W) { b.end = 'inactive'; b.endAt = t; }
+    this.active = this.active.filter(b => b.end == null);
+    for (const [key, s] of this.lv) if (!mon.has(s.tick)) { if (!s.band || s.band.end != null) this.lv.delete(key); else { s.samples = []; s.pending = null; } }
+  }
+  result() { return { bands: this.bands.map(b => ({ ...b })), removals: this.removals, reloads: this.reloads, threshold: this.thr, clock: this.lastT }; }
+}
+
+export const WALL_READING_DEFAULTS = Object.freeze({ k: 5, floor: 50, levels: 10, persist: 10, maxDist: 10, hold: 4, pullShare: 0.25, expire: 60 });
+/**
+ * TD Wall per DEFINITIONS#td-wall, evaluated each whole second s of the sample clock with the book of the last sample at or before
+ * s and the prints in (s − 1 s, s]. Threshold per side = max(floor, k × median of the side's best `levels` non-empty sizes). A
+ * level within maxDist ticks of the same side's best with size ≥ threshold is a candidate (provisional); confirmed after `persist`
+ * seconds of that; a candidate that stops qualifying is dropped. From confirmation: traded = aggressive volume at the level against
+ * it (sells into a bid wall, buys into an ask wall; no-side prints counted apart), peak = largest size since it was first a
+ * candidate, absorbed = traded ÷ peak. Ends: broken (a print beyond it), pulled (size < pullShare × peak and the fall since the
+ * previous second exceeds all volume traded at it in that second — the MBP rule), held (traded ≥ threshold and the best ≥ hold
+ * ticks away), expired (farther than 2 × maxDist from the best for `expire` s), gap (restart; candidates are dropped).
+ */
+export class WallReading {
+  constructor(o = {}) { this.o = { ...WALL_READING_DEFAULTS, ...o }; this.walls = []; this.live = new Map(); this.trades = []; this.ti = 0; this.prevT = null; this.nextSec = null; this.levels = new Map(); this.prevSec = null; this.thr = [null, null]; this.id = 0; }
+  /** One print (time order): t µs, price tick, size, side (+1 buy, −1 sell, 0 unknown). */
+  trade(t, tick, size, side) { this.trades.push([t, tick, size, side]); }
+  gap(t) { for (const w of this.live.values()) { if (w.state === 'confirmed') { w.end = 'gap'; w.endAt = t; } else w.dropped = true; } this.live.clear(); this.prevSec = null; }
+  sample(t, levels, restart = false) {
+    if (this.nextSec == null) this.nextSec = Math.ceil(t / 1000) * 1000;
+    if (restart && this.prevT != null) { this.gap(t); this.nextSec = Math.ceil(t / 1000) * 1000; }
+    else while (this.nextSec < t) { this.second(this.nextSec, this.levels); this.nextSec += 1000; }
+    this.levels = levels; this.prevT = t;
+    if (this.nextSec === t) { this.second(t, levels); this.nextSec += 1000; }
+  }
+  second(s, levels) {
+    const o = this.o, lo = (s - 1000) * 1000, hi = s * 1000, by = new Map();
+    while (this.ti < this.trades.length && this.trades[this.ti][0] <= lo) this.ti++;
+    for (let i = this.ti; i < this.trades.length && this.trades[i][0] <= hi; i++) { const [, k, q, sd] = this.trades[i]; let r = by.get(k); if (!r) by.set(k, r = { buy: 0, sell: 0, unk: 0, any: 0 }); r.any += q; if (sd > 0) r.buy += q; else if (sd < 0) r.sell += q; else r.unk += q; }
+    if (this.ti > 20000) { this.trades.splice(0, this.ti); this.ti = 0; }
+    const consecutive = this.prevSec === s - 1000, { bb, ba } = bestOfLevels(levels);
+    for (const side of [0, 1]) {
+      const best = side ? ba : bb; if (best == null) { this.thr[side] = null; continue; }
+      const thr = wallThreshold(levels, side, { k: o.k, floor: o.floor, n: o.levels }); this.thr[side] = thr;
+      const dist = k => side ? k - best : best - k, sizeAt = k => levels.get(k)?.[side] || 0;
+      for (const [key, w] of this.live) {
+        if (w.side !== side) continue;
+        const size = sizeAt(w.tick), at = by.get(w.tick), d = dist(w.tick);
+        if (w.state === 'candidate') {
+          if (size >= thr && d >= 0 && d <= o.maxDist) { w.peak = Math.max(w.peak, size); w.prev = size; if (s - w.first >= o.persist * 1000) { w.state = 'confirmed'; w.conf = s; w.thr = thr; } }
+          else { this.live.delete(key); w.dropped = true; }
+          continue;
+        }
+        if (at) { w.traded += side ? at.buy : at.sell; w.unknown += at.unk; }
+        w.peak = Math.max(w.peak, size);
+        let end = null;
+        for (const [k, q] of by) if (q.any > 0 && (side ? k > w.tick : k < w.tick)) end = 'broken';
+        if (!end && consecutive && size < o.pullShare * w.peak && w.prev - size > (at ? at.any : 0)) end = 'pulled';
+        if (!end && w.traded >= thr && d >= o.hold) end = 'held';
+        if (!end) { if (Math.abs(d) > 2 * o.maxDist) { w.far ??= s; if (s - w.far >= o.expire * 1000) end = 'expired'; } else w.far = null; }
+        w.prev = size; w.thr = thr;
+        if (end) { w.end = end; w.endAt = s; this.live.delete(key); }
+      }
+      for (let d = 0; d <= o.maxDist; d++) {
+        const k = side ? best + d : best - d, size = sizeAt(k), key = side + ':' + k;
+        if (size >= thr && !this.live.has(key)) { const w = { id: ++this.id, side, tick: k, first: s, conf: null, state: 'candidate', peak: size, traded: 0, unknown: 0, prev: size, far: null, end: null, endAt: null, thr }; this.live.set(key, w); this.walls.push(w); }
+      }
+    }
+    this.prevSec = s; this.clock = s;
+  }
+  result() {
+    const walls = this.walls.filter(w => !(w.dropped && w.state !== 'confirmed')).map(w => ({ id: w.id, side: w.side, tick: w.tick, first: w.first, conf: w.conf, state: w.state, peak: w.peak, traded: w.traded, unknown: w.unknown, absorbed: w.peak > 0 ? w.traded / w.peak : null, end: w.end, endAt: w.endAt, thr: w.thr }));
+    return { walls, thr: this.thr.slice(), clock: this.clock ?? null };
+  }
+}
+
+/**
+ * Both readings over one instrument's samples and prints: samples [{ t ms, levels }] in order (the applied ones), restartIdx a
+ * Set of sample indices, rows the tape { t µs, tick, size, side } in time order (prints before the first sample − 2 s are skipped).
+ */
+export function bookReadings(samples, restartIdx, rows, { reload = {}, wall = {} } = {}) {
+  const rl = new ReloadReading(reload), wl = new WallReading(wall);
+  let j = 0; const first = samples.length ? samples[0].t * 1000 - 2e6 : Infinity;
+  while (j < rows.length && rows[j].t < first) j++;
+  samples.forEach((x, i) => {
+    for (; j < rows.length && rows[j].t <= x.t * 1000; j++) { const r = rows[j]; rl.trade(r.t, r.tick, r.size); wl.trade(r.t, r.tick, r.size, r.side); }
+    rl.sample(x.t, x.levels, restartIdx.has(i)); wl.sample(x.t, x.levels, restartIdx.has(i));
+  });
+  return { reload: rl.result(), wall: wl.result() };
 }

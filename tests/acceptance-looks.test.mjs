@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { LOOKS, looksMarkdown } from '../scripts/acceptance/checks/looks.mjs';
 import { tpoLettersDrawn } from '../scripts/acceptance/checks/charts2.mjs';
 import { ROWS } from '../scripts/acceptance/matrix.mjs';
-import { regimeMinutes, unfinished, confluenceTd, onTradingDate } from '../scripts/acceptance/lib/expect-studies.mjs';
+import { regimeMinutes, unfinished, confluenceTd, onTradingDate, ReloadReading, WallReading, RollingMedian, bookReadings } from '../scripts/acceptance/lib/expect-studies.mjs';
 import { stopSpotterOf } from '../scripts/acceptance/checks/studies.mjs';
 import { tpoProfile, sessionStartUs, zoneTime } from '../scripts/acceptance/lib/expect.mjs';
 
@@ -76,4 +76,54 @@ test('printed levels and events: unfinished extremes with the repairing bar, Sto
   const s0 = sessionStartUs(zoneTime({ y: 2026, m: 10, d: 12, h: 9, mi: 0 })), at = onTradingDate(s0, 8, 30);
   const c = confluenceTd([bar(20000, 20000, 20000, 20000, { start: at, cells: cells([[20000, 1, 1]]) })], sessionStartUs);
   assert.deepEqual(c._members[0].map(m => m.type).sort(), ['dpoc', 'ibHigh', 'ibLow', 'vwap']);
+  assert.equal(c._clusters.length, 1); assert.deepEqual([c._clusters[0].price, c._clusters[0].score, c._clusters[0].confirmed], [20000, 4, false]); // every band at the newest bar (looks prints them all)
+});
+
+test('RollingMedian: the median of what was added and not removed (odd, even, empty)', () => {
+  const m = new RollingMedian(10); assert.equal(m.median(), null);
+  for (const v of [5, 1, 9, 3]) m.add(v); assert.equal(m.median(), 4);
+  m.add(7); assert.equal(m.median(), 5); m.remove(9); m.remove(1); assert.equal(m.median(), 5);
+  for (let i = 0; i < 1000; i++) m.add(2); assert.equal(m.median(), 2);
+});
+
+test('TD Reload reading (DEFINITIONS#td-reload validation): removal 110 (consumed 20), reload, removal 100, reload → band at 13.0 s; a book image at 11 s → none', () => {
+  const T0 = 1_000_000_000; // ms
+  const bidAt = s => s < 0.4 ? 150 : s < 2.0 ? 40 : s < 10.0 ? 120 : s < 13.0 ? 20 : 90;
+  const run = imageAt => {
+    const samples = [], rs = new Set();
+    for (let i = 0; i <= 80; i++) { const s = i * 0.2; samples.push({ t: T0 + Math.round(s * 1000), levels: new Map([[5000, [bidAt(s + 1e-9), 0]], [5001, [0, 30]]]) }); if (imageAt != null && Math.abs(s - imageAt) < 1e-9) rs.add(i); }
+    const rows = [{ t: (T0 + 300) * 1000, tick: 5000, size: 20, side: -1 }];
+    return bookReadings(samples, rs, rows, { reload: { threshold: 90 } }).reload;
+  };
+  const r = run(null);
+  assert.equal(r.removals, 2); assert.equal(r.reloads, 2);
+  assert.deepEqual(r.bands.map(b => [b.side, b.tick, b.from - T0, b.reloads, b.pulled, b.consumed, b.end]), [[0, 5000, 13000, 2, 90 + 100, 20, null]]);
+  assert.equal(run(11).bands.length, 0);
+  // Through: a print 2 ticks below the bid band ends it at the next sample.
+  const rl = new ReloadReading({ threshold: 90 }); const lv = s => new Map([[5000, [bidAt(s + 1e-9), 0]], [5001, [0, 30]]]);
+  for (let i = 0; i <= 70; i++) { const s = i * 0.2; if (i === 68) rl.trade((T0 + 13500) * 1000, 4998, 1); rl.sample(T0 + Math.round(s * 1000), lv(s)); }
+  assert.deepEqual(rl.result().bands.map(b => [b.end, b.endAt - T0]), [['through', 13600]]);
+  // Auto threshold: warming up for 60 s, then max(20, 3 × median of the monitored sizes).
+  const ra = new ReloadReading(); for (let i = 0; i <= 61 * 4; i++) ra.sample(T0 + i * 250, new Map([[5000, [40, 0]], [5001, [0, 30]]]));
+  assert.equal(ra.result().threshold, 3 * 35);
+});
+
+test('TD Wall reading (DEFINITIONS#td-wall validation): confirmed at 10 s, absorbed 160 / 260 not pulled, held when best bid reaches 5004; variant pulled', () => {
+  const T0 = 2_000_000_000, book = (w, best = 5003) => { const m = new Map(); for (let k = best; k >= 4994; k--) if (k !== 5000) m.set(k, [40, 0]); m.set(5000, [w, 0]); m.set(best + 1, [0, 40]); return m; };
+  const feed = (wl, script, trades = []) => { let j = 0; for (const [s, w, best] of script) { for (; j < trades.length && trades[j][0] <= (T0 + s * 1000) * 1000; j++) wl.trade(trades[j][0], 5000, trades[j][1], -1); wl.sample(T0 + s * 1000, book(w, best)); } return wl.result(); };
+  const script = []; for (let s = 0; s <= 30; s++) script.push([s, s < 13 ? 260 : 100, s >= 25 ? 5004 : 5003]);
+  const tr = [[(T0 + 11500) * 1000, 90], [(T0 + 12500) * 1000, 70], [(T0 + 20500) * 1000, 50]];
+  const r = feed(new WallReading(), script, tr), w = r.walls.find(x => x.state === 'confirmed');
+  assert.equal(r.thr[0], 200);
+  assert.deepEqual([w.side, w.tick, w.first - T0, w.conf - T0, w.peak, w.traded, w.end, w.endAt - T0], [0, 5000, 0, 10000, 260, 210, 'held', 25000]);
+  assert.ok(Math.abs(160 / 260 - 0.615) < 1e-3);
+  // Displayed 260 → 100 with 160 traded in that second is not pulled; 260 → 40 with 20 traded is.
+  const v = []; for (let s = 0; s <= 14; s++) v.push([s, s < 12 ? 260 : 40, 5003]);
+  const p = feed(new WallReading(), v, [[(T0 + 11500) * 1000, 20]]).walls.find(x => x.state === 'confirmed');
+  assert.deepEqual([p.end, p.endAt - T0], ['pulled', 12000]);
+  // A restart: the confirmed wall ends "gap" (a new candidate starts at the restart's second); a candidate is dropped.
+  const g = new WallReading(); for (let s = 0; s <= 12; s++) g.sample(T0 + s * 1000, book(260)); g.sample(T0 + 20000, book(260), true);
+  assert.deepEqual(g.result().walls.map(x => [x.state, x.end, x.first - T0]), [['confirmed', 'gap', 0], ['candidate', null, 20000]]);
+  const c = new WallReading(); for (let s = 0; s <= 5; s++) c.sample(T0 + s * 1000, book(260)); c.sample(T0 + 9500, book(260), true);
+  assert.deepEqual(c.result().walls, []);
 });

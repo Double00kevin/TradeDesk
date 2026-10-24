@@ -59,3 +59,50 @@ Limits: the fixture has no walls, reload bands or Stop Spotter entries and its p
 1. `node scripts\acceptance\run.mjs --channel chrome --suite looks` → open `runtime\acceptance\<date>\run-<time>\looks.md`; judge each screenshot against "Look for" and the numbers.
 2. `node scripts\acceptance\run.mjs --channel chrome --suite looks --day 2026-10-23 --looks E08,dom-important,F09.06` for the pace marks and prior levels.
 3. Optional: `--suite charts --charts lookTpoSplit` to see LOOK-TPO-SPLIT judge the drawn letters on the real ESZ6 day.
+
+---
+
+# acceptance/looks2 — the remaining looks made judgeable (October 24, 2026, later)
+
+Branch `acceptance/looks2` from main b76f078 (origin/main merged before the push). Harness + one read-only acceptance-hook field + docs. Container checks only — **not acceptance**. Answers the independent reviewer's verdicts on the Oct 24 desk looks (run-020905 = 2026-10-12, run-021545 = 2026-10-23): every look stays status LOOK.
+
+## Visible outcome, per look
+
+| Look | Reviewer | What changed | What looks.md now prints |
+|---|---|---|---|
+| F13.03 / E15 TD Reload (both days) | CANNOT-JUDGE: no band in the window, no expected list | New harness reading `ReloadReading` (expect-studies, DEFINITIONS#td-reload step by step; auto threshold = ST-RELOAD's rule, rolling median). `findBook('reload')`: the primary's page heat columns at the target (the ≈ 30 min the desk's study reads); none → a **whole-day scan** of the primary, then of each other replay instrument (synthetic 250 ms sampling, incremental MBO level totals; ≈ 5 s per fixture instrument), and either the band is in another instrument's held window at the target, or the **replay is sought** there (band end + 2 min) and back to the target afterwards. Chart on that instrument, band end 15 bars from the right edge, price ± 10 ticks | where it looked (per instrument and day), the view, and every band of the page-column reading at that clock: side, price, confirmation, ×reloads, pulled / consumed, end (through / inactive / gap) and time; the threshold. "No band on <day> for any of the N instruments" when none |
+| F13.05 TD Wall + DOM TD (10-12), E10 TD Wall (10-12) | CANNOT-JUDGE: no wall | `WallReading` (DEFINITIONS#td-wall, per second: candidate → confirmed after 10 s, traded / peak / absorbed, held / broken / pulled (MBP rule) / expired / gap). E10 frames a confirmed wall (an ended held / broken / pulled one preferred); F13.05 needs one **active at the clock** (seek to confirmation + ≤ 10 s) so the DOM's W row exists; DOM centred on it | every wall (and live candidate) with candidate / confirmation times, threshold, peak, traded, absorbed %, end and time; F13.05 also the expected W / w rows at the clock and the DOM's TD rows read from the page |
+| dom-important (10-12 FAIL, 10-23 CANNOT-JUDGE) | DOM column kept defaults; "prior session not loaded" | The DOM's catalog is set to the chart's set (H / L and ONH / ONL on; prior and open are its defaults). The look opens its own replay of the primary from its previous recorded session (charts2 twoSession, closed afterwards), because **the run's replay opens only the recording day from 00:00 UTC (19:00 CT the evening before): no earlier session and not the current session's first two hours** — why 10-23 said "prior session not loaded". Both views centred on the level nearest the last price | the expected level list (PDH … ONL, several at one row joined), the centred level, the DOM column's values read from the page; or why no earlier session was recorded |
+| confluence | CANNOT-JUDGE: no status line or hover | The study is added twice with the same settings: on the price chart (bands labelled "×score members") and in a lower pane (status line price / score / count / confirmed). With no band at the defaults a second chart at ST-CONFLUENCE's other setting (tolerance 12, 2 types) → `looks-confluence-2-tol12-min2.png` | count / strongest / every cluster at the newest bar with its members and exact prices (new `confluenceTd()._clusters`), for both settings; which sources a one-day replay has |
+| E20 regime strip | 2 boundary cells need d / u / v | New read-only hook field `regime(id)` (acceptance-hook.ts: the chart's shared `regimeOf` minutes — status, depth, updates/s, range, d, u, v, class, regime). Each minute whose desk class / regime differs from the harness's is hovered on the strip (≤ 4, `looks-E20-regime-hover-HHMM.png`, tooltip text read back) | per minute desk vs harness: class, regime, d / u / v and the raw depth / upd/s / range, ≠ on differing minutes, the desk's C7 gaps. Note: the desk's tooltip shows only the class, and its u comes from the 2 s columns (mean e) — the harness's from the 250 ms columns |
+| dom-volume | "no-side out" byte-identical | The ladder is centred (↑ / ↓, follow off) on the price with no-side volume nearest the last price before the four settings | session no side total, the no-side prices nearest the last, per price around the centre [sell / buy / no side] → total · without no side · % (both bases); or "no no-side prints in the session" |
+| F19.05 High Contrast | no pop-out | After the chart + DOM shot the chart is popped out (the desk's Pop out), its window captured → `looks-F19.05-high-contrast-popout.png`, then closed (the panel returns) | theme variables of the main window and of the pop-out |
+| E08 TD Pace (coordinator item) | harness restart 10:43:00 on 10-23 was its own look-back start | `studies.mjs paceRestartAt`: the newest C7 restart from the page's 2 s heat columns over the whole replay (gaps, book images, stale book, session starts — ST-E08's rule), else the tape's first print; used by the E08 look and charts2 STUDY-PACE-EVENTS (was target − 75 min) | the restart with its reason; expected marks / I from the full baseline |
+| delta-pct | glyph direction | text says "▲ under the low" / "▼ over the high" (DEFINITIONS; the desk fix is PR #60) | — |
+
+Charts suite (coordinator item): **STUDY-DD-ORDER** now uses a 1-minute chart and plays only until 55 s into the first bar the order feed covers from its start (it starts at the paused target): on a busy full day the 5-minute variant's bar began up to 5 min after the feed start and the feed's 50,000-row window had dropped it (2026-10-23 ESZ6: feed from 17:00:04Z, bar 17:00, the desk rightly showed unknown). Same rule judged.
+
+## Changes
+
+- `scripts/acceptance/lib/expect-studies.mjs`: `RollingMedian`, `ReloadReading`, `WallReading`, `bookReadings` (printed, never compared), `confluenceTd()._clusters`.
+- `scripts/acceptance/checks/looks.mjs`: book views (`bookAt`, `dayScan`, `findBook`, `seekTo` / `restoreClock`, `frame`), `domCentre`, the rewritten F13.03 / F13.05 / E10 / E20 / confluence / dom-important / dom-volume / F19.05 / E08 looks; `--looks-scan day|target`.
+- `scripts/acceptance/checks/studies.mjs`: `paceRestarts` exported, `paceRestartAt`. `checks/charts2.mjs`: STUDY-PACE-EVENTS restart, STUDY-DD-ORDER 1-minute window.
+- `scripts/acceptance/checks/book-fixture.mjs` (new, container self-test input only): plants one TD Wall (ESZ6 10:00 CT) and one TD Reload band (NQZ6 11:45 CT) in a synthetic fixture.
+- `src/desk/acceptance-hook.ts`: read-only `regime(id)`. `matrix.mjs` (ACCEPTANCE preamble, STUDY-DD-ORDER text) → docs/ACCEPTANCE.md regenerated; RUNBOOK one sentence.
+- Tests (`tests/acceptance-looks.test.mjs`): RollingMedian; TD Reload reading on DEFINITIONS' validation (removal 110 / consumed 20, reload, removal 100, band at 13.0 s; a book image at 11 s → none; through; auto threshold warm-up); TD Wall reading on DEFINITIONS' validation (confirmed 10 s, 160 / 260 not pulled, held at best 5004; the pulled variant; restart → gap / dropped candidate); confluence clusters.
+
+## Checks actually run (container; synthetic fixture — not acceptance)
+
+Fixture `make-fixture.mjs --day 2026-10-12 --from 13:20 --minutes 220 --instruments 3 --prev-day 2026-10-09 --prev-from 18:00 --prev-minutes 40` + `flow-fixture.mjs` + `book-fixture.mjs`; hub from this branch on that runtime (port 8797), headless Chromium `/opt/pw-browsers`.
+
+- `run.mjs --suite looks`: every look produced its screenshots (27 files incl. 2 E20 hovers, the confluence second chart and the pop-out); base checks PASS; LOOKS-RESTORE PASS. Viewed: F13.03 framed NQZ6's planted band at the target (desk label "reload ×3 · pulled 10850 / c…" = harness ×3, pulled 10850, inactive 11:46:41); E10 sought to 11:44:21 (desk label "bid wall 2539 · absorbed 0% · pulled (MBP) · thr 1595" = harness); F13.05 sought past the target to 11:58:52, DOM TD "W" at 6493.00 = harness; dom-important on the two-session replay: DOM Lvls PDH H / PDC / ONH / pVAH / pPOC / pVAL / OPEN / L ONL / PDL at the harness's prices; confluence band "×3 IB L, VWAP, dev POC (provisional)" = harness cluster; E20 hovers 11:44 / 11:46 (desk Active, harness Normal: desk u 1.96 vs 1.49 — the 2 s vs 250 ms column reading); pop-out in High Contrast.
+- `--suite charts --charts deepDeltaOrder,paceEventsCheck`: STUDY-DD-ORDER PASS (feed 16:57:58, bar 16:58), STUDY-PACE-EVENTS PASS (restart = first print, 399 events).
+- `npx tsc --noEmit -p .`, `npm run -s build`, `npm test` — see STATUS bullet / final report for the counts.
+
+Limits: the readings are market-by-price (no MBO pull rule / refresh); the day scan's synthetic sampling only locates a feature, the printed list is the page-column reading at the chosen clock; seeks on a full MBO day take the desk's seek times (keyframes: seconds). The confluence pane status line printed the price rounded ("6490" for 6489.75) on the fixture — a desk formatting point for the PM to see on the desk shot.
+
+## Desk checklist (Kevin's PC)
+
+1. `node scripts\acceptance\run.mjs --channel chrome --suite looks --looks F13.03,F13.05,E10,E20,confluence,dom-important,dom-volume,F19.05,E08` (2026-10-12) — judge with looks.md.
+2. The same with `--day 2026-10-23 --looks F13.03,F13.05,E10,dom-important,E08`.
+3. `--suite charts --charts deepDeltaOrder,paceEventsCheck --day 2026-10-23` (needs fix/replay-mbo-warmup for the ready MBO book).

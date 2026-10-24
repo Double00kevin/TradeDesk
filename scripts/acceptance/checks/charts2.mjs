@@ -16,6 +16,7 @@ import { renkoBricks, pnfColumns, vwapOf, sma, sameDayAt } from '../lib/expect-c
 import { perMinute, periodBars, deltaBars, rollingVwap, envelope, sessionMarks, sessionLevelsOf, nakedPoc, paceEvents, OrderRowBuilder, orderDelta, icebergBooked, compactCount, sampleWindow, decodePng, rgbOf, blend, close, tradingDateOf } from '../lib/expect-charts2.mjs';
 import { clearSpan } from '../lib/expect-charts2.mjs';
 import { drawChart, place, plan, settings, studyAt, val, rowsOfBar, compareBars, near, STAT_ROWS } from './charts.mjs';
+import { paceRestartAt } from './studies.mjs';
 
 const TYPES = ['T', 'TC', 'HTO', 'HTE', 'HTF', 'TX', 'TR']; // the tape's lines (no BB: these checks need no best bid / offer)
 const iso = us => us == null ? null : new Date(us / 1000).toISOString();
@@ -302,13 +303,16 @@ export async function rollingVwapCheck(S) {
 // ---- F08.05 Deep Delta "Order" unit (per-order feed, replay played forward) ----------------------------------------------------
 export async function deepDeltaOrder(S) {
   const st0 = await S.ui.store(S.pid); if (st0?.mboState !== 'ready') { S.out('STUDY-DD-ORDER', 'SKIP', { note: 'the replay market has no MBO book (mboState ' + st0?.mboState + '): the Order unit needs market-by-order data' }); return; }
-  const id = await drawChart(S), R = [[0, 0], [1, 5], [5, 0]];
+  // A 1-minute chart (October 24): the feed starts at the paused target, so the bar that starts there is covered from its first
+  // line; on a 5-minute chart the first whole bar began up to 5 min later and a busy full day's feed (50,000 rows) had already
+  // dropped its start when the check judged (2026-10-23 ESZ6: feed from 17:00:04Z, bar 17:00 → the desk rightly showed unknown).
+  const BAR = 60e6, id = await S.chart({ historyPrecision: 'tick', spec: { kind: 'time', seconds: BAR / 1e6 } }), R = [[0, 0], [1, 5], [5, 0]];
   await S.ui.studies(id, async d => { const r = await d.add('deepdelta'); await d.fill(r, [['Mode', 'ranges'], ['Execution unit', 'order'], ...R.flatMap(([mn, mx], k) => [['Range ' + (k + 1) + ' on', true], ['Range ' + (k + 1) + ' minimum size (≥, 0 = none)', mn], ['Range ' + (k + 1) + ' maximum size (<, 0 = none)', mx]]), ['Range 4 on', false]]); });
   const dd = (await S.ui.state(id)).config.studies.find(x => x.type === 'deepdelta'), key = 'dd_' + dd.id.replace(/[^a-zA-Z0-9]/g, '_');
-  // The feed covers from the moment the study asks (a replay seek restarts it): play 60× until a 5-minute bar starts after `from` and runs ≥ 2 min.
+  // The feed covers from the moment the study asks (a replay seek restarts it): play until the first 1-minute bar starting at or after `from` has run 55 s (still inside it).
   const from = await waitFor(() => S.page.evaluate(id => window.tradedesk.stores.stores.get(id)?.orders?.from ?? null, S.pid), { timeoutMs: 30_000, what: 'order feed' }).catch(() => null);
   if (from == null) { S.out('STUDY-DD-ORDER', 'FAIL', { note: 'no per-order feed arrived for the chart\'s Order unit within 30 s' }); await S.closeAll(); return; }
-  const firstBar = Math.ceil(from / 300e6) * 300e6, until = firstBar + 150e6;
+  const firstBar = Math.ceil(from / BAR) * BAR, until = firstBar + 55e6;
   const rp = await S.ui.add('replay', { group: S.pid.split('|')[0] }, id, 'below'); S.opened.push(rp); await S.ui.activate(rp); await sleep(1200);
   // Played at 10× and paused as soon as either the market's clock or the order feed reaches `until` (October 23: on the desk's
   // twelve-instrument day at 60× the market stream ran ~2 min of data behind the order feed, so waiting on the market clock
@@ -327,9 +331,9 @@ export async function deepDeltaOrder(S) {
   const builder = new OrderRowBuilder(S.atUs); let rebuilt = false;
   await streamRecords(S.store, { source: S.source, key: S.primary, fromUs: S.fromUs, toUs: Math.max(clock ?? 0, orders?.through ?? 0) + 2e6, types: ['D', 'DE', 'T', 'TC'] }, r => { if (r[1] === 'DE' && r[0] > S.atUs) rebuilt = true; builder.add(r); });
   const { rows } = builder.result(), through = orders?.through ?? null, barStart = shown?.start;
-  const want = barStart != null && through != null ? R.map(r => orderDelta(rows, barStart, Math.min(barStart + 300e6 - 1, through), r)) : null;
+  const want = barStart != null && through != null ? R.map(r => orderDelta(rows, barStart, Math.min(barStart + BAR - 1, through), r)) : null;
   if (want && pert(S, 'STUDY-DD-ORDER')) want[0] += 1;
-  const got = shown?.values?.map(v => v ? v[0] : null) ?? null, alt = barStart != null && through != null ? R.map(r => orderDelta(rows, barStart, Math.min(barStart + 300e6 - 1, through), r, { increaseBy: 'new' })) : null;
+  const got = shown?.values?.map(v => v ? v[0] : null) ?? null, alt = barStart != null && through != null ? R.map(r => orderDelta(rows, barStart, Math.min(barStart + BAR - 1, through), r, { increaseBy: 'new' })) : null;
   // Replay back to the target (the desk's own seek), as run.mjs left it.
   await request(S.page, 'replay', { id: S.pid, action: 'seek', value: S.atUs });
   await waitFor(async () => (await S.ui.store(S.pid))?.replayAt?.clockUs === S.atUs, { timeoutMs: 600_000, what: 'replay back at the target' });
@@ -347,10 +351,9 @@ export async function paceEventsCheck(S) {
   const id = await drawChart(S);
   await S.ui.studies(id, async d => { await d.add('lib:tdpace'); }); await sleep(800);
   const st = (await S.ui.state(id)).config.studies.find(x => x.type === 'lib:tdpace');
-  // Restarts (C7): the session open and every recorded stretch > 5 s without a line while CME equity futures trade.
-  const W = 10e6, B = 30 * 60e6, from = Math.max(S.sessionUs, S.atUs - 75 * 60e6);
-  let restart = from, prev = from; // streamed (every line type): a quiet start of the window counts too (the recording resumed inside it)
-  await streamRecords(S.store, { source: S.source, key: S.primary, fromUs: from, toUs: S.atUs }, r => { if (r[0] - prev > 5e6) restart = r[0]; prev = Math.max(prev, r[0]); });
+  // Restarts (C7), as ST-E08: the newest of the page's heat-column gaps / book images / stale book / session starts, else the
+  // tape's first print (studies.mjs paceRestartAt) — not a look-back start, which made a false restart (2026-10-23: 10:43:00).
+  const W = 10e6, B = 30 * 60e6, { restart } = await paceRestartAt(S);
   const compareFrom = restart + B + W + 60e6, rows = S.rows.filter(r => r.t > restart);
   if (compareFrom > S.rows.at(-1).t - 5 * 60e6) { S.out('STUDY-PACE-EVENTS', 'SKIP', { restart: iso(restart), note: 'fewer than 5 minutes after the 30-min baseline is full (needs the baseline without gaps; DEFINITIONS #td-pace-acceptance)' }); await S.closeAll(); return; }
   const want = paceEvents(rows, S.tick, restart);
@@ -839,7 +842,7 @@ export const CHARTS2_CHECKS = {
   'CH-ZOOMESC': { what: 'Alt-drag zoom box, Escape before release: the view (spacing, right index, top, scale) unchanged; the same box without Escape zooms' },
   'STUDY-MBOINPUT': { what: 'SMA 3 of the input "MBO-derived: icebergs" (Studies dialog offers it): per bar = SMA of iceberg contracts booked per bar (PATTERN.md#mbo, time bars end at start + period: STUDIES.md#chart-inputs) from the published size histories' },
   'STUDY-VWAP-ROLLING': { what: 'Rolling VWAP 30 minutes (menu) ±1/2σ and a session VWAP with percent envelopes 0.1 / 0.25 % at the 11:55 bar = trades in (t − 30 min, t] and VWAP × (1 ± k/100)' },
-  'STUDY-DD-ORDER': { what: 'Deep Delta unit Order, ranges all / [1,5) / [5,∞), replay played 60× from the target: newest bar = (bid added − pulled) − (ask added − pulled) from the D lines, fills excluded (LIVE_PROTOCOL#order-events)' },
+  'STUDY-DD-ORDER': { what: 'Deep Delta unit Order, ranges all / [1,5) / [5,∞) on a 1-minute chart, replay played 10× from the target until 55 s into the first bar the order feed covers from its start: that bar = (bid added − pulled) − (ask added − pulled) from the D lines, fills excluded (LIVE_PROTOCOL#order-events)' },
   'STUDY-PACE-EVENTS': { what: 'TD Pace & Pressure: acceleration / slowdown / exhaustion marks (kind, direction, bar) and per-bar I, r, P, b once the 30-min baseline is full = DEFINITIONS #td-pace-acceptance from the prints' },
   'FP-MODES': { what: 'footprint OF-B/A, OF-ΔV, OF-VP, OF-Δ, OF-P: mode set and every drawn bar\'s cells = raw prints; Bid × Ask histograms: each side\'s bar from the centre ∝ side ÷ largest side (pixels); boxes again' },
   'CH-PREVCLOSE': { what: 'two-session replay: readout "vs prev close" = the previous session\'s last trade, its trading date, change and % (docs/CHART.md#markers)' },
