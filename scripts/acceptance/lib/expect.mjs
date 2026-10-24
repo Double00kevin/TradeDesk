@@ -30,6 +30,38 @@ export function rthWindow(sessionUs, { from = [8, 30], to = [15, 0], zone = 'Ame
 
 export const toTick = (price, tickSize) => Math.round(price / tickSize);
 
+/**
+ * Weekly trading hours by instrument key ('CME:ESZ6'), transcribed from docs/SESSIONS.md (the session table and its groups): the
+ * session `open` → `close` (local time; open after close = it opens the evening before), daily `breaks`, and RTH. Holidays and
+ * early closes (the calendar table) are not modelled: an ordinary weekday's hours.
+ */
+const GRAINS = ['ZC', 'ZS', 'ZW', 'ZM', 'ZL', 'KE', 'ZO', 'ZR', 'XC', 'XK', 'XW'];
+const HOURS = {
+  CME: { zone: 'America/Chicago', open: [17, 0], close: [16, 0], rth: [[8, 30], [15, 0]] },
+  NYMEX: { zone: 'America/Chicago', open: [17, 0], close: [16, 0], rth: [[8, 0], [13, 30]] },
+  COMEX: { zone: 'America/Chicago', open: [17, 0], close: [16, 0], rth: [[7, 20], [12, 30]] },
+  GRAINS: { zone: 'America/Chicago', open: [19, 0], close: [13, 20], breaks: [[[7, 45], [8, 30]]], rth: [[8, 30], [13, 20]] },
+  EUREX: { zone: 'Europe/Berlin', open: [1, 10], close: [22, 0], rth: [[9, 0], [17, 30]] },
+  US: { zone: 'America/New_York', open: [4, 0], close: [20, 0], rth: [[9, 30], [16, 0]] },
+};
+export function tradingHoursOf(key) {
+  const [ex, sym = ''] = String(key).split(':'), root = sym.replace(/[FGHJKMNQUVXZ]\d{1,2}$/, '');
+  return ex === 'CBOT' && GRAINS.includes(root) ? HOURS.GRAINS : HOURS[ex] || HOURS.CME;
+}
+/**
+ * Where µs `us` falls in instrument `key`'s weekly hours: 'rth' (regular hours), 'overnight' (inside the session, outside RTH) or
+ * 'closed' (the daily maintenance / settlement window after the close — CME 16:00–17:00 CT —, a daily break, the weekend).
+ */
+export function tradingPhase(key, us) {
+  const h = tradingHoursOf(key), p = zoneParts(us, h.zone), m = p.h * 60 + p.mi, mm = ([a, b]) => a * 60 + b;
+  const open = mm(h.open), close = mm(h.close), wd = p.wd, weekday = !['Sat', 'Sun'].includes(wd);
+  if (open > close) { // opens the evening before: Sunday's open to Friday's close, closed between close and open each day
+    if (wd === 'Sat' || (wd === 'Fri' && m >= close) || (wd === 'Sun' && m < open) || (m >= close && m < open)) return 'closed';
+  } else if (!weekday || m < open || m >= close) return 'closed';
+  if ((h.breaks || []).some(([a, b]) => m >= mm(a) && m < mm(b))) return 'closed';
+  return weekday && m >= mm(h.rth[0]) && m < mm(h.rth[1]) ? 'rth' : 'overnight';
+}
+
 /** Session totals of the rows with t ≥ startUs. VWAP over every print (all sides). */
 export function sessionTotals(rows, startUs, tickSize) {
   const s = { volume: 0, buy: 0, sell: 0, unknown: 0, trades: 0, high: null, low: null, open: null, last: null, pv: 0, vwap: null, largest: 0 };
