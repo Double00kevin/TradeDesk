@@ -792,8 +792,9 @@ async function openReplayUI(S, keys, fromUs, toUs, atUs = null) {
   const before = new Set(((await hook(page, 'status'))?.replays || []).map(r => r.group));
   await P.locator('button.replay-open-btn').click();
   const rs = await waitFor(async () => ((await hook(page, 'status'))?.replays || []).find(r => !before.has(r.group)), { timeoutMs: 600_000, what: 'replay opened' });
-  S.made.replays.push(rs.group);
-  if (atUs != null) { await setValue(P.locator('input.replay-seek'), utcInput(atUs)); await P.locator('button.replay-go').click(); await waitFor(async () => ((await hook(page, 'status'))?.replays || []).find(r => r.group === rs.group)?.clockUs === atUs, { timeoutMs: 600_000, what: 'second replay at the target' }); }
+  S.made.replays.push(rs.group); S.changes?.openedReplay?.(rs.group); // the restore closes it even when a check below throws
+  if (atUs != null) try { await setValue(P.locator('input.replay-seek'), utcInput(atUs)); await P.locator('button.replay-go').click(); await waitFor(async () => ((await hook(page, 'status'))?.replays || []).find(r => r.group === rs.group)?.clockUs === Math.floor(atUs / 1e6) * 1e6, { timeoutMs: 600_000, what: 'second replay at the target' }); } // the seek input takes whole seconds (utcInput)
+  catch (e) { await request(page, 'replay', { id: rs.ids[0], action: 'close' }).catch(() => {}); await closePanel(page, id).catch(() => {}); throw e; } // a timed-out seek leaves no replay behind (a desk restart would save it)
   return { panel: id, P, group: rs.group, idOf: Object.fromEntries(rs.keys.map((k, i) => [k, rs.ids[i]])), status: rs, close: async () => { await P.locator('button.replay-close').click().catch(() => {}); await sleep(500); await closePanel(page, id); } };
 }
 
