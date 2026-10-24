@@ -76,6 +76,31 @@ test('precomputed day keyframes equal the state a replay from the range start ha
   } finally { await rm(runtime, { recursive: true, force: true }); }
 });
 
+test('a day keyframe time a replay already wrote from another proven seed counts for the day set (complete; it serves both seeds)', async () => {
+  // Desk, October 23: a platform-suite seek wrote 6AZ6 keyframes at two of the day set's times from the replay's own (earlier)
+  // seed; writeKeyframe never replaces a file, so the day set counted those times missing and rebuilt itself every 20 s.
+  const runtime = await temp(), store = storeOf(runtime);
+  try {
+    await recordDay(store);
+    let d = jobDesk(runtime); await d.dayKeyframes.idle();
+    const { fromUs, toUs } = dayRange(DAY), signals = d.replaySignalOptions(), ctxB = dayContext({ source: 'sim', key: B, fromUs, toUs, settings: d.settings, signals });
+    const m0 = await readDayManifest(store, ctxB), sA = Object.keys(m0.seeds).map(Number)[0], g = m0.times[0];
+    assert.ok(m0.complete && m0.seeds[sA] === true);
+    await shutdown(d);
+    // The same state at g, written as a replay seeded by ES would have written it (proven seed sA), in place of the day set's own.
+    const kf = await readKeyframe(store, ctxB, g); assert.ok(kf);
+    await rm(join(keyframeDir(store, ctxB), g + '.kf')); await rm(join(keyframeDir(store, ctxB), g + '.kfh')); await rm(join(keyframeDir(store, ctxB), DAY_MANIFEST));
+    await writeKeyframe(store, ctxB, { ...kf.position, firstUs: sA, identity: kf.identity, state: kf.state });
+    d = jobDesk(runtime); await d.dayKeyframes.idle();
+    const m1 = await readDayManifest(store, ctxB);
+    assert.ok(m1.complete, 'complete with the replay-written keyframe'); assert.deepEqual(m1.times, m0.times);
+    assert.equal(seedServes(m1, sA, m1.seedUs), true, 'the proven-seed keyframe serves a replay of NQ alone');
+    assert.equal(seedServes(m1, sA, sA), true); assert.equal(seedServes(m1, sA, sA - 1), false, 'an unproven seed is still refused');
+    const runs = d.dayKeyframes.done.length; await d.dayKeyframes.idle(); assert.equal(d.dayKeyframes.done.length, runs, 'not rebuilt again');
+    await shutdown(d);
+  } finally { await rm(runtime, { recursive: true, force: true }); }
+});
+
 test('a cold seek of the day starts from the nearest day keyframe (desk thread and workers): same digests and position; budget = cold seek', async () => {
   const runtime = await temp(), store = storeOf(runtime);
   try {
