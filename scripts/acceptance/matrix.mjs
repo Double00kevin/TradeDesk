@@ -154,7 +154,7 @@ export const ROWS = [
   ['F08.08', 'Study / drawing alert conditions', [R], ['ALERT-DRAWING'], 'Hear the chime once when ALERT-DRAWING fires (sound); a study alert (RSI crosses 50) likewise.', 'Fires once at the crossing print.'],
   ['F08.09', 'Session / gap / swing / speed studies', [R], ['STUDY-CONTEXT'], 'Gap Detector on a minute-history chart: gap = --print-expected charts F08_09 values.', 'Match the register definitions.'],
   ['F09.01', 'Footprint modes and displays', [R], ['CH-FOOTPRINT', 'FP-MODES'], 'None beyond FP-MODES (every mode, histograms by pixels).', 'Cells equal the recording in every mode.'],
-  ['F09.02', 'Grouping, size filters, formats, colours', [R], ['FP-GROUP', 'LOOK-FP-FORMAT'], 'None beyond LOOK-FP-FORMAT (compact differs from full only on rows of 1,000 or more).', 'Grouped / filtered totals equal raw; disclosed.'],
+  ['F09.02', 'Grouping, size filters, formats, colours', [R], ['FP-GROUP', 'LOOK-FP-FORMAT'], 'None beyond LOOK-FP-FORMAT (compact differs from full only on rows of 10,000 or more).', 'Grouped / filtered totals equal raw; disclosed.'],
   ['F09.03', 'Imbalance / dominant highlights', [R], ['FP-IMBALANCE', 'LOOK-FP-DOMINANT'], 'None beyond LOOK-FP-DOMINANT (pixels).', 'Marks at exactly those rows.'],
   ['F09.04', 'Profile kinds and scopes', [R], ['CH-PROFILE', 'PROF-KINDS', 'PROF-COMPOSITE2'], 'PROF-COMPOSITE2 SKIPs without the previous session recorded: re-run with --two-at.', 'POC / VA per the desk definition.'],
   ['F09.05', 'POC, developing POC, VA, nodes, values', [R], ['CH-PROFILE', 'PROF-LEVELS', 'PROF-NAKED'], 'PROF-NAKED SKIPs without the previous session recorded: re-run with --two-at.', 'Equal to independent values.'],
