@@ -40,6 +40,7 @@ import { rollCalendar } from '../../core/roll.mjs';
 import { tradingDate } from '../../core/session.mjs';
 import { deskCalendar } from '../calendar-install';
 import { marketStateOf, storeClockMs } from '../market-state';
+import { domClockUs } from '../dom';
 import { continuousHistoryOf, chartRollRule, CHART_ROLL_RULES } from '../chart/adjust';
 import { gammaChoiceOf, optionPastRange } from '../chart/options-chart';
 import { readOverlaySettings, overlayMarketId, OVERLAY_MODES } from '../chart/overlay-symbol';
@@ -189,6 +190,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     overlayStore: () => overlayWatch?.store ?? null,
     gammaChoice: () => ctx.gammaChoice?.(marketId) ?? null,
     marketState: () => watch ? marketStateOf(watch.store) : null,
+    dataClockUs: () => domClockUs(marketId, watch?.store.replayAt?.clockUs, ctx.replayOf(marketId)?.clockUs, Date.now()), // TD Regime freshness (the DOM's data clock)
     corporateActions: () => { try { return readActions(JSON.parse(localStorage.getItem('tradedesk.desk.corporateActions') || '[]')).actions; } catch { return []; } },
     continuousHistory: (store, mode, days, end, opts) => continuousHistory(store, mode, days, end, opts),
     alertLevels: () => {

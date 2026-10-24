@@ -213,16 +213,17 @@ export class RegimeReplay {
       // Re-evaluate only when a minute may have completed (book: the newest column's minute; range-only: the newest print's).
       const book = this.tracker.order.length > 0, cut = tapeBefore(tape, E);
       const clock = book ? this.tracker.lastT : cut && cut.length ? tape.time[cut.length - 1] / 1000 : null;
-      const key = (book ? 'b' : 'r') + ':' + (clock == null ? 'x' : Math.floor(clock / 60000)) + ':' + (book && !provisional ? '' : (cut?.length ?? 0) + ':' + this.tracker.colIndex); // the forming minute's class changes within a minute
+      // The forming minute's class changes within a minute; a gap revealed within a minute clears the current regime at once (td-regime v2).
+      const key = (book ? 'b' : 'r') + ':' + (clock == null ? 'x' : Math.floor(clock / 60000)) + ':' + this.tracker.gapMarks + ':' + (book && !provisional ? '' : (cut?.length ?? 0) + ':' + this.tracker.colIndex);
       if (key !== this.key) { this.out = this.tracker.evaluate(cut); this.key = key; }
-      const x = this.out, v = x ? { regime: x.regime, provisional: x.provisional, last: x.last, mode: x.mode } : null;
+      const x = this.out, v = x ? { regime: x.regime, provisional: x.provisional, last: x.last, mode: x.mode } : null; // regime: the CURRENT regime (null after a restart until confirmed again)
       this.memo.set(E, v); this.lastEnd = E; res.push(v);
       if (this.memo.size > 20000) this.memo.clear();
     }
     return res;
   }
 }
-/** One regime output from the replayed state at a bar end (DEFINITIONS R2). */
+/** One regime output from the replayed state at a bar end (DEFINITIONS R2). Class outputs: unknown unless a regime is current (confirmed since the last restart). */
 export function regimeValue(st, f, prov = false) {
   if (!st) return null;
   const last = st.last;

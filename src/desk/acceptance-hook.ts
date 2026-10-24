@@ -5,7 +5,9 @@
 // JS heap). Every function returns plain JSON-safe values. Panels are opened and driven by the harness through the
 // desk's own automation handle (window.tradedesk) and real input, never through this hook.
 
-import { regimeOf } from './chart/heat-derived';
+import { regimeOf, regimeDisplayOf } from './chart/heat-derived';
+import { regimeDisplayText } from '../core/regime.mjs';
+import { domClockUs } from './dom';
 
 type Win = Window & typeof globalThis;
 type WinRec = { win: Win; index: number; frames: number[]; lastTs: number | null; long: { start: number; duration: number }[]; events: { name: string; duration: number; id: number }[]; inputs: number; observers: PerformanceObserver[]; raf: number; closed: boolean; hiddenMs: number; hiddenSince: number | null };
@@ -195,12 +197,18 @@ if (enabled) {
      * The market's TD Regime minutes as the chart's regime strip draws them (heat-derived.ts regimeOf, the chart's shared result):
      * per completed minute start (ms), status, the minute's depth / updates per second / range and the ratios d / u / v with the
      * class and regime (acceptance/looks E20: the desk's d / u / v beside the harness's). `pending` while still catching up.
+     * `regime` / a minute's `regime`: the CURRENT regime (none after a gap or session start until confirmed again; td-regime v2);
+     * `lastConfirmed`: the last confirmed one (history); `display`: the readout's state (CURRENT / STALE / MARKET CLOSED / …).
      */
     regime: (id: string, last = 30) => {
       const m = td().stores?.stores.get(id); if (!m) return null;
       const r: any = regimeOf(m);
-      return { pending: Boolean(r.pending), regime: r.regime ?? null, provisional: r.provisional ?? null, mode: r.mode ?? null, gaps: (r.gaps || []).slice(-20),
-        minutes: (r.minutes || []).slice(-Math.max(1, last)).map((x: any) => ({ start: x.start, status: x.status, depth: x.depth, u: x.u, range: x.range, d: x.d, uRatio: x.uRatio, v: x.v, cls: x.cls, regime: x.regime })) };
+      // The readout's display state at the market's data clock (the DOM's: replay position / hub replay clock, live now).
+      const rp = id.startsWith('replay-') ? (td().stores?.status?.replays || []).find((x: any) => x.group === id.split('|')[0]) : null;
+      const ds: any = regimeDisplayOf(m, domClockUs(id, m.replayAt?.clockUs, rp?.clockUs, Date.now()) / 1000, r);
+      return { pending: Boolean(r.pending), regime: r.regime ?? null, lastConfirmed: r.lastConfirmed ?? null, lastConfirmedAt: r.lastConfirmedAt ?? null, provisional: r.provisional ?? null, mode: r.mode ?? null, gaps: (r.gaps || []).slice(-20),
+        display: { state: ds.state, regime: ds.regime, market: ds.market, ageMs: ds.ageMs, lastConfirmed: ds.lastConfirmed, lastConfirmedAt: ds.lastConfirmedAt, text: regimeDisplayText(ds) },
+        minutes: (r.minutes || []).slice(-Math.max(1, last)).map((x: any) => ({ start: x.start, status: x.status, depth: x.depth, u: x.u, range: x.range, d: x.d, uRatio: x.uRatio, v: x.v, cls: x.cls, regime: x.regime, lastConfirmed: x.lastConfirmed, restart: x.restart })) };
     },
     studyMarks: (panelId: string) => { const p: any = td().workspace?.hosts?.get(panelId)?.panel; try { return p?.studyMarks ? JSON.parse(JSON.stringify(p.studyMarks())) : null; } catch { return null; } },
     signals: (id: string) => { const m = td().stores?.stores.get(id); if (!m) return null; return [...m.signals.values()].map((s: any) => ({ id: s.id, kind: s.kind, time: s.time, at: s.at ?? null, tick: s.tick, side: s.side, size: s.size, hist: s.hist ?? null, histGap: s.histGap ?? null, detail: s.detail, withdrawn: s.withdrawn ?? null })); },

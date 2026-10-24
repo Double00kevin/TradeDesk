@@ -11,7 +11,8 @@ import type { MarketStore, GexResult } from '../store';
 import { readHeatSettings, chooseResolution, heatScaleOf, heatLegend, heatCoverage, HeatFrames, HEAT_ROW_FILTERED, HEAT_ROW_ASK } from '../../core/heat-view.mjs';
 import { smoothSeries } from '../../core/regime.mjs';
 import { flowBars, FLOW_LABELS } from '../../core/heat-flow.mjs';
-import { regimeOf, flowOf, paletteLuts, lutColor, REGIME_COLORS } from './heat-derived';
+import { regimeOf, regimeDisplayOf, flowOf, paletteLuts, lutColor, REGIME_COLORS } from './heat-derived';
+import { regimeDisplayText } from '../../core/regime.mjs';
 import { formatTick, formatVolume, toTick, gridBands } from '../../core/instrument.mjs';
 import { bandOrdinal, ordinalIndex, snapToBand, bandStepLcm } from '../../core/band-grid.mjs';
 import { bandSpreadFor } from './band-spread';
@@ -103,6 +104,8 @@ export type ChartHost = { drawingStyle?: (type: DrawingType) => DrawingStyle | n
   gexHeat?: () => { buckets: HeatBucket[]; note?: string; underlying?: string | null; projectedTo?: string | null; missingRatio?: number; bucketMs?: number } | null;
   /** The exchange calendar's market state at the store's clock (desk/market-state.ts; the exchange's mode wins when received). */
   marketState?: () => { state: string; phase?: string | null; reason?: string | null; source?: string } | null;
+  /** The market's data clock (µs; dom.ts domClockUs): replay → its position (also through a recorded stall), live → now. TD Regime freshness uses it. */
+  dataClockUs?: () => number;
   /** The market's capability matrix (core/capabilities.mjs capabilityMatrix; F17.03 disabled-feature reasons). */
   capabilities?: () => any | null;
   /** Tick history of N earlier sessions (F06.04; the hub's 'tick-history' reply, DEFINITIONS #tick-history). */
@@ -605,6 +608,8 @@ export class Chart {
     // Time bars: the countdown moves with the clock (once a second; docs/CHART.md#markers).
     // Also for other bar types while the host gives a market state: the silent-tape inference moves with the clock (F06.06).
     if ((this.config.spec.kind === 'time' || this.host.marketState) && this.store?.ready) { const sec = Math.floor(this.clock() / 1e6); if (sec !== this.clockSec) { this.clockSec = sec; this.dirty = true; } }
+    // TD Regime freshness (STALE / MARKET CLOSED) moves with the market's data clock, also while no data arrives.
+    if (this.regimeShown() && this.store?.ready) { const sec = Math.floor(this.regimeClockUs() / 1e6); if (sec !== this.regimeSec) { this.regimeSec = sec; this.dirty = true; } }
     if (this.store && this.store.heatVersion !== this.seenHeat) { this.seenHeat = this.store.heatVersion; if (this.config.heatmap.enabled || this.config.style === 'heatmap' || this.config.panes.some(p => p.study === 'speed' || p.study === 'spread' || p.study === 'liqflow')) this.dirty = true; }
     this.bookStudyRefresh();
     // A new gamma result recomputes a Confluence Identifier that takes gamma levels (confluenceMarket).
@@ -654,7 +659,7 @@ export class Chart {
       return SIGNAL_STUDIES.has(id) || String(st.settings?.src || '').startsWith('mbo:');
     });
   }
-  private clockSec = 0;
+  private clockSec = 0; private regimeSec = 0;
   /** The last completed draw (render-info.ts). */
   rendered: RenderInfo | null = null;
 
@@ -1219,12 +1224,19 @@ export class Chart {
   private heatCanvas: HTMLCanvasElement | null = null;
   /** The TD Regime strip is shown with the heatmap (its "TD Regime strip" setting) or, chosen, without it (docs/HEATMAP.md#regime). */
   regimeShown() { const hs = this.config.heatmap; return hs.regime !== false && (hs.enabled || this.config.style === 'heatmap' || this.config.regimeAlways === true); }
-  /** The market's shared regime tracker (heat-derived.ts regimeOf) with its readout label and inspection digest; null without a store. */
+  /** The TD Regime data clock (µs): the host's market data clock (replay position, live now), else the chart's clock. */
+  regimeClockUs() { return this.host.dataClockUs?.() ?? this.clock(); }
+  /**
+   * The market's shared regime tracker (heat-derived.ts regimeOf) with its display state at the data clock (core regime.mjs
+   * regimeDisplayState: CURRENT / STALE / MARKET CLOSED / NO DATA / WARMING / UNCONFIRMED / PENDING), readout label and
+   * inspection digest; null without a store.
+   */
   regimeNow() {
     const s = this.store; if (!s) return null;
-    const r = regimeOf(s); if (r.pending) this.dirty = true; // a long session is applied over several frames
-    const label = r.pending ? 'Regime: reading the session…' : r.regime ? 'Regime ' + r.regime + (r.provisional && r.provisional !== r.regime ? ' (forming: ' + r.provisional + ')' : '') : r.mode === 'range' && !r.minutes.length ? 'Regime: no data' : 'Regime: warming up (10 min of data)';
-    return { r, label: label + (r.mode === 'range' ? ' · range only (no book)' : ''), digest: { regime: r.regime, provisional: r.provisional, mode: r.mode, minutes: r.minutes.length, last: r.last ? { start: r.last.start, cls: r.last.cls, status: r.last.status } : null } };
+    const r = regimeOf(s), ds = regimeDisplayOf(s, this.regimeClockUs() / 1000, r);
+    if (r.pending) this.dirty = true; // a long session is applied over several frames
+    const label = regimeDisplayText(ds, ms => this.timeLabel(ms * 1000, 60));
+    return { r, ds, label: label + (r.mode === 'range' ? ' · range only (no book)' : ''), digest: { state: ds.state, regime: r.regime, lastConfirmed: ds.lastConfirmed, lastConfirmedAt: ds.lastConfirmedAt, provisional: r.provisional, mode: r.mode, minutes: r.minutes.length, last: r.last ? { start: r.last.start, cls: r.last.cls, status: r.last.status } : null } };
   }
   /**
    * The TD Regime strip (E20 "Drawn"; docs/HEATMAP.md#regime): one cell per completed minute in its own band directly under
@@ -1236,13 +1248,15 @@ export class Chart {
     const ctx = this.ctx, t = theme(), x = this.regimeNow(); if (!x) return;
     ctx.save(); ctx.beginPath(); ctx.rect(R.x, R.y, R.w, R.h); ctx.clip();
     ctx.fillStyle = t.chartBg; ctx.fillRect(R.x, R.y, R.w, R.h);
-    const t0 = this.timeForX(0), t1 = this.timeForX(L.plot.w), cells: [number, number, string][] = [];
+    // Cells: [minute start, x, class / status, 'current' | 'unconfirmed' for a classified minute]; a classified minute without a
+    // regime confirmed since the last restart is drawn in the faint provisional style (td-regime v2), never in a carried colour.
+    const t0 = this.timeForX(0), t1 = this.timeForX(L.plot.w), cells: [number, number, string, string?][] = [];
     for (const m of x.r.minutes) {
       if ((m.start + 60000) * 1000 < t0 || m.start * 1000 > t1) continue;
       const x0 = this.xForTime(m.start * 1000), x1 = this.xForTime((m.start + 60000) * 1000);
       ctx.fillStyle = m.status === 'no data' ? rgba(t.textDim, 0.25) : m.status === 'warming' ? rgba(t.textDim, 0.12) : rgba(REGIME_COLORS[m.regime ?? m.cls] || t.textDim, m.regime ? 0.85 : 0.35);
       ctx.fillRect(x0, R.y + 1, Math.max(1, x1 - x0 - 0.5), R.h - 2);
-      cells.push([m.start, Math.round(x0), m.status === 'no data' || m.status === 'warming' ? m.status : (m.regime ?? m.cls)]);
+      cells.push(m.status === 'no data' || m.status === 'warming' ? [m.start, Math.round(x0), m.status] : [m.start, Math.round(x0), m.regime ?? m.cls, m.regime ? 'current' : 'unconfirmed']);
     }
     ctx.restore();
     this.canvas.dataset.regimeStrip = JSON.stringify({ y: R.y, h: R.h, label: x.label, cells }); // inspection hook (tests, browser checks)
@@ -3438,7 +3452,9 @@ export class Chart {
     if (oh) { this.tooltip.innerHTML = oh; this.tooltip.dataset.options = '1'; this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.max(0, Math.min(x + 14, L.width - 300)) + 'px'; this.tooltip.style.top = Math.max(0, y - 70) + 'px'; return; }
     if (L.regime && y >= L.regime.y && y < L.regime.y + L.regime.h && x < L.plot.w) {
       const x0 = this.regimeNow(), at = this.timeForX(x) / 1000, m = x0?.r.minutes.find((q: any) => at >= q.start && at < q.start + 60000);
-      this.tooltip.innerHTML = '<b>TD Regime</b> · ' + (x0?.label ?? '') + (m ? '<br>minute ' + this.timeLabel(m.start * 1000, 60) + ': ' + (m.status === 'no data' ? 'no data (gap)' : m.status === 'warming' ? 'warming up' : (m.cls + (m.regime ? ' · regime ' + m.regime : ''))) : '<br>no completed minute here');
+      // The minute's regime is the one current at its end; none after a gap / session start until confirmed again (td-regime v2).
+      const none = (q: any) => ' · regime: none (since ' + (q.restart === 'session' ? 'session start' : q.restart === 'gap' ? 'gap' : 'start') + (q.lastConfirmed ? '; last confirmed ' + q.lastConfirmed + ' ' + this.timeLabel(q.lastConfirmedAt * 1000, 60) : '') + ')';
+      this.tooltip.innerHTML = '<b>TD Regime</b> · ' + (x0?.label ?? '') + (m ? '<br>minute ' + this.timeLabel(m.start * 1000, 60) + ': ' + (m.status === 'no data' ? 'no data (gap)' : m.status === 'warming' ? 'warming up' : m.cls) + (m.regime ? ' · regime ' + m.regime : none(m)) : '<br>no completed minute here');
       this.tooltip.dataset.regime = m ? String(m.start) : ''; this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.min(x + 14, L.width - 260) + 'px'; this.tooltip.style.top = Math.max(0, y - 60) + 'px'; return;
     }
     // Statistics grid cell: value, definition and data flags.

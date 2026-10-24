@@ -57,7 +57,9 @@ test('regime: an 8 s column gap makes its minute "no data" and restarts the medi
   const out = r.evaluate(tape), byStart = new Map(out.minutes.map(m => [m.start / MIN, m]));
   assert.equal(byStart.get(31).status, 'no data');
   assert.equal(byStart.get(32).status, 'warming'); // medians restarted at the gap
-  assert.equal(byStart.get(32).regime, 'Normal'); // the Stressed candidate of minute 30 was never confirmed
+  // td-regime v2 (feat/regime-current): the gap clears the current regime (was: Normal carried); the last confirmed stays as history.
+  // The Stressed candidate of minute 30 was never confirmed.
+  assert.deepEqual([byStart.get(31).regime, byStart.get(32).regime, byStart.get(32).lastConfirmed, byStart.get(32).lastConfirmedAt], [null, null, 'Normal', 12 * MIN]);
   assert.deepEqual(out.gaps, [[31 * MIN + 19000, 31 * MIN + 27000]]);
 });
 
