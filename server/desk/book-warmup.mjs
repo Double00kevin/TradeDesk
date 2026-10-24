@@ -16,13 +16,34 @@
 // from the range start and stops at the first image found; the warm-up then reads only from the image's segment on, and
 // parses only book lines.
 
-import { open, readFile, writeFile, rename, unlink, mkdir, stat } from 'node:fs/promises';
+//
+// The chain (fix/book-warmup-chain; TradeDesk's own rule, docs/LIVE_PROTOCOL.md#book-warmup-chain): the recording holds images
+// only at desk (re)subscriptions and feed-gap rebuilds, so on a desk left running for days most days have no image within 24 h
+// of their start. A book with no image in the window is then carried over from the precomputed day keyframes
+// (day-keyframes.mjs): the latest day keyframe before the range start of the range's own UTC day or of the instrument's
+// previous recorded day (at most CHAIN_MAX_GAP_DAYS before: a weekend or holiday between), from a proven seed, of this engine
+// and these settings, whose own books were warm (its warm-up found an image or carried a chain), whose recording is unchanged
+// (its read identity) and whose instrument has the same price grid. Its order book and/or price book with BBO become the
+// market's, and the recorded book lines from the keyframe's position to the range start are applied to them (warmBookLine),
+// as from an image. Because each day's set is itself built warmed up, the books carry across any number of days. Anything
+// not met: that book starts as before (and the warm-up says why: its note).
+//
+// Every warm-up notes its outcome in the read identity (ReadTrace.note: { kind: 'warmup', key, fromUs, mbo, mbp, anchor,
+// looked, note }): a day keyframe's own entry says whether its books may carry a chain, and a warm-up that found no usable
+// day keyframe records what it looked at (`looked`), so its checkpoints and keyframes are refused once a day set appears
+// there (verifyWarmups): the replay is then rebuilt with the chain, never left on the cold books it began with.
+
+import { open, readFile, readdir, writeFile, rename, unlink, mkdir, stat } from 'node:fs/promises';
 import { createGunzip } from 'node:zlib';
 import { join, dirname } from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { hourSegments, hourIndex, readSegmentBatches } from './recorder.mjs';
+import { randomUUID, createHash } from 'node:crypto';
+import { deserialize } from 'node:v8';
+import { hourSegments, hourIndex, readSegmentBatches, readRangeBatches } from './recorder.mjs';
 import { derivedRoot } from './seek-index.mjs';
 import { BookEvents, BOOK_EVENTS_VERSION } from './book-events.mjs';
+import { readKeyframeRaw, keyframeDir, contextHash, DAY_MANIFEST } from './keyframes.mjs';
+import { decodeFields } from './checkpoint.mjs';
+import { dayRange, dayContext } from './day-keyframes.mjs';
 
 export { BookEvents, BOOK_EVENTS_VERSION, bookEventCode } from './book-events.mjs';
 
@@ -179,58 +200,234 @@ function latestRebuild(newestFirst, floorUs) {
   return best;
 }
 
+// ---- the chain: books carried over from a day keyframe (fix/book-warmup-chain) -------------------------------------------
+
+/** Calendar days before the range's own UTC day within which the instrument's previous recorded day is looked for (weekend, holiday). */
+export const CHAIN_MAX_GAP_DAYS = 3;
+const DAY_US = 86400e6;
+const dayOf = us => new Date(us / 1000).toISOString().slice(0, 10);
+const when = us => { const iso = new Date(us / 1000).toISOString(); return iso.slice(0, 10) + ' ' + iso.slice(11, 16) + 'Z'; };
+const sha = v => createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 32);
+const turn = () => new Promise(resolve => setImmediate(resolve));
+const provenSeed = (manifest, us) => Boolean(manifest) && (manifest.seedUs === us || manifest.seeds?.[String(us)] === true);
+/** A keyframe's own warm-up entry (its books at its range start), from its read identity; null when it has none. */
+export const warmupEntry = (identity, key, fromUs) => (identity?.derived || []).find(d => d.kind === 'warmup' && d.key === key && d.fromUs === fromUs) || null;
+const withoutDerived = identity => ({ version: identity.version, listings: identity.listings, segments: identity.segments });
+
+/** The days whose sets a chain may start from, newest first: the range's own UTC day (when the range starts after its 00:00) and the instrument's previous recorded day. */
+async function chainDays(root, source, key, fromUs) {
+  const own = dayOf(fromUs), ownStart = Date.parse(own + 'T00:00:00Z') * 1000, floor = dayOf(ownStart - CHAIN_MAX_GAP_DAYS * DAY_US), out = fromUs > ownStart ? [own] : [];
+  const days = (await readdir(root).catch(() => [])).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d < own && d >= floor).sort().reverse();
+  for (const d of days) if (await stat(join(root, d, source, safe(key))).then(s => s.isDirectory(), () => false)) { out.push(d); break; }
+  return out;
+}
+/**
+ * One day set's candidate: its latest day keyframe before fromUs (manifest times) with its header. `sig` is what a later look
+ * must find again for a warm-up that found nothing usable there to stay valid (verifyWarmups).
+ */
+async function candidateIn(dir, day, ctxHash, fromUs) {
+  let manifest = null, atUs = null, header = null, st = null;
+  try { const m = JSON.parse(await readFile(join(dir, DAY_MANIFEST), 'utf8')); if (m?.kind === 'day-keyframes') manifest = m; } catch { /* no set */ }
+  if (manifest) atUs = (manifest.times || []).filter(t => t < fromUs).sort((a, b) => a - b).at(-1) ?? null;
+  if (atUs != null) {
+    try {
+      st = await stat(join(dir, atUs + '.kfh'));
+      const h = deserialize(await readFile(join(dir, atUs + '.kfh')));
+      if (h?.position?.atUs === atUs && await stat(join(dir, atUs + '.kf')).then(() => true, () => false)) header = h;
+    } catch { header = null; }
+  }
+  const proven = header ? provenSeed(manifest, header.position.firstUs) : null;
+  return { day, ctxHash, manifest, atUs, header, proven, sig: [day, ctxHash, manifest ? 1 : 0, atUs, header ? st.size : null, header ? st.mtimeMs : null, proven] };
+}
+const setDir = (droot, day, source, key, ctxHash) => join(droot, day, source, safe(key), 'keyframes', ctxHash);
+
+/**
+ * The day keyframe a warm-up may carry the books in `need` ({ mbo, mbp }: those without an image in the window) over from.
+ * settings ({ includeConditionTrades, heatHalfWindow }) and signals: the replay's (the day sets' contexts, dayContext);
+ * verify(identity): null when the recording still holds what the keyframe was built from, else why not.
+ * Returns { use: { mbo, mbp }, day, ctx, ctxHash, atUs, header } or { reason, looked, missing } — looked: the sets looked at and
+ * what they held (verifyWarmups); missing: the newest day looked at that has no set (the day-keyframe job builds it first).
+ */
+export async function findChainAnchor(root, source, key, fromUs, { settings, signals, need, verify = null }) {
+  const droot = derivedRoot(root); if (!droot) return { reason: 'no derived files', looked: null, missing: null };
+  const days = await chainDays(root, source, key, fromUs), seen = [], reasons = [];
+  let missing = null;
+  for (const day of days) {
+    const r = dayRange(day), ctx = dayContext({ source, key, fromUs: r.fromUs, toUs: r.toUs, settings, signals }), ctxHash = contextHash(ctx);
+    const c = await candidateIn(setDir(droot, day, source, key, ctxHash), day, ctxHash, fromUs); seen.push(c);
+    if (!c.manifest) { reasons.push(day + ': no day keyframes for this engine and settings'); missing ??= day; continue; }
+    if (c.atUs == null || !c.header) { reasons.push(day + ': no day keyframe before the range start'); continue; }
+    if (!c.proven) { reasons.push(when(c.atUs) + ': not from a proven session seed'); continue; }
+    const own = warmupEntry(c.header.identity, key, r.fromUs);
+    const use = { mbo: Boolean(need.mbo && own?.mbo), mbp: Boolean(need.mbp && own?.mbp) };
+    if (!use.mbo && !use.mbp) { reasons.push(day + ': its day keyframes began without warmed books'); continue; }
+    const changed = verify ? await verify(withoutDerived(c.header.identity)) : null;
+    if (changed) { reasons.push(when(c.atUs) + ': ' + changed); continue; }
+    return { use, day, ctx, ctxHash, atUs: c.atUs, header: c.header };
+  }
+  if (!days.length) reasons.push('no recorded day of the instrument within ' + CHAIN_MAX_GAP_DAYS + ' days before');
+  return { reason: reasons.join('; '), looked: { dirs: seen.map(c => [c.day, c.ctxHash]), sig: sha(seen.map(c => c.sig)) }, missing };
+}
+/**
+ * Null while every warm-up entry of `identity` that found no usable day keyframe would find the same again (the sets it looked
+ * at hold what they held), else why not: a set has appeared or changed there, so state built on the cold books is not what a
+ * replay from the range start gives now (it is rebuilt by replay, with the chain).
+ */
+export async function verifyWarmups(root, source, identity) {
+  const droot = derivedRoot(root);
+  for (const d of identity?.derived || []) {
+    if (d.kind !== 'warmup' || !d.looked) continue;
+    const sigs = [];
+    for (const [day, ctxHash] of d.looked.dirs) sigs.push(droot ? (await candidateIn(setDir(droot, day, source, d.key, ctxHash), day, ctxHash, d.fromUs)).sig : null);
+    if (sha(sigs) !== d.looked.sig) return 'day keyframes to carry the books over appeared or changed since (book warm-up chain): rebuilt by replay';
+  }
+  return null;
+}
+/**
+ * Carry the books anchor a (findChainAnchor) supplies over to the market, then apply the recorded book lines from the anchor's
+ * position up to the range start (warmBookLine; the anchor's reads and these join the trace). Returns { lines } or { reason }
+ * (the market's books are then as before).
+ */
+async function carryBooks(market, a, { root, source, key, fromUs, trace, check }) {
+  const kf = await readKeyframeRaw(root, a.ctx, a.atUs);
+  if (!kf) return { reason: when(a.atUs) + ': its day keyframe could not be read' };
+  const steps = decodeFields(kf.raw, a.use.mbo ? ['mbo'] : []); let s; while (!(s = steps.next()).done) await turn();
+  const st = s.value; kf.raw = null;
+  if (st.inst?.tickSize !== market.inst.tickSize || JSON.stringify(st.inst?.increments ?? null) !== JSON.stringify(market.inst.increments ?? null)) return { reason: when(a.atUs) + ': its instrument has another price grid' };
+  const before = { mbo: market.mbo, book: market.book, bbo: market.bbo, wait: market.bookWait, had: 'bookWait' in market };
+  if (a.use.mbo) { const ob = st.mbo; ob.onEvent = null; ob.changed = new Set([...ob.bidSize.keys(), ...ob.askSize.keys()]); market.mbo = ob; }
+  if (a.use.mbp) {
+    const b = st.book; b.changed = new Set([...[...b.bids.keys()].map(t => t * 2), ...[...b.asks.keys()].map(t => t * 2 + 1)]);
+    market.book = b; market.bbo = { ...st.bbo };
+    if ('bookWait' in st) market.bookWait = st.bookWait ? { ...st.bookWait } : st.bookWait;
+  }
+  const restore = () => { market.mbo = before.mbo; market.book = before.book; market.bbo = before.bbo; if (before.had) market.bookWait = before.wait; else delete market.bookWait; };
+  trace?.inherit(withoutDerived(kf.identity));
+  const consumed = kf.position.consumed, progress = { skipped: 0 };
+  const it = readRangeBatches(root, source, key, a.ctx.fromUs, Math.max(a.ctx.fromUs + DAY_US - 1, fromUs), 4096, consumed, progress, trace);
+  let lines = 0, n = 0, first = true;
+  try {
+    outer: for await (const batch of it) {
+      if (first) { first = false; if (progress.skipped !== consumed) { restore(); return { reason: when(a.atUs) + ': the recording now has fewer messages than its day keyframe' }; } }
+      for (const rec of batch) {
+        if (rec[0] >= fromUs) break outer;
+        if ((++n % 20000) === 0 && check?.()) throw Error('cancelled');
+        if (!TYPES[rec[1]]) continue;
+        market.warmBookLine(rec.slice(1), a.use.mbp, a.use.mbo); lines++;
+      }
+    }
+    if (first && progress.skipped !== consumed) { restore(); return { reason: when(a.atUs) + ': the recording now has fewer messages than its day keyframe' }; }
+  } catch (e) { restore(); throw e; } finally { await it.return?.(); }
+  return { lines };
+}
+// One carry at a time in a thread (a day keyframe's state is decoded to take its books: the instruments of a replay one after another).
+let carrying = Promise.resolve();
+const oneAtATime = fn => { const run = carrying.then(fn, fn); carrying = run.catch(() => {}); return run; };
+/** Whether the range's first recorded lines hold order-book (D) and price-book (Q/QI) lines: a cold book's note is given only for a book the recording has. */
+async function booksRecorded(root, source, key, fromUs) {
+  const it = readRangeBatches(root, source, key, fromUs, fromUs + 6 * 3600e6, 4096), has = { mbo: false, mbp: false };
+  let n = 0;
+  try { for await (const batch of it) { for (const r of batch) { if (r[1] === 'D') has.mbo = true; else if (r[1] === 'Q' || r[1] === 'QI') has.mbp = true; } n += batch.length; if ((has.mbo && has.mbp) || n >= 20000) break; } }
+  catch { /* no note decided by an unreadable start */ } finally { await it.return?.(); }
+  return has;
+}
+
+/**
+ * The day-keyframe job's look before a day's build from its range start (day-keyframes.mjs): when a book has no image in the
+ * window and the chain finds no set on the instrument's previous recorded day, that day (to build first); else null.
+ */
+export async function chainWanted(root, source, key, fromUs, chain) {
+  const { mbp, mbo } = await findBookImages(root, source, key, fromUs);
+  if (mbp && mbo) return null;
+  const a = await findChainAnchor(root, source, key, fromUs, { ...chain, need: { mbo: !mbo, mbp: !mbp } });
+  return a.use ? null : a.missing;
+}
+
 // ---- the warm-up ----------------------------------------------------------------------------------------------------------
 
 /**
  * Warm a fresh replay market's books up to the range start (the rule at the top of this file; docs/LIVE_PROTOCOL.md#replay-book-warmup).
- * trace: the replay's ReadTrace (the warm-up's reads join the read identity of every checkpoint and keyframe built on it);
- * check(): polled every 20,000 lines — true stops the warm-up ('cancelled'). Returns { mbo, mbp, lines, ms } (mbo/mbp: the
- * image's receive time and kind, or null when none was found: that book starts as before).
+ * trace: the replay's ReadTrace (the warm-up's reads join the read identity of every checkpoint and keyframe built on it; its
+ * outcome is noted there too); check(): polled every 20,000 lines — true stops the warm-up ('cancelled'); chain: { settings,
+ * signals, verify } — a book without an image in the window may be carried over from a day keyframe (null: not looked for).
+ * Returns { mbo, mbp, lines, ms, chain, note, entry } (mbo/mbp: the image's receive time and kind, or what the chain supplied,
+ * or null when that book starts as before; note: why a book recorded in the range could not be warmed up).
  */
-export async function warmUpBooks(market, { root, source, key, fromUs, trace = null, lookbackUs = WARMUP_LOOKBACK_US, check = null }) {
+export async function warmUpBooks(market, { root, source, key, fromUs, trace = null, lookbackUs = WARMUP_LOOKBACK_US, check = null, chain = null }) {
   const t0 = performance.now();
   const { mbp, mbo, segments } = await findBookImages(root, source, key, fromUs, { lookbackUs });
-  const out = { mbo: mbo ? { us: mbo.us, from: mbo.code === 'G' ? 'gap' : 'image' } : null, mbp: mbp ? { us: mbp.us } : null, lines: 0, ms: 0 };
-  if (!mbp && !mbo) { out.ms = Math.round(performance.now() - t0); return out; }
-  const pos = x => (x ? x.seg * 2 ** 32 + x.line : Infinity), mbpAt = pos(mbp), mboAt = pos(mbo), startAt = Math.min(mbpAt, mboAt);
-  const first = Math.floor(startAt / 2 ** 32);
+  const out = { mbo: mbo ? { us: mbo.us, from: mbo.code === 'G' ? 'gap' : 'image' } : null, mbp: mbp ? { us: mbp.us } : null, lines: 0, ms: 0, chain: null, note: null };
+  const entry = { kind: 'warmup', key, fromUs, mbo: out.mbo?.from ?? null, mbp: mbp ? 'image' : null };
   const listener = market.mbo.onEvent; market.mbo.onEvent = null; // no order event (signals, order feed) from the warm-up
-  let done = false, seen = 0;
+  let why = null;
   try {
-    const listed = new Set();
-    for (let k = first; k < segments.length && !done; k++) {
-      const seg = segments[k], base = k * 2 ** 32;
-      if (!listed.has(seg.hourUs)) { listed.add(seg.hourUs); trace?.listing(key, seg.hourUs, seg.names); }
-      const tap = trace?.segment(key, seg.hourUs, seg.name, seg.part) ?? null;
-      const take = (us, line, msg) => {
-        if (us >= fromUs) { done = true; return true; }
-        if (!TYPES[msg[0]]) return false;
-        const p = base + line;
-        market.warmBookLine(msg, p >= mbpAt, p >= mboAt); out.lines++;
-        return false;
-      };
-      if (plain(seg.idx)) {
-        await eachLine(seg.file, (buf, s, e, line) => {
-          if (base + line < startAt) return false;
-          if ((++seen % 20000) === 0 && check?.()) throw Error('cancelled');
-          const h = head(buf, s, e);
-          if (h && h.us >= fromUs) { done = true; return true; }
-          if (h && !TYPES[h.type]) return false;
-          const r = record(buf, s, e); if (!r) return false;
-          return take(r[0], line, r.slice(1));
-        }, tap);
-      } else {
-        let line = 0;
-        outer: for await (const batch of readSegmentBatches(seg.file, 4096, tap)) {
-          for (const r of batch) {
-            const l = line++; if (base + l < startAt) continue;
+    // A book without an image in the window: carried over from a day keyframe (the chain), when one serves.
+    if ((!mbo || !mbp) && chain) {
+      let a = await findChainAnchor(root, source, key, fromUs, { settings: chain.settings, signals: chain.signals, need: { mbo: !mbo, mbp: !mbp }, verify: chain.verify });
+      if (a.use) {
+        const r = await oneAtATime(() => carryBooks(market, a, { root, source, key, fromUs, trace, check }));
+        if (r.reason) a = { reason: r.reason, looked: null };
+        else {
+          const books = [a.use.mbo && 'mbo', a.use.mbp && 'mbp'].filter(Boolean);
+          entry.anchor = { day: a.day, ctx: a.ctxHash, atUs: a.atUs };
+          if (a.use.mbo) { entry.mbo = 'chain'; out.mbo = { us: a.atUs, from: 'chain', day: a.day }; }
+          if (a.use.mbp) { entry.mbp = 'chain'; out.mbp = { us: a.atUs, from: 'chain', day: a.day }; }
+          out.chain = { day: a.day, atUs: a.atUs, books, lines: r.lines }; out.lines += r.lines;
+          if (!entry.mbo || !entry.mbp) why = when(a.atUs) + ': its ' + (entry.mbo ? 'price' : 'order') + ' book was not warm';
+        }
+      }
+      if (a.reason) { why = a.reason; if (a.looked) entry.looked = a.looked; }
+    } else if ((!mbo || !mbp) && !chain) why = 'day keyframes are off';
+    if (mbp || mbo) {
+      const pos = x => (x ? x.seg * 2 ** 32 + x.line : Infinity), mbpAt = pos(mbp), mboAt = pos(mbo), startAt = Math.min(mbpAt, mboAt);
+      const first = Math.floor(startAt / 2 ** 32);
+      let done = false, seen = 0;
+      const listed = new Set();
+      for (let k = first; k < segments.length && !done; k++) {
+        const seg = segments[k], base = k * 2 ** 32;
+        if (!listed.has(seg.hourUs)) { listed.add(seg.hourUs); trace?.listing(key, seg.hourUs, seg.names); }
+        const tap = trace?.segment(key, seg.hourUs, seg.name, seg.part) ?? null;
+        const take = (us, line, msg) => {
+          if (us >= fromUs) { done = true; return true; }
+          if (!TYPES[msg[0]]) return false;
+          const p = base + line;
+          market.warmBookLine(msg, p >= mbpAt, p >= mboAt); out.lines++;
+          return false;
+        };
+        if (plain(seg.idx)) {
+          await eachLine(seg.file, (buf, s, e, line) => {
+            if (base + line < startAt) return false;
             if ((++seen % 20000) === 0 && check?.()) throw Error('cancelled');
-            if (take(r[0], l, r.slice(1))) break outer;
+            const h = head(buf, s, e);
+            if (h && h.us >= fromUs) { done = true; return true; }
+            if (h && !TYPES[h.type]) return false;
+            const r = record(buf, s, e); if (!r) return false;
+            return take(r[0], line, r.slice(1));
+          }, tap);
+        } else {
+          let line = 0;
+          outer: for await (const batch of readSegmentBatches(seg.file, 4096, tap)) {
+            for (const r of batch) {
+              const l = line++; if (base + l < startAt) continue;
+              if ((++seen % 20000) === 0 && check?.()) throw Error('cancelled');
+              if (take(r[0], l, r.slice(1))) break outer;
+            }
           }
         }
       }
     }
   } finally { market.mbo.onEvent = listener; }
+  // A book recorded in the range that could not be warmed up: the replay says so (status replays[].warmup, the Replay panel).
+  if (!entry.mbo || !entry.mbp) {
+    const has = await booksRecorded(root, source, key, fromUs), cold = { mbo: !entry.mbo && has.mbo, mbp: !entry.mbp && has.mbp };
+    if (cold.mbo || cold.mbp) {
+      const which = cold.mbo && cold.mbp ? 'order and price books' : cold.mbo ? 'order book' : 'price book', it = cold.mbo && cold.mbp ? 'them' : 'it';
+      out.note = entry.note = which + ': no image in the ' + Math.round(lookbackUs / 3600e6) + ' h before the range start and no day keyframe to carry ' + it + ' over' + (why ? ' (' + why + ')' : '')
+        + ' — ' + [cold.mbo && 'the order book rebuilds until its next image', cold.mbp && 'the price book holds only the levels updated from the range start until its next image'].filter(Boolean).join('; ');
+    }
+  }
+  trace?.note(entry);
+  out.entry = entry;
   out.ms = Math.round(performance.now() - t0);
   return out;
 }

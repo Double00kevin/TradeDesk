@@ -199,7 +199,7 @@ test('the job gives way to replay work: its worker ends at a seek, it resumes fr
   } finally { await rm(runtime, { recursive: true, force: true }); await rm(ref, { recursive: true, force: true }); }
 });
 
-test('retention: the newest complete days only; sets of older days and keyframes of other engine versions go; budget thinning keeps day keyframes', async () => {
+test('retention: the newest complete days only; sets of older days keep their last keyframe; keyframes of other engine versions go; budget thinning keeps day keyframes', async () => {
   const runtime = await temp(), store = storeOf(runtime);
   try {
     const days = [0, 1, 2, 3].map(n => H13 + n * 86400e6);
@@ -213,13 +213,19 @@ test('retention: the newest complete days only; sets of older days and keyframes
     const stale = { ...old, engine: REPLAY_ENGINE_VERSION - 1 };
     await writeKeyframe(store, stale, { atUs: H13 + 15 * MIN, firstUs: H13, consumed: 1, lastUs: H13, nextGridUs: H13 + 15 * MIN + 250e3, identity: { version: 1, listings: [], segments: [] }, raw: Buffer.from([1, 2, 3]) });
     await d.dayKeyframes.idle();
-    const built = async day => { const r = dayRange(day); return Boolean(await readDayManifest(store, dayContext({ source: 'sim', key: A, ...r, settings: d.settings, signals: d.replaySignalOptions() }))); };
+    const ctxOf = day => { const r = dayRange(day); return dayContext({ source: 'sim', key: A, ...r, settings: d.settings, signals: d.replaySignalOptions() }); };
+    const built = async day => Boolean((await readDayManifest(store, ctxOf(day)))?.complete);
     assert.deepEqual(await Promise.all(names.map(built)), [true, true, true, false]);
     assert.deepEqual(await readdir(keyframeDir(store, stale)).catch(() => 'gone'), 'gone', 'another engine version\'s keyframes removed');
-    // The 9th completes: it is built and the 6th leaves the window (its day sets removed).
+    // The 9th completes: it is built and the 6th leaves the window — its sets keep only their last keyframe (the book warm-up
+    // chain of the next day may carry its books over from it: fix/book-warmup-chain).
+    const full6 = await readDayManifest(store, ctxOf(names[0]));
     d.dayKeyframes.now = () => Date.parse(names[3] + 'T23:00:00Z') + 2 * 3600e3;
     await d.dayKeyframes.idle();
     assert.deepEqual(await Promise.all(names.map(built)), [false, true, true, true]);
+    const trimmed = await readDayManifest(store, ctxOf(names[0]));
+    assert.equal(trimmed.trimmed, true); assert.deepEqual(trimmed.times, [full6.times.at(-1)]);
+    assert.deepEqual((await readdir(keyframeDir(store, ctxOf(names[0])))).filter(n => /\.kfh?$/.test(n)).sort(), [full6.times.at(-1) + '.kf', full6.times.at(-1) + '.kfh']);
     // Over the derived budget on one day: other keyframes are thinned first, day keyframes stay; then the day goes whole.
     const one = await temp();
     try {

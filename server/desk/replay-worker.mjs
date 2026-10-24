@@ -16,7 +16,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { availableParallelism } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Market, cacheHeatChunks } from './market.mjs';
-import { readRangeBatches, ReadTrace } from './recorder.mjs';
+import { readRangeBatches, ReadTrace, verifyReadIdentity } from './recorder.mjs';
 import { decodeState } from './checkpoint.mjs';
 import { applyReplayLine } from './replay-apply.mjs';
 import { writeKeyframe, readKeyframe } from './keyframes.mjs';
@@ -40,7 +40,7 @@ const noop = () => {};
  *     options: { includeConditionTrades, heatHalfWindow, signals }, correctionSupport,
  *     start: { kind: 'fresh', nextGridUs } | { kind: 'state', raw, consumed, lastUs, nextGridUs, identity }
  *          | { kind: 'keyframe', store, ctx, atUs },
- *     keyframes: { store, ctx, everyUs, existing: number[] } | null }
+ *     keyframes: { store, ctx, everyUs, existing: number[] } | null, chain: { verified? } | null (book warm-up chain, book-warmup.mjs) }
  * Returns { key, raw, consumed, lastUs, nextGridUs, identity, applied, keyframes: { written, bytes }, warmup, ms }: the market's
  * encoded state with every line at or before the target and every grid time up to it applied; `consumed` lines of the
  * range applied in all; `lastUs` its last applied receive time (or the start's); `identity` what its state was built from;
@@ -64,7 +64,10 @@ export async function replayInstrument(job, { cancelled = () => false } = {}) {
   market.useReplayTime();
   const trace = new ReadTrace(inherited), progress = { skipped: 0 };
   // A market starting at the range start warms its books up from the latest images before it (book-warmup.mjs), as DeskService.buildReplay does.
-  const warmup = start.kind === 'fresh' ? await warmUpBooks(market, { root, source, key, fromUs, trace, check: cancelled }) : null;
+  // job.chain ({ verified: the desk's verified-read cache entries, or none }): a book without an image may be carried over from a day keyframe (the chain).
+  const chain = job.chain ? { settings: { includeConditionTrades: job.options.includeConditionTrades, heatHalfWindow: job.options.heatHalfWindow }, signals: job.options.signals,
+    verify: (cache => id => verifyReadIdentity(root, source, id, cache))(new Map(job.chain.verified || [])) } : null;
+  const warmup = start.kind === 'fresh' ? await warmUpBooks(market, { root, source, key, fromUs, trace, check: cancelled, chain }) : null;
   const kfo = job.keyframes, existing = new Set(kfo?.existing || []);
   let written = 0, bytes = 0, pending = null;
   const keyframe = async g => { // the state at grid time g, written while the replay goes on (one write at a time)

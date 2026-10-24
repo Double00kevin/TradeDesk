@@ -547,8 +547,20 @@ async function* rangeBatches(root, source, key, fromUs, toUs, batch, skip, progr
  * checkpoint was written blessed state built from earlier bytes).
  */
 export class ReadTrace {
-  constructor(inherited = null) { this.inherited = inherited; this.listings = []; this.reads = []; }
+  constructor(inherited = null) { this.inherited = inherited; this.listings = []; this.reads = []; this.derived = []; }
   listing(key, hourUs, names) { this.listings.push({ key, hourUs, names: [...names] }); }
+  /**
+   * The state also depends on what `identity` says was read (a day keyframe a book warm-up carried its books over from:
+   * book-warmup.mjs): its listings and segments join this trace's (its derived entries do not — the warm-up notes its own).
+   */
+  inherit(identity) {
+    const i = this.inherited || { version: 1, listings: [], segments: [], derived: [] };
+    this.inherited = { version: 1, listings: [...i.listings, ...identity.listings], segments: [...i.segments, ...identity.segments], derived: [...(i.derived || [])] };
+  }
+  /** A derived entry (a book warm-up's outcome, book-warmup.mjs): kept with the identity, checked by verifyWarmups. */
+  note(entry) { this.derived.push(entry); }
+  /** The derived entries (inherited and own), without a snapshot's copies of the reads. */
+  notes() { return [...(this.inherited?.derived || []), ...this.derived]; }
   segment(key, hourUs, name, part) {
     const e = { key, hourUs, name, part, bytes: 0, hash: createHash('sha256'), complete: false }; this.reads.push(e);
     return { data: c => { e.hash.update(c); e.bytes += c.length; }, end: () => { e.complete = true; } };
@@ -560,11 +572,13 @@ export class ReadTrace {
     for (const l of [...(this.inherited?.listings || []), ...this.listings]) add(listings, { key: l.key, hourUs: l.hourUs, names: [...l.names] }, 'L' + JSON.stringify([l.key, l.hourUs, l.names]));
     const reads = [...(this.inherited?.segments || []), ...this.reads.map(e => ({ key: e.key, hourUs: e.hourUs, name: e.name, part: e.part, bytes: e.bytes, sha256: e.hash.copy().digest('hex'), complete: e.complete }))];
     for (const x of reads) add(segments, { ...x }, 'S' + JSON.stringify([x.key, x.hourUs, x.name, x.bytes, x.sha256, x.complete]));
+    const derived = [];
+    for (const d of this.notes()) add(derived, d, 'D' + JSON.stringify(d));
     // A fixed order (instrument, hour, part; a stable sort keeps what one segment's entries were in): readers that open
     // together (ReplaySession.openReaders) record in no particular order.
     const order = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.hourUs - b.hourUs || (a.part ?? 0) - (b.part ?? 0));
-    listings.sort(order); segments.sort(order);
-    return { version: 1, listings, segments };
+    listings.sort(order); segments.sort(order); derived.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : (a.fromUs ?? 0) - (b.fromUs ?? 0)));
+    return { version: 1, listings, segments, ...(derived.length ? { derived } : {}) };
   }
 }
 /** SHA-256 of the first `size` bytes of a file, or null when the file is shorter or cannot be read. */
