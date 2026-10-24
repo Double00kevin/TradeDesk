@@ -1,24 +1,24 @@
 <a id="oct10-resume"></a>
 ## Current status — October 24, 2026
 
-**Goal:** the PROJECT.md Complete scope, i.e. all 220 rows of [ACCEPTANCE](docs/ACCEPTANCE.md) accepted on the desk. Analysis only, any instrument, on live Rithmic (R|Trader Pro, Allow Plug-ins) plus Schwab. Main is **b686d8a** (PR #73), installed on the desk; replay engine v18.
+**Goal:** the PROJECT.md Complete scope, i.e. all 220 rows of [ACCEPTANCE](docs/ACCEPTANCE.md) accepted on the desk. Analysis only, any instrument, on live Rithmic (R|Trader Pro, Allow Plug-ins) plus Schwab. Main code is **a02de0e** (PR #75), installed on the desk; replay engine v18.
 
-**Accepted on the desk: 153 of 220.** Features 49/88, E records 16/28, additional capabilities 5/16, study inventory 83/88. Per-row evidence is in the [PROJECT](PROJECT.md) notes ("Accepted on the desk October …"); the list and its sources are in the [acceptance status](docs/handoff/2026-10-24-acceptance-status.md).
+**Accepted on the desk: 154 of 220.** Features 49/88, E records 17/28, additional capabilities 5/16, study inventory 83/88. Per-row evidence is in the [PROJECT](PROJECT.md) notes ("Accepted on the desk October …"); the list and its sources are in the [acceptance status](docs/handoff/2026-10-24-acceptance-status.md).
 
-**Implemented but not yet accepted: 67 rows.** 57 BUILT, 9 PARTIAL, 1 UNRESOLVED (F03). Every row is built in code; what each one still needs:
+**Implemented but not yet accepted: 66 rows.** 56 BUILT, 9 PARTIAL, 1 UNRESOLVED (F03). Every row is built in code; what each one still needs:
 
 | Needs | Rows | What |
 |---|---|---|
 | Live Rithmic (Globex from Sunday 17:00 CT; RTH Monday 08:30–15:00 CT) | 28 | platform-live checks, Rithmic minute / tick history, live DOM / tape, live budgets, 6.5 h endurance |
 | Schwab during market hours | 22 | gamma / chain rows; F14.05 / E26 also need about 4 weeks of the desk's own chain captures |
 | Kevin | 12 | see "Needs Kevin" below |
-| Other | 13 | looks still failing, recordings the desk doesn't have (ESH7, a foreign-currency market), umbrella rows, PARTIAL reasons |
+| Other | 11 | recordings the desk doesn't have (ESH7, a foreign-currency market), umbrella rows, PARTIAL reasons |
 
 A row can appear in more than one group.
 
 **In progress (Claude):**
-- Looks round 4 on b686d8a, running on the desk since 15:00 CT (2026-10-23, then 2026-10-12), then a fresh independent review. It covers E08 (TD Pace labels), confluence (stale "strongest", fixed by PR #72), E18 (setup in its own link group, PR #73) and the framing fixes.
-- Investigating the F13.05 (accepted) TD Wall ask-threshold readout on 2026-10-12: 595 vs 600.
+- Looks round 4 done (2026-10-23: 18 PASS, 0 FAIL; 2026-10-12: no wrong number except the stale TD Wall threshold, fixed by PR #75 and re-shot: 600). E08 accepted from it.
+- Legibility fixes from the round-4 reviews (squeezed TD Pace pane, glyph contrast, overlapping labels, low-contrast heatmap header), then a confirming looks run.
 
 **Blocked (waiting on the market or on data, not on Kevin):**
 - **Sunday 17:20 CT (scheduled):** platform-live and the live budgets.
@@ -38,6 +38,7 @@ A row can appear in more than one group.
 - The CME options entitlement.
 - F03: lightweight-charts 5.2.1 decision.
 - DeepGamma catalog closeout approval.
+- Definition decision (E20): should a feed gap reset the confirmed regime, or carry it over? The desk carries it; DEFINITIONS only says the medians restart. Default if no answer: carry it.
 - Allow cmegroup.com in the built-in browser, to confirm the 41 CME holiday rows (F18.01).
 
 **Where things are:**
