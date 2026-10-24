@@ -8,19 +8,22 @@
 // with its own expected-side code (lib/*.mjs, checks/studies.mjs; never desk code) so the look is checkable.
 //
 // Every look is reported with status LOOK — never PASS: the PM decides from the screenshot. A look whose view could not be set up
-// is FAIL with the error (no screenshot). Everything opened is closed again (LOOKS-RESTORE); the theme applied for the High
-// Contrast look is this page session only ("Apply"), and run.mjs's restore reloads the page.
+// is FAIL with the error (no screenshot). Everything opened is closed again (LOOKS-RESTORE); the High Contrast look sets the theme
+// as the default (every window, so its pop-out shows it) and puts the user's theme back afterwards (LOOKS-RESTORE compares it).
 //
 //   node scripts/acceptance/run.mjs --suite looks [--looks F07.01,E04,dom-volume,…] (look ids or PROJECT rows) [--day 2026-10-23] [--at "…"] [--channel chrome]
 //        [--looks-scan day|target]  TD Reload / TD Wall views: where the harness finds no band / wall in the page's held heat columns
 //        at the target, it scans the whole recorded day of each instrument (primary first; default `day`) and seeks the replay there
-//        for the screenshot (back to the target afterwards); `target` looks only at the target.
+//        for the screenshot (back to the target afterwards); `target` looks only at the target. Picks prefer a band / wall inside
+//        regular trading hours, then the overnight session (lib/expect tradingPhase); one from outside trading hours (the post-close
+//        maintenance / settlement window, e.g. CME 16:00–17:00 CT) only when no instrument has any inside, stated in looks.md. The
+//        confluence look scans the same way for a time with a band when the primary has none at the target.
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { sleep, waitFor, hook, request } from '../lib/browser.mjs';
 import { ChartUI } from '../lib/chart-ui.mjs';
 import { readRecords, tapeFrom } from '../lib/recording.mjs';
-import { timeBars, sessionStartUs, toTick, zoneParts, valueArea, tpoProfile } from '../lib/expect.mjs';
+import { timeBars, sessionStartUs, toTick, zoneParts, valueArea, tpoProfile, tradingPhase } from '../lib/expect.mjs';
 import { sameDayAt } from '../lib/expect-charts.mjs';
 import { paceEvents } from '../lib/expect-charts2.mjs';
 import { streamRecords, streamWarmup, signalsFrom, Books } from '../lib/flow-expect.mjs';
@@ -239,30 +242,51 @@ export class Looks {
    * Returns { key, clockUs, f (readings at that clock), item (the band / wall framed), how, log }, or { none, log }.
    */
   async findBook(kind) {
-    const log = [], keys = [this.primary, ...this.keys.filter(k => k !== this.primary)];
+    const log = [], keys = [this.primary, ...this.keys.filter(k => k !== this.primary)], what = kind === 'reload' ? 'band' : 'wall';
     const at = await this.bookAt(this.primary, this.atUs);
     log.push(at.ok ? this.primary + ' at the target (page columns ' + ct(at.from * 1000, true) + ' – ' + ct(at.to * 1000, true) + ' CT, ' + at.samples + ' samples, ' + at.restarts + ' restarts): ' + featureCount(at) : this.primary + ': ' + at.why);
-    if (at.ok) { const item = pickNow(kind, at); if (item) return { key: this.primary, clockUs: this.atUs, f: at, item, how: 'the primary at the target', log }; }
+    if (at.ok) {
+      const now = pickNow(kind, at, this.primary);
+      if (now && now.phase !== 'closed') return { key: this.primary, clockUs: this.atUs, f: at, item: now.item, phase: now.phase, how: 'the primary at the target (' + PHASE_TEXT[now.phase] + ')', log };
+      if (now) log.push(this.primary + ' at the target: only ' + what + 's outside trading hours (' + PHASE_TEXT.closed + ') — not framed; day scan');
+    }
     if (String(this.a.looksScan || 'day') === 'target') { log.push('--looks-scan target: no day scan.'); return { none: true, log, f: at.ok ? at : null }; }
+    // Each instrument's day, primary first: the newest band / wall inside RTH, else inside the overnight session; one from outside
+    // trading hours (the post-close maintenance / settlement window, a break, the weekend: book changes after the close) only
+    // when no instrument has any inside trading hours — stated.
+    const outside = [];
     for (const key of keys) {
       const sc = await this.dayScan(key); if (!sc) { log.push(key + ': no tick size'); continue; }
-      log.push(key + ' whole day ' + this.day + ' (synthetic 250 ms sampling, ' + sc.samples + ' samples, ' + sc.restarts + ' restarts): ' + featureCount(sc) + (sc.samples ? '' : ' — no market depth recorded'));
-      const x = pickScan(kind, sc); if (!x) continue;
-      const held = await this.holdKey(key); // its store follows the replay from here (the look draws on this chart: sel.panel)
-      // The band / wall inside the page's held columns at the target: no seek.
-      const times = key === this.primary ? null : (await hook(this.page, 'heatTimes', [this.idOf[key], 'fine'])) || [];
-      const firstCol = key === this.primary ? at.from : times[0];
-      if (kind !== 'wallActive' && firstCol != null && (x.from ?? x.conf) >= firstCol + 60e3 && (x.endAt ?? Infinity) < this.atUs / 1000) {
-        const f = await this.bookAt(key, this.atUs), item = f.ok ? pickNow(kind, f) : null;
-        if (item) return { key, panel: held, clockUs: this.atUs, f, item, how: key === this.primary ? 'the primary at the target' : key + ' at the target (no band / wall on ' + this.primary + ')', log };
-      }
-      await this.seekTo(Math.min(this.toUs, Math.round(seekClock(kind, x)) * 1000), [...new Set([this.primary, key])]);
-      const C = this.clockUs;
-      const f = await this.bookAt(key, C), item = f.ok ? pickNow(kind, f) : null;
-      log.push('Day scan found ' + describe(this, key, kind === 'reload' ? 'band' : 'wall', x) + ' → replay sought to ' + ct(C, true) + ' CT for the screenshot' + (item ? '' : '; at that clock the page-column reading has none (sampling differs) — the scan\'s one is framed'));
-      return { key, panel: held, clockUs: C, f, item: item || x, how: (key === this.primary ? 'the primary' : key) + ' with the replay at ' + ct(C, true) + ' CT (day scan; back to the target afterwards)', log };
+      const x = pickScan(kind, sc, key);
+      log.push(key + ' whole day ' + this.day + ' (synthetic 250 ms sampling, ' + sc.samples + ' samples, ' + sc.restarts + ' restarts): ' + featureCount(sc) + (sc.samples ? '' : ' — no market depth recorded') +
+        (x ? '; newest by session preference: ' + PHASE_TEXT[x.phase] : ''));
+      if (!x) continue;
+      if (x.phase === 'closed') { outside.push([key, x]); log.push(key + ': no ' + what + ' inside trading hours (only ' + describe(this, key, what, x.item) + ') — next instrument'); continue; }
+      return this.useScan(kind, key, x, at, log, null);
+    }
+    if (outside.length) {
+      const [key, x] = outside[0];
+      return this.useScan(kind, key, x, at, log, 'FALLBACK: no ' + what + ' inside trading hours on any instrument on ' + this.day + ' — this one is outside trading hours (' + PHASE_TEXT.closed + '), from book changes after the close');
     }
     return { none: true, log, f: at.ok ? at : null };
+  }
+  /** The look's view of a day-scan pick x ({ item, phase }) of `key`: at the target when it lies in the page's held columns, else the replay sought there. */
+  async useScan(kind, key, x, at, log, fallback) {
+    const held = await this.holdKey(key), it = x.item, what = kind === 'reload' ? 'band' : 'wall'; // its store follows the replay from here (the look draws on this chart: sel.panel)
+    const tag = fallback ? '; ' + fallback : ' (' + PHASE_TEXT[x.phase] + ')';
+    if (fallback) log.push(fallback);
+    // The band / wall inside the page's held columns at the target: no seek.
+    const times = key === this.primary ? null : (await hook(this.page, 'heatTimes', [this.idOf[key], 'fine'])) || [];
+    const firstCol = key === this.primary ? at.from : times[0];
+    if (kind !== 'wallActive' && firstCol != null && (it.from ?? it.conf) >= firstCol + 60e3 && (it.endAt ?? Infinity) < this.atUs / 1000) {
+      const f = await this.bookAt(key, this.atUs), item = f.ok ? sameItem(kind, f, it) : null;
+      if (item) return { key, panel: held, clockUs: this.atUs, f, item, phase: x.phase, fallback, how: (key === this.primary ? 'the primary at the target' : key + ' at the target (no band / wall on ' + this.primary + ')') + tag, log };
+    }
+    await this.seekTo(Math.min(this.toUs, Math.round(seekClock(kind, it)) * 1000), [...new Set([this.primary, key])]);
+    const C = this.clockUs;
+    const f = await this.bookAt(key, C), item = f.ok ? sameItem(kind, f, it) : null;
+    log.push('Day scan found ' + describe(this, key, what, it) + ' → replay sought to ' + ct(C, true) + ' CT for the screenshot' + (item ? '' : '; at that clock the page-column reading does not have it (sampling differs) — the scan\'s one is framed'));
+    return { key, panel: held, clockUs: C, f, item: item || it, phase: x.phase, fallback, how: (key === this.primary ? 'the primary' : key) + ' with the replay at ' + ct(C, true) + ' CT (day scan; back to the target afterwards)' + tag, log };
   }
   /** Show the framed band / wall: its last bar 15 bars from the right edge (its label fits), its price ± 10 ticks in view. */
   async frame(id, sel) {
@@ -297,19 +321,48 @@ function scanLevels(books, mbo) {
 /** Counts of a reading: reload bands and confirmed walls (and walls active at its clock). */
 function featureCount(f) { const c = f.wall.walls.filter(w => w.state === 'confirmed'); return f.reload.bands.length + ' reload band(s), ' + c.length + ' confirmed wall(s) (' + c.filter(w => w.end == null).length + ' active at the end)'; }
 const ENDED = ['held', 'broken', 'pulled'];
-/** The band / wall to frame from readings at a clock (newest). */
-function pickNow(kind, f) {
-  if (kind === 'reload') return f.reload.bands.at(-1) ?? null;
-  const c = f.wall.walls.filter(w => w.state === 'confirmed');
-  if (kind === 'wallActive') return c.filter(w => w.end == null).at(-1) ?? null;
-  return c.filter(w => ENDED.includes(w.end)).at(-1) ?? c.at(-1) ?? null;
+const PHASE_RANK = { rth: 0, overnight: 1, closed: 2 };
+const PHASE_TEXT = { rth: 'inside regular trading hours', overnight: 'inside the overnight session — none inside regular hours', closed: 'outside trading hours: the post-close maintenance / settlement window, a break or the weekend' };
+/** Start (ms) of a band (confirmation) / wall (confirmation; a candidate: first seen). */
+const startOf = (kind, x) => kind === 'reload' ? x.from : x.conf ?? x.first;
+/**
+ * The times (ms) of a band / wall that must lie inside the instrument's trading hours: its start, its end and — for a day-scan
+ * pick — the replay clock the look would seek to (seekClock).
+ */
+export function bookTimes(kind, x, { seek = false } = {}) { return [startOf(kind, x), x.endAt, seek ? seekClock(kind, x) : null].filter(t => t != null); }
+/** The worst trading phase (lib/expect tradingPhase: rth < overnight < closed) of ms times on instrument `key`. */
+export function phaseOfTimes(key, times) { let w = 'rth'; for (const t of times) { const p = tradingPhase(key, t * 1000); if (PHASE_RANK[p] > PHASE_RANK[w]) w = p; } return w; }
+/**
+ * Session preference over candidates (oldest first): the newest whose times all lie in regular trading hours, else the newest
+ * inside the session (overnight), else the newest outside trading hours (the caller states that fallback). { item, phase } | null.
+ */
+export function sessionPick(list, key, timesOf) {
+  let best = null;
+  for (const x of list) { const phase = phaseOfTimes(key, timesOf(x)); if (!best || PHASE_RANK[phase] <= PHASE_RANK[best.phase]) best = { item: x, phase }; }
+  return best;
 }
-/** The band / wall to seek to from a day scan: the newest; for 'wallActive' one confirmed for ≥ 4 s. */
-function pickScan(kind, sc) {
-  if (kind === 'reload') return sc.reload.bands.at(-1) ?? null;
+/** The better of two picks (a preferred subset's first unless the whole list has one in a better phase). */
+const better = (a, b) => a && (!b || PHASE_RANK[a.phase] <= PHASE_RANK[b.phase]) ? a : b;
+/** The band / wall to frame from readings at a clock (newest, session preference). { item, phase } | null. */
+export function pickNow(kind, f, key) {
+  const t = x => bookTimes(kind, x);
+  if (kind === 'reload') return sessionPick(f.reload.bands, key, t);
+  const c = f.wall.walls.filter(w => w.state === 'confirmed');
+  if (kind === 'wallActive') return sessionPick(c.filter(w => w.end == null), key, t);
+  return better(sessionPick(c.filter(w => ENDED.includes(w.end)), key, t), sessionPick(c, key, t));
+}
+/** The band / wall to seek to from a day scan (session preference; times include the seek clock); for 'wallActive' one confirmed for ≥ 4 s. */
+export function pickScan(kind, sc, key) {
+  const t = x => bookTimes(kind, x, { seek: true });
+  if (kind === 'reload') return sessionPick(sc.reload.bands, key, t);
   const c = sc.wall.walls.filter(w => w.state === 'confirmed');
-  if (kind === 'wallActive') return c.filter(w => w.endAt == null || w.endAt - w.conf >= 4000).at(-1) ?? null;
-  return c.filter(w => ENDED.includes(w.end)).at(-1) ?? c.at(-1) ?? null;
+  if (kind === 'wallActive') return sessionPick(c.filter(w => w.endAt == null || w.endAt - w.conf >= 4000), key, t);
+  return better(sessionPick(c.filter(w => ENDED.includes(w.end)), key, t), sessionPick(c, key, t));
+}
+/** The day scan's band / wall x in readings f (same side and price, start within 5 s; the scan samples differently), or null. */
+export function sameItem(kind, f, x) {
+  const list = kind === 'reload' ? f.reload.bands : f.wall.walls.filter(w => w.state === 'confirmed');
+  return list.filter(y => y.side === x.side && y.tick === x.tick && Math.abs(startOf(kind, y) - startOf(kind, x)) <= 5000).at(-1) ?? null;
 }
 /** The replay clock (ms) for a scanned band / wall: 2 min after a band's end; 1 min after a wall's end; a few seconds into an active wall. */
 function seekClock(kind, x) {
@@ -319,16 +372,20 @@ function seekClock(kind, x) {
 }
 /** One band / wall as text (times CT, prices of instrument key). */
 function describe(L, key, what, x) {
-  const side = x.side ? 'ask' : 'bid', at = ms => ct(ms * 1000, true);
-  if (what === 'band') return key + ' ' + side + ' band ' + L.px(key, x.tick) + ' confirmed ' + at(x.from) + ' · ×' + x.reloads + ' reloads · pulled ' + x.pulled + ' / consumed ' + x.consumed + ' · ' + (x.end ? 'ended ' + x.end + ' at ' + at(x.endAt) : 'active at the clock');
+  const side = x.side ? 'ask' : 'bid', at = ms => ct(ms * 1000, true), ph = ' [' + PHASE_SHORT[phaseOfTimes(key, bookTimes(what === 'band' ? 'reload' : 'wall', x))] + ']';
+  if (what === 'band') return key + ' ' + side + ' band ' + L.px(key, x.tick) + ' confirmed ' + at(x.from) + ' · ×' + x.reloads + ' reloads · pulled ' + x.pulled + ' / consumed ' + x.consumed + ' · ' + (x.end ? 'ended ' + x.end + ' at ' + at(x.endAt) : 'active at the clock') + ph;
   return key + ' ' + side + ' wall ' + L.px(key, x.tick) + ' candidate ' + at(x.first) + (x.conf != null ? ' → confirmed ' + at(x.conf) + ' (threshold ' + x.thr + ')' : ' (provisional: not confirmed yet)') + ' · peak ' + x.peak + ' · traded ' + x.traded + (x.unknown ? ' (+' + x.unknown + ' no side)' : '') +
-    ' · absorbed ' + (x.absorbed == null ? '—' : Math.round(x.absorbed * 100) + ' %') + ' · ' + (x.end ? x.end + (x.end === 'pulled' ? ' (MBP rule)' : '') + ' at ' + at(x.endAt) : x.state === 'confirmed' ? 'active at the clock' : 'candidate at the clock');
+    ' · absorbed ' + (x.absorbed == null ? '—' : Math.round(x.absorbed * 100) + ' %') + ' · ' + (x.end ? x.end + (x.end === 'pulled' ? ' (MBP rule)' : '') + ' at ' + at(x.endAt) : x.state === 'confirmed' ? 'active at the clock' : 'candidate at the clock') + ph;
 }
+const PHASE_SHORT = { rth: 'RTH', overnight: 'overnight session', closed: 'OUTSIDE trading hours' };
 /** looks.md lines of a book view: where, why, the readings' bands / walls (newest 12) and the scan log. */
 function bookLines(L, sel, what) {
   const f = sel.f, out = [];
   if (sel.none) out.push('**No ' + (what === 'band' ? 'TD Reload band' : 'confirmed TD Wall') + ' found** by the harness on ' + L.day + ' for any of the replay\'s ' + L.keys.length + ' instruments' + (String(L.a.looksScan || 'day') === 'target' ? ' in the page\'s held columns at the target (day scan off)' : ' (whole-day scans)') + ': the screenshot shows the primary at the target, where nothing is expected.');
-  else out.push('View: ' + sel.how + '; framed: ' + describe(L, sel.key, what, sel.item) + '.');
+  else {
+    out.push('View: ' + sel.how + '; framed: ' + describe(L, sel.key, what, sel.item) + '.');
+    out.push('Session preference (lib/expect tradingPhase, docs/SESSIONS.md hours, holidays not modelled; CME: session 17:00 → 16:00 CT, RTH 08:30–15:00 CT, 16:00–17:00 CT maintenance / settlement = closed): a ' + what + ' whose start, end and seek clock lie in RTH first, then in the overnight session; one from outside trading hours only when no instrument has any — ' + (sel.fallback ? '**' + sel.fallback + '**' : 'the framed one is ' + PHASE_TEXT[sel.phase ?? 'rth']) + '.');
+  }
   if (f?.ok) {
     const list = what === 'band' ? f.reload.bands : f.wall.walls.filter(w => w.state === 'confirmed' || w.end == null);
     out.push('Harness reading (' + (what === 'band' ? 'DEFINITIONS#td-reload' : 'DEFINITIONS#td-wall') + ', defaults) of ' + f.key + ' on the page\'s heat columns ' + ct(f.from * 1000, true) + ' – ' + ct(f.to * 1000, true) + ' CT (' + f.samples + ' samples, ' + f.restarts + ' restarts) with the replay at ' + ct(f.clockUs, true) + ' CT — ' + list.length + ' ' + (what === 'band' ? 'band(s)' : 'wall(s) incl. live candidates') + (list.length > 12 ? ', newest 12' : '') + ':');
@@ -376,11 +433,11 @@ export const LOOKS = [
     lookFor: ['ACCEPTANCE DOM: Volume: "look at the column per setting." Pass: "Equals traded volume per price."', 'DOM catalog: "VP column: colour" plain / split sell / buy / no side; "VP column: no-side volume" include / leave out (sell + buy); "VP column: units" contracts / % of the session'], fn: domVolumeLook },
   { id: 'ua-tracker', rows: ['Named: Unfinished Auction Tracker'], file: 'looks-ua-tracker.png', what: 'the built-in Unfinished auction tracker (UA-T) with repaired levels shown ("Only levels not yet revisited" off), 1-minute chart, ≥ 14 px per bar',
     lookFor: ['ACCEPTANCE: "Look: the built-in tracker\'s lines end where ST-UNFINISHED repairs them."', 'DEFINITIONS unfinished-auction: "unfinished when bid and ask both traded at it … stays open until a later bar trades beyond it (above a high, below a low)"'], fn: uaTrackerLook },
-  { id: 'confluence', rows: ['Watchlist and confluence', 'Context: Confluence Identifier'], file: 'looks-confluence.png', what: 'Confluence Identifier (lib:tdconfluence, defaults) on a 1-minute chart twice: on the price chart (bands labelled with their members) and in a lower pane (status line: price / score / count / confirmed); with no band at the defaults also a second chart at tolerance 12 / 2 types',
+  { id: 'confluence', rows: ['Watchlist and confluence', 'Context: Confluence Identifier'], file: 'looks-confluence.png', what: 'Confluence Identifier (lib:tdconfluence, defaults) on a 1-minute chart twice: on the price chart (bands labelled with their members) and in a lower pane (status line: price / score / count / confirmed); with no band at the defaults also a second chart at tolerance 12 / 2 types (looks-confluence-2-tol12-min2.png), and with none there either a third at an instrument / time of the recorded day that has one (looks-confluence-3-scan.png)',
     lookFor: ['ACCEPTANCE Watchlist and confluence: "Confluence Identifier on an ESZ6 chart: its levels are the inputs it names (visual)."', 'DEFINITIONS confluence-identifier: "Price-pane band at the cluster price, thickness by score, hover lists members." Context: Confluence Identifier needs Schwab gamma levels among the members (group 2): not on a replay'], fn: confluenceLook },
   { id: 'dom-important', rows: ['DOM: Important Levels'], file: 'looks-dom-important.png', what: 'Important Levels (lib:tdimportant, session H / L and overnight H / L on) on a 1-minute chart beside a DOM whose Important Levels column has the same set (catalog: H / L, ONH / ONL on), on a replay holding the previous session; both centred on the level nearest the last price',
     lookFor: ['Group 5: "DOM Important Levels rows = the chart study (no automated DOM comparison)."', 'DEFINITIONS dom-important-levels: "computed by the same function … on the DOM\'s own one-minute bars"; current and overnight levels are off by default (settable in the DOM\'s catalog)'], fn: domImportantLook },
-  { id: 'F19.05', rows: ['F19.05'], file: 'looks-F19.05-high-contrast.png', what: 'High Contrast theme (Options → Skin / theme settings → Apply: this page only) on a 5-minute chart beside a DOM, then that chart popped out into its own window',
+  { id: 'F19.05', rows: ['F19.05'], file: 'looks-F19.05-high-contrast.png', what: 'High Contrast theme (Options → Skin / theme settings → Set as default: every window, pop-outs included) on a 5-minute chart beside a DOM, then that chart popped out into its own window; the user\'s theme restored afterwards',
     lookFor: ['ACCEPTANCE F19.05: "Look at High Contrast on Kevin\'s monitors: chart, DOM and a pop-out legible." (Kevin\'s monitors stay his; these screenshots — main window and a pop-out — are a first look)', 'docs/CHART.md / theme table: High Contrast = black canvas and panels, white text'], fn: highContrastLook },
 ];
 
@@ -549,13 +606,23 @@ async function paceLook(L) {
   // Restart (C7), as ST-E08 / STUDY-PACE-EVENTS: the newest heat-column gap / book image / stale book / session start before the
   // target, else the tape's first print (studies.mjs paceRestartAt) — not the harness's own look-back start.
   const { restart, why: restartWhy } = await paceRestartAt(L);
-  const rows = L.rows.filter(r => r.t > restart), want = paceEvents(rows, L.tick, restart), bars = L.bars5(), barOf = t => bars.findLastIndex(b => b.start <= t), vis = await L.visible(id);
+  const rows = L.rows.filter(r => r.t > restart), want = paceEvents(rows, L.tick, restart), bars = L.bars5(), vis = await L.visible(id);
   const sym = e => e.kind === 'accel' ? (e.d > 0 ? '▲' : '▼') : e.kind === 'slowdown' ? '◇' : '✕';
-  const shown = want.events.filter(e => vis.includes(barOf(e.t))), full = restart + 30 * 60e6 + 10e6;
+  const full = restart + 30 * 60e6 + 10e6;
   return { shot, numbers: [
     'Baseline restart ' + ct(restart, true) + ' CT (' + restartWhy + '; C7 restarts from the page\'s 2 s heat columns over the whole replay, as ST-E08) — the expected events and I values below use the full baseline since then; the 30-min baseline is full from ' + ct(full, true) + (full > L.rows.at(-1).t ? ' — after the target: no events can be judged on this replay (STUDY-PACE-EVENTS SKIP); run with --day 2026-10-23' : '') + '.',
-    'Expected marks on the bars in view (' + shown.length + '; DEFINITIONS td-pace steps 4–6): ' + (shown.length ? shown.slice(-14).map(e => sym(e) + ' ' + ct(bars[barOf(e.t)]?.start) + ' bar (event ' + ct(e.t, true) + (e.I != null ? ', I ' + e.I.toFixed(2) : '') + ')').join('; ') : 'none'),
+    ...paceViewLines(want.events, bars, vis, sym),
     'All expected events since the restart: ' + want.events.length + '.'] };
+}
+/**
+ * looks.md lines for E08: the bars in view (first – last), then EVERY expected event whose bar is in view, oldest first, one line
+ * each (bar, glyph, event time, I) — the reviewer checks each glyph on the picture.
+ */
+export function paceViewLines(events, bars, vis, sym) {
+  const barOf = t => bars.findLastIndex(b => b.start <= t), inView = new Set(vis), shown = events.filter(e => inView.has(barOf(e.t)));
+  const out = ['Bars in view: ' + (vis.length ? ct(bars[vis[0]]?.start) + ' – ' + ct(bars[vis.at(-1)]?.start) + ' CT (' + vis.length + ' bars)' : 'none') + '. Expected marks on them (DEFINITIONS td-pace steps 4–6), every one, oldest first: ' + (shown.length ? shown.length + ':' : 'none.')];
+  for (const e of shown) out.push('· ' + sym(e) + ' on the ' + ct(bars[barOf(e.t)]?.start) + ' bar — ' + e.kind + (e.kind === 'accel' ? (e.d > 0 ? ' up' : ' down') : '') + ' event ' + ct(e.t, true) + (e.I != null ? ', I ' + e.I.toFixed(2) : ''));
+  return out;
 }
 
 // ---- E18 / Flow: Stop Spotter --------------------------------------------------------------------------------------------------------
@@ -653,31 +720,80 @@ async function uaTrackerLook(L) {
 }
 const SHOW_IN_PANE = ['Show (a study of volume, counts or other non-price input is always in a lower pane)', 'pane'];
 const CONFLUENCE_NAMES = { vwap: 'VWAP', dpoc: 'dev POC', ibHigh: 'IB H', ibLow: 'IB L' };
-/** Every cluster of a confluenceTd result at the newest bar, as text (members with their exact prices). */
-function clusterText(L, c) { return c._clusters.length ? c._clusters.map(x => L.price(x.price) + ' ×' + x.score + (x.confirmed ? ' confirmed' : ' provisional') + ' [' + x.members.map(m => CONFLUENCE_NAMES[m.type] + ' ' + (m.price * L.tick).toFixed(L.dec + 2)).join(', ') + ']').join('; ') : 'none'; }
+const LOOSE = { tolerance: 12, minTypes: 2 }, LOOSE_FIELDS = [['tolerance', 12], ['minTypes', 2]];
+/** Every cluster of a confluenceTd result at the newest bar, as text (members with their exact prices; prices of instrument `key`). */
+function clusterText(L, c, key = L.primary) {
+  const tick = L.exp[key]?.tickSize ?? L.tick, dec = Math.max(0, (String(tick).split('.')[1] || '').length);
+  return c._clusters.length ? c._clusters.map(x => L.px(key, x.price) + ' ×' + x.score + (x.confirmed ? ' confirmed' : ' provisional') + ' [' + x.members.map(m => CONFLUENCE_NAMES[m.type] + ' ' + (m.price * tick).toFixed(dec + 2)).join(', ') + ']').join('; ') : 'none';
+}
+/**
+ * Where a confluence band exists when the primary has none at the target (defaults, nor tolerance 12 / 2 types): each instrument's
+ * recorded day (primary first) through ST-CONFLUENCE's rule on its 1-minute bars (confluenceTd is causal: bar i's clusters are the
+ * newest bar's with the replay at the end of bar i) — defaults first, then tolerance 12 / 2 types; the newest bar with a band,
+ * inside RTH preferred, then the overnight session; one outside trading hours only when none is inside (stated).
+ * Returns { key, i, bars, settings, opts, phase, fallback, log } or { none, log }.
+ */
+export function confluencePick(perKey, keyOf) {
+  const log = [], outside = [];
+  for (const { key, bars } of perKey) {
+    if (!bars?.length) { log.push(key + ': no prints recorded'); continue; }
+    for (const [settings, opts] of [['defaults (tolerance 4, 3 types)', {}], ['tolerance 12, 2 types', LOOSE]]) {
+      const c = confluenceTd(bars, keyOf, opts), idx = []; for (let i = 0; i < bars.length; i++) if (c.count[i] > 0) idx.push(i);
+      const pick = sessionPick(idx, key, i => [bars[i].start / 1000]);
+      log.push(key + ' whole day, ' + settings + ': ' + idx.length + ' of ' + bars.length + ' one-minute bars with a band' + (pick ? '; newest by session preference ' + ct(bars[pick.item].start) + ' CT (' + PHASE_SHORT[pick.phase] + ')' : ''));
+      if (!pick) continue;
+      const out = { key, i: pick.item, bars, settings, opts, phase: pick.phase, c };
+      if (pick.phase !== 'closed') return { ...out, log };
+      outside.push(out); break;
+    }
+  }
+  if (outside.length) { const o = outside[0], fallback = 'FALLBACK: no confluence band inside trading hours on any instrument — ' + o.key + ' ' + ct(o.bars[o.i].start) + ' CT is outside trading hours'; log.push(fallback); return { ...o, fallback, log }; }
+  return { none: true, log };
+}
 /**
  * Confluence Identifier twice with the same settings: on the price chart (its bands, labelled "×score members") and in a lower
- * pane (its status line: price / score / count / confirmed at the newest bar), the bands' price range in view. When the defaults give no
- * confluence at the newest bar (the replay's tape-only sources rarely meet 3 types within 4 ticks), a second chart with
- * ST-CONFLUENCE's other setting (tolerance 12, 2 types) shows a band and its member label.
+ * pane (its status line: price / score / count / confirmed at the newest bar), the bands' price range in view. When the defaults
+ * give no confluence at the newest bar (the replay's tape-only sources rarely meet 3 types within 4 ticks), always a second chart
+ * with ST-CONFLUENCE's other setting (tolerance 12, 2 types: looks-confluence-2-tol12-min2.png); when that has none either, a third
+ * at an instrument / time of the recorded day where one exists (confluencePick; the replay sought there and back afterwards:
+ * looks-confluence-3-scan.png).
  */
 async function confluenceLook(L) {
-  const bars = L.bars1(), j = bars.length - 1, keyOf = t => sessionStartUs(t), base = confluenceTd(bars, keyOf, {}), loose = confluenceTd(bars, keyOf, { tolerance: 12, minTypes: 2 }), shots = [];
-  const show = async (c, fields, file) => {
-    const id = await L.chart(); await L.studies(id, [['lib:tdconfluence', fields], ['lib:tdconfluence', [...fields, SHOW_IN_PANE]]]); await L.zoomBars(id, 14); // on the price chart (bands) and the same in a lower pane (its status line)
-    if (c._clusters.length) { let lo = Infinity, hi = -Infinity; for (const x of c._clusters) for (const m of x.members) { lo = Math.min(lo, Math.floor(m.price)); hi = Math.max(hi, Math.ceil(m.price)); } lo = Math.min(lo, bars[j].close); hi = Math.max(hi, bars[j].close); await L.fitPrice(id, lo - 4, hi + 4); }
-    const g = await L.ui.geom(id); await L.page.mouse.move(g.x(j - 2), g.y(c.price[j] ?? bars[j].close), { steps: 2 }); await sleep(600);
+  const keyOf = t => sessionStartUs(t), bars = L.bars1(), base = confluenceTd(bars, keyOf, {}), loose = confluenceTd(bars, keyOf, LOOSE), shots = [];
+  const show = async (c, fields, file, { key = L.primary, b = bars, panel = null } = {}) => {
+    const j = b.length - 1, id = panel ?? await L.chart({}, { marketId: L.idOf[key] });
+    await L.studies(id, [['lib:tdconfluence', fields], ['lib:tdconfluence', [...fields, SHOW_IN_PANE]]]); await L.zoomBars(id, 14); // on the price chart (bands) and the same in a lower pane (its status line)
+    if (c._clusters.length) { let lo = Infinity, hi = -Infinity; for (const x of c._clusters) for (const m of x.members) { lo = Math.min(lo, Math.floor(m.price)); hi = Math.max(hi, Math.ceil(m.price)); } lo = Math.min(lo, b[j].close); hi = Math.max(hi, b[j].close); await L.fitPrice(id, lo - 4, hi + 4); }
+    const g = await L.ui.geom(id); await L.page.mouse.move(g.x(j - 2), g.y(c.price[j] ?? b[j].close), { steps: 2 }); await sleep(600);
     const tip = await L.ui.panel(id).evaluate(el => { const t = el.querySelector('.chart-tooltip'); return t && t.style.display !== 'none' ? t.textContent : null; }).catch(() => null);
     shots.push(await L.shot(id, file)); await L.page.mouse.move(2, 2); return tip;
   };
-  const tip1 = await show(base, [], 'looks-confluence.png');
-  const second = !base._clusters.length && loose._clusters.length, tip2 = second ? await show(loose, [['tolerance', 12], ['minTypes', 2]], 'looks-confluence-2-tol12-min2.png') : null;
-  const line = (c, what) => what + ' at the newest bar ' + ct(bars[j].start) + ' CT: count ' + (c.count[j] ?? 0) + (c.price[j] != null ? ', strongest ' + L.price(c.price[j]) + ' score ' + c.score[j] + (c.confirmed[j] ? ' confirmed' : ' provisional') : ', no strongest (status line "— / — / 0 / —")') + '; every band (drawn across the session, label "×score members"): ' + clusterText(L, c) + '.';
+  const tips = [await show(base, [], 'looks-confluence.png')];
+  const second = !base._clusters.length; if (second) tips.push(await show(loose, LOOSE_FIELDS, 'looks-confluence-2-tol12-min2.png'));
+  let scan = null, third = null;
+  if (second && !loose._clusters.length) {
+    if (String(L.a.looksScan || 'day') === 'target') scan = { none: true, log: ['--looks-scan target: no day scan.'] };
+    else {
+      const perKey = []; for (const key of [L.primary, ...L.keys.filter(k => k !== L.primary)]) { const tick = L.exp[key]?.tickSize; if (!tick) continue; const rows = await L.rowsOf(key, L.toUs); perKey.push({ key, bars: tickBars(timeBars(rows, 60, { tickSize: tick }), tick, rows) }); }
+      scan = confluencePick(perKey, keyOf);
+    }
+    if (!scan.none) {
+      const { key, i, opts } = scan, tick = L.exp[key].tickSize, held = await L.holdKey(key);
+      await L.seekTo(Math.min(L.toUs, scan.bars[i].start + 59e6), [...new Set([L.primary, key])]); // 1 s before the band bar's end: it is the newest bar
+      const C = L.clockUs, rows = await L.rowsOf(key, C), b = tickBars(timeBars(rows, 60, { tickSize: tick }), tick, rows), c = confluenceTd(b, keyOf, opts);
+      tips.push(await show(c, opts === LOOSE ? LOOSE_FIELDS : [], 'looks-confluence-3-scan.png', { key, b, panel: held }));
+      third = { key, C, b, c };
+    }
+  }
+  const line = (c, what, key = L.primary, b = bars) => { const j = b.length - 1; return what + ' at the newest bar ' + ct(b[j].start) + ' CT: count ' + (c.count[j] ?? 0) + (c.price[j] != null ? ', strongest ' + L.px(key, c.price[j]) + ' score ' + c.score[j] + (c.confirmed[j] ? ' confirmed' : ' provisional') : ', no strongest (status line "— / — / 0 / —")') + '; every band (drawn across the session, label "×score members"): ' + clusterText(L, c, key) + '.'; };
+  const hover = tips.map((t, k) => (k ? 'chart ' + (k + 1) + ': ' : '') + (t ? '"' + t.replace(/\s+/g, ' ').slice(0, 300) + '"' : 'none')).join('; ');
   return { shot: shots, numbers: [
     'Harness rule (ST-CONFLUENCE, DEFINITIONS#confluence-identifier): levels sorted; from the lowest unassigned take every level ≤ start + tolerance; a band when its members are ≥ minTypes distinct source types; price = members\' mean rounded to the tick; provisional while a member develops (VWAP, developing POC, the IB before its end). Sources a replay of one recording day has: session VWAP, developing POC, RTH IB high / low (60 min). Previous-session, naked-POC, ORP (≥ 20 sessions) and gamma (Schwab) sources are not in it, so the desk lists none of them here.',
     line(base, 'Defaults (tolerance 4, 3 types) — looks-confluence.png'),
-    second ? line(loose, 'Tolerance 12, 2 types — looks-confluence-2-tol12-min2.png') : base._clusters.length ? 'The defaults give a band: no second chart.' : 'Tolerance 12 / 2 types gives no band either: ' + clusterText(L, loose) + '.',
-    'The status line under the price plot reads price / score / count / confirmed of the newest (or hovered) bar. Hover text read from the page: ' + (tip1 ? '"' + tip1.replace(/\s+/g, ' ').slice(0, 300) + '"' : 'none') + (second ? '; second chart: ' + (tip2 ? '"' + tip2.replace(/\s+/g, ' ').slice(0, 300) + '"' : 'none') : '') + ' (this build lists the members in the band label; a hover list is DEFINITIONS\' wording).'] };
+    second ? line(loose, 'Tolerance 12, 2 types (no band at the defaults) — looks-confluence-2-tol12-min2.png') : 'The defaults give a band: no second chart.',
+    ...(scan ? ['No band on ' + L.primary + ' at the target with either setting: ' + (scan.none ? '**no confluence band found on any instrument all day** (' + scan.log.join(' · ') + ').' : 'day scan — ' + scan.log.join(' · ') + '.')] : []),
+    ...(third ? [line(third.c, third.key + ' with the replay at ' + ct(third.C, true) + ' CT, ' + scan.settings + (scan.fallback ? ' (' + scan.fallback + ')' : ' (' + PHASE_TEXT[scan.phase] + ')') + ' — looks-confluence-3-scan.png (back to the target afterwards)', third.key, third.b)] : []),
+    'The status line under the price plot reads price / score / count / confirmed of the newest (or hovered) bar. Hover text read from the page: ' + hover + ' (this build lists the members in the band label; a hover list is DEFINITIONS\' wording).'] };
 }
 const IMPORTANT_NAMES = { pdh: 'PDH', pdl: 'PDL', pdc: 'PDC', ppoc: 'pPOC', pvah: 'pVAH', pval: 'pVAL', open: 'OPEN', high: 'H', low: 'L', onh: 'ONH', onl: 'ONL' };
 /**
@@ -735,35 +851,67 @@ async function domVolumeLook(L) {
     'Per price [sell / buy / no side] → plain total · without no side · % of the session (total; without no side: of sell + buy):',
     ...[3, 2, 1, 0, -1, -2, -3].map(d => { const k = mid + d, x = per.get(k) || [0, 0, 0], v = x[0] + x[1] + x[2]; return L.price(k) + ': [' + x.join(' / ') + '] → ' + v + ' · ' + (x[0] + x[1]) + ' · ' + (total ? (100 * v / total).toFixed(1) : '—') + ' % / ' + (sides ? (100 * (x[0] + x[1]) / sides).toFixed(1) : '—') + ' %'; })] };
 }
-/** High Contrast applied for this page; the chart beside a DOM, then the chart popped out into its own window (screenshot) and returned. */
+/** The desk's stored default theme (theme.ts ACTIVE_KEY: what every window — main and pop-outs — applies on load and on 'storage'). */
+const ACTIVE_THEME = 'tradedesk.desk.theme.active.v1', DEFAULT_THEME = 'Deep Dark';
+/** The theme this page shows (documentElement data-theme) and the stored default (raw localStorage value; null = never set). */
+export async function themeState(page) { return page.evaluate(k => { let stored = null; try { stored = localStorage.getItem(k); } catch { /* none */ } return { applied: document.documentElement.dataset.theme || null, stored }; }, ACTIVE_THEME); }
+/** Options → Skin / theme settings…, pick `name`, press `button` ('Set as default': every window; 'Apply': this page only). */
+async function themeDialog(L, name, button) {
+  await L.page.locator('header.menubar button.menu-btn', { hasText: /^Options$/ }).click(); await (await L.ui.menuItem('Skin / theme settings…')).click();
+  const m = L.ui.modal(); await m.waitFor({ timeout: 10_000 });
+  try { await m.locator('.pick-top select').selectOption(name, { timeout: 5_000 }); } catch (e) { await L.ui.button('Cancel').catch(() => {}); throw e; }
+  await L.ui.button(button); await sleep(1200);
+}
+/**
+ * Back to the theme state of `before` (themeState): the user's default picked again through the dialog and "Set as default"
+ * (every window); a key that was not stored before is removed again (exactly as before); a page-only theme re-applied ("Apply").
+ * Returns { after, how }.
+ */
+export async function restoreTheme(L, before) {
+  const want = before.stored || DEFAULT_THEME, how = [];
+  try { await themeDialog(L, want, 'Set as default'); how.push('"' + want + '" picked and Set as default'); }
+  catch (e) { await L.page.evaluate(([k, v]) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch { /* none */ } }, [ACTIVE_THEME, before.stored]); how.push('"' + want + '" not in the theme list (' + String(e.message || e).split('\n')[0].slice(0, 120) + '): stored value written back'); }
+  if (before.stored == null) { await L.page.evaluate(k => { try { localStorage.removeItem(k); } catch { /* none */ } }, ACTIVE_THEME); how.push('the default key removed again (it was never set)'); }
+  if (before.applied && before.applied !== want) { await themeDialog(L, before.applied, 'Apply').then(() => how.push('"' + before.applied + '" re-applied for this page'), () => how.push('"' + before.applied + '" could not be re-applied')); }
+  return { after: await themeState(L.page), how: how.join('; ') };
+}
+/**
+ * High Contrast set as the default theme ("Set as default": applied in every window — main and pop-outs; "Apply" is this page
+ * only and leaves pop-outs on the user's theme, so it cannot show "a pop-out legible"); the chart beside a DOM, then the chart
+ * popped out into its own window (screenshot) and returned; the user's theme restored afterwards (LOOKS-RESTORE compares it).
+ */
 async function highContrastLook(L) {
+  const before = await themeState(L.page);
   const id = await L.chart({ spec: { kind: 'time', seconds: 300 } }), dom = await L.panel('dom', { columns: ['sellTraded', 'bid', 'price', 'ask', 'buyTraded', 'volume'] }, { ref: id, dir: 'right' });
   await L.ui.show(dom);
-  await L.page.locator('header.menubar button.menu-btn', { hasText: /^Options$/ }).click(); await (await L.ui.menuItem('Skin / theme settings…')).click();
-  const m = L.ui.modal(); await m.waitFor({ timeout: 10_000 }); await m.locator('.pick-top select').selectOption('High Contrast'); await L.ui.button('Apply'); await sleep(1200);
-  await L.ui.activate(id); await sleep(400);
-  const cssVars = pg => pg.evaluate(() => { const st = getComputedStyle(document.documentElement); return { chartBg: st.getPropertyValue('--chartBg').trim(), text: st.getPropertyValue('--text').trim(), panelBg: st.getPropertyValue('--panelBg').trim() }; });
-  const vars = await cssVars(L.page), shots = [await L.shot([id, dom], 'looks-F19.05-high-contrast.png')];
-  // The pop-out: the chart in its own window (the desk's Pop out), screenshot of that window, then closed (the panel returns).
-  let pop = null, popVars = null, popNote = '';
+  const cssVars = pg => pg.evaluate(() => { const st = getComputedStyle(document.documentElement); return { theme: document.documentElement.dataset.theme || null, chartBg: st.getPropertyValue('--chartBg').trim(), text: st.getPropertyValue('--text').trim(), panelBg: st.getPropertyValue('--panelBg').trim() }; });
+  let vars = null, pop = null, popVars = null, popNote = '', restored = null; const shots = [];
   try {
-    const before = L.context.pages().length;
-    await L.page.evaluate(id => window.tradedesk.workspace.popout(id), id);
-    await waitFor(async () => L.context.pages().length > before, { timeoutMs: 20_000, what: 'pop-out window' });
-    pop = L.context.pages().at(-1); await pop.waitForLoadState('domcontentloaded').catch(() => {}); await pop.bringToFront().catch(() => {}); await sleep(3000);
-    popVars = await cssVars(pop).catch(() => null);
-    await pop.screenshot({ path: join(L.dir, 'screens', 'looks-F19.05-high-contrast-popout.png') }); shots.push('screens/looks-F19.05-high-contrast-popout.png');
-  } catch (e) { popNote = ' — pop-out not captured: ' + String(e.message || e).slice(0, 200); }
-  finally { if (pop) { await pop.close().catch(() => {}); await L.page.bringToFront().catch(() => {}); await sleep(1500); } }
+    await themeDialog(L, 'High Contrast', 'Set as default');
+    await L.ui.activate(id); await sleep(400);
+    vars = await cssVars(L.page); shots.push(await L.shot([id, dom], 'looks-F19.05-high-contrast.png'));
+    // The pop-out: the chart in its own window (the desk's Pop out), screenshot of that window, then closed (the panel returns).
+    try {
+      const n = L.context.pages().length;
+      await L.page.evaluate(id => window.tradedesk.workspace.popout(id), id);
+      await waitFor(async () => L.context.pages().length > n, { timeoutMs: 20_000, what: 'pop-out window' });
+      pop = L.context.pages().at(-1); await pop.waitForLoadState('domcontentloaded').catch(() => {}); await pop.bringToFront().catch(() => {}); await sleep(3000);
+      popVars = await cssVars(pop).catch(() => null);
+      await pop.screenshot({ path: join(L.dir, 'screens', 'looks-F19.05-high-contrast-popout.png') }); shots.push('screens/looks-F19.05-high-contrast-popout.png');
+    } catch (e) { popNote = ' — pop-out not captured: ' + String(e.message || e).slice(0, 200); }
+    finally { if (pop) { await pop.close().catch(() => {}); await L.page.bringToFront().catch(() => {}); await sleep(1500); } }
+  } finally { restored = await restoreTheme(L, before).catch(e => ({ after: null, how: 'restore failed: ' + String(e.message || e).slice(0, 200) })); }
+  const same = restored?.after && restored.after.applied === before.applied && restored.after.stored === before.stored;
   return { shot: shots, numbers: ['Theme variables applied (main window): ' + JSON.stringify(vars) + ' (High Contrast: chartBg #000000, text #ffffff, panelBg #000000; PL-THEME checks them in a pop-out too).',
-    'Pop-out window (the 5-minute chart, Pop out): ' + (popVars ? JSON.stringify(popVars) + ' → looks-F19.05-high-contrast-popout.png' : 'not captured') + popNote + '. A headless run may not paint a pop-out (no visible window for its animation frames); the desk run is headed.'] };
+    'Pop-out window (the 5-minute chart, Pop out), opened after "Set as default" so it applies High Contrast itself: ' + (popVars ? JSON.stringify(popVars) + ' → looks-F19.05-high-contrast-popout.png' : 'not captured') + popNote + '. A headless run may not paint a pop-out (no visible window for its animation frames); the desk run is headed.',
+    'User theme before: page "' + before.applied + '", stored default ' + JSON.stringify(before.stored) + '; restored: ' + (restored?.how || '—') + ' → page "' + (restored?.after?.applied ?? '?') + '", stored ' + JSON.stringify(restored?.after?.stored ?? null) + (same ? ' (as before)' : ' — **differs from before**') + '.'] };
 }
 
 // ---- suite --------------------------------------------------------------------------------------------------------------------
 /** Run the looks on run.mjs's open replay; writes looks.md into the run folder. */
 export async function run(ctx) {
   const L = new Looks(ctx), only = ctx.a.looks ? String(ctx.a.looks).split(',').map(s => s.trim()) : null;
-  const hostsBefore = await ctx.page.evaluate(() => [...window.tradedesk.workspace.hosts.keys()]);
+  const hostsBefore = await ctx.page.evaluate(() => [...window.tradedesk.workspace.hosts.keys()]), themeBefore = await themeState(ctx.page).catch(() => null);
   console.log('[looks] ' + LOOKS.length + ' looks on ' + ctx.primary + ' at ' + new Date(ctx.atUs / 1000).toISOString());
   for (const look of LOOKS) {
     if (only && !only.some(o => o.toLowerCase() === look.id.toLowerCase() || look.rows.some(r => r.toLowerCase() === o.toLowerCase()))) continue;
@@ -780,7 +928,8 @@ export async function run(ctx) {
     await L.restoreClock().catch(e => console.error('[looks] seek back to the target failed: ' + String(e.message || e)));
   }
   const hosts = await ctx.page.evaluate(() => [...window.tradedesk.workspace.hosts.keys()]), left = hosts.filter(h => !hostsBefore.includes(h)), clock = (await L.ui.store(L.pid))?.replayAt?.clockUs;
-  ctx.push({ id: 'LOOKS-RESTORE', rows: [], instrument: null, suite: 'looks', status: !left.length && clock === ctx.atUs ? 'PASS' : 'FAIL', panelsLeft: left, replayClock: { shown: clock, expected: ctx.atUs } });
+  const themeAfter = await themeState(ctx.page).catch(() => null), themeSame = JSON.stringify(themeAfter) === JSON.stringify(themeBefore);
+  ctx.push({ id: 'LOOKS-RESTORE', rows: [], instrument: null, suite: 'looks', status: !left.length && clock === ctx.atUs && themeSame ? 'PASS' : 'FAIL', panelsLeft: left, replayClock: { shown: clock, expected: ctx.atUs }, theme: { before: themeBefore, after: themeAfter } });
   await writeFile(join(ctx.dir, 'looks.md'), looksMarkdown(ctx, L.entries));
   console.log('[looks] ' + join(ctx.dir, 'looks.md'));
 }
