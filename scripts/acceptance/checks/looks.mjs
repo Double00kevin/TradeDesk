@@ -413,7 +413,7 @@ export function scanLocated(L, key, what, x) {
 function describe(L, key, what, x) {
   const side = x.side ? 'ask' : 'bid', at = ms => ct(ms * 1000, true), ph = ' [' + PHASE_SHORT[phaseOfTimes(key, bookTimes(what === 'band' ? 'reload' : 'wall', x))] + ']';
   if (what === 'band') return key + ' ' + side + ' band ' + L.px(key, x.tick) + ' confirmed ' + at(x.from) + ' · ×' + x.reloads + ' reloads · pulled ' + x.pulled + ' / consumed ' + x.consumed + ' · ' + (x.end ? 'ended ' + x.end + ' at ' + at(x.endAt) : 'active at the clock') + ph;
-  return key + ' ' + side + ' wall ' + L.px(key, x.tick) + ' candidate ' + at(x.first) + (x.conf != null ? ' → confirmed ' + at(x.conf) + ' (threshold ' + x.thr + ')' : ' (provisional: not confirmed yet)') + ' · peak ' + x.peak + ' · traded ' + x.traded + (x.unknown ? ' (+' + x.unknown + ' no side)' : '') +
+  return key + ' ' + side + ' wall ' + L.px(key, x.tick) + ' candidate ' + at(x.first) + (x.conf != null ? ' → confirmed ' + at(x.conf) : ' (provisional: not confirmed yet)') + ' · thr ' + x.thr + (x.end ? ' (at its end, ' + at(x.endAt) + ')' : ' (at the clock)') + ' · peak ' + x.peak + ' · traded ' + x.traded + (x.unknown ? ' (+' + x.unknown + ' no side)' : '') +
     ' · absorbed ' + (x.absorbed == null ? '—' : Math.round(x.absorbed * 100) + ' %') + ' · ' + (x.end ? x.end + (x.end === 'pulled' ? ' (MBP rule)' : '') + ' at ' + at(x.endAt) : x.state === 'confirmed' ? 'active at the clock' : 'candidate at the clock') + ph;
 }
 const PHASE_SHORT = { rth: 'RTH', overnight: 'overnight session', post: 'post-RTH session segment', closed: 'OUTSIDE trading hours' };

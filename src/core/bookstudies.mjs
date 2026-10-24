@@ -27,7 +27,7 @@ import { RollingQuantile, appendOnly, tapeFingerprint } from './flowstudies.mjs'
 import { OrderCursor } from './orderfeed.mjs';
 import { bandOffset, bandTicks } from './instrument.mjs';
 
-export const BOOK_STUDIES_VERSION = 1; // TD_DEFS 1
+export const BOOK_STUDIES_VERSION = 2; // TD_DEFS 1; a change to a calculation here bumps it. 2: fix/wall-threshold (TD Wall's newest thresholds at the newest second before the tape clock, not held back by the order feed's reconcile window)
 const CXL = FLAG.CANCELLED, SEC = 1000;
 const median10 = vals => { if (!vals.length) return null; const s = vals.slice().sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
@@ -111,9 +111,25 @@ export const WALL_DEFAULTS = Object.freeze({ k: 5, floor: 50, persist: 10, maxDi
  * threshold and the same-side best ≥ hold ticks away from the wall), expired (farther than 2 × maxDist from the best for
  * `expire` seconds), gap. A candidate that stops qualifying disappears.
  */
+/**
+ * TD Wall size threshold of one side (DEFINITIONS #td-wall step 1): max(floor, k × median displayed size of the side's best
+ * `levels` non-empty levels); the median of an even count is the mean of the two middle values. null when the side is empty.
+ */
+export function wallThreshold(levels, side, o = WALL_DEFAULTS) {
+  const sizes = [...levels].filter(([, l]) => l[side] > 0).sort((a, b) => side ? a[0] - b[0] : b[0] - a[0]).slice(0, o.levels).map(([, l]) => l[side]);
+  return sizes.length ? Math.max(o.floor, o.k * median10(sizes)) : null;
+}
 export class WallTracker {
   constructor(o = {}, gapOpts = {}) { this.o = { ...WALL_DEFAULTS, ...o }; this.gapOpts = gapOpts; this.reset(); }
-  reset() { this.seenTape = null; this.loop = new ColumnLoop(this.gapOpts); this.walls = []; this.live = new Map(); this.id = 0; this.thr = [null, null]; this.ti = 0; this.prevSec = null; this.lastSec = null; this.ordersSeen = undefined; }
+  reset() { this.seenTape = null; this.loop = new ColumnLoop(this.gapOpts); this.walls = []; this.live = new Map(); this.id = 0; this.thr = [null, null]; this.ti = 0; this.prevSec = null; this.lastSec = null; this.ordersSeen = undefined; this.resetThr(); }
+  /**
+   * The newest thresholds (result().thr: the study's bidThr / askThr) come from their own column walk, gated by the tape only:
+   * the threshold reads the displayed sizes alone, so it is final once the tape is past the column. The walls' walk also waits
+   * for the order feed's rows to be complete (`through`, the hub's 1 s reconcile window behind its data clock) where the feed
+   * covers; the thresholds must not lag with it — or depend on when the feed began (fix/wall-threshold: the legend read the
+   * second before the clock's, 595 for 600, on a replay sought with the feed attached mid-way).
+   */
+  resetThr() { this.thrLoop = new ColumnLoop(this.gapOpts); this.thrNow = [null, null]; this.thrSec = null; }
   /**
    * A non-append change of the tape (history inserted, a correction), trimmed columns or a new order-feed window: rebuilt
    * from the data held. `orders`: the per-order feed (OrderMirror) or null.
@@ -124,6 +140,8 @@ export class WallTracker {
     this.ordersSeen = os; this.orders = orders;
     const cb = { onSecond: (s, lv) => this.onSecond(s, lv, tape), onGap: t => this.onGap(t) };
     if (!this.loop.run(columns, base, tape, cb, true, orders)) { this.reset(); this.ordersSeen = os; this.loop.run(columns, base, tape, cb, true, orders); }
+    const tcb = { onSecond: (s, lv) => { this.thrNow = [wallThreshold(lv, 0, this.o), wallThreshold(lv, 1, this.o)]; this.thrSec = s; } };
+    if (!this.thrLoop.run(columns, base, tape, tcb, true, null)) { this.resetThr(); this.thrLoop.run(columns, base, tape, tcb, true, null); }
     this.seenTape = tapeFingerprint(tape);
     return this;
   }
@@ -140,15 +158,14 @@ export class WallTracker {
     const ob = this.orders && this.orders.covers((s - SEC) * 1000, s * 1000) ? this.orders.levelsBetween((s - SEC) * 1000, s * 1000) : null;
     for (const side of [0, 1]) {
       const best = side ? ba : bb; if (best == null) { this.thr[side] = null; continue; }
-      const sizes = [...levels].filter(([, l]) => l[side] > 0).map(([k, l]) => [k, l[side]]).sort((a, b) => side ? a[0] - b[0] : b[0] - a[0]).slice(0, o.levels).map(x => x[1]);
-      const thr = Math.max(o.floor, o.k * median10(sizes)); this.thr[side] = thr;
+      const thr = wallThreshold(levels, side, o); this.thr[side] = thr;
       const B = this.gapOpts.bands || null, within = k => side ? bandTicks(B, best, k) : bandTicks(B, k, best); // band ticks from the best (variable tick)
       // Existing walls of this side.
       for (const [key, w] of [...this.live]) {
         if (w.side !== side) continue;
         const size = sizeAt(levels, w.tick, side), at = tr.byTick.get(w.tick);
         if (w.state === 'candidate') {
-          if (size >= thr && within(w.tick) >= 0 && within(w.tick) <= o.maxDist) { w.peak = Math.max(w.peak, size); w.prev = size; if (s - w.first >= o.persist * SEC) { w.state = 'confirmed'; w.conf = s; w.thr = thr; } }
+          if (size >= thr && within(w.tick) >= 0 && within(w.tick) <= o.maxDist) { w.peak = Math.max(w.peak, size); w.prev = size; w.thr = thr; if (s - w.first >= o.persist * SEC) { w.state = 'confirmed'; w.conf = s; } }
           else { this.live.delete(key); w.dropped = true; }
           continue;
         }
@@ -173,7 +190,12 @@ export class WallTracker {
     }
     this.prevSec = s; this.lastSec = s;
   }
-  /** Walls (confirmed ones, and current candidates as provisional), each with its absorbed ratio and end state. */
+  /**
+   * Walls (confirmed ones, and current candidates as provisional), each with its absorbed ratio and end state; `thr` the
+   * newest thresholds [bid, ask] at `thrClock` (the newest second before the tape clock); `clock` the walls' newest second
+   * (up to 1 s earlier while the order feed's rows are not complete yet). A wall's own `thr` is the threshold at its newest
+   * evaluated second: live while it is active, the one at its end second once it ended (DEFINITIONS #td-wall "Drawn").
+   */
   result(tape = null) {
     const out = [];
     for (const w of this.walls) {
@@ -182,7 +204,7 @@ export class WallTracker {
       const revised = w.conf != null && tape ? correctedIn(tape, w.conf * 1000, (w.endAt ?? Infinity) * 1000, w.tick) : false;
       out.push({ id: w.id, side: w.side, tick: w.tick, first: w.first, conf: w.conf, state: w.state, peak: w.peak, traded: w.traded, unknown: w.unk, absorbed, end: w.end, endAt: w.endAt, thr: w.thr, revised, pullBasis: w.pullBasis || null });
     }
-    return { walls: out, thr: this.thr.slice(), clock: this.lastSec };
+    return { walls: out, thr: this.thrNow.slice(), thrClock: this.thrSec, clock: this.lastSec };
   }
 }
 

@@ -877,7 +877,8 @@ export const WALL_READING_DEFAULTS = Object.freeze({ k: 5, floor: 50, levels: 10
  * level within maxDist ticks of the same side's best with size ≥ threshold is a candidate (provisional); confirmed after `persist`
  * seconds of that; a candidate that stops qualifying is dropped. From confirmation: traded = aggressive volume at the level against
  * it (sells into a bid wall, buys into an ask wall; no-side prints counted apart), peak = largest size since it was first a
- * candidate, absorbed = traded ÷ peak. Ends: broken (a print beyond it), pulled (size < pullShare × peak and the fall since the
+ * candidate, absorbed = traded ÷ peak; a wall's thr = the threshold at its newest evaluated second (the current one while it is a
+ * candidate or active, the one at its end second once it ended). Ends: broken (a print beyond it), pulled (size < pullShare × peak and the fall since the
  * previous second exceeds all volume traded at it in that second — the MBP rule), held (traded ≥ threshold and the best ≥ hold
  * ticks away), expired (farther than 2 × maxDist from the best for `expire` s), gap (restart; candidates are dropped).
  */
@@ -907,7 +908,7 @@ export class WallReading {
         if (w.side !== side) continue;
         const size = sizeAt(w.tick), at = by.get(w.tick), d = dist(w.tick);
         if (w.state === 'candidate') {
-          if (size >= thr && d >= 0 && d <= o.maxDist) { w.peak = Math.max(w.peak, size); w.prev = size; if (s - w.first >= o.persist * 1000) { w.state = 'confirmed'; w.conf = s; w.thr = thr; } }
+          if (size >= thr && d >= 0 && d <= o.maxDist) { w.peak = Math.max(w.peak, size); w.prev = size; w.thr = thr; if (s - w.first >= o.persist * 1000) { w.state = 'confirmed'; w.conf = s; } }
           else { this.live.delete(key); w.dropped = true; }
           continue;
         }
