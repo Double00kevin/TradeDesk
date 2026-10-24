@@ -105,7 +105,7 @@ Presentation only: no source number or study input changes (tested: every study 
 ## Markers (F06.06)
 
 - **Current price line**: unchanged (last uncancelled print).
-- **Bar countdown / progress** (price axis, under the last-price label, and readout; the newest bar while forming): time
+- **Bar countdown / progress** (price axis, under the last-price label and any bid / ask label touching it — above them near the plot's bottom; no grid price is printed under these labels — and readout; the newest bar while forming): time
   bars — time left to the bar's end by the data clock (`m:ss`, `h:mm:ss`; "ended" when the data clock passed it but no
   later bar exists yet; redrawn once a second); day / week / month bars — the trading date the forming bar reached (their
   end is a calendar boundary, not a session close, so no countdown); tick bars `n/N T`; volume bars `v/N V`; delta bars

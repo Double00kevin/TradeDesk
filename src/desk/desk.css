@@ -84,7 +84,9 @@ button.feed-chip { cursor: pointer; }
 .chart-canvas, .chart-overlay { position: absolute; inset: 0; }
 .chart-overlay { outline: none; }
 .chart-overlay:focus-visible { outline: 2px solid var(--accent, #3d8bff); outline-offset: -2px; } /* F02: keyboard focus is visible */
-.chart-readout { position: absolute; left: 6px; top: 4px; display: flex; gap: 10px; font-size: 11px; color: var(--textDim); pointer-events: none; text-shadow: 0 0 3px var(--chartBg); }
+.chart-readout { position: absolute; left: 6px; top: 4px; display: flex; gap: 6px; font-size: 11px; color: var(--textDim); pointer-events: none; text-shadow: 0 0 2px var(--chartBg), 0 0 4px var(--chartBg); }
+/* Each readout item on a chip of the chart colour: readable over the heatmap and any study (round 4 review: "Regime Normal" and the prices over the heatmap). */
+.chart-readout > span { background: color-mix(in srgb, var(--chartBg) 84%, transparent); padding: 0 3px; border-radius: 2px; line-height: 15px; }
 .chart-readout b { color: var(--text); font-weight: 600; }
 .chart-tooltip { position: absolute; display: none; pointer-events: none; background: color-mix(in srgb, var(--headerBg) 94%, transparent); border: 1px solid var(--panelBorder); padding: 4px 8px; border-radius: 3px; font-size: 11px; line-height: 1.5; z-index: 3; }
 .templates-bar { display: flex; align-items: center; gap: 4px; padding: 3px 6px; background: var(--headerBg); border-top: 1px solid var(--panelBorder); overflow-x: auto; white-space: nowrap; min-height: 26px; scrollbar-width: thin; }
