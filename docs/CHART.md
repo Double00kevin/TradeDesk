@@ -130,7 +130,8 @@ replay. (Crosshair linking is separate, F07.04.)
 
 - Horizontal pan (drag the plot, Shift+wheel, ←/→ five bars, PageUp/PageDown one page); **vertical pan** (drag the plot
   vertically, ↑/↓ a tenth of the plot) — with auto scale on, a vertical pan turns auto scale off (stated in the menu);
-  horizontal zoom (wheel, +/−, drag the time axis); price-scale resize (drag the price axis, Ctrl+wheel).
+  horizontal zoom (wheel, +/−, drag the time axis); price-scale resize (drag the price axis, wheel over the price axis,
+  Ctrl+wheel).
 - **Fit all bars**: spacing so every bar fits the plot (at least 1 px per bar), newest at the right margin.
 - **Auto scale** (fit prices to the visible bars; double-click the axis) and **return to latest** (End/Home, button).
 - **Follow latest**: when on, a new bar keeps the newest bar at the right margin; any horizontal pan away turns it off;
@@ -246,6 +247,11 @@ anchor (they are not bar indexes); a drawing whose times are outside the loaded 
   The session, visible and delta columns also have **Column settings…**: value area 50–95 % (the desk's one definition on
   the same rows; default 70 %, shown in the label as "VA95") and volume numbers auto (rows ≥ 11 px) / on (≥ 7 px) / off.
   A study's own pane follows its study: removing it turns the study off.
+- **TPO letters fall back to blocks on short rows.** The TPO column draws its period letters only when price rows are at least
+  9 px tall (font = row height, at most 11 px); shorter rows draw blocks, one cell per period, and the column label says so —
+  "blocks (zoom for letters)", or "blk (zoom)" when the label is shortened to fit (the Blocks setting itself reads "blocks" /
+  "blk"). Zoom the price scale (wheel over the price axis, Ctrl+wheel, drag the axis) until the label loses "zoom" to read the
+  letters. Counts, POC and value area are the same in both displays ([STUDIES](STUDIES.md) TPO Display).
 - **Versioned objects (F19.03).** Indicator configurations (a study's settings under a name), chart templates, drawing
   styles and shortcut sets are separate libraries, each stored as `{ format, version, items }` (`src/desk/library.ts`).
   Reading an older version migrates it and keeps the original item (`original`); an unreadable library is kept under a

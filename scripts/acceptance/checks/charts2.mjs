@@ -702,6 +702,11 @@ export async function lookFpDominant(S) {
   S.out('LOOK-FP-DOMINANT', ok ? 'PASS' : 'FAIL', { rowsChecked: (fp?.bars || []).reduce((a, b) => a + (b.dominant?.length || 0), 0), dataMismatches: dataBad.slice(0, 6), textProbes: probes.slice(0, 8), numbersDrawn: showText, rule: 'docs/STUDIES.md#footprint Highlight: at every row the larger of sell and buy bold in its side\'s colour (equal: neither)' });
   await S.closeAll();
 }
+/**
+ * Whether the TPO column DREW letters (its inspection record's `shown`), not only has them set: the desk falls back to blocks on
+ * rows < 9 px (run-191533's charts2-tpo-letters.png showed blocks with the setting at letters; LOOK-TPO-SPLIT passed on the setting).
+ */
+export const tpoLettersDrawn = (tpo, rendered) => tpo?.settings?.display === 'letters' && tpo?.shown === 'letters' && (rendered?.tickPx ?? 0) >= 9;
 /** F09.06 TPO split layout: one column per period; blocks drawn at the prices each period traded (pixel row at the POC), letters otherwise. */
 export async function lookTpoSplit(S) {
   const rth = sameDayAt(S.atUs, 8, 30), ses = S.atUs > rth + 60 * 60e6 ? 'rth' : 'eth', anchor = ses === 'rth' ? rth : S.sessionUs;
@@ -719,9 +724,13 @@ export async function lookTpoSplit(S) {
     probes.push({ tick, blocks: runs, periods: periodsAt(tick), ok: cell >= 4 ? Math.abs(runs - periodsAt(tick)) <= 0 : runs >= 1 });
   }
   await shot(S, id, 'tpo-blocks');
-  await set('letters'); const t2 = await S.ui.data(id, 'tpo'); await shot(S, id, 'tpo-letters');
-  const ok = t?.settings?.layout === 'split' && n === prof.periods + (pert(S, 'LOOK-TPO-SPLIT') ? 1 : 0) && probes.length > 0 && probes.every(p => p.ok) && t2?.settings?.display === 'letters';
-  S.out('LOOK-TPO-SPLIT', ok ? 'PASS' : 'FAIL', { session: ses, columns: { shown: n, expectedPeriods: prof.periods, hidden }, cellPx: cell, rowProbes: probes, letters: t2?.settings?.display, note: 'blocks: one cell per period that traded the price (pixel runs along the price row); letters: screenshot charts2-tpo-letters.png' });
+  // Letters: the desk draws them only on rows ≥ 9 px (docs/STUDIES.md TPO Display; shorter rows fall back to blocks and the label
+  // says "blocks (zoom for letters)" / "blk (zoom)"). On the desk's ESZ6 day auto scale gave rows < 9 px, so the screenshot showed
+  // blocks (run-191533): zoom the price axis at the TPO POC to 12 px rows first, and judge what was drawn (shown), not the setting.
+  await set('letters'); const rz = await S.ui.zoomPrice(id, tpoPoc, 12); const t2 = await S.ui.data(id, 'tpo'); await shot(S, id, 'tpo-letters');
+  const lettersOk = tpoLettersDrawn(t2, rz);
+  const ok = t?.settings?.layout === 'split' && n === prof.periods + (pert(S, 'LOOK-TPO-SPLIT') ? 1 : 0) && probes.length > 0 && probes.every(p => p.ok) && lettersOk;
+  S.out('LOOK-TPO-SPLIT', ok ? 'PASS' : 'FAIL', { session: ses, columns: { shown: n, expectedPeriods: prof.periods, hidden }, cellPx: cell, rowProbes: probes, letters: { setting: t2?.settings?.display, drawn: t2?.shown, rowPx: rz.tickPx }, note: 'blocks: one cell per period that traded the price (pixel runs along the price row); letters: price axis zoomed to ≥ 12 px rows at the POC, drawn as letters (screenshot charts2-tpo-letters.png)' });
   await S.closeAll();
 }
 /** F09.08 VWAP and CVD restart at the RTH split; the session break is drawn at the split. */
@@ -847,7 +856,7 @@ export const CHARTS2_CHECKS = {
   'LOOK-HTF': { what: 'HTF 30 m vertical, newest 3, prior extended: shown candles = the newest three 30 m bars (forming flagged); separators drawn for those three only; prior O / H / L / C lines across the current period (pixels)' },
   'LOOK-FP-FORMAT': { what: 'footprint numbers compact / full in the hover (Vol); chosen bid / ask colours (Series and footprint colours…) drawn in the Buy/Sell profile rows (pixels)' },
   'LOOK-FP-DOMINANT': { what: 'Highlight → dominant side: per row the larger side (inspection) = raw prints; its number drawn in its side\'s colour and the other side plain (pixels)' },
-  'LOOK-TPO-SPLIT': { what: 'TPO Periods split, blocks then letters (10 min): one column per period; along a price row one block per period that traded it (pixels); letters drawn (screenshot)' },
+  'LOOK-TPO-SPLIT': { what: 'TPO Periods split, blocks then letters (10 min): one column per period; along a price row one block per period that traded it (pixels); letters drawn — price axis zoomed to ≥ 12 px rows, the column\'s drawn display = letters (rows < 9 px fall back to blocks)' },
   'LOOK-RESET-LINES': { what: 'Session reset RTH split: VWAP and the CVD histogram restart at the RTH open bar (values); a dashed session break drawn at the split (pixels)' },
   'LOOK-BUBBLES': { what: 'big trades (1 s windows, manual threshold, style hidden): delta mode coloured by sign; split mode pies of buy / sell / no-side shares from the top, clockwise (pixels inside non-overlapping bubbles)' },
   'STUDY-RELOAD': { what: 'two VWAP instances (named, one hidden, reordered) and an MA in a pane, page reloaded: the same instances, order, flags and settings; values = session VWAP' },

@@ -2841,7 +2841,8 @@ export class Chart {
   private tpoLabel(compact = false) {
     const set = this.config.tpo, res = this.tpoProfile(), shown = this.tpoShown(), notes = this.tpoNotesNow().length;
     const scope = { current: '', previous: compact ? ' prv' : ' · previous', multiple: compact ? ' ×' + set.sessions : ' · last ' + set.sessions, composite: compact ? ' c' + set.sessions : ' · composite ' + set.sessions, custom: compact ? ' cst' : ' · custom range', dates: compact ? ' dts' : ' · dates' + (set.datesCombine ? ' combined' : '') }[set.scope] + (set.scope === 'multiple' && this.tpoMultiOffset ? (compact ? ' −' : ' · back ') + this.tpoMultiOffset : '');
-    const display = shown !== set.display ? (compact ? ' blk' : ' · blocks (zoom for letters)') : shown === 'blocks' ? (compact ? ' blk' : ' · blocks') : '';
+    // Letters chosen but rows under 9 px: blocks drawn, and the label says so in both forms (the short form must not read like "Blocks" chosen).
+    const display = shown !== set.display ? (compact ? ' blk (zoom)' : ' · blocks (zoom for letters)') : shown === 'blocks' ? (compact ? ' blk' : ' · blocks') : '';
     const layout = set.layout === 'split' ? (compact ? ' spl' : ' · split') : set.layout === 'both' ? (compact ? ' spl+' : ' · split + combined') : '';
     return (set.source === 'range' ? 'TPO≈ ' : 'TPO ') + set.periodMinutes + 'm' + (set.session === 'rth' ? ' RTH' : set.session === 'custom' ? (compact ? ' cw' : ' ' + set.windowFrom + '–' + set.windowTo) : '') + scope + display + layout + (set.vaShow !== 'off' && res?.poc != null ? (compact ? ' VA' : ' · VA ') + set.vaPercent + '%' : '') + (notes ? ' ⓘ' + notes : '');
   }
