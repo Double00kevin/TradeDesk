@@ -64,7 +64,7 @@ Limits: the fixture has no walls, reload bands or Stop Spotter entries and its p
 
 # acceptance/looks2 — the remaining looks made judgeable (October 24, 2026, later)
 
-Branch `acceptance/looks2` from main b76f078 (origin/main merged before the push). Harness + one read-only acceptance-hook field + docs. Container checks only — **not acceptance**. Answers the independent reviewer's verdicts on the Oct 24 desk looks (run-020905 = 2026-10-12, run-021545 = 2026-10-23): every look stays status LOOK.
+Branch `acceptance/looks2` from main b76f078 (origin/main 1295905 merged in). PROJECT's F08.06 hold ("STUDY-PACE-EVENTS expected side has the lookback-restart issue", PR #61) is addressed here. Harness + one read-only acceptance-hook field + docs. Container checks only — **not acceptance**. Answers the independent reviewer's verdicts on the Oct 24 desk looks (run-020905 = 2026-10-12, run-021545 = 2026-10-23): every look stays status LOOK.
 
 ## Visible outcome, per look
 
@@ -97,7 +97,8 @@ Fixture `make-fixture.mjs --day 2026-10-12 --from 13:20 --minutes 220 --instrume
 
 - `run.mjs --suite looks`: every look produced its screenshots (27 files incl. 2 E20 hovers, the confluence second chart and the pop-out); base checks PASS; LOOKS-RESTORE PASS. Viewed: F13.03 framed NQZ6's planted band at the target (desk label "reload ×3 · pulled 10850 / c…" = harness ×3, pulled 10850, inactive 11:46:41); E10 sought to 11:44:21 (desk label "bid wall 2539 · absorbed 0% · pulled (MBP) · thr 1595" = harness); F13.05 sought past the target to 11:58:52, DOM TD "W" at 6493.00 = harness; dom-important on the two-session replay: DOM Lvls PDH H / PDC / ONH / pVAH / pPOC / pVAL / OPEN / L ONL / PDL at the harness's prices; confluence band "×3 IB L, VWAP, dev POC (provisional)" = harness cluster; E20 hovers 11:44 / 11:46 (desk Active, harness Normal: desk u 1.96 vs 1.49 — the 2 s vs 250 ms column reading); pop-out in High Contrast.
 - `--suite charts --charts deepDeltaOrder,paceEventsCheck`: STUDY-DD-ORDER PASS (feed 16:57:58, bar 16:58), STUDY-PACE-EVENTS PASS (restart = first print, 399 events).
-- `npx tsc --noEmit -p .`, `npm run -s build`, `npm test` — see STATUS bullet / final report for the counts.
+- After merging origin/main (look defects #60, book warm-up chain #62; the day scan now starts from the warmed-up books as heatSamples does), hub restarted on the merged code: `run.mjs --suite charts,looks --charts deepDeltaOrder,paceEventsCheck` → `{ PASS: 25, LOOK: 19 }` (STUDY-DD-ORDER and STUDY-PACE-EVENTS PASS, every look's screenshots, LOOKS-RESTORE PASS).
+- `npx tsc --noEmit -p .` and `npm run -s build` clean; `npm test` 1448 tests, 1436 pass, 12 fail — exactly the known guarded failures (S02 ×2, S03 ×2, H08 ×2, M06, M07 ×2, A05 ×3).
 
 Limits: the readings are market-by-price (no MBO pull rule / refresh); the day scan's synthetic sampling only locates a feature, the printed list is the page-column reading at the chosen clock; seeks on a full MBO day take the desk's seek times (keyframes: seconds). The confluence pane status line printed the price rounded ("6490" for 6489.75) on the fixture — a desk formatting point for the PM to see on the desk shot.
 
