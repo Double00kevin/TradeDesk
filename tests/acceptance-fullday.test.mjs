@@ -98,7 +98,7 @@ const BOUNDED = [
   ['checks/platform-final.mjs', 'join', '...p.split(\'/\')'], ['checks/platform-final.mjs', 'join', '...f.path.split(\'/\')'],
   ['checks/platform.mjs', 'pickMenu', '...labels'], ['checks/platform.mjs', 'out.push', '...r.errors'], ['checks/platform.mjs', 'out.push', '...r.deskErrors'], ['checks/platform.mjs', 'Date.UTC', '...d.split('],
   ['checks/platform.mjs', 'Math.min', '...windows.map(x => x.replayS)'], ['checks/platform.mjs', 'Math.max', '...windows.map(x => x.replayS)'],
-  ['checks/studies.mjs', 'Math.min', '...hours'], ['checks/studies.mjs', 'books.apply', ''], ['lib/flow-expect.mjs', 'books.apply', ''],
+  ['checks/studies.mjs', 'Math.min', '...hours'], ['checks/studies.mjs', 'books.apply', ''], ['lib/flow-expect.mjs', 'books.apply', ''], ['lib/flow-expect.mjs', 'this.apply', ''], // Books.apply (one line), not Function.prototype.apply (fix/replay-mbo-warmup's streamWarmup)
   ['lib/browser.mjs', 'o[parts.at(-1)]', '...(arg === undefined'], ['lib/chart-ui.mjs', 'this.dialogs.push', '...items'], ['lib/chart-ui.mjs', 'orig', '...rest'],
   // looks.mjs (screenshot views): on-screen boxes, mouse coordinates, rows in view, and its own short text lists.
   ['checks/looks.mjs', 'Math.min', '...boxes.map('], ['checks/looks.mjs', 'Math.max', '...boxes.map('], ['checks/looks.mjs', 'm.move', '...'],

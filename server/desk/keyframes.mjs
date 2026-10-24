@@ -24,7 +24,7 @@ import { derivedRoot } from './seek-index.mjs';
  * engine changes can never resume from state built by older code. tests/desk-replay-engine-lock.test.mjs fails when a
  * replay-state source changes without a new entry here: add the new version and its fingerprint (the test prints it).
  */
-export const REPLAY_ENGINE_VERSION = 16;
+export const REPLAY_ENGINE_VERSION = 18;
 export const REPLAY_ENGINE_HISTORY = {
   1: 'a868ac06640e3592972e03f266b803155becf22675e850fd59c7f18bd40b95eb', // Oct 16: replay signals on recorded receive time (item 2), per-instrument positions (item 4)
   2: '35b0a1406ee03ba0f014e2db9a39eaead31c692aea52235666cf14ad931d1408', // Oct 16: heat sampling skips MBO levels inside the MBP range (item 5; digest-identical)
@@ -42,14 +42,17 @@ export const REPLAY_ENGINE_HISTORY = {
   14: 'e20db398003ec3652ba9aba2d7c8ba8bd3092112d5f0fc4c3df735359aef5048', // Oct 22 (fix/coarse-book-speed): a coarse heat column's book speed (e) is the mean of the fine columns' speeds over its 2 s, as the browser builds it (was the last 250 ms column's)
   15: '585ee73e0379ae69ef9c42c9a9de5285b6a17986aa8f28a278fe04f58710c792', // Oct 22 (fix/iceberg-peak): a market-by-order image starts a rebuild also when the book is ready (resubscription without a GAP)
   16: '63e0f81cdb1cfe7ce9a62db9dd09dde1b74021e770eb2ae324a28abc5b747d17', // Oct 23 (fix/full-day-replay): the order book's rebuild bookkeeping is bounded by the book (OrderBook.wasTouched: resting orders by where their entry came from, deleted ones for 60 s / the last 262,144 deletions; was every id updated since the rebuild began — gigabytes and V8's Set limit on a full MBO day replayed from a range without an image). Same decisions on every recorded day (scan: 1.11 billion lines, 515 images, no image entry for an order deleted more than 1.7 s before it); the saved order-book state changes shape, so v15 keyframes are not reused. Calendar identity counts only the replay's instruments' groups (a futures replay of today runs in workers with Schwab connected); a parallel seek replaces each market as it is decoded (one full-day set held, not two)
+  17: '7098ec06e59525831bb8182bfdabc542feaedf24e79e60c590344f5f126ce0ad', // Oct 24 (fix/replay-mbo-warmup): a replay market starting at its range start warms its books up from the latest market-by-order rebuild start and market-by-price image recorded within the 24 h before it (book-warmup.mjs, book-events.mjs; docs/LIVE_PROTOCOL.md#replay-book-warmup) — the order book is ready from the range start whenever such an image exists (2026-10-23 whole day: ESZ6 was "rebuilding" at 11:58 CT), book state only, no output from before the range start; a market samples heat from its first line of the range on (before it its books were empty in v16, so no column; warmed books would make columns depend on the session seed); Market's book rules shared by apply() and the warm-up (same results). Replays whose recording holds no image in that window: digest-identical
+  18: '773a005538b204ebdfe9e231aabdd6c3517718af36ff7f000d1eea665b02dfef', // Oct 24 (fix/book-warmup-chain): the books at a fresh replay market's range start are those a replay run through from the latest image would hold — carried over from the day keyframes whenever one serves (the latest day keyframe before the range start of its own UTC day or of the instrument's previous recorded day, ≤ 3 days back; proven seed, warm books, unchanged recording, same price grid) plus the book lines from there (book-warmup.mjs; docs/LIVE_PROTOCOL.md#book-warmup-chain), else from the latest image in the 24 h window (v17), else cold. Results change where v17 was cold (now ready) and, with a day keyframe at hand, where an order rested across a resubscription image (it keeps its first-seen time / largest size, as run through); levels, orders and sizes are those v17 gave wherever v17 had an image. Every warm-up notes its outcome in the read identity (derived entries; a warm-up that found no day keyframe is refused once one appears where it looked); checkpoint.mjs decodeFields (only the books' parts of a keyframe)
 };
 /** Files (and DeskService methods) that define replay state, fingerprinted by the lock test. */
 export const REPLAY_ENGINE_SOURCES = ['server/desk/market.mjs', 'server/desk/signals.mjs', 'server/desk/checkpoint.mjs', 'server/desk/replay.mjs', 'server/desk/history-merge.mjs',
   'server/desk/recovery.mjs', // which recorded lines a replay gets from a segment, and how they are counted (step 7c)
   'src/core/tape.mjs', 'src/core/book.mjs', 'src/core/heatmap.mjs', 'src/core/instrument.mjs', 'src/core/session.mjs',
   'server/desk/exchange-calendar.mjs', 'src/core/calendar.mjs', // the server's session rules follow the exchange calendar (v11); the table itself is identified in each keyframe's context
-  'server/desk/replay-apply.mjs', 'server/desk/replay-worker.mjs']; // how a line changes a replay market, and instruments replayed in worker threads (v13)
-export const REPLAY_ENGINE_METHODS = ['replayLine', 'buildReplay', 'openReplaySession', 'installReplay', 'parallelSeek', 'takeCheckpoint'];
+  'server/desk/replay-apply.mjs', 'server/desk/replay-worker.mjs', // how a line changes a replay market, and instruments replayed in worker threads (v13)
+  'server/desk/book-warmup.mjs', 'server/desk/book-events.mjs']; // a fresh replay market's books warmed up from the latest images before its range start (v17)
+export const REPLAY_ENGINE_METHODS = ['replayLine', 'buildReplay', 'openReplaySession', 'installReplay', 'parallelSeek', 'takeCheckpoint', 'warmReplayBooks'];
 
 // 2 (perf/replay-seek-budgets): the state is encodeState bytes (packed heat columns, print fields and orders), compressed on
 // its own (zstd where available) and stored as a Buffer in the file's object, which is gzip-framed without compression
@@ -93,10 +96,14 @@ export async function readDayManifest(store, ctx) {
 }
 /** The instrument's own part of a ReadTrace snapshot (listings and segments of that key only). */
 export function identityFor(identity, key) {
-  return { version: identity.version, listings: identity.listings.filter(l => l.key === key), segments: identity.segments.filter(s => s.key === key) };
+  const derived = (identity.derived || []).filter(d => d.key === key);
+  return { version: identity.version, listings: identity.listings.filter(l => l.key === key), segments: identity.segments.filter(s => s.key === key), ...(derived.length ? { derived } : {}) };
 }
 /** Combine per-instrument identities into one (the trace a resumed replay inherits). */
-export function joinIdentities(parts) { return { version: 1, listings: parts.flatMap(p => p.listings), segments: parts.flatMap(p => p.segments) }; }
+export function joinIdentities(parts) {
+  const derived = parts.flatMap(p => p.derived || []);
+  return { version: 1, listings: parts.flatMap(p => p.listings), segments: parts.flatMap(p => p.segments), ...(derived.length ? { derived } : {}) };
+}
 
 /**
  * Write one instrument's keyframe (atomic; an existing one is kept). Returns bytes written, or 0 when it already existed.

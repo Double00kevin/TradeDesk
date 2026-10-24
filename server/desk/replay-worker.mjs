@@ -16,10 +16,11 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { availableParallelism } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Market, cacheHeatChunks } from './market.mjs';
-import { readRangeBatches, ReadTrace } from './recorder.mjs';
+import { readRangeBatches, ReadTrace, verifyReadIdentity } from './recorder.mjs';
 import { decodeState } from './checkpoint.mjs';
 import { applyReplayLine } from './replay-apply.mjs';
 import { writeKeyframe, readKeyframe } from './keyframes.mjs';
+import { warmUpBooks } from './book-warmup.mjs';
 
 /**
  * The grid times a parallel seek writes keyframes at: every `everyUs` (an hour) of replay time, and every `nearUs`
@@ -39,10 +40,11 @@ const noop = () => {};
  *     options: { includeConditionTrades, heatHalfWindow, signals }, correctionSupport,
  *     start: { kind: 'fresh', nextGridUs } | { kind: 'state', raw, consumed, lastUs, nextGridUs, identity }
  *          | { kind: 'keyframe', store, ctx, atUs },
- *     keyframes: { store, ctx, everyUs, existing: number[] } | null }
- * Returns { key, raw, consumed, lastUs, nextGridUs, identity, applied, keyframes: { written, bytes }, ms }: the market's
+ *     keyframes: { store, ctx, everyUs, existing: number[] } | null, chain: { verified? } | null (book warm-up chain, book-warmup.mjs) }
+ * Returns { key, raw, consumed, lastUs, nextGridUs, identity, applied, keyframes: { written, bytes }, warmup, ms }: the market's
  * encoded state with every line at or before the target and every grid time up to it applied; `consumed` lines of the
- * range applied in all; `lastUs` its last applied receive time (or the start's); `identity` what its state was built from.
+ * range applied in all; `lastUs` its last applied receive time (or the start's); `identity` what its state was built from;
+ * `warmup` what a fresh start's book warm-up found (book-warmup.mjs warmUpBooks), else null.
  */
 export async function replayInstrument(job, { cancelled = () => false } = {}) {
   const started = performance.now();
@@ -61,6 +63,11 @@ export async function replayInstrument(job, { cancelled = () => false } = {}) {
   Object.assign(market, { id: job.id, source, correctionSupport: job.correctionSupport }); // as DeskService.buildReplay sets them
   market.useReplayTime();
   const trace = new ReadTrace(inherited), progress = { skipped: 0 };
+  // A market starting at the range start warms its books up from the latest images before it (book-warmup.mjs), as DeskService.buildReplay does.
+  // job.chain ({ verified: the desk's verified-read cache entries, or none }): a book without an image may be carried over from a day keyframe (the chain).
+  const chain = job.chain ? { settings: { includeConditionTrades: job.options.includeConditionTrades, heatHalfWindow: job.options.heatHalfWindow }, signals: job.options.signals,
+    verify: (cache => id => verifyReadIdentity(root, source, id, cache))(new Map(job.chain.verified || [])) } : null;
+  const warmup = start.kind === 'fresh' ? await warmUpBooks(market, { root, source, key, fromUs, trace, check: cancelled, chain }) : null;
   const kfo = job.keyframes, existing = new Set(kfo?.existing || []);
   let written = 0, bytes = 0, pending = null;
   const keyframe = async g => { // the state at grid time g, written while the replay goes on (one write at a time)
@@ -70,7 +77,7 @@ export async function replayInstrument(job, { cancelled = () => false } = {}) {
     pending = writeKeyframe(kfo.store, kfo.ctx, { ...position, raw }).then(n => { if (n) { written++; bytes += n; } }, noop);
   };
   const grid = async g => {
-    market.replayTime(g); market.sampleHeat(g / 1000);
+    market.replayTime(g); if (consumed > 0) market.sampleHeat(g / 1000); // heat from the market's first line of the range on (DeskService.installReplay)
     if (checkpointUs && g % checkpointUs === 0) await keyframe(g);
   };
   let applied = 0;
@@ -95,7 +102,7 @@ export async function replayInstrument(job, { cancelled = () => false } = {}) {
   await pending;
   market.flush();
   const raw = market.encode();
-  return { key, raw, consumed, lastUs, nextGridUs, identity: trace.snapshot(), applied, keyframes: { written, bytes }, ms: Math.round(performance.now() - started) };
+  return { key, raw, consumed, lastUs, nextGridUs, identity: trace.snapshot(), applied, keyframes: { written, bytes }, warmup, ms: Math.round(performance.now() - started) };
 }
 
 // ---- worker thread entry ----------------------------------------------------------------------------------------------

@@ -264,6 +264,24 @@ export function* encodeSteps(state, options = {}, partKeys = []) {
     return Buffer.concat([head, ...bufs]);
   } catch (e) { if (e?.message !== SHARED) throw e; return encodeState(state, options); }
 }
+/**
+ * Generator: decodes only the root and the parts named in `keys` (top-level fields encoded as parts by encodeSteps); the
+ * other parts are left out (null). Yields between steps. For a state encoded in one part the whole state is decoded.
+ * (A book warm-up carrying a day keyframe's books over: book-warmup.mjs — the tape and heat series are not needed.)
+ */
+export function* decodeFields(raw, keys) {
+  if (!Buffer.isBuffer(raw)) raw = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+  const opts = { inPlace: true };
+  if (!(raw.length >= 8 && raw[0] === 0x54 && raw.subarray(0, 4).equals(PARTS_MAGIC))) return fromPortable(deserialize(raw), opts);
+  const n = raw.readUInt32LE(4), bufs = []; let at = 8 + 4 * n;
+  for (let i = 0; i < n; i++) { const len = raw.readUInt32LE(8 + 4 * i); bufs.push(raw.subarray(at, at + len)); at += len; }
+  const root = fromPortable(deserialize(bufs[0]), opts);
+  for (const k of Object.keys(root)) {
+    const v = root[k]; if (!(v && typeof v === 'object' && Object.hasOwn(v, PART))) continue;
+    if (keys.includes(k)) { yield; root[k] = fromPortable(deserialize(bufs[v[PART]]), opts); } else root[k] = null;
+  }
+  return root;
+}
 /** Generator: yields between parts, returns the decoded state (encodeState bytes decode in one step). */
 export function* decodeSteps(raw) {
   if (!Buffer.isBuffer(raw)) raw = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength); // a Uint8Array (structured-cloned)

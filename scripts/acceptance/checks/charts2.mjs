@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { readdir, writeFile } from 'node:fs/promises';
 import { sleep, waitFor, request, hook } from '../lib/browser.mjs';
 import { readRecords, tapeFrom, folderOf } from '../lib/recording.mjs';
-import { streamRecords } from '../lib/flow-expect.mjs';
+import { streamRecords, streamWarmup } from '../lib/flow-expect.mjs';
 import { toTick, timeBars, sessionStartUs, valueArea, volumeProfile, zoneTime, tpoProfile } from '../lib/expect.mjs';
 import { renkoBricks, pnfColumns, vwapOf, sma, sameDayAt } from '../lib/expect-charts.mjs';
 import { perMinute, periodBars, deltaBars, rollingVwap, envelope, sessionMarks, sessionLevelsOf, nakedPoc, paceEvents, OrderRowBuilder, orderDelta, icebergBooked, compactCount, sampleWindow, decodePng, rgbOf, blend, close, tradingDateOf } from '../lib/expect-charts2.mjs';
@@ -329,6 +329,8 @@ export async function deepDeltaOrder(S) {
   // Expected: the recording's D / T lines from the feed's start (receive time ≥ the seek target) to the clock.
   // Streamed from the replay's start (a desk day holds millions of D lines): the resting book up to the target, then the rows.
   const builder = new OrderRowBuilder(S.atUs); let rebuilt = false;
+  // The order book the replay's range starts with (docs/LIVE_PROTOCOL.md#replay-book-warmup): the warm-up's market-by-order lines first.
+  await streamWarmup(S.store, { source: S.source, key: S.primary, fromUs: S.fromUs }, (r, _p, o) => { if (o && (r[1] === 'D' || r[1] === 'DE')) builder.add(r); });
   await streamRecords(S.store, { source: S.source, key: S.primary, fromUs: S.fromUs, toUs: Math.max(clock ?? 0, orders?.through ?? 0) + 2e6, types: ['D', 'DE', 'T', 'TC'] }, r => { if (r[1] === 'DE' && r[0] > S.atUs) rebuilt = true; builder.add(r); });
   const { rows } = builder.result(), through = orders?.through ?? null, barStart = shown?.start;
   const want = barStart != null && through != null ? R.map(r => orderDelta(rows, barStart, Math.min(barStart + BAR - 1, through), r)) : null;

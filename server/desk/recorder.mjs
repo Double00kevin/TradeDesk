@@ -20,6 +20,7 @@ import { join } from 'node:path';
 import { readSeekIndex, segmentFromIndex, readPieceIndex, segmentFromPieces } from './seek-index.mjs';
 import { pruneDerived } from './keyframes.mjs';
 import { segmentRecords, newReport, recoveryFigures, RECOVERY_VERSION } from './recovery.mjs';
+import { BookEvents, BOOK_EVENTS_VERSION, INDEX_BOOK_EVENTS_MAX } from './book-events.mjs';
 
 const KEY_INDEX = { HTE: 2, BARE: 2, VAP: 2, INC: 2 };
 
@@ -102,7 +103,7 @@ export class Recorder {
       const dir = join(this.root, hour.slice(0, 10), source, safe(key)), hh = Number(hour.slice(11, 13));
       const gzip = createGzip({ level: 3 });
       // Index figures are counted as lines are written (no re-reading); the segment file is always new.
-      s = { hour, gzip, file: join(dir, segmentName(hh)), out: null, index: { lines: 0, firstUs: null, lastUs: null, gaps: [], quiet: [], damaged: false, unparsable: 0 }, fresh: false };
+      s = { hour, gzip, file: join(dir, segmentName(hh)), out: null, index: { lines: 0, firstUs: null, lastUs: null, gaps: [], quiet: [], damaged: false, unparsable: 0 }, book: new BookEvents(INDEX_BOOK_EVENTS_MAX), fresh: false };
       gzip.on('error', e => this.fail('compress', s.file, e));
       // The file opens once its directory exists; gzip buffers until then. The segment is the next
       // part after every segment already in the folder for this hour, created exclusively (an existing
@@ -132,8 +133,9 @@ export class Recorder {
     const ix = s.index;
     if (ix.lastUs != null && receiveUs - ix.lastUs >= QUIET_US) ix.quiet.push({ fromUs: ix.lastUs, toUs: receiveUs });
     if (ix.firstUs == null) ix.firstUs = receiveUs;
-    ix.lastUs = ix.lastUs == null ? receiveUs : Math.max(ix.lastUs, receiveUs); ix.lines++;
+    ix.lastUs = ix.lastUs == null ? receiveUs : Math.max(ix.lastUs, receiveUs);
     if (message[0] === 'GAP' && ix.gaps.length < 1000) ix.gaps.push(receiveUs);
+    s.book.add(message, 0, receiveUs, ix.lines); ix.lines++; // where the books' images are (book-events.mjs: the replay book warm-up finds them here)
     // Batch writes into the compressor: one zlib call per ~64 KiB instead of per line.
     s.pending = (s.pending || '') + text;
     if (s.pending.length >= 65536) { s.gzip.write(s.pending); s.pending = ''; }
@@ -151,7 +153,7 @@ export class Recorder {
     await new Promise(resolve => { if (!s.out) return resolve(); s.out.once('finish', resolve); s.out.once('error', resolve); s.gzip.end(); });
     // The hour's index is written when its file is closed (from the counts kept while writing;
     // rebuilt later by a scan if the file changes or was not new).
-    if (s.out && s.fresh && this.indexOnClose) await writeHourIndex(s.file, s.index).catch(e => this.fail('index', s.file, e));
+    if (s.out && s.fresh && this.indexOnClose) await writeHourIndex(s.file, { ...s.index, ...bookFigures(s.book) }).catch(e => this.fail('index', s.file, e));
   }
   async close() {
     const all = [...this.streams.values()].map(s => this.finish(s));
@@ -222,6 +224,9 @@ export class Recorder {
     return { removed, totalBytes: total };
   }
 }
+
+/** A segment's book events for its hour index (book-events.mjs): the list, or only the overflow mark when it ran over. */
+function bookFigures(ev) { return ev.overflow ? { bookVersion: BOOK_EVENTS_VERSION, bookOverflow: true } : { bookVersion: BOOK_EVENTS_VERSION, book: ev.events }; }
 
 async function dirSize(path) {
   let total = 0;
@@ -542,8 +547,20 @@ async function* rangeBatches(root, source, key, fromUs, toUs, batch, skip, progr
  * checkpoint was written blessed state built from earlier bytes).
  */
 export class ReadTrace {
-  constructor(inherited = null) { this.inherited = inherited; this.listings = []; this.reads = []; }
+  constructor(inherited = null) { this.inherited = inherited; this.listings = []; this.reads = []; this.derived = []; }
   listing(key, hourUs, names) { this.listings.push({ key, hourUs, names: [...names] }); }
+  /**
+   * The state also depends on what `identity` says was read (a day keyframe a book warm-up carried its books over from:
+   * book-warmup.mjs): its listings and segments join this trace's (its derived entries do not — the warm-up notes its own).
+   */
+  inherit(identity) {
+    const i = this.inherited || { version: 1, listings: [], segments: [], derived: [] };
+    this.inherited = { version: 1, listings: [...i.listings, ...identity.listings], segments: [...i.segments, ...identity.segments], derived: [...(i.derived || [])] };
+  }
+  /** A derived entry (a book warm-up's outcome, book-warmup.mjs): kept with the identity, checked by verifyWarmups. */
+  note(entry) { this.derived.push(entry); }
+  /** The derived entries (inherited and own), without a snapshot's copies of the reads. */
+  notes() { return [...(this.inherited?.derived || []), ...this.derived]; }
   segment(key, hourUs, name, part) {
     const e = { key, hourUs, name, part, bytes: 0, hash: createHash('sha256'), complete: false }; this.reads.push(e);
     return { data: c => { e.hash.update(c); e.bytes += c.length; }, end: () => { e.complete = true; } };
@@ -555,11 +572,13 @@ export class ReadTrace {
     for (const l of [...(this.inherited?.listings || []), ...this.listings]) add(listings, { key: l.key, hourUs: l.hourUs, names: [...l.names] }, 'L' + JSON.stringify([l.key, l.hourUs, l.names]));
     const reads = [...(this.inherited?.segments || []), ...this.reads.map(e => ({ key: e.key, hourUs: e.hourUs, name: e.name, part: e.part, bytes: e.bytes, sha256: e.hash.copy().digest('hex'), complete: e.complete }))];
     for (const x of reads) add(segments, { ...x }, 'S' + JSON.stringify([x.key, x.hourUs, x.name, x.bytes, x.sha256, x.complete]));
+    const derived = [];
+    for (const d of this.notes()) add(derived, d, 'D' + JSON.stringify(d));
     // A fixed order (instrument, hour, part; a stable sort keeps what one segment's entries were in): readers that open
     // together (ReplaySession.openReaders) record in no particular order.
     const order = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.hourUs - b.hourUs || (a.part ?? 0) - (b.part ?? 0));
-    listings.sort(order); segments.sort(order);
-    return { version: 1, listings, segments };
+    listings.sort(order); segments.sort(order); derived.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : (a.fromUs ?? 0) - (b.fromUs ?? 0)));
+    return { version: 1, listings, segments, ...(derived.length ? { derived } : {}) };
   }
 }
 /** SHA-256 of the first `size` bytes of a file, or null when the file is shorter or cannot be read. */
@@ -650,18 +669,19 @@ export const INTACT_CHECK = 1;
  */
 export async function scanHour(file, { turn = null } = {}) {
   const scan = async intact => {
-    const out = { lines: 0, firstUs: null, lastUs: null, gaps: [], quiet: [], damaged: false, unparsable: 0 }, report = newReport();
+    const out = { lines: 0, firstUs: null, lastUs: null, gaps: [], quiet: [], damaged: false, unparsable: 0 }, report = newReport(), book = new BookEvents(INDEX_BOOK_EVENTS_MAX);
     for await (const records of segmentRead(file, 4096, null, report, intact)) {
       if (turn) await turn(); // (Recorder.recoverTails: background work that waits for foreground operations)
       for (const m of records) {
         const t = m[0];
         if (out.lastUs != null && t - out.lastUs >= QUIET_US) out.quiet.push({ fromUs: out.lastUs, toUs: t });
         if (out.firstUs == null) out.firstUs = t;
-        out.lastUs = out.lastUs == null ? t : Math.max(out.lastUs, t); out.lines++;
+        out.lastUs = out.lastUs == null ? t : Math.max(out.lastUs, t);
         if (m[1] === 'GAP' && out.gaps.length < 1000) out.gaps.push(t);
+        book.add(m, 1, t, out.lines); out.lines++;
       }
     }
-    out.damaged = report.damaged; out.unparsable = report.unparsable;
+    out.damaged = report.damaged; out.unparsable = report.unparsable; Object.assign(out, bookFigures(book));
     return { out, report };
   };
   // A clean gunzip of the whole file is the intact case; anything else is read piece by piece (the reader's rule too).

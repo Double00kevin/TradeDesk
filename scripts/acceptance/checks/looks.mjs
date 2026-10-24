@@ -23,7 +23,7 @@ import { readRecords, tapeFrom } from '../lib/recording.mjs';
 import { timeBars, sessionStartUs, toTick, zoneParts, valueArea, tpoProfile } from '../lib/expect.mjs';
 import { sameDayAt } from '../lib/expect-charts.mjs';
 import { paceEvents } from '../lib/expect-charts2.mjs';
-import { streamRecords, signalsFrom, Books } from '../lib/flow-expect.mjs';
+import { streamRecords, streamWarmup, signalsFrom, Books } from '../lib/flow-expect.mjs';
 import { tradingDateOf, tickBars, zigzagOf, deltaPct, confluenceTd, unfinished, bestOfLevels, regimeMinutes, bookReadings, ReloadReading, WallReading } from '../lib/expect-studies.mjs';
 import { heatSamples, restarts, appliedAt, reloadThresholdOf, trackerOf, stopSpotterOf, importantLevels, paceRestartAt } from './studies.mjs';
 import { twoSession, closeTwo } from './charts2.mjs';
@@ -176,6 +176,7 @@ export class Looks {
     const mbo = { tot: [new Map(), new Map()], dirty: true, orders: null };
     const bump = (o, d) => { if (!o) return; const m = mbo.tot[o.side], v = (m.get(o.tick) || 0) + d * o.size; if (v > 0) m.set(o.tick, v); else m.delete(o.tick); };
     console.log('[looks] day scan of ' + key + ' (TD Reload / TD Wall readings, synthetic 250 ms sampling) …');
+    await streamWarmup(this.store, { source: this.source, key, fromUs: this.fromUs }, (r, p, o) => books.warm(r, p, o)); // the books at the replay's range start (as heatSamples; LIVE_PROTOCOL#replay-book-warmup)
     await streamRecords(this.store, { source: this.source, key, fromUs: this.fromUs, toUs: this.toUs, types: ['QI', 'Q', 'GAP', 'BB', 'D', 'DE', 'T', 'TC'] }, r => {
       const us = r[0];
       if (next == null) next = Math.ceil(us / 250e3) * 250;
