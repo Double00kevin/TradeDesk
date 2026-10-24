@@ -1,6 +1,6 @@
 # Desk acceptance status per PROJECT row — October 24, 2026
 
-Docs only (`docs/project-accepted-oct23`, from main fd00c95). No code, harness, engine or row-state change. Evidence: Kevin's desk run reports of October 23 evening (`runtime\acceptance\2026-10-23\<folder>\report.json`, label `desk`), plus the October 22 desk results already written in PROJECT.
+Docs only. First pass `docs/project-accepted-oct23` (from main fd00c95, PR #57): the October 23 desk reports. This refresh `docs/project-accepted-oct24` (from main e5734fb): the October 24 desk reports and looks review below. No code, harness, engine or row-state change. Evidence: Kevin's desk run reports (`runtime\acceptance\<date>\<folder>\report.json`, label `desk`), the October 22 desk results already written in PROJECT, and an independent reviewer's verdicts on the looks-suite screenshots.
 
 | Report folder | Command / day | Build (main at the run's start) | Result used |
 |---|---|---|---|
@@ -11,23 +11,33 @@ Docs only (`docs/project-accepted-oct23`, from main fd00c95). No code, harness, 
 | platform-215748 | PL-ASOF, 2026-10-23 | e68a3e2 | PL-ASOF PASS |
 | platform-final-180223 | `--suite platform-final`, 2026-10-12 | 787510b | PL-PROVENANCE, PL-BACKUP, PL-EMCAL PASS |
 | platform-171533 | `--suite platform`, 2026-10-12 | 787510b | not needed: every check it holds is in a newer run |
+| **run-025918** (Oct 24) | `run.mjs --suite charts,studies --day 2026-10-23` — two-session replay (2026-10-22 session before the 2026-10-23 target, 11:58 CT) | b76f078 | 178 PASS / 3 SKIP / 0 FAIL — SKIPs: DRAW-ROLLPASTE (needs ESH7), STUDY-MBOINPUT and STUDY-DD-ORDER (replay MBO warm-up fix not yet on main; both PASS in run-191533) |
+| **budgets-seeks-002327** (Oct 24) | `budgets.mjs --phase seeks` | fd00c95 (engine v16, day keyframes) | 4/4 PASS — cold 36.4 s state / 38.0 s delivered, checkpoint 2.6 s, forward 3.6 s, keyframe 0.57 s |
+| **budgets-reopen-004011** (Oct 24) | `budgets.mjs --phase reopen` after a desk stop / start | fd00c95 | 2/2 PASS — exact 0.78 s state / 3.4 s delivered, cold 34.5 s / 37.0 s |
+| **looks review** (Oct 24) | `run.mjs --suite looks` screenshots, run-020905 (2026-10-12 replay) and run-021545 (2026-10-23 replay), both 11:58 CT | a66dccc | independent reviewer's verdict per look: PASS counts as the row's look step done; FAIL / CANNOT-JUDGE stays pending |
 
 ## Rule (applied by a script)
 
-A script (session scratchpad `acc/accept-status.mjs`; not committed) parses `docs/ACCEPTANCE.md` (`## Matrix` and `## Study inventory`: 220 rows → required check ids and the manual step) and the reports (check id → status), and maps each row to its PROJECT line. A row is **accepted on the desk** when every required check id has a PASS in a desk report on a build at or after the row's code (all runs are after PR #44 / #49), its manual step is "None beyond …", "None (… automated)", "Automated …; nothing manual", optional, or a SKIP re-run that the checks themselves cover, rows it says "See …" are accepted too, its PROJECT state is BUILT, and its PROJECT note carries no open live (C) or Kevin (D) item. Judgments the script encodes, each listed here so they can be checked:
+A script (session scratchpad `acc24/accept-status.mjs`; not committed) parses `docs/ACCEPTANCE.md` (`## Matrix` and `## Study inventory`: 220 rows → required check ids and the manual step) and the reports (check id → status; a budgets report's `verdicts` count as checks), and maps each row to its PROJECT line. A row is **accepted on the desk** when every required check id has a PASS in a desk report on a build at or after the row's code (all runs are after PR #44 / #49), its manual step is "None beyond …", "None (… automated)", "Automated …; nothing manual", optional, a SKIP re-run that the checks themselves cover, or a look the October 24 review passed; rows it says "See …" are accepted with the row they point to; its PROJECT state is BUILT, and its PROJECT note carries no open live (C) or Kevin (D) item. Judgments the script encodes, each listed here so they can be checked:
 
 - Nine DOM catalog rows' manual steps say "(batch acceptance/flow2)": that batch's checks do exactly those steps and passed (run-191533) — Big Trades = FL-DOM-BIGTRADES, Book Speed = FL-DOM-BOOKSPEED, Cumulative Iceberg/Stop = FL-DOM-ICESTOP + FL-SIG-CUMTEXT, CVD = FL-DOM-CVD, Delta Bar = FL-DOM-DELTABAR, POC Dynamic = FL-DOM-POC, Session Imbalance = FL-DOM-SESSIMB, Volume Swing = FL-DOM-VSWING, VWAP + Envelopes = FL-DOM-VWAP-PERIODS. "Volume/Delta Sprint" ("automated there") = ST-SPRINT. The matrix text predates these checks; `scripts/acceptance/study-matrix.mjs` could list them on those rows (not changed here: docs only).
-- "Look" / "visual" steps stay pending (group 5) even when the screenshot exists in the report's `screens\`.
-- Oct 22 budget results (BUD-SEEK-*, BUD-REOPEN-*) are not used: the seek path changed since (engine v16, PRs #50, #54, #56). The October 23 endurance run (build 48bef16, before PRs #42–#49; END-LOSS PASS, END-RUN hub PASS, frame / input PASS on visible minutes, browser heap / hub stalls FAIL) is not in these reports and predates the fixes, so its budgets count as not run on a current build. F15.02 keeps its October 22 note (BUD-SEEK-FWD then); a seeks run on current main reconfirms it.
+- Looks: a look whose October 24 verdict is PASS counts as done — F07.01, F07.04, F09.06 (both days), E04, E18 (both days; Flow: Stop Spotter points to it), On Candle Stats, Annotations Overlay, Text on Chart, DOM Volume, Unfinished Auction Tracker (2026-10-12); F13.05 (also F08.07's TD Wall look) and E10 on 2026-10-23, where walls exist (2026-10-12: CANNOT-JUDGE, no wall in the window). F19.05's High Contrast first look passed but its step is Kevin's monitors with a pop-out, so it stays in group 3. FAIL / CANNOT-JUDGE looks stay pending (group 5) with the verdict. PR #60 (after the screenshots; drawing only, no study value change) also touched the drawing of E10 (labels thinned), E18 / Stop Spotter (note names the linked bar type), On Candle Stats (newest complete mark solid) and DOM Volume (% header "% session"); their reviewed values, positions and states are unchanged, so their PASS stands — PR #60's own desk checklist re-looks them cosmetically. Delta % Highlight's FAIL was the glyph defect PR #60 fixed: pending until re-looked.
+- Seek / reopen budgets: only the October 24 runs on fd00c95 (after PRs #50, #54, #56) are used; October 22 results are not. The October 23 endurance run (build 48bef16, before PRs #42–#49) predates the fixes, so the live budgets / END-* count as not run on a current build. F15.02 keeps its October 22 note; BUD-SEEK-FWD PASS (budgets-seeks-002327) reconfirms it.
 - PR #50 (3ee8c53) changed `src/core/book.mjs` after run-191533 (bb42091): its handoff proves identical replay results (reference test against 787510b), so the flow rows checked on bb42091 count.
+- STUDY-PACE-EVENTS (F08.06) PASS in run-025918. PR #60's handoff notes the suite's expected TD Pace calculation starts at its 75-min lookback (10:43 CT on 2026-10-23) as if it were a restart; a harness follow-up is open. The check passed as written.
 - HARNESS-RESTORE FAILs in platform-203732 / platform-210540 (a replay left saved) are harness integrity, not a PROJECT row.
-- PARTIAL rows whose checks all pass stay unaccepted with their PROJECT reason (F18.01: PL-SESSIONS PASS; E26: PL-EMCAL PASS); their notes now say the check passed.
+- PARTIAL rows whose checks all pass stay unaccepted with their PROJECT reason (F18.01: PL-SESSIONS PASS; E26: PL-EMCAL PASS; ADR Target: ST-ADR PASS in run-025918 — its PROJECT note, which only accepted rows' notes change here, still says the check is pending).
 
 ## Counts
 
-Rows noted as accepted on the desk: **17 before → 125 after** (108 new; 95 not accepted). By kind: features 9 → 39 of 88, E records 2 → 10 of 28, additional capabilities 2 → 5 of 16, study inventory 4 → 71 of 88.
+Rows noted as accepted on the desk: **125 before → 147 after** (22 new October 24; 73 not accepted — F08.06 held back by the PM: its STUDY-PACE-EVENTS expected side has the lookback-restart issue, fix on `acceptance/looks2`). By kind: features 39 → 47 of 88, E records 10 → 14 of 28, additional capabilities 5 → 5 of 16, study inventory 71 → 81 of 88. (October 23 pass: 17 → 125.)
 
-Newly accepted October 23 (PROJECT notes "**Accepted on the desk October 23** (<check ids> PASS, <report folder>)"; their trailing "desk check pending" clause removed):
+Newly accepted October 24 (PROJECT notes "**Accepted on the desk October 24** (<check ids> PASS, <report folders>; look <id> PASS, reviewed October 24, <looks run>)"; their trailing "desk check pending" clause removed):
+- **Features (9):** F06.06, F08.06, F09.04, F09.05, F15.01 (checks; F15.01 with BUD-SEEK-COLD); F07.01, F07.04, F09.06, F13.05 (checks + look).
+- **E records (4):** E03 (as F09.04); E04, E10, E18 (checks + look).
+- **Study inventory (10):** conventional Pivot Points; context Auction Gap Tracker, Important Levels; named Session levels (two-session checks); flow Stop Spotter (as E18), On Candle Stats, Annotations Overlay, Text on Chart; DOM Volume; named Unfinished Auction Tracker (checks + look).
+
+Accepted October 23 (108; PROJECT notes "**Accepted on the desk October 23** (<check ids> PASS, <report folder>)"; their trailing "desk check pending" clause removed):
 - **Features (30):** F06.02, F06.03, F06.05, F07.06, F08.01, F08.02, F08.04, F08.05, F09.01, F09.02, F09.03, F09.08, F10.02, F10.03, F10.05, F11.03, F11.04, F12.01–F12.05, F13.01, F13.02, F13.04, F13.06, F14.13, F19.01, F19.03, F19.06.
 - **E records (8):** E01, E02, E05, E09, E14, E16, E17, E19.
 - **Additional (3):** Correlation viewer, Manual prep and session review, Full trading-day coverage.
@@ -45,7 +55,7 @@ A row with items in more than one group is listed in each, with only that group'
 - **F06.01** (BUILT) — Live RTH: Intraday history 5 days on a minute-history chart loads 5 days (band reaches 5 sessions back)
 - **F06.04** (BUILT) — Live RTH chart: minute history before the tape shaded and labelled "minute history"; a band bar's hover says source minute history; live Rithmic tick history: sessions served, time per session, and provenance on real data (PROJECT C item)
 - **F06.07** (BUILT) — BUD-INPUT not run on a current build (live budgets / 6.5 h endurance during RTH)
-- **F08.07** (BUILT) — TD ORP projections with ≥ 20 sessions of minute history (Rithmic history on a live connection) *(also group 5)*
+- **F08.07** (BUILT) — TD ORP projections with ≥ 20 sessions of minute history (Rithmic history on a live connection)
 - **F08.09** (BUILT) — Gap Detector on a minute-history chart = `run.mjs --print-expected charts` F08_09 values (Rithmic minute history)
 - **F10.01** (BUILT) — BUD-DATALAT not run on a current build (live budgets / 6.5 h endurance during RTH); live RTH: new ESZ6 prints appear in T&S within 1 s with BUY / SELL
 - **F11.01** (BUILT) — BUD-DATALAT not run on a current build (live budgets / 6.5 h endurance during RTH); live RTH: DOM footer reads "book ready + MBO" and the spread follows the live BBO
@@ -54,7 +64,7 @@ A row with items in more than one group is listed in each, with only that group'
 - **F11.06** (BUILT) — live RTH: "stale" after 5 s without book updates; "rebuilding" from a feed gap to the next image
 - **F15.03** (BUILT) — live MBO check: Deep Delta "Order" values start when the per-order feed starts (PROJECT C item)
 - **F15.04** (BUILT) — alert from the saved rule on a live market fires once at the bar close, logged
-- **F15.06** (BUILT) — BUD-HUB not run on a current build (live budgets / 6.5 h endurance during RTH) *(also group 5)*
+- **F15.06** (BUILT) — BUD-HUB not run on a current build (live budgets / 6.5 h endurance during RTH)
 - **F17.01** (BUILT) — PLL-SEARCH not run (platform-live.mjs on live Rithmic)
 - **F17.02** (BUILT) — live check on a variable-tick instrument (e.g. a CME futures option; none is recorded) (PROJECT C item)
 - **F17.03** (BUILT) — PLL-CAPS not run (platform-live.mjs on live Rithmic) *(also group 2)*
@@ -62,7 +72,7 @@ A row with items in more than one group is listed in each, with only that group'
 - **F18.02** (BUILT) — PLL-MARKET-STATE not run (platform-live.mjs on live Rithmic) *(also group 5)*
 - **F18.03** (BUILT) — continuous ES chart (daily, live history): roll marks at 2026-09-10 and 2026-12-10 with back / ratio labels
 - **F19.08** (PARTIAL) — BUD-FRAME, BUD-INPUT, BUD-DATALAT, BUD-BHEAP, BUD-HUB, END-RUN not run on a current build (live budgets / 6.5 h endurance during RTH) *(also group 3, 5)*
-- **E11** (BUILT) — TD ORP projections with ≥ 20 sessions of minute history (Rithmic history on a live connection) (via F08.07) *(also group 5)*
+- **E11** (BUILT) — TD ORP projections with ≥ 20 sessions of minute history (Rithmic history on a live connection) (via F08.07)
 - **E12** (BUILT) — live MBO check: Deep Delta "Order" values start when the per-order feed starts (PROJECT C item) (via F15.03); alert from the saved rule on a live market fires once at the bar close, logged (via F15.04)
 - **F01 instrument-aware precision** (BUILT) — ZN is not among the replay's instruments (PL-PRECISION covered 6J and the other currencies): open the live ZNZ6 DOM and compare its 32nds
 - **Watchlist and confluence** (BUILT) — PLL-WATCHLIST not run (platform-live.mjs on live Rithmic) *(also group 5)*
@@ -108,7 +118,7 @@ Kevin's own journal, files, folder, monitors, hearing, screen reader, entitlemen
 - **F16.03** (BUILT) — PL-JOURNAL-LEDGER SKIP: Kevin's journal is not empty (the harness never imports into it); Kevin's trades: FIFO and average totals equal his platform statement
 - **F16.04** (BUILT) — PL-JOURNAL-HYPO SKIP: Kevin's journal is not empty (the harness never imports into it)
 - **F16.05** (BUILT) — PL-JOURNAL-EXPORT SKIP: Kevin's journal is not empty (the harness never imports into it); export Kevin's journal (JSON, trades CSV) and keep the files
-- **F19.05** (BUILT) — look at High Contrast on Kevin's monitors: chart, DOM and a pop-out legible
+- **F19.05** (BUILT) — High Contrast first look PASS (Oct 24: chart, DOM legible; DOM ladder body not #000 — theme repaint fixed by PR #60); a pop-out on Kevin's monitors remains
 - **F19.08** (PARTIAL) — move a pop-out to the second monitor and back: it redraws *(also group 1, 5)*
 - **F02 accessible chart identity** (BUILT) — Narrator on: Tab into a chart, Shift+← / → read bars aloud; panel names read with instrument and state
 - **F03 chart-library patch evaluation** (UNRESOLVED) — UNRESOLVED engineering decision (no acceptance check)
@@ -117,63 +127,34 @@ Kevin's own journal, files, folder, monitors, hearing, screen reader, entitlemen
 
 ### 4. Needs a two-session replay
 
-These SKIP because the 2026-10-12 replay holds no earlier session. The desk has full recordings of the 2026-10-22 and 2026-10-23 sessions: run `node scripts\acceptance\run.mjs --suite charts,studies --day 2026-10-23` (target 11:58 CT 2026-10-23; the suites take the 2026-10-22 day as the earlier session). Note: the 2026-10-22 trading session holds the 07:35–09:01 CT recording hole; the harness compares with its own reading of the same files, so previous-session values are checked as recorded. The same run is the gap-free baseline that STUDY-PACE-EVENTS (F08.06, group 5) needs.
-
-- **F06.06** (BUILT) — CH-PREVCLOSE SKIP: no earlier session in the replay; STUDY-SESSIONLEVELS SKIP: no earlier session in the replay
-- **F09.04** (BUILT) — PROF-COMPOSITE2 SKIP: no earlier session in the replay
-- **F09.05** (BUILT) — PROF-NAKED SKIP: no earlier session in the replay
-- **E03** (BUILT) — PROF-COMPOSITE2 SKIP: no earlier session in the replay (via F09.04)
-- **Conventional: ADR Target** (PARTIAL) — ST-ADR SKIP: no earlier session in the replay *(also group 5)*
-- **Conventional: Pivot Points** (BUILT) — ST-PIVOTS SKIP: no earlier session in the replay
-- **Context: Auction Gap Tracker** (BUILT) — ST-AGAP SKIP: no earlier session in the replay
-- **Context: Important Levels** (BUILT) — ST-IMPORTANT SKIP: no earlier session in the replay
-- **DOM: Important Levels** (BUILT) — ST-IMPORTANT SKIP: no earlier session in the replay *(also group 5)*
-- **Named: Session levels** (BUILT) — ST-IMPORTANT SKIP: no earlier session in the replay; STUDY-SESSIONLEVELS SKIP: no earlier session in the replay
+None remain: run-025918 (`run.mjs --suite charts,studies --day 2026-10-23`, the 2026-10-22 session as the earlier one) passed every check that had SKIPped for want of an earlier session — CH-PREVCLOSE, STUDY-SESSIONLEVELS, PROF-COMPOSITE2, PROF-NAKED, ST-ADR, ST-PIVOTS, ST-AGAP, ST-IMPORTANT — and STUDY-PACE-EVENTS on the gap-free baseline. ADR Target (PARTIAL) and DOM Important Levels (look) remain in group 5 for other reasons.
 
 ### 5. Other
 
-Looks at screenshots or the screen (Claude can do these on the desk), seek / reopen budgets on current main (any time; one desk stop / start), other recordings or calendar days, umbrella rows, and PARTIAL / UNRESOLVED reasons.
+Looks still pending (FAIL / CANNOT-JUDGE on October 24; Claude can re-look on the desk with `run.mjs --suite looks`), other recordings or calendar days, umbrella rows, and PARTIAL / UNRESOLVED reasons.
 
-- **F07.01** (BUILT) — look at screens/charts-drawings.png of run-191533: each drawing type drawn as named
 - **F07.03** (BUILT) — DRAW-ROLLPASTE SKIP: needs a second ES contract in the replay (record CME:ESH7 beside ESZ6 for a session, then `--keys …,CME:ESH7`)
-- **F07.04** (BUILT) — look once with real windows: the linked line on the other chart (values are CH-CROSSHAIR)
-- **F08.06** (BUILT) — STUDY-PACE-EVENTS SKIP: the 2026-10-12 replay has < 5 min after a gap-free 30-min baseline; re-run on the 2026-10-23 recording (gap-free session)
-- **F08.07** (BUILT) — TD Wall: the F13.05 look *(also group 1)*
-- **F09.06** (BUILT) — look at screens/charts2-tpo-letters.png of run-191533: letters drawn
-- **F13.03** (BUILT) — TD Reload bands at 11:58 vs DEFINITIONS#td-reload (look; thresholds and counts automated)
-- **F13.05** (BUILT) — TD Wall on the DOM TD column at 11:58: W rows = the chart's walls (look)
-- **F15.01** (BUILT) — BUD-SEEK-COLD not run on a current build (seek / reopen budgets: `budgets.mjs --phase seeks`, then a desk stop / start and `--phase reopen`, on main after PR #54/#56)
-- **F15.06** (BUILT) — BUD-SEEK-KF, BUD-SEEK-CKPT, BUD-REOPEN-EXACT, BUD-REOPEN-COLD not run on a current build (seek / reopen budgets: `budgets.mjs --phase seeks`, then a desk stop / start and `--phase reopen`, on main after PR #54/#56) *(also group 1)*
+- **F13.03** (BUILT) — look CANNOT-JUDGE (Oct 24, both days): no reload band in 10:35–11:58 and the looks suite gives no expected band list (thresholds 312 / 162 match)
 - **F17.05** (BUILT) — mapped FX overlay case: needs a market in another currency (e.g. EUREX:FDAXZ6) in a replay or live; CH-OVERLAY-FX passed only the same-currency refusal
 - **F18.01** (PARTIAL) — stays PARTIAL (table data): 41 CME holiday halt / early-close rows unconfirmed (CME trading-hours page, readable in a browser on the desk PC); overnight/reset acceptance; PL-SESSIONS itself PASS (platform-195011)
 - **F18.02** (BUILT) — on a holiday or halt day the chip shows closed / halted with the calendar reason (next CME holiday: Thanksgiving, 2026-11-26) *(also group 1)*
 - **F18.05** (PARTIAL) — stays PARTIAL: contract-specific exercise / expiry-time / settlement / multiplier policies (futures-option style only if supplied; Rithmic expiry zone unconverted) *(also group 2)*
 - **F19.08** (PARTIAL) — stays PARTIAL: browser cost of the full snapshot after each back-fill merge (protocol decision after a desk re-measure) *(also group 1, 3)*
-- **E04** (BUILT) — hover a completed swing leg: its note names both swings and their confirming bars (look)
-- **E08** (BUILT) — acceleration / slowdown / exhaustion marks vs DEFINITIONS#td-pace (look; events need the 30-min baseline)
-- **E10** (BUILT) — TD Wall bands at 11:58: held / broken / pulled vs DEFINITIONS#td-wall (look)
-- **E11** (BUILT) — TD Wall: the F13.05 look (via F08.07) *(also group 1)*
-- **E15** (BUILT) — TD Reload bands at 11:58 vs DEFINITIONS#td-reload (look; thresholds and counts automated) (via F13.03)
-- **E18** (BUILT) — MBO panel Stop Spotter at 11:58: each entry is a stop-run sweep of FL-SIG-SWEEPS (look)
-- **E20** (BUILT) — Regime strip at 11:58: class sequence vs DEFINITIONS#td-liquidity-regime (look; no independent TD Regime)
+- **E08** (BUILT) — look FAIL (Oct 24, both days) judged against the looks suite's restarts — reviewer wrong per PR #60: the 10-12 mark is the pre-gap 11:30 event, the 10-23 "restart" is the suite's 75-min lookback (suite follow-up open); labels were unreadable (thinned by PR #60); re-look
+- **E15** (BUILT) — look CANNOT-JUDGE (Oct 24, both days): no reload band in 10:35–11:58 and the looks suite gives no expected band list (thresholds 312 / 162 match) (via F13.03)
+- **E20** (BUILT) — look CANNOT-JUDGE (Oct 24): 2 boundary cells (11:44, 11:49) need the desk's hover d / u / v
 - **F04 chart workflow** (BUILT) — umbrella row: accepted when every F06–F19 row is
 - **F05 flow/options exploration** (BUILT) — umbrella row: accepted when its F09–F15 and E rows are
-- **Watchlist and confluence** (BUILT) — Confluence Identifier on an ESZ6 chart: its levels are the inputs it names (look) *(also group 1)*
+- **Watchlist and confluence** (BUILT) — Confluence look CANNOT-JUDGE (Oct 24): count 0 expected, no band, hover or status line shown *(also group 1)*
 - **Preserved history and provenance** (BUILT) — TradeDesk.cmd provenance view lists each day's versions; a damaged segment named with records read / dropped
-- **Durable history and shared events** (PARTIAL) — BUD-REOPEN-EXACT not run on a current build (seek / reopen budgets: `budgets.mjs --phase seeks`, then a desk stop / start and `--phase reopen`, on main after PR #54/#56); stays PARTIAL: as-of corrections, deduplication, history merge, power-loss / multiwriter acceptance on real recordings *(also group 1)*
-- **Conventional: ADR Target** (PARTIAL) — stays PARTIAL: label controls not confirmed in code *(also group 4)*
-- **Flow: Delta % Highlight** (BUILT) — look: highlighted bars marked ▲ / ▼ with the value (screens/studies-flow.png)
-- **Flow: Stop Spotter** (BUILT) — MBO panel Stop Spotter at 11:58: each entry is a stop-run sweep of FL-SIG-SWEEPS (look) (via E18)
-- **Flow: On Candle Stats** (BUILT) — look: the written numbers at the candles
-- **Flow: Annotations Overlay** (BUILT) — look: the note drawn at its bar and price
-- **Flow: Text on Chart** (BUILT) — look: the text drawn at its price
-- **DOM: Important Levels** (BUILT) — DOM Important Levels rows = the chart study (no automated DOM comparison) *(also group 4)*
-- **DOM: Volume** (BUILT) — look at the DOM Volume column per setting
-- **Named: Unfinished Auction Tracker** (BUILT) — look: the built-in tracker's lines end where ST-UNFINISHED repairs them
+- **Durable history and shared events** (PARTIAL) — stays PARTIAL: as-of corrections, deduplication, history merge, power-loss / multiwriter acceptance on real recordings *(also group 1)*
+- **Conventional: ADR Target** (PARTIAL) — stays PARTIAL: label controls not confirmed in code
+- **Flow: Delta % Highlight** (BUILT) — look FAIL (Oct 24): right bars and values, glyphs upside down — fixed by PR #60 after the screenshots; re-look on main e5734fb or later
+- **DOM: Important Levels** (BUILT) — look FAIL (Oct 24, 10-12: the DOM column keeps its R3 defaults, current / overnight off, while the chart study has them on — probably the looks setup) / CANNOT-JUDGE (10-23: no level in view, prior session not loaded)
 
 ## Suggested order
 
-1. Now (market closed, Claude on the desk): `run.mjs --suite charts,studies --day 2026-10-23` (group 4 + F08.06); seek / reopen budgets on current main (F15.01, F15.06, Durable history); the looks in group 5 from run-191533's `screens\`; `TradeDesk.cmd provenance` (Preserved history).
+1. Now (market closed, Claude on the desk, main e5734fb or later): `run.mjs --suite looks` again and re-look Delta % Highlight (PR #60 glyphs), E08 (after the suite's pace lookback follow-up), F13.03 / E15 and DOM Important Levels (looks setup), E20 (hover d / u / v), Confluence; `TradeDesk.cmd provenance` (Preserved history).
 2. Sunday from 17:00 CT: `platform-live.mjs` (PLL-SEARCH, PLL-CAPS, PLL-MARKET-STATE), Rithmic history steps (F06.01, F08.07, F08.09, F18.03, Overlay Symbol), ZN live DOM (F01).
-3. Monday RTH: endurance from before 08:30 CT (END-RUN, END-LOSS, BUD-* live), PLL-WATCHLIST / PLL-SCANNER / PLL-ADD, live DOM / tape steps, live alert (F15.04); Schwab gamma steps (group 2).
+3. Monday RTH: endurance from before 08:30 CT (END-RUN, END-LOSS, BUD-* live), PLL-WATCHLIST / PLL-SCANNER / PLL-ADD, live DOM / tape steps, live alert (F15.04); Schwab gamma steps (group 2); record CME:ESH7 beside ESZ6 for DRAW-ROLLPASTE (F07.03).
 4. Kevin when convenient: group 3.
