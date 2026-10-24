@@ -79,6 +79,10 @@ journal "Review" click times out, as in the previous run), PL-DAY-COVERAGE (the 
 PL-POPOUT-SIZE (headed pop-out 9 px shorter after a refresh, 828 vs 837 px — window chrome on the desk's screen; no UI change
 here). SKIPs as before. Hub over the whole suite: **no event-loop stall over 1 s and no "over budget" line**; its post-GC warning
 lines peaked at **1,844 MB** heap (≤ 2 GB; previous suite run 1.92 GB) with **RSS 3,020 MB** (previous 3.96 GB) — see Limits.
+Second suite run with the hub's metrics sampled every second (`platform-212226`, `samples2.ndjson`): the same 33 / 3 / 4, first
+seek **11.9 s**, next Go to 4.7 s; hub peaks **RSS 2,925 MB, post-GC heap 1,740 MB**, the highest RSS during PL-REPLAY-PACING /
+PL-SEEK-SUPERSEDE (one replay of 12 full-day markets, heap 1.2–1.7 GB, external buffers ~0.8 GB — not seek workers); one stall
+over 1 s: the simulator's connect burst at the start (1,113 ms, 302 k history lines, as noted in fix/full-day-replay), none from replay.
 The page logged "Cannot access 're' before initialization" ×6, as in the previous suite run and the main desk's runs
 (pre-existing, not this batch).
 
@@ -112,10 +116,10 @@ The page logged "Cannot access 're' before initialization" ×6, as in the previo
   the day) falls back to its earlier path for the whole replay (all instruments must share a keyframe time).
 - The worker's longest slice between looks at its control word is one full-day keyframe encode (MNQZ6 857 ms, ESZ6 515 ms) —
   in the worker thread, not the hub's event loop; a pause can take that long to land (a seek ends the worker at once).
-- **RSS over the whole platform suite on the isolated hub touched 3,020 MB once (20 MB over 3 GB)** with a 1.84 GB post-GC heap
-  (several suite replays and windows' full-day snapshots in the heap, not a seek's workers alone); the bench's seeks peak at
-  2.45–2.48 GB. A worker pool cannot go below one worker, so a seek started with the hub already near 3 GB can pass it. (A second
-  suite run with 1-s hub metrics was started to name the step; see the follow-up note if it is in this file.)
+- **RSS over the whole platform suite on the isolated hub: 3,020 MB once in run 1 (20 MB over 3 GB), 2,925 MB in run 2**, with
+  post-GC heaps of 1.84 / 1.74 GB: a replay's 12 full-day markets plus the windows' snapshots and buffers (heap 1.2–1.7 GB,
+  external ~0.8 GB), not seek workers; the bench's seeks peak at 2.45–2.48 GB. A worker pool cannot go below one worker, so a
+  seek started with the hub already near 3 GB can still pass it. The simulator's connect burst (1.1 s) is unchanged.
 - The worker memory model (64 MB + 3.5 B/line) is from the desk's figures for this day; the pool chose 1 worker for the
   forward seek at 2.0 GB RSS (5 s, within budget). RSS figures are the one bench process for both replays, as before.
 - Building a day takes ~13 min of one core (≤ 50 % of a core, so ~26 min, while a source is connected); the first desk start
