@@ -36,7 +36,7 @@ const rowsOf = id => ROWS.filter(r => r[3].includes(id)).map(r => r[0]);
 async function sha256(file) { const h = createHash('sha256'); let n = 0; for await (const c of createReadStream(file)) { h.update(c); n += c.length; } return { sha256: h.digest('hex'), bytes: n }; }
 async function filesUnder(root, rel = '') {
   const out = []; let ents; try { ents = await readdir(join(root, rel), { withFileTypes: true }); } catch { return out; }
-  for (const e of ents) { const r = rel ? rel + '/' + e.name : e.name; if (e.isDirectory()) out.push(...await filesUnder(root, r)); else if (e.isFile()) out.push(r); }
+  for (const e of ents) { const r = rel ? rel + '/' + e.name : e.name; if (e.isDirectory()) { for (const f of await filesUnder(root, r)) out.push(f); } else if (e.isFile()) out.push(r); }
   return out;
 }
 /** DEFINITIONS P1 desk-state set, written here from the definition's text (not from backup.mjs). */

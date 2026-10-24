@@ -2,6 +2,8 @@
 // mergeable histograms (endurance samples) and the PASS / FAIL judgements. Pure functions; unit-tested
 // (tests/acceptance-harness.test.mjs).
 
+import { maxOf } from './arrays.mjs';
+
 export const MB = 1024 ** 2, GB = 1024 ** 3;
 /** docs/DEFINITIONS.md#budgets. A miss is a defect, never a reason to change these numbers. */
 export const BUDGETS = {
@@ -34,7 +36,9 @@ export function percentile(xs, p) {
 const EDGES = (() => { const e = []; for (let x = 0.25; x <= 50; x += 0.25) e.push(Math.round(x * 100) / 100); for (let x = 55; x <= 1000; x += 5) e.push(x); for (let x = 1250; x <= 60000; x += 250) e.push(x); e.push(Infinity); return e; })();
 export function binOf(ms) { let lo = 0, hi = EDGES.length - 1; while (lo < hi) { const mid = (lo + hi) >> 1; if (ms <= EDGES[mid]) hi = mid; else lo = mid + 1; } return lo; }
 export function histogram(values = []) { const h = {}; for (const v of values) if (Number.isFinite(v)) { const b = binOf(v); h[b] = (h[b] || 0) + 1; } return h; }
-export function mergeHist(...hs) { const out = {}; for (const h of hs) for (const [b, n] of Object.entries(h || {})) out[b] = (out[b] || 0) + n; return out; }
+export function mergeHist(...hs) { return mergeHistList(hs); }
+/** mergeHist over an array of histograms (no spread into a call: the list grows with the run's samples). */
+export function mergeHistList(hs) { const out = {}; for (const h of hs) for (const [b, n] of Object.entries(h || {})) out[b] = (out[b] || 0) + n; return out; }
 export function histCount(h) { let n = 0; for (const c of Object.values(h || {})) n += c; return n; }
 export function histPercentile(h, p) {
   const n = histCount(h); if (!n) return null;
@@ -53,7 +57,7 @@ export function judgeFrame({ p95, p99, longOver200 = 0, minutes }) {
 }
 export const judgeInput = ({ p95, p99, n }) => verdict(n ? p95 <= BUDGETS.input.p95Ms && p99 <= BUDGETS.input.p99Ms : null, { p95, p99, n });
 export const judgeDataLatency = ({ p95, p99, n }) => verdict(n ? p95 <= BUDGETS.dataLatency.p95Ms && p99 <= BUDGETS.dataLatency.p99Ms : null, { p95, p99, n });
-export const judgeStalls = (stallsMs = []) => { const max = stallsMs.length ? Math.max(...stallsMs) : 0; return verdict(max <= BUDGETS.stall.maxMs, { stallsOver1s: stallsMs.filter(x => x > BUDGETS.stall.maxMs).length, maxMs: max }); };
+export const judgeStalls = (stallsMs = []) => { const max = stallsMs.length ? maxOf(stallsMs) : 0; return verdict(max <= BUDGETS.stall.maxMs, { stallsOver1s: stallsMs.filter(x => x > BUDGETS.stall.maxMs).length, maxMs: max }); };
 export const judgeHub = ({ maxPostGcHeap, maxRss }) => verdict(maxPostGcHeap == null && maxRss == null ? null : (maxPostGcHeap ?? 0) <= BUDGETS.hub.postGcHeapBytes && (maxRss ?? 0) <= BUDGETS.hub.rssBytes, { maxPostGcHeapMB: maxPostGcHeap == null ? null : Math.round(maxPostGcHeap / MB), maxRssMB: maxRss == null ? null : Math.round(maxRss / MB) });
 export const judgeBrowserHeap = ({ bytes, main }) => verdict(bytes == null ? null : bytes <= (main ? BUDGETS.browserHeap.mainBytes : BUDGETS.browserHeap.childBytes), { MB: bytes == null ? null : Math.round(bytes / MB), main });
 /** A seek / reopen against its budget (ms). */

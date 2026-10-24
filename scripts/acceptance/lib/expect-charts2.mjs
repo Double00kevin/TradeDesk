@@ -4,6 +4,7 @@
 // Input: trade rows from ./recording.mjs tapeFrom ({ t, price, size, side }); records [receiveUs, TYPE, …] from readRecords.
 import { inflateSync } from 'node:zlib';
 import { toTick, zoneParts, zoneTime, sessionStartUs, valueArea, volumeProfile } from './expect.mjs';
+import { maxOf, minOf } from './arrays.mjs';
 
 const pad = n => String(n).padStart(2, '0');
 const ymd = p => p.y + '-' + pad(p.m) + '-' + pad(p.d);
@@ -83,9 +84,18 @@ export function sessionMarks(bars, { eth = true, rthOpen = true, rthClose = true
 /** Session levels: prior session high / low / close (its last trade) and current session open / high / low, in ticks. */
 export function sessionLevelsOf(prevRows, curRows, tickSize) {
   const T = r => toTick(r.price, tickSize), out = {};
-  if (prevRows.length) Object.assign(out, { PDH: Math.max(...prevRows.map(T)), PDL: Math.min(...prevRows.map(T)), PDC: T(prevRows.at(-1)) });
-  if (curRows.length) Object.assign(out, { Open: T(curRows[0]), SH: Math.max(...curRows.map(T)), SL: Math.min(...curRows.map(T)) });
+  if (prevRows.length) Object.assign(out, { PDH: maxOf(prevRows, T), PDL: minOf(prevRows, T), PDC: T(prevRows.at(-1)) });
+  if (curRows.length) Object.assign(out, { Open: T(curRows[0]), SH: maxOf(curRows, T), SL: minOf(curRows, T) });
   return out;
+}
+/**
+ * The middle of the widest clear stretch of [top, bottom) once the `bands` [lo, hi] (things drawn over a row: its number's line,
+ * outline edges, marks, the last-price line) are taken out; null when no stretch is at least `min` px (pixel probes, LOOK-FP-FORMAT).
+ */
+export function clearSpan(top, bottom, bands, min = 3) {
+  let best = null, from = top;
+  for (const [lo, hi] of [...bands, [bottom, bottom]].sort((p, q) => p[0] - q[0])) { const to = Math.min(lo, bottom); if (to > from && (!best || to - from > best[1] - best[0])) best = [from, to]; from = Math.max(from, hi); }
+  return best && best[1] - best[0] >= min ? (best[0] + best[1]) / 2 : null;
 }
 /** Naked POC of the previous session: its POC (70 %, desk POC rule) and the first later trade at exactly that price. */
 export function nakedPoc(prevRows, laterRows, tickSize) {

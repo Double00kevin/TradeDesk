@@ -12,6 +12,7 @@ import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
 import { createGunzip } from 'node:zlib';
 import { Readable } from 'node:stream';
+import { pushAll } from './arrays.mjs';
 
 const SEGMENT = /^(\d{2})(?:\.p(\d{3}))?\.ndjson\.gz$/;
 export const folderOf = key => String(key).replace(/[^A-Za-z0-9._-]/g, '_');
@@ -164,7 +165,7 @@ export class TapeBuilder {
     for (const [g, hist] of groups) {
       const held = heldBy.get(g) || [];
       const histQty = hist.reduce((a, r) => a + r.size, 0), heldQty = held.reduce((a, b) => a + b, 0);
-      if (!held.length) { add.push(...hist); continue; }
+      if (!held.length) { pushAll(add, hist); continue; }
       if (histQty <= heldQty) continue;
       // Rows equal to the tape's prints are dropped first (for each held print in tape order, the first remaining row of its
       // size); the rest go in when they make exactly the missing quantity; otherwise the group is ambiguous and the first
@@ -172,8 +173,8 @@ export class TapeBuilder {
       const rest = [...hist];
       for (const size of held) { const k = rest.findIndex(h => h.size === size); if (k >= 0) rest.splice(k, 1); }
       const missing = histQty - heldQty, restQty = rest.reduce((a, r) => a + r.size, 0);
-      if (restQty === missing) add.push(...rest);
-      else { this.ambiguous++; const pick = subsetSum(rest.map(r => r.size), missing); if (pick) add.push(...pick.sort((a, b) => a - b).map(j => rest[j])); }
+      if (restQty === missing) pushAll(add, rest);
+      else { this.ambiguous++; const pick = subsetSum(rest.map(r => r.size), missing); if (pick) pushAll(add, pick.sort((a, b) => a - b).map(j => rest[j])); }
     }
     if (!add.length) return;
     // One merge in time order: an inserted row goes after tape rows with the same or an earlier time (in the window's exchange order).

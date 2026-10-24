@@ -19,6 +19,7 @@ import { readRecords, tapeFrom, bboFrom } from '../lib/recording.mjs';
 import { sessionStartUs, sessionTotals, timeBars, volumeProfile, valueArea, toTick, zoneTime } from '../lib/expect.mjs';
 import { booksAt, streamRecords, sizeText, rawTapeRows, instantSpeed, rawBubbles, sweepsFrom, icebergEvidence, deepDeltaBars, nearestRank, liquidityFlowSteps, coarseUpdateRates, signalsFrom, speedP95, burstOf } from '../lib/flow-expect.mjs';
 import { FLOW2_CHECKS, run2 } from './flow2.mjs';
+import { minOf } from '../lib/arrays.mjs';
 
 /** The suite's checks (merged into the matrix's CHECKS by matrix.mjs). Every one is run by run.mjs --suite flow. */
 export const FLOW_CHECKS = {
@@ -394,7 +395,7 @@ export async function run(ctx) {
     const mboData = async () => { await show(page, mboId); return waitFor(async () => { const p = await panelOf(page, mboId); return p?.visible && p.data?.signals !== undefined && p.data?.cumulative !== undefined ? p : null; }, { timeoutMs: 60_000, what: 'MBO panel signal list' }); };
     const mp = await mboData();
     const sigs = await hook(page, 'signals', pid), sweeps = sigs.filter(s => s.kind === 'sweep');
-    const oldest = sigs.length ? Math.min(...sigs.map(s => s.time)) : Infinity, full = sigs.length < 4000;
+    const oldest = sigs.length ? minOf(sigs, s => s.time) : Infinity, full = sigs.length < 4000;
     const derived = signalsFrom(lines, { tickSize: tick, sessionStartOf: t => sessionStartUs(t), untilUs: atUs });
     const want = derived.sweeps.filter(s => full || s.time >= oldest);
     const keyOf = s => [s.time, s.side, s.from, s.to, s.levels, s.size, s.prints, Boolean(s.stopRun)].join('|');
@@ -472,7 +473,7 @@ export async function run(ctx) {
 
 /** Rows drawn [src, place, tick, size, side, prints, first] vs expected rows: same multiset of (source time, tick, size, side) except at the oldest placement time shown (a time tie cut by the row count). */
 function compareRows(shown, want, { tickSize, ...extra }) {
-  const oldest = shown.length ? Math.min(...shown.map(r => r[1])) : null;
+  const oldest = shown.length ? minOf(shown, r => r[1]) : null;
   const a = shown.filter(r => r[1] !== oldest).map(r => [r[0], r[2], r[3], r[4]].join('|')), b = want.filter(r => r.t !== oldest).map(r => [r.srcT, toTick(r.price, tickSize), r.size, r.side].join('|'));
   const missing = multisetMinus(b, a), extraRows = multisetMinus(a, b), raw = shown.every(r => r[5] === 1), sizeOk = shown.every(r => r[3] >= (extra.minSize || 0));
   const ok = !missing.length && !extraRows.length && raw && sizeOk && shown.length === want.length && shown.length > 0;
