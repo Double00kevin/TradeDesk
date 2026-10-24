@@ -468,7 +468,7 @@ Additive, written before the code (Kevin delegated own definitions to Claude on 
 
 <a id="td-mbo-swing-pools"></a>
 ### R12 — Stop Spotter in the MBO panel with swing-point pools
-- The [Stop Spotter](#stop-spotter) pools in the MBO panel add confirmed Swing Points (L 2 / R 2) from the bars of a chart in the panel's link group showing the same market (the first such chart): its bar type, bars rebuilt in the panel from the loaded tape. No such chart (or an unlinked panel) → no swing pools, stated. Validation: swing high 20020 (session high 20040), buy sweep 20019 → 20022 of 380 above a p95 of 10 → "swing high" with a linked 1-minute chart; nothing without one.
+- The [Stop Spotter](#stop-spotter) pools in the MBO panel add confirmed Swing Points (L 2 / R 2) from the bars of a chart in the panel's link group showing the same market (the first such chart): its bar type, bars rebuilt in the panel from the loaded tape. No such chart (or an unlinked panel) → no swing pools, stated. The panel's note names the bar type used and, when the group holds charts of this market with other bar types, lists them ("the first chart of this market in the link group; also linked: 1m"); it re-renders when a linked chart changes or closes. Validation: swing high 20020 (session high 20040), buy sweep 20019 → 20022 of 380 above a p95 of 10 → "swing high" with a linked 1-minute chart; nothing without one.
 
 <a id="td-panel-shortcuts"></a>
 ### R13 — Keyboard shortcuts for the non-chart panels (F19.04)
