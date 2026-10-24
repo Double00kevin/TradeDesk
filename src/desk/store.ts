@@ -7,6 +7,7 @@ import { SessionTracker, sessionKey } from '../core/session.mjs';
 import { Connection } from './net';
 import { OrderMirror } from '../core/orderfeed.mjs';
 import { declareSourceCapabilities } from '../core/capabilities.mjs';
+import { KEY_EVERY } from '../core/heatmap.mjs';
 
 export type Inst = { key: string; exchange: string; symbol: string; root: string; description: string; type: string; currency: string; pointValue: number; tickSize: number; priceDecimals: number; display: string; source: string; expiration?: string | null };
 /** Heat column: time ms, keyframe flag, rows [tick, bid, ask]…, book updates/s (e), inside spread in ticks (s, null = one side missing). */
@@ -29,6 +30,15 @@ export type CorrectionSummary = { support: string; total: number; byStatus: Reco
 
 /** A window's order feed is dropped after this long without a study asking for it. */
 export const ORDER_IDLE_MS = 120000;
+/**
+ * Browser retention (docs/HEATMAP.md#retention, docs/DEFINITIONS.md "Resource budgets"). Fine heat columns: the newest
+ * FINE_KEEP_MAX → FINE_KEEP (≈ 30 min of 250 ms columns, as the hub). Coarse heat columns: the whole session, at most
+ * COARSE_KEEP (24 h of 2 s columns; trimmed, at a keyframe, once COARSE_TRIM_SLACK more have arrived). Live coarse columns are
+ * delta-encoded against the previous coarse column with a keyframe every KEY_EVERY columns, as the hub's own series
+ * (src/core/heatmap.mjs): a full book of ±400 ticks in every 2 s column grew the page ≈ 190 MB/h on 12 markets (endurance
+ * run, October 23). Signals: the hub's own list length (server/desk/signals.mjs SIGNAL_DEFAULTS.keep), newest kept.
+ */
+export const FINE_KEEP = 7200, FINE_KEEP_MAX = 8000, COARSE_KEEP = 43200, COARSE_TRIM_SLACK = 1800, SIGNAL_KEEP = 4000;
 
 export class MarketStore {
   inst!: Inst;
@@ -46,6 +56,8 @@ export class MarketStore {
   /** Live subscription state from the server (none | requested | subscribed | refused | waiting) and reason; ambiguous back-fill groups. */
   subscription: { state: string; reason: string } = { state: 'none', reason: '' }; historyAmbiguous = 0; historySideConflicts = 0;
   fine: HeatColumn[] = []; fineBase = 0; coarse: HeatColumn[] = []; coarseBase = 0; fineRes = 250; coarseRes = 2000;
+  /** The decoded book of the newest coarse column built here (null: the next one is a keyframe) and columns since its keyframe. */
+  private coarseState: Map<number, [number, number]> | null = null; private coarseSinceKey = 0;
   /**
    * Current-session traded volume by price: tick → [sellAggressor, buyAggressor, noAggressor].
    * Prints without an aggressor stay in their own column (never attributed to a side).
@@ -132,6 +144,7 @@ export class MarketStore {
     this.mboState = m.mbo.state;
     this.fine = m.heat.fine; this.coarse = m.heat.coarse; this.fineRes = m.heat.fineRes; this.coarseRes = m.heat.coarseRes;
     this.fineBase = m.heat.fineEnd - this.fine.length; this.coarseBase = m.heat.coarseEnd - this.coarse.length;
+    this.coarseState = null; this.trimHeat(); // the first coarse column built after a snapshot is a keyframe
     this.history = m.history; this.subscription = m.subscription || { state: 'none', reason: '' }; this.historyAmbiguous = m.historyAmbiguous || 0; this.historySideConflicts = m.historySideConflicts || 0; this.sessionStart = this.tape.length ? this.sessionStart : m.sessionStart;
     this.signals = new Map((m.signals || []).map((x: Signal) => [x.id, x])); this.signalsVersion++;
     this.replayAt = m.at || null; // replay availability position of this state (server availability()); null for live markets
@@ -189,10 +202,15 @@ export class MarketStore {
         }
         index++;
       }
-      if (this.fine.length > 8000) { let cut = this.fine.length - 7200; while (cut < this.fine.length && !this.fine[cut].k) cut++; this.fine.splice(0, cut); this.fineBase += cut; }
+      this.trimHeat();
       this.heatVersion++;
     }
-    if (m.signals?.length) { for (const x of m.signals as Signal[]) this.signals.set(x.id, x); if (this.signals.size > 6000) { const drop = [...this.signals.keys()].slice(0, this.signals.size - 5000); for (const k of drop) this.signals.delete(k); } this.signalsVersion++; }
+    if (m.signals?.length) {
+      for (const x of m.signals as Signal[]) this.signals.set(x.id, x);
+      // Newest SIGNAL_KEEP by first arrival (the hub's own list: older ones are no longer updated there, nor in a fresh snapshot).
+      if (this.signals.size > SIGNAL_KEEP) { const it = this.signals.keys(); while (this.signals.size > SIGNAL_KEEP) this.signals.delete(it.next().value!); }
+      this.signalsVersion++;
+    }
     if (m.bbo) { this.bbo = { ...m.bbo }; this.bookVersion++; }
     if (m.stats) this.stats = m.stats;
     if (m.sessionStart && m.sessionStart > this.sessionStart) this.sessionStart = m.sessionStart;
@@ -219,8 +237,17 @@ export class MarketStore {
     else if (this.rebuilding && state === 'ready') this.rebuilding = null;
     this.bookState = state;
   }
-  /** Append a coarse keyframe built from the current fine state (client-side downsample). */
-  /** Coarse keyframe at time t from fine columns 0..upto (inclusive) only. */
+  /** Retention (FINE_KEEP, COARSE_KEEP): oldest columns dropped, always restarting at a keyframe. */
+  private trimHeat() {
+    if (this.fine.length > FINE_KEEP_MAX) { let cut = this.fine.length - FINE_KEEP; while (cut < this.fine.length && !this.fine[cut].k) cut++; this.fine.splice(0, cut); this.fineBase += cut; }
+    if (this.coarse.length > COARSE_KEEP + COARSE_TRIM_SLACK) { let cut = this.coarse.length - COARSE_KEEP; while (cut < this.coarse.length && !this.coarse[cut].k) cut++; this.coarse.splice(0, cut); this.coarseBase += cut; }
+  }
+  /**
+   * Coarse column at time t from fine columns 0..upto (inclusive) only (client-side downsample). Its book is the fine state
+   * at `upto`; it is stored as a delta against the previous coarse column built here (levels whose (bid, ask) changed;
+   * (0, 0) = gone), a keyframe every KEY_EVERY columns and after a snapshot — the hub's encoding (src/core/heatmap.mjs), so
+   * every decoder (HeatCursor, HeatFrames, heat-derived trackers) reads the same book as from a keyframe of it.
+   */
   private appendCoarse(t: number, upto: number) {
     // Rebuild the book state from the latest fine keyframe at or before `upto`.
     let k = upto; while (k > 0 && !this.fine[k].k) k--;
@@ -229,7 +256,14 @@ export class MarketStore {
       const c = this.fine[i]; if (c.k) state.clear();
       for (let j = 0; j < c.r.length; j += 3) { if (c.r[j + 1] === 0 && c.r[j + 2] === 0) state.delete(c.r[j]); else state.set(c.r[j], [c.r[j + 1], c.r[j + 2]]); }
     }
-    const r: number[] = []; for (const [tick, [b, a]] of state) r.push(tick, b, a);
+    const prevState = this.coarseState, key = !prevState || this.coarseSinceKey >= KEY_EVERY, r: number[] = [];
+    if (key) { for (const [tick, [b, a]] of state) r.push(tick, b, a); this.coarseSinceKey = 1; }
+    else {
+      for (const [tick, [b, a]] of state) { const p = prevState!.get(tick); if (!p || p[0] !== b || p[1] !== a) r.push(tick, b, a); }
+      for (const tick of prevState!.keys()) if (!state.has(tick)) r.push(tick, 0, 0);
+      this.coarseSinceKey++;
+    }
+    this.coarseState = state;
     // Book speed for the coarse column: mean of the fine columns it covers.
     let sum = 0, n = 0; const since = t - this.coarseRes;
     for (let i = upto; i >= 0 && this.fine[i].t > since; i--) if (this.fine[i].e != null) { sum += this.fine[i].e!; n++; }
@@ -239,7 +273,7 @@ export class MarketStore {
     // Spread: the value sampled at time t (the triggering column), not a later one.
     // Level source (MBP range) as sampled with the triggering column, like the spread.
     const m = this.fine[upto]?.m;
-    this.coarse.push({ t, k: 1, r, e: n ? Math.round(sum / n) : 0, s: this.fine[upto]?.s ?? null, ...(m ? { m } : {}), ...(img ? { i: img } : {}) });
+    this.coarse.push({ t, k: key ? 1 : 0, r, e: n ? Math.round(sum / n) : 0, s: this.fine[upto]?.s ?? null, ...(m ? { m } : {}), ...(img ? { i: img } : {}) });
   }
   /** Traded volume at price over trades with time >= fromUs: tick → [sell, buy, noAggressor]. */
   recentTraded(fromUs: number) {
