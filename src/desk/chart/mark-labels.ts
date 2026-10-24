@@ -18,6 +18,11 @@
 // drawn on the other side of its glyph, a zone's label is shifted left; vertically it stays between the plot's top and
 // bottom. Labels are drawn after the price series and every other overlay of the frame, each on a background (the label
 // space's `queue`, drawn by the chart at the end of the plot), so a later candle never covers one.
+//
+// Glyphs over everything (round 3 review, October 24): the glyphs too are queued (`glyphs`) and drawn by the chart's final
+// pass, after the labels, each with a thin outline of the chart colour so a glyph on a candle of its own colour still reads.
+// Every glyph's box is registered (`block`) before any label of the frame is placed, so a label (and its background) never
+// lies over another mark's glyph — LabelSpace's no-overlap rule applies to glyph boxes as to labels.
 
 export type MarkGlyph = { above: boolean; points: 'up' | 'down' };
 /** Where a mark of `kind` is drawn relative to its price and which way its triangle points. */
@@ -40,6 +45,8 @@ export function markPaths(x: number, y: number, m: { kind: string; glyph?: strin
   if (shape === 'cross') return { shape, runs: [[[x - 4, y - 4], [x + 4, y + 4]], [[x - 4, y + 4], [x + 4, y - 4]]] };
   return { shape, runs: [markTriangle(x, y, m.kind)] };
 }
+/** Opacity of the chart-colour outline each glyph is drawn with (over a candle of its own colour it still reads). */
+export const GLYPH_HALO_ALPHA = 0.9;
 /** Vertical step between stacked glyphs on one side of one bar (px). */
 export const GLYPH_STACK = 12;
 /** The triangle's three points (canvas y grows downwards): centred on (x, y), apex towards the bar. */
@@ -66,6 +73,19 @@ export function fitLabelX(x: number, w: number, W: number, flipX: number | null 
 }
 /** A label waiting to be drawn at the end of the frame's plot (on top of the price series), on a background. */
 export type QueuedLabel = { text: string; x: number; y: number; w: number; h: number; color: string };
+/** A glyph waiting to be drawn at the end of the frame's plot (after the labels): its outline runs and how it is painted. */
+export type QueuedGlyph = { shape: MarkShape; runs: [number, number][][]; color: string; hollow: boolean; box: Box };
+/**
+ * A label waiting to be placed: its wanted top-left (x already fitted inside the plot), height, nudge direction and its
+ * study (`owner`, for the per-study inspection counts). Placed by `placePending` once every glyph of the frame is known.
+ */
+export type PendingLabel = { text: string; x: number; y: number; w: number; h: number; dir: -1 | 1; color: string; owner: string };
+/** The box a glyph's outline covers (its points' bounds). */
+export function glyphBox(runs: [number, number][][]): Box {
+  const xs = runs.flat().map(p => p[0]), ys = runs.flat().map(p => p[1]);
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+}
 
 /** Label boxes already drawn in this frame; `place` finds a free spot or reports none. */
 export class LabelSpace {
@@ -74,6 +94,10 @@ export class LabelSpace {
   hidden = 0;
   /** Labels placed this frame, drawn by the chart after everything else in the price plot (top-left x / y of each box). */
   queue: QueuedLabel[] = [];
+  /** Glyphs of this frame, drawn by the chart after the labels. */
+  glyphs: QueuedGlyph[] = [];
+  /** Labels waiting for `placePending` (in placement order). */
+  pending: PendingLabel[] = [];
   /** The plot's size: candidate boxes are kept between its top and bottom (null: unbounded). */
   constructor(public bounds: { w: number; h: number } | null = null) {}
   /**
@@ -88,6 +112,24 @@ export class LabelSpace {
       if (!this.boxes.some(b => overlaps(b, box))) { this.boxes.push(box); this.placed++; return box.y; }
     }
     this.hidden++; return null;
+  }
+  /** An obstacle no label may overlap (a glyph): kept in the space, not counted as a placed label. */
+  block(box: Box) { this.boxes.push(box); }
+  /** Queue a glyph for the final pass; its box becomes an obstacle when the pending labels are placed. */
+  glyph(g: QueuedGlyph) { this.glyphs.push(g); }
+  /**
+   * Place the pending labels after blocking every queued glyph's box: in the order given, each as `add` (moved by whole lines,
+   * or left out). Returns, per owner, how many were placed and left out.
+   */
+  placePending(): Map<string, { placed: number; hidden: number }> {
+    for (const g of this.glyphs) this.block(g.box);
+    const out = new Map<string, { placed: number; hidden: number }>();
+    for (const l of this.pending) {
+      let c = out.get(l.owner); if (!c) out.set(l.owner, c = { placed: 0, hidden: 0 });
+      if (this.add(l.text, l.x, l.y, l.w, l.h, l.dir, l.color) == null) c.hidden++; else c.placed++;
+    }
+    this.pending = [];
+    return out;
   }
   /** Place a label (as `place`, x already fitted) and queue it for drawing; returns the y used, or null when left out. */
   add(text: string, x: number, y: number, w: number, h: number, dir: -1 | 1, color: string): number | null {
