@@ -288,7 +288,7 @@ export function acceptanceDoc() {
   out.push('');
   out.push('Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite charts` (after the base checks, through the desk\'s real UI; `--two-at "<Chicago time>"` chooses the two-session target, default the run\'s); `node scripts/acceptance/run.mjs --print-expected charts` prints the expected values its remaining manual steps need.');
   out.push('');
-  out.push('Manual steps that are a look name a screenshot of `node scripts/acceptance/run.mjs --suite looks` (on the same replay; `--day 2026-10-23` for the two-session ones): it sets up each look\'s view, saves `screens/looks-*.png` and writes `looks.md` (per screenshot: rows, what to look for, numbers re-derived by the harness). Looks are reported as LOOK, never PASS: the step passes when the PM accepts the screenshot.');
+  out.push('Manual steps that are a look name a screenshot of `node scripts/acceptance/run.mjs --suite looks` (on the same replay; `--day 2026-10-23` for the two-session ones): it sets up each look\'s view, saves `screens/looks-*.png` and writes `looks.md` (per screenshot: rows, what to look for, numbers re-derived by the harness). Looks are reported as LOOK, never PASS: the step passes when the PM accepts the screenshot. The TD Reload / TD Wall looks are framed where the harness\'s own reading finds a band / wall (the primary at the target, else a whole-day scan of each instrument and a seek there, `--looks-scan target` to stay at the target), with that reading\'s list in `looks.md`.');
   out.push('');
   out.push('| Check | Script | What is compared (expected side from `scripts/acceptance/lib/recording.mjs` + `expect.mjs`, never desk code) |');
   out.push('|---|---|---|');

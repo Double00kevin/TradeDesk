@@ -513,7 +513,7 @@ export async function heatSamples(S, key, timesMs) {
  * (QI with levels or rp 0; DE, an MBO rebuild's end) in the next column — with each column's book lines and images rebuilt
  * from the recording, then heatGapIntervals. No heat columns (no book): session starts only.
  */
-async function paceRestarts(S) {
+export async function paceRestarts(S) {
   const times = (await hook(S.page, 'heatTimes', [S.pid, 'coarse'])) || [], cols = []; let k = 0, n = 0, img = false;
   const take = () => { cols.push({ t: times[k++], e: n, image: img }); n = 0; img = false; };
   if (times.length) await streamRecords(S.store, { source: S.source, key: S.primary, fromUs: S.fromUs, toUs: S.atUs, types: ['QI', 'Q', 'D', 'DE', 'BB'] }, r => {
@@ -523,6 +523,16 @@ async function paceRestarts(S) {
   while (k < times.length && times[k] * 1000 <= S.atUs) take();
   const first = S.rows[0]?.t, sessions = first == null ? [] : [...new Set([sessionStartUs(first), sessionStartUs(S.atUs)])].filter(s => s > first).map(s => [s, s]);
   return cols.length ? heatGapIntervals(cols, us => sessionStartUs(us)).concat(sessions.filter(([s]) => s < cols[0].t * 1000)).sort((a, b) => a[0] - b[0]) : sessions;
+}
+/**
+ * The TD Pace baseline's last restart at the target (C7): the newest restart of paceRestarts (gaps, book images, stale book,
+ * session starts) or, without one, the tape's first print — never the harness's own look-back start (acceptance/looks E08,
+ * charts2 STUDY-PACE-EVENTS: a cut-off window made a false "restart" and a short baseline).
+ */
+export async function paceRestartAt(S) {
+  const gaps = await paceRestarts(S), first = S.rows[0]?.t ?? S.atUs; let restart = first, why = 'the first print of the replay\'s tape';
+  for (const [f, t] of gaps) if (t <= S.atUs && t >= restart) { restart = t; why = f === t ? (sessionStartUs(t) === t ? 'session start' : 'book image') : 'gap ' + new Date(f / 1000).toISOString().slice(11, 19) + '–' + new Date(t / 1000).toISOString().slice(11, 19) + ' UTC'; }
+  return { restart, why, gaps };
 }
 /** C7 restarts over the samples: > 5 s between columns, a book image, a new session, the book stale (no update) for ≥ 5 s. */
 export function restarts(samples) {
