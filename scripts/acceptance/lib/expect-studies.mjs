@@ -8,7 +8,7 @@
 // Bars: { start, open, high, low, close (ticks), volume, buy, sell, unknown, trades, orders, cells: Map tick → [sell, buy, none],
 // lastT } — tickBars() turns ./expect.mjs timeBars into these. Every series is an array with one value per bar, null = unknown.
 
-import { toTick, zoneParts, zoneTime } from './expect.mjs';
+import { toTick, zoneParts, zoneTime, sessionStartUs } from './expect.mjs';
 import { maxOf } from './arrays.mjs';
 
 const nul = n => new Array(n).fill(null);
@@ -708,37 +708,73 @@ export function wallThreshold(levels, side, { k = 5, floor = 50, n = 10 } = {}) 
 export function reloadSample(levels, range = 20) { const { bb, ba } = bestOfLevels(levels); if (bb == null || ba == null) return []; const mid = Math.round((bb + ba) / 2), out = []; for (let k = mid - range; k <= mid + range; k++) { const l = levels.get(k); if (l) { if (l[0] > 0) out.push(l[0]); if (l[1] > 0) out.push(l[1]); } } return out; }
 
 /**
- * TD Regime per completed minute — the harness's own reading of DEFINITIONS#td-liquidity-regime, printed by acceptance/looks
- * beside the regime strip (no check compares it; the desk's own reading of the trailing medians may differ, so a differing class
- * is judged from these inputs). samples: heat samples [{ t (ms), levels, e (book updates since the previous sample) }];
- * restartIdx: Set of sample indices that restart (C7); bars: 1-minute bars (ticks) up to the clock; clockUs: the data clock.
- * Per minute: depth = median of its samples' depth (±10 ticks of mid, nearDepthOf), upd = Σ e ÷ 60 (updates / s), range = bar
- * high − low (ticks). d, u, v = the minute's value ÷ the median of the same value over the previous ≤ 30 minutes since the last
- * restart (≥ 10 of them, else null). Class: Stressed (d < 0.5 and (u > 2 or v > 2)), Thin (d < 0.7), Active (u > 1.5 or v > 1.5),
- * Thick (d > 1.5 and v < 0.75), else Normal; without book samples range-only: Active v > 1.5, Quiet v < 0.5, else Normal. A minute
- * holding a restart, or with a ratio missing, is "no data". Regime: a class becomes the regime after 2 consecutive minutes meet it.
+ * TD Regime per completed minute — the harness's own reading of DEFINITIONS#td-liquidity-regime (and HEATMAP#regime), printed
+ * by acceptance/looks beside the regime strip (no check compares it; a differing class is judged from these inputs). samples:
+ * heat samples [{ t (ms), levels, e (book updates since the previous sample), image? }]; restartIdx: Set of sample indices that
+ * restart (C7, studies.mjs restarts); bars: 1-minute bars (ticks) up to the clock; clockUs: the data clock.
+ * Per minute: depth = median of its samples' depth (±10 ticks of mid, nearDepthOf), upd = mean book updates / s (Σ e ÷ the
+ * seconds its sample intervals cover; the first sample, whose e is the whole warm-up, is left out), range = bar high − low
+ * (ticks; a minute with samples but no prints: 0). Gaps (C7, from the restarts): > 5 s between samples (from the earlier sample),
+ * a book image or another cause (at it), 5 s without book updates (from the sample before the run to the run's last sample); a minute containing
+ * part of a gap is "no data" — the minute the gap began in only when it was still forming when the gap was revealed (no sample of
+ * a later minute before), as the desk can know it (C5). A no-data minute and a new session (exchange session start) restart the
+ * trailing minutes; a no-data minute never enters them. d, u, v = the minute's value ÷ the median (even count: mean of the two
+ * middle values) of the same value over the previous ≤ 30 completed minutes since the last restart, the current minute excluded;
+ * fewer than 10 such minutes: "warming". Class: Stressed (d < 0.5 and (u > 2 or v > 2)), Thin (d < 0.7), Active (u > 1.5 or
+ * v > 1.5), Thick (d > 1.5 and v < 0.75), else Normal; without book samples range-only (every minute from the first bar; a minute
+ * without prints is "no data"): Active v > 1.5, Quiet v < 0.5, else Normal. A ratio missing (no median, no value) is "no data"
+ * without restarting the trailing minutes. Regime: a class becomes the regime after 2 consecutive minutes meet it.
  */
 export function regimeMinutes(samples, restartIdx, bars, clockUs) {
-  const nowMin = Math.floor(clockUs / 60e6), byMin = new Map();
-  samples.forEach((x, i) => { const m = Math.floor(x.t * 1000 / 60e6); if (m >= nowMin) return; const o = byMin.get(m) || { depths: [], upd: 0, restart: false }; const d = nearDepthOf(x.levels, 10); if (d != null) o.depths.push(d); o.upd += x.e || 0; if (restartIdx.has(i)) o.restart = true; byMin.set(m, o); });
+  const nowMin = Math.floor(clockUs / 60e6), byMin = new Map(), minOf = tMs => Math.floor(tMs * 1000 / 60e6);
+  samples.forEach((x, i) => {
+    const m = minOf(x.t); if (m >= nowMin) return;
+    const o = byMin.get(m) || { depths: [], upd: 0, sec: 0 }; const d = nearDepthOf(x.levels, 10); if (d != null) o.depths.push(d);
+    if (i > 0) { o.upd += x.e || 0; o.sec += (x.t - samples[i - 1].t) / 1000; }
+    byMin.set(m, o);
+  });
+  // Gap minutes (C7) from the restarts; a restart that is only a new session is not a gap (handled below).
+  const gapMin = new Set();
+  for (const i of restartIdx) {
+    const x = samples[i], p = samples[i - 1]; if (!x || !p) continue;
+    let from = null, to = x.t;
+    if (x.t - p.t > 5000) from = p.t;
+    else if (x.image) from = x.t;
+    else if (x.e === 0) { let j = i; while (j > 0 && samples[j].e === 0) j--; from = samples[j].t; let k = i; while (samples[k + 1]?.e === 0) k++; to = samples[k].t; }
+    else if (sessionStartUs(x.t * 1000) === sessionStartUs(p.t * 1000)) from = x.t; // another restart cause: a gap at the sample
+    if (from == null) continue;
+    const fm = minOf(from), rm = minOf(x.t);
+    if (minOf(p.t) === fm) gapMin.add(fm);
+    for (let m = fm + 1; m <= minOf(to); m++) gapMin.add(m);
+    gapMin.add(rm);
+  }
   const ranges = new Map(bars.filter(b => b.trades && Math.floor(b.start / 60e6) < nowMin).map(b => [Math.floor(b.start / 60e6), b.high - b.low]));
-  const minutes = [...new Set([...byMin.keys(), ...ranges.keys()])].sort((a, b) => a - b), book = byMin.size > 0, hist = [], out = [];
-  let candidate = null, run = 0, regime = null;
+  const book = byMin.size > 0;
+  let minutes = [...new Set([...byMin.keys(), ...ranges.keys()])].sort((a, b) => a - b);
+  if (!book && minutes.length) { const all = []; for (let m = minutes[0]; m < nowMin; m++) all.push(m); minutes = all; }
+  let hist = [], candidate = null, run = 0, regime = null, session;
+  const out = [];
   for (const m of minutes) {
-    const o = byMin.get(m), range = ranges.get(m) ?? null;
-    if (o?.restart) hist.length = 0;
-    const cur = { m, depth: o?.depths.length ? median(o.depths) : null, upd: o ? o.upd / 60 : null, range };
-    const prev = hist.filter(h => h.m >= m - 30), ratio = (k, v) => { const xs = prev.map(h => h[k]).filter(x => x != null); const md = xs.length >= 10 ? median(xs) : null; return v == null || !md ? null : v / md; };
-    const d = book ? ratio('depth', cur.depth) : null, u = book ? ratio('upd', cur.upd) : null, v = ratio('range', range);
-    let cls;
-    if (o?.restart) cls = 'no data';
-    else if (!book) cls = v == null ? 'no data' : v > 1.5 ? 'Active' : v < 0.5 ? 'Quiet' : 'Normal';
-    else if (d == null || u == null || v == null) cls = 'no data';
-    else cls = d < 0.5 && (u > 2 || v > 2) ? 'Stressed' : d < 0.7 ? 'Thin' : u > 1.5 || v > 1.5 ? 'Active' : d > 1.5 && v < 0.75 ? 'Thick' : 'Normal';
-    if (cls === 'no data') { candidate = null; run = 0; } else if (cls === candidate) run++; else { candidate = cls; run = 1; }
+    const s = sessionStartUs(m * 60e6); if (session !== undefined && s !== session) { hist = []; candidate = null; run = 0; } session = s;
+    const o = byMin.get(m), range = ranges.get(m) ?? (o ? 0 : null);
+    let d = null, u = null, v = null, cls;
+    if (gapMin.has(m) || (!book && range == null)) { cls = 'no data'; hist = []; }
+    else {
+      const cur = { m, depth: o?.depths.length ? median(o.depths) : null, upd: o?.sec ? o.upd / o.sec : null, range };
+      const prev = hist.filter(h => h.m >= m - 30);
+      if (prev.length < 10) cls = 'warming';
+      else {
+        const ratio = (k, val) => { const md = median(prev.map(h => h[k]).filter(x => x != null)); return val == null || !md ? null : val / md; };
+        d = book ? ratio('depth', cur.depth) : null; u = book ? ratio('upd', cur.upd) : null; v = ratio('range', range);
+        if (!book) cls = v == null ? 'no data' : v > 1.5 ? 'Active' : v < 0.5 ? 'Quiet' : 'Normal';
+        else if (d == null || u == null || v == null) cls = 'no data';
+        else cls = d < 0.5 && (u > 2 || v > 2) ? 'Stressed' : d < 0.7 ? 'Thin' : u > 1.5 || v > 1.5 ? 'Active' : d > 1.5 && v < 0.75 ? 'Thick' : 'Normal';
+      }
+      hist.push(cur); while (hist.length && hist[0].m < m - 30) hist.shift();
+    }
+    if (cls === 'no data') { candidate = null; run = 0; } else if (cls !== 'warming') { if (cls === candidate) run++; else { candidate = cls; run = 1; } }
     if (run >= 2) regime = candidate;
     out.push({ minute: m * 60e6, d, u, v, cls, regime });
-    hist.push(cur);
   }
   return out;
 }
