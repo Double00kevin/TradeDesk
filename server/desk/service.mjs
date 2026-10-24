@@ -26,6 +26,7 @@ import { DayKeyframes, seedServes, isDayKeyframe } from './day-keyframes.mjs';
 import { derivedRoot, readSeekIndex, writeSeekIndex, readPieceIndex, writePieceIndex } from './seek-index.mjs';
 import { RECOVERY_VERSION } from './recovery.mjs';
 import { refFields, applyReplayLine } from './replay-apply.mjs';
+import { warmUpBooks } from './book-warmup.mjs';
 import { parallelReplay, workerCount, keyframeDue } from './replay-worker.mjs';
 import { judge, seekKind, missLine, memoryReport, HEAP_BUDGET_BYTES, HEAP_PRESSURE, CHECKPOINT_ROOM, seekWorkersFor } from './replay-budgets.mjs';
 import { HEAP_REFUSE_BYTES } from './hub-metrics.mjs';
@@ -931,6 +932,7 @@ export class DeskService {
       replays: [...this.replays.values()].map(r => ({ id: r.ids[0], group: r.group, ids: r.ids, replaced: r.replaced || [], keys: r.session.keys, key: r.session.keys[0], source: r.session.source, state: r.session.state, speed: r.session.speed, clockUs: r.session.clockUs, firstUs: r.session.firstUs, fromUs: r.session.fromUs, toUs: r.session.toUs, missing: r.session.missing(),
         checkpoints: { count: r.checkpoints.length, bytes: r.checkpointBytes, everyUs: r.checkpointEvery, capBytes: this.checkpointCap(), memoryThinned: r.memoryThinned || 0 },
         budgets: { lastOpen: r.lastOpen || null, lastSeek: r.lastSeek || null, misses: r.budgetMisses || 0 }, lastRebuild: r.lastRebuild || null, // where the last rebuild's time went (ms phases; parallel: workers)
+        warmup: r.warmup || null, // the book warm-up of the last build from the range start on the desk thread (book-warmup.mjs)
         keyframes: r.keyframeResult ? { written: r.keyframeResult.written, bytes: r.keyframeResult.bytes, spacingUs: r.keyframeResult.budget?.spacingUs ?? null, derivedBytes: r.keyframeResult.budget?.totalBytes ?? null } : null })) };
   }
   broadcastStatus() { const s = { t: 'status', status: this.status() }; for (const c of this.clients) c.send(s); }
@@ -985,7 +987,7 @@ export class DeskService {
     if (position && !checkpoint && Number.isFinite(position.clockUs) && Number.isInteger(position.lines)) {
       const start = keyframe ? { kind: 'keyframe', kf: keyframe, position: keyframe.position } : { kind: 'fresh', position: null };
       if (this.parallelSeekOn(r, start) && await this.estimateLines(r, start.position ? start.position.clockUs : r.opts.fromUs, position.clockUs) >= this.parallelMinLines()) {
-        await this.buildReplay(r, speed, null);
+        await this.buildReplay(r, speed, null, { warm: false }); // replaced by the workers' markets (they warm their own books up)
         await this.sizeSeekWorkers(r, Math.min(position.clockUs, r.opts.toUs));
         const done = await this.parallelSeek(r, Math.min(position.clockUs, r.opts.toUs), start, () => this.stopping).catch(() => null);
         if (done?.phases) done.phases.readers = r.readersOpen; // (the open at the position after the workers: open-watch.mjs)
@@ -1096,11 +1098,26 @@ export class DeskService {
    * `from` is given, from a checkpoint ({ position, states, identity, fresh? }; fresh: states nothing else holds, used as
    * they are — decoded keyframes). The markets replace any previous ones under the same ids.
    */
-  async buildReplay(r, speed, from = null) {
+  async buildReplay(r, speed, from = null, { warm = true } = {}) {
     const session = await this.openReplaySession(r, speed, from);
     const markets = r.opts.keys.map((key, i) => from ? (from.fresh ? Market.adopt(from.states[i]) : Market.restore(from.states[i]))
       : new Market(key, { depth: true, mbo: true, includeConditionTrades: this.settings.includeConditionTrades, heatHalfWindow: this.settings.heatHalfWindow, signals: r.opts.signals || signalOptions(null) }));
+    // Markets at the range start warm their books up from the latest images before it (book-warmup.mjs; warm: false only for a
+    // replay a parallel seek replaces at once — its workers warm their own markets).
+    if (!from && warm) {
+      try { r.warmup = await this.warmReplayBooks(r, session, markets); } catch (e) { session.close(); throw e; }
+    }
     this.installReplay(r, session, markets, !from);
+  }
+  /**
+   * The book warm-up of a replay's fresh markets (book-warmup.mjs; docs/LIVE_PROTOCOL.md#replay-book-warmup): the instruments at
+   * once (their reads overlap on the threadpool), each in pieces between event-loop turns. The reads join the session's read
+   * identity. Returns { ms, keys: { KEY: { mbo, mbp, lines, ms } } } (status replays[].warmup).
+   */
+  async warmReplayBooks(r, session, markets) {
+    const t0 = performance.now(), root = join(this.runtime, 'live-store');
+    const found = await Promise.all(r.opts.keys.map((key, i) => warmUpBooks(markets[i], { root, source: r.opts.source, key, fromUs: r.opts.fromUs, trace: session.trace })));
+    return { ms: Math.round(performance.now() - t0), keys: Object.fromEntries(r.opts.keys.map((k, i) => [k, found[i]])) };
   }
   /** A new session for the replay, opened at its range start or at `from.position` (readers resume after the messages applied). */
   async openReplaySession(r, speed, from = null) {
@@ -1129,7 +1146,11 @@ export class DeskService {
       markets.set(key, market);
     }
     session.onLine((key, line, fast, receiveUs) => { const market = markets.get(key); market.replayTime(receiveUs); return this.replayLine(market)(line); });
-    session.onGrid(ms => { for (const market of markets.values()) { market.replayTime(ms * 1000); market.sampleHeat(ms); } });
+    // A market samples heat from its first line of the range on (fix/replay-mbo-warmup): its books are warmed up before the range
+    // start (book-warmup.mjs), so a grid time before its own first line — the replay's first message is another instrument's
+    // (the session seed) — would otherwise sample a column that depends on which instruments were opened together.
+    const order = r.opts.keys.map(key => markets.get(key));
+    session.onGrid(ms => { for (let i = 0; i < order.length; i++) { const market = order[i]; market.replayTime(ms * 1000); if (session.consumed[i] > 0) market.sampleHeat(ms); } });
     session.onCheckpoint(CHECKPOINT_BASE_US, position => this.takeCheckpoint(r, session, position));
     r.session = session; r.markets = markets;
     r.checkpoints ??= []; r.checkpointBytes ??= 0; r.checkpointEvery ??= CHECKPOINT_BASE_US;

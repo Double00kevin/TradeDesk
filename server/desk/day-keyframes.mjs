@@ -178,14 +178,14 @@ export async function buildDayInstrument(job, { control = () => false, post = ()
   for (const g of await keyframeTimes(root, ctx)) { const h = await readKeyframeHeader(root, ctx, g); if (h) headers.set(g, h); }
   let resume = null;
   for (const g of wanted) { const h = headers.get(g); if (!h || h.position.firstUs !== seedUs) break; resume = g; }
-  let lines = 0, keyframes = { written: 0, bytes: 0 };
+  let lines = 0, keyframes = { written: 0, bytes: 0 }, warmup = null;
   if (resume !== wanted.at(-1)) {
     post({ phase: 'keyframes', key, fromUs: resume });
     slices.on = true; slices.last = null;
     const r = await replayInstrument({ ...base, firstUs: seedUs, targetUs, checkpointUs: CHECKPOINT_US,
       start: resume == null ? { kind: 'fresh', nextGridUs: Math.ceil(seedUs / GRID_US) * GRID_US } : { kind: 'keyframe', store: root, ctx, atUs: resume },
       keyframes: { store: root, ctx, everyUs, nearUs: 0, nearSpanUs: 0, existing: [...headers.keys()] } }, { cancelled: control });
-    r.raw = null; lines = r.applied; keyframes = r.keyframes; slices.on = false;
+    r.raw = null; lines = r.applied; keyframes = r.keyframes; warmup = r.warmup; slices.on = false; // warmup: the book warm-up of a build from the range start (book-warmup.mjs)
   }
   stopIf();
   // Seeds: every other instrument's first message before this one's, proven or refused once (kept from an earlier manifest).
@@ -228,7 +228,7 @@ export async function buildDayInstrument(job, { control = () => false, post = ()
   }
   const manifest = { kind: 'day-keyframes', version: DAY_MANIFEST_VERSION, engine: REPLAY_ENGINE_VERSION, context: ctx, day: job.day, source, key, fromUs, toUs, everyUs,
     seedUs, firstPrintUs: printUs, lastUs, times, complete: times.length === wanted.length, anchor, seeds, builtAt: new Date().toISOString(),
-    build: { lines, keyframesWritten: keyframes.written, keyframeBytes: keyframes.bytes, indexed, ms: Math.round(performance.now() - t0), maxSliceMs: Math.round(slices.maxMs) } };
+    build: { lines, keyframesWritten: keyframes.written, keyframeBytes: keyframes.bytes, warmup, indexed, ms: Math.round(performance.now() - t0), maxSliceMs: Math.round(slices.maxMs) } };
   const kdir = keyframeDir(root, ctx); await mkdir(kdir, { recursive: true });
   await writeFile(join(kdir, 'context.json'), JSON.stringify(ctx)).catch(() => {});
   await writeJson(join(kdir, DAY_MANIFEST), manifest);

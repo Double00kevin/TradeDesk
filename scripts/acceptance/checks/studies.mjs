@@ -18,7 +18,7 @@ import { readdir } from 'node:fs/promises';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sleep, waitFor, args, request, hook } from '../lib/browser.mjs';
-import { Books, streamRecords, signalsFrom, withAggressorIds, aggressorIdsOf, aggressiveOrders } from '../lib/flow-expect.mjs';
+import { Books, streamRecords, streamWarmup, signalsFrom, withAggressorIds, aggressorIdsOf, aggressiveOrders } from '../lib/flow-expect.mjs';
 import { rangeBars, tdEffort } from '../lib/expect-charts.mjs';
 import { readRecords, tapeFrom, folderOf, segmentOrder } from '../lib/recording.mjs';
 import { ChartUI } from '../lib/chart-ui.mjs';
@@ -497,6 +497,7 @@ export function stopSpotterOf(rows, sweeps, bars, keyOf, { near = 2, beyond = 1,
 async function heatSamples(S, key, timesMs) {
   const books = new Books(S.tick), out = []; let k = 0, imgs = 0, lastUpd = 0;
   const take = () => { const t = timesMs[k++]; out.push({ t, levels: levelsOf(books), e: books.updates - lastUpd, image: imgs > 0 }); lastUpd = books.updates; imgs = 0; };
+  await streamWarmup(S.store, { source: S.source, key, fromUs: S.fromUs }, (r, p, o) => books.warm(r, p, o)); // the books at the range start (docs/LIVE_PROTOCOL.md#replay-book-warmup)
   await streamRecords(S.store, { source: S.source, key, fromUs: S.fromUs, toUs: S.atUs, types: ['QI', 'Q', 'GAP', 'BB', 'D', 'DE'] }, r => {
     while (k < timesMs.length && timesMs[k] * 1000 < r[0]) take();
     const ready = books.mboState === 'ready';

@@ -5,7 +5,7 @@
 // day of market-by-order lines never has to be held in memory.
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { segmentOrder, decodeSegment, folderOf } from './recording.mjs';
+import { segmentOrder, decodeSegment, decodeSegmentFile, folderOf } from './recording.mjs';
 import { toTick } from './expect.mjs';
 
 const TYPE = /^\[\s*-?[\d.e+]+\s*,\s*"([A-Z]+)"/;
@@ -33,6 +33,73 @@ export async function streamRecords(store, { source, key, fromUs, toUs, types = 
     }
   }
   return out;
+}
+
+/**
+ * The replay book warm-up (docs/LIVE_PROTOCOL.md#replay-book-warmup), from the documented rule: a replay market whose range
+ * starts after a book image recorded within the 24 hours before it holds, at the range start, the books a replay started at
+ * that image would hold. The market-by-price image: the latest applied QI (rows or rp 0) before the range start. The
+ * market-by-order rebuild start: the latest first image entry (D op I) after a DE, an INC or an HTO subscribe / reconnect, or a
+ * GAP itself — not before the window (an image entry with no such line before it in the window does not count). Streams
+ * fn(record, mbp, mbo) for every QI / Q / BB / D / DE / GAP record from the earlier of the two up to the first record received
+ * at or after `fromUs` (mbp / mbo: the record is at or after that book's image). Returns { mbp, mbo } (receive µs or null).
+ */
+export async function streamWarmup(store, { source, key, fromUs, lookbackUs = 24 * 3600e6 }, fn) {
+  const floor = fromUs - lookbackUs, segs = [];
+  for (let d = Math.floor(floor / 86400e6); d <= Math.floor((fromUs - 1) / 86400e6); d++) {
+    const day = new Date(d * 86400e3).toISOString().slice(0, 10), dir = join(store, day, source, folderOf(key));
+    let names; try { names = await readdir(dir); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+    for (const seg of segmentOrder(names)) {
+      const hourStart = Date.parse(day + 'T' + String(seg.hour).padStart(2, '0') + ':00:00Z') * 1000;
+      if (hourStart + 3600e6 <= Math.floor(floor / 3600e6) * 3600e6 || hourStart >= fromUs) continue;
+      segs.push(join(dir, seg.name));
+    }
+  }
+  // Each segment's lines that matter for where images are: [line, receiveUs, kind] (kind I: an image entry).
+  const KINDS = /^\[(\d+),"(D|DE|GAP|INC|HTO|QI)",/, IMAGE = /^\[\d+,"D","[^"]*","I",/;
+  const marks = async file => {
+    const out = []; let n = 0;
+    await decodeSegmentFile(file, line => {
+      const i = n++, m = KINDS.exec(line); if (!m) return;
+      const us = Number(m[1]); if (us >= fromUs) return;
+      if (m[2] === 'D') { if (IMAGE.test(line)) out.push([i, us, 'I']); return; }
+      const r = JSON.parse(line);
+      if (m[2] === 'HTO') { if (r[3] === 'subscribe' || r[3] === 'reconnect') out.push([i, us, 'S']); return; }
+      if (m[2] === 'QI') { if (r[3] === 0 || (r[5] || []).some(x => x[0] != null) || (r[6] || []).some(x => x[0] != null)) out.push([i, us, 'Q']); return; }
+      out.push([i, us, m[2] === 'DE' ? 'E' : m[2] === 'GAP' ? 'G' : 'S']);
+    });
+    return out;
+  };
+  const seen = new Map(); let mbp = null, mbo = null;
+  for (let k = segs.length - 1; k >= 0 && !(mbp && mbo); k--) {
+    seen.set(k, await marks(segs[k]));
+    if (!mbp) { const q = seen.get(k).filter(x => x[2] === 'Q' && x[1] >= floor).at(-1); if (q) mbp = [k, q[0], q[1]]; }
+    if (!mbo) { // forward over what was read, the state unknown at its start
+      let state = null, best = null;
+      for (let j = k; j < segs.length; j++) for (const [i, us, c] of seen.get(j) || []) {
+        if (c === 'Q') continue;
+        if (c === 'I') { if (state === 'out' && us >= floor) best = [j, i, us]; state = 'in'; }
+        else if (c === 'G') { if (us >= floor) best = [j, i, us]; state = 'in'; }
+        else state = 'out';
+      }
+      mbo = best;
+    }
+  }
+  if (!mbp && !mbo) return { mbp: null, mbo: null };
+  const after = (p, j, i) => p != null && (j > p[0] || (j === p[0] && i >= p[1]));
+  const first = Math.min(mbp ? mbp[0] : Infinity, mbo ? mbo[0] : Infinity), BOOK = /^\[(\d+),"(QI|Q|BB|D|DE|GAP)",/;
+  let done = false;
+  for (let j = first; j < segs.length && !done; j++) {
+    let n = 0;
+    await decodeSegmentFile(segs[j], line => {
+      const i = n++; if (done) return;
+      const m = /^\[(\d+),/.exec(line); if (m && Number(m[1]) >= fromUs) { done = true; return; }
+      const b = BOOK.exec(line); if (!b) return;
+      const p = after(mbp, j, i), o = after(mbo, j, i); if (!p && !o) return;
+      fn(JSON.parse(line), p, o);
+    });
+  }
+  return { mbp: mbp ? mbp[2] : null, mbo: mbo ? mbo[2] : null };
 }
 
 /**
@@ -106,6 +173,13 @@ export class Books {
     }
   }
   rebuild() { this.orders = new Map(); this.touched.clear(); this.mboState = 'rebuilding'; }
+  /** A warm-up record (streamWarmup): the price book and BBO when mbp, the order book when mbo; no update is counted. */
+  warm(r, mbp, mbo) {
+    const n = this.updates;
+    if (r[1] === 'GAP') { if (mbp) this.wait = true; if (mbo && this.mboState !== 'empty') this.rebuild(); }
+    else if (r[1] === 'QI' || r[1] === 'Q' || r[1] === 'BB' ? mbp : mbo) this.apply(r);
+    this.updates = n;
+  }
   bestBid() { let b = null; for (const t of this.bids.keys()) if (b == null || t > b) b = t; return b; }
   bestAsk() { let a = null; for (const t of this.asks.keys()) if (a == null || t < a) a = t; return a; }
   /** MBO level totals: side 0 bid, 1 ask → Map tick → { size, count, sizes[] }. */
@@ -139,6 +213,7 @@ export class Books {
  */
 export async function booksAt(store, { source, key, fromUs, untilUs, tickSize, sampleMs = [], countMs = [] }) {
   const books = new Books(tickSize), samples = new Map(), counts = new Map(), times = [...new Set(sampleMs)].sort((a, b) => a - b), ctimes = [...new Set(countMs)].sort((a, b) => a - b); let k = 0, c = 0;
+  books.warmup = await streamWarmup(store, { source, key, fromUs }, (r, p, o) => books.warm(r, p, o)); // the books at the range start (docs/LIVE_PROTOCOL.md#replay-book-warmup)
   const report = await streamRecords(store, { source, key, fromUs, toUs: untilUs, types: ['QI', 'Q', 'GAP', 'BB', 'D', 'DE'] }, r => {
     while (k < times.length && times[k] * 1000 < r[0]) samples.set(times[k++], books.mbpCopy());
     while (c < ctimes.length && ctimes[c] * 1000 < r[0]) counts.set(ctimes[c++], books.updates);
@@ -312,6 +387,8 @@ export const sweepsFrom = (records, o) => signalsFrom(records, o).sweeps;
  */
 export async function icebergEvidence(store, { source, key, fromUs, untilUs }, ids) {
   const want = new Set([...ids].map(String)), peaks = new Map(), out = new Map();
+  const peak = r => { const id = String(r[7]), size = r[6]; if (want.has(id) && r[3] !== 'X' && size > 0) peaks.set(id, Math.max(peaks.get(id) || 0, size)); };
+  await streamWarmup(store, { source, key, fromUs }, (r, _p, o) => { if (o && r[1] === 'D') peak(r); }); // sizes shown before the range start, in the warmed-up order book
   await streamRecords(store, { source, key, fromUs, toUs: untilUs, types: ['D', 'T', 'TC'] }, r => {
     if (r[1] === 'D') { const id = String(r[7]), size = r[6]; if (want.has(id) && r[3] !== 'X' && size > 0) peaks.set(id, Math.max(peaks.get(id) || 0, size)); return; }
     if (r[3] === 'I' || r[3] === 'H' || r[5] == null || !(r[6] > 0)) return;
