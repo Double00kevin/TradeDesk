@@ -13,7 +13,7 @@ import { marketBinding, frameLoop } from './market-panel';
 import { renderInfo, type RenderInfo } from '../render-info';
 import { BarBuilder } from '../bars';
 import { vwapConfig, anchorToUs, parseAnchor, ladderMarks, vwapCoverage } from '../../core/vwap.mjs';
-import { segmentStart } from '../../core/session.mjs';
+import { segmentStart, exchangeClock } from '../../core/session.mjs';
 import { deepDelta, DEEPDELTA_UNITS } from '../../core/deepdelta.mjs';
 import { DEEPDELTA_UNIT_OPTIONS } from '../chart/study-defs';
 /** A saved or typed Deep Delta unit: one the calculation takes (Order included, residuals-final item 1), else Volume. */
@@ -30,7 +30,8 @@ import { readDomVolumeSettings, domVolumeColumn } from '../../core/volumestudy.m
 import { domImportantLevels, PocDynamic, pocMarks, sessionImbalanceRows, volumeSwingMarks, iceStopBuckets, CvdFlow, cvdFilterText, bookSpeedCoverage, spreadSmoothed, OrderFilterCache } from '../../core/domstudies.mjs';
 import { studyParams } from '../../core/studylib.mjs';
 import { attachShortcuts } from '../shortcuts';
-import { regimeOf } from '../chart/heat-derived';
+import { regimeOf, regimeDisplayOf } from '../chart/heat-derived';
+import { regimeDisplayText } from '../../core/regime.mjs';
 import { capabilityMatrix, featureState } from '../../core/capabilities.mjs';
 import { sourceOf, observedFor } from '../instrument-info';
 import { sessionKey } from '../../core/session.mjs';
@@ -522,8 +523,11 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     // TradeDesk own-studies line (step 11a): TD Regime (E20, the heatmap's tracker), Liquidity Tracker d, Liquidity Scan, instant speed, Sprint.
     let ownText = '';
     if (ownLine) {
-      const rg = regimeOf(s), parts: string[] = ['TD'];
-      parts.push('regime ' + (rg.pending ? 'reading…' : (rg.regime || (rg.mode === 'range' ? 'range-only' : 'warming up')) + (rg.provisional && rg.provisional !== rg.regime ? ' (forming ' + rg.provisional + ')' : '')));
+      // TD Regime display state at the DOM's data clock (core regime.mjs regimeDisplayState; the chart readout's rule): current,
+      // stale, market closed, no data, warming or unconfirmed, with the last confirmed regime as labelled history.
+      const rg = regimeOf(s), rds = regimeDisplayOf(s, now / 1000, rg), parts: string[] = ['TD'];
+      const hhmm = (ms: number) => { const c = exchangeClock(inst.exchange, ms); return String(c.hour).padStart(2, '0') + ':' + String(c.minute).padStart(2, '0'); };
+      parts.push(rds.state === 'PENDING' ? 'regime reading…' : 'regime ' + regimeDisplayText(rds, hhmm).replace(/^Regime:? /, '') + (rg.mode === 'range' ? ' (range-only)' : ''));
       if (own) {
         parts.push(own.tracker ? 'depth d ' + (own.tracker.d == null ? 'warming up' : own.tracker.d.toFixed(2)) + (own.tracker.event && now / 1000 - own.tracker.event.t < 60000 ? ' ' + own.tracker.event.kind : '') : 'depth —');
         parts.push(own.scan && own.scan.B != null ? 'scan bid ' + Math.round(own.scan.B) + ' / ask ' + Math.round(own.scan.A!) : 'scan —');

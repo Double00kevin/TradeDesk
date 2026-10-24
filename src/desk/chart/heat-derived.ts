@@ -5,10 +5,10 @@
 // instead of recomputing it each.
 
 import type { MarketStore } from '../store';
-import { RegimeTracker } from '../../core/regime.mjs';
+import { RegimeTracker, regimeDisplayState } from '../../core/regime.mjs';
 import { FlowTracker } from '../../core/heat-flow.mjs';
 import { HEAT_PALETTES } from '../../core/heat-view.mjs';
-import { sessionStart } from '../../core/session.mjs';
+import { sessionStart, sessionCalendar } from '../../core/session.mjs';
 import { gridBands } from '../../core/instrument.mjs';
 import { rgb, heatLut, type Theme } from '../theme';
 
@@ -39,6 +39,19 @@ export function regimeOf(store: MarketStore, now = Date.now()) {
   if (e.regime.pending) return { ...(e.regimeOut || { minutes: [], regime: null, provisional: null, mode: 'book', last: null, gaps: [] }), pending: true }; // still catching up: next frame continues
   e.regimeOut = e.regime.evaluate(store.tape); e.regimeKey = key; e.regimeAt = now;
   return e.regimeOut;
+}
+
+/**
+ * The TD Regime display state for this market at a data clock (core regime.mjs regimeDisplayState; docs/HEATMAP.md#regime):
+ * shared by the chart readout / strip, the DOM own-studies line and the acceptance hook. dataClockMs: live the wall clock, a
+ * replay its data clock (dom.ts domClockUs) — never elapsed real time. Market state: the installed exchange calendar at that
+ * clock with the market's own mode, as the status bar (market-state.ts marketStateOf); no calendar → 'unknown' (never closed).
+ */
+export function regimeDisplayOf(store: MarketStore, dataClockMs: number, r: any = regimeOf(store)) {
+  const inst: any = store.inst, cal: any = sessionCalendar(), mode = (store as any).stats?.marketMode;
+  const market = cal && inst?.exchange ? cal.marketState(inst.exchange, inst.root || null, dataClockMs, mode ? { mode, atMs: dataClockMs } : null) : null;
+  const newest = Math.max(store.fine.length ? store.fine[store.fine.length - 1].t : -Infinity, store.coarse.length ? store.coarse[store.coarse.length - 1].t : -Infinity);
+  return regimeDisplayState(r, { dataClockMs, marketState: market, ...(r.mode === 'book' && Number.isFinite(newest) ? { lastColumnMs: newest } : {}) });
 }
 
 /** Liquidity added / removed steps (FlowTracker.evaluate) on the coarse columns, for one depth and side; `pending` while still catching up. */

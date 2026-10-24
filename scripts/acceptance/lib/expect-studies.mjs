@@ -723,7 +723,9 @@ export function reloadSample(levels, range = 20) { const { bb, ba } = bestOfLeve
  * fewer than 10 such minutes: "warming". Class: Stressed (d < 0.5 and (u > 2 or v > 2)), Thin (d < 0.7), Active (u > 1.5 or
  * v > 1.5), Thick (d > 1.5 and v < 0.75), else Normal; without book samples range-only (every minute from the first bar; a minute
  * without prints is "no data"): Active v > 1.5, Quiet v < 0.5, else Normal. A ratio missing (no median, no value) is "no data"
- * without restarting the trailing minutes. Regime: a class becomes the regime after 2 consecutive minutes meet it.
+ * without restarting the trailing minutes. Regime: a class becomes the regime after 2 consecutive minutes meet it. A gap
+ * minute or a new session clears the (current) regime: it is none until a class is confirmed again after that restart
+ * (td-regime v2); `lastConfirmed` keeps the last confirmed regime as history.
  */
 export function regimeMinutes(samples, restartIdx, bars, clockUs) {
   const nowMin = Math.floor(clockUs / 60e6), byMin = new Map(), minOf = tMs => Math.floor(tMs * 1000 / 60e6);
@@ -752,13 +754,13 @@ export function regimeMinutes(samples, restartIdx, bars, clockUs) {
   const book = byMin.size > 0;
   let minutes = [...new Set([...byMin.keys(), ...ranges.keys()])].sort((a, b) => a - b);
   if (!book && minutes.length) { const all = []; for (let m = minutes[0]; m < nowMin; m++) all.push(m); minutes = all; }
-  let hist = [], candidate = null, run = 0, regime = null, session;
+  let hist = [], candidate = null, run = 0, regime = null, lastConfirmed = null, session;
   const out = [];
   for (const m of minutes) {
-    const s = sessionStartUs(m * 60e6); if (session !== undefined && s !== session) { hist = []; candidate = null; run = 0; } session = s;
+    const s = sessionStartUs(m * 60e6); if (session !== undefined && s !== session) { hist = []; candidate = null; run = 0; regime = null; } session = s;
     const o = byMin.get(m), range = ranges.get(m) ?? (o ? 0 : null);
     let d = null, u = null, v = null, cls;
-    if (gapMin.has(m) || (!book && range == null)) { cls = 'no data'; hist = []; }
+    if (gapMin.has(m) || (!book && range == null)) { cls = 'no data'; hist = []; regime = null; }
     else {
       const cur = { m, depth: o?.depths.length ? median(o.depths) : null, upd: o?.sec ? o.upd / o.sec : null, range };
       const prev = hist.filter(h => h.m >= m - 30);
@@ -773,8 +775,8 @@ export function regimeMinutes(samples, restartIdx, bars, clockUs) {
       hist.push(cur); while (hist.length && hist[0].m < m - 30) hist.shift();
     }
     if (cls === 'no data') { candidate = null; run = 0; } else if (cls !== 'warming') { if (cls === candidate) run++; else { candidate = cls; run = 1; } }
-    if (run >= 2) regime = candidate;
-    out.push({ minute: m * 60e6, d, u, v, cls, regime });
+    if (run >= 2) regime = lastConfirmed = candidate;
+    out.push({ minute: m * 60e6, d, u, v, cls, regime, lastConfirmed });
   }
   return out;
 }

@@ -8,7 +8,9 @@
 import { HeatCursor } from './heatmap.mjs';
 import { isCancelled } from './tape.mjs';
 
-export const REGIME_MODEL = { id: 'td-regime', version: 1, defs: 'TD_DEFS 1 · E20' };
+// v2 (feat/regime-current): a gap or session restart clears the current regime; it is current again only once confirmed after
+// the restart. The last confirmed regime is kept as labelled history (lastConfirmed / lastConfirmedAt).
+export const REGIME_MODEL = { id: 'td-regime', version: 2, defs: 'TD_DEFS 1 · E20' };
 export const REGIME_DEFAULTS = Object.freeze({ nearTicks: 10, trailingMinutes: 30, minMinutes: 10, confirm: 2, gapMs: 5000, staleMs: 5000 });
 export const REGIME_CLASSES = ['Stressed', 'Thin', 'Active', 'Thick', 'Normal', 'Quiet'];
 const MINUTE = 60000;
@@ -57,6 +59,12 @@ export function nearDepth(levels, near, bands = null) {
  * of the column that reveals it and the forming minute it started in; trailing medians and the candidate run restart
  * there and at each new session (`sessionOf(tMs)`). Without heat columns (Level 1: no book) minutes come from the tape
  * and are classified range-only; a minute with no prints is then "no data".
+ *
+ * Current vs history (td-regime v2): a restart (gap or session start) also clears the CURRENT regime (`regime`); it is
+ * current again only after `confirm` consecutive classified minutes since that restart (the regime from before the restart
+ * never counts). The last confirmed regime is kept as labelled history: `lastConfirmed` / `lastConfirmedAt` (the end of the
+ * minute that confirmed it), with `restart` ('gap' | 'session' | null) / `restartAt` (minute start) of the latest restart.
+ * A gap revealed in the forming minute clears the current regime at once (that minute will be "no data").
  */
 export class RegimeTracker {
   /** @param {object} [settings] @param {(tMs: number) => any} [sessionOf] */
@@ -67,6 +75,7 @@ export class RegimeTracker {
     this.byMinute = new Map(); this.order = []; // minute start → book stats, in time order
     this.prevT = null; this.staleFrom = null; this.lastT = null;
     this.gaps = []; this.pending = false;
+    this.gapMarks = 0; // minutes newly marked "no data" by a gap (a replay re-evaluates when it changes within a minute)
   }
   /**
    * Apply new heat columns (lifetime indices from `base`), at most `budget` of them per call (the browser spreads a full
@@ -98,10 +107,11 @@ export class RegimeTracker {
     if (gapFrom != null) {
       const last = this.gaps[this.gaps.length - 1];
       if (last && gapFrom <= last[1]) last[1] = Math.max(last[1], t); else this.gaps.push([gapFrom, t]);
+      if (!m.gap) this.gapMarks++;
       m.gap = true;
       // The minute the gap started in, if it was still forming when this column arrived (no column of a later minute before it).
       const startMinute = Math.floor(gapFrom / MINUTE) * MINUTE;
-      if (this.prevT != null && Math.floor(this.prevT / MINUTE) * MINUTE === startMinute && this.byMinute.has(startMinute)) this.byMinute.get(startMinute).gap = true;
+      if (this.prevT != null && Math.floor(this.prevT / MINUTE) * MINUTE === startMinute && this.byMinute.has(startMinute)) { const sm = this.byMinute.get(startMinute); if (!sm.gap) this.gapMarks++; sm.gap = true; }
     }
     this.prevT = t; this.lastT = t;
     const depth = nearDepth(levels, o.nearTicks, o.bands || null);
@@ -119,7 +129,10 @@ export class RegimeTracker {
     }
     return { hi, lo, n };
   }
-  /** Classify every completed minute from the current arrays. Returns { minutes, regime, confirmedAt, provisional, mode }. */
+  /**
+   * Classify every completed minute from the current arrays. Returns { minutes, regime (current), confirmedAt,
+   * lastConfirmed, lastConfirmedAt, restart, restartAt, candidate, run, confirm, provisional, mode, last, gaps, clock }.
+   */
   evaluate(tape) {
     const o = this.o, minutes = [];
     let book = this.order.length > 0, clock;
@@ -131,7 +144,9 @@ export class RegimeTracker {
       if (clock != null) { const first = Math.floor(tape.time[0] / 1000 / MINUTE) * MINUTE; for (let s = first; s + MINUTE <= clock; s += MINUTE) list.push({ start: s, depths: [], eSum: 0, eN: 0, columns: 0, gap: false }); }
     }
     let hist = [], candidate = null, run = 0, regime = null, confirmedAt = null, session;
-    const reset = () => { hist = []; candidate = null; run = 0; };
+    let lastConfirmed = null, lastConfirmedAt = null, restart = null, restartAt = null;
+    // A restart: medians and the candidate run start over, and the current regime is cleared (history is kept).
+    const reset = (kind, at) => { hist = []; candidate = null; run = 0; regime = null; confirmedAt = null; restart = kind; restartAt = at; };
     const ratios = (depth, u, range, start) => {
       const w = hist.filter(h => h.start >= start - o.trailingMinutes * MINUTE);
       if (w.length < o.minMinutes) return null;
@@ -140,32 +155,86 @@ export class RegimeTracker {
     let forming = null;
     for (const m of list) {
       const s = this.sessionOf(m.start);
-      if (session !== undefined && s !== session) reset();
+      if (session !== undefined && s !== session) reset('session', m.start);
       session = s;
       const r = RegimeTracker.minuteRange(tape, m.start), hasBook = m.depths.length > 0;
       const depth = hasBook ? median(m.depths) : null, u = m.eN ? m.eSum / m.eN : null, range = r.n ? r.hi - r.lo : (m.columns ? 0 : null);
       if (clock == null || m.start + MINUTE > clock) { forming = { m, depth, u, range, hasBook }; break; }
-      const out = { start: m.start, session: s, status: 'ok', mode: hasBook ? 'book' : 'range', depth, u, range, d: null, uRatio: null, v: null, cls: null, regime: null, confirmedAt: null };
-      if (m.gap || (!m.columns && !r.n)) { out.status = 'no data'; reset(); }
+      const out = { start: m.start, session: s, status: 'ok', mode: hasBook ? 'book' : 'range', depth, u, range, d: null, uRatio: null, v: null, cls: null, regime: null, confirmedAt: null,
+        lastConfirmed: null, lastConfirmedAt: null, restart: null, restartAt: null };
+      if (m.gap || (!m.columns && !r.n)) { out.status = 'no data'; reset('gap', m.start); }
       else {
         const x = ratios(depth, u, range, m.start);
         if (!x) out.status = 'warming';
         else {
           out.d = x.d; out.uRatio = x.u; out.v = x.v; out.cls = classifyMinute(x.d, x.u, x.v, hasBook);
           if (out.cls === candidate) run++; else { candidate = out.cls; run = 1; }
-          if (run >= o.confirm && regime !== out.cls) { regime = out.cls; confirmedAt = m.start + MINUTE; }
+          if (run >= o.confirm && regime !== out.cls) { regime = out.cls; confirmedAt = m.start + MINUTE; lastConfirmed = regime; lastConfirmedAt = confirmedAt; }
         }
         hist.push({ start: m.start, depth, u, range });
         while (hist.length && hist[0].start < m.start - o.trailingMinutes * MINUTE) hist.shift();
       }
-      out.regime = regime; out.confirmedAt = confirmedAt;
+      out.regime = regime; out.confirmedAt = confirmedAt; out.lastConfirmed = lastConfirmed; out.lastConfirmedAt = lastConfirmedAt; out.restart = restart; out.restartAt = restartAt;
       minutes.push(out);
     }
     let provisional = null;
     if (forming && !forming.m.gap) { const x = ratios(forming.depth, forming.u, forming.range, forming.m.start); if (x) provisional = classifyMinute(x.d, x.u, x.v, forming.hasBook); }
+    if (forming && forming.m.gap) reset('gap', forming.m.start); // a gap revealed in the forming minute: no current regime from now
     const last = minutes[minutes.length - 1] || null;
-    return { minutes, regime, confirmedAt, provisional, mode: book ? 'book' : 'range', last, gaps: this.gaps.slice(), clock };
+    return { minutes, regime, confirmedAt, lastConfirmed, lastConfirmedAt, restart, restartAt, candidate, run, confirm: o.confirm, provisional, mode: book ? 'book' : 'range', last, gaps: this.gaps.slice(), clock };
   }
+}
+
+/**
+ * Display state of a regime evaluation (DEFINITIONS E20 "Drawn"; docs/HEATMAP.md#regime): the one rule the chart readout,
+ * the DOM own-studies line and the acceptance hook share. Pure: the same evaluation, data clock and market state give the
+ * same answer, live or replay.
+ *   dataClockMs  live: the wall clock; a replay: the replay's data clock (its position) — never elapsed real time, so a
+ *                paused replay never turns STALE by staying paused. null: no clock (freshness and market state not judged).
+ *   marketState  the exchange calendar's state at the data clock (Calendar.marketState: 'open' | 'pre-open' | 'closed' |
+ *                'halted' | 'unknown', or its result object). 'unknown' / null (no calendar) is never shown as closed.
+ *   lastColumnMs the newest heat column the page holds (default: the evaluation's data clock, its newest coarse column).
+ * States: PENDING (still reading the session), MARKET CLOSED (the calendar says closed, halted or pre-open — its own word is
+ * in `market`), STALE (open or unknown market, newest heat column more than staleMs before the data clock; range-only: no
+ * print for over a minute, since a minute without prints is "no data"), CURRENT (a regime confirmed since the last restart),
+ * NO DATA (the newest minute is a gap, or nothing yet in range-only mode), WARMING (fewer than 10 minutes since the restart),
+ * UNCONFIRMED (classified minutes since the restart, no class confirmed yet). `lastConfirmed` / `lastConfirmedAt` carry the
+ * last confirmed regime as labelled history in every state.
+ */
+export const REGIME_STATES = Object.freeze({ PENDING: 'PENDING', CURRENT: 'CURRENT', STALE: 'STALE', CLOSED: 'MARKET CLOSED', NO_DATA: 'NO DATA', WARMING: 'WARMING', UNCONFIRMED: 'UNCONFIRMED' });
+/** @param {any} ev @param {{ dataClockMs?: number|null, marketState?: string|{ state: string, reason?: string }|null, lastColumnMs?: number|null, staleMs?: number }} [opts] */
+export function regimeDisplayState(ev, { dataClockMs = null, marketState = null, lastColumnMs, staleMs = REGIME_DEFAULTS.staleMs } = {}) {
+  const S = REGIME_STATES, market = (typeof marketState === 'string' ? marketState : marketState?.state) || 'unknown';
+  const base = { state: S.PENDING, regime: null, confirmedAt: null, provisional: ev?.provisional ?? null, lastConfirmed: ev?.lastConfirmed ?? null, lastConfirmedAt: ev?.lastConfirmedAt ?? null,
+    mode: ev?.mode ?? null, market, marketReason: typeof marketState === 'object' && marketState ? marketState.reason ?? null : null, ageMs: null, candidate: ev?.candidate ?? null, run: ev?.run ?? 0,
+    confirm: ev?.confirm ?? REGIME_DEFAULTS.confirm, restart: ev?.restart ?? null, restartAt: ev?.restartAt ?? null };
+  if (!ev || ev.pending) return base;
+  const newest = lastColumnMs !== undefined ? lastColumnMs : ev.clock;
+  base.ageMs = dataClockMs != null && newest != null ? Math.max(0, dataClockMs - newest) : null;
+  if (dataClockMs != null && (market === 'closed' || market === 'halted' || market === 'pre-open')) return { ...base, state: S.CLOSED };
+  if (base.ageMs != null && base.ageMs > (ev.mode === 'range' ? MINUTE : staleMs)) return { ...base, state: S.STALE };
+  if (ev.regime) return { ...base, state: S.CURRENT, regime: ev.regime, confirmedAt: ev.confirmedAt ?? null };
+  // The newest completed minute since the last restart (none when the restart came after it: a gap or a new session in the forming minute).
+  const last = ev.last && !(ev.restartAt != null && ev.restartAt > ev.last.start) ? ev.last : null;
+  if (!last) return { ...base, state: ev.restart === 'gap' || (!ev.last && ev.mode === 'range') ? S.NO_DATA : S.WARMING };
+  return { ...base, state: last.status === 'no data' ? S.NO_DATA : last.status === 'warming' ? S.WARMING : S.UNCONFIRMED };
+}
+const hhmmUtc = ms => { const d = new Date(ms); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); };
+/** The readout label of a display state ("Regime Active (forming: Thin)", "Regime: stale … · last confirmed Active 10:42"); `hhmm(ms)` formats the history time. */
+/** @param {any} ds @param {(ms: number) => string} [hhmm] */
+export function regimeDisplayText(ds, hhmm = hhmmUtc) {
+  const S = REGIME_STATES;
+  let text;
+  switch (ds.state) {
+    case S.PENDING: return 'Regime: reading the session…';
+    case S.CURRENT: return 'Regime ' + ds.regime + (ds.provisional && ds.provisional !== ds.regime ? ' (forming: ' + ds.provisional + ')' : '');
+    case S.CLOSED: text = 'Regime: market ' + ds.market; break;
+    case S.STALE: text = 'Regime: stale — ' + (ds.mode === 'range' ? 'no prints for over 1 min' : 'no book data for over ' + Math.round(REGIME_DEFAULTS.staleMs / 1000) + ' s'); break;
+    case S.NO_DATA: text = 'Regime: no data' + (ds.restart === 'gap' ? ' (gap)' : ''); break;
+    case S.WARMING: text = 'Regime: warming up (10 min of data)'; break;
+    default: text = 'Regime: none — ' + (ds.candidate ? ds.candidate + ' ' + ds.run + ' of ' + ds.confirm + ' min' : 'not confirmed') + ' since the ' + (ds.restart === 'session' ? 'session start' : ds.restart === 'gap' ? 'gap' : 'start') + (ds.provisional ? ' (forming: ' + ds.provisional + ')' : '');
+  }
+  return text + (ds.lastConfirmed ? ' · last confirmed ' + ds.lastConfirmed + ' ' + hhmm(ds.lastConfirmedAt) : '');
 }
 
 /**

@@ -61,6 +61,9 @@ test('TD Regime reading (DEFINITIONS#td-liquidity-regime validation): Stressed t
   // A restart (a book image in minute 11) clears the trailing minutes: that minute is "no data", the next ones warm up again.
   const rs = new Set([samples.findIndex(x => x.t * 1000 >= (m0 + 11) * 60e6)]);
   assert.deepEqual(regimeMinutes(samples, rs, bars, (m0 + 13) * 60e6).slice(10).map(x => x.cls), ['Stressed', 'no data', 'warming']);
+  // td-regime v2: the restart clears the current regime (none until confirmed again); the last confirmed one stays as history.
+  const g = regimeMinutes(samples, new Set([samples.findIndex(x => x.t * 1000 >= (m0 + 12) * 60e6)]), bars, (m0 + 13) * 60e6);
+  assert.deepEqual(g.slice(11).map(x => [x.cls, x.regime, x.lastConfirmed]), [['Stressed', 'Stressed', 'Stressed'], ['no data', null, 'Stressed']]);
   // No book samples: range only.
   assert.deepEqual(regimeMinutes([], new Set(), bars, (m0 + 13) * 60e6).slice(10).map(x => x.cls), ['Normal', 'Normal', 'Normal']);
 });
