@@ -18,14 +18,14 @@ import { readdir } from 'node:fs/promises';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sleep, waitFor, args, request, hook } from '../lib/browser.mjs';
-import { Books, streamRecords, signalsFrom } from '../lib/flow-expect.mjs';
+import { Books, streamRecords, signalsFrom, withAggressorIds, aggressorIdsOf, aggressiveOrders } from '../lib/flow-expect.mjs';
 import { rangeBars, tdEffort } from '../lib/expect-charts.mjs';
 import { readRecords, tapeFrom, folderOf, segmentOrder } from '../lib/recording.mjs';
 import { ChartUI } from '../lib/chart-ui.mjs';
 import { timeBars, sessionStartUs, zoneParts, zoneTime, toTick, valueArea } from '../lib/expect.mjs';
 import { tickBars, conventional, priceShaped, swings, fvgLib, divergenceLib, volumeSwingLib, sessionGapLib, sessionImbalance, shiftCandle, fvgTd, volumeSwingTd,
   profileLevels, nodes, barsProfile, deltaPct, ratioHighlight, barPoc, cvdOf, unfinished, imbalanceTracker, absoluteLevels, overlayChart, marketStats, onTradingDate, zigzagOf,
-  barGaps, sessionCvd, divergenceTd, confluenceTd, imbalanceRejector, median, paceSeries, sprintSeries, lastInBar, orderCount, EMA, levelsOf, scanOf, nearDepthOf, wallThreshold, reloadSample } from '../lib/expect-studies.mjs';
+  barGaps, sessionCvd, divergenceTd, confluenceTd, imbalanceRejector, median, paceSeries, sprintSeries, heatGapIntervals, lastInBar, orderCount, EMA, levelsOf, scanOf, nearDepthOf, wallThreshold, reloadSample } from '../lib/expect-studies.mjs';
 import { STUDY_CHECKS } from '../study-matrix.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -410,8 +410,13 @@ export function contextCases(S, bars, rows, G) {
   // tape studies (per bar from the prints)
   const first = rows[0]?.t ?? Infinity, ofBar = (b, i, B) => rows.filter(r => r.t >= b.start && (i + 1 < B.length ? r.t < B[i + 1].start : true));
   for (const W of [60, 3]) c(W === 60 ? 'ST-SPEED' : 'ST-SPEEDI', W === 60 ? 'tapespeed' : 'tapespeedi', [], B => { const pr = [], vo = []; for (const b of B) { if (b.lastT == null || first > b.lastT - W * 1e6) { pr.push(null); vo.push(null); continue; } const sp = speedAt(rows, b.lastT, W); pr.push(sp.prints); vo.push(sp.volume); } return { prints: pr, volume: vo }; });
-  for (const u of ['prints', 'contracts', 'orders']) c('ST-SPEED', 'lib:tdspeed', u === 'prints' ? [] : [['Unit (prints, contracts, aggressive orders)', u]], B => ({ speed: B.map((b, i) => { const r = ofBar(b, i, B); return (u === 'prints' ? r.length : u === 'contracts' ? r.reduce((a, x) => a + x.size, 0) : orderCount(r)) / 60; }) }));
-  const pace = paceSeries(rows), sprint = sprintSeries(rows);
+  // Aggressive orders (DEFINITIONS R1): by aggressor order id where the browser keeps it (its newest 50,000 live prints), else
+  // the same source time and side; each order counts in the bar of its first print. S.ordersOf: aggressiveOrders over the rows
+  // with ids (contextGroup); without it (a direct call) the time-and-side rule alone.
+  const orderStarts = S.orderStarts || null, ordersIn = (b, i, B) => { if (!orderStarts) return orderCount(ofBar(b, i, B)); const end = i + 1 < B.length ? B[i + 1].start : Infinity; let n = 0; for (const t of orderStarts) if (t >= b.start && t < end) n++; return n; };
+  for (const u of ['prints', 'contracts', 'orders']) c('ST-SPEED', 'lib:tdspeed', u === 'prints' ? [] : [['Unit (prints, contracts, aggressive orders)', u]], B => ({ speed: B.map((b, i) => { const r = u === 'orders' ? null : ofBar(b, i, B); return (u === 'prints' ? r.length : u === 'contracts' ? r.reduce((a, x) => a + x.size, 0) : ordersIn(b, i, B)) / 60; }) }));
+  // C7 restarts (heat columns: gaps > 5 s, book images, 5 s without a book update; session starts): S.paceGaps from contextGroup.
+  const pace = paceSeries(rows, { gaps: S.paceGaps || [] }), sprint = sprintSeries(rows, { gaps: S.paceGaps || [] });
   c('ST-E08', 'lib:tdpace', [], B => ({ I: lastInBar(B, pace, x => x.I), P: lastInBar(B, pace, x => x.P), r: lastInBar(B, pace, x => x.r), b: lastInBar(B, pace, x => x.b) }));
   c('ST-SPRINT', 'lib:tdsprint', [], B => ({ V: lastInBar(B, sprint, x => x.V), D: lastInBar(B, sprint, x => x.D), medV: lastInBar(B, sprint, x => x.medV), medD: lastInBar(B, sprint, x => x.medD) }));
   return out;
@@ -435,6 +440,10 @@ export function cvdBand(bars, keyOf) {
 
 async function contextGroup(S) {
   const raw = timeBars(S.rows, 60, { tickSize: S.tick }), bars = tickBars(raw, S.tick, S.rows), G = groups(bars);
+  // Speed of Tape "orders" and the TD Pace / Sprint restarts need more than the tape rows: the recorded aggressor ids and the page's heat columns.
+  { const ids = []; await streamRecords(S.store, { source: S.source, key: S.primary, fromUs: S.fromUs, toUs: S.atUs, types: ['T', 'TC'] }, r => { if (r[0] <= S.atUs) ids.push(r); });
+    const R = withAggressorIds(S.rows, aggressorIdsOf(ids), S.tick).rows; S.orderStarts = aggressiveOrders(R).filter(o => o.grouping).map(o => R[o.first].t).sort((a, b) => a - b); }
+  S.paceGaps = await paceRestarts(S); S.notes['ST-E08'] = S.notes['ST-SPRINT'] = { restarts: S.paceGaps.map(([f, t]) => [new Date(f / 1000).toISOString(), new Date(t / 1000).toISOString()]).slice(-6) };
   const cases = contextCases(S, bars, S.rows, G);
   if (bars.length < 30) { for (const id of new Set(cases.map(c => c.check))) S.skip(id, 'fewer than 30 one-minute tape bars before the target'); return; }
   const id = await S.chart(S.pid, 60, bars.length);
@@ -496,6 +505,22 @@ async function heatSamples(S, key, timesMs) {
   });
   while (k < timesMs.length && timesMs[k] * 1000 <= S.atUs) take();
   return out;
+}
+/**
+ * C7 restarts of TD Pace and Sprint (B2 P5): the page's 2 s heat columns (hook heatTimes 'coarse') — the hub marks a book image
+ * (QI with levels or rp 0; DE, an MBO rebuild's end) in the next column — with each column's book lines and images rebuilt
+ * from the recording, then heatGapIntervals. No heat columns (no book): session starts only.
+ */
+async function paceRestarts(S) {
+  const times = (await hook(S.page, 'heatTimes', [S.pid, 'coarse'])) || [], cols = []; let k = 0, n = 0, img = false;
+  const take = () => { cols.push({ t: times[k++], e: n, image: img }); n = 0; img = false; };
+  if (times.length) await streamRecords(S.store, { source: S.source, key: S.primary, fromUs: S.fromUs, toUs: S.atUs, types: ['QI', 'Q', 'D', 'DE', 'BB'] }, r => {
+    while (k < times.length && times[k] * 1000 < r[0]) take();
+    if (r[1] === 'DE' || (r[1] === 'QI' && (r[3] === 0 || (r[5] || []).length || (r[6] || []).length))) img = true; else n++;
+  });
+  while (k < times.length && times[k] * 1000 <= S.atUs) take();
+  const first = S.rows[0]?.t, sessions = first == null ? [] : [...new Set([sessionStartUs(first), sessionStartUs(S.atUs)])].filter(s => s > first).map(s => [s, s]);
+  return cols.length ? heatGapIntervals(cols, us => sessionStartUs(us)).concat(sessions.filter(([s]) => s < cols[0].t * 1000)).sort((a, b) => a[0] - b[0]) : sessions;
 }
 /** C7 restarts over the samples: > 5 s between columns, a book image, a new session, the book stale (no update) for ≥ 5 s. */
 function restarts(samples) {
@@ -607,11 +632,16 @@ export async function printExpected(a = args()) {
   const { records } = await readRecords(store, { source, key, fromUs, toUs: atUs, types: TYPES });
   const rows = tapeFrom(records, atUs, { source }).rows, bars = tickBars(timeBars(rows, 60, { tickSize: tick }), tick, rows), G = groups(bars), j = bars.length - 1;
   const conv = {}; for (const k of conventionalCases()) { if (Object.keys(k.p).length) continue; const e = conventional(k.id, bars, {}, { tickSize: tick, keyOf: G.keyOf, groupKey: G.groupKey }); conv[k.type] = Object.fromEntries(Object.entries(e).filter(([o]) => !o.startsWith('_')).map(([o, v]) => [o, v[j] == null ? null : +(v[j] * (priceShaped(k.id, o, k.id.startsWith('icycle') ? 'hl2' : 'close') ? tick : 1)).toFixed(8)])); }
-  const pace = paceSeries(rows).at(-1), sprint = sprintSeries(rows).at(-1);
+  // C7 restarts without a page (no heat columns): the recording's own > 5 s silences and book images (QI with levels, DE), so the
+  // restart second can differ from the desk's 2 s heat column by up to a column (B2 P5); values within 30 min after one are approximate.
+  const gaps = []; let prevT = null;
+  await streamRecords(store, { source, key, fromUs, toUs: atUs }, r => { if (prevT != null && r[0] - prevT > 5e6) gaps.push([prevT, r[0]]); if (r[1] === 'DE' || (r[1] === 'QI' && (r[3] === 0 || (r[5] || []).length || (r[6] || []).length))) gaps.push([r[0], r[0]]); prevT = Math.max(prevT ?? r[0], r[0]); });
+  const pace = paceSeries(rows, { gaps }).at(-1), sprint = sprintSeries(rows, { gaps }).at(-1), lastRestart = gaps.at(-1);
   const out = { note: 'Expected values for the study steps (docs/ACCEPTANCE.md "Study inventory"), re-derived from the recording files only; prices in price units.', store, source, instrument: key, target: new Date(atUs / 1000).toISOString(),
     newestOneMinuteBar: bars[j] ? new Date(bars[j].start / 1000).toISOString() : null, conventionalDefaults: conv,
     E08_tdPace: pace ? { second: new Date(pace.s / 1000).toISOString(), r: pace.r, P: pace.P, baseline: pace.b, intensity: pace.I } : null,
-    sprint: sprint ? { second: new Date(sprint.s / 1000).toISOString(), V: sprint.V, D: sprint.D, medianV: sprint.medV, medianAbsD: sprint.medD } : null };
+    sprint: sprint ? { second: new Date(sprint.s / 1000).toISOString(), V: sprint.V, D: sprint.D, medianV: sprint.medV, medianAbsD: sprint.medD } : null,
+    lastRestart: lastRestart ? new Date(lastRestart[1] / 1000).toISOString() + ' (recording silence or book image; the desk restarts at its next 2 s heat column)' : null };
   console.log(JSON.stringify(out, null, 2));
   return out;
 }

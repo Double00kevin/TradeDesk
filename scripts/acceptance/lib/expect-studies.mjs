@@ -529,17 +529,57 @@ function slidingMedian(samples, value, lower, upper, min) {
   }
   return out;
 }
-/** TD Pace & Pressure per second: r = vol ÷ W, P = (buy − sell) ÷ (buy + sell), b = median r over (s − B, s − W] (≥ minMin minutes of samples), I = r ÷ b signed by P. */
-export function paceSeries(rows, { W = 10, B = 30, minMin = 10 } = {}) {
-  const sm = perSecond(rows, W);
-  const med = slidingMedian(sm, x => x.vol, t => t - B * 60e6, t => t - W * 1e6, minMin * 60);
+/**
+ * The per-second samples after C7 restarts (docs/DEFINITIONS.md C7; B2 reading #b2-study-acceptance P5): `gaps` = [[fromUs,
+ * toUs], …] (a recording gap from its last sample to the first after it; a book image or a session start: from = to). A
+ * second s has a sample only when its whole window (s − W, s] lies after every gap that began before s (no gap with
+ * from < s < to + W); the baselines restart at the first second after each gap's start (`seg` = number of gaps begun before s).
+ */
+function restartedSamples(rows, W, gaps = []) {
+  const g = [...gaps].sort((a, b) => a[0] - b[0]);
+  return perSecond(rows, W).flatMap(x => {
+    let seg = 0; for (const [from, to] of g) { if (from >= x.s) break; seg++; if (to > x.s - W * 1e6) return []; }
+    return [{ ...x, seg }];
+  });
+}
+/** slidingMedian within one restart segment (samples of an earlier segment never enter a later baseline). */
+function segmentMedian(samples, value, lower, upper, min) {
+  const out = new Array(samples.length).fill(null);
+  for (let i0 = 0; i0 < samples.length;) { let i1 = i0; while (i1 < samples.length && samples[i1].seg === samples[i0].seg) i1++; slidingMedian(samples.slice(i0, i1), value, lower, upper, min).forEach((v, k) => { out[i0 + k] = v; }); i0 = i1; }
+  return out;
+}
+/**
+ * TD Pace & Pressure per second: r = vol ÷ W, P = (buy − sell) ÷ (buy + sell), b = median r over (s − B, s − W] since the last
+ * restart (≥ minMin minutes of samples), I = r ÷ b signed by P. `gaps`: the C7 restarts (heatGapIntervals); none = no restart.
+ */
+export function paceSeries(rows, { W = 10, B = 30, minMin = 10, gaps = [] } = {}) {
+  const sm = restartedSamples(rows, W, gaps);
+  const med = segmentMedian(sm, x => x.vol, t => t - B * 60e6, t => t - W * 1e6, minMin * 60);
   return sm.map((x, i) => { const r = x.vol / W, P = x.buy + x.sell ? (x.buy - x.sell) / (x.buy + x.sell) : null, b = med[i] == null ? null : med[i] / W, I = b ? r / b * (P != null && P < 0 ? -1 : 1) : null; return { s: x.s, r, P, b, I }; });
 }
-/** Volume / Delta Sprint per second: V, Δ over (s − W, s]; medians of V and |Δ| over the trailing B minutes before s (≥ minMin minutes of samples). */
-export function sprintSeries(rows, { W = 10, B = 30, minMin = 10 } = {}) {
-  const sm = perSecond(rows, W), lower = t => t - B * 60e6, upper = t => t - 1;
-  const mV = slidingMedian(sm, x => x.vol, lower, upper, minMin * 60), mD = slidingMedian(sm, x => Math.abs(x.buy - x.sell), lower, upper, minMin * 60);
+/** Volume / Delta Sprint per second: V, Δ over (s − W, s]; medians of V and |Δ| over the trailing B minutes before s since the last restart (≥ minMin minutes of samples). */
+export function sprintSeries(rows, { W = 10, B = 30, minMin = 10, gaps = [] } = {}) {
+  const sm = restartedSamples(rows, W, gaps), lower = t => t - B * 60e6, upper = t => t - 1;
+  const mV = segmentMedian(sm, x => x.vol, lower, upper, minMin * 60), mD = segmentMedian(sm, x => Math.abs(x.buy - x.sell), lower, upper, minMin * 60);
   return sm.map((x, i) => ({ s: x.s, V: x.vol, D: x.buy - x.sell, medV: mV[i], medD: mD[i] }));
+}
+/**
+ * C7 restarts of the tape trackers (TD Pace, Sprint) as the heat data shows them (DEFINITIONS C7; B2 P5): over the market's
+ * 2 s heat columns `samples` [{ t (ms), e (book updates since the previous column), image (a book image since it) }] — two
+ * columns more than 5 s apart (gap [previous, next]), a column holding a book image ([t, t]), 5 s without a book update
+ * ([first quiet column, t]) — plus every session start in their span ([start, start]; `sessionStartOf` µs → µs).
+ * Returns [[fromUs, toUs], …] in time order.
+ */
+export function heatGapIntervals(samples, sessionStartOf = null, { gapMs = 5000, staleMs = 5000 } = {}) {
+  const out = []; let prev = null, quietFrom = null, ses;
+  for (const x of samples) {
+    if (prev != null && x.t - prev > gapMs) out.push([prev * 1000, x.t * 1000]);
+    if (x.image && prev != null) out.push([x.t * 1000, x.t * 1000]);
+    if (x.e === 0) { if (quietFrom == null) quietFrom = prev ?? x.t; if (x.t - quietFrom >= staleMs) out.push([quietFrom * 1000, x.t * 1000]); } else quietFrom = null;
+    if (sessionStartOf) { const s = sessionStartOf(x.t * 1000); if (ses !== undefined && s !== ses) out.push([s, s]); ses = s; }
+    prev = x.t;
+  }
+  return out.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 }
 /** Aggressive orders of rows (DEFINITIONS F10.05 without aggressor ids): consecutive prints with the same source time and a known side. */
 export function orderCount(rows) { let n = 0, prev = null; for (const r of rows) { if (r.side && !(prev && prev.side === r.side && prev.srcT === r.srcT)) n++; prev = r.side ? r : null; } return n; }

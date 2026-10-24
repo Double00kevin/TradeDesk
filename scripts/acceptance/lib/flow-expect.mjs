@@ -380,15 +380,26 @@ export function liquidityFlowSteps(samples, rows, { depth = 10, gapMs = 5000, st
 /**
  * Tape rows ({ t, srcT, price, size, side, hist } from ./recording.mjs tapeFrom) with `tick` and the aggressor order id
  * `agg` of each live print, taken from the recorded `T` / `TC` lines in order (history rows carry none). The browser keeps
- * ids only for its newest `keep` prints (docs/DEFINITIONS.md#td-order-grouping; TAPE_META_KEEP 50,000): older rows get ''.
+ * ids only for its newest `keep` **live prints** (docs/DEFINITIONS.md#td-order-grouping; TAPE_META_KEEP 50,000: the hub
+ * keeps the source fields of every live print — its receive time is always supplied — and back-fill rows have none, so
+ * history rows never use up the 50,000): older live prints get ''. Before October 23 this counted the newest `keep` rows,
+ * history rows included, which on the desk's 2026-10-12 recording (back-fill inside the newest 50,000 rows) dropped the
+ * ids of 1,921 prints the desk still groups by id (FL-DOM-CVD orders filter −2426 expected vs −2407 shown).
+ * `lines` may also be just the ids in recorded order (strings; see aggressorIdsOf).
  * Returns { rows, live, ids } (live = live rows matched, ids = live prints in the lines; equal when the zip is exact).
  */
 export function withAggressorIds(rows, lines, tickSize, keep = 50000) {
+  const ids = lines.length && typeof lines[0] === 'string' ? lines : aggressorIdsOf(lines);
+  let j = 0; const n = rows.length, out = new Array(n);
+  for (let i = 0; i < n; i++) { const r = rows[i], agg = r.hist ? '' : (ids[j++] ?? ''); out[i] = { ...r, tick: toTick(r.price, tickSize), agg }; }
+  for (let i = n - 1, left = keep; i >= 0; i--) { if (out[i].hist) continue; if (left > 0) left--; else out[i].agg = ''; }
+  return { rows: out, live: j, ids: ids.length };
+}
+/** The aggressor order id of each live print of recorded `T` / `TC` lines, in recorded order ('' when the line has none). */
+export function aggressorIdsOf(lines) {
   const ids = [];
   for (const r of lines) { if (r[1] !== 'T' && r[1] !== 'TC') continue; const cb = r[3]; if (cb === 'I' || cb === 'H' || r[5] == null || !(r[6] > 0)) continue; ids.push(r[8] == null ? '' : String(r[8])); }
-  let j = 0; const n = rows.length, out = new Array(n);
-  for (let i = 0; i < n; i++) { const r = rows[i], agg = r.hist ? '' : (ids[j++] ?? ''); out[i] = { ...r, tick: toTick(r.price, tickSize), agg: i >= n - keep ? agg : '' }; }
-  return { rows: out, live: j, ids: ids.length };
+  return ids;
 }
 
 /** First index of rows (placement order) with t ≥ us. */

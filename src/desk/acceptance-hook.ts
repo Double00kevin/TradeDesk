@@ -190,7 +190,7 @@ if (enabled) {
     /** The hub's order-flow signals the store holds (what the MBO panel, DOM Signals column and chart markers show). */
     /** The price marks of a chart panel's library studies (read-only: Chart.studyMarks; e.g. TD Pace events), or null for another panel. */
     studyMarks: (panelId: string) => { const p: any = td().workspace?.hosts?.get(panelId)?.panel; try { return p?.studyMarks ? JSON.parse(JSON.stringify(p.studyMarks())) : null; } catch { return null; } },
-    signals: (id: string) => { const m = td().stores?.stores.get(id); if (!m) return null; return [...m.signals.values()].map((s: any) => ({ id: s.id, kind: s.kind, time: s.time, at: s.at ?? null, tick: s.tick, side: s.side, size: s.size, hist: s.hist ?? null, detail: s.detail, withdrawn: s.withdrawn ?? null })); },
+    signals: (id: string) => { const m = td().stores?.stores.get(id); if (!m) return null; return [...m.signals.values()].map((s: any) => ({ id: s.id, kind: s.kind, time: s.time, at: s.at ?? null, tick: s.tick, side: s.side, size: s.size, hist: s.hist ?? null, histGap: s.histGap ?? null, detail: s.detail, withdrawn: s.withdrawn ?? null })); },
     /** The store's books: MBP levels [tick, size, orders] best first, MBO level totals [tick, size, orders], BBO, states. */
     book: (id: string) => {
       const m = td().stores?.stores.get(id); if (!m) return null;
