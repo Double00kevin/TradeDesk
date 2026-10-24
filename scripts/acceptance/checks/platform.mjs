@@ -1825,6 +1825,16 @@ PLATFORM_STEPS.push(Object.assign(async S => {
           while (i - 1 >= 1 && all[i - 1] > limitMs) i--;
           continue;
         }
+        // A capture outside the future's trading (Schwab captures go on after the CME close) caps the replay at the last trade,
+        // before the capture: the earlier capture the check selects would then be later than the cap. Use a capture with a print
+        // of the future at or after it.
+        const lastTrade = (await streamedTape(S.store, { source: S.source, key, fromUs: c * 1000 - 1800e6, toUs: c * 1000 + 30e6, types: TYPES })).rows.reduce((m, r) => Math.max(m, r.srcT ?? r.t), -Infinity);
+        if (!(lastTrade >= c * 1000)) {
+          tried.at(-1).note = 'no print of the future at or after the capture (market closed)';
+          const limitMs = Number.isFinite(lastTrade) ? lastTrade / 1000 : c - 1800e3;
+          while (i - 1 >= 1 && all[i - 1] > limitMs) i--;
+          continue;
+        }
         pick = { etf, futRoot, key, byDate, all, k: i, c, prev: all[i - 1] };
       }
       if (pick) break;
