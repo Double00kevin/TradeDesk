@@ -125,3 +125,15 @@ test('no call spread (Math.max / Math.min / push / apply …) over data-sized ar
   }
   assert.deepEqual(found, []);
 });
+
+test('harness Books: touched-while-rebuilding memory is bounded by the book (60 s / 262,144 deletions), image entries still skipped for live updates', async () => {
+  const { Books } = await import('../scripts/acceptance/lib/flow-expect.mjs');
+  const b = new Books(0.25), D = (t, op, id, size = 1) => b.apply([t, 'D', 0, op, 'B', 100, size, id, '', 0, t, op === 'I' ? 'I' : '']);
+  D(0, 'N', 'x0'); // first D: a rebuild starts
+  assert.equal(b.mboState, 'rebuilding');
+  for (let i = 0; i < 2_000_000; i++) { D(1 + i, 'N', 'o' + i); D(1 + i, 'X', 'o' + i); } // 2 M orders added and deleted within 2 s
+  assert.ok(b.deletedAt.size <= 262144, 'deletions kept ' + b.deletedAt.size);
+  D(3e6, 'I', 'o1999999', 5); assert.equal(b.orders.has('o1999999'), false, 'a recently deleted order: its image entry is skipped');
+  D(3e6, 'N', 'live'); D(3e6, 'I', 'live', 9); assert.equal(b.orders.get('live').size, 1, 'a resting order updated live keeps the live size');
+  D(200e6, 'I', 'o5', 7); assert.equal(b.orders.get('o5').size, 7, 'a deletion older than 60 s no longer blocks the image entry');
+});
