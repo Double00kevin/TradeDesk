@@ -148,9 +148,10 @@ test('E10 TD Wall bands: thickness by peak ÷ threshold (2 px … 14 px), centre
   const market = { tape, fine: cols, fineBase: 0, coarse: [], coarseBase: 0, signals: new Map(), mboState: 'empty', inst: { exchange: 'CME', source: 'rithmic', tickSize: 0.25 } };
   const r = tdWallStudy({ bars: [{ start: Tw, end: Tw + 60 * S }], p: { k: 5, floor: 50, persist: 10, maxDist: 10, hold: 4, pullShare: 0.25, levels: 10, expire: 60 }, market });
   const bid = r._zones.find(z => z.kind === 'bull'); assert.equal(bid.top, 5000); assert.equal(bid.weight, 1.3);
-  // Drawn: the band's height on the price pane is wallBandPx(1.3) = 2.9 px; a zone without a weight spans one tick (10 px).
+  // Drawn: the band's height on the price pane is wallBandPx(1.3) = 2.9 px; a zone without a weight spans one tick (10 px). The
+  // band is drawn active (not filled): a filled band still open is a candidate, drawn hollow (fix/legibility-r4).
   const { c } = await chartWith({ trades: TR3, config: { spec: { kind: 'time', seconds: 60 } } });
-  c.calls = []; c.drawLibMarks({ id: 'w', type: 'lib:tdwall', enabled: true, settings: {} }, { values: { _zones: [{ ...bid, from: 0, to: null, known: 0, top: 110, bottom: 110 }, { from: 0, to: null, known: 0, top: 105, bottom: 105, kind: 'bear' }] } }, []);
+  c.calls = []; c.drawLibMarks({ id: 'w', type: 'lib:tdwall', enabled: true, settings: {} }, { values: { _zones: [{ ...bid, filled: false, from: 0, to: null, known: 0, top: 110, bottom: 110 }, { from: 0, to: null, known: 0, top: 105, bottom: 105, kind: 'bear' }] } }, []);
   const fills = c.calls.filter(x => x[0] === 'fill');
   assert.ok(Math.abs(fills[0][4] - 2.9) < 1e-9, String(fills[0][4])); assert.ok(Math.abs(fills[0][2] + fills[0][4] / 2 - c.y(110)) < 1e-9);
   assert.ok(Math.abs(fills[1][4] - 10) < 1e-9);

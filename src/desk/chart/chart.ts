@@ -40,7 +40,7 @@ import { overlayLine, readOverlaySettings, overlayHistory, type OverlayLine, typ
 import { chartHedging, gammaChoiceOf, gammaChoiceText, hedgingBands, heatOverlayCells, heatOverlayScale, optionVolumeSource, joinOptionSeries, type ChartHedging, type HeatBucket } from './options-chart';
 import { adjustHistoryRows, exactOhlc, symbolJoins, joinSymbolRows, type CorporateMode, type SymbolJoin } from './adjust';
 import { sessionImbalanceEdge } from './edge-marks';
-import { LabelSpace, markGlyph, markPaths, markShape, fitLabelX, glyphBox, GLYPH_STACK, GLYPH_HALO_ALPHA } from './mark-labels';
+import { LabelSpace, markGlyph, markPaths, markShape, fitLabelX, glyphBox, GLYPH_STACK, GLYPH_HALO_ALPHA, GLYPH_PLATE_ALPHA, MIN_BAND_W, MIN_BAND_H, LABEL_PRIO, LABEL_PAD, type Box, type LabelSpot } from './mark-labels';
 import { legLabel } from '../../core/ownstudies.mjs';
 import { volumeSeries } from '../../core/volumestudy.mjs';
 import { onBandGrid } from '../../core/reference.mjs';
@@ -84,7 +84,7 @@ export function exactPriceText(p: number) { return String(+p.toFixed(6)); }
 /** Book / signal studies (bookStudyRefresh): ids, and the recompute throttle (ms of wall time). */
 const BOOK_STUDIES = new Set(['tdwall', 'tdreload', 'tdscan', 'tdtracker']), SIGNAL_STUDIES = new Set(['tdstops', 'tdicestop']);
 export const BOOK_STUDY_MS = 500;
-const AXIS_W = 66, TIME_H = 22, STAT_ROW = 15, REGIME_H = 7, FONT = '11px "Segoe UI", system-ui, sans-serif', FONT_SMALL = '10px "Segoe UI", system-ui, sans-serif';
+const AXIS_W = 66, HEADER_H = 18, TIME_H = 22, STAT_ROW = 15, REGIME_H = 7, FONT = '11px "Segoe UI", system-ui, sans-serif', FONT_SMALL = '10px "Segoe UI", system-ui, sans-serif';
 const PANE_LABELS: Record<string, string> = { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta', cvdh: 'Cumulative delta (histogram)', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed (updates/s)', spread: 'Spread (ticks, mean per bar)', liqflow: 'Liquidity added − removed (contracts)' };
 
 /** A linked crosshair's instrument and price: shown by charts of the same instrument only (docs/CHART.md#inspection). */
@@ -1666,6 +1666,20 @@ export class Chart {
   /** Where each session-profiles study's profiles were last drawn (hover), and what was drawn (the visible-bars profile is made per frame). */
   /** Label boxes of library-study marks / zones drawn in this frame (mark-labels.ts; reset at each frame's 'over' layer). */
   private markLabels = new LabelSpace();
+  /** Right-edge value labels of this frame (valueLabel), merged by price and placed with the mark labels (drawMarkLabels). */
+  private valueLabels: { name: string; tick: number; color: string }[] = [];
+  /** The OHLC readout's measured height (px; −1: measure again — its text changed). */
+  private readoutH = -1;
+  private readoutKey = '';
+  /**
+   * The chart's header line: the top of the price plot where the OHLC / state readout (an HTML line over the canvas, wrapping
+   * in a narrow chart) is drawn. No study label is placed there (round 4 review: a TD Wall label pinned over the header read
+   * as an in-view wall).
+   */
+  headerH() {
+    if (this.readoutH < 0) { const h = Number(this.readout.offsetHeight); this.readoutH = Number.isFinite(h) && h > 0 ? h : 0; }
+    return Math.min(Math.max(HEADER_H, this.readoutH + 6), Math.round(this.layout.plot.h / 3));
+  }
   private layoutGeom: { id: string; i: number; x0: number; x1: number; w: number; set: ReturnType<typeof readLayoutSettings>['settings'] }[] = [];
   private layoutDrawn = new Map<string, ReturnType<Chart['layoutValues']>>();
   /** Each enabled profile-levels study's current values and notes (status dialog). */
@@ -1691,7 +1705,7 @@ export class Chart {
   }
   private drawStudies(a: number, b: number, layer: 'under' | 'over') {
     const ctx = this.ctx, t = theme(), values = this.studyValues();
-    if (layer === 'over') this.markLabels = new LabelSpace({ w: this.layout.plot.w, h: this.layout.plot.h });
+    if (layer === 'over') { this.markLabels = new LabelSpace({ w: this.layout.plot.w, h: this.layout.plot.h, top: this.headerH() }); this.valueLabels = []; }
     if (layer === 'under') { // session profiles of studies no longer drawn (disabled, removed) are not hovered
       const on = new Set(this.config.studies.filter(st => isDrawn(st) && st.type === 'vprofiles').map(st => st.id));
       const fl = new Set(this.config.studies.filter(st => isDrawn(st) && st.type === 'vpfloat').map(st => st.id)); this.floatGeom = this.floatGeom.filter(g => fl.has(g.id));
@@ -1775,15 +1789,22 @@ export class Chart {
         }
       }
       if (st.type === 'uatracker' && layer === 'over' && v) {
-        const W = this.layout.plot.w, sp = this.view.spacing;
-        ctx.lineWidth = 1.2; ctx.setLineDash([5, 3]);
+        // At the tick's centre (round 4 review: highs on the tick's top edge and lows on its bottom edge put a low at P + 1 and
+        // a high at P on one pixel row); highs dashed with a cap pointing up, lows dotted with a cap pointing down; each on a
+        // halo of the chart colour, and a short (repaired soon) line at least half-strong, so it reads over a candle body.
+        const W = this.layout.plot.w, sp = this.view.spacing, halo = rgba(t.chartBg, 0.85), drawn: [number, number, number, number][] = [];
         for (const l of v) {
           if (l.from > b || (l.to != null && l.to < a)) continue;
           if (st.settings.openOnly !== false && l.to != null) continue;
-          const y = Math.round(this.y(l.tick + (l.side > 0 ? 0.5 : -0.5))) + 0.5, x1 = l.to == null ? W : this.x(l.to);
-          ctx.strokeStyle = rgba(t.warn, l.to == null ? 0.95 : 0.35); ctx.beginPath(); ctx.moveTo(this.x(l.from) - sp / 2, y); ctx.lineTo(x1, y); ctx.stroke();
+          const y = Math.round(this.y(l.tick)) + 0.5, x0 = this.x(l.from) - sp / 2, x1 = l.to == null ? W : this.x(l.to), short = x1 - x0 <= 2.5 * sp, dash = l.side > 0 ? [5, 3] : [1.5, 2.5];
+          const alpha = l.to == null ? 0.95 : short ? 0.6 : 0.35, cap = l.side > 0 ? -4 : 4;
+          ctx.lineWidth = 3; ctx.strokeStyle = halo; ctx.setLineDash([]); ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.moveTo(x0 + 0.5, y); ctx.lineTo(x0 + 0.5, y + cap); ctx.stroke();
+          ctx.lineWidth = 1.2; ctx.strokeStyle = rgba(t.warn, alpha); ctx.setLineDash(dash); ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+          ctx.setLineDash([]); ctx.beginPath(); ctx.moveTo(x0 + 0.5, y); ctx.lineTo(x0 + 0.5, y + cap); ctx.stroke();
+          drawn.push([l.from, l.tick, l.side, y]);
         }
         ctx.setLineDash([]);
+        this.canvas.dataset['ua_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = JSON.stringify(drawn); // inspection hook (tests): from, tick, side, y drawn
       }
       if (this.libIdOf(st.type) && layer === 'over' && v?.values && libPlace(st.type, st.settings, this.config.studies) === 'overlay') this.drawLibOverlay(st, v, a, b);
       else if (this.libIdOf(st.type) && layer === 'over' && v?.values && v.def?.priceMarks) this.drawLibMarks(st, v, this.libColors(st)); // own studies in a lower pane: their zones / marks on the price pane
@@ -2116,26 +2137,56 @@ export class Chart {
    * Glyphs (docs/STUDIES.md#mark-glyphs, mark-labels.ts): kind 'low' / 'bull' under its price, 'high' / 'bear' over it — a
    * ▲ / ▼ triangle, or the mark's own `glyph` (◇ 'diamond', ✕ 'cross': TD Pace slowdown / exhaustion); several glyphs on
    * one side of one bar stack outwards.
-   * Labels share the frame's label space: kept inside the plot (a mark's label flips to the other side of its glyph, a zone's
-   * shifts left, rather than cross the price axis); an overlapping label is moved away from its bar by up to two lines, else
-   * left out (newest placed first); placed labels are drawn at the end of the plot on a background (drawMarkLabels). A study
+   * Labels share the frame's label space (docs/STUDIES.md#mark-glyphs, round 4): a mark's centred on its own bar over / under
+   * its glyph, a level band's beside its end once ended, else just over (under) it, none off the price axis; kept inside the
+   * plot and out of the header line; an overlapping label is moved outwards by whole lines (with a leader line to its glyph /
+   * band) or to an alternative place, else left out (events before levels, newest first); placed labels are drawn at the end
+   * of the plot on a background (drawMarkLabels). A study
    * whose marks are provisional only because their bar is forming (`def.formingMarks`) draws the newest bar's marks solid
    * once the chart shows that bar complete (the clock has passed its end).
    */
   private drawLibMarks(st: StudyConfig, v: any, colors: string[]) {
-    const ctx = this.ctx, t = theme(), zones = v.values._zones as any[] | undefined, marks = v.values._marks as any[] | undefined, W = this.layout.plot.w, n = this.bars.length;
-    const space = this.markLabels, labels: { text: string; x: number; flipX: number | null; y: number; color: string; dir: -1 | 1; baseline: 'top' | 'middle'; order: number }[] = [];
+    const ctx = this.ctx, t = theme(), zones = v.values._zones as any[] | undefined, marks = v.values._marks as any[] | undefined, W = this.layout.plot.w, H = this.layout.plot.h, n = this.bars.length, sp = this.view.spacing;
+    const space = this.markLabels, top = space.bounds?.top ?? 0, LH = 11;
+    const labels: { text: string; w: number; spot: LabelSpot; alts: LabelSpot[]; anchor: Box; color: string; prio: number; max?: number; order: number }[] = [];
+    ctx.font = FONT_SMALL;
     if (zones) zones.forEach((z, k) => {
       if (z.known >= n) return;
-      const x0 = this.x(z.from) - this.view.spacing / 2, x1 = z.to == null ? W : this.x(z.to) + this.view.spacing / 2;
+      let x0 = this.x(z.from) - sp / 2, x1 = z.to == null ? W : this.x(z.to) + sp / 2;
       if (x1 < 0 || x0 > W) return;
       const up = z.kind === 'up' || z.kind === 'bull', c = z.withdrawn ? t.textDim : up ? t.candleUp : t.candleDown;
+      // A level band (one price: TD Wall, TD Reload, TD Pace levels, swing / unfinished lines) — drawn by its state (round 4
+      // review): active solid and strong; ended filled lighter, solid outline and an end cap; a TD Wall candidate (provisional)
+      // hollow and dashed (DEFINITIONS E10 "Candidate (provisional, hollow) → confirmed → held / broken / pulled / expired").
+      // At least MIN_BAND_W × MIN_BAND_H px, so a band that ended within its bar is still seen beside its label.
+      const thin = z.top === z.bottom, open = z.to == null, ended = thin && z.filled && !open, candidate = thin && z.weight != null && z.filled && open;
+      if (thin && !open && x1 - x0 < MIN_BAND_W) { const m = (x0 + x1) / 2; x0 = m - MIN_BAND_W / 2; x1 = m + MIN_BAND_W / 2; }
       // A band with a weight (TD Wall: peak ÷ threshold) is drawn centred on its price with its thickness by that weight (wallBandPx); others span their ticks.
-      const wpx = z.weight != null && z.top === z.bottom ? wallBandPx(z.weight) : null, yc = this.y(z.top);
-      const y0 = wpx != null ? yc - wpx / 2 : this.y(z.top + 0.5), y1 = wpx != null ? yc + wpx / 2 : this.y(z.bottom - 0.5);
-      ctx.fillStyle = rgba(c, z.filled ? 0.05 : 0.13); ctx.fillRect(Math.max(0, x0), y0, Math.min(W, x1) - Math.max(0, x0), y1 - y0);
-      ctx.strokeStyle = rgba(c, z.filled ? 0.25 : 0.6); ctx.lineWidth = 1; ctx.setLineDash(z.filled ? [2, 3] : []); ctx.strokeRect(Math.max(0, x0) + 0.5, y0 + 0.5, Math.min(W, x1) - Math.max(0, x0) - 1, y1 - y0 - 1); ctx.setLineDash([]);
-      if (z.label && st.labels !== false) labels.push({ text: z.label, x: Math.max(0, x0) + 2, flipX: null, y: y0 + 1, color: rgba(c, 0.9), dir: 1, baseline: 'top', order: z.known * 2 + k / zones.length });
+      const wpx = z.weight != null && thin ? wallBandPx(z.weight) : null, yc = this.y(z.top);
+      let y0 = wpx != null ? yc - wpx / 2 : this.y(z.top + 0.5), y1 = wpx != null ? yc + wpx / 2 : this.y(z.bottom - 0.5);
+      if (thin && wpx == null && y1 - y0 < MIN_BAND_H) { y0 = yc - MIN_BAND_H / 2; y1 = yc + MIN_BAND_H / 2; }
+      const bx0 = Math.max(0, x0), bw = Math.min(W, x1) - bx0;
+      if (!thin) {
+        ctx.fillStyle = rgba(c, z.filled ? 0.05 : 0.13); ctx.fillRect(bx0, y0, bw, y1 - y0);
+        ctx.strokeStyle = rgba(c, z.filled ? 0.25 : 0.6); ctx.lineWidth = 1; ctx.setLineDash(z.filled ? [2, 3] : []); ctx.strokeRect(bx0 + 0.5, y0 + 0.5, bw - 1, y1 - y0 - 1); ctx.setLineDash([]);
+      } else {
+        const wt = wpx != null; // a weighted (TD Wall) band is a few px thick: stronger fill than a tick-tall one
+        if (!candidate) { ctx.fillStyle = rgba(c, ended ? (wt ? 0.22 : 0.1) : (wt ? 0.45 : 0.2)); ctx.fillRect(bx0, y0, bw, y1 - y0); }
+        ctx.strokeStyle = rgba(c, candidate ? 0.75 : ended ? (wt ? 0.55 : 0.45) : (wt ? 0.9 : 0.7)); ctx.lineWidth = 1; ctx.setLineDash(candidate ? [3, 2] : []);
+        ctx.strokeRect(bx0 + 0.5, y0 - 0.5, Math.max(1, bw - 1), y1 - y0 + 1); ctx.setLineDash([]); // the outline just outside the band
+        if (ended && x1 <= W) { ctx.fillStyle = rgba(c, 0.85); ctx.fillRect(x1 - 2, y0 - 3, 2, y1 - y0 + 6); } // end cap: where it ended
+      }
+      // Its label: none when the band is off the price axis (round 4: an off-axis wall's label pinned at the top read as in view);
+      // a level band's label beside the band's end once it ended, else just above it (below when above is under the header);
+      // a box's label inside its top. Never over the band itself.
+      if (!z.label || st.labels === false || y1 < 0 || y0 > H) return;
+      const w = ctx.measureText(z.label).width, anchor = { x: bx0, y: y0, w: Math.max(1, bw), h: y1 - y0 }, lx = fitLabelX(bx0 + 2, w, W);
+      const above: LabelSpot = { x: lx, y: y0 - 2 - LH, dir: -1 }, below: LabelSpot = { x: lx, y: y1 + 2, dir: 1 }, vert = y0 - 2 - LH < top ? [below, above] : [above, below];
+      let spot: LabelSpot, alts: LabelSpot[];
+      if (!thin) { spot = { x: lx, y: y0 + 1, dir: 1 }; alts = []; }
+      else if (!open && x1 + 3 + w <= W - LABEL_PAD) { spot = { x: x1 + 3, y: (y0 + y1) / 2 - LH / 2, dir: 1 }; alts = vert; }
+      else { spot = vert[0]; alts = [vert[1]]; }
+      labels.push({ text: z.label, w, spot, alts, anchor, color: rgba(c, 0.9), prio: LABEL_PRIO.zone, order: z.known * 2 + k / zones.length });
     });
     const newestDone = !!v.def?.formingMarks && n > 0 && barState(this.config.spec, this.bars, n - 1, this.clock(), this.sessKey()) === 'complete';
     const stacked = new Map<string, number>(); // glyphs already drawn on one side of one bar (index|above)
@@ -2144,35 +2195,59 @@ export class Chart {
       const x = this.x(m.index); if (x < -8 || x > W + 8) return;
       const g = markGlyph(m.kind), sk = m.index + (g.above ? '|a' : '|b'), nth = stacked.get(sk) ?? 0; stacked.set(sk, nth + 1);
       const y = this.y(m.tick) + (g.above ? -1 : 1) * (8 + nth * GLYPH_STACK), c = m.withdrawn ? rgba(t.textDim, 0.7) : m.color || (g.above ? t.candleDown : t.candleUp);
-      const gp = markPaths(x, y, m), hollow = m.confirmed === false && !(newestDone && m.index === n - 1);
-      space.glyph({ shape: gp.shape, runs: gp.runs, color: c, hollow, box: glyphBox(gp.runs) }); // drawn in the final pass, over the candles and the labels (drawMarkLabels)
-      if (m.label && st.labels !== false) labels.push({ text: m.label, x: x + 7, flipX: x - 7, y, color: c, dir: g.above ? -1 : 1, baseline: 'middle', order: Math.max(m.known, m.index) * 2 + 1 + k / marks.length });
+      const gp = markPaths(x, y, m), hollow = m.confirmed === false && !(newestDone && m.index === n - 1), box = glyphBox(gp.runs);
+      space.glyph({ shape: gp.shape, runs: gp.runs, color: c, hollow, box, plate: this.glyphOnBody(m.index, box) }); // drawn in the final pass, over the candles and the labels (drawMarkLabels)
+      // Its label (round 4 review): centred on its own bar, over the glyph (▼) or under it (▲), moved outwards by whole lines
+      // when taken — joined to its glyph by a leader line then — and only then beside the glyph; none for a bar outside the plot.
+      if (!m.label || st.labels === false || x < 0 || x > W || box.y + box.h < 0 || box.y > H) return;
+      const w = ctx.measureText(m.label).width, cx = fitLabelX(x - w / 2, w, W), dir: -1 | 1 = g.above ? -1 : 1;
+      const spot: LabelSpot = g.above ? { x: cx, y: box.y - 1 - LH, dir } : { x: cx, y: box.y + box.h + 1, dir };
+      const alts: LabelSpot[] = [];
+      if (x + 7 + w <= W - LABEL_PAD) alts.push({ x: x + 7, y: y - LH / 2, dir });
+      if (x - 7 - w >= LABEL_PAD) alts.push({ x: x - 7 - w, y: y - LH / 2, dir });
+      labels.push({ text: m.label, w, spot, alts, anchor: box, color: c, prio: LABEL_PRIO.mark, max: 3, order: Math.max(m.known, m.index) * 2 + 1 + k / marks.length });
     });
-    // Labels, newest first, each inside the plot; placed in a free place of the frame's label space (or left out) once every
-    // glyph of the frame is known (they are obstacles), and drawn at the end of the plot (drawMarkLabels).
-    ctx.font = FONT_SMALL; const LH = 11, owner = st.id.replace(/[^a-zA-Z0-9]/g, '_');
-    for (const l of labels.sort((p, q) => q.order - p.order)) {
-      const w = ctx.measureText(l.text).width, top = l.baseline === 'top' ? l.y : l.y - LH / 2;
-      space.pending.push({ text: l.text, x: fitLabelX(l.x, w, W, l.flipX == null ? null : l.flipX - w), y: top, w, h: LH, dir: l.dir, color: l.color, owner });
-    }
+    // Labels, newest first within the study, each inside the plot; placed by priority (values, events, levels) in a free place
+    // of the frame's label space (or left out) once every glyph of the frame is known (they are obstacles), and drawn at the
+    // end of the plot (drawMarkLabels).
+    const owner = st.id.replace(/[^a-zA-Z0-9]/g, '_');
+    for (const l of labels.sort((p, q) => q.order - p.order)) space.pending.push({ text: l.text, x: l.spot.x, y: l.spot.y, w: l.w, h: LH, dir: l.spot.dir, color: l.color, owner, prio: l.prio, alts: l.alts, anchor: l.anchor, max: l.max });
     void colors;
   }
+  /** Whether a glyph's box lies over a candle body (its bar's or a neighbour's): it is then drawn on a backing plate of the chart colour. */
+  private glyphOnBody(i: number, box: Box): boolean {
+    const style = this.config.style; if (style !== 'candles' && style !== 'body' && style !== 'footprint') return false;
+    const sp = this.view.spacing, bw = Math.max(1, Math.min(sp * 0.72, sp - 1));
+    for (let j = Math.max(0, i - 1); j <= Math.min(this.bars.length - 1, i + 1); j++) {
+      const bar = this.bars[j]; if (!bar || (!bar.trades && !bar.history)) continue;
+      const p = ohlcOf(bar), xb = this.x(j) - bw / 2, yt = this.y(Math.max(p.open, p.close) + 0.5), yb = this.y(Math.min(p.open, p.close) - 0.5);
+      if (box.x < xb + bw && xb < box.x + box.w && box.y < yb && yt < box.y + box.h) return true;
+    }
+    return false;
+  }
   /**
-   * The frame's queued mark / zone labels (drawLibMarks), drawn after the price series and every other overlay of the plot,
-   * each on a background of the chart colour so it reads over a candle, a band or a line (docs/STUDIES.md#mark-glyphs).
+   * The frame's queued value / mark / zone labels (valueLabel, drawLibMarks), drawn after the price series and every other
+   * overlay of the plot, each on a background of the chart colour so it reads over a candle, a band or a line; a label moved
+   * away from its glyph or band has a leader line to it (docs/STUDIES.md#mark-glyphs). Then the glyphs, a glyph over a
+   * candle body on a backing plate.
    */
   private drawMarkLabels() {
+    this.queueValueLabels();
     const space = this.markLabels, counts = space.placePending(); // every glyph's box is an obstacle: no label lies over another mark's glyph
     for (const [owner, c] of counts) this.canvas.dataset['marklabels_' + owner] = JSON.stringify(c); // inspection hook (placed / hidden)
     const q = space.queue, gl = space.glyphs; if (!q.length && !gl.length) return;
     const ctx = this.ctx, t = theme(), bg = rgba(t.chartBg, 0.82);
+    ctx.lineWidth = 1;
+    for (const l of q) if (l.leader) { const [x1, y1, x2, y2] = l.leader; ctx.strokeStyle = rgba(l.color, 0.7); ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); }
     ctx.font = FONT_SMALL; ctx.textBaseline = 'middle';
     for (const l of q) { ctx.fillStyle = bg; ctx.fillRect(l.x - 1, l.y, l.w + 2, l.h); ctx.fillStyle = l.color; ctx.fillText(l.text, l.x, l.y + l.h / 2); }
     ctx.textBaseline = 'alphabetic';
     // Glyphs last: over the candles, every overlay and the labels; each first outlined in the chart colour (GLYPH_HALO) so a ▲ on
-    // a candle body of its own colour still reads.
-    const halo = rgba(t.chartBg, GLYPH_HALO_ALPHA);
+    // a candle body of its own colour still reads — and over a candle body on a plate of the chart colour (round 4: a ▼ on a
+    // down candle read as an outline only).
+    const halo = rgba(t.chartBg, GLYPH_HALO_ALPHA), plate = rgba(t.chartBg, GLYPH_PLATE_ALPHA);
     for (const g of gl) {
+      if (g.plate) { ctx.fillStyle = plate; ctx.fillRect(g.box.x - 2, g.box.y - 2, g.box.w + 4, g.box.h + 4); }
       ctx.beginPath();
       for (const run of g.runs) { ctx.moveTo(run[0][0], run[0][1]); for (let j = 1; j < run.length; j++) ctx.lineTo(run[j][0], run[j][1]); if (g.shape !== 'cross') ctx.closePath(); }
       ctx.lineJoin = 'round'; ctx.strokeStyle = halo; ctx.lineWidth = g.shape === 'cross' ? 4 : 3; ctx.stroke();
@@ -2265,15 +2340,33 @@ export class Chart {
     return out;
   }
   /** A right-edge value label: the name and the latest visible value (price units). Returns the text drawn, or null. */
+  /**
+   * A line's value label at the plot's right edge: its name and latest visible value. Queued (valueLabels) and placed with the
+   * frame's mark labels (drawMarkLabels): just above its line, never struck through by it (round 4: "Strongest confluence"),
+   * on a background; labels of several lines at one price are merged into one ("Session high · ONH 7887.00", Important Levels)
+   * and nearby ones stacked. Returns the label's own text (inspection).
+   */
   private valueLabel(values: (number | null)[], a: number, b: number, color: string, name: string, at?: number): string | null {
     let last = null as number | null;
     if (at != null) last = at >= a && at <= b ? values[at] ?? null : null; // the value at that bar only (none there: no label)
     else for (let i = b; i >= a && last == null; i--) last = values[i] ?? null;
     if (last == null || !this.store) return null;
-    const inst = this.store.inst, text = name + ' ' + (last * inst.tickSize).toFixed(inst.priceDecimals ?? 2), ctx = this.ctx;
-    ctx.font = FONT_SMALL; const w = ctx.measureText(text).width;
-    ctx.fillStyle = color; ctx.textBaseline = 'middle'; ctx.fillText(text, Math.max(0, this.layout.plot.w - w - 4), this.y(last)); ctx.textBaseline = 'alphabetic';
+    const inst = this.store.inst, text = name + ' ' + (last * inst.tickSize).toFixed(inst.priceDecimals ?? 2);
+    this.valueLabels.push({ name, tick: last, color });
     return text;
+  }
+  /** The frame's value labels as pending labels of the label space: one per price (names joined), above its line (else below). */
+  private queueValueLabels() {
+    const inst = this.store?.inst; if (!inst || !this.valueLabels.length) return;
+    const ctx = this.ctx, W = this.layout.plot.w, H = this.layout.plot.h, LH = 11, groups = new Map<string, { names: string[]; tick: number; color: string }>();
+    for (const v of this.valueLabels) { const k = v.tick.toFixed(6), g = groups.get(k); if (g) { if (!g.names.includes(v.name)) g.names.push(v.name); } else groups.set(k, { names: [v.name], tick: v.tick, color: v.color }); }
+    ctx.font = FONT_SMALL;
+    for (const g of groups.values()) {
+      const y = this.y(g.tick); if (y < 0 || y > H) continue; // off the price axis: no label
+      const text = g.names.join(' · ') + ' ' + (g.tick * inst.tickSize).toFixed(inst.priceDecimals ?? 2), w = ctx.measureText(text).width, x = fitLabelX(W - w - 4, w, W);
+      this.markLabels.pending.push({ text, x, y: y - 1 - LH, w, h: LH, dir: -1, color: g.color, owner: '_values', prio: LABEL_PRIO.value, alts: [{ x, y: y + 1, dir: 1 }], anchor: { x, y: y - 0.5, w, h: 1 }, max: 3 });
+    }
+    this.valueLabels = [];
   }
   private stepLine(values: (number | null)[], a: number, b: number, color: string, width = 1, dash: number[] = [6, 3]) {
     const ctx = this.ctx, half = this.view.spacing / 2; ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash); ctx.beginPath();
@@ -2293,19 +2386,30 @@ export class Chart {
     const ctx = this.ctx, t = theme(), L = this.layout, inst = this.store!.inst, step = this.priceStep();
     ctx.fillStyle = t.chartBg; ctx.fillRect(L.axis.x, 0, L.axis.w, L.plot.h);
     ctx.font = FONT; ctx.fillStyle = t.axisText; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
-    for (let k = Math.floor(this.view.top / step) * step; this.y(k) < L.plot.h; k -= step) { const y = this.y(k); if (y > 6) ctx.fillText(formatTick(inst, k), L.axis.x + 6, y); }
-    const last = this.store!.last, bbo = this.store!.bbo;
-    const tag = (tick: number, bg: string, fg: string) => { const y = this.y(tick); if (y < 0 || y > L.plot.h) return; ctx.fillStyle = bg; ctx.fillRect(L.axis.x + 1, y - 8, L.axis.w - 2, 16); ctx.fillStyle = fg; ctx.fillText(formatTick(inst, tick), L.axis.x + 6, y); };
-    if (bbo.bid != null && this.view.tickPx >= 6) tag(bbo.bid, rgba(t.domBid, 0.25), t.text);
-    if (bbo.ask != null && this.view.tickPx >= 6) tag(bbo.ask, rgba(t.domAsk, 0.25), t.text);
-    if (last != null) { const bar = this.bars[this.bars.length - 1]; tag(last, bar && bar.close < bar.open ? t.candleDown : t.candleUp, '#000'); }
-    // The newest bar's countdown / progress under the last price (docs/CHART.md#markers).
-    const n = this.bars.length - 1, ex = this.sessKey();
-    if (last != null && n >= 0 && barState(this.config.spec, this.bars, n, this.clock(), ex) === 'forming') {
-      const text = progressText(this.config.spec, this.bars[n], this.clock(), ex, tk => formatTick(inst, tk), this.builder.state()), y = this.y(last) + 16;
+    // Tags (last price, bid / ask) and the newest bar's countdown first worked out, so no grid price is printed under them and
+    // the countdown sits below the last-price tag and any bid / ask tag next to it (above them near the plot's bottom; round 4
+    // review: the countdown overprinted the price label under the last-price tag).
+    const last = this.store!.last, bbo = this.store!.bbo, inPlot = (y: number) => y >= 0 && y <= L.plot.h;
+    const tags: { tick: number; y: number; bg: string; fg: string }[] = [];
+    if (bbo.bid != null && this.view.tickPx >= 6) tags.push({ tick: bbo.bid, y: this.y(bbo.bid), bg: rgba(t.domBid, 0.25), fg: t.text });
+    if (bbo.ask != null && this.view.tickPx >= 6) tags.push({ tick: bbo.ask, y: this.y(bbo.ask), bg: rgba(t.domAsk, 0.25), fg: t.text });
+    if (last != null) { const bar = this.bars[this.bars.length - 1]; tags.push({ tick: last, y: this.y(last), bg: bar && bar.close < bar.open ? t.candleDown : t.candleUp, fg: '#000' }); }
+    const n = this.bars.length - 1, ex = this.sessKey(), forming = last != null && n >= 0 && barState(this.config.spec, this.bars, n, this.clock(), ex) === 'forming';
+    let cd: { text: string; y: number } | null = null;
+    if (forming) {
+      const text = progressText(this.config.spec, this.bars[n], this.clock(), ex, tk => formatTick(inst, tk), this.builder.state()), ly = this.y(last!);
       this.canvas.dataset.progress = text; // inspection hook
-      if (y > 8 && y < L.plot.h - 8) { ctx.font = FONT_SMALL; ctx.fillStyle = rgba(t.chartBg, 0.9); ctx.fillRect(L.axis.x + 1, y - 7, L.axis.w - 2, 14); ctx.fillStyle = t.axisText; ctx.fillText(text, L.axis.x + 4, y); }
+      // Below: under the last-price tag and every tag touching the space under it; above (mirrored) when that runs off the plot.
+      let below = ly + 8; for (let moved = true; moved;) { moved = false; for (const g of tags) if (g.y - 8 < below + 15 && g.y + 8 > below) { below = g.y + 8; moved = true; } }
+      let above = ly - 8; for (let moved = true; moved;) { moved = false; for (const g of tags) if (g.y + 8 > above - 15 && g.y - 8 < above) { above = g.y - 8; moved = true; } }
+      const y = below + 8 <= L.plot.h - 8 ? below + 8 : above - 8;
+      if (y > 8 && y < L.plot.h - 8) cd = { text, y };
     } else this.canvas.dataset.progress = '';
+    const taken = [...tags.filter(g => inPlot(g.y)).map(g => [g.y - 8, g.y + 8]), ...(cd ? [[cd.y - 7, cd.y + 7]] : [])];
+    for (let k = Math.floor(this.view.top / step) * step; this.y(k) < L.plot.h; k -= step) { const y = this.y(k); if (y > 6 && !taken.some(([p, q]) => y + 6 > p && y - 6 < q)) ctx.fillText(formatTick(inst, k), L.axis.x + 6, y); }
+    for (const g of tags) { if (!inPlot(g.y)) continue; ctx.fillStyle = g.bg; ctx.fillRect(L.axis.x + 1, g.y - 8, L.axis.w - 2, 16); ctx.fillStyle = g.fg; ctx.fillText(formatTick(inst, g.tick), L.axis.x + 6, g.y); }
+    if (cd) { ctx.font = FONT_SMALL; ctx.fillStyle = t.chartBg; ctx.fillRect(L.axis.x + 1, cd.y - 7, L.axis.w - 2, 14); ctx.fillStyle = t.axisText; ctx.fillText(cd.text, L.axis.x + 4, cd.y); }
+    this.canvas.dataset.axisTags = JSON.stringify({ tags: tags.filter(g => inPlot(g.y)).map(g => g.y), countdown: cd?.y ?? null }); // inspection hook (tests)
     ctx.textBaseline = 'alphabetic';
   }
   private timeTicks(a: number, b: number): [number, string][] {
@@ -2528,19 +2632,35 @@ export class Chart {
     // A study of volume or counts keeps their units: only prices and price differences are × tick size.
     const disp = libDisplayValues(st.type, st.settings, Object.fromEntries(outs.map((k: string) => [k, v.values[k]])), this.store?.inst.tickSize || 1, this.config.studies);
     v = { ...v, values: disp.values };
-    const nums: number[] = []; for (const k of outs) for (let i = a; i <= b; i++) { const x = v.values[k][i]; if (x != null) nums.push(x); }
-    for (const l of def.levels || []) nums.push(l);
-    if (!nums.length) { ctx.fillStyle = t.textDim; ctx.fillText(def.label + ' — no values yet (warm-up)', 4, r.y + 3); return; }
-    let lo = Math.min(...nums), hi = Math.max(...nums); if (hi === lo) { hi += 1; lo -= 1; }
-    const yOf = (x: number) => r.y + 6 + (hi - x) / (hi - lo) * (r.h - 12);
+    // Scales (round 4 review): the histogram outputs and the study's guide levels (TD Pace: intensity with its accel / slow
+    // lines) have their own scale when the other lines' range is far larger (TD Pace rate and baseline, contracts/s) — the
+    // lines then get a second scale over the same pane height (its range on the axis in the first such line's colour), so the
+    // histogram is never squeezed into a few pixels. A line whose range fits the histogram scale stays on it (pressure −1 … 1).
+    const isHist = (k: string) => k === 'hist' || def.histogram === true || (Array.isArray(def.histogram) && def.histogram.includes(k));
+    const rangeOf = (keys: string[], extra: number[] = []) => { let lo = Infinity, hi = -Infinity; for (const x of extra) { lo = Math.min(lo, x); hi = Math.max(hi, x); } for (const k of keys) for (let i = a; i <= b; i++) { const x = v.values[k][i]; if (x != null) { lo = Math.min(lo, x); hi = Math.max(hi, x); } } return lo <= hi ? [lo, hi] as [number, number] : null; };
+    const all = rangeOf(outs, def.levels || []);
+    if (!all) { ctx.fillStyle = t.textDim; ctx.fillText(def.label + ' — no values yet (warm-up)', 4, r.y + 3); return; }
+    const hk = outs.filter(isHist), hr = hk.length && (def.levels?.length || outs.length > hk.length) ? rangeOf(hk, def.levels || []) : null;
+    let second: string[] = [], sr: [number, number] | null = null;
+    if (hr) {
+      const span = Math.max(1e-9, hr[1] - hr[0]), fits = (k: string) => { const q = rangeOf([k]); return !q || (q[0] >= hr[0] - span / 2 && q[1] <= hr[1] + span / 2); };
+      const rest = outs.filter((k: string) => !isHist(k) && !fits(k)), rr = rangeOf(rest);
+      if (rr && Math.max(rr[1], hr[1]) - Math.min(rr[0], hr[0]) > 3 * span) { second = rest; sr = rr; } // together they would squeeze the histogram to under a third of the pane
+    }
+    const scaleOf = (q: [number, number]) => { let [lo, hi] = q; if (hi === lo) { hi += 1; lo -= 1; } return { lo, hi, y: (x: number) => r.y + 6 + (hi - x) / (hi - lo) * (r.h - 12) }; };
+    const main = scaleOf(sr ? rangeOf(outs.filter((k: string) => !second.includes(k)), def.levels || [])! : all), sub = sr ? scaleOf(sr) : null;
+    const { lo, hi } = main, yOf = main.y;
     ctx.strokeStyle = rgba(t.textDim, 0.5); ctx.setLineDash([3, 3]); for (const l of def.levels || []) { const y = Math.round(yOf(l)) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(r.w, y); ctx.stroke(); } ctx.setLineDash([]);
     outs.forEach((k: string, j: number) => {
-      const vals = v.values[k] as (number | null)[], os = outputStyle(st, k, { color: colors[def.outputs.findIndex((o: [string, string]) => o[0] === k) % colors.length], width: 1.3 });
-      if (k === 'hist' || def.histogram === true || (Array.isArray(def.histogram) && def.histogram.includes(k))) { const zero = yOf(Math.max(lo, Math.min(hi, 0))), bw = Math.max(1, this.view.spacing * 0.6), styled = !!st.styles?.[k]?.color; for (let i = a; i <= b; i++) { const x = vals[i]; if (x == null) continue; ctx.fillStyle = styled ? rgba(os.color, x >= 0 ? 0.8 : 0.5) : x >= 0 ? rgba(t.candleUp, 0.7) : rgba(t.candleDown, 0.7); const y = yOf(x); ctx.fillRect(Math.round(this.x(i) - bw / 2), Math.min(y, zero), bw, Math.max(1, Math.abs(zero - y))); } return; }
+      const vals = v.values[k] as (number | null)[], os = outputStyle(st, k, { color: colors[def.outputs.findIndex((o: [string, string]) => o[0] === k) % colors.length], width: 1.3 }), yk = sub && second.includes(k) ? sub.y : yOf;
+      if (isHist(k)) { const zero = yOf(Math.max(lo, Math.min(hi, 0))), bw = Math.max(1, this.view.spacing * 0.6), styled = !!st.styles?.[k]?.color; for (let i = a; i <= b; i++) { const x = vals[i]; if (x == null) continue; ctx.fillStyle = styled ? rgba(os.color, x >= 0 ? 0.8 : 0.5) : x >= 0 ? rgba(t.candleUp, 0.7) : rgba(t.candleDown, 0.7); const y = yOf(x); ctx.fillRect(Math.round(this.x(i) - bw / 2), Math.min(y, zero), bw, Math.max(1, Math.abs(zero - y))); } return; }
       ctx.strokeStyle = os.color; ctx.lineWidth = os.width; ctx.setLineDash(os.dash); ctx.beginPath(); let on = false;
-      for (let i = a; i <= b; i++) { const x = vals[i]; if (x == null) { on = false; continue; } const px = this.x(i), py = yOf(x); if (on) ctx.lineTo(px, py); else { ctx.moveTo(px, py); on = true; } }
-      ctx.stroke(); ctx.setLineDash([]);
+      for (let i = a; i <= b; i++) { const x = vals[i]; if (x == null) { on = false; continue; } const px = this.x(i), py = yk(x); if (on) ctx.lineTo(px, py); else { ctx.moveTo(px, py); on = true; } }
+      ctx.stroke(); ctx.setLineDash([]); void j;
     });
+    // Guide levels named at their lines' right end (on a background), on the histogram's scale.
+    if (sub) { ctx.textBaseline = 'middle'; for (const l of def.levels || []) { const txt = String(l), w = ctx.measureText(txt).width, y = yOf(l); ctx.fillStyle = rgba(t.chartBg, 0.82); ctx.fillRect(r.w - w - 6, y - 6, w + 4, 12); ctx.fillStyle = t.textDim; ctx.fillText(txt, r.w - w - 4, y); } ctx.textBaseline = 'top'; }
+    this.canvas.dataset['paneScale_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = JSON.stringify({ main: [lo, hi], second: sub ? { keys: second, range: [sub.lo, sub.hi] } : null }); // inspection hook (tests)
     this.drawLibPaneMarks(st, v, r, a, b, yOf);
     // Name (or the instance's name), settings and the values at one bar (value labels; off: the name only): the keyboard
     // cursor's bar when it is in view, else the newest bar in view at which the study has any value — every output read at
@@ -2552,6 +2672,7 @@ export class Chart {
     const dec = this.store?.inst.priceDecimals ?? 2, fmt = (x: number | null, k: string) => x == null ? '—' : isPriceUnit(disp.units[k]) ? x.toFixed(dec) : disp.units[k] === 'count' && Number.isInteger(x) ? String(x) : Math.abs(x) >= 1000 ? x.toFixed(0) : x.toFixed(2);
     this.paneStatusText(head + (st.labels === false ? '' : ' · ' + latest.map((x: number | null, j: number) => fmt(x, outs[j])).join(' / ')), 4, r.y + 3, t.textDim);
     this.clearPaneAxis(r); ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(hi.toFixed(2), r.w + 6, r.y + 8); ctx.fillText(lo.toFixed(2), r.w + 6, r.y + r.h - 8);
+    if (sub && r.h >= 52) { const k0 = second[0], sc = outputStyle(st, k0, { color: colors[def.outputs.findIndex((o: [string, string]) => o[0] === k0) % colors.length], width: 1.3 }).color; ctx.fillStyle = sc; ctx.fillText(sub.hi.toFixed(sub.hi >= 100 ? 0 : 1), r.w + 6, r.y + 21); ctx.fillText(sub.lo.toFixed(sub.lo <= -100 ? 0 : 1), r.w + 6, r.y + r.h - 21); } // the lines' second scale
     this.canvas.dataset['pane_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = latest.map((x: number | null) => x == null ? '' : String(x)).join('|'); // inspection hook (browser checks)
     { let at = -1; for (let i = b; i >= a; i--) if (v.values[outs[0]][i] != null) { at = i; break; } this.canvas.dataset['paneAt_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = at < 0 ? '' : String(this.bars[at].start); this.canvas.dataset['paneLast_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = at < 0 ? '' : String(this.bars[at].last); }
   }
@@ -3364,7 +3485,7 @@ export class Chart {
     const delta = bar.noAggressor ? `<b class="chart-delta-unknown" title="${tp ? 'unknown: the history part has no aggressor sides; tape part Δ ' + sgn(tp.buy - tp.sell) + ' of ' + formatVolume(tp.volume) : 'unknown: no aggressor sides'}">—</b>` : `<b style="color:${bar.delta >= 0 ? t.candleUp : t.candleDown}">${sgn(bar.delta)}</b>`;
     const html = `<span>O <b>${f(p.open)}</b></span><span>H <b>${f(p.high)}</b></span><span>L <b>${f(p.low)}</b></span><span>C <b style="color:${up ? t.candleUp : t.candleDown}">${f(p.close)}</b></span><span>%<b>${pct.toFixed(2)}%</b></span><span>ΣV <b>${formatVolume(bar.volume)}</b></span><span>ΔV ${delta}</span><span class="dim">${this.timeLabel(bar.start, 1)} ${tradingDate(this.sessKey(), bar.start / 1000)}</span>${barQuality(bar)}`
       + this.markerSpans(i).map(([cls, text]) => `<span class="${cls}">${text}</span>`).join('');
-    if (html !== this.readoutHtml) { this.readoutHtml = html; this.readout.innerHTML = html; } // unchanged text: no DOM write (layout)
+    if (html !== this.readoutHtml) { this.readoutHtml = html; this.readout.innerHTML = html; const key = (html.match(/<span/g)?.length ?? 0) + '|' + this.layout.width; if (key !== this.readoutKey) { this.readoutKey = key; this.readoutH = -1; } } // unchanged text: no DOM write (layout); its height is measured again only when its items or the chart's width change
   }
   /** The data clock (docs/CHART.md#bars "Bar state"): the replay position for a replay market, else the computer's clock. Tests may replace it. */
   clock: () => number = () => this.store?.replayAt?.clockUs ?? Date.now() * 1000;
