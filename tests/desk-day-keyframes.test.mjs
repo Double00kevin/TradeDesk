@@ -101,6 +101,21 @@ test('a day keyframe time a replay already wrote from another proven seed counts
   } finally { await rm(runtime, { recursive: true, force: true }); }
 });
 
+test('watched instruments are built first; with many instruments only the watched seeds are proven', async () => {
+  const runtime = await temp(), store = storeOf(runtime);
+  try {
+    await recordDay(store);
+    const d = jobDesk(runtime); d.settings.instruments = [{ id: 'sim|' + B }];
+    await d.dayKeyframes.idle();
+    assert.deepEqual(d.dayKeyframes.done.slice(0, 2).map(x => x.key), [B, A], 'the watched NQ before ES');
+    const insts = [{ key: A, firstUs: 1 }, { key: B, firstUs: 2 }];
+    assert.deepEqual(d.dayKeyframes.seedsFor(insts, 'sim'), [1, 2], 'few instruments: every seed');
+    const many = Array.from({ length: 60 }, (_, i) => ({ key: 'CME:OPT' + i, firstUs: 100 + i })).concat(insts);
+    assert.deepEqual(d.dayKeyframes.seedsFor(many, 'sim'), [2], 'many instruments: the watched ones only');
+    await shutdown(d);
+  } finally { await rm(runtime, { recursive: true, force: true }); }
+});
+
 test('a cold seek of the day starts from the nearest day keyframe (desk thread and workers): same digests and position; budget = cold seek', async () => {
   const runtime = await temp(), store = storeOf(runtime);
   try {
