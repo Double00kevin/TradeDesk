@@ -30,7 +30,7 @@ A script (session scratchpad `acc24/accept-status.mjs`; not committed) parses `d
 
 ## Counts
 
-Rows noted as accepted on the desk: **125 before → 148 after** (23 new October 24; 72 not accepted). By kind: features 39 → 48 of 88, E records 10 → 14 of 28, additional capabilities 5 → 5 of 16, study inventory 71 → 81 of 88. (October 23 pass: 17 → 125.)
+Rows noted as accepted on the desk: **125 before → 147 after** (22 new October 24; 73 not accepted — F08.06 held back by the PM: its STUDY-PACE-EVENTS expected side has the lookback-restart issue, fix on `acceptance/looks2`). By kind: features 39 → 47 of 88, E records 10 → 14 of 28, additional capabilities 5 → 5 of 16, study inventory 71 → 81 of 88. (October 23 pass: 17 → 125.)
 
 Newly accepted October 24 (PROJECT notes "**Accepted on the desk October 24** (<check ids> PASS, <report folders>; look <id> PASS, reviewed October 24, <looks run>)"; their trailing "desk check pending" clause removed):
 - **Features (9):** F06.06, F08.06, F09.04, F09.05, F15.01 (checks; F15.01 with BUD-SEEK-COLD); F07.01, F07.04, F09.06, F13.05 (checks + look).
