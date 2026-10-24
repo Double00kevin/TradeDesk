@@ -1,5 +1,54 @@
 <a id="oct10-resume"></a>
-## Current status — October 21, 2026
+## Current status — October 24, 2026
+
+**Goal:** the PROJECT.md Complete scope, i.e. all 220 rows of [ACCEPTANCE](docs/ACCEPTANCE.md) accepted on the desk. Analysis only, any instrument, on live Rithmic (R|Trader Pro, Allow Plug-ins) plus Schwab. Main is **b686d8a** (PR #73), installed on the desk; replay engine v18.
+
+**Accepted on the desk: 153 of 220.** Features 49/88, E records 16/28, additional capabilities 5/16, study inventory 83/88. Per-row evidence is in the [PROJECT](PROJECT.md) notes ("Accepted on the desk October …"); the list and its sources are in the [acceptance status](docs/handoff/2026-10-24-acceptance-status.md).
+
+**Implemented but not yet accepted: 67 rows.** 57 BUILT, 9 PARTIAL, 1 UNRESOLVED (F03). Every row is built in code; what each one still needs:
+
+| Needs | Rows | What |
+|---|---|---|
+| Live Rithmic (Globex from Sunday 17:00 CT; RTH Monday 08:30–15:00 CT) | 28 | platform-live checks, Rithmic minute / tick history, live DOM / tape, live budgets, 6.5 h endurance |
+| Schwab during market hours | 22 | gamma / chain rows; F14.05 / E26 also need about 4 weeks of the desk's own chain captures |
+| Kevin | 12 | see "Needs Kevin" below |
+| Other | 13 | looks still failing, recordings the desk doesn't have (ESH7, a foreign-currency market), umbrella rows, PARTIAL reasons |
+
+A row can appear in more than one group.
+
+**In progress (Claude):**
+- Looks round 4 on b686d8a, running on the desk since 15:00 CT (2026-10-23, then 2026-10-12), then a fresh independent review. It covers E08 (TD Pace labels), confluence (stale "strongest", fixed by PR #72), E18 (setup in its own link group, PR #73) and the framing fixes.
+- Investigating the F13.05 (accepted) TD Wall ask-threshold readout on 2026-10-12: 595 vs 600.
+
+**Blocked (waiting on the market or on data, not on Kevin):**
+- **Sunday 17:20 CT (scheduled):** platform-live and the live budgets.
+- **Monday 08:10 CT (scheduled):** 6.5 h endurance, then the live RTH checks (watchlist, scanner, add, DOM / tape, F15.04 alert).
+- **Schwab rows:** need market hours.
+- **EM calibration:** needs weeks of captures.
+- **Recordings and calendar:** F07.03 needs ESH7 recorded beside ESZ6; F17.05 needs a market in another currency; F18.02 needs a holiday (Thanksgiving, 2026-11-26).
+
+**Needs Kevin:**
+- Keep R|Trader Pro logged in for Sunday's open.
+- During Monday's endurance run, keep the desk windows visible for at least half of it.
+- Kevin's R|Trader Pro execution CSV (F16.01–F16.05).
+- Hear the alert chime (F08.08).
+- Narrator check (F02).
+- A pop-out on Kevin's monitors and the second monitor (F19.05, F19.08).
+- A backup folder.
+- The CME options entitlement.
+- F03: lightweight-charts 5.2.1 decision.
+- DeepGamma catalog closeout approval.
+- Allow cmegroup.com in the built-in browser, to confirm the 41 CME holiday rows (F18.01).
+
+**Where things are:**
+- [PROJECT](PROJECT.md): scope and row states.
+- [ACCEPTANCE](docs/ACCEPTANCE.md): checks and manual steps.
+- [Acceptance status](docs/handoff/2026-10-24-acceptance-status.md): what remains, row by row.
+- `docs/handoff/`: one file per change.
+- Desk reports: `runtime\acceptance\<date>\run-*` on the desk PC (not in git).
+- The log below has every change, newest first. Older dated sections follow it.
+
+### Development log (newest first)
 
 - **`fix/looks-views-r4` (harness only; container checks):** third screenshot review — E18 opens its chart in an unused link group so its 1m chart supplies the pools (R12; numbers name the chart); E08 on 1m at ≥ 40 px, ~25 bars, split in two when labels drop; E04 newest bar at the right edge; confluence hovers the described bar; `fitPrice` zooms in too (F07.01, UA-T, DOM levels in view); F13.03 day scan only locates, phase `post` = 15:00–16:00 CT. [Handoff](docs/handoff/2026-10-24-fix-looks-views-r4.md).
 - **`fix/confluence-status-pace-z` (desk drawing; no study value or engine change):** round 3 review — a library study's pane status line and right-edge value labels read every output at one bar (newest with a value, or the keyboard cursor's): Confluence with no band at the newest bar reads "— / — / 0 / —" with no stale "Strongest confluence" label; pane prices in tick decimals, on a background; mark glyphs drawn last (outlined) and labels placed around every glyph. [Handoff](docs/handoff/2026-10-24-fix-confluence-status-pace-z.md).

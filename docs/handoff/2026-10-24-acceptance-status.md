@@ -1,4 +1,4 @@
-# Desk acceptance status per PROJECT row — October 24, 2026
+# Desk acceptance status per PROJECT row — October 24, 2026 (round 3 applied)
 
 Docs only. First pass `docs/project-accepted-oct23` (from main fd00c95, PR #57): the October 23 desk reports. This refresh `docs/project-accepted-oct24` (from main e5734fb): the October 24 desk reports and looks review below. No code, harness, engine or row-state change. Evidence: Kevin's desk run reports (`runtime\acceptance\<date>\<folder>\report.json`, label `desk`), the October 22 desk results already written in PROJECT, and an independent reviewer's verdicts on the looks-suite screenshots.
 
@@ -15,6 +15,8 @@ Docs only. First pass `docs/project-accepted-oct23` (from main fd00c95, PR #57):
 | **budgets-seeks-002327** (Oct 24) | `budgets.mjs --phase seeks` | fd00c95 (engine v16, day keyframes) | 4/4 PASS — cold 36.4 s state / 38.0 s delivered, checkpoint 2.6 s, forward 3.6 s, keyframe 0.57 s |
 | **budgets-reopen-004011** (Oct 24) | `budgets.mjs --phase reopen` after a desk stop / start | fd00c95 | 2/2 PASS — exact 0.78 s state / 3.4 s delivered, cold 34.5 s / 37.0 s |
 | **looks review** (Oct 24) | `run.mjs --suite looks` screenshots, run-020905 (2026-10-12 replay) and run-021545 (2026-10-23 replay), both 11:58 CT | a66dccc | independent reviewer's verdict per look: PASS counts as the row's look step done; FAIL / CANNOT-JUDGE stays pending |
+| **run-081302** (Oct 24) | `run.mjs --suite charts,studies --day 2026-10-23` | ff61ccf (after PR #63, the harness TD Pace lookback fix; engine v18) | 180 PASS / 1 SKIP / 0 FAIL (SKIP: DRAW-ROLLPASTE needs ESH7); STUDY-PACE-EVENTS, STUDY-MBOINPUT, STUDY-DD-ORDER PASS |
+| **looks round 3** (Oct 24) | `run.mjs --suite looks`, run-125433 (2026-10-23) and run-134730 (2026-10-12), both 11:58 CT | d6337ca (PRs #66–#71) | fresh independent reviewer per day: 10-23 15 PASS / 3 FAIL (E08, E18 setup, confluence) / E20 PASS; 10-12 13 PASS / 2 FAIL (F13.05 ask-threshold readout, confluence) / 2 CANNOT-JUDGE (F13.03 no band that day, E08) |
 
 ## Rule (applied by a script)
 
@@ -30,10 +32,17 @@ A script (session scratchpad `acc24/accept-status.mjs`; not committed) parses `d
 
 ## Counts
 
-Rows noted as accepted on the desk: **125 before → 147 after** (22 new October 24; 73 not accepted — F08.06 held back by the PM: its STUDY-PACE-EVENTS expected side has the lookback-restart issue, fix on `acceptance/looks2`). By kind: features 39 → 47 of 88, E records 10 → 14 of 28, additional capabilities 5 → 5 of 16, study inventory 71 → 81 of 88. (October 23 pass: 17 → 125.)
+Rows noted as accepted on the desk: **153 of 220** (67 not accepted). October 24 morning: 125 → 147 (+22); October 24 round 3: 147 → 153 (+6). By kind: features 49 of 88, E records 16 of 28, additional capabilities 5 of 16, study inventory 83 of 88. (October 23 pass: 17 → 125.) Recounted from PROJECT.md (`**Accepted on the desk October …**` notes) against the 220 ACCEPTANCE.md rows.
+
+Newly accepted October 24, round 3 (6; PROJECT notes "**Accepted on the desk October 24** (… looks run-125433 / run-134730 on main d6337ca, reviewed October 24 round 3)"):
+- **Features (2):** F08.06 (STUDY-OWN, STUDY-PACE-EVENTS PASS in run-081302, after PR #63's lookback fix); F13.03 (ST-RELOAD + look PASS on 2026-10-23, CME:RTYZ6 band; 2026-10-12 has no band on any instrument).
+- **E records (2):** E15 (as F13.03); E20 (ST-E20 + look PASS both days, after PR #67).
+- **Study inventory (2):** Flow: Delta % Highlight; DOM: Important Levels (checks + look, both days).
+
+Finding on an accepted row (round 3, not a state change): F13.05 on 2026-10-12 — the TD Wall legend's ask threshold reads 595 where the harness and the DOM's best-10 ask sizes give 600 (W row, peak, absorbed and state correct; 2026-10-23 PASS). Under investigation; the row stays accepted unless the desk is found wrong.
 
 Newly accepted October 24 (PROJECT notes "**Accepted on the desk October 24** (<check ids> PASS, <report folders>; look <id> PASS, reviewed October 24, <looks run>)"; their trailing "desk check pending" clause removed):
-- **Features (9):** F06.06, F08.06, F09.04, F09.05, F15.01 (checks; F15.01 with BUD-SEEK-COLD); F07.01, F07.04, F09.06, F13.05 (checks + look).
+- **Features (8):** F06.06, F09.04, F09.05, F15.01 (checks; F15.01 with BUD-SEEK-COLD); F07.01, F07.04, F09.06, F13.05 (checks + look). (An earlier version of this list also named F08.06, which was held back that morning; it is accepted in round 3 above.)
 - **E records (4):** E03 (as F09.04); E04, E10, E18 (checks + look).
 - **Study inventory (10):** conventional Pivot Points; context Auction Gap Tracker, Important Levels; named Session levels (two-session checks); flow Stop Spotter (as E18), On Candle Stats, Annotations Overlay, Text on Chart; DOM Volume; named Unfinished Auction Tracker (checks + look).
 
@@ -134,27 +143,22 @@ None remain: run-025918 (`run.mjs --suite charts,studies --day 2026-10-23`, the 
 Looks still pending (FAIL / CANNOT-JUDGE on October 24; Claude can re-look on the desk with `run.mjs --suite looks`), other recordings or calendar days, umbrella rows, and PARTIAL / UNRESOLVED reasons.
 
 - **F07.03** (BUILT) — DRAW-ROLLPASTE SKIP: needs a second ES contract in the replay (record CME:ESH7 beside ESZ6 for a session, then `--keys …,CME:ESH7`)
-- **F13.03** (BUILT) — look CANNOT-JUDGE (Oct 24, both days): no reload band in 10:35–11:58 and the looks suite gives no expected band list (thresholds 312 / 162 match)
 - **F17.05** (BUILT) — mapped FX overlay case: needs a market in another currency (e.g. EUREX:FDAXZ6) in a replay or live; CH-OVERLAY-FX passed only the same-currency refusal
 - **F18.01** (PARTIAL) — stays PARTIAL (table data): 41 CME holiday halt / early-close rows unconfirmed (CME trading-hours page, readable in a browser on the desk PC); overnight/reset acceptance; PL-SESSIONS itself PASS (platform-195011)
 - **F18.02** (BUILT) — on a holiday or halt day the chip shows closed / halted with the calendar reason (next CME holiday: Thanksgiving, 2026-11-26) *(also group 1)*
 - **F18.05** (PARTIAL) — stays PARTIAL: contract-specific exercise / expiry-time / settlement / multiplier policies (futures-option style only if supplied; Rithmic expiry zone unconverted) *(also group 2)*
 - **F19.08** (PARTIAL) — stays PARTIAL: browser cost of the full snapshot after each back-fill merge (protocol decision after a desk re-measure) *(also group 1, 3)*
-- **E08** (BUILT) — look FAIL (Oct 24, both days) judged against the looks suite's restarts — reviewer wrong per PR #60: the 10-12 mark is the pre-gap 11:30 event, the 10-23 "restart" is the suite's 75-min lookback (suite follow-up open); labels were unreadable (thinned by PR #60); re-look
-- **E15** (BUILT) — look CANNOT-JUDGE (Oct 24, both days): no reload band in 10:35–11:58 and the looks suite gives no expected band list (thresholds 312 / 162 match) (via F13.03)
-- **E20** (BUILT) — look CANNOT-JUDGE (Oct 24): 2 boundary cells (11:44, 11:49) need the desk's hover d / u / v
+- **E08** (BUILT) — look FAIL on 2026-10-23 (round 3: ◇ / ✕ glyphs now correct, but labels collide so not every event is checkable) / CANNOT-JUDGE on 2026-10-12 (30-min baseline never full); fixed since: PR #72 (glyphs above candles, labels avoid glyphs), PR #73 (≥ 40 px per bar, split views) — re-look in round 4
 - **F04 chart workflow** (BUILT) — umbrella row: accepted when every F06–F19 row is
 - **F05 flow/options exploration** (BUILT) — umbrella row: accepted when its F09–F15 and E rows are
-- **Watchlist and confluence** (BUILT) — Confluence look CANNOT-JUDGE (Oct 24): count 0 expected, no band, hover or status line shown *(also group 1)*
+- **Watchlist and confluence** (BUILT) — Confluence look FAIL in round 3 (both days): with no band at the newest bar the status line and label kept a stale strongest level, price shown without tick decimals — fixed by PR #72; chart 3 (day scan) showed a correct band (×2 IB L / dev POC on 10-12, IB H / VWAP on 10-23); re-look in round 4 *(also group 1)*
 - **Preserved history and provenance** (BUILT) — TradeDesk.cmd provenance view lists each day's versions; a damaged segment named with records read / dropped
 - **Durable history and shared events** (PARTIAL) — stays PARTIAL: as-of corrections, deduplication, history merge, power-loss / multiwriter acceptance on real recordings *(also group 1)*
 - **Conventional: ADR Target** (PARTIAL) — stays PARTIAL: label controls not confirmed in code
-- **Flow: Delta % Highlight** (BUILT) — look FAIL (Oct 24): right bars and values, glyphs upside down — fixed by PR #60 after the screenshots; re-look on main e5734fb or later
-- **DOM: Important Levels** (BUILT) — look FAIL (Oct 24, 10-12: the DOM column keeps its R3 defaults, current / overnight off, while the chart study has them on — probably the looks setup) / CANNOT-JUDGE (10-23: no level in view, prior session not loaded)
 
 ## Suggested order
 
-1. Now (market closed, Claude on the desk, main e5734fb or later): `run.mjs --suite looks` again and re-look Delta % Highlight (PR #60 glyphs), E08 (after the suite's pace lookback follow-up), F13.03 / E15 and DOM Important Levels (looks setup), E20 (hover d / u / v), Confluence; `TradeDesk.cmd provenance` (Preserved history).
+1. Now (market closed): looks round 4 on main b686d8a or later (PRs #72, #73) — E08, confluence, E18 (own link group), plus the framing fixes; investigate the F13.05 ask-threshold readout.
 2. Sunday from 17:00 CT: `platform-live.mjs` (PLL-SEARCH, PLL-CAPS, PLL-MARKET-STATE), Rithmic history steps (F06.01, F08.07, F08.09, F18.03, Overlay Symbol), ZN live DOM (F01).
 3. Monday RTH: endurance from before 08:30 CT (END-RUN, END-LOSS, BUD-* live), PLL-WATCHLIST / PLL-SCANNER / PLL-ADD, live DOM / tape steps, live alert (F15.04); Schwab gamma steps (group 2); record CME:ESH7 beside ESZ6 for DRAW-ROLLPASTE (F07.03).
 4. Kevin when convenient: group 3.
