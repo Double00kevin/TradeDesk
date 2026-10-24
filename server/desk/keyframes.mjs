@@ -24,7 +24,7 @@ import { derivedRoot } from './seek-index.mjs';
  * engine changes can never resume from state built by older code. tests/desk-replay-engine-lock.test.mjs fails when a
  * replay-state source changes without a new entry here: add the new version and its fingerprint (the test prints it).
  */
-export const REPLAY_ENGINE_VERSION = 15;
+export const REPLAY_ENGINE_VERSION = 16;
 export const REPLAY_ENGINE_HISTORY = {
   1: 'a868ac06640e3592972e03f266b803155becf22675e850fd59c7f18bd40b95eb', // Oct 16: replay signals on recorded receive time (item 2), per-instrument positions (item 4)
   2: '35b0a1406ee03ba0f014e2db9a39eaead31c692aea52235666cf14ad931d1408', // Oct 16: heat sampling skips MBO levels inside the MBP range (item 5; digest-identical)
@@ -41,6 +41,7 @@ export const REPLAY_ENGINE_HISTORY = {
   13: 'dcdd29cf60353dabc61840b83360e03a11623e18dca003b7e257f1556bd0f55f', // Oct 22 (perf/replay-seek-budgets): same replay results (digest-identical on the replay fixtures and the full-scale synthetic day), new code paths and saved shapes — tape.meta trimmed through a kept iterator; heat columns from dense window arrays (previous column kept as Market.heatPrev, the series' maps emptied); instruments replayed in worker threads for long seeks (replay-apply.mjs, replay-worker.mjs); checkpoint copies one market per turn (the session waits); keyframe format 2 / durable format 3 with packed, part-encoded states; advances yield every 50 ms
   14: 'e20db398003ec3652ba9aba2d7c8ba8bd3092112d5f0fc4c3df735359aef5048', // Oct 22 (fix/coarse-book-speed): a coarse heat column's book speed (e) is the mean of the fine columns' speeds over its 2 s, as the browser builds it (was the last 250 ms column's)
   15: '585ee73e0379ae69ef9c42c9a9de5285b6a17986aa8f28a278fe04f58710c792', // Oct 22 (fix/iceberg-peak): a market-by-order image starts a rebuild also when the book is ready (resubscription without a GAP)
+  16: '63e0f81cdb1cfe7ce9a62db9dd09dde1b74021e770eb2ae324a28abc5b747d17', // Oct 23 (fix/full-day-replay): the order book's rebuild bookkeeping is bounded by the book (OrderBook.wasTouched: resting orders by where their entry came from, deleted ones for 60 s / the last 262,144 deletions; was every id updated since the rebuild began — gigabytes and V8's Set limit on a full MBO day replayed from a range without an image). Same decisions on every recorded day (scan: 1.11 billion lines, 515 images, no image entry for an order deleted more than 1.7 s before it); the saved order-book state changes shape, so v15 keyframes are not reused. Calendar identity counts only the replay's instruments' groups (a futures replay of today runs in workers with Schwab connected); a parallel seek replaces each market as it is decoded (one full-day set held, not two)
 };
 /** Files (and DeskService methods) that define replay state, fingerprinted by the lock test. */
 export const REPLAY_ENGINE_SOURCES = ['server/desk/market.mjs', 'server/desk/signals.mjs', 'server/desk/checkpoint.mjs', 'server/desk/replay.mjs', 'server/desk/history-merge.mjs',
