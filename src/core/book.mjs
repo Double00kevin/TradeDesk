@@ -61,6 +61,9 @@ export class PriceBook {
   }
 }
 
+/** How long (µs of the book's clock) and how many deletions an order deleted while the book rebuilds counts as updated (OrderBook.wasTouched). */
+export const TOUCH_KEEP_US = 60e6, TOUCH_KEEP_MAX = 1 << 18;
+
 /**
  * Market-by-order book. Orders keyed by exchange order id. Per the SDK guidance, updates
  * received while an image is being rebuilt are preferred over image entries for the
@@ -71,7 +74,14 @@ export class OrderBook {
     /** @type {Map<string, {side:number,tick:number,size:number,priority:string,born:number,updated:number,peak:number}>} */
     this.orders = new Map();
     this.state = 'empty'; // empty | rebuilding | ready
-    this.touched = new Set();
+    // Which orders had an update (N/C/X) since the rebuild began — their image entries are older and skipped (wasTouched).
+    // Kept in memory bounded by the book, not by the session (fix/full-day-replay: a replay range that starts without an
+    // image stays 'rebuilding' until the next image ends, and a Set of every id updated meanwhile reached gigabytes on a
+    // full MBO day): a resting order was updated unless its entry came from an image entry (imageIds); an order no longer
+    // resting was updated when it was deleted within TOUCH_KEEP_US of the book's clock and among the last TOUCH_KEEP_MAX
+    // deletions (deletedAt, with the deletions in order in deletedIds / deletedTimes from deletedHead).
+    this.imageIds = new Set(); this.deletedAt = new Map(); this.deletedIds = []; this.deletedTimes = []; this.deletedHead = 0;
+    this.clock = 0; // latest source time of an update or image entry (µs)
     this.adds = 0; this.changes = 0; this.deletes = 0; this.unknownSize = 0;
     /** Incrementally maintained level totals: tick → size / order count, per side. */
     this.bidSize = new Map(); this.askSize = new Map(); this.bidCount = new Map(); this.askCount = new Map();
@@ -86,7 +96,7 @@ export class OrderBook {
     // The orders held before (a rebuild after a feed gap or a resubscription): an image entry for the same order id at the
     // same side, price and queue priority is the same resting order, so it keeps its first-seen time and largest shown size.
     this.before = this.orders.size ? this.orders : null; this.orders = new Map();
-    this.touched.clear(); this.state = 'rebuilding';
+    this.forgetTouched(); this.state = 'rebuilding';
     this.bidSize.clear(); this.askSize.clear(); this.bidCount.clear(); this.askCount.clear();
   }
   _add(o, sign) {
@@ -107,16 +117,17 @@ export class OrderBook {
    * size < 0 means size not supplied (keep previous size if known).
    */
   apply(op, id, side, tick, size, priority, time) {
+    if (time > this.clock) this.clock = time;
     if (op === 'I') {
       if (this.state !== 'rebuilding') return;
-      if (this.touched.has(id)) return; // a live update for this order is more current
+      if (this.wasTouched(id)) return; // a live update for this order is more current
       const prior = this.orders.get(id); if (prior) this._add(prior, -1);
       const held = this.before?.get(id), same = held && held.side === side && held.tick === tick && held.priority === priority ? held : null;
       const order = { side, tick, size: Math.max(size, 0), priority, born: same ? same.born : time, updated: same && same.size === Math.max(size, 0) ? same.updated : time, peak: Math.max(size, 0, prior ? prior.peak : 0, same ? same.peak : 0) };
-      this.orders.set(id, order); this._add(order, 1);
+      this.orders.set(id, order); this._add(order, 1); this.imageIds.add(id);
       return;
     }
-    if (this.state === 'rebuilding') this.touched.add(id);
+    if (this.state === 'rebuilding') this.touch(id, op === 'X');
     const previous = this.orders.get(id);
     if (op === 'X') {
       if (previous) { this.orders.delete(id); this._add(previous, -1); this.deletes++; this.onEvent?.('delete', previous, previous, time, id); }
@@ -130,7 +141,40 @@ export class OrderBook {
     if (op === 'N' || !previous) { this.adds++; this.onEvent?.('add', order, null, time, id); }
     else { this.changes++; this.onEvent?.('change', order, previous, time, id); }
   }
-  endRebuild() { this.state = 'ready'; this.touched.clear(); this.before = null; }
+  endRebuild() { this.state = 'ready'; this.forgetTouched(); this.before = null; }
+  /** True when order `id` had an update (N/C/X) since the rebuild began (the rule in the constructor). */
+  wasTouched(id) {
+    if (this.orders.has(id)) return !this.imageIds.has(id);
+    const at = this.deletedAt.get(id);
+    return at !== undefined && at >= this.clock - TOUCH_KEEP_US;
+  }
+  /** Note an update of order `id` while rebuilding (deleted: op X). */
+  touch(id, deleted) {
+    if (this.imageIds.size) this.imageIds.delete(id);
+    if (!deleted) return; // resting (again): its entry is an update's, and a deletion noted earlier is not read while it rests
+    const t = this.clock;
+    this.deletedAt.set(id, t); this.deletedIds.push(id); this.deletedTimes.push(t);
+    // Deletions older than the keep time (or beyond the most recent TOUCH_KEEP_MAX) are forgotten, oldest first; an entry
+    // whose order was deleted again later, or is resting again, is only passed over.
+    const ids = this.deletedIds, times = this.deletedTimes, floor = this.clock - TOUCH_KEEP_US;
+    let h = this.deletedHead;
+    while (h < ids.length && (times[h] < floor || this.deletedAt.size > TOUCH_KEEP_MAX)) {
+      const x = ids[h]; if (this.deletedAt.get(x) === times[h]) this.deletedAt.delete(x);
+      h++;
+    }
+    if (h > 4096 && h * 2 > ids.length) { ids.splice(0, h); times.splice(0, h); h = 0; }
+    this.deletedHead = h;
+  }
+  forgetTouched() { this.imageIds.clear(); this.deletedAt.clear(); this.deletedIds = []; this.deletedTimes = []; this.deletedHead = 0; }
+  /** A state saved before fix/full-day-replay kept `touched` (every id updated since the rebuild began): converted to the bounded form. */
+  upgrade() {
+    if (!this.touched) return;
+    this.imageIds = new Set(); this.deletedAt = new Map(); this.deletedIds = []; this.deletedTimes = []; this.deletedHead = 0;
+    if (!(this.clock >= 0)) { let c = 0; for (const o of this.orders.values()) if (o.updated > c) c = o.updated; this.clock = c; }
+    for (const id of this.orders.keys()) if (!this.touched.has(id)) this.imageIds.add(id);
+    for (const id of this.touched) if (!this.orders.has(id)) { this.deletedAt.set(id, this.clock); this.deletedIds.push(id); this.deletedTimes.push(this.clock); }
+    delete this.touched;
+  }
   /** Orders resting at a level, sorted by queue priority (lower = earlier) then age. */
   level(side, tick) {
     const rows = [];

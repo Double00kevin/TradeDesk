@@ -14,6 +14,7 @@
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { installCalendar, shiftDate } from '../../src/core/calendar.mjs';
+import { sessionKey } from '../../src/core/session.mjs';
 
 const TABLE_URL = new URL('../../data/calendar/exchange-calendar.v1.json', import.meta.url);
 let installed = null;
@@ -38,16 +39,34 @@ export function serverCalendar() {
 
 const isoDate = ms => new Date(ms).toISOString().slice(0, 10);
 /**
+ * The calendar groups whose rules a market of each instrument key ('CME:MNQZ6') can read: the group its session key uses
+ * (Calendar.hookGroup, the session rules) and its product's or exchange's group (Calendar.groupFor). Null without a calendar.
+ */
+export function calendarGroupsFor(keys) {
+  const { calendar } = serverCalendar(); if (!calendar) return null;
+  const out = new Set();
+  for (const key of keys) {
+    const i = key.indexOf(':'), exchange = key.slice(0, i), symbol = key.slice(i + 1);
+    const a = calendar.hookGroup(sessionKey(exchange, symbol)), b = calendar.groupFor(exchange, symbol)?.id;
+    if (a) out.add(a); if (b) out.add(b);
+  }
+  return [...out].sort();
+}
+/**
  * What a replay's session rules depended on: { version, sha256, live }. `live` is null without a live-hours provider;
  * otherwise a SHA-256 over the provider's answers (per group) for the UTC dates of [fromMs − 1 day, toMs + 1 day] that
  * the provider covers (today … today + 365 days). Two replays with equal identities saw the same calendar for that range.
+ * `groups` (calendarGroupsFor the replay's instruments): only those groups' answers count — Schwab's market hours answer the
+ * US equities group only, so a futures replay of today's recording does not depend on them (fix/full-day-replay: it was
+ * kept off the worker threads and replayed on the desk's event loop); null = every group.
  */
-export function calendarIdentity(fromMs = null, toMs = null) {
+export function calendarIdentity(fromMs = null, toMs = null, groups = null) {
   const { calendar, version, sha256 } = serverCalendar();
   if (!calendar?.live || fromMs == null || toMs == null) return { version, sha256, live: null };
   const h = createHash('sha256'); let any = false;
   const first = shiftDate(isoDate(fromMs), -1), last = shiftDate(isoDate(toMs), 1);
   for (const gid of Object.keys(calendar.groups)) {
+    if (groups && !groups.includes(gid)) continue;
     const today = calendar.todayIn(gid), end = shiftDate(today, 365);
     for (let d = first > today ? first : today, n = 0; d <= last && d <= end && n < 400; d = shiftDate(d, 1), n++) {
       const row = calendar.live.hoursFor(gid, d);

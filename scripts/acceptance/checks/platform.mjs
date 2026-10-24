@@ -256,17 +256,42 @@ const money2 = v => (v < 0 ? '−' : '') + Math.abs(v).toLocaleString('en-US', {
 const rowsOf = id => ROWS.filter(r => r[3].includes(id)).map(r => r[0]);
 const result = (id, instrument, status, detail = {}) => { const { rows: r, ...d } = detail; return { id, rows: rowsOf(id), instrument, status, ...(r !== undefined ? { detailRows: r } : {}), ...d }; };
 
+/** Receive times in recorded order, 8 bytes each (Float64Array chunks): the BB lines of a full MBO day are tens of millions. */
+class TimeList {
+  constructor() { this.chunks = []; this.n = 0; }
+  push(us) { const k = this.n % 1048576; if (k === 0) this.chunks.push(new Float64Array(1048576)); this.chunks.at(-1)[k] = us; this.n++; }
+  at(i) { return this.chunks[Math.floor(i / 1048576)][i % 1048576]; }
+  /** The last time ≤ us (the list is in non-decreasing order), or null. */
+  lastAtOrBefore(us) { let lo = 0, hi = this.n; while (lo < hi) { const m = (lo + hi) >>> 1; if (this.at(m) <= us) lo = m + 1; else hi = m; } return lo ? this.at(lo - 1) : null; }
+}
 /** Expected-side cache: one instrument's records up to a time, read once (the reader is the expensive part). */
-class Expected {
+export class Expected {
   constructor(store, source, day) { this.store = store; this.source = source; this.dayUs = Date.parse(day + 'T00:00:00Z') * 1000; this.cache = new Map(); }
   async records(key, untilUs) {
     const hit = this.cache.get(key); if (hit && hit.untilUs >= untilUs) return hit;
     // BB / TX / TR records matter to tapeFrom only by their receive time (its cut-off) and type (corrections are counted):
-    // they are kept as [receiveUs, TYPE] so a whole recorded day does not hold every best-bid/offer line's fields.
-    const records = [], report = await forEachRecord(this.store, { source: this.source, key, fromUs: this.dayUs, toUs: untilUs, types: TYPES }, r => { records.push(TAPE_FIELDS.has(r[1]) ? r : [r[0], r[1]]); });
-    const v = { records, report, untilUs }; this.cache.set(key, v); return v;
+    // they are kept as [receiveUs, TYPE] so a whole recorded day does not hold every best-bid/offer line's fields. While the
+    // records' receive times never step back, tapeFrom stops at a time, so BB lines change only its lastReceiveUs: their
+    // times are kept on their own (8 bytes a line; fix/full-day-replay — one small array per BB line of a full MBO day,
+    // ~50 M for MNQZ6 on 2026-10-23, ran this harness out of its 4 GB heap). A step back: read again, every record kept.
+    const read = async compact => {
+      const records = [], bb = compact ? new TimeList() : null; let last = -Infinity, stepBack = false;
+      const report = await forEachRecord(this.store, { source: this.source, key, fromUs: this.dayUs, toUs: untilUs, types: TYPES }, r => {
+        if (r[0] < last) stepBack = true; last = r[0];
+        if (bb && r[1] === 'BB') { if (!stepBack) bb.push(r[0]); return; }
+        if (r[1] === 'T' || r[1] === 'TC') { r[8] = r[9] = null; r[12] = r[13] = null; } // order ids and session volumes: not read by tapeFrom (TapeBuilder.push)
+        records.push(TAPE_FIELDS.has(r[1]) ? r : [r[0], r[1]]);
+      });
+      return { records, bb, report, untilUs, stepBack };
+    };
+    let v = await read(true); if (v.stepBack) v = await read(false);
+    this.cache.set(key, v); return v;
   }
-  async tape(key, atUs) { const r = await this.records(key, atUs); return tapeFrom(r.records, atUs, { source: this.source }); }
+  async tape(key, atUs) {
+    const r = await this.records(key, atUs), t = tapeFrom(r.records, atUs, { source: this.source });
+    if (r.bb) { const b = r.bb.lastAtOrBefore(atUs); if (b != null && (t.lastReceiveUs == null || b > t.lastReceiveUs)) t.lastReceiveUs = b; }
+    return t;
+  }
   forget(key) { this.cache.delete(key); }
 }
 

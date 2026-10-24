@@ -139,6 +139,7 @@ export class Market {
     if (!this.tradeIdIndex) { const e = [...this.tradeIds].sort((a, b) => a[1] - b[1]); this.tradeIdIndex = e.map(x => x[1]); this.tradeIdKeys = e.map(x => x[0]); }
     if (!this.tape.meta) this.tape.meta = new Map(); // saved before prints kept their source fields (engine v11)
     if (!this.newMeta) this.newMeta = [];
+    this.mbo.upgrade(); // saved before the order book's rebuild bookkeeping was bounded (fix/full-day-replay)
   }
   /** Instrument reference data from this market's source (REF): labelled with that source — sim, rithmic or a replay's recorded source. */
   setReference(ref) {

@@ -42,7 +42,7 @@ import { loadVerifiedReads, saveVerifiedReads } from './verified-reads.mjs';
 import { OrderFeed } from './order-feed.mjs';
 import { AlertOrderFeeds, ServerStudyModules, sourceChecker } from './rule-sources.mjs';
 import { TickHistoryRequests, tickHistoryRequest } from './tick-history.mjs';
-import { calendarIdentity, calendarText, serverCalendar } from './exchange-calendar.mjs';
+import { calendarIdentity, calendarGroupsFor, calendarText, serverCalendar } from './exchange-calendar.mjs';
 // Platform batch (docs/DEFINITIONS.md#platform-final): browser-state mirror (backup), recording provenance, EM calibration.
 import { BrowserState } from './browser-state.mjs';
 import { writerLog, buildDayManifest, provenanceDays } from './provenance.mjs';
@@ -93,7 +93,7 @@ export async function stepped(steps, sliceMs = STEP_SLICE_MS) {
   return r.value;
 }
 /** The exchange calendar a replay's session rules use over its range (exchange-calendar.mjs): part of keyframe contexts and durable checkpoints. */
-export const replayCalendar = r => calendarIdentity(r.opts.fromUs / 1000, r.opts.toUs / 1000);
+export const replayCalendar = r => calendarIdentity(r.opts.fromUs / 1000, r.opts.toUs / 1000, calendarGroupsFor(r.opts.keys)); // only the groups its instruments read (fix/full-day-replay)
 
 const DEFAULT_SETTINGS = {
   version: 1,
@@ -896,6 +896,7 @@ export class DeskService {
     if (this.alertOrders.subs.size) this.alertOrders.sweep();
     if (this.orderSubs.size) this.flushOrders();
     for (const market of this.markets.values()) {
+      if (market.swapping) continue; // a replay's markets being replaced by a seek (parallelSeek): flushed once all are in place
       const watchers = this.watchers.get(market.id);
       const payload = market.flush();
       if (!watchers?.size) continue;
@@ -1107,17 +1108,23 @@ export class DeskService {
   installReplay(r, session, list, fresh) {
     const markets = new Map();
     for (const [i, key] of r.opts.keys.entries()) {
-      const id = r.ids[i], market = list[i];
-      Object.assign(market, { id, source: r.opts.source, replayClock: () => session.clockUs / 1000, replayPosition: () => ({ lines: session.lines, clockUs: session.clockUs }), correctionSupport: 'replay of ' + r.opts.source + ': ' + (CORRECTION_SUPPORT[r.opts.source] || 'not supplied') });
-      if (fresh) market.sessionStart = session.firstUs; // a restored market keeps its own (it may have rolled to a later session)
-      market.useReplayTime(); // order-flow signals on recorded receive time, not the wall clock (SignalEngine.replayTime)
-      this.markets.set(id, market); markets.set(key, market);
+      const market = list[i];
+      this.wireReplayMarket(r, session, market, i, fresh); delete market.swapping;
+      markets.set(key, market);
     }
     session.onLine((key, line, fast, receiveUs) => { const market = markets.get(key); market.replayTime(receiveUs); return this.replayLine(market)(line); });
     session.onGrid(ms => { for (const market of markets.values()) { market.replayTime(ms * 1000); market.sampleHeat(ms); } });
     session.onCheckpoint(CHECKPOINT_BASE_US, position => this.takeCheckpoint(r, session, position));
     r.session = session; r.markets = markets;
     r.checkpoints ??= []; r.checkpointBytes ??= 0; r.checkpointEvery ??= CHECKPOINT_BASE_US;
+  }
+  /** Market i of replay r as the desk holds it: its id, source and replay clock (session's), installed under its id. */
+  wireReplayMarket(r, session, market, i, fresh) {
+    const id = r.ids[i];
+    Object.assign(market, { id, source: r.opts.source, replayClock: () => session.clockUs / 1000, replayPosition: () => ({ lines: session.lines, clockUs: session.clockUs }), correctionSupport: 'replay of ' + r.opts.source + ': ' + (CORRECTION_SUPPORT[r.opts.source] || 'not supplied') });
+    if (fresh) market.sessionStart = session.firstUs; // a restored market keeps its own (it may have rolled to a later session)
+    market.useReplayTime(); // order-flow signals on recorded receive time, not the wall clock (SignalEngine.replayTime)
+    this.markets.set(id, market);
   }
   /** Hub memory now (process.memoryUsage(); replaceable in tests). */
   memoryNow() { return this.memorySource ? this.memorySource() : process.memoryUsage(); }
@@ -1311,7 +1318,7 @@ export class DeskService {
       && p && p.lines === saved.lines && p.clockUs === saved.clockUs && p.lastUs === saved.lastUs && p.nextGridUs === saved.nextGridUs && Array.isArray(states) && states.length === saved.keys.length;
     if (!same) throw Error('checkpoint is for a different position');
     // The session rules the state was built with (exchange calendar on the server, server-residuals batch).
-    const cal = calendarIdentity(cp.fromUs / 1000, cp.toUs / 1000);
+    const cal = calendarIdentity(cp.fromUs / 1000, cp.toUs / 1000, calendarGroupsFor(cp.keys)); // as replayCalendar wrote it
     if (!cp.calendar) throw Error('checkpoint written before the server used the exchange calendar: rebuilt by replay');
     if (cp.calendar.version !== cal.version || cp.calendar.sha256 !== cal.sha256) throw Error('exchange calendar changed since the checkpoint was written (v' + (cp.calendar.version ?? 'none') + ' → v' + (cal.version ?? 'none') + (cp.calendar.sha256 !== cal.sha256 ? ', table text differs' : '') + '): rebuilt by replay');
     if ((cp.calendar.live ?? null) !== (cal.live ?? null)) throw Error('live market hours for the range changed since the checkpoint was written: rebuilt by replay');
@@ -1648,6 +1655,7 @@ export class DeskService {
   async parallelSeek(r, target, start, cancelled) {
     const s = r.session, store = join(this.runtime, 'live-store'), t0 = performance.now(), keys = r.opts.keys, gridUs = GRID_MS * 1000;
     const kfOn = this.keyframesOn(), est = await this.estimateLines(r, start.position ? start.position.clockUs : r.opts.fromUs, target, true);
+    let swapping = false; // markets being replaced: the seek can no longer fall back (catch below)
     const gridCost = Math.max(0, (target - (start.position ? start.position.clockUs : s.firstUs)) / gridUs) * 40; // heat sampling ≈ 40 lines' work per grid time and market
     const jobs = [];
     try {
@@ -1676,11 +1684,20 @@ export class DeskService {
       const session = await this.openReplaySession(r, s.speed, { position, identity });
       if (cancelled()) { session.close(); return 'cancelled'; }
       const tDecode = performance.now();
-      // The new markets, one decoded per event-loop turn; the old ones stay installed until all are ready.
-      const markets = [];
-      for (const x of results) { markets.push(Market.adopt(await stepped(decodeSteps(x.raw)))); x.raw = null; }
-      if (cancelled()) { session.close(); return 'cancelled'; }
+      // The new markets, one decoded per event-loop turn, each replacing its old market at once (fix/full-day-replay: with
+      // all decoded before any was replaced the hub held two full-day sets of twelve markets, ≈ 0.6 GB more on a full MBO
+      // day). Window flushes skip the replay's markets until every one is in place (Market.swapping), and from the first
+      // replacement the seek completes (a newer seek, a close or the desk stop waits the second it takes).
+      if (start.kind === 'states') start.states = null; // (the old markets, when they were the start: encoded already)
+      for (const id of r.ids) { const m = this.markets.get(id); if (m) m.swapping = true; }
       s.close();
+      const markets = [];
+      swapping = true;
+      for (const [i, x] of results.entries()) {
+        const m = Market.adopt(await stepped(decodeSteps(x.raw))); x.raw = null;
+        m.swapping = true; this.wireReplayMarket(r, session, m, i, false); r.markets?.set(keys[i], m);
+        markets.push(m);
+      }
       this.installReplay(r, session, markets, false);
       const written = results.reduce((a, x) => a + x.keyframes.written, 0);
       r.ownKeyframes ??= new Set();
@@ -1689,6 +1706,7 @@ export class DeskService {
       return { workers: Math.min(jobs.length, this.replayWorkers ?? workerCount(keys.length)), lines: results.reduce((a, x) => a + x.applied, 0), keyframesWritten: written, ms: ms(performance.now() - t0),
         phases: { prepare: ms(tWorkers - t0), workers: ms(tOpen - tWorkers), open: ms(tDecode - tOpen), install: ms(performance.now() - tDecode) }, instruments: results.map(x => [x.key, x.ms, x.applied, x.keyframes.written]) };
     } catch (e) {
+      if (swapping) { for (const id of r.ids) { const m = this.markets.get(id); if (m) delete m.swapping; } throw e; } // part of the markets replaced: nothing to fall back to (a decode of bytes a worker just wrote failed)
       if (cancelled()) return 'cancelled';
       console.error('[desk] ' + r.group + ' parallel seek not used (' + String(e?.message || e).split('\n')[0] + '): replayed on the desk thread');
       return null;
@@ -1742,7 +1760,10 @@ export class DeskService {
   scheduleSegmentIndex(r, cp) {
     if (this.stopping || !this.keyframesOn()) return;
     this.segmentIndexPending = (this.segmentIndexPending || 0) + 1;
-    const run = (this.segmentIndexing || Promise.resolve()).then(() => (this.stopping ? 0 : this.indexSegmentsFor(r, cp))).catch(() => 0)
+    // Only the replay's range is kept for the queued build, not the replay (fix/full-day-replay: a closed replay's twelve
+    // full-day markets stayed in memory until its seek indexes were written, seconds to a minute on a full MBO day).
+    const range = { opts: r.opts };
+    const run = (this.segmentIndexing || Promise.resolve()).then(() => (this.stopping ? 0 : this.indexSegmentsFor(range, cp))).catch(() => 0)
       .finally(() => { this.segmentIndexPending--; });
     this.segmentIndexing = run;
     return run;

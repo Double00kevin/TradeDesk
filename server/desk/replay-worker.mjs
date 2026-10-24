@@ -147,7 +147,10 @@ export function parallelReplay(jobs, { workers = workerCount(jobs.length), onRes
       });
       w.on('error', fail);
       w.on('exit', code => { if (!failed && !done) fail(Error('replay worker stopped (exit ' + code + ')')); });
-      w.postMessage({ id: 1, job });
+      // A start state (encoded bytes) moves to the worker instead of being copied: the desk keeps no second copy of it.
+      const raw = job.start?.raw, own = raw && raw.byteOffset === 0 && raw.byteLength === raw.buffer.byteLength;
+      w.postMessage({ id: 1, job }, own ? [raw.buffer] : []);
+      if (job.start?.raw) job.start = { ...job.start, raw: null };
     };
     if (!jobs.length) { clearInterval(poll); resolve(); return; }
     for (let i = 0; i < Math.min(workers, jobs.length); i++) start();
