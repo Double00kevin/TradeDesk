@@ -10,6 +10,8 @@
 //        [--at "2026-10-12 11:58:00"] (Chicago time) [--keys CME:ESZ6,CME:NQZ6,…] [--primary CME:ESZ6] [--label desk|container]
 //        [--store <live-store folder>] [--executable <chromium>] [--headless] [--out <folder>] [--suite charts,flow[,…]]
 //   node scripts/acceptance/run.mjs --print-expected charts [--at …] [--primary …]   expected values of that suite's manual steps (no browser)
+// --suite looks: one screenshot per PROJECT row whose manual step is a look, set up on the same replay, plus looks.md (status LOOK,
+// never PASS: the PM decides; checks/looks.mjs; [--looks F07.01,E04,…] only those).
 // --suite charts also takes [--two-at "<Chicago time>"] (target of its two-session replay; default --at), [--charts fn,…] (only those
 // check functions) and, container only, [--perturb-charts <id,…|all>] (its second batch's expected values changed on purpose: each must FAIL).
 // --label defaults to "desk" on Windows and "container" elsewhere; a container / fixture report is never acceptance.
@@ -28,9 +30,10 @@ import * as flowSuite from './checks/flow.mjs';
 import { runPlatform } from './checks/platform.mjs';
 import { runPlatformFinal } from './checks/platform-final.mjs';
 import * as studiesSuite from './checks/studies.mjs';
+import { SUITE as looksSuite } from './checks/looks.mjs';
 
 /** Check suites run after the core checks with --suite a,b (default: none — the core run is unchanged), on the same replay, panels and expected tape. */
-const SUITES = { charts: chartsSuite, flow: flowSuite, studies: studiesSuite };
+const SUITES = { charts: chartsSuite, flow: flowSuite, studies: studiesSuite, looks: looksSuite };
 /** Suites that run on their own (--suite <name> alone, or --print-expected <name>): their own replays and checks. */
 const STANDALONE = { platform: a => runPlatform(a), 'platform-live': a => runPlatform(a, { live: true }), 'platform-final': a => runPlatformFinal(a) };
 
@@ -260,7 +263,7 @@ async function main() {
       const ok = wins.filter(w => !w.main && !w.closed).length >= 3 && inChild.every(x => x.window > 0) && returned.every(x => x.present && x.window === 0);
       report.checks.push(result('WS-POPOUT', primary, ok ? 'PASS' : 'FAIL', { windows: wins, inChild, returned, note: 'drawing in a child window needs the window visible (rAF); draws counts are evidence, not judged in headless runs' }));
     }
-    for (const n of suites) await SUITES[n].run({ page, context, dir, a, args: a, label, keys, primary, idOf, atUs, fromUs, toUs, source, store, exp, tick, sessionUs, report, changes, result, push: c => report.checks.push(c) });
+    for (const n of suites) await SUITES[n].run({ page, context, dir, a, args: a, label, day, keys, primary, idOf, atUs, fromUs, toUs, source, store, exp, tick, sessionUs, report, changes, result, push: c => report.checks.push(c) });
     report.deskErrors = page.deskErrors.slice(0, 50);
   } catch (e) {
     report.errors.push(String(e.stack || e));

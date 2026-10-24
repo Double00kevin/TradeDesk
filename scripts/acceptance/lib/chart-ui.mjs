@@ -163,6 +163,20 @@ export class ChartUI {
     return this.page.evaluate(id => { const h = window.tradedesk.workspace.hosts.get(id), st = h?.panel?.state(); const v = st?.inspectId ? window.tradedesk.ctx.lastInspection.get('chart:' + st.inspectId) : null; return v ? JSON.parse(JSON.stringify(v)) : null; }, id);
   }
   async escape(id) { await this.focusPlot(id); await this.page.keyboard.press('Escape'); }
+  /**
+   * Zoom the price scale with the wheel over the price axis (docs/CHART.md#navigation; auto scale turns off), anchored at `tick`'s
+   * row, until rows are at least `minPx` tall (TPO letters need ≥ 9 px; 12 px draws them at the 11 px font). At most 30 notches.
+   * Returns the rendered view. The wheel over the plot would zoom time and over a TPO split column would scroll its periods.
+   */
+  async zoomPrice(id, tick, minPx = 12) {
+    for (let k = 0; k < 30; k++) {
+      const g = await this.geom(id); if (g.r.tickPx >= minPx) break;
+      const y = Math.max(g.box.y + 20, Math.min(g.box.y + g.box.height - 40, g.y(tick)));
+      await this.page.mouse.move(g.box.x + g.plotW + AXIS_W / 2, y); const before = await this.draws(id);
+      await this.page.mouse.wheel(0, -100); await this.redrawn(id, before, { timeoutMs: 10_000, settleMs: 60 }).catch(() => null);
+    }
+    await sleep(250); return (await this.info(id, false)).rendered;
+  }
   /** Hover the plot at bar i (and tick, default the bar's middle row): real pointer moves. */
   async hoverBar(id, i, tick = null) { const g = await this.geom(id); const y = tick == null ? g.box.y + 40 : g.y(tick); await this.page.mouse.move(g.x(i), y, { steps: 2 }); await sleep(200); return g; }
 
