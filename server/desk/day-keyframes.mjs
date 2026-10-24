@@ -44,6 +44,8 @@ import { RSS_BUDGET_BYTES, HEAP_BUDGET_BYTES, HEAP_PRESSURE, WORKER_BASE_BYTES, 
  * handoff). 15 minutes halved that but doubled the disk (2.8 GB for the 12-instrument day against 1.24 GB).
  */
 export const DAY_KEYFRAME_EVERY_US = 1800e6;
+/** Above this many recorded instruments in a day (one source), a day set proves only the watched instruments' seeds. */
+export const MANY_INSTRUMENTS = 40;
 /** Day sets are kept for the newest this many complete recorded days (retention; older days keep only their last keyframe: DAY_ANCHOR). */
 export const DAY_KEYFRAME_DAYS = 3;
 /**
@@ -418,16 +420,18 @@ export class DayKeyframes {
       if (item) return item;
       this.needs.delete(id); this.gaveUp.add(id);
     }
-    for (const day of days) {
+    // Watched instruments (the desk's watch list) first, over every day of the window, then the rest: a day of hundreds of
+    // recorded option strikes must not hold back the futures a replay is opened on (desk, October 24: ~20 s per strike).
+    for (const pass of ['watched', 'rest']) for (const day of days) {
       const { fromUs, toUs } = dayRange(day);
       for (const source of (await readdir(join(store, day)).catch(() => [])).sort()) {
         if (!this.desk.isReplaySource(source)) continue;
         const insts = await this.instruments(day, source);
         for (const x of insts) {
-          if (x.firstUs == null) continue;
+          if (x.firstUs == null || this.watched(source, x.key) !== (pass === 'watched')) continue;
           const id = idOf(day, source, x.key);
           if (this.failed.get(id) >= 2 || this.needs.has(id)) continue; // failed twice in this desk run: left alone (reported); or waiting for an earlier day's set
-          const m = x.manifest, seedsLeft = insts.some(y => y.firstUs != null && y.firstUs < x.firstUs && !(m && String(y.firstUs) in (m.seeds || {})));
+          const firsts = this.seedsFor(insts, source), m = x.manifest, seedsLeft = firsts.some(f => f < x.firstUs && !(m && String(f) in (m.seeds || {})));
           if (m && m.complete && m.seedUs === x.firstUs && !seedsLeft) {
             // A set whose books started cold for want of a day set to carry them over, where one is now: built again (with the chain).
             const stale = m.books?.looked ? await import('./book-warmup.mjs').then(b => b.verifyWarmups(store, source, { derived: [m.books] })).catch(() => null) : null;
@@ -436,11 +440,24 @@ export class DayKeyframes {
             await removeKeyframeDir(keyframeDir(store, x.ctx)).catch(() => {});
             x.manifest = null;
           }
-          return this.item(day, source, x, insts.map(y => y.firstUs).filter(v => v != null), fromUs, toUs);
+          return this.item(day, source, x, firsts, fromUs, toUs);
         }
       }
     }
     return null;
+  }
+  /** Is source|key on the desk's watch list? */
+  watched(source, key) { return (this.desk.settings?.instruments || []).some(e => e.id === source + '|' + key); }
+  /**
+   * The seeds a day set proves: every recorded instrument's first message when the day has few instruments; with many (option
+   * strikes recorded beside the futures) only the watched instruments' first messages — a replay mixing an unwatched strike
+   * with them falls back to replaying from the range start (same result, slower). Proving hundreds of seeds per strike
+   * cost ~20 s each on the desk (October 24).
+   */
+  seedsFor(insts, source) {
+    const all = insts.filter(y => y.firstUs != null);
+    const use = all.length <= MANY_INSTRUMENTS ? all : all.filter(y => this.watched(source, y.key));
+    return use.map(y => y.firstUs);
   }
   /** One day's recorded instruments of a source: { key, ctx, lines, manifest, firstUs } (not those whose session rules depend on live market hours). */
   async instruments(day, source) {
@@ -464,7 +481,7 @@ export class DayKeyframes {
     const insts = await this.instruments(day, source), x = insts.find(y => y.key === key);
     if (!x || x.firstUs == null) return null;
     const { fromUs, toUs } = dayRange(day);
-    return this.item(day, source, x, seeds ?? insts.map(y => y.firstUs).filter(v => v != null), fromUs, toUs);
+    return this.item(day, source, x, seeds ?? this.seedsFor(insts, source), fromUs, toUs);
   }
   item(day, source, x, firsts, fromUs, toUs) {
     const signals = this.desk.replaySignalOptions(), id = day + '|' + source + '|' + x.key + '|' + x.ctx.engine;
