@@ -148,7 +148,11 @@ const ms = t => t * 1000; // heat column ms → µs
 const markAt = (bars, us, extra) => { const i = barAt(bars, us); return i < 0 ? null : { index: i, known: i, ...extra }; };
 const pct = x => (x * 100).toFixed(0) + '%';
 
-/** TD Pace & Pressure on the chart: signed intensity (I × sign P) histogram, pressure, rate and baseline per bar. */
+/**
+ * TD Pace & Pressure on the chart: signed intensity (I × sign P) histogram, pressure, rate and baseline per bar. Marks
+ * (DEFINITIONS#td-pace "Drawn"): acceleration ▲ under the bar (buying) / ▼ over it (selling); slowdown ◇ (`glyph`
+ * 'diamond') and exhaustion ✕ ('cross') on the side the acceleration pushed — the glyph itself says which event it is.
+ */
 export function tdPaceStudy({ bars, p, market }) {
   const keys = ['I', 'P', 'r', 'b']; const why = needTape(market, 'tape with aggressor sides'); if (why) return why.startsWith('no market') ? empty(bars, keys, why) : fail(why);
   const r = paceOf(market, p), Is = r.I.map((x, j) => x == null ? null : r.P[j] == null ? x : x * (r.P[j] < 0 ? -1 : 1));
@@ -157,7 +161,7 @@ export function tdPaceStudy({ bars, p, market }) {
   for (const e of r.events) {
     const st = e.status ? ' · ' + e.status : '';
     const m = e.kind === 'accel' ? markAt(bars, e.t, { tick: e.extreme ?? e.level, kind: e.d > 0 ? 'low' : 'high', confirmed: e.status !== 'withdrawn (correction)', label: (e.d > 0 ? '▲' : '▼') + ' pace ' + e.I.toFixed(1) + '× (b ' + e.b.toFixed(1) + '/s, P ' + e.P.toFixed(2) + ')' + st })
-      : markAt(bars, e.t, { tick: null, kind: e.d > 0 ? 'high' : 'low', confirmed: true, label: (e.kind === 'slowdown' ? '◇ slowdown ' : '✕ exhaustion ') + e.I.toFixed(2) + '×' + st });
+      : markAt(bars, e.t, { tick: null, kind: e.d > 0 ? 'high' : 'low', glyph: e.kind === 'slowdown' ? 'diamond' : 'cross', confirmed: true, label: (e.kind === 'slowdown' ? '◇ slowdown ' : '✕ exhaustion ') + e.I.toFixed(2) + '×' + st });
     if (m) { if (m.tick == null) { const b = bars[m.index]; m.tick = e.d > 0 ? b.high : b.low; } marks.push(m); }
   }
   for (const l of r.levels) {

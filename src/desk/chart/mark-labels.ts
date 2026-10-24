@@ -9,6 +9,15 @@
 // bar by whole lines (up for marks over the bar, down for marks under it, at most MAX_NUDGE lines); if every place is taken it
 // is not drawn (the glyph still is) and counted — zoom in to see them all. Placement goes newest first, so the newest events
 // keep their labels.
+//
+// Shape: a mark may name its own glyph (`glyph`): 'diamond' ◇ and 'cross' ✕ (TD Pace slowdown and exhaustion,
+// DEFINITIONS#td-pace "▲/▼ acceleration, ◇ slowdown, ✕ exhaustion"); without one it is the ▲ / ▼ above. The shape is drawn on
+// the bar itself, so the event reads even when its label is left out. Several glyphs on one side of one bar stack outwards.
+//
+// Inside the plot: a label is kept inside the price plot (fitLabelX) — a mark's label that would cross the price axis is
+// drawn on the other side of its glyph, a zone's label is shifted left; vertically it stays between the plot's top and
+// bottom. Labels are drawn after the price series and every other overlay of the frame, each on a background (the label
+// space's `queue`, drawn by the chart at the end of the plot), so a later candle never covers one.
 
 export type MarkGlyph = { above: boolean; points: 'up' | 'down' };
 /** Where a mark of `kind` is drawn relative to its price and which way its triangle points. */
@@ -16,6 +25,23 @@ export function markGlyph(kind: string): MarkGlyph {
   const above = kind === 'high' || kind === 'bear';
   return { above, points: above ? 'down' : 'up' };
 }
+export type MarkShape = 'triangle' | 'diamond' | 'cross';
+/** The glyph a mark is drawn with on its bar: its own `glyph` ('diamond' ◇ / 'cross' ✕), else the ▲ / ▼ triangle. */
+export function markShape(m: { kind: string; glyph?: string | null }): MarkShape {
+  return m.glyph === 'diamond' || m.glyph === 'cross' ? m.glyph : 'triangle';
+}
+/**
+ * The glyph's outline as point runs, centred on (x, y): the triangle (3 points, closed, filled), the diamond ◇ (4 points,
+ * closed, outlined) or the cross ✕ (two 2-point strokes).
+ */
+export function markPaths(x: number, y: number, m: { kind: string; glyph?: string | null }): { shape: MarkShape; runs: [number, number][][] } {
+  const shape = markShape(m);
+  if (shape === 'diamond') return { shape, runs: [[[x, y - 5], [x + 5, y], [x, y + 5], [x - 5, y]]] };
+  if (shape === 'cross') return { shape, runs: [[[x - 4, y - 4], [x + 4, y + 4]], [[x - 4, y + 4], [x + 4, y - 4]]] };
+  return { shape, runs: [markTriangle(x, y, m.kind)] };
+}
+/** Vertical step between stacked glyphs on one side of one bar (px). */
+export const GLYPH_STACK = 12;
 /** The triangle's three points (canvas y grows downwards): centred on (x, y), apex towards the bar. */
 export function markTriangle(x: number, y: number, kind: string): [number, number][] {
   const { points } = markGlyph(kind);
@@ -25,21 +51,47 @@ export function markTriangle(x: number, y: number, kind: string): [number, numbe
 export type Box = { x: number; y: number; w: number; h: number };
 const overlaps = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 export const MAX_NUDGE = 2;
+/** Clear space kept between a label and the plot's edges (px). */
+export const LABEL_PAD = 2;
+/**
+ * The x at which a label of width `w` meant to start at `x` is drawn inside a plot `W` wide: `x` when it fits; else `flipX`
+ * (the label on the other side of its glyph) when that fits; else as near `x` as fits, flush with the right edge (never
+ * left of the plot's left edge — a label wider than the plot starts at the left edge).
+ */
+export function fitLabelX(x: number, w: number, W: number, flipX: number | null = null): number {
+  const lo = LABEL_PAD, hi = Math.max(lo, W - LABEL_PAD - w), fits = (v: number) => v >= lo && v + w <= W - LABEL_PAD;
+  if (fits(x)) return x;
+  if (flipX != null && fits(flipX)) return flipX;
+  return Math.min(hi, Math.max(lo, x));
+}
+/** A label waiting to be drawn at the end of the frame's plot (on top of the price series), on a background. */
+export type QueuedLabel = { text: string; x: number; y: number; w: number; h: number; color: string };
 
 /** Label boxes already drawn in this frame; `place` finds a free spot or reports none. */
 export class LabelSpace {
   boxes: Box[] = [];
   placed = 0;
   hidden = 0;
+  /** Labels placed this frame, drawn by the chart after everything else in the price plot (top-left x / y of each box). */
+  queue: QueuedLabel[] = [];
+  /** The plot's size: candidate boxes are kept between its top and bottom (null: unbounded). */
+  constructor(public bounds: { w: number; h: number } | null = null) {}
   /**
    * Place a box of w × h whose top-left is (x, y) or, if taken, moved by whole lines of `h` in direction `dir` (−1 up, +1 down)
-   * up to `max` lines. Returns the y used, or null when every candidate overlaps a box already placed (then nothing is added).
+   * up to `max` lines; with bounds, each candidate is kept inside the plot's height. Returns the y used, or null when every
+   * candidate overlaps a box already placed (then nothing is added).
    */
   place(x: number, y: number, w: number, h: number, dir: -1 | 1, max = MAX_NUDGE): number | null {
+    const B = this.bounds, clampY = (v: number) => B ? Math.min(Math.max(0, B.h - h), Math.max(0, v)) : v;
     for (let k = 0; k <= max; k++) {
-      const box = { x, y: y + dir * k * h, w, h };
+      const box = { x, y: clampY(y + dir * k * h), w, h };
       if (!this.boxes.some(b => overlaps(b, box))) { this.boxes.push(box); this.placed++; return box.y; }
     }
     this.hidden++; return null;
+  }
+  /** Place a label (as `place`, x already fitted) and queue it for drawing; returns the y used, or null when left out. */
+  add(text: string, x: number, y: number, w: number, h: number, dir: -1 | 1, color: string): number | null {
+    const at = this.place(x, y, w, h, dir); if (at != null) this.queue.push({ text, x, y: at, w, h, color });
+    return at;
   }
 }
