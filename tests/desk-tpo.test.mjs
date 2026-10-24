@@ -267,3 +267,39 @@ test('the chart\'s TPO column: settings drive period/letters/blocks/price rule, 
   assert.equal(c.canvas.dataset.tpo, ''); assert.ok(texts.some(([s]) => s === 'TPO needs intraday bars'));
   c.dispose();
 });
+
+test('letters chosen, rows under 9 px: blocks drawn and both label forms say "zoom"; zooming the price axis (wheel) to ≥ 9 px draws the letters (acceptance/looks, run-191533)', async () => {
+  const { doc } = installFakeDom();
+  const { Chart } = await import('../src/desk/chart/chart.ts');
+  const { defaultChartConfig } = await import('../src/desk/chart/types.ts');
+  const store = { id: 'sim|CME:ESZ6', ready: true, resets: 0, version: 1, heatVersion: 0, signalsVersion: 0, sessionStart: S0, tape: tapeOf(), inst: { key: 'CME:ESZ6', exchange: 'CME', tickSize: 0.25, priceDecimals: 2 }, last: 102, fine: [], coarse: [], fineBase: 0, coarseBase: 0, bids: new Map(), asks: new Map(), profile: new Map(), session: { index: 0, volume: 0, buy: 0, sell: 0, unknown: 0, trades: 0, largest: 0, pv: 0, high: null, low: null, open: null }, signals: new Map(), replayAt: null, bbo: { bid: null, bidSize: 0, ask: null, askSize: 0 }, stats: {}, corrections: { log: [] }, bidsN: new Map(), asksN: new Map(), profileVersion: 0, tradesVersion: 1, mboBid: new Map(), mboAsk: new Map(), mboState: 'off' };
+  const root = doc.createElement('div'); root.clientWidth = 900; root.clientHeight = 500; doc.body.append(root);
+  // The desk run's split layout at 10 minutes, rows 4 px tall (a wide session range at auto scale).
+  const c = new Chart(root, { ...defaultChartConfig(), historyDays: 0, autoScale: false, scaleView: { top: 110, tickPx: 4 }, panes: [], profiles: [{ column: 'tpo', width: 130 }], tpo: { ...defaultTpoSettings(), periodMinutes: 10, layout: 'split', display: 'letters' } }, { requestHistory: async () => [], onConfig: () => {} });
+  const texts = [], base = c.ctx; let charW = 2; // 2 px per character: the full label fits the 130 px column
+  c.ctx = new Proxy(base, { get: (t, k) => k === 'fillText' ? (s, x, y) => texts.push([String(s), x, y]) : k === 'measureText' ? s => ({ width: String(s).length === 1 ? 7 : String(s).length * charW }) : t[k], set: (t, k, v) => { t[k] = v; return true; } });
+  try {
+    c.setStore(store); c.frame();
+    const col = () => c.layout.profiles[0], letters = () => texts.filter(([s, x]) => /^[A-Za-z]$/.test(s) && x >= col().x && x < col().x + col().w).map(([s]) => s);
+    let info = JSON.parse(c.canvas.dataset.tpo);
+    assert.equal(info.settings.display, 'letters'); assert.equal(info.shown, 'blocks', 'rows of 4 px: blocks');
+    assert.deepEqual(letters(), [], 'no letter drawn in the column');
+    assert.ok(texts.some(([s]) => s === 'TPO 10m · blocks (zoom for letters) · split · VA 70% ⓘ2'), texts.map(x => x[0]).join(' | '));
+    // A column too narrow for the full label (6 px per character here): the short form still says so — it is not the "Blocks" setting's "blk".
+    texts.length = 0; charW = 6; c.dirty = true; c.frame();
+    assert.ok(texts.some(([s]) => s === 'TPO 10m blk (zoom) spl VA70% ⓘ2'), texts.map(x => x[0]).join(' | '));
+    c.setConfig({ tpo: { ...c.config.tpo, display: 'blocks' } }); texts.length = 0; c.frame();
+    assert.ok(texts.some(([s]) => s === 'TPO 10m blk spl VA70% ⓘ2'), texts.map(x => x[0]).join(' | '));
+    // Letters again; the wheel over the price axis zooms the rows (exp(100 / 400) per notch) until they are ≥ 9 px: letters drawn.
+    c.setConfig({ tpo: { ...c.config.tpo, display: 'letters' } }); charW = 2; c.frame();
+    const axisX = c.layout.plot.w + 20, y102 = c.y(102); let notches = 0;
+    while (c.view.tickPx < 9 && notches < 20) { c.wheel({ offsetX: axisX, offsetY: y102, deltaY: -100, ctrlKey: false, shiftKey: false, preventDefault() {} }); notches++; }
+    assert.equal(notches, Math.ceil(Math.log(9 / 4) / 0.25), 'notches from 4 px to ≥ 9 px');
+    texts.length = 0; c.dirty = true; c.frame();
+    info = JSON.parse(c.canvas.dataset.tpo);
+    assert.equal(info.shown, 'letters');
+    // 10-minute periods from 22:00: A (22:00–22:10) at 103 / 102 / 100, G (23:00) at 102 / 101, J (23:30) at 102; B–F, H, I have no bar (dotted gaps).
+    assert.deepEqual(letters().sort(), ['A', 'A', 'A', 'G', 'G', 'J']);
+    assert.ok(texts.some(([s]) => s === 'TPO 10m · split · VA 70% ⓘ2'), texts.map(x => x[0]).join(' | '));
+  } finally { c.dispose(); }
+});
