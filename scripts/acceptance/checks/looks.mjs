@@ -206,7 +206,9 @@ export class Looks {
    * (a forward seek moves the page's clock of a market only once it has new lines; panels opened afterwards get their snapshot).
    */
   /** The market ids some panel of the page shows: the page watches only those (store.ts acquire / release); any other store is frozen at its last message. */
-  async shownMarkets() { return new Set((await hook(this.page, 'panels', [false])).map(p => p.marketId).filter(Boolean)); }
+  // Visible panels only: a panel in a hidden tab (run.mjs's Session stats tab of each other instrument) releases its market after
+  // 30 s hidden (hidden-release.ts), so its store is frozen too.
+  async shownMarkets() { return new Set((await hook(this.page, 'panels', [false])).filter(p => p.visible).map(p => p.marketId).filter(Boolean)); }
   /**
    * A 1-minute chart of `key` opened so the page watches its market (a replay market with no panel is unwatched: its store
    * keeps the clock of its last message and a seek does not move it), once its snapshot is at the replay's clock. null: the
