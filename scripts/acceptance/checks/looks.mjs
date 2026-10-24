@@ -131,6 +131,12 @@ export class Looks {
     else { const { records } = await readRecords(this.store, { source: this.source, key, fromUs: this.fromUs, toUs: clockUs, types: ['T', 'TC', 'HTO', 'HTE', 'HTF', 'TX', 'TR', 'BB'] }); rows = tapeFrom(records, clockUs, { source: this.source }).rows; }
     memo.set(mk, rows); return rows;
   }
+  /** The expected tape of `key` up to clockUs, not memoized (whole-day scans: one instrument's rows at a time). */
+  async dayRows(key, clockUs) {
+    if (clockUs <= this.atUs || this.rowsMemo?.has(key + '@' + clockUs)) return this.rowsOf(key, clockUs);
+    const { records } = await readRecords(this.store, { source: this.source, key, fromUs: this.fromUs, toUs: clockUs, types: ['T', 'TC', 'HTO', 'HTE', 'HTF', 'TX', 'TR', 'BB'] });
+    return tapeFrom(records, clockUs, { source: this.source }).rows;
+  }
   /**
    * The harness's TD Reload and TD Wall readings (expect-studies ReloadReading / WallReading, DEFINITIONS#td-reload / #td-wall) of
    * instrument `key` with the replay at clockUs: on the page's own 250 ms heat columns (hook heatTimes — the ≈ 30 min the page
@@ -737,18 +743,23 @@ function clusterText(L, c, key = L.primary) {
  */
 export function confluencePick(perKey, keyOf) {
   const log = [], outside = [];
-  for (const { key, bars } of perKey) {
-    if (!bars?.length) { log.push(key + ': no prints recorded'); continue; }
-    for (const [settings, opts] of [['defaults (tolerance 4, 3 types)', {}], ['tolerance 12, 2 types', LOOSE]]) {
-      const c = confluenceTd(bars, keyOf, opts), idx = []; for (let i = 0; i < bars.length; i++) if (c.count[i] > 0) idx.push(i);
-      const pick = sessionPick(idx, key, i => [bars[i].start / 1000]);
-      log.push(key + ' whole day, ' + settings + ': ' + idx.length + ' of ' + bars.length + ' one-minute bars with a band' + (pick ? '; newest by session preference ' + ct(bars[pick.item].start) + ' CT (' + PHASE_SHORT[pick.phase] + ')' : ''));
-      if (!pick) continue;
-      const out = { key, i: pick.item, bars, settings, opts, phase: pick.phase, c };
-      if (pick.phase !== 'closed') return { ...out, log };
-      outside.push(out); break;
-    }
+  for (const { key, bars } of perKey) { const r = confluencePickOne(key, bars, keyOf, log); if (r?.inside) return { ...r.out, log }; if (r) outside.push(r.out); }
+  return confluenceFallback(outside, log);
+}
+/** One instrument's day for confluencePick: { inside: true, out } (RTH / overnight band), { out } (only outside trading hours) or null; log lines pushed. */
+export function confluencePickOne(key, bars, keyOf, log) {
+  if (!bars?.length) { log.push(key + ': no prints recorded'); return null; }
+  for (const [settings, opts] of [['defaults (tolerance 4, 3 types)', {}], ['tolerance 12, 2 types', LOOSE]]) {
+    const c = confluenceTd(bars, keyOf, opts), idx = []; for (let i = 0; i < bars.length; i++) if (c.count[i] > 0) idx.push(i);
+    const pick = sessionPick(idx, key, i => [bars[i].start / 1000]);
+    log.push(key + ' whole day, ' + settings + ': ' + idx.length + ' of ' + bars.length + ' one-minute bars with a band' + (pick ? '; newest by session preference ' + ct(bars[pick.item].start) + ' CT (' + PHASE_SHORT[pick.phase] + ')' : ''));
+    if (!pick) continue;
+    const out = { key, i: pick.item, bars, settings, opts, phase: pick.phase, c };
+    return pick.phase !== 'closed' ? { inside: true, out } : { out };
   }
+  return null;
+}
+function confluenceFallback(outside, log) {
   if (outside.length) { const o = outside[0], fallback = 'FALLBACK: no confluence band inside trading hours on any instrument — ' + o.key + ' ' + ct(o.bars[o.i].start) + ' CT is outside trading hours'; log.push(fallback); return { ...o, fallback, log }; }
   return { none: true, log };
 }
@@ -776,8 +787,14 @@ async function confluenceLook(L) {
   if (second && !loose._clusters.length) {
     if (String(L.a.looksScan || 'day') === 'target') scan = { none: true, log: ['--looks-scan target: no day scan.'] };
     else {
-      const perKey = []; for (const key of [L.primary, ...L.keys.filter(k => k !== L.primary)]) { const tick = L.exp[key]?.tickSize; if (!tick) continue; const rows = await L.rowsOf(key, L.toUs); perKey.push({ key, bars: tickBars(timeBars(rows, 60, { tickSize: tick }), tick, rows) }); }
-      scan = confluencePick(perKey, keyOf);
+      // One instrument at a time, its whole-day tape read without the memo and dropped after its bars (12 full days at once: out of memory).
+      const log = [], outside = [];
+      for (const key of [L.primary, ...L.keys.filter(k => k !== L.primary)]) {
+        const tick = L.exp[key]?.tickSize; if (!tick) continue;
+        let rows = await L.dayRows(key, L.toUs); const bars = tickBars(timeBars(rows, 60, { tickSize: tick }), tick, rows); rows = null;
+        const r = confluencePickOne(key, bars, keyOf, log); if (r?.inside) { scan = { ...r.out, log }; break; } if (r && !outside.length) outside.push(r.out);
+      }
+      scan ??= confluenceFallback(outside, log);
     }
     if (!scan.none) {
       const { key, i, opts } = scan, tick = L.exp[key].tickSize, held = await L.holdKey(key);
@@ -928,6 +945,7 @@ export async function run(ctx) {
     }
     await L.closeAll().catch(() => {});
     await L.restoreClock().catch(e => console.error('[looks] seek back to the target failed: ' + String(e.message || e)));
+    for (const k of [...(L.rowsMemo?.keys() || [])]) if (!k.endsWith('@' + L.atUs)) L.rowsMemo.delete(k); // tapes read past the target (seeks) are not kept across looks
   }
   const hosts = await ctx.page.evaluate(() => [...window.tradedesk.workspace.hosts.keys()]), left = hosts.filter(h => !hostsBefore.includes(h)), clock = (await L.ui.store(L.pid))?.replayAt?.clockUs;
   const themeAfter = await themeState(ctx.page).catch(() => null), themeSame = JSON.stringify(themeAfter) === JSON.stringify(themeBefore);
