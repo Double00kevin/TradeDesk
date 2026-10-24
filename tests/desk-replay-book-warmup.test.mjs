@@ -170,7 +170,7 @@ test('no image before the range start (or only one older than 24 h): the books s
   const p = await plain.openReplay({ source: 'sim', keys: [A], fromUs: beyond, toUs: beyond + 5 * HOUR }), q = plain.replays.get(p.group);
   const w = r.warmup.keys[A];
   assert.deepEqual({ ...w, ms: 0, note: null }, { mbo: null, mbp: null, lines: 0, ms: 0, chain: null, note: null });
-  assert.match(w.note, /^order and price books: no image in the 24 h before the range start .*\(day keyframes are off\) — the order book rebuilds until its next image/, 'the replay says why (fix/book-warmup-chain)');
+  assert.match(w.note, /^order and price books: no day keyframe to carry them over \(day keyframes are off\) and no image in the 24 h before the range start — the order book rebuilds until its next image/, 'the replay says why (fix/book-warmup-chain)');
   for (const [desk, id] of [[d, o.id], [plain, p.id]]) await desk.controlReplay({ id, action: 'seek', value: beyond + 3 * HOUR });
   sameState(digests(d, r), digests(plain, q));
   assert.equal(d.markets.get(r.ids[0]).mbo.state, 'rebuilding', 'today\'s behaviour: rebuilding until an image');

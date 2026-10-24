@@ -36,22 +36,26 @@ export async function streamRecords(store, { source, key, fromUs, toUs, types = 
 }
 
 /**
- * The replay book warm-up (docs/LIVE_PROTOCOL.md#replay-book-warmup), from the documented rule: a replay market whose range
- * starts after a book image recorded within the 24 hours before it holds, at the range start, the books a replay started at
- * that image would hold. The market-by-price image: the latest applied QI (rows or rp 0) before the range start. The
- * market-by-order rebuild start: the latest first image entry (D op I) after a DE, an INC or an HTO subscribe / reconnect, or a
- * GAP itself — not before the window (an image entry with no such line before it in the window does not count). Streams
- * fn(record, mbp, mbo) for every QI / Q / BB / D / DE / GAP record from the earlier of the two up to the first record received
- * at or after `fromUs` (mbp / mbo: the record is at or after that book's image). Returns { mbp, mbo } (receive µs or null).
+ * The replay book warm-up (docs/LIVE_PROTOCOL.md#replay-book-warmup and #book-warmup-chain), from the documented definition: a
+ * replay market holds, at its range start, the books a replay run through from the latest image would hold there — any number
+ * of days back, as far as the instrument is recorded (the desk gets them from its day keyframes; here they are streamed from
+ * the recording itself, which may take long for a busy day but holds only the books in memory). The market-by-price image: the
+ * latest applied QI (rows or rp 0) before the range start. The market-by-order rebuild start: the latest first image entry
+ * (D op I) after a DE, an INC or an HTO subscribe / reconnect, or a GAP itself (an image entry with none of these before it in
+ * what is recorded does not count). Streams fn(record, mbp, mbo) for every QI / Q / BB / D / DE / GAP record from the earlier
+ * of the two up to the first record received at or after `fromUs` (mbp / mbo: the record is at or after that book's image).
+ * Returns { mbp, mbo } (receive µs or null). `lookbackUs` limits the search (the v17 desk rule was 24 h; default: none).
  */
-export async function streamWarmup(store, { source, key, fromUs, lookbackUs = 24 * 3600e6 }, fn) {
-  const floor = fromUs - lookbackUs, segs = [];
-  for (let d = Math.floor(floor / 86400e6); d <= Math.floor((fromUs - 1) / 86400e6); d++) {
-    const day = new Date(d * 86400e3).toISOString().slice(0, 10), dir = join(store, day, source, folderOf(key));
+export async function streamWarmup(store, { source, key, fromUs, lookbackUs = Infinity }, fn) {
+  const floor = fromUs - lookbackUs, segs = [], lastDay = new Date(Math.floor((fromUs - 1) / 86400e6) * 86400e3).toISOString().slice(0, 10);
+  const firstDay = Number.isFinite(floor) ? new Date(Math.floor(floor / 86400e6) * 86400e3).toISOString().slice(0, 10) : '';
+  const days = (await readdir(store).catch(() => [])).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= firstDay && d <= lastDay).sort(); // every recorded day up to the range start
+  for (const day of days) {
+    const dir = join(store, day, source, folderOf(key));
     let names; try { names = await readdir(dir); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
     for (const seg of segmentOrder(names)) {
       const hourStart = Date.parse(day + 'T' + String(seg.hour).padStart(2, '0') + ':00:00Z') * 1000;
-      if (hourStart + 3600e6 <= Math.floor(floor / 3600e6) * 3600e6 || hourStart >= fromUs) continue;
+      if ((Number.isFinite(floor) && hourStart + 3600e6 <= Math.floor(floor / 3600e6) * 3600e6) || hourStart >= fromUs) continue;
       segs.push(join(dir, seg.name));
     }
   }

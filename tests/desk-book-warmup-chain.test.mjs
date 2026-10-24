@@ -15,6 +15,7 @@ import { Recorder, hourSegments } from '../server/desk/recorder.mjs';
 import { DayKeyframes, dayRange, dayContext } from '../server/desk/day-keyframes.mjs';
 import { readDayManifest, keyframeDir, keyframeTimes, contextHash } from '../server/desk/keyframes.mjs';
 import { findBookImages, findChainAnchor } from '../server/desk/book-warmup.mjs';
+import { booksAt } from '../scripts/acceptance/lib/flow-expect.mjs';
 
 const MIN = 60e6, HOUR = 3600e6, DAY_US = 86400e6;
 const D = ['2026-10-06', '2026-10-07', '2026-10-08', '2026-10-09'], D5 = '2026-10-10';
@@ -22,14 +23,17 @@ const at = (day, h, m = 0) => Date.parse(day + 'T00:00:00Z') * 1000 + h * HOUR +
 const store = runtime => join(runtime, 'live-store');
 
 /** ES and NQ subscribed at 2026-10-06 23:00:05 (QI, D op I …, DE: the only images), then recorded every 10 s to `endUs`. */
-async function recordDays(root, endUs = at(D5, 0)) {
+async function recordDays(root, endUs = at(D5, 0), { resubAt = null } = {}) {
   const startUs = at(D[0], 23);
   let now = startUs + 5e6;
   const sim = new Simulator({ seed: 11, rate: 0.05, historyHours: 0.1, clock: () => now });
   const rec = new Recorder(root);
   sim.onLine(l => rec.write('sim', l, now));
   for (const [i, k] of [A, B].entries()) { sim.send({ op: 'sub', id: 10 + i, ex: 'CME', sym: k.split(':')[1] }); sim.send({ op: 'trades', id: 20 + i, ex: 'CME', sym: k.split(':')[1], start: 0 }); }
-  for (let t = startUs + 6e6; t < endUs; t += 10e6) { now = t; sim.pump(t); }
+  for (let t = startUs + 6e6; t < endUs; t += 10e6) {
+    if (resubAt != null && t - 10e6 < resubAt && t >= resubAt) { now = resubAt; for (const [i, k] of [A, B].entries()) sim.send({ op: 'sub', id: 30 + i, ex: 'CME', sym: k.split(':')[1] }); } // a desk restart: the images again
+    now = t; sim.pump(t);
+  }
   await rec.close(); assert.equal(rec.failures, 0, JSON.stringify(rec.errors));
 }
 /** Everything that is book state: both books, their bookkeeping, BBO (as tests/desk-replay-book-warmup.test.mjs). */
@@ -81,6 +85,15 @@ test('a day three days after the only image: its replay\'s books are carried ove
   // Equal to the through-run at the range start and at later times; nothing before the range start is an output.
   const ref = await throughRun(runtime, toUs);
   assert.deepEqual(books(d, r), await ref.at(fromUs), 'books at the range start');
+  // The acceptance harness's own warm-up (imports nothing from server/): streamed from the 6th's image, 2 days 1 hour back.
+  for (const [i, k] of [A, B].entries()) {
+    const m = d.markets.get(r.ids[i]), { books: bk } = await booksAt(root, { source: 'sim', key: k, fromUs, untilUs: fromUs, tickSize: m.inst.tickSize });
+    assert.equal(bk.mboState, 'ready'); assert.ok(bk.warmup.mbo >= at(D[0], 23) && bk.warmup.mbo < at(D[0], 23, 1), 'from the only image');
+    assert.deepEqual([...bk.bids].sort((a, b) => a[0] - b[0]), [...m.book.bids].sort((a, b) => a[0] - b[0]));
+    assert.deepEqual([...bk.asks].sort((a, b) => a[0] - b[0]), [...m.book.asks].sort((a, b) => a[0] - b[0]));
+    assert.equal(bk.orders.size, m.mbo.orders.size);
+    for (const side of [0, 1]) for (const [t, l] of bk.mboLevels(side)) assert.equal((side ? m.mbo.askSize : m.mbo.bidSize).get(t), l.size);
+  }
   for (const id of r.ids) { const x = d.markets.get(id); assert.equal(x.tape.length, 0); assert.deepEqual([x.counters.dbo, x.counters.quotes, x.bookEvents], [0, 0, 0]); assert.equal(x.signals.list.length, 0); }
   const want = [];
   for (const t of [at(D[3], 0, 40), at(D[3], 2, 15), at(D[3], 5, 59)]) {
@@ -131,7 +144,7 @@ test('a broken chain (a day set missing, another seed, other settings) leaves th
   const a = await open(x);
   const note = a.r.warmup.keys[A].note;
   assert.equal(a.r.warmup.keys[A].mbo, null);
-  assert.match(note, /^order and price books: no image in the 24 h before the range start and no day keyframe to carry them over \(2026-10-08: no day keyframes for this engine and settings\) — the order book rebuilds until its next image/);
+  assert.match(note, /^order and price books: no day keyframe to carry them over \(2026-10-08: no day keyframes for this engine and settings\) and no image in the 24 h before the range start — the order book rebuilds until its next image/);
   assert.equal(a.o.books[A].note, note);
   const info = await client(x).call('replay-info', { group: a.r.group }); assert.equal(info.books[A].note, note);
   await x.controlReplay({ id: a.o.id, action: 'seek', value: at(D[3], 1) });
@@ -225,4 +238,32 @@ test('the job builds the day before the window first when a day needs its set (o
   const p8 = await readDayManifest(store(r2), ctxOf(e, D[2])), p9 = await readDayManifest(store(r2), ctxOf(e, D[3]));
   assert.deepEqual([p8.books.mbo, p9.books.mbo], ['chain', 'chain']);
   await shutdown(d, e);
+});
+
+test('the chain is taken whenever a day keyframe serves, also with an image in the window: orders resting across a resubscription keep their first-seen time and largest size, as in a replay run through', async () => {
+  const runtime = await temp(), root = store(runtime);
+  await recordDays(root, at(D[2], 0, 20), { resubAt: at(D[1], 12, 0) + 5e6 }); // a second subscription (desk restart) on the 7th at 12:00:05
+  const d = deskThread(runtime);
+  await buildSets(d, at(D[2], 1) / 1000); // the 6th (cold) and the 7th (from the 6th's image, run through the 12:00 resubscription)
+  const fromUs = at(D[1], 14, 10) + 500e3, toUs = at(D[1], 16);
+  assert.equal((await findBookImages(root, 'sim', A, fromUs)).mbo.us > at(D[1], 12), true, 'the 12:00 image is in the window');
+  const o = await d.openReplay({ source: 'sim', keys: [A], fromUs, toUs }), r = d.replays.get(o.group);
+  assert.deepEqual([r.warmup.keys[A].mbo.from, r.warmup.keys[A].chain.day, r.warmup.keys[A].chain.atUs], ['chain', D[1], at(D[1], 14)], 'the 7th\'s own 14:00 keyframe, not the 12:00 image');
+  // Equal to the replay run through from the 6th's image (through the resubscription), at the range start and later.
+  const ref = deskWithoutKeyframes(runtime); ref.settings.replayWorkers = false;
+  const p = await ref.openReplay({ source: 'sim', keys: [A], fromUs: at(D[0], 22), toUs }), q = ref.replays.get(p.group);
+  await ref.controlReplay({ id: p.id, action: 'seek', value: fromUs });
+  assert.deepEqual(books(d, r), books(ref, q));
+  for (const t of [at(D[1], 14, 40), at(D[1], 15, 55)]) { for (const [desk, id] of [[d, o.id], [ref, p.id]]) await desk.controlReplay({ id, action: 'seek', value: t }); assert.deepEqual(books(d, r), books(ref, q)); }
+  // The image scan (no day keyframes) restarts the orders at the 12:00 image: the same orders and levels, other first-seen times.
+  const img = deskWithoutKeyframes(runtime); img.settings.replayWorkers = false;
+  const oi = await img.openReplay({ source: 'sim', keys: [A], fromUs, toUs }), ri = img.replays.get(oi.group);
+  await d.controlReplay({ id: o.id, action: 'seek', value: fromUs });
+  assert.equal(ri.warmup.keys[A].mbo.from, 'image');
+  const x = d.markets.get(r.ids[0]).mbo, y = img.markets.get(ri.ids[0]).mbo;
+  assert.deepEqual([...x.bidSize].sort(), [...y.bidSize].sort()); assert.deepEqual([...x.orders.keys()].sort(), [...y.orders.keys()].sort());
+  const older = [...x.orders].filter(([id, a]) => a.born < y.orders.get(id).born);
+  assert.ok(older.length > 0 && older.every(([, a]) => a.born < at(D[1], 12)), 'orders resting since before the resubscription keep their first-seen time');
+  for (const [desk, id] of [[d, o.id], [ref, p.id], [img, oi.id]]) await desk.controlReplay({ id, action: 'close' });
+  await shutdown(d, ref, img);
 });

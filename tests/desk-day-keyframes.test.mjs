@@ -157,29 +157,36 @@ test('a day keyframe is not used for a seed its manifest does not prove (the rep
   } finally { await rm(runtime, { recursive: true, force: true }); }
 });
 
-test('the job gives way to replay work: its worker ends at a seek, it resumes from its last keyframe to the same files; pause holds; the event loop stays free', async () => {
+test('the job gives way to replay work: its worker ends at a seek, it resumes from its last keyframe to the same files; pause holds; the event loop stays free', { timeout: 300e3 }, async () => {
   const runtime = await temp(), store = storeOf(runtime), ref = await temp();
+  let job = null;
+  // Waits on a condition with a deadline (no fixed sleeps: the worker's own answers say where it is).
+  const until = async (what, cond, ms = 60e3) => { const end = Date.now() + ms; while (!(await cond())) { if (Date.now() > end) throw Error('timed out waiting for ' + what); await new Promise(r => setTimeout(r, 5)); } };
   try {
     await recordDay(store);
     await cp(store, storeOf(ref), { recursive: true });
     const every = 300e6; // 5 minutes: more keyframes to interrupt between
     await jobDesk(ref, { everyUs: every }).dayKeyframes.idle();
-    const d = jobDesk(runtime, { everyUs: every }), job = d.dayKeyframes;
+    const d = jobDesk(runtime, { everyUs: every }); job = d.dayKeyframes;
     const { fromUs, toUs } = dayRange(DAY), ctxA = dayContext({ source: 'sim', key: A, fromUs, toUs, settings: d.settings, signals: d.replaySignalOptions() });
     let last = performance.now(), maxGap = 0;
     const probe = setInterval(() => { const now = performance.now(); maxGap = Math.max(maxGap, now - last - 5); last = now; }, 5);
     try {
       const item = await job.plan(); assert.equal(item.key, A);
-      job.run(item); Atomics.store(job.current.control, 1, 25); // a quarter of a core: slow enough to interrupt
+      job.run(item); const ctl = job.current.control; Atomics.store(ctl, 1, 25); // a quarter of a core: slow enough to interrupt
       const kfs = async () => (await readdir(keyframeDir(store, ctxA)).catch(() => [])).filter(n => n.endsWith('.kf')).length;
-      while ((await kfs()) < 3) await new Promise(r => setTimeout(r, 5));
-      // Pause: nothing more is written while paused.
-      Atomics.store(job.current.control, 0, 1); await new Promise(r => setTimeout(r, 300));
-      const paused = await kfs(); await new Promise(r => setTimeout(r, 700)); assert.equal(await kfs(), paused, 'paused: no keyframe written');
-      Atomics.store(job.current.control, 0, 0); Atomics.notify(job.current.control, 0);
+      await until('3 keyframes', async () => { if (!job.current) throw Error('the build ended before 3 keyframes'); return (await kfs()) >= 3; });
+      // Pause: once the worker says it is held (control word 2), nothing more of it runs — no keyframe is written.
+      Atomics.store(ctl, 0, 1);
+      await until('the worker to hold', () => Atomics.load(ctl, 2) === 1 || !job.current);
+      assert.ok(job.current, 'still building when paused');
+      const paused = await kfs(); await new Promise(r => setTimeout(r, 500));
+      assert.equal(Atomics.load(ctl, 2), 1, 'still held'); assert.equal(await kfs(), paused, 'paused: no keyframe written');
+      Atomics.store(ctl, 0, 0); Atomics.notify(ctl, 0);
+      await until('the worker to run again', () => Atomics.load(ctl, 2) === 0);
       // A replay seek begins: the build ends at once.
       job.foreground('replay seek');
-      await new Promise(r => setTimeout(r, 50)); while (job.current) await job.current.settled;
+      await until('the build to end', async () => { if (job.current) await job.current.settled; return !job.current; });
       assert.equal(job.stops, 1); assert.equal(job.lastStop.reason, 'replay seek'); assert.equal(job.lastStop.key, A);
       assert.equal(await readDayManifest(store, ctxA), null, 'not finished');
       job.quietUntil = 0; await job.idle();
@@ -196,7 +203,12 @@ test('the job gives way to replay work: its worker ends at a seek, it resumes fr
       assert.deepEqual(x.position, y.position);
       assert.equal(await d.verifyIdentity('sim', x.identity), null, 'its read identity matches the recording');
     }
-  } finally { await rm(runtime, { recursive: true, force: true }); await rm(ref, { recursive: true, force: true }); }
+  } finally {
+    // Whatever failed: the worker is let go and ended, so the test process never hangs on a paused worker thread.
+    const c = job?.current;
+    if (c) { Atomics.store(c.control, 0, 0); Atomics.notify(c.control, 0); await job.halt('test end').catch(() => {}); await c.worker.terminate().catch(() => {}); }
+    await rm(runtime, { recursive: true, force: true }); await rm(ref, { recursive: true, force: true });
+  }
 });
 
 test('retention: the newest complete days only; sets of older days keep their last keyframe; keyframes of other engine versions go; budget thinning keeps day keyframes', async () => {

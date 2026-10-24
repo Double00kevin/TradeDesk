@@ -69,7 +69,7 @@ export const QUIET_MS = 30e3;
 const START_DELAY_MS = 60e3, TICK_MS = 5e3;
 /** With nothing left to build, the recordings are looked at again after this long (a day completes once a day). */
 export const IDLE_RECHECK_MS = 5 * 60e3;
-/** Control word states (SharedArrayBuffer, worker side Atomics.wait). */
+/** Control word states (SharedArrayBuffer, worker side Atomics.wait; word 2 is set to 1 by the worker while it is held paused). */
 const RUN = 0, PAUSE = 1, STOP = 2;
 
 const safe = key => key.replace(/[^A-Za-z0-9._-]/g, '_');
@@ -266,10 +266,12 @@ if (!isMainThread && workerData?.dayKeyframes) {
     if (slices.on) { if (slices.last != null) slices.maxMs = Math.max(slices.maxMs, at - slices.last); }
     for (;;) {
       const s = Atomics.load(ctl, 0);
-      if (s === STOP) return true;
+      if (s === STOP) { Atomics.store(ctl, 2, 0); return true; }
       if (s !== PAUSE) break;
+      Atomics.store(ctl, 2, 1); Atomics.notify(ctl, 2); // word 2: 1 while the worker is held in a pause (nothing of its runs meanwhile)
       Atomics.wait(ctl, 0, PAUSE, 1000); sliceStart = performance.now();
     }
+    Atomics.store(ctl, 2, 0);
     const share = Atomics.load(ctl, 1), worked = performance.now() - sliceStart; // share: % of one core the job may use (0 = no limit)
     if (share > 0 && share < 100 && worked >= SLICE_MS) { Atomics.wait(ctl, 0, RUN, worked * (100 - share) / share); sliceStart = performance.now(); }
     else if (worked >= SLICE_MS) sliceStart = performance.now();
@@ -287,7 +289,7 @@ if (!isMainThread && workerData?.dayKeyframes) {
 
 /** Run one instrument's build in a worker thread. Returns { promise, control: Int32Array, worker }. */
 export function startDayWorker(job, { onProgress = () => {}, heapMb = WORKER_HEAP_MB } = {}) {
-  const control = new Int32Array(new SharedArrayBuffer(8));
+  const control = new Int32Array(new SharedArrayBuffer(12)); // [0] RUN / PAUSE / STOP, [1] % of a core, [2] 1 while held in a pause (the worker's answer)
   const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { dayKeyframes: true, control: control.buffer }, resourceLimits: { maxOldGenerationSizeMb: heapMb } });
   const promise = new Promise((resolve, reject) => {
     let settled = false;
