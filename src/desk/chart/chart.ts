@@ -40,6 +40,7 @@ import { overlayLine, readOverlaySettings, overlayHistory, type OverlayLine, typ
 import { chartHedging, gammaChoiceOf, gammaChoiceText, hedgingBands, heatOverlayCells, heatOverlayScale, optionVolumeSource, joinOptionSeries, type ChartHedging, type HeatBucket } from './options-chart';
 import { adjustHistoryRows, exactOhlc, symbolJoins, joinSymbolRows, type CorporateMode, type SymbolJoin } from './adjust';
 import { sessionImbalanceEdge } from './edge-marks';
+import { LabelSpace, markGlyph, markTriangle } from './mark-labels';
 import { legLabel } from '../../core/ownstudies.mjs';
 import { volumeSeries } from '../../core/volumestudy.mjs';
 import { onBandGrid } from '../../core/reference.mjs';
@@ -1662,6 +1663,8 @@ export class Chart {
     return this.config.studies.filter(st => st.type === 'vprofiles' && st.enabled).map(st => ({ id: st.id, ...(this.layoutDrawn.get(st.id) ?? values[st.id] as ReturnType<Chart['layoutValues']>) }));
   }
   /** Where each session-profiles study's profiles were last drawn (hover), and what was drawn (the visible-bars profile is made per frame). */
+  /** Label boxes of library-study marks / zones drawn in this frame (mark-labels.ts; reset at each frame's 'over' layer). */
+  private markLabels = new LabelSpace();
   private layoutGeom: { id: string; i: number; x0: number; x1: number; w: number; set: ReturnType<typeof readLayoutSettings>['settings'] }[] = [];
   private layoutDrawn = new Map<string, ReturnType<Chart['layoutValues']>>();
   /** Each enabled profile-levels study's current values and notes (status dialog). */
@@ -1687,6 +1690,7 @@ export class Chart {
   }
   private drawStudies(a: number, b: number, layer: 'under' | 'over') {
     const ctx = this.ctx, t = theme(), values = this.studyValues();
+    if (layer === 'over') this.markLabels = new LabelSpace();
     if (layer === 'under') { // session profiles of studies no longer drawn (disabled, removed) are not hovered
       const on = new Set(this.config.studies.filter(st => isDrawn(st) && st.type === 'vprofiles').map(st => st.id));
       const fl = new Set(this.config.studies.filter(st => isDrawn(st) && st.type === 'vpfloat').map(st => st.id)); this.floatGeom = this.floatGeom.filter(g => fl.has(g.id));
@@ -2105,29 +2109,45 @@ export class Chart {
    * [{ from, to, top, bottom, kind, filled }] — boxes from bar `from` to bar `to` (null: still open, to the right edge),
    * prices in ticks; `_marks` [{ index, tick, kind, confirmed, label }] — a triangle at a bar (hollow while provisional).
    * Each item appears only from the bar it became known at (`known`), so nothing is drawn before it is known.
+   * Glyphs (docs/STUDIES.md#mark-glyphs, mark-labels.ts): kind 'low' / 'bull' ▲ under its price, 'high' / 'bear' ▼ over it.
+   * Labels share the frame's label space: an overlapping label is moved away from its bar by up to two lines, else left out
+   * (newest placed first). A study whose marks are provisional only because their bar is forming (`def.formingMarks`) draws
+   * the newest bar's marks solid once the chart shows that bar complete (the clock has passed its end).
    */
   private drawLibMarks(st: StudyConfig, v: any, colors: string[]) {
     const ctx = this.ctx, t = theme(), zones = v.values._zones as any[] | undefined, marks = v.values._marks as any[] | undefined, W = this.layout.plot.w, n = this.bars.length;
-    if (zones) for (const z of zones) {
-      if (z.known >= n) continue;
+    const space = this.markLabels, labels: { text: string; x: number; y: number; color: string; dir: -1 | 1; baseline: 'top' | 'middle'; order: number }[] = [];
+    const before = { placed: space.placed, hidden: space.hidden };
+    if (zones) zones.forEach((z, k) => {
+      if (z.known >= n) return;
       const x0 = this.x(z.from) - this.view.spacing / 2, x1 = z.to == null ? W : this.x(z.to) + this.view.spacing / 2;
-      if (x1 < 0 || x0 > W) continue;
+      if (x1 < 0 || x0 > W) return;
       const up = z.kind === 'up' || z.kind === 'bull', c = z.withdrawn ? t.textDim : up ? t.candleUp : t.candleDown;
       // A band with a weight (TD Wall: peak ÷ threshold) is drawn centred on its price with its thickness by that weight (wallBandPx); others span their ticks.
       const wpx = z.weight != null && z.top === z.bottom ? wallBandPx(z.weight) : null, yc = this.y(z.top);
       const y0 = wpx != null ? yc - wpx / 2 : this.y(z.top + 0.5), y1 = wpx != null ? yc + wpx / 2 : this.y(z.bottom - 0.5);
       ctx.fillStyle = rgba(c, z.filled ? 0.05 : 0.13); ctx.fillRect(Math.max(0, x0), y0, Math.min(W, x1) - Math.max(0, x0), y1 - y0);
       ctx.strokeStyle = rgba(c, z.filled ? 0.25 : 0.6); ctx.lineWidth = 1; ctx.setLineDash(z.filled ? [2, 3] : []); ctx.strokeRect(Math.max(0, x0) + 0.5, y0 + 0.5, Math.min(W, x1) - Math.max(0, x0) - 1, y1 - y0 - 1); ctx.setLineDash([]);
-      if (z.label && st.labels !== false) { ctx.font = FONT_SMALL; ctx.fillStyle = rgba(c, 0.9); ctx.textBaseline = 'top'; ctx.fillText(z.label, Math.max(0, x0) + 2, y0 + 1); ctx.textBaseline = 'alphabetic'; }
+      if (z.label && st.labels !== false) labels.push({ text: z.label, x: Math.max(0, x0) + 2, y: y0 + 1, color: rgba(c, 0.9), dir: 1, baseline: 'top', order: z.known * 2 + k / zones.length });
+    });
+    const newestDone = !!v.def?.formingMarks && n > 0 && barState(this.config.spec, this.bars, n - 1, this.clock(), this.sessKey()) === 'complete';
+    if (marks) marks.forEach((m, k) => {
+      if (m.known >= n || m.index < 0 || m.index >= n) return;
+      const x = this.x(m.index); if (x < -8 || x > W + 8) return;
+      const g = markGlyph(m.kind), y = this.y(m.tick) + (g.above ? -8 : 8), c = m.withdrawn ? rgba(t.textDim, 0.7) : m.color || (g.above ? t.candleDown : t.candleUp);
+      const tri = markTriangle(x, y, m.kind); ctx.beginPath(); ctx.moveTo(tri[0][0], tri[0][1]); ctx.lineTo(tri[1][0], tri[1][1]); ctx.lineTo(tri[2][0], tri[2][1]); ctx.closePath();
+      const hollow = m.confirmed === false && !(newestDone && m.index === n - 1);
+      if (hollow) { ctx.strokeStyle = c; ctx.lineWidth = 1; ctx.stroke(); } else { ctx.fillStyle = c; ctx.fill(); }
+      if (m.label && st.labels !== false) labels.push({ text: m.label, x: x + 7, y, color: c, dir: g.above ? -1 : 1, baseline: 'middle', order: Math.max(m.known, m.index) * 2 + 1 + k / marks.length });
+    });
+    // Labels, newest first, each in a free place of the frame's label space (or left out).
+    ctx.font = FONT_SMALL; const LH = 11;
+    for (const l of labels.sort((p, q) => q.order - p.order)) {
+      const w = ctx.measureText(l.text).width, top = l.baseline === 'top' ? l.y : l.y - LH / 2, at = space.place(l.x, top, w, LH, l.dir); if (at == null) continue;
+      ctx.fillStyle = l.color; ctx.textBaseline = l.baseline; ctx.fillText(l.text, l.x, l.baseline === 'top' ? at : at + LH / 2);
     }
-    if (marks) for (const m of marks) {
-      if (m.known >= n || m.index < 0 || m.index >= n) continue;
-      const x = this.x(m.index); if (x < -8 || x > W + 8) continue;
-      const high = m.kind === 'high' || m.kind === 'bear', y = this.y(m.tick) + (high ? -8 : 8), c = m.withdrawn ? rgba(t.textDim, 0.7) : m.color || (high ? t.candleDown : t.candleUp);
-      ctx.beginPath(); ctx.moveTo(x, y + (high ? -5 : 5)); ctx.lineTo(x - 5, y + (high ? 3 : -3)); ctx.lineTo(x + 5, y + (high ? 3 : -3)); ctx.closePath();
-      if (m.confirmed === false) { ctx.strokeStyle = c; ctx.lineWidth = 1; ctx.stroke(); } else { ctx.fillStyle = c; ctx.fill(); }
-      if (m.label && st.labels !== false) { ctx.font = FONT_SMALL; ctx.fillStyle = c; ctx.textBaseline = 'middle'; ctx.fillText(m.label, x + 7, y); ctx.textBaseline = 'alphabetic'; }
-    }
+    ctx.textBaseline = 'alphabetic';
+    if (labels.length) this.canvas.dataset['marklabels_' + st.id.replace(/[^a-zA-Z0-9]/g, '_')] = JSON.stringify({ placed: space.placed - before.placed, hidden: space.hidden - before.hidden }); // inspection hook
     void colors;
   }
   /** Marks a pane study returns (`_marks` with `value` in the pane's units, e.g. divergence ends): drawn on its scale. */

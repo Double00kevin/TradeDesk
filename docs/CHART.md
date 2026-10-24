@@ -271,7 +271,8 @@ anchor (they are not bar indexes); a drawing whose times are outside the loaded 
   values; new key `unknown`), text, background. The theme check (`themeAudit`, shown live in the theme editor) reports
   text / axis / secondary text below 4.5 : 1 WCAG contrast on its background, and up / down / unknown (and the imbalance
   and DOM bid / ask pairs) closer than 60 in RGB distance. A High Contrast theme is included. Theme changes reach every desk
-  window (main and pop-outs) through the shared theme event and storage, as before.
+  window (main and pop-outs) through the shared theme event and storage, as before; the DOM ladder and Time & Sales
+  repaint on the theme event (a paused replay has no data change to trigger it — October 24 look review).
 - **Screenshot and export (F19.06).** The chart menu offers: save PNG file, copy image to the clipboard (when the browser
   allows it; otherwise it says so and offers the file), each with an optional caption stamped in the image (instrument, bar
   type, time zone, data time and the user's note) — **the caption wraps** to the image's width (breaks between its parts,
