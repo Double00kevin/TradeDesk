@@ -792,8 +792,9 @@ async function openReplayUI(S, keys, fromUs, toUs, atUs = null) {
   const before = new Set(((await hook(page, 'status'))?.replays || []).map(r => r.group));
   await P.locator('button.replay-open-btn').click();
   const rs = await waitFor(async () => ((await hook(page, 'status'))?.replays || []).find(r => !before.has(r.group)), { timeoutMs: 600_000, what: 'replay opened' });
-  S.made.replays.push(rs.group);
-  if (atUs != null) { await setValue(P.locator('input.replay-seek'), utcInput(atUs)); await P.locator('button.replay-go').click(); await waitFor(async () => ((await hook(page, 'status'))?.replays || []).find(r => r.group === rs.group)?.clockUs === atUs, { timeoutMs: 600_000, what: 'second replay at the target' }); }
+  S.made.replays.push(rs.group); S.changes?.openedReplay?.(rs.group); // the restore closes it even when a check below throws
+  if (atUs != null) try { await setValue(P.locator('input.replay-seek'), utcInput(atUs)); await P.locator('button.replay-go').click(); await waitFor(async () => ((await hook(page, 'status'))?.replays || []).find(r => r.group === rs.group)?.clockUs === Math.floor(atUs / 1e6) * 1e6, { timeoutMs: 600_000, what: 'second replay at the target' }); } // the seek input takes whole seconds (utcInput)
+  catch (e) { await request(page, 'replay', { id: rs.ids[0], action: 'close' }).catch(() => {}); await closePanel(page, id).catch(() => {}); throw e; } // a timed-out seek leaves no replay behind (a desk restart would save it)
   return { panel: id, P, group: rs.group, idOf: Object.fromEntries(rs.keys.map((k, i) => [k, rs.ids[i]])), status: rs, close: async () => { await P.locator('button.replay-close').click().catch(() => {}); await sleep(500); await closePanel(page, id); } };
 }
 
@@ -1815,7 +1816,15 @@ PLATFORM_STEPS.push(Object.assign(async S => {
         const key = (await recordedKeys(S.store, utcDay, S.source)).find(k => new RegExp(':' + futRoot + '[FGHJKMNQUVXZ]\\d{1,2}$').test(k));
         tried.push({ etf, capture: new Date(c).toISOString(), key: key || null }); if (!key) continue;
         const cov = await coverageOf(S.store, S.source, key, c * 1000 - 1800e6, c * 1000 + 30e6);
-        if (cov.firstUs == null || cov.lastUs < c * 1000) { tried.at(-1).note = 'recording does not reach the capture'; continue; }
+        if (cov.firstUs == null || cov.lastUs < c * 1000) {
+          // Captures go on after the future's recording stops (Schwab captures run outside futures hours, e.g. Friday evening):
+          // jump straight back to the latest capture the recording reaches (or 30 min back when none of this window is recorded)
+          // instead of spending the tries one capture at a time.
+          tried.at(-1).note = 'recording does not reach the capture';
+          const limitMs = cov.lastUs != null ? cov.lastUs / 1000 : c - 1800e3;
+          while (i - 1 >= 1 && all[i - 1] > limitMs) i--;
+          continue;
+        }
         pick = { etf, futRoot, key, byDate, all, k: i, c, prev: all[i - 1] };
       }
       if (pick) break;
