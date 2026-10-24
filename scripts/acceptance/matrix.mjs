@@ -137,10 +137,10 @@ export const ROWS = [
   ['F06.05', 'Series modes, delta colour, volume width', [R], ['CH-SERIES', 'CH-VOLUME-PANE', 'LOOK-SERIES'], 'None beyond LOOK-SERIES (pixels per mode); screens/charts-series-1…7.png for the record.', 'Studies identical across modes; drawn as named.'],
   ['F06.06', 'Price line, countdown, prev-close change, session markers', [R], ['CH-MARKERS', 'CH-PREVCLOSE', 'STUDY-SESSIONLEVELS', 'CH-SESSMARK'], 'Two-session checks SKIP without the previous session recorded: then re-run with --two-at on a day that has it.', 'Values equal the recording / history.'],
   ['F06.07', 'Pan, scale, fit, return-to-latest, follow', [R], ['BUD-INPUT', 'CH-NAV'], 'None beyond CH-NAV and the input-latency budget.', 'Navigation local to the chart; input latency in budget.'],
-  ['F07.01', 'Drawing types', [R], ['DRAW-TYPES', 'DRAW-HANDLE'], 'Look at screens/charts-drawings.png: each type drawn as named (handle drag is DRAW-HANDLE).', 'Anchors on bars and whole ticks; undo exact.'],
+  ['F07.01', 'Drawing types', [R], ['DRAW-TYPES', 'DRAW-HANDLE'], 'Look at screens/looks-F07.01-drawings.png (`--suite looks`): each type drawn as named (handle drag is DRAW-HANDLE).', 'Anchors on bars and whole ticks; undo exact.'],
   ['F07.02', 'Box profile, drawing styles', [R], ['DRAW-BOX', 'DRAW-STYLE'], 'Automated (box 11:00–11:50 and a saved / applied style); nothing manual.', 'Box totals equal the recording.'],
   ['F07.03', 'Copy drawings, annotation files', [R], ['DRAW-COPY', 'DRAW-ROLLPASTE'], 'DRAW-ROLLPASTE SKIPs without another ES contract in the replay: --keys with a recorded ESH7 (or live).', 'Identical drawings; another instrument asks first.'],
-  ['F07.04', 'Crosshairs, zoom selection, detached readout', [R], ['CH-CROSSHAIR', 'CH-ZOOMESC'], 'Look once with real windows: the linked line on the other chart (values are CH-CROSSHAIR).', 'Linked line only on same instrument.'],
+  ['F07.04', 'Crosshairs, zoom selection, detached readout', [R], ['CH-CROSSHAIR', 'CH-ZOOMESC'], 'Look at screens/looks-F07.04-crosshair.png (`--suite looks`): linked line on the other ESZ6 chart, time only on NQ (CH-CROSSHAIR).', 'Linked line only on same instrument.'],
   ['F07.05', 'Hover OHLCV, study values, execution detail', [R], ['CH-TIMEBARS', 'CH-HOVER'], 'Automated (11:55 bar); nothing manual.', 'Hover values equal the statistics grid and recording.'],
   ['F07.06', 'HTF overlay, highlighting, extend prior values', [R], ['CH-HTF', 'LOOK-HTF'], 'None beyond LOOK-HTF (pixels); screens/charts2-htf.png for the record.', 'HTF OHLC equal 30 m bars.'],
   ['F07.07', 'Reward / risk measurement', [R], ['DRAW-RR'], 'Automated (first touch vs recording); nothing manual.', 'Touch times equal the recording.'],
@@ -150,7 +150,7 @@ export const ROWS = [
   ['F08.04', 'Rolling / session / anchored VWAP', [R], ['DOM-VWAP', 'STUDY-VWAP', 'FL-DOM-VWAP-PERIODS', 'STUDY-VWAP-ROLLING'], 'None beyond STUDY-VWAP and STUDY-VWAP-ROLLING (rolling 30 min, percent envelopes).', 'Session VWAP = Σp·v ÷ Σv.'],
   ['F08.05', 'Classic / filtered delta', [R], ['CH-CVD', 'STUDY-DEEPDELTA', 'STUDY-DD-ORDER'], 'Automated (four ranges, volume / aggregate / Order units); nothing manual.', 'Classic CVD = session delta; filtered by size.'],
   ['F08.06', 'TD Pace & Pressure', [R], ['STUDY-OWN', 'STUDY-PACE-EVENTS'], 'None beyond STUDY-PACE-EVENTS (marks after the 30-min baseline; DEFINITIONS #td-pace-acceptance).', 'Matches the definition\'s pass example.'],
-  ['F08.07', 'TD Effort, Wall, opening-range projection', [R], ['STUDY-OWN'], 'TD ORP projections with ≥ 20 sessions of history on a minute-history chart; TD Wall: see F13.05.', 'Matches definitions\' pass examples.'],
+  ['F08.07', 'TD Effort, Wall, opening-range projection', [R], ['STUDY-OWN'], 'TD ORP projections: ≥ 20 sessions of minute history (live); TD Wall: screens/looks-F13.05-wall-dom.png (`--suite looks`).', 'Matches definitions\' pass examples.'],
   ['F08.08', 'Study / drawing alert conditions', [R], ['ALERT-DRAWING'], 'Hear the chime once when ALERT-DRAWING fires (sound); a study alert (RSI crosses 50) likewise.', 'Fires once at the crossing print.'],
   ['F08.09', 'Session / gap / swing / speed studies', [R], ['STUDY-CONTEXT'], 'Gap Detector on a minute-history chart: gap = --print-expected charts F08_09 values.', 'Match the register definitions.'],
   ['F09.01', 'Footprint modes and displays', [R], ['CH-FOOTPRINT', 'FP-MODES'], 'None beyond FP-MODES (every mode, histograms by pixels).', 'Cells equal the recording in every mode.'],
@@ -158,7 +158,7 @@ export const ROWS = [
   ['F09.03', 'Imbalance / dominant highlights', [R], ['FP-IMBALANCE', 'LOOK-FP-DOMINANT'], 'None beyond LOOK-FP-DOMINANT (pixels).', 'Marks at exactly those rows.'],
   ['F09.04', 'Profile kinds and scopes', [R], ['CH-PROFILE', 'PROF-KINDS', 'PROF-COMPOSITE2'], 'PROF-COMPOSITE2 SKIPs without the previous session recorded: re-run with --two-at.', 'POC / VA per the desk definition.'],
   ['F09.05', 'POC, developing POC, VA, nodes, values', [R], ['CH-PROFILE', 'PROF-LEVELS', 'PROF-NAKED'], 'PROF-NAKED SKIPs without the previous session recorded: re-run with --two-at.', 'Equal to independent values.'],
-  ['F09.06', 'TPO, splitting, filters, IB', [R], ['CH-TPO', 'TPO-IB', 'LOOK-TPO-SPLIT'], 'Look at screens/charts2-tpo-letters.png: letters drawn (blocks are probed by LOOK-TPO-SPLIT).', 'TPO counts and VA equal; IB equal.'],
+  ['F09.06', 'TPO, splitting, filters, IB', [R], ['CH-TPO', 'TPO-IB', 'LOOK-TPO-SPLIT'], 'Look at screens/looks-F09.06-tpo-letters.png (`--suite looks`): letters drawn, label without "zoom" (blocks: LOOK-TPO-SPLIT).', 'TPO counts and VA equal; IB equal.'],
   ['F09.07', 'Bar statistics, COT', [R], ['CH-TIMEBARS', 'STATS-COT'], 'Automated (COT and COT % both anchors); nothing manual.', 'Every grid value equals raw.'],
   ['F09.08', 'Overlays honour exchange time / ETH-RTH reset', [R], ['RESET-SEGMENTS', 'LOOK-RESET-LINES'], 'None beyond LOOK-RESET-LINES (values and the break line at the RTH split).', 'Segments start at the reset times.'],
   ['F10.01', 'Time & Sales', [R, L], ['RP-TAPE', 'TAPE-NEWEST', 'FL-TAPE-RAW', 'FL-TAPE-DETAIL', 'BUD-DATALAT'], 'Live RTH only: new ESZ6 prints appear in T&S within 1 s with BUY / SELL (replay steps are automated).', 'Rows equal the recording; metadata shown.'],
@@ -214,7 +214,7 @@ export const ROWS = [
   ['F19.02', 'Profile columns and lower panes', [R], ['CH-PROFILE', 'CH-CVD', 'PL-PANES'], 'None beyond PL-PANES (sizes restored in PL-WORKSPACE).', 'Saved sizes restored.'],
   ['F19.03', 'Versioned configuration objects', [N], ['PL-CONFIG-OBJECTS', 'DRAW-DEFAULTSTYLE'], 'None beyond PL-CONFIG-OBJECTS and DRAW-DEFAULTSTYLE.', 'Each object versioned and independent.'],
   ['F19.04', 'Option preset shortcuts', [S], ['PL-PRESETS'], 'With Schwab connected each preset draws its chain part on the NQ chart (P1 bands … P7 GEX history).', 'Toggle restores settings.'],
-  ['F19.05', 'Themes', [N], ['PL-THEME'], 'Look at High Contrast on Kevin\'s monitors: chart, DOM and a pop-out legible.', 'Applied in every window.'],
+  ['F19.05', 'Themes', [N], ['PL-THEME'], 'High Contrast on Kevin\'s monitors: chart, DOM and a pop-out legible (first look: screens/looks-F19.05-high-contrast.png).', 'Applied in every window.'],
   ['F19.06', 'Screenshot / export', [R], ['PL-EXPORT', 'CH-COPYIMAGE'], 'Optional: paste into Paint once on Windows (CH-COPYIMAGE decodes the copied PNG and its caption strip).', 'CSV rows equal the recording.'],
   ['F19.07', 'Runtime tools', [N], ['PL-TOOL'], 'None beyond PL-TOOL (probe tool installed, run and removed through the desk).', 'Runs without rebuild; removal clean.'],
   ['F19.08', 'Keyboard, focus, DPI, hidden panels, endurance', [L], ['BUD-FRAME', 'BUD-INPUT', 'BUD-DATALAT', 'BUD-BHEAP', 'BUD-HUB', 'END-RUN', 'PL-KEYS'], 'Move a pop-out to the second monitor and back: it redraws (Ctrl+F6 is PL-KEYS).', 'Budgets met; focus never changes data.'],
@@ -251,7 +251,7 @@ export const ROWS = [
   ['F03 chart-library patch evaluation', 'Engineering backlog', [N], ['CH-LIBPIN'], 'Not an end-user check: 5.2.0 → 5.2.1 stays UNRESOLVED (decided outside acceptance).', 'Recorded decision; no automatic version change.'],
   ['F04 chart workflow', 'Chart workflow (F06–F19)', [R], ['CH-TIMEBARS'], 'Covered by F06–F19 rows.', 'All F06–F19 rows pass.'],
   ['F05 flow/options exploration', 'Flow / options (F09–F15, E rows)', [R, S], ['CH-FOOTPRINT', 'FP-GROUP', 'FP-IMBALANCE', 'CH-PROFILE', 'PROF-KINDS', 'PROF-LEVELS', 'TPO-IB', 'STATS-COT', 'RESET-SEGMENTS'], 'Covered by F09–F15 and E rows (their manual steps).', 'Those rows pass.'],
-  ['Watchlist and confluence', 'Watchlist, roll warning, confluence', [L], ['PLL-WATCHLIST'], 'Confluence Identifier on an ESZ6 chart: its levels are the inputs it names (visual).', 'Values current; warning shown.'],
+  ['Watchlist and confluence', 'Watchlist, roll warning, confluence', [L], ['PLL-WATCHLIST'], 'Look at screens/looks-confluence.png (`--suite looks`): the Confluence Identifier\'s levels are the inputs it names.', 'Values current; warning shown.'],
   ['Scanner', 'Scanner', [L], ['PL-SCANNER', 'PLL-SCANNER'], 'None beyond PL-SCANNER and PLL-SCANNER.', 'Sorted values equal stats.'],
   ['Correlation viewer', 'Correlation viewer', [R], ['PL-CORRELATION', 'CORR-CAPTIONS'], 'None beyond PL-CORRELATION and CORR-CAPTIONS.', 'Coefficient equals independent calculation.'],
   ['Runtime tool installation', 'Runtime tools', [N], ['PL-TOOL'], 'See F19.07.', 'Per F19.07.'],
@@ -287,6 +287,8 @@ export function acceptanceDoc() {
   out.push('## Automated checks');
   out.push('');
   out.push('Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite charts` (after the base checks, through the desk\'s real UI; `--two-at "<Chicago time>"` chooses the two-session target, default the run\'s); `node scripts/acceptance/run.mjs --print-expected charts` prints the expected values its remaining manual steps need.');
+  out.push('');
+  out.push('Manual steps that are a look name a screenshot of `node scripts/acceptance/run.mjs --suite looks` (on the same replay; `--day 2026-10-23` for the two-session ones): it sets up each look\'s view, saves `screens/looks-*.png` and writes `looks.md` (per screenshot: rows, what to look for, numbers re-derived by the harness). Looks are reported as LOOK, never PASS: the step passes when the PM accepts the screenshot.');
   out.push('');
   out.push('| Check | Script | What is compared (expected side from `scripts/acceptance/lib/recording.mjs` + `expect.mjs`, never desk code) |');
   out.push('|---|---|---|');

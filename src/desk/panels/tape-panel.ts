@@ -6,7 +6,7 @@
 // scrolling back through the filtered history, and the instant tape speed with burst context in the header.
 
 import { h, icon, dialog, form } from '../ui';
-import { theme, rgba, sideColor } from '../theme';
+import { theme, rgba, sideColor, onTheme } from '../theme';
 import { formatTick, formatVolume } from '../../core/instrument.mjs';
 import { clockZone } from '../../core/clock.mjs';
 import { tapeRows, rowNotes, metaText, SpeedIndex, instantSpeed, orderStructure, structureText } from '../../core/tapeflow.mjs';
@@ -71,6 +71,7 @@ export function createTapePanel(ctx: DeskContext, state: any, doc: Document, tit
     if (await dialog('Time & Sales', f.el, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'save', label: 'Save', kind: 'primary' }], doc) !== 'save') return;
     cfg = readTapeSettings({ ...cfg, ...(f.get() as any) }); Object.assign(state, cfg); seen = ''; skip = 0;
   }
+  const offTheme = onTheme(() => { seen = ''; }); // a theme change repaints the list (a paused replay has no new print to trigger it)
   const stop = frameLoop(root, () => {
     const w = canvas.clientWidth, hgt = canvas.clientHeight; if (!w || !hgt) return;
     const s = store;
@@ -137,7 +138,7 @@ export function createTapePanel(ctx: DeskContext, state: any, doc: Document, tit
     // shown: the drawn rows, newest first [source time, placement time, tick, size, side, prints, first index] (inspection hook, acceptance/flow).
     rendered = renderInfo(s, rendered, { rows: list.length, newest: end - 1, shown: list.map(r => [r.time, r.place, r.tick, r.size, r.side, r.prints, r.first]) });
   });
-  return { element: root, kind: 'tape', state: () => ({ ...state, ...cfg, marketId: binding.id, link: binding.link }), dispose: () => { stop(); binding.dispose(); unshortcut(); }, setMarket: binding.setMarket, retarget: binding.retarget, rendered: () => rendered };
+  return { element: root, kind: 'tape', state: () => ({ ...state, ...cfg, marketId: binding.id, link: binding.link }), dispose: () => { stop(); offTheme(); binding.dispose(); unshortcut(); }, setMarket: binding.setMarket, retarget: binding.retarget, rendered: () => rendered };
 }
 
 const fmt = new Map<string, Intl.DateTimeFormat>();

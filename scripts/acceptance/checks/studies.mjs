@@ -472,7 +472,7 @@ export function developingLeg(bars, rev) {
  * Per bar (the sweep's time): runs = Σ side × size of the qualified ones, p95 of the newest sweep with a pool in the bar.
  */
 export function stopSpotterOf(rows, sweeps, bars, keyOf, { near = 2, beyond = 1, pct = 95, minSweeps = 20, ibMinutes = 60 } = {}) {
-  const n = bars.length, runs = Array(n).fill(null), p95o = Array(n).fill(null), sw = swings(bars, 2, 2).confirmed.filter(m => m.at + 1 < n).map(m => ({ ...m, known: bars[m.at + 1].start })).sort((a, b) => a.known - b.known);
+  const n = bars.length, runs = Array(n).fill(null), p95o = Array(n).fill(null), events = [], sw = swings(bars, 2, 2).confirmed.filter(m => m.at + 1 < n).map(m => ({ ...m, known: bars[m.at + 1].start })).sort((a, b) => a.known - b.known);
   const barAt = t => { let lo = 0, hi = n - 1, r = -1; while (lo <= hi) { const m = (lo + hi) >> 1; if (bars[m].start <= t) { r = m; lo = m + 1; } else hi = m - 1; } return r; };
   const nr = (xs, p) => { const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.max(0, Math.ceil(p / 100 * s.length) - 1))]; };
   let i = 0, ses, hi = null, lo = null, prev = null, sizes = [], sizesSes, si = 0, swH = null, swL = null;
@@ -489,12 +489,13 @@ export function stopSpotterOf(rows, sweeps, bars, keyOf, { near = 2, beyond = 1,
     if (!pools.length) continue;
     const j = barAt(x.time); if (j < 0) continue;
     p95o[j] = p95; if (p95 != null && x.size >= p95) runs[j] = (runs[j] ?? 0) + x.side * x.size;
+    events.push({ time: x.time, side: x.side, from, to, size: x.size, pools: [...new Set(pools)], p95, qualifies: p95 != null && x.size >= p95, bar: j });
   }
-  return { runs, p95: p95o };
+  return { runs, p95: p95o, _events: events }; // _events: every sweep with a pool, qualified or not (acceptance/looks; not compared)
 }
 
 /** Heat samples rebuilt at the columns the page holds (hook heatTimes): levels, updates and book images since the previous one. */
-async function heatSamples(S, key, timesMs) {
+export async function heatSamples(S, key, timesMs) {
   const books = new Books(S.tick), out = []; let k = 0, imgs = 0, lastUpd = 0;
   const take = () => { const t = timesMs[k++]; out.push({ t, levels: levelsOf(books), e: books.updates - lastUpd, image: imgs > 0 }); lastUpd = books.updates; imgs = 0; };
   await streamWarmup(S.store, { source: S.source, key, fromUs: S.fromUs }, (r, p, o) => books.warm(r, p, o)); // the books at the range start (docs/LIVE_PROTOCOL.md#replay-book-warmup)
@@ -524,7 +525,7 @@ async function paceRestarts(S) {
   return cols.length ? heatGapIntervals(cols, us => sessionStartUs(us)).concat(sessions.filter(([s]) => s < cols[0].t * 1000)).sort((a, b) => a[0] - b[0]) : sessions;
 }
 /** C7 restarts over the samples: > 5 s between columns, a book image, a new session, the book stale (no update) for ≥ 5 s. */
-function restarts(samples) {
+export function restarts(samples) {
   const out = new Set(); let prev = null, staleFrom = null, fired = false, ses;
   samples.forEach((x, i) => {
     let gap = prev != null && x.t - prev > 5000; if (x.image && prev != null) gap = true;
@@ -534,6 +535,23 @@ function restarts(samples) {
     prev = x.t;
   });
   return out;
+}
+
+/** TD Liquidity Tracker per heat sample (DEFINITIONS#td-liquidity-regime): depth ±10 ticks of mid; d = depth ÷ median of the depths in [t − 30 min, t) since the restart (≥ 10 min of them). */
+export function trackerOf(book, rs) {
+  let from = null, hist = [];
+  return book.map((x, i) => { if (rs.has(i)) { from = null; hist = []; } const depth = nearDepthOf(x.levels, 10); while (hist.length && hist[0][0] < x.t - 30 * 60e3) hist.shift(); const med = from != null && x.t - from >= 10 * 60e3 && hist.length ? median(hist.map(h => h[1])) : null; if (depth != null) { if (from == null) from = x.t; hist.push([x.t, depth]); } return { t: x.t, depth, d: depth != null && med ? depth / med : null }; });
+}
+/** The heat samples the page had applied by the tape clock (ms) and the last one at or before the newest whole second (TD Wall's evaluation). */
+export function appliedAt(book, clockMs) {
+  const applied = book.filter(x => x.t < clockMs), sec = applied.length ? Math.floor(applied.at(-1).t / 1000) * 1000 : null;
+  return { applied, sec, atSec: sec == null ? null : applied.filter(x => x.t <= sec).at(-1) };
+}
+/** TD Reload auto threshold at the newest applied sample: max(20, 3 × median of the monitored sizes sampled once per whole second over (t − 5 min, t]); warming up (null) 60 s after a restart. */
+export function reloadThresholdOf(applied) {
+  let snaps = [], from = null, lastSec = null, thr = null; const rsA = restarts(applied);
+  applied.forEach((x, i) => { if (rsA.has(i)) { snaps = []; from = null; lastSec = null; } const s0 = Math.floor(x.t / 1000) * 1000; if (s0 !== lastSec) { lastSec = s0; if (from == null) from = x.t; snaps.push([x.t, reloadSample(x.levels, 20)]); while (snaps.length && snaps[0][0] <= x.t - 300e3) snaps.shift(); } const all = snaps.flatMap(q => q[1]); thr = from == null || x.t - from < 60e3 || !all.length ? null : Math.max(20, 3 * median(all)); });
+  return thr;
 }
 
 async function bookGroup(S) {
@@ -558,15 +576,14 @@ async function bookGroup(S) {
   scanCase([], { D: 10, weighting: 'linear' }, 8); scanCase([['Depth D (ticks from each best)', 5], ['Weighting', 'exponential'], ['Exponential half-life (ticks)', 2], ['Smoothing (EMA samples of 250 ms)', 3]], { D: 5, weighting: 'exponential', half: 2 }, 3);
   scanCase([['Weighting', 'flat']], { D: 10, weighting: 'flat' }, 8);
   // TD Liquidity Tracker: depth ±10 ticks of mid; d = depth ÷ median of the depths in [t − 30 min, t) since the restart (≥ 10 min of them).
-  { let from = null, hist = []; const ex = book.map((x, i) => { if (rs.has(i)) { from = null; hist = []; } const depth = nearDepthOf(x.levels, 10); while (hist.length && hist[0][0] < x.t - 30 * 60e3) hist.shift(); const med = from != null && x.t - from >= 10 * 60e3 && hist.length ? median(hist.map(h => h[1])) : null; if (depth != null) { if (from == null) from = x.t; hist.push([x.t, depth]); } return { depth, d: depth != null && med ? depth / med : null }; });
+  { const ex = trackerOf(book, rs);
     c('ST-E20', 'lib:tdtracker', [], B => ({ depth: ofBar(B, j => ex[j].depth), d: ofBar(B, j => ex[j].d) }), { scale: () => 1, rel: 1e-9 }); }
   // TD Wall thresholds at the newest evaluated second (columns applied while the tape is past them).
-  const applied = book.filter(x => x.t < clockMs), sec = applied.length ? Math.floor(applied.at(-1).t / 1000) * 1000 : null, atSec = sec == null ? null : applied.filter(x => x.t <= sec).at(-1);
+  const { applied, atSec } = appliedAt(book, clockMs);
   c('ST-E10', 'lib:tdwall', [], B => ({ bidThr: B.map((_, i) => i === B.length - 1 && atSec ? wallThreshold(atSec.levels, 0) : null), askThr: B.map((_, i) => i === B.length - 1 && atSec ? wallThreshold(atSec.levels, 1) : null) }), { newestOnly: true, scale: () => 1 });
   c('ST-E10', 'lib:tdwall', [['Size factor k (× median of the best levels)', 3], ['Size floor', 20], ['Best levels in the median', 5]], B => ({ bidThr: B.map((_, i) => i === B.length - 1 && atSec ? wallThreshold(atSec.levels, 0, { k: 3, floor: 20, n: 5 }) : null), askThr: B.map((_, i) => i === B.length - 1 && atSec ? wallThreshold(atSec.levels, 1, { k: 3, floor: 20, n: 5 }) : null) }), { newestOnly: true, scale: () => 1 });
   // TD Reload auto threshold: max(20, 3 × median of the monitored sizes sampled once per whole second over (t − 5 min, t]); warming up 60 s after a restart.
-  { let snaps = [], from = null, lastSec = null; const rsA = restarts(applied); let thr = null;
-    applied.forEach((x, i) => { if (rsA.has(i)) { snaps = []; from = null; lastSec = null; } const s0 = Math.floor(x.t / 1000) * 1000; if (s0 !== lastSec) { lastSec = s0; if (from == null) from = x.t; snaps.push([x.t, reloadSample(x.levels, 20)]); while (snaps.length && snaps[0][0] <= x.t - 300e3) snaps.shift(); } const all = snaps.flatMap(q => q[1]); thr = from == null || x.t - from < 60e3 || !all.length ? null : Math.max(20, 3 * median(all)); });
+  { const thr = reloadThresholdOf(applied);
     c('ST-RELOAD', 'lib:tdreload', [], B => ({ threshold: B.map((_, i) => i === B.length - 1 ? thr : null) }), { newestOnly: true, scale: () => 1, only: ['threshold'] }); }
   const notes = { 'ST-E18': { sweeps: sweeps.length }, 'ST-SCAN': { heatColumns: times.length, restarts: rs.size }, 'ST-E20': { heatColumns: times.length, restarts: rs.size } };
   if (!book.length) for (const k of cases) if (['ST-SCAN', 'ST-E20', 'ST-E10', 'ST-RELOAD'].includes(k.check)) k.skip = 'no market depth in the page (heat columns) for ' + S.primary;

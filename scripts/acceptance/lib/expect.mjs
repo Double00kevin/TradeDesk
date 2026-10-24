@@ -126,7 +126,7 @@ export function tpoProfile(rows, tickSize, { fromUs, toUs = Infinity, periodSec 
   }
   const counts = new Map([...seen].map(([t, s]) => [t, s.size]));
   let tpos = 0; for (const v of counts.values()) tpos += v;
-  return { periods: periods.size, prices: counts.size, tpos, counts };
+  return { periods: periods.size, prices: counts.size, tpos, counts, byTick: new Map([...seen].map(([t, s]) => [t, [...s].sort((a, b) => a - b)])) }; // byTick: the period indices at each price
 }
 
 /** Initial balance: high / low of rows in [rthOpen, rthOpen + minutes). */

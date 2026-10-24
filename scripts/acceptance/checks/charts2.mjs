@@ -14,6 +14,7 @@ import { streamRecords, streamWarmup } from '../lib/flow-expect.mjs';
 import { toTick, timeBars, sessionStartUs, valueArea, volumeProfile, zoneTime, tpoProfile } from '../lib/expect.mjs';
 import { renkoBricks, pnfColumns, vwapOf, sma, sameDayAt } from '../lib/expect-charts.mjs';
 import { perMinute, periodBars, deltaBars, rollingVwap, envelope, sessionMarks, sessionLevelsOf, nakedPoc, paceEvents, OrderRowBuilder, orderDelta, icebergBooked, compactCount, sampleWindow, decodePng, rgbOf, blend, close, tradingDateOf } from '../lib/expect-charts2.mjs';
+import { clearSpan } from '../lib/expect-charts2.mjs';
 import { drawChart, place, plan, settings, studyAt, val, rowsOfBar, compareBars, near, STAT_ROWS } from './charts.mjs';
 
 const TYPES = ['T', 'TC', 'HTO', 'HTE', 'HTF', 'TX', 'TR']; // the tape's lines (no BB: these checks need no best bid / offer)
@@ -247,6 +248,8 @@ export async function zoomEscape(S) {
 // ---- F08.02 a study of the MBO-derived iceberg input ------------------------------------------------------------------------------
 export async function mboInput(S) {
   const st = await S.ui.store(S.pid);
+  // Like STUDY-DD-ORDER: the iceberg input needs the replay's MBO book (the desk's 2026-10-23 replay was still `rebuilding`).
+  if (st?.mboState !== 'ready') { S.out('STUDY-MBOINPUT', 'SKIP', { mboState: st?.mboState ?? null, note: 'the replay market has no MBO book (mboState ' + st?.mboState + '): the MBO-derived iceberg input needs market-by-order data' }); return; }
   const id = await drawChart(S);
   let options = null;
   await S.ui.studies(id, async d => { const r = await d.add('lib:ma'); options = await d.options(r, 'Input'); await d.fill(r, [['Length (bars)', 3], ['Input', 'mbo:iceberg']]); await d.name(r, 'MA of icebergs'); });
@@ -661,11 +664,21 @@ export async function lookFpFormat(S) {
   await S.ui.fill([[bidL, '#ff8800'], [askL, '#00a0ff'], [useBid, false], [useAsk, false]]); { const before = await S.ui.draws(id); await S.ui.button('Save'); await S.ui.redrawn(id, before).catch(() => {}); }
   { const before = await S.ui.draws(id); await tplButton(S, id, 'OF-P').click(); await S.ui.redrawn(id, before); }
   const fp2 = await S.ui.data(id, 'footprint'), g = await S.ui.geom(id), probes = [], lastTick = T(S, S.rows.at(-1).price); let maxVol = 1; for (const b of fp2?.bars || []) for (const r of b.rows || []) maxVol = Math.max(maxVol, r[1] + r[2] + r[3]);
+  // The probe height inside a row (October 24, desk 2026-10-23 replay): the row's middle is where its volume number is drawn
+  // (theme text, 12 px, at rows ≥ 9 px and columns ≥ 34 px: here 4 ticks ≈ 36 px × 57 px), and probes on the digits read the
+  // side's colour blended with the text ([37, 170, 249] = #00a0ff + 17 % of #d9d9d9). Probes stay clear of the number's line,
+  // the POC outline on the row's edges, the bar's unfinished-auction marks at its high / low and the last-price line; a row
+  // without 3 clear px is not probed (reported as `rowsWithoutClearHeight`).
+  const rowPx = 4 * g.r.tickPx, numbersDrawn = rowPx >= 9 && g.r.spacing - 3 >= 34, fontPx = Math.max(8, Math.min(12, Math.floor(rowPx - 2))), lastY = g.y(lastTick);
+  let unclear = 0; const clearY = (b, r) => {
+    const y0 = g.y(r[0] + 4 - 0.5), y1 = g.y(r[0] - 0.5), bottom = y0 + Math.max(1, y1 - y0 - (rowPx > 6 ? 1 : 0)), ym = (y0 + y1) / 2, tb = ohlcTicks(S, bars[b.i]), hiY = g.y(tb.high + 0.5), loY = g.y(tb.low - 0.5);
+    return clearSpan(y0, bottom, [[y0 - 1, y0 + 2], [bottom - 2, bottom + 1], [lastY - 2, lastY + 2], [hiY - 3, hiY + 1], [loY - 1, loY + 3], ...(numbersDrawn ? [[ym - fontPx * 0.75, ym + fontPx * 0.75]] : [])], 3); };
   for (const b of (fp2?.bars || []).slice(-3)) { const cellX = g.x(b.i) - g.r.spacing / 2 + 1.5, cellW = Math.max(2, g.r.spacing - 3);
     // Rows holding the last price (± 1 tick) are skipped: the chart's last-price line crosses them.
-    for (const r of (b.rows || []).filter(r => lastTick < r[0] - 1 || lastTick > r[0] + 4).slice(0, 6)) { const v = r[1] + r[2] + r[3], len = cellW * v / maxVol, sellW = v ? len * r[1] / v : 0, y = g.y(r[0] + 4 / 2 - 0.5) - 1; if (sellW < 4 || len - sellW < 4) continue;
-      const [ps, pb] = await S.ui.pixels(id, [[cellX + sellW / 2, y], [cellX + sellW + (len - sellW) / 2, y]]); probes.push({ bar: b.i, row: r[0], sell: ps, buy: pb, ok: close(ps, [255, 136, 0], 3) && close(pb, [0, 160, 255], 3) }); } }
-  res.colours = { chosen: { bid: '#ff8800', ask: '#00a0ff' }, fields: [bidL, askL], probes: probes.length, bad: probes.filter(p => !p.ok).slice(0, 6), sample: probes.slice(0, 3), ok: probes.length > 0 && probes.every(p => p.ok) };
+    for (const r of (b.rows || []).filter(r => lastTick < r[0] - 1 || lastTick > r[0] + 4).slice(0, 6)) { const v = r[1] + r[2] + r[3], len = cellW * v / maxVol, sellW = v ? len * r[1] / v : 0; if (sellW < 4 || len - sellW < 4) continue;
+      const y = clearY(b, r); if (y == null) { unclear++; continue; }
+      const [ps, pb] = await S.ui.pixels(id, [[cellX + sellW / 2, y], [cellX + sellW + (len - sellW) / 2, y]]); probes.push({ bar: b.i, row: r[0], y: +y.toFixed(1), sell: ps, buy: pb, ok: close(ps, [255, 136, 0], 3) && close(pb, [0, 160, 255], 3) }); } }
+  res.colours = { chosen: { bid: '#ff8800', ask: '#00a0ff' }, fields: [bidL, askL], probes: probes.length, rowsWithoutClearHeight: unclear, rowPx: +rowPx.toFixed(1), numbersDrawn, bad: probes.filter(p => !p.ok).slice(0, 6), sample: probes.slice(0, 3), ok: probes.length > 0 && probes.every(p => p.ok) };
   await shot(S, id, 'fp-colours');
   S.out('LOOK-FP-FORMAT', res.numbers.ok && res.colours.ok ? 'PASS' : 'FAIL', res);
   await S.closeAll();
@@ -691,6 +704,11 @@ export async function lookFpDominant(S) {
   S.out('LOOK-FP-DOMINANT', ok ? 'PASS' : 'FAIL', { rowsChecked: (fp?.bars || []).reduce((a, b) => a + (b.dominant?.length || 0), 0), dataMismatches: dataBad.slice(0, 6), textProbes: probes.slice(0, 8), numbersDrawn: showText, rule: 'docs/STUDIES.md#footprint Highlight: at every row the larger of sell and buy bold in its side\'s colour (equal: neither)' });
   await S.closeAll();
 }
+/**
+ * Whether the TPO column DREW letters (its inspection record's `shown`), not only has them set: the desk falls back to blocks on
+ * rows < 9 px (run-191533's charts2-tpo-letters.png showed blocks with the setting at letters; LOOK-TPO-SPLIT passed on the setting).
+ */
+export const tpoLettersDrawn = (tpo, rendered) => tpo?.settings?.display === 'letters' && tpo?.shown === 'letters' && (rendered?.tickPx ?? 0) >= 9;
 /** F09.06 TPO split layout: one column per period; blocks drawn at the prices each period traded (pixel row at the POC), letters otherwise. */
 export async function lookTpoSplit(S) {
   const rth = sameDayAt(S.atUs, 8, 30), ses = S.atUs > rth + 60 * 60e6 ? 'rth' : 'eth', anchor = ses === 'rth' ? rth : S.sessionUs;
@@ -708,9 +726,13 @@ export async function lookTpoSplit(S) {
     probes.push({ tick, blocks: runs, periods: periodsAt(tick), ok: cell >= 4 ? Math.abs(runs - periodsAt(tick)) <= 0 : runs >= 1 });
   }
   await shot(S, id, 'tpo-blocks');
-  await set('letters'); const t2 = await S.ui.data(id, 'tpo'); await shot(S, id, 'tpo-letters');
-  const ok = t?.settings?.layout === 'split' && n === prof.periods + (pert(S, 'LOOK-TPO-SPLIT') ? 1 : 0) && probes.length > 0 && probes.every(p => p.ok) && t2?.settings?.display === 'letters';
-  S.out('LOOK-TPO-SPLIT', ok ? 'PASS' : 'FAIL', { session: ses, columns: { shown: n, expectedPeriods: prof.periods, hidden }, cellPx: cell, rowProbes: probes, letters: t2?.settings?.display, note: 'blocks: one cell per period that traded the price (pixel runs along the price row); letters: screenshot charts2-tpo-letters.png' });
+  // Letters: the desk draws them only on rows ≥ 9 px (docs/STUDIES.md TPO Display; shorter rows fall back to blocks and the label
+  // says "blocks (zoom for letters)" / "blk (zoom)"). On the desk's ESZ6 day auto scale gave rows < 9 px, so the screenshot showed
+  // blocks (run-191533): zoom the price axis at the TPO POC to 12 px rows first, and judge what was drawn (shown), not the setting.
+  await set('letters'); const rz = await S.ui.zoomPrice(id, tpoPoc, 12); const t2 = await S.ui.data(id, 'tpo'); await shot(S, id, 'tpo-letters');
+  const lettersOk = tpoLettersDrawn(t2, rz);
+  const ok = t?.settings?.layout === 'split' && n === prof.periods + (pert(S, 'LOOK-TPO-SPLIT') ? 1 : 0) && probes.length > 0 && probes.every(p => p.ok) && lettersOk;
+  S.out('LOOK-TPO-SPLIT', ok ? 'PASS' : 'FAIL', { session: ses, columns: { shown: n, expectedPeriods: prof.periods, hidden }, cellPx: cell, rowProbes: probes, letters: { setting: t2?.settings?.display, drawn: t2?.shown, rowPx: rz.tickPx }, note: 'blocks: one cell per period that traded the price (pixel runs along the price row); letters: price axis zoomed to ≥ 12 px rows at the POC, drawn as letters (screenshot charts2-tpo-letters.png)' });
   await S.closeAll();
 }
 /** F09.08 VWAP and CVD restart at the RTH split; the session break is drawn at the split. */
@@ -836,7 +858,7 @@ export const CHARTS2_CHECKS = {
   'LOOK-HTF': { what: 'HTF 30 m vertical, newest 3, prior extended: shown candles = the newest three 30 m bars (forming flagged); separators drawn for those three only; prior O / H / L / C lines across the current period (pixels)' },
   'LOOK-FP-FORMAT': { what: 'footprint numbers compact / full in the hover (Vol); chosen bid / ask colours (Series and footprint colours…) drawn in the Buy/Sell profile rows (pixels)' },
   'LOOK-FP-DOMINANT': { what: 'Highlight → dominant side: per row the larger side (inspection) = raw prints; its number drawn in its side\'s colour and the other side plain (pixels)' },
-  'LOOK-TPO-SPLIT': { what: 'TPO Periods split, blocks then letters (10 min): one column per period; along a price row one block per period that traded it (pixels); letters drawn (screenshot)' },
+  'LOOK-TPO-SPLIT': { what: 'TPO Periods split, blocks then letters (10 min): one column per period; along a price row one block per period that traded it (pixels); letters drawn — price axis zoomed to ≥ 12 px rows, the column\'s drawn display = letters (rows < 9 px fall back to blocks)' },
   'LOOK-RESET-LINES': { what: 'Session reset RTH split: VWAP and the CVD histogram restart at the RTH open bar (values); a dashed session break drawn at the split (pixels)' },
   'LOOK-BUBBLES': { what: 'big trades (1 s windows, manual threshold, style hidden): delta mode coloured by sign; split mode pies of buy / sell / no-side shares from the top, clockwise (pixels inside non-overlapping bubbles)' },
   'STUDY-RELOAD': { what: 'two VWAP instances (named, one hidden, reordered) and an MA in a pane, page reloaded: the same instances, order, flags and settings; values = session VWAP' },

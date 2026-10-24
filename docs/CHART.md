@@ -130,7 +130,8 @@ replay. (Crosshair linking is separate, F07.04.)
 
 - Horizontal pan (drag the plot, Shift+wheel, ←/→ five bars, PageUp/PageDown one page); **vertical pan** (drag the plot
   vertically, ↑/↓ a tenth of the plot) — with auto scale on, a vertical pan turns auto scale off (stated in the menu);
-  horizontal zoom (wheel, +/−, drag the time axis); price-scale resize (drag the price axis, Ctrl+wheel).
+  horizontal zoom (wheel, +/−, drag the time axis); price-scale resize (drag the price axis, wheel over the price axis,
+  Ctrl+wheel).
 - **Fit all bars**: spacing so every bar fits the plot (at least 1 px per bar), newest at the right margin.
 - **Auto scale** (fit prices to the visible bars; double-click the axis) and **return to latest** (End/Home, button).
 - **Follow latest**: when on, a new bar keeps the newest bar at the right margin; any horizontal pan away turns it off;
@@ -246,6 +247,11 @@ anchor (they are not bar indexes); a drawing whose times are outside the loaded 
   The session, visible and delta columns also have **Column settings…**: value area 50–95 % (the desk's one definition on
   the same rows; default 70 %, shown in the label as "VA95") and volume numbers auto (rows ≥ 11 px) / on (≥ 7 px) / off.
   A study's own pane follows its study: removing it turns the study off.
+- **TPO letters fall back to blocks on short rows.** The TPO column draws its period letters only when price rows are at least
+  9 px tall (font = row height, at most 11 px); shorter rows draw blocks, one cell per period, and the column label says so —
+  "blocks (zoom for letters)", or "blk (zoom)" when the label is shortened to fit (the Blocks setting itself reads "blocks" /
+  "blk"). Zoom the price scale (wheel over the price axis, Ctrl+wheel, drag the axis) until the label loses "zoom" to read the
+  letters. Counts, POC and value area are the same in both displays ([STUDIES](STUDIES.md) TPO Display).
 - **Versioned objects (F19.03).** Indicator configurations (a study's settings under a name), chart templates, drawing
   styles and shortcut sets are separate libraries, each stored as `{ format, version, items }` (`src/desk/library.ts`).
   Reading an older version migrates it and keeps the original item (`original`); an unreadable library is kept under a
@@ -265,7 +271,8 @@ anchor (they are not bar indexes); a drawing whose times are outside the loaded 
   values; new key `unknown`), text, background. The theme check (`themeAudit`, shown live in the theme editor) reports
   text / axis / secondary text below 4.5 : 1 WCAG contrast on its background, and up / down / unknown (and the imbalance
   and DOM bid / ask pairs) closer than 60 in RGB distance. A High Contrast theme is included. Theme changes reach every desk
-  window (main and pop-outs) through the shared theme event and storage, as before.
+  window (main and pop-outs) through the shared theme event and storage, as before; the DOM ladder and Time & Sales
+  repaint on the theme event (a paused replay has no data change to trigger it — October 24 look review).
 - **Screenshot and export (F19.06).** The chart menu offers: save PNG file, copy image to the clipboard (when the browser
   allows it; otherwise it says so and offers the file), each with an optional caption stamped in the image (instrument, bar
   type, time zone, data time and the user's note) — **the caption wraps** to the image's width (breaks between its parts,

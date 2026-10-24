@@ -10,6 +10,8 @@ Data: *rec 2026-10-12* = replay of the 12-instrument recording (default target 1
 
 Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite charts` (after the base checks, through the desk's real UI; `--two-at "<Chicago time>"` chooses the two-session target, default the run's); `node scripts/acceptance/run.mjs --print-expected charts` prints the expected values its remaining manual steps need.
 
+Manual steps that are a look name a screenshot of `node scripts/acceptance/run.mjs --suite looks` (on the same replay; `--day 2026-10-23` for the two-session ones): it sets up each look's view, saves `screens/looks-*.png` and writes `looks.md` (per screenshot: rows, what to look for, numbers re-derived by the harness). Looks are reported as LOOK, never PASS: the step passes when the PM accepts the screenshot.
+
 | Check | Script | What is compared (expected side from `scripts/acceptance/lib/recording.mjs` + `expect.mjs`, never desk code) |
 |---|---|---|
 | `RP-CLOCK` | run.mjs | every replay market in the browser is at the seek target (store replay position clock = target) |
@@ -264,7 +266,7 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | `LOOK-HTF` | run.mjs --suite charts | HTF 30 m vertical, newest 3, prior extended: shown candles = the newest three 30 m bars (forming flagged); separators drawn for those three only; prior O / H / L / C lines across the current period (pixels) |
 | `LOOK-FP-FORMAT` | run.mjs --suite charts | footprint numbers compact / full in the hover (Vol); chosen bid / ask colours (Series and footprint colours…) drawn in the Buy/Sell profile rows (pixels) |
 | `LOOK-FP-DOMINANT` | run.mjs --suite charts | Highlight → dominant side: per row the larger side (inspection) = raw prints; its number drawn in its side's colour and the other side plain (pixels) |
-| `LOOK-TPO-SPLIT` | run.mjs --suite charts | TPO Periods split, blocks then letters (10 min): one column per period; along a price row one block per period that traded it (pixels); letters drawn (screenshot) |
+| `LOOK-TPO-SPLIT` | run.mjs --suite charts | TPO Periods split, blocks then letters (10 min): one column per period; along a price row one block per period that traded it (pixels); letters drawn — price axis zoomed to ≥ 12 px rows, the column's drawn display = letters (rows < 9 px fall back to blocks) |
 | `LOOK-RESET-LINES` | run.mjs --suite charts | Session reset RTH split: VWAP and the CVD histogram restart at the RTH open bar (values); a dashed session break drawn at the split (pixels) |
 | `LOOK-BUBBLES` | run.mjs --suite charts | big trades (1 s windows, manual threshold, style hidden): delta mode coloured by sign; split mode pies of buy / sell / no-side shares from the top, clockwise (pixels inside non-overlapping bubbles) |
 | `STUDY-RELOAD` | run.mjs --suite charts | two VWAP instances (named, one hidden, reordered) and an MA in a pane, page reloaded: the same instances, order, flags and settings; values = session VWAP |
@@ -521,7 +523,7 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | `LOOK-HTF` | run.mjs | HTF 30 m vertical, newest 3, prior extended: shown candles = the newest three 30 m bars (forming flagged); separators drawn for those three only; prior O / H / L / C lines across the current period (pixels) |
 | `LOOK-FP-FORMAT` | run.mjs | footprint numbers compact / full in the hover (Vol); chosen bid / ask colours (Series and footprint colours…) drawn in the Buy/Sell profile rows (pixels) |
 | `LOOK-FP-DOMINANT` | run.mjs | Highlight → dominant side: per row the larger side (inspection) = raw prints; its number drawn in its side's colour and the other side plain (pixels) |
-| `LOOK-TPO-SPLIT` | run.mjs | TPO Periods split, blocks then letters (10 min): one column per period; along a price row one block per period that traded it (pixels); letters drawn (screenshot) |
+| `LOOK-TPO-SPLIT` | run.mjs | TPO Periods split, blocks then letters (10 min): one column per period; along a price row one block per period that traded it (pixels); letters drawn — price axis zoomed to ≥ 12 px rows, the column's drawn display = letters (rows < 9 px fall back to blocks) |
 | `LOOK-RESET-LINES` | run.mjs | Session reset RTH split: VWAP and the CVD histogram restart at the RTH open bar (values); a dashed session break drawn at the split (pixels) |
 | `LOOK-BUBBLES` | run.mjs | big trades (1 s windows, manual threshold, style hidden): delta mode coloured by sign; split mode pies of buy / sell / no-side shares from the top, clockwise (pixels inside non-overlapping bubbles) |
 | `STUDY-RELOAD` | run.mjs | two VWAP instances (named, one hidden, reordered) and an MA in a pane, page reloaded: the same instances, order, flags and settings; values = session VWAP |
@@ -538,10 +540,10 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | F06.05 | Series modes, delta colour, volume width | rec 2026-10-12 | `CH-SERIES` `CH-VOLUME-PANE` `LOOK-SERIES` | None beyond LOOK-SERIES (pixels per mode); screens/charts-series-1…7.png for the record. | Studies identical across modes; drawn as named. |
 | F06.06 | Price line, countdown, prev-close change, session markers | rec 2026-10-12 | `CH-MARKERS` `CH-PREVCLOSE` `STUDY-SESSIONLEVELS` `CH-SESSMARK` | Two-session checks SKIP without the previous session recorded: then re-run with --two-at on a day that has it. | Values equal the recording / history. |
 | F06.07 | Pan, scale, fit, return-to-latest, follow | rec 2026-10-12 | `BUD-INPUT` `CH-NAV` | None beyond CH-NAV and the input-latency budget. | Navigation local to the chart; input latency in budget. |
-| F07.01 | Drawing types | rec 2026-10-12 | `DRAW-TYPES` `DRAW-HANDLE` | Look at screens/charts-drawings.png: each type drawn as named (handle drag is DRAW-HANDLE). | Anchors on bars and whole ticks; undo exact. |
+| F07.01 | Drawing types | rec 2026-10-12 | `DRAW-TYPES` `DRAW-HANDLE` | Look at screens/looks-F07.01-drawings.png (`--suite looks`): each type drawn as named (handle drag is DRAW-HANDLE). | Anchors on bars and whole ticks; undo exact. |
 | F07.02 | Box profile, drawing styles | rec 2026-10-12 | `DRAW-BOX` `DRAW-STYLE` | Automated (box 11:00–11:50 and a saved / applied style); nothing manual. | Box totals equal the recording. |
 | F07.03 | Copy drawings, annotation files | rec 2026-10-12 | `DRAW-COPY` `DRAW-ROLLPASTE` | DRAW-ROLLPASTE SKIPs without another ES contract in the replay: --keys with a recorded ESH7 (or live). | Identical drawings; another instrument asks first. |
-| F07.04 | Crosshairs, zoom selection, detached readout | rec 2026-10-12 | `CH-CROSSHAIR` `CH-ZOOMESC` | Look once with real windows: the linked line on the other chart (values are CH-CROSSHAIR). | Linked line only on same instrument. |
+| F07.04 | Crosshairs, zoom selection, detached readout | rec 2026-10-12 | `CH-CROSSHAIR` `CH-ZOOMESC` | Look at screens/looks-F07.04-crosshair.png (`--suite looks`): linked line on the other ESZ6 chart, time only on NQ (CH-CROSSHAIR). | Linked line only on same instrument. |
 | F07.05 | Hover OHLCV, study values, execution detail | rec 2026-10-12 | `CH-TIMEBARS` `CH-HOVER` | Automated (11:55 bar); nothing manual. | Hover values equal the statistics grid and recording. |
 | F07.06 | HTF overlay, highlighting, extend prior values | rec 2026-10-12 | `CH-HTF` `LOOK-HTF` | None beyond LOOK-HTF (pixels); screens/charts2-htf.png for the record. | HTF OHLC equal 30 m bars. |
 | F07.07 | Reward / risk measurement | rec 2026-10-12 | `DRAW-RR` | Automated (first touch vs recording); nothing manual. | Touch times equal the recording. |
@@ -551,7 +553,7 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | F08.04 | Rolling / session / anchored VWAP | rec 2026-10-12 | `DOM-VWAP` `STUDY-VWAP` `FL-DOM-VWAP-PERIODS` `STUDY-VWAP-ROLLING` | None beyond STUDY-VWAP and STUDY-VWAP-ROLLING (rolling 30 min, percent envelopes). | Session VWAP = Σp·v ÷ Σv. |
 | F08.05 | Classic / filtered delta | rec 2026-10-12 | `CH-CVD` `STUDY-DEEPDELTA` `STUDY-DD-ORDER` | Automated (four ranges, volume / aggregate / Order units); nothing manual. | Classic CVD = session delta; filtered by size. |
 | F08.06 | TD Pace & Pressure | rec 2026-10-12 | `STUDY-OWN` `STUDY-PACE-EVENTS` | None beyond STUDY-PACE-EVENTS (marks after the 30-min baseline; DEFINITIONS #td-pace-acceptance). | Matches the definition's pass example. |
-| F08.07 | TD Effort, Wall, opening-range projection | rec 2026-10-12 | `STUDY-OWN` | TD ORP projections with ≥ 20 sessions of history on a minute-history chart; TD Wall: see F13.05. | Matches definitions' pass examples. |
+| F08.07 | TD Effort, Wall, opening-range projection | rec 2026-10-12 | `STUDY-OWN` | TD ORP projections: ≥ 20 sessions of minute history (live); TD Wall: screens/looks-F13.05-wall-dom.png (`--suite looks`). | Matches definitions' pass examples. |
 | F08.08 | Study / drawing alert conditions | rec 2026-10-12 | `ALERT-DRAWING` | Hear the chime once when ALERT-DRAWING fires (sound); a study alert (RSI crosses 50) likewise. | Fires once at the crossing print. |
 | F08.09 | Session / gap / swing / speed studies | rec 2026-10-12 | `STUDY-CONTEXT` | Gap Detector on a minute-history chart: gap = --print-expected charts F08_09 values. | Match the register definitions. |
 | F09.01 | Footprint modes and displays | rec 2026-10-12 | `CH-FOOTPRINT` `FP-MODES` | None beyond FP-MODES (every mode, histograms by pixels). | Cells equal the recording in every mode. |
@@ -559,7 +561,7 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | F09.03 | Imbalance / dominant highlights | rec 2026-10-12 | `FP-IMBALANCE` `LOOK-FP-DOMINANT` | None beyond LOOK-FP-DOMINANT (pixels). | Marks at exactly those rows. |
 | F09.04 | Profile kinds and scopes | rec 2026-10-12 | `CH-PROFILE` `PROF-KINDS` `PROF-COMPOSITE2` | PROF-COMPOSITE2 SKIPs without the previous session recorded: re-run with --two-at. | POC / VA per the desk definition. |
 | F09.05 | POC, developing POC, VA, nodes, values | rec 2026-10-12 | `CH-PROFILE` `PROF-LEVELS` `PROF-NAKED` | PROF-NAKED SKIPs without the previous session recorded: re-run with --two-at. | Equal to independent values. |
-| F09.06 | TPO, splitting, filters, IB | rec 2026-10-12 | `CH-TPO` `TPO-IB` `LOOK-TPO-SPLIT` | Look at screens/charts2-tpo-letters.png: letters drawn (blocks are probed by LOOK-TPO-SPLIT). | TPO counts and VA equal; IB equal. |
+| F09.06 | TPO, splitting, filters, IB | rec 2026-10-12 | `CH-TPO` `TPO-IB` `LOOK-TPO-SPLIT` | Look at screens/looks-F09.06-tpo-letters.png (`--suite looks`): letters drawn, label without "zoom" (blocks: LOOK-TPO-SPLIT). | TPO counts and VA equal; IB equal. |
 | F09.07 | Bar statistics, COT | rec 2026-10-12 | `CH-TIMEBARS` `STATS-COT` | Automated (COT and COT % both anchors); nothing manual. | Every grid value equals raw. |
 | F09.08 | Overlays honour exchange time / ETH-RTH reset | rec 2026-10-12 | `RESET-SEGMENTS` `LOOK-RESET-LINES` | None beyond LOOK-RESET-LINES (values and the break line at the RTH split). | Segments start at the reset times. |
 | F10.01 | Time & Sales | rec 2026-10-12, live RTH | `RP-TAPE` `TAPE-NEWEST` `FL-TAPE-RAW` `FL-TAPE-DETAIL` `BUD-DATALAT` | Live RTH only: new ESZ6 prints appear in T&S within 1 s with BUY / SELL (replay steps are automated). | Rows equal the recording; metadata shown. |
@@ -579,9 +581,9 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | F12.05 | Historical depth on a shared clock | rec 2026-10-12 | `RP-CLOCK` `FL-HEAT-CLOCK` `FL-HEAT-POPOUT` | None (both heatmaps popped out draw at the shared clock; returned afterwards). | Every replay market at the seek target. |
 | F13.01 | Iceberg / replenishment markers | rec 2026-10-12 | `FL-SIG-ICEBERG` `FL-SIG-EVIDENCE` | None (the clicked iceberg's order id, fills, peak and model are automated). | Evidence labelled native / inferred. |
 | F13.02 | Stop-run markers, cumulative iceberg / stop | rec 2026-10-12 | `FL-SIG-SEEK` `FL-SIG-CUMTEXT` `FL-DOM-ICESTOP` | None (the panel's cumulative line before / after the seek back and the DOM E19 strip are automated). | Totals deduplicated, retracted on seek. |
-| F13.03 | TD Reload bands | rec 2026-10-12 | `ST-RELOAD` | TD Reload bands at 11:58 vs DEFINITIONS#td-reload (visual; threshold and counts automated). | Matches the definition. |
+| F13.03 | TD Reload bands | rec 2026-10-12 | `ST-RELOAD` | Look at screens/looks-F13.03-reload.png (`--suite looks`): TD Reload bands vs DEFINITIONS#td-reload (threshold automated). | Matches the definition. |
 | F13.04 | TD Liquidity Scan | rec 2026-10-12 | `ST-SCAN` | None beyond ST-SCAN. | Matches the definition. |
-| F13.05 | Absorption, wall, regime studies | rec 2026-10-12 | `FL-SIG-ABSORPTION` `ST-E10` | TD Wall on the DOM TD column at 11:58: W rows = the chart's walls (absorption and thresholds automated). | Matches the definitions. |
+| F13.05 | Absorption, wall, regime studies | rec 2026-10-12 | `FL-SIG-ABSORPTION` `ST-E10` | Look at screens/looks-F13.05-wall-dom.png (`--suite looks`): W rows of the DOM TD column = the chart's TD Wall walls. | Matches the definitions. |
 | F13.06 | Model version, evidence, invalidation | rec 2026-10-12 | `FL-SIG-SEEK` `FL-SIG-ICEBERG` `FL-SIG-EVIDENCE` | None (a click on each signal kind: model id / version, evidence, invalidation exactly when broken). | No future signal after seek back. |
 | F14.01 | Chain / expiry / strike profiles | Schwab, live RTH | — | Gamma panel QQQ→NQ at the latest capture: OI, volume and GEX totals of 3 expiries = the capture's own sums (as-of shown). | Totals equal the captured chain. |
 | F14.02 | Option levels and gamma envelopes | Schwab, live RTH | — | NQZ6 chart GAMMA levels, expiry filter all / 0DTE: zero, major and minor levels = the gamma panel's for the same capture. | Levels from the captured chain. |
@@ -615,19 +617,19 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | F19.02 | Profile columns and lower panes | rec 2026-10-12 | `CH-PROFILE` `CH-CVD` `PL-PANES` | None beyond PL-PANES (sizes restored in PL-WORKSPACE). | Saved sizes restored. |
 | F19.03 | Versioned configuration objects | none | `PL-CONFIG-OBJECTS` `DRAW-DEFAULTSTYLE` | None beyond PL-CONFIG-OBJECTS and DRAW-DEFAULTSTYLE. | Each object versioned and independent. |
 | F19.04 | Option preset shortcuts | Schwab | `PL-PRESETS` | With Schwab connected each preset draws its chain part on the NQ chart (P1 bands … P7 GEX history). | Toggle restores settings. |
-| F19.05 | Themes | none | `PL-THEME` | Look at High Contrast on Kevin's monitors: chart, DOM and a pop-out legible. | Applied in every window. |
+| F19.05 | Themes | none | `PL-THEME` | High Contrast on Kevin's monitors: chart, DOM and a pop-out legible (first look: screens/looks-F19.05-high-contrast.png). | Applied in every window. |
 | F19.06 | Screenshot / export | rec 2026-10-12 | `PL-EXPORT` `CH-COPYIMAGE` | Optional: paste into Paint once on Windows (CH-COPYIMAGE decodes the copied PNG and its caption strip). | CSV rows equal the recording. |
 | F19.07 | Runtime tools | none | `PL-TOOL` | None beyond PL-TOOL (probe tool installed, run and removed through the desk). | Runs without rebuild; removal clean. |
 | F19.08 | Keyboard, focus, DPI, hidden panels, endurance | live RTH | `BUD-FRAME` `BUD-INPUT` `BUD-DATALAT` `BUD-BHEAP` `BUD-HUB` `END-RUN` `PL-KEYS` | Move a pop-out to the second monitor and back: it redraws (Ctrl+F6 is PL-KEYS). | Budgets met; focus never changes data. |
 | E01 | Deep Delta (TD) | rec 2026-10-12 | `CH-CVD` `FL-DEEPDELTA` `FL-DEEPDELTA-CHART` | None (DOM strip and chart study, four ranges, 1-min bars, are automated). | Filtered deltas equal raw. |
 | E02 | Footprint (TD) | rec 2026-10-12 | `CH-FOOTPRINT` `CH-TIMEBARS` | See F09.01–F09.03. | Cells and statistics equal raw. |
 | E03 | Volume profile (TD) | rec 2026-10-12 | `CH-PROFILE` | See F09.04. | Profile equals raw. |
-| E04 | Swing profiles (TD) | rec 2026-10-12 | `ST-E04` | Hover a completed swing leg: its note names both swings and their confirming bars (visual). | Per DEFINITIONS#e04. |
+| E04 | Swing profiles (TD) | rec 2026-10-12 | `ST-E04` | Look at screens/looks-E04-swing-hover.png (`--suite looks`): the hovered leg's note names both swings and their confirming bars. | Per DEFINITIONS#e04. |
 | E05 | Profile values without histogram | rec 2026-10-12 | `ST-E05` | None beyond ST-E05. | Same numbers as the profile. |
 | E06 | Bar statistics (TD) | rec 2026-10-12 | `CH-TIMEBARS` | See F09.07. | Grid equals raw. |
-| E08 | TD Pace & Pressure | rec 2026-10-12 | `ST-E08` | Acceleration / slowdown / exhaustion marks vs DEFINITIONS#td-pace on the desk replay (events need the 30-min baseline). | Per definition. |
+| E08 | TD Pace & Pressure | rec 2026-10-12 | `ST-E08` | Look at screens/looks-E08-pace.png (`--suite looks`): marks vs DEFINITIONS#td-pace (needs the 30-min baseline: --day 2026-10-23). | Per definition. |
 | E09 | TD Effort | rec 2026-10-12 | `ST-E09` | None beyond ST-E09 (NQ 40-tick range bars). | Per definition. |
-| E10 | TD Wall | rec 2026-10-12 | `ST-E10` | TD Wall bands at 11:58: states held / broken / pulled vs DEFINITIONS#td-wall (visual; thresholds automated). | Per definition (MBP-inferred stated). |
+| E10 | TD Wall | rec 2026-10-12 | `ST-E10` | Look at screens/looks-E10-wall.png (`--suite looks`): TD Wall bands held / broken / pulled vs DEFINITIONS#td-wall. | Per definition (MBP-inferred stated). |
 | E11 | TD Opening Range Projections | rec 2026-10-12 | — | See F08.07. | Per definition. |
 | E12 | Pattern Builder | rec 2026-10-12 | `PL-PATTERN-RULE` `PL-PATTERN-STATS` `PL-PATTERN-INPUTS` | See F15.03 / F15.04. | Per F15.03. |
 | E13 | Auto-backtester | rec 2026-10-12 | `PL-PATTERN-COSTS` | See F15.05. | Per F15.05. |
@@ -635,9 +637,9 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | E15 | TD Reload | rec 2026-10-12 | `ST-RELOAD` | See F13.03. | Per definition. |
 | E16 | TD Liquidity Scan | rec 2026-10-12 | `ST-SCAN` | See F13.04. | Per definition. |
 | E17 | Absorption (TD) | rec 2026-10-12 | `FL-SIG-ABSORPTION` `FL-DOM-SIGCOL` | None (the DOM Sig column marks at the re-derived absorption / sweep prices are automated). | Per docs/TAPE.md rule. |
-| E18 | Stop Run / Stop Spotter (TD) | rec 2026-10-12 | `FL-SIG-SWEEPS` `ST-E18` | MBO panel Stop Spotter at 11:58: each entry is a stop-run sweep of FL-SIG-SWEEPS (pools per definition). | Per definition (proxy stated). |
+| E18 | Stop Run / Stop Spotter (TD) | rec 2026-10-12 | `FL-SIG-SWEEPS` `ST-E18` | Look at screens/looks-E18-stop-spotter.png (`--suite looks`): each Stop Spotter entry is a stop-run sweep of FL-SIG-SWEEPS. | Per definition (proxy stated). |
 | E19 | Cumulative iceberg / stop | rec 2026-10-12 | `FL-SIG-SEEK` `FL-SIG-CUMTEXT` `FL-DOM-ICESTOP` | See F13.02. | Per F13.02. |
-| E20 | Liquidity Tracker / Regime | rec 2026-10-12 | `ST-E20` | Regime strip at 11:58: the class sequence vs DEFINITIONS#td-liquidity-regime (no independent TD Regime yet). | Per definition. |
+| E20 | Liquidity Tracker / Regime | rec 2026-10-12 | `ST-E20` | Look at screens/looks-E20-regime.png (`--suite looks`): regime strip class sequence vs DEFINITIONS#td-liquidity-regime. | Per definition. |
 | E21 | Option profile | Schwab, live RTH | — | See F14.01. | Per F14.01. |
 | E22 | Option levels | Schwab, live RTH | — | See F14.02. | Per F14.02. |
 | E24 | Option envelopes | Schwab, live RTH | — | See F14.02. | Per F14.02. |
@@ -652,7 +654,7 @@ Checks marked `--suite charts` run with `node scripts/acceptance/run.mjs --suite
 | F03 chart-library patch evaluation | Engineering backlog | none | `CH-LIBPIN` | Not an end-user check: 5.2.0 → 5.2.1 stays UNRESOLVED (decided outside acceptance). | Recorded decision; no automatic version change. |
 | F04 chart workflow | Chart workflow (F06–F19) | rec 2026-10-12 | `CH-TIMEBARS` | Covered by F06–F19 rows. | All F06–F19 rows pass. |
 | F05 flow/options exploration | Flow / options (F09–F15, E rows) | rec 2026-10-12, Schwab | `CH-FOOTPRINT` `FP-GROUP` `FP-IMBALANCE` `CH-PROFILE` `PROF-KINDS` `PROF-LEVELS` `TPO-IB` `STATS-COT` `RESET-SEGMENTS` | Covered by F09–F15 and E rows (their manual steps). | Those rows pass. |
-| Watchlist and confluence | Watchlist, roll warning, confluence | live RTH | `PLL-WATCHLIST` | Confluence Identifier on an ESZ6 chart: its levels are the inputs it names (visual). | Values current; warning shown. |
+| Watchlist and confluence | Watchlist, roll warning, confluence | live RTH | `PLL-WATCHLIST` | Look at screens/looks-confluence.png (`--suite looks`): the Confluence Identifier's levels are the inputs it names. | Values current; warning shown. |
 | Scanner | Scanner | live RTH | `PL-SCANNER` `PLL-SCANNER` | None beyond PL-SCANNER and PLL-SCANNER. | Sorted values equal stats. |
 | Correlation viewer | Correlation viewer | rec 2026-10-12 | `PL-CORRELATION` `CORR-CAPTIONS` | None beyond PL-CORRELATION and CORR-CAPTIONS. | Coefficient equals independent calculation. |
 | Runtime tool installation | Runtime tools | none | `PL-TOOL` | See F19.07. | Per F19.07. |
@@ -703,7 +705,7 @@ PROJECT's complete study inventory (conventional, auction / context, flow / insp
 | Conventional: Zig Zag | Zig Zag | rec 2026-10-12 | `ST-ZIGZAG` | None beyond ST-ZIGZAG. | Within 1e-7 relative of the documented formula. |
 | Context: Absolute Levels | Absolute Levels | rec 2026-10-12 | `ST-ABSOLUTE` | None beyond ST-ABSOLUTE. | Per DEFINITIONS#absolute-levels. |
 | Context: Auction Gap Tracker | Auction Gap Tracker | rec, 2 sessions | `ST-AGAP` | None beyond ST-AGAP (needs an earlier recorded day). | Per DEFINITIONS#auction-gap-tracker. |
-| Context: Confluence Identifier | Confluence Identifier | rec 2026-10-12, Schwab | `ST-CONFLUENCE` | With Schwab gamma levels: a band naming a gamma level among its members (visual). | Per DEFINITIONS#confluence-identifier. |
+| Context: Confluence Identifier | Confluence Identifier | rec 2026-10-12, Schwab | `ST-CONFLUENCE` | With Schwab gamma levels: a band naming a gamma level among its members (replay view: screens/looks-confluence.png). | Per DEFINITIONS#confluence-identifier. |
 | Context: Divergence Detector | Divergence Detector | rec 2026-10-12 | `ST-DIVERGENCE` | None beyond ST-DIVERGENCE. | Signal at the confirmation bar only. |
 | Context: FVG Identifier | FVG Identifier | rec 2026-10-12 | `ST-FVG` | None beyond ST-FVG. | Per DEFINITIONS#fvg-identifier. |
 | Context: Gap Detector | Gap Detector | rec 2026-10-12, rec, 2 sessions | `ST-GAPS` | None beyond ST-GAPS (session gaps need an earlier recorded day). | Per STUDIES#context-studies, DEFINITIONS#gap-detector. |
@@ -716,7 +718,7 @@ PROJECT's complete study inventory (conventional, auction / context, flow / insp
 | Context: Volume/Delta Sprint | Volume/Delta Sprint | rec 2026-10-12 | `ST-SPRINT` | Sprint marks need the 30-min baseline: on the desk replay at 11:58 (automated there). | Per DEFINITIONS#volume-delta-sprint. |
 | Flow: Bar POC | Bar POC | rec 2026-10-12 | `ST-BARPOC` | None beyond ST-BARPOC. | Per DEFINITIONS#bar-poc. |
 | Flow: Dynamic POC | Dynamic POC | rec 2026-10-12 | `ST-DPOC` `PROF-LEVELS` | None beyond ST-DPOC (rule / alert input is batch feat/rules-inputs-final). | Equals the session's developing POC / VA. |
-| Flow: Delta % Highlight | Delta % Highlight | rec 2026-10-12 | `ST-DELTAPCT` | Look: highlighted bars marked ▲ / ▼ with the value (screens/studies-flow.png). | Per DEFINITIONS#delta-pct-highlight. |
+| Flow: Delta % Highlight | Delta % Highlight | rec 2026-10-12 | `ST-DELTAPCT` | Look at screens/looks-delta-pct.png (`--suite looks`): highlighted bars marked ▲ / ▼ with the value. | Per DEFINITIONS#delta-pct-highlight. |
 | Flow: Delta Bar | Delta Bar | rec 2026-10-12 | `ST-CVD` | None beyond ST-CVD (delta mode). | Per DEFINITIONS#delta-cvd-variants. |
 | Flow: Delta Cumulative Candlestick | Delta Cumulative Candlestick | rec 2026-10-12 | `ST-CVD` `CH-CVD` | None beyond ST-CVD (band high / low = the candles' rule). | Per DEFINITIONS#delta-cvd-variants. |
 | Flow: Delta Cumulative Histogram | Delta Cumulative Histogram | rec 2026-10-12 | `ST-CVD` `CH-CVD` | None beyond ST-CVD and CH-CVD. | Per DEFINITIONS#delta-cvd-variants. |
@@ -725,33 +727,33 @@ PROJECT's complete study inventory (conventional, auction / context, flow / insp
 | Flow: Ratio Highlight | Ratio Highlight | rec 2026-10-12 | `ST-RATIO` | None beyond ST-RATIO. | Per DEFINITIONS#ratio-highlight. |
 | Flow: Speed of Tape | Speed of Tape | rec 2026-10-12 | `ST-SPEED` | None beyond ST-SPEED. | Per DEFINITIONS#speed-of-tape. |
 | Flow: Speed of Tape (Instant) | Speed of Tape (Instant) | rec 2026-10-12 | `ST-SPEEDI` `FL-TAPE-SPEED` | None beyond ST-SPEEDI and FL-TAPE-SPEED. | Per DEFINITIONS#speed-of-tape. |
-| Flow: Stop Spotter | Stop Spotter | rec 2026-10-12 | `ST-E18` `FL-SIG-SWEEPS` | MBO panel Stop Spotter list at 11:58: see E18. | Per DEFINITIONS#stop-spotter (inferred). |
+| Flow: Stop Spotter | Stop Spotter | rec 2026-10-12 | `ST-E18` `FL-SIG-SWEEPS` | MBO panel Stop Spotter list at 11:58: screens/looks-E18-stop-spotter.png (`--suite looks`); see E18. | Per DEFINITIONS#stop-spotter (inferred). |
 | Flow: Unfinished Auction | Unfinished Auction | rec 2026-10-12 | `ST-UNFINISHED` | None beyond ST-UNFINISHED. | Per DEFINITIONS#unfinished-auction. |
 | Flow: Volume | Volume | rec 2026-10-12 | `CH-TIMEBARS` `CH-VOLUME-PANE` | None beyond CH-VOLUME-PANE (definition and settings: feat/chart-studies-final, PR #42). | Bar volume equals the tape. |
 | Flow: Market Statistics | Market Statistics | rec 2026-10-12 | `ST-MSTATS` | None beyond ST-MSTATS. | Per DEFINITIONS#market-statistics. |
-| Flow: On Candle Stats | On Candle Stats | rec 2026-10-12 | `ST-CANDLESTATS` | Look: the written numbers at the candles (k format, signed delta). | Per DEFINITIONS#on-candle-stats. |
+| Flow: On Candle Stats | On Candle Stats | rec 2026-10-12 | `ST-CANDLESTATS` | Look at screens/looks-candle-stats.png (`--suite looks`): the written numbers at the candles (k format, signed delta). | Per DEFINITIONS#on-candle-stats. |
 | Flow: Overlay Chart | Overlay Chart | rec 2026-10-12 | `ST-OVERLAY` | None beyond ST-OVERLAY. | Per DEFINITIONS#overlay-chart. |
 | Flow: Overlay Symbol | Overlay Symbol | rec 2026-10-12 | `PL-OVERLAY` | Multi-day overlay from history bars (feat/chart-studies-final, PR #42): look at a two-day overlay. | Per DEFINITIONS#overlay-symbol. |
-| Flow: Annotations Overlay | Annotations Overlay | rec 2026-10-12 | `ST-NOTES` | Look: the note drawn at its bar and price. | Per DEFINITIONS#annotations-overlay. |
-| Flow: Text on Chart | Text on Chart | rec 2026-10-12 | `ST-TEXT` | Look: the text drawn at its price. | Per DEFINITIONS#text-on-chart. |
+| Flow: Annotations Overlay | Annotations Overlay | rec 2026-10-12 | `ST-NOTES` | Look at screens/looks-annotations.png (`--suite looks`): the note drawn at its bar and price. | Per DEFINITIONS#annotations-overlay. |
+| Flow: Text on Chart | Text on Chart | rec 2026-10-12 | `ST-TEXT` | Look at screens/looks-text.png (`--suite looks`): the text drawn at its price. | Per DEFINITIONS#text-on-chart. |
 | DOM: Absorption | DOM Absorption | rec 2026-10-12 | `FL-SIG-ABSORPTION` | See E17 (DOM Sig column at the absorption prices). | Per docs/TAPE.md rule. |
 | DOM: Big Trades | DOM Big Trades | rec 2026-10-12 | `FL-BUBBLES-MANUAL` | DOM Big Trades column at 11:58: rows ≥ N equal the prints (batch acceptance/flow2). | Equals qualifying prints. |
 | DOM: Book Speed | DOM Book Speed | rec 2026-10-12 | `FL-HEAT-SPREAD` | DOM Book Speed strip: updates/s with coverage (batch acceptance/flow2). | Equals book updates per second. |
 | DOM: Cumulative Iceberg/Stop | DOM Cumulative Iceberg/Stop | rec 2026-10-12 | `FL-SIG-SEEK` | DOM E19 strip totals = MBO panel (batch acceptance/flow2). | Per DEFINITIONS#td-dom-ice-stop. |
 | DOM: Cumulative Volume Delta | DOM CVD | rec 2026-10-12 | `CH-CVD` | DOM CVD strip with a size filter (batch acceptance/flow2). | Equals session delta. |
 | DOM: Delta Bar | DOM Delta Bar | rec 2026-10-12 | `ST-CVD` | DOM Delta Bar strip at 11:58 (batch acceptance/flow2). | Equals bar delta. |
-| DOM: Important Levels | DOM Important Levels | rec, 2 sessions | `ST-IMPORTANT` | No DOM variant yet (batch feat/dom-reference-final); then the DOM rows = the chart study. | Equals the chart study. |
+| DOM: Important Levels | DOM Important Levels | rec, 2 sessions | `ST-IMPORTANT` | DOM Important Levels rows = the chart study: screens/looks-dom-important.png (`--suite looks`); prior levels: --day 2026-10-23. | Equals the chart study. |
 | DOM: POC Dynamic | DOM POC Dynamic | rec 2026-10-12 | `ST-DPOC` | DOM POC column at 11:58 = ST-DPOC's newest POC (batch acceptance/flow2). | Per DEFINITIONS#td-dom-variants. |
 | DOM: Volume Profile | DOM Volume Profile | rec 2026-10-12 | `FL-DOM-PROFILES` | None beyond FL-DOM-PROFILES. | Each profile independent. |
 | DOM: Session Imbalance | DOM Session Imbalance | rec 2026-10-12 | `ST-SESSIMB` | DOM Session Imbalance column rows = ST-SESSIMB rows (batch acceptance/flow2). | Per DEFINITIONS#td-dom-variants. |
 | DOM: Spread Bid/Ask | DOM Spread | rec 2026-10-12 | `FL-DOM-SPREAD` `FL-HEAT-SPREAD` | None beyond FL-DOM-SPREAD and FL-HEAT-SPREAD. | Spread equals ask − bid. |
 | DOM: Stop Run | DOM Stop Run | rec 2026-10-12 | `FL-SIG-SWEEPS` | None beyond FL-SIG-SWEEPS. | Per E18. |
-| DOM: Volume | DOM Volume | rec 2026-10-12 | `FL-DOM-PROFILES` | DOM Volume column settings (feat/chart-studies-final, PR #42): look at the column per setting. | Equals traded volume per price. |
+| DOM: Volume | DOM Volume | rec 2026-10-12 | `FL-DOM-PROFILES` | Look at screens/looks-dom-volume-1…4-*.png (`--suite looks`): the VP column per setting (plain, split, no side out, %). | Equals traded volume per price. |
 | DOM: Volume Swing | DOM Volume Swing | rec 2026-10-12 | `ST-VOLSWING` | DOM Volume Swing column = ST-VOLSWING legs (batch acceptance/flow2). | Per DEFINITIONS#td-dom-variants. |
 | DOM: VWAP + Envelopes | DOM VWAP + Envelopes | rec 2026-10-12 | `DOM-VWAP` | DOM VWAP RTH / week / rolling periods (batch acceptance/flow2). | Session VWAP = Σp·v ÷ Σv. |
 | Named: Session VWAP and deviation bands | Session VWAP and deviation bands | rec 2026-10-12 | `STUDY-VWAP` `DOM-VWAP` `STUDY-VWAP-ROLLING` | None beyond STUDY-VWAP-ROLLING (rolling and percent envelopes). | Per docs/STUDIES.md#vwap. |
 | Named: Imbalance and stacked imbalance | Imbalance and stacked imbalance | rec 2026-10-12 | `FP-IMBALANCE` `ST-IMBTRACK` | None beyond FP-IMBALANCE and ST-IMBTRACK. | Marks at exactly those rows. |
-| Named: Unfinished Auction Tracker | Unfinished Auction Tracker | rec 2026-10-12 | `ST-UNFINISHED` | Look: the built-in tracker's lines end where ST-UNFINISHED repairs them. | Per DEFINITIONS#unfinished-auction. |
+| Named: Unfinished Auction Tracker | Unfinished Auction Tracker | rec 2026-10-12 | `ST-UNFINISHED` | Look at screens/looks-ua-tracker.png (`--suite looks`): the built-in tracker's lines end where ST-UNFINISHED repairs them. | Per DEFINITIONS#unfinished-auction. |
 | Named: Higher timeframe overlay | Higher timeframe overlay | rec 2026-10-12 | `CH-HTF` `ST-OVERLAY` | None beyond CH-HTF and ST-OVERLAY. | HTF OHLC equal the higher period. |
 | Named: Session levels | Session levels | rec, 2 sessions | `ST-IMPORTANT` `STUDY-SESSIONLEVELS` | None beyond STUDY-SESSIONLEVELS (prior H / L / C on a two-session replay). | Equal the prior session. |
 | Named: Visible range volume profile | Visible range volume profile | rec 2026-10-12 | `PROF-KINDS` | None beyond PROF-KINDS. | Profile equals the visible bars. |

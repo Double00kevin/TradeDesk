@@ -7,7 +7,7 @@
 // src/desk/dom.ts and src/core/domstudies.mjs; keyboard shortcuts in src/desk/shortcuts.ts.
 
 import { h, icon, menu, dialog, form, toast, type Field } from '../ui';
-import { theme, rgba, sideColor } from '../theme';
+import { theme, rgba, sideColor, onTheme } from '../theme';
 import { formatTick, formatVolume } from '../../core/instrument.mjs';
 import { marketBinding, frameLoop } from './market-panel';
 import { renderInfo, type RenderInfo } from '../render-info';
@@ -114,6 +114,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
   const orderCache = new OrderFilterCache(5000, 80); let visibleRows: number[] = [], orderTimer: any = null;
   const save = () => Object.assign(state, { columns, widths, rowH, psSeconds, psMode, source, minOrder, chgUnit, big, signals: sig, strips, flow, variants, levels, showUnits, showContext, ownLine, profiles, tradedFrom, volume: volSet, auctions });
   const redraw = () => { seen = ''; };
+  const offTheme = onTheme(() => redraw()); // a theme change repaints the ladder (a paused replay has no data change to trigger it)
   /** The data clock (docs/DOM.md): replay → the later of the store's replay position and the hub's replay clock (domClockUs), live → the wall clock. */
   const nowUs = () => { const id = binding ? binding.id : null; return domClockUs(id, store?.replayAt?.clockUs, ctx.replayOf(id)?.clockUs, Date.now()); };
 
@@ -182,6 +183,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     if (c.startsWith('prof:')) { const p = profiles.find(q => 'prof:' + q.id === c); return { label: p ? profileLabel(p) : '?', width: 70, unit: 'exec ct', kind: 'executed', def: p ? 'Profile ' + p.id + ': ' + p.kind + ' of executed contracts, ' + (p.scope === 'reset' ? 'since its own reset' + (p.resetUs ? '' : ' (not reset yet: session start)') : p.scope === 'rth' ? 'RTH segment' : 'session') : '' }; }
     const i = COLUMN_INFO[c as Fixed];
     if (c === 'chgClose' || c === 'chgOpen') return { ...i, unit: chgUnit === 'percent' ? '%' : chgUnit };
+    if (c === 'volume' && volSet.unit === 'percent') return { ...i, unit: '% session', def: i.def + ' — shown as a percentage of the session\'s executed contracts (VP column units)' };
     if (c === 'pullstack') return { ...i, label: psMode === 'exFills' ? 'P/S ex' : 'P/S', def: i.def + (psMode === 'exFills' ? ', excluding executions (approximate: MBP change + volume executed against that side in the window)' : ' (net: includes fills)') };
     return i;
   }
@@ -646,5 +648,5 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     canvas.dataset.dd = JSON.stringify({ i: k, last: dd.bars[k]?.last ?? null, start: dd.bars[k]?.start ?? null, ranges: dd.ranges.map(r => r.index), values: latest.map(x => x && [x.delta, x.max, x.min, x.unknown]), markers: dd.markers[k] ?? null }); // inspection hook
   }
   save();
-  return { element: root, kind: 'dom', state: () => ({ ...state, marketId: binding.id, link: binding.link, columns, widths, rowH, psSeconds, ownLine }), dispose: () => { stop(); binding.dispose(); unshortcut(); if (orderTimer) clearInterval(orderTimer); }, setMarket: binding.setMarket, retarget: binding.retarget, rendered: () => rendered };
+  return { element: root, kind: 'dom', state: () => ({ ...state, marketId: binding.id, link: binding.link, columns, widths, rowH, psSeconds, ownLine }), dispose: () => { stop(); offTheme(); binding.dispose(); unshortcut(); if (orderTimer) clearInterval(orderTimer); }, setMarket: binding.setMarket, retarget: binding.retarget, rendered: () => rendered };
 }

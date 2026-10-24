@@ -26,13 +26,27 @@ import { attachShortcuts, cycleValue } from '../shortcuts';
  * panel is unlinked or no such chart is open.
  */
 export function linkedChartSpec(panels: Iterable<{ kind: string; state: () => any }> | null | undefined, link: string, marketId: string | null): BarSpec | null {
-  if (!panels || !marketId || !link || link === 'none') return null;
+  return linkedChartSpecs(panels, link, marketId)[0] ?? null;
+}
+/** Every chart of `marketId` in link group `link`, in workspace order: the first one's bars give the swing pools (DEFINITIONS R12). */
+export function linkedChartSpecs(panels: Iterable<{ kind: string; state: () => any }> | null | undefined, link: string, marketId: string | null): BarSpec[] {
+  const out: BarSpec[] = [];
+  if (!panels || !marketId || !link || link === 'none') return out;
   for (const p of panels) {
     if (p?.kind !== 'chart') continue;
     let st: any = null; try { st = p.state(); } catch { continue; }
-    if (st && st.link === link && st.marketId === marketId && st.config?.spec?.kind) return st.config.spec as BarSpec;
+    if (st && st.link === link && st.marketId === marketId && st.config?.spec?.kind) out.push(st.config.spec as BarSpec);
   }
-  return null;
+  return out;
+}
+/**
+ * The pools note: which chart's bars (DEFINITIONS R12: the first chart of this market in the link group). When the group holds
+ * charts of this market with other bar types, it says so, so a 1m chart beside the panel is never mistaken for the source.
+ */
+export function swingPoolsNote(specs: BarSpec[]): string {
+  if (!specs.length) return 'Swing-point pools off: no chart of this market in this panel\'s link group.';
+  const first = specLabel(specs[0]), others = [...new Set(specs.slice(1).map(specLabel))].filter(l => l !== first);
+  return 'Swing-point pools from the linked chart\'s ' + first + ' bars' + (others.length ? ' (the first chart of this market in the link group; also linked: ' + others.join(', ') + ')' : '') + ' (rebuilt here from the loaded tape; confirmed Swing Points, L 2 / R 2).';
 }
 
 export function createMboPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
@@ -52,13 +66,15 @@ export function createMboPanel(ctx: DeskContext, state: any, doc: Document, titl
   /** Swing-point pools: the linked chart's bar type, bars rebuilt here from the loaded tape (cached per tape and type). */
   let swing: { tape: unknown; resets: number; label: string; builder: BarBuilder } | null = null;
   const panelsOf = () => ((ctx as any).workspace ?? (globalThis as any).tradedesk?.workspace)?.panels?.values?.() ?? null;
+  /** The linked charts' bar types now (part of the signal list's redraw key: a changed / closed chart re-renders the pools). */
+  const linkedSpecs = () => linkedChartSpecs(panelsOf(), binding.link, binding.id);
   function swingBars(s: MarketStore) {
-    const spec = linkedChartSpec(panelsOf(), binding.link, binding.id);
-    if (!spec) { swing = null; return { bars: [] as any[], note: 'Swing-point pools off: no chart of this market in this panel\'s link group.' }; }
+    const specs = linkedSpecs(), spec = specs[0];
+    if (!spec) { swing = null; return { bars: [] as any[], note: swingPoolsNote(specs) }; }
     const label = specLabel(spec);
     if (!swing || swing.tape !== s.tape || swing.resets !== s.resets || swing.label !== label) swing = { tape: s.tape, resets: s.resets, label, builder: new BarBuilder(spec, s.sessionStart || 0, String(s.inst.exchange || 'CME'), gridBands(s.inst)) };
     swing.builder.update(s.tape);
-    return { bars: swing.builder.bars, note: 'Swing-point pools from the linked chart\'s ' + label + ' bars (rebuilt here from the loaded tape; confirmed Swing Points, L 2 / R 2).' };
+    return { bars: swing.builder.bars, note: swingPoolsNote(specs) };
   }
   const binding = marketBinding(ctx, state, doc, header, s => { store = s; }, title, 'Order book (MBO)');
   levelsSel.addEventListener('change', () => { state.levels = Number(levelsSel.value); });
@@ -84,7 +100,7 @@ export function createMboPanel(ctx: DeskContext, state: any, doc: Document, titl
   /** Signals list with evidence labels; one expanded at a time shows model, rule, evidence, history and limitations. */
   function renderSignals() {
     const s = store; if (!s?.ready) { sigBox.replaceChildren(); return; }
-    const key = s.id + '|' + evidenceSel.value + '|' + open + '|' + s.mboState;
+    const key = s.id + '|' + evidenceSel.value + '|' + open + '|' + s.mboState + '|' + linkedSpecs().map(specLabel).join(',');
     if (s.signalsVersion === seenSignals && key === seenKey) return;
     seenSignals = s.signalsVersion; seenKey = key;
     const ex = s.inst.exchange, clock = (us: number) => { const p = exchangeClock(ex, us / 1000); return String(p.hour).padStart(2, '0') + ':' + String(p.minute).padStart(2, '0') + ':' + String(p.second).padStart(2, '0'); };

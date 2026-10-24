@@ -9,6 +9,7 @@
 // lastT } — tickBars() turns ./expect.mjs timeBars into these. Every series is an array with one value per bar, null = unknown.
 
 import { toTick, zoneParts, zoneTime } from './expect.mjs';
+import { maxOf } from './arrays.mjs';
 
 const nul = n => new Array(n).fill(null);
 /** expect.mjs timeBars (prices) → bars in ticks, with lastT (the bar's last print) from the rows. */
@@ -393,7 +394,7 @@ export function volumeSwingTd(bars, rev) {
 /** R2 value area and R3 POC tie of a profile Map tick → volume: { poc, vah, val, high, low }. */
 export function profileLevels(rows, pct = 70, tie = 'low') {
   const ks = [...rows.keys()].filter(k => rows.get(k) > 0).sort((a, b) => a - b); if (!ks.length) return { poc: null, vah: null, val: null, high: null, low: null };
-  const lo = ks[0], hi = ks.at(-1), at = k => rows.get(k) || 0, max = Math.max(...ks.map(at)), tied = ks.filter(k => at(k) === max), mid = (lo + hi) / 2;
+  const lo = ks[0], hi = ks.at(-1), at = k => rows.get(k) || 0, max = maxOf(ks, at), tied = ks.filter(k => at(k) === max), mid = (lo + hi) / 2;
   const poc = tie === 'high' ? tied.at(-1) : tie === 'center' ? tied.reduce((b, k) => Math.abs(k - mid) < Math.abs(b - mid) ? k : b, tied[0]) : tied[0];
   let total = 0; for (const k of ks) total += at(k);
   let up = poc, dn = poc, inside = at(poc);
@@ -430,7 +431,7 @@ export function ratioHighlight(bars, V = 1) {
 export function barPoc(bars, by = 'volume', tie = 'low') {
   return bars.map(b => {
     if (!b.cells?.size) return null; const val = c => by === 'bid' ? c[0] : by === 'ask' ? c[1] : by === 'delta' ? Math.abs(c[1] - c[0]) : c[0] + c[1] + c[2];
-    const ks = [...b.cells.keys()].sort((p, q) => p - q), max = Math.max(...ks.map(k => val(b.cells.get(k)))), tied = ks.filter(k => val(b.cells.get(k)) === max);
+    const ks = [...b.cells.keys()].sort((p, q) => p - q), max = maxOf(ks, k => val(b.cells.get(k))), tied = ks.filter(k => val(b.cells.get(k)) === max);
     return tie === 'high' ? tied.at(-1) : tie === 'close' ? tied.reduce((x, k) => Math.abs(k - b.close) < Math.abs(x - b.close) ? k : x, tied[0]) : tied[0];
   });
 }
@@ -441,15 +442,17 @@ export function cvdOf(bars, keyOf, mode = 'cvd') {
 }
 /** Unfinished Auction: open highs / lows (bid and ask both ≥ V at the extreme) not yet traded beyond, at each bar. */
 export function unfinished(bars, V = 1) {
-  const n = bars.length, openHighs = nul(n), openLows = nul(n); let hs = [], ls = [];
+  const n = bars.length, openHighs = nul(n), openLows = nul(n), levels = []; let hs = [], ls = [];
   for (let i = 0; i < n; i++) {
     const b = bars[i];
-    hs = hs.filter(h => !(b.high > h)); ls = ls.filter(l => !(b.low < l));
+    for (const x of hs) if (b.high > x.tick) x.repairedAt = i; for (const x of ls) if (b.low < x.tick) x.repairedAt = i;
+    hs = hs.filter(x => x.repairedAt == null); ls = ls.filter(x => x.repairedAt == null);
     const ch = b.cells?.get(b.high), cl = b.cells?.get(b.low);
-    if (ch && ch[0] >= V && ch[1] >= V) hs.push(b.high); if (cl && cl[0] >= V && cl[1] >= V) ls.push(b.low);
+    if (ch && ch[0] >= V && ch[1] >= V) { const x = { kind: 'high', tick: b.high, at: i, repairedAt: null }; hs.push(x); levels.push(x); }
+    if (cl && cl[0] >= V && cl[1] >= V) { const x = { kind: 'low', tick: b.low, at: i, repairedAt: null }; ls.push(x); levels.push(x); }
     openHighs[i] = hs.length; openLows[i] = ls.length;
   }
-  return { openHighs, openLows };
+  return { openHighs, openLows, _levels: levels }; // _levels: each unfinished extreme with its bar and the bar that repaired it (acceptance/looks; not compared)
 }
 /** Imbalance Tracker: stacked zones per bar (footprint rule), open until a later bar's range overlaps (R6). */
 export function imbalanceTracker(bars, p = {}) {
@@ -625,7 +628,7 @@ export function divergenceTd(bars, ind, rev = 20, { maxBars = 50, hidden = 0 } =
  * confirmed when every member is final. Outputs price, score, count (clusters), confirmed.
  */
 export function confluenceTd(bars, keyOf, { tolerance = 4, minTypes = 3, ibMinutes = 60 } = {}) {
-  const n = bars.length, o = { price: nul(n), score: nul(n), count: nul(n), confirmed: nul(n) }; let key, rows, pv, v, ib;
+  const n = bars.length, o = { price: nul(n), score: nul(n), count: nul(n), confirmed: nul(n), _members: nul(n) }; let key, rows, pv, v, ib; // _members: the strongest cluster's levels (acceptance/looks; not compared)
   for (let i = 0; i < n; i++) {
     const b = bars[i], s = keyOf(b.start);
     if (s !== key) { key = s; rows = new Map(); pv = 0; v = 0; ib = null; }
@@ -640,10 +643,10 @@ export function confluenceTd(bars, keyOf, { tolerance = 4, minTypes = 3, ibMinut
     if (v > 0) { lv.push({ price: pv / v, type: 'vwap', final: false }); lv.push({ price: profileLevels(rows, 70, 'low').poc, type: 'dpoc', final: false }); }
     lv.sort((x, y) => x.price - y.price || x.type.localeCompare(y.type));
     const cl = [];
-    for (let k = 0; k < lv.length;) { const st = lv[k].price, m = []; while (k < lv.length && lv[k].price <= st + tolerance) m.push(lv[k++]); const types = new Set(m.map(x => x.type)); if (types.size >= minTypes) cl.push({ price: Math.round(m.reduce((a, x) => a + x.price, 0) / m.length), score: types.size, confirmed: m.every(x => x.final !== false) }); }
+    for (let k = 0; k < lv.length;) { const st = lv[k].price, m = []; while (k < lv.length && lv[k].price <= st + tolerance) m.push(lv[k++]); const types = new Set(m.map(x => x.type)); if (types.size >= minTypes) cl.push({ price: Math.round(m.reduce((a, x) => a + x.price, 0) / m.length), score: types.size, confirmed: m.every(x => x.final !== false), members: m.map(x => ({ type: x.type, price: x.price, final: x.final !== false })) }); }
     o.count[i] = cl.length; if (!cl.length) continue;
     const best = cl.slice().sort((x, y) => y.score - x.score || Math.abs(x.price - b.close) - Math.abs(y.price - b.close))[0];
-    o.price[i] = best.price; o.score[i] = best.score; o.confirmed[i] = best.confirmed ? 1 : 0;
+    o.price[i] = best.price; o.score[i] = best.score; o.confirmed[i] = best.confirmed ? 1 : 0; o._members[i] = best.members;
   }
   return o;
 }
@@ -703,3 +706,39 @@ export function wallThreshold(levels, side, { k = 5, floor = 50, n = 10 } = {}) 
 }
 /** TD Reload auto-threshold sample: the monitored (±range ticks of the mid, rounded) non-empty bid and ask level sizes. */
 export function reloadSample(levels, range = 20) { const { bb, ba } = bestOfLevels(levels); if (bb == null || ba == null) return []; const mid = Math.round((bb + ba) / 2), out = []; for (let k = mid - range; k <= mid + range; k++) { const l = levels.get(k); if (l) { if (l[0] > 0) out.push(l[0]); if (l[1] > 0) out.push(l[1]); } } return out; }
+
+/**
+ * TD Regime per completed minute — the harness's own reading of DEFINITIONS#td-liquidity-regime, printed by acceptance/looks
+ * beside the regime strip (no check compares it; the desk's own reading of the trailing medians may differ, so a differing class
+ * is judged from these inputs). samples: heat samples [{ t (ms), levels, e (book updates since the previous sample) }];
+ * restartIdx: Set of sample indices that restart (C7); bars: 1-minute bars (ticks) up to the clock; clockUs: the data clock.
+ * Per minute: depth = median of its samples' depth (±10 ticks of mid, nearDepthOf), upd = Σ e ÷ 60 (updates / s), range = bar
+ * high − low (ticks). d, u, v = the minute's value ÷ the median of the same value over the previous ≤ 30 minutes since the last
+ * restart (≥ 10 of them, else null). Class: Stressed (d < 0.5 and (u > 2 or v > 2)), Thin (d < 0.7), Active (u > 1.5 or v > 1.5),
+ * Thick (d > 1.5 and v < 0.75), else Normal; without book samples range-only: Active v > 1.5, Quiet v < 0.5, else Normal. A minute
+ * holding a restart, or with a ratio missing, is "no data". Regime: a class becomes the regime after 2 consecutive minutes meet it.
+ */
+export function regimeMinutes(samples, restartIdx, bars, clockUs) {
+  const nowMin = Math.floor(clockUs / 60e6), byMin = new Map();
+  samples.forEach((x, i) => { const m = Math.floor(x.t * 1000 / 60e6); if (m >= nowMin) return; const o = byMin.get(m) || { depths: [], upd: 0, restart: false }; const d = nearDepthOf(x.levels, 10); if (d != null) o.depths.push(d); o.upd += x.e || 0; if (restartIdx.has(i)) o.restart = true; byMin.set(m, o); });
+  const ranges = new Map(bars.filter(b => b.trades && Math.floor(b.start / 60e6) < nowMin).map(b => [Math.floor(b.start / 60e6), b.high - b.low]));
+  const minutes = [...new Set([...byMin.keys(), ...ranges.keys()])].sort((a, b) => a - b), book = byMin.size > 0, hist = [], out = [];
+  let candidate = null, run = 0, regime = null;
+  for (const m of minutes) {
+    const o = byMin.get(m), range = ranges.get(m) ?? null;
+    if (o?.restart) hist.length = 0;
+    const cur = { m, depth: o?.depths.length ? median(o.depths) : null, upd: o ? o.upd / 60 : null, range };
+    const prev = hist.filter(h => h.m >= m - 30), ratio = (k, v) => { const xs = prev.map(h => h[k]).filter(x => x != null); const md = xs.length >= 10 ? median(xs) : null; return v == null || !md ? null : v / md; };
+    const d = book ? ratio('depth', cur.depth) : null, u = book ? ratio('upd', cur.upd) : null, v = ratio('range', range);
+    let cls;
+    if (o?.restart) cls = 'no data';
+    else if (!book) cls = v == null ? 'no data' : v > 1.5 ? 'Active' : v < 0.5 ? 'Quiet' : 'Normal';
+    else if (d == null || u == null || v == null) cls = 'no data';
+    else cls = d < 0.5 && (u > 2 || v > 2) ? 'Stressed' : d < 0.7 ? 'Thin' : u > 1.5 || v > 1.5 ? 'Active' : d > 1.5 && v < 0.75 ? 'Thick' : 'Normal';
+    if (cls === 'no data') { candidate = null; run = 0; } else if (cls === candidate) run++; else { candidate = cls; run = 1; }
+    if (run >= 2) regime = candidate;
+    out.push({ minute: m * 60e6, d, u, v, cls, regime });
+    hist.push(cur);
+  }
+  return out;
+}
