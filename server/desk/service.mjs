@@ -26,7 +26,7 @@ import { derivedRoot, readSeekIndex, writeSeekIndex, readPieceIndex, writePieceI
 import { RECOVERY_VERSION } from './recovery.mjs';
 import { refFields, applyReplayLine } from './replay-apply.mjs';
 import { parallelReplay, workerCount, keyframeDue } from './replay-worker.mjs';
-import { judge, seekKind, missLine, memoryReport, HEAP_BUDGET_BYTES, HEAP_PRESSURE } from './replay-budgets.mjs';
+import { judge, seekKind, missLine, memoryReport, HEAP_BUDGET_BYTES, HEAP_PRESSURE, CHECKPOINT_ROOM } from './replay-budgets.mjs';
 import { HEAP_REFUSE_BYTES } from './hub-metrics.mjs';
 import { AlertEngine } from './alerts.mjs';
 import { PatternStore } from './patterns.mjs';
@@ -1131,13 +1131,17 @@ export class DeskService {
   /**
    * The checkpoint cap for this take: the configured cap, but under heap pressure (heap above HEAP_PRESSURE of the 2 GB hub
    * budget, docs/DEFINITIONS.md#budgets) half of what this replay's checkpoints hold now, so their spacing doubles and the
-   * memory is given back. Counted on the replay (status: checkpoints.memoryThinned).
+   * memory is given back; and at most the heap below CHECKPOINT_ROOM of the budget that the rest of the hub leaves. Counted
+   * on the replay (status: checkpoints.memoryThinned).
    */
   checkpointCapNow(r) {
-    const cap = this.checkpointCap();
-    if (this.memoryNow().heapUsed <= HEAP_PRESSURE * HEAP_BUDGET_BYTES || r.checkpoints.length < 2) return cap;
-    r.memoryThinned = (r.memoryThinned || 0) + 1;
-    return Math.min(cap, Math.floor(r.checkpointBytes / 2));
+    let cap = this.checkpointCap();
+    const heap = this.memoryNow().heapUsed;
+    if (heap > HEAP_PRESSURE * HEAP_BUDGET_BYTES && r.checkpoints.length >= 2) { r.memoryThinned = (r.memoryThinned || 0) + 1; cap = Math.min(cap, Math.floor(r.checkpointBytes / 2)); }
+    // And never more than the room below CHECKPOINT_ROOM of the budget that everything else leaves (fix/full-day-replay).
+    const room = Math.max(0, Math.floor(CHECKPOINT_ROOM * HEAP_BUDGET_BYTES - (heap - r.checkpointBytes)));
+    if (room < cap) { if (r.checkpointBytes > room) r.memoryThinned = (r.memoryThinned || 0) + 1; cap = room; }
+    return cap;
   }
   /** Keep a timed open/seek against its budget on the replay; a miss is logged (docs/DEFINITIONS.md#budgets). */
   recordBudget(r, action, j) {

@@ -256,3 +256,27 @@ test('platform harness: the expected tape of a day with BB lines kept as times e
     } finally { await rm(runtime, { recursive: true, force: true }); }
   }
 });
+
+test('kept checkpoints use only the heap below half the budget that the rest of the hub leaves; the replay state is the same', async () => {
+  const { H13, A, B, MIN = 60e6, temp, deskWithoutKeyframes, shutdown, digests, sameState, recordSimulated } = await import('./helpers/replay-fixtures.mjs');
+  const { HEAP_BUDGET_BYTES, CHECKPOINT_ROOM } = await import('../server/desk/replay-budgets.mjs');
+  const { rm } = await import('node:fs/promises'); const { join } = await import('node:path');
+  const runtime = await temp();
+  try {
+    const { endUs } = await recordSimulated(join(runtime, 'live-store'));
+    const range = { source: 'sim', keys: [A, B], fromUs: H13, toUs: endUs + MIN };
+    const calm = deskWithoutKeyframes(runtime), full = deskWithoutKeyframes(runtime);
+    calm.parallelMinLinesOverride = full.parallelMinLinesOverride = Infinity; // desk thread: checkpoints are taken
+    let rf = null;
+    // "Everything else" holds the room minus 1 MB: one checkpoint of these small markets still fits beside it, two do not.
+    full.memorySource = () => ({ heapUsed: CHECKPOINT_ROOM * HEAP_BUDGET_BYTES - 2 ** 20 + (rf?.checkpointBytes || 0), rss: 0 });
+    const oc = await calm.openReplay(range), of = await full.openReplay(range), rc = calm.replays.get(oc.group); rf = full.replays.get(of.group);
+    await calm.controlReplay({ id: oc.id, action: 'seek', value: endUs - 5 * MIN }); await full.controlReplay({ id: of.id, action: 'seek', value: endUs - 5 * MIN });
+    assert.ok(rc.checkpoints.length >= 3 && rc.checkpointBytes > 2 * 2 ** 20, 'calm keeps ' + rc.checkpoints.length + ' (' + rc.checkpointBytes + ' bytes)');
+    assert.ok(rf.checkpointBytes <= 2 ** 20 && rf.checkpoints.length < rc.checkpoints.length && rf.memoryThinned > 0, 'kept ' + rf.checkpoints.length + ' (' + rf.checkpointBytes + ' bytes)');
+    sameState(digests(full, rf), digests(calm, rc));
+    await calm.controlReplay({ id: oc.id, action: 'seek', value: H13 + 20 * MIN }); await full.controlReplay({ id: of.id, action: 'seek', value: H13 + 20 * MIN });
+    sameState(digests(full, rf), digests(calm, rc));
+    await shutdown(calm, full);
+  } finally { await rm(runtime, { recursive: true, force: true }); }
+});

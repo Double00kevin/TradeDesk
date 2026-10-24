@@ -17,6 +17,12 @@ export const SEEK_BUDGET_MS = {
 export const HEAP_BUDGET_BYTES = 2 * 1024 ** 3, RSS_BUDGET_BYTES = 3 * 1024 ** 3;
 /** Above this share of the heap budget, the replay checkpoint cap shrinks to what the checkpoints hold now minus half. */
 export const HEAP_PRESSURE = 0.8;
+/**
+ * Kept in-memory replay checkpoints may use only the heap left below this share of the budget by everything else
+ * (fix/full-day-replay: one checkpoint of twelve full-MBO-day markets is ~0.5 GB beside the markets' own ~0.6 GB, which with
+ * a seek's snapshots reached 1.92 GB post-GC on an isolated hub; seeks then resume from keyframes on disk instead).
+ */
+export const CHECKPOINT_ROOM = 0.5;
 
 /** The budget kind of a seek, from how it was served. */
 export function seekKind({ fromKeyframe, fromCheckpoint, backward }) {
