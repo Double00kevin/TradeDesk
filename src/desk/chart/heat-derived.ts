@@ -88,3 +88,21 @@ export function ramp(stops: string[]): Uint8ClampedArray {
 export function lutColor(lut: Uint32Array, i: number) { const v = lut[Math.max(0, Math.min(255, i))]; return `rgba(${v & 255},${(v >>> 8) & 255},${(v >>> 16) & 255},${((v >>> 24) & 255) / 255})`; }
 
 export const REGIME_COLORS: Record<string, string> = { Stressed: '#e0384a', Thin: '#e0a138', Active: '#3aa0ff', Thick: '#2fbf71', Normal: '#7a7a7a', Quiet: '#4a4a6a' };
+/**
+ * How one TD Regime strip cell is painted (docs/HEATMAP.md#regime; round 7 review: a provisional Normal cell — grey at 0.35 —
+ * was the same RGB as a warming cell, so "provisional" could not be seen for Normal). Four styles that differ for every class:
+ * - current (a regime is in force at that minute): its regime colour, solid (`fill` 0.85);
+ * - provisional (classified, no regime confirmed since the last restart): its class colour hollow — a faint fill (0.22) with
+ *   1 px edges in the class colour (`edge` 0.9: top and bottom always, the sides when the cell is at least 4 px wide);
+ * - warming: a dim neutral (`fill` textDim 0.1) with a dotted centre line (`dots` textDim 0.6), no class colour;
+ * - no data: almost clear (`fill` textDim 0.06), hatched with diagonal strokes (`hatch` textDim 0.65).
+ */
+export type RegimeCellPaint = { style: 'current' | 'provisional' | 'warming' | 'no data'; fill: string; edge?: string; dots?: string; hatch?: string };
+export function regimeCellPaint(m: { status?: string; cls?: string | null; regime?: string | null }, textDim: string): RegimeCellPaint {
+  const a = (hex: string, x: number) => { const [r, g, b] = rgb(hex); return `rgba(${r},${g},${b},${x})`; };
+  if (m.status === 'no data') return { style: 'no data', fill: a(textDim, 0.06), hatch: a(textDim, 0.65) };
+  if (m.status === 'warming') return { style: 'warming', fill: a(textDim, 0.1), dots: a(textDim, 0.6) };
+  if (m.regime) return { style: 'current', fill: a(REGIME_COLORS[m.regime] || textDim, 0.85) };
+  const c = REGIME_COLORS[m.cls ?? ''] || textDim;
+  return { style: 'provisional', fill: a(c, 0.22), edge: a(c, 0.9) };
+}
