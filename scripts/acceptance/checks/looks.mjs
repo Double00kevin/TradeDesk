@@ -101,10 +101,33 @@ export class Looks {
     await this.page.mouse.move(2, 2); await sleep(300); return (await this.ui.info(id, false)).rendered;
   }
   async key(id, k) { const before = await this.ui.draws(id); await this.ui.focusPlot(id); await this.page.keyboard.press(k); await this.ui.redrawn(id, before, { timeoutMs: 10_000, settleMs: 80 }).catch(() => null); }
-  /** Indices of the bars wholly inside the plot (newest last). */
-  async visible(id) { const g = await this.ui.geom(id), out = []; for (let i = g.r.bars - 1; i >= 0; i--) { const x = g.x(i); if (x + g.r.spacing / 2 > g.box.x + g.plotW) continue; if (x - g.r.spacing / 2 < g.box.x) break; out.unshift(i); } return out; }
-  /** Screenshot of one panel, or of the smallest box holding several (side-by-side looks). */
-  async shot(ids, name) {
+  /** Indices of the bars in view (newest last): those whose centre is inside the plot (barsInView); `whole`: only bars wholly inside. */
+  async visible(id, { whole = false } = {}) { const g = await this.ui.geom(id); return barsInView(g.r.bars, g.x, g.r.spacing, g.box.x, g.box.x + g.plotW, { whole }); }
+  /**
+   * The pointer off every plot (round 7 review: crosshair price / time tags left over the axes, a time tag on the axis caption):
+   * moved to the page's top-left corner (the menu bar), then until no chart of the page still draws its crosshair (overlay
+   * data-crosshair-time cleared on pointer leave).
+   */
+  async park() {
+    await this.page.mouse.move(2, 2).catch(() => {}); await sleep(250);
+    await waitFor(async () => (await this.page.evaluate(() => [...document.querySelectorAll('canvas.chart-overlay')].some(c => c.dataset.crosshairTime)).catch(() => false)) ? null : true, { timeoutMs: 3_000, what: 'crosshair cleared' }).catch(() => null);
+  }
+  /**
+   * Where a hover screenshot rests the pointer (clearSpot) on chart `id`: of `ticks` (preference order) the first whose crosshair
+   * price tag covers no price-axis tag (last / bid / ask, countdown: canvas data-axis-tags), of `bars` (indices, preference order)
+   * the first whose time tag stays clear of the caption and of the time-axis labels (canvas data-time-labels at their bars).
+   * `barsOf`: the chart's bars (bar starts give the labels' positions). Returns clearSpot's result in page coordinates.
+   */
+  async spot(id, { ticks, bars = [], barsOf = null }) {
+    const g = await this.ui.geom(id), at = await this.ui.data(id, 'axisTags').catch(() => null), labels = String((await this.ui.data(id, 'timeLabels').catch(() => null)) ?? '').split('|').filter(Boolean);
+    const vis = await this.visible(id), labelXs = barsOf ? labels.map(t => vis.find(i => ct(barsOf[i]?.start) === t)).filter(i => i != null).map(i => g.x(i) - g.r.spacing / 2 - g.box.x) : []; // a time label sits at its bar's start (the bar's left edge)
+    const tags = [...(at?.tags || []), ...(at?.countdown != null ? [at.countdown] : [])];
+    const s = clearSpot({ ticks, yOf: k => (g.r.top - k) * g.r.tickPx, tags, plotH: (g.r.top - g.r.bottom) * g.r.tickPx, xs: bars.map(i => [i, g.x(i) - g.box.x]), plotW: g.plotW, labelXs });
+    return { ...s, px: s.x == null ? null : g.box.x + s.x, py: s.y == null ? null : g.box.y + s.y };
+  }
+  /** Screenshot of one panel, or of the smallest box holding several (side-by-side looks). The pointer is parked first unless `hover` (the hover is the point). */
+  async shot(ids, name, { hover = false } = {}) {
+    if (!hover) await this.park();
     const path = join(this.dir, 'screens', name); ids = [].concat(ids);
     if (ids.length === 1) { await this.ui.panel(ids[0]).screenshot({ path }); return 'screens/' + name; }
     const boxes = []; for (const id of ids) boxes.push(await this.ui.panel(id).boundingBox());
@@ -248,7 +271,8 @@ export class Looks {
   }
   /**
    * Where to look for `kind` ('reload': a TD Reload band; 'wall': a confirmed TD Wall, ended held / broken / pulled preferred;
-   * 'wallActive': a confirmed wall active at the clock, so the DOM TD column can show its W): the primary at the target, else the
+   * 'wallActive': a confirmed wall active at the clock, so the DOM TD column can show its W; 'wallHeldBroken': a confirmed wall
+   * that ended held or broken — E10's second screenshot): the primary at the target, else the
    * whole day of the primary, then of each other instrument (day scans; --looks-scan target: none) — the replay is sought there.
    * Returns { key, clockUs, f (readings at that clock), item (the band / wall framed), how, log }, or { none, log }.
    */
@@ -258,7 +282,7 @@ export class Looks {
     log.push(at.ok ? this.primary + ' at the target (page columns ' + ct(at.from * 1000, true) + ' – ' + ct(at.to * 1000, true) + ' CT, ' + at.samples + ' samples, ' + at.restarts + ' restarts): ' + featureCount(at) : this.primary + ': ' + at.why);
     if (at.ok) {
       const now = pickNow(kind, at, this.primary);
-      if (now && now.phase !== 'closed') return { key: this.primary, clockUs: this.atUs, f: at, item: now.item, phase: now.phase, how: 'the primary at the target (' + PHASE_TEXT[now.phase] + ')', log };
+      if (now && now.phase !== 'closed') return { key: this.primary, clockUs: this.atUs, f: at, item: now.item, phase: now.phase, how: 'the primary at the target (' + rankText(now.phase, false) + ')', log };
       if (now) log.push(this.primary + ' at the target: only ' + what + 's outside trading hours (' + PHASE_TEXT.closed + ') — not framed; day scan');
     }
     if (String(this.a.looksScan || 'day') === 'target') { log.push('--looks-scan target: no day scan.'); return { none: true, log, f: at.ok ? at : null }; }
@@ -270,7 +294,7 @@ export class Looks {
       const sc = await this.dayScan(key); if (!sc) { log.push(key + ': no tick size'); continue; }
       const x = pickScan(kind, sc, key);
       log.push(key + ' whole day ' + this.day + ' (synthetic 250 ms sampling, ' + sc.samples + ' samples, ' + sc.restarts + ' restarts): ' + featureCount(sc) + (sc.samples ? '' : ' — no market depth recorded') +
-        (x ? '; newest by session preference: ' + PHASE_TEXT[x.phase] : ''));
+        (x ? '; newest by session preference: ' + rankText(x.phase, true) : ''));
       if (!x) continue;
       if (x.phase === 'closed') { outside.push([key, x]); log.push(key + ': no ' + what + ' inside trading hours (only ' + describe(this, key, what, x.item) + ') — next instrument'); continue; }
       return this.useScan(kind, key, x, at, log, null);
@@ -284,7 +308,7 @@ export class Looks {
   /** The look's view of a day-scan pick x ({ item, phase }) of `key`: at the target when it lies in the page's held columns, else the replay sought there. */
   async useScan(kind, key, x, at, log, fallback) {
     const held = await this.holdKey(key), it = x.item, what = kind === 'reload' ? 'band' : 'wall'; // its store follows the replay from here (the look draws on this chart: sel.panel)
-    const tag = fallback ? '; ' + fallback : ' (' + PHASE_TEXT[x.phase] + ')';
+    const tag = fallback ? '; ' + fallback : ' (' + rankText(x.phase, true) + ')';
     if (fallback) log.push(fallback);
     // The band / wall inside the page's held columns at the target: no seek.
     const times = key === this.primary ? null : (await hook(this.page, 'heatTimes', [this.idOf[key], 'fine'])) || [];
@@ -319,6 +343,44 @@ export class Looks {
 }
 
 /**
+ * Bars in view of a chart with n bars, bar i's centre at xOf(i), `spacing` px per bar, the plot from `left` to `right` (px):
+ * the bars whose centre is inside the plot (a partly visible first or last bar counts when its centre is in; round 7 review:
+ * candle-stats left out 11:44, E08 11:34) — `whole`: only the bars wholly inside. Indices, oldest first.
+ */
+export function barsInView(n, xOf, spacing, left, right, { whole = false } = {}) {
+  const out = [], h = whole ? spacing / 2 : 0;
+  for (let i = n - 1; i >= 0; i--) { const x = xOf(i); if (x + h > right) continue; if (x - h < left) break; out.unshift(i); }
+  return out;
+}
+/**
+ * A pointer spot for a hover screenshot whose crosshair tags cover no axis tag (round 7 review: price / time tags over the
+ * last-price tag and axis labels). ticks: candidate prices (preference order), yOf(tick) → canvas y; tags: price-axis tag
+ * centres (canvas y; each 16 px tall, as the crosshair's price tag); plotH: the plot's height; xs: candidate [bar, canvas x]
+ * (preference order); plotW: the plot's width (the caption starts right of it); labelXs: centres of the time-axis labels.
+ * The tick: the first whose y is inside the plot (8 px margin) and ≥ gap px from every tag (24: a tag's height and a clear 8 px), else the one farthest from the
+ * tags. The bar: the first whose time tag (timeW px wide) stays left of the caption and overlaps no label (labelW px wide),
+ * else the one overlapping fewest. Returns { tick, y, clearY, bar, x, clearX }.
+ */
+export function clearSpot({ ticks = [], yOf, tags = [], plotH = Infinity, xs = [], plotW = Infinity, labelXs = [], gap = 24, timeW = 64, labelW = 36 }) {
+  let tick = null, y = null, clearY = false, best = -1;
+  for (const k of ticks) {
+    const yy = yOf(k); if (!(yy >= 8 && yy <= plotH - 8)) continue;
+    let d = Infinity; for (const t of tags) d = Math.min(d, Math.abs(t - yy));
+    if (d >= gap) { tick = k; y = yy; clearY = true; break; }
+    if (d > best) { best = d; tick = k; y = yy; }
+  }
+  let bar = null, x = null, clearX = false, fewest = Infinity;
+  for (const [i, xx] of xs) {
+    if (!(xx - timeW / 2 >= 0 && xx + timeW / 2 <= plotW)) continue;
+    const hits = labelXs.filter(l => Math.abs(l - xx) < (timeW + labelW) / 2).length;
+    if (!hits) { bar = i; x = xx; clearX = true; break; }
+    if (hits < fewest) { fewest = hits; bar = i; x = xx; }
+  }
+  return { tick, y, clearY, bar, x, clearX };
+}
+/** Candidate values around `centre` (centre, +1, −1, +2, …) within lo … hi: a preference order for clearSpot. */
+export function around(centre, lo, hi) { const out = []; for (let d = 0; centre - d >= lo || centre + d <= hi; d++) { if (centre + d <= hi && centre + d >= lo) out.push(centre + d); if (d && centre - d >= lo && centre - d <= hi) out.push(centre - d); } return out; }
+/**
  * One step of Looks.fitPrice for a view { top, bottom (ticks at the plot's edges), tickPx } and the range lo … hi (ticks):
  * { done } when the range (± 1 tick) is inside and the plot spans 1.25–2 × it; else a price-axis wheel { wheel (deltaY; the desk
  * scales tickPx by exp(−deltaY / 400)), anchor (tick under the pointer, null = the plot's middle) } towards 1.4 × — anchored at the
@@ -346,11 +408,21 @@ function scanLevels(books, mbo) {
 }
 /** Counts of a reading: reload bands and confirmed walls (and walls active at its clock). */
 function featureCount(f) { const c = f.wall.walls.filter(w => w.state === 'confirmed'); return f.reload.bands.length + ' reload band(s), ' + c.length + ' confirmed wall(s) (' + c.filter(w => w.end == null).length + ' active at the end)'; }
-const ENDED = ['held', 'broken', 'pulled'];
+const ENDED = ['held', 'broken', 'pulled'], HELD_BROKEN = ['held', 'broken'];
 // The session outside RTH — before the RTH open ('overnight') or after the RTH close to the session close ('post': CME equity index
 // 15:00–16:00 CT, the Globex "Post" segment, docs/SESSIONS.md) — ranks the same: both are the electronic session outside regular hours.
 const PHASE_RANK = { rth: 0, overnight: 1, post: 1, closed: 2 };
 const PHASE_TEXT = { rth: 'inside regular trading hours', overnight: 'inside the overnight session (before the RTH open) — none inside regular hours', post: 'inside the post-RTH segment of the session (after the RTH close, before the session close: CME equity index 15:00–16:00 CT, Globex "Post") — none inside regular hours', closed: 'outside trading hours: the post-close maintenance / settlement window, a break or the weekend' };
+/**
+ * The session-preference rank of a pick as text — the latest trading phase of its start, end (and, `seek`, the replay clock the
+ * look seeks to), not the phase of the band / wall itself (round 7 review; framedTimes gives each time its own phase).
+ */
+export function rankText(phase, seek) {
+  const times = seek ? 'start, end and seek clock' : 'start and end';
+  if (phase === 'rth') return 'ranked RTH: its ' + times + ' all inside regular trading hours';
+  if (phase === 'closed') return 'ranked OUTSIDE trading hours: one of its ' + times + ' is outside them (post-close maintenance / settlement, a break or the weekend)';
+  return 'ranked ' + PHASE_SHORT[phase] + ': the latest of its ' + times + ' lies there — none with all of them inside regular hours';
+}
 /** Start (ms) of a band (confirmation) / wall (confirmation; a candidate: first seen). */
 const startOf = (kind, x) => kind === 'reload' ? x.from : x.conf ?? x.first;
 /**
@@ -377,6 +449,7 @@ export function pickNow(kind, f, key) {
   if (kind === 'reload') return sessionPick(f.reload.bands, key, t);
   const c = f.wall.walls.filter(w => w.state === 'confirmed');
   if (kind === 'wallActive') return sessionPick(c.filter(w => w.end == null), key, t);
+  if (kind === 'wallHeldBroken') return sessionPick(c.filter(w => HELD_BROKEN.includes(w.end)), key, t);
   return better(sessionPick(c.filter(w => ENDED.includes(w.end)), key, t), sessionPick(c, key, t));
 }
 /** The band / wall to seek to from a day scan (session preference; times include the seek clock); for 'wallActive' one confirmed for ≥ 4 s. */
@@ -385,6 +458,7 @@ export function pickScan(kind, sc, key) {
   if (kind === 'reload') return sessionPick(sc.reload.bands, key, t);
   const c = sc.wall.walls.filter(w => w.state === 'confirmed');
   if (kind === 'wallActive') return sessionPick(c.filter(w => w.endAt == null || w.endAt - w.conf >= 4000), key, t);
+  if (kind === 'wallHeldBroken') return sessionPick(c.filter(w => HELD_BROKEN.includes(w.end)), key, t);
   return better(sessionPick(c.filter(w => ENDED.includes(w.end)), key, t), sessionPick(c, key, t));
 }
 /** The day scan's band / wall x in readings f (same side and price, start within 5 s; the scan samples differently), or null. */
@@ -400,6 +474,19 @@ function seekClock(kind, x) {
 }
 /** The trading phase (phaseOfTimes) of a framed band / wall: its start and end and the replay clock (µs) the look shows. */
 export function framedPhase(kind, key, x, clockUs) { return phaseOfTimes(key, [...bookTimes(kind === 'reload' ? 'reload' : 'wall', x), clockUs / 1000]); }
+/**
+ * The times of a framed band / wall, each with its own trading phase (round 7 review: a 14:59:58–14:59:59 band read as post-RTH
+ * because its 15:02 seek clock is): its start (a band's confirmation, a wall's confirmation or first sighting), its end (when
+ * ended) and the replay clock (µs) of the view. [{ what, t (ms), phase }].
+ */
+export function framedTimes(kind, key, x, clockUs) {
+  const out = [['start', startOf(kind === 'reload' ? 'reload' : 'wall', x)]];
+  if (x.endAt != null) out.push(['end', x.endAt]);
+  if (clockUs != null) out.push(['replay clock', clockUs / 1000]);
+  return out.filter(([, t]) => t != null).map(([what, t]) => ({ what, t, phase: tradingPhase(key, t * 1000) }));
+}
+/** framedTimes as text: "start 14:59:58 CT (RTH), end 14:59:59 CT (RTH), replay clock 15:02:00 CT (post-RTH session segment)". */
+export function framedTimesText(items) { return items.map(x => x.what + ' ' + ct(x.t * 1000, true) + ' CT (' + PHASE_SHORT[x.phase] + ')').join(', '); }
 /**
  * A day-scan pick as WHERE to look only: side, price, start (and its phase). Its counts and end come from the scan's synthetic
  * 250 ms sampling and differ from the page-column reading that is framed and listed — they are left out so the band / wall is
@@ -423,7 +510,7 @@ function bookLines(L, sel, what) {
   if (sel.none) out.push('**No ' + (what === 'band' ? 'TD Reload band' : 'confirmed TD Wall') + ' found** by the harness on ' + L.day + ' for any of the replay\'s ' + L.keys.length + ' instruments' + (String(L.a.looksScan || 'day') === 'target' ? ' in the page\'s held columns at the target (day scan off)' : ' (whole-day scans)') + ': the screenshot shows the primary at the target, where nothing is expected.');
   else {
     out.push('View: ' + sel.how + '; framed ' + (sel.fromScan ? '(the day scan\'s own reading — the page columns at this clock do not have it)' : '(the page-column reading below — this is what to judge)') + ': ' + describe(L, sel.key, what, sel.item) + '.');
-    out.push('Session preference (lib/expect tradingPhase, docs/SESSIONS.md hours, holidays not modelled; CME equity index: Globex session 17:00 → 16:00 CT — overnight 17:00–08:30, RTH 08:30–15:00, post-RTH 15:00–16:00 CT ("Post" segment) —, 16:00–17:00 CT maintenance / settlement = closed): a ' + what + ' whose start, end and seek clock lie in RTH first, then in the session outside RTH (overnight or post-RTH); one from outside trading hours only when no instrument has any — ' + (sel.fallback ? '**' + sel.fallback + '**' : 'the framed one (start, end and the replay clock ' + ct(sel.clockUs, true) + ' CT) is ' + PHASE_TEXT[sel.phase ?? 'rth']) + '.');
+    out.push('Session preference (lib/expect tradingPhase, docs/SESSIONS.md hours, holidays not modelled; CME equity index: Globex session 17:00 → 16:00 CT — overnight 17:00–08:30, RTH 08:30–15:00, post-RTH 15:00–16:00 CT ("Post" segment) —, 16:00–17:00 CT maintenance / settlement = closed): a ' + what + ' whose start, end and seek clock all lie in RTH first, then in the session outside RTH (overnight or post-RTH); one from outside trading hours only when no instrument has any — ' + (sel.fallback ? '**' + sel.fallback + '**; ' : '') + 'the framed ' + what + ', each time with its own phase: ' + framedTimesText(framedTimes(what === 'band' ? 'reload' : 'wall', sel.key, sel.item, sel.clockUs)) + ' — ranked ' + PHASE_SHORT[sel.phase ?? 'rth'] + ' (the latest phase of these).');
     out.push('The day scan (a synthetic 250 ms sampling of the rebuilt books over the whole day) only locates where to look; the numbers to judge the picture against are the page-column reading at the clock, listed next (its counts and end can differ from the scan\'s by sampling).');
   }
   if (f?.ok) {
@@ -443,7 +530,7 @@ function bookLines(L, sel, what) {
 export const LOOKS = [
   { id: 'F07.01', rows: ['F07.01'], file: 'looks-F07.01-drawings.png', what: 'the 14 drawing tools on a 5-minute ESZ6 chart (tape bars), zoomed to ≥ 14 px per bar',
     lookFor: ['ACCEPTANCE F07.01: "each type drawn as named (handle drag is DRAW-HANDLE)."', 'Pass: "Anchors on bars and whole ticks; undo exact." (anchors and levels: DRAW-TYPES)'], fn: drawingsLook },
-  { id: 'F07.04', rows: ['F07.04'], file: 'looks-F07.04-crosshair.png', what: 'two ESZ6 charts and an NQ chart in link group blue, the pointer on the top chart',
+  { id: 'F07.04', rows: ['F07.04'], file: 'looks-F07.04-crosshair.png', what: 'two ESZ6 charts and an NQ chart in link group blue, the pointer on the top chart where its price and time tags cover no axis tag or label',
     lookFor: ['ACCEPTANCE F07.04: "Look once with real windows: the linked line on the other chart (values are CH-CROSSHAIR)."', 'Pass: "Linked line only on same instrument." (the NQ chart: the time line only, no price line)'], fn: crosshairLook },
   { id: 'F09.06', rows: ['F09.06'], file: 'looks-F09.06-tpo-letters.png', what: 'TPO column RTH, 10-minute periods, split, Display letters; price axis zoomed to ≥ 12 px rows at the TPO POC',
     lookFor: ['ACCEPTANCE F09.06: "letters drawn (blocks are probed by LOOK-TPO-SPLIT)."', 'STUDIES TPO Display: "Letters: one letter per period at each price, in period order; the POC row in the POC colour" — the column label must not say "zoom" (rows < 9 px fall back to blocks: docs/CHART.md)'], fn: tpoLettersLook },
@@ -451,7 +538,7 @@ export const LOOKS = [
     lookFor: ['ACCEPTANCE F13.03: "TD Reload bands at 11:58 vs DEFINITIONS#td-reload (visual; threshold and counts automated)."', 'DEFINITIONS td-reload Drawn: "a band across the level from confirmation to end, labelled with reload count and pulled/consumed totals"; Band: "confirmed at the reload that brings the level\'s reloads within the band window to the band count" (2 in 60 s); ends "when price trades 2 ticks through it, or when no reload occurs for a band window"'], fn: reloadLook },
   { id: 'F13.05', rows: ['F13.05', 'F08.07', 'E11'], file: 'looks-F13.05-wall-dom.png', what: 'TD Wall (lib:tdwall, defaults) on a 1-minute chart beside a DOM with the TD column, at an instrument / replay time where a confirmed wall is active at the clock (found as for F13.03), the DOM centred on it',
     lookFor: ['ACCEPTANCE F13.05: "TD Wall on the DOM TD column at 11:58: W rows = the chart\'s walls (absorption and thresholds automated)."', 'DEFINITIONS td-wall Drawn: "DOM: the row outlined while active"; DOM TD column: "W confirmed TD Wall (w candidate)". F08.07 / E11: the TD Wall part is this look; TD ORP projections need ≥ 20 sessions of minute history (live, group 1)'], fn: wallDomLook },
-  { id: 'E10', rows: ['E10'], file: 'looks-E10-wall.png', what: 'TD Wall (lib:tdwall, defaults) on a 1-minute chart, ≥ 14 px per bar, framed on a confirmed wall (an ended held / broken / pulled one preferred; found as for F13.03)',
+  { id: 'E10', rows: ['E10'], file: 'looks-E10-wall.png', what: 'TD Wall (lib:tdwall, defaults) on a 1-minute chart, ≥ 14 px per bar, framed on a confirmed wall (an ended held / broken / pulled one preferred; found as for F13.03); when that one did not end held or broken, a second chart framed on one that did (looks-E10-wall-2-held-broken.png, day scan, inside trading hours preferred) or the statement that none exists',
     lookFor: ['ACCEPTANCE E10: "TD Wall bands at 11:58: states held / broken / pulled vs DEFINITIONS#td-wall (visual; thresholds automated)."', 'DEFINITIONS td-wall Drawn: "a horizontal band at the wall price from confirmation to its end, thickness by peak size, label with absorbed ratio and end state"; States: "Candidate (provisional, hollow) → confirmed → held / broken / pulled / expired"'], fn: wallLook },
   { id: 'E04', rows: ['E04'], file: 'looks-E04-swing-hover.png', what: 'session volume profiles, layout Swing legs (Zig Zag 20 ticks), 1-minute chart with the newest bar at the right edge (the developing leg in view); the pointer on the newest completed leg\'s profile at its POC',
     lookFor: ['ACCEPTANCE E04: "Hover a completed swing leg: its note names both swings and their confirming bars (visual)."', 'DEFINITIONS e04 item 1: "Each swing\'s confirmation time and the confirming bar … the developing leg outlined dashed until its end swing is confirmed"'], fn: swingLook },
@@ -459,23 +546,23 @@ export const LOOKS = [
     lookFor: ['ACCEPTANCE E08: "Acceleration / slowdown / exhaustion marks vs DEFINITIONS#td-pace on the desk replay (events need the 30-min baseline)."', 'DEFINITIONS td-pace Drawn: "▲/▼ acceleration, ◇ slowdown, ✕ exhaustion at the bar containing the event time; pressure/absorption levels as horizontal lines from confirmation to invalidation, absorption dashed"'], fn: paceLook },
   { id: 'E18', rows: ['E18', 'Flow: Stop Spotter'], file: 'looks-E18-stop-spotter.png', what: 'MBO panel (Stop Spotter list) beside a 1-minute chart in a link group no other panel uses, so that chart is the first chart of the market in the group and supplies the swing-point pools (DEFINITIONS R12)',
     lookFor: ['ACCEPTANCE E18: "MBO panel Stop Spotter at 11:58: each entry is a stop-run sweep of FL-SIG-SWEEPS (pools per definition)."', 'DEFINITIONS stop-spotter: "trades ≥ 1 tick beyond a pool level (within 2 ticks of it at the sweep\'s start) and its size ≥ the 95th percentile of the session\'s sweep sizes so far (C8, minimum 20 sweeps)"; label "pool name and outcome" (run continued / reversed at +30 s)'], fn: stopSpotterLook },
-  { id: 'E20', rows: ['E20'], file: 'looks-E20-regime.png', what: 'heatmap chart (preset) with the Bid/ask spread and Book speed panes; the TD Regime strip under the price plot; then the pointer on each strip cell whose class differs from the harness\'s (one screenshot each)',
-    lookFor: ['ACCEPTANCE E20: "Regime strip at 11:58: the class sequence vs DEFINITIONS#td-liquidity-regime (no independent TD Regime yet)."', 'DEFINITIONS: "a coloured strip along the bottom of the chart/heatmap, one cell per minute, label in the status bar"; "A new class becomes the regime only after 2 consecutive completed minutes meet it"; "A gap or session start clears the current regime: it is unknown until a class is confirmed again after the restart; the last confirmed regime stays as history" (td-regime v2: classified cells without a current regime faint; readout CURRENT / STALE / MARKET CLOSED / NO DATA / WARMING / UNCONFIRMED with "last confirmed X hh:mm")'], fn: regimeLook },
+  { id: 'E20', rows: ['E20'], file: 'looks-E20-regime.png', what: 'heatmap chart (preset) with the Bid/ask spread and Book speed panes; the TD Regime strip under the price plot, every completed minute it shows listed; then the pointer on strip cells (one screenshot each): one provisional, one confirmed, one inside the warm-up after a gap (when the strip has one) and each cell whose class differs from the harness\'s',
+    lookFor: ['ACCEPTANCE E20: "regime strip sequence (cells = regime in force; class in the hover) vs DEFINITIONS#td-liquidity-regime."', 'DEFINITIONS: "a coloured strip along the bottom of the chart/heatmap, one cell per minute, label in the status bar"; "A new class becomes the regime only after 2 consecutive completed minutes meet it"; "A gap or session start clears the current regime: it is unknown until a class is confirmed again after the restart; the last confirmed regime stays as history" (td-regime v2: classified cells without a current regime faint; readout CURRENT / STALE / MARKET CLOSED / NO DATA / WARMING / UNCONFIRMED with "last confirmed X hh:mm")'], fn: regimeLook },
   { id: 'delta-pct', rows: ['Flow: Delta % Highlight'], file: 'looks-delta-pct.png', what: 'Delta % Highlight (lib:tddeltapct, T 25, labels on) on a 1-minute chart, ≥ 14 px per bar',
     lookFor: ['ACCEPTANCE: "Look: highlighted bars marked ▲ / ▼ with the value."', 'DEFINITIONS delta-pct-highlight: "Highlighted when |Δ%| ≥ T (default 25) … (▲ under the low for buying, ▼ over the high for selling) with the value; the forming bar hollow"'], fn: deltaPctLook },
   { id: 'candle-stats', rows: ['Flow: On Candle Stats'], file: 'looks-candle-stats.png', what: 'On Candle Stats (lib:tdcandlestats, defaults: volume and delta above the bar) on a 1-minute chart, ≥ 100 px per bar (room for the text)',
     lookFor: ['ACCEPTANCE: "Look: the written numbers at the candles (k format, signed delta)."', 'DEFINITIONS on-candle-stats: "Numbers ≥ 1,000 shown in k with one decimal; delta and Δ% signed; unknown \'—\'" (example "V 1.2k · Δ +60")'], fn: candleStatsLook },
-  { id: 'annotations', rows: ['Flow: Annotations Overlay'], file: 'looks-annotations.png', what: 'Annotations Overlay (lib:tdnotes) with one note 12 bars back at that bar\'s close and one before the loaded bars, 1-minute chart',
+  { id: 'annotations', rows: ['Flow: Annotations Overlay'], file: 'looks-annotations.png', what: 'Annotations Overlay (lib:tdnotes) with one note 12 bars back at that bar\'s close and one before the loaded bars, 1-minute chart; the same study also in a lower pane, whose status line shows its count / outside',
     lookFor: ['ACCEPTANCE: "Look: the note drawn at its bar and price."', 'DEFINITIONS annotations-overlay: "each placed at the bar its time falls in … notes before the loaded bars are counted, not drawn"'], fn: notesLook },
   { id: 'text', rows: ['Flow: Text on Chart'], file: 'looks-text.png', what: 'Text on Chart (lib:tdtext) "ACC text" pinned 8 ticks above the newest close, line to the right edge on, 1-minute chart',
     lookFor: ['ACCEPTANCE: "Look: the text drawn at its price."', 'DEFINITIONS text-on-chart: "One text pinned to a price (0 = the newest close) at the newest bar … optionally with a line to the right edge"'], fn: textLook },
   { id: 'dom-volume', rows: ['DOM: Volume'], file: 'looks-dom-volume-<n>-<setting>.png', what: 'DOM with the VP (Volume) column, once per VP setting (DOM catalog dialog): plain, split sell / buy / no side, no-side left out, % of the session — centred on the price with no-side volume nearest the last price',
     lookFor: ['ACCEPTANCE DOM: Volume: "look at the column per setting." Pass: "Equals traded volume per price."', 'DOM catalog: "VP column: colour" plain / split sell / buy / no side; "VP column: no-side volume" include / leave out (sell + buy); "VP column: units" contracts / % of the session'], fn: domVolumeLook },
-  { id: 'ua-tracker', rows: ['Named: Unfinished Auction Tracker'], file: 'looks-ua-tracker.png', what: 'the built-in Unfinished auction tracker (UA-T) with repaired levels shown ("Only levels not yet revisited" off), 1-minute chart, ≥ 14 px per bar (wider while the frame would give < 8 px per tick), the price axis fitted to the bars in view and the levels near them ± 2 ticks',
+  { id: 'ua-tracker', rows: ['Named: Unfinished Auction Tracker'], file: 'looks-ua-tracker.png', what: 'the built-in Unfinished auction tracker (UA-T) with repaired levels shown ("Only levels not yet revisited" off), 1-minute chart, ≥ 14 px per bar (wider while the frame would give < 8 px per tick), the price axis fitted to the bars in view and the levels near them ± 2 ticks; every level on the picture listed (in the plotted range read from the page)',
     lookFor: ['ACCEPTANCE: "Look: the built-in tracker\'s lines end where ST-UNFINISHED repairs them."', 'DEFINITIONS unfinished-auction: "unfinished when bid and ask both traded at it … stays open until a later bar trades beyond it (above a high, below a low)"'], fn: uaTrackerLook },
-  { id: 'confluence', rows: ['Watchlist and confluence', 'Context: Confluence Identifier'], file: 'looks-confluence.png', what: 'Confluence Identifier (lib:tdconfluence, defaults) on a 1-minute chart twice: on the price chart (bands labelled with their members) and in a lower pane (status line: price / score / count / confirmed); with no band at the defaults also a second chart at tolerance 12 / 2 types (looks-confluence-2-tol12-min2.png), and with none there either a third at an instrument / time of the recorded day that has one (looks-confluence-3-scan.png)',
+  { id: 'confluence', rows: ['Watchlist and confluence', 'Context: Confluence Identifier'], file: 'looks-confluence.png', what: 'Confluence Identifier (lib:tdconfluence, defaults) on a 1-minute chart twice: on the price chart (bands labelled with their members) and in a lower pane (status line: price / score / count / confirmed), the pointer parked off the plot (a …-hover.png only when the page shows a hover text naming the band); with no band at the defaults also a second chart at tolerance 12 / 2 types (looks-confluence-2-tol12-min2.png), and with none there either a third at an instrument / time of the recorded day that has one (looks-confluence-3-scan.png)',
     lookFor: ['ACCEPTANCE Watchlist and confluence: "Confluence Identifier on an ESZ6 chart: its levels are the inputs it names (visual)."', 'DEFINITIONS confluence-identifier: "Price-pane band at the cluster price, thickness by score, hover lists members." Context: Confluence Identifier needs Schwab gamma levels among the members (group 2): not on a replay'], fn: confluenceLook },
-  { id: 'dom-important', rows: ['DOM: Important Levels'], file: 'looks-dom-important.png', what: 'Important Levels (lib:tdimportant, session H / L and overnight H / L on) on a 1-minute chart beside a DOM whose Important Levels column has the same set (catalog: H / L, ONH / ONL on), on a replay holding the previous session; the chart\'s price fitted to every expected level, the DOM centred on the most levels its rows can hold (the levels in each view listed)',
+  { id: 'dom-important', rows: ['DOM: Important Levels'], file: 'looks-dom-important.png', what: 'Important Levels (lib:tdimportant, session H / L and overnight H / L on) on a 1-minute chart beside a DOM whose Important Levels column has the same set (catalog: H / L, ONH / ONL on), on a replay holding the previous session; the chart\'s price fitted to every expected level, the DOM centred on a stretch holding a prior-session and a current level (else a second DOM screenshot for the prior levels: looks-dom-important-2-prior.png; the levels in each view listed)',
     lookFor: ['Group 5: "DOM Important Levels rows = the chart study (no automated DOM comparison)."', 'DEFINITIONS dom-important-levels: "computed by the same function … on the DOM\'s own one-minute bars"; current and overnight levels are off by default (settable in the DOM\'s catalog)'], fn: domImportantLook },
   { id: 'F19.05', rows: ['F19.05'], file: 'looks-F19.05-high-contrast.png', what: 'High Contrast theme (Options → Skin / theme settings → Set as default: every window, pop-outs included) on a 5-minute chart beside a DOM, then that chart popped out into its own window; the user\'s theme restored afterwards',
     lookFor: ['ACCEPTANCE F19.05: "Look at High Contrast on Kevin\'s monitors: chart, DOM and a pop-out legible." (Kevin\'s monitors stay his; these screenshots — main window and a pop-out — are a first look)', 'docs/CHART.md / theme table: High Contrast = black canvas and panels, white text'], fn: highContrastLook },
@@ -509,7 +596,7 @@ async function drawingsLook(L) {
   // Each tool in its own cell of a 7 × 2 grid over the bars in view (DRAW-TYPES places them all over the newest 16 bars, where they
   // overlap): column 0 holds the lines that span the plot (horizontal line at the top, ray at the bottom, vertical line); the tools
   // that extend to the right edge (ray, fan) sit in the last column.
-  const vis = await L.visible(id), cw = Math.max(3, Math.floor(vis.length / 7)), H = r.top - r.bottom, T = f => Math.round(r.bottom + f * H);
+  const vis = await L.visible(id, { whole: true }), cw = Math.max(3, Math.floor(vis.length / 7)), H = r.top - r.bottom, T = f => Math.round(r.bottom + f * H);
   const cell = (c, upper) => { const b0 = vis[Math.min(vis.length - 1, c * cw + 1)], b1 = vis[Math.min(vis.length - 1, (c + 1) * cw - 1)]; const lo = upper ? T(0.56) : T(0.08), hi = upper ? T(0.9) : T(0.42); return { b0, b1, bm: Math.round((b0 + b1) / 2), lo, hi, mid: Math.round((lo + hi) / 2) }; };
   const C = (c, u) => cell(c, u);
   const want = {
@@ -532,8 +619,7 @@ async function drawingsLook(L) {
   await L.page.keyboard.press('Escape');
   // The price axis fitted to every drawn level (projection 261.8 %, channel line, rays at the right edge) — the drawings keep their anchors.
   const span = drawingPriceRange(want, vis.at(-1)), fitted = await L.fitPrice(id, span.lo, span.hi);
-  const g2 = await L.ui.geom(id); await m.move(g2.box.x + g2.plotW - 4, g2.box.y + g2.box.height - 4); await sleep(400);
-  const shot = await L.shot(id, 'looks-F07.01-drawings.png');
+  const shot = await L.shot(id, 'looks-F07.01-drawings.png'); // the pointer parked off the plot (no crosshair tags over the axes)
   // Delete them again (toolbar trash, confirmed).
   L.ui.answer({}); await L.ui.panel(id).locator('button[title="Delete all drawings on this instrument (undoable)"]').click().catch(() => {}); await sleep(250);
   const lvl = (pts, ratios, base) => ratios.map(q => (Math.round(q * 1000) / 1000) + ' → ' + L.price(base + (pts[1][1] - pts[0][1]) * q)).join(', ');
@@ -546,7 +632,8 @@ async function drawingsLook(L) {
     'Price fan rays (from A, at B\'s bar): ' + lvl(want.fan, [1 / 3, 0.5, 2 / 3, 1], want.fan[0][1]),
     'Reward / risk (long): entry ' + L.price(rr[0][1]) + ', stop ' + L.price(rr[1][1]) + ', target ' + L.price(rr[2][1]) + ' — risk ' + (rr[0][1] - rr[1][1]) + ' ticks, reward ' + (rr[2][1] - rr[0][1]) + ' ticks',
     'Price axis fitted to every drawn level: ' + L.price(span.lo) + ' – ' + L.price(span.hi) + ' (lowest ' + span.levels.reduce((a, b) => b[1] < a[1] ? b : a)[0] + ', highest ' + span.levels.reduce((a, b) => b[1] > a[1] ? b : a)[0] + '); the plot shows ' + L.price(fitted.bottom) + ' – ' + L.price(fitted.top) + (fitted.top >= span.hi && fitted.bottom <= span.lo ? ' — every level in view.' : ' — **not every level in view**.'),
-    'Anchors are bar starts (CT) and whole ticks as placed with the pointer; the desk keeps them within ±1 tick (DRAW-TYPES).'] };
+    'Anchors are bar starts (CT) and whole ticks as placed with the pointer; the desk keeps them within ±1 tick (DRAW-TYPES).',
+    'Pointer: parked off the plot (top-left of the page) before the screenshot — no crosshair line or price / time tag should be drawn.'] };
 }
 
 // ---- F07.04 linked crosshair -------------------------------------------------------------------------------------------------------
@@ -556,14 +643,19 @@ async function crosshairLook(L) {
   let c = null; if (other) c = await L.chart({ spec: { kind: 'time', seconds: 300 } }, { ref: b, dir: 'below', marketId: L.idOf[other] });
   for (const id of [a, b, c].filter(Boolean)) await L.ui.menuPath(L.ui.panel(id).locator('button.link-chip'), ['blue']);
   await sleep(500);
-  const r = (await L.ui.info(a, false)).rendered, vis = await L.visible(a), bar = vis[Math.max(0, vis.length - 7)], k = Math.round((r.top + r.bottom) / 2) + 1;
-  await L.page.mouse.move(2, 2); await sleep(300);
-  const g = await L.ui.geom(a); await L.page.mouse.move(g.x(bar), g.y(k), { steps: 1 }); await sleep(600);
-  const shot = await L.shot([a, b, c].filter(Boolean), 'looks-F07.04-crosshair.png');
-  await L.page.mouse.move(2, 2);
-  const bars = L.bars5(), oc = c ? L.exp[other] : null, ocBar = oc ? timeBars(oc.tape.rows, 300, { tickSize: oc.tickSize }).find(x => x.start === bars[bar]?.start) : null;
+  // The pointer where its price tag covers no price-axis tag (last / bid / ask, countdown) and its time tag no time label nor
+  // the caption (round 7 review: the crosshair tags covered axis labels and other tags): around the middle of the plot and 7 bars back.
+  const bars = L.bars5(), r = (await L.ui.info(a, false)).rendered, vis = await L.visible(a, { whole: true }), want = Math.round((r.top + r.bottom) / 2) + 1;
+  await L.park();
+  const pref = around(Math.max(0, vis.length - 7), 2, vis.length - 3).map(j => vis[j]).filter(i => i != null);
+  const sp = await L.spot(a, { ticks: around(want, Math.ceil(r.bottom) + 1, Math.floor(r.top) - 1), bars: pref.length ? pref : [vis.at(-1)], barsOf: bars });
+  const bar = sp.bar ?? vis[Math.max(0, vis.length - 7)], k = sp.tick ?? want, g = await L.ui.geom(a);
+  await L.page.mouse.move(g.x(bar), g.y(k), { steps: 1 }); await sleep(600);
+  const shot = await L.shot([a, b, c].filter(Boolean), 'looks-F07.04-crosshair.png', { hover: true });
+  await L.park();
+  const oc = c ? L.exp[other] : null, ocBar = oc ? timeBars(oc.tape.rows, 300, { tickSize: oc.tickSize }).find(x => x.start === bars[bar]?.start) : null;
   return { shot, numbers: [
-    'Pointer on the top ESZ6 chart at the 5-minute bar ' + ct(bars[bar]?.start) + ' CT, price ' + L.price(k) + '.',
+    'Pointer on the top ESZ6 chart at the 5-minute bar ' + ct(bars[bar]?.start) + ' CT, price ' + L.price(k) + ' — placed so the crosshair\'s price tag ' + (sp.clearY ? 'covers no price-axis tag (last / bid / ask, countdown)' : '**cannot avoid every price-axis tag** in this plot') + ' and its time tag ' + (sp.clearX ? 'covers no time-axis label and stays left of the caption' : 'stays left of the caption (it covers ' + (sp.x == null ? 'an unknown number of' : 'the fewest possible') + ' time labels)') + '.',
     'Middle ESZ6 chart: the linked vertical line through the ' + ct(bars[bar]?.start) + ' bar and the horizontal line at ' + L.price(k) + '.',
     c ? 'Bottom ' + other + ' chart: the vertical line through its ' + ct(bars[bar]?.start) + ' bar only (another instrument: no price line)' + (ocBar ? '' : ' — it has no bar at that time') + '.' : 'No second instrument in the replay: the bottom chart is missing.'] };
 }
@@ -625,10 +717,26 @@ async function wallDomLook(L) {
     'The DOM\'s TD rows read from the page (desk, for reference): ' + (own?.rows?.length ? own.rows.filter(r => r[1]?.wall).map(r => r[1].wall + ' ' + L.px(key, r[0])).join(', ') || 'none with W / w' : 'none') + '.'] };
 }
 /** E10: a confirmed wall (an ended held / broken / pulled one preferred) with its label. */
+/**
+ * E10: a confirmed wall (an ended held / broken / pulled one preferred) with its label; when that one did not end held or broken,
+ * a second screenshot framed on a wall that did (findBook 'wallHeldBroken': the primary at the target, else the day scans,
+ * inside trading hours preferred), so the band styles of those states can be judged too (round 7 review: only pulled /
+ * candidate were in frame) — or looks.md says none exists.
+ */
 async function wallLook(L) {
   const sel = await L.findBook('wall'), id = await wallChart(L, sel);
-  const shot = await L.shot(id, 'looks-E10-wall.png');
-  return { shot, numbers: [...bookLines(L, sel, 'wall'), 'States to judge on the picture: a band from confirmation to its end, thickness by peak size, label with absorbed ratio and end state (held: traded ≥ threshold and the best ≥ 4 ticks away; broken: a print beyond it; pulled: size < 25 % of peak and the fall exceeds the volume traded there that second); candidates hollow / dotted.'] };
+  const shots = [await L.shot(id, 'looks-E10-wall.png')], numbers = ['Screenshot 1 — looks-E10-wall.png:', ...bookLines(L, sel, 'wall')];
+  if (!sel.none && !HELD_BROKEN.includes(sel.item?.end)) {
+    await L.restoreClock(); // (the readings at the target are read with the page at the target)
+    const s2 = await L.findBook('wallHeldBroken');
+    if (s2.none) numbers.push('Held / broken: **no confirmed TD Wall that ended held or broken was found** on ' + L.day + ' (' + (String(L.a.looksScan || 'day') === 'target' ? 'the page\'s held columns at the target only: --looks-scan target' : 'the primary at the target and whole-day scans of every instrument') + ') — those two band styles cannot be judged on this replay. Where the harness looked: ' + s2.log.join(' · '));
+    else {
+      const id2 = await wallChart(L, s2); shots.push(await L.shot(id2, 'looks-E10-wall-2-held-broken.png'));
+      numbers.push('Screenshot 2 — looks-E10-wall-2-held-broken.png (the first one did not end held or broken; this one is framed on a wall the harness reads as ' + (s2.item?.end ?? '?') + '):'); for (const x of bookLines(L, s2, 'wall')) numbers.push(x);
+    }
+  } else if (!sel.none) numbers.push('The framed wall ended ' + sel.item.end + ': no second screenshot.');
+  numbers.push('States to judge on the picture: a band from confirmation to its end, thickness by peak size, label with absorbed ratio and end state (held: traded ≥ threshold and the best ≥ 4 ticks away; broken: a print beyond it; pulled: size < 25 % of peak and the fall exceeds the volume traded there that second); candidates hollow / dotted.');
+  return { shot: shots, numbers };
 }
 
 // ---- E04 swing legs: hover a completed leg ---------------------------------------------------------------------------------------
@@ -641,27 +749,31 @@ async function swingLook(L) {
   for (let k = 1; k < piv.length; k++) {
     const from = piv[k - 1], to = piv[k], rows = new Map(); let vol = 0;
     for (let j = from.index + 1; j <= to.index; j++) for (const [t, c] of bars[j].cells || []) { const q = c[0] + c[1] + c[2]; rows.set(t, (rows.get(t) || 0) + q); vol += q; }
-    legs.push({ from, to, first: from.index + 1, last: to.index, va: valueArea(rows, 70), vol });
+    legs.push({ from, to, first: from.index + 1, last: to.index, va: valueArea(rows, 70), vol, rows });
   }
   // The newest completed leg and the developing leg after it in view: the newest bar at the right edge (End), bars ≥ 14 px when the
   // completed leg's first bar … the newest bar fit the plot (else as wide as fit, swingSpacing).
-  const leg = legs.at(-1); let hovered = null, spacing = null, legInView = null;
+  const leg = legs.at(-1); let hovered = null, spacing = null, legInView = null, hoverTick = null, hoverClear = null;
   if (leg) {
     const g0 = await L.ui.geom(id); spacing = (await L.setSpacing(id, swingSpacing(g0.plotW, bars.length - leg.first))).spacing;
-    await L.key(id, 'End'); await sleep(300); let vis = await L.visible(id);
-    for (let k = 0; k < 10 && !vis.includes(leg.first) && (await L.ui.info(id, false)).rendered.spacing > SWING_MIN_PX; k++) { await L.key(id, '-'); await L.key(id, 'End'); vis = await L.visible(id); } // setSpacing may land up to 1.3 × wide
+    await L.key(id, 'End'); await sleep(300); let vis = await L.visible(id, { whole: true });
+    for (let k = 0; k < 10 && !vis.includes(leg.first) && (await L.ui.info(id, false)).rendered.spacing > SWING_MIN_PX; k++) { await L.key(id, '-'); await L.key(id, 'End'); vis = await L.visible(id, { whole: true }); } // setSpacing may land up to 1.3 × wide
     spacing = (await L.ui.info(id, false)).rendered.spacing; legInView = vis.includes(leg.first) && vis.includes(bars.length - 1);
     const info = await L.ui.panel(id).evaluate(el => { for (const n of el.querySelectorAll('canvas')) for (const k of Object.keys(n.dataset)) if (k.startsWith('vprofiles_')) { try { return JSON.parse(n.dataset[k]); } catch { /* next */ } } return null; });
     const g = await L.ui.geom(id), x0 = g.x(leg.first) - g.r.spacing / 2 - g.box.x;
     const box = (info?.geom || []).find(q => Math.abs(q.x0 - x0) <= g.r.spacing) || null;
     const x = g.box.x + Math.max(4, box ? Math.min(box.x1 - 3, box.x0 + 8) : x0 + 8); // (a leg cut at the left edge: hovered at its visible part)
-    await L.page.mouse.move(x, g.y(leg.va.poc), { steps: 3 }); await sleep(700);
+    // The hover is the point: at the leg's POC row, or the nearest row of the leg (one with volume: the tooltip needs a row) whose
+    // crosshair price tag covers no price-axis tag (round 7 review: the tag sat over the last-price tag).
+    await L.park(); const sp = await L.spot(id, { ticks: [...leg.rows.keys()].sort((p, q) => Math.abs(p - leg.va.poc) - Math.abs(q - leg.va.poc) || q - p) });
+    hoverTick = sp.tick ?? leg.va.poc; hoverClear = sp.clearY;
+    await L.page.mouse.move(x, g.y(hoverTick), { steps: 3 }); await sleep(700);
     hovered = await L.ui.panel(id).evaluate(el => { const t = el.querySelector('.chart-tooltip'); return t && t.style.display !== 'none' ? t.textContent : null; }).catch(() => null);
   }
-  const shot = await L.shot(id, 'looks-E04-swing-hover.png'); await L.page.mouse.move(2, 2);
+  const shot = await L.shot(id, 'looks-E04-swing-hover.png', { hover: true }); await L.park();
   const sw = q => 'swing ' + q.kind + ' ' + L.price(q.price) + ' at ' + ct(bars[q.index]?.start) + ' (confirmed by the bar of ' + ct(bars[q.at]?.start) + ')';
   return { shot, numbers: [
-    leg ? 'Hovered: the newest completed leg ' + ct(bars[leg.first]?.start) + ' – ' + ct(bars[leg.last]?.start) + ' (' + (leg.last - leg.first + 1) + ' bars, ' + (spacing ?? 0).toFixed(1) + ' px per bar) at its POC ' + L.price(leg.va.poc) + '. Its note should read: from ' + sw(leg.from) + ' to ' + sw(leg.to) + '.' : 'No completed swing leg (Zig Zag 20 ticks) before the target: nothing to hover.',
+    leg ? 'Hovered: the newest completed leg ' + ct(bars[leg.first]?.start) + ' – ' + ct(bars[leg.last]?.start) + ' (' + (leg.last - leg.first + 1) + ' bars, ' + (spacing ?? 0).toFixed(1) + ' px per bar) ' + (hoverTick === leg.va.poc ? 'at its POC ' + L.price(leg.va.poc) : 'at ' + L.price(hoverTick) + ', the row nearest its POC ' + L.price(leg.va.poc) + ' whose crosshair price tag covers no price-axis tag') + (hoverClear === false ? ' (no row of the leg avoids every axis tag)' : '') + '. Its note should read: from ' + sw(leg.from) + ' to ' + sw(leg.to) + '.' : 'No completed swing leg (Zig Zag 20 ticks) before the target: nothing to hover.',
     leg ? 'View: the newest bar ' + ct(bars.at(-1)?.start) + ' CT at the right edge (End), so the developing leg after ' + ct(bars[leg.last]?.start) + ' is in view' + (legInView ? '; the completed leg\'s first bar and the newest bar are both wholly in view.' : ' — **the completed leg does not fit wholly at the narrowest spacing (' + SWING_MIN_PX + ' px)**: its older bars are cut at the left edge.') : '',
     ...legs.slice(-4).map(l => 'Leg ' + ct(bars[l.first]?.start) + ' – ' + ct(bars[l.last]?.start) + ': from ' + sw(l.from) + ' to ' + sw(l.to) + '; volume ' + l.vol + ', POC ' + L.price(l.va.poc) + ', VAH ' + L.price(l.va.vah) + ', VAL ' + L.price(l.va.val)),
     piv.length ? 'Developing leg from ' + sw(piv.at(-1)) + ' to the newest bar: outlined dashed, "developing leg (provisional)".' : '',
@@ -779,39 +891,101 @@ async function stopSpotterLook(L) {
 
 // ---- E20 regime strip --------------------------------------------------------------------------------------------------------
 /**
- * The heatmap chart with the regime strip; then the desk's own per-minute d / u / v (read-only hook `regime`: what the strip
- * draws) beside the harness's reading per minute, and for every minute where the two classes differ (at most 4, newest) the
- * pointer on that strip cell (its tooltip) in a screenshot of its own.
+ * The strip cells to hover for E20 (round 7 review: no hovers): the newest provisional cell (a classified minute without a
+ * current regime, drawn faint), the newest confirmed one (a current regime, drawn strong) and — after a gap ("no data") — the
+ * middle cell of the warm-up that follows the newest gap with one. cells: data-regime-strip cells [start ms, x, class / status,
+ * 'current' | 'unconfirmed'], oldest first. Returns { provisional, confirmed, warm } (minute starts, ms, or null).
+ */
+export function regimeHoverTargets(cells) {
+  const newest = f => cells.filter(f).at(-1)?.[0] ?? null;
+  let warm = null;
+  for (let g = cells.length - 1; g >= 0 && warm == null; g--) {
+    if (cells[g][2] !== 'no data' || cells[g + 1]?.[2] === 'no data') continue; // the last minute of each gap, newest first
+    const w = []; for (let i = g + 1; i < cells.length && cells[i][2] === 'warming'; i++) w.push(cells[i][0]);
+    if (w.length) warm = w[Math.floor((w.length - 1) / 2)];
+  }
+  return { provisional: newest(c => c[3] === 'unconfirmed'), confirmed: newest(c => c[3] === 'current'), warm };
+}
+/** A strip cell as drawn (chart drawRegimeStrip): "no data" hatched, warming grey, a classified minute in its regime's colour (strong) or its class colour (faint: no current regime). */
+export function stripCellText(c) {
+  if (!c) return 'no cell';
+  return c[2] === 'no data' ? 'no data (hatched)' : c[2] === 'warming' ? 'warming (grey)' : c[3] === 'current' ? c[2] + ' (strong: regime ' + c[2] + ' current)' : c[2] + ' (faint: provisional, no current regime)';
+}
+/**
+ * The E20 table: one row per strip cell (every completed minute the strip shows, oldest first; no strip read: the desk's
+ * minutes), with the desk's minute (hook `regime`) and the harness's (regimeMinutes) — the harness only from its first heat
+ * sample `fromMs` on (before it the page's columns are not rebuilt: "not re-derived"). differ: a covered minute whose class
+ * differs, or whose regime differs from the harness's second covered minute on (a regime needs 2 consecutive minutes).
+ * Returns [{ minute (ms), cell, desk, harness, covered, regimeCompared, differ }].
+ */
+export function regimeTable(cells, deskMinutes, harnessRows, fromMs) {
+  const dmin = new Map((deskMinutes || []).map(m => [m.start, m])), hmin = new Map((harnessRows || []).map(m => [m.minute / 1000, m]));
+  const list = cells?.length ? cells.map(c => [c[0], c]) : (deskMinutes || []).map(m => [m.start, null]);
+  const deskCls = m => !m ? '(none)' : m.status === 'ok' ? m.cls : m.status;
+  return list.map(([minute, cell]) => {
+    const desk = dmin.get(minute) ?? null, harness = hmin.get(minute) ?? null, covered = fromMs != null && minute >= fromMs && harness != null;
+    // The regime needs 2 consecutive minutes: compared from the harness's second covered minute on (its first cannot confirm one yet).
+    const regimeCompared = covered && minute - 60e3 >= fromMs;
+    return { minute, cell, desk, harness, covered, regimeCompared, differ: covered && (deskCls(desk) !== harness.cls || (regimeCompared && (desk?.regime ?? null) !== (harness.regime ?? null))) };
+  });
+}
+/**
+ * The heatmap chart with the regime strip; the table lists every completed minute the strip shows (regimeTable: the strip as
+ * drawn, the desk's per-minute d / u / v from the read-only hook `regime`, the harness's reading); then the pointer on strip
+ * cells (each tooltip in a screenshot of its own): one provisional, one confirmed, one inside the warm-up after a gap
+ * (regimeHoverTargets), and each minute whose class or regime differs from the harness's (at most 4, newest).
  */
 async function regimeLook(L) {
   const id = await L.ui.add('chart', { link: 'none', marketId: L.pid, preset: 'heatmap' }, L.anchor ?? await L.base(), 'within'); L.anchor ??= id; L.opened.push(id);
   await L.ui.show(id);
   await L.ui.chart(id, 'Lower panes', 'Bid/ask spread'); await sleep(300); await L.ui.chart(id, 'Lower panes', 'Book speed'); await sleep(300);
   await waitFor(async () => { const p = await L.ui.info(id); return p?.data?.regimeStrip ? p : null; }, { timeoutMs: 30_000, what: 'regime strip' }).catch(() => null); await sleep(500);
-  const shots = [await L.shot(id, 'looks-E20-regime.png')];
-  const { samples, rs } = await L.book(), reg = regimeMinutes(samples, rs, L.bars1(), L.rows.at(-1).t), tr = trackerOf(samples, rs).filter(x => x.d != null).at(-1);
-  const desk = await waitFor(async () => { const r = await hook(L.page, 'regime', [L.pid, 60]); return r && !r.pending ? r : null; }, { timeoutMs: 30_000, what: 'desk regime minutes' }).catch(() => null);
-  const dmin = new Map((desk?.minutes || []).map(m => [m.start * 1000, m])), f = v => v == null ? '—' : v.toFixed(2);
-  const deskCls = m => !m ? '(none)' : m.status === 'ok' ? m.cls : m.status, rows = reg.slice(-15), differ = rows.filter(m => deskCls(dmin.get(m.minute)) !== m.cls || (dmin.get(m.minute)?.regime ?? null) !== (m.regime ?? null));
-  // Hover each differing cell (bars widened first so a cell is wide enough to aim at).
-  const hovered = [];
-  if (differ.length) {
-    await L.zoomBars(id, 14);
-    for (const m of differ.slice(-4)) {
-      const strip = await L.ui.data(id, 'regimeStrip'), cell = strip?.cells?.find(c => c[0] * 1000 === m.minute), box = await L.ui.panel(id).locator('canvas.chart-canvas').boundingBox();
-      if (!cell || !box) { hovered.push(ct(m.minute) + ': not in view'); continue; }
-      const nextX = strip.cells.find(c => c[0] * 1000 === m.minute + 60e6)?.[1] ?? cell[1] + 14;
-      await L.page.mouse.move(box.x + (cell[1] + nextX) / 2, box.y + strip.y + strip.h / 2, { steps: 2 }); await sleep(600);
-      const tip = await L.ui.panel(id).evaluate(el => { const t = el.querySelector('.chart-tooltip'); return t && t.style.display !== 'none' ? t.textContent : null; }).catch(() => null);
-      const name = 'looks-E20-regime-hover-' + ct(m.minute).replace(':', '') + '.png'; shots.push(await L.shot(id, name)); hovered.push(ct(m.minute) + ' → ' + name + (tip ? ' — tooltip "' + tip.replace(/\s+/g, ' ').slice(0, 200) + '"' : ''));
+  const shots = [await L.shot(id, 'looks-E20-regime.png')], strip0 = await L.ui.data(id, 'regimeStrip').catch(() => null), cells = strip0?.cells || [];
+  // The data clock (the replay's position), as the desk's strip: a minute is complete once the clock has passed its end (11:57 at 11:58:00).
+  const { samples, rs } = await L.book(), reg = regimeMinutes(samples, rs, L.bars1(), L.atUs), tr = trackerOf(samples, rs).filter(x => x.d != null).at(-1);
+  const desk = await waitFor(async () => { const r = await hook(L.page, 'regime', [L.pid, 600]); return r && !r.pending ? r : null; }, { timeoutMs: 30_000, what: 'desk regime minutes' }).catch(() => null);
+  const fromMs = samples.length ? samples[0].t : null, table = regimeTable(cells, desk?.minutes, reg, fromMs), f = v => v == null ? '—' : v.toFixed(2);
+  const deskCls = m => !m ? '(none)' : m.status === 'ok' ? m.cls : m.status;
+  // Hover cells: the pointer on the cell's middle in the strip; the view widened (+) where a cell is under 8 px and panned to an
+  // older cell (←) when it is left of the view.
+  const plotW = (await L.ui.geom(id)).plotW;
+  const hoverCell = async ms => {
+    for (let k = 0; k < 60; k++) {
+      const strip = await L.ui.data(id, 'regimeStrip').catch(() => null), cs = strip?.cells || [], box = await L.ui.panel(id).locator('canvas.chart-canvas').boundingBox();
+      if (!cs.length || !box) return null;
+      const j = cs.findIndex(c => c[0] === ms);
+      if (j < 0) { if (ms < cs[0][0]) { await L.key(id, 'ArrowLeft'); continue; } if (ms > cs.at(-1)[0]) { await L.key(id, 'End'); continue; } return null; }
+      const ws = []; for (let i = 1; i < cs.length; i++) if (cs[i][0] - cs[i - 1][0] === 60e3) ws.push(cs[i][1] - cs[i - 1][1]);
+      const w = ws.length ? ws.sort((a, b) => a - b)[ws.length >> 1] : 14, x0 = cs[j][1], x1 = x0 + w;
+      if (w < 8) { await L.key(id, '+'); continue; }
+      if (x0 < 0) { await L.key(id, 'ArrowLeft'); continue; }
+      if (x1 > plotW) { await L.key(id, 'ArrowRight'); continue; }
+      await L.page.mouse.move(box.x + (x0 + x1) / 2, box.y + strip.y + strip.h / 2, { steps: 2 }); await sleep(600);
+      return { cell: cs[j], w };
     }
-    await L.page.mouse.move(2, 2);
+    return null;
+  };
+  const tg = regimeHoverTargets(cells), want = [];
+  if (tg.provisional != null) want.push(['provisional', tg.provisional]); if (tg.confirmed != null) want.push(['confirmed', tg.confirmed]); if (tg.warm != null) want.push(['warm-up-after-gap', tg.warm]);
+  for (const row of table.filter(x => x.differ).slice(-4)) if (!want.some(([, m]) => m === row.minute)) want.push(['differs', row.minute]);
+  const hovered = [];
+  for (const [what, ms] of want) {
+    const h = await hoverCell(ms);
+    if (!h) { hovered.push(what + ' ' + ct(ms * 1000) + ': could not be put under the pointer'); continue; }
+    const tip = await L.ui.panel(id).evaluate(el => { const t = el.querySelector('.chart-tooltip'); return t && t.style.display !== 'none' ? t.textContent : null; }).catch(() => null);
+    const name = 'looks-E20-regime-hover-' + what + '-' + ct(ms * 1000).replace(':', '') + '.png'; shots.push(await L.shot(id, name, { hover: true }));
+    hovered.push(what + ' ' + ct(ms * 1000) + ' (strip ' + stripCellText(h.cell) + ', cell ' + Math.round(h.w) + ' px) → ' + name + (tip ? ' — tooltip "' + tip.replace(/\s+/g, ' ').slice(0, 240) + '"' : ' — no tooltip read'));
   }
+  await L.park();
+  const deskText = d => d ? deskCls(d) + (d.regime ? ' (regime ' + d.regime + ')' : ' (regime none' + (d.lastConfirmed ? '; last confirmed ' + d.lastConfirmed : '') + ')') + ' d ' + f(d.d) + ' u ' + f(d.uRatio) + ' v ' + f(d.v) + ' [depth ' + (d.depth == null ? '—' : Math.round(d.depth)) + ', ' + (d.u == null ? '—' : d.u.toFixed(1)) + ' upd/s, range ' + (d.range ?? '—') + ']' + (d.restart ? ' (restart)' : '') : 'no minute';
+  const harnessText = (m, covered, rc = true) => !covered ? 'not re-derived (before the page\'s heat columns from ' + (fromMs == null ? '—' : ct(fromMs * 1000, true)) + ' CT)' : m.cls + (m.regime ? ' (regime ' + m.regime + ')' : ' (regime none' + (m.lastConfirmed ? '; last confirmed ' + m.lastConfirmed : '') + ')') + ' d ' + f(m.d) + ' u ' + f(m.u) + ' v ' + f(m.v) + (rc ? '' : ' (its first covered minute: its regime is not compared)');
+  const missing = [];
+  if (tg.provisional == null) missing.push('no provisional (faint) cell on the strip'); if (tg.confirmed == null) missing.push('no confirmed (strong) cell on the strip'); if (tg.warm == null) missing.push('no warm-up after a gap on the strip');
   return { shot: shots, numbers: [
-    'Per completed minute — desk (read-only hook `regime`: what the strip draws; its d / u / v from the 2 s heat columns, u = mean book updates / s of the minute\'s columns) vs harness (DEFINITIONS#td-liquidity-regime on the 250 ms columns rebuilt from the recording: d = minute median depth ±10 ticks ÷ median of the previous ≤ 30 minutes, u = book updates / s ÷ the same, v = minute range ÷ the same; a minute containing a gap is "no data" and never in the medians, which hold the minutes after it, ≥ 10 else "warming"; regime after 2 consecutive minutes; a gap or session start clears the current regime until 2 consecutive minutes confirm one again — "regime none" then, with the last confirmed one as history). ≠ marks a differing class or regime — judge it from d / u / v (thresholds: Stressed d < 0.5 and (u > 2 or v > 2); Thin d < 0.7; Active u > 1.5 or v > 1.5; Thick d > 1.5 and v < 0.75):',
-    ...rows.map(m => { const d = dmin.get(m.minute), mark = differ.includes(m) ? ' ≠' : ''; return ct(m.minute) + mark + ' — desk ' + (d ? deskCls(d) + (d.regime ? ' (regime ' + d.regime + ')' : ' (regime none' + (d.lastConfirmed ? '; last confirmed ' + d.lastConfirmed : '') + ')') + ' d ' + f(d.d) + ' u ' + f(d.uRatio) + ' v ' + f(d.v) + ' [depth ' + (d.depth == null ? '—' : Math.round(d.depth)) + ', ' + (d.u == null ? '—' : d.u.toFixed(1)) + ' upd/s, range ' + (d.range ?? '—') + ']' : 'no minute') + ' · harness ' + m.cls + (m.regime ? ' (regime ' + m.regime + ')' : ' (regime none' + (m.lastConfirmed ? '; last confirmed ' + m.lastConfirmed : '') + ')') + ' d ' + f(m.d) + ' u ' + f(m.u) + ' v ' + f(m.v); }),
+    'Every completed minute the strip shows (' + table.length + (cells.length ? ', ' + ct(cells[0][0] * 1000) + ' – ' + ct(cells.at(-1)[0] * 1000) + ' CT, read from the page\'s data-regime-strip' : ' — strip cells not read: the desk\'s minutes') + '; a minute is complete once the data clock ' + ct(L.atUs, true) + ' CT has passed its end) — strip as drawn · desk (read-only hook `regime`: what the strip draws; its d / u / v from the 2 s heat columns, u = mean book updates / s of the minute\'s columns) · harness (DEFINITIONS#td-liquidity-regime on the 250 ms columns rebuilt from the recording: d = minute median depth ±10 ticks ÷ median of the previous ≤ 30 minutes, u = book updates / s ÷ the same, v = minute range ÷ the same; a minute containing a gap is "no data" and never in the medians, which hold the minutes after it, ≥ 10 else "warming"; regime after 2 consecutive minutes; a gap or session start clears the current regime until 2 consecutive minutes confirm one again — "regime none" then, with the last confirmed one as history). ≠ marks a differing class or regime — judge it from d / u / v (thresholds: Stressed d < 0.5 and (u > 2 or v > 2); Thin d < 0.7; Active u > 1.5 or v > 1.5; Thick d > 1.5 and v < 0.75):',
+    ...table.map(x => ct(x.minute * 1000) + (x.differ ? ' ≠' : '') + ' — strip ' + stripCellText(x.cell) + ' · desk ' + deskText(x.desk) + ' · harness ' + harnessText(x.harness, x.covered, x.regimeCompared)),
     desk ? 'Desk readout: "' + (desk.display?.text ?? '—') + '" — state ' + (desk.display?.state ?? '—') + ' (market ' + (desk.display?.market ?? '—') + ', newest heat column ' + (desk.display?.ageMs == null ? '—' : (desk.display.ageMs / 1000).toFixed(1) + ' s') + ' before the data clock; STALE over 5 s while open); current regime ' + (desk.regime ?? 'none') + ', last confirmed ' + (desk.lastConfirmed ? desk.lastConfirmed + ' at ' + ct(desk.lastConfirmedAt * 1000) : '—') + (desk.provisional ? ' (forming ' + desk.provisional + ')' : '') + '; desk gaps (C7) ' + (desk.gaps.length ? desk.gaps.slice(-5).map(g => ct(g[0] * 1000, true) + '–' + ct(g[1] * 1000, true)).join(', ') : 'none') + '.' : 'The desk\'s regime minutes could not be read (hook `regime`).',
-    differ.length ? 'Hovered strip cells: ' + hovered.join('; ') + '.' : 'No differing minute: no hover screenshots.',
+    'Hovered strip cells (pointer on the cell, its tooltip; the view widened / panned for it, so these screenshots can show fewer minutes than the first): ' + (hovered.length ? hovered.join('; ') : 'none') + (missing.length ? ' — ' + missing.join('; ') : '') + '.',
     'Liquidity Tracker at the newest sample ' + (tr ? ct(tr.t * 1000, true) + ' CT: depth ' + tr.depth + ', d ' + tr.d.toFixed(3) : '—') + ' (ST-E20 compares it).'] };
 }
 
@@ -832,9 +1006,14 @@ async function notesLook(L) {
   const bars = L.bars1(), nb = bars[Math.max(0, bars.length - 12)], np = zoneParts(nb.start), d0 = zoneParts(bars[0].start - 2 * 86400e6);
   const note = (p, price, text) => p.y + '-' + pad(p.m) + '-' + pad(p.d) + ' ' + pad(p.h) + ':' + pad(p.mi) + ' | ' + price + ' | ' + text;
   const notes = note(np, L.price(nb.close), 'ACC note') + '; ' + note(d0, L.price(nb.close), 'ACC before');
-  const id = await L.chart(); await L.studies(id, [['lib:tdnotes', [['Notes ("YYYY-MM-DD HH:MM | price | text; …", exchange time)', notes]]]]); await L.zoomBars(id, 14);
-  const shot = await L.shot(id, 'looks-annotations.png');
-  return { shot, numbers: ['Notes typed: "' + notes + '".', '"ACC note" drawn at the ' + ct(nb.start) + ' CT bar at ' + L.price(nb.close) + ' (that bar\'s close).', '"ACC before" is before the loaded bars: counted (outside 1), not drawn.'] };
+  // The study twice (round 7 review: "counted (outside 1)" was not visible): on the price chart (the note drawn) and the same
+  // notes in a lower pane, whose status line shows its outputs "count / outside" (notes reached so far / before the loaded bars).
+  const NOTES = 'Notes ("YYYY-MM-DD HH:MM | price | text; …", exchange time)';
+  const id = await L.chart(); await L.studies(id, [['lib:tdnotes', [[NOTES, notes]]], ['lib:tdnotes', [[NOTES, notes], SHOW_IN_PANE]]]); await L.zoomBars(id, 14);
+  const shot = await L.shot(id, 'looks-annotations.png'), pane = await paneStatus(L, id);
+  return { shot, numbers: ['Notes typed: "' + notes + '".', '"ACC note" drawn at the ' + ct(nb.start) + ' CT bar at ' + L.price(nb.close) + ' (that bar\'s close).', '"ACC before" is before the loaded bars: counted (outside 1), not drawn.',
+    'Lower pane (the same study and notes, "In a lower pane"): its status line under the price plot reads "Annotations Overlay … · count / outside" at the newest bar — expected 1 / 1 (notes reached so far / notes before the loaded bars).',
+    'The desk\'s reading (lower pane status values, canvas pane_ hook): ' + (pane.length ? pane.map(p => 'count ' + (p.values[0] ?? '—') + ' / outside ' + (p.values[1] ?? '—')).join('; ') : 'not read from the page') + '.'] };
 }
 async function textLook(L) {
   const bars = L.bars1(), last = bars.at(-1), price = L.price(last.close + 8);
@@ -858,6 +1037,12 @@ export function uaFrame(levels, bars, vis, { near = 4, pad = 2 } = {}) {
   let lo = bl, hi = bh; for (const x of framed) { lo = Math.min(lo, x.tick); hi = Math.max(hi, x.tick); }
   return { touching, framed, outside, lo: lo - pad, hi: hi + pad, barsLo: bl, barsHi: bh };
 }
+/**
+ * Which of the levels touching the view (uaFrame touching) are on the picture: priced inside the plotted range bottom … top
+ * (ticks, as the page drew it) — every one, oldest first; the others are off the picture (round 7 review: in-range levels were
+ * listed as outside and the list was capped).
+ */
+export function uaInFrame(touching, bottom, top) { const inFrame = touching.filter(x => x.tick >= bottom && x.tick <= top); return { inFrame, outside: touching.filter(x => !inFrame.includes(x)) }; }
 /** Minimum px per tick for the UA-T look (lines one tick apart must read as two). */
 export const UA_MIN_TICK_PX = 8;
 async function uaTrackerLook(L) {
@@ -870,16 +1055,24 @@ async function uaTrackerLook(L) {
     if (plotH / (1.4 * (fr.hi - fr.lo + 2)) >= UA_MIN_TICK_PX || r0.spacing >= 80 || vis.length <= 12) break;
     await L.key(id, '+'); await L.key(id, 'End'); vis = await L.visible(id); fr = uaFrame(u._levels, bars, vis);
   }
-  const r = await L.fitPrice(id, fr.lo, fr.hi);
+  await L.fitPrice(id, fr.lo, fr.hi);
   const shot = await L.shot(id, 'looks-ua-tracker.png');
+  // What the picture holds, read back from the page after the screenshot: the bars in view and the plotted price range.
+  const r = (await L.ui.info(id, false)).rendered; vis = await L.visible(id); fr = uaFrame(u._levels, bars, vis); const pic = uaInFrame(fr.touching, r.bottom, r.top);
   const txt = x => 'unfinished ' + x.kind + ' ' + L.price(x.tick) + ' from ' + ct(bars[x.at].start) + (x.repairedAt == null ? ' — open (line to the right edge)' : ' — repaired by the ' + ct(bars[x.repairedAt].start) + ' bar (line ends there)');
   return { shot, numbers: ['ST-UNFINISHED rule (V 1): a bar high / low traded on both bid and ask; repaired when a later bar trades beyond it.',
     'Bars in view ' + (vis.length ? ct(bars[vis[0]].start) + ' – ' + ct(bars[vis.at(-1)].start) + ' CT (' + vis.length + ', ' + r.spacing.toFixed(1) + ' px per bar), prices ' + L.price(fr.barsLo) + ' – ' + L.price(fr.barsHi) : 'none') + '; price axis fitted to those bars and the framed levels ' + (fr.lo != null ? L.price(fr.lo) + ' – ' + L.price(fr.hi) + ' (± 2 ticks), ' + (r.tickPx ?? 0).toFixed(1) + ' px per tick (plot ' + L.price(r.bottom) + ' – ' + L.price(r.top) + ')' : '—') + '.',
-    'Framed levels — lines touching the view, priced within 4 ticks of the bars (' + fr.framed.length + '): ' + (fr.framed.length ? fr.framed.slice(-20).map(txt).join('; ') : 'none') + '.',
-    fr.outside.length ? 'Also touching the view but outside the framed price range (not on the picture; ' + fr.outside.length + '): ' + fr.outside.slice(-10).map(txt).join('; ') + '.' : 'No other level touches the view.',
+    'Levels on the picture — every line touching the bars in view and priced inside the plotted range ' + L.price(Math.ceil(r.bottom)) + ' – ' + L.price(Math.floor(r.top)) + ' read from the page (' + pic.inFrame.length + ' of the ' + fr.touching.length + ' touching the view), all of them, oldest first: ' + (pic.inFrame.length ? pic.inFrame.map(txt).join('; ') : 'none') + '.',
+    pic.outside.length ? 'Touching the view in time but priced outside the plotted range — off the picture (' + pic.outside.length + '), all of them: ' + pic.outside.map(txt).join('; ') + '.' : 'Every level touching the view is on the picture.',
     'Open at the newest bar: highs ' + u.openHighs.at(-1) + ', lows ' + u.openLows.at(-1) + '.'] };
 }
+/** Every lower pane's values as the desk's status line shows them (canvas data-pane_<study id>: its outputs at the bar the status line reads, '' = none). */
+async function paneStatus(L, id) {
+  return L.ui.panel(id).evaluate(el => { const out = []; for (const n of el.querySelectorAll('canvas')) for (const [k, v] of Object.entries(n.dataset)) if (/^pane_/.test(k)) out.push({ key: k.slice(5), values: String(v).split('|').map(x => x === '' ? '—' : x) }); return out; }).catch(() => []);
+}
 const SHOW_IN_PANE = ['Show (a study of volume, counts or other non-price input is always in a lower pane)', 'pane'];
+/** A hover text that is the confluence band's (its members / score), not the bar's own hover details. */
+const CONFLUENCE_HOVER = /confluence|VWAP|IB [HL]\b|dev POC|×\d/i;
 const CONFLUENCE_NAMES = { vwap: 'VWAP', dpoc: 'dev POC', ibHigh: 'IB H', ibLow: 'IB L' };
 const LOOSE = { tolerance: 12, minTypes: 2 }, LOOSE_FIELDS = [['tolerance', 12], ['minTypes', 2]];
 /** Every cluster of a confluenceTd result at the newest bar, as text (members with their exact prices; prices of instrument `key`). */
@@ -930,10 +1123,19 @@ async function confluenceLook(L) {
     const j = b.length - 1, id = panel ?? await L.chart({}, { marketId: L.idOf[key] });
     await L.studies(id, [['lib:tdconfluence', fields], ['lib:tdconfluence', [...fields, SHOW_IN_PANE]]]); await L.zoomBars(id, 14); // on the price chart (bands) and the same in a lower pane (its status line)
     if (c._clusters.length) { let lo = Infinity, hi = -Infinity; for (const x of c._clusters) for (const m of x.members) { lo = Math.min(lo, Math.floor(m.price)); hi = Math.max(hi, Math.ceil(m.price)); } lo = Math.min(lo, b[j].close); hi = Math.max(hi, b[j].close); await L.fitPrice(id, lo - 4, hi + 4); }
-    const g = await L.ui.geom(id); await L.page.mouse.move(g.x(j), g.y(c.price[j] ?? b[j].close), { steps: 2 }); await sleep(600); // the newest bar: the one the numbers describe
+    // The hover text is read at the newest bar (the one the numbers describe) at the strongest band's price; the screenshot is
+    // taken with the pointer parked off the plot (round 7 review: the crosshair tags covered the axis labels and the last-price
+    // tag) — only when the hover text names the band (its members; not the bar's own hover details) is a second screenshot with
+    // the hover taken (…-hover.png).
+    const hoverAt = async () => { const g = await L.ui.geom(id); await L.page.mouse.move(g.x(j), g.y(c.price[j] ?? b[j].close), { steps: 2 }); await sleep(600); };
+    await hoverAt();
     const tip = await L.ui.panel(id).evaluate(el => { const t = el.querySelector('.chart-tooltip'); return t && t.style.display !== 'none' ? t.textContent : null; }).catch(() => null);
-    shots.push(await L.shot(id, file)); await L.page.mouse.move(2, 2); return tip;
+    shots.push(await L.shot(id, file));
+    if (tip && CONFLUENCE_HOVER.test(tip)) { await hoverAt(); shots.push(await L.shot(id, file.replace(/\.png$/, '-hover.png'), { hover: true })); await L.park(); }
+    status.push(await paneStatus(L, id));
+    return tip;
   };
+  const status = [];
   const tips = [await show(base, [], 'looks-confluence.png')];
   const second = !base._clusters.length; if (second) tips.push(await show(loose, LOOSE_FIELDS, 'looks-confluence-2-tol12-min2.png'));
   let scan = null, third = null;
@@ -965,21 +1167,40 @@ async function confluenceLook(L) {
     second ? line(loose, 'Tolerance 12, 2 types (no band at the defaults) — looks-confluence-2-tol12-min2.png') : 'The defaults give a band: no second chart.',
     ...(scan ? ['No band on ' + L.primary + ' at the target with either setting: ' + (scan.none ? '**no confluence band found on any instrument all day** (' + scan.log.join(' · ') + ').' : 'day scan — ' + scan.log.join(' · ') + '.')] : []),
     ...(third ? [line(third.c, third.key + ' with the replay at ' + ct(third.C, true) + ' CT, ' + scan.settings + (scan.fallback ? ' (' + scan.fallback + ')' : ' (' + PHASE_TEXT[scan.phase] + ')') + ' — looks-confluence-3-scan.png (back to the target afterwards)', third.key, third.b)] : []),
-    'The pointer is on the newest bar (' + ct(bars.at(-1).start) + ' CT on ' + L.primary + (third ? '; ' + ct(third.b.at(-1).start) + ' CT on ' + third.key + ' in looks-confluence-3-scan.png' : '') + ') at the strongest band\'s price (else its close) — the bar the numbers above describe; the status line under the price plot reads price / score / count / confirmed of the hovered bar. Hover text read from the page: ' + hover + ' (this build lists the members in the band label; a hover list is DEFINITIONS\' wording).'] };
+    'The hover text was read with the pointer on the newest bar (' + ct(bars.at(-1).start) + ' CT on ' + L.primary + (third ? '; ' + ct(third.b.at(-1).start) + ' CT on ' + third.key + ' in looks-confluence-3-scan.png' : '') + ') at the strongest band\'s price (else its close) — the bar the numbers above describe; the screenshots are taken with the pointer parked off the plot, so the lower pane\'s status line reads the newest bar in view (price / score / count / confirmed). Hover text read from the page: ' + hover + (tips.some(t => t && CONFLUENCE_HOVER.test(t)) ? ' (a screenshot with that hover: …-hover.png)' : ' (none names the band: no hover screenshot)') + ' (this build lists the members in the band label; a hover list is DEFINITIONS\' wording).',
+    'Lower pane status values read from the page (canvas pane_ hook: price / score / count / confirmed of the bar the status line reads): ' + status.map((x, k) => (k ? 'chart ' + (k + 1) + ': ' : '') + (x.length ? x.map(p => p.values.join(' / ')).join('; ') : 'not read')).join('; ') + '.'] };
 }
 const IMPORTANT_NAMES = { pdh: 'PDH', pdl: 'PDL', pdc: 'PDC', ppoc: 'pPOC', pvah: 'pVAH', pval: 'pVAL', open: 'OPEN', high: 'H', low: 'L', onh: 'ONH', onl: 'ONL' };
 /**
  * The DOM view for a set of level ticks on a ladder of `rows` rows: the window of `rows` consecutive ticks holding the most levels
  * (ties: the one whose middle is nearest `last`), as { centre (its middle tick), count, from, to }.
  */
-export function domWindow(ticks, rows, last = null) {
+export function domWindow(ticks, rows, last = null, must = null) {
   const xs = [...ticks].sort((a, b) => a - b); let best = null;
   for (let i = 0; i < xs.length; i++) {
     let j = i; while (j + 1 < xs.length && xs[j + 1] - xs[i] < rows) j++;
+    if (must && !must(xs.slice(i, j + 1))) continue; // (a window's levels only grow with its end: the widest from each start is enough)
     const count = j - i + 1, from = xs[i], to = xs[j], centre = Math.round((from + to) / 2), dist = last == null ? 0 : Math.abs(centre - last);
     if (!best || count > best.count || (count === best.count && dist < best.dist)) best = { centre, count, from, to, dist };
   }
   if (!best) return null; const { dist, ...out } = best; void dist; return out;
+}
+/** Prior-session Important Levels (the previous session's high / low / close, POC, VAH, VAL). */
+export const PRIOR_LEVELS = new Set(['PDH', 'PDL', 'PDC', 'pPOC', 'pVAH', 'pVAL']);
+/**
+ * The DOM views for Important Levels lv ([[name, tick]]) on a ladder of `rows` rows (round 7 review: the DOM showed only current
+ * levels): one window holding a prior-session level and a current one (the most levels; domWindow) when the ladder can hold
+ * both; else the window with the most levels and a second one holding the most prior-session levels. No prior level: the window
+ * with the most levels. Returns [{ centre, count, from, to, why }].
+ */
+export function domImportantViews(lv, rows, last = null) {
+  const prior = new Set(lv.filter(([n]) => PRIOR_LEVELS.has(n)).map(x => x[1])), cur = new Set(lv.filter(([n]) => !PRIOR_LEVELS.has(n)).map(x => x[1]));
+  const ticks = [...new Set(lv.map(x => x[1]))];
+  if (!ticks.length) return [];
+  if (!prior.size || !cur.size) return [{ ...domWindow(ticks, rows, last), why: prior.size ? 'prior-session levels only' : 'no prior-session level' }];
+  const mixed = domWindow(ticks, rows, last, w => w.some(k => prior.has(k)) && w.some(k => cur.has(k)));
+  if (mixed) return [{ ...mixed, why: 'prior-session and current levels together' }];
+  return [{ ...domWindow(ticks, rows, last), why: 'the most levels (no window of the ladder holds a prior-session and a current level together)' }, { ...domWindow([...prior], rows, last), why: 'the most prior-session levels' }];
 }
 /**
  * Important Levels with session H / L and overnight H / L on, on a chart beside a DOM whose Important Levels column has the same
@@ -1002,19 +1223,29 @@ async function domImportantLook(L) {
     const lv = Object.entries(o).filter(([, v]) => v[j] != null).map(([k, v]) => [IMPORTANT_NAMES[k], v[j]]);
     // The chart: price fitted to every expected level (± 3 ticks); the DOM (fixed row height): centred on the window of its rows
     // holding the most levels (domWindow). Which levels each view shows is read back and listed.
-    const ticks = lv.map(x => x[1]); let r = null, d0 = await L.ui.data(dom, 'dom').catch(() => null), win = null, tLo = null, tHi = null;
+    // The DOM: one view holding a prior-session and a current level, else a second DOM screenshot for the prior levels (domImportantViews; 4 rows of margin for the centring).
+    const ticks = lv.map(x => x[1]); let r = null, tLo = null, tHi = null; const d0 = await L.ui.data(dom, 'dom').catch(() => null), ladder = d0?.rows || 30;
     for (const k of ticks) { tLo = tLo == null ? k : Math.min(tLo, k); tHi = tHi == null ? k : Math.max(tHi, k); }
-    if (ticks.length) { r = await L.fitPrice(id, tLo - 3, tHi + 3); win = domWindow(ticks, d0?.rows || 30, last); await L.domCentre(dom, win.centre); }
-    const shot = await L.shot([id, dom], 'looks-dom-important.png'), d = await L.ui.data(dom, 'dom').catch(() => null);
+    if (ticks.length) r = await L.fitPrice(id, tLo - 3, tHi + 3);
+    const views = domImportantViews(lv, Math.max(4, ladder - 4), last), shots = [], domViews = [];
+    for (const [k, w] of (views.length ? views : [null]).entries()) {
+      if (w) await L.domCentre(dom, w.centre);
+      const name = k ? 'looks-dom-important-' + (k + 1) + '-prior.png' : 'looks-dom-important.png';
+      shots.push(await L.shot(k ? dom : [id, dom], name)); domViews.push({ name, w, d: await L.ui.data(dom, 'dom').catch(() => null) });
+    }
+    const d = domViews[0].d; // the DOM column read below
     const atRow = new Map(); for (const [n, k] of lv) atRow.set(k, (atRow.get(k) ? atRow.get(k) + ' ' : '') + n);
-    r ??= (await L.ui.info(id, false)).rendered;
-    const inChart = lv.filter(([, k]) => k <= r.top && k >= r.bottom), inDom = d?.rows ? lv.filter(([, k]) => k <= d.top && k > d.top - d.rows) : [];
+    r = (await L.ui.info(id, false)).rendered;
+    const isPrior = ([n]) => PRIOR_LEVELS.has(n), rowsOf = dd => dd?.rows ? lv.filter(([, k]) => k <= dd.top && k > dd.top - dd.rows) : [];
+    const inChart = lv.filter(([, k]) => k <= r.top && k >= r.bottom);
     const names = xs => xs.length ? xs.map(([n, k]) => n + ' ' + L.price(k)).join(', ') : 'none';
-    return { shot, numbers: [
+    const priorText = xs => { const p = xs.filter(isPrior); return lv.some(isPrior) ? ' — prior-session levels in this view: ' + (p.length ? names(p) : '**none**') : ''; };
+    return { shot: shots, numbers: [
       two ? 'Replay: the primary from its previous recorded session (opened ' + tradingDateOf(two.prevSes) + ' trading date, ' + ct(two.prevSes, true) + ' CT, ' + two.prev.length + ' prints) to the target ' + ct(two.at, true) + ' CT (charts2 twoSession). The run\'s own replay opens only the recording day ' + L.day + ' from 00:00 UTC (19:00 CT the evening before): no earlier session and not the current session\'s first two hours — why the DOM footer said "levels: prior session not loaded" on 2026-10-23.' : 'No earlier session: ' + (why || 'none recorded') + '. The run\'s replay opens only the recording day from 00:00 UTC, so the prior levels stay "—" and the DOM footer says "levels: prior session not loaded".',
       'Expected levels at the newest bar ' + ct(bars[j].start) + ' CT (ST-IMPORTANT rule, chart study and DOM column with the same set): ' + (lv.length ? [...atRow].sort((a, b) => b[0] - a[0]).map(([k, n]) => n + ' ' + L.price(k)).join(', ') : 'none') + '; last ' + L.price(last) + '.',
-      lv.length ? 'Chart: price fitted to the levels\' range ' + L.price(tLo) + ' – ' + L.price(tHi) + ' ± 3 ticks (plot ' + L.price(r.bottom) + ' – ' + L.price(r.top) + '); levels in view (' + inChart.length + ' of ' + lv.length + '): ' + names(inChart) + '.' : 'No level available: nothing to frame.',
-      lv.length ? 'DOM (' + (d?.rows ?? '?') + ' rows' + (d?.rows ? ', ' + L.price(d.top - d.rows + 1) + ' – ' + L.price(d.top) : '') + '): centred on ' + L.price(win.centre) + ', the middle of the ' + (d0?.rows || 30) + '-row window holding the most levels (' + win.count + ')' + '; levels in view (' + inDom.length + ' of ' + lv.length + '): ' + names(inDom) + (inDom.length < lv.length ? '; not in the DOM\'s rows (range wider than the ladder): ' + names(lv.filter(x => !inDom.includes(x))) : '') + '. The DOM Lvls column should mark each on its row, as the chart\'s lines.' : '',
+      lv.length ? 'Chart (looks-dom-important.png, left): price fitted to the levels\' range ' + L.price(tLo) + ' – ' + L.price(tHi) + ' ± 3 ticks (plot ' + L.price(r.bottom) + ' – ' + L.price(r.top) + '); levels in view (' + inChart.length + ' of ' + lv.length + '): ' + names(inChart) + priorText(inChart) + '.' : 'No level available: nothing to frame.',
+      ...(lv.length ? domViews.map(({ name, w, d: dd }, k) => { const inV = rowsOf(dd); return 'DOM ' + (k ? 'second screenshot ' + name : '(' + name + ', right)') + ' (' + (dd?.rows ?? '?') + ' rows' + (dd?.rows ? ', ' + L.price(dd.top - dd.rows + 1) + ' – ' + L.price(dd.top) : '') + '): centred on ' + (w ? L.price(w.centre) + ', the middle of the window with ' + w.why + ' (' + w.count + ' level price(s))' : '—') + '; levels in its rows (' + inV.length + ' of ' + lv.length + '): ' + names(inV) + priorText(inV) + (k === domViews.length - 1 && inV.length < lv.length && domViews.length === 1 ? '; not in the DOM\'s rows (range wider than the ladder): ' + names(lv.filter(x => !inV.includes(x))) : '') + '.'; }) : []),
+      lv.length ? 'The DOM Lvls column should mark each level on its row, as the chart\'s lines.' + (lv.some(isPrior) ? '' : ' No prior-session level is available on this replay, so prior levels cannot be judged here (run --day 2026-10-23).') : '',
       'The DOM column read from the page (desk, for reference): ' + (d?.important ? JSON.stringify(d.important.values) + (d.important.priorLoaded === false ? ' — "prior session not loaded"' : '') : 'not drawn') + '.'] };
   } finally {
     await L.closeAll().catch(() => {});

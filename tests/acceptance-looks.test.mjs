@@ -3,7 +3,8 @@
 // judgement of LOOK-TPO-SPLIT (charts2: what was drawn, not the setting — run-191533).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LOOKS, looksMarkdown, pickScan, pickNow, sameItem, sessionPick, paceViewLines, confluencePick, freeLinkGroup, linkedCharts, specText, paceSpacing, swingSpacing, priceFitStep, drawingPriceRange, uaFrame, domWindow, framedPhase, scanLocated, phaseOfTimes } from '../scripts/acceptance/checks/looks.mjs';
+import { LOOKS, looksMarkdown, pickScan, pickNow, sameItem, sessionPick, paceViewLines, confluencePick, freeLinkGroup, linkedCharts, specText, paceSpacing, swingSpacing, priceFitStep, drawingPriceRange, uaFrame, domWindow, framedPhase, scanLocated, phaseOfTimes,
+  barsInView, clearSpot, around, uaInFrame, domImportantViews, regimeHoverTargets, regimeTable, stripCellText, framedTimes, framedTimesText, rankText } from '../scripts/acceptance/checks/looks.mjs';
 import { tpoLettersDrawn } from '../scripts/acceptance/checks/charts2.mjs';
 import { ROWS } from '../scripts/acceptance/matrix.mjs';
 import { regimeMinutes, unfinished, confluenceTd, onTradingDate, ReloadReading, WallReading, RollingMedian, bookReadings } from '../scripts/acceptance/lib/expect-studies.mjs';
@@ -326,4 +327,95 @@ test('dom-important: the DOM window holding the most levels (ties nearest the la
   assert.deepEqual(domWindow([100, 129, 105, 112, 300], 30, 110), { centre: 115, count: 4, from: 100, to: 129 });
   assert.deepEqual(domWindow([100, 200], 30, 190), { centre: 200, count: 1, from: 200, to: 200 });
   assert.equal(domWindow([], 30), null);
+});
+
+// ---- round 7 review (fix/looks-r7) -------------------------------------------------------------------------------------------
+test('bars in view: a partly visible first / last bar counts when its centre is inside the plot (candle-stats 11:44, E08 11:34)', () => {
+  const xOf = i => -20 + 10 * i; // 10 px per bar: bar 2's centre at the left edge 0, bar 9's at 70 (right edge 72: half of it cut)
+  assert.deepEqual(barsInView(10, xOf, 10, 0, 72), [2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(barsInView(10, xOf, 10, 0, 72, { whole: true }), [3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(barsInView(10, i => 1000 + i, 1, 0, 72), []); // nothing in view
+});
+
+test('hover spot: the crosshair price tag clear of the last / ask tags, the time tag clear of the labels and the caption', () => {
+  assert.deepEqual(around(5, 3, 8), [5, 6, 4, 7, 3, 8]); assert.deepEqual(around(2, 0, 2), [2, 1, 0]);
+  const yOf = k => (200 - k) * 4, tags = [100, 116]; // last-price tag at 175, ask tag stacked under it
+  const s = clearSpot({ ticks: around(175, 150, 199), yOf, tags, plotH: 200, xs: [[5, 300], [6, 330], [4, 260], [7, 360]], plotW: 400, labelXs: [100, 200, 300] });
+  assert.equal(s.tick, 181); assert.equal(s.y, 76); assert.ok(s.clearY); // 175 … 170 are within 24 px of a tag (180: y 80, 20 px): 181 (y 76) is the first clear
+  assert.equal(clearSpot({ ticks: around(175, 150, 199), yOf, tags, plotH: 200, gap: 18 }).tick, 180);
+  assert.equal(s.bar, 7); assert.ok(s.clearX); // 300 / 330 / 260 overlap the 300 label; 360 does not and its tag ends at 392 ≤ 400
+  const crowded = clearSpot({ ticks: [175, 176], yOf, tags, plotH: 200, xs: [[1, 110], [2, 205], [3, 385]], plotW: 400, labelXs: [100, 120, 200] });
+  assert.equal(crowded.clearY, false); assert.equal(crowded.tick, 176); // nothing clear: the farthest from the tags
+  assert.equal(crowded.clearX, false); assert.equal(crowded.bar, 2); // 110 overlaps two labels, 205 one; 385 runs into the caption
+  assert.equal(clearSpot({ ticks: [500], yOf, plotH: 200, xs: [[1, 395]], plotW: 400 }).tick, null); // off the plot; the tag would reach the caption
+});
+
+test('ua-tracker: every level inside the plotted price range is on the picture (no cap), only truly off-picture ones outside', () => {
+  const touching = Array.from({ length: 25 }, (_, i) => ({ kind: i % 2 ? 'low' : 'high', tick: 995 + i, at: i, repairedAt: null }));
+  const { inFrame, outside } = uaInFrame(touching, 997.4, 1015.8); // the plot as drawn: 997.4 … 1015.8 ticks
+  assert.equal(inFrame.length, 18); assert.deepEqual([inFrame[0].tick, inFrame.at(-1).tick], [998, 1015]);
+  assert.deepEqual(outside.map(x => x.tick), [995, 996, 997, 1016, 1017, 1018, 1019]);
+  assert.equal(uaInFrame(touching, 990, 1100).outside.length, 0);
+});
+
+test('dom-important: the DOM view holds a prior-session level and a current one, else a second view for the prior levels', () => {
+  const lv = [['H', 120], ['L', 100], ['ONH', 118], ['PDH', 160], ['PDL', 90]];
+  const one = domImportantViews(lv, 26, 110);
+  assert.equal(one.length, 1); assert.deepEqual([one[0].from, one[0].to, one[0].count], [90, 100, 2]); // not 100 … 120 (3 levels, all current)
+  assert.match(one[0].why, /prior-session and current/);
+  const two = domImportantViews([['H', 120], ['L', 100], ['PDH', 300], ['PDC', 310]], 30, 110);
+  assert.equal(two.length, 2); assert.deepEqual([two[0].centre, two[0].count], [110, 2]); assert.deepEqual([two[1].centre, two[1].count], [305, 2]);
+  assert.match(two[1].why, /prior-session levels/);
+  const none = domImportantViews([['H', 120], ['L', 100]], 30, 110); assert.equal(none.length, 1); assert.match(none[0].why, /no prior-session level/);
+  assert.deepEqual(domImportantViews([], 30), []);
+  assert.equal(domWindow([100, 120], 30, 110, w => w.includes(500)), null);
+});
+
+test('E20: hover targets (provisional, confirmed, warm-up after the gap) and a row for every strip cell', () => {
+  const M = 60e3, cells = [[0, 0, 'warming'], [M, 10, 'Thin', 'unconfirmed'], [2 * M, 20, 'Thin', 'current'], [3 * M, 30, 'no data'], [4 * M, 40, 'no data'],
+    [5 * M, 50, 'warming'], [6 * M, 60, 'warming'], [7 * M, 70, 'warming'], [8 * M, 80, 'Normal', 'unconfirmed']];
+  assert.deepEqual(regimeHoverTargets(cells), { provisional: 8 * M, confirmed: 2 * M, warm: 6 * M });
+  assert.deepEqual(regimeHoverTargets(cells.slice(0, 3)), { provisional: M, confirmed: 2 * M, warm: null });
+  assert.equal(regimeHoverTargets([[0, 0, 'no data']]).warm, null); // a gap with no warm-up after it
+  assert.match(stripCellText(cells[1]), /faint: provisional/); assert.match(stripCellText(cells[2]), /strong: regime Thin current/); assert.match(stripCellText(cells[3]), /hatched/);
+  const desk = [{ start: 0, status: 'warming' }, { start: M, status: 'ok', cls: 'Thin', regime: null }, { start: 2 * M, status: 'ok', cls: 'Thin', regime: 'Thin' }, { start: 8 * M, status: 'ok', cls: 'Normal', regime: null }];
+  const harness = [{ minute: M * 1000, cls: 'Normal', regime: null }, { minute: 2 * M * 1000, cls: 'Thin', regime: 'Thin' }, { minute: 8 * M * 1000, cls: 'Normal', regime: null }];
+  const t = regimeTable(cells, desk, harness, M);
+  assert.equal(t.length, cells.length); assert.deepEqual(t.map(x => x.minute), cells.map(c => c[0])); // every strip minute, gap and warm-up included
+  assert.equal(t[0].covered, false); // before the harness's first heat sample: not re-derived
+  assert.deepEqual(t.filter(x => x.differ).map(x => x.minute), [M]); // Thin vs Normal
+  assert.equal(t[3].desk, null); assert.equal(t[3].covered, false); // no desk minute, no harness minute
+  assert.deepEqual(regimeTable(null, desk, harness, M).map(x => x.minute), [0, M, 2 * M, 8 * M]); // strip not read: the desk's minutes
+  // The harness's first covered minute cannot confirm a regime yet: only its class is compared.
+  const first = regimeTable([[M, 10, 'Thin', 'current']], [{ start: M, status: 'ok', cls: 'Thin', regime: 'Thin' }], [{ minute: M * 1000, cls: 'Thin', regime: null }], M);
+  assert.deepEqual([first[0].covered, first[0].regimeCompared, first[0].differ], [true, false, false]);
+});
+
+test('E20: the harness reads the minute that the data clock has completed (11:57 at 11:58:00)', () => {
+  const at = CT(23, 11, 58), min = m => CT(23, 11, m);
+  const samples = []; for (let t = ms(min(20)); t < ms(at); t += 1000) samples.push({ t, levels: new Map([[100, [50, 0]], [101, [0, 50]]]), e: 2 });
+  const bars = Array.from({ length: 38 }, (_, i) => ({ ...bar(100, 102, 100, 101), start: min(20 + i) }));
+  const rows = regimeMinutes(samples, new Set(), bars, at);
+  assert.equal(ms(rows.at(-1).minute), ms(min(57)));
+  assert.equal(ms(regimeMinutes(samples, new Set(), bars, at - 1).at(-1).minute), ms(min(56))); // the last print's time (11:57:59.x) would leave 11:57 out
+});
+
+test('F13.03: each framed time with its own phase — an RTH band seen at a post-RTH seek clock', () => {
+  const band = { side: 1, tick: 26000, from: ms(CT(23, 14, 59, 58)), endAt: ms(CT(23, 14, 59, 59)), reloads: 2, end: 'through' };
+  const items = framedTimes('reload', 'CME:ESZ6', band, CT(23, 15, 2));
+  assert.deepEqual(items.map(x => [x.what, x.phase]), [['start', 'rth'], ['end', 'rth'], ['replay clock', 'post']]);
+  assert.equal(framedTimesText(items), 'start 14:59:58 CT (RTH), end 14:59:59 CT (RTH), replay clock 15:02:00 CT (post-RTH session segment)');
+  assert.deepEqual(framedTimes('wall', 'CME:ESZ6', { first: ms(CT(23, 10)), conf: null, endAt: null }, null).map(x => x.what), ['start']); // a candidate: first seen; no end
+  assert.match(rankText('post', true), /^ranked post-RTH session segment: the latest of its start, end and seek clock lies there/);
+  assert.match(rankText('rth', false), /start and end all inside regular trading hours/);
+});
+
+test('E10: a second view for a wall that ended held or broken (pulled / active ones are not it)', () => {
+  const wall = (conf, end, tick) => ({ side: 0, tick, first: conf - 10e3, conf, state: 'confirmed', end, endAt: end ? conf + 5e3 : null });
+  const pulled = wall(ms(CT(23, 11, 0)), 'pulled', 1), held = wall(ms(CT(23, 10, 0)), 'held', 2), broken = wall(ms(CT(23, 9, 0)), 'broken', 3), active = wall(ms(CT(23, 11, 30)), null, 4);
+  const f = walls => ({ wall: { walls }, reload: { bands: [] } });
+  assert.equal(pickNow('wall', f([broken, held, pulled]), 'CME:ESZ6').item, pulled); // the first screenshot: newest ended
+  assert.equal(pickNow('wallHeldBroken', f([broken, held, pulled, active]), 'CME:ESZ6').item, held);
+  assert.equal(pickScan('wallHeldBroken', f([broken, pulled]), 'CME:ESZ6').item, broken);
+  assert.equal(pickScan('wallHeldBroken', f([pulled, active]), 'CME:ESZ6'), null);
 });

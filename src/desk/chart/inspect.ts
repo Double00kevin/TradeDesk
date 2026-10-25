@@ -3,8 +3,11 @@
 import { FLAG, type Tape } from '../../core/tape.mjs';
 import type { Bar } from '../bars';
 
-/** `marks`: the full labels of the study's marks at the bar (a label drawn short on the chart reads in full here; round 6). */
-export type StudyAt = { label: string; values: [string, number | null][]; unit: 'price' | 'none'; marks?: string[] };
+/**
+ * `marks`: the full labels of the study's marks at the bar (a label drawn short on the chart reads in full here; round 6).
+ * `bands`: bands drawn at the bar with their members (Confluence Identifier: name and price in ticks; round 7).
+ */
+export type StudyAt = { label: string; values: [string, number | null][]; unit: 'price' | 'none'; marks?: string[]; bands?: { label: string; members: [string, number][] }[] };
 export type BarInspection = {
   market: string; spec: string; index: number; start: number; end: number;
   open: number; high: number; low: number; close: number; tickSize: number; decimals: number;
@@ -72,7 +75,8 @@ export function inspectionHtml(x: BarInspection, time: (us: number) => string): 
     'trades ' + x.trades + ' · orders ' + n(x.orders) + durationText(x),
     'source: ' + x.source + ' · as of ' + (x.asOfUs ? time(x.asOfUs) : '—') + (x.replayClockUs ? ' · replay at ' + time(x.replayClockUs) : '') + (x.quality.length ? ' · <span class="warn">' + x.quality.join(', ') + '</span>' : '')];
   const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  for (const st of x.studies) lines.push(st.label + ': ' + st.values.map(([k, v]) => (k ? k + ' ' : '') + (v === null ? '—' : st.unit === 'price' ? p(v) : (Math.abs(v) >= 1000 ? v.toFixed(0) : v.toFixed(2)))).join(' · ') + (st.marks?.length ? ' · marks: ' + st.marks.map(esc).join(' | ') : ''));
+  for (const st of x.studies) lines.push(st.label + ': ' + st.values.map(([k, v]) => (k ? k + ' ' : '') + (v === null ? '—' : st.unit === 'price' ? p(v) : (Math.abs(v) >= 1000 ? v.toFixed(0) : v.toFixed(2)))).join(' · ') + (st.marks?.length ? ' · marks: ' + st.marks.map(esc).join(' | ') : '')
+    + (st.bands?.length ? ' · bands: ' + st.bands.map(b => esc(b.label) + ' — members ' + b.members.map(([nm, tk]) => esc(nm) + ' ' + p(tk)).join(', ')).join(' | ') : ''));
   const e = x.execution;
   lines.push(e === null ? 'no trade detail (history bar)' : e.largest ? 'largest print ' + e.largest.size + ' @ ' + p(e.largest.tick) + ' ' + (e.largest.side > 0 ? 'buy' : e.largest.side < 0 ? 'sell' : 'no side') + ' ' + time(e.largest.time) + (e.threshold !== null ? ' · ' + e.atOrAbove + ' of ' + e.prints + ' prints ≥ ' + e.threshold : ' · ' + e.prints + ' prints') : 'no prints');
   return lines.join('<br>');

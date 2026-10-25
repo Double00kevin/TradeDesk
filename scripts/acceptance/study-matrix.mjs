@@ -163,7 +163,7 @@ export const STUDY_ROW_CHECKS = [
   ['E15', ['ST-RELOAD'], 'See F13.03.', 'Per definition.'],
   ['E16', ['ST-SCAN'], 'See F13.04.', 'Per definition.'],
   ['E18', ['ST-E18'], 'Look at screens/looks-E18-stop-spotter.png (`--suite looks`): each Stop Spotter entry is a stop-run sweep of FL-SIG-SWEEPS.', 'Per definition (proxy stated).'],
-  ['E20', ['ST-E20'], 'Look at screens/looks-E20-regime.png (`--suite looks`): regime strip class sequence vs DEFINITIONS#td-liquidity-regime.', 'Per definition.'],
+  ['E20', ['ST-E20'], 'screens/looks-E20-regime.png: regime strip sequence (cells = regime in force; class in the hover) vs DEFINITIONS#td-liquidity-regime.', 'Per definition.'],
   ['F13.03', ['ST-RELOAD'], 'Look at screens/looks-F13.03-reload.png (`--suite looks`): TD Reload bands vs DEFINITIONS#td-reload (threshold automated).', 'Matches the definition.'],
   ['F13.04', ['ST-SCAN'], 'None beyond ST-SCAN.', 'Matches the definition.'],
   ['F13.05', ['ST-E10'], 'Look at screens/looks-F13.05-wall-dom.png (`--suite looks`): W rows of the DOM TD column = the chart\'s TD Wall walls.', 'Matches the definitions.'],
