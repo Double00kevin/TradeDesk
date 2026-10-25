@@ -811,11 +811,14 @@ test('round 6 #5 — time axis: a time label that would reach the bottom-right "
   const { c, draw } = await chartOf(trades, [], { spacing: 8 });
   t.after(() => c.dispose());
   let rec = draw(); const W = c.layout.plot.w, cap = rec.texts.find(x => x.s === '1m · CME time');
-  assert.ok(cap); assert.equal(cap.x, W + 4); assert.equal(c.x(30), 830);
+  // Round 7: the caption (65 px with the fake measure) is wider than the 66 px axis column allows from W + 4, so it ends 2 px
+  // inside the column's right edge (W + 64) and starts at W − 1; a time label must end 2 px before it (by W − 3).
+  assert.ok(cap); assert.equal(cap.x, W + 66 - 2 - 65); assert.equal(c.x(30), 830);
+  assert.deepEqual(JSON.parse(c.canvas.dataset.timeCaption), ['1m · CME time', W - 1, 65]);
   assert.deepEqual(c.canvas.dataset.timeLabels.split('|'), ['09:05', '09:10', '09:15', '09:20', '09:25']);
   c.view.rightIndex = 32; rec = draw();
   assert.deepEqual(c.canvas.dataset.timeLabels.split('|'), ['09:05', '09:10', '09:15', '09:20', '09:25', '09:30']);
-  for (const l of rec.texts.filter(x => /^09:\d\d$/.test(x.s) && x.y > c.layout.plot.h)) assert.ok(l.x + l.s.length * 5 / 2 <= W + 2, l.s + ' clear of the caption');
+  for (const l of rec.texts.filter(x => /^09:\d\d$/.test(x.s) && x.y > c.layout.plot.h)) assert.ok(l.x + l.s.length * 5 / 2 <= W - 3, l.s + ' clear of the caption');
 });
 
 test('round 6 #6 — a TD Wall label flush with the plot\'s right edge reads over a later candle\'s wick: an opaque chip drawn after the wick', async t => {
@@ -833,4 +836,131 @@ test('round 6 #6 — a TD Wall label flush with the plot\'s right edge reads ove
   assert.ok(wick >= 0 && wick < ti - 1, 'the wick drawn before the chip');
   const wk = rec.ops[wick]; assert.ok(wk.y < txt.y - 5.5 && wk.y + wk.h > txt.y + 5.5 && chip.x < wk.x && chip.x + chip.w > wk.x + 1, 'the wick runs under the label');
   assert.equal(chip.style, 'rgba(13,13,13,0.94)', 'opaque enough: the wick shows at 6 % under the text');
+});
+
+// ---- fix/desk-r7 (round 7 review, replays 2026-10-23 and 2026-10-12; docs/handoff/2026-10-24-fix-desk-r7.md) ----------------
+
+test('round 7 #1 — label space: a glyph on a bar is moved outwards (whole 12 px steps) until 2 px clear of every glyph already on that bar', async () => {
+  const { GLYPH_GAP } = await import('../src/desk/chart/mark-labels.ts');
+  assert.equal(GLYPH_GAP, 2);
+  const s = new LabelSpace({ w: 400, h: 300 }), boxAt = kind => y => ({ x: 95, y: kind === 'high' ? y - 3 : y - 5, w: 10, h: 8 });
+  s.glyph({ shape: 'triangle', runs: [markTriangle(100, 92, 'high')], color: '#f00', hollow: false, box: boxAt('high')(92), bar: 3 }); // ▼ box 89 … 97
+  // A ▲ of the same bar wanted at 98 (box 93 … 101) overlaps it: moved down 12 → 110 (box 105 … 113, 8 px clear).
+  assert.equal(s.stackGlyph(3, 98, 1, boxAt('low')), 110);
+  // At 104 (box 99 … 107: 2 px from 97) it stays; on another bar nothing moves.
+  assert.equal(s.stackGlyph(3, 104, 1, boxAt('low')), 104); assert.equal(s.stackGlyph(4, 98, 1, boxAt('low')), 98);
+  // A ▼ wanted at 92 again (same place) is moved up by a step: 80 (box 77 … 85).
+  assert.equal(s.stackGlyph(3, 92, -1, boxAt('high')), 80);
+});
+
+test('round 7 #1 — a ▼ and a ▲ at close prices on one bar (two studies, over a candle body): both glyphs whole, apart, every plate under every glyph, each leader to its own glyph', async t => {
+  // Bar 0 sold 110 → 100 (down candle, body 100 … 110). Study dp: ▼ at 104 (centre y(104) − 8, box y(104) − 11 … − 3). Study
+  // dq: ▲ at 105, wanted at y(105) + 8 = y(104) − 2 (box y(104) − 7 … + 1) — inside the ▼'s box (round 7 review: the ▼'s plate
+  // hid it). It is moved down a whole step: y(104) + 10 (box + 5 … + 13). Both lie on the body: each on a plate, drawn first.
+  const trades = [['2026-10-07T14:00:01Z', 110, 5, -1], ['2026-10-07T14:00:02Z', 100, 5, -1], ['2026-10-07T14:01:01Z', 101, 5, 1], ['2026-10-07T14:01:02Z', 103, 5, 1]];
+  const { c, draw } = await chartOf(trades, [dpStudy(), { ...dpStudy(), id: 'dq' }], { panes: [{ study: 'study:dp', height: 0.15 }], spacing: 40 });
+  t.after(() => c.dispose());
+  override(c, 'dp', v => ({ ...v, values: { ...v.values, _marks: [{ index: 0, known: 0, tick: 104, kind: 'high', confirmed: true, label: '▼ sell' }], _zones: [] } }));
+  const real = c.studyValues.bind(c);
+  c.studyValues = () => { const v = real(); return { ...v, dq: { ...v.dq, values: { ...v.dq.values, _marks: [{ index: 0, known: 0, tick: 105, kind: 'low', confirmed: true, label: '▲ accel' }], _zones: [] } } }; };
+  const rec = draw(), x = c.x(0), y = c.y(104), PLATE = 'rgba(13,13,13,0.92)';
+  const tri = rec.ops.map((o, i) => [o, i]).filter(([o]) => o.op === 'fill' && o.path.length === 3 && Math.abs(Math.min(...o.path.map(q => q[0])) - (x - 5)) < 1e-6);
+  assert.equal(tri.length, 2, 'both triangles drawn');
+  const boxOf = path => { const xs = path.map(q => q[0]), ys = path.map(q => q[1]); return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) }; };
+  const [down, up] = tri.map(([o]) => boxOf(o.path)).sort((p, q) => p.y - q.y);
+  assert.ok(Math.abs(down.y - (y - 11)) < 1e-6 && Math.abs(up.y - (y + 5)) < 1e-6, 'the ▲ moved a whole step down, the ▼ in place');
+  assert.ok(up.y - (down.y + down.h) >= 2, 'at least GLYPH_GAP apart');
+  // Plates: one per glyph (both on the body), every one drawn before any glyph op, none over the other glyph.
+  const plates = rec.ops.map((o, i) => [o, i]).filter(([o]) => o.op === 'fillRect' && o.style === PLATE), firstGlyph = rec.ops.findIndex(o => o.op === 'stroke' && o.style === HALO && o.path.length === 3);
+  assert.equal(plates.length, 2); assert.ok(plates.every(([, i]) => i < firstGlyph), 'plates under every glyph');
+  for (const [p] of plates) { const own = overlap(p, down) ? down : up, other = own === down ? up : down; assert.ok(!overlap(p, other), 'a plate over the other glyph'); }
+  // Labels: never over either glyph; a leader (if any) starts on its own glyph's box.
+  for (const [s, own] of [['▼ sell', down], ['▲ accel', up]]) {
+    const l = rec.texts.find(q => q.s === s); assert.ok(l, s + ' drawn'); const lb = labelBox(l);
+    assert.ok(!overlap(lb, down) && !overlap(lb, up), s + ' clear of both glyphs');
+    for (const p of rec.paths.filter(q => q.how === 'stroke' && q.path.length === 2 && !q.dash.length && Math.hypot(q.path[1][0] - q.path[0][0], q.path[1][1] - q.path[0][1]) < 60)) {
+      const [x2, y2] = p.path[1]; if (!(x2 >= lb.x - 1e-6 && x2 <= lb.x + lb.w + 1e-6 && y2 >= lb.y - 1e-6 && y2 <= lb.y + lb.h + 1e-6)) continue;
+      const [x1, y1] = p.path[0]; assert.ok(x1 >= own.x - 1e-6 && x1 <= own.x + own.w + 1e-6 && y1 >= own.y - 1e-6 && y1 <= own.y + own.h + 1e-6, s + '\'s leader to its own glyph');
+    }
+  }
+});
+
+/** The overlay context of chart `c` recording rects (with fill colour) and texts. */
+const recordOverlay = c => { const orec = []; c.octx = new Proxy(c.octx, { get: (o, k) => k === 'fillText' ? (s, x, y) => orec.push({ op: 'text', s: String(s), x, y }) : k === 'fillRect' ? (x, y, w, h) => orec.push({ op: 'rect', x, y, w, h, style: o.fillStyle }) : typeof o[k] === 'function' ? o[k].bind(o) : o[k], set: (o, k, v) => { o[k] = v; return true; } }); return orec; };
+
+test('round 7 #4 — price axis: the crosshair\'s and a linked crosshair\'s price labels stack with the tags — last price readable, countdown never covered', async t => {
+  const trades = [['2026-10-07T14:00:01Z', 100, 5, 1], ['2026-10-07T14:01:01Z', 104, 5, 1]];
+  const { c, draw } = await chartOf(trades, [], { spacing: 20 });
+  t.after(() => c.dispose());
+  c.clock = () => us('2026-10-07T14:01:30Z'); c.view.top = 110; draw();
+  const ly = c.y(104), tags = JSON.parse(c.canvas.dataset.axisTags), ax = c.layout.axis.x;
+  assert.equal(tags.countdown, ly + 16, 'the countdown directly under the last-price tag');
+  const cd = c.canvas.dataset.progress; assert.ok(cd);
+  // Linked crosshair (F07.04) at the last price: its label (ly ± 8) on the last-price tag. The tag moves to its price's side
+  // (down: ly + 16), so the countdown moves under it (ly + 24 + 7 = ly + 31); both originals cleared first.
+  let orec = recordOverlay(c); c.hover = null; c.setCrosshairTime(c.bars[1].start, { key: c.instKey(), tick: 104 }); c.renderOverlay();
+  assert.deepEqual(JSON.parse(c.overlay.dataset.axisStack), [['last', ly + 16], ['countdown', ly + 31]]);
+  assert.equal(c.overlay.dataset.linkedLast, String(ly + 16));
+  const drawn = (r, s) => r.filter(o => o.op === 'text' && o.s === s && o.x >= ax);
+  assert.deepEqual(drawn(orec, '26.00').map(o => o.y), [ly, ly + 16], 'the linked label at its price, the last price beside it');
+  assert.deepEqual(drawn(orec, cd).map(o => o.y), [ly + 31]);
+  // Nothing drawn after the countdown's own chip covers it, and its chip covers no other label.
+  const chipAt = (r, yc, h) => r.findIndex(o => o.op === 'rect' && o.x === ax + 1 && o.y === yc - h / 2 && o.h === h && o.style !== 'rgba(13,13,13,1)');
+  const covers = (o, y0, y1) => o.op === 'rect' && o.x <= ax + 10 && o.x + o.w >= ax + 2 && o.y < y1 && o.y + o.h > y0;
+  const cdi = orec.findIndex(o => o.op === 'text' && o.s === cd);
+  assert.ok(orec.slice(cdi + 1).every(o => !covers(o, ly + 31 - 7, ly + 31 + 7)), 'countdown not covered');
+  assert.ok(chipAt(orec, ly + 16, 16) >= 0 && chipAt(orec, ly + 31, 14) >= 0, 'each on its own chip');
+  // The pointer 6 px under the last price (round 6 case): its label ly − 2 … ly + 14 covers the tag and the countdown (ly + 9 …
+  // ly + 23). The last price goes over the label (ly − 10), the countdown under it (ly + 14 + 7 = ly + 21).
+  c.setCrosshairTime(null); orec = recordOverlay(c); c.hover = { x: 100, y: ly + 6 }; c.renderOverlay();
+  assert.deepEqual(JSON.parse(c.overlay.dataset.axisStack), [['last', ly - 10], ['countdown', ly + 21]]);
+  assert.equal(c.overlay.dataset.crosshairLast, String(ly - 10));
+  const ci = orec.findIndex(o => o.op === 'text' && o.s === cd);
+  assert.ok(ci >= 0 && orec[ci].y === ly + 21 && orec.slice(ci + 1).every(o => !covers(o, ly + 14, ly + 28)), 'countdown readable under the crosshair label');
+  const crossLabel = orec.findIndex(o => o.op === 'text' && o.y === ly + 6 && o.x === ax + 6);
+  assert.ok(crossLabel >= 0 && orec.slice(crossLabel + 1).every(o => !covers(o, ly - 2, ly + 14)), 'nothing over the crosshair label');
+});
+
+test('round 7 #5 — TD Reload pane: every axis readout fits the axis column, its caption shortened alike for both readouts of a scale', async t => {
+  const { c, draw } = await chartOf(deltaFixture(), [{ id: 'rl', type: 'lib:tdreload', enabled: true, settings: { ...sd.STUDY_DEFS['lib:tdreload'].defaults } }], { panes: [{ study: 'study:rl', height: 0.25 }], spacing: 20 });
+  t.after(() => c.dispose());
+  const n = c.bars.length;
+  const { OWN_FLOW_STUDIES } = await import('../src/core/ownstudies.mjs');
+  override(c, 'rl', v => ({ ...v, error: undefined, def: v?.def ?? OWN_FLOW_STUDIES.tdreload, p: v?.p ?? {}, values: { reloads: Array(n).fill(1), pulled: Array.from({ length: n }, (_, i) => 40 + 30 * i), threshold: Array.from({ length: n }, (_, i) => 640 + i * 10), _marks: [], _zones: [] } }));
+  draw();
+  const sc = JSON.parse(c.canvas.dataset.paneScale_rl), ro = JSON.parse(c.canvas.dataset.paneAxis_rl);
+  assert.ok(sc.second, 'a second scale (threshold far above the pulled histogram)');
+  // Fake measure: 5 px a character; room AXIS_W − 8 = 58 px → at most 11 characters. "pulled 280.00" (13) → "pul. 280.00";
+  // "threshold 720" (13) → "thres. 720" … the longest prefix with which both readouts of the scale fit.
+  assert.ok(ro.every(s => s.length * 5 <= 58), ro.join(' | '));
+  const [mHi, mLo, sHi, sLo] = ro, pre = s => s.split(' ')[0];
+  assert.equal(pre(mHi), pre(mLo)); assert.equal(pre(sHi), pre(sLo)); assert.ok('pulled'.startsWith(pre(mHi).replace('.', '')) && 'threshold'.startsWith(pre(sHi).replace('.', '')));
+  assert.ok(mHi.endsWith(' ' + sc.main[1].toFixed(2)) && sHi.endsWith(' ' + sc.second.range[1].toFixed(sc.second.range[1] >= 100 ? 0 : 1)), 'values whole');
+  // A caption that fits stays whole (TD Pace's "I" / "rate": round 6 #4 test).
+});
+
+test('round 7 #6 — Confluence Identifier: band label over its band (not inside), members with prices in the hover / Inspector, price on its own pane scale', async t => {
+  const cf = (extra = {}) => ({ id: 'cf', type: 'lib:tdconfluence', enabled: true, settings: { ...sd.STUDY_DEFS['lib:tdconfluence'].defaults, ...extra } });
+  const { c, draw } = await chartOf(confluenceTrades(false), [cf()], { spacing: 20 });
+  t.after(() => c.dispose());
+  const rec = draw(), z = c.studyValues().cf.values._zones;
+  assert.equal(z.length, 1); assert.deepEqual([z[0].bottom, z[0].top], [30705, 30706]);
+  // (a) The band spans y(30706.5) … y(30704.5); its label just over it (2 px clear), never inside.
+  const l = rec.texts.find(q => q.s === z[0].label); assert.ok(l, z[0].label);
+  const lb = labelBox(l), y0 = c.y(30706.5), y1 = c.y(30704.5);
+  assert.ok(lb.y + lb.h <= y0 - 2 + 1e-9 || lb.y >= y1 + 2 - 1e-9, 'beside (over / under) the band, not inside');
+  // (b) The members of the band at bar 1, sorted by price, with their prices (VWAP 30705.33 ticks → 7676.33).
+  const at = c.studiesAt(1).find(s => s.label.startsWith('Confluence'));
+  assert.deepEqual(at.bands, [{ label: z[0].label, members: [['IB L', 30705], ['dev POC', 30705], ['VWAP', 30705 + 1 / 3], ['IB H', 30706]] }]);
+  const { inspectionHtml } = await import('../src/desk/chart/inspect.ts');
+  assert.ok(inspectionHtml(c.inspect(1), String).includes('bands: ' + z[0].label + ' — members IB L 7676.25, dev POC 7676.25, VWAP 7676.33, IB H 7676.50'));
+  // (c) In a pane: price (≈ 7676) and score / count (0 … 4) on separate scales, the price scale captioned in its colour.
+  const p = await chartOf(confluenceTrades(), [cf({ place: 'pane' })], { panes: [{ study: 'study:cf', height: 0.25 }], spacing: 20 });
+  t.after(() => p.c.dispose());
+  p.draw();
+  const sc = JSON.parse(p.c.canvas.dataset.paneScale_cf), ro = JSON.parse(p.c.canvas.dataset.paneAxis_cf);
+  // One price in view (7676.25): its scale is widened ± 1 as every flat pane scale (scaleOf).
+  assert.deepEqual(sc.second, { keys: ['price'], range: [7675.25, 7677.25] }); assert.deepEqual(sc.main, [0, 4]);
+  assert.deepEqual(ro.slice(0, 2), ['score 4.00', 'score 0.00']);
+  assert.deepEqual(ro.slice(2), ['pr. 7677.25', 'pr. 7675.25'], 'captioned, shortened alike to fit ("price 7677.25" is 65 px)');
 });

@@ -639,7 +639,7 @@ Manual steps that are a look name a screenshot of `node scripts/acceptance/run.m
 | E17 | Absorption (TD) | rec 2026-10-12 | `FL-SIG-ABSORPTION` `FL-DOM-SIGCOL` | None (the DOM Sig column marks at the re-derived absorption / sweep prices are automated). | Per docs/TAPE.md rule. |
 | E18 | Stop Run / Stop Spotter (TD) | rec 2026-10-12 | `FL-SIG-SWEEPS` `ST-E18` | Look at screens/looks-E18-stop-spotter.png (`--suite looks`): each Stop Spotter entry is a stop-run sweep of FL-SIG-SWEEPS. | Per definition (proxy stated). |
 | E19 | Cumulative iceberg / stop | rec 2026-10-12 | `FL-SIG-SEEK` `FL-SIG-CUMTEXT` `FL-DOM-ICESTOP` | See F13.02. | Per F13.02. |
-| E20 | Liquidity Tracker / Regime | rec 2026-10-12 | `ST-E20` | Look at screens/looks-E20-regime.png (`--suite looks`): regime strip class sequence vs DEFINITIONS#td-liquidity-regime. | Per definition. |
+| E20 | Liquidity Tracker / Regime | rec 2026-10-12 | `ST-E20` | screens/looks-E20-regime.png: regime strip sequence (cells = regime in force; class in the hover) vs DEFINITIONS#td-liquidity-regime. | Per definition. |
 | E21 | Option profile | Schwab, live RTH | — | See F14.01. | Per F14.01. |
 | E22 | Option levels | Schwab, live RTH | — | See F14.02. | Per F14.02. |
 | E24 | Option envelopes | Schwab, live RTH | — | See F14.02. | Per F14.02. |

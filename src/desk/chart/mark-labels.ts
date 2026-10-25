@@ -35,6 +35,11 @@
 // reach into a neighbour's body) is drawn short — its glyph and value, "▲ 3.3×" (compactLabel); the full text is in the bar's
 // hover / Inspector ("Marks: …"). Every label is on an opaque chip (LABEL_CHIP_ALPHA), so a wick or line under it never
 // crosses its text.
+//
+// Glyphs never hide glyphs (round 7 review, October 24: a ▼'s plate over a candle body hid a ▲ at a close price on the same
+// bar): every glyph of a bar — both sides, every study — is kept GLYPH_GAP px clear of the glyphs already on that bar
+// (`stackGlyph`: moved outwards, away from its price, by whole GLYPH_STACK steps), and the chart draws every plate before any
+// glyph, so no plate lies over another glyph. A label's leader line goes to its own glyph's box (its `anchor`).
 
 export type MarkGlyph = { above: boolean; points: 'up' | 'down' };
 /** Where a mark of `kind` is drawn relative to its price and which way its triangle points. */
@@ -84,6 +89,8 @@ export function compactLabel(text: string): string | null {
 }
 /** Vertical step between stacked glyphs on one side of one bar (px). */
 export const GLYPH_STACK = 12;
+/** Clear space kept between two glyphs' boxes on one bar, of any side or study (px; round 7). */
+export const GLYPH_GAP = 2;
 /** The triangle's three points (canvas y grows downwards): centred on (x, y), apex towards the bar. */
 export function markTriangle(x: number, y: number, kind: string): [number, number][] {
   const { points } = markGlyph(kind);
@@ -109,7 +116,7 @@ export function fitLabelX(x: number, w: number, W: number, flipX: number | null 
 /** A label waiting to be drawn at the end of the frame's plot (on top of the price series), on a background; `leader`: a thin line from its glyph / band to it (x1, y1, x2, y2) when it was moved away from them. */
 export type QueuedLabel = { text: string; x: number; y: number; w: number; h: number; color: string; leader?: [number, number, number, number] };
 /** A glyph waiting to be drawn at the end of the frame's plot (after the labels): its outline runs and how it is painted; `plate`: drawn on a backing plate of the chart colour (it lies over a candle body). */
-export type QueuedGlyph = { shape: MarkShape; runs: [number, number][][]; color: string; hollow: boolean; box: Box; plate?: boolean };
+export type QueuedGlyph = { shape: MarkShape; runs: [number, number][][]; color: string; hollow: boolean; box: Box; plate?: boolean; bar?: number };
 /** A place a label may take: its top-left and the direction it is nudged in when taken. */
 export type LabelSpot = { x: number; y: number; dir: -1 | 1 };
 /**
@@ -197,6 +204,18 @@ export class LabelSpace {
   block(box: Box) { this.boxes.push(box); }
   /** Queue a glyph for the final pass; its box becomes an obstacle when the pending labels are placed. */
   glyph(g: QueuedGlyph) { this.glyphs.push(g); }
+  /**
+   * The centre y at which a glyph of bar `bar` wanted at `y` is drawn (round 7): `y` when its box (`boxAt(y)`) is at least
+   * GLYPH_GAP px from every glyph already queued on that bar (either side, any study); else moved outwards in `dir` (−1 up for
+   * a glyph over its price, +1 down for one under it) by whole GLYPH_STACK steps until it is.
+   */
+  stackGlyph(bar: number, y: number, dir: -1 | 1, boxAt: (y: number) => Box): number {
+    const on = this.glyphs.filter(g => g.bar === bar).map(g => g.box);
+    if (!on.length) return y;
+    const near = (b: Box) => { const e = { x: b.x - GLYPH_GAP, y: b.y - GLYPH_GAP, w: b.w + 2 * GLYPH_GAP, h: b.h + 2 * GLYPH_GAP }; return on.some(o => overlaps(e, o)); };
+    for (let k = 0; k < 64; k++) { const v = y + dir * k * GLYPH_STACK; if (!near(boxAt(v))) return v; }
+    return y + dir * 64 * GLYPH_STACK;
+  }
   /**
    * Place the pending labels after blocking every queued glyph's box: by priority (value, mark, zone; stable), each at its
    * place or one of its `alts` (each moved by whole lines), or left out. Returns, per owner, how many were placed and left out.

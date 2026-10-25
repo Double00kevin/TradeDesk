@@ -107,9 +107,16 @@ Presentation only: no source number or study input changes (tested: every study 
 - **Current price line**: unchanged (last uncancelled print).
 - **Price-axis tags** (round 6): the last-price tag sits at its price; a bid / ask tag that would overlap a tag already placed (an
   ask or bid one tick from the last price) is stacked a whole tag height away from it — the ask up, the bid down — with a
-  2 px notch at its own price on the axis edge, so every tag stays readable. The crosshair's price label is drawn on top; when
-  it covers the last-price tag, that tag is drawn again just beside it (on its price's side; the other side at the plot's
-  edge). Time axis: a time label that would reach the bottom-right caption (bar type · time zone) is left out.
+  2 px notch at its own price on the axis edge, so every tag stays readable. The crosshair's price label and a linked
+  crosshair's (F07.04) are part of this stacking (round 7): the label stays at the pointer's (linked) price, drawn on top; each
+  tag or the countdown it would cover — or that a moved tag would then cover — is drawn again just past it (the last-price tag
+  towards its own price's side, the ask up, the bid and the countdown down; the other way at the plot's edge), its first place
+  cleared, so the last price and the countdown always read and nothing shows twice (inspection hook
+  `overlay.dataset.axisStack`). Time axis: the bottom-right caption (bar type · time zone, "1m · CME time") is drawn whole —
+  from the plot's right edge + 4 when it fits the axis column, else ending 2 px inside the column's right edge and reaching
+  left under the plot (round 7: its last letter was cut at the canvas edge); a time label that would reach it is left out.
+  Lower-pane axis readouts ("caption value") fit the axis column: a caption too long for both readouts of its scale is cut
+  alike for both ("thres. 720", "pr. 7677.25"), else left out — never clipped (round 7: TD Reload's "threshold 64.").
 - **Bar countdown / progress** (price axis, under the last-price label and any bid / ask label touching it — above them near the plot's bottom; no grid price is printed under these labels — and readout; the newest bar while forming): time
   bars — time left to the bar's end by the data clock (`m:ss`, `h:mm:ss`; "ended" when the data clock passed it but no
   later bar exists yet; redrawn once a second); day / week / month bars — the trading date the forming bar reached (their

@@ -231,7 +231,9 @@ test('chart strip and readout: history cells keep their colour, unconfirmed cell
     assert.deepEqual(cell(20).slice(2), ['warming']);
     assert.deepEqual(cell(26).slice(2), ['Normal', 'unconfirmed']);
     const styleAt = k => fills.filter(f => Math.round(f[0]) === cell(k)[1] && f[1] === strip.y + 1).at(-1)?.[4];
-    assert.match(styleAt(12), /,0\.85\)$/); assert.match(styleAt(26), /,0\.35\)$/); // confirmed colour vs the provisional style
+    // Confirmed colour (solid 0.85) vs the provisional style (round 7: hollow — faint fill, its last op at the cell's top-left an
+    // edge in the class colour 0.9).
+    assert.match(styleAt(12), /,0\.85\)$/); assert.equal(styleAt(26), 'rgba(122,122,122,0.9)');
     assert.match(strip.label, /^Regime: none — Normal 1 of 2 min since the gap \(forming: Normal\) · last confirmed Normal \d\d:12$/);
     assert.ok(c.markerSpans(c.bars.length - 1).some(([k, t]) => k === 'dim chart-regime' && t === strip.label));
     // The data clock moves 6 s past a stalled feed: STALE, without any new data.
@@ -240,7 +242,7 @@ test('chart strip and readout: history cells keep their colour, unconfirmed cell
   } finally { c.dispose(); }
 });
 
-test('round 6 #7 — TD Regime strip: "no data" hatched, warming plain grey, provisional faint colour — three distinct cell styles', async () => {
+test('round 6 #7 / round 7 #2 — TD Regime strip: "no data" hatched, warming dim with a dotted line, provisional hollow in its class colour — distinct styles', async () => {
   const { doc } = installFakeDom();
   const { Chart } = await import('../src/desk/chart/chart.ts');
   const { defaultChartConfig } = await import('../src/desk/chart/types.ts');
@@ -256,12 +258,65 @@ test('round 6 #7 — TD Regime strip: "no data" hatched, warming plain grey, pro
     c.setStore(s); c.frame(); c.view.spacing = 30; c.view.rightIndex = c.bars.length - 1; c.view.follow = false; c.invalidate(); fills.length = 0; strokes.length = 0; c.frame();
     const strip = JSON.parse(c.canvas.dataset.regimeStrip), cell = k => strip.cells.find(x => x[0] === at(k));
     assert.deepEqual([cell(15).slice(2), cell(20).slice(2), cell(26).slice(2)], [['no data'], ['warming'], ['Normal', 'unconfirmed']]);
-    const styleAt = k => fills.filter(f => Math.round(f[0]) === cell(k)[1] && f[1] === strip.y + 1).at(-1)?.[4];
+    // A cell's ops: its fills inside its own x range (30 px bars = one minute: x0 … x0 + 29.5) in the strip band.
+    const opsAt = k => fills.filter(f => f[0] >= cell(k)[1] - 0.5 && f[0] < cell(k)[1] + 29 && f[1] >= strip.y && f[1] < strip.y + strip.h);
+    const main = k => opsAt(k).find(f => f[1] === strip.y + 1 && f[3] === strip.h - 2 && f[2] > 4)?.[4];
     const hatch = k => strokes.filter(p => p.path.length >= 4 && p.path.some(q => Math.abs(q[0] - cell(k)[1] - 15) < 15) && p.path.every(q => q[1] >= strip.y && q[1] <= strip.y + strip.h));
-    assert.match(styleAt(15), /,0\.06\)$/); assert.ok(hatch(15).length >= 1 && /,0\.65\)$/.test(hatch(15)[0].style), 'no data: diagonal hatch');
-    assert.match(styleAt(20), /,0\.3\)$/); assert.equal(hatch(20).length, 0, 'warming: plain, no hatch');
-    assert.match(styleAt(26), /,0\.35\)$/); assert.notEqual(styleAt(26).replace(/,[\d.]+\)$/, ''), styleAt(20).replace(/,[\d.]+\)$/, ''), 'provisional in the class colour, not grey');
-    // The hatch strokes are diagonal (rising left to right) in the 5 px cell.
+    // No data: almost clear, diagonal hatch (rising left to right).
+    assert.match(main(15), /,0\.06\)$/); assert.ok(hatch(15).length >= 1 && /,0\.65\)$/.test(hatch(15)[0].style), 'no data: diagonal hatch');
     const p = hatch(15)[0].path; assert.ok(p[1][0] > p[0][0] && p[1][1] < p[0][1]);
+    // Warming: textDim (138) at 0.1, no hatch, a dotted centre line (1 × 1 px dots at the middle row, 3 px apart, textDim 0.6).
+    assert.equal(main(20), 'rgba(138,138,138,0.1)'); assert.equal(hatch(20).length, 0, 'warming: no hatch');
+    const dots = opsAt(20).filter(f => f[2] === 1 && f[3] === 1); assert.ok(dots.length >= 9 && dots.every(f => f[4] === 'rgba(138,138,138,0.6)' && f[1] === strip.y + 1 + 2));
+    // Provisional Normal: Normal's grey (122) at 0.22 inside, 1 px edges at 0.9 top, bottom and sides — never the warming style.
+    assert.equal(main(26), 'rgba(122,122,122,0.22)');
+    const edges = opsAt(26).filter(f => f[4] === 'rgba(122,122,122,0.9)');
+    assert.deepEqual(edges.map(f => [f[1] - strip.y, f[3], f[2] === 1]).sort(), [[1, 1, false], [1, 5, true], [1, 5, true], [5, 1, false]]);
+    assert.equal(opsAt(26).filter(f => f[2] === 1 && f[3] === 1).length, 0, 'no dots');
+    // Composite over the chart colour (13): provisional Normal inside 13 + 0.22 × 109 = 37, edge 111; warming 13 + 0.1 × 125 = 25.5.
+    const over = (style) => { const [r, , , a] = style.match(/[\d.]+/g).map(Number); return 13 + a * (r - 13); };
+    assert.notEqual(Math.round(over(main(26))), Math.round(over(main(20))));
+  } finally { c.dispose(); }
+});
+
+test('round 7 #2 — regimeCellPaint: for every class the provisional style differs from warming and no data, and from its current style', async () => {
+  const { regimeCellPaint, REGIME_COLORS } = await import('../src/desk/chart/heat-derived.ts');
+  const dim = '#8a8a8a', warm = regimeCellPaint({ status: 'warming' }, dim), none = regimeCellPaint({ status: 'no data' }, dim);
+  assert.deepEqual([warm.style, warm.edge, !!warm.dots, none.style, !!none.hatch], ['warming', undefined, true, 'no data', true]);
+  for (const [cls, hex] of Object.entries(REGIME_COLORS)) {
+    const prov = regimeCellPaint({ status: 'classified', cls, regime: null }, dim), cur = regimeCellPaint({ status: 'classified', cls, regime: cls }, dim);
+    const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+    assert.equal(prov.style, 'provisional'); assert.equal(prov.edge, `rgba(${r},${g},${b},0.9)`, cls + ': edges in its class colour');
+    assert.equal(prov.fill, `rgba(${r},${g},${b},0.22)`); assert.equal(cur.fill, `rgba(${r},${g},${b},0.85)`); assert.equal(cur.edge, undefined);
+    assert.notEqual(prov.fill, warm.fill); assert.ok(!prov.dots && !prov.hatch, cls + ': no warming dots, no hatch');
+  }
+  // The regime in force colours the cell (a current Normal minute classified Active is Normal; its class is in the hover).
+  assert.equal(regimeCellPaint({ status: 'classified', cls: 'Active', regime: 'Normal' }, dim).fill, 'rgba(122,122,122,0.85)');
+});
+
+test('round 7 #7 — heatmap coverage: the gap label ("no depth samples (gap)" / "stale book …") is drawn on an opaque chip in the text colour', async () => {
+  const { doc } = installFakeDom();
+  const { Chart } = await import('../src/desk/chart/chart.ts');
+  const { defaultChartConfig } = await import('../src/desk/chart/types.ts');
+  const { readHeatSettings } = await import('../src/core/heat-view.mjs');
+  // Minute 15 has no columns from 15:05 to 15:50 (45 s > 5 s: a gap); at 120 px a minute it is ≈ 90 px wide (> 60: labelled).
+  const d = day([...base(15), { skip: [5, 50] }, ...base(4)]), s = await storeOf(d);
+  s.sessionStart = segmentStart('CME', B) * 1000;
+  const root = doc.createElement('div'); root.clientWidth = 1400; root.clientHeight = 500; doc.body.append(root);
+  const c = new Chart(root, { ...defaultChartConfig(), historyDays: 0, panes: [], profiles: [], studies: [], heatmap: readHeatSettings({ enabled: true }).settings, autoScale: false, scaleView: { top: 1100, tickPx: 10 } },
+    { requestHistory: async () => [], onConfig() {}, dataClockUs: () => at(20) * 1000 });
+  const ops = []; const ctx0 = c.ctx;
+  c.ctx = new Proxy(ctx0, { get: (o, k) => k === 'fillRect' ? (x, y, w, h) => ops.push({ op: 'rect', x, y, w, h, style: o.fillStyle }) : k === 'fillText' ? (t, x, y) => ops.push({ op: 'text', s: String(t), x, y, style: o.fillStyle }) : k === 'measureText' ? t => ({ width: String(t).length * 5 }) : typeof o[k] === 'function' ? o[k].bind(o) : o[k], set: (o, k, v) => { o[k] = v; return true; } });
+  try {
+    c.setStore(s); c.frame(); c.view.spacing = 120; c.view.follow = false; c.view.rightIndex = c.bars.findIndex(b => b.start >= at(15) * 1000) + 3; c.invalidate(); ops.length = 0; c.frame();
+    const heat = JSON.parse(c.canvas.dataset.heat), labels = heat.coverageLabels;
+    assert.ok(heat.coverage.some(g => g.kind === 'no samples'), 'the gap is in the coverage');
+    assert.ok(labels?.length >= 1, 'a gap label');
+    for (const [text, x] of labels) {
+      const ti = ops.findIndex(o => o.op === 'text' && o.s === text && Math.round(o.x) === x), txt = ops[ti], chip = ops[ti - 1];
+      assert.ok(ti > 0); assert.equal(txt.style, '#d9d9d9', 'the text colour (Deep Dark), not the dim grey');
+      assert.equal(chip.op, 'rect'); assert.equal(chip.style, 'rgba(13,13,13,0.94)', 'an opaque chip of the chart colour');
+      assert.ok(chip.x <= txt.x && chip.x + chip.w >= txt.x + text.length * 5 && chip.y <= txt.y && chip.y + chip.h >= txt.y + 10, 'the chip covers the text');
+    }
   } finally { c.dispose(); }
 });
