@@ -11,7 +11,7 @@ import { Tape } from '../src/core/tape.mjs';
 import { tdPaceStudy } from '../src/core/ownflow.mjs';
 
 const sd = await import('../src/desk/chart/study-defs.ts');
-const { markGlyph, markTriangle, markShape, markPaths, fitLabelX, LabelSpace } = await import('../src/desk/chart/mark-labels.ts');
+const { markGlyph, markTriangle, markShape, markPaths, fitLabelX, LabelSpace, compactLabel, COMPACT_SPAN } = await import('../src/desk/chart/mark-labels.ts');
 const us = iso => Date.parse(iso) * 1000;
 const ES = { key: 'CME:ESZ6', symbol: 'ESZ6', exchange: 'CME', tickSize: 0.25, priceDecimals: 2, description: 'E-mini S&P', type: 'future', currency: 'USD', pointValue: 50, display: '', root: 'ES', source: 'sim' };
 
@@ -232,12 +232,12 @@ test('labels stay inside the plot and are drawn over the candles on a background
   assert.ok(Math.abs(lab.y - (c.y(106) - 8 - 3 - 1 - 5.5)) < 1e-6, 'over its own ▼');
   for (const s of [wall, '-50%', '+50%']) {
     const bg = rec.ops[txt(s) - 1];
-    assert.equal(bg.op, 'fillRect', s + ': a background right before it'); assert.match(String(bg.style), /^rgba\(13,13,13,0\.82\)$/);
+    assert.equal(bg.op, 'fillRect', s + ': a background right before it'); assert.match(String(bg.style), /^rgba\(13,13,13,0\.94\)$/);
     assert.ok(bg.x <= at(s).x && bg.x + bg.w >= at(s).x + s.length * 5, s + ': the background covers the text');
   }
   // Every label comes after every candle body and wick of the price plot (nothing of the price series is drawn over a label;
   // the Delta % histogram in the lower pane, below the plot, is drawn later and is not counted).
-  const H = c.layout.plot.h, lastCandle = Math.max(...c.bars.map((_, i) => rec.ops.findLastIndex(o => o.op === 'fillRect' && Math.abs(o.x + o.w / 2 - c.x(i)) <= 1 && o.y + o.h <= H && !/^rgba\(13,13,13,0\.(82|92)\)$/.test(String(o.style))))); // not a label background or a glyph's plate
+  const H = c.layout.plot.h, lastCandle = Math.max(...c.bars.map((_, i) => rec.ops.findLastIndex(o => o.op === 'fillRect' && Math.abs(o.x + o.w / 2 - c.x(i)) <= 1 && o.y + o.h <= H && !/^rgba\(13,13,13,0\.(94|92)\)$/.test(String(o.style))))); // not a label background or a glyph's plate
   assert.ok(lastCandle >= body2);
   assert.ok([wall, '-50%', '+50%'].every(s => txt(s) > lastCandle));
 });
@@ -366,7 +366,7 @@ test('Confluence Identifier pane: the status line reads one bar — no band at t
   c.kbCursor = null; rec = draw(); assert.match(status(rec).s, / · — \/ — \/ 0 \/ —$/);
   // Readable over the pane's own line: a background of the chart colour right before the text, covering it, drawn after the line.
   const ti = rec.ops.findIndex(o => o.op === 'fillText' && o.s.startsWith('Confluence Identifier')), bg = rec.ops[ti - 1], txt = rec.ops[ti];
-  assert.equal(bg.op, 'fillRect'); assert.match(String(bg.style), /^rgba\(13,13,13,0\.82\)$/);
+  assert.equal(bg.op, 'fillRect'); assert.match(String(bg.style), /^rgba\(13,13,13,0\.94\)$/);
   assert.ok(bg.x <= txt.x && bg.x + bg.w >= txt.x + txt.s.length * 5 && bg.y <= txt.y && bg.y + bg.h >= txt.y + 11, 'the background covers the text');
   const pane = c.layout.panes[0], lineOps = rec.ops.map((o, i) => [o, i]).filter(([o]) => o.op === 'stroke' && o.path.length > 1 && o.path.every(q => q[1] >= pane.y && q[1] <= pane.y + pane.h));
   assert.ok(lineOps.length > 0 && lineOps.every(([, i]) => i < ti), 'the plotted lines are drawn before (under) the status text');
@@ -401,14 +401,14 @@ test('mark glyphs are drawn last (over the candles and every label), and no labe
   assert.ok(rec.paths.some(p => p.how === 'stroke' && p.path.length === 2 && Math.abs(p.path[0][1] - (c.y(106) - 11)) < 1e-6 && Math.abs(p.path[1][1] - (c.y(106) - 23)) < 1e-6), 'a leader line to its glyph');
   // No label background intersects any glyph (outline points' box).
   const glyphs = rec.ops.map((o, i) => [o, i]).filter(([o]) => (o.op === 'fill' || o.op === 'stroke') && rec.paths.some(p => p.path === o.path && p.style !== HALO) && [3, 4].includes(o.path.length) && o.path.every(q => q[1] < c.layout.plot.h));
-  const bgs = rec.ops.map((o, i) => [o, i]).filter(([o]) => o.op === 'fillRect' && o.style === 'rgba(13,13,13,0.82)' && o.y < c.layout.plot.h);
+  const bgs = rec.ops.map((o, i) => [o, i]).filter(([o]) => o.op === 'fillRect' && o.style === 'rgba(13,13,13,0.94)' && o.y < c.layout.plot.h);
   assert.ok(glyphs.length >= 3 && bgs.length >= 2);
   for (const [g] of glyphs) {
     const xs = g.path.map(q => q[0]), ys = g.path.map(q => q[1]), box = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
     for (const [b] of bgs) assert.ok(!(box.x < b.x + b.w && b.x < box.x + box.w && box.y < b.y + b.h && b.y < box.y + box.h), 'a label background over a glyph at ' + box.x + ',' + box.y);
   }
   // Drawn last: every glyph after every candle body / wick of the price plot and after every label.
-  const H = c.layout.plot.h, lastCandle = Math.max(...c.bars.map((_, i) => rec.ops.findLastIndex(o => o.op === 'fillRect' && Math.abs(o.x + o.w / 2 - c.x(i)) <= 1 && o.y + o.h <= H && !/^rgba\(13,13,13,0\.(82|92)\)$/.test(String(o.style))))); // not a label background or a glyph's plate
+  const H = c.layout.plot.h, lastCandle = Math.max(...c.bars.map((_, i) => rec.ops.findLastIndex(o => o.op === 'fillRect' && Math.abs(o.x + o.w / 2 - c.x(i)) <= 1 && o.y + o.h <= H && !/^rgba\(13,13,13,0\.(94|92)\)$/.test(String(o.style))))); // not a label background or a glyph's plate
   const lastLabel = Math.max(...['-50%', '+50%'].map(s => rec.ops.findIndex(o => o.op === 'fillText' && o.s === s)));
   assert.ok(lastCandle >= 0 && lastLabel >= 0);
   for (const [, i] of glyphs) assert.ok(i > lastCandle && i > lastLabel, 'glyph op ' + i + ' after the candles (' + lastCandle + ') and labels (' + lastLabel + ')');
@@ -483,8 +483,10 @@ test('round 4 #3 — TD Pace labels: each centred over (or under) its own glyph 
   const i = c.bars.findLastIndex(b => b.start <= T); c.view.rightIndex = i + 8;
   const rec = draw(), m = c.studyValues().tp.values._marks, x = c.x(i);
   assert.equal(m.length, 3);
+  // Round 6: each full label (≥ 25 characters, 125 px) is wider than COMPACT_SPAN × 40 px = 51.2 px: drawn short (glyph and value).
   for (const mk of m) {
-    const l = rec.texts.find(q => q.s === mk.label); assert.ok(l, mk.label + ' drawn');
+    const text = mk.label.length * 5 > COMPACT_SPAN * 40 ? compactLabel(mk.label) : mk.label; assert.ok(text && text.length <= 8, mk.label + ' → ' + text);
+    const l = rec.texts.find(q => q.s === text); assert.ok(l, text + ' drawn');
     const bx = labelBox(l);
     assert.ok(Math.abs(bx.x + bx.w / 2 - x) < 1e-6, mk.label + ': centred on its own bar');
     if (mk.kind === 'low') assert.ok(bx.y > c.y(mk.tick), 'under its ▲'); else assert.ok(bx.y + bx.h < c.y(mk.tick), 'over its glyph');
@@ -587,8 +589,11 @@ test('round 4 #6 — TD Reload: an ended band is at least 10 × 4 px with its la
   const band = rec.ops.find(o => o.op === 'fillRect' && Math.abs(o.x - (xc - 5)) < 1e-6 && Math.abs(o.y - (yc - 2)) < 1e-6);
   assert.ok(band, 'the band drawn centred on its bar and price'); assert.deepEqual([band.w, band.h], [10, 4]);
   const lab = rec.texts.find(x => x.s === label); assert.ok(lab);
-  assert.equal(lab.x, xc + 5 + 3, 'beside the band\'s end'); assert.ok(Math.abs(lab.y - yc) < 1e-6);
-  assert.ok(!overlap(labelBox(lab), band));
+  assert.equal(lab.x, xc + 5 + 3, 'beside the band\'s end'); assert.ok(!overlap(labelBox(lab), band));
+  // Round 6: beside the band's end at its middle unless that covers a candle body; then moved just past the bodies (with a leader).
+  const [a, b] = c.visibleRange(), bodies = c.bodyBoxes(a, b);
+  if (bodies.some(q => overlap(q, { x: lab.x, y: yc - 5.5, w: label.length * 5, h: 11 }))) assert.ok(!bodies.some(q => overlap(q, labelBox(lab))) || Math.abs(lab.y - yc) < 1e-6, 'off the bodies where possible');
+  else assert.ok(Math.abs(lab.y - yc) < 1e-6);
 });
 
 test('round 4 #7 / #12 — value labels: lines at one price share one label ("Session high · ONH"); each label sits above its line, not struck through', async t => {
@@ -603,7 +608,7 @@ test('round 4 #7 / #12 — value labels: lines at one price share one label ("Se
   for (const [s, tick] of [['PDH 28.00', 112], ['Session high · ONH 27.50', 110]]) {
     const l = rec.texts.find(x => x.s === s), b = labelBox(l);
     assert.ok(b.y + b.h <= c.y(tick) - 1 + 1e-9, s + ' above its line'); assert.equal(l.x, c.layout.plot.w - 4 - s.length * 5, s + ' at the right edge');
-    const bg = rec.ops[rec.ops.findIndex(o => o.op === 'fillText' && o.s === s) - 1]; assert.equal(bg.op, 'fillRect'); assert.equal(bg.style, 'rgba(13,13,13,0.82)');
+    const bg = rec.ops[rec.ops.findIndex(o => o.op === 'fillText' && o.s === s) - 1]; assert.equal(bg.op, 'fillRect'); assert.equal(bg.style, 'rgba(13,13,13,0.94)');
   }
   assert.deepEqual(JSON.parse(c.canvas.dataset.ovl_imp).labels, ['PDH 28.00', 'Session high 27.50', 'ONH 27.50'], 'each output\'s own label in the inspection hook');
   // Confluence: "Strongest confluence" over its line (fixture of the round 3 test: band at 30705).
@@ -656,8 +661,9 @@ test('round 4 #10 — price axis: the countdown sits under the last-price tag (a
   assert.ok(grid(rec).length > 3);
   for (const g of grid(rec)) assert.ok(g.y + 6 <= ly - 8 || g.y - 6 >= tags.countdown + 7, 'grid price ' + g.s + ' clear of the tag and countdown');
   // A bid one tick under the last price (tick 10 px ≥ 6: tags drawn): the countdown moves under the bid tag.
+  // Round 6: the bid tag (one tick, 10 px, under the last price) is stacked a whole tag height (16 px) under the last-price tag.
   c.store.bbo = { bid: 103, ask: 104 }; rec = draw(); tags = JSON.parse(c.canvas.dataset.axisTags);
-  assert.equal(tags.countdown, c.y(103) + 8 + 8, 'under the bid tag'); 
+  assert.equal(tags.countdown, ly + 16 + 8 + 8, 'under the bid tag'); 
   for (const g of grid(rec, ['26.00', '25.75'])) assert.ok(g.y + 6 <= ly - 8 || g.y - 6 >= tags.countdown + 7, 'grid price ' + g.s + ' clear');
   // Near the plot's bottom: above the tags instead.
   c.view.top = 104 + Math.floor((c.layout.plot.h - 10) / 10); c.store.bbo = {}; rec = draw(); tags = JSON.parse(c.canvas.dataset.axisTags);
@@ -669,4 +675,162 @@ test('round 4 #11 — the chart readout (header line: OHLC, regime) is drawn on 
   const css = await readFile(new URL('../src/desk/desk.css', import.meta.url), 'utf8');
   assert.match(css, /\.chart-readout > span \{[^}]*background: color-mix\(in srgb, var\(--chartBg\) \d+%, transparent\)/);
   assert.match(css, /\.chart-readout \{[^}]*text-shadow: 0 0 2px var\(--chartBg\), 0 0 4px var\(--chartBg\)/);
+});
+
+// ---- fix/legibility-r6 (round 6 review; docs/handoff/2026-10-24-fix-legibility-r6.md) ----------------------------------------
+
+test('round 6 #1 — compactLabel: an event mark\'s label shortened to its glyph and value; labels without a glyph or value kept', () => {
+  assert.equal(compactLabel('▲ pace 3.3× (b 20.0/s, P 0.69)'), '▲ 3.3×');
+  assert.equal(compactLabel('▼ pace 2.4× (b 20.0/s, P -0.69) · withdrawn (correction)'), '▼ 2.4×');
+  assert.equal(compactLabel('◇ slowdown 0.60×'), '◇ 0.60×');
+  assert.equal(compactLabel('✕ exhaustion 1.25×'), '✕ 1.25×');
+  assert.equal(compactLabel('⚡ Δ +40 (med |Δ| 10)'), '⚡ +40');
+  assert.equal(compactLabel('V 1 · Δ +1'), null, 'no leading glyph: kept in full');
+  assert.equal(compactLabel('-50%'), null);
+  assert.equal(compactLabel('▲ shift'), null, 'no value: kept in full');
+});
+
+/** Bars 0 and 2 up candles 100 → `top` (bodies 100 … top), bar 1 101 / 102 / 101 (body one tick, high 102), 40 px apart. */
+const bodyFixture = top => [['2026-10-07T14:00:01Z', 100, 5, 1], ['2026-10-07T14:00:02Z', top, 5, 1], ['2026-10-07T14:01:01Z', 101, 5, 1], ['2026-10-07T14:01:02Z', 102, 5, 1], ['2026-10-07T14:01:03Z', 101, 5, -1],
+  ['2026-10-07T14:02:01Z', 100, 5, 1], ['2026-10-07T14:02:02Z', top, 5, 1]];
+
+test('round 6 #1 — a mark label wider than its bar keeps off the neighbours\' candle bodies (moved outwards, with a leader); past MAX_CLEAR it stays as before', async t => {
+  // Bar 1's ▼ is centred 8 px over its high 102 (box y(102) − 11 … − 3). Its label "wide label text" (75 px, no glyph: not
+  // shortened) centred on x(1) spans x(1) ± 37.5 — into bars 0 and 2 (bodies x ± 14.4, i.e. from x(1) − 25.6 and to x(1) + 25.6).
+  // Round 4's place, y(102) − 23 … − 12, lies inside those bodies (100 … 104: top y(104.5) = y(102) − 25). One line up
+  // (− 34 … − 23) still does; two lines up (− 45 … − 34) is clear: placed there, joined to its ▼ by a leader line.
+  const mk = [{ index: 1, known: 1, tick: 102, kind: 'high', confirmed: true, label: 'wide label text' }];
+  const { c, draw } = await chartOf(bodyFixture(104), [dpStudy()], { panes: [{ study: 'study:dp', height: 0.15 }], spacing: 40 });
+  t.after(() => c.dispose());
+  override(c, 'dp', v => ({ ...v, values: { ...v.values, _marks: mk, _zones: [] } }));
+  let rec = draw(); const y = c.y(102), bodies = c.bodyBoxes(0, 2);
+  assert.equal(bodies.length, 3); assert.ok(Math.abs(bodies[0].y - (y - 25)) < 1e-6);
+  let l = rec.texts.find(x => x.s === 'wide label text'); assert.ok(l);
+  assert.equal(l.x, c.x(1) - 37.5); assert.ok(Math.abs(l.y - (y - 45 + 5.5)) < 1e-6, 'two lines up: clear of the bodies');
+  for (const b of bodies) assert.ok(!overlap(b, labelBox(l)), 'off every body');
+  assert.ok(rec.paths.some(p => p.how === 'stroke' && p.path.length === 2 && Math.abs(p.path[0][1] - (y - 11)) < 1e-6 && Math.abs(p.path[1][1] - (y - 34)) < 1e-6), 'a leader line to its glyph');
+  // Bodies to 112 (top y(102) − 105): clear only 82 px up (> MAX_CLEAR 48) — the label keeps round 4's place over them (not left out).
+  const tall = await chartOf(bodyFixture(112), [dpStudy()], { panes: [{ study: 'study:dp', height: 0.15 }], spacing: 40 });
+  t.after(() => tall.c.dispose());
+  override(tall.c, 'dp', v => ({ ...v, values: { ...v.values, _marks: mk, _zones: [] } }));
+  rec = tall.draw(); l = rec.texts.find(x => x.s === 'wide label text');
+  assert.ok(l && Math.abs(l.y - (tall.c.y(102) - 23 + 5.5)) < 1e-6, 'as before'); assert.deepEqual(JSON.parse(tall.c.canvas.dataset.marklabels_dp), { placed: 1, hidden: 0 });
+});
+
+test('round 6 #1 — TD Pace at 40 px a bar: labels drawn short ("▲ 2.4×"), the full text in the bar\'s inspection', async t => {
+  const T = us('2026-10-07T15:00:00Z');
+  const { c, draw } = await chartOf(paceTrades(T), [{ id: 'tp', type: 'lib:tdpace', enabled: true, settings: { ...sd.STUDY_DEFS['lib:tdpace'].defaults } }], { panes: [{ study: 'study:tp', height: 0.15 }], spacing: 40 });
+  t.after(() => c.dispose());
+  const i = c.bars.findLastIndex(b => b.start <= T); c.view.rightIndex = i + 8;
+  const rec = draw(), m = c.studyValues().tp.values._marks;
+  assert.deepEqual(m.map(x => rec.texts.some(q => q.s === x.label)), [false, false, false], 'no full label drawn');
+  assert.deepEqual(m.map(x => rec.texts.filter(q => q.s === compactLabel(x.label)).length), [1, 1, 1]);
+  assert.match(m[0].label, /^▲ pace 2\.4× /); assert.ok(rec.texts.some(q => q.s === '▲ 2.4×'));
+  // Wider bars (200 px: 1.28 × 200 = 256 px ≥ every label): full text.
+  c.view.spacing = 200; c.view.rightIndex = i + 1; const r2 = draw();
+  assert.ok(m.every(x => r2.texts.some(q => q.s === x.label)), 'full labels at a wide zoom');
+  const { inspectionHtml } = await import('../src/desk/chart/inspect.ts');
+  const at = c.studiesAt(i).find(s => s.label.startsWith('TD Pace'));
+  assert.deepEqual(at.marks, m.map(x => x.label));
+  assert.ok(inspectionHtml(c.inspect(i), String).includes('marks: ' + m.map(x => x.label).join(' | ')));
+});
+
+test('round 6 #1 — no label chip comes within GLYPH_CLEAR (1 px) of a glyph; the glyph keeps its full size', async () => {
+  const { GLYPH_CLEAR } = await import('../src/desk/chart/mark-labels.ts');
+  assert.equal(GLYPH_CLEAR, 1);
+  const s = new LabelSpace({ w: 400, h: 300 });
+  s.glyph({ shape: 'triangle', runs: [markTriangle(105, 104, 'low')], color: '#0f0', hollow: false, box: { x: 100, y: 99, w: 10, h: 8 } });
+  s.pending.push({ text: 'a', x: 95, y: 107.5, w: 20, h: 11, dir: 1, color: '#fff', owner: 'a', max: 0, alts: [] }); // 0.5 px under the glyph: taken
+  s.pending.push({ text: 'b', x: 200, y: 50, w: 20, h: 11, dir: 1, color: '#fff', owner: 'b' });
+  s.pending.push({ text: 'c', x: 95, y: 108, w: 20, h: 11, dir: 1, color: '#fff', owner: 'c', max: 0 }); // 1 px under it: free
+  const n = s.placePending();
+  assert.deepEqual([n.get('a'), n.get('c')], [{ placed: 0, hidden: 1 }, { placed: 1, hidden: 0 }]);
+  assert.deepEqual(s.glyphs[0].runs[0], [[105, 99], [100, 107], [110, 107]], 'the ▲ itself unchanged (10 × 8 px)');
+});
+
+test('round 6 #2 — price axis: bid / ask tags one tick from the last price stack beside its tag; the crosshair label keeps the last price readable', async t => {
+  const trades = [['2026-10-07T14:00:01Z', 100, 5, 1], ['2026-10-07T14:01:01Z', 104, 5, 1]];
+  const { c, draw } = await chartOf(trades, [], { spacing: 20 });
+  t.after(() => c.dispose());
+  c.clock = () => us('2026-10-07T14:01:30Z'); c.view.top = 110; c.store.bbo = { bid: 103, ask: 105 };
+  const rec = draw(), ly = c.y(104), ax = c.layout.axis.x, tags = JSON.parse(c.canvas.dataset.axisTags);
+  // Ticks 10 px apart, tags 16 px tall: the ask moves up a tag height from the last-price tag, the bid down; the last stays.
+  assert.deepEqual(tags.tags, [ly + 16, ly - 16, ly]); assert.deepEqual(tags.at, [ly + 10, ly - 10, ly]);
+  const box = y => [y - 8, y + 8], clear = (p, q) => p[1] <= q[0] || q[1] <= p[0];
+  for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) assert.ok(clear(box(tags.tags[i]), box(tags.tags[j])), 'tags ' + i + ' / ' + j + ' apart');
+  for (const [s, y] of [['25.75', ly + 16], ['26.25', ly - 16], ['26.00', ly]]) assert.ok(rec.texts.some(x => x.s === s && x.x === ax + 6 && x.y === y), s + ' readable at ' + y);
+  for (const y of [ly + 10, ly - 10]) assert.ok(rec.ops.some(o => o.op === 'fillRect' && o.x === ax && o.w === 4 && o.y === Math.round(y) - 1), 'a notch at its own price');
+  // The countdown (round 4) stays clear: under the moved bid tag.
+  assert.equal(tags.countdown, ly + 16 + 8 + 8); assert.ok(clear([tags.countdown - 7, tags.countdown + 7], box(ly + 16)));
+  // Crosshair 6 px under the last price: its label (ly − 2 … ly + 14, on top) covers the last-price tag, which is drawn again
+  // just above it (ly − 10), in its own colours.
+  const orec = []; c.octx = new Proxy(c.octx, { get: (o, k) => k === 'fillText' ? (s, x, y) => orec.push({ op: 'text', s: String(s), x, y }) : k === 'fillRect' ? (x, y, w, h) => orec.push({ op: 'rect', x, y, w, h, style: o.fillStyle }) : typeof o[k] === 'function' ? o[k].bind(o) : o[k], set: (o, k, v) => { o[k] = v; return true; } });
+  c.hover = { x: 100, y: ly + 6 }; c.renderOverlay();
+  assert.equal(c.overlay.dataset.crosshairLast, String(ly - 10));
+  const ci = orec.findIndex(o => o.op === 'text' && o.s === '25.75' && o.y === ly + 6), li = orec.findIndex(o => o.op === 'text' && o.s === '26.00' && o.y === ly - 10);
+  assert.ok(ci >= 0 && li > ci, 'the last price drawn after (beside) the crosshair label');
+  assert.ok(orec[li - 1].op === 'rect' && orec[li - 1].y === ly - 18 && orec[li - 1].h === 16 && !/^rgba/.test(String(orec[li - 1].style)), 'on its own (opaque) tag colour');
+  // Far from the last price: nothing extra.
+  orec.length = 0; c.hover = { x: 100, y: ly + 60 }; c.renderOverlay(); assert.equal(c.overlay.dataset.crosshairLast, '');
+});
+
+test('round 6 #3 — drawing labels (fib levels, measure) are drawn over the candles, each on a chip of the chart colour', async t => {
+  const { c, draw } = await chartOf(deltaFixture(), [], { spacing: 20 });
+  t.after(() => c.dispose());
+  const b = c.bars;
+  c.config.drawings = [{ id: 'f', type: 'fib', points: [{ time: b[0].start, tick: 98 }, { time: b[5].start, tick: 110 }], color: '#ff8800', width: 1, dash: 0 },
+    { id: 'm', type: 'measure', points: [{ time: b[1].start, tick: 104 }, { time: b[3].start, tick: 108 }], color: '#00aaff', width: 1, dash: 0 }];
+  const rec = draw(), dl = JSON.parse(c.canvas.dataset.drawingLabels), H = c.layout.plot.h;
+  assert.ok(dl.length >= 6 && dl.some(([s]) => /^61\.8%/.test(s)) && dl.some(([s]) => /ticks/.test(s)));
+  const lastCandle = Math.max(...c.bars.map((_, i) => rec.ops.findLastIndex(o => o.op === 'fillRect' && Math.abs(o.x + o.w / 2 - c.x(i)) <= 1 && o.y + o.h <= H && !/^rgba\(13,13,13,0\.(94|92)\)$/.test(String(o.style)))));
+  for (const [s] of dl) {
+    const ti = rec.ops.findIndex(o => o.op === 'fillText' && o.s === s), txt = rec.ops[ti], bg = rec.ops[ti - 1];
+    assert.ok(ti > lastCandle, s + ' after every candle');
+    assert.equal(bg.op, 'fillRect'); assert.equal(bg.style, 'rgba(13,13,13,0.94)', s + ' on a chip');
+    assert.ok(bg.x <= txt.x && bg.x + bg.w >= txt.x + s.length * 5 && bg.y <= txt.y - 8 && bg.y + bg.h >= txt.y + 2, s + ': the chip covers its text');
+  }
+});
+
+test('round 6 #4 — TD Pace pane: values named (I / P / rate / baseline) on an opaque chip; each axis readout captioned with its scale', async t => {
+  const T = us('2026-10-07T15:00:00Z');
+  const { c, draw } = await chartOf(paceTrades(T), [{ id: 'tp', type: 'lib:tdpace', enabled: true, settings: { ...sd.STUDY_DEFS['lib:tdpace'].defaults } }], { panes: [{ study: 'study:tp', height: 0.25 }] });
+  t.after(() => c.dispose());
+  const rec = draw(), pane = c.layout.panes[0], vals = c.canvas.dataset.pane_tp.split('|').map(Number), f = x => x.toFixed(2);
+  const ti = rec.ops.findIndex(o => o.op === 'fillText' && o.s.startsWith('TD Pace')), st = rec.ops[ti], bg = rec.ops[ti - 1];
+  assert.ok(st.s.endsWith(' · I ' + f(vals[0]) + ' · P ' + f(vals[1]) + ' · rate ' + f(vals[2]) + ' · baseline ' + f(vals[3])), st.s);
+  assert.equal(bg.op, 'fillRect'); assert.equal(bg.style, 'rgba(13,13,13,0.94)'); assert.ok(bg.x + bg.w >= st.x + st.s.length * 5);
+  const sc = JSON.parse(c.canvas.dataset.paneScale_tp), axis = rec.texts.filter(x => x.x === pane.w + 6 && x.y > pane.y && x.y < pane.y + pane.h).map(x => x.s);
+  assert.deepEqual(axis, ['I ' + sc.main[1].toFixed(2), 'I ' + sc.main[0].toFixed(2), 'rate ' + sc.second.range[1].toFixed(sc.second.range[1] >= 100 ? 0 : 1), 'rate ' + sc.second.range[0].toFixed(1)]);
+});
+
+test('round 6 #5 — time axis: a time label that would reach the bottom-right "1m · CME time" caption is left out', async t => {
+  // 31 one-minute bars (09:00 … 09:30 CT) 8 px apart: a label every 5 bars. With the newest bar (09:30) at x 830, its label
+  // centred at 826 would run to 838.5 (fake measure: 5 px a character) — past the plot's right edge (834) into the caption at
+  // 838; left out. Scrolled 2 bars left (its label at 810 … 822.5) it fits.
+  const trades = [...Array(31).keys()].map(i => ['2026-10-07T14:' + String(i).padStart(2, '0') + ':01Z', 110, 1, 1]);
+  const { c, draw } = await chartOf(trades, [], { spacing: 8 });
+  t.after(() => c.dispose());
+  let rec = draw(); const W = c.layout.plot.w, cap = rec.texts.find(x => x.s === '1m · CME time');
+  assert.ok(cap); assert.equal(cap.x, W + 4); assert.equal(c.x(30), 830);
+  assert.deepEqual(c.canvas.dataset.timeLabels.split('|'), ['09:05', '09:10', '09:15', '09:20', '09:25']);
+  c.view.rightIndex = 32; rec = draw();
+  assert.deepEqual(c.canvas.dataset.timeLabels.split('|'), ['09:05', '09:10', '09:15', '09:20', '09:25', '09:30']);
+  for (const l of rec.texts.filter(x => /^09:\d\d$/.test(x.s) && x.y > c.layout.plot.h)) assert.ok(l.x + l.s.length * 5 / 2 <= W + 2, l.s + ' clear of the caption');
+});
+
+test('round 6 #6 — a TD Wall label flush with the plot\'s right edge reads over a later candle\'s wick: an opaque chip drawn after the wick', async t => {
+  // Bar 1 has a long wick (100 … 115, body 100 … 101); a wall band from bar 2 (the newest) at 108 has its 51-character label
+  // flush with the plot's right edge (577 … 832) just over the band — across bar 1's wick, clear of every body.
+  const trades = [['2026-10-07T14:00:01Z', 100, 5, 1], ['2026-10-07T14:00:02Z', 101, 5, 1], ['2026-10-07T14:01:01Z', 100, 5, 1], ['2026-10-07T14:01:02Z', 115, 5, 1], ['2026-10-07T14:01:03Z', 101, 5, -1],
+    ['2026-10-07T14:02:01Z', 100, 5, 1], ['2026-10-07T14:02:02Z', 101, 5, 1]];
+  const { c, draw } = await chartOf(trades, [dpStudy()], { panes: [{ study: 'study:dp', height: 0.15 }], spacing: 20 });
+  t.after(() => c.dispose());
+  const wall = 'bid wall 579 · absorbed 0% · pulled (mbo) · thr 200';
+  override(c, 'dp', v => ({ ...v, values: { ...v.values, _marks: [], _zones: [{ from: 2, to: null, top: 108, bottom: 108, kind: 'bull', filled: true, known: 2, weight: 1.3, label: wall }] } }));
+  const rec = draw(), ti = rec.ops.findIndex(o => o.op === 'fillText' && o.s === wall), chip = rec.ops[ti - 1], txt = rec.ops[ti];
+  assert.equal(txt.x, 834 - 2 - wall.length * 5);
+  const wick = rec.ops.findIndex(o => o.op === 'fillRect' && o.x === Math.round(c.x(1)) - 0.5 && o.w === 1);
+  assert.ok(wick >= 0 && wick < ti - 1, 'the wick drawn before the chip');
+  const wk = rec.ops[wick]; assert.ok(wk.y < txt.y - 5.5 && wk.y + wk.h > txt.y + 5.5 && chip.x < wk.x && chip.x + chip.w > wk.x + 1, 'the wick runs under the label');
+  assert.equal(chip.style, 'rgba(13,13,13,0.94)', 'opaque enough: the wick shows at 6 % under the text');
 });

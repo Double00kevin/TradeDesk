@@ -105,6 +105,11 @@ Presentation only: no source number or study input changes (tested: every study 
 ## Markers (F06.06)
 
 - **Current price line**: unchanged (last uncancelled print).
+- **Price-axis tags** (round 6): the last-price tag sits at its price; a bid / ask tag that would overlap a tag already placed (an
+  ask or bid one tick from the last price) is stacked a whole tag height away from it — the ask up, the bid down — with a
+  2 px notch at its own price on the axis edge, so every tag stays readable. The crosshair's price label is drawn on top; when
+  it covers the last-price tag, that tag is drawn again just beside it (on its price's side; the other side at the plot's
+  edge). Time axis: a time label that would reach the bottom-right caption (bar type · time zone) is left out.
 - **Bar countdown / progress** (price axis, under the last-price label and any bid / ask label touching it — above them near the plot's bottom; no grid price is printed under these labels — and readout; the newest bar while forming): time
   bars — time left to the bar's end by the data clock (`m:ss`, `h:mm:ss`; "ended" when the data clock passed it but no
   later bar exists yet; redrawn once a second); day / week / month bars — the trading date the forming bar reached (their
@@ -174,6 +179,9 @@ anchor (they are not bar indexes); a drawing whose times are outside the loaded 
 | Volume profile (time/price box) | 2 | profile of the trades inside the box (below) | inside the box |
 | **Reward / risk** | 3 | entry, stop and target lines with the analytical measurement (below) | within 5 of a line |
 
+- **Labels** (fib / fan levels, measure, reward / risk, horizontal-line prices, volume-profile box totals, text notes) are
+  drawn in the plot's final label pass, over the candles and overlays, each on a chip of the chart colour where the drawing
+  puts it — never moved or left out (round 6; the glyphs of study marks are still drawn over them).
 - **Edit / delete / keyboard / undo.** Click selects (handles shown); drag a handle to move that point, drag the body to
   move all points; double-click opens the drawing dialog (colour, width, dash, text, locked, style). With a drawing
   selected: Delete/Backspace deletes; ↑/↓ moves it one tick (Shift: ten ticks); ←/→ moves it by one bar duration of the
