@@ -1,7 +1,7 @@
 <a id="oct10-resume"></a>
 ## Current status — October 24, 2026
 
-**Goal:** the PROJECT.md Complete scope, i.e. all 220 rows of [ACCEPTANCE](docs/ACCEPTANCE.md) accepted on the desk. Analysis only, any instrument, on live Rithmic (R|Trader Pro, Allow Plug-ins) plus Schwab. Main code is **a02de0e** (PR #75), installed on the desk; replay engine v18.
+**Goal:** the PROJECT.md Complete scope, i.e. all 220 rows of [ACCEPTANCE](docs/ACCEPTANCE.md) accepted on the desk. Analysis only, any instrument, on live Rithmic (R|Trader Pro, Allow Plug-ins) plus Schwab. Main code is **0eaa88d** (PR #78), installed on the desk; replay engine v18.
 
 **Accepted on the desk: 154 of 220.** Features 49/88, E records 17/28, additional capabilities 5/16, study inventory 83/88. Per-row evidence is in the [PROJECT](PROJECT.md) notes ("Accepted on the desk October …"); the list and its sources are in the [acceptance status](docs/handoff/2026-10-24-acceptance-status.md).
 
@@ -17,8 +17,8 @@
 A row can appear in more than one group.
 
 **In progress (Claude):**
-- Looks round 4 done (2026-10-23: 18 PASS, 0 FAIL; 2026-10-12: no wrong number except the stale TD Wall threshold, fixed by PR #75 and re-shot: 600). E08 accepted from it.
-- Legibility fixes from the round-4 reviews (squeezed TD Pace pane, glyph contrast, overlapping labels, low-contrast heatmap header), then a confirming looks run.
+- Looks round 6 on 0eaa88d: 2026-10-23 19/19 PASS; 2026-10-12 16 PASS, 0 FAIL, 3 CANNOT-JUDGE (day limits). E20 re-accepted under td-regime v2 (PR #78: current regime cleared at gaps / session starts, last confirmed kept as history, MARKET CLOSED from the calendar, replay freshness by its data clock).
+- Minor legibility follow-ups from round 6 (labels wider than a bar, bid/ask axis label under the last price, drawing labels under candles); no number disagreed.
 
 **Blocked (waiting on the market or on data, not on Kevin):**
 - **Sunday 17:20 CT (scheduled):** platform-live and the live budgets.
@@ -38,7 +38,6 @@ A row can appear in more than one group.
 - The CME options entitlement.
 - F03: lightweight-charts 5.2.1 decision.
 - DeepGamma catalog closeout approval.
-- Definition decision (E20): should a feed gap reset the confirmed regime, or carry it over? The desk carries it; DEFINITIONS only says the medians restart. Default if no answer: carry it.
 - Allow cmegroup.com in the built-in browser, to confirm the 41 CME holiday rows (F18.01).
 
 **Where things are:**
