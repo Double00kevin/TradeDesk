@@ -1,7 +1,7 @@
 <a id="oct10-resume"></a>
-## Current status — October 24, 2026
+## Current status — October 25, 2026
 
-**Goal:** the PROJECT.md Complete scope, i.e. all 220 rows of [ACCEPTANCE](docs/ACCEPTANCE.md) accepted on the desk. Analysis only, any instrument, on live Rithmic (R|Trader Pro, Allow Plug-ins) plus Schwab. Main code is **0eaa88d** (PR #78), installed on the desk; replay engine v18.
+**Goal:** the PROJECT.md Complete scope, i.e. all 220 rows of [ACCEPTANCE](docs/ACCEPTANCE.md) accepted on the desk. Analysis only, any instrument, on live Rithmic (R|Trader Pro, Allow Plug-ins) plus Schwab. Main code is **535632c** (PR #81), installed and running on the desk; replay engine v18. **Session handoff (Cowork → Claude Code): [start here](docs/handoff/2026-10-25-session-handoff.md).**
 
 **Accepted on the desk: 154 of 220.** Features 49/88, E records 17/28, additional capabilities 5/16, study inventory 83/88. Per-row evidence is in the [PROJECT](PROJECT.md) notes ("Accepted on the desk October …"); the list and its sources are in the [acceptance status](docs/handoff/2026-10-24-acceptance-status.md).
 
@@ -17,8 +17,8 @@
 A row can appear in more than one group.
 
 **In progress (Claude):**
-- Looks round 6 on 0eaa88d: 2026-10-23 19/19 PASS; 2026-10-12 16 PASS, 0 FAIL, 3 CANNOT-JUDGE (day limits). E20 re-accepted under td-regime v2 (PR #78: current regime cleared at gaps / session starts, last confirmed kept as history, MARKET CLOSED from the calendar, replay freshness by its data clock).
-- Minor legibility follow-ups from round 6 (labels wider than a bar, bid/ask axis label under the last price, drawing labels under candles); no number disagreed.
+- Looks round 8 on 535632c (PRs #80/#81: round-6/7 legibility, E20 cell styles, harness framing) is captured on both days and **not yet reviewed** — first task for the next session ([handoff](docs/handoff/2026-10-25-session-handoff.md)). Round 7: every number agreed; its drawing defects are fixed in PR #81.
+- Nothing else is running.
 
 **Blocked (waiting on the market or on data, not on Kevin):**
 - **Sunday 17:20 CT (scheduled):** platform-live and the live budgets.
@@ -28,6 +28,7 @@ A row can appear in more than one group.
 - **Recordings and calendar:** F07.03 needs ESH7 recorded beside ESZ6; F17.05 needs a market in another currency; F18.02 needs a holiday (Thanksgiving, 2026-11-26).
 
 **Needs Kevin:**
+- **Schwab login before Monday's open:** `.\TradeDesk.cmd schwab-login` in the repo folder (the 7-day login expires within a day; until then desk starts ask and Claude answers "skip").
 - Keep R|Trader Pro logged in for Sunday's open.
 - During Monday's endurance run, keep the desk windows visible for at least half of it.
 - Kevin's R|Trader Pro execution CSV (F16.01–F16.05).
@@ -44,6 +45,7 @@ A row can appear in more than one group.
 - [PROJECT](PROJECT.md): scope and row states.
 - [ACCEPTANCE](docs/ACCEPTANCE.md): checks and manual steps.
 - [Acceptance status](docs/handoff/2026-10-24-acceptance-status.md): what remains, row by row.
+- [Session handoff](docs/handoff/2026-10-25-session-handoff.md): state, next steps, procedures, scheduled live work.
 - `docs/handoff/`: one file per change.
 - Desk reports: `runtime\acceptance\<date>\run-*` on the desk PC (not in git).
 - The log below has every change, newest first. Older dated sections follow it.
