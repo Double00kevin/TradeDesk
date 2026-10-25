@@ -17,18 +17,18 @@
 A row can appear in more than one group.
 
 **In progress (Claude):**
-- Looks round 8 on 535632c (PRs #80/#81: round-6/7 legibility, E20 cell styles, harness framing) is captured on both days and **not yet reviewed** — first task for the next session ([handoff](docs/handoff/2026-10-25-session-handoff.md)). Round 7: every number agreed; its drawing defects are fixed in PR #81.
-- Nothing else is running.
+- Looks round 8 on 535632c is **reviewed** (independent, October 25). 10-23: 18 PASS / 0 FAIL / 1 CANNOT-JUDGE; 10-12: 17 / 0 / 3 (the expected day limits). Every number agreed. Open: Confluence hover member list never shown (possible defect), E20 cell styles need a zoomed strip, E10 held and the bid/ask notch not in frame ([review](docs/handoff/2026-10-25-looks-r8-review.md)). No acceptance count changed.
+- The desk is running (restarted 13:57 CT October 25 after its process tree ended at about 11:24 with no supervisor record; recording recovered, 0 failures). Nothing else is running.
 
 **Blocked (waiting on the market or on data, not on Kevin):**
-- **Sunday 17:20 CT (scheduled):** platform-live and the live budgets.
-- **Monday 08:10 CT (scheduled):** 6.5 h endurance, then the live RTH checks (watchlist, scanner, add, DOM / tape, F15.04 alert).
+- **Sunday 17:20 CT (manual: Kevin starts it from Claude Code; the Cowork schedules are deleted):** platform-live and the live budgets.
+- **Monday 08:10 CT (not scheduled):** 6.5 h endurance. The live RTH checks (watchlist, scanner, add, DOM / tape, F15.04 alert) would load the desk during the endurance budgets; when they run is Kevin's decision.
 - **Schwab rows:** need market hours.
 - **EM calibration:** needs weeks of captures.
 - **Recordings and calendar:** F07.03 needs ESH7 recorded beside ESZ6; F17.05 needs a market in another currency; F18.02 needs a holiday (Thanksgiving, 2026-11-26).
 
 **Needs Kevin:**
-- **Schwab login before Monday's open:** `.\TradeDesk.cmd schwab-login` in the repo folder (the 7-day login expires within a day; until then desk starts ask and Claude answers "skip").
+- Schwab login: renewed by Kevin October 25 (the 13:56 desk start no longer asked; Schwab connected). Next renewal in 7 days: `.\TradeDesk.cmd schwab-login`.
 - Keep R|Trader Pro logged in for Sunday's open.
 - During Monday's endurance run, keep the desk windows visible for at least half of it.
 - Kevin's R|Trader Pro execution CSV (F16.01–F16.05).
@@ -52,6 +52,7 @@ A row can appear in more than one group.
 
 ### Development log (newest first)
 
+- **`docs/looks-r8-review` (docs only; no desk change):** independent review of looks round 8 on both replay days — 35 PASS, 0 FAIL, 4 CANNOT-JUDGE, every number agreed; open items, cosmetic residuals and harness fixes listed. STATUS current section updated (manual Sunday run, Schwab renewed, desk restart). [Review](docs/handoff/2026-10-25-looks-r8-review.md).
 - **`fix/looks-r7` (acceptance looks harness only; no desk change):** round 7 screenshot reviews, 8 items — pointer parked before every shot (hover shots placed clear of the axis tags), every ua-tracker level in the plotted range listed, E20 table of every strip minute (11:57 included) with provisional / confirmed / post-gap warm-up hovers, centre-in bars in view, dom-important prior levels in chart and DOM, E10 held / broken second shot, annotations count in a lower pane, F13.03 per-time phases. [Handoff](docs/handoff/2026-10-24-fix-looks-r7.md).
 - **`fix/desk-r7` (desk drawing and doc wording only; no study output or version change):** round 7 screenshot reviews, 7 items. Glyphs on one bar (both sides, every study) kept apart and every plate drawn under every glyph (a ▼'s plate hid a ▲); E20 strip provisional cells hollow in their class colour, warming dim with a dotted line (provisional Normal was the warming grey), cells documented as the regime in force with the class in the hover (DEFINITIONS E20, ACCEPTANCE E20 wording); crosshair and linked price labels stacked with the axis tags and countdown; time caption and pane axis readouts never clipped; Confluence band label over its band, its members with prices in the hover / Inspector, price on its own pane scale; heatmap gap labels on chips. [Handoff](docs/handoff/2026-10-24-fix-desk-r7.md).
 - **`fix/legibility-r6` (desk drawing only; no study output or version change):** round 6 screenshot reviews, 7 items. Wide mark labels keep off neighbours' candle bodies (event labels drawn short, "▲ 3.3×", full text in the bar's inspection); stacked bid / ask / last tags and a readable last price under the crosshair; drawing labels on chips over the candles; TD Pace pane values and axis scales named; time labels clear of the caption; opaque label chips; hatched E20 "no data". [Handoff](docs/handoff/2026-10-24-fix-legibility-r6.md).
