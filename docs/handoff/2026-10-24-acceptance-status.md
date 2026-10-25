@@ -1,4 +1,4 @@
-# Desk acceptance status per PROJECT row — October 24, 2026 (rounds 3 and 4 applied)
+# Desk acceptance status per PROJECT row — October 24, 2026 (rounds 3, 4 and 6 applied)
 
 Docs only. First pass `docs/project-accepted-oct23` (from main fd00c95, PR #57): the October 23 desk reports. This refresh `docs/project-accepted-oct24` (from main e5734fb): the October 24 desk reports and looks review below. No code, harness, engine or row-state change. Evidence: Kevin's desk run reports (`runtime\acceptance\<date>\<folder>\report.json`, label `desk`), the October 22 desk results already written in PROJECT, and an independent reviewer's verdicts on the looks-suite screenshots.
 
@@ -19,6 +19,7 @@ Docs only. First pass `docs/project-accepted-oct23` (from main fd00c95, PR #57):
 | **looks round 3** (Oct 24) | `run.mjs --suite looks`, run-125433 (2026-10-23) and run-134730 (2026-10-12), both 11:58 CT | d6337ca (PRs #66–#71) | fresh independent reviewer per day: 10-23 15 PASS / 3 FAIL (E08, E18 setup, confluence) / E20 PASS; 10-12 13 PASS / 2 FAIL (F13.05 ask-threshold readout, confluence) / 2 CANNOT-JUDGE (F13.03 no band that day, E08) |
 | **looks round 4** (Oct 24) | `run.mjs --suite looks`, run-145958 (2026-10-23) and run-155338 (2026-10-12) | b686d8a (PRs #72, #73) | 10-23: 18 PASS, confluence Watchlist look PASS / Context CANNOT-JUDGE (no gamma levels on a replay), 0 FAIL; 10-12: 15 PASS / F13.05 FAIL on the ask-threshold readout (595, the pre-fix build) / CANNOT-JUDGE F13.03 (no band that day) and E08 (baseline never full) |
 | **run-163232** (Oct 24) | `--suite looks --looks F13.05,E10 --day 2026-10-12` | a02de0e (PR #75, TD Wall legend thresholds) | F13.05 legend 1 / 557.50 / 600.00 = harness (PM check of the screenshot); E10 unchanged |
+| **looks round 6** (Oct 24) | `run.mjs --suite looks`, run-183238 (2026-10-23) and run-192407 (2026-10-12) | 0eaa88d (PR #77 legibility, PR #78 td-regime v2) | 10-23: 19 PASS / 0 FAIL; 10-12: 16 PASS / 0 FAIL / 3 CANNOT-JUDGE (F13.03 no band, E08 baseline, E18 only 2 sweeps — day limits); E20 PASS under v2 on both days (10-12 across the gap); no number disagreed |
 
 ## Rule (applied by a script)
 
@@ -40,6 +41,8 @@ Newly accepted October 24, round 3 (6; PROJECT notes "**Accepted on the desk Oct
 - **Features (2):** F08.06 (STUDY-OWN, STUDY-PACE-EVENTS PASS in run-081302, after PR #63's lookback fix); F13.03 (ST-RELOAD + look PASS on 2026-10-23, CME:RTYZ6 band; 2026-10-12 has no band on any instrument).
 - **E records (2):** E15 (as F13.03); E20 (ST-E20 + look PASS both days, after PR #67).
 - **Study inventory (2):** Flow: Delta % Highlight; DOM: Important Levels (checks + look, both days).
+
+Round 6 (no count change): E20 re-accepted under td-regime v2 (PR #78), look PASS on both days; the round-4 legibility fixes (PR #77) confirmed on both days.
 
 Newly accepted October 24, round 4 (1): **E08** (ST-E08 PASS in run-081302; look E08 PASS on 2026-10-23, every listed event checked on its bar, run-145958; 2026-10-12 CANNOT-JUDGE as the row expects, baseline never full).
 
@@ -160,7 +163,7 @@ Looks still pending (FAIL / CANNOT-JUDGE on October 24; Claude can re-look on th
 
 ## Suggested order
 
-1. Now (market closed): legibility fixes from the round-4 reviews (no number disagreed), then a confirming looks run.
+1. Now (market closed): minor legibility follow-ups from round 6 (label width over neighbouring candles, bid/ask axis label under the last price, drawing labels under candles, TD Pace pane legend); no number disagreed.
 2. Sunday from 17:00 CT: `platform-live.mjs` (PLL-SEARCH, PLL-CAPS, PLL-MARKET-STATE), Rithmic history steps (F06.01, F08.07, F08.09, F18.03, Overlay Symbol), ZN live DOM (F01).
 3. Monday RTH: endurance from before 08:30 CT (END-RUN, END-LOSS, BUD-* live), PLL-WATCHLIST / PLL-SCANNER / PLL-ADD, live DOM / tape steps, live alert (F15.04); Schwab gamma steps (group 2); record CME:ESH7 beside ESZ6 for DRAW-ROLLPASTE (F07.03).
 4. Kevin when convenient: group 3.
