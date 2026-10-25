@@ -239,3 +239,29 @@ test('chart strip and readout: history cells keep their colour, unconfirmed cell
     assert.match(JSON.parse(c.canvas.dataset.regimeStrip).label, /^Regime: stale — no book data for over 5 s · last confirmed Normal/);
   } finally { c.dispose(); }
 });
+
+test('round 6 #7 — TD Regime strip: "no data" hatched, warming plain grey, provisional faint colour — three distinct cell styles', async () => {
+  const { doc } = installFakeDom();
+  const { Chart } = await import('../src/desk/chart/chart.ts');
+  const { defaultChartConfig } = await import('../src/desk/chart/types.ts');
+  const d = cut(gapDay(), at(27, 30)), s = await storeOf(d);
+  s.sessionStart = segmentStart('CME', B) * 1000;
+  const root = doc.createElement('div'); root.clientWidth = 1400; root.clientHeight = 500; doc.body.append(root);
+  const c = new Chart(root, { ...defaultChartConfig(), historyDays: 0, panes: [], profiles: [], studies: [], regimeAlways: true, autoScale: false, scaleView: { top: 1100, tickPx: 10 } },
+    { requestHistory: async () => [], onConfig() {}, dataClockUs: () => at(27, 30) * 1000 });
+  const fills = [], strokes = []; let path = []; const ctx0 = c.ctx;
+  c.ctx = new Proxy(ctx0, { get: (o, k) => k === 'fillRect' ? (x, y, w, h) => fills.push([x, y, w, h, o.fillStyle]) : k === 'beginPath' ? () => { path = []; } : k === 'moveTo' || k === 'lineTo' ? (x, y) => path.push([x, y])
+    : k === 'stroke' ? () => strokes.push({ path, style: o.strokeStyle }) : typeof o[k] === 'function' ? o[k].bind(o) : o[k], set: (o, k, v) => { o[k] = v; return true; } });
+  try {
+    c.setStore(s); c.frame(); c.view.spacing = 30; c.view.rightIndex = c.bars.length - 1; c.view.follow = false; c.invalidate(); fills.length = 0; strokes.length = 0; c.frame();
+    const strip = JSON.parse(c.canvas.dataset.regimeStrip), cell = k => strip.cells.find(x => x[0] === at(k));
+    assert.deepEqual([cell(15).slice(2), cell(20).slice(2), cell(26).slice(2)], [['no data'], ['warming'], ['Normal', 'unconfirmed']]);
+    const styleAt = k => fills.filter(f => Math.round(f[0]) === cell(k)[1] && f[1] === strip.y + 1).at(-1)?.[4];
+    const hatch = k => strokes.filter(p => p.path.length >= 4 && p.path.some(q => Math.abs(q[0] - cell(k)[1] - 15) < 15) && p.path.every(q => q[1] >= strip.y && q[1] <= strip.y + strip.h));
+    assert.match(styleAt(15), /,0\.06\)$/); assert.ok(hatch(15).length >= 1 && /,0\.65\)$/.test(hatch(15)[0].style), 'no data: diagonal hatch');
+    assert.match(styleAt(20), /,0\.3\)$/); assert.equal(hatch(20).length, 0, 'warming: plain, no hatch');
+    assert.match(styleAt(26), /,0\.35\)$/); assert.notEqual(styleAt(26).replace(/,[\d.]+\)$/, ''), styleAt(20).replace(/,[\d.]+\)$/, ''), 'provisional in the class colour, not grey');
+    // The hatch strokes are diagonal (rising left to right) in the 5 px cell.
+    const p = hatch(15)[0].path; assert.ok(p[1][0] > p[0][0] && p[1][1] < p[0][1]);
+  } finally { c.dispose(); }
+});

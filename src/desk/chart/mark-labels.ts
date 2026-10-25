@@ -25,7 +25,16 @@
 // Glyphs over everything (round 3 review, October 24): the glyphs too are queued (`glyphs`) and drawn by the chart's final
 // pass, after the labels, each with a thin outline of the chart colour so a glyph on a candle of its own colour still reads.
 // Every glyph's box is registered (`block`) before any label of the frame is placed, so a label (and its background) never
-// lies over another mark's glyph — LabelSpace's no-overlap rule applies to glyph boxes as to labels.
+// lies over another mark's glyph — LabelSpace's no-overlap rule applies to glyph boxes as to labels. Each glyph's box is kept
+// clear by GLYPH_CLEAR px (round 6: a ▲ squeezed between a chip and a level box read as a smaller glyph).
+//
+// Candle bodies (round 6 review, October 24): the visible bars' candle bodies are soft obstacles (`soft`) for mark and zone
+// labels (`soft` on the pending label): a label is first placed where it covers no body (its place and nudges, then its place
+// moved just past the bodies under it, outwards — at most MAX_CLEAR px — then its alternatives); only when none is free is it
+// placed as before, over a body. An event mark's label wider than its bar's column (COMPACT_SPAN × the bar spacing: it would
+// reach into a neighbour's body) is drawn short — its glyph and value, "▲ 3.3×" (compactLabel); the full text is in the bar's
+// hover / Inspector ("Marks: …"). Every label is on an opaque chip (LABEL_CHIP_ALPHA), so a wick or line under it never
+// crosses its text.
 
 export type MarkGlyph = { above: boolean; points: 'up' | 'down' };
 /** Where a mark of `kind` is drawn relative to its price and which way its triangle points. */
@@ -54,6 +63,25 @@ export const GLYPH_HALO_ALPHA = 0.9;
 export const GLYPH_PLATE_ALPHA = 0.92;
 /** A level band (one price: TD Wall, TD Reload, …) is drawn at least this wide once ended and this tall (px), so it is seen beside its label. */
 export const MIN_BAND_W = 10, MIN_BAND_H = 4;
+/** Opacity of the chart-colour chip every queued label (mark, zone, value, drawing) is drawn on (round 6: a wick under a wall label crossed its text at 0.82). */
+export const LABEL_CHIP_ALPHA = 0.94;
+/** Clear space kept around each glyph's box: no label chip comes nearer (px). */
+export const GLYPH_CLEAR = 1;
+/** A label moved past the candle bodies under it goes at most this far from its place (px); farther, it is placed over a body as before. */
+export const MAX_CLEAR = 48;
+/** An event mark's label wider than this many bar spacings reaches into a neighbour's candle body: it is drawn short (compactLabel). */
+export const COMPACT_SPAN = 1.28;
+/**
+ * The short form of an event mark's label (round 6 review): its leading glyph (▲ ▼ ◇ ✕ ⚡ ↑ ↓) and its first value with that
+ * value's unit (× or %) — "▲ pace 3.3× (b 20.0/s, P 0.69)" → "▲ 3.3×", "◇ slowdown 0.60×" → "◇ 0.60×". null when the label
+ * has no leading glyph or no value (it is kept in full: a label such as "V 12 · Δ +4" has no single value to keep).
+ */
+export function compactLabel(text: string): string | null {
+  const m = /^([▲▼◇✕⚡↑↓])\s/.exec(text); if (!m) return null;
+  const v = /[+−-]?\d+(?:\.\d+)?(?:\s?[×%])?/.exec(text.slice(m[0].length)); if (!v) return null;
+  const out = m[1] + ' ' + v[0].replace(/\s(?=[×%])/, '');
+  return out.length < text.length ? out : null;
+}
 /** Vertical step between stacked glyphs on one side of one bar (px). */
 export const GLYPH_STACK = 12;
 /** The triangle's three points (canvas y grows downwards): centred on (x, y), apex towards the bar. */
@@ -91,8 +119,9 @@ export type LabelSpot = { x: number; y: number; dir: -1 | 1 };
  * a crowded frame leaves out level labels before an event's value. `alts`: further places tried (each with its nudges) when
  * the first and its nudges are all taken. `anchor`: the glyph's or band's box — a label placed more than LEADER_GAP px from it
  * gets a leader line to it, so it reads as that glyph's / band's even when moved. `max`: nudges per place (default MAX_NUDGE).
+ * `soft`: keep off the space's soft obstacles (candle bodies) where any place allows it (round 6).
  */
-export type PendingLabel = { text: string; x: number; y: number; w: number; h: number; dir: -1 | 1; color: string; owner: string; prio?: number; alts?: LabelSpot[]; anchor?: Box | null; max?: number };
+export type PendingLabel = { text: string; x: number; y: number; w: number; h: number; dir: -1 | 1; color: string; owner: string; prio?: number; alts?: LabelSpot[]; anchor?: Box | null; max?: number; soft?: boolean };
 /** Placement priorities (round 4 review): a right-edge value label, an event mark's label, a zone / level label. */
 export const LABEL_PRIO = { value: 0, mark: 1, zone: 2 } as const;
 /** A label farther than this from its anchor (px) is joined to it by a leader line. */
@@ -124,6 +153,8 @@ export class LabelSpace {
   glyphs: QueuedGlyph[] = [];
   /** Labels waiting for `placePending` (in placement order). */
   pending: PendingLabel[] = [];
+  /** Soft obstacles (the visible candle bodies): a `soft` label keeps off them where it can, else is placed as without them. */
+  soft: Box[] = [];
   /**
    * The plot's size: candidate boxes are kept between its top (below `top`, the chart's header line: the OHLC readout is
    * drawn there and no label may cover it) and bottom (null: unbounded).
@@ -132,10 +163,23 @@ export class LabelSpace {
   /** The y a label box of height `h` wanted at `v` is kept at (inside the bounds). */
   clampY(v: number, h: number) { const B = this.bounds; return B ? Math.min(Math.max(B.top ?? 0, B.h - h), Math.max(B.top ?? 0, v)) : v; }
   /** As `place`, without counting a failure. */
-  private tryPlace(x: number, y: number, w: number, h: number, dir: -1 | 1, max: number): number | null {
+  private tryPlace(x: number, y: number, w: number, h: number, dir: -1 | 1, max: number, soft = false): number | null {
     for (let k = 0; k <= max; k++) {
       const box = { x, y: this.clampY(y + dir * k * h, h), w, h };
-      if (!this.boxes.some(b => overlaps(b, box))) { this.boxes.push(box); return box.y; }
+      if (!this.boxes.some(b => overlaps(b, box)) && !(soft && this.soft.some(b => overlaps(b, box)))) { this.boxes.push(box); return box.y; }
+    }
+    return null;
+  }
+  /**
+   * The y a w × h box wanted at (x, y) takes once moved just past the soft obstacles (candle bodies) under it, in direction
+   * `dir` (−1 up, +1 down), at most MAX_CLEAR px from y; null when that is not possible (or the box covers none: it is y then).
+   */
+  clearY(x: number, y: number, w: number, h: number, dir: -1 | 1): number | null {
+    let v = this.clampY(y, h);
+    for (let k = 0; k < 64; k++) {
+      const box = { x, y: v, w, h }, hit = this.soft.filter(b => overlaps(b, box)); if (!hit.length) return Math.abs(v - y) <= MAX_CLEAR ? v : null;
+      const nv = this.clampY(dir < 0 ? Math.min(...hit.map(b => b.y)) - h : Math.max(...hit.map(b => b.y + b.h)), h);
+      if (nv === v) return null; v = nv;
     }
     return null;
   }
@@ -158,7 +202,7 @@ export class LabelSpace {
    * place or one of its `alts` (each moved by whole lines), or left out. Returns, per owner, how many were placed and left out.
    */
   placePending(): Map<string, { placed: number; hidden: number }> {
-    for (const g of this.glyphs) this.block(g.box);
+    for (const g of this.glyphs) this.block({ x: g.box.x - GLYPH_CLEAR, y: g.box.y - GLYPH_CLEAR, w: g.box.w + 2 * GLYPH_CLEAR, h: g.box.h + 2 * GLYPH_CLEAR });
     const out = new Map<string, { placed: number; hidden: number }>();
     const order = this.pending.map((l, i) => [l, i] as const).sort((p, q) => (p[0].prio ?? LABEL_PRIO.zone) - (q[0].prio ?? LABEL_PRIO.zone) || p[1] - q[1]);
     for (const [l] of order) {
@@ -170,9 +214,16 @@ export class LabelSpace {
   }
   /** Place one pending label (its place, then its alternatives) and queue it; returns the y used, or null when left out. */
   addAt(l: PendingLabel): number | null {
-    const spots: LabelSpot[] = [{ x: l.x, y: l.y, dir: l.dir }, ...(l.alts ?? [])];
-    for (const s of spots) {
-      const at = this.tryPlace(s.x, s.y, l.w, l.h, s.dir, l.max ?? MAX_NUDGE); if (at == null) continue;
+    const spots: LabelSpot[] = [{ x: l.x, y: l.y, dir: l.dir }, ...(l.alts ?? [])], max = l.max ?? MAX_NUDGE;
+    // Off the candle bodies first (each place with its nudges, then moved just past the bodies under it), then as before.
+    const tries: (() => [LabelSpot, number | null])[] = [];
+    if (l.soft && this.soft.length) for (const s of spots) {
+      tries.push(() => [s, this.tryPlace(s.x, s.y, l.w, l.h, s.dir, max, true)]);
+      tries.push(() => { const cy = this.clearY(s.x, s.y, l.w, l.h, s.dir); return [s, cy == null || cy === this.clampY(s.y, l.h) ? null : this.tryPlace(s.x, cy, l.w, l.h, s.dir, max, true)]; });
+    }
+    for (const s of spots) tries.push(() => [s, this.tryPlace(s.x, s.y, l.w, l.h, s.dir, max)]);
+    for (const tr of tries) {
+      const [s, at] = tr(); if (at == null) continue;
       this.placed++;
       const q: QueuedLabel = { text: l.text, x: s.x, y: at, w: l.w, h: l.h, color: l.color };
       if (l.anchor) { const g = boxGap(l.anchor, { x: s.x, y: at, w: l.w, h: l.h }); if (g.d > LEADER_GAP) q.leader = g.line; }

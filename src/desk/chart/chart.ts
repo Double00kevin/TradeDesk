@@ -41,7 +41,7 @@ import { overlayLine, readOverlaySettings, overlayHistory, type OverlayLine, typ
 import { chartHedging, gammaChoiceOf, gammaChoiceText, hedgingBands, heatOverlayCells, heatOverlayScale, optionVolumeSource, joinOptionSeries, type ChartHedging, type HeatBucket } from './options-chart';
 import { adjustHistoryRows, exactOhlc, symbolJoins, joinSymbolRows, type CorporateMode, type SymbolJoin } from './adjust';
 import { sessionImbalanceEdge } from './edge-marks';
-import { LabelSpace, markGlyph, markPaths, markShape, fitLabelX, glyphBox, GLYPH_STACK, GLYPH_HALO_ALPHA, GLYPH_PLATE_ALPHA, MIN_BAND_W, MIN_BAND_H, LABEL_PRIO, LABEL_PAD, type Box, type LabelSpot } from './mark-labels';
+import { LabelSpace, markGlyph, markPaths, markShape, fitLabelX, glyphBox, GLYPH_STACK, GLYPH_HALO_ALPHA, GLYPH_PLATE_ALPHA, MIN_BAND_W, MIN_BAND_H, LABEL_PRIO, LABEL_PAD, LABEL_CHIP_ALPHA, COMPACT_SPAN, compactLabel, type Box, type LabelSpot } from './mark-labels';
 import { legLabel } from '../../core/ownstudies.mjs';
 import { volumeSeries } from '../../core/volumestudy.mjs';
 import { onBandGrid } from '../../core/reference.mjs';
@@ -87,6 +87,8 @@ const BOOK_STUDIES = new Set(['tdwall', 'tdreload', 'tdscan', 'tdtracker']), SIG
 export const BOOK_STUDY_MS = 500;
 const AXIS_W = 66, HEADER_H = 18, TIME_H = 22, STAT_ROW = 15, REGIME_H = 7, FONT = '11px "Segoe UI", system-ui, sans-serif', FONT_SMALL = '10px "Segoe UI", system-ui, sans-serif';
 const PANE_LABELS: Record<string, string> = { volume: 'Volume', delta: 'Delta', cvd: 'Cumulative delta', cvdh: 'Cumulative delta (histogram)', trades: 'Trades', deltaPct: 'Delta %', speed: 'Book speed (updates/s)', spread: 'Spread (ticks, mean per bar)', liqflow: 'Liquidity added − removed (contracts)' };
+/** Short names of a lower pane's values in its status line and axis captions (round 6 review: TD Pace's "−1.08 / −0.17 / 18.00 / 16.60" were unlabelled), by library id and output key — the study's own output names (DEFINITIONS#td-pace I, P, r, b). */
+const PANE_VALUE_NAMES: Record<string, Record<string, string>> = { tdpace: { I: 'I', P: 'P', r: 'rate', b: 'baseline' } };
 
 /** A linked crosshair's instrument and price: shown by charts of the same instrument only (docs/CHART.md#inspection). */
 export type CrosshairAt = { key: string; tick: number | null };
@@ -177,7 +179,8 @@ export class Chart {
       else if ((st.type === 'vwap' || st.type === 'vwapx') && v.mid) out.push({ label: named(st.type === 'vwap' ? 'VWAP' : 'VWAP (' + (st.settings.mode || 'custom') + ')') + (v.coverage && !v.coverage.complete ? ' ⚠ ' + v.coverage.text : ''), values: [['', at(v.mid)], ...(v.upper || []).map((u: any, j: number) => ['+' + (j + 1), at(u)] as [string, number | null]), ...(v.lower || []).map((l: any, j: number) => ['−' + (j + 1), at(l)] as [string, number | null])], unit: 'price' });
       else if (this.libIdOf(st.type) && v.values && v.def) {
         const shown = libDisplayValues(st.type, st.settings, v.values, this.store?.inst.tickSize || 1, this.config.studies).values;
-        out.push({ label: named(v.def.label), values: Object.keys(shown).map(k => [k, at(shown[k])] as [string, number | null]), unit: 'none' });
+        const marks = ((v.values._marks ?? []) as any[]).filter(m => m.index === i && m.known < this.bars.length && m.label).map(m => String(m.label)); // full labels (drawn short at narrow zoom: round 6)
+        out.push({ label: named(v.def.label), values: Object.keys(shown).map(k => [k, at(shown[k])] as [string, number | null]), unit: 'none', ...(marks.length ? { marks } : {}) });
       } else if (st.type === 'dpoc' && v.poc) out.push({ label: named('Dynamic POC'), values: [['POC', at(v.poc)], ...(v.vah ? [['VAH', at(v.vah)], ['VAL', at(v.val)]] as [string, number | null][] : [])], unit: 'price' });
       else { const lv = this.levelStudyAt(st, v, i); if (lv) out.push({ ...lv, label: named(lv.label) }); }
     }
@@ -699,7 +702,7 @@ export class Chart {
     this.drawMarkers();
     this.drawDrawings();
     this.drawLastPrice();
-    this.drawMarkLabels(); // library-study mark / zone labels, then their glyphs: on top of the price series and every overlay (mark-labels.ts)
+    this.drawMarkLabels(a, b); // library-study mark / zone labels, drawing labels, then the glyphs: on top of the price series and every overlay (mark-labels.ts)
     if (this.config.heatmap.enabled || this.config.style === 'heatmap') this.drawHeatDecor(a, b);
     ctx.restore();
     this.drawDisabledFeatures();
@@ -1240,7 +1243,7 @@ export class Chart {
   }
   /**
    * The TD Regime strip (E20 "Drawn"; docs/HEATMAP.md#regime): one cell per completed minute in its own band directly under
-   * the price plot — never over the bars — ("no data" grey, warming faint); its label is in the readout (the chart's status
+   * the price plot — never over the bars — ("no data" hatched, warming plain grey, provisional faint colour); its label is in the readout (the chart's status
    * line). Inspection hook: canvas.dataset.regimeStrip.
    */
   private drawRegimeStrip() {
@@ -1254,8 +1257,12 @@ export class Chart {
     for (const m of x.r.minutes) {
       if ((m.start + 60000) * 1000 < t0 || m.start * 1000 > t1) continue;
       const x0 = this.xForTime(m.start * 1000), x1 = this.xForTime((m.start + 60000) * 1000);
-      ctx.fillStyle = m.status === 'no data' ? rgba(t.textDim, 0.25) : m.status === 'warming' ? rgba(t.textDim, 0.12) : rgba(REGIME_COLORS[m.regime ?? m.cls] || t.textDim, m.regime ? 0.85 : 0.35);
-      ctx.fillRect(x0, R.y + 1, Math.max(1, x1 - x0 - 0.5), R.h - 2);
+      // Round 6 review (grey 45 vs 28 on 13 read alike): "no data" hatched (diagonal strokes on an almost clear cell), warming a
+      // plain mid grey, a classified minute in its colour (faint while provisional, strong once a regime is current).
+      const cw = Math.max(1, x1 - x0 - 0.5);
+      ctx.fillStyle = m.status === 'no data' ? rgba(t.textDim, 0.06) : m.status === 'warming' ? rgba(t.textDim, 0.3) : rgba(REGIME_COLORS[m.regime ?? m.cls] || t.textDim, m.regime ? 0.85 : 0.35);
+      ctx.fillRect(x0, R.y + 1, cw, R.h - 2);
+      if (m.status === 'no data') { ctx.save(); ctx.beginPath(); ctx.rect(x0, R.y + 1, cw, R.h - 2); ctx.clip(); ctx.strokeStyle = rgba(t.textDim, 0.65); ctx.lineWidth = 1; ctx.beginPath(); for (let hx = x0 - R.h; hx < x0 + cw; hx += 3) { ctx.moveTo(hx, R.y + R.h - 1); ctx.lineTo(hx + R.h - 2, R.y + 1); } ctx.stroke(); ctx.restore(); }
       cells.push(m.status === 'no data' || m.status === 'warming' ? [m.start, Math.round(x0), m.status] : [m.start, Math.round(x0), m.regime ?? m.cls, m.regime ? 'current' : 'unconfirmed']);
     }
     ctx.restore();
@@ -1389,7 +1396,7 @@ export class Chart {
       ctx.strokeStyle = color(lv.kind); ctx.lineWidth = major ? 1.6 : 1; ctx.globalAlpha = stale ? 0.55 : 1;
       ctx.setLineDash(lv.zeroDte ? [2, 3] : lv.kind === 'flip_near' ? [6, 4] : major ? [] : [3, 3]);
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); ctx.setLineDash([]);
-      if (major || this.view.tickPx >= 3) { ctx.fillStyle = color(lv.kind); const text = lv.label + ' ' + formatTick(inst, tick); ctx.fillText(text, W - ctx.measureText(text).width - 6, y - 2); }
+      if (major || this.view.tickPx >= 3) { const text = lv.label + ' ' + formatTick(inst, tick), w = ctx.measureText(text).width; ctx.fillStyle = rgba(t.chartBg, LABEL_CHIP_ALPHA); ctx.fillRect(W - w - 8, y - 13, w + 4, 12); ctx.fillStyle = color(lv.kind); ctx.fillText(text, W - w - 6, y - 2); } // on a chip: a wick under it never crosses its text (round 6)
       ctx.globalAlpha = 1;
     }
     ctx.textBaseline = 'alphabetic';
@@ -1680,6 +1687,8 @@ export class Chart {
   /** Where each session-profiles study's profiles were last drawn (hover), and what was drawn (the visible-bars profile is made per frame). */
   /** Label boxes of library-study marks / zones drawn in this frame (mark-labels.ts; reset at each frame's 'over' layer). */
   private markLabels = new LabelSpace();
+  /** Drawing labels of this frame (drawDrawings), drawn over the candles on chips with the mark labels (drawMarkLabels; round 6). */
+  private drawingLabels: { text: string; x: number; y: number; color: string; font: string; size: number }[] = [];
   /** Right-edge value labels of this frame (valueLabel), merged by price and placed with the mark labels (drawMarkLabels). */
   private valueLabels: { name: string; tick: number; color: string }[] = [];
   /** The OHLC readout's measured height (px; −1: measure again — its text changed). */
@@ -2214,19 +2223,33 @@ export class Chart {
       // Its label (round 4 review): centred on its own bar, over the glyph (▼) or under it (▲), moved outwards by whole lines
       // when taken — joined to its glyph by a leader line then — and only then beside the glyph; none for a bar outside the plot.
       if (!m.label || st.labels === false || x < 0 || x > W || box.y + box.h < 0 || box.y > H) return;
-      const w = ctx.measureText(m.label).width, cx = fitLabelX(x - w / 2, w, W), dir: -1 | 1 = g.above ? -1 : 1;
+      // Round 6: a label wider than its bar's column (it would reach into a neighbour's body) is drawn short — glyph and value
+      // ("▲ 3.3×"); the full text is in the bar's hover / Inspector (studiesAt "marks").
+      const wFull = ctx.measureText(m.label).width, short = wFull > COMPACT_SPAN * sp ? compactLabel(m.label) : null, text = short ?? m.label;
+      const w = short ? ctx.measureText(short).width : wFull, cx = fitLabelX(x - w / 2, w, W), dir: -1 | 1 = g.above ? -1 : 1;
       const spot: LabelSpot = g.above ? { x: cx, y: box.y - 1 - LH, dir } : { x: cx, y: box.y + box.h + 1, dir };
       const alts: LabelSpot[] = [];
       if (x + 7 + w <= W - LABEL_PAD) alts.push({ x: x + 7, y: y - LH / 2, dir });
       if (x - 7 - w >= LABEL_PAD) alts.push({ x: x - 7 - w, y: y - LH / 2, dir });
-      labels.push({ text: m.label, w, spot, alts, anchor: box, color: c, prio: LABEL_PRIO.mark, max: 3, order: Math.max(m.known, m.index) * 2 + 1 + k / marks.length });
+      labels.push({ text, w, spot, alts, anchor: box, color: c, prio: LABEL_PRIO.mark, max: 3, order: Math.max(m.known, m.index) * 2 + 1 + k / marks.length });
     });
     // Labels, newest first within the study, each inside the plot; placed by priority (values, events, levels) in a free place
     // of the frame's label space (or left out) once every glyph of the frame is known (they are obstacles), and drawn at the
     // end of the plot (drawMarkLabels).
     const owner = st.id.replace(/[^a-zA-Z0-9]/g, '_');
-    for (const l of labels.sort((p, q) => q.order - p.order)) space.pending.push({ text: l.text, x: l.spot.x, y: l.spot.y, w: l.w, h: LH, dir: l.spot.dir, color: l.color, owner, prio: l.prio, alts: l.alts, anchor: l.anchor, max: l.max });
+    for (const l of labels.sort((p, q) => q.order - p.order)) space.pending.push({ text: l.text, x: l.spot.x, y: l.spot.y, w: l.w, h: LH, dir: l.spot.dir, color: l.color, owner, prio: l.prio, alts: l.alts, anchor: l.anchor, max: l.max, soft: true }); // off other bars' candle bodies where possible (round 6)
     void colors;
+  }
+  /** The visible bars' candle bodies (candles, body and footprint styles; none for other styles): the label space's soft obstacles. */
+  private bodyBoxes(a: number, b: number): Box[] {
+    const style = this.config.style, out: Box[] = []; if (style !== 'candles' && style !== 'body' && style !== 'footprint') return out;
+    const sp = this.view.spacing, bw = Math.max(1, Math.min(sp * 0.72, sp - 1));
+    for (let j = Math.max(0, a); j <= Math.min(this.bars.length - 1, b); j++) {
+      const bar = this.bars[j]; if (!bar || (!bar.trades && !bar.history)) continue;
+      const p = ohlcOf(bar), yt = this.y(Math.max(p.open, p.close) + 0.5), yb = this.y(Math.min(p.open, p.close) - 0.5);
+      out.push({ x: this.x(j) - bw / 2, y: yt, w: bw, h: yb - yt });
+    }
+    return out;
   }
   /** Whether a glyph's box lies over a candle body (its bar's or a neighbour's): it is then drawn on a backing plate of the chart colour. */
   private glyphOnBody(i: number, box: Box): boolean {
@@ -2245,17 +2268,28 @@ export class Chart {
    * away from its glyph or band has a leader line to it (docs/STUDIES.md#mark-glyphs). Then the glyphs, a glyph over a
    * candle body on a backing plate.
    */
-  private drawMarkLabels() {
+  private drawMarkLabels(a: number, b: number) {
     this.queueValueLabels();
-    const space = this.markLabels, counts = space.placePending(); // every glyph's box is an obstacle: no label lies over another mark's glyph
+    const space = this.markLabels;
+    if (space.pending.length) space.soft = this.bodyBoxes(a, b); // mark / zone labels keep off the candle bodies where they can (round 6)
+    const counts = space.placePending(); // every glyph's box is an obstacle: no label lies over another mark's glyph
     for (const [owner, c] of counts) this.canvas.dataset['marklabels_' + owner] = JSON.stringify(c); // inspection hook (placed / hidden)
-    const q = space.queue, gl = space.glyphs; if (!q.length && !gl.length) return;
-    const ctx = this.ctx, t = theme(), bg = rgba(t.chartBg, 0.82);
+    const dl = this.drawingLabels; this.drawingLabels = [];
+    const q = space.queue, gl = space.glyphs; if (!q.length && !gl.length && !dl.length) return;
+    const ctx = this.ctx, t = theme(), bg = rgba(t.chartBg, LABEL_CHIP_ALPHA);
     ctx.lineWidth = 1;
     for (const l of q) if (l.leader) { const [x1, y1, x2, y2] = l.leader; ctx.strokeStyle = rgba(l.color, 0.7); ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); }
     ctx.font = FONT_SMALL; ctx.textBaseline = 'middle';
     for (const l of q) { ctx.fillStyle = bg; ctx.fillRect(l.x - 1, l.y, l.w + 2, l.h); ctx.fillStyle = l.color; ctx.fillText(l.text, l.x, l.y + l.h / 2); }
     ctx.textBaseline = 'alphabetic';
+    // Drawing labels (fib / fan levels, measure, reward / risk, price and range texts; round 6 review: drawn bare, they read as
+    // under the candles they crossed): in this final pass over the candles and overlays, each on a chip of the chart colour,
+    // where the drawing puts them (left-aligned, alphabetic baseline) — never moved or left out, they are the user's own.
+    for (const l of dl) {
+      ctx.font = l.font; const w = ctx.measureText(l.text).width, fs = l.size;
+      ctx.fillStyle = bg; ctx.fillRect(l.x - 2, l.y - fs, w + 4, fs + 3); ctx.fillStyle = l.color; ctx.fillText(l.text, l.x, l.y);
+    }
+    if (dl.length) this.canvas.dataset.drawingLabels = JSON.stringify(dl.map(l => [l.text, Math.round(l.x), Math.round(l.y)])); // inspection hook (tests)
     // Glyphs last: over the candles, every overlay and the labels; each first outlined in the chart colour (GLYPH_HALO) so a ▲ on
     // a candle body of its own colour still reads — and over a candle body on a plate of the chart colour (round 4: a ▼ on a
     // down candle read as an outline only).
@@ -2392,6 +2426,8 @@ export class Chart {
     for (let i = a; i <= b; i++) { const v = values[i]; if (v == null) { started = false; continue; } if (breakAt?.(i)) started = false; const p = [this.x(i), this.y(v)] as const; if (!started) { ctx.moveTo(...p); started = true; } else ctx.lineTo(...p); }
     ctx.stroke(); ctx.setLineDash([]);
   }
+  /** The last-price tag as drawn on the price axis this frame (the crosshair's price label keeps it readable: renderOverlay). */
+  private lastTag: { y: number; text: string; bg: string; fg: string } | null = null;
   private drawLastPrice() {
     const last = this.store?.last; if (last == null) return; const ctx = this.ctx, t = theme(), y = Math.round(this.y(last)) + 0.5;
     ctx.strokeStyle = rgba(t.lastPrice, 0.55); ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(this.layout.plot.w, y); ctx.stroke(); ctx.setLineDash([]);
@@ -2404,10 +2440,17 @@ export class Chart {
     // the countdown sits below the last-price tag and any bid / ask tag next to it (above them near the plot's bottom; round 4
     // review: the countdown overprinted the price label under the last-price tag).
     const last = this.store!.last, bbo = this.store!.bbo, inPlot = (y: number) => y >= 0 && y <= L.plot.h;
-    const tags: { tick: number; y: number; bg: string; fg: string }[] = [];
-    if (bbo.bid != null && this.view.tickPx >= 6) tags.push({ tick: bbo.bid, y: this.y(bbo.bid), bg: rgba(t.domBid, 0.25), fg: t.text });
-    if (bbo.ask != null && this.view.tickPx >= 6) tags.push({ tick: bbo.ask, y: this.y(bbo.ask), bg: rgba(t.domAsk, 0.25), fg: t.text });
-    if (last != null) { const bar = this.bars[this.bars.length - 1]; tags.push({ tick: last, y: this.y(last), bg: bar && bar.close < bar.open ? t.candleDown : t.candleUp, fg: '#000' }); }
+    const tags: { tick: number; y: number; at: number; bg: string; fg: string; side: -1 | 0 | 1 }[] = [];
+    if (bbo.bid != null && this.view.tickPx >= 6) tags.push({ tick: bbo.bid, y: this.y(bbo.bid), at: this.y(bbo.bid), bg: rgba(t.domBid, 0.25), fg: t.text, side: 1 });
+    if (bbo.ask != null && this.view.tickPx >= 6) tags.push({ tick: bbo.ask, y: this.y(bbo.ask), at: this.y(bbo.ask), bg: rgba(t.domAsk, 0.25), fg: t.text, side: -1 });
+    if (last != null) { const bar = this.bars[this.bars.length - 1]; tags.push({ tick: last, y: this.y(last), at: this.y(last), bg: bar && bar.close < bar.open ? t.candleDown : t.candleUp, fg: '#000', side: 0 }); }
+    // Stacked (round 6 review: an ask one tick from the last price was hidden under the last-price tag): the last-price tag stays
+    // at its price; a bid / ask tag that would overlap a tag already placed moves away from it — the ask up, the bid down — by
+    // whole tag heights, with a notch at its own price on the axis edge.
+    { const placed: number[] = []; for (const g of [...tags].sort((p, q) => Math.abs(p.side) - Math.abs(q.side) || Math.abs(p.at - (last != null ? this.y(last) : p.at)) - Math.abs(q.at - (last != null ? this.y(last) : q.at)))) {
+      if (g.side) for (let k = 0; k < 4 && placed.some(y => Math.abs(y - g.y) < 16); k++) { const hit = placed.filter(y => Math.abs(y - g.y) < 16); g.y = g.side < 0 ? Math.min(...hit) - 16 : Math.max(...hit) + 16; }
+      placed.push(g.y);
+    } }
     const n = this.bars.length - 1, ex = this.sessKey(), forming = last != null && n >= 0 && barState(this.config.spec, this.bars, n, this.clock(), ex) === 'forming';
     let cd: { text: string; y: number } | null = null;
     if (forming) {
@@ -2421,9 +2464,14 @@ export class Chart {
     } else this.canvas.dataset.progress = '';
     const taken = [...tags.filter(g => inPlot(g.y)).map(g => [g.y - 8, g.y + 8]), ...(cd ? [[cd.y - 7, cd.y + 7]] : [])];
     for (let k = Math.floor(this.view.top / step) * step; this.y(k) < L.plot.h; k -= step) { const y = this.y(k); if (y > 6 && !taken.some(([p, q]) => y + 6 > p && y - 6 < q)) ctx.fillText(formatTick(inst, k), L.axis.x + 6, y); }
-    for (const g of tags) { if (!inPlot(g.y)) continue; ctx.fillStyle = g.bg; ctx.fillRect(L.axis.x + 1, g.y - 8, L.axis.w - 2, 16); ctx.fillStyle = g.fg; ctx.fillText(formatTick(inst, g.tick), L.axis.x + 6, g.y); }
+    for (const g of tags) {
+      if (!inPlot(g.y)) continue;
+      ctx.fillStyle = g.bg; ctx.fillRect(L.axis.x + 1, g.y - 8, L.axis.w - 2, 16); ctx.fillStyle = g.fg; ctx.fillText(formatTick(inst, g.tick), L.axis.x + 6, g.y);
+      if (Math.abs(g.y - g.at) >= 1 && inPlot(g.at)) { ctx.fillStyle = g.side < 0 ? t.domAsk : t.domBid; ctx.fillRect(L.axis.x, Math.round(g.at) - 1, 4, 2); } // notch at its own price
+    }
+    { const lt = tags.find(g => g.side === 0); this.lastTag = lt && inPlot(lt.y) ? { y: lt.y, text: formatTick(inst, lt.tick), bg: lt.bg, fg: lt.fg } : null; }
     if (cd) { ctx.font = FONT_SMALL; ctx.fillStyle = t.chartBg; ctx.fillRect(L.axis.x + 1, cd.y - 7, L.axis.w - 2, 14); ctx.fillStyle = t.axisText; ctx.fillText(cd.text, L.axis.x + 4, cd.y); }
-    this.canvas.dataset.axisTags = JSON.stringify({ tags: tags.filter(g => inPlot(g.y)).map(g => g.y), countdown: cd?.y ?? null }); // inspection hook (tests)
+    this.canvas.dataset.axisTags = JSON.stringify({ tags: tags.filter(g => inPlot(g.y)).map(g => g.y), at: tags.filter(g => inPlot(g.y)).map(g => g.at), countdown: cd?.y ?? null }); // inspection hook (tests): drawn y and price y of each tag
     ctx.textBaseline = 'alphabetic';
   }
   private timeTicks(a: number, b: number): [number, string][] {
@@ -2471,7 +2519,11 @@ export class Chart {
     const ctx = this.ctx, t = theme(), L = this.layout;
     ctx.fillStyle = t.chartBg; ctx.fillRect(0, L.time.y, L.width, L.time.h);
     ctx.font = FONT; ctx.fillStyle = t.axisText; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
-    for (const [x, label] of this.timeTicks(a, b)) ctx.fillText(label, x, L.time.y + L.time.h / 2);
+    // A time label that would reach the bottom-right caption (it starts at the plot's right edge + 4) is left out (round 6
+    // review: "11:49" overprinted "1m · CME time").
+    const shown: string[] = [];
+    for (const [x, label] of this.timeTicks(a, b)) { if (x + ctx.measureText(label).width / 2 > L.plot.w + 2) continue; ctx.fillText(label, x, L.time.y + L.time.h / 2); shown.push(label); }
+    this.canvas.dataset.timeLabels = shown.join('|'); // inspection hook (tests)
     ctx.textAlign = 'left'; ctx.fillStyle = t.textDim; ctx.font = FONT_SMALL;
     ctx.fillText(specLabel(this.config.spec) + ' · ' + (this.config.timeZone === 'exchange' ? this.store!.inst.exchange + ' time' : this.config.timeZone), L.plot.w + 4, L.time.y + L.time.h / 2);
     ctx.textBaseline = 'alphabetic';
@@ -2684,9 +2736,17 @@ export class Chart {
     const latest = outs.map((k: string) => at < 0 ? null : v.values[k][at] ?? null);
     const head = st.name?.trim() ? st.name.trim() : def.label + ' ' + Object.values(v.p).join(' ');
     const dec = this.store?.inst.priceDecimals ?? 2, fmt = (x: number | null, k: string) => x == null ? '—' : isPriceUnit(disp.units[k]) ? x.toFixed(dec) : disp.units[k] === 'count' && Number.isInteger(x) ? String(x) : Math.abs(x) >= 1000 ? x.toFixed(0) : x.toFixed(2);
-    this.paneStatusText(head + (st.labels === false ? '' : ' · ' + latest.map((x: number | null, j: number) => fmt(x, outs[j])).join(' / ')), 4, r.y + 3, t.textDim);
-    this.clearPaneAxis(r); ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(hi.toFixed(2), r.w + 6, r.y + 8); ctx.fillText(lo.toFixed(2), r.w + 6, r.y + r.h - 8);
-    if (sub && r.h >= 52) { const k0 = second[0], sc = outputStyle(st, k0, { color: colors[def.outputs.findIndex((o: [string, string]) => o[0] === k0) % colors.length], width: 1.3 }).color; ctx.fillStyle = sc; ctx.fillText(sub.hi.toFixed(sub.hi >= 100 ? 0 : 1), r.w + 6, r.y + 21); ctx.fillText(sub.lo.toFixed(sub.lo <= -100 ? 0 : 1), r.w + 6, r.y + r.h - 21); } // the lines' second scale
+    // Round 6 review: a study with named values (PANE_VALUE_NAMES, TD Pace "I −1.08 · P −0.17 · rate 18.00 · baseline 16.60")
+    // reads each value with its name; others as before ("a / b / c").
+    const names = PANE_VALUE_NAMES[this.libIdOf(st.type) ?? ''];
+    const valuesText = names ? latest.map((x: number | null, j: number) => (names[outs[j]] ?? outs[j]) + ' ' + fmt(x, outs[j])).join(' · ') : latest.map((x: number | null, j: number) => fmt(x, outs[j])).join(' / ');
+    this.paneStatusText(head + (st.labels === false ? '' : ' · ' + valuesText), 4, r.y + 3, t.textDim);
+    // The axis: the main scale's hi / lo; with a second scale (round 4 #1) each scale's readouts carry its caption — the main
+    // one's histogram name in the axis colour, the second one's first line name in that line's colour (round 6 review: "78.4" /
+    // "8.8" beside "−5.64" read as unexplained numbers).
+    const cap = (k: string) => (names?.[k] ?? k) + ' ', mainCap = sub ? cap(hk[0]) : '';
+    this.clearPaneAxis(r); ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(mainCap + hi.toFixed(2), r.w + 6, r.y + 8); ctx.fillText(mainCap + lo.toFixed(2), r.w + 6, r.y + r.h - 8);
+    if (sub && r.h >= 52) { const k0 = second[0], sc = outputStyle(st, k0, { color: colors[def.outputs.findIndex((o: [string, string]) => o[0] === k0) % colors.length], width: 1.3 }).color; ctx.fillStyle = sc; ctx.fillText(cap(k0) + sub.hi.toFixed(sub.hi >= 100 ? 0 : 1), r.w + 6, r.y + 21); ctx.fillText(cap(k0) + sub.lo.toFixed(sub.lo <= -100 ? 0 : 1), r.w + 6, r.y + r.h - 21); } // the lines' second scale
     this.canvas.dataset['pane_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = latest.map((x: number | null) => x == null ? '' : String(x)).join('|'); // inspection hook (browser checks)
     { let at = -1; for (let i = b; i >= a; i--) if (v.values[outs[0]][i] != null) { at = i; break; } this.canvas.dataset['paneAt_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = at < 0 ? '' : String(this.bars[at].start); this.canvas.dataset['paneLast_' + id.replace(/[^a-zA-Z0-9]/g, '_')] = at < 0 ? '' : String(this.bars[at].last); }
   }
@@ -2702,7 +2762,7 @@ export class Chart {
   /** A lower pane's status text on a background of the chart colour, so the pane's own lines never run through it. */
   private paneStatusText(text: string, x: number, y: number, color: string) {
     const ctx = this.ctx, w = ctx.measureText(text).width;
-    ctx.fillStyle = rgba(theme().chartBg, 0.82); ctx.fillRect(x - 2, y - 1, w + 4, 12);
+    ctx.fillStyle = rgba(theme().chartBg, LABEL_CHIP_ALPHA); ctx.fillRect(x - 2, y - 1, w + 4, 12); // opaque chip (round 6: TD Pace's intensity line read through it)
     ctx.fillStyle = color; ctx.fillText(text, x, y);
   }
   /** The session column's profile at an RTH / custom reset: the newest reset segment (../levels sessionLevels: trade-time splitting at its edges). */
@@ -3237,6 +3297,8 @@ export class Chart {
     ctx.setLineDash([]);
     this.canvas.dataset.rollMarks = JSON.stringify(out); // inspection hook
   }
+  /** Queue a drawing's label at (x, y) (left-aligned, alphabetic baseline) in the current fill colour and font: drawn over the candles on a chip (drawMarkLabels). */
+  private drawingLabel(text: string, x: number, y: number) { const ctx = this.ctx; this.drawingLabels.push({ text, x, y, color: String(ctx.fillStyle), font: ctx.font, size: parseFloat(ctx.font) || 10 }); }
   private drawDrawings() {
     const ctx = this.ctx, inst = this.store!.inst, t = theme();
     const all = this.draft ? [...this.config.drawings, this.draft] : this.config.drawings;
@@ -3264,12 +3326,12 @@ export class Chart {
         case 'fib': case 'fibext': if (pts[1] && (d.type === 'fib' || c)) {
           const levels = d.type === 'fib' ? fibRetracement(a, b) : fibProjection(a, b, c), x0 = Math.min(...pts.map(p => p.x));
           ctx.font = FONT_SMALL;
-          for (const l of levels) { const y = this.y(l.tick); ctx.moveTo(x0, y); ctx.lineTo(W, y); ctx.fillText((l.ratio * 100).toFixed(1) + '%  ' + price(l.tick), x0 + 2, y - 2); }
+          for (const l of levels) { const y = this.y(l.tick); ctx.moveTo(x0, y); ctx.lineTo(W, y); this.drawingLabel((l.ratio * 100).toFixed(1) + '%  ' + price(l.tick), x0 + 2, y - 2); }
           info[d.id] = levels.map(l => [l.ratio, l.tick]);
         } break;
         case 'fan': if (pts[1]) {
           const rays = fanRays(a, b); ctx.font = FONT_SMALL;
-          for (const r of rays) { const q = px(r.to), e = toEdge(pts[0].x, pts[0].y, q.x, q.y); ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(e.x, e.y); ctx.fillText(r.ratio === 1 ? '100%' : (r.ratio * 100).toFixed(1) + '%', q.x + 3, q.y - 2); }
+          for (const r of rays) { const q = px(r.to), e = toEdge(pts[0].x, pts[0].y, q.x, q.y); ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(e.x, e.y); this.drawingLabel(r.ratio === 1 ? '100%' : (r.ratio * 100).toFixed(1) + '%', q.x + 3, q.y - 2); }
           info[d.id] = rays.map(r => [r.ratio, r.to.tick]);
         } break;
         case 'rr': if (pts[1]) this.drawRewardRisk(d, pts, info); break;
@@ -3280,18 +3342,18 @@ export class Chart {
         if (d.type === 'channel' && c) { const [p0, p1] = channelLine(a, b, c).map(px); ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[1].x, pts[1].y); ctx.lineTo(p1.x, p1.y); ctx.lineTo(p0.x, p0.y); ctx.closePath(); }
         if (d.type === 'rect' || c) ctx.fill(); ctx.globalAlpha = 1;
       }
-      if (d.type === 'text' && d.text) { ctx.font = (d.textSize ?? 12) + 'px "Segoe UI", system-ui, sans-serif'; ctx.fillText(d.text, pts[0].x, pts[0].y); }
-      if (d.type === 'hline' || d.type === 'hray') { ctx.font = FONT_SMALL; ctx.fillText(price(d.points[0].tick), W - 60, pts[0].y - 3); }
+      if (d.type === 'text' && d.text) { ctx.font = (d.textSize ?? 12) + 'px "Segoe UI", system-ui, sans-serif'; this.drawingLabel(d.text, pts[0].x, pts[0].y); }
+      if (d.type === 'hline' || d.type === 'hray') { ctx.font = FONT_SMALL; this.drawingLabel(price(d.points[0].tick), W - 60, pts[0].y - 3); }
       if (d.type === 'measure' && pts[1]) {
         const dt = b.tick - a.tick, bars = Math.abs(this.barIndexAtTime(b.time) - this.barIndexAtTime(a.time));
-        ctx.font = FONT_SMALL; ctx.fillStyle = t.text; ctx.fillText(`${dt >= 0 ? '+' : ''}${(dt * inst.tickSize).toFixed(inst.priceDecimals)} (${Math.round(dt)} ticks, ${(dt * inst.tickSize * inst.pointValue).toFixed(0)} ${inst.currency}/ct) · ${bars} bars`, pts[1].x + 6, pts[1].y);
+        ctx.font = FONT_SMALL; ctx.fillStyle = t.text; this.drawingLabel(`${dt >= 0 ? '+' : ''}${(dt * inst.tickSize).toFixed(inst.priceDecimals)} (${Math.round(dt)} ticks, ${(dt * inst.tickSize * inst.pointValue).toFixed(0)} ${inst.currency}/ct) · ${bars} bars`, pts[1].x + 6, pts[1].y);
       }
       if (d.type === 'vprange' && pts[1]) {
         // Trades inside the time/price box (docs/CHART.md#drawings): the tape, plus minute-history bars before it.
         const p = boxProfile(a, b, this.store!.tape, this.bars), x0 = Math.min(pts[0].x, pts[1].x), w = Math.abs(pts[1].x - pts[0].x);
         let max = 1; for (const r of p.rows.values()) max = Math.max(max, r[0] + r[1] + r[2]);
         for (const [tick, row] of p.rows) { const v = row[0] + row[1] + row[2]; ctx.fillStyle = rgba(tick === p.poc ? t.poc : t.profileVolume, 0.55); ctx.fillRect(x0, this.y(tick + 0.5), w * v / max, Math.max(1, this.view.tickPx - 1)); }
-        ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.fillText(formatVolume(p.total) + (p.poc !== null ? ' · POC ' + price(p.poc) : '') + (p.history ? ' · includes minute history' : ''), x0 + 2, Math.max(pts[0].y, pts[1].y) + 12);
+        ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; this.drawingLabel(formatVolume(p.total) + (p.poc !== null ? ' · POC ' + price(p.poc) : '') + (p.history ? ' · includes minute history' : ''), x0 + 2, Math.max(pts[0].y, pts[1].y) + 12);
         info[d.id] = { total: p.total, poc: p.poc, history: p.history, rows: [...p.rows].sort((x, y) => x[0] - y[0]) };
       }
       if (d.id === this.selected) for (const p of pts) { ctx.fillStyle = t.chartBg; ctx.strokeStyle = d.color; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
@@ -3307,12 +3369,12 @@ export class Chart {
     for (const [p, color] of [[pts[1], t.candleDown], [pts[2], t.candleUp]] as [{ y: number }, string][]) { ctx.fillStyle = rgba(color, 0.12); ctx.fillRect(x0, Math.min(ye, p.y), x1 - x0, Math.abs(p.y - ye)); }
     for (const p of pts) { ctx.moveTo(x0, p.y); ctx.lineTo(x1, p.y); }
     ctx.font = FONT_SMALL; ctx.fillStyle = t.text;
-    if ('error' in rr) { ctx.fillStyle = t.warn; ctx.fillText('reward / risk: ' + rr.error, x0 + 4, ye - 4); info[d.id] = { error: rr.error }; return; }
+    if ('error' in rr) { ctx.fillStyle = t.warn; this.drawingLabel('reward / risk: ' + rr.error, x0 + 4, ye - 4); info[d.id] = { error: rr.error }; return; }
     const ft = firstTouch(rr.side, s.tick, g.tick, e.time, this.store!.tape, this.bars), dec = inst.priceDecimals ?? 2, cur = (v: number | null) => v === null ? '' : ', ' + v.toFixed(0) + ' ' + (inst.currency || '') + '/ct';
     const lines = [(rr.side === 'long' ? 'Long' : 'Short') + ' · R:R ' + rr.ratio.toFixed(2),
       'risk ' + rr.risk.toFixed(dec) + ' (' + rr.riskTicks + ' ticks' + cur(rr.riskValue) + ')', 'reward ' + rr.reward.toFixed(dec) + ' (' + rr.rewardTicks + ' ticks' + cur(rr.rewardValue) + ')',
       ft.first === 'neither' ? 'neither traded yet' : ft.first === 'both-in-bar' ? 'both in one history bar ' + this.timeLabel(ft.time!, 60) + ' — order unknown' : ft.first + ' traded first ' + this.timeLabel(ft.time!, ft.exact ? 1 : 60) + (ft.exact ? '' : ' (minute bar)')];
-    lines.forEach((l, k) => ctx.fillText(l, x0 + 4, ye + (rr.side === 'long' ? 12 + k * 12 : -4 - (lines.length - 1 - k) * 12)));
+    lines.forEach((l, k) => this.drawingLabel(l, x0 + 4, ye + (rr.side === 'long' ? 12 + k * 12 : -4 - (lines.length - 1 - k) * 12)));
     info[d.id] = { ...rr, first: ft.first, firstAt: ft.time, exact: ft.exact };
   }
   /** Linked crosshair: a vertical line and time label where a linked chart's cursor is (time only; prices differ between instruments). */
@@ -3359,7 +3421,17 @@ export class Chart {
     if (y < L.plot.h) { ctx.moveTo(0, Math.round(y) + 0.5); ctx.lineTo(L.plot.w, Math.round(y) + 0.5); }
     ctx.stroke(); ctx.setLineDash([]);
     ctx.font = FONT; ctx.textBaseline = 'middle';
-    if (y < L.plot.h) { const tick = this.snapTick(this.tickAt(y)); ctx.fillStyle = t.crosshair; ctx.fillRect(L.axis.x + 1, y - 8, L.axis.w - 2, 16); ctx.fillStyle = t.chartBg; ctx.fillText(formatTick(inst, tick), L.axis.x + 6, y); }
+    if (y < L.plot.h) {
+      const tick = this.snapTick(this.tickAt(y)); ctx.fillStyle = t.crosshair; ctx.fillRect(L.axis.x + 1, y - 8, L.axis.w - 2, 16); ctx.fillStyle = t.chartBg; ctx.fillText(formatTick(inst, tick), L.axis.x + 6, y);
+      // Round 6 review: the crosshair's label (on top) covering the last-price tag hid the last price — the tag is then drawn
+      // again just beside the crosshair's label (on the side of its price; the other side at the plot's edge).
+      const lt = this.lastTag; let moved: number | null = null;
+      if (lt && Math.abs(lt.y - y) < 16) {
+        const side = lt.y >= y ? 1 : -1, y2 = y + side * 16 >= 8 && y + side * 16 <= L.plot.h - 8 ? y + side * 16 : y - side * 16;
+        ctx.fillStyle = lt.bg; ctx.fillRect(L.axis.x + 1, y2 - 8, L.axis.w - 2, 16); ctx.fillStyle = lt.fg; ctx.fillText(lt.text, L.axis.x + 6, y2); moved = y2;
+      }
+      this.overlay.dataset.crosshairLast = moved == null ? '' : String(moved); // inspection hook (tests)
+    }
     if (x < L.plot.w) {
       const time = this.timeForX(x), label = this.timeLabel(time, 1); const w = ctx.measureText(label).width + 10;
       ctx.fillStyle = t.crosshair; ctx.fillRect(x - w / 2, L.time.y + 2, w, L.time.h - 4); ctx.fillStyle = t.chartBg; ctx.textAlign = 'center'; ctx.fillText(label, x, L.time.y + L.time.h / 2); ctx.textAlign = 'left';
