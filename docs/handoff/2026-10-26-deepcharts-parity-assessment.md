@@ -1,21 +1,28 @@
-# DeepCharts reference-platform parity assessment — October 26, 2026
+# DeepCharts reference-platform parity assessment — October 26, 2026 (revised the same day)
 
 Branch `docs/deepcharts-parity-2026-10-26` (docs only; from main **4439267**, PR #87). Read-only regarding code, runtime,
-data, configuration and the live desk: no test, build, desk run, install, restart or scope change. The October 26
-endurance run and the other sessions were not touched. The full inventory and comparison are in
-[docs/research/deepcharts-parity-2026-10-26/](../research/deepcharts-parity-2026-10-26/README.md); this file is the
-assessment Kevin asked for. PROJECT.md remains the only scope document; nothing below adds, drops or relabels a row.
+data, configuration and the live desk: no test, build, desk run, install, restart or scope change; the delivery plan is
+unchanged. The inventory and the comparison are in
+[docs/research/deepcharts-parity-2026-10-26/](../research/deepcharts-parity-2026-10-26/README.md). PROJECT.md remains the
+only scope document; nothing below adds, drops or relabels a row.
+
+**Revision (Kevin, October 26).** The first version judged parity by whether a workflow with the same purpose exists,
+and called the remaining gaps small. That was the wrong yardstick for the goal, which is functional equivalence with
+the commercial products. This version judges every vendor study on user-facing behaviour **and** calculation method,
+in four classes, and separates what TradeDesk has verified about itself from what has been demonstrated against the
+products (nothing, so far).
 
 ## Recommendation in one paragraph
 
-Do not change the development plan. The research shows TradeDesk already holds every documented DeepChart Pro and
-DeepDOM study name and workflow that does not require order execution or a licensed data feed, and 154 of its 220
-rows are accepted on the desk against independent numbers. What separates it from the reference platforms today is
-(1) live acceptance of the 66 built rows (already Wave 1–3 of the V1 plan), (2) one short list of real functional
-residuals found by this comparison (about a dozen controls, all offline-buildable), (3) the DeepGamma market-maker
-suite, which needs a CBOE Open-Close licence TradeDesk does not have and which no code can substitute, and (4) a few
-product decisions for Kevin (below). Finish V1, then the Schwab rows, then one parity-residuals batch, then the
-custom GEX models and embedded AI on top of the existing gamma captures and runtime-tool API.
+Keep the delivery plan. Do not authorize a parity-development batch yet. By documentation, 55 of the 120 vendor studies
+are equivalent in method (mostly conventional indicators, footprint, profiles, TPO, CVD, DOM volume studies, iceberg and
+liquidity scan), 37 are comparable but materially different, 15 are missing (13 of them licensed CBOE data), and 13 cannot
+be judged because the vendor publishes no method. None of the 220 TradeDesk rows has been compared with the products
+themselves. Before deciding what to build, the cheapest step that changes the picture is an authorized side-by-side
+observation on the same live Rithmic feed (if Kevin holds a DeepChart or DeepDOM licence), which would turn the 55
+documentation verdicts into demonstrated ones, measure the 37 differences, and capture the defaults the articles omit.
+Only after that is it worth deciding which of the 37 to add as vendor-style variants (about 20 are documented well enough
+to build) and which to leave as TradeDesk's own definitions.
 
 ## 1. What the reference platforms offer today (October 26, 2026)
 
@@ -41,155 +48,183 @@ Sources: official help centers, features, pricing, changelog (v15 Feb 8, DeepDOM
 - **Roadmap items are not released**: Deepchart Web beta/stable, C# custom indicators, marketplace, Mac beta, monthly
   billing. `deepcharts.app` is a parked domain. Marketing numbers (0.015 s refresh, 0.25 s DOM, 0.01 s precision)
   have no stated method.
+- **Documentation quality matters for everything below:** the vendor states default values for roughly a sixth of the
+  settings and no formula for any proprietary study; several articles contradict themselves. What the articles do give
+  consistently is the control set and the visible behaviour.
 
-## 2. What TradeDesk provides, and how well it is verified
+## 2. What TradeDesk has, and what the evidence proves
 
-Evidence classes and counts: [tradedesk-evidence.md](../research/deepcharts-parity-2026-10-26/tradedesk-evidence.md).
-Row-by-row parity: [comparison.md](../research/deepcharts-parity-2026-10-26/comparison.md).
+Row-level evidence: [tradedesk-evidence.md](../research/deepcharts-parity-2026-10-26/tradedesk-evidence.md).
 
-| Reference area | Vendor items documented | TradeDesk coverage | Verified on the desk (class A) | Pending (class B/D) |
-|---|---|---|---|---|
-| Chart construction, bar types, series, navigation, markers | 12 bar types, 7 display types, countdown, sessions, continuous contracts | all built (F06.01–F06.07, F18.02–F18.03) | F06.02, F06.03, F06.05, F06.06; recording values of F06.01/F06.04/F06.07 | live history, roll series, auction chips (market hours) |
-| Drawings, inspection, HTF overlays | 13 drawing objects + v15 extras; crosshair window; Overlay Timeframe ×3 | 14 tools, styles, copy/import/export, Inspector, HTF boxes/column/vertical | F07.01–F07.07 | F07.03 roll paste (ESH7 recording) |
-| Conventional studies | 31 | 31 | 30 | ADR Target (PARTIAL, label controls) |
-| Context, flow and inspection studies | ≈ 35 named | all names present (14 context + 20 flow) | 32 | Confluence (gamma members), Overlay Symbol (history) |
-| Deep studies | 12 | 11 as TradeDesk's own definitions (E01–E06, E08–E12); E07 in the appendix | E01–E06, E08–E10 | E11 (needs ≥ 20 sessions of history), E12 desk check |
-| Footprint, profiles, TPO, statistics | Deep Print, Deep Profile, Values, Stats, TPO | F09.01–F09.08, E02–E06 | all | — |
-| DOM, heatmap, MBO inference | DeepDOM heatmap, 15 DOM indicators, 4 Deep indicators, meters | F11, F12, F13, E14–E20, the 15 DOM catalog names | F11.03, F11.04, F12.01–F12.05, F13.01–F13.06, all 15 DOM names, E14–E20 | F11.01, F11.02, F11.05, F11.06 (live RTH) |
-| Tape, bubbles | Advanced T&S, bubbles, Big Trades | F10.01–F10.03, F10.05 | F10.02, F10.03, F10.05 | F10.01 (live) |
-| Options | 6 classic + 8 MM-suite desktop studies; 5 Web-only | 6 classic equivalents + classic versions of GEX profile / heatmap / hedging; 11 records in the licensed appendix | F14.13 (as-of history) | F14.01–F14.07, E21–E33: Schwab during market hours; E26 calibration (4 weeks of captures) |
-| Replay, Pattern Builder, backtest | tick replay, Pattern Builder + simulation, strategy report | F15.01–F15.06, E12, E13 | F15.01, F15.02, F15.05, E13 | F15.03/F15.04 live MBO and live alert; F15.06 budgets |
-| Journal | performance analysis, journal | F16.01–F16.05 | none (Kevin's own CSV) | all five (Kevin) |
-| Platform | templates, workspaces, themes, shortcuts, screenshots, diagnostics, runtime tools | F19.01–F19.08, tools, diagnostics, scanner, correlation, prep/review, backup | F19.01, F19.02, F19.03, F19.06, F19.07 + 5 capabilities | F19.04, F19.05, F19.08 (monitors, budgets); watchlist, scanner (live) |
-| Execution, brokers, copier, risk manager | large | none | — | excluded by product decision |
+**Internal state on main 4439267.** 220 rows in the Complete scope: **154 accepted on the desk**; **66 not yet accepted
+= 56 BUILT, 9 PARTIAL, 1 UNRESOLVED (F03)**. "Accepted" means the harness re-derived the expected values from the
+recording files (never from desk code) and an independent reviewer accepted the screenshots; "BUILT" means the code
+and offline checks exist and a desk check on a live session, Schwab in market hours, a missing recording or one of
+Kevin's physical checks is still owed. The 18 licensed-data rows are outside Complete. The October 26 endurance run has
+not been judged and is not counted.
 
-"Verified" means the harness re-derived the expected values from the recording files and an independent reviewer
-accepted the screenshots; see the acceptance status for the exact check ids. The October 26 endurance run has not been
-judged yet; nothing from it is counted. No side-by-side screenshots of the vendor products were available (the help
-pages' images did not extract), so visual parity rests on documented workflows, not pictures.
+**What that evidence is, and is not.** It establishes that TradeDesk does what TradeDesk's own definitions say
+(docs/STUDIES.md, docs/DEFINITIONS.md), with TA-Lib references for the conventional studies and hand-worked examples for
+the rest. **Independently demonstrated equivalence with DeepChart Pro, DeepDOM or DeepGamma: 0 of 220 rows.** No
+side-by-side run, screenshot or number from the commercial products exists in the repository, and this research produced
+none (no product UI was observed; the help-page images did not extract). Every equivalence verdict below is by
+documentation.
 
-## 3. The most important gaps
+**Equivalence by documentation, per vendor study** (full table: [comparison.md §0](../research/deepcharts-parity-2026-10-26/comparison.md)):
 
-**Functional (TradeDesk can build these offline; none is in the current plan by name):**
+| Product | CE confirmed equivalent (by documentation) | CD comparable, materially different | M missing | U unverifiable | Total |
+|---|---|---|---|---|---|
+| DeepChart Pro conventional | 27 | 2 (Regression Channel, Zig Zag) | 0 | 2 (Inverse Cyber Cycle, ADR Target) | 31 |
+| DeepChart Pro context / flow / inspection | 14 | 22 | 1 (Candlestick Bar) | 2 (Ratio Highlight, Shift Candle) | 39 |
+| DeepChart Pro Deep Indicators | 3 (Profile, Profile Values, Stats) | 3 (Pattern Builder, Deep Print, Profile Swing) | 1 (Deep Trades) | 5 (Deep Delta semantics, V-Tracker, Wall, Effort, IVB) | 12 |
+| DeepDOM | 9 | 8 | 0 | 2 (Stop Run, Deep Delta) | 19 |
+| DeepGamma Desktop + Web | 2 (Option Profile, Option Volume) | 2 (Option Levels, Option Summary) | 13 (licensed) | 2 (Envelopes, Expected Move) | 19 |
+| **All (120)** | **55** | **37** | **15** | **13** | **120** |
 
-1. Pattern Builder / backtest exit model: fixed stop, multiple tick targets, trailing stop, break-even, entry
-   expiration, multiple entries, half-bar / ticks-from-close entries (vendor simulation). F15.05 was decided as "simple
-   settings" on October 17, so extending it is a **scope decision** for Kevin, not a bug.
-2. Footprint extras: Volume Cluster, Pull Back marker, Single Print marker on the footprint (TradeDesk has it on TPO),
-   per-bar Ratio text, and side-by-side multi-column footprints in one chart.
-3. Important Levels: prior **weekly / monthly** H/L/O/C, prior **VWAP**, in-study time filter (pieces exist in Pivot
-   Points / PML / session levels).
-4. Session Marker per Globex segment (Asia / Europe / US): segment H/L, open/close, imbalance range, shading and
-   segment VWAP as one chart study (the Sessions panel already knows the segments).
-5. Overlay of a **second instrument with its own bar type / timeframe** (vendor Overlay Chart / Candlestick Bar);
-   TradeDesk's overlays follow the chart's bars.
-6. Volume pane: seconds-based volume, absorption / peak markers with alert, delta-range background; Zig Zag
-   retracement lines; Bar POC auto std-dev filter; Volume Swing NOE / NOR labels and trend bands.
-7. Options classic: expiry window ≤ 91 days (TradeDesk's Schwab request stops at 45), rolling-snapshot and peak lines
-   on the option profile, premium unit in Option Volume, regime background bands from Option Summary.
-8. DOM / heatmap: "largest single order per level" DOM column and a two-tier large-resting-order highlight; custom
-   alert sound files and per-rule popup text.
-9. Strategy-report presentation (minor): the journal panel already draws equity by trade, P&L by entry hour and
-   daily results, and the backtest panel its equity curve; only by-day / by-month / by-year journal breakdowns and a
-   time breakdown of backtest hits are absent.
+Where the CE verdicts stand: public formulas on both sides and the same parameter set; TradeDesk's outputs verified
+against TA-Lib or hand examples. With the same data and settings the numbers are expected to agree. "Expected" is the
+operative word until a side-by-side run exists.
 
-**Usability (relative to the vendor's out-of-the-box experience):** the vendor ships template and workspace packs with
+**Platform workflows** (not studies; comparison §1, §3): bar types, display types, drawings, crosshair / inspection,
+HTF overlays, replay, templates / workspaces / themes / shortcuts / screenshots, diagnostics, DOM analysis columns,
+heatmap, bubbles, time and sales, backtester / journal — all present, with the missing controls listed in §3 below.
+Execution, brokers, trade copier and risk manager are excluded by product decision.
+
+## 3. The gaps, by class
+
+**CD — comparable but materially different (37).** These are the rows the first version understated. Grouped by what
+would be needed to reach the vendor's behaviour:
+
+- *Vendor method documented well enough to add as a variant beside TradeDesk's own definition (≈ 20):* Divergence
+  Detector (raw-volume mode; evaluation at tick / N s before close / close), Dynamic POC (rolling N-minute / N-bar window
+  with % envelopes), Imbalance Tracker (minimum volume **difference** threshold), Stop Spotter (the vendor's bar-pattern
+  filter with its published defaults), Volume/Delta Sprint (rolling sum histogram), Speed of Tape (fixed N-second
+  intervals as candles) and Instant (rolling N seconds), FVG (size bounds, % breakout, daily reset, extension), Gap
+  Detector (% mode, whole-bar trigger), Important Levels (weekly / monthly, VWAP, time filter), Session Marker (per
+  session H/L, open/close, imbalance range, shading, VWAP), Overlay Timeframe Highlight (summaries, range targets),
+  Volume (seconds mode, markers, backgrounds), Volume Swing (NOE / NOR, trend bands), Bar POC (auto filter, duration),
+  Option Summary (raw net mode with regime bands), Option Levels (extension modes, strength marks; ranking rule still
+  unstated), POC Dynamic and Session Imbalance on the DOM, Zig Zag (Highest-Lowest mode, retracements), Regression
+  Channel (Zig Zag mode), Pattern Builder simulation (stop / targets / trailing / break-even / expiration / entries —
+  a scope decision, since F15.05 was fixed to simple settings on October 17).
+- *Vendor method only partly documented; TradeDesk's definition differs and the difference cannot be closed from
+  documents (≈ 10):* Confluence Identifier (sources and grading), Auction Gap Tracker (concept), Imbalance Rejector
+  (model), Big Trades auto threshold ("Big Trades Analysis"), Absorption, Book Speed (levels consumed vs update rate),
+  Deep Reload, Cumulative Iceberg/Stop (depends on each side's detectors), Deep Profile Swing (swing types), Market
+  Statistics (different study under the same name), Annotations Overlay (cross-chart import).
+- *Deep Print extras (CD):* Volume Cluster, Pull Back, Single Print marker on the footprint, Ratio text, multi-column.
+
+**M — missing (15 + platform controls).** Licensed (13): the DeepGamma market-maker suite and the five Web-only models
+(CBOE Open-Close participant data, SPX only; no spending approved; also undocumented models). Buildable (2):
+Candlestick Bar / second-instrument Overlay Chart with its own bar type; Deep Trades classes ■ / ◆ — the vendor states
+Rithmic L1 suffices and TradeDesk's hub already carries aggressor and passive order ids per print, so the appendix
+premise (needs linkage TradeDesk cannot get) deserves a data check before it stays a licence item. Platform controls:
+DOM "largest single order per level" mode and two-tier big-order highlight; custom alert sound files and per-rule
+popup text; shipped template / workspace starter pack with per-symbol presets; server-side depth backfill (data, not
+code); multi-language UI; pencil / lock / hide-all drawing conveniences.
+
+**U — unverifiable (13).** Inverse Cyber Cycle, ADR Target, Ratio Highlight, Shift Candle, Deep Delta range semantics,
+Deep V-Tracker, Deep Wall, Deep-M Effort, Deep-M IVB, DeepDOM Stop Run, Option Envelopes, Expected Move, plus the
+undocumented parts of otherwise CE studies (Deep Stats ratios / effort, Profile Values nodes, Swing Point filter). For
+these TradeDesk's own definitions (Kevin, October 21) are the deliverable; equivalence with the vendor can only ever be
+judged by observing the product.
+
+**Usability relative to the vendor's out-of-the-box experience.** The vendor ships template and workspace packs with
 per-symbol presets (NQ 4-tick rows, Big Trades thresholds); TradeDesk has the library machinery (F19.03) but no shipped
-pack. One-click option charts: TradeDesk's P1–P7 preset slots match the vendor's seven shortcuts, but need Schwab in
-market hours to be accepted. Looks-review residuals (label placement, held-wall shot, confluence hover) are already
-tracked in STATUS and are not vendor gaps.
+pack. The seven option shortcuts match (P1–P7) but wait for Schwab in market hours. Looks-review residuals (label
+placement, the held-wall shot, the confluence hover) are tracked in STATUS and are not vendor gaps. A true usability
+comparison needs the products on screen, which this research could not do.
 
-**Licensed (no code path):** the entire DeepGamma market-maker suite and real-time OI estimate (CBOE Open-Close data,
-SPX only), Exclude Market Maker on the heatmap, Option Big Flows / Delta / Net Flow classifications. These are the
-appendix rows (7 features, 11 E records). The vendor's own blog confirms the inputs are licensed exchange data, so no
-chain-based approximation can be labelled equivalent.
+**Same name, different study (document, do not "fix"):** Market Statistics, Session Imbalance (vendor = initial
+balance, covered by TradeDesk's IB study), Overlay Chart (vendor = second symbol; TradeDesk = HTF of the same symbol),
+Auction Gap Tracker (vendor = zero-volume runs; TradeDesk = session gap fill), Volume/Delta Sprint (vendor = rolling
+sum; TradeDesk = burst detector).
 
-**Decided out:** execution, brokers, trade copier, risk manager (analysis only); dxFeed / CQG / IB feeds and the 15-minute
-delayed feed (no new data spending); cloud sync and languages (local, English).
+## 4. What is reused
 
-**Same name, different study (document, do not "fix"):** Market Statistics (vendor: a threshold-picking frequency
-helper), Session Imbalance (vendor: initial-balance levels, which TradeDesk's IB study covers), Overlay Chart (vendor:
-second symbol; TradeDesk: HTF of the same symbol), Shift Candle / Stop Spotter / V-Tracker / Wall / Effort / IVB
-(vendor models undisclosed; TradeDesk's definitions are its own by the October 21 decision).
+Every CE and CD study maps to an existing TradeDesk row with its checks, definitions and looks; the CD variants would
+extend those studies (`tdimportant`, `tddiv`, `dpoc`, `tdimbtrack`, `tdstops`, `tdsprint`, `tdspeed`, `tdfvg`,
+`tdgap`, `sessmark`, F07.06, the Volume pane, the footprint renderer, the backtest engine, the option profile) with the
+established pattern (DEFINITIONS entry, hand test, `ST-*` check, look, version bump) rather than new modules. The gamma
+capture store, option series, Pattern Builder input model and runtime-tool API 2 remain the base for Kevin's custom GEX
+models and embedded AI; nothing here competes with them, and nothing is thrown away.
 
-## 4. What is reused (nothing is thrown away)
+## 5. What it would take to reproduce the full reference-platform functionality (realistic)
 
-Every vendor capability judged "=" or "≈" maps to an existing TradeDesk row with its checks, definitions and looks.
-The residuals in §3 extend existing studies (`lib:tdimportant`, Session Marker, Zig Zag, Volume pane, footprint
-renderer, option profile, backtest engine) rather than adding modules; each carries the established pattern:
-DEFINITIONS entry, hand-worked test, `ST-*` harness check, look, version bump. The gamma captures (every minute, as-of
-store), the option series, the Pattern Builder input model and the runtime-tool API 2 are the base for Kevin's custom
-GEX models and embedded AI; nothing in this assessment competes with them.
+| Block | What | Can code do it? | Size, in this project's units |
+|---|---|---|---|
+| A. Finish the 66 rows | live Rithmic, Schwab, recordings, Kevin's checks | no new code (V1 waves 1–3, Schwab group 2) | the current plan |
+| B. Demonstrate the 55 CE verdicts | side-by-side on the same feed (§6); fix whatever disagrees | observation first; fixes small | one observation session plus a fix batch |
+| C. Add the ≈ 20 documented CD variants | listed in §3 | yes, offline, replay-checkable | 3–4 batches of the size of a wave step (each one PR with definitions, tests, looks); the Pattern Builder bracket simulation is one batch by itself and needs Kevin's scope decision |
+| D. The ≈ 10 partly documented CD items and the 13 U studies | only observation can define a target | no: the vendor's methods are not published | not reproducible as equivalence; similarity judged by observation; TradeDesk's definitions stay |
+| E. Buildable M items | Candlestick Bar / second-symbol overlay; Deep Trades classes (after a data check); DOM biggest-order mode and two-tier highlight; alert sounds; starter template pack | yes | about 2 batches |
+| F. Licensed M items (13) | DeepGamma MM suite, Web models, Exclude Market Maker | no code path | a licence decision; outside Complete |
+| G. Excluded | execution, brokers, copier, risk manager, extra feeds, cloud sync, languages | by decision | — |
 
-## 5. The most efficient order to reference-platform equivalence
+So "full reference-platform functionality" splits into: reproducible by building (C + E, about 6 batches after V1),
+reproducible only by demonstration and adjustment (B), not reproducible as equivalence (D: proprietary models — the
+honest ceiling is "similar, TradeDesk-defined"), and not available without a licence (F). The first version's "a dozen
+small residuals" was C + E counted by control, not by study; the count by study above is the realistic one.
 
-1. **V1 waves 1–3 as planned** (STATUS): test-system fixes, live RTH acceptance of the 28 Rithmic rows, endurance
-   review, restart recovery, Kevin's two physical checks. No new code beyond the fixes.
-2. **Schwab group 2** during market hours: F14 / E21–E33 acceptance; start the 4-week capture window for E26.
-3. **Parity residuals batch A** (offline, no engine bump, own-study version bump): §3 items 2, 3, 6 and the Zig Zag
-   retracements. Replay-checkable on 2026-10-12 / 2026-10-23.
-4. **Parity residuals batch B** (offline): §3 items 4, 5, 7, 8, 9.
-5. **Kevin's decisions** (batched, §6): backtest exit model (item 1), E07 re-evaluation, capture retention, template
-   pack, catalog closeout with the verified titles.
-6. **Custom GEX models and embedded AI** on the gamma capture store and tool API, as PROJECT records them (deferred
-   ideas, intact).
+## 6. Authorized observation and REA, reconsidered
 
-Items 3–4 are independent of the live checkout and can be developed in a worktree while Wave 2 waits for market hours;
-they must not add load during an endurance run and merge one at a time under Gate A.
+**What would actually close documentation gaps, and is permitted:**
 
-## 6. What depends on data, licensing or Kevin
+1. **Side-by-side on the same live feed (highest value).** DeepChart and DeepDOM run in R|Trader Pro plug-in mode
+   through the Volumetrica Bridge; TradeDesk is a plug-in on the same R|Trader Pro. If Kevin holds a licence (the
+   `C:\Program Files\Volumetrica Trading\Volumetrica Bridge` folder suggests one exists or existed; it was not opened),
+   both can show the same instrument at the same minute. Screenshots of both, taken by Kevin or by Claude on Kevin's
+   desk with his authorization, would: demonstrate the CE numbers (footprint cells, bar statistics, COT, CVD, profiles
+   POC / VA, TPO, VWAP, IB, imbalance counts, Deep Delta ranges, big trades, DOM profiles, iceberg detections);
+   quantify the CD differences; and record the vendor's **default values** for every settings dialog, which the articles
+   omit for most studies. This is ordinary use of licensed software and reading one's own screen, not reverse
+   engineering. Kevin should confirm the licence terms allow screenshots for private comparison (they normally do).
+2. **DeepGamma Web free replay demo and the classic studies.** The vendor offers a replay-only demo. Kevin registering
+   and viewing SPY / QQQ classic studies (Gamma Profile, Put & Call Walls, Expected Move) on a date for which TradeDesk
+   holds its own captures would show the shapes and the control sets; the numbers will differ because the options data
+   source differs, so this settles behaviour and defaults, not values. The MM-suite studies stay out of reach without
+   the licence and would teach nothing transferable.
+3. **Public demonstrations.** The vendor's YouTube bootcamp and help videos are public; watching them is free of any
+   restriction and may show behaviours the articles do not (e.g. how Confluence grades zones, what "Half Bar" entry
+   means). Not done in this session.
+
+**Where REA fits, and where it does not.** REA is installed (global `rea` command and the connected `rea` MCP server:
+binary, managed, Electron, browser-page, native-UI and runtime tools). Its *native-UI observation* tools (screenshot
+and accessibility-tree capture of a running application's windows) could make item 1 faster: enumerating every settings
+dialog's fields and defaults from the UI tree of a licensed, running DeepChart without touching its code. That is
+automation of the user interface, not decompilation, but it is the kind of thing some licence terms still restrict, so
+it is Kevin's call after reading them; manual screenshots achieve the same result more slowly. REA's binary and managed
+decompilation tools are **not** recommended: they would inspect protected commercial code, and the undocumented models
+they could reveal (V-Tracker, Wall, Effort, IVB, Trinity, Big Trades Analysis, the CBOE models) are exactly the ones
+Kevin decided to replace with TradeDesk's own definitions. For the Web product, REA's browser-session tools would observe
+licensed CBOE-derived outputs behind a paid login; not recommended either.
+
+## 7. Dependencies on data, licensing or Kevin
 
 | Requirement | Depends on | Who |
 |---|---|---|
 | DeepGamma MM suite, OI (R.T.), Big Flows, Net Flow, Option Delta, MM Pressure / Sentiment, Dynamic Walls, Exhaustion (E23, E25, E30, E31, E34–E39; F14.06, F14.08–F14.12) | CBOE Open-Close licence (spending); vendor models undisclosed | Kevin (licence); stays in the appendix |
 | Exclude Market Maker (F11.02 maker branch) | participant identity in the feed | data; appendix |
-| Deep Trades classes ■ / ◆ (E07, F10.04) | the vendor says Rithmic L1 suffices; TradeDesk already reads aggressor and passive order ids per print — **re-check whether the appendix premise still holds** | Kevin decision after a data check (no spending) |
+| Deep Trades classes ■ / ◆ (E07, F10.04) | the vendor says Rithmic L1 suffices; TradeDesk already reads aggressor and passive order ids per print — re-check whether the appendix premise still holds | Kevin decision after a data check (no spending) |
+| Side-by-side demonstration (§6 item 1) and settings-default capture | a DeepChart / DeepDOM licence and its terms | Kevin |
+| DeepGamma Web demo observation (§6 item 2) | registering for the free replay demo | Kevin |
 | CME futures-option gamma (Black-76 inputs), SPX option policy | CME options entitlement; Schwab in RTH | Kevin / market hours |
 | 28 live-Rithmic rows, 22 Schwab rows, E26 calibration, ESH7 recording, Thanksgiving holiday chip | market hours and calendar | Claude (Wave 2) |
 | F08.08 chime, F16 journal with Kevin's CSV, F19.05 / F19.08 monitors, F02 Narrator, backup folder, F03 library decision | physical checks and decisions | Kevin |
-| Backtest exit model (stop / targets / trailing / break-even) | scope decision (October 17 chose simple settings) | Kevin |
+| Backtest bracket simulation (stop / targets / trailing / break-even) | scope decision (October 17 chose simple settings) | Kevin |
 | Chain-capture retention 30 → 270 days (vendor 9 months) | disk; a setting | Kevin |
-| Shipped template / workspace starter pack with per-symbol presets | product decision | Kevin |
-| Catalog closeout (scope conflict 3) | approval of the now-verified 14 + 5 mapping | Kevin |
+| Shipped template / workspace starter pack | product decision | Kevin |
+| Catalog closeout (scope conflict 3): the vendor's desktop (14) and Web (19) titles confirm the October 22 draft's 14 + 5 mapping; "Put & Call Walls" = Option Levels (Call/Put Σ), "Total GEX Summary" = Option Summary Gex, "Gamma Levels" = Option Levels Advanced | approval | Kevin |
 | F18.01 CME holiday rows | cmegroup.com in the browser | Kevin / Claude |
 
-## 7. REA
+## 8. Next work batch — not authorized; recorded for when Kevin decides
 
-Reverse Engineer Anything is present on this PC: an `rea` command in the global npm folder and an `rea` MCP server
-connected to this session (binary, managed, Electron, browser-page and runtime tools). Under `C:\Program Files\
-Volumetrica Trading\Volumetrica Bridge` sits the vendor's shared feed bridge (name only; not opened), which suggests a
-DeepChart or DeepDOM install exists or existed here. **REA was not run and is not recommended for any remaining gap:**
-
-- The undocumented behaviours (§3 "same name, different study", every CBOE study, Big Trades Analysis, Trinity) live
-  in the vendor's .NET binaries. Decompiling a protected commercial product needs Kevin's explicit authorization and is
-  very likely against the vendor's terms; it is also unnecessary, because Kevin decided on October 21 that TradeDesk
-  ships its own definitions for these studies.
-- DeepGamma Web needs a paid account and shows licensed CBOE-derived outputs; observing it with REA's web-session tools
-  would neither be authorized nor transferable without the data.
-- Everything else (settings lists, workflows) was obtainable from the help center. The only thing WebFetch could not
-  return is article images; the built-in browser can capture those without REA if a layout question ever needs them.
-
-Legally safe observation that would still help: if Kevin holds a DeepChart licence, screenshots of three settings
-dialogs (Deep Print, Market Profile, Option Profile) would settle control layout and default values the articles omit.
-That is Kevin's choice; Claude would only read the pictures.
-
-## 8. Smallest independently executable next work batch
-
-**Parity residuals A** (one feature branch, offline, replay-checkable, no engine bump, file-disjoint from the Wave 1
-harness fixes):
-
-1. `lib:tdimportant`: add prior-week and prior-month H/L/O/C and prior-session VWAP, plus an ETH / RTH / custom time
-   filter; DEFINITIONS entry, hand test, `ST-IMPORTANT` extension, look on 2026-10-23.
-2. Zig Zag: optional 38.2 / 50 / 61.8 / 75 % retracement lines off the last confirmed swing (never a provisional one);
-   hand test, `ST-ZIGZAG` extension.
-3. Footprint: Single Print, Volume Cluster and Pull Back markers as chart settings (own definitions, size-filter aware,
-   no-side volume kept apart); `FP-*` check and a look.
-4. Volume pane: seconds-based mode and peak / absorption markers as rule inputs (alerts through the existing study-alert
-   path); hand test, `CH-VOLUME-PANE` extension.
-
-Done when: merged under Gate A (CI success and an independent review on the head commit), checks PASS on both replay
-days on the desk, looks reviewed, one STATUS bullet and a handoff. It changes no PROJECT row state; the rows it touches
-(Important Levels, Zig Zag, F09.01–F09.03, Volume) stay accepted until their re-check, which the batch runs itself.
+Kevin's answer to the first version was "not yet". The smallest independently executable batch, should he authorize
+one after the observation step, is unchanged in shape and listed here so it is not lost: **parity residuals A**
+(offline, replay-checkable, no engine bump): Important Levels weekly / monthly + prior VWAP + time filter; Zig Zag
+Highest-Lowest mode and retracement lines; footprint Single Print / Volume Cluster / Pull Back markers; Volume pane
+seconds mode and peak / absorption markers as rule inputs. A better-informed first batch would be chosen after §6 item 1,
+because the observation decides which CD differences matter in use.
 
 ## 9. Research coverage and what remains
 
@@ -197,8 +232,8 @@ Read: all 75 Indicators and 12 Deep Indicators articles, 16 DeepChart platform a
 of 39 DeepDOM articles (the 4 trading guides listed), all 14 Desktop and 19 Web DeepGamma articles plus the Web overview,
 all four changelog entries, roadmap, 7 of 18 blog posts, features, pricing, homepage, integrations. Not read: broker
 connection guides, trade copier, IB, the DeepChart trading articles, 19 Common Issues articles, 11 education posts,
-anything behind login, images. The vendor publishes defaults for a minority of settings and no formulas for proprietary
-studies; those limits are recorded per article and cannot be closed by more reading.
+videos, anything behind login, images. The vendor publishes defaults for a minority of settings and no formulas for
+proprietary studies; those limits are recorded per article and cannot be closed by more reading — only by §6.
 
 Standing rules observed: no desk, provider, credential, install, binary or live-service action; docs only, in a
 separate worktree; no merge.

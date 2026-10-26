@@ -17,7 +17,7 @@ PROJECT.md stays the single scope document; nothing here adds, removes or relabe
 | [deepgamma.md](deepgamma.md) | DeepGamma features page; the 14 Desktop and 19 Web study articles with input-data class (ordinary chain vs CBOE classified flow) and calculation class; Web platform overview; Desktop vs Web table; prices |
 | [changelog-roadmap.md](changelog-roadmap.md) | Changelog v15 / DeepDOM beta / v15.6 / v16 item by item, roadmap (not released), blog (18 posts, 7 read), homepage claims, integrations, and a classification table (CONFIRMED CURRENT / ROADMAP / UNVERIFIABLE) |
 | [tradedesk-evidence.md](tradedesk-evidence.md) | TradeDesk's evidence classes (A–G) and every row's class on main 4439267, from PROJECT and the acceptance status |
-| [comparison.md](comparison.md) | Capability-by-capability comparison with parity verdicts and the material differences |
+| [comparison.md](comparison.md) | §0: one equivalence verdict per vendor study (CE confirmed by documentation / CD comparable but materially different / M missing / U unverifiable) with the methodology reason; §1–§4: workflow presence and the detail of every difference |
 
 ## Method and limits
 

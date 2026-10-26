@@ -8,9 +8,156 @@ folder (file named per row); TradeDesk facts come from `PROJECT.md`, `docs/ACCEP
 "Match" means the same user-facing capability exists; it never claims equal numbers, since the vendor publishes no
 formulas or defaults for most studies (see each inventory's "Documentation sufficiency").
 
-Legend for the *Parity* column: **=** TradeDesk covers the documented capability · **≈** covered with a documented
-difference in method or control set · **−** a named part is missing (listed) · **×** not in TradeDesk and not planned
-(reason given) · **?** could not be judged from the documentation.
+**Two different questions are answered in this file.** §0 answers *equivalence*: for every vendor study, does TradeDesk
+reproduce the vendor's user-facing behaviour and calculation? §1–§4 answer *workflow presence* with the detail of each
+difference. The §0 verdict governs when the two seem to disagree: a "=" in §1–§4 means the workflow exists, not that the
+numbers would match.
+
+### Equivalence classes (§0)
+
+| Class | Meaning | What it rests on |
+|---|---|---|
+| **CE — confirmed functional equivalence (by documentation)** | The vendor documents the behaviour and parameters, the calculation is a public standard or arithmetic the vendor states, TradeDesk implements that calculation with the same parameters available, and TradeDesk's output is verified against independent references (TA-Lib, hand-worked examples, re-derivation from recordings). With the same data and settings the numbers are expected to agree. | Documentation on both sides plus TradeDesk's checks. **Not demonstrated side by side with the product: no such comparison has ever been run.** |
+| **CD — comparable but materially different** | Same purpose and a similar display, but the method, inputs, parameter set or outputs differ so that numbers or signals differ. | Both definitions readable. |
+| **M — missing** | A documented vendor study or named control with no TradeDesk counterpart. "M (licensed)" = needs data TradeDesk does not have (appendix). | Vendor documentation. |
+| **U — unverifiable** | The vendor does not document the method (and often the defaults); TradeDesk holds its own definition (Kevin, October 21) or nothing. Equivalence can be neither claimed nor refuted from documents. | — |
+
+Legend for the *Parity* column in §1–§4 (workflow presence only): **=** the documented workflow exists in TradeDesk ·
+**≈** exists with a documented difference · **−** a named part is missing (listed) · **×** not in TradeDesk and not
+planned (reason given) · **?** could not be judged from the documentation.
+
+## 0. Equivalence verdict per vendor study
+
+Counts (120 vendor studies: DeepChart Pro 82 = 31 conventional + 39 context / flow + 12 Deep; DeepDOM 19; DeepGamma 19):
+
+| Product | CE | CD | M | U | Total |
+|---|---|---|---|---|---|
+| DeepChart Pro conventional (31) | 27 | 2 | 0 | 2 | 31 |
+| DeepChart Pro context, flow, inspection (39) | 14 | 22 | 1 | 2 | 39 |
+| DeepChart Pro Deep Indicators (12) | 3 | 3 | 1 | 5 | 12 |
+| DeepDOM indicators and Deep indicators (19) | 9 | 8 | 0 | 2 | 19 |
+| DeepGamma Desktop + Web (19) | 2 | 2 | 13 (licensed) | 2 | 19 |
+| **All** | **55 (46 %)** | **37 (31 %)** | **15 (12 %)** | **13 (11 %)** | **120** |
+
+Platform workflows (bar types, drawings, replay, templates, DOM ladder analysis columns, heatmap, journal) are judged in
+§1–§4; the missing platform controls are listed in the assessment. The "verified" column names TradeDesk's strongest
+evidence for the row (A accepted on the desk; B pending; D partial; F appendix) — it is evidence about TradeDesk's own
+definition, never about agreement with the vendor.
+
+### 0a. DeepChart Pro — conventional (31)
+
+| Vendor study | Class | TradeDesk (verified) | Why |
+|---|---|---|---|
+| Aroon Oscillator, Aroon Up/Down, ADX, Awesome Oscillator, Bollinger Bands, Chaikin A/D, CCI, Donchian Channel, Ichimoku, Linear Regression, MACD, Momentum, Moving Average, Parabolic SAR, ROC, RSI, Standard Deviation, Stochastic, William%R | CE | studylib, TA-Lib exact or converged (A) | Public formulas; vendor parameters (lengths, MA types Simple / Exponential / Triangular / Weighted, levels) all available; TradeDesk documents its seeding differences (EMA, ATR bar 0, RSI 50 on no change). Vendor article defects (inverted Aroon levels, W%R scale) are documentation, not calculation. |
+| ATR | CE | `atr` Wilder / SMA / EMA (A) | Standard; the vendor's "Display Mode ticks / periods" and "Indicator Model" are undefined (display only). |
+| Keltner Channel | CE | `keltner` EMA / SMA, ATR / range (A) | Vendor ATR length unstated; both forms available. |
+| KST | CE | Pring weights 1/2/3/4, SMA signal (A) | Vendor lists the four ROC / average lengths without weights; Pring's is the public standard. |
+| Pivot Points | CE | classic / Fibonacci / Camarilla / Woodie, session / week / month (A) | Vendor variant unstated (classic assumed); custom reference timeframe exists in both. |
+| Price Movement Levels | CE | base open / prior close / custom time, percent or tick step, grow (A) | Same documented controls; formula base ± k·step. |
+| Super Trend, Super Trend Difference | CE | public form; close as "current price" (A) | Vendor publishes settings 10 / 3, not the formula; the public definition is one. |
+| Tillson T3 | CE | six EMAs, volume factor (A) | Standard. |
+| Regression Channel | CD | residual σ or max-deviation band (A) | Vendor adds a Zig Zag-oriented mode and trend colours; band basis unstated. |
+| Zig Zag | CD | ticks / percent / ATR reversal, confirmed swings only (A) | Vendor's third mode (Highest-Lowest lookback) and the 38.2 / 50 / 61.8 / 75 % retracement lines are missing; confirmation / repaint rule unstated by the vendor. |
+| Inverse Cyber Cycle | U | `icycle` Ehlers form + `icycle2` two-line, own (A) | Vendor gives Smoothing Alpha and two cycle lengths, no formula. |
+| ADR Target | U | own targets from mean range (D: label controls) | Vendor shows a label; whether target lines are drawn, and the anchor, are unstated. |
+
+### 0b. DeepChart Pro — context, flow and inspection (39)
+
+| Vendor study | Class | TradeDesk (verified) | Why |
+|---|---|---|---|
+| Absolute Levels | CE | `tdabsolute` grid + custom + extremes (A) | Vendor: two typed levels; TradeDesk is a superset. |
+| Annotations Overlay | CD | `tdnotes` typed notes list (A) | Vendor imports any other chart's indicator annotations by Chart / Indicator ID; TradeDesk only carries typed notes (link groups and the Inspector cover the cross-chart case differently). |
+| Auction Gap Tracker | CD | `tdagap` session-open gap fill (A); `tdunfinished` (A) | Vendor's "auction gap" = a run of consecutive levels with zero aggressor volume on one side (an unfinished-auction run), with triggered zones and a time filter. Different concept; partly covered by Unfinished Auction. |
+| Bar POC | CD | `tdbarpoc` volume / bid / ask / delta basis, naked extension (A) | Missing: auto std-dev filter, "stop on close beyond" variant, duration label, separate RTH settings. |
+| Big Trades | CD | F10.02 / F10.03 bubbles, trailing 99.5 % auto threshold, grouping by aggressor id (A) | Vendor's auto threshold comes from an offline "Big Trades Analysis" tool (method undocumented) and it draws zones from big trades; TradeDesk's threshold is a trailing percentile and draws no zones. |
+| Candlestick Bar | M | — | A second candle series of another bar type (Minutes / Vol Bars / Range) over the chart. |
+| Confluence Identifier | CD | `tdconfluence` greedy clusters of desk levels, ≥ 3 types (B: gamma members) | Vendor clusters VBP profile levels (POC / VA / peaks / valleys / delta imbalances of up to 3 profiles), Zig Zag swings and 38.2–75 % retracements within a tick sensitivity, graded by count; TradeDesk clusters session / IB / VWAP / POC / gamma / ORP levels. Different sources and grading. |
+| Delta % Highlight | CE | `tddeltapct` (A) | Δ% = delta ÷ volume × 100 (vendor undocumented but standard); vendor has a max bound, TradeDesk a volume floor and side filter. |
+| Delta Bar | CE | `tdcvd` delta mode with intrabar high / low (A) | Same arithmetic; vendor draws candle / OHLC / body of the delta, TradeDesk histogram / line / band. |
+| Delta Cumulative Candlestick | CE | `tdcvd` CVD mode, session / none / week reset (A) | Same; vendor's moving average with deviation bands on the CVD is not built (minor). |
+| Delta Cumulative Histogram | CE | `tdcvd` histogram (A) | Same. |
+| Divergence Detector | CD | `tddiv` vs session CVD / RSI / Deep Delta at confirmed swings (A) | Vendor compares price swings with raw **volume** and / or cumulative delta, evaluates at tick / N seconds before close / close, and labels VD / DV / VDD; TradeDesk has no volume mode and no evaluation-timing choice. |
+| Dynamic POC | CD | `dpoc` developing POC / VA of the reset session (A) | Vendor: POC of a **rolling** window of N minutes or bars with three % envelopes; TradeDesk: session-developing with VA, no rolling window. |
+| FVG Identifier | CD | `fvg` / `tdfvg` three-bar gaps, 50 % mitigation, fill (A) | Same detection; vendor adds min / max size in ticks, configurable % breakout, daily reset, max bar extension. |
+| Gap Detector | CD | `gaps` session gap; `tdgap` bar-to-bar, shrinking zone (A) | Vendor: percent or tick threshold, whole-bar trigger; TradeDesk: tick threshold only; vendor's gap definition unstated. |
+| Imbalance Rejector | CD | `tdimbrej` stacked zone revisited and rejected within 3 bars (A) | Vendor: a diagonal imbalance at a bearish candle's high / bullish candle's low with a swing lookback marks the bar; TradeDesk: zone-and-return model. |
+| Imbalance Tracker | CD | `tdimbtrack` ratio, minimum volume, stacked rows, diagonal / horizontal, zero policy (A) | Vendor thresholds are "Minimum Imbalance %" and "Minimum Volume **Diff**" (a difference), TradeDesk's are a ratio and a minimum side volume; zones' fresh / triggered states match. |
+| Important Levels | CD | `tdimportant` prior session H/L/C/POC/VA, open, current, overnight, custom (A) | Missing prior **weekly / monthly** levels, prior VWAP and the ETH / RTH / custom time filter inside the study. |
+| Market Profile (TPO) | CE | F09.06 TPO letters / blocks, composite / last N / custom, split, VA, single prints, IB (A) | TPO counting is standard; vendor's shifted-POC zones and "sensitivity" peaks are extras; vendor VA method unstated (TradeDesk's stepping rule documented). |
+| Market Statistics | CD | `tdmstats` cumulative rates / ratios / quality (A) | Same name, different study: the vendor's is a frequency-bucket helper (AVG / Dev of order sizes per range) for choosing thresholds. |
+| On Candle Stats | CE | `tdcandlestats` (A); statistics grid COT (A) | Values are the bar statistics; the vendor's COT High / Low definition equals TradeDesk's (cumulative delta from the last high / low to the close). |
+| Overlay Chart | M | `tdoverlay` is an HTF overlay of the same symbol (A) | The vendor's is a **second instrument with its own bar type** (incl. Renko / P&F) in a pane or on the chart. Not built. |
+| Overlay Symbol | CE | Overlay Symbol own scale / % / indexed / ratio / FX (B: history) | Vendor draws the other symbol's bars on the chart's timeframe; TradeDesk's own-scale mode does the same, plus normalised modes. Delta colouring / volume width of the overlay: not built (minor). |
+| Overlay Timeframe Candlestick | CE | F07.06 HTF boxes / column / vertical, forming candle dashed (A) | Same aggregation; vertical line on close exists (vertical mode). |
+| Overlay Timeframe Highlight | CD | F07.06 (A) | Missing per-HTF-candle volume / trade summaries and projected range-target lines. |
+| Ratio Highlight | U | `tdratio` top / bottom ratio, own (A) | Vendor's Ratio High / Low formula and lookback are not published. |
+| Session Imbalance | CE | Initial Balance study: window, high / low / range, multiples extensions, rule input (A) | The vendor's "Session Imbalance" is an initial-balance study (first N minutes H / L / mid, 50 % / 100 % extensions, alerts); TradeDesk's IB study covers it (mid line not confirmed). TradeDesk's own "Session Imbalance" study is a different thing (documented). |
+| Session Marker | CD | `sessmark` boundaries (A); Sessions panel segments (A) | Vendor marks Asian / European / USA sessions with H / L, open / close, imbalance range, shading, open marker and (v16) VWAP; TradeDesk draws boundaries only. |
+| Shift Candle | U | `tdshift` own (A) | Vendor's "Trinity" logic is undocumented. |
+| Speed of Tape | CD | `tdspeed` units per bar second (A) | Vendor: units per fixed N-second interval drawn as bull / bear candles with min / max / std-dev filters; TradeDesk: per chart bar. |
+| Speed of Tape (Instant) | CD | `tdspeedi` 1 s window at 250 ms samples, p95 burst (A) | Vendor: rolling N seconds (default 10), last 3 bars, coloured by delta sign. |
+| Stop Spotter | CD | `tdstops` sweep through a pool, p95 size, follow-through (A) | Vendor's is a bar-pattern filter with **published defaults** (delta % 25, volume 1 500, increase 500, body 6 ticks, horizontal delta 60, 200 % imbalances × 2, 15 s to close); combination logic unstated. Different model; the vendor's could be added as a variant. |
+| Swing Point | CE | `swing` / `tdswing` fractal L / R, confirmed at i + R (A) | Same rule; vendor's "Filter Swing" undocumented. |
+| Text on Chart | CE | `tdtext` (A) | Same. |
+| Unfinished Auction | CE | `tdunfinished` both sides traded at the extreme (A) | Same detection ("bad high / low"); daily reset and stop-at-wick exist as end options. |
+| Volume | CD | Volume pane colour by delta / side / direction / plain, average (A) | Missing seconds-based volume, peak / absorption markers with alert, delta-range and slope backgrounds. |
+| Volume Swing | CD | `tdvolswing` per-leg volume / Δ / duration / ticks / per tick (A) | Missing NOE / NOR labels, trend bands, level lines, histogram modes. |
+| Volume/Delta Sprint | CD | `tdsprint` 10 s burst ≥ 3 × 30-min median, ⚡ (A) | Vendor's is a rolling sum of volume / delta over Length bars with smoothing (a histogram), not a burst detector. |
+| VWAP Envelopes | CE | `vwapx` rolling seconds / minutes / orders, σ or % envelopes (A) | Same; vendor's "Daily" rolling window semantics and σ basis unstated. |
+
+### 0c. DeepChart Pro — Deep Indicators (12)
+
+| Vendor study | Class | TradeDesk (verified) | Why |
+|---|---|---|---|
+| Deep Delta | U | E01 size ranges and magnitude bands, four units incl. Order (A) | The vendor never says whether a range filters by execution size or by the bar's delta magnitude (its two pages read both ways); TradeDesk built both readings. Equivalence of numbers cannot be judged. |
+| Deep Pattern Builder | CD | E12 rule tree, many inputs; E13 / F15.05 simple costs (A / B) | Rule side: TradeDesk broader (AND / OR tree, study-of-study, footprint / MBO / option inputs) vs 4 conditions × 4 inputs. Simulation side: vendor has stop / trailing / targets / break-even / expiration / multiple entries; TradeDesk has fees / slippage / fill rule / delay / partial fills and bar or print exits. |
+| Deep Print (Footprint) | CD | E02 / F09.01–F09.03 (A) | Cells, modes, grouping, size filter, imbalances, dominant side, POC, VA: equivalent. Missing: Volume Cluster, Pull Back, Single Print marker on the footprint, per-bar Ratio text, multi-column (up to 4) layouts. |
+| Deep Profile | CE | E03 / F09.04 latest / each / composite / visible / ranges, split windows (A) | Standard volume-by-price; merge / split is a different UX for the same composites. |
+| Deep Profile Swing | CD | E04 Zig Zag legs: ticks / percent / ATR (A) | Vendor swing types (Left-Right bar, Highest-Lowest, Reversal absolute / tick) and a VWAP-swing mode differ from TradeDesk's reversal legs. |
+| Deep Profile Values | CE | E05 `tdprofvals` POC / VA / VWAP / nodes (A) | POC / VA / VWAP standard; node detection differs (vendor "sensitivity" undefined vs TradeDesk prominence) — that part U. |
+| Deep Stats | CE | E06 statistics grid (A) | Values listed by both; COT definitions equal; vendor's Bar / High / Low Ratio and Effort formulas unstated (those cells U). |
+| Deep Trades (MBO classes ○ ● ■ ◆) | M | E07 appendix; R2 execution structure single / block / sweep on aggressor + passive ids (A) | Large passive (■) and aggressive-into-large-passive (◆) classes need the passive order's size at execution; the vendor says Rithmic L1 suffices, and TradeDesk's hub already carries aggressor and passive order ids per print — a data check, then Kevin's decision. |
+| Deep V-Tracker | U | E08 TD Pace & Pressure, own (A) | Vendor: modes Strong / Medium / Weak, labels PC / PE / AC / AE; no method. |
+| Deep Wall | U | E10 TD Wall, own (A) | Vendor: ES only, no settings, no method. |
+| Deep-M Effort (NQ) | U | E09 TD Effort zones, own (A) | Vendor: pre-optimised, logic not user-modifiable, no method. |
+| Deep-M IVB | U | E11 TD Opening Range Projections, own (B) | Vendor: "statistically derived" projection / protection / exit levels, no method. |
+
+### 0d. DeepDOM (19)
+
+| Vendor study | Class | TradeDesk (verified) | Why |
+|---|---|---|---|
+| Absorption | CD | E17 server absorption rule, settable parameters (A) | Vendor parameters (max ticks, max orders, max ms, minimum volume) are documented without a formula; TradeDesk's rule has different parameters (traded quantity vs price progress). |
+| Big Trades (Deepdom) | CD | DOM Big Trades column, bubbles (A) | As DeepChart Big Trades; vendor "Iceberg" input unit not offered. |
+| Book Speed | CD | DOM / chart book-speed pane: book updates per second (A) | Vendor measures **book levels consumed** per period (seconds or tick reversal); TradeDesk measures update rate. |
+| Cumulative Iceberg/Stop | CD | E19 ledger (A) | Same accumulation idea, but it sums each platform's own detectors (vendor's stop reconstruction is proprietary). |
+| Cumulative Volume Delta | CE | DOM CVD strip with size filter, Filtered CVD (A) | Same. |
+| Delta Bar | CE | DOM Delta Bar strip (A) | Same. |
+| Important Levels (Deepdom) | CE | DOM Lvls column (A) | Vendor: session high / low / open only; covered. |
+| POC Dynamic | CD | DOM POC column: developing POC / VA, 3 previous POCs (A) | Vendor: rolling N-minute POC with up to three σ bands. |
+| Session Imbalance (IB levels) | CD | IB study on charts (A); DOM S.Imb column holds TradeDesk's own definition (A) | IB high / low / mid with 50 % / 100 % extensions on the **DOM** is not confirmed built. |
+| Spread Bid/Ask | CE | DOM spread strip, chart spread pane, alert via rules (A) | Same quantity. |
+| Stop Run | U | E18 inferred stop runs, settable (A) | Vendor: "proprietary algorithms" from Rithmic depth; parameters documented, method not. |
+| Volume | CE | DOM VP column plain / split (A) | Same. |
+| Volume Profile | CE | F11.04 up to four DOM profiles, VA, nodes (A) | Same. |
+| Volume Swing | CD | DOM V.Swing column (A) | Vendor histogram value modes, all-in-one and sign modes not built. |
+| VWAP + Envelopes | CE | DOM VWAP column, periods, three envelopes (A) | Same. |
+| Deep Delta (Deepdom) | U | DOM Deep Delta strip (A) | As 0c. |
+| Deep Iceberg | CE | E14 native iceberg: same passive id refilled, size history, evidence (A) | Vendor documents exactly this rule (repeated replenishment of the same passive order ID); timeout and filters comparable. Synthetic (new-id) hypothesis is TradeDesk's extra. |
+| Deep Liquidity Scan | CE | E16 depth-weighted bid / ask, flat / linear / exponential, EMA, peak / last, min order age (A) | Vendor: Normal / Exponential, Last / Peak, smoothing seconds, Fresh / Persistent level mode ↔ TradeDesk's minimum order age. Weighting formulas unstated by the vendor; same construction. |
+| Deep Reload | CD | E15 TD Reload removal / reload / band, auto threshold, trend filter (A) | Vendor describes totals and pull values over "a short period" without the window or band rule; TradeDesk's rule is specific; numbers will differ. |
+
+### 0e. DeepGamma Desktop and Web (19)
+
+| Vendor study | Class | TradeDesk (verified) | Why |
+|---|---|---|---|
+| Option Profile ("Gamma Profile - OI", C/P Σ, GAMMA-P) | CE | E21 / F14.01 weights volume, OI, γ×V, γ×OI, net / call-put / by expiry (B: Schwab) | Vendor states the per-strike definitions (volume × gamma, call − put, EOD OI × gamma); same arithmetic. Different options data source, so numbers differ even when the method is equal. Missing extras: rolling M1 / M5 / M15 / M30 lines, peak lines, ≤ 91-day window (TradeDesk ≤ 45). |
+| Option Volume | CE | E32 Call / Put Volume pane (B) | Contracts equal in kind; premium and futures-equivalent units not built. |
+| Option Levels ("Put & Call Walls") | CD | E22 Call / Put / Total #1–#3 by weight (B) | Vendor ranking rule and Zero Gamma placement unstated; triangle strength marks and extension modes not built. |
+| Option Summary | CD | E33 net ÷ gross oscillator with regime (B) | Vendor shows raw net GEX with regime bands on price; TradeDesk normalises. |
+| Option Envelopes ("Gamma Bands") | U | E24 spot-repriced zero gamma, major / minor envelopes (B) | Vendor's derivation of Zero / Major / Minor from the per-strike series is undocumented. |
+| Option Expected Move | U | E26 daily / 30-min ATM-IV bands (D: calibration) | Vendor IV source and formula unstated ("roughly 70 %" for 1σ). |
+| GEX Profile, GEX Heatmap, GEX Profile Hedging, Option Levels Advanced ("Gamma Levels"), Option Envelopes Advanced, Option Summary Gex ("Total GEX Summary"), Option Big Flows, Option Delta | M (licensed) | E27 / E28 / E29 exist as **classic** OI-modelled versions, labelled; E23, E25, E30, E31, E34 appendix | Vendor: CBOE participant / market-maker data, SPX only, 1-minute; models undocumented (also U). TradeDesk's classic views are honest equivalents of the vendor's *classic* class, not of these. |
+| Net Flow, Market Maker Pressure, Market Maker Sentiment, Dynamic Walls, Exhaustion Detector (Web only) | M (licensed) | E35–E39 appendix | Licensed inputs and proprietary models (also U). |
 
 ## 1. DeepChart Pro — chart construction and platform
 

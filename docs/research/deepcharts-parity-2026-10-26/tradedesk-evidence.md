@@ -21,13 +21,19 @@ A capability is judged by the strongest evidence that exists for it, never by th
 
 ## Counts on main 4439267
 
-| Kind | Rows | Class A | Class B / D / E | Appendix (F) |
+| Kind | Rows | Class A | Not accepted (B / D / E) | Appendix (F) |
 |---|---|---|---|---|
-| Features F06–F19 (Complete) | 88 | 49 | 39 (36 BUILT, 3 PARTIAL) | 7 feature ids (F10.04, F14.06, F14.08–F14.12) |
-| E records E01–E39 (Complete) | 28 | 17 | 11 (10 BUILT, 1 PARTIAL E26) | 11 (E07, E23, E25, E30, E31, E34–E39) |
-| Additional retained capabilities | 16 | 5 | 11 (7 BUILT, 3 PARTIAL, 1 UNRESOLVED) | — |
-| Study inventory (31 conventional, 14 context, 20 flow, 15 DOM catalog names, 8 named implementations) | 88 | 83 | 5 (3 BUILT, 2 PARTIAL) | — |
-| **Total** | **220** | **154** | **66** | **18** |
+| Features F06–F19 (Complete) | 88 | 49 | 39 = 35 BUILT, 4 PARTIAL (F14.05, F18.01, F18.05, F19.08) | 7 feature ids (F10.04, F14.06, F14.08–F14.12) |
+| E records E01–E39 (Complete) | 28 | 17 | 11 = 10 BUILT, 1 PARTIAL (E26) | 11 (E07, E23, E25, E30, E31, E34–E39) |
+| Additional retained capabilities | 16 | 5 | 11 = 8 BUILT, 2 PARTIAL (Durable history; One provider owner), 1 UNRESOLVED (F03) | — |
+| Study inventory (31 conventional, 14 context, 20 flow, 15 DOM catalog names, 8 named implementations) | 88 | 83 | 5 = 3 BUILT, 2 PARTIAL (ADR Target; IV and Black-76) | — |
+| **Total** | **220** | **154** | **66 = 56 BUILT, 9 PARTIAL, 1 UNRESOLVED** | **18** |
+
+**What "accepted" does and does not establish.** Class A means TradeDesk's own definition produced the numbers an
+independent re-derivation from the recording files expected, and a reviewer who had not seen the code accepted the
+screenshots. It is evidence that TradeDesk does what TradeDesk's documents say. **No row has been compared with the
+commercial products' output.** Independently demonstrated equivalence with DeepChart Pro, DeepDOM or DeepGamma: **0 of
+220.** The equivalence verdicts in [comparison.md](comparison.md) §0 are therefore by documentation only.
 
 The October 26 endurance run (`runtime\acceptance\2026-10-26\endurance-081322`, 08:13–15:07 CT) has its sample log but
 no judged report in the folder at 16:20 CT; nothing from it is counted here.
