@@ -110,7 +110,15 @@ test('live totals: the streamed one-pass computation equals the old definition (
     let subscribes = 0;
     for (const at of ats) {
       const [got, want] = [await liveTotals(S, K, at), await oldLiveTotals(S, K, at)];
-      assert.deepEqual(got, want, 'liveTotals at ' + new Date(at / 1000).toISOString());
+      const { lastPrices, ...cuts } = got;
+      assert.deepEqual(cuts, want, 'liveTotals at ' + new Date(at / 1000).toISOString());
+      // lastPrices (fix/platform-live-expected): every last price the tape held at some moment of [at − 3 s, at + 3 s], derived
+      // independently from the frozen tapeFrom at the window's start and at every record received inside it.
+      const subscribeAt = seen.filter(r => r[1] === 'HTO' && r[3] === 'subscribe' && r[0] <= at).at(-1)?.[0] ?? -Infinity;
+      const moments = [at - 3e6, ...seen.filter(r => r[0] > at - 3e6 && r[0] <= at + 3e6).map(r => r[0])];
+      const wantPrices = new Set();
+      for (const m of moments) { const from = seen.filter(r => r[0] >= subscribeAt && r[0] <= m); const last = OLD.tapeFrom(from, m, { source: 'rithmic' }).rows.at(-1); if (last) wantPrices.add(last.price); }
+      assert.deepEqual(new Set(lastPrices), wantPrices, 'lastPrices at ' + new Date(at / 1000).toISOString());
       subscribes++;
     }
     assert.ok(subscribes > 30 && recs.filter(r => r[1] === 'HTO' && r[3] === 'subscribe').length >= 2, 'several subscribe windows exercised');
@@ -132,7 +140,7 @@ test('live totals on the make-fixture recording (simulator with book, MBO, BBO a
     const S = { store, liveSource: 'sim' };
     for (const key of keys) for (const at of [startUs + 2e6, startUs + 3 * 60e6, endUs]) {
       const got = await liveTotals(S, key, at);
-      assert.deepEqual(got, await oldLiveTotals(S, key, at), key + ' at ' + new Date(at / 1000).toISOString());
+      { const { lastPrices, ...cuts } = got; assert.deepEqual(cuts, await oldLiveTotals(S, key, at), key + ' at ' + new Date(at / 1000).toISOString()); assert.ok(Array.isArray(lastPrices)); }
       if (at === endUs) assert.ok(got.at.volume > 0 && got.at.lastPrice != null, 'the fixture has prints');
     }
   } finally { await rm(runtime, { recursive: true, force: true }); }
@@ -159,7 +167,8 @@ test('live totals hold no records: depth lines are never parsed and peak heap st
       peak = Math.max(peak, process.memoryUsage().heapUsed); return { v, mb: (peak - base) / 2 ** 20 };
     };
     const neu = await peakOf(() => liveTotals(S, K, at)), old = await peakOf(() => oldLiveTotals(S, K, at));
-    assert.deepEqual(neu.v, old.v); assert.deepEqual(got, old.v);
+    const strip = ({ lastPrices, ...cuts }) => cuts; // lastPrices is new (fix/platform-live-expected); the old definition has none
+    assert.deepEqual(strip(neu.v), old.v); assert.deepEqual(strip(got), old.v);
     t.diagnostic('peak heap growth: streamed ' + neu.mb.toFixed(1) + ' MB, old ' + old.mb.toFixed(1) + ' MB');
     assert.ok(neu.mb < old.mb / 2, 'peak heap growth: streamed ' + neu.mb.toFixed(1) + ' MB vs old ' + old.mb.toFixed(1) + ' MB');
   } finally { await rm(root, { recursive: true, force: true }); }
