@@ -105,19 +105,26 @@ test('an exact reopen while live history back-fills merge in pieces (a desk star
       await immediate();
       const t0 = performance.now(), p0 = jobs?.pieces() ?? 0;
       const re = await x.reopenSaved(group); const ms = performance.now() - t0, pieces = (jobs?.pieces() ?? 0) - p0;
+      // The merges must not be held up by the reopen: they make progress right after it (within 2 s) whatever its length.
+      let resumed = true;
+      if (jobs) { const p1 = jobs.pieces(), until = performance.now() + 2000; while (jobs.pieces() === p1 && performance.now() < until) await immediate(); resumed = jobs.pieces() > p1; }
       const rr = x.replays.get(re.group);
       if (process.env.SEEK_LOAD_DEBUG) console.log('reopen', load, Math.round(ms), JSON.stringify(rr.lastOpen.phases), 'merge pieces', pieces);
       assert.equal(re.checkpoint, 'used'); sameState(digests(x, rr), want);
       await jobs?.stop(); while (live?.merging) await live.merging;
       if (live) assert.equal(live.tape.length, 302_000, 'the live back-fill was merged');
       await shutdown(x);
-      return { ms, pieces, lastOpen: rr.lastOpen };
+      return { ms, pieces, resumed, lastOpen: rr.lastOpen };
     };
     const idle = await reopen(false), loaded = await reopen(true);
     // Before: the reopen's steps waited behind every merge piece (one piece per event-loop iteration, and its I/O chains — the
     // checkpoint read, the identity check, the readers' open — one step per iteration): many times longer.
     assert.ok(loaded.ms < 4 * idle.ms + 600, 'reopen ' + Math.round(loaded.ms) + ' ms with back-fills merging, ' + Math.round(idle.ms) + ' ms without');
-    assert.ok(loaded.pieces >= 1, 'the merges went on during the reopen');
+    // A background piece is 40 ms: a reopen shorter than about three pieces (a fast PC: 37 ms on the desk PC, where the old
+    // unconditional check failed every time) has no room to show pieces inside it, so "during" is checked only where it can
+    // be observed; "the merges go on" is checked always, as progress right after the reopen.
+    if (loaded.ms >= 3 * 40) assert.ok(loaded.pieces >= 1, 'the merges went on during the reopen (' + Math.round(loaded.ms) + ' ms)');
+    assert.ok(loaded.resumed, 'the merges went on after the reopen');
     // Where a reopen's time went (status replays[].budgets.lastOpen.phases): the checkpoint read's phases, then the open's.
     assert.ok(['read', 'unpack', 'verify', 'decode', 'build'].every(k => Number.isFinite(loaded.lastOpen.phases?.[k])), JSON.stringify(loaded.lastOpen));
   } finally { await rm(runtime, { recursive: true, force: true }); }
