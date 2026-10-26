@@ -3,7 +3,7 @@
 
 Follow [AGENTS](AGENTS.md#oct10-reconciled-instructions) and [STATUS](STATUS.md#oct10-resume); the latest dated section wins. A new session starts with the [session handoff](docs/handoff/2026-10-25-session-handoff.md) (state, next steps, procedures). Target: the TradeDesk desk — Deepcharts Pro + DeepDOM + DeepGamma style, analysis only, any instrument — on live Rithmic data through R|Trader Pro (Allow Plug-ins), started with `TradeDesk.cmd`. [Operations](RUNBOOK.md#oct10-launch-stop) · [scope](PROJECT.md#oct10-scope) · [decisions](DECISIONS.md#oct10-shared-host-decision) · [protocol and methods](docs/LIVE_PROTOCOL.md).
 
-Standing rules: never live order execution; never credential, login or provider-account actions; no new data spending. Commits, merges (modified Gate A: CI success on the exact head plus focused checks; high-risk changes get one wave-level deployment decision from Kevin), desk stop / restart and protection of live runs follow the [operating policy](AGENTS.md#operating-policy) (Kevin, October 25), which supersedes the October 21 "without asking" wording. V1 first, then the full 220 rows ([V1 milestone](PROJECT.md#v1-milestone)).
+Standing rules: never live order execution; never credential, login or provider-account actions; no new data spending. Commits, merges (modified Gate A: CI success and a completed independent review, both on the exact head commit, plus focused checks; high-risk changes get one wave-level deployment decision from Kevin), desk stop / restart and protection of live runs follow the [operating policy](AGENTS.md#operating-policy) (Kevin, October 25), which supersedes the October 21 "without asking" wording. V1 first, then the full 220 rows ([V1 milestone](PROJECT.md#v1-milestone)).
 
 @AGENTS.md
 

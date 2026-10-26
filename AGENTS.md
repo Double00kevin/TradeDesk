@@ -17,9 +17,10 @@ Kevin's direction (October 21, kept): build PROJECT's full Complete scope to 100
   - one-time local scheduled tasks for live-window jobs of an approved wave, each with a time window and a duplicate-run guard;
   - acceptance notes and counts, only from report evidence on the current build plus an independent review of the looks.
 - **Merge gate (modified Gate A).** Claude merges a low-risk development, harness or docs PR only when all of these hold:
-  - the CI workflow (`.github/workflows/ci.yml`) concluded **success on the exact head commit**: an absent, skipped, stale or failing check is not a PASS;
+  - the CI workflow (`.github/workflows/ci.yml`) concluded **success on the exact head commit**: an absent, skipped, stale or failing check is not a PASS. The only tolerated test failures are the known guarded-environment exceptions listed by exact name in `tests/known-failures.json` (9 on October 26), and every CI report states how many it allowed;
+  - an **independent review of that exact head commit is complete**: a Codex review whose reviewed commit equals the head, or a fresh reviewer that has not seen the author's reasoning. A review of an older commit does not count, and every push needs a fresh one;
   - the focused checks for the change were run and are reported in the PR;
-  - no review comment is unresolved;
+  - no review finding or comment is unresolved;
   - the merge is pinned to that head (`gh pr merge --merge --match-head-commit <sha>`).
 
   A Codex review with no findings does not replace test evidence. Branch protection is not available on this repository's plan, so Claude enforces the gate.
