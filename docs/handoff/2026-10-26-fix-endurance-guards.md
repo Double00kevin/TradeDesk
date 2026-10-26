@@ -48,7 +48,6 @@ Evidence and timeline: `runtime\claude-evidence\endurance-20261026-crash\REPORT.
 ## Checks actually run (desk PC, in a separate worktree; the live checkout untouched; no browser launched)
 - `node --test tests/acceptance-endurance-guards.test.mjs tests/acceptance-harness.test.mjs`: 26 / 26 pass (9 guard tests, 17 harness tests).
 - `node --check` on endurance.mjs and budgets.mjs: OK.
-
 - The probe on the desk PC: 0.35–0.40 s per call, commit 26 %. A test deny list with a running program refused the start by name, as intended.
 
 ## Not run / limits
