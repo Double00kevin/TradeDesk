@@ -25,6 +25,7 @@ import { buildWorkload, waitDrawn } from './lib/workload.mjs';
 import { Sampler, judgeSamples, hubMetrics, hubReceiveTimes } from './lib/measure.mjs';
 import { BUDGETS, judgeMs } from './lib/budgets.mjs';
 import { chicagoUs } from './run.mjs';
+import { systemMemory, judgeEnvironment, browserDeath } from './lib/environment.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -58,8 +59,17 @@ async function main() {
     return finish(dir, report);
   }
 
+  // Live phase: the machine must be healthy before the browser workload starts (lib/environment.mjs; 2026-10-26 failure).
+  if (phase === 'live') {
+    report.env = await systemMemory(); const env0 = judgeEnvironment(report.env, { phase: 'start', ownPids: [process.pid] });
+    if (!env0.ok) {
+      report.acceptance = false; report.aborted = { reason: 'INVALID-ENVIRONMENT', detail: env0.reasons.join('; '), notStarted: true };
+      report.note = 'NOT STARTED — INVALID-ENVIRONMENT: ' + report.aborted.detail + ' — NOT ACCEPTANCE';
+      console.error('[budgets] ' + report.note); return finish(dir, report);
+    }
+  }
   const context = await launch({ channel: a.channel || null, executable: a.executable || null, headless: Boolean(a.headless), profileDir: join(dir, 'profile') });
-  let page, changes;
+  let page, changes, closing = false;
   try {
     page = await openDesk(context, url);
     changes = new Changes(page); report.before = await changes.snapshot();
@@ -77,14 +87,37 @@ async function main() {
       // of the run, with the busiest functions by self time (profile.json, profile-top.json) — diagnosis, not a budget.
       const profiling = Number(a.profile) > 0 ? await startProfile(context, page) : null;
       const profileUntil = profiling ? Date.now() + Number(a.profile) * 1000 : 0;
+      // A crashed / closed window, a lost browser, missing windows or an unhealthy machine end the run (never acceptance).
+      const deaths = [], expectedWindows = context.pages().length;
+      const watch = p => { p.on('crash', () => deaths.push({ atMs: Date.now(), what: 'renderer crashed (' + p.url().slice(0, 80) + ')' })); p.on('close', () => { if (!closing) deaths.push({ atMs: Date.now(), what: 'window closed' }); }); };
+      context.pages().forEach(watch); context.on('page', watch); context.on('close', () => { if (!closing) deaths.push({ atMs: Date.now(), what: 'browser closed or lost' }); });
+      const abort = (reason, detail) => {
+        report.aborted = { reason, detail, atMs: Date.now() }; report.acceptance = false;
+        report.note = 'RUN ABORTED (' + reason + ': ' + detail + ') — NOT ACCEPTANCE'; console.error('[budgets] ' + report.note);
+      };
       const samples = [], until = Date.now() + minutes * 60e3; let next = Date.now() + Math.min(60e3, minutes * 60e3), k = 0;
       while (Date.now() < until) {
+        if (deaths.length) { abort('BROWSER-FAILED', browserDeath({ events: deaths })); break; }
         await scriptedInput(context, page, k++);
         if (profiling && Date.now() >= profileUntil && !profiling.done) { profiling.done = true; report.profile = await stopProfile(profiling, dir); }
-        if (Date.now() >= next) { samples.push(await sampler.sample()); next += 60e3; }
+        if (Date.now() >= next) {
+          const s = await sampler.sample(); s.env = await systemMemory(); next += 60e3;
+          const dead = browserDeath({ events: deaths, sample: s, expectedWindows }), env = judgeEnvironment(s.env, { phase: 'run', ownPids: [process.pid] });
+          if (dead) { abort('BROWSER-FAILED', dead); break; }
+          samples.push(s);
+          if (!env.ok) { abort('INVALID-ENVIRONMENT', env.reasons.join('; ')); break; }
+        }
         await sleep(2000);
       }
-      samples.push(await sampler.sample());
+      if (!report.aborted) { // the final sample goes through the same checks as the periodic ones
+        if (deaths.length) abort('BROWSER-FAILED', browserDeath({ events: deaths }));
+        else {
+          const s = await sampler.sample(); s.env = await systemMemory();
+          const dead = browserDeath({ events: deaths, sample: s, expectedWindows }), env = judgeEnvironment(s.env, { phase: 'run', ownPids: [process.pid] });
+          if (dead) abort('BROWSER-FAILED', dead); else { samples.push(s); if (!env.ok) abort('INVALID-ENVIRONMENT', env.reasons.join('; ')); }
+        }
+      }
+
       // Live data latency is judged from the hub's own receive time: the slow samples' prints are looked up in the recording
       // (the recorder writes behind — up to 5 s — so it is read after a pause). See lib/measure.mjs dataLatencyOf.
       await sleep(10_000);
@@ -173,6 +206,7 @@ async function main() {
     report.deskErrors = page.deskErrors.slice(0, 50);
   } catch (e) { report.errors.push(String(e.stack || e)); console.error(e); }
   finally {
+    closing = true; // restoring and closing windows below is not a failure
     if (changes) report.restore = await changes.restore().catch(e => ({ problems: [String(e.message || e)] }));
     await context.close().catch(() => {});
     const { rm } = await import('node:fs/promises'); await rm(join(dir, 'profile'), { recursive: true, force: true }).catch(() => {});
@@ -227,7 +261,13 @@ async function finish(dir, report) {
   await writeFile(join(dir, 'report.md'), md.join('\n') + '\n');
   const counts = report.verdicts.reduce((c, x) => (c[x.status] = (c[x.status] || 0) + 1, c), {});
   console.log('[budgets] ' + JSON.stringify(counts) + ' → ' + join(dir, 'report.md'));
-  process.exitCode = report.errors.length || counts.FAIL ? 1 : 0;
+  process.exitCode = budgetsExitCode(report, counts);
+}
+
+/** Exit status of a budgets run: 2 = refused to start (unhealthy machine), 1 = aborted, errors or a FAIL, 0 = ran clean. */
+export function budgetsExitCode(report, counts = {}) {
+  if (report.aborted?.notStarted) return 2;
+  return report.aborted || report.errors?.length || counts.FAIL ? 1 : 0;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) await main();
