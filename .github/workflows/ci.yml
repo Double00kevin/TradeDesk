@@ -1,0 +1,59 @@
+# Offline CI baseline (operating policy, AGENTS.md#operating-policy): no secrets, no providers, no network beyond npm.
+# A PR may be merged only when this workflow concluded success on the PR's exact head commit.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    name: docs (relative links in changed Markdown)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check relative links
+        run: node scripts/ci/check-doc-links.mjs "${{ github.event.pull_request.base.sha || github.event.before || '' }}"
+
+  build-test:
+    name: typecheck, build, tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Tests (node --test; failures judged against tests/known-failures.json)
+        run: |
+          node --test --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination=junit.xml tests/*.test.mjs || true
+      - name: Judge test results
+        run: node scripts/ci/check-test-results.mjs junit.xml tests/known-failures.json
+      - name: Keep the JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit
+          path: junit.xml
+          retention-days: 14
