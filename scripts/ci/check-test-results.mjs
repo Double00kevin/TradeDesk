@@ -3,22 +3,33 @@
 // (the guarded-environment tests that need the S00 acceptance guard; see STATUS "the 12 known guarded failures").
 // A known failure that now passes is reported, not failed, so the list can be shortened.
 //
-//   node scripts/ci/check-test-results.mjs <junit.xml> <known-failures.json>
+//   node scripts/ci/check-test-results.mjs <junit.xml> <known-failures.json> [--min=<n>] [--require=<test name>]…
+//   --min overrides the file's minTests (a job that runs one test file); --require names a test that must be present
+//   and pass in this report (a platform-specific test moved to its own job must really run there).
 import { readFileSync, existsSync } from 'node:fs';
 
-const [junitPath, knownPath] = process.argv.slice(2);
-if (!junitPath || !knownPath) { console.error('usage: check-test-results.mjs <junit.xml> <known-failures.json>'); process.exit(2); }
+const argv = process.argv.slice(2), opts = argv.filter(a => a.startsWith('--')), [junitPath, knownPath] = argv.filter(a => !a.startsWith('--'));
+const minOverride = opts.find(a => a.startsWith('--min='))?.slice(6), required = opts.filter(a => a.startsWith('--require=')).map(a => a.slice(10));
+if (!junitPath || !knownPath) { console.error('usage: check-test-results.mjs <junit.xml> <known-failures.json> [--min=<n>] [--require=<test name>]…'); process.exit(2); }
 if (!existsSync(junitPath)) { console.error('FAIL: no test report at ' + junitPath + ' (the suite did not run)'); process.exit(1); }
 
 const known = JSON.parse(readFileSync(knownPath, 'utf8'));
 const xml = readFileSync(junitPath, 'utf8');
 const unescape = s => s.replace(/&apos;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
+// Node's JUnit reporter leaves ">" and line breaks unescaped inside attribute values (test names such as
+// "close > SMA 20"), so tags are scanned quote-aware instead of with a [^>]* regular expression.
 const cases = [];
-for (const m of xml.matchAll(/<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
-  const name = unescape((m[1].match(/\bname="([^"]*)"/) || [])[1] || '');
-  const body = m[3] || '';
+for (let i = xml.indexOf('<testcase'); i >= 0; i = xml.indexOf('<testcase', i + 1)) {
+  if (!/[\s/>]/.test(xml[i + 9] || '')) continue; // <testcases…> / <testcaseX…>
+  let j = i + 9, quote = '';
+  for (; j < xml.length; j++) { const c = xml[j]; if (quote) { if (c === quote) quote = ''; } else if (c === '"' || c === "'") quote = c; else if (c === '>') break; }
+  const tag = xml.slice(i, j + 1), selfClosing = /\/\s*>$/.test(tag);
+  const name = unescape((tag.match(/\sname="([^"]*)"/) || [])[1] ?? '');
+  const end = selfClosing ? j + 1 : xml.indexOf('</testcase>', j);
+  const body = selfClosing ? '' : xml.slice(j + 1, end < 0 ? xml.length : end);
   cases.push({ name, failed: /<failure\b/.test(body), skipped: /<skipped\b/.test(body) });
+  if (end > j) i = end;
 }
 const failed = cases.filter(c => c.failed).map(c => c.name);
 const allowed = new Set(known.failures);
@@ -31,6 +42,10 @@ for (const n of nowPassing) console.log('NOTE: known failure now passes — remo
 for (const n of missing) console.log('NOTE: known failure not found in this run: ' + n);
 for (const n of unexpected) console.log('UNEXPECTED FAILURE: ' + n);
 
-if (cases.length < known.minTests) { console.error(`FAIL: only ${cases.length} test cases ran (expected at least ${known.minTests})`); process.exit(1); }
+const minTests = minOverride != null ? Number(minOverride) : known.minTests;
+const notRun = required.filter(n => !cases.some(c => c.name === n && !c.failed && !c.skipped));
+for (const n of notRun) console.log('REQUIRED TEST NOT PASSED HERE: ' + n);
+if (cases.length < minTests) { console.error(`FAIL: only ${cases.length} test cases ran (expected at least ${minTests})`); process.exit(1); }
 if (unexpected.length) { console.error(`FAIL: ${unexpected.length} unexpected failing test(s)`); process.exit(1); }
+if (notRun.length) { console.error(`FAIL: ${notRun.length} required test(s) missing, skipped or failing`); process.exit(1); }
 console.log('PASS');
