@@ -63,9 +63,9 @@ async function main() {
   if (phase === 'live') {
     report.env = await systemMemory(); const env0 = judgeEnvironment(report.env, { phase: 'start', ownPids: [process.pid] });
     if (!env0.ok) {
-      report.acceptance = false; report.aborted = { reason: 'INVALID-ENVIRONMENT', detail: env0.reasons.join('; ') };
+      report.acceptance = false; report.aborted = { reason: 'INVALID-ENVIRONMENT', detail: env0.reasons.join('; '), notStarted: true };
       report.note = 'NOT STARTED — INVALID-ENVIRONMENT: ' + report.aborted.detail + ' — NOT ACCEPTANCE';
-      console.error('[budgets] ' + report.note); process.exitCode = 2; return finish(dir, report);
+      console.error('[budgets] ' + report.note); return finish(dir, report);
     }
   }
   const context = await launch({ channel: a.channel || null, executable: a.executable || null, headless: Boolean(a.headless), profileDir: join(dir, 'profile') });
@@ -117,7 +117,7 @@ async function main() {
           if (dead) abort('BROWSER-FAILED', dead); else { samples.push(s); if (!env.ok) abort('INVALID-ENVIRONMENT', env.reasons.join('; ')); }
         }
       }
-      if (report.aborted) process.exitCode = 1;
+
       // Live data latency is judged from the hub's own receive time: the slow samples' prints are looked up in the recording
       // (the recorder writes behind — up to 5 s — so it is read after a pause). See lib/measure.mjs dataLatencyOf.
       await sleep(10_000);
@@ -261,7 +261,13 @@ async function finish(dir, report) {
   await writeFile(join(dir, 'report.md'), md.join('\n') + '\n');
   const counts = report.verdicts.reduce((c, x) => (c[x.status] = (c[x.status] || 0) + 1, c), {});
   console.log('[budgets] ' + JSON.stringify(counts) + ' → ' + join(dir, 'report.md'));
-  process.exitCode = report.errors.length || counts.FAIL ? 1 : 0;
+  process.exitCode = budgetsExitCode(report, counts);
+}
+
+/** Exit status of a budgets run: 2 = refused to start (unhealthy machine), 1 = aborted, errors or a FAIL, 0 = ran clean. */
+export function budgetsExitCode(report, counts = {}) {
+  if (report.aborted?.notStarted) return 2;
+  return report.aborted || report.errors?.length || counts.FAIL ? 1 : 0;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) await main();

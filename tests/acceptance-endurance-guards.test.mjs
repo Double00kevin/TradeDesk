@@ -94,3 +94,12 @@ test('incomplete memory figures are never healthy (no fail-open): NaN / zero com
   const noFree = parseWindowsProbe({ committed: 24 * GB, limit: 82 * GB, totalPhys: 32 * GB, top: [], denied: [] });
   assert.match(judgeEnvironment(noFree).reasons[0], /free physical memory/);
 });
+
+test('budgets exit status keeps an abort: refused start 2, aborted run 1, never 0 (finish() used to overwrite it)', async () => {
+  const { budgetsExitCode } = await import('../scripts/acceptance/budgets.mjs');
+  assert.equal(budgetsExitCode({ errors: [], aborted: { reason: 'INVALID-ENVIRONMENT', notStarted: true } }, {}), 2);
+  assert.equal(budgetsExitCode({ errors: [], aborted: { reason: 'BROWSER-FAILED', atMs: 1 } }, { PASS: 13 }), 1);
+  assert.equal(budgetsExitCode({ errors: [], aborted: null }, { PASS: 13, SKIP: 5 }), 0);
+  assert.equal(budgetsExitCode({ errors: [], aborted: null }, { PASS: 12, FAIL: 1 }), 1);
+  assert.equal(budgetsExitCode({ errors: ['x'] }, {}), 1);
+});
