@@ -18,28 +18,51 @@ A row can appear in more than one group.
 
 **In progress (Claude):**
 - Looks round 8 on 535632c is **reviewed** (independent, October 25; whole-look rule). 10-23: 17 PASS / 0 FAIL / 2 CANNOT-JUDGE; 10-12: 13 / 0 / 6 (3 day limits, 3 incomplete); both: 30 / 0 / 8. Every readable number agreed. Incomplete: E10 held state (both days), Confluence hover member list (both days; possible defect), dom-important on 10-12 (no prior session); the bid/ask notch is not in frame. E20 cell styles verified on 10-12 ([review](docs/handoff/2026-10-25-looks-r8-review.md)). No acceptance count changed.
-- The desk is running (restarted 13:57 CT October 25 after its process tree ended at about 11:24 with no supervisor record; recording recovered, 0 failures). Nothing else is running.
+- **The desk is running** (pid 7736). It was restarted twice on October 25:
+  - **13:57 CT:** its process tree had ended at about 11:24 with no supervisor record.
+  - **18:24 CT:** a refused COMEX subscription had left Rithmic "degraded" for the whole source.
+
+  Recording 0 failures.
+- **Sunday live checks (October 25) are done.**
+  - **Platform-live:** valid any-session evidence PLL-SEARCH / PLL-CAPS / PLL-MARKET-STATE PASS. PLL-ADD PASS with CME:NKDZ6 (outside RTH, so diagnostic only); PLL-WATCHLIST and PLL-SCANNER FAIL (outside RTH, diagnostic only).
+  - **Live-budgets diagnostic:** 13 PASS / 5 SKIP (growth needs over 70 minutes).
+  - Nothing counted. Evidence: `runtime\claude-evidence\live-checks-20261025*.md`.
+
+<a id="v1-waves"></a>
+**V1 waves** ([milestone](PROJECT.md#v1-milestone); [operating policy](AGENTS.md#operating-policy)):
+1. **Wave 1 — test-system and stability fixes.** Developed offline in a worktree and checked on GitHub CI, never against the live checkout while endurance runs. Installed after the market close.
+   - **Desk:** Rithmic must not stay "degraded" for the whole source after one instrument is refused; Confluence hover member list (verify, then fix the desk or the harness).
+   - **Harness:** PLL-WATCHLIST expected values (decimals by tick size, FX expiry, read / expected race), PLL-SCANNER volume race, PLL-ADD default on an entitled CME market, E10 "held" search, a zoomed E20 strip shot; commit the acceptance-bookkeeping script.
+   - **Done when:** merged under the gate with a test for each fix, then installed.
+2. **Wave 2 — live V1 acceptance during RTH,** one job at a time:
+   - review of the endurance result;
+   - platform-live; live DOM / tape steps; a 15-minute live-budgets run; Rithmic history steps; the ZN DOM; a desk restart with R|Trader Pro staying connected;
+   - start recording ESH7.
+   - **Done when:** every V1 row has PASS evidence on the current build, or a named defect with a fix PR.
+3. **Wave 3 — V1 closeout.** Fix Wave 2's defects, re-run only the affected checks (endurance only if it failed or its code changed), and Kevin's two V1 physical items. **Done when:** V1 is declared with an evidence table, then the work continues with Schwab group 2.
 
 **Blocked (waiting on the market or on data, not on Kevin):**
-- **Sunday 17:20 CT (manual: Kevin starts it from Claude Code; the Cowork schedules are deleted):** platform-live and the live budgets.
-- **Monday 08:10 CT (not scheduled):** 6.5 h endurance. The live RTH checks (watchlist, scanner, add, DOM / tape, F15.04 alert) would load the desk during the endurance budgets; when they run is Kevin's decision.
+- **Monday 08:10 CT endurance:** a one-time local scheduled task, `tradedesk-mon-endurance-20261026`. It is sized to cover 08:30–15:00 CT, checks visibility hourly, and runs no other harness. Nothing edits, installs, rebuilds or tests against the live checkout while it runs.
+- **RTH checks** (watchlist, scanner, add, DOM / tape, F15.04 alert): Wave 2, not during endurance.
 - **Schwab rows:** need market hours.
 - **EM calibration:** needs weeks of captures.
 - **Recordings and calendar:** F07.03 needs ESH7 recorded beside ESZ6; F17.05 needs a market in another currency; F18.02 needs a holiday (Thanksgiving, 2026-11-26).
 
-**Needs Kevin:**
-- Schwab login: renewed by Kevin October 25 (the 13:56 desk start no longer asked; Schwab connected). Next renewal in 7 days: `.\TradeDesk.cmd schwab-login`.
-- Keep R|Trader Pro logged in for Sunday's open.
-- During Monday's endurance run, keep the desk windows visible for at least half of it.
-- Kevin's R|Trader Pro execution CSV (F16.01–F16.05).
-- Hear the alert chime (F08.08).
-- Narrator check (F02).
-- A pop-out on Kevin's monitors and the second monitor (F19.05, F19.08).
-- A backup folder.
-- The CME options entitlement.
-- F03: lightweight-charts 5.2.1 decision.
-- DeepGamma catalog closeout approval.
-- Allow cmegroup.com in the built-in browser, to confirm the 41 CME holiday rows (F18.01).
+**Needs Kevin** (batched; only decisions, spending, logins and physical checks — engineering problems stay with Claude):
+- **Ongoing:**
+  - Keep R|Trader Pro logged in (Allow Plug-ins).
+  - Renew the Schwab login every 7 days: `.\TradeDesk.cmd schwab-login`. Last renewed October 25.
+  - Monday: keep the four endurance test windows unminimized and uncovered, the monitor on and the PC unlocked, for well over half the run.
+- **V1 physical checks:** name a backup folder (Backup and recovery); one pop-out on the second monitor (F19.05, F19.08).
+- **After V1:**
+  - hear the alert chime (F08.08);
+  - Narrator check (F02);
+  - your R|Trader Pro execution CSV (F16.01–F16.05).
+- **Decisions:**
+  - F03 (lightweight-charts 5.2.1);
+  - DeepGamma catalog closeout;
+  - any spending (the CME options entitlement; COMEX / NYMEX / CBOT depth are not needed for acceptance).
+- **The 41 CME holiday rows (F18.01):** Claude reads the CME page itself first, and asks only if that is blocked.
 
 **Where things are:**
 - [PROJECT](PROJECT.md): scope and row states.
@@ -52,6 +75,7 @@ A row can appear in more than one group.
 
 ### Development log (newest first)
 
+- **`docs/operating-policy-ci` (docs + CI; no desk change):** one operating policy in AGENTS (modified Gate A: CI success and an independent review on the exact head), the V1 milestone and waves, and an offline GitHub Actions CI baseline (9 known guarded exceptions listed by name). [Handoff](docs/handoff/2026-10-26-docs-operating-policy-ci.md).
 - **`docs/looks-r8-review` (docs only; no desk change):** independent review of looks round 8 on both replay days under the whole-look rule — 30 PASS, 0 FAIL, 8 CANNOT-JUDGE (3 day limits, 5 incomplete), every readable number agreed; open items, cosmetic residuals and harness fixes listed. STATUS current section updated (manual Sunday run, Schwab renewed, desk restart). [Review](docs/handoff/2026-10-25-looks-r8-review.md).
 - **`fix/looks-r7` (acceptance looks harness only; no desk change):** round 7 screenshot reviews, 8 items — pointer parked before every shot (hover shots placed clear of the axis tags), every ua-tracker level in the plotted range listed, E20 table of every strip minute (11:57 included) with provisional / confirmed / post-gap warm-up hovers, centre-in bars in view, dom-important prior levels in chart and DOM, E10 held / broken second shot, annotations count in a lower pane, F13.03 per-time phases. [Handoff](docs/handoff/2026-10-24-fix-looks-r7.md).
 - **`fix/desk-r7` (desk drawing and doc wording only; no study output or version change):** round 7 screenshot reviews, 7 items. Glyphs on one bar (both sides, every study) kept apart and every plate drawn under every glyph (a ▼'s plate hid a ▲); E20 strip provisional cells hollow in their class colour, warming dim with a dotted line (provisional Normal was the warming grey), cells documented as the regime in force with the class in the hover (DEFINITIONS E20, ACCEPTANCE E20 wording); crosshair and linked price labels stacked with the axis tags and countdown; time caption and pane axis readouts never clipped; Confluence band label over its band, its members with prices in the hover / Inspector, price on its own pane scale; heatmap gap labels on chips. [Handoff](docs/handoff/2026-10-24-fix-desk-r7.md).
