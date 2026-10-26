@@ -31,7 +31,8 @@ Docs and CI only. No desk, engine, study, harness-behavior or acceptance-count c
   - the report is missing;
   - fewer than `minTests` (600) cases ran;
   - any failure is not in `tests/known-failures.json`;
-  - a `--require`d test did not pass.
+  - a `--require`d test did not pass;
+  - the runner's own totals (`<!-- fail N -->`, `<!-- cancelled N -->`) are missing, or count a failure that is not a named failing test case (a parent test failing after its subtests appears only there).
 
   Known failures that now pass are reported.
 - `scripts/ci/check-doc-links.mjs`: relative-link check. Links into git-ignored local evidence (`runtime/`, `output/`) are counted, not checked.

@@ -32,6 +32,12 @@ for (let i = xml.indexOf('<testcase'); i >= 0; i = xml.indexOf('<testcase', i + 
   if (end > j) i = end;
 }
 const failed = cases.filter(c => c.failed).map(c => c.name);
+
+// The runner's own totals (Node writes them as comments at the end of the report). A parent test that fails after its
+// subtests appears as a <testsuite> with no failing <testcase>, so its failure is visible only in these totals: every
+// failure or cancellation the runner counted must be attributable to a named failing test case.
+const total = k => { const m = xml.match(new RegExp('<!--\\s*' + k + '\\s+(\\d+)\\s*-->')); return m ? Number(m[1]) : null; };
+const runnerFail = total('fail'), runnerCancelled = total('cancelled');
 const allowed = new Set(known.failures);
 const unexpected = failed.filter(n => !allowed.has(n));
 const nowPassing = known.failures.filter(n => cases.some(c => c.name === n && !c.failed && !c.skipped));
@@ -45,6 +51,10 @@ for (const n of unexpected) console.log('UNEXPECTED FAILURE: ' + n);
 const minTests = minOverride != null ? Number(minOverride) : known.minTests;
 const notRun = required.filter(n => !cases.some(c => c.name === n && !c.failed && !c.skipped));
 for (const n of notRun) console.log('REQUIRED TEST NOT PASSED HERE: ' + n);
+if (runnerFail == null) { console.error('FAIL: the report has no runner totals (<!-- fail N -->): incomplete report'); process.exit(1); }
+const unattributed = runnerFail + (runnerCancelled || 0) - failed.length;
+console.log(`runner totals: fail ${runnerFail}, cancelled ${runnerCancelled ?? 0} · named failing test cases ${failed.length}`);
+if (unattributed > 0) { console.error(`FAIL: ${unattributed} failure(s) or cancellation(s) counted by the runner are not attributable to a named test case (e.g. a parent test failing after its subtests)`); process.exit(1); }
 if (cases.length < minTests) { console.error(`FAIL: only ${cases.length} test cases ran (expected at least ${minTests})`); process.exit(1); }
 if (unexpected.length) { console.error(`FAIL: ${unexpected.length} unexpected failing test(s)`); process.exit(1); }
 if (notRun.length) { console.error(`FAIL: ${notRun.length} required test(s) missing, skipped or failing`); process.exit(1); }
