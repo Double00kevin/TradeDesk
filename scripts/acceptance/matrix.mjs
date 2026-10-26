@@ -115,7 +115,7 @@ export const CHECKS = {
   'PLL-SCANNER': { script: 'platform-live', what: "Scanner (desk markets, live) sorted by Volume ▼: order descending, volumes = recording (± 3 s), contract title names the expiry, Data codes present" },
   'PLL-SEARCH': { script: 'platform-live', what: "picker on the live source, Contracts… NQ → Listed contracts: NQZ6 with expiry 2026-12-18 (read-only reference lookup)" },
   'PLL-CAPS': { script: 'platform-live', what: "instrument details from the Scanner for each live source: capability header names the source; every desk feature not enabled gives its reason" },
-  'PLL-ADD': { script: 'platform-live', what: "a non-ES/NQ product (default COMEX:HGZ6) chosen in a chart's picker and opened in a DOM: data arrives, DOM draws; removed from the watch list at restore" },
+  'PLL-ADD': { script: 'platform-live', what: "a non-ES/NQ product (default CME:NKDZ6, an entitled CME product; COMEX depth is not subscribed) chosen in a chart's picker and opened in a DOM: data arrives, DOM draws; removed from the watch list at restore" },
   'PLL-MARKET-STATE': { script: 'platform-live', what: "status-bar chips of live CME equity-index markets = the harness's weekday schedule at this moment" },
   // run.mjs --suite platform-final (scripts/acceptance/checks/platform-final.mjs; docs/DEFINITIONS.md#platform-final).
   'PL-PROVENANCE': { script: 'platform-final', what: "the day's provenance manifest the desk builds (hub provenance-build): every recording file's path, bytes and SHA-256, its records, each instrument's GAP count and missing hours = the harness's own reading of the files; Replay panel → Provenance names that version and file count" },
@@ -203,7 +203,7 @@ export const ROWS = [
   ['F17.01', 'Search / browse exact contracts', [L], ['PL-PICKER', 'PLL-SEARCH'], 'None beyond PL-PICKER and PLL-SEARCH (live listed contracts).', 'Exact venue / expiry shown.'],
   ['F17.02', 'Registry fields', [L], ['PL-REGISTRY'], 'None beyond PL-REGISTRY (ZN, 6J, ES against CME specifications).', 'Equal the exchange specification.'],
   ['F17.03', 'Capability matrix', [L, S], ['PLL-CAPS', 'FL-DOM-FEATURES'], 'With Schwab connected and a stock watched, PLL-CAPS lists the Schwab row; reasons read sensibly.', 'Disabled features give reasons.'],
-  ['F17.04', 'No fixed instrument allowlist', [L], ['PLL-ADD'], 'None beyond PLL-ADD (HGZ6 chart + DOM during RTH).', 'Works without host changes.'],
+  ['F17.04', 'No fixed instrument allowlist', [L], ['PLL-ADD'], 'None beyond PLL-ADD (NKDZ6 chart + DOM during RTH).', 'Works without host changes.'],
   ['F17.05', 'Compare / overlay scales', [R, L], ['PL-OVERLAY', 'CH-OVERLAY-FX'], 'The mapped FX case needs a market in another currency in the replay or live (e.g. EUREX FDAX).', 'Mapping stated; values correct.'],
   ['F18.01', 'Calendars, trading dates, RTH / ETH / custom', [R], ['PL-SESSIONS'], 'None beyond PL-SESSIONS (2026-10-12: 17:00 → 16:00 CT, RTH 08:30–15:00, CDT).', 'Equal the checked-in calendar.'],
   ['F18.02', 'Auction, halt / price-limit context', [L], ['PL-MARKET-STATE', 'PLL-MARKET-STATE'], 'On a holiday or halt day the chip shows closed / halted with the reason from the calendar table.', 'State equals the calendar.'],

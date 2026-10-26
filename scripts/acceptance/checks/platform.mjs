@@ -19,7 +19,7 @@
 //   --perturb all|ID,…     harness self-test: those checks' expected values are changed so they must FAIL (refused with --label desk)
 //   --live-source <src>    platform-live: the live source (default rithmic; 'sim' only for container checks)
 //   --live-keys EX:SYM,…   platform-live, container only: instruments to watch when the desk watches none of that source
-//   --add-instrument EX:SYM  platform-live: the non-ES/NQ product of PLL-ADD (default COMEX:HGZ6)
+//   --add-instrument EX:SYM  platform-live: the non-ES/NQ product of PLL-ADD (default CME:NKDZ6: entitled CME depth; COMEX:HGZ6 was refused, rp 13)
 //
 // Restores what it changed: its replays (Changes), instruments it added, the named workspace it saved (file removed), the
 // probe tool it installed (removed through the desk, then its stored versions deleted), the journal (only touched when
@@ -602,19 +602,28 @@ async function liveChecks(S) {
 export async function liveTotals(S, key, atUs) {
   const start = sessionStartUs(atUs), cuts = [atUs - 3e6, atUs, atUs + 3e6];
   const value = tape => ({ ...sessionTotals(tape.rows, start), lastPrice: tape.rows.at(-1)?.price ?? null });
-  let tape = new TapeBuilder({ source: S.liveSource }), taken = [];
+  let tape = new TapeBuilder({ source: S.liveSource }), taken = [], prices = new Set();
   await forEachRecord(S.store, { source: S.liveSource, key, fromUs: start - 6 * 3600e6, toUs: atUs + 5e6, types: TYPES }, r => {
-    if (r[1] === 'HTO' && r[3] === 'subscribe' && r[0] <= atUs) { tape = new TapeBuilder({ source: S.liveSource }); taken = []; }
+    if (r[1] === 'HTO' && r[3] === 'subscribe' && r[0] <= atUs) { tape = new TapeBuilder({ source: S.liveSource }); taken = []; prices = new Set(); }
     if (taken.length === cuts.length) return; // every cut-off read: only a later subscribe window can change the answer
-    while (taken.length < cuts.length && r[0] > cuts[taken.length]) taken.push(value(tape));
-    if (taken.length < cuts.length) tape.push(r);
+    while (taken.length < cuts.length && r[0] > cuts[taken.length]) { taken.push(value(tape)); if (taken.length === 1 && tape.rows.length) prices.add(tape.rows.at(-1).price); }
+    if (taken.length < cuts.length) { tape.push(r); if (taken.length >= 1 && tape.rows.length) prices.add(tape.rows.at(-1).price); }
   });
-  while (taken.length < cuts.length) taken.push(value(tape));
-  return { minus: taken[0], at: taken[1], plus: taken[2] };
+  while (taken.length < cuts.length) { taken.push(value(tape)); if (taken.length === 1 && tape.rows.length) prices.add(tape.rows.at(-1).price); }
+  // lastPrices: every last price the tape held at some moment of [at − 3 s, at + 3 s] (the price a row read in that window can show).
+  return { minus: taken[0], at: taken[1], plus: taken[2], lastPrices: [...prices] };
 }
 /** tapeFrom(readRecords(opts).records, opts.toUs) without holding the records (every record read is ≤ toUs): bounded memory on a full day. */
 async function streamedTape(store, opts) { const tape = new TapeBuilder({ source: opts.source }); await forEachRecord(store, opts, r => tape.push(r)); return tape.result(); }
 const withinLive = (shownText, t, f, fmt) => [t.minus, t.at, t.plus].some(x => x[f] != null && fmt(x[f]) === shownText);
+/** A shown last price traded at some moment of the ± 3 s window (not only at its three cut points: a fast market moves between them). */
+export const lastWithin = (shownText, t, fmt) => (t.lastPrices || []).some(p => fmt(p) === shownText) || withinLive(shownText, t, 'lastPrice', fmt);
+/** A shown session volume (rounded K / M text) lies between the volumes at the window's ends (volume only grows). */
+export function volumeWithin(shownText, t) {
+  const n = parseVolumeText(shownText); if (n == null || t.minus?.volume == null || t.plus?.volume == null) return false;
+  return n >= parseVolumeText(volumeText(t.minus.volume)) && n <= parseVolumeText(volumeText(t.plus.volume));
+}
+export function parseVolumeText(v) { const m = /^(-?[\d.]+)([KMB]?)$/.exec(String(v ?? '').trim()); return m ? Number(m[1]) * ({ K: 1e3, M: 1e6, B: 1e9 }[m[2]] || 1) : null; }
 
 // ---- --print-expected platform ---------------------------------------------------------------------------------------------
 /** Exact expected values for the manual steps of the platform rows, from the harness's own rules (no desk, no browser). */
@@ -801,7 +810,7 @@ async function openReplayUI(S, keys, fromUs, toUs, atUs = null) {
 // ---- F01: instrument-aware precision (treasury 32nds, small decimal ticks) ------------------------------------------------------
 const TREASURY = new Set(['ZN', 'ZB', 'ZF', 'ZT', 'UB', 'TN']);
 const decimalsOf = tick => { const s = String(tick); if (/e-/.test(s)) return Number(s.split('e-')[1]) + (s.split('e-')[0].split('.')[1]?.length || 0); return s.split('.')[1]?.length || 0; };
-const priceText = (root, price, tick) => TREASURY.has(root) ? treasuryText(price) : price.toFixed(decimalsOf(tick));
+export const priceText = (root, price, tick) => TREASURY.has(root) ? treasuryText(price) : price.toFixed(decimalsOf(tick));
 PLATFORM_STEPS.push(async S => {
   const { page } = S;
   await check(S, 'PL-PRECISION', null, async () => {
@@ -1548,20 +1557,22 @@ LIVE_STEPS.push(async S => {
   // time), days to expiry and the ≤ 8-day roll warning from the harness's own last-trading-day rule (equity index futures).
   await check(S, 'PLL-WATCHLIST', null, async () => {
     const id = await newPanel(page, 'Watchlist'); await sleep(2500);
-    const readAt = nowUs(), t = (await tablesOf(page, id, 'table.grid'))[0], head = t.head, statusVol = Object.fromEntries(((await hook(page, 'status'))?.markets || []).map(m => [m.id, m.volume]));
+    const readAt = nowUs(), t = (await tablesOf(page, id, 'table.grid'))[0], head = t.head, statusMarkets = (await hook(page, 'status'))?.markets || [], statusVol = Object.fromEntries(statusMarkets.map(m => [m.id, m.volume])), statusTick = Object.fromEntries(statusMarkets.map(m => [m.id, m.tickSize]));
     const rolls = await panelEl(page, id).locator('tr').evaluateAll(trs => trs.map(tr => tr.textContent.includes('Roll')));
     await closePanel(page, id); await sleep(10_000); // the recorder writes behind
     const col = n => head.indexOf(n), out = [];
     for (const [r, row] of t.rows.entries()) {
       const sym = row[col('Symbol')]?.split(/\s+/)[0], ex = row[col('Symbol')]?.split(/\s+/)[1], key = ex + ':' + sym; if (!S.liveIds.some(x => x.endsWith('|' + key))) continue;
-      const tot = await liveTotals(S, key, readAt), st = (await hook(page, 'stores')).find(s => s.id === S.liveSource + '|' + key), tick = st?.tickSize ?? 0.25, root = rootOf(key);
+      // The tick (and so the decimals the desk shows) is the provider's reference tick from the hub's market summary: every watched
+      // market has one (the open-chart stores only hold charted markets — RTY / FX fell back to 0.25 and two decimals).
+      const tot = await liveTotals(S, key, readAt), tick = statusTick[S.liveSource + '|' + key], root = rootOf(key);
       // The row shows the desk's session volume rounded (K / M): the exact figure behind it (the 1 Hz status the row is drawn from) is
       // compared too, within the same ± 3 s of receive time.
       const exact = statusVol[S.liveSource + '|' + key], exactOk = exact != null && exact >= tot.minus.volume && exact <= tot.plus.volume;
-      const volOk = withinLive(row[col('Volume')], tot, 'volume', volumeText) && exactOk, lastOk = withinLive(row[col('Last')], tot, 'lastPrice', p => priceText(root, p, tick));
+      const volOk = volumeWithin(row[col('Volume')], tot) && exactOk, lastOk = Number.isFinite(tick) && tick > 0 && lastWithin(row[col('Last')], tot, p => priceText(root, p, tick));
       let expiry = null, rollWant = null;
       if (EQUITY_ROOTS.has(root)) { const y = 2020 + Number(sym.slice(-1)) + (Number(sym.slice(-1)) < 6 ? 10 : 0), m = MONTHS[sym.slice(-2, -1)]; const d = thirdFriday(y, m); expiry = Math.ceil((Date.UTC(...d.split('-').map((v, i) => i === 1 ? v - 1 : +v)) - Date.now()) / 86400e3) + 'd'; rollWant = parseInt(expiry) <= 8; }
-      out.push({ key, exactVolume: { shown: exact, expectedBetween: [tot.minus.volume, tot.plus.volume] }, shown: { last: row[col('Last')], volume: row[col('Volume')], expires: row[col('Expires')]?.replace(/\s*Roll$/, ''), roll: rolls[r + 1] }, expected: { last: tot.at.lastPrice == null ? null : priceText(root, tot.at.lastPrice, tick), volume: volumeText(tot.at.volume), expires: expiry, roll: rollWant },
+      out.push({ key, exactVolume: { shown: exact, expectedBetween: [tot.minus.volume, tot.plus.volume] }, shown: { last: row[col('Last')], volume: row[col('Volume')], expires: row[col('Expires')]?.replace(/\s*Roll$/, ''), roll: rolls[r + 1] }, tick, expected: { last: tot.at.lastPrice == null || !(tick > 0) ? null : priceText(root, tot.at.lastPrice, tick), volume: volumeText(tot.at.volume), expires: expiry, roll: rollWant },
         ok: volOk && lastOk && (expiry == null || (row[col('Expires')]?.startsWith(expiry) && rolls[r + 1] === rollWant)) && !perturbed(S, 'PLL-WATCHLIST') });
     }
     return pass(out.length > 0 && out.every(x => x.ok), { readAt: new Date(readAt / 1000).toISOString(), rows: out, note: 'Confluence Identifier stays a manual look (a study, no recorded expected value)' });
@@ -1580,7 +1591,7 @@ LIVE_STEPS.push(async S => {
       const sym = r[0].replace(/ ·SIM$/, ''), id2 = S.liveIds.find(x => x.endsWith(':' + sym)); if (!id2) continue;
       const key = id2.split('|')[1], tot = await liveTotals(S, key, readAt), root = rootOf(key);
       const contractTitle = titles[k + 1]?.[ci] || '', expiryOk = !EQUITY_ROOTS.has(root) || contractTitle.includes(thirdFriday(2020 + Number(sym.slice(-1)) + (Number(sym.slice(-1)) < 6 ? 10 : 0), MONTHS[sym.slice(-2, -1)]));
-      out.push({ key, volume: r[vi], expected: volumeText(tot.at.volume), contract: r[ci], contractTitle: contractTitle.slice(0, 120), data: r[di], ok: withinLive(r[vi], tot, 'volume', volumeText) && expiryOk && Boolean(r[di]) && !perturbed(S, 'PLL-SCANNER') });
+      out.push({ key, volume: r[vi], expected: volumeText(tot.at.volume), contract: r[ci], contractTitle: contractTitle.slice(0, 120), data: r[di], ok: volumeWithin(r[vi], tot) && expiryOk && Boolean(r[di]) && !perturbed(S, 'PLL-SCANNER') });
     }
     return pass(sortedOk && out.length > 0 && out.every(x => x.ok), { sortedDescending: sortedOk, rows: out });
   });
@@ -1612,9 +1623,10 @@ LIVE_STEPS.push(async S => {
     await closePanel(page, id);
     return pass(out.every(x => x.ok), { markets: out, note: 'a Schwab row appears when a Schwab market is watched' });
   });
-  // F17.04: a product outside ES/NQ (HGZ6, COMEX copper) on a chart and a DOM, without any host change; removed at restore.
-  await check(S, 'PLL-ADD', 'COMEX:HGZ6', async () => {
-    const key = S.a.addInstrument || 'COMEX:HGZ6', [ex, sym] = key.split(':');
+  // F17.04: a product outside ES/NQ (default NKDZ6, CME Nikkei 225 USD) on a chart and a DOM, without any host change; removed at restore.
+  // COMEX:HGZ6 was the default until 2026-10-25: Kevin's Rithmic depth covers CME only, so it was refused (error 13) and left the source degraded.
+  await check(S, 'PLL-ADD', S.a.addInstrument || 'CME:NKDZ6', async () => {
+    const key = S.a.addInstrument || 'CME:NKDZ6', [ex, sym] = key.split(':');
     const chart = await addPanel(page, 'chart', { link: 'none', marketId: S.liveIds[0] }); await sleep(800);
     await panelEl(page, chart).locator('button.tb-symbol').click(); const m = modal(page);
     await m.locator('.pick-top select').first().selectOption(S.liveSource); await typeInPicker(S, m, ex, sym); await m.locator('.pick-row.typed').first().click();
