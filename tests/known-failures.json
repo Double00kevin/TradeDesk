@@ -1,0 +1,15 @@
+{
+  "note": "Guarded-environment tests that fail outside the S00 acceptance guard (globalThis.__TD_NODE_TEST_GUARD__) — the known 12 (S02 ×2, S03 ×2, H08 ×2, M06, M07 ×2, A05 ×3). Exact names; scripts/ci/check-test-results.mjs fails CI on any other failure. Shorten the list when one starts passing.",
+  "minTests": 600,
+  "failures": [
+    "S02 durable checkpoint restart and explicit corruption withholding preserve execution journals",
+    "S02 real guarded child crash before/after commit retains execution evidence and exact rebuild",
+    "S03 durable restart, corrupt source/checkpoint blocked and retained without repair",
+    "S03 guarded descendant crashes before/after commit retain book journals",
+    "H08 durable checkpoint/base projection equality at every cutoff, corruption retained without repair",
+    "H08 controlled guarded descendant crash before/after commit retains original tile source",
+    "M06 incremental/full/every eligible checkpoint and real store at every cutoff; restart exact",
+    "M07 guarded descendants before/after commit and checkpoint retain source and exact recoverable state",
+    "M07 malformed/checksum journal, checkpoint and manifest failures preserve evidence; no silent cleanup"
+  ]
+}
