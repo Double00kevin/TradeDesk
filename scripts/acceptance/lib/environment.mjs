@@ -64,6 +64,12 @@ export async function systemMemory({ platform = process.platform, timeoutMs = 20
 export function judgeEnvironment(mem, { phase = 'run', ownPids = [], limits = ENV_LIMITS } = {}) {
   const reasons = [];
   if (!mem || mem.error) return { ok: false, reasons: ['memory probe failed: ' + (mem?.error || 'no figures')] };
+  // Incomplete figures are a failed probe, not a healthy machine (the guard must not fail open).
+  const missing = [];
+  if (!Number.isFinite(mem.committedBytes) || mem.committedBytes <= 0) missing.push('commit charge');
+  if (!Number.isFinite(mem.commitLimitBytes) || mem.commitLimitBytes <= 0) missing.push('commit limit');
+  if (!Number.isFinite(mem.freePhysBytes) || mem.freePhysBytes < 0) missing.push('free physical memory');
+  if (missing.length) return { ok: false, reasons: ['memory probe incomplete: no valid ' + missing.join(', ')] };
   if (mem.commitPct != null && mem.commitPct > limits.maxCommitPct) reasons.push(`commit ${mem.commitPct} % of the limit (> ${limits.maxCommitPct} %)`);
   if (Number.isFinite(mem.freePhysBytes) && mem.freePhysBytes < limits.minFreePhysBytes) reasons.push(`free physical memory ${gb(mem.freePhysBytes)} GB (< ${gb(limits.minFreePhysBytes)} GB)`);
   const own = new Set(ownPids.map(Number));

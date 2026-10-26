@@ -84,3 +84,13 @@ test('summarize: an aborted run is never acceptance or complete, and samples aft
 test('endurance.mjs re-exports the shared browserDeath (budgets.mjs --phase live uses the same rule)', () => {
   assert.equal(reExported, browserDeath);
 });
+
+test('incomplete memory figures are never healthy (no fail-open): NaN / zero commit figures, missing free memory', () => {
+  const linuxFallback = { committedBytes: NaN, commitLimitBytes: NaN, freePhysBytes: 8 * GB, totalPhysBytes: 16 * GB, top: [], denied: [], commitPct: null };
+  const j = judgeEnvironment(linuxFallback, { phase: 'start' });
+  assert.equal(j.ok, false); assert.match(j.reasons[0], /memory probe incomplete: no valid commit charge, commit limit/);
+  const zeros = parseWindowsProbe({ committed: 0, limit: 0, freePhys: 17 * GB, totalPhys: 32 * GB, top: [], denied: [] });
+  assert.equal(judgeEnvironment(zeros).ok, false);
+  const noFree = parseWindowsProbe({ committed: 24 * GB, limit: 82 * GB, totalPhys: 32 * GB, top: [], denied: [] });
+  assert.match(judgeEnvironment(noFree).reasons[0], /free physical memory/);
+});

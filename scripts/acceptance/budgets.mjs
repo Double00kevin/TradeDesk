@@ -109,7 +109,14 @@ async function main() {
         }
         await sleep(2000);
       }
-      if (!report.aborted) { const s = await sampler.sample(); s.env = await systemMemory(); const dead = browserDeath({ events: deaths, sample: s, expectedWindows }); if (dead) abort('BROWSER-FAILED', dead); else samples.push(s); }
+      if (!report.aborted) { // the final sample goes through the same checks as the periodic ones
+        if (deaths.length) abort('BROWSER-FAILED', browserDeath({ events: deaths }));
+        else {
+          const s = await sampler.sample(); s.env = await systemMemory();
+          const dead = browserDeath({ events: deaths, sample: s, expectedWindows }), env = judgeEnvironment(s.env, { phase: 'run', ownPids: [process.pid] });
+          if (dead) abort('BROWSER-FAILED', dead); else { samples.push(s); if (!env.ok) abort('INVALID-ENVIRONMENT', env.reasons.join('; ')); }
+        }
+      }
       if (report.aborted) process.exitCode = 1;
       // Live data latency is judged from the hub's own receive time: the slow samples' prints are looked up in the recording
       // (the recorder writes behind — up to 5 s — so it is read after a pause). See lib/measure.mjs dataLatencyOf.

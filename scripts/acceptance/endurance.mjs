@@ -112,7 +112,19 @@ async function main() {
       if (k % 5 === 0) await poke(context, page, k / 5);
       k++; await sleep(2000);
     }
-    if (!aborted) await appendFile(file, JSON.stringify({ ...(await sampler.sample()), env: await systemMemory() }) + '\n');
+    // The final sample goes through the same checks: a failure in the last interval is still a failed run.
+    if (!aborted) {
+      if (deaths.length) await abort('BROWSER-FAILED', browserDeath({ events: deaths }), Math.min(lastGood, deaths[0].atMs));
+      else {
+        const s = await sampler.sample().catch(e => ({ kind: 'error', atMs: Date.now(), error: e.message }));
+        s.env = await systemMemory();
+        await appendFile(file, JSON.stringify(s) + '\n');
+        const dead = browserDeath({ events: deaths, sample: s.kind === 'sample' ? s : { browserError: s.error }, expectedWindows });
+        const env = judgeEnvironment(s.env, { phase: 'run', ownPids: [process.pid] });
+        if (dead) await abort('BROWSER-FAILED', dead, Math.min(lastGood, deaths[0]?.atMs ?? lastGood));
+        else if (!env.ok) await abort('INVALID-ENVIRONMENT', env.reasons.join('; '), lastGood);
+      }
+    }
     for (const [i, p] of context.pages().entries()) await p.screenshot({ path: join(dir, 'screens', 'end-window-' + i + '.png') }).catch(() => {});
     if (aborted) process.exitCode = 1;
   } catch (e) { await appendFile(file, JSON.stringify({ kind: 'error', atMs: Date.now(), error: String(e.stack || e) }) + '\n'); console.error(e); process.exitCode = 1; }
