@@ -89,7 +89,9 @@ pages' images did not extract), so visual parity rests on documented workflows, 
    on the option profile, premium unit in Option Volume, regime background bands from Option Summary.
 8. DOM / heatmap: "largest single order per level" DOM column and a two-tier large-resting-order highlight; custom
    alert sound files and per-rule popup text.
-9. Strategy-report presentation: equity curve and by-hour / by-day analysis of backtest or journal results.
+9. Strategy-report presentation (minor): the journal panel already draws equity by trade, P&L by entry hour and
+   daily results, and the backtest panel its equity curve; only by-day / by-month / by-year journal breakdowns and a
+   time breakdown of backtest hits are absent.
 
 **Usability (relative to the vendor's out-of-the-box experience):** the vendor ships template and workspace packs with
 per-symbol presets (NQ 4-tick rows, Big Trades thresholds); TradeDesk has the library machinery (F19.03) but no shipped
