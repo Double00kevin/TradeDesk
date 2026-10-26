@@ -31,7 +31,12 @@ Evidence and timeline: `runtime\claude-evidence\endurance-20261026-crash\REPORT.
     - a sample with fewer windows than at the start, a closed window, a metrics error or a dead-target heap read (`browserDeath()`);
     - an unhealthy machine.
   - **Summary:** `summarize()` leaves out samples after `validUntilMs`, sets `aborted`, and never reports an aborted run as acceptance or complete. `summary.md` heads it with "RUN ABORTED (…) — NOT ACCEPTANCE", and the process exits 1.
-- **`tests/acceptance-endurance-guards.test.mjs` (new):** 8 tests:
+- **`scripts/acceptance/budgets.mjs --phase live`:** the same guard.
+  - Before the browser launches: an unhealthy machine or a denied program means the run is not started (exit 2; the report says "NOT STARTED — INVALID-ENVIRONMENT — NOT ACCEPTANCE").
+  - Each minute's sample records the probe's figures (`env`).
+  - The run ends with `report.aborted` and `acceptance: false` on any failure, with the same rules as endurance. Samples from after the failure are not judged.
+  - `browserDeath()` now lives in `lib/environment.mjs`; endurance.mjs re-exports it.
+- **`tests/acceptance-endurance-guards.test.mjs` (new):** 9 tests (the 9th: the re-export is the shared rule):
   - probe parsing (Windows JSON, single-object lists, Linux meminfo);
   - the October 26 machine judged unhealthy, with reasons;
   - the denied program refusing the start by name while its size alone decides during the run;
@@ -41,15 +46,14 @@ Evidence and timeline: `runtime\claude-evidence\endurance-20261026-crash\REPORT.
   - an aborted summary that excludes later samples and is never acceptance.
 
 ## Checks actually run (desk PC, in a separate worktree; the live checkout untouched; no browser launched)
-- `node --test tests/acceptance-endurance-guards.test.mjs`: 8 / 8 pass.
-- `node --test tests/acceptance-harness.test.mjs` (existing endurance `summarize` tests included): 17 / 17 pass.
-- `node --check scripts/acceptance/endurance.mjs`: OK.
+- `node --test tests/acceptance-endurance-guards.test.mjs tests/acceptance-harness.test.mjs`: 26 / 26 pass (9 guard tests, 17 harness tests).
+- `node --check` on endurance.mjs and budgets.mjs: OK.
+
 - The probe on the desk PC: 0.35–0.40 s per call, commit 26 %. A test deny list with a running program refused the start by name, as intended.
 
 ## Not run / limits
 - **No live or browser run** (Kevin: no browser-heavy harness today). The crash and close listener wiring is exercised only by the pure `browserDeath` cases and the full-suite CI, not by a real renderer crash.
 - **The 85 % / 2 GB / half-the-limit thresholds** are first values chosen from this failure (commit was 29 % in normal use and over 97 % at the failure). They can be tuned from data.
-- **Not yet guarded:** `budgets.mjs --phase live` (15 minutes) does not have the guard yet; it needs the same pre-check.
 
 ## Desk checklist (next endurance attempt)
 1. `codex-computer-use.exe` is not running; the start line of `endurance.ndjson` holds `env` with commit under 85 %.

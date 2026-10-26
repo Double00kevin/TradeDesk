@@ -19,25 +19,10 @@ import { args, launch, openDesk, Changes, runFolder, sleep } from './lib/browser
 import { buildWorkload, waitDrawn } from './lib/workload.mjs';
 import { Sampler, judgeSamples, hubReceiveTimes } from './lib/measure.mjs';
 import { BUDGETS } from './lib/budgets.mjs';
-import { systemMemory, judgeEnvironment } from './lib/environment.mjs';
+import { systemMemory, judgeEnvironment, browserDeath } from './lib/environment.mjs';
+export { browserDeath };
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-
-/**
- * Why the browser workload can no longer be measured, or null. `events`: crash / close / disconnect events seen since the
- * workload was built; `sample`: the latest sample; `expectedWindows`: the window count once the workload was drawn.
- */
-export function browserDeath({ events = [], sample = null, expectedWindows = 0 } = {}) {
-  if (events.length) return events.map(e => e.what).join('; ');
-  if (!sample) return null;
-  if (sample.browserError) return 'browser metrics unavailable: ' + String(sample.browserError).slice(0, 200);
-  const windows = sample.windows || [];
-  if (expectedWindows && windows.length < expectedWindows) return `${windows.length} of ${expectedWindows} windows reported`;
-  if (windows.some(w => w.closed)) return 'a window reported closed';
-  const heapErr = (sample.heaps || []).find(h => h.error && /crash|closed|detached|target/i.test(h.error));
-  if (heapErr) return 'window heap unreadable: ' + heapErr.error.slice(0, 200);
-  return null;
-}
 
 export function summarize(lines, { hubRecv = null } = {}) {
   const start = lines.find(l => l.kind === 'start'), abort = lines.find(l => l.kind === 'abort');

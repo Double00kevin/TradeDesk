@@ -82,4 +82,20 @@ export function deniedRunning(mem, limits = ENV_LIMITS) {
   return [...seen.values()];
 }
 
+/**
+ * Why the browser workload can no longer be measured, or null. `events`: crash / close / disconnect events seen since the
+ * workload was built; `sample`: the latest sample; `expectedWindows`: the window count once the workload was drawn.
+ */
+export function browserDeath({ events = [], sample = null, expectedWindows = 0 } = {}) {
+  if (events.length) return events.map(e => e.what).join('; ');
+  if (!sample) return null;
+  if (sample.browserError) return 'browser metrics unavailable: ' + String(sample.browserError).slice(0, 200);
+  const windows = sample.windows || [];
+  if (expectedWindows && windows.length < expectedWindows) return `${windows.length} of ${expectedWindows} windows reported`;
+  if (windows.some(w => w.closed)) return 'a window reported closed';
+  const heapErr = (sample.heaps || []).find(h => h.error && /crash|closed|detached|target/i.test(h.error));
+  if (heapErr) return 'window heap unreadable: ' + heapErr.error.slice(0, 200);
+  return null;
+}
+
 const gb = b => Math.round(b / 2 ** 30 * 10) / 10;

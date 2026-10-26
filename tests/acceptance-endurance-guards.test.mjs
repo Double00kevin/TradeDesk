@@ -4,7 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseWindowsProbe, parseMeminfo, judgeEnvironment, deniedRunning, systemMemory, ENV_LIMITS } from '../scripts/acceptance/lib/environment.mjs';
-import { browserDeath, summarize } from '../scripts/acceptance/endurance.mjs';
+import { summarize, browserDeath as reExported } from '../scripts/acceptance/endurance.mjs';
+import { browserDeath } from '../scripts/acceptance/lib/environment.mjs';
 
 const GB = 2 ** 30;
 const win = (over = {}) => parseWindowsProbe({ committed: 24 * GB, limit: 82 * GB, freePhys: 17 * GB, totalPhys: 32 * GB,
@@ -78,4 +79,8 @@ test('summarize: an aborted run is never acceptance or complete, and samples aft
   assert.equal(s.judged.minutes, 2, 'the 180 s sample (after the failure) is not judged');
   const clean = summarize(lines.slice(0, 3));
   assert.equal(clean.aborted, null); assert.equal(clean.acceptance, true);
+});
+
+test('endurance.mjs re-exports the shared browserDeath (budgets.mjs --phase live uses the same rule)', () => {
+  assert.equal(reExported, browserDeath);
 });
