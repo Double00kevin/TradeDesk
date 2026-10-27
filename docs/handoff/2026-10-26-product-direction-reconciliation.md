@@ -4,8 +4,8 @@ Branch `docs/deepcharts-parity-2026-10-26` (PR #88; docs only). Prepared in the 
 **4439267** (PR #87; `main` had not moved since the branch was cut, so there was nothing to reconcile from concurrent
 sessions). Read-only regarding the application code, runtime, data, configuration, market-data connections and the live
 desk: nothing was built, tested, installed, restarted or started, and no commercial product was purchased, installed,
-launched or inspected; REA was not executed. **Status: proposed.** Nothing here is the authoritative plan until Kevin
-gives his product-direction approval and PR #88 is merged under the [operating policy](../../AGENTS.md#operating-policy).
+launched or inspected; REA was not executed. **Status: approved in principle by Kevin on October 26 with three adjustments (revision 2 below); authoritative at the
+merge of PR #88 under the [operating policy](../../AGENTS.md#operating-policy).**
 
 ## 1. The revised product vision, and what it means for engineering
 
@@ -36,8 +36,9 @@ inspiration, not a product to clone. Analysis only. An evolution of the existing
   budgets) and the requirements every change must respect from now on: read-only data access through the hub's
   contracts, no order/account/credential path, local-first (a model call that leaves the PC is Kevin's spending and
   privacy decision), explainability (an AI finding names the studies, values, instruments and times it used; an own GEX
-  value names its inputs and method version), replay determinism, resource budgets, no invented data. Their concrete
-  requirement rows are added only when Kevin approves them (decision 1 in §5).
+  value names its inputs and method version), replay determinism, resource budgets, no invented data. Their milestones
+  G1–G3 / A1–A3 are committed (decision 1 in §5, decided October 26); each one's rows join Complete only with an approved
+  acceptance contract.
 
 **What does not change:** the 220 rows and their accepted evidence (154 accepted; 66 open = 56 BUILT, 9 PARTIAL,
 1 UNRESOLVED), the licensed-data appendix outside Complete, D02–D10, the October 21 direction to build the full Complete
@@ -60,7 +61,9 @@ acceptance contract.
 
 ## 3. Documentation change set (what changed and why)
 
-All edits are in place in current sections; no new pointer layer; no row state, count, group or gate changed.
+All edits are in place in current sections; no new pointer layer; no row state, count, group or gate changed. The table
+describes **revision 1** (729f75f–af883f1); where the "Revision 2" paragraph after it says otherwise (the v16 wording, the
+desk build and endurance facts in STATUS, the open-decisions count), revision 2 is current.
 
 | File | Change | Why |
 |---|---|---|
@@ -141,7 +144,7 @@ October 17 purpose, the October 21 scope direction, the October 25 operating pol
 
 ## 6. What is proposed, approved, and not merged
 
-- **Proposed (this PR):** the vision and outcomes wording in PROJECT / AGENTS / CLAUDE / STATUS / DECISIONS, the dated
+- **Proposed in revision 1 (this PR):** the vision and outcomes wording in PROJECT / AGENTS / CLAUDE / STATUS / DECISIONS, the dated
   notes in the handoff, research index and assessment, this report and the ChatGPT synchronization handoff.
 - **Already approved and unchanged:** the 220-row scope and its 154 accepted rows; the licensed-data appendix (October
   17); the October 21 direction to build the full Complete scope; D02–D10; the V1 milestone and waves; the October 25
@@ -172,3 +175,17 @@ decisions bullets folded; and, found while resolving them, the October 10 "GPT o
 in PROJECT's built-capabilities table marked as history (Claude maintains the documents under the operating policy;
 Codex / ChatGPT reviews PRs). The reviewer could not verify the endurance folder facts (desk PC only); they are dated
 observations from the research session, counted as nothing.
+
+**Independent review of 6024afb (fresh reviewer):** no blocking finding; fixed in af883f1 — the merge list in STATUS
+(docs PRs #82 / #83 added), "gamma method registry" → constant and service, the audit naming the "Futures sources" row,
+"Codex / ChatGPT reviews PRs" → independent review (Codex, or a fresh reviewer). **Review of af883f1:** nothing blocking.
+
+**Revision 2 checks (2744a7f):** link check against `origin/main` (0 broken; git-ignored evidence paths not checked),
+anchor check over the 11 changed files (the same 6 pre-existing em-dash slug false positives, none new), PROJECT
+invariants before and after (95 feature rows, 154 accepted notes), AGENTS unchanged outside the direction paragraph and
+the Order-of-work bullet, STATUS facts checked against launcher.log, the Windows event logs and the live checkout's
+reflog, GitHub CI on the head. **Independent review of 2744a7f (fresh reviewer):** no blocking finding; eleven
+non-blocking consistency items (this report's status line, §3 table label, decision-1 wording and §7 log; the
+adjustment count in DECISIONS; the sample count, the Application-log source, the citation of Kevin's Codex decision and
+the labelling of the 21:02 CT observation in STATUS; CLAUDE's arrow wording; the "join Complete" inference in PROJECT),
+all fixed in the next commit, which gets its own fresh review.
