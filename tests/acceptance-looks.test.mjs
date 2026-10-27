@@ -419,3 +419,23 @@ test('E10: a second view for a wall that ended held or broken (pulled / active o
   assert.equal(pickScan('wallHeldBroken', f([broken, pulled]), 'CME:ESZ6').item, broken);
   assert.equal(pickScan('wallHeldBroken', f([pulled, active]), 'CME:ESZ6'), null);
 });
+
+// ---- looks round 8 review, open item 2: E10's held band style — a search for a wall that ended held --------------------------
+test('pickNow / pickScan "wallHeld": only a confirmed wall that ended held, by session preference; none when the day has none', () => {
+  const wall = (conf, endAt, end, x = {}) => ({ side: 0, tick: 26000, first: conf - 10e3, conf, state: 'confirmed', end, endAt, peak: 500, traded: 0, ...x });
+  const sc = walls => ({ wall: { walls }, reload: { bands: [] } });
+  const heldRth = wall(ms(CT(23, 12, 0)), ms(CT(23, 12, 1)), 'held'), brokenRth = wall(ms(CT(23, 13, 0)), ms(CT(23, 13, 1)), 'broken', { tick: 26010 });
+  const heldNight = wall(ms(CT(22, 20, 0)), ms(CT(22, 20, 3)), 'held', { tick: 25990 }), heldPost = wall(ms(CT(23, 16, 20)), ms(CT(23, 16, 21)), 'held', { tick: 26020 });
+  const pulled = wall(ms(CT(23, 14, 0)), ms(CT(23, 14, 1)), 'pulled', { tick: 26030 }), candidate = { ...wall(ms(CT(23, 14, 30)), ms(CT(23, 14, 31)), 'held', { tick: 26040 }), state: 'candidate' };
+  // The newest held wall inside RTH wins over an older one; broken / pulled / candidate ones never qualify.
+  assert.deepEqual(pickScan('wallHeld', sc([heldNight, heldRth, brokenRth, pulled, candidate, heldPost]), 'CME:ESZ6'), { item: heldRth, phase: 'rth' });
+  assert.deepEqual(pickNow('wallHeld', sc([heldNight, heldRth, brokenRth, pulled, candidate, heldPost]), 'CME:ESZ6'), { item: heldRth, phase: 'rth' });
+  // No RTH one: the overnight one, then (stated fallback, findBook) the post-close one.
+  assert.deepEqual(pickScan('wallHeld', sc([heldNight, brokenRth, heldPost]), 'CME:ESZ6'), { item: heldNight, phase: 'overnight' });
+  assert.deepEqual(pickScan('wallHeld', sc([brokenRth, heldPost]), 'CME:ESZ6'), { item: heldPost, phase: 'closed' });
+  // Only broken / pulled walls on the day: nothing — wallLook then states that no held wall exists.
+  assert.equal(pickScan('wallHeld', sc([brokenRth, pulled]), 'CME:ESZ6'), null);
+  assert.equal(pickNow('wallHeld', sc([brokenRth, pulled, candidate]), 'CME:ESZ6'), null);
+  // 'wallHeldBroken' (the second screenshot) still takes either; 'wallHeld' is the narrower search.
+  assert.equal(pickScan('wallHeldBroken', sc([brokenRth, pulled]), 'CME:ESZ6').item, brokenRth);
+});
