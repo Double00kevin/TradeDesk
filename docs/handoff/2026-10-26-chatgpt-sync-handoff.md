@@ -77,7 +77,7 @@ Repository: https://github.com/Double00kevin/TradeDesk (private). Live checkout 
    architectural requirements are protected in every change from now on (read-only access through the hub's contracts;
    no order / account / credential path; local-first — any model call leaving the PC is Kevin's spending and privacy
    decision; explainability with cited inputs; replay determinism; resource budgets; no invented data). Extension points
-   exist today: the gamma method registry (`server/desk/gex.mjs`) and options rules, the chain capture store with as-of
+   exist today: the gamma method constant and service (`src/core/gex.mjs`, `server/desk/gex.mjs`, `src/core/gex-heatmap.mjs`) and options rules, the chain capture store with as-of
    history, the hub's read-only API routes, recorder / replay, the study library and Pattern Builder inputs, the runtime
    tool API with sandbox and budgets. Concrete rows (proposed G1–G3 GEX, A1–A3 AI milestones) are added when Kevin
    approves them.
@@ -112,7 +112,7 @@ Repository: https://github.com/Double00kevin/TradeDesk (private). Live checkout 
 | Where | What to change |
 |---|---|
 | Trading HQ Space → TradeDesk Project Hub, pinned summary / vision | Replace any "modelled on / parity with DeepCharts" wording with §1 of this handoff. Add the three outcomes (§4). |
-| TradeDesk Project → instructions | Paste §1 (vision), §2 (files and ownership), §6 (boundaries) and §5 (GEX / AI objectives). State: "Repository truth at `main` <SHA>; PROJECT.md owns scope, STATUS.md owns progress, DECISIONS.md owns decisions, AGENTS.md owns execution policy." Remove instructions that say ChatGPT or GPT owns scope / status reconciliation (that was October 10 wording; Claude maintains the documents now, Codex / ChatGPT reviews PRs). |
+| TradeDesk Project → instructions | Paste §1 (vision), §2 (files and ownership), §6 (boundaries) and §5 (GEX / AI objectives). State: "Repository truth at `main` <SHA>; PROJECT.md owns scope, STATUS.md owns progress, DECISIONS.md owns decisions, AGENTS.md owns execution policy." If the workspace holds instructions saying ChatGPT or GPT owns scope / status reconciliation (an October 10 PROJECT built-capabilities note said "GPT owns scope/status reconciliation"; PR #88 marks that split as history), replace them: Claude maintains the documents now, Codex / ChatGPT reviews PRs independently. |
 | TradeDesk Project → progress note | Replace the counts with §3 (154 / 220; 66 open = 56 / 9 / 1; `main` SHA; desk build). |
 | Any saved "parity gap list" or "DeepCharts feature checklist" | Mark as reference research (October 26 folder); it is not the backlog. The backlog is PROJECT's rows and STATUS's needs table. |
 | Open decisions list | Replace with the eight items in [the reconciliation report §5](2026-10-26-product-direction-reconciliation.md). |

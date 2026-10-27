@@ -1,7 +1,7 @@
 <a id="oct10-resume"></a>
 ## Current status — October 26, 2026
 
-**Goal:** the PROJECT.md Complete scope, i.e. all 220 rows of [ACCEPTANCE](docs/ACCEPTANCE.md) accepted on the desk, in the order of the three [product outcomes](PROJECT.md#product-outcomes) (Kevin, October 26): Foundation (V1) first, then Capabilities, with the Differentiation objectives (custom GEX analytics, embedded AI) protected architecturally and given rows when Kevin approves them. TradeDesk is Kevin's own platform; the DeepCharts products are references ([vision](PROJECT.md#product-vision)). Analysis only, any instrument, on live Rithmic (R|Trader Pro, Allow Plug-ins) plus Schwab. **`main` on GitHub is 4439267** (PR #87, October 26: harness and endurance-guard fixes, operating policy, CI). The desk's installed build was last recorded as **535632c** (PR #81, replay engine v18) on October 25; whether PRs #84–#87 have been installed is not recorded here and was not checked by the October 26 documentation session. Procedures: [session handoff](docs/handoff/2026-10-25-session-handoff.md) (its "next steps" are historical; this section is current).
+**Goal:** the PROJECT.md Complete scope, i.e. all 220 rows of [ACCEPTANCE](docs/ACCEPTANCE.md) accepted on the desk, in the order of the three [product outcomes](PROJECT.md#product-outcomes) (Kevin, October 26): Foundation (V1) first, then Capabilities, with the Differentiation objectives (custom GEX analytics, embedded AI) protected architecturally and given rows when Kevin approves them. TradeDesk is Kevin's own platform; the DeepCharts products are references ([vision](PROJECT.md#product-vision)). Analysis only, any instrument, on live Rithmic (R|Trader Pro, Allow Plug-ins) plus Schwab. **`main` on GitHub is 4439267** (merge of PR #87, October 26; since the installed 535632c: PR #84 operating policy and CI, #85 endurance guards, #86 seek-under-load race, #87 platform-live harness expected values). The desk's installed build was last recorded as **535632c** (PR #81, replay engine v18) on October 25; whether PRs #84–#87 have been installed is not recorded here and was not checked by the October 26 documentation session. Procedures: [session handoff](docs/handoff/2026-10-25-session-handoff.md) (its "next steps" are historical; this section is current).
 
 **Accepted on the desk: 154 of 220.** Features 49/88, E records 17/28, additional capabilities 5/16, study inventory 83/88. Per-row evidence is in the [PROJECT](PROJECT.md) notes ("Accepted on the desk October …"); the list and its sources are in the [acceptance status](docs/handoff/2026-10-24-acceptance-status.md).
 
@@ -59,17 +59,15 @@ A row can appear in more than one group.
   - Narrator check (F02);
   - your R|Trader Pro execution CSV (F16.01–F16.05).
 - **Decisions:**
-  - **Product direction (PR #88, October 26):** one approval of the reconciled vision, outcomes and documentation, plus the substantive items listed in the [reconciliation report](docs/handoff/2026-10-26-product-direction-reconciliation.md) (rows for custom GEX / embedded AI now or after V1; licence and observation; Deep Trades data check; catalog mapping; backtest brackets; template pack; chain retention).
-  - F03 (lightweight-charts 5.2.1);
-  - DeepGamma catalog closeout (the October 26 research confirms the 14 + 5 name mapping from the vendor's article titles; the approval is still his);
-  - any spending (the CME options entitlement; COMEX / NYMEX / CBOT depth are not needed for acceptance). Zero-purchase-first: no reference-platform licence is assumed.
+  - **Product direction (PR #88, October 26):** one approval of the reconciled vision, outcomes and documentation, plus the eight substantive items in the [reconciliation report §5](docs/handoff/2026-10-26-product-direction-reconciliation.md): rows for custom GEX / embedded AI now or after V1; a reference-platform licence and side-by-side observation (none assumed; zero-purchase-first); the Deep Trades (E07 / F10.04) data check; the DeepGamma catalog 14 + 5 name mapping (confirmed from the vendor's article titles, approval still his); backtest brackets; template pack and chain retention; F03 (lightweight-charts 5.2.1).
+  - Any spending (the CME options entitlement; COMEX / NYMEX / CBOT depth are not needed for acceptance).
 - **The 41 CME holiday rows (F18.01):** Claude reads the CME page itself first, and asks only if that is blocked.
 
 **Where things are:**
 - [PROJECT](PROJECT.md): scope and row states.
 - [ACCEPTANCE](docs/ACCEPTANCE.md): checks and manual steps.
 - [Acceptance status](docs/handoff/2026-10-24-acceptance-status.md): what remains, row by row.
-- [Session handoff](docs/handoff/2026-10-25-session-handoff.md): state, next steps, procedures, scheduled live work.
+- [Session handoff](docs/handoff/2026-10-25-session-handoff.md): procedures (install, looks runs, review brief, bookkeeping); its state and next steps are historical.
 - `docs/handoff/`: one file per change.
 - Desk reports: `runtime\acceptance\<date>\run-*` on the desk PC (not in git).
 - The log below has every change, newest first. Older dated sections follow it.

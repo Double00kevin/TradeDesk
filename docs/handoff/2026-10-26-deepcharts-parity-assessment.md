@@ -7,8 +7,8 @@ unchanged. The inventory and the comparison are in
 only scope document; nothing below adds, drops or relabels a row.
 
 **Revision (Kevin, October 26).** The first version judged parity by whether a workflow with the same purpose exists,
-and called the remaining gaps small. That was the wrong yardstick for the goal, which is functional equivalence with
-the commercial products. This version judges every vendor study on user-facing behaviour **and** calculation method,
+and called the remaining gaps small. That was the wrong yardstick for the goal as stated at the time, which was
+functional equivalence with the commercial products (superseded later that day; next paragraph). This version judges every vendor study on user-facing behaviour **and** calculation method,
 in four classes, and separates what TradeDesk has verified about itself from what has been demonstrated against the
 products (nothing, so far).
 
