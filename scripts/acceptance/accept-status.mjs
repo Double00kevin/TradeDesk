@@ -11,6 +11,7 @@
 // --check exits 1 when the STATUS count does not equal the PROJECT notes, or a noted row's PROJECT state is not BUILT.
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { pushAll } from './lib/arrays.mjs'; // no call spread over a list (tests/acceptance-fullday.test.mjs guards scripts/acceptance)
 
 const STUDY_GROUPS = { 'Conventional studies': 'Conventional', 'Auction and context studies': 'Context', 'Flow and inspection studies': 'Flow',
   'Exact DOM catalog names and variants': 'DOM', 'Additional named implementations retained': 'Named' };
@@ -146,16 +147,18 @@ export function renderStatus(r) {
     (r.status ? ' — STATUS says ' + r.status.accepted + ' of ' + r.status.total : '') + '. Desk reports read: ' + r.runs.filter(x => x.checks != null).length + ' (' + r.checksSeen + ' check ids seen).', ''];
   out.push('| Kind | Accepted | Total |', '|---|---|---|');
   for (const [k, c] of Object.entries(r.counts)) out.push('| ' + k + ' | ' + c.accepted + ' | ' + c.total + ' |');
-  out.push('', '## Consistency', '', ...(r.problems.length ? r.problems.map(p => '- **' + p + '**') : ['- STATUS and PROJECT agree; every noted row is BUILT.']));
+  out.push('', '## Consistency', ''); pushAll(out, r.problems.length ? r.problems.map(p => '- **' + p + '**') : ['- STATUS and PROJECT agree; every noted row is BUILT.']);
   const cand = r.rows.filter(j => !j.accepted && j.acceptable);
   out.push('', '## Not noted, every automated check PASS on the desk, manual step none, no open item, state BUILT (' + cand.length + ')', '',
-    'Candidates for a note at the next merge, each with the run its PASS comes from: whether that run is on a build at or after the row\'s code, inside the hours the matrix step names, and whether a look review is complete stays a human judgement (`--since` drops older runs).', '',
-    ...(cand.length ? cand.map(j => '- ' + j.id + (j.automated === 'none' ? ' (no automated checks)' : ' — ' + j.passRuns.join(', '))) : ['- none']));
+    'Candidates for a note at the next merge, each with the run its PASS comes from: whether that run is on a build at or after the row\'s code, inside the hours the matrix step names, and whether a look review is complete stays a human judgement (`--since` drops older runs).', '');
+  pushAll(out, cand.length ? cand.map(j => '- ' + j.id + (j.automated === 'none' ? ' (no automated checks)' : ' — ' + j.passRuns.join(', '))) : ['- none']);
   out.push('', '## Pending rows by what they need', '');
   for (const cls of ['live', 'schwab', 'kevin', 'look', 'other', 'none']) {
     const list = r.rows.filter(j => !j.accepted && !j.acceptable && j.manual === cls);
     if (!list.length) continue;
-    out.push('### ' + cls + ' (' + list.length + ')', '', ...list.map(j => '- ' + j.id + ' — state ' + j.state + '; automated ' + j.automated + (j.missing.length ? ' (no PASS yet: ' + j.missing.join(', ') + ')' : '') + (j.needs.some(n => !n.startsWith('manual step')) ? '; ' + j.needs.filter(n => !n.startsWith('manual step')).join('; ') : '')), '');
+    out.push('### ' + cls + ' (' + list.length + ')', '');
+    pushAll(out, list.map(j => '- ' + j.id + ' — state ' + j.state + '; automated ' + j.automated + (j.missing.length ? ' (no PASS yet: ' + j.missing.join(', ') + ')' : '') + (j.needs.some(n => !n.startsWith('manual step')) ? '; ' + j.needs.filter(n => !n.startsWith('manual step')).join('; ') : '')));
+    out.push('');
   }
   return out.join('\n');
 }
