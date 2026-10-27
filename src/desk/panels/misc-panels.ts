@@ -108,6 +108,7 @@ export function createStatsPanel(ctx: DeskContext, state: any, doc: Document, ti
       ...((st => st ? [['Market state', stateText(st)] as [string, string], ['Trade date', st.tradeDate + (st.day.name ? ' · ' + st.day.name : '') + (st.day.earlyClose ? ' · early close ' + st.day.earlyClose : '') + (st.day.covered === 'after' ? ' · beyond the calendar end' : '')] as [string, string]] : [])(marketStateOf(s))),
       ['Book', bookStateText(s.bookState, s.bookRefused).replace(/^book /, '') + (s.mboState === 'ready' ? ' · MBO ready' : s.mboState !== 'empty' ? ' · MBO ' + s.mboState : '')], ['History', s.history + (s.historyAmbiguous ? ' · ' + s.historyAmbiguous + ' back-fill group(s) ambiguous' : '') + (s.historySideConflicts ? ' · ' + s.historySideConflicts + ' contract(s) with conflicting aggressor side' : '')],
       ...(s.replayAt || s.subscription.state === 'none' ? [] : [['Subscription', s.subscription.state + (s.subscription.reason ? ' (' + s.subscription.reason + ')' : '')] as [string, string]]),
+      ...(s.sourceAlert ? [['Provider message', sourceAlertText(s.sourceAlert) + (s.sourceAlert.detail ? ' (' + s.sourceAlert.detail + ')' : '')] as [string, string]] : []), // the source's service error about this instrument (server instrumentAlert)
       ['Trade corrections', correctionText(s.corrections)],
       ['Tick / point value', plainNumber(inst.tickSize) + ' / ' + plainNumber(inst.pointValue) + ' ' + inst.currency], ['Reference data', inst.source],
     ];

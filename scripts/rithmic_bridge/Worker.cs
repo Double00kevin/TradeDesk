@@ -34,6 +34,11 @@ namespace TradeDesk.RithmicBridge {
         internal void Status(string state, string reason, string detail, AlertInfo x) {
             Out.Control(new Line("S").Str(state).Str(reason).Str(detail).Str(AlertText.Clean(x.Message, Redact)).Int(x.RpCode).ToString());
         }
+        // A service error about one instrument: ["SE", key, detail, message, code] (docs/LIVE_PROTOCOL.md "SE"); the text is
+        // cleaned and bounded like a status alert's.
+        internal void InstrumentAlert(string detail, AlertInfo x) {
+            Out.Control(new Line("SE").Str(Key(x.Exchange, x.Symbol)).Str(detail).Str(AlertText.Clean(x.Message, Redact)).Int(x.RpCode).ToString());
+        }
         static string Cb(CallbackType t) { return t == CallbackType.Image ? "I" : t == CallbackType.History ? "H" : "U"; }
         static long ReqId(object context) { var c = context as Ctx; return c == null ? 0 : c.Id; }
         static string Upd(UpdateType t) {
@@ -56,7 +61,15 @@ namespace TradeDesk.RithmicBridge {
                 case AlertType.ForcedLogout: Stop("forced-logout"); break;
                 case AlertType.LoginFailed: Stop("login-rejected"); break;
                 case AlertType.ShutdownSignal: Stop("shutdown-signal"); break;
-                case AlertType.ServiceError: Status("degraded", "service-error", md ? "market-data" : ih ? "history" : "other", x); break;
+                case AlertType.ServiceError:
+                    // An alert naming an instrument (the SDK fills Exchange and Symbol: an aborted or refused subscription, a
+                    // failed book request) is that instrument's fact, not the connection's: reported as "SE" for the desk to
+                    // keep on that market (docs/LIVE_PROTOCOL.md "SE"); the source state is unchanged. October 25, 2026: one
+                    // refused COMEX subscription had left the whole source "degraded" until a desk restart. An alert naming
+                    // no instrument degrades the source as before.
+                    if (!string.IsNullOrEmpty(x.Exchange) && !string.IsNullOrEmpty(x.Symbol)) InstrumentAlert(md ? "market-data" : ih ? "history" : "other", x);
+                    else Status("degraded", "service-error", md ? "market-data" : ih ? "history" : "other", x);
+                    break;
             }
         }
         public override void Aggregator(AggregatorInfo x) { lock (Gate) AggregatorCode = x.RpCode; Out.Control(new Line("AGG").Int(x.RpCode).ToString()); }
