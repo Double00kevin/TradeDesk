@@ -513,13 +513,13 @@ export class DeskService {
    * one `[desk]` log line per change, the source status untouched; cleared when the market is subscribed again (subscribe)
    * or the bridge process ends (sourceState). October 25, 2026: one refused COMEX subscription (rp 13) had left the whole
    * Rithmic source "degraded" until a desk restart while the other eleven instruments flowed (docs/LIVE_PROTOCOL.md "SE").
-   * An alert for a key the desk does not watch is only logged.
+   * An alert for a key that is not a desk market (an option a gamma board subscribed, an unknown symbol) is only logged.
    */
   instrumentAlert(name, line) {
     const [, key, detail = null, message = null, code = null] = line, text = sourceAlertText({ message, code });
     const market = typeof key === 'string' ? this.markets.get(name + '|' + key) : null, before = market?.sourceAlert;
     if (!before || before.message !== message || before.code !== code || before.detail !== detail)
-      console.log('[desk] ' + name + ' ' + (typeof key === 'string' ? key : '?') + ' service-error' + (detail ? ' (' + detail + ')' : '') + (text ? ': ' + text : '') + (market ? '' : ' — not a watched instrument'));
+      console.log('[desk] ' + name + ' ' + (typeof key === 'string' ? key : '?') + ' service-error' + (detail ? ' (' + detail + ')' : '') + (text ? ': ' + text : '') + (market ? '' : ' — not a desk market'));
     if (!market) return;
     market.sourceAlert = { detail, message, code, at: Date.now() };
     this.resnapshot(market);

@@ -44,11 +44,11 @@ test('an SE line is kept on its market and logged once per change; the source st
     assert.deepEqual(logged, ['[desk] rithmic COMEX:HGZ6 service-error (market-data): "' + ABORTED + '" (rp 13)']);
     desk.handle('rithmic', ['SE', 'COMEX:HGZ6', 'market-data', 'get_order_book error : 13', 13]);
     assert.equal(logged.length, 2); assert.equal(hg.sourceAlert.message, 'get_order_book error : 13');
-    // No text, a code only; then a key the desk does not watch: logged, no market created.
+    // No text, a code only; then a key that is no desk market (an option a gamma board subscribed, an unknown symbol): logged, no market created.
     desk.handle('rithmic', ['SE', 'COMEX:HGZ6', 'history', null, 7]);
     assert.equal(logged.at(-1), '[desk] rithmic COMEX:HGZ6 service-error (history): rp 7');
     desk.handle('rithmic', ['SE', 'CME:NKDZ6', 'market-data', 'x', 13]);
-    assert.equal(logged.at(-1), '[desk] rithmic CME:NKDZ6 service-error (market-data): "x" (rp 13) — not a watched instrument');
+    assert.equal(logged.at(-1), '[desk] rithmic CME:NKDZ6 service-error (market-data): "x" (rp 13) — not a desk market');
     assert.equal(desk.markets.has('rithmic|CME:NKDZ6'), false);
     // A service error naming no instrument still degrades the source, as before (desk-oct18-fixes.test.mjs).
     desk.handle('rithmic', ['S', 'degraded', 'service-error', 'market-data', 'service unavailable', 9]);
