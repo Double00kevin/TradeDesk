@@ -33,7 +33,7 @@ Receive gap = last record before the abort → the first record of the restart (
 | 6CZ6 | 09:18:08.5 | 09:18:37.7 | 27.8 s | 29.3 s | 2 (16) | – |
 | 6BZ6 | 09:18:05.9 | 09:18:59.9 | 30.5 s | 54.1 s | 33 (76) | – |
 
-Second outage: every instrument's recording holds the second subscription (`HTO` at 09:19:15.6, images at 09:19:16.3); its length (last live print before the second subscription → first live print after it) was timed on three instruments — ESZ6 6.5 s (09:19:09.8 → 09:19:16.3), MNQZ6 6.0 s (09:19:09.7 → 09:19:15.8), 6BZ6 9.6 s (thin: the next print) — and by the reviewer on 6EZ6 (9.4 s, thin): about 6.5 s on the liquid contracts, back-filled the same way by the second subscription's history request.
+Second outage: every instrument's recording holds the second subscription (`HTO` at 09:19:15.6, images at 09:19:16.3); its length (last live print before the second subscription → first live print after it) was timed on three instruments — ESZ6 6.5 s (09:19:09.8 → 09:19:16.3, its first print after the resubscribe, just after its image at 09:19:16.3), MNQZ6 6.0 s (09:19:09.7 → 09:19:15.8), 6BZ6 9.6 s (thin: the next print) — and by the reviewer on 6EZ6 (9.4 s, thin): about 6.5 s on the liquid contracts, back-filled the same way by the second subscription's history request.
 
 ## What this says (END-LOSS: zero recorder write failures and zero heartbeat-lost bridge exits over a run)
 - **Not acceptance.** The run was invalidated by the system memory exhaustion; nothing here is counted for END-LOSS or END-RUN. It is the measured behaviour of the desk through a real fatal abort.
