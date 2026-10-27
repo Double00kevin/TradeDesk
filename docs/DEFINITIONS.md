@@ -377,7 +377,7 @@ Workload: 12 instruments, 6 charts, 3 child windows (D06), live Rithmic with rec
 | Live data latency (hub receive → painted in browser) | p95 ≤ 250 ms, p99 ≤ 500 ms | not measured |
 | Hub event-loop stall | **no stall > 1 s** at any time (the stall log is the evidence) | 1.27 s merge, 2.37 s gap seek: must be fixed before this passes |
 | Hub heap | post-GC heap ≤ 2.0 GB at all times; RSS ≤ 3 GB | peak ≈ 1.1 GB synthetic |
-| Browser JS heap | main window ≤ 1 GB, each child ≤ 512 MB | measured in the desk since October 27: the main window reports its JS heap (its renderer's, shared with its pop-outs; Chrome's `performance.memory`) to the hub once a minute — Diagnostics "Window heap" (used, peak, growth per hour since the connection, against the budget) and one `server.log` line per 30 min; the endurance harness measures per window |
+| Browser JS heap | main window ≤ 1 GB, each child ≤ 512 MB | measured by the desk itself from the install of the October 27 change (no figure yet): the main window reports its JS heap (its renderer's, shared with its pop-outs; Chrome's `performance.memory`, coarse without `--enable-precise-memory-info`: bucketed values refreshed every several minutes, so repeated identical reports are expected) to the hub once a minute — Diagnostics "Window heap" (used, peak, growth per hour since the connection, against the budget) and one `server.log` line per 30 min; the endurance harness measures per window |
 | Memory growth over 6.5 h | post-GC hub heap grows ≤ 10 % (or ≤ 200 MB) from hour 1 to the end; browser windows ≤ 15 % | not measured |
 | Data loss | zero dropped durable trades; zero heartbeat-lost bridge exits | Oct 21 exit open |
 | Keyframe seek | ≤ 2 s | 0.69–1.30 s |
