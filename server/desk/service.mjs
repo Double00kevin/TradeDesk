@@ -39,6 +39,7 @@ import { sessionStart, sessionKey } from '../../src/core/session.mjs';
 import { journalRequest } from './journal-store.mjs';
 import { splitKey, decimalsFor } from '../../src/core/instrument.mjs';
 import { sourceAlertText, stopCauseText } from '../../src/core/source-status.mjs';
+import { windowMemoryText, WINDOW_MEMORY_LOG_MS } from '../../src/core/window-memory.mjs';
 import { StallWatch } from './stall-watch.mjs';
 import { loadVerifiedReads, saveVerifiedReads } from './verified-reads.mjs';
 import { OrderFeed } from './order-feed.mjs';
@@ -684,6 +685,7 @@ export class DeskService {
           return reply({ ok: true });
         }
         case 'orders-unwatch': this.orderUnwatch(client, m.id); return reply({ ok: true });
+        case 'window-memory': { this.noteWindowMemory(client, m); return m.rid != null ? reply({ ok: true }) : undefined; } // fire-and-forget from the page (src/desk/window-memory.ts)
         case 'remove': await this.removeInstrument(m.id); return reply({ ok: true });
         case 'connect': await this.connect(m.source); return reply({ ok: true });
         case 'disconnect': await this.disconnect(m.source); return reply({ ok: true });
@@ -927,6 +929,20 @@ export class DeskService {
   }
   // Replay markets are sampled on their session's replay-time grid (ReplaySession.onGrid), never by this wall-clock timer.
   sampleHeat() { const now = Date.now(); for (const m of this.markets.values()) if (!m.replayClock) m.sampleHeat(now); }
+  /**
+   * A desk window's JS heap report (src/desk/window-memory.ts, once a minute from the main window: Chrome's performance.memory,
+   * the renderer's heap shared with its pop-outs). Kept on the connection for the observability report (Diagnostics "Window
+   * heap", server/desk/observability.mjs) and logged once per WINDOW_MEMORY_LOG_MS per window with its peak and growth since
+   * the connection — the bounded, measured check of the desk page's memory in Kevin's own window the October 26 crash report
+   * asked for (src/core/window-memory.mjs). A report without a finite used figure is ignored.
+   */
+  noteWindowMemory(client, m) {
+    const used = Number(m?.used), total = Number(m?.total), limit = Number(m?.limit); if (!(used >= 0 && used < 2 ** 40)) return;
+    const now = Date.now(), label = m.label === 'child' ? 'child' : 'main';
+    const w = client.memory ??= { label, since: now, first: used, peak: 0, loggedAt: 0 };
+    Object.assign(w, { used, total: total >= 0 ? total : null, limit: limit >= 0 ? limit : null, at: now, peak: Math.max(w.peak, used) });
+    if (now - w.loggedAt >= WINDOW_MEMORY_LOG_MS) { w.loggedAt = now; console.log('[desk] ' + windowMemoryText(w, now)); }
+  }
   status() {
     const markets = [...this.markets.values()].map(m => ({ ...m.summary(), counters: m.counters, watchers: this.watchers.get(m.id)?.size || 0 }));
     return { sources: this.sourceStatus, calendar: this.calendarStatus(), recorder: this.recorder ? { enabled: this.recorder.enabled, lines: this.recorder.lines, failures: this.recorder.failures, recovered: this.recorder.recovered.length, recoveredLast: this.recorder.recovered.slice(-5) } : null, markets,

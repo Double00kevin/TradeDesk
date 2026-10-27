@@ -172,7 +172,10 @@ runtime tools (state, starts, failures); pop-out position and size checks; the l
   (DEFINITIONS#budgets: heap 2.0 GB, RSS 3 GB) — values are as of the request, **not post-GC** (the hub does not run with
   `--expose-gc`); event-loop delay over the last interval (p50 / p99 / max, `monitorEventLoopDelay`); the stall watch (threshold,
   the last 20 stalls with what was running); each source's state, reason and detail as the server holds them; recorder
-  counters; and the last 200 lines of `runtime/desk/server.log` and 50 of `server.err.log` (at most 256 KB read from each
+  counters; each connected window's JS heap as the window reports it once a minute ("Window heap": used, peak, growth per hour
+  since the connection, against DEFINITIONS' 1 GB main / 512 MB child budgets; `src/desk/window-memory.ts`, Chrome's
+  `performance.memory` — the main window's figure is its renderer's, shared with its pop-outs; the hub also logs one line per
+  window every 30 min, October 27); and the last 200 lines of `runtime/desk/server.log` and 50 of `server.err.log` (at most 256 KB read from each
   file's end). Lines are **redacted** before they leave the hub: any `token`, `password`/`passwd`/`pwd`, `secret`, `api key`,
   `authorization`, `access_token`, `refresh_token`, `client_secret`, `credential` value (`key=value`, `key: value`, JSON
   `"key":"value"`), `Bearer …`, and runs of ≥ 32 base64/hex characters become `[redacted]`. Credential files and any other
