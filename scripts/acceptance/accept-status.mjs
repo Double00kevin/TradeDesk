@@ -14,7 +14,7 @@ import { join } from 'node:path';
 
 const STUDY_GROUPS = { 'Conventional studies': 'Conventional', 'Auction and context studies': 'Context', 'Flow and inspection studies': 'Flow',
   'Exact DOM catalog names and variants': 'DOM', 'Additional named implementations retained': 'Named' };
-const ACCEPTED = /\*\*Accepted on the desk October \d+\*\*/;
+const ACCEPTED = /\*\*Accepted on the desk [A-Z][a-z]+ \d{1,2}(?:, \d{4})?\*\*/; // any month ("Accepted on the desk November 3")
 
 /** The 220 rows of docs/ACCEPTANCE.md: { id, kind, target, data, checks, manual, pass }. kind: feature | record | capability | study. */
 export function parseAcceptance(text) {
@@ -29,7 +29,11 @@ export function parseAcceptance(text) {
   return [...rows(text.slice(m, s), false), ...rows(text.slice(s), true)];
 }
 
-/** PROJECT.md rows by acceptance key: { state, accepted, line }. Study rows are keyed "<Group>: <Name>" by their section. */
+/**
+ * PROJECT.md rows by acceptance key: { state, accepted, open: { live, kevin }, line }. Study rows are keyed "<Group>: <Name>" by
+ * their section. `open`: the note's own open items — a live check still needed is marked "(C)", a step only Kevin can do "(D)"
+ * (the October 24 rule: a row with an open C or D item is not accepted on evidence alone).
+ */
 export function parseProject(text) {
   const out = new Map(); let group = null, section = '';
   text.split('\n').forEach((l, i) => {
@@ -43,7 +47,8 @@ export function parseProject(text) {
     let key = first;
     if (group) key = group + ': ' + first; // the study inventory's "<Group>: <Name>"
     else if (/^(F\d\d\.\d\d|E\d\d)\b/.test(first)) key = first.split(/\s/)[0];
-    if (!out.has(key)) out.set(key, { state, accepted: ACCEPTED.test(l), line: i + 1, section });
+    // "(C)" / "(D)", or inside a parenthesis "(live MBO check, C)".
+    if (!out.has(key)) out.set(key, { state, accepted: ACCEPTED.test(l), open: { live: /\((?:[^()]*,\s*)?C\)/.test(l), kevin: /\((?:[^()]*,\s*)?D\)/.test(l) }, line: i + 1, section });
   });
   return out;
 }
@@ -94,15 +99,24 @@ export function classifyManual(manual) {
   return 'other';
 }
 
-/** One row judged: automated (PASS | incomplete | none), missing check ids, manual class, PROJECT state / note, acceptable now. */
+/**
+ * One row judged: automated (PASS | incomplete | none), missing check ids, what it needs (the matrix's manual class, or the
+ * PROJECT note's open live (C) / Kevin (D) item when the matrix step is none), PROJECT state / note, acceptable now — every
+ * check PASS, nothing manual, no open item, state BUILT, as the October 24 rule says.
+ */
 export function judgeRow(row, project, checks) {
   const p = project.get(row.id) || null;
   const missing = row.checks.filter(id => !checks.get(id)?.pass);
-  const automated = row.checks.length ? (missing.length ? 'incomplete' : 'PASS') : 'none';
-  const manual = classifyManual(row.manual);
+  // A PASS that a newer run of the same check did not repeat (SKIP / FAIL after it) is stale: the newest evidence counts.
+  const stale = row.checks.filter(id => { const e = checks.get(id); return e?.pass && e.last && e.last.status !== 'PASS' && e.last.at > e.pass.at; }).map(id => { const e = checks.get(id); return id + ' ' + e.last.status + ' in ' + e.last.run + ' after PASS in ' + e.pass.run; });
+  const passRuns = row.checks.filter(id => checks.get(id)?.pass).map(id => id + ' ' + checks.get(id).pass.run);
+  const automated = row.checks.length ? (missing.length ? 'incomplete' : stale.length ? 'stale' : 'PASS') : 'none';
+  const manualStep = classifyManual(row.manual), open = p?.open ?? { live: false, kevin: false };
+  const manual = manualStep !== 'none' ? manualStep : open.kevin ? 'kevin' : open.live ? 'live' : 'none';
   const state = p?.state ?? 'not in PROJECT', accepted = p?.accepted ?? false;
-  const acceptable = automated !== 'incomplete' && manual === 'none' && state === 'BUILT';
-  return { id: row.id, kind: row.kind, automated, missing, manual, state, accepted, acceptable, projectLine: p?.line ?? null };
+  const acceptable = (automated === 'PASS' || automated === 'none') && manual === 'none' && state === 'BUILT';
+  const needs = [...(manualStep !== 'none' ? ['manual step: ' + manualStep] : []), ...(open.live ? ['PROJECT note: open live item (C)'] : []), ...(open.kevin ? ['PROJECT note: open Kevin item (D)'] : []), ...stale.map(s => 'newest result not PASS: ' + s)];
+  return { id: row.id, kind: row.kind, automated, missing, stale, passRuns, manual, needs, state, accepted, acceptable, projectLine: p?.line ?? null };
 }
 
 /** The whole picture: judged rows, counts by kind (noted accepted), the STATUS figures and the inconsistencies. */
@@ -131,12 +145,14 @@ export function renderStatus(r) {
   for (const [k, c] of Object.entries(r.counts)) out.push('| ' + k + ' | ' + c.accepted + ' | ' + c.total + ' |');
   out.push('', '## Consistency', '', ...(r.problems.length ? r.problems.map(p => '- **' + p + '**') : ['- STATUS and PROJECT agree; every noted row is BUILT.']));
   const cand = r.rows.filter(j => !j.accepted && j.acceptable);
-  out.push('', '## Not noted, every automated check PASS on the desk, manual step none, state BUILT (' + cand.length + ')', '', ...(cand.length ? cand.map(j => '- ' + j.id + (j.automated === 'none' ? ' (no automated checks)' : '')) : ['- none']));
+  out.push('', '## Not noted, every automated check PASS on the desk, manual step none, no open item, state BUILT (' + cand.length + ')', '',
+    'Candidates for a note at the next merge, each with the run its PASS comes from: whether that run is on a build at or after the row\'s code, inside the hours the matrix step names, and whether a look review is complete stays a human judgement (`--since` drops older runs).', '',
+    ...(cand.length ? cand.map(j => '- ' + j.id + (j.automated === 'none' ? ' (no automated checks)' : ' — ' + j.passRuns.join(', '))) : ['- none']));
   out.push('', '## Pending rows by what they need', '');
   for (const cls of ['live', 'schwab', 'kevin', 'look', 'other', 'none']) {
     const list = r.rows.filter(j => !j.accepted && !j.acceptable && j.manual === cls);
     if (!list.length) continue;
-    out.push('### ' + cls + ' (' + list.length + ')', '', ...list.map(j => '- ' + j.id + ' — state ' + j.state + '; automated ' + j.automated + (j.missing.length ? ' (no PASS yet: ' + j.missing.join(', ') + ')' : '')), '');
+    out.push('### ' + cls + ' (' + list.length + ')', '', ...list.map(j => '- ' + j.id + ' — state ' + j.state + '; automated ' + j.automated + (j.missing.length ? ' (no PASS yet: ' + j.missing.join(', ') + ')' : '') + (j.needs.some(n => !n.startsWith('manual step')) ? '; ' + j.needs.filter(n => !n.startsWith('manual step')).join('; ') : '')), '');
   }
   return out.join('\n');
 }
