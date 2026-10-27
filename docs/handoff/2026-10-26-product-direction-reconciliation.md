@@ -50,10 +50,13 @@ harness (no new testing cycle is invented).
 |---|---|---|---|
 | **1. Foundation** | V1 waves as in [STATUS](../../STATUS.md#v1-waves): Wave 1 test-system and stability fixes (offline, CI, installed after close); Wave 2 live V1 acceptance during RTH (endurance review first, platform-live, live DOM / tape, live budgets, Rithmic history, ZN DOM, restart with R\|Trader Pro connected, ESH7 recording); Wave 3 closeout and Kevin's two physical items. | everything built; the harness (`scripts/acceptance`), the recordings, the scheduled-task procedure | [V1 milestone](../../PROJECT.md#v1-milestone): every V1 row PASS on the current build or a named defect with a fix PR; no defect that breaks real use. Declared with an evidence table. |
 | **2. Capabilities** | (a) The remaining rows in the October 11 group order: Schwab / gamma group 2 (22 rows, market hours), journal with Kevin's CSV, accessibility, the live and own-definition items, recordings and calendar items, looks residuals, PARTIAL closeouts, catalog closeout. (b) Then improvements chosen by analytical benefit, dependencies, reliability and effort, with the [reference research](../research/deepcharts-parity-2026-10-26/README.md) as one input: candidates are the documented variants in [comparison §0](../research/deepcharts-parity-2026-10-26/comparison.md) (weigh each on benefit, not on parity), the buildable missing items (second-symbol overlay; DOM biggest-order mode; alert sounds; starter templates), and usability items from the looks reviews. Each candidate enters the plan as a PROJECT row only by Kevin's recorded decision; improve an existing feature before adding a duplicate. | the study library and own-definition path (DEFINITIONS → version → hand-worked test → `ST-*` / look), the options rules, the acceptance harness and looks review | existing per-row acceptance; wave desk check (≤ 10 items); modified Gate A per PR |
-| **3. Differentiation** | Milestones proposed (each a PROJECT row set once Kevin approves them): **G1** own GEX model framework — a second named method beside `cumulative_strike_gex_proxy_v1` with its definition, version, hand-worked values, as-of replay and a chart / profile view; **G2** market relationships and levels (ETF↔futures projection already exists; add cross-expiry, cross-instrument and time-of-day relationships with their definitions); **G3** flow analysis on data the feeds supply (chain deltas minute to minute, open-interest changes, expected-move realisation) — classified flow stays in the appendix until data exists; **A1** embedded-AI read path: a read-only "desk context" contract over the hub (instruments, bars, study values, levels, alerts, replay position) with provenance, usable by a local or remote model only by Kevin's decision; **A2** an assistant panel installed through the runtime tool API that explains a chart's current signals from that contract, with every statement citing its inputs; **A3** replay-deterministic evaluation of AI findings on recordings (same recording + model version → same output), judged like any study. | `src/core/gex.mjs` (method constant), `server/desk/gex.mjs` (service, captures, `heatmapFor`), `src/core/gex-heatmap.mjs`, OPTIONS rules, chain capture store (F14.13), EM calibration, tool API 1/2 with sandbox and budgets, study modules, Pattern Builder inputs, alerts, recorder / replay, acceptance hook | the same contract as every study: definition, version, independent expected values, desk check, look review; plus the protected requirements in [PROJECT](../../PROJECT.md#product-outcomes) |
+| **3. Differentiation** | Milestones **committed by Kevin on October 26** as future product milestones (tracked in [PROJECT](../../PROJECT.md#differentiation-milestones); outside the 220-row count until each acceptance contract is approved, when its rows join Complete; not authorization to implement): **G1** own GEX model framework — a second named method beside `cumulative_strike_gex_proxy_v1` with its definition, version, hand-worked values, as-of replay and a chart / profile view; **G2** market relationships and levels (ETF↔futures projection already exists; add cross-expiry, cross-instrument and time-of-day relationships with their definitions); **G3** flow analysis on data the feeds supply (chain deltas minute to minute, open-interest changes, expected-move realisation) — classified flow stays in the appendix until data exists; **A1** embedded-AI read path: a read-only "desk context" contract over the hub (instruments, bars, study values, levels, alerts, replay position) with provenance, usable by a local or remote model only by Kevin's decision; **A2** an assistant panel installed through the runtime tool API that explains a chart's current signals from that contract, with every statement citing its inputs; **A3** replay-deterministic evaluation of AI findings on recordings (same recording + model version → same output), judged like any study. | `src/core/gex.mjs` (method constant), `server/desk/gex.mjs` (service, captures, `heatmapFor`), `src/core/gex-heatmap.mjs`, OPTIONS rules, chain capture store (F14.13), EM calibration, tool API 1/2 with sandbox and budgets, study modules, Pattern Builder inputs, alerts, recorder / replay, acceptance hook | the same contract as every study: definition, version, independent expected values, desk check, look review; plus the protected requirements in [PROJECT](../../PROJECT.md#product-outcomes) |
 
-Order between 2(b) and 3: after V1, Kevin decides whether G1 / A1 go before or after the 2(b) improvements (decision 1
-in §5). The architecture work for 3 costs nothing now beyond respecting the protected requirements in every change.
+Order between 2(b) and 3 (Kevin, October 26): after V1 they are prioritized together by analytical value, dependencies
+and practical importance; G1–G3 / A1–A3 are not postponed automatically until every remaining row and vendor-inspired
+improvement is complete, and none of them is optional. The architecture work for 3 costs nothing now beyond respecting
+the protected requirements in every change; implementation of a milestone starts only after Kevin approves its
+acceptance contract.
 
 ## 3. Documentation change set (what changed and why)
 
@@ -75,6 +78,14 @@ All edits are in place in current sections; no new pointer layer; no row state, 
 
 Not changed, deliberately: PROJECT rows, states, counts, groups, the appendix, ACCEPTANCE, DEFINITIONS, the V1 waves,
 the CI workflow, `tests/known-failures.json`.
+
+**Revision 2 (Kevin's three adjustments, October 26):** PROJECT — the Differentiation milestones table G1–G3 / A1–A3
+(committed, outside the 220 count, no implementation yet), the outcome order after V1, the v16 wording in the vision and
+the defaults row, the vision clause now "approved in principle"; AGENTS — direction paragraph and Order of work; DECISIONS
+— the adjustments bullet, the order, the open-decisions list, the v16 wording; STATUS — the 66 open rows described as
+56 / 9 / 1 (never "all built"), the verified October 26 desk state (memory exhaustion, unexpected shutdown, recording
+gaps, installs) with reported and verified state distinguished, the endurance result, Wave 1 items, Kevin's Codex
+decision; the sync handoff and this report. No requirement or appendix row changed; the accepted count stays 154.
 
 ## 4. Consistency audit
 
@@ -107,18 +118,23 @@ ownership rows differ; no requirement row, no appendix row); the `**Accepted on 
 - PROJECT's October 15 / 17 historical paragraphs inside the ordered plan are long; they are already labelled history
   and were not reworded (Kevin asked for no unnecessary rewriting).
 
+**Re-run after revision 2:** all nine checks pass. The 220 rows and 154 accepted notes are unchanged (counted before and
+after); the milestones table adds no row to Complete; the one wording that read as "all 66 open rows are built" (STATUS
+and the sync handoff) is corrected; STATUS's desk state is dated and sourced (launcher.log, the System event log, the live
+checkout's reflog), with the installs marked as reported and the times as verified.
+
 ## 5. Decisions that need Kevin (substantive, not clarifications)
 
 | # | Decision | Why it is substantive | Default if no decision |
 |---|---|---|---|
-| 1 | **Add concrete PROJECT rows for custom GEX models and embedded AI now (placed after V1 in the plan) or only after V1 is declared?** Proposed row sets G1–G3 and A1–A3 are in §2. | Adds requirements to the 220-row scope (scope change, even if ordered after V1). | Not added; objectives and protected requirements only. |
+| 1 | **Decided (Kevin, October 26):** G1–G3 and A1–A3 are committed future product milestones in PROJECT, kept separate from the 220-row Complete count until each acceptance contract is defined; not authorization to implement; never optional. Open from it: each milestone's acceptance contract, approved when Claude drafts it. | Scope: the milestones are product commitments. | — |
 | 2 | **Reference-platform licence and side-by-side observation.** Does Kevin hold a DeepChart / DeepDOM licence, and does he want an observation session (screenshots of both platforms on the same feed; optional REA native-UI capture subject to the licence terms)? | Spending or use of a commercial licence; zero-purchase-first says none is assumed. | No observation; documentation verdicts stand as research. |
 | 3 | **Deep Trades classes (E07 / F10.04):** authorize a read-only data check of whether the Rithmic feed's aggressor and passive order ids support the ■ / ◆ classes (the vendor states Rithmic L1 suffices). If yes, the rows could return from the appendix. | Moves rows between the appendix and Complete. | Stay in the appendix. |
 | 4 | **DeepGamma catalog closeout (scope conflict 3):** approve the 14 + 5 name mapping now confirmed from the vendor's article titles ("Put & Call Walls" = Option Levels, "Total GEX Summary" = Option Summary Gex, "Gamma Levels" = Option Levels Advanced). | Closes a retained scope conflict. | Stays open. |
 | 5 | **Backtest bracket simulation** (stop / targets / trailing / break-even) as a Capabilities improvement. | October 17 chose simple settings; this widens F15.05 / E13. | Not added. |
 | 6 | **Shipped template / workspace starter pack** and **chain-capture retention beyond 30 days** (vendor keeps 9 months). | Product and disk decisions. | Not added; 30 days. |
 | 7 | **F03** lightweight-charts 5.2.1 (unchanged, still open). | Dependency change. | No version change. |
-| 8 | **The product-direction approval itself** (one approval for this PR's documentation, under the gate). | Makes the reconciled plan authoritative. | PR #88 stays open; `main` keeps the October 25 wording. |
+| 8 | **The product-direction approval itself.** Given in principle on October 26 with three adjustments (milestones committed; after V1, Capabilities and Differentiation together by value; v16 as inspiration), applied in this revision; the merge proceeds under the gate. | Makes the reconciled plan authoritative. | — |
 
 Everything else in this change set is a clarification of intent already in force (the October 7 equivalence policy, the
 October 17 purpose, the October 21 scope direction, the October 25 operating policy) and needs no separate decision.
@@ -130,9 +146,13 @@ October 17 purpose, the October 21 scope direction, the October 25 operating pol
 - **Already approved and unchanged:** the 220-row scope and its 154 accepted rows; the licensed-data appendix (October
   17); the October 21 direction to build the full Complete scope; D02–D10; the V1 milestone and waves; the October 25
   operating policy and modified Gate A; all safety and execution boundaries.
-- **Not merged:** PR #88 (research + this reconciliation). It is merged only after Kevin's product-direction approval,
-  CI success and a completed independent review on the exact head commit, and the merge is reported with its SHA.
-  Nothing has been installed on the desk by this branch; the ChatGPT workspaces have **not** been synchronized.
+- **Approved in principle (Kevin, October 26)** with three adjustments, which this revision applies: the Differentiation
+  milestones are committed (separate from the 220 count, no implementation yet), after V1 the Capabilities and
+  Differentiation work are prioritized together by value, and the v16 material is inspiration, not a mandatory UI design.
+- **Merge:** PR #88 is merged under the gate (CI success and a fresh independent review on the exact final head, no
+  unresolved finding, merge pinned to that head) and the merge is reported with its SHA. Nothing is installed on the desk
+  by this branch (docs only); the ChatGPT workspaces have **not** been synchronized by Claude — Kevin does that from the
+  merged version using the sync handoff.
 
 ## 7. Checks actually run for this change
 

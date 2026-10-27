@@ -22,7 +22,8 @@ workflows and ideas. Those products are references and sources of inspiration, n
 with them is not the success metric, and a different calculation is not a defect when it delivers the approved analytical
 purpose and is accurate, explainable, independently testable and reliable. Development is public-information-first and
 zero-purchase-first. TradeDesk is analysis only: no order execution, no broker-account changes, no credential, login or
-provider-account actions by any agent, no new data spending.
+provider-account actions by any agent, no new data spending. The DeepChart v16 material is visual inspiration, not a
+mandatory final UI design.
 
 Long-term objectives (approved as objectives, not as immediate work): professional multi-asset charting, studies and
 drawings; advanced DOM, footprint, order flow, liquidity heatmaps, depth analytics and volume analysis; reliable market
@@ -53,16 +54,23 @@ Repository: https://github.com/Double00kevin/TradeDesk (private). Live checkout 
 - **Accepted on the desk: 154 of 220** (features 49/88, E records 17/28, additional capabilities 5/16, study inventory
   83/88). "Accepted" = the row's checks PASS on the desk on a current build against independent expected values from
   the recordings, and its look passed an independent review.
-- **Open: 66 rows = 56 BUILT, 9 PARTIAL, 1 UNRESOLVED (F03).** All are built in code. They need: live Rithmic sessions
+- **Open: 66 rows = 56 BUILT, 9 PARTIAL, 1 UNRESOLVED (F03).** Not all are fully built: BUILT means the bounded
+  capability exists in source and waits for acceptance; PARTIAL means a related implementation exists but the agreed
+  behaviour or its acceptance is unfinished; UNRESOLVED means conflicting records. They need: live Rithmic sessions
   (28 rows), Schwab during market hours (22), Kevin's physical checks or decisions (12), recordings or calendar days the
   desk does not have and PARTIAL closeouts (11); a row can be in more than one group.
 - **Independently demonstrated equivalence with any commercial product: 0 of 220** — and that is not the goal.
-- **Code:** `main` 4439267 (PR #87). The desk's installed build was last recorded as 535632c (PR #81) on October 25.
+- **Code:** `main` 4439267 (PR #87). The live checkout is at 4439267 (installed October 26 at 14:11 and 14:53 CT); the
+  desk hub has run since 14:11:19 CT.
+- **October 26 desk events:** the scheduled endurance run is FAILED / INCOMPLETE (system-wide memory exhaustion caused by
+  `codex-computer-use.exe` at 09:18 CT; the supervisor restarted the hub in 6 s; 3 torn records dropped); an unexpected
+  shutdown at 10:56 CT left no recording until 14:11 CT. Nothing was counted. Kevin's decision: Codex computer-use stays
+  closed during acceptance runs. Details: STATUS "Desk state, October 26".
 - **Reference research (October 26):** of 120 DeepChart / DeepDOM / DeepGamma studies, 55 equivalent to TradeDesk's by
   documentation, 37 comparable but materially different, 15 missing (13 need licensed CBOE data), 13 unverifiable
   (vendor publishes no method). Research only; no development batch was authorized from it.
 
-## 4. Approved development priorities (three outcomes, in order)
+## 4. Approved development priorities (three outcomes: V1 first, then 2 and 3 together by value)
 
 1. **Foundation — V1 daily-use milestone (now).** The futures desk trustworthy for daily use on live Rithmic data: live
    data and history rows, stability (budgets, 6.5 h endurance), recovery (durable history, provider transition, backup),
@@ -73,14 +81,17 @@ Repository: https://github.com/Double00kevin/TradeDesk (private). Live checkout 
    closeouts, catalog closeout), then improvements chosen by analytical benefit, dependencies, reliability and effort on
    the current architecture. Improve existing features before duplicating. The reference research is an input; a vendor
    difference becomes a requirement only by Kevin's recorded decision in PROJECT.
-3. **Differentiation — custom GEX analytics and embedded AI.** Essential objectives of the original vision. Their
+3. **Differentiation — custom GEX analytics and embedded AI.** Essential objectives of the original vision; after V1
+   they are prioritized together with the Capabilities work by analytical value, dependencies and practical importance,
+   never postponed automatically until every remaining row and vendor-inspired improvement is complete. Their
    architectural requirements are protected in every change from now on (read-only access through the hub's contracts;
    no order / account / credential path; local-first — any model call leaving the PC is Kevin's spending and privacy
    decision; explainability with cited inputs; replay determinism; resource budgets; no invented data). Extension points
    exist today: the gamma method constant and service (`src/core/gex.mjs`, `server/desk/gex.mjs`, `src/core/gex-heatmap.mjs`) and options rules, the chain capture store with as-of
    history, the hub's read-only API routes, recorder / replay, the study library and Pattern Builder inputs, the runtime
-   tool API with sandbox and budgets. Concrete rows (proposed G1–G3 GEX, A1–A3 AI milestones) are added when Kevin
-   approves them.
+   tool API with sandbox and budgets. G1–G3 (GEX) and A1–A3 (AI) are **committed future product milestones** in
+   PROJECT (Kevin, October 26), kept outside the 220-row Complete count until each acceptance contract is defined, not yet
+   authorized for implementation, and never optional.
 
 ## 5. GEX and embedded-AI objectives (short form for the Project instructions)
 
@@ -113,9 +124,9 @@ Repository: https://github.com/Double00kevin/TradeDesk (private). Live checkout 
 |---|---|
 | Trading HQ Space → TradeDesk Project Hub, pinned summary / vision | Replace any "modelled on / parity with DeepCharts" wording with §1 of this handoff. Add the three outcomes (§4). |
 | TradeDesk Project → instructions | Paste §1 (vision), §2 (files and ownership), §6 (boundaries) and §5 (GEX / AI objectives). State: "Repository truth at `main` <SHA>; PROJECT.md owns scope, STATUS.md owns progress, DECISIONS.md owns decisions, AGENTS.md owns execution policy." If the workspace holds instructions saying ChatGPT or GPT owns scope / status reconciliation (an October 10 PROJECT built-capabilities note said "GPT owns scope/status reconciliation"; PR #88 marks that split as history), replace them: Claude maintains the documents now; every PR gets an independent review (Codex, or a fresh reviewer that has not seen the author's reasoning) under the operating policy. |
-| TradeDesk Project → progress note | Replace the counts with §3 (154 / 220; 66 open = 56 / 9 / 1; `main` SHA; desk build). |
+| TradeDesk Project → progress note | Replace the counts with §3 (154 / 220; 66 open = 56 / 9 / 1, not "all built"; `main` SHA; live checkout at 4439267; the October 26 desk events). |
 | Any saved "parity gap list" or "DeepCharts feature checklist" | Mark as reference research (October 26 folder); it is not the backlog. The backlog is PROJECT's rows and STATUS's needs table. |
-| Open decisions list | Replace with the eight items in [the reconciliation report §5](2026-10-26-product-direction-reconciliation.md). |
+| Open decisions list | Replace with the open items in [the reconciliation report §5](2026-10-26-product-direction-reconciliation.md) (items 2–7; item 1 is decided: committed milestones; item 8 is the approval given October 26). |
 | Codex review instructions (if stored there) | Unchanged: review PRs independently on the exact head commit; findings must be resolved before merge; a review with no findings does not replace test evidence. |
 
 **Do not** mark the workspaces as synchronized until these edits are made and read back against the merged files.
