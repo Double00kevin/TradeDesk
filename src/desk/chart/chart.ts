@@ -201,6 +201,27 @@ export class Chart {
     }));
   }
   /**
+   * The Confluence Identifier band(s) under the pointer — bar i, price `tick` inside a band drawn there — as hover lines
+   * (DEFINITIONS#confluence-identifier "hover lists members"; looks round 8 review): the band's label and its members with
+   * their prices, wherever the band is drawn — ahead of the bar's own row tooltip (which covers the bar's price range, where a
+   * band usually lies) and alone outside it. The bar details on hover and the Inspector list them too. Study output unchanged.
+   */
+  private confluenceBandLines(i: number, tick: number): string[] {
+    const inst = this.store?.inst, vals = this.studyValues(), out: string[] = []; if (!inst) return out;
+    const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    for (const st of this.config.studies) {
+      if (!st.enabled || this.libIdOf(st.type) !== 'tdconfluence') continue; const v = vals[st.id]; if (!v?.values) continue;
+      const zones = (v.values._zones ?? []) as any[], n = this.bars.length, drawn = zones.filter(z => z.known < n && i >= z.from && (z.to == null || i <= z.to));
+      const bands = this.confluenceBandsAt(v.values, i); // the same zones, in the same order, with their members
+      drawn.forEach((z, k) => {
+        if (!(tick >= z.bottom && tick <= z.top)) return;
+        const members = bands[k]?.members ?? [];
+        out.push('<b>' + esc((st.name?.trim() || 'Confluence') + ' ' + String(z.label ?? '')) + '</b>' + (members.length ? ' · members ' + members.map(([nm, tk]) => esc(nm) + ' ' + formatTick(inst, tk)).join(', ') : ''));
+      });
+    }
+    return out;
+  }
+  /**
    * Profile / level studies at bar i (F07.05; docs/CHART.md#inspection "Study values"): the value each had at that bar, as
    * drawn — profile levels' developing POC / value area and the naked levels still untraded there; the session profile that
    * holds the bar (POC / VAH / VAL, and its developing levels when on); the Initial Balance of that session; session levels
@@ -3639,8 +3660,9 @@ export class Chart {
       const bar = this.bars[i], tick = Math.round(this.tickAt(y)), isFp = this.config.style === 'footprint', fp = this.config.footprint;
       const rt = isFp ? this.rowTicks() : 1, key = Math.floor(tick / rt) * rt, c = isFp ? this.footprintCellsOf(i, rt) : footprintCells(bar, 1);
       const r = c.rows.get(key) ?? [0, 0, 0], [sell, buy, none] = r, f = (v: number) => formatCount(v, fp.numbers);
+      const bandLines = this.confluenceBandLines(i, tick); // a Confluence band under the pointer names its members first (looks round 8)
       if (tick >= bar.low - 1 && tick <= bar.high + 1) {
-        const lines = [`<b>${formatTick(inst, key)}${rt > 1 ? '–' + formatTick(inst, key + rt - 1) + '</b> · ' + rowTickText(inst, key, rt) : '</b>'}`,
+        const lines = [...bandLines, `<b>${formatTick(inst, key)}${rt > 1 ? '–' + formatTick(inst, key + rt - 1) + '</b> · ' + rowTickText(inst, key, rt) : '</b>'}`,
           `Bid ${f(sell)} × Ask ${f(buy)}${none ? ' · no side ' + f(none) : ''}`, `Δ ${buy - sell >= 0 ? '+' : ''}${f(buy - sell)} · Vol ${f(sell + buy + none)}`];
         if (isFp && fp.showImbalance && fp.highlight === 'imbalance' && c.filter !== 'unavailable') {
           const imb = footprintImbalances(c.rows, fp, rt), same = fp.compare === 'horizontal';
@@ -3651,7 +3673,10 @@ export class Chart {
         if (isFp && c.filter !== 'off') lines.push(filterText(c, fp));
         if (bar.fpMissing && c.filter !== 'unavailable') lines.push('⚠ footprint incomplete: ' + formatCount(c.priced, fp.numbers) + ' of ' + formatCount(bar.volume, fp.numbers) + ' contracts have a price');
         this.tooltip.innerHTML = lines.join('<br>');
-        this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.min(x + 14, L.width - 150) + 'px'; this.tooltip.style.top = Math.max(0, y - 50) + 'px';
+        this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.min(x + 14, L.width - (bandLines.length ? 280 : 150)) + 'px'; this.tooltip.style.top = Math.max(0, y - 50) + 'px';
+      } else if (bandLines.length) { // the band beside the bar's own price range: its members alone
+        this.tooltip.innerHTML = bandLines.join('<br>');
+        this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.min(x + 14, L.width - 280) + 'px'; this.tooltip.style.top = Math.max(0, y - 50) + 'px';
       }
     }
     // Bar details on hover (docs/CHART.md#inspection): only where no other hover text is shown.
