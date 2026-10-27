@@ -31,6 +31,7 @@ import { streamRecords, streamWarmup, signalsFrom, Books } from '../lib/flow-exp
 import { tradingDateOf, tickBars, zigzagOf, deltaPct, confluenceTd, unfinished, bestOfLevels, regimeMinutes, bookReadings, ReloadReading, WallReading } from '../lib/expect-studies.mjs';
 import { heatSamples, restarts, appliedAt, reloadThresholdOf, trackerOf, stopSpotterOf, importantLevels, paceRestartAt } from './studies.mjs';
 import { twoSession, closeTwo } from './charts2.mjs';
+import { decodePng, encodePng, enlarge } from '../lib/png.mjs';
 
 const TPO_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 const pad = x => String(x).padStart(2, '0');
@@ -272,7 +273,7 @@ export class Looks {
   /**
    * Where to look for `kind` ('reload': a TD Reload band; 'wall': a confirmed TD Wall, ended held / broken / pulled preferred;
    * 'wallActive': a confirmed wall active at the clock, so the DOM TD column can show its W; 'wallHeldBroken': a confirmed wall
-   * that ended held or broken — E10's second screenshot): the primary at the target, else the
+   * that ended held or broken — E10's second screenshot; 'wallHeld': one that ended held — E10's third): the primary at the target, else the
    * whole day of the primary, then of each other instrument (day scans; --looks-scan target: none) — the replay is sought there.
    * Returns { key, clockUs, f (readings at that clock), item (the band / wall framed), how, log }, or { none, log }.
    */
@@ -450,6 +451,7 @@ export function pickNow(kind, f, key) {
   const c = f.wall.walls.filter(w => w.state === 'confirmed');
   if (kind === 'wallActive') return sessionPick(c.filter(w => w.end == null), key, t);
   if (kind === 'wallHeldBroken') return sessionPick(c.filter(w => HELD_BROKEN.includes(w.end)), key, t);
+  if (kind === 'wallHeld') return sessionPick(c.filter(w => w.end === 'held'), key, t);
   return better(sessionPick(c.filter(w => ENDED.includes(w.end)), key, t), sessionPick(c, key, t));
 }
 /** The band / wall to seek to from a day scan (session preference; times include the seek clock); for 'wallActive' one confirmed for ≥ 4 s. */
@@ -459,6 +461,7 @@ export function pickScan(kind, sc, key) {
   const c = sc.wall.walls.filter(w => w.state === 'confirmed');
   if (kind === 'wallActive') return sessionPick(c.filter(w => w.endAt == null || w.endAt - w.conf >= 4000), key, t);
   if (kind === 'wallHeldBroken') return sessionPick(c.filter(w => HELD_BROKEN.includes(w.end)), key, t);
+  if (kind === 'wallHeld') return sessionPick(c.filter(w => w.end === 'held'), key, t);
   return better(sessionPick(c.filter(w => ENDED.includes(w.end)), key, t), sessionPick(c, key, t));
 }
 /** The day scan's band / wall x in readings f (same side and price, start within 5 s; the scan samples differently), or null. */
@@ -538,7 +541,7 @@ export const LOOKS = [
     lookFor: ['ACCEPTANCE F13.03: "TD Reload bands at 11:58 vs DEFINITIONS#td-reload (visual; threshold and counts automated)."', 'DEFINITIONS td-reload Drawn: "a band across the level from confirmation to end, labelled with reload count and pulled/consumed totals"; Band: "confirmed at the reload that brings the level\'s reloads within the band window to the band count" (2 in 60 s); ends "when price trades 2 ticks through it, or when no reload occurs for a band window"'], fn: reloadLook },
   { id: 'F13.05', rows: ['F13.05', 'F08.07', 'E11'], file: 'looks-F13.05-wall-dom.png', what: 'TD Wall (lib:tdwall, defaults) on a 1-minute chart beside a DOM with the TD column, at an instrument / replay time where a confirmed wall is active at the clock (found as for F13.03), the DOM centred on it',
     lookFor: ['ACCEPTANCE F13.05: "TD Wall on the DOM TD column at 11:58: W rows = the chart\'s walls (absorption and thresholds automated)."', 'DEFINITIONS td-wall Drawn: "DOM: the row outlined while active"; DOM TD column: "W confirmed TD Wall (w candidate)". F08.07 / E11: the TD Wall part is this look; TD ORP projections need ≥ 20 sessions of minute history (live, group 1)'], fn: wallDomLook },
-  { id: 'E10', rows: ['E10'], file: 'looks-E10-wall.png', what: 'TD Wall (lib:tdwall, defaults) on a 1-minute chart, ≥ 14 px per bar, framed on a confirmed wall (an ended held / broken / pulled one preferred; found as for F13.03); when that one did not end held or broken, a second chart framed on one that did (looks-E10-wall-2-held-broken.png, day scan, inside trading hours preferred) or the statement that none exists',
+  { id: 'E10', rows: ['E10'], file: 'looks-E10-wall.png', what: 'TD Wall (lib:tdwall, defaults) on a 1-minute chart, ≥ 14 px per bar, framed on a confirmed wall (an ended held / broken / pulled one preferred; found as for F13.03); when that one did not end held or broken, a second chart framed on one that did (looks-E10-wall-2-held-broken.png, day scan, inside trading hours preferred) or the statement that none exists; when no framed wall ended held, a third chart framed on one that did (looks-E10-wall-3-held.png) or the statement that none exists on the day',
     lookFor: ['ACCEPTANCE E10: "TD Wall bands at 11:58: states held / broken / pulled vs DEFINITIONS#td-wall (visual; thresholds automated)."', 'DEFINITIONS td-wall Drawn: "a horizontal band at the wall price from confirmation to its end, thickness by peak size, label with absorbed ratio and end state"; States: "Candidate (provisional, hollow) → confirmed → held / broken / pulled / expired"'], fn: wallLook },
   { id: 'E04', rows: ['E04'], file: 'looks-E04-swing-hover.png', what: 'session volume profiles, layout Swing legs (Zig Zag 20 ticks), 1-minute chart with the newest bar at the right edge (the developing leg in view); the pointer on the newest completed leg\'s profile at its POC',
     lookFor: ['ACCEPTANCE E04: "Hover a completed swing leg: its note names both swings and their confirming bars (visual)."', 'DEFINITIONS e04 item 1: "Each swing\'s confirmation time and the confirming bar … the developing leg outlined dashed until its end swing is confirmed"'], fn: swingLook },
@@ -546,7 +549,7 @@ export const LOOKS = [
     lookFor: ['ACCEPTANCE E08: "Acceleration / slowdown / exhaustion marks vs DEFINITIONS#td-pace on the desk replay (events need the 30-min baseline)."', 'DEFINITIONS td-pace Drawn: "▲/▼ acceleration, ◇ slowdown, ✕ exhaustion at the bar containing the event time; pressure/absorption levels as horizontal lines from confirmation to invalidation, absorption dashed"'], fn: paceLook },
   { id: 'E18', rows: ['E18', 'Flow: Stop Spotter'], file: 'looks-E18-stop-spotter.png', what: 'MBO panel (Stop Spotter list) beside a 1-minute chart in a link group no other panel uses, so that chart is the first chart of the market in the group and supplies the swing-point pools (DEFINITIONS R12)',
     lookFor: ['ACCEPTANCE E18: "MBO panel Stop Spotter at 11:58: each entry is a stop-run sweep of FL-SIG-SWEEPS (pools per definition)."', 'DEFINITIONS stop-spotter: "trades ≥ 1 tick beyond a pool level (within 2 ticks of it at the sweep\'s start) and its size ≥ the 95th percentile of the session\'s sweep sizes so far (C8, minimum 20 sweeps)"; label "pool name and outcome" (run continued / reversed at +30 s)'], fn: stopSpotterLook },
-  { id: 'E20', rows: ['E20'], file: 'looks-E20-regime.png', what: 'heatmap chart (preset) with the Bid/ask spread and Book speed panes; the TD Regime strip under the price plot, every completed minute it shows listed; then the pointer on strip cells (one screenshot each): one provisional, one confirmed, one inside the warm-up after a gap (when the strip has one) and each cell whose class differs from the harness\'s',
+  { id: 'E20', rows: ['E20'], file: 'looks-E20-regime.png', what: 'heatmap chart (preset) with the Bid/ask spread and Book speed panes; the TD Regime strip under the price plot, every completed minute it shows listed; the strip alone enlarged 4× wide and 8× tall (nearest neighbour, looks-E20-regime-strip-zoom.png) so each cell\'s colour and style can be read; then the pointer on strip cells (one screenshot each): one provisional, one confirmed, one inside the warm-up after a gap (when the strip has one) and each cell whose class differs from the harness\'s',
     lookFor: ['ACCEPTANCE E20: "regime strip sequence (cells = regime in force; class in the hover) vs DEFINITIONS#td-liquidity-regime."', 'DEFINITIONS: "a coloured strip along the bottom of the chart/heatmap, one cell per minute, label in the status bar"; "A new class becomes the regime only after 2 consecutive completed minutes meet it"; "A gap or session start clears the current regime: it is unknown until a class is confirmed again after the restart; the last confirmed regime stays as history" (td-regime v2: classified cells without a current regime faint; readout CURRENT / STALE / MARKET CLOSED / NO DATA / WARMING / UNCONFIRMED with "last confirmed X hh:mm")'], fn: regimeLook },
   { id: 'delta-pct', rows: ['Flow: Delta % Highlight'], file: 'looks-delta-pct.png', what: 'Delta % Highlight (lib:tddeltapct, T 25, labels on) on a 1-minute chart, ≥ 14 px per bar',
     lookFor: ['ACCEPTANCE: "Look: highlighted bars marked ▲ / ▼ with the value."', 'DEFINITIONS delta-pct-highlight: "Highlighted when |Δ%| ≥ T (default 25) … (▲ under the low for buying, ▼ over the high for selling) with the value; the forming bar hollow"'], fn: deltaPctLook },
@@ -726,15 +729,29 @@ async function wallDomLook(L) {
 async function wallLook(L) {
   const sel = await L.findBook('wall'), id = await wallChart(L, sel);
   const shots = [await L.shot(id, 'looks-E10-wall.png')], numbers = ['Screenshot 1 — looks-E10-wall.png:', ...bookLines(L, sel, 'wall')];
+  const where = String(L.a.looksScan || 'day') === 'target' ? 'the page\'s held columns at the target only: --looks-scan target' : 'the primary at the target and whole-day scans of every instrument';
+  const framedEnds = sel.item ? [sel.item.end] : []; // the end states the screenshots so far show
   if (!sel.none && !HELD_BROKEN.includes(sel.item?.end)) {
     await L.restoreClock(); // (the readings at the target are read with the page at the target)
     const s2 = await L.findBook('wallHeldBroken');
-    if (s2.none) numbers.push('Held / broken: **no confirmed TD Wall that ended held or broken was found** on ' + L.day + ' (' + (String(L.a.looksScan || 'day') === 'target' ? 'the page\'s held columns at the target only: --looks-scan target' : 'the primary at the target and whole-day scans of every instrument') + ') — those two band styles cannot be judged on this replay. Where the harness looked: ' + s2.log.join(' · '));
+    if (s2.none) numbers.push('Held / broken: **no confirmed TD Wall that ended held or broken was found** on ' + L.day + ' (' + where + ') — those two band styles cannot be judged on this replay. Where the harness looked: ' + s2.log.join(' · '));
     else {
       const id2 = await wallChart(L, s2); shots.push(await L.shot(id2, 'looks-E10-wall-2-held-broken.png'));
       numbers.push('Screenshot 2 — looks-E10-wall-2-held-broken.png (the first one did not end held or broken; this one is framed on a wall the harness reads as ' + (s2.item?.end ?? '?') + '):'); for (const x of bookLines(L, s2, 'wall')) numbers.push(x);
+      if (s2.item) framedEnds.push(s2.item.end);
     }
   } else if (!sel.none) numbers.push('The framed wall ended ' + sel.item.end + ': no second screenshot.');
+  // Held: when no framed wall ended held (round 8 review: the held band style was in no picture on either day), a third
+  // screenshot framed on one that did (findBook 'wallHeld') — or looks.md says that none exists on the day.
+  if (!sel.none && !framedEnds.includes('held')) {
+    await L.restoreClock();
+    const s3 = await L.findBook('wallHeld');
+    if (s3.none) numbers.push('Held: **no confirmed TD Wall that ended held was found** on ' + L.day + ' (' + where + ') — the held band style cannot be judged on this replay. Where the harness looked: ' + s3.log.join(' · '));
+    else {
+      const id3 = await wallChart(L, s3); shots.push(await L.shot(id3, 'looks-E10-wall-3-held.png'));
+      numbers.push('Screenshot 3 — looks-E10-wall-3-held.png (no framed wall ended held; this one is framed on a wall the harness reads as ' + (s3.item?.end ?? '?') + '):'); for (const x of bookLines(L, s3, 'wall')) numbers.push(x);
+    }
+  } else if (!sel.none) numbers.push('A framed wall ended held: no third screenshot.');
   numbers.push('States to judge on the picture: a band from confirmation to its end, thickness by peak size, label with absorbed ratio and end state (held: traded ≥ threshold and the best ≥ 4 ticks away; broken: a print beyond it; pulled: size < 25 % of peak and the fall exceeds the volume traded there that second); candidates hollow / dotted.');
   return { shot: shots, numbers };
 }
@@ -891,6 +908,28 @@ async function stopSpotterLook(L) {
 
 // ---- E20 regime strip --------------------------------------------------------------------------------------------------------
 /**
+ * The regime strip of chart `id`, enlarged (round 8 review: the strip cells were judged on 3× / 8× nearest-neighbour crops made
+ * by hand): the chart canvas rows the strip occupies (data-regime-strip y / h, ± 2 px) screenshotted with the pointer parked,
+ * then every pixel made an sx × sy block (lib/png.mjs) — the same pixels as looks-E20-regime.png, nothing redrawn. Sizes are
+ * reported in the screenshot's own (device) pixels: a scaled display makes the clip dpr× larger than the CSS rectangle.
+ * Supplementary evidence only: it never fails the look — returns { file, rows, sx, sy, cellPx, dpr }, or { error } when the
+ * capture, the enlargement or the write failed, or null when no strip cell is drawn or the canvas cannot be located.
+ */
+async function stripZoom(L, id, strip, sx = 4, sy = 8) {
+  if (!strip?.cells?.length) return null;
+  const box = await L.ui.panel(id).locator('canvas.chart-canvas').boundingBox().catch(() => null); if (!box) return null;
+  try {
+    await L.park();
+    const y0 = Math.max(0, Math.floor(strip.y) - 2), rows = Math.min(Math.ceil(strip.h) + 4, Math.ceil(box.height) - y0);
+    const img = decodePng(await L.page.screenshot({ clip: { x: box.x, y: box.y + y0, width: box.width, height: rows } })), dpr = img.width / box.width;
+    const file = 'screens/looks-E20-regime-strip-zoom.png';
+    await writeFile(join(L.dir, file), encodePng(enlarge(img, sx, sy)));
+    const cs = strip.cells, ws = []; for (let i = 1; i < cs.length; i++) if (cs[i][0] - cs[i - 1][0] === 60e3) ws.push(cs[i][1] - cs[i - 1][1]);
+    const w = ws.length ? ws.sort((a, b) => a - b)[ws.length >> 1] : null;
+    return { file, rows: img.height, sx, sy, cellPx: w == null ? '?' : Math.round(w * dpr * sx), dpr: Math.round(dpr * 100) / 100 };
+  } catch (e) { return { error: String(e?.message || e) }; }
+}
+/**
  * The strip cells to hover for E20 (round 7 review: no hovers): the newest provisional cell (a classified minute without a
  * current regime, drawn faint), the newest confirmed one (a current regime, drawn strong) and — after a gap ("no data") — the
  * middle cell of the warm-up that follows the newest gap with one. cells: data-regime-strip cells [start ms, x, class / status,
@@ -941,6 +980,7 @@ async function regimeLook(L) {
   await L.ui.chart(id, 'Lower panes', 'Bid/ask spread'); await sleep(300); await L.ui.chart(id, 'Lower panes', 'Book speed'); await sleep(300);
   await waitFor(async () => { const p = await L.ui.info(id); return p?.data?.regimeStrip ? p : null; }, { timeoutMs: 30_000, what: 'regime strip' }).catch(() => null); await sleep(500);
   const shots = [await L.shot(id, 'looks-E20-regime.png')], strip0 = await L.ui.data(id, 'regimeStrip').catch(() => null), cells = strip0?.cells || [];
+  const zoom = await stripZoom(L, id, strip0); if (zoom?.file) shots.push(zoom.file); // the strip alone, enlarged (round 8 review); never fails the look
   // The data clock (the replay's position), as the desk's strip: a minute is complete once the clock has passed its end (11:57 at 11:58:00).
   const { samples, rs } = await L.book(), reg = regimeMinutes(samples, rs, L.bars1(), L.atUs), tr = trackerOf(samples, rs).filter(x => x.d != null).at(-1);
   const desk = await waitFor(async () => { const r = await hook(L.page, 'regime', [L.pid, 600]); return r && !r.pending ? r : null; }, { timeoutMs: 30_000, what: 'desk regime minutes' }).catch(() => null);
@@ -981,10 +1021,12 @@ async function regimeLook(L) {
   const harnessText = (m, covered, rc = true) => !covered ? 'not re-derived (before the page\'s heat columns from ' + (fromMs == null ? '—' : ct(fromMs * 1000, true)) + ' CT)' : m.cls + (m.regime ? ' (regime ' + m.regime + ')' : ' (regime none' + (m.lastConfirmed ? '; last confirmed ' + m.lastConfirmed : '') + ')') + ' d ' + f(m.d) + ' u ' + f(m.u) + ' v ' + f(m.v) + (rc ? '' : ' (its first covered minute: its regime is not compared)');
   const missing = [];
   if (tg.provisional == null) missing.push('no provisional (faint) cell on the strip'); if (tg.confirmed == null) missing.push('no confirmed (strong) cell on the strip'); if (tg.warm == null) missing.push('no warm-up after a gap on the strip');
+  const zoomLine = zoom?.file ? 'Strip enlarged in ' + zoom.file + ': the strip rows of looks-E20-regime.png (' + zoom.rows + ' device px tall, ± 2 CSS px' + (zoom.dpr !== 1 ? '; display scale ' + zoom.dpr + '×' : '') + ') at ' + zoom.sx + '× wide and ' + zoom.sy + '× tall, nearest neighbour — every cell ' + zoom.cellPx + ' px wide there; same pixels as the first screenshot, no re-drawing.' : 'Strip not enlarged: ' + (zoom?.error ? 'the capture or the enlargement failed (' + zoom.error + ')' : strip0?.cells?.length ? 'the chart canvas could not be located' : 'no strip cells were drawn') + '.';
   return { shot: shots, numbers: [
     'Every completed minute the strip shows (' + table.length + (cells.length ? ', ' + ct(cells[0][0] * 1000) + ' – ' + ct(cells.at(-1)[0] * 1000) + ' CT, read from the page\'s data-regime-strip' : ' — strip cells not read: the desk\'s minutes') + '; a minute is complete once the data clock ' + ct(L.atUs, true) + ' CT has passed its end) — strip as drawn · desk (read-only hook `regime`: what the strip draws; its d / u / v from the 2 s heat columns, u = mean book updates / s of the minute\'s columns) · harness (DEFINITIONS#td-liquidity-regime on the 250 ms columns rebuilt from the recording: d = minute median depth ±10 ticks ÷ median of the previous ≤ 30 minutes, u = book updates / s ÷ the same, v = minute range ÷ the same; a minute containing a gap is "no data" and never in the medians, which hold the minutes after it, ≥ 10 else "warming"; regime after 2 consecutive minutes; a gap or session start clears the current regime until 2 consecutive minutes confirm one again — "regime none" then, with the last confirmed one as history). ≠ marks a differing class or regime — judge it from d / u / v (thresholds: Stressed d < 0.5 and (u > 2 or v > 2); Thin d < 0.7; Active u > 1.5 or v > 1.5; Thick d > 1.5 and v < 0.75):',
     ...table.map(x => ct(x.minute * 1000) + (x.differ ? ' ≠' : '') + ' — strip ' + stripCellText(x.cell) + ' · desk ' + deskText(x.desk) + ' · harness ' + harnessText(x.harness, x.covered, x.regimeCompared)),
     desk ? 'Desk readout: "' + (desk.display?.text ?? '—') + '" — state ' + (desk.display?.state ?? '—') + ' (market ' + (desk.display?.market ?? '—') + ', newest heat column ' + (desk.display?.ageMs == null ? '—' : (desk.display.ageMs / 1000).toFixed(1) + ' s') + ' before the data clock; STALE over 5 s while open); current regime ' + (desk.regime ?? 'none') + ', last confirmed ' + (desk.lastConfirmed ? desk.lastConfirmed + ' at ' + ct(desk.lastConfirmedAt * 1000) : '—') + (desk.provisional ? ' (forming ' + desk.provisional + ')' : '') + '; desk gaps (C7) ' + (desk.gaps.length ? desk.gaps.slice(-5).map(g => ct(g[0] * 1000, true) + '–' + ct(g[1] * 1000, true)).join(', ') : 'none') + '.' : 'The desk\'s regime minutes could not be read (hook `regime`).',
+    zoomLine,
     'Hovered strip cells (pointer on the cell, its tooltip; the view widened / panned for it, so these screenshots can show fewer minutes than the first): ' + (hovered.length ? hovered.join('; ') : 'none') + (missing.length ? ' — ' + missing.join('; ') : '') + '.',
     'Liquidity Tracker at the newest sample ' + (tr ? ct(tr.t * 1000, true) + ' CT: depth ' + tr.depth + ', d ' + tr.d.toFixed(3) : '—') + ' (ST-E20 compares it).'] };
 }
