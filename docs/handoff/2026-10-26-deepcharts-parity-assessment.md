@@ -12,6 +12,16 @@ the commercial products. This version judges every vendor study on user-facing b
 in four classes, and separates what TradeDesk has verified about itself from what has been demonstrated against the
 products (nothing, so far).
 
+**How to read this under the product direction of October 26 (later the same day; [DECISIONS](../../DECISIONS.md#oct26-product-direction)).**
+Kevin then set the success metric: TradeDesk is his own platform, the DeepCharts products are references and
+inspiration, and exact parity is *not* the goal. The inventory, the evidence classes and the four-class verdicts below
+remain valid research and are kept unchanged; what changes is their use. "Comparable but materially different" means a
+documented difference to weigh, not a defect; "missing" is split into missing *data* (the 13 licensed items) and missing
+*software* (the buildable items); "unverifiable" marks where TradeDesk's own definition is the only possible target.
+Sections 5 and 8 size what *reproduction* would take and are kept for that question only; neither is a plan. The
+[reconciliation report](2026-10-26-product-direction-reconciliation.md) says how this research feeds the Capabilities
+outcome, and the [product outcomes](../../PROJECT.md#product-outcomes) say what is being built.
+
 ## Recommendation in one paragraph
 
 Keep the delivery plan. Do not authorize a parity-development batch yet. By documentation, 55 of the 120 vendor studies
@@ -224,7 +234,9 @@ one after the observation step, is unchanged in shape and listed here so it is n
 (offline, replay-checkable, no engine bump): Important Levels weekly / monthly + prior VWAP + time filter; Zig Zag
 Highest-Lowest mode and retracement lines; footprint Single Print / Volume Cluster / Pull Back markers; Volume pane
 seconds mode and peak / absorption markers as rule inputs. A better-informed first batch would be chosen after §6 item 1,
-because the observation decides which CD differences matter in use.
+because the observation decides which CD differences matter in use. Under the October 26 product direction the choice is
+made by analytical benefit, not by parity: any of these items becomes work only as a PROJECT row Kevin approves, and the
+observation step is optional (it needs a licence Kevin has not said he holds).
 
 ## 9. Research coverage and what remains
 

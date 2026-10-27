@@ -1,7 +1,7 @@
 <a id="oct10-resume"></a>
-## Current status — October 25, 2026
+## Current status — October 26, 2026
 
-**Goal:** the PROJECT.md Complete scope, i.e. all 220 rows of [ACCEPTANCE](docs/ACCEPTANCE.md) accepted on the desk. Analysis only, any instrument, on live Rithmic (R|Trader Pro, Allow Plug-ins) plus Schwab. Main code is **535632c** (PR #81), installed and running on the desk; replay engine v18. **Session handoff (Cowork → Claude Code): [start here](docs/handoff/2026-10-25-session-handoff.md).**
+**Goal:** the PROJECT.md Complete scope, i.e. all 220 rows of [ACCEPTANCE](docs/ACCEPTANCE.md) accepted on the desk, in the order of the three [product outcomes](PROJECT.md#product-outcomes) (Kevin, October 26): Foundation (V1) first, then Capabilities, with the Differentiation objectives (custom GEX analytics, embedded AI) protected architecturally and given rows when Kevin approves them. TradeDesk is Kevin's own platform; the DeepCharts products are references ([vision](PROJECT.md#product-vision)). Analysis only, any instrument, on live Rithmic (R|Trader Pro, Allow Plug-ins) plus Schwab. **`main` on GitHub is 4439267** (PR #87, October 26: harness and endurance-guard fixes, operating policy, CI). The desk's installed build was last recorded as **535632c** (PR #81, replay engine v18) on October 25; whether PRs #84–#87 have been installed is not recorded here and was not checked by the October 26 documentation session. Procedures: [session handoff](docs/handoff/2026-10-25-session-handoff.md) (its "next steps" are historical; this section is current).
 
 **Accepted on the desk: 154 of 220.** Features 49/88, E records 17/28, additional capabilities 5/16, study inventory 83/88. Per-row evidence is in the [PROJECT](PROJECT.md) notes ("Accepted on the desk October …"); the list and its sources are in the [acceptance status](docs/handoff/2026-10-24-acceptance-status.md).
 
@@ -18,7 +18,7 @@ A row can appear in more than one group.
 
 **In progress (Claude):**
 - Looks round 8 on 535632c is **reviewed** (independent, October 25; whole-look rule). 10-23: 17 PASS / 0 FAIL / 2 CANNOT-JUDGE; 10-12: 13 / 0 / 6 (3 day limits, 3 incomplete); both: 30 / 0 / 8. Every readable number agreed. Incomplete: E10 held state (both days), Confluence hover member list (both days; possible defect), dom-important on 10-12 (no prior session); the bid/ask notch is not in frame. E20 cell styles verified on 10-12 ([review](docs/handoff/2026-10-25-looks-r8-review.md)). No acceptance count changed.
-- **The desk is running** (pid 7736). It was restarted twice on October 25:
+- **The desk was running** (pid 7736) when this was last checked on October 25 at 18:24 CT; the October 26 documentation session did not touch or re-check it. It was restarted twice on October 25:
   - **13:57 CT:** its process tree had ended at about 11:24 with no supervisor record.
   - **18:24 CT:** a refused COMEX subscription had left Rithmic "degraded" for the whole source.
 
@@ -42,7 +42,7 @@ A row can appear in more than one group.
 3. **Wave 3 — V1 closeout.** Fix Wave 2's defects, re-run only the affected checks (endurance only if it failed or its code changed), and Kevin's two V1 physical items. **Done when:** V1 is declared with an evidence table, then the work continues with Schwab group 2.
 
 **Blocked (waiting on the market or on data, not on Kevin):**
-- **Monday 08:10 CT endurance:** a one-time local scheduled task, `tradedesk-mon-endurance-20261026`. It is sized to cover 08:30–15:00 CT, checks visibility hourly, and runs no other harness. Nothing edits, installs, rebuilds or tests against the live checkout while it runs.
+- **Monday October 26 endurance:** the one-time scheduled task `tradedesk-mon-endurance-20261026` (sized for 08:30–15:00 CT, hourly visibility check, no other harness) produced a sample log in `runtime\acceptance\2026-10-26\endurance-081322` (08:13–15:07 CT); no judged report was in that folder at 16:20 CT, so END-RUN / END-LOSS are not yet known and nothing is counted. Reviewing it is the first Wave 2 item. Nothing edits, installs, rebuilds or tests against the live checkout while such a run is active.
 - **RTH checks** (watchlist, scanner, add, DOM / tape, F15.04 alert): Wave 2, not during endurance.
 - **Schwab rows:** need market hours.
 - **EM calibration:** needs weeks of captures.
@@ -52,16 +52,17 @@ A row can appear in more than one group.
 - **Ongoing:**
   - Keep R|Trader Pro logged in (Allow Plug-ins).
   - Renew the Schwab login every 7 days: `.\TradeDesk.cmd schwab-login`. Last renewed October 25.
-  - Monday: keep the four endurance test windows unminimized and uncovered, the monitor on and the PC unlocked, for well over half the run.
+  - During any scheduled endurance run: keep the four test windows unminimized and uncovered, the monitor on and the PC unlocked, for well over half the run.
 - **V1 physical checks:** name a backup folder (Backup and recovery); one pop-out on the second monitor (F19.05, F19.08).
 - **After V1:**
   - hear the alert chime (F08.08);
   - Narrator check (F02);
   - your R|Trader Pro execution CSV (F16.01–F16.05).
 - **Decisions:**
+  - **Product direction (PR #88, October 26):** one approval of the reconciled vision, outcomes and documentation, plus the substantive items listed in the [reconciliation report](docs/handoff/2026-10-26-product-direction-reconciliation.md) (rows for custom GEX / embedded AI now or after V1; licence and observation; Deep Trades data check; catalog mapping; backtest brackets; template pack; chain retention).
   - F03 (lightweight-charts 5.2.1);
-  - DeepGamma catalog closeout;
-  - any spending (the CME options entitlement; COMEX / NYMEX / CBOT depth are not needed for acceptance).
+  - DeepGamma catalog closeout (the October 26 research confirms the 14 + 5 name mapping from the vendor's article titles; the approval is still his);
+  - any spending (the CME options entitlement; COMEX / NYMEX / CBOT depth are not needed for acceptance). Zero-purchase-first: no reference-platform licence is assumed.
 - **The 41 CME holiday rows (F18.01):** Claude reads the CME page itself first, and asks only if that is blocked.
 
 **Where things are:**
@@ -75,7 +76,7 @@ A row can appear in more than one group.
 
 ### Development log (newest first)
 
-- **`docs/deepcharts-parity-2026-10-26` (docs only; no desk change):** read-only parity research — official DeepChart Pro / DeepDOM / DeepGamma documentation inventoried (≈ 200 pages, source-cited) and every vendor study judged on behaviour and method: of 120 studies, 55 equivalent by documentation, 37 comparable but materially different, 15 missing (13 licensed CBOE data), 13 unverifiable; no row has been compared with the products themselves (0 of 220 demonstrated). Next step recommended: authorized side-by-side observation on the same feed, no development batch yet (Kevin, October 26). [Assessment](docs/handoff/2026-10-26-deepcharts-parity-assessment.md) · [research folder](docs/research/deepcharts-parity-2026-10-26/README.md).
+- **`docs/deepcharts-parity-2026-10-26` (docs only; no desk change; PR #88, proposed, not merged):** (a) read-only reference-platform research — official DeepChart Pro / DeepDOM / DeepGamma documentation inventoried (≈ 200 pages, source-cited) and every vendor study judged on behaviour and method: of 120 studies, 55 equivalent by documentation, 37 comparable but materially different, 15 missing (13 licensed CBOE data), 13 unverifiable; no row has been compared with the products themselves (0 of 220 demonstrated); no development batch (Kevin, October 26). [Assessment](docs/handoff/2026-10-26-deepcharts-parity-assessment.md) · [research folder](docs/research/deepcharts-parity-2026-10-26/README.md). (b) Product-direction reconciliation (Kevin, October 26): TradeDesk's own vision and the three outcomes written into PROJECT, AGENTS, CLAUDE, STATUS and DECISIONS in place; consistency audit, decisions for Kevin and a copy-ready ChatGPT synchronization handoff. [Reconciliation report](docs/handoff/2026-10-26-product-direction-reconciliation.md) · [ChatGPT sync handoff](docs/handoff/2026-10-26-chatgpt-sync-handoff.md). Effective only when Kevin approves the direction and the PR is merged under the gate.
 - **`docs/operating-policy-ci` (docs + CI; no desk change):** one operating policy in AGENTS (modified Gate A: CI success and an independent review on the exact head), the V1 milestone and waves, and an offline GitHub Actions CI baseline (9 known guarded exceptions listed by name). [Handoff](docs/handoff/2026-10-26-docs-operating-policy-ci.md).
 - **`docs/looks-r8-review` (docs only; no desk change):** independent review of looks round 8 on both replay days under the whole-look rule — 30 PASS, 0 FAIL, 8 CANNOT-JUDGE (3 day limits, 5 incomplete), every readable number agreed; open items, cosmetic residuals and harness fixes listed. STATUS current section updated (manual Sunday run, Schwab renewed, desk restart). [Review](docs/handoff/2026-10-25-looks-r8-review.md).
 - **`fix/looks-r7` (acceptance looks harness only; no desk change):** round 7 screenshot reviews, 8 items — pointer parked before every shot (hover shots placed clear of the axis tags), every ua-tracker level in the plotted range listed, E20 table of every strip minute (11:57 included) with provisional / confirmed / post-gap warm-up hovers, centre-in bars in view, dom-important prior levels in chart and DOM, E10 held / broken second shot, annotations count in a lower pane, F13.03 per-time phases. [Handoff](docs/handoff/2026-10-24-fix-looks-r7.md).

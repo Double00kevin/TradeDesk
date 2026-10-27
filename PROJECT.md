@@ -21,17 +21,38 @@
 <a id="current-scope"></a>
 ## Overall agreement
 
-**STATUS: PARTIAL — the current desk has a substantial implementation; the full agreed product is not complete.** Updated October 24, 2026, Central time.
+**STATUS: PARTIAL — the current desk has a substantial implementation; the full agreed product is not complete.** Updated October 26, 2026, Central time.
 
 **Purpose (Kevin, October 17, 2026).** TradeDesk is Kevin's personal research and analysis desk for all markets — futures, stocks/ETFs, options and anything else the connected feeds carry. It is not limited to intraday futures. Analysis only: no order execution. No new data spending.
 
 **PROJECT.md is the single authoritative product scope and completion checklist.** It contains the full retained feature and study inventory, current delivery and remaining work. Update this file in place whenever scope or completion changes. A newer delivery summary cannot remove an item from this checklist; removal or narrowing requires Kevin's explicit decision here. Blocked items remain in scope, except the [licensed-data appendix](#appendix--requires-licensed-data-outside-complete), which Kevin placed outside Complete on October 17. Supporting design, decision, evidence and operating documents do not define competing product scope.
 
-The destination is a local Windows analytical trading desk covering **Deepcharts Pro + DeepDOM + DeepGamma Institutional-style functionality**, including the retained desktop and Web study targets. The DeepChart v16 material is the visual reference. Our implementations must have explicit calculations and independent validation; exact vendor equivalence is unresolved and must never be claimed.
+<a id="product-vision"></a>
+**Product vision (Kevin, October 26, 2026; [decision](DECISIONS.md#oct26-product-direction)).** TradeDesk is Kevin's own advanced, local, multi-market trading analysis platform. It incorporates the best capabilities and ideas demonstrated by DeepChart Pro, DeepDOM, DeepGamma and other leading platforms through TradeDesk's own transparent implementations, calculations, workflows and ideas. Those products are references and sources of inspiration, not a product to clone: exact parity with them is not the success metric, and a different calculation is not a defect when it delivers the approved analytical purpose and is accurate, explainable, independently testable and reliable. The retained vendor-derived rows below (F06–F19, E01–E39, the study inventory and the catalog names) stay the scope, each read as TradeDesk's own functional objective; the vendor article links in them say where the idea came from, not what the row must equal. The DeepChart v16 material remains the visual reference. Our implementations must have explicit calculations and independent validation; exact vendor equivalence is unresolved and must never be claimed. Development is public-information-first: public research, exchange and market-data documentation, credible documented methods, suitably licensed open-source components, our own models and our existing feeds; buying or reproducing a vendor product is not a prerequisite for completion, and a commercial reference is bought only to settle a specific, important uncertainty that public research and independent testing cannot. Missing market data and missing software functionality are recorded as different things.
 
 Markets include equities/ETFs, futures across exchanges, equity/index/futures options and extensible additional asset classes as suitable data becomes available. ES/NQ/QQQ/SPY are examples, not product limits. A feed that lacks trade size, aggressor, depth or classified options data cannot support those feature branches; show the limitation instead of inventing data.
 
 The product path is `TradeDesk.cmd`, `server/desk`, `src/desk` and `scripts/rithmic_bridge`. Earlier offline workspace, reference/history engine, installed-tool host and prep/review functions remain preserved capabilities and integration obligations; their existence outside the new desk does not count as completed integration.
+
+<a id="product-outcomes"></a>
+### Product outcomes (Kevin, October 26, 2026)
+
+The work is organized around three outcomes. They order and frame the rows of this file; they add, remove or relabel none, and the licensed-data appendix stays outside Complete. Internal TradeDesk acceptance (a row's checks PASS on the desk on a current build, its look reviewed independently) and equivalence to a commercial product are separate concepts and are kept separate everywhere.
+
+| Outcome | What it means | Where it is tracked |
+|---|---|---|
+| **1. Foundation — a stable daily-use TradeDesk** | The [V1 milestone](#v1-milestone): accurate live data, usable charts and DOM, recording and replay, recovery, performance and reliable integration, with no open defect that breaks real use. The immediate engineering priority; the approved V1 work already under way continues on its waves, and no second implementation branch is started for it. | [V1 milestone](#v1-milestone); [STATUS waves](STATUS.md#v1-waves) |
+| **2. Capabilities — a professional analytical workstation** | The remaining rows of this file accepted, then meaningful functionality and usability improvements on the current architecture. Improve an existing feature before adding a duplicate implementation. Prioritize by analytical benefit, dependencies, reliability and implementation effort, not by the number of vendor features reproduced. The [reference-platform research](docs/research/deepcharts-parity-2026-10-26/README.md) is an input (what is covered well, what is a genuine improvement, where our approach is better or worse, what is missing with practical value, what is publicly implementable, what is unverifiable, what needs licensed data); a vendor difference becomes a requirement only by Kevin's recorded decision here. | the F06–F19 rows, E records, inventories and additional capabilities; [acceptance status](docs/handoff/2026-10-24-acceptance-status.md); [comparison §0](docs/research/deepcharts-parity-2026-10-26/comparison.md) |
+| **3. Differentiation — custom GEX analytics and embedded AI** | Essential objectives of the original product vision, not afterthoughts: TradeDesk's own gamma-exposure models, market relationships, levels and flow analysis beyond the classic open-interest proxy; and an embedded AI that reads actual market data from the desk, interprets several signals together, uses TradeDesk's analytical tools and explains its findings. Their architectural requirements (below) are protected now; their more advanced development follows the Foundation. Concrete requirement rows for them are added to this file when Kevin approves them ([decision pending](DECISIONS.md#oct26-product-direction)). | this section; [DECISIONS](DECISIONS.md#oct26-product-direction); extension points below |
+
+**Long-term capabilities (approved objectives, not authorization to implement them all now):** professional multi-asset charting, technical studies and drawing tools; advanced DOM, footprint, order flow, liquidity heatmaps, market-depth analytics and volume analysis; reliable market data, recording, historical analysis, replay, backtesting, alerts and journaling; options and gamma-exposure analytics including custom GEX models, market relationships, levels and flow analysis; embedded AI that analyzes actual market data, interprets multiple signals, interacts with TradeDesk's analytical tools and explains its findings; an extensible architecture that admits additional studies, analytical models, AI capabilities and future ideas without rebuilding the platform. TradeDesk remains analysis-only.
+
+**Extension points that outcome 3 relies on (present today; verified in source and docs, not a claim that either objective is built):**
+
+- *Gamma.* `server/desk/gex.mjs` (method `cumulative_strike_gex_proxy_v1`, ported from TTD-V2 and reproduced on real snapshots) and `server/desk/gex-heatmap.mjs`; the [options rules](docs/OPTIONS.md) (selection, as-of time, expiry, weights, GEX conventions, spot-repriced zero gamma and envelopes, expected move, Black-76 futures options, presets and level groups); the chain capture store with as-of history (F14.13, accepted) and the expected-move calibration record. A custom GEX model is added as a further named method beside the proxy, with its own definition in [DEFINITIONS](docs/DEFINITIONS.md) / [OPTIONS](docs/OPTIONS.md), version, hand-worked expected values and acceptance check — the same contract every study already meets.
+- *Market-data and analysis services.* The hub on 127.0.0.1:8740 and its read-only routes (`/api/history`, `/api/options`, `/api/instruments`, `/api/datasets`, `/api/diagnostics`, the desk WebSocket), the recorder and the replay engine (as-of reads, seek, checkpoints, provenance), the study library with versioned study definitions, the Pattern Builder rule inputs and server-side alert rules, the backtest and journal records, and the read-only acceptance hook (`?acceptance=1`). An embedded AI reads these contracts; it does not get a private data path.
+- *Runtime tool API.* [Tool API 1 and 2](docs/TOOLS.md) with the untrusted-tool sandbox, the per-tool resource budget and pluggable study modules (`kind: "study"`, trusted, also Pattern Builder and alert inputs on the server). An AI assistant panel or an analytical model is installed through this path, without a host rebuild; a capability the API lacks is added to the API, not around it.
+- *Requirements protected from now on:* read-only access through the hub's contracts, with latest state kept separate from ordered events; no order, account or credential path; local-first — any model call that leaves the PC is a spending and privacy decision for Kevin; explainability — an AI finding names the studies, values, instruments and times it used, and an own GEX value names its inputs and method version; replay determinism — the same recording and model version give the same output; resource budgets — one resource-heavy job at a time, measured like any tool; no data invented where a feed lacks it.
 
 ### Reading delivery states
 
@@ -47,6 +68,7 @@ No entire feature family below is certified complete merely because its panel ex
 
 ### Contents
 
+- [Product vision](#product-vision) and [product outcomes](#product-outcomes)
 - [Built capabilities and their limits](#built-capabilities-and-their-limits)
 - [Full feature checklist](#full-feature-checklist)
 - [Complete study inventory](#complete-study-inventory)
@@ -426,7 +448,7 @@ AI assistance, paid/cloud reporting, external delivery and possible future Schwa
 
 | Decision | Adopted behavior and material limit |
 |---|---|
-| Product and visual direction | Local Windows, analysis only, Deepcharts Pro/DeepDOM/DeepGamma-style workflows and v16 visual reference; own explicitly validated equivalents. |
+| Product and visual direction | Local Windows, analysis only; TradeDesk's own platform ([vision](#product-vision), October 26) with DeepChart Pro / DeepDOM / DeepGamma as references and the v16 material as the visual reference; own explicitly validated implementations, labelled ours, never claimed vendor-equivalent. |
 | D02 markets | Generic registry/search for instruments the feeds carry; 35 built-in futures specs are a starting implementation, not a symbol ceiling. Equities/ETFs and equity/index/futures options remain. |
 | D03 data and rights | $0 new spending without concrete options/cost approval. Existing Rithmic through R\|Trader Pro and TradeDesk's own Schwab login; no other project is a runtime dependency. Futures-option gamma requires CME options entitlement; NQ/ES use labelled QQQ/SPY Schwab chains. Classified options needs a suitable licensed source. Personal use is intended; nonprofessional/licensing eligibility is not assumed. |
 | D04 trade semantics | Exchange aggressor when supplied; unknown stays unknown and separate. Volume/delta bars close on the crossing trade without splitting. Range bars start a new bar before a trade would exceed the configured high-minus-low cap; implemented and covered by an offline test. Gap/oversized/live acceptance remains; no traded prices/volume are invented at skipped prices. Renko reverses after two bricks. |
@@ -445,7 +467,7 @@ The journal's complete ledger must preserve approved import provenance, matching
 
 1. **Hypothetical fill simulation — resolved October 17 (Kevin):** in scope with simple settings — fee per contract/share, slippage in ticks, fill rule, fill delay and partial fills limited to traded volume at the price. Results are labelled hypothetical. Broker/order execution stays excluded.
 2. **Range bars — wording discrepancy resolved by source/test:** the builder opens a new bar before a trade would exceed the configured high-minus-low range. The offline range-cap test passes. Preserve gap/oversized/reversal/live acceptance requirements; do not manufacture traded prices or split away event identity.
-3. **Full catalog closeout:** retain the 14 desktop/19 Web variants and separately named study targets. Exact version/name/control mapping has not been completed; no aggregate count proves complete product parity.
+3. **Full catalog closeout:** retain the 14 desktop/19 Web variants and separately named study targets. Exact version/name/control mapping has not been completed; no aggregate count proves complete product parity, and product parity is not the success metric ([vision](#product-vision), October 26). The October 26 research confirms the October 22 draft's 14 + 5 name mapping from the vendor's own article titles ([assessment §7](docs/handoff/2026-10-26-deepcharts-parity-assessment.md)); Kevin's approval of that mapping is still pending.
 
 ## Missing work and completion requirements
 
@@ -474,6 +496,8 @@ The journal's complete ledger must preserve approved import provenance, matching
 3. **No open defect that breaks real use:** wrong numbers, data loss, feed drops, crashes, or a false source-health state.
 
 PARTIAL rows count toward V1 only for the parts named here. The rest of each such row stays open until it is fully accepted. Everything else follows V1 in the same scope: Schwab / gamma (group 2), journal, accessibility, the other own-definition and live items, recordings and calendar items, looks residuals, PARTIAL closeouts and the catalog closeout. Wave plan and progress: [STATUS](STATUS.md#oct10-resume).
+
+**Outcome order (Kevin, October 26, 2026; [product outcomes](#product-outcomes)).** V1 is outcome 1 (Foundation) and stays first. Outcome 2 (Capabilities) is the rest of this plan — the remaining rows in the October 11 group order, then improvements chosen by analytical benefit, with the reference-platform research as an input and no automatic requirement from a vendor difference. Outcome 3 (Differentiation: custom GEX models and embedded AI) has its architectural requirements protected from now on and gets its concrete rows when Kevin approves them; its advanced development follows the Foundation. This ordering changes no row, state, group or gate.
 
 **Path to completion — October 21, 2026 (Kevin: build the full Complete scope to 100%; Claude manages, merges and installs under the [operating policy](AGENTS.md#operating-policy) of October 25, which supersedes "without stopping").** Steps 1–4 are merged. "100%" means every row in Complete built and accepted; licensed-data appendix rows stay outside Complete (October 17); rows gated on external data or rights are built as far as the data allows and say what is missing. The step list below stays the scope map; work runs in waves of parallel cloud sessions on file-disjoint lanes:
 
@@ -547,12 +571,14 @@ Keep runtime data, recordings, layouts, bundles/screenshots/logs and secrets out
 
 | File | Single responsibility |
 |---|---|
-| **PROJECT.md** | **Master agreement, full features/studies, built/missing/blocked state and completion requirements. Start here for what TradeDesk will have.** |
-| STATUS.md | Current slice outcome, checks actually run, evidence limits and next action. A delivery report cannot shrink PROJECT scope. |
-| DECISIONS.md | Dated approval/rationale/provenance supporting adopted choices. Scope/default changes must also update PROJECT. |
+| **PROJECT.md** | **Master agreement: product vision and outcomes, full features/studies, built/missing/blocked state and completion requirements. Start here for what TradeDesk will have.** |
+| STATUS.md | Current progress: accepted counts, what each open row needs, blockers, the wave in progress and the next action, plus the development log. A delivery report cannot shrink PROJECT scope. |
+| DECISIONS.md | Dated approval/rationale/provenance supporting adopted choices, including the product direction. Scope/default changes must also update PROJECT. |
+| AGENTS.md (entry: CLAUDE.md) | Execution policy: roles, order of work, what Claude does without asking, the merge gate, desk and live-run rules, escalation. It does not define scope. |
 | RUNBOOK.md | Operator commands, start/stop/recovery and logical-job ownership. |
 | docs/DASHBOARD_DESIGN.md and docs/LIVE_PROTOCOL.md | Implementation architecture, detailed contracts and methods. Historical proposals are supporting records, not competing scope/status. |
-| docs/DASHBOARD_RESEARCH.md | Dated sources, recorded evidence, vendor reference gaps and unadopted research ideas. |
+| docs/DASHBOARD_RESEARCH.md and docs/research/ | Dated sources, recorded evidence, vendor reference inventories and unadopted research ideas. Research informs rows; it never adds them. |
+| docs/handoff/ | One dated report per change or study: evidence, limits and, for plans, their status at the time. Dated plans are historical unless this file or STATUS points at them. |
 
 Maintain one current version of this master checklist. Do not add stacked dated scope summaries or substitute a shorter feature list. Update each affected row and its evidence boundary in place. Historical provenance remains in the supporting records/Git history; the pre-consolidation uncommitted documents were also saved locally under `runtime/scope-consolidation/before/`.
 

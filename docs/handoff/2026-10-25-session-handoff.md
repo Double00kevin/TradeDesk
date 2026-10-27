@@ -5,6 +5,12 @@ state at handoff, what to do next, and how this work has been run. The current s
 [STATUS](../../STATUS.md); per-row acceptance is in [PROJECT](../../PROJECT.md) and
 [the acceptance status](2026-10-24-acceptance-status.md); each change has its own handoff in this folder.
 
+> **Dated, October 26:** the "State at handoff", "Next steps" and "Scheduled live work" sections are historical (the
+> Sunday checks and the Monday endurance task ran; see STATUS). The procedures below stay current. The standing
+> "Decisions made in this session" bullet about committing, merging and restarting without asking is superseded by the
+> [operating policy](../../AGENTS.md#operating-policy) (October 25); the product direction is in
+> [PROJECT](../../PROJECT.md#product-vision) and [DECISIONS](../../DECISIONS.md#oct26-product-direction) (October 26).
+
 ## State at handoff (Sunday October 25, 11:15 CT)
 
 - **Code on `main`: `535632c`** (PR #81). Installed on the desk, which is **running** (`TradeDesk.cmd status` →

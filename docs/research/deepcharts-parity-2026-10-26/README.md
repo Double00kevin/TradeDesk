@@ -4,7 +4,10 @@ Source-backed inventory of the official DeepChart Pro, DeepDOM and DeepGamma (De
 October 26, 2026, and its comparison with TradeDesk on `main` **4439267**. Research only: no code, runtime, data,
 configuration or live service was changed, and no desk run was started. The assessment that uses this folder is
 [docs/handoff/2026-10-26-deepcharts-parity-assessment.md](../../handoff/2026-10-26-deepcharts-parity-assessment.md).
-PROJECT.md stays the single scope document; nothing here adds, removes or relabels a row.
+PROJECT.md stays the single scope document; nothing here adds, removes or relabels a row. Under the product direction
+of October 26 ([PROJECT](../../../PROJECT.md#product-vision)) this folder is a reference inventory for TradeDesk's own
+platform: the equivalence verdicts are research, parity is not the success metric, and a vendor difference becomes a
+requirement only by Kevin's recorded decision.
 
 ## Files
 
