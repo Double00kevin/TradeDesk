@@ -15,6 +15,7 @@ import type { Panel } from './panel';
 const plainNumber = (n: any) => typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('en-US', { maximumFractionDigits: 20, useGrouping: false }) : String(n);
 import { finishProfile } from '../studies';
 import { sourceAlertText, sourceStatusText, bookStateText } from '../../core/source-status.mjs';
+import { windowMemoryText, windowHeapOver } from '../../core/window-memory.mjs';
 import { auctionPrintsCached, sessionTotals, AUCTION_RULE_TEXT } from '../../core/auctions.mjs';
 
 const fmtPrice = (m: any, tick: number | null) => tick == null ? '—' : formatTick({ tickSize: m.tickSize, priceDecimals: m.priceDecimals, display: m.display } as any, tick);
@@ -200,6 +201,7 @@ export function serverRows(o: any, error?: string | null): DiagRow[] {
   const m = o.memory || {};
   add('Hub heap', MB(m.heapUsed) + ' used of ' + MB(m.heapTotal) + ' (V8 limit ' + MB(m.heapLimit) + '; budget ' + MB(m.heapBudget) + ')' + (m.postGc ? '' : ' · not post-GC'), m.heapOver ? 'bad' : m.pressure ? 'warn' : 'ok');
   add('Hub RSS', MB(m.rss) + ' (budget ' + MB(m.rssBudget) + ')', m.rssOver ? 'bad' : 'ok');
+  for (const w of o.windows || []) add('Window heap', windowMemoryText(w), windowHeapOver(w) ? 'bad' : 'ok'); // each desk window's own JS heap, reported to the hub once a minute (src/desk/window-memory.ts)
   const e = o.eventLoop || {};
   add('Event-loop delay', e.p50 == null ? (e.window && e.window !== 'this minute so far' ? e.window : 'measuring (first read)') : 'p50 ' + e.p50 + ' ms · p99 ' + e.p99 + ' ms · max ' + e.max + ' ms ' + (e.window || 'since the last read') + (e.lastMinute ? ' · last minute max ' + Math.round(e.lastMinute.maxMs) + ' ms' : ''), e.max > 1000 ? 'bad' : e.p99 > 100 ? 'warn' : 'ok');
   const st = o.stalls;

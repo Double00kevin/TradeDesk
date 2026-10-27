@@ -44,6 +44,12 @@ export function loopDelay(metrics) {
  * HubMetrics (its event-loop figures are reported, not measured again).
  * memory/heapLimit are injectable for tests.
  */
+/** Each connected window's latest JS heap report (service.mjs noteWindowMemory), plain fields only; connections without one are skipped. */
+export function windowReports(clients) {
+  const out = [];
+  for (const c of clients || []) { const w = c && typeof c === 'object' ? c.memory : null; if (w) out.push({ label: w.label, used: w.used, total: w.total, limit: w.limit, peak: w.peak, first: w.first, since: w.since, at: w.at }); }
+  return out;
+}
 export async function observability({ desk, deskDir, metrics = null, memory = () => process.memoryUsage(), heapLimit = () => getHeapStatistics().heap_size_limit, now = () => Date.now() }) {
   const m = memory();
   const budgets = memoryReport({ heapUsed: m.heapUsed, rss: m.rss });
@@ -59,7 +65,7 @@ export async function observability({ desk, deskDir, metrics = null, memory = ()
     stalls: sw ? { thresholdMs: sw.thresholdMs, running: sw.timer != null, last: sw.stalls.slice(-20) } : null,
     sources,
     recorder: desk?.recorder ? { enabled: desk.recorder.enabled, lines: desk.recorder.lines, failures: desk.recorder.failures, recovered: desk.recorder.recovered?.length ?? 0 } : null,
-    markets: desk?.markets ? desk.markets.size : 0, clients: desk?.clients ? desk.clients.size : 0,
+    markets: desk?.markets ? desk.markets.size : 0, clients: desk?.clients ? desk.clients.size : 0, windows: windowReports(desk?.clients),
     logs: { server: log, errors: errLog },
   };
 }

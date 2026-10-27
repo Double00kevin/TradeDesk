@@ -23,6 +23,7 @@ applyTheme(activeTheme());
 window.addEventListener('storage', e => { if (e.key?.startsWith('tradedesk.desk.theme')) applyTheme(activeTheme()); });
 
 import { applyRestore, startMirror, APPLIED_KEY } from './browser-state';
+import { startWindowMemoryReport } from './window-memory';
 const conn = new Connection();
 const stores = new Stores(conn);
 stores.statusListeners.add(s => applyHubCalendar(s?.calendar)); // the hub's live market hours (Schwab, today … +1 year) for this page's session rules
@@ -89,6 +90,7 @@ stores.onAlerts(event => {
 conn.onState(s => { if (s !== 'open') renderFeed(); });
 stores.onStatus(() => renderFeed());
 conn.connect();
+startWindowMemoryReport(conn); // this window's JS heap to the hub once a minute (Diagnostics "Window heap", server.log; src/desk/window-memory.ts)
 
 function renderFeed() {
   const s = stores.status?.sources || {}, r = s.rithmic || { state: 'stopped' }, sim = s.sim || { state: 'stopped' };
