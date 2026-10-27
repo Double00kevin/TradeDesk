@@ -1,3 +1,8 @@
+<a id="deepcharts-parity-2026-10-26"></a>
+## DeepCharts reference-platform research — October 26, 2026
+
+Source-backed inventory of the official DeepChart Pro, DeepDOM and DeepGamma (Desktop and Web) documentation (about 200 pages read on October 26, 2026) and its row-by-row comparison with TradeDesk on main 4439267: [docs/research/deepcharts-parity-2026-10-26/](research/deepcharts-parity-2026-10-26/README.md) (inventories, evidence classes, comparison). Assessment (equivalence per study in four classes, what the 154 accepted rows do and do not prove, what full reproduction would take, authorized observation options): [handoff](handoff/2026-10-26-deepcharts-parity-assessment.md). Vendor pages publish defaults for a minority of settings and no formulas for proprietary studies; the DeepGamma market-maker suite uses licensed CBOE participant data (SPX only). Re-run when the vendor changelog gains an entry after v16 (August 13, 2026). **Reading (Kevin, October 26):** this is a reference inventory for TradeDesk's own platform ([vision](../PROJECT.md#product-vision)); the four equivalence classes are research, not a target or a requirement list, and a vendor difference becomes a PROJECT row only by Kevin's decision.
+
 <a id="oct10-check-ledger"></a>
 ## Reconciled evidence, commands and limitations — October 10, 2026 UTC
 
