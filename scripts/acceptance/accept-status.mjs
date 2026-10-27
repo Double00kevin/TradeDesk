@@ -76,12 +76,15 @@ export function scanReports(store, { since = null } = {}) {
       if (r.label !== 'desk') { runs.push({ day, run, skipped: 'not a desk report (' + (r.label || 'no label') + ')' }); continue; }
       const list = [...(r.checks || []), ...(r.verdicts || [])], at = r.startedAt || day, name = day + '/' + run;
       runs.push({ day, run, kind: r.kind || r.phase || 'report', checks: list.length });
-      for (const c of list) {
-        if (!c?.id || !c.status) continue;
-        const e = checks.get(c.id) || { pass: null, last: null };
-        if (!e.last || at >= e.last.at) e.last = { status: c.status, run: name, at };
-        if (c.status === 'PASS' && (!e.pass || at >= e.pass.at)) e.pass = { run: name, at };
-        checks.set(c.id, e);
+      // One id can appear several times in one report (a budgets verdict per phase, a check per instrument): the run's result
+      // for that id is PASS only when every one of them is PASS; otherwise the worst (FAIL before SKIP).
+      const inRun = new Map();
+      for (const c of list) { if (!c?.id || !c.status) continue; const s = inRun.get(c.id); inRun.set(c.id, s == null || s === 'PASS' ? c.status : s === 'FAIL' ? 'FAIL' : c.status === 'FAIL' ? 'FAIL' : s); }
+      for (const [id, status] of inRun) {
+        const e = checks.get(id) || { pass: null, last: null };
+        if (!e.last || at >= e.last.at) e.last = { status, run: name, at };
+        if (status === 'PASS' && (!e.pass || at >= e.pass.at)) e.pass = { run: name, at };
+        checks.set(id, e);
       }
     }
   }
@@ -108,7 +111,7 @@ export function judgeRow(row, project, checks) {
   const p = project.get(row.id) || null;
   const missing = row.checks.filter(id => !checks.get(id)?.pass);
   // A PASS that a newer run of the same check did not repeat (SKIP / FAIL after it) is stale: the newest evidence counts.
-  const stale = row.checks.filter(id => { const e = checks.get(id); return e?.pass && e.last && e.last.status !== 'PASS' && e.last.at > e.pass.at; }).map(id => { const e = checks.get(id); return id + ' ' + e.last.status + ' in ' + e.last.run + ' after PASS in ' + e.pass.run; });
+  const stale = row.checks.filter(id => { const e = checks.get(id); return e?.pass && e.last && e.last.status !== 'PASS' && e.last.at >= e.pass.at; }).map(id => { const e = checks.get(id); return id + ' ' + e.last.status + ' in ' + e.last.run + ' after PASS in ' + e.pass.run; });
   const passRuns = row.checks.filter(id => checks.get(id)?.pass).map(id => id + ' ' + checks.get(id).pass.run);
   const automated = row.checks.length ? (missing.length ? 'incomplete' : stale.length ? 'stale' : 'PASS') : 'none';
   const manualStep = classifyManual(row.manual), open = p?.open ?? { live: false, kevin: false };

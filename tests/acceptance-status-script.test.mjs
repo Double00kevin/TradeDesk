@@ -82,7 +82,7 @@ async function reportsDir() {
   // a container report (label "container") that must be ignored; a run with no report.json.
   await put('2026-10-23', 'run-191533', { label: 'desk', kind: 'acceptance-run', startedAt: '2026-10-23T20:00:00Z', checks: [{ id: 'CH-VOLBARS', status: 'PASS' }, { id: 'ST-ADX', status: 'FAIL' }, { id: 'ST-CVD', status: 'PASS' }] });
   await put('2026-10-24', 'run-081302', { label: 'desk', kind: 'acceptance-run', startedAt: '2026-10-24T13:13:02Z', checks: [{ id: 'ST-ADX', status: 'PASS' }, { id: 'ST-E08', status: 'PASS' }, { id: 'CH-TIMEBARS', status: 'PASS' }, { id: 'ST-IMPORTANT', status: 'SKIP' }, { id: 'ST-CVD', status: 'SKIP' }] });
-  await put('2026-10-24', 'budgets-seeks-002327', { label: 'desk', phase: 'seeks', startedAt: '2026-10-24T05:23:27Z', verdicts: [{ id: 'BUD-SEEK-COLD', status: 'PASS' }] });
+  await put('2026-10-24', 'budgets-seeks-002327', { label: 'desk', phase: 'seeks', startedAt: '2026-10-24T05:23:27Z', verdicts: [{ id: 'BUD-SEEK-COLD', status: 'PASS' }, { id: 'BUD-FRAME', status: 'PASS' }, { id: 'BUD-FRAME', status: 'FAIL' }, { id: 'BUD-INPUT', status: 'SKIP' }, { id: 'BUD-INPUT', status: 'PASS' }] });
   await put('2026-10-22', 'run-000001', { label: 'container', checks: [{ id: 'CH-HISTWINDOW', status: 'PASS' }] });
   await mkdir(join(dir, '2026-10-25', 'run-empty'), { recursive: true });
   return dir;
@@ -117,6 +117,9 @@ test('scanReports: newest PASS per check id over desk reports only; budgets verd
     assert.equal(checks.get('CH-HISTWINDOW'), undefined, 'the container report does not count');
     assert.deepEqual(checks.get('BUD-SEEK-COLD').pass.run, '2026-10-24/budgets-seeks-002327');
     assert.deepEqual(checks.get('ST-IMPORTANT'), { pass: null, last: { status: 'SKIP', run: '2026-10-24/run-081302', at: '2026-10-24T13:13:02Z' } });
+    // One id twice in one report (a verdict per phase): PASS and FAIL → that run's result is FAIL; PASS and SKIP → SKIP.
+    assert.deepEqual(checks.get('BUD-FRAME'), { pass: null, last: { status: 'FAIL', run: '2026-10-24/budgets-seeks-002327', at: '2026-10-24T05:23:27Z' } });
+    assert.deepEqual(checks.get('BUD-INPUT').last.status, 'SKIP');
     assert.deepEqual(runs.filter(r => r.checks != null).map(r => r.run), ['run-191533', 'budgets-seeks-002327', 'run-081302']);
     assert.ok(runs.some(r => r.skipped?.startsWith('not a desk report')));
     // --since drops the October 23 run: CH-VOLBARS has no PASS any more.
