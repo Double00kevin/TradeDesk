@@ -9,7 +9,7 @@ export const ADAPTER_API = 1;
 export const RESERVED_SOURCES = ['rithmic', 'sim', 'schwab'];
 export const CAP_STATES = ['yes', 'entitlement', 'conditional', 'not-implemented', 'no', 'synthetic', 'unknown'];
 export const LINE_TYPES = new Set(['S', 'T', 'TC', 'TX', 'TR', 'BB', 'QI', 'Q', 'QE', 'D', 'DE', 'HI', 'LO', 'OP', 'CL', 'SP', 'OI', 'TV', 'MM',
-  'BAR', 'BARE', 'REF', 'INC', 'SR', 'EX', 'OL', 'IU', 'VAP', 'HTE', 'ACK', 'AGG', 'GAP', 'SCAP']);
+  'BAR', 'BARE', 'REF', 'INC', 'SR', 'EX', 'OL', 'IU', 'VAP', 'HTE', 'ACK', 'AGG', 'GAP', 'SCAP', 'SE']);
 const SOURCE_STATES = ['connecting', 'connected', 'reconnecting', 'degraded', 'stopped', 'error', 'unavailable'];
 
 /** Problems with an adapter declaration (rule A1); empty when it is valid. `builtin` allows the reserved ids. */
@@ -78,6 +78,7 @@ export function lineChecker(adapter) {
     const type = line[0];
     if (type === 'S') { if (!SOURCE_STATES.includes(line[1])) err('A2', 'unknown line type: S state ' + line[1], line); if (line[1] === 'connected' || line[1] === 'degraded') connected = true; return; }
     if (type === 'ACK') { pendingAcks.delete(line[1]); return; }
+    if (type === 'SE') { if (typeof line[1] !== 'string' || !line[1].includes(':')) err('A2', 'unknown line type: SE without an instrument key', line); return; } // a service error about one instrument (a status, not market data)
     if (type === 'AGG') return;
     if (!connected) err('A3', 'market line before connected', line);
     switch (type) {

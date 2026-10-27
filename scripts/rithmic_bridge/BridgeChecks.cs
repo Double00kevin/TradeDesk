@@ -97,6 +97,16 @@ namespace TradeDesk.RithmicBridge {
             Check(lines.Count == 2 && (string)lines[0][0] == "S" && (string)lines[0][1] == "degraded" && (string)lines[0][2] == "service-error" && (string)lines[0][3] == "market-data"
                 && (string)lines[0][4] == "<user>: market depth not permitted" && Convert.ToInt64(lines[0][5]) == 13, "service-error status carries the alert's text (cleaned, name replaced) and code");
             Check((string)lines[1][2] == "quiet-heartbeat" && (string)lines[1][3] == "history" && lines[1][4] == null && Convert.ToInt64(lines[1][5]) == 0, "quiet-heartbeat status: no text is null, code 0");
+            // ---- a service error naming an instrument is that instrument's (SE), not the source state (docs/LIVE_PROTOCOL.md "SE"; October 25: COMEX:HGZ6)
+            lines = Run(delegate(Callbacks c) {
+                c.Redact = "kevin01";
+                var a = new AlertInfo(); a.AlertType = AlertType.ServiceError; a.ConnectionId = ConnectionId.MarketData; a.Exchange = "COMEX"; a.Symbol = "HGZ6"; a.Message = "The subscription to this instrument has been aborted. (mrv error : 13)"; a.RpCode = 13; c.Alert(a);
+                var h = new AlertInfo(); h.AlertType = AlertType.ServiceError; h.ConnectionId = ConnectionId.History; h.Exchange = "CME"; h.Symbol = "ESZ6"; h.Message = null; h.RpCode = 7; c.Alert(h);
+                var n = new AlertInfo(); n.AlertType = AlertType.ServiceError; n.ConnectionId = ConnectionId.MarketData; n.Exchange = ""; n.Symbol = null; n.Message = "kevin01: service unavailable"; n.RpCode = 9; c.Alert(n);
+            }, true);
+            Check(lines.Count == 3 && (string)lines[0][0] == "SE" && (string)lines[0][1] == "COMEX:HGZ6" && (string)lines[0][2] == "market-data" && (string)lines[0][3] == "The subscription to this instrument has been aborted. (mrv error : 13)" && Convert.ToInt64(lines[0][4]) == 13, "service error naming an instrument: SE with key, detail, text and code; no source status");
+            Check((string)lines[1][0] == "SE" && (string)lines[1][1] == "CME:ESZ6" && (string)lines[1][2] == "history" && lines[1][3] == null && Convert.ToInt64(lines[1][4]) == 7, "SE on the history connection: no text is null");
+            Check((string)lines[2][0] == "S" && (string)lines[2][1] == "degraded" && (string)lines[2][2] == "service-error" && (string)lines[2][3] == "market-data" && (string)lines[2][4] == "<user>: service unavailable" && Convert.ToInt64(lines[2][5]) == 9, "service error naming no instrument still degrades the source");
             // ---- backpressure: a stalled consumer sheds market data but keeps control lines and reports the gap
             OutputPump.MarketDataLimit = 50;
             var stalled = new Capture(); stalled.Block = true; var p2 = new OutputPump(stalled);

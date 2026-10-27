@@ -50,7 +50,7 @@ Objects with `op` and a request `id` (whole number), as the bridge takes them on
 - `S state reason detail [message code]` — state `connecting · connected · reconnecting · degraded · stopped · error · unavailable`; reason a short id (`login-complete`, `operator-stop`, …). The first line after `start()` is an `S`; no market line comes before the first `S connected`/`degraded`.
 - `T`/`TC key cb sourceTime price size side aggressorOrderId passiveOrderId condition receiveTime volumeBought volumeSold requestId [tradeId]` — cb `U` live, `H` history, `I` image; times whole µs since epoch; size a positive whole number; **side `B`, `S` or `''` (unknown)** — never another value, and only `''` when `side` is declared `no`.
 - `TX`/`TR` (cancel / correction) — only when `corrections` is not `no`.
-- `BB key side price size orders implied time cb`; `QI key rp time bids asks`; `Q key side price size orders implied updateType cb time`, `QE`; `D key op side price size orderId priority previousPrice sourceTime cb`, `DE key rp`; `HI LO OP CL SP OI TV MM`; `BAR`/`BARE`; `REF INC SR EX OL IU VAP`; `HTE`; `ACK`; `AGG`; `GAP count` (lines shed: the desk rebuilds the book and back-fills).
+- `BB key side price size orders implied time cb`; `QI key rp time bids asks`; `Q key side price size orders implied updateType cb time`, `QE`; `D key op side price size orderId priority previousPrice sourceTime cb`, `DE key rp`; `HI LO OP CL SP OI TV MM`; `BAR`/`BARE`; `REF INC SR EX OL IU VAP`; `HTE`; `ACK`; `AGG`; `GAP count` (lines shed: the desk rebuilds the book and back-fills); `SE key detail message code` (a service error about one instrument — a status line, not market data; [LIVE_PROTOCOL](LIVE_PROTOCOL.md) "SE").
 - Any other line type is an error (the desk would drop it silently; the conformance run refuses it).
 
 <a id="conformance"></a>
@@ -65,7 +65,7 @@ it, subscribes `example`, asks for its trade history (when declared) and bars (w
 |---|---|---|
 | A1 | Declaration complete and valid (§1). | `declaration:` |
 | A2 | Every line is an array whose first element is a known line type (§3). | `unknown line type` |
-| A3 | Nothing but `S`/`AGG`/`ACK` before the first `S connected`/`degraded`. | `market line before connected` |
+| A3 | Nothing but `S`/`SE`/`AGG`/`ACK` before the first `S connected`/`degraded`. | `market line before connected` |
 | A4 | Every command gets one `ACK` with its id. | `no ACK` |
 | A5 | A subscribed instrument has a tick size (`INC`, tick > 0) and a point value (`REF` field 8 > 0) before its first trade. | `no tick size` / `no point value` |
 | A6 | Book image before deltas: no `Q` for a key before its `QI`; no `D … cb U` before its `D … cb I` rebuild ended by `DE` (or an empty `DE`). | `book delta before image` / `MBO delta before rebuild` |

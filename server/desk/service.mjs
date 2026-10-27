@@ -355,6 +355,7 @@ export class DeskService {
   handle(name, line) {
     const type = line[0];
     if (type === 'S') return this.sourceState(name, line);
+    if (type === 'SE') return this.instrumentAlert(name, line);
     if (type === 'ACK') {
       const subId = this.subRequests.get(name + ':' + line[1]);
       if (subId) { // a subscription's result is shown on its market, not dropped
@@ -506,6 +507,24 @@ export class DeskService {
       if (source.send({ ...command, id }) === false) { clearTimeout(timer); this.requests.delete(name + ':' + id); reject(Error(name + ' not connected')); }
     });
   }
+  /**
+   * A source's service error about one instrument (Rithmic bridge "SE": key, detail, message, code — an SDK ServiceError
+   * alert naming an Exchange and Symbol: an aborted or refused subscription, a failed book request). It is that market's
+   * fact, not the source's state: kept on the market (`sourceAlert`, in its snapshot — Instrument stats "Provider message"),
+   * one `[desk]` log line per change, the source status untouched; cleared when the market is subscribed again (subscribe)
+   * or the bridge process ends (sourceState). October 25, 2026: one refused COMEX subscription (rp 13) had left the whole
+   * Rithmic source "degraded" until a desk restart while the other eleven instruments flowed (docs/LIVE_PROTOCOL.md "SE").
+   * An alert for a key that is not a desk market (an option a gamma board subscribed, an unknown symbol) is only logged.
+   */
+  instrumentAlert(name, line) {
+    const [, key, detail = null, message = null, code = null] = line, text = sourceAlertText({ message, code });
+    const market = typeof key === 'string' ? this.markets.get(name + '|' + key) : null, before = market?.sourceAlert;
+    if (!before || before.message !== message || before.code !== code || before.detail !== detail)
+      console.log('[desk] ' + name + ' ' + (typeof key === 'string' ? key : '?') + ' service-error' + (detail ? ' (' + detail + ')' : '') + (text ? ': ' + text : '') + (market ? '' : ' — not a desk market'));
+    if (!market) return;
+    market.sourceAlert = { detail, message, code, at: Date.now() };
+    this.resnapshot(market);
+  }
   sourceState(name, line) {
     // An SDK alert's own text and code (Rithmic bridge "S" fields 4 and 5: service-error, quiet-heartbeat) stay with
     // this status until the next one; they are shown on the source chip and in the connection dialog, and logged.
@@ -536,7 +555,7 @@ export class DeskService {
       const ended = state !== 'reconnecting' || !this.sources.get(name)?.child;
       for (const m of this.markets.values()) {
         if (m.source !== name || String(m.id).startsWith('replay-')) continue; // replay markets are not this source's live markets
-        m.book.state = 'empty'; m.mbo.state = 'empty'; m.awaitBookImage(name + ' ' + state); if (ended) m.bookRefused = null; // a new process asks for the book again (its image comes first)
+        m.book.state = 'empty'; m.mbo.state = 'empty'; m.awaitBookImage(name + ' ' + state); if (ended) { m.bookRefused = null; m.sourceAlert = null; } // a new process asks for the book again (its image comes first) and reports a service error again if it recurs
         if (ended && m.subscribed) { m.subscribed = false; m.subscription = { state: 'waiting', reason: name + ' ' + state }; }
         this.resnapshot(m);
       }
@@ -585,7 +604,7 @@ export class DeskService {
     if (!reconnect) { market.book.state = 'empty'; market.mbo.state = 'empty'; market.awaitBookImage('subscribe'); } // level updates wait for the image
     const subId = this.nextRequest++;
     this.subRequests.set(name + ':' + subId, id);
-    market.subscription = { state: 'requested', reason: '' };
+    market.subscription = { state: 'requested', reason: '' }; market.sourceAlert = null; // a service error about this instrument is reported again if it recurs (instrumentAlert)
     if (source.send({ op: 'sub', id: subId, ex: exchange, sym: symbol, depth: options.depth !== false, mbo: options.mbo !== false }) === false) {
       this.subRequests.delete(name + ':' + subId);
       market.subscribed = false; market.subscription = { state: 'waiting', reason: name + ' not running' };
@@ -838,7 +857,7 @@ export class DeskService {
    * the message carries was available at that position. Live markets: nothing.
    */
   availability(market) { return market.replayPosition ? { at: market.replayPosition() } : {}; }
-  snapshotMessage(market, id = market.id, parts = null) { return { t: 'snapshot', id, source: market.source, ...market.snapshot(parts), bookRefused: market.bookRefused ?? null, ...this.availability(market) }; }
+  snapshotMessage(market, id = market.id, parts = null) { return { t: 'snapshot', id, source: market.source, ...market.snapshot(parts), bookRefused: market.bookRefused ?? null, sourceAlert: market.sourceAlert ?? null, ...this.availability(market) }; }
   /**
    * Send `market`'s snapshot to client `c` (as `id`). A large one (largeSnapshot: a full day's tape) is captured now and its
    * JSON built in pieces with event-loop turns between them (snapshot-text.mjs); the market's ticks for this client wait

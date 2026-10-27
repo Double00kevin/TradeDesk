@@ -53,6 +53,8 @@ export class MarketStore {
   bookState = 'empty'; mboState = 'empty'; history = 'none'; sessionStart = 0;
   /** The rp of a refused market-by-price image (no rows) on a live market, else null (server bookImageResult). */
   bookRefused: number | null = null;
+  /** The source's latest service error about this instrument (server instrumentAlert; Rithmic "SE"), else null. */
+  sourceAlert: { detail: string | null; message: string | null; code: number | null; at: number } | null = null;
   /** Live subscription state from the server (none | requested | subscribed | refused | waiting) and reason; ambiguous back-fill groups. */
   subscription: { state: string; reason: string } = { state: 'none', reason: '' }; historyAmbiguous = 0; historySideConflicts = 0;
   fine: HeatColumn[] = []; fineBase = 0; coarse: HeatColumn[] = []; coarseBase = 0; fineRes = 250; coarseRes = 2000;
@@ -138,7 +140,7 @@ export class MarketStore {
     this.profile.clear(); this.addProfile(0);
     this.bids = new Map(m.book.bids.map((r: number[]) => [r[0], r[1]])); this.asks = new Map(m.book.asks.map((r: number[]) => [r[0], r[1]]));
     this.bidsN = new Map(m.book.bids.filter((r: number[]) => r[2] > 0).map((r: number[]) => [r[0], r[2]])); this.asksN = new Map(m.book.asks.filter((r: number[]) => r[2] > 0).map((r: number[]) => [r[0], r[2]]));
-    this.rebuilding = null; this.noteBookState(m.book.state); this.bookRefused = m.bookRefused ?? null; this.bbo = { ...m.bbo }; this.stats = m.stats || {};
+    this.rebuilding = null; this.noteBookState(m.book.state); this.bookRefused = m.bookRefused ?? null; this.sourceAlert = m.sourceAlert ?? null; this.bbo = { ...m.bbo }; this.stats = m.stats || {};
     this.mboBid.clear(); this.mboAsk.clear(); this.mboBidN.clear(); this.mboAskN.clear();
     for (const [t, b, a, bn, an] of m.mbo.levels) { if (b) { this.mboBid.set(t, b); this.mboBidN.set(t, bn); } if (a) { this.mboAsk.set(t, a); this.mboAskN.set(t, an); } }
     this.mboState = m.mbo.state;
