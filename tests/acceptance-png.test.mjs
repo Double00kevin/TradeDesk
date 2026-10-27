@@ -55,4 +55,7 @@ test('unsupported PNGs are refused, not guessed', () => {
   const len = Buffer.alloc(4); len.writeUInt32BE(13, 0); const td = Buffer.concat([Buffer.from('IHDR', 'latin1'), ihdr]); const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td), 0);
   assert.throws(() => decodePng(Buffer.concat([sig, len, td, crc])), /unsupported PNG: depth 16/);
   assert.throws(() => decodePng(Buffer.from('not a png')), /not a PNG/);
+  // IDAT before IHDR (the specification requires IHDR first).
+  const idat = Buffer.alloc(4); idat.writeUInt32BE(1, 0); const tdd = Buffer.concat([Buffer.from('IDAT', 'latin1'), Buffer.from([0])]); const crcd = Buffer.alloc(4); crcd.writeUInt32BE(crc32(tdd), 0);
+  assert.throws(() => decodePng(Buffer.concat([sig, idat, tdd, crcd])), /data before its header/);
 });

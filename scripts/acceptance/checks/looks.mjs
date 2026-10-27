@@ -31,7 +31,7 @@ import { streamRecords, streamWarmup, signalsFrom, Books } from '../lib/flow-exp
 import { tradingDateOf, tickBars, zigzagOf, deltaPct, confluenceTd, unfinished, bestOfLevels, regimeMinutes, bookReadings, ReloadReading, WallReading } from '../lib/expect-studies.mjs';
 import { heatSamples, restarts, appliedAt, reloadThresholdOf, trackerOf, stopSpotterOf, importantLevels, paceRestartAt } from './studies.mjs';
 import { twoSession, closeTwo } from './charts2.mjs';
-import { enlargePng } from '../lib/png.mjs';
+import { decodePng, encodePng, enlarge } from '../lib/png.mjs';
 
 const TPO_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 const pad = x => String(x).padStart(2, '0');
@@ -910,20 +910,24 @@ async function stopSpotterLook(L) {
 /**
  * The regime strip of chart `id`, enlarged (round 8 review: the strip cells were judged on 3× / 8× nearest-neighbour crops made
  * by hand): the chart canvas rows the strip occupies (data-regime-strip y / h, ± 2 px) screenshotted with the pointer parked,
- * then every pixel made an sx × sy block (lib/png.mjs enlargePng) — the same pixels as looks-E20-regime.png, nothing redrawn.
- * Returns { file, rows, sx, sy, cellPx } or null when no strip cell is drawn or the canvas cannot be located.
+ * then every pixel made an sx × sy block (lib/png.mjs) — the same pixels as looks-E20-regime.png, nothing redrawn. Sizes are
+ * reported in the screenshot's own (device) pixels: a scaled display makes the clip dpr× larger than the CSS rectangle.
+ * Supplementary evidence only: it never fails the look — returns { file, rows, sx, sy, cellPx, dpr }, or { error } when the
+ * capture, the enlargement or the write failed, or null when no strip cell is drawn or the canvas cannot be located.
  */
 async function stripZoom(L, id, strip, sx = 4, sy = 8) {
   if (!strip?.cells?.length) return null;
   const box = await L.ui.panel(id).locator('canvas.chart-canvas').boundingBox().catch(() => null); if (!box) return null;
-  await L.park();
-  const y0 = Math.max(0, Math.floor(strip.y) - 2), rows = Math.min(Math.ceil(strip.h) + 4, Math.ceil(box.height) - y0);
-  const png = await L.page.screenshot({ clip: { x: box.x, y: box.y + y0, width: box.width, height: rows } });
-  const file = 'screens/looks-E20-regime-strip-zoom.png';
-  await writeFile(join(L.dir, file), enlargePng(png, sx, sy));
-  const cs = strip.cells, ws = []; for (let i = 1; i < cs.length; i++) if (cs[i][0] - cs[i - 1][0] === 60e3) ws.push(cs[i][1] - cs[i - 1][1]);
-  const w = ws.length ? ws.sort((a, b) => a - b)[ws.length >> 1] : null;
-  return { file, rows, sx, sy, cellPx: w == null ? '?' : Math.round(w * sx) };
+  try {
+    await L.park();
+    const y0 = Math.max(0, Math.floor(strip.y) - 2), rows = Math.min(Math.ceil(strip.h) + 4, Math.ceil(box.height) - y0);
+    const img = decodePng(await L.page.screenshot({ clip: { x: box.x, y: box.y + y0, width: box.width, height: rows } })), dpr = img.width / box.width;
+    const file = 'screens/looks-E20-regime-strip-zoom.png';
+    await writeFile(join(L.dir, file), encodePng(enlarge(img, sx, sy)));
+    const cs = strip.cells, ws = []; for (let i = 1; i < cs.length; i++) if (cs[i][0] - cs[i - 1][0] === 60e3) ws.push(cs[i][1] - cs[i - 1][1]);
+    const w = ws.length ? ws.sort((a, b) => a - b)[ws.length >> 1] : null;
+    return { file, rows: img.height, sx, sy, cellPx: w == null ? '?' : Math.round(w * dpr * sx), dpr: Math.round(dpr * 100) / 100 };
+  } catch (e) { return { error: String(e?.message || e) }; }
 }
 /**
  * The strip cells to hover for E20 (round 7 review: no hovers): the newest provisional cell (a classified minute without a
@@ -976,7 +980,7 @@ async function regimeLook(L) {
   await L.ui.chart(id, 'Lower panes', 'Bid/ask spread'); await sleep(300); await L.ui.chart(id, 'Lower panes', 'Book speed'); await sleep(300);
   await waitFor(async () => { const p = await L.ui.info(id); return p?.data?.regimeStrip ? p : null; }, { timeoutMs: 30_000, what: 'regime strip' }).catch(() => null); await sleep(500);
   const shots = [await L.shot(id, 'looks-E20-regime.png')], strip0 = await L.ui.data(id, 'regimeStrip').catch(() => null), cells = strip0?.cells || [];
-  const zoom = await stripZoom(L, id, strip0); if (zoom) shots.push(zoom.file); // the strip alone, enlarged (round 8 review)
+  const zoom = await stripZoom(L, id, strip0); if (zoom?.file) shots.push(zoom.file); // the strip alone, enlarged (round 8 review); never fails the look
   // The data clock (the replay's position), as the desk's strip: a minute is complete once the clock has passed its end (11:57 at 11:58:00).
   const { samples, rs } = await L.book(), reg = regimeMinutes(samples, rs, L.bars1(), L.atUs), tr = trackerOf(samples, rs).filter(x => x.d != null).at(-1);
   const desk = await waitFor(async () => { const r = await hook(L.page, 'regime', [L.pid, 600]); return r && !r.pending ? r : null; }, { timeoutMs: 30_000, what: 'desk regime minutes' }).catch(() => null);
@@ -1017,7 +1021,7 @@ async function regimeLook(L) {
   const harnessText = (m, covered, rc = true) => !covered ? 'not re-derived (before the page\'s heat columns from ' + (fromMs == null ? '—' : ct(fromMs * 1000, true)) + ' CT)' : m.cls + (m.regime ? ' (regime ' + m.regime + ')' : ' (regime none' + (m.lastConfirmed ? '; last confirmed ' + m.lastConfirmed : '') + ')') + ' d ' + f(m.d) + ' u ' + f(m.u) + ' v ' + f(m.v) + (rc ? '' : ' (its first covered minute: its regime is not compared)');
   const missing = [];
   if (tg.provisional == null) missing.push('no provisional (faint) cell on the strip'); if (tg.confirmed == null) missing.push('no confirmed (strong) cell on the strip'); if (tg.warm == null) missing.push('no warm-up after a gap on the strip');
-  const zoomLine = zoom ? 'Strip enlarged in ' + zoom.file + ': the strip rows of looks-E20-regime.png (' + zoom.rows + ' px tall, ± 2 px) at ' + zoom.sx + '× wide and ' + zoom.sy + '× tall, nearest neighbour — every cell ' + zoom.cellPx + ' px wide there; same pixels as the first screenshot, no re-drawing.' : 'Strip not enlarged: ' + (strip0?.cells?.length ? 'the chart canvas could not be located' : 'no strip cells were drawn') + '.';
+  const zoomLine = zoom?.file ? 'Strip enlarged in ' + zoom.file + ': the strip rows of looks-E20-regime.png (' + zoom.rows + ' device px tall, ± 2 CSS px' + (zoom.dpr !== 1 ? '; display scale ' + zoom.dpr + '×' : '') + ') at ' + zoom.sx + '× wide and ' + zoom.sy + '× tall, nearest neighbour — every cell ' + zoom.cellPx + ' px wide there; same pixels as the first screenshot, no re-drawing.' : 'Strip not enlarged: ' + (zoom?.error ? 'the capture or the enlargement failed (' + zoom.error + ')' : strip0?.cells?.length ? 'the chart canvas could not be located' : 'no strip cells were drawn') + '.';
   return { shot: shots, numbers: [
     'Every completed minute the strip shows (' + table.length + (cells.length ? ', ' + ct(cells[0][0] * 1000) + ' – ' + ct(cells.at(-1)[0] * 1000) + ' CT, read from the page\'s data-regime-strip' : ' — strip cells not read: the desk\'s minutes') + '; a minute is complete once the data clock ' + ct(L.atUs, true) + ' CT has passed its end) — strip as drawn · desk (read-only hook `regime`: what the strip draws; its d / u / v from the 2 s heat columns, u = mean book updates / s of the minute\'s columns) · harness (DEFINITIONS#td-liquidity-regime on the 250 ms columns rebuilt from the recording: d = minute median depth ±10 ticks ÷ median of the previous ≤ 30 minutes, u = book updates / s ÷ the same, v = minute range ÷ the same; a minute containing a gap is "no data" and never in the medians, which hold the minutes after it, ≥ 10 else "warming"; regime after 2 consecutive minutes; a gap or session start clears the current regime until 2 consecutive minutes confirm one again — "regime none" then, with the last confirmed one as history). ≠ marks a differing class or regime — judge it from d / u / v (thresholds: Stressed d < 0.5 and (u > 2 or v > 2); Thin d < 0.7; Active u > 1.5 or v > 1.5; Thick d > 1.5 and v < 0.75):',
     ...table.map(x => ct(x.minute * 1000) + (x.differ ? ' ≠' : '') + ' — strip ' + stripCellText(x.cell) + ' · desk ' + deskText(x.desk) + ' · harness ' + harnessText(x.harness, x.covered, x.regimeCompared)),

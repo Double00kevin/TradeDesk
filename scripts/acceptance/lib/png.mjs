@@ -18,7 +18,7 @@ export function decodePng(buf) {
       const depth = data[8], colour = data[9], interlace = data[12];
       if (depth !== 8 || (colour !== 2 && colour !== 6) || interlace !== 0) throw new Error('unsupported PNG: depth ' + depth + ', colour type ' + colour + ', interlace ' + interlace);
       channels = colour === 6 ? 4 : 3;
-    } else if (type === 'IDAT') idat.push(data);
+    } else if (type === 'IDAT') { if (!width) throw new Error('PNG data before its header'); idat.push(data); }
     else if (type === 'IEND') break;
     pos += 12 + len;
   }
