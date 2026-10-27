@@ -998,9 +998,15 @@ test('round 8 #1 — Confluence Identifier: the band under the pointer names its
   const late = await chartOf([...confluenceTrades(false), ['2026-10-07T13:32:01Z', 30720, 1, 1]], [cf], { spacing: 20 });
   t.after(() => late.c.dispose());
   late.draw(); const z2 = late.c.studyValues().cf.values._zones; assert.equal(z2.length, 1);
-  assert.deepEqual([z2[0].bottom, Math.round(z2[0].top * 1000) / 1000], [30705, 30705.806]); assert.match(z2[0].label, /^×3 (IB L|dev POC), (IB L|dev POC), VWAP \(provisional\)$/); // the label's tie order is the study's
+  assert.deepEqual([z2[0].bottom, Math.round(z2[0].top * 1000) / 1000], [30705, 30705.806]); assert.match(z2[0].label, /^×3 (IB L, dev POC|dev POC, IB L), VWAP \(provisional\)$/); // the label's tie order is the study's
   late.c.hover = { x: late.c.x(2), y: late.c.y(30705) }; late.c.renderOverlay();
   assert.deepEqual(late.c.tooltip.innerHTML.split('<br>'), ['<b>Confluence ' + z2[0].label + '</b> · members IB L 7676.25, dev POC 7676.25, VWAP 7676.45']); // members by price (stable: IB L before dev POC)
-  late.c.hover = { x: late.c.x(2), y: late.c.y(30706) }; late.c.renderOverlay(); // one tick over the band, beside the bar: nothing
+  late.c.hover = { x: late.c.x(2), y: late.c.y(30706) }; late.c.renderOverlay(); // tick 30706 lies inside the drawn band (to top + 0.5 = 30706.31)
+  assert.deepEqual(late.c.tooltip.innerHTML.split('<br>'), ['<b>Confluence ' + z2[0].label + '</b> · members IB L 7676.25, dev POC 7676.25, VWAP 7676.45']);
+  late.c.hover = { x: late.c.x(2), y: late.c.y(30707) }; late.c.renderOverlay(); // over the drawn band, beside the bar: nothing
   assert.equal(late.c.tooltip.style.display, 'none');
+  // A hidden instance (computed, not drawn) has no band on screen: the bar's row alone.
+  late.c.setConfig({ studies: [{ ...cf, hidden: true }] }); late.draw();
+  late.c.hover = { x: late.c.x(1), y: late.c.y(30706) }; late.c.renderOverlay();
+  assert.deepEqual(late.c.tooltip.innerHTML.split('<br>'), ['<b>7676.50</b>', 'Bid 0 × Ask 10', 'Δ +10 · Vol 10']);
 });

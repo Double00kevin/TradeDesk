@@ -249,7 +249,7 @@ Each is TradeDesk's own definition. Defaults are settings. All follow C1–C10.
 - **Inputs.** Levels the desk already computes: previous-session high/low/close, session POC/VAH/VAL and naked POCs, IB high/low, VWAP and bands, gamma levels (call/put walls, zero cross), opening-range projections. Each source is optional.
 - **Calculation.** Tolerance 4 ticks, minimum 3 distinct source types. Sort levels; greedy clusters: start at the lowest unassigned level and take every level ≤ start + tolerance. Score = distinct source types; price = mean of members rounded to tick.
 - **States.** Provisional while any member is a developing value (VWAP, developing POC); confirmed when all members are final.
-- **Drawn.** Price-pane band at the cluster price, thickness by score, hover lists members: the band under the pointer names its members with their prices wherever it is drawn (ahead of the bar's own row tooltip, alone beside the bar's range); the bar details on hover and the Inspector list them too (October 27, looks round 8).
+- **Drawn.** Price-pane band at the cluster price, thickness by score, hover lists members: the band under the pointer names its members with their prices wherever it is drawn over a bar (ahead of the bar's own row tooltip, alone beside the bar's range); the bar details on hover and the Inspector list them too (October 27, looks round 8).
 - **Validation.** Tick 0.25: call wall 5011.75, previous POC 5012.25, previous high 5012.75, VWAP 5013.00, IB high 5020.00 → cluster {5011.75, 5012.25, 5012.75}, score 3, price 5012.25, confirmed; VWAP alone and IB high alone are not confluences.
 
 <a id="divergence-detector"></a>

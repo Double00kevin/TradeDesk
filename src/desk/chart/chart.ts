@@ -203,18 +203,18 @@ export class Chart {
   /**
    * The Confluence Identifier band(s) under the pointer — bar i, price `tick` inside a band drawn there — as hover lines
    * (DEFINITIONS#confluence-identifier "hover lists members"; looks round 8 review): the band's label and its members with
-   * their prices, wherever the band is drawn — ahead of the bar's own row tooltip (which covers the bar's price range, where a
-   * band usually lies) and alone outside it. The bar details on hover and the Inspector list them too. Study output unchanged.
+   * their prices, wherever the band is drawn over a bar — ahead of the bar's own row tooltip (which covers the bar's price range,
+   * where a band usually lies) and alone outside it. The bar details on hover and the Inspector list them too. Study output unchanged.
    */
   private confluenceBandLines(i: number, tick: number): string[] {
     const inst = this.store?.inst, vals = this.studyValues(), out: string[] = []; if (!inst) return out;
     const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     for (const st of this.config.studies) {
-      if (!st.enabled || this.libIdOf(st.type) !== 'tdconfluence') continue; const v = vals[st.id]; if (!v?.values) continue;
+      if (!isDrawn(st) || this.libIdOf(st.type) !== 'tdconfluence') continue; const v = vals[st.id]; if (!v?.values) continue; // drawn instances only: a hidden one has no band on screen
       const zones = (v.values._zones ?? []) as any[], n = this.bars.length, drawn = zones.filter(z => z.known < n && i >= z.from && (z.to == null || i <= z.to));
       const bands = this.confluenceBandsAt(v.values, i); // the same zones, in the same order, with their members
       drawn.forEach((z, k) => {
-        if (!(tick >= z.bottom && tick <= z.top)) return;
+        if (!(tick >= z.bottom - 0.5 && tick <= z.top + 0.5)) return; // the drawn extent (drawZones: y(top + 0.5) … y(bottom − 0.5)): every tick cell the band covers, the cluster's rounded price included
         const members = bands[k]?.members ?? [];
         out.push('<b>' + esc((st.name?.trim() || 'Confluence') + ' ' + String(z.label ?? '')) + '</b>' + (members.length ? ' · members ' + members.map(([nm, tk]) => esc(nm) + ' ' + formatTick(inst, tk)).join(', ') : ''));
       });
