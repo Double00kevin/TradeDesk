@@ -65,7 +65,7 @@ it, subscribes `example`, asks for its trade history (when declared) and bars (w
 |---|---|---|
 | A1 | Declaration complete and valid (§1). | `declaration:` |
 | A2 | Every line is an array whose first element is a known line type (§3). | `unknown line type` |
-| A3 | Nothing but `S`/`AGG`/`ACK` before the first `S connected`/`degraded`. | `market line before connected` |
+| A3 | Nothing but `S`/`SE`/`AGG`/`ACK` before the first `S connected`/`degraded`. | `market line before connected` |
 | A4 | Every command gets one `ACK` with its id. | `no ACK` |
 | A5 | A subscribed instrument has a tick size (`INC`, tick > 0) and a point value (`REF` field 8 > 0) before its first trade. | `no tick size` / `no point value` |
 | A6 | Book image before deltas: no `Q` for a key before its `QI`; no `D … cb U` before its `D … cb I` rebuild ended by `DE` (or an empty `DE`). | `book delta before image` / `MBO delta before rebuild` |
