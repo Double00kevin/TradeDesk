@@ -964,3 +964,49 @@ test('round 7 #6 — Confluence Identifier: band label over its band (not inside
   assert.deepEqual(ro.slice(0, 2), ['score 4.00', 'score 0.00']);
   assert.deepEqual(ro.slice(2), ['pr. 7677.25', 'pr. 7675.25'], 'captioned, shortened alike to fit ("price 7677.25" is 65 px)');
 });
+
+// ---- looks round 8 review (October 25; STATUS Wave 1 "Confluence hover member list"): the hover at a band names its members ----
+
+// The round-8 harness read the hover at the band's price on the newest bar and got the bar's own row ("7676.50 Bid 84 × Ask 71 …")
+// or nothing: the members were only in the bar details (hoverDetail, off by default, and shown only where no other hover is) and
+// the Inspector. Now the band under the pointer names them first. Expected values by hand: confluenceTrades(false) gives bar 0
+// (13:30: 30705 ×10 buy, ×10 sell) and bar 1 (13:31: 30706 ×10 buy); the band 30705–30706 (IB L, dev POC, VWAP 30705.33, IB H) is
+// drawn from the session start to the newest bar. With a third bar at 30720 (13:32, inside the IB window) the levels at bar 2 are
+// IB L 30705, dev POC 30705, VWAP (30705·20 + 30706·10 + 30720) / 31 = 30705.806 and IB H 30720: one cluster of three types
+// {IB L, dev POC, VWAP} (score 3, provisional: VWAP develops) 30705–30705.81, outside bar 2's own range 30719–30721.
+test('round 8 #1 — Confluence Identifier: the band under the pointer names its members in the hover, over a bar and beside it', async t => {
+  const cf = { id: 'cf', type: 'lib:tdconfluence', enabled: true, settings: { ...sd.STUDY_DEFS['lib:tdconfluence'].defaults } };
+  const { c, draw } = await chartOf(confluenceTrades(false), [cf], { spacing: 20 });
+  t.after(() => c.dispose());
+  draw(); const z = c.studyValues().cf.values._zones; assert.equal(z.length, 1);
+  const band = '<b>Confluence ' + z[0].label + '</b> · members IB L 7676.25, dev POC 7676.25, VWAP 7676.33, IB H 7676.50';
+  const lines = () => c.tooltip.style.display === 'none' ? null : c.tooltip.innerHTML.split('<br>');
+  // Over bar 1 at the band's top (its own price range): the band first, then the bar's row — hoverDetail off (the default).
+  c.hover = { x: c.x(1), y: c.y(30706) }; c.renderOverlay();
+  assert.deepEqual(lines(), [band, '<b>7676.50</b>', 'Bid 0 × Ask 10', 'Δ +10 · Vol 10']);
+  // Over bar 0 at the band's top (one tick over its only price, still the row's ± 1): the band, then an empty row.
+  c.hover = { x: c.x(0), y: c.y(30706) }; c.renderOverlay();
+  assert.deepEqual(lines(), [band, '<b>7676.50</b>', 'Bid 0 × Ask 0', 'Δ +0 · Vol 0']);
+  // Two ticks under the band, outside bar 1's range: nothing (as before).
+  c.hover = { x: c.x(1), y: c.y(30703) }; c.renderOverlay();
+  assert.equal(lines(), null);
+  // A renamed instance names itself.
+  c.setConfig({ studies: [{ ...cf, name: 'My levels' }] }); draw();
+  c.hover = { x: c.x(1), y: c.y(30705) }; c.renderOverlay();
+  assert.equal(lines()[0], band.replace('<b>Confluence ', '<b>My levels '));
+  // The band beside a bar's range: its members alone (bar 2 at 30720; the band 30705–30705.81 holds tick 30705 only).
+  const late = await chartOf([...confluenceTrades(false), ['2026-10-07T13:32:01Z', 30720, 1, 1]], [cf], { spacing: 20 });
+  t.after(() => late.c.dispose());
+  late.draw(); const z2 = late.c.studyValues().cf.values._zones; assert.equal(z2.length, 1);
+  assert.deepEqual([z2[0].bottom, Math.round(z2[0].top * 1000) / 1000], [30705, 30705.806]); assert.match(z2[0].label, /^×3 (IB L, dev POC|dev POC, IB L), VWAP \(provisional\)$/); // the label's tie order is the study's
+  late.c.hover = { x: late.c.x(2), y: late.c.y(30705) }; late.c.renderOverlay();
+  assert.deepEqual(late.c.tooltip.innerHTML.split('<br>'), ['<b>Confluence ' + z2[0].label + '</b> · members IB L 7676.25, dev POC 7676.25, VWAP 7676.45']); // members by price (stable: IB L before dev POC)
+  late.c.hover = { x: late.c.x(2), y: late.c.y(30706) }; late.c.renderOverlay(); // tick 30706 lies inside the drawn band (to top + 0.5 = 30706.31)
+  assert.deepEqual(late.c.tooltip.innerHTML.split('<br>'), ['<b>Confluence ' + z2[0].label + '</b> · members IB L 7676.25, dev POC 7676.25, VWAP 7676.45']);
+  late.c.hover = { x: late.c.x(2), y: late.c.y(30707) }; late.c.renderOverlay(); // over the drawn band, beside the bar: nothing
+  assert.equal(late.c.tooltip.style.display, 'none');
+  // A hidden instance (computed, not drawn) has no band on screen: the bar's row alone.
+  late.c.setConfig({ studies: [{ ...cf, hidden: true }] }); late.draw();
+  late.c.hover = { x: late.c.x(1), y: late.c.y(30706) }; late.c.renderOverlay();
+  assert.deepEqual(late.c.tooltip.innerHTML.split('<br>'), ['<b>7676.50</b>', 'Bid 0 × Ask 10', 'Δ +10 · Vol 10']);
+});
