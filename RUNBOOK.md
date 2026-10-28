@@ -54,6 +54,8 @@ Bridge fails to build: `TradeDesk.cmd rebuild` and read the compiler output; the
 Matrix and pass criteria: [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md); budgets: [DEFINITIONS](docs/DEFINITIONS.md#budgets); what each script does: [handoff](docs/handoff/2026-10-22-acceptance-harness.md). The scripts drive the **running** desk (http://127.0.0.1:8740) in their own fresh Chrome or Edge profile (`--channel msedge` for Edge) — never Kevin's profile, layout or browser storage — through a read-only hook that exists only with `?acceptance=1`. They open their own replays and panels, and at the end close those replays and remove any instrument they added to the watch list (each report's "Restore" section lists what was done). No order, login or provider action. Reports and screenshots: `runtime\acceptance\<date>\<script>-<time>\` (`report.md`, `report.json`, `screens\`). From `C:\Users\doubl\Projects\TradeDesk` in PowerShell, with the desk started by `TradeDesk.cmd` (its start runs `npm ci` once for the new dev dependency `playwright-core`; it downloads no browser):
 
 ```powershell
+# 0. Readiness before any browser or live run: GO / HOLD with reasons, both commits (exit 1 = hold, 2 = facts not gathered); --needs browser,rithmic for a live run
+node scripts\acceptance\readiness.mjs --needs browser --desk . --write
 # 1. Correctness on the 2026-10-12 recording (replay at 11:58:00 CT; any time: --at "2026-10-12 10:30:00")
 node scripts\acceptance\run.mjs --channel chrome
 # 2. Live budgets on the 12 watched instruments, 6 charts, 3 child windows (during RTH; leave the windows uncovered)
