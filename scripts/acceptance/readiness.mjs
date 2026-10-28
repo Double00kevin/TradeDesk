@@ -76,7 +76,11 @@ export function parseNeeds(value) {
 export function judgeReadiness({ mem, env, desk, jobs }, { needs = ['browser'] } = {}) {
   const reasons = [], notes = [];
   const need = n => needs.includes(n);
+  // A failed or incomplete memory probe is an ungathered fact: it holds every run. A measured limit violation holds a
+  // browser run and is a note for one that needs no browser (Codex review of 1b26ec1).
+  const probeFailed = !mem || mem.error || (env && env.reasons.some(r => /^memory probe/.test(r)));
   if (!env) reasons.push('environment not judged');
+  else if (probeFailed) for (const r of env.reasons) reasons.push('environment: ' + r);
   else if (need('browser') && !env.ok) for (const r of env.reasons) reasons.push('environment: ' + r);
   else if (!env.ok) for (const r of env.reasons) notes.push('environment (no browser needed): ' + r);
   if (mem && !mem.error) { const d = deniedRunning(mem); if (!need('browser') && d.length) notes.push('denied programs running: ' + d.map(p => p.name + ' ' + p.pid).join(', ')); }
@@ -136,7 +140,7 @@ async function main() {
     report.dir = dir;
   }
   console.log(readinessMarkdown(report) + (report.dir ? '\n→ ' + report.dir + '\n' : ''));
-  process.exitCode = judged.ok ? 0 : gathered ? 1 : 2;
+  process.exitCode = !gathered ? 2 : judged.ok ? 0 : 1; // ungathered facts: exit 2 whatever the judgement says
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) await main();

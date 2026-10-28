@@ -56,6 +56,17 @@ test('facts that could not be gathered hold the run (the check never fails open)
   assert.deepEqual(none.reasons, ['environment not judged', 'desk not readable: no snapshot', 'competing jobs unknown: no probe']);
 });
 
+test('a failed or incomplete memory probe holds a run that needs no browser too (Codex review of 1b26ec1): only a measured limit becomes a note', () => {
+  const failed = { error: 'powershell timed out' };
+  const r = judgeReadiness({ mem: failed, env: judgeEnvironment(failed, { phase: 'start' }), desk: desk(), jobs: jobs() }, { needs: ['rithmic'] });
+  assert.equal(r.ok, false); assert.deepEqual(r.reasons, ['environment: memory probe failed: powershell timed out']); assert.deepEqual(r.notes, []);
+  const incomplete = parseWindowsProbe({ committed: 0, limit: 44.7 * GB, freePhys: 12 * GB, totalPhys: 32 * GB, top: [], denied: [] });
+  const r2 = judgeReadiness({ mem: incomplete, env: judgeEnvironment(incomplete, { phase: 'start' }), desk: desk(), jobs: jobs() }, { needs: ['rithmic'] });
+  assert.equal(r2.ok, false); assert.deepEqual(r2.reasons, ['environment: memory probe incomplete: no valid commit charge']);
+  const measured = judgeReadiness(facts(mem({ committed: 40 * GB }), desk(), jobs()), { needs: ['rithmic'] });
+  assert.equal(measured.ok, true); assert.deepEqual(measured.notes, ['environment (no browser needed): commit 89.5 % of the limit (> 85 %)']);
+});
+
 test('--needs: a typo, an empty value or a bare flag is refused, never silently a run that needs nothing (review of 315f3ac)', () => {
   assert.deepEqual(parseNeeds(undefined), { needs: ['browser'] });
   assert.deepEqual(parseNeeds('browser,rithmic'), { needs: ['browser', 'rithmic'] });
