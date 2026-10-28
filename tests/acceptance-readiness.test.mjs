@@ -2,7 +2,7 @@
 // the jobs-probe parser and the report text. Expected verdicts are stated from the operating policy, not from the code.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { judgeReadiness, parseJobsProbe, readinessMarkdown } from '../scripts/acceptance/readiness.mjs';
+import { judgeReadiness, parseJobsProbe, readinessMarkdown, parseNeeds } from '../scripts/acceptance/readiness.mjs';
 import { parseWindowsProbe, judgeEnvironment } from '../scripts/acceptance/lib/environment.mjs';
 
 const GB = 2 ** 30;
@@ -54,6 +54,22 @@ test('facts that could not be gathered hold the run (the check never fails open)
   assert.deepEqual(r.reasons, ['environment: memory probe failed: powershell timed out', 'desk not readable: fetch failed', 'competing jobs unknown: timed out']);
   const none = judgeReadiness({ mem: null, env: null, desk: null, jobs: null }, { needs: ['browser'] });
   assert.deepEqual(none.reasons, ['environment not judged', 'desk not readable: no snapshot', 'competing jobs unknown: no probe']);
+});
+
+test('--needs: a typo, an empty value or a bare flag is refused, never silently a run that needs nothing (review of 315f3ac)', () => {
+  assert.deepEqual(parseNeeds(undefined), { needs: ['browser'] });
+  assert.deepEqual(parseNeeds('browser,rithmic'), { needs: ['browser', 'rithmic'] });
+  assert.deepEqual(parseNeeds('rithmic, browser'), { needs: ['browser', 'rithmic'] });
+  assert.deepEqual(parseNeeds('rithmic'), { needs: ['rithmic'] });
+  assert.deepEqual(parseNeeds('browser,'), { needs: ['browser'] }); // a trailing comma is tolerated
+  for (const bad of ['rithmc', '', true, ',', 'browser,codex']) { const r = parseNeeds(bad); assert.ok(r.error && !r.needs, JSON.stringify(bad) + ' → ' + JSON.stringify(r)); }
+  assert.ok(parseNeeds('rithmc').error.includes('got "rithmc"'));
+});
+
+test('a snapshot without recorder figures holds the run: an unknown recorder is not a healthy one (review of 315f3ac)', () => {
+  const r = judgeReadiness(facts(mem(), desk({ recorder: null }), jobs()), { needs: ['browser'] });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.reasons, ['recorder state unknown (no recorder figures in the snapshot)']);
 });
 
 test('jobs probe: single objects are lists, this process is left out, names and states are strings', () => {

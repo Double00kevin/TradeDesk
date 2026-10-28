@@ -10,7 +10,8 @@
 //   node scripts/acceptance/readiness.mjs [--url http://127.0.0.1:8740] [--needs browser,rithmic] [--desk <live checkout>]
 //        [--out <folder> | --write] [--label desk|container]   (--out: the report folder's parent; --write: runtime/acceptance/<date>/)
 // --needs: what the next run requires — "browser" (the environment guard's start judgement must pass) and / or "rithmic"
-// (the Rithmic source must be connected); default browser. Exit code 0 GO, 1 HOLD, 2 the facts could not be gathered.
+// (the Rithmic source must be connected); default browser; any other value is refused. Exit code 0 GO, 1 HOLD, 2 the facts
+// could not be gathered or the options were wrong.
 import { writeFile, mkdir } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { join, dirname, resolve } from 'node:path';
@@ -57,6 +58,17 @@ export async function gitHead(dir) {
   catch { return null; }
 }
 
+export const NEEDS = Object.freeze(['browser', 'rithmic']);
+
+/** `--needs` → { needs } or { error }: only browser / rithmic, at least one; anything else (a typo, an empty or bare flag) is refused, never ignored. */
+export function parseNeeds(value) {
+  if (value === undefined) return { needs: ['browser'] };
+  const needs = String(value).split(',').map(s => s.trim()).filter(Boolean);
+  const bad = needs.filter(n => !NEEDS.includes(n));
+  if (!needs.length || bad.length) return { error: '--needs takes ' + NEEDS.join(', ') + ' (comma-separated); got "' + String(value) + '"' };
+  return { needs: NEEDS.filter(n => needs.includes(n)) };
+}
+
 /**
  * Judge readiness from the gathered facts. `needs`: 'browser' (environment start judgement), 'rithmic' (source connected).
  * Returns { ok, reasons[], notes[] }: a reason holds the run, a note is reported only. Facts that could not be gathered hold the run.
@@ -73,8 +85,11 @@ export function judgeReadiness({ mem, env, desk, jobs }, { needs = ['browser'] }
     const rithmic = desk.sources.rithmic || {};
     if (need('rithmic') && rithmic.state !== 'connected') reasons.push('rithmic ' + (rithmic.state || 'unknown') + (rithmic.reason ? ' — ' + rithmic.reason : ''));
     else if (rithmic.state !== 'connected') notes.push('rithmic ' + (rithmic.state || 'unknown') + (rithmic.reason ? ' — ' + rithmic.reason : '') + ' (not needed by this run)');
-    if (desk.recorder && desk.recorder.failures > 0) reasons.push('recorder failures ' + desk.recorder.failures);
-    if (desk.recorder && desk.recorder.enabled === false) reasons.push('recorder disabled');
+    if (!desk.recorder) reasons.push('recorder state unknown (no recorder figures in the snapshot)');
+    else {
+      if (desk.recorder.failures > 0) reasons.push('recorder failures ' + desk.recorder.failures);
+      if (desk.recorder.enabled === false) reasons.push('recorder disabled');
+    }
     if (desk.stalls) notes.push('hub stalls in the last window: ' + desk.stalls);
     if (desk.pressure) reasons.push('hub memory pressure');
     if (desk.clients) notes.push('desk windows open: ' + desk.clients + ' (a Kevin window; the run adds its own)');
@@ -102,7 +117,10 @@ export function readinessMarkdown(r) {
 async function main() {
   const a = args();
   const label = a.label || (process.platform === 'win32' ? 'desk' : 'container');
-  const url = a.url || 'http://127.0.0.1:8740', needs = String(a.needs || 'browser').split(',').filter(Boolean);
+  const url = a.url || 'http://127.0.0.1:8740';
+  const parsed = parseNeeds(a.needs);
+  if (parsed.error) { console.error('[readiness] ' + parsed.error); process.exitCode = 2; return; }
+  const needs = parsed.needs;
   const [mem, desk, jobs, harnessSha, installedSha] = await Promise.all([systemMemory(), probeDesk(url), probeJobs(), gitHead(repo), a.desk ? gitHead(resolve(a.desk)) : Promise.resolve(null)]);
   const env = judgeEnvironment(mem, { phase: 'start', ownPids: [process.pid] });
   const judged = judgeReadiness({ mem, env, desk, jobs }, { needs });
