@@ -14,9 +14,9 @@ Docs only: no code, harness, engine or row-state change. This file records the W
   - 20:42:53.3 `git merge --ff-only b6e9b16…` (the exact candidate): 28ee421..b6e9b16, 31 files, +1186 / −24; checkout b6e9b16 on main, clean (checkout verdict "candidate");
   - 20:42:53.4 detached start (`Win32_Process Create` returned 0, pid 30756); the launcher rebuilt the bridge (exe and Worker.dll dated 20:42:57) and the UI; 20:42:58.7 "Running at http://127.0.0.1:8740 (pid 27812)", Supervision on, 0 restarts;
   - **INSTALL RESULT: installed.**
-- **Postcheck PASS, 20:44:21 CT** (`postcheck-run.log`, `observability-after.json`): HEAD b6e9b16 on main = approved ("INSTALLED COMMIT MATCHES"); Rithmic connected (login-complete, direct-feed), Schwab connected; recorder enabled, 525,106 lines, 0 failures, 0 recovered; hub pid 27812, heap 52 MB, RSS 257 MB, no pressure, 0 stalls, 17 markets, 3 clients; window heap "main" 57 MB of 4,192 MB (the first PR #93 figure); desk processes supervisor 6452, hub 27812, bridge 34092 (exactly one); `server.log` 0 service-error and 0 error / fatal lines.
+- **Postcheck PASS, 20:44:25 CT (started 20:44:21)** (`postcheck-run.log`, `observability-after.json`): HEAD b6e9b16 on main = approved ("INSTALLED COMMIT MATCHES"); Rithmic connected (login-complete, direct-feed), Schwab connected; recorder enabled, 525,106 lines, 0 failures, 0 recovered; hub pid 27812, heap 52 MB, RSS 257 MB, no pressure, 0 stalls, 17 markets, 3 clients; window heap "main" 57 MB of 4,192 MB (the first PR #93 figure); desk processes supervisor 6452, hub 27812, bridge 34092 (exactly one); `server.log` 0 service-error and 0 error / fatal lines.
 - **Recording interruption of the install** (`restart-gap.txt`): desk-down interval (stop issued → start issued) 5.6 s; per CME future, last record before → first record after **10.9–13.1 s** (ESZ6, MESZ6, MNQZ6, NQZ6 10.9 s; 6JZ6 13.1 s, the largest); Schwab: no quotes in the window (after hours), first records 20:42:59.3 on the resubscription — nothing lost.
-- **Task disposition:** `tradedesk-wave1-install-20261028` (one-time, October 28 16:05 CT) was disabled before the install, its description marked "DISABLED … do not re-enable without Kevin"; the script would also hold on "already installed". `tradedesk-sun-live-checks-20261025` and `tradedesk-mon-endurance-20261026` are disabled (they ran). No Windows scheduled task touches TradeDesk.
+- **Task disposition:** `tradedesk-wave1-install-20261028` (one-time, October 28 16:05 CT) was disabled before the install, its description marked "DISABLED … do not re-enable without Kevin"; the script would also hold on "already installed". `tradedesk-sun-live-checks-20261025` and `tradedesk-mon-endurance-20261026` are disabled (they ran). No enabled Windows scheduled task touches TradeDesk (9 legacy tasks under `TradeDesk`, all disabled).
 - **Rollback (not needed):** target 28ee421 by a revert PR plus the same procedure; the bridge copy in `bin.before-wave1`.
 
 ## Claude's own verification afterwards (read-only, October 27, 21:15–21:16 CT)
@@ -31,29 +31,42 @@ Docs only: no code, harness, engine or row-state change. This file records the W
 
 ## Independent reviews and CI behind the installed heads
 
-Every final head has an independent review on that exact commit and a CI pass with the judge line "failed 9 (known 9, unexpected 0)" (`wave1-reviews-20261027\README.md`): #89 ed3b3f3 (agent ac4e0d4, full review of the final head, 0 blocking / 0 should-fix, 5 nits; A05 Windows passed on the one allowed retry after a runner race), #90 8c9f18c, #92 44da68b, #91 a89f9ca, #93 4ac53d8, #94 a4f67db (one allowed retry, a timing-sensitive live-memory comparison), #95 1a5361c. The install script itself: 68 offline checks passed, 11 of 11 guard removals caught by `mutate.mjs`, a fresh read-only reviewer twice ("ready to execute — 0 blocking, 0 should-fix" on a30e0150…).
+Every final head has an independent review on that exact commit and a CI pass with the judge line "failed 9 (known 9, unexpected 0)" (`wave1-reviews-20261027\README.md`): #89 ed3b3f3 (agent ac4e0d4, full review of the final head, 0 blocking / 0 should-fix, 5 nits; A05 Windows passed on the one allowed retry after a runner race), #90 8c9f18c, #92 44da68b, #91 a89f9ca, #93 4ac53d8, #94 a4f67db (one allowed retry, a timing-sensitive live-memory comparison), #95 1a5361c. The install script itself: 68 offline checks passed, 11 of 11 guard removals caught by `mutate.mjs`, a fresh read-only reviewer in two passes (first pass on c7216a5: 0 blocking, 3 should-fix, fixed; then "ready to execute — 0 blocking, 0 should-fix" on a30e0150…).
+
+## Wave 2 result on this build: the PR #89 live check (October 27, 21:23:44–21:24:05 CT) — PASS
+
+Method: `COMEX:HGZ6` (outside the CME-only depth entitlement) added through the desk's own WebSocket contract (op `watch` → `addInstrument` → `subscribe`) from a dependency-free Node script, observed through the market snapshot, the read-only observability endpoint and `server.log`, then removed (op `remove` → unsubscribe; the watch list restored). No provider, login or account action; one job at a time. Evidence: `runtimeclaude-evidencewave2-hgz6-20261027` (README, `hgz6-check.json`, `hgz6-check.log`, the script).
+
+- Rithmic source before / during / +15 s / after: `connected` (login-complete, direct-feed) every time; no "degraded" line.
+- The market's re-snapshot 0.15 s after the watch carried `sourceAlert` { market-data, "The subscription to this instrument has been aborted. Dependent network services and/or data were not available. (mrv error : 13)", code 13 } and `bookRefused` 13; book empty, MBO error; subscription state "subscribed" (what the bridge acknowledged, as designed).
+- `server.log`: exactly two `[desk] rithmic COMEX:HGZ6 service-error (market-data)` lines (`get_order_book error : 13`, then the aborted subscription), one per change.
+- The other instruments kept flowing: recorder lines 5,296,076 → 5,296,481 → 5,313,599 (15 s later) → 5,315,027; failures 0; stalls 0. Markets 17 → 18 → 17; clients 3 → 4 (the script) → back.
+- Not looked at on screen: the Instrument stats "Provider message" row and the DOM footer "price book refused (rp 13)" render these same fields (tested offline in PR #89); a looks / browser check can add the picture.
+
+This is the evidence for the Wave 1 desk item (a false source-health state, [V1 milestone](../../PROJECT.md#v1-milestone)); it changes no PROJECT row.
 
 ## Changes in this PR
 
 - `STATUS.md`: the current section's `main` and live-checkout pointers (b6e9b16, installed 20:42 CT); a "Desk state, October 27" bullet (the merge, the outage and recovery, the install, the task disposition; Claude's 21:16 CT verification); the October 26 desk bullet relabelled as history; Wave 1 marked installed with the items still to be seen live; Wave 2 reworded for the installed build (the PR #89 HGZ6 check and looks round 9 added; any-session vs RTH checks named); the endurance block names the next window (Wednesday October 28 RTH) and its Codex prerequisite; "Needs Kevin" names the October 28 prerequisite; two development-log bullets (this install; PR #89, which had none).
 - `DECISIONS.md`: the Wave 1 deployment decision (Kevin, October 27) at the top of the current section.
 - `docs/handoff/2026-10-27-fix-rithmic-service-error-scope.md`: the install line states the install; the closing sentence corrected (the PR carried no STATUS bullet — reviewer ac4e0d4's nit 1).
+- The Wave 2 HGZ6 result above, written into STATUS (Desk state, Wave 1, Wave 2, the log bullets) and the PR #89 handoff after the first review of this PR.
 - **Not changed:** acceptance counts (154 of 220), PROJECT row states and notes (the install adds no PASS evidence for any row), the acceptance status, RUNBOOK.
 
 ## Checks actually run
 
 - `node scripts/ci/check-doc-links.mjs origin/main` on the branch (relative links in the changed Markdown).
 - `node --test tests/acceptance-status-script.test.mjs` (the real-documents consistency test: STATUS count = PROJECT notes; unchanged at 154).
-- The read-only verification above. No desk, provider, browser or acceptance run; nothing installed, pulled or rebuilt.
+- The read-only verification above and the HGZ6 live check (a WebSocket client and read-only GETs against the running desk; one instrument added and removed). No browser or acceptance-harness run; nothing installed, pulled or rebuilt.
 
 ## Limits
 
 - The install report, the outage figures and the postcheck are saved reports written by the installing session; Claude verified the parts that leave traces in the repository and on the running desk (reflog, launcher.log, status, observability, processes, tasks) and quotes the rest as reported.
-- Nothing of Wave 1 is seen live yet: the PR #89 instrument path (COMEX:HGZ6), the PR #90 hover and the PR #92 E10 / E20 shots wait for Wave 2 on this build. The window-heap figures are two readings, not a session's measurement.
+- Seen live on this build: the PR #89 instrument path (COMEX:HGZ6, PASS). Not yet: the PR #90 hover and the PR #92 E10 / E20 shots (looks round 9, which needs Codex closed like every browser acceptance run). The window-heap figures are two readings, not a session's measurement.
 - The October 27 recording has two gaps: 19:02–20:13:56 CT (outage, about 72 minutes) and 10.9–13.1 s at 20:42 (install). 2026-10-27 is not a full-day recording.
 
 ## Desk checklist (Wave 2, one job at a time, on b6e9b16)
 
-1. PR #89 live check: add `COMEX:HGZ6` with the desk connected — the Rithmic chip stays green "connected", one `[desk] rithmic COMEX:HGZ6 service-error …` line in `server.log`, Instrument stats "Provider message … (rp 13)", DOM "price book refused (rp 13)", the other instruments keep flowing; then remove it. Any session.
+1. PR #89 live check — **done, PASS (above)**; optional later: the Instrument stats / DOM wording on screen.
 2. Looks round 9 (2026-10-23 and 2026-10-12 replays) with an independent review: Confluence hover names the members (PR #90), E10 held-wall shot (PR #92), the enlarged E20 strip (PR #92).
-3. Endurance on Wednesday October 28 RTH only with Codex closed and the test windows visible; then the RTH platform-live checks, live DOM / tape, the 15-minute live budgets, Rithmic history steps, the ZN DOM, the restart with R|Trader Pro staying connected, ESH7 recording.
+3. Endurance on Wednesday October 28 RTH only with Codex closed and the test windows visible (nothing is armed: a one-time task once Kevin says Codex will be closed, otherwise from a session when the prerequisite holds); harness: the environment guard's deny list matched by prefix so `codex-computer-use-swift.exe` counts; then the RTH platform-live checks, live DOM / tape, the 15-minute live budgets, Rithmic history steps, the ZN DOM, the restart with R|Trader Pro staying connected, ESH7 recording.
