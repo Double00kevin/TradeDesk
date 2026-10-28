@@ -1,4 +1,4 @@
-# Wave 2 readiness and STATUS cleanup — October 28, 2026 (`docs/wave2-status`, docs only)
+# Wave 2 readiness and STATUS cleanup — October 28, 2026 (`docs/wave2-status`, PR #98, docs only)
 
 **Outcome.** A fresh readiness check at 16:36 CT on October 28 against the installed desk (b6e9b16) with the corrected acceptance harness (PR #97, head 55fa6f4) run from its worktree, nothing installed: the desk is healthy, but **browser acceptance is held** (Codex computer-use running — the corrected guard refused the start) and **every live Rithmic check waits** (Rithmic forced logout at 16:24 CT). The October 28 endurance window passed unused. STATUS corrected in place; no PROJECT row state or count changed (154 of 220 stays). Evidence folder on the desk PC: `runtime\claude-evidence\wave2-readiness-20261028\`.
 
