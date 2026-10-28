@@ -3,7 +3,7 @@
 // on sampling the hub alone (runtime\claude-evidence\endurance-20261026-crash\REPORT.md).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseWindowsProbe, parseMeminfo, judgeEnvironment, deniedRunning, isDenied, systemMemory, ENV_LIMITS } from '../scripts/acceptance/lib/environment.mjs';
+import { parseWindowsProbe, parseMeminfo, judgeEnvironment, deniedRunning, systemMemory, ENV_LIMITS } from '../scripts/acceptance/lib/environment.mjs';
 import { summarize, browserDeath as reExported } from '../scripts/acceptance/endurance.mjs';
 import { browserDeath } from '../scripts/acceptance/lib/environment.mjs';
 
