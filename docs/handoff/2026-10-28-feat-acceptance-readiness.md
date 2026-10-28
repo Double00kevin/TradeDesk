@@ -1,4 +1,4 @@
-# Readiness check before browser and live runs — October 28, 2026 (`feat/acceptance-readiness`; harness only, no desk change)
+# Readiness check before browser and live runs — October 28, 2026 (`feat/acceptance-readiness`, PR #99; harness only, no desk change)
 
 **Visible outcome.** One read-only command, `scripts/acceptance/readiness.mjs`, gathers the prerequisites of a Wave 2 run and says **GO** or **HOLD** with the reasons, writing `readiness.json` + `readiness.md` that name both the installed desk's commit and the harness's commit. It makes the independent prerequisite check that Kevin asked for before looks and every other browser run (the automatic guard covers only budgets and endurance) repeatable and evidence-producing. Nothing is started, stopped, installed or copied; the desk is only read.
 
