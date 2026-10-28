@@ -52,6 +52,7 @@ test('denied by name prefix: the codex-computer-use-swift.exe helper (2026-10-27
   assert.deepEqual(deniedRunning(win({ top: [{ pid: 7, name: 'Codex-Computer-Use.exe', commit: 1 }] })).map(p => p.pid), [7], 'the top list is checked by the same prefix rule');
   assert.equal(deniedRunning(swift, { ...ENV_LIMITS, deny: [''] }).length, 0, 'an empty prefix denies nothing');
   assert.deepEqual(ENV_LIMITS.deny, ['codex-computer-use']);
+  assert.ok(ENV_LIMITS.deny.every(d => typeof d === 'string' && d && d === d.toLowerCase()), 'prefixes are lower case: the PowerShell probe lower-cases them again and compares ordinally, isDenied() lower-cases them too');
 });
 
 test('the run\'s own processes are not foreign load; a failed probe is never healthy', () => {

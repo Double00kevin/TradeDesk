@@ -55,6 +55,6 @@ Evidence and timeline: `runtime\claude-evidence\endurance-20261026-crash\REPORT.
 - **The 85 % / 2 GB / half-the-limit thresholds** are first values chosen from this failure (commit was 29 % in normal use and over 97 % at the failure). They can be tuned from data.
 
 ## Desk checklist (next endurance attempt)
-1. `codex-computer-use.exe` is not running; the start line of `endurance.ndjson` holds `env` with commit under 85 %.
+1. No Codex computer-use helper is running (`codex-computer-use.exe`; since PR #97 any process whose name starts with `codex-computer-use`, such as `codex-computer-use-swift.exe`); the start line of `endurance.ndjson` holds `env` with commit under 85 %.
 2. Each sample holds `env`.
 3. A run that ends early has an `abort` line, and `summary.md` says "RUN ABORTED … NOT ACCEPTANCE".

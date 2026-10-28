@@ -21,10 +21,10 @@ export const ENV_LIMITS = Object.freeze({
 // One process scan (Get-Process: private bytes = the process's commit charge); names get ".exe" to match Windows' own.
 const probe = deny => `$m=Get-CimInstance Win32_PerfRawData_PerfOS_Memory;$o=Get-CimInstance Win32_OperatingSystem;`
   + `$a=@(Get-Process|ForEach-Object{[pscustomobject]@{pid=$_.Id;name=($_.ProcessName+'.exe');commit=[double]$_.PrivateMemorySize64}});`
-  + `$d=@(${deny.map(n => "'" + n.replace(/'/g, '') + "'").join(',') || "''"});`
+  + `$d=@(${deny.map(n => "'" + String(n).toLowerCase().replace(/'/g, '') + "'").join(',') || "''"});` // prefixes lower-cased here too: the same rule as isDenied()
   + `[pscustomobject]@{committed=[double]$m.CommittedBytes;limit=[double]$m.CommitLimit;freePhys=[double]$o.FreePhysicalMemory*1024;`
   + `totalPhys=[double]$o.TotalVisibleMemorySize*1024;top=@($a|Sort-Object commit -Descending|Select-Object -First 8);`
-  + `denied=@($a|Where-Object{$n=$_.name.ToLower();@($d|Where-Object{$_ -ne '' -and $n.StartsWith($_)}).Count -gt 0})}|ConvertTo-Json -Compress -Depth 4`;
+  + `denied=@($a|Where-Object{$n=$_.name.ToLower();@($d|Where-Object{$_ -ne '' -and $n.StartsWith($_,[System.StringComparison]::OrdinalIgnoreCase)}).Count -gt 0})}|ConvertTo-Json -Compress -Depth 4`;
 
 /** Parse the Windows probe's JSON into the common shape. Exported for tests. */
 export function parseWindowsProbe(json) {

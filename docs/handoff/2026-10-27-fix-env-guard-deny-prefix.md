@@ -18,6 +18,13 @@ Kevin's rule (October 26): Codex computer-use stays closed during TradeDesk acce
 - **The real Windows probe on the desk PC with the helper running** (`systemMemory()` from the branch, October 27 about 21:52 CT): `denied: [[23048, "codex-computer-use-swift.exe"]]`; `judgeEnvironment` start → `ok: false`, reason `codex-computer-use-swift.exe (23048) is running (kept closed during acceptance runs)`; run → `ok: true`; commit 46.1 %, free physical 16.7 GB. The same call on the unmodified code minutes earlier: `denied: []`, start `ok: true` (the defect).
 - Full `npm test`, typecheck and build run on GitHub CI for the PR.
 
+## Independent review of 0b93b59 (October 27; a fresh reviewer that had not seen the author's reasoning)
+No blocking finding; the reviewer reproduced the real-probe result on the desk PC (branch: the `-swift` helper denied, start refused; main: nothing denied), checked that of the five Codex processes only the computer-use helper matches and that the Codex install ships exactly two executables under the prefix, and exercised the generated PowerShell with edge cases (empty list, quotes, `$x`, several prefixes). Resolved in the follow-up commit:
+- **Should-fix — the two halves of the rule disagreed on prefix case:** `isDenied()` lower-cased the prefix, the PowerShell probe compared the lower-cased name against the prefix as written (`deny: ['CODEX-COMPUTER-USE']` → probe `denied: []`, `isDenied` true). The probe now lower-cases each prefix and compares ordinally, case-insensitively; a test asserts the list is lower case.
+- **Nit — `docs/handoff/2026-10-26-fix-endurance-guards.md` desk checklist named the exact `.exe`:** reworded to the helper family.
+
+Left as it is: the probe's PowerShell filter has no automated test (the template is module-private and CI's test job runs on Linux); its evidence is the real desk-PC probe above, reproduced by the reviewer. Exporting the template for a Windows-only test is a possible later harness item.
+
 ## Limits
 - The guard still only refuses the **start**; a program opened during a run is caught by its size alone (unchanged, by design — a running measurement is not aborted for a small foreign process).
 - The prefix is the one name family seen (October 25–27). Another helper name would need adding; the rule is a prefix, not a pattern.
