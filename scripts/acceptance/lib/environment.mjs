@@ -1,6 +1,7 @@
 // Run-environment guard for long acceptance runs (operating policy; endurance 2026-10-26 failure: another program,
 // codex-computer-use.exe, grew to ~99 GB of virtual memory, exhausted the Windows commit limit and took the hub and the
-// harness's Chrome renderers down — runtime\claude-evidence\endurance-20261026-crash\REPORT.md).
+// harness's Chrome renderers down — runtime\claude-evidence\endurance-20261026-crash\REPORT.md). The denied programs are
+// matched by process-name prefix: on 2026-10-27 the helper ran as codex-computer-use-swift.exe, which the exact name missed.
 //
 // systemMemory() reads the machine's commit charge / limit, free physical memory and the processes holding the most
 // commit. judgeEnvironment() decides from those figures alone whether a run may start (or continue): a run on an
@@ -14,7 +15,7 @@ export const ENV_LIMITS = Object.freeze({
   maxCommitPct: 85,           // commit charge / commit limit above this: the machine is near exhaustion
   maxForeignShare: 0.5,       // one process outside the run holding over half the commit limit
   minFreePhysBytes: 2 * 2 ** 30,
-  deny: ['codex-computer-use.exe'] // Kevin, 2026-10-26: kept closed during TradeDesk acceptance runs
+  deny: ['codex-computer-use'] // lower-case process-name prefixes (codex-computer-use.exe, codex-computer-use-swift.exe): Kevin, 2026-10-26, kept closed during TradeDesk acceptance runs
 });
 
 // One process scan (Get-Process: private bytes = the process's commit charge); names get ".exe" to match Windows' own.
@@ -23,7 +24,7 @@ const probe = deny => `$m=Get-CimInstance Win32_PerfRawData_PerfOS_Memory;$o=Get
   + `$d=@(${deny.map(n => "'" + n.replace(/'/g, '') + "'").join(',') || "''"});`
   + `[pscustomobject]@{committed=[double]$m.CommittedBytes;limit=[double]$m.CommitLimit;freePhys=[double]$o.FreePhysicalMemory*1024;`
   + `totalPhys=[double]$o.TotalVisibleMemorySize*1024;top=@($a|Sort-Object commit -Descending|Select-Object -First 8);`
-  + `denied=@($a|Where-Object{$d -contains $_.name.ToLower()})}|ConvertTo-Json -Compress -Depth 4`;
+  + `denied=@($a|Where-Object{$n=$_.name.ToLower();@($d|Where-Object{$_ -ne '' -and $n.StartsWith($_)}).Count -gt 0})}|ConvertTo-Json -Compress -Depth 4`;
 
 /** Parse the Windows probe's JSON into the common shape. Exported for tests. */
 export function parseWindowsProbe(json) {
@@ -81,10 +82,13 @@ export function judgeEnvironment(mem, { phase = 'run', ownPids = [], limits = EN
   return { ok: reasons.length === 0, reasons };
 }
 
-/** Denied programs running at all, whatever their size (the probe's name check, plus the top list). */
+/** Whether a process name starts with one of the denied prefixes (case-insensitive; an empty prefix denies nothing). */
+export function isDenied(name, limits = ENV_LIMITS) { const n = String(name || '').toLowerCase(); return (limits.deny || []).some(d => d && n.startsWith(String(d).toLowerCase())); }
+
+/** Denied programs running at all, whatever their size (the probe's name check, plus the top list; both by prefix). */
 export function deniedRunning(mem, limits = ENV_LIMITS) {
   const seen = new Map();
-  for (const p of [...(mem?.denied || []), ...(mem?.top || [])]) if (limits.deny.includes(p.name.toLowerCase())) seen.set(p.pid, p);
+  for (const p of [...(mem?.denied || []), ...(mem?.top || [])]) if (isDenied(p.name, limits)) seen.set(p.pid, p);
   return [...seen.values()];
 }
 

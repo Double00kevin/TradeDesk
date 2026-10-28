@@ -3,7 +3,7 @@
 // on sampling the hub alone (runtime\claude-evidence\endurance-20261026-crash\REPORT.md).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseWindowsProbe, parseMeminfo, judgeEnvironment, deniedRunning, systemMemory, ENV_LIMITS } from '../scripts/acceptance/lib/environment.mjs';
+import { parseWindowsProbe, parseMeminfo, judgeEnvironment, deniedRunning, isDenied, systemMemory, ENV_LIMITS } from '../scripts/acceptance/lib/environment.mjs';
 import { summarize, browserDeath as reExported } from '../scripts/acceptance/endurance.mjs';
 import { browserDeath } from '../scripts/acceptance/lib/environment.mjs';
 
@@ -39,7 +39,19 @@ test('a denied program refuses the start whatever its size, by its name check; d
   const start = judgeEnvironment(small, { phase: 'start' });
   assert.equal(start.ok, false); assert.match(start.reasons[0], /codex-computer-use\.exe \(31140\) is running/);
   assert.equal(judgeEnvironment(small, { phase: 'run' }).ok, true);
-  assert.ok(ENV_LIMITS.deny.includes('codex-computer-use.exe'));
+  assert.ok(isDenied('codex-computer-use.exe'), 'the 2026-10-26 name is denied by prefix');
+});
+
+test('denied by name prefix: the codex-computer-use-swift.exe helper (2026-10-27) refuses the start; codex.exe and a lookalike do not', () => {
+  const swift = win({ denied: [{ pid: 23048, name: 'codex-computer-use-swift.exe', commit: 0.05 * GB }], top: [{ pid: 26292, name: 'codex.exe', commit: 0.3 * GB }, { pid: 5, name: 'my-codex-computer-use.exe', commit: 0.1 * GB }] });
+  assert.deepEqual(deniedRunning(swift).map(p => p.pid), [23048]);
+  const start = judgeEnvironment(swift, { phase: 'start' });
+  assert.equal(start.ok, false); assert.deepEqual(start.reasons, ['codex-computer-use-swift.exe (23048) is running (kept closed during acceptance runs)']);
+  assert.equal(judgeEnvironment(swift, { phase: 'run' }).ok, true, 'during the run only its size counts');
+  assert.ok(isDenied('CODEX-COMPUTER-USE-SWIFT.EXE') && !isDenied('codex.exe') && !isDenied('my-codex-computer-use.exe') && !isDenied('') && !isDenied(null));
+  assert.deepEqual(deniedRunning(win({ top: [{ pid: 7, name: 'Codex-Computer-Use.exe', commit: 1 }] })).map(p => p.pid), [7], 'the top list is checked by the same prefix rule');
+  assert.equal(deniedRunning(swift, { ...ENV_LIMITS, deny: [''] }).length, 0, 'an empty prefix denies nothing');
+  assert.deepEqual(ENV_LIMITS.deny, ['codex-computer-use']);
 });
 
 test('the run\'s own processes are not foreign load; a failed probe is never healthy', () => {
