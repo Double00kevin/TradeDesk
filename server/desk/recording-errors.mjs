@@ -2,9 +2,11 @@
 import { redact } from './observability.mjs';
 
 const text = (value, limit) => redact(value).slice(0, limit);
+// Redact opaque path components individually; '/' must not turn the entire ordinary POSIX path into a token.
+const pathText = value => value.split(/([\\/])/).map(part => redact(part)).join('').slice(0, 1024);
 export function recorderFailureRecord(error) {
   if (!error || !Number.isFinite(error.time) || typeof error.op !== 'string' || typeof error.file !== 'string' || typeof error.message !== 'string') return null;
-  return { time: error.time, op: text(error.op, 64), file: text(error.file, 1024),
+  return { time: error.time, op: text(error.op, 64), file: pathText(error.file),
     code: error.code == null ? null : text(String(error.code), 64), message: text(error.message, 1024) };
 }
 

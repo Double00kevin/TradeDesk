@@ -35,6 +35,10 @@ test('logs are single-line, bounded, redacted and whitelist fields; sink failure
   assert.ok(!line.includes('\n') && !line.includes('\r')); assert.ok(line.length < 2400);
   assert.ok(!line.includes('synthetic-value') && !line.includes('not-logged')); assert.match(line, /redacted/);
   assert.equal(recorderFailureRecord({}), null);
+  const posix = '/tmp/td-rec-ipc-log-ABC123/live-store/2026-10-29/sim/CME_ESZ6/13.ndjson.gz';
+  assert.equal(recorderFailureRecord({ ...record, file: posix }).file, posix, 'ordinary POSIX path segments remain identifiable');
+  const opaque = 'C:\\recordings\\' + 'a'.repeat(64) + '\\sim\\CME_ESZ6\\13.ndjson.gz';
+  assert.equal(recorderFailureRecord({ ...record, file: opaque }).file, 'C:\\recordings\\[redacted]\\sim\\CME_ESZ6\\13.ndjson.gz');
   let posted = 0;
   assert.doesNotThrow(() => reportRecorderFailure(record, { log: () => { throw Error('console unavailable'); }, proc: { send: () => { posted++; throw Error('IPC closed'); } } }));
   assert.equal(posted, 1, 'a failed server sink does not suppress the supervisor attempt');
@@ -99,7 +103,8 @@ test('default recorder error survives its child process in both server.log and s
     assert.ok(server); assert.ok(launcher);
     const parse = line => JSON.parse(line.slice(line.indexOf(marker) + marker.length));
     assert.deepEqual(parse(server), parse(launcher));
-    assert.deepEqual([parse(server).op, parse(server).file, parse(server).code], ['recover', bad, 'EISDIR']);
+    assert.deepEqual([parse(server).op, parse(server).code], ['recover', 'EISDIR']);
+    assert.ok(parse(server).file.endsWith(join('live-store', '2026-10-29', 'sim', 'CME_ESZ6', '13.ndjson.gz')), 'the skipped recording is identifiable even when an opaque temporary ancestor is redacted');
     const before = await readFile(join(deskDir, 'launcher.log'), 'utf8');
     supervisor.message({}, { t: 'recorder-failure', error: record });
     supervisor.message(supervisor.child, { t: 'recorder-failure', error: {} });

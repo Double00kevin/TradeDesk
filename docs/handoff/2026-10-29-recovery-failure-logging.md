@@ -8,6 +8,8 @@ Startup recovery reports segment errors as **recording recovery skipped** and co
 
 Files: `server/desk/recorder.mjs`, new `recording-errors.mjs`, the supervisor's validated recorder-failure message handler, focused tests and this report. Existing log redaction is reused. No provider bridge, orphan-process handling, market calculation, recorder format, replay state or automatic recovery retry is changed. The October 27 crash report's other follow-ups remain open.
 
+Independent review of a14f94d identified a raw-path assertion that would fail on Linux because the existing redactor classifies a long slash-separated POSIX path as token-like. The final formatter applies the existing redaction to path components individually, preserving ordinary day/source/instrument/segment names while still removing opaque components. The IPC check compares both persisted records and their identifying recording suffix, allowing redaction of a temporary ancestor. Literal POSIX and opaque-Windows-component regression cases pass; the same focused suite remains 8/8. A fresh review is required on the new head.
+
 ## Checks actually run
 
 - `node --test tests/desk-recorder-failure-logging.test.mjs tests/desk-recorder-errors.test.mjs`: **8/8 PASS**, zero allowed failures, in the separate worktree with normal host temporary-file access. Restricted execution initially denied fixture index renames; the subsequent fault checks exposed the Windows non-file issue above, which was corrected before the passing run.
