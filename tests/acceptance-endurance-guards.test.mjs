@@ -84,14 +84,15 @@ test('browserDeath: crash / close events, missing or closed windows, metric erro
 });
 
 test('summarize: an aborted run is never acceptance or complete, and samples after the failure are left out', () => {
-  const lines = [{ kind: 'start', atMs: 0, label: 'desk' }, sample(60e3), sample(120e3), sample(180e3, { hub: { heapUsed: 9e9, rss: 9e9, postGc: [[180e3, 9e9]], stalls: [] } }),
-    { kind: 'abort', atMs: 185e3, validUntilMs: 120e3, reason: 'BROWSER-FAILED', detail: 'renderer crashed' }];
+  const base = Date.parse('2026-10-30T13:30:00Z');
+  const lines = [{ kind: 'start', atMs: base, label: 'desk' }, sample(base + 60e3), sample(base + 120e3), sample(base + 180e3, { hub: { heapUsed: 9e9, rss: 9e9, postGc: [[base + 180e3, 9e9]], stalls: [] } }),
+    { kind: 'abort', atMs: base + 185e3, validUntilMs: base + 120e3, reason: 'BROWSER-FAILED', detail: 'renderer crashed' }];
   const s = summarize(lines);
   assert.equal(s.acceptance, false); assert.equal(s.complete, false);
-  assert.deepEqual(s.aborted, { reason: 'BROWSER-FAILED', detail: 'renderer crashed', atMs: 185e3, validUntilMs: 120e3 });
+  assert.deepEqual(s.aborted, { reason: 'BROWSER-FAILED', detail: 'renderer crashed', atMs: base + 185e3, validUntilMs: base + 120e3 });
   assert.equal(s.judged.minutes, 2, 'the 180 s sample (after the failure) is not judged');
   const clean = summarize(lines.slice(0, 3));
-  assert.equal(clean.aborted, null); assert.equal(clean.acceptance, true);
+  assert.equal(clean.aborted, null); assert.equal(clean.acceptance, false, 'a clean two-minute run is still not full-session acceptance');
 });
 
 test('endurance.mjs re-exports the shared browserDeath (budgets.mjs --phase live uses the same rule)', () => {

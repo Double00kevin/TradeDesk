@@ -20,6 +20,7 @@ import { buildWorkload, waitDrawn } from './lib/workload.mjs';
 import { Sampler, judgeSamples, hubReceiveTimes } from './lib/measure.mjs';
 import { BUDGETS } from './lib/budgets.mjs';
 import { systemMemory, judgeEnvironment, browserDeath } from './lib/environment.mjs';
+import { rthCoverage, rthWindowFor, enduranceEndMs } from './lib/rth-coverage.mjs';
 export { browserDeath };
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -28,7 +29,14 @@ export function summarize(lines, { hubRecv = null } = {}) {
   const start = lines.find(l => l.kind === 'start'), abort = lines.find(l => l.kind === 'abort');
   // Samples after the failure (its first event) measure a dead workload: left out.
   const samples = lines.filter(l => l.kind === 'sample' && !(abort && l.atMs > abort.validUntilMs));
-  const judged = judgeSamples(samples, { startMs: start?.atMs ?? samples[0]?.sinceMs, hubRecv });
+  const coverage = rthCoverage(start, samples);
+  const errors = lines.filter(l => l.kind === 'error').map(l => l.error || 'sample error');
+  if (lines.filter(l => l.kind === 'start').length !== 1) errors.push('expected exactly one run start');
+  if (samples.some(s => browserDeath({ sample: s, expectedWindows: start?.windows ?? 4 }))) errors.push('a sample has incomplete browser measurements');
+  // Do not dilute RTH budgets with quiet pre-open / post-close minutes. Boundary intervals remain whole: their
+  // histograms cannot truthfully be divided, so at most the crossing sample on each edge is included.
+  const measured = coverage.window ? samples.filter(s => s.atMs > coverage.window.openMs && s.sinceMs < coverage.window.closeMs) : [];
+  const judged = judgeSamples(measured, { startMs: coverage.window?.openMs ?? start?.atMs, hubRecv });
   const verdicts = [];
   for (const w of judged['BUD-FRAME']) verdicts.push(['BUD-FRAME', w.window, w]);
   verdicts.push(['BUD-INPUT', 'all windows', judged['BUD-INPUT']], ['BUD-DATALAT', 'live markets', judged['BUD-DATALAT']]);
@@ -37,10 +45,16 @@ export function summarize(lines, { hubRecv = null } = {}) {
   verdicts.push(['END-RUN', 'hub growth hour 1 → end', judged.growth.hub]);
   for (const w of judged.growth.browser) verdicts.push(['END-RUN', 'browser growth ' + w.window, w]);
   verdicts.push(['END-LOSS', 'recorder failures / heartbeat exits', judged.loss]);
-  const hours = judged.minutes / 60;
+  verdicts.push(['END-RUN', 'full 08:30–15:00 CT sample coverage', { status: coverage.complete ? 'PASS' : 'FAIL', ...coverage }]);
+  const hours = samples.reduce((n, s) => n + (Number.isFinite(s.elapsedMs) ? s.elapsedMs : 0), 0) / 3600e3;
   const aborted = abort ? { reason: abort.reason, detail: abort.detail, atMs: abort.atMs, validUntilMs: abort.validUntilMs } : null;
-  return { label: start?.label ?? null, acceptance: start?.label === 'desk' && !aborted, aborted, hours: Math.round(hours * 100) / 100, complete: !aborted && hours >= 6.5 - 0.05, judged, verdicts: verdicts.map(([id, what, v]) => ({ id, what, status: v?.status ?? 'SKIP', v })) };
+  const complete = !aborted && !errors.length && coverage.complete;
+  return { label: start?.label ?? null, acceptance: start?.label === 'desk' && complete, aborted, errors, coverage,
+    hours: Math.round(hours * 100) / 100, judgedRthHours: judged.minutes / 60, complete, judged,
+    verdicts: verdicts.map(([id, what, v]) => ({ id, what, status: !complete && v?.status === 'PASS' ? 'SKIP' : v?.status ?? 'SKIP', v })) };
 }
+
+export const enduranceExitCode = s => !s.complete || s.aborted || s.errors?.length || s.verdicts.some(v => v.status === 'FAIL') ? 1 : 0;
 
 async function summaryCommand(file, storeArg = null) {
   const lines = (await readFile(file, 'utf8')).split('\n').filter(Boolean).map(l => JSON.parse(l));
@@ -50,14 +64,16 @@ async function summaryCommand(file, storeArg = null) {
   const s = summarize(lines, { hubRecv });
   await writeFile(join(dirname(file), 'summary.json'), JSON.stringify(s, null, 2));
   const head = s.aborted ? `**RUN ABORTED (${s.aborted.reason}: ${s.aborted.detail}) — NOT ACCEPTANCE.** Samples after ${new Date(s.aborted.validUntilMs).toISOString()} are left out.`
-    : s.acceptance ? 'Run on Kevin\'s desk.' : '**OFFLINE HARNESS CHECK — NOT ACCEPTANCE.**';
+    : !s.complete ? '**INCOMPLETE / INVALID RTH COVERAGE — NOT ACCEPTANCE.**'
+      : s.acceptance ? 'Run on Kevin\'s desk.' : '**OFFLINE HARNESS CHECK — NOT ACCEPTANCE.**';
   const md = ['# Endurance summary — ' + (s.label || '?'), '', head, '',
-    '- Duration: ' + s.hours + ' h' + (s.complete ? '' : ' — **shorter than the 6.5 h RTH run: not an endurance result**'), '',
+    '- Duration: ' + s.hours + ' h; full RTH coverage: **' + (s.coverage.complete ? 'PASS' : 'FAIL') + '**',
+    '- Coverage: ' + JSON.stringify(s.coverage), ...s.errors.map(e => '- Error: ' + e), '',
     '| Check | Part | Status | Measured |', '|---|---|---|---|', ...s.verdicts.map(v => '| ' + v.id + ' | ' + v.what + ' | **' + v.status + '** | ' + JSON.stringify(v.v).replace(/\|/g, '/').slice(0, 300) + ' |')];
   await writeFile(join(dirname(file), 'summary.md'), md.join('\n') + '\n');
   const counts = s.verdicts.reduce((c, x) => (c[x.status] = (c[x.status] || 0) + 1, c), {});
   console.log('[endurance] ' + (s.aborted ? 'ABORTED ' + s.aborted.reason + ' · ' : '') + JSON.stringify(counts) + (s.complete ? '' : ' (short run)') + ' → ' + join(dirname(file), 'summary.md'));
-  process.exitCode = counts.FAIL || s.aborted ? 1 : 0;
+  process.exitCode = enduranceExitCode(s);
 }
 
 async function main() {
@@ -65,6 +81,7 @@ async function main() {
   if (a._[0] === 'summary') return summaryCommand(resolve(a._[1]), a.store ? resolve(a.store) : null);
   const label = a.label || (process.platform === 'win32' ? 'desk' : 'container');
   const url = a.url || 'http://127.0.0.1:8740', hours = Number(a.hours || 6.5), every = Number(a.every || 60);
+  if (!Number.isFinite(hours) || hours <= 0 || !Number.isFinite(every) || every <= 0) throw Error('hours and every must be finite and greater than zero');
   const { dir } = await runFolder(repo, 'endurance', a.out ? resolve(a.out) : null);
   const file = join(dir, 'endurance.ndjson');
   const mem0 = await systemMemory(), env0 = judgeEnvironment(mem0, { phase: 'start', ownPids: [process.pid] });
@@ -89,7 +106,9 @@ async function main() {
     context.on('close', () => { if (!closing) deaths.push({ atMs: Date.now(), what: 'browser closed or lost' }); });
     await sampler.begin();
     const startMs = Date.now();
-    await appendFile(file, JSON.stringify({ kind: 'start', atMs: startMs, label, url, ids, hours, everyS: every, windows: expectedWindows, env: mem0, store: a.store ? resolve(a.store) : join(repo, 'runtime', 'live-store'), budgets: BUDGETS }) + '\n');
+    const window = rthWindowFor(startMs), endMs = enduranceEndMs(startMs, hours);
+    if (hours >= 6.5 && (!window.weekday || startMs > window.openMs)) throw Error('A full endurance run must start sampling before 08:30 CT on a weekday');
+    await appendFile(file, JSON.stringify({ kind: 'start', atMs: startMs, endMs, rth: window, label, url, ids, hours, everyS: every, windows: expectedWindows, env: mem0, store: a.store ? resolve(a.store) : join(repo, 'runtime', 'live-store'), budgets: BUDGETS }) + '\n');
     console.log('[endurance] ' + label + ' · ' + hours + ' h · ' + file);
     const abort = async (reason, detail, validUntilMs) => {
       aborted = { kind: 'abort', atMs: Date.now(), validUntilMs, reason, detail };
@@ -97,7 +116,7 @@ async function main() {
       console.error('[endurance] ABORTED — ' + reason + ': ' + detail);
     };
     let k = 0, next = startMs + every * 1e3, lastGood = startMs;
-    while (Date.now() < startMs + hours * 3600e3) {
+    while (Date.now() < endMs) {
       if (deaths.length) { await abort('BROWSER-FAILED', browserDeath({ events: deaths }), Math.min(lastGood, deaths[0].atMs)); break; }
       if (Date.now() >= next) {
         const s = await sampler.sample().catch(e => ({ kind: 'error', atMs: Date.now(), error: e.message }));
