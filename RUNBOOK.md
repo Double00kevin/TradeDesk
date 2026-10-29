@@ -6,6 +6,7 @@ Windows PowerShell 5.1 or a double-click; no administrator rights.
 | Action | Command (from `C:\Users\doubl\Projects\TradeDesk`) |
 |---|---|
 | Start / reopen the window | `TradeDesk.cmd` |
+| Automatic startup (October 29) | Windows task `\TradeDesk\desk-autostart`: starts 30 s after doubl signs in to Windows, normal interactive user; provider prompts declined, saved recording settings used. No pre-sign-in startup or provider login. Task result/logs: `runtime\desk\autostart\`; actual reboot untested ([handoff](docs/handoff/2026-10-29-desk-autostart.md)). |
 | Stop | `TradeDesk.cmd stop`. Current production prints "recordings flushed, bridge logged out" once the desk is gone, without checking. Pending (staged, FIX9): it reports the desk's own recorded shutdown outcome (`runtime\desk\shutdown-result.json`, matched to that stop's request id and the desk's pid): stopped cleanly, stopped WITH ERRORS (each listed), or outcome unknown; only a clean stop with the bridge's own logout report counts as flushed recordings and bridge logout. Exit code 2 for errors or unknown. |
 | Is it running? | `TradeDesk.cmd status` — also lists automatic restarts (time, exit code, last heap/RSS, crash report) and says plainly when restarts stopped. |
 | Save / replace the R\|Trader Pro login | `TradeDesk.cmd login` |
@@ -903,6 +904,7 @@ Observed/verified 2026-10-03 16:33:20 UTC by the separate sole shutdown operator
 
 | Logical job / purpose | Verified owner / scheduler | Timezone | Inputs -> outputs / dependency | Disposition / successor / restore boundary |
 |---|---|---|---|---|
+| Current desk startup / recorder | TradeDesk, Windows `\TradeDesk\desk-autostart` | user sign-in + 30 s | installed `TradeDesk.cmd`, saved recorder settings; provider login by Kevin | enabled October 29; Interactive/Limited, no Windows password; scheduler smoke PASS, reboot pending; disable this task only to roll back |
 | chart-stack / legacy desk application | TTD-V2, Windows `\TradeDesk\chart-stack` | exact original trigger in preserved XML; not independently interpreted here | chart/capture inputs -> old desk/history | retired, task disabled; new offline desk; authorized manual restore only |
 | futures-capture / futures bars | TTD-V2, Windows `\TradeDesk\futures-capture` | preserved XML | futures transport -> retained bars | retired, task disabled; new live gate disabled |
 | options-levels-capture / options maps | TTD-V2, Windows `\TradeDesk\options-levels-capture` | preserved XML | options/quotes -> retained maps | retired, task disabled; saved offline maps only |
