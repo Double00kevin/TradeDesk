@@ -66,7 +66,7 @@ node scripts\acceptance\budgets.mjs --phase seeks --channel chrome
 node scripts\acceptance\budgets.mjs --phase set-aside
 .\TradeDesk.cmd
 node scripts\acceptance\budgets.mjs --phase reopen --channel chrome
-# 4. Endurance: start before 08:30 CT; samples every minute for 6.5 h, then judges the budgets
+# 4. Endurance: sampling must start before 08:30 CT on a weekday; the default run continues through 15:00 CT
 node scripts\acceptance\endurance.mjs --channel chrome --hours 6.5
 node scripts\acceptance\endurance.mjs summary runtime\acceptance\<date>\endurance-<time>\endurance.ndjson
 ```
