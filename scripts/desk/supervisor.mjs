@@ -28,6 +28,7 @@ import * as fs from 'node:fs';
 import { join, resolve, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { availableParallelism } from 'node:os';
+import { recorderFailureLine } from '../../server/desk/recording-errors.mjs';
 
 export const RESTART_DELAYS_MS = [5000, 15000, 60000];
 export const RESTARTS_PER_HOUR = 5, HOUR_MS = 3600e3;
@@ -214,6 +215,7 @@ export class Supervisor {
     if (m.t === 'ready') { this.ready = true; this.everReady = true; child.readyAt = this.now(); child.heartbeat = m.heartbeat === 1; this.writeState(); }
     else if (m.t === 'pong') child.lastAnswerAt = this.now();
     else if (m.t === 'stopping') this.stopping = true;
+    else if (m.t === 'recorder-failure') { const line = recorderFailureLine(m.error); if (line) this.log(line); }
     else if (m.t === 'metrics') this.last = { atMs: Number(m.atMs) || this.now(), heapUsed: m.heapUsed ?? null, rss: m.rss ?? null, postGcHeap: m.postGcHeap ?? null, peakRss: m.peakRss ?? null };
   }
   exited(child, code, signal) {

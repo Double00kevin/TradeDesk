@@ -90,6 +90,8 @@ A row can appear in more than one group.
 
 ### Development log (newest first)
 
+- **Recovery failure logging (October 29):** counted recorder errors are logged to server and supervisor logs; skipped segment/list paths are named, non-file segments rejected. Focused offline checks 8/8 + startup/multiwriter 3/3 + engine lock 2/2; high-risk PR requires review/CI and a later deployment decision, live desk untouched. [Handoff](docs/handoff/2026-10-29-recovery-failure-logging.md).
+
 - **Endurance RTH coverage (October 29):** full 08:30–15:00 Chicago measured coverage replaces duration-only eligibility; early default runs continue through close, incomplete reports cannot pass, summaries fail nonzero. Focused offline checks 19/19; live desk untouched, no acceptance/count change. [Handoff](docs/handoff/2026-10-29-endurance-rth-coverage.md).
 
 - **`feat/acceptance-readiness` (PR #99; harness only, no desk change; Wave 2 preparation):** `scripts/acceptance/readiness.mjs` — one read-only command before a browser or live run: the run-environment guard's start judgement, the desk's sources / recorder / stalls / pressure through the observability endpoint, competing harness processes and enabled `tradedesk-*` tasks, the installed and harness commits; `--needs browser,rithmic`; GO / HOLD with reasons, exit 0 / 1 / 2 (facts not gathered hold). Tests 17/17 (incl. the real PowerShell probe with a broken cmdlet and a CLI run against a fake desk), spread guard 7/7, typecheck 0; on the desk at 17:10 CT on October 28: HOLD (Codex `-swift` helper 18520 running; Rithmic forced logout), exit 1. [Handoff](docs/handoff/2026-10-28-feat-acceptance-readiness.md).
