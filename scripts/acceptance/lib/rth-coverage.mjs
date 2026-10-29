@@ -26,8 +26,8 @@ export function rthCoverage(start, samples) {
   if (start.atMs > window.openMs) reasons.push('sampling started after 08:30 CT');
   // Old start records always used a 60-second default; retain them without assuming missing sample intervals.
   const everyS = start.everyS === undefined ? 60 : start.everyS;
-  if (!Number.isFinite(everyS) || everyS <= 0) reasons.push('invalid sampling cadence');
-  const maxIntervalMs = everyS * 2000; // tolerate scheduling drift, but not a pause longer than two requested periods
+  if (!Number.isFinite(everyS) || everyS <= 0 || everyS > 60) reasons.push('acceptance requires a positive sampling cadence of at most 60 seconds');
+  const maxIntervalMs = Math.min(everyS, 60) * 2000; // diagnostics cannot widen the minute-sampling acceptance contract
   let previous = null, through = window.openMs, coveredMs = 0;
   for (const s of samples) {
     if (![s.sinceMs, s.atMs, s.elapsedMs].every(Number.isFinite) || s.atMs <= s.sinceMs ||

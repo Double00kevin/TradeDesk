@@ -17,7 +17,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { args, launch, openDesk, Changes, runFolder, sleep } from './lib/browser.mjs';
 import { buildWorkload, waitDrawn } from './lib/workload.mjs';
-import { Sampler, judgeSamples, hubReceiveTimes } from './lib/measure.mjs';
+import { Sampler, judgeSamples, lossOf, hubReceiveTimes } from './lib/measure.mjs';
 import { BUDGETS } from './lib/budgets.mjs';
 import { systemMemory, judgeEnvironment, browserDeath } from './lib/environment.mjs';
 import { rthCoverage, rthWindowFor, enduranceEndMs } from './lib/rth-coverage.mjs';
@@ -37,6 +37,7 @@ export function summarize(lines, { hubRecv = null } = {}) {
   // histograms cannot truthfully be divided, so at most the crossing sample on each edge is included.
   const measured = coverage.window ? samples.filter(s => s.atMs > coverage.window.openMs && s.sinceMs < coverage.window.closeMs) : [];
   const judged = judgeSamples(measured, { startMs: coverage.window?.openMs ?? start?.atMs, hubRecv });
+  judged.loss = lossOf(samples); // retain the cumulative pre-open baseline; an opening-minute failure must not disappear
   const verdicts = [];
   for (const w of judged['BUD-FRAME']) verdicts.push(['BUD-FRAME', w.window, w]);
   verdicts.push(['BUD-INPUT', 'all windows', judged['BUD-INPUT']], ['BUD-DATALAT', 'live markets', judged['BUD-DATALAT']]);

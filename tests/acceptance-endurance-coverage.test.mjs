@@ -11,7 +11,7 @@ import { summarize, enduranceExitCode } from '../scripts/acceptance/endurance.mj
 const ms = s => Date.parse(s), MIN = 60_000;
 const OPEN = ms('2026-10-30T13:30:00Z'), CLOSE = ms('2026-10-30T20:00:00Z');
 const sample = (sinceMs, atMs) => ({ kind: 'sample', sinceMs, atMs, elapsedMs: atMs - sinceMs,
-  hub: { heapUsed: 3e8, rss: 6e8, postGc: [[atMs, 3e8]], stalls: [] },
+  hub: { heapUsed: 3e8, rss: 6e8, postGc: [[atMs, 3e8]], stalls: [], recorder: { failures: 0 }, heartbeatLost: 0 },
   windows: [0, 1, 2, 3].map(index => ({ index, main: index === 0, closed: false, hiddenMs: 0, frames: 10000, frameHist: {}, longTasks: [], inputs: 0, inputHist: {} })),
   heaps: [0, 1, 2, 3].map(page => ({ page, main: page === 0, used: 2e8 })),
   dataLatencyHist: {}, dataLatencyN: 0, log: null, browserError: null });
@@ -69,6 +69,24 @@ test('missing, duplicated and out-of-order samples cannot be hidden by summed el
   }
   const sparse = [{ kind: 'start', atMs: OPEN, everyS: 60, label: 'desk' }, sample(OPEN, CLOSE)];
   assert.match(summarize(sparse).coverage.reasons.join(' '), /two requested/);
+  sparse[0].everyS = 23400;
+  const coarse = summarize(sparse);
+  assert.equal(coarse.acceptance, false); assert.equal(coarse.complete, false); assert.equal(enduranceExitCode(coarse), 1);
+  assert.match(coarse.coverage.reasons.join(' '), /at most 60 seconds/);
+});
+
+test('RTH percentile filtering retains the pre-open recorder and heartbeat baselines', () => {
+  for (const field of ['recorder', 'heartbeatLost']) {
+    const lines = run();
+    for (const s of lines.filter(s => s.kind === 'sample' && s.atMs >= OPEN + MIN)) {
+      if (field === 'recorder') s.hub.recorder.failures = 1; else s.hub.heartbeatLost = 1;
+    }
+    const s = summarize(lines);
+    assert.equal(s.coverage.complete, true); assert.equal(s.judged.minutes, 390);
+    assert.equal(s.judged.loss.status, 'FAIL');
+    assert.equal(field === 'recorder' ? s.judged.loss.recorderFailures : s.judged.loss.heartbeatExits, 1);
+    assert.equal(enduranceExitCode(s), 1);
+  }
 });
 
 test('a truncated close, weekend, aborted run, error or multiple starts never qualifies', () => {

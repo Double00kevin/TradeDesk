@@ -131,6 +131,15 @@ export function throttledWindows(samples) {
   return (s, w) => (w.hiddenMs != null && s.elapsedMs > 0 && w.hiddenMs > 0.1 * s.elapsedMs) || (median.get(winKey(w)) > 0 && (w.frames || 0) < 0.6 * median.get(winKey(w)));
 }
 const winKey = w => (w.main ? 'main' : 'child-' + w.index);
+/** Cumulative loss counters need their original baseline, even when percentile budgets use an RTH-only slice. */
+export function lossOf(samples) {
+  const first = samples.find(s => s.hub?.recorder), last = [...samples].reverse().find(s => s.hub?.recorder);
+  const recorderFailures = first && last ? last.hub.recorder.failures - first.hub.recorder.failures : null;
+  const hbFirst = samples.find(s => s.hub && !s.hub.error)?.hub.heartbeatLost ?? 0, hbLast = [...samples].reverse().find(s => s.hub && !s.hub.error)?.hub.heartbeatLost ?? 0;
+  const heartbeatExits = (hbLast - hbFirst) + samples.reduce((a, s) => a + (s.log?.heartbeatLost || 0), 0);
+  return { status: recorderFailures == null ? 'SKIP' : recorderFailures === 0 && heartbeatExits === 0 ? 'PASS' : 'FAIL', recorderFailures, heartbeatExits, feedGaps: last?.hub?.gaps ?? null };
+}
+
 export function judgeSamples(samples, { startMs = samples[0]?.sinceMs ?? 0, hubRecv = null } = {}) {
   const byWin = new Map(), throttled = throttledWindows(samples);
   for (const s of samples) for (const w of s.windows || []) {
@@ -154,10 +163,6 @@ export function judgeSamples(samples, { startMs = samples[0]?.sinceMs ?? 0, hubR
   const maxRss = Math.max(0, maxOf(samples, s => Math.max(s.hub?.rss || 0, s.hub?.peak?.rss || 0)));
   const stallMs = [...samples.flatMap(s => (s.hub?.stalls || []).map(x => x.ms)), ...samples.flatMap(s => s.log?.stallMs || [])];
   const heapByPage = new Map(); for (const s of samples) for (const h of s.heaps || []) { const k = h.main ? 'main' : 'child-' + h.page; const x = heapByPage.get(k) || { main: h.main, max: null, pts: [] }; if (h.used != null) { x.max = Math.max(x.max ?? 0, h.used); x.pts.push({ atMs: s.atMs, bytes: h.used }); } heapByPage.set(k, x); }
-  const first = samples.find(s => s.hub?.recorder), last = [...samples].reverse().find(s => s.hub?.recorder);
-  const recorderFailures = first && last ? last.hub.recorder.failures - first.hub.recorder.failures : null;
-  const hbFirst = samples.find(s => s.hub && !s.hub.error)?.hub.heartbeatLost ?? 0, hbLast = [...samples].reverse().find(s => s.hub && !s.hub.error)?.hub.heartbeatLost ?? 0;
-  const heartbeatExits = (hbLast - hbFirst) + samples.reduce((a, s) => a + (s.log?.heartbeatLost || 0), 0);
   return {
     frameQuantumMs: FRAME_QUANTUM_MS,
     'BUD-FRAME': frame,
@@ -166,7 +171,7 @@ export function judgeSamples(samples, { startMs = samples[0]?.sinceMs ?? 0, hubR
     'BUD-BHEAP': [...heapByPage.entries()].map(([k, x]) => ({ window: k, ...judgeBrowserHeap({ bytes: x.max, main: x.main }) })),
     'BUD-HUB': { ...judgeHub({ maxPostGcHeap: maxPostGc || null, maxRss: maxRss || null }), stalls: judgeStalls(stallMs) },
     growth: { hub: judgeGrowth(postGc, { startMs, pct: BUDGETS.growth.hubPct, absBytes: BUDGETS.growth.hubAbsBytes }), browser: [...heapByPage.entries()].map(([k, x]) => ({ window: k, ...judgeGrowth(x.pts, { startMs, pct: BUDGETS.growth.browserPct }) })) },
-    loss: { status: recorderFailures == null ? 'SKIP' : recorderFailures === 0 && heartbeatExits === 0 ? 'PASS' : 'FAIL', recorderFailures, heartbeatExits, feedGaps: last?.hub?.gaps ?? null },
+    loss: lossOf(samples),
     samples: samples.length, minutes: Math.round(samples.reduce((a, s) => a + s.elapsedMs, 0) / 6e3) / 10,
   };
 }
