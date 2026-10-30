@@ -152,7 +152,8 @@ const server = createServer(async (req, res) => {
   // Only isolated proof documents may host same-origin chart frames.
   const proofPath = req.url?.split('?')[0];
   if (['/dockview-proof.html','/proof-popout.html','/proof-chart.html','/workspace.html','/workspace-popout.html','/workspace-panel.html','/desk.html','/desk-popout.html',...(workspaceOffline||desk?['/']:[])].includes(proofPath)) res.setHeader('Content-Security-Policy', csp.replace("frame-src 'none'", "frame-src 'self'").replace("frame-ancestors 'none'", ['/proof-chart.html','/workspace-panel.html'].includes(proofPath) ? "frame-ancestors 'self'" : "frame-ancestors 'none'"));
-  const send = (status, data, type = 'application/json') => { res.writeHead(status, { 'Content-Type': type }); res.end(type === 'application/json' ? JSON.stringify(data) : data); };
+  // JSON declares its charset: a reader that defaults an undeclared charset to Latin-1 (Windows PowerShell 5.1 Invoke-RestMethod) would otherwise mangle every non-ASCII character of the text fields.
+  const send = (status, data, type = 'application/json') => { res.writeHead(status, { 'Content-Type': type === 'application/json' ? 'application/json; charset=utf-8' : type }); res.end(type === 'application/json' ? JSON.stringify(data) : data); };
   try {
     if (req.headers.host !== `127.0.0.1:${port}`) return send(400, { error: 'Invalid Host' });
     if (req.headers.origin && req.headers.origin !== origin) return send(403, { error: 'Foreign Origin refused' });
