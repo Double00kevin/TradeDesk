@@ -372,17 +372,23 @@ test('read-only and coherence: repeated reads change nothing the desk owns; a mi
     m.book.state = 'empty'; m.bookWait = { reason: 'subscribe', atUs: null };
     clock.now += 300;
     assert.deepEqual([ctx(model, ID).sections.book.state, ctx(model, ID).sections.book.reason], ['unavailable', 'awaiting-image']);
-    // No ms rounding of an old quote onto now: the stale labels name the original times.
+    // No ms rounding of an old quote onto now: the stale labels name the original times. Both components are 6 s old → stale.
     clock.now = at(13, 10, 6) / 1000 + 6000;
     const b4 = ctx(model, ID);
-    assert.deepEqual([b4.sections.price.state, b4.sections.price.data.ageMs, b4.sections.price.data.last.sourceTimeMs, b4.ageMs < 5], ['stale', 6000, at(13, 10, 6) / 1000, true]);
+    assert.deepEqual([b4.sections.price.state, b4.sections.price.reason, b4.sections.price.data.stale, b4.sections.price.data.ageMs, b4.sections.price.data.last.sourceTimeMs, b4.ageMs < 5], ['stale', 'age-over-threshold', { last: true, bbo: true }, 6000, at(13, 10, 6) / 1000, true]);
+    // A thin contract: a live quote with a print 8 s old is ok with the reason naming the old component; a market with a quote and no print yet is partial, its print staleness null.
+    desk.handle('rithmic', BB(A, 'B', 6000, 10, clock.now * 1000)); clock.now += 2000;
+    const b5 = ctx(model, ID);
+    assert.deepEqual([b5.sections.price.state, b5.sections.price.reason, b5.sections.price.data.stale, b5.freshness.status === 'stale'], ['ok', 'last-print-age-over-threshold', { last: true, bbo: false }, false]);
+    const qo = live('rithmic|CME:RTYZ6'); desk.handle('rithmic', BB('CME:RTYZ6', 'B', 2000, 1, clock.now * 1000)); void qo;
+    assert.deepEqual([ctx(model, 'rithmic|CME:RTYZ6').sections.price.state, ctx(model, 'rithmic|CME:RTYZ6').sections.price.reason, ctx(model, 'rithmic|CME:RTYZ6').sections.price.data.stale], ['partial', 'no-print-yet', { last: null, bbo: false }]);
     // A simulated or replayed market is never a live market, by identity.
     const sim = desk.marketFor('sim|CME:ESZ6'); assert.equal(isLiveMarket(desk, 'sim|CME:ESZ6', sim), false);
     const rep = new Market(A); rep.source = 'rithmic'; rep.id = 'replay-1|' + A; rep.replayClock = () => 0; desk.markets.set(rep.id, rep);
     assert.equal(isLiveMarket(desk, rep.id, rep), false);
     assert.deepEqual([model.marketContext('sim|CME:ESZ6').status, model.marketContext('sim|CME:ESZ6').body.reason, model.marketContext(rep.id).body.reason], [404, 'market-not-live', 'market-not-live']);
     const disc = model.discovery();
-    assert.deepEqual([disc.markets.map(x => x.id), disc.excluded, disc.readOnly, disc.mode], [[ID], { replays: 1, simulators: 1, other: 0 }, true, 'live']);
+    assert.deepEqual([disc.markets.map(x => x.id), disc.excluded, disc.readOnly, disc.mode], [[ID, 'rithmic|CME:RTYZ6'], { replays: 1, simulators: 1, other: 0 }, true, 'live']); // sorted by id; the thin-contract fixture above is live too
   } finally { await d.close(); }
 });
 
@@ -405,8 +411,9 @@ test('budgets: cooperative slices, 4 cached markets, a removed market ends its j
     assert.ok(Math.max(...slices) < SLICE_MS * 8, 'longest slice ' + Math.max(...slices).toFixed(1) + ' ms'); // SLICE_MS plus one chunk's overshoot (CI machines vary)
     for (const e of model.entries.values()) { assert.ok(e.bars60.builder.bars.length <= LIMITS.bars1m + 2 && e.bars300.builder.bars.length <= LIMITS.bars5m + 2, 'bars trimmed to the window'); }
     // Derived storage is measured, not inferred from a heap delta (which GC makes noise): the serialized size of every cached entry's bars and footprint maps.
-    let derivedBytes = 0; for (const e of model.entries.values()) derivedBytes += serialize(e.bars60.builder.bars).length + serialize(e.bars300.builder.bars).length;
-    assert.ok(derivedBytes > 0 && derivedBytes < 32 * 1024 * 1024, 'derived state for 4 markets: ' + derivedBytes + ' bytes');
+    let derivedBytes = 0; for (const e of model.entries.values()) { const { market: _m, ...derived } = e; derivedBytes += serialize(derived).length; }
+    // 4 markets × (32 + 14) bars with footprint maps and a cached response: well under 2 MiB; a builder that retained per-row state for 100,000 prints would exceed it.
+    assert.ok(derivedBytes > 0 && derivedBytes < 2 * 1024 * 1024, 'derived state for 4 markets: ' + derivedBytes + ' bytes');
     const heapDerived = derivedBytes; void heap0; void heapTapes;
     // A market removed during its warm job: the job stops at its next piece and nothing is kept for it.
     const victim = 'rithmic|CME:MNQZ6'; const m = desk.markets.get(victim);
@@ -464,8 +471,11 @@ test('source text never reaches a response: refusal text, source reasons, book r
     for (const needle of ['mrv error', 'C:\\\\', '<script>', 'token=', 'SDK exception', 'bad\u0007']) { assert.ok(!text.includes(needle), 'context carries ' + needle); assert.ok(!disc.includes(needle), 'discovery carries ' + needle); }
     assert.deepEqual([b.feeds.rithmic.state, b.feeds.rithmic.reason, b.subscription, b.sourceAlert.code, b.sections.book.data.wait.reason, b.market.description, b.market.type], ['degraded', 'source-text-withheld', { state: 'refused', reason: 'source-refused', subscribed: false }, 13, 'source-text-withheld', 'label-withheld', 'label-withheld']);
     assert.deepEqual([b.sections.gex.data.label, b.sections.gex.data.summaryWithheld, b.sections.gex.data.underlying, b.sections.gex.data.method.greeks, b.sections.gex.data.levels[0].kind, b.sections.gex.data.levels[0].label, b.sections.gex.data.liveOptions.symbols], ['label-withheld', true, null, 'label-withheld', 'source-text-withheld', 'label-withheld', null]);
-    // Ordinary desk ids and labels pass unchanged.
-    assert.deepEqual([fixedCode('login-complete'), fixedCode('feed gap'), fixedCode(null), boundedLabel('Micro E-mini Nasdaq-100 Dec 2026'), boundedLabel('QQQ options (Schwab) → MNQZ6')], ['login-complete', 'feed gap', null, 'Micro E-mini Nasdaq-100 Dec 2026', 'QQQ options (Schwab) → MNQZ6']);
+    // Ordinary desk ids and labels pass unchanged: source reasons, book reasons, mixed-case market modes, level kinds, the GEX unit text, expected-move labels, the futures-option label.
+    assert.deepEqual([fixedCode('login-complete'), fixedCode('feed gap'), fixedCode(null), fixedCode('Pre-Open'), fixedCode('em_day_hi_1'), boundedLabel('Micro E-mini Nasdaq-100 Dec 2026'), boundedLabel('QQQ options (Schwab) → MNQZ6'), boundedLabel(GEX_METHOD.units), boundedLabel('EM Day +1σ'), boundedLabel('EM 30m −1σ'), boundedLabel('NQ futures options (Schwab stream · Black-76 by TradeDesk)')],
+      ['login-complete', 'feed gap', null, 'Pre-Open', 'em_day_hi_1', 'Micro E-mini Nasdaq-100 Dec 2026', 'QQQ options (Schwab) → MNQZ6', GEX_METHOD.units, 'EM Day +1σ', 'EM 30m −1σ', 'NQ futures options (Schwab stream · Black-76 by TradeDesk)']);
+    desk.handle('rithmic', ['MM', A, 'Pre-Open']);
+    assert.equal(ctx(model, ID).sections.price.data.session.marketMode, 'Pre-Open');
     // The observation clock moves only when Market.apply accepted a print: a history row (cb H), a dropped print (no size), a trade image and a
     // level update before the book's image stamp nothing; a Schwab last price (LP) does.
     const before = ctx(model, ID).sections.price.data.last.observedMs; clock.now += 1000;

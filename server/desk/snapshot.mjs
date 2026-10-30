@@ -62,8 +62,8 @@ const section = (state, data, reason, extra = {}) => ({ state, reason: reason ??
  * fixed code 'source-text-withheld'. A label (an instrument description, a GEX label built by the desk) is kept only when
  * it is short text of letters, digits and plain punctuation (no angle brackets, backslashes, quotes or control characters); otherwise it is withheld too.
  */
-export const fixedCode = v => (typeof v === 'string' && /^[a-z0-9][a-z0-9 _-]{0,39}$/.test(v) ? v : v == null || v === '' ? null : 'source-text-withheld');
-export const boundedLabel = v => (typeof v === 'string' && v.length <= 160 && /^[A-Za-z0-9 ,.;:()/\u00d7#'\u2019=+%&_\u2192\u2013-]+$/.test(v) ? v : v == null || v === '' ? null : 'label-withheld'); // desk-built sentences and reference descriptions: letters, digits, plain punctuation; never angle brackets, backslashes, quotes or control characters
+export const fixedCode = v => (typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/.test(v) ? v : v == null || v === '' ? null : 'source-text-withheld');
+export const boundedLabel = v => (typeof v === 'string' && v.length <= 160 && /^[A-Za-z0-9 ,.;:()/\u00d7\u00b7#'\u2019=+%&_*^$\u03c3\u2212\u2192\u2013-]+$/.test(v) ? v : v == null || v === '' ? null : 'label-withheld'); // desk-built sentences and reference descriptions: letters, digits, plain punctuation; never angle brackets, backslashes, quotes or control characters
 /** The alert engine's data clock (server/desk/alerts.mjs dataTime): the latest data time the market has applied, µs. */
 export const dataTimeUs = m => Math.max(m.tape.length ? m.tape.time[m.tape.length - 1] : 0, m.bbo?.time || 0, m.stats?.lastTime || 0);
 /** The read-model revision of a market: anything that changes bar / footprint results rebuilds them (§6). */
@@ -77,6 +77,10 @@ export function isLiveMarket(desk, id, market) {
 }
 
 /** A market's subscription as fixed codes: the ACK text of a refusal is provider text and is never forwarded. */
+/** Reference fields from a provider's REF row: a date, a currency code, a short symbol-like token, or null. */
+const dateCode = v => (typeof v === 'string' && /^[0-9]{8}$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(v) ? v : typeof v === 'number' && Number.isInteger(v) && v > 19000000 && v < 30000000 ? String(v) : null);
+const currencyCode = v => (typeof v === 'string' && /^[A-Z]{3}$/.test(v) ? v : null);
+const token = v => (typeof v === 'string' && /^[A-Za-z0-9 ._/-]{1,40}$/.test(v) ? v : null);
 const subscriptionOf = m => { const st = fixedCode(m.subscription?.state) ?? 'none'; return { state: st, reason: st === 'refused' ? 'source-refused' : st === 'waiting' ? 'source-not-running' : null }; };
 
 /** One market's derived bars: a TimeBarBuilder per period, advanced in bounded pieces; trimmed to the reported window. */
@@ -134,7 +138,7 @@ export class SnapshotReadModel {
   /** Token bucket: LIMITS.ratePerSecond sustained, LIMITS.burst at once. Returns 0 when admitted, else seconds to wait. */
   admit() {
     const b = this.bucket, t = this.now();
-    b.tokens = Math.min(LIMITS.burst, b.tokens + (t - b.at) / 1000 * LIMITS.ratePerSecond); b.at = t;
+    b.tokens = Math.min(LIMITS.burst, b.tokens + Math.max(0, t - b.at) / 1000 * LIMITS.ratePerSecond); b.at = t;
     if (b.tokens >= 1) { b.tokens -= 1; return 0; }
     return Math.max(1, Math.ceil((1 - b.tokens) / LIMITS.ratePerSecond));
   }
@@ -151,7 +155,7 @@ export class SnapshotReadModel {
   // ---- discovery ---------------------------------------------------------------------------------------------------------
   discovery() {
     const hit = this.discoveryResponse, t = this.now();
-    if (hit && this.reuseMs > 0 && t - hit.atMs <= this.reuseMs) { this.telemetry.reused++; return this.envelope(hit.body, hit.atMs); }
+    if (hit && this.reuseMs > 0 && t >= hit.atMs && t - hit.atMs <= this.reuseMs) { this.telemetry.reused++; return this.envelope(hit.body, hit.atMs); }
     this.sweep();
     const desk = this.desk, live = [], excluded = { replays: 0, simulators: 0, other: 0 };
     for (const [id, m] of desk.markets) {
@@ -159,13 +163,16 @@ export class SnapshotReadModel {
       else if (String(id).startsWith('replay-') || m.replayClock) excluded.replays++; else if (m.source === 'sim') excluded.simulators++; else excluded.other++;
     }
     live.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-    const markets = live.slice(0, LIMITS.discoveryMarkets).map(([id, m]) => ({
-      id, source: m.source, exchange: m.inst.exchange, symbol: m.inst.symbol, root: m.inst.root, type: boundedLabel(m.inst.type), description: boundedLabel(m.inst.description), expiration: m.inst.expiration ?? null,
-      tickSize: m.inst.tickSize, priceDecimals: m.inst.priceDecimals, variableTick: Boolean(gridBands(m.inst)), referenceSource: m.inst.source,
-      subscription: subscriptionOf(m),
-      capabilities: { depth: Boolean(m.depth), mbo: Boolean(m.wantMbo), mboAvailable: m.mboAvailable ?? null, trades: m.source === 'schwab' ? 'quote-only' : 'trades', history: m.historyState, book: m.book.state, mboState: m.mbo.state },
-      lastSourceTimeMs: ms(m.stats?.lastTime), snapshotUrl: '/api/desk/snapshot?market=' + encodeURIComponent(id),
-    }));
+    const markets = [];
+    for (const [id, m] of live.slice(0, LIMITS.discoveryMarkets)) {
+      try {
+        markets.push({ id, source: m.source, exchange: token(m.inst.exchange), symbol: token(m.inst.symbol), root: token(m.inst.root), type: boundedLabel(m.inst.type), description: boundedLabel(m.inst.description), expiration: dateCode(m.inst.expiration),
+          tickSize: num(m.inst.tickSize), priceDecimals: num(m.inst.priceDecimals), variableTick: Boolean(gridBands(m.inst)), referenceSource: fixedCode(m.inst.source),
+          subscription: subscriptionOf(m),
+          capabilities: { depth: Boolean(m.depth), mbo: Boolean(m.wantMbo), mboAvailable: m.mboAvailable ?? null, trades: m.source === 'schwab' ? 'quote-only' : 'trades', history: fixedCode(m.historyState), book: fixedCode(m.book.state), mboState: fixedCode(m.mbo.state) },
+          lastSourceTimeMs: ms(m.stats?.lastTime), snapshotUrl: '/api/desk/snapshot?market=' + encodeURIComponent(id) });
+      } catch (err) { excluded.other++; this.logError('discovery-market', err?.message); } // one malformed market never fails the list
+    }
     const body = { mode: 'live', hub: { pid: process.pid, uptimeS: Math.round(process.uptime()) }, feeds: this.feeds(),
       recorder: desk.recorder ? { enabled: Boolean(desk.recorder.enabled), failures: desk.recorder.failures ?? 0 } : null,
       markets, marketCount: live.length, truncated: live.length > LIMITS.discoveryMarkets, excluded, preset: PRESET.id,
@@ -221,7 +228,7 @@ export class SnapshotReadModel {
     if (!isLiveMarket(desk, id, market)) return { status: 404, body: { error: 'market-not-live', reason: 'market-not-live', market: id, note: 'simulated and replayed markets are outside this contract' } };
     this.sweep();
     const e = this.entryFor(id, market), t = this.now();
-    if (e.response && this.reuseMs > 0 && t - e.response.atMs <= this.reuseMs && e.response.revision === revisionOf(market) && e.response.tapeLength === market.tape.length) { this.telemetry.reused++; return { status: 200, body: this.envelope(e.response.body, e.response.atMs) }; }
+    if (e.response && this.reuseMs > 0 && t >= e.response.atMs && t - e.response.atMs <= this.reuseMs && e.response.revision === revisionOf(market) && e.response.tapeLength === market.tape.length) { this.telemetry.reused++; return { status: 200, body: this.envelope(e.response.body, e.response.atMs) }; }
     let barsState = 'ready';
     if (this.behind(e) > 0 || !e.bars60.builder || !e.bars300.builder) { // an empty tape still needs its builders made
       if (this.behind(e) <= SYNC_ROWS && this.slice(e) === 0) barsState = 'ready';
@@ -249,11 +256,11 @@ export class SnapshotReadModel {
     const status = sections.price.state === 'unavailable' ? 'unavailable' : (sections.price.state === 'stale' || sections.book.state === 'stale') ? 'stale' : (by.unavailable.length || by.warming.length || by.partial.length || by.stale.length) ? 'partial' : 'ok';
     const key = sessionKey(inst.exchange, inst.root || inst.symbol), startMs = m.sessionStart ? m.sessionStart / 1000 : null;
     return {
-      market: { id, source: m.source, exchange: inst.exchange, symbol: inst.symbol, root: inst.root, type: boundedLabel(inst.type), description: boundedLabel(inst.description), expiration: inst.expiration ?? null, currency: boundedLabel(inst.currency), pointValue: inst.pointValue,
-        tickSize: inst.tickSize, priceDecimals: inst.priceDecimals, display: inst.display, variableTick: Boolean(gridBands(inst)), referenceSource: inst.source, quantityUnit: inst.type === 'Stock' ? 'shares' : 'contracts' },
+      market: { id, source: m.source, exchange: token(inst.exchange), symbol: token(inst.symbol), root: token(inst.root), type: boundedLabel(inst.type), description: boundedLabel(inst.description), expiration: dateCode(inst.expiration), currency: currencyCode(inst.currency), pointValue: num(inst.pointValue),
+        tickSize: num(inst.tickSize), priceDecimals: num(inst.priceDecimals), display: fixedCode(inst.display), variableTick: Boolean(gridBands(inst)), referenceSource: fixedCode(inst.source), quantityUnit: inst.type === 'Stock' ? 'shares' : 'contracts' },
       mode: 'live', feeds: { [m.source]: this.feeds()[m.source] ?? { state: 'unknown', reason: null, sinceMs: null, since: null }, all: this.feeds() },
       subscription: { ...subscriptionOf(m), subscribed: Boolean(m.subscribed) },
-      sourceAlert: m.sourceAlert ? { code: m.sourceAlert.code ?? null, atMs: num(m.sourceAlert.at), at: iso(num(m.sourceAlert.at)), text: 'the source reported a service error for this instrument (message withheld)' } : null,
+      sourceAlert: m.sourceAlert ? { code: num(m.sourceAlert.code), atMs: num(m.sourceAlert.at), at: iso(num(m.sourceAlert.at)), text: 'the source reported a service error for this instrument (message withheld)' } : null,
       bookRefused: num(m.bookRefused), sourceState: fixedCode(source.state) ?? 'unknown', aggregated: source.aggregated ?? null,
       readModel: { revision: { tape: m.tape.length, inserts: m.insertSeq || 0, corrections: m.correctionSeq || 0, signals: m.signals?.version ?? 0, sessionStartMs: startMs, key: revision }, capturedAtMs: now, dataTimeMs: ms(dataUs), bars: barsState, observed: { lastLineMs: observed.lineMs } },
       analysisPreset: { ...PRESET, session: { startMs, start: iso(startMs), tradingDate: startMs ? tradingDate(key, startMs) : null, zone: sessionFor(key).zone, sessionKey: key, rth: startMs ? rthWindow(key, startMs).map(x => ({ ms: x, iso: iso(x) })) : null }, includeConditionTrades: m.includeConditionTrades !== false },
@@ -294,11 +301,14 @@ export class SnapshotReadModel {
       session: { open: prov.open, high: prov.high, low: prov.low, notCurrent: (s.notCurrent || []).map(fixedCode), marketMode: fixedCode(s.marketMode), openInterest: num(s.openInterest) }, close, settle,
       priorClose: null, changePercent: null, priorCloseReason: 'prior-close-identity-unproven', ageMs, bboAgeMs: bboAge };
     if (!last && !bid && !ask) return section('unavailable', null, m.subscribed ? 'no-prints-or-quotes-yet' : 'not-subscribed', { thresholdMs: LIMITS.staleMs, revision: m.tape.length });
-    // Per component (§4): the last print and the BBO are judged separately; either one over the threshold makes the section stale, and the reason says which.
-    const lastStale = ageMs == null || ageMs > LIMITS.staleMs, bboStale = bboAge == null || bboAge > LIMITS.staleMs;
+    // Per component (§4): the last print and the BBO are judged separately (`stale.last`, `stale.bbo`; null = that component never
+    // arrived). The section is stale only when every component present is over the threshold: a thin contract with a live quote and
+    // a print minutes old is `ok` with the reason naming the old component, not a failed feed.
+    const lastStale = ageMs == null ? null : ageMs > LIMITS.staleMs, bboStale = bboAge == null ? null : bboAge > LIMITS.staleMs;
     data.stale = { last: lastStale, bbo: bboStale };
-    const stale = lastStale || bboStale;
-    return section(stale ? 'stale' : (!last || !bid || !ask) ? 'partial' : 'ok', data, stale ? (lastStale && bboStale ? 'age-over-threshold' : lastStale ? 'last-print-age-over-threshold' : 'bbo-age-over-threshold') : (!last ? 'no-print-yet' : (!bid || !ask) ? 'bbo-side-missing' : null), { thresholdMs: LIMITS.staleMs, revision: m.tape.length, provenance: 'live market state (tape, BBO, provider session values)' });
+    const present = [lastStale, bboStale].filter(x => x !== null), stale = present.length > 0 && present.every(Boolean);
+    const reason = stale ? 'age-over-threshold' : !last ? 'no-print-yet' : (!bid || !ask) ? 'bbo-side-missing' : lastStale ? 'last-print-age-over-threshold' : bboStale ? 'bbo-age-over-threshold' : null;
+    return section(stale ? 'stale' : (!last || !bid || !ask) ? 'partial' : 'ok', data, reason, { thresholdMs: LIMITS.staleMs, revision: m.tape.length, provenance: 'live market state (tape, BBO, provider session values)' });
   }
   /** Cancelled prints at or after the session index: Market.cancelledFrom scans the correction log, so its result is kept per revision in the entry (the log changes the revision). */
   cancelledCount(m, e, s0) {
@@ -443,7 +453,7 @@ export class SnapshotReadModel {
       basis: fop ? 'options on the future (' + (r.source === 'cme' ? 'CME feed' : 'Schwab futures-option quotes') + '; strikes are the market\'s own); signed-GEX proxy, not dealer positioning' : projected ? 'projected ETF signed-GEX proxy: option strikes of ' + (sym(r.chainSymbol) || sym(r.underlying)) + ' mapped onto ' + sym(r.projectedTo) + ' by the ratio; not futures options and not dealer positioning' : 'the underlying\'s own option chain; signed-GEX proxy, not dealer positioning',
       method: r.method ? { id: boundedLabel(r.method.id), sign: boundedLabel(r.method.sign), units: boundedLabel(r.method.units), greeks: boundedLabel(r.method.greeks), selection: boundedLabel(r.method.selection), projection: boundedLabel(r.method.projection) } : null,
       capturedAtMs, capturedAt: iso(capturedAtMs), capturedAtMeaning: 'chain receipt at the desk, not an exchange quote time', computedAtMs: num(r.computedAt), computedAt: iso(num(r.computedAt)), chainAgeMs, chainStaleMs: LIMITS.chainStaleMs,
-      liveOptions: r.liveOptions ? { atMs: num(r.liveOptions.at), updated: Boolean(r.liveOptions.updated), symbols: sym(String(r.liveOptions.symbols ?? '')) } : null, delayed: r.delayed ?? null,
+      liveOptions: r.liveOptions ? { atMs: num(r.liveOptions.at), updated: Boolean(r.liveOptions.updated), symbols: sym(String(r.liveOptions.symbols ?? '')) } : null, delayed: typeof r.delayed === 'boolean' ? r.delayed : fixedCode(r.delayed),
       levels, levelCount: (r.levels || []).length, totals: r.totals ? { call: num(r.totals.call), put: num(r.totals.put), net: num(r.totals.net) } : null, contracts: num(r.contracts), profileStrikes: Array.isArray(r.profile) ? r.profile.length : null,
       analyticsAsOfMs: num(r.analytics?.asOf) };
     const stale = r.status === 'stale' || (chainAgeMs != null && chainAgeMs > LIMITS.chainStaleMs);

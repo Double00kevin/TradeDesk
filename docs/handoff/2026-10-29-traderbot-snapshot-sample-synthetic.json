@@ -2,7 +2,7 @@
  "_label": "SYNTHETIC SAMPLE — built from hand-written protocol lines in an isolated DeskService (tests/desk-snapshot-read-model.test.mjs fixtures); not live data, not acceptance evidence. Field contract: docs/SNAPSHOT_API.md.",
  "discovery": {
   "schemaVersion": 1,
-  "responseId": "ae00f527-a9ca-4ff5-8790-becf373298b9",
+  "responseId": "f4e264f7-d26e-42b4-a6e7-9e8fa3d2f852",
   "readOnly": true,
   "generatedAtMs": 1791292500800,
   "generatedAt": "2026-10-06T13:15:00.800Z",
@@ -12,7 +12,7 @@
   "timeZone": "America/Chicago",
   "mode": "live",
   "hub": {
-   "pid": 31472,
+   "pid": 49248,
    "uptimeS": 0
   },
   "feeds": {
@@ -95,7 +95,7 @@
  },
  "market": {
   "schemaVersion": 1,
-  "responseId": "682c5a19-8f10-4567-9f7c-9f2ce59a3934",
+  "responseId": "f189d4da-8284-4529-9885-1170d6e5da99",
   "readOnly": true,
   "generatedAtMs": 1791292500800,
   "generatedAt": "2026-10-06T13:15:00.800Z",
@@ -1111,7 +1111,7 @@
      "method": {
       "id": "cumulative_strike_gex_proxy_v1",
       "sign": "+call/-put (labelling convention, not dealer inventory)",
-      "units": "label-withheld",
+      "units": "gamma*OI*multiplier*spot^2 (per 1.0 underlying move; not per 1%)",
       "greeks": "provider gamma and open interest (Schwab chain)",
       "selection": "nearest 2 expirations × 40 strikes within 45 days (TTD-V2 near2_40)",
       "projection": "ETF strike × (futures last / ETF last)"
