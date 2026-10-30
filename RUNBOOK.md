@@ -8,6 +8,7 @@ Windows PowerShell 5.1 or a double-click; no administrator rights.
 | Action | Command (from `C:\Users\doubl\Projects\TradeDesk`) |
 |---|---|
 | Start / reopen the window | `TradeDesk.cmd` |
+| Automatic startup (October 29) | Windows task `\TradeDesk\desk-autostart`: starts 30 s after doubl signs in to Windows, normal interactive user; provider prompts declined, saved recording settings used. No pre-sign-in startup or provider login. Task result/logs: `runtime\desk\autostart\`; actual reboot untested ([handoff](docs/handoff/2026-10-29-desk-autostart.md)). |
 | Stop | `TradeDesk.cmd stop`. Current production prints "recordings flushed, bridge logged out" once the desk is gone, without checking. Pending (staged, FIX9): it reports the desk's own recorded shutdown outcome (`runtime\desk\shutdown-result.json`, matched to that stop's request id and the desk's pid): stopped cleanly, stopped WITH ERRORS (each listed), or outcome unknown; only a clean stop with the bridge's own logout report counts as flushed recordings and bridge logout. Exit code 2 for errors or unknown. |
 | Is it running? | `TradeDesk.cmd status` — also lists automatic restarts (time, exit code, last heap/RSS, crash report) and says plainly when restarts stopped. |
 | Save / replace the R\|Trader Pro login | `TradeDesk.cmd login` |

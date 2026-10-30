@@ -70,8 +70,8 @@ A row can appear in more than one group.
   - Keep R|Trader Pro logged in (Allow Plug-ins).
   - Renew the Schwab login every 7 days: `.\TradeDesk.cmd schwab-login`. Last renewed October 25.
   - During any scheduled endurance run: keep the four test windows unminimized and uncovered, the monitor on and the PC unlocked, for well over half the run.
-  - Keep Codex computer-use closed during any TradeDesk acceptance or endurance run (your decision, October 26). **For the Wave 2 endurance run on Thursday October 29:** close Codex before 08:10 CT (it was running at 16:36 CT on October 28, the whole of the October 28 window) and keep the test windows visible; nothing is armed — say when Codex will be closed and Claude arms the one-time task, otherwise Claude starts the run from a session only when that holds at the time.
-  - **Rithmic is logged out since 16:24 CT on October 28** (forced logout after R|Trader Pro was started at 16:23 CT): nothing is recorded from the 17:00 CT Globex open until the desk's Rithmic source is connected again — R|Trader Pro logged in with Allow Plug-ins, then Connect in the desk's Rithmic connection dialog (Claude does neither: a provider-login action). Every live Rithmic check of Wave 2 waits for it.
+  - Keep Codex computer-use closed during any TradeDesk acceptance or endurance run (your decision, October 26). The Thursday October 29 endurance window passed unused (the desk was down 09:12–17:43 CT after the Windows restart; Codex was open). The small helper `codex-computer-use-swift.exe` still runs (pid 24872 at 20:30 CT on October 29) and holds readiness even with both Computer Use plugins disabled; nothing is armed — say when Codex will be closed on a weekday and Claude arms the one-time endurance task for that day.
+  - **Provider login:** Kevin restored Rithmic on October 29 during recovery; both sources connected at 17:50 CT. After future Windows sign-ins the desk starts automatically, but R|Trader Pro startup/login (Allow Plug-ins) and any needed Schwab renewal remain Kevin's steps; unavailable sources do not record.
 - **V1 physical checks:** name a backup folder (Backup and recovery); one pop-out on the second monitor (F19.05, F19.08).
 - **After V1:**
   - hear the alert chime (F08.08);
@@ -93,6 +93,9 @@ A row can appear in more than one group.
 - The log below has every change, newest first. Older dated sections follow it.
 
 ### Development log (newest first)
+
+- **`codex/claude-code-takeover` (PR #103, docs only):** Kevin's October 29 role split recorded (Claude Code owns engineering and the authoritative documents; Codex advises, verifies and reviews); Codex's October 30 deployment task disabled and its follow-up paused, nothing installed; PR #100's startup documentation reconciled here (its handoff kept, PR #100 closed as superseded, branch kept). [Takeover handoff](docs/handoff/2026-10-29-claude-code-takeover.md).
+- **Recovery and automatic startup (October 29; from PR #100, `codex/desk-autostart`):** existing b6e9b16 recovered after the 09:12 Windows restart; both feeds recording after Kevin logged into Rithmic. Enabled `\TradeDesk\desk-autostart` at Windows sign-in +30 s, provider prompts declined; scheduler smoke check PASS, no desk restart; actual reboot untested. [Handoff](docs/handoff/2026-10-29-desk-autostart.md).
 
 - **Recovery failure logging (October 29):** counted recorder errors are logged to server and supervisor logs; skipped segment/list paths are named, non-file segments rejected. Focused offline checks 8/8 + startup/multiwriter 3/3 + engine lock 2/2; high-risk PR requires review/CI and a later deployment decision, live desk untouched. [Handoff](docs/handoff/2026-10-29-recovery-failure-logging.md).
 
