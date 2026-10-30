@@ -1,6 +1,8 @@
 <a id="oct10-launch-stop"></a>
 ## Start, stop and live check — October 10, 2026
 
+**Current operation, October 29:** live main remains `b6e9b16`; the desk was recovered at 17:43:51 CT without installing newer code. `\TradeDesk\desk-autostart` is enabled after Windows sign-in (30-second delay, Interactive/Limited, detached launch, login prompts declined, duplicate guard); it is not pre-sign-in boot startup and does not log in to providers. Actual reboot/cold-start acceptance remains untested. Codex's October 30 deployment task is now **disabled**, its app follow-up **paused**; Claude owns replacement engineering/deployment arrangements. Read [the takeover handoff](docs/handoff/2026-10-29-claude-code-takeover.md) before using old scheduled-install artifacts.
+
 Windows PowerShell 5.1 or a double-click; no administrator rights.
 
 | Action | Command (from `C:\Users\doubl\Projects\TradeDesk`) |
@@ -898,6 +900,14 @@ Future live prerequisites are separate authorization, vetted real data-only tran
 Provider schema acceptance: `py -B scripts/provider_provenance.py --v2 <reference> --v3 <reference>` writes the source-hashed capability matrix. The aggregate verifier also runs `scripts/verify_sdk_adapters.py` with the independently installed async-rithmic==1.6.6 interpreter (async-rithmic 1.6.6), mocked sends and blocked sockets/DNS/HTTP/environment lookup. No source application or credential configuration is imported. The optional pin is feeds/rithmic/requirements.txt; no dependency installation was needed. See docs/PROVIDER_ADAPTERS.md for named Schwab profiles and remaining verification.
 
 ## Logical ownership registry (single registry)
+
+**Current additions, verified October 29 at 20:09 CT:** the nine legacy tasks below remain disabled. The current desk runs under its own supervisor; it does not depend on the cancelled deployment task or the Codex app follow-up.
+
+| Logical job / purpose | Owner / scheduler | Current disposition |
+|---|---|---|
+| Current desk startup after Windows sign-in | `\TradeDesk\desk-autostart`, user doubl, 30-second logon delay, Interactive/Limited | Enabled; skips an existing desk; detached start with four `n` answers. Source/XML/outcome: `runtime/desk/autostart/`; actual reboot/cold-start acceptance pending. Claude owns future configuration. |
+| PR102 October 30 automatic deployment | `\TradeDesk\tradedesk-deploy-pr102-20261030`, originally 16:05 CT | **Cancelled: disabled before any execution**, retained for evidence. Do not re-enable automatically. Artifacts: `runtime/claude-evidence/deploy-pr102-20261030/`; cancellation: `runtime/claude-evidence/claude-takeover-20261029/`. |
+| Codex PR102 deployment follow-up | App automation `verify-tradedesk-pr102-deployment`, originally October 30 16:56 CT | **Cancelled: PAUSED**, retained for evidence. No active Codex follow-up replaces it. Claude owns further work. |
 
 Observed/verified 2026-10-03 16:33:20 UTC by the separate sole shutdown operator. All nine exact V2 tasks under `\TradeDesk\` have Enabled=false / State=Disabled; no attributable V2/V3 operational processes or listeners on 8765/8766/8730 remained. Two zero-owner observations, including 45 seconds beyond the documented 15/30-second keepalives, support quiescence within the verified ownership scope. No V3 task or active owner was found. This implementation performed no process/task controls.
 

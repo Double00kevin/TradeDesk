@@ -577,6 +577,8 @@ Permanent historical exceptions remain: original S00 shared-runtime preservation
 
 ## Boundaries and document ownership
 
+**Delivery ownership (Kevin, October 29, 2026):** Claude Code owns engineering and maintenance of these authoritative documents. Codex / ChatGPT supports Kevin with advice, verification, status/scope checks and independent review; it does not implement code, scripts, tests or engineering automation or take over delivery. [AGENTS owns the exact role boundaries](AGENTS.md#role-split). This changes responsibility, not scope, completion contracts or acceptance counts.
+
 No live order placement/modification/cancellation, copier, account-changing controls or account connector is in the agreed analytical desk. No agent credential, login or provider-account action, data purchase or subscription change, or external transmission of data beyond the repository's own GitHub remote and its CI follows from implementation or documentation work. Those require Kevin's specific authorization. Commits, pushes, merges and desk stop / start follow the [operating policy](AGENTS.md#operating-policy) (October 25, superseding this paragraph's earlier "process start/stop/restart, git commit/push" restriction). Kevin starts R\|Trader Pro and does every provider login.
 
 Keep runtime data, recordings, layouts, bundles/screenshots/logs and secrets outside Git, under the owned runtime rather than the old LocalAppData log directory. Bind the hub to 127.0.0.1. TTD-V2/V3 stay read-only source references, with their source/data preserved. The existing read-only Schwab/chart and gamma integration dependencies are explicit above, not proof that all legacy runtime dependencies have been eliminated.
