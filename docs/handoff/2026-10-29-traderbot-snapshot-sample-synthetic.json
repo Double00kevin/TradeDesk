@@ -1,0 +1,1187 @@
+{
+ "_label": "SYNTHETIC SAMPLE — built from hand-written protocol lines in an isolated DeskService (tests/desk-snapshot-read-model.test.mjs fixtures); not live data, not acceptance evidence. Field contract: docs/SNAPSHOT_API.md.",
+ "discovery": {
+  "schemaVersion": 1,
+  "responseId": "f4e264f7-d26e-42b4-a6e7-9e8fa3d2f852",
+  "readOnly": true,
+  "generatedAtMs": 1791292500800,
+  "generatedAt": "2026-10-06T13:15:00.800Z",
+  "capturedAtMs": 1791292500800,
+  "capturedAt": "2026-10-06T13:15:00.800Z",
+  "ageMs": 0,
+  "timeZone": "America/Chicago",
+  "mode": "live",
+  "hub": {
+   "pid": 49248,
+   "uptimeS": 0
+  },
+  "feeds": {
+   "rithmic": {
+    "state": "connected",
+    "reason": "login-complete",
+    "sinceMs": 1791284527000,
+    "since": "2026-10-06T11:02:07.000Z",
+    "lastUpdateMs": null,
+    "lastUpdateBasis": "no source-wide heartbeat contract; per-component times are in the market sections"
+   },
+   "sim": {
+    "state": "stopped",
+    "reason": "not-started",
+    "sinceMs": null,
+    "since": null,
+    "lastUpdateMs": null,
+    "lastUpdateBasis": "no source-wide heartbeat contract; per-component times are in the market sections"
+   },
+   "schwab": {
+    "state": "connected",
+    "reason": "login-complete",
+    "sinceMs": 1791284529000,
+    "since": "2026-10-06T11:02:09.000Z",
+    "lastUpdateMs": null,
+    "lastUpdateBasis": "no source-wide heartbeat contract; per-component times are in the market sections"
+   }
+  },
+  "recorder": null,
+  "markets": [
+   {
+    "id": "rithmic|CME:MNQZ6",
+    "source": "rithmic",
+    "exchange": "CME",
+    "symbol": "MNQZ6",
+    "root": "MNQ",
+    "type": "Future",
+    "description": "Micro E-mini Nasdaq-100 Z6",
+    "expiration": null,
+    "tickSize": 0.25,
+    "priceDecimals": 2,
+    "variableTick": false,
+    "referenceSource": "builtin",
+    "subscription": {
+     "state": "subscribed",
+     "reason": null
+    },
+    "capabilities": {
+     "depth": true,
+     "mbo": true,
+     "mboAvailable": null,
+     "trades": "trades",
+     "history": "none",
+     "book": "ready",
+     "mboState": "empty"
+    },
+    "lastSourceTimeMs": 1791292499000,
+    "snapshotUrl": "/api/desk/snapshot?market=rithmic%7CCME%3AMNQZ6"
+   }
+  ],
+  "marketCount": 1,
+  "truncated": false,
+  "excluded": {
+   "replays": 0,
+   "simulators": 0,
+   "other": 0
+  },
+  "preset": "traderbot-live-v1",
+  "usage": {
+   "parameter": "market",
+   "form": "GET /api/desk/snapshot?market=<source>|<EXCHANGE:SYMBOL> (URL-encoded)",
+   "example": "/api/desk/snapshot?market=rithmic%7CCME%3AMNQZ6",
+   "note": "The example id is the first live market present, or a form example; it is not proof that instrument is watched."
+  },
+  "notes": [
+   "discovery-only",
+   "no-implicit-market-selection",
+   "replays-and-simulators-excluded"
+  ]
+ },
+ "market": {
+  "schemaVersion": 1,
+  "responseId": "f189d4da-8284-4529-9885-1170d6e5da99",
+  "readOnly": true,
+  "generatedAtMs": 1791292500800,
+  "generatedAt": "2026-10-06T13:15:00.800Z",
+  "capturedAtMs": 1791292500800,
+  "capturedAt": "2026-10-06T13:15:00.800Z",
+  "ageMs": 0,
+  "timeZone": "America/Chicago",
+  "market": {
+   "id": "rithmic|CME:MNQZ6",
+   "source": "rithmic",
+   "exchange": "CME",
+   "symbol": "MNQZ6",
+   "root": "MNQ",
+   "type": "Future",
+   "description": "Micro E-mini Nasdaq-100 Z6",
+   "expiration": null,
+   "currency": "USD",
+   "pointValue": 2,
+   "tickSize": 0.25,
+   "priceDecimals": 2,
+   "display": "decimal",
+   "variableTick": false,
+   "referenceSource": "builtin",
+   "quantityUnit": "contracts"
+  },
+  "mode": "live",
+  "feeds": {
+   "rithmic": {
+    "state": "connected",
+    "reason": "login-complete",
+    "sinceMs": 1791284527000,
+    "since": "2026-10-06T11:02:07.000Z",
+    "lastUpdateMs": null,
+    "lastUpdateBasis": "no source-wide heartbeat contract; per-component times are in the market sections"
+   },
+   "all": {
+    "rithmic": {
+     "state": "connected",
+     "reason": "login-complete",
+     "sinceMs": 1791284527000,
+     "since": "2026-10-06T11:02:07.000Z",
+     "lastUpdateMs": null,
+     "lastUpdateBasis": "no source-wide heartbeat contract; per-component times are in the market sections"
+    },
+    "sim": {
+     "state": "stopped",
+     "reason": "not-started",
+     "sinceMs": null,
+     "since": null,
+     "lastUpdateMs": null,
+     "lastUpdateBasis": "no source-wide heartbeat contract; per-component times are in the market sections"
+    },
+    "schwab": {
+     "state": "connected",
+     "reason": "login-complete",
+     "sinceMs": 1791284529000,
+     "since": "2026-10-06T11:02:09.000Z",
+     "lastUpdateMs": null,
+     "lastUpdateBasis": "no source-wide heartbeat contract; per-component times are in the market sections"
+    }
+   }
+  },
+  "subscription": {
+   "state": "subscribed",
+   "reason": null,
+   "subscribed": true
+  },
+  "sourceAlert": null,
+  "bookRefused": null,
+  "sourceState": "connected",
+  "aggregated": null,
+  "readModel": {
+   "revision": {
+    "tape": 34,
+    "inserts": 0,
+    "corrections": 0,
+    "signals": 11,
+    "sessionStartMs": 1791237600000,
+    "key": "0:0:1791237600000000:CME:MNQZ6:0.25"
+   },
+   "capturedAtMs": 1791292500800,
+   "dataTimeMs": 1791292499000,
+   "bars": "ready",
+   "observed": {
+    "lastLineMs": 1791292500800
+   }
+  },
+  "analysisPreset": {
+   "id": "traderbot-live-v1",
+   "sessionBasis": "engine session (exchange calendar); figures from the desk-observed session tape",
+   "bars": [
+    60,
+    300
+   ],
+   "sizeFilter": 0,
+   "footprint": {
+    "rowTicks": 1,
+    "imbalanceRatio": 3,
+    "imbalanceMin": 5,
+    "stack": 3,
+    "compare": "diagonal",
+    "zero": "minimum",
+    "unit": "print"
+   },
+   "poc": "most volume per row; ties → the lower price (src/core/profile.mjs finishProfile)",
+   "barCompletion": "data clock: a bar is complete once the market data time (last print / BBO / stats time) reached its end; never wall time",
+   "versions": {
+    "timeBars": "src/core/timebars.mjs",
+    "footprint": "src/core/barcalc.mjs footprintCells",
+    "imbalances": "src/core/orderflow.mjs imbalances",
+    "signalRules": 3
+   },
+   "session": {
+    "startMs": 1791237600000,
+    "start": "2026-10-05T22:00:00.000Z",
+    "tradingDate": "2026-10-06",
+    "zone": "America/Chicago",
+    "sessionKey": "CME",
+    "rth": [
+     {
+      "ms": 1791293400000,
+      "iso": "2026-10-06T13:30:00.000Z"
+     },
+     {
+      "ms": 1791316800000,
+      "iso": "2026-10-06T20:00:00.000Z"
+     }
+    ]
+   },
+   "includeConditionTrades": true
+  },
+  "freshness": {
+   "status": "ok",
+   "thresholdMs": 5000,
+   "basis": "a section is stale when its newest source event is older than thresholdMs at capture; a quiet market is stale by this policy without the feed having failed — read feeds and subscription separately",
+   "stale": [],
+   "unavailable": [],
+   "warming": [],
+   "partial": []
+  },
+  "sections": {
+   "price": {
+    "state": "ok",
+    "reason": null,
+    "data": {
+     "last": {
+      "price": 25000.75,
+      "tick": 100003,
+      "sourceTimeMs": 1791292499000,
+      "sourceTimeUs": 1791292499000000,
+      "receivedMs": 1791292499000,
+      "observedMs": 1791292500800,
+      "size": 1,
+      "side": -1,
+      "flags": {
+       "history": false,
+       "priceOnly": false,
+       "condition": false,
+       "cancelled": false,
+       "corrected": false,
+       "uncertain": false,
+       "late": false
+      },
+      "provenance": "live-print"
+     },
+     "bid": {
+      "price": 25000,
+      "tick": 100000,
+      "size": 8,
+      "sourceTimeMs": 1791292499000,
+      "observedMs": 1791292500800
+     },
+     "ask": {
+      "price": 25000.25,
+      "tick": 100001,
+      "size": 6,
+      "sourceTimeMs": 1791292499000,
+      "observedMs": 1791292500800
+     },
+     "bidAskTimesIndependent": false,
+     "bboTimeBasis": "one shared BBO source time for both sides (the newer side update)",
+     "spreadTicks": 1,
+     "spread": 0.25,
+     "session": {
+      "open": {
+       "price": 24990,
+       "tick": 99960,
+       "provenance": "provider",
+       "providerValue": 24990,
+       "providerSessionStartMs": 1791237600000,
+       "providerCurrentSession": true
+      },
+      "high": {
+       "price": 25012.5,
+       "tick": 100050,
+       "provenance": "provider",
+       "providerValue": 25012.5,
+       "providerSessionStartMs": 1791237600000,
+       "providerCurrentSession": true
+      },
+      "low": {
+       "price": 24980.25,
+       "tick": 99921,
+       "provenance": "provider",
+       "providerValue": 24980.25,
+       "providerSessionStartMs": 1791237600000,
+       "providerCurrentSession": true
+      },
+      "notCurrent": [],
+      "marketMode": null,
+      "openInterest": null
+     },
+     "close": null,
+     "settle": {
+      "price": 24985.75,
+      "date": "2026-10-05",
+      "meaning": "settlement price (SP); not a prior close"
+     },
+     "priorClose": null,
+     "changePercent": null,
+     "priorCloseReason": "prior-close-identity-unproven",
+     "ageMs": 1800,
+     "bboAgeMs": 1800,
+     "stale": {
+      "last": false,
+      "bbo": false
+     }
+    },
+    "thresholdMs": 5000,
+    "revision": 34,
+    "provenance": "live market state (tape, BBO, provider session values)"
+   },
+   "session": {
+    "state": "ok",
+    "reason": null,
+    "data": {
+     "startMs": 1791237600000,
+     "start": "2026-10-05T22:00:00.000Z",
+     "tradingDate": "2026-10-06",
+     "zone": "America/Chicago",
+     "segment": "eth",
+     "volume": 80,
+     "buy": 42,
+     "sell": 25,
+     "unknown": 13,
+     "delta": 17,
+     "trades": 34,
+     "exchangeVolume": {
+      "value": 185432,
+      "source": "exchange",
+      "meaning": "provider session volume (TV / minute bars) for the current session; not the observed tape total"
+     },
+     "vwap": 25000.1375,
+     "vwapTicks": 100000.55,
+     "priceToVwapTicks": 2.45,
+     "priceToVwap": 0.6125,
+     "vwapBasis": "Σ price × size ÷ Σ size over the session tape the desk observed (cancelled prints excluded, corrected values, condition trades included); may lie between ticks",
+     "coverage": "observed tape totals (history back-fill + live prints); not exchange totals",
+     "unknownSideMeaning": "volume whose aggressor side the source did not report",
+     "history": {
+      "state": "none",
+      "failed": false,
+      "windowsOpen": 0,
+      "ambiguous": 0,
+      "sideConflicts": 0,
+      "dropped": 0,
+      "last": null
+     },
+     "correctionSeq": 0,
+     "corrections": 0,
+     "quoteOnly": false
+    },
+    "revision": 34,
+    "provenance": "engine session figures (Market session tape)"
+   },
+   "bars1m": {
+    "state": "ok",
+    "reason": null,
+    "data": [
+     {
+      "startMs": 1791292200000,
+      "start": "2026-10-06T13:10:00.000Z",
+      "endMs": 1791292260000,
+      "lastPrintMs": 1791292250000,
+      "state": "completed",
+      "priorSession": false,
+      "open": 25000.75,
+      "high": 25000.75,
+      "low": 24999.25,
+      "close": 25000,
+      "volume": 13,
+      "buy": 6,
+      "sell": 4,
+      "unknown": 3,
+      "delta": 2,
+      "trades": 6,
+      "history": false,
+      "corrected": 0,
+      "uncertain": false,
+      "late": 0
+     },
+     {
+      "startMs": 1791292260000,
+      "start": "2026-10-06T13:11:00.000Z",
+      "endMs": 1791292320000,
+      "lastPrintMs": 1791292310000,
+      "state": "completed",
+      "priorSession": false,
+      "open": 25000.25,
+      "high": 25001,
+      "low": 24999.5,
+      "close": 24999.5,
+      "volume": 17,
+      "buy": 10,
+      "sell": 4,
+      "unknown": 3,
+      "delta": 6,
+      "trades": 6,
+      "history": false,
+      "corrected": 0,
+      "uncertain": false,
+      "late": 0
+     },
+     {
+      "startMs": 1791292320000,
+      "start": "2026-10-06T13:12:00.000Z",
+      "endMs": 1791292380000,
+      "lastPrintMs": 1791292370000,
+      "state": "completed",
+      "priorSession": false,
+      "open": 24999.75,
+      "high": 25000.5,
+      "low": 24999,
+      "close": 24999,
+      "volume": 13,
+      "buy": 4,
+      "sell": 5,
+      "unknown": 4,
+      "delta": -1,
+      "trades": 6,
+      "history": false,
+      "corrected": 0,
+      "uncertain": false,
+      "late": 0
+     },
+     {
+      "startMs": 1791292380000,
+      "start": "2026-10-06T13:13:00.000Z",
+      "endMs": 1791292440000,
+      "lastPrintMs": 1791292430000,
+      "state": "completed",
+      "priorSession": false,
+      "open": 24999.25,
+      "high": 25000.75,
+      "low": 24999.25,
+      "close": 25000.75,
+      "volume": 17,
+      "buy": 10,
+      "sell": 6,
+      "unknown": 1,
+      "delta": 4,
+      "trades": 6,
+      "history": false,
+      "corrected": 0,
+      "uncertain": false,
+      "late": 0
+     },
+     {
+      "startMs": 1791292440000,
+      "start": "2026-10-06T13:14:00.000Z",
+      "endMs": 1791292500000,
+      "lastPrintMs": 1791292499000,
+      "state": "forming",
+      "priorSession": false,
+      "open": 25001,
+      "high": 25001,
+      "low": 24999.5,
+      "close": 25000.75,
+      "volume": 20,
+      "buy": 12,
+      "sell": 6,
+      "unknown": 2,
+      "delta": 6,
+      "trades": 10,
+      "history": false,
+      "corrected": 0,
+      "uncertain": false,
+      "late": 0
+     }
+    ],
+    "period": 60,
+    "revision": "0:0:1791237600000000:CME:MNQZ6:0.25",
+    "dataTimeMs": 1791292499000,
+    "computedAtMs": 1791292500800,
+    "coverage": {
+     "requested": 30,
+     "returned": 5,
+     "missingIntervalsInWindow": 0,
+     "firstBarStartsAtSession": false,
+     "priorSessionBars": 0,
+     "history": "none",
+     "historyFailed": false,
+     "fewerBecause": "session-has-fewer-bars",
+     "quoteOnly": false,
+     "capability": "trades with aggressor side where the source reports it",
+     "noFlatBars": true,
+     "completion": "data clock: a bar is complete once the market data time (last print / BBO / stats time) reached its end; never wall time"
+    },
+    "truncated": false
+   },
+   "bars5m": {
+    "state": "ok",
+    "reason": null,
+    "data": [
+     {
+      "startMs": 1791292200000,
+      "start": "2026-10-06T13:10:00.000Z",
+      "endMs": 1791292500000,
+      "lastPrintMs": 1791292499000,
+      "state": "forming",
+      "priorSession": false,
+      "open": 25000.75,
+      "high": 25001,
+      "low": 24999,
+      "close": 25000.75,
+      "volume": 80,
+      "buy": 42,
+      "sell": 25,
+      "unknown": 13,
+      "delta": 17,
+      "trades": 34,
+      "history": false,
+      "corrected": 0,
+      "uncertain": false,
+      "late": 0
+     }
+    ],
+    "period": 300,
+    "revision": "0:0:1791237600000000:CME:MNQZ6:0.25",
+    "dataTimeMs": 1791292499000,
+    "computedAtMs": 1791292500800,
+    "coverage": {
+     "requested": 12,
+     "returned": 1,
+     "missingIntervalsInWindow": 0,
+     "firstBarStartsAtSession": false,
+     "priorSessionBars": 0,
+     "history": "none",
+     "historyFailed": false,
+     "fewerBecause": "session-has-fewer-bars",
+     "quoteOnly": false,
+     "capability": "trades with aggressor side where the source reports it",
+     "noFlatBars": true,
+     "completion": "data clock: a bar is complete once the market data time (last print / BBO / stats time) reached its end; never wall time"
+    },
+    "truncated": false
+   },
+   "footprint5m": {
+    "state": "ok",
+    "reason": null,
+    "data": {
+     "barStartMs": 1791292200000,
+     "barStart": "2026-10-06T13:10:00.000Z",
+     "barEndMs": 1791292500000,
+     "barId": "CME:MNQZ6:300:1791292200000",
+     "state": "forming",
+     "stateBasis": "the bucket containing the data clock is by definition not complete; completed 5 m bars are in bars5m",
+     "sessionCumulativeDelta": 17,
+     "sessionCumulativeDeltaMeaning": "session buy − sell volume on the observed tape (separate from the bar delta)",
+     "settings": {
+      "rowTicks": 1,
+      "imbalanceRatio": 3,
+      "imbalanceMin": 5,
+      "stack": 3,
+      "compare": "diagonal",
+      "zero": "minimum",
+      "unit": "print",
+      "sizeFilter": 0
+     },
+     "pocRule": "most volume per row; ties → the lower price (src/core/profile.mjs finishProfile)",
+     "barDelta": 17,
+     "barVolume": 80,
+     "buy": 42,
+     "sell": 25,
+     "unknown": 13,
+     "prints": 34,
+     "open": 25000.75,
+     "high": 25001,
+     "low": 24999,
+     "close": 25000.75,
+     "poc": 25000.75,
+     "pocTick": 100003,
+     "rows": [
+      {
+       "price": 25001,
+       "tick": 100004,
+       "sell": 1,
+       "buy": 8,
+       "unknown": 3,
+       "buyImbalance": true,
+       "sellImbalance": false
+      },
+      {
+       "price": 25000.75,
+       "tick": 100003,
+       "sell": 1,
+       "buy": 10,
+       "unknown": 2,
+       "buyImbalance": true,
+       "sellImbalance": false
+      }
+     ],
+     "imbalanceRows": 2,
+     "stacks": {
+      "buy": [],
+      "sell": []
+     },
+     "coverage": {
+      "priced": 80,
+      "volume": 80,
+      "unknownSide": 13,
+      "profileComplete": true,
+      "history": false,
+      "unknownAggressor": "rows with unknown-side volume carry it in `unknown`; it joins the POC volume but not imbalances"
+     }
+    },
+    "revision": "0:0:1791237600000000:CME:MNQZ6:0.25",
+    "dataTimeMs": 1791292499000,
+    "computedAtMs": 1791292500800,
+    "truncated": false
+   },
+   "orderFlow": {
+    "state": "ok",
+    "reason": null,
+    "data": {
+     "signals": [
+      {
+       "id": "s11",
+       "kind": "sweep",
+       "eventTimeMs": 1791292499000,
+       "knownAtMs": 1791292499000,
+       "updateRevision": 11,
+       "price": 25000.75,
+       "tick": 100003,
+       "side": 1,
+       "sideMeaning": "aggressor direction: 1 = buy aggressor trading up through offers, -1 = sell aggressor trading down through bids",
+       "size": 6,
+       "status": "active",
+       "withdrawnAtMs": null,
+       "revisions": 0,
+       "lastRevision": null,
+       "corrections": 0,
+       "evidence": "native-order-id",
+       "sizeChanges": 1,
+       "sizeHistoryGap": null,
+       "detail": {
+        "fromPrice": 25000.25,
+        "toPrice": 25000.75,
+        "levels": 3,
+        "prints": 3,
+        "stopRun": false,
+        "stopRunWithdrawnMs": null,
+        "grouping": "order-id"
+       }
+      },
+      {
+       "id": "s10",
+       "kind": "sweep",
+       "eventTimeMs": 1791292470000,
+       "knownAtMs": 1791292499000,
+       "updateRevision": 10,
+       "price": 25000.25,
+       "tick": 100001,
+       "side": 1,
+       "sideMeaning": "aggressor direction: 1 = buy aggressor trading up through offers, -1 = sell aggressor trading down through bids",
+       "size": 7,
+       "status": "active",
+       "withdrawnAtMs": null,
+       "revisions": 0,
+       "lastRevision": null,
+       "corrections": 0,
+       "evidence": "native-order-id",
+       "sizeChanges": 1,
+       "sizeHistoryGap": null,
+       "detail": {
+        "fromPrice": 25001,
+        "toPrice": 25000.25,
+        "levels": 3,
+        "prints": 3,
+        "stopRun": false,
+        "stopRunWithdrawnMs": null,
+        "grouping": "order-id"
+       }
+      },
+      {
+       "id": "s9",
+       "kind": "sweep",
+       "eventTimeMs": 1791292440000,
+       "knownAtMs": 1791292470000,
+       "updateRevision": 9,
+       "price": 25000.25,
+       "tick": 100001,
+       "side": -1,
+       "sideMeaning": "aggressor direction: 1 = buy aggressor trading up through offers, -1 = sell aggressor trading down through bids",
+       "size": 6,
+       "status": "active",
+       "withdrawnAtMs": null,
+       "revisions": 0,
+       "lastRevision": null,
+       "corrections": 0,
+       "evidence": "native-order-id",
+       "sizeChanges": 1,
+       "sizeHistoryGap": null,
+       "detail": {
+        "fromPrice": 25001,
+        "toPrice": 25000.25,
+        "levels": 3,
+        "prints": 3,
+        "stopRun": false,
+        "stopRunWithdrawnMs": null,
+        "grouping": "order-id"
+       }
+      },
+      {
+       "id": "s8",
+       "kind": "sweep",
+       "eventTimeMs": 1791292410000,
+       "knownAtMs": 1791292440000,
+       "updateRevision": 8,
+       "price": 25000.75,
+       "tick": 100003,
+       "side": 1,
+       "sideMeaning": "aggressor direction: 1 = buy aggressor trading up through offers, -1 = sell aggressor trading down through bids",
+       "size": 9,
+       "status": "active",
+       "withdrawnAtMs": null,
+       "revisions": 0,
+       "lastRevision": null,
+       "corrections": 0,
+       "evidence": "native-order-id",
+       "sizeChanges": 1,
+       "sizeHistoryGap": null,
+       "detail": {
+        "fromPrice": 24999.25,
+        "toPrice": 25000.75,
+        "levels": 3,
+        "prints": 3,
+        "stopRun": false,
+        "stopRunWithdrawnMs": null,
+        "grouping": "order-id"
+       }
+      },
+      {
+       "id": "s7",
+       "kind": "sweep",
+       "eventTimeMs": 1791292380000,
+       "knownAtMs": 1791292410000,
+       "updateRevision": 7,
+       "price": 25000.75,
+       "tick": 100003,
+       "side": -1,
+       "sideMeaning": "aggressor direction: 1 = buy aggressor trading up through offers, -1 = sell aggressor trading down through bids",
+       "size": 8,
+       "status": "active",
+       "withdrawnAtMs": null,
+       "revisions": 0,
+       "lastRevision": null,
+       "corrections": 0,
+       "evidence": "native-order-id",
+       "sizeChanges": 1,
+       "sizeHistoryGap": null,
+       "detail": {
+        "fromPrice": 24999.25,
+        "toPrice": 25000.75,
+        "levels": 3,
+        "prints": 3,
+        "stopRun": false,
+        "stopRunWithdrawnMs": null,
+        "grouping": "order-id"
+       }
+      },
+      {
+       "id": "s6",
+       "kind": "sweep",
+       "eventTimeMs": 1791292350000,
+       "knownAtMs": 1791292380000,
+       "updateRevision": 6,
+       "price": 24999,
+       "tick": 99996,
+       "side": 0,
+       "sideMeaning": "aggressor direction: 1 = buy aggressor trading up through offers, -1 = sell aggressor trading down through bids",
+       "size": 7,
+       "status": "active",
+       "withdrawnAtMs": null,
+       "revisions": 0,
+       "lastRevision": null,
+       "corrections": 0,
+       "evidence": "native-order-id",
+       "sizeChanges": 1,
+       "sizeHistoryGap": null,
+       "detail": {
+        "fromPrice": 24999.75,
+        "toPrice": 24999,
+        "levels": 3,
+        "prints": 3,
+        "stopRun": false,
+        "stopRunWithdrawnMs": null,
+        "grouping": "order-id"
+       }
+      },
+      {
+       "id": "s5",
+       "kind": "sweep",
+       "eventTimeMs": 1791292320000,
+       "knownAtMs": 1791292350000,
+       "updateRevision": 5,
+       "price": 24999,
+       "tick": 99996,
+       "side": -1,
+       "sideMeaning": "aggressor direction: 1 = buy aggressor trading up through offers, -1 = sell aggressor trading down through bids",
+       "size": 6,
+       "status": "active",
+       "withdrawnAtMs": null,
+       "revisions": 0,
+       "lastRevision": null,
+       "corrections": 0,
+       "evidence": "native-order-id+stop-run-inferred",
+       "sizeChanges": 1,
+       "sizeHistoryGap": null,
+       "detail": {
+        "fromPrice": 24999.75,
+        "toPrice": 24999,
+        "levels": 3,
+        "prints": 3,
+        "stopRun": true,
+        "stopRunWithdrawnMs": null,
+        "grouping": "order-id"
+       }
+      },
+      {
+       "id": "s4",
+       "kind": "sweep",
+       "eventTimeMs": 1791292290000,
+       "knownAtMs": 1791292320000,
+       "updateRevision": 4,
+       "price": 24999.5,
+       "tick": 99998,
+       "side": 1,
+       "sideMeaning": "aggressor direction: 1 = buy aggressor trading up through offers, -1 = sell aggressor trading down through bids",
+       "size": 9,
+       "status": "active",
+       "withdrawnAtMs": null,
+       "revisions": 0,
+       "lastRevision": null,
+       "corrections": 0,
+       "evidence": "native-order-id",
+       "sizeChanges": 1,
+       "sizeHistoryGap": null,
+       "detail": {
+        "fromPrice": 25000.25,
+        "toPrice": 24999.5,
+        "levels": 3,
+        "prints": 3,
+        "stopRun": false,
+        "stopRunWithdrawnMs": null,
+        "grouping": "order-id"
+       }
+      },
+      {
+       "id": "s3",
+       "kind": "sweep",
+       "eventTimeMs": 1791292260000,
+       "knownAtMs": 1791292290000,
+       "updateRevision": 3,
+       "price": 24999.5,
+       "tick": 99998,
+       "side": -1,
+       "sideMeaning": "aggressor direction: 1 = buy aggressor trading up through offers, -1 = sell aggressor trading down through bids",
+       "size": 8,
+       "status": "active",
+       "withdrawnAtMs": null,
+       "revisions": 0,
+       "lastRevision": null,
+       "corrections": 0,
+       "evidence": "native-order-id",
+       "sizeChanges": 1,
+       "sizeHistoryGap": null,
+       "detail": {
+        "fromPrice": 25000.25,
+        "toPrice": 24999.5,
+        "levels": 3,
+        "prints": 3,
+        "stopRun": false,
+        "stopRunWithdrawnMs": null,
+        "grouping": "order-id"
+       }
+      },
+      {
+       "id": "s2",
+       "kind": "sweep",
+       "eventTimeMs": 1791292230000,
+       "knownAtMs": 1791292260000,
+       "updateRevision": 2,
+       "price": 25000,
+       "tick": 100000,
+       "side": 1,
+       "sideMeaning": "aggressor direction: 1 = buy aggressor trading up through offers, -1 = sell aggressor trading down through bids",
+       "size": 7,
+       "status": "active",
+       "withdrawnAtMs": null,
+       "revisions": 0,
+       "lastRevision": null,
+       "corrections": 0,
+       "evidence": "native-order-id",
+       "sizeChanges": 1,
+       "sizeHistoryGap": null,
+       "detail": {
+        "fromPrice": 25000.75,
+        "toPrice": 25000,
+        "levels": 3,
+        "prints": 3,
+        "stopRun": false,
+        "stopRunWithdrawnMs": null,
+        "grouping": "order-id"
+       }
+      },
+      {
+       "id": "s1",
+       "kind": "sweep",
+       "eventTimeMs": 1791292200000,
+       "knownAtMs": 1791292230000,
+       "updateRevision": 1,
+       "price": 25000,
+       "tick": 100000,
+       "side": 0,
+       "sideMeaning": "aggressor direction: 1 = buy aggressor trading up through offers, -1 = sell aggressor trading down through bids",
+       "size": 6,
+       "status": "active",
+       "withdrawnAtMs": null,
+       "revisions": 0,
+       "lastRevision": null,
+       "corrections": 0,
+       "evidence": "native-order-id",
+       "sizeChanges": 1,
+       "sizeHistoryGap": null,
+       "detail": {
+        "fromPrice": 25000.75,
+        "toPrice": 25000,
+        "levels": 3,
+        "prints": 3,
+        "stopRun": false,
+        "stopRunWithdrawnMs": null,
+        "grouping": "order-id"
+       }
+      }
+     ],
+     "counts": {
+      "iceberg": 0,
+      "sweep": 11,
+      "absorption": 0
+     },
+     "kept": 11,
+     "keepLimit": 4000,
+     "revised": 0,
+     "rulesVersion": 3,
+     "engineVersion": 11,
+     "dataTimeMs": 1791292499000,
+     "order": "the 25 most recently updated signals (highest update revision first); a withdrawn or revised signal surfaces by its update",
+     "dedupe": "identify a signal by id; a row seen again with a higher updateRevision is an update, not a new signal; absence from this window proves nothing",
+     "meaning": "TradeDesk order-flow rules v3 (server/desk/signals.mjs), not exchange-verified labels; not an event stream"
+    },
+    "revision": 11,
+    "truncated": false,
+    "window": 25
+   },
+   "book": {
+    "state": "ok",
+    "reason": null,
+    "data": {
+     "bbo": {
+      "bid": {
+       "price": 25000,
+       "size": 8
+      },
+      "ask": {
+       "price": 25000.25,
+       "size": 6
+      },
+      "sourceTimeMs": 1791292499000,
+      "observedMs": 1791292500800
+     },
+     "state": "ready",
+     "depthWindow": 20,
+     "largePerSide": 5,
+     "ranking": "by displayed size within the nearest 20 levels; ties → the level nearer the inside",
+     "bids": [
+      {
+       "price": 24999.25,
+       "tick": 99997,
+       "size": 23,
+       "orders": 2,
+       "depth": 4
+      },
+      {
+       "price": 24998.5,
+       "tick": 99994,
+       "size": 21,
+       "orders": 2,
+       "depth": 7
+      },
+      {
+       "price": 24997.75,
+       "tick": 99991,
+       "size": 19,
+       "orders": 2,
+       "depth": 10
+      },
+      {
+       "price": 24999.5,
+       "tick": 99998,
+       "size": 18,
+       "orders": 2,
+       "depth": 3
+      },
+      {
+       "price": 24998.75,
+       "tick": 99995,
+       "size": 16,
+       "orders": 2,
+       "depth": 6
+      }
+     ],
+     "asks": [
+      {
+       "price": 25002.25,
+       "tick": 100009,
+       "size": 24,
+       "orders": 1,
+       "depth": 9
+      },
+      {
+       "price": 25001.5,
+       "tick": 100006,
+       "size": 22,
+       "orders": 1,
+       "depth": 6
+      },
+      {
+       "price": 25000.75,
+       "tick": 100003,
+       "size": 20,
+       "orders": 1,
+       "depth": 3
+      },
+      {
+       "price": 25002,
+       "tick": 100008,
+       "size": 17,
+       "orders": 1,
+       "depth": 8
+      },
+      {
+       "price": 25001.25,
+       "tick": 100005,
+       "size": 15,
+       "orders": 1,
+       "depth": 5
+      }
+     ],
+     "levelsAvailable": {
+      "bids": 10,
+      "asks": 10
+     },
+     "levelsInWindow": {
+      "bids": 10,
+      "asks": 10
+     },
+     "imageTimeMs": 1791292498000,
+     "images": 1,
+     "updates": 0,
+     "levelsObservedMs": 1791292500800,
+     "levelsSourceTimeMs": null,
+     "levelsSourceTimeReason": "market-by-price level updates carry no retained source time; the image time and the desk observation time are given",
+     "wait": null,
+     "rebuilt": null,
+     "refused": null,
+     "mbo": {
+      "state": "empty",
+      "available": null,
+      "observedMs": null
+     },
+     "meaning": "displayed market-by-price levels at capture; not persistent walls, not hidden orders"
+    },
+    "revision": "0:1",
+    "thresholdMs": 5000,
+    "provenance": "PriceBook (market-by-price) + BBO",
+    "ageMs": 0
+   },
+   "gex": {
+    "state": "ok",
+    "reason": null,
+    "data": {
+     "source": "schwab",
+     "status": "ok",
+     "label": "QQQ options (Schwab) → MNQZ6",
+     "summaryWithheld": true,
+     "underlying": "QQQ",
+     "chainSymbol": "QQQ",
+     "projectedTo": "MNQZ6",
+     "spot": 612.34,
+     "ratio": 40.8259,
+     "basis": "projected ETF signed-GEX proxy: option strikes of QQQ mapped onto MNQZ6 by the ratio; not futures options and not dealer positioning",
+     "method": {
+      "id": "cumulative_strike_gex_proxy_v1",
+      "sign": "+call/-put (labelling convention, not dealer inventory)",
+      "units": "gamma*OI*multiplier*spot^2 (per 1.0 underlying move; not per 1%)",
+      "greeks": "provider gamma and open interest (Schwab chain)",
+      "selection": "nearest 2 expirations × 40 strikes within 45 days (TTD-V2 near2_40)",
+      "projection": "ETF strike × (futures last / ETF last)"
+     },
+     "capturedAtMs": 1791292212800,
+     "capturedAt": "2026-10-06T13:10:12.800Z",
+     "capturedAtMeaning": "chain receipt at the desk, not an exchange quote time",
+     "computedAtMs": 1791292380800,
+     "computedAt": "2026-10-06T13:13:00.800Z",
+     "chainAgeMs": 288000,
+     "chainStaleMs": 300000,
+     "liveOptions": null,
+     "delayed": false,
+     "levels": [
+      {
+       "kind": "call_wall",
+       "label": "Call Resistance",
+       "sourceStrike": 615,
+       "price": 25107.93,
+       "zeroDte": false,
+       "value": null
+      },
+      {
+       "kind": "put_wall",
+       "label": "Put Support",
+       "sourceStrike": 605,
+       "price": 24699.67,
+       "zeroDte": false,
+       "value": null
+      },
+      {
+       "kind": "flip",
+       "label": "GEX 0-Cross (full-window, cum. proxy)",
+       "sourceStrike": 609.5,
+       "price": 24883.38,
+       "zeroDte": false,
+       "value": null
+      },
+      {
+       "kind": "peak",
+       "label": "Peak GEX strike",
+       "sourceStrike": 612,
+       "price": 24985.45,
+       "zeroDte": false,
+       "value": null
+      }
+     ],
+     "levelCount": 4,
+     "totals": {
+      "call": 1830000000,
+      "put": -2410000000,
+      "net": -580000000
+     },
+     "contracts": 80,
+     "profileStrikes": 80,
+     "analyticsAsOfMs": null
+    },
+    "revision": "s",
+    "truncated": false,
+    "provenance": "GexService cached result; a recent computation does not reset the chain age"
+   }
+  },
+  "notes": [
+   "observed-tape-not-exchange-totals",
+   "signals-are-tradedesk-rules",
+   "snapshot-is-not-an-event-stream",
+   "levels-are-displayed-not-persistent"
+  ],
+  "viewBasis": "canonical-live-market",
+  "matchesActiveWindow": null,
+  "activeWindowReason": "active-view-not-observed"
+ }
+}

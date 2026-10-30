@@ -20,6 +20,7 @@ import {access} from 'node:fs/promises';
 import {HubMetrics} from './desk/hub-metrics.mjs';
 import {observability} from './desk/observability.mjs';
 import {connectSupervisor,readRestartNotice,startupLine,crashTest} from './desk/supervised.mjs';
+import {SnapshotReadModel,snapshotRoute} from './desk/snapshot.mjs';
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // S00 acceptance confines every runtime read/write, including legacy layouts.
 const acceptance=process.env.TRADEDESK_OFFLINE_ACCEPTANCE_NAMESPACE;
@@ -70,6 +71,9 @@ if (deskEnabled) {
   await mkdir(deskDir, { recursive: true });
   await writeFile(join(deskRuntime, 'desk', 'control.token'), deskToken, { mode: 0o600 });
 }
+// TraderBot read-only desk snapshot (GET /api/desk/snapshot; docs/SNAPSHOT_API.md): a bounded whitelisted read model over
+// the live desk state. Discovery on the bare URL, one explicit source-qualified market with ?market=. Never a control.
+const snapshotModel = desk ? new SnapshotReadModel(desk) : null;
 // Read-only acceptance metrics (GET /api/desk/metrics; docs/ACCEPTANCE.md): memory, post-GC heap, event-loop stalls ≥ 1 s,
 // bridge heartbeat exits, recorder failures. Observes only.
 const hubMetrics = new HubMetrics({ desk }).start();
@@ -215,7 +219,8 @@ const server = createServer(async (req, res) => {
       shutdownId ??= requestId || 'request-' + crypto.randomUUID();
       send(200, { stopping: true, requestId: shutdownId, pid: process.pid }); setTimeout(() => void stop(), 50); return;
     }
-    if (url.pathname === '/api/desk/metrics') { if (req.method !== 'GET') return send(405, { error: 'Read-only metrics' }); return send(200, hubMetrics.snapshot()); }
+    if (url.pathname === '/api/desk/snapshot') return snapshotRoute({ req, res, url, desk, model: snapshotModel, send });
+    if (url.pathname === '/api/desk/metrics') { if (req.method !== 'GET') return send(405, { error: 'Read-only metrics' }); return send(200, { ...hubMetrics.snapshot(), snapshotApi: snapshotModel ? snapshotModel.metrics() : null }); }
     if (url.pathname === '/api/health') return send(200, { desk: Boolean(desk), mode: 'offline', providers: [], providerAccess:'Hub has no credentials/SDK; optional owned recorder is reported separately at /api/rithmic/state', pid: process.pid, runtime: acceptance?'S00 isolated acceptance':'TradeDesk runtime', acceptance:Boolean(acceptance),workspaceOffline,fixturesAvailable:workspaceOffline, apiVersion: 1 });
     if (url.pathname === '/api/diagnostics') {
       if(req.method!=='GET')return send(405,{error:'Read-only diagnostics'});

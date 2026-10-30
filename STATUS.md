@@ -90,6 +90,8 @@ A row can appear in more than one group.
 
 ### Development log (newest first)
 
+- **TraderBot read-only desk snapshot (October 29):** `GET /api/desk/snapshot` on the loopback hub — discovery and one explicit source-qualified live market; whitelisted sections (price, session / VWAP, 1 m / 5 m bars, 5 m footprint, order-flow signals, book, cached GEX) with per-section state, provenance and clocks, `readOnly` / `capturedAt` / `ageMs`, an overall freshness status, 2/s rate limit, no per-request logging. Read-model 11/11 and real-hub route 4/4 (incl. plain `Invoke-RestMethod`) offline; independent review of 3a466db resolved (source text withheld as fixed codes, measured derived memory, bounded per-request work); not installed, not live-accepted; TraderBot's own probe pending. [PR #104](https://github.com/Double00kevin/TradeDesk/pull/104) · [Contract](docs/SNAPSHOT_API.md) · [Handoff](docs/handoff/2026-10-29-traderbot-snapshot.md).
+
 - **Recovery failure logging (October 29):** counted recorder errors are logged to server and supervisor logs; skipped segment/list paths are named, non-file segments rejected. Focused offline checks 8/8 + startup/multiwriter 3/3 + engine lock 2/2; high-risk PR requires review/CI and a later deployment decision, live desk untouched. [Handoff](docs/handoff/2026-10-29-recovery-failure-logging.md).
 
 - **Endurance RTH coverage (October 29):** full 08:30–15:00 Chicago measured coverage replaces duration-only eligibility; early default runs continue through close, incomplete reports cannot pass, summaries fail nonzero. Focused offline checks 19/19; live desk untouched, no acceptance/count change. [Handoff](docs/handoff/2026-10-29-endurance-rth-coverage.md).
