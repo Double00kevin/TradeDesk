@@ -324,6 +324,12 @@ export class AlpacaSource {
     try { this.keys = parseKeys(await this.store.read(ALPACA_TARGET)); } catch { this.keys = null; }
     if (!this.keys) { this.wanted = false; this.facts.keys = 'missing'; this.noteFacts(); this.status('stopped', 'keys-needed', KEYS_NEEDED); return; }
     this.facts.keys = 'saved'; this.noteFacts();
+    // A fresh start holds no subscriptions: the desk re-sends every watched instrument on 'login-complete' (DeskService.sourceState),
+    // and a symbol removed while the source was stopped (its unsub could not reach a stopped source) must not linger in the
+    // probe rotation or the facts.
+    this.subs.clear(); this.subTokens.clear(); this.quotes.clear(); this.bbo.clear(); this.minute.clear();
+    for (const k of ['sideStats', 'summaryPrints', 'conditionPrints', 'barChecks', 'history', 'refused', 'unconfirmed']) this.facts[k] = {};
+    this.facts.symbolLimit = null;
     this.timers.push(setInterval(() => { void this.stallCheck(); }, this.stallCheckMs));
     await this.openStream();
   }

@@ -735,15 +735,29 @@ test('engine: an id registered again by a later back-fill drops its older tape-o
   assert.deepEqual([m.tape.size[2], m.tape.size[3], m.corrections[0].status], [0, 5, 'applied']); // the cancel hits the row the id names
 });
 
-test('a session that confirms nothing and sends nothing is detected as a stall by the probe (unconfirmed symbols are probed; only refused ones are skipped)', async () => {
+test('a session that confirms nothing and sends nothing is detected as a stall by the probe (unconfirmed symbols are probed; refused ones are skipped); a restart holds no subscription from before', async () => {
   let latest = US(13, 0), clock = US(13, 10);
-  const f = await fakeAlpaca({ mute: new Set(['MUTE']), rest: path => path === '/v2/stocks/quotes/latest' ? [200, { quotes: { MUTE: { t: iso(latest), bp: 1, ap: 2, bs: 1, as: 1 } } }] : [404, {}] });
+  const f = await fakeAlpaca({ mute: new Set(['MUTE']), limit: new Set(['OVER']), rest: (path, url) => path === '/v2/stocks/quotes/latest' ? [200, { quotes: { [url.searchParams.get('symbols')]: { t: iso(latest), bp: 1, ap: 2, bs: 1, as: 1 } } }] : [404, {}] });
   const { src, facts, of } = await startSource(f, { now: () => clock / 1000, stallMs: 1000, retryDelays: [0.05], answerTimeoutMs: 30, subscribeRetries: 1, unconfirmedRetryMs: 100000 });
   try {
-    src.send({ op: 'sub', id: 1, ex: 'US', sym: 'MUTE' });
+    // A refused symbol (405) with a newer REST quote is never probed: no stall from it.
+    src.send({ op: 'sub', id: 1, ex: 'US', sym: 'OVER' }); await until(() => of('ACK').length);
+    assert.equal(of('ACK')[0][3], false);
+    latest = clock + 10e6; clock += 5000 * 1000; await src.stallCheck();
+    assert.deepEqual([src.facts.stream.stalls, f.calls.api.filter(c => c.path === '/v2/stocks/quotes/latest').length], [0, 0]);
+    // An unconfirmed symbol on a silent session is probed: the newer REST quote is a stall.
+    src.send({ op: 'sub', id: 2, ex: 'US', sym: 'MUTE' });
     await until(() => facts()?.unconfirmed?.MUTE);
     latest = clock + 10e6; clock += 5000 * 1000; await src.stallCheck(); // REST shows a quote newer than anything the silent session gave
     await until(() => of('S').some(l => l[2] === 'stream-stalled'));
+    assert.equal(src.facts.stream.stalls, 1);
+    assert.equal(f.calls.api.filter(c => c.path === '/v2/stocks/quotes/latest')[0].params.symbols, 'MUTE');
+    // Stop (an unsub of MUTE cannot reach a stopped source), start again, and the desk re-sends OVER only: MUTE is gone from the subscriptions and the facts.
+    await until(() => of('S').filter(l => l[1] === 'connected').length === 2);
+    await src.stop(); assert.equal(src.send({ op: 'unsub', id: 3, ex: 'US', sym: 'MUTE' }), false);
+    await src.start(); src.send({ op: 'sub', id: 4, ex: 'US', sym: 'OVER' }); await until(() => of('ACK').filter(l => l[1] === 4).length);
+    assert.deepEqual([[...src.subs], src.facts.unconfirmed, Object.keys(src.facts.refused)], [['OVER'], {}, ['OVER']]);
+    latest = clock + 20e6; clock += 5000 * 1000; src.probeAt = 0; await src.stallCheck(); // only the refused OVER is held: nothing to probe, no stall
     assert.equal(src.facts.stream.stalls, 1);
   } finally { await src.stop(true); f.close(); }
 });
