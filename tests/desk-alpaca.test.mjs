@@ -436,7 +436,14 @@ test('desk: the Alpaca source is a built-in registered adapter; prints reach the
   const runtime = await mkdtemp(join(tmpdir(), 'td-alpaca-'));
   const { DeskService, SIDE_BASIS } = await import('../server/desk/service.mjs');
   const { SnapshotReadModel } = await import('../server/desk/snapshot.mjs');
-  const f = await fakeAlpaca({ rest: (path, url) => url.searchParams.get('symbols') === 'FAIL' ? [500, { message: 'boom' }] : path === '/v2/stocks/trades' || path === '/v2/stocks/quotes' ? [200, { trades: { SPY: [] }, quotes: { SPY: [] }, next_page_token: null }] : [404, {}] });
+  const histGate = { waiting: false, release: null, open: null }, histT0 = Date.now() * 1000 - 120e6; histGate.open = new Promise(r => { histGate.release = r; });
+  const f = await fakeAlpaca({ rest: async (path, url) => {
+    const sym = url.searchParams.get('symbols');
+    if (sym === 'FAIL') return [500, { message: 'boom' }];
+    if (sym === 'HIST' && path === '/v2/stocks/trades') { histGate.waiting = true; await histGate.open; return [200, { trades: { HIST: [{ t: iso(histT0 + 1e6), x: 'D', p: 100.02, s: 20, c: ['@'], i: 42, z: 'C' }, { t: iso(histT0 + 2e6), x: 'D', p: 100.02, s: 30, c: ['@'], i: 43, z: 'C' }] }, next_page_token: null }]; }
+    if (sym === 'HIST' && path === '/v2/stocks/quotes') return [200, { quotes: { HIST: [{ t: iso(histT0), bp: 100, bs: 1, ap: 100.02, as: 1 }] }, next_page_token: null }];
+    return path === '/v2/stocks/trades' || path === '/v2/stocks/quotes' ? [200, { trades: { SPY: [] }, quotes: { SPY: [] }, next_page_token: null }] : [404, {}];
+  } });
   const autoconnect = process.env.TRADEDESK_DESK_AUTOCONNECT; delete process.env.TRADEDESK_DESK_AUTOCONNECT;
   process.env.TRADEDESK_DAY_KEYFRAMES = '0';
   const desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none', simulatorOptions: { historyHours: 0.05 }, alpacaOptions: { store: new MemoryCredStore({ [ALPACA_TARGET]: bundleText() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, retryDelays: [0.05], factsDelayMs: 5, log: () => {} } });
@@ -480,6 +487,20 @@ test('desk: the Alpaca source is a built-in registered adapter; prints reach the
     const failed = model.marketContext('alpaca|US:FAIL'); assert.equal(failed.status, 200); // the engine keeps historyState 'failed' (historyFailed itself resets once no window is open)
     assert.deepEqual([failed.body.sections.session.state, failed.body.sections.session.reason, failed.body.sections.session.data?.history?.state], ['partial', 'no-session-volume', 'failed']); // no prints at all: the volume reason comes first, the history state still says failed
     await desk.removeInstrument('alpaca|US:FAIL');
+    // Codex P1: back-filled prints keep their trade ids through the merge, so a cancel of a recovered print is applied — whether it
+    // arrives after the back-fill (D:42) or before it (D:43, applied late when the merge registers the id).
+    const hm = await desk.addInstrument('alpaca|US:HIST', { depth: false, mbo: false });
+    await until(() => histGate.waiting);
+    f.push([{ T: 'x', S: 'HIST', i: 43, x: 'D', p: 100.02, s: 30, a: 'C', z: 'C', t: iso(Date.now() * 1000) }]); // before the rows exist: pending
+    await until(() => hm.corrections.length === 1 && hm.corrections[0].status === 'unmatched');
+    histGate.release();
+    await until(() => hm.historyState === 'merged' && hm.tape.length === 2);
+    assert.deepEqual([hm.tradeIds.get('D:42'), hm.tradeIds.get('D:43'), hm.tape.volume], [0, 1, 50]);
+    assert.deepEqual([hm.corrections[0].status, hm.tape.size[1], hm.tape.volume], ['applied-late', 0, 20]); // D:43 cancelled late: its 30 shares gone
+    f.push([{ T: 'x', S: 'HIST', i: 42, x: 'D', p: 100.02, s: 20, a: 'C', z: 'C', t: iso(Date.now() * 1000) }]);
+    await until(() => hm.corrections.length === 2 && hm.corrections[1].status === 'applied');
+    assert.deepEqual([hm.tape.size[0], hm.tape.volume, hm.correctionSummary().byStatus], [0, 0, { 'applied-late': 1, applied: 1 }]);
+    await desk.removeInstrument('alpaca|US:HIST');
     // The feed setting: sip → the source reconnects on /v2/sip (the stand-in allows it here) and the settings say so.
     const client = { send() {}, watching: new Set(), stale: new Set() };
     await desk.clientMessage(client, JSON.stringify({ op: 'settings', rid: 1, patch: { alpaca: { feed: 'sip' } } }));

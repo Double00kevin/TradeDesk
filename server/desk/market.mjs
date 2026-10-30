@@ -353,9 +353,13 @@ export class Market {
         this.openHistoryWindow(this.historyCandidate ?? this.tape.length, m[13] ?? null); window = this.historyWindowFor(m[13]);
       }
       if (window) {
-        const flags = 1 | (condition ? 2 : 0), r = window.rows;
+        const flags = 1 | (condition ? 2 : 0), r = window.rows, at = r.length;
         if (r instanceof HistoryRows && HistoryRows.plain(time, tick, m[5], side, flags)) r.push(time, tick, m[5], side, flags);
         else { if (r instanceof HistoryRows) window.rows = r.toArray(); window.rows.push([time, tick, m[5], side, flags]); } // anything else: the earlier rows (merged by the earlier code)
+        // The source's trade id of a history row (Alpaca; the Rithmic bridge sends none) is kept by its row index and registered
+        // at the row's tape index when the merge inserts it, so a later correction or cancel of a back-filled print is applied.
+        const historyId = m[14] == null || m[14] === '' ? '' : String(m[14]);
+        if (historyId) (window.ids ||= new Map()).set(at, historyId);
       } else this.historyDropped++;
       return false;
     }
@@ -558,6 +562,8 @@ export class Market {
       this.newLate = this.newLate.map(([i, t]) => [shift(i), t]); this.newMeta = this.newMeta.map(shift);
       for (const w of this.historyWindows.values()) w.index = shift(w.index);
       if (this.historyCandidate != null) this.historyCandidate = shift(this.historyCandidate);
+      // The q-th inserted row (kept[q], a physical row index) lands at positions[q] + q: register its trade id there.
+      if (window.ids?.size) { const list = []; for (let q = 0; q < plan.kept.length; q++) { const id = window.ids.get(plan.kept[q]); if (id) list.push([id, plan.positions[q] + q]); } this.registerHistoryIds(list); }
       // Consumers that keep tape positions (alert cursors) apply the blocks in order (the log keeps the last 64).
       const skip = Math.max(0, blocks.length - 64); this.insertSeq += skip;
       for (let b = skip; b < blocks.length; b++) { this.insertLog.push({ seq: ++this.insertSeq, index: blocks[b].index, count: blocks[b].count }); if (this.insertLog.length > 64) this.insertLog.shift(); }
@@ -570,11 +576,27 @@ export class Market {
     if (!this.historyWindows.size) this.historyFailed = false;
     return count;
   }
+  /**
+   * Trade ids of back-filled rows at their tape indexes (after a merge): the newest row with an id is the one a correction
+   * names (as live), the tape-order list is rebuilt, and corrections that arrived before the back-fill (pendingCorrections)
+   * are applied late — the same outcome as a live print followed by its correction.
+   */
+  registerHistoryIds(list) {
+    if (!list.length) return;
+    for (const [id, index] of list) { if (this.tradeIds.has(id)) this.duplicateTradeIds++; this.tradeIds.set(id, index); }
+    const e = [...this.tradeIds].sort((a, b) => a[1] - b[1]); this.tradeIdIndex = e.map(x => x[1]); this.tradeIdKeys = e.map(x => x[0]);
+    for (const [id] of list) {
+      const seqs = this.pendingCorrections.get(id); if (!seqs) continue;
+      this.pendingCorrections.delete(id);
+      for (const seq of seqs) this.applyCorrection(this.corrections[seq - 1], this.tradeIds.get(id), true);
+    }
+  }
   /** The merge of a window whose rows are arrays (see trade): the earlier code, unchanged apart from moving trade ids through their tape-order list. */
   mergeRowsArray(window, request, rp) {
     const key = window.request;
     this.historyWindows.delete(key); this.historyClosed.add(request ?? null); this.historyClosed.add(key);
     let rows = window.rows, down = 0, up = 0;
+    const idOf = window.ids?.size ? new Map([...window.ids].map(([i, id]) => [rows[i], id])) : null; // row object → trade id (row identity survives the reorderings below)
     for (let i = 1; i < rows.length; i++) { if (rows[i][0] < rows[i - 1][0]) down++; else if (rows[i][0] > rows[i - 1][0]) up++; }
     if (down > up || (down === up && this.source === 'rithmic')) rows = rows.slice().reverse(); // one time only: no direction to see; Rithmic's is newest first
     // Stable sort by time: rows already in time order (the usual case after the reversal) are left as they are.
@@ -593,6 +615,7 @@ export class Market {
       this.newLate = this.newLate.map(([i, t]) => [shift(i), t]); this.newMeta = this.newMeta.map(shift);
       for (const w of this.historyWindows.values()) w.index = shift(w.index);
       if (this.historyCandidate != null) this.historyCandidate = shift(this.historyCandidate);
+      if (idOf) { const list = []; plan.inserts.forEach(([position, row], q) => { const id = idOf.get(row); if (id) list.push([id, position + q]); }); this.registerHistoryIds(list); }
       // Consumers that keep tape positions (alert cursors) apply the blocks in order.
       for (const b of blocks) { this.insertLog.push({ seq: ++this.insertSeq, index: b.index, count: b.count }); if (this.insertLog.length > 64) this.insertLog.shift(); }
       this.recomputeSession();
