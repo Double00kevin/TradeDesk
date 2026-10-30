@@ -56,6 +56,14 @@ const priceOf = (inst, tick) => (tick == null || !Number.isFinite(tick) ? null :
 /** A value in price units that may lie between ticks (VWAP): not rounded onto the grid, kept finite. */
 const between = (inst, ticks) => (ticks == null || !Number.isFinite(ticks) ? null : Number((ticks * inst.tickSize).toFixed(Math.min(10, inst.priceDecimals + 4))));
 const section = (state, data, reason, extra = {}) => ({ state, reason: reason ?? null, data, ...extra });
+/**
+ * Provider and source text never reaches a response as it is (contract §4: no arbitrary provider exception strings). A
+ * reason is kept only when it is one of the desk's own fixed ids (lower-case words and dashes); anything else becomes the
+ * fixed code 'source-text-withheld'. A label (an instrument description, a GEX label built by the desk) is kept only when
+ * it is short text of letters, digits and plain punctuation (no angle brackets, backslashes, quotes or control characters); otherwise it is withheld too.
+ */
+export const fixedCode = v => (typeof v === 'string' && /^[a-z0-9][a-z0-9 _-]{0,39}$/.test(v) ? v : v == null || v === '' ? null : 'source-text-withheld');
+export const boundedLabel = v => (typeof v === 'string' && v.length <= 160 && /^[A-Za-z0-9 ,.;:()/\u00d7#'\u2019=+%&_\u2192\u2013-]+$/.test(v) ? v : v == null || v === '' ? null : 'label-withheld'); // desk-built sentences and reference descriptions: letters, digits, plain punctuation; never angle brackets, backslashes, quotes or control characters
 /** The alert engine's data clock (server/desk/alerts.mjs dataTime): the latest data time the market has applied, µs. */
 export const dataTimeUs = m => Math.max(m.tape.length ? m.tape.time[m.tape.length - 1] : 0, m.bbo?.time || 0, m.stats?.lastTime || 0);
 /** The read-model revision of a market: anything that changes bar / footprint results rebuilds them (§6). */
@@ -67,6 +75,9 @@ export function isLiveMarket(desk, id, market) {
   if (market.source === 'sim' || !desk.sources?.has(market.source)) return false;
   return true;
 }
+
+/** A market's subscription as fixed codes: the ACK text of a refusal is provider text and is never forwarded. */
+const subscriptionOf = m => { const st = fixedCode(m.subscription?.state) ?? 'none'; return { state: st, reason: st === 'refused' ? 'source-refused' : st === 'waiting' ? 'source-not-running' : null }; };
 
 /** One market's derived bars: a TimeBarBuilder per period, advanced in bounded pieces; trimmed to the reported window. */
 class BarsEntry {
@@ -99,7 +110,7 @@ export class SnapshotReadModel {
   observe(market, line) {
     let o = this.observed.get(market); if (!o) this.observed.set(market, o = { tradeMs: null, bboMs: null, bookMs: null, mboMs: null, lineMs: null });
     const t = this.now(); o.lineMs = t;
-    switch (line[0]) { case 'T': case 'TC': o.tradeMs = t; break; case 'BB': o.bboMs = t; break; case 'Q': case 'QI': o.bookMs = t; break; case 'D': case 'DE': o.mboMs = t; break; }
+    switch (line[0]) { case 'T': case 'TC': if (line[2] !== 'H') o.tradeMs = t; break; /* a history row (cb H) goes to its window, not the tape */ case 'BB': o.bboMs = t; break; case 'Q': case 'QI': o.bookMs = t; break; case 'D': case 'DE': o.mboMs = t; break; }
   }
   observedOf(market) { return this.observed.get(market) || { tradeMs: null, bboMs: null, bookMs: null, mboMs: null, lineMs: null }; }
   /** Bounded telemetry for /api/desk/metrics (read-only; counters only). */
@@ -129,7 +140,7 @@ export class SnapshotReadModel {
   }
   feeds() {
     const out = {};
-    for (const [name, s] of Object.entries(this.desk.sourceStatus || {})) out[name] = { state: s?.state ?? 'unknown', reason: s?.reason ?? null, sinceMs: num(s?.since), since: iso(num(s?.since)), lastUpdateMs: null, lastUpdateBasis: 'no source-wide heartbeat contract; per-component times are in the market sections' };
+    for (const [name, s] of Object.entries(this.desk.sourceStatus || {})) out[name] = { state: fixedCode(s?.state) ?? 'unknown', reason: fixedCode(s?.reason), sinceMs: num(s?.since), since: iso(num(s?.since)), lastUpdateMs: null, lastUpdateBasis: 'no source-wide heartbeat contract; per-component times are in the market sections' };
     return out;
   }
 
@@ -145,9 +156,9 @@ export class SnapshotReadModel {
     }
     live.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     const markets = live.slice(0, LIMITS.discoveryMarkets).map(([id, m]) => ({
-      id, source: m.source, exchange: m.inst.exchange, symbol: m.inst.symbol, root: m.inst.root, type: m.inst.type, description: m.inst.description, expiration: m.inst.expiration ?? null,
+      id, source: m.source, exchange: m.inst.exchange, symbol: m.inst.symbol, root: m.inst.root, type: boundedLabel(m.inst.type), description: boundedLabel(m.inst.description), expiration: m.inst.expiration ?? null,
       tickSize: m.inst.tickSize, priceDecimals: m.inst.priceDecimals, variableTick: Boolean(gridBands(m.inst)), referenceSource: m.inst.source,
-      subscription: { state: m.subscription?.state ?? 'none', reason: m.subscription?.reason || null },
+      subscription: subscriptionOf(m),
       capabilities: { depth: Boolean(m.depth), mbo: Boolean(m.wantMbo), mboAvailable: m.mboAvailable ?? null, trades: m.source === 'schwab' ? 'quote-only' : 'trades', history: m.historyState, book: m.book.state, mboState: m.mbo.state },
       lastSourceTimeMs: ms(m.stats?.lastTime), snapshotUrl: '/api/desk/snapshot?market=' + encodeURIComponent(id),
     }));
@@ -221,7 +232,7 @@ export class SnapshotReadModel {
     const source = this.desk.sourceStatus?.[m.source] || {};
     const sections = {
       price: this.priceSection(m, observed, now),
-      session: this.sessionSection(m, now),
+      session: this.sessionSection(m, e, now),
       bars1m: this.barsSection(m, e.bars60, LIMITS.bars1m, barsState, dataUs, now),
       bars5m: this.barsSection(m, e.bars300, LIMITS.bars5m, barsState, dataUs, now),
       footprint5m: this.footprintSection(m, e.bars300, barsState, dataUs, now),
@@ -234,12 +245,12 @@ export class SnapshotReadModel {
     const status = sections.price.state === 'unavailable' ? 'unavailable' : (sections.price.state === 'stale' || sections.book.state === 'stale') ? 'stale' : (by.unavailable.length || by.warming.length || by.partial.length || by.stale.length) ? 'partial' : 'ok';
     const key = sessionKey(inst.exchange, inst.root || inst.symbol), startMs = m.sessionStart ? m.sessionStart / 1000 : null;
     return {
-      market: { id, source: m.source, exchange: inst.exchange, symbol: inst.symbol, root: inst.root, type: inst.type, description: inst.description, expiration: inst.expiration ?? null, currency: inst.currency, pointValue: inst.pointValue,
+      market: { id, source: m.source, exchange: inst.exchange, symbol: inst.symbol, root: inst.root, type: boundedLabel(inst.type), description: boundedLabel(inst.description), expiration: inst.expiration ?? null, currency: boundedLabel(inst.currency), pointValue: inst.pointValue,
         tickSize: inst.tickSize, priceDecimals: inst.priceDecimals, display: inst.display, variableTick: Boolean(gridBands(inst)), referenceSource: inst.source, quantityUnit: inst.type === 'Stock' ? 'shares' : 'contracts' },
       mode: 'live', feeds: { [m.source]: this.feeds()[m.source] ?? { state: 'unknown', reason: null, sinceMs: null, since: null }, all: this.feeds() },
-      subscription: { state: m.subscription?.state ?? 'none', reason: m.subscription?.reason || null, subscribed: Boolean(m.subscribed) },
+      subscription: { ...subscriptionOf(m), subscribed: Boolean(m.subscribed) },
       sourceAlert: m.sourceAlert ? { code: m.sourceAlert.code ?? null, atMs: num(m.sourceAlert.at), at: iso(num(m.sourceAlert.at)), text: 'the source reported a service error for this instrument (message withheld)' } : null,
-      bookRefused: m.bookRefused ?? null, sourceState: source.state ?? 'unknown', aggregated: source.aggregated ?? null,
+      bookRefused: num(m.bookRefused), sourceState: fixedCode(source.state) ?? 'unknown', aggregated: source.aggregated ?? null,
       readModel: { revision: { tape: m.tape.length, inserts: m.insertSeq || 0, corrections: m.correctionSeq || 0, signals: m.signals?.version ?? 0, sessionStartMs: startMs, key: revision }, capturedAtMs: now, dataTimeMs: ms(dataUs), bars: barsState, observed: { lastLineMs: observed.lineMs } },
       analysisPreset: { ...PRESET, session: { startMs, start: iso(startMs), tradingDate: startMs ? tradingDate(key, startMs) : null, zone: sessionFor(key).zone, sessionKey: key, rth: startMs ? rthWindow(key, startMs).map(x => ({ ms: x, iso: iso(x) })) : null }, includeConditionTrades: m.includeConditionTrades !== false },
       freshness: { status, thresholdMs: LIMITS.staleMs, basis: 'a section is stale when its newest source event is older than thresholdMs at capture; a quiet market is stale by this policy without the feed having failed — read feeds and subscription separately', ...by },
@@ -270,26 +281,35 @@ export class SnapshotReadModel {
     const first = Math.min(m.sessionIndex, n) < n ? t.tick[Math.min(m.sessionIndex, n)] : null;
     prov.open = ref('open', first); prov.high = ref('high', m.sessionHigh); prov.low = ref('low', m.sessionLow);
     const close = sv.close ? { price: priceOf(inst, sv.close.value), sessionStartMs: sv.close.sessionStart, current: s.close != null, meaning: 'provider CL value; its session is stated — not relabelled as prior close' } : null;
-    const settle = s.settle != null ? { price: priceOf(inst, s.settle), date: s.settleDate || null, meaning: 'settlement price (SP); not a prior close' } : null;
+    const settle = s.settle != null ? { price: priceOf(inst, s.settle), date: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$|^[0-9]{8}$/.test(s.settleDate || '') ? s.settleDate : null, meaning: 'settlement price (SP); not a prior close' } : null;
     const ageMs = last?.sourceTimeMs != null ? Math.max(0, now - last.sourceTimeMs) : null, bboAge = bboMs != null ? Math.max(0, now - bboMs) : null;
     const data = { last, bid, ask, bidAskTimesIndependent: false, bboTimeBasis: 'one shared BBO source time for both sides (the newer side update)', spreadTicks: m.spreadTicks(), spread: between(inst, m.spreadTicks()),
-      session: { open: prov.open, high: prov.high, low: prov.low, notCurrent: s.notCurrent || [], marketMode: s.marketMode || null, openInterest: num(s.openInterest) }, close, settle,
+      session: { open: prov.open, high: prov.high, low: prov.low, notCurrent: (s.notCurrent || []).map(fixedCode), marketMode: fixedCode(s.marketMode), openInterest: num(s.openInterest) }, close, settle,
       priorClose: null, changePercent: null, priorCloseReason: 'prior-close-identity-unproven', ageMs, bboAgeMs: bboAge };
     if (!last && !bid && !ask) return section('unavailable', null, m.subscribed ? 'no-prints-or-quotes-yet' : 'not-subscribed', { thresholdMs: LIMITS.staleMs, revision: m.tape.length });
-    const stale = (ageMs == null || ageMs > LIMITS.staleMs) && (bboAge == null || bboAge > LIMITS.staleMs);
-    return section(stale ? 'stale' : (!last || !bid || !ask) ? 'partial' : 'ok', data, stale ? 'age-over-threshold' : (!last ? 'no-print-yet' : (!bid || !ask) ? 'bbo-side-missing' : null), { thresholdMs: LIMITS.staleMs, revision: m.tape.length, provenance: 'live market state (tape, BBO, provider session values)' });
+    // Per component (§4): the last print and the BBO are judged separately; either one over the threshold makes the section stale, and the reason says which.
+    const lastStale = ageMs == null || ageMs > LIMITS.staleMs, bboStale = bboAge == null || bboAge > LIMITS.staleMs;
+    data.stale = { last: lastStale, bbo: bboStale };
+    const stale = lastStale || bboStale;
+    return section(stale ? 'stale' : (!last || !bid || !ask) ? 'partial' : 'ok', data, stale ? (lastStale && bboStale ? 'age-over-threshold' : lastStale ? 'last-print-age-over-threshold' : 'bbo-age-over-threshold') : (!last ? 'no-print-yet' : (!bid || !ask) ? 'bbo-side-missing' : null), { thresholdMs: LIMITS.staleMs, revision: m.tape.length, provenance: 'live market state (tape, BBO, provider session values)' });
   }
-  sessionSection(m, now) {
+  /** Cancelled prints at or after the session index: Market.cancelledFrom scans the correction log, so its result is kept per revision in the entry (the log changes the revision). */
+  cancelledCount(m, e, s0) {
+    const key = revisionOf(m) + ':' + s0;
+    if (e.cancelled?.key !== key) e.cancelled = { key, count: m.cancelledFrom(s0) };
+    return e.cancelled.count;
+  }
+  sessionSection(m, e, now) {
     const inst = m.inst, t = m.tape, s0 = Math.min(m.sessionIndex, t.length), base = m.sessionBase;
     const volume = t.volume - base.volume, buy = t.buyVolume - base.buy, sell = t.sellVolume - base.sell, unknown = volume - buy - sell;
     const startMs = m.sessionStart ? m.sessionStart / 1000 : null, key = sessionKey(inst.exchange, inst.root || inst.symbol);
     const quoteOnly = m.source === 'schwab';
     const vwapTicks = volume > 0 ? m.pv / volume : null, vwap = between(inst, vwapTicks);
     const lastTick = m.lastTick, distanceTicks = vwapTicks != null && lastTick != null ? Number((lastTick - vwapTicks).toFixed(4)) : null;
-    const history = { state: m.historyState, failed: Boolean(m.historyFailed), windowsOpen: m.historyWindows?.size ?? 0, ambiguous: m.historyAmbiguous || 0, sideConflicts: m.historySideConflicts || 0, dropped: m.historyDropped || 0, last: m.historyLast ? { rows: m.historyLast.rows, inserted: m.historyLast.inserted, result: m.historyLast.result } : null };
+    const history = { state: m.historyState, failed: Boolean(m.historyFailed), windowsOpen: m.historyWindows?.size ?? 0, ambiguous: m.historyAmbiguous || 0, sideConflicts: m.historySideConflicts || 0, dropped: m.historyDropped || 0, last: m.historyLast ? { rows: num(m.historyLast.rows), inserted: num(m.historyLast.inserted), result: fixedCode(m.historyLast.result) } : null };
     const data = { startMs, start: iso(startMs), tradingDate: startMs ? tradingDate(key, startMs) : null, zone: sessionFor(key).zone, segment: 'eth',
-      volume: quoteOnly ? null : volume, buy: quoteOnly ? null : buy, sell: quoteOnly ? null : sell, unknown: quoteOnly ? null : unknown, delta: quoteOnly ? null : buy - sell, trades: t.length - s0 - m.cancelledFrom(s0),
-      exchangeVolume: m.stats.exchangeVolume != null ? { value: m.stats.exchangeVolume, source: m.stats.exchangeVolumeSource || null, meaning: 'provider session volume (TV / minute bars) for the current session; not the observed tape total' } : null,
+      volume: quoteOnly ? null : volume, buy: quoteOnly ? null : buy, sell: quoteOnly ? null : sell, unknown: quoteOnly ? null : unknown, delta: quoteOnly ? null : buy - sell, trades: t.length - s0 - this.cancelledCount(m, e, s0),
+      exchangeVolume: m.stats.exchangeVolume != null ? { value: num(m.stats.exchangeVolume), source: fixedCode(m.stats.exchangeVolumeSource), meaning: 'provider session volume (TV / minute bars) for the current session; not the observed tape total' } : null,
       vwap: quoteOnly ? null : vwap, vwapTicks: quoteOnly ? null : (vwapTicks == null ? null : Number(vwapTicks.toFixed(6))), priceToVwapTicks: quoteOnly ? null : distanceTicks, priceToVwap: quoteOnly ? null : between(inst, distanceTicks),
       vwapBasis: quoteOnly ? 'quote-only source: no traded volume, no VWAP' : 'Σ price × size ÷ Σ size over the session tape the desk observed (cancelled prints excluded, corrected values, condition trades ' + (m.includeConditionTrades !== false ? 'included' : 'excluded') + '); may lie between ticks',
       coverage: 'observed tape totals (history back-fill + live prints); not exchange totals', unknownSideMeaning: 'volume whose aggressor side the source did not report', history, correctionSeq: m.correctionSeq || 0, corrections: m.corrections?.length || 0, quoteOnly };
@@ -334,7 +354,7 @@ export class SnapshotReadModel {
     if (!dataUs || !m.sessionStart) return section('unavailable', null, 'no-session-established', { revision: revisionOf(m) });
     const currentStart = timeBucket(dataUs, entry.seconds, m.sessionStart), last = entry.builder.bars[entry.builder.bars.length - 1] || null;
     const bar = last && last.start === currentStart ? last : null;
-    const base = { barStartMs: ms(currentStart), barStart: iso(ms(currentStart)), barEndMs: ms(currentStart + entry.seconds * 1e6), barId: inst.key + ':' + entry.seconds + ':' + ms(currentStart), state: entry.builder.completed(dataUs) === entry.builder.bars.length && bar ? 'completed' : 'forming',
+    const base = { barStartMs: ms(currentStart), barStart: iso(ms(currentStart)), barEndMs: ms(currentStart + entry.seconds * 1e6), barId: inst.key + ':' + entry.seconds + ':' + ms(currentStart), state: 'forming', stateBasis: 'the bucket containing the data clock is by definition not complete; completed 5 m bars are in bars5m',
       sessionCumulativeDelta: sessionDelta, sessionCumulativeDeltaMeaning: 'session buy − sell volume on the observed tape (separate from the bar delta)', settings: { ...p, sizeFilter: PRESET.sizeFilter }, pocRule: PRESET.poc };
     if (!bar) return section('ok', { ...base, barDelta: null, poc: null, rows: [], imbalances: [], stacks: { buy: [], sell: [] }, prints: 0, volume: 0, coverage: { priced: 0, volume: 0, unknownSide: 0, profileComplete: true } }, 'no-prints-in-current-bar', { revision: revisionOf(m), dataTimeMs: ms(dataUs), computedAtMs: now });
     const cells = footprintCells(bar, p.rowTicks, { minSize: 0 }), rows = cells.rows, total = cells.priced;
@@ -393,11 +413,11 @@ export class SnapshotReadModel {
       state, depthWindow: LIMITS.bookWindow, largePerSide: LIMITS.bookLevels, ranking: 'by displayed size within the nearest ' + LIMITS.bookWindow + ' levels; ties → the level nearer the inside',
       bids: bids.large, asks: asks.large, levelsAvailable: { bids: bids.available, asks: asks.available }, levelsInWindow: { bids: bids.window, asks: asks.window },
       imageTimeMs: ms(book.imageTime), images: book.images, updates: book.updates, levelsObservedMs: observed.bookMs, levelsSourceTimeMs: null, levelsSourceTimeReason: 'market-by-price level updates carry no retained source time; the image time and the desk observation time are given',
-      wait: m.bookWait ? { reason: m.bookWait.reason, sinceMs: ms(m.bookWait.atUs) } : null, rebuilt: m.bookRebuilt ? { reason: m.bookRebuilt.reason, fromMs: ms(m.bookRebuilt.fromUs), toMs: ms(m.bookRebuilt.toUs), dropped: m.bookRebuilt.dropped } : null, refused: m.bookRefused ?? null,
+      wait: m.bookWait ? { reason: fixedCode(m.bookWait.reason), sinceMs: ms(m.bookWait.atUs) } : null, rebuilt: m.bookRebuilt ? { reason: fixedCode(m.bookRebuilt.reason), fromMs: ms(m.bookRebuilt.fromUs), toMs: ms(m.bookRebuilt.toUs), dropped: num(m.bookRebuilt.dropped) } : null, refused: num(m.bookRefused),
       mbo: { state: m.mbo.state, available: m.mboAvailable ?? null, observedMs: observed.mboMs }, meaning: 'displayed market-by-price levels at capture; not persistent walls, not hidden orders' };
     const extra = { revision: book.updates + ':' + book.images, thresholdMs: LIMITS.staleMs, provenance: 'PriceBook (market-by-price) + BBO' };
     if (!m.depth) return section('unavailable', null, 'depth-not-requested', extra);
-    if (m.bookRefused != null) return section('unavailable', null, 'book-refused', { ...extra, rp: m.bookRefused });
+    if (m.bookRefused != null) return section('unavailable', null, 'book-refused', { ...extra, rp: num(m.bookRefused) });
     if (state === 'empty') return section('unavailable', null, m.bookWait ? 'awaiting-image' : 'book-empty', extra);
     if (state === 'rebuilding') return section('partial', data, 'book-rebuilding', extra);
     const age = observed.bookMs != null ? now - observed.bookMs : (bboMs != null ? now - bboMs : null);
@@ -408,13 +428,14 @@ export class SnapshotReadModel {
     const gex = this.desk.gex, r = gex?.results?.get(id) ?? null;
     if (!r) return section('unavailable', null, 'not-cached', { provenance: 'GexService.results (cached only; a GET never fetches, subscribes or refreshes)' });
     const capturedAtMs = num(r.capturedAt), chainAgeMs = capturedAtMs != null ? Math.max(0, now - capturedAtMs) : null;
-    const levels = (r.levels || []).slice(0, LIMITS.gexLevels).map(l => ({ kind: l.kind, label: l.label, sourceStrike: num(l.source), price: num(l.price), zeroDte: Boolean(l.zeroDte), value: num(l.value) }));
+    const levels = (r.levels || []).slice(0, LIMITS.gexLevels).map(l => ({ kind: fixedCode(l.kind), label: boundedLabel(l.label), sourceStrike: num(l.source), price: num(l.price), zeroDte: Boolean(l.zeroDte), value: num(l.value) }));
     const projected = r.ratio != null && r.ratio !== 1 || (r.projectedTo && r.underlying && r.projectedTo !== r.underlying);
-    const data = { source: r.source, status: r.status, label: r.label, summary: r.reason ?? null, underlying: r.underlying ?? null, chainSymbol: r.chainSymbol ?? null, projectedTo: r.projectedTo ?? null, spot: num(r.spot), ratio: num(r.ratio),
-      basis: projected ? 'projected ETF signed-GEX proxy: option strikes of ' + (r.chainSymbol || r.underlying) + ' mapped onto ' + r.projectedTo + ' by the ratio; not futures options and not dealer positioning' : (r.source === 'cme' || r.source === 'schwab-fop') ? 'options on the future (strikes are the market\'s own); signed-GEX proxy, not dealer positioning' : 'the underlying\'s own option chain; signed-GEX proxy, not dealer positioning',
-      method: r.method ? { id: r.method.id ?? null, sign: r.method.sign ?? null, units: r.method.units ?? null, greeks: r.method.greeks ?? null, selection: r.method.selection ?? null, projection: r.method.projection ?? null } : null,
+    const sym = v => (typeof v === 'string' && /^[A-Za-z0-9 ._/-]{1,40}$/.test(v) ? v : null);
+    const data = { source: fixedCode(r.source), status: fixedCode(r.status), label: boundedLabel(r.label), summaryWithheld: true, underlying: sym(r.underlying), chainSymbol: sym(r.chainSymbol), projectedTo: sym(r.projectedTo), spot: num(r.spot), ratio: num(r.ratio),
+      basis: projected ? 'projected ETF signed-GEX proxy: option strikes of ' + (sym(r.chainSymbol) || sym(r.underlying)) + ' mapped onto ' + sym(r.projectedTo) + ' by the ratio; not futures options and not dealer positioning' : (r.source === 'cme' || r.source === 'schwab-fop') ? 'options on the future (strikes are the market\'s own); signed-GEX proxy, not dealer positioning' : 'the underlying\'s own option chain; signed-GEX proxy, not dealer positioning',
+      method: r.method ? { id: boundedLabel(r.method.id), sign: boundedLabel(r.method.sign), units: boundedLabel(r.method.units), greeks: boundedLabel(r.method.greeks), selection: boundedLabel(r.method.selection), projection: boundedLabel(r.method.projection) } : null,
       capturedAtMs, capturedAt: iso(capturedAtMs), capturedAtMeaning: 'chain receipt at the desk, not an exchange quote time', computedAtMs: num(r.computedAt), computedAt: iso(num(r.computedAt)), chainAgeMs, chainStaleMs: LIMITS.chainStaleMs,
-      liveOptions: r.liveOptions ? { atMs: num(r.liveOptions.at), updated: Boolean(r.liveOptions.updated), symbols: r.liveOptions.symbols ?? null } : null, delayed: r.delayed ?? null,
+      liveOptions: r.liveOptions ? { atMs: num(r.liveOptions.at), updated: Boolean(r.liveOptions.updated), symbols: sym(String(r.liveOptions.symbols ?? '')) } : null, delayed: r.delayed ?? null,
       levels, levelCount: (r.levels || []).length, totals: r.totals ? { call: num(r.totals.call), put: num(r.totals.put), net: num(r.totals.net) } : null, contracts: num(r.contracts), profileStrikes: Array.isArray(r.profile) ? r.profile.length : null,
       analyticsAsOfMs: num(r.analytics?.asOf) };
     const stale = r.status === 'stale' || (chainAgeMs != null && chainAgeMs > LIMITS.chainStaleMs);
@@ -444,7 +465,8 @@ export function snapshotRoute({ req, res, url, desk, model, send }) {
     const r = market === null ? { status: 200, body: model.discovery() } : model.marketContext(market);
     if (r.status === 404) { T.notFound++; return send(404, r.body); }
     const text = JSON.stringify(r.body);
-    if (text.length > LIMITS.responseBytes) { T.internal++; T.lastErrorAtMs = model.now(); model.logError('response-too-large', text.length + ' bytes'); return send(500, { error: 'internal', reason: 'response-too-large' }); }
+    const bytes = Buffer.byteLength(text, 'utf8');
+    if (bytes > LIMITS.responseBytes) { T.internal++; T.lastErrorAtMs = model.now(); model.logError('response-too-large', bytes + ' bytes'); return send(500, { error: 'internal', reason: 'response-too-large' }); }
     T.ok++; model.noteHandle(performance.now() - t0);
     res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(text);
   } catch (e) {

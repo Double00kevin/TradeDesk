@@ -22,7 +22,7 @@ Reuse: `TimeBarBuilder` (src/core/timebars.mjs), `footprintCells` (barcalc.mjs),
 
 ## Checks actually run (this PC, isolated runtimes; synthetic lines, not acceptance)
 
-`node --test tests/desk-snapshot-read-model.test.mjs` — **10/10 PASS** (2.1 s), hand-worked expected values:
+`node --test tests/desk-snapshot-read-model.test.mjs` — **10/10 PASS** at 3a466db (2.1 s; 11/11 after the review fixes below), hand-worked expected values:
 
 1. **Prices.** MNQ and NQ at the same price 25000.25 = tick 100001 each answer under their own id; a stock on the 0.01 grid (612.34 = tick 61234, shares); a variable-tick grid (increments 0.1 / 0.25 → gcd 0.05, tick 20005 = 1000.25); receive µs → the same ms; shared BBO time stated (`bidAskTimesIndependent: false`); prior close and change withheld with the reason; settlement labelled; a provider CL and HI with their session stated.
 2. **Sessions.** 2 B + 3 S + 5 unknown-side → volume 10 / buy 2 / sell 3 / unknown 5 / delta −1; VWAP 25000.325 between ticks (Σ 1,000,013 ÷ 10 = 100001.3 ticks); price-to-VWAP 0.7 ticks = 0.175; session 2026-10-05 22:00 UTC / trading date 2026-10-06 / RTH 13:30–20:00 UTC (CDT) and, after the clocks go back, 2026-11-01 23:00 UTC / RTH 14:30–21:00 UTC (CST); provider TV separate from tape totals; no session → unavailable.
@@ -39,6 +39,21 @@ Reuse: `TimeBarBuilder` (src/core/timebars.mjs), `footprintCells` (barcalc.mjs),
 Also: `scripts/snapshot.ps1` run by hand against an isolated hub (discovery, 404 with the body and exit 1, a bad id refused by the script); neighbouring suites `desk-replay-engine-lock` 2/2, `desk-shutdown-outcome` 6/6, `desk-alerts` 7/7, `desk-bars` 12/12. Full CI runs on GitHub; the live desk was not touched (no pull, build, test or request against the live hub other than two read-only observations of `/api/desk/observability` and `/api/health` for the state record).
 
 Measurements (this PC, synthetic): handling p95 1–3 ms warm; a 100,000-print tape warms in one or two 5 ms slices (a full MNQ day of about 1.4 M prints: roughly 20–40 slices, each ≤ 5 ms with an event-loop turn between, so the first read after a desk start or a large history merge answers `warming` and the next read, a second later, is complete); worst-case response 45.7 KB. These are not live-desk figures.
+
+## Independent review of 3a466db and what changed
+
+A fresh reviewer (no sight of the author's reasoning) found no blocking defect, no way for a GET to reach a provider, and no engine-fingerprint effect, and raised three medium and five low findings; all are resolved in the next commit:
+
+1. **Provider free text reached responses** (source `reason` from the bridge's `S` line, an ACK refusal's text in `subscription.reason`, GEX `reason` / labels, book wait / rebuild reasons, the reference description). Fixed: every such field goes through `fixedCode` (the desk's own ids, else `source-text-withheld`) or `boundedLabel` (letters, digits and plain punctuation up to 160 characters, else `label-withheld`); the subscription reason is one of two fixed codes; the GEX summary is withheld (`summaryWithheld: true`); symbols are validated. New test: an SDK-exception string with a path, a script tag and a token injected through the source status, the subscription, the book wait, the source alert, the instrument description and a GEX result never appears in a context or discovery response, while ordinary desk ids and labels pass unchanged.
+2. **The memory assertion was noise** (a heap delta without GC). Fixed: the derived state is measured directly — the serialized size of every cached entry's bars with their footprint maps: **226,696 bytes for 4 markets** (bound 32 MiB).
+3. **`cancelledFrom` scanned the whole correction log per request.** Fixed: the count is kept per revision in the cache entry (a correction changes the revision).
+4. Price staleness is now per component (`stale { last, bbo }`, reason `last-print-age-over-threshold` / `bbo-age-over-threshold` / `age-over-threshold`); a fresh quote no longer hides an old print.
+5. A history row (`T` with cb `H`) no longer stamps the last print's desk observation time (covered by the new test).
+6. The 64 KiB bound counts UTF-8 bytes (`Buffer.byteLength`).
+7. The footprint's current bucket is `forming` by definition (`stateBasis` says so; completed bars are in `bars5m`).
+8. `truncated` on bars means "more bars exist than returned" (the builder keeps two beyond the window); left as is, documented.
+
+After the fixes: read model **11/11**, route **4/4**, worst case 45,591 bytes, longest warm slice 5.0 ms.
 
 ## Limits and what remains
 

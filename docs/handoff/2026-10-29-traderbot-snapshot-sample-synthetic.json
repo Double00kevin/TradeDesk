@@ -2,7 +2,7 @@
  "_label": "SYNTHETIC SAMPLE — built from hand-written protocol lines in an isolated DeskService (tests/desk-snapshot-read-model.test.mjs fixtures); not live data, not acceptance evidence. Field contract: docs/SNAPSHOT_API.md.",
  "discovery": {
   "schemaVersion": 1,
-  "responseId": "515a2000-d8b3-403e-9c68-f9f161ff2cb2",
+  "responseId": "ae00f527-a9ca-4ff5-8790-becf373298b9",
   "readOnly": true,
   "generatedAtMs": 1791292500800,
   "generatedAt": "2026-10-06T13:15:00.800Z",
@@ -12,7 +12,7 @@
   "timeZone": "America/Chicago",
   "mode": "live",
   "hub": {
-   "pid": 35444,
+   "pid": 31472,
    "uptimeS": 0
   },
   "feeds": {
@@ -95,7 +95,7 @@
  },
  "market": {
   "schemaVersion": 1,
-  "responseId": "d1a3f8e8-8dc5-4fd7-a629-d2ad66ad5686",
+  "responseId": "682c5a19-8f10-4567-9f7c-9f2ce59a3934",
   "readOnly": true,
   "generatedAtMs": 1791292500800,
   "generatedAt": "2026-10-06T13:15:00.800Z",
@@ -318,7 +318,11 @@
      "changePercent": null,
      "priorCloseReason": "prior-close-identity-unproven",
      "ageMs": 1800,
-     "bboAgeMs": 1800
+     "bboAgeMs": 1800,
+     "stale": {
+      "last": false,
+      "bbo": false
+     }
     },
     "thresholdMs": 5000,
     "revision": 34,
@@ -558,6 +562,7 @@
      "barEndMs": 1791292500000,
      "barId": "CME:MNQZ6:300:1791292200000",
      "state": "forming",
+     "stateBasis": "the bucket containing the data clock is by definition not complete; completed 5 m bars are in bars5m",
      "sessionCumulativeDelta": 17,
      "sessionCumulativeDeltaMeaning": "session buy − sell volume on the observed tape (separate from the bar delta)",
      "settings": {
@@ -1096,7 +1101,7 @@
      "source": "schwab",
      "status": "ok",
      "label": "QQQ options (Schwab) → MNQZ6",
-     "summary": "chain 13:10:12 UTC · 2026-10-09, 2026-10-16 · MNQZ6 last / QQQ last",
+     "summaryWithheld": true,
      "underlying": "QQQ",
      "chainSymbol": "QQQ",
      "projectedTo": "MNQZ6",
@@ -1106,7 +1111,7 @@
      "method": {
       "id": "cumulative_strike_gex_proxy_v1",
       "sign": "+call/-put (labelling convention, not dealer inventory)",
-      "units": "gamma*OI*multiplier*spot^2 (per 1.0 underlying move; not per 1%)",
+      "units": "label-withheld",
       "greeks": "provider gamma and open interest (Schwab chain)",
       "selection": "nearest 2 expirations × 40 strikes within 45 days (TTD-V2 near2_40)",
       "projection": "ETF strike × (futures last / ETF last)"

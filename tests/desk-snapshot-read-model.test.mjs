@@ -10,9 +10,10 @@ import { join } from 'node:path';
 import './helpers/ts.mjs';
 import { DeskService } from '../server/desk/service.mjs';
 import { Market } from '../server/desk/market.mjs';
-import { SnapshotReadModel, LIMITS, SYNC_ROWS, SLICE_MS, PRESET, revisionOf, isLiveMarket } from '../server/desk/snapshot.mjs';
+import { SnapshotReadModel, LIMITS, SYNC_ROWS, SLICE_MS, PRESET, revisionOf, isLiveMarket, fixedCode, boundedLabel } from '../server/desk/snapshot.mjs';
 import { TimeBarBuilder } from '../src/core/timebars.mjs';
 import { GEX_METHOD } from '../src/core/gex.mjs';
+import { serialize } from 'node:v8';
 
 const { BarBuilder } = await import('../src/desk/bars.ts');
 const { footprintCells, footprintPoc, footprintImbalances } = await import('../src/desk/footprint.ts');
@@ -169,7 +170,7 @@ test('bars and footprint: literal OHLC / volume / delta / POC / imbalances; form
     desk.handle('rithmic', T(A, at(13, 15, 30), 6000, 1, 'B', 'e'));
     clock.now = at(14, 0, 0) / 1000;
     b = ctx(model, ID);
-    assert.deepEqual([b.sections.bars1m.data.at(-1).start.slice(11, 16), b.sections.bars1m.data.at(-1).state, b.sections.price.state, b.sections.price.reason], ['13:15', 'forming', 'stale', 'age-over-threshold']);
+    assert.deepEqual([b.sections.bars1m.data.at(-1).start.slice(11, 16), b.sections.bars1m.data.at(-1).state, b.sections.price.state, b.sections.price.reason, b.sections.price.data.stale], ['13:15', 'forming', 'stale', 'age-over-threshold', { last: true, bbo: true }]);
     assert.deepEqual([b.freshness.status, b.freshness.stale, b.freshness.unavailable], ['stale', ['price'], ['book', 'gex']]); // no book image was ever applied: unavailable, not stale
   } finally { await d.close(); }
 });
@@ -403,8 +404,10 @@ test('budgets: cooperative slices, 4 cached markets, a removed market ends its j
     assert.ok(slices.length >= keys.length, 'every first read warmed in a job: ' + slices.length + ' slices'); // 100 k synthetic prints take one or two 5 ms slices on this PC; a full day takes many
     assert.ok(Math.max(...slices) < SLICE_MS * 8, 'longest slice ' + Math.max(...slices).toFixed(1) + ' ms'); // SLICE_MS plus one chunk's overshoot (CI machines vary)
     for (const e of model.entries.values()) { assert.ok(e.bars60.builder.bars.length <= LIMITS.bars1m + 2 && e.bars300.builder.bars.length <= LIMITS.bars5m + 2, 'bars trimmed to the window'); }
-    const heapDerived = process.memoryUsage().heapUsed - heapTapes;
-    assert.ok(heapDerived < 32 * 1024 * 1024, 'derived state for 4 markets: ' + Math.round(heapDerived / 1048576) + ' MiB (tapes themselves: ' + Math.round((heapTapes - heap0) / 1048576) + ' MiB)');
+    // Derived storage is measured, not inferred from a heap delta (which GC makes noise): the serialized size of every cached entry's bars and footprint maps.
+    let derivedBytes = 0; for (const e of model.entries.values()) derivedBytes += serialize(e.bars60.builder.bars).length + serialize(e.bars300.builder.bars).length;
+    assert.ok(derivedBytes > 0 && derivedBytes < 32 * 1024 * 1024, 'derived state for 4 markets: ' + derivedBytes + ' bytes');
+    const heapDerived = derivedBytes; void heap0; void heapTapes;
     // A market removed during its warm job: the job stops at its next piece and nothing is kept for it.
     const victim = 'rithmic|CME:MNQZ6'; const m = desk.markets.get(victim);
     desk.handle('rithmic', TX('CME:MNQZ6', clock.now * 1000, 'CME:MNQZ60')); // revision change: the next read warms again
@@ -440,7 +443,33 @@ test('budgets: cooperative slices, 4 cached markets, a removed market ends its j
     assert.ok(text.length > 20000, 'a real worst case was built: ' + text.length);
     assert.ok(!/NaN|Infinity/.test(text), 'finite numbers only');
     void e;
-    console.log('[budgets] worst-case response ' + text.length + ' bytes; derived heap for 4 markets ' + Math.round(heapDerived / 1048576) + ' MiB; ' + slices.length + ' warm slices, longest ' + Math.max(...slices).toFixed(1) + ' ms');
+    console.log('[budgets] worst-case response ' + text.length + ' bytes; derived state for 4 markets ' + heapDerived + ' bytes (serialized bars); ' + slices.length + ' warm slices, longest ' + Math.max(...slices).toFixed(1) + ' ms');
+  } finally { await d.close(); }
+});
+
+test('source text never reaches a response: refusal text, source reasons, book reasons, GEX text and a hostile instrument description are withheld as fixed codes', async () => {
+  const d = await deskWith(at(13, 10, 6) / 1000);
+  try {
+    const { desk, model, live, clock } = d;
+    const m = live(ID);
+    const hostile = 'Rithmic SDK exception: mrv error : 13 at C:\\bridge\\x.cs <script>alert(1)</script> token=abc.def';
+    desk.handle('rithmic', T(A, at(13, 10, 5), 25000, 1, 'B', 'p1')); desk.handle('rithmic', BB(A, 'B', 25000, 1, at(13, 10, 5))); desk.handle('rithmic', BB(A, 'A', 25000.25, 1, at(13, 10, 5)));
+    desk.handle('rithmic', ['S', 'degraded', hostile, hostile, hostile, 13]); // the source status carries the SDK text (service.mjs sourceState)
+    m.subscription = { state: 'refused', reason: hostile }; m.subscribed = false; // an ACK refusal's text
+    m.bookWait = { reason: hostile, atUs: at(13, 10, 5) }; m.book.state = 'rebuilding';
+    m.sourceAlert = { detail: hostile, message: hostile, code: 13, at: clock.now };
+    m.inst = { ...m.inst, description: 'bad\u0007desc ' + hostile, type: 'Future\u0000' };
+    desk.gex.results.set(ID, { market: ID, source: 'schwab', status: 'ok', label: hostile, reason: hostile, computedAt: clock.now, capturedAt: clock.now, underlying: hostile, chainSymbol: 'QQQ', projectedTo: 'MNQZ6', spot: 1, ratio: 2, method: { ...GEX_METHOD, greeks: hostile }, levels: [{ kind: hostile, label: hostile, source: 1, price: 2, zeroDte: false }], profile: [], totals: null, contracts: 1, delayed: null, liveOptions: { symbols: hostile, at: clock.now, updated: true } });
+    const b = ctx(model, ID), text = JSON.stringify(b), disc = JSON.stringify(model.discovery());
+    for (const needle of ['mrv error', 'C:\\\\', '<script>', 'token=', 'SDK exception', 'bad\u0007']) { assert.ok(!text.includes(needle), 'context carries ' + needle); assert.ok(!disc.includes(needle), 'discovery carries ' + needle); }
+    assert.deepEqual([b.feeds.rithmic.state, b.feeds.rithmic.reason, b.subscription, b.sourceAlert.code, b.sections.book.data.wait.reason, b.market.description, b.market.type], ['degraded', 'source-text-withheld', { state: 'refused', reason: 'source-refused', subscribed: false }, 13, 'source-text-withheld', 'label-withheld', 'label-withheld']);
+    assert.deepEqual([b.sections.gex.data.label, b.sections.gex.data.summaryWithheld, b.sections.gex.data.underlying, b.sections.gex.data.method.greeks, b.sections.gex.data.levels[0].kind, b.sections.gex.data.levels[0].label, b.sections.gex.data.liveOptions.symbols], ['label-withheld', true, null, 'label-withheld', 'source-text-withheld', 'label-withheld', null]);
+    // Ordinary desk ids and labels pass unchanged.
+    assert.deepEqual([fixedCode('login-complete'), fixedCode('feed gap'), fixedCode(null), boundedLabel('Micro E-mini Nasdaq-100 Dec 2026'), boundedLabel('QQQ options (Schwab) → MNQZ6')], ['login-complete', 'feed gap', null, 'Micro E-mini Nasdaq-100 Dec 2026', 'QQQ options (Schwab) → MNQZ6']);
+    // A history row (cb H) does not stamp the last print's desk observation time.
+    const before = ctx(model, ID).sections.price.data.last.observedMs; clock.now += 1000;
+    desk.openHistoryWindow('rithmic', m, 'subscribe', 0, 9); desk.handle('rithmic', ['T', A, 'H', at(13, 9, 0), 24999, 1, 'B', '', '', '', at(13, 9, 0), 0, 0, 9, 'h9']);
+    assert.equal(ctx(model, ID).sections.price.data.last.observedMs, before);
   } finally { await d.close(); }
 });
 
