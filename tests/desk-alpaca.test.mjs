@@ -31,7 +31,7 @@ const iso = us => isoUs(us);
  * WebSocket server on `/v2/<feed>` speaking the documented control messages: connected → auth (402 on a wrong key) →
  * authenticated; subscribe → the whole subscription list, or error 405 for symbols in `limit`; `push(list)` sends data.
  */
-function fakeAlpaca({ rest = () => [404, {}], limit = new Set(), mute = new Set(), muteOnce = new Set(), feedAllowed = () => true, rateHeaders = null } = {}) {
+function fakeAlpaca({ rest = () => [404, {}], limit = new Set(), mute = new Set(), muteOnce = new Set(), slow = new Set(), feedAllowed = () => true, rateHeaders = null } = {}) {
   const calls = { api: [], ws: [], paths: [] }, sockets = new Set(); let subs = { trades: [], quotes: [], bars: [] };
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x'); calls.api.push({ path: url.pathname, params: Object.fromEntries(url.searchParams), key: req.headers['apca-api-key-id'], secret: req.headers['apca-api-secret-key'] });
@@ -58,7 +58,8 @@ function fakeAlpaca({ rest = () => [404, {}], limit = new Set(), mute = new Set(
         if (m.action === 'subscribe' && (m.trades || []).some(s => muteOnce.has(s))) { for (const s of m.trades) muteOnce.delete(s); return; } // the first attempt is lost
         if (m.action === 'subscribe' && over) { ws.send(JSON.stringify([{ T: 'error', code: 405, msg: 'symbol limit exceeded' }])); return; }
         for (const ch of ['trades', 'quotes', 'bars']) { const list = new Set(subs[ch]); for (const s of m[ch] || []) m.action === 'subscribe' ? list.add(s) : list.delete(s); subs[ch] = [...list]; }
-        ws.send(JSON.stringify([{ T: 'subscription', ...subs, updatedBars: [], dailyBars: [], statuses: [], lulds: [], corrections: subs.trades, cancelErrors: subs.trades }]));
+        const answer = () => ws.send(JSON.stringify([{ T: 'subscription', ...subs, updatedBars: [], dailyBars: [], statuses: [], lulds: [], corrections: subs.trades, cancelErrors: subs.trades }]));
+        if ((m.trades || []).some(s => slow.has(s))) setTimeout(answer, 60); else answer();
       }
     };
   });
@@ -658,25 +659,79 @@ test('an unsubscribe while that symbol\'s subscribe is in flight waits its turn:
     await until(() => f.subs().trades.length === 0);
     assert.deepEqual(f.calls.ws.filter(m => m.action !== 'auth').map(m => m.action), ['subscribe', 'unsubscribe']);
     assert.deepEqual([...src.stream.subscribed], []);
-    assert.deepEqual(of('ACK').map(l => [l[1], l[3]]), [[2, true]]); // the sub's ACK is not sent for a symbol no longer wanted (its market is gone)
+    assert.deepEqual(of('ACK').map(l => [l[1], l[3], l[4]]).sort((a, b) => a[0] - b[0]), [[1, false, 'unwatched'], [2, true, '']]); // the sub of a symbol no longer wanted is refused as unwatched (so the desk's request entry is settled)
   } finally { await src.stop(true); f.close(); }
 });
 
 test('a symbol the stream never confirms on a healthy session carries a provider message and is retried later; a back-fill past the source deadline ends failed', async () => {
   const f = await fakeAlpaca({ mute: new Set(['MUTE']), rest: async path => { if (path === '/v2/stocks/quotes') return [200, { quotes: { SPY: [] }, next_page_token: null }]; if (path !== '/v2/stocks/trades') return [404, {}]; await pause(30); return [200, { trades: { SPY: [{ t: iso(US(13, 30, 1)), x: 'V', p: 1, s: 1, c: ['@'], i: 1, z: 'B' }] }, next_page_token: 'more' }]; } });
-  const { src, facts, of } = await startSource(f, { answerTimeoutMs: 40, subscribeRetries: 2, unconfirmedRetryMs: 120, historyDeadlineMs: 50 });
+  const { src, facts, of } = await startSource(f, { answerTimeoutMs: 40, subscribeRetries: 2, unconfirmedRetryMs: 120, historyDeadlineMs: 10 });
   try {
     src.send({ op: 'sub', id: 1, ex: 'US', sym: 'MUTE' });
     await until(() => of('SE').length);
-    assert.deepEqual(of('SE')[0].slice(0, 3), ['SE', 'US:MUTE', 'market-data']); assert.match(of('SE')[0][3], /^subscription not confirmed by the Alpaca stream after 2 attempts \(no answer from the stream\); retrying every 0 s$/);
+    assert.deepEqual(of('SE')[0].slice(0, 3), ['SE', 'US:MUTE', 'market-data']); assert.match(of('SE')[0][3], /^subscription not confirmed by the Alpaca stream after 2 attempts \(no answer from the stream\); retried about every 0 s$/);
     assert.deepEqual(of('ACK')[0], ['ACK', 1, 'sub', true, '']);
     await until(() => facts()?.unconfirmed?.MUTE?.attempts >= 4, 2000); // the later retry ran (2 more attempts) and the symbol is still unconfirmed
-    // The deadline: a back-fill whose pages keep coming (30 ms each) past 50 ms ends failed with the rows fetched so far.
+    // The deadline (10 ms): the first page (30 ms) is fetched past it and still emitted; the second is not requested; the window ends failed with that row.
     src.send({ op: 'sub', id: 2, ex: 'US', sym: 'SPY' }); await until(() => of('ACK').length === 2);
     src.send({ op: 'trades', id: 9, ex: 'US', sym: 'SPY', start: Math.floor(US(13, 30) / 1e6), end: 0 });
     await until(() => of('HTE').length);
     assert.deepEqual(of('HTE')[0], ['HTE', 9, 'US:SPY', 1]);
     await until(() => /^failed/.test(facts()?.history?.SPY?.result || '')); // the facts line follows the HTE after factsDelayMs
-    assert.match(facts().history.SPY.result, /^failed: deadline 0 s$/); assert.ok(facts().history.SPY.rows >= 1 && facts().history.SPY.pages >= 1, JSON.stringify(facts().history));
+    assert.match(facts().history.SPY.result, /^failed: deadline 0 s$/); assert.deepEqual([facts().history.SPY.rows, facts().history.SPY.pages, of('T').filter(l => l[2] === 'H').length], [1, 1, 1], JSON.stringify(facts().history));
   } finally { await src.stop(true); f.close(); }
+});
+
+test('a large back-fill never evicts live sides: a size-only correction of a live print keeps its side after the back-fill passed the bound', async () => {
+  const now = US(14, 0), t0 = US(13, 50);
+  const rows = Array.from({ length: 5 }, (_, i) => ({ t: iso(t0 + (i + 10) * 1e6), x: 'V', p: 500.01, s: 1, c: ['@'], i: 100 + i, z: 'B' }));
+  const f = await fakeAlpaca({ rest: path => path === '/v2/stocks/trades' ? [200, { trades: { SPY: rows }, next_page_token: null }] : path === '/v2/stocks/quotes' ? [200, { quotes: { SPY: [] }, next_page_token: null }] : [404, {}] });
+  const { src, of } = await startSource(f, { now: () => now / 1000, liveSidesMax: 2 });
+  try {
+    src.send({ op: 'sub', id: 1, ex: 'US', sym: 'SPY' }); await until(() => of('ACK').length);
+    f.push([{ T: 'q', S: 'SPY', bx: 'V', bp: 500.00, bs: 1, ax: 'V', ap: 500.02, as: 1, t: iso(t0), c: ['R'], z: 'B' }, { T: 't', S: 'SPY', i: 1, x: 'V', p: 500.02, s: 100, c: ['@'], t: iso(t0 + 1e6), z: 'B' }]);
+    await until(() => of('T').length === 1);
+    src.send({ op: 'trades', id: 5, ex: 'US', sym: 'SPY', start: Math.floor(t0 / 1e6), end: 0 }); await until(() => of('HTE').length);
+    assert.equal(of('T').filter(l => l[2] === 'H').length, 5); // five back-filled rows went through a bound of two
+    f.push([{ T: 'c', S: 'SPY', x: 'V', oi: 1, op: 500.02, os: 100, oc: ['@'], ci: 1, cp: 500.02, cs: 90, cc: ['@'], z: 'B', t: iso(t0 + 600e6) }]);
+    await until(() => of('TR').length === 1);
+    assert.deepEqual(of('TR')[0].slice(4, 8), ['V:1', 500.02, 90, 'B']); // the live side survived the back-fill
+    assert.deepEqual([src.liveSides.size, src.historySides.size], [1, 2]);
+  } finally { await src.stop(true); f.close(); }
+});
+
+test('a subscription confirmed after its attempt timed out is cleared from the unconfirmed facts by the later retry; a re-subscribe during an in-flight unsubscribe is sent, not short-cut', async () => {
+  const f = await fakeAlpaca({ slow: new Set(['LATE']) });
+  const { src, facts, of } = await startSource(f, { answerTimeoutMs: 30, subscribeRetries: 1, unconfirmedRetryMs: 100 });
+  try {
+    src.send({ op: 'sub', id: 1, ex: 'US', sym: 'LATE' });
+    await until(() => of('SE').length === 1); // timed out at 30 ms: "not confirmed"; the server answers at 60 ms
+    await until(() => f.subs().trades.includes('LATE'));
+    await until(() => of('SE').length === 2 && facts()?.unconfirmed && !facts().unconfirmed.LATE, 3000); // the retry resolved at once (already subscribed) and cleared it
+    assert.match(of('SE')[1][3], /confirmed by the stream on a later attempt/);
+    // sub AAA (confirmed), unsub AAA, sub AAA again before the unsubscribe is answered: the second sub is queued, so the server ends subscribed.
+    src.send({ op: 'sub', id: 2, ex: 'US', sym: 'AAA' }); await until(() => f.subs().trades.includes('AAA'));
+    src.send({ op: 'unsub', id: 3, ex: 'US', sym: 'AAA' }); src.send({ op: 'sub', id: 4, ex: 'US', sym: 'AAA' });
+    await until(() => of('ACK').filter(l => l[1] === 4).length);
+    assert.deepEqual(f.calls.ws.filter(m => m.action !== 'auth' && (m.trades || [])[0] === 'AAA').map(m => m.action), ['subscribe', 'unsubscribe', 'subscribe']);
+    assert.deepEqual(f.subs().trades.includes('AAA'), true); assert.deepEqual([...src.stream.subscribed].includes('AAA'), true);
+  } finally { await src.stop(true); f.close(); }
+});
+
+test('engine: an id registered again by a later back-fill drops its older tape-order entry, so a later merge shifts it once (the recovered print keeps its id)', async () => {
+  const { Market } = await import('../server/desk/market.mjs');
+  const m = new Market('US:SPY', { depth: false, mbo: false });
+  m.sessionStart = US(13, 30);
+  const T = (cb, time, size, side, id, req = 0) => ['T', 'US:SPY', cb, time, 100.02, size, side, '', '', '', time, 0, 0, req, id];
+  m.apply(T('U', US(13, 40, 2), 5, 'B', 'X')); // live X at index 0
+  m.openHistoryWindow(m.tape.length, 1);
+  m.apply(T('H', US(13, 40, 1), 4, 'S', 'X', 1)); // the same id back-filled a second earlier with another side: planHistory keeps both (a side conflict)
+  m.mergeHistory(1, 0);
+  assert.deepEqual([m.tape.length, m.tradeIds.get('X'), m.duplicateTradeIds, m.tradeIdKeys], [2, 0, 1, ['X']]); // X now names the back-filled row at 0; the stale entry (old index 0 → shifted 1) is gone
+  m.openHistoryWindow(0, 2);
+  m.apply(T('H', US(13, 40, 0), 1, 'B', 'A', 2)); m.apply(T('H', US(13, 40, 0, 500), 1, 'B', 'B', 2)); // two rows before everything
+  m.mergeHistory(2, 0);
+  assert.deepEqual([m.tape.length, m.tradeIds.get('X'), m.tape.size[m.tradeIds.get('X')], m.tradeIdIndex, m.tradeIdKeys], [4, 2, 4, [0, 1, 2], ['A', 'B', 'X']]); // X moved once: it still names the 4-lot back-filled print
+  m.apply(['TX', 'US:SPY', 'U', US(13, 41), 'X', 'test', US(13, 41)]);
+  assert.deepEqual([m.tape.size[2], m.tape.size[3], m.corrections[0].status], [0, 5, 'applied']); // the cancel hits the row the id names
 });
