@@ -584,9 +584,12 @@ export class Market {
    */
   registerHistoryIds(list) {
     if (!list.length) return;
-    for (const [id, index] of list) { if (this.tradeIds.has(id)) this.duplicateTradeIds++; this.tradeIds.set(id, index); }
+    const stale = new Set(); // older entries of ids registered again (a stale entry could otherwise be shifted twice by a later merge)
+    for (const [id, index] of list) { if (this.tradeIds.has(id)) { this.duplicateTradeIds++; stale.add(id); } this.tradeIds.set(id, index); }
     // The new indexes arrive ascending (positions[q] + q): one linear merge into the tape-order list, no sort of every id of the day.
-    const oldI = this.tradeIdIndex, oldK = this.tradeIdKeys, idx = new Array(oldI.length + list.length), keys = new Array(oldI.length + list.length);
+    let oldI = this.tradeIdIndex, oldK = this.tradeIdKeys;
+    if (stale.size) { const I = [], K = []; for (let j = 0; j < oldI.length; j++) if (!stale.has(oldK[j])) { I.push(oldI[j]); K.push(oldK[j]); } oldI = I; oldK = K; }
+    const idx = new Array(oldI.length + list.length), keys = new Array(oldI.length + list.length);
     for (let a = 0, b = 0, w = 0; w < idx.length; w++) { if (b >= list.length || (a < oldI.length && oldI[a] <= list[b][1])) { idx[w] = oldI[a]; keys[w] = oldK[a]; a++; } else { idx[w] = list[b][1]; keys[w] = list[b][0]; b++; } }
     this.tradeIdIndex = idx; this.tradeIdKeys = keys;
     for (const [id] of list) {

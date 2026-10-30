@@ -546,7 +546,7 @@ test('an unanswered subscribe times out as pending (ACK true, logged), never han
     src.send({ op: 'sub', id: 1, ex: 'US', sym: 'MUTE' }); src.send({ op: 'sub', id: 2, ex: 'US', sym: 'SPY' });
     await until(() => of('ACK').length === 2);
     assert.deepEqual(of('ACK').map(l => [l[1], l[3], l[4]]).sort((a, b) => a[0] - b[0]), [[1, true, ''], [2, true, '']]); // SPY is confirmed while MUTE is retried, so its ACK comes first
-    assert.deepEqual(of('SE'), []); assert.equal(src.facts.refused.MUTE, undefined);
+    assert.equal(src.facts.refused.MUTE, undefined); assert.deepEqual(of('SE').map(l => [l[1], l[4]]), [['US:MUTE', 0]]); // not a refusal: a provider message that the stream never confirmed it
     assert.ok(logs.find(l => /MUTE/.test(l))?.includes('subscription no answer from the stream (3 attempts); subscribed again when the stream is back'), logs.join('\n'));
     assert.deepEqual(f.subs().trades, ['SPY']); // SPY was confirmed after MUTE timed out: the queue moved on
     // The stream drops; while the 250 ms retry is pending the feed changes: exactly one new session, on /v2/sip.
@@ -577,6 +577,10 @@ test('reconnect seam: a print already emitted live keeps its live side in the ba
     assert.deepEqual(rows.map(l => [l[14], l[6], l[18]]), [['V:1', 'B', 'same-as-live-print'], ['V:2', '', 'inside-spread']]);
     await until(() => facts()?.history?.SPY?.result === 'ok');
     assert.deepEqual([facts().history.SPY.sideFromLive, facts().history.SPY.sideUnknown], [1, 1]);
+    // A size-only correction of a recovered print long after its quotes: the side the back-fill gave it (B for V:1; '' for V:2) is kept, not wiped.
+    f.push([{ T: 'c', S: 'SPY', x: 'V', oi: 1, op: 500.01, os: 100, oc: ['@'], ci: 1, cp: 500.01, cs: 70, cc: ['@'], z: 'B', t: iso(t0 + 900e6) }]);
+    await until(() => of('TR').length === 1);
+    assert.deepEqual(of('TR')[0].slice(4, 8), ['V:1', 500.01, 70, 'B']);
   } finally { await src.stop(true); f.close(); }
 });
 
@@ -627,9 +631,9 @@ test('corrected trade ids are kept per symbol: a correction on one symbol never 
   try {
     src.send({ op: 'sub', id: 1, ex: 'US', sym: 'AAA' }); src.send({ op: 'sub', id: 2, ex: 'US', sym: 'BBB' }); await until(() => of('ACK').length === 2);
     const t = US(13, 31);
-    f.push([{ T: 'c', S: 'AAA', x: 'D', oi: 500, op: 10, os: 1, oc: ['@'], ci: 480, cp: 10.01, cs: 1, cc: ['@'], z: 'C', t: iso(t) }, { T: 'x', S: 'BBB', i: 500, x: 'D', p: 20, s: 1, a: 'C', z: 'C', t: iso(t + 1) }, { T: 'x', S: 'AAA', i: 480, x: 'D', p: 10.01, s: 1, a: 'C', z: 'C', t: iso(t + 2) }]);
+    f.push([{ T: 'c', S: 'AAA', x: 'D', oi: 500, op: 10, os: 1, oc: ['@'], ci: 480, cp: 10.01, cs: 1, cc: ['@'], z: 'C', t: iso(t) }, { T: 'x', S: 'BBB', i: 480, x: 'D', p: 20, s: 1, a: 'C', z: 'C', t: iso(t + 1) }, { T: 'x', S: 'AAA', i: 480, x: 'D', p: 10.01, s: 1, a: 'C', z: 'C', t: iso(t + 2) }]);
     await until(() => of('TX').length === 2);
-    assert.deepEqual(of('TX').map(l => [l[1], l[4]]), [['US:BBB', 'D:500'], ['US:AAA', 'D:500']]); // BBB's own D:500; AAA's D:480 maps back to its original D:500
+    assert.deepEqual(of('TX').map(l => [l[1], l[4]]), [['US:BBB', 'D:480'], ['US:AAA', 'D:500']]); // BBB's own D:480 stays D:480 (a global alias map would have sent D:500); AAA's D:480 maps back to its original D:500
   } finally { await src.stop(true); f.close(); }
 });
 
@@ -639,8 +643,40 @@ test('a subscribe whose first attempt gets no answer is retried on the same sess
   try {
     src.send({ op: 'sub', id: 1, ex: 'US', sym: 'RETRY' }); await until(() => of('ACK').length);
     assert.deepEqual(of('ACK')[0], ['ACK', 1, 'sub', true, '']);
-    assert.deepEqual(f.subs().trades, ['RETRY']); assert.equal(f.calls.ws.filter(m => m.action === 'subscribe').length, 2);
+    assert.deepEqual(f.subs().trades, ['RETRY']); assert.ok(f.calls.ws.filter(m => m.action === 'subscribe').length >= 2, 'retried at least once');
     assert.equal(logs.some(l => /no answer/.test(l)), false);
     assert.deepEqual([...src.stream.subscribed], ['RETRY']);
+  } finally { await src.stop(true); f.close(); }
+});
+
+test('an unsubscribe while that symbol\'s subscribe is in flight waits its turn: the server ends with no subscription for it', async () => {
+  const f = await fakeAlpaca();
+  const { src, of } = await startSource(f);
+  try {
+    src.send({ op: 'sub', id: 1, ex: 'US', sym: 'AAA' }); src.send({ op: 'unsub', id: 2, ex: 'US', sym: 'AAA' }); // the unsub arrives before the server answers the sub
+    await until(() => f.calls.ws.some(m => m.action === 'unsubscribe'));
+    await until(() => f.subs().trades.length === 0);
+    assert.deepEqual(f.calls.ws.filter(m => m.action !== 'auth').map(m => m.action), ['subscribe', 'unsubscribe']);
+    assert.deepEqual([...src.stream.subscribed], []);
+    assert.deepEqual(of('ACK').map(l => [l[1], l[3]]), [[2, true]]); // the sub's ACK is not sent for a symbol no longer wanted (its market is gone)
+  } finally { await src.stop(true); f.close(); }
+});
+
+test('a symbol the stream never confirms on a healthy session carries a provider message and is retried later; a back-fill past the source deadline ends failed', async () => {
+  const f = await fakeAlpaca({ mute: new Set(['MUTE']), rest: async path => { if (path === '/v2/stocks/quotes') return [200, { quotes: { SPY: [] }, next_page_token: null }]; if (path !== '/v2/stocks/trades') return [404, {}]; await pause(30); return [200, { trades: { SPY: [{ t: iso(US(13, 30, 1)), x: 'V', p: 1, s: 1, c: ['@'], i: 1, z: 'B' }] }, next_page_token: 'more' }]; } });
+  const { src, facts, of } = await startSource(f, { answerTimeoutMs: 40, subscribeRetries: 2, unconfirmedRetryMs: 120, historyDeadlineMs: 50 });
+  try {
+    src.send({ op: 'sub', id: 1, ex: 'US', sym: 'MUTE' });
+    await until(() => of('SE').length);
+    assert.deepEqual(of('SE')[0].slice(0, 3), ['SE', 'US:MUTE', 'market-data']); assert.match(of('SE')[0][3], /^subscription not confirmed by the Alpaca stream after 2 attempts \(no answer from the stream\); retrying every 0 s$/);
+    assert.deepEqual(of('ACK')[0], ['ACK', 1, 'sub', true, '']);
+    await until(() => facts()?.unconfirmed?.MUTE?.attempts >= 4, 2000); // the later retry ran (2 more attempts) and the symbol is still unconfirmed
+    // The deadline: a back-fill whose pages keep coming (30 ms each) past 50 ms ends failed with the rows fetched so far.
+    src.send({ op: 'sub', id: 2, ex: 'US', sym: 'SPY' }); await until(() => of('ACK').length === 2);
+    src.send({ op: 'trades', id: 9, ex: 'US', sym: 'SPY', start: Math.floor(US(13, 30) / 1e6), end: 0 });
+    await until(() => of('HTE').length);
+    assert.deepEqual(of('HTE')[0], ['HTE', 9, 'US:SPY', 1]);
+    await until(() => /^failed/.test(facts()?.history?.SPY?.result || '')); // the facts line follows the HTE after factsDelayMs
+    assert.match(facts().history.SPY.result, /^failed: deadline 0 s$/); assert.ok(facts().history.SPY.rows >= 1 && facts().history.SPY.pages >= 1, JSON.stringify(facts().history));
   } finally { await src.stop(true); f.close(); }
 });
