@@ -108,19 +108,18 @@ export class SnapshotReadModel {
     this.bucket = { tokens: LIMITS.burst, at: now() };
     this.telemetry = { readOnly: true, requests: 0, ok: 0, reused: 0, warming: 0, badRequest: 0, notFound: 0, rateLimited: 0, unavailable: 0, internal: 0, lastErrorAtMs: null, warmJobs: 0, handleMs: [] , logSuppressed: 0 };
     this.logged = new Map(); // error code → last log time (one line per minute per code)
-    desk.lineObserver = (market, line, changed) => this.observe(market, line, changed);
+    desk.lineObserver = (market, line, changed, imagesBefore) => this.observe(market, line, changed, imagesBefore);
   }
   /**
    * DeskService.applyLine hook: desk application time per component, live lines only. `changed` is Market.apply's own answer
    * (true when the line changed client-visible state), so a dropped print, a history row (its window, not the tape), a trade
    * image or a level update before the book's image stamps nothing. Constant work; no state on the Market.
    */
-  observe(market, line, changed = true) {
-    let o = this.observed.get(market); if (!o) this.observed.set(market, o = { tradeMs: null, bboMs: null, bookMs: null, mboMs: null, lineMs: null, bookImages: null });
+  observe(market, line, changed = true, imagesBefore = null) {
+    let o = this.observed.get(market); if (!o) this.observed.set(market, o = { tradeMs: null, bboMs: null, bookMs: null, mboMs: null, lineMs: null });
     const t = this.now(); o.lineMs = t;
-    // First sight of a market (the record is made after the line was applied): the image baseline is the book's count, less the image this very line applied.
-    if (o.bookImages === null) o.bookImages = market.book.images - (line[0] === 'QI' && market.book.images > 0 && market.book.imageTime === (line[3] || 0) ? 1 : 0);
-    switch (line[0]) { case 'T': case 'TC': case 'LP': if (changed) o.tradeMs = t; break; case 'BB': o.bboMs = t; break; case 'Q': if (changed) o.bookMs = t; break; case 'QI': if (market.book.images !== o.bookImages) { o.bookMs = t; o.bookImages = market.book.images; } break; /* Market.apply answers true for every QI; only an applied image counts (PriceBook.images) */ case 'D': case 'DE': o.mboMs = t; break; }
+    // QI: Market.apply answers true for every image line; the call site hands over the book's image count from before the line, so only an applied image (PriceBook.images advanced) counts.
+    switch (line[0]) { case 'T': case 'TC': case 'LP': if (changed) o.tradeMs = t; break; case 'BB': o.bboMs = t; break; case 'Q': if (changed) o.bookMs = t; break; case 'QI': if (imagesBefore !== null && market.book.images !== imagesBefore) o.bookMs = t; break; case 'D': case 'DE': o.mboMs = t; break; }
   }
   observedOf(market) { return this.observed.get(market) || { tradeMs: null, bboMs: null, bookMs: null, mboMs: null, lineMs: null }; }
   /** Bounded telemetry for /api/desk/metrics (read-only; counters only). */

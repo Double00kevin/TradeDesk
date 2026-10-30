@@ -397,9 +397,15 @@ test('read-only and coherence: repeated reads change nothing the desk owns; a mi
     // The book observation clock: a rejected first image (rp 5, no rows) stamps nothing; an applied image stamps; a later rejected one leaves it.
     const eu = live('rithmic|CME:6EZ6');
     desk.handle('rithmic', ['QI', 'CME:6EZ6', 5, at(13, 10, 7), [], []]);
-    assert.equal(ctx(model, 'rithmic|CME:6EZ6').sections.book.data?.levelsObservedMs ?? model.observedOf(eu).bookMs, null);
-    clock.now += 100; desk.handle('rithmic', ['QI', 'CME:6EZ6', 0, at(13, 10, 8), [[1.1, 5, 1, 0]], [[1.1005, 5, 1, 0]]]);
+    assert.deepEqual([model.observedOf(eu).bookMs, ctx(model, 'rithmic|CME:6EZ6').sections.book.state], [null, 'unavailable']);
+    clock.now += 100; desk.handle('rithmic', ['QI', 'CME:6EZ6', 0, null, [[1.1, 5, 1, 0]], [[1.1005, 5, 1, 0]]]); // an applied image without a time still counts (the call site passes the image count from before the line)
     const stampedAt = model.observedOf(eu).bookMs; assert.equal(stampedAt, clock.now);
+    // An image applied before the observer saw the market: a later print stamps no book time; a later applied image does.
+    const pre = desk.marketFor('rithmic|CME:6JZ6'); pre.subscribed = true; pre.book.image([[1, 1, 1]], [[2, 1, 1]], at(13, 10, 7)); clock.now += 100;
+    desk.handle('rithmic', T('CME:6JZ6', at(13, 10, 8), 0.0065, 1, 'B', 'j1'));
+    assert.deepEqual([model.observedOf(pre).bookMs, model.observedOf(pre).tradeMs], [null, clock.now]);
+    clock.now += 100; desk.handle('rithmic', ['QI', 'CME:6JZ6', 0, at(13, 10, 7), [[0.0065, 2, 1, 0]], [[0.00655, 2, 1, 0]]]); // same source time as the earlier image
+    assert.equal(model.observedOf(pre).bookMs, clock.now);
     clock.now += 100; desk.handle('rithmic', ['QI', 'CME:6EZ6', 5, at(13, 10, 9), [], []]);
     assert.deepEqual([model.observedOf(eu).bookMs, ctx(model, 'rithmic|CME:6EZ6').sections.book.state, ctx(model, 'rithmic|CME:6EZ6').sections.book.reason], [stampedAt, 'unavailable', 'book-refused']); // the refused image keeps the earlier stamp and marks the book refused (DeskService.bookImageResult)
   } finally { await d.close(); }
