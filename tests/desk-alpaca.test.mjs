@@ -1,0 +1,492 @@
+// Alpaca equities trade feed (server/desk/alpaca.mjs) against a stand-in Alpaca on loopback (HTTP historical endpoints +
+// the WebSocket stream). Fixtures are the message examples of Alpaca's official docs as captured in
+// docs/ALPACA_MARKET_DATA_REFERENCE.md; expected values are worked by hand from those examples and the quote rule, not
+// read from the code. Offline only: no Alpaca call, no key. Synthetic lines are never live acceptance.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { acceptUpgrade } from '../server/desk/ws.mjs';
+import { MemoryCredStore } from '../server/desk/credstore.mjs';
+import {
+  ALPACA_TARGET, FEEDS, keysBundle, parseKeys, keysState, validateKeys, rfc3339Us, conditionClass, inferSide, tradeLine, quoteOf, barOf, tradeIdOf, QuoteRing, isoUs,
+  AlpacaApi, AlpacaSource, alpacaAdapter, STREAM_ERRORS,
+} from '../server/desk/alpaca.mjs';
+import { checkAdapter, lineChecker, AdapterRegistry } from '../server/desk/adapters.mjs';
+import { capabilityMatrix, featureState, ALPACA_EQUITY, CAPS } from '../src/core/capabilities.mjs';
+import { makeInstrument } from '../src/core/instrument.mjs';
+import { sideBasisText } from '../src/core/source-status.mjs';
+
+const KEYS = { key_id: 'PKTESTKEYID', secret_key: 'test-secret-value' };
+const bundleText = () => keysBundle(KEYS);
+const until = async (fn, ms = 4000) => { const t0 = Date.now(); while (!fn()) { if (Date.now() - t0 > ms) throw Error('timeout waiting'); await new Promise(r => setTimeout(r, 10)); } };
+const pause = ms => new Promise(r => setTimeout(r, ms));
+const US = (h, m, s = 0, ms = 0, micro = 0) => Date.UTC(2026, 9, 30, h, m, s, ms) * 1000 + micro; // 2026-10-30 UTC (a Friday; 13:30 UTC = 09:30 ET)
+const iso = us => isoUs(us);
+
+/**
+ * Stand-in Alpaca: HTTP historical endpoints (trades, quotes, bars, quotes/latest, each answered by `rest(path, url)`) and a
+ * WebSocket server on `/v2/<feed>` speaking the documented control messages: connected → auth (402 on a wrong key) →
+ * authenticated; subscribe → the whole subscription list, or error 405 for symbols in `limit`; `push(list)` sends data.
+ */
+function fakeAlpaca({ rest = () => [404, {}], limit = new Set(), feedAllowed = () => true, rateHeaders = null } = {}) {
+  const calls = { api: [], ws: [], paths: [] }, sockets = new Set(); let subs = { trades: [], quotes: [], bars: [] };
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://x'); calls.api.push({ path: url.pathname, params: Object.fromEntries(url.searchParams), key: req.headers['apca-api-key-id'], secret: req.headers['apca-api-secret-key'] });
+    const send = (status, body, extra = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...extra }); res.end(JSON.stringify(body)); };
+    if (req.headers['apca-api-key-id'] !== KEYS.key_id) return send(403, { message: 'forbidden' });
+    const [status, body, extra] = rest(url.pathname, url, calls.api.length) || [404, {}];
+    send(status, body, { ...(rateHeaders || {}), ...(extra || {}) });
+  });
+  server.on('upgrade', (req, socket) => {
+    calls.paths.push(new URL(req.url, 'http://x').pathname);
+    const ws = acceptUpgrade(req, socket, { origin: undefined }); if (!ws) return; sockets.add(ws); ws.authed = false;
+    ws.onclose = () => sockets.delete(ws);
+    ws.send(JSON.stringify([{ T: 'success', msg: 'connected' }]));
+    ws.onmessage = text => {
+      const m = JSON.parse(text); calls.ws.push(m);
+      if (m.action === 'auth') {
+        if (m.key !== KEYS.key_id || m.secret !== KEYS.secret_key) { ws.send(JSON.stringify([{ T: 'error', code: 402, msg: 'auth failed' }])); return; }
+        if (!feedAllowed(calls.paths.at(-1))) { ws.send(JSON.stringify([{ T: 'error', code: 409, msg: 'insufficient subscription' }])); return; }
+        ws.authed = true; ws.send(JSON.stringify([{ T: 'success', msg: 'authenticated' }])); return;
+      }
+      if (m.action === 'subscribe' || m.action === 'unsubscribe') {
+        const over = (m.trades || []).find(s => limit.has(s));
+        if (m.action === 'subscribe' && over) { ws.send(JSON.stringify([{ T: 'error', code: 405, msg: 'symbol limit exceeded' }])); return; }
+        for (const ch of ['trades', 'quotes', 'bars']) { const list = new Set(subs[ch]); for (const s of m[ch] || []) m.action === 'subscribe' ? list.add(s) : list.delete(s); subs[ch] = [...list]; }
+        ws.send(JSON.stringify([{ T: 'subscription', ...subs, updatedBars: [], dailyBars: [], statuses: [], lulds: [], corrections: subs.trades, cancelErrors: subs.trades }]));
+      }
+    };
+  });
+  return new Promise(resolve => server.listen(0, '127.0.0.1', () => {
+    const port = server.address().port;
+    resolve({ calls, subs: () => subs, urls: { data: 'http://127.0.0.1:' + port, stream: 'ws://127.0.0.1:' + port }, sockets,
+      push: list => { for (const s of sockets) if (s.authed) s.send(JSON.stringify(list)); },
+      dropAll: () => { for (const s of sockets) s.close(1006); },
+      close: () => { for (const s of sockets) s.socket.destroy(); server.close(); } });
+  }));
+}
+async function startSource(f, opts = {}) {
+  const logs = [], lines = [];
+  const src = new AlpacaSource({ store: new MemoryCredStore({ [ALPACA_TARGET]: bundleText() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, retryDelays: [0.05, 0.05], factsDelayMs: 5, stallCheckMs: 60e3, log: t => logs.push(t), ...opts });
+  src.onLine(l => lines.push(l)); await src.start();
+  return { src, lines, logs, facts: () => lines.filter(l => l[0] === 'SCAP').at(-1)?.[1], of: type => lines.filter(l => l[0] === type) };
+}
+// Official examples (reference §3.1–§3.4).
+const T_AAPL = { T: 't', i: 96921, S: 'AAPL', x: 'D', p: 126.55, s: 1, t: '2021-02-22T15:51:44.208Z', c: ['@', 'I'], z: 'C' };
+const Q_AMD = { T: 'q', S: 'AMD', bx: 'U', bp: 87.66, bs: 1, ax: 'Q', ap: 87.68, as: 4, t: '2021-02-22T15:51:45.335689322Z', c: ['R'], z: 'C' };
+const B_SPY = { T: 'b', S: 'SPY', o: 388.985, h: 389.13, l: 388.975, c: 389.12, v: 49378, n: 461, vw: 389.062639, t: '2021-02-22T19:15:00Z' };
+const C_EEM = { T: 'c', S: 'EEM', x: 'M', oi: 52983525033527, op: 39.1582, os: 440000, oc: [' ', '7'], ci: 52983525034326, cp: 39.1809, cs: 440000, cc: [' ', '7'], z: 'B', t: '2023-04-06T14:25:06.542305024Z' };
+const X_GOOGL = { T: 'x', S: 'GOOGL', i: 465, x: 'D', p: 105.31, s: 300, a: 'C', z: 'C', t: '2023-04-06T13:15:42.83540958Z' };
+
+// ---- pure rules ---------------------------------------------------------------------------------
+test('keys bundle: validated, saved as JSON for the credential store, read back; an empty bundle means keys-needed', () => {
+  const k = parseKeys(bundleText());
+  assert.deepEqual([k.key_id, k.secret_key, typeof k.saved_at], ['PKTESTKEYID', 'test-secret-value', 'string']);
+  assert.equal(keysState(k), 'ok'); assert.equal(keysState(null), 'keys-needed');
+  assert.throws(() => validateKeys({ key_id: 'has space', secret_key: 'x' }), /invalid-alpaca-key-id/);
+  assert.throws(() => validateKeys({ key_id: 'ok', secret_key: 'ctl\u0001' }), /invalid-alpaca-secret/);
+  assert.throws(() => parseKeys('{}'), /invalid-alpaca-keys/); // --forget writes an empty bundle
+});
+
+test('RFC-3339 nanosecond timestamps → whole µs (nanoseconds truncated); the docs examples', () => {
+  // 2021-02-22T15:51:45.335689322Z: ms 1614009105335 → µs …335689 (the 322 ns are dropped).
+  assert.equal(rfc3339Us('2021-02-22T15:51:45.335689322Z'), Date.UTC(2021, 1, 22, 15, 51, 45, 335) * 1000 + 689);
+  assert.equal(rfc3339Us('2021-02-22T15:51:44.208Z'), Date.UTC(2021, 1, 22, 15, 51, 44, 208) * 1000);
+  assert.equal(rfc3339Us('2021-02-22T19:15:00Z'), Date.UTC(2021, 1, 22, 19, 15) * 1000);
+  assert.equal(rfc3339Us('2023-04-06T13:15:42.83540958Z'), Date.UTC(2023, 3, 6, 13, 15, 42, 835) * 1000 + 409);
+  assert.equal(rfc3339Us('2026-10-30T09:30:00-04:00'), Date.UTC(2026, 9, 30, 13, 30) * 1000);
+  assert.equal(rfc3339Us('not a time'), null); assert.equal(rfc3339Us(''), null);
+  assert.equal(iso(US(13, 30, 0, 0, 7)), '2026-10-30T13:30:00.000007Z');
+});
+
+test('trade conditions: the FAQ minute-bar table decides price-updating vs volume-only vs not-counted (strictest rule, per tape)', () => {
+  assert.deepEqual(conditionClass(['@'], 'C'), { price: true, volume: true });          // regular sale
+  assert.deepEqual(conditionClass(['@', 'I'], 'C'), { price: false, volume: true });    // odd lot: volume only (the docs' own example)
+  assert.deepEqual(conditionClass(['@', '4', 'I'], 'C'), { price: false, volume: true }); // the FAQ example: @, 4, I → only volume
+  assert.deepEqual(conditionClass(['@', '4'], 'C'), { price: false, volume: true });    // derivatively priced: no price on a minute bar
+  assert.deepEqual(conditionClass(['@', 'F', 'T', 'I'], 'C'), { price: false, volume: true }); // the wscat sample's AAPL trades
+  assert.deepEqual(conditionClass(['@', 'F', 'T'], 'C'), { price: true, volume: true }); // sweep + extended hours: regular on a minute bar
+  assert.deepEqual(conditionClass(['B'], 'C'), { price: true, volume: true });          // B on tape C = Bunched Trade (updates)
+  assert.deepEqual(conditionClass(['B'], 'A'), { price: false, volume: true });         // B on tape A = Average Price Trade (no price)
+  assert.deepEqual(conditionClass(['B'], ''), { price: false, volume: true });          // no tape: the strictest reading
+  assert.deepEqual(conditionClass(['M'], 'A'), { price: false, volume: false });        // official close: neither
+  assert.deepEqual(conditionClass(['Q'], 'C'), { price: false, volume: false });        // official open: neither
+  assert.deepEqual(conditionClass([' ', '7'], 'B'), { price: false, volume: true });    // the EEM correction's conditions (blank + qualified contingent)
+  assert.deepEqual(conditionClass([], 'A'), { price: true, volume: true });             // no condition = regular sale (tapes A/B)
+  assert.deepEqual(conditionClass(['?'], 'A'), { price: true, volume: true });          // an unknown code is not in the table: regular
+});
+
+test('quote rule, hand-worked: at/above ask = buy, at/below bid = sell, inside = unknown; locked, crossed, stale, missing and later quotes = unknown', () => {
+  const q = { bid: 100.00, ask: 100.02, time: 1_000_000 };
+  const s = (p, quote = q, t = 1_000_500) => inferSide(p, quote, t, 30e6);
+  assert.deepEqual(s(100.02), { side: 'B', basis: 'at-or-above-ask' });
+  assert.deepEqual(s(100.05), { side: 'B', basis: 'at-or-above-ask' });
+  assert.deepEqual(s(100.00), { side: 'S', basis: 'at-or-below-bid' });
+  assert.deepEqual(s(99.99), { side: 'S', basis: 'at-or-below-bid' });
+  assert.deepEqual(s(100.01), { side: '', basis: 'inside-spread' });
+  assert.deepEqual(s(100.05, null), { side: '', basis: 'no-quote' });
+  assert.deepEqual(s(100.05, { bid: null, ask: null, time: 1 }), { side: '', basis: 'no-quote' });
+  assert.deepEqual(s(100.05, q, 1_000_000 + 30e6 + 1), { side: '', basis: 'stale-quote' });   // 30 s + 1 µs after the quote
+  assert.deepEqual(s(100.05, q, 1_000_000 + 30e6), { side: 'B', basis: 'at-or-above-ask' });  // exactly 30 s: still counts
+  assert.deepEqual(s(100.05, q, 999_999), { side: '', basis: 'quote-after-trade' });           // the only quote held is later than the trade
+  assert.deepEqual(s(100.05, { afterTrade: true }), { side: '', basis: 'quote-after-trade' });
+  assert.deepEqual(s(100.02, { bid: 100.03, ask: 100.01, time: 1_000_000 }), { side: '', basis: 'crossed' });
+  const locked = { bid: 100, ask: 100, time: 1_000_000 };
+  assert.deepEqual(s(100, locked), { side: '', basis: 'locked' });
+  assert.deepEqual(s(100.01, locked), { side: 'B', basis: 'at-or-above-ask' });
+  assert.deepEqual(s(99.99, locked), { side: 'S', basis: 'at-or-below-bid' });
+  assert.deepEqual(s(99, { bid: 100, ask: null, time: 1_000_000 }), { side: 'S', basis: 'at-or-below-bid' });
+  assert.deepEqual(s(101, { bid: 100, ask: null, time: 1_000_000 }), { side: '', basis: 'one-sided-quote' });
+  assert.equal(sideBasisText('inferred-quote-rule').startsWith('INFERRED by the quote rule'), true);
+});
+
+test('trade line from the docs examples: odd lot → TC with the raw codes; regular → T; official close → not a print; id = exchange:id; fields 15–18 kept', () => {
+  const quote = { bid: 126.50, ask: 126.55, time: rfc3339Us('2021-02-22T15:51:44.000Z') };
+  const tc = tradeLine('US:AAPL', T_AAPL, { receiveUs: 7, quote });
+  // 126.55 at the ask → buy; ['@','I'] does not update the price → condition trade, codes '@,I' in field 9 and 15.
+  assert.deepEqual(tc, ['TC', 'US:AAPL', 'U', Date.UTC(2021, 1, 22, 15, 51, 44, 208) * 1000, 126.55, 1, 'B', '', '', '@,I', 7, 0, 0, 0, 'D:96921', '@,I', 'D', 'C', 'at-or-above-ask']);
+  const t = tradeLine('US:AAPL', { ...T_AAPL, c: ['@'], i: 628, x: 'K' }, { receiveUs: 7, quote: { ...quote, bid: 126.56, ask: 126.60 } });
+  assert.deepEqual(t.slice(0, 10), ['T', 'US:AAPL', 'U', Date.UTC(2021, 1, 22, 15, 51, 44, 208) * 1000, 126.55, 1, 'S', '', '', '']);
+  assert.deepEqual(t.slice(14), ['K:628', '@', 'K', 'C', 'at-or-below-bid']);
+  assert.equal(tradeLine('US:AAPL', { ...T_AAPL, c: ['M'] }, { receiveUs: 7, quote }), null); // neither price nor volume: not a tape print
+  assert.equal(tradeLine('US:AAPL', { ...T_AAPL, s: 0 }, { receiveUs: 7, quote }), null);
+  assert.equal(tradeLine('US:AAPL', { ...T_AAPL, t: 'bad' }, { receiveUs: 7, quote }), null);
+  const h = tradeLine('US:AAPL', T_AAPL, { cb: 'H', receiveUs: 7, requestId: 42, quote: null });
+  assert.deepEqual([h[2], h[6], h[13], h[18]], ['H', '', 42, 'no-quote']);
+  assert.equal(tradeIdOf('D', 96921), 'D:96921'); assert.equal(tradeIdOf(undefined, 5), ':5');
+  // Quote: sizes in round lots → shares; bar: the SPY example.
+  assert.deepEqual(quoteOf(Q_AMD), { time: Date.UTC(2021, 1, 22, 15, 51, 45, 335) * 1000 + 689, bid: 87.66, ask: 87.68, bidSize: 100, askSize: 400, bx: 'U', ax: 'Q' });
+  assert.deepEqual(barOf(B_SPY), { time: Date.UTC(2021, 1, 22, 19, 15) * 1000, open: 388.985, high: 389.13, low: 388.975, close: 389.12, volume: 49378, trades: 461, vwap: 389.062639 });
+  const ring = new QuoteRing(3);
+  for (const time of [10, 30, 20, 40]) ring.push({ time, bid: time, ask: time + 1 });
+  assert.deepEqual(ring.rows.map(r => r.time), [20, 30, 40]); // sorted, bounded
+  assert.equal(ring.at(35).time, 30); assert.equal(ring.at(40).time, 40); assert.deepEqual(ring.at(5), { afterTrade: true }); assert.equal(new QuoteRing().at(5), null);
+});
+
+test('capability facts: side is inferred (conditional, named rule), depth / MBO / order ids no → iceberg and absorption say what they still need; footprint, delta, sweep limited; feed and 405 observed', () => {
+  const inst = makeInstrument('US', 'SPY');
+  assert.ok(CAPS.every(([k]) => Array.isArray(ALPACA_EQUITY[k])), 'every capability declared');
+  const m = capabilityMatrix('alpaca', inst);
+  assert.equal(m.get('trades').state, 'yes'); assert.equal(m.get('side').state, 'conditional'); assert.match(m.get('side').reason, /quote rule.*at or above the ask = buy.*never mixed with Rithmic/i);
+  assert.deepEqual([m.get('depth').state, m.get('mbo').state, m.get('orderIds').state, m.get('corrections').state, m.get('conditions').state, m.get('quotes').state], ['no', 'no', 'no', 'yes', 'yes', 'yes']);
+  const f = k => featureState(m, k);
+  assert.equal(f('footprint').state, 'limited'); assert.match(f('footprint').reason, /Inferred by the quote rule/);
+  assert.equal(f('delta').state, 'limited'); assert.equal(f('sweep').state, 'limited'); assert.equal(f('tape').state, 'enabled'); assert.equal(f('vwap').state, 'enabled'); assert.equal(f('profile').state, 'enabled');
+  assert.equal(f('iceberg').state, 'disabled'); assert.match(f('iceberg').reason, /market by order.*order ids|order ids.*market by order/i); assert.match(f('iceberg').reason, /iceberg signal needs market-by-order data/i);
+  assert.equal(f('absorption').state, 'disabled'); assert.match(f('absorption').reason, /no market by price.*absorption/i);
+  assert.equal(f('dom').state, 'disabled'); assert.equal(f('gamma').state, 'disabled');
+  const basic = capabilityMatrix('alpaca', inst, { feed: 'iex', plan: { name: 'Basic', coverage: 'IEX exchange only (about 2.5 % of US volume)', symbolLimit: 30, restPerMinute: 200, realtime: true, delayed: false } });
+  assert.equal(basic.get('realtime').state, 'conditional'); assert.match(basic.get('realtime').reason, /iex \(Basic plan\): IEX exchange only/);
+  assert.equal(basic.get('entitlement').state, 'yes'); assert.match(basic.get('entitlement').reason, /Basic plan on feed iex \(30 streamed symbols, 200 REST/);
+  const plus = capabilityMatrix('alpaca', inst, { feed: 'sip', plan: { name: 'Algo Trader Plus', coverage: 'all US stock exchanges (consolidated tape)', symbolLimit: null, restPerMinute: 10000, realtime: true, delayed: false } });
+  assert.equal(plus.get('realtime').state, 'yes'); assert.match(plus.get('entitlement').reason, /unlimited symbols/);
+  const over = capabilityMatrix('alpaca', inst, { feed: 'iex', plan: { name: 'Basic', symbolLimit: 30, coverage: 'x', restPerMinute: 200 }, refused: { code: 405, message: 'symbol limit exceeded' } });
+  assert.equal(over.get('entitlement').state, 'no'); assert.match(over.get('entitlement').reason, /symbol limit exceeded \(405\).*30 symbols/);
+  const counted = capabilityMatrix('alpaca', inst, { side: { maxAgeS: 30 }, sideStats: { B: 7, S: 5, 'inside-spread': 2, 'no-quote': 1 } });
+  assert.match(counted.get('side').reason, /12 prints with an inferred side, 3 unknown \(inside the spread 2, no usable quote 1\)/);
+  const replay = capabilityMatrix('replay-2', inst, {}, 'alpaca');
+  assert.equal(replay.get('trades').state, 'recorded'); assert.equal(replay.get('side').state, 'recorded'); assert.match(replay.get('side').reason, /As recorded.*Inferred by the quote rule/);
+  const registry = new AdapterRegistry();
+  assert.throws(() => registry.register(alpacaAdapter()), /reserved for a built-in source/);
+  registry.register(alpacaAdapter(), { builtin: true });
+  assert.equal(registry.describe('alpaca').adapter.label, 'Stocks / ETFs trades (Alpaca)');
+});
+
+// ---- the stream against the stand-in ---------------------------------------------------------------
+test('stream: auth, subscribe confirmation, quotes → BB (shares), trades → T/TC with the inferred side, official prints counted not emitted, corrections and cancels by id, bar cross-check and MB, facts', async () => {
+  const f = await fakeAlpaca();
+  const { src, lines, logs, facts, of } = await startSource(f);
+  try {
+    assert.deepEqual(lines.filter(l => l[0] === 'S').map(l => l.slice(0, 3)), [['S', 'connecting', 'alpaca-auth'], ['S', 'connected', 'login-complete']]);
+    assert.match(of('S')[1][3], /alpaca-stream iex \(Basic: IEX exchange only/);
+    assert.equal(f.calls.paths[0], '/v2/iex');
+    assert.equal(f.calls.ws[0].action, 'auth'); assert.equal(f.calls.ws[0].key, KEYS.key_id);
+    src.send({ op: 'sub', id: 1, ex: 'US', sym: 'spy', depth: true, mbo: true });
+    await until(() => of('ACK').length);
+    assert.deepEqual(of('ACK')[0], ['ACK', 1, 'sub', true, '']);
+    assert.deepEqual(of('REF')[0].slice(0, 3), ['REF', 1, 0]); assert.equal(of('REF')[0][3][1], 'SPY');
+    assert.deepEqual(of('INC')[0], ['INC', 1, 'US:SPY', 0, [[null, 'None', null, 'None', 0.01, 2]]]);
+    assert.deepEqual(f.calls.ws[1], { action: 'subscribe', trades: ['SPY'], quotes: ['SPY'], bars: ['SPY'] });
+    assert.deepEqual(f.subs().trades, ['SPY']);
+    const t0 = US(13, 31, 0);
+    // A quote (1 lot bid, 4 lots ask), then prints: at the ask (buy), at the bid (sell), inside (unknown), an odd lot at the ask (TC), an official close (not a print).
+    f.push([{ T: 'q', S: 'SPY', bx: 'V', bp: 500.00, bs: 1, ax: 'V', ap: 500.02, as: 4, t: iso(t0), c: ['R'], z: 'B' }]);
+    f.push([{ T: 't', S: 'SPY', i: 1, x: 'V', p: 500.02, s: 100, t: iso(t0 + 1000), c: ['@'], z: 'B' }, { T: 't', S: 'SPY', i: 2, x: 'V', p: 500.00, s: 200, t: iso(t0 + 2000), c: ['@'], z: 'B' }]);
+    f.push([{ T: 't', S: 'SPY', i: 3, x: 'V', p: 500.01, s: 50, t: iso(t0 + 3000), c: ['@'], z: 'B' }, { T: 't', S: 'SPY', i: 4, x: 'V', p: 500.02, s: 7, t: iso(t0 + 4000), c: ['@', 'I'], z: 'B' }, { T: 't', S: 'SPY', i: 5, x: 'V', p: 500.00, s: 1000, t: iso(t0 + 5000), c: ['M'], z: 'B' }]);
+    await until(() => of('TC').length === 1 && logs.some(l => /print not counted/.test(l)));
+    assert.deepEqual(of('BB').map(l => l.slice(0, 5)), [['BB', 'US:SPY', 'B', 500, 100], ['BB', 'US:SPY', 'A', 500.02, 400]]);
+    assert.equal(of('BB')[0][7], t0);
+    const T = of('T');
+    assert.deepEqual(T.map(l => [l[3], l[4], l[5], l[6], l[9], l[14], l[18]]), [[t0 + 1000, 500.02, 100, 'B', '', 'V:1', 'at-or-above-ask'], [t0 + 2000, 500, 200, 'S', '', 'V:2', 'at-or-below-bid'], [t0 + 3000, 500.01, 50, '', '', 'V:3', 'inside-spread']]);
+    assert.ok(T.every(l => l[2] === 'U' && Number.isInteger(l[10]) && l[10] > 1e15), 'live, with a receive time');
+    assert.deepEqual(of('TC')[0].slice(3, 10), [t0 + 4000, 500.02, 7, 'B', '', '', '@,I']);
+    assert.equal(lines.some(l => (l[0] === 'T' || l[0] === 'TC') && l[14] === 'V:5'), false, 'the official close is not a tape print');
+    assert.match(logs.find(l => /print not counted/.test(l)), /SPY: print not counted on the tape \(condition M/);
+    // Correction naming V:1 (price 500.03, size 100, corrected id 9 → remembered); cancel of 9 names V:1 on the tape; cancel of V:2 directly.
+    f.push([{ T: 'c', S: 'SPY', x: 'V', oi: 1, op: 500.02, os: 100, oc: ['@'], ci: 9, cp: 500.03, cs: 100, cc: ['@'], z: 'B', t: iso(t0 + 6000) }]);
+    f.push([{ T: 'x', S: 'SPY', i: 9, x: 'V', p: 500.03, s: 100, a: 'C', z: 'B', t: iso(t0 + 7000) }, { T: 'x', S: 'SPY', i: 2, x: 'V', p: 500, s: 200, a: 'E', z: 'B', t: iso(t0 + 8000) }]);
+    await until(() => of('TX').length === 2);
+    assert.deepEqual(of('TR')[0].slice(0, 9), ['TR', 'US:SPY', 'U', t0 + 6000, 'V:1', 500.03, 100, 'B', 'alpaca-correction']);
+    assert.deepEqual(of('TX').map(l => l.slice(0, 6)), [['TX', 'US:SPY', 'U', t0 + 7000, 'V:1', 'alpaca-cancel'], ['TX', 'US:SPY', 'U', t0 + 8000, 'V:2', 'alpaca-error']]);
+    // The minute bar for 13:31: the desk's prints that update volume are 100 + 200 + 50 + 7 = 357 in 4 trades; the provider says 400 / 5 (it saw one more) → logged, MB still sent.
+    f.push([{ T: 'b', S: 'SPY', o: 500.02, h: 500.02, l: 500, c: 500.01, v: 400, n: 5, vw: 500.01, t: iso(US(13, 31)) }]);
+    await until(() => of('MB').length);
+    assert.deepEqual(of('MB')[0], ['MB', 'US:SPY', US(13, 31), 500.02, 500.02, 500, 500.01, 400]);
+    assert.match(logs.find(l => /bar check/.test(l)), /provider volume 400 \/ 5 trades, the desk's own prints 357 \/ 4/);
+    f.push([{ T: 'b', S: 'SPY', o: 1, h: 1, l: 1, c: 1, v: 0, n: 0, vw: 1, t: iso(US(13, 32)) }]); // a minute the desk did not see: no claim
+    await until(() => of('MB').length === 2);
+    await until(() => facts()?.barChecks?.SPY?.disagreed === 1);
+    const fx = facts();
+    assert.deepEqual([fx.feed, fx.plan.name, fx.plan.symbolLimit, fx.plan.restPerMinute, fx.keys, fx.auth, fx.side.rule, fx.side.maxAgeS, fx.subscribed], ['iex', 'Basic', 30, 200, 'saved', 'authenticated', 'quote-rule', 30, ['SPY']]);
+    assert.deepEqual(fx.sideStats.SPY, { B: 2, S: 1, 'inside-spread': 1, 'no-quote': 0, 'stale-quote': 0, 'quote-after-trade': 0, crossed: 0, locked: 0, 'one-sided-quote': 0 });
+    assert.deepEqual(fx.summaryPrints.SPY, { M: 1 }); assert.equal(fx.conditionPrints.SPY, 1);
+    assert.deepEqual(fx.barChecks.SPY.last, { minute: US(13, 31), provider: { volume: 400, trades: 5 }, desk: { volume: 357, trades: 4 } });
+    // Unsubscribe clears the symbol; the stream is told.
+    src.send({ op: 'unsub', id: 2, ex: 'US', sym: 'SPY' });
+    await until(() => f.calls.ws.some(m => m.action === 'unsubscribe'));
+    assert.deepEqual(of('ACK')[1], ['ACK', 2, 'unsub', true, '']);
+    src.send({ op: 'search', id: 3, terms: [{ term: 'SPY' }] });
+    assert.deepEqual(of('ACK')[2], ['ACK', 3, 'search', false, 'unsupported-on-alpaca']);
+    await src.stop();
+    assert.deepEqual(of('S').at(-1), ['S', 'stopped', 'operator-stop', 'alpaca']);
+  } finally { await src.stop(true); f.close(); }
+});
+
+test('symbol limit (405): the subscription is refused on its ACK, an SE line names the instrument, the facts carry the plan limit and the keys; other symbols are unaffected', async () => {
+  const f = await fakeAlpaca({ limit: new Set(['OVER']) });
+  const { src, logs, facts, of } = await startSource(f);
+  try {
+    src.send({ op: 'sub', id: 1, ex: 'US', sym: 'AAPL' }); src.send({ op: 'sub', id: 2, ex: 'US', sym: 'OVER' }); src.send({ op: 'sub', id: 3, ex: 'US', sym: 'MSFT' });
+    await until(() => of('ACK').length === 3);
+    assert.deepEqual(of('ACK').map(l => [l[1], l[3]]), [[1, true], [2, false], [3, true]]);
+    assert.match(of('ACK')[1][4], /^symbol limit exceeded \(Alpaca Basic plan: 30 symbols\): not subscribed$/);
+    assert.deepEqual(of('SE')[0], ['SE', 'US:OVER', 'market-data', of('ACK')[1][4], 405]);
+    assert.deepEqual(f.subs().trades, ['AAPL', 'MSFT']);
+    await until(() => facts()?.symbolLimit);
+    assert.deepEqual([facts().symbolLimit.code, facts().symbolLimit.limit, facts().symbolLimit.keys, facts().refused.OVER.code], [405, 30, ['OVER'], 405]);
+    assert.match(logs.find(l => /symbol limit/.test(l)), /OVER/);
+    src.send({ op: 'sub', id: 4, ex: 'CME', sym: 'ESZ6' });
+    assert.deepEqual(of('ACK')[3], ['ACK', 4, 'sub', false, 'US stocks and ETFs only (exchange US)']);
+  } finally { await src.stop(true); f.close(); }
+});
+
+test('history back-fill: paged trades with the side from the quotes of the window, request id on every row, rows after the end dropped, end capped at now, HTE; a failed request ends with HTE 7', async () => {
+  const now = US(14, 0, 0), t0 = US(13, 30, 0);
+  const trades = [
+    { t: iso(t0 + 1e6), x: 'V', p: 500.02, s: 100, c: ['@'], i: 1, z: 'B' },        // quote at t0: 500.00 / 500.02 → at the ask → B
+    { t: iso(t0 + 61e6), x: 'V', p: 499.99, s: 300, c: ['@'], i: 2, z: 'B' },       // quote at t0+60 s: 499.99 / 500.01 → at the bid → S
+    { t: iso(t0 + 62e6), x: 'V', p: 500.00, s: 5, c: ['@', 'I'], i: 3, z: 'B' },    // inside → '', odd lot → TC
+    { t: iso(t0 + 200e6), x: 'V', p: 500.10, s: 10, c: ['@'], i: 4, z: 'B' },       // 140 s after the last quote → stale → ''
+    { t: iso(t0 + 201e6), x: 'V', p: 500.10, s: 10, c: ['M'], i: 5, z: 'B' },       // official close: not counted
+    { t: iso(now + 5e6), x: 'V', p: 500.10, s: 10, c: ['@'], i: 6, z: 'B' },        // after now: dropped (no future data)
+  ];
+  const quotes = [{ t: iso(t0), bp: 500.00, bs: 1, ap: 500.02, as: 1, bx: 'V', ax: 'V', c: ['R'], z: 'B' }, { t: iso(t0 + 60e6), bp: 499.99, bs: 1, ap: 500.01, as: 1, bx: 'V', ax: 'V', c: ['R'], z: 'B' }];
+  let fail = false;
+  const f = await fakeAlpaca({ rest: (path, url) => {
+    if (fail) return [500, { message: 'boom' }];
+    if (path === '/v2/stocks/quotes') return [200, { quotes: { SPY: quotes }, next_page_token: null }];
+    if (path === '/v2/stocks/trades') { const page = url.searchParams.get('page_token'); return page ? [200, { trades: { SPY: trades.slice(3) }, next_page_token: null }] : [200, { trades: { SPY: trades.slice(0, 3) }, next_page_token: 'p2' }]; }
+    return [404, {}];
+  } });
+  const { src, facts, of } = await startSource(f, { now: () => now / 1000 });
+  try {
+    src.send({ op: 'sub', id: 1, ex: 'US', sym: 'SPY' }); await until(() => of('ACK').length);
+    src.send({ op: 'trades', id: 7, ex: 'US', sym: 'SPY', start: Math.floor(t0 / 1e6), end: 0 });
+    await until(() => of('HTE').length);
+    assert.deepEqual(of('HTE')[0], ['HTE', 7, 'US:SPY', 0]);
+    const rows = [...of('T'), ...of('TC')].filter(l => l[2] === 'H').sort((a, b) => a[3] - b[3]);
+    assert.deepEqual(rows.map(l => [l[0], l[3], l[4], l[5], l[6], l[13], l[14], l[18]]), [
+      ['T', t0 + 1e6, 500.02, 100, 'B', 7, 'V:1', 'at-or-above-ask'], ['T', t0 + 61e6, 499.99, 300, 'S', 7, 'V:2', 'at-or-below-bid'],
+      ['TC', t0 + 62e6, 500, 5, '', 7, 'V:3', 'inside-spread'], ['T', t0 + 200e6, 500.1, 10, '', 7, 'V:4', 'stale-quote']]);
+    const api = f.calls.api.filter(c => c.path === '/v2/stocks/trades');
+    assert.equal(api.length, 2); assert.equal(api[1].params.page_token, 'p2');
+    assert.deepEqual([api[0].params.symbols, api[0].params.feed, api[0].params.sort, api[0].params.limit, api[0].params.start, api[0].params.end], ['SPY', 'iex', 'asc', '10000', iso(t0), iso(now)]); // end = now, never later
+    assert.equal(f.calls.api.find(c => c.path === '/v2/stocks/quotes').params.end, iso(now));
+    assert.deepEqual(f.calls.api.map(c => c.path).slice(0, 3), ['/v2/stocks/quotes', '/v2/stocks/trades', '/v2/stocks/trades']); // quotes first
+    await until(() => facts()?.history?.SPY?.result === 'ok');
+    const h = facts().history.SPY;
+    assert.deepEqual([h.rows, h.pages, h.quotePages, h.quotes, h.sideInferred, h.sideUnknown, h.notCounted, h.droppedAfterEnd, h.endUs], [4, 2, 1, 2, 2, 2, 1, 1, now]);
+    fail = true;
+    src.send({ op: 'trades', id: 8, ex: 'US', sym: 'SPY', start: Math.floor(t0 / 1e6), end: 0 });
+    await until(() => of('HTE').length === 2);
+    assert.deepEqual(of('HTE')[1], ['HTE', 8, 'US:SPY', 7]);
+    await until(() => /^failed/.test(facts()?.history?.SPY?.result || ''));
+  } finally { await src.stop(true); f.close(); }
+});
+
+test('history bars: 1Min / 1Day pages → BAR rows (volume, trades, VWAP) and BARE; a bar after the end is dropped; a failure is BARE 7', async () => {
+  const now = US(15, 0), t0 = US(13, 30);
+  const f = await fakeAlpaca({ rest: (path, url) => {
+    if (path !== '/v2/stocks/bars') return [404, {}];
+    if (url.searchParams.get('timeframe') === '1Day') return [500, {}];
+    return [200, { bars: { SPY: [{ t: iso(t0), o: 500, h: 501, l: 499, c: 500.5, v: 1000, n: 20, vw: 500.2 }, { t: iso(now + 60e6), o: 1, h: 1, l: 1, c: 1, v: 1, n: 1, vw: 1 }] }, next_page_token: null }];
+  } });
+  const { src, of } = await startSource(f, { now: () => now / 1000 });
+  try {
+    src.send({ op: 'bars', id: 5, ex: 'US', sym: 'SPY', type: 'minute', period: 1, start: Math.floor(t0 / 1e6), end: Math.floor(now / 1e6) });
+    await until(() => of('BARE').length);
+    assert.deepEqual(of('BAR'), [['BAR', 5, 'US:SPY', 'minute', t0, t0 + 60e6, 500, 501, 499, 500.5, 1000, 20, -1, -1, 500.2, null, '', null]]);
+    assert.deepEqual(of('BARE')[0], ['BARE', 5, 'US:SPY', 0]);
+    assert.deepEqual([f.calls.api[0].params.timeframe, f.calls.api[0].params.adjustment, f.calls.api[0].params.feed], ['1Min', 'raw', 'iex']);
+    src.send({ op: 'bars', id: 6, ex: 'US', sym: 'SPY', type: 'daily', period: 1, start: 0, end: 0 });
+    await until(() => of('BARE').length === 2);
+    assert.deepEqual(of('BARE')[1], ['BARE', 6, 'US:SPY', 7]);
+  } finally { await src.stop(true); f.close(); }
+});
+
+test('REST limiter: the plan cap per minute, a 429 waits for X-RateLimit-Reset then retries once; 403 "subscription does not permit" is feed-not-in-plan', async () => {
+  let clock = 1_000_000, hits = 0; const slept = [];
+  const f = await fakeAlpaca({ rest: path => { hits++; if (path === '/v2/stocks/quotes/latest') return hits === 1 ? [429, { message: 'too many' }, { 'X-RateLimit-Reset': String(Math.floor(clock / 1000) + 2) }] : [200, { quotes: {} }]; if (path === '/v2/stocks/trades') return [403, { message: 'subscription does not permit querying recent SIP data' }]; return [404, {}]; } });
+  const api = new AlpacaApi({ keys: KEYS, urls: f.urls, now: () => clock, perMinute: 4, sleep: async ms => { slept.push(ms); clock += ms; } });
+  try {
+    await api.latestQuotes(['SPY'], 'iex'); // the 429 and its retry: two of the minute's slots
+    assert.equal(hits, 2); assert.ok(slept[0] >= 2000 - 1000 && slept[0] <= 2050, 'waited for the reset: ' + slept[0]);
+    await api.latestQuotes(['SPY'], 'iex'); await api.latestQuotes(['SPY'], 'iex'); // 4 slots used in this minute
+    const before = slept.length; await api.latestQuotes(['SPY'], 'iex');
+    assert.ok(slept.length > before && slept.at(-1) > 50e3, 'the fourth request waited for the minute to pass');
+    await assert.rejects(api.trades('SPY', 0, 1e6, 'sip'), /feed-not-in-plan/);
+  } finally { f.close(); }
+});
+
+test('reconnect: a dropped stream is reconnecting, then connected "resubscribed"; the desk re-sends the subscription and the new session subscribes again', async () => {
+  const f = await fakeAlpaca();
+  const { src, of } = await startSource(f, { retryDelays: [0.05] });
+  try {
+    src.send({ op: 'sub', id: 1, ex: 'US', sym: 'SPY' }); await until(() => of('ACK').length);
+    f.dropAll();
+    await until(() => of('S').some(l => l[1] === 'reconnecting'));
+    assert.deepEqual(of('S').find(l => l[1] === 'reconnecting').slice(0, 3), ['S', 'reconnecting', 'stream-closed']);
+    await until(() => of('S').filter(l => l[1] === 'connected').length === 2);
+    assert.equal(of('S').filter(l => l[1] === 'connected')[1][2], 'resubscribed');
+    assert.equal(f.calls.paths.length, 2);
+    assert.deepEqual(f.calls.ws.filter(m => m.action === 'subscribe').length, 1, 'the new session subscribes only when the desk re-sends');
+    src.send({ op: 'sub', id: 2, ex: 'US', sym: 'SPY' }); await until(() => of('ACK').length === 2);
+    assert.equal(f.calls.ws.filter(m => m.action === 'subscribe').length, 2);
+    assert.deepEqual(f.subs().trades, ['SPY']);
+    await until(() => src.facts.stream.reconnects === 1);
+  } finally { await src.stop(true); f.close(); }
+});
+
+test('refusals: wrong keys → stopped keys-rejected (no retry); a feed outside the plan → stopped feed-not-in-plan; no keys → keys-needed and not ready', async () => {
+  const f = await fakeAlpaca({ feedAllowed: path => path !== '/v2/sip' });
+  try {
+    const wrong = new AlpacaSource({ store: new MemoryCredStore({ [ALPACA_TARGET]: keysBundle({ key_id: 'OTHER', secret_key: 'x' }) }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, retryDelays: [0.05], log: () => {} });
+    const lines = []; wrong.onLine(l => lines.push(l)); await wrong.start();
+    assert.deepEqual(lines.at(-1).slice(0, 3), ['S', 'stopped', 'keys-rejected']); assert.equal(lines.at(-1)[5], 402); assert.equal(wrong.wanted, false);
+    const sip = new AlpacaSource({ store: new MemoryCredStore({ [ALPACA_TARGET]: bundleText() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, feed: 'sip', retryDelays: [0.05], log: () => {} });
+    const l2 = []; sip.onLine(l => l2.push(l)); await sip.start();
+    assert.deepEqual(l2.at(-1).slice(0, 3), ['S', 'stopped', 'feed-not-in-plan']); assert.match(l2.at(-1)[3], /needs Algo Trader Plus/); assert.equal(f.calls.paths.at(-1), '/v2/sip');
+    const none = new AlpacaSource({ store: new MemoryCredStore({}), urls: f.urls, WebSocketImpl: globalThis.WebSocket, log: () => {} });
+    assert.equal(await none.ready(), false);
+    const l3 = []; none.onLine(l => l3.push(l)); await none.start();
+    assert.deepEqual(l3.at(-1).slice(0, 3), ['S', 'stopped', 'keys-needed']); assert.equal(none.send({ op: 'sub', id: 1, ex: 'US', sym: 'SPY' }), false);
+    assert.equal(STREAM_ERRORS[405], 'symbol limit exceeded');
+  } finally { f.close(); }
+});
+
+test('stall watch: silence while REST shows newer quotes reconnects; silence in a quiet market (no newer REST quote) does not', async () => {
+  let latest = US(13, 0); const now = US(13, 10);
+  const f = await fakeAlpaca({ rest: path => path === '/v2/stocks/quotes/latest' ? [200, { quotes: { SPY: { t: iso(latest), bp: 1, ap: 2, bs: 1, as: 1 } } }] : [404, {}] });
+  let clock = now;
+  const { src, of } = await startSource(f, { now: () => clock / 1000, stallMs: 1000, retryDelays: [0.05] });
+  try {
+    src.send({ op: 'sub', id: 1, ex: 'US', sym: 'SPY' }); await until(() => of('ACK').length);
+    clock += 5000 * 1000; await src.stallCheck(); // quiet: the REST quote (13:00) is older than the connect → no stall
+    assert.equal(of('S').some(l => l[2] === 'stream-stalled'), false);
+    latest = clock + 10e6; clock += 2000 * 1000; await src.stallCheck(); // REST shows a quote newer than anything the stream gave → stall
+    await until(() => of('S').some(l => l[2] === 'stream-stalled'));
+    await until(() => of('S').filter(l => l[1] === 'connected').length === 2);
+    assert.equal(src.facts.stream.stalls, 1);
+  } finally { await src.stop(true); f.close(); }
+});
+
+test('conformance (docs/ADAPTERS.md): the Alpaca adapter passes every rule against the stand-in, including history rows, bars, SE and MB lines', async () => {
+  const now = US(14, 0);
+  let timer = null; const quotes = [{ t: iso(US(13, 59)), bp: 499.99, bs: 1, ap: 500.01, as: 1 }];
+  const f = await fakeAlpaca({ rest: path => path === '/v2/stocks/trades' ? [200, { trades: { SPY: [{ t: iso(US(13, 59, 1)), x: 'V', p: 500.01, s: 10, c: ['@'], i: 1, z: 'B' }] }, next_page_token: null }]
+    : path === '/v2/stocks/quotes' ? [200, { quotes: { SPY: quotes }, next_page_token: null }]
+    : path === '/v2/stocks/bars' ? [200, { bars: { SPY: [{ t: iso(US(13, 59)), o: 500, h: 500.02, l: 499.99, c: 500.01, v: 10, n: 1, vw: 500.01 }] }, next_page_token: null }] : [404, {}] });
+  const adapter = alpacaAdapter({ store: new MemoryCredStore({ [ALPACA_TARGET]: bundleText() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, now: () => now / 1000 + (Date.now() % 1000) / 1000, log: () => {}, factsDelayMs: 5 });
+  // Once the stand-in has the subscription, it streams a quote and a trade every 50 ms (source times increasing).
+  let n = 0; timer = setInterval(() => { if (!f.subs().trades.length) return; n++; const t = now + n * 50e3; f.push([{ T: 'q', S: 'SPY', bx: 'V', bp: 500, bs: 1, ax: 'V', ap: 500.02, as: 2, t: iso(t), c: ['R'], z: 'B' }, { T: 't', S: 'SPY', i: n, x: 'V', p: n % 2 ? 500.02 : 500, s: 1 + n % 3, c: ['@'], t: iso(t + 10), z: 'B' }]); if (n === 5) f.push([{ T: 'b', S: 'SPY', o: 500, h: 500.02, l: 500, c: 500.02, v: 9, n: 5, vw: 500.01, t: iso(now) }]); }, 50);
+  try {
+    const r = await checkAdapter(adapter, { runMs: 700, realTime: true });
+    assert.deepEqual(r.errors, []); assert.equal(r.ok, true);
+    assert.ok(r.counts.trades >= 5 && r.counts.history === 1, JSON.stringify(r.counts));
+  } finally { clearInterval(timer); f.close(); }
+});
+
+// ---- the desk --------------------------------------------------------------------------------------
+test('desk: the Alpaca source is a built-in registered adapter; prints reach the tape with the inferred side; the market, status, snapshot message and read-only snapshot API label the side inferred; the feed setting reconnects on the new path', async () => {
+  const runtime = await mkdtemp(join(tmpdir(), 'td-alpaca-'));
+  const { DeskService, SIDE_BASIS } = await import('../server/desk/service.mjs');
+  const { SnapshotReadModel } = await import('../server/desk/snapshot.mjs');
+  const f = await fakeAlpaca({ rest: path => path === '/v2/stocks/trades' || path === '/v2/stocks/quotes' ? [200, { trades: { SPY: [] }, quotes: { SPY: [] }, next_page_token: null }] : [404, {}] });
+  const autoconnect = process.env.TRADEDESK_DESK_AUTOCONNECT; delete process.env.TRADEDESK_DESK_AUTOCONNECT;
+  process.env.TRADEDESK_DAY_KEYFRAMES = '0';
+  const desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none', simulatorOptions: { historyHours: 0.05 }, alpacaOptions: { store: new MemoryCredStore({ [ALPACA_TARGET]: bundleText() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, retryDelays: [0.05], factsDelayMs: 5, log: () => {} } });
+  try {
+    assert.deepEqual(SIDE_BASIS, { rithmic: 'exchange-stated', sim: 'synthetic', schwab: 'none', alpaca: 'inferred-quote-rule' });
+    assert.equal(desk.sourceStatus.alpaca.adapter.label, 'Stocks / ETFs trades (Alpaca)'); assert.equal(desk.sourceStatus.alpaca.capabilities.side[0], 'conditional');
+    await desk.start(); // auto-connects: keys are saved
+    await until(() => desk.sourceStatus.alpaca.state === 'connected').catch(() => { throw Error('alpaca did not connect: ' + JSON.stringify({ ...desk.sourceStatus.alpaca, facts: undefined, capabilities: undefined })); });
+    assert.equal(desk.publicSettings().alpaca.feed, 'iex');
+    const m = await desk.addInstrument('alpaca|US:SPY', { depth: false, mbo: false });
+    await until(() => m.subscription.state === 'subscribed' && m.historyState !== 'loading');
+    assert.equal(m.sideBasis, 'inferred-quote-rule'); assert.equal(m.inst.tickSize, 0.01); assert.equal(m.correctionSupport, 'stream corrections and cancels (Alpaca c / x messages, by trade id)');
+    const t0 = Date.now() * 1000 - 5e6;
+    f.push([{ T: 'q', S: 'SPY', bx: 'V', bp: 500, bs: 1, ax: 'V', ap: 500.02, as: 4, t: iso(t0), c: ['R'], z: 'B' }]);
+    f.push([{ T: 't', S: 'SPY', i: 1, x: 'V', p: 500.02, s: 100, t: iso(t0 + 1e6), c: ['@'], z: 'B' }, { T: 't', S: 'SPY', i: 2, x: 'V', p: 500.00, s: 40, t: iso(t0 + 2e6), c: ['@'], z: 'B' }, { T: 't', S: 'SPY', i: 3, x: 'V', p: 500.01, s: 7, t: iso(t0 + 3e6), c: ['@'], z: 'B' }]);
+    await until(() => m.tape.length === 3);
+    assert.deepEqual([...m.tape.side.subarray(0, 3)], [1, -1, 0]); assert.deepEqual([m.tape.buyVolume, m.tape.sellVolume, m.tape.volume], [100, 40, 147]);
+    assert.deepEqual([m.bbo.bid, m.bbo.ask, m.bbo.bidSize, m.bbo.askSize], [50000, 50002, 100, 400]);
+    const st = desk.status();
+    assert.equal(st.markets.find(x => x.id === 'alpaca|US:SPY').sideBasis, 'inferred-quote-rule');
+    await until(() => st.sources.alpaca.facts?.sideStats?.SPY?.B === 1 || desk.status().sources.alpaca.facts?.sideStats?.SPY?.B === 1);
+    assert.equal(desk.snapshotMessage(m).sideBasis, 'inferred-quote-rule');
+    // The read-only snapshot API: discovery and the market context carry the provenance as fixed codes.
+    const model = new SnapshotReadModel(desk, { log: () => {}, reuseMs: 0 });
+    const disc = model.discovery(); assert.equal(disc.readOnly, true);
+    const row = disc.markets.find(x => x.id === 'alpaca|US:SPY');
+    assert.deepEqual([row.capabilities.trades, row.capabilities.side, row.source], ['trades', 'inferred-quote-rule', 'alpaca']);
+    const c = model.marketContext('alpaca|US:SPY'); assert.equal(c.status, 200, JSON.stringify(c.body));
+    const sec = c.body.sections;
+    assert.deepEqual([sec.price.data.last.sideBasis, sec.price.data.last.side, sec.price.data.last.provenance], ['inferred-quote-rule', 0, 'live-print']);
+    assert.deepEqual([sec.session.data.sideBasis, sec.session.data.buy, sec.session.data.sell, sec.session.data.unknown, sec.session.data.quoteOnly], ['inferred-quote-rule', 100, 40, 7, false]);
+    assert.match(sec.session.data.unknownSideMeaning, /INFERRED, not exchange-stated/);
+    for (let i = 0; i < 10000 && model.warming; i++) await new Promise(r => setImmediate(r)); // the first read warms the bar builders in slices
+    Object.assign(sec, model.marketContext('alpaca|US:SPY').body.sections); assert.equal(sec.bars1m.state, 'ok', JSON.stringify(sec.bars1m).slice(0, 200));
+    assert.equal(sec.bars1m.coverage.sideBasis, 'inferred-quote-rule'); assert.match(sec.bars1m.coverage.capability, /INFERRED by the quote rule/);
+    assert.equal(sec.footprint5m.data?.coverage?.sideBasis, 'inferred-quote-rule', JSON.stringify(sec.footprint5m).slice(0, 200));
+    // The feed setting: sip → the source reconnects on /v2/sip (the stand-in allows it here) and the settings say so.
+    const client = { send() {}, watching: new Set(), stale: new Set() };
+    await desk.clientMessage(client, JSON.stringify({ op: 'settings', rid: 1, patch: { alpaca: { feed: 'sip' } } }));
+    await until(() => f.calls.paths.length === 2);
+    assert.equal(f.calls.paths[1], '/v2/sip'); assert.equal(desk.publicSettings().alpaca.feed, 'sip');
+    await until(() => desk.sourceStatus.alpaca.state === 'connected' && desk.sourceStatus.alpaca.facts?.feed === 'sip');
+    await desk.clientMessage(client, JSON.stringify({ op: 'settings', rid: 2, patch: { alpaca: { enabled: false } } }));
+    await until(() => desk.sourceStatus.alpaca.state === 'stopped');
+    assert.equal(desk.sourceStatus.alpaca.reason, 'operator-stop');
+  } finally {
+    await desk.stop().catch(() => {}); f.close(); await rm(runtime, { recursive: true, force: true });
+    if (autoconnect !== undefined) process.env.TRADEDESK_DESK_AUTOCONNECT = autoconnect;
+  }
+});
+
+test('line checker: a stream run of the Alpaca source is a valid adapter run (every line type it emits is known)', async () => {
+  const f = await fakeAlpaca();
+  const check = lineChecker(alpacaAdapter());
+  const src = new AlpacaSource({ store: new MemoryCredStore({ [ALPACA_TARGET]: bundleText() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, log: () => {}, factsDelayMs: 5 });
+  src.onLine(l => check.feed(l)); await src.start();
+  try {
+    const cmd = { op: 'sub', id: 1, ex: 'US', sym: 'SPY' }; check.sent(cmd); src.send(cmd);
+    await until(() => f.subs().trades.length);
+    f.push([{ T: 'q', S: 'SPY', bx: 'V', bp: 1, bs: 1, ax: 'V', ap: 1.02, as: 1, t: iso(US(13, 0)), c: ['R'], z: 'B' }, { T: 't', S: 'SPY', i: 1, x: 'V', p: 1.02, s: 1, c: ['@'], t: iso(US(13, 0, 1)), z: 'B' }, { T: 'b', S: 'SPY', o: 1, h: 1.02, l: 1, c: 1.02, v: 1, n: 1, vw: 1.02, t: iso(US(13, 0)) }]);
+    await pause(100);
+    const r = check.finish({ waitHistory: false });
+    assert.deepEqual(r.errors, []); assert.equal(r.counts.trades, 1);
+  } finally { await src.stop(true); f.close(); }
+});

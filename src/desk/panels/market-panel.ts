@@ -26,8 +26,8 @@ export function marketBinding(ctx: DeskContext, state: any, doc: Document, heade
   const update = () => {
     const [source, key] = (marketId || '|').split('|');
     symbolBtn.textContent = key ? key.split(':')[1] + ' · ' + key.split(':')[0] : 'Select instrument';
-    badge.textContent = !marketId ? '' : source === 'rithmic' ? 'LIVE' : source === 'sim' ? 'SIMULATED' : source === 'schwab' ? 'LIVE L1 · SCHWAB' : replayBadgeText(ctx, marketId);
-    badge.className = 'source-badge ' + (source === 'rithmic' || source === 'schwab' ? 'live' : source === 'sim' ? 'sim' : 'replay');
+    badge.textContent = !marketId ? '' : source === 'rithmic' ? 'LIVE' : source === 'sim' ? 'SIMULATED' : source === 'schwab' ? 'LIVE L1 · SCHWAB' : source === 'alpaca' ? 'LIVE · ALPACA · SIDE INFERRED' : replayBadgeText(ctx, marketId);
+    badge.className = 'source-badge ' + (source === 'rithmic' || source === 'schwab' || source === 'alpaca' ? 'live' : source === 'sim' ? 'sim' : 'replay');
     chip.style.background = LINK_COLORS[linkGroup];
     title((key ? key.split(':')[1] + ' · ' : '') + label);
   };

@@ -12,7 +12,7 @@ import { loadStudyModule, unregisterTool } from '../../src/core/runtime-studies.
 import { catalog, catalogRevision } from '../catalog.mjs';
 
 export const RELEASE_MS = 120000;
-export const BUILTIN_SOURCES = ['rithmic', 'sim', 'schwab'];
+export const BUILTIN_SOURCES = ['rithmic', 'sim', 'schwab', 'alpaca'];
 
 /** A source-id check for a desk: built-in sources and registered adapters (DEFINITIONS B5). */
 export function sourceChecker(desk) {

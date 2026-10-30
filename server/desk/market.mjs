@@ -103,6 +103,7 @@ export class Market {
     // moves only the ids at or after its first position instead of every id of the day (see mergeSteps).
     this.tradeIdIndex = []; this.tradeIdKeys = [];
     this.correctionSupport = 'not supplied'; // set by the desk per source (what the source is known to send)
+    this.sideBasis = 'unknown'; // set by the desk per source: exchange-stated | inferred-quote-rule | none | synthetic (DeskService.SIDE_BASIS)
     this.newLate = []; // late prints not yet flushed to clients: [index, source µs]
     this.newMeta = []; // prints whose source fields (tape.meta) are not yet flushed to clients: index
     // Order-flow signals (our implementation; see signals.mjs) and book update rate.

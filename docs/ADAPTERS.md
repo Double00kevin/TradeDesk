@@ -14,7 +14,7 @@ An adapter is a plain object (adapter API **1**):
 | Field | Meaning |
 |---|---|
 | `api` | `1`. Any other value is refused ("unsupported adapter API"). |
-| `id` | Source id: `^[a-z][a-z0-9-]{1,31}$`, not starting `replay-` (replays name their own groups). It is the first part of every market id the source serves: `<id>\|<EXCHANGE>:<SYMBOL>`. `rithmic`, `sim` and `schwab` are reserved for the built-in sources. |
+| `id` | Source id: `^[a-z][a-z0-9-]{1,31}$`, not starting `replay-` (replays name their own groups). It is the first part of every market id the source serves: `<id>\|<EXCHANGE>:<SYMBOL>`. `rithmic`, `sim`, `schwab` and `alpaca` are reserved for the built-in sources (Alpaca is itself registered through this registry as a built-in adapter, `server/desk/alpaca.mjs`). |
 | `version` | `major.minor.patch` of the adapter. Shown with the source status. |
 | `label` | What the instrument picker and the source status call it (≤ 60 characters). |
 | `capabilities` | One entry for **every** capability of the matrix (`CAPS` in `src/core/capabilities.mjs`: trades, side, quotes, depth, mbo, orderIds, sequence, tradeHistory, barHistory, greeksOI, conditions, corrections, realtime, entitlement, session) as `[state, reason]`; state one of `yes · entitlement · conditional · not-implemented · no · synthetic · unknown` (`recorded` is the desk's own state for replays). The reason is the sentence the capability table shows. This declaration *is* the source's row set in the capability matrix: features (DOM, footprint, heatmap, …) are enabled, limited or disabled from it with that reason (`featureState`). |
@@ -50,6 +50,7 @@ Objects with `op` and a request `id` (whole number), as the bridge takes them on
 - `S state reason detail [message code]` — state `connecting · connected · reconnecting · degraded · stopped · error · unavailable`; reason a short id (`login-complete`, `operator-stop`, …). The first line after `start()` is an `S`; no market line comes before the first `S connected`/`degraded`.
 - `T`/`TC key cb sourceTime price size side aggressorOrderId passiveOrderId condition receiveTime volumeBought volumeSold requestId [tradeId]` — cb `U` live, `H` history, `I` image; times whole µs since epoch; size a positive whole number; **side `B`, `S` or `''` (unknown)** — never another value, and only `''` when `side` is declared `no`.
 - `TX`/`TR` (cancel / correction) — only when `corrections` is not `no`.
+- `LP key price time` (level-1 last price) and `MB key minuteStart open high low close volume` (a provider minute bar: volume only) — the desk's own lines from level-1 sources (Schwab, Alpaca).
 - `BB key side price size orders implied time cb`; `QI key rp time bids asks`; `Q key side price size orders implied updateType cb time`, `QE`; `D key op side price size orderId priority previousPrice sourceTime cb`, `DE key rp`; `HI LO OP CL SP OI TV MM`; `BAR`/`BARE`; `REF INC SR EX OL IU VAP`; `HTE`; `ACK`; `AGG`; `GAP count` (lines shed: the desk rebuilds the book and back-fills); `SE key detail message code` (a service error about one instrument — a status line, not market data; [LIVE_PROTOCOL](LIVE_PROTOCOL.md) "SE").
 - Any other line type is an error (the desk would drop it silently; the conformance run refuses it).
 

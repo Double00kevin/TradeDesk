@@ -34,6 +34,7 @@ import { AlertEngine } from './alerts.mjs';
 import { PatternStore } from './patterns.mjs';
 import { GexService, CAPTURE_TICK_MS } from './gex.mjs';
 import { SchwabSource } from './schwab.mjs';
+import { alpacaAdapter, FEEDS as ALPACA_FEEDS, DEFAULT_FEED as ALPACA_DEFAULT_FEED } from './alpaca.mjs';
 import { WindowsCredStore } from './credstore.mjs';
 import { sessionStart, sessionKey } from '../../src/core/session.mjs';
 import { journalRequest } from './journal-store.mjs';
@@ -109,6 +110,8 @@ const DEFAULT_SETTINGS = {
   heatHalfWindow: 400,
   // Schwab (stocks/ETFs, option chains for gamma): connects at start when a TradeDesk Schwab login exists.
   schwab: { enabled: true },
+  // Alpaca (stock trades, quotes and bars; feed iex = Basic plan, sip = Algo Trader Plus): connects at start when Kevin has stored keys.
+  alpaca: { enabled: true, feed: ALPACA_DEFAULT_FEED },
 };
 
 /** Parse a REF row (see Worker.Ref) into reference fields. */
@@ -164,10 +167,23 @@ export const CORRECTION_SUPPORT = {
   sim: 'synthetic (simulator option corrections; not provider behaviour)',
   rithmic: 'not supplied (the bridge emits no corrections; Rithmic support unverified)',
   schwab: 'not applicable (level 1: no individual trades)',
+  alpaca: 'stream corrections and cancels (Alpaca c / x messages, by trade id)',
 };
+/**
+ * Where each source's aggressor side comes from (the market's `sideBasis`, shown in Session stats and the snapshot API):
+ * exchange-stated (Rithmic passes the CME aggressor through), inferred-quote-rule (Alpaca: TradeDesk infers it from the
+ * quote; docs/ALPACA_MARKET_DATA_REFERENCE.md §6), none (Schwab level 1 has no trades), synthetic (simulator).
+ */
+export const SIDE_BASIS = {
+  rithmic: 'exchange-stated',
+  sim: 'synthetic',
+  schwab: 'none',
+  alpaca: 'inferred-quote-rule',
+};
+export const sideBasisOf = source => SIDE_BASIS[source] || 'unknown';
 
 export class DeskService {
-  constructor({ runtime, bridgeExe, bridgeConfig, simulatorOptions = {}, bridgeOptions = {}, schwabOptions = {}, adapters = [], toolDir = null }) {
+  constructor({ runtime, bridgeExe, bridgeConfig, simulatorOptions = {}, bridgeOptions = {}, schwabOptions = {}, alpacaOptions = {}, adapters = [], toolDir = null }) {
     this.runtime = runtime;
     this.studyModules = new ServerStudyModules(toolDir || join(runtime, 'tools'), { onChange: () => this.patterns?.recheck() }); // trusted study modules, also in the hub (DEFINITIONS B2)
     this.settingsPath = join(runtime, 'desk', 'settings.json');
@@ -179,6 +195,12 @@ export class DeskService {
     this.sourceStatus = { rithmic: { state: 'stopped', reason: 'not-started', detail: null }, sim: { state: 'stopped', reason: 'not-started', detail: null }, schwab: { state: 'stopped', reason: 'not-started', detail: null } };
     // Further instrument sources (docs/ADAPTERS.md#register): each registered adapter is one more source beside the built-in three.
     this.adapters = new AdapterRegistry();
+    // Alpaca is a built-in source registered as an adapter (docs/ADAPTERS.md#register; server/desk/alpaca.mjs): the picker,
+    // replays, alerts and the capability declaration follow from the registration; its facts ('SCAP') ride on the status.
+    if (alpacaOptions !== false) {
+      const a = alpacaAdapter({ store: new WindowsCredStore(join(runtime, 'desk', 'bin', 'TradeDesk.CredStore.exe')), fetch: globalThis.fetch, WebSocketImpl: globalThis.WebSocket, ...alpacaOptions });
+      this.adapters.register(a, { builtin: true }); this.sources.set('alpaca', a.create()); this.sourceStatus.alpaca = { state: 'stopped', reason: 'not-started', detail: null, ...this.adapters.describe('alpaca') };
+    }
     for (const a of adapters) { this.adapters.register(a); this.sources.set(a.id, a.create(a.options || {})); this.sourceStatus[a.id] = { state: 'stopped', reason: 'not-started', detail: null, ...this.adapters.describe(a.id) }; }
     this.markets = new Map(); this.watchers = new Map(); this.clients = new Set(); this.orderSubs = new Map(); // orderSubs: market id → windows subscribed to its order feed
     this.requests = new Map(); this.nextRequest = 1;
@@ -219,6 +241,7 @@ export class DeskService {
     // settings.simCorrections (0–0.2): fraction of simulated trades later cancelled/corrected (synthetic test data; default 0).
     const simCorrections = Number(this.settings.simCorrections); if (simCorrections > 0 && simCorrections <= 0.2) this.sources.get('sim').corrections = simCorrections;
     this.sources.get('schwab').configure?.(this.settings.schwab || {}); // chartEquityLayout (docs/SCHWAB_TRADER_API_REFERENCE.md §11.14)
+    this.sources.get('alpaca')?.configure?.(this.settings.alpaca || {}); // feed (iex | sip | delayed_sip), side quote age, stall window
     await this.studyModules.refresh(true).catch(e => console.warn('[studies] ' + e.message)); // before saved rules are checked (module studies)
     await this.patterns.load();
     if (this.patterns.error) console.error('[desk] ' + this.patterns.error);
@@ -253,6 +276,7 @@ export class DeskService {
     // Day keyframes (docs/DEFINITIONS.md#day-keyframes): built in a worker thread for complete recorded days, after the start's own work.
     if (this.settings.dayKeyframes !== false && process.env.TRADEDESK_DAY_KEYFRAMES !== '0') this.dayKeyframes.start();
     if (this.settings.schwab?.enabled !== false && process.env.TRADEDESK_DESK_AUTOCONNECT !== '0' && await this.sources.get('schwab').ready()) void this.connect('schwab');
+    if (this.sources.has('alpaca') && this.settings.alpaca?.enabled !== false && process.env.TRADEDESK_DESK_AUTOCONNECT !== '0' && await this.sources.get('alpaca').ready()) void this.connect('alpaca');
     // TRADEDESK_DESK_AUTOCONNECT=0 (tests, offline sessions) never touches the Rithmic bridge.
     if (this.settings.autoConnect && process.env.TRADEDESK_DESK_AUTOCONNECT !== '0' && await this.sources.get('rithmic').ready() && process.platform === 'win32') void this.connect('rithmic');
   }
@@ -585,7 +609,7 @@ export class DeskService {
     if (!market) {
       const [source, key] = id.split('|');
       market = new Market(key, { depth: options.depth !== false, mbo: options.mbo !== false, includeConditionTrades: this.settings.includeConditionTrades, heatHalfWindow: this.settings.heatHalfWindow, signals: signalOptions(this.settings.signals) });
-      market.source = source; market.id = id; market.correctionSupport = CORRECTION_SUPPORT[source] || 'not supplied';
+      market.source = source; market.id = id; market.correctionSupport = CORRECTION_SUPPORT[source] || 'not supplied'; market.sideBasis = sideBasisOf(source);
       market.sessionStart = sessionStart(sessionKey(market.inst.exchange, market.inst.root || market.inst.symbol)) * 1000; // grains / YM: their own session group
       this.markets.set(id, market);
     }
@@ -678,7 +702,7 @@ export class DeskService {
     client.send({ t: 'hello', version: 2, platform: process.platform, status: this.status(), settings: this.publicSettings(), alerts: { rules: this.alerts.rules, log: this.alerts.log.slice(-50) }, browserRestore: this.browserState.pending });
     return client;
   }
-  publicSettings() { return { instruments: this.settings.instruments, recorder: this.settings.recorder, autoConnect: this.settings.autoConnect, includeConditionTrades: this.settings.includeConditionTrades, schwab: this.settings.schwab, signals: this.settings.signals || {} }; }
+  publicSettings() { return { instruments: this.settings.instruments, recorder: this.settings.recorder, autoConnect: this.settings.autoConnect, includeConditionTrades: this.settings.includeConditionTrades, schwab: this.settings.schwab, alpaca: this.settings.alpaca, signals: this.settings.signals || {} }; }
   async clientMessage(client, text) {
     let m; try { m = JSON.parse(text); } catch { return; }
     const reply = (value) => client.send({ t: 'reply', rid: m.rid, ...value });
@@ -756,6 +780,11 @@ export class DeskService {
           if (patch.schwab && typeof patch.schwab.enabled === 'boolean') {
             const cur = this.settings.schwab ||= { enabled: true };
             if (patch.schwab.enabled !== cur.enabled) { cur.enabled = patch.schwab.enabled; if (cur.enabled) void this.connect('schwab'); else void this.disconnect('schwab'); }
+          }
+          if (patch.alpaca && typeof patch.alpaca === 'object' && this.sources.has('alpaca')) {
+            const cur = this.settings.alpaca ||= { enabled: true, feed: ALPACA_DEFAULT_FEED };
+            if (typeof patch.alpaca.feed === 'string' && ALPACA_FEEDS[patch.alpaca.feed] && patch.alpaca.feed !== cur.feed) { cur.feed = patch.alpaca.feed; this.sources.get('alpaca').configure?.({ ...cur }); }
+            if (typeof patch.alpaca.enabled === 'boolean' && patch.alpaca.enabled !== cur.enabled) { cur.enabled = patch.alpaca.enabled; if (cur.enabled) void this.connect('alpaca'); else void this.disconnect('alpaca'); }
           }
           if (patch.recorder) {
             const r = patch.recorder;
@@ -858,7 +887,7 @@ export class DeskService {
    * the message carries was available at that position. Live markets: nothing.
    */
   availability(market) { return market.replayPosition ? { at: market.replayPosition() } : {}; }
-  snapshotMessage(market, id = market.id, parts = null) { return { t: 'snapshot', id, source: market.source, ...market.snapshot(parts), bookRefused: market.bookRefused ?? null, sourceAlert: market.sourceAlert ?? null, ...this.availability(market) }; }
+  snapshotMessage(market, id = market.id, parts = null) { return { t: 'snapshot', id, source: market.source, sideBasis: market.sideBasis || sideBasisOf(market.source), ...market.snapshot(parts), bookRefused: market.bookRefused ?? null, sourceAlert: market.sourceAlert ?? null, ...this.availability(market) }; }
   /**
    * Send `market`'s snapshot to client `c` (as `id`). A large one (largeSnapshot: a full day's tape) is captured now and its
    * JSON built in pieces with event-loop turns between them (snapshot-text.mjs); the market's ticks for this client wait
@@ -964,7 +993,7 @@ export class DeskService {
     if (now - w.loggedAt >= WINDOW_MEMORY_LOG_MS) { w.loggedAt = now; console.log('[desk] ' + windowMemoryText(w, now)); }
   }
   status() {
-    const markets = [...this.markets.values()].map(m => ({ ...m.summary(), counters: m.counters, watchers: this.watchers.get(m.id)?.size || 0 }));
+    const markets = [...this.markets.values()].map(m => ({ ...m.summary(), sideBasis: m.sideBasis || sideBasisOf(m.source), counters: m.counters, watchers: this.watchers.get(m.id)?.size || 0 }));
     return { sources: this.sourceStatus, calendar: this.calendarStatus(), recorder: this.recorder ? { enabled: this.recorder.enabled, lines: this.recorder.lines, failures: this.recorder.failures, recovered: this.recorder.recovered.length, recoveredLast: this.recorder.recovered.slice(-5) } : null, markets,
       memory: memoryReport(this.memoryNow()), dayKeyframes: this.dayKeyframes.status(),
       replays: [...this.replays.values()].map(r => ({ id: r.ids[0], group: r.group, ids: r.ids, replaced: r.replaced || [], keys: r.session.keys, key: r.session.keys[0], source: r.session.source, state: r.session.state, speed: r.session.speed, clockUs: r.session.clockUs, firstUs: r.session.firstUs, fromUs: r.session.fromUs, toUs: r.session.toUs, missing: r.session.missing(),
@@ -1215,7 +1244,7 @@ export class DeskService {
   /** Market i of replay r as the desk holds it: its id, source and replay clock (session's), installed under its id. */
   wireReplayMarket(r, session, market, i, fresh) {
     const id = r.ids[i];
-    Object.assign(market, { id, source: r.opts.source, replayClock: () => session.clockUs / 1000, replayPosition: () => ({ lines: session.lines, clockUs: session.clockUs }), correctionSupport: 'replay of ' + r.opts.source + ': ' + (CORRECTION_SUPPORT[r.opts.source] || 'not supplied') });
+    Object.assign(market, { id, source: r.opts.source, replayClock: () => session.clockUs / 1000, replayPosition: () => ({ lines: session.lines, clockUs: session.clockUs }), correctionSupport: 'replay of ' + r.opts.source + ': ' + (CORRECTION_SUPPORT[r.opts.source] || 'not supplied'), sideBasis: sideBasisOf(r.opts.source) });
     if (fresh) market.sessionStart = session.firstUs; // a restored market keeps its own (it may have rolled to a later session)
     market.useReplayTime(); // order-flow signals on recorded receive time, not the wall clock (SignalEngine.replayTime)
     this.markets.set(id, market);
@@ -1799,7 +1828,7 @@ export class DeskService {
         const ctx = kfOn ? this.keyframeContextFor(r, key) : null;
         jobs.push({ root: store, source: r.opts.source, key, id: r.ids[i], fromUs: r.opts.fromUs, toUs: r.opts.toUs, gridUs, firstUs: s.firstUs, targetUs: target, checkpointUs: CHECKPOINT_BASE_US,
           options: { includeConditionTrades: this.settings.includeConditionTrades, heatHalfWindow: this.settings.heatHalfWindow, signals: r.opts.signals || signalOptions(null) },
-          correctionSupport: 'replay of ' + r.opts.source + ': ' + (CORRECTION_SUPPORT[r.opts.source] || 'not supplied'),
+          correctionSupport: 'replay of ' + r.opts.source + ': ' + (CORRECTION_SUPPORT[r.opts.source] || 'not supplied'), sideBasis: sideBasisOf(r.opts.source),
           start: st, keyframes: kfOn ? { store, ctx, ...WORKER_KEYFRAMES, existing: await keyframeTimes(store, ctx) } : null, cost: est.byKey[i] + gridCost,
           chain: kfOn && start.kind === 'fresh' ? { verified: this.verifiedFor(r.opts.source, key) } : null }); // a fresh start's book warm-up may carry a chain (book-warmup.mjs)
       }

@@ -37,10 +37,16 @@ export function observedFor(id: string | null, status: any) {
     if (typeof f.delayed?.[sym] === 'boolean') out.delayed = f.delayed[sym];
     if (f.hours) { const p: any = f.hours.products?.['equity:EQ']; out.hours = { source: f.hours.source, date: f.hours.date, reason: f.hours.reason, phase: p?.phase ?? null, name: p?.name ?? null }; }
   }
+  const a = id.startsWith('alpaca|') ? src?.facts : null; // Alpaca feed/plan facts and this symbol's side-inference counts (server/desk/alpaca.mjs 'SCAP')
+  if (a) {
+    const sym = id.split(':').slice(1).join(':');
+    Object.assign(out, { feed: a.feed ?? null, plan: a.plan ?? null, side: a.side ?? null, refused: a.refused?.[sym] ?? null, symbolLimit: a.symbolLimit ?? null, sideStats: a.sideStats?.[sym] ?? null });
+  }
   return out;
 }
-/** Schwab real-time / delayed label for a market id from the status facts ('RT', 'DLY' or ''). */
+/** Schwab real-time / delayed label for a market id from the status facts ('RT', 'DLY' or ''); Alpaca: the feed ('IEX', 'SIP', 'DLY'). */
 export function realtimeTag(id: string, status: any) {
+  if (id.startsWith('alpaca|')) { const feed = status?.sources?.alpaca?.facts?.feed; return feed === 'sip' ? 'SIP' : feed === 'iex' ? 'IEX' : feed === 'delayed_sip' ? 'DLY' : ''; }
   if (!id.startsWith('schwab|')) return '';
   const d = status?.sources?.schwab?.facts?.delayed?.[id.split(':').slice(1).join(':')];
   return d === true ? 'DLY' : d === false ? 'RT' : '';
