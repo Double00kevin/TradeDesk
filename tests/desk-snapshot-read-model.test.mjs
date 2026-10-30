@@ -389,6 +389,19 @@ test('read-only and coherence: repeated reads change nothing the desk owns; a mi
     assert.deepEqual([model.marketContext('sim|CME:ESZ6').status, model.marketContext('sim|CME:ESZ6').body.reason, model.marketContext(rep.id).body.reason], [404, 'market-not-live', 'market-not-live']);
     const disc = model.discovery();
     assert.deepEqual([disc.markets.map(x => x.id), disc.excluded, disc.readOnly, disc.mode], [[ID, 'rithmic|CME:RTYZ6'], { replays: 1, simulators: 1, other: 0 }, true, 'live']); // sorted by id; the thin-contract fixture above is live too
+    // A malformed live market (no instrument object) is skipped, counted and logged, never fatal to the list; the count follows the markets the list could describe.
+    const bad = live('rithmic|CME:YMZ6'); bad.inst = null; clock.now += 300;
+    const d2 = model.discovery();
+    assert.deepEqual([d2.markets.map(x => x.id), d2.marketCount, d2.truncated, d2.excluded.malformed], [[ID, 'rithmic|CME:RTYZ6'], 2, false, 1]);
+    desk.markets.delete('rithmic|CME:YMZ6');
+    // The book observation clock: a rejected first image (rp 5, no rows) stamps nothing; an applied image stamps; a later rejected one leaves it.
+    const eu = live('rithmic|CME:6EZ6');
+    desk.handle('rithmic', ['QI', 'CME:6EZ6', 5, at(13, 10, 7), [], []]);
+    assert.equal(ctx(model, 'rithmic|CME:6EZ6').sections.book.data?.levelsObservedMs ?? model.observedOf(eu).bookMs, null);
+    clock.now += 100; desk.handle('rithmic', ['QI', 'CME:6EZ6', 0, at(13, 10, 8), [[1.1, 5, 1, 0]], [[1.1005, 5, 1, 0]]]);
+    const stampedAt = model.observedOf(eu).bookMs; assert.equal(stampedAt, clock.now);
+    clock.now += 100; desk.handle('rithmic', ['QI', 'CME:6EZ6', 5, at(13, 10, 9), [], []]);
+    assert.deepEqual([model.observedOf(eu).bookMs, ctx(model, 'rithmic|CME:6EZ6').sections.book.state, ctx(model, 'rithmic|CME:6EZ6').sections.book.reason], [stampedAt, 'unavailable', 'book-refused']); // the refused image keeps the earlier stamp and marks the book refused (DeskService.bookImageResult)
   } finally { await d.close(); }
 });
 
