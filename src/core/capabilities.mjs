@@ -78,7 +78,7 @@ export const ALPACA_EQUITY = Object.freeze({
   greeksOI: ['no', 'Not used: option chains, Greeks and open interest come from Schwab (gamma).'],
   conditions: ['yes', 'SIP trade conditions on every print; prints whose conditions do not update the price are condition trades (TC), prints that update neither price nor volume are counted in the source facts, not on the tape.'],
   corrections: ['yes', 'Trade corrections and cancels/errors (stream c and x messages, automatic with the trades subscription) → TR / TX by trade id.'],
-  realtime: ['conditional', 'Real time on the chosen feed: iex (Basic) is the IEX exchange only, about 2.5 % of US volume; sip (Algo Trader Plus) is the consolidated tape; delayed_sip is 15 minutes late.'],
+  realtime: ['conditional', 'Real time on the chosen feed: iex (Basic) is the IEX exchange only, about 2.5 % of US volume; sip (Algo Trader Plus) is the consolidated tape.'],
   entitlement: ['entitlement', 'The plan behind the feed setting: Basic (free: iex, 30 streamed symbols, 200 REST requests a minute) or Algo Trader Plus (sip, unlimited symbols). A refused feed (409) or symbol (405) is shown here.'],
   session: ['conditional', 'Configured US table (04:00 day start, 09:30–16:00 regular); Schwab market hours when Schwab is connected.'],
 });

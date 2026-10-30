@@ -31,13 +31,13 @@ const iso = us => isoUs(us);
  * WebSocket server on `/v2/<feed>` speaking the documented control messages: connected → auth (402 on a wrong key) →
  * authenticated; subscribe → the whole subscription list, or error 405 for symbols in `limit`; `push(list)` sends data.
  */
-function fakeAlpaca({ rest = () => [404, {}], limit = new Set(), feedAllowed = () => true, rateHeaders = null } = {}) {
+function fakeAlpaca({ rest = () => [404, {}], limit = new Set(), mute = new Set(), feedAllowed = () => true, rateHeaders = null } = {}) {
   const calls = { api: [], ws: [], paths: [] }, sockets = new Set(); let subs = { trades: [], quotes: [], bars: [] };
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x'); calls.api.push({ path: url.pathname, params: Object.fromEntries(url.searchParams), key: req.headers['apca-api-key-id'], secret: req.headers['apca-api-secret-key'] });
     const send = (status, body, extra = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...extra }); res.end(JSON.stringify(body)); };
     if (req.headers['apca-api-key-id'] !== KEYS.key_id) return send(403, { message: 'forbidden' });
-    const [status, body, extra] = rest(url.pathname, url, calls.api.length) || [404, {}];
+    const [status, body, extra] = (await rest(url.pathname, url, calls.api.length)) || [404, {}];
     send(status, body, { ...(rateHeaders || {}), ...(extra || {}) });
   });
   server.on('upgrade', (req, socket) => {
@@ -54,6 +54,7 @@ function fakeAlpaca({ rest = () => [404, {}], limit = new Set(), feedAllowed = (
       }
       if (m.action === 'subscribe' || m.action === 'unsubscribe') {
         const over = (m.trades || []).find(s => limit.has(s));
+        if (m.action === 'subscribe' && (m.trades || []).some(s => mute.has(s))) return; // never answered
         if (m.action === 'subscribe' && over) { ws.send(JSON.stringify([{ T: 'error', code: 405, msg: 'symbol limit exceeded' }])); return; }
         for (const ch of ['trades', 'quotes', 'bars']) { const list = new Set(subs[ch]); for (const s of m[ch] || []) m.action === 'subscribe' ? list.add(s) : list.delete(s); subs[ch] = [...list]; }
         ws.send(JSON.stringify([{ T: 'subscription', ...subs, updatedBars: [], dailyBars: [], statuses: [], lulds: [], corrections: subs.trades, cancelErrors: subs.trades }]));
@@ -164,6 +165,14 @@ test('trade line from the docs examples: odd lot → TC with the raw codes; regu
   for (const time of [10, 30, 20, 40]) ring.push({ time, bid: time, ask: time + 1 });
   assert.deepEqual(ring.rows.map(r => r.time), [20, 30, 40]); // sorted, bounded
   assert.equal(ring.at(35).time, 30); assert.equal(ring.at(40).time, 40); assert.deepEqual(ring.at(5), { afterTrade: true }); assert.equal(new QuoteRing().at(5), null);
+  // Binary search agrees with a linear scan on 5,000 random times; the time-bounded live ring keeps the quote age only (the newest always kept).
+  const big = new QuoteRing(Infinity), times = Array.from({ length: 5000 }, () => Math.floor(Math.random() * 1e6)).sort((a, b) => a - b);
+  for (const time of times) big.push({ time });
+  for (const t of [-1, 0, 123456, 999999, 1e6, 5e5]) { const lin = times.filter(x => x <= t).at(-1); assert.equal(big.at(t)?.time ?? (big.at(t)?.afterTrade ? 'after' : null), lin ?? 'after', 'at ' + t); }
+  const live = new QuoteRing(4096, 30e6);
+  for (const time of [0, 10e6, 50e6]) live.push({ time });
+  assert.deepEqual(live.rows.map(r => r.time), [50e6]); // 0 and 10 s are older than 50 s − 30 s
+  live.push({ time: 70e6 }); live.push({ time: 75e6 }); assert.deepEqual(live.rows.map(r => r.time), [50e6, 70e6, 75e6]);
 });
 
 test('capability facts: side is inferred (conditional, named rule), depth / MBO / order ids no → iceberg and absorption say what they still need; footprint, delta, sweep limited; feed and 405 observed', () => {
@@ -207,7 +216,7 @@ test('stream: auth, subscribe confirmation, quotes → BB (shares), trades → T
     src.send({ op: 'sub', id: 1, ex: 'US', sym: 'spy', depth: true, mbo: true });
     await until(() => of('ACK').length);
     assert.deepEqual(of('ACK')[0], ['ACK', 1, 'sub', true, '']);
-    assert.deepEqual(of('REF')[0].slice(0, 3), ['REF', 1, 0]); assert.equal(of('REF')[0][3][1], 'SPY');
+    assert.deepEqual(of('REF')[0].slice(0, 3), ['REF', 1, 0]); assert.deepEqual([of('REF')[0][3][1], of('REF')[0][3][2]], ['SPY', 'SPY (Alpaca iex)']); // the feed is in the recorded reference row
     assert.deepEqual(of('INC')[0], ['INC', 1, 'US:SPY', 0, [[null, 'None', null, 'None', 0.01, 2]]]);
     assert.deepEqual(f.calls.ws[1], { action: 'subscribe', trades: ['SPY'], quotes: ['SPY'], bars: ['SPY'] });
     assert.deepEqual(f.subs().trades, ['SPY']);
@@ -228,9 +237,10 @@ test('stream: auth, subscribe confirmation, quotes → BB (shares), trades → T
     // Correction naming V:1 (price 500.03, size 100, corrected id 9 → remembered); cancel of 9 names V:1 on the tape; cancel of V:2 directly.
     f.push([{ T: 'c', S: 'SPY', x: 'V', oi: 1, op: 500.02, os: 100, oc: ['@'], ci: 9, cp: 500.03, cs: 100, cc: ['@'], z: 'B', t: iso(t0 + 6000) }]);
     f.push([{ T: 'x', S: 'SPY', i: 9, x: 'V', p: 500.03, s: 100, a: 'C', z: 'B', t: iso(t0 + 7000) }, { T: 'x', S: 'SPY', i: 2, x: 'V', p: 500, s: 200, a: 'E', z: 'B', t: iso(t0 + 8000) }]);
-    await until(() => of('TX').length === 2);
+    f.push([{ T: 'c', S: 'SPY', x: 'V', oi: 3, op: 500.01, os: 50, oc: ['@'], ci: 3, cp: 500.01, cs: 50, cc: ['M'], z: 'B', t: iso(t0 + 9000) }]); // corrected into an official close: no longer a tape print
+    await until(() => of('TX').length === 3);
     assert.deepEqual(of('TR')[0].slice(0, 9), ['TR', 'US:SPY', 'U', t0 + 6000, 'V:1', 500.03, 100, 'B', 'alpaca-correction']);
-    assert.deepEqual(of('TX').map(l => l.slice(0, 6)), [['TX', 'US:SPY', 'U', t0 + 7000, 'V:1', 'alpaca-cancel'], ['TX', 'US:SPY', 'U', t0 + 8000, 'V:2', 'alpaca-error']]);
+    assert.deepEqual(of('TX').map(l => l.slice(0, 6)), [['TX', 'US:SPY', 'U', t0 + 7000, 'V:1', 'alpaca-cancel'], ['TX', 'US:SPY', 'U', t0 + 8000, 'V:2', 'alpaca-error'], ['TX', 'US:SPY', 'U', t0 + 9000, 'V:3', 'alpaca-corrected-to-summary-print']]);
     // The minute bar for 13:31: the desk's prints that update volume are 100 + 200 + 50 + 7 = 357 in 4 trades; the provider says 400 / 5 (it saw one more) → logged, MB still sent.
     f.push([{ T: 'b', S: 'SPY', o: 500.02, h: 500.02, l: 500, c: 500.01, v: 400, n: 5, vw: 500.01, t: iso(US(13, 31)) }]);
     await until(() => of('MB').length);
@@ -241,7 +251,7 @@ test('stream: auth, subscribe confirmation, quotes → BB (shares), trades → T
     await until(() => facts()?.barChecks?.SPY?.disagreed === 1);
     const fx = facts();
     assert.deepEqual([fx.feed, fx.plan.name, fx.plan.symbolLimit, fx.plan.restPerMinute, fx.keys, fx.auth, fx.side.rule, fx.side.maxAgeS, fx.subscribed], ['iex', 'Basic', 30, 200, 'saved', 'authenticated', 'quote-rule', 30, ['SPY']]);
-    assert.deepEqual(fx.sideStats.SPY, { B: 2, S: 1, 'inside-spread': 1, 'no-quote': 0, 'stale-quote': 0, 'quote-after-trade': 0, crossed: 0, locked: 0, 'one-sided-quote': 0 });
+    assert.deepEqual(fx.sideStats.SPY, { B: 2, S: 1, 'inside-spread': 1, 'no-quote': 0, 'stale-quote': 0, 'quote-after-trade': 0, crossed: 0, locked: 0, 'one-sided-quote': 0, 'same-as-live-print': 0 });
     assert.deepEqual(fx.summaryPrints.SPY, { M: 1 }); assert.equal(fx.conditionPrints.SPY, 1);
     assert.deepEqual(fx.barChecks.SPY.last, { minute: US(13, 31), provider: { volume: 400, trades: 5 }, desk: { volume: 357, trades: 4 } });
     // Unsubscribe clears the symbol; the stream is told.
@@ -273,7 +283,7 @@ test('symbol limit (405): the subscription is refused on its ACK, an SE line nam
   } finally { await src.stop(true); f.close(); }
 });
 
-test('history back-fill: paged trades with the side from the quotes of the window, request id on every row, rows after the end dropped, end capped at now, HTE; a failed request ends with HTE 7', async () => {
+test('history back-fill: paged trades with the side from the quotes of the window, request id on every row, rows after the end dropped, end capped at now, HTE; a failed request ends with HTE 1 (failed)', async () => {
   const now = US(14, 0, 0), t0 = US(13, 30, 0);
   const trades = [
     { t: iso(t0 + 1e6), x: 'V', p: 500.02, s: 100, c: ['@'], i: 1, z: 'B' },        // quote at t0: 500.00 / 500.02 → at the ask → B
@@ -304,20 +314,22 @@ test('history back-fill: paged trades with the side from the quotes of the windo
     const api = f.calls.api.filter(c => c.path === '/v2/stocks/trades');
     assert.equal(api.length, 2); assert.equal(api[1].params.page_token, 'p2');
     assert.deepEqual([api[0].params.symbols, api[0].params.feed, api[0].params.sort, api[0].params.limit, api[0].params.start, api[0].params.end], ['SPY', 'iex', 'asc', '10000', iso(t0), iso(now)]); // end = now, never later
-    assert.equal(f.calls.api.find(c => c.path === '/v2/stocks/quotes').params.end, iso(now));
-    assert.deepEqual(f.calls.api.map(c => c.path).slice(0, 3), ['/v2/stocks/quotes', '/v2/stocks/trades', '/v2/stocks/trades']); // quotes first
+    // The quotes of each trade page's own window: page 1 (t0 + 1 s … t0 + 62 s) → [t0, t0 + 62 s] (the 30 s look-back clamped at the request start); page 2 → [t0 + 170 s, now].
+    const qapi = f.calls.api.filter(c => c.path === '/v2/stocks/quotes');
+    assert.deepEqual(qapi.map(c => [c.params.start, c.params.end]), [[iso(t0), iso(t0 + 62e6)], [iso(t0 + 170e6), iso(now)]]);
+    assert.deepEqual(f.calls.api.map(c => c.path).slice(0, 4), ['/v2/stocks/trades', '/v2/stocks/quotes', '/v2/stocks/trades', '/v2/stocks/quotes']); // trades page, then its quotes
     await until(() => facts()?.history?.SPY?.result === 'ok');
     const h = facts().history.SPY;
-    assert.deepEqual([h.rows, h.pages, h.quotePages, h.quotes, h.sideInferred, h.sideUnknown, h.notCounted, h.droppedAfterEnd, h.endUs], [4, 2, 1, 2, 2, 2, 1, 1, now]);
+    assert.deepEqual([h.rows, h.pages, h.quotePages, h.quotes, h.quoteWindowsCut, h.sideInferred, h.sideFromLive, h.sideUnknown, h.notCounted, h.droppedAfterEnd, h.endUs], [4, 2, 2, 4, 0, 2, 0, 2, 1, 1, now]);
     fail = true;
     src.send({ op: 'trades', id: 8, ex: 'US', sym: 'SPY', start: Math.floor(t0 / 1e6), end: 0 });
     await until(() => of('HTE').length === 2);
-    assert.deepEqual(of('HTE')[1], ['HTE', 8, 'US:SPY', 7]);
+    assert.deepEqual(of('HTE')[1], ['HTE', 8, 'US:SPY', 1]); // 1 = failed (7 would read as "no data, not a failure" in the engine)
     await until(() => /^failed/.test(facts()?.history?.SPY?.result || ''));
   } finally { await src.stop(true); f.close(); }
 });
 
-test('history bars: 1Min / 1Day pages → BAR rows (volume, trades, VWAP) and BARE; a bar after the end is dropped; a failure is BARE 7', async () => {
+test('history bars: 1Min / 1Day pages → BAR rows (volume, trades, VWAP) and BARE; a bar after the end is dropped; a failure is BARE 1', async () => {
   const now = US(15, 0), t0 = US(13, 30);
   const f = await fakeAlpaca({ rest: (path, url) => {
     if (path !== '/v2/stocks/bars') return [404, {}];
@@ -333,7 +345,7 @@ test('history bars: 1Min / 1Day pages → BAR rows (volume, trades, VWAP) and BA
     assert.deepEqual([f.calls.api[0].params.timeframe, f.calls.api[0].params.adjustment, f.calls.api[0].params.feed], ['1Min', 'raw', 'iex']);
     src.send({ op: 'bars', id: 6, ex: 'US', sym: 'SPY', type: 'daily', period: 1, start: 0, end: 0 });
     await until(() => of('BARE').length === 2);
-    assert.deepEqual(of('BARE')[1], ['BARE', 6, 'US:SPY', 7]);
+    assert.deepEqual(of('BARE')[1], ['BARE', 6, 'US:SPY', 1]);
   } finally { await src.stop(true); f.close(); }
 });
 
@@ -424,7 +436,7 @@ test('desk: the Alpaca source is a built-in registered adapter; prints reach the
   const runtime = await mkdtemp(join(tmpdir(), 'td-alpaca-'));
   const { DeskService, SIDE_BASIS } = await import('../server/desk/service.mjs');
   const { SnapshotReadModel } = await import('../server/desk/snapshot.mjs');
-  const f = await fakeAlpaca({ rest: path => path === '/v2/stocks/trades' || path === '/v2/stocks/quotes' ? [200, { trades: { SPY: [] }, quotes: { SPY: [] }, next_page_token: null }] : [404, {}] });
+  const f = await fakeAlpaca({ rest: (path, url) => url.searchParams.get('symbols') === 'FAIL' ? [500, { message: 'boom' }] : path === '/v2/stocks/trades' || path === '/v2/stocks/quotes' ? [200, { trades: { SPY: [] }, quotes: { SPY: [] }, next_page_token: null }] : [404, {}] });
   const autoconnect = process.env.TRADEDESK_DESK_AUTOCONNECT; delete process.env.TRADEDESK_DESK_AUTOCONNECT;
   process.env.TRADEDESK_DAY_KEYFRAMES = '0';
   const desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none', simulatorOptions: { historyHours: 0.05 }, alpacaOptions: { store: new MemoryCredStore({ [ALPACA_TARGET]: bundleText() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, retryDelays: [0.05], factsDelayMs: 5, log: () => {} } });
@@ -461,6 +473,13 @@ test('desk: the Alpaca source is a built-in registered adapter; prints reach the
     Object.assign(sec, model.marketContext('alpaca|US:SPY').body.sections); assert.equal(sec.bars1m.state, 'ok', JSON.stringify(sec.bars1m).slice(0, 200));
     assert.equal(sec.bars1m.coverage.sideBasis, 'inferred-quote-rule'); assert.match(sec.bars1m.coverage.capability, /INFERRED by the quote rule/);
     assert.equal(sec.footprint5m.data?.coverage?.sideBasis, 'inferred-quote-rule', JSON.stringify(sec.footprint5m).slice(0, 200));
+    assert.deepEqual([sec.session.data.history.state, sec.session.data.history.failed], ['merged', false]);
+    // A symbol whose back-fill fails (REST 500): the engine marks the history failed and the snapshot API says so (HTE 1, never 7).
+    const bad = await desk.addInstrument('alpaca|US:FAIL', { depth: false, mbo: false });
+    await until(() => bad.historyState === 'failed');
+    const failed = model.marketContext('alpaca|US:FAIL'); assert.equal(failed.status, 200); // the engine keeps historyState 'failed' (historyFailed itself resets once no window is open)
+    assert.deepEqual([failed.body.sections.session.state, failed.body.sections.session.reason, failed.body.sections.session.data?.history?.state], ['partial', 'no-session-volume', 'failed']); // no prints at all: the volume reason comes first, the history state still says failed
+    await desk.removeInstrument('alpaca|US:FAIL');
     // The feed setting: sip → the source reconnects on /v2/sip (the stand-in allows it here) and the settings say so.
     const client = { send() {}, watching: new Set(), stale: new Set() };
     await desk.clientMessage(client, JSON.stringify({ op: 'settings', rid: 1, patch: { alpaca: { feed: 'sip' } } }));
@@ -489,4 +508,63 @@ test('line checker: a stream run of the Alpaca source is a valid adapter run (ev
     const r = check.finish({ waitHistory: false });
     assert.deepEqual(r.errors, []); assert.equal(r.counts.trades, 1);
   } finally { await src.stop(true); f.close(); }
+});
+
+test('an unanswered subscribe times out as pending (ACK true, logged), never hangs the queue; the stream is one connect at a time: a feed change while a retry is pending opens one session on the new path', async () => {
+  const f = await fakeAlpaca({ mute: new Set(['MUTE']) });
+  const { src, logs, of } = await startSource(f, { answerTimeoutMs: 60, retryDelays: [0.25] });
+  try {
+    src.send({ op: 'sub', id: 1, ex: 'US', sym: 'MUTE' }); src.send({ op: 'sub', id: 2, ex: 'US', sym: 'SPY' });
+    await until(() => of('ACK').length === 2);
+    assert.deepEqual(of('ACK').map(l => [l[1], l[3], l[4]]), [[1, true, ''], [2, true, '']]);
+    assert.deepEqual(of('SE'), []); assert.equal(src.facts.refused.MUTE, undefined);
+    assert.match(logs.find(l => /MUTE/.test(l)), /subscription no answer from the stream; subscribed again when the stream is back/);
+    assert.deepEqual(f.subs().trades, ['SPY']); // SPY was confirmed after MUTE timed out: the queue moved on
+    // The stream drops; while the 250 ms retry is pending the feed changes: exactly one new session, on /v2/sip.
+    f.dropAll(); await until(() => of('S').some(l => l[1] === 'reconnecting'));
+    src.configure({ feed: 'sip' });
+    await until(() => of('S').filter(l => l[1] === 'connected').length === 2);
+    await pause(400); // past the old retry
+    assert.deepEqual(f.calls.paths, ['/v2/iex', '/v2/sip']);
+    assert.equal(f.sockets.size, 1);
+    assert.equal(src.retryTimer, null);
+  } finally { await src.stop(true); f.close(); }
+});
+
+test('reconnect seam: a print already emitted live keeps its live side in the back-fill (same trade id), so the merge matches it instead of counting it twice', async () => {
+  const now = US(14, 0), t0 = US(13, 50);
+  // REST quotes put the print inside the spread (would infer unknown); the live stream had it at the ask (buy).
+  const f = await fakeAlpaca({ rest: path => path === '/v2/stocks/trades' ? [200, { trades: { SPY: [{ t: iso(t0 + 1e6), x: 'V', p: 500.01, s: 100, c: ['@'], i: 1, z: 'B' }, { t: iso(t0 + 2e6), x: 'V', p: 500.01, s: 100, c: ['@'], i: 2, z: 'B' }] }, next_page_token: null }]
+    : path === '/v2/stocks/quotes' ? [200, { quotes: { SPY: [{ t: iso(t0), bp: 500.00, bs: 1, ap: 500.02, as: 1 }] }, next_page_token: null }] : [404, {}] });
+  const { src, facts, of } = await startSource(f, { now: () => now / 1000 });
+  try {
+    src.send({ op: 'sub', id: 1, ex: 'US', sym: 'SPY' }); await until(() => of('ACK').length);
+    f.push([{ T: 'q', S: 'SPY', bx: 'V', bp: 500.00, bs: 1, ax: 'V', ap: 500.01, as: 1, t: iso(t0), c: ['R'], z: 'B' }, { T: 't', S: 'SPY', i: 1, x: 'V', p: 500.01, s: 100, c: ['@'], t: iso(t0 + 1e6), z: 'B' }]);
+    await until(() => of('T').length === 1);
+    assert.equal(of('T')[0][6], 'B');
+    src.send({ op: 'trades', id: 5, ex: 'US', sym: 'SPY', start: Math.floor(t0 / 1e6), end: 0 });
+    await until(() => of('HTE').length);
+    const rows = of('T').filter(l => l[2] === 'H');
+    assert.deepEqual(rows.map(l => [l[14], l[6], l[18]]), [['V:1', 'B', 'same-as-live-print'], ['V:2', '', 'inside-spread']]);
+    await until(() => facts()?.history?.SPY?.result === 'ok');
+    assert.deepEqual([facts().history.SPY.sideFromLive, facts().history.SPY.sideUnknown], [1, 1]);
+  } finally { await src.stop(true); f.close(); }
+});
+
+test('a back-fill in progress is aborted by stop (HTE 1, result failed: stopped) and nothing is emitted after it', async () => {
+  const now = US(14, 0), t0 = US(13, 30);
+  let release; const gate = new Promise(r => { release = r; });
+  const f = await fakeAlpaca({ rest: async path => { if (path === '/v2/stocks/trades') { await gate; return [200, { trades: { SPY: [{ t: iso(t0 + 1e6), x: 'V', p: 1, s: 1, c: ['@'], i: 1, z: 'B' }] }, next_page_token: null }]; } return [404, {}]; } });
+  const { src, facts, of } = await startSource(f, { now: () => now / 1000 });
+  try {
+    src.send({ op: 'sub', id: 1, ex: 'US', sym: 'SPY' }); await until(() => of('ACK').length);
+    src.send({ op: 'trades', id: 9, ex: 'US', sym: 'SPY', start: Math.floor(t0 / 1e6), end: 0 });
+    await until(() => f.calls.api.some(c => c.path === '/v2/stocks/trades'));
+    await src.stop(); release();
+    await until(() => of('HTE').length);
+    assert.deepEqual(of('HTE')[0], ['HTE', 9, 'US:SPY', 1]);
+    assert.equal(of('T').length, 0);
+    assert.equal(src.facts.history.SPY.result, 'failed: stopped');
+    void facts;
+  } finally { f.close(); }
 });

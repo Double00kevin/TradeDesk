@@ -68,10 +68,9 @@ export const boundedLabel = v => (typeof v === 'string' && v.length <= 160 && /^
 export const dataTimeUs = m => Math.max(m.tape.length ? m.tape.time[m.tape.length - 1] : 0, m.bbo?.time || 0, m.stats?.lastTime || 0);
 /** The read-model revision of a market: anything that changes bar / footprint results rebuilds them (§6). */
 export const revisionOf = m => `${m.insertSeq || 0}:${m.correctionSeq || 0}:${m.sessionStart || 0}:${m.inst.key}:${m.inst.tickSize}`;
-/** Live market identity (§4): a market of a running non-simulated source, never a replay (checked by state, not by prefix). */
 /** The market's aggressor-side provenance as a fixed code (DeskService.SIDE_BASIS): exchange-stated | inferred-quote-rule | none | synthetic | unknown. */
 export function sideBasisCode(m) { return fixedCode(m?.sideBasis || 'unknown') || 'unknown'; }
-
+/** Live market identity (§4): a market of a running non-simulated source, never a replay (checked by state, not by prefix). */
 export function isLiveMarket(desk, id, market) {
   if (!market || desk.markets.get(id) !== market) return false;
   if (market.replayClock || market.replayPosition || String(id).startsWith('replay-')) return false;

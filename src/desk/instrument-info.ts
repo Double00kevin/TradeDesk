@@ -46,7 +46,7 @@ export function observedFor(id: string | null, status: any) {
 }
 /** Schwab real-time / delayed label for a market id from the status facts ('RT', 'DLY' or ''); Alpaca: the feed ('IEX', 'SIP', 'DLY'). */
 export function realtimeTag(id: string, status: any) {
-  if (id.startsWith('alpaca|')) { const feed = status?.sources?.alpaca?.facts?.feed; return feed === 'sip' ? 'SIP' : feed === 'iex' ? 'IEX' : feed === 'delayed_sip' ? 'DLY' : ''; }
+  if (id.startsWith('alpaca|')) { const feed = status?.sources?.alpaca?.facts?.feed; return feed === 'sip' ? 'SIP' : feed === 'iex' ? 'IEX' : ''; }
   if (!id.startsWith('schwab|')) return '';
   const d = status?.sources?.schwab?.facts?.delayed?.[id.split(':').slice(1).join(':')];
   return d === true ? 'DLY' : d === false ? 'RT' : '';
