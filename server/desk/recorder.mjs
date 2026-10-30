@@ -21,6 +21,7 @@ import { readSeekIndex, segmentFromIndex, readPieceIndex, segmentFromPieces } fr
 import { pruneDerived } from './keyframes.mjs';
 import { segmentRecords, newReport, recoveryFigures, RECOVERY_VERSION } from './recovery.mjs';
 import { BookEvents, BOOK_EVENTS_VERSION, INDEX_BOOK_EVENTS_MAX } from './book-events.mjs';
+import { reportRecorderFailure } from './recording-errors.mjs';
 
 const KEY_INDEX = { HTE: 2, BARE: 2, VAP: 2, INC: 2 };
 
@@ -77,9 +78,10 @@ async function* segmentRead(file, batch, tap, report, intact, skip = 0) {
 }
 
 export class Recorder {
-  constructor(root, { retentionDays = 30, maxBytes = 50 * 1024 ** 3, enabled = true, onSegment = null } = {}) {
+  constructor(root, { retentionDays = 30, maxBytes = 50 * 1024 ** 3, enabled = true, onSegment = null, onFailure = reportRecorderFailure } = {}) {
     this.root = root; this.retentionDays = retentionDays; this.maxBytes = maxBytes; this.enabled = enabled;
     this.onSegment = onSegment; // called once per segment file created (provenance.mjs writer log; docs/DEFINITIONS.md#recording-provenance)
+    this.onFailure = onFailure;
     this.streams = new Map(); // `${source}|${key}` -> {hour, gzip, file}
     this.lines = 0; this.failures = 0; this.errors = []; this.bytesIn = 0; this.lastPrune = 0; this.closing = new Set();
     this.recovered = []; // segments found cut off or damaged by recoverTails (newest last, at most 200)
@@ -88,8 +90,10 @@ export class Recorder {
   /** Count a failed write and keep its details (the last 20): operation, file, error code. */
   fail(op, file, e) {
     this.failures++;
-    this.errors.push({ time: Date.now(), op, file, code: e?.code ?? null, message: String(e?.message ?? e) });
+    const error = { time: Date.now(), op, file, code: e?.code ?? null, message: String(e?.message ?? e) };
+    this.errors.push(error);
     if (this.errors.length > 20) this.errors.shift();
+    try { this.onFailure?.(error); } catch { reportRecorderFailure(error); }
   }
   /** Record one message from `source` (e.g. 'rithmic', 'sim'). */
   write(source, message, receiveUs = Date.now() * 1000) {
@@ -171,10 +175,14 @@ export class Recorder {
    */
   async recoverTails({ days = 7, log = () => {}, now = Date.now(), turn = () => new Promise(r => setImmediate(r)) } = {}) {
     const found = [], since = new Date(now - days * 86400e3).toISOString().slice(0, 10);
-    let dayNames = []; try { dayNames = (await readdir(this.root)).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= since).sort(); } catch { return found; }
-    for (const day of dayNames) for (const source of await readdir(join(this.root, day)).catch(() => [])) {
-      for (const inst of await readdir(join(this.root, day, source)).catch(() => [])) {
-        for (const x of orderSegments(await readdir(join(this.root, day, source, inst)).catch(() => []))) {
+    const list = async path => {
+      try { return await readdir(path); }
+      catch (e) { if (e.code !== 'ENOENT') this.fail('recover-list', path, e); return []; }
+    };
+    const dayNames = (await list(this.root)).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= since).sort();
+    for (const day of dayNames) for (const source of await list(join(this.root, day))) {
+      for (const inst of await list(join(this.root, day, source))) {
+        for (const x of orderSegments(await list(join(this.root, day, source, inst)))) {
           const file = join(this.root, day, source, inst, x.name);
           if ([...this.streams.values()].some(s => s.file === file)) continue; // being written now
           await turn(); // the desk keeps serving between files
@@ -721,6 +729,8 @@ export async function hourIndex(file, { write = true, info = null, turn = null, 
   const side = sidecarOf(file);
   const text = side ? readFile(side, 'utf8') : Promise.reject(Error('not a segment')); text.catch(() => {});
   const st = await retrying(() => stat(file)).catch(e => { if (e.code === 'ENOENT') return null; throw e; }); if (!st) return null;
+  // Windows can report a directory as size zero; it must not be indexed as an empty recording instead of reported.
+  if (!st.isFile()) throw Object.assign(Error('recording segment is not a regular file: ' + file), { code: st.isDirectory() ? 'EISDIR' : 'EINVAL' });
   try {
     const idx = JSON.parse(await text);
     // A damaged segment's figures depend on the recovery rules: an index from older rules is rebuilt (recovery.mjs).
