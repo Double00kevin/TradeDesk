@@ -51,7 +51,7 @@ test('hub boundary: GET only with Allow, the existing Host / Origin / cross-site
     // The plain local read (what Invoke-RestMethod sends: no Origin, no browser headers): discovery.
     const d = await raw(port, { headers: { host } });
     assert.equal(d.status, 200);
-    assert.deepEqual([d.headers['content-type'], d.headers['cache-control'], d.headers['x-content-type-options']], ['application/json', 'no-store', 'nosniff']);
+    assert.deepEqual([d.headers['content-type'], d.headers['cache-control'], d.headers['x-content-type-options']], ['application/json; charset=utf-8', 'no-store', 'nosniff']);
     const disc = json(d);
     assert.deepEqual([disc.schemaVersion, disc.readOnly, disc.mode, disc.markets, disc.marketCount, disc.truncated, disc.timeZone], [1, true, 'live', [], 0, false, 'America/Chicago']);
     assert.ok(Number.isInteger(disc.generatedAtMs) && disc.generatedAt === new Date(disc.generatedAtMs).toISOString() && disc.capturedAt === new Date(disc.capturedAtMs).toISOString() && disc.ageMs >= 0 && disc.ageMs === disc.generatedAtMs - disc.capturedAtMs);
@@ -141,13 +141,16 @@ test('hub budgets and telemetry: 2/s with a burst of 4 → 429 with Retry-After;
 test('plain PowerShell read against the isolated hub (Windows only): Invoke-RestMethod with no headers, tokens or browser context', { skip: process.platform !== 'win32' ? 'PowerShell on Windows only' : false }, async () => {
   const h = await scratchHub();
   try {
-    const run = (url, depth = 3) => new Promise((res, rej) => { const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Invoke-RestMethod '${url}' | ConvertTo-Json -Depth ${depth} -Compress`], { stdio: ['ignore', 'pipe', 'pipe'] }); let out = '', err = ''; p.stdout.on('data', d => { out += d; }); p.stderr.on('data', d => { err += d; }); p.on('exit', code => (code === 0 ? res(out) : rej(Error(err || 'exit ' + code)))); });
+    // The pipe carries UTF-8: on the OEM code page PowerShell 5.1 would best-fit the decoded arrows of the text fields to control bytes.
+    const run = (url, depth = 3) => new Promise((res, rej) => { const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding = [Text.Encoding]::UTF8; Invoke-RestMethod '${url}' | ConvertTo-Json -Depth ${depth} -Compress`], { stdio: ['ignore', 'pipe', 'pipe'] }); let out = '', err = ''; p.stdout.on('data', d => { out += d; }); p.stderr.on('data', d => { err += d; }); p.on('exit', code => (code === 0 ? res(out) : rej(Error(err || 'exit ' + code)))); });
     const d = JSON.parse(await run(h.base + '/api/desk/snapshot', 4));
     assert.deepEqual([d.schemaVersion, d.readOnly, d.mode, Array.isArray(d.markets)], [1, true, 'live', true]);
     await pause(600);
     const w = await deskWindow(h.base); assert.equal((await w.call('watch', { id: 'rithmic|CME:MNQZ6' })).ok, true); w.close(); await pause(300);
     const m = JSON.parse(await run(h.base + '/api/desk/snapshot?market=rithmic%7CCME%3AMNQZ6', 6));
     assert.deepEqual([m.market.id, m.readOnly, m.freshness.status, m.sections.price.state], ['rithmic|CME:MNQZ6', true, 'unavailable', 'unavailable']);
+    // Windows PowerShell 5.1 decodes a body whose charset is not declared as Latin-1: the em dash of the freshness basis then arrives as mojibake. The declared charset keeps it.
+    assert.ok(m.freshness.basis.includes('\u2014'), 'PowerShell 5.1 decoded the UTF-8 text fields (charset declared): ' + m.freshness.basis.slice(80, 120));
     await assert.rejects(run(h.base + '/api/desk/snapshot?market=sim%7CCME%3AESZ6'), /404/);
   } finally { await h.stop(); }
 });

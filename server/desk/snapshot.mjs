@@ -488,7 +488,7 @@ export function snapshotRoute({ req, res, url, desk, model, send }) {
     const bytes = Buffer.byteLength(text, 'utf8');
     if (bytes > LIMITS.responseBytes) { T.internal++; T.lastErrorAtMs = model.now(); model.logError('response-too-large', bytes + ' bytes'); return send(500, { error: 'internal', reason: 'response-too-large' }); }
     T.ok++; model.noteHandle(performance.now() - t0);
-    res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(text);
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }); return res.end(text);
   } catch (e) {
     T.internal++; T.lastErrorAtMs = model.now(); model.logError('internal', e?.message);
     return send(500, { error: 'internal', reason: 'internal-error' });

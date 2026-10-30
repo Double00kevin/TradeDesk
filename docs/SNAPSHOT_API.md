@@ -9,6 +9,8 @@ A bounded, read-only, whitelisted view of the live desk for a local client such 
 
 ## Commands (plain local PowerShell; no headers, tokens or browser context)
 
+Responses are `application/json; charset=utf-8` (declared since the October 30 charset fix, [handoff](handoff/2026-10-30-fix-json-charset.md)); Windows PowerShell 5.1 decodes the text fields correctly from that build on. On an older build it decodes the undeclared charset as Latin-1 (mojibake in the explanatory strings only — numbers, codes and ids are ASCII): use PowerShell 7, or `[Text.Encoding]::UTF8.GetString((Invoke-WebRequest <url>).RawContentStream.ToArray()) | ConvertFrom-Json`.
+
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8740/api/desk/snapshot
 ```
