@@ -1,0 +1,124 @@
+# Desk snapshot API — `GET /api/desk/snapshot` (schema version 1)
+
+A bounded, read-only, whitelisted view of the live desk for a local client such as Kevin's TraderBot. Implementation:
+`server/desk/snapshot.mjs` (route + read model), wired in `server/hub.mjs`; acceptance contract: the
+[approved specification](handoff/2026-10-29-traderbot-snapshot-spec.md) (Kevin, October 29, 2026); delivery report:
+[handoff](handoff/2026-10-29-traderbot-snapshot.md). Tests: `tests/desk-snapshot-read-model.test.mjs`,
+`tests/desk-snapshot-route.test.mjs`. The labelled synthetic sample is
+[`2026-10-29-traderbot-snapshot-sample-synthetic.json`](handoff/2026-10-29-traderbot-snapshot-sample-synthetic.json).
+
+## Commands (plain local PowerShell; no headers, tokens or browser context)
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8740/api/desk/snapshot
+```
+
+```powershell
+Invoke-RestMethod 'http://127.0.0.1:8740/api/desk/snapshot?market=rithmic%7CCME%3AMNQZ6' | ConvertTo-Json -Depth 8
+```
+
+The bare URL is **discovery**: it lists the live markets present and never selects one. The market id comes from
+discovery (`markets[].id`, URL-encoded in `markets[].snapshotUrl`); `rithmic|CME:MNQZ6` above is the example form,
+not proof that MNQZ6 is watched. Convenience wrapper with the same output: `scripts\snapshot.ps1 [-Market <id>]`.
+
+## Boundary
+
+- Loopback only, under the hub's existing policy: a wrong `Host` is 400, a foreign `Origin` 403, a cross-site fetch 403;
+  the `/ws` checks are unchanged. A plain local GET has no Origin and passes. Local processes can read it; TraderBot's
+  per-command approval does not authenticate it to the hub, and local HTTP does not isolate one local application from
+  another. No control, credential, account, log, layout or raw internal state is exposed.
+- `GET` only (anything else 405 with `Allow: GET`); desk disabled 503; rate limit **2 requests/s aggregate, burst 4**,
+  refused with 429 and `Retry-After` (seconds). Every request, including an error or a reused response, counts.
+- One parameter, `market`, at most once, ≤ 64 characters, form `<source>|<EXCHANGE:SYMBOL>` (the desk's instrument id
+  grammar). Anything else: 400 `{ error: 'invalid-query', reason }` with reason `unknown-parameter`,
+  `repeated-parameter` or `malformed-market`. A well-formed id that is not a desk market: 404 `market-not-watched`. A
+  desk market that is not a live one (a simulator or a replay, by its actual source and state): 404 `market-not-live`.
+- A response over 64 KiB is refused as 500 `response-too-large` (the bounds below keep a worst case near 46 KB);
+  internal errors are 500 `internal-error`. No stack trace, path or provider message is ever sent.
+- `Cache-Control: no-store`. A response built within the last **250 ms** for the same key is reused with its original
+  `capturedAt` and section revisions (only `responseId`, `generatedAt` and `ageMs` change).
+- Reads never: call `market.snapshot()`, attach a client, drain signals, request history or chains, refresh or subscribe
+  GEX, add or remove an instrument, touch the recorder or write to disk. They log nothing on success; errors are counted
+  and logged at most once a minute per code. Counters: `GET /api/desk/metrics` → `snapshotApi` (`readOnly: true`,
+  requests / ok / reused / warming / badRequest / notFound / rateLimited / internal, handle p50 / p95 / max ms).
+
+## Clocks and freshness
+
+| Field | Meaning |
+|---|---|
+| `generatedAtMs` / `generatedAt` | when this response was built (UTC epoch ms / ISO of the same instant) |
+| `capturedAtMs` / `capturedAt` | when the read model captured the market state the response reports |
+| `ageMs` | `generatedAtMs − capturedAtMs`: the age of the capture, **not** of the data inside it |
+| `…sourceTimeMs` | the exchange / provider event time of that value (µs on the wire → ms, `sourceTimeUs` kept where ordering matters) |
+| `…observedMs` | when the desk applied the live line carrying that value; `null` for history back-fill and anything restored |
+| `…computedAtMs` | when a derived value (bars, footprint, GEX result) was calculated |
+| `readModel.dataTimeMs` | the market's data clock (newest print / BBO / stats time): the clock that completes bars |
+
+A retained value keeps its own time; nothing is restamped per request. Every section has `state` ∈
+`ok | partial | warming | stale | unavailable`, `data` (`null` with a `reason` when there is none; `[]` when an empty
+list was genuinely observed), a fixed-code `reason` (null when none applies), `provenance` / `revision` and its own
+times. `freshness` at the top level gives `status` (`ok | stale | partial | unavailable`), the 5 s `thresholdMs` and the
+section names per state, so a newly generated response cannot pass old prices, stale GEX inputs or missing sections as
+fresh. The staleness threshold is a client policy for fast markets: a quiet market is `stale` without its feed having
+failed — read `feeds`, `subscription` and `sourceState` separately. GEX keeps its own 5-minute chain policy
+(`chainStaleMs`); a recent computation never resets the chain age. `mode: 'live'` names the data path only.
+
+## Top level (market context)
+
+`schemaVersion` (1) · `responseId` · `readOnly` (true) · the clocks above · `timeZone` (`America/Chicago`, display only)
+· `market` { id, source, exchange, symbol, root, type, description, expiration, currency, pointValue, tickSize,
+priceDecimals, display, variableTick, referenceSource, quantityUnit (`contracts` | `shares`) } · `mode` (`live`) ·
+`feeds` { `<the market's source>`: { state, reason, sinceMs, since, lastUpdateMs (null), lastUpdateBasis }, `all` } ·
+`subscription` { state, reason, subscribed } · `sourceAlert` { code, atMs, at, text } | null · `bookRefused` ·
+`sourceState` · `aggregated` · `readModel` { revision { tape, inserts, corrections, signals, sessionStartMs, key },
+capturedAtMs, dataTimeMs, bars (`ready` | `warming`), observed.lastLineMs } · `analysisPreset` (below) · `freshness` ·
+`sections` · `notes` (fixed codes) · `viewBasis: 'canonical-live-market'` · `matchesActiveWindow: null` ·
+`activeWindowReason: 'active-view-not-observed'`.
+
+**Preset `traderbot-live-v1`** (declared canonical choices, not Kevin's chart settings): the engine session (exchange
+calendar; `session.startMs/start/tradingDate/zone/sessionKey/rth`), bars of 60 s and 300 s, no size filter, 1-grid-tick
+footprint rows, imbalance ratio 3 / minimum 5 / stack 3 / diagonal / zero policy `minimum`, POC = most volume with
+ties to the lower price, bar completion by the data clock, `includeConditionTrades` as the desk setting. Prices are
+numeric price units on the instrument grid (`priceDecimals` exact); VWAP may lie between ticks; quantities are
+contracts or shares and never interchangeable.
+
+## Sections
+
+| Section | `data` | States and reasons |
+|---|---|---|
+| `price` | `last` { price, tick, sourceTimeMs, sourceTimeUs, receivedMs, observedMs, size, side, flags { history, priceOnly, condition, cancelled, corrected, uncertain, late }, provenance (`live-print` \| `history-backfill` \| `level-1-last-price` \| `trade-image`) }; `bid` / `ask` { price, tick, size, sourceTimeMs, observedMs }; `bidAskTimesIndependent: false` + `bboTimeBasis` (one shared BBO time); `spreadTicks`, `spread`; `session` { open / high / low { price, tick, provenance (`provider` \| `observed-session-tape`), providerValue, providerSessionStartMs, providerCurrentSession }, notCurrent, marketMode, openInterest }; `close` (provider CL with its session stated), `settle` (SP, labelled settlement); `priorClose: null`, `changePercent: null`, `priorCloseReason` (identity unproven: never derived from settlement or a current-session close); `ageMs`, `bboAgeMs` | `ok`; `partial` (`no-print-yet`, `bbo-side-missing`); `stale` (`age-over-threshold`: last and BBO both older than 5 s); `unavailable` (`not-subscribed`, `no-prints-or-quotes-yet`) |
+| `session` | startMs/start, tradingDate, zone, segment (`eth`), volume / buy / sell / unknown / delta / trades (observed tape, cancelled excluded, corrected values), `exchangeVolume` { value, source, meaning } (provider figure, separate), vwap, vwapTicks, priceToVwapTicks, priceToVwap, vwapBasis, coverage, unknownSideMeaning, history { state, failed, windowsOpen, ambiguous, sideConflicts, dropped, last }, correctionSeq, corrections, quoteOnly | `ok`; `partial` (`history-loading`, `history-failed`, `no-session-volume`, `quote-only-source`: a stock source has no traded volume and no VWAP); `warming`; `unavailable` (`no-session-established`) |
+| `bars1m` / `bars5m` | up to 30 / 12 real bars ascending: startMs/start, endMs, lastPrintMs, state (`completed` \| `forming` by the data clock), priorSession, OHLC, volume, buy, sell, unknown, delta, trades, history, corrected, uncertain, late; quote-only: volumeSource / volumeMinutes / volumeComplete, buy / sell / delta null. `coverage` { requested, returned, missingIntervalsInWindow (no flat bars), firstBarStartsAtSession, priorSessionBars, history, fewerBecause, quoteOnly, capability, completion } | `ok`; `partial` (`history-loading`, `history-failed`, `quote-only-source`); `warming` (`read-model-warming`: the first read of a long tape, a history insert, a correction or a session change rebuilds in 5 ms slices between requests — read again); `unavailable` (`no-prints-in-session`) |
+| `footprint5m` | the current 300 s bucket by the data clock: barStartMs, barEndMs, barId, state, barDelta, `sessionCumulativeDelta` (separately labelled), OHLC, barVolume, buy, sell, unknown, prints, poc / pocTick, rows (≤ 20 imbalanced rows nearest the bar's last price: price, tick, sell, buy, unknown, buyImbalance, sellImbalance), imbalanceRows, stacks { buy, sell } (price ranges), settings, pocRule, coverage { priced, volume, unknownSide, profileComplete, history, unknownAggressor } | `ok` (`no-prints-in-current-bar` with `rows: []`); `partial` (`profile-incomplete`: a history bar whose profile does not cover its volume — no complete POC / imbalance claim); `warming`; `unavailable` (`quote-only-source`, `no-session-established`) |
+| `orderFlow` | `signals`: the 25 most recently updated (highest `updateRevision` first): id, kind (`sweep` \| `absorption` \| `iceberg`), eventTimeMs, knownAtMs, updateRevision, price, tick, side, sideMeaning (per kind: absorption's side is the absorbing passive side), size, status (`active` \| `revised` \| `withdrawn` \| `broken`), withdrawnAtMs, revisions, lastRevision, corrections (count), evidence (`native-order-id`, `inferred-time-side`, `+stop-run-inferred`, iceberg `native` \| `unclassified` \| `synthetic`, `mbp-volume-rule`), sizeChanges, sizeHistoryGap, kind-specific detail; counts, kept, keepLimit, revised, rulesVersion, engineVersion, dataTimeMs, order, dedupe, meaning | `ok` (`signals: []` when none); `unavailable` (`no-signal-engine`). `truncated` when more than 25 are kept |
+| `book` | bbo { bid, ask, sourceTimeMs, observedMs }; state; the 5 largest displayed bid and ask levels within the nearest 20 per side (price, tick, size, orders, depth; ties → nearer the inside); levelsAvailable, levelsInWindow, imageTimeMs, images, updates, levelsObservedMs, levelsSourceTimeMs (null, reason stated), wait, rebuilt, refused, mbo { state, available, observedMs }, meaning | `ok`; `stale` (`age-over-threshold`); `partial` (`book-rebuilding`); `unavailable` (`depth-not-requested`, `book-refused`, `awaiting-image`, `book-empty`) — never an empty valid book |
+| `gex` | the cached `GexService` result only: source, status, label, summary, underlying, chainSymbol, projectedTo, spot, ratio, `basis` (projected ETF signed-GEX proxy / options on the future / the underlying's own chain — never dealer positioning), method { id, sign, units, greeks, selection, projection }, capturedAtMs (chain receipt at the desk, not an exchange quote time), computedAtMs, chainAgeMs, chainStaleMs, liveOptions, delayed, levels (≤ 20: kind, label, sourceStrike, price, zeroDte, value), levelCount, totals, contracts, profileStrikes, analyticsAsOfMs | `ok`; `stale` (`chain-age-over-threshold`, 5 min, or the result's own stale status); `warming` (`result-loading`); `unavailable` (`not-cached`: no gamma view has produced a result — a GET never creates one; `result-unavailable`) |
+
+Signals are TradeDesk's own rules (`server/desk/signals.mjs`, rules v3), not exchange-verified labels. The order-flow
+window is not an event stream: identify a signal by `id`; a row seen again with a higher `updateRevision` is an update,
+not a new signal; absence from the 25-row window proves neither withdrawal nor continued activity. A cursor / history
+API is outside this contract.
+
+## Discovery (bare URL)
+
+`schemaVersion`, `responseId`, `readOnly`, the clocks, `timeZone`, `mode: 'live'`, `hub` { pid, uptimeS }, `feeds` (every
+source: state, reason, sinceMs, since), `recorder` { enabled, failures }, `markets` (≤ 32, sorted by id: id, source,
+exchange, symbol, root, type, description, expiration, tickSize, priceDecimals, variableTick, referenceSource,
+subscription, capabilities { depth, mbo, mboAvailable, trades (`trades` | `quote-only`), history, book, mboState },
+lastSourceTimeMs, snapshotUrl), `marketCount`, `truncated`, `excluded` { replays, simulators, other }, `preset`,
+`usage`, `notes`. No tape, depth, history or implicit selection.
+
+## What a snapshot cannot claim
+
+The focused chart window or any saved chart / study settings (`matchesActiveWindow: null`); pixel or heatmap
+equivalence; a complete historical footprint after missing data; exchange-complete totals (tape totals are what the
+desk observed); true dealer positions; zero-loss event delivery; a prior close. For a visual comparison, set a panel to
+the same instrument, session and preset. Replays need a separate contract with an availability position.
+
+## Budgets (validated offline; see the handoff for figures)
+
+≤ 4 cached market read models (1 m / 5 m bars trimmed to the reported window); one cooperative warm job at a time in
+≤ 5 ms slices with an event-loop turn between them; a request catches up ≤ 20,000 rows itself; response ≤ 64 KiB;
+250 ms reuse; 2 requests/s with a burst of 4. The cache is keyed by market identity, session start, instrument grid,
+history-insert and correction sequence; a replaced or removed market drops its entry at the next read, and no timer or
+job outlives its market.
