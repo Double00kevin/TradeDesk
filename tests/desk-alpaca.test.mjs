@@ -495,7 +495,7 @@ test('desk: the Alpaca source is a built-in registered adapter; prints reach the
     await until(() => hm.corrections.length === 1 && hm.corrections[0].status === 'unmatched');
     histGate.release();
     await until(() => hm.historyState === 'merged' && hm.tape.length === 2);
-    assert.deepEqual([hm.tradeIds.get('D:42'), hm.tradeIds.get('D:43'), hm.tape.volume], [0, 1, 50]);
+    assert.deepEqual([hm.tradeIds.get('D:42'), hm.tradeIds.get('D:43'), hm.tape.volume], [0, 1, 20]); // 20 + 30 inserted, D:43's 30 already cancelled late inside the merge
     assert.deepEqual([hm.corrections[0].status, hm.tape.size[1], hm.tape.volume], ['applied-late', 0, 20]); // D:43 cancelled late: its 30 shares gone
     f.push([{ T: 'x', S: 'HIST', i: 42, x: 'D', p: 100.02, s: 20, a: 'C', z: 'C', t: iso(Date.now() * 1000) }]);
     await until(() => hm.corrections.length === 2 && hm.corrections[1].status === 'applied');
