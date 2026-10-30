@@ -562,13 +562,14 @@ export class Market {
       this.newLate = this.newLate.map(([i, t]) => [shift(i), t]); this.newMeta = this.newMeta.map(shift);
       for (const w of this.historyWindows.values()) w.index = shift(w.index);
       if (this.historyCandidate != null) this.historyCandidate = shift(this.historyCandidate);
-      // The q-th inserted row (kept[q], a physical row index) lands at positions[q] + q: register its trade id there.
-      if (window.ids?.size) { const list = []; for (let q = 0; q < plan.kept.length; q++) { const id = window.ids.get(plan.kept[q]); if (id) list.push([id, plan.positions[q] + q]); } this.registerHistoryIds(list); }
       // Consumers that keep tape positions (alert cursors) apply the blocks in order (the log keeps the last 64).
       const skip = Math.max(0, blocks.length - 64); this.insertSeq += skip;
       for (let b = skip; b < blocks.length; b++) { this.insertLog.push({ seq: ++this.insertSeq, index: blocks[b].index, count: blocks[b].count }); if (this.insertLog.length > 64) this.insertLog.shift(); }
       this.sessionIndex = session.sessionIndex; this.sessionBase = session.sessionBase;
       this.pv = session.pv; this.sessionHigh = session.sessionHigh; this.sessionLow = session.sessionLow;
+      // The q-th inserted row (kept[q], a physical row index) lands at positions[q] + q: register its trade id there — after the
+      // session figures above, since a correction applied late recomputes them from the tape as it now is.
+      if (window.ids?.size) { const list = []; for (let q = 0; q < plan.kept.length; q++) { const id = window.ids.get(plan.kept[q]); if (id) list.push([id, plan.positions[q] + q]); } this.registerHistoryIds(list); }
     }
     this.flushedTrades = tape.length; // indices shifted: every watcher is re-snapshotted
     if (rp !== 0 && rp !== 7) this.historyFailed = true; // 7: no data in the range (not a failure)
@@ -584,7 +585,10 @@ export class Market {
   registerHistoryIds(list) {
     if (!list.length) return;
     for (const [id, index] of list) { if (this.tradeIds.has(id)) this.duplicateTradeIds++; this.tradeIds.set(id, index); }
-    const e = [...this.tradeIds].sort((a, b) => a[1] - b[1]); this.tradeIdIndex = e.map(x => x[1]); this.tradeIdKeys = e.map(x => x[0]);
+    // The new indexes arrive ascending (positions[q] + q): one linear merge into the tape-order list, no sort of every id of the day.
+    const oldI = this.tradeIdIndex, oldK = this.tradeIdKeys, idx = new Array(oldI.length + list.length), keys = new Array(oldI.length + list.length);
+    for (let a = 0, b = 0, w = 0; w < idx.length; w++) { if (b >= list.length || (a < oldI.length && oldI[a] <= list[b][1])) { idx[w] = oldI[a]; keys[w] = oldK[a]; a++; } else { idx[w] = list[b][1]; keys[w] = list[b][0]; b++; } }
+    this.tradeIdIndex = idx; this.tradeIdKeys = keys;
     for (const [id] of list) {
       const seqs = this.pendingCorrections.get(id); if (!seqs) continue;
       this.pendingCorrections.delete(id);
@@ -937,7 +941,7 @@ export class Market {
     const { id: _id, ...summary } = this.summary(); // the market id names the replay run, not its state
     return canonical({ snap, summary, orders, session: this.session, sessionIndex: this.sessionIndex, sessionBase: this.sessionBase, sessionValues: this.sessionValues,
       pv: this.pv, lastTick: this.lastTick, counters: this.counters, tradeIds: this.tradeIds, pendingCorrections: this.pendingCorrections, allCorrections: this.corrections, bookEvents: this.bookEvents, lastSampleMs: this.lastSampleMs, minuteVolume: [...this.minuteVolume].sort((a, b) => a[0] - b[0]),
-      historyWindows: [...(this.historyWindows || new Map()).values()].map(w => [w.request, w.index, w.rows instanceof HistoryRows ? w.rows.toArray() : w.rows]), historyCounts: [this.historyState, this.historyCandidate ?? null, Boolean(this.sawHistoryMarker), [...(this.historyClosed || [])], this.historyAmbiguous || 0, this.historySideConflicts || 0, this.historyDropped || 0] });
+      historyWindows: [...(this.historyWindows || new Map()).values()].map(w => [w.request, w.index, w.rows instanceof HistoryRows ? w.rows.toArray() : w.rows, ...(w.ids?.size ? [[...w.ids]] : [])]), historyCounts: [this.historyState, this.historyCandidate ?? null, Boolean(this.sawHistoryMarker), [...(this.historyClosed || [])], this.historyAmbiguous || 0, this.historySideConflicts || 0, this.historyDropped || 0] });
   }
   /** Canonical text of the prints' source fields (tape.meta), for the same proofs as stateDigest. */
   metaDigest() { return canonical([...(this.tape.meta || new Map())]); }

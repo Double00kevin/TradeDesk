@@ -193,7 +193,7 @@ export class AlpacaApi {
   latestQuotes(symbols, feed) { return this.get('/v2/stocks/quotes/latest', { symbols: symbols.join(','), feed }); }
 }
 /** µs → RFC-3339 with microseconds (what the start/end parameters take). */
-export const isoUs = us => { const ms = Math.floor(us / 1000), micro = us - ms * 1000; return new Date(ms).toISOString().replace('Z', String(micro).padStart(3, '0') + 'Z'); };
+export const isoUs = us => { us = Math.round(us); const ms = Math.floor(us / 1000), micro = us - ms * 1000; return new Date(ms).toISOString().replace('Z', String(micro).padStart(3, '0') + 'Z'); };
 
 // ---- stream ----------------------------------------------------------------------------------------
 const CONTROL = new Set(['success', 'error', 'subscription']);
@@ -239,7 +239,8 @@ export class AlpacaStream {
             else { this.closeCode = code; this.onError({ code, message: String(m.msg || STREAM_ERRORS[code] || 'error') }); }
           } else if (m.T === 'subscription') {
             const trades = new Set(Array.isArray(m.trades) ? m.trades : []), f = this.inFlight;
-            if (f) { const ok = f.op === 'unsubscribe' ? !trades.has(f.sym) : trades.has(f.sym); if (ok && f.op === 'subscribe') this.subscribed.add(f.sym); if (f.op === 'unsubscribe') this.subscribed.delete(f.sym); this.answer({ ok, code: 0, message: ok ? '' : 'not in the subscription list' }); }
+            this.subscribed = trades; // the server always sends the whole list (reference §3): it is the truth, whichever request it answers
+            if (f) { const ok = f.op === 'unsubscribe' ? !trades.has(f.sym) : trades.has(f.sym); this.answer({ ok, code: 0, message: ok ? '' : 'not in the subscription list' }); }
           }
         }
         if (data.length) this.onData(data);
@@ -283,15 +284,15 @@ export const LIVE_SIDES_MAX = 200000; // trade ids whose live side is remembered
  * per-symbol inference counts, refused symbols, bar cross-checks, history figures, stream state).
  */
 export class AlpacaSource {
-  constructor({ store, fetch: fetchImpl = globalThis.fetch, WebSocketImpl = globalThis.WebSocket, urls = ALPACA_URLS, now = () => Date.now(), retryDelays = [1, 2, 5, 10, 30, 60], feed = DEFAULT_FEED, sideQuoteMaxAgeS = 30, stallMs = 90000, stallCheckMs = 15000, historyQuotePages = 3, historyPageLimit = 10000, log = text => console.log(text), factsDelayMs = 200, sleep = ms => new Promise(r => setTimeout(r, ms)), answerTimeoutMs = 10000 } = {}) {
-    this.store = store; this.fetchImpl = fetchImpl; this.WebSocketImpl = WebSocketImpl; this.urls = urls; this.now = now; this.retryDelays = retryDelays; this.log = log; this.sleep = sleep; this.answerTimeoutMs = answerTimeoutMs;
-    this.feed = FEEDS[feed] ? feed : DEFAULT_FEED; this.sideQuoteMaxAgeUs = Math.max(1, Number(sideQuoteMaxAgeS) || 30) * 1e6; this.stallMs = stallMs; this.stallCheckMs = stallCheckMs; this.historyQuotePages = historyQuotePages; this.historyPageLimit = historyPageLimit;
+  constructor({ store, fetch: fetchImpl = globalThis.fetch, WebSocketImpl = globalThis.WebSocket, urls = ALPACA_URLS, now = () => Date.now(), retryDelays = [1, 2, 5, 10, 30, 60], feed = DEFAULT_FEED, sideQuoteMaxAgeS = 30, stallMs = 90000, stallCheckMs = 15000, historyQuotePages = 3, historyPageLimit = 10000, log = text => console.log(text), factsDelayMs = 200, sleep = ms => new Promise(r => setTimeout(r, ms)), answerTimeoutMs = 10000, historyDeadlineMs = 280000, subscribeRetries = 3 } = {}) {
+    this.store = store; this.fetchImpl = fetchImpl; this.WebSocketImpl = WebSocketImpl; this.urls = urls; this.now = now; this.retryDelays = retryDelays; this.log = log; this.sleep = sleep; this.answerTimeoutMs = answerTimeoutMs; this.historyDeadlineMs = historyDeadlineMs; this.subscribeRetries = subscribeRetries;
+    this.feed = FEEDS[feed] ? feed : DEFAULT_FEED; this.sideQuoteMaxAgeUs = Math.round(Math.max(1, Number(sideQuoteMaxAgeS) || 30) * 1e6); this.stallMs = stallMs; this.stallCheckMs = stallCheckMs; this.historyQuotePages = historyQuotePages; this.historyPageLimit = historyPageLimit;
     this.keys = null; this.api = new AlpacaApi({ keys: () => this.keys, fetch: fetchImpl, urls, now, perMinute: FEEDS[this.feed].perMinute, sleep });
-    this.listeners = new Set(); this.subs = new Set(); this.wanted = false; this.stream = null; this.mode = 'stopped'; this.attempt = 0; this.retryTimer = null; this.timers = []; this.gen = 0;
+    this.listeners = new Set(); this.subs = new Set(); this.wanted = false; this.stream = null; this.mode = 'stopped'; this.attempt = 0; this.retryTimer = null; this.timers = []; this.gen = 0; this.restGen = 0; // gen: one connect at a time; restGen: a stop or a feed change aborts REST work (a stream reconnect does not)
     this.quotes = new Map(); // symbol → QuoteRing of live quotes (the side rule), kept for sideQuoteMaxAge
     this.bbo = new Map(); // symbol → last emitted { bid, ask, bidSize, askSize }
     this.minute = new Map(); // symbol → Map(minuteUs → { v, n }) of the live trades emitted (the bar cross-check)
-    this.aliases = new Map(); // corrected trade id → the original id the tape holds (bounded)
+    this.aliases = new Map(); // 'SYM|corrected trade id' → the original id the tape holds (bounded; ids repeat across symbols and exchanges)
     this.liveSides = new Map(); // 'SYM|tradeId' → the side emitted live, reused by the back-fill for the same print (bounded FIFO)
     this.facts = { feed: this.feed, plan: planFacts(this.feed), keys: 'not-loaded', auth: null, side: { rule: 'quote-rule', maxAgeS: this.sideQuoteMaxAgeUs / 1e6, text: SIDE_RULE_TEXT }, subscribed: [], refused: {}, symbolLimit: null, sideStats: {}, summaryPrints: {}, conditionPrints: {}, barChecks: {}, history: {}, stream: { connectedAt: null, lastMessageAt: null, reconnects: 0, stalls: 0 }, notice: null, at: null };
     this.factsDelayMs = factsDelayMs; this.factsTimer = null; this.everConnected = false; this.probeAt = 0; this.loggedSummary = new Set(); this.loggedBars = new Set(); this.loggedUnanswered = new Set();
@@ -300,12 +301,12 @@ export class AlpacaSource {
   configure(settings = {}) {
     const feed = FEEDS[settings?.feed] ? settings.feed : this.feed, changed = feed !== this.feed;
     this.feed = feed; this.api.perMinute = FEEDS[feed].perMinute; this.facts.feed = feed; this.facts.plan = planFacts(feed);
-    if (Number(settings?.sideQuoteMaxAgeS) > 0) { this.sideQuoteMaxAgeUs = Number(settings.sideQuoteMaxAgeS) * 1e6; this.facts.side.maxAgeS = Number(settings.sideQuoteMaxAgeS); for (const r of this.quotes.values()) r.keepUs = this.sideQuoteMaxAgeUs; }
+    if (Number(settings?.sideQuoteMaxAgeS) > 0) { this.sideQuoteMaxAgeUs = Math.round(Number(settings.sideQuoteMaxAgeS) * 1e6); this.facts.side.maxAgeS = Number(settings.sideQuoteMaxAgeS); for (const r of this.quotes.values()) r.keepUs = this.sideQuoteMaxAgeUs; }
     if (Number(settings?.stallMs) >= 10000) this.stallMs = Number(settings.stallMs);
     this.noteFacts();
     if (changed && this.wanted) {
       this.log('[desk] alpaca feed changed to ' + feed + ' (' + FEEDS[feed].plan + '): reconnecting; the tape keeps the prints of the previous feed until the desk is restarted');
-      clearTimeout(this.retryTimer); this.retryTimer = null; this.stream?.close(); this.stream = null; this.attempt = 0; void this.openStream();
+      clearTimeout(this.retryTimer); this.retryTimer = null; this.restGen++; this.stream?.close(); this.stream = null; this.attempt = 0; void this.openStream();
     }
   }
   onLine(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
@@ -367,7 +368,7 @@ export class AlpacaSource {
     this.retryTimer = setTimeout(() => { this.retryTimer = null; if (this.wanted && !this.stream && gen === this.gen) void this.openStream(); }, delay * 1000);
   }
   async stop(silent = false) {
-    this.wanted = false; this.gen++; for (const t of this.timers) clearInterval(t); this.timers = []; clearTimeout(this.retryTimer); this.retryTimer = null; clearTimeout(this.factsTimer); this.factsTimer = null;
+    this.wanted = false; this.gen++; this.restGen++; for (const t of this.timers) clearInterval(t); this.timers = []; clearTimeout(this.retryTimer); this.retryTimer = null; clearTimeout(this.factsTimer); this.factsTimer = null;
     this.stream?.close(); this.stream = null;
     if (!silent) this.status('stopped', 'operator-stop', 'alpaca');
   }
@@ -464,17 +465,21 @@ export class AlpacaSource {
    */
   correction(sym, key, m, receiveUs) {
     const time = rfc3339Us(m.t), price = num(m.cp), size = num(m.cs); if (time == null) return;
-    const original = tradeIdOf(m.x, m.oi), corrected = tradeIdOf(m.x, m.ci), target = this.aliases.get(original) || original;
-    if (m.ci != null && corrected !== original) { this.aliases.set(corrected, target); if (this.aliases.size > 10000) this.aliases.delete(this.aliases.keys().next().value); }
+    const original = tradeIdOf(m.x, m.oi), corrected = tradeIdOf(m.x, m.ci), target = this.aliases.get(sym + '|' + original) || original;
+    if (m.ci != null && corrected !== original) { this.aliases.set(sym + '|' + corrected, target); if (this.aliases.size > 10000) this.aliases.delete(this.aliases.keys().next().value); }
     if (!conditionClass(Array.isArray(m.cc) ? m.cc : [], typeof m.z === 'string' ? m.z : '').volume) { this.emit(['TX', key, 'U', time, target, 'alpaca-corrected-to-summary-print', receiveUs]); return; }
-    const quote = this.quoteAt(sym, time), side = price > 0 ? inferSide(price, quote, time, this.sideQuoteMaxAgeUs).side : '';
+    // The side: the print's live side unless the price changed and a usable quote at the correction's time says otherwise (a correction
+    // usually arrives long after the trade, when no quote of that time is held; an empty TR side would mean unknown, not unchanged).
+    const known = this.liveSides.get(sym + '|' + target), changed = price > 0 && num(m.op) !== price, inferred = changed ? inferSide(price, this.quoteAt(sym, time), time, this.sideQuoteMaxAgeUs).side : '';
+    const side = inferred || known || '';
+    if (side) this.rememberSide(sym, target, side);
     this.emit(['TR', key, 'U', time, target, price > 0 ? price : null, Number.isInteger(size) && size > 0 ? size : null, side, 'alpaca-correction', receiveUs]);
   }
   /** Trade cancel (a 'C') or error (a 'E') → 'TX'. */
   cancel(sym, key, m, receiveUs) {
     const time = rfc3339Us(m.t); if (time == null) return;
     const id = tradeIdOf(m.x, m.i);
-    this.emit(['TX', key, 'U', time, this.aliases.get(id) || id, m.a === 'E' ? 'alpaca-error' : 'alpaca-cancel', receiveUs]);
+    this.emit(['TX', key, 'U', time, this.aliases.get(sym + '|' + id) || id, m.a === 'E' ? 'alpaca-error' : 'alpaca-cancel', receiveUs]);
   }
   /** Reference row; the description names the feed, so the recording (REF is recorded under the market's key) says which feed its prints come from. */
   refRow(sym) { return ['US', sym, sym + ' (Alpaca ' + this.feed + ')', sym, 'Stock', '', '', 'USD', 1, '', '', null, 'false', 'US', sym, 1, 1, '', '', null, null, null]; }
@@ -490,11 +495,12 @@ export class AlpacaSource {
         this.emit(['REF', c.id || 0, 0, this.refRow(sym)]);
         this.emit(['INC', c.id || 0, key, 0, [[null, 'None', null, 'None', 0.01, 2]]]); // Reg NMS minimum increment; sub-penny prints are placed on the cent grid by the market
         if (!this.stream?.open) { ack(true); this.noteFacts(); return true; } // subscribed when the stream is back (the desk re-sends on 'resubscribed')
-        void this.stream.subscribe(sym).then(r => {
+        const attempt = (stream, tries) => void stream.subscribe(sym).then(r => {
           if (!this.subs.has(sym)) return;
           if (r.ok) { ack(true); this.noteFacts(); return; }
-          if (!r.code) { // no answer, or the stream closed meanwhile: not a refusal — the next session subscribes it again (the desk re-sends on 'resubscribed')
-            if (!this.loggedUnanswered.has(sym)) { this.loggedUnanswered.add(sym); this.log('[desk] alpaca ' + sym + ': subscription ' + r.message + '; subscribed again when the stream is back'); }
+          if (!r.code) { // no answer, or the stream closed meanwhile: not a refusal
+            if (stream === this.stream && stream.open && tries < this.subscribeRetries) { attempt(stream, tries + 1); return; } // the same session, again (bounded)
+            if (!this.loggedUnanswered.has(sym)) { this.loggedUnanswered.add(sym); this.log('[desk] alpaca ' + sym + ': subscription ' + r.message + ' (' + tries + ' attempt' + (tries === 1 ? '' : 's') + '); subscribed again when the stream is back'); }
             ack(true); return;
           }
           const limit = FEEDS[this.feed].symbolLimit, text = r.code === 405 ? 'symbol limit exceeded (Alpaca ' + FEEDS[this.feed].plan + ' plan' + (limit ? ': ' + limit + ' symbols' : '') + '): not subscribed' : r.code === 409 ? 'not in the Alpaca plan (insufficient subscription)' : r.code === 400 ? 'Alpaca refused the symbol (invalid syntax)' : 'not subscribed: ' + r.message;
@@ -502,6 +508,7 @@ export class AlpacaSource {
           if (r.code === 405) { this.facts.symbolLimit = { code: 405, limit, feed: this.feed, keys: Object.keys(this.facts.refused).filter(k => this.facts.refused[k].code === 405), at: this.now(), message: r.message }; this.log('[desk] alpaca ' + text + ' — ' + sym); }
           ack(false, text); this.emit(['SE', key, 'market-data', text, r.code || null]); this.noteFacts();
         });
+        attempt(this.stream, 1);
         return true;
       }
       case 'unsub':
@@ -525,9 +532,12 @@ export class AlpacaSource {
    * the history failed); a stop or a feed change aborts it (HTE 1).
    */
   async history(c, key, sym) {
-    const nowUs = this.now() * 1000, endUs = Math.min(nowUs, (c.end > 0 ? c.end : Infinity) * 1e6), startUs = Math.max(0, (c.start || 0) * 1e6), gen = this.gen;
+    const nowUs = this.now() * 1000, endUs = Math.min(nowUs, (c.end > 0 ? c.end : Infinity) * 1e6), startUs = Math.max(0, (c.start || 0) * 1e6), gen = this.restGen, began = this.now();
     const h = this.facts.history[sym] = { rows: 0, pages: 0, quotePages: 0, quotes: 0, quoteWindowsCut: 0, sideInferred: 0, sideFromLive: 0, sideUnknown: 0, notCounted: 0, droppedAfterEnd: 0, startUs, endUs, result: 'loading' };
-    const live = () => { if (!this.wanted || gen !== this.gen || !this.subs.has(sym)) throw Error('stopped'); };
+    // A stop, a feed change or an unsubscribe aborts; a stream reconnect does not (the REST back-fill does not depend on the stream, and the
+    // desk's reconnect back-fill starts at the last tape time, so an aborted window would never be asked for again). The desk abandons a
+    // request after 300 s: past the source's own deadline the rows fetched so far are ended as failed rather than fetched for nothing.
+    const live = () => { if (!this.wanted || gen !== this.restGen || !this.subs.has(sym)) throw Error('stopped'); if (this.now() - began > this.historyDeadlineMs) throw Error('deadline ' + Math.round(this.historyDeadlineMs / 1000) + ' s'); };
     try {
       if (!(endUs > startUs)) { h.result = 'empty'; this.emit(['HTE', c.id, key, RP.empty]); this.noteFacts(); return; }
       const ring = new QuoteRing(Infinity);
@@ -539,7 +549,7 @@ export class AlpacaSource {
         const rows = (r?.trades?.[sym] || []).map(row => ({ row, t: rfc3339Us(row?.t) })).filter(x => x.t != null);
         if (rows.length) { // the quotes of this page's window, then discarded
           ring.clear();
-          const qStart = Math.max(startUs, rows[0].t - this.sideQuoteMaxAgeUs), qEnd = Math.min(endUs, rows[rows.length - 1].t);
+          const qStart = Math.max(0, rows[0].t - this.sideQuoteMaxAgeUs), qEnd = Math.min(endUs, rows[rows.length - 1].t); // the look-back may reach before the window start (past quotes, not future data)
           let qToken = null, qPages = 0;
           do { const q = await this.api.quotes(sym, qStart, qEnd, this.feed, qToken, this.historyPageLimit); qPages++; h.quotePages++; live(); for (const qr of q?.quotes?.[sym] || []) { const qq = quoteOf(qr); if (qq) { ring.push(qq); h.quotes++; } } qToken = q?.next_page_token || null; } while (qToken && qPages < this.historyQuotePages);
           if (qToken) h.quoteWindowsCut++;
@@ -560,21 +570,21 @@ export class AlpacaSource {
       h.result = h.rows ? 'ok' : 'empty'; this.emit(['HTE', c.id, key, h.rows ? RP.ok : RP.empty]);
     } catch (e) {
       h.result = 'failed: ' + String(e.message || e); this.emit(['HTE', c.id, key, RP.failed]);
-      if (e.message !== 'stopped') this.log('[desk] alpaca ' + sym + ' back-fill failed after ' + h.rows + ' rows: ' + String(e.message || e));
+      if (e.message !== 'stopped') this.log('[desk] alpaca ' + sym + ' back-fill failed after ' + h.rows + ' rows (' + h.pages + ' trade pages): ' + String(e.message || e));
       if (e.message === 'keys-rejected') { this.status('stopped', 'keys-rejected', 'Alpaca refused the saved keys on a REST request — run TradeDesk.cmd alpaca-keys'); void this.stop(true); }
     } finally { this.noteFacts(); }
   }
   /** History bars (minute or daily) → BAR rows (fields as the Rithmic bridge: volume, trades, no aggressor volume, VWAP) and BARE (0, or 1 on a failure or a stop). */
   async bars(c, key, sym) {
-    const gen = this.gen;
+    const gen = this.restGen;
     try {
       const daily = c.type === 'daily', nowUs = this.now() * 1000, endUs = Math.min(nowUs, (c.end > 0 ? c.end : Infinity) * 1e6), startUs = (c.start > 0 ? c.start : endUs / 1e6 - 5 * 86400) * 1e6;
       const step = daily ? 86400e6 : 60e6;
       let token = null;
       do {
-        if (!this.wanted || gen !== this.gen) throw Error('stopped');
+        if (!this.wanted || gen !== this.restGen) throw Error('stopped');
         const r = await this.api.bars(sym, daily ? '1Day' : '1Min', startUs, endUs, this.feed, token, this.historyPageLimit);
-        if (!this.wanted || gen !== this.gen) throw Error('stopped');
+        if (!this.wanted || gen !== this.restGen) throw Error('stopped');
         for (const row of r?.bars?.[sym] || []) { const b = barOf(row); if (!b || b.time > endUs) continue; this.emit(['BAR', c.id, key, daily ? 'daily' : 'minute', b.time, b.time + step, b.open, b.high, b.low, b.close, b.volume, b.trades, -1, -1, b.vwap, null, '', null]); }
         token = r?.next_page_token || null;
       } while (token);

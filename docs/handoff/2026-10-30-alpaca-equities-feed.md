@@ -21,7 +21,7 @@ Branch `claude/alpaca-equities-feed-4d785d` (worktree; the live checkout untouch
 | Browser | `src/desk/store.ts`, `main.ts`, `panels/misc-panels.ts`, `panels/chart-panel.ts`, `panels/market-panel.ts`, `panel-host.ts`, `context.ts`, `instrument-info.ts`, `src/core/source-status.mjs` | Alpaca chip (keys needed / rejected / feed not in plan); Session stats "Aggressor side"; badges; picker exchange US; `observedFor` passes the Alpaca facts to the capability matrix; `realtimeTag` IEX/SIP/DLY; stop-cause words for the Alpaca reasons; `sideBasisText`. |
 | Keys | `scripts/desk/alpaca-keys.mjs` (new), `scripts/desk/TradeDesk.ps1`, `RUNBOOK.md` | `TradeDesk.cmd alpaca-keys` (save / `--status` / `--forget`), modelled on `schwab-login.mjs`. |
 | Docs | `docs/LIVE_PROTOCOL.md` (Alpaca section, side provenance), `docs/PROVIDER_ADAPTERS.md` (sources table), `docs/ADAPTERS.md`, `docs/REFERENCE.md` (capability column), `PROJECT.md` (F20.01–F20.05 under Foundation; V1 note), `STATUS.md` (one bullet) | |
-| Tests | `tests/desk-alpaca.test.mjs` (new, 17) | Below. |
+| Tests | `tests/desk-alpaca.test.mjs` (new, 25) | Below. |
 
 ## Checks actually run (offline; synthetic; not acceptance)
 
@@ -50,6 +50,7 @@ A fresh reviewer (no author reasoning) found one blocker and ten should-fix item
 | 7, 8 | An unanswered subscribe hung the queue; a closed stream left promises pending and reported spurious refusals. | 10 s answer timeout; pending requests settled on close; a code-0 result is "subscribed when the stream is back" (ACK true, logged once), not a refusal. |
 | 9 | The live quote ring held 64 quotes (milliseconds on a busy SIP symbol). | Kept for the side rule's quote age (30 s) with a 4,096 cap. |
 | 10 | The feed was not recorded. | The REF description names the feed (`SPY (Alpaca iex)`, recorded on every subscription); a feed change is logged with the limit that the tape keeps the earlier feed's prints until a restart. |
+| second review (head e9a7942) | Session figures overwritten after a cancel applied late in the merge (wrong high / VWAP); any stream reconnect aborted a REST back-fill in progress (HTE 1, pages lost); corrected-id aliases not keyed by symbol; a late correction wiped the inferred side; an unanswered subscribe never retried on the same session; the id-list rebuild sorted every id; the 30 s quote look-back clamped at the window start; fractional µs on the wire; the digest blind to open windows' ids. | Ids registered after the session figures (test: the cancelled recovered row was the session high — high and VWAP right after the merge); a separate REST abort token (stop, feed change, unsubscribe only; test: a reconnect during a paged back-fill keeps paging, HTE 0) and a 280 s source deadline; aliases per symbol; a correction keeps the live side unless the price changed and a quote is known; subscribe retried 3 times on the same session, the server's subscription list taken as the truth; linear merge into the id list; look-back before the window start; `isoUs` rounds; the digest carries open windows' ids. |
 | 11–13 | Binary frames, back-fill after stop, corrected conditions. | `binaryType = 'arraybuffer'`; history and bars abort on stop or feed change (`HTE`/`BARE` 1); a correction into a print the tape must not count becomes a cancel (`TX`). |
 | 14 | Doc nits. | LIVE_PROTOCOL's TX/TR row names Alpaca; the snapshot JSDoc placement; Session stats labels Alpaca minute volume "IEX exchange only" / "consolidated". |
 
@@ -71,7 +72,7 @@ A fresh reviewer (no author reasoning) found one blocker and ten should-fix item
 2. From a worktree at the merged commit, with the hub of that worktree on another port (never the live checkout): watch `alpaca|US:SPY` during RTH; the Alpaca chip reads connected `alpaca-stream iex (Basic …)`; tape rows arrive with sides; Session stats "Aggressor side: INFERRED …"; Instrument details → capabilities: footprint limited, iceberg/absorption disabled with the reasons.
 3. `GET /api/desk/snapshot?market=alpaca%7CUS%3ASPY` from plain PowerShell: `capabilities.side` = `inferred-quote-rule`, session buy/sell/unknown and `sideBasis` present.
 4. Watch a 31st symbol on Basic → that market's subscription says "symbol limit exceeded (Alpaca Basic plan: 30 symbols)"; the others keep flowing.
-5. Pull the network cable for 10 s (or close the stream) → chip "reconnecting", then "connected"; the tape gap is back-filled (`HTO reconnect` in the recording).
+5. Pull the network cable for 10 s (or close the stream) → chip "reconnecting", then "connected"; the tape gap is back-filled (`HTO reconnect` in the recording); a back-fill that was paging when the stream dropped continues (it does not depend on the stream).
 6. Set the feed to `sip` on the Basic plan → chip "feed not in plan" (409); set it back to `iex` and enable → connected.
 
 ## Needs Kevin

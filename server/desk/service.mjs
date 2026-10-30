@@ -241,7 +241,7 @@ export class DeskService {
     // settings.simCorrections (0–0.2): fraction of simulated trades later cancelled/corrected (synthetic test data; default 0).
     const simCorrections = Number(this.settings.simCorrections); if (simCorrections > 0 && simCorrections <= 0.2) this.sources.get('sim').corrections = simCorrections;
     this.sources.get('schwab').configure?.(this.settings.schwab || {}); // chartEquityLayout (docs/SCHWAB_TRADER_API_REFERENCE.md §11.14)
-    this.sources.get('alpaca')?.configure?.(this.settings.alpaca || {}); // feed (iex | sip | delayed_sip), side quote age, stall window
+    this.sources.get('alpaca')?.configure?.(this.settings.alpaca || {}); // feed (iex | sip), side quote age, stall window
     await this.studyModules.refresh(true).catch(e => console.warn('[studies] ' + e.message)); // before saved rules are checked (module studies)
     await this.patterns.load();
     if (this.patterns.error) console.error('[desk] ' + this.patterns.error);
