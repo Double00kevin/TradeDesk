@@ -104,13 +104,17 @@ export class SnapshotReadModel {
     this.bucket = { tokens: LIMITS.burst, at: now() };
     this.telemetry = { readOnly: true, requests: 0, ok: 0, reused: 0, warming: 0, badRequest: 0, notFound: 0, rateLimited: 0, unavailable: 0, internal: 0, lastErrorAtMs: null, warmJobs: 0, handleMs: [] , logSuppressed: 0 };
     this.logged = new Map(); // error code → last log time (one line per minute per code)
-    desk.lineObserver = (market, line) => this.observe(market, line);
+    desk.lineObserver = (market, line, changed) => this.observe(market, line, changed);
   }
-  /** DeskService.applyLine hook: desk application time per component (live lines only). Constant work; no state on the Market. */
-  observe(market, line) {
+  /**
+   * DeskService.applyLine hook: desk application time per component, live lines only. `changed` is Market.apply's own answer
+   * (true when the line changed client-visible state), so a dropped print, a history row (its window, not the tape), a trade
+   * image or a level update before the book's image stamps nothing. Constant work; no state on the Market.
+   */
+  observe(market, line, changed = true) {
     let o = this.observed.get(market); if (!o) this.observed.set(market, o = { tradeMs: null, bboMs: null, bookMs: null, mboMs: null, lineMs: null });
     const t = this.now(); o.lineMs = t;
-    switch (line[0]) { case 'T': case 'TC': if (line[2] !== 'H') o.tradeMs = t; break; /* a history row (cb H) goes to its window, not the tape */ case 'BB': o.bboMs = t; break; case 'Q': case 'QI': o.bookMs = t; break; case 'D': case 'DE': o.mboMs = t; break; }
+    switch (line[0]) { case 'T': case 'TC': case 'LP': if (changed) o.tradeMs = t; break; case 'BB': o.bboMs = t; break; case 'Q': case 'QI': if (changed) o.bookMs = t; break; case 'D': case 'DE': o.mboMs = t; break; }
   }
   observedOf(market) { return this.observed.get(market) || { tradeMs: null, bboMs: null, bookMs: null, mboMs: null, lineMs: null }; }
   /** Bounded telemetry for /api/desk/metrics (read-only; counters only). */
@@ -262,14 +266,17 @@ export class SnapshotReadModel {
   // ---- sections ----------------------------------------------------------------------------------------------------------
   priceSection(m, observed, now) {
     const inst = m.inst, t = m.tape, n = t.length, prov = {};
+    // One retained observation: the tape's last row with its own (corrected) values, times and flags; a trade image (a price
+    // reference with no print behind it) only while the tape is empty. Market.lastTick is not combined with a row's fields.
     let last = null;
-    if (m.lastTick != null) {
-      const i = n ? n - 1 : -1, f = i >= 0 ? t.flags[i] : 0, meta = i >= 0 ? t.meta?.get(i) : null;
-      const sourceUs = i >= 0 ? (t.lateSource.get(i) ?? t.time[i]) : (m.stats.lastTime || null);
-      last = { price: priceOf(inst, m.lastTick), tick: m.lastTick, sourceTimeMs: ms(sourceUs), sourceTimeUs: num(sourceUs), receivedMs: meta ? ms(meta[2]) : null, observedMs: f & FLAG.HISTORY ? null : observed.tradeMs,
-        size: i >= 0 && !(f & FLAG.PRICE_ONLY) ? t.size[i] : null, side: i >= 0 && !(f & FLAG.PRICE_ONLY) ? t.side[i] : null,
+    if (n) {
+      const i = n - 1, f = t.flags[i], meta = t.meta?.get(i), sourceUs = t.lateSource.get(i) ?? t.time[i];
+      last = { price: priceOf(inst, t.tick[i]), tick: t.tick[i], sourceTimeMs: ms(sourceUs), sourceTimeUs: num(sourceUs), receivedMs: meta ? ms(meta[2]) : null, observedMs: f & FLAG.HISTORY ? null : observed.tradeMs,
+        size: !(f & FLAG.PRICE_ONLY) ? t.size[i] : null, side: !(f & FLAG.PRICE_ONLY) ? t.side[i] : null,
         flags: { history: Boolean(f & FLAG.HISTORY), priceOnly: Boolean(f & FLAG.PRICE_ONLY), condition: Boolean(f & FLAG.CONDITION), cancelled: Boolean(f & FLAG.CANCELLED), corrected: Boolean(f & FLAG.CORRECTED), uncertain: Boolean(f & FLAG.UNCERTAIN), late: Boolean(f & FLAG.LATE) },
-        provenance: i < 0 ? 'trade-image' : f & FLAG.HISTORY ? 'history-backfill' : f & FLAG.PRICE_ONLY ? 'level-1-last-price' : 'live-print' };
+        provenance: f & FLAG.HISTORY ? 'history-backfill' : f & FLAG.PRICE_ONLY ? 'level-1-last-price' : 'live-print' };
+    } else if (m.lastTick != null) {
+      last = { price: priceOf(inst, m.lastTick), tick: m.lastTick, sourceTimeMs: null, sourceTimeUs: null, receivedMs: null, observedMs: null, size: null, side: null, flags: null, provenance: 'trade-image' };
     }
     const bboMs = ms(m.bbo.time), bid = m.bbo.bid != null ? { price: priceOf(inst, m.bbo.bid), tick: m.bbo.bid, size: num(m.bbo.bidSize), sourceTimeMs: bboMs, observedMs: observed.bboMs } : null;
     const ask = m.bbo.ask != null ? { price: priceOf(inst, m.bbo.ask), tick: m.bbo.ask, size: num(m.bbo.askSize), sourceTimeMs: bboMs, observedMs: observed.bboMs } : null;
@@ -429,10 +436,11 @@ export class SnapshotReadModel {
     if (!r) return section('unavailable', null, 'not-cached', { provenance: 'GexService.results (cached only; a GET never fetches, subscribes or refreshes)' });
     const capturedAtMs = num(r.capturedAt), chainAgeMs = capturedAtMs != null ? Math.max(0, now - capturedAtMs) : null;
     const levels = (r.levels || []).slice(0, LIMITS.gexLevels).map(l => ({ kind: fixedCode(l.kind), label: boundedLabel(l.label), sourceStrike: num(l.source), price: num(l.price), zeroDte: Boolean(l.zeroDte), value: num(l.value) }));
-    const projected = r.ratio != null && r.ratio !== 1 || (r.projectedTo && r.underlying && r.projectedTo !== r.underlying);
+    const fop = r.source === 'cme' || r.source === 'schwab-fop'; // options on the future: strikes are the market's own, whatever the symbol conventions
+    const projected = !fop && r.source === 'schwab' && ((r.ratio != null && r.ratio !== 1) || (r.projectedTo && r.chainSymbol && r.projectedTo !== r.chainSymbol));
     const sym = v => (typeof v === 'string' && /^[A-Za-z0-9 ._/-]{1,40}$/.test(v) ? v : null);
     const data = { source: fixedCode(r.source), status: fixedCode(r.status), label: boundedLabel(r.label), summaryWithheld: true, underlying: sym(r.underlying), chainSymbol: sym(r.chainSymbol), projectedTo: sym(r.projectedTo), spot: num(r.spot), ratio: num(r.ratio),
-      basis: projected ? 'projected ETF signed-GEX proxy: option strikes of ' + (sym(r.chainSymbol) || sym(r.underlying)) + ' mapped onto ' + sym(r.projectedTo) + ' by the ratio; not futures options and not dealer positioning' : (r.source === 'cme' || r.source === 'schwab-fop') ? 'options on the future (strikes are the market\'s own); signed-GEX proxy, not dealer positioning' : 'the underlying\'s own option chain; signed-GEX proxy, not dealer positioning',
+      basis: fop ? 'options on the future (' + (r.source === 'cme' ? 'CME feed' : 'Schwab futures-option quotes') + '; strikes are the market\'s own); signed-GEX proxy, not dealer positioning' : projected ? 'projected ETF signed-GEX proxy: option strikes of ' + (sym(r.chainSymbol) || sym(r.underlying)) + ' mapped onto ' + sym(r.projectedTo) + ' by the ratio; not futures options and not dealer positioning' : 'the underlying\'s own option chain; signed-GEX proxy, not dealer positioning',
       method: r.method ? { id: boundedLabel(r.method.id), sign: boundedLabel(r.method.sign), units: boundedLabel(r.method.units), greeks: boundedLabel(r.method.greeks), selection: boundedLabel(r.method.selection), projection: boundedLabel(r.method.projection) } : null,
       capturedAtMs, capturedAt: iso(capturedAtMs), capturedAtMeaning: 'chain receipt at the desk, not an exchange quote time', computedAtMs: num(r.computedAt), computedAt: iso(num(r.computedAt)), chainAgeMs, chainStaleMs: LIMITS.chainStaleMs,
       liveOptions: r.liveOptions ? { atMs: num(r.liveOptions.at), updated: Boolean(r.liveOptions.updated), symbols: sym(String(r.liveOptions.symbols ?? '')) } : null, delayed: r.delayed ?? null,

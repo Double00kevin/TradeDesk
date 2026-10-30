@@ -55,6 +55,8 @@ A fresh reviewer (no sight of the author's reasoning) found no blocking defect, 
 
 After the fixes: read model **11/11**, route **4/4**, worst case 45,591 bytes, longest warm slice 5.0 ms.
 
+**Codex's review of 3a466db** (three P2 findings, on the PR) is resolved in the following commit: (a) `price.last` is one retained observation — the tape's last row with its corrected values and flags (a correction of the last trade no longer shows the old `Market.lastTick` with the corrected size), and a `trade-image` price reference only while the tape is empty; (b) the observation clock moves only when `Market.apply` accepted the line — its own `changed` result is now passed to the observer — so a history row, a dropped print, a trade image or a level update before the book's image stamps nothing, and a Schwab last price (`LP`) does; (c) a futures-option GEX result (`schwab-fop`, `cme`) is classified by its source before any symbol comparison (`/NQZ26` vs `NQZ6`), so it is never described as an ETF projection. Each has a literal case in the read-model suite.
+
 ## Limits and what remains
 
 - **Not installed.** The live checkout stays at b6e9b16 with the running hub 38928; `main` is 767141d (PRs #101, #102 merged, not installed). This PR is a hub route plus one observer line in the live ingestion path: low-risk by the operating policy's list, but it ships with the uninstalled recorder change (#102) in any install of `main`, so Kevin's wave-level decision covers that install — see the recommendation below.

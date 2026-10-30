@@ -466,10 +466,25 @@ test('source text never reaches a response: refusal text, source reasons, book r
     assert.deepEqual([b.sections.gex.data.label, b.sections.gex.data.summaryWithheld, b.sections.gex.data.underlying, b.sections.gex.data.method.greeks, b.sections.gex.data.levels[0].kind, b.sections.gex.data.levels[0].label, b.sections.gex.data.liveOptions.symbols], ['label-withheld', true, null, 'label-withheld', 'source-text-withheld', 'label-withheld', null]);
     // Ordinary desk ids and labels pass unchanged.
     assert.deepEqual([fixedCode('login-complete'), fixedCode('feed gap'), fixedCode(null), boundedLabel('Micro E-mini Nasdaq-100 Dec 2026'), boundedLabel('QQQ options (Schwab) → MNQZ6')], ['login-complete', 'feed gap', null, 'Micro E-mini Nasdaq-100 Dec 2026', 'QQQ options (Schwab) → MNQZ6']);
-    // A history row (cb H) does not stamp the last print's desk observation time.
+    // The observation clock moves only when Market.apply accepted a print: a history row (cb H), a dropped print (no size), a trade image and a
+    // level update before the book's image stamp nothing; a Schwab last price (LP) does.
     const before = ctx(model, ID).sections.price.data.last.observedMs; clock.now += 1000;
     desk.openHistoryWindow('rithmic', m, 'subscribe', 0, 9); desk.handle('rithmic', ['T', A, 'H', at(13, 9, 0), 24999, 1, 'B', '', '', '', at(13, 9, 0), 0, 0, 9, 'h9']);
+    desk.handle('rithmic', ['T', A, 'U', at(13, 10, 7), 24999, 0, 'B', '', '', '', at(13, 10, 7), 0, 0, 0, 'drop']); desk.handle('rithmic', ['T', A, 'I', 0, 24990, null, '', '', '', '', 0, 0, 0, 0, '']);
     assert.equal(ctx(model, ID).sections.price.data.last.observedMs, before);
+    const q = live('schwab|US:QQQ'); desk.handle('schwab', ['LP', 'US:QQQ', 612.34, at(13, 10, 5)]);
+    assert.equal(ctx(model, 'schwab|US:QQQ').sections.price.data.last.observedMs, clock.now); void q;
+    // The last price is one retained observation: a correction of the last trade shows the corrected price, size and flag together (never Market.lastTick with a corrected row).
+    desk.handle('rithmic', TR(A, at(13, 10, 8), 'p1', 25010, 3, 'S'));
+    const lp = ctx(model, ID).sections.price.data.last;
+    assert.deepEqual([lp.price, lp.size, lp.side, lp.flags.corrected, lp.provenance, m.lastTick], [25010, 3, -1, true, 'live-print', 99960]); // lastTick is still the trade image's 24990: not used
+    // A trade image alone (no print yet) is a price reference without times or size.
+    const img = live('rithmic|CME:ESZ6'); desk.handle('rithmic', ['T', 'CME:ESZ6', 'I', 0, 6000, null, '', '', '', '', 0, 0, 0, 0, '']); img.bbo.time = 0;
+    const il = ctx(model, 'rithmic|CME:ESZ6').sections.price.data.last;
+    assert.deepEqual([il.price, il.provenance, il.sourceTimeMs, il.size, il.flags], [6000, 'trade-image', null, null, null]);
+    // A futures-option result is classified by its source, not by comparing symbol conventions (/NQZ26 vs NQZ6).
+    desk.gex.results.set('rithmic|CME:ESZ6', { market: 'rithmic|CME:ESZ6', source: 'schwab-fop', status: 'ok', label: 'ES futures options (Schwab stream)', computedAt: clock.now, capturedAt: clock.now, underlying: '/ESZ26', spot: 6000, ratio: 1, projectedTo: 'ESZ6', method: GEX_METHOD, levels: [], profile: [], delayed: false });
+    assert.match(ctx(model, 'rithmic|CME:ESZ6').sections.gex.data.basis, /^options on the future \(Schwab futures-option quotes/);
   } finally { await d.close(); }
 });
 

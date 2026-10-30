@@ -426,8 +426,8 @@ export class DeskService {
     const type = line[0];
     if (type === 'HTE') return this.mergeLive(name, market, line[1], line[3]);
     if (type === 'QI') this.bookImageResult(market, line);
-    market.apply(line);
-    this.lineObserver?.(market, line); // desk application time per component, for read-only readers (server/desk/snapshot.mjs); never market state
+    const changed = market.apply(line);
+    this.lineObserver?.(market, line, changed); // desk application time per component, for read-only readers (server/desk/snapshot.mjs); never market state
     if (type === 'TX' || type === 'TR') this.resnapshot(market); // rows the windows already hold changed
     if (type === 'GAP') void this.recover(name, market);
   }
