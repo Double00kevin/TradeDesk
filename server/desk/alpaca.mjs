@@ -384,7 +384,7 @@ export class AlpacaSource {
     const now = this.now(), silent = now - Math.max(s.lastMessageAt || 0, this.facts.stream.connectedAt || 0);
     if (silent < this.stallMs || now - this.probeAt < this.stallMs) return;
     this.probeAt = now;
-    const candidates = [...this.subs].filter(s => !this.facts.refused[s] && !this.facts.unconfirmed[s]); if (!candidates.length) return; // a refused or unconfirmed symbol has no stream quotes by its own state
+    const candidates = [...this.subs].filter(s => !this.facts.refused[s]); if (!candidates.length) return; // a refused symbol has no stream quotes by its own state; an unconfirmed one is probed (a session that confirms nothing and sends nothing is a stall)
     const sym = candidates[this.probeIndex++ % candidates.length]; // a different symbol each time
     let latest = null;
     try { const r = await this.api.latestQuotes([sym], this.feed); latest = quoteOf(r?.quotes?.[sym]); } catch { return; } // the probe failing proves nothing
@@ -502,6 +502,7 @@ export class AlpacaSource {
         if (!this.stream?.open) { ack(true); this.noteFacts(); return true; } // subscribed when the stream is back (the desk re-sends on 'resubscribed')
         const token = {}; this.subTokens.set(sym, token); // this subscription's retry chain (an unsub + re-sub starts a new one; the old chain stops)
         const attempt = (stream, tries) => void stream.subscribe(sym).then(r => {
+          if (!this.wanted) return; // resolved by the stop's close: the source is stopped, the desk already marked its markets waiting
           if (!this.subs.has(sym) || this.subTokens.get(sym) !== token) { if (r.ok && !this.subs.has(sym) && stream === this.stream && stream.open && !stream.queue.some(q => q.sym === sym) && stream.inFlight?.sym !== sym) void stream.unsubscribe(sym); if (!this.subs.has(sym)) ack(false, 'unwatched'); return; } // unwatched meanwhile with no unsubscribe queued: undo the server-side subscription
           if (r.ok) { if (this.facts.unconfirmed[sym]) { delete this.facts.unconfirmed[sym]; this.emit(['SE', key, 'market-data', 'subscription confirmed by the stream on a later attempt', 0]); } ack(true); this.noteFacts(); return; }
           if (!r.code) { // no answer, or the stream closed meanwhile: not a refusal
@@ -517,6 +518,7 @@ export class AlpacaSource {
             }
             ack(true); this.noteFacts(); return;
           }
+          delete this.facts.unconfirmed[sym]; // a refusal is the answer (the desk's market keeps 'subscribed' when this comes on a later retry: stated limit, the SE names the refusal)
           const limit = FEEDS[this.feed].symbolLimit, text = r.code === 405 ? 'symbol limit exceeded (Alpaca ' + FEEDS[this.feed].plan + ' plan' + (limit ? ': ' + limit + ' symbols' : '') + '): not subscribed' : r.code === 409 ? 'not in the Alpaca plan (insufficient subscription)' : r.code === 400 ? 'Alpaca refused the symbol (invalid syntax)' : 'not subscribed: ' + r.message;
           this.facts.refused[sym] = { code: r.code, message: r.message, at: this.now() };
           if (r.code === 405) { this.facts.symbolLimit = { code: 405, limit, feed: this.feed, keys: Object.keys(this.facts.refused).filter(k => this.facts.refused[k].code === 405), at: this.now(), message: r.message }; this.log('[desk] alpaca ' + text + ' — ' + sym); }
@@ -574,7 +576,7 @@ export class AlpacaSource {
           const lastQuoteUs = qToken ? (ring.latest?.time ?? -1) : Infinity; // the quote pages stopped: no quote is known for later trades of this page
           for (const { row, t } of rows) {
             if (t > endUs) { h.droppedAfterEnd++; continue; }
-            const known = this.liveSides.get(sym + '|' + tradeIdOf(row.x, row.i));
+            const known = this.sideOf(sym, tradeIdOf(row.x, row.i)); // live first, then an earlier back-fill of the same print
             let quote = known == null ? ring.at(t) : null;
             if (quote && !quote.afterTrade && t > lastQuoteUs) quote = null;
             const line = tradeLine(key, row, { cb: 'H', receiveUs: t, requestId: c.id, quote, maxAgeUs: this.sideQuoteMaxAgeUs, side: known == null ? null : known });

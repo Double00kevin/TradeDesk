@@ -622,7 +622,7 @@ test('a stream reconnect does not abort a REST back-fill in progress: the second
     await until(() => of('HTE').length);
     assert.deepEqual(of('HTE')[0], ['HTE', 9, 'US:SPY', 0]);
     assert.deepEqual(of('T').filter(l => l[2] === 'H').map(l => l[14]), ['V:1', 'V:2']);
-    assert.equal(facts().history.SPY.result, 'ok');
+    await until(() => facts()?.history?.SPY?.result === 'ok'); // the facts line follows the HTE after factsDelayMs
   } finally { await src.stop(true); f.close(); }
 });
 
@@ -707,8 +707,7 @@ test('a subscription confirmed after its attempt timed out is cleared from the u
     src.send({ op: 'sub', id: 1, ex: 'US', sym: 'LATE' });
     await until(() => of('SE').length === 1); // timed out at 30 ms: "not confirmed"; the server answers at 60 ms
     await until(() => f.subs().trades.includes('LATE'));
-    await until(() => of('SE').length === 2 && facts()?.unconfirmed && !facts().unconfirmed.LATE, 3000); // the retry resolved at once (already subscribed) and cleared it
-    assert.match(of('SE')[1][3], /confirmed by the stream on a later attempt/);
+    await until(() => of('SE').some(l => /confirmed by the stream on a later attempt/.test(l[3])) && facts()?.unconfirmed && !facts().unconfirmed.LATE, 3000); // the retry resolved at once (already subscribed) and cleared it
     // sub AAA (confirmed), unsub AAA, sub AAA again before the unsubscribe is answered: the second sub is queued, so the server ends subscribed.
     src.send({ op: 'sub', id: 2, ex: 'US', sym: 'AAA' }); await until(() => f.subs().trades.includes('AAA'));
     src.send({ op: 'unsub', id: 3, ex: 'US', sym: 'AAA' }); src.send({ op: 'sub', id: 4, ex: 'US', sym: 'AAA' });
@@ -734,4 +733,17 @@ test('engine: an id registered again by a later back-fill drops its older tape-o
   assert.deepEqual([m.tape.length, m.tradeIds.get('X'), m.tape.size[m.tradeIds.get('X')], m.tradeIdIndex, m.tradeIdKeys], [4, 2, 4, [0, 1, 2], ['A', 'B', 'X']]); // X moved once: it still names the 4-lot back-filled print
   m.apply(['TX', 'US:SPY', 'U', US(13, 41), 'X', 'test', US(13, 41)]);
   assert.deepEqual([m.tape.size[2], m.tape.size[3], m.corrections[0].status], [0, 5, 'applied']); // the cancel hits the row the id names
+});
+
+test('a session that confirms nothing and sends nothing is detected as a stall by the probe (unconfirmed symbols are probed; only refused ones are skipped)', async () => {
+  let latest = US(13, 0), clock = US(13, 10);
+  const f = await fakeAlpaca({ mute: new Set(['MUTE']), rest: path => path === '/v2/stocks/quotes/latest' ? [200, { quotes: { MUTE: { t: iso(latest), bp: 1, ap: 2, bs: 1, as: 1 } } }] : [404, {}] });
+  const { src, facts, of } = await startSource(f, { now: () => clock / 1000, stallMs: 1000, retryDelays: [0.05], answerTimeoutMs: 30, subscribeRetries: 1, unconfirmedRetryMs: 100000 });
+  try {
+    src.send({ op: 'sub', id: 1, ex: 'US', sym: 'MUTE' });
+    await until(() => facts()?.unconfirmed?.MUTE);
+    latest = clock + 10e6; clock += 5000 * 1000; await src.stallCheck(); // REST shows a quote newer than anything the silent session gave
+    await until(() => of('S').some(l => l[2] === 'stream-stalled'));
+    assert.equal(src.facts.stream.stalls, 1);
+  } finally { await src.stop(true); f.close(); }
 });
