@@ -116,9 +116,9 @@ export class SnapshotReadModel {
    * image or a level update before the book's image stamps nothing. Constant work; no state on the Market.
    */
   observe(market, line, changed = true) {
-    let o = this.observed.get(market); if (!o) this.observed.set(market, o = { tradeMs: null, bboMs: null, bookMs: null, mboMs: null, lineMs: null });
+    let o = this.observed.get(market); if (!o) this.observed.set(market, o = { tradeMs: null, bboMs: null, bookMs: null, mboMs: null, lineMs: null, bookImages: null });
     const t = this.now(); o.lineMs = t;
-    switch (line[0]) { case 'T': case 'TC': case 'LP': if (changed) o.tradeMs = t; break; case 'BB': o.bboMs = t; break; case 'Q': case 'QI': if (changed) o.bookMs = t; break; case 'D': case 'DE': o.mboMs = t; break; }
+    switch (line[0]) { case 'T': case 'TC': case 'LP': if (changed) o.tradeMs = t; break; case 'BB': o.bboMs = t; break; case 'Q': if (changed) o.bookMs = t; break; case 'QI': if (market.book.images !== o.bookImages) { o.bookMs = t; o.bookImages = market.book.images; } break; /* Market.apply answers true for every QI; only an applied image counts (PriceBook.images) */ case 'D': case 'DE': o.mboMs = t; break; }
   }
   observedOf(market) { return this.observed.get(market) || { tradeMs: null, bboMs: null, bookMs: null, mboMs: null, lineMs: null }; }
   /** Bounded telemetry for /api/desk/metrics (read-only; counters only). */
@@ -171,11 +171,12 @@ export class SnapshotReadModel {
           subscription: subscriptionOf(m),
           capabilities: { depth: Boolean(m.depth), mbo: Boolean(m.wantMbo), mboAvailable: m.mboAvailable ?? null, trades: m.source === 'schwab' ? 'quote-only' : 'trades', history: fixedCode(m.historyState), book: fixedCode(m.book.state), mboState: fixedCode(m.mbo.state) },
           lastSourceTimeMs: ms(m.stats?.lastTime), snapshotUrl: '/api/desk/snapshot?market=' + encodeURIComponent(id) });
-      } catch (err) { excluded.other++; this.logError('discovery-market', err?.message); } // one malformed market never fails the list
+      } catch (err) { excluded.malformed = (excluded.malformed || 0) + 1; this.logError('discovery-market', err?.message); } // one malformed market never fails the list
     }
+    const skipped = excluded.malformed || 0; // marketCount counts the live markets the list could describe; truncated means more of them exist than the bound
     const body = { mode: 'live', hub: { pid: process.pid, uptimeS: Math.round(process.uptime()) }, feeds: this.feeds(),
       recorder: desk.recorder ? { enabled: Boolean(desk.recorder.enabled), failures: desk.recorder.failures ?? 0 } : null,
-      markets, marketCount: live.length, truncated: live.length > LIMITS.discoveryMarkets, excluded, preset: PRESET.id,
+      markets, marketCount: live.length - skipped, truncated: live.length - skipped > LIMITS.discoveryMarkets, excluded, preset: PRESET.id,
       usage: { parameter: 'market', form: 'GET /api/desk/snapshot?market=<source>|<EXCHANGE:SYMBOL> (URL-encoded)', example: markets[0]?.snapshotUrl ?? '/api/desk/snapshot?market=rithmic%7CCME%3AMNQZ6', note: 'The example id is the first live market present, or a form example; it is not proof that instrument is watched.' },
       notes: ['discovery-only', 'no-implicit-market-selection', 'replays-and-simulators-excluded'] };
     this.discoveryResponse = { body, atMs: t };
