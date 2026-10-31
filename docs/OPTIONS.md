@@ -69,7 +69,9 @@ Activity weights are always ≥ 0: calls on one side, puts on the other; **net**
 
 ## 8. Activity levels (E22)
 
-From the selected profile and weight: Call #1–#3 (largest call value), Put #1–#3 (largest put magnitude) and Total #1–#3 (largest call + put magnitude). Zero values never rank. Ties: larger value, then nearer to spot, then lower strike. Levels are projected like the profile and shown with their weight and unit ("Call OI #1").
+From the selected profile and weight: Call #1–#3 (largest call value), Put #1–#3 (largest put magnitude) and Total #1–#3 (largest call + put magnitude). Zero values never rank. Ties: larger value, then nearer to spot, then lower strike. Levels are projected like the profile and shown with their weight and unit and what the rank counts: "Call OI #1 (call side)", "Put GEX #1 (put side)", "Total GEX #1 (call + put, gross)".
+
+**Labels say the rule (fix/gamma-panel-labels, October 31, 2026).** The TTD-V2 chart levels "Call Concentration #n (net)" / "Put Concentration #n (net)" rank strikes by **net** exposure (calls − puts at the strike), so a strike heavy on both sides (SPCX 145 on October 31: 2,854 calls against 2,692 puts) can be Call GEX #1 (call side alone) and only Concentration #3. The server's chart levels use the default selection (`describeSelection`: "nearest 2 expiries × 40 strikes"), the panel's bottom section the panel's own selection; the zero-gamma label carries the selection it was computed on, so the two values differ by selection, not by rule. The expected-move rows name the formula (spot × ATM IV × √h) and the panel's chain line shows Schwab's underlying price beside the underlying's last and the newest contract quote time when the two prices differ (seen outside regular hours; Schwab does not document which quote each field is, so the panel states what is shown, not a cause).
 
 ## 9. As-of history (F14.13)
 

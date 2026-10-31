@@ -7,7 +7,7 @@
 import { h } from '../ui';
 import { theme, rgba } from '../theme';
 import { formatTick, toTick } from '../../core/instrument.mjs';
-import { selectChain, optionProfile, activityLevels, unpackChain, optionAnalytics, PROFILE_WEIGHTS, EXPOSURE_UNITS, SIGN_MODELS, PROFILE_SOURCE_NOTE } from '../../core/gex.mjs';
+import { selectChain, describeSelection, optionProfile, activityLevels, unpackChain, optionAnalytics, PROFILE_WEIGHTS, EXPOSURE_UNITS, SIGN_MODELS, PROFILE_SOURCE_NOTE } from '../../core/gex.mjs';
 import { hedgingProfile, hedgingCaption, HEDGING_VERSION } from '../../core/hedging.mjs';
 import { heatScale, GEX_HEATMAP_VERSION } from '../../core/gex-heatmap.mjs';
 import { marketBinding, frameLoop } from './market-panel';
@@ -54,7 +54,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   root.append(header, controls, info, h('div', { class: 'gamma-body', doc }, h('div', { class: 'grid-wrap', doc }, table, h('div', { class: 'dim', doc, style: { padding: '6px 4px 2px' } }, 'Activity levels (selected profile)'), actTable,
     h('div', { class: 'dim', doc, style: { padding: '6px 4px 2px' } }, 'Gamma envelopes and expected move (classic; this selection and carry) ',
       h('button', { class: 'btn small outline', doc, title: 'Expected-move calibration from TradeDesk\'s own chain captures (docs/DEFINITIONS.md#em-calibration)', onclick: () => void showCalibration((op, a, ms) => ctx.stores.conn.request(op, a, ms), emKey, doc) }, 'Calibration…')), envTable), canvas),
-    h('p', { class: 'form-hint', doc }, 'Profiles are ' + PROFILE_SOURCE_NOTE + '. GEX sign models: ' + SIGN_MODELS.classic + '. Levels use TradeDesk\'s port of the TTD-V2 method; zero gamma is spot-repriced with each contract\'s IV held; envelopes and expected moves are TradeDesk\'s classic definitions — classified (observed-positioning) levels need licensed data and are not built. No vendor equivalence is claimed. Rules: docs/OPTIONS.md.'));
+    h('p', { class: 'form-hint', doc }, 'Profiles are ' + PROFILE_SOURCE_NOTE + '. GEX sign models: ' + SIGN_MODELS.classic + '. Levels use TradeDesk\'s port of the TTD-V2 method on the server\'s default selection (' + describeSelection() + '): Call/Put Concentration rank strikes by net exposure (calls − puts), while the activity levels rank one side alone and Total adds both as sizes (gross); zero gamma is spot-repriced with each contract\'s IV held, on the selection its label names; envelopes and expected moves are TradeDesk\'s classic definitions — classified (observed-positioning) levels need licensed data and are not built. No vendor equivalence is claimed. Rules: docs/OPTIONS.md.'));
   info.after(coverage); coverage.after(viewInfo);
   let emKey: string | null = null; // capture key of the shown chain (its calibration rows first)
   let store: MarketStore | null = null, release: (() => void) | null = null, seen = '', marketId: string | null = null;
@@ -131,7 +131,13 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
       const age = g.capturedAt ? Math.round((Date.now() - g.capturedAt) / 60000) : null;
       lines.push(h('div', { doc }, h('b', { doc, style: { color: g.status === 'ok' ? t.candleUp : g.status === 'stale' ? t.warn : t.textDim } }, g.status.toUpperCase()), ' ', g.label || '', age != null && age > 1 ? h('span', { class: 'dim', doc }, ` · ${age < 120 ? age + ' min' : Math.round(age / 60) + ' h'} old`) : ''), h('div', { class: 'dim', doc }, g.reason));
     }
-    if (chain) lines.push(h('div', { doc }, h('b', { doc }, asOf.value === 'live' && !replay ? 'Chain ' : 'AS-OF '), `${chain.underlying} ${chain.source} chain ${NY_TIME.format(new Date(chain.capturedAt))} · spot ${chain.spot}` + (chain.delayed ? ' · delayed' : '') + (reply?.ratio && reply.ratio !== 1 ? ` · ×${reply.ratio.toFixed(4)} to ${s?.inst?.symbol ?? 'chart'}` : '')));
+    // Spot is Schwab's underlying price for the chain (every level and $ figure uses it). Schwab does not document how its chain-level
+    // underlying price relates to the underlying's "last"; when the two differ (seen on a weekend: 136.05 vs 134.72) both are shown, with
+    // the newest option quote time taken from the contracts themselves (chain.quoteTime is the underlying's own quote time when Schwab
+    // sends it, and would read as current). The hover states what is shown, not a cause.
+    const optionQuoteMs = chain ? (chain.contracts as any[]).reduce((m, c) => (c.quoteTime > m ? c.quoteTime : m), 0) : 0;
+    const spotNote = chain && chain.last != null && chain.last !== chain.spot ? ` (Schwab underlying price) · underlying last ${chain.last}${optionQuoteMs > 0 ? ` · option quotes to ${NY_TIME.format(new Date(optionQuoteMs))}` : ''}` : '';
+    if (chain) lines.push(h('div', { doc, title: spotNote ? 'Schwab\'s underlying price for the chain and its underlying "last" differ (Schwab does not say which quote each is; seen outside regular hours). Every level uses spot.' : '' }, h('b', { doc }, asOf.value === 'live' && !replay ? 'Chain ' : 'AS-OF '), `${chain.underlying} ${chain.source} chain ${NY_TIME.format(new Date(chain.capturedAt))} · spot ${chain.spot}${spotNote}` + (chain.delayed ? ' · delayed' : '') + (reply?.ratio && reply.ratio !== 1 ? ` · ×${reply.ratio.toFixed(4)} to ${s?.inst?.symbol ?? 'chart'}` : '')));
     if (reply?.note) lines.push(h('div', { class: 'dim', doc }, reply.note));
     if (reply?.live?.symbols && asOf.value === 'live' && !replay) lines.push(h('div', { class: 'dim', doc }, `Live level 1 (LEVELONE_OPTIONS): ${reply.live.symbols} near-ATM contracts${reply.live.at ? ' · latest ' + NY_TIME.format(new Date(reply.live.at)) : ' · waiting'} — IV, Greeks, OI and volume between chain polls`));
     if (reply?.captureError) lines.push(h('div', { doc, style: { color: t.warn } }, reply.captureError));
@@ -260,11 +266,12 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     const px = (x: number) => { const tick = inst ? toTick(inst, project(x)) : null; return inst && tick != null ? formatTick(inst, tick) : project(x).toFixed(2); };
     const rows: [string, string, string][] = [];
     rows.push(['Regime at spot (spot-repriced)', a.curve.regime + ' gamma', fmtBig(a.curve.atSpot) + ' $/1%']);
-    rows.push(['Zero gamma (spot-repriced)', a.curve.zero == null ? 'none within ±10 %' : px(a.curve.zero), a.curve.roots.length > 1 ? a.curve.roots.length + ' roots: ' + a.curve.roots.map((x: number) => px(x)).join(', ') : `${a.curve.used} contracts${a.curve.skipped.noIv ? ', ' + a.curve.skipped.noIv + ' without IV left out' : ''}`]);
+    // The label names this panel's selection: the chart level above is computed on the server's default selection, so the two can differ.
+    rows.push([`Zero gamma (spot-repriced; ${describeSelection(selection())})`, a.curve.zero == null ? 'none within ±10 %' : px(a.curve.zero), a.curve.roots.length > 1 ? a.curve.roots.length + ' roots: ' + a.curve.roots.map((x: number) => px(x)).join(', ') : `${a.curve.used} contracts${a.curve.skipped.noIv ? ', ' + a.curve.skipped.noIv + ' without IV left out' : ''}`]);
     const e = a.envelopes;
     rows.push(['Major envelope (put → call)', e.major ? px(e.major.low) + ' – ' + px(e.major.high) : '—', `call ${e.majorCall ?? '—'} / put ${e.majorPut ?? '—'} strike`]);
     rows.push(['Minor envelope (put → call)', e.minor ? px(e.minor.low) + ' – ' + px(e.minor.high) : '—', `call ${e.minorCall ?? '—'} / put ${e.minorPut ?? '—'} strike`]);
-    for (const hz of ['day', 'm30']) { const m = a.em[hz]; rows.push([`Expected move ${hz === 'day' ? 'daily' : '30-minute'}`, m.status === 'ok' ? '±' + (project(m.spot + m.move) - project(m.spot)).toFixed(2) + ' (1σ) · ' + m.bands.map((b: any) => px(b.low) + '–' + px(b.high)).join(' / ') : m.reason, m.status === 'ok' ? `ATM IV ${(m.iv * 100).toFixed(1)} % (${m.expiry} ${m.strike}, ${m.sides} side${m.sides > 1 ? 's' : ''}) · 252-day year` : '']); }
+    for (const hz of ['day', 'm30']) { const m = a.em[hz]; rows.push([`Expected move ${hz === 'day' ? 'daily (spot × ATM IV × √(1 day / 252))' : '30-minute (spot × ATM IV × √(30 min / 390 / 252))'}`, m.status === 'ok' ? '±' + (project(m.spot + m.move) - project(m.spot)).toFixed(2) + ' (1σ) · ' + m.bands.map((b: any) => px(b.low) + '–' + px(b.high)).join(' / ') : m.reason, m.status === 'ok' ? `ATM IV ${(m.iv * 100).toFixed(1)} % (${m.expiry} ${m.strike}, ${m.sides} side${m.sides > 1 ? 's' : ''}) · 252-day year` : '']); }
     envTable.replaceChildren(h('tr', { doc }, ...['Item', 'Price', 'Basis'].map(x => h('th', { doc }, x))), ...rows.map(([l, v, b]) => h('tr', { doc }, h('td', { doc }, l), h('td', { doc }, v), h('td', { class: 'dim', doc }, b))));
   }
   function showDelay(g: GexResult | null, chain: any) {

@@ -13,7 +13,7 @@ import { mkdir, readdir, readFile, writeFile, rename, rm, appendFile } from 'nod
 import { join } from 'node:path';
 import { gzip, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import { computeGex, gexLevels, black76ImpliedVol, black76Gamma, selectNear, GEX_METHOD, chainContracts, packChain, unpackChain, nyDateOf, selectChain, optionAnalytics, seriesSample, SERIES_FIELDS,
+import { computeGex, gexLevels, black76ImpliedVol, black76Gamma, selectNear, GEX_METHOD, chainContracts, packChain, unpackChain, nyDateOf, selectChain, describeSelection, optionAnalytics, seriesSample, SERIES_FIELDS,
   futuresOptionCandidates, futureMonth, priceFuturesOptions, FOP_ROOT_FOR, FOP_PRODUCTS, zonedTimeMs } from '../../src/core/gex.mjs';
 import { GEX_HEATMAP_VERSION, HEATMAP_BUCKET_MS, heatmapBuckets, captureTiles } from '../../src/core/gex-heatmap.mjs';
 import { splitKey, makeInstrument, PRODUCTS } from '../../src/core/instrument.mjs';
@@ -351,7 +351,7 @@ export class GexService {
     const chain = unpackChain(packed), out = {};
     try {
       const sel = selectChain(chain);
-      const a = optionAnalytics(sel, { spot: chain.spot, model, r });
+      const a = optionAnalytics(sel, { spot: chain.spot, model, r, selection: describeSelection() });
       out.levels = a.levels; out.analytics = { curve: a.curve, envelopes: a.envelopes, em: a.em, asOf: chain.capturedAt, model };
     } catch (e) { out.analytics = { error: String(e.message || e) }; }
     if (seriesKey) { try { out.series = this.addSample(seriesKey, chain, minGapMs); } catch { out.series = null; } } // a series problem never blocks the levels
@@ -368,7 +368,7 @@ export class GexService {
     try {
       const sel = this.timed(label + ' select', () => selectChain(chain));
       await this.turn();
-      const a = this.timed(label + ' analytics', () => optionAnalytics(sel, { spot: chain.spot, model, r }));
+      const a = this.timed(label + ' analytics', () => optionAnalytics(sel, { spot: chain.spot, model, r, selection: describeSelection() }));
       out.levels = a.levels; out.analytics = { curve: a.curve, envelopes: a.envelopes, em: a.em, asOf: chain.capturedAt, model };
     } catch (e) { out.analytics = { error: String(e.message || e) }; }
     if (seriesKey) { await this.turn(); try { out.series = this.timed(label + ' series sample', () => this.addSample(seriesKey, chain, minGapMs)); } catch { out.series = null; } } // a series problem never blocks the levels

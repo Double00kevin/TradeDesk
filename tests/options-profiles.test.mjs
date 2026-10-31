@@ -126,7 +126,7 @@ test('E22 activity levels: ranked call/put/total strikes, ties nearer spot then 
   assert.deepEqual(by('call'), [105, 100, 102]); // 300-ties: 100 (0.5 away) before 102 (1.5) before 98 (2.5)
   assert.deepEqual(by('put'), [98, 95, 102]); // 500-tie: 98 (2.0 away) before 95 (5.5)
   assert.deepEqual(by('total'), [105, 98, 95]);
-  assert.equal(L.find(l => l.kind === 'act_call_1').label, 'Call OI #1'); assert.equal(L.find(l => l.kind === 'act_call_1').price, 210);
+  assert.equal(L.find(l => l.kind === 'act_call_1').label, 'Call OI #1 (call side)'); assert.equal(L.find(l => l.kind === 'act_call_1').price, 210);
   assert.equal(activityLevels({ weight: 'volume', rows: [{ strike: 1, call: 0, put: 0, total: 0 }] }, { spot: 1 }).length, 0);
 });
 
