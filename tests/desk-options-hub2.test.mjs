@@ -194,11 +194,11 @@ test('capture schedule: a futures-option board a view used is kept after the vie
     assert.equal(d.gex.kept.get(id), 'schwab-fop');
     d.gex.remove(client, id); assert.equal(board.stopped, false); assert.equal(d.gex.fopBoards.get(id), board);
     const t0 = d.now(), dirOf = join(dir, 'options-chains', 'SFOP-ESZ6', '2026-10-15'), files = () => existsSync(dirOf) ? readdirSync(dirOf).filter(f => f.endsWith('.json.gz')).length : 0;
-    for (let i = 1; i <= 8; i++) { d.setNow(t0 + i * CAPTURE_TICK_MS); await d.gex.captureTick(); await new Promise(r => setTimeout(r, 20)); }
+    for (let i = 1; i <= 8; i++) { d.setNow(t0 + i * CAPTURE_TICK_MS); await d.gex.captureTick(); await d.gex.captures.flush(); }
     assert.equal(files(), 3, 'the view\'s capture at t0, then two minutes of 15 s ticks → two more (≤ 1 a minute)');
     assert.ok(!d.gex.scheduledSymbols(6).includes('$SPX'));
     // Streamer down → board released (restarted fresh later), nothing captured.
-    d.gex.schwab.streaming = () => false; d.setNow(d.now() + 120e3); await d.gex.captureTick(); await new Promise(r => setTimeout(r, 20));
+    d.gex.schwab.streaming = () => false; d.setNow(d.now() + 120e3); await d.gex.captureTick(); await d.gex.captures.flush();
     assert.equal(board.stopped, true); assert.equal(d.gex.fopBoards.has(id), false); assert.equal(files(), 3);
     // Market removed from the desk → no longer kept.
     d.service.markets.delete(id); await d.gex.captureTick(); assert.equal(d.gex.kept.has(id), false);
