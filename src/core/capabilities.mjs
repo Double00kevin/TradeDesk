@@ -96,7 +96,7 @@ function alpacaObserved(key, o, set) {
   }
   if (key === 'side' && o.sideStats) {
     const s = o.sideStats, known = (s.B || 0) + (s.S || 0), unknown = Object.entries(s).filter(([k]) => k !== 'B' && k !== 'S').reduce((n, [, v]) => n + (v || 0), 0);
-    set(['conditional', 'Inferred by the quote rule (at or above the ask = buy, at or below the bid = sell, inside the spread = unknown; quotes older than ' + (o.side?.maxAgeS ?? 30) + ' s do not count): ' + known + ' prints with an inferred side, ' + unknown + ' unknown (inside the spread ' + (s['inside-spread'] || 0) + ', no usable quote ' + (unknown - (s['inside-spread'] || 0)) + ') this session. Never mixed with Rithmic\'s exchange-stated side.']);
+    set(['conditional', 'Inferred by the quote rule (at or above the ask = buy, at or below the bid = sell, inside the spread = unknown; quotes older than ' + (o.side?.maxAgeS ?? 30) + ' s do not count): ' + known + ' prints with an inferred side, ' + unknown + ' unknown (inside the spread ' + (s['inside-spread'] || 0) + ', no usable quote ' + (unknown - (s['inside-spread'] || 0)) + ') since the source started. Never mixed with Rithmic\'s exchange-stated side.']);
   }
 }
 const SIM = Object.fromEntries(CAPS.map(([k]) => [k, ['synthetic', 'Simulated offline data: not market behaviour.']]));

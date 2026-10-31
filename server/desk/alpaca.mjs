@@ -308,7 +308,7 @@ export class AlpacaSource {
     this.noteFacts();
     if (changed && this.wanted) {
       this.log('[desk] alpaca feed changed to ' + feed + ' (' + FEEDS[feed].plan + '): reconnecting; the tape keeps the prints of the previous feed until the desk is restarted');
-      clearTimeout(this.retryTimer); this.retryTimer = null; this.restGen++; this.stream?.close(); this.stream = null; this.attempt = 0; void this.openStream();
+      clearTimeout(this.retryTimer); this.retryTimer = null; this.restGen++; this.stream?.close(); this.stream = null; this.attempt = 0; this.clearFeedState(); void this.openStream();
     }
   }
   onLine(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
@@ -322,14 +322,14 @@ export class AlpacaSource {
     if (this.wanted) return; this.wanted = true; this.attempt = 0; clearTimeout(this.retryTimer); this.retryTimer = null;
     this.status('connecting', 'alpaca-auth', this.feed);
     try { this.keys = parseKeys(await this.store.read(ALPACA_TARGET)); } catch { this.keys = null; }
+    if (!this.wanted) return; // stopped while the keys were being read
+    this.fresh = true; // the next connect is a start, not a reconnect
     if (!this.keys) { this.wanted = false; this.facts.keys = 'missing'; this.noteFacts(); this.status('stopped', 'keys-needed', KEYS_NEEDED); return; }
     this.facts.keys = 'saved'; this.noteFacts();
-    // A fresh start holds no subscriptions: the desk re-sends every watched instrument on 'login-complete' (DeskService.sourceState),
+    // A fresh start holds no subscriptions: the desk re-sends every watched instrument on 'login-complete' / 'resubscribed' (DeskService.sourceState),
     // and a symbol removed while the source was stopped (its unsub could not reach a stopped source) must not linger in the
     // probe rotation or the facts.
-    this.subs.clear(); this.subTokens.clear(); this.quotes.clear(); this.bbo.clear(); this.minute.clear();
-    for (const k of ['sideStats', 'summaryPrints', 'conditionPrints', 'barChecks', 'history', 'refused', 'unconfirmed']) this.facts[k] = {};
-    this.facts.symbolLimit = null;
+    this.clearSymbols();
     this.timers.push(setInterval(() => { void this.stallCheck(); }, this.stallCheckMs));
     await this.openStream();
   }
@@ -342,8 +342,8 @@ export class AlpacaSource {
     try {
       await stream.connect();
       if (!current()) { stream.close(); return; }
-      this.stream = stream; this.attempt = 0; this.facts.auth = 'authenticated'; this.facts.stream.connectedAt = this.now(); if (this.everConnected) this.facts.stream.reconnects++;
-      const reason = this.everConnected ? 'resubscribed' : 'login-complete'; this.everConnected = true;
+      this.stream = stream; this.attempt = 0; this.facts.auth = 'authenticated'; this.facts.stream.connectedAt = this.now(); if (this.everConnected && !this.fresh) this.facts.stream.reconnects++; this.fresh = false;
+      const reason = this.everConnected ? 'resubscribed' : 'login-complete'; this.everConnected = true; // a restart says 'resubscribed' too: the desk re-sends every instrument, refused ones included
       this.noteFacts();
       // Live again: the desk re-sends every subscription on 'resubscribed' (DeskService.sourceState) and back-fills from the last tape time.
       this.status('connected', reason, 'alpaca-stream ' + this.feed + ' (' + FEEDS[this.feed].plan + ': ' + FEEDS[this.feed].coverage + ')');
@@ -378,7 +378,20 @@ export class AlpacaSource {
   async stop(silent = false) {
     this.wanted = false; this.gen++; this.restGen++; for (const t of this.timers) { clearInterval(t); clearTimeout(t); } this.timers = []; clearTimeout(this.retryTimer); this.retryTimer = null; clearTimeout(this.factsTimer); this.factsTimer = null;
     this.stream?.close(); this.stream = null;
+    this.clearSymbols(); this.emitFacts(); // a stopped source shows no per-symbol facts (and the last pending facts change is not lost)
     if (!silent) this.status('stopped', 'operator-stop', 'alpaca');
+  }
+  /** Forget every symbol's state: subscriptions, tokens, quote rings, minute aggregates and the per-symbol facts. */
+  clearSymbols() {
+    this.subs.clear(); this.subTokens.clear(); this.quotes.clear(); this.bbo.clear(); this.minute.clear();
+    for (const k of ['sideStats', 'summaryPrints', 'conditionPrints', 'barChecks', 'history', 'refused', 'unconfirmed']) this.facts[k] = {};
+    this.facts.symbolLimit = null;
+  }
+  /** A feed change keeps the subscriptions (the desk re-sends them) but not the previous feed's quotes, aggregates or per-symbol facts. */
+  clearFeedState() {
+    this.quotes.clear(); this.bbo.clear(); this.minute.clear(); this.loggedBars.clear();
+    for (const k of ['sideStats', 'summaryPrints', 'conditionPrints', 'barChecks', 'refused', 'unconfirmed']) this.facts[k] = {};
+    this.facts.symbolLimit = null;
   }
   /**
    * Stall watch: no message for stallMs while symbols are subscribed → one REST probe of the latest quote for one symbol;

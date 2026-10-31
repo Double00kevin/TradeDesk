@@ -598,7 +598,7 @@ test('a back-fill in progress is aborted by stop (HTE 1, result failed: stopped)
     await until(() => of('HTE').length);
     assert.deepEqual(of('HTE')[0], ['HTE', 9, 'US:SPY', 1]);
     assert.equal(of('T').length, 0);
-    assert.equal(src.facts.history.SPY.result, 'failed: stopped');
+    assert.equal(src.facts.history.SPY, undefined); // a stopped source shows no per-symbol facts (the HTE 1 above is the abort's record)
     void facts;
   } finally { f.close(); }
 });
@@ -760,4 +760,37 @@ test('a session that confirms nothing and sends nothing is detected as a stall b
     latest = clock + 20e6; clock += 5000 * 1000; src.probeAt = 0; await src.stallCheck(); // only the refused OVER is held: nothing to probe, no stall
     assert.equal(src.facts.stream.stalls, 1);
   } finally { await src.stop(true); f.close(); }
+});
+
+test('desk: Save with the toggle on reconnects a source that stopped itself (feed not in the plan); a back-fill aborted by the stop is asked for from the session start on the restart', async () => {
+  const runtime = await mkdtemp(join(tmpdir(), 'td-alpaca2-'));
+  const { DeskService } = await import('../server/desk/service.mjs');
+  let gate = null; const histT0 = Date.now() * 1000 - 300e6;
+  const f = await fakeAlpaca({ feedAllowed: path => path !== '/v2/sip', rest: async (path, url) => {
+    if (path === '/v2/stocks/quotes') return [200, { quotes: { SPY: [] }, next_page_token: null }];
+    if (path !== '/v2/stocks/trades') return [404, {}];
+    if (gate) { const g = gate; gate = null; await g; } // the first page of the first back-fill waits for the stop
+    return [200, { trades: { SPY: [{ t: iso(histT0 + 1e6), x: 'V', p: 500.01, s: 10, c: ['@'], i: 1, z: 'B' }] }, next_page_token: null }];
+  } });
+  const autoconnect = process.env.TRADEDESK_DESK_AUTOCONNECT; delete process.env.TRADEDESK_DESK_AUTOCONNECT; process.env.TRADEDESK_DAY_KEYFRAMES = '0';
+  const desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none', simulatorOptions: { historyHours: 0.05 }, alpacaOptions: { store: new MemoryCredStore({ [ALPACA_TARGET]: bundleText() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, retryDelays: [0.05], factsDelayMs: 5, log: () => {} } });
+  const client = { send() {}, watching: new Set(), stale: new Set() };
+  try {
+    await desk.start(); await until(() => desk.sourceStatus.alpaca.state === 'connected');
+    let release; gate = new Promise(r => { release = r; });
+    const m = await desk.addInstrument('alpaca|US:SPY', { depth: false, mbo: false });
+    await until(() => m.subscription.state === 'subscribed' && f.calls.api.some(c => c.path === '/v2/stocks/trades'));
+    // The feed goes to sip (not in the plan): the source stops itself and the back-fill in progress is aborted → the history reads failed.
+    await desk.clientMessage(client, JSON.stringify({ op: 'settings', rid: 1, patch: { alpaca: { feed: 'sip' } } }));
+    await until(() => desk.sourceStatus.alpaca.reason === 'feed-not-in-plan');
+    release(); await until(() => m.historyState === 'failed');
+    assert.equal(desk.publicSettings().alpaca.enabled, true);
+    // Save with the toggle still on and the feed back to iex: the source connects again, the desk re-sends SPY, and the back-fill starts at the session start (not the last tape time).
+    const before = f.calls.api.filter(c => c.path === '/v2/stocks/trades').length;
+    await desk.clientMessage(client, JSON.stringify({ op: 'settings', rid: 2, patch: { alpaca: { enabled: true, feed: 'iex' } } }));
+    await until(() => desk.sourceStatus.alpaca.state === 'connected' && m.historyState === 'merged' && m.tape.length === 1, 6000);
+    const again = f.calls.api.filter(c => c.path === '/v2/stocks/trades').slice(before);
+    assert.ok(again.length >= 1); assert.equal(again[0].params.start, iso(Math.floor(m.sessionStart / 1e6) * 1e6));
+    assert.equal(desk.sourceStatus.alpaca.facts.stream.reconnects, 0); // an operator restart is not a reconnect
+  } finally { await desk.stop().catch(() => {}); f.close(); await rm(runtime, { recursive: true, force: true }); if (autoconnect !== undefined) process.env.TRADEDESK_DESK_AUTOCONNECT = autoconnect; }
 });
