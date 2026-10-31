@@ -7,9 +7,13 @@ import assert from 'node:assert/strict';
 import './helpers/ts.mjs';
 import { black76Price, black76Gamma, black76ImpliedVol, bsGamma, repricedGamma, gammaEnvelopes, expectedMove, optionAnalytics, seriesSample, SERIES_FIELDS,
   futuresOptionCandidates, fopSymbol, parseFopSymbol, fopSeriesOn, fopUnderlyingMonth, fopPrice, priceFuturesOptions, selectChain, optionProfile, zonedTimeMs,
-  describeSelection, gexLevels, computeGex, activityLevels } from '../src/core/gex.mjs';
+  describeSelection, gexLevels, computeGex, activityLevels, anchorChain, ANCHOR_STALE_MS, unpackChain, packChain } from '../src/core/gex.mjs';
+import { captureTiles } from '../src/core/gex-heatmap.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { futuresOptionFields, SchwabSource, FUTURES_OPTION_FIELDS } from '../server/desk/schwab.mjs';
-import { GexService, OptionsBoard, SchwabFuturesOptionsBoard } from '../server/desk/gex.mjs';
+import { GexService, OptionsBoard, SchwabFuturesOptionsBoard, schwabResult, ChainStore } from '../server/desk/gex.mjs';
 import { boundedLabel } from '../server/desk/snapshot.mjs';
 const sd = await import('../src/desk/chart/study-defs.ts');
 
@@ -217,6 +221,62 @@ test('E26 expected move: ATM IV × spot × √h (252-day year, 390-minute day); 
   assert.equal(expectedMove([con('CALL', 100, 1, { iv: null })], { spot: 100 }).status, 'unavailable');
   const a = optionAnalytics({ contracts: [con('CALL', 100, 1000), con('PUT', 95, 2000)], chosen: ['2026-10-31'] }, { spot: 100, project: x => x * 2 });
   assert.ok(a.levels.find(l => l.kind === 'gzero').price > 203); assert.ok(a.levels.some(l => l.kind === 'em_day_hi_2')); assert.ok(a.levels.some(l => l.kind === 'env_major_put' && l.source === 95));
+});
+
+// ---- fix/weekend-anchor (October 31, 2026, Kevin's decision): levels at the price the options were quoted against -----------
+test('anchor price: the underlying last replaces Schwab\'s later underlying price only when the option quotes stopped > 15 min earlier', () => {
+  const t0 = T('2026-10-30T20:00:06Z'); // option quotes to 16:00:06 ET Friday
+  const rows = (q = t0) => [{ ...con('CALL', 136, 100), quoteTime: q }, { ...con('PUT', 136, 100), quoteTime: q - 5e3 }];
+  // Weekend chain: Schwab's underlying price set 19:59:55 ET (4 h later), last 134.72 → switched; the chain's own price is kept in anchor.underlyingPrice.
+  const weekend = anchorChain({ source: 'schwab', spot: 136.05, last: 134.72, quoteTime: T('2026-10-30T23:59:55Z'), capturedAt: T('2026-10-31T21:39:13Z'), contracts: rows() });
+  assert.equal(weekend.spot, 134.72); assert.equal(weekend.anchor.switched, true); assert.equal(weekend.anchor.underlyingPrice, 136.05); assert.equal(weekend.anchor.staleMinutes, 240);
+  assert.equal(weekend.anchor.optionQuoteMs, t0); assert.match(weekend.anchor.basis, /^underlying last 134\.72 \(the option quotes stopped 240 min before Schwab's underlying price 136\.05/);
+  assert.equal(boundedLabel(weekend.anchor.basis), weekend.anchor.basis); // the snapshot read model keeps the basis
+  assert.equal(anchorChain(weekend), weekend); // idempotent
+  // Intraday: the underlying quoted 40 s after the newest option → not switched, Schwab's price stays.
+  const intraday = anchorChain({ source: 'schwab', spot: 136.05, last: 136.02, quoteTime: t0 + 40e3, capturedAt: t0 + 60e3, contracts: rows() });
+  assert.equal(intraday.spot, 136.05); assert.equal(intraday.anchor.switched, false); assert.equal(intraday.anchor.basis, 'Schwab underlying price'); assert.equal(intraday.anchor.last, 136.02);
+  // Exactly 15 min is not "more than 15 min"; 15 min + 1 ms is.
+  assert.equal(anchorChain({ source: 'schwab', spot: 136.05, last: 134.72, quoteTime: t0 + ANCHOR_STALE_MS, contracts: rows() }).spot, 136.05);
+  assert.equal(anchorChain({ source: 'schwab', spot: 136.05, last: 134.72, quoteTime: t0 + ANCHOR_STALE_MS + 1, contracts: rows() }).spot, 134.72);
+  // No last (cme / schwab-fop / old captures), no contract quote times, or last equal to spot: never switched.
+  assert.equal(anchorChain({ source: 'cme', spot: 7614.5, quoteTime: t0 + 3600e3, contracts: rows() }).spot, 7614.5);
+  assert.equal(anchorChain({ source: 'cme', spot: 7614.5, quoteTime: t0 + 3600e3, contracts: rows() }).anchor.basis, 'live underlying price');
+  assert.equal(anchorChain({ source: 'schwab', spot: 136.05, last: 134.72, quoteTime: t0 + 3600e3, contracts: [con('CALL', 136, 100)] }).spot, 136.05);
+  assert.equal(anchorChain({ source: 'schwab', spot: 136.05, last: 136.05, quoteTime: t0 + 3600e3, contracts: rows() }).spot, 136.05);
+  // The normalised (raw) chain form carries quote_time; the same rule applies.
+  assert.equal(anchorChain({ source: 'schwab', spot: 136.05, last: 134.72, quoteTime: t0 + 3600e3, contracts: [{ quote_time: t0 }] }).spot, 134.72);
+});
+
+test('anchor price flows through the chart-level analytics, the series, the Schwab result and the heatmap tiles; captures keep Schwab\'s own price', async () => {
+  const { gex } = deskWith();
+  const t0 = T('2026-10-30T20:00:06Z'), capturedAt = T('2026-10-31T21:39:13Z'), contracts = [];
+  for (const k of [95, 100, 105]) for (const pc of ['CALL', 'PUT']) contracts.push({ symbol: pc[0] + k, expiration: '2026-11-02', settlement: 'P', putCall: pc, strike: k, multiplier: 100, nonStandard: false, gamma: null, iv: 0.2, openInterest: 1000, volume: 5, delta: null, bid: null, ask: null, lastPrice: null, mark: null, quoteTime: t0 });
+  const packed = { v: 1, source: 'schwab', underlying: 'SPY', spot: 101.5, last: 100, capturedAt, quoteTime: T('2026-10-30T23:59:55Z'), delayed: false, standardMultiplier: 100, underlyingPointValue: 1, fields: Object.keys(contracts[0]), rows: contracts.map(c => Object.values(c)) };
+  const x = gex.analyticsFor(packed, 'bs', 0, 'schwab:ANCHOR');
+  assert.equal(x.analytics.em.day.spot, 100); // expected move anchored at the last, not at 101.5
+  near(x.analytics.em.day.move, 100 * 0.2 * Math.sqrt(1 / 252));
+  assert.equal(x.series.rows[0][SERIES_FIELDS.indexOf('spot')], 100);
+  const chain = anchorChain(unpackChain(packed));
+  const r = schwabResult('m', chain, selectChain(chain), { now: capturedAt });
+  assert.equal(r.spot, 100); assert.equal(r.anchor.switched, true); assert.match(r.spotBasis, /^underlying last 100 /);
+  const tiles = captureTiles(unpackChain(packed), {});
+  assert.equal(tiles.spot, 100); // the heatmap's tiles are computed at the same anchor (value ∝ S²)
+  const g = computeGex(selectChain(chain).contracts, 100); assert.equal(tiles.tiles.find(t => t.strike === 100).value, g.strikes.find(s => s.strike === 100).net);
+  assert.equal(packed.spot, 101.5); // the stored capture is untouched
+  // The same chain with the underlying quoted 40 s after the options: nothing switched, levels at Schwab's price.
+  const live = gex.analyticsFor({ ...packed, quoteTime: t0 + 40e3, capturedAt: t0 + 60e3 }, 'bs', 0, 'schwab:ANCHOR2');
+  assert.equal(live.analytics.em.day.spot, 101.5);
+  // The store hands back the chain as stored (Schwab's own price, no anchor), so chainFor's re-pack for the panel keeps both prices
+  // and the panel's own anchorChain on unpack still explains the switch (Codex finding on 98d3aa1: an anchored load re-packed lost it).
+  const dir = mkdtempSync(join(tmpdir(), 'anchor-')), store = new ChainStore(dir, { retentionDays: 30 });
+  try {
+    await store.save(packed);
+    const stored = await store.load('SPY', capturedAt);
+    assert.equal(stored.spot, 101.5); assert.equal(stored.anchor, undefined);
+    const again = anchorChain(unpackChain(packChain(stored)));
+    assert.equal(again.spot, 100); assert.equal(again.anchor.switched, true); assert.equal(again.anchor.underlyingPrice, 101.5);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 // ---- fix/gamma-panel-labels (October 31, 2026): every level label says which rule and which selection produced it -------

@@ -34,7 +34,7 @@ import { drawingConditions, drawingAlertParams, drawingAlertUpdates, chartStudyA
 import { alertBarsOfSpec, alertBarSpecText } from '../../core/synthbars.mjs';
 import { STUDY_CONDITIONS } from '../../core/conditions.mjs';
 import { outputUnit, isPriceUnit, SOURCE_UNITS } from '../../core/studylib.mjs';
-import { unpackChain } from '../../core/gex.mjs';
+import { unpackChain, anchorChain } from '../../core/gex.mjs';
 import { readActions } from '../../core/corporate-actions.mjs';
 import { rollCalendar } from '../../core/roll.mjs';
 import { tradingDate } from '../../core/session.mjs';
@@ -212,7 +212,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     if (wantsChain()) {
       const want = marketId + '|' + (replay ? clockMin : String(g?.stamp ?? g?.capturedAt ?? '') + Math.floor(Date.now() / 300e3));
       if (want !== chainKey) { chainKey = want; const id = marketId, n = ++chainLoading;
-        void ctx.stores.requestChain(id, null).then(r => { if (n !== chainLoading || id !== marketId) return; optionChain = r && r.chain ? { ...r, chain: Array.isArray(r.chain.contracts) ? r.chain : unpackChain(r.chain) } : r; chart.invalidate(); })
+        void ctx.stores.requestChain(id, null).then(r => { if (n !== chainLoading || id !== marketId) return; optionChain = r && r.chain ? { ...r, chain: anchorChain(Array.isArray(r.chain.contracts) ? r.chain : unpackChain(r.chain))} : r; chart.invalidate(); })
           .catch(e => { if (n === chainLoading) { optionChain = { chain: null, note: (e as Error).message }; chart.invalidate(); } }); }
     } else if (optionChain) { optionChain = null; chainKey = ''; }
     if (wantsHeat()) {

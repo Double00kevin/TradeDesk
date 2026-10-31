@@ -7,7 +7,7 @@
 import { h } from '../ui';
 import { theme, rgba } from '../theme';
 import { formatTick, toTick } from '../../core/instrument.mjs';
-import { selectChain, describeSelection, optionProfile, activityLevels, unpackChain, optionAnalytics, PROFILE_WEIGHTS, EXPOSURE_UNITS, SIGN_MODELS, PROFILE_SOURCE_NOTE } from '../../core/gex.mjs';
+import { selectChain, describeSelection, optionProfile, activityLevels, unpackChain, anchorChain, optionAnalytics, PROFILE_WEIGHTS, EXPOSURE_UNITS, SIGN_MODELS, PROFILE_SOURCE_NOTE } from '../../core/gex.mjs';
 import { hedgingProfile, hedgingCaption, HEDGING_VERSION } from '../../core/hedging.mjs';
 import { heatScale, GEX_HEATMAP_VERSION } from '../../core/gex-heatmap.mjs';
 import { marketBinding, frameLoop } from './market-panel';
@@ -90,7 +90,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     try {
       const r = await ctx.stores.requestChain(id, at);
       if (n !== loading || id !== marketId) return;
-      reply = r; if (r.chain) r.chain = unpackChain(r.chain);
+      reply = r; if (r.chain) r.chain = anchorChain(unpackChain(r.chain)); // the same anchor price as the server's levels (docs/OPTIONS.md §7)
       fillCaptures(r);
     } catch (e) { if (n === loading) reply = { underlying: null, chain: null, ratio: null, ratioBasis: null, captures: [], asOf: at, note: (e as Error).message, captureError: null }; }
     seen = '';
@@ -131,13 +131,15 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
       const age = g.capturedAt ? Math.round((Date.now() - g.capturedAt) / 60000) : null;
       lines.push(h('div', { doc }, h('b', { doc, style: { color: g.status === 'ok' ? t.candleUp : g.status === 'stale' ? t.warn : t.textDim } }, g.status.toUpperCase()), ' ', g.label || '', age != null && age > 1 ? h('span', { class: 'dim', doc }, ` · ${age < 120 ? age + ' min' : Math.round(age / 60) + ' h'} old`) : ''), h('div', { class: 'dim', doc }, g.reason));
     }
-    // Spot is Schwab's underlying price for the chain (every level and $ figure uses it). Schwab does not document how its chain-level
-    // underlying price relates to the underlying's "last"; when the two differ (seen on a weekend: 136.05 vs 134.72) both are shown, with
-    // the newest option quote time taken from the contracts themselves (chain.quoteTime is the underlying's own quote time when Schwab
-    // sends it, and would read as current). The hover states what is shown, not a cause.
-    const optionQuoteMs = chain ? (chain.contracts as any[]).reduce((m, c) => (c.quoteTime > m ? c.quoteTime : m), 0) : 0;
-    const spotNote = chain && chain.last != null && chain.last !== chain.spot ? ` (Schwab underlying price) · underlying last ${chain.last}${optionQuoteMs > 0 ? ` · option quotes to ${NY_TIME.format(new Date(optionQuoteMs))}` : ''}` : '';
-    if (chain) lines.push(h('div', { doc, title: spotNote ? 'Schwab\'s underlying price for the chain and its underlying "last" differ (Schwab does not say which quote each is; seen outside regular hours). Every level uses spot.' : '' }, h('b', { doc }, asOf.value === 'live' && !replay ? 'Chain ' : 'AS-OF '), `${chain.underlying} ${chain.source} chain ${NY_TIME.format(new Date(chain.capturedAt))} · spot ${chain.spot}${spotNote}` + (chain.delayed ? ' · delayed' : '') + (reply?.ratio && reply.ratio !== 1 ? ` · ×${reply.ratio.toFixed(4)} to ${s?.inst?.symbol ?? 'chart'}` : '')));
+    // Spot is the anchor price every level and $ figure uses (anchorChain, docs/OPTIONS.md §7): Schwab's underlying price while the
+    // options are quoting; the underlying's last once the option quotes have stopped and Schwab's price moved on (after hours, weekends).
+    // The line says which, with the quote times, and shows the other price for reference.
+    const an = chain?.anchor, tm = (ms: number) => NY_TIME.format(new Date(ms));
+    const spotNote = !an ? '' : an.switched ? ` (underlying last; options quoted to ${tm(an.optionQuoteMs)}) · Schwab underlying price ${an.underlyingPrice} (${tm(an.underlyingQuoteMs)}, ${an.staleMinutes} min later: shown, not used)`
+      : an.last != null && an.last !== chain.spot ? ` (Schwab underlying price) · underlying last ${an.last}${an.optionQuoteMs ? ` · option quotes to ${tm(an.optionQuoteMs)}` : ''}` : '';
+    const spotTitle = !an ? '' : an.switched ? 'The option quotes stopped more than 15 minutes before Schwab set its underlying price, so every level is computed at the underlying\'s last: the price the options were quoted against. Schwab\'s later price is shown for reference only (docs/OPTIONS.md §7).'
+      : spotNote ? 'Schwab\'s underlying price for the chain and its underlying "last" differ by less than the 15-minute rule, so spot is Schwab\'s underlying price. Every level uses spot.' : '';
+    if (chain) lines.push(h('div', { doc, title: spotTitle }, h('b', { doc }, asOf.value === 'live' && !replay ? 'Chain ' : 'AS-OF '), `${chain.underlying} ${chain.source} chain ${NY_TIME.format(new Date(chain.capturedAt))} · spot ${chain.spot}${spotNote}` + (chain.delayed ? ' · delayed' : '') + (reply?.ratio && reply.ratio !== 1 ? ` · ×${reply.ratio.toFixed(4)} to ${s?.inst?.symbol ?? 'chart'}` : '')));
     if (reply?.note) lines.push(h('div', { class: 'dim', doc }, reply.note));
     if (reply?.live?.symbols && asOf.value === 'live' && !replay) lines.push(h('div', { class: 'dim', doc }, `Live level 1 (LEVELONE_OPTIONS): ${reply.live.symbols} near-ATM contracts${reply.live.at ? ' · latest ' + NY_TIME.format(new Date(reply.live.at)) : ' · waiting'} — IV, Greeks, OI and volume between chain polls`));
     if (reply?.captureError) lines.push(h('div', { doc, style: { color: t.warn } }, reply.captureError));

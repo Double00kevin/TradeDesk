@@ -275,6 +275,28 @@ export function unpackChain(p) {
   return { ...rest, contracts: rows.map(r => Object.fromEntries(fields.map((f, i) => [f, r[i]]))) };
 }
 
+/** Option quotes this much older than the underlying's quote are "stopped" (the 15:00 CT option close vs the 19:00 CT stock close). */
+export const ANCHOR_STALE_MS = 15 * 60e3;
+/**
+ * The price every level is computed at (docs/OPTIONS.md §7; Kevin's decision of October 31, 2026, DECISIONS oct31-weekend-anchor):
+ * the stock price from the same moment as the option quotes. Schwab's chain carries its own underlying price (`spot`, the latest
+ * print, after hours included) and the underlying's `last`; while the market is open the two agree. When the newest contract
+ * quote is more than ANCHOR_STALE_MS older than the underlying's quote time and `last` is a different positive price, `spot`
+ * becomes `last` (the price the options were quoted against) and `anchor.switched` says so; otherwise `spot` is unchanged.
+ * `anchor.underlyingPrice` always keeps the chain's own price (captures store that one). Idempotent; sources without `last`
+ * (cme, schwab-fop, older captures) are never switched. Works on the normalised chain (quote_time) and the core form (quoteTime).
+ */
+export function anchorChain(chain) {
+  if (!chain || chain.anchor) return chain;
+  const optionQuoteMs = (chain.contracts || []).reduce((m, c) => { const q = c.quoteTime ?? c.quote_time; return q > m ? q : m; }, 0);
+  const underlyingQuoteMs = chain.quoteTime > 0 ? chain.quoteTime : 0;
+  const base = { underlyingPrice: chain.spot, last: chain.last > 0 ? chain.last : null, optionQuoteMs: optionQuoteMs || null, underlyingQuoteMs: underlyingQuoteMs || null, switched: false,
+    basis: chain.source === 'schwab' ? 'Schwab underlying price' : 'live underlying price', staleMinutes: optionQuoteMs > 0 && underlyingQuoteMs > optionQuoteMs ? Math.round((underlyingQuoteMs - optionQuoteMs) / 60e3) : 0 };
+  const switched = base.last != null && base.last !== chain.spot && optionQuoteMs > 0 && underlyingQuoteMs > optionQuoteMs + ANCHOR_STALE_MS;
+  if (!switched) return { ...chain, anchor: base };
+  return { ...chain, spot: base.last, anchor: { ...base, switched: true, basis: `underlying last ${base.last} (the option quotes stopped ${base.staleMinutes} min before Schwab's underlying price ${chain.spot}; levels at the price the options were quoted against)` } };
+}
+
 const validCount = v => Number.isInteger(v) && v >= 0;
 /**
  * The words for a selection (docs/OPTIONS.md §5, §12), the same on the server's chart levels and in the panel,

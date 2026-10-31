@@ -11,7 +11,7 @@
 //   the capture's own recorded ratio. Completed buckets are final; the bucket holding the cap is
 //   provisional until its end.
 
-import { computeGex, selectChain } from './gex.mjs';
+import { computeGex, selectChain, anchorChain } from './gex.mjs';
 
 export const GEX_HEATMAP_VERSION = 'td_gex_heatmap_classic_v1';
 export const HEATMAP_BUCKET_MS = 5 * 60e3;
@@ -38,6 +38,7 @@ export function heatmapBuckets(times, { from, until, bucketMs = HEATMAP_BUCKET_M
  * A capture with no usable contract gives { tiles: [], error }.
  */
 export function captureTiles(chain, { sel = {}, ratio = null } = {}) {
+  chain = anchorChain(chain); // the same anchor price as the panel and the server levels (docs/OPTIONS.md §7)
   const picked = selectChain(chain, sel), project = (/** @type {number} */ k) => ratio > 0 ? k * ratio : k;
   const out = { capturedAt: chain.capturedAt, spot: chain.spot, ratio: ratio > 0 ? ratio : null, expiries: picked.chosen, partial: picked.coverage.partial, coverage: picked.coverage, tiles: [], error: null };
   const usable = picked.contracts.filter(c => c.gamma != null && Number.isInteger(c.openInterest));

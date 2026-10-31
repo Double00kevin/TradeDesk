@@ -13,7 +13,7 @@ import { mkdir, readdir, readFile, writeFile, rename, rm, appendFile } from 'nod
 import { join } from 'node:path';
 import { gzip, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import { computeGex, gexLevels, black76ImpliedVol, black76Gamma, selectNear, GEX_METHOD, chainContracts, packChain, unpackChain, nyDateOf, selectChain, describeSelection, optionAnalytics, seriesSample, SERIES_FIELDS,
+import { computeGex, gexLevels, black76ImpliedVol, black76Gamma, selectNear, GEX_METHOD, chainContracts, packChain, unpackChain, anchorChain, nyDateOf, selectChain, describeSelection, optionAnalytics, seriesSample, SERIES_FIELDS,
   futuresOptionCandidates, futureMonth, priceFuturesOptions, FOP_ROOT_FOR, FOP_PRODUCTS, zonedTimeMs } from '../../src/core/gex.mjs';
 import { GEX_HEATMAP_VERSION, HEATMAP_BUCKET_MS, heatmapBuckets, captureTiles } from '../../src/core/gex-heatmap.mjs';
 import { splitKey, makeInstrument, PRODUCTS } from '../../src/core/instrument.mjs';
@@ -243,7 +243,7 @@ export function schwabResult(marketId, chain, selected, { ratio = 1, basis = '',
   return { market: marketId, source: 'schwab', status: ageMin > 5 ? 'stale' : 'ok', label: chain.underlying + ' options (Schwab)' + (projectedTo ? ' → ' + projectedTo : ''),
     reason: `chain ${new Date(chain.capturedAt).toISOString().slice(11, 19)} UTC · ${selected.expirations.join(', ')} · ${basis}` + (chain.delayed ? ' · Schwab marks this chain delayed' : '') + (ageMin > 5 ? ` · ${Math.round(ageMin)} min old` : '')
       + (live?.updated ? ` · live level 1 on ${live.symbols} near-ATM contracts (latest ${new Date(live.at).toISOString().slice(11, 19)} UTC)` : ''),
-    computedAt: now, stamp: chain.capturedAt + ':' + ratio.toFixed(4) + (live?.updated ? ':' + live.at : ''), capturedAt: chain.capturedAt, underlying: chain.underlying, spot: chain.spot, ratio, projectedTo: projectedTo || chain.underlying, chainSymbol: chainSymbol || chain.underlying,
+    computedAt: now, stamp: chain.capturedAt + ':' + ratio.toFixed(4) + (live?.updated ? ':' + live.at : ''), capturedAt: chain.capturedAt, underlying: chain.underlying, spot: chain.spot, spotBasis: chain.anchor?.basis ?? null, anchor: chain.anchor ?? null, ratio, projectedTo: projectedTo || chain.underlying, chainSymbol: chainSymbol || chain.underlying,
     method: { ...GEX_METHOD, greeks: 'provider gamma and open interest (Schwab chain' + (live?.updated ? '; near-ATM contracts updated from LEVELONE_OPTIONS between chain polls' : '') + ')', selection: 'nearest 2 expirations × 40 strikes within 45 days (TTD-V2 near2_40)', projection: projection || (projectedTo ? 'ETF strike × (futures last / ETF last)' : 'none') },
     levels: [...gexLevels(g, project), ...extraLevels], profile: g.strikes.map(s => ({ ...s, price: project(s.strike) })), totals: { call: g.totalCall, put: g.totalPut, net: g.netTotal }, contracts: selected.contracts.length,
     delayed: chain.delayed ?? null, analytics: extra?.analytics ? { ...extra.analytics, ratio } : null, series: extra?.series ?? null,
@@ -348,7 +348,7 @@ export class GexService {
    */
   analyticsFor(packed, model, r = 0, seriesKey = null, { minGapMs = 60e3 } = {}) {
     if (!packed) return {};
-    const chain = unpackChain(packed), out = {};
+    const chain = anchorChain(unpackChain(packed)), out = {};
     try {
       const sel = selectChain(chain);
       const a = optionAnalytics(sel, { spot: chain.spot, model, r, selection: describeSelection() });
@@ -363,7 +363,7 @@ export class GexService {
    */
   async analyticsInTurns(packed, model, r = 0, seriesKey = null, { minGapMs = 60e3 } = {}, label = 'gamma analytics') {
     if (!packed) return {};
-    const chain = await unpackChainInTurns(packed, () => this.turn(), fn => this.timed(label + ' unpack', fn)), out = {};
+    const chain = anchorChain(await unpackChainInTurns(packed, () => this.turn(), fn => this.timed(label + ' unpack', fn))), out = {};
     await this.turn();
     try {
       const sel = this.timed(label + ' select', () => selectChain(chain));
@@ -393,7 +393,7 @@ export class GexService {
     const running = this.seedPending.get(key); if (running) return running;
     const p = (async () => {
       const st = { date, rows: [], volumes: null, lastT: 0 };
-      for (const t of await this.captures.times(captureKey, date)) { if (t > now) break; try { appendSample(st, await this.captures.load(captureKey, t)); } catch { /* unreadable capture: skipped */ } }
+      for (const t of await this.captures.times(captureKey, date)) { if (t > now) break; try { appendSample(st, anchorChain(await this.captures.load(captureKey, t))); } catch { /* unreadable capture: skipped */ } }
       const cur = this.series.get(key);
       if (cur && cur.date === date) { // a sample arrived meanwhile: keep the seeded rows before it
         const later = cur.rows.filter(r => r[0] > st.lastT); st.rows.push(...later); if (later.length) { st.volumes = cur.volumes; st.lastT = cur.lastT; }
@@ -425,7 +425,7 @@ export class GexService {
     cache.set(ck, e); while (cache.size > DAY_CACHE) cache.delete(cache.keys().next().value); // least recently used goes
     for (const t of await this.captures.times(key, date)) {
       if (t > cap) break; if (t <= e.lastT) continue;
-      let chain; try { chain = await this.captures.load(key, t); } catch { e.lastT = t; continue; } // unreadable capture: skipped
+      let chain; try { chain = anchorChain(await this.captures.load(key, t)); } catch { e.lastT = t; continue; } // unreadable capture: skipped
       appendSample(e, chain);
     }
     return e.rows.filter(r => r[0] <= cap);
@@ -509,10 +509,12 @@ export class GexService {
       const label = 'gamma chain ' + symbol, done = this.service.stallWatch?.begin?.(label) ?? (() => {});
       try {
         await this.turn();
-        const chain = this.timed(label + ' normalise', () => normaliseChain(raw, symbol, received));
+        // Levels are computed at the anchor price (anchorChain: the underlying's last when the option quotes stopped before Schwab's
+        // underlying price was set); the capture keeps Schwab's own underlying price, so a stored chain re-anchors the same way when read.
+        const chain = this.timed(label + ' normalise', () => anchorChain(normaliseChain(raw, symbol, received)));
         await this.turn();
         const { selected, packed } = this.timed(label + ' select/pack', () => ({ selected: selectNear(chain),
-          packed: packChain({ source: 'schwab', underlying: symbol, spot: chain.spot, last: chain.last, capturedAt: received, quoteTime: chain.quoteTime, delayed: chain.delayed, gammaFrom: 'provider (Schwab chain)', contracts: chainContracts(chain) }) }));
+          packed: packChain({ source: 'schwab', underlying: symbol, spot: chain.anchor.underlyingPrice, last: chain.last, capturedAt: received, quoteTime: chain.quoteTime, delayed: chain.delayed, gammaFrom: 'provider (Schwab chain)', contracts: chainContracts(chain) }) }));
         if (this.captures) { // F14.13: keep every fetched chain with its as-of time (docs/OPTIONS.md §9)
           await this.turn();
           try { await this.captures.save(packed); this.captureError = null; } catch (e) { this.captureError = 'chain capture not saved: ' + String(e.message || e); }
@@ -982,6 +984,7 @@ export class ChainStore {
     }
     return null;
   }
+  /** The stored chain as stored (Schwab's own price in `spot`, no anchor): a consumer that computes at a price anchors it; chainFor re-packs it for the panel, which anchors on unpack. */
   async load(symbol, capturedAt) { return unpackChain(JSON.parse(String(await gunzipAsync(await readFile(join(this.dir(symbol, nyDateOf(capturedAt)), capturedAt + '.json.gz')))))); }
   /** Capture times (at or before `at`) of the day of `at` and the previous stored day. */
   async recent(symbol, at) {
