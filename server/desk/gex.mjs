@@ -393,7 +393,7 @@ export class GexService {
     const running = this.seedPending.get(key); if (running) return running;
     const p = (async () => {
       const st = { date, rows: [], volumes: null, lastT: 0 };
-      for (const t of await this.captures.times(captureKey, date)) { if (t > now) break; try { appendSample(st, await this.captures.load(captureKey, t)); } catch { /* unreadable capture: skipped */ } }
+      for (const t of await this.captures.times(captureKey, date)) { if (t > now) break; try { appendSample(st, anchorChain(await this.captures.load(captureKey, t))); } catch { /* unreadable capture: skipped */ } }
       const cur = this.series.get(key);
       if (cur && cur.date === date) { // a sample arrived meanwhile: keep the seeded rows before it
         const later = cur.rows.filter(r => r[0] > st.lastT); st.rows.push(...later); if (later.length) { st.volumes = cur.volumes; st.lastT = cur.lastT; }
@@ -425,7 +425,7 @@ export class GexService {
     cache.set(ck, e); while (cache.size > DAY_CACHE) cache.delete(cache.keys().next().value); // least recently used goes
     for (const t of await this.captures.times(key, date)) {
       if (t > cap) break; if (t <= e.lastT) continue;
-      let chain; try { chain = await this.captures.load(key, t); } catch { e.lastT = t; continue; } // unreadable capture: skipped
+      let chain; try { chain = anchorChain(await this.captures.load(key, t)); } catch { e.lastT = t; continue; } // unreadable capture: skipped
       appendSample(e, chain);
     }
     return e.rows.filter(r => r[0] <= cap);
@@ -984,7 +984,8 @@ export class ChainStore {
     }
     return null;
   }
-  async load(symbol, capturedAt) { return anchorChain(unpackChain(JSON.parse(String(await gunzipAsync(await readFile(join(this.dir(symbol, nyDateOf(capturedAt)), capturedAt + '.json.gz'))))))); }
+  /** The stored chain as stored (Schwab's own price in `spot`, no anchor): a consumer that computes at a price anchors it; chainFor re-packs it for the panel, which anchors on unpack. */
+  async load(symbol, capturedAt) { return unpackChain(JSON.parse(String(await gunzipAsync(await readFile(join(this.dir(symbol, nyDateOf(capturedAt)), capturedAt + '.json.gz')))))); }
   /** Capture times (at or before `at`) of the day of `at` and the previous stored day. */
   async recent(symbol, at) {
     if (!SAFE.test(symbol)) return [];

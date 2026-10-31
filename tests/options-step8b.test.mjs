@@ -7,10 +7,13 @@ import assert from 'node:assert/strict';
 import './helpers/ts.mjs';
 import { black76Price, black76Gamma, black76ImpliedVol, bsGamma, repricedGamma, gammaEnvelopes, expectedMove, optionAnalytics, seriesSample, SERIES_FIELDS,
   futuresOptionCandidates, fopSymbol, parseFopSymbol, fopSeriesOn, fopUnderlyingMonth, fopPrice, priceFuturesOptions, selectChain, optionProfile, zonedTimeMs,
-  describeSelection, gexLevels, computeGex, activityLevels, anchorChain, ANCHOR_STALE_MS, unpackChain } from '../src/core/gex.mjs';
+  describeSelection, gexLevels, computeGex, activityLevels, anchorChain, ANCHOR_STALE_MS, unpackChain, packChain } from '../src/core/gex.mjs';
 import { captureTiles } from '../src/core/gex-heatmap.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { futuresOptionFields, SchwabSource, FUTURES_OPTION_FIELDS } from '../server/desk/schwab.mjs';
-import { GexService, OptionsBoard, SchwabFuturesOptionsBoard, schwabResult } from '../server/desk/gex.mjs';
+import { GexService, OptionsBoard, SchwabFuturesOptionsBoard, schwabResult, ChainStore } from '../server/desk/gex.mjs';
 import { boundedLabel } from '../server/desk/snapshot.mjs';
 const sd = await import('../src/desk/chart/study-defs.ts');
 
@@ -264,6 +267,16 @@ test('anchor price flows through the chart-level analytics, the series, the Schw
   // The same chain with the underlying quoted 40 s after the options: nothing switched, levels at Schwab's price.
   const live = gex.analyticsFor({ ...packed, quoteTime: t0 + 40e3, capturedAt: t0 + 60e3 }, 'bs', 0, 'schwab:ANCHOR2');
   assert.equal(live.analytics.em.day.spot, 101.5);
+  // The store hands back the chain as stored (Schwab's own price, no anchor), so chainFor's re-pack for the panel keeps both prices
+  // and the panel's own anchorChain on unpack still explains the switch (Codex finding on 98d3aa1: an anchored load re-packed lost it).
+  const dir = mkdtempSync(join(tmpdir(), 'anchor-')), store = new ChainStore(dir, { retentionDays: 30 });
+  try {
+    await store.save(packed);
+    const stored = await store.load('SPY', capturedAt);
+    assert.equal(stored.spot, 101.5); assert.equal(stored.anchor, undefined);
+    const again = anchorChain(unpackChain(packChain(stored)));
+    assert.equal(again.spot, 100); assert.equal(again.anchor.switched, true); assert.equal(again.anchor.underlyingPrice, 101.5);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 // ---- fix/gamma-panel-labels (October 31, 2026): every level label says which rule and which selection produced it -------
