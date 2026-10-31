@@ -63,7 +63,7 @@ const section = (state, data, reason, extra = {}) => ({ state, reason: reason ??
  * it is short text of letters, digits and plain punctuation (no angle brackets, backslashes, quotes or control characters); otherwise it is withheld too.
  */
 export const fixedCode = v => (typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/.test(v) ? v : v == null || v === '' ? null : 'source-text-withheld');
-export const boundedLabel = v => (typeof v === 'string' && v.length <= 160 && /^[A-Za-z0-9 ,.;:()/\u00d7\u00b7#'\u2019=+%&_*^$\u03c3\u2212\u2192\u2013-]+$/.test(v) ? v : v == null || v === '' ? null : 'label-withheld'); // desk-built sentences and reference descriptions: letters, digits, plain punctuation; never angle brackets, backslashes, quotes or control characters
+export const boundedLabel = v => (typeof v === 'string' && v.length <= 160 && /^[A-Za-z0-9 ,.;:()/\u00d7\u00b7#'\u2019=+%&_*^$\u03c3\u2212\u2192\u2013\u00b1\u2264-]+$/.test(v) ? v : v == null || v === '' ? null : 'label-withheld'); // \u00b1 and \u2264: selection words on gamma labels (describeSelection) // desk-built sentences and reference descriptions: letters, digits, plain punctuation; never angle brackets, backslashes, quotes or control characters
 /** The alert engine's data clock (server/desk/alerts.mjs dataTime): the latest data time the market has applied, µs. */
 export const dataTimeUs = m => Math.max(m.tape.length ? m.tape.time[m.tape.length - 1] : 0, m.bbo?.time || 0, m.stats?.lastTime || 0);
 /** The read-model revision of a market: anything that changes bar / footprint results rebuilds them (§6). */

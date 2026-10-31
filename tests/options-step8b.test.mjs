@@ -10,6 +10,7 @@ import { black76Price, black76Gamma, black76ImpliedVol, bsGamma, repricedGamma, 
   describeSelection, gexLevels, computeGex, activityLevels } from '../src/core/gex.mjs';
 import { futuresOptionFields, SchwabSource, FUTURES_OPTION_FIELDS } from '../server/desk/schwab.mjs';
 import { GexService, OptionsBoard, SchwabFuturesOptionsBoard } from '../server/desk/gex.mjs';
+import { boundedLabel } from '../server/desk/snapshot.mjs';
 const sd = await import('../src/desk/chart/study-defs.ts');
 
 const near = (a, b, tol = 1e-9) => assert.ok(a != null && Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `${a} ≠ ${b}`);
@@ -227,6 +228,8 @@ test('labels say the rule: selection words, the zero-gamma level carries its sel
   assert.equal(describeSelection({ expiries: '0dte', strikes: 'all', minDte: 0, maxDte: 1 }), '0DTE × all strikes · DTE 0–1');
   assert.equal(describeSelection({ expiries: 'all', strikes: 'count', count: 20, minDte: 8, maxDte: Infinity }), 'all expiries ≤ 45 days × 20 strikes · DTE 8–45');
   assert.equal(describeSelection({ expiries: '2026-11-02' }), 'expiry 2026-11-02 × 40 strikes');
+  // Every selection word passes the snapshot read model's label filter (it would otherwise read 'label-withheld' there).
+  for (const sel of [{}, { strikes: 'pct', pct: 5 }, { expiries: 'all' }, { expiries: '0dte', strikes: 'all', maxDte: 1 }]) assert.equal(boundedLabel('Zero Gamma (spot-repriced; ' + describeSelection(sel) + ')'), 'Zero Gamma (spot-repriced; ' + describeSelection(sel) + ')');
   // The zero-gamma level names the selection it was computed on; without one the label is unchanged.
   const sel = { contracts: [con('CALL', 100, 1000), con('PUT', 95, 2000)], chosen: ['2026-10-31'] };
   assert.equal(optionAnalytics(sel, { spot: 100, selection: describeSelection() }).levels.find(l => l.kind === 'gzero').label, 'Zero Gamma (spot-repriced; nearest 2 expiries × 40 strikes)');
