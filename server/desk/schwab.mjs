@@ -814,7 +814,7 @@ export class SchwabSource {
    * (docs/LIVE_PROTOCOL.md#schwab-books). Empty snapshots before the first level of a symbol are not images (as before).
    */
   book(service, sym, r, ts) {
-    const venue = BOOK_VENUES[service]; if (!venue) return;
+    const venue = BOOK_VENUES[service]; if (!venue || !this.wanted) return; // a record a closing socket still delivers after stop() must not revive the symbol's book
     const snap = bookSnapshot(r), now = this.now();
     let perVenue = this.books.get(sym); if (!perVenue) this.books.set(sym, perVenue = new Map());
     const prev = perVenue.get(venue), gap = prev ? now - prev.recvMs : null;
@@ -822,7 +822,7 @@ export class SchwabSource {
     perVenue.set(venue, { snap, recvMs: now, count: (prev?.count || 0) + 1, gapMs: gap == null || gap > this.bookStaleMs ? null : prev.gapMs == null ? gap : Math.round(prev.gapMs * 0.8 + gap * 0.2) });
     if (this.bookFacts(now, sym)) this.noteFacts();
     const since = now - (this.bookLastEmit.get(sym) ?? -Infinity);
-    if (since >= this.bookCoalesceMs) { this.emitBook(sym, ts); return; }
+    if (since >= this.bookCoalesceMs) { clearTimeout(this.bookPending.get(sym)); this.bookPending.delete(sym); this.emitBook(sym, ts); return; } // a timer due this instant would send the same image again
     // Inside the window: the merged image goes out at the window's end with every venue's latest snapshot (one line a second per symbol, as each venue sends).
     if (!this.bookPending.has(sym)) this.bookPending.set(sym, setTimeout(() => { this.bookPending.delete(sym); if (this.books.has(sym)) this.emitBook(sym, null); }, this.bookCoalesceMs - since));
   }

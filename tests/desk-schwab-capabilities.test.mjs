@@ -474,7 +474,7 @@ test('NASDAQ_BOOK + NYSE_BOOK only with level2Permissions: the merged image with
   const cm = capabilityMatrix('schwab', makeInstrument('US', 'AAPL', { type: 'Stock' }), { level2: true, book: 'ready', books: s.facts().books.AAPL });
   assert.equal(cm.get('depth').state, 'conditional');
   assert.equal(cm.get('depth').reason, 'Schwab books, NYSE + Nasdaq combined, one snapshot a second, up to 15 levels per exchange observed — not the whole market; throttled aggregated snapshots by price, not event-by-event: Nasdaq delivering (2+2 levels, 2 snapshots) · NYSE stale (2+1 levels, 1 snapshot).');
-  assert.match(capabilityMatrix('schwab', makeInstrument('US', 'AAPL', { type: 'Stock' }), { level2: true, book: 'ready' }).get('depth').reason, /combined.*not the whole market.*\(snapshots arriving for this instrument\)\.$/);
+  assert.match(capabilityMatrix('schwab', makeInstrument('US', 'AAPL', { type: 'Stock' }), { level2: true, book: 'ready' }).get('depth').reason, /combined.*not the whole market.*\(a book is shown; no venue has delivered on this connection yet\)\.$/);
   assert.equal(featureState(cm, 'dom').state, 'limited');
   // Coalescing: NYSE arrives 100 ms after the image just sent and Nasdaq again 50 ms later (183.75 = 400 in 2: NSDQ 300, EDGX 100): one image at the window's end with both latest snapshots —
   // 183.75 → 400 + 250 = 650 in 3 quotes (NSDQ 300, ARCA 250, EDGX 100); not two images. Nasdaq's interval restarts at 150 ms; NYSE's 20.1 s silence gives no interval.

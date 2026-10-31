@@ -86,8 +86,8 @@ test('hub: maker lists ride beside the Market — kept per live market, sent wit
   } finally { await rm(runtime, { recursive: true, force: true }); }
 });
 
-function storeOf(makers) {
-  const s = new MarketStore('schwab|US:AAPL'), tape = new Tape(16);
+function storeOf(makers, id = 'schwab|US:AAPL') {
+  const s = new MarketStore(id), tape = new Tape(16);
   s.snapshot({ inst: AAPL, source: 'schwab', tapeLength: 0, tape: tape.encode(), tapeNotes: {}, book: { bids: [[18375, 750, 4], [18374, 300, 2], [18373, 40, 1]], asks: [[18376, 160, 2], [18380, 200, 1]], state: 'ready' },
     bbo: { bid: 18375, bidSize: 750, ask: 18376, askSize: 160 }, stats: {}, mbo: { levels: [], state: 'empty' }, heat: { fine: [], coarse: [], fineRes: 250, coarseRes: 2000, fineEnd: 0, coarseEnd: 0 }, history: 'none', sessionStart: US, signals: [], makers });
   return s;
@@ -138,10 +138,12 @@ test('DOM ladder: the MMs column names the makers behind each level, #Ord shows 
   // The MMs header: its definition says what the ids are and where they come from.
   const x = f.columns.slice(0, f.columns.indexOf('makers')).reduce((n, c) => n + f.widths[c], 0) + 5;
   move(x, 5); assert.match(canvas.title, /^MMs — Market makers quoting at the price as the source reports them — Schwab books: each maker id with its shares, largest first, from both exchanges \(Nasdaq and NYSE\)/);
-  // Without maker lists (a replay of a Schwab recording, or no image yet) the column is blank and the footer names the recording's own book, not two exchanges combined.
+  // Without maker lists the column is blank. Live (no image on this connection yet, or cleared by a source stop): said so; a replay of a Schwab recording (no venues sent): the recording's own book, not two exchanges combined.
   const g = (await domPanel(t, storeOf(null), { columns: ['bid', 'price', 'ask', 'makers'], showContext: false })).frame();
   assert.equal(g.cells[18375].makers, undefined);
-  assert.equal(g.footer[1], 'US via schwab · tick 0.01 · MBP 3×2 levels (183.73–183.80) · beyond: not covered · Schwab book as recorded: exchange snapshots (NYSE and/or Nasdaq), not the whole market');
+  assert.equal(g.footer[1], 'US via schwab · tick 0.01 · MBP 3×2 levels (183.73–183.80) · beyond: not covered · ' + SCHWAB_BOOK_LABEL + ' · no image on this connection yet');
+  const r = (await domPanel(t, storeOf(null, 'replay-1|US:AAPL'), { columns: ['bid', 'price', 'ask'], showContext: false })).frame();
+  assert.equal(r.footer[1], 'US via schwab · tick 0.01 · MBP 3×2 levels (183.73–183.80) · beyond: not covered · Schwab book as recorded: exchange snapshots (NYSE and/or Nasdaq), not the whole market');
   // One exchange in the latest image: said so.
   const h = (await domPanel(t, storeOf({ ...PAYLOAD, venues: { Q: US } }), { columns: ['bid', 'price', 'ask'], showContext: false })).frame();
   assert.ok(h.footer[1].endsWith(SCHWAB_BOOK_LABEL + ' · only Nasdaq in the latest image'), h.footer[1]);

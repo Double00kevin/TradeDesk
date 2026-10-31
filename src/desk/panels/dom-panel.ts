@@ -415,7 +415,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     const top = nav.place(last, rows); layout = { top, top0, rows };
     const visible: number[] = []; for (let i = 0; i < rows; i++) visible.push(top - i); visibleRows = visible;
     // Book source, coverage, spread, health.
-    const src = bookSource(source, s.mboState), useMbo = src.mbo, cov = coverage(s, src, inst, s.source, fmt, s.makers ? s.makers.venues : undefined);
+    const src = bookSource(source, s.mboState), useMbo = src.mbo, cov = coverage(s, src, inst, s.source, fmt, s.makers ? s.makers.venues : undefined, String(s.id).startsWith('replay-'));
     const filter = minOrder > 0 ? (s.mboState === 'ready' ? 'on' : 'unavailable') : 'off';
     const spread = spreadInfo(s.bbo, inst.tickSize, { bid: cov.bestBid, ask: cov.bestAsk });
     const health = bookHealth({ bookState: s.bookState, mboState: s.mboState, desync: s.desync, rebuilding: s.rebuilding, bookAtUs: s.bookAtUs }, useMbo, now, marketOpen(inst.exchange, now / 1000), bookStateText(s.bookState, s.bookRefused));
