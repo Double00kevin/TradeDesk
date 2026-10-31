@@ -23,10 +23,10 @@ export function makersText(list: Maker[] | undefined | null, max = 2): string {
 }
 /** The venue's name for a code (Q → Nasdaq, N → NYSE; an unknown code is shown as it is). */
 export const venueName = (code: string) => (SCHWAB_BOOK_VENUES as Record<string, string>)[code] || code;
-/** Hover text for a row's makers: the side, price, total and quote count under the book label, then a line per quote (id, shares, venue, quote time UTC). */
+/** Hover text for a row's makers: the side, price, the shares the listed quotes add up to and their count, the book label, then a line per quote (id, shares, venue, quote time UTC). */
 export function makersHover(side: 'bid' | 'ask', priceText: string, list: Maker[], label = SCHWAB_BOOK_LABEL): string {
   const t = (us: number) => (us > 0 ? new Date(us / 1000).toISOString().slice(11, 23) + 'Z' : 'no quote time');
   const total = list.reduce((n, m) => n + m[2], 0);
-  return side.toUpperCase() + ' ' + priceText + ' — ' + total + ' shares in ' + list.length + ' quote' + (list.length === 1 ? '' : 's') + ' (' + label + '):\n'
+  return side.toUpperCase() + ' ' + priceText + ' — ' + total + ' shares quoted by ' + list.length + ' market maker' + (list.length === 1 ? '' : 's') + ' (' + label + '):\n'
     + list.map(m => '  ' + m[1] + ' ' + m[2] + ' · ' + venueName(m[0]) + ' · ' + t(m[3])).join('\n');
 }

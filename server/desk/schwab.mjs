@@ -621,7 +621,7 @@ const LOGIN_EXPIRED = 'Schwab login expired — run TradeDesk.cmd schwab-login';
  * status, market hours, streamer notices) go to the desk as one 'SCAP' line whenever they change.
  */
 export class SchwabSource {
-  constructor({ store, fetch: fetchImpl, WebSocketImpl, urls = SCHWAB_URLS, pollMs = 2000, minutePollMs = 60000, now = () => Date.now(), retryDelays = [5, 10, 30, 60], chartEquityLayout = null, log = text => console.log(text), factsDelayMs = 200, bookStaleMs = BOOK_STALE_MS, bookFactsMs = 30000 }) {
+  constructor({ store, fetch: fetchImpl, WebSocketImpl, urls = SCHWAB_URLS, pollMs = 2000, minutePollMs = 60000, now = () => Date.now(), retryDelays = [5, 10, 30, 60], chartEquityLayout = null, log = text => console.log(text), factsDelayMs = 200, bookStaleMs = BOOK_STALE_MS, bookFactsMs = 30000, bookTickMs = 5000, bookCoalesceMs = 1000 }) {
     this.auth = new SchwabAuth({ store, fetch: fetchImpl, urls, now });
     this.api = new SchwabApi(this.auth, { fetch: fetchImpl, urls, now });
     this.WebSocketImpl = WebSocketImpl; this.pollMs = pollMs; this.now = now; this.retryDelays = retryDelays;
@@ -635,7 +635,10 @@ export class SchwabSource {
     // Live hours for the exchange calendar (installed by the desk while Schwab is connected; DeskService.useSchwabHours).
     this.hours = new SchwabHoursProvider(this.calendar, { onChange: (date, row) => this.onHours?.(date, row) });
     // Level 2: per symbol, each venue's latest snapshot (code → { snap, recvMs, count, gapMs }) and whether an image with levels was ever emitted.
-    this.books = new Map(); this.bookSeen = new Set(); this.bookStaleMs = bookStaleMs; this.bookFactsMs = bookFactsMs;
+    // bookEmpty: symbols whose last emitted image had no levels (an empty image is emitted once, not every arrival); bookFactsAt: the last periodic facts refresh (ms).
+    this.books = new Map(); this.bookSeen = new Set(); this.bookEmpty = new Set(); this.bookStaleMs = bookStaleMs; this.bookFactsMs = bookFactsMs; this.bookTickMs = bookTickMs; this.bookFactsAt = 0;
+    // One merged image per symbol per bookCoalesceMs at most: an arrival inside the window updates the image that goes out at its end (bookPending: symbol → timer; bookLastEmit: symbol → ms).
+    this.bookCoalesceMs = bookCoalesceMs; this.bookLastEmit = new Map(); this.bookPending = new Map();
     this.facts = { login: null, level2: null, mktData: null, delayed: {}, quotes: {}, chartLayout: { reads: this.chartLayout, matched: null }, notice: null, symbolLimit: null, hours: null, books: {}, bookStaleMs, at: null };
     this.factsDelayMs = factsDelayMs; this.factsTimer = null;
   }
@@ -689,8 +692,9 @@ export class SchwabSource {
     this.timers.push(setInterval(() => { if (this.wanted && !this.stream?.open) void this.pollMinutes(); }, this.minutePollMs));
     // Market hours (today's, cached per day) and the open/closed phase, refreshed each minute.
     this.timers.push(setInterval(() => { if (this.wanted) void this.refreshHours(); }, 60e3));
-    // Book facts (venues delivering, snapshot rate): a venue that fell silent goes stale without an arrival to notice it.
-    this.timers.push(setInterval(() => { if (this.wanted && this.books.size) this.refreshBookFacts(true); }, this.bookFactsMs));
+    // Books: a venue that fell silent goes stale without an arrival to notice it — the tick expires an image whose every venue is
+    // stale and refreshes the venue facts (states at once, the rates every bookFactsMs).
+    this.timers.push(setInterval(() => { if (this.wanted && this.books.size) this.bookTick(); }, this.bookTickMs));
     this.hours.start(); // answers the exchange calendar for today … +1 year from fetched days (the next 7 are fetched now)
     void this.refreshHours();
     await this.openStream();
@@ -751,7 +755,7 @@ export class SchwabSource {
   }
   streamClosed(stream) {
     if (this.stream && this.stream !== stream) return;
-    this.stream = null;
+    this.stream = null; this.resetBooks();
     if (!this.wanted) return;
     if (stream?.closeCode === 12) { this.takenOver(); return; }
     this.status('connected', 'login-complete', 'schwab-rest-polling (' + (stream?.closeCode === 30 ? STREAMER_CODES[30] : 'stream closed') + ')');
@@ -765,7 +769,7 @@ export class SchwabSource {
   async stop(silent = false) {
     this.wanted = false; for (const t of this.timers) clearInterval(t); this.timers = []; clearTimeout(this.retryTimer); this.hours.stop();
     clearTimeout(this.factsTimer); this.factsTimer = null;
-    this.stream?.close(); this.stream = null;
+    this.stream?.close(); this.stream = null; this.resetBooks();
     if (!silent) this.status('stopped', 'operator-stop', 'schwab');
   }
   subscribeBooks(sym) { if (this.stream && this.facts.level2 === true) for (const s of BOOK_SERVICES) this.stream.subscribe(s, sym, BOOK_FIELDS); }
@@ -814,31 +818,66 @@ export class SchwabSource {
     const snap = bookSnapshot(r), now = this.now();
     let perVenue = this.books.get(sym); if (!perVenue) this.books.set(sym, perVenue = new Map());
     const prev = perVenue.get(venue), gap = prev ? now - prev.recvMs : null;
-    // gapMs: the inter-arrival time smoothed (EMA, weight 0.2) — the measured snapshot rate the facts report.
-    perVenue.set(venue, { snap, recvMs: now, count: (prev?.count || 0) + 1, gapMs: gap == null ? null : prev.gapMs == null ? gap : Math.round(prev.gapMs * 0.8 + gap * 0.2) });
-    this.refreshBookFacts(false, sym);
-    const merged = mergeBooks(perVenue, now, this.bookStaleMs);
-    if (!merged.bids.length && !merged.asks.length && !this.bookSeen.has(sym)) return;
-    this.bookSeen.add(sym);
+    // gapMs: the inter-arrival time smoothed (EMA, weight 0.2) — the measured snapshot rate the facts report; a silence past the staleness window starts it over.
+    perVenue.set(venue, { snap, recvMs: now, count: (prev?.count || 0) + 1, gapMs: gap == null || gap > this.bookStaleMs ? null : prev.gapMs == null ? gap : Math.round(prev.gapMs * 0.8 + gap * 0.2) });
+    if (this.bookFacts(now, sym)) this.noteFacts();
+    const since = now - (this.bookLastEmit.get(sym) ?? -Infinity);
+    if (since >= this.bookCoalesceMs) { this.emitBook(sym, ts); return; }
+    // Inside the window: the merged image goes out at the window's end with every venue's latest snapshot (one line a second per symbol, as each venue sends).
+    if (!this.bookPending.has(sym)) this.bookPending.set(sym, setTimeout(() => { this.bookPending.delete(sym); if (this.books.has(sym)) this.emitBook(sym, null); }, this.bookCoalesceMs - since));
+  }
+  /** The symbol's merged image now (mergeBooks over its venues' latest snapshots). An empty merge is an image only while the book shows levels. */
+  emitBook(sym, ts) {
+    const now = this.now(), perVenue = this.books.get(sym); if (!perVenue) return;
+    const merged = mergeBooks(perVenue, now, this.bookStaleMs), empty = !merged.bids.length && !merged.asks.length;
+    if (empty && (!this.bookSeen.has(sym) || this.bookEmpty.has(sym))) return; // nothing to show and nothing shown: no image
+    this.bookSeen.add(sym); if (empty) this.bookEmpty.add(sym); else this.bookEmpty.delete(sym);
     const level = ([p, s, n, makers]) => [p, s, n, 0, makers.map(([v, id, size, t]) => [v, id, size, t * 1000])];
     const venues = {}; for (const [code, t] of Object.entries(merged.venues)) venues[code] = t * 1000;
-    this.emit(['QI', 'US:' + sym, 0, (merged.time || ts) * 1000, merged.bids.map(level), merged.asks.map(level), venues]);
+    this.bookLastEmit.set(sym, now);
+    this.emit(['QI', 'US:' + sym, 0, (merged.time || ts || now) * 1000, merged.bids.map(level), merged.asks.map(level), venues]);
+  }
+  /** An empty image for a symbol whose image had levels: the book is gone (every venue stale, or the connection ended). Emitted once. */
+  emptyBook(sym, nowMs) {
+    clearTimeout(this.bookPending.get(sym)); this.bookPending.delete(sym);
+    if (!this.bookSeen.has(sym) || this.bookEmpty.has(sym)) return;
+    this.bookEmpty.add(sym); this.bookLastEmit.set(sym, nowMs); this.emit(['QI', 'US:' + sym, 0, nowMs * 1000, [], [], {}]);
+  }
+  /**
+   * The timer (bookTickMs): a symbol whose every venue is stale gets its empty image now (an arrival would have dropped the
+   * stale venues; without arrivals nothing else would), and the venue facts go out when a state changed or bookFactsMs passed.
+   */
+  bookTick() {
+    const now = this.now(); let changed = false;
+    for (const [sym, perVenue] of this.books) {
+      if (this.bookFacts(now, sym)) changed = true;
+      if ([...perVenue.values()].every(v => now - v.recvMs > this.bookStaleMs)) this.emptyBook(sym, now);
+    }
+    if (changed || now - this.bookFactsAt >= this.bookFactsMs) { this.bookFactsAt = now; this.noteFacts(); }
   }
   /**
    * facts.books[symbol][venue] = { state ('delivering' | 'stale'), snapshots, lastMs, gapMs (smoothed inter-arrival, ms),
-   * levels [bids, asks] of the latest snapshot }. A fact line goes out when a venue's state changes or it first delivers
-   * (now), or on the periodic refresh (`always`), so the live check sees which venues deliver and how often.
+   * levels [bids, asks] of the latest snapshot }, so the live check sees which venues deliver and how often. Returns true when
+   * a venue first appears or changes state (the caller sends the facts then; the rates ride on the periodic refresh).
    */
-  refreshBookFacts(always, onlySym = null) {
-    const now = this.now(); let changed = false;
-    for (const [sym, perVenue] of this.books) {
-      if (onlySym && sym !== onlySym) continue;
-      const before = this.facts.books[sym], next = {};
-      for (const [code, v] of perVenue) next[code] = { state: now - v.recvMs > this.bookStaleMs ? 'stale' : 'delivering', snapshots: v.count, lastMs: v.recvMs, gapMs: v.gapMs, levels: [v.snap.bids.length, v.snap.asks.length] };
-      this.facts.books[sym] = next;
-      if (!before || Object.keys(next).some(c => next[c].state !== before[c]?.state) || Object.keys(before).length !== Object.keys(next).length) changed = true;
-    }
-    if (changed || always) this.noteFacts();
+  bookFacts(now, sym) {
+    const perVenue = this.books.get(sym); if (!perVenue) return false;
+    const before = this.facts.books[sym], next = {};
+    for (const [code, v] of perVenue) next[code] = { state: now - v.recvMs > this.bookStaleMs ? 'stale' : 'delivering', snapshots: v.count, lastMs: v.recvMs, gapMs: v.gapMs, levels: [v.snap.bids.length, v.snap.asks.length] };
+    this.facts.books[sym] = next;
+    return !before || Object.keys(next).some(c => next[c].state !== before[c]?.state) || Object.keys(before).length !== Object.keys(next).length;
+  }
+  /**
+   * The streamer connection ended (closed or stopped): every venue must deliver again before it counts — an old venue's
+   * snapshot must not be added to a new connection's first image — so the per-venue state and facts go, and each symbol
+   * that showed levels gets its empty image.
+   */
+  resetBooks() {
+    const now = this.now();
+    for (const sym of this.books.keys()) this.emptyBook(sym, now);
+    for (const t of this.bookPending.values()) clearTimeout(t);
+    this.books.clear(); this.bookSeen.clear(); this.bookEmpty.clear(); this.bookPending.clear(); this.bookLastEmit.clear();
+    if (Object.keys(this.facts.books).length) { this.facts.books = {}; this.noteFacts(); }
   }
   level1(sym, q, ts) {
     const key = 'US:' + sym, prev = this.quote.get(sym) || {}, cur = { ...prev };
@@ -920,7 +959,7 @@ export class SchwabSource {
         if (!this.stream) void this.pollMinutes(); // and today's minute bars when not streaming
         return true;
       case 'unsub':
-        this.subs.delete(sym); this.quote.delete(sym); this.lastMinute.delete(sym); this.books.delete(sym); this.bookSeen.delete(sym);
+        this.subs.delete(sym); this.quote.delete(sym); this.lastMinute.delete(sym); this.books.delete(sym); this.bookSeen.delete(sym); this.bookEmpty.delete(sym); clearTimeout(this.bookPending.get(sym)); this.bookPending.delete(sym); this.bookLastEmit.delete(sym);
         if (sym in this.facts.delayed || sym in this.facts.quotes || sym in this.facts.books) { delete this.facts.delayed[sym]; delete this.facts.quotes[sym]; delete this.facts.books[sym]; this.noteFacts(); }
         if (this.stream) { this.stream.unsubscribe('LEVELONE_EQUITIES', sym); this.stream.unsubscribe('CHART_EQUITY', sym); for (const s of BOOK_SERVICES) this.stream.unsubscribe(s, sym); }
         ack(true); return true;

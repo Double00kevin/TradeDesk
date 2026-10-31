@@ -424,13 +424,14 @@ test('mergeBooks: two venues added per price (overlapping and disjoint levels), 
   assert.deepEqual(mergeBooks({ Q, N }, 2000, 400), { time: 0, venues: {}, stale: ['Q', 'N'], bids: [], asks: [] });
 });
 
-test('NASDAQ_BOOK + NYSE_BOOK only with level2Permissions: every arrival emits the merged image with makers; a silent venue drops out; venue facts; old-format lines unchanged', async () => {
+test('NASDAQ_BOOK + NYSE_BOOK only with level2Permissions: the merged image with makers, one a second per symbol; a silent venue drops out, every venue silent empties the book, a reconnect starts over; venue facts; old-format lines unchanged', async () => {
   const t = 1761840000000, clock = { now: Date.now() };
   // Nasdaq: bids 183.75 = 500 in 3 quotes (NSDQ 300, EDGX 150, BATS 50), 183.74 = 300 in 2 (no list); asks 183.80 = 200, 183.76 = 100 (NSDQ 100).
   const nasdaq = { key: 'AAPL', 1: t, 2: [{ 0: 183.74, 1: 300, 2: 2, 3: [] }, { 0: 183.75, 1: 500, 2: 3, 3: [['NSDQ', 300, t], ['EDGX', 150, t + 1], ['BATS', 50, t + 2]] }], 3: [[183.8, 200, 1, []], [183.76, 100, 1, [['NSDQ', 100, t + 3]]], [0, 0, 0, []]] };
   // NYSE (snapshot 400 ms later): bids 183.75 = 250 in 1 quote (ARCA 250), 183.73 = 40; ask 183.76 = 60 (ARCA 60).
   const nyse = { key: 'AAPL', 1: t + 400, 2: [[183.75, 250, 1, [['ARCA', 250, t + 400]]], [183.73, 40, 1, []]], 3: [[183.76, 60, 1, [['ARCA', 60, t + 401]]]] };
-  const f = await fakeSchwab({ pref: { offers: [{ level2Permissions: true, mktDataPermission: 'NP' }] } }), s = await startSource(f, { now: () => clock.now });
+  // The coalescing window is 200 ms here (1,000 ms on the desk): a second venue's snapshot inside the window goes out at the window's end.
+  const f = await fakeSchwab({ pref: { offers: [{ level2Permissions: true, mktDataPermission: 'NP' }] } }), s = await startSource(f, { now: () => clock.now, bookCoalesceMs: 200 });
   s.src.send({ op: 'sub', id: 1, ex: 'US', sym: 'AAPL' });
   await until(() => f.calls.ws.filter(r => r.service === 'NASDAQ_BOOK' || r.service === 'NYSE_BOOK').length === 2);
   const m = new Market('US:AAPL'); s.src.onLine(l => { if (l[1] === 'US:AAPL') m.apply(l); });
@@ -461,7 +462,7 @@ test('NASDAQ_BOOK + NYSE_BOOK only with level2Permissions: every arrival emits t
   await until(() => m.book.bids.get(18375) === 450);
   assert.ok(!m.book.bids.has(18373) && m.book.asks.get(18376) === 100);
   await until(() => s.facts()?.books?.AAPL?.N?.state === 'stale');
-  assert.deepEqual([s.facts().books.AAPL.Q.snapshots, s.facts().books.AAPL.Q.gapMs, s.facts().books.AAPL.N.snapshots], [2, 20000, 1]);
+  assert.deepEqual([s.facts().books.AAPL.Q.snapshots, s.facts().books.AAPL.Q.gapMs, s.facts().books.AAPL.N.snapshots], [2, null, 1]); // a 20 s silence does not enter the smoothed interval: it starts over
   // Readers of the old 4-field levels: the engine's image, the book-event code and the adapter checker all take the new line; an old-format line of the same levels gives the identical book state.
   const line = qi()[1], old = [line[0], line[1], line[2], line[3], line[4].map(l => l.slice(0, 4)), line[5].map(l => l.slice(0, 4))];
   const a = new Market('US:AAPL'), b = new Market('US:AAPL'); a.apply(old); b.apply(line);
@@ -472,9 +473,34 @@ test('NASDAQ_BOOK + NYSE_BOOK only with level2Permissions: every arrival emits t
   // Capability text: the combined-books sentence, never the whole market, with the venues' delivery from the facts.
   const cm = capabilityMatrix('schwab', makeInstrument('US', 'AAPL', { type: 'Stock' }), { level2: true, book: 'ready', books: s.facts().books.AAPL });
   assert.equal(cm.get('depth').state, 'conditional');
-  assert.equal(cm.get('depth').reason, 'Schwab books, NYSE + Nasdaq combined, one snapshot a second, up to 15 levels per exchange observed — not the whole market; throttled aggregated snapshots by price, not event-by-event: Nasdaq delivering (2+2 levels, one every 20.0 s) · NYSE stale (2+1 levels, 1 snapshot).');
+  assert.equal(cm.get('depth').reason, 'Schwab books, NYSE + Nasdaq combined, one snapshot a second, up to 15 levels per exchange observed — not the whole market; throttled aggregated snapshots by price, not event-by-event: Nasdaq delivering (2+2 levels, 2 snapshots) · NYSE stale (2+1 levels, 1 snapshot).');
   assert.match(capabilityMatrix('schwab', makeInstrument('US', 'AAPL', { type: 'Stock' }), { level2: true, book: 'ready' }).get('depth').reason, /combined.*not the whole market.*\(snapshots arriving for this instrument\)\.$/);
   assert.equal(featureState(cm, 'dom').state, 'limited');
+  // Coalescing: NYSE arrives 100 ms after the image just sent and Nasdaq again 50 ms later (183.75 = 400 in 2: NSDQ 300, EDGX 100): one image at the window's end with both latest snapshots —
+  // 183.75 → 400 + 250 = 650 in 3 quotes (NSDQ 300, ARCA 250, EDGX 100); not two images. Nasdaq's interval restarts at 150 ms; NYSE's 20.1 s silence gives no interval.
+  clock.now += 100; f.push({ data: [{ service: 'NYSE_BOOK', timestamp: t + 20100, content: [{ ...nyse, 1: t + 20100 }] }] });
+  clock.now += 50; f.push({ data: [{ service: 'NASDAQ_BOOK', timestamp: t + 20150, content: [{ ...nasdaq, 1: t + 20150, 2: [nasdaq[2][0], { 0: 183.75, 1: 400, 2: 2, 3: [['NSDQ', 300, t], ['EDGX', 100, t + 1]] }] }] }] });
+  await until(() => qi().length === 4);
+  await new Promise(r => setTimeout(r, 250)); assert.equal(qi().length, 4, 'one image for two arrivals inside the window');
+  assert.deepEqual(qi()[3].slice(3, 5), [(t + 20150) * 1000, [[183.75, 650, 3, 0, [['Q', 'NSDQ', 300, t * 1000], ['N', 'ARCA', 250, (t + 400) * 1000], ['Q', 'EDGX', 100, (t + 1) * 1000]]], [183.74, 300, 2, 0, []], [183.73, 40, 1, 0, []]]]);
+  assert.deepEqual(qi()[3][6], { Q: (t + 20150) * 1000, N: (t + 20100) * 1000 });
+  await until(() => s.facts()?.books?.AAPL?.N?.snapshots === 2);
+  assert.deepEqual([s.facts().books.AAPL.Q.snapshots, s.facts().books.AAPL.Q.gapMs, s.facts().books.AAPL.N.gapMs, s.facts().books.AAPL.N.state], [3, 150, null, 'delivering']);
+  // Every venue silent for 20 s: the tick empties the book once (an image with no levels and no venue), the facts say both are stale; a second tick adds nothing.
+  clock.now += 20000; s.src.bookTick();
+  await until(() => qi().length === 5);
+  assert.deepEqual(qi()[4], ['QI', 'US:AAPL', 0, clock.now * 1000, [], [], {}]);
+  await until(() => m.book.images === 5); assert.deepEqual([m.book.bids.size, m.book.asks.size], [0, 0]);
+  s.src.bookTick(); await new Promise(r => setTimeout(r, 30)); assert.equal(qi().length, 5);
+  await until(() => s.facts()?.books?.AAPL?.Q?.state === 'stale' && s.facts().books.AAPL.N.state === 'stale');
+  // The streamer connection ends: every venue must deliver again before it counts (its facts are gone); the first snapshot of the new connection stands alone — the old Nasdaq levels are not added to it.
+  const stream = s.src.stream; s.src.streamClosed(stream);
+  await until(() => s.facts()?.books && !('AAPL' in s.facts().books));
+  clock.now += 1000; f.push({ data: [{ service: 'NYSE_BOOK', timestamp: t + 41150, content: [nyse] }] }); // the fake still delivers on the old socket: the source does not check which connection a record came from
+  await until(() => qi().length === 6);
+  assert.deepEqual(qi()[5].slice(4), [[[183.75, 250, 1, 0, [['N', 'ARCA', 250, (t + 400) * 1000]]], [183.73, 40, 1, 0, []]], [[183.76, 60, 1, 0, [['N', 'ARCA', 60, (t + 401) * 1000]]]], { N: (t + 400) * 1000 }]);
+  await until(() => s.facts()?.books?.AAPL?.N?.snapshots === 1); assert.ok(!('Q' in s.facts().books.AAPL));
+  s.src.stream = stream; // the fake's socket never closed: re-attach it so the unsubscribe below goes out on it
   s.src.send({ op: 'unsub', id: 2, ex: 'US', sym: 'AAPL' });
   await until(() => f.calls.ws.filter(r => r.command === 'UNSUBS' && /BOOK/.test(r.service)).length === 2);
   await until(() => s.facts()?.books && !('AAPL' in s.facts().books));

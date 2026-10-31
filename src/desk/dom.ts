@@ -9,7 +9,7 @@ import { groupPrints } from '../core/tapeflow.mjs';
 import { formatTick } from '../core/instrument.mjs';
 import { bigTrades } from './studies';
 import { bandTickCount } from '../core/reference.mjs';
-import { SCHWAB_BOOK_LABEL } from '../core/capabilities.mjs';
+import { SCHWAB_BOOK_LABEL, SCHWAB_BOOK_VENUES } from '../core/capabilities.mjs';
 
 export const DOM_VERSION = 2; // 2: Big Trades grouped by aggressor order id (tapeflow orderKey), treasury change in 32nds (feat/residuals-tape-dom2)
 
@@ -84,14 +84,23 @@ export function levelAt(side: 0 | 1, k: number, b: BookMaps, src: Source, range:
   if (src.mbo) return { size: mSize.get(k) || 0, orders: mN.get(k) || 0, covered: true, from: 'mbo' as const };
   return { size: 0, orders: 0, covered: false, from: null };
 }
-/** Coverage line: venue and source, tick size, MBP levels per side with their range, MBO levels beyond it. */
-export function coverage(b: BookMaps, src: Source, inst: { exchange: string; tickSize: number }, source: string, fmt: (k: number) => string) {
+/**
+ * What a Schwab market's MBP is, for the coverage line: live (the hub sent the image's venues) the combined-books sentence,
+ * naming the one exchange in the image when only one is; without venues (a replay, or no image yet) the recording's own book.
+ */
+export function schwabBookText(venues: Record<string, number> | null | undefined): string {
+  if (venues === undefined || venues === null) return 'Schwab book as recorded: exchange snapshots (NYSE and/or Nasdaq), not the whole market';
+  const names = Object.keys(venues).map(c => (SCHWAB_BOOK_VENUES as Record<string, string>)[c] || c);
+  return SCHWAB_BOOK_LABEL + (names.length === 1 ? ' · only ' + names[0] + ' in the latest image' : names.length === 0 ? ' · no exchange in the latest image' : '');
+}
+/** Coverage line: venue and source, tick size, MBP levels per side with their range, MBO levels beyond it; on a Schwab market what its MBP is (`venues`: the hub's image venues, undefined when none). */
+export function coverage(b: BookMaps, src: Source, inst: { exchange: string; tickSize: number }, source: string, fmt: (k: number) => string, venues?: Record<string, number> | null) {
   const r = mbpRange(b); let beyond = 0;
   if (src.mbp && src.mbo) { for (const k of b.mboBid.keys()) if (r.lowBid == null || k < r.lowBid) beyond++; for (const k of b.mboAsk.keys()) if (r.highAsk == null || k > r.highAsk) beyond++; }
   const parts = [inst.exchange + ' via ' + (source || 'unknown source'), 'tick ' + inst.tickSize];
   if (src.mbp) parts.push('MBP ' + b.bids.size + '×' + b.asks.size + ' levels' + (r.lowBid != null || r.highAsk != null ? ' (' + (r.lowBid != null ? fmt(r.lowBid) : '—') + '–' + (r.highAsk != null ? fmt(r.highAsk) : '—') + ')' : ''));
   parts.push(!src.mbo ? (src.mbp ? 'beyond: not covered' : '') : src.mbp ? 'MBO beyond ' + beyond + ' levels' : 'MBO ' + (b.mboBid.size + b.mboAsk.size) + ' levels (implied excluded)');
-  if (source === 'schwab' && src.mbp) parts.push(SCHWAB_BOOK_LABEL); // what this MBP is: two exchanges' displayed books added together, never the whole market
+  if (source === 'schwab' && src.mbp) parts.push(schwabBookText(venues)); // what this MBP is: exchanges' displayed books, never the whole market
   if (src.fallback) parts.push(src.fallback);
   return { ...r, mbpBid: b.bids.size, mbpAsk: b.asks.size, mboBeyond: beyond, text: parts.filter(Boolean).join(' · ') };
 }

@@ -74,6 +74,10 @@ test('hub: maker lists ride beside the Market — kept per live market, sent wit
     sent.length = 0; desk.flush(); assert.equal(sent.find(x => x.t === 'tick').makers, null);
     assert.equal(desk.snapshotMessage(m).makers, null);
     sent.length = 0; desk.flush(); assert.ok(!sent.some(x => x.t === 'tick' && 'makers' in x));
+    // An image whose levels list no makers but which names its venue (a thin name; an empty image) keeps the venues: the window and the API still say which exchange the book is.
+    desk.handle('schwab', ['QI', 'US:AAPL', 0, US + 600000, [[183.75, 700, 3, 0, []]], [[183.76, 100, 1, 0, []]], { N: US + 600000 }]);
+    assert.deepEqual(desk.snapshotMessage(m).makers, { bids: [], asks: [], venues: { N: US + 600000 }, timeUs: US + 600000 });
+    assert.deepEqual([model.marketContext(id).body.sections.book.data.venues, model.marketContext(id).body.sections.book.data.bids[0].makers], [{ N: T + 600 }, null]);
     // The table on its own: clear marks a cleared entry for one take, forget drops it.
     const b = new BookMakers(), fake = { id: 'x', tick: p => Math.round(p * 100) };
     b.note(fake, QI); assert.deepEqual(b.take('x'), PAYLOAD); assert.equal(b.take('x'), undefined);
@@ -100,8 +104,8 @@ test('store and texts: makers decoded from the snapshot and from ticks (absent =
   assert.equal(storeOf(null).makers, null);
   // Cell text: largest first, two named, the rest counted; hover: side, price, total, count, the book label, one line per quote with its venue name and quote time (UTC).
   assert.equal(makersText(BID_MAKERS), 'NSDQ 300 · ARCA 250 +2'); assert.equal(makersText(ASK_MAKERS), 'NSDQ 100 · ARCA 60'); assert.equal(makersText([]), ''); assert.equal(makersText(BID_MAKERS, 4), 'NSDQ 300 · ARCA 250 · EDGX 150 · BATS 50');
-  assert.equal(makersHover('bid', '183.75', BID_MAKERS), 'BID 183.75 — 750 shares in 4 quotes (' + SCHWAB_BOOK_LABEL + '):\n  NSDQ 300 · Nasdaq · 16:00:00.000Z\n  ARCA 250 · NYSE · 16:00:00.400Z\n  EDGX 150 · Nasdaq · 16:00:00.001Z\n  BATS 50 · Nasdaq · 16:00:00.002Z');
-  assert.equal(makersHover('ask', '1.00', [['X', 'ZZ', 1, 0]]), 'ASK 1.00 — 1 shares in 1 quote (' + SCHWAB_BOOK_LABEL + '):\n  ZZ 1 · X · no quote time'); // an unknown venue code is shown as it is
+  assert.equal(makersHover('bid', '183.75', BID_MAKERS), 'BID 183.75 — 750 shares quoted by 4 market makers (' + SCHWAB_BOOK_LABEL + '):\n  NSDQ 300 · Nasdaq · 16:00:00.000Z\n  ARCA 250 · NYSE · 16:00:00.400Z\n  EDGX 150 · Nasdaq · 16:00:00.001Z\n  BATS 50 · Nasdaq · 16:00:00.002Z');
+  assert.equal(makersHover('ask', '1.00', [['X', 'ZZ', 1, 0]]), 'ASK 1.00 — 1 shares quoted by 1 market maker (' + SCHWAB_BOOK_LABEL + '):\n  ZZ 1 · X · no quote time'); // an unknown venue code is shown as it is
 });
 
 async function domPanel(t, store, state) {
@@ -123,7 +127,7 @@ test('DOM ladder: the MMs column names the makers behind each level, #Ord shows 
   // 183.75: bid side (750) → its 4 quotes, two named and 2 counted; 183.76: ask side → both named; 183.74 has a count but no list → no MMs text; 183.80 one quote without a list.
   assert.deepEqual([f.cells[18375].makers, f.cells[18375].orders, f.cells[18376].makers, f.cells[18376].orders, f.cells[18374].makers, f.cells[18374].orders, f.cells[18380].makers], ['NSDQ 300 · ARCA 250 +2', '4', 'NSDQ 100 · ARCA 60', '2', undefined, '2', undefined]);
   assert.equal(f.footer[1], 'US via schwab · tick 0.01 · MBP 3×2 levels (183.73–183.80) · beyond: not covered · ' + SCHWAB_BOOK_LABEL);
-  assert.equal(f.features.find(x => x.id === 'dom')?.state ?? f.features.find(x => x.feature === 'dom')?.state ?? 'limited', 'limited');
+  assert.equal(f.features.find(x => x.feature === 'dom').state, 'limited'); // domFeatureStates rows: { feature, by, state, reason }
   // Hover: rows start under the 28 px header (no context line); row i holds tick top − i, 17 px tall. The 183.75 row → the bid's 4 quotes; the 183.76 row → the ask's 2; a row without lists → no title; the header → the column's definition.
   const y = k => 28 + (f.top - k) * 17 + 8;
   const move = (x, yy) => canvas.dispatchEvent({ type: 'pointermove', offsetX: x, offsetY: yy });
@@ -134,7 +138,11 @@ test('DOM ladder: the MMs column names the makers behind each level, #Ord shows 
   // The MMs header: its definition says what the ids are and where they come from.
   const x = f.columns.slice(0, f.columns.indexOf('makers')).reduce((n, c) => n + f.widths[c], 0) + 5;
   move(x, 5); assert.match(canvas.title, /^MMs — Market makers quoting at the price as the source reports them — Schwab books: each maker id with its shares, largest first, from both exchanges \(Nasdaq and NYSE\)/);
-  // Without maker lists (a Rithmic-style store) the column is blank and the footer carries no Schwab label.
+  // Without maker lists (a replay of a Schwab recording, or no image yet) the column is blank and the footer names the recording's own book, not two exchanges combined.
   const g = (await domPanel(t, storeOf(null), { columns: ['bid', 'price', 'ask', 'makers'], showContext: false })).frame();
   assert.equal(g.cells[18375].makers, undefined);
+  assert.equal(g.footer[1], 'US via schwab · tick 0.01 · MBP 3×2 levels (183.73–183.80) · beyond: not covered · Schwab book as recorded: exchange snapshots (NYSE and/or Nasdaq), not the whole market');
+  // One exchange in the latest image: said so.
+  const h = (await domPanel(t, storeOf({ ...PAYLOAD, venues: { Q: US } }), { columns: ['bid', 'price', 'ask'], showContext: false })).frame();
+  assert.ok(h.footer[1].endsWith(SCHWAB_BOOK_LABEL + ' · only Nasdaq in the latest image'), h.footer[1]);
 });
