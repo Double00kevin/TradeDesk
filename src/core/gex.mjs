@@ -155,15 +155,16 @@ export function gexLevels(g, project = x => x) {
   add('call_wall', 'Call Resistance', g.callWall); add('put_wall', 'Put Support', g.putWall);
   add('flip', 'GEX 0-Cross (full-window, cum. proxy)', g.flip); add('flip_near', 'GEX 0-Cross (near price, cum. proxy)', g.nearFlip);
   add('peak', 'Peak GEX strike', g.peak);
-  g.calls.forEach((k, i) => add('call_conc_' + (i + 1), 'Call Concentration #' + (i + 1), k));
-  g.puts.forEach((k, i) => add('put_conc_' + (i + 1), 'Put Concentration #' + (i + 1), k));
+  // "(net)": ranked by the strike's net exposure (calls − puts), not by one side alone (the activity levels rank one side).
+  g.calls.forEach((k, i) => add('call_conc_' + (i + 1), 'Call Concentration #' + (i + 1) + ' (net)', k));
+  g.puts.forEach((k, i) => add('put_conc_' + (i + 1), 'Put Concentration #' + (i + 1) + ' (net)', k));
   g.pockets.forEach((p, i) => add('pocket_' + (i + 1), `Air Pocket #${i + 1} (${p.low}–${p.high})`, p.center));
   const z = g.zeroDte;
   if (z) {
     add('0dte_call_wall', '0DTE Call Resistance', z.callWall, true); add('0dte_put_wall', '0DTE Put Support', z.putWall, true);
     add('0dte_flip', '0DTE GEX Zero-Cross', z.flip, true); add('0dte_peak', '0DTE Peak GEX strike', z.peak, true);
-    z.calls.forEach((k, i) => add('0dte_call_conc_' + (i + 1), '0DTE Call Concentration #' + (i + 1), k, true));
-    z.puts.forEach((k, i) => add('0dte_put_conc_' + (i + 1), '0DTE Put Concentration #' + (i + 1), k, true));
+    z.calls.forEach((k, i) => add('0dte_call_conc_' + (i + 1), '0DTE Call Concentration #' + (i + 1) + ' (net)', k, true));
+    z.puts.forEach((k, i) => add('0dte_put_conc_' + (i + 1), '0DTE Put Concentration #' + (i + 1) + ' (net)', k, true));
   }
   return out;
 }
@@ -276,6 +277,18 @@ export function unpackChain(p) {
 
 const validCount = v => Number.isInteger(v) && v >= 0;
 /**
+ * The words for a selection (docs/OPTIONS.md §5, §12), the same on the server's chart levels and in the panel,
+ * so two figures from different selections say so: "nearest 2 expiries × 40 strikes", "0DTE × ± 5 % strikes · DTE 0–1".
+ */
+export function describeSelection(sel = {}) {
+  const { expiries = 'near', near = 2, strikes = 'count', count = 40, pct = 5, days = 45, minDte = 0, maxDte = Infinity } = sel;
+  const exp = expiries === 'near' ? `nearest ${near} expir${near === 1 ? 'y' : 'ies'}` : expiries === 'ex0dte' ? `nearest ${near} expir${near === 1 ? 'y' : 'ies'} (ex 0DTE)`
+    : expiries === '0dte' ? '0DTE' : expiries === 'all' ? `all expiries ≤ ${days} days` : `expiry ${expiries}`;
+  const str = strikes === 'count' ? `${count} strikes` : strikes === 'pct' ? `± ${pct} % strikes` : 'all strikes';
+  const dte = minDte > 0 || (Number.isFinite(maxDte) && maxDte < days) ? ` · DTE ${minDte}–${Number.isFinite(maxDte) ? maxDte : days}` : '';
+  return `${exp} × ${str}${dte}`;
+}
+/**
  * Choose contracts for profiles (docs/OPTIONS.md §3–5) and report coverage.
  * chain: { spot, capturedAt, contracts (core form), standardMultiplier = 100 }.
  * sel: { expiries: 'near' | '0dte' | 'all' | 'YYYY-MM-DD', near = 2, strikes: 'count' | 'pct' | 'all', count = 40, pct = 5, days = 45 }.
@@ -374,12 +387,14 @@ export function optionProfile(selected, { weight = 'gex', units = 'usd_1pct', si
   return { weight, units: weight === 'gex' ? units : null, sign: weight === 'gex' ? sign : null, unit, rows: out, totals, skipped, expirations: selected.chosen ?? [] };
 }
 
+/** What each activity rank counts, said on the label: one side alone, or both sides added as sizes (gross, never netted). */
+export const ACTIVITY_BASIS = { call: 'call side', put: 'put side', total: 'call + put, gross' };
 /** E22 activity levels: Call/Put/Total #1..count; ties → larger, nearer spot, lower strike; zeros never rank. */
 export function activityLevels(profile, { count = 3, spot = NaN, project = (/** @type {number} */ x) => x } = {}) {
   const w = PROFILE_WEIGHTS[profile.weight]?.short || profile.weight, out = [];
   const rank = (key, value) => profile.rows.map(r => ({ r, v: value(r) })).filter(x => x.v > 0)
     .sort((a, b) => b.v - a.v || Math.abs(a.r.strike - spot) - Math.abs(b.r.strike - spot) || a.r.strike - b.r.strike).slice(0, count)
-    .forEach((x, i) => out.push({ kind: `act_${key}_${i + 1}`, label: `${key[0].toUpperCase() + key.slice(1)} ${w} #${i + 1}`, source: x.r.strike, price: project(x.r.strike), value: x.v, zeroDte: false }));
+    .forEach((x, i) => out.push({ kind: `act_${key}_${i + 1}`, label: `${key[0].toUpperCase() + key.slice(1)} ${w} #${i + 1} (${ACTIVITY_BASIS[key]})`, source: x.r.strike, price: project(x.r.strike), value: x.v, zeroDte: false }));
   rank('call', r => Math.abs(r.call)); rank('put', r => Math.abs(r.put)); rank('total', r => r.total);
   return out;
 }
@@ -456,12 +471,13 @@ export function expectedMove(contracts, { spot = NaN, horizon = 'day', ks = [1, 
 
 /**
  * Spot-repriced zero gamma, envelopes and expected moves for one selected chain, as chart levels
- * (kinds gzero*, env_*, em_*). `project` maps an underlying price to the charted price.
+ * (kinds gzero*, env_*, em_*). `project` maps an underlying price to the charted price. `selection` (words from
+ * describeSelection) goes on the zero-gamma label: the root moves with the strike set, so the level says which one.
  */
-export function optionAnalytics(selected, { spot = NaN, model = 'bs', r = 0, q = 0, project = x => x, ks = [1, 2] } = {}) {
+export function optionAnalytics(selected, { spot = NaN, model = 'bs', r = 0, q = 0, project = x => x, ks = [1, 2], selection = '' } = {}) {
   const levels = [], add = (kind, label, source) => { if (source != null && Number.isFinite(source)) levels.push({ kind, label, source, price: project(source), zeroDte: false }); };
   const curve = repricedGamma(selected.contracts, { spot, model, r, q });
-  add('gzero', 'Zero Gamma (spot-repriced)', curve.zero);
+  add('gzero', 'Zero Gamma (spot-repriced' + (selection ? '; ' + selection : '') + ')', curve.zero);
   const p = optionProfile(selected, { weight: 'gex', units: 'usd_1pct', sign: 'classic', spot }), env = gammaEnvelopes(p);
   add('env_major_call', 'Major Gamma Call', env.majorCall); add('env_major_put', 'Major Gamma Put', env.majorPut);
   add('env_minor_call', 'Minor Gamma Call', env.minorCall); add('env_minor_put', 'Minor Gamma Put', env.minorPut);
