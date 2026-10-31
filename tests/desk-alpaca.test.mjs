@@ -852,23 +852,23 @@ test('desk: a failed HTE that lands after the reconnect still triggers the refil
 test('engine: a back-filled row the tape holds by id claims its print, so a missing sibling at the same time, price and side is still inserted; a corrected print is never duplicated; an older session\'s id names a new print', async () => {
   const { Market } = await import('../server/desk/market.mjs');
   const T = (cb, time, size, side, id, req = 0, price = 100.02) => ['T', 'US:SPY', cb, time, price, size, side, '', '', '', time, 0, 0, req, id];
-  for (const pieces of [false, true]) { // the plain-row (columnar) path and the array path give the same result
+  for (const arrayPath of [false, true]) { // the plain-row (columnar) planner and the array planner give the same result (the pieces path of a large merge uses the columnar planner)
     const m = new Market('US:SPY', { depth: false, mbo: false }); m.sessionStart = US(13, 30);
     m.apply(T('U', US(13, 40, 2), 100, 'B', 'A')); // live A; its sibling B (one sweep's second fill, same µs, price and side) was missed
     m.openHistoryWindow(m.tape.length, 1);
     m.apply(T('H', US(13, 40, 2), 100, 'B', 'A', 1)); m.apply(T('H', US(13, 40, 2), 100, 'B', 'B', 1));
-    if (pieces) m.historyWindowFor(1).rows = m.historyWindowFor(1).rows.toArray(); // force the array path
+    if (arrayPath) m.historyWindowFor(1).rows = m.historyWindowFor(1).rows.toArray(); // force the array path
     m.mergeHistory(1, 0);
-    assert.deepEqual([m.tape.length, m.tape.volume, m.historyKnownIds, m.tradeIds.get('A'), m.tradeIds.get('B'), m.historySideConflicts], [2, 200, 1, 0, 1, 0], 'pieces ' + pieces);
+    assert.deepEqual([m.tape.length, m.tape.volume, m.historyKnownIds, m.tradeIds.get('A'), m.tradeIds.get('B'), m.historySideConflicts], [2, 200, 1, 0, 1, 0], 'arrayPath ' + arrayPath);
     // A corrected live print: the back-fill returns it under its original values and under its corrected values — neither is counted again.
     m.apply(['TR', 'US:SPY', 'U', US(13, 40, 3), 'A', 100.05, 90, 'B', 'correction', US(13, 40, 3)]);
     m.openHistoryWindow(m.tape.length, 2);
     m.apply(T('H', US(13, 40, 2), 100, 'B', 'A', 2)); m.apply(T('H', US(13, 40, 2), 90, 'B', 'A', 2, 100.05));
     m.mergeHistory(2, 0);
-    assert.deepEqual([m.tape.length, m.tape.volume, m.historyKnownIds], [2, 190, 3], 'pieces ' + pieces);
-    // An id held by a print of an earlier session names a new print: inserted, the id re-registered to it.
-    m.sessionStart = US(13, 50); m.openHistoryWindow(m.tape.length, 3);
-    m.apply(T('H', US(13, 55), 7, 'S', 'A', 3)); m.mergeHistory(3, 0);
-    assert.deepEqual([m.tape.length, m.tape.size[2], m.tradeIds.get('A'), m.historyKnownIds], [3, 7, 2, 3], 'pieces ' + pieces);
+    assert.deepEqual([m.tape.length, m.tape.volume, m.historyKnownIds], [2, 190, 3], 'arrayPath ' + arrayPath);
+    // An id held by a print of an earlier session (by the exchange calendar: the next trading day, Monday November 2; a Saturday folds into Friday's session) names a new print: inserted, the id re-registered to it.
+    const monday = Date.UTC(2026, 10, 2, 13, 55) * 1000; m.openHistoryWindow(m.tape.length, 3);
+    m.apply(T('H', monday, 7, 'S', 'A', 3)); m.mergeHistory(3, 0);
+    assert.deepEqual([m.tape.length, m.tape.size[2], m.tradeIds.get('A'), m.historyKnownIds], [3, 7, 2, 3], 'arrayPath ' + arrayPath);
   }
 });

@@ -359,7 +359,10 @@ export class Market {
         // rows (a sibling at the same time, price and side would otherwise never be inserted). Ids are matched within the current session
         // only (whether Alpaca's per-exchange ids repeat across days is not documented): an older print's id names a new print.
         const held = historyId ? this.tradeIds.get(historyId) : undefined;
-        if (held != null && (this.tape.lateSource.get(held) ?? this.tape.time[held]) >= (this.sessionStart || 0)) { this.historyKnownIds = (this.historyKnownIds || 0) + 1; (window.claimed ||= new Set()).add(historyId); return false; }
+        if (held != null) { // the same session by the exchange calendar (not the market's seed: a replay market is seeded at its first recorded line)
+          const sk = sessionKey(this.inst.exchange, this.inst.root || this.inst.symbol), heldUs = this.tape.lateSource.get(held) ?? this.tape.time[held];
+          if (sessionOpenAt(sk, heldUs / 1000) === sessionOpenAt(sk, time / 1000)) { this.historyKnownIds = (this.historyKnownIds || 0) + 1; (window.claimed ||= new Set()).add(historyId); return false; }
+        }
         const flags = 1 | (condition ? 2 : 0), r = window.rows, at = r.length;
         if (r instanceof HistoryRows && HistoryRows.plain(time, tick, m[5], side, flags)) r.push(time, tick, m[5], side, flags);
         else { if (r instanceof HistoryRows) window.rows = r.toArray(); window.rows.push([time, tick, m[5], side, flags]); } // anything else: the earlier rows (merged by the earlier code)
@@ -957,7 +960,7 @@ export class Market {
     const { id: _id, ...summary } = this.summary(); // the market id names the replay run, not its state
     return canonical({ snap, summary, orders, session: this.session, sessionIndex: this.sessionIndex, sessionBase: this.sessionBase, sessionValues: this.sessionValues,
       pv: this.pv, lastTick: this.lastTick, counters: this.counters, tradeIds: this.tradeIds, pendingCorrections: this.pendingCorrections, allCorrections: this.corrections, bookEvents: this.bookEvents, lastSampleMs: this.lastSampleMs, minuteVolume: [...this.minuteVolume].sort((a, b) => a[0] - b[0]),
-      historyWindows: [...(this.historyWindows || new Map()).values()].map(w => [w.request, w.index, w.rows instanceof HistoryRows ? w.rows.toArray() : w.rows, ...(w.ids?.size ? [[...w.ids]] : [])]), historyCounts: [this.historyState, this.historyCandidate ?? null, Boolean(this.sawHistoryMarker), [...(this.historyClosed || [])], this.historyAmbiguous || 0, this.historySideConflicts || 0, this.historyDropped || 0] });
+      historyWindows: [...(this.historyWindows || new Map()).values()].map(w => [w.request, w.index, w.rows instanceof HistoryRows ? w.rows.toArray() : w.rows, ...(w.ids?.size ? [[...w.ids]] : []), ...(w.claimed?.size ? [[...w.claimed]] : [])]), historyCounts: [this.historyState, this.historyCandidate ?? null, Boolean(this.sawHistoryMarker), [...(this.historyClosed || [])], this.historyAmbiguous || 0, this.historySideConflicts || 0, this.historyDropped || 0, ...(this.historyKnownIds ? [this.historyKnownIds] : [])] });
   }
   /** Canonical text of the prints' source fields (tape.meta), for the same proofs as stateDigest. */
   metaDigest() { return canonical([...(this.tape.meta || new Map())]); }
