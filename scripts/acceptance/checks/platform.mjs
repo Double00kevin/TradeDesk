@@ -1797,6 +1797,17 @@ export async function storedCaptures(root, symbol) {
   return out;
 }
 /** A capture file read by the harness itself (gzip JSON, packed v1: fields + rows). */
+/**
+ * The spot the panel's AS-OF line shows for a stored capture (docs/OPTIONS.md §7, derived here from the file, not from the desk's code):
+ * the underlying's last when the newest contract quote time is more than 15 minutes older than the chain's quote time and the last is a
+ * different positive price; otherwise the file's own spot.
+ */
+export function anchorSpotOf(p) {
+  const qi = p.fields.indexOf('quoteTime');
+  let newest = 0; if (qi >= 0) for (const r of p.rows) { const q = r[qi]; if (q > newest) newest = q; }
+  const stale = newest > 0 && p.quoteTime > 0 && p.quoteTime - newest > 15 * 60e3;
+  return stale && p.last > 0 && p.last !== p.spot ? p.last : p.spot;
+}
 export async function readCapture(root, symbol, ms) {
   const { gunzipSync } = await import('node:zlib');
   const p = JSON.parse(gunzipSync(await readFile(join(root, symbol, nyDate(ms), ms + '.json.gz'))).toString('utf8'));
@@ -1862,7 +1873,7 @@ PLATFORM_STEPS.push(Object.assign(async S => {
       const G = panelEl(page, gp), asSel = G.locator('select[title="As-of time (captured chains)"]');
       const lineOf = async () => (await G.locator('.gamma-info').innerText().catch(() => '')).split('\n').find(l => l.startsWith('AS-OF')) || '';
       const parse = l => ({ time: /chain (.+?) · spot/.exec(l)?.[1] ?? null, spot: Number(/ · spot ([0-9.]+)/.exec(l)?.[1] ?? NaN), ratio: /×([0-9.]+) to (\S+)/.exec(l)?.slice(1) ?? null });
-      const expectLine = async ms => { const f = await readCapture(root, pick.etf, ms), r = await ratioOf(root, pick.etf, ms, pick.futRoot); return { time: NY_TEXT.format(new Date(ms)), spot: f.spot, ratio: r && r.ratio !== 1 ? [r.ratio.toFixed(4), pick.key.split(':')[1]] : null, underlying: f.underlying }; };
+      const expectLine = async ms => { const f = await readCapture(root, pick.etf, ms), r = await ratioOf(root, pick.etf, ms, pick.futRoot); return { time: NY_TEXT.format(new Date(ms)), spot: anchorSpotOf(f), ratio: r && r.ratio !== 1 ? [r.ratio.toFixed(4), pick.key.split(':')[1]] : null, underlying: f.underlying }; };
       const same = (shown, want) => shown.time === want.time && shown.spot === want.spot && JSON.stringify(shown.ratio) === JSON.stringify(want.ratio);
       const want1 = wantNow == null ? null : await expectLine(wantNow);
       if (want1 && perturbed(S, 'PL-ASOF')) want1.spot += 1;

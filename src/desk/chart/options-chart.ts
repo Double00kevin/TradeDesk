@@ -4,7 +4,7 @@
 // #td-gex-heatmap (TradeDesk's own, classic). The calculations are the shared ones (core/hedging.mjs, core/gex-heatmap.mjs,
 // core/gex.mjs — the gamma panel's); this module only selects inputs, places results on the chart's price / time axes and
 // keeps the no-future-data rule. Pure: tested without a browser.
-import { selectChain, unpackChain, nyDateOf, zonedTimeMs } from '../../core/gex.mjs';
+import { selectChain, unpackChain, anchorChain, nyDateOf, zonedTimeMs } from '../../core/gex.mjs';
 import { hedgingProfile, hedgingCaption } from '../../core/hedging.mjs';
 import { heatScale } from '../../core/gex-heatmap.mjs';
 import { toTick } from '../../core/instrument.mjs';
@@ -45,7 +45,7 @@ export function gammaChoiceText(g: GammaChoice) {
 export function chartHedging(reply: any, inst: ChartInst | null, clockMs: number, choice: GammaChoice = gammaChoiceOf(null)): ChartHedging {
   if (!inst) return { status: 'unavailable', reason: 'no instrument' };
   if (!reply?.chain) return { status: 'unavailable', reason: 'needs an option chain with IV (' + (reply?.note || 'no chain yet') + ')' };
-  const chain = Array.isArray(reply.chain.contracts) ? reply.chain : unpackChain(reply.chain);
+  const chain = anchorChain(Array.isArray(reply.chain.contracts) ? reply.chain : unpackChain(reply.chain)); // the same anchor price as the panel and the server levels (docs/OPTIONS.md §7)
   if (!(chain.capturedAt <= clockMs)) return { status: 'unavailable', reason: 'the chain was captured after the chart\'s data clock: not used (no hindsight)' };
   const ratio = reply.ratio > 0 ? reply.ratio : 1, model = chain.source === 'schwab' ? 'bs' : 'black76';
   const fut = chain.source === 'schwab' && inst.exchange && inst.exchange !== 'US' && reply.ratio > 0 && (inst.pointValue ?? 0) > 0 ? { ratio: Number(reply.ratio), pointValue: Number(inst.pointValue) } : null;
