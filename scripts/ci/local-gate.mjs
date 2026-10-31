@@ -53,7 +53,10 @@ steps.push(skipBuild ? (say('build: skipped (--skip-build)'), true) : run('build
 const testFiles = readdirSync(join(root, 'tests')).filter(f => f.endsWith('.test.mjs')).sort().map(f => 'tests/' + f);
 const junit = join(outDir, 'junit.xml'), spec = join(outDir, 'spec.log');
 say(`tests: ${testFiles.length} files, per-test timeout ${testTimeoutMs} ms, spec log ${spec}`);
-run('node --test', process.execPath, ['--test', '--test-timeout=' + String(testTimeoutMs),
+// --test-force-exit: on Windows, tests/desk-hub-watchdog.test.mjs passes every test in about 8 s and then keeps its
+// process alive (an open handle) until the per-test timeout cancels the file; the flag ends each file once its tests
+// are done, as the Linux runner did on its own (observed October 30, 2026, gate run 1 on commit 865e74b).
+run('node --test', process.execPath, ['--test', '--test-force-exit', '--test-timeout=' + String(testTimeoutMs),
   '--test-reporter=spec', '--test-reporter-destination=' + spec,
   '--test-reporter=junit', '--test-reporter-destination=' + junit, ...testFiles]);
 const judge = spawnSync(process.execPath, ['scripts/ci/check-test-results.mjs', junit, 'tests/known-failures.json', '--also=deskPc'], { cwd: root, encoding: 'utf8' });
