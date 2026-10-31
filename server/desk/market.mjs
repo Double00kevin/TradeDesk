@@ -356,10 +356,11 @@ export class Market {
         const historyId = m[14] == null || m[14] === '' ? '' : String(m[14]);
         // The tape holds this print already (live, or an earlier back-fill): the same id is the same print, whatever its corrected values.
         // The row is not added, and the print it names is claimed: the merge does not count that print as held against the window's other
-        // rows (a sibling at the same time, price and side would otherwise never be inserted). Ids are matched within the current session
-        // only (whether Alpaca's per-exchange ids repeat across days is not documented): an older print's id names a new print.
-        const held = historyId ? this.tradeIds.get(historyId) : undefined;
-        if (held != null) { // the same session by the exchange calendar (not the market's seed: a replay market is seeded at its first recorded line)
+        // rows (a sibling at the same time, price and side would otherwise never be inserted). Ids match only when the held print and the
+        // row fall in the same exchange-calendar session (whether Alpaca's per-exchange ids repeat across days is not documented): a print
+        // of another session with the same id does not claim, and the row is a new print.
+        const held = historyId && time > 0 ? this.tradeIds.get(historyId) : undefined;
+        if (held != null) { // the session by the exchange calendar (not the market's seed: a replay market is seeded at its first recorded line)
           const sk = sessionKey(this.inst.exchange, this.inst.root || this.inst.symbol), heldUs = this.tape.lateSource.get(held) ?? this.tape.time[held];
           if (sessionOpenAt(sk, heldUs / 1000) === sessionOpenAt(sk, time / 1000)) { this.historyKnownIds = (this.historyKnownIds || 0) + 1; (window.claimed ||= new Set()).add(historyId); return false; }
         }

@@ -872,3 +872,20 @@ test('engine: a back-filled row the tape holds by id claims its print, so a miss
     assert.deepEqual([m.tape.length, m.tape.size[2], m.tradeIds.get('A'), m.historyKnownIds], [3, 7, 2, 3], 'arrayPath ' + arrayPath);
   }
 });
+
+test('engine: the id claim does not depend on the market\'s seed — a replay market seeded at its first recorded line claims exactly as the live market (equal state digests)', async () => {
+  const { Market } = await import('../server/desk/market.mjs');
+  const T = (cb, time, size, side, id, req = 0) => ['T', 'US:SPY', cb, time, 100.02, size, side, '', '', '', time, 0, 0, req, id];
+  const run = seed => {
+    const m = new Market('US:SPY', { depth: false, mbo: false }); m.sessionStart = seed;
+    m.openHistoryWindow(m.tape.length, 1); m.apply(T('H', US(13, 40), 100, 'B', 'A', 1)); m.mergeHistory(1, 1); // a failed first window holds A (before the first live print)
+    m.apply(T('U', US(13, 45), 3, 'S', 'Z'));
+    m.openHistoryWindow(m.tape.length, 2); m.apply(T('H', US(13, 40), 100, 'B', 'B', 2)); m.apply(T('H', US(13, 40), 100, 'B', 'A', 2)); // the refill: B is new, A is held
+    const open = m.stateDigest(); m.mergeHistory(2, 0);
+    return { open, after: m.stateDigest(), len: m.tape.length, known: m.historyKnownIds, A: m.tradeIds.get('A'), B: m.tradeIds.get('B') };
+  };
+  const live = run(US(13, 30)), replayAtFirstLine = run(US(13, 45)), replayLater = run(US(13, 45) + 1);
+  assert.deepEqual([live.len, live.known, live.A, live.B], [3, 1, 0, 1]);
+  assert.deepEqual([replayAtFirstLine.open, replayAtFirstLine.after], [live.open, live.after]);
+  assert.deepEqual([replayLater.open, replayLater.after], [live.open, live.after]);
+});
