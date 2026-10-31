@@ -29,7 +29,7 @@ export const PRESET_ID = 'traderbot-live-v1';
 export const TIME_ZONE = 'America/Chicago';
 /** Contract bounds (§4–§6). */
 export const LIMITS = Object.freeze({
-  discoveryMarkets: 32, bars1m: 30, bars5m: 12, footprintRows: 20, signals: 25, bookLevels: 5, bookWindow: 20, gexLevels: 20,
+  discoveryMarkets: 32, bars1m: 30, bars5m: 12, footprintRows: 20, signals: 25, bookLevels: 5, bookWindow: 20, bookMakers: 10, gexLevels: 20,
   marketParam: 64, responseBytes: 64 * 1024, entries: 4, reuseMs: 250, ratePerSecond: 2, burst: 4, staleMs: 5000, chainStaleMs: 5 * 60e3,
 });
 /** Cooperative warm-up: rows per piece and the longest synchronous slice; a request catches up by itself only this many rows. */
@@ -417,7 +417,10 @@ export class SnapshotReadModel {
   }
   bookSection(m, observed, now) {
     const inst = m.inst, book = m.book, state = book.state, bboMs = ms(m.bbo.time);
-    const pick = (map, counts, bestFirst) => { // the LIMITS.bookWindow nearest levels per side by one pass (bounded insertion), then the LIMITS.bookLevels largest within them
+    // Maker lists of the image (Schwab books; server/desk/book-makers.mjs): per level, at most LIMITS.bookMakers rows, largest first; null on sources without them.
+    const detail = this.desk.bookMakers?.get(m.id) || null;
+    const makersOf = (side, tk) => { const list = detail ? (side ? detail.asks : detail.bids).get(tk) : null; return list ? list.slice(0, LIMITS.bookMakers).map(([v, id, size, t]) => ({ venue: fixedCode(v), id: fixedCode(id), size: num(size), quoteTimeMs: ms(t) })) : null; };
+    const pick = (map, counts, bestFirst, side) => { // the LIMITS.bookWindow nearest levels per side by one pass (bounded insertion), then the LIMITS.bookLevels largest within them
       const near = [];
       for (const tk of map.keys()) {
         if (near.length < LIMITS.bookWindow) { near.push(tk); if (near.length === LIMITS.bookWindow) near.sort(bestFirst); continue; }
@@ -426,16 +429,18 @@ export class SnapshotReadModel {
       }
       if (near.length < LIMITS.bookWindow) near.sort(bestFirst);
       const rows = near.map((tk, depth) => ({ price: priceOf(inst, tk), tick: tk, size: map.get(tk) || 0, orders: counts.get(tk) || 0, depth: depth + 1 }));
-      const large = rows.slice().sort((a, b) => b.size - a.size || a.depth - b.depth).slice(0, LIMITS.bookLevels);
+      const large = rows.slice().sort((a, b) => b.size - a.size || a.depth - b.depth).slice(0, LIMITS.bookLevels).map(r => ({ ...r, makers: makersOf(side, r.tick) }));
       return { large, available: map.size, window: near.length };
     };
-    const bids = pick(book.bids, book.bidOrders, (a, b) => b - a), asks = pick(book.asks, book.askOrders, (a, b) => a - b);
+    const bids = pick(book.bids, book.bidOrders, (a, b) => b - a, 0), asks = pick(book.asks, book.askOrders, (a, b) => a - b, 1);
+    const venues = detail?.venues ? Object.fromEntries(Object.entries(detail.venues).map(([code, t]) => [fixedCode(code), ms(t)])) : null;
     const data = { bbo: { bid: m.bbo.bid != null ? { price: priceOf(inst, m.bbo.bid), size: num(m.bbo.bidSize) } : null, ask: m.bbo.ask != null ? { price: priceOf(inst, m.bbo.ask), size: num(m.bbo.askSize) } : null, sourceTimeMs: bboMs, observedMs: observed.bboMs },
       state, depthWindow: LIMITS.bookWindow, largePerSide: LIMITS.bookLevels, ranking: 'by displayed size within the nearest ' + LIMITS.bookWindow + ' levels; ties → the level nearer the inside',
       bids: bids.large, asks: asks.large, levelsAvailable: { bids: bids.available, asks: asks.available }, levelsInWindow: { bids: bids.window, asks: asks.window },
       imageTimeMs: ms(book.imageTime), images: book.images, updates: book.updates, levelsObservedMs: observed.bookMs, levelsSourceTimeMs: null, levelsSourceTimeReason: 'market-by-price level updates carry no retained source time; the image time and the desk observation time are given',
       wait: m.bookWait ? { reason: fixedCode(m.bookWait.reason), sinceMs: ms(m.bookWait.atUs) } : null, rebuilt: m.bookRebuilt ? { reason: fixedCode(m.bookRebuilt.reason), fromMs: ms(m.bookRebuilt.fromUs), toMs: ms(m.bookRebuilt.toUs), dropped: num(m.bookRebuilt.dropped) } : null, refused: num(m.bookRefused),
-      mbo: { state: m.mbo.state, available: m.mboAvailable ?? null, observedMs: observed.mboMs }, meaning: 'displayed market-by-price levels at capture; not persistent walls, not hidden orders' };
+      mbo: { state: m.mbo.state, available: m.mboAvailable ?? null, observedMs: observed.mboMs }, meaning: 'displayed market-by-price levels at capture; not persistent walls, not hidden orders',
+      venues, makersPerLevel: LIMITS.bookMakers, makersMeaning: 'Schwab books only: each level lists the market-maker quotes behind it (venue Q Nasdaq / N NYSE, maker id, shares, quote time), largest first, at most ' + LIMITS.bookMakers + '; the size is the NYSE and Nasdaq books added together — not the whole market; null on sources without maker lists' };
     const extra = { revision: book.updates + ':' + book.images, thresholdMs: LIMITS.staleMs, provenance: 'PriceBook (market-by-price) + BBO' };
     if (!m.depth) return section('unavailable', null, 'depth-not-requested', extra);
     if (m.bookRefused != null) return section('unavailable', null, 'book-refused', { ...extra, rp: num(m.bookRefused) });

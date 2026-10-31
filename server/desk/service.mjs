@@ -33,6 +33,7 @@ import { HEAP_REFUSE_BYTES } from './hub-metrics.mjs';
 import { AlertEngine } from './alerts.mjs';
 import { PatternStore } from './patterns.mjs';
 import { GexService, CAPTURE_TICK_MS } from './gex.mjs';
+import { BookMakers } from './book-makers.mjs';
 import { SchwabSource } from './schwab.mjs';
 import { alpacaAdapter, FEEDS as ALPACA_FEEDS, DEFAULT_FEED as ALPACA_DEFAULT_FEED } from './alpaca.mjs';
 import { WindowsCredStore } from './credstore.mjs';
@@ -219,6 +220,7 @@ export class DeskService {
     // arrives later only clears the session rules' per-minute cache.
     const schwab = this.sources.get('schwab'); if (schwab?.hours) schwab.onHours = () => serverCalendar().calendar?.liveChanged();
     this.gex = new GexService(this);
+    this.bookMakers = new BookMakers(); // per live market, the maker lists of its latest book image (Schwab books; DOM and snapshot API detail, never engine state)
     this.patterns = new PatternStore(runtime);
     this.isSource = sourceChecker(this); // built-in and registered adapter sources (DEFINITIONS B5)
     this.alertOrders = new AlertOrderFeeds(this); // Deep Delta "Order" alerts: the engine's own per-order feed (DEFINITIONS B1)
@@ -449,7 +451,7 @@ export class DeskService {
   applyLine(name, market, line) {
     const type = line[0];
     if (type === 'HTE') return this.mergeLive(name, market, line[1], line[3]);
-    if (type === 'QI') this.bookImageResult(market, line);
+    if (type === 'QI') { this.bookImageResult(market, line); this.bookMakers.note(market, line); }
     const imagesBefore = this.lineObserver ? market.book.images : 0, changed = market.apply(line);
     this.lineObserver?.(market, line, changed, imagesBefore); // desk application time per component, for read-only readers (server/desk/snapshot.mjs); never market state
     if (type === 'TX' || type === 'TR') this.resnapshot(market); // rows the windows already hold changed
@@ -581,6 +583,7 @@ export class DeskService {
       for (const m of this.markets.values()) {
         if (m.source !== name || String(m.id).startsWith('replay-')) continue; // replay markets are not this source's live markets
         m.book.state = 'empty'; m.mbo.state = 'empty'; m.awaitBookImage(name + ' ' + state); if (ended) { m.bookRefused = null; m.sourceAlert = null; } // a new process asks for the book again (its image comes first) and reports a service error again if it recurs
+        this.bookMakers.clear(m.id); // the maker names belong to the image the source no longer stands behind
         if (ended && m.subscribed) { m.subscribed = false; m.subscription = { state: 'waiting', reason: name + ' ' + state }; }
         this.resnapshot(m);
       }
@@ -711,7 +714,7 @@ export class DeskService {
     const market = this.markets.get(id); if (!market) return;
     const [name, key] = id.split('|'), { exchange, symbol } = splitKey(key);
     this.sources.get(name)?.send({ op: 'unsub', id: this.nextRequest++, ex: exchange, sym: symbol });
-    this.markets.delete(id);
+    this.markets.delete(id); this.bookMakers.forget(id);
     for (const c of this.watchers.get(id) || []) c.send({ t: 'removed', id });
     this.watchers.delete(id);
   }
@@ -912,7 +915,7 @@ export class DeskService {
    * the message carries was available at that position. Live markets: nothing.
    */
   availability(market) { return market.replayPosition ? { at: market.replayPosition() } : {}; }
-  snapshotMessage(market, id = market.id, parts = null) { return { t: 'snapshot', id, source: market.source, sideBasis: market.sideBasis || sideBasisOf(market.source), ...market.snapshot(parts), bookRefused: market.bookRefused ?? null, sourceAlert: market.sourceAlert ?? null, ...this.availability(market) }; }
+  snapshotMessage(market, id = market.id, parts = null) { return { t: 'snapshot', id, source: market.source, sideBasis: market.sideBasis || sideBasisOf(market.source), ...market.snapshot(parts), bookRefused: market.bookRefused ?? null, sourceAlert: market.sourceAlert ?? null, makers: this.bookMakers.payload(id), ...this.availability(market) }; }
   /**
    * Send `market`'s snapshot to client `c` (as `id`). A large one (largeSnapshot: a full day's tape) is captured now and its
    * JSON built in pieces with event-loop turns between them (snapshot-text.mjs); the market's ticks for this client wait
@@ -983,6 +986,7 @@ export class DeskService {
       if (market.swapping) continue; // a replay's markets being replaced by a seek (parallelSeek): flushed once all are in place
       const watchers = this.watchers.get(market.id);
       const payload = market.flush();
+      if (payload) { const makers = this.bookMakers.take(market.id); if (makers !== undefined) payload.makers = makers; } // the image's maker lists ride with the tick that carries its levels (null: cleared)
       if (!watchers?.size) continue;
       let text = null;
       for (const c of watchers) {

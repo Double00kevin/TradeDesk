@@ -9,6 +9,7 @@ import { groupPrints } from '../core/tapeflow.mjs';
 import { formatTick } from '../core/instrument.mjs';
 import { bigTrades } from './studies';
 import { bandTickCount } from '../core/reference.mjs';
+import { SCHWAB_BOOK_LABEL } from '../core/capabilities.mjs';
 
 export const DOM_VERSION = 2; // 2: Big Trades grouped by aggressor order id (tapeflow orderKey), treasury change in 32nds (feat/residuals-tape-dom2)
 
@@ -90,6 +91,7 @@ export function coverage(b: BookMaps, src: Source, inst: { exchange: string; tic
   const parts = [inst.exchange + ' via ' + (source || 'unknown source'), 'tick ' + inst.tickSize];
   if (src.mbp) parts.push('MBP ' + b.bids.size + '×' + b.asks.size + ' levels' + (r.lowBid != null || r.highAsk != null ? ' (' + (r.lowBid != null ? fmt(r.lowBid) : '—') + '–' + (r.highAsk != null ? fmt(r.highAsk) : '—') + ')' : ''));
   parts.push(!src.mbo ? (src.mbp ? 'beyond: not covered' : '') : src.mbp ? 'MBO beyond ' + beyond + ' levels' : 'MBO ' + (b.mboBid.size + b.mboAsk.size) + ' levels (implied excluded)');
+  if (source === 'schwab' && src.mbp) parts.push(SCHWAB_BOOK_LABEL); // what this MBP is: two exchanges' displayed books added together, never the whole market
   if (src.fallback) parts.push(src.fallback);
   return { ...r, mbpBid: b.bids.size, mbpAsk: b.asks.size, mboBeyond: beyond, text: parts.filter(Boolean).join(' · ') };
 }

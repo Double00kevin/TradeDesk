@@ -466,11 +466,55 @@ export const OPTION_SYMBOL = /^[A-Z.]{1,6} {0,5}\d{6}[CP]\d{8}$/;
 /** Level-2 BOOK fields (NASDAQ_BOOK / NYSE_BOOK, delivery Whole: throttled aggregated snapshots by price). */
 export const BOOK_FIELDS = '0,1,2,3';
 export const BOOK_SERVICES = ['NASDAQ_BOOK', 'NYSE_BOOK'];
-/** One BOOK record → { time (ms), bids [[price, size, makers]], asks } (levels as arrays or objects keyed "0".."3"). */
+/** Venue code per BOOK service (the SIP participant letters: Q Nasdaq, N NYSE), as written into 'QI' maker rows and the venue field. */
+export const BOOK_VENUES = { NASDAQ_BOOK: 'Q', NYSE_BOOK: 'N' };
+export const BOOK_VENUE_NAMES = { Q: 'Nasdaq', N: 'NYSE' };
+/**
+ * How long (ms) a venue's latest snapshot stays in the merged book without a newer one. Schwab sends about one snapshot a
+ * second per venue (measured October 30: median 1,004 ms, longest gap 4 s on SPY / QQQ / META, 12 s on the thin NCPL), so
+ * 15 s separates a venue that stopped delivering from one that is merely quiet; a venue dropped here comes back with its
+ * next snapshot.
+ */
+export const BOOK_STALE_MS = 15000;
+const sub = (x, i, name) => (Array.isArray(x) ? x[i] : x?.[String(i)] ?? x?.[name]);
+/**
+ * One BOOK record → { time (ms), bids [[price, size, count, makers]], asks } (levels as arrays or objects keyed "0".."3";
+ * §11.13 sub-fields 0 price, 1 aggregate size, 2 market-maker count, 3 the market makers [id, size, quote time ms]).
+ * Makers are kept as [id, size, quoteTimeMs], largest first; a maker without an id or size is left out.
+ */
 export function bookSnapshot(r) {
-  const level = l => { const p = finite(Array.isArray(l) ? l[0] : l?.['0'] ?? l?.price), s = finite(Array.isArray(l) ? l[1] : l?.['1'] ?? l?.size), n = finite(Array.isArray(l) ? l[2] : l?.['2'] ?? l?.count); return p > 0 && s > 0 ? [p, s, n ?? 0] : null; };
+  const maker = m => { const id = sub(m, 0, 'id'), size = finite(sub(m, 1, 'size')), t = finite(sub(m, 2, 'quoteTime')); return id != null && String(id) !== '' && size > 0 ? [String(id), size, t ?? 0] : null; };
+  const level = l => {
+    const p = finite(sub(l, 0, 'price')), s = finite(sub(l, 1, 'size')), n = finite(sub(l, 2, 'count')), raw = sub(l, 3, 'makers');
+    return p > 0 && s > 0 ? [p, s, n ?? 0, (Array.isArray(raw) ? raw : []).map(maker).filter(Boolean).sort((a, b) => b[1] - a[1])] : null;
+  };
   const side = v => (Array.isArray(v) ? v : []).map(level).filter(Boolean);
   return { time: finite(r?.['1']), bids: side(r?.['2']).sort((a, b) => b[0] - a[0]), asks: side(r?.['3']).sort((a, b) => a[0] - b[0]) };
+}
+/**
+ * The merged book of one symbol from its venues' latest snapshots: `venues` maps a venue code to { snap (bookSnapshot),
+ * recvMs }. A venue whose snapshot was received more than `staleMs` before `nowMs` is left out. Per price the sizes are
+ * summed, the market-maker counts are summed (a firm quoting on both exchanges has two quotes and counts twice) and the
+ * makers of both venues are listed, each tagged with its venue: [venue, id, size, quoteTimeMs], largest first. Bids are
+ * sorted highest first, asks lowest first. Returns { time (the newest snapshot time, ms), bids, asks, venues { code →
+ * snapshot time ms } (the venues in the merge), stale [codes left out] }.
+ */
+export function mergeBooks(venues, nowMs, staleMs = BOOK_STALE_MS) {
+  const used = {}, stale = [], sides = [new Map(), new Map()]; let time = 0;
+  for (const [code, v] of venues instanceof Map ? venues : Object.entries(venues)) {
+    if (!v?.snap) continue;
+    if (nowMs - v.recvMs > staleMs) { stale.push(code); continue; }
+    used[code] = v.snap.time || 0; if (v.snap.time > time) time = v.snap.time;
+    [v.snap.bids, v.snap.asks].forEach((levels, side) => {
+      for (const [p, s, n, makers] of levels) {
+        const at = sides[side].get(p) || [p, 0, 0, []];
+        at[1] += s; at[2] += n || 0; for (const m of makers || []) at[3].push([code, m[0], m[1], m[2]]);
+        sides[side].set(p, at);
+      }
+    });
+  }
+  const finish = (map, cmp) => [...map.values()].map(l => { l[3].sort((a, b) => b[2] - a[2]); return l; }).sort(cmp);
+  return { time, bids: finish(sides[0], (a, b) => b[0] - a[0]), asks: finish(sides[1], (a, b) => a[0] - b[0]), venues: used, stale };
 }
 /** Streamer response codes TradeDesk acts on (§11.5). */
 export const STREAMER_CODES = {
@@ -570,13 +614,14 @@ const LOGIN_EXPIRED = 'Schwab login expired — run TradeDesk.cmd schwab-login';
  * Equities/ETFs (exchange "US") from Schwab, speaking the same line protocol as the Rithmic
  * bridge: 'BB' best bid/offer, 'LP' last price (level 1: no trade size or aggressor), 'TV' day
  * volume, 'HI'/'LO'/'OP' regular-session high/low/open, 'SP' previous close, 'MB' one-minute
- * bars, 'QI' level-2 book snapshots (only with level2Permissions), plus history bars, search and
+ * bars, 'QI' level-2 book images (only with level2Permissions: the NYSE and Nasdaq books merged per price, with each
+ * level's market makers — docs/LIVE_PROTOCOL.md#schwab-books), plus history bars, search and
  * reference rows. Streams when the streamer is available, otherwise polls quotes (every 2 s).
  * Entitlement and data-state facts (LOGIN status, offers, real-time/delayed per symbol, security
  * status, market hours, streamer notices) go to the desk as one 'SCAP' line whenever they change.
  */
 export class SchwabSource {
-  constructor({ store, fetch: fetchImpl, WebSocketImpl, urls = SCHWAB_URLS, pollMs = 2000, minutePollMs = 60000, now = () => Date.now(), retryDelays = [5, 10, 30, 60], chartEquityLayout = null, log = text => console.log(text), factsDelayMs = 200 }) {
+  constructor({ store, fetch: fetchImpl, WebSocketImpl, urls = SCHWAB_URLS, pollMs = 2000, minutePollMs = 60000, now = () => Date.now(), retryDelays = [5, 10, 30, 60], chartEquityLayout = null, log = text => console.log(text), factsDelayMs = 200, bookStaleMs = BOOK_STALE_MS, bookFactsMs = 30000 }) {
     this.auth = new SchwabAuth({ store, fetch: fetchImpl, urls, now });
     this.api = new SchwabApi(this.auth, { fetch: fetchImpl, urls, now });
     this.WebSocketImpl = WebSocketImpl; this.pollMs = pollMs; this.now = now; this.retryDelays = retryDelays;
@@ -589,8 +634,9 @@ export class SchwabSource {
     this.calendar = new MarketCalendar(this.api, { now });
     // Live hours for the exchange calendar (installed by the desk while Schwab is connected; DeskService.useSchwabHours).
     this.hours = new SchwabHoursProvider(this.calendar, { onChange: (date, row) => this.onHours?.(date, row) });
-    this.bookVenue = new Map(); // symbol → the BOOK service that delivers it
-    this.facts = { login: null, level2: null, mktData: null, delayed: {}, quotes: {}, chartLayout: { reads: this.chartLayout, matched: null }, notice: null, symbolLimit: null, hours: null, at: null };
+    // Level 2: per symbol, each venue's latest snapshot (code → { snap, recvMs, count, gapMs }) and whether an image with levels was ever emitted.
+    this.books = new Map(); this.bookSeen = new Set(); this.bookStaleMs = bookStaleMs; this.bookFactsMs = bookFactsMs;
+    this.facts = { login: null, level2: null, mktData: null, delayed: {}, quotes: {}, chartLayout: { reads: this.chartLayout, matched: null }, notice: null, symbolLimit: null, hours: null, books: {}, bookStaleMs, at: null };
     this.factsDelayMs = factsDelayMs; this.factsTimer = null;
   }
   /** Settings (settings.schwab): chartEquityLayout 'docs' or 'legacy' pins the layout; absent: start on 'legacy', follow the live check. */
@@ -643,6 +689,8 @@ export class SchwabSource {
     this.timers.push(setInterval(() => { if (this.wanted && !this.stream?.open) void this.pollMinutes(); }, this.minutePollMs));
     // Market hours (today's, cached per day) and the open/closed phase, refreshed each minute.
     this.timers.push(setInterval(() => { if (this.wanted) void this.refreshHours(); }, 60e3));
+    // Book facts (venues delivering, snapshot rate): a venue that fell silent goes stale without an arrival to notice it.
+    this.timers.push(setInterval(() => { if (this.wanted && this.books.size) this.refreshBookFacts(true); }, this.bookFactsMs));
     this.hours.start(); // answers the exchange calendar for today … +1 year from fetched days (the next 7 are fetched now)
     void this.refreshHours();
     await this.openStream();
@@ -754,12 +802,43 @@ export class SchwabSource {
     const b = chartEquityBar(r, this.chartLayout);
     if (b) this.emit(['MB', 'US:' + sym, b.time * 1000, b.open, b.high, b.low, b.close, b.volume ?? 0]);
   }
-  /** BOOK snapshot → 'QI' (a throttled aggregated snapshot, replacing the previous one). The first venue to deliver a symbol is kept. */
+  /**
+   * BOOK snapshot (one venue) → the symbol's merged 'QI' image of every venue's latest snapshot (mergeBooks: sizes and
+   * market-maker counts summed per price; a venue silent for bookStaleMs leaves the merge). Each level is
+   * [price, size, count, 0, makers] — makers [venue, id, size, quoteTimeUs], largest first — and field 6 names the venues in
+   * the image with their snapshot times (µs); old readers use fields 0–3 of a level and ignore field 6
+   * (docs/LIVE_PROTOCOL.md#schwab-books). Empty snapshots before the first level of a symbol are not images (as before).
+   */
   book(service, sym, r, ts) {
-    const snap = bookSnapshot(r), venue = this.bookVenue.get(sym);
-    if (venue && venue !== service) return;
-    if (!venue) { if (!snap.bids.length && !snap.asks.length) return; this.bookVenue.set(sym, service); }
-    this.emit(['QI', 'US:' + sym, 0, (snap.time || ts) * 1000, snap.bids.map(([p, s, n]) => [p, s, n, 0]), snap.asks.map(([p, s, n]) => [p, s, n, 0])]);
+    const venue = BOOK_VENUES[service]; if (!venue) return;
+    const snap = bookSnapshot(r), now = this.now();
+    let perVenue = this.books.get(sym); if (!perVenue) this.books.set(sym, perVenue = new Map());
+    const prev = perVenue.get(venue), gap = prev ? now - prev.recvMs : null;
+    // gapMs: the inter-arrival time smoothed (EMA, weight 0.2) — the measured snapshot rate the facts report.
+    perVenue.set(venue, { snap, recvMs: now, count: (prev?.count || 0) + 1, gapMs: gap == null ? null : prev.gapMs == null ? gap : Math.round(prev.gapMs * 0.8 + gap * 0.2) });
+    this.refreshBookFacts(false, sym);
+    const merged = mergeBooks(perVenue, now, this.bookStaleMs);
+    if (!merged.bids.length && !merged.asks.length && !this.bookSeen.has(sym)) return;
+    this.bookSeen.add(sym);
+    const level = ([p, s, n, makers]) => [p, s, n, 0, makers.map(([v, id, size, t]) => [v, id, size, t * 1000])];
+    const venues = {}; for (const [code, t] of Object.entries(merged.venues)) venues[code] = t * 1000;
+    this.emit(['QI', 'US:' + sym, 0, (merged.time || ts) * 1000, merged.bids.map(level), merged.asks.map(level), venues]);
+  }
+  /**
+   * facts.books[symbol][venue] = { state ('delivering' | 'stale'), snapshots, lastMs, gapMs (smoothed inter-arrival, ms),
+   * levels [bids, asks] of the latest snapshot }. A fact line goes out when a venue's state changes or it first delivers
+   * (now), or on the periodic refresh (`always`), so the live check sees which venues deliver and how often.
+   */
+  refreshBookFacts(always, onlySym = null) {
+    const now = this.now(); let changed = false;
+    for (const [sym, perVenue] of this.books) {
+      if (onlySym && sym !== onlySym) continue;
+      const before = this.facts.books[sym], next = {};
+      for (const [code, v] of perVenue) next[code] = { state: now - v.recvMs > this.bookStaleMs ? 'stale' : 'delivering', snapshots: v.count, lastMs: v.recvMs, gapMs: v.gapMs, levels: [v.snap.bids.length, v.snap.asks.length] };
+      this.facts.books[sym] = next;
+      if (!before || Object.keys(next).some(c => next[c].state !== before[c]?.state) || Object.keys(before).length !== Object.keys(next).length) changed = true;
+    }
+    if (changed || always) this.noteFacts();
   }
   level1(sym, q, ts) {
     const key = 'US:' + sym, prev = this.quote.get(sym) || {}, cur = { ...prev };
@@ -841,8 +920,8 @@ export class SchwabSource {
         if (!this.stream) void this.pollMinutes(); // and today's minute bars when not streaming
         return true;
       case 'unsub':
-        this.subs.delete(sym); this.quote.delete(sym); this.lastMinute.delete(sym); this.bookVenue.delete(sym);
-        if (sym in this.facts.delayed || sym in this.facts.quotes) { delete this.facts.delayed[sym]; delete this.facts.quotes[sym]; this.noteFacts(); }
+        this.subs.delete(sym); this.quote.delete(sym); this.lastMinute.delete(sym); this.books.delete(sym); this.bookSeen.delete(sym);
+        if (sym in this.facts.delayed || sym in this.facts.quotes || sym in this.facts.books) { delete this.facts.delayed[sym]; delete this.facts.quotes[sym]; delete this.facts.books[sym]; this.noteFacts(); }
         if (this.stream) { this.stream.unsubscribe('LEVELONE_EQUITIES', sym); this.stream.unsubscribe('CHART_EQUITY', sym); for (const s of BOOK_SERVICES) this.stream.unsubscribe(s, sym); }
         ack(true); return true;
       case 'trades': ack(true); this.emit(['HTE', c.id, key, 0]); return true; // Schwab has no tick history
