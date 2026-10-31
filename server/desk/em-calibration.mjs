@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { unpackChain } from '../../src/core/gex.mjs';
+import { unpackChain, anchorChain } from '../../src/core/gex.mjs';
 import { EM_CALIBRATION_VERSION, planObservations, observe, calibrationReport } from '../../src/core/em-calibration.mjs';
 
 const gunzipAsync = promisify(gunzip), SAFE = /^[A-Za-z0-9$._-]{1,40}$/;
@@ -33,7 +33,7 @@ async function captureTimes(root, key) {
     dates[d] = (await readdir(join(root, key, d)).catch(() => [])).map(f => /^(\d+)\.json\.gz$/.exec(f)?.[1]).filter(Boolean).map(Number).sort((a, b) => a - b);
   return dates;
 }
-async function loadCapture(root, key, date, t) { return unpackChain(JSON.parse(String(await gunzipAsync(await readFile(join(root, key, date, t + '.json.gz')))))); }
+async function loadCapture(root, key, date, t) { return anchorChain(unpackChain(JSON.parse(String(await gunzipAsync(await readFile(join(root, key, date, t + '.json.gz'))))))); }
 const NY_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
 const nyDate = ms => NY_DATE.format(new Date(ms));
 
