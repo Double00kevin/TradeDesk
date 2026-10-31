@@ -25,6 +25,10 @@ After the Alpaca feed was installed, Kevin ran `TradeDesk.cmd alpaca-keys`, type
 - The fix reaches the desk through an install (the operating policy changes the live checkout only that way). Once the fixed source is on the live checkout, `TradeDesk.cmd alpaca-keys` rebuilds the helper itself before saving (it calls the same `Ensure-CredStore`), and the running hub starts the helper afresh on every read, so no further restart is needed for the keys to be saved or seen; the launcher also rebuilds the helper at start when `CredStore.cs` is newer than `runtime\desk\bin\TradeDesk.CredStore.exe` (about a second). The install script's "no unprepared build" rule must allow this rebuild explicitly (the October 31 script refuses it) and assert afterwards that the built helper is newer than its source.
 - After the install, Kevin runs `TradeDesk.cmd alpaca-keys` again and then switches the Alpaca source on (Alpaca off and on in Connection & recording, or a desk restart).
 
+## Install result (added after the run, October 31, 10:24 CT)
+
+Merged as `main` f5578ef (PR #113 pinned to 1d377e1) and installed on the live desk at 10:24 CT by the guarded procedure adapted for the helper rebuild inside the start (`runtime\claude-evidence\deploy-main-20261031b\install.ps1`, reviewed before the run): clean stop 10:24:46 CT, fast-forward e53cbee → f5578ef, start 10:24:52, helper rebuilt 10:24:54 (asserted newer than its source and than the start), hub 44272 healthy 10:24:55, Rithmic and Schwab connected, recorder 0 failures. Desk down 5.4 s; markets closed, nothing to lose. The installed helper now answers exit 1 ("nothing saved") for the Alpaca name and still refuses unknown names. Evidence: `runtime\claude-evidence\deploy-main-20261031b\REPORT.md` (desk PC, not in git). The "Limits" paragraph above describes the state before this install.
+
 ## Desk checklist
 
-1. Install (guarded; the helper rebuild inside the start). 2. Kevin: `.\TradeDesk.cmd alpaca-keys`, then Alpaca on. 3. The live Alpaca check on the next trading day.
+1. Install — **done (above)**. 2. Kevin: `.\TradeDesk.cmd alpaca-keys`, then Alpaca on. 3. The live Alpaca check on the next trading day.
