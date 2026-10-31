@@ -472,7 +472,7 @@ test('NASDAQ_BOOK + NYSE_BOOK only with level2Permissions: every arrival emits t
   // Capability text: the combined-books sentence, never the whole market, with the venues' delivery from the facts.
   const cm = capabilityMatrix('schwab', makeInstrument('US', 'AAPL', { type: 'Stock' }), { level2: true, book: 'ready', books: s.facts().books.AAPL });
   assert.equal(cm.get('depth').state, 'conditional');
-  assert.equal(cm.get('depth').reason, 'Schwab books, NYSE + Nasdaq combined, one snapshot a second, up to 15 levels per exchange — not the whole market; throttled aggregated snapshots by price, not event-by-event: Nasdaq delivering (2+2 levels, one every 20.0 s) · NYSE stale (2+1 levels, 1 snapshot).');
+  assert.equal(cm.get('depth').reason, 'Schwab books, NYSE + Nasdaq combined, one snapshot a second, up to 15 levels per exchange observed — not the whole market; throttled aggregated snapshots by price, not event-by-event: Nasdaq delivering (2+2 levels, one every 20.0 s) · NYSE stale (2+1 levels, 1 snapshot).');
   assert.match(capabilityMatrix('schwab', makeInstrument('US', 'AAPL', { type: 'Stock' }), { level2: true, book: 'ready' }).get('depth').reason, /combined.*not the whole market.*\(snapshots arriving for this instrument\)\.$/);
   assert.equal(featureState(cm, 'dom').state, 'limited');
   s.src.send({ op: 'unsub', id: 2, ex: 'US', sym: 'AAPL' });

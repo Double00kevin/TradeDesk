@@ -41,7 +41,7 @@ const SCHWAB_EQUITY = {
   trades: ['no', 'Schwab level 1 carries no individual trades: volume is the cumulative total.'],
   side: ['no', 'No aggressor side in Schwab level 1.'],
   quotes: ['yes', 'Level 1 quotes (LEVELONE_EQUITIES, or 2 s REST polling when the streamer is unavailable).'],
-  depth: ['unknown', 'Schwab streams level 2 only with level2Permissions: the NYSE and Nasdaq books (NYSE_BOOK, NASDAQ_BOOK), added together by the desk — not the whole market; TradeDesk does not subscribe them until userPreference shows that permission (not known yet).'],
+  depth: ['unknown', 'Schwab streams level 2 (the NYSE and Nasdaq books, NYSE_BOOK and NASDAQ_BOOK, added together by the desk — not the whole market) only with level2Permissions; TradeDesk does not subscribe them until userPreference shows that permission (not known yet).'],
   mbo: ['no', 'Schwab offers no market-by-order data.'],
   orderIds: ['no', 'No order ids in level 1.'],
   sequence: ['no', 'No sequence numbers in level 1.'],
@@ -105,7 +105,7 @@ SIM.entitlement = ['synthetic', 'Simulated offline data: no entitlement applies.
 
 const LOGIN_TEXT = { PN: 'Non-Paying Professional', NP: 'Non-Professional', PP: 'Paying Professional' };
 /** What a Schwab stock's book is, in one sentence (the DOM footer, the chart badge hover, the capability row say it the same way). */
-export const SCHWAB_BOOK_LABEL = 'Schwab books, NYSE + Nasdaq combined, one snapshot a second, up to 15 levels per exchange';
+export const SCHWAB_BOOK_LABEL = 'Schwab books, NYSE + Nasdaq combined, one snapshot a second, up to 15 levels per exchange observed';
 export const SCHWAB_BOOK_VENUES = { Q: 'Nasdaq', N: 'NYSE' };
 /**
  * The venues' delivery for one symbol from the Schwab facts (observed.books[symbol] = { Q: { state, snapshots, gapMs, levels }, N }):
