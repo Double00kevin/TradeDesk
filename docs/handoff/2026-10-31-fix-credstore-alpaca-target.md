@@ -1,0 +1,30 @@
+# Credential helper refused the Alpaca keys — fix (`fix/credstore-alpaca-target`, October 31, 2026)
+
+## What happened, in plain words
+
+After the Alpaca feed was installed, Kevin ran `TradeDesk.cmd alpaca-keys`, typed his two keys, and got "Windows Credential Manager refused the write". Nothing was saved. The cause is not Windows and not Alpaca: TradeDesk's own small helper program that reads and writes secrets in Windows Credential Manager only accepts a fixed list of secret names, and that list named the Schwab token only. The Alpaca change (PR #109) added a new secret name but never added it to the helper's list, so the helper refused it. The fix adds the name to the list. The helper is rebuilt by the desk's start (its source is newer than the built copy), so the fix reaches the desk with the next install.
+
+## Visible outcome
+
+- `scripts/desk/CredStore.cs`: the `Allowed` list names `com.tradedesk.local.alpaca/api_keys` beside the Schwab token; a comment says what the list is and that a test checks it.
+- `tests/desk-alpaca.test.mjs`: a new test reads the helper's source and asserts the `Allowed` list is exactly the two targets the desk code uses (`ALPACA_TARGET` from `server/desk/alpaca.mjs`, `SCHWAB_TARGET` from `server/desk/schwab.mjs`), so a future target cannot be added to the code without the helper. (The suite uses `MemoryCredStore`, which is why the fifteen reviews and the gate never saw this.)
+- Nothing else changes: no credential is read or written by this fix; the helper's refusal of every other name is kept (exit 2).
+
+## Checks actually run
+
+- `tests/desk-alpaca.test.mjs`: 35/35 (the new test included).
+- The helper compiled from the fixed source with the launcher's compiler (`csc.exe` v4.0.30319, the same command `Ensure-CredStore` in `scripts/desk/TradeDesk.ps1` uses) into a scratch folder, then run read-only:
+  - `read com.tradedesk.local.alpaca/api_keys` → exit 1 (name allowed, nothing saved) — the installed October 10 helper answers `usage: read|write <allowlisted target>`, exit 2;
+  - `read com.tradedesk.local.other/x` → usage, exit 2 (unknown names still refused).
+  - No `write` was run: a write would create a credential entry, which is Kevin's action.
+- `node scripts/ci/local-gate.mjs` on the branch head (posted on the PR).
+
+## Limits
+
+- The test is a source-text check of the C# allow list (the tests cannot compile C#); the compiled behaviour was checked by hand as above.
+- The fix reaches the desk only through an install: the launcher rebuilds the helper at start when `CredStore.cs` is newer than `runtime\desk\bin\TradeDesk.CredStore.exe` (about a second). The install script's "no unprepared build" rule must allow this rebuild explicitly (the October 31 script refuses it) and assert afterwards that the built helper is newer than its source.
+- After the install, Kevin runs `TradeDesk.cmd alpaca-keys` again and then switches the Alpaca source on (Alpaca off and on in Connection & recording, or a desk restart).
+
+## Desk checklist
+
+1. Install (guarded; the helper rebuild inside the start). 2. Kevin: `.\TradeDesk.cmd alpaca-keys`, then Alpaca on. 3. The live Alpaca check on the next trading day.

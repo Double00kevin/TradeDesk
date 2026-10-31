@@ -6,6 +6,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { SCHWAB_TARGET } from '../server/desk/schwab.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { acceptUpgrade } from '../server/desk/ws.mjs';
@@ -85,6 +87,18 @@ const C_EEM = { T: 'c', S: 'EEM', x: 'M', oi: 52983525033527, op: 39.1582, os: 4
 const X_GOOGL = { T: 'x', S: 'GOOGL', i: 465, x: 'D', p: 105.31, s: 300, a: 'C', z: 'C', t: '2023-04-06T13:15:42.83540958Z' };
 
 // ---- pure rules ---------------------------------------------------------------------------------
+// The real helper (runtime\desk\bin\TradeDesk.CredStore.exe, built from scripts/desk/CredStore.cs by the launcher) refuses
+// any target outside its allow list with exit 2 — on October 31, 2026 the list named only the Schwab token, so
+// `TradeDesk.cmd alpaca-keys` ended with "Windows Credential Manager refused the write". The tests use MemoryCredStore,
+// so the list is checked here against the targets the desk code actually uses.
+test('credential helper: the allow list in scripts/desk/CredStore.cs names exactly the Alpaca and Schwab targets the desk uses', () => {
+  const src = readFileSync(new URL('../scripts/desk/CredStore.cs', import.meta.url), 'utf8');
+  const m = src.match(/static readonly string\[\] Allowed = \{([^}]*)\}/);
+  assert.ok(m, 'the Allowed list is in CredStore.cs');
+  const names = [...m[1].matchAll(/"([^"]+)"/g)].map(x => x[1]).sort();
+  assert.deepEqual(names, [ALPACA_TARGET, SCHWAB_TARGET].sort());
+});
+
 test('keys bundle: validated, saved as JSON for the credential store, read back; an empty bundle means keys-needed', () => {
   const k = parseKeys(bundleText());
   assert.deepEqual([k.key_id, k.secret_key, typeof k.saved_at], ['PKTESTKEYID', 'test-secret-value', 'string']);
