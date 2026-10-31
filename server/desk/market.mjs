@@ -353,12 +353,13 @@ export class Market {
         this.openHistoryWindow(this.historyCandidate ?? this.tape.length, m[13] ?? null); window = this.historyWindowFor(m[13]);
       }
       if (window) {
+        const historyId = m[14] == null || m[14] === '' ? '' : String(m[14]);
+        if (historyId && this.tradeIds.has(historyId)) { this.historyKnownIds = (this.historyKnownIds || 0) + 1; return false; } // the tape holds this print already (live, or an earlier back-fill): the same id is the same print, whatever its corrected values
         const flags = 1 | (condition ? 2 : 0), r = window.rows, at = r.length;
         if (r instanceof HistoryRows && HistoryRows.plain(time, tick, m[5], side, flags)) r.push(time, tick, m[5], side, flags);
         else { if (r instanceof HistoryRows) window.rows = r.toArray(); window.rows.push([time, tick, m[5], side, flags]); } // anything else: the earlier rows (merged by the earlier code)
         // The source's trade id of a history row (Alpaca; the Rithmic bridge sends none) is kept by its row index and registered
         // at the row's tape index when the merge inserts it, so a later correction or cancel of a back-filled print is applied.
-        const historyId = m[14] == null || m[14] === '' ? '' : String(m[14]);
         if (historyId) (window.ids ||= new Map()).set(at, historyId);
       } else this.historyDropped++;
       return false;
@@ -584,6 +585,7 @@ export class Market {
    */
   registerHistoryIds(list) {
     if (!list.length) return;
+    if (list.length > 1) { const newest = new Map(); for (const [id, index] of list) newest.set(id, index); if (newest.size < list.length) list = list.filter(([id, index]) => newest.get(id) === index); } // one entry per id: the newest row of a window with the same id twice
     const stale = new Set(); // older entries of ids registered again (a stale entry could otherwise be shifted twice by a later merge)
     for (const [id, index] of list) { if (this.tradeIds.has(id)) { this.duplicateTradeIds++; stale.add(id); } this.tradeIds.set(id, index); }
     // The new indexes arrive ascending (positions[q] + q): one linear merge into the tape-order list, no sort of every id of the day.

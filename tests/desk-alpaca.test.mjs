@@ -724,15 +724,15 @@ test('engine: an id registered again by a later back-fill drops its older tape-o
   const T = (cb, time, size, side, id, req = 0) => ['T', 'US:SPY', cb, time, 100.02, size, side, '', '', '', time, 0, 0, req, id];
   m.apply(T('U', US(13, 40, 2), 5, 'B', 'X')); // live X at index 0
   m.openHistoryWindow(m.tape.length, 1);
-  m.apply(T('H', US(13, 40, 1), 4, 'S', 'X', 1)); // the same id back-filled a second earlier with another side: planHistory keeps both (a side conflict)
+  m.apply(T('H', US(13, 40, 1), 4, 'S', 'X', 1)); // the same id back-filled a second earlier with another side: the tape holds this print already → dropped, never a duplicate
   m.mergeHistory(1, 0);
-  assert.deepEqual([m.tape.length, m.tradeIds.get('X'), m.duplicateTradeIds, m.tradeIdKeys], [2, 0, 1, ['X']]); // X now names the back-filled row at 0; the stale entry (old index 0 → shifted 1) is gone
+  assert.deepEqual([m.tape.length, m.tradeIds.get('X'), m.historyKnownIds, m.duplicateTradeIds, m.tradeIdKeys], [1, 0, 1, 0, ['X']]);
   m.openHistoryWindow(0, 2);
-  m.apply(T('H', US(13, 40, 0), 1, 'B', 'A', 2)); m.apply(T('H', US(13, 40, 0, 500), 1, 'B', 'B', 2)); // two rows before everything
+  m.apply(T('H', US(13, 40, 0), 1, 'B', 'A', 2)); m.apply(T('H', US(13, 40, 0, 500), 1, 'B', 'B', 2)); m.apply(T('H', US(13, 40, 0, 600), 1, 'B', 'A', 2)); // two rows before everything; a second row with id A in the same window registers A once more (the older entry dropped)
   m.mergeHistory(2, 0);
-  assert.deepEqual([m.tape.length, m.tradeIds.get('X'), m.tape.size[m.tradeIds.get('X')], m.tradeIdIndex, m.tradeIdKeys], [4, 2, 4, [0, 1, 2], ['A', 'B', 'X']]); // X moved once: it still names the 4-lot back-filled print
+  assert.deepEqual([m.tape.length, m.tradeIds.get('X'), m.tape.size[m.tradeIds.get('X')], m.tradeIdIndex, m.tradeIdKeys, m.tradeIds.get('A')], [4, 3, 5, [1, 2, 3], ['B', 'A', 'X'], 2]); // X moved once (by the three inserted rows); A names its newest row, no stale entry
   m.apply(['TX', 'US:SPY', 'U', US(13, 41), 'X', 'test', US(13, 41)]);
-  assert.deepEqual([m.tape.size[2], m.tape.size[3], m.corrections[0].status], [0, 5, 'applied']); // the cancel hits the row the id names
+  assert.deepEqual([m.tape.size[3], m.corrections[0].status], [0, 'applied']); // the cancel hits the row the id names
 });
 
 test('a session that confirms nothing and sends nothing is detected as a stall by the probe (unconfirmed symbols are probed; refused ones are skipped); a restart holds no subscription from before', async () => {
@@ -805,5 +805,45 @@ test('desk: Save with the toggle on reconnects a source that stopped itself (fee
     const n = f.calls.api.filter(c => c.path === '/v2/stocks/trades').length;
     f.dropAll(); await until(() => desk.sourceStatus.alpaca.facts?.stream?.reconnects === 1 && m.historyState === 'merged' && f.calls.api.filter(c => c.path === '/v2/stocks/trades').length > n, 6000);
     assert.equal(f.calls.api.filter(c => c.path === '/v2/stocks/trades').length - n, 1);
+  } finally { await desk.stop().catch(() => {}); f.close(); await rm(runtime, { recursive: true, force: true }); if (autoconnect !== undefined) process.env.TRADEDESK_DESK_AUTOCONNECT = autoconnect; }
+});
+
+test('desk: a failed HTE that lands after the reconnect still triggers the refill; a refill that fails leaves the history failed and a second reconnect sends only the seam request; a row the tape already holds by id is dropped', async () => {
+  const runtime = await mkdtemp(join(tmpdir(), 'td-alpaca3-'));
+  const { DeskService } = await import('../server/desk/service.mjs');
+  let gate = null; const histT0 = Date.now() * 1000 - 300e6, liveT = Date.now() * 1000 - 100e6;
+  const rows = [{ t: iso(histT0 + 1e6), x: 'V', p: 500.01, s: 10, c: ['@'], i: 1, z: 'B' }, { t: iso(liveT), x: 'V', p: 500.02, s: 100, c: ['@'], i: 7, z: 'B' }];
+  let refillFails = true; const starts = [];
+  const f = await fakeAlpaca({ rest: async (path, url) => {
+    if (path === '/v2/stocks/quotes') return [200, { quotes: { SPY: [] }, next_page_token: null }];
+    if (path !== '/v2/stocks/trades') return [404, {}];
+    const startUs = rfc3339Us(url.searchParams.get('start')) ?? 0; starts.push(startUs);
+    if (gate) { const g = gate; gate = null; await g; }
+    if (refillFails && startUs <= histT0) return [500, { message: 'boom' }]; // the refill (from the session start) fails
+    return [200, { trades: { SPY: rows.filter(r => rfc3339Us(r.t) >= startUs) }, next_page_token: null }];
+  } });
+  const autoconnect = process.env.TRADEDESK_DESK_AUTOCONNECT; delete process.env.TRADEDESK_DESK_AUTOCONNECT; process.env.TRADEDESK_DAY_KEYFRAMES = '0';
+  const desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none', simulatorOptions: { historyHours: 0.05 }, alpacaOptions: { store: new MemoryCredStore({ [ALPACA_TARGET]: bundleText() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, retryDelays: [0.05], factsDelayMs: 5, log: () => {} } });
+  const client = { send() {}, watching: new Set(), stale: new Set() };
+  try {
+    await desk.start(); await until(() => desk.sourceStatus.alpaca.state === 'connected');
+    let release; gate = new Promise(r => { release = r; });
+    const m = await desk.addInstrument('alpaca|US:SPY', { depth: false, mbo: false });
+    await until(() => m.subscription.state === 'subscribed' && starts.length === 1); // the session back-fill is paging (held)
+    f.push([{ T: 'q', S: 'SPY', bx: 'V', bp: 500.00, bs: 1, ax: 'V', ap: 500.02, as: 1, t: iso(liveT - 1000), c: ['R'], z: 'B' }, { T: 't', S: 'SPY', i: 7, x: 'V', p: 500.02, s: 100, c: ['@'], t: iso(liveT), z: 'B' }]);
+    await until(() => m.tape.length === 1);
+    const sessionUs = m.sessionStart;
+    // A feed change to sip (allowed by this stand-in): the source reconnects on the new feed and the desk re-sends SPY (the seam) while the aborted page is still held.
+    await desk.clientMessage(client, JSON.stringify({ op: 'settings', rid: 1, patch: { alpaca: { feed: 'sip' } } }));
+    await until(() => desk.sourceStatus.alpaca.state === 'connected' && desk.sourceStatus.alpaca.facts?.feed === 'sip' && starts.length === 2).catch(() => { throw Error('after the feed change: ' + JSON.stringify({ state: desk.sourceStatus.alpaca.state, reason: desk.sourceStatus.alpaca.reason, feed: desk.sourceStatus.alpaca.facts?.feed, starts, sub: m.subscription, subscribed: m.subscribed, history: m.historyState })); });
+    assert.equal(starts[1], Math.floor(liveT / 1e6) * 1e6); // the seam only so far
+    release(); // the abort's HTE 1 lands now, after the reconnect: the refill is issued at once (from the session start) — and fails (500)
+    await until(() => starts.length === 3 && m.historyState === 'failed' && m.historyWindows.size === 0, 6000).catch(() => { throw Error('after the release: ' + JSON.stringify({ starts, history: m.historyState, windows: m.historyWindows.size, refill: m.historyRefillSession, needs: m.historyNeedsRefill, facts: desk.sourceStatus.alpaca.facts?.history })); });
+    assert.equal(starts[2], sessionUs); assert.equal(m.historyRefillSession, sessionUs);
+    // A second reconnect in the same session: the seam request only (the refill is attempted once per session). The seam window succeeds, so the
+    // history reads merged again although the early print is still missing: the stated limit (LIVE_PROTOCOL), not a second refill.
+    f.dropAll(); await until(() => desk.sourceStatus.alpaca.facts?.stream?.reconnects === 1 && starts.length === 4 && m.historyWindows.size === 0, 6000).catch(() => { throw Error('after the drop: ' + JSON.stringify({ starts, reconnects: desk.sourceStatus.alpaca.facts?.stream, state: desk.sourceStatus.alpaca.state, history: m.historyState, windows: m.historyWindows.size, sub: m.subscription })); });
+    assert.equal(starts[3], Math.floor(liveT / 1e6) * 1e6); assert.deepEqual([m.historyState, m.historyRefillSession, m.historyNeedsRefill], ['merged', sessionUs, false]);
+    assert.deepEqual([m.tape.length, m.historyKnownIds || 0], [1, 2]); // the seam returned the live print twice (V:7 by id): dropped, never a duplicate
   } finally { await desk.stop().catch(() => {}); f.close(); await rm(runtime, { recursive: true, force: true }); if (autoconnect !== undefined) process.env.TRADEDESK_DESK_AUTOCONNECT = autoconnect; }
 });

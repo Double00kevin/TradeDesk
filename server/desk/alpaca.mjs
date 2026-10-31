@@ -137,7 +137,7 @@ const num = v => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : 
  * code, the tape and the side-inference basis ride along in fields 15–18 (recorded with the line). `side` (a side already
  * emitted live for the same trade id) overrides the inference, so a back-fill row matches its live print.
  */
-export function tradeLine(key, t, { cb = 'U', receiveUs, requestId = 0, quote = null, maxAgeUs = 30e6, side = null }) {
+export function tradeLine(key, t, { cb = 'U', receiveUs, requestId = 0, quote = null, maxAgeUs = 30e6, side = null, tradeId = null }) {
   const price = num(t?.p), size = num(t?.s), time = rfc3339Us(t?.t);
   if (!(price > 0) || !(Number.isInteger(size) && size > 0) || time == null) return null;
   const codes = (Array.isArray(t.c) ? t.c : []).map(c => String(c).trim()).filter(Boolean), tape = typeof t.z === 'string' ? t.z : '';
@@ -145,7 +145,7 @@ export function tradeLine(key, t, { cb = 'U', receiveUs, requestId = 0, quote = 
   if (!cls.volume) return null;
   const inferred = side != null ? { side, basis: 'same-as-live-print' } : inferSide(price, quote, time, maxAgeUs);
   const raw = codes.join(',');
-  return [cls.price ? 'T' : 'TC', key, cb, time, price, size, inferred.side, '', '', cls.price ? '' : raw, receiveUs ?? time, 0, 0, requestId, tradeIdOf(t.x, t.i), raw, typeof t.x === 'string' ? t.x : '', tape, inferred.basis];
+  return [cls.price ? 'T' : 'TC', key, cb, time, price, size, inferred.side, '', '', cls.price ? '' : raw, receiveUs ?? time, 0, 0, requestId, tradeId ?? tradeIdOf(t.x, t.i), raw, typeof t.x === 'string' ? t.x : '', tape, inferred.basis];
 }
 /** Alpaca quote (stream or historical row) → { time, bid, ask, bidSize, askSize } (sizes in shares: round lots × 100), or null. */
 export function quoteOf(q) {
@@ -308,7 +308,7 @@ export class AlpacaSource {
     this.noteFacts();
     if (changed && this.wanted) {
       this.log('[desk] alpaca feed changed to ' + feed + ' (' + FEEDS[feed].plan + '): reconnecting; the tape keeps the prints of the previous feed until the desk is restarted');
-      clearTimeout(this.retryTimer); this.retryTimer = null; this.restGen++; this.stream?.close(); this.stream = null; this.attempt = 0; this.clearFeedState(); void this.openStream();
+      clearTimeout(this.retryTimer); this.retryTimer = null; this.restGen++; this.stream?.close(); this.stream = null; this.attempt = 0; this.clearFeedState(); this.fresh = true; void this.openStream(); // an operator's feed change is not a reconnect
     }
   }
   onLine(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
@@ -597,10 +597,11 @@ export class AlpacaSource {
           const lastQuoteUs = qToken ? (ring.latest?.time ?? -1) : Infinity; // the quote pages stopped: no quote is known for later trades of this page
           for (const { row, t } of rows) {
             if (t > endUs) { h.droppedAfterEnd++; continue; }
-            const known = this.sideOf(sym, tradeIdOf(row.x, row.i)); // live first, then an earlier back-fill of the same print
+            const rowId = tradeIdOf(row.x, row.i), tradeId = this.aliases.get(sym + '|' + rowId) || rowId; // a row returned under a corrected id names the original print the tape holds
+            const known = this.sideOf(sym, tradeId); // live first, then an earlier back-fill of the same print
             let quote = known == null ? ring.at(t) : null;
             if (quote && !quote.afterTrade && t > lastQuoteUs) quote = null;
-            const line = tradeLine(key, row, { cb: 'H', receiveUs: t, requestId: c.id, quote, maxAgeUs: this.sideQuoteMaxAgeUs, side: known == null ? null : known });
+            const line = tradeLine(key, row, { cb: 'H', receiveUs: t, requestId: c.id, quote, maxAgeUs: this.sideQuoteMaxAgeUs, side: known == null ? null : known, tradeId });
             if (!line) { h.notCounted++; continue; }
             if (known != null) h.sideFromLive++; else if (line[6]) h.sideInferred++; else h.sideUnknown++;
             if (known == null) this.rememberSide(sym, line[14], line[6], this.historySides); // a later correction of this recovered print keeps its side

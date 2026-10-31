@@ -327,7 +327,7 @@ export class SnapshotReadModel {
     const quoteOnly = m.source === 'schwab';
     const vwapTicks = volume > 0 ? m.pv / volume : null, vwap = between(inst, vwapTicks);
     const lastTick = m.lastTick, distanceTicks = vwapTicks != null && lastTick != null ? Number((lastTick - vwapTicks).toFixed(4)) : null;
-    const history = { state: m.historyState, failed: Boolean(m.historyFailed), windowsOpen: m.historyWindows?.size ?? 0, ambiguous: m.historyAmbiguous || 0, sideConflicts: m.historySideConflicts || 0, dropped: m.historyDropped || 0, last: m.historyLast ? { rows: num(m.historyLast.rows), inserted: num(m.historyLast.inserted), result: fixedCode(m.historyLast.result) } : null };
+    const history = { state: m.historyState, failed: Boolean(m.historyFailed), windowsOpen: m.historyWindows?.size ?? 0, ambiguous: m.historyAmbiguous || 0, sideConflicts: m.historySideConflicts || 0, dropped: m.historyDropped || 0, knownIds: m.historyKnownIds || 0, last: m.historyLast ? { rows: num(m.historyLast.rows), inserted: num(m.historyLast.inserted), result: fixedCode(m.historyLast.result) } : null };
     const data = { startMs, start: iso(startMs), tradingDate: startMs ? tradingDate(key, startMs) : null, zone: sessionFor(key).zone, segment: 'eth',
       volume: quoteOnly ? null : volume, buy: quoteOnly ? null : buy, sell: quoteOnly ? null : sell, unknown: quoteOnly ? null : unknown, delta: quoteOnly ? null : buy - sell, trades: t.length - s0 - this.cancelledCount(m, e, s0),
       exchangeVolume: m.stats.exchangeVolume != null ? { value: num(m.stats.exchangeVolume), source: fixedCode(m.stats.exchangeVolumeSource), meaning: 'provider session volume (TV / minute bars) for the current session; not the observed tape total' } : null,

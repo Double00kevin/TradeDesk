@@ -468,7 +468,7 @@ export class DeskService {
     if (market.mergeSize(request) < MERGE_PIECES_FROM) {
       const end = this.stallWatch.begin(label);
       try { if (abandoned) market.abandonHistory(request); else market.historyRows = market.mergeHistory(request, rp); } finally { end(); }
-      this.resnapshot(market); return;
+      this.resnapshot(market); if (market.historyState === 'failed') this.refillHistory(name, market); return;
     }
     if (!market.mergeQueue) { market.mergeQueue = []; market.mergeQueueAt = 0; }
     const end = this.stallWatch.begin(label), size = market.mergeSize(request);
@@ -476,7 +476,7 @@ export class DeskService {
     // lines wait in its mergeQueue from the HTE on, as during the merge), so the result is the same.
     market.merging = this.mergeLane(size).then(release => market.mergeHistoryAsync(request, rp, { turn: backgroundTurn }).finally(release))
       .then(inserted => { if (!abandoned) market.historyRows = inserted; }, e => console.error('[desk] ' + label + ' failed: ' + (e?.stack || e)))
-      .finally(() => { end(); market.merging = null; this.resnapshot(market); this.drainMergeQueue(market); });
+      .finally(() => { end(); market.merging = null; this.resnapshot(market); if (market.historyState === 'failed') this.refillHistory(name, market); this.drainMergeQueue(market); });
   }
   /**
    * The live merge lane (perf/start-and-live-budgets, F19.08): resolves with a release function when this merge may run.
@@ -636,16 +636,29 @@ export class DeskService {
       market.subscribed = false; market.subscription = { state: 'waiting', reason: name + ' not running' };
     }
     this.request(name, { op: 'trades', ex: exchange, sym: symbol, start: from, end: 0 }, 300000, historyId).catch(e => this.abandonHistory(name, market, historyId, e));
-    // Alpaca only (its session back-fill is aborted by a stop or a feed change, oldest page first): a market whose history failed gets one
-    // refill per session from the session start, beside the seam request above (its own window; the merge inserts only what the tape
-    // lacks). The Rithmic path is unchanged (newest-first history; a failed window's rows already cover the recent gap).
-    if (reconnect && name === 'alpaca' && historyFailed && market.historyRefillSession !== market.sessionStart) {
-      market.historyRefillSession = market.sessionStart;
-      const refillId = this.nextRequest++, start = Math.floor(market.sessionStart / 1e6);
-      this.openHistoryWindow(name, market, 'refill', start, refillId);
-      this.request(name, { op: 'trades', ex: exchange, sym: symbol, start, end: 0 }, 300000, refillId).catch(e => this.abandonHistory(name, market, refillId, e));
-    }
+    // Alpaca only: a market whose history failed before this reconnect (or whose failure landed while the source was down) gets its
+    // refill now, beside the seam request above (refillHistory; one per session).
+    if (reconnect && name === 'alpaca' && (historyFailed || market.historyNeedsRefill)) this.refillHistory(name, market);
     return market;
+  }
+  /**
+   * Alpaca only (its session back-fill is aborted by a stop or a feed change, oldest page first; the Rithmic path is unchanged — its
+   * history is newest first, so a failed window's rows already cover the recent gap): a market whose history failed is asked for
+   * once more from the current session's start (the exchange calendar's, not an older print's), in its own window beside any seam
+   * request; the merge inserts only what the tape lacks, and a back-filled row whose trade id the tape already holds is dropped.
+   * Called when a failed window lands (mergeLive, both paths) and on a reconnect (subscribe); at most one refill per session —
+   * a refill that fails itself leaves the history failed until the next session.
+   */
+  refillHistory(name, market) {
+    if (name !== 'alpaca' || String(market.id).startsWith('replay-') || market.replayClock) return;
+    const sessionUs = sessionStart(sessionKey(market.inst.exchange, market.inst.root || market.inst.symbol)) * 1000;
+    if (market.historyRefillSession === sessionUs) { market.historyNeedsRefill = false; return; }
+    const state = this.sourceStatus[name]?.state;
+    if (!(state === 'connected' || state === 'degraded') || !market.subscribed) { market.historyNeedsRefill = true; return; } // issued on the reconnect
+    market.historyRefillSession = sessionUs; market.historyNeedsRefill = false;
+    const { exchange, symbol } = splitKey(market.key), refillId = this.nextRequest++, start = Math.floor(sessionUs / 1e6);
+    this.openHistoryWindow(name, market, 'refill', start, refillId);
+    this.request(name, { op: 'trades', ex: exchange, sym: symbol, start, end: 0 }, 300000, refillId).catch(e => this.abandonHistory(name, market, refillId, e));
   }
   async recover(name, market) {
     const { exchange, symbol } = splitKey(market.key);
