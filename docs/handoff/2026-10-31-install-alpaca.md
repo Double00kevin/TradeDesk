@@ -6,7 +6,7 @@ Docs only: no code, harness, engine or row-state change. This file records the m
 
 Kevin answered "Yes, merge and install" to the question of whether the Alpaca stock feed should go onto the desk. Claude merged the change (pinned to the exact version that the fifteenth independent review and the local test gate had both passed), then ran the guarded install on the desk: stop the desk cleanly, move the live copy of the code to the merged version, start it again. The desk was off for 5.5 seconds and answering again 9.6 seconds after the stop was issued. No market data was lost: it was Saturday, the stock feed had nothing to deliver, and the Rithmic feed had already dropped out at 07:58 CT that morning. The restart brought Rithmic back at once.
 
-The new stock feed itself is not running yet: it waits for Kevin's Alpaca keys and his choice of plan. Until then the desk treats stocks exactly as before.
+The new stock feed itself is not running yet: it waits for Kevin's Alpaca keys and his choice of plan, and then one switch: saving keys on the running desk does not start the feed, so afterwards Alpaca goes off and on in the desk's Connection & recording dialog, or the desk is restarted. Until then the desk treats stocks exactly as before.
 
 ## Visible outcome
 
@@ -19,7 +19,7 @@ The new stock feed itself is not running yet: it waits for Kevin's Alpaca keys a
   - `git pull --ff-only` 00db8f2 → e53cbee on `main`, clean;
   - 09:42:18.3 detached start (`Win32_Process Create`, launcher pid 31404); the launcher **rebuilt the desk UI** (`dist\desk.html` written 09:42:21.5, asserted newer than every UI source); no dependency, bridge or credential-helper rebuild;
   - 09:42:22.5 hub healthy: hub **46640**, supervisor 22068, bridge 7516 (one each); recorder enabled, 0 failures;
-  - 09:42:24.6 **Rithmic connected (login-complete, direct-feed)** — the fresh bridge logged in at once although the old one had been retrying since 07:58 CT; Schwab connected; **alpaca `stopped / not-started`** (no keys stored: the expected state);
+  - 09:42:24.6 **Rithmic connected (login-complete, direct-feed)** — the fresh bridge logged in at once although the old one had been in a reconnect loop (the observability state; the last Rithmic record is at 07:58 CT — the server log has no line for the disconnect itself); Schwab connected; **alpaca `stopped / not-started`** (no keys stored: the expected state);
   - `\TradeDesk\desk-autostart` paused around the stop and restored (Ready / Enabled).
   - **INSTALL RESULT: installed** (exit 0).
 - **Recording interruption: none measurable.** Desk-down interval (stop issued → start issued) 5.5 s; stop issued → hub healthy 9.6 s (October 30, without a rebuild: 5.7 s / 8.8 s). No instrument had a record in flight at the stop: the last Rithmic record of every CME future is at **07:58:05 CT** (`12.ndjson.gz`), when the old bridge lost the provider; the Schwab symbols' last records are after-hours quotes (02:38–07:53 CT). The hour-14 UTC segments were created by the new desk at 09:42:23 CT with the history requests, 0.8 s after the hub was healthy. Nothing was lost to the install; the restart ended a Rithmic outage of 1 h 44 min. (`restart-gap.json`, `restart-gap.mjs` in the evidence folder.)
@@ -45,5 +45,5 @@ The new stock feed itself is not running yet: it waits for Kevin's Alpaca keys a
 
 ## Desk checklist (Wave 2, one job at a time, on e53cbee)
 
-1. Kevin: `TradeDesk.cmd alpaca-keys` (his keys; Claude never sees them) and the feed plan (`iex` Basic at $0, or `sip` Algo Trader Plus at $99/month — a purchase decision). Then the live Alpaca check from the [Alpaca handoff](2026-10-30-alpaca-equities-feed.md) checklist, now on the live desk.
+1. Kevin: `TradeDesk.cmd alpaca-keys` (his keys; Claude never sees them) and the feed plan (`iex` Basic at $0, or `sip` Algo Trader Plus at $99/month — a purchase decision). Saving keys on the running desk does not start the feed (the desk checks for keys at its start): afterwards Alpaca off and on in Connection & recording, or a desk restart. Then the live Alpaca check from the [Alpaca handoff](2026-10-30-alpaca-equities-feed.md) checklist, now on the live desk.
 2. The pending Wave 2 items unchanged (looks round 9, endurance on an RTH day with Codex closed, the RTH checks).
