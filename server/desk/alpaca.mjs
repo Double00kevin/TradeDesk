@@ -297,7 +297,7 @@ export class AlpacaSource {
     this.liveSides = new Map(); this.historySides = new Map(); // 'SYM|tradeId' → the side emitted live / by the back-fill, reused by the back-fill for the same print and kept for corrections (two bounded FIFOs: a large back-fill never evicts live sides)
     this.liveSidesMax = Number(liveSidesMax) > 0 ? Number(liveSidesMax) : LIVE_SIDES_MAX;
     this.facts = { feed: this.feed, plan: planFacts(this.feed), keys: 'not-loaded', auth: null, side: { rule: 'quote-rule', maxAgeS: this.sideQuoteMaxAgeUs / 1e6, text: SIDE_RULE_TEXT }, subscribed: [], refused: {}, unconfirmed: {}, symbolLimit: null, sideStats: {}, summaryPrints: {}, conditionPrints: {}, barChecks: {}, history: {}, stream: { connectedAt: null, lastMessageAt: null, reconnects: 0, stalls: 0 }, notice: null, at: null };
-    this.factsDelayMs = factsDelayMs; this.factsTimer = null; this.everConnected = false; this.probeAt = 0; this.probeIndex = 0; this.subTokens = new Map(); this.loggedSummary = new Set(); this.loggedBars = new Set(); this.loggedUnanswered = new Set();
+    this.factsDelayMs = factsDelayMs; this.factsTimer = null; this.everConnected = false; this.probeAt = 0; this.probeIndex = 0; this.subTokens = new Map(); this.startGen = 0; this.loggedSummary = new Set(); this.loggedBars = new Set(); this.loggedUnanswered = new Set();
   }
   /** Settings (settings.alpaca): feed (iex | sip), sideQuoteMaxAgeS, stallMs. A feed change while running reconnects on the new feed (the desk re-subscribes and back-fills). */
   configure(settings = {}) {
@@ -320,9 +320,10 @@ export class AlpacaSource {
   emitFacts() { this.facts.at = this.now(); this.facts.subscribed = [...this.subs]; this.emit(['SCAP', structuredClone(this.facts)]); }
   async start() {
     if (this.wanted) return; this.wanted = true; this.attempt = 0; clearTimeout(this.retryTimer); this.retryTimer = null;
+    const startGen = ++this.startGen;
     this.status('connecting', 'alpaca-auth', this.feed);
     try { this.keys = parseKeys(await this.store.read(ALPACA_TARGET)); } catch { this.keys = null; }
-    if (!this.wanted) return; // stopped while the keys were being read
+    if (!this.wanted || startGen !== this.startGen) return; // stopped (or stopped and started again) while the keys were being read
     this.fresh = true; // the next connect is a start, not a reconnect
     if (!this.keys) { this.wanted = false; this.facts.keys = 'missing'; this.noteFacts(); this.status('stopped', 'keys-needed', KEYS_NEEDED); return; }
     this.facts.keys = 'saved'; this.noteFacts();
@@ -572,9 +573,10 @@ export class AlpacaSource {
     const nowUs = this.now() * 1000, endUs = Math.min(nowUs, (c.end > 0 ? c.end : Infinity) * 1e6), startUs = Math.max(0, (c.start || 0) * 1e6), gen = this.restGen, began = this.now();
     const running = this.facts.history[sym]; if (running?.result === 'loading') { for (const k of Object.keys(this.facts.history)) if (k.startsWith(sym + ' #')) delete this.facts.history[k]; this.facts.history[sym + ' #' + running.request] = running; } // a reconnect back-fill while the session one still runs: both stay visible (one archived entry per symbol)
     const h = this.facts.history[sym] = { request: c.id, rows: 0, pages: 0, quotePages: 0, quotes: 0, quoteWindowsCut: 0, sideInferred: 0, sideFromLive: 0, sideUnknown: 0, notCounted: 0, droppedAfterEnd: 0, startUs, endUs, result: 'loading' };
-    // A stop, a feed change or an unsubscribe aborts; a stream reconnect does not (the REST back-fill does not depend on the stream, and the
-    // desk's reconnect back-fill starts at the last tape time, so an aborted window would never be asked for again). The desk abandons a
-    // request after 300 s: past the source's own deadline the rows fetched so far are ended as failed rather than fetched for nothing.
+    // A stop, a feed change or an unsubscribe aborts; a stream reconnect does not (the REST back-fill does not depend on the stream). An
+    // aborted window reads failed, and the desk asks for it once more from the session start on the next reconnect (DeskService.subscribe,
+    // one refill per session). The desk abandons a request after 300 s: past the source's own deadline the rows fetched so far are
+    // ended as failed rather than fetched for nothing.
     const alive = () => this.wanted && gen === this.restGen && this.subs.has(sym);
     const live = (deadline = true) => { if (!this.wanted || gen !== this.restGen || !this.subs.has(sym)) throw Error('stopped'); if (deadline && this.now() - began > this.historyDeadlineMs) throw Error('deadline ' + Math.round(this.historyDeadlineMs / 1000) + ' s'); }; // the deadline is checked before a request, never after a fetched page (its rows are always emitted)
     try {

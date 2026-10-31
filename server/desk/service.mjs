@@ -623,9 +623,8 @@ export class DeskService {
     const { exchange, symbol } = splitKey(key);
     if (!reconnect && market.subscribed) return market;
     market.subscribed = true;
-    // A reconnect back-fills from the last tape time — unless the market's history failed (an aborted, abandoned or refused window):
-    // then from the session start again, so the gap is asked for once more (the merge inserts only what the tape lacks).
-    const from = reconnect && market.tape.length && market.historyState !== 'failed' ? Math.floor(market.tape.time[market.tape.length - 1] / 1e6) : Math.floor(market.sessionStart / 1e6);
+    const from = reconnect && market.tape.length ? Math.floor(market.tape.time[market.tape.length - 1] / 1e6) : Math.floor(market.sessionStart / 1e6);
+    const historyFailed = market.historyState === 'failed'; // before the seam window below sets it to loading
     const historyId = this.nextRequest++;
     this.openHistoryWindow(name, market, reconnect ? 'reconnect' : 'subscribe', from, historyId);
     if (!reconnect) { market.book.state = 'empty'; market.mbo.state = 'empty'; market.awaitBookImage('subscribe'); } // level updates wait for the image
@@ -637,6 +636,15 @@ export class DeskService {
       market.subscribed = false; market.subscription = { state: 'waiting', reason: name + ' not running' };
     }
     this.request(name, { op: 'trades', ex: exchange, sym: symbol, start: from, end: 0 }, 300000, historyId).catch(e => this.abandonHistory(name, market, historyId, e));
+    // Alpaca only (its session back-fill is aborted by a stop or a feed change, oldest page first): a market whose history failed gets one
+    // refill per session from the session start, beside the seam request above (its own window; the merge inserts only what the tape
+    // lacks). The Rithmic path is unchanged (newest-first history; a failed window's rows already cover the recent gap).
+    if (reconnect && name === 'alpaca' && historyFailed && market.historyRefillSession !== market.sessionStart) {
+      market.historyRefillSession = market.sessionStart;
+      const refillId = this.nextRequest++, start = Math.floor(market.sessionStart / 1e6);
+      this.openHistoryWindow(name, market, 'refill', start, refillId);
+      this.request(name, { op: 'trades', ex: exchange, sym: symbol, start, end: 0 }, 300000, refillId).catch(e => this.abandonHistory(name, market, refillId, e));
+    }
     return market;
   }
   async recover(name, market) {
@@ -788,7 +796,7 @@ export class DeskService {
             if (typeof patch.alpaca.feed === 'string' && ALPACA_FEEDS[patch.alpaca.feed] && patch.alpaca.feed !== cur.feed) { cur.feed = patch.alpaca.feed; this.sources.get('alpaca').configure?.({ ...cur }); }
             if (typeof patch.alpaca.enabled === 'boolean' && patch.alpaca.enabled !== cur.enabled) { cur.enabled = patch.alpaca.enabled; if (cur.enabled) void this.connect('alpaca'); else void this.disconnect('alpaca'); }
             // Saved with the toggle on while the source had stopped itself (feed not in the plan, keys rejected or missing): connect again now.
-            else if (cur.enabled && ['stopped', 'error', 'unavailable'].includes(this.sourceStatus.alpaca?.state)) void this.connect('alpaca');
+            else if (cur.enabled && ['keys-needed', 'keys-rejected', 'feed-not-in-plan'].includes(this.sourceStatus.alpaca?.reason)) void this.connect('alpaca');
           }
           if (patch.recorder) {
             const r = patch.recorder;
