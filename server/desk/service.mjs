@@ -465,7 +465,7 @@ export class DeskService {
    */
   mergeLive(name, market, request, rp) {
     const label = name + ' history merge ' + market.key, abandoned = rp === 'abandoned';
-    if (market.mergeSize(request) < MERGE_PIECES_FROM) {
+    if (market.mergeSize(request) < (this.mergePiecesFrom ?? MERGE_PIECES_FROM)) { // mergePiecesFrom: tests force the pieces path
       const end = this.stallWatch.begin(label);
       try { if (abandoned) market.abandonHistory(request); else market.historyRows = market.mergeHistory(request, rp); } finally { end(); }
       this.resnapshot(market); if (market.historyState === 'failed') this.refillHistory(name, market); return;

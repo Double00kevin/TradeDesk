@@ -824,6 +824,7 @@ test('desk: a failed HTE that lands after the reconnect still triggers the refil
   } });
   const autoconnect = process.env.TRADEDESK_DESK_AUTOCONNECT; delete process.env.TRADEDESK_DESK_AUTOCONNECT; process.env.TRADEDESK_DAY_KEYFRAMES = '0';
   const desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none', simulatorOptions: { historyHours: 0.05 }, alpacaOptions: { store: new MemoryCredStore({ [ALPACA_TARGET]: bundleText() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, retryDelays: [0.05], factsDelayMs: 5, log: () => {} } });
+  desk.mergePiecesFrom = 1; // every merge runs in pieces (the production path of a large tape): the refill must follow the failed merge there too
   const client = { send() {}, watching: new Set(), stale: new Set() };
   try {
     await desk.start(); await until(() => desk.sourceStatus.alpaca.state === 'connected');
@@ -846,4 +847,28 @@ test('desk: a failed HTE that lands after the reconnect still triggers the refil
     assert.equal(starts[3], Math.floor(liveT / 1e6) * 1e6); assert.deepEqual([m.historyState, m.historyRefillSession, m.historyNeedsRefill], ['merged', sessionUs, false]);
     assert.deepEqual([m.tape.length, m.historyKnownIds || 0], [1, 2]); // the seam returned the live print twice (V:7 by id): dropped, never a duplicate
   } finally { await desk.stop().catch(() => {}); f.close(); await rm(runtime, { recursive: true, force: true }); if (autoconnect !== undefined) process.env.TRADEDESK_DESK_AUTOCONNECT = autoconnect; }
+});
+
+test('engine: a back-filled row the tape holds by id claims its print, so a missing sibling at the same time, price and side is still inserted; a corrected print is never duplicated; an older session\'s id names a new print', async () => {
+  const { Market } = await import('../server/desk/market.mjs');
+  const T = (cb, time, size, side, id, req = 0, price = 100.02) => ['T', 'US:SPY', cb, time, price, size, side, '', '', '', time, 0, 0, req, id];
+  for (const pieces of [false, true]) { // the plain-row (columnar) path and the array path give the same result
+    const m = new Market('US:SPY', { depth: false, mbo: false }); m.sessionStart = US(13, 30);
+    m.apply(T('U', US(13, 40, 2), 100, 'B', 'A')); // live A; its sibling B (one sweep's second fill, same µs, price and side) was missed
+    m.openHistoryWindow(m.tape.length, 1);
+    m.apply(T('H', US(13, 40, 2), 100, 'B', 'A', 1)); m.apply(T('H', US(13, 40, 2), 100, 'B', 'B', 1));
+    if (pieces) m.historyWindowFor(1).rows = m.historyWindowFor(1).rows.toArray(); // force the array path
+    m.mergeHistory(1, 0);
+    assert.deepEqual([m.tape.length, m.tape.volume, m.historyKnownIds, m.tradeIds.get('A'), m.tradeIds.get('B'), m.historySideConflicts], [2, 200, 1, 0, 1, 0], 'pieces ' + pieces);
+    // A corrected live print: the back-fill returns it under its original values and under its corrected values — neither is counted again.
+    m.apply(['TR', 'US:SPY', 'U', US(13, 40, 3), 'A', 100.05, 90, 'B', 'correction', US(13, 40, 3)]);
+    m.openHistoryWindow(m.tape.length, 2);
+    m.apply(T('H', US(13, 40, 2), 100, 'B', 'A', 2)); m.apply(T('H', US(13, 40, 2), 90, 'B', 'A', 2, 100.05));
+    m.mergeHistory(2, 0);
+    assert.deepEqual([m.tape.length, m.tape.volume, m.historyKnownIds], [2, 190, 3], 'pieces ' + pieces);
+    // An id held by a print of an earlier session names a new print: inserted, the id re-registered to it.
+    m.sessionStart = US(13, 50); m.openHistoryWindow(m.tape.length, 3);
+    m.apply(T('H', US(13, 55), 7, 'S', 'A', 3)); m.mergeHistory(3, 0);
+    assert.deepEqual([m.tape.length, m.tape.size[2], m.tradeIds.get('A'), m.historyKnownIds], [3, 7, 2, 3], 'pieces ' + pieces);
+  }
 });

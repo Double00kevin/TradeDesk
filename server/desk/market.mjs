@@ -354,7 +354,12 @@ export class Market {
       }
       if (window) {
         const historyId = m[14] == null || m[14] === '' ? '' : String(m[14]);
-        if (historyId && this.tradeIds.has(historyId)) { this.historyKnownIds = (this.historyKnownIds || 0) + 1; return false; } // the tape holds this print already (live, or an earlier back-fill): the same id is the same print, whatever its corrected values
+        // The tape holds this print already (live, or an earlier back-fill): the same id is the same print, whatever its corrected values.
+        // The row is not added, and the print it names is claimed: the merge does not count that print as held against the window's other
+        // rows (a sibling at the same time, price and side would otherwise never be inserted). Ids are matched within the current session
+        // only (whether Alpaca's per-exchange ids repeat across days is not documented): an older print's id names a new print.
+        const held = historyId ? this.tradeIds.get(historyId) : undefined;
+        if (held != null && (this.tape.lateSource.get(held) ?? this.tape.time[held]) >= (this.sessionStart || 0)) { this.historyKnownIds = (this.historyKnownIds || 0) + 1; (window.claimed ||= new Set()).add(historyId); return false; }
         const flags = 1 | (condition ? 2 : 0), r = window.rows, at = r.length;
         if (r instanceof HistoryRows && HistoryRows.plain(time, tick, m[5], side, flags)) r.push(time, tick, m[5], side, flags);
         else { if (r instanceof HistoryRows) window.rows = r.toArray(); window.rows.push([time, tick, m[5], side, flags]); } // anything else: the earlier rows (merged by the earlier code)
@@ -538,7 +543,7 @@ export class Market {
     const seen = [tape.length, tape.time, tape.originals.size, tape.lateSource.size, this.corrections.length, this.tradeIds.size, rows.length];
     const order = yield* historyOrder(rows, this.source === 'rithmic');
     const index = Math.min(window.index, tape.length);
-    const plan = yield* planHistorySteps(rows, order, tape, index);
+    const plan = yield* planHistorySteps(rows, order, tape, index, this.claimedIndexes(window));
     const built = plan.count ? yield* buildInserted(tape, rows, plan.kept, plan.positions) : null;
     const session = built ? yield* sessionFigures(built.fields, this.sessionStart) : null;
     yield 'commit';
@@ -600,6 +605,12 @@ export class Market {
       for (const seq of seqs) this.applyCorrection(this.corrections[seq - 1], this.tradeIds.get(id), true);
     }
   }
+  /** The tape indexes of the prints a window's dropped rows named (claimed by id; resolved now, after any shift), or null: the planner does not count them as held. */
+  claimedIndexes(window) {
+    if (!window.claimed?.size) return null;
+    const out = new Set(); for (const id of window.claimed) { const i = this.tradeIds.get(id); if (i != null) out.add(i); }
+    return out.size ? out : null;
+  }
   /** The merge of a window whose rows are arrays (see trade): the earlier code, unchanged apart from moving trade ids through their tape-order list. */
   mergeRowsArray(window, request, rp) {
     const key = window.request;
@@ -613,7 +624,7 @@ export class Market {
     for (let i = 1; ordered && i < rows.length; i++) if (!(rows[i][0] >= rows[i - 1][0])) ordered = false;
     if (!ordered) rows = rows.map((r, i) => [r, i]).sort((a, b) => a[0][0] - b[0][0] || a[1] - b[1]).map(x => x[0]);
     const index = Math.min(window.index, this.tape.length);
-    const plan = planHistory(rows, this.tape, index);
+    const plan = planHistory(rows, this.tape, index, this.claimedIndexes(window));
     const { count, blocks, shift } = this.tape.insertMany(plan.inserts);
     this.historyAmbiguous += plan.ambiguous; this.historySideConflicts += plan.sideConflicts;
     this.historyLast = { request: key, rows: rows.length, inserted: count, ambiguous: plan.ambiguous, sideConflicts: plan.sideConflicts, result: rp === 0 || rp === 7 ? 'ok' : String(rp) };
