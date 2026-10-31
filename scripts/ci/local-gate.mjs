@@ -5,26 +5,29 @@
 // tests/known-failures.json. Writes the evidence to runtime/gate/<utc stamp>-<sha7>/ (junit.xml, spec.log, gate.txt)
 // and prints the summary to post on the PR.
 //
-//   node scripts/ci/local-gate.mjs [--base=<commit>] [--test-timeout-ms=<n>] [--skip-build]
+//   node scripts/ci/local-gate.mjs [--base=<commit>] [--test-timeout-ms=<n>]
 //
 // Refuses to run outside a git worktree (the live checkout must never be built or tested against) and on a tree with
-// uncommitted tracked changes (the result must belong to one exact commit). It does not check whether a live
-// acceptance or endurance run is active: that is the operator's rule (AGENTS.md, "Desk and live runs").
+// uncommitted changes or untracked non-ignored files (the build and the tests read the working tree, so the result
+// must belong to one exact commit). Every step always runs: there is no way to skip the build and still get a PASS.
+// It does not check whether a live acceptance or endurance run is active: that is the operator's rule (AGENTS.md,
+// "Desk and live runs").
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 
 const argv = process.argv.slice(2);
 const opt = (name, dflt) => { const a = argv.find(x => x.startsWith('--' + name + '=')); return a ? a.slice(name.length + 3) : dflt; };
-const skipBuild = argv.includes('--skip-build');
 const testTimeoutMs = Number(opt('test-timeout-ms', '300000'));
+const unknownArgs = argv.filter(a => !/^--(base|test-timeout-ms)=/.test(a));
+if (unknownArgs.length) { console.error('REFUSED: unknown argument(s) ' + unknownArgs.join(' ') + ' (only --base=<commit> and --test-timeout-ms=<n>)'); process.exit(2); }
 
 const root = process.cwd();
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 const gitDir = resolve(root, git('rev-parse', '--git-dir'));
 if (!gitDir.split(sep).includes('worktrees')) { console.error('REFUSED: run the gate from a branch worktree (git worktree add …), never from the live checkout'); process.exit(2); }
-const dirty = git('status', '--porcelain', '--untracked-files=no');
-if (dirty) { console.error('REFUSED: uncommitted tracked changes — the gate must run on one exact commit:\n' + dirty); process.exit(2); }
+const dirty = git('status', '--porcelain', '--untracked-files=all'); // modified, staged, or untracked non-ignored files
+if (dirty) { console.error('REFUSED: the working tree differs from HEAD (uncommitted changes or untracked non-ignored files) — the gate must run on one exact commit:\n' + dirty); process.exit(2); }
 const head = git('rev-parse', 'HEAD'), branch = git('rev-parse', '--abbrev-ref', 'HEAD');
 let base = opt('base', '');
 if (!base) { try { base = git('merge-base', 'origin/main', 'HEAD'); } catch { base = ''; } }
@@ -48,7 +51,7 @@ say(`local gate · ${new Date().toISOString()} · branch ${branch} · head ${hea
 const steps = [];
 steps.push(run('doc links', 'node', ['scripts/ci/check-doc-links.mjs', base]).status === 0);
 steps.push(run('typecheck', 'npm', ['run', 'typecheck']).status === 0);
-steps.push(skipBuild ? (say('build: skipped (--skip-build)'), true) : run('build', 'npm', ['run', 'build']).status === 0);
+steps.push(run('build', 'npm', ['run', 'build']).status === 0);
 
 const testFiles = readdirSync(join(root, 'tests')).filter(f => f.endsWith('.test.mjs')).sort().map(f => 'tests/' + f);
 const junit = join(outDir, 'junit.xml'), spec = join(outDir, 'spec.log');

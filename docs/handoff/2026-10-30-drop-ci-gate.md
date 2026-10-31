@@ -18,7 +18,7 @@ Kevin was offered three ways out (wait for the monthly reset; trim the minutes p
 | `CLAUDE.md` | The one-line gate summary updated to match. |
 | `DECISIONS.md` | New entry `oct30-drop-ci-gate` recording Kevin's decision and what it changes. |
 | `.github/workflows/ci.yml` | Runs only when started by hand (`workflow_dispatch`); no longer on pushes or pull requests, so it spends no Actions minutes on its own. The steps inside are unchanged. |
-| `scripts/ci/local-gate.mjs` (new) | Runs what the workflow ran, from a branch worktree on Kevin's PC: relative-link check on changed Markdown, typecheck, build, `node --test` over every `tests/*.test.mjs` with a JUnit report, then the judge. Refuses to run from the live checkout or on a tree with uncommitted changes. Evidence goes to `runtime/gate/<stamp>-<sha7>/` (git-ignored). |
+| `scripts/ci/local-gate.mjs` (new) | Runs what the workflow ran, from a branch worktree on Kevin's PC: relative-link check on changed Markdown, typecheck, build, `node --test` over every `tests/*.test.mjs` with a JUnit report, then the judge. Refuses to run from the live checkout, on a tree with uncommitted changes or untracked non-ignored files, and with any argument other than `--base` / `--test-timeout-ms` (every step always runs; no skip flag). Evidence goes to `runtime/gate/<stamp>-<sha7>/` (git-ignored). |
 | `scripts/ci/check-test-results.mjs` | New `--also=<key>` option: tolerates a second named list from the known-failures file. The local gate passes `--also=deskPc`. |
 | `tests/known-failures.json` | New `deskPc` list for tests that fail only on the desk PC while the live desk runs; filled only from an observed gate run, with the cause named. The 9 guarded-environment names are unchanged. |
 
