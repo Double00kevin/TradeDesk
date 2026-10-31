@@ -297,7 +297,7 @@ export class AlpacaSource {
     this.liveSides = new Map(); this.historySides = new Map(); // 'SYM|tradeId' → the side emitted live / by the back-fill, reused by the back-fill for the same print and kept for corrections (two bounded FIFOs: a large back-fill never evicts live sides)
     this.liveSidesMax = Number(liveSidesMax) > 0 ? Number(liveSidesMax) : LIVE_SIDES_MAX;
     this.facts = { feed: this.feed, plan: planFacts(this.feed), keys: 'not-loaded', auth: null, side: { rule: 'quote-rule', maxAgeS: this.sideQuoteMaxAgeUs / 1e6, text: SIDE_RULE_TEXT }, subscribed: [], refused: {}, unconfirmed: {}, symbolLimit: null, sideStats: {}, summaryPrints: {}, conditionPrints: {}, barChecks: {}, history: {}, stream: { connectedAt: null, lastMessageAt: null, reconnects: 0, stalls: 0 }, notice: null, at: null };
-    this.factsDelayMs = factsDelayMs; this.factsTimer = null; this.factsOpen = false; this.factsHeld = false; this.everConnected = false; this.probeAt = 0; this.probeIndex = 0; this.subTokens = new Map(); this.startGen = 0; this.loggedSummary = new Set(); this.loggedBars = new Set(); this.loggedUnanswered = new Set();
+    this.factsDelayMs = factsDelayMs; this.factsTimer = null; this.factsOpen = false; this.everConnected = false; this.probeAt = 0; this.probeIndex = 0; this.subTokens = new Map(); this.startGen = 0; this.loggedSummary = new Set(); this.loggedBars = new Set(); this.loggedUnanswered = new Set();
   }
   /** Settings (settings.alpaca): feed (iex | sip), sideQuoteMaxAgeS, stallMs. A feed change while running reconnects on the new feed (the desk re-subscribes and back-fills). */
   configure(settings = {}) {
@@ -317,8 +317,8 @@ export class AlpacaSource {
   async ready() { if (!this.store?.available()) return false; try { return Boolean(parseKeys(await this.store.read(ALPACA_TARGET))); } catch { return false; } }
   status(state, reason, detail = null, message = null, code = null) { this.mode = state; this.emit(message != null || code != null ? ['S', state, reason, detail, message, code] : ['S', state, reason, detail]); }
   noteFacts() { if (this.factsTimer) return; this.factsTimer = setTimeout(() => { this.factsTimer = null; this.emitFacts(); }, this.factsDelayMs); }
-  /** One 'SCAP' line — never before the start's first 'S connected' (docs/ADAPTERS.md A3): until then the change is held and goes out right after that line. */
-  emitFacts() { if (!this.factsOpen) { this.factsHeld = true; return; } this.factsHeld = false; this.facts.at = this.now(); this.facts.subscribed = [...this.subs]; this.emit(['SCAP', structuredClone(this.facts)]); }
+  /** One 'SCAP' line — never before the start's first 'S connected' (docs/ADAPTERS.md A3): until then nothing goes out, and the facts as they stand follow that line. */
+  emitFacts() { if (!this.factsOpen) return; this.facts.at = this.now(); this.facts.subscribed = [...this.subs]; this.emit(['SCAP', structuredClone(this.facts)]); }
   async start() {
     if (this.wanted) return; this.wanted = true; this.attempt = 0; clearTimeout(this.retryTimer); this.retryTimer = null;
     const startGen = ++this.startGen; this.factsOpen = false; // no SCAP before this start's first S connected
