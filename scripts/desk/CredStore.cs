@@ -13,7 +13,10 @@ namespace TradeDesk.Desk {
     // Value bytes are UTF-8 and the user name is the part after '/', the same layout the
     // project's Python engine (engine/windows_credentials.py) uses for the Schwab token.
     public static class CredStore {
-        static readonly string[] Allowed = { "com.tradedesk.local.schwab/oauth_token" };
+        // Every target the desk may read or write: the Schwab token (server/desk/schwab.mjs) and the Alpaca API keys
+        // (server/desk/alpaca.mjs ALPACA_TARGET, saved by scripts/desk/alpaca-keys.mjs). Anything else is refused (exit 2).
+        // tests/desk-alpaca.test.mjs checks this list against the targets the desk code uses.
+        static readonly string[] Allowed = { "com.tradedesk.local.schwab/oauth_token", "com.tradedesk.local.alpaca/api_keys" };
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         struct CREDENTIAL {
             public int Flags; public int Type; public string TargetName; public string Comment;
