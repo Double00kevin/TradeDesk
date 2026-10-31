@@ -34,7 +34,7 @@ The new stock feed itself is not running yet: it waits for Kevin's Alpaca keys a
 ## Checks actually run
 
 - The guarded install's own precheck and postcheck (above) and the read-only verification afterwards.
-- `node scripts/ci/local-gate.mjs` from this worktree on this branch's head (docs only; the gate block is posted on the PR).
+- `node scripts/ci/local-gate.mjs` from this worktree on this branch's head (docs only; the gate block is posted on the PR). The run on the branch's first head cbd70b1 passed (1,638 cases, failed 9, known 9, unexpected 0). The run on 632aa19 (the review fixes, docs only) failed with one unexpected failure, `tests/desk-options-hub2.test.mjs` "capture schedule: a futures-option board a view used is kept …": 2 capture files instead of 3. Cause: after each fake-clock tick the test waits a fixed 20 ms of real time for the capture file to be written; under the full parallel run the write took longer, so the count was one short. The file passes 3 of 3 runs alone; no desk code is in the diff. One retry on the final head under the operating policy's race rule (recorded here with the cause). Follow-up for the test: wait for the write itself instead of 20 ms.
 - No browser or acceptance-harness run; no desk window opened on the new build.
 
 ## Limits
