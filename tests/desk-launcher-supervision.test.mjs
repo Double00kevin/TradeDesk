@@ -256,6 +256,7 @@ test('real hub: killed from outside, it comes back by itself with the Diagnostic
   const root = await mkdtemp(join(tmpdir(), 'td-sup-hub-')), deskRuntime = join(root, 'rt'), deskDir = join(deskRuntime, 'desk');
   await mkdir(deskDir, { recursive: true });
   const port = 20000 + Math.floor(Math.random() * 19999), lines = [];
+  let hubPid = null;
   const s = new Supervisor({ repo, deskDir, delays: [100, 100, 100], log: l => lines.push(l), env: { ...process.env, TRADEDESK_PORT: String(port), TRADEDESK_DESK_RUNTIME: deskRuntime, TRADEDESK_DESK_AUTOCONNECT: '0', TRADEDESK_RESTART_NOTICE: '', TRADEDESK_CRASH_TEST: '' } });
   const waitFor = async (fn, ms = 30000) => { const end = Date.now() + ms; for (;;) { try { const v = await fn(); if (v) return v; } catch { /* not up */ } if (Date.now() > end) throw Error('timed out; log:\n' + lines.join('\n')); await new Promise(r => setTimeout(r, 200)); } };
   try {
@@ -266,21 +267,36 @@ test('real hub: killed from outside, it comes back by itself with the Diagnostic
     await waitFor(() => s.everReady);
     process.kill(pid1, 'SIGKILL');
     const second = await waitFor(async () => { const o = await get(port, '/api/desk/observability'); return o.process.pid !== pid1 ? o : null; });
+    hubPid = second.process.pid;
     assert.match(second.supervision.restart.text, /^restarted after an unexpected exit at \d\d:\d\d \(report: none written\)$/);
     assert.ok(serverRows(second).some(r => r.label === 'Restart' && r.value === second.supervision.restart.text));
-    assert.ok(lines.some(l => l.includes('hub pid ' + pid1 + ' EXITED UNEXPECTEDLY') && l.includes('signal SIGKILL')), lines.join('\n'));
+    // On Windows, process.kill(pid, 'SIGKILL') is TerminateProcess: Node reports exit code 1 and no signal, which the
+    // supervisor describes as "ended from outside". On Linux the exit carries the signal.
+    const killedFromOutside = process.platform === 'win32' ? /exit code 1 \(uncaught exception, or ended from outside/ : /signal SIGKILL/;
+    assert.ok(lines.some(l => l.includes('hub pid ' + pid1 + ' EXITED UNEXPECTEDLY') && killedFromOutside.test(l)), lines.join('\n'));
     const log = await readFile(join(deskDir, 'server.log'), 'utf8');
     assert.match(log, /\[hub\] Node v\d+.*V8 heap limit [\d,]+ MB \(--max-old-space-size=2560\).*supervised by the launcher/);
     assert.match(log, /\[hub\] restarted after an unexpected exit at \d\d:\d\d \(report: none written\); restart 1 this hour/);
     const rotated = (await readdir(deskDir)).filter(n => /^server\.\d{8}-\d{6}\.log$/.test(n));
     assert.equal(rotated.length, 1, 'the killed hub\'s server.log was kept');
     assert.match(await readFile(join(deskDir, rotated[0]), 'utf8'), new RegExp('PID ' + pid1 + '; desk ready'));
-    s.signal('SIGTERM'); // the hub stops gracefully (its 'stopping' message): not restarted
+    s.signal('SIGTERM'); // Linux: the hub stops gracefully (its 'stopping' message): not restarted
     assert.equal(await s.done, 'stopped');
-    assert.ok(lines.some(l => /hub pid \d+ stopped on request/.test(l)), lines.join('\n'));
+    if (process.platform !== 'win32') assert.ok(lines.some(l => /hub pid \d+ stopped on request/.test(l)), lines.join('\n'));
+    else { // Windows: a kill would not be graceful, so the supervisor finishes and leaves the hub running, unsupervised (Supervisor.signal)
+      assert.ok(lines.some(l => /supervisor received SIGTERM; no further restarts/.test(l)), lines.join('\n'));
+      assert.ok(!lines.some(l => l.includes('hub pid ' + hubPid) && /EXITED UNEXPECTEDLY|stopped on request/.test(l)), lines.join('\n'));
+      assert.ok((await get(port, '/api/desk/observability')).process.pid === hubPid, 'the hub is still running after the supervisor finished');
+    }
     const st = JSON.parse(await readFile(join(deskDir, STATE_FILE), 'utf8'));
     assert.equal(st.state, 'stopped'); assert.equal(st.restarts.length, 1);
-  } finally { s.signal('SIGTERM'); await rm(root, { recursive: true, force: true }); }
+  } finally {
+    s.signal('SIGTERM');
+    // Windows: the supervisor leaves its hub running, whatever stage the test failed at; s.child is still set after signal().
+    const leftover = process.platform === 'win32' ? (s.child?.pid ?? hubPid) : null;
+    if (leftover) try { process.kill(leftover, 'SIGKILL'); } catch { /* already gone */ }
+    await rm(root, { recursive: true, force: true, maxRetries: 5 }); // the dying hub may still hold its log files for a moment
+  }
 });
 
 test('an older supervisor finishing its stop never overwrites a newer supervisor\'s state (status said "stopped" for a supervised desk)', async () => {
