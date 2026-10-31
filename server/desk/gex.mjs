@@ -953,9 +953,16 @@ export const fopCaptureKey = (source, futuresSymbol) => (source === 'cme' ? 'CME
  * (futures/ETF projection ratios recorded with a capture). Days older than retentionDays go.
  */
 export class ChainStore {
-  constructor(root, { retentionDays = 30 } = {}) { this.root = root; this.retentionDays = retentionDays; this.pruned = new Map(); }
+  constructor(root, { retentionDays = 30 } = {}) { this.root = root; this.retentionDays = retentionDays; this.pruned = new Map(); this.inflight = new Set(); }
   dir(symbol, date) { if (!SAFE.test(symbol)) throw Error('bad symbol'); return join(this.root, symbol, date); }
-  async save(packed, key = packed.underlying) {
+  /** Resolves when every save started so far has finished (written or failed). For tests: the live capture saves are fire-and-forget. */
+  flush() { return Promise.allSettled([...this.inflight]); }
+  save(packed, key = packed.underlying) {
+    const p = this.write(packed, key), done = () => this.inflight.delete(p);
+    this.inflight.add(p); p.then(done, done);
+    return p;
+  }
+  async write(packed, key) {
     const date = nyDateOf(packed.capturedAt), dir = this.dir(key, date);
     await mkdir(dir, { recursive: true });
     const file = join(dir, packed.capturedAt + '.json.gz'), temp = file + '.tmp';
