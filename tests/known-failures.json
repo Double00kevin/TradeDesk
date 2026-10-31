@@ -1,6 +1,7 @@
 {
-  "note": "Guarded-environment tests that fail outside the S00 acceptance guard (globalThis.__TD_NODE_TEST_GUARD__) — the known 12 (S02 ×2, S03 ×2, H08 ×2, M06, M07 ×2, A05 ×3). Exact names; scripts/ci/check-test-results.mjs fails CI on any other failure. Shorten the list when one starts passing.",
+  "note": "failures: guarded-environment tests that fail outside the S00 acceptance guard (globalThis.__TD_NODE_TEST_GUARD__); 9 since October 26 (S02 ×2, S03 ×2, H08 ×2, M06, M07 ×2). deskPc: tests that fail only on the desk PC while the live desk runs (scripts/ci/local-gate.mjs passes --also=deskPc; filled only from an observed local gate run, with the cause named). Exact names; scripts/ci/check-test-results.mjs fails the gate on any other failure. Shorten the lists when one starts passing.",
   "minTests": 600,
+  "deskPc": [],
   "failures": [
     "S02 durable checkpoint restart and explicit corruption withholding preserve execution journals",
     "S02 real guarded child crash before/after commit retains execution evidence and exact rebuild",

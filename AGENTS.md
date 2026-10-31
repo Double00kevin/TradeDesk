@@ -18,8 +18,8 @@ Kevin's direction (October 21, kept): build PROJECT's full Complete scope to 100
   - one retry of a check, when the cause is identified as a race or a harness problem and no other job is running;
   - one-time local scheduled tasks for live-window jobs of an approved wave, each with a time window and a duplicate-run guard;
   - acceptance notes and counts, only from report evidence on the current build plus an independent review of the looks.
-- **Merge gate (modified Gate A).** Claude merges a low-risk development, harness or docs PR only when all of these hold:
-  - the CI workflow (`.github/workflows/ci.yml`) concluded **success on the exact head commit**: an absent, skipped, stale or failing check is not a PASS. The only tolerated test failures are the known guarded-environment exceptions listed by exact name in `tests/known-failures.json` (9 on October 26), and every CI report states how many it allowed;
+- **Merge gate (modified Gate A; revised by Kevin on October 30, 2026: GitHub Actions is no longer part of the gate).** Claude merges a low-risk development, harness or docs PR only when all of these hold:
+  - the **local test gate passed on the exact head commit**: `node scripts/ci/local-gate.mjs`, run from the branch's own worktree on Kevin's PC (never the live checkout, never during a live acceptance or endurance run), does what the GitHub workflow used to do — typecheck, build, `node --test` over every test file, judged by `scripts/ci/check-test-results.mjs` against `tests/known-failures.json` — and its summary (head SHA, test counts, "known K, unexpected 0") is posted on the PR. An absent, stale or failing gate run is not a PASS; a run on a different commit does not count. The only tolerated test failures are the known guarded-environment exceptions listed by exact name in `tests/known-failures.json` (9 on October 26) plus the desk-PC environment effects listed in the same file, and every gate report states how many it allowed. The GitHub Actions workflow (`.github/workflows/ci.yml`) is kept as a manual tool only (`workflow_dispatch`); it no longer runs on pushes or PRs and no longer spends the account's Actions minutes;
   - an **independent review of that exact head commit is complete**: a Codex review whose reviewed commit equals the head, or a fresh reviewer that has not seen the author's reasoning. A review of an older commit does not count, and every push needs a fresh one;
   - the focused checks for the change were run and are reported in the PR;
   - no review finding or comment is unresolved;
@@ -30,7 +30,7 @@ Kevin's direction (October 21, kept): build PROJECT's full Complete scope to 100
 - **Desk and live runs.**
   - The live checkout (`C:\Users\doubl\Projects\TradeDesk`) stays on `main`. It changes only to install a merged change: stop, `git pull --ff-only`, detached start.
   - Desk stop or restart only to install merged code or to recover a desk that isn't working. Never while a live acceptance run or market-hours scheduled job is active, and always reported.
-  - During an active live acceptance run or endurance run, nothing edits, installs, rebuilds or tests against the live checkout, and no significant CPU, memory, disk or browser load is added. Offline work then runs only where it cannot touch the measured workload (GitHub CI runners).
+  - During an active live acceptance run or endurance run, nothing edits, installs, rebuilds or tests against the live checkout, and no significant CPU, memory, disk or browser load is added. The local test gate is itself a heavy job, so it waits until the run has ended; code and docs can still be written meanwhile.
   - One resource-heavy job at a time.
 - **Escalate to Kevin, in batches:**
   - product or scope decisions;
