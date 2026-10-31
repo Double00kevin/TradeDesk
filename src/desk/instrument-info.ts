@@ -33,7 +33,7 @@ export function observedFor(id: string | null, status: any) {
   const f = id.startsWith('schwab|') ? src?.facts : null; // Schwab entitlement/data facts (server/desk/schwab.mjs 'SCAP')
   if (f) {
     const sym = id.split(':').slice(1).join(':');
-    Object.assign(out, { level2: f.level2 ?? null, login: f.login ?? null, mktData: f.mktData ?? null, securityStatus: f.quotes?.[sym]?.status ?? null });
+    Object.assign(out, { level2: f.level2 ?? null, login: f.login ?? null, mktData: f.mktData ?? null, securityStatus: f.quotes?.[sym]?.status ?? null, books: f.books?.[sym] ?? null });
     if (typeof f.delayed?.[sym] === 'boolean') out.delayed = f.delayed[sym];
     if (f.hours) { const p: any = f.hours.products?.['equity:EQ']; out.hours = { source: f.hours.source, date: f.hours.date, reason: f.hours.reason, phase: p?.phase ?? null, name: p?.name ?? null }; }
   }

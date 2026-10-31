@@ -7,6 +7,7 @@ import { SessionTracker, sessionKey } from '../core/session.mjs';
 import { Connection } from './net';
 import { OrderMirror } from '../core/orderfeed.mjs';
 import { declareSourceCapabilities } from '../core/capabilities.mjs';
+import { decodeMakers, type MakerBook } from './makers';
 import { KEY_EVERY } from '../core/heatmap.mjs';
 
 export type Inst = { key: string; exchange: string; symbol: string; root: string; description: string; type: string; currency: string; pointValue: number; tickSize: number; priceDecimals: number; display: string; source: string; expiration?: string | null };
@@ -49,6 +50,8 @@ export class MarketStore {
   bids = new Map<number, number>(); asks = new Map<number, number>();
   /** Market-by-price order counts per level when the feed reports them (0/absent = not reported). */
   bidsN = new Map<number, number>(); asksN = new Map<number, number>();
+  /** The maker lists behind the latest book image (Schwab books: hub `makers`), or null on sources without them. */
+  makers: MakerBook | null = null;
   mboBid = new Map<number, number>(); mboAsk = new Map<number, number>(); mboBidN = new Map<number, number>(); mboAskN = new Map<number, number>();
   bbo: { bid: number | null; bidSize: number; ask: number | null; askSize: number } = { bid: null, bidSize: 0, ask: null, askSize: 0 };
   stats: any = {};
@@ -142,6 +145,7 @@ export class MarketStore {
     this.profile.clear(); this.addProfile(0);
     this.bids = new Map(m.book.bids.map((r: number[]) => [r[0], r[1]])); this.asks = new Map(m.book.asks.map((r: number[]) => [r[0], r[1]]));
     this.bidsN = new Map(m.book.bids.filter((r: number[]) => r[2] > 0).map((r: number[]) => [r[0], r[2]])); this.asksN = new Map(m.book.asks.filter((r: number[]) => r[2] > 0).map((r: number[]) => [r[0], r[2]]));
+    this.makers = decodeMakers(m.makers);
     this.rebuilding = null; this.noteBookState(m.book.state); this.bookRefused = m.bookRefused ?? null; this.sourceAlert = m.sourceAlert ?? null; this.bbo = { ...m.bbo }; this.stats = m.stats || {};
     this.mboBid.clear(); this.mboAsk.clear(); this.mboBidN.clear(); this.mboAskN.clear();
     for (const [t, b, a, bn, an] of m.mbo.levels) { if (b) { this.mboBid.set(t, b); this.mboBidN.set(t, bn); } if (a) { this.mboAsk.set(t, a); this.mboAskN.set(t, an); } }
@@ -185,6 +189,7 @@ export class MarketStore {
       for (const [side, tick, size, orders] of m.book) { const map = side ? this.asks : this.bids, counts = side ? this.asksN : this.bidsN; if (size > 0) map.set(tick, size); else map.delete(tick); if (size > 0 && orders > 0) counts.set(tick, orders); else counts.delete(tick); }
       this.bookVersion++;
     }
+    if (m.makers !== undefined) { this.makers = decodeMakers(m.makers); this.bookVersion++; } // the image's maker lists (null: cleared); absent = unchanged
     if (m.mbo?.length) {
       for (const [t, b, a, bn, an] of m.mbo) {
         if (b) { this.mboBid.set(t, b); this.mboBidN.set(t, bn); } else { this.mboBid.delete(t); this.mboBidN.delete(t); }

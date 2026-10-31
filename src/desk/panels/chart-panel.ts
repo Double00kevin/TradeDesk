@@ -46,7 +46,7 @@ import { gammaChoiceOf, optionPastRange } from '../chart/options-chart';
 import { readOverlaySettings, overlayMarketId, OVERLAY_MODES } from '../chart/overlay-symbol';
 import { AUCTION_RULE_TEXT } from '../../core/auctions.mjs';
 import { readVolumeSettings, VOLUME_COLOURS } from '../../core/volumestudy.mjs';
-import { capabilityMatrix } from '../../core/capabilities.mjs';
+import { capabilityMatrix, SCHWAB_BOOK_LABEL } from '../../core/capabilities.mjs';
 import { sourceOf, observedFor } from '../instrument-info';
 import { readColumnSettings } from '../chart/chart';
 import { holdWhileShown } from '../hidden-release';
@@ -275,7 +275,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     toast('Profile range ' + text + ' (' + ex + ' exchange time, whole minutes; [from, to)) added to ' + (i >= 0 ? 'the session profiles' : 'new session profiles (typed ranges)'), 'info', doc);
   }
   const offAlerts = ctx.stores.onAlerts(() => chart.invalidate());
-  const offReplayClock = ctx.stores.onStatus(() => { if (marketId?.startsWith('replay-')) badge.textContent = replayBadgeText(ctx, marketId); });
+  const offReplayClock = ctx.stores.onStatus(() => { if (marketId?.startsWith('replay-')) badge.textContent = replayBadgeText(ctx, marketId); else if (marketId?.startsWith('schwab|')) updateTitle(); }); // the Schwab badge follows the level-2 fact
   // Gamma levels are watched only while the chart shows them.
   let gexRelease: (() => void) | null = null, gexKey = '';
   const syncGex = () => {
@@ -351,7 +351,9 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   function updateTitle() {
     const [source, key] = (marketId || '|').split('|');
     symbolBtn.textContent = key ? key.split(':')[1] + ' · ' + key.split(':')[0] : 'Select instrument';
-    badge.textContent = !marketId ? '' : source === 'rithmic' ? 'LIVE' : source === 'sim' ? 'SIMULATED' : source === 'schwab' ? 'LIVE L1 · SCHWAB' : source === 'alpaca' ? 'LIVE · ALPACA · SIDE INFERRED' : replayBadgeText(ctx, marketId);
+    const books = source === 'schwab' && observedFor(marketId, ctx.stores.status).level2 === true; // the account has level 2: the books are subscribed (facts 'SCAP')
+    badge.textContent = !marketId ? '' : source === 'rithmic' ? 'LIVE' : source === 'sim' ? 'SIMULATED' : source === 'schwab' ? (books ? 'LIVE L1 · SCHWAB · BOOKS NYSE+NASDAQ' : 'LIVE L1 · SCHWAB') : source === 'alpaca' ? 'LIVE · ALPACA · SIDE INFERRED' : replayBadgeText(ctx, marketId);
+    badge.title = books ? 'Level 1 quotes from Schwab. Depth (DOM, heatmap): ' + SCHWAB_BOOK_LABEL + ' — not the whole market.' : '';
     badge.className = 'source-badge ' + (source === 'rithmic' || source === 'schwab' || source === 'alpaca' ? 'live' : source === 'sim' ? 'sim' : 'replay');
     linkChip.style.background = LINK_COLORS[linkGroup]; linkChip.title = 'Link group: ' + linkGroup;
     title((key ? key.split(':')[1] : 'Chart') + ' · ' + specLabel(chart.config.spec) + (chart.config.style === 'footprint' ? ' footprint' : chart.config.style === 'heatmap' ? ' heatmap' : ''));

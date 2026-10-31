@@ -19,6 +19,7 @@ import { DEEPDELTA_UNIT_OPTIONS } from '../chart/study-defs';
 /** A saved or typed Deep Delta unit: one the calculation takes (Order included, residuals-final item 1), else Volume. */
 export const ddUnit = (x: unknown) => (DEEPDELTA_UNITS as readonly string[]).includes(String(x)) ? String(x) : 'volume';
 import { bookStateText } from '../../core/source-status.mjs';
+import { makersText, makersHover } from '../makers';
 import {
   domFeaturesInUse, domFeatureStates, DOM_VERSION, TradedSince, tradedRows, spreadInfo, bookSource, levelAt, mbpRange, coverage, filterOrders, cleanProfiles, profileFromUs, domClockUs, profileValue, profileLabel,
   instrumentContext, changeFrom, DomNav, marketOpen, bookHealth, signalRows, signalText, BigTradesSince, FlowBuckets, deltaBars, cvdSeries, bookSpeedSeries, groupingText,
@@ -39,7 +40,7 @@ import type { DeskContext } from '../context';
 import type { MarketStore } from '../store';
 import type { Panel } from './panel';
 
-type Fixed = 'sellTraded' | 'bid' | 'price' | 'ask' | 'buyTraded' | 'noSideTraded' | 'volume' | 'delta' | 'pullstack' | 'orders' | 'lastSize' | 'vwap' | 'chgClose' | 'chgOpen' | 'bigTrades' | 'signals' | 'td' | 'dpoc' | 'sessImb' | 'vswing' | 'important';
+type Fixed = 'sellTraded' | 'bid' | 'price' | 'ask' | 'buyTraded' | 'noSideTraded' | 'volume' | 'delta' | 'pullstack' | 'orders' | 'makers' | 'lastSize' | 'vwap' | 'chgClose' | 'chgOpen' | 'bigTrades' | 'signals' | 'td' | 'dpoc' | 'sessImb' | 'vswing' | 'important';
 type Column = Fixed | `prof:${string}`;
 /** kind: what the numbers are — resting (passive state), executed (trades), change (of resting size), count, mark (price marks / detector marks), price. */
 type Info = { label: string; width: number; unit: string; kind: 'resting' | 'executed' | 'change' | 'count' | 'mark' | 'price'; def: string };
@@ -53,7 +54,8 @@ const COLUMN_INFO: Record<Fixed, Info> = {
   volume: { label: 'VP', width: 80, unit: 'exec ct', kind: 'executed', def: 'Session volume profile: every contract executed at the price this session (no side included)' },
   delta: { label: 'Δ', width: 56, unit: 'exec ct', kind: 'executed', def: 'Session delta at the price: buyer − seller aggressor contracts; no-side contracts left out' },
   pullstack: { label: 'P/S', width: 50, unit: 'Δ rest ct', kind: 'change', def: 'Change of resting contracts at the price over the pull/stack window' },
-  orders: { label: '#Ord', width: 44, unit: 'orders', kind: 'count', def: 'Resting orders at the price as the source reports them (MBP counts or MBO orders); never inferred' },
+  orders: { label: '#Ord', width: 44, unit: 'orders', kind: 'count', def: 'Resting orders at the price as the source reports them (MBP counts, MBO orders, or Schwab market-maker quotes across both books); never inferred' },
+  makers: { label: 'MMs', width: 120, unit: 'id shares', kind: 'count', def: 'Market makers quoting at the price as the source reports them — Schwab books: each maker id with its shares, largest first, from both exchanges (Nasdaq and NYSE); hover the row for every quote with its venue and quote time. Blank on sources without maker lists; never inferred' },
   lastSize: { label: 'Last', width: 44, unit: 'exec ct', kind: 'executed', def: 'Size of the latest print at the price since the traded reset' },
   vwap: { label: 'VWAP', width: 58, unit: 'mark', kind: 'mark', def: 'Rows nearest the VWAP and each envelope' },
   chgClose: { label: 'Chg cls', width: 54, unit: '', kind: 'mark', def: 'Change of the row price from the prior close (prior settlement or the previous session\'s last trade)' },
@@ -104,6 +106,15 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
   let showUnits = state.showUnits !== false, showContext = state.showContext !== false, ownLine = state.ownLine === true;
   let store: MarketStore | null = null, seen = '', tradedFrom: number = state.tradedFrom || 0, lastW = 0, lastH = 0;
   const nav = new DomNav();
+  /** The last frame's row layout (first row's tick, first row's top, row count): a hover over a row finds its price here. */
+  let layout = { top: 0, top0: 0, rows: 0 };
+  /** Hover text for the row under `y`: the maker quotes behind its bid and ask levels (Schwab books), else ''. */
+  const rowHover = (y: number) => {
+    const s = store; if (!s?.ready || !s.makers || !layout.rows) return '';
+    const i = Math.floor((y - layout.top0) / rowH); if (i < 0 || i >= layout.rows) return '';
+    const k = layout.top - i, b = s.makers.bids.get(k), a = s.makers.asks.get(k); if (!b && !a) return '';
+    return [b ? makersHover('bid', formatTick(s.inst, k), b) : '', a ? makersHover('ask', formatTick(s.inst, k), a) : ''].filter(Boolean).join('\n');
+  };
   /** Pull/stack samples on the data clock: { t µs, levels tick → signed resting size (bid +, ask −) }. */
   const history: { t: number; levels: Map<number, number> }[] = [];
   const traded = new TradedSince(), profAcc = new Map<string, TradedSince>(), bigAcc = new BigTradesSince(), cvdAcc = new CvdFlow(), dbAcc = new FlowBuckets();
@@ -350,7 +361,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     if (drag) canvas.setPointerCapture?.(e.pointerId);
   });
   canvas.addEventListener('pointermove', (e: PointerEvent) => {
-    if (!drag) { const c = columnAt(e.offsetX); canvas.title = c && e.offsetY < headerHeight() ? info(c.col).label + ' — ' + info(c.col).def + (info(c.col).unit ? ' [' + info(c.col).unit + ']' : '') : ''; return; }
+    if (!drag) { const c = columnAt(e.offsetX); canvas.title = c && e.offsetY < headerHeight() ? info(c.col).label + ' — ' + info(c.col).def + (info(c.col).unit ? ' [' + info(c.col).unit + ']' : '') : rowHover(e.offsetY); return; }
     if (drag.mode === 'resize' && drag.col) { widths[drag.col] = Math.round(clamp(drag.w0! + (e.offsetX - drag.x0) / scaleX(), 24, 240, drag.w0!)); save(); redraw(); return; }
     const rows = Math.round((e.offsetY - drag.y0) / rowH); if (rows !== drag.applied) { nav.scroll(rows - drag.applied); drag.applied = rows; redraw(); } // drag down → higher prices come into view
   });
@@ -401,10 +412,10 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     const stripList = [ddCfg.on && 'deepDelta', strips.deltaBar && 'deltaBar', strips.cvd && 'cvd', strips.bookSpeed && 'bookSpeed', strips.spread && 'spread', strips.iceStop && 'iceStop'].filter(Boolean) as string[];
     const stripH = stripList.reduce((n, k) => n + STRIP_H[k], 0);
     const rows = Math.max(1, Math.floor((hgt - top0 - footerH - stripH) / rowH)), last = s.last ?? s.bbo.bid ?? s.bbo.ask ?? 0;
-    const top = nav.place(last, rows);
+    const top = nav.place(last, rows); layout = { top, top0, rows };
     const visible: number[] = []; for (let i = 0; i < rows; i++) visible.push(top - i); visibleRows = visible;
     // Book source, coverage, spread, health.
-    const src = bookSource(source, s.mboState), useMbo = src.mbo, cov = coverage(s, src, inst, s.source, fmt);
+    const src = bookSource(source, s.mboState), useMbo = src.mbo, cov = coverage(s, src, inst, s.source, fmt, s.makers ? s.makers.venues : undefined, String(s.id).startsWith('replay-'));
     const filter = minOrder > 0 ? (s.mboState === 'ready' ? 'on' : 'unavailable') : 'off';
     const spread = spreadInfo(s.bbo, inst.tickSize, { bid: cov.bestBid, ask: cov.bestAsk });
     const health = bookHealth({ bookState: s.bookState, mboState: s.mboState, desync: s.desync, rebuilding: s.rebuilding, bookAtUs: s.bookAtUs }, useMbo, now, marketOpen(inst.exchange, now / 1000), bookStateText(s.bookState, s.bookRefused));
@@ -493,6 +504,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
             if (change && (b.size || a.size || then)) { text = (change > 0 ? '+' : '') + formatVolume(change); fg = change > 0 ? t.imbalanceAsk : t.danger; } } break;
           case 'vwap': { const marks = vwMarks?.get(k); if (marks) { text = marks.join(' '); fg = t.vwap; bg = rgba(t.vwap, marks.includes('VWAP') ? 0.22 : 0.1); } } break;
           case 'orders': { const b = level(0, k), a = level(1, k), n = b.size ? (b.text || b.orders) : a.size ? (a.text || a.orders) : 0; if (n) { text = String(n); fg = t.textDim; } break; }
+          case 'makers': { const b = level(0, k), a = level(1, k), list = b.size ? s.makers?.bids.get(k) : a.size ? s.makers?.asks.get(k) : undefined, tx = makersText(list); if (tx) { text = tx; fg = t.textDim; align = 'left'; } break; }
           case 'chgClose': case 'chgOpen': { const ref = col === 'chgClose' ? cx.prior : cx.open; if (ref) { const c = changeFrom(k, ref.tick, chgUnit, inst.tickSize, inst.priceDecimals ?? 2, String(inst.display || '')); if (c != null) { text = c; fg = k > ref.tick ? t.imbalanceAsk : k < ref.tick ? t.imbalanceBid : t.textDim; if (k === ref.tick) bg = rgba(t.textDim, 0.15); } } break; }
           case 'bigTrades': { const b = bigRows?.get(k); if (b) { const n = b.buy + b.sell + b.unknown; text = n + ' · ' + formatVolume(b.largest); fg = sideColor(t, b.largestSide, 'bubbleBuy', 'bubbleSell'); bg = rgba(sideColor(t, b.largestSide, 'bubbleBuy', 'bubbleSell'), 0.15); } break; }
           case 'signals': { const m = sigRows?.get(k); if (m) { text = signalText(m); fg = m.S ? t.signalSweep : m.A ? t.signalAbsorption : m.I ? t.signalIceberg : t.signalSweep; } break; }
@@ -502,7 +514,7 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
           case 'important': { const m = impRows?.get(k); if (m) { text = m.join(' '); fg = t.vwap; bg = rgba(t.vwap, 0.12); } break; }
           case 'td': { const m = own?.rows.get(k); if (m) { text = [m.wall, m.reload != null ? 'R' + m.reload : null, m.pace].filter(Boolean).join(' '); fg = m.wall ? (m.wallSide ? t.domAsk : t.domBid) : m.reload != null ? t.signalIceberg : t.signalAbsorption; } break; }
         }
-        if (health.grey && (col === 'bid' || col === 'ask' || col === 'orders' || col === 'pullstack')) fg = t.textDim;
+        if (health.grey && (col === 'bid' || col === 'ask' || col === 'orders' || col === 'makers' || col === 'pullstack')) fg = t.textDim;
         if (bg) { g.fillStyle = bg; g.fillRect(x, y, cw, rowH); }
         if (bar > 0) { g.fillStyle = barColor; const bw = (cw - 2) * Math.min(1, bar); if (align === 'right') g.fillRect(x + cw - 1 - bw, y + 1, bw, rowH - 2); else g.fillRect(x + 1, y + 1, bw, rowH - 2); }
         if (text) { g.fillStyle = fg; g.textAlign = align; g.fillText(text, align === 'right' ? x + cw - 4 : align === 'center' ? x + cw / 2 : x + 4, cy); (cells[k] ||= {})[col] = text; }

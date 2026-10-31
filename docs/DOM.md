@@ -24,7 +24,8 @@ Code: `src/desk/dom.ts` (`DOM_VERSION` 2 — the calculations), `src/core/domstu
 
 ## F11.03 — columns
 
-- Columns: Pull/stack, Sold, Bid, Price, Ask, Bought, No side, Last, session VP and Δ, order counts, VWAP, change from prior close / open, Big Trades, Signals, and the user profiles below. Each can be shown, hidden, moved (header menu) and **resized** (drag a header edge, or the width in settings; 24–240 px, saved).
+- Columns: Pull/stack, Sold, Bid, Price, Ask, Bought, No side, Last, session VP and Δ, order counts, market makers (MMs), VWAP, change from prior close / open, Big Trades, Signals, and the user profiles below. Each can be shown, hidden, moved (header menu) and **resized** (drag a header edge, or the width in settings; 24–240 px, saved).
+- **Market makers (MMs; October 31, Schwab books only — [LIVE_PROTOCOL](LIVE_PROTOCOL.md#schwab-books)):** the quotes behind the row's level as the source reports them, largest first — two named with their shares ("NSDQ 300 · ARCA 250 +2"), the rest counted; hovering a row shows every quote with its venue (Nasdaq / NYSE) and quote time. On a Schwab stock *#Ord* is the summed quote count across both exchanges, the Bid / Ask sizes are the two books added together, and the footer's coverage line ends with "Schwab books, NYSE + Nasdaq combined, one snapshot a second, up to 15 levels per exchange observed" — never the whole market. Blank on sources without maker lists (Rithmic, replay); never inferred.
 - **Pull/stack** (change of resting size at the price over the window, data clock): *net* — includes fills; *excluding executions* (approximate, MBP) — the net change plus the volume executed against that side at that price in the window. Sampled once per data-clock second.
 
 ## F11.04 — profiles
