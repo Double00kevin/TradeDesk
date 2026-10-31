@@ -1,6 +1,9 @@
 <a id="oct10-shared-host-decision"></a>
 ## Current decisions — October 31, 2026
 
+<a id="oct31-book-merge-deployment"></a>
+**Schwab book merge deployment (Kevin, October 31, 2026, 12:3x CT: "Yes, merge and install").** The wave-level deployment decision for the high-risk PR #119 (PROJECT row F20.06: both Schwab books summed per price, the market-maker lists kept and recorded, shown in the DOM; live market data and the recording format). Merged under the gate pinned to its reviewed head 532dcb9 → `main` 9467de5 and installed on the live desk at 12:40 CT by the guarded procedure (the third install of the day; UI rebuilt inside the start; all three feeds reconnected; nothing to lose on a Saturday). Kevin accepted the measured recording cost (up to about 1.5 GB a month) and the limit that replays show merged sizes without maker names until an engine version bump. The first live look is Monday November 2 ([handoff](docs/handoff/2026-10-31-feat-schwab-book-merge.md) section 8).
+
 <a id="oct31-row-count-227"></a>
 **Complete count is 227 rows (Kevin, October 31, 2026: "Accept 227").** The five Alpaca rows F20.01–F20.05 (PR #109) and the two rows recorded on October 31 — F20.06 the Schwab book merge, F20.07 the two-line stock market (PR #117) — are inside the Complete count: 227 rows / 95 features, as STATUS, PROJECT and ACCEPTANCE already read. CLAUDE.md and AGENTS.md, which said 220, now say 227; the Differentiation milestones G1–G3 / A1–A3 stay outside the count until their acceptance contracts exist. Accepted rows unchanged (154); the October 26 product-direction text below keeps its "220-row" wording as the record of that day.
 
