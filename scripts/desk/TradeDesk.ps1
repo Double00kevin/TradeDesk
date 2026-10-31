@@ -6,6 +6,7 @@
 #   TradeDesk.cmd login           save / replace the R|Trader Pro login in Windows Credential Manager
 #   TradeDesk.cmd forget-login    remove the saved login
 #   TradeDesk.cmd schwab-login    log in to Schwab (stocks/ETFs/options; Schwab requires it every 7 days)
+#   TradeDesk.cmd alpaca-keys     save / replace / forget the Alpaca API keys (stock trades, quotes, bars; --status, --forget)
 #   TradeDesk.cmd shortcut        put a TradeDesk shortcut on the desktop
 #   TradeDesk.cmd rebuild         force dependency, UI and bridge rebuild (with bridge checks)
 #   TradeDesk.cmd backup <folder> [with-recordings]   back up desk state into a new subfolder of <folder> (no default
@@ -339,6 +340,7 @@ try {
     'login' { if (-not (Ensure-Bridge)) { throw 'Bridge unavailable' }; & $Bridge --store-credentials }
     'forget-login' { & $Bridge --forget-credentials }
     'schwab-login' { Ensure-CredStore; & (Find-Node) (Join-Path $Repo 'scripts\desk\schwab-login.mjs') }
+    'alpaca-keys' { Ensure-CredStore; & (Find-Node) (Join-Path $Repo 'scripts\desk\alpaca-keys.mjs') @Rest }
     'shortcut' { New-Shortcut }
     'backup' { exit (Invoke-DeskScript 'backup.mjs' (Get-PlatformArgs 'backup' $Rest)) }
     'backup-verify' { exit (Invoke-DeskScript 'backup.mjs' (Get-PlatformArgs 'backup-verify' $Rest)) }

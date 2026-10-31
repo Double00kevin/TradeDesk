@@ -1,5 +1,5 @@
 // scripts/acceptance/accept-status.mjs: the acceptance bookkeeping (October 24 rule, rewritten October 27, 2026). Synthetic
-// documents and reports with hand-worked expectations, plus the real docs' row counts (88 / 28 / 16 / 88) and consistency.
+// documents and reports with hand-worked expectations, plus the real docs' row counts (93 / 28 / 16 / 88) and consistency.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
@@ -161,12 +161,12 @@ test('judgeRow and acceptanceStatus: by hand — noted rows, candidates, pending
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test('the real documents: 220 rows (88 / 28 / 16 / 88), every row has a PROJECT line, and STATUS agrees with the PROJECT notes', async () => {
+test('the real documents: 225 rows (93 / 28 / 16 / 88), every row has a PROJECT line, and STATUS agrees with the PROJECT notes', async () => {
   const [acceptance, project, status] = await Promise.all(['docs/ACCEPTANCE.md', 'PROJECT.md', 'STATUS.md'].map(f => readFile(join(ROOT, f), 'utf8')));
   const rows = parseAcceptance(acceptance);
-  assert.deepEqual(['feature', 'record', 'capability', 'study'].map(k => rows.filter(r => r.kind === k).length), [88, 28, 16, 88]);
+  assert.deepEqual(['feature', 'record', 'capability', 'study'].map(k => rows.filter(r => r.kind === k).length), [93, 28, 16, 88]);
   const r = acceptanceStatus({ acceptance, project, status, store: join(ROOT, 'no-such-store') }); // no reports: the consistency checks only
   assert.deepEqual(r.problems.filter(p => /no PROJECT row/.test(p)), [], 'every acceptance row maps to a PROJECT row');
   assert.deepEqual(r.problems.filter(p => /STATUS/.test(p)), [], 'STATUS counts equal the PROJECT notes');
-  assert.equal(r.total, 220);
+  assert.equal(r.total, 225);
 });

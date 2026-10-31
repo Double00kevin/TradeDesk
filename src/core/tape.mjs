@@ -172,7 +172,7 @@ function subsetSum(sizes, target) {
  * earlier time. Inserted rows keep the history's order within a time.
  * Returns { inserts: [[position, row]] (position = existing row it goes before), ambiguous, sideConflicts, groups }.
  */
-export function planHistory(rows, tape, index) {
+export function planHistory(rows, tape, index, excluded = null) {
   const before = index > 0 ? tape.time[index - 1] : -Infinity;
   const after = index < tape.length ? tape.time[index] : Infinity;
   // Groups by (time, tick, side) and quantities by (time, tick), in nested maps keyed by the values themselves: Map keys
@@ -198,6 +198,7 @@ export function planHistory(rows, tape, index) {
   if (list.length) for (let i = lowerBound(tape, minT); i < tape.length; i++) {
     const t = tape.lateSource.get(i) ?? tape.time[i];
     if (t < minT || t > maxT) continue;
+    if (excluded !== null && excluded.has(i)) continue; // a print the window already accounts for by trade id (Market.claimedIndexes)
     const atTime = place.get(t); if (!atTime) continue;
     const o = tape.originals.get(i), tick = o ? o[1] : tape.tick[i], p = atTime.get(tick);
     if (!p) continue;

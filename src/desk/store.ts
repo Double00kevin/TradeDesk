@@ -43,6 +43,8 @@ export const FINE_KEEP = 7200, FINE_KEEP_MAX = 8000, COARSE_KEEP = 43200, COARSE
 export class MarketStore {
   inst!: Inst;
   source = '';
+  /** Where the aggressor side comes from (DeskService.SIDE_BASIS): exchange-stated | inferred-quote-rule | none | synthetic | unknown. */
+  sideBasis = 'unknown';
   tape = new Tape(1 << 14);
   bids = new Map<number, number>(); asks = new Map<number, number>();
   /** Market-by-price order counts per level when the feed reports them (0/absent = not reported). */
@@ -131,7 +133,7 @@ export class MarketStore {
     this.profileVersion++;
   }
   snapshot(m: any) {
-    this.inst = m.inst; this.source = m.source;
+    this.inst = m.inst; this.source = m.source; this.sideBasis = m.sideBasis || 'unknown';
     this.tape = new Tape(Math.max(1 << 14, m.tapeLength + 4096)); this.tape.decode(m.tape); this.attachOrders();
     // The original observation of corrected rows and late prints' own source times (shown in the tape; numbers use the corrected values).
     this.tape.originals = new Map(m.tapeNotes?.originals || []); this.tape.lateSource = new Map(m.tapeNotes?.lateSource || []);

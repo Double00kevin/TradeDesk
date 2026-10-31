@@ -68,6 +68,8 @@ export const boundedLabel = v => (typeof v === 'string' && v.length <= 160 && /^
 export const dataTimeUs = m => Math.max(m.tape.length ? m.tape.time[m.tape.length - 1] : 0, m.bbo?.time || 0, m.stats?.lastTime || 0);
 /** The read-model revision of a market: anything that changes bar / footprint results rebuilds them (§6). */
 export const revisionOf = m => `${m.insertSeq || 0}:${m.correctionSeq || 0}:${m.sessionStart || 0}:${m.inst.key}:${m.inst.tickSize}`;
+/** The market's aggressor-side provenance as a fixed code (DeskService.SIDE_BASIS): exchange-stated | inferred-quote-rule | none | synthetic | unknown. */
+export function sideBasisCode(m) { return fixedCode(m?.sideBasis || 'unknown') || 'unknown'; }
 /** Live market identity (§4): a market of a running non-simulated source, never a replay (checked by state, not by prefix). */
 export function isLiveMarket(desk, id, market) {
   if (!market || desk.markets.get(id) !== market) return false;
@@ -170,7 +172,7 @@ export class SnapshotReadModel {
         markets.push({ id, source: m.source, exchange: token(m.inst.exchange), symbol: token(m.inst.symbol), root: token(m.inst.root), type: boundedLabel(m.inst.type), description: boundedLabel(m.inst.description), expiration: dateCode(m.inst.expiration),
           tickSize: num(m.inst.tickSize), priceDecimals: num(m.inst.priceDecimals), variableTick: Boolean(gridBands(m.inst)), referenceSource: fixedCode(m.inst.source),
           subscription: subscriptionOf(m),
-          capabilities: { depth: Boolean(m.depth), mbo: Boolean(m.wantMbo), mboAvailable: m.mboAvailable ?? null, trades: m.source === 'schwab' ? 'quote-only' : 'trades', history: fixedCode(m.historyState), book: fixedCode(m.book.state), mboState: fixedCode(m.mbo.state) },
+          capabilities: { depth: Boolean(m.depth), mbo: Boolean(m.wantMbo), mboAvailable: m.mboAvailable ?? null, trades: m.source === 'schwab' ? 'quote-only' : 'trades', side: sideBasisCode(m), history: fixedCode(m.historyState), book: fixedCode(m.book.state), mboState: fixedCode(m.mbo.state) },
           lastSourceTimeMs: ms(m.stats?.lastTime), snapshotUrl: '/api/desk/snapshot?market=' + encodeURIComponent(id) });
       } catch (err) { excluded.malformed = (excluded.malformed || 0) + 1; this.logError('discovery-market', err?.message); } // one malformed market never fails the list
     }
@@ -283,7 +285,7 @@ export class SnapshotReadModel {
       last = { price: priceOf(inst, t.tick[i]), tick: t.tick[i], sourceTimeMs: ms(sourceUs), sourceTimeUs: num(sourceUs), receivedMs: meta ? ms(meta[2]) : null, observedMs: f & FLAG.HISTORY ? null : observed.tradeMs,
         size: !(f & FLAG.PRICE_ONLY) ? t.size[i] : null, side: !(f & FLAG.PRICE_ONLY) ? t.side[i] : null,
         flags: { history: Boolean(f & FLAG.HISTORY), priceOnly: Boolean(f & FLAG.PRICE_ONLY), condition: Boolean(f & FLAG.CONDITION), cancelled: Boolean(f & FLAG.CANCELLED), corrected: Boolean(f & FLAG.CORRECTED), uncertain: Boolean(f & FLAG.UNCERTAIN), late: Boolean(f & FLAG.LATE) },
-        provenance: f & FLAG.HISTORY ? 'history-backfill' : f & FLAG.PRICE_ONLY ? 'level-1-last-price' : 'live-print' };
+        provenance: f & FLAG.HISTORY ? 'history-backfill' : f & FLAG.PRICE_ONLY ? 'level-1-last-price' : 'live-print', sideBasis: sideBasisCode(m) };
     } else if (m.lastTick != null) {
       last = { price: priceOf(inst, m.lastTick), tick: m.lastTick, sourceTimeMs: null, sourceTimeUs: null, receivedMs: null, observedMs: null, size: null, side: null, flags: null, provenance: 'trade-image' };
     }
@@ -325,13 +327,13 @@ export class SnapshotReadModel {
     const quoteOnly = m.source === 'schwab';
     const vwapTicks = volume > 0 ? m.pv / volume : null, vwap = between(inst, vwapTicks);
     const lastTick = m.lastTick, distanceTicks = vwapTicks != null && lastTick != null ? Number((lastTick - vwapTicks).toFixed(4)) : null;
-    const history = { state: m.historyState, failed: Boolean(m.historyFailed), windowsOpen: m.historyWindows?.size ?? 0, ambiguous: m.historyAmbiguous || 0, sideConflicts: m.historySideConflicts || 0, dropped: m.historyDropped || 0, last: m.historyLast ? { rows: num(m.historyLast.rows), inserted: num(m.historyLast.inserted), result: fixedCode(m.historyLast.result) } : null };
+    const history = { state: m.historyState, failed: Boolean(m.historyFailed), windowsOpen: m.historyWindows?.size ?? 0, ambiguous: m.historyAmbiguous || 0, sideConflicts: m.historySideConflicts || 0, dropped: m.historyDropped || 0, knownIds: m.historyKnownIds || 0, last: m.historyLast ? { rows: num(m.historyLast.rows), inserted: num(m.historyLast.inserted), result: fixedCode(m.historyLast.result) } : null };
     const data = { startMs, start: iso(startMs), tradingDate: startMs ? tradingDate(key, startMs) : null, zone: sessionFor(key).zone, segment: 'eth',
       volume: quoteOnly ? null : volume, buy: quoteOnly ? null : buy, sell: quoteOnly ? null : sell, unknown: quoteOnly ? null : unknown, delta: quoteOnly ? null : buy - sell, trades: t.length - s0 - this.cancelledCount(m, e, s0),
       exchangeVolume: m.stats.exchangeVolume != null ? { value: num(m.stats.exchangeVolume), source: fixedCode(m.stats.exchangeVolumeSource), meaning: 'provider session volume (TV / minute bars) for the current session; not the observed tape total' } : null,
       vwap: quoteOnly ? null : vwap, vwapTicks: quoteOnly ? null : (vwapTicks == null ? null : Number(vwapTicks.toFixed(6))), priceToVwapTicks: quoteOnly ? null : distanceTicks, priceToVwap: quoteOnly ? null : between(inst, distanceTicks),
       vwapBasis: quoteOnly ? 'quote-only source: no traded volume, no VWAP' : 'Σ price × size ÷ Σ size over the session tape the desk observed (cancelled prints excluded, corrected values, condition trades ' + (m.includeConditionTrades !== false ? 'included' : 'excluded') + '); may lie between ticks',
-      coverage: 'observed tape totals (history back-fill + live prints); not exchange totals', unknownSideMeaning: 'volume whose aggressor side the source did not report', history, correctionSeq: m.correctionSeq || 0, corrections: m.corrections?.length || 0, quoteOnly };
+      coverage: 'observed tape totals (history back-fill + live prints); not exchange totals', sideBasis: sideBasisCode(m), unknownSideMeaning: sideBasisCode(m) === 'inferred-quote-rule' ? 'volume whose side the quote rule could not infer (inside the spread, no usable quote at the trade time, locked or crossed quote); buy and sell are INFERRED, not exchange-stated' : 'volume whose aggressor side the source did not report', history, correctionSeq: m.correctionSeq || 0, corrections: m.corrections?.length || 0, quoteOnly };
     if (startMs == null) return section('unavailable', null, 'no-session-established');
     if (quoteOnly) return section('partial', data, 'quote-only-source', { revision: t.length, provenance: 'engine session; level-1 prints' });
     if (volume <= 0) return section(m.historyState === 'loading' ? 'warming' : 'partial', data, m.historyState === 'loading' ? 'history-loading' : 'no-session-volume', { revision: t.length });
@@ -352,7 +354,7 @@ export class SnapshotReadModel {
     let gaps = 0; for (let i = 1; i < bars.length; i++) gaps += Math.max(0, Math.round((bars[i].startMs - bars[i - 1].startMs) / (entry.seconds * 1000)) - 1);
     const sessionStartMs = m.sessionStart ? m.sessionStart / 1000 : null;
     const coverage = { requested: count, returned: bars.length, missingIntervalsInWindow: gaps, firstBarStartsAtSession: bars.length && sessionStartMs != null ? bars[0].startMs <= sessionStartMs : null, priorSessionBars: bars.filter(x => x.priorSession).length, history: m.historyState, historyFailed: Boolean(m.historyFailed), fewerBecause: bars.length < count ? (m.historyState === 'loading' ? 'history-loading' : m.historyState === 'failed' ? 'history-failed' : 'session-has-fewer-bars') : null,
-      quoteOnly, capability: quoteOnly ? 'quote-only: OHLC from level-1 last prices; volume from provider minute bars when present; no aggressor side' : 'trades with aggressor side where the source reports it', noFlatBars: true, completion: PRESET.barCompletion };
+      quoteOnly, sideBasis: sideBasisCode(m), capability: quoteOnly ? 'quote-only: OHLC from level-1 last prices; volume from provider minute bars when present; no aggressor side' : sideBasisCode(m) === 'inferred-quote-rule' ? 'trades with the side INFERRED by the quote rule (at or above the ask = buy, at or below the bid = sell, inside the spread = unknown); not exchange-stated' : 'trades with aggressor side where the source reports it', noFlatBars: true, completion: PRESET.barCompletion };
     const extra = { period: entry.seconds, revision: revisionOf(m), dataTimeMs: ms(dataUs), computedAtMs: now, coverage, truncated: all.length > count };
     if (!bars.length) return section(m.historyState === 'loading' ? 'warming' : 'unavailable', [], m.historyState === 'loading' ? 'history-loading' : 'no-prints-in-session', extra);
     const partial = m.historyState === 'loading' || m.historyState === 'failed' || quoteOnly;
@@ -375,7 +377,7 @@ export class SnapshotReadModel {
     const bar = last && last.start === currentStart ? last : null;
     const base = { barStartMs: ms(currentStart), barStart: iso(ms(currentStart)), barEndMs: ms(currentStart + entry.seconds * 1e6), barId: inst.key + ':' + entry.seconds + ':' + ms(currentStart), state: 'forming', stateBasis: 'the bucket containing the data clock is by definition not complete; completed 5 m bars are in bars5m',
       sessionCumulativeDelta: sessionDelta, sessionCumulativeDeltaMeaning: 'session buy − sell volume on the observed tape (separate from the bar delta)', settings: { ...p, sizeFilter: PRESET.sizeFilter }, pocRule: PRESET.poc };
-    if (!bar) return section('ok', { ...base, barDelta: null, poc: null, rows: [], imbalances: [], stacks: { buy: [], sell: [] }, prints: 0, volume: 0, coverage: { priced: 0, volume: 0, unknownSide: 0, profileComplete: true } }, 'no-prints-in-current-bar', { revision: revisionOf(m), dataTimeMs: ms(dataUs), computedAtMs: now });
+    if (!bar) return section('ok', { ...base, barDelta: null, poc: null, rows: [], imbalances: [], stacks: { buy: [], sell: [] }, prints: 0, volume: 0, coverage: { priced: 0, volume: 0, unknownSide: 0, profileComplete: true, sideBasis: sideBasisCode(m) } }, 'no-prints-in-current-bar', { revision: revisionOf(m), dataTimeMs: ms(dataUs), computedAtMs: now });
     const cells = footprintCells(bar, p.rowTicks, { minSize: 0 }), rows = cells.rows, total = cells.priced;
     const poc = finishProfile(rows, total).poc, imb = imbalances(rows, p.imbalanceRatio, p.imbalanceMin, p.rowTicks, p.stack, { compare: p.compare, zero: p.zero });
     const marked = [...new Set([...imb.buy, ...imb.sell])], ref = bar.close;
@@ -385,7 +387,7 @@ export class SnapshotReadModel {
     const unknownSide = bar.volume - bar.buy - bar.sell, complete = total >= bar.volume && !bar.history;
     const data = { ...base, barDelta: bar.buy - bar.sell, barVolume: bar.volume, buy: bar.buy, sell: bar.sell, unknown: unknownSide, prints: bar.trades, open: priceOf(inst, bar.open), high: priceOf(inst, bar.high), low: priceOf(inst, bar.low), close: priceOf(inst, bar.close),
       poc: priceOf(inst, poc), pocTick: poc, rows: rowsOut, imbalanceRows: marked.length, stacks: { buy: imb.stackedBuy.map(([a, b]) => [priceOf(inst, a), priceOf(inst, b)]), sell: imb.stackedSell.map(([a, b]) => [priceOf(inst, a), priceOf(inst, b)]) },
-      coverage: { priced: total, volume: bar.volume, unknownSide, profileComplete: complete, history: Boolean(bar.history), unknownAggressor: unknownSide > 0 ? 'rows with unknown-side volume carry it in `unknown`; it joins the POC volume but not imbalances' : null } };
+      coverage: { priced: total, volume: bar.volume, unknownSide, profileComplete: complete, history: Boolean(bar.history), sideBasis: sideBasisCode(m), unknownAggressor: unknownSide > 0 ? 'rows with unknown-side volume carry it in `unknown`; it joins the POC volume but not imbalances' : null } };
     return section(complete ? 'ok' : 'partial', data, complete ? null : 'profile-incomplete', { revision: revisionOf(m), dataTimeMs: ms(dataUs), computedAtMs: now, truncated: marked.length > LIMITS.footprintRows });
   }
   orderFlowSection(m, now) {

@@ -38,7 +38,26 @@ export const STOP_CAUSES = {
   'windows-required': 'needs Windows',
   'connection-config-missing': 'connection settings missing',
   'not-started': 'not started',
+  // Alpaca (server/desk/alpaca.mjs)
+  'keys-needed': 'no saved Alpaca keys (run TradeDesk.cmd alpaca-keys)',
+  'keys-rejected': 'Alpaca refused the saved keys',
+  'feed-not-in-plan': 'the chosen Alpaca feed is not in the plan',
+  'connection-limit': 'Alpaca connection limit: another application holds the stream',
+  'stream-closed': 'stream closed',
+  'stream-stalled': 'stream stalled',
+  'slow-client': 'Alpaca disconnected a slow client',
+  'auth-timeout': 'Alpaca authentication timed out',
+  'connect-failed': 'could not connect to Alpaca',
+  'stream-error': 'Alpaca stream error',
 };
+/** Plain words for a market's aggressor-side provenance (DeskService.SIDE_BASIS; shown in Session stats). */
+export const SIDE_BASIS_TEXT = {
+  'exchange-stated': 'exchange-stated (the feed reports the aggressor; a blank side stays unknown)',
+  'inferred-quote-rule': 'INFERRED by the quote rule (at or above the ask = buy, at or below the bid = sell, inside the spread = unknown); not exchange-stated',
+  none: 'none (level 1: no individual trades)',
+  synthetic: 'synthetic (simulator)',
+};
+export function sideBasisText(basis) { if (!basis) return 'unknown'; const b = String(basis); if (SIDE_BASIS_TEXT[b]) return SIDE_BASIS_TEXT[b]; return b; }
 /** The plain cause for a stop/exit reason id; an unknown id is returned as received (`exit-N` as "bridge exited with code N"). */
 export function stopCauseText(reason) {
   if (reason == null || reason === '') return '';

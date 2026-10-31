@@ -104,7 +104,7 @@ function upperBound(a, n, t) { let lo = 0, hi = n; while (lo < hi) { const mid =
  * in time, that is simply the kept rows in logical order.
  * Returns { kept: Int32Array (rows), positions: Int32Array, count, ambiguous, sideConflicts, groups }.
  */
-export function* planHistorySteps(rows, order, tape, index) {
+export function* planHistorySteps(rows, order, tape, index, excluded = null) {
   const n = order.length, T = rows.time;
   const before = index > 0 ? tape.time[index - 1] : -Infinity;
   const after = index < tape.length ? tape.time[index] : Infinity;
@@ -121,6 +121,7 @@ export function* planHistorySteps(rows, order, tape, index) {
     if (++work >= CHUNK) { work = 0; yield 'plan'; }
     if (t < minT || t > maxT) continue;
     const k = lowerBound(ht, m, t); if (k >= m || ht[k] !== t) continue;
+    if (excluded !== null && excluded.has(i)) continue; // a print the window already accounts for by trade id (Market.claimedIndexes)
     if (ls === undefined) normal.push(i); else late.push(i);
   }
   const observedAt = i => lateSource.get(i) ?? tape.time[i];

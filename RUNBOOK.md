@@ -11,6 +11,7 @@ Windows PowerShell 5.1 or a double-click; no administrator rights.
 | Save / replace the R\|Trader Pro login | `TradeDesk.cmd login` |
 | Remove the saved login | `TradeDesk.cmd forget-login` |
 | Log in to Schwab (stocks/ETFs, options gamma; Schwab asks every 7 days) | `TradeDesk.cmd schwab-login` |
+| Save / replace the Alpaca API keys (stock trades, quotes, bars; `--status`, `--forget`) | `TradeDesk.cmd alpaca-keys` |
 | Desktop shortcut | `TradeDesk.cmd shortcut` |
 | Force rebuild (packages, UI, bridge + bridge checks) | `TradeDesk.cmd rebuild` |
 | Back up desk state (no default folder; the folder must exist) | `TradeDesk.cmd backup D:\TradeDesk-backups` (add `with-recordings` for recordings and chain captures) — writes a new `TradeDesk-backup-<UTC time>` subfolder and prints "verified … n of n hashes equal" ([DEFINITIONS P1](docs/DEFINITIONS.md#desk-backup)) |
@@ -40,6 +41,7 @@ Logs (`runtime\desk\`): `launcher.log` (launcher and supervisor; unexpected exit
 | Bridge | `runtime\rithmic-live\bin` (built by `scripts\rithmic_bridge\build.ps1`), connection settings `runtime\rithmic-live\connection.config` (public values only). R\|Trader Pro plug-in ports MD 127.0.0.1:3010, IH 127.0.0.1:3012. |
 | Login | Windows Credential Manager, generic credential `TradeDesk/Rithmic`, read only by the bridge. |
 | Schwab login | Windows Credential Manager `com.tradedesk.local.schwab/oauth_token`, via `runtime\desk\bin\TradeDesk.CredStore.exe` (built by the launcher). `TradeDesk.cmd schwab-login` every 7 days (Schwab's rule); the desk renews the 30-minute access token itself. |
+| Alpaca keys | Windows Credential Manager `com.tradedesk.local.alpaca/api_keys` (key id + secret, no expiry), via the same helper. `TradeDesk.cmd alpaca-keys` once (Kevin); the desk connects at start when they are saved. Feed `iex` (Basic) or `sip` (Algo Trader Plus) in Connection & recording ([LIVE_PROTOCOL](docs/LIVE_PROTOCOL.md#alpaca)). |
 | Test switches | `TRADEDESK_DESK=0` (no desk), `TRADEDESK_DESK_AUTOCONNECT=0` (never connect sources), `TRADEDESK_DESK_RUNTIME` (isolated runtime), `TRADEDESK_DAY_KEYFRAMES=0` (no day-keyframe job). |
 | Day keyframes | Built by the desk itself after each UTC day's recording is complete (about 15 min after 19:00 CT), for the newest 3 recorded days: `runtime\live-store-derived\<day>\<source>\<KEY>\keyframes\<context>\` (`day.json` + `.kf`/`.kfh`), ~1.2 GB for a full 12-instrument day; a 12-instrument day takes ~10–15 min of one background worker. Progress: the desk status `dayKeyframes` (state, current instrument, done); `server.log` "day keyframes <day> <source> <KEY>: …" per instrument. Off: `"dayKeyframes": false` in `settings.json`. Rules: [DEFINITIONS](docs/DEFINITIONS.md#day-keyframes). |
 

@@ -14,7 +14,7 @@ import type { Panel } from './panel';
 /** A number as plain decimal text (6J's tick 0.0000005, not 5e-7). */
 const plainNumber = (n: any) => typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('en-US', { maximumFractionDigits: 20, useGrouping: false }) : String(n);
 import { finishProfile } from '../studies';
-import { sourceAlertText, sourceStatusText, bookStateText } from '../../core/source-status.mjs';
+import { sourceAlertText, sourceStatusText, bookStateText, sideBasisText } from '../../core/source-status.mjs';
 import { windowMemoryText, windowHeapOver } from '../../core/window-memory.mjs';
 import { auctionPrintsCached, sessionTotals, AUCTION_RULE_TEXT } from '../../core/auctions.mjs';
 
@@ -36,7 +36,7 @@ export function createWatchlistPanel(ctx: DeskContext, state: any, doc: Document
       const chg = m.last != null && m.open != null ? m.last - m.open : null, source = m.id.split('|')[0];
       const tr = h('tr', { class: 'clickable', doc, onclick: () => ctx.setLinked(groupSel.value, m.id) },
         h('td', { doc, title: m.description }, h('b', { doc }, m.symbol), ' ', h('span', { class: 'dim', doc }, m.exchange)),
-        h('td', { doc }, h('span', { class: 'source-badge ' + (source === 'sim' ? 'sim' : 'live'), doc }, source === 'rithmic' ? 'LIVE' : source === 'schwab' ? 'L1' : 'SIM')),
+        h('td', { doc }, h('span', { class: 'source-badge ' + (source === 'sim' ? 'sim' : 'live'), doc }, source === 'rithmic' ? 'LIVE' : source === 'schwab' ? 'L1' : source === 'alpaca' ? 'ALPACA' : 'SIM')),
         h('td', { doc }, fmtPrice(m, m.last)),
         h('td', { doc, style: { color: chg == null ? '' : chg >= 0 ? t.candleUp : t.candleDown } }, chg == null ? '—' : (chg >= 0 ? '+' : '') + (chg * m.tickSize).toFixed(m.priceDecimals)),
         h('td', { doc }, fmtPrice(m, m.high)), h('td', { doc }, fmtPrice(m, m.low)), h('td', { doc }, formatVolume(m.volume)),
@@ -100,8 +100,8 @@ export function createStatsPanel(ctx: DeskContext, state: any, doc: Document, ti
       // Exchange values are shown only when their own timestamp places them in the current session
       // (server: Market.publishStats); otherwise the value from this session's prints is shown and labelled.
       ['Last', f(s.last)], ['Open', sessionField('open', ss.open)], ['High', sessionField('high', ss.high)], ['Low', sessionField('low', ss.low)], ['Settlement', s.stats.settle != null ? f(s.stats.settle) + (s.stats.settleDate ? ' (' + s.stats.settleDate + ')' : '') : '—'],
-      ['Volume', formatVolume(ss.volume)], ['Exchange volume', s.stats.exchangeVolume != null ? formatVolume(s.stats.exchangeVolume) + (s.stats.exchangeVolumeSource === 'minute bars' ? ' (minute bars)' : '') : (s.stats.notCurrent || []).includes('exchangeVolume') ? '— (last value is from an earlier session)' : '—'], ['Buy volume', formatVolume(ss.buy), t.candleUp], ['Sell volume', formatVolume(ss.sell), t.candleDown],
-      ['No aggressor reported', formatVolume(ss.unknown)], ['Auction prints (TradeDesk rule)', auctionText],
+      ['Volume', formatVolume(ss.volume)], ['Exchange volume', s.stats.exchangeVolume != null ? formatVolume(s.stats.exchangeVolume) + (s.stats.exchangeVolumeSource === 'minute bars' ? (s.source === 'alpaca' ? ' (Alpaca minute bars, ' + (ctx.stores.status?.sources?.alpaca?.facts?.feed === 'sip' ? 'consolidated' : 'IEX exchange only') + ')' : ' (minute bars)') : '') : (s.stats.notCurrent || []).includes('exchangeVolume') ? '— (last value is from an earlier session)' : '—'], ['Buy volume', formatVolume(ss.buy), t.candleUp], ['Sell volume', formatVolume(ss.sell), t.candleDown],
+      [s.sideBasis === 'inferred-quote-rule' ? 'Side not inferred' : 'No aggressor reported', formatVolume(ss.unknown)], ['Aggressor side', sideBasisText(s.sideBasis)], ['Auction prints (TradeDesk rule)', auctionText],
       ['Delta', (delta >= 0 ? '+' : '') + formatVolume(delta), delta >= 0 ? t.candleUp : t.candleDown], ['Trades', formatVolume(ss.trades)], ['Average trade', ss.trades ? (ss.volume / ss.trades).toFixed(2) : '—'], ['Largest print', formatVolume(ss.largest)],
       ['VWAP', ss.volume ? formatTick(inst, Math.round(ss.pv / ss.volume)) : '—'], ['POC', f(prof.poc)], ['Value area', prof.vah != null ? f(prof.val) + ' – ' + f(prof.vah) : '—'],
       ['Spread', s.bbo.bid != null && s.bbo.ask != null && s.bbo.ask >= s.bbo.bid ? (s.bbo.ask - s.bbo.bid) + ' tick(s) · ' + f(s.bbo.bid) + ' × ' + f(s.bbo.ask) : '— (bid or ask missing)'],
@@ -134,13 +134,15 @@ export async function connectionDialog(ctx: DeskContext, doc: Document = documen
     { key: 'maxGB', label: 'Recording disk cap (GB) — oldest days pruned first', type: 'number', min: 1, step: 1 },
     { key: 'includeConditionTrades', label: 'Include condition trades (e.g. spread legs) in volume', type: 'toggle' },
     { key: 'schwab', label: 'Schwab: stocks/ETFs and options gamma (log in with TradeDesk.cmd schwab-login; Schwab asks every 7 days)', type: 'toggle' },
-  ], { schwab: ctx.conn.hello?.settings?.schwab?.enabled ?? true, autoConnect: ctx.conn.hello?.settings?.autoConnect ?? true, recorderEnabled: rec.enabled ?? true, retentionDays: rec.retentionDays ?? 30, maxGB: rec.maxGB ?? 50, includeConditionTrades: ctx.conn.hello?.settings?.includeConditionTrades ?? true }, doc);
+    { key: 'alpaca', label: 'Alpaca: stock trades, quotes and bars (store your keys with TradeDesk.cmd alpaca-keys); the aggressor side is inferred by the quote rule', type: 'toggle' },
+    { key: 'alpacaFeed', label: 'Alpaca feed: iex = Basic plan (IEX exchange only, 30 symbols), sip = Algo Trader Plus (every US exchange)', type: 'select', options: [['iex', 'iex (Basic)'], ['sip', 'sip (Algo Trader Plus)']] },
+  ], { schwab: ctx.conn.hello?.settings?.schwab?.enabled ?? true, alpaca: ctx.conn.hello?.settings?.alpaca?.enabled ?? true, alpacaFeed: ctx.conn.hello?.settings?.alpaca?.feed ?? 'iex', autoConnect: ctx.conn.hello?.settings?.autoConnect ?? true, recorderEnabled: rec.enabled ?? true, retentionDays: rec.retentionDays ?? 30, maxGB: rec.maxGB ?? 50, includeConditionTrades: ctx.conn.hello?.settings?.includeConditionTrades ?? true }, doc);
   const body = h('div', { doc }, info, f.el);
   const choice = await dialog('Connection & recording', body, [
     { id: 'signals', label: 'Signal detection…', kind: 'outline' }, { id: 'connect', label: 'Connect Rithmic', kind: 'primary' }, { id: 'disconnect', label: 'Disconnect', kind: 'outline' }, { id: 'save', label: 'Save settings', kind: 'primary' }], doc);
   const v = f.get();
   if (choice === 'save' || choice === 'connect' || choice === 'disconnect') {
-    await ctx.conn.request('settings', { patch: { autoConnect: v.autoConnect, includeConditionTrades: v.includeConditionTrades, recorder: { enabled: v.recorderEnabled, retentionDays: v.retentionDays, maxGB: v.maxGB }, schwab: { enabled: v.schwab } } })
+    await ctx.conn.request('settings', { patch: { autoConnect: v.autoConnect, includeConditionTrades: v.includeConditionTrades, recorder: { enabled: v.recorderEnabled, retentionDays: v.retentionDays, maxGB: v.maxGB }, schwab: { enabled: v.schwab }, alpaca: { enabled: v.alpaca, feed: v.alpacaFeed } } })
       .then((r: any) => { if (ctx.conn.hello && r?.settings) ctx.conn.hello.settings = r.settings; }).catch(e => toast((e as Error).message, 'error', doc));
   }
   if (choice === 'signals') await signalSettingsDialog(ctx, doc);

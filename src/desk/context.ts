@@ -99,7 +99,7 @@ export class DeskContext {
     const currentSource = current?.split('|')[0];
     source.value = currentSource === 'sim' || (currentSource && this.stores.status?.sources?.[currentSource]?.adapter) ? currentSource! : this.defaultSource();
     const exchange = h('select', { doc }, ...KNOWN_EXCHANGES.map(e => h('option', { value: e, doc }, e === 'US' ? 'US equities' : e)));
-    source.addEventListener('change', () => { if (source.value === 'schwab') exchange.value = 'US'; else if (exchange.value === 'US') exchange.value = 'CME'; });
+    source.addEventListener('change', () => { if (source.value === 'schwab' || source.value === 'alpaca') exchange.value = 'US'; else if (exchange.value === 'US') exchange.value = 'CME'; });
     const query = h('input', { type: 'search', placeholder: 'Exact contract, product code or description (e.g. ESZ6, NQ, crude)', doc });
     const results = h('div', { class: 'pick-results', doc });
     let chosen: string | null = null, lastRows: any[] = [];
