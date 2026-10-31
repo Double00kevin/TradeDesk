@@ -22,7 +22,7 @@ After the Alpaca feed was installed, Kevin ran `TradeDesk.cmd alpaca-keys`, type
 ## Limits
 
 - The test is a source-text check of the C# allow list (the tests cannot compile C#); the compiled behaviour was checked by hand as above.
-- The fix reaches the desk only through an install: the launcher rebuilds the helper at start when `CredStore.cs` is newer than `runtime\desk\bin\TradeDesk.CredStore.exe` (about a second). The install script's "no unprepared build" rule must allow this rebuild explicitly (the October 31 script refuses it) and assert afterwards that the built helper is newer than its source.
+- The fix reaches the desk through an install (the operating policy changes the live checkout only that way). Once the fixed source is on the live checkout, `TradeDesk.cmd alpaca-keys` rebuilds the helper itself before saving (it calls the same `Ensure-CredStore`), and the running hub starts the helper afresh on every read, so no further restart is needed for the keys to be saved or seen; the launcher also rebuilds the helper at start when `CredStore.cs` is newer than `runtime\desk\bin\TradeDesk.CredStore.exe` (about a second). The install script's "no unprepared build" rule must allow this rebuild explicitly (the October 31 script refuses it) and assert afterwards that the built helper is newer than its source.
 - After the install, Kevin runs `TradeDesk.cmd alpaca-keys` again and then switches the Alpaca source on (Alpaca off and on in Connection & recording, or a desk restart).
 
 ## Desk checklist

@@ -7,9 +7,9 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import { SCHWAB_TARGET } from '../server/desk/schwab.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { SCHWAB_TARGET } from '../server/desk/schwab.mjs';
 import { acceptUpgrade } from '../server/desk/ws.mjs';
 import { MemoryCredStore } from '../server/desk/credstore.mjs';
 import {
