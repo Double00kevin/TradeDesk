@@ -510,7 +510,7 @@ The journal's complete ledger must preserve approved import provenance, matching
 ### Ordered remaining-work plan
 
 <a id="v1-milestone"></a>
-**V1 daily-use milestone (Kevin, October 25, 2026).** V1 is reached first, then the remaining rows; it removes, narrows or relabels nothing, and V1 never means that all 220 rows have passed. **V1 = the futures desk is trustworthy for daily use on live Rithmic data.** That requires three things:
+**V1 daily-use milestone (Kevin, October 25, 2026).** V1 is reached first, then the remaining rows; it removes, narrows or relabels nothing, and V1 never means that all 225 rows have passed. **V1 = the futures desk is trustworthy for daily use on live Rithmic data.** That requires three things:
 
 1. **The rows already accepted on the desk.** They cover charting, studies, profiles, footprint, the replay seek / reopen budgets and the workspace basics.
 2. **These rows accepted on the current build:**

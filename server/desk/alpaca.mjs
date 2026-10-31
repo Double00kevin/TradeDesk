@@ -297,7 +297,7 @@ export class AlpacaSource {
     this.liveSides = new Map(); this.historySides = new Map(); // 'SYM|tradeId' → the side emitted live / by the back-fill, reused by the back-fill for the same print and kept for corrections (two bounded FIFOs: a large back-fill never evicts live sides)
     this.liveSidesMax = Number(liveSidesMax) > 0 ? Number(liveSidesMax) : LIVE_SIDES_MAX;
     this.facts = { feed: this.feed, plan: planFacts(this.feed), keys: 'not-loaded', auth: null, side: { rule: 'quote-rule', maxAgeS: this.sideQuoteMaxAgeUs / 1e6, text: SIDE_RULE_TEXT }, subscribed: [], refused: {}, unconfirmed: {}, symbolLimit: null, sideStats: {}, summaryPrints: {}, conditionPrints: {}, barChecks: {}, history: {}, stream: { connectedAt: null, lastMessageAt: null, reconnects: 0, stalls: 0 }, notice: null, at: null };
-    this.factsDelayMs = factsDelayMs; this.factsTimer = null; this.everConnected = false; this.probeAt = 0; this.probeIndex = 0; this.subTokens = new Map(); this.startGen = 0; this.loggedSummary = new Set(); this.loggedBars = new Set(); this.loggedUnanswered = new Set();
+    this.factsDelayMs = factsDelayMs; this.factsTimer = null; this.factsOpen = false; this.factsHeld = false; this.everConnected = false; this.probeAt = 0; this.probeIndex = 0; this.subTokens = new Map(); this.startGen = 0; this.loggedSummary = new Set(); this.loggedBars = new Set(); this.loggedUnanswered = new Set();
   }
   /** Settings (settings.alpaca): feed (iex | sip), sideQuoteMaxAgeS, stallMs. A feed change while running reconnects on the new feed (the desk re-subscribes and back-fills). */
   configure(settings = {}) {
@@ -317,10 +317,11 @@ export class AlpacaSource {
   async ready() { if (!this.store?.available()) return false; try { return Boolean(parseKeys(await this.store.read(ALPACA_TARGET))); } catch { return false; } }
   status(state, reason, detail = null, message = null, code = null) { this.mode = state; this.emit(message != null || code != null ? ['S', state, reason, detail, message, code] : ['S', state, reason, detail]); }
   noteFacts() { if (this.factsTimer) return; this.factsTimer = setTimeout(() => { this.factsTimer = null; this.emitFacts(); }, this.factsDelayMs); }
-  emitFacts() { this.facts.at = this.now(); this.facts.subscribed = [...this.subs]; this.emit(['SCAP', structuredClone(this.facts)]); }
+  /** One 'SCAP' line — never before the start's first 'S connected' (docs/ADAPTERS.md A3): until then the change is held and goes out right after that line. */
+  emitFacts() { if (!this.factsOpen) { this.factsHeld = true; return; } this.factsHeld = false; this.facts.at = this.now(); this.facts.subscribed = [...this.subs]; this.emit(['SCAP', structuredClone(this.facts)]); }
   async start() {
     if (this.wanted) return; this.wanted = true; this.attempt = 0; clearTimeout(this.retryTimer); this.retryTimer = null;
-    const startGen = ++this.startGen;
+    const startGen = ++this.startGen; this.factsOpen = false; // no SCAP before this start's first S connected
     this.status('connecting', 'alpaca-auth', this.feed);
     try { this.keys = parseKeys(await this.store.read(ALPACA_TARGET)); } catch { this.keys = null; }
     if (!this.wanted || startGen !== this.startGen) return; // stopped (or stopped and started again) while the keys were being read
@@ -345,9 +346,9 @@ export class AlpacaSource {
       if (!current()) { stream.close(); return; }
       this.stream = stream; this.attempt = 0; this.facts.auth = 'authenticated'; this.facts.stream.connectedAt = this.now(); if (this.everConnected && !this.fresh) this.facts.stream.reconnects++; this.fresh = false;
       const reason = this.everConnected ? 'resubscribed' : 'login-complete'; this.everConnected = true; // a restart says 'resubscribed' too: the desk re-sends every instrument, refused ones included
-      this.noteFacts();
       // Live again: the desk re-sends every subscription on 'resubscribed' (DeskService.sourceState) and back-fills from the last tape time.
       this.status('connected', reason, 'alpaca-stream ' + this.feed + ' (' + FEEDS[this.feed].plan + ': ' + FEEDS[this.feed].coverage + ')');
+      this.factsOpen = true; this.emitFacts(); // the connect facts (and any change held since the start) follow the S connected line
     } catch (e) {
       stream.close();
       if (!current()) return;
@@ -379,7 +380,7 @@ export class AlpacaSource {
   async stop(silent = false) {
     this.wanted = false; this.gen++; this.restGen++; for (const t of this.timers) { clearInterval(t); clearTimeout(t); } this.timers = []; clearTimeout(this.retryTimer); this.retryTimer = null; clearTimeout(this.factsTimer); this.factsTimer = null;
     this.stream?.close(); this.stream = null;
-    this.clearSymbols(); this.emitFacts(); // a stopped source shows no per-symbol facts (and the last pending facts change is not lost)
+    this.clearSymbols(); this.emitFacts(); // a stopped source shows no per-symbol facts (a source that never connected holds its facts until it does)
     if (!silent) this.status('stopped', 'operator-stop', 'alpaca');
   }
   /** Forget every symbol's state: subscriptions, tokens, quote rings, minute aggregates and the per-symbol facts. */

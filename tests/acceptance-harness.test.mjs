@@ -276,7 +276,7 @@ test('matrix: every Complete PROJECT row outside the licensed-data appendix, kno
   }
   const appendix = project.slice(project.indexOf('## Appendix — requires licensed data'));
   const mine = new Set(ROWS.map(r => r[0]));
-  assert.equal(ids.size, 132, 'PROJECT rows found (88 F, 28 E, 16 retained capabilities)');
+  assert.equal(ids.size, 137, 'PROJECT rows found (93 F, 28 E, 16 retained capabilities)');
   // Study inventory rows (batch B2): "<section prefix>: <name>" for every row of the five inventory sections.
   const inv = new Set(); let sec = null; const prefix = Object.fromEntries(Object.entries(STUDY_SECTIONS).map(([k, v]) => [v, k]));
   for (const line of body.slice(body.indexOf('## Complete study inventory'), body.indexOf('## Additional retained capabilities')).split('\n')) {

@@ -889,3 +889,18 @@ test('engine: the id claim does not depend on the market\'s seed — a replay ma
   assert.deepEqual([replayAtFirstLine.open, replayAtFirstLine.after], [live.open, live.after]);
   assert.deepEqual([replayLater.open, replayLater.after], [live.open, live.after]);
 });
+
+test('conformance A3: no SCAP before the start\'s first S connected — the start-time facts (keys saved) are held through the handshake and follow the connected line; a source that never connects emits none', async () => {
+  const f = await fakeAlpaca();
+  try {
+    const src = new AlpacaSource({ store: new MemoryCredStore({ [ALPACA_TARGET]: bundleText() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, retryDelays: [0.05], factsDelayMs: 0, log: () => {} });
+    const lines = []; src.onLine(l => lines.push(l)); await src.start();
+    await until(() => lines.some(l => l[0] === 'SCAP'));
+    assert.deepEqual(lines.slice(0, 3).map(l => l[0] + (l[0] === 'S' ? ' ' + l[1] : '')), ['S connecting', 'S connected', 'SCAP']);
+    assert.equal(lines.find(l => l[0] === 'SCAP')[1].keys, 'saved');
+    await src.stop(true);
+    const none = new AlpacaSource({ store: new MemoryCredStore({}), urls: f.urls, WebSocketImpl: globalThis.WebSocket, factsDelayMs: 0, log: () => {} });
+    const l2 = []; none.onLine(l => l2.push(l)); await none.start(); await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(l2.map(l => l[0] + ' ' + l[1]), ['S connecting', 'S stopped']);
+  } finally { f.close(); }
+});
