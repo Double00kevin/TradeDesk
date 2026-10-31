@@ -22,6 +22,8 @@ Grok's own zero gamma (138.5–140) came from a chain that reports zero gamma on
 
 No calculation changed. Level kinds (`gzero`, `call_conc_n`, `act_call_n`, …) are unchanged, so chart settings, presets, alerts and the snapshot read model are unaffected; only the `label` strings differ. Chart level labels are drawn as given, so the chart's zero-gamma and concentration labels get longer by the selection words / "(net)".
 
+**Merged and installed.** PR #124 merged as 48ea79e310d706aac2af48007acbd975ad36e4ac, pinned to the reviewed head 1024452 (local gate PASS on fd16433, 56f696e and 1024452: 1,645 cases, known 9, unexpected 0; fresh independent review of fd16433 — the chain line's time was the underlying's quote time, the hover claimed an undocumented cause, the snapshot label filter lacked ± and ≤, chart chips get longer — and of the delta, all resolved; one Codex P2 answered and resolved). Installed on the live desk at 17:02 CT on October 31 by the guarded script (`runtime\claude-evidence\deploy-main-20261031d`, derived from the 12:40 one; stop → healthy about 9 s; hub 22948; three sources connected). Section 5 checked in the built-in browser at 17:04 CT: items 1–3 as expected (the Schwab line on the SPY chain: "spot 757.12 (Schwab underlying price) · underlying last 755.72 · option quotes to Oct 30, 16:15:00 EDT").
+
 ## 3. Checks actually run
 
 - Focused: `node --test` on `tests/options-step8b.test.mjs` (20 pass, the new test included), `tests/options-profiles.test.mjs` (11), `tests/desk-gex.test.mjs` (6), `tests/desk-snapshot-read-model.test.mjs` (11); `tsc --noEmit` clean.
