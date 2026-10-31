@@ -84,8 +84,9 @@ test('a 6,400-contract chain is processed in pieces with event-loop turns betwee
   const dirs = [mkdtempSync(join(tmpdir(), 'gamma-pieces-')), mkdtempSync(join(tmpdir(), 'gamma-ref-'))];
   try {
     // Expected: the steps of chain() run synchronously, on a second service (analyticsFor is the one-piece form).
-    const ref = desk(dirs[1], text).gex, chain = normaliseChain(JSON.parse(text), '$SPX', NOW), selected = core.selectNear(chain);
-    const packed = core.packChain({ source: 'schwab', underlying: '$SPX', spot: chain.spot, last: chain.last, capturedAt: NOW, quoteTime: chain.quoteTime, delayed: chain.delayed, gammaFrom: 'provider (Schwab chain)', contracts: core.chainContracts(chain) });
+    // (anchorChain decides the price the levels use, docs/OPTIONS.md §7; the capture keeps Schwab's own price.)
+    const ref = desk(dirs[1], text).gex, chain = core.anchorChain(normaliseChain(JSON.parse(text), '$SPX', NOW)), selected = core.selectNear(chain);
+    const packed = core.packChain({ source: 'schwab', underlying: '$SPX', spot: chain.anchor.underlyingPrice, last: chain.last, capturedAt: NOW, quoteTime: chain.quoteTime, delayed: chain.delayed, gammaFrom: 'provider (Schwab chain)', contracts: core.chainContracts(chain) });
     const extra = ref.analyticsFor(packed, 'bs', 0, 'schwab:$SPX', { minGapMs: 0 });
 
     let best = Infinity, entry = null, turns = 0, ticks = 0;
