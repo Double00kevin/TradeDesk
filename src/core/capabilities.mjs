@@ -125,7 +125,7 @@ export function schwabBookVenueText(books) {
 function schwabObserved(key, o, asset, set) {
   if (key === 'depth' && asset !== 'index') {
     const venues = schwabBookVenueText(o.books);
-    if (o.level2 === true) set(['conditional', SCHWAB_BOOK_LABEL + ' — not the whole market; throttled aggregated snapshots by price, not event-by-event' + (venues ? ': ' + venues + '.' : o.book === 'ready' ? ' (a book is shown; no venue has delivered on this connection yet).' : '.')]);
+    if (o.level2 === true) set(['conditional', SCHWAB_BOOK_LABEL + ' — not the whole market; throttled aggregated snapshots by price, not event-by-event' + (venues ? ': ' + venues + '.' : o.book === 'ready' ? ' (no venue has delivered on this connection yet).' : '.')]);
     else if (o.level2 === false) set(['no', 'Schwab userPreference offers level2Permissions false: no level 2 (NASDAQ_BOOK / NYSE_BOOK) for this account.']);
   }
   if (key === 'entitlement' && (o.login || o.level2 != null || o.mktData)) {
