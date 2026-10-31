@@ -132,8 +132,10 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
       lines.push(h('div', { doc }, h('b', { doc, style: { color: g.status === 'ok' ? t.candleUp : g.status === 'stale' ? t.warn : t.textDim } }, g.status.toUpperCase()), ' ', g.label || '', age != null && age > 1 ? h('span', { class: 'dim', doc }, ` · ${age < 120 ? age + ' min' : Math.round(age / 60) + ' h'} old`) : ''), h('div', { class: 'dim', doc }, g.reason));
     }
     // Spot is Schwab's underlying price for the chain (every level and $ figure uses it). Outside regular hours the stock trades on while
-    // option quotes stop at the close, so when Schwab's underlying "last" differs it is shown too, with the chain's quote time.
-    const spotNote = chain && chain.last != null && chain.last !== chain.spot ? ` (Schwab underlying price) · underlying last ${chain.last}${chain.quoteTime ? ` · option quotes to ${NY_TIME.format(new Date(chain.quoteTime))}` : ''}` : '';
+    // option quotes stop at the close, so when Schwab's underlying "last" differs it is shown too, with the newest option quote time taken
+    // from the contracts themselves (chain.quoteTime is the underlying's own quote time when Schwab sends it, and would read as current).
+    const optionQuoteMs = chain ? (chain.contracts as any[]).reduce((m, c) => (c.quoteTime > m ? c.quoteTime : m), 0) : 0;
+    const spotNote = chain && chain.last != null && chain.last !== chain.spot ? ` (Schwab underlying price) · underlying last ${chain.last}${optionQuoteMs > 0 ? ` · option quotes to ${NY_TIME.format(new Date(optionQuoteMs))}` : ''}` : '';
     if (chain) lines.push(h('div', { doc, title: spotNote ? 'Spot and last differ: the stock traded after the option quotes stopped (or before they started). Levels use spot.' : '' }, h('b', { doc }, asOf.value === 'live' && !replay ? 'Chain ' : 'AS-OF '), `${chain.underlying} ${chain.source} chain ${NY_TIME.format(new Date(chain.capturedAt))} · spot ${chain.spot}${spotNote}` + (chain.delayed ? ' · delayed' : '') + (reply?.ratio && reply.ratio !== 1 ? ` · ×${reply.ratio.toFixed(4)} to ${s?.inst?.symbol ?? 'chart'}` : '')));
     if (reply?.note) lines.push(h('div', { class: 'dim', doc }, reply.note));
     if (reply?.live?.symbols && asOf.value === 'live' && !replay) lines.push(h('div', { class: 'dim', doc }, `Live level 1 (LEVELONE_OPTIONS): ${reply.live.symbols} near-ATM contracts${reply.live.at ? ' · latest ' + NY_TIME.format(new Date(reply.live.at)) : ' · waiting'} — IV, Greeks, OI and volume between chain polls`));
