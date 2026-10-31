@@ -47,7 +47,9 @@ Kevin was offered three ways out (wait for the monthly reset; trim the minutes p
 
 - The gate runs on the desk PC, which is also the live desk's machine. It is a heavy job (the full suite is about 600 tests), so it waits for the end of any live acceptance or endurance run, and only one such job runs at a time.
 - A test that fails only because the live desk is running (for example, a test that starts a second real hub) is listed in `deskPc` with its cause, so it does not block merges; it is still a real test on a clean machine, which the manual workflow can provide when wanted.
-- There is no longer an automatic second opinion from a clean machine. The manual workflow exists for that and spends Actions minutes when used.
+- There is no longer an automatic second opinion from a clean machine. The manual workflow exists for that and spends Actions minutes when used. On a manual run its docs job checks only the governing documents (it has no PR base commit).
+- The A05 Python tests run on the desk PC with the interpreter `scripts/browser_s00.mjs` finds (the Codex runtime's Python unless `TRADEDESK_INSTALLED_PYTHON` is set); a missing interpreter is an unexpected failure, not a silent skip, so the gate does not need the workflow's `--require` flags.
+- Independent review (October 30) noted a pre-existing edge in the judge's JUnit parser: two self-closing `<testcase/>` tags written on one line would be counted as one. Node's reporter writes one per line, and only passing cases are self-closing, so it can only lower the count toward the minimum, never hide a failure. Left as is.
 
 ## 6. What the first gate run found, and the fixes
 

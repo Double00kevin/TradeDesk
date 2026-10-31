@@ -2,7 +2,8 @@
 # It no longer runs on pushes or pull requests and is not part of the merge gate: the gate's test evidence is
 # `node scripts/ci/local-gate.mjs`, which runs these same steps from a branch worktree on Kevin's PC
 # (operating policy, AGENTS.md#operating-policy). Run this workflow by hand (Actions → CI → Run workflow) only
-# when a second, clean-machine opinion is wanted; it spends the account's GitHub Actions minutes.
+# when a second, clean-machine opinion is wanted; it spends the account's GitHub Actions minutes. On a manual run the
+# docs job has no base commit, so it checks only the governing documents, not the changed files of a PR.
 name: CI
 
 on:

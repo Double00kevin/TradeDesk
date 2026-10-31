@@ -1,6 +1,6 @@
 // CI judge for `node --test` (operating policy, AGENTS.md#operating-policy). Reads the JUnit report and passes only when
 // the suite really ran (at least `minTests` test cases) and every failing test is listed in the known-failures file
-// (the guarded-environment tests that need the S00 acceptance guard; see STATUS "the 12 known guarded failures").
+// (the guarded-environment tests that need the S00 acceptance guard; 9 since October 26, 2026).
 // A known failure that now passes is reported, not failed, so the list can be shortened.
 //
 //   node scripts/ci/check-test-results.mjs <junit.xml> <known-failures.json> [--min=<n>] [--require=<test name>]… [--also=<key>]…
@@ -11,7 +11,7 @@ import { readFileSync, existsSync } from 'node:fs';
 
 const argv = process.argv.slice(2), opts = argv.filter(a => a.startsWith('--')), [junitPath, knownPath] = argv.filter(a => !a.startsWith('--'));
 const minOverride = opts.find(a => a.startsWith('--min='))?.slice(6), required = opts.filter(a => a.startsWith('--require=')).map(a => a.slice(10));
-if (!junitPath || !knownPath) { console.error('usage: check-test-results.mjs <junit.xml> <known-failures.json> [--min=<n>] [--require=<test name>]…'); process.exit(2); }
+if (!junitPath || !knownPath) { console.error('usage: check-test-results.mjs <junit.xml> <known-failures.json> [--min=<n>] [--require=<test name>]… [--also=<key>]…'); process.exit(2); }
 if (!existsSync(junitPath)) { console.error('FAIL: no test report at ' + junitPath + ' (the suite did not run)'); process.exit(1); }
 
 const known = JSON.parse(readFileSync(knownPath, 'utf8'));
@@ -42,6 +42,7 @@ const runnerFail = total('fail'), runnerCancelled = total('cancelled');
 // --also=<key> adds another list from the known-failures file (e.g. deskPc: tests that fail only on the desk PC
 // while the live desk runs, for the local gate). Names are exact, as in `failures`.
 const alsoKeys = opts.filter(a => a.startsWith('--also=')).map(a => a.slice(7));
+for (const k of alsoKeys) if (!Array.isArray(known[k])) console.log('NOTE: --also=' + k + ' names no list in the known-failures file; nothing extra is tolerated');
 const knownList = [...known.failures, ...alsoKeys.flatMap(k => Array.isArray(known[k]) ? known[k] : [])];
 const allowed = new Set(knownList);
 const unexpected = failed.filter(n => !allowed.has(n));

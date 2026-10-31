@@ -13,7 +13,7 @@
 // It does not check whether a live acceptance or endurance run is active: that is the operator's rule (AGENTS.md,
 // "Desk and live runs").
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 
 const argv = process.argv.slice(2);
@@ -21,6 +21,7 @@ const opt = (name, dflt) => { const a = argv.find(x => x.startsWith('--' + name 
 const testTimeoutMs = Number(opt('test-timeout-ms', '300000'));
 const unknownArgs = argv.filter(a => !/^--(base|test-timeout-ms)=/.test(a));
 if (unknownArgs.length) { console.error('REFUSED: unknown argument(s) ' + unknownArgs.join(' ') + ' (only --base=<commit> and --test-timeout-ms=<n>)'); process.exit(2); }
+if (!Number.isInteger(testTimeoutMs) || testTimeoutMs <= 0) { console.error('REFUSED: --test-timeout-ms must be a positive whole number of milliseconds'); process.exit(2); }
 
 const root = process.cwd();
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
