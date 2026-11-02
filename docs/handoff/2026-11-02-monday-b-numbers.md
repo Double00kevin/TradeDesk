@@ -1,6 +1,6 @@
 # Monday fixes, phase B — the hub's numbers (`claude/monday-b-numbers`, November 2, 2026)
 
-Items 11, 6 and 3 of the [Monday findings](2026-11-02-monday-findings.md), built in a worktree during market hours (nothing touched the live checkout; the live recording was read, never written). PR: https://github.com/Double00kevin/TradeDesk/pull/130. Not merged, not installed: the parent session merges and installs after the close.
+Items 11, 6 and 3 of the Monday findings (`docs/handoff/2026-11-02-monday-findings.md`, committed by the parent session), built in a worktree during market hours (nothing touched the live checkout; the live recording was read, never written). PR: https://github.com/Double00kevin/TradeDesk/pull/130. Not merged, not installed: the parent session merges and installs after the close.
 
 ## 1. Visible outcome
 
