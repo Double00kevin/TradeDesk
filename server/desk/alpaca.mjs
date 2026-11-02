@@ -451,9 +451,13 @@ export class AlpacaSource {
     this.rememberSide(sym, line[14], line[6]);
     this.emit(line); this.noteFacts(); // the per-symbol inference counts (one SCAP per factsDelayMs at most)
     // The bar cross-check: what the desk's own minute holds of the trades this source emitted (volume-updating prints only).
-    const minute = Math.floor(line[3] / 60e6) * 60e6; let per = this.minute.get(sym); if (!per) this.minute.set(sym, per = new Map());
-    const agg = per.get(minute) || { v: 0, n: 0 }; agg.v += line[5]; agg.n++; per.set(minute, agg);
-    if (per.size > 10) { const oldest = Math.min(...per.keys()); per.delete(oldest); }
+    const agg = this.minuteAgg(sym, line[3]); agg.v += line[5]; agg.n++;
+  }
+  /** The bar cross-check's record of a minute: { v, n } of the prints emitted and x of the prints the condition rule excluded (ten minutes kept per symbol). */
+  minuteAgg(sym, timeUs) {
+    const minute = Math.floor(timeUs / 60e6) * 60e6; let per = this.minute.get(sym); if (!per) this.minute.set(sym, per = new Map());
+    let agg = per.get(minute); if (!agg) { per.set(minute, agg = { v: 0, n: 0, x: 0 }); if (per.size > 10) { const oldest = Math.min(...per.keys()); per.delete(oldest); } }
+    return agg;
   }
   /** The side emitted live for a trade id, so the back-fill's row of the same print carries the same side (planHistory groups by time, price and side). */
   rememberSide(sym, tradeId, side, map = this.liveSides) {
@@ -471,16 +475,25 @@ export class AlpacaSource {
   notCounted(sym, m) {
     const codes = (Array.isArray(m?.c) ? m.c : []).map(c => String(c).trim()).filter(Boolean), label = codes.length ? codes.join(',') : 'malformed';
     const per = this.facts.summaryPrints[sym] ||= {}; per[label] = (per[label] || 0) + 1;
+    const time = rfc3339Us(m?.t); if (time != null) this.minuteAgg(sym, time).x++; // so the bar cross-check can tell an excluded print from one never delivered
     if (!this.loggedSummary.has(sym + '|' + label)) { this.loggedSummary.add(sym + '|' + label); this.log('[desk] alpaca ' + sym + ': print not counted on the tape (condition ' + label + ': ' + (codes.length ? 'updates neither price nor volume per Alpaca\'s bar rules' : 'no usable price, size or time') + '); counted in the source facts'); }
     this.noteFacts();
   }
-  /** Minute bar from the stream: cross-checked against the trades this source emitted for that minute (logged when they differ), then sent as 'MB' (provider minute volume). */
+  /**
+   * Minute bar from the stream: cross-checked against the trades this source emitted for that minute (logged when they
+   * differ, with the reason the desk can establish — docs/ALPACA_MARKET_DATA_REFERENCE.md §6), then sent as 'MB' (provider
+   * minute volume). The desk's own bars are used either way.
+   */
   bar(sym, key, m) {
     const b = barOf(m); if (!b) return;
     const agg = this.minute.get(sym)?.get(b.time), check = this.facts.barChecks[sym] ||= { agreed: 0, disagreed: 0, last: null };
     if (agg) {
       const same = agg.v === b.volume && agg.n === b.trades;
-      if (same) check.agreed++; else { check.disagreed++; check.last = { minute: b.time, provider: { volume: b.volume, trades: b.trades }, desk: { volume: agg.v, trades: agg.n } }; if (!this.loggedBars.has(sym + b.time)) { this.loggedBars.add(sym + b.time); if (this.loggedBars.size > 2000) this.loggedBars.clear(); this.log('[desk] alpaca bar check ' + sym + ' ' + new Date(b.time / 1000).toISOString().slice(11, 16) + 'Z: provider volume ' + b.volume + ' / ' + b.trades + ' trades, the desk\'s own prints ' + agg.v + ' / ' + agg.n + ' — the desk\'s own bars are used'); } }
+      if (same) check.agreed++; else {
+        const why = barCheckReason(b, agg);
+        check.disagreed++; check.last = { minute: b.time, provider: { volume: b.volume, trades: b.trades }, desk: { volume: agg.v, trades: agg.n, excluded: agg.x }, why };
+        if (!this.loggedBars.has(sym + b.time)) { this.loggedBars.add(sym + b.time); if (this.loggedBars.size > 2000) this.loggedBars.clear(); this.log('[desk] alpaca bar check ' + sym + ' ' + new Date(b.time / 1000).toISOString().slice(11, 16) + 'Z: provider volume ' + b.volume + ' / ' + b.trades + ' trades, the desk\'s own prints ' + agg.v + ' / ' + agg.n + ' — ' + why + '; the desk\'s own bars are used'); }
+      }
       this.noteFacts();
     }
     this.emit(['MB', key, b.time, b.open, b.high, b.low, b.close, b.volume]);
@@ -635,6 +648,19 @@ export class AlpacaSource {
       this.emit(['BARE', c.id, key, RP.ok]);
     } catch { this.emit(['BARE', c.id, key, RP.failed]); }
   }
+}
+/**
+ * Why a provider minute bar and the desk's own prints of that minute differ, as far as the desk can tell: `b` the bar
+ * ({ volume, trades }), `agg` the minute's record ({ v, n } emitted, x excluded by the condition rule). Nothing on the desk
+ * drops a delivered print silently (an excluded one is counted in x), so prints the bar counts beyond the delivered and
+ * the excluded ones were never delivered by the stream — on November 2, 2026 the opening minute was short 73 prints on
+ * SPCX and 23 on SPY while delivery lagged the source stamps by up to four seconds (docs/ALPACA_MARKET_DATA_REFERENCE.md §6).
+ */
+export function barCheckReason(b, agg) {
+  const short = b.trades - agg.n, shortV = b.volume - agg.v, excluded = agg.x || 0, n = (k, w) => k + ' ' + w + (k === 1 ? '' : 's'), was = k => (k === 1 ? 'was' : 'were');
+  if (short > 0 && !excluded) return n(short, 'print') + ' / ' + n(shortV, 'share') + ' the stream did not deliver (none excluded by the condition rule): a delivery gap, usually the opening burst; the tape holds what was delivered';
+  if (short > 0) return 'the provider\'s bar counts ' + n(short, 'print') + ' / ' + n(shortV, 'share') + ' more; ' + n(excluded, 'print') + ' of the minute ' + was(excluded) + ' excluded by the condition rule' + (short > excluded ? ' and at least ' + n(short - excluded, 'print') + ' ' + was(short - excluded) + ' not delivered by the stream' : '');
+  return 'the desk holds ' + (short < 0 ? n(-short, 'print') + ' more' : 'the same prints') + ' and ' + (shortV < 0 ? n(-shortV, 'share') + ' more' : shortV > 0 ? n(shortV, 'share') + ' fewer' : 'the same shares') + ' than the provider\'s bar' + (excluded ? ' (' + n(excluded, 'print') + ' excluded by the condition rule)' : '');
 }
 export const SIDE_RULE_TEXT = 'inferred by the quote rule from the latest quote at or before the trade: at or above the ask = buy, at or below the bid = sell, inside the spread = unknown (no exchange-stated side on the US consolidated tape)';
 function planFacts(feed) { const f = FEEDS[feed]; return { name: f.plan, feed, coverage: f.coverage, symbolLimit: f.symbolLimit, restPerMinute: f.perMinute, realtime: f.realtime, delayed: f.delayed }; }

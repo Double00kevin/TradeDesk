@@ -274,7 +274,8 @@ test('stream: auth, subscribe confirmation, quotes → BB (shares), trades → T
     await until(() => of('TR').length === 2);
     assert.deepEqual(of('TR')[1].slice(4, 8), ['V:1', 500.03, 90, 'B']);
     assert.deepEqual(fx.summaryPrints.SPY, { M: 1 }); assert.equal(fx.conditionPrints.SPY, 1);
-    assert.deepEqual(fx.barChecks.SPY.last, { minute: US(13, 31), provider: { volume: 400, trades: 5 }, desk: { volume: 357, trades: 4 } });
+    // The official close V:5 (1000 shares, condition M) fell in 13:31 and was excluded by the condition rule, so the check says so instead of claiming a delivery gap.
+    assert.deepEqual(fx.barChecks.SPY.last, { minute: US(13, 31), provider: { volume: 400, trades: 5 }, desk: { volume: 357, trades: 4, excluded: 1 }, why: 'the provider\'s bar counts 1 print / 43 shares more; 1 print of the minute was excluded by the condition rule' });
     // Unsubscribe clears the symbol; the stream is told.
     src.send({ op: 'unsub', id: 2, ex: 'US', sym: 'SPY' });
     await until(() => f.calls.ws.some(m => m.action === 'unsubscribe'));

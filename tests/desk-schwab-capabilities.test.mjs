@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { acceptUpgrade } from '../server/desk/ws.mjs';
 import { MemoryCredStore } from '../server/desk/credstore.mjs';
 import {
-  SCHWAB_TARGET, bundle, nyDate, SchwabSource, SchwabApi, SchwabAuth, normaliseChain, normaliseExpirationChain, normaliseMarketHours, hoursPhase, MarketCalendar,
+  SCHWAB_TARGET, bundle, nyDate, previousTradingDate, SchwabSource, SchwabApi, SchwabAuth, normaliseChain, normaliseExpirationChain, normaliseMarketHours, hoursPhase, MarketCalendar,
   normaliseMovers, entitlementFacts, loginFacts, chartEquityBar, chartLayoutsMatching, CHART_EQUITY_LAYOUTS, EQUITY_QUOTE_FIELDS, equityFields, optionFields, OPTION_FIELDS, bookSnapshot, mergeBooks, BOOK_STALE_MS,
 } from '../server/desk/schwab.mjs';
 import { bookEventCode } from '../server/desk/book-events.mjs';
@@ -202,7 +202,8 @@ test('LEVELONE_EQUITIES: fields 9–12, 17, 18, 32, 33 and the delayed flag per 
   await until(() => facts()?.delayed?.AAPL === true && m.stats.settle != null);
   assert.equal(facts().delayed.SPY, false); assert.equal(facts().quotes.AAPL.status, 'Halted'); assert.equal(facts().quotes.SPY.mark, 512.31);
   assert.deepEqual([m.stats.high, m.stats.low, m.stats.open, m.stats.settle], [51255, 50910, 51050, 51000]); // ticks of 0.01
-  assert.deepEqual(lines.find(l => l[0] === 'SP' && l[1] === 'US:SPY'), ['SP', 'US:SPY', 510, 'previous-close', '', t * 1000, 'U']);
+  // Field 12 arrives undated; the line dates it the previous trading date (tests/desk-schwab-previous-close.test.mjs has the Monday case).
+  assert.deepEqual(lines.find(l => l[0] === 'SP' && l[1] === 'US:SPY'), ['SP', 'US:SPY', 510, 'previous-close', previousTradingDate(t), t * 1000, 'U']);
   // A 0 high/low/open (no regular-session trade yet) is not sent.
   f.push({ data: [{ service: 'LEVELONE_EQUITIES', timestamp: t, content: [{ key: 'AAPL', 10: 0, 17: 0 }] }] });
   await new Promise(r => setTimeout(r, 60));
