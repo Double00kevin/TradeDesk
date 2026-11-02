@@ -194,17 +194,19 @@ export function previousTradingDate(ms) { return tradingDate('US', sessionStart(
  * Which previous close a US stock's 'SP' line carries (docs/LIVE_PROTOCOL.md#schwab-previous-close). Up to three inputs
  * are known: Schwab's previousClose / previousCloseDate from price history (`history`), the completed daily bars
  * (`dailyBars`, each { value, date }: the chart's own reference) and the quote's closePrice (`quote` { value, date }:
- * streamer field 12 / REST closePrice, dated by quoteCloseDate; '' when its date could not be established). Candidates are
- * the dated values before `today`; the first one dated the previous trading date wins, in the order history, daily bars
- * (newest first), quote; when none is, the newest-dated candidate; null when nothing dated before today is known.
+ * streamer field 12 / REST closePrice, dated by quoteCloseDate; '' when its date could not be established). The first
+ * value dated the previous trading date wins, in the order history, quote (both Schwab's official close), daily bar (the
+ * chart's reference, for a restart that left the quote undated); null when none is — a value dated any other day is never
+ * used (Schwab's daily call answered SPCX's close of October 26 as "previous" from October 30 to November 2, 2026), so the
+ * line then goes out undated and the DOM falls back to the tape's previous-session last trade.
  */
 export function resolvePreviousClose({ today, prevDate, history = null, dailyBars = [], quote = null }) {
+  if (!prevDate || (today && !(prevDate < today))) return null;
   const cands = [];
   if (history?.value > 0 && history.date) cands.push({ value: history.value, date: history.date, basis: 'history' });
-  for (const d of [...dailyBars].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))) if (d?.value > 0 && d.date) cands.push({ value: d.value, date: d.date, basis: 'daily-bar' });
   if (quote?.value > 0 && quote.date) cands.push({ value: quote.value, date: quote.date, basis: 'quote' });
-  const dated = cands.filter(c => !today || c.date < today);
-  return dated.find(c => c.date === prevDate) || dated.reduce((best, c) => (!best || c.date > best.date ? c : best), null);
+  for (const d of dailyBars) if (d?.value > 0 && d.date) cands.push({ value: d.value, date: d.date, basis: 'daily-bar' });
+  return cands.find(c => c.date === prevDate) || null;
 }
 /**
  * The date of the quote's closePrice (field 12), which Schwab sends undated. Observed October 29 – November 2, 2026: it is
@@ -985,18 +987,19 @@ export class SchwabSource {
   }
   /**
    * The symbol's 'SP' previous-close line from what is known (resolvePreviousClose): Schwab's dated previous close when its
-   * date is the previous trading date (a normal weekday); else the newest completed daily bar's close (what the chart
-   * loads); else the quote's closePrice when it could be dated (quoteCloseDate). On Monday November 2, 2026 the daily
+   * date is the previous trading date (a normal weekday); else the quote's closePrice when it could be dated
+   * (quoteCloseDate); else the daily bar of that day (what the chart loads). On Monday November 2, 2026 the daily
    * price-history call answered Thursday's date and close and overwrote the minute call's Friday answer; the DOM read
-   * Thursday while the chart read Friday. Nothing dated before today → Schwab's value with its own date as received, else
-   * the quote undated (the DOM says such a line is not used and falls back to the tape, as before). Sent again only when the
-   * value or the date changes; resolved again when the trading date rolls (pcDayRoll).
+   * Thursday while the chart read Friday. Nothing dated the previous trading day → the value undated (the quote's, else
+   * Schwab's): the DOM says such a line is not used and falls back to the tape, as before the change — never a close
+   * from another day under a date. Sent again only when the value or the date changes; resolved again when the trading
+   * date rolls (pcDayRoll).
    */
   emitPreviousClose(sym, tUs) {
     const s = this.pc.get(sym); if (!s) return;
     const now = this.now(), today = tradingDate('US', now), prevDate = previousTradingDate(now); this.pcToday = today;
     const r = resolvePreviousClose({ today, prevDate, history: s.history, dailyBars: s.dailyBars, quote: s.quote })
-      || (s.history ? { value: s.history.value, date: s.history.date, basis: 'history' } : s.quote ? { value: s.quote.value, date: '', basis: 'quote' } : null);
+      || (s.quote ? { value: s.quote.value, date: '', basis: 'quote' } : s.history ? { value: s.history.value, date: '', basis: 'history' } : null);
     if (!r) return;
     const stamp = r.value + '|' + r.date; if (stamp === s.sent) return; s.sent = stamp;
     this.emit(['SP', 'US:' + sym, r.value, 'previous-close', r.date, tUs, r.basis === 'quote' ? 'U' : 'H']);
@@ -1044,9 +1047,10 @@ export class SchwabSource {
       const step = daily ? 86400e6 : 60e6;
       for (const k of r?.candles || []) this.emit(['BAR', c.id, key, daily ? 'daily' : 'minute', k.datetime * 1000, k.datetime * 1000 + step, k.open, k.high, k.low, k.close, k.volume ?? 0, 0, -1, -1, null, null, '', null]);
       this.emit(['BARE', c.id, key, 0]);
-      if (daily && this.subs.has(sym)) { // the newest daily bars (dated by Schwab's own stamps, unfiltered: which ones are "before today" is decided when the line is resolved)
-        const bars = (r?.candles || []).filter(k => finite(k.close) > 0).map(k => ({ value: Number(k.close), date: nyDate(k.datetime) })).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)).slice(-5);
-        if (bars.length) this.pcState(sym).dailyBars = bars;
+      if (daily && this.subs.has(sym)) { // the newest five daily bars held and answered, merged by date (a request for an older window, or a replay's routed through this source, adds nothing newer)
+        const s = this.pcState(sym), byDate = new Map(s.dailyBars.map(b => [b.date, b]));
+        for (const k of r?.candles || []) if (finite(k.close) > 0) byDate.set(nyDate(k.datetime), { value: Number(k.close), date: nyDate(k.datetime) });
+        s.dailyBars = [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)).slice(-5);
       }
       if (this.subs.has(sym)) this.previousClose(key, r);
     } catch { this.emit(['BARE', c.id, key, 7]); }

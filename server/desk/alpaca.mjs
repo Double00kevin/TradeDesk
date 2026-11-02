@@ -540,7 +540,7 @@ export class AlpacaSource {
         const attempt = (stream, tries) => void stream.subscribe(sym).then(r => {
           if (!this.wanted) return; // resolved by the stop's close: the source is stopped, the desk already marked its markets waiting
           if (!this.subs.has(sym) || this.subTokens.get(sym) !== token) { if (r.ok && !this.subs.has(sym) && stream === this.stream && stream.open && !stream.queue.some(q => q.sym === sym) && stream.inFlight?.sym !== sym) void stream.unsubscribe(sym); if (!this.subs.has(sym)) ack(false, 'unwatched'); return; } // unwatched meanwhile with no unsubscribe queued: undo the server-side subscription
-          if (r.ok) { if (this.facts.unconfirmed[sym]) { delete this.facts.unconfirmed[sym]; this.emit(['SE', key, 'market-data', 'subscription confirmed by the stream on a later attempt', 0]); } ack(true); this.noteFacts(); return; }
+          if (r.ok) { this.subAt.set(sym, this.now() * 1000); if (this.facts.unconfirmed[sym]) { delete this.facts.unconfirmed[sym]; this.emit(['SE', key, 'market-data', 'subscription confirmed by the stream on a later attempt', 0]); } ack(true); this.noteFacts(); return; } // subAt: when the stream confirmed (each time, so a reconnect's minute is worded as a subscription, not a gap)
           if (!r.code) { // no answer, or the stream closed meanwhile: not a refusal
             if (stream === this.stream && stream.open && tries < this.subscribeRetries) { attempt(stream, tries + 1); return; } // the same session, again (bounded)
             if (!this.loggedUnanswered.has(sym)) { this.loggedUnanswered.add(sym); this.log('[desk] alpaca ' + sym + ': subscription ' + r.message + ' (' + tries + ' attempt' + (tries === 1 ? '' : 's') + '); subscribed again when the stream is back'); }

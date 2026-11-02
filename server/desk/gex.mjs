@@ -784,10 +784,10 @@ export class GexService {
   /** A watched live market whose result came from options on the future: its board is kept for the capture schedule. */
   noteKept(marketId, result) {
     if (this.watch.has(marketId) && !marketId.startsWith('replay')) {
-      // Kept only when that source is the view's chosen mode: a board that `auto` fell back to while Schwab was unavailable is a stopgap and
-      // stops with its last watcher (the Sunday-night NQ case), it is not captured all night.
-      const mode = this.watch.get(marketId)?.mode;
-      if (result.status === 'ok' && (result.source === 'cme' || result.source === 'schwab-fop') && mode === result.source) this.kept.set(marketId, result.source);
+      // Kept only when that source is the view's chosen mode, or the market's only source (a future with no ETF chain: CL, GC, ZN …): a board
+      // that `auto` fell back to while Schwab was unavailable is a stopgap and stops with its last watcher (the Sunday-night NQ case).
+      const mode = this.watch.get(marketId)?.mode, onlySource = mode === 'auto' && result.source === 'cme' && !this.underlyingOf(marketId).etf;
+      if (result.status === 'ok' && (result.source === 'cme' || result.source === 'schwab-fop') && (mode === result.source || onlySource)) this.kept.set(marketId, result.source);
       else if (result.status === 'ok') this.kept.delete(marketId);
     }
     return result;

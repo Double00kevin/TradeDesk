@@ -15,10 +15,13 @@ const ID = 'rithmic|CME:NQZ6';
 const until = async (fn, ms = 3000) => { const t0 = Date.now(); while (!fn()) { if (Date.now() - t0 > ms) throw Error('timeout'); await new Promise(r => setTimeout(r, 10)); } };
 /** Six NQZ6 options (December 2026): what the Rithmic bridge's 'options' request answers in the stub. */
 const ROWS = [26400, 26500, 26600].flatMap(k => ['C', 'P'].map(pc => ({ exchange: 'CME', symbol: 'NQZ6 ' + pc + k, putCall: pc, strike: k, expiration: '2026-12-18', expirationTime: '15:00', pointValue: 20, underlying: 'NQZ6' })));
+/** Crude oil, a future with no ETF chain: options on the future are its only gamma source. */
+const CL = 'rithmic|NYMEX:CLZ6', CL_ROWS = [69, 70, 71].flatMap(k => ['C', 'P'].map(pc => ({ exchange: 'NYMEX', symbol: 'CLZ6 ' + pc + k, putCall: pc, strike: k, expiration: '2026-11-17', expirationTime: '14:30', pointValue: 1000, underlying: 'CLZ6' })));
 function stub() {
   const sent = [], market = { inst: makeInstrument('CME', 'NQZ6'), lastTick: 26500 * 4, center: () => null, stats: {} }; // 26500.00 in 0.25 ticks
-  return { markets: new Map([[ID, market]]), sources: new Map([['rithmic', { send: c => sent.push(c) }]]), sent, nextRequest: 1, sourceStatus: { rithmic: { state: 'connected' } },
-    request: async (source, c) => (c.op === 'options' ? { instruments: ROWS } : { instruments: [] }), settings: { schwab: { chainSchedule: { enabled: true, maxSymbols: 6 } } } };
+  const cl = { inst: makeInstrument('NYMEX', 'CLZ6'), lastTick: 7000, center: () => null, stats: {} }; // 70.00 in 0.01 ticks
+  return { markets: new Map([[ID, market], [CL, cl]]), sources: new Map([['rithmic', { send: c => sent.push(c) }]]), sent, nextRequest: 1, sourceStatus: { rithmic: { state: 'connected' } },
+    request: async (source, c) => (c.op === 'options' ? { instruments: c.product === 'CL' || c.product?.startsWith('LO') ? CL_ROWS : ROWS } : { instruments: [] }), settings: { schwab: { chainSchedule: { enabled: true, maxSymbols: 6 } } } };
 }
 const schwabOk = () => ({ market: ID, source: 'schwab', status: 'ok', reason: 'chain 15:00:00 UTC · QQQ', levels: [], profile: [], computedAt: Date.now(), stamp: 'x' });
 /** What a live board computes once its quotes and open interest are in: an ok result from options on the future (the pricing itself is tested in desk-gex.test.mjs). */
@@ -55,6 +58,19 @@ test('mode auto: a board whose own result is in use (Schwab still unavailable) i
   gex.remove(c, ID);
   assert.equal(gex.boards.has(ID), false); assert.equal(unsubs(s).length, 6);
   assert.match(logs.at(-1), /board stopped for rithmic\|CME:NQZ6 — the market is no longer watched \(client #5/);
+  gex.close();
+});
+
+test('mode auto on a future with no ETF chain (crude oil): options on the future are its only source, so the board is still kept by the capture schedule after the last client leaves', async () => {
+  const s = stub(), gex = new GexService(s), logs = []; gex.log = l => logs.push(l);
+  const c = client(8); gex.add(c, CL, 'auto');
+  const r0 = await gex.refresh(CL, 'auto'); assert.equal(r0.source, 'cme'); // no Schwab alternative was tried: the result is the board's own
+  await until(() => gex.boards.get(CL)?.state === 'live');
+  assert.match(logs[0], /options on CLZ6 \(rithmic\) board started for rithmic\|NYMEX:CLZ6 — mode auto; watched by client #8/);
+  const board = gex.boards.get(CL); board.compute = () => ({ market: CL, source: 'cme', status: 'ok', reason: '6 options priced', levels: [], profile: [], computedAt: Date.now(), capturedAt: Date.now() });
+  const r = await gex.refresh(CL, 'auto'); assert.equal(r.status, 'ok'); assert.equal(gex.kept.get(CL), 'cme');
+  gex.remove(c, CL);
+  assert.ok(gex.boards.has(CL)); assert.match(logs.at(-1), /board kept for rithmic\|NYMEX:CLZ6/);
   gex.close();
 });
 

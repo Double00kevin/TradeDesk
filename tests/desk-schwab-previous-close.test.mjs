@@ -36,20 +36,24 @@ test('previousTradingDate: Friday on a Monday, yesterday on a weekday, Thursday 
   } finally { setSessionCalendar(null); }
 });
 
-test('resolvePreviousClose, hand-worked: Schwab\'s dated value when it is the previous trading day; the newest daily bar when Schwab answers an older date; the quote only when nothing else is dated right', () => {
+test('resolvePreviousClose, hand-worked: only a value dated the previous trading day is used — Schwab\'s dated answer first, then the quote dated in session, then the daily bar; a close from any other day is never shown under a date', () => {
   const mon = { today: '2026-11-02', prevDate: '2026-10-30' }, thuFri = [{ value: 769.36, date: '2026-10-29' }, { value: 757.12, date: '2026-10-30' }];
-  // Monday: Schwab says Thursday 769.36, the daily bars end with Friday 757.12 → Friday's close, dated Friday, from the daily bar (the quote, also dated Friday, comes after it).
-  assert.deepEqual(resolvePreviousClose({ ...mon, history: { value: 769.36, date: '2026-10-29' }, dailyBars: thuFri, quote: { value: 755.72, date: '2026-10-30' } }), { value: 757.12, date: '2026-10-30', basis: 'daily-bar' });
-  // Monday with no chart open (no daily bar): the quote's closePrice dated Friday (seen inside the session) beats Schwab's Thursday value.
+  // Monday: Schwab's history says Thursday 769.36; the quote seen inside the session is Friday's official close 755.72 → it wins, before the daily bar (757.12, the extended-hours last) also dated Friday.
+  assert.deepEqual(resolvePreviousClose({ ...mon, history: { value: 769.36, date: '2026-10-29' }, dailyBars: thuFri, quote: { value: 755.72, date: '2026-10-30' } }), { value: 755.72, date: '2026-10-30', basis: 'quote' });
+  // Monday with no chart open (no daily bar): the same quote.
   assert.deepEqual(resolvePreviousClose({ ...mon, history: { value: 769.36, date: '2026-10-29' }, quote: { value: 755.72, date: '2026-10-30' } }), { value: 755.72, date: '2026-10-30', basis: 'quote' });
-  // An undated quote (first seen at the weekend) is no candidate: Schwab's Thursday value alone is the newest dated value before today, truthfully dated.
-  assert.deepEqual(resolvePreviousClose({ ...mon, history: { value: 769.36, date: '2026-10-29' }, quote: { value: 755.72, date: '' } }), { value: 769.36, date: '2026-10-29', basis: 'history' });
-  // Sunday (the trading date is still Friday's): Friday's daily bar is not before today; Thursday's bar is the previous trading day's → Thursday.
+  // After a weekend restart the quote is undated: Friday's daily bar is the only value dated Friday → the chart's number.
+  assert.deepEqual(resolvePreviousClose({ ...mon, history: { value: 769.36, date: '2026-10-29' }, dailyBars: thuFri, quote: { value: 755.72, date: '' } }), { value: 757.12, date: '2026-10-30', basis: 'daily-bar' });
+  // Undated quote and no bars: Schwab's Thursday value is NOT shown as Friday's or as "the newest" — nothing (the line goes out undated; the DOM uses the tape).
+  assert.equal(resolvePreviousClose({ ...mon, history: { value: 769.36, date: '2026-10-29' }, quote: { value: 755.72, date: '' } }), null);
+  // Schwab's daily call answered SPCX's October 26 close as "previous" from October 30 to November 2: never a candidate.
+  assert.equal(resolvePreviousClose({ ...mon, history: { value: 146.9, date: '2026-10-26' }, dailyBars: [{ value: 139.64, date: '2026-10-29' }] }), null);
+  // Sunday (the trading date is still Friday's): Friday's daily bar is not the previous trading day's; Thursday's bar is → Thursday.
   assert.deepEqual(resolvePreviousClose({ today: '2026-10-30', prevDate: '2026-10-29', history: { value: 755.72, date: '2026-10-30' }, dailyBars: thuFri, quote: { value: 755.72, date: '' } }), { value: 769.36, date: '2026-10-29', basis: 'daily-bar' });
   // A normal weekday (Tuesday): Schwab's value dated Monday is kept even when the daily bar and the quote differ by a cent.
   const tue = { today: '2026-11-03', prevDate: '2026-11-02' };
   assert.deepEqual(resolvePreviousClose({ ...tue, history: { value: 760, date: '2026-11-02' }, dailyBars: [{ value: 760.01, date: '2026-11-02' }], quote: { value: 759.99, date: '2026-11-02' } }), { value: 760, date: '2026-11-02', basis: 'history' });
-  // Dated today (not a previous close) or undated → not a candidate; nothing dated before today → null.
+  // Dated today (not a previous close) or undated → not a candidate → null.
   assert.equal(resolvePreviousClose({ ...tue, history: { value: 761, date: '2026-11-03' } }), null);
   assert.equal(resolvePreviousClose({ ...tue, history: { value: 761, date: '' } }), null);
   assert.equal(resolvePreviousClose({ ...tue }), null);
@@ -95,7 +99,7 @@ async function run(state) {
   return { src, lines, m, sp: () => lines.filter(l => l[0] === 'SP') };
 }
 
-test('Monday November 2, 2026: Schwab\'s price history answers Thursday (2026-10-29, 769.36); the SP line carries Friday\'s close dated 2026-10-30 — the quote\'s first, then the daily bar\'s — and the DOM says "prior settlement 2026-10-30"', async () => {
+test('Monday November 2, 2026: Schwab\'s price history answers Thursday (2026-10-29, 769.36); the SP line carries Friday\'s official close dated 2026-10-30 from the quote seen in session, a chart\'s daily bars change nothing, and the DOM says "prior settlement 2026-10-30"', async () => {
   const now = Date.UTC(2026, 10, 2, 15); // Monday 10:00 ET
   const state = { now: () => now, quoteClose: 757.1, prev: { value: 769.36, at: ny0100(2026, 10, 29) }, history: [], dailyCandles: [
     { datetime: ny0100(2026, 10, 28), open: 1, high: 1, low: 1, close: 765, volume: 1 }, { datetime: ny0100(2026, 10, 29), open: 1, high: 1, low: 1, close: 769.36, volume: 1 }, { datetime: ny0100(2026, 10, 30), open: 1, high: 1, low: 1, close: 757.12, volume: 1 }] };
@@ -105,15 +109,19 @@ test('Monday November 2, 2026: Schwab\'s price history answers Thursday (2026-10
     assert.deepEqual(sp()[0].slice(0, 5), ['SP', 'US:SPY', 757.1, 'previous-close', '2026-10-30']);
     assert.equal(sp().some(l => l[2] === 769.36), false, 'Thursday\'s close never reaches the desk as the prior close');
     assert.equal(sp().length, 1);
-    // A chart asks for daily bars: the last completed bar (Friday 757.12) is the chart's reference → the DOM's line moves to it, still dated Friday.
+    // A chart asks for daily bars (Friday's bar 757.12, the extended-hours last): Schwab's official close from the quote keeps the line; the bars only serve a restart that left the quote undated.
     src.send({ op: 'bars', id: 2, ex: 'US', sym: 'SPY', type: 'daily', start: Math.floor(now / 1000) - 10 * 86400, end: Math.floor(now / 1000) });
     await until(() => lines.some(l => l[0] === 'BARE' && l[1] === 2));
-    assert.deepEqual(sp().at(-1).slice(0, 5), ['SP', 'US:SPY', 757.12, 'previous-close', '2026-10-30']);
-    assert.equal(sp().length, 2);
+    assert.equal(sp().length, 1); assert.deepEqual(src.pc.get('SPY').dailyBars.map(b => b.date), ['2026-10-28', '2026-10-29', '2026-10-30']);
     // The market's statistics and the DOM's instrument context (src/desk/dom.ts): a settlement dated before the trading date 2026-11-02 is the prior close.
-    assert.equal(m.stats.settle, 75712); assert.equal(m.stats.settleDate, '2026-10-30'); // SPY ticks of 0.01
+    assert.equal(m.stats.settle, 75710); assert.equal(m.stats.settleDate, '2026-10-30'); // SPY ticks of 0.01
     const ctx = dom.instrumentContext({ exchange: 'US', tape: new Tape(4), sessionStartUs: Date.UTC(2026, 10, 2, 9) * 1000, stats: m.stats, session: { open: null, volume: 0, trades: 0, unknown: 0 } }); // 04:00 EST
-    assert.deepEqual([ctx.prior, ctx.tradingDate], [{ tick: 75712, label: 'prior settlement 2026-10-30', source: 'settlement', timeUs: null }, '2026-11-02']);
+    assert.deepEqual([ctx.prior, ctx.tradingDate], [{ tick: 75710, label: 'prior settlement 2026-10-30', source: 'settlement', timeUs: null }, '2026-11-02']);
+    // A later daily request for an older window (a replay chart's history is routed through this source) adds no newer bar and changes nothing.
+    state.dailyCandles = [{ datetime: ny0100(2026, 10, 8), open: 1, high: 1, low: 1, close: 700, volume: 1 }, { datetime: ny0100(2026, 10, 9), open: 1, high: 1, low: 1, close: 701, volume: 1 }];
+    src.send({ op: 'bars', id: 4, ex: 'US', sym: 'SPY', type: 'daily', start: Math.floor(now / 1000) - 30 * 86400, end: Math.floor(now / 1000) - 20 * 86400 });
+    await until(() => lines.some(l => l[0] === 'BARE' && l[1] === 4));
+    assert.equal(sp().length, 1); assert.deepEqual(src.pc.get('SPY').dailyBars.map(b => b.date), ['2026-10-08', '2026-10-09', '2026-10-28', '2026-10-29', '2026-10-30']);
   } finally { await src.stop(true); }
 });
 
@@ -124,26 +132,26 @@ test('a desk restarted on Sunday evening (as on November 1): nothing is dated fo
   const { src, lines, m, sp } = await run(state);
   const session = { open: null, volume: 0, trades: 0, unknown: 0 }, ctxAt = startUs => dom.instrumentContext({ exchange: 'US', tape: new Tape(4), sessionStartUs: startUs, stats: m.stats, session });
   try {
-    // Sunday: the quote came first and was seen outside the session → sent undated, as before this change; then Schwab's Friday answer, not before the
-    // trading date (still Friday's session) → sent as received, dated Friday; the DOM says such a line is not used.
-    await until(() => sp().length === 2);
-    assert.deepEqual(sp().map(l => [l[2], l[4]]), [[755.72, ''], [755.72, '2026-10-30']]);
+    // Sunday: the quote was seen outside the session (undated) and Schwab's Friday answer is not the previous trading day's (still Friday's session)
+    // → one undated line, as before this change; the DOM says it is not used and takes the tape's previous-session trade.
+    await until(() => state.history.includes('minute')); await new Promise(r => setTimeout(r, 30));
+    assert.deepEqual(sp().map(l => [l[2], l[4]]), [[755.72, '']]);
     let c = ctxAt(Date.UTC(2026, 9, 30, 8) * 1000); // Friday 04:00 EDT
-    assert.equal(c.prior, null); assert.match(c.priorNote, /settlement dated 2026-10-30 is not before the trading date 2026-10-30 — not used/);
+    assert.equal(c.prior, null); assert.match(c.priorNote, /settlement without a date — not used/);
     // A chart loads daily bars on Sunday: Thursday's bar is the previous trading day's close for the Friday session.
     src.send({ op: 'bars', id: 2, ex: 'US', sym: 'SPY', type: 'daily', start: Math.floor(clock / 1000) - 10 * 86400, end: Math.floor(clock / 1000) });
     await until(() => lines.some(l => l[0] === 'BARE' && l[1] === 2));
-    assert.deepEqual(sp().at(-1).slice(0, 5), ['SP', 'US:SPY', 769.36, 'previous-close', '2026-10-29']); assert.equal(sp().length, 3);
+    assert.deepEqual(sp().at(-1).slice(0, 5), ['SP', 'US:SPY', 769.36, 'previous-close', '2026-10-29']); assert.equal(sp().length, 2);
     assert.equal(ctxAt(Date.UTC(2026, 9, 30, 8) * 1000).prior.label, 'prior settlement 2026-10-29');
-    // Monday 10:00 EST: the trading date rolled; the minute timer's check resolves every symbol again → Friday's close dated Friday, nothing else sent.
+    // Monday 10:00 EST: the trading date rolled; the minute timer's check resolves every symbol again → Friday's official close dated Friday (Schwab's minute-call answer), nothing else sent.
     clock = Date.UTC(2026, 10, 2, 15); src.pcDayRoll();
-    assert.deepEqual(sp().at(-1).slice(0, 5), ['SP', 'US:SPY', 755.72, 'previous-close', '2026-10-30']); assert.equal(sp().length, 4);
+    assert.deepEqual(sp().at(-1).slice(0, 5), ['SP', 'US:SPY', 755.72, 'previous-close', '2026-10-30']); assert.equal(sp().length, 3);
     assert.deepEqual(ctxAt(Date.UTC(2026, 10, 2, 9) * 1000).prior, { tick: 75572, label: 'prior settlement 2026-10-30', source: 'settlement', timeUs: null });
     // 10:36 EST: a daily history call answers the close before its last candle — Thursday 769.36 dated October 29 (what happened on November 2) — and is ignored as the older-dated answer.
     state.prev = { value: 769.36, at: ny0100(2026, 10, 29) };
     src.send({ op: 'bars', id: 3, ex: 'US', sym: 'SPY', type: 'daily', start: Math.floor(clock / 1000) - 10 * 86400, end: Math.floor(clock / 1000) });
     await until(() => lines.some(l => l[0] === 'BARE' && l[1] === 3));
-    assert.equal(sp().length, 4); assert.equal(m.stats.settleDate, '2026-10-30'); assert.equal(m.stats.settle, 75572);
+    assert.equal(sp().length, 3); assert.equal(m.stats.settleDate, '2026-10-30'); assert.equal(m.stats.settle, 75572);
   } finally { await src.stop(true); }
 });
 
