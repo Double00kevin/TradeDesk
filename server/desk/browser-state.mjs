@@ -59,13 +59,17 @@ export class BrowserState {
   }
   async writeNow(path, value) {
     const temp = path + '.' + randomUUID() + '.tmp', text = JSON.stringify(value);
+    let folder = false; // true once the folder exists: from there a temporary file may exist
     try {
-      await mkdir(this.dir, { recursive: true }); // inside the try so a folder failure is counted and logged too (no temporary file exists yet; the unlink below tolerates that)
+      await mkdir(this.dir, { recursive: true }); // inside the try so a folder failure is counted and logged too
+      folder = true;
       await writeFile(temp, text);
       try { await rename(temp, path); }
       catch (e) { if (!RETRY_CODES.has(e.code)) throw e; await sleep(RETRY_AFTER_MS); await rename(temp, path); }
     } catch (e) {
-      const removed = await unlink(temp).then(() => true, err => err.code === 'ENOENT' ? null : false); // null: no temporary file was created
+      // null: no temporary file was created (the folder failed, or writeFile failed before creating it — ENOENT; the error code for a
+      // missing folder differs by platform, so the folder step is tracked, not inferred from the unlink error)
+      const removed = !folder ? null : await unlink(temp).then(() => true, err => err.code === 'ENOENT' ? null : false);
       this.noteFailure(path, e, removed);
       throw e;
     }
@@ -75,7 +79,7 @@ export class BrowserState {
     this.failures++;
     const now = Date.now();
     if (now - this.failLogAt < 60000) { this.failSkipped++; return; }
-    const temp = removed === true ? '; temporary file removed' : removed === false ? '; the temporary file could not be removed (the start-up sweep removes it after an hour)' : '';
+    const temp = removed === true ? '; temporary file removed' : removed === false ? '; the temporary file could not be removed (removed at the next hub start, once it is an hour old)' : '';
     this.log('[desk] browser state: write of ' + basename(path) + ' failed (' + (e?.code || e?.message || e) + ')' + temp + '; the window saves again in 30 s' + (this.failSkipped ? ' (' + this.failSkipped + ' earlier failure(s) not logged)' : ''));
     this.failLogAt = now; this.failSkipped = 0;
   }
