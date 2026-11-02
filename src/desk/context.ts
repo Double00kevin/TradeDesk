@@ -10,6 +10,31 @@ import { showInstrumentInfo } from './instrument-info';
 
 export const LINK_COLORS: Record<string, string> = { none: 'transparent', red: '#ff4d4d', green: '#2ecc40', blue: '#3d8bff', yellow: '#ffd200', purple: '#b061ff', orange: '#ff8c1a' };
 
+// ---- Select-instrument dialog wording (Monday November 2, 2026 items 2, 8, 9; pure, tested) ---------------------------------
+const SOURCE_NAMES: Record<string, string> = { alpaca: 'the Alpaca source', schwab: 'the Schwab source', rithmic: 'Rithmic', sim: 'the simulator' };
+/**
+ * What the dialog says when the search request fails. A source that answers `unsupported-on-<source>` (Alpaca, Schwab: they
+ * look up exact tickers only) is explained in plain words — name search is not available there, the exact ticker row (when
+ * shown) can still be selected. Any other failure keeps its message.
+ */
+export function searchUnavailableText(message: string, source: string, exactShown: boolean): string {
+  const m = /^unsupported-on-([\w-]+)$/.exec(String(message || '').trim());
+  if (!m) return 'Search unavailable: ' + message;
+  const name = SOURCE_NAMES[m[1]] || SOURCE_NAMES[source] || m[1];
+  return 'Name search is not available on ' + name + ': it looks up exact tickers only.' + (exactShown ? ' The exact ticker shown above can be selected.' : ' Type the exact ticker (for example SPY).');
+}
+/** Whether the CME product buttons (ES, MES, NQ … BTC, MBT) apply: not on US equities, nor on the stock sources (item 8). */
+export function quickProductsShown(source: string, exchange: string): boolean {
+  return exchange !== 'US' && source !== 'schwab' && source !== 'alpaca';
+}
+/** The one-line note shown instead of the product buttons on US equities (item 8). */
+export const US_EQUITIES_NOTE = 'US stocks and ETFs: type the exact ticker (for example SPY or SPCX). The futures product buttons apply to the CME exchanges.';
+/** The one-line warning that the choice changes every panel in the caller's link group (item 9); null when the panel is not linked. */
+export function linkedNoteText(group: string | null | undefined): string | null {
+  if (!group || group === 'none') return null;
+  return 'Selecting changes every linked panel (link group ' + group + '): the other charts, the DOM, heatmap and gamma panels in that group switch to the same instrument.';
+}
+
 /** A labelled point on a chart: time µs, price tick, side 1 up-arrow / -1 down-arrow / 0 dot. */
 export type ChartMarker = { time: number; tick: number; side: number; label: string; color?: string };
 
@@ -90,22 +115,27 @@ export class DeskContext {
    * Instrument picker (F17.01): quick product buttons resolve to the active contract; "Contracts" browses a product's
    * months with their last trading days; search shows asset, venue and contract on every row before selecting. A typed
    * text is selected only when it names one exact contract (or a US ticker): a product code, an ambiguous year, a symbol
-   * on several venues or an unknown symbol is never silently resolved (docs/REFERENCE.md#search).
+   * on several venues or an unknown symbol is never silently resolved (docs/REFERENCE.md#search). `opts.linked` names the
+   * caller's link group when its choice changes every panel of that group (the dialog says so; item 9).
    */
-  async pickInstrument(doc: Document = document, current?: string): Promise<string | null> {
+  async pickInstrument(doc: Document = document, current?: string, opts: { linked?: string | null } = {}): Promise<string | null> {
     const source = h('select', { doc }, h('option', { value: 'rithmic', doc }, 'Live (Rithmic via R|Trader Pro)'), h('option', { value: 'schwab', doc }, 'Stocks / ETFs (Schwab)'), h('option', { value: 'sim', doc }, 'Simulated (offline)'),
       // Sources added through an asset adapter (docs/ADAPTERS.md#register), by their declared label.
       ...Object.entries<any>(this.stores.status?.sources || {}).filter(([, s]) => s?.adapter?.label).map(([id, s]) => h('option', { value: id, doc }, String(s.adapter.label))));
     const currentSource = current?.split('|')[0];
     source.value = currentSource === 'sim' || (currentSource && this.stores.status?.sources?.[currentSource]?.adapter) ? currentSource! : this.defaultSource();
     const exchange = h('select', { doc }, ...KNOWN_EXCHANGES.map(e => h('option', { value: e, doc }, e === 'US' ? 'US equities' : e)));
-    source.addEventListener('change', () => { if (source.value === 'schwab' || source.value === 'alpaca') exchange.value = 'US'; else if (exchange.value === 'US') exchange.value = 'CME'; });
+    source.addEventListener('change', () => { if (source.value === 'schwab' || source.value === 'alpaca') exchange.value = 'US'; else if (exchange.value === 'US') exchange.value = 'CME'; showQuick(); });
     const query = h('input', { type: 'search', placeholder: 'Exact contract, product code or description (e.g. ESZ6, NQ, crude)', doc });
     const results = h('div', { class: 'pick-results', doc });
     let chosen: string | null = null, lastRows: any[] = [];
     const choose = (id: string) => { chosen = id; (doc.querySelector('.modal-shade .btn.primary') as HTMLButtonElement | null)?.click(); };
     const info = (row: any) => h('button', { class: 'icon-button pick-info', title: 'Details: contract, tick table, capabilities', doc, onclick: (e: Event) => { e.stopPropagation?.(); void showInstrumentInfo({ row, source: source.value }, this.stores.status, doc); } }, 'ⓘ');
     const quick = h('div', { class: 'pick-quick', doc });
+    // The CME product buttons mean nothing on US equities or the stock sources (item 8): hidden there, with one line saying what to type.
+    const usNote = h('div', { class: 'dim pick-note pick-us-note', doc }, US_EQUITIES_NOTE);
+    const showQuick = () => { const on = quickProductsShown(source.value, exchange.value); quick.style.display = on ? '' : 'none'; usNote.style.display = on ? 'none' : ''; };
+    exchange.addEventListener('change', showQuick);
     const groups = new Map<string, string[]>(); for (const [root, p] of Object.entries(PRODUCTS)) { const g = (p as any).group; if (!groups.has(g)) groups.set(g, []); groups.get(g)!.push(root); }
     for (const [group, roots] of groups) {
       quick.append(h('div', { class: 'pick-group', doc }, h('span', { class: 'pick-group-label', doc }, group), ...roots.map(root => h('button', { class: 'chip', title: 'Active contract of ' + root + ' (shift-click: browse its contracts)', doc, onclick: async (e: MouseEvent) => {
@@ -165,10 +195,12 @@ export class DeskContext {
           const rows = annotateResults(lastRows, text).slice(0, 200), again = typedRow(text);
           results.replaceChildren(...(again ? [again] : []), ...rows.map((x: any) => contractRow(x, x.description || '', [x.asset, x.venue, x.contract].filter(Boolean).join(' · '), [x.exact ? 'exact' : '', x.expired ? 'expired' : '', x.ambiguous ? 'several venues' : ''].filter(Boolean))));
           if (!rows.length && !again) results.replaceChildren(h('div', { class: 'dim', doc }, 'No instruments found on ' + exchange.value + '.'));
-        } catch (e) { results.replaceChildren(...(direct ? [direct] : []), h('div', { class: 'warn', doc }, 'Search unavailable: ' + (e as Error).message)); }
+        } catch (e) { results.replaceChildren(...(direct ? [direct] : []), h('div', { class: 'warn pick-search-unavailable', doc }, searchUnavailableText((e as Error).message, source.value, direct != null))); }
       }, 300);
     });
-    const body = h('div', { class: 'pick', doc }, h('div', { class: 'pick-top', doc }, source, exchange, query, browseSel), quick, results);
+    const linkedNote = linkedNoteText(opts.linked);
+    const body = h('div', { class: 'pick', doc }, h('div', { class: 'pick-top', doc }, source, exchange, query, browseSel), ...(linkedNote ? [h('div', { class: 'dim pick-note pick-linked-note', doc }, linkedNote)] : []), quick, usNote, results);
+    showQuick();
     const button = await dialog('Select instrument', body, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'ok', label: 'Select', kind: 'primary' }], doc);
     if (button === 'ok' && !chosen && query.value.trim()) {
       const d: any = decideTyped(query.value, exchange.value, lastRows);

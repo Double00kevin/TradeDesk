@@ -49,7 +49,7 @@ export function marketBinding(ctx: DeskContext, state: any, doc: Document, heade
   const onLink = (id: string) => set(id, false);
   let unlink = ctx.joinLink(linkGroup, onLink);
   chip.addEventListener('click', () => menu(chip, Object.keys(LINK_COLORS).map(g => ({ label: g, checked: g === linkGroup, action: () => { unlink(); linkGroup = g; state.link = g; unlink = ctx.joinLink(g, onLink); update(); } }))));
-  symbolBtn.addEventListener('click', async () => { const id = await ctx.pickInstrument(doc, marketId || undefined); if (id) set(id, true); });
+  symbolBtn.addEventListener('click', async () => { const id = await ctx.pickInstrument(doc, marketId || undefined, { linked: linkGroup }); if (id) set(id, true); });
   update();
   if (marketId) set(marketId, false); else if (ctx.lastByGroup.get(linkGroup)) set(ctx.lastByGroup.get(linkGroup)!, false);
   const offStatus = ctx.stores.onStatus(() => { if (marketId?.startsWith('replay-')) badge.textContent = replayBadgeText(ctx, marketId); });

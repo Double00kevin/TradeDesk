@@ -38,7 +38,7 @@ const RITHMIC_OPTION = {
   greeksOI: ['entitlement', 'Quotes and open interest need the CME options entitlement; Greeks are modelled (Black-76 from the quote), not provider values.'],
 };
 const SCHWAB_EQUITY = {
-  trades: ['no', 'Schwab level 1 carries no individual trades: volume is the cumulative total.'],
+  trades: ['no', 'Schwab level 1 carries no individual trades: volume is the cumulative total. Prints for US stocks come from the Alpaca source (pick it in the instrument dialog).'],
   side: ['no', 'No aggressor side in Schwab level 1.'],
   quotes: ['yes', 'Level 1 quotes (LEVELONE_EQUITIES, or 2 s REST polling when the streamer is unavailable).'],
   depth: ['unknown', 'Schwab streams level 2 (the NYSE and Nasdaq books, NYSE_BOOK and NASDAQ_BOOK, added together by the desk — not the whole market) only with level2Permissions; TradeDesk does not subscribe them until userPreference shows that permission (not known yet).'],
@@ -211,6 +211,7 @@ export const FEATURES = {
   footprint: { label: 'Footprint', need: ['trades', 'side'] },
   delta: { label: 'Delta / cumulative delta', need: ['trades', 'side'] },
   profile: { label: 'Volume profile', need: ['trades'] },
+  volume: { label: 'Volume', need: ['trades'] }, // the chart's volume pane and bar volume (Monday Nov 2 item 10)
   vwap: { label: 'VWAP', any: ['trades', 'barHistory'] },
   dom: { label: 'DOM', need: ['depth'] },
   heatmap: { label: 'Heatmap', need: ['depth'] },
@@ -237,6 +238,37 @@ export function featureState(matrix, feature) {
   const soft = (f.any ? usable.slice(0, 1) : rows).filter(r => r.state !== 'yes');
   if (soft.length) return { state: 'limited', reason: f.label + ': ' + soft.map(r => r.label + ' — ' + r.reason).join(' ') };
   return { state: 'enabled', reason: f.label + ' available.' };
+}
+/**
+ * The chart's gamma feature with the gamma service's answer (Monday November 2 item 1). The gamma service finds the option
+ * chain by ticker whatever the trade source is (an Alpaca stock chart draws the Schwab chain's levels), so a resolved result
+ * (status ok, any source) means the levels are drawn and the feature is enabled even when the trade source's own row says
+ * no option data (Alpaca: greeksOI no). A stale or loading result limits it; without a result the matrix decides, and a
+ * disabled feature says in plain words that no option source could be found.
+ * @param {ReturnType<typeof capabilityMatrix>} matrix @param {{ status?: string, source?: string, label?: string, reason?: string } | null} [gex]
+ */
+export function gammaFeatureState(matrix, gex = null) {
+  const from = gex?.label || gex?.source || 'the option source';
+  if (gex?.status === 'ok') return { state: 'enabled', reason: 'Gamma / options available: levels from ' + from + '.' };
+  if (gex?.status === 'stale') return { state: 'limited', reason: 'Gamma / options: levels from an older capture of ' + from + (gex.reason ? ' — ' + gex.reason : '') + '.' };
+  if (gex?.status === 'loading') return { state: 'limited', reason: 'Gamma / options: looking for an option source for this market…' };
+  const base = featureState(matrix, 'gamma');
+  if (base.state !== 'disabled') return base;
+  return { state: 'disabled', reason: 'Gamma / options: no option source could be found for this market' + (gex?.reason ? ' (' + gex.reason + ')' : '') + '. ' + base.reason };
+}
+/**
+ * Why the heatmap has nothing to draw on this source (Monday November 2 item 12): its depth row is not a continuous feed.
+ * The Schwab books arrive as one snapshot a second, which feeds the DOM and the chart's book column but not the heatmap.
+ * Null when the source delivers (or may deliver) continuous depth: yes, entitlement, synthetic — and for a replay, whose
+ * coverage label ("no depth recorded") already says what the recording holds.
+ * @param {ReturnType<typeof capabilityMatrix> | null | undefined} matrix
+ */
+export function heatmapFeedText(matrix) {
+  const d = matrix?.get?.('depth'); if (!d) return null;
+  if (matrix.recordedFrom || String(matrix.source || '').startsWith('replay-')) return null;
+  if (['yes', 'entitlement', 'recorded', 'synthetic'].includes(d.state)) return null;
+  if (d.state === 'conditional' && d.reason.startsWith(SCHWAB_BOOK_LABEL)) return 'Heatmap: not fed on this source — the Schwab books arrive as one snapshot a second, which feeds the DOM and the book column but not the heatmap (it needs a continuous depth feed).';
+  return 'Heatmap: not fed on this source — ' + d.reason;
 }
 /** Compact capability letters for tables: T trades, S side, Q quotes, D depth, M MBO, H history, G Greeks/OI; lower case = conditional. */
 export function capabilityCode(matrix) {

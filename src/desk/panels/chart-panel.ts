@@ -366,7 +366,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   let offGroupInspect = linkGroup !== 'none' ? ctx.provideInspect?.(linkGroup, newestInspection) ?? (() => {}) : () => {};
   let unlink = ctx.joinLink(linkGroup, onLink), uncross = ctx.joinCrosshair(linkGroup, onCrosshair);
   linkChip.addEventListener('click', () => menu(linkChip, Object.keys(LINK_COLORS).map(g => ({ label: g, checked: g === linkGroup, action: () => { unlink(); uncross(); offGroupInspect(); chart.setCrosshairTime(null); linkGroup = g; state.link = g; offGroupInspect = g !== 'none' ? ctx.provideInspect?.(g, newestInspection) ?? (() => {}) : () => {}; unlink = ctx.joinLink(g, onLink); uncross = ctx.joinCrosshair(g, onCrosshair); updateTitle(); } }))));
-  symbolBtn.addEventListener('click', async () => { const id = await ctx.pickInstrument(doc, marketId || undefined); if (id) setMarket(id); });
+  symbolBtn.addEventListener('click', async () => { const id = await ctx.pickInstrument(doc, marketId || undefined, { linked: linkGroup }); if (id) setMarket(id); });
   specBtn.addEventListener('click', () => menu(specBtn, [
     ...SPECS.map(s => ({ label: s, checked: specLabel(chart.config.spec) === s, action: () => { apply({ spec: parseSpec(s)! }); updateTitle(); } })),
     { separator: true }, { label: 'Custom…', action: () => { const v = prompt('Bar type: e.g. 90s, 7m, 1D, 2W, 1Mo, 377T, 2500V, 12R, 6Rk, 10/4VB (vol bars target/reversal), 4x3PF (point and figure box × reversal; 4x3PFc1m: boxes from 1-minute closes), 750Δ', specLabel(chart.config.spec)); const spec = v && parseSpec(v); if (spec) { apply({ spec: spec as BarSpec }); updateTitle(); } else if (v) toast('Unrecognized bar type', 'warn', doc); } },

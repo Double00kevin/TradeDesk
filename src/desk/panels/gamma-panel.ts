@@ -23,6 +23,9 @@ const opt = (doc: Document, value: string, label: string) => h('option', { value
 const sel = (doc: Document, title: string, options: [string, string][], value: string) => { const s = h('select', { doc, title }, ...options.map(([v, l]) => opt(doc, v, l))) as HTMLSelectElement; s.value = value; if (s.value !== value) s.selectedIndex = 0; return s; };
 const NY_TIME = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
 const EXP_COLOURS = ['#4aa3ff', '#ffb000', '#2ecc40', '#ff4d9e', '#9f7aea', '#00c2c7', '#e0662f', '#b0b0b0'];
+/** The levels table's distance column names its reference (Monday November 2 item 5). */
+export const FROM_LIVE_PRINT = 'From live print';
+export const FROM_LIVE_PRINT_TITLE = 'Ticks from this market\'s live print (the last trade on the chart), not from the chain\'s underlying last: the same level reads a different distance as prints arrive.';
 
 export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
   const root = h('div', { class: 'panel gamma-panel', doc });
@@ -147,7 +150,9 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     const inst = s?.inst, last = s?.last ?? null;
     // TTD-V2 levels only for the live result; an as-of view shows the activity levels of that capture.
     const levels = g && asOf.value === 'live' && !replay ? g.levels : [];
-    table.replaceChildren(h('tr', { doc }, ...['Level', 'Price', g?.source === 'schwab' && g.projectedTo !== g.underlying ? (g.underlying || 'ETF') + ' strike' : 'Strike', 'From last'].map(x => h('th', { doc }, x))), ...levels.map(l => levelRow(l, inst, last, t)));
+    // "From live print": the distance is measured from this market's live print (the last trade on the chart), not from the
+    // chain's underlying last — so one wall reads a different distance as prints arrive (Monday Nov 2 item 5).
+    table.replaceChildren(h('tr', { doc }, ...['Level', 'Price', g?.source === 'schwab' && g.projectedTo !== g.underlying ? (g.underlying || 'ETF') + ' strike' : 'Strike'].map(x => h('th', { doc }, x)), h('th', { doc, title: FROM_LIVE_PRINT_TITLE }, FROM_LIVE_PRINT)), ...levels.map(l => levelRow(l, inst, last, t)));
     if (!levels.length) table.append(h('tr', { doc }, h('td', { colSpan: 4, class: 'dim', doc }, asOf.value === 'live' && !replay ? 'No levels.' : 'GEX levels are live-only; activity levels below use the chosen capture.')));
     if (!chain && view.value === 'hedging') viewInfo.replaceChildren(h('div', { class: 'dim', doc }, 'TD Hedging Profile: unavailable — needs an option chain with IV (' + (reply?.note || 'no chain yet') + ')'));
     if (!chain) { coverage.replaceChildren(); actTable.replaceChildren(); envTable.replaceChildren(); if (view.value !== 'profile') { if (view.value === 'hedging') clear(); return; } if (g) drawProfile(g.profile.map(r => ({ ...r, total: Math.abs(r.call) + Math.abs(r.put), byExpiry: {} })), 'gex', 'net', [], s, null); else clear(); return; }
