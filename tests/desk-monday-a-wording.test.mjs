@@ -257,10 +257,18 @@ test('item 12 on the heatmap chart: Schwab SPY with one image column a second re
   // No columns at all: the regime still classifies from the prints (range-only), and that label stands — on a Schwab market
   // before its first snapshot, and on Alpaca, which never has depth (Codex thread on PR #129: the range-only readout is kept).
   const { c: e } = await chartWith({ inst: SPY, id: 'schwab|US:SPY', trades: [[1, 76265, 0, 0]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => m } });
-  redraw(e); assert.notEqual(e.regimeNow().ds.state, 'NO DATA'); assert.match(e.regimeNow().label, /^Regime.*range only \(no book\)$/);
-  const am = capabilityMatrix('alpaca', SPCX, {});
-  const { c: al } = await chartWith({ inst: SPCX, id: 'alpaca|US:SPCX', trades: [[1, 14066, 100, 1], [30, 14070, 50, -1]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => am } });
-  redraw(al); assert.match(al.regimeNow().label, /^Regime.*range only \(no book\)$/); assert.ok(!/not fed/.test(al.regimeNow().label));
+  redraw(e); assert.notEqual(e.regimeNow().ds.state, 'NO DATA'); assert.match(e.regimeNow().label, /^Regime: stale — no prints for over 1 min · range only \(no book\)$/); // one print long ago: the range-only stale label, not the sentence
+  // Alpaca at 10:00 CDT (US market open): 14 minutes of prints every 10 s form a range-only regime at a data clock 2 s after the last print.
+  const am = capabilityMatrix('alpaca', SPCX, {}), T1 = us('2026-10-07T15:00:00Z'), prints = []; for (let sec = 0; sec <= 840; sec += 10) prints.push([sec, 14066 + (sec % 3), 100, sec % 20 ? 1 : -1]);
+  const heatCfg = { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat };
+  const { c: al } = await chartWith({ inst: SPCX, id: 'alpaca|US:SPCX', t0: T1, trades: prints, config: heatCfg, host: { capabilities: () => am, dataClockUs: () => T1 + 842e6 } });
+  for (let i = 0; i < 4; i++) redraw(al);
+  assert.equal(al.regimeNow().ds.state, 'CURRENT'); assert.match(al.regimeNow().label, /^Regime \w+ · range only \(no book\)$/); assert.ok(!/not fed/.test(al.regimeNow().label));
+  // A thin ticker: prints in minutes 0–4, none in minute 5, one print at 6:10 → the regime's own "no data (gap)" label, not the heatmap sentence (a print-less minute is not a feed problem).
+  const thin = []; for (let sec = 0; sec < 300; sec += 10) thin.push([sec, 14066, 100, 1]); thin.push([370, 14068, 100, 1]);
+  const { c: th } = await chartWith({ inst: SPCX, id: 'alpaca|US:SPCX', t0: T1, trades: thin, config: heatCfg, host: { capabilities: () => am, dataClockUs: () => T1 + 372e6 } });
+  for (let i = 0; i < 4; i++) redraw(th);
+  assert.equal(th.regimeNow().ds.state, 'NO DATA'); assert.equal(th.regimeNow().label, 'Regime: no data (gap) · range only (no book)');
   // Alpaca with no print at all: the regime genuinely has no data → the reason (no market by price on this source).
   const { c: a0 } = await chartWith({ inst: SPCX, id: 'alpaca|US:SPCX', trades: [], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => am } });
   redraw(a0); assert.equal(a0.regimeNow().ds.state, 'NO DATA');

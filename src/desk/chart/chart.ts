@@ -1323,7 +1323,9 @@ export class Chart {
     // trade-only feed such as Alpaca classifies from its prints without any depth — is shown as such (Codex, PR #129).
     // A replay with no heat column at all keeps its coverage label ("no depth recorded"): a Schwab recording from before the books were recorded holds none.
     const noCols = !s.coarse.length && !s.fine.length, replay = s.id.startsWith('replay-');
-    const feed = ds.state === REGIME_STATES.NO_DATA && !(noCols && replay) ? regimeUnavailableText(this.host.capabilities?.() ?? null) : null;
+    // Only when the regime has no data for a feed reason: book mode (every Schwab snapshot restarts it) or no print at all; a
+    // print-less minute on a trade-only feed keeps the regime's own "no data (gap) · range only" label.
+    const feed = ds.state === REGIME_STATES.NO_DATA && (r.mode === 'book' || !s.tape.length) && !(noCols && replay) ? regimeUnavailableText(this.host.capabilities?.() ?? null) : null;
     const label = feed ?? regimeDisplayText(ds, ms => this.timeLabel(ms * 1000, 60));
     return { r, ds, label: label + (r.mode === 'range' && !feed ? ' · range only (no book)' : ''), digest: { state: ds.state, regime: r.regime, lastConfirmed: ds.lastConfirmed, lastConfirmedAt: ds.lastConfirmedAt, provisional: r.provisional, mode: r.mode, minutes: r.minutes.length, last: r.last ? { start: r.last.start, cls: r.last.cls, status: r.last.status } : null } };
   }
