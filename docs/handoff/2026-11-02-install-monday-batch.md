@@ -2,7 +2,7 @@
 
 ## Visible outcome
 
-The three Monday phases ([findings](2026-11-02-monday-findings.md)) are on the live desk since **13:14 CT**: the chart no longer claims gamma is disabled on an Alpaca stock, the instrument dialog says what it means on Alpaca and warns that a selection changes every linked panel, the 15-second chart has the same previous close as the 5-minute chart, the heatmap panel says why Schwab books give no regime, the DOM's previous close on a Schwab stock is dated the previous trading day, the Alpaca bar check explains a differing minute, a CME options board on Rithmic logs who started it and stops when nobody watches, the hub's layout copy no longer leaks temp files (and removed the 2,859 old ones at start), and the Connection dialog's Disconnect button says what it stops and asks first during market hours.
+The three Monday phases ([findings](2026-11-02-monday-findings.md)) are merged and on the live desk since **13:14 CT**. Seen working on the live desk or in its log after the install: the instrument dialog says what it means on Alpaca and warns that a selection changes every linked panel (and hides the futures buttons for US stocks); the 15-second chart has the same previous close as the 5-minute chart; the heatmap panel says why Schwab books give no regime; the DOM's previous close on a Schwab stock is dated the previous trading day; the Alpaca bar check explains a differing minute; no CME options board started; the hub's layout copy removed the 2,859 leftover temp files at start and leaks none. Covered by the branches' tests only, not yet seen live: the chart no longer claiming gamma is disabled on an Alpaca stock while the levels draw, a CME options board logging who started it and stopping when nobody watches, and the Connection dialog's Disconnect button naming what it stops and asking first during market hours (Kevin's desk checklist below).
 
 ## What was merged
 
@@ -21,12 +21,12 @@ Kevin's decision: "install after the close" (10:5x CT), then, told the cost (abo
 | Step | Time (CT) |
 |---|---|
 | Stop issued → "stopped cleanly" | 13:13:58 |
-| Fast-forward 54a8761 → 6fb1eff | — |
+| Fast-forward 54a8761 → 6fb1eff | between the stop and the start (13:13:58–13:14:04) |
 | Detached start issued | 13:14:04 |
 | Hub healthy (pid 34100; Rithmic, Schwab, Alpaca connected; recorder 0 failures) | 13:14:07.7 |
 | Stop → healthy | **9.5 s** (desk down 5.9 s) |
 
-Recording interruption measured from the live store (`restart-gap.json`, 22 instruments): ES / NQ / RTY / MES / MNQ 9.7 s; Alpaca SPCX 10.6 s, SPY 9.1 s; Schwab SPCX / SPY / QQQ / META 9.8 s; min 9.1 s, max 16.9 s (NCPL, quiet). Trades on Alpaca and Schwab are back-filled after a reconnect; the book is not.
+Recording interruption measured from the live store (`restart-gap.json`, 22 instruments): ES / NQ / RTY / MES / MNQ 9.7 s; Alpaca SPCX 10.6 s, SPY 9.1 s; Schwab SPCX / SPY / QQQ / META 9.8 s; min 9.1 s, max 16.9 s (NCPL, a quiet stock: its last print before the stop was 6.4 s earlier). Trades on Alpaca and Schwab are back-filled after a reconnect; the book is not.
 
 ## Checks actually run after the install (13:14–13:18 CT)
 

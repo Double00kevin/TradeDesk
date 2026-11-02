@@ -60,7 +60,7 @@ Found (added to the batch):
 
 ## Installed (13:14 CT) and what the first look afterwards found
 
-All three phases merged (839da30, eae8c80, 6fb1eff) and installed at 13:14 CT during the session on Kevin's word ([install handoff](2026-11-02-install-monday-batch.md)): items 1, 2, 4, 8, 9, 12, 14 and 15 seen working on the live desk or in the hub log; items 3, 6, 10 and 11 confirmed through the log and the snapshot endpoint. Residuals for the next batch:
+All three phases merged (839da30, eae8c80, 6fb1eff) and installed at 13:14 CT during the session on Kevin's word ([install handoff](2026-11-02-install-monday-batch.md)): items 2, 4, 8, 9, 12 and 15 seen working on the live desk or in the hub log; items 3, 6 and 11 confirmed through the log and the snapshot endpoint; items 1, 10 and 14 rest on the branches' tests until Kevin's desk checklist (the chart with gamma on, a Schwab chart's volume line, the Disconnect button). Residuals for the next batch:
 
 16. **Two previous-close values on a Schwab stock, now both dated Friday.** The DOM reads 755.72 (Schwab's previous-close field) and the charts 757.12 (the daily bar's close, which looks like the extended-hours last: Saturday's chain line had "underlying last 755.72 at 16:15 ET" and "Schwab underlying price 757.12 at 20:00 ET"). Pick one definition, the official close, for both, and label it.
 17. **The DOM on the Alpaca source shows "prior close —"** (Alpaca sends no previous-close line) while the chart on the same source shows "vs prev close 135.66 (10-30)" from the daily bars. Give the DOM the same reference.
