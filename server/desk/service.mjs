@@ -123,7 +123,7 @@ const DEFAULT_SETTINGS = {
  */
 export function sourceStopLine(name, s) {
   const notes = ['reason ' + s.reason, s.exit !== undefined ? (s.exit === null ? 'no exit code' : 'exit code ' + s.exit) : null, s.detail || null].filter(Boolean);
-  return '[desk] ' + name + ' ' + s.state + ' — ' + stopCauseText(s.reason) + (s.state === 'reconnecting' ? ' — restarting' : '') + ' (' + notes.join(', ') + ')';
+  return '[desk] ' + name + ' ' + s.state + ' — ' + stopCauseText(s.reason, name) + (s.state === 'reconnecting' ? ' — restarting' : '') + ' (' + notes.join(', ') + ')';
 }
 export function clampReplayBars(rows, firstUs) { return (rows || []).filter(r => r[4] < firstUs && !(r[5] > firstUs)); }
 const REPLAY_KEY = /^[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/;
@@ -249,6 +249,7 @@ export class DeskService {
     if (this.patterns.error) console.error('[desk] ' + this.patterns.error);
     await this.alerts.load();
     await this.browserState.load().catch(() => null);
+    void this.browserState.sweep().catch(() => null); // leftover browser-state.json.*.tmp files older than an hour (item 4, November 2, 2026); not awaited: thousands of unlinks must not delay the start
     const r = this.settings.recorder;
     this.writerLog = writerLog(this.runtime); // P2: which desk run wrote each recording segment
     this.recorder = new Recorder(join(this.runtime, 'live-store'), { enabled: r.enabled, retentionDays: r.retentionDays, maxBytes: r.maxGB * 1024 ** 3, onSegment: this.writerLog });
@@ -544,7 +545,7 @@ export class DeskService {
    * An alert for a key that is not a desk market (an option a gamma board subscribed, an unknown symbol) is only logged.
    */
   instrumentAlert(name, line) {
-    const [, key, detail = null, message = null, code = null] = line, text = sourceAlertText({ message, code });
+    const [, key, detail = null, message = null, code = null] = line, text = sourceAlertText({ message, code }, name);
     const market = typeof key === 'string' ? this.markets.get(name + '|' + key) : null, before = market?.sourceAlert;
     if (!before || before.message !== message || before.code !== code || before.detail !== detail)
       console.log('[desk] ' + name + ' ' + (typeof key === 'string' ? key : '?') + ' service-error' + (detail ? ' (' + detail + ')' : '') + (text ? ': ' + text : '') + (market ? '' : ' — not a desk market'));
@@ -559,7 +560,7 @@ export class DeskService {
     const [, state, reason, detail, message = null, code = null] = line, exit = line.length > 6 ? line[6] : undefined, before = this.sourceStatus[name];
     this.sourceStatus[name] = { ...before, state, reason, detail, message, code, exit, since: Date.now() };
     if ((message != null || code != null) && (before?.message !== message || before?.code !== code || before?.reason !== reason))
-      console.log('[desk] ' + name + ' ' + state + ' — ' + reason + (detail ? ' (' + detail + ')' : '') + ': ' + sourceAlertText({ message, code }));
+      console.log('[desk] ' + name + ' ' + state + ' — ' + reason + (detail ? ' (' + detail + ')' : '') + ': ' + sourceAlertText({ message, code }, name));
     // Every stop, error, exit or restart of a source: one server.log line with its cause, reason id and exit code
     // (docs/LIVE_PROTOCOL.md#bridge-supervision).
     else if ((['stopped', 'error', 'unavailable'].includes(state) || exit !== undefined) && !(before?.state === state && before?.reason === reason && before?.detail === detail && before?.exit === exit)) console.log(sourceStopLine(name, this.sourceStatus[name])); // a repeat of the same status is not logged again

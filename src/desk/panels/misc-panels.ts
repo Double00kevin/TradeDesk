@@ -14,7 +14,8 @@ import type { Panel } from './panel';
 /** A number as plain decimal text (6J's tick 0.0000005, not 5e-7). */
 const plainNumber = (n: any) => typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('en-US', { maximumFractionDigits: 20, useGrouping: false }) : String(n);
 import { finishProfile } from '../studies';
-import { sourceAlertText, sourceStatusText, bookStateText, sideBasisText } from '../../core/source-status.mjs';
+import { sourceAlertText, sourceStatusText, bookStateText, sideBasisText, SOURCE_LABELS } from '../../core/source-status.mjs';
+import { deskCalendar } from '../calendar-install';
 import { windowMemoryText, windowHeapOver } from '../../core/window-memory.mjs';
 import { auctionPrintsCached, sessionTotals, AUCTION_RULE_TEXT } from '../../core/auctions.mjs';
 
@@ -109,7 +110,7 @@ export function createStatsPanel(ctx: DeskContext, state: any, doc: Document, ti
       ...((st => st ? [['Market state', stateText(st)] as [string, string], ['Trade date', st.tradeDate + (st.day.name ? ' · ' + st.day.name : '') + (st.day.earlyClose ? ' · early close ' + st.day.earlyClose : '') + (st.day.covered === 'after' ? ' · beyond the calendar end' : '')] as [string, string]] : [])(marketStateOf(s))),
       ['Book', bookStateText(s.bookState, s.bookRefused).replace(/^book /, '') + (s.mboState === 'ready' ? ' · MBO ready' : s.mboState !== 'empty' ? ' · MBO ' + s.mboState : '')], ['History', s.history + (s.historyAmbiguous ? ' · ' + s.historyAmbiguous + ' back-fill group(s) ambiguous' : '') + (s.historySideConflicts ? ' · ' + s.historySideConflicts + ' contract(s) with conflicting aggressor side' : '')],
       ...(s.replayAt || s.subscription.state === 'none' ? [] : [['Subscription', s.subscription.state + (s.subscription.reason ? ' (' + s.subscription.reason + ')' : '')] as [string, string]]),
-      ...(s.sourceAlert ? [['Provider message', sourceAlertText(s.sourceAlert) + (s.sourceAlert.detail ? ' (' + s.sourceAlert.detail + ')' : '') + ' · at ' + new Date(s.sourceAlert.at).toLocaleString('en-US', { hour12: false })] as [string, string]] : []), // the source's service error about this instrument, with its time (server instrumentAlert)
+      ...(s.sourceAlert ? [['Provider message', sourceAlertText(s.sourceAlert, s.source) + (s.sourceAlert.detail ? ' (' + s.sourceAlert.detail + ')' : '') + ' · at ' + new Date(s.sourceAlert.at).toLocaleString('en-US', { hour12: false })] as [string, string]] : []), // the source's service error about this instrument, with its time (server instrumentAlert)
       ['Trade corrections', correctionText(s.corrections)],
       ['Tick / point value', plainNumber(inst.tickSize) + ' / ' + plainNumber(inst.pointValue) + ' ' + inst.currency], ['Reference data', inst.source],
     ];
@@ -118,14 +119,62 @@ export function createStatsPanel(ctx: DeskContext, state: any, doc: Document, ti
   return { element: root, kind: 'stats', state: () => ({ ...state, marketId: binding.id, link: binding.link }), dispose: () => { stop(); binding.dispose(); }, setMarket: binding.setMarket, retarget: binding.retarget };
 }
 
-/** Connection, recorder and data settings. */
-export async function connectionDialog(ctx: DeskContext, doc: Document = document) {
-  const status = ctx.stores.status || {}, r = status.sources?.rithmic || {}, rec = ctx.conn.hello?.settings?.recorder || {};
+/** The Disconnect button stops Rithmic only (the hub's `disconnect` request names one source), and its label says so. */
+export const DISCONNECT_LABEL = 'Disconnect Rithmic';
+/** A source the desk is using or getting back: stopping it now loses live data and recording. */
+const RUNNING = new Set(['connected', 'connecting', 'reconnecting', 'degraded']);
+/**
+ * The sources a dialog choice stops. "Disconnect Rithmic" stops Rithmic. Every button saves the settings first, and a
+ * Schwab or Alpaca toggle switched off stops that source (DeskService, the `settings` case): the only click in this
+ * dialog that stops Alpaca or Schwab (the 07:08 CT Alpaca stop on November 2, 2026 reads that way in the hub log, "operator
+ * stop"). `settings`: the hub's current settings (ctx.conn.hello.settings); a toggle that already matches them stops nothing.
+ */
+export function sourcesStopped(choice: string, form: { schwab?: boolean; alpaca?: boolean }, settings: any): string[] {
+  const out: string[] = [];
+  if (choice === 'disconnect') out.push('rithmic');
+  if (choice === 'save' || choice === 'connect' || choice === 'disconnect') {
+    if (form.schwab === false && (settings?.schwab?.enabled ?? true)) out.push('schwab');
+    if (form.alpaca === false && (settings?.alpaca?.enabled ?? true)) out.push('alpaca');
+  }
+  return out;
+}
+/**
+ * The one question asked before a stop, or null when none is needed. Asked only for a source that is running (connected,
+ * connecting, reconnecting or degraded) while its market is open by the exchange calendar — CME for Rithmic, US equities
+ * for Schwab and Alpaca, in any phase (overnight, pre-market and post-market included: the feed and the recording are
+ * live then too; a day the calendar does not know counts as open — asking is the harmless mistake). A source already
+ * stopped, or a stop outside market hours, asks nothing. `title` names the dialog, `action` its stop button, `text` the question.
+ */
+export function stopQuestion(stops: string[], sources: any, marketOpen: (exchange: 'CME' | 'US') => boolean): { title: string; action: string; text: string } | null {
+  const live = stops.filter(n => RUNNING.has(sources?.[n]?.state) && marketOpen(n === 'rithmic' ? 'CME' : 'US'));
+  if (!live.length) return null;
+  const names = live.map(n => (SOURCE_LABELS as Record<string, string>)[n] || n).join(' and '), one = live.length === 1;
+  return { title: 'Stop ' + names + '?', action: 'Stop ' + names, text: 'Stop ' + names + ' now, while the market is open? ' + (one ? 'Its' : 'Their') + ' live data and recording stop until ' + (one ? 'it is' : 'they are') + ' connected again.' };
+}
+/** The calendar says the market is open at `ms`, or does not know the day (then the desk asks rather than stops a live feed unasked). */
+export const marketOpenAt = (exchange: 'CME' | 'US', ms: number) => ['open', 'unknown'].includes(deskCalendar.marketState(exchange, null, ms).state);
+const marketOpenNow = (exchange: 'CME' | 'US') => marketOpenAt(exchange, Date.now());
+/**
+ * The dialog's status lines, one per source the hub reports (Rithmic always; Schwab and Alpaca once the hub registered
+ * them): the same facts as the top bar's chips, in the shared wording (sourceStatusText), the provider's own message apart.
+ */
+export function sourceStatusLines(sources: any): { source: string; label: string; status: string; alert: string }[] {
+  const out: { source: string; label: string; status: string; alert: string }[] = [];
+  for (const name of ['rithmic', 'schwab', 'alpaca'] as const) {
+    const s = sources?.[name]; if (!s && name !== 'rithmic') continue;
+    out.push({ source: name, label: SOURCE_LABELS[name], status: sourceStatusText(s ? { ...s, message: null, code: null } : null, name), alert: sourceAlertText(s, name) });
+  }
+  return out;
+}
+
+/** Connection, recorder and data settings. `edited`: the form's values to show again (after "Keep running" on the stop question). */
+export async function connectionDialog(ctx: DeskContext, doc: Document = document, edited?: Record<string, any>) {
+  const status = ctx.stores.status || {}, sources = status.sources || {}, rec = ctx.conn.hello?.settings?.recorder || {};
   const info = h('div', { class: 'conn-info', doc },
     h('p', { doc }, h('b', { doc }, 'Live data: '), 'Rithmic through your running R|Trader Pro (Allow Plug-ins on). TradeDesk joins as a plug-in on this computer; your R|Trader Pro session stays logged in.'),
-    // The cause of a stop in words (operator stop, hub heartbeat lost, login rejected, …) with the exit code (LIVE_PROTOCOL bridge supervision).
-    h('p', { doc }, 'Status: ', h('b', { doc }, sourceStatusText({ ...r, message: null, code: null }))),
-    sourceAlertText(r) ? h('p', { doc }, 'Provider message: ', h('b', { doc }, sourceAlertText(r))) : '',
+    // One line per source: the cause of a stop in words (operator stop, hub heartbeat lost, login rejected, …) with the exit code (LIVE_PROTOCOL bridge supervision); a provider's own message on its own line.
+    ...sourceStatusLines(sources).flatMap(l => [h('p', { doc }, l.label + ' status: ', h('b', { doc }, l.status)), l.alert ? h('p', { doc }, l.label + ' provider message: ', h('b', { doc }, l.alert)) : '']),
+    h('p', { class: 'form-hint', doc }, '"' + DISCONNECT_LABEL + '" stops Rithmic only. The Schwab and Alpaca toggles below stop or start those sources when you click Save settings, Connect Rithmic or Disconnect Rithmic (each of those saves the settings first). While a source is running during market hours the desk asks once before stopping it.'),
     h('p', { class: 'form-hint', doc }, 'The R|Trader Pro login used by the bridge is stored only in Windows Credential Manager (saved once by the TradeDesk launcher). It never passes through this page.'));
   const f = form([
     { key: 'autoConnect', label: 'Connect to Rithmic automatically when the desk starts', type: 'toggle' },
@@ -136,11 +185,18 @@ export async function connectionDialog(ctx: DeskContext, doc: Document = documen
     { key: 'schwab', label: 'Schwab: stocks/ETFs and options gamma (log in with TradeDesk.cmd schwab-login; Schwab asks every 7 days)', type: 'toggle' },
     { key: 'alpaca', label: 'Alpaca: stock trades, quotes and bars (store your keys with TradeDesk.cmd alpaca-keys); the aggressor side is inferred by the quote rule', type: 'toggle' },
     { key: 'alpacaFeed', label: 'Alpaca feed: iex = Basic plan (IEX exchange only, 30 symbols), sip = Algo Trader Plus (every US exchange)', type: 'select', options: [['iex', 'iex (Basic)'], ['sip', 'sip (Algo Trader Plus)']] },
-  ], { schwab: ctx.conn.hello?.settings?.schwab?.enabled ?? true, alpaca: ctx.conn.hello?.settings?.alpaca?.enabled ?? true, alpacaFeed: ctx.conn.hello?.settings?.alpaca?.feed ?? 'iex', autoConnect: ctx.conn.hello?.settings?.autoConnect ?? true, recorderEnabled: rec.enabled ?? true, retentionDays: rec.retentionDays ?? 30, maxGB: rec.maxGB ?? 50, includeConditionTrades: ctx.conn.hello?.settings?.includeConditionTrades ?? true }, doc);
+  ], edited || { schwab: ctx.conn.hello?.settings?.schwab?.enabled ?? true, alpaca: ctx.conn.hello?.settings?.alpaca?.enabled ?? true, alpacaFeed: ctx.conn.hello?.settings?.alpaca?.feed ?? 'iex', autoConnect: ctx.conn.hello?.settings?.autoConnect ?? true, recorderEnabled: rec.enabled ?? true, retentionDays: rec.retentionDays ?? 30, maxGB: rec.maxGB ?? 50, includeConditionTrades: ctx.conn.hello?.settings?.includeConditionTrades ?? true }, doc);
   const body = h('div', { doc }, info, f.el);
   const choice = await dialog('Connection & recording', body, [
-    { id: 'signals', label: 'Signal detection…', kind: 'outline' }, { id: 'connect', label: 'Connect Rithmic', kind: 'primary' }, { id: 'disconnect', label: 'Disconnect', kind: 'outline' }, { id: 'save', label: 'Save settings', kind: 'primary' }], doc);
+    { id: 'signals', label: 'Signal detection…', kind: 'outline' }, { id: 'connect', label: 'Connect Rithmic', kind: 'primary' }, { id: 'disconnect', label: DISCONNECT_LABEL, kind: 'outline' }, { id: 'save', label: 'Save settings', kind: 'primary' }], doc);
   const v = f.get();
+  // Asked once, before anything is sent, from the sources' states at the click (the status refreshes every second while the
+  // dialog is open). "Keep running" (or Escape) brings the form back with every edit kept; nothing is saved or stopped.
+  const question = stopQuestion(sourcesStopped(choice, v, ctx.conn.hello?.settings), ctx.stores.status?.sources || {}, marketOpenNow);
+  if (question) {
+    const answer = await dialog(question.title, h('p', { doc }, question.text), [{ id: 'keep', label: 'Keep running', kind: 'primary' }, { id: 'stop', label: question.action, kind: 'warn' }], doc);
+    if (answer !== 'stop') return connectionDialog(ctx, doc, v);
+  }
   if (choice === 'save' || choice === 'connect' || choice === 'disconnect') {
     await ctx.conn.request('settings', { patch: { autoConnect: v.autoConnect, includeConditionTrades: v.includeConditionTrades, recorder: { enabled: v.recorderEnabled, retentionDays: v.retentionDays, maxGB: v.maxGB }, schwab: { enabled: v.schwab }, alpaca: { enabled: v.alpaca, feed: v.alpacaFeed } } })
       .then((r: any) => { if (ctx.conn.hello && r?.settings) ctx.conn.hello.settings = r.settings; }).catch(e => toast((e as Error).message, 'error', doc));
