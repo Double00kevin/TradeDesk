@@ -49,7 +49,12 @@ export const STOP_CAUSES = {
   'auth-timeout': 'Alpaca authentication timed out',
   'connect-failed': 'could not connect to Alpaca',
   'stream-error': 'Alpaca stream error',
+  // Schwab (server/desk/schwab.mjs)
+  'login-needed': 'Schwab login needed',
+  'token-renewal-failed': 'Schwab login could not be renewed',
 };
+/** The sources' names as the desk writes them (the connection dialog's status lines, the stop question). */
+export const SOURCE_LABELS = { rithmic: 'Rithmic', schwab: 'Schwab', alpaca: 'Alpaca', sim: 'Simulator' };
 /** Plain words for a market's aggressor-side provenance (DeskService.SIDE_BASIS; shown in Session stats). */
 export const SIDE_BASIS_TEXT = {
   'exchange-stated': 'exchange-stated (the feed reports the aggressor; a blank side stays unknown)',

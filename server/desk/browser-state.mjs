@@ -4,12 +4,19 @@
 // (scripts/desk/backup.mjs writes desk/browser-restore.json) the hub announces the restore id; until a window that applied it
 // saves, saves from other windows are refused so a stale window cannot overwrite the restored state.
 
-import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile, writeFile, rename, mkdir, unlink, readdir, stat } from 'node:fs/promises';
+import { join, basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 export const BROWSER_STATE_VERSION = 1, BROWSER_STATE_MAX = 8 * 1024 * 1024;
+/** A leftover temporary file younger than this is left alone by the sweep: it could belong to a write still running. */
+export const TEMP_SWEEP_AGE_MS = 60 * 60 * 1000;
 const ID = /^[0-9a-f-]{36}$/;
+/** The temporary names write() uses: browser-state.json.<uuid>.tmp (and nothing else). */
+const TEMP_NAME = /^browser-state\.json\.[^\\/]+\.tmp$/;
+/** Windows refuses to replace a file another program holds open (a backup copy, a virus scan): one more try after a pause. */
+const RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']), RETRY_AFTER_MS = 100;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /** Validated key map (string → string, every key `tradedesk.`), or throws. */
 export function checkKeys(keys) {
@@ -24,13 +31,74 @@ export function checkKeys(keys) {
 }
 
 export class BrowserState {
-  constructor(runtime) { this.dir = join(runtime, 'desk'); this.path = join(this.dir, 'browser-state.json'); this.markerPath = join(this.dir, 'browser-restore.json'); this.pending = null; }
+  constructor(runtime, { log = console.log } = {}) {
+    this.dir = join(runtime, 'desk'); this.path = join(this.dir, 'browser-state.json'); this.markerPath = join(this.dir, 'browser-restore.json'); this.pending = null;
+    this.log = log; this.writes = Promise.resolve(); this.queued = new Map(); this.failures = 0; this.failLogAt = 0; this.failSkipped = 0;
+  }
   /** Read the restore marker (start-up). A marker already applied is not pending. */
   async load() {
     try { const m = JSON.parse(await readFile(this.markerPath, 'utf8')); this.pending = m && ID.test(m.id) && !m.appliedAt ? { id: m.id, at: m.at } : null; } catch { this.pending = null; }
     return this.pending;
   }
-  async write(path, value) { await mkdir(this.dir, { recursive: true }); const temp = path + '.' + randomUUID() + '.tmp'; await writeFile(temp, JSON.stringify(value)); await rename(temp, path); }
+  /**
+   * Write `value` to `path` through a temporary file next to it, the same way the hub writes settings.json
+   * (DeskService.saveSettings): writes run one at a time, and a write asked for while an earlier one is still waiting its
+   * turn replaces that one's value instead of adding a file write (the last value wins, so a burst of saves is one write).
+   * A failed write (the rename refused while another program holds the file, the disk full, …) removes its own temporary
+   * file before it rejects; nothing is left behind. Until November 2, 2026 the failure left the temporary file (2,859 of
+   * them on the live desk, 168 MB) and nothing was logged; sweep() removes those at start-up.
+   */
+  write(path, value) {
+    const waiting = this.queued.get(path);
+    if (waiting) { waiting.value = value; return waiting.promise; }
+    const entry = { value, promise: null };
+    entry.promise = this.writes.then(() => { this.queued.delete(path); return this.writeNow(path, entry.value); });
+    this.writes = entry.promise.catch(() => {}); // the chain goes on after a failure; the failure reaches the caller through entry.promise
+    this.queued.set(path, entry);
+    return entry.promise;
+  }
+  async writeNow(path, value) {
+    await mkdir(this.dir, { recursive: true });
+    const temp = path + '.' + randomUUID() + '.tmp', text = JSON.stringify(value);
+    try {
+      await writeFile(temp, text);
+      try { await rename(temp, path); }
+      catch (e) { if (!RETRY_CODES.has(e.code)) throw e; await sleep(RETRY_AFTER_MS); await rename(temp, path); }
+    } catch (e) {
+      await unlink(temp).catch(() => {});
+      this.noteFailure(path, e);
+      throw e;
+    }
+  }
+  /** One log line per failure, at most one a minute (the mirror retries every 30 s; a locked file would otherwise fill the log). */
+  noteFailure(path, e) {
+    this.failures++;
+    const now = Date.now();
+    if (now - this.failLogAt < 60000) { this.failSkipped++; return; }
+    this.log('[desk] browser state: write of ' + basename(path) + ' failed (' + (e?.code || e?.message || e) + '); temporary file removed, the window saves again in 30 s' + (this.failSkipped ? ' (' + this.failSkipped + ' earlier failure(s) not logged)' : ''));
+    this.failLogAt = now; this.failSkipped = 0;
+  }
+  /**
+   * Start-up sweep: remove the temporary files an earlier hub left next to browser-state.json (write() before November 2,
+   * 2026 kept them when the rename failed). Only plain files named browser-state.json.<anything>.tmp in the desk folder
+   * and older than `maxAgeMs` (one hour: a younger one could belong to a write still running) are removed; every other
+   * file, and every directory, stays. Logs how many it removed. Returns { removed, kept, failed }.
+   */
+  async sweep({ now = Date.now(), maxAgeMs = TEMP_SWEEP_AGE_MS, log = this.log } = {}) {
+    const out = { removed: 0, kept: 0, failed: 0 };
+    let names; try { names = await readdir(this.dir); } catch { return out; }
+    for (const name of names) {
+      if (!TEMP_NAME.test(name)) continue;
+      const p = join(this.dir, name);
+      try {
+        const s = await stat(p);
+        if (!s.isFile() || now - s.mtimeMs < maxAgeMs) { out.kept++; continue; }
+        await unlink(p); out.removed++;
+      } catch { out.failed++; }
+    }
+    if (out.removed || out.failed) log('[desk] browser state: removed ' + out.removed + ' leftover temporary file(s) older than ' + Math.round(maxAgeMs / 60000) + ' min from ' + this.dir + (out.kept ? ' (' + out.kept + ' younger one(s) kept)' : '') + (out.failed ? ' (' + out.failed + ' could not be removed)' : ''));
+    return out;
+  }
   /** The kept browser state ({ version, savedAt, keys }) or null. */
   async get() { try { return JSON.parse(await readFile(this.path, 'utf8')); } catch { return null; } }
   /**

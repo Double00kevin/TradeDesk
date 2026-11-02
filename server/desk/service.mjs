@@ -249,6 +249,7 @@ export class DeskService {
     if (this.patterns.error) console.error('[desk] ' + this.patterns.error);
     await this.alerts.load();
     await this.browserState.load().catch(() => null);
+    void this.browserState.sweep().catch(() => null); // leftover browser-state.json.*.tmp files older than an hour (item 4, November 2, 2026); not awaited: thousands of unlinks must not delay the start
     const r = this.settings.recorder;
     this.writerLog = writerLog(this.runtime); // P2: which desk run wrote each recording segment
     this.recorder = new Recorder(join(this.runtime, 'live-store'), { enabled: r.enabled, retentionDays: r.retentionDays, maxBytes: r.maxGB * 1024 ** 3, onSegment: this.writerLog });
