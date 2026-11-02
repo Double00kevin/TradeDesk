@@ -1048,8 +1048,9 @@ export class SchwabSource {
       for (const k of r?.candles || []) this.emit(['BAR', c.id, key, daily ? 'daily' : 'minute', k.datetime * 1000, k.datetime * 1000 + step, k.open, k.high, k.low, k.close, k.volume ?? 0, 0, -1, -1, null, null, '', null]);
       this.emit(['BARE', c.id, key, 0]);
       if (daily && this.subs.has(sym)) { // the newest five daily bars held and answered, merged by date (a request for an older window, or a replay's routed through this source, adds nothing newer)
-        const s = this.pcState(sym), byDate = new Map(s.dailyBars.map(b => [b.date, b]));
-        for (const k of r?.candles || []) if (finite(k.close) > 0) byDate.set(nyDate(k.datetime), { value: Number(k.close), date: nyDate(k.datetime) });
+        const s = this.pcState(sym), byDate = new Map(s.dailyBars.map(b => [b.date, b])), now = this.now();
+        const forming = now - sessionStart('US', now) < 16 * 3600e3 ? tradingDate('US', now) : null; // today's candle while its session runs: its close is the last print so far, not a close
+        for (const k of r?.candles || []) if (finite(k.close) > 0 && nyDate(k.datetime) !== forming) byDate.set(nyDate(k.datetime), { value: Number(k.close), date: nyDate(k.datetime) });
         s.dailyBars = [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)).slice(-5);
       }
       if (this.subs.has(sym)) this.previousClose(key, r);

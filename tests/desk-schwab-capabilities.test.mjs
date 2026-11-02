@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { acceptUpgrade } from '../server/desk/ws.mjs';
 import { MemoryCredStore } from '../server/desk/credstore.mjs';
 import {
-  SCHWAB_TARGET, bundle, nyDate, previousTradingDate, SchwabSource, SchwabApi, SchwabAuth, normaliseChain, normaliseExpirationChain, normaliseMarketHours, hoursPhase, MarketCalendar,
+  SCHWAB_TARGET, bundle, nyDate, SchwabSource, SchwabApi, SchwabAuth, normaliseChain, normaliseExpirationChain, normaliseMarketHours, hoursPhase, MarketCalendar,
   normaliseMovers, entitlementFacts, loginFacts, chartEquityBar, chartLayoutsMatching, CHART_EQUITY_LAYOUTS, EQUITY_QUOTE_FIELDS, equityFields, optionFields, OPTION_FIELDS, bookSnapshot, mergeBooks, BOOK_STALE_MS,
 } from '../server/desk/schwab.mjs';
 import { bookEventCode } from '../server/desk/book-events.mjs';
@@ -24,7 +24,10 @@ import { Market } from '../server/desk/market.mjs';
 const CONFIG = { client_id: 'APPKEY123', client_secret: 'sec:ret', redirect_uri: 'https://127.0.0.1:8182', scopes: '' };
 const DAY = 86400e3;
 const iso = ms => new Date(ms).toISOString().replace('Z', '+00:00');
-const token = () => bundle(CONFIG, { access_token: 'A0', refresh_token: 'R0', expires_at: iso(Date.now() + 25 * 60e3), received_at: iso(Date.now()), scope: null, refresh_expiry: 'unknown', refresh_issued_at: iso(Date.now() - DAY) });
+const tokenAt = ms => bundle(CONFIG, { access_token: 'A0', refresh_token: 'R0', expires_at: iso(ms + 25 * 60e3), received_at: iso(ms), scope: null, refresh_expiry: 'unknown', refresh_issued_at: iso(ms - DAY) });
+const token = () => tokenAt(Date.now());
+/** A source whose clock is pinned to `ms` (its saved token is minted at that time, so the login is valid under the pinned clock). */
+const pinned = ms => ({ now: () => ms, store: new MemoryCredStore({ [SCHWAB_TARGET]: tokenAt(ms) }) });
 const until = async (fn, ms = 3000) => { const t0 = Date.now(); while (!fn()) { if (Date.now() - t0 > ms) throw Error('timeout'); await new Promise(r => setTimeout(r, 20)); } };
 
 /** Stand-in Schwab: REST routes from `routes` (path → (url) => [status, body]) and a streamer whose LOGIN answers `loginReply`. */
@@ -190,7 +193,7 @@ test('LEVELONE_EQUITIES: fields 9–12, 17, 18, 32, 33 and the delayed flag per 
   for (const n of [9, 10, 11, 12, 17, 18, 32, 33]) assert.ok(EQUITY_QUOTE_FIELDS.split(',').includes(String(n)), 'field ' + n);
   assert.deepEqual(equityFields({ key: 'SCHW', delayed: true, 9: 300, 10: 151.48, 11: 146.15, 12: 142.41, 17: 146.43, 18: 7.401, 32: 'Halted', 33: 149.811 }),
     { lastSize: 300, high: 151.48, low: 146.15, close: 142.41, open: 146.43, netChange: 7.401, mark: 149.811, status: 'Halted', delayed: true });
-  const f = await fakeSchwab(), { src, lines, facts } = await startSource(f);
+  const f = await fakeSchwab(), { src, lines, facts } = await startSource(f, pinned(Date.UTC(2026, 10, 3, 15))); // the source's clock: Tuesday November 3, 10:00 ET (inside the session)
   src.send({ op: 'sub', id: 1, ex: 'US', sym: 'SPY' }); src.send({ op: 'sub', id: 2, ex: 'US', sym: 'AAPL' });
   await until(() => f.calls.ws.filter(r => r.service === 'LEVELONE_EQUITIES').length === 2);
   assert.equal(f.calls.ws.find(r => r.service === 'LEVELONE_EQUITIES').parameters.fields, EQUITY_QUOTE_FIELDS);
@@ -202,8 +205,8 @@ test('LEVELONE_EQUITIES: fields 9–12, 17, 18, 32, 33 and the delayed flag per 
   await until(() => facts()?.delayed?.AAPL === true && m.stats.settle != null);
   assert.equal(facts().delayed.SPY, false); assert.equal(facts().quotes.AAPL.status, 'Halted'); assert.equal(facts().quotes.SPY.mark, 512.31);
   assert.deepEqual([m.stats.high, m.stats.low, m.stats.open, m.stats.settle], [51255, 50910, 51050, 51000]); // ticks of 0.01
-  // Field 12 arrives undated; the line dates it the previous trading date (tests/desk-schwab-previous-close.test.mjs has the Monday case).
-  assert.deepEqual(lines.find(l => l[0] === 'SP' && l[1] === 'US:SPY'), ['SP', 'US:SPY', 510, 'previous-close', previousTradingDate(t), t * 1000, 'U']);
+  // Field 12 arrives undated; seen inside Tuesday's session it is dated Monday November 2 (tests/desk-schwab-previous-close.test.mjs has the Monday and weekend cases).
+  assert.deepEqual(lines.find(l => l[0] === 'SP' && l[1] === 'US:SPY'), ['SP', 'US:SPY', 510, 'previous-close', '2026-11-02', t * 1000, 'U']);
   // A 0 high/low/open (no regular-session trade yet) is not sent.
   f.push({ data: [{ service: 'LEVELONE_EQUITIES', timestamp: t, content: [{ key: 'AAPL', 10: 0, 17: 0 }] }] });
   await new Promise(r => setTimeout(r, 60));
@@ -370,17 +373,14 @@ test('ES/NQ gamma: $SPX/$NDX index chains used when the capability check passes 
 
 // ---- (9) previous close, (10) movers ---------------------------------------------------------
 test('price history asks needPreviousClose and gives the previous close; movers are the top 10', async () => {
-  // The stand-in answers the previous weekday's close (worked here from the clock: the New York trading date, one day back before 04:00 ET,
-  // then the weekday before it) — a previous close dated any other day is no longer sent dated (tests/desk-schwab-previous-close.test.mjs).
-  const nyHour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', hourCycle: 'h23' }).format(new Date()));
-  const d = new Date(nyDate(Date.now()) + 'T12:00:00Z'); if (nyHour < 4) d.setUTCDate(d.getUTCDate() - 1);
-  do { d.setUTCDate(d.getUTCDate() - 1); } while ([0, 6].includes(d.getUTCDay()));
-  const prev = d.toISOString().slice(0, 10), pcDate = Date.parse(prev + 'T20:00:00Z'); // 16:00 or 15:00 New York
+  // The source's clock is pinned to Tuesday November 3, 2026, 10:00 ET; the stand-in answers Monday's close (16:00 EST = 21:00Z) — a previous close dated
+  // any other day is no longer sent dated (tests/desk-schwab-previous-close.test.mjs), so a clock-dependent expectation would fail at a weekend.
+  const prev = '2026-11-02', pcDate = Date.UTC(2026, 10, 2, 21);
   const f = await fakeSchwab({ routes: {
     '/marketdata/v1/pricehistory': u => [200, { symbol: u.searchParams.get('symbol'), previousClose: 579.12, previousCloseDate: pcDate, candles: [{ datetime: 1791000000000, open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }] }],
     '/marketdata/v1/movers/%24SPX': u => [200, { screeners: Array.from({ length: 12 }, (_, i) => ({ symbol: 'S' + i, description: 'Name ' + i, direction: 'up', last: 10 + i, change: 1.5 + i, totalVolume: 1000 * (12 - i) })), sort: u.searchParams.get('sort') }],
   } });
-  const { src, lines } = await startSource(f);
+  const { src, lines } = await startSource(f, pinned(Date.UTC(2026, 10, 3, 15)));
   src.send({ op: 'sub', id: 1, ex: 'US', sym: 'SPY' });
   src.send({ op: 'bars', id: 9, ex: 'US', sym: 'SPY', type: 'minute', start: 1790999000, end: 1791000100 });
   src.send({ op: 'bars', id: 10, ex: 'US', sym: 'SPY', type: 'daily', start: 1790000000, end: 1791000100 });

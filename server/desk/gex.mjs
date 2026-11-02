@@ -786,7 +786,7 @@ export class GexService {
     if (this.watch.has(marketId) && !marketId.startsWith('replay')) {
       // Kept only when that source is the view's chosen mode, or the market's only source (a future with no ETF chain: CL, GC, ZN …): a board
       // that `auto` fell back to while Schwab was unavailable is a stopgap and stops with its last watcher (the Sunday-night NQ case).
-      const mode = this.watch.get(marketId)?.mode, onlySource = mode === 'auto' && result.source === 'cme' && !this.underlyingOf(marketId).etf;
+      const mode = this.watch.get(marketId)?.mode, onlySource = mode === 'auto' && result.source === 'cme' && marketId.startsWith('rithmic|') && !this.underlyingOf(marketId).etf; // live markets only: the simulator's boards are not captured on auto
       if (result.status === 'ok' && (result.source === 'cme' || result.source === 'schwab-fop') && (mode === result.source || onlySource)) this.kept.set(marketId, result.source);
       else if (result.status === 'ok') this.kept.delete(marketId);
     }

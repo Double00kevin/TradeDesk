@@ -102,7 +102,8 @@ async function run(state) {
 test('Monday November 2, 2026: Schwab\'s price history answers Thursday (2026-10-29, 769.36); the SP line carries Friday\'s official close dated 2026-10-30 from the quote seen in session, a chart\'s daily bars change nothing, and the DOM says "prior settlement 2026-10-30"', async () => {
   const now = Date.UTC(2026, 10, 2, 15); // Monday 10:00 ET
   const state = { now: () => now, quoteClose: 757.1, prev: { value: 769.36, at: ny0100(2026, 10, 29) }, history: [], dailyCandles: [
-    { datetime: ny0100(2026, 10, 28), open: 1, high: 1, low: 1, close: 765, volume: 1 }, { datetime: ny0100(2026, 10, 29), open: 1, high: 1, low: 1, close: 769.36, volume: 1 }, { datetime: ny0100(2026, 10, 30), open: 1, high: 1, low: 1, close: 757.12, volume: 1 }] };
+    { datetime: ny0100(2026, 10, 28), open: 1, high: 1, low: 1, close: 765, volume: 1 }, { datetime: ny0100(2026, 10, 29), open: 1, high: 1, low: 1, close: 769.36, volume: 1 }, { datetime: ny0100(2026, 10, 30), open: 1, high: 1, low: 1, close: 757.12, volume: 1 },
+    { datetime: ny0100(2026, 11, 2), open: 1, high: 1, low: 1, close: 760.11, volume: 1 }] }; // Monday's own candle, still forming at 10:00 ET (its "close" is the last print): never held
   const { src, lines, m, sp } = await run(state);
   try {
     // The quote's closePrice 757.10 came first (undated from Schwab) → dated Friday by the calendar; Schwab's Thursday 769.36 did not replace it.
