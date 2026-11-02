@@ -32,6 +32,7 @@ import { domImportantLevels, PocDynamic, pocMarks, sessionImbalanceRows, volumeS
 import { studyParams } from '../../core/studylib.mjs';
 import { attachShortcuts } from '../shortcuts';
 import { regimeOf, regimeDisplayOf } from '../chart/heat-derived';
+import { wrapLines } from '../chart/series';
 import { regimeDisplayText } from '../../core/regime.mjs';
 import { capabilityMatrix, featureState } from '../../core/capabilities.mjs';
 import { sourceOf, observedFor } from '../instrument-info';
@@ -528,7 +529,9 @@ export function createDomPanel(ctx: DeskContext, state: any, doc: Document, titl
     const off = featureList.filter(x => x.state === 'disabled'); canvas.dataset.features = featureList.length ? JSON.stringify(featureList) : '';
     if (off.length) {
       g.font = '10px "Segoe UI", system-ui'; g.textAlign = 'left'; g.textBaseline = 'middle';
-      off.forEach((x, i) => { const y = top0 + 8 + i * 13, text = 'Disabled — ' + x.reason, max = Math.max(20, Math.floor((w - 12) / 5.2)); g.fillStyle = rgba(t.panelBg, 0.85); g.fillRect(0, y - 6, w, 13); g.fillStyle = t.warn; g.fillText(text.length > max ? text.slice(0, max - 1) + '…' : text, 4, y); });
+      // A long reason wraps onto a second line at a word boundary before it is cut, as on the chart (Monday Nov 2 item 10).
+      let y = top0 + 8;
+      for (const x of off) for (const line of wrapLines('Disabled — ' + x.reason, Math.max(20, Math.floor((w - 12) / 5.2)), 2)) { g.fillStyle = rgba(t.panelBg, 0.85); g.fillRect(0, y - 6, w, 13); g.fillStyle = t.warn; g.fillText(line, 4, y); y += 13; }
     }
     // TD Wall: rows of active confirmed walls outlined across the ladder (E10 "DOM: the row outlined while active").
     if (own && columns.includes('td')) visible.forEach((k, i) => { const m = own!.rows.get(k); if (m?.wall === 'W') { g.strokeStyle = rgba(m.wallSide ? t.domAsk : t.domBid, 0.9); g.lineWidth = 1.5; g.strokeRect(1.5, top0 + i * rowH + 1.5, w - 3, rowH - 3); } });

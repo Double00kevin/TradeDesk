@@ -74,6 +74,30 @@ export function prevSessionClose(bars: Bar[], i: number, sessionOf: (us: number)
   for (let k = i - 1; k >= 0; k--) if ((bars[k].trades || bars[k].history) && sessionOf(bars[k].start) !== cur) return { tick: bars[k].close, bar: bars[k] };
   return null;
 }
+/**
+ * The previous session's last trade from a reference series (Monday November 2 item 15): a sub-minute chart cannot draw the
+ * minute history, so it keeps the same minute history the minute charts load and takes the close of its newest bar before
+ * `bar` in an earlier session — the reference the 5-minute chart of the same instrument shows. null without one.
+ */
+export function prevSessionCloseFrom(ref: Bar[], bar: Bar, sessionOf: (us: number) => number): { tick: number; bar: Bar } | null {
+  const cur = sessionOf(bar.start);
+  for (let k = ref.length - 1; k >= 0; k--) { const b = ref[k]; if (b.start < bar.start && (b.trades || b.history) && sessionOf(b.start) !== cur) return { tick: b.close, bar: b }; }
+  return null;
+}
+/**
+ * A plot notice split at word boundaries into at most `maxLines` lines of at most `max` characters; the last allowed line is
+ * cut with "…" when text remains (the chart's disabled-feature lines; Monday November 2 item 10).
+ */
+export function wrapLines(text: string, max: number, maxLines: number): string[] {
+  const out: string[] = []; let rest = text.trim();
+  while (rest && out.length < maxLines) {
+    if (rest.length <= max) { out.push(rest); break; }
+    if (out.length === maxLines - 1) { out.push(rest.slice(0, max - 1) + '…'); break; } // the last allowed line: filled, then cut
+    let cut = rest.lastIndexOf(' ', max); if (cut <= 0) cut = max; // a word longer than the line is split
+    out.push(rest.slice(0, cut).trimEnd()); rest = rest.slice(cut).trimStart();
+  }
+  return out;
+}
 /** Candle tone: by direction (close ≥ open up) or by delta (sign of buy − sell; no sides → neutral, never 0). */
 export function candleTone(bar: Bar, by: 'direction' | 'delta'): 'up' | 'down' | 'neutral' {
   if (by === 'direction') return bar.close >= bar.open ? 'up' : 'down';

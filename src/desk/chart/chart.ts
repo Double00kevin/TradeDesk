@@ -3,7 +3,7 @@
 // X is bar-index space (variable-duration bars supported); Y is the instrument tick grid.
 
 import { Bar, BarBuilder, historyBars, periodHistoryBars, joinPeriodBars, overshoot, readSpec, isIntraday, specLabel, dateStartUs } from '../bars';
-import { barState, progressText, prevSessionClose, candleTone, volumeWidths, exchangeDate, seriesPalette, readSeriesColors, silentTapeHalt } from './series';
+import { barState, progressText, prevSessionClose, prevSessionCloseFrom, candleTone, volumeWidths, exchangeDate, seriesPalette, readSeriesColors, silentTapeHalt, wrapLines } from './series';
 import { FLAG, Tape } from '../../core/tape.mjs';
 import { inspectBar, inspectionHtml, type BarInspection, type StudyAt } from './inspect';
 import { pointsNeeded, channelLine, lineTickAt, fibRetracement, fibProjection, fanRays, rewardRisk, firstTouch, boxProfile, type Pt } from './drawings';
@@ -12,7 +12,7 @@ import { readHeatSettings, chooseResolution, heatScaleOf, heatLegend, heatCovera
 import { smoothSeries } from '../../core/regime.mjs';
 import { flowBars, FLOW_LABELS } from '../../core/heat-flow.mjs';
 import { regimeOf, regimeDisplayOf, flowOf, paletteLuts, lutColor, regimeCellPaint } from './heat-derived';
-import { regimeDisplayText } from '../../core/regime.mjs';
+import { regimeDisplayText, REGIME_STATES } from '../../core/regime.mjs';
 import { formatTick, formatVolume, toTick, gridBands } from '../../core/instrument.mjs';
 import { bandOrdinal, ordinalIndex, snapToBand, bandStepLcm } from '../../core/band-grid.mjs';
 import { bandSpreadFor } from './band-spread';
@@ -45,7 +45,7 @@ import { LabelSpace, markGlyph, markPaths, markShape, fitLabelX, glyphBox, GLYPH
 import { legLabel } from '../../core/ownstudies.mjs';
 import { volumeSeries } from '../../core/volumestudy.mjs';
 import { onBandGrid } from '../../core/reference.mjs';
-import { featureState } from '../../core/capabilities.mjs';
+import { featureState, gammaFeatureState, regimeUnavailableText } from '../../core/capabilities.mjs';
 import { mboSeries, mboNeedsBook, MBO_REASON } from '../../core/rule-inputs.mjs';
 import { OWN_STUDIES } from '../../core/ownstudies.mjs';
 import { confirmedSnapshot, diffSnapshots, applyRevisions, type Snapshot, type Revisions } from './revisions';
@@ -93,7 +93,9 @@ const PANE_VALUE_NAMES: Record<string, Record<string, string>> = { tdpace: { I: 
 /** A linked crosshair's instrument and price: shown by charts of the same instrument only (docs/CHART.md#inspection). */
 export type CrosshairAt = { key: string; tick: number | null };
 export type DrawingStyle = { name?: string; color?: string; width?: number; dash?: number; fill?: number; textSize?: number; extend?: boolean };
-export type ChartHost = { drawingStyle?: (type: DrawingType) => DrawingStyle | null; requestHistory: (store: MarketStore, days: number, seconds: number, endS: number) => Promise<any[]>; onConfig: (c: ChartConfig) => void; onCrosshair?: (time: number | null, at?: CrosshairAt) => void; onInspect?: (info: BarInspection | null) => void; alertLevels?: () => { tick: number; label: string }[]; markers?: () => { time: number; tick: number; side: number; label: string; color?: string }[]; gex?: () => GexResult | null;
+export type ChartHost = { drawingStyle?: (type: DrawingType) => DrawingStyle | null; requestHistory: (store: MarketStore, days: number, seconds: number, endS: number, opts?: { profile?: boolean }) => Promise<any[]>; onConfig: (c: ChartConfig) => void; onCrosshair?: (time: number | null, at?: CrosshairAt) => void; onInspect?: (info: BarInspection | null) => void; alertLevels?: () => { tick: number; label: string }[]; markers?: () => { time: number; tick: number; side: number; label: string; color?: string }[]; gex?: () => GexResult | null;
+  /** True while the host watches this market's gamma but the service has not answered yet (the gamma feature is loading, not disabled). */
+  gexPending?: () => boolean;
   /** The option chain behind the TD Hedging Profile column (the gamma panel's `gex-chain` reply: live, or a replay's capture ≤ its clock). */
   optionChain?: () => any | null;
   /** The Overlay Symbol's market store (config.overlay; the panel watches it), or null while none is received (residuals-final item 6). */
@@ -330,7 +332,7 @@ export class Chart {
     this.anchor = !keep ? null : this.anchor ?? this.wanted ?? (!this.view.follow && this.bars.length ? this.timeAnchor() : null);
     if (!keep) this.wanted = null;
     if (!keep || this.store?.id !== store?.id) { this.revSnaps.clear(); this.revs.clear(); } // corrections are tracked per market
-    this.store = store; this.scaleReady = false; this.seenResets = -1; this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = '';
+    this.store = store; this.scaleReady = false; this.seenResets = -1; this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = '';
     if (!keep) { this.view.follow = true; this.tpoMultiOffset = 0; }
     // A horizontal view saved with the workspace (F19.01; restoreView): applied to the first market the chart gets.
     const pv = this.pendingView; if (pv && store) { this.pendingView = null; this.view.spacing = pv.spacing; this.keepSpacing = true; this.view.follow = pv.follow; this.anchor = pv.follow ? null : pv.right; this.wanted = null; }
@@ -374,8 +376,8 @@ export class Chart {
     this.config = { ...this.config, ...patch }; readChartView(this.config);
     // Another history window (docs/CHART.md#navigation "History arriving or replaced"): requested once; the view keeps
     // following, or keeps the time at its right edge while the bars are replaced.
-    if ((historyChanged || continuousChanged) && !specChanged) { this.holdView(); this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = ''; this.combine(); this.requestHistory(); this.placeView(); }
-    if (corporateChanged && !specChanged && !continuousChanged) { this.holdView(); this.buildHistory(); this.combine(); this.placeView(); } // the kept rows, adjusted again (no new request)
+    if ((historyChanged || continuousChanged) && !specChanged) { this.holdView(); this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = ''; this.combine(); this.requestHistory(); this.placeView(); }
+    if (corporateChanged && !specChanged && !continuousChanged) { this.holdView(); this.buildHistory(); this.buildReference(); this.combine(); this.placeView(); } // the kept rows, adjusted again (no new request)
     if (patch.tpo) this.config.tpo = readTpoSettings(patch.tpo).settings; // a template or caller may carry an older/malformed value
     if (patch.footprint) this.config.footprint = readFootprintSettings(patch.footprint).settings; // likewise: older templates lack the newer footprint fields
     if (patch.sessionMode !== undefined || patch.sessionWindow !== undefined) { const r = readReset(this.config.sessionMode, this.config.sessionWindow); this.config.sessionMode = r.mode; this.config.sessionWindow = r.window; }
@@ -383,7 +385,7 @@ export class Chart {
     if (patch.autoScale === true) this.config.scaleView = undefined;
     // Another bar type: rebuilt from the tape, following, and its history requested again (docs/CHART.md#bars, October 21
     // fix 1 — before, the history of the new bar type was only requested on a store reset or a new session).
-    if (specChanged) { this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = ''; this.rebuild(); this.view.follow = true; this.userView(); this.requestHistory(); }
+    if (specChanged) { this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = ''; this.rebuild(); this.view.follow = true; this.userView(); this.requestHistory(); }
     // Panes, profile columns and the stats grid change the layout even when the size does not.
     if (patch.studies) this.config.panes = syncStudyPanes(this.config.panes, this.config.studies); // a study-library study shown in a pane gets its own pane
     // A removed or turned-off instance's resumable state goes with it (docs/STUDIES.md#instances).
@@ -480,10 +482,11 @@ export class Chart {
   }
   private requestHistory() {
     const s = this.store, spec = this.config.spec; if (!s?.ready) return; // not ready: the first reset asks
-    if (this.config.historyPrecision === 'tick') { this.requestTickHistory(); return; } // tick precision: the tape only (docs/CHART.md#bars), plus the earlier sessions' prints when asked (F06.04)
+    if (this.config.historyPrecision === 'tick') { this.refHistory = []; this.refRows = null; this.refKey = ''; this.requestTickHistory(); return; } // tick precision: the tape only (docs/CHART.md#bars), plus the earlier sessions' prints when asked (F06.04)
     if (spec.kind !== 'time' && spec.kind !== 'period') return;
     const seconds = spec.kind === 'period' ? 86400 : spec.seconds, days = spec.kind === 'period' ? this.config.periodDays : this.config.historyDays;
-    if (days <= 0 || (seconds % 60 !== 0 && seconds < 86400)) return;
+    if (days <= 0) return;
+    if (seconds % 60 !== 0 && seconds < 86400) { this.requestReferenceHistory(s, days); return; } // sub-minute bars: no drawable history; the previous-close reference only
     // History ends at the open of the store's session. A replay store holds a seed (its first recorded
     // event, replay.firstUs) until the first print establishes the session, so the seed is taken to its
     // session's open; when the session changes (first print in a later session, a roll) history is
@@ -509,6 +512,28 @@ export class Chart {
       // and 8 — before, the view moved by the change in the bar count, past the data or towards the newest bars).
       this.holdView(); this.combine(); this.historySettled = true; this.placeView();
     }).catch(() => { if (this.historyKey === key) { this.historySettled = true; this.placeView(); } /* history optional */ });
+  }
+  /**
+   * The previous-close reference of a sub-minute chart (Monday November 2 item 15: a 15-second chart said "prev close: not
+   * loaded" while the 5-minute chart of the same instrument showed "vs prev close 7614.50"). A minute row cannot be split
+   * into 15-second bars, so the minute history the minute charts load is kept apart from the drawn bars and used only for
+   * the readout's "vs prev close" (series.ts prevSessionCloseFrom): the same reference, the same request (1-minute rows).
+   */
+  private refHistory: Bar[] = []; private refRows: any[] | null = null; private refKey = '';
+  private requestReferenceHistory(s: MarketStore, days: number) {
+    const endS = historyEndS(this.sessKey(), s.sessionStart), key = s.id + '|ref|' + days + '|' + endS; if (key === this.refKey) return; this.refKey = key;
+    void this.host.requestHistory(s, days, 60, endS, { profile: false }).then(rows => { // no per-price profiles: the provider need not build what the reference drops
+      if (this.refKey !== key || !this.store) return;
+      this.refRows = rows || []; this.buildReference(); this.dirty = true;
+    }).catch(() => { /* reference optional, like the drawn history */ });
+  }
+  /** The reference bars from the kept rows: split / dividend-adjusted like the drawn history (adjust.ts), then only start and close. */
+  private buildReference() {
+    const s = this.store, rows0 = this.refRows; if (!s || !rows0) { this.refHistory = []; return; }
+    const mode = this.corporateMode(); let rows = rows0;
+    if (mode !== 'off') this.corporateKey = this.corporateDigest(); // the once-a-second check (frame) rebuilds only on a change
+    if (mode !== 'off') rows = adjustHistoryRows(rows0, String(s.inst.symbol || '').toUpperCase(), this.host.corporateActions?.() || [], { mode, clockDate: tradingDate(String(s.inst.exchange), this.clock() / 1000), exchange: String(s.inst.exchange) }).rows;
+    this.refHistory = historyBars(rows, s.inst.tickSize, 60, s.sessionStart).map(b => ({ start: b.start, close: b.close, history: true, trades: 0 } as Bar));
   }
   // ---- tick history of earlier sessions (F06.04; DEFINITIONS #tick-history) ----------------------------------------------
   /** The earlier sessions' prints (one tape, oldest first), their bars for the current bar type, and the notes. */
@@ -643,6 +668,8 @@ export class Chart {
     if (this.syncData()) this.dirty = true;
     // Corporate actions edited in the Sessions panel, or the data clock passing an ex-date: the kept rows are adjusted again (checked once a second).
     if (this.historyRows && (this.corporateKey !== 'off' || this.corporateMode() !== 'off')) { const now = Date.now(); if (now - this.corporateCheck >= 1000) { this.corporateCheck = now; if (this.corporateDigest() !== this.corporateKey) { if (this.joinsKey() !== this.historyJoins) { this.historyKey = ''; this.requestHistory(); } else { this.holdView(); this.buildHistory(); this.combine(); this.placeView(); } } } }
+    // A sub-minute chart keeps no drawn rows; its reference follows the same actions (once a second at most).
+    else if (this.refRows && this.corporateMode() !== 'off') { const now = Date.now(); if (now - this.corporateCheck >= 1000) { this.corporateCheck = now; const d = this.corporateDigest(); if (d !== this.corporateKey) { this.corporateKey = d; this.buildReference(); this.dirty = true; } } }
     // Time bars: the countdown moves with the clock (once a second; docs/CHART.md#markers).
     // Also for other bar types while the host gives a market state: the silent-tape inference moves with the clock (F06.06).
     if ((this.config.spec.kind === 'time' || this.host.marketState) && this.store?.ready) { const sec = Math.floor(this.clock() / 1e6); if (sec !== this.clockSec) { this.clockSec = sec; this.dirty = true; } }
@@ -959,6 +986,10 @@ export class Chart {
     if (c.style === 'footprint') out.push('footprint');
     if (c.heatmap.enabled || c.style === 'heatmap') out.push('heatmap');
     if (c.panes.some(p => ['delta', 'cvd', 'cvdh', 'deltaPct'].includes(p.study)) || c.profiles.some(p => p.column === 'delta')) out.push('delta');
+    // The volume pane and the session / visible profile columns need individual trades too (Monday Nov 2 item 10: a Schwab
+    // chart showed an empty volume pane and session profile with no word why; the DOM already said it).
+    if (c.panes.some(p => p.study === 'volume')) out.push('volume');
+    if (c.profiles.some(p => p.column === 'session' || p.column === 'visible')) out.push('profile');
     if (c.profiles.some(p => p.column === 'book')) out.push('dom');
     if (c.signals?.enabled) out.push('iceberg', 'sweep', 'absorption');
     if (c.gex?.enabled || c.gexHeat?.enabled || c.profiles.some(p => p.column === 'gex' || p.column === 'hedging')) out.push('gamma');
@@ -970,13 +1001,20 @@ export class Chart {
    */
   featureStates(): { feature: string; state: string; reason: string }[] {
     const m = this.host.capabilities?.(); if (!m) return [];
-    return this.featuresInUse().map(f => ({ feature: f, ...featureState(m, f) })).filter(x => x.state !== 'enabled');
+    // Gamma is judged with the gamma service's answer, not the trade source's row alone (Monday Nov 2 item 1: an Alpaca
+    // chart said "Disabled — Gamma / options needs option greeks" over the Schwab levels it was drawing). While the host is
+    // still waiting for the service's first answer (gexPending) the feature is loading, so no warning flashes on open.
+    const g = this.host.gex?.() ?? (this.host.gexPending?.() ? { status: 'loading' } : null);
+    return this.featuresInUse().map(f => ({ feature: f, ...(f === 'gamma' ? gammaFeatureState(m, g) : featureState(m, f)) })).filter(x => x.state !== 'enabled');
   }
   private drawDisabledFeatures() {
     const list = this.featureStates(), off = list.filter(x => x.state === 'disabled'); this.canvas.dataset.features = list.length ? JSON.stringify(list) : '';
     if (!off.length) return;
     const ctx = this.ctx, t = theme(), W = this.layout.plot.w; ctx.font = FONT_SMALL; ctx.fillStyle = t.warn;
-    off.forEach((x, k) => { const text = 'Disabled — ' + x.reason, max = Math.max(20, Math.floor((W - 24) / 5.6)); ctx.fillText(text.length > max ? text.slice(0, max - 1) + '…' : text, 12, 58 + k * 14); });
+    // A long reason wraps onto a second line at a word boundary before it is cut (Monday Nov 2 item 10: the sentence saying
+    // where prints come from fell off the end of a single line on a 900 px plot).
+    let y = 58;
+    for (const x of off) for (const line of wrapLines('Disabled — ' + x.reason, Math.max(20, Math.floor((W - 24) / 5.6)), 2)) { ctx.fillText(line, 12, y); y += 14; }
   }
   private drawNotice(text: string) { const ctx = this.ctx; ctx.font = FONT; ctx.fillStyle = theme().warn; ctx.fillText(text, 12, 40); this.canvas.dataset.notice = text; }
   /**
@@ -1279,8 +1317,17 @@ export class Chart {
     const s = this.store; if (!s) return null;
     const r = regimeOf(s), ds = regimeDisplayOf(s, this.regimeClockUs() / 1000, r);
     if (r.pending) this.dirty = true; // a long session is applied over several frames
-    const label = regimeDisplayText(ds, ms => this.timeLabel(ms * 1000, 60));
-    return { r, ds, label: label + (r.mode === 'range' ? ' · range only (no book)' : ''), digest: { state: ds.state, regime: r.regime, lastConfirmed: ds.lastConfirmed, lastConfirmedAt: ds.lastConfirmedAt, provisional: r.provisional, mode: r.mode, minutes: r.minutes.length, last: r.last ? { start: r.last.start, cls: r.last.cls, status: r.last.status } : null } };
+    // On a source whose depth is not a continuous feed the regime can read "no data" for ever (Schwab's one-second book
+    // snapshots each restart it as a new image): the readout says why instead of "Regime: no data (gap)" (Monday Nov 2
+    // item 12). Only while the regime genuinely has no data: a regime that forms — including the range-only regime a
+    // trade-only feed such as Alpaca classifies from its prints without any depth — is shown as such (Codex, PR #129).
+    // A replay with no heat column at all keeps its coverage label ("no depth recorded"): a Schwab recording from before the books were recorded holds none.
+    const noCols = !s.coarse.length && !s.fine.length, replay = s.id.startsWith('replay-');
+    // Only when the regime has no data for a feed reason: book mode (every Schwab snapshot restarts it) or no print at all; a
+    // print-less minute on a trade-only feed keeps the regime's own "no data (gap) · range only" label.
+    const feed = ds.state === REGIME_STATES.NO_DATA && (r.mode === 'book' || !s.tape.length) && !(noCols && replay) ? regimeUnavailableText(this.host.capabilities?.() ?? null) : null;
+    const label = feed ?? regimeDisplayText(ds, ms => this.timeLabel(ms * 1000, 60));
+    return { r, ds, label: label + (r.mode === 'range' && !feed ? ' · range only (no book)' : ''), digest: { state: ds.state, regime: r.regime, lastConfirmed: ds.lastConfirmed, lastConfirmedAt: ds.lastConfirmedAt, provisional: r.provisional, mode: r.mode, minutes: r.minutes.length, last: r.last ? { start: r.last.start, cls: r.last.cls, status: r.last.status } : null } };
   }
   /**
    * The TD Regime strip (E20 "Drawn"; docs/HEATMAP.md#regime): one cell per completed minute in its own band directly under
@@ -3710,7 +3757,7 @@ export class Chart {
     const state = barState(spec, this.bars, i, this.clock(), ex);
     out.push(['dim chart-state', state + (bar.mixed ? ' · history + tape' : bar.history ? (spec.kind === 'period' ? ' · daily history' : ' · minute history') : '')]);
     if (i === this.bars.length - 1 && state === 'forming') out.push(['dim chart-progress', progressText(spec, bar, this.clock(), ex, f, this.builder.state())]);
-    const pc = prevSessionClose(this.bars, i, us => this.sessionOf(us));
+    const pc = prevSessionClose(this.bars, i, us => this.sessionOf(us)) ?? prevSessionCloseFrom(this.refHistory, bar, us => this.sessionOf(us)); // a sub-minute chart's reference comes from its kept minute history (item 15)
     if (pc) { const d = bar.close - pc.tick; out.push(['dim chart-prevclose', 'vs prev close ' + f(pc.tick) + ' (' + exchangeDate(ex, pc.bar.start).slice(5) + '): ' + (d >= 0 ? '+' : '−') + (Math.abs(d) * s.inst.tickSize).toFixed(s.inst.priceDecimals ?? 2) + ' (' + (d >= 0 ? '+' : '−') + Math.abs(d / pc.tick * 100).toFixed(2) + '%)']); }
     else out.push(['dim chart-prevclose', 'prev close: not loaded']);
     const over = i < this.bars.length - 1 ? overshoot(spec, bar) : null;
