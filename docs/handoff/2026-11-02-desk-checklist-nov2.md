@@ -28,7 +28,7 @@ Kevin answered yes to recording one stock chart with Alpaca prints and the Schwa
 
 ## Checks actually run
 
-Live desk checks above; `git worktree list` and the branch list afterwards. The first head, a62920e, failed the local gate because ACCEPTANCE had been edited by hand instead of through its script, and its fresh review found that plus a false sentence in finding 19, stale `env-guard` pointers in STATUS and an overstated cleanup line; all corrected here. The gate and a fresh review on the final head are reported on the PR. No install: the live checkout stays on 6fb1eff.
+Live desk checks above; `git worktree list` and the branch list afterwards. The first head, a62920e, failed the local gate because ACCEPTANCE had been edited by hand instead of through its script, and its fresh review found that plus a false sentence in finding 19, stale `env-guard` pointers in STATUS and an overstated cleanup line; a second head, 6b4d32c, passed the gate and its fresh review found one more stale pointer, an unsupported sentence about gate timing and STATUS lines still naming October 29 and b6e9b16; all corrected here. The gate and a fresh review on the final head are reported on the PR. No install: the live checkout stays on 6fb1eff.
 
 ## Limits
 
