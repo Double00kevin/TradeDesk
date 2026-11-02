@@ -252,10 +252,11 @@ export function gammaFeatureState(matrix, gex = null) {
   const from = gex?.label || gex?.source || 'the option source';
   if (gex?.status === 'ok') return { state: 'enabled', reason: 'Gamma / options available: levels from ' + from + '.' };
   if (gex?.status === 'stale') return { state: 'limited', reason: 'Gamma / options: levels from an older capture of ' + from + (gex.reason ? ' — ' + gex.reason : '') + '.' };
-  if (gex?.status === 'loading') return { state: 'limited', reason: 'Gamma / options: looking for an option source for this market…' + (gex.reason ? ' ' + gex.reason : '') };
-  const base = featureState(matrix, 'gamma');
-  if (base.state !== 'disabled' || gex?.status !== 'unavailable') return base; // no service answer: the source's own row, as before
-  return { state: 'disabled', reason: 'Gamma / options: no option source could be found for this market' + (gex.reason ? ' — ' + gex.reason : '') + '.' };
+  if (gex?.status === 'loading') return { state: 'limited', reason: gex.reason ? 'Gamma / options: not ready yet — ' + gex.reason : 'Gamma / options: looking for an option source for this market…' };
+  // The service answered "unavailable": nothing is drawn, whatever the source's own row says (a Schwab stock whose chain fetch
+  // failed, a future waiting for a live price), and the sentence carries the service's reason.
+  if (gex?.status === 'unavailable') return { state: 'disabled', reason: gex.reason ? 'Gamma / options: not available for this market — ' + gex.reason + '.' : 'Gamma / options: no option source could be found for this market.' };
+  return featureState(matrix, 'gamma'); // no service answer (not watched): the source's own row, as before
 }
 /**
  * What the heatmap chart's status line says instead of "Regime: no data (gap)" on a source whose depth is not a continuous
@@ -268,8 +269,10 @@ export function gammaFeatureState(matrix, gex = null) {
  */
 export function regimeUnavailableText(matrix) {
   const d = matrix?.get?.('depth'); if (!d) return null;
+  const schwabBooks = 'TD Regime: not available on Schwab books — every one-second snapshot replaces the whole book, and the regime starts over at each replacement; the heatmap still draws the snapshots.';
+  if (matrix.recordedFrom === 'schwab' && matrix.asset !== 'index') return schwabBooks; // a Schwab recording holds the same snapshots (QI lines): the same restarts on replay
   if (matrix.recordedFrom || String(matrix.source || '').startsWith('replay-')) return null;
-  if (d.state === 'conditional' && d.reason.startsWith(SCHWAB_BOOK_LABEL)) return 'TD Regime: not available on Schwab books — every one-second snapshot replaces the whole book, and the regime starts over at each replacement; the heatmap still draws the snapshots.';
+  if (d.state === 'conditional' && d.reason.startsWith(SCHWAB_BOOK_LABEL)) return schwabBooks;
   if (d.state === 'no') return 'Heatmap: not fed on this source — ' + d.reason;
   return null;
 }

@@ -25,7 +25,7 @@ const NY_TIME = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York',
 const EXP_COLOURS = ['#4aa3ff', '#ffb000', '#2ecc40', '#ff4d9e', '#9f7aea', '#00c2c7', '#e0662f', '#b0b0b0'];
 /** The levels table's distance column names its reference (Monday November 2 item 5). */
 export const FROM_LIVE_PRINT = 'From live print';
-export const FROM_LIVE_PRINT_TITLE = 'Ticks from this market\'s live print (the last trade on the chart), not from the chain\'s underlying last: the same level reads a different distance as prints arrive.';
+export const FROM_LIVE_PRINT_TITLE = 'Ticks from this market\'s live print (the last trade on the chart; on Schwab level 1, its last price), not from the chain\'s underlying last: the same level reads a different distance as prints arrive.';
 
 export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
   const root = h('div', { class: 'panel gamma-panel', doc });

@@ -53,7 +53,10 @@ test('item 1: an Alpaca matrix (greeksOI no) with a resolved gamma result (statu
   assert.equal(gammaFeatureState(m, { status: 'ok', source: 'cme' }).state, 'enabled');
   // The service answered "unavailable": the warning says that no option source could be found, with the service's reason and nothing else.
   const un = gammaFeatureState(m, { status: 'unavailable', source: 'none', reason: 'no Schwab chain for SPCX' });
-  assert.equal(un.state, 'disabled'); assert.equal(un.reason, 'Gamma / options: no option source could be found for this market — no Schwab chain for SPCX.');
+  assert.equal(un.state, 'disabled'); assert.equal(un.reason, 'Gamma / options: not available for this market — no Schwab chain for SPCX.');
+  // The service's answer wins even where the source's own row allows gamma (a Schwab stock whose chain fetch failed, a future waiting for a price).
+  assert.deepEqual(gammaFeatureState(capabilityMatrix('schwab', SPY, {}), { status: 'unavailable', source: 'none', reason: 'Schwab is not connected' }), { state: 'disabled', reason: 'Gamma / options: not available for this market — Schwab is not connected.' });
+  assert.equal(gammaFeatureState(capabilityMatrix('rithmic', ES, {}), { status: 'unavailable', source: 'none', reason: 'waiting for a live ESZ6 price to project SPY levels' }).state, 'disabled');
   assert.equal(gammaFeatureState(m, { status: 'unavailable', source: 'none', reason: '' }).reason, 'Gamma / options: no option source could be found for this market.');
   // No service answer at all (the market is not watched for gamma): the source's own row decides, as before.
   const none = gammaFeatureState(m, null);
@@ -61,7 +64,7 @@ test('item 1: an Alpaca matrix (greeksOI no) with a resolved gamma result (statu
   // Stale or loading: not disabled (the levels are drawn / coming), stated as limited.
   assert.equal(gammaFeatureState(m, { status: 'stale', source: 'schwab', label: 'SPCX options (Schwab)', reason: 'chain 40 min old' }).state, 'limited');
   assert.equal(gammaFeatureState(m, { status: 'loading', source: 'none', reason: '' }).state, 'limited');
-  assert.equal(gammaFeatureState(m, { status: 'loading', source: 'cme', reason: 'no priced futures options with open interest yet' }).reason, 'Gamma / options: looking for an option source for this market… no priced futures options with open interest yet');
+  assert.equal(gammaFeatureState(m, { status: 'loading', source: 'cme', reason: 'no priced futures options with open interest yet' }).reason, 'Gamma / options: not ready yet — no priced futures options with open interest yet');
   // A source whose row allows gamma keeps the row's verdict without a result (Schwab: yes → enabled; Rithmic: conditional → limited).
   assert.equal(gammaFeatureState(capabilityMatrix('schwab', SPY, {}), null).state, 'enabled');
   assert.equal(gammaFeatureState(capabilityMatrix('rithmic', ES, {}), null).state, 'limited');
@@ -81,7 +84,7 @@ test('item 1 on the chart: a resolved result writes nothing, a pending answer wr
   // The service found no option source: the warning, in plain words.
   gex = { market: 'alpaca|US:SPCX', source: 'none', status: 'unavailable', reason: 'no Schwab chain for SPCX', levels: [], profile: [] }; redraw(c);
   assert.equal(features(c).find(x => x.feature === 'gamma')?.state, 'disabled');
-  assert.ok(drawn(c).some(t => t === 'Disabled — Gamma / options: no option source could be found for this market — no Schwab chain for SPCX.'), drawn(c).join('\n'));
+  assert.ok(drawn(c).some(t => t === 'Disabled — Gamma / options: not available for this market — no Schwab chain for SPCX.'), drawn(c).join('\n'));
   // Not watched at all: the source's own row, as before this change.
   gex = null; pending = false; redraw(c);
   assert.ok(drawn(c).some(t => t.startsWith('Disabled — Gamma / options needs option greeks / open interest.')), drawn(c).join('\n'));
@@ -166,7 +169,7 @@ test('item 5: the levels table header reads "From live print" and its hover says
   assert.equal(ths.map(x => x.textContent).join('|'), 'Level|Price|Strike|From live print');
   assert.equal(FROM_LIVE_PRINT, 'From live print');
   assert.equal(last.getAttribute('title'), FROM_LIVE_PRINT_TITLE);
-  assert.match(FROM_LIVE_PRINT_TITLE, /live print \(the last trade on the chart\), not from the chain's underlying last/);
+  assert.match(FROM_LIVE_PRINT_TITLE, /live print \(the last trade on the chart; on Schwab level 1, its last price\), not from the chain's underlying last/);
   // The distance itself is unchanged: 144.00 − 140.96 = 3.04 = +304 ticks from the live print (Kevin's first screenshot).
   assert.match(p.element.textContent, /\+304 ticks/);
   p.dispose();
@@ -224,7 +227,8 @@ test('item 12: the depth row decides the sentence — Schwab snapshot books: the
   assert.equal(regimeUnavailableText(capabilityMatrix('rithmic', ES, { book: 'ready' })), null);
   assert.equal(regimeUnavailableText(capabilityMatrix('sim', ES, {})), null);
   assert.equal(regimeUnavailableText(capabilityMatrix('schwab', SPY, {})), null); // depth not known yet: no claim
-  assert.equal(regimeUnavailableText(capabilityMatrix('replay-1', SPY, {}, 'schwab')), null); // recorded: the coverage label says what the recording holds
+  assert.equal(regimeUnavailableText(capabilityMatrix('replay-1', SPY, {}, 'schwab')), regimeUnavailableText(schwabBooks)); // a Schwab recording holds the same snapshots: the same restarts on replay
+  assert.equal(regimeUnavailableText(capabilityMatrix('replay-1', ES, {}, 'rithmic')), null); // recorded continuous depth: the coverage label says what the recording holds
   assert.equal(regimeUnavailableText(null), null);
 });
 
@@ -289,6 +293,21 @@ test('item 15: a 15-second chart asks for the 1-minute history (same window), dr
   c.setConfig({ historyDays: 0 }); redraw(c);
   assert.ok(c.markerSpans(c.bars.length - 1).some(([k, t]) => k === 'dim chart-prevclose' && t === 'prev close: not loaded'));
   assert.equal(c.refHistory.length, 0);
+  // A US stock with a 2-for-1 split ex today (the chart's corporate actions, default mode 'splits'): the 15-second chart's reference is
+  // split-adjusted like the 5-minute chart's — the previous close 200.00 reads 100.00 on both (tick 0.01: 10,000 ticks); today's
+  // print 101.00 is +1.00 (+1.00 %) against it.
+  const XYZ = { key: 'US:XYZ', exchange: 'US', symbol: 'XYZ', tickSize: 0.01, priceDecimals: 2, pointValue: 1, currency: 'USD' }, TX = us('2026-09-01T14:00:00Z');
+  const xrow = (iso, px) => ['BAR', 'x', 'k', 'minute', us(iso), us(iso) + 60e6, px, px, px, px, 10, 5, 4, 6, px, null, iso.slice(0, 10).replace(/-/g, ''), null];
+  const xrows = [xrow('2026-08-31T19:58:00Z', 199.5), xrow('2026-08-31T19:59:00Z', 200)], split = [{ type: 'split', symbol: 'XYZ', exDate: '2026-09-01', ratio: 2 }];
+  const xhost = { requestHistory: async () => xrows, corporateActions: () => split };
+  const { c: x15 } = await chartWith({ inst: XYZ, id: 'alpaca|US:XYZ', t0: TX, trades: [[1, 10100, 1, 1]], config: { spec: { kind: 'time', seconds: 15 }, historyDays: 3 }, host: xhost });
+  const { c: x5 } = await chartWith({ inst: XYZ, id: 'alpaca|US:XYZ', t0: TX, trades: [[1, 10100, 1, 1]], config: { spec: { kind: 'time', seconds: 300 }, historyDays: 3 }, host: xhost });
+  await settle(); redraw(x15); redraw(x5);
+  const px15 = x15.markerSpans(x15.bars.length - 1).find(([k]) => k === 'dim chart-prevclose')[1], px5 = x5.markerSpans(x5.bars.length - 1).find(([k]) => k === 'dim chart-prevclose')[1];
+  assert.equal(px15, 'vs prev close 100.00 (08-31): +1.00 (+1.00%)'); assert.equal(px5, px15);
+  // Adjustment turned off on the 15-second chart: the raw previous close, without a new request.
+  x15.setConfig({ corporate: 'off' }); redraw(x15);
+  assert.equal(x15.markerSpans(x15.bars.length - 1).find(([k]) => k === 'dim chart-prevclose')[1], 'vs prev close 200.00 (08-31): −99.00 (−49.50%)');
   // A chart with no history window asks nothing (as before).
   const asked0 = [];
   await chartWith({ trades: [[1, 30460, 1, 1]], config: { spec: { kind: 'time', seconds: 15 }, historyDays: 0 }, host: { requestHistory: async (...a) => { asked0.push(a); return []; } } });

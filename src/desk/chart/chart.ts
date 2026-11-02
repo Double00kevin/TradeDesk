@@ -332,7 +332,7 @@ export class Chart {
     this.anchor = !keep ? null : this.anchor ?? this.wanted ?? (!this.view.follow && this.bars.length ? this.timeAnchor() : null);
     if (!keep) this.wanted = null;
     if (!keep || this.store?.id !== store?.id) { this.revSnaps.clear(); this.revs.clear(); } // corrections are tracked per market
-    this.store = store; this.scaleReady = false; this.seenResets = -1; this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = ''; this.refHistory = []; this.refKey = '';
+    this.store = store; this.scaleReady = false; this.seenResets = -1; this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = '';
     if (!keep) { this.view.follow = true; this.tpoMultiOffset = 0; }
     // A horizontal view saved with the workspace (F19.01; restoreView): applied to the first market the chart gets.
     const pv = this.pendingView; if (pv && store) { this.pendingView = null; this.view.spacing = pv.spacing; this.keepSpacing = true; this.view.follow = pv.follow; this.anchor = pv.follow ? null : pv.right; this.wanted = null; }
@@ -376,8 +376,8 @@ export class Chart {
     this.config = { ...this.config, ...patch }; readChartView(this.config);
     // Another history window (docs/CHART.md#navigation "History arriving or replaced"): requested once; the view keeps
     // following, or keeps the time at its right edge while the bars are replaced.
-    if ((historyChanged || continuousChanged) && !specChanged) { this.holdView(); this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = ''; this.refHistory = []; this.refKey = ''; this.combine(); this.requestHistory(); this.placeView(); }
-    if (corporateChanged && !specChanged && !continuousChanged) { this.holdView(); this.buildHistory(); this.combine(); this.placeView(); } // the kept rows, adjusted again (no new request)
+    if ((historyChanged || continuousChanged) && !specChanged) { this.holdView(); this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = ''; this.combine(); this.requestHistory(); this.placeView(); }
+    if (corporateChanged && !specChanged && !continuousChanged) { this.holdView(); this.buildHistory(); this.buildReference(); this.combine(); this.placeView(); } // the kept rows, adjusted again (no new request)
     if (patch.tpo) this.config.tpo = readTpoSettings(patch.tpo).settings; // a template or caller may carry an older/malformed value
     if (patch.footprint) this.config.footprint = readFootprintSettings(patch.footprint).settings; // likewise: older templates lack the newer footprint fields
     if (patch.sessionMode !== undefined || patch.sessionWindow !== undefined) { const r = readReset(this.config.sessionMode, this.config.sessionWindow); this.config.sessionMode = r.mode; this.config.sessionWindow = r.window; }
@@ -385,7 +385,7 @@ export class Chart {
     if (patch.autoScale === true) this.config.scaleView = undefined;
     // Another bar type: rebuilt from the tape, following, and its history requested again (docs/CHART.md#bars, October 21
     // fix 1 — before, the history of the new bar type was only requested on a store reset or a new session).
-    if (specChanged) { this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = ''; this.refHistory = []; this.refKey = ''; this.rebuild(); this.view.follow = true; this.userView(); this.requestHistory(); }
+    if (specChanged) { this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = ''; this.rebuild(); this.view.follow = true; this.userView(); this.requestHistory(); }
     // Panes, profile columns and the stats grid change the layout even when the size does not.
     if (patch.studies) this.config.panes = syncStudyPanes(this.config.panes, this.config.studies); // a study-library study shown in a pane gets its own pane
     // A removed or turned-off instance's resumable state goes with it (docs/STUDIES.md#instances).
@@ -482,7 +482,7 @@ export class Chart {
   }
   private requestHistory() {
     const s = this.store, spec = this.config.spec; if (!s?.ready) return; // not ready: the first reset asks
-    if (this.config.historyPrecision === 'tick') { this.refHistory = []; this.refKey = ''; this.requestTickHistory(); return; } // tick precision: the tape only (docs/CHART.md#bars), plus the earlier sessions' prints when asked (F06.04)
+    if (this.config.historyPrecision === 'tick') { this.refHistory = []; this.refRows = null; this.refKey = ''; this.requestTickHistory(); return; } // tick precision: the tape only (docs/CHART.md#bars), plus the earlier sessions' prints when asked (F06.04)
     if (spec.kind !== 'time' && spec.kind !== 'period') return;
     const seconds = spec.kind === 'period' ? 86400 : spec.seconds, days = spec.kind === 'period' ? this.config.periodDays : this.config.historyDays;
     if (days <= 0) return;
@@ -519,14 +519,20 @@ export class Chart {
    * into 15-second bars, so the minute history the minute charts load is kept apart from the drawn bars and used only for
    * the readout's "vs prev close" (series.ts prevSessionCloseFrom): the same reference, the same request (1-minute rows).
    */
-  private refHistory: Bar[] = []; private refKey = '';
+  private refHistory: Bar[] = []; private refRows: any[] | null = null; private refKey = '';
   private requestReferenceHistory(s: MarketStore, days: number) {
     const endS = historyEndS(this.sessKey(), s.sessionStart), key = s.id + '|ref|' + days + '|' + endS; if (key === this.refKey) return; this.refKey = key;
     void this.host.requestHistory(s, days, 60, endS, { profile: false }).then(rows => { // no per-price profiles: the provider need not build what the reference drops
       if (this.refKey !== key || !this.store) return;
-      // Only what the reference reads is kept (start, close): the rows' per-price profiles and the rest are dropped at once.
-      this.refHistory = historyBars(rows || [], this.store.inst.tickSize, 60, this.store.sessionStart).map(b => ({ start: b.start, close: b.close, history: true, trades: 0 } as Bar)); this.dirty = true;
+      this.refRows = rows || []; this.buildReference(); this.dirty = true;
     }).catch(() => { /* reference optional, like the drawn history */ });
+  }
+  /** The reference bars from the kept rows: split / dividend-adjusted like the drawn history (adjust.ts), then only start and close. */
+  private buildReference() {
+    const s = this.store, rows0 = this.refRows; if (!s || !rows0) { this.refHistory = []; return; }
+    const mode = this.corporateMode(); let rows = rows0;
+    if (mode !== 'off') rows = adjustHistoryRows(rows0, String(s.inst.symbol || '').toUpperCase(), this.host.corporateActions?.() || [], { mode, clockDate: tradingDate(String(s.inst.exchange), this.clock() / 1000), exchange: String(s.inst.exchange) }).rows;
+    this.refHistory = historyBars(rows, s.inst.tickSize, 60, s.sessionStart).map(b => ({ start: b.start, close: b.close, history: true, trades: 0 } as Bar));
   }
   // ---- tick history of earlier sessions (F06.04; DEFINITIONS #tick-history) ----------------------------------------------
   /** The earlier sessions' prints (one tape, oldest first), their bars for the current bar type, and the notes. */
@@ -661,6 +667,8 @@ export class Chart {
     if (this.syncData()) this.dirty = true;
     // Corporate actions edited in the Sessions panel, or the data clock passing an ex-date: the kept rows are adjusted again (checked once a second).
     if (this.historyRows && (this.corporateKey !== 'off' || this.corporateMode() !== 'off')) { const now = Date.now(); if (now - this.corporateCheck >= 1000) { this.corporateCheck = now; if (this.corporateDigest() !== this.corporateKey) { if (this.joinsKey() !== this.historyJoins) { this.historyKey = ''; this.requestHistory(); } else { this.holdView(); this.buildHistory(); this.combine(); this.placeView(); } } } }
+    // A sub-minute chart keeps no drawn rows; its reference follows the same actions (once a second at most).
+    else if (this.refRows && this.corporateMode() !== 'off') { const now = Date.now(); if (now - this.corporateCheck >= 1000) { this.corporateCheck = now; const d = this.corporateDigest(); if (d !== this.corporateKey) { this.corporateKey = d; this.buildReference(); this.dirty = true; } } }
     // Time bars: the countdown moves with the clock (once a second; docs/CHART.md#markers).
     // Also for other bar types while the host gives a market state: the silent-tape inference moves with the clock (F06.06).
     if ((this.config.spec.kind === 'time' || this.host.marketState) && this.store?.ready) { const sec = Math.floor(this.clock() / 1e6); if (sec !== this.clockSec) { this.clockSec = sec; this.dirty = true; } }
