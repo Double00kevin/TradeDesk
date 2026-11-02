@@ -93,7 +93,7 @@ const PANE_VALUE_NAMES: Record<string, Record<string, string>> = { tdpace: { I: 
 /** A linked crosshair's instrument and price: shown by charts of the same instrument only (docs/CHART.md#inspection). */
 export type CrosshairAt = { key: string; tick: number | null };
 export type DrawingStyle = { name?: string; color?: string; width?: number; dash?: number; fill?: number; textSize?: number; extend?: boolean };
-export type ChartHost = { drawingStyle?: (type: DrawingType) => DrawingStyle | null; requestHistory: (store: MarketStore, days: number, seconds: number, endS: number) => Promise<any[]>; onConfig: (c: ChartConfig) => void; onCrosshair?: (time: number | null, at?: CrosshairAt) => void; onInspect?: (info: BarInspection | null) => void; alertLevels?: () => { tick: number; label: string }[]; markers?: () => { time: number; tick: number; side: number; label: string; color?: string }[]; gex?: () => GexResult | null;
+export type ChartHost = { drawingStyle?: (type: DrawingType) => DrawingStyle | null; requestHistory: (store: MarketStore, days: number, seconds: number, endS: number, opts?: { profile?: boolean }) => Promise<any[]>; onConfig: (c: ChartConfig) => void; onCrosshair?: (time: number | null, at?: CrosshairAt) => void; onInspect?: (info: BarInspection | null) => void; alertLevels?: () => { tick: number; label: string }[]; markers?: () => { time: number; tick: number; side: number; label: string; color?: string }[]; gex?: () => GexResult | null;
   /** True while the host watches this market's gamma but the service has not answered yet (the gamma feature is loading, not disabled). */
   gexPending?: () => boolean;
   /** The option chain behind the TD Hedging Profile column (the gamma panel's `gex-chain` reply: live, or a replay's capture ≤ its clock). */
@@ -376,7 +376,7 @@ export class Chart {
     this.config = { ...this.config, ...patch }; readChartView(this.config);
     // Another history window (docs/CHART.md#navigation "History arriving or replaced"): requested once; the view keeps
     // following, or keeps the time at its right edge while the bars are replaced.
-    if ((historyChanged || continuousChanged) && !specChanged) { this.holdView(); this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = ''; this.combine(); this.requestHistory(); this.placeView(); }
+    if ((historyChanged || continuousChanged) && !specChanged) { this.holdView(); this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = ''; this.refHistory = []; this.refKey = ''; this.combine(); this.requestHistory(); this.placeView(); }
     if (corporateChanged && !specChanged && !continuousChanged) { this.holdView(); this.buildHistory(); this.combine(); this.placeView(); } // the kept rows, adjusted again (no new request)
     if (patch.tpo) this.config.tpo = readTpoSettings(patch.tpo).settings; // a template or caller may carry an older/malformed value
     if (patch.footprint) this.config.footprint = readFootprintSettings(patch.footprint).settings; // likewise: older templates lack the newer footprint fields
@@ -522,7 +522,7 @@ export class Chart {
   private refHistory: Bar[] = []; private refKey = '';
   private requestReferenceHistory(s: MarketStore, days: number) {
     const endS = historyEndS(this.sessKey(), s.sessionStart), key = s.id + '|ref|' + days + '|' + endS; if (key === this.refKey) return; this.refKey = key;
-    void this.host.requestHistory(s, days, 60, endS).then(rows => {
+    void this.host.requestHistory(s, days, 60, endS, { profile: false }).then(rows => { // no per-price profiles: the provider need not build what the reference drops
       if (this.refKey !== key || !this.store) return;
       // Only what the reference reads is kept (start, close): the rows' per-price profiles and the rest are dropped at once.
       this.refHistory = historyBars(rows || [], this.store.inst.tickSize, 60, this.store.sessionStart).map(b => ({ start: b.start, close: b.close, history: true, trades: 0 } as Bar)); this.dirty = true;

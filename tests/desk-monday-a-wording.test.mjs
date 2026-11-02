@@ -61,6 +61,7 @@ test('item 1: an Alpaca matrix (greeksOI no) with a resolved gamma result (statu
   // Stale or loading: not disabled (the levels are drawn / coming), stated as limited.
   assert.equal(gammaFeatureState(m, { status: 'stale', source: 'schwab', label: 'SPCX options (Schwab)', reason: 'chain 40 min old' }).state, 'limited');
   assert.equal(gammaFeatureState(m, { status: 'loading', source: 'none', reason: '' }).state, 'limited');
+  assert.equal(gammaFeatureState(m, { status: 'loading', source: 'cme', reason: 'no priced futures options with open interest yet' }).reason, 'Gamma / options: looking for an option source for this market… no priced futures options with open interest yet');
   // A source whose row allows gamma keeps the row's verdict without a result (Schwab: yes → enabled; Rithmic: conditional → limited).
   assert.equal(gammaFeatureState(capabilityMatrix('schwab', SPY, {}), null).state, 'enabled');
   assert.equal(gammaFeatureState(capabilityMatrix('rithmic', ES, {}), null).state, 'limited');
@@ -176,7 +177,7 @@ test('item 5: the levels table header reads "From live print" and its hover says
 test('item 10: on a Schwab chart the volume pane and session profile are disabled with the DOM\'s sentence, which now says where prints come from', async () => {
   assert.deepEqual(FEATURES.volume, { label: 'Volume', need: ['trades'] });
   const m = capabilityMatrix('schwab', SPY, {});
-  const why = 'Schwab level 1 carries no individual trades: volume is the cumulative total. Prints for US stocks come from the Alpaca source (pick it in the instrument dialog).';
+  const why = 'Schwab level 1 carries no individual trades: volume is the cumulative total. Prints for US stocks come from the Alpaca source.';
   assert.equal(m.get('trades').reason, why);
   const { c } = await chartWith({ inst: SPY, id: 'schwab|US:SPY', trades: [[1, 76265, 0, 0]], config: { panes: [{ study: 'volume', height: 0.16 }], profiles: [{ column: 'session', width: 90 }] }, host: { capabilities: () => m } });
   redraw(c);
@@ -187,7 +188,7 @@ test('item 10: on a Schwab chart the volume pane and session profile are disable
   const lines = texts.map(x => x[0]);
   assert.equal(lines.filter(t => t.startsWith('Disabled — ')).length, 2);
   assert.equal(lines[0], 'Disabled — Volume needs individual trades. Individual trades: Schwab level 1 carries no individual trades: volume is the'); // the first line ends at the last whole word that fits
-  assert.equal(lines[1], 'cumulative total. Prints for US stocks come from the Alpaca source (pick it in the instrument dialog).'); // the rest, whole, on line 2
+  assert.equal(lines[1], 'cumulative total. Prints for US stocks come from the Alpaca source.'); // the rest, whole, on line 2
   assert.ok(lines.some(t => t.startsWith('Disabled — Volume profile needs individual trades. Individual trades: Schwab level 1 carries no individual trades')), lines.join('\n'));
   assert.deepEqual(texts.map(x => x[1]), texts.map((_, i) => 58 + 14 * i), 'one line under the other, 14 px apart');
   // A Schwab index has no prints anywhere: its row does not send Kevin to Alpaca.
@@ -217,7 +218,7 @@ test('item 10: wrapLines splits at spaces into at most two lines and cuts the se
 test('item 12: the depth row decides the sentence — Schwab snapshot books: the regime restarts on every image; no depth at all: not fed; continuous, synthetic, unknown or replay: none', () => {
   const schwabBooks = capabilityMatrix('schwab', SPY, { level2: true, book: 'ready', books: { Q: { state: 'live', snapshots: 10, gapMs: 1000, levels: [8, 9] } } });
   assert.equal(schwabBooks.get('depth').state, 'conditional');
-  assert.equal(regimeUnavailableText(schwabBooks), 'TD Regime: not available on Schwab books — each one-second snapshot arrives as a new book image, which restarts the regime; the heatmap draws the snapshots themselves.');
+  assert.equal(regimeUnavailableText(schwabBooks), 'TD Regime: not available on Schwab books — every one-second snapshot replaces the whole book, and the regime starts over at each replacement; the heatmap still draws the snapshots.');
   assert.equal(regimeUnavailableText(capabilityMatrix('alpaca', SPCX, {})), 'Heatmap: not fed on this source — Alpaca\'s stock stream has no market by price: no DOM, heatmap or absorption signal on this source.');
   assert.equal(regimeUnavailableText(capabilityMatrix('rithmic', ES, {})), null); // entitlement: the book may arrive
   assert.equal(regimeUnavailableText(capabilityMatrix('rithmic', ES, { book: 'ready' })), null);
@@ -237,7 +238,7 @@ test('item 12 on the heatmap chart: Schwab SPY with one image column a second re
     store: { coarse: cols, coarseBase: 0, coarseRes: 2000 }, host: { capabilities: () => mx, dataClockUs: () => (cols[cols.length - 1].t + 500) * 1000 } });
   const { c } = await open(columns(true), m);
   for (let i = 0; i < 4; i++) redraw(c); // a long column run is applied over several frames
-  const want = 'TD Regime: not available on Schwab books — each one-second snapshot arrives as a new book image, which restarts the regime; the heatmap draws the snapshots themselves.';
+  const want = 'TD Regime: not available on Schwab books — every one-second snapshot replaces the whole book, and the regime starts over at each replacement; the heatmap still draws the snapshots.';
   assert.equal(c.regimeNow().ds.state, 'NO DATA'); // the live condition: restarted by every image
   assert.equal(c.regimeNow().label, want);
   const spans = c.markerSpans(c.bars.length - 1);
@@ -267,10 +268,10 @@ const PREV_ROWS = [row('2026-10-06T20:58:00Z', 7614.00, 7614.50, 7613.75, 7614.2
 test('item 15: a 15-second chart asks for the 1-minute history (same window), draws none of it, and shows the same "vs prev close" as the 5-minute chart', async () => {
   const asked = [];
   let resolveRows; const rows = new Promise(r => { resolveRows = r; });
-  const host = { requestHistory: (store, days, seconds, endS) => { asked.push([days, seconds, endS]); return rows; } };
+  const host = { requestHistory: (store, days, seconds, endS, opts) => { asked.push([days, seconds, endS, opts]); return rows; } };
   // Today's prints at 7615.00 (tick 30460): 2 ticks above 7614.50 (tick 30458) → +0.50, +0.01 % (2 ÷ 30458 = 0.0066 %).
   const { c } = await chartWith({ trades: [[1, 30460, 1, 1], [20, 30460, 1, -1]], config: { spec: { kind: 'time', seconds: 15 }, historyDays: 3 }, host });
-  assert.deepEqual(asked.map(a => a.slice(0, 2)), [[3, 60]], 'one request: 3 days of 1-minute rows');
+  assert.deepEqual(asked.map(a => [a[0], a[1], a[3]]), [[3, 60, { profile: false }]], 'one request: 3 days of 1-minute rows, without per-price profiles');
   assert.ok(c.markerSpans(c.bars.length - 1).some(([k, t]) => k === 'dim chart-prevclose' && t === 'prev close: not loaded'), 'before the rows arrive: not loaded');
   resolveRows(PREV_ROWS); await settle(); redraw(c);
   const n = c.bars.length;
@@ -284,6 +285,10 @@ test('item 15: a 15-second chart asks for the 1-minute history (same window), dr
   const pc5 = five.markerSpans(five.bars.length - 1).find(([k]) => k === 'dim chart-prevclose');
   assert.equal(pc5[1], pc[1]);
   assert.ok(five.bars.some(b => b.history), 'the 5-minute chart draws its history bars as before');
+  // "History days" set to 0 afterwards: the reference goes with the history (a minute chart would say not loaded too).
+  c.setConfig({ historyDays: 0 }); redraw(c);
+  assert.ok(c.markerSpans(c.bars.length - 1).some(([k, t]) => k === 'dim chart-prevclose' && t === 'prev close: not loaded'));
+  assert.equal(c.refHistory.length, 0);
   // A chart with no history window asks nothing (as before).
   const asked0 = [];
   await chartWith({ trades: [[1, 30460, 1, 1]], config: { spec: { kind: 'time', seconds: 15 }, historyDays: 0 }, host: { requestHistory: async (...a) => { asked0.push(a); return []; } } });

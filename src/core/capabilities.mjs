@@ -38,7 +38,7 @@ const RITHMIC_OPTION = {
   greeksOI: ['entitlement', 'Quotes and open interest need the CME options entitlement; Greeks are modelled (Black-76 from the quote), not provider values.'],
 };
 const SCHWAB_EQUITY = {
-  trades: ['no', 'Schwab level 1 carries no individual trades: volume is the cumulative total. Prints for US stocks come from the Alpaca source (pick it in the instrument dialog).'],
+  trades: ['no', 'Schwab level 1 carries no individual trades: volume is the cumulative total. Prints for US stocks come from the Alpaca source.'],
   side: ['no', 'No aggressor side in Schwab level 1.'],
   quotes: ['yes', 'Level 1 quotes (LEVELONE_EQUITIES, or 2 s REST polling when the streamer is unavailable).'],
   depth: ['unknown', 'Schwab streams level 2 (the NYSE and Nasdaq books, NYSE_BOOK and NASDAQ_BOOK, added together by the desk — not the whole market) only with level2Permissions; TradeDesk does not subscribe them until userPreference shows that permission (not known yet).'],
@@ -252,7 +252,7 @@ export function gammaFeatureState(matrix, gex = null) {
   const from = gex?.label || gex?.source || 'the option source';
   if (gex?.status === 'ok') return { state: 'enabled', reason: 'Gamma / options available: levels from ' + from + '.' };
   if (gex?.status === 'stale') return { state: 'limited', reason: 'Gamma / options: levels from an older capture of ' + from + (gex.reason ? ' — ' + gex.reason : '') + '.' };
-  if (gex?.status === 'loading') return { state: 'limited', reason: 'Gamma / options: looking for an option source for this market…' };
+  if (gex?.status === 'loading') return { state: 'limited', reason: 'Gamma / options: looking for an option source for this market…' + (gex.reason ? ' ' + gex.reason : '') };
   const base = featureState(matrix, 'gamma');
   if (base.state !== 'disabled' || gex?.status !== 'unavailable') return base; // no service answer: the source's own row, as before
   return { state: 'disabled', reason: 'Gamma / options: no option source could be found for this market' + (gex.reason ? ' — ' + gex.reason : '') + '.' };
@@ -269,7 +269,7 @@ export function gammaFeatureState(matrix, gex = null) {
 export function regimeUnavailableText(matrix) {
   const d = matrix?.get?.('depth'); if (!d) return null;
   if (matrix.recordedFrom || String(matrix.source || '').startsWith('replay-')) return null;
-  if (d.state === 'conditional' && d.reason.startsWith(SCHWAB_BOOK_LABEL)) return 'TD Regime: not available on Schwab books — each one-second snapshot arrives as a new book image, which restarts the regime; the heatmap draws the snapshots themselves.';
+  if (d.state === 'conditional' && d.reason.startsWith(SCHWAB_BOOK_LABEL)) return 'TD Regime: not available on Schwab books — every one-second snapshot replaces the whole book, and the regime starts over at each replacement; the heatmap still draws the snapshots.';
   if (d.state === 'no') return 'Heatmap: not fed on this source — ' + d.reason;
   return null;
 }

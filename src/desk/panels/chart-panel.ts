@@ -159,10 +159,10 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
 
   const chart = new Chart(area, config, {
     drawingStyle: type => defaultStyleFor(type),
-    requestHistory: async (store, days, seconds, end) => {
+    requestHistory: async (store, days, seconds, end, opts) => {
       const start = end - days * 86400;
       const type = seconds >= 86400 ? 'daily' : 'minute';
-      const r: any = await ctx.conn.request('bars', { id: store.id, type, period: type === 'minute' ? Math.min(60, seconds / 60) : 1, start, end, profile: type === 'minute', startDate: ymd(start), endDate: ymd(end) }, 300000);
+      const r: any = await ctx.conn.request('bars', { id: store.id, type, period: type === 'minute' ? Math.min(60, seconds / 60) : 1, start, end, profile: opts?.profile ?? type === 'minute', startDate: ymd(start), endDate: ymd(end) }, 300000);
       return r.rows || [];
     },
     capabilities: () => {
