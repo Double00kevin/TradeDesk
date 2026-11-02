@@ -56,7 +56,7 @@ Found (added to the batch):
 - **Phase A — what the screen says (UI only).** Items 1, 2, 5, 8, 9, 10 (the chart's disabled line), 12, 15. Files: `src/desk/chart/chart.ts` (feature states), `src/core/capabilities.mjs`, `src/desk/context.ts` (instrument dialog), `src/desk/panels/gamma-panel.ts` ("from the live print"), the heatmap panel's empty-state text, the chart's prev-close reference. Tests: the existing label tests plus one per new sentence.
 - **Phase B — numbers (hub).** Items 6, 11, 3. Files: `server/desk/alpaca.mjs` (opening-minute print), `server/desk/schwab.mjs` + `src/desk/dom.ts` (previous close dating; `dom.ts` is UI but only this phase touches it), `server/desk/gex.mjs` (log the client and mode that start a CME options board; stop the board when the market is unwatched or the automatic source has returned to Schwab; update the `greeksOI` capability text for Rithmic now that the account is known to deliver NQ option quotes). Tests: expected-value tests on the previous-close choice and the board lifecycle; the opening-minute check against the recorded 14:30Z prints.
 - **Phase C — housekeeping.** Items 4, 14, 7. Files: `server/desk/browser-state.mjs` (temp-file leak, one writer), the Connection & recording dialog (labels, confirm, per-source status), plus the one-time deletion of the 2,859 leftovers at install.
-- **Not in the batch (Kevin's call):** item 10's product question — one stock chart with Alpaca prints and the Schwab book column together.
+- **Not in the batch (decided November 2):** item 10's product question — one stock chart with Alpaca prints and the Schwab book column together. Kevin: yes, in the queue. It is PROJECT row F20.07, recorded October 31, now also naming this chart; no new row, the count stays 227.
 
 ## Installed (13:14 CT) and what the first look afterwards found
 
@@ -65,6 +65,29 @@ All three phases merged (839da30, eae8c80, 6fb1eff) and installed at 13:14 CT du
 16. **Two previous-close values on a Schwab stock, now both dated Friday.** The DOM reads 755.72 (Schwab's previous-close field) and the charts 757.12 (the daily bar's close, which looks like the extended-hours last: Saturday's chain line had "underlying last 755.72 at 16:15 ET" and "Schwab underlying price 757.12 at 20:00 ET"). Pick one definition, the official close, for both, and label it.
 17. **The DOM on the Alpaca source shows "prior close —"** (Alpaca sends no previous-close line) while the chart on the same source shows "vs prev close 135.66 (10-30)" from the daily bars. Give the DOM the same reference.
 18. **The snapshot's gex section is empty until a desk window watches the market with gamma on**; a script reading `/api/desk/snapshot` right after a restart sees nothing for SPCX until Kevin's window reconnects. Either compute on request or say "not watched" in the section.
+
+## Desk checklist, run by Claude at 13:52–13:55 CT on the installed 6fb1eff (built-in browser pane, its own layout; nothing of Kevin's touched)
+
+All five items of the [install handoff's checklist](2026-11-02-install-monday-batch.md) PASS, so items 1, 10 and 14 no longer rest on tests alone. The Disconnect button's ask-first step was not exercised: if it failed, a click would stop a live feed during market hours; it stays on its test.
+
+| # | Check | Seen |
+|---|---|---|
+| 1 | SPCX chart on Alpaca with gamma on | no "Disabled — Gamma" line; the chart's only feature state is "footprint: limited"; the level "Peak GEX strike 137.00" drawn; snapshot gex `source: schwab`, `status: ok`, "SPCX options (Schwab)" |
+| 2 | Select instrument on Alpaca | "Name search is not available on the Alpaca source: it looks up exact tickers only. The exact ticker shown above can be selected." under the SPCX row; no futures buttons |
+| 3 | SPY DOM on Schwab | "vs prior settlement 2026-10-30 755.72" |
+| 4 | Connection & recording | the button reads "Disconnect Rithmic", a sentence says it stops Rithmic only and that the desk asks once during market hours; status lines for Rithmic, Schwab and Alpaca (Alpaca: `iex`). Closed without saving |
+| 5 | SPY chart on Schwab | three lines on the chart: footprint, volume and volume profile each "needs individual trades … Prints for US stocks come from the Alpaca source" |
+
+Found while doing it (next batch):
+
+19. **The desk's prints differ from Alpaca's minute bar in ordinary minutes, not only the opening minute.** Provider shares / trades against the desk's, by the time of the log line:
+    - 11:40–11:55 CT (the earlier build, which gave no reason): SPY 17:40Z 1,244 / 25 against 1,159 / 23; SPCX 17:40Z 8,283 / 77 against 7,803 / 73; SPY 17:50Z 17,800 / 163 against 17,760 / 162; SPCX 17:50Z 6,351 / 63 against 5,391 / 56; and SPCX 17:55Z 979 / 19 against 1,579 / 21, where the desk holds **more** than Alpaca, which missing prints do not explain.
+    - 13:27–13:28 CT (no restart nearby; reason "not delivered by the live stream"): SPCX 19:27Z 16,152 / 136 against 14,615 / 123; SPY 19:27Z 8,987 / 197 against 7,596 / 172; SPY 19:28Z 6,650 / 146 against 6,316 / 140.
+    - 14:03 CT: SPY 20:03Z 11,995 / 238 against 11,510 / 223.
+
+    So on the free feed a minute can come up short by about 15 % of its shares, and those prints are not fetched back (the follow-up proposed in the [phase B handoff](2026-11-02-monday-b-numbers.md)). Cause not known. The local gate does not explain it: none of these minutes overlapped one of today's 27 gate runs (the 20:03Z minute began 3 s after one ended). The log's "usually the opening burst" is wrong for these lines. Understand this before or right after the paid `sip` switch, which carries far more prints. Fetching a short minute back changes the recovery path, so it needs Kevin's one deployment decision.
+20. **The Select instrument dialog opens on Rithmic / CME even when the chart is on Schwab or Alpaca.** Cosmetic, but every stock change takes two extra picks. Open it on the chart's own source and exchange.
+21. **The disabled lines cover the chart.** On a Schwab chart three reasons take about six lines over the top of the candles, and on the heatmap of an Alpaca chart they print on top of the heatmap's own legend. Shorten them to one line with the full reason on hover, and stop the overlap.
 
 ## Still to look at today
 - After Kevin buys Algo Trader Plus and switches `iex` → `sip`: the volume column jump on SPCX / SPY, and the bar cross-check line in the log for the next minute.
