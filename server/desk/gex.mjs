@@ -772,10 +772,14 @@ export class GexService {
       this.releaseUnwatchedLive();
     }
   }
-  /** Stop a market's futures-option boards except the `except` source's ('cme' | 'schwab-fop'), logging each stop with `why`. */
-  stopBoards(marketId, except = null, why = 'released') {
-    const b = this.boards.get(marketId); if (b && except !== 'cme') { const n = b.contracts.size; b.stop(); this.boards.delete(marketId); if (this.kept.get(marketId) === 'cme') this.kept.delete(marketId); this.log('[desk] gamma: options on the future board stopped for ' + marketId + ' — ' + why + '; its ' + n + ' option quote subscriptions are released'); }
-    const f = this.fopBoards.get(marketId); if (f && except !== 'schwab-fop') { f.stop(); this.fopBoards.delete(marketId); if (this.kept.get(marketId) === 'schwab-fop') this.kept.delete(marketId); this.log('[desk] gamma: Schwab futures options board stopped for ' + marketId + ' — ' + why); }
+  /**
+   * Stop a market's futures-option boards except the `except` source's ('cme' | 'schwab-fop'), logging each stop with `why`.
+   * The capture schedule's keep goes with the board unless `forget` is false: a stop for a temporary source disconnection keeps
+   * the entry, so the schedule starts the board again once the source is connected (captureTick).
+   */
+  stopBoards(marketId, except = null, why = 'released', forget = true) {
+    const b = this.boards.get(marketId); if (b && except !== 'cme') { const n = b.contracts.size; b.stop(); this.boards.delete(marketId); if (forget && this.kept.get(marketId) === 'cme') this.kept.delete(marketId); this.log('[desk] gamma: options on the future board stopped for ' + marketId + ' — ' + why + '; its ' + n + ' option quote subscriptions are released'); }
+    const f = this.fopBoards.get(marketId); if (f && except !== 'schwab-fop') { f.stop(); this.fopBoards.delete(marketId); if (forget && this.kept.get(marketId) === 'schwab-fop') this.kept.delete(marketId); this.log('[desk] gamma: Schwab futures options board stopped for ' + marketId + ' — ' + why); }
   }
   /** A watched live market whose result came from options on the future: its board is kept for the capture schedule. */
   noteKept(marketId, result) {
@@ -804,7 +808,7 @@ export class GexService {
         if (!this.service.markets.has(id)) { this.kept.delete(id); this.stopBoards(id, null, 'the market was removed from the desk'); continue; }
         const feed = id.split('|')[0];
         const up = src === 'schwab-fop' ? Boolean(this.schwab && this.schwabReady() && this.schwab.streaming?.()) : this.service.sourceStatus?.[feed]?.state === 'connected';
-        if (!up) { this.stopBoards(id, null, 'its source is not connected (the capture schedule starts it again once connected)'); continue; } // started fresh once connected again: no stale quotes are captured
+        if (!up) { this.stopBoards(id, null, 'its source is not connected (the capture schedule starts it again once connected)', false); continue; } // started fresh once connected again: no stale quotes are captured; the keep stays
         await this.refresh(id, src).catch(() => {});
       }
       if (!this.schwab?.api || !this.schwabReady()) return;

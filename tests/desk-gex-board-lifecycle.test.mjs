@@ -76,13 +76,22 @@ test('mode cme with a result of its own: the capture schedule keeps the board af
   gex.remove(c3, ID);
   assert.ok(gex.boards.has(ID)); assert.equal(unsubs(s).length, 0);
   assert.equal(logs[1], '[desk] gamma: options on the future board kept for rithmic|CME:NQZ6 after client #3 (connected 01:00:00 UTC) stopped watching — the capture schedule keeps a board whose last result was the market\'s gamma source (settings.schwab.chainSchedule); it stops when the schedule is off, the source disconnects or the market is removed');
-  // The schedule's own tick stops it when the source is down …
+  // The schedule's own tick stops it when the source is down, but keeps the entry …
   s.sourceStatus.rithmic.state = 'reconnecting';
   await gex.captureTick(Date.now());
-  assert.equal(gex.boards.has(ID), false); assert.equal(unsubs(s).length, 6); assert.equal(gex.kept.has(ID), false);
+  assert.equal(gex.boards.has(ID), false); assert.equal(unsubs(s).length, 6); assert.equal(gex.kept.get(ID), 'cme', 'a temporary disconnection keeps the schedule entry');
   assert.equal(logs[2], '[desk] gamma: options on the future board stopped for rithmic|CME:NQZ6 — its source is not connected (the capture schedule starts it again once connected); its 6 option quote subscriptions are released');
-  // … and with the schedule off, the last client leaving stops it at once.
-  s.sourceStatus.rithmic.state = 'connected'; s.settings.schwab.chainSchedule.enabled = false;
+  // … and starts the board again on the first tick after the source is back (Codex review of PR #130).
+  s.sourceStatus.rithmic.state = 'connected';
+  await gex.captureTick(Date.now()); await until(() => gex.boards.get(ID)?.state === 'live');
+  assert.equal(subs(s).length, 12); assert.equal(gex.kept.get(ID), 'cme');
+  assert.equal(logs[3], '[desk] gamma: options on NQZ6 (rithmic) board started for rithmic|CME:NQZ6 — mode cme; watched by no client (capture schedule); its option quotes are subscribed and recorded until it stops');
+  // A market removed from the desk forgets the keep for good.
+  s.markets.delete(ID); await gex.captureTick(Date.now());
+  assert.equal(gex.boards.has(ID), false); assert.equal(gex.kept.has(ID), false); assert.match(logs.at(-1), /the market was removed from the desk/);
+  s.markets.set(ID, { inst: makeInstrument('CME', 'NQZ6'), lastTick: 26500 * 4, center: () => null, stats: {} });
+  // With the schedule off, the last client leaving stops it at once.
+  s.settings.schwab.chainSchedule.enabled = false;
   const c4 = client(4); await started(gex, s, c4, 'cme');
   cmeOk(gex.boards.get(ID)); await gex.refresh(ID, 'cme'); assert.equal(gex.kept.get(ID), 'cme');
   gex.remove(c4, ID);
