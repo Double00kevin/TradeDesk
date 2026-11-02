@@ -370,7 +370,12 @@ test('ES/NQ gamma: $SPX/$NDX index chains used when the capability check passes 
 
 // ---- (9) previous close, (10) movers ---------------------------------------------------------
 test('price history asks needPreviousClose and gives the previous close; movers are the top 10', async () => {
-  const pcDate = Date.UTC(2026, 9, 21, 20, 0);
+  // The stand-in answers the previous weekday's close (worked here from the clock: the New York trading date, one day back before 04:00 ET,
+  // then the weekday before it) — a previous close dated any other day is no longer sent dated (tests/desk-schwab-previous-close.test.mjs).
+  const nyHour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', hourCycle: 'h23' }).format(new Date()));
+  const d = new Date(nyDate(Date.now()) + 'T12:00:00Z'); if (nyHour < 4) d.setUTCDate(d.getUTCDate() - 1);
+  do { d.setUTCDate(d.getUTCDate() - 1); } while ([0, 6].includes(d.getUTCDay()));
+  const prev = d.toISOString().slice(0, 10), pcDate = Date.parse(prev + 'T20:00:00Z'); // 16:00 or 15:00 New York
   const f = await fakeSchwab({ routes: {
     '/marketdata/v1/pricehistory': u => [200, { symbol: u.searchParams.get('symbol'), previousClose: 579.12, previousCloseDate: pcDate, candles: [{ datetime: 1791000000000, open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }] }],
     '/marketdata/v1/movers/%24SPX': u => [200, { screeners: Array.from({ length: 12 }, (_, i) => ({ symbol: 'S' + i, description: 'Name ' + i, direction: 'up', last: 10 + i, change: 1.5 + i, totalVolume: 1000 * (12 - i) })), sort: u.searchParams.get('sort') }],
@@ -382,8 +387,8 @@ test('price history asks needPreviousClose and gives the previous close; movers 
   await until(() => lines.some(l => l[0] === 'BARE' && l[1] === 10));
   const hist = f.calls.api.filter(c => c.startsWith('/marketdata/v1/pricehistory'));
   assert.ok(hist.length >= 2 && hist.every(c => new URL('http://x' + c).searchParams.get('needPreviousClose') === 'true'));
-  assert.deepEqual(lines.find(l => l[0] === 'SP' && l[3] === 'previous-close' && l[4]), ['SP', 'US:SPY', 579.12, 'previous-close', '2026-10-21', pcDate * 1000, 'H']);
-  const m = new Market('US:SPY'); m.apply(lines.find(l => l[0] === 'SP' && l[4])); assert.equal(m.stats.settle, 57912); assert.equal(m.stats.settleDate, '2026-10-21');
+  assert.deepEqual(lines.find(l => l[0] === 'SP' && l[3] === 'previous-close' && l[4]), ['SP', 'US:SPY', 579.12, 'previous-close', prev, pcDate * 1000, 'H']);
+  const m = new Market('US:SPY'); m.apply(lines.find(l => l[0] === 'SP' && l[4])); assert.equal(m.stats.settle, 57912); assert.equal(m.stats.settleDate, prev);
   const mv = await src.movers('$SPX', { sort: 'PERCENT_CHANGE_UP' });
   assert.equal(mv.rows.length, 10); assert.deepEqual(mv.rows[0], { symbol: 'S0', description: 'Name 0', last: 10, change: 1.5, direction: 'up', volume: 12000 });
   assert.ok(f.calls.api.some(c => c === '/marketdata/v1/movers/%24SPX?sort=PERCENT_CHANGE_UP&frequency=0'));
