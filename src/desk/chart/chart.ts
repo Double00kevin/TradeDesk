@@ -1317,12 +1317,13 @@ export class Chart {
     const s = this.store; if (!s) return null;
     const r = regimeOf(s), ds = regimeDisplayOf(s, this.regimeClockUs() / 1000, r);
     if (r.pending) this.dirty = true; // a long session is applied over several frames
-    // On a source whose depth is not a continuous feed the regime reads "no data" for ever (Schwab's one-second book snapshots
-    // each restart it as a new image; a source without depth never fills a column): the readout says why instead of
-    // "Regime: no data (gap)" (Monday Nov 2 item 12). Only while the regime has no data; a regime that forms is shown as such.
+    // On a source whose depth is not a continuous feed the regime can read "no data" for ever (Schwab's one-second book
+    // snapshots each restart it as a new image): the readout says why instead of "Regime: no data (gap)" (Monday Nov 2
+    // item 12). Only while the regime genuinely has no data: a regime that forms — including the range-only regime a
+    // trade-only feed such as Alpaca classifies from its prints without any depth — is shown as such (Codex, PR #129).
     // A replay with no heat column at all keeps its coverage label ("no depth recorded"): a Schwab recording from before the books were recorded holds none.
     const noCols = !s.coarse.length && !s.fine.length, replay = s.id.startsWith('replay-');
-    const feed = (ds.state === REGIME_STATES.NO_DATA || noCols) && !(noCols && replay) ? regimeUnavailableText(this.host.capabilities?.() ?? null) : null;
+    const feed = ds.state === REGIME_STATES.NO_DATA && !(noCols && replay) ? regimeUnavailableText(this.host.capabilities?.() ?? null) : null;
     const label = feed ?? regimeDisplayText(ds, ms => this.timeLabel(ms * 1000, 60));
     return { r, ds, label: label + (r.mode === 'range' && !feed ? ' · range only (no book)' : ''), digest: { state: ds.state, regime: r.regime, lastConfirmed: ds.lastConfirmed, lastConfirmedAt: ds.lastConfirmedAt, provisional: r.provisional, mode: r.mode, minutes: r.minutes.length, last: r.last ? { start: r.last.start, cls: r.last.cls, status: r.last.status } : null } };
   }

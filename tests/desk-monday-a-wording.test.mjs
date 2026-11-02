@@ -254,9 +254,17 @@ test('item 12 on the heatmap chart: Schwab SPY with one image column a second re
   const { c: n } = await open(columns(false), m);
   for (let i = 0; i < 4; i++) redraw(n);
   assert.notEqual(n.regimeNow().ds.state, 'NO DATA'); assert.match(n.regimeNow().label, /^Regime/);
-  // No columns at all on a Schwab market: the sentence; on the simulator (synthetic depth): the regime label.
+  // No columns at all: the regime still classifies from the prints (range-only), and that label stands — on a Schwab market
+  // before its first snapshot, and on Alpaca, which never has depth (Codex thread on PR #129: the range-only readout is kept).
   const { c: e } = await chartWith({ inst: SPY, id: 'schwab|US:SPY', trades: [[1, 76265, 0, 0]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => m } });
-  redraw(e); assert.equal(e.regimeNow().label, want);
+  redraw(e); assert.notEqual(e.regimeNow().ds.state, 'NO DATA'); assert.match(e.regimeNow().label, /^Regime.*range only \(no book\)$/);
+  const am = capabilityMatrix('alpaca', SPCX, {});
+  const { c: al } = await chartWith({ inst: SPCX, id: 'alpaca|US:SPCX', trades: [[1, 14066, 100, 1], [30, 14070, 50, -1]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => am } });
+  redraw(al); assert.match(al.regimeNow().label, /^Regime.*range only \(no book\)$/); assert.ok(!/not fed/.test(al.regimeNow().label));
+  // Alpaca with no print at all: the regime genuinely has no data → the reason (no market by price on this source).
+  const { c: a0 } = await chartWith({ inst: SPCX, id: 'alpaca|US:SPCX', trades: [], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => am } });
+  redraw(a0); assert.equal(a0.regimeNow().ds.state, 'NO DATA');
+  assert.equal(a0.regimeNow().label, 'Heatmap: not fed on this source — Alpaca\'s stock stream has no market by price: no DOM, heatmap or absorption signal on this source.');
   const { c: d } = await chartWith({ trades: [[1, 100, 1, 1]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => capabilityMatrix('sim', ES, {}) } });
   redraw(d); assert.match(d.regimeNow().label, /^Regime/);
   // A replay recorded from Schwab: with the recorded snapshot columns the sentence; with no column at all (a recording from before the
