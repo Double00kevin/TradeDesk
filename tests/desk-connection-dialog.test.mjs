@@ -65,7 +65,8 @@ test('status lines: Rithmic always, Schwab and Alpaca once the hub reports them,
     'Schwab status: stopped — Schwab login needed (Schwab login needed — run TradeDesk.cmd schwab-login)',
     'Alpaca status: connected — resubscribed (alpaca-stream iex (Basic: IEX exchange only))',
   ]);
-  assert.deepEqual(lines.map(l => l.alert), ['', '', '"connection limit reached" (rp 406)'], 'the provider message gets its own line, as for Rithmic');
+  assert.deepEqual(lines.map(l => l.alert), ['', '', '"connection limit reached" (code 406)'], 'the provider message gets its own line, as for Rithmic; "rp" is Rithmic\'s term, another source\'s number is its own error code');
+  assert.equal(sourceStatusLines({ rithmic: { ...RITHMIC_ON, state: 'degraded', reason: 'service-error', message: 'market depth not permitted', code: 13 } })[0].alert, '"market depth not permitted" (rp 13)');
   // An operator stop names only the ways that source can be stopped from the desk; without a source the shared text names them all.
   assert.equal(sourceStatusLines({ alpaca: { state: 'stopped', reason: 'operator-stop', detail: 'alpaca' } })[1].status, 'stopped — operator stop (the Alpaca toggle switched off in Connection & recording, or desk stop) (alpaca)');
   assert.equal(sourceStopLine('alpaca', { state: 'stopped', reason: 'operator-stop', detail: 'alpaca' }), '[desk] alpaca stopped — operator stop (the Alpaca toggle switched off in Connection & recording, or desk stop) (reason operator-stop, alpaca)', 'the 07:08 CT log line, as it reads from now on');

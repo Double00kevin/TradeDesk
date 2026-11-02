@@ -79,7 +79,7 @@ export class BrowserState {
     this.failures++;
     const now = Date.now();
     if (now - this.failLogAt < 60000) { this.failSkipped++; return; }
-    const temp = removed === true ? '; temporary file removed' : removed === false ? '; the temporary file could not be removed (removed at the next hub start, once it is an hour old)' : '';
+    const temp = removed === true ? '; temporary file removed' : removed === false ? '; the temporary file could not be removed (removed by the start-up sweep once it is an hour old)' : '';
     this.log('[desk] browser state: write of ' + basename(path) + ' failed (' + (e?.code || e?.message || e) + ')' + temp + '; the window saves again in 30 s' + (this.failSkipped ? ' (' + this.failSkipped + ' earlier failure(s) not logged)' : ''));
     this.failLogAt = now; this.failSkipped = 0;
   }

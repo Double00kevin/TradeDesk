@@ -1,12 +1,14 @@
 // Source status wording shared by the desk server (log line) and the browser (source chip, connection dialog).
 
 /**
- * An SDK alert's own text and code as one phrase: `"text" (rp N)`, `"text"` or `rp N`; '' when there is neither.
- * The text is the provider's, quoted as received (the bridge has already cleaned and bounded it).
- * @param {{ message?: string | null, code?: number | null }} s
+ * A provider alert's own text and code as one phrase: `"text" (rp N)`, `"text"` or `rp N`; '' when there is neither.
+ * The text is the provider's, quoted as received (the bridge has already cleaned and bounded it). `rp N` is Rithmic's
+ * return-code term; for another source (`source` given and not rithmic) the number is that provider's own error code,
+ * written `code N` (Alpaca: `"auth failed" (code 402)`).
+ * @param {{ message?: string | null, code?: number | null } | null | undefined} s @param {string | null} [source]
  */
-export function sourceAlertText(s) {
-  const text = s?.message ? '"' + s.message + '"' : '', code = s?.code != null ? 'rp ' + s.code : '';
+export function sourceAlertText(s, source = null) {
+  const text = s?.message ? '"' + s.message + '"' : '', code = s?.code != null ? (source && source !== 'rithmic' ? 'code ' : 'rp ') + s.code : '';
   return text && code ? text + ' (' + code + ')' : text || code;
 }
 
@@ -88,7 +90,7 @@ const STOPPED = new Set(['stopped', 'error', 'unavailable']);
  */
 export function sourceStatusText(s, source = null) {
   if (!s) return 'stopped';
-  const alert = sourceAlertText(s), state = s.state || 'stopped', exited = s.exit !== undefined; // null: ended without a code (killed)
+  const alert = sourceAlertText(s, source), state = s.state || 'stopped', exited = s.exit !== undefined; // null: ended without a code (killed)
   const named = STOPPED.has(state) || (state === 'reconnecting' && exited);
   const reason = !s.reason ? '' : named ? stopCauseText(s.reason, source) + (state === 'reconnecting' ? ' — restarting' : '') : s.reason;
   const notes = [s.detail, exited ? (s.exit === null ? 'no exit code' : 'exit code ' + s.exit) : null].filter(x => x != null && x !== '');

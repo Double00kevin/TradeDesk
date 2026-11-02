@@ -162,7 +162,7 @@ export function sourceStatusLines(sources: any): { source: string; label: string
   const out: { source: string; label: string; status: string; alert: string }[] = [];
   for (const name of ['rithmic', 'schwab', 'alpaca'] as const) {
     const s = sources?.[name]; if (!s && name !== 'rithmic') continue;
-    out.push({ source: name, label: SOURCE_LABELS[name], status: sourceStatusText(s ? { ...s, message: null, code: null } : null, name), alert: sourceAlertText(s) });
+    out.push({ source: name, label: SOURCE_LABELS[name], status: sourceStatusText(s ? { ...s, message: null, code: null } : null, name), alert: sourceAlertText(s, name) });
   }
   return out;
 }
