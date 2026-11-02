@@ -1,5 +1,8 @@
 <a id="oct10-shared-host-decision"></a>
-## Current decisions — October 31, 2026
+## Current decisions — November 2, 2026
+
+<a id="nov2-two-source-chart-and-cleanup"></a>
+**One stock chart with Alpaca prints and the Schwab book; branch cleanup (Kevin, November 2, 2026).** Asked whether to record the chart as a PROJECT row: "yes. I trade stocks half the time, and a chart showing both the prints and the resting orders is a basic trader view, not a luxury. Recording it as a row does not start the work, it just puts it in the queue where its value gets weighed against the rest." Row F20.07 (the two-line stock market, recorded October 31) already covers it, so its text now names the chart; no new row, the count stays 227, the row stays MISSING and unscheduled until its acceptance contract. Kevin also authorized deleting the merged branches and their worktrees. Done the same day; the three worktrees whose work is not on `main` (Codex's) were kept.
 
 <a id="oct31-weekend-anchor"></a>
 **Gamma levels anchor to the price the options were quoted against (Kevin, October 31, 2026, evening: "Yes, build it").** After an outside audit of the SPCX gamma panel showed Schwab's after-hours underlying price (136.05) paired with option quotes from the 15:00 CT close (stock 134.72), Claude recommended and Kevin approved: outside regular hours the levels are computed at the underlying's last, the stock price from the same moment as the option quotes, not at the later print; both prices stay visible. Rule and threshold (15 minutes) in [docs/OPTIONS.md §7](docs/OPTIONS.md); built in `fix/weekend-anchor` ([handoff](docs/handoff/2026-10-31-feat-weekend-anchor.md)). Strike levels (walls, concentrations, pockets) are unaffected; zero gamma, the regime value and the expected-move bands move with the anchor. Low-risk analysis change; installed on Kevin's decision the same evening.
