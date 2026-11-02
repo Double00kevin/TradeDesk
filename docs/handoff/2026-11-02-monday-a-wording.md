@@ -1,6 +1,6 @@
 # Monday fix batch, Phase A — what the screen says — November 2, 2026 (`monday-a-wording`)
 
-**STATUS: IMPLEMENTED, focused checks below; NOT merged, NOT installed — the parent session merges and installs after the close.** Items 1, 2, 5, 8, 9, 10, 12 and 15 of the Monday findings (`docs/handoff/2026-11-02-monday-findings.md`, written in the live checkout by the parent session and not yet committed when this branch was made, so it is named here rather than linked). No calculation changed anywhere: every number on the desk is the same as before; only sentences, a hidden row of buttons, and which history a 15-second chart asks for.
+**STATUS: IMPLEMENTED, focused checks below; NOT merged, NOT installed — the parent session merges and installs after the close.** Items 1, 2, 5, 8, 9, 10, 12 and 15 of the [Monday findings](2026-11-02-monday-findings.md) (the batch's findings file, written in the live checkout by the parent session and committed on this branch unchanged at its request; `main` with Phase C, PR #128, merged into the branch before the final gate). No calculation changed anywhere: every number on the desk is the same as before; only sentences, a hidden row of buttons, and which history a 15-second chart asks for.
 
 ## 1. What happened, in plain words
 
