@@ -531,6 +531,7 @@ export class Chart {
   private buildReference() {
     const s = this.store, rows0 = this.refRows; if (!s || !rows0) { this.refHistory = []; return; }
     const mode = this.corporateMode(); let rows = rows0;
+    if (mode !== 'off') this.corporateKey = this.corporateDigest(); // the once-a-second check (frame) rebuilds only on a change
     if (mode !== 'off') rows = adjustHistoryRows(rows0, String(s.inst.symbol || '').toUpperCase(), this.host.corporateActions?.() || [], { mode, clockDate: tradingDate(String(s.inst.exchange), this.clock() / 1000), exchange: String(s.inst.exchange) }).rows;
     this.refHistory = historyBars(rows, s.inst.tickSize, 60, s.sessionStart).map(b => ({ start: b.start, close: b.close, history: true, trades: 0 } as Bar));
   }
@@ -1319,7 +1320,9 @@ export class Chart {
     // On a source whose depth is not a continuous feed the regime reads "no data" for ever (Schwab's one-second book snapshots
     // each restart it as a new image; a source without depth never fills a column): the readout says why instead of
     // "Regime: no data (gap)" (Monday Nov 2 item 12). Only while the regime has no data; a regime that forms is shown as such.
-    const feed = ds.state === REGIME_STATES.NO_DATA || (!s.coarse.length && !s.fine.length) ? regimeUnavailableText(this.host.capabilities?.() ?? null) : null;
+    // A replay with no heat column at all keeps its coverage label ("no depth recorded"): a Schwab recording from before the books were recorded holds none.
+    const noCols = !s.coarse.length && !s.fine.length, replay = s.id.startsWith('replay-');
+    const feed = (ds.state === REGIME_STATES.NO_DATA || noCols) && !(noCols && replay) ? regimeUnavailableText(this.host.capabilities?.() ?? null) : null;
     const label = feed ?? regimeDisplayText(ds, ms => this.timeLabel(ms * 1000, 60));
     return { r, ds, label: label + (r.mode === 'range' && !feed ? ' · range only (no book)' : ''), digest: { state: ds.state, regime: r.regime, lastConfirmed: ds.lastConfirmed, lastConfirmedAt: ds.lastConfirmedAt, provisional: r.provisional, mode: r.mode, minutes: r.minutes.length, last: r.last ? { start: r.last.start, cls: r.last.cls, status: r.last.status } : null } };
   }

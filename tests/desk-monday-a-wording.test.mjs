@@ -58,6 +58,7 @@ test('item 1: an Alpaca matrix (greeksOI no) with a resolved gamma result (statu
   assert.deepEqual(gammaFeatureState(capabilityMatrix('schwab', SPY, {}), { status: 'unavailable', source: 'none', reason: 'Schwab is not connected' }), { state: 'disabled', reason: 'Gamma / options: not available for this market — Schwab is not connected.' });
   assert.equal(gammaFeatureState(capabilityMatrix('rithmic', ES, {}), { status: 'unavailable', source: 'none', reason: 'waiting for a live ESZ6 price to project SPY levels' }).state, 'disabled');
   assert.equal(gammaFeatureState(m, { status: 'unavailable', source: 'none', reason: '' }).reason, 'Gamma / options: no option source could be found for this market.');
+  assert.equal(gammaFeatureState(m, { status: 'unavailable', source: 'none', reason: 'no gamma source for replayed data · no capture.' }).reason, 'Gamma / options: not available for this market — no gamma source for replayed data · no capture.'); // one full stop, not two
   // No service answer at all (the market is not watched for gamma): the source's own row decides, as before.
   const none = gammaFeatureState(m, null);
   assert.equal(none.state, 'disabled'); assert.equal(none.reason, featureState(m, 'gamma').reason); assert.match(none.reason, /^Gamma \/ options needs option greeks \/ open interest\. /);
@@ -258,6 +259,14 @@ test('item 12 on the heatmap chart: Schwab SPY with one image column a second re
   redraw(e); assert.equal(e.regimeNow().label, want);
   const { c: d } = await chartWith({ trades: [[1, 100, 1, 1]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => capabilityMatrix('sim', ES, {}) } });
   redraw(d); assert.match(d.regimeNow().label, /^Regime/);
+  // A replay recorded from Schwab: with the recorded snapshot columns the sentence; with no column at all (a recording from before the
+  // books were recorded) the regime label stays, next to the plot's own "no depth recorded" shading.
+  const rm = capabilityMatrix('replay-1', SPY, {}, 'schwab');
+  const { c: rp } = await chartWith({ inst: SPY, id: 'replay-1|US:SPY', trades: [[1, 76265, 0, 0]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat },
+    store: { coarse: columns(true), coarseBase: 0, coarseRes: 2000 }, host: { capabilities: () => rm, dataClockUs: () => (t0 + 3 * 60000 - 2000 + 500) * 1000 } });
+  for (let i = 0; i < 4; i++) redraw(rp); assert.equal(rp.regimeNow().label, want);
+  const { c: r0 } = await chartWith({ inst: SPY, id: 'replay-1|US:SPY', trades: [[1, 76265, 0, 0]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => rm } });
+  redraw(r0); assert.match(r0.regimeNow().label, /^Regime/);
 });
 
 // ---- Item 15: a sub-minute chart takes the same previous-close reference as the minute charts ------------------------------

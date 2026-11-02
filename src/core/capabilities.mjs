@@ -249,13 +249,13 @@ export function featureState(matrix, feature) {
  * @param {ReturnType<typeof capabilityMatrix>} matrix @param {{ status?: string, source?: string, label?: string, reason?: string } | null} [gex]
  */
 export function gammaFeatureState(matrix, gex = null) {
-  const from = gex?.label || gex?.source || 'the option source';
+  const from = gex?.label || gex?.source || 'the option source', why = String(gex?.reason || '').trim().replace(/\.$/, ''); // the service's reason, without its own full stop
   if (gex?.status === 'ok') return { state: 'enabled', reason: 'Gamma / options available: levels from ' + from + '.' };
-  if (gex?.status === 'stale') return { state: 'limited', reason: 'Gamma / options: levels from an older capture of ' + from + (gex.reason ? ' — ' + gex.reason : '') + '.' };
+  if (gex?.status === 'stale') return { state: 'limited', reason: 'Gamma / options: levels from an older capture of ' + from + (why ? ' — ' + why : '') + '.' };
   if (gex?.status === 'loading') return { state: 'limited', reason: gex.reason ? 'Gamma / options: not ready yet — ' + gex.reason : 'Gamma / options: looking for an option source for this market…' };
   // The service answered "unavailable": nothing is drawn, whatever the source's own row says (a Schwab stock whose chain fetch
   // failed, a future waiting for a live price), and the sentence carries the service's reason.
-  if (gex?.status === 'unavailable') return { state: 'disabled', reason: gex.reason ? 'Gamma / options: not available for this market — ' + gex.reason + '.' : 'Gamma / options: no option source could be found for this market.' };
+  if (gex?.status === 'unavailable') return { state: 'disabled', reason: why ? 'Gamma / options: not available for this market — ' + why + '.' : 'Gamma / options: no option source could be found for this market.' };
   return featureState(matrix, 'gamma'); // no service answer (not watched): the source's own row, as before
 }
 /**
