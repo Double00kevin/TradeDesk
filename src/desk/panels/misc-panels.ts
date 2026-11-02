@@ -151,8 +151,9 @@ export function stopQuestion(stops: string[], sources: any, marketOpen: (exchang
   const names = live.map(n => (SOURCE_LABELS as Record<string, string>)[n] || n).join(' and '), one = live.length === 1;
   return { title: 'Stop ' + names + '?', action: 'Stop ' + names, text: 'Stop ' + names + ' now, while the market is open? ' + (one ? 'Its' : 'Their') + ' live data and recording stop until ' + (one ? 'it is' : 'they are') + ' connected again.' };
 }
-/** The calendar says the market is open, or does not know the day (then the desk asks rather than stops a live feed unasked). */
-const marketOpenNow = (exchange: 'CME' | 'US') => ['open', 'unknown'].includes(deskCalendar.marketState(exchange, null, Date.now()).state);
+/** The calendar says the market is open at `ms`, or does not know the day (then the desk asks rather than stops a live feed unasked). */
+export const marketOpenAt = (exchange: 'CME' | 'US', ms: number) => ['open', 'unknown'].includes(deskCalendar.marketState(exchange, null, ms).state);
+const marketOpenNow = (exchange: 'CME' | 'US') => marketOpenAt(exchange, Date.now());
 /**
  * The dialog's status lines, one per source the hub reports (Rithmic always; Schwab and Alpaca once the hub registered
  * them): the same facts as the top bar's chips, in the shared wording (sourceStatusText), the provider's own message apart.
@@ -161,7 +162,7 @@ export function sourceStatusLines(sources: any): { source: string; label: string
   const out: { source: string; label: string; status: string; alert: string }[] = [];
   for (const name of ['rithmic', 'schwab', 'alpaca'] as const) {
     const s = sources?.[name]; if (!s && name !== 'rithmic') continue;
-    out.push({ source: name, label: SOURCE_LABELS[name], status: sourceStatusText(s ? { ...s, message: null, code: null } : null), alert: sourceAlertText(s) });
+    out.push({ source: name, label: SOURCE_LABELS[name], status: sourceStatusText(s ? { ...s, message: null, code: null } : null, name), alert: sourceAlertText(s) });
   }
   return out;
 }
@@ -173,7 +174,7 @@ export async function connectionDialog(ctx: DeskContext, doc: Document = documen
     h('p', { doc }, h('b', { doc }, 'Live data: '), 'Rithmic through your running R|Trader Pro (Allow Plug-ins on). TradeDesk joins as a plug-in on this computer; your R|Trader Pro session stays logged in.'),
     // One line per source: the cause of a stop in words (operator stop, hub heartbeat lost, login rejected, …) with the exit code (LIVE_PROTOCOL bridge supervision); a provider's own message on its own line.
     ...sourceStatusLines(sources).flatMap(l => [h('p', { doc }, l.label + ' status: ', h('b', { doc }, l.status)), l.alert ? h('p', { doc }, l.label + ' provider message: ', h('b', { doc }, l.alert)) : '']),
-    h('p', { class: 'form-hint', doc }, '"' + DISCONNECT_LABEL + '" stops Rithmic only. The Schwab and Alpaca toggles below stop or start those sources when the settings are saved; while a source is running during market hours the desk asks once before stopping it.'),
+    h('p', { class: 'form-hint', doc }, '"' + DISCONNECT_LABEL + '" stops Rithmic only. The Schwab and Alpaca toggles below stop or start those sources when you click Save settings, Connect Rithmic or Disconnect Rithmic (each of those saves the settings first). While a source is running during market hours the desk asks once before stopping it.'),
     h('p', { class: 'form-hint', doc }, 'The R|Trader Pro login used by the bridge is stored only in Windows Credential Manager (saved once by the TradeDesk launcher). It never passes through this page.'));
   const f = form([
     { key: 'autoConnect', label: 'Connect to Rithmic automatically when the desk starts', type: 'toggle' },

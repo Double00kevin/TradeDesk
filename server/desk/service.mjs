@@ -123,7 +123,7 @@ const DEFAULT_SETTINGS = {
  */
 export function sourceStopLine(name, s) {
   const notes = ['reason ' + s.reason, s.exit !== undefined ? (s.exit === null ? 'no exit code' : 'exit code ' + s.exit) : null, s.detail || null].filter(Boolean);
-  return '[desk] ' + name + ' ' + s.state + ' — ' + stopCauseText(s.reason) + (s.state === 'reconnecting' ? ' — restarting' : '') + ' (' + notes.join(', ') + ')';
+  return '[desk] ' + name + ' ' + s.state + ' — ' + stopCauseText(s.reason, name) + (s.state === 'reconnecting' ? ' — restarting' : '') + ' (' + notes.join(', ') + ')';
 }
 export function clampReplayBars(rows, firstUs) { return (rows || []).filter(r => r[4] < firstUs && !(r[5] > firstUs)); }
 const REPLAY_KEY = /^[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/;

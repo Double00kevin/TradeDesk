@@ -136,7 +136,7 @@ test('desk: a heartbeat-lost exit is logged with cause and exit code, the source
     await desk.disconnect('rithmic'); await wait(20);
     assert.equal(children.length, 2, 'Disconnect stays stopped');
     assert.equal(sourceChipText(desk.sourceStatus.rithmic), 'stopped — operator stop');
-    assert.ok(logged.includes('[desk] rithmic stopped — operator stop (Disconnect Rithmic, a Schwab or Alpaca toggle switched off, or desk stop) (reason operator-stop, exit code 0)'), logged.join('\n'));
+    assert.ok(logged.includes('[desk] rithmic stopped — operator stop (Disconnect Rithmic or desk stop) (reason operator-stop, exit code 0)'), logged.join('\n'));
   } finally { console.log = log; await desk.stop(); await rm(runtime, { recursive: true, force: true }); }
 });
 

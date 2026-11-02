@@ -22,7 +22,7 @@ test('a failed rename leaves no temporary file and is logged once', async () => 
     await assert.rejects(bs.save(KEYS(1)), e => typeof e.code === 'string', 'the failure reaches the caller (the hub answers the window with an error)');
     assert.deepEqual(await temps(join(base, 'desk')), [], 'no browser-state.json.<uuid>.tmp left behind');
     assert.ok((await stat(join(base, 'desk', 'browser-state.json'))).isDirectory(), 'nothing else touched');
-    assert.equal(logged.length, 1); assert.match(logged[0], /^\[desk\] browser state: write of browser-state\.json failed \([A-Z]+\); temporary file removed/);
+    assert.equal(logged.length, 1); assert.match(logged[0], /^\[desk\] browser state: write of browser-state\.json failed \([A-Z]+\); temporary file removed; the window saves again in 30 s$/);
     // A second failure inside the same minute is counted, not logged again.
     await assert.rejects(bs.save(KEYS(2)));
     assert.equal(logged.length, 1); assert.equal(bs.failures, 2); assert.equal(bs.failSkipped, 1);
@@ -50,6 +50,11 @@ test('overlapping writes: one at a time, one browser-state.json, no temporary fi
     bs.writeNow = () => Promise.reject(Object.assign(Error('disk gone'), { code: 'ENOSPC' }));
     await assert.rejects(bs.save(KEYS(6)));
     bs.writeNow = writeNow;
+    // A failure before the temporary file exists (the folder cannot be created) says nothing about a temporary file.
+    const blocked = new BrowserState(join(base, 'blocked'), { log: s => logs.push(s) }), logs = [];
+    await writeFile(join(base, 'blocked'), 'a file where the runtime folder should be');
+    await assert.rejects(blocked.save(KEYS(8)));
+    assert.equal(logs.length, 1); assert.match(logs[0], /^\[desk\] browser state: write of browser-state\.json failed \([A-Z]+\); the window saves again in 30 s$/);
     await bs.save(KEYS(7));
     assert.deepEqual(JSON.parse(await readFile(join(base, 'desk', 'browser-state.json'), 'utf8')).keys, KEYS(7));
   } finally { await rm(base, { recursive: true, force: true }); }

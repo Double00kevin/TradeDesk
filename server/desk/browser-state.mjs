@@ -65,17 +65,18 @@ export class BrowserState {
       try { await rename(temp, path); }
       catch (e) { if (!RETRY_CODES.has(e.code)) throw e; await sleep(RETRY_AFTER_MS); await rename(temp, path); }
     } catch (e) {
-      await unlink(temp).catch(() => {});
-      this.noteFailure(path, e);
+      const removed = await unlink(temp).then(() => true, err => err.code === 'ENOENT' ? null : false); // null: no temporary file was created
+      this.noteFailure(path, e, removed);
       throw e;
     }
   }
   /** One log line per failure, at most one a minute (the mirror retries every 30 s; a locked file would otherwise fill the log). */
-  noteFailure(path, e) {
+  noteFailure(path, e, removed = null) {
     this.failures++;
     const now = Date.now();
     if (now - this.failLogAt < 60000) { this.failSkipped++; return; }
-    this.log('[desk] browser state: write of ' + basename(path) + ' failed (' + (e?.code || e?.message || e) + '); temporary file removed, the window saves again in 30 s' + (this.failSkipped ? ' (' + this.failSkipped + ' earlier failure(s) not logged)' : ''));
+    const temp = removed === true ? '; temporary file removed' : removed === false ? '; the temporary file could not be removed (the start-up sweep removes it after an hour)' : '';
+    this.log('[desk] browser state: write of ' + basename(path) + ' failed (' + (e?.code || e?.message || e) + ')' + temp + '; the window saves again in 30 s' + (this.failSkipped ? ' (' + this.failSkipped + ' earlier failure(s) not logged)' : ''));
     this.failLogAt = now; this.failSkipped = 0;
   }
   /**

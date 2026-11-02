@@ -63,9 +63,16 @@ export const SIDE_BASIS_TEXT = {
   synthetic: 'synthetic (simulator)',
 };
 export function sideBasisText(basis) { if (!basis) return 'unknown'; const b = String(basis); if (SIDE_BASIS_TEXT[b]) return SIDE_BASIS_TEXT[b]; return b; }
-/** The plain cause for a stop/exit reason id; an unknown id is returned as received (`exit-N` as "bridge exited with code N"). */
-export function stopCauseText(reason) {
+/** The operator-stop cause per source: only the ways that source can be stopped from the desk (the shared text names them all). */
+const OPERATOR_STOP = { rithmic: 'operator stop (Disconnect Rithmic or desk stop)', schwab: 'operator stop (the Schwab toggle switched off in Connection & recording, or desk stop)', alpaca: 'operator stop (the Alpaca toggle switched off in Connection & recording, or desk stop)', sim: 'operator stop' };
+/**
+ * The plain cause for a stop/exit reason id; an unknown id is returned as received (`exit-N` as "bridge exited with code N").
+ * `source` (rithmic, schwab, alpaca, sim), when known, narrows an operator stop to the ways that source can be stopped.
+ * @param {string | null | undefined} reason @param {string | null} [source]
+ */
+export function stopCauseText(reason, source = null) {
   if (reason == null || reason === '') return '';
+  if (reason === 'operator-stop' && source && Object.hasOwn(OPERATOR_STOP, source)) return OPERATOR_STOP[source];
   if (Object.hasOwn(STOP_CAUSES, reason)) return STOP_CAUSES[reason];
   const m = /^exit-(-?\d+|null)$/.exec(reason);
   return m ? 'bridge exited with code ' + m[1] : String(reason);
@@ -77,12 +84,13 @@ const STOPPED = new Set(['stopped', 'error', 'unavailable']);
  * restart after the bridge process ended (status with an exit code), name their cause in words, with the exit code:
  * `stopped — operator stop (Disconnect Rithmic, a Schwab or Alpaca toggle switched off, or desk stop) (exit code 0)`, `reconnecting — hub heartbeat lost — restarting
  * (restart in 5s; exit code 0)`. Other states keep the reason id as sent (`degraded — service-error (market-data)`).
+ * @param {any} s @param {string | null} [source] the source name, when known (narrows an operator stop's wording)
  */
-export function sourceStatusText(s) {
+export function sourceStatusText(s, source = null) {
   if (!s) return 'stopped';
   const alert = sourceAlertText(s), state = s.state || 'stopped', exited = s.exit !== undefined; // null: ended without a code (killed)
   const named = STOPPED.has(state) || (state === 'reconnecting' && exited);
-  const reason = !s.reason ? '' : named ? stopCauseText(s.reason) + (state === 'reconnecting' ? ' — restarting' : '') : s.reason;
+  const reason = !s.reason ? '' : named ? stopCauseText(s.reason, source) + (state === 'reconnecting' ? ' — restarting' : '') : s.reason;
   const notes = [s.detail, exited ? (s.exit === null ? 'no exit code' : 'exit code ' + s.exit) : null].filter(x => x != null && x !== '');
   return state + (reason ? ' — ' + reason : '') + (notes.length ? ' (' + notes.join('; ') + ')' : '') + (alert ? ': ' + alert : '');
 }
@@ -90,11 +98,12 @@ export function sourceStatusText(s) {
 /**
  * The source chip's own words: the state, and for a stop, error, unavailable state or a restart after an exit, the
  * cause without its explanation: `stopped — operator stop`, `reconnecting — hub heartbeat lost — restarting`.
+ * @param {any} s @param {string | null} [source]
  */
-export function sourceChipText(s) {
+export function sourceChipText(s, source = null) {
   const state = s?.state || 'stopped', exited = s?.exit !== undefined;
   if (!s?.reason || !(STOPPED.has(state) || (state === 'reconnecting' && exited)) || s.reason === 'not-started') return state;
-  return state + ' — ' + stopCauseText(s.reason).replace(/ \(.*\)$/, '') + (state === 'reconnecting' ? ' — restarting' : '');
+  return state + ' — ' + stopCauseText(s.reason, source).replace(/ \(.*\)$/, '') + (state === 'reconnecting' ? ' — restarting' : '');
 }
 
 /** The DOM footer's book wording: "price book refused (rp N)" while a refused image left the book empty. */

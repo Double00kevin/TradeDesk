@@ -7,7 +7,7 @@ import './helpers/ts.mjs';
 import { stopCauseText, sourceStatusText } from '../src/core/source-status.mjs';
 import { sourceStopLine } from '../server/desk/service.mjs';
 
-const { DISCONNECT_LABEL, sourcesStopped, stopQuestion, sourceStatusLines } = await import('../src/desk/panels/misc-panels.ts');
+const { DISCONNECT_LABEL, sourcesStopped, stopQuestion, sourceStatusLines, marketOpenAt } = await import('../src/desk/panels/misc-panels.ts');
 const { deskCalendar } = await import('../src/desk/calendar-install.ts');
 
 const RITHMIC_ON = { state: 'connected', reason: 'login-complete', detail: 'direct-feed' };
@@ -45,7 +45,7 @@ test('the stop question: a running source during market hours asks once; a stopp
 });
 
 test('market hours come from the exchange calendar: open on a trading day in any phase, closed on a weekend and after the close', () => {
-  const isOpen = (ex, at) => ['open', 'unknown'].includes(deskCalendar.marketState(ex, null, ms(at)).state); // the dialog's own predicate (marketOpenNow): a day the calendar does not know counts as open
+  const isOpen = (ex, at) => marketOpenAt(ex, ms(at)); // the dialog's own predicate (marketOpenNow is marketOpenAt at Date.now()): a day the calendar does not know counts as open
   assert.equal(isOpen('CME', '2026-11-02T13:08:00Z'), true, 'Monday 07:08 CT: CME overnight trading (when the Alpaca stop happened)');
   assert.equal(isOpen('US', '2026-11-02T13:08:00Z'), true, 'Monday 07:08 CT: US pre-market — the stream and recording are live');
   assert.equal(isOpen('US', '2026-11-02T16:00:00Z'), true, 'Monday 10:00 CT regular session');
@@ -61,11 +61,15 @@ test('status lines: Rithmic always, Schwab and Alpaca once the hub reports them,
   assert.deepEqual(sourceStatusLines({ rithmic: RITHMIC_ON }).map(l => l.label + ' status: ' + l.status), ['Rithmic status: connected — login-complete (direct-feed)']);
   const lines = sourceStatusLines({ rithmic: RITHMIC_OFF, schwab: SCHWAB_OUT, alpaca: { ...ALPACA_ON, message: 'connection limit reached', code: 406 } });
   assert.deepEqual(lines.map(l => l.label + ' status: ' + l.status), [
-    'Rithmic status: stopped — operator stop (Disconnect Rithmic, a Schwab or Alpaca toggle switched off, or desk stop) (exit code 0)',
+    'Rithmic status: stopped — operator stop (Disconnect Rithmic or desk stop) (exit code 0)',
     'Schwab status: stopped — Schwab login needed (Schwab login needed — run TradeDesk.cmd schwab-login)',
     'Alpaca status: connected — resubscribed (alpaca-stream iex (Basic: IEX exchange only))',
   ]);
   assert.deepEqual(lines.map(l => l.alert), ['', '', '"connection limit reached" (rp 406)'], 'the provider message gets its own line, as for Rithmic');
+  // An operator stop names only the ways that source can be stopped from the desk; without a source the shared text names them all.
+  assert.equal(sourceStatusLines({ alpaca: { state: 'stopped', reason: 'operator-stop', detail: 'alpaca' } })[1].status, 'stopped — operator stop (the Alpaca toggle switched off in Connection & recording, or desk stop) (alpaca)');
+  assert.equal(sourceStopLine('alpaca', { state: 'stopped', reason: 'operator-stop', detail: 'alpaca' }), '[desk] alpaca stopped — operator stop (the Alpaca toggle switched off in Connection & recording, or desk stop) (reason operator-stop, alpaca)', 'the 07:08 CT log line, as it reads from now on');
+  assert.equal(sourceStatusText({ state: 'stopped', reason: 'operator-stop' }), 'stopped — operator stop (Disconnect Rithmic, a Schwab or Alpaca toggle switched off, or desk stop)');
   // The new Schwab reasons read in words on the server log line too.
   assert.equal(stopCauseText('login-needed'), 'Schwab login needed'); assert.equal(stopCauseText('token-renewal-failed'), 'Schwab login could not be renewed');
   assert.equal(sourceStopLine('schwab', SCHWAB_OUT), '[desk] schwab stopped — Schwab login needed (reason login-needed, Schwab login needed — run TradeDesk.cmd schwab-login)');
