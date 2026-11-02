@@ -42,7 +42,7 @@ test('the real cross-check on the recorded minute (trade → minute record → b
       const trades = s.prints.map(([t, p, size, codes, x, z, id]) => ({ T: 't', S: sym, i: id.slice(id.indexOf(':') + 1), x, p, s: size, t: isoUs(t), c: codes ? codes.split(',') : [], z }));
       for (let i = 0; i < trades.length; i += 50) src.data(trades.slice(i, i + 50)); // as the stream delivers: several data points per message
       src.data([{ T: 'b', S: sym, o: s.bar.o, h: s.bar.h, l: s.bar.l, c: s.bar.c, v: s.bar.v, n: s.bar.n, vw: null, t: isoUs(s.bar.t) }]);
-      const short = want.n - want.deskN, shortV = want.v - want.deskV, why = short + ' prints / ' + shortV + ' shares the stream did not deliver (none excluded by the condition rule): a delivery gap, usually the opening burst; the tape holds what was delivered';
+      const short = want.n - want.deskN, shortV = want.v - want.deskV, why = short + ' prints / ' + shortV + ' shares were not delivered by the live stream (none excluded by the condition rule): a delivery gap, usually the opening burst; the tape holds them only if a back-fill fetched them';
       assert.deepEqual(src.facts.barChecks[sym], { agreed: 0, disagreed: 1, last: { minute: s.bar.t, provider: { volume: want.v, trades: want.n }, desk: { volume: want.deskV, trades: want.deskN, excluded: 0 }, why } }, sym);
       assert.deepEqual(src.facts.summaryPrints[sym], undefined, sym + ': no print of the minute was excluded by the condition rule');
       assert.equal(logs.filter(l => /bar check/.test(l)).length, 1);
@@ -51,7 +51,8 @@ test('the real cross-check on the recorded minute (trade → minute record → b
   }
 });
 
-test('barCheckReason wording, hand-worked: excluded prints are named as such; a desk with more prints than the bar says so', () => {
+test('barCheckReason wording, hand-worked: a subscription inside the minute is named first; excluded prints are named as such; a desk with more prints than the bar says so', () => {
+  assert.equal(barCheckReason({ volume: 400, trades: 5 }, { v: 357, n: 4, x: 0 }, true), 'the desk subscribed to the stream inside this minute, so 1 print / 43 shares before that were not streamed (the back-fill fetches them)');
   assert.equal(barCheckReason({ volume: 400, trades: 5 }, { v: 357, n: 4, x: 1 }), 'the provider\'s bar counts 1 print / 43 shares more; 1 print of the minute was excluded by the condition rule');
   assert.equal(barCheckReason({ volume: 500, trades: 7 }, { v: 357, n: 4, x: 1 }), 'the provider\'s bar counts 3 prints / 143 shares more; 1 print of the minute was excluded by the condition rule and at least 2 prints were not delivered by the stream');
   assert.equal(barCheckReason({ volume: 300, trades: 3 }, { v: 357, n: 4, x: 0 }), 'the desk holds 1 print more and 57 shares more than the provider\'s bar');

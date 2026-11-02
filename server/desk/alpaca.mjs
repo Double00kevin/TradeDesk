@@ -292,7 +292,8 @@ export class AlpacaSource {
     this.listeners = new Set(); this.subs = new Set(); this.wanted = false; this.stream = null; this.mode = 'stopped'; this.attempt = 0; this.retryTimer = null; this.timers = []; this.gen = 0; this.restGen = 0; // gen: one connect at a time; restGen: a stop or a feed change aborts REST work (a stream reconnect does not)
     this.quotes = new Map(); // symbol → QuoteRing of live quotes (the side rule), kept for sideQuoteMaxAge
     this.bbo = new Map(); // symbol → last emitted { bid, ask, bidSize, askSize }
-    this.minute = new Map(); // symbol → Map(minuteUs → { v, n }) of the live trades emitted (the bar cross-check)
+    this.minute = new Map(); // symbol → Map(minuteUs → { v, n, x }) of the live trades emitted and excluded (the bar cross-check)
+    this.subAt = new Map(); // symbol → µs of its subscription (a bar of the minute it was subscribed in is short for that reason, not a delivery gap)
     this.aliases = new Map(); // 'SYM|corrected trade id' → the original id the tape holds (bounded; ids repeat across symbols and exchanges)
     this.liveSides = new Map(); this.historySides = new Map(); // 'SYM|tradeId' → the side emitted live / by the back-fill, reused by the back-fill for the same print and kept for corrections (two bounded FIFOs: a large back-fill never evicts live sides)
     this.liveSidesMax = Number(liveSidesMax) > 0 ? Number(liveSidesMax) : LIVE_SIDES_MAX;
@@ -490,7 +491,7 @@ export class AlpacaSource {
     if (agg) {
       const same = agg.v === b.volume && agg.n === b.trades;
       if (same) check.agreed++; else {
-        const why = barCheckReason(b, agg);
+        const subUs = this.subAt.get(sym), why = barCheckReason(b, agg, subUs != null && subUs >= b.time && subUs < b.time + 60e6);
         check.disagreed++; check.last = { minute: b.time, provider: { volume: b.volume, trades: b.trades }, desk: { volume: agg.v, trades: agg.n, excluded: agg.x }, why };
         if (!this.loggedBars.has(sym + b.time)) { this.loggedBars.add(sym + b.time); if (this.loggedBars.size > 2000) this.loggedBars.clear(); this.log('[desk] alpaca bar check ' + sym + ' ' + new Date(b.time / 1000).toISOString().slice(11, 16) + 'Z: provider volume ' + b.volume + ' / ' + b.trades + ' trades, the desk\'s own prints ' + agg.v + ' / ' + agg.n + ' — ' + why + '; the desk\'s own bars are used'); }
       }
@@ -530,6 +531,7 @@ export class AlpacaSource {
     switch (c.op) {
       case 'sub': {
         if (c.ex !== 'US' || !SYMBOL.test(sym)) { ack(false, 'US stocks and ETFs only (exchange US)'); return true; }
+        if (!this.subs.has(sym)) this.subAt.set(sym, this.now() * 1000);
         this.subs.add(sym); delete this.facts.refused[sym];
         this.emit(['REF', c.id || 0, 0, this.refRow(sym)]);
         this.emit(['INC', c.id || 0, key, 0, [[null, 'None', null, 'None', 0.01, 2]]]); // Reg NMS minimum increment; sub-penny prints are placed on the cent grid by the market
@@ -562,7 +564,7 @@ export class AlpacaSource {
         return true;
       }
       case 'unsub':
-        this.subs.delete(sym); this.quotes.delete(sym); this.bbo.delete(sym); this.minute.delete(sym);
+        this.subs.delete(sym); this.subAt.delete(sym); this.quotes.delete(sym); this.bbo.delete(sym); this.minute.delete(sym);
         for (const k of ['sideStats', 'summaryPrints', 'conditionPrints', 'barChecks', 'history', 'refused', 'unconfirmed']) delete this.facts[k][sym];
         for (const k of Object.keys(this.facts.history)) if (k.startsWith(sym + ' #')) delete this.facts.history[k];
         this.subTokens.delete(sym);
@@ -656,9 +658,10 @@ export class AlpacaSource {
  * the excluded ones were never delivered by the stream — on November 2, 2026 the opening minute was short 73 prints on
  * SPCX and 23 on SPY while delivery lagged the source stamps by up to four seconds (docs/ALPACA_MARKET_DATA_REFERENCE.md §6).
  */
-export function barCheckReason(b, agg) {
+export function barCheckReason(b, agg, subscribedInside = false) {
   const short = b.trades - agg.n, shortV = b.volume - agg.v, excluded = agg.x || 0, n = (k, w) => k + ' ' + w + (k === 1 ? '' : 's'), was = k => (k === 1 ? 'was' : 'were');
-  if (short > 0 && !excluded) return n(short, 'print') + ' / ' + n(shortV, 'share') + ' the stream did not deliver (none excluded by the condition rule): a delivery gap, usually the opening burst; the tape holds what was delivered';
+  if (short > 0 && subscribedInside) return 'the desk subscribed to the stream inside this minute, so ' + n(short, 'print') + ' / ' + n(shortV, 'share') + ' before that were not streamed (the back-fill fetches them)' + (excluded ? '; ' + n(excluded, 'print') + ' excluded by the condition rule' : '');
+  if (short > 0 && !excluded) return n(short, 'print') + ' / ' + n(shortV, 'share') + ' were not delivered by the live stream (none excluded by the condition rule): a delivery gap, usually the opening burst; the tape holds them only if a back-fill fetched them';
   if (short > 0) return 'the provider\'s bar counts ' + n(short, 'print') + ' / ' + n(shortV, 'share') + ' more; ' + n(excluded, 'print') + ' of the minute ' + was(excluded) + ' excluded by the condition rule' + (short > excluded ? ' and at least ' + n(short - excluded, 'print') + ' ' + was(short - excluded) + ' not delivered by the stream' : '');
   return 'the desk holds ' + (short < 0 ? n(-short, 'print') + ' more' : 'the same prints') + ' and ' + (shortV < 0 ? n(-shortV, 'share') + ' more' : shortV > 0 ? n(shortV, 'share') + ' fewer' : 'the same shares') + ' than the provider\'s bar' + (excluded ? ' (' + n(excluded, 'print') + ' excluded by the condition rule)' : '');
 }

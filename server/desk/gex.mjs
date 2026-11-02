@@ -544,6 +544,7 @@ export class GexService {
     }
     if (mode === 'schwab-fop') { // CME options on this future from Schwab's streamer (docs/OPTIONS.md §14)
       if (exchange === 'US') return this.publish(marketId, this.unavailable(marketId, 'schwab-fop', 'Schwab futures options apply to futures charts'));
+      if (this.boards.has(marketId)) this.stopBoards(marketId, 'schwab-fop', 'the gamma source changed to Schwab futures options'); // source changed away
       let board = this.fopBoards.get(marketId);
       if (!board) { board = new SchwabFuturesOptionsBoard(this, marketId, { rate: this.rate }); this.fopBoards.set(marketId, board); }
       await this.seedSeries('fop|' + marketId, fopCaptureKey('schwab-fop', symbol), this.clock()); // the day's stored captures first
@@ -779,7 +780,10 @@ export class GexService {
   /** A watched live market whose result came from options on the future: its board is kept for the capture schedule. */
   noteKept(marketId, result) {
     if (this.watch.has(marketId) && !marketId.startsWith('replay')) {
-      if (result.status === 'ok' && (result.source === 'cme' || result.source === 'schwab-fop')) this.kept.set(marketId, result.source);
+      // Kept only when that source is the view's chosen mode: a board that `auto` fell back to while Schwab was unavailable is a stopgap and
+      // stops with its last watcher (the Sunday-night NQ case), it is not captured all night.
+      const mode = this.watch.get(marketId)?.mode;
+      if (result.status === 'ok' && (result.source === 'cme' || result.source === 'schwab-fop') && mode === result.source) this.kept.set(marketId, result.source);
       else if (result.status === 'ok') this.kept.delete(marketId);
     }
     return result;
@@ -869,7 +873,9 @@ export class GexService {
   async tick() { for (const [id, w] of this.watch) await this.refresh(id, w.mode).catch(() => {}); }
   close() {
     this.closed = true; // the capture schedule stops; a chain answer arriving later is not saved
+    const n = this.boards.size + this.fopBoards.size;
     for (const b of this.boards.values()) b.stop(); for (const b of this.fopBoards.values()) b.stop(); this.boards.clear(); this.fopBoards.clear(); this.kept.clear();
+    if (n) this.log('[desk] gamma: ' + n + ' futures-option board' + (n === 1 ? '' : 's') + ' stopped — desk stop');
     for (const L of this.live.values()) L.release?.([...L.keys]); this.live.clear();
   }
 }
