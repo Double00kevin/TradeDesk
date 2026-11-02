@@ -32,26 +32,28 @@ test('the button says which source it stops, and the toggles are the other way a
 
 test('the stop question: a running source during market hours asks once; a stopped source or a closed market asks nothing', () => {
   const open = () => true, closed = () => false;
-  assert.equal(stopQuestion(['rithmic'], { rithmic: RITHMIC_ON }, open), 'Stop Rithmic now, while the market is open? Its live data and recording stop until it is connected again.');
+  assert.deepEqual(stopQuestion(['rithmic'], { rithmic: RITHMIC_ON }, open), { title: 'Stop Rithmic?', action: 'Stop Rithmic', text: 'Stop Rithmic now, while the market is open? Its live data and recording stop until it is connected again.' });
   assert.equal(stopQuestion(['rithmic'], { rithmic: RITHMIC_OFF }, open), null, 'already stopped');
   assert.equal(stopQuestion(['rithmic'], { rithmic: RITHMIC_ON }, closed), null, 'market closed');
   assert.equal(stopQuestion(['rithmic'], {}, open), null, 'no status yet');
   assert.equal(stopQuestion([], { rithmic: RITHMIC_ON }, open), null, 'nothing to stop');
-  assert.equal(stopQuestion(['alpaca'], { alpaca: { ...ALPACA_ON, state: 'reconnecting' } }, open), 'Stop Alpaca now, while the market is open? Its live data and recording stop until it is connected again.', 'a source getting its stream back counts as running');
-  assert.equal(stopQuestion(['rithmic', 'schwab', 'alpaca'], { rithmic: RITHMIC_ON, schwab: SCHWAB_OUT, alpaca: ALPACA_ON }, open), 'Stop Rithmic and Alpaca now, while the market is open? Their live data and recording stop until they are connected again.', 'only the running ones are named');
+  assert.equal(stopQuestion(['alpaca'], { alpaca: { ...ALPACA_ON, state: 'reconnecting' } }, open)?.text, 'Stop Alpaca now, while the market is open? Its live data and recording stop until it is connected again.', 'a source getting its stream back counts as running');
+  assert.deepEqual(stopQuestion(['rithmic', 'schwab', 'alpaca'], { rithmic: RITHMIC_ON, schwab: SCHWAB_OUT, alpaca: ALPACA_ON }, open), { title: 'Stop Rithmic and Alpaca?', action: 'Stop Rithmic and Alpaca', text: 'Stop Rithmic and Alpaca now, while the market is open? Their live data and recording stop until they are connected again.' }, 'only the running ones are named');
   // Which market counts for which source: CME for Rithmic, US equities for Schwab and Alpaca.
   const asked = []; stopQuestion(['rithmic', 'alpaca'], { rithmic: RITHMIC_ON, alpaca: ALPACA_ON }, ex => { asked.push(ex); return false; });
   assert.deepEqual(asked, ['CME', 'US']);
 });
 
 test('market hours come from the exchange calendar: open on a trading day in any phase, closed on a weekend and after the close', () => {
-  const isOpen = (ex, at) => deskCalendar.marketState(ex, null, ms(at)).state === 'open'; // the dialog's own predicate
+  const isOpen = (ex, at) => ['open', 'unknown'].includes(deskCalendar.marketState(ex, null, ms(at)).state); // the dialog's own predicate (marketOpenNow): a day the calendar does not know counts as open
   assert.equal(isOpen('CME', '2026-11-02T13:08:00Z'), true, 'Monday 07:08 CT: CME overnight trading (when the Alpaca stop happened)');
   assert.equal(isOpen('US', '2026-11-02T13:08:00Z'), true, 'Monday 07:08 CT: US pre-market — the stream and recording are live');
   assert.equal(isOpen('US', '2026-11-02T16:00:00Z'), true, 'Monday 10:00 CT regular session');
   assert.equal(isOpen('CME', '2026-10-31T17:00:00Z'), false, 'Saturday');
   assert.equal(isOpen('US', '2026-10-31T17:00:00Z'), false, 'Saturday');
   assert.equal(isOpen('CME', '2026-11-02T22:30:00Z'), false, 'Monday 16:30 CT: the CME daily break (16:00–17:00 CT)');
+  assert.equal(deskCalendar.marketState('CME', null, ms('2026-11-02T22:30:00Z')).state, 'closed', 'the break is a known closed state, not an unknown day');
+  assert.equal(isOpen('XXX', '2026-11-02T16:00:00Z'), true, 'an exchange the calendar does not know: unknown, so the desk asks');
 });
 
 test('status lines: Rithmic always, Schwab and Alpaca once the hub reports them, in the shared wording', () => {
@@ -59,7 +61,7 @@ test('status lines: Rithmic always, Schwab and Alpaca once the hub reports them,
   assert.deepEqual(sourceStatusLines({ rithmic: RITHMIC_ON }).map(l => l.label + ' status: ' + l.status), ['Rithmic status: connected — login-complete (direct-feed)']);
   const lines = sourceStatusLines({ rithmic: RITHMIC_OFF, schwab: SCHWAB_OUT, alpaca: { ...ALPACA_ON, message: 'connection limit reached', code: 406 } });
   assert.deepEqual(lines.map(l => l.label + ' status: ' + l.status), [
-    'Rithmic status: stopped — operator stop (Disconnect or desk stop) (exit code 0)',
+    'Rithmic status: stopped — operator stop (Disconnect Rithmic, a Schwab or Alpaca toggle switched off, or desk stop) (exit code 0)',
     'Schwab status: stopped — Schwab login needed (Schwab login needed — run TradeDesk.cmd schwab-login)',
     'Alpaca status: connected — resubscribed (alpaca-stream iex (Basic: IEX exchange only))',
   ]);

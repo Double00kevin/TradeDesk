@@ -15,7 +15,7 @@ export function sourceAlertText(s) {
  * own stop reasons (Worker.cs, Bootstrap.cs) and the supervisor's exit / launch reasons (server/desk/bridge.mjs).
  */
 export const STOP_CAUSES = {
-  'operator-stop': 'operator stop (Disconnect or desk stop)',
+  'operator-stop': 'operator stop (Disconnect Rithmic, a Schwab or Alpaca toggle switched off, or desk stop)',
   'server-heartbeat-lost': 'hub heartbeat lost',
   'login-rejected': 'login rejected',
   'forced-logout': 'forced logout',
@@ -75,7 +75,7 @@ const STOPPED = new Set(['stopped', 'error', 'unavailable']);
 /**
  * One line for a source status: `state — reason (detail): "text" (rp N)`. A stop, error or unavailable state, and a
  * restart after the bridge process ended (status with an exit code), name their cause in words, with the exit code:
- * `stopped — operator stop (Disconnect or desk stop) (exit code 0)`, `reconnecting — hub heartbeat lost — restarting
+ * `stopped — operator stop (Disconnect Rithmic, a Schwab or Alpaca toggle switched off, or desk stop) (exit code 0)`, `reconnecting — hub heartbeat lost — restarting
  * (restart in 5s; exit code 0)`. Other states keep the reason id as sent (`degraded — service-error (market-data)`).
  */
 export function sourceStatusText(s) {

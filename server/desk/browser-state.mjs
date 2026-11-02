@@ -58,9 +58,9 @@ export class BrowserState {
     return entry.promise;
   }
   async writeNow(path, value) {
-    await mkdir(this.dir, { recursive: true });
     const temp = path + '.' + randomUUID() + '.tmp', text = JSON.stringify(value);
     try {
+      await mkdir(this.dir, { recursive: true }); // inside the try so a folder failure is counted and logged too (no temporary file exists yet; the unlink below tolerates that)
       await writeFile(temp, text);
       try { await rename(temp, path); }
       catch (e) { if (!RETRY_CODES.has(e.code)) throw e; await sleep(RETRY_AFTER_MS); await rename(temp, path); }
@@ -82,7 +82,7 @@ export class BrowserState {
    * Start-up sweep: remove the temporary files an earlier hub left next to browser-state.json (write() before November 2,
    * 2026 kept them when the rename failed). Only plain files named browser-state.json.<anything>.tmp in the desk folder
    * and older than `maxAgeMs` (one hour: a younger one could belong to a write still running) are removed; every other
-   * file, and every directory, stays. Logs how many it removed. Returns { removed, kept, failed }.
+   * file, and every directory, stays. Logs how many it removed. Returns { removed, kept (younger matching files), failed }.
    */
   async sweep({ now = Date.now(), maxAgeMs = TEMP_SWEEP_AGE_MS, log = this.log } = {}) {
     const out = { removed: 0, kept: 0, failed: 0 };
@@ -92,7 +92,8 @@ export class BrowserState {
       const p = join(this.dir, name);
       try {
         const s = await stat(p);
-        if (!s.isFile() || now - s.mtimeMs < maxAgeMs) { out.kept++; continue; }
+        if (!s.isFile()) continue; // a directory of that name is not ours: left alone, not counted
+        if (now - s.mtimeMs < maxAgeMs) { out.kept++; continue; }
         await unlink(p); out.removed++;
       } catch { out.failed++; }
     }

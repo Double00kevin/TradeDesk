@@ -68,12 +68,12 @@ test('start-up sweep removes only browser-state.json.*.tmp files older than an h
     for (const n of keep) await put(n, old);
     await mkdir(join(dir, 'browser-state.json.dir.tmp')); await writeFile(join(dir, 'browser-state.json.dir.tmp', 'inside'), 'x'); await utimes(join(dir, 'browser-state.json.dir.tmp'), old, old);
     const r = await bs.sweep({ now });
-    assert.deepEqual(r, { removed: 3, kept: 2, failed: 0 }, 'three old temps removed; the young one and the directory kept');
+    assert.deepEqual(r, { removed: 3, kept: 1, failed: 0 }, 'three old temps removed; the young one kept and counted; the directory left alone and not counted');
     const left = (await readdir(dir)).sort();
     assert.deepEqual(left, [...keep, 'browser-state.json.9f1e2d3c-0000-4000-8000-000000000001.tmp', 'browser-state.json.dir.tmp'].sort());
-    assert.equal(logged.length, 1); assert.match(logged[0], /^\[desk\] browser state: removed 3 leftover temporary file\(s\) older than 60 min from .* \(2 younger one\(s\) kept\)$/);
+    assert.equal(logged.length, 1); assert.match(logged[0], /^\[desk\] browser state: removed 3 leftover temporary file\(s\) older than 60 min from .* \(1 younger one\(s\) kept\)$/);
     // Nothing old left: a second sweep removes nothing and says nothing.
-    assert.deepEqual(await bs.sweep({ now }), { removed: 0, kept: 2, failed: 0 }); assert.equal(logged.length, 1);
+    assert.deepEqual(await bs.sweep({ now }), { removed: 0, kept: 1, failed: 0 }); assert.equal(logged.length, 1);
     // No desk folder yet (first start): nothing to do, no error.
     assert.deepEqual(await new BrowserState(join(base, 'none')).sweep(), { removed: 0, kept: 0, failed: 0 });
   } finally { await rm(base, { recursive: true, force: true }); }
