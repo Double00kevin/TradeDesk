@@ -10,7 +10,7 @@ import './helpers/ts.mjs';
 import { installFakeDom } from './helpers/fake-dom.mjs';
 import { Tape } from '../src/core/tape.mjs';
 import { segmentStart } from '../src/core/session.mjs';
-import { capabilityMatrix, featureState, gammaFeatureState, heatmapFeedText, FEATURES } from '../src/core/capabilities.mjs';
+import { capabilityMatrix, featureState, gammaFeatureState, regimeUnavailableText, FEATURES } from '../src/core/capabilities.mjs';
 
 const us = iso => Date.parse(iso) * 1000;
 const ES = { key: 'CME:ESZ6', exchange: 'CME', symbol: 'ESZ6', tickSize: 0.25, priceDecimals: 2, pointValue: 50, currency: 'USD' };
@@ -51,13 +51,13 @@ test('item 1: an Alpaca matrix (greeksOI no) with a resolved gamma result (statu
   assert.equal(ok.state, 'enabled'); assert.equal(ok.reason, 'Gamma / options available: levels from SPCX options (Schwab).');
   // Any resolved source counts, not only Schwab.
   assert.equal(gammaFeatureState(m, { status: 'ok', source: 'cme' }).state, 'enabled');
-  // No result at all: the warning stays, and says that no option source could be found.
-  const none = gammaFeatureState(m, null);
-  assert.equal(none.state, 'disabled'); assert.match(none.reason, /^Gamma \/ options: no option source could be found for this market\. /);
-  assert.match(none.reason, /come from Schwab/); // the row's own fact is still there for the details
-  // The service answered "unavailable" with a reason: the reason is in the sentence.
+  // The service answered "unavailable": the warning says that no option source could be found, with the service's reason and nothing else.
   const un = gammaFeatureState(m, { status: 'unavailable', source: 'none', reason: 'no Schwab chain for SPCX' });
-  assert.equal(un.state, 'disabled'); assert.match(un.reason, /no option source could be found for this market \(no Schwab chain for SPCX\)\./);
+  assert.equal(un.state, 'disabled'); assert.equal(un.reason, 'Gamma / options: no option source could be found for this market — no Schwab chain for SPCX.');
+  assert.equal(gammaFeatureState(m, { status: 'unavailable', source: 'none', reason: '' }).reason, 'Gamma / options: no option source could be found for this market.');
+  // No service answer at all (the market is not watched for gamma): the source's own row decides, as before.
+  const none = gammaFeatureState(m, null);
+  assert.equal(none.state, 'disabled'); assert.equal(none.reason, featureState(m, 'gamma').reason); assert.match(none.reason, /^Gamma \/ options needs option greeks \/ open interest\. /);
   // Stale or loading: not disabled (the levels are drawn / coming), stated as limited.
   assert.equal(gammaFeatureState(m, { status: 'stale', source: 'schwab', label: 'SPCX options (Schwab)', reason: 'chain 40 min old' }).state, 'limited');
   assert.equal(gammaFeatureState(m, { status: 'loading', source: 'none', reason: '' }).state, 'limited');
@@ -66,17 +66,24 @@ test('item 1: an Alpaca matrix (greeksOI no) with a resolved gamma result (statu
   assert.equal(gammaFeatureState(capabilityMatrix('rithmic', ES, {}), null).state, 'limited');
 });
 
-test('item 1 on the chart: with the host\'s resolved gamma result nothing is written; without it the plain-words warning is', async () => {
+test('item 1 on the chart: a resolved result writes nothing, a pending answer writes nothing (loading), "unavailable" writes the plain-words warning', async () => {
   const m = capabilityMatrix('alpaca', SPCX, {});
-  let gex = { market: 'alpaca|US:SPCX', source: 'schwab', status: 'ok', label: 'SPCX options (Schwab)', reason: '266 contracts', levels: [], profile: [] };
-  const { c } = await chartWith({ inst: SPCX, id: 'alpaca|US:SPCX', trades: [[1, 14066, 100, 1]], config: { gex: { enabled: true, mode: 'auto' } }, host: { capabilities: () => m, gex: () => gex } });
+  let gex = { market: 'alpaca|US:SPCX', source: 'schwab', status: 'ok', label: 'SPCX options (Schwab)', reason: '266 contracts', levels: [], profile: [] }, pending = true;
+  const { c } = await chartWith({ inst: SPCX, id: 'alpaca|US:SPCX', trades: [[1, 14066, 100, 1]], config: { gex: { enabled: true, mode: 'auto' } }, host: { capabilities: () => m, gex: () => gex, gexPending: () => pending } });
   redraw(c);
   assert.ok(!features(c).some(x => x.feature === 'gamma'), 'gamma is not disabled or limited with a resolved result');
   assert.ok(!drawn(c).some(t => t.startsWith('Disabled — Gamma')), 'no gamma warning on the plot');
+  // The first seconds after opening: watching, no answer yet → loading (limited in the data, nothing on the plot). Before, the warning flashed.
   gex = null; redraw(c);
-  const g = features(c).find(x => x.feature === 'gamma');
-  assert.equal(g?.state, 'disabled');
-  assert.ok(drawn(c).some(t => t.startsWith('Disabled — Gamma / options: no option source could be found for this market.')), drawn(c).join('\n'));
+  assert.equal(features(c).find(x => x.feature === 'gamma')?.state, 'limited');
+  assert.ok(!drawn(c).some(t => t.startsWith('Disabled — Gamma')), 'no flash of the warning while loading');
+  // The service found no option source: the warning, in plain words.
+  gex = { market: 'alpaca|US:SPCX', source: 'none', status: 'unavailable', reason: 'no Schwab chain for SPCX', levels: [], profile: [] }; redraw(c);
+  assert.equal(features(c).find(x => x.feature === 'gamma')?.state, 'disabled');
+  assert.ok(drawn(c).some(t => t === 'Disabled — Gamma / options: no option source could be found for this market — no Schwab chain for SPCX.'), drawn(c).join('\n'));
+  // Not watched at all: the source's own row, as before this change.
+  gex = null; pending = false; redraw(c);
+  assert.ok(drawn(c).some(t => t.startsWith('Disabled — Gamma / options needs option greeks / open interest.')), drawn(c).join('\n'));
 });
 
 // ---- Items 2, 8, 9: the Select instrument dialog ---------------------------------------------------------------------------
@@ -175,14 +182,16 @@ test('item 10: on a Schwab chart the volume pane and session profile are disable
   redraw(c);
   const f = features(c);
   assert.deepEqual(f.map(x => [x.feature, x.state, x.reason]).sort(), [['profile', 'disabled', 'Volume profile needs individual trades. Individual trades: ' + why], ['volume', 'disabled', 'Volume needs individual trades. Individual trades: ' + why]]);
-  // On the plot each sentence may take two lines (a 900 px plot holds 156 characters a line); the Alpaca part is on the screen, not cut.
+  // On the plot each sentence may take two lines (this fixture's plot — 900 px less the axis and the 90 px profile column — holds about 120 characters a line); the Alpaca part is on the screen, not cut.
   const texts = c.calls.filter(x => x[0] === 'text' && (x[1].startsWith('Disabled — ') || /^[a-z(]/.test(x[1]))).map(x => [x[1], x[3]]);
   const lines = texts.map(x => x[0]);
   assert.equal(lines.filter(t => t.startsWith('Disabled — ')).length, 2);
-  assert.equal(lines[0], 'Disabled — Volume needs individual trades. Individual trades: Schwab level 1 carries no individual trades: volume is the'); // 156 characters hold up to "the"
+  assert.equal(lines[0], 'Disabled — Volume needs individual trades. Individual trades: Schwab level 1 carries no individual trades: volume is the'); // the first line ends at the last whole word that fits
   assert.equal(lines[1], 'cumulative total. Prints for US stocks come from the Alpaca source (pick it in the instrument dialog).'); // the rest, whole, on line 2
   assert.ok(lines.some(t => t.startsWith('Disabled — Volume profile needs individual trades. Individual trades: Schwab level 1 carries no individual trades')), lines.join('\n'));
   assert.deepEqual(texts.map(x => x[1]), texts.map((_, i) => 58 + 14 * i), 'one line under the other, 14 px apart');
+  // A Schwab index has no prints anywhere: its row does not send Kevin to Alpaca.
+  assert.equal(capabilityMatrix('schwab', { key: 'US:$SPX', exchange: 'US', symbol: '$SPX', tickSize: 0.01, priceDecimals: 2, type: 'Index' }, {}).get('trades').reason, 'An index has no trades: Schwab sends its value (level 1) only.');
   // The same chart on a source with trades (simulator) writes nothing.
   const { c: d } = await chartWith({ trades: [[1, 100, 1, 1]], config: { panes: [{ study: 'volume', height: 0.16 }], profiles: [{ column: 'session', width: 90 }] }, host: { capabilities: () => capabilityMatrix('sim', ES, {}) } });
   redraw(d); assert.deepEqual(features(d).filter(x => x.state === 'disabled'), []); assert.ok(!drawn(d).some(t => t.startsWith('Disabled —')));
@@ -201,31 +210,47 @@ test('item 10: wrapLines splits at spaces into at most two lines and cuts the se
 
 // ---- Item 12: the heatmap on a Schwab market says it is not fed, instead of "Regime: no data (gap)" -------------------------
 
-test('item 12: the depth row decides the heatmap "not fed" reason; Schwab snapshots get the plain sentence, continuous or synthetic depth none', () => {
+// The live cause (checked on the desk's read-only snapshot on November 2: the Schwab SPY book is "ready", so the hub samples heat
+// columns from it): every one-second Schwab snapshot is a new book image, and the TD Regime tracker restarts on an image column
+// (core/regime.mjs applyColumn: "a book image … the minute is no data"), so the regime can never form — "no data (gap)" for ever.
+
+test('item 12: the depth row decides the sentence — Schwab snapshot books: the regime restarts on every image; no depth at all: not fed; continuous, synthetic, unknown or replay: none', () => {
   const schwabBooks = capabilityMatrix('schwab', SPY, { level2: true, book: 'ready', books: { Q: { state: 'live', snapshots: 10, gapMs: 1000, levels: [8, 9] } } });
   assert.equal(schwabBooks.get('depth').state, 'conditional');
-  assert.equal(heatmapFeedText(schwabBooks), 'Heatmap: not fed on this source — the Schwab books arrive as one snapshot a second, which feeds the DOM and the book column but not the heatmap (it needs a continuous depth feed).');
-  assert.equal(heatmapFeedText(capabilityMatrix('alpaca', SPCX, {})), 'Heatmap: not fed on this source — Alpaca\'s stock stream has no market by price: no DOM, heatmap or absorption signal on this source.');
-  assert.equal(heatmapFeedText(capabilityMatrix('rithmic', ES, {})), null); // entitlement: the book may arrive
-  assert.equal(heatmapFeedText(capabilityMatrix('rithmic', ES, { book: 'ready' })), null);
-  assert.equal(heatmapFeedText(capabilityMatrix('sim', ES, {})), null);
-  assert.equal(heatmapFeedText(capabilityMatrix('replay-1', SPY, {}, 'schwab')), null); // recorded: present where the recording holds it
-  assert.equal(heatmapFeedText(null), null);
+  assert.equal(regimeUnavailableText(schwabBooks), 'TD Regime: not available on Schwab books — each one-second snapshot arrives as a new book image, which restarts the regime; the heatmap draws the snapshots themselves.');
+  assert.equal(regimeUnavailableText(capabilityMatrix('alpaca', SPCX, {})), 'Heatmap: not fed on this source — Alpaca\'s stock stream has no market by price: no DOM, heatmap or absorption signal on this source.');
+  assert.equal(regimeUnavailableText(capabilityMatrix('rithmic', ES, {})), null); // entitlement: the book may arrive
+  assert.equal(regimeUnavailableText(capabilityMatrix('rithmic', ES, { book: 'ready' })), null);
+  assert.equal(regimeUnavailableText(capabilityMatrix('sim', ES, {})), null);
+  assert.equal(regimeUnavailableText(capabilityMatrix('schwab', SPY, {})), null); // depth not known yet: no claim
+  assert.equal(regimeUnavailableText(capabilityMatrix('replay-1', SPY, {}, 'schwab')), null); // recorded: the coverage label says what the recording holds
+  assert.equal(regimeUnavailableText(null), null);
 });
 
-test('item 12 on the heatmap chart: a Schwab market with no heat columns shows the "not fed" sentence in the readout and strip; the simulator keeps "Regime: …"', async () => {
+test('item 12 on the heatmap chart: Schwab SPY with one image column a second reads the TD Regime sentence; the same columns without images form a regime label; the simulator keeps "Regime: …"', async () => {
   const m = capabilityMatrix('schwab', SPY, { level2: true, book: 'ready' });
   const { readHeatSettings } = await import('../src/core/heat-view.mjs');
   const heat = { ...readHeatSettings({ enabled: true }).settings, enabled: true, regime: true };
-  const { c } = await chartWith({ inst: SPY, id: 'schwab|US:SPY', trades: [[1, 76265, 0, 0]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat, profiles: [{ column: 'book', width: 110 }] }, host: { capabilities: () => m } });
-  redraw(c);
-  const want = 'Heatmap: not fed on this source — the Schwab books arrive as one snapshot a second, which feeds the DOM and the book column but not the heatmap (it needs a continuous depth feed).';
+  // Three minutes of coarse columns (one every 2 s, as the hub samples), every one carrying a book image (i = 1: a QI snapshot arrived).
+  const t0 = T0 / 1000, columns = withImages => { const out = []; for (let t = t0; t < t0 + 3 * 60000; t += 2000) out.push({ t, k: 1, r: [76260, 500, 0, 76270, 0, 500], e: 4, ...(withImages ? { i: 1 } : {}) }); return out; };
+  const open = async (cols, mx) => chartWith({ inst: SPY, id: 'schwab|US:SPY', trades: [[1, 76265, 0, 0]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat, profiles: [{ column: 'book', width: 110 }] },
+    store: { coarse: cols, coarseBase: 0, coarseRes: 2000 }, host: { capabilities: () => mx, dataClockUs: () => (cols[cols.length - 1].t + 500) * 1000 } });
+  const { c } = await open(columns(true), m);
+  for (let i = 0; i < 4; i++) redraw(c); // a long column run is applied over several frames
+  const want = 'TD Regime: not available on Schwab books — each one-second snapshot arrives as a new book image, which restarts the regime; the heatmap draws the snapshots themselves.';
+  assert.equal(c.regimeNow().ds.state, 'NO DATA'); // the live condition: restarted by every image
   assert.equal(c.regimeNow().label, want);
   const spans = c.markerSpans(c.bars.length - 1);
   assert.deepEqual(spans.filter(([k]) => k === 'dim chart-regime').map(([, t]) => t), [want]);
   assert.ok(!spans.some(([, t]) => /^Regime: no data/.test(t)));
   assert.equal(JSON.parse(c.canvas.dataset.regimeStrip).label, want);
-  // The simulator's depth is synthetic: the regime label stays a regime label.
+  // The same Schwab market with columns that carry no image: the regime tracker works, and its own label is shown.
+  const { c: n } = await open(columns(false), m);
+  for (let i = 0; i < 4; i++) redraw(n);
+  assert.notEqual(n.regimeNow().ds.state, 'NO DATA'); assert.match(n.regimeNow().label, /^Regime/);
+  // No columns at all on a Schwab market: the sentence; on the simulator (synthetic depth): the regime label.
+  const { c: e } = await chartWith({ inst: SPY, id: 'schwab|US:SPY', trades: [[1, 76265, 0, 0]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => m } });
+  redraw(e); assert.equal(e.regimeNow().label, want);
   const { c: d } = await chartWith({ trades: [[1, 100, 1, 1]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => capabilityMatrix('sim', ES, {}) } });
   redraw(d); assert.match(d.regimeNow().label, /^Regime/);
 });
@@ -250,6 +275,7 @@ test('item 15: a 15-second chart asks for the 1-minute history (same window), dr
   resolveRows(PREV_ROWS); await settle(); redraw(c);
   const n = c.bars.length;
   assert.ok(c.bars.every(b => !b.history), 'no minute bar is drawn among the 15-second bars');
+  assert.deepEqual(c.refHistory.map(b => Object.keys(b).sort()), [['close', 'history', 'start', 'trades'], ['close', 'history', 'start', 'trades']], 'only start and close are kept per minute, no per-price profile');
   const pc = c.markerSpans(n - 1).find(([k]) => k === 'dim chart-prevclose');
   assert.equal(pc[1], 'vs prev close 7614.50 (10-06): +0.50 (+0.01%)');
   // The 5-minute chart of the same instrument on the same rows (its ordinary history path) names the same reference.

@@ -56,6 +56,7 @@ const SCHWAB_EQUITY = {
 };
 const SCHWAB_INDEX = {
   ...SCHWAB_EQUITY,
+  trades: ['no', 'An index has no trades: Schwab sends its value (level 1) only.'],
   quotes: ['yes', 'Index value (level 1); no bid/ask size.'],
   barHistory: ['yes', 'Minute/daily index history (no volume).'],
   greeksOI: ['yes', 'Index option chains (e.g. SPX) with provider Greeks and open interest.'],
@@ -253,22 +254,24 @@ export function gammaFeatureState(matrix, gex = null) {
   if (gex?.status === 'stale') return { state: 'limited', reason: 'Gamma / options: levels from an older capture of ' + from + (gex.reason ? ' — ' + gex.reason : '') + '.' };
   if (gex?.status === 'loading') return { state: 'limited', reason: 'Gamma / options: looking for an option source for this market…' };
   const base = featureState(matrix, 'gamma');
-  if (base.state !== 'disabled') return base;
-  return { state: 'disabled', reason: 'Gamma / options: no option source could be found for this market' + (gex?.reason ? ' (' + gex.reason + ')' : '') + '. ' + base.reason };
+  if (base.state !== 'disabled' || gex?.status !== 'unavailable') return base; // no service answer: the source's own row, as before
+  return { state: 'disabled', reason: 'Gamma / options: no option source could be found for this market' + (gex.reason ? ' — ' + gex.reason : '') + '.' };
 }
 /**
- * Why the heatmap has nothing to draw on this source (Monday November 2 item 12): its depth row is not a continuous feed.
- * The Schwab books arrive as one snapshot a second, which feeds the DOM and the chart's book column but not the heatmap.
- * Null when the source delivers (or may deliver) continuous depth: yes, entitlement, synthetic — and for a replay, whose
- * coverage label ("no depth recorded") already says what the recording holds.
+ * What the heatmap chart's status line says instead of "Regime: no data (gap)" on a source whose depth is not a continuous
+ * feed (Monday November 2 item 12). The Schwab books arrive as one snapshot a second; the hub samples heat columns from them
+ * (the heatmap draws the snapshots), but every snapshot is a new book image, and the TD Regime tracker restarts on an image
+ * column (core/regime.mjs applyColumn), so the regime can never form there. A source with no market by price at all is "not
+ * fed". Null when the source delivers (or may deliver) continuous depth (yes, entitlement, synthetic), when its depth is not
+ * known yet, and for a replay, whose coverage label ("no depth recorded") already says what the recording holds.
  * @param {ReturnType<typeof capabilityMatrix> | null | undefined} matrix
  */
-export function heatmapFeedText(matrix) {
+export function regimeUnavailableText(matrix) {
   const d = matrix?.get?.('depth'); if (!d) return null;
   if (matrix.recordedFrom || String(matrix.source || '').startsWith('replay-')) return null;
-  if (['yes', 'entitlement', 'recorded', 'synthetic'].includes(d.state)) return null;
-  if (d.state === 'conditional' && d.reason.startsWith(SCHWAB_BOOK_LABEL)) return 'Heatmap: not fed on this source — the Schwab books arrive as one snapshot a second, which feeds the DOM and the book column but not the heatmap (it needs a continuous depth feed).';
-  return 'Heatmap: not fed on this source — ' + d.reason;
+  if (d.state === 'conditional' && d.reason.startsWith(SCHWAB_BOOK_LABEL)) return 'TD Regime: not available on Schwab books — each one-second snapshot arrives as a new book image, which restarts the regime; the heatmap draws the snapshots themselves.';
+  if (d.state === 'no') return 'Heatmap: not fed on this source — ' + d.reason;
+  return null;
 }
 /** Compact capability letters for tables: T trades, S side, Q quotes, D depth, M MBO, H history, G Greeks/OI; lower case = conditional. */
 export function capabilityCode(matrix) {

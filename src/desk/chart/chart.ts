@@ -12,7 +12,7 @@ import { readHeatSettings, chooseResolution, heatScaleOf, heatLegend, heatCovera
 import { smoothSeries } from '../../core/regime.mjs';
 import { flowBars, FLOW_LABELS } from '../../core/heat-flow.mjs';
 import { regimeOf, regimeDisplayOf, flowOf, paletteLuts, lutColor, regimeCellPaint } from './heat-derived';
-import { regimeDisplayText } from '../../core/regime.mjs';
+import { regimeDisplayText, REGIME_STATES } from '../../core/regime.mjs';
 import { formatTick, formatVolume, toTick, gridBands } from '../../core/instrument.mjs';
 import { bandOrdinal, ordinalIndex, snapToBand, bandStepLcm } from '../../core/band-grid.mjs';
 import { bandSpreadFor } from './band-spread';
@@ -45,7 +45,7 @@ import { LabelSpace, markGlyph, markPaths, markShape, fitLabelX, glyphBox, GLYPH
 import { legLabel } from '../../core/ownstudies.mjs';
 import { volumeSeries } from '../../core/volumestudy.mjs';
 import { onBandGrid } from '../../core/reference.mjs';
-import { featureState, gammaFeatureState, heatmapFeedText } from '../../core/capabilities.mjs';
+import { featureState, gammaFeatureState, regimeUnavailableText } from '../../core/capabilities.mjs';
 import { mboSeries, mboNeedsBook, MBO_REASON } from '../../core/rule-inputs.mjs';
 import { OWN_STUDIES } from '../../core/ownstudies.mjs';
 import { confirmedSnapshot, diffSnapshots, applyRevisions, type Snapshot, type Revisions } from './revisions';
@@ -94,6 +94,8 @@ const PANE_VALUE_NAMES: Record<string, Record<string, string>> = { tdpace: { I: 
 export type CrosshairAt = { key: string; tick: number | null };
 export type DrawingStyle = { name?: string; color?: string; width?: number; dash?: number; fill?: number; textSize?: number; extend?: boolean };
 export type ChartHost = { drawingStyle?: (type: DrawingType) => DrawingStyle | null; requestHistory: (store: MarketStore, days: number, seconds: number, endS: number) => Promise<any[]>; onConfig: (c: ChartConfig) => void; onCrosshair?: (time: number | null, at?: CrosshairAt) => void; onInspect?: (info: BarInspection | null) => void; alertLevels?: () => { tick: number; label: string }[]; markers?: () => { time: number; tick: number; side: number; label: string; color?: string }[]; gex?: () => GexResult | null;
+  /** True while the host watches this market's gamma but the service has not answered yet (the gamma feature is loading, not disabled). */
+  gexPending?: () => boolean;
   /** The option chain behind the TD Hedging Profile column (the gamma panel's `gex-chain` reply: live, or a replay's capture ≤ its clock). */
   optionChain?: () => any | null;
   /** The Overlay Symbol's market store (config.overlay; the panel watches it), or null while none is received (residuals-final item 6). */
@@ -480,7 +482,7 @@ export class Chart {
   }
   private requestHistory() {
     const s = this.store, spec = this.config.spec; if (!s?.ready) return; // not ready: the first reset asks
-    if (this.config.historyPrecision === 'tick') { this.requestTickHistory(); return; } // tick precision: the tape only (docs/CHART.md#bars), plus the earlier sessions' prints when asked (F06.04)
+    if (this.config.historyPrecision === 'tick') { this.refHistory = []; this.refKey = ''; this.requestTickHistory(); return; } // tick precision: the tape only (docs/CHART.md#bars), plus the earlier sessions' prints when asked (F06.04)
     if (spec.kind !== 'time' && spec.kind !== 'period') return;
     const seconds = spec.kind === 'period' ? 86400 : spec.seconds, days = spec.kind === 'period' ? this.config.periodDays : this.config.historyDays;
     if (days <= 0) return;
@@ -522,7 +524,8 @@ export class Chart {
     const endS = historyEndS(this.sessKey(), s.sessionStart), key = s.id + '|ref|' + days + '|' + endS; if (key === this.refKey) return; this.refKey = key;
     void this.host.requestHistory(s, days, 60, endS).then(rows => {
       if (this.refKey !== key || !this.store) return;
-      this.refHistory = historyBars(rows || [], this.store.inst.tickSize, 60, this.store.sessionStart); this.dirty = true;
+      // Only what the reference reads is kept (start, close): the rows' per-price profiles and the rest are dropped at once.
+      this.refHistory = historyBars(rows || [], this.store.inst.tickSize, 60, this.store.sessionStart).map(b => ({ start: b.start, close: b.close, history: true, trades: 0 } as Bar)); this.dirty = true;
     }).catch(() => { /* reference optional, like the drawn history */ });
   }
   // ---- tick history of earlier sessions (F06.04; DEFINITIONS #tick-history) ----------------------------------------------
@@ -990,8 +993,9 @@ export class Chart {
   featureStates(): { feature: string; state: string; reason: string }[] {
     const m = this.host.capabilities?.(); if (!m) return [];
     // Gamma is judged with the gamma service's answer, not the trade source's row alone (Monday Nov 2 item 1: an Alpaca
-    // chart said "Disabled — Gamma / options needs option greeks" over the Schwab levels it was drawing).
-    const g = this.host.gex?.() ?? null;
+    // chart said "Disabled — Gamma / options needs option greeks" over the Schwab levels it was drawing). While the host is
+    // still waiting for the service's first answer (gexPending) the feature is loading, so no warning flashes on open.
+    const g = this.host.gex?.() ?? (this.host.gexPending?.() ? { status: 'loading' } : null);
     return this.featuresInUse().map(f => ({ feature: f, ...(f === 'gamma' ? gammaFeatureState(m, g) : featureState(m, f)) })).filter(x => x.state !== 'enabled');
   }
   private drawDisabledFeatures() {
@@ -1304,9 +1308,10 @@ export class Chart {
     const s = this.store; if (!s) return null;
     const r = regimeOf(s), ds = regimeDisplayOf(s, this.regimeClockUs() / 1000, r);
     if (r.pending) this.dirty = true; // a long session is applied over several frames
-    // A source whose depth is not a continuous feed (Schwab's one-second book snapshots) never fills the heat columns: the
-    // readout says that instead of "Regime: no data (gap)" (Monday Nov 2 item 12). Only while no heat column has arrived.
-    const feed = !s.coarse.length && !s.fine.length ? heatmapFeedText(this.host.capabilities?.() ?? null) : null;
+    // On a source whose depth is not a continuous feed the regime reads "no data" for ever (Schwab's one-second book snapshots
+    // each restart it as a new image; a source without depth never fills a column): the readout says why instead of
+    // "Regime: no data (gap)" (Monday Nov 2 item 12). Only while the regime has no data; a regime that forms is shown as such.
+    const feed = ds.state === REGIME_STATES.NO_DATA || (!s.coarse.length && !s.fine.length) ? regimeUnavailableText(this.host.capabilities?.() ?? null) : null;
     const label = feed ?? regimeDisplayText(ds, ms => this.timeLabel(ms * 1000, 60));
     return { r, ds, label: label + (r.mode === 'range' && !feed ? ' · range only (no book)' : ''), digest: { state: ds.state, regime: r.regime, lastConfirmed: ds.lastConfirmed, lastConfirmedAt: ds.lastConfirmedAt, provisional: r.provisional, mode: r.mode, minutes: r.minutes.length, last: r.last ? { start: r.last.start, cls: r.last.cls, status: r.last.status } : null } };
   }

@@ -183,6 +183,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     onInspect: info => { if (linkGroup !== 'none') ctx.setInspect(linkGroup, info); ctx.setInspect(inspectChannel, info); },
     markers: () => ctx.markersFor(marketId),
     gex: (): GexResult | null => { const g = (marketId && ctx.stores.gex.get(marketId)) || null; return g && { ...g, levels: g.levels.filter(l => shownGexLevel(l.kind, chart.config.gex)) }; }, // level groups (step 8b)
+    gexPending: () => gexRelease != null, // watching, no answer yet (the chart's gamma feature is loading, not disabled)
     // Options studies on the chart (docs/CHART.md#options-on-chart): the chain behind the hedging column and the E28 buckets, loaded below.
     optionChain: () => { pollOptions(); return optionChain; }, // polled from the draw: a new gamma stamp or replay minute redraws the chart
     gexHeat: () => { pollOptions(); return gexHeatReply; },
