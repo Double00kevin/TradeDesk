@@ -266,7 +266,10 @@ export class GexService {
     this.dayCache = new Map(); // '<capture key>|<date>' → { date, rows, volumes, lastT } built from stored captures (≤ DAY_CACHE entries)
     this.closed = false;
     this.turn = backgroundTurn; // event-loop turn between the pieces of a chain's processing (tests may replace it)
+    this.log = text => console.log(text); // the hub log: a futures-option board's start and stop, with the client, market and mode (tests replace it)
   }
+  /** The clients watching a market, for a log line: their labels (DeskService.attach), or "no client (capture schedule)". */
+  watchersText(marketId) { const w = [...(this.watch.get(marketId)?.clients || [])].map(c => c.label || 'client'); return w.length ? w.join(', ') : 'no client (capture schedule)'; }
   /** settings.schwab.chainSchedule: { enabled (default true), maxSymbols (0–10, default 6) } — docs/OPTIONS.md §9 capture schedule. */
   scheduleSettings() {
     const s = this.service.settings?.schwab?.chainSchedule || {};
@@ -541,24 +544,33 @@ export class GexService {
     }
     if (mode === 'schwab-fop') { // CME options on this future from Schwab's streamer (docs/OPTIONS.md §14)
       if (exchange === 'US') return this.publish(marketId, this.unavailable(marketId, 'schwab-fop', 'Schwab futures options apply to futures charts'));
+      if (this.boards.has(marketId)) this.stopBoards(marketId, 'schwab-fop', 'the gamma source changed to Schwab futures options'); // source changed away
       let board = this.fopBoards.get(marketId);
       if (!board) { board = new SchwabFuturesOptionsBoard(this, marketId, { rate: this.rate }); this.fopBoards.set(marketId, board); }
       await this.seedSeries('fop|' + marketId, fopCaptureKey('schwab-fop', symbol), this.clock()); // the day's stored captures first
       const r = board.compute(this.clock()); if (r.status === 'ok') this.captureFop(marketId, 'schwab-fop', board.lastChain);
       return this.publish(marketId, this.noteKept(marketId, r));
     }
-    if (this.fopBoards.has(marketId)) { this.fopBoards.get(marketId).stop(); this.fopBoards.delete(marketId); } // source changed away
+    if (this.fopBoards.has(marketId)) this.stopBoards(marketId, 'cme', 'the gamma source changed away from Schwab futures options'); // source changed away
     const etf = exchange === 'US' ? symbol : ETF_FOR_FUTURE[root];
     const schwabFirst = mode === 'schwab' || (mode === 'auto' && etf && (exchange === 'US' || source === 'rithmic'));
     let schwabResultOrError = null;
     if (schwabFirst) {
       schwabResultOrError = await this.fromSchwab(marketId, exchange === 'US' ? null : symbol, etf);
-      if (schwabResultOrError.status !== 'unavailable' || mode === 'schwab' || exchange === 'US') return this.publish(marketId, schwabResultOrError);
+      if (schwabResultOrError.status !== 'unavailable' || mode === 'schwab' || exchange === 'US') {
+        // The Schwab chain answers (or is the chosen source): a board of options on the future started while it was unavailable stops here — its
+        // quotes were subscribed and recorded for nobody (NQ, October 26 – November 2, 2026) — and the capture schedule no longer keeps it.
+        if (this.boards.has(marketId)) this.stopBoards(marketId, 'schwab-fop', mode === 'auto' ? 'the automatic source returned to Schwab (' + schwabResultOrError.status + ')' : 'the gamma source is Schwab');
+        return this.publish(marketId, this.noteKept(marketId, schwabResultOrError));
+      }
     }
     if (exchange === 'US' || !(source === 'rithmic' || source === 'sim')) return this.publish(marketId, schwabResultOrError || this.unavailable(marketId, 'none', 'no gamma source for this market'));
     // Options on the future itself (live feed or simulator).
     let board = this.boards.get(marketId);
-    if (!board) { board = new OptionsBoard(this.service, marketId, { rate: this.rate }); this.boards.set(marketId, board); }
+    if (!board) {
+      board = new OptionsBoard(this.service, marketId, { rate: this.rate }); this.boards.set(marketId, board);
+      this.log('[desk] gamma: options on ' + symbol + ' (' + source + ') board started for ' + marketId + ' — mode ' + mode + (schwabResultOrError ? ' (automatic: ' + schwabResultOrError.reason + ')' : '') + '; watched by ' + this.watchersText(marketId) + '; its option quotes are subscribed and recorded until it stops');
+    }
     if (board.state === 'idle' || (board.state === 'error' && Date.now() - board.started > 60e3)) void board.start().then(() => { if (this.boards.get(marketId) === board) void this.refresh(marketId, this.watch.get(marketId)?.mode || mode); });
     await this.seedSeries('cme|' + marketId, fopCaptureKey('cme', symbol), this.clock()); // the day's stored captures first
     const cme = board.compute(this.clock());
@@ -755,19 +767,27 @@ export class GexService {
       this.watch.delete(marketId);
       const keep = this.scheduleSettings().enabled && this.service.markets.has(marketId) ? this.kept.get(marketId) : null;
       if (!keep) this.kept.delete(marketId);
-      this.stopBoards(marketId, keep);
+      if (keep && (keep === 'cme' ? this.boards : this.fopBoards).has(marketId)) this.log('[desk] gamma: ' + (keep === 'cme' ? 'options on the future' : 'Schwab futures options') + ' board kept for ' + marketId + ' after ' + (client.label || 'its last client') + ' stopped watching — the capture schedule keeps a board whose last result was the market\'s gamma source (settings.schwab.chainSchedule); it stops when the schedule is off, the source disconnects or the market is removed');
+      this.stopBoards(marketId, keep, 'the market is no longer watched (' + (client.label || 'its last client') + ' stopped watching)');
       this.releaseUnwatchedLive();
     }
   }
-  /** Stop a market's futures-option boards except the `except` source's ('cme' | 'schwab-fop'). */
-  stopBoards(marketId, except = null) {
-    const b = this.boards.get(marketId); if (b && except !== 'cme') { b.stop(); this.boards.delete(marketId); }
-    const f = this.fopBoards.get(marketId); if (f && except !== 'schwab-fop') { f.stop(); this.fopBoards.delete(marketId); }
+  /**
+   * Stop a market's futures-option boards except the `except` source's ('cme' | 'schwab-fop'), logging each stop with `why`.
+   * The capture schedule's keep goes with the board unless `forget` is false: a stop for a temporary source disconnection keeps
+   * the entry, so the schedule starts the board again once the source is connected (captureTick).
+   */
+  stopBoards(marketId, except = null, why = 'released', forget = true) {
+    const b = this.boards.get(marketId); if (b && except !== 'cme') { const n = b.contracts.size; b.stop(); this.boards.delete(marketId); if (forget && this.kept.get(marketId) === 'cme') this.kept.delete(marketId); this.log('[desk] gamma: options on the future board stopped for ' + marketId + ' — ' + why + '; its ' + n + ' option quote subscriptions are released'); }
+    const f = this.fopBoards.get(marketId); if (f && except !== 'schwab-fop') { f.stop(); this.fopBoards.delete(marketId); if (forget && this.kept.get(marketId) === 'schwab-fop') this.kept.delete(marketId); this.log('[desk] gamma: Schwab futures options board stopped for ' + marketId + ' — ' + why); }
   }
   /** A watched live market whose result came from options on the future: its board is kept for the capture schedule. */
   noteKept(marketId, result) {
     if (this.watch.has(marketId) && !marketId.startsWith('replay')) {
-      if (result.status === 'ok' && (result.source === 'cme' || result.source === 'schwab-fop')) this.kept.set(marketId, result.source);
+      // Kept only when that source is the view's chosen mode, or the market's only source (a future with no ETF chain: CL, GC, ZN …): a board
+      // that `auto` fell back to while Schwab was unavailable is a stopgap and stops with its last watcher (the Sunday-night NQ case).
+      const mode = this.watch.get(marketId)?.mode, onlySource = mode === 'auto' && result.source === 'cme' && marketId.startsWith('rithmic|') && !this.underlyingOf(marketId).etf; // live markets only: the simulator's boards are not captured on auto
+      if (result.status === 'ok' && (result.source === 'cme' || result.source === 'schwab-fop') && (mode === result.source || onlySource)) this.kept.set(marketId, result.source);
       else if (result.status === 'ok') this.kept.delete(marketId);
     }
     return result;
@@ -785,10 +805,10 @@ export class GexService {
       for (const [id, src] of [...this.kept]) {
         if (this.closed) return;
         if (this.watch.has(id)) continue; // the view's own refresh runs it
-        if (!this.service.markets.has(id)) { this.kept.delete(id); this.stopBoards(id); continue; }
+        if (!this.service.markets.has(id)) { this.kept.delete(id); this.stopBoards(id, null, 'the market was removed from the desk'); continue; }
         const feed = id.split('|')[0];
         const up = src === 'schwab-fop' ? Boolean(this.schwab && this.schwabReady() && this.schwab.streaming?.()) : this.service.sourceStatus?.[feed]?.state === 'connected';
-        if (!up) { this.stopBoards(id); continue; } // started fresh once connected again: no stale quotes are captured
+        if (!up) { this.stopBoards(id, null, 'its source is not connected (the capture schedule starts it again once connected)', false); continue; } // started fresh once connected again: no stale quotes are captured; the keep stays
         await this.refresh(id, src).catch(() => {});
       }
       if (!this.schwab?.api || !this.schwabReady()) return;
@@ -857,7 +877,9 @@ export class GexService {
   async tick() { for (const [id, w] of this.watch) await this.refresh(id, w.mode).catch(() => {}); }
   close() {
     this.closed = true; // the capture schedule stops; a chain answer arriving later is not saved
+    const n = this.boards.size + this.fopBoards.size;
     for (const b of this.boards.values()) b.stop(); for (const b of this.fopBoards.values()) b.stop(); this.boards.clear(); this.fopBoards.clear(); this.kept.clear();
+    if (n) this.log('[desk] gamma: ' + n + ' futures-option board' + (n === 1 ? '' : 's') + ' stopped — desk stop');
     for (const L of this.live.values()) L.release?.([...L.keys]); this.live.clear();
   }
 }

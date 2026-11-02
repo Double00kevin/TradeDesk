@@ -299,7 +299,7 @@ export class SnapshotReadModel {
     const first = Math.min(m.sessionIndex, n) < n ? t.tick[Math.min(m.sessionIndex, n)] : null;
     prov.open = ref('open', first); prov.high = ref('high', m.sessionHigh); prov.low = ref('low', m.sessionLow);
     const close = sv.close ? { price: priceOf(inst, sv.close.value), sessionStartMs: sv.close.sessionStart, current: s.close != null, meaning: 'provider CL value; its session is stated — not relabelled as prior close' } : null;
-    const settle = s.settle != null ? { price: priceOf(inst, s.settle), date: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$|^[0-9]{8}$/.test(s.settleDate || '') ? s.settleDate : null, meaning: 'settlement price (SP); not a prior close' } : null;
+    const settle = s.settle != null ? { price: priceOf(inst, s.settle), date: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$|^[0-9]{8}$/.test(s.settleDate || '') ? s.settleDate : null, meaning: 'settlement price (SP): a futures settlement, or a stock\'s previous close as the Schwab source dates it; not the previous session\'s last print' } : null;
     const ageMs = last?.sourceTimeMs != null ? Math.max(0, now - last.sourceTimeMs) : null, bboAge = bboMs != null ? Math.max(0, now - bboMs) : null;
     const data = { last, bid, ask, bidAskTimesIndependent: false, bboTimeBasis: 'one shared BBO source time for both sides (the newer side update)', spreadTicks: m.spreadTicks(), spread: between(inst, m.spreadTicks()),
       session: { open: prov.open, high: prov.high, low: prov.low, notCurrent: (s.notCurrent || []).map(fixedCode), marketMode: fixedCode(s.marketMode), openInterest: num(s.openInterest) }, close, settle,

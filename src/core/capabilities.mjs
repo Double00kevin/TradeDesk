@@ -25,7 +25,7 @@ const RITHMIC_FUTURE = {
   sequence: ['no', 'No source sequence or gap contract: the desk detects gaps itself (GAP lines, back-fill).'],
   tradeHistory: ['yes', 'Session trade back-fill from the history plant; completeness is not certified by the source.'],
   barHistory: ['yes', 'Minute/daily history with aggressor profile.'],
-  greeksOI: ['conditional', 'Open interest from Rithmic statistics; options on the future need the CME options entitlement (Greeks are modelled, Black-76).'],
+  greeksOI: ['conditional', 'Open interest from Rithmic statistics. Options on the future come where the Rithmic account carries the CME options entitlement for the product: this account delivers CME option quotes on NQ (best bid/ask observed October 26 to November 2, 2026 through the gamma service\'s options board); Greeks are modelled (Black-76 from the quote), not provider values.'],
   conditions: ['yes', 'Condition trades arrive separately (TC) and can be excluded.'],
   corrections: ['no', 'Not supplied: the bridge emits no trade cancels/corrections (Rithmic support unverified).'],
   realtime: ['yes', 'Real time through R|Trader Pro; the bridge has no delayed mode.'],

@@ -13,7 +13,7 @@
 // docs/SCHWAB_TRADER_API_REFERENCE.md (market data OpenAPI 3.0.3, trading 3.0.1).
 
 import { createHash } from 'node:crypto';
-import { sessionStart } from '../../src/core/session.mjs';
+import { sessionStart, tradingDate } from '../../src/core/session.mjs';
 
 export const SCHWAB_TARGET = 'com.tradedesk.local.schwab/oauth_token';
 export const SCHWAB_URLS = Object.freeze({ token: 'https://api.schwabapi.com/v1/oauth/token', authorize: 'https://api.schwabapi.com/v1/oauth/authorize', api: 'https://api.schwabapi.com' });
@@ -188,6 +188,39 @@ export class SchwabApi {
 }
 const NY_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
 export function nyDate(ms) { return NY_DATE.format(new Date(ms)); }
+/** The US trading date before the one `ms` falls in (the weekday table, or the exchange calendar when one is installed): Friday on a Monday. */
+export function previousTradingDate(ms) { return tradingDate('US', sessionStart('US', ms) - 1); }
+/**
+ * Which previous close a US stock's 'SP' line carries (docs/LIVE_PROTOCOL.md#schwab-previous-close). Up to three inputs
+ * are known: Schwab's previousClose / previousCloseDate from price history (`history`), the completed daily bars
+ * (`dailyBars`, each { value, date }: the chart's own reference) and the quote's closePrice (`quote` { value, date }:
+ * streamer field 12 / REST closePrice, dated by quoteCloseDate; '' when its date could not be established). The first
+ * value dated the previous trading date wins, in the order history, quote (both Schwab's official close), daily bar (the
+ * chart's reference, for a restart that left the quote undated); null when none is — a value dated any other day is never
+ * used (Schwab's daily call answered SPCX's close of October 26 as "previous" from October 30 to November 2, 2026), so the
+ * line then goes out undated and the DOM falls back to the tape's previous-session last trade.
+ */
+export function resolvePreviousClose({ today, prevDate, history = null, dailyBars = [], quote = null }) {
+  if (!prevDate || (today && !(prevDate < today))) return null;
+  const cands = [];
+  if (history?.value > 0 && history.date) cands.push({ value: history.value, date: history.date, basis: 'history' });
+  if (quote?.value > 0 && quote.date) cands.push({ value: quote.value, date: quote.date, basis: 'quote' });
+  for (const d of dailyBars) if (d?.value > 0 && d.date) cands.push({ value: d.value, date: d.date, basis: 'daily-bar' });
+  return cands.find(c => c.date === prevDate) || null;
+}
+/**
+ * The date of the quote's closePrice (field 12), which Schwab sends undated. Observed October 29 – November 2, 2026: it is
+ * the official regular-session close of the last completed session, constant through the whole session (04:00–20:00 ET)
+ * and rolled overnight between about 01:30 and 03:05 ET, never at the bell. So a value seen inside the session is the
+ * previous trading day's close; a value change seen outside the session is the roll, i.e. the close of the session just
+ * completed (today's trading date); a value first seen outside the session (a restart overnight or at the weekend) cannot
+ * be dated ('') — the dated price-history answer or a daily bar then decides.
+ */
+export function quoteCloseDate(tMs, previousValue, value) {
+  const inSession = tMs - sessionStart('US', tMs) < 16 * 3600e3; // 04:00 … 20:00 New York
+  if (inSession) return previousTradingDate(tMs);
+  return previousValue > 0 && previousValue !== value ? tradingDate('US', tMs) : '';
+}
 export const MOVER_INDEXES = ['$DJI', '$COMPX', '$SPX', 'NYSE', 'NASDAQ', 'OTCBB', 'INDEX_ALL', 'EQUITY_ALL', 'OPTION_ALL', 'OPTION_PUT', 'OPTION_CALL'];
 export const MOVER_SORTS = ['VOLUME', 'TRADES', 'PERCENT_CHANGE_UP', 'PERCENT_CHANGE_DOWN'];
 export const MOVER_FREQUENCIES = [0, 1, 5, 10, 30, 60];
@@ -628,6 +661,7 @@ export class SchwabSource {
     this.listeners = new Set(); this.subs = new Set(); this.wanted = false; this.stream = null; this.mode = 'stopped';
     this.quote = new Map(); this.timers = []; this.retryTimer = null; this.attempt = 0; this.store = store;
     this.minutePollMs = minutePollMs; this.lastMinute = new Map(); // symbol → start (ms) of the newest minute bar emitted while polling
+    this.pc = new Map(); this.pcToday = ''; // symbol → { history, dailyBars, quote, sent }: the previous-close inputs (resolvePreviousClose) and the last 'SP' sent; pcToday: the trading date the lines were last resolved for
     this.fop = new Map(); // futures option key → Set of record listeners (LEVELONE_FUTURES_OPTIONS; streamer only)
     this.opt = new Map(); // option key → Set of record listeners (LEVELONE_OPTIONS; streamer only)
     this.log = log; this.chartLayout = CHART_EQUITY_LAYOUTS[chartEquityLayout] ? chartEquityLayout : 'legacy'; this.layoutPinned = Boolean(CHART_EQUITY_LAYOUTS[chartEquityLayout]); this.layoutCheck = { state: 'waiting', frames: 0 };
@@ -691,7 +725,7 @@ export class SchwabSource {
     // Without the streamer, minute bars (volume per minute) come from price history once a minute.
     this.timers.push(setInterval(() => { if (this.wanted && !this.stream?.open) void this.pollMinutes(); }, this.minutePollMs));
     // Market hours (today's, cached per day) and the open/closed phase, refreshed each minute.
-    this.timers.push(setInterval(() => { if (this.wanted) void this.refreshHours(); }, 60e3));
+    this.timers.push(setInterval(() => { if (this.wanted) { void this.refreshHours(); this.pcDayRoll(); } }, 60e3));
     // Books: a venue that fell silent goes stale without an arrival to notice it — the tick expires an image whose every venue is
     // stale and refreshes the venue facts (states at once, the rates every bookFactsMs).
     this.timers.push(setInterval(() => { if (this.wanted && this.books.size) this.bookTick(); }, this.bookTickMs));
@@ -888,9 +922,10 @@ export class SchwabSource {
     if (cur.ask !== prev.ask || cur.askSize !== prev.askSize) this.emit(['BB', key, 'A', cur.ask > 0 ? cur.ask : null, cur.askSize ?? 0, 0, 0, t, 'U']);
     if (cur.last > 0 && (cur.last !== prev.last || cur.tradeTime !== prev.tradeTime)) this.emit(['LP', key, cur.last, (cur.tradeTime || ts) * 1000]);
     if (cur.volume != null && cur.volume !== prev.volume) this.emit(['TV', key, cur.volume, t, 'U']);
-    // Regular-session high/low/open (0 = none yet) and the previous close (Schwab field 12) as the prior settle.
+    // Regular-session high/low/open (0 = none yet); the previous close (Schwab field 12 / closePrice, undated) is one input of the 'SP' line.
     for (const [f, line] of [['high', 'HI'], ['low', 'LO'], ['open', 'OP']]) if (cur[f] > 0 && cur[f] !== prev[f]) this.emit([line, key, cur[f], t, 'U']);
-    if (cur.close > 0 && cur.close !== prev.close) this.emit(['SP', key, cur.close, 'previous-close', '', t, 'U']);
+    if (cur.close > 0 && cur.close !== prev.close) { this.pcState(sym).quote = { value: cur.close, date: quoteCloseDate(this.now(), prev.close ?? null, cur.close) }; this.emitPreviousClose(sym, t); }
+    else this.pcDayRoll();
     // Per-symbol facts: real time (SIP) or delayed/NFL, security status, mark, net change, last size.
     const f = this.facts.quotes[sym] || {}, next = { ...f };
     if (typeof q.status === 'string') next.status = q.status;
@@ -935,10 +970,39 @@ export class SchwabSource {
     } catch (e) { if (e.message === 'login-needed') { this.status('stopped', 'login-needed', LOGIN_EXPIRED); void this.stop(true); } }
     finally { this.pollingMinutes = false; }
   }
-  /** pricehistory with needPreviousClose → 'SP' previous close (dated) for the previous-close change. */
+  /** pricehistory with needPreviousClose → Schwab's previousClose / previousCloseDate, one input of the 'SP' line (emitPreviousClose). */
   previousClose(key, r) {
-    const pc = finite(r?.previousClose), at = finite(r?.previousCloseDate);
-    if (pc > 0) this.emit(['SP', key, pc, 'previous-close', at ? nyDate(at) : '', (at || this.now()) * 1000, 'H']);
+    const pc = finite(r?.previousClose), at = finite(r?.previousCloseDate), sym = key.slice(3), s = this.pcState(sym), date = at ? nyDate(at) : '';
+    // The newest-dated answer is kept: on November 2, 2026 the minute call answered Friday at 05:10 ET and the daily call (a year of candles
+    // ending Friday) answered the close before its last candle — Thursday — at 10:36 ET; the later answer must not replace the better one.
+    if (pc > 0 && (!s.history || date >= s.history.date)) s.history = { value: pc, date };
+    this.emitPreviousClose(sym, (at || this.now()) * 1000);
+  }
+  pcState(sym) { let s = this.pc.get(sym); if (!s) this.pc.set(sym, s = { history: null, dailyBars: [], quote: null, sent: '' }); return s; }
+  /** The trading date rolled (04:00 New York): every subscribed symbol's line is resolved again — a daily bar or a dated value that was "today" is now before today. */
+  pcDayRoll() {
+    const now = this.now(), today = tradingDate('US', now); if (today === this.pcToday) return;
+    const first = !this.pcToday; this.pcToday = today;
+    if (!first) for (const sym of this.subs) this.emitPreviousClose(sym, now * 1000);
+  }
+  /**
+   * The symbol's 'SP' previous-close line from what is known (resolvePreviousClose): Schwab's dated previous close when its
+   * date is the previous trading date (a normal weekday); else the quote's closePrice when it could be dated
+   * (quoteCloseDate); else the daily bar of that day (what the chart loads). On Monday November 2, 2026 the daily
+   * price-history call answered Thursday's date and close and overwrote the minute call's Friday answer; the DOM read
+   * Thursday while the chart read Friday. Nothing dated the previous trading day → the value undated (the quote's, else
+   * Schwab's): the DOM says such a line is not used and falls back to the tape, as before the change — never a close
+   * from another day under a date. Sent again only when the value or the date changes; resolved again when the trading
+   * date rolls (pcDayRoll).
+   */
+  emitPreviousClose(sym, tUs) {
+    const s = this.pc.get(sym); if (!s) return;
+    const now = this.now(), today = tradingDate('US', now), prevDate = previousTradingDate(now); this.pcToday = today;
+    const r = resolvePreviousClose({ today, prevDate, history: s.history, dailyBars: s.dailyBars, quote: s.quote })
+      || (s.quote ? { value: s.quote.value, date: '', basis: 'quote' } : s.history ? { value: s.history.value, date: '', basis: 'history' } : null);
+    if (!r) return;
+    const stamp = r.value + '|' + r.date; if (stamp === s.sent) return; s.sent = stamp;
+    this.emit(['SP', 'US:' + sym, r.value, 'previous-close', r.date, tUs, r.basis === 'quote' ? 'U' : 'H']);
   }
   refRow(sym, description = '') { return ['US', sym, description || sym, sym, 'Stock', '', '', 'USD', 1, '', '', null, 'false', 'US', sym, 1, 1, '', '', null, null, null]; }
   /** Expirations for an optionable symbol (GET /expirationchain), normalised. */
@@ -959,7 +1023,7 @@ export class SchwabSource {
         if (!this.stream) void this.pollMinutes(); // and today's minute bars when not streaming
         return true;
       case 'unsub':
-        this.subs.delete(sym); this.quote.delete(sym); this.lastMinute.delete(sym); this.books.delete(sym); this.bookSeen.delete(sym); this.bookEmpty.delete(sym); clearTimeout(this.bookPending.get(sym)); this.bookPending.delete(sym); this.bookLastEmit.delete(sym);
+        this.subs.delete(sym); this.quote.delete(sym); this.lastMinute.delete(sym); this.pc.delete(sym); this.books.delete(sym); this.bookSeen.delete(sym); this.bookEmpty.delete(sym); clearTimeout(this.bookPending.get(sym)); this.bookPending.delete(sym); this.bookLastEmit.delete(sym);
         if (sym in this.facts.delayed || sym in this.facts.quotes || sym in this.facts.books) { delete this.facts.delayed[sym]; delete this.facts.quotes[sym]; delete this.facts.books[sym]; this.noteFacts(); }
         if (this.stream) { this.stream.unsubscribe('LEVELONE_EQUITIES', sym); this.stream.unsubscribe('CHART_EQUITY', sym); for (const s of BOOK_SERVICES) this.stream.unsubscribe(s, sym); }
         ack(true); return true;
@@ -983,6 +1047,12 @@ export class SchwabSource {
       const step = daily ? 86400e6 : 60e6;
       for (const k of r?.candles || []) this.emit(['BAR', c.id, key, daily ? 'daily' : 'minute', k.datetime * 1000, k.datetime * 1000 + step, k.open, k.high, k.low, k.close, k.volume ?? 0, 0, -1, -1, null, null, '', null]);
       this.emit(['BARE', c.id, key, 0]);
+      if (daily && this.subs.has(sym)) { // the newest five daily bars held and answered, merged by date (a request for an older window, or a replay's routed through this source, adds nothing newer)
+        const s = this.pcState(sym), byDate = new Map(s.dailyBars.map(b => [b.date, b])), now = this.now();
+        const forming = now - sessionStart('US', now) < 16 * 3600e3 ? tradingDate('US', now) : null; // today's candle while its session runs: its close is the last print so far, not a close
+        for (const k of r?.candles || []) if (finite(k.close) > 0 && nyDate(k.datetime) !== forming) byDate.set(nyDate(k.datetime), { value: Number(k.close), date: nyDate(k.datetime) });
+        s.dailyBars = [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)).slice(-5);
+      }
       if (this.subs.has(sym)) this.previousClose(key, r);
     } catch { this.emit(['BARE', c.id, key, 7]); }
   }

@@ -723,6 +723,7 @@ export class DeskService {
   // ---- client fan-out ---------------------------------------------------------------------------
   attach(ws) {
     const client = { ws, watching: new Set(), stale: new Set(), send: value => ws.send(JSON.stringify(value)) };
+    this.clientSeq = (this.clientSeq || 0) + 1; client.label = 'client #' + this.clientSeq + ' (connected ' + new Date().toISOString().slice(11, 19) + ' UTC)'; // names the client in log lines (which browser page started a futures-option board)
     this.clients.add(client);
     ws.onmessage = text => { void this.clientMessage(client, text); };
     ws.onclose = () => { this.clients.delete(client); for (const id of client.watching) this.watchers.get(id)?.delete(client); for (const id of client.orders || []) this.orderUnwatch(client, id); this.gex.dropClient(client); };
