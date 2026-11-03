@@ -33,7 +33,7 @@ The autostart handoff says the cold start was untested. It has run: `runtime\des
 
 ## Removed
 
-- **GitHub:** 183 branches whose commit was on `origin/main`; none had an open PR. After the two below, `main` is the only branch left. Names and commits: `runtime\claude-evidence\worktree-runtime-20261102\deleted-github-branches.txt` (desk PC, not in git).
+- **GitHub:** 183 branches whose commit was on `origin/main`; none had an open PR. After the two below and this branch itself (merged, so within Kevin's word), `main` is the only branch left. Names and commits: `runtime\claude-evidence\worktree-runtime-20261102\deleted-github-branches.txt` (desk PC, not in git).
 - **This PC:** `codex/deploy-pr102-20261030`, `codex/traderbot-snapshot-spec` and its worktree.
 - **After this PR merges:** PRs #100 and #103 closed with a comment, `codex/desk-autostart` and `codex/claude-code-takeover` deleted here and on GitHub, their worktrees removed with `runtime\` evidence kept. A closed PR keeps its commits on GitHub, reachable from the PR page.
 
@@ -41,6 +41,10 @@ The autostart handoff says the cold start was untested. It has run: `runtime\des
 
 Commit-by-commit comparison of each branch against `origin/main`; a byte comparison of the snapshot specification; `git ls-remote` after the deletion; the autostart outcome file. The local gate and a fresh review on the final head are reported on the PR.
 
+## Also recorded here
+
+Kevin's hold on the Alpaca Algo Trader Plus purchase until Claude says the print gap is understood (STATUS Needs Kevin, DECISIONS), because it reached the session with the same message. The "Archive Monday batch B" item left Needs Kevin: he archived it.
+
 ## Limits
 
-The market-hours acceptance checks did not run: Kevin's message reached the session at 18:57 CT, after the 15:00 close, and the Codex helper was still running then. They are next on Tuesday November 3.
+The notes under the four handoff titles say the PRs are closed and the worktrees gone; that becomes true minutes after this merge. The market-hours acceptance checks did not run: Kevin's message reached the session at 18:57 CT, after the 15:00 close, and the Codex helper was still running then. They are next on Tuesday November 3.
