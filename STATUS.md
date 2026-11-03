@@ -17,6 +17,8 @@
 A row can appear in more than one group.
 
 **In progress (Claude):**
+- **Custom chart sizes in the right bar (November 3, `fix/custom-chart-sizes`; high-risk class; [report](docs/handoff/2026-11-03-custom-chart-sizes.md)):** Rithmic history on sizes that do not divide the hour, such as 45 and 75 minutes, put prices and volume in the wrong bar. Fixed; Schwab was already right. Reload the desk tabs after install.
+
 - **Deeper chart history from Schwab's bigger bars (November 3, `feat/schwab-history`; [report](docs/handoff/2026-11-03-schwab-history.md)):** charts on Schwab ask for the largest bar that fits, up to 250 days. Next: wider chains, then futures, forex and class shares as markets.
 
 - **Chains cut short, futures and pairs in the picker (November 3, `feat/schwab-next`; [report](docs/handoff/2026-11-03-schwab-next.md), [samples](docs/handoff/2026-11-03-schwab-samples.md)):** the gamma reason says if Schwab cut a chain short; the picker finds futures and pairs with their details, not selectable yet. Next: deeper history, wider chains, futures and forex as markets.
