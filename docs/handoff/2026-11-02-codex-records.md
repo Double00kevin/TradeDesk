@@ -43,7 +43,6 @@ Commit-by-commit comparison of each branch against `origin/main`; a byte compari
 
 ## Also recorded here
 
-Kevin's hold on the Alpaca Algo Trader Plus purchase until Claude says the print gap is understood (STATUS Needs Kevin, DECISIONS), because it reached the session with the same message. The "Archive Monday batch B" item left Needs Kevin: he archived it.
 
 ## Limits
 

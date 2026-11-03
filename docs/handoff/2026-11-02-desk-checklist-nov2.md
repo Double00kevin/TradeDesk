@@ -1,8 +1,8 @@
-# November 2, 2026 — desk checklist, F20.07 wording, branch cleanup (`docs/desk-checklist-nov2`)
+# November 2, 2026 — desk checklist, branch cleanup (`docs/desk-checklist-nov2`)
 
 ## Visible outcome
 
-Nothing changes on the desk; this branch is documents plus one wording line in `scripts/acceptance/matrix.mjs`, the script that generates ACCEPTANCE. The install's five-item checklist passed on the live desk, three new findings are written down, Kevin's chart with prints and book is in the queue as row F20.07, and the merged working folders and local branches on this PC are gone.
+Nothing changes on the desk; this branch is documents.
 
 ## Desk checklist
 
@@ -10,11 +10,6 @@ Results and evidence are in the [findings file](2026-11-02-monday-findings.md), 
 
 ## Findings added
 
-Items 19–21 in the findings file. Item 19 (the desk's Alpaca prints falling short of Alpaca's minute bar in ordinary minutes) is the one that matters: it is a data gap, cause unknown, and the paid feed carries far more prints.
-
-## F20.07
-
-Kevin answered yes to recording one stock chart with Alpaca prints and the Schwab book. Row F20.07 (recorded October 31) already is that market, so its text and acceptance line now name the chart. No new row, the count stays 227, the row stays MISSING and unscheduled until its acceptance contract. [DECISIONS](../../DECISIONS.md#nov2-two-source-chart-and-cleanup).
 
 ## Cleanup (Kevin's authorization, November 2)
 

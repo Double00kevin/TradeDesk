@@ -11,10 +11,10 @@ import { showInstrumentInfo } from './instrument-info';
 export const LINK_COLORS: Record<string, string> = { none: 'transparent', red: '#ff4d4d', green: '#2ecc40', blue: '#3d8bff', yellow: '#ffd200', purple: '#b061ff', orange: '#ff8c1a' };
 
 // ---- Select-instrument dialog wording (Monday November 2, 2026 items 2, 8, 9; pure, tested) ---------------------------------
-const SOURCE_NAMES: Record<string, string> = { alpaca: 'the Alpaca source', schwab: 'the Schwab source', rithmic: 'Rithmic', sim: 'the simulator' };
+const SOURCE_NAMES: Record<string, string> = { schwab: 'the Schwab source', rithmic: 'Rithmic', sim: 'the simulator' };
 /**
- * What the dialog says when the search request fails. A source that answers `unsupported-on-<source>` (Alpaca, Schwab: they
- * look up exact tickers only) is explained in plain words — name search is not available there, the exact ticker row (when
+ * What the dialog says when the search request fails. A source that answers `unsupported-on-<source>` (an adapter that
+ * looks up exact tickers only) is explained in plain words — name search is not available there, the exact ticker row (when
  * shown) can still be selected. Any other failure keeps its message.
  */
 export function searchUnavailableText(message: string, source: string, exactShown: boolean): string {
@@ -25,7 +25,7 @@ export function searchUnavailableText(message: string, source: string, exactShow
 }
 /** Whether the CME product buttons (ES, MES, NQ … BTC, MBT) apply: not on US equities, nor on the stock sources (item 8). */
 export function quickProductsShown(source: string, exchange: string): boolean {
-  return exchange !== 'US' && source !== 'schwab' && source !== 'alpaca';
+  return exchange !== 'US' && source !== 'schwab';
 }
 /** The one-line note shown instead of the product buttons on US equities (item 8). */
 export const US_EQUITIES_NOTE = 'US stocks and ETFs: type the exact ticker (for example SPY or SPCX). The futures product buttons apply to the CME exchanges.';
@@ -125,7 +125,7 @@ export class DeskContext {
     const currentSource = current?.split('|')[0];
     source.value = currentSource === 'sim' || (currentSource && this.stores.status?.sources?.[currentSource]?.adapter) ? currentSource! : this.defaultSource();
     const exchange = h('select', { doc }, ...KNOWN_EXCHANGES.map(e => h('option', { value: e, doc }, e === 'US' ? 'US equities' : e)));
-    source.addEventListener('change', () => { if (source.value === 'schwab' || source.value === 'alpaca') exchange.value = 'US'; else if (exchange.value === 'US') exchange.value = 'CME'; showQuick(); });
+    source.addEventListener('change', () => { if (source.value === 'schwab') exchange.value = 'US'; else if (exchange.value === 'US') exchange.value = 'CME'; showQuick(); });
     const query = h('input', { type: 'search', placeholder: 'Exact contract, product code or description (e.g. ESZ6, NQ, crude)', doc });
     const results = h('div', { class: 'pick-results', doc });
     let chosen: string | null = null, lastRows: any[] = [];

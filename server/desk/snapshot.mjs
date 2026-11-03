@@ -68,7 +68,7 @@ export const boundedLabel = v => (typeof v === 'string' && v.length <= 160 && /^
 export const dataTimeUs = m => Math.max(m.tape.length ? m.tape.time[m.tape.length - 1] : 0, m.bbo?.time || 0, m.stats?.lastTime || 0);
 /** The read-model revision of a market: anything that changes bar / footprint results rebuilds them (§6). */
 export const revisionOf = m => `${m.insertSeq || 0}:${m.correctionSeq || 0}:${m.sessionStart || 0}:${m.inst.key}:${m.inst.tickSize}`;
-/** The market's aggressor-side provenance as a fixed code (DeskService.SIDE_BASIS): exchange-stated | inferred-quote-rule | none | synthetic | unknown. */
+/** The market's aggressor-side provenance as a fixed code (DeskService.SIDE_BASIS): exchange-stated | none | synthetic | unknown. */
 export function sideBasisCode(m) { return fixedCode(m?.sideBasis || 'unknown') || 'unknown'; }
 /** Live market identity (§4): a market of a running non-simulated source, never a replay (checked by state, not by prefix). */
 export function isLiveMarket(desk, id, market) {
@@ -333,7 +333,7 @@ export class SnapshotReadModel {
       exchangeVolume: m.stats.exchangeVolume != null ? { value: num(m.stats.exchangeVolume), source: fixedCode(m.stats.exchangeVolumeSource), meaning: 'provider session volume (TV / minute bars) for the current session; not the observed tape total' } : null,
       vwap: quoteOnly ? null : vwap, vwapTicks: quoteOnly ? null : (vwapTicks == null ? null : Number(vwapTicks.toFixed(6))), priceToVwapTicks: quoteOnly ? null : distanceTicks, priceToVwap: quoteOnly ? null : between(inst, distanceTicks),
       vwapBasis: quoteOnly ? 'quote-only source: no traded volume, no VWAP' : 'Σ price × size ÷ Σ size over the session tape the desk observed (cancelled prints excluded, corrected values, condition trades ' + (m.includeConditionTrades !== false ? 'included' : 'excluded') + '); may lie between ticks',
-      coverage: 'observed tape totals (history back-fill + live prints); not exchange totals', sideBasis: sideBasisCode(m), unknownSideMeaning: sideBasisCode(m) === 'inferred-quote-rule' ? 'volume whose side the quote rule could not infer (inside the spread, no usable quote at the trade time, locked or crossed quote); buy and sell are INFERRED, not exchange-stated' : 'volume whose aggressor side the source did not report', history, correctionSeq: m.correctionSeq || 0, corrections: m.corrections?.length || 0, quoteOnly };
+      coverage: 'observed tape totals (history back-fill + live prints); not exchange totals', sideBasis: sideBasisCode(m), unknownSideMeaning: 'volume whose aggressor side the source did not report', history, correctionSeq: m.correctionSeq || 0, corrections: m.corrections?.length || 0, quoteOnly };
     if (startMs == null) return section('unavailable', null, 'no-session-established');
     if (quoteOnly) return section('partial', data, 'quote-only-source', { revision: t.length, provenance: 'engine session; level-1 prints' });
     if (volume <= 0) return section(m.historyState === 'loading' ? 'warming' : 'partial', data, m.historyState === 'loading' ? 'history-loading' : 'no-session-volume', { revision: t.length });
@@ -354,7 +354,7 @@ export class SnapshotReadModel {
     let gaps = 0; for (let i = 1; i < bars.length; i++) gaps += Math.max(0, Math.round((bars[i].startMs - bars[i - 1].startMs) / (entry.seconds * 1000)) - 1);
     const sessionStartMs = m.sessionStart ? m.sessionStart / 1000 : null;
     const coverage = { requested: count, returned: bars.length, missingIntervalsInWindow: gaps, firstBarStartsAtSession: bars.length && sessionStartMs != null ? bars[0].startMs <= sessionStartMs : null, priorSessionBars: bars.filter(x => x.priorSession).length, history: m.historyState, historyFailed: Boolean(m.historyFailed), fewerBecause: bars.length < count ? (m.historyState === 'loading' ? 'history-loading' : m.historyState === 'failed' ? 'history-failed' : 'session-has-fewer-bars') : null,
-      quoteOnly, sideBasis: sideBasisCode(m), capability: quoteOnly ? 'quote-only: OHLC from level-1 last prices; volume from provider minute bars when present; no aggressor side' : sideBasisCode(m) === 'inferred-quote-rule' ? 'trades with the side INFERRED by the quote rule (at or above the ask = buy, at or below the bid = sell, inside the spread = unknown); not exchange-stated' : 'trades with aggressor side where the source reports it', noFlatBars: true, completion: PRESET.barCompletion };
+      quoteOnly, sideBasis: sideBasisCode(m), capability: quoteOnly ? 'quote-only: OHLC from level-1 last prices; volume from provider minute bars when present; no aggressor side' : 'trades with aggressor side where the source reports it', noFlatBars: true, completion: PRESET.barCompletion };
     const extra = { period: entry.seconds, revision: revisionOf(m), dataTimeMs: ms(dataUs), computedAtMs: now, coverage, truncated: all.length > count };
     if (!bars.length) return section(m.historyState === 'loading' ? 'warming' : 'unavailable', [], m.historyState === 'loading' ? 'history-loading' : 'no-prints-in-session', extra);
     const partial = m.historyState === 'loading' || m.historyState === 'failed' || quoteOnly;

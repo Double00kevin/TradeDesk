@@ -141,7 +141,7 @@ export function lostCanvases(root: any): number {
 export function accessibleSource(marketId: string | null | undefined, store: { ready?: boolean; subscription?: { state: string; reason: string } } | null | undefined): string {
   if (!marketId) return 'no instrument selected';
   const [source, key] = marketId.split('|');
-  const what = source === 'rithmic' ? 'live Rithmic' : source === 'sim' ? 'simulated data' : source === 'schwab' ? 'live Schwab' : source === 'alpaca' ? 'live Alpaca (side inferred)' : source?.startsWith('replay-') ? 'replay ' + source : source || 'unknown source';
+  const what = source === 'rithmic' ? 'live Rithmic' : source === 'sim' ? 'simulated data' : source === 'schwab' ? 'live Schwab' : source?.startsWith('replay-') ? 'replay ' + source : source || 'unknown source';
   const name = (key || marketId) + ', ' + what;
   const sub = store?.subscription;
   if (sub && (sub.state === 'refused')) return name + ', failed: ' + (sub.reason || 'subscription refused');

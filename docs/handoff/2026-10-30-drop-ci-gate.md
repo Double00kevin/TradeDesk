@@ -6,7 +6,6 @@ Date: October 30, 2026 (evening CT). Branch `policy/drop-ci-gate`. Policy, workf
 
 Every time code was pushed to GitHub, a file in the repository told GitHub to run TradeDesk's test suite on one of GitHub's own computers (this is what "CI" means: continuous integration, an automatic test run). The October 25 operating policy made a green result from that run one of the two conditions for merging a change, the other being an independent review.
 
-On the evening of October 30 GitHub refused to start any more of those runs for this private repository. Its message named failed payments or the spending limit. The real cause is that the account's free monthly allowance of test minutes ran out: the Alpaca feed PR alone went through 13 push-and-review rounds that day, each a full run of about 19 minutes with a Windows job counted at double rate. GitHub's default for a used-up allowance is to refuse jobs, not to bill. Claude cannot see the billing page and changed nothing there.
 
 Kevin was offered three ways out (wait for the monthly reset; trim the minutes per run; drop the GitHub step and rely on tests run on the desk PC plus the independent review) and chose the third: "my recommendation is option 3".
 

@@ -353,9 +353,9 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     const [source, key] = (marketId || '|').split('|');
     symbolBtn.textContent = key ? key.split(':')[1] + ' · ' + key.split(':')[0] : 'Select instrument';
     const books = source === 'schwab' && observedFor(marketId, ctx.stores.status).level2 === true; // the account has level 2: the books are subscribed (facts 'SCAP')
-    badge.textContent = !marketId ? '' : source === 'rithmic' ? 'LIVE' : source === 'sim' ? 'SIMULATED' : source === 'schwab' ? (books ? 'LIVE L1 · SCHWAB · BOOKS NYSE+NASDAQ' : 'LIVE L1 · SCHWAB') : source === 'alpaca' ? 'LIVE · ALPACA · SIDE INFERRED' : replayBadgeText(ctx, marketId);
+    badge.textContent = !marketId ? '' : source === 'rithmic' ? 'LIVE' : source === 'sim' ? 'SIMULATED' : source === 'schwab' ? (books ? 'LIVE L1 · SCHWAB · BOOKS NYSE+NASDAQ' : 'LIVE L1 · SCHWAB') : replayBadgeText(ctx, marketId);
     badge.title = books ? 'Level 1 quotes from Schwab. Depth (DOM, heatmap): ' + SCHWAB_BOOK_LABEL + ' — not the whole market.' : '';
-    badge.className = 'source-badge ' + (source === 'rithmic' || source === 'schwab' || source === 'alpaca' ? 'live' : source === 'sim' ? 'sim' : 'replay');
+    badge.className = 'source-badge ' + (source === 'rithmic' || source === 'schwab' ? 'live' : source === 'sim' ? 'sim' : 'replay');
     linkChip.style.background = LINK_COLORS[linkGroup]; linkChip.title = 'Link group: ' + linkGroup;
     title((key ? key.split(':')[1] : 'Chart') + ' · ' + specLabel(chart.config.spec) + (chart.config.style === 'footprint' ? ' footprint' : chart.config.style === 'heatmap' ? ' heatmap' : ''));
   }

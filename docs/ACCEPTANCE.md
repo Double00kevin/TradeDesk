@@ -4,7 +4,7 @@ Generated from `scripts/acceptance/matrix.mjs` (`node scripts/acceptance/matrix.
 
 **Results produced in the container or from the synthetic fixture are harness checks, never acceptance.** Acceptance is a run on Kevin's desk against the 2026-10-12 recording, a live RTH session and Schwab, each report labelled `desk`.
 
-Data: *rec 2026-10-12* = replay of the 12-instrument recording (default target 11:58:00 CT); *live RTH* = live Rithmic 08:30–15:00 CT with recording on; *Schwab* = TradeDesk's own Schwab connection (stocks / ETFs, chains); *Alpaca* = TradeDesk's own Alpaca connection (US stocks / ETFs: trades, quotes, minute bars; keys stored by Kevin with `TradeDesk.cmd alpaca-keys`; the `iex` feed unless Algo Trader Plus is held); *user CSV / files* = Kevin's own files; *none* = no market data.
+Data: *rec 2026-10-12* = replay of the 12-instrument recording (default target 11:58:00 CT); *live RTH* = live Rithmic 08:30–15:00 CT with recording on; *Schwab* = TradeDesk's own Schwab connection (stocks / ETFs, chains); *user CSV / files* = Kevin's own files; *none* = no market data.
 
 ## Automated checks
 
@@ -621,13 +621,7 @@ Manual steps that are a look name a screenshot of `node scripts/acceptance/run.m
 | F19.06 | Screenshot / export | rec 2026-10-12 | `PL-EXPORT` `CH-COPYIMAGE` | Optional: paste into Paint once on Windows (CH-COPYIMAGE decodes the copied PNG and its caption strip). | CSV rows equal the recording. |
 | F19.07 | Runtime tools | none | `PL-TOOL` | None beyond PL-TOOL (probe tool installed, run and removed through the desk). | Runs without rebuild; removal clean. |
 | F19.08 | Keyboard, focus, DPI, hidden panels, endurance | live RTH | `BUD-FRAME` `BUD-INPUT` `BUD-DATALAT` `BUD-BHEAP` `BUD-HUB` `END-RUN` `PL-KEYS` | Move a pop-out to the second monitor and back: it redraws (Ctrl+F6 is PL-KEYS). | Budgets met; focus never changes data. |
-| F20.01 | Alpaca stream, feed setting, reconnect, stall watch, plan limits | Alpaca | — | Keys stored: watch SPY on iex; the panel header badge reads LIVE · ALPACA · SIDE INFERRED; one network drop → resubscribed, reconnects = 1. | Connected; facts show feed, plan, limits; refusals as SE. |
-| F20.02 | Inferred aggressor side (quote rule), labelled everywhere | Alpaca | — | Time & Sales on SPY: BUY / SELL / — with "side inferred"; instrument info (capability row Aggressor side) shows the counts by basis. | Side = quote rule; labelled inferred; never exchange-stated. |
-| F20.03 | Stock footprint, delta, VWAP, tape and sweep through the trade path | Alpaca | — | SPY 1-min footprint, CVD and VWAP in RTH; iceberg / absorption off with the stated reason. | Cells and totals = the recorded Alpaca prints. |
-| F20.04 | Session back-fill on subscribe and reconnect, no future data | Alpaca | — | Add SPY at 10:00 CT: the tape holds prints from the session start; after a reconnect the gap is filled once. | No print twice; nothing after now; HTE 1 only on failure. |
-| F20.05 | Snapshot route serves Alpaca markets with side provenance | Alpaca | — | GET /api/desk/snapshot?market=alpaca%7CUS%3ASPY: sideBasis inferred-quote-rule in price, session, bars, footprint. | Fields per docs/SNAPSHOT_API.md. |
 | F20.06 | Schwab books combined (NYSE + Nasdaq), market makers kept and shown | Schwab | — | Schwab connected, RTH: the SPY DOM sums both books; a level's market makers on hover; info reads "Schwab books, NYSE + Nasdaq, 1 s". | Sums equal the per-venue snapshots; makers recorded; label honest. |
-| F20.07 | Two-line stock market: Alpaca trades + Schwab book → absorption | Alpaca, Schwab | — | One SPY chart shows Alpaca prints and the Schwab book column; tape, DOM and absorption beside it, both provenances labelled. | Absorption inputs labelled; one line missing degrades to one-line behaviour. |
 | E01 | Deep Delta (TD) | rec 2026-10-12 | `CH-CVD` `FL-DEEPDELTA` `FL-DEEPDELTA-CHART` | None (DOM strip and chart study, four ranges, 1-min bars, are automated). | Filtered deltas equal raw. |
 | E02 | Footprint (TD) | rec 2026-10-12 | `CH-FOOTPRINT` `CH-TIMEBARS` | See F09.01–F09.03. | Cells and statistics equal raw. |
 | E03 | Volume profile (TD) | rec 2026-10-12 | `CH-PROFILE` | See F09.04. | Profile equals raw. |

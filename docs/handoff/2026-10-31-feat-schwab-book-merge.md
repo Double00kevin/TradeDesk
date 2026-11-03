@@ -56,7 +56,6 @@ Not changed: `server/desk/market.mjs`, `src/core/book.mjs`, the replay engine an
 - **A reconnect starts over** (Codex's finding): when the streamer connection ends, every exchange's remembered snapshot is dropped and the book is emptied, so a snapshot from the old connection is never added to the new connection's first picture.
 - **The replay engine is untouched** (no keyframe rebuild, no version bump): the maker names are display detail, held by the hub beside the market. Consequence: a replay shows the merged sizes and counts but not the maker names (section 6). Carrying them through the engine is one engine-version change later, when the next engine change happens anyway.
 - **The MMs column is off by default** (added from the DOM's columns menu): on futures and replays it would be blank.
-- **Venue codes `Q` and `N`** (the SIP participant letters for Nasdaq and NYSE) in the recording, so a future chart that joins Alpaca's prints (which carry the same exchange letters in field 16) with Schwab's book speaks one language.
 
 ## 5. Recording cost — measured on October 30's real recordings
 
@@ -96,7 +95,6 @@ The table counts **one line a second per symbol**, which the coalescing rule (se
 1. **`OPTIONS_BOOK`** (official §11.13: the same service shape for option contracts; the desk never subscribes it; already noted under the F20 section of PROJECT as "for later, not a row"). The gamma subset already streams level-1 for the near-ATM contracts (`LEVELONE_OPTIONS`); their books would give per-strike resting size and makers — a depth picture of the strikes behind the GEX levels. The `mergeBooks` / `BookMakers` path built here takes any book service, so the cost of trying it is small; a live sample should be measured first (its snapshot rate and level count are unknown), as PROJECT says.
 2. **Maker names in replay:** carry the lists through the engine (one engine-version bump, keyframes rebuilt once) — best bundled with the next engine change.
 3. **Maker behaviour studies (TradeDesk's own definitions):** with maker ids per level every second, "who pulls first" (a maker's shares vanishing before a move), maker persistence at a level, and exchange share of the book over the day are new, explainable studies that no vendor product shows from this data — candidates for the Differentiation list.
-4. **The two-line stock chart** (Alpaca prints + Schwab book on one market) is Kevin's separate item; the venue letters chosen here (`Q`, `N`) match Alpaca's exchange codes so that chart can relate a print's exchange to the quotes behind the level.
 5. **Schwab's screener services** (`SCREENER_EQUITY`, `SCREENER_OPTION`, §11.16) stream the movers the desk polls once a minute today; and `ACCT_ACTIVITY` (§11.17) is account data the desk must never touch (standing rule) — listed only to say the streamer document has been read to the end.
 
 ## 8. Desk checklist (Monday, market hours; read-only unless Kevin installs)

@@ -31,11 +31,9 @@ Reading: this is a **single exchange's displayed book, by price, at most 15 leve
 |---|---|---|---|
 | DOM | depth | one-second, ≤ 15-level, one-venue book | works today for Nasdaq-listed names, labelled "limited" by the desk (a snapshot book, not event-by-event); SPY needs the venue fix |
 | Heatmap | depth | same | same — a coarse heatmap (1 s columns, one venue), honest if labelled |
-| Absorption signal | trades + side + depth | Schwab has no trades; Alpaca has no book | **only on a chart that merges Alpaca's trades with Schwab's book** — the "one chart, two lines" item, not built |
 | Iceberg signal | market by order + order ids + trades | Schwab's book is by price with market-maker counts, not by order | **no** — stays Databento-only |
 | Market by order / queue | mbo | no | no |
 
-The absorption row is the real prize and the real work: today a market has one source, so a Schwab market has the book but no trades and an Alpaca market has the trades but no book. Joining them means a stock market that takes trades, quotes and bars from Alpaca and book images from Schwab, with provenance kept per line and the capability matrix saying exactly that. It is a product change (a new PROJECT row), Kevin's call; nothing here is built.
 
 ## 4. What was not verified
 
@@ -56,5 +54,4 @@ The absorption row is the real prize and the real work: today a market has one s
 
 1. **Do nothing new:** Nasdaq-listed names already have a coarse DOM / heatmap from Schwab; SPY's is poor.
 2. **Venue fix (small, free):** keep the denser venue or merge both per price; label the heatmap "Schwab book, one exchange, 1 s snapshots". Makes SPY usable; absorption still off.
-3. **Merged stock market (medium, free in data, a new row):** Alpaca trades + Schwab book on one chart → absorption on for stocks, labelled with both provenances. Iceberg stays off.
 4. **Databento (about $200 a month, a new bridge):** Nasdaq market by order → iceberg and a real depth picture, Nasdaq executions only.

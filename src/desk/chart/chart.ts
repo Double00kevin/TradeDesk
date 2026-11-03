@@ -1001,7 +1001,7 @@ export class Chart {
    */
   featureStates(): { feature: string; state: string; reason: string }[] {
     const m = this.host.capabilities?.(); if (!m) return [];
-    // Gamma is judged with the gamma service's answer, not the trade source's row alone (Monday Nov 2 item 1: an Alpaca
+    // Gamma is judged with the gamma service's answer, not the trade source's row alone (Monday Nov 2 item 1: a trade-only
     // chart said "Disabled — Gamma / options needs option greeks" over the Schwab levels it was drawing). While the host is
     // still waiting for the service's first answer (gexPending) the feature is loading, so no warning flashes on open.
     const g = this.host.gex?.() ?? (this.host.gexPending?.() ? { status: 'loading' } : null);
@@ -1320,7 +1320,7 @@ export class Chart {
     // On a source whose depth is not a continuous feed the regime can read "no data" for ever (Schwab's one-second book
     // snapshots each restart it as a new image): the readout says why instead of "Regime: no data (gap)" (Monday Nov 2
     // item 12). Only while the regime genuinely has no data: a regime that forms — including the range-only regime a
-    // trade-only feed such as Alpaca classifies from its prints without any depth — is shown as such (Codex, PR #129).
+    // trade-only feed classifies from its prints without any depth — is shown as such (Codex, PR #129).
     // A replay with no heat column at all keeps its coverage label ("no depth recorded"): a Schwab recording from before the books were recorded holds none.
     const noCols = !s.coarse.length && !s.fine.length, replay = s.id.startsWith('replay-');
     // Only when the regime has no data for a feed reason: book mode (every Schwab snapshot restarts it) or no print at all; a

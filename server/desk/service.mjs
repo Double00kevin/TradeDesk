@@ -35,7 +35,6 @@ import { PatternStore } from './patterns.mjs';
 import { GexService, CAPTURE_TICK_MS } from './gex.mjs';
 import { BookMakers } from './book-makers.mjs';
 import { SchwabSource } from './schwab.mjs';
-import { alpacaAdapter, FEEDS as ALPACA_FEEDS, DEFAULT_FEED as ALPACA_DEFAULT_FEED } from './alpaca.mjs';
 import { WindowsCredStore } from './credstore.mjs';
 import { sessionStart, sessionKey } from '../../src/core/session.mjs';
 import { journalRequest } from './journal-store.mjs';
@@ -92,8 +91,6 @@ export async function readWhole(path) {
 }
 /** Instruments whose position's segment is seek-indexed at once (DeskService.indexSegmentsFor). */
 const SEGMENT_INDEX_LANES = 3;
-/** A short Alpaca minute (DeskService.repairShortMinute): how long after its bar it is fetched back, when a partial answer is asked again, the request's time limit, how many repairs one market gets per session, and how many delays it waits for a disconnected source (an hour). */
-const SHORT_MINUTE_DELAY_MS = 5000, SHORT_MINUTE_RETRY_MS = 30000, SHORT_MINUTE_TIMEOUT_MS = 60000, SHORT_MINUTE_MAX = 60, SHORT_MINUTE_WAITS = 720;
 export async function stepped(steps, sliceMs = STEP_SLICE_MS) {
   let r, start = performance.now();
   while (!(r = steps.next()).done) if (performance.now() - start >= sliceMs) { await fairTurn(); start = performance.now(); }
@@ -113,8 +110,6 @@ const DEFAULT_SETTINGS = {
   heatHalfWindow: 400,
   // Schwab (stocks/ETFs, option chains for gamma): connects at start when a TradeDesk Schwab login exists.
   schwab: { enabled: true },
-  // Alpaca (stock trades, quotes and bars; feed iex = Basic plan, sip = Algo Trader Plus): connects at start when Kevin has stored keys.
-  alpaca: { enabled: true, feed: ALPACA_DEFAULT_FEED },
 };
 
 /** Parse a REF row (see Worker.Ref) into reference fields. */
@@ -170,23 +165,20 @@ export const CORRECTION_SUPPORT = {
   sim: 'synthetic (simulator option corrections; not provider behaviour)',
   rithmic: 'not supplied (the bridge emits no corrections; Rithmic support unverified)',
   schwab: 'not applicable (level 1: no individual trades)',
-  alpaca: 'stream corrections and cancels (Alpaca c / x messages, by trade id)',
 };
 /**
  * Where each source's aggressor side comes from (the market's `sideBasis`, shown in Session stats and the snapshot API):
- * exchange-stated (Rithmic passes the CME aggressor through), inferred-quote-rule (Alpaca: TradeDesk infers it from the
- * quote; docs/ALPACA_MARKET_DATA_REFERENCE.md §6), none (Schwab level 1 has no trades), synthetic (simulator).
+ * exchange-stated (Rithmic passes the CME aggressor through), none (Schwab level 1 has no trades), synthetic (simulator).
  */
 export const SIDE_BASIS = {
   rithmic: 'exchange-stated',
   sim: 'synthetic',
   schwab: 'none',
-  alpaca: 'inferred-quote-rule',
 };
 export const sideBasisOf = source => SIDE_BASIS[source] || 'unknown';
 
 export class DeskService {
-  constructor({ runtime, bridgeExe, bridgeConfig, simulatorOptions = {}, bridgeOptions = {}, schwabOptions = {}, alpacaOptions = {}, adapters = [], toolDir = null }) {
+  constructor({ runtime, bridgeExe, bridgeConfig, simulatorOptions = {}, bridgeOptions = {}, schwabOptions = {}, adapters = [], toolDir = null }) {
     this.runtime = runtime;
     this.studyModules = new ServerStudyModules(toolDir || join(runtime, 'tools'), { onChange: () => this.patterns?.recheck() }); // trusted study modules, also in the hub (DEFINITIONS B2)
     this.settingsPath = join(runtime, 'desk', 'settings.json');
@@ -198,12 +190,6 @@ export class DeskService {
     this.sourceStatus = { rithmic: { state: 'stopped', reason: 'not-started', detail: null }, sim: { state: 'stopped', reason: 'not-started', detail: null }, schwab: { state: 'stopped', reason: 'not-started', detail: null } };
     // Further instrument sources (docs/ADAPTERS.md#register): each registered adapter is one more source beside the built-in three.
     this.adapters = new AdapterRegistry();
-    // Alpaca is a built-in source registered as an adapter (docs/ADAPTERS.md#register; server/desk/alpaca.mjs): the picker,
-    // replays, alerts and the capability declaration follow from the registration; its facts ('SCAP') ride on the status.
-    if (alpacaOptions !== false) {
-      const a = alpacaAdapter({ store: new WindowsCredStore(join(runtime, 'desk', 'bin', 'TradeDesk.CredStore.exe')), fetch: globalThis.fetch, WebSocketImpl: globalThis.WebSocket, ...alpacaOptions });
-      this.adapters.register(a, { builtin: true }); this.sources.set('alpaca', a.create()); this.sourceStatus.alpaca = { state: 'stopped', reason: 'not-started', detail: null, ...this.adapters.describe('alpaca') };
-    }
     for (const a of adapters) { this.adapters.register(a); this.sources.set(a.id, a.create(a.options || {})); this.sourceStatus[a.id] = { state: 'stopped', reason: 'not-started', detail: null, ...this.adapters.describe(a.id) }; }
     this.markets = new Map(); this.watchers = new Map(); this.clients = new Set(); this.orderSubs = new Map(); // orderSubs: market id → windows subscribed to its order feed
     this.requests = new Map(); this.nextRequest = 1;
@@ -245,7 +231,6 @@ export class DeskService {
     // settings.simCorrections (0–0.2): fraction of simulated trades later cancelled/corrected (synthetic test data; default 0).
     const simCorrections = Number(this.settings.simCorrections); if (simCorrections > 0 && simCorrections <= 0.2) this.sources.get('sim').corrections = simCorrections;
     this.sources.get('schwab').configure?.(this.settings.schwab || {}); // chartEquityLayout (docs/SCHWAB_TRADER_API_REFERENCE.md §11.14)
-    this.sources.get('alpaca')?.configure?.(this.settings.alpaca || {}); // feed (iex | sip), side quote age, stall window
     await this.studyModules.refresh(true).catch(e => console.warn('[studies] ' + e.message)); // before saved rules are checked (module studies)
     await this.patterns.load();
     if (this.patterns.error) console.error('[desk] ' + this.patterns.error);
@@ -281,7 +266,6 @@ export class DeskService {
     // Day keyframes (docs/DEFINITIONS.md#day-keyframes): built in a worker thread for complete recorded days, after the start's own work.
     if (this.settings.dayKeyframes !== false && process.env.TRADEDESK_DAY_KEYFRAMES !== '0') this.dayKeyframes.start();
     if (this.settings.schwab?.enabled !== false && process.env.TRADEDESK_DESK_AUTOCONNECT !== '0' && await this.sources.get('schwab').ready()) void this.connect('schwab');
-    if (this.sources.has('alpaca') && this.settings.alpaca?.enabled !== false && process.env.TRADEDESK_DESK_AUTOCONNECT !== '0' && await this.sources.get('alpaca').ready()) void this.connect('alpaca');
     // TRADEDESK_DESK_AUTOCONNECT=0 (tests, offline sessions) never touches the Rithmic bridge.
     if (this.settings.autoConnect && process.env.TRADEDESK_DESK_AUTOCONNECT !== '0' && await this.sources.get('rithmic').ready() && process.platform === 'win32') void this.connect('rithmic');
   }
@@ -406,7 +390,6 @@ export class DeskService {
     if ((type === 'T' || type === 'TC' || type === 'HTE') && this.tickHistory.open.size && this.tickHistory.take(name, line)) return; // a tick-history request's rows (DEFINITIONS #tick-history)
     // Schwab entitlement and data-state facts (LOGIN status, offers, real-time/delayed per symbol, hours, streamer notices).
     if (type === 'SCAP') { this.sourceStatus[name].facts = line[1] && typeof line[1] === 'object' ? line[1] : null; return; }
-    if (type === 'TS') { const market = this.markets.get(name + '|' + line[1]); if (market) this.repairShortMinute(name, market, line[2], line[3]); return; }
     // Request/response messages.
     const request = typeof line[1] === 'number' && line[1] > 0 ? this.requests.get(name + ':' + line[1]) : null;
     switch (type) {
@@ -474,7 +457,7 @@ export class DeskService {
     if (market.mergeSize(request) < (this.mergePiecesFrom ?? MERGE_PIECES_FROM)) { // mergePiecesFrom: tests force the pieces path
       const end = this.stallWatch.begin(label);
       try { if (abandoned) market.abandonHistory(request); else market.historyRows = market.mergeHistory(request, rp); } finally { end(); }
-      this.resnapshot(market); if (market.historyState === 'failed') this.refillHistory(name, market); return;
+      this.resnapshot(market); return;
     }
     if (!market.mergeQueue) { market.mergeQueue = []; market.mergeQueueAt = 0; }
     const end = this.stallWatch.begin(label), size = market.mergeSize(request);
@@ -482,7 +465,7 @@ export class DeskService {
     // lines wait in its mergeQueue from the HTE on, as during the merge), so the result is the same.
     market.merging = this.mergeLane(size).then(release => market.mergeHistoryAsync(request, rp, { turn: backgroundTurn }).finally(release))
       .then(inserted => { if (!abandoned) market.historyRows = inserted; }, e => console.error('[desk] ' + label + ' failed: ' + (e?.stack || e)))
-      .finally(() => { end(); market.merging = null; this.resnapshot(market); if (market.historyState === 'failed') this.refillHistory(name, market); this.drainMergeQueue(market); });
+      .finally(() => { end(); market.merging = null; this.resnapshot(market); this.drainMergeQueue(market); });
   }
   /**
    * The live merge lane (perf/start-and-live-budgets, F19.08): resolves with a release function when this merge may run.
@@ -631,7 +614,6 @@ export class DeskService {
     if (!reconnect && market.subscribed) return market;
     market.subscribed = true;
     const from = reconnect && market.tape.length ? Math.floor(market.tape.time[market.tape.length - 1] / 1e6) : Math.floor(market.sessionStart / 1e6);
-    const historyFailed = market.historyState === 'failed'; // before the seam window below sets it to loading
     const historyId = this.nextRequest++;
     this.openHistoryWindow(name, market, reconnect ? 'reconnect' : 'subscribe', from, historyId);
     if (!reconnect) { market.book.state = 'empty'; market.mbo.state = 'empty'; market.awaitBookImage('subscribe'); } // level updates wait for the image
@@ -643,81 +625,7 @@ export class DeskService {
       market.subscribed = false; market.subscription = { state: 'waiting', reason: name + ' not running' };
     }
     this.request(name, { op: 'trades', ex: exchange, sym: symbol, start: from, end: 0 }, 300000, historyId).catch(e => this.abandonHistory(name, market, historyId, e));
-    // Alpaca only: a market whose history failed before this reconnect (or whose failure landed while the source was down) gets its
-    // refill now, beside the seam request above (refillHistory; one per session).
-    if (reconnect && name === 'alpaca' && (historyFailed || market.historyNeedsRefill)) this.refillHistory(name, market);
     return market;
-  }
-  /**
-   * Alpaca only (its session back-fill is aborted by a stop or a feed change, oldest page first; the Rithmic path is unchanged — its
-   * history is newest first, so a failed window's rows already cover the recent gap): a market whose history failed is asked for
-   * once more from the current session's start (the exchange calendar's, not an older print's), in its own window beside any seam
-   * request; the merge inserts only what the tape lacks, and a back-filled row whose trade id the tape already holds is dropped.
-   * Called when a failed window lands (mergeLive, both paths) and on a reconnect (subscribe); at most one refill per session —
-   * a refill that fails itself leaves the history failed until the next session.
-   */
-  refillHistory(name, market) {
-    if (name !== 'alpaca' || String(market.id).startsWith('replay-') || market.replayClock) return;
-    const sessionUs = sessionStart(sessionKey(market.inst.exchange, market.inst.root || market.inst.symbol)) * 1000;
-    if (market.historyRefillSession === sessionUs) { market.historyNeedsRefill = false; return; }
-    const state = this.sourceStatus[name]?.state;
-    if (!(state === 'connected' || state === 'degraded') || !market.subscribed) { market.historyNeedsRefill = true; return; } // issued on the reconnect
-    market.historyRefillSession = sessionUs; market.historyNeedsRefill = false;
-    const { exchange, symbol } = splitKey(market.key), refillId = this.nextRequest++, start = Math.floor(sessionUs / 1e6);
-    this.openHistoryWindow(name, market, 'refill', start, refillId);
-    this.request(name, { op: 'trades', ex: exchange, sym: symbol, start, end: 0 }, 300000, refillId).catch(e => this.abandonHistory(name, market, refillId, e));
-  }
-  /**
-   * Alpaca only: a minute whose provider bar counts prints the stream did not deliver (the source's 'TS' line; on November 2, 2026
-   * this happened while delivery ran about a second or more late, docs/ALPACA_MARKET_DATA_REFERENCE.md#bar-cross-check) is fetched back a few seconds
-   * later, in its own history window: the merge inserts only what the tape lacks, a row whose trade id the tape holds is dropped, and
-   * the window's lines are recorded, so a replay merges at the same place. One request at a time per market (minutes that fell short
-   * meanwhile go together), SHORT_MINUTE_MAX per session. The minutes wait through a reconnect (its seam window starts at the last tape
-   * time, after the hole); an answer with fewer rows than the bar said, or none in time, is asked once more. A failed or timed-out request is logged and
-   * leaves the market's history state as it was.
-   */
-  repairShortMinute(name, market, minuteUs, short = 1, tries = 0) {
-    if (name !== 'alpaca' || String(market.id).startsWith('replay-') || market.replayClock) return;
-    const r = (market.shortMinutes ||= { pending: new Map(), timer: null, running: false, sessionUs: 0, used: 0, capped: false, waits: 0 });
-    const sessionUs = sessionStart(sessionKey(market.inst.exchange, market.inst.root || market.inst.symbol)) * 1000;
-    if (r.sessionUs !== sessionUs) { r.sessionUs = sessionUs; r.used = 0; r.capped = false; }
-    r.pending.set(minuteUs, { short, tries: Math.max(tries, r.pending.get(minuteUs)?.tries ?? 0) });
-    this.scheduleShortMinutes(name, market);
-  }
-  scheduleShortMinutes(name, market) {
-    const r = market.shortMinutes; if (r.timer || r.running || !r.pending.size) return;
-    r.timer = setTimeout(() => { r.timer = null; void this.runShortMinutes(name, market); }, this.shortMinuteDelayMs ?? SHORT_MINUTE_DELAY_MS); r.timer.unref?.();
-  }
-  async runShortMinutes(name, market) {
-    const r = market.shortMinutes, entries = [...r.pending].sort((a, b) => a[0] - b[0]), minutes = entries.map(e => e[0]), label = '[desk] alpaca short minute ' + market.key + ' ' + new Date(minutes[0] / 1000).toISOString().slice(11, 16) + 'Z' + (minutes.length > 1 ? ' (+' + (minutes.length - 1) + ')' : '') + ': ';
-    const state = this.sourceStatus[name]?.state;
-    if (this.stopping || this.markets.get(market.id) !== market) { r.pending.clear(); return; } // removed, or the desk is going down
-    if (!(state === 'connected' || state === 'degraded') || !market.subscribed) { // a reconnect clears `subscribed` until the source is back
-      if (++r.waits < SHORT_MINUTE_WAITS) this.scheduleShortMinutes(name, market); else { r.pending.clear(); r.waits = 0; console.log(label + 'not fetched (source ' + state + ')'); }
-      return;
-    }
-    r.waits = 0; r.pending.clear();
-    if (r.used >= SHORT_MINUTE_MAX) { if (!r.capped) { r.capped = true; console.log(label + 'not fetched: ' + SHORT_MINUTE_MAX + ' repairs this session, no more until the next'); } return; }
-    r.used++; r.running = true;
-    const { exchange, symbol } = splitKey(market.key), id = this.nextRequest++, start = minutes[0] / 1e6, end = (minutes[minutes.length - 1] + 60e6) / 1e6;
-    const want = entries.reduce((t, e) => t + e[1].short, 0), failedBefore = market.historyState === 'failed';
-    const askAgain = () => { const again = entries.filter(e => !e[1].tries); if (!again.length) return; const t = setTimeout(() => { for (const [minute, e] of again) this.repairShortMinute(name, market, minute, e.short, 1); }, this.shortMinuteRetryMs ?? SHORT_MINUTE_RETRY_MS); t.unref?.(); };
-    this.openHistoryWindow(name, market, 'short-minute', start, id);
-    try {
-      await this.request(name, { op: 'trades', ex: exchange, sym: symbol, start, end, repair: true }, this.shortMinuteTimeoutMs ?? SHORT_MINUTE_TIMEOUT_MS, id);
-      while (market.mergeQueue) await (market.merging || backgroundTurn()); // this request's HTE may wait behind a running merge
-      const last = market.historyLast, inserted = last?.request === id ? last.inserted : null;
-      console.log(label + (inserted == null ? 'fetched' : 'the bar said ' + want + ' missing, inserted ' + inserted));
-      if (inserted != null && inserted < want) askAgain(); // the provider's history may not hold the newest prints yet
-    } catch (e) { // closed as an empty answer, recorded the same, so the market's history state is not marked failed by one minute's repair
-      const line = ['HTE', id, market.key, 7]; this.recorder?.write(name, line);
-      if (market.mergeQueue) market.mergeQueue.push({ name, line }); else this.mergeLive(name, market, id, 7);
-      console.log(label + 'not completed (' + String(e?.message || e) + ')'); askAgain();
-    } finally {
-      while (market.mergeQueue) await (market.merging || backgroundTurn()); // the window's close may still be waiting or running in pieces
-      if (failedBefore && market.historyState === 'merged') { market.historyState = 'failed'; this.resnapshot(market); } // a repaired minute does not make a failed session whole
-      r.running = false; this.scheduleShortMinutes(name, market);
-    }
   }
   async recover(name, market) {
     const { exchange, symbol } = splitKey(market.key);
@@ -785,7 +693,7 @@ export class DeskService {
     client.send({ t: 'hello', version: 2, platform: process.platform, status: this.status(), settings: this.publicSettings(), alerts: { rules: this.alerts.rules, log: this.alerts.log.slice(-50) }, browserRestore: this.browserState.pending });
     return client;
   }
-  publicSettings() { return { instruments: this.settings.instruments, recorder: this.settings.recorder, autoConnect: this.settings.autoConnect, includeConditionTrades: this.settings.includeConditionTrades, schwab: this.settings.schwab, alpaca: this.settings.alpaca, signals: this.settings.signals || {} }; }
+  publicSettings() { return { instruments: this.settings.instruments, recorder: this.settings.recorder, autoConnect: this.settings.autoConnect, includeConditionTrades: this.settings.includeConditionTrades, schwab: this.settings.schwab, signals: this.settings.signals || {} }; }
   async clientMessage(client, text) {
     let m; try { m = JSON.parse(text); } catch { return; }
     const reply = (value) => client.send({ t: 'reply', rid: m.rid, ...value });
@@ -863,13 +771,6 @@ export class DeskService {
           if (patch.schwab && typeof patch.schwab.enabled === 'boolean') {
             const cur = this.settings.schwab ||= { enabled: true };
             if (patch.schwab.enabled !== cur.enabled) { cur.enabled = patch.schwab.enabled; if (cur.enabled) void this.connect('schwab'); else void this.disconnect('schwab'); }
-          }
-          if (patch.alpaca && typeof patch.alpaca === 'object' && this.sources.has('alpaca')) {
-            const cur = this.settings.alpaca ||= { enabled: true, feed: ALPACA_DEFAULT_FEED };
-            if (typeof patch.alpaca.feed === 'string' && ALPACA_FEEDS[patch.alpaca.feed] && patch.alpaca.feed !== cur.feed) { cur.feed = patch.alpaca.feed; this.sources.get('alpaca').configure?.({ ...cur }); }
-            if (typeof patch.alpaca.enabled === 'boolean' && patch.alpaca.enabled !== cur.enabled) { cur.enabled = patch.alpaca.enabled; if (cur.enabled) void this.connect('alpaca'); else void this.disconnect('alpaca'); }
-            // Saved with the toggle on while the source had stopped itself (feed not in the plan, keys rejected or missing): connect again now.
-            else if (cur.enabled && ['keys-needed', 'keys-rejected', 'feed-not-in-plan'].includes(this.sourceStatus.alpaca?.reason)) void this.connect('alpaca');
           }
           if (patch.recorder) {
             const r = patch.recorder;
