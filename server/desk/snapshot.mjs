@@ -62,7 +62,7 @@ const section = (state, data, reason, extra = {}) => ({ state, reason: reason ??
  * fixed code 'source-text-withheld'. A label (an instrument description, a GEX label built by the desk) is kept only when
  * it is short text of letters, digits and plain punctuation (no angle brackets, backslashes, quotes or control characters); otherwise it is withheld too.
  */
-export const fixedCode = v => (typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/.test(v) ? v : v == null || v === '' ? null : 'source-text-withheld');
+export const fixedCode = v => (typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,39}$/.test(v) ? v : v == null || v === '' ? null : 'source-text-withheld');
 export const boundedLabel = v => (typeof v === 'string' && v.length <= 160 && /^[A-Za-z0-9 ,.;:()/\u00d7\u00b7#'\u2019=+%&_*^$\u03c3\u2212\u2192\u2013\u00b1\u2264-]+$/.test(v) ? v : v == null || v === '' ? null : 'label-withheld'); // \u00b1 and \u2264: selection words on gamma labels (describeSelection) // desk-built sentences and reference descriptions: letters, digits, plain punctuation; never angle brackets, backslashes, quotes or control characters
 /** The alert engine's data clock (server/desk/alerts.mjs dataTime): the latest data time the market has applied, µs. */
 export const dataTimeUs = m => Math.max(m.tape.length ? m.tape.time[m.tape.length - 1] : 0, m.bbo?.time || 0, m.stats?.lastTime || 0);
@@ -440,7 +440,7 @@ export class SnapshotReadModel {
       imageTimeMs: ms(book.imageTime), images: book.images, updates: book.updates, levelsObservedMs: observed.bookMs, levelsSourceTimeMs: null, levelsSourceTimeReason: 'market-by-price level updates carry no retained source time; the image time and the desk observation time are given',
       wait: m.bookWait ? { reason: fixedCode(m.bookWait.reason), sinceMs: ms(m.bookWait.atUs) } : null, rebuilt: m.bookRebuilt ? { reason: fixedCode(m.bookRebuilt.reason), fromMs: ms(m.bookRebuilt.fromUs), toMs: ms(m.bookRebuilt.toUs), dropped: num(m.bookRebuilt.dropped) } : null, refused: num(m.bookRefused),
       mbo: { state: m.mbo.state, available: m.mboAvailable ?? null, observedMs: observed.mboMs }, meaning: 'displayed market-by-price levels at capture; not persistent walls, not hidden orders',
-      venues, makersPerLevel: LIMITS.bookMakers, makersMeaning: 'Schwab books only: each level lists the market-maker quotes behind it (venue Q Nasdaq / N NYSE, maker id, shares, quote time), largest first, at most ' + LIMITS.bookMakers + '; the size is the NYSE and Nasdaq books added together — not the whole market; null on sources without maker lists' };
+      venues, makersPerLevel: LIMITS.bookMakers, makersMeaning: 'Schwab books only: each level lists the market-maker quotes behind it (venue Q Nasdaq book / N NYSE book / N+Q the same quote in both, maker id, shares, quote time as milliseconds since midnight in New York, not a date and time), largest first, at most ' + LIMITS.bookMakers + '; the size is the NYSE and Nasdaq books added together — not the whole market; null on sources without maker lists' };
     const extra = { revision: book.updates + ':' + book.images, thresholdMs: LIMITS.staleMs, provenance: 'PriceBook (market-by-price) + BBO' };
     if (!m.depth) return section('unavailable', null, 'depth-not-requested', extra);
     if (m.bookRefused != null) return section('unavailable', null, 'book-refused', { ...extra, rp: num(m.bookRefused) });

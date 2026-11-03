@@ -1862,7 +1862,7 @@ Level 2, delivery **Whole**. Keys: symbols, upper case, e.g. `AAPL,TSLA,IBM`. Co
 |---|---|---|---|
 | 0 | Market Maker ID | String | |
 | 1 | Size | long | Market maker's size at this level |
-| 2 | Quote Time | long | ms of this market maker's quote |
+| 2 | Quote Time | long | ms of this market maker's quote. **Measured November 2, 2026: the time of day in New York, not epoch** (36004176 at about 15:00:04 UTC is 10:00:04.176 New York) |
 
 ### 11.14 CHART_EQUITY fields
 

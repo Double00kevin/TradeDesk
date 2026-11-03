@@ -11,7 +11,7 @@ import { showInstrumentInfo } from './instrument-info';
 export const LINK_COLORS: Record<string, string> = { none: 'transparent', red: '#ff4d4d', green: '#2ecc40', blue: '#3d8bff', yellow: '#ffd200', purple: '#b061ff', orange: '#ff8c1a' };
 
 // ---- Select-instrument dialog wording (Monday November 2, 2026 items 2, 8, 9; pure, tested) ---------------------------------
-const SOURCE_NAMES: Record<string, string> = { schwab: 'the Schwab source', rithmic: 'Rithmic', sim: 'the simulator' };
+const SOURCE_NAMES: Record<string, string> = { rithmic: 'Rithmic', sim: 'the simulator' };
 /**
  * What the dialog says when the search request fails. A source that answers `unsupported-on-<source>` (an adapter that
  * looks up exact tickers only) is explained in plain words — name search is not available there, the exact ticker row (when

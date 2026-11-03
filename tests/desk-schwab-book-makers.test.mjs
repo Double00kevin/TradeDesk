@@ -102,10 +102,12 @@ test('store and texts: makers decoded from the snapshot and from ticks (absent =
   s.tick({ from: 0, trades: null, book: [[0, 18375, 700, 3]], mbo: [], heat: [], heatFrom: 0, makers: null }); assert.deepEqual([s.makers, s.bookVersion], [null, v0 + 2]); // null: cleared (the levels and the lists each bump the version)
   s.tick({ from: 0, trades: null, book: [], mbo: [], heat: [], heatFrom: 0, makers: PAYLOAD }); assert.deepEqual(s.makers.asks.get(18376), ASK_MAKERS);
   assert.equal(storeOf(null).makers, null);
-  // Cell text: largest first, two named, the rest counted; hover: side, price, total, count, the book label, one line per quote with its venue name and quote time (UTC).
+  // Cell text: largest first, two named, the rest counted; hover: side, price, total, count, the book label, one line per quote with its venue name and quote time.
   assert.equal(makersText(BID_MAKERS), 'NSDQ 300 · ARCA 250 +2'); assert.equal(makersText(ASK_MAKERS), 'NSDQ 100 · ARCA 60'); assert.equal(makersText([]), ''); assert.equal(makersText(BID_MAKERS, 4), 'NSDQ 300 · ARCA 250 · EDGX 150 · BATS 50');
-  assert.equal(makersHover('bid', '183.75', BID_MAKERS), 'BID 183.75 — 750 shares quoted by 4 market makers (' + SCHWAB_BOOK_LABEL + '):\n  NSDQ 300 · Nasdaq · 16:00:00.000Z\n  ARCA 250 · NYSE · 16:00:00.400Z\n  EDGX 150 · Nasdaq · 16:00:00.001Z\n  BATS 50 · Nasdaq · 16:00:00.002Z');
+  assert.equal(makersHover('bid', '183.75', BID_MAKERS), 'BID 183.75 — 750 shares quoted by 4 market makers (' + SCHWAB_BOOK_LABEL + '):\n  NSDQ 300 · Nasdaq book · 16:00:00.000 New York\n  ARCA 250 · NYSE book · 16:00:00.400 New York\n  EDGX 150 · Nasdaq book · 16:00:00.001 New York\n  BATS 50 · Nasdaq book · 16:00:00.002 New York');
   assert.equal(makersHover('ask', '1.00', [['X', 'ZZ', 1, 0]]), 'ASK 1.00 — 1 shares quoted by 1 market maker (' + SCHWAB_BOOK_LABEL + '):\n  ZZ 1 · X · no quote time'); // an unknown venue code is shown as it is
+  // A quote in both services, and Schwab's time of day: 36,004,176,000 µs is 10:00:04.176 in New York (SPY, November 2, 2026, 15:00:04 UTC), not 10:00 UTC.
+  assert.equal(makersHover('ask', '760.31', [['N+Q', 'NSDQ', 40, 36004176000]]), 'ASK 760.31 — 40 shares quoted by 1 market maker (' + SCHWAB_BOOK_LABEL + '):\n  NSDQ 40 · NYSE book + Nasdaq book · 10:00:04.176 New York');
 });
 
 async function domPanel(t, store, state) {
@@ -146,5 +148,5 @@ test('DOM ladder: the MMs column names the makers behind each level, #Ord shows 
   assert.equal(r.footer[1], 'US via schwab · tick 0.01 · MBP 3×2 levels (183.73–183.80) · beyond: not covered · Schwab book as recorded: exchange snapshots (NYSE and/or Nasdaq), not the whole market');
   // One exchange in the latest image: said so.
   const h = (await domPanel(t, storeOf({ ...PAYLOAD, venues: { Q: US } }), { columns: ['bid', 'price', 'ask'], showContext: false })).frame();
-  assert.ok(h.footer[1].endsWith(SCHWAB_BOOK_LABEL + ' · only Nasdaq in the latest image'), h.footer[1]);
+  assert.ok(h.footer[1].endsWith(SCHWAB_BOOK_LABEL + ' · only Nasdaq book in the latest image'), h.footer[1]);
 });

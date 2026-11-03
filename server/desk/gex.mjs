@@ -13,7 +13,7 @@ import { mkdir, readdir, readFile, writeFile, rename, rm, appendFile } from 'nod
 import { join } from 'node:path';
 import { gzip, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import { computeGex, gexLevels, black76ImpliedVol, black76Gamma, selectNear, GEX_METHOD, chainContracts, packChain, unpackChain, anchorChain, nyDateOf, selectChain, describeSelection, optionAnalytics, seriesSample, SERIES_FIELDS,
+import { optionExpiryMs, computeGex, gexLevels, black76ImpliedVol, black76Gamma, selectNear, GEX_METHOD, chainContracts, packChain, unpackChain, anchorChain, nyDateOf, selectChain, describeSelection, optionAnalytics, seriesSample, SERIES_FIELDS,
   futuresOptionCandidates, futureMonth, priceFuturesOptions, FOP_ROOT_FOR, FOP_PRODUCTS, zonedTimeMs } from '../../src/core/gex.mjs';
 import { GEX_HEATMAP_VERSION, HEATMAP_BUCKET_MS, heatmapBuckets, captureTiles } from '../../src/core/gex-heatmap.mjs';
 import { splitKey, makeInstrument, PRODUCTS } from '../../src/core/instrument.mjs';
@@ -26,22 +26,30 @@ export const ETF_FOR_FUTURE = { NQ: 'QQQ', MNQ: 'QQQ', ES: 'SPY', MES: 'SPY' };
 /**
  * Index option chains tried first for ES/NQ (settings.schwab.indexChains, default on): used when the capability check
  * passes (an index quote within 5 % of the future, then a chain with usable contracts) — levels at index strikes, no ETF
- * ratio; otherwise the ETF route above, with the reason stated. Checked once per New York date.
+ * ratio; otherwise the ETF route above, with the reason stated. A check that works stands for the New York date until the chain stops passing it; one that fails stands for INDEX_RETRY_MS.
  */
 export const INDEX_FOR_FUTURE = { ES: '$SPX', MES: '$SPX', NQ: '$NDX', MNQ: '$NDX' };
 /** Share of the selected index-chain contracts that must carry open interest for the index chain to be used. */
 export const INDEX_MIN_OI_SHARE = 0.5;
+/**
+ * How long a failed index-chain check stands before it is tried again (a chain with no open interest overnight can have it in
+ * regular hours). Also how long a chain that stops passing stays on the ETF route, so the levels do not change route with every
+ * chain when the share sits near the line (October 22: 12 crossings in an hour). Retries run from 08:00 to 16:15 New York on a
+ * weekday: each try saves a capture of about 130 KB.
+ */
+export const INDEX_RETRY_MS = 15 * 60e3;
+const indexRetryHours = (date, now) => { const d = new Date(date + 'T12:00:00Z').getUTCDay(); return d > 0 && d < 6 && now >= zonedTimeMs(date, 8, 0) && now <= zonedTimeMs(date, 16, 15); };
 const clampInt = (v, lo, hi, d) => Number.isInteger(v) ? Math.min(hi, Math.max(lo, v)) : d;
 
 /**
- * Near-ATM LEVELONE_OPTIONS keys for a normalised chain: the nearest `expirations` expiries from today (0DTE included when
- * listed) × the `strikes` strikes nearest spot, calls and puts, standard contracts with Schwab option symbols only.
+ * Near-ATM LEVELONE_OPTIONS keys for a normalised chain: the nearest `expirations` unexpired expiries from today (0DTE included when
+ * listed, until its close) × the `strikes` strikes nearest spot, calls and puts, standard contracts with Schwab option symbols only.
  */
 export function liveOptionKeys(chain, { strikes = 5, expirations = 1, now = Date.now() } = {}) {
   const today = nyDateOf(now), byExp = new Map();
   for (const c of chain.contracts) {
     const exp = String(c.expiration_date || '').slice(0, 10);
-    if (exp < today || !OPTION_SYMBOL.test(c.symbol || '') || c.non_standard || c.multiplier !== 100 || !(c.strike > 0)) continue;
+    if (exp < today || (/^\d{4}-\d{2}-\d{2}$/.test(exp) && now >= optionExpiryMs(exp, c.settlement_type === 'A' ? 'A' : 'P')) || !OPTION_SYMBOL.test(c.symbol || '') || c.non_standard || c.multiplier !== 100 || !(c.strike > 0)) continue;
     if (!byExp.has(exp)) byExp.set(exp, []); byExp.get(exp).push(c);
   }
   const keys = [];
@@ -242,9 +250,10 @@ export function schwabResult(marketId, chain, selected, { ratio = 1, basis = '',
   const extraLevels = (extra?.levels ?? []).map(l => ({ ...l, price: project(l.source) }));
   return { market: marketId, source: 'schwab', status: ageMin > 5 ? 'stale' : 'ok', label: chain.underlying + ' options (Schwab)' + (projectedTo ? ' → ' + projectedTo : ''),
     reason: `chain ${new Date(chain.capturedAt).toISOString().slice(11, 19)} UTC · ${selected.expirations.join(', ')} · ${basis}` + (chain.delayed ? ' · Schwab marks this chain delayed' : '') + (ageMin > 5 ? ` · ${Math.round(ageMin)} min old` : '')
+      + (selected.replaced ? ` · ${selected.replaced} impossible gamma value${selected.replaced === 1 ? '' : 's'} from the chain replaced by the model` : '')
       + (live?.updated ? ` · live level 1 on ${live.symbols} near-ATM contracts (latest ${new Date(live.at).toISOString().slice(11, 19)} UTC)` : ''),
-    computedAt: now, stamp: chain.capturedAt + ':' + ratio.toFixed(4) + (live?.updated ? ':' + live.at : ''), capturedAt: chain.capturedAt, underlying: chain.underlying, spot: chain.spot, spotBasis: chain.anchor?.basis ?? null, anchor: chain.anchor ?? null, ratio, projectedTo: projectedTo || chain.underlying, chainSymbol: chainSymbol || chain.underlying,
-    method: { ...GEX_METHOD, greeks: 'provider gamma and open interest (Schwab chain' + (live?.updated ? '; near-ATM contracts updated from LEVELONE_OPTIONS between chain polls' : '') + ')', selection: 'nearest 2 expirations × 40 strikes within 45 days (TTD-V2 near2_40)', projection: projection || (projectedTo ? 'ETF strike × (futures last / ETF last)' : 'none') },
+    computedAt: now, stamp: chain.capturedAt + ':' + ratio.toFixed(4) + (live?.updated ? ':' + live.at + ':' + live.seq : ''), capturedAt: chain.capturedAt, underlying: chain.underlying, spot: chain.spot, spotBasis: chain.anchor?.basis ?? null, anchor: chain.anchor ?? null, ratio, projectedTo: projectedTo || chain.underlying, chainSymbol: chainSymbol || chain.underlying,
+    method: { ...GEX_METHOD, greeks: 'provider gamma and open interest (Schwab chain' + (live?.updated ? '; near-ATM contracts follow LEVELONE_OPTIONS between chain polls for the GEX levels and the chart profile' : '') + ')', selection: 'nearest 2 expirations × 40 strikes within 45 days (TTD-V2 near2_40)', projection: projection || (projectedTo ? 'ETF strike × (futures last / ETF last)' : 'none') },
     levels: [...gexLevels(g, project), ...extraLevels], profile: g.strikes.map(s => ({ ...s, price: project(s.strike) })), totals: { call: g.totalCall, put: g.totalPut, net: g.netTotal }, contracts: selected.contracts.length,
     delayed: chain.delayed ?? null, analytics: extra?.analytics ? { ...extra.analytics, ratio } : null, series: extra?.series ?? null,
     liveOptions: live ? { symbols: live.symbols, at: live.at, updated: live.updated, flow: live.flow } : null };
@@ -257,7 +266,7 @@ export class GexService {
     this.chains = new Map(); this.chainMaxAge = chainMaxAgeMs; this.ratios = new Map();
     this.captures = service.runtime ? new ChainStore(join(service.runtime, 'options-chains')) : null; this.captureError = null;
     this.fopBoards = new Map(); this.series = new Map(); // series key → { date, rows, volumes, lastT }
-    this.indexCaps = new Map(); // index → { date, state: 'works' | 'failed', reason } (capability check, once per New York date)
+    this.indexCaps = new Map(); // index → { date, state: 'works' | 'failed', reason } (capability check; a failure stands for INDEX_RETRY_MS)
     this.expiryLists = new Map(); // symbol → { date, list | null, error } (GET /expirationchain, once per New York date)
     this.live = new Map(); // underlying → near-ATM LEVELONE_OPTIONS subset { keys, recs, vol, flow, at, release }
     this.clock = () => Date.now(); // tests replace it (fake clock)
@@ -312,7 +321,9 @@ export class GexService {
   }
   onOptionRecord(L, f, ts) {
     if (!L.keys.has(f.key)) return;
-    L.recs.set(f.key, { ...L.recs.get(f.key), ...f, at: ts }); L.at = Math.max(L.at ?? 0, ts);
+    // A record carries only the fields that changed: each field keeps its own time (applyLive folds only those newer than the chain).
+    const held = L.recs.get(f.key), times = { ...held?.times }; for (const k of Object.keys(f)) times[k] = ts;
+    L.recs.set(f.key, { ...held, ...f, at: ts, times }); L.at = Math.max(L.at ?? 0, ts); L.seq = (L.seq ?? 0) + 1;
     if (Number.isInteger(f.volume) && f.volume >= 0) {
       const prev = L.vol.get(f.key); L.vol.set(f.key, f.volume);
       const date = nyDateOf(ts); if (L.flow.date !== date) L.flow = { date, rows: [] };
@@ -323,21 +334,25 @@ export class GexService {
       }
     }
   }
-  /** Fold the subset's records newer than the chain into its contracts (levels between polls); summary for the result. */
+  /** Fold the subset's fields newer than the chain into its contracts (levels between polls); summary for the result. */
   applyLive(symbol, entry) {
     const L = this.live.get(symbol); if (!L) return null;
     const by = entry.bySymbol ||= new Map(entry.chain.contracts.map(c => [c.symbol, c]));
     let updated = 0;
     for (const [key, r] of L.recs) {
       const c = by.get(key); if (!c || !(r.at > entry.at)) continue;
-      for (const [from, to] of [['delta', 'delta'], ['theta', 'theta'], ['vega', 'vega'], ['rho', 'rho'], ['bid', 'bid'], ['ask', 'ask'], ['last', 'last'], ['mark', 'mark']]) if (r[from] != null) c[to] = r[from];
-      if (r.gamma != null && r.gamma >= 0) c.gamma = r.gamma;
-      if (r.iv !== undefined) c.iv = r.iv;
-      if (Number.isInteger(r.oi) && r.oi >= 0) c.open_interest = r.oi;
-      if (Number.isInteger(r.volume) && r.volume >= 0) c.volume = r.volume;
+      const fresh = k => r.times?.[k] > entry.at;
+      for (const [from, to] of [['delta', 'delta'], ['theta', 'theta'], ['vega', 'vega'], ['rho', 'rho'], ['bid', 'bid'], ['ask', 'ask'], ['last', 'last'], ['mark', 'mark']]) if (r[from] != null && fresh(from)) c[to] = r[from];
+      // A streamed zero or an absent IV does not replace a value the chain has: it now reaches the levels.
+      if (fresh('gamma') && (r.gamma > 0 || (r.gamma === 0 && !(c.gamma > 0)))) c.gamma = r.gamma;
+      if (fresh('iv') && r.iv > 0) c.iv = r.iv;
+      if (fresh('oi') && Number.isInteger(r.oi) && (r.oi > 0 || (r.oi === 0 && !(c.open_interest > 0)))) c.open_interest = r.oi;
+      if (fresh('volume') && Number.isInteger(r.volume) && r.volume >= 0) c.volume = r.volume;
       c.live_at = r.at; updated++;
     }
-    return { symbols: L.keys.size, at: L.at, updated, flow: { date: L.flow.date, fields: ['t', 'cv', 'pv'], rows: L.flow.rows, note: 'unsigned call/put contract volume per minute on the near-ATM subset (level 1 has no aggressor side)' } };
+    // The levels are computed from the selection, a copy made from the chain: rebuilt when a newer record has been folded in.
+    if (updated && entry.selectedSeq !== L.seq) { entry.selected = selectNear(entry.chain); entry.selectedSeq = L.seq; }
+    return { symbols: L.keys.size, at: L.at, seq: L.seq ?? 0, updated, flow: { date: L.flow.date, fields: ['t', 'cv', 'pv'], rows: L.flow.rows, note: 'unsigned call/put contract volume per minute on the near-ATM subset (level 1 has no aggressor side)' } };
   }
   /** Live subset values for the gamma panel's chain view: symbol → { iv, gamma, delta, openInterest, volume, at }. */
   liveRows(symbol) {
@@ -599,19 +614,20 @@ export class GexService {
     return schwabResult(marketId, entry.chain, entry.selected, { ratio: r.ratio, basis: r.basis + indexNote, projectedTo: futuresSymbol, extra: entry.extra, live });
   }
   /**
-   * ES/NQ from the index chain ($SPX/$NDX) behind a capability check (once per New York date): the index quote must exist and
+   * ES/NQ from the index chain ($SPX/$NDX) behind a capability check (it stands for the New York date when it works, INDEX_RETRY_MS when it fails): the index quote must exist and
    * sit within 5 % of the future, then the chain must have usable contracts. Works → { result } with levels at index strikes
    * (no ETF ratio; the futures−index basis is stated, not applied). Fails → { reason }, and the ETF route is used.
    */
   async fromIndex(marketId, futuresSymbol, index, now = Date.now()) {
     const today = nyDateOf(now), cap = this.indexCaps.get(index);
-    if (cap?.date === today && cap.state === 'failed') return { reason: cap.reason };
+    if (cap?.date === today && cap.state === 'failed' && (now - cap.at < INDEX_RETRY_MS || !indexRetryHours(today, now))) return { reason: cap.reason };
     const fut = this.service.markets.get(marketId);
     if (fut?.lastTick == null) return { reason: 'waiting for a live ' + futuresSymbol + ' price' };
+    if (cap?.date === today && cap.state === 'failed') cap.at = now; // this try is under way: ticks during it answer from the check above
     const F = Number((fut.lastTick * fut.inst.tickSize).toFixed(fut.inst.priceDecimals ?? 2));
     const fail = reason => { if (cap?.date !== today || cap.state !== 'works') this.indexCaps.set(index, { date: today, state: 'failed', reason, at: now }); return { reason }; };
     const near = x => x > 0 && Math.abs(F / x - 1) <= 0.05;
-    if (cap?.date !== today) {
+    if (cap?.date !== today || cap.state !== 'works') {
       let q; try { q = await this.schwab.api.quotes([index]); } catch (e) { return fail(index + ' quote refused (' + String(e.message || e) + ')'); }
       const last = Number(q?.[index]?.quote?.lastPrice);
       if (!(last > 0)) return fail('no ' + index + ' quote from Schwab');
@@ -622,7 +638,10 @@ export class GexService {
     // Usable contracts: GEX weights by open interest, so a chain whose selected contracts mostly carry OI 0 (Schwab's $NDX
     // chain on October 21: 19 of 4,614 contracts with OI) would give a zero profile. Require OI on at least half of them.
     const sel = entry.selected.contracts, withOi = sel.filter(c => Number(c.openInterest) > 0).length;
-    if (withOi < sel.length * INDEX_MIN_OI_SHARE) return fail(`${index} chain has open interest on only ${withOi} of ${sel.length} selected contracts`);
+    if (withOi < sel.length * INDEX_MIN_OI_SHARE) { // a failure even after the check worked today: see INDEX_RETRY_MS
+      const reason = `${index} chain has open interest on only ${withOi} of ${sel.length} selected contracts`;
+      this.indexCaps.set(index, { date: today, state: 'failed', reason, at: now }); return { reason };
+    }
     this.indexCaps.set(index, { date: today, state: 'works', reason: index + ' chain with provider Greeks and open interest', at: now });
     const live = this.applyLive(index, entry);
     return { result: schwabResult(marketId, entry.chain, entry.selected, { ratio: 1, projectedTo: futuresSymbol, extra: entry.extra, chainSymbol: index, live,
