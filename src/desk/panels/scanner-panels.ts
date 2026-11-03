@@ -18,6 +18,24 @@ import { toTick } from '../../core/instrument.mjs';
 import { correlationMatrix, MISSING_MODES, RETURN_KINDS } from '../../core/correlation.mjs';
 export { daysToExpiry };
 
+/**
+ * Movers: the stream first, the REST list when the stream has nothing (outside Schwab's hours, no stream). "Avg % volume" exists on
+ * the stream only: without it the answer is empty, with the reason in `error`.
+ */
+export async function fetchMovers(request: (op: string, args: any, ms?: number) => Promise<any>, ask: { index: string; sort: string; frequency: number }) {
+  let error: string | null = null;
+  const s: any = await request('schwab-screener', ask, 20000).catch((e: any) => { error = String(e?.message || e); return null; });
+  if (s?.rows?.length) return s;
+  if (ask.sort === 'AVERAGE_PERCENT_VOLUME') return { ...(s || {}), rows: [], at: s?.at ?? null, index: ask.index, error };
+  return request('schwab-movers', ask, 20000);
+}
+/** The line above the movers table: where the rows came from and when. */
+export function moversAsOf(r: any) {
+  if (r?.error) return 'Stream: ' + r.error;
+  const at = r?.at ? new Date(r.at).toLocaleTimeString() : null;
+  return r?.service ? (at ? 'Streamed, as of ' + at : 'Streamed: nothing from Schwab yet') : at ? 'Schwab list as of ' + at + ' (not streaming)' : '';
+}
+
 export function createScannerPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
   title('Scanner');
   const root = h('div', { class: 'panel scanner-panel', doc });
@@ -35,20 +53,18 @@ export function createScannerPanel(ctx: DeskContext, state: any, doc: Document, 
   async function showMovers() {
     const frequency = Number(moversFrequency.value), ask = { index: moversIndex.value, sort: moversSort.value, frequency };
     Object.assign(state, { moversIndex: ask.index, moversSort: ask.sort, moversFrequency: frequency });
-    // The stream first; the REST list when it has nothing yet (outside Schwab's hours, no streamer). The stream has no more than REST's sorts for REST.
-    const fetchRows = async () => { const s: any = await ctx.conn.request('schwab-screener', ask, 20000).catch(() => null); if (s?.rows?.length) return s; if (ask.sort === 'AVERAGE_PERCENT_VOLUME') return s ?? { rows: [], at: Date.now(), index: ask.index }; return ctx.conn.request('schwab-movers', ask, 20000); };
-    let r: any; try { r = await fetchRows(); } catch (e: any) { toast('Movers: ' + String(e?.message || e), 'warn', doc); return; }
+    let r: any; try { r = await fetchMovers((op, a, ms) => ctx.conn.request(op, a, ms), ask); } catch (e: any) { toast('Movers: ' + String(e?.message || e), 'warn', doc); return; }
     const volume = (v: any) => v == null ? '—' : formatVolume(v);
     const moverRow = (x: any) => h('tr', { doc }, h('td', { doc }, x.symbol), h('td', { class: 'dim', doc }, x.description), h('td', { doc }, x.last == null ? '—' : String(x.last)),
         h('td', { doc }, x.change == null ? '—' : (x.change > 0 ? '+' : '') + x.change.toFixed(2)), h('td', { doc }, volume(x.volume)), h('td', { doc }, volume(x.windowVolume)), h('td', { doc }, x.trades == null ? '—' : String(x.trades)), h('td', { doc }, x.share == null ? '—' : x.share.toFixed(2)),
         h('td', { doc }, /^[A-Z][A-Z0-9.\-]{0,9}$/.test(x.symbol) ? h('button', { class: 'btn small', doc, onclick: () => { ctx.setLinked(group.value, 'schwab|US:' + x.symbol); (doc.querySelector('.modal-shade .btn.primary') as HTMLButtonElement | null)?.click(); } }, 'Show') : ''));
     const body = h('tbody', { doc }), list = h('table', { class: 'grid', doc }, h('tr', { doc }, ...['Symbol', 'Description', 'Last', 'Change %', 'Volume', 'In window', 'Trades', 'Share %', ''].map(t => h('th', { doc }, t))), body);
-    const paint = (rows: any[]) => body.replaceChildren(...(rows.length ? rows.map(moverRow) : [h('tr', { doc }, h('td', { colSpan: 9, class: 'dim', doc }, 'Schwab returned no movers.'))]));
-    paint(r.rows || []);
-    const moverIds = (r.rows || []).map((x: any) => x.symbol).filter((x: string) => /^[A-Z][A-Z0-9.\-]{0,9}$/.test(x)).map((x: string) => 'schwab|US:' + x);
-    if (moverIds.length) list.append(h('tr', { doc }, h('td', { colSpan: 9, doc }, h('button', { class: 'btn small outline scan-movers-list', doc, title: 'Replace "my list" with these movers and scan them', onclick: () => { setList(moverIds); (doc.querySelector('.modal-shade .btn.primary') as HTMLButtonElement | null)?.click(); } }, 'Scan these'))));
-    const timer = setInterval(() => { void ctx.conn.request('schwab-screener', ask, 20000).then((s: any) => { if (s?.rows?.length) paint(s.rows); }).catch(() => {}); }, 5000);
-    try { await dialog('Schwab movers — ' + ask.index + ' · ' + moversSort.selectedOptions[0]?.textContent + ' · ' + moversFrequency.selectedOptions[0]?.textContent + ' (' + (r.service ? 'streamed' : 'as of ' + new Date(r.at).toLocaleTimeString()) + ')', list, [{ id: 'close', label: 'Close', kind: 'primary' }], doc); }
+    const asOf = h('div', { class: 'dim scan-movers-asof', doc }), wrap = h('div', { doc }, asOf, list); let shown: any[] = [];
+    const paint = (rows: any[]) => { shown = rows; body.replaceChildren(...(rows.length ? rows.map(moverRow) : [h('tr', { doc }, h('td', { colSpan: 9, class: 'dim', doc }, 'Schwab returned no movers.'))])); };
+    paint(r.rows || []); asOf.textContent = moversAsOf(r);
+    if (!ask.index.startsWith('OPTION_')) wrap.append(h('div', { doc }, h('button', { class: 'btn small outline scan-movers-list', doc, title: 'Replace "my list" with these movers and scan them', onclick: () => { setList(shown.map((x: any) => x.symbol).filter((x: string) => /^[A-Z][A-Z0-9.\-]{0,9}$/.test(x)).map((x: string) => 'schwab|US:' + x)); (doc.querySelector('.modal-shade .btn.primary') as HTMLButtonElement | null)?.click(); } }, 'Scan these')));
+    const timer = setInterval(() => { void ctx.conn.request('schwab-screener', ask, 20000).then((s: any) => { if (s?.rows?.length) { paint(s.rows); asOf.textContent = moversAsOf(s); } else asOf.textContent = 'The stream has sent nothing new. ' + moversAsOf(r); }, (e: any) => { asOf.textContent = 'Stream: ' + String(e?.message || e) + '. These rows may be old. ' + moversAsOf(r); }); }, 5000);
+    try { await dialog('Schwab movers — ' + ask.index + ' · ' + moversSort.selectedOptions[0]?.textContent + ' · ' + moversFrequency.selectedOptions[0]?.textContent, wrap, [{ id: 'close', label: 'Close', kind: 'primary' }], doc); }
     finally { clearInterval(timer); }
   }
   // Universe and filters (docs/SCANNER.md#universe, #filters), saved with the panel; an older scanner reads as 'desk', no filters.

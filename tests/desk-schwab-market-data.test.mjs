@@ -44,11 +44,23 @@ test('details: fundamentals failing leaves that node empty; the quote failing is
 test('search: nine characters with a digit look up a CUSIP; a ticker and a name search as before', async () => {
   const { s } = source(), calls = [], lines = [];
   s.onLine(l => lines.push(l));
-  s.api = { instrumentByCusip: async c => { calls.push(['cusip', c]); return { instruments: [{ symbol: 'SPY', description: 'SPDR', assetType: 'ETF' }] }; }, search: async t => { calls.push(['search', t]); return { instruments: [] }; } };
-  const search = term => { s.send({ op: 'search', id: 1, terms: [{ term }] }); return new Promise(r => setImmediate(r)); };
-  await search('78462F103'); await search('SPY'); await search('SPYGLASSX');
-  assert.deepEqual(calls, [['cusip', '78462F103'], ['search', 'SPY.*'], ['search', 'SPYGLASSX.*']]);
-  assert.ok(JSON.stringify(lines.find(l => l[0] === 'SR')[4]).includes('"SPY"'), 'the row the CUSIP found');
+  // GET /instruments/{cusip} answers one object in the docs (§10.6).
+  s.api = { instrumentByCusip: async c => { calls.push(['cusip', c]); if (c === '000000000') throw Error('http-404'); return { cusip: c, symbol: 'SPY', description: 'SPDR', assetType: 'ETF' }; },
+    search: async (t, p = 'desc-regex') => { calls.push([p, t]); return { instruments: p === 'symbol-regex' ? [{ symbol: 'SPYD', description: 'SPDR Dividend', assetType: 'ETF' }, { symbol: 'SPY', description: 'SPDR', assetType: 'ETF' }] : [{ symbol: 'SGP', description: 'SPYGLASS PHARMA', assetType: 'EQUITY' }, { symbol: 'SPY', description: 'SPY', assetType: 'ETF' }] }; } };
+  const search = async term => { lines.length = 0; s.send({ op: 'search', id: 1, terms: [{ term }] }); await new Promise(r => setTimeout(r, 5)); return lines.find(l => l[0] === 'SR'); };
+  assert.ok(JSON.stringify((await search('78462F103'))[4]).includes('"SPY"'), 'the row the CUSIP found');
+  assert.deepEqual(calls.splice(0), [['cusip', '78462F103']]);
+  // A ticker: both searches, the exact ticker first, each symbol once.
+  const sr = await search('SPY');
+  assert.deepEqual(calls.splice(0), [['symbol-regex', 'SPY.*'], ['desc-regex', 'SPY.*']]);
+  assert.deepEqual(sr[4].map(row => row.find(v => ['SPY', 'SPYD', 'SGP'].includes(v))), ['SPY', 'SPYD', 'SGP']);
+  // Nine characters with a digit that are no CUSIP: a name search.
+  await search('000000000'); assert.deepEqual(calls.splice(0), [['cusip', '000000000'], ['desc-regex', '000000000']]);
+  // Words: a name search as before.
+  await search('S&P 500 INDEX'); assert.deepEqual(calls.splice(0), [['desc-regex', 'S&P 500 INDEX']]);
+  // Every search failing is a failed answer.
+  s.api.search = async () => { throw Error('http-500'); };
+  assert.equal((await search('SPY'))[3], 7);
 });
 
 test('screener keys: (PREFIX)_(SORTFIELD)_(FREQUENCY), the option prefixes on their own service, nothing unlisted', () => {
@@ -113,6 +125,37 @@ test('instrument dialog: plain labels, New York times, yes and no; a node Schwab
   assert.equal(detailValue('lastPrice', 755.5), '755.5');
   assert.equal(detailValue('regularMarketTradeTime', Date.parse('2026-11-03T21:00:00Z')), '11/3/2026, 16:00:00 New York');
   const el = schwabDetails({ reference: { description: 'SPDR' }, regular: {}, extended: {}, quote: {}, fundamental: {}, company: { peRatio: 25.4 }, indicative: null }, doc);
-  assert.match(el.textContent, /^Company/); assert.match(el.textContent, /Company fundamentals/); assert.doesNotMatch(el.textContent, /Regular session|Extended hours|indicative/);
+  assert.match(el.textContent, /^Company/); // no Instrument section without those fields assert.match(el.textContent, /Company fundamentals/); assert.doesNotMatch(el.textContent, /Regular session|Extended hours|indicative/);
   assert.match(el.textContent, /P\/E25\.4/);
+});
+
+test('option-book choices: Schwab option symbols not yet expired, the next three expiries, the ten strikes nearest the price', async () => {
+  const { optionBookChoices } = await import('../src/core/gex.mjs');
+  const row = (exp, k, pc) => ({ symbol: 'SPY   ' + exp.slice(2).replace(/-/g, '') + (pc === 'CALL' ? 'C' : 'P') + String(k * 1000).padStart(8, '0'), expiration: exp, settlement: 'P', putCall: pc, strike: k });
+  const contracts = []; for (const exp of ['2026-11-03', '2026-11-04', '2026-11-05', '2026-11-06', '2026-11-09']) for (let k = 740; k <= 770; k++) for (const pc of ['CALL', 'PUT']) contracts.push(row(exp, k, pc));
+  contracts.push({ symbol: 'E1AX6 P7685', expiration: '2026-11-04', settlement: 'P', putCall: 'PUT', strike: 755 }); // a futures option: not this book
+  const before = optionBookChoices({ spot: 755.3, contracts }, Date.parse('2026-11-03T18:00:00Z'));
+  assert.deepEqual([...new Set(before.map(c => c.expiration))], ['2026-11-03', '2026-11-04', '2026-11-05']);
+  assert.equal(before.length, 3 * 10 * 2);
+  assert.deepEqual(before.slice(0, 4).map(c => [c.strike, c.putCall]), [[755, 'CALL'], [755, 'PUT'], [756, 'CALL'], [756, 'PUT']]);
+  assert.deepEqual([...new Set(before.filter(c => c.expiration === '2026-11-04').map(c => c.strike))].sort((a, b) => a - b), [751, 752, 753, 754, 755, 756, 757, 758, 759, 760]);
+  // After the close the day's contracts are gone and the next expiry comes in.
+  assert.deepEqual([...new Set(optionBookChoices({ spot: 755.3, contracts }, Date.parse('2026-11-03T21:00:00Z')).map(c => c.expiration))], ['2026-11-04', '2026-11-05', '2026-11-06']);
+  assert.deepEqual(optionBookChoices(null, 0), []);
+});
+
+test('movers: the stream first, REST when it has nothing or fails; Avg % volume has no REST list and says why', async () => {
+  installFakeDom();
+  const { fetchMovers, moversAsOf } = await import('../src/desk/panels/scanner-panels.ts');
+  const ask = { index: '$SPX', sort: 'VOLUME', frequency: 5 }, calls = [];
+  const req = answers => (op, a) => { calls.push(op); const x = answers[op]; return x instanceof Error ? Promise.reject(x) : Promise.resolve(x); };
+  const streamed = { service: 'SCREENER_EQUITY', at: Date.parse('2026-11-03T15:00:00Z'), rows: [{ symbol: 'SPY' }] }, rest = { at: 5, rows: [{ symbol: 'QQQ' }] };
+  assert.equal(await fetchMovers(req({ 'schwab-screener': streamed, 'schwab-movers': rest }), ask), streamed); assert.deepEqual(calls.splice(0), ['schwab-screener']);
+  assert.equal(await fetchMovers(req({ 'schwab-screener': { rows: [] }, 'schwab-movers': rest }), ask), rest); assert.deepEqual(calls.splice(0), ['schwab-screener', 'schwab-movers']);
+  assert.equal(await fetchMovers(req({ 'schwab-screener': Error('no stream'), 'schwab-movers': rest }), ask), rest); calls.length = 0;
+  const avg = await fetchMovers(req({ 'schwab-screener': Error('the Schwab stream is not connected') }), { ...ask, sort: 'AVERAGE_PERCENT_VOLUME' });
+  assert.deepEqual(calls, ['schwab-screener']); assert.deepEqual(avg.rows, []);
+  assert.equal(moversAsOf(avg), 'Stream: the Schwab stream is not connected');
+  assert.match(moversAsOf(streamed), /^Streamed, as of /); assert.match(moversAsOf(rest), /^Schwab list as of .* \(not streaming\)$/);
+  assert.equal(moversAsOf({ service: 'SCREENER_EQUITY', at: null }), 'Streamed: nothing from Schwab yet');
 });

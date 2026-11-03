@@ -190,7 +190,7 @@ export class SchwabApi {
   /** One instrument by CUSIP (GET /instruments/{cusip}). */
   instrumentByCusip(cusip) { return this.get('/marketdata/v1/instruments/' + encodeURIComponent(cusip)); }
   userPreference() { return this.get('/trader/v1/userPreference'); }
-  search(text) { return this.get('/marketdata/v1/instruments', { symbol: text, projection: /^[A-Z.\-]{1,10}$/.test(text) ? 'symbol-regex' : 'desc-regex' }); }
+  search(text, projection = 'desc-regex') { return this.get('/marketdata/v1/instruments', { symbol: text, projection }); }
 }
 const NY_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
 export function nyDate(ms) { return NY_DATE.format(new Date(ms)); }
@@ -793,6 +793,8 @@ export class SchwabSource {
     for (const e of this.demand.values()) stream.subscribe(e.service, e.key, e.fields);
     try {
       await stream.connect();
+      // A key dropped while this connection was logging in was subscribed with it: released now.
+      for (const service of ON_DEMAND_SERVICES) for (const key of [...(stream.subs.get(service)?.keys ?? [])]) if (!this.demand.has(service + '|' + key)) stream.unsubscribe(service, key);
       this.entitlement(stream);
       if (!this.wanted) { stream.close(); return; }
       this.stream = stream; this.attempt = 0;
@@ -853,7 +855,7 @@ export class SchwabSource {
   /** Streamer data blocks → desk lines. Fields arrive only when they change. */
   data(service, ts, content) {
     if (ON_DEMAND_SERVICES.includes(service)) {
-      for (const r of content) { const e = this.demand.get(service + '|' + String(r.key || '')); if (!e) continue; e.latest = e.parse(r); e.at = ts; for (const fn of e.waiters.splice(0)) fn(); }
+      for (const r of content) { const e = this.demand.get(service + '|' + String(r.key || '').toUpperCase()); if (!e) continue; e.latest = e.parse(r); e.at = ts; for (const fn of e.waiters.splice(0)) fn(); }
       return;
     }
     if (service === 'LEVELONE_FUTURES_OPTIONS' || service === 'LEVELONE_OPTIONS') {
@@ -1056,6 +1058,20 @@ export class SchwabSource {
   async expirations(symbol) { return normaliseExpirationChain(await this.api.expirationChain(symbol)); }
   /** Top 10 movers (F17.05 discovery). */
   async movers(index = '$SPX', opts = {}) { return { index, sort: opts.sort || 'VOLUME', frequency: opts.frequency ?? 0, at: this.now(), rows: normaliseMovers(await this.api.movers(index, opts)) }; }
+  /**
+   * The picker's search. Nine characters with a digit may be a CUSIP (GET /instruments/{cusip}, a single object in the docs; the list
+   * shape is accepted too), and a name search when it finds nothing. A ticker-like term asks both by symbol and by name, the exact
+   * ticker first, then symbols, then names (a search for SPY listed Spyglass Pharma first). Anything else is a name search.
+   */
+  async findInstruments(term) {
+    const rows = r => Array.isArray(r?.instruments) ? r.instruments : Array.isArray(r) ? r : r?.symbol ? [r] : [];
+    if (/^(?=.*\d)[0-9A-Z]{9}$/.test(term)) { const found = rows(await this.api.instrumentByCusip(term).catch(() => null)); if (found.length) return found; }
+    if (!/^[A-Z.\-]{1,10}$/.test(term)) return rows(await this.api.search(term));
+    const [bySymbol, byName] = await Promise.all([this.api.search(term + '.*', 'symbol-regex').catch(() => null), this.api.search(term + '.*').catch(() => null)]);
+    if (!bySymbol && !byName) throw Error('search failed');
+    const seen = new Set(), rank = x => (x.symbol === term ? 0 : 1);
+    return [...rows(bySymbol).sort((a, b) => rank(a) - rank(b)), ...rows(byName)].filter(x => x?.symbol && !seen.has(x.symbol) && seen.add(x.symbol));
+  }
   /** Quote nodes and company fundamentals for the instrument dialog. Fundamentals missing (an index, a fund) leaves that node empty. */
   async details(symbol) {
     const [quotes, instruments] = await Promise.all([this.api.quoteDetails(symbol), this.api.instrumentFundamental(symbol).catch(() => null)]);
@@ -1109,8 +1125,7 @@ export class SchwabSource {
       case 'ref': ack(true); void this.api.quotes([sym]).then(r => this.emit(['REF', c.id, r?.[sym] ? 0 : 7, this.refRow(sym, r?.[sym]?.reference?.description)])).catch(() => this.emit(['REF', c.id, 7, this.refRow(sym)])); return true;
       case 'search': {
         ack(true); const term = String(c.terms?.[0]?.term || '').toUpperCase();
-        // Nine characters with a digit: a CUSIP (GET /instruments/{cusip}).
-        void (/^(?=.*\d)[0-9A-Z]{9}$/.test(term) ? this.api.instrumentByCusip(term) : this.api.search(/^[A-Z.\-]{1,10}$/.test(term) ? term + '.*' : term)).then(r => this.emit(['SR', c.id, 'US', 0, (r?.instruments || []).filter(x => ['EQUITY', 'ETF', 'INDEX'].includes(x.assetType)).slice(0, 100).map(x => { const row = this.refRow(x.symbol, x.description); row[4] = x.assetType === 'ETF' ? 'ETF' : x.assetType === 'INDEX' ? 'Index' : 'Stock'; return row; })]))
+        void this.findInstruments(term).then(found => this.emit(['SR', c.id, 'US', 0, found.filter(x => ['EQUITY', 'ETF', 'INDEX'].includes(x.assetType)).slice(0, 100).map(x => { const row = this.refRow(x.symbol, x.description); row[4] = x.assetType === 'ETF' ? 'ETF' : x.assetType === 'INDEX' ? 'Index' : 'Stock'; return row; })]))
           .catch(() => this.emit(['SR', c.id, 'US', 7, []]));
         return true;
       }
