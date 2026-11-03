@@ -172,6 +172,10 @@ export class SchwabApi {
   expirationChain(symbol) { return this.get('/marketdata/v1/expirationchain', { symbol }); }
   /** Market hours for `markets` (equity, option, future, …) on `date` (YYYY-MM-DD; Schwab: today to one year ahead). */
   marketHours(markets, date) { return this.get('/marketdata/v1/markets', { markets: markets.join(','), date }); }
+  /** One price history request, as `look` passes it. */
+  priceHistory(symbol, params) { return this.get('/marketdata/v1/pricehistory', { symbol, ...params }); }
+  /** One option chain request, as `look` passes it. */
+  chainLook(symbol, params) { return this.get('/marketdata/v1/chains', { symbol, ...params }); }
   /** Top 10 movers for an index or exchange ($DJI, $COMPX, $SPX, NYSE, NASDAQ, …). */
   movers(index, { sort = 'VOLUME', frequency = 0 } = {}) {
     if (!MOVER_INDEXES.includes(index)) throw Error('unknown movers index ' + index);
@@ -540,8 +544,24 @@ export const OPTION_SYMBOL = /^[A-Z.]{1,6} {0,5}\d{6}[CP]\d{8}$/;
 export const BOOK_FIELDS = '0,1,2,3';
 export const BOOK_SERVICES = ['NASDAQ_BOOK', 'NYSE_BOOK'];
 /** Streamed only while someone asks for them: a key nobody asked for in ON_DEMAND_IDLE_MS is unsubscribed. */
-const ON_DEMAND_SERVICES = ['SCREENER_EQUITY', 'SCREENER_OPTION', 'OPTIONS_BOOK'];
+const ON_DEMAND_SERVICES = ['SCREENER_EQUITY', 'SCREENER_OPTION', 'OPTIONS_BOOK', 'LEVELONE_FUTURES', 'LEVELONE_FOREX', 'CHART_FUTURES'];
 const ON_DEMAND_IDLE_MS = 60000, ON_DEMAND_WAIT_MS = 5000;
+/** Every field of the services `look` can read (§11.10, §11.12, §11.15). */
+const fieldRange = n => Array.from({ length: n + 1 }, (_, i) => i).join(',');
+const LOOK_STREAMS = { LEVELONE_FUTURES: fieldRange(40), LEVELONE_FOREX: fieldRange(29), CHART_FUTURES: fieldRange(6) };
+const LOOK_SYMBOL = /^[A-Z0-9$/.\- ]{1,30}$/, LOOK_SEARCH = /^[A-Z0-9$/.\-* ]{1,30}$/;
+const LOOK_HISTORY = { periodType: /^(day|month|year|ytd)$/, period: /^\d{1,2}$/, frequencyType: /^(minute|daily|weekly|monthly)$/, frequency: /^\d{1,2}$/, startDate: /^\d{1,14}$/, endDate: /^\d{1,14}$/, needExtendedHoursData: /^(true|false)$/ };
+const LOOK_CHAIN = { strikeCount: /^\d{1,3}$/, range: /^(ITM|NTM|OTM|SAK|SBK|SNK|ALL)$/, fromDate: /^\d{4}-\d{2}-\d{2}$/, toDate: /^\d{4}-\d{2}-\d{2}$/, contractType: /^(CALL|PUT|ALL)$/, strategy: /^(SINGLE|ANALYTICAL)$/, expMonth: /^(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|ALL)$/ };
+/** The allowed parameters of a look request, each as Schwab's text; anything else is refused. */
+const lookParams = (allowed, given) => Object.fromEntries(Object.entries(given || {}).map(([k, v]) => { if (!allowed[k]?.test(String(v))) throw Error('invalid look parameter ' + k); return [k, String(v)]; }));
+/** GET /chains → its size: how far a request reaches, and the names of one contract's fields. */
+export function chainSummary(c) {
+  const sides = [c?.callExpDateMap, c?.putExpDateMap].filter(m => m && typeof m === 'object');
+  const expiries = [...new Set(sides.flatMap(m => Object.keys(m)))].sort(), strikes = sides.flatMap(m => Object.values(m).flatMap(e => Object.keys(e).map(Number))).filter(Number.isFinite);
+  const contracts = sides.flatMap(m => Object.values(m).flatMap(e => Object.values(e).flat()));
+  return { status: c?.status ?? null, strategy: c?.strategy ?? null, isDelayed: c?.isDelayed ?? null, numberOfContracts: c?.numberOfContracts ?? null, underlyingPrice: c?.underlyingPrice ?? null, expiries: expiries.length, firstExpiry: expiries[0] ?? null, lastExpiry: expiries.at(-1) ?? null,
+    contracts: contracts.length, lowestStrike: strikes.length ? strikes.reduce((a, b) => Math.min(a, b)) : null, highestStrike: strikes.length ? strikes.reduce((a, b) => Math.max(a, b)) : null, topLevel: Object.keys(c || {}).filter(k => !k.endsWith('ExpDateMap')), contractFields: contracts[0] ? Object.keys(contracts[0]) : [] };
+}
 /** Venue code per BOOK service (the SIP participant letters: Q Nasdaq, N NYSE), as written into 'QI' maker rows and the venue field. */
 export const BOOK_VENUES = { NASDAQ_BOOK: 'Q', NYSE_BOOK: 'N' };
 export const BOOK_VENUE_NAMES = { Q: 'Nasdaq', N: 'NYSE' };
@@ -1113,6 +1133,26 @@ export class SchwabSource {
     if (this.facts.level2 === false) throw Error('this Schwab account has no level 2 permission');
     const r = await this.onDemand('OPTIONS_BOOK', symbol, BOOK_FIELDS, bookSnapshot);
     return { symbol, at: r.at, time: r.latest?.time ?? null, bids: r.latest?.bids ?? [], asks: r.latest?.asks ?? [] };
+  }
+  /**
+   * A read-only look at what Schwab really sends for a service the desk has no screen for yet, so the screen can be built from it (the
+   * documentation was wrong or silent several times on November 3). Nothing here is shown, recorded or fed to a market.
+   */
+  async look(kind, { symbol, service, params, projection } = {}) {
+    const sym = String(symbol ?? '').toUpperCase(); if (!(kind === 'search' ? LOOK_SEARCH : LOOK_SYMBOL).test(sym)) throw Error('invalid look symbol');
+    if (kind === 'quote') return { symbol: sym, reply: await this.api.quoteDetails(sym) };
+    if (kind === 'search') { const r = await this.api.search(sym, projection === 'symbol-regex' ? projection : 'desc-regex'); return { symbol: sym, found: (r?.instruments ?? []).length, rows: (r?.instruments ?? []).slice(0, 10) }; }
+    if (kind === 'stream') {
+      const fields = LOOK_STREAMS[service]; if (!fields) throw Error('invalid look service');
+      const seen = {}, r = await this.onDemand(service, sym, fields, x => Object.assign(seen, x)); // Change delivery: only changed fields after the first
+      return { symbol: sym, service, at: r.at, record: r.latest };
+    }
+    if (kind === 'history') {
+      const r = await this.api.priceHistory(sym, lookParams(LOOK_HISTORY, params)), candles = Array.isArray(r?.candles) ? r.candles : [];
+      return { symbol: sym, empty: r?.empty ?? null, count: candles.length, first: candles[0] ?? null, last: candles.at(-1) ?? null, previousClose: r?.previousClose ?? null };
+    }
+    if (kind === 'chain') return { symbol: sym, ...chainSummary(await this.api.chainLook(sym, lookParams(LOOK_CHAIN, params))) };
+    throw Error('invalid look kind');
   }
   /** Source command interface (same objects the Rithmic bridge accepts). */
   send(c) {

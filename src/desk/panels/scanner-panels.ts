@@ -33,7 +33,7 @@ export async function fetchMovers(request: (op: string, args: any, ms?: number) 
 export function moversAsOf(r: any) {
   if (r?.error) return 'Stream: ' + r.error;
   const at = r?.at ? new Date(r.at).toLocaleTimeString() : null;
-  return r?.service ? (at ? 'Streamed, as of ' + at : 'Streamed: nothing from Schwab yet') : at ? 'Schwab list as of ' + at + ' (not streaming)' : '';
+  return r?.service ? (at ? 'Streamed, as of ' + at : 'Streamed: nothing from Schwab yet') : at ? 'Schwab list as of ' + at + ' (not streaming; this list comes back in the same order whatever sort or window is chosen)' : '';
 }
 /** One refresh of the open dialog: a list the stream sent replaces the rows, even an empty one; no list yet keeps them (`rows` null). */
 export function moversRefresh(s: any, shown: number, latest: any): { rows: any[] | null; line: string } {
