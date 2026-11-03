@@ -1110,9 +1110,13 @@ export class SchwabSource {
     const rows = r => Array.isArray(r?.instruments) ? r.instruments : Array.isArray(r) ? r : r?.symbol ? [r] : [];
     if (quoteOnlyTerm(term)) {
       const asRegex = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '.*'; // what was typed is the symbol's start, $ included
-      const found = rows(await this.api.search(asRegex, 'symbol-regex').catch(() => null)).filter(x => x?.symbol).map(x => (x.assetType === 'FUTURE' ? { ...x, symbol: String(x.symbol).split(':')[0] } : x)).sort((a, b) => contractOrder(a.symbol) - contractOrder(b.symbol));
-      if (found.length) return found;
-      return rows(await this.api.search(term)); // a name with a slash, such as NOVO NORDISK A/S
+      const tidy = list => list.filter(x => x?.symbol).map(x => (x.assetType === 'FUTURE' ? { ...x, symbol: String(x.symbol).split(':')[0] } : x)).sort((a, b) => contractOrder(a.symbol) - contractOrder(b.symbol));
+      let bySymbol = null, failed = null;
+      try { bySymbol = tidy(rows(await this.api.search(asRegex, 'symbol-regex'))); } catch (e) { failed = e; }
+      if (bySymbol?.length) return bySymbol;
+      const byName = tidy(rows(await this.api.search(term))); // a name with a slash, such as NOVO NORDISK A/S
+      if (!byName.length && failed) throw failed; // a failed search is not "nothing found"
+      return byName;
     }
     if (/^(?=.*\d)[0-9A-Z]{9}$/.test(term)) { const found = rows(await this.api.instrumentByCusip(term).catch(() => null)); if (found.length) return found; }
     if (!/^[A-Z.\-]{1,10}$/.test(term)) return rows(await this.api.search(term));
@@ -1123,7 +1127,7 @@ export class SchwabSource {
   }
   /** Quote nodes and company fundamentals for the instrument dialog. Fundamentals missing (an index, a fund) leaves that node empty. */
   async details(symbol) {
-    const [quotes, instruments] = await Promise.all([this.api.quoteDetails(symbol), quoteOnlySymbol(symbol) ? null : this.api.instrumentFundamental(symbol).catch(() => null)]);
+    const [quotes, instruments] = await Promise.all([this.api.quoteDetails(symbol), symbol.startsWith('/') ? null : this.api.instrumentFundamental(symbol).catch(() => null)]);
     const d = normaliseDetails(symbol, quotes, instruments);
     // `indicative=true` did not bring $SPY.IV back on November 3, as the docs say it should; asked for by name it answers.
     if (d.assetSubType === 'ETF' && !d.indicative) { const iv = '$' + symbol + '.IV', q = await this.api.quoteDetails(iv).catch(() => null); if (q?.[iv]?.quote) d.indicative = plainFields(q[iv].quote); }

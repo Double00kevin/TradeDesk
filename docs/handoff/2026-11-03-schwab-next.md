@@ -5,7 +5,7 @@ Kevin: fully use the Schwab market-data APIs. Built from [what Schwab really sen
 ## What you see
 
 - **Gamma panel:** if Schwab says it cut a chain short, the reason line says so. Schwab's reply has this field and the desk never read it. Whether it is ever true is not known yet.
-- **Instrument picker, Stocks / ETFs (Schwab):** a line says how. Typing a term with a slash and no spaces finds futures (`/ES`, nearest contract first) and currency pairs (`EUR/USD`, `EUR/`). A click, or ⓘ, shows Schwab's details. They say "details only for now" and can't be selected, because they can't go on a chart yet. Any other search lists stocks, ETFs and indexes as before.
+- **Instrument picker, Stocks / ETFs (Schwab):** a line says how. Typing a term with a slash and no spaces finds futures (`/ES`, nearest contract first) and currency pairs (`EUR/USD`, `EUR/`). A click, or ⓘ, shows Schwab's details. They say "details only for now" and can't be selected, because they can't go on a chart yet. Any other search lists stocks, ETFs and indexes as before, except that a class share such as `BRK/B` is one of these details-only rows.
 - **Details of a future or a pair:** Instrument, Reference and Quote sections, including tick and point value on futures. Forex leaves out Schwab's 52-week figures, which equal the day's high and low.
 
 ## What changed
@@ -25,6 +25,7 @@ The local gate and the review are reported on the PR. The tests in `tests/desk-s
 - Symbols with a `#`, such as `EUR/MXN#`, and `$BTC/USD` are not sampled. A row with no quote says so; other failures show the error.
 - Whether Schwab takes an escaped `$` in a symbol search is not known until the live check.
 - The cut-short flag is not kept in stored chains, so a replay can't show it.
+- **Class shares can't be desk markets yet.** Schwab writes them with a slash (`BRK/B`, `BF/B`) and the desk has always refused a slash. Details-only loses nothing here, and step 4 fixes it. Typing `BRK.B` still adds a market, which Schwab calls an invalid symbol, so it would sit empty. That is older than this batch and also goes with step 4.
 - A saved layout with such an id is refused as a market. Its chart still asks for that history and a gamma panel gets an error, which it shows.
 - A cut-short chain is reported, not repaired.
 

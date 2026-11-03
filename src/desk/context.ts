@@ -134,7 +134,7 @@ export class DeskContext {
     const quick = h('div', { class: 'pick-quick', doc });
     // The CME product buttons mean nothing on US equities or the stock sources (item 8): hidden there, with one line saying what to type.
     const usNote = h('div', { class: 'dim pick-note pick-us-note', doc }, US_EQUITIES_NOTE);
-    const schwabNote = h('div', { class: 'dim pick-note pick-schwab-note', doc }, 'Futures and currency pairs: type a slash (/ES, EUR/USD) to see their Schwab details.');
+    const schwabNote = h('div', { class: 'dim pick-note pick-schwab-note', doc }, 'Futures, currency pairs and class shares: type a slash (/ES, EUR/USD, BRK/B) to see their Schwab details.');
     const showQuick = () => { const on = quickProductsShown(source.value, exchange.value); quick.style.display = on ? '' : 'none'; usNote.style.display = on ? 'none' : ''; schwabNote.style.display = source.value === 'schwab' ? '' : 'none'; };
     exchange.addEventListener('change', showQuick);
     const groups = new Map<string, string[]>(); for (const [root, p] of Object.entries(PRODUCTS)) { const g = (p as any).group; if (!groups.has(g)) groups.set(g, []); groups.get(g)!.push(root); }
@@ -205,7 +205,7 @@ export class DeskContext {
     const body = h('div', { class: 'pick', doc }, h('div', { class: 'pick-top', doc }, source, exchange, query, browseSel), ...(linkedNote ? [h('div', { class: 'dim pick-note pick-linked-note', doc }, linkedNote)] : []), quick, usNote, schwabNote, results);
     showQuick();
     const button = await dialog('Select instrument', body, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'ok', label: 'Select', kind: 'primary' }], doc);
-    if (button === 'ok' && !chosen && quoteOnlyRow({ symbol: query.value }, source.value)) toast('Not selected — futures and currency pairs through Schwab show their details only for now.', 'warn', doc);
+    if (button === 'ok' && !chosen && quoteOnlyRow({ symbol: query.value }, source.value)) toast('Not selected — through Schwab, a symbol with a slash shows its details only for now.', 'warn', doc);
     else if (button === 'ok' && !chosen && query.value.trim()) {
       const d: any = decideTyped(query.value, exchange.value, lastRows);
       if (d.status === 'resolved') chosen = source.value + '|' + d.exchange + ':' + d.symbol;

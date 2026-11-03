@@ -316,13 +316,13 @@ test('a chain Schwab says it cut short says so in the gamma reason; one that it 
   assert.equal(chainSummary({ isChainTruncated: false }).isChainTruncated, false); assert.equal(chainSummary({}).isChainTruncated, null);
 });
 
-test('details: a root answers under its contract; a future or a pair asks for no company fundamentals; the row is not a market', async () => {
+test('details: a root answers under its contract; a future asks for no company fundamentals; the row is not a market', async () => {
   const { s, stream } = source(), asked = [], lines = [];
   s.onLine(l => lines.push(l));
   s.api = { instrumentFundamental: async sym => { asked.push(['fundamental', sym]); return null; }, quoteDetails: async sym => { asked.push(['quote', sym]); return sym === '/ES' ? { '/ESZ26': { assetMainType: 'FUTURE', symbol: '/ESZ26', quote: { lastPrice: 7594.25, tick: 0.25 }, reference: { futureMultiplier: 50, product: '/ES' } } } : { [sym]: { assetMainType: 'FOREX', quote: { lastPrice: 1.1192, '52WeekHigh': 1.12 } } }; } };
   const es = await s.details('/ES'); assert.equal(es.assetMainType, 'FUTURE'); assert.deepEqual(es.quote, { lastPrice: 7594.25, tick: 0.25 }); assert.equal(es.reference.futureMultiplier, 50);
   const fx = await s.details('EUR/USD'); assert.equal(fx.assetMainType, 'FOREX');
-  assert.deepEqual(asked, [['quote', '/ES'], ['quote', 'EUR/USD']]);
+  assert.deepEqual(asked, [['quote', '/ES'], ['quote', 'EUR/USD'], ['fundamental', 'EUR/USD']]); // a class share such as BRK/B has fundamentals, and its symbol looks like a pair's
   for (const sym of ['/ESZ26', 'EUR/USD', '$BTC/USD']) assert.equal(quoteOnlySymbol(sym), true);
   for (const sym of ['SPY', '$SPX', 'BRK.B']) assert.equal(quoteOnlySymbol(sym), false);
   // Refused as a market, so it can't be streamed as a stock by accident.
@@ -362,6 +362,12 @@ test('search: only a term with a slash lists futures and pairs; a stock search i
   await ask('/ES|'); assert.deepEqual(calls[0], ['symbol-regex', '/ES\\|.*']);
   reply = (t, p) => { if (p === 'symbol-regex') throw Error('http-500'); return { instruments: [{ symbol: 'NVO', assetType: 'EQUITY' }] }; };
   assert.deepEqual((await ask('A/S')).map(r => r[1]), ['NVO']);
+  // Both finding nothing with the symbol search failed: that failure is the answer, not "nothing found".
+  reply = (t, p) => { if (p === 'symbol-regex') throw Error('http-500'); return { instruments: [] }; };
+  lines.length = 0; s.send({ op: 'search', id: 1, terms: [{ term: '/ES' }] }); await new Promise(r => setTimeout(r, 5)); assert.equal(lines.find(l => l[0] === 'SR')[3], 7);
+  // A future found by name loses its venue too, so its details can be asked for.
+  reply = (t, p) => ({ instruments: p === 'desc-regex' ? [{ symbol: '/ESZ26:XCME', assetType: 'FUTURE', description: 'A/S' }] : [] });
+  assert.deepEqual((await ask('A/S')).map(r => r[1]), ['/ESZ26']);
 });
 
 test('the picker shows a future as details only: a click opens Schwab\'s details, Select adds nothing; a stock row still chooses', async () => {
@@ -396,8 +402,9 @@ test('the picker shows a future as details only: a click opens Schwab\'s details
 test('details only is Schwab only: the same row on another source still chooses, and a future there keeps its own path', async () => {
   const { quoteOnlyRow } = await import('../src/desk/instrument-info.ts');
   assert.equal(quoteOnlyRow({ symbol: '/ESZ26', type: 'Future' }, 'schwab'), true);
-  assert.equal(quoteOnlyRow({ symbol: 'ESZ26', type: 'Future' }, 'schwab'), true);
-  assert.equal(quoteOnlyRow({ symbol: 'EURUSD', type: 'Forex' }, 'schwab'), true);
+  assert.equal(quoteOnlyRow({ exchange: 'US', symbol: 'ESZ26', type: 'Future' }, 'schwab'), true);
+  assert.equal(quoteOnlyRow({ exchange: 'US', symbol: 'EURUSD', type: 'Forex' }, 'schwab'), true);
+  assert.equal(quoteOnlyRow({ exchange: 'CME', symbol: 'ESZ6', type: 'Future' }, 'schwab'), false, 'the desk\'s own contract list keeps its table');
   assert.equal(quoteOnlyRow({ symbol: 'SPY', type: 'ETF' }, 'schwab'), false);
   assert.equal(quoteOnlyRow({ symbol: 'ESZ6', type: 'Future' }, 'rithmic'), false);
   assert.equal(quoteOnlyRow({ symbol: 'ES/NQ', type: 'Spread' }, 'rithmic'), false);
