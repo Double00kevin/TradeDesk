@@ -717,6 +717,8 @@ const SYMBOL = /^[A-Z$/][A-Z0-9.\-]{0,11}$/;
 const SEARCH_TYPES = { ETF: 'ETF', INDEX: 'Index', FUTURE: 'Future', FOREX: 'Forex' };
 /** A future, a currency pair or the like: details and quotes through Schwab, not yet a market on the desk. */
 export const quoteOnlySymbol = sym => String(sym).includes('/');
+/** A search term that names one of those: a slash and no spaces. Only such a term lists futures and pairs, so a stock search is not crowded by them. */
+const quoteOnlyTerm = term => quoteOnlySymbol(term) && !/\s/.test(term);
 /** Sort key of a future's symbol by its expiry; anything else sorts last in its given order. */
 const FUTURE_MONTHS = 'FGHJKMNQUVXZ';
 const contractOrder = sym => { const m = /^\/[A-Z0-9]+([FGHJKMNQUVXZ])(\d{2})$/.exec(sym); return m ? Number(m[2]) * 12 + FUTURE_MONTHS.indexOf(m[1]) : Infinity; };
@@ -1106,7 +1108,12 @@ export class SchwabSource {
    */
   async findInstruments(term) {
     const rows = r => Array.isArray(r?.instruments) ? r.instruments : Array.isArray(r) ? r : r?.symbol ? [r] : [];
-    if (quoteOnlySymbol(term)) return rows(await this.api.search(term + '.*', 'symbol-regex')).map(x => ({ ...x, symbol: String(x.symbol ?? '').split(':')[0] })).sort((a, b) => contractOrder(a.symbol) - contractOrder(b.symbol));
+    if (quoteOnlyTerm(term)) {
+      const asRegex = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '.*'; // what was typed is the symbol's start, $ included
+      const found = rows(await this.api.search(asRegex, 'symbol-regex').catch(() => null)).filter(x => x?.symbol).map(x => (x.assetType === 'FUTURE' ? { ...x, symbol: String(x.symbol).split(':')[0] } : x)).sort((a, b) => contractOrder(a.symbol) - contractOrder(b.symbol));
+      if (found.length) return found;
+      return rows(await this.api.search(term)); // a name with a slash, such as NOVO NORDISK A/S
+    }
     if (/^(?=.*\d)[0-9A-Z]{9}$/.test(term)) { const found = rows(await this.api.instrumentByCusip(term).catch(() => null)); if (found.length) return found; }
     if (!/^[A-Z.\-]{1,10}$/.test(term)) return rows(await this.api.search(term));
     const [bySymbol, byName] = await Promise.all([this.api.search(term + '.*', 'symbol-regex').catch(() => null), this.api.search(term + '.*').catch(() => null)]);
@@ -1193,7 +1200,7 @@ export class SchwabSource {
       case 'ref': ack(true); void this.api.quotes([sym]).then(r => this.emit(['REF', c.id, r?.[sym] ? 0 : 7, this.refRow(sym, r?.[sym]?.reference?.description)])).catch(() => this.emit(['REF', c.id, 7, this.refRow(sym)])); return true;
       case 'search': {
         ack(true); const term = String(c.terms?.[0]?.term || '').toUpperCase();
-        void this.findInstruments(term).then(found => this.emit(['SR', c.id, 'US', 0, found.filter(x => ['EQUITY', 'ETF', 'INDEX', 'FUTURE', 'FOREX'].includes(x.assetType)).slice(0, 100).map(x => { const row = this.refRow(String(x.symbol ?? '').split(':')[0], x.description); row[4] = SEARCH_TYPES[x.assetType] ?? 'Stock'; return row; })]))
+        void this.findInstruments(term).then(found => this.emit(['SR', c.id, 'US', 0, found.filter(x => (quoteOnlyTerm(term) ? ['EQUITY', 'ETF', 'INDEX', 'FUTURE', 'FOREX'] : ['EQUITY', 'ETF', 'INDEX']).includes(x.assetType)).slice(0, 100).map(x => { const row = this.refRow(x.symbol, x.description); row[4] = SEARCH_TYPES[x.assetType] ?? 'Stock'; return row; })]))
           .catch(() => this.emit(['SR', c.id, 'US', 7, []]));
         return true;
       }

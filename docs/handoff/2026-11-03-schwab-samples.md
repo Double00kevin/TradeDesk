@@ -55,3 +55,9 @@ How far back the reply reached, asking for a year or more.
 - Forex can only be live quotes. A chart would start empty and build only from what the desk records, and the forex close must come from REST.
 - Bigger bar sizes reach much further back than one-minute bars.
 - Wider chains are possible but must stay under the size where Schwab fails.
+
+## Other symbols with a slash
+
+- **Class shares are stocks written with a slash.** `BRK/B` and `BF/B` answered as `EQUITY` at 557.07 and 28.95, and `BRK.B` is an invalid symbol at Schwab. The desk has never been able to add these as markets: its stock symbol check refuses a slash. They need fixing with futures and pairs as markets.
+- **Search by the full name works.** `/ESZ26.*` found `/ESZ26:XCME`. `EUR/USD.*` found `EUR/USD` and `EUR/USD#`; what the `#` means is not known. `$BTC/USD` and `$SOL/USD` are listed by search but have no quote (`invalidSymbols`).
+- **A search with no wildcard or a plain ticker by symbol is refused or empty:** `SPY` by `symbol-regex` gave http-400 in this test, while `BRK/B` and `EUR/USD` answered.

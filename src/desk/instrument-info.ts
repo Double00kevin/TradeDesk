@@ -91,7 +91,7 @@ export function detailLabel(key: string) { return LABEL_WORDS[key] || key.replac
 /** A value as shown: times (…Time, in ms since 1970) in New York; numbers as sent; yes / no. */
 export function detailValue(key: string, v: any) {
   if (typeof v === 'boolean') return v ? 'yes' : 'no';
-  if (typeof v === 'number' && /Time$/.test(key) && v > 1e11) return new Date(v).toLocaleString('en-US', { timeZone: 'America/New_York', hour12: false }) + ' New York';
+  if (typeof v === 'number' && /(Time|Date)$/.test(key) && v > 1e11) return new Date(v).toLocaleString('en-US', { timeZone: 'America/New_York', hour12: false }) + ' New York';
   return String(v);
 }
 /** Schwab's quote nodes and company fundamentals for a stock (schwab-details), one table per node; a node Schwab did not send is left out. */
@@ -105,8 +105,8 @@ export function schwabDetails(d: any, doc: Document = document): HTMLElement {
     ...node('Fundamentals', d.fundamental), ...node('Company fundamentals', d.company), ...node('ETF indicative value', d.indicative));
 }
 
-/** A search row for a future or a currency pair: Schwab's details only, since it can't go on a chart or a watchlist yet. */
-export const quoteOnlyRow = (row: any) => String(row?.symbol ?? '').includes('/');
+/** A Schwab search row for a future or a currency pair: Schwab's details only, since it can't go on a chart or a watchlist yet. */
+export const quoteOnlyRow = (row: any, source: string | undefined) => source === 'schwab' && (String(row?.symbol ?? '').includes('/') || row?.type === 'Future' || row?.type === 'Forex');
 /** Open the details dialog for a market id or a search row. `request`: the desk connection, for Schwab's details on a stock. */
 export async function showInstrumentInfo(target: { id?: string; row?: any; source?: string }, status: any, doc: Document = document, request?: (op: string, args: any, ms?: number) => Promise<any>) {
   let inst: any, source: string, recordedFrom: string | null = null, observed: any = {};
@@ -115,9 +115,9 @@ export async function showInstrumentInfo(target: { id?: string; row?: any; sourc
     inst = makeInstrument(key.slice(0, i), key.slice(i + 1), m ? { description: m.description, expiration: m.expiration } as any : {});
     if (m) Object.assign(inst, { tickSize: m.tickSize, priceDecimals: m.priceDecimals, display: m.display });
     ({ source, recordedFrom } = sourceOf(target.id, status)); observed = observedFor(target.id, status);
-  } else if (quoteOnlyRow(target.row)) {
+  } else if (quoteOnlyRow(target.row, target.source)) {
     const note = h('div', { class: 'dim', doc }, 'Details from Schwab. This can\'t go on a chart or a watchlist yet.'), more = h('div', { class: 'dim', doc }, 'Loading Schwab details…'), body = h('div', { doc }, note, more);
-    if (request) void request('schwab-details', { symbol: target.row.symbol }, 20000).then((r: any) => body.replaceChildren(note, schwabDetails(r.details, doc))).catch((e: any) => { more.textContent = 'Schwab details: ' + String(e?.message || e); });
+    if (request) void request('schwab-details', { symbol: target.row.symbol }, 20000).then((r: any) => body.replaceChildren(note, r.details?.assetMainType || Object.keys(r.details?.quote || {}).length ? schwabDetails(r.details, doc) : h('div', { class: 'dim', doc }, 'Schwab has no quote for ' + target.row.symbol + '.'))).catch((e: any) => { more.textContent = 'Schwab details: ' + String(e?.message || e); });
     await dialog('Instrument — ' + target.row.symbol, body, [{ id: 'close', label: 'Close' }], doc);
     return;
   } else { inst = instFromRow(target.row); source = target.source || 'rithmic'; }

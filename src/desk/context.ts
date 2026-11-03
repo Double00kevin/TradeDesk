@@ -134,7 +134,8 @@ export class DeskContext {
     const quick = h('div', { class: 'pick-quick', doc });
     // The CME product buttons mean nothing on US equities or the stock sources (item 8): hidden there, with one line saying what to type.
     const usNote = h('div', { class: 'dim pick-note pick-us-note', doc }, US_EQUITIES_NOTE);
-    const showQuick = () => { const on = quickProductsShown(source.value, exchange.value); quick.style.display = on ? '' : 'none'; usNote.style.display = on ? 'none' : ''; };
+    const schwabNote = h('div', { class: 'dim pick-note pick-schwab-note', doc }, 'Futures and currency pairs: type a slash (/ES, EUR/USD) to see their Schwab details.');
+    const showQuick = () => { const on = quickProductsShown(source.value, exchange.value); quick.style.display = on ? '' : 'none'; usNote.style.display = on ? 'none' : ''; schwabNote.style.display = source.value === 'schwab' ? '' : 'none'; };
     exchange.addEventListener('change', showQuick);
     const groups = new Map<string, string[]>(); for (const [root, p] of Object.entries(PRODUCTS)) { const g = (p as any).group; if (!groups.has(g)) groups.set(g, []); groups.get(g)!.push(root); }
     for (const [group, roots] of groups) {
@@ -150,8 +151,8 @@ export class DeskContext {
     const browseSel = h('select', { doc, title: 'Browse the contract months of a product' }, h('option', { value: '', doc }, 'Contracts…'), ...Object.keys(SERIES).map(r => h('option', { value: r, doc }, r + ' — ' + (PRODUCTS as any)[r].name))) as HTMLSelectElement;
     browseSel.addEventListener('change', () => { if (browseSel.value) browse(browseSel.value); });
     // A future or a pair from Schwab: a click shows its details, since it can't go on a chart yet.
-    const contractRow = (row: any, label: string, extra: string, badges: string[]) => h('div', { class: 'pick-row ref' + (row.expired ? ' expired' : ''), doc, onclick: () => { if (quoteOnlyRow(row)) void showInstrumentInfo({ row, source: source.value }, this.stores.status, doc, (op, args, ms) => this.conn.request(op, args, ms)); else choose(source.value + '|' + row.exchange + ':' + row.symbol); } },
-      h('b', { doc }, row.symbol), h('span', { doc }, label), h('span', { class: 'dim', doc }, extra + (quoteOnlyRow(row) ? ' · details only for now' : '') + (badges.length ? ' · ' + badges.join(' · ') : '')), info(row));
+    const contractRow = (row: any, label: string, extra: string, badges: string[]) => h('div', { class: 'pick-row ref' + (row.expired ? ' expired' : ''), doc, onclick: () => { if (quoteOnlyRow(row, source.value)) void showInstrumentInfo({ row, source: source.value }, this.stores.status, doc, (op, args, ms) => this.conn.request(op, args, ms)); else choose(source.value + '|' + row.exchange + ':' + row.symbol); } },
+      h('b', { doc }, row.symbol), h('span', { doc }, label), h('span', { class: 'dim', doc }, extra + (quoteOnlyRow(row, source.value) ? ' · details only for now' : '') + (badges.length ? ' · ' + badges.join(' · ') : '')), info(row));
     const browse = (root: string) => {
       const p = (PRODUCTS as any)[root]; exchange.value = p.exchange; browseSel.value = root;
       const list = listContracts(root, { count: 8 });
@@ -171,7 +172,7 @@ export class DeskContext {
     };
     // The row for what was typed: its classification, never a silent guess.
     const typedRow = (text: string) => {
-      if (quoteOnlyRow({ symbol: text })) return null;
+      if (quoteOnlyRow({ symbol: text }, source.value)) return null;
       const d: any = decideTyped(text, exchange.value, lastRows);
       if (d.status === 'resolved') return h('div', { class: 'pick-row ref typed', doc, onclick: () => choose(source.value + '|' + d.exchange + ':' + d.symbol) }, h('b', { doc }, d.symbol), h('span', { doc }, d.reason), h('span', { class: 'dim', doc }, (d.info.kind === 'stock' ? 'Stock/ETF' : 'Future') + ' · ' + d.exchange + ' (exact)'), info({ exchange: d.exchange, symbol: d.symbol, type: d.info.kind === 'stock' ? 'Stock' : 'Future' }));
       if (d.info?.kind === 'future' && d.status === 'ambiguous') return h('div', { class: 'pick-row ref typed warn', doc, title: 'Look up the reference data to settle the year', onclick: () => void settle(text.toUpperCase()) }, h('b', { doc }, text.toUpperCase()), h('span', { doc }, d.reason), h('span', { class: 'dim', doc }, 'click: look up reference data'), h('span', { doc }));
@@ -201,10 +202,10 @@ export class DeskContext {
       }, 300);
     });
     const linkedNote = linkedNoteText(opts.linked);
-    const body = h('div', { class: 'pick', doc }, h('div', { class: 'pick-top', doc }, source, exchange, query, browseSel), ...(linkedNote ? [h('div', { class: 'dim pick-note pick-linked-note', doc }, linkedNote)] : []), quick, usNote, results);
+    const body = h('div', { class: 'pick', doc }, h('div', { class: 'pick-top', doc }, source, exchange, query, browseSel), ...(linkedNote ? [h('div', { class: 'dim pick-note pick-linked-note', doc }, linkedNote)] : []), quick, usNote, schwabNote, results);
     showQuick();
     const button = await dialog('Select instrument', body, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'ok', label: 'Select', kind: 'primary' }], doc);
-    if (button === 'ok' && !chosen && quoteOnlyRow({ symbol: query.value })) toast('Not selected — futures and currency pairs through Schwab show their details only for now.', 'warn', doc);
+    if (button === 'ok' && !chosen && quoteOnlyRow({ symbol: query.value }, source.value)) toast('Not selected — futures and currency pairs through Schwab show their details only for now.', 'warn', doc);
     else if (button === 'ok' && !chosen && query.value.trim()) {
       const d: any = decideTyped(query.value, exchange.value, lastRows);
       if (d.status === 'resolved') chosen = source.value + '|' + d.exchange + ':' + d.symbol;
