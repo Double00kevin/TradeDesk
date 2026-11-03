@@ -437,7 +437,6 @@ test('forex details leave out the 52-week figures, which equal the day\'s; stock
 
 test('history: a chart asks Schwab for the largest bar that fits its size, and rows say how long they are; a daily or 1-minute request is as before', async () => {
   assert.deepEqual([1, 2, 3, 5, 7, 10, 15, 20, 30, 45, 60].map(historyFrequency), [1, 1, 1, 5, 1, 10, 15, 10, 30, 15, 30]);
-  assert.deepEqual([65, 75, 78, 90, 100, 120, 130, 195, 240].map(historyFrequency), [5, 15, 1, 30, 10, 30, 10, 15, 30]);
   assert.equal(historyFrequency(undefined), 1); assert.equal(historyFrequency(1.5), 1);
   const { s } = source(), asked = [], lines = [];
   s.onLine(l => lines.push(l));
@@ -450,7 +449,6 @@ test('history: a chart asks Schwab for the largest bar that fits its size, and r
   const hour = await bars({ type: 'minute', period: 60 }); assert.equal(asked.at(-1)[4], 30); assert.equal(hour[5], (at + 30 * 60e3) * 1000);
   const one = await bars({ type: 'minute', period: 1 }); assert.equal(asked.at(-1)[4], 1); assert.equal(one[5], (at + 60e3) * 1000);
   const none = await bars({ type: 'minute' }); assert.equal(asked.at(-1)[4], 1); assert.equal(none[5], (at + 60e3) * 1000);
-  const custom = await bars({ type: 'minute', period: 60, chartMinutes: 75 }); assert.equal(asked.at(-1)[4], 15); assert.equal(custom[5], (at + 15 * 60e3) * 1000);
   const day = await bars({ type: 'daily', period: 1 }); assert.deepEqual(asked.at(-1).slice(1, 2), ['daily']); assert.equal(day[5], (at + 86400e3) * 1000);
 });
 
@@ -467,19 +465,29 @@ test('history reaches the real request: the frequency goes to Schwab; a 5-minute
   assert.equal(hourly.length, 1); assert.deepEqual([hourly[0].open, hourly[0].high, hourly[0].low, hourly[0].close, hourly[0].volume], [1000, 1500, 900, 1400, 150]);
 });
 
-test('a chart size above 60 minutes stays right: 150 minutes of volume on a 75-minute chart is 75 and 75', async () => {
+test('a chart asks for a bar that divides its size and the hour, so no row crosses a chart bar: 150 minutes on a 75-minute chart is 75 and 75', async () => {
   installFakeDom();
-  const { chartBarsRequest } = await import('../src/desk/panels/chart-panel.ts'), { historyBars } = await import('../src/desk/bars.ts');
+  const { chartBarsRequest, historyPeriod } = await import('../src/desk/panels/chart-panel.ts'), { historyBars } = await import('../src/desk/bars.ts');
+  // Sizes that divide the hour ask for themselves, as before.
+  for (const m of [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60]) assert.equal(historyPeriod(m), m);
+  assert.deepEqual([7, 25, 40, 45, 50, 65, 75, 78, 90, 100, 120, 130, 195, 240].map(historyPeriod), [1, 5, 20, 15, 10, 5, 15, 6, 30, 20, 60, 10, 15, 60]);
+  // Each divides its chart size and the hour, for every size up to a day.
+  for (let m = 1; m < 1440; m++) { const p = historyPeriod(m); assert.equal(m % p, 0, m + ' by ' + p); assert.equal(60 % p, 0, '60 by ' + p); const f = historyFrequency(p); assert.equal(m % f, 0, m + ' by Schwab bar ' + f); }
   const req = chartBarsRequest('schwab|US:SPY', 3, 75 * 60, 1793600000, true);
-  assert.deepEqual([req.type, req.period, req.chartMinutes], ['minute', 60, 75]);
-  const f = historyFrequency(req.chartMinutes); assert.equal(f, 15);
+  assert.deepEqual([req.type, req.period], ['minute', 15]);
+  const f = historyFrequency(req.period); assert.equal(f, 15);
   const open = 1793581200000, rows = Array.from({ length: 150 / f }, (_, i) => { const t = open + i * f * 60e3; return ['BAR', 1, 'US:SPY', 'minute', t * 1000, (t + f * 60e3) * 1000, 10, 11, 9, 10, f, 0, -1, -1, null, null, '', null]; });
   assert.deepEqual(historyBars(rows, 0.01, 75 * 60, open * 1000).map(b => b.volume), [75, 75]);
-  // What the capped period alone would have asked for: the volume lands in the wrong bar.
+  // A bar that does not divide the size puts the volume in the wrong bar.
   const thirty = Array.from({ length: 5 }, (_, i) => { const t = open + i * 30 * 60e3; return ['BAR', 1, 'US:SPY', 'minute', t * 1000, (t + 30 * 60e3) * 1000, 10, 11, 9, 10, 30, 0, -1, -1, null, null, '', null]; });
   assert.deepEqual(historyBars(thirty, 0.01, 75 * 60, open * 1000).map(b => b.volume), [90, 60]);
-  // Daily carries no size; another feed's days stay capped.
-  assert.deepEqual(chartBarsRequest('schwab|US:SPY', 365, 86400, 1793600000, false).chartMinutes, undefined);
+  // As measured on Rithmic ES: its 45-minute rows start on the clock, 15 minutes after the 17:00 Chicago open, and spill over a chart bar counted from the open. 15-minute rows do not.
+  const sessionOpen = Date.UTC(2026, 10, 2, 23, 0), oneMin = t => ['BAR', 1, 'x', 'minute', t * 1000, (t + 60e3) * 1000, 10, 11, 9, 10, 1, 0, -1, -1, null, null, '', null];
+  const minutes = Array.from({ length: 180 }, (_, i) => oneMin(sessionOpen + i * 60e3)), rowsOf = p => { const by = new Map(); for (const r of minutes) { const k = Math.floor(r[4] / (p * 60e6)) * p * 60e6; const x = by.get(k); if (x) x[10] += 1; else by.set(k, [...r.slice(0, 4), k, k + p * 60e6, ...r.slice(6)]); } return [...by.values()]; };
+  const volumes = p => historyBars(rowsOf(p), 0.01, 45 * 60, sessionOpen * 1000).map(b => b.volume);
+  assert.deepEqual(volumes(historyPeriod(45)), [45, 45, 45, 45]); assert.notDeepEqual(volumes(45), [45, 45, 45, 45]);
+  // Daily is one; another feed's days stay capped.
+  assert.equal(chartBarsRequest('schwab|US:SPY', 365, 86400, 1793600000, false).period, 1);
   const r = chartBarsRequest('rithmic|CME:ESZ6', 250, 300, 1793600000, true); assert.equal(r.start, 1793600000 - 60 * 86400);
 });
 

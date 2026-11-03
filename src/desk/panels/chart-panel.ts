@@ -108,10 +108,20 @@ function toggleColumn(c: ChartConfig, column: any, on: boolean) {
 /** Intraday days a chart may ask for: Schwab's bigger bars reach about 250 days, while 60 stays the limit elsewhere, so a chart set long and moved to another feed is not a huge request. */
 const SCHWAB_HISTORY_DAYS = 260;
 export function intradayHistoryDays(id: string, wanted: number) { return Math.min(wanted, String(id).startsWith('schwab|') ? SCHWAB_HISTORY_DAYS : 60); }
-/** The history request of a chart: `period` is capped at 60 for the feeds, `chartMinutes` is the chart's real size, which Schwab's path needs to pick a bar that divides it. */
+/**
+ * The bar size to ask a feed for: it must divide the chart's size and the hour. Feeds line their bars up with the clock (measured on Rithmic
+ * and Schwab, November 3) and a chart bar counts from the session open unless its size divides the hour, and each row lands whole in one
+ * chart bar. So 45 minutes asks for 15, 75 for 15, 120 for 60 and 7 for 1; a row that crossed a chart bar's edge would put its prices and volume in the wrong bar.
+ */
+export function historyPeriod(minutes: number) {
+  if (!Number.isInteger(minutes) || minutes <= 0) return Math.min(60, minutes);
+  let a = minutes, b = 60; while (b) [a, b] = [b, a % b];
+  return a;
+}
+/** The history request of a chart. */
 export function chartBarsRequest(id: string, wanted: number, seconds: number, end: number, profile: boolean) {
   const daily = seconds >= 86400, start = end - (daily ? wanted : intradayHistoryDays(id, wanted)) * 86400;
-  return { id, type: daily ? 'daily' : 'minute', period: daily ? 1 : Math.min(60, seconds / 60), ...(daily ? {} : { chartMinutes: seconds / 60 }), start, end, profile, startDate: ymd(start), endDate: ymd(end) };
+  return { id, type: daily ? 'daily' : 'minute', period: daily ? 1 : historyPeriod(seconds / 60), start, end, profile, startDate: ymd(start), endDate: ymd(end) };
 }
 
 export function createChartPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
@@ -267,7 +277,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     const bars = (c: string, type: 'daily' | 'minute', period: number) => ctx.conn.request('bars', { id: source + '|' + inst.exchange + ':' + c, type, period, start, end, profile: type === 'minute', startDate: ymd(start), endDate: ymd(end) }, 300000).then((r: any) => r.rows || []);
     return continuousHistoryOf({ symbol: inst.symbol, exchange: inst.exchange, root, tickSize: inst.tickSize, clockMs, mode, rollRows, rule, nextTradeDate,
       rollAt: date => deskCalendar.daySchedule(inst.exchange, root, date).open ?? Date.parse(date + 'T00:00:00Z'),
-      fetch: c => bars(c, 'daily', 1), intraday: opts.seconds ? { fetch: c => bars(c, 'minute', Math.min(60, opts.seconds! / 60)) } : undefined });
+      fetch: c => bars(c, 'daily', 1), intraday: opts.seconds ? { fetch: c => bars(c, 'minute', historyPeriod(opts.seconds! / 60)) } : undefined });
   }
 
   area.addEventListener('chart-pick-range', (e: Event) => pickRange((e as CustomEvent).detail));
@@ -475,7 +485,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
         ...[1, 2, 3, 5].map(n => ({ label: 'Tick data with ' + n + ' earlier session' + (n > 1 ? 's' : '') + ' of tick history (provider trades; ≤ 1,000,000 prints)', checked: c.historyPrecision === 'tick' && c.tickSessions === n, action: () => apply({ historyPrecision: 'tick', tickSessions: n }) })),
         { separator: true },
         ...[1, 3, 5, 10, 20, 60].map(d => ({ label: 'Intraday history: ' + d + ' day' + (d > 1 ? 's' : ''), checked: c.historyDays === d, action: () => apply({ historyDays: d }) })),
-        ...(marketId?.startsWith('schwab|') ? [120, 250].map(d => ({ label: 'Intraday history: ' + d + ' days (Schwab; how far back depends on the bar size)', checked: c.historyDays === d, action: () => apply({ historyDays: d }) })) : []),
+        ...(marketId?.startsWith('schwab|') ? [120, 250].map(d => ({ label: 'Intraday history: ' + d + ' days (Schwab; how far back depends on the bar size; the window pauses ' + (d === 120 ? 'a few seconds' : 'about 15 seconds') + ' while it loads)', checked: c.historyDays === d, action: () => apply({ historyDays: d }) })) : []),
         { separator: true },
         ...[90, 365, 730, 1825, 3650].map(d => ({ label: 'Day / week / month history: ' + (d >= 365 ? d / 365 + ' year' + (d > 365 ? 's' : '') : d + ' days'), checked: c.periodDays === d, action: () => apply({ periodDays: d }) })),
         { separator: true },
