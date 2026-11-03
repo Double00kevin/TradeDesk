@@ -13,7 +13,7 @@ export const LINK_COLORS: Record<string, string> = { none: 'transparent', red: '
 // ---- Select-instrument dialog wording (Monday November 2, 2026 items 2, 8, 9; pure, tested) ---------------------------------
 const SOURCE_NAMES: Record<string, string> = { schwab: 'the Schwab source', rithmic: 'Rithmic', sim: 'the simulator' };
 /**
- * What the dialog says when the search request fails. A source that answers `unsupported-on-<source>` (Schwab: it
+ * What the dialog says when the search request fails. A source that answers `unsupported-on-<source>` (an adapter that
  * looks up exact tickers only) is explained in plain words — name search is not available there, the exact ticker row (when
  * shown) can still be selected. Any other failure keeps its message.
  */

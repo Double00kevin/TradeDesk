@@ -114,13 +114,13 @@ test('items 8 and 9: the CME product buttons apply to the futures exchanges only
   assert.equal(linkedNoteText('green'), 'Selecting changes every linked panel (link group green): the other charts, the DOM, heatmap and gamma panels in that group switch to the same instrument.');
   assert.equal(linkedNoteText('none'), null); assert.equal(linkedNoteText(null), null); assert.equal(linkedNoteText(undefined), null);
 });
-test('items 2, 8, 9 in the dialog itself: Schwab source → buttons hidden, US note shown, link note present, name search explained, exact ticker row kept', async () => {
+test('items 2, 8, 9 in the dialog itself: Schwab → buttons hidden, US note shown; an adapter without name search → explained, exact ticker row kept; link note present', async () => {
   const { doc } = installFakeDom();
   doc.addEventListener = () => {}; doc.removeEventListener = () => {};
   const { DeskContext } = await import('../src/desk/context.ts');
   const calls = [];
-  const conn = { request: async (op, args) => { calls.push([op, args]); if (op === 'search') throw Error('unsupported-on-schwab'); return {}; }, send() {} };
-  const stores = { status: { sources: { schwab: { state: 'connected', adapter: { label: 'Stocks / ETFs (Schwab)' } } } }, stores: new Map() };
+  const conn = { request: async (op, args) => { calls.push([op, args]); if (op === 'search') throw Error('unsupported-on-tradeonly'); return {}; }, send() {} };
+  const stores = { status: { sources: { tradeonly: { state: 'connected', adapter: { label: 'Stocks by trade (adapter)' } } } }, stores: new Map() };
   const ctx = new DeskContext(conn, stores);
   const pending = ctx.pickInstrument(doc, undefined, { linked: 'green' });
   await settle();
@@ -134,17 +134,18 @@ test('items 2, 8, 9 in the dialog itself: Schwab source → buttons hidden, US n
   const exchange = modal.querySelectorAll('select')[1];
   assert.equal(exchange.value, 'US'); assert.equal(quick.style.display, 'none'); assert.equal(usNote.style.display, '');
   assert.equal(usNote.textContent, 'US stocks and ETFs: type the exact ticker (for example SPY or SPCX). The futures product buttons apply to the CME exchanges.');
-  // Typing SPY: the exact-ticker row is shown and selectable; the failed name search is explained, not "Search unavailable: unsupported-on-schwab".
+  // An adapter source on US equities without name search. Typing SPY: the exact-ticker row is shown and selectable; the failed name search is explained, not "Search unavailable: unsupported-on-tradeonly".
+  source.value = 'tradeonly'; source.dispatchEvent({ type: 'change' }); exchange.value = 'US';
   const query = modal.querySelector('input'); query.value = 'SPY'; query.dispatchEvent({ type: 'input' });
   await settle(350); await settle();
   assert.deepEqual(calls.map(x => x[0]), ['search']);
   const results = modal.querySelector('.pick-results');
   assert.equal(results.querySelector('.pick-row.typed b').textContent, 'SPY');
-  assert.equal(results.querySelector('.pick-search-unavailable').textContent, 'Name search is not available on the Schwab source: it looks up exact tickers only. The exact ticker shown above can be selected.');
-  assert.ok(!results.textContent.includes('unsupported-on-schwab'));
-  // Selecting the exact row chooses schwab|US:SPY.
+  assert.equal(results.querySelector('.pick-search-unavailable').textContent, 'Name search is not available on tradeonly: it looks up exact tickers only. The exact ticker shown above can be selected.');
+  assert.ok(!results.textContent.includes('unsupported-on-tradeonly'));
+  // Selecting the exact row chooses tradeonly|US:SPY.
   results.querySelector('.pick-row.typed').click();
-  assert.equal(await pending, 'schwab|US:SPY');
+  assert.equal(await pending, 'tradeonly|US:SPY');
   // Without a link group the dialog carries no link note.
   const again = ctx.pickInstrument(doc); await settle();
   const m2 = doc.body.querySelector('.modal'); assert.equal(m2.querySelector('.pick-linked-note'), null);

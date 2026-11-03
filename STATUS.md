@@ -1,11 +1,11 @@
 <a id="oct10-resume"></a>
 ## Current status — November 3, 2026
 
-**Goal:** the PROJECT.md Complete scope, i.e. all 221 rows of [ACCEPTANCE](docs/ACCEPTANCE.md) accepted on the desk, in the order of the three [product outcomes](PROJECT.md#product-outcomes) (Kevin, October 26): Foundation (V1) first; after it, the Capabilities work and the committed Differentiation milestones G1–G3 / A1–A3 (custom GEX analytics, embedded AI; [PROJECT](PROJECT.md#differentiation-milestones), outside the 227 count until their acceptance contracts exist, not yet authorized for implementation) prioritized together by analytical value, dependencies and practical importance. TradeDesk is Kevin's own platform; the DeepCharts products are references ([vision](PROJECT.md#product-vision)). Analysis only, any instrument, on live Rithmic (R|Trader Pro, Allow Plug-ins) plus Schwab. **Commits and install history:** `git log` and the handoffs.
+**Goal:** the PROJECT.md Complete scope, i.e. all 221 rows of [ACCEPTANCE](docs/ACCEPTANCE.md) accepted on the desk, in the order of the three [product outcomes](PROJECT.md#product-outcomes) (Kevin, October 26): Foundation (V1) first; after it, the Capabilities work and the committed Differentiation milestones G1–G3 / A1–A3 (custom GEX analytics, embedded AI; [PROJECT](PROJECT.md#differentiation-milestones), outside the 221 count until their acceptance contracts exist, not yet authorized for implementation) prioritized together by analytical value, dependencies and practical importance. TradeDesk is Kevin's own platform; the DeepCharts products are references ([vision](PROJECT.md#product-vision)). Analysis only, any instrument, on live Rithmic (R|Trader Pro, Allow Plug-ins) plus Schwab. **Commits and install history:** `git log` and the handoffs.
 
 **Accepted on the desk: 154 of 221.** Features 49/89, E records 17/28, additional capabilities 5/16, study inventory 83/88. Per-row evidence is in the [PROJECT](PROJECT.md) notes ("Accepted on the desk October …"); the list and its sources are in the [acceptance status](docs/handoff/2026-10-24-acceptance-status.md).
 
-**Not yet accepted: 67 rows** — 57 BUILT (the bounded capability exists in source and waits for acceptance), 9 PARTIAL (a related implementation exists, but the agreed behaviour or its acceptance is unfinished) and 1 UNRESOLVED (F03: conflicting records). Not all 66 are fully built. What each one still needs:
+**Not yet accepted: 67 rows** — 57 BUILT (the bounded capability exists in source and waits for acceptance), 9 PARTIAL (a related implementation exists, but the agreed behaviour or its acceptance is unfinished) and 1 UNRESOLVED (F03: conflicting records). Not all 67 are fully built. What each one still needs:
 
 | Needs | Rows | What |
 |---|---|---|

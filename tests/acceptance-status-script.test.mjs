@@ -164,7 +164,7 @@ test('judgeRow and acceptanceStatus: by hand — noted rows, candidates, pending
 test('the real documents: 221 rows (89 / 28 / 16 / 88), every row has a PROJECT line, and STATUS agrees with the PROJECT notes', async () => {
   const [acceptance, project, status] = await Promise.all(['docs/ACCEPTANCE.md', 'PROJECT.md', 'STATUS.md'].map(f => readFile(join(ROOT, f), 'utf8')));
   const rows = parseAcceptance(acceptance);
-  assert.deepEqual(['feature', 'record', 'capability', 'study'].map(k => rows.filter(r => r.kind === k).length), [95, 28, 16, 88]);
+  assert.deepEqual(['feature', 'record', 'capability', 'study'].map(k => rows.filter(r => r.kind === k).length), [89, 28, 16, 88]);
   const r = acceptanceStatus({ acceptance, project, status, store: join(ROOT, 'no-such-store') }); // no reports: the consistency checks only
   assert.deepEqual(r.problems.filter(p => /no PROJECT row/.test(p)), [], 'every acceptance row maps to a PROJECT row');
   assert.deepEqual(r.problems.filter(p => /STATUS/.test(p)), [], 'STATUS counts equal the PROJECT notes');

@@ -543,3 +543,10 @@ test('service keeps the Schwab facts on the source status and answers movers/hou
   assert.equal(replies[3].ok, false);
   await svc.stop(); f.close(); rmSync(dir, { recursive: true });
 });
+
+test('the credential helper allows exactly the Schwab token: anything else is refused', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { SCHWAB_TARGET } = await import('../server/desk/schwab.mjs');
+  const cs = await readFile(new URL('../scripts/desk/CredStore.cs', import.meta.url), 'utf8');
+  assert.deepEqual([...cs.match(/Allowed = \{([^}]*)\}/)[1].matchAll(/"([^"]+)"/g)].map(m => m[1]), [SCHWAB_TARGET]);
+});
