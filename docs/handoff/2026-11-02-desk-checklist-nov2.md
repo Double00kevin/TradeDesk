@@ -2,7 +2,7 @@
 
 ## Visible outcome
 
-Nothing changes on the desk; this branch is documents. The install's five-item checklist passed on the live desk, three new findings are written down, Kevin's chart with prints and book is in the queue as row F20.07, and the merged working folders and local branches on this PC are gone.
+Nothing changes on the desk; this branch is documents.
 
 ## Desk checklist
 
