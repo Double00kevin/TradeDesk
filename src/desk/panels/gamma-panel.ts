@@ -315,7 +315,8 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     const [r, q] = carry.value.split(':').map(Number), model = chain.source === 'schwab' ? 'bs' : 'black76';
     // Only the chain and the selection change these numbers, and a wide selection takes about a second: not on every print.
     const memoKey = JSON.stringify(viewSelection()) + r + ':' + q + ':' + project(1);
-    let a: any; try { a = envMemo?.chain === chain && envMemo.key === memoKey ? envMemo.a : optionAnalytics(picked, { spot: chain.spot, model, r, q, project }); envMemo = { chain, key: memoKey, a }; } catch (e) { envTable.replaceChildren(h('tr', { doc }, h('td', { class: 'dim', doc }, (e as Error).message))); return; }
+    const held = envMemo;
+    let a: any; try { a = held && held.chain === chain && held.key === memoKey ? held.a : optionAnalytics(picked, { spot: chain.spot, model, r, q, project }); envMemo = { chain, key: memoKey, a }; } catch (e) { envTable.replaceChildren(h('tr', { doc }, h('td', { class: 'dim', doc }, (e as Error).message))); return; }
     const px = (x: number) => { const tick = inst ? toTick(inst, project(x)) : null; return inst && tick != null ? formatTick(inst, tick) : project(x).toFixed(2); };
     const rows: [string, string, string][] = [];
     rows.push(['Regime at spot (spot-repriced)', a.curve.regime + ' gamma', fmtBig(a.curve.atSpot) + ' $/1%']);
