@@ -706,7 +706,7 @@ export class GexService {
           const spec = CHAIN_SIZES[size]; let timer = null;
           try {
             const asked = this.wideChain(sym, size); asked.catch(() => {}); // a late failure is kept in wideChains
-            const w = await Promise.race([asked, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('no answer yet')), this.wideWaitMs); timer.unref?.(); })]);
+            const w = await Promise.race([asked, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('no answer yet')), this.wideWaitMs); })]);
             out.chain = w.packed; out.wide = { size, label: spec.label, days: spec.days, at: w.at, truncated: w.truncated }; out.note = '';
           } catch (e) { out.note = 'Schwab did not answer ' + sym + ' with ' + spec.label + ' (' + String(e.message || e) + ')' + (out.chain ? '; showing the standard chain.' : '; no standard chain yet.'); }
           finally { clearTimeout(timer); }
