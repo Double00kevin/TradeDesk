@@ -529,7 +529,7 @@ export function bookSnapshot(r) {
  * recvMs }. A venue whose snapshot was received more than `staleMs` before `nowMs` is left out. Per price the sizes and the
  * market-maker counts are summed and the makers of both venues are listed, each tagged with its venue: [venue, id, size,
  * quoteTimeMs], largest first. The same firm with the same size and quote time in both services is one quote (SPY, November 2,
- * 2026: NSDQ 40 at the same time in N and Q): counted once and tagged with both venues, 'Q+N'. A firm with a different size or
+ * 2026: NSDQ 40 at the same time in N and Q): counted once and tagged with both venues, 'N+Q'. A firm with a different size or
  * time in the other service stays a second quote: no order id exists to say otherwise. Bids are
  * sorted highest first, asks lowest first. Returns { time (the newest snapshot time, ms), bids, asks, venues { code →
  * snapshot time ms } (the venues in the merge), stale [codes left out] }.
@@ -546,7 +546,7 @@ export function mergeBooks(venues, nowMs, staleMs = BOOK_STALE_MS) {
         at[1] += s; at[2] += n || 0;
         for (const m of makers || []) {
           const same = m[2] > 0 ? at[3].find(x => !x[0].split('+').includes(code) && String(x[1]).toLowerCase() === String(m[0]).toLowerCase() && x[2] === m[1] && x[3] === m[2]) : null;
-          if (same) { same[0] += '+' + code; at[1] -= m[1]; if (n) at[2]--; } else at[3].push([code, m[0], m[1], m[2]]);
+          if (same) { same[0] = [...same[0].split('+'), code].sort().join('+'); at[1] -= m[1]; if (n) at[2]--; } else at[3].push([code, m[0], m[1], m[2]]);
         }
         sides[side].set(p, at);
       }

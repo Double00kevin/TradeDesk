@@ -3,15 +3,18 @@
 ## What you see
 
 - **GEX levels:** an impossible gamma value from Schwab no longer moves them. When one is replaced, the gamma panel's info line says so.
-- **Live near-price updates:** the levels and profile now follow the streamed near-price contracts between chain requests, as the text always claimed. The zero-gamma curve and expected moves still follow the chain, and the text now says that.
+- **After the close:** the day's expired contracts leave the main levels, as they already did in the gamma panel, so the evening ES and NQ levels and the panel agree.
+- **Live near-price updates:** the levels table and the chart's GEX column now follow the streamed near-price contracts between chain requests. The panel's profile view, activity levels and coverage follow the chain, and the panel now says so.
 - **SPY book:** the same firm with the same size and quote time in both Schwab book services counts once, listed as "NYSE book + Nasdaq book" in the hover.
 - **Market-maker hover:** quote times read "10:00:04.176 New York", not "10:00:04.176Z".
-- **ES / NQ index check:** a failed check is tried again after 15 minutes, not the next day. ES and NQ will usually still use SPY and QQQ, because Schwab's index chains show open interest on too few contracts; the screen states the reason.
+- **ES / NQ levels can move to SPX / NDX strikes.** A failed index check is tried again after 15 minutes, from 08:00 to 16:15 New York on weekdays, not the next day. On most recorded days the index chains pass for a large part of the session (below), so expect index strikes during the day and SPY / QQQ when they do not pass; the screen states which and why. A chain that stops passing stays on SPY / QQQ for 15 minutes, so the levels do not change route with every chain.
 
 ## What changed
 
 - `src/core/gex.mjs`: `gammaOutliers`, used by `selectNear` (main levels) and `selectChain` (panels). A gamma is replaced by the model's only when it is above 0.05, at least 5 times the model's from the contract's own IV, and at least 5 times the other side's at the same strike and expiry. The chain and the saved captures keep Schwab's raw value.
-- `server/desk/gex.mjs`: `applyLive` rebuilds the selection when newer records arrive; `INDEX_RETRY_MS` (15 minutes) on a failed index check.
+- `server/desk/gex.mjs`: `applyLive` rebuilds the selection when newer records arrive (a streamed zero or an empty IV does not replace what the chain has); `INDEX_RETRY_MS` (15 minutes) on a failed index check and on a chain that stops passing.
+- `selectNear` leaves out a contract at or after its expiry, as `selectChain` does.
+- `server/desk/snapshot.mjs`: the venue tag `N+Q` passes through the snapshot API, whose text now says the quote time is New York time of day.
 - `server/desk/schwab.mjs`: `mergeBooks` counts an exact duplicate once and tags it `N+Q`. No quote time, a different size or a different time stays two quotes, since no order id exists to prove otherwise.
 - `src/desk/makers.ts`, `src/core/capabilities.mjs`: the time label and the book label. The one-second limit is named as the desk's, not Schwab's.
 - A test and the name table no longer say Schwab lacks name search.
@@ -35,6 +38,20 @@ Examples: QQQ November 2 15:03 UTC, peak 680 → 700 with the price at 694.91; S
 
 **A correction:** on November 2 I reported walls moving in 38 of 380 QQQ snapshots on October 30. That came from a rougher filter that also flagged real near-the-close values, where the call and put agree. With the call-and-put check, walls did not move in any of these snapshots.
 
+**After the close, the review's examples:** SPY October 30 23:16:56 UTC, the 757 put at 3.984 with open interest 8,679 made 757 the peak and 762 the call wall; QQQ October 30 20:31 UTC, the 692 put at 4.963. Those contracts have expired and now leave the selection.
+
+**Index open-interest share of the selected contracts, from captures:**
+
+| Day | Result |
+|---|---|
+| $NDX Oct 22 | passes 12:07–16:33 UTC, on and off from 14:47 |
+| $NDX Oct 23 | passes 15:08–22:08 UTC |
+| $NDX Oct 26 | passes 12:51–22:09 UTC |
+| $NDX Oct 30 | passes 13:14–13:26 UTC, then about 62 of 160 |
+| Nov 3 | $NDX 126 of 160, $SPX 160 of 160 |
+
+**A second correction:** I told Kevin on November 3 that ES and NQ would probably stay on SPY and QQQ. These recordings say otherwise.
+
 **Maker time:** against the snapshot times on November 2, Schwab's quote time minus New York time of day has a median of 0 to 1 second across three hours (one sampled hour had only 2 readings).
 
 ## Checks
@@ -44,6 +61,11 @@ The local gate and the review are reported on the PR. New tests use values worke
 ## Limits
 
 - If both sides of a strike are wrong together, the check misses it.
+- **Index gamma stays coarse.** Schwab's index chains carry only a few distinct gamma values (2 to 9 across about 4,500 NDX contracts). On the one NDX snapshot compared, the top strikes matched a model and the total differed by about 14%. Index-strike levels will be used more often after this change, so treat their dollar totals as rough.
+- **The duplicate fix is small.** In SPY's 15:00 UTC hour on November 2 it removes 0.11% of the shares shown. Up to about 3.3% remains possibly double-counted: the same firm at the same price with a different size or time, which cannot be proven the same.
+- **Streamed values:** no recording of the option stream exists, so they were checked with hand-made records and need a live look at install.
+- **Maker time** data starts after the November 1 clock change, so New York time and a fixed five-hour offset cannot be told apart until the clocks change again.
+- **Index retries** save a chain capture each try: at most about 130 KB per index every 15 minutes in the retry hours, about 8 MB a day if both are refused all day.
 - Rounded gamma on SPY and QQQ remains: the levels hold, the dollar totals can be off by up to about 20%.
 - The 50% open-interest rule for index chains is unchanged. On October 30 regular hours, NDX had open interest on 61 of 160 selected contracts, so it would still be refused.
 - The one-second book limit is unchanged, so Schwab's own delivery rate is still not measured.
@@ -52,4 +74,5 @@ The local gate and the review are reported on the PR. New tests use values worke
 
 1. A QQQ or SPY gamma panel draws its levels, with the near-price streaming note present.
 2. A SPY DOM level hover shows New York times.
-3. ES and NQ gamma levels draw from SPY and QQQ, with the reason stated.
+3. ES and NQ gamma levels draw, and the panel states whether they come from index strikes or SPY / QQQ, and why.
+4. On a SPY or QQQ gamma panel, the live near-price line updates and a level moves between chain requests.

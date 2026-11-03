@@ -144,7 +144,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
       : spotNote ? 'Schwab\'s underlying price for the chain and its underlying "last" differ by less than the 15-minute rule, so spot is Schwab\'s underlying price. Every level uses spot.' : '';
     if (chain) lines.push(h('div', { doc, title: spotTitle }, h('b', { doc }, asOf.value === 'live' && !replay ? 'Chain ' : 'AS-OF '), `${chain.underlying} ${chain.source} chain ${NY_TIME.format(new Date(chain.capturedAt))} · spot ${chain.spot}${spotNote}` + (chain.delayed ? ' · delayed' : '') + (reply?.ratio && reply.ratio !== 1 ? ` · ×${reply.ratio.toFixed(4)} to ${s?.inst?.symbol ?? 'chart'}` : '')));
     if (reply?.note) lines.push(h('div', { class: 'dim', doc }, reply.note));
-    if (reply?.live?.symbols && asOf.value === 'live' && !replay) lines.push(h('div', { class: 'dim', doc }, `Live level 1 (LEVELONE_OPTIONS): ${reply.live.symbols} near-ATM contracts${reply.live.at ? ' · latest ' + NY_TIME.format(new Date(reply.live.at)) : ' · waiting'} — IV, Greeks, OI and volume between chain polls`));
+    if (reply?.live?.symbols && asOf.value === 'live' && !replay) lines.push(h('div', { class: 'dim', doc }, `Live level 1 (LEVELONE_OPTIONS): ${reply.live.symbols} near-ATM contracts${reply.live.at ? ' · latest ' + NY_TIME.format(new Date(reply.live.at)) : ' · waiting'} — the levels table and the chart follow them between chain polls; the profile view, activity levels and coverage follow the chain`));
     if (reply?.captureError) lines.push(h('div', { doc, style: { color: t.warn } }, reply.captureError));
     info.replaceChildren(...lines);
     const inst = s?.inst, last = s?.last ?? null;

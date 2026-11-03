@@ -172,7 +172,7 @@ export function gexLevels(g, project = x => x) {
 /**
  * Contract selection used for the levels (TTD-V2 "near2_40" map view, the same rule as
  * src/options-map.mjs, for any underlying): expirations from today (New York date) to 45 days
- * out; complete Greeks, integer open interest ≥ 0, CALL/PUT, positive strike, gamma ≥ 0 and the
+ * out, without a contract at or after its expiry (selectChain's rule); complete Greeks, integer open interest ≥ 0, CALL/PUT, positive strike, gamma ≥ 0 and the
  * standard 100 multiplier; then the nearest `expirations` expiration dates and, per expiration,
  * the `strikes` strikes nearest the underlying price (ties → lower strike).
  */
@@ -182,7 +182,7 @@ export function selectNear(chain, { expirations = 2, strikes = 40, days = 45 } =
   const groups = new Map(); let excluded = 0;
   for (const c of chain.contracts) {
     const exp = typeof c.expiration_date === 'string' ? c.expiration_date.slice(0, 10) : '';
-    const ok = /^\d{4}-\d{2}-\d{2}$/.test(exp) && exp >= today && exp <= last && ['delta', 'gamma', 'theta', 'vega', 'rho'].every(k => Number.isFinite(c[k]))
+    const ok = /^\d{4}-\d{2}-\d{2}$/.test(exp) && exp >= today && exp <= last && chain.capturedAt < optionExpiryMs(exp, c.settlement_type === 'A' ? 'A' : 'P') && ['delta', 'gamma', 'theta', 'vega', 'rho'].every(k => Number.isFinite(c[k]))
       && Number.isInteger(c.open_interest) && c.open_interest >= 0 && (c.put_call === 'CALL' || c.put_call === 'PUT') && c.strike > 0 && c.gamma >= 0 && c.multiplier === 100;
     if (!ok) { excluded++; continue; }
     if (!groups.has(exp)) groups.set(exp, new Map());
