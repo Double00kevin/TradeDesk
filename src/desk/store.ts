@@ -20,7 +20,8 @@ export type AlertRule = { id: string; market: string; kind: string; params: any;
 export type OptionChainReply = { underlying: string | null; chain: any | null; ratio: number | null; ratioBasis: string | null; captures: { date: string; times: number[] }[]; asOf: number | null; note: string; captureError: string | null;
   // Schwab extras (server/desk/gex.mjs chainFor): expiration chain entries and the live LEVELONE_OPTIONS subset.
   expirations?: { date: string; dte: number | null; type: string | null; typeLabel: string; standard: boolean | null; settlement: string | null; roots: string[] }[] | null; expirationsNote?: string;
-  live?: { at: number | null; symbols: number; contracts: any[] } | null };
+  live?: { at: number | null; symbols: number; contracts: any[] } | null;
+  wide?: { size: string; label: string; days: number; at: number; truncated: boolean } };
 export type GexLevel = { kind: string; label: string; source: number; price: number; zeroDte: boolean };
 export type GexResult = { market: string; source: 'cme' | 'schwab' | 'none'; status: 'ok' | 'stale' | 'loading' | 'unavailable'; label?: string; reason: string; capturedAt?: number; computedAt?: number; stamp?: string; underlying?: string; spot?: number; ratio?: number; projectedTo?: string; method?: any;
   levels: GexLevel[]; profile: { strike: number; price: number; net: number; call: number; put: number; callOi: number; putOi: number; gross: number }[]; totals?: { call: number; put: number; net: number }; contracts?: number };
@@ -376,7 +377,7 @@ export class Stores {
     return () => { if (done) return; done = true; const x = this.gexRefs.get(id); if (!x) return; if (--x.n <= 0) { this.gexRefs.delete(id); this.conn.send({ op: 'gex-unwatch', id }); } };
   }
   /** Option chain behind the gamma panel's profiles: at = null → current chain (replay: capture at or before its position); at = ms → stored capture at or before that time. */
-  async requestChain(id: string, at: number | null = null): Promise<OptionChainReply> { return await this.conn.request('gex-chain', { id, at }, 30000) as any; }
+  async requestChain(id: string, at: number | null = null, size: string | null = null): Promise<OptionChainReply> { return await this.conn.request('gex-chain', { id, at, ...(size ? { size } : {}) }, 30000) as any; }
   onGex(fn: (id: string) => void) { this.gexListeners.add(fn); return () => { this.gexListeners.delete(fn); }; }
   private alertsChanged(event: AlertEvent | null) { for (const fn of this.alertListeners) fn(event); }
   /** Rule list changes (event null) and fired alerts. */

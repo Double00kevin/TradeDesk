@@ -32,7 +32,7 @@ import { judge, seekKind, missLine, memoryReport, HEAP_BUDGET_BYTES, HEAP_PRESSU
 import { HEAP_REFUSE_BYTES } from './hub-metrics.mjs';
 import { AlertEngine } from './alerts.mjs';
 import { PatternStore } from './patterns.mjs';
-import { GexService, CAPTURE_TICK_MS } from './gex.mjs';
+import { GexService, CAPTURE_TICK_MS, CHAIN_SIZES } from './gex.mjs';
 import { BookMakers } from './book-makers.mjs';
 import { SchwabSource } from './schwab.mjs';
 import { WindowsCredStore } from './credstore.mjs';
@@ -832,7 +832,8 @@ export class DeskService {
         case 'gex-chain': { // option chain for the gamma panel's profiles; at = null (current) or a captured time (ms)
           if (typeof m.id !== 'string' || !this.markets.has(m.id)) throw Error('Unknown market');
           const at = m.at == null ? null : Number(m.at); if (at != null && !(Number.isFinite(at) && at > 0)) throw Error('Invalid time');
-          return reply({ ok: true, ...(await this.gex.chainFor(m.id, at)) });
+          const size = m.size == null ? null : String(m.size); if (size != null && !Object.hasOwn(CHAIN_SIZES, size)) throw Error('Invalid chain size');
+          return reply({ ok: true, ...(await this.gex.chainFor(m.id, at, size)) });
         }
         case 'gex-series': { // option series from stored captures for a range (past days; a replay capped at its clock) — docs/OPTIONS.md §15
           if (typeof m.id !== 'string' || !this.markets.has(m.id)) throw Error('Unknown market');

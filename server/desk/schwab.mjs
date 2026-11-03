@@ -187,6 +187,10 @@ export class SchwabApi {
     const day = nyDate(nowMs), to = nyDate(nowMs + 45 * DAY);
     return this.get('/marketdata/v1/chains', { symbol, strikeCount: 80, fromDate: day, toDate: to, includeUnderlyingQuote: 'true' });
   }
+  /** A chain of another size, for the gamma panel's own view (GexService.wideChain). */
+  chainSized(symbol, { strikeCount, range, days }, nowMs = this.now()) {
+    return this.get('/marketdata/v1/chains', { symbol, ...(strikeCount ? { strikeCount } : {}), ...(range ? { range } : {}), fromDate: nyDate(nowMs), toDate: nyDate(nowMs + days * DAY), includeUnderlyingQuote: 'true' });
+  }
   /** Every root node of one symbol's quote (quote, reference, fundamental, extended, regular), and the ETF's indicative value if this reply carries it (`details` asks by name otherwise). */
   quoteDetails(symbol) { return this.get('/marketdata/v1/quotes', { symbols: symbol, indicative: 'true' }); }
   /** Company fundamentals (GET /instruments, projection fundamental). */

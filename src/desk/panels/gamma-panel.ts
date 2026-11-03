@@ -48,10 +48,12 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   const units = sel(doc, 'GEX units', Object.entries(EXPOSURE_UNITS).map(([k, v]: [string, any]) => [k, v.label]), state.units || 'usd_1pct');
   const sign = sel(doc, 'Position (sign) model', [['classic', '+calls / −puts'], ['gross', 'Gross (no sign)']], state.sign || 'classic');
   const asOf = sel(doc, 'As-of time (captured chains)', [['live', 'Live / current']], 'live');
+  // Only this panel's view: the levels, the chart, alerts and the captures keep the standard chain.
+  const chainSize = sel(doc, 'Chain size for this panel: Schwab option chains, live only', [['standard', 'Chain: 80 strikes, 45 days'], ['days120', 'Chain: 80 strikes, 120 days'], ['days400', 'Chain: 80 strikes, 400 days'], ['allStrikes', 'Chain: all strikes, 45 days']], state.chainSize || 'standard');
   // Step 11c (docs/DEFINITIONS.md#options): what the canvas shows.
   const view = sel(doc, 'Canvas view', [['profile', 'Strike profile'], ['hedging', 'TD Hedging Profile (classic)'], ['heatmap', 'TD GEX Heatmap (classic)']], state.view || 'profile');
   const optionBookBtn = h('button', { class: 'btn small outline gamma-option-book', doc, title: 'One option\'s level 2 book from Schwab (OPTIONS_BOOK), streamed while this is open', onclick: () => void showOptionBook() }, 'Option book');
-  const controls = h('div', { class: 'panel-toolbar', doc, style: { flexWrap: 'wrap', gap: '4px' } }, view, weight, split, expiry, dteWindow, range, units, sign, carry, asOf, optionBookBtn);
+  const controls = h('div', { class: 'panel-toolbar', doc, style: { flexWrap: 'wrap', gap: '4px' } }, view, weight, split, expiry, dteWindow, range, units, sign, carry, asOf, chainSize, optionBookBtn);
   /** The nearest expiries' near-the-money contracts to choose from; the chosen one's book refreshes every 2 s while the dialog is open. */
   async function showOptionBook() {
     const chain = reply?.chain, list: any[] = optionBookChoices(chain, Date.now());
@@ -85,6 +87,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   expiry.addEventListener('change', () => { pendingExpiry = null; expiryNote = ''; });
   for (const [el, key] of [[weight, 'weight'], [split, 'split'], [expiry, 'expiry'], [dteWindow, 'window'], [range, 'range'], [units, 'units'], [sign, 'sign'], [carry, 'carry']] as [HTMLSelectElement, string][]) el.addEventListener('change', () => { state[key] = el.value; seen = ''; publish(); });
   asOf.addEventListener('change', () => { chainKey = ''; void loadChain(); });
+  chainSize.addEventListener('change', () => { state.chainSize = chainSize.value; chainKey = ''; void loadChain(); });
   view.addEventListener('change', () => { state.view = view.value; seen = ''; heatKey = ''; });
   canvas.addEventListener('mousemove', e => { const r = canvas.getBoundingClientRect(); hover = { x: e.clientX - r.left, y: e.clientY - r.top }; if (view.value === 'heatmap') seen = ''; });
   canvas.addEventListener('mouseleave', () => { hover = null; if (view.value === 'heatmap') seen = ''; });
@@ -104,7 +107,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     if (!marketId) return;
     const id = marketId, at = asOf.value === 'live' ? null : Number(asOf.value), n = ++loading;
     try {
-      const r = await ctx.stores.requestChain(id, at);
+      const r = await ctx.stores.requestChain(id, at, at == null && chainSize.value !== 'standard' ? chainSize.value : null);
       if (n !== loading || id !== marketId) return;
       reply = r; if (r.chain) r.chain = anchorChain(unpackChain(r.chain)); // the same anchor price as the server's levels (docs/OPTIONS.md §7)
       fillCaptures(r);
@@ -135,6 +138,11 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     const [minDte, maxDte] = dteWindow.value.split(':').map(Number);
     return { expiries: pendingExpiry ?? expiry.value, strikes: kind, count: kind === 'count' ? Number(n) : 40, pct: kind === 'pct' ? Number(n) : 5, minDte, maxDte };
   }
+  /** What this panel's own view selects: a longer chain's days replace the 45-day edge. selection() stays standard, since the chart and the heatmap read it. */
+  function viewSelection() {
+    const s = selection(), days = reply?.wide?.days ?? 45;
+    return days > 45 ? { ...s, days, maxDte: s.maxDte === 45 ? days : s.maxDte } : s;
+  }
   function render(g: GexResult | null, s: MarketStore | null) {
     const t = theme(), chain = reply?.chain;
     const replay = marketId?.startsWith('replay-');
@@ -157,6 +165,8 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
       : spotNote ? 'Schwab\'s underlying price for the chain and its underlying "last" differ by less than the 15-minute rule, so spot is Schwab\'s underlying price. Every level uses spot.' : '';
     if (chain) lines.push(h('div', { doc, title: spotTitle }, h('b', { doc }, asOf.value === 'live' && !replay ? 'Chain ' : 'AS-OF '), `${chain.underlying} ${chain.source} chain ${NY_TIME.format(new Date(chain.capturedAt))} · spot ${chain.spot}${spotNote}` + (chain.delayed ? ' · delayed' : '') + (reply?.ratio && reply.ratio !== 1 ? ` · ×${reply.ratio.toFixed(4)} to ${s?.inst?.symbol ?? 'chart'}` : '')));
     if (reply?.note) lines.push(h('div', { class: 'dim', doc }, reply.note));
+    if (reply?.wide) lines.push(h('div', { class: 'gamma-wide-note', doc, style: reply.wide.truncated ? { color: t.warn } : {} }, 'This panel shows a wider chain: ' + reply.wide.label + ', fetched at most every 5 minutes and not recorded. The GEX levels, the chart and alerts keep the standard chain.' + (reply.wide.truncated ? ' Schwab says it cut this chain short, so strikes or expiries may be missing.' : '')));
+    else if (chainSize.value !== 'standard' && !reply?.note) lines.push(h('div', { class: 'dim gamma-wide-note', doc }, 'Wider chains are for live Schwab option chains. This view uses the standard size.'));
     if (reply?.live?.symbols && asOf.value === 'live' && !replay) lines.push(h('div', { class: 'dim', doc }, `Live level 1 (LEVELONE_OPTIONS): ${reply.live.symbols} near-ATM contracts${reply.live.at ? ' · latest ' + NY_TIME.format(new Date(reply.live.at)) : ' · waiting'} — the GEX levels and the chart follow them between chain polls; zero gamma, major and minor gamma, expected moves, the profile view, activity levels and coverage follow the chain`));
     if (reply?.captureError) lines.push(h('div', { doc, style: { color: t.warn } }, reply.captureError));
     info.replaceChildren(...lines);
@@ -171,25 +181,27 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     if (!chain) { coverage.replaceChildren(); actTable.replaceChildren(); envTable.replaceChildren(); if (view.value !== 'profile') { if (view.value === 'hedging') clear(); return; } if (g) drawProfile(g.profile.map(r => ({ ...r, total: Math.abs(r.call) + Math.abs(r.put), byExpiry: {} })), 'gex', 'net', [], s, null); else clear(); return; }
     // Profiles from the chain.
     const ratio = reply?.ratio ?? 1, project = (x: number) => x * ratio;
-    let picked = selectChain(chain, selection());
+    const days = reply?.wide?.days ?? 45;
+    for (const o of Array.from(dteWindow.options) as HTMLOptionElement[]) if (o.value.endsWith(':45')) o.textContent = 'DTE ' + o.value.split(':')[0] + '–' + days;
+    let picked = selectChain(chain, viewSelection());
     // A saved expiry date (reopen; docs/OPTIONS.md#expiry-reopen) is chosen once the chain shows it; else say so and fall back.
     let restored: string | null = null;
     if (pendingExpiry) {
       const want = pendingExpiry; pendingExpiry = null;
       if ((picked.expirations as string[]).includes(want)) { restored = want; expiryNote = ''; }
-      else { expiryNote = 'Saved expiry ' + want + ' is not in this chain (expired or outside the days-to-expiry window); showing the nearest 2 expiries.'; restored = 'near'; picked = selectChain(chain, { ...selection(), expiries: 'near' }); }
+      else { expiryNote = 'Saved expiry ' + want + ' is not in this chain (expired or outside the days-to-expiry window); showing the nearest 2 expiries.'; restored = 'near'; picked = selectChain(chain, { ...viewSelection(), expiries: 'near' }); }
     }
     const prevExp = restored ?? expiry.value, dates = picked.expirations as string[];
     // Expiration and settlement types from Schwab's expiration chain when the desk has it (W weekly, S 3rd Friday, M end of month, Q quarterly; AM/PM).
     const xinfo = new Map<string, any>((reply?.expirations || []).map((x: any) => [x.date, x]));
     const expLabel = (d: string) => { const x = xinfo.get(d); return x ? d + ' · ' + (x.type || '?') + (x.settlement ? ' ' + x.settlement : '') + (x.standard === false ? ' · non-standard' : '') : d; };
-    expiry.replaceChildren(...EXPIRY_CHOICES.map(([v, l]) => opt(doc, v, l)), ...dates.map(d => opt(doc, d, expLabel(d))));
+    expiry.replaceChildren(...EXPIRY_CHOICES.map(([v, l]) => opt(doc, v, v === 'all' ? 'All ≤ ' + days + ' days' : l)), ...dates.map(d => opt(doc, d, expLabel(d))));
     expiry.value = prevExp; if (expiry.value !== prevExp) expiry.value = 'near';
     const p = optionProfile(picked, { weight: weight.value, units: units.value, sign: sign.value, spot: chain.spot, underlyingPointValue: chain.underlyingPointValue ?? 1, project });
     const c = picked.coverage;
     coverage.replaceChildren(
       h('div', { doc }, `${PROFILE_WEIGHTS[weight.value as keyof typeof PROFILE_WEIGHTS].label}${p.unit ? ' (' + p.unit + ')' : ''}${weight.value === 'gex' ? ' · ' + (sign.value === 'classic' ? '+calls/−puts' : 'gross') : ''} · net ${fmtBig(p.totals.net)} · calls ${fmtBig(p.totals.call)} · puts ${fmtBig(p.totals.put)} · expiries ${picked.chosen.join(', ') || 'none'}`),
-      h('div', { doc, style: { color: c.partial ? t.warn : '' } }, `${p.rows.length} strikes; per expiry ${c.paired} paired, ${c.callOnly} call-only, ${c.putOnly} put-only${c.partial ? ' · PARTIAL' : ''} · ${picked.contracts.length} contracts used · gamma ${c.gammaProvider} ${chain.gammaFrom || 'provider'} / ${c.gammaModelled} modelled from IV / ${c.noGamma} none · OI zero ${c.zeroOi}, missing ${c.noOi} · volume missing ${c.noVolume} · excluded: ${c.expired} expired, ${c.nonStandard} non-standard, ${c.beyondWindow} > 45 days, ${c.badRow} bad${p.skipped ? ` · ${p.skipped} lack this weight's inputs` : ''}`));
+      h('div', { doc, style: { color: c.partial ? t.warn : '' } }, `${p.rows.length} strikes; per expiry ${c.paired} paired, ${c.callOnly} call-only, ${c.putOnly} put-only${c.partial ? ' · PARTIAL' : ''} · ${picked.contracts.length} contracts used · gamma ${c.gammaProvider} ${chain.gammaFrom || 'provider'} / ${c.gammaModelled} modelled from IV / ${c.noGamma} none · OI zero ${c.zeroOi}, missing ${c.noOi} · volume missing ${c.noVolume} · excluded: ${c.expired} expired, ${c.nonStandard} non-standard, ${c.beyondWindow} > ${days} days, ${c.badRow} bad${p.skipped ? ` · ${p.skipped} lack this weight's inputs` : ''}`));
     if (expiryNote) coverage.append(h('div', { class: 'gamma-expiry-note', doc, style: { color: t.warn } }, expiryNote));
     const act = activityLevels(p, { spot: chain.spot, project });
     actTable.replaceChildren(h('tr', { doc }, ...['Level', 'Price', 'Strike', 'Value'].map(x => h('th', { doc }, x))),
@@ -287,7 +299,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     const rows: [string, string, string][] = [];
     rows.push(['Regime at spot (spot-repriced)', a.curve.regime + ' gamma', fmtBig(a.curve.atSpot) + ' $/1%']);
     // The label names this panel's selection: the chart level above is computed on the server's default selection, so the two can differ.
-    rows.push([`Zero gamma (spot-repriced; ${describeSelection(selection())})`, a.curve.zero == null ? 'none within ±10 %' : px(a.curve.zero), a.curve.roots.length > 1 ? a.curve.roots.length + ' roots: ' + a.curve.roots.map((x: number) => px(x)).join(', ') : `${a.curve.used} contracts${a.curve.skipped.noIv ? ', ' + a.curve.skipped.noIv + ' without IV left out' : ''}`]);
+    rows.push([`Zero gamma (spot-repriced; ${describeSelection(viewSelection())})`, a.curve.zero == null ? 'none within ±10 %' : px(a.curve.zero), a.curve.roots.length > 1 ? a.curve.roots.length + ' roots: ' + a.curve.roots.map((x: number) => px(x)).join(', ') : `${a.curve.used} contracts${a.curve.skipped.noIv ? ', ' + a.curve.skipped.noIv + ' without IV left out' : ''}`]);
     const e = a.envelopes;
     rows.push(['Major envelope (put → call)', e.major ? px(e.major.low) + ' – ' + px(e.major.high) : '—', `call ${e.majorCall ?? '—'} / put ${e.majorPut ?? '—'} strike`]);
     rows.push(['Minor envelope (put → call)', e.minor ? px(e.minor.low) + ' – ' + px(e.minor.high) : '—', `call ${e.minorCall ?? '—'} / put ${e.minorPut ?? '—'} strike`]);

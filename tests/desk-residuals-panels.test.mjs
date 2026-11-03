@@ -294,3 +294,33 @@ test('gamma panel: a saved expiry date is selected once the chain lists it; a mi
   const z = createGammaPanel(new DeskContext({ request: async () => ({}) }, stores2), { marketId: id, link: 'none', expiry: '2026-11-06' }, doc, () => {});
   assert.equal(z.state().expiry, '2026-11-06'); z.dispose();
 });
+
+test('the gamma panel\'s chain size: a wider chain reaches only this panel, its days replace the 45-day edge, and the standard view is as before', async () => {
+  const { doc, win } = installFakeDom(); allowSelectorLists(doc); realSelects(doc);
+  win.performance = globalThis.performance;
+  const proto = Object.getPrototypeOf(doc.body);
+  proto.after ??= function (...nodes) { const p = this.parentNode; if (!p) return; const i = p.children.indexOf(this); for (const n of nodes) n.parentNode?.removeChild?.(n); p.children.splice(i + 1, 0, ...nodes); for (const n of nodes) n.parentNode = p; };
+  const { DeskContext } = await import('../src/desk/context.ts'), { createGammaPanel } = await import('../src/desk/panels/gamma-panel.ts');
+  const fields = ['symbol', 'expiration', 'settlement', 'putCall', 'strike', 'multiplier', 'nonStandard', 'gamma', 'iv', 'openInterest', 'volume'];
+  const packed = (dates, at) => { const rows = []; for (const exp of dates) for (const pc of ['CALL', 'PUT']) rows.push([pc[0] + exp, exp, 'P', pc, 600, 100, false, 0.05, 0.2, 100, 10]); return { v: 1, fields, rows, capturedAt: at, spot: 600, underlying: 'SPY', source: 'schwab' }; };
+  const at = ms('2026-10-22T15:00:00Z'), near = ['2026-10-23', '2026-10-30', '2026-11-06'], far = [...near, '2027-01-15', '2027-06-18'], id = 'schwab|US:SPY', asked = [];
+  const store = { id, ready: true, inst: { symbol: 'SPY', tickSize: 0.01, priceDecimals: 2, display: 'decimal', exchange: 'US' }, tape: new Tape(4), last: 60000 };
+  const stores = { ...fakeStores({ markets: [] }, new Map([[id, store]])), gex: new Map(), conn: { request: async () => ({ buckets: [] }) }, watchGex: () => () => {}, onGex: () => () => {},
+    requestChain: async (i, when, size) => { asked.push(size); return { underlying: 'SPY', chain: packed(size === 'days400' ? far : near, at), ratio: 1, ratioBasis: null, captures: [], asOf: null, note: '', captureError: null, ...(size === 'days400' ? { wide: { size, label: '80 strikes, 400 days', days: 400, at, truncated: true } } : {}) }; } };
+  const p = createGammaPanel(new DeskContext({ request: async () => ({}) }, stores), { marketId: id, link: 'none', expiry: 'all' }, doc, () => {}); doc.body.append(p.element);
+  const turn = async () => { for (let i = 0; i < 4; i++) { win.runFrames(performance.now()); await settle(); } };
+  await turn();
+  const selects = p.element.querySelectorAll('select'), size = selects.find(s => s.getAttribute('title')?.startsWith('Chain size')), expiry = selects.find(s => s.getAttribute('title') === 'Expirations'), window_ = selects.find(s => s.getAttribute('title')?.startsWith('Days to expiry'));
+  assert.equal(size.value, 'standard'); assert.equal(asked[0], null); assert.match(p.element.textContent, /expiries 2026-10-23, 2026-10-30, 2026-11-06/); assert.doesNotMatch(p.element.textContent, /wider chain/);
+  assert.equal(expiry.options.find(o => o.value === 'all').textContent, 'All ≤ 45 days'); assert.equal(window_.options.find(o => o.value === '0:45').textContent, 'DTE 0–45');
+  // The farther expiries appear only with the wider chain, and only in this panel's own selection.
+  size.value = 'days400'; size.dispatchEvent({ type: 'change' }); await settle(); await turn();
+  assert.equal(asked.at(-1), 'days400'); assert.equal(p.state().chainSize, 'days400');
+  assert.match(p.element.textContent, /expiries 2026-10-23, 2026-10-30, 2026-11-06, 2027-01-15, 2027-06-18/);
+  assert.match(p.element.querySelector('.gamma-wide-note').textContent, /This panel shows a wider chain: 80 strikes, 400 days.*The GEX levels, the chart and alerts keep the standard chain\. Schwab says it cut this chain short/);
+  assert.equal(expiry.options.find(o => o.value === 'all').textContent, 'All ≤ 400 days'); assert.equal(window_.options.find(o => o.value === '0:45').textContent, 'DTE 0–400'); assert.equal(window_.options.find(o => o.value === '8:45').textContent, 'DTE 8–400');
+  // Back to the standard size: as before.
+  size.value = 'standard'; size.dispatchEvent({ type: 'change' }); await settle(); await turn();
+  assert.equal(asked.at(-1), null); assert.match(p.element.textContent, /expiries 2026-10-23, 2026-10-30, 2026-11-06/); assert.doesNotMatch(p.element.textContent, /2027-01-15/); assert.equal(expiry.options.find(o => o.value === 'all').textContent, 'All ≤ 45 days');
+  p.dispose();
+});

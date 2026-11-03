@@ -756,3 +756,39 @@ test('a look over the real connection: the URLs Schwab gets, and a refused strea
   assert.deepEqual([c2.record, c2.answer], [null, { code: 0, message: 'ADD command succeeded' }]);
   await src.stop(); f.close();
 });
+
+test('a wider chain: the request Schwab gets, one fetch per symbol and size in 5 minutes, no level or capture touched, and a refusal falls back to the standard chain', async () => {
+  const { GexService, CHAIN_SIZES } = await import('../server/desk/gex.mjs');
+  const urls = [], day = new Date(Date.now() + 2 * 86400e3).toISOString().slice(0, 10);
+  const api = new SchwabApi({ accessToken: async () => 'T' }, { fetch: async url => { urls.push(String(url)); return { ok: true, status: 200, json: async () => ({}) }; } });
+  await api.chainSized('SPY', CHAIN_SIZES.days400, Date.parse('2026-11-03T15:00:00Z'));
+  assert.match(urls[0], /\/marketdata\/v1\/chains\?symbol=SPY&strikeCount=80&fromDate=2026-11-03&toDate=2027-12-08&includeUnderlyingQuote=true$/);
+  await api.chainSized('SPY', CHAIN_SIZES.allStrikes, Date.parse('2026-11-03T15:00:00Z'));
+  assert.match(urls[1], /symbol=SPY&range=ALL&fromDate=2026-11-03&toDate=2026-12-18&/); assert.doesNotMatch(urls[1], /strikeCount/);
+  const contract = strike => ({ putCall: 'CALL', symbol: 'SPY   ' + day.slice(2).replace(/-/g, '') + 'C00' + strike + '000', strikePrice: strike, expirationDate: day + 'T21:00:00.000+00:00', gamma: 0.01, openInterest: 10, multiplier: 100, volatility: 20, bid: 1, ask: 1.1, last: 1, daysToExpiration: 2 });
+  const asked = []; let fail = null, truncated = false;
+  const reply = n => ({ symbol: 'SPY', underlyingPrice: 750, isChainTruncated: truncated, callExpDateMap: { [day + ':2']: Object.fromEntries(Array.from({ length: n }, (_, i) => [(700 + i) + '.0', [contract(700 + i)]])) }, putExpDateMap: {} });
+  const schwab = { streaming: () => false, api: { chainSized: async (sym, spec) => { asked.push([sym, spec.label]); if (fail) throw Error(fail); return reply(spec.days === 400 ? 30 : 20); } } };
+  const service = { settings: {}, sources: new Map([['schwab', schwab]]), sourceStatus: { schwab: { state: 'connected' } }, markets: new Map() };
+  const gex = new GexService(service); let t = Date.now(); gex.clock = () => t;
+  const id = 'schwab|US:SPY';
+  const a = await gex.chainFor(id, null, 'days400');
+  assert.deepEqual(asked, [['SPY', '80 strikes, 400 days']]); assert.equal(a.chain.rows.length, 30); assert.deepEqual([a.wide.size, a.wide.days, a.wide.truncated], ['days400', 400, false]); assert.equal(a.note, '');
+  // The same size again within 5 minutes is the same chain; another size or symbol is its own, and the 5 minutes end.
+  await gex.chainFor(id, null, 'days400'); assert.equal(asked.length, 1);
+  assert.equal((await gex.chainFor(id, null, 'days120')).chain.rows.length, 20); assert.equal(asked.length, 2);
+  t += 5 * 60e3; truncated = true; const later = await gex.chainFor(id, null, 'days400'); assert.equal(asked.length, 3); assert.equal(later.wide.truncated, true);
+  // Nothing else moves: no level result, no standard chain, no capture.
+  assert.equal(gex.results.size, 0); assert.equal(gex.chains.size, 0);
+  // Without a size, or at a captured time, there is no wider chain.
+  const standard = await gex.chainFor(id); assert.equal(standard.wide, undefined); assert.equal(asked.length, 3);
+  // Refused, as $SPX with all strikes was: the panel is told, the standard chain stands, and it is not asked again at once.
+  fail = 'http-502'; const stdPacked = { v: 1 }; gex.chains.set('SPY', { packed: stdPacked, at: t });
+  const refused = await gex.chainFor(id, null, 'allStrikes');
+  assert.equal(refused.chain, stdPacked); assert.equal(refused.wide, undefined); assert.match(refused.note, /Schwab did not answer SPY with all strikes, 45 days \(http-502\); showing the standard chain\./);
+  const n = asked.length; await gex.chainFor(id, null, 'allStrikes'); assert.equal(asked.length, n);
+  t += 60e3; await gex.chainFor(id, null, 'allStrikes'); assert.equal(asked.length, n + 1);
+  // Two asks at once share one request.
+  fail = null; t += 5 * 60e3; const before = asked.length; await Promise.all([gex.chainFor(id, null, 'days120'), gex.chainFor(id, null, 'days120')]); assert.equal(asked.length, before + 1);
+  gex.closed = true;
+});
