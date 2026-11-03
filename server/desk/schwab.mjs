@@ -183,7 +183,7 @@ export class SchwabApi {
     const day = nyDate(nowMs), to = nyDate(nowMs + 45 * DAY);
     return this.get('/marketdata/v1/chains', { symbol, strikeCount: 80, fromDate: day, toDate: to, includeUnderlyingQuote: 'true' });
   }
-  /** Every root node of one symbol's quote (quote, reference, fundamental, extended, regular), with the ETF's indicative value when Schwab has one. */
+  /** Every root node of one symbol's quote (quote, reference, fundamental, extended, regular), and the ETF's indicative value if this reply carries it (`details` asks by name otherwise). */
   quoteDetails(symbol) { return this.get('/marketdata/v1/quotes', { symbols: symbol, indicative: 'true' }); }
   /** Company fundamentals (GET /instruments, projection fundamental). */
   instrumentFundamental(symbol) { return this.get('/marketdata/v1/instruments', { symbol, projection: 'fundamental' }); }
@@ -315,7 +315,7 @@ export function screenerRecord(r) {
   return { time: finite(r?.['1']), sort: r?.['2'] ?? null, frequency: finite(r?.['3']), rows: items.filter(realMover).map(x => ({ symbol: x.symbol.toUpperCase(), description: String(x.description || ''),
     last: finite(x.lastPrice), netChange: finite(x.netChange), change: fractionToPercent(x.netPercentChange), volume: finite(x.volume), trades: finite(x.trades), share: finite(x.marketShare) })) };
 }
-/** GET /movers → the top 10 rows: { symbol, description, last, netChange, change (percent), direction, volume, trades, share }. Real replies carry the stream's item fields; the documented `change` and `totalVolume` are the fallback. */
+/** GET /movers → the top 10 rows: { symbol, description, last, netChange, change (percent), direction, volume, trades, share }. Read by the stream's item fields, which real replies are expected to carry; the documented `change` and `totalVolume` are the fallback. */
 export function normaliseMovers(payload) {
   const rows = Array.isArray(payload?.screeners) ? payload.screeners : Array.isArray(payload) ? payload : [];
   return rows.filter(realMover).slice(0, 10).map(r => ({ symbol: r.symbol.toUpperCase(), description: String(r.description || ''),

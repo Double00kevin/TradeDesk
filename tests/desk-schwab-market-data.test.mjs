@@ -75,7 +75,7 @@ test('screener record: a row as Schwab sent it on November 3; the change is a pe
     { time: 1793732790909, sort: 'VOLUME', frequency: 5, rows: [{ symbol: 'INTC', description: 'INTEL CORP', last: 60.275, netChange: 0.305, change: 0.5086, volume: 811157, trades: 6771, share: 3.378414 }] });
 });
 
-test('movers REST: real replies carry the stream\'s fields, the documented shape still reads', () => {
+test('movers REST: read by the stream\'s field names, the documented shape still reads', () => {
   assert.deepEqual(normaliseMovers({ screeners: [{ symbol: 'intc', description: 'INTEL CORP', lastPrice: 60.27, netChange: 0.3, netPercentChange: 0.0049, totalVolume: 1529164007, volume: 91181201, trades: 685725, marketShare: 5.96 }, { symbol: 'N/A' }] }),
     [{ symbol: 'INTC', description: 'INTEL CORP', last: 60.27, netChange: 0.3, change: 0.49, direction: null, volume: 91181201, trades: 685725, share: 5.96 }]);
   assert.deepEqual(normaliseMovers({ screeners: [{ symbol: 'DJI', description: 'Dow', direction: 'up', last: 100, change: 10, totalVolume: 100 }] }),
@@ -91,6 +91,9 @@ test('details: an ETF without its indicative value in the reply asks for it by n
   assert.equal((await s.details('QQQ')).indicative, null); assert.deepEqual(asked.splice(0), ['QQQ', '$QQQ.IV']);
   const quote = s.api.quoteDetails; s.api.quoteDetails = async sym => { if (sym.startsWith('$')) throw Error('http-400'); return quote(sym); };
   const d = await s.details('SPY'); assert.equal(d.indicative, null); assert.equal(d.quote.lastPrice, 1);
+  // Already in the reply: no second ask.
+  asked.length = 0; s.api.quoteDetails = async sym => { asked.push(sym); return { [sym]: { assetSubType: 'ETF', quote: { lastPrice: 1 } }, ['$' + sym + '.IV']: { quote: { lastPrice: 2 } } }; };
+  assert.deepEqual((await s.details('SPY')).indicative, { lastPrice: 2 }); assert.deepEqual(asked, ['SPY']);
 });
 
 test('on demand: the first ask subscribes once and waits for the first record; the stream keeps it fresh; idle unsubscribes', async t => {
@@ -217,5 +220,11 @@ test('the Movers dialog: a real row reads in percent with the symbol\'s own volu
   assert.deepEqual(cells(), ['INTC', 'INTEL CORP', '60.275', '+0.51', '811.2K', '6771', '3.38', 'Show']); assert.equal(scan(), '');
   tick(); await settle();
   assert.deepEqual(cells(), ['Schwab returned no movers.']); assert.equal(scan(), 'none');
+  doc.querySelector('.modal-shade .btn.primary').click(); await settle();
+  // Opening on a list of nothing but filler: the same, and no REST request (`answers` holds only this one).
+  const filler = screenerRecord({ 1: 1793732800000, 4: [{ symbol: 'N/A', description: 'N/A', lastPrice: 0 }] });
+  answers.push({ service: 'SCREENER_EQUITY', at: 1793732800000, rows: filler.rows });
+  panel.element.querySelectorAll('button').find(b => b.textContent === 'Movers').click(); await settle();
+  assert.deepEqual(cells(), ['Schwab returned no movers.']); assert.equal(scan(), 'none'); assert.equal(answers.length, 0);
   doc.querySelector('.modal-shade .btn.primary').click(); await settle(); panel.dispose();
 });
