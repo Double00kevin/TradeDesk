@@ -526,6 +526,7 @@ test('service keeps the Schwab facts on the source status and answers movers/hou
   const f = await fakeSchwab({ pref: { offers: [{ level2Permissions: false, mktDataPermission: 'NP' }] }, routes: {
     '/marketdata/v1/movers/%24COMPX': () => [200, { screeners: [{ symbol: 'NVDA', description: 'NVIDIA', last: 1, change: 2, direction: 'up', totalVolume: 3 }] }],
     '/marketdata/v1/expirationchain': () => [200, { expirationList: [{ expiration: '2026-10-23', expirationType: 'W', settlementType: 'P' }] }],
+    '/marketdata/v1/pricehistory': () => [200, { candles: [{ datetime: 1793581200000, open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }] }],
   } });
   const dir = mkdtempSync(join(tmpdir(), 'schwabsvc-'));
   const { DeskService } = await import('../server/desk/service.mjs');
@@ -549,6 +550,10 @@ test('service keeps the Schwab facts on the source status and answers movers/hou
   assert.equal(replies[4].ok, true); assert.equal(replies[4].reply['EUR/USD'].quote.lastPrice, 100.01);
   assert.ok(f.calls.api.includes('/marketdata/v1/quotes?symbols=EUR%2FUSD&indicative=true'));
   assert.equal(replies[5].ok, false); assert.match(replies[5].error, /invalid look service/);
+  // A 75-minute chart through the service: Schwab gets 15-minute bars, not the 30 its capped period would give.
+  await svc.clientMessage(client, JSON.stringify({ op: 'bars', rid: 7, id: 'schwab|US:QQQ', type: 'minute', period: 60, chartMinutes: 75, start: 1793500000, end: 1793600000 }));
+  assert.equal(replies[6].ok, true); assert.equal(replies[6].rows[0][5] - replies[6].rows[0][4], 15 * 60e6);
+  assert.ok(f.calls.api.some(c => c.startsWith('/marketdata/v1/pricehistory?symbol=QQQ') && c.includes('frequency=15&')));
   await svc.stop(); f.close(); rmSync(dir, { recursive: true });
 });
 

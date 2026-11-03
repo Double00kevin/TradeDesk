@@ -163,10 +163,10 @@ export class SchwabApi {
   }
   quotes(symbols) { return this.get('/marketdata/v1/quotes', { symbols: symbols.join(','), fields: 'quote,reference' }); }
   /** Candles; needPreviousClose adds previousClose / previousCloseDate (the previous-close change). */
-  history(symbol, type, startMs, endMs) {
+  history(symbol, type, startMs, endMs, frequency = 1) {
     return type === 'daily'
       ? this.get('/marketdata/v1/pricehistory', { symbol, periodType: 'year', frequencyType: 'daily', frequency: 1, startDate: startMs, endDate: endMs, needPreviousClose: 'true' })
-      : this.get('/marketdata/v1/pricehistory', { symbol, periodType: 'day', frequencyType: 'minute', frequency: 1, startDate: startMs, endDate: endMs, needExtendedHoursData: 'true', needPreviousClose: 'true' });
+      : this.get('/marketdata/v1/pricehistory', { symbol, periodType: 'day', frequencyType: 'minute', frequency, startDate: startMs, endDate: endMs, needExtendedHoursData: 'true', needPreviousClose: 'true' });
   }
   /** Option expirations only (no contracts): dates, expiration and settlement types. */
   expirationChain(symbol) { return this.get('/marketdata/v1/expirationchain', { symbol }); }
@@ -714,6 +714,12 @@ export class SchwabStream {
 
 // ---- desk source ------------------------------------------------------------------------------
 const SYMBOL = /^[A-Z$/][A-Z0-9.\-]{0,11}$/;
+/**
+ * The largest bar Schwab has that divides a chart's bar size evenly: a 5-minute chart asks for 5-minute bars, a 60-minute one for 30, a 75-minute one for 15. A bar that does not divide it would land whole in one chart bar. Bigger
+ * bars reach further back (1 minute about six weeks, 5 about seven months, 10 to 30 about eight and a half), and on November 3 they
+ * equalled the sum of Schwab's own 1-minute bars in price and volume, 32 of 32 compared.
+ */
+export const historyFrequency = period => [30, 15, 10, 5].find(f => Number.isInteger(period) && period % f === 0) ?? 1;
 const SEARCH_TYPES = { ETF: 'ETF', INDEX: 'Index', FUTURE: 'Future', FOREX: 'Forex' };
 /** A future, a currency pair or the like: details and quotes through Schwab, not yet a market on the desk. */
 export const quoteOnlySymbol = sym => String(sym).includes('/');
@@ -721,6 +727,7 @@ export const quoteOnlySymbol = sym => String(sym).includes('/');
 const quoteOnlyTerm = term => quoteOnlySymbol(term) && !/\s/.test(term);
 /** Sort key of a future's symbol by its expiry; anything else sorts last in its given order. */
 const FUTURE_MONTHS = 'FGHJKMNQUVXZ';
+const futureRoot = sym => /^(\/[A-Z0-9]+?)[FGHJKMNQUVXZ]\d{2}$/.exec(sym)?.[1] ?? null;
 const contractOrder = sym => { const m = /^\/[A-Z0-9]+([FGHJKMNQUVXZ])(\d{2})$/.exec(sym); return m ? Number(m[2]) * 12 + FUTURE_MONTHS.indexOf(m[1]) : Infinity; };
 const LOGIN_EXPIRED = 'Schwab login expired — run TradeDesk.cmd schwab-login';
 
@@ -1110,7 +1117,9 @@ export class SchwabSource {
     const rows = r => Array.isArray(r?.instruments) ? r.instruments : Array.isArray(r) ? r : r?.symbol ? [r] : [];
     if (quoteOnlyTerm(term)) {
       const asRegex = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '.*'; // what was typed is the symbol's start, $ included
-      const tidy = list => list.filter(x => x?.symbol).map(x => (x.assetType === 'FUTURE' ? { ...x, symbol: String(x.symbol).split(':')[0] } : x)).sort((a, b) => contractOrder(a.symbol) - contractOrder(b.symbol));
+      // Each symbol once (Schwab listed /ESZ26 twice); the product typed first, so /ES lists the E-mini before /ESK, nearest contract first.
+      const seen = new Set(), typed = sym => futureRoot(sym) === term;
+      const tidy = list => list.filter(x => x?.symbol).map(x => (x.assetType === 'FUTURE' ? { ...x, symbol: String(x.symbol).split(':')[0] } : x)).filter(x => !seen.has(x.symbol) && seen.add(x.symbol)).sort((a, b) => (typed(b.symbol) - typed(a.symbol)) || (contractOrder(a.symbol) - contractOrder(b.symbol)));
       let bySymbol = null, failed = null;
       try { bySymbol = tidy(rows(await this.api.search(asRegex, 'symbol-regex'))); } catch (e) { failed = e; }
       if (bySymbol?.length) return bySymbol;
@@ -1215,8 +1224,9 @@ export class SchwabSource {
   async bars(c, key, sym) {
     try {
       const daily = c.type === 'daily', end = (c.end || Math.floor(this.now() / 1000)) * 1000, start = (c.start || (end / 1000 - 5 * 86400)) * 1000;
-      const r = await this.api.history(sym, daily ? 'daily' : 'minute', start, end);
-      const step = daily ? 86400e6 : 60e6;
+      const frequency = daily ? 1 : historyFrequency(c.chartMinutes ?? c.period); // the chart's real size: its period is capped at 60
+      const r = await this.api.history(sym, daily ? 'daily' : 'minute', start, end, frequency);
+      const step = daily ? 86400e6 : frequency * 60e6;
       for (const k of r?.candles || []) this.emit(['BAR', c.id, key, daily ? 'daily' : 'minute', k.datetime * 1000, k.datetime * 1000 + step, k.open, k.high, k.low, k.close, k.volume ?? 0, 0, -1, -1, null, null, '', null]);
       this.emit(['BARE', c.id, key, 0]);
       if (daily && this.subs.has(sym)) { // the newest five daily bars held and answered, merged by date (a request for an older window, or a replay's routed through this source, adds nothing newer)
