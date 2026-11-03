@@ -267,7 +267,7 @@ test('LEVELONE_OPTIONS: small near-ATM subset, live IV/Greeks/OI/volume between 
   // §11.9: 10 volatility (percent), 9 open interest, 8 volume, 28–32 Greeks.
   assert.deepEqual(optionFields({ key: 'SPY   261022C00580000', 2: 1.2, 3: 1.25, 8: 150, 9: 4200, 10: 18.5, 28: 0.52, 29: 0.031, 30: -0.4, 31: 0.05, 32: 0.01, delayed: false }),
     { key: 'SPY   261022C00580000', bid: 1.2, ask: 1.25, volume: 150, oi: 4200, iv: 0.185, delta: 0.52, gamma: 0.031, theta: -0.4, vega: 0.05, rho: 0.01, delayed: false, putCall: 'CALL' });
-  const now = Date.now(), today = nyDate(now), next = nyDate(now + 7 * DAY), yymmdd = d => d.slice(2).replace(/-/g, '');
+  const now = Date.parse('2026-11-04T15:00:00Z'), today = nyDate(now), next = nyDate(now + 7 * DAY), yymmdd = d => d.slice(2).replace(/-/g, ''); // Wednesday, 10:00 New York
   const sym = (exp, pc, k) => 'SPY   ' + yymmdd(exp) + pc + String(k * 1000).padStart(8, '0');
   const contracts = [];
   for (const exp of [today, next]) for (let k = 570; k <= 590; k++) for (const pc of ['C', 'P'])
@@ -277,6 +277,8 @@ test('LEVELONE_OPTIONS: small near-ATM subset, live IV/Greeks/OI/volume between 
   const keys = liveOptionKeys(chain, { strikes: 3, expirations: 1, now });
   assert.deepEqual(keys.sort(), [579, 580, 581].flatMap(k => [sym(today, 'C', k), sym(today, 'P', k)]).sort()); // 0DTE, 3 strikes nearest 580.3, calls and puts
   assert.equal(liveOptionKeys(chain, { strikes: 2, expirations: 2, now }).length, 8);
+  // After the close the day's contracts are expired: the subset moves to the next expiry.
+  assert.ok(liveOptionKeys(chain, { strikes: 3, expirations: 1, now: Date.parse('2026-11-04T21:30:00Z') }).every(k => k.includes(yymmdd(next))));
   // GexService wiring with a stand-in streamer source.
   const watched = new Map(), released = [];
   const schwab = { streaming: () => true, watchOptions(ks, fn) { for (const k of ks) watched.set(k, fn); return sub => { for (const k of sub) { watched.delete(k); released.push(k); } }; } };
@@ -610,13 +612,18 @@ test('a streamed gamma reaches the levels and profile before the next chain requ
   const p = profile();
   assert.ok(Math.abs(p.net - expected) < 1e-3, 'net ' + p.net + ', expected ' + expected);
   const r = result();
-  assert.match(r.method.greeks, /follow LEVELONE_OPTIONS between chain polls for the levels and the chart profile/);
+  assert.match(r.method.greeks, /follow LEVELONE_OPTIONS between chain polls for the GEX levels and the chart profile/);
   assert.notEqual(boundedLabel(r.method.greeks), 'label-withheld', 'the snapshot API keeps it');
   // Same record again: the selection is not rebuilt.
   const kept = entry.selected; gex.applyLive('SPY', entry); assert.equal(entry.selected, kept);
   // A second record in the same millisecond still reaches the levels.
   watched.get(sym('C', 580))({ key: sym('C', 580), putCall: 'CALL', gamma: 0.04 }, now);
   assert.ok(Math.abs(profile().net - (0.04 - 0.01) * 1000 * 100 * 580.3 * 580.3) < 1e-3);
+  // A field sent before the chain does not overwrite it, when a later record about another field arrives (chain at T: gamma 0.03; stream at T − 1 h: gamma 0.01; stream at T + 1 s: volume only).
+  const c579 = chain.contracts.find(c => c.symbol === sym('C', 579)); c579.gamma = 0.03;
+  watched.get(sym('C', 579))({ key: sym('C', 579), putCall: 'CALL', gamma: 0.01, oi: 1 }, entry.at - 3600e3);
+  watched.get(sym('C', 579))({ key: sym('C', 579), putCall: 'CALL', volume: 7 }, now + 1);
+  result(); assert.deepEqual([c579.gamma, c579.open_interest, c579.volume], [0.03, 1000, 7]);
   // A streamed zero or an empty IV does not replace what the chain has.
   const c580 = chain.contracts.find(c => c.symbol === sym('C', 581));
   watched.get(sym('C', 581))({ key: sym('C', 581), putCall: 'CALL', gamma: 0, oi: 0, iv: null }, now + 1);
@@ -669,6 +676,11 @@ test('index check: a failure stands for 15 minutes, then the index is asked agai
   assert.match(off.reason, /open interest on only 0 of 4/); assert.equal(gex.indexCaps.get('$SPX').state, 'failed');
   withOi = 500; const c0 = chains; await gex.fromIndex('m', 'ESZ6', '$SPX', t0 + 3 * INDEX_RETRY_MS + 1000);
   assert.equal(chains, c0, 'still on the ETF route, no new chain');
+  // A retry that is due is not used up while the future has no price yet.
+  gex.indexCaps.set('$SPX', { date: '2026-11-04', state: 'failed', reason: 'due', at: t0 });
+  market.lastTick = null; const q1 = quotes;
+  assert.match((await gex.fromIndex('m', 'ESZ6', '$SPX', t0 + INDEX_RETRY_MS)).reason, /waiting for a live ESZ6 price/);
+  market.lastTick = 23240; await gex.fromIndex('m', 'ESZ6', '$SPX', t0 + INDEX_RETRY_MS + 1000); assert.equal(quotes, q1 + 1);
   // Outside 08:00–16:15 New York a failure stands: no capture every 15 minutes overnight.
   const q0 = quotes; gex.indexCaps.set('$SPX', { date: '2026-11-04', state: 'failed', reason: 'r', at: Date.parse('2026-11-04T22:00:00Z') });
   assert.equal((await gex.fromIndex('m', 'ESZ6', '$SPX', Date.parse('2026-11-04T23:30:00Z'))).reason, 'r'); assert.equal(quotes, q0);

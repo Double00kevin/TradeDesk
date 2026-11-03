@@ -21,7 +21,7 @@ export function makersText(list: Maker[] | undefined | null, max = 2): string {
   const shown = list.slice(0, max).map(m => m[1] + ' ' + m[2]).join(' · ');
   return list.length > max ? shown + ' +' + (list.length - max) : shown;
 }
-/** The venue's name for a code (Q → Nasdaq book, N → NYSE book, Q+N → both; an unknown code is shown as it is). */
+/** The venue's name for a code (Q → Nasdaq book, N → NYSE book, N+Q → both; an unknown code is shown as it is). */
 export const venueName = (code: string) => code.split('+').map(c => (SCHWAB_BOOK_VENUES as Record<string, string>)[c] || c).join(' + ');
 /** Hover text for a row's makers: the side, price, the shares the listed quotes add up to and their count, the book label, then a line per quote (id, shares, venue, quote time). Schwab's quote time is the time of day in New York, not a date and time: measured against the snapshot times on November 2, 2026. */
 export function makersHover(side: 'bid' | 'ask', priceText: string, list: Maker[], label = SCHWAB_BOOK_LABEL): string {

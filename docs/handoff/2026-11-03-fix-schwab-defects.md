@@ -4,10 +4,10 @@
 
 - **GEX levels:** an impossible gamma value from Schwab no longer moves them. When one is replaced, the gamma panel's info line says so.
 - **After the close:** the day's expired contracts leave the main levels, as they already did in the gamma panel, so the evening ES and NQ levels and the panel agree.
-- **Live near-price updates:** the levels table and the chart's GEX column now follow the streamed near-price contracts between chain requests. The panel's profile view, activity levels and coverage follow the chain, and the panel now says so.
+- **Live near-price updates:** the levels table and the chart's GEX column now follow the streamed near-price contracts between chain requests. Zero gamma, expected moves, the panel's profile view, activity levels and coverage follow the chain, and the panel now says so. A streamed field older than the chain is ignored.
 - **SPY book:** the same firm with the same size and quote time in both Schwab book services counts once, listed as "NYSE book + Nasdaq book" in the hover.
 - **Market-maker hover:** quote times read "10:00:04.176 New York", not "10:00:04.176Z".
-- **ES / NQ levels can move to SPX / NDX strikes.** A failed index check is tried again after 15 minutes, from 08:00 to 16:15 New York on weekdays, not the next day. On most recorded days the index chains pass for a large part of the session (below), so expect index strikes during the day and SPY / QQQ when they do not pass; the screen states which and why. A chain that stops passing stays on SPY / QQQ for 15 minutes, so the levels do not change route with every chain.
+- **ES / NQ levels can move to SPX / NDX strikes.** A failed index check is tried again after 15 minutes, from 08:00 to 16:15 New York on weekdays, not the next day. On most recorded days the index chains pass for a large part of the session (below), so expect index strikes during the day and SPY / QQQ when they do not pass; the screen states which and why. A chain that stops passing stays on SPY / QQQ for 15 minutes, so the levels do not change route with every chain. **Expect a jump at 16:00 New York:** once the day's contracts expire, NDX usually drops below the open-interest line (October 23: 115 to 66 of 160; October 26: 97 to 61), and since retries stop at 16:15, NQ stays on QQQ until midnight.
 
 ## What changed
 
@@ -40,13 +40,13 @@ Examples: QQQ November 2 15:03 UTC, peak 680 → 700 with the price at 694.91; S
 
 **After the close, the review's examples:** SPY October 30 23:16:56 UTC, the 757 put at 3.984 with open interest 8,679 made 757 the peak and 762 the call wall; QQQ October 30 20:31 UTC, the 692 put at 4.963. Those contracts have expired and now leave the selection.
 
-**Index open-interest share of the selected contracts, from captures:**
+**Index open-interest share of the selected contracts, from captures (sampled, new selection):**
 
 | Day | Result |
 |---|---|
 | $NDX Oct 22 | passes 12:07–16:33 UTC, on and off from 14:47 |
-| $NDX Oct 23 | passes 15:08–22:08 UTC |
-| $NDX Oct 26 | passes 12:51–22:09 UTC |
+| $NDX Oct 23 | passes 15:08–19:52 UTC |
+| $NDX Oct 26 | passes 12:56–19:55 UTC |
 | $NDX Oct 30 | passes 13:14–13:26 UTC, then about 62 of 160 |
 | Nov 3 | $NDX 126 of 160, $SPX 160 of 160 |
 
@@ -65,6 +65,7 @@ The local gate and the review are reported on the PR. New tests use values worke
 - **The duplicate fix is small.** In SPY's 15:00 UTC hour on November 2 it removes 0.11% of the shares shown. Up to about 3.3% remains possibly double-counted: the same firm at the same price with a different size or time, which cannot be proven the same.
 - **Streamed values:** no recording of the option stream exists, so they were checked with hand-made records and need a live look at install.
 - **Maker time** data starts after the November 1 clock change, so New York time and a fixed five-hour offset cannot be told apart until the clocks change again.
+- **ES evening levels on index strikes** are untested: no after-hours SPX capture is kept. SPY evening levels draw.
 - **Index retries** save a chain capture each try: at most about 130 KB per index every 15 minutes in the retry hours, about 8 MB a day if both are refused all day.
 - Rounded gamma on SPY and QQQ remains: the levels hold, the dollar totals can be off by up to about 20%.
 - The 50% open-interest rule for index chains is unchanged. On October 30 regular hours, NDX had open interest on 61 of 160 selected contracts, so it would still be refused.

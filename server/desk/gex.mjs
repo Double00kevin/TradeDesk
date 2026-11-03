@@ -13,7 +13,7 @@ import { mkdir, readdir, readFile, writeFile, rename, rm, appendFile } from 'nod
 import { join } from 'node:path';
 import { gzip, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import { computeGex, gexLevels, black76ImpliedVol, black76Gamma, selectNear, GEX_METHOD, chainContracts, packChain, unpackChain, anchorChain, nyDateOf, selectChain, describeSelection, optionAnalytics, seriesSample, SERIES_FIELDS,
+import { optionExpiryMs, computeGex, gexLevels, black76ImpliedVol, black76Gamma, selectNear, GEX_METHOD, chainContracts, packChain, unpackChain, anchorChain, nyDateOf, selectChain, describeSelection, optionAnalytics, seriesSample, SERIES_FIELDS,
   futuresOptionCandidates, futureMonth, priceFuturesOptions, FOP_ROOT_FOR, FOP_PRODUCTS, zonedTimeMs } from '../../src/core/gex.mjs';
 import { GEX_HEATMAP_VERSION, HEATMAP_BUCKET_MS, heatmapBuckets, captureTiles } from '../../src/core/gex-heatmap.mjs';
 import { splitKey, makeInstrument, PRODUCTS } from '../../src/core/instrument.mjs';
@@ -42,14 +42,14 @@ const indexRetryHours = (date, now) => { const d = new Date(date + 'T12:00:00Z')
 const clampInt = (v, lo, hi, d) => Number.isInteger(v) ? Math.min(hi, Math.max(lo, v)) : d;
 
 /**
- * Near-ATM LEVELONE_OPTIONS keys for a normalised chain: the nearest `expirations` expiries from today (0DTE included when
- * listed) × the `strikes` strikes nearest spot, calls and puts, standard contracts with Schwab option symbols only.
+ * Near-ATM LEVELONE_OPTIONS keys for a normalised chain: the nearest `expirations` unexpired expiries from today (0DTE included when
+ * listed, until its close) × the `strikes` strikes nearest spot, calls and puts, standard contracts with Schwab option symbols only.
  */
 export function liveOptionKeys(chain, { strikes = 5, expirations = 1, now = Date.now() } = {}) {
   const today = nyDateOf(now), byExp = new Map();
   for (const c of chain.contracts) {
     const exp = String(c.expiration_date || '').slice(0, 10);
-    if (exp < today || !OPTION_SYMBOL.test(c.symbol || '') || c.non_standard || c.multiplier !== 100 || !(c.strike > 0)) continue;
+    if (exp < today || (/^\d{4}-\d{2}-\d{2}$/.test(exp) && now >= optionExpiryMs(exp, c.settlement_type === 'A' ? 'A' : 'P')) || !OPTION_SYMBOL.test(c.symbol || '') || c.non_standard || c.multiplier !== 100 || !(c.strike > 0)) continue;
     if (!byExp.has(exp)) byExp.set(exp, []); byExp.get(exp).push(c);
   }
   const keys = [];
@@ -253,7 +253,7 @@ export function schwabResult(marketId, chain, selected, { ratio = 1, basis = '',
       + (selected.replaced ? ` · ${selected.replaced} impossible gamma value${selected.replaced === 1 ? '' : 's'} from the chain replaced by the model` : '')
       + (live?.updated ? ` · live level 1 on ${live.symbols} near-ATM contracts (latest ${new Date(live.at).toISOString().slice(11, 19)} UTC)` : ''),
     computedAt: now, stamp: chain.capturedAt + ':' + ratio.toFixed(4) + (live?.updated ? ':' + live.at + ':' + live.seq : ''), capturedAt: chain.capturedAt, underlying: chain.underlying, spot: chain.spot, spotBasis: chain.anchor?.basis ?? null, anchor: chain.anchor ?? null, ratio, projectedTo: projectedTo || chain.underlying, chainSymbol: chainSymbol || chain.underlying,
-    method: { ...GEX_METHOD, greeks: 'provider gamma and open interest (Schwab chain' + (live?.updated ? '; near-ATM contracts follow LEVELONE_OPTIONS between chain polls for the levels and the chart profile' : '') + ')', selection: 'nearest 2 expirations × 40 strikes within 45 days (TTD-V2 near2_40)', projection: projection || (projectedTo ? 'ETF strike × (futures last / ETF last)' : 'none') },
+    method: { ...GEX_METHOD, greeks: 'provider gamma and open interest (Schwab chain' + (live?.updated ? '; near-ATM contracts follow LEVELONE_OPTIONS between chain polls for the GEX levels and the chart profile' : '') + ')', selection: 'nearest 2 expirations × 40 strikes within 45 days (TTD-V2 near2_40)', projection: projection || (projectedTo ? 'ETF strike × (futures last / ETF last)' : 'none') },
     levels: [...gexLevels(g, project), ...extraLevels], profile: g.strikes.map(s => ({ ...s, price: project(s.strike) })), totals: { call: g.totalCall, put: g.totalPut, net: g.netTotal }, contracts: selected.contracts.length,
     delayed: chain.delayed ?? null, analytics: extra?.analytics ? { ...extra.analytics, ratio } : null, series: extra?.series ?? null,
     liveOptions: live ? { symbols: live.symbols, at: live.at, updated: live.updated, flow: live.flow } : null };
@@ -321,7 +321,9 @@ export class GexService {
   }
   onOptionRecord(L, f, ts) {
     if (!L.keys.has(f.key)) return;
-    L.recs.set(f.key, { ...L.recs.get(f.key), ...f, at: ts }); L.at = Math.max(L.at ?? 0, ts); L.seq = (L.seq ?? 0) + 1;
+    // A record carries only the fields that changed: each field keeps its own time (applyLive folds only those newer than the chain).
+    const held = L.recs.get(f.key), times = { ...held?.times }; for (const k of Object.keys(f)) times[k] = ts;
+    L.recs.set(f.key, { ...held, ...f, at: ts, times }); L.at = Math.max(L.at ?? 0, ts); L.seq = (L.seq ?? 0) + 1;
     if (Number.isInteger(f.volume) && f.volume >= 0) {
       const prev = L.vol.get(f.key); L.vol.set(f.key, f.volume);
       const date = nyDateOf(ts); if (L.flow.date !== date) L.flow = { date, rows: [] };
@@ -332,19 +334,20 @@ export class GexService {
       }
     }
   }
-  /** Fold the subset's records newer than the chain into its contracts (levels between polls); summary for the result. */
+  /** Fold the subset's fields newer than the chain into its contracts (levels between polls); summary for the result. */
   applyLive(symbol, entry) {
     const L = this.live.get(symbol); if (!L) return null;
     const by = entry.bySymbol ||= new Map(entry.chain.contracts.map(c => [c.symbol, c]));
     let updated = 0;
     for (const [key, r] of L.recs) {
       const c = by.get(key); if (!c || !(r.at > entry.at)) continue;
-      for (const [from, to] of [['delta', 'delta'], ['theta', 'theta'], ['vega', 'vega'], ['rho', 'rho'], ['bid', 'bid'], ['ask', 'ask'], ['last', 'last'], ['mark', 'mark']]) if (r[from] != null) c[to] = r[from];
+      const fresh = k => r.times?.[k] > entry.at;
+      for (const [from, to] of [['delta', 'delta'], ['theta', 'theta'], ['vega', 'vega'], ['rho', 'rho'], ['bid', 'bid'], ['ask', 'ask'], ['last', 'last'], ['mark', 'mark']]) if (r[from] != null && fresh(from)) c[to] = r[from];
       // A streamed zero or an absent IV does not replace a value the chain has: it now reaches the levels.
-      if (r.gamma > 0 || (r.gamma === 0 && !(c.gamma > 0))) c.gamma = r.gamma;
-      if (r.iv > 0) c.iv = r.iv;
-      if (Number.isInteger(r.oi) && (r.oi > 0 || (r.oi === 0 && !(c.open_interest > 0)))) c.open_interest = r.oi;
-      if (Number.isInteger(r.volume) && r.volume >= 0) c.volume = r.volume;
+      if (fresh('gamma') && (r.gamma > 0 || (r.gamma === 0 && !(c.gamma > 0)))) c.gamma = r.gamma;
+      if (fresh('iv') && r.iv > 0) c.iv = r.iv;
+      if (fresh('oi') && Number.isInteger(r.oi) && (r.oi > 0 || (r.oi === 0 && !(c.open_interest > 0)))) c.open_interest = r.oi;
+      if (fresh('volume') && Number.isInteger(r.volume) && r.volume >= 0) c.volume = r.volume;
       c.live_at = r.at; updated++;
     }
     // The levels are computed from the selection, a copy made from the chain: rebuilt when a newer record has been folded in.
@@ -618,9 +621,9 @@ export class GexService {
   async fromIndex(marketId, futuresSymbol, index, now = Date.now()) {
     const today = nyDateOf(now), cap = this.indexCaps.get(index);
     if (cap?.date === today && cap.state === 'failed' && (now - cap.at < INDEX_RETRY_MS || !indexRetryHours(today, now))) return { reason: cap.reason };
-    if (cap?.date === today && cap.state === 'failed') cap.at = now; // this try is under way: ticks during it answer from the line above
     const fut = this.service.markets.get(marketId);
     if (fut?.lastTick == null) return { reason: 'waiting for a live ' + futuresSymbol + ' price' };
+    if (cap?.date === today && cap.state === 'failed') cap.at = now; // this try is under way: ticks during it answer from the check above
     const F = Number((fut.lastTick * fut.inst.tickSize).toFixed(fut.inst.priceDecimals ?? 2));
     const fail = reason => { if (cap?.date !== today || cap.state !== 'works') this.indexCaps.set(index, { date: today, state: 'failed', reason, at: now }); return { reason }; };
     const near = x => x > 0 && Math.abs(F / x - 1) <= 0.05;
