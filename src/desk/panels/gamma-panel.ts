@@ -4,7 +4,7 @@
 // as-of time (F14.13). Rules: docs/OPTIONS.md. Step 11c views (docs/DEFINITIONS.md#options): TD Hedging
 // Profile (F14.04 / E29) of the shown snapshot and TD GEX Heatmap (E28) from TradeDesk's own captures.
 
-import { h } from '../ui';
+import { h, dialog, toast } from '../ui';
 import { theme, rgba } from '../theme';
 import { formatTick, toTick } from '../../core/instrument.mjs';
 import { selectChain, describeSelection, optionProfile, activityLevels, unpackChain, anchorChain, optionAnalytics, PROFILE_WEIGHTS, EXPOSURE_UNITS, SIGN_MODELS, PROFILE_SOURCE_NOTE } from '../../core/gex.mjs';
@@ -50,7 +50,21 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   const asOf = sel(doc, 'As-of time (captured chains)', [['live', 'Live / current']], 'live');
   // Step 11c (docs/DEFINITIONS.md#options): what the canvas shows.
   const view = sel(doc, 'Canvas view', [['profile', 'Strike profile'], ['hedging', 'TD Hedging Profile (classic)'], ['heatmap', 'TD GEX Heatmap (classic)']], state.view || 'profile');
-  const controls = h('div', { class: 'panel-toolbar', doc, style: { flexWrap: 'wrap', gap: '4px' } }, view, weight, split, expiry, dteWindow, range, units, sign, carry, asOf);
+  const optionBookBtn = h('button', { class: 'btn small outline gamma-option-book', doc, title: 'One option\'s level 2 book from Schwab (OPTIONS_BOOK), streamed while this is open', onclick: () => void showOptionBook() }, 'Option book');
+  const controls = h('div', { class: 'panel-toolbar', doc, style: { flexWrap: 'wrap', gap: '4px' } }, view, weight, split, expiry, dteWindow, range, units, sign, carry, asOf, optionBookBtn);
+  /** The near-the-money contracts of the current chain to choose from; the chosen one's book refreshes every 2 s while the dialog is open. */
+  async function showOptionBook() {
+    const chain = reply?.chain, spot = chain?.spot, today = new Date().toISOString().slice(0, 10);
+    const list = (chain?.contracts || []).filter((c: any) => c.symbol && c.expiration >= today).sort((a: any, b: any) => a.expiration.localeCompare(b.expiration) || Math.abs(a.strike - spot) - Math.abs(b.strike - spot) || a.strike - b.strike).slice(0, 80);
+    if (!list.length) { toast('Option book: no chain with Schwab option symbols yet', 'warn', doc); return; }
+    const pick = h('select', { doc }, ...list.map((c: any) => h('option', { value: c.symbol, doc }, c.expiration + ' ' + c.strike + ' ' + c.putCall))) as HTMLSelectElement;
+    const body = h('div', { doc }), table = (title: string, rows: any[]) => h('div', { doc }, h('h4', { doc }, title), rows.length ? h('table', { class: 'grid', doc }, h('tr', { doc }, ...['Price', 'Size', 'Participants', 'Who'].map(t => h('th', { doc }, t))),
+      ...rows.map((l: any[]) => h('tr', { doc }, h('td', { doc }, String(l[0])), h('td', { doc }, String(l[1])), h('td', { doc }, String(l[2])), h('td', { class: 'dim', doc }, (l[3] || []).map((m: any[]) => m[0] + ' ' + m[1]).join(' · '))))) : h('div', { class: 'dim', doc }, 'No levels.'));
+    const load = async () => { try { const r: any = await ctx.conn.request('schwab-option-book', { symbol: pick.value }, 20000); body.replaceChildren(r.at == null ? h('div', { class: 'dim', doc }, 'Schwab has sent no book for this option yet.') : h('div', { class: 'dim', doc }, 'As of ' + new Date(r.at).toLocaleTimeString() + ' (participant quotes, Schwab\'s own delivery rate)'), table('Bids', r.bids), table('Asks', r.asks)); } catch (e: any) { body.replaceChildren(h('div', { class: 'dim', doc }, 'Option book: ' + String(e?.message || e))); } };
+    pick.addEventListener('change', () => void load()); void load();
+    const timer = setInterval(() => void load(), 2000);
+    try { await dialog('Option book — ' + chain.underlying, h('div', { doc }, pick, body), [{ id: 'close', label: 'Close', kind: 'primary' }], doc); } finally { clearInterval(timer); }
+  }
   const viewInfo = h('div', { class: 'gamma-view-info', doc });
   const info = h('div', { class: 'gamma-info', doc }), table = h('table', { class: 'grid', doc }), actTable = h('table', { class: 'grid', doc }), canvas = h('canvas', { class: 'gamma-profile', doc }) as HTMLCanvasElement;
   const coverage = h('div', { class: 'dim', doc }), envTable = h('table', { class: 'grid', doc });

@@ -183,6 +183,12 @@ export class SchwabApi {
     const day = nyDate(nowMs), to = nyDate(nowMs + 45 * DAY);
     return this.get('/marketdata/v1/chains', { symbol, strikeCount: 80, fromDate: day, toDate: to, includeUnderlyingQuote: 'true' });
   }
+  /** Every root node of one symbol's quote (quote, reference, fundamental, extended, regular), with the ETF's indicative value when Schwab has one. */
+  quoteDetails(symbol) { return this.get('/marketdata/v1/quotes', { symbols: symbol, indicative: 'true' }); }
+  /** Company fundamentals (GET /instruments, projection fundamental). */
+  instrumentFundamental(symbol) { return this.get('/marketdata/v1/instruments', { symbol, projection: 'fundamental' }); }
+  /** One instrument by CUSIP (GET /instruments/{cusip}). */
+  instrumentByCusip(cusip) { return this.get('/marketdata/v1/instruments/' + encodeURIComponent(cusip)); }
   userPreference() { return this.get('/trader/v1/userPreference'); }
   search(text) { return this.get('/marketdata/v1/instruments', { symbol: text, projection: /^[A-Z.\-]{1,10}$/.test(text) ? 'symbol-regex' : 'desc-regex' }); }
 }
@@ -224,6 +230,8 @@ export function quoteCloseDate(tMs, previousValue, value) {
 export const MOVER_INDEXES = ['$DJI', '$COMPX', '$SPX', 'NYSE', 'NASDAQ', 'OTCBB', 'INDEX_ALL', 'EQUITY_ALL', 'OPTION_ALL', 'OPTION_PUT', 'OPTION_CALL'];
 export const MOVER_SORTS = ['VOLUME', 'TRADES', 'PERCENT_CHANGE_UP', 'PERCENT_CHANGE_DOWN'];
 export const MOVER_FREQUENCIES = [0, 1, 5, 10, 30, 60];
+/** The streamed screeners' sort fields (§11.16): the movers' and one more. */
+export const SCREENER_SORTS = [...MOVER_SORTS, 'AVERAGE_PERCENT_VOLUME'];
 
 // ---- REST payloads → TradeDesk shapes ---------------------------------------------------------
 const finite = v => v == null || v === '' || v === 'NaN' || !Number.isFinite(Number(v)) ? null : Number(v);
@@ -276,6 +284,29 @@ export function hoursPhase(day, ms) {
   return 'closed';
 }
 
+const plainFields = o => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).filter(([, v]) => typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) || (typeof v === 'string' && v !== '' && v.length <= 120)));
+/**
+ * GET /quotes (all nodes, indicative) and GET /instruments (fundamental) for one symbol → what the instrument dialog shows, node by
+ * node, each with Schwab's own field names and only plain values. A node Schwab did not send is an empty object.
+ */
+export function normaliseDetails(symbol, quotes, instruments) {
+  const row = quotes?.[symbol] ?? {}, iv = quotes?.['$' + symbol + '.IV'], list = Array.isArray(instruments?.instruments) ? instruments.instruments : Array.isArray(instruments) ? instruments : [];
+  const inst = list.find(x => String(x?.symbol || '').toUpperCase() === symbol) ?? null;
+  return { symbol, assetMainType: row.assetMainType ?? null, assetSubType: row.assetSubType ?? null, quoteType: row.quoteType ?? null, realtime: typeof row.realtime === 'boolean' ? row.realtime : null,
+    reference: plainFields(row.reference), quote: plainFields(row.quote), regular: plainFields(row.regular), extended: plainFields(row.extended), fundamental: plainFields(row.fundamental),
+    company: plainFields(inst?.fundamental), indicative: iv ? plainFields(iv.quote) : null };
+}
+/** A screener key's parts → (PREFIX)_(SORTFIELD)_(FREQUENCY) and its service (§11.16), or null when any part is not one Schwab lists. */
+export function screenerKey(index, sort, frequency) {
+  if (!MOVER_INDEXES.includes(index) || !SCREENER_SORTS.includes(sort) || !MOVER_FREQUENCIES.includes(frequency)) return null;
+  return { service: index.startsWith('OPTION_') ? 'SCREENER_OPTION' : 'SCREENER_EQUITY', key: index + '_' + sort + '_' + frequency };
+}
+/** One SCREENER record (§11.16) → { time, sort, frequency, rows: { symbol, description, last, netChange, change (percent), volume (the day), windowVolume, trades, share } }. */
+export function screenerRecord(r) {
+  const items = Array.isArray(r?.['4']) ? r['4'] : [];
+  return { time: finite(r?.['1']), sort: r?.['2'] ?? null, frequency: finite(r?.['3']), rows: items.filter(x => x && typeof x.symbol === 'string' && x.symbol).map(x => ({ symbol: x.symbol.toUpperCase(), description: String(x.description || ''),
+    last: finite(x.lastPrice), netChange: finite(x.netChange), change: finite(x.netPercentChange), volume: finite(x.totalVolume), windowVolume: finite(x.volume), trades: finite(x.trades), share: finite(x.marketShare) })) };
+}
 /** GET /movers → the top 10 rows: { symbol, description, last, change, direction, volume }. */
 export function normaliseMovers(payload) {
   const rows = Array.isArray(payload?.screeners) ? payload.screeners : Array.isArray(payload) ? payload : [];
@@ -499,6 +530,9 @@ export const OPTION_SYMBOL = /^[A-Z.]{1,6} {0,5}\d{6}[CP]\d{8}$/;
 /** Level-2 BOOK fields (NASDAQ_BOOK / NYSE_BOOK, delivery Whole: throttled aggregated snapshots by price). */
 export const BOOK_FIELDS = '0,1,2,3';
 export const BOOK_SERVICES = ['NASDAQ_BOOK', 'NYSE_BOOK'];
+/** Streamed only while someone asks for them: a key nobody asked for in ON_DEMAND_IDLE_MS is unsubscribed. */
+const ON_DEMAND_SERVICES = ['SCREENER_EQUITY', 'SCREENER_OPTION', 'OPTIONS_BOOK'];
+const ON_DEMAND_IDLE_MS = 60000, ON_DEMAND_WAIT_MS = 5000;
 /** Venue code per BOOK service (the SIP participant letters: Q Nasdaq, N NYSE), as written into 'QI' maker rows and the venue field. */
 export const BOOK_VENUES = { NASDAQ_BOOK: 'Q', NYSE_BOOK: 'N' };
 export const BOOK_VENUE_NAMES = { Q: 'Nasdaq', N: 'NYSE' };
@@ -670,6 +704,7 @@ export class SchwabSource {
     this.pc = new Map(); this.pcToday = ''; // symbol → { history, dailyBars, quote, sent }: the previous-close inputs (resolvePreviousClose) and the last 'SP' sent; pcToday: the trading date the lines were last resolved for
     this.fop = new Map(); // futures option key → Set of record listeners (LEVELONE_FUTURES_OPTIONS; streamer only)
     this.opt = new Map(); // option key → Set of record listeners (LEVELONE_OPTIONS; streamer only)
+    this.demand = new Map(); // service|key → { service, key, fields, parse, latest, at, waiters, idle } (screeners and option books, while asked for)
     this.log = log; this.chartLayout = CHART_EQUITY_LAYOUTS[chartEquityLayout] ? chartEquityLayout : 'legacy'; this.layoutPinned = Boolean(CHART_EQUITY_LAYOUTS[chartEquityLayout]); this.layoutCheck = { state: 'waiting', frames: 0 };
     this.calendar = new MarketCalendar(this.api, { now });
     // Live hours for the exchange calendar (installed by the desk while Schwab is connected; DeskService.useSchwabHours).
@@ -755,6 +790,7 @@ export class SchwabSource {
     for (const sym of this.subs) { stream.subscribe('LEVELONE_EQUITIES', sym, EQUITY_QUOTE_FIELDS); stream.subscribe('CHART_EQUITY', sym, EQUITY_CHART_FIELDS); }
     stream.subscribeMany('LEVELONE_FUTURES_OPTIONS', [...this.fop.keys()], FUTURES_OPTION_FIELDS);
     stream.subscribeMany('LEVELONE_OPTIONS', [...this.opt.keys()], OPTION_FIELDS);
+    for (const e of this.demand.values()) stream.subscribe(e.service, e.key, e.fields);
     try {
       await stream.connect();
       this.entitlement(stream);
@@ -809,12 +845,17 @@ export class SchwabSource {
   async stop(silent = false) {
     this.wanted = false; for (const t of this.timers) clearInterval(t); this.timers = []; clearTimeout(this.retryTimer); this.hours.stop();
     clearTimeout(this.factsTimer); this.factsTimer = null;
+    for (const e of this.demand.values()) { clearTimeout(e.idle); for (const fn of e.waiters.splice(0)) fn(); } this.demand.clear();
     this.stream?.close(); this.stream = null; this.resetBooks();
     if (!silent) this.status('stopped', 'operator-stop', 'schwab');
   }
   subscribeBooks(sym) { if (this.stream && this.facts.level2 === true) for (const s of BOOK_SERVICES) this.stream.subscribe(s, sym, BOOK_FIELDS); }
   /** Streamer data blocks → desk lines. Fields arrive only when they change. */
   data(service, ts, content) {
+    if (ON_DEMAND_SERVICES.includes(service)) {
+      for (const r of content) { const e = this.demand.get(service + '|' + String(r.key || '')); if (!e) continue; e.latest = e.parse(r); e.at = ts; for (const fn of e.waiters.splice(0)) fn(); }
+      return;
+    }
     if (service === 'LEVELONE_FUTURES_OPTIONS' || service === 'LEVELONE_OPTIONS') {
       const [map, parse] = service === 'LEVELONE_OPTIONS' ? [this.opt, optionFields] : [this.fop, futuresOptionFields];
       for (const r of content) { const f = parse(r), set = map.get(f.key); if (set) for (const fn of set) fn(f, ts); }
@@ -1015,6 +1056,36 @@ export class SchwabSource {
   async expirations(symbol) { return normaliseExpirationChain(await this.api.expirationChain(symbol)); }
   /** Top 10 movers (F17.05 discovery). */
   async movers(index = '$SPX', opts = {}) { return { index, sort: opts.sort || 'VOLUME', frequency: opts.frequency ?? 0, at: this.now(), rows: normaliseMovers(await this.api.movers(index, opts)) }; }
+  /** Quote nodes and company fundamentals for the instrument dialog. Fundamentals missing (an index, a fund) leaves that node empty. */
+  async details(symbol) {
+    const [quotes, instruments] = await Promise.all([this.api.quoteDetails(symbol), this.api.instrumentFundamental(symbol).catch(() => null)]);
+    return normaliseDetails(symbol, quotes, instruments);
+  }
+  /**
+   * The latest record of an on-demand stream key. The first ask subscribes and waits up to ON_DEMAND_WAIT_MS for the first record
+   * (Schwab sends none outside its hours: then { latest: null }); every ask keeps it subscribed for ON_DEMAND_IDLE_MS more.
+   */
+  async onDemand(service, key, fields, parse, waitMs = ON_DEMAND_WAIT_MS) {
+    if (!this.stream) throw Error('the Schwab stream is not connected');
+    const id = service + '|' + key; let e = this.demand.get(id);
+    if (!e) { e = { service, key, fields, parse, latest: null, at: 0, waiters: [], idle: null }; this.demand.set(id, e); this.stream.subscribe(service, key, fields); }
+    clearTimeout(e.idle); e.idle = setTimeout(() => { this.demand.delete(id); this.stream?.unsubscribe(service, key); for (const fn of e.waiters.splice(0)) fn(); }, ON_DEMAND_IDLE_MS); e.idle.unref?.();
+    if (!e.latest) await new Promise(resolve => { const t = setTimeout(resolve, waitMs); t.unref?.(); e.waiters.push(() => { clearTimeout(t); resolve(); }); });
+    return { key, at: e.at || null, latest: e.latest };
+  }
+  /** Streamed movers (SCREENER_EQUITY, SCREENER_OPTION). */
+  async screener(index, sort, frequency) {
+    const k = screenerKey(index, sort, frequency); if (!k) throw Error('invalid screener request');
+    const r = await this.onDemand(k.service, k.key, '0,1,2,3,4', screenerRecord);
+    return { index, sort, frequency, key: k.key, service: k.service, at: r.at, rows: r.latest?.rows ?? [], snapshotTime: r.latest?.time ?? null };
+  }
+  /** One option's level 2 book (OPTIONS_BOOK), market makers kept. Needs the account's level 2 permission. */
+  async optionBook(symbol) {
+    if (!OPTION_SYMBOL.test(symbol)) throw Error('not a Schwab option symbol');
+    if (this.facts.level2 === false) throw Error('this Schwab account has no level 2 permission');
+    const r = await this.onDemand('OPTIONS_BOOK', symbol, BOOK_FIELDS, bookSnapshot);
+    return { symbol, at: r.at, time: r.latest?.time ?? null, bids: r.latest?.bids ?? [], asks: r.latest?.asks ?? [] };
+  }
   /** Source command interface (same objects the Rithmic bridge accepts). */
   send(c) {
     const ack = (ok, error = '') => this.emit(['ACK', c.id || 0, c.op, ok, error]);
@@ -1038,7 +1109,8 @@ export class SchwabSource {
       case 'ref': ack(true); void this.api.quotes([sym]).then(r => this.emit(['REF', c.id, r?.[sym] ? 0 : 7, this.refRow(sym, r?.[sym]?.reference?.description)])).catch(() => this.emit(['REF', c.id, 7, this.refRow(sym)])); return true;
       case 'search': {
         ack(true); const term = String(c.terms?.[0]?.term || '').toUpperCase();
-        void this.api.search(/^[A-Z.\-]{1,10}$/.test(term) ? term + '.*' : term).then(r => this.emit(['SR', c.id, 'US', 0, (r?.instruments || []).filter(x => ['EQUITY', 'ETF', 'INDEX'].includes(x.assetType)).slice(0, 100).map(x => { const row = this.refRow(x.symbol, x.description); row[4] = x.assetType === 'ETF' ? 'ETF' : x.assetType === 'INDEX' ? 'Index' : 'Stock'; return row; })]))
+        // Nine characters with a digit: a CUSIP (GET /instruments/{cusip}).
+        void (/^(?=.*\d)[0-9A-Z]{9}$/.test(term) ? this.api.instrumentByCusip(term) : this.api.search(/^[A-Z.\-]{1,10}$/.test(term) ? term + '.*' : term)).then(r => this.emit(['SR', c.id, 'US', 0, (r?.instruments || []).filter(x => ['EQUITY', 'ETF', 'INDEX'].includes(x.assetType)).slice(0, 100).map(x => { const row = this.refRow(x.symbol, x.description); row[4] = x.assetType === 'ETF' ? 'ETF' : x.assetType === 'INDEX' ? 'Index' : 'Stock'; return row; })]))
           .catch(() => this.emit(['SR', c.id, 'US', 7, []]));
         return true;
       }

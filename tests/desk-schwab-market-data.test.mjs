@@ -1,0 +1,118 @@
+// Schwab market-data capabilities added November 3, 2026 (Kevin: fully use the Schwab market-data APIs): every quote node and company
+// fundamentals, CUSIP lookup, streamed screeners and an option's level 2 book. Field names follow docs/SCHWAB_TRADER_API_REFERENCE.md.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import './helpers/ts.mjs';
+import { installFakeDom } from './helpers/fake-dom.mjs';
+import { MemoryCredStore } from '../server/desk/credstore.mjs';
+import { SchwabSource, normaliseDetails, screenerKey, screenerRecord } from '../server/desk/schwab.mjs';
+
+const source = () => {
+  const s = new SchwabSource({ store: new MemoryCredStore(), fetch: async () => { throw Error('no network in this test'); }, WebSocketImpl: null, log: () => {} });
+  const stream = { subs: [], unsubs: [], subscribe(service, key, fields) { this.subs.push([service, key, fields]); }, unsubscribe(service, key) { this.unsubs.push([service, key]); }, subscribeMany() {}, unsubscribeMany() {}, close() {} };
+  s.stream = stream;
+  return { s, stream };
+};
+
+test('quote details: every node Schwab sends, plain values only; the ETF indicative value; company fundamentals by symbol', () => {
+  const d = normaliseDetails('SPY', {
+    SPY: { assetMainType: 'EQUITY', assetSubType: 'ETF', quoteType: 'NBBO', realtime: true,
+      quote: { '52WeekHigh': 780.5, lastPrice: 755.48, nested: { no: 1 }, bad: NaN },
+      reference: { description: 'SPDR S&P 500', isShortable: true, htbRate: 0, exchange: '' },
+      regular: { regularMarketLastPrice: 755.1, regularMarketTradeTime: 1793731200000 },
+      extended: { lastPrice: 755.9, totalVolume: 1200 },
+      fundamental: { divYield: 1.2, eps: 0 } },
+    '$SPY.IV': { quote: { lastPrice: 755.55 } },
+  }, { instruments: [{ symbol: 'QQQ', fundamental: { peRatio: 9 } }, { symbol: 'SPY', fundamental: { peRatio: 25.4, pbRatio: 1.5, dividendDate: '2026-12-19' } }] });
+  assert.deepEqual(d, { symbol: 'SPY', assetMainType: 'EQUITY', assetSubType: 'ETF', quoteType: 'NBBO', realtime: true,
+    reference: { description: 'SPDR S&P 500', isShortable: true, htbRate: 0 }, quote: { '52WeekHigh': 780.5, lastPrice: 755.48 },
+    regular: { regularMarketLastPrice: 755.1, regularMarketTradeTime: 1793731200000 }, extended: { lastPrice: 755.9, totalVolume: 1200 },
+    fundamental: { divYield: 1.2, eps: 0 }, company: { peRatio: 25.4, pbRatio: 1.5, dividendDate: '2026-12-19' }, indicative: { lastPrice: 755.55 } });
+  // An index: no fundamentals, no indicative value, and nothing invented.
+  const ix = normaliseDetails('$SPX', { $SPX: { assetMainType: 'INDEX', quote: { lastPrice: 7577 } } }, null);
+  assert.deepEqual([ix.fundamental, ix.company, ix.extended, ix.indicative], [{}, {}, {}, null]);
+});
+
+test('details: fundamentals failing leaves that node empty; the quote failing is the error', async () => {
+  const { s } = source();
+  s.api = { quoteDetails: async sym => ({ [sym]: { assetMainType: 'EQUITY', quote: { lastPrice: 1 } } }), instrumentFundamental: async () => { throw Error('http-400'); } };
+  assert.deepEqual((await s.details('META')).company, {});
+  s.api.quoteDetails = async () => { throw Error('http-500'); };
+  await assert.rejects(s.details('META'), /http-500/);
+});
+
+test('search: nine characters with a digit look up a CUSIP; a ticker and a name search as before', async () => {
+  const { s } = source(), calls = [], lines = [];
+  s.onLine(l => lines.push(l));
+  s.api = { instrumentByCusip: async c => { calls.push(['cusip', c]); return { instruments: [{ symbol: 'SPY', description: 'SPDR', assetType: 'ETF' }] }; }, search: async t => { calls.push(['search', t]); return { instruments: [] }; } };
+  const search = term => { s.send({ op: 'search', id: 1, terms: [{ term }] }); return new Promise(r => setImmediate(r)); };
+  await search('78462F103'); await search('SPY'); await search('SPYGLASSX');
+  assert.deepEqual(calls, [['cusip', '78462F103'], ['search', 'SPY.*'], ['search', 'SPYGLASSX.*']]);
+  assert.ok(JSON.stringify(lines.find(l => l[0] === 'SR')[4]).includes('"SPY"'), 'the row the CUSIP found');
+});
+
+test('screener keys: (PREFIX)_(SORTFIELD)_(FREQUENCY), the option prefixes on their own service, nothing unlisted', () => {
+  assert.deepEqual(screenerKey('$SPX', 'VOLUME', 0), { service: 'SCREENER_EQUITY', key: '$SPX_VOLUME_0' });
+  assert.deepEqual(screenerKey('OPTION_CALL', 'AVERAGE_PERCENT_VOLUME', 5), { service: 'SCREENER_OPTION', key: 'OPTION_CALL_AVERAGE_PERCENT_VOLUME_5' });
+  assert.equal(screenerKey('$RUT', 'VOLUME', 0), null); assert.equal(screenerKey('$SPX', 'PRICE', 0), null); assert.equal(screenerKey('$SPX', 'VOLUME', 2), null);
+});
+
+test('screener record: the items in the desk\'s names; a broken item is left out', () => {
+  assert.deepEqual(screenerRecord({ key: '$SPX_VOLUME_5', 1: 1793731200000, 2: 'VOLUME', 3: 5, 4: [{ symbol: 'nvda', description: 'NVIDIA', lastPrice: 201.5, netChange: -1.25, netPercentChange: -0.6165, totalVolume: 9000000, volume: 120000, trades: 450, marketShare: 3.25 }, { description: 'no symbol' }] }),
+    { time: 1793731200000, sort: 'VOLUME', frequency: 5, rows: [{ symbol: 'NVDA', description: 'NVIDIA', last: 201.5, netChange: -1.25, change: -0.6165, volume: 9000000, windowVolume: 120000, trades: 450, share: 3.25 }] });
+});
+
+test('on demand: the first ask subscribes once and waits for the first record; the stream keeps it fresh; idle unsubscribes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { s, stream } = source();
+  const first = s.screener('$SPX', 'VOLUME', 0), record = (last, ts) => s.data('SCREENER_EQUITY', ts, [{ key: '$SPX_VOLUME_0', 1: ts, 2: 'VOLUME', 3: 0, 4: [{ symbol: 'SPY', lastPrice: last }] }]);
+  assert.deepEqual(stream.subs, [['SCREENER_EQUITY', '$SPX_VOLUME_0', '0,1,2,3,4']]);
+  record(755, 1000);
+  const a = await first;
+  assert.deepEqual([a.at, a.service, a.rows.map(r => r.last)], [1000, 'SCREENER_EQUITY', [755]]);
+  record(756, 2000);
+  const b = await s.screener('$SPX', 'VOLUME', 0);
+  assert.deepEqual([b.at, b.rows[0].last, stream.subs.length], [2000, 756, 1], 'no second subscription, the newer record');
+  s.data('SCREENER_EQUITY', 3000, [{ key: 'NOT_ASKED_FOR', 1: 3000, 4: [] }]); // ignored
+  // Asked again at 50 s: the idle clock starts over; at 60 s after that it unsubscribes.
+  t.mock.timers.tick(50000); await s.screener('$SPX', 'VOLUME', 0); t.mock.timers.tick(59999); assert.deepEqual(stream.unsubs, []);
+  t.mock.timers.tick(1); assert.deepEqual(stream.unsubs, [['SCREENER_EQUITY', '$SPX_VOLUME_0']]); assert.equal(s.demand.size, 0);
+  // Schwab sends nothing (outside its hours): the ask answers after the wait, with no rows.
+  const quiet = s.screener('NYSE', 'TRADES', 1); await Promise.resolve(); t.mock.timers.tick(5000);
+  const q = await quiet; assert.deepEqual([q.rows, q.at], [[], null]);
+});
+
+test('screener and option book need the stream; an invalid request and an account without level 2 are refused plainly', async () => {
+  const { s } = source();
+  await assert.rejects(s.screener('$SPX', 'PRICE', 0), /invalid screener request/);
+  await assert.rejects(s.optionBook('SPY'), /not a Schwab option symbol/);
+  s.facts.level2 = false; await assert.rejects(s.optionBook('SPY   261106C00760000'), /no level 2 permission/);
+  s.facts.level2 = true; s.stream = null;
+  await assert.rejects(s.optionBook('SPY   261106C00760000'), /stream is not connected/);
+  await assert.rejects(s.screener('$SPX', 'VOLUME', 0), /stream is not connected/);
+});
+
+test('option book: bids highest first, asks lowest first, participants largest first', async () => {
+  const { s, stream } = source(), key = 'SPY   261106C00760000';
+  s.facts.level2 = true;
+  const ask = s.optionBook(key);
+  assert.deepEqual(stream.subs[0], ['OPTIONS_BOOK', key, '0,1,2,3']);
+  s.data('OPTIONS_BOOK', 5000, [{ key, 1: 4900, 2: [{ 0: 1.2, 1: 10, 2: 1, 3: [{ 0: 'CBOE', 1: 10, 2: 7 }] }, { 0: 1.25, 1: 30, 2: 2, 3: [{ 0: 'ISE', 1: 5, 2: 8 }, { 0: 'AMEX', 1: 25, 2: 9 }] }], 3: [{ 0: 1.4, 1: 5, 2: 1, 3: [] }, { 0: 1.3, 1: 7, 2: 1, 3: [] }] }]);
+  const r = await ask;
+  assert.deepEqual([r.at, r.time], [5000, 4900]);
+  assert.deepEqual(r.bids, [[1.25, 30, 2, [['AMEX', 25, 9], ['ISE', 5, 8]]], [1.2, 10, 1, [['CBOE', 10, 7]]]]);
+  assert.deepEqual(r.asks.map(l => l[0]), [1.3, 1.4]);
+  await s.stop(true); assert.equal(s.demand.size, 0);
+});
+
+test('instrument dialog: plain labels, New York times, yes and no; a node Schwab did not send is left out', async () => {
+  const { doc } = installFakeDom();
+  const { schwabDetails, detailLabel, detailValue } = await import('../src/desk/instrument-info.ts');
+  assert.deepEqual(['peRatio', 'dividendAmount', '52WeekHigh', 'regularMarketLastPrice'].map(detailLabel), ['P/E', 'Dividend Amount', '52-week high', 'Regular Market Last Price']);
+  assert.equal(detailValue('isShortable', true), 'yes'); assert.equal(detailValue('isShortable', false), 'no');
+  assert.equal(detailValue('lastPrice', 755.5), '755.5');
+  assert.equal(detailValue('regularMarketTradeTime', Date.parse('2026-11-03T21:00:00Z')), '11/3/2026, 16:00:00 New York');
+  const el = schwabDetails({ reference: { description: 'SPDR' }, regular: {}, extended: {}, quote: {}, fundamental: {}, company: { peRatio: 25.4 }, indicative: null }, doc);
+  assert.match(el.textContent, /^Company/); assert.match(el.textContent, /Company fundamentals/); assert.doesNotMatch(el.textContent, /Regular session|Extended hours|indicative/);
+  assert.match(el.textContent, /P\/E25\.4/);
+});
