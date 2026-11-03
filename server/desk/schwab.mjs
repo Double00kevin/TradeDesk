@@ -301,9 +301,10 @@ export function screenerKey(index, sort, frequency) {
   if (!MOVER_INDEXES.includes(index) || !SCREENER_SORTS.includes(sort) || !MOVER_FREQUENCIES.includes(frequency)) return null;
   return { service: index.startsWith('OPTION_') ? 'SCREENER_OPTION' : 'SCREENER_EQUITY', key: index + '_' + sort + '_' + frequency };
 }
-/** One SCREENER record (§11.16) → { time, sort, frequency, rows: { symbol, description, last, netChange, change (percent), volume (the day), windowVolume, trades, share } }. */
+/** One SCREENER record (§11.16) → { time, sort, frequency, rows: { symbol, description, last, netChange, change (percent), volume (the day), windowVolume, trades, share } }; null when it carries no list, which is not the same as an empty list. */
 export function screenerRecord(r) {
-  const items = Array.isArray(r?.['4']) ? r['4'] : [];
+  const items = r?.['4'];
+  if (!Array.isArray(items)) return null;
   return { time: finite(r?.['1']), sort: r?.['2'] ?? null, frequency: finite(r?.['3']), rows: items.filter(x => x && typeof x.symbol === 'string' && x.symbol).map(x => ({ symbol: x.symbol.toUpperCase(), description: String(x.description || ''),
     last: finite(x.lastPrice), netChange: finite(x.netChange), change: finite(x.netPercentChange), volume: finite(x.totalVolume), windowVolume: finite(x.volume), trades: finite(x.trades), share: finite(x.marketShare) })) };
 }
@@ -855,7 +856,7 @@ export class SchwabSource {
   /** Streamer data blocks → desk lines. Fields arrive only when they change. */
   data(service, ts, content) {
     if (ON_DEMAND_SERVICES.includes(service)) {
-      for (const r of content) { const e = this.demand.get(service + '|' + String(r.key || '').toUpperCase()); if (!e) continue; e.latest = e.parse(r); e.at = ts; for (const fn of e.waiters.splice(0)) fn(); }
+      for (const r of content) { const e = this.demand.get(service + '|' + String(r.key || '').toUpperCase()); if (!e) continue; const parsed = e.parse(r); if (!parsed) continue; e.latest = parsed; e.at = ts; for (const fn of e.waiters.splice(0)) fn(); }
       return;
     }
     if (service === 'LEVELONE_FUTURES_OPTIONS' || service === 'LEVELONE_OPTIONS') {

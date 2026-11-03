@@ -19,13 +19,13 @@ import { correlationMatrix, MISSING_MODES, RETURN_KINDS } from '../../core/corre
 export { daysToExpiry };
 
 /**
- * Movers: the stream first, the REST list when the stream has nothing (outside Schwab's hours, no stream). "Avg % volume" exists on
- * the stream only: without it the answer is empty, with the reason in `error`.
+ * Movers: the stream first, the REST list when the stream has sent nothing (outside Schwab's hours, no stream). A list the stream
+ * did send counts even when it is empty. "Avg % volume" exists on the stream only: without it the answer is empty, with the reason in `error`.
  */
 export async function fetchMovers(request: (op: string, args: any, ms?: number) => Promise<any>, ask: { index: string; sort: string; frequency: number }) {
   let error: string | null = null;
   const s: any = await request('schwab-screener', ask, 20000).catch((e: any) => { error = String(e?.message || e); return null; });
-  if (s?.rows?.length) return s;
+  if (s?.rows?.length || s?.at) return s;
   if (ask.sort === 'AVERAGE_PERCENT_VOLUME') return { ...(s || {}), rows: [], at: s?.at ?? null, index: ask.index, error };
   return request('schwab-movers', ask, 20000);
 }
@@ -34,6 +34,11 @@ export function moversAsOf(r: any) {
   if (r?.error) return 'Stream: ' + r.error;
   const at = r?.at ? new Date(r.at).toLocaleTimeString() : null;
   return r?.service ? (at ? 'Streamed, as of ' + at : 'Streamed: nothing from Schwab yet') : at ? 'Schwab list as of ' + at + ' (not streaming)' : '';
+}
+/** One refresh of the open dialog: a list the stream sent replaces the rows, even an empty one; no list yet keeps them (`rows` null). */
+export function moversRefresh(s: any, shown: number, latest: any): { rows: any[] | null; line: string } {
+  if (s?.rows?.length || s?.at) return { rows: s.rows || [], line: moversAsOf(s) };
+  return { rows: null, line: shown ? 'The stream has sent nothing new. ' + moversAsOf(latest) : moversAsOf(s) };
 }
 
 export function createScannerPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
@@ -67,7 +72,7 @@ export function createScannerPanel(ctx: DeskContext, state: any, doc: Document, 
     const scanRow = h('div', { doc }, h('button', { class: 'btn small outline scan-movers-list', doc, title: 'Replace "my list" with these movers and scan them', onclick: () => { const ids = scanIds(); if (!ids.length) return; setList(ids); (doc.querySelector('.modal-shade .btn.primary') as HTMLButtonElement | null)?.click(); } }, 'Scan these'));
     showScan = () => { scanRow.style.display = scanIds().length ? '' : 'none'; }; showScan();
     if (!ask.index.startsWith('OPTION_')) wrap.append(scanRow);
-    const timer = setInterval(() => { void ctx.conn.request('schwab-screener', ask, 20000).then((s: any) => { if (s?.rows?.length) { latest = s; paint(s.rows); asOf.textContent = moversAsOf(s); } else asOf.textContent = shown.length ? 'The stream has sent nothing new. ' + moversAsOf(latest) : moversAsOf(s); }, (e: any) => { asOf.textContent = 'Stream: ' + String(e?.message || e) + (shown.length ? '. These rows may be old. ' + moversAsOf(latest) : ''); }); }, 5000);
+    const timer = setInterval(() => { void ctx.conn.request('schwab-screener', ask, 20000).then((s: any) => { const u = moversRefresh(s, shown.length, latest); if (u.rows) { latest = s; paint(u.rows); } asOf.textContent = u.line; }, (e: any) => { asOf.textContent = 'Stream: ' + String(e?.message || e) + (shown.length ? '. These rows may be old. ' + moversAsOf(latest) : ''); }); }, 5000);
     try { await dialog('Schwab movers — ' + ask.index + ' · ' + moversSort.selectedOptions[0]?.textContent + ' · ' + moversFrequency.selectedOptions[0]?.textContent, wrap, [{ id: 'close', label: 'Close', kind: 'primary' }], doc); }
     finally { clearInterval(timer); }
   }

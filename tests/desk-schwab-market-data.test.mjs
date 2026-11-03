@@ -85,6 +85,11 @@ test('on demand: the first ask subscribes once and waits for the first record; t
   record(756, 2000);
   const b = await s.screener('$SPX', 'VOLUME', 0);
   assert.deepEqual([b.at, b.rows[0].last, stream.subs.length], [2000, 756, 1], 'no second subscription, the newer record');
+  // A record with no list says nothing about the rows; an empty list replaces them.
+  s.data('SCREENER_EQUITY', 2500, [{ key: '$SPX_VOLUME_0', 1: 2500 }]);
+  const noList = await s.screener('$SPX', 'VOLUME', 0); assert.deepEqual([noList.at, noList.rows[0].last], [2000, 756]);
+  s.data('SCREENER_EQUITY', 2600, [{ key: '$SPX_VOLUME_0', 1: 2600, 4: [] }]);
+  const emptied = await s.screener('$SPX', 'VOLUME', 0); assert.deepEqual([emptied.at, emptied.rows, emptied.snapshotTime], [2600, [], 2600]);
   s.data('SCREENER_EQUITY', 3000, [{ key: 'NOT_ASKED_FOR', 1: 3000, 4: [] }]); // ignored
   // Asked again at 50 s: the idle clock starts over; at 60 s after that it unsubscribes.
   t.mock.timers.tick(50000); await s.screener('$SPX', 'VOLUME', 0); t.mock.timers.tick(59999); assert.deepEqual(stream.unsubs, []);
@@ -151,7 +156,7 @@ test('option-book choices: Schwab option symbols not yet expired, the next three
 
 test('movers: the stream first, REST when it has nothing or fails; Avg % volume has no REST list and says why', async () => {
   installFakeDom();
-  const { fetchMovers, moversAsOf } = await import('../src/desk/panels/scanner-panels.ts');
+  const { fetchMovers, moversAsOf, moversRefresh } = await import('../src/desk/panels/scanner-panels.ts');
   const ask = { index: '$SPX', sort: 'VOLUME', frequency: 5 }, calls = [];
   const req = answers => (op, a) => { calls.push(op); const x = answers[op]; return x instanceof Error ? Promise.reject(x) : Promise.resolve(x); };
   const streamed = { service: 'SCREENER_EQUITY', at: Date.parse('2026-11-03T15:00:00Z'), rows: [{ symbol: 'SPY' }] }, rest = { at: 5, rows: [{ symbol: 'QQQ' }] };
@@ -163,4 +168,13 @@ test('movers: the stream first, REST when it has nothing or fails; Avg % volume 
   assert.equal(moversAsOf(avg), 'Stream: the Schwab stream is not connected');
   assert.match(moversAsOf(streamed), /^Streamed, as of /); assert.match(moversAsOf(rest), /^Schwab list as of .* \(not streaming\)$/);
   assert.equal(moversAsOf({ service: 'SCREENER_EQUITY', at: null }), 'Streamed: nothing from Schwab yet');
+  // An empty list the stream sent is an answer: no REST call when the dialog opens, and the rows go on a refresh.
+  const empty = { service: 'SCREENER_EQUITY', at: Date.parse('2026-11-03T15:01:00Z'), rows: [] };
+  calls.length = 0; assert.equal(await fetchMovers(req({ 'schwab-screener': empty, 'schwab-movers': rest }), ask), empty); assert.deepEqual(calls, ['schwab-screener']);
+  const cleared = moversRefresh(empty, 3, streamed); assert.deepEqual(cleared.rows, []); assert.match(cleared.line, /^Streamed, as of /);
+  // Nothing sent yet: the rows on screen stay and the line says they are not new.
+  const nothing = { service: 'SCREENER_EQUITY', at: null, rows: [] }, kept = moversRefresh(nothing, 3, streamed);
+  assert.equal(kept.rows, null); assert.match(kept.line, /^The stream has sent nothing new\. Streamed, as of /);
+  assert.deepEqual(moversRefresh(nothing, 0, streamed), { rows: null, line: 'Streamed: nothing from Schwab yet' });
+  assert.equal(moversRefresh(streamed, 3, rest).rows, streamed.rows);
 });
