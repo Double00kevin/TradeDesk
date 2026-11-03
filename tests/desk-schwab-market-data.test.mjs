@@ -125,8 +125,13 @@ test('instrument dialog: plain labels, New York times, yes and no; a node Schwab
   assert.equal(detailValue('lastPrice', 755.5), '755.5');
   assert.equal(detailValue('regularMarketTradeTime', Date.parse('2026-11-03T21:00:00Z')), '11/3/2026, 16:00:00 New York');
   const el = schwabDetails({ reference: { description: 'SPDR' }, regular: {}, extended: {}, quote: {}, fundamental: {}, company: { peRatio: 25.4 }, indicative: null }, doc);
-  assert.match(el.textContent, /^Company/); // no Instrument section without those fields assert.match(el.textContent, /Company fundamentals/); assert.doesNotMatch(el.textContent, /Regular session|Extended hours|indicative/);
+  assert.match(el.textContent, /^Company/); // no Instrument section without those fields
+  assert.match(el.textContent, /Company fundamentals/); assert.doesNotMatch(el.textContent, /Regular session|Extended hours|indicative/);
   assert.match(el.textContent, /P\/E25\.4/);
+  // The instrument's own facts, an empty one left out.
+  const inst = schwabDetails({ assetMainType: 'EQUITY', assetSubType: 'ETF', quoteType: '', realtime: false, reference: {}, regular: {}, extended: {}, quote: {}, fundamental: {}, company: {}, indicative: { lastPrice: 755.55 } }, doc);
+  assert.match(inst.textContent, /^Instrument/); assert.match(inst.textContent, /Asset Main TypeEQUITY/); assert.match(inst.textContent, /Realtimeno/); assert.doesNotMatch(inst.textContent, /Quote Type/);
+  assert.match(inst.textContent, /ETF indicative valueLast Price755\.55/);
 });
 
 test('option-book choices: Schwab option symbols not yet expired, the next three expiries, the ten strikes nearest the price', async () => {

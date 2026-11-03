@@ -98,7 +98,7 @@ export function detailValue(key: string, v: any) {
 export function schwabDetails(d: any, doc: Document = document): HTMLElement {
   const node = (title: string, o: any) => { const keys = Object.keys(o || {}); return keys.length ? [h('h4', { doc }, title), h('table', { class: 'grid info-grid', doc }, ...keys.map(k => h('tr', { doc }, h('td', { doc }, detailLabel(k)), h('td', { doc }, detailValue(k, o[k])))))] : []; };
   return h('div', { class: 'schwab-details', doc },
-    ...node('Instrument', Object.fromEntries(Object.entries({ assetMainType: d.assetMainType, assetSubType: d.assetSubType, quoteType: d.quoteType, realtime: d.realtime }).filter(([, v]) => v != null))),
+    ...node('Instrument', Object.fromEntries(Object.entries({ assetMainType: d.assetMainType, assetSubType: d.assetSubType, quoteType: d.quoteType, realtime: d.realtime }).filter(([, v]) => v != null && v !== ''))),
     ...node('Company', d.reference), ...node('Regular session', d.regular), ...node('Extended hours', d.extended), ...node('Quote', d.quote),
     ...node('Fundamentals', d.fundamental), ...node('Company fundamentals', d.company), ...node('ETF indicative value', d.indicative));
 }

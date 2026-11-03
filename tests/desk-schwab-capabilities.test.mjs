@@ -703,3 +703,20 @@ test('streamed movers over the real stream: asked for, delivered, and subscribed
   assert.equal(adds()[1].parameters.keys, '$SPX_VOLUME_0');
   await src.stop(); f.close();
 });
+
+test('a screener key dropped while the stream logs in again is released when the login completes; a wanted one stays', async () => {
+  const f = await fakeSchwab(), { src } = await startSource(f, { retryDelays: [0.01] });
+  await until(() => src.stream?.open);
+  void src.screener('$SPX', 'VOLUME', 0); void src.screener('$DJI', 'VOLUME', 0);
+  const pref = src.api.userPreference.bind(src.api);
+  // The idle time running out in the login window: the entry goes while no stream exists to unsubscribe it.
+  src.api.userPreference = async () => { const id = 'SCREENER_EQUITY|$SPX_VOLUME_0', e = src.demand.get(id); if (e) { clearTimeout(e.idle); src.demand.delete(id); } return pref(); };
+  const seen = f.calls.ws.length, stream = src.stream; stream.ws.close();
+  await until(() => src.stream && src.stream !== stream && src.stream.open, 6000);
+  await until(() => f.calls.ws.slice(seen).some(r => r.service === 'SCREENER_EQUITY' && r.command === 'UNSUBS'));
+  const after = f.calls.ws.slice(seen).filter(r => r.service === 'SCREENER_EQUITY');
+  assert.deepEqual(after.filter(r => r.command === 'UNSUBS').map(r => r.parameters.keys), ['$SPX_VOLUME_0']);
+  assert.ok(after.some(r => r.command !== 'UNSUBS' && r.parameters.keys.includes('$DJI_VOLUME_0')));
+  assert.ok(src.demand.has('SCREENER_EQUITY|$DJI_VOLUME_0'));
+  await src.stop(); f.close();
+});
