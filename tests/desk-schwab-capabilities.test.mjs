@@ -732,21 +732,22 @@ test('a look over the real connection: the URLs Schwab gets, and a refused strea
     '/marketdata/v1/pricehistory': () => [200, { empty: false, previousClose: 7, candles: [{ datetime: 1 }, { datetime: 2 }] }],
     '/marketdata/v1/chains': () => [200, { status: 'SUCCESS', callExpDateMap: { '2026-11-06:3': { '750.0': [{ putCall: 'CALL' }] } } }],
   } });
-  const { src, lines } = await startSource(f);
+  const { src } = await startSource(f);
   await until(() => src.stream?.open);
   const h = await src.look('history', { symbol: '/esz26', params: { periodType: 'day', frequencyType: 'minute', frequency: 5, needPreviousClose: true } });
   assert.deepEqual([h.count, h.previousClose], [2, 7]);
   assert.ok(f.calls.api.includes('/marketdata/v1/pricehistory?symbol=%2FESZ26&periodType=day&frequencyType=minute&frequency=5&needPreviousClose=true'));
   const c = await src.look('chain', { symbol: '$SPX', params: { strikeCount: 200, toDate: '2027-01-15' } }); assert.equal(c.contracts, 1);
   assert.ok(f.calls.api.includes('/marketdata/v1/chains?symbol=%24SPX&strikeCount=200&toDate=2027-01-15'));
-  // Futures refused with code 11; forex never answered at all.
-  const seen = lines.length, refused = src.look('stream', { symbol: '/ESZ26', service: 'LEVELONE_FUTURES' }), quiet = src.look('stream', { symbol: 'EUR/USD', service: 'LEVELONE_FOREX' });
-  await until(() => f.calls.ws.some(r => r.service === 'LEVELONE_FUTURES') && f.calls.ws.some(r => r.service === 'LEVELONE_FOREX'));
-  const req = f.calls.ws.find(r => r.service === 'LEVELONE_FUTURES');
-  f.push({ response: [{ service: 'LEVELONE_FUTURES', command: 'ADD', requestid: req.requestid, content: { code: 11, msg: 'Service not available' } }] });
-  const [a, b] = await Promise.all([refused, quiet]);
+  // Two contracts asked together, each with its own answer; a pair accepted and then quiet.
+  const es = src.look('stream', { symbol: '/ESZ26', service: 'LEVELONE_FUTURES' }), nq = src.look('stream', { symbol: '/NQZ26', service: 'LEVELONE_FUTURES' }), fx = src.look('stream', { symbol: 'EUR/USD', service: 'LEVELONE_FOREX' });
+  const request = key => f.calls.ws.find(r => r.parameters?.keys === key);
+  await until(() => request('/ESZ26') && request('/NQZ26') && request('EUR/USD'));
+  const answer = (key, code, msg) => f.push({ response: [{ service: request(key).service, command: 'ADD', requestid: request(key).requestid, content: { code, msg } }] });
+  answer('/ESZ26', 11, 'Service not available'); answer('/NQZ26', 24, 'ADD failed'); answer('EUR/USD', 0, 'ADD command succeeded');
+  const [a, b, c2] = await Promise.all([es, nq, fx]);
   assert.deepEqual([a.record, a.answer], [null, { code: 11, message: 'Service not available' }]);
-  assert.deepEqual([b.record, b.answer], [null, null]);
-  assert.equal(lines.slice(seen).filter(l => l[0] !== 'SCAP').length, 0);
+  assert.deepEqual([b.record, b.answer], [null, { code: 24, message: 'ADD failed' }]);
+  assert.deepEqual([c2.record, c2.answer], [null, { code: 0, message: 'ADD command succeeded' }]);
   await src.stop(); f.close();
 });

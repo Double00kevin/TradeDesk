@@ -248,10 +248,15 @@ test('a look at Schwab: the raw quote; a stream read merged across changed field
   s.data('LEVELONE_FUTURES', 2000, [{ key: '/ESZ26', 1: 7601 }]);
   const later = await s.look('stream', { symbol: '/ESZ26', service: 'LEVELONE_FUTURES' }); assert.deepEqual([later.at, later.record[1], later.record[25]], [2000, 7601, 0.25]);
   t.mock.timers.tick(60000); assert.deepEqual(stream.unsubs.at(-1), ['LEVELONE_FUTURES', '/ESZ26']);
-  // A record under a key nobody asked for is named, in case Schwab answers a root under its contract.
-  s.data('LEVELONE_FUTURES', 3000, [{ key: '/ESH27', 1: 7700 }]);
-  const quiet = s.look('stream', { symbol: '/ES', service: 'LEVELONE_FUTURES' }); await Promise.resolve(); t.mock.timers.tick(5000);
+  // A record under a key nobody asked for, while a look waits, is named, in case Schwab answers a root under its contract.
+  const quiet = s.look('stream', { symbol: '/ES', service: 'LEVELONE_FUTURES' }); await Promise.resolve();
+  s.data('LEVELONE_FUTURES', 3000, [{ key: '/ESH27', 1: 7700 }, { 1: 7701 }]); t.mock.timers.tick(5000);
   const named = await quiet; assert.deepEqual([named.record, named.answer, named.otherKey], [null, null, '/ESH27']);
+  t.mock.timers.tick(60000);
+  // One arriving with no look waiting, such as a late record after a release, says nothing about the next look.
+  s.data('LEVELONE_FUTURES', 3100, [{ key: '/ES', 1: 7702 }]);
+  const next = s.look('stream', { symbol: '/NQ', service: 'LEVELONE_FUTURES' }); await Promise.resolve(); t.mock.timers.tick(5000);
+  assert.equal((await next).otherKey, null);
   t.mock.timers.tick(60000);
   // A pair and a chart key reach their own services.
   void s.look('stream', { symbol: 'EUR/USD', service: 'LEVELONE_FOREX' }); void s.look('stream', { symbol: '/ESZ26', service: 'CHART_FUTURES' }); await Promise.resolve();

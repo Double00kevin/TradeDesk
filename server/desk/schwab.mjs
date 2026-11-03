@@ -651,7 +651,7 @@ export class SchwabStream {
     this.api = api; this.auth = auth; this.WS = WebSocketImpl; this.onData = onData; this.onClose = onClose; this.onNotice = onNotice;
     this.ws = null; this.info = null; this.requestId = 1; this.subs = new Map(); this.open = false;
     this.pref = null; this.login = null; this.closeCode = null; this.sent = new Map(); // requestid → { service, keys } (ADD/SUBS, for code 19)
-    this.answers = new Map(); // service → Schwab's last answer to an ADD/SUBS: { code, message, keys } (a refusal is not a quiet market)
+    this.answers = new Map(); // service|key → Schwab's last answer to an ADD/SUBS for that key: { code, message } (a refusal is not a quiet market)
   }
   async connect() {
     const pref = await this.api.userPreference();
@@ -684,7 +684,7 @@ export class SchwabStream {
             this.onNotice({ code, service: r.service ?? req?.service, keys: req?.keys ?? [], message: String(msg ?? '') });
           } else if (r.command === 'LOGOUT') { try { ws.close(); } catch { /* closing */ } }
           const asked = r.requestid != null ? this.sent.get(String(r.requestid)) : null;
-          if (asked && code != null) this.answers.set(asked.service, { code, message: String(msg ?? ''), keys: asked.keys });
+          if (asked && code != null) for (const k of asked.keys) { this.answers.set(asked.service + '|' + k, { code, message: String(msg ?? '') }); if (this.answers.size > 500) this.answers.delete(this.answers.keys().next().value); }
           if (r.requestid != null) this.sent.delete(String(r.requestid));
         }
         for (const block of m.data || []) this.onData(block.service, Number(block.timestamp) || Date.now(), block.content || []);
@@ -737,7 +737,7 @@ export class SchwabSource {
     this.fop = new Map(); // futures option key → Set of record listeners (LEVELONE_FUTURES_OPTIONS; streamer only)
     this.opt = new Map(); // option key → Set of record listeners (LEVELONE_OPTIONS; streamer only)
     this.demand = new Map(); // service|key → { service, key, fields, parse, latest, at, waiters, idle } (screeners and option books, while asked for)
-    this.lookOtherKey = new Map(); // service → the last key a look's service sent that nobody asked for (Schwab may answer /ES under a contract)
+    this.lookOtherKey = new Map(); // service → a key that service sent nobody asked for, while a look waited on it (Schwab may answer /ES under a contract)
     this.log = log; this.chartLayout = CHART_EQUITY_LAYOUTS[chartEquityLayout] ? chartEquityLayout : 'legacy'; this.layoutPinned = Boolean(CHART_EQUITY_LAYOUTS[chartEquityLayout]); this.layoutCheck = { state: 'waiting', frames: 0 };
     this.calendar = new MarketCalendar(this.api, { now });
     // Live hours for the exchange calendar (installed by the desk while Schwab is connected; DeskService.useSchwabHours).
@@ -888,7 +888,7 @@ export class SchwabSource {
   /** Streamer data blocks → desk lines. Fields arrive only when they change. */
   data(service, ts, content) {
     if (ON_DEMAND_SERVICES.includes(service)) {
-      for (const r of content) { const e = this.demand.get(service + '|' + String(r.key || '').toUpperCase()); if (!e) { if (Object.hasOwn(LOOK_STREAMS, service)) this.lookOtherKey.set(service, String(r.key || '')); continue; } const parsed = e.parse(r); if (!parsed) continue; e.latest = parsed; e.at = ts; for (const fn of e.waiters.splice(0)) fn(); }
+      for (const r of content) { const e = this.demand.get(service + '|' + String(r.key || '').toUpperCase()); if (!e) { if (r.key && Object.hasOwn(LOOK_STREAMS, service) && this.lookWaiting(service)) this.lookOtherKey.set(service, String(r.key)); continue; } const parsed = e.parse(r); if (!parsed) continue; e.latest = parsed; e.at = ts; for (const fn of e.waiters.splice(0)) fn(); }
       return;
     }
     if (service === 'LEVELONE_FUTURES_OPTIONS' || service === 'LEVELONE_OPTIONS') {
@@ -1148,9 +1148,10 @@ export class SchwabSource {
     if (kind === 'search') { const r = await this.api.search(sym, projection === 'symbol-regex' ? projection : 'desc-regex'); return { symbol: sym, found: (r?.instruments ?? []).length, rows: (r?.instruments ?? []).slice(0, 10) }; }
     if (kind === 'stream') {
       if (typeof service !== 'string' || !Object.hasOwn(LOOK_STREAMS, service)) throw Error('invalid look service');
+      if (!this.lookWaiting(service)) this.lookOtherKey.delete(service);
       const seen = {}, r = await this.onDemand(service, sym, LOOK_STREAMS[service], x => Object.assign(seen, x)); // Change delivery: only changed fields after the first
-      const answer = this.stream?.answers?.get(service); // no record could be a quiet market, a refusal or a record under another key
-      return { symbol: sym, service, at: r.at, record: r.latest, answer: answer?.keys.includes(sym) ? { code: answer.code, message: answer.message } : null, otherKey: this.lookOtherKey.get(service) ?? null };
+      // No record could be a quiet market, a refusal or a record under another key. An answer of 0 or 26 to 29 means Schwab accepted the request (§11.5).
+      return { symbol: sym, service, at: r.at, record: r.latest, answer: this.stream?.answers?.get(service + '|' + sym) ?? null, otherKey: this.lookOtherKey.get(service) ?? null };
     }
     if (kind === 'history') {
       const r = await this.api.priceHistory(sym, lookParams(LOOK_HISTORY, params)), candles = Array.isArray(r?.candles) ? r.candles : [];
@@ -1159,6 +1160,7 @@ export class SchwabSource {
     if (kind === 'chain') return { symbol: sym, ...chainSummary(await this.api.chainLook(sym, lookParams(LOOK_CHAIN, params))) };
     throw Error('invalid look kind');
   }
+  lookWaiting(service) { for (const e of this.demand.values()) if (e.service === service && e.waiters.length) return true; return false; }
   /** Source command interface (same objects the Rithmic bridge accepts). */
   send(c) {
     const ack = (ok, error = '') => this.emit(['ACK', c.id || 0, c.op, ok, error]);

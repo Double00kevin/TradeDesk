@@ -9,7 +9,7 @@ The first batch was built from Schwab's documentation and real data disproved pa
 
 ## What changed
 
-- `server/desk/schwab.mjs`: `look` reads one raw quote, one search, one stream record (`LEVELONE_FUTURES`, `LEVELONE_FOREX`, `CHART_FUTURES`), the size of a price history, or the size of an option chain. The symbol is checked against a pattern, and the stream name and every parameter against fixed lists. Stream keys drop 60 seconds after the last ask, like the movers. A stream look also returns Schwab's answer if it refused the request, and any other key that service sent, so no record can be told from a refusal.
+- `server/desk/schwab.mjs`: `look` reads one raw quote, one search, one stream record (`LEVELONE_FUTURES`, `LEVELONE_FOREX`, `CHART_FUTURES`), the size of a price history, or the size of an option chain. The symbol is checked against a pattern, and the stream name and every parameter against fixed lists. Stream keys drop 60 seconds after the last ask, like the movers. A stream look also returns Schwab's answer to that key's request (0 or 26 to 29 means accepted) and any other key that service sent while the look waited, so a quiet market can be told from a refusal.
 - `server/desk/service.mjs`: the request `schwab-look`.
 - `src/desk/panels/scanner-panels.ts`: the movers line.
 
