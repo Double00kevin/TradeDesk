@@ -58,7 +58,7 @@ const missing = JSON.parse(readFileSync(new URL('./fixtures/alpaca-open-minute-m
 const restRow = ([t, p, size, codes, x, z, id]) => ({ t: isoUs(t), p, s: size, c: codes ? codes.split(',') : [], x, z, i: id.slice(id.indexOf(':') + 1) });
 const liveLines = (sym, s, key) => s.prints.map(r => { const row = restRow(r); return tradeLine(key, row, { cb: 'U', receiveUs: r[0] }); });
 
-test('the source asks for the short minute back: the recorded opening minute says how many prints; an agreeing bar, a desk with more, excluded prints and a subscription inside the minute do not ask', () => {
+test('the source asks for the short minute back: the recorded opening minute says how many prints; an agreeing bar, a desk with more and excluded prints do not ask', () => {
   for (const [sym, want] of Object.entries(LOGGED)) {
     const s = fx.symbols[sym], lines = [], src = new AlpacaSource({ log: () => {}, now: () => s.bar.t / 1000 + 61e3 });
     src.emit = l => lines.push(l);
@@ -74,7 +74,7 @@ test('the source asks for the short minute back: the recorded opening minute say
   const before = t0 - 3600e6;
   assert.deepEqual(run(before, [print(1), print(2), bar(200, 2)]), [], 'the bar agrees');
   assert.deepEqual(run(before, [print(1), print(2), bar(100, 1)]), [], 'the desk holds more than the bar');
-  assert.deepEqual(run(t0 + 30e6, [print(1), bar(300, 3)]), [], 'subscribed inside the minute: its own back-fill covers it');
+  assert.deepEqual(run(t0 + 30e6, [print(1), bar(300, 3)]), [2], 'subscribed inside the minute: a reconnect seam starts after any hole, so it asks too; the merge drops what the tape holds');
   assert.deepEqual(run(before, [print(1), { ...print(2), c: ['M'] }, bar(100, 2)]), [], 'the second print was excluded by the condition rule, not missing');
   assert.deepEqual(run(before, [print(1), print(2), bar(500, 5)]), [3], 'three prints short');
   assert.deepEqual(run(before, [bar(500, 5)]), [5], 'a whole minute lost: no record of it, the bar still names it');
@@ -100,8 +100,19 @@ test('the repair on the real minute: live prints plus the whole minute fetched b
   }
 });
 
+test('a live print a repair already fetched is dropped only when both its id and its stamp match', () => {
+  const t0 = Date.UTC(2026, 10, 2, 19, 27) * 1000, lines = [], src = new AlpacaSource({ log: () => {}, now: () => t0 / 1000 + 61e3 });
+  src.emit = l => lines.push(l); src.subs.add('SPCX'); src.repaired.set('SPCX|V:104', t0 + 1e6);
+  const print = (t, s) => ({ T: 't', S: 'SPCX', i: 104, x: 'V', p: 137, s, c: ['@'], t: isoUs(t), z: 'B' });
+  src.data([print(t0 + 1e6, 100)]);
+  assert.deepEqual([lines.filter(l => l[0] === 'T').length, src.facts.barChecks.SPCX.lateAfterRepair], [0, 1], 'same id, same stamp: the same print');
+  src.data([print(t0 + 86400e6, 200)]);
+  assert.deepEqual(lines.filter(l => l[0] === 'T').map(l => l[5]), [200], 'same id on another day: a new print');
+  clearTimeout(src.factsTimer);
+});
+
 test('barCheckReason wording, hand-worked: a subscription inside the minute is named first; excluded prints are named as such; a desk with more prints than the bar says so', () => {
-  assert.equal(barCheckReason({ volume: 400, trades: 5 }, { v: 357, n: 4, x: 0 }, true), 'the desk subscribed to the stream inside this minute, so 1 print / 43 shares before that were not streamed (the back-fill fetches them)');
+  assert.equal(barCheckReason({ volume: 400, trades: 5 }, { v: 357, n: 4, x: 0 }, true), 'the desk subscribed to the stream inside this minute, so 1 print / 43 shares before that were not streamed (the desk fetches them)');
   assert.equal(barCheckReason({ volume: 400, trades: 5 }, { v: 357, n: 4, x: 1 }), 'the provider\'s bar counts 1 print / 43 shares more; 1 print of the minute was excluded by the condition rule');
   assert.equal(barCheckReason({ volume: 500, trades: 7 }, { v: 357, n: 4, x: 1 }), 'the provider\'s bar counts 3 prints / 143 shares more; 1 print of the minute was excluded by the condition rule and at least 2 prints were not delivered by the stream');
   assert.equal(barCheckReason({ volume: 300, trades: 3 }, { v: 357, n: 4, x: 0 }), 'the desk holds 1 print more and 57 shares more than the provider\'s bar');

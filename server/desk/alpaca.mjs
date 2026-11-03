@@ -293,6 +293,7 @@ export class AlpacaSource {
     this.quotes = new Map(); // symbol → QuoteRing of live quotes (the side rule), kept for sideQuoteMaxAge
     this.bbo = new Map(); // symbol → last emitted { bid, ask, bidSize, askSize }
     this.minute = new Map(); // symbol → Map(minuteUs → { v, n, x }) of the live trades emitted and excluded (the bar cross-check)
+    this.repaired = new Map(); // 'SYM|tradeId' → source stamp of a print a repair fetched and the live stream had not delivered
     this.subAt = new Map(); // symbol → µs of its subscription (a bar of the minute it was subscribed in is short for that reason, not a delivery gap)
     this.aliases = new Map(); // 'SYM|corrected trade id' → the original id the tape holds (bounded; ids repeat across symbols and exchanges)
     this.liveSides = new Map(); this.historySides = new Map(); // 'SYM|tradeId' → the side emitted live / by the back-fill, reused by the back-fill for the same print and kept for corrections (two bounded FIFOs: a large back-fill never evicts live sides)
@@ -448,6 +449,8 @@ export class AlpacaSource {
     const time = rfc3339Us(m.t), quote = time == null ? null : this.quoteAt(sym, time);
     const line = tradeLine(key, m, { cb: 'U', receiveUs, quote, maxAgeUs: this.sideQuoteMaxAgeUs });
     if (!line) { this.notCounted(sym, m); return; }
+    // A print the stream delivers after a repair already fetched it (same id and same stamp: per-symbol ids can repeat on another day) is that print, not a second one.
+    if (this.repaired.get(sym + '|' + line[14]) === line[3]) { const c = this.facts.barChecks[sym] ||= { agreed: 0, disagreed: 0, last: null }; c.lateAfterRepair = (c.lateAfterRepair || 0) + 1; this.noteFacts(); return; }
     this.countSide(sym, line[18]); if (line[0] === 'TC') this.facts.conditionPrints[sym] = (this.facts.conditionPrints[sym] || 0) + 1;
     this.rememberSide(sym, line[14], line[6]);
     this.emit(line); this.noteFacts(); // the per-symbol inference counts (one SCAP per factsDelayMs at most)
@@ -500,8 +503,8 @@ export class AlpacaSource {
     }
     this.emit(['MB', key, b.time, b.open, b.high, b.low, b.close, b.volume]);
     // The bar counts prints the stream did not deliver (a whole minute lost has no record at all): the desk fetches that minute back
-    // (DeskService.repairShortMinute). A subscription inside the minute is covered by its own back-fill.
-    const held = agg ? agg.n + (agg.x || 0) : 0, subscribed = agg ? !subscribedInside : subUs != null && subUs < b.time;
+    // (DeskService.repairShortMinute), also after a subscription inside the minute: a reconnect's seam window starts at the last tape print, after any hole. The merge drops what the tape holds.
+    const held = agg ? agg.n + (agg.x || 0) : 0, subscribed = agg || (subUs != null && subUs < b.time);
     if (b.trades > held && subscribed) this.emit(['TS', key, b.time, b.trades - held]);
   }
   /**
@@ -626,6 +629,7 @@ export class AlpacaSource {
             if (!line) { h.notCounted++; continue; }
             if (known != null) h.sideFromLive++; else if (line[6]) h.sideInferred++; else h.sideUnknown++;
             if (known == null) this.rememberSide(sym, line[14], line[6], this.historySides); // a later correction of this recovered print keeps its side
+            if (c.repair && known == null) { const k = sym + '|' + line[14]; this.repaired.delete(k); this.repaired.set(k, t); if (this.repaired.size > 20000) this.repaired.delete(this.repaired.keys().next().value); }
             h.rows++; this.emit(line);
           }
         }
@@ -665,7 +669,7 @@ export class AlpacaSource {
  */
 export function barCheckReason(b, agg, subscribedInside = false) {
   const short = b.trades - agg.n, shortV = b.volume - agg.v, excluded = agg.x || 0, n = (k, w) => k + ' ' + w + (k === 1 ? '' : 's'), was = k => (k === 1 ? 'was' : 'were');
-  if (short > 0 && subscribedInside) return 'the desk subscribed to the stream inside this minute, so ' + n(short, 'print') + ' / ' + n(shortV, 'share') + ' before that were not streamed (the back-fill fetches them)' + (excluded ? '; ' + n(excluded, 'print') + ' excluded by the condition rule' : '');
+  if (short > 0 && subscribedInside) return 'the desk subscribed to the stream inside this minute, so ' + n(short, 'print') + ' / ' + n(shortV, 'share') + ' before that were not streamed (the desk fetches them)' + (excluded ? '; ' + n(excluded, 'print') + ' excluded by the condition rule' : '');
   if (short > 0 && !excluded) return n(short, 'print') + ' / ' + n(shortV, 'share') + ' were not delivered by the live stream (none excluded by the condition rule): a delivery gap while the stream ran late; the desk fetches that minute back';
   if (short > 0) return 'the provider\'s bar counts ' + n(short, 'print') + ' / ' + n(shortV, 'share') + ' more; ' + n(excluded, 'print') + ' of the minute ' + was(excluded) + ' excluded by the condition rule' + (short > excluded ? ' and at least ' + n(short - excluded, 'print') + ' ' + was(short - excluded) + ' not delivered by the stream' : '');
   return 'the desk holds ' + (short < 0 ? n(-short, 'print') + ' more' : 'the same prints') + ' and ' + (shortV < 0 ? n(-shortV, 'share') + ' more' : shortV > 0 ? n(shortV, 'share') + ' fewer' : 'the same shares') + ' than the provider\'s bar' + (excluded ? ' (' + n(excluded, 'print') + ' excluded by the condition rule)' : '');

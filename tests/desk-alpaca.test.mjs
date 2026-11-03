@@ -945,7 +945,11 @@ test('desk: a short minute is fetched back alone and merged by id; the next minu
     assert.equal(asked.length, 1); assert.deepEqual([asked[0].params.start, asked[0].params.end], [iso(minute), iso(minute + 60e6 - 1)]);
     assert.deepEqual([...m.tape.size.subarray(0, 6)], [50, 100, 200, 300, 400, 500], 'the two missing prints in time order; prints 6 and 7 stayed out; no print twice');
     assert.deepEqual([m.tape.volume, m.historyState, m.historyLast.inserted], [1550, 'merged', 2]);
-    await until(() => printed.length === 1); assert.match(printed[0], /short minute US:SPY \d\d:\d\dZ: fetched 2 rows the tape did not hold by id, inserted 2/);
+    await until(() => printed.length === 1); assert.match(printed[0], /short minute US:SPY \d\d:\d\dZ: the bar said 2 missing, inserted 2/);
+    // Print 2 reaches the live stream after the repair fetched it: the same id and stamp is the same print, not a second one. The same id with another stamp (per-symbol ids can repeat on another day) is a new print.
+    f.push([trade(rows[1])]);
+    await until(() => desk.sourceStatus.alpaca.facts?.barChecks?.SPY?.lateAfterRepair === 1);
+    assert.deepEqual([m.tape.length, m.tape.volume], [6, 1550]);
     assert.ok(recorded.some(l => l[0] === 'HTO' && l[2] === 'short-minute'), 'the window is recorded where it opened'); assert.ok(!recorded.some(l => l[0] === 'TS'), 'the request is not');
     const r = new Market('US:SPY', { depth: false, mbo: false }); r.sessionStart = m.sessionStart;
     for (const l of recorded) if (['T', 'TC', 'HTO', 'HTE'].includes(l[0])) await applyReplayLine(r, l, () => {});
@@ -957,6 +961,61 @@ test('desk: a short minute is fetched back alone and merged by id; the next minu
     assert.deepEqual([m.tape.length, m.historyState], [7, 'merged']);
     assert.ok(tradesAsked().slice(asked1).every(c => c.params.start === iso(later)), 'no refill from the session start');
     await until(() => /^failed/.test(desk.sourceStatus.alpaca.facts?.history?.['SPY #short-minute']?.result ?? ''));
+  } finally { console.log = log; await desk.stop().catch(() => {}); f.close(); await rm(runtime, { recursive: true, force: true }); if (autoconnect !== undefined) process.env.TRADEDESK_DESK_AUTOCONNECT = autoconnect; }
+});
+
+test('desk: a short minute waits through a real reconnect; a partial answer is asked once more; a timeout closes the window without marking the history failed; a standing failed state stays failed; a removed market is not fetched', async () => {
+  const runtime = await mkdtemp(join(tmpdir(), 'td-alpaca-short2-'));
+  const { DeskService } = await import('../server/desk/service.mjs');
+  const base = Math.floor((Date.now() * 1000 - 900e6) / 60e6) * 60e6, minuteAt = k => base + k * 60e6, row = (k, i, s) => ({ t: iso(minuteAt(k) + 1e6 * (1 + (i % 50))), x: 'V', p: 500.02, s, c: ['@'], i: 1000 * (k + 1) + i, z: 'B' });
+  const tape = new Map(); for (let k = 0; k < 6; k++) tape.set(k, [row(k, 1, 10), row(k, 2, 20), row(k, 3, 30)]);
+  let answer = rows => rows, armed = false, hang = null;
+  const f = await fakeAlpaca({ rest: async (path, url) => {
+    if (path === '/v2/stocks/quotes') return [200, { quotes: { SPY: [] }, next_page_token: null }];
+    if (path !== '/v2/stocks/trades') return [404, {}];
+    if (!armed) return [200, { trades: { SPY: [] }, next_page_token: null }];
+    const a = rfc3339Us(url.searchParams.get('start')), b = rfc3339Us(url.searchParams.get('end'));
+    if (b - a >= 60e6) return [200, { trades: { SPY: [] }, next_page_token: null }]; // only a one-minute repair brings rows, never a session or seam window
+    if (hang) await hang;
+    const rows = [...tape.values()].flat().filter(r => rfc3339Us(r.t) >= a && rfc3339Us(r.t) <= b);
+    return [200, { trades: { SPY: answer(rows) }, next_page_token: null }];
+  } });
+  const autoconnect = process.env.TRADEDESK_DESK_AUTOCONNECT; delete process.env.TRADEDESK_DESK_AUTOCONNECT; process.env.TRADEDESK_DAY_KEYFRAMES = '0';
+  const desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none', simulatorOptions: { historyHours: 0.05 }, alpacaOptions: { store: new MemoryCredStore({ [ALPACA_TARGET]: bundleText() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, retryDelays: [0.05], factsDelayMs: 5, log: () => {} } });
+  desk.shortMinuteDelayMs = 60; desk.shortMinuteRetryMs = 60; desk.shortMinuteTimeoutMs = 200;
+  const printed = []; const log = console.log; console.log = (...a) => { if (/short minute/.test(String(a[0]))) printed.push(a[0]); else log(...a); };
+  const asked = k => f.calls.api.filter(c => c.path === '/v2/stocks/trades' && c.params.start === iso(minuteAt(k)) && c.params.end === iso(minuteAt(k) + 60e6 - 1)).length;
+  const short = k => [{ T: 't', S: 'SPY', ...tape.get(k)[0] }, { T: 'b', S: 'SPY', o: 500, h: 500, l: 500, c: 500, v: 60, n: 3, vw: null, t: iso(minuteAt(k)) }];
+  try {
+    await desk.start(); await until(() => desk.sourceStatus.alpaca.state === 'connected');
+    const m = await desk.addInstrument('alpaca|US:SPY', { depth: false, mbo: false });
+    await until(() => m.subscription.state === 'subscribed' && m.historyState === 'merged');
+    m.sessionStart = Math.min(m.sessionStart, base); armed = true;
+    // The stream drops inside the delay: the minute waits and is fetched after the reconnect, with the two missing prints.
+    desk.shortMinuteDelayMs = 400;
+    f.push(short(0)); await until(() => m.shortMinutes?.pending.size === 1);
+    f.dropAll(); await until(() => m.tape.length === 3, 6000);
+    assert.equal(asked(0), 1); assert.deepEqual([...m.tape.size.subarray(0, 3)], [10, 20, 30]);
+    desk.shortMinuteDelayMs = 60; await until(() => m.historyState === 'merged');
+    // A partial answer (the provider's history not yet holding the newest prints): asked once more, then whole. Asked no third time.
+    let calls = 0; answer = rows => (++calls === 1 ? rows.slice(0, 2) : rows);
+    f.push(short(1)); await until(() => m.tape.length === 6, 6000); await pause(250);
+    assert.equal(asked(1), 2); answer = rows => rows;
+    // A request that never answers: closed at its time limit; the history is not failed and no refill from the session start follows.
+    let release; hang = new Promise(r => { release = r; }); const before = f.calls.api.filter(c => c.path === '/v2/stocks/trades').length;
+    f.push(short(2)); await until(() => printed.some(p => /not completed/.test(p)), 6000); await until(() => m.historyWindows.size === 0);
+    assert.deepEqual([m.tape.length, m.historyState], [7, 'merged']);
+    hang = null; release(); await pause(120);
+    assert.deepEqual([m.tape.length, m.historyState], [7, 'merged'], 'the late answer changes nothing');
+    assert.equal(f.calls.api.filter(c => c.path === '/v2/stocks/trades').length - before, 1 + (asked(2) > 1 ? asked(2) - 1 : 0), 'no refill');
+    // A failed session stays failed although a minute was repaired.
+    m.historyState = 'failed';
+    f.push(short(3)); await until(() => m.tape.length === 10, 6000); await until(() => !m.shortMinutes.running);
+    assert.equal(m.historyState, 'failed'); m.historyState = 'merged';
+    // A market removed inside the delay is not fetched and leaves no window in the recording.
+    desk.shortMinuteDelayMs = 150; f.push(short(4)); await until(() => m.shortMinutes.pending.size === 1);
+    await desk.removeInstrument('alpaca|US:SPY'); await pause(300);
+    assert.equal(asked(4), 0);
   } finally { console.log = log; await desk.stop().catch(() => {}); f.close(); await rm(runtime, { recursive: true, force: true }); if (autoconnect !== undefined) process.env.TRADEDESK_DESK_AUTOCONNECT = autoconnect; }
 });
 
