@@ -350,4 +350,13 @@ test('the gamma panel\'s chain size: a wider chain reaches only this panel, its 
   refuse = false; const qs = q.element.querySelectorAll('select').find(s => s.getAttribute('title')?.startsWith('Chain size')); qs.value = 'days400'; qs.dispatchEvent({ type: 'change' }); await settle(); await turn();
   assert.equal(q.state().expiry, farDate); assert.equal(q.element.querySelectorAll('select').find(s => s.getAttribute('title') === 'Expirations').value, farDate);
   q.dispose();
+  // A date the standard chain has, hidden by a narrow window while the wider chain is away: not "waiting for the wider chain". The panel and the chart both go to nearest 2 at once.
+  refuse = true;
+  const w = createGammaPanel(ctx, { marketId: id, link: 'none', chainSize: 'days400', expiry: '2026-11-06' }, doc, () => {}); doc.body.append(w.element); await turn();
+  const wSel = title => w.element.querySelectorAll('select').find(s => s.getAttribute('title')?.startsWith(title));
+  assert.equal(wSel('Expirations').value, '2026-11-06');
+  wSel('Days to expiry').value = '0:7'; wSel('Days to expiry').dispatchEvent({ type: 'change' }); await settle(); await turn();
+  assert.equal(wSel('Expirations').value, 'near'); assert.equal(ctx.gammaChoice(id).sel.expiries, 'near'); assert.match(w.element.textContent, /expiries 2026-10-23/); assert.doesNotMatch(w.element.textContent, /0 contracts used/);
+  assert.doesNotMatch(w.element.querySelector('.gamma-expiry-note').textContent, /needs the wider chain/);
+  w.dispose();
 });

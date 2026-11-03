@@ -51,4 +51,4 @@ Contracts per chain, each answered in 1 to 4.5 seconds. None read as cut short. 
 3. Back to the standard size: the same numbers as before.
 4. The chart's gamma levels do not change while the panel's choice changes.
 5. Picking a date in 2027: the chart's options views stay filled.
-6. "All" on SPY and on `$SPX` at 400 days: the window stays usable. SPY matters more here, because its gamma result changes far more often.
+6. "All" on SPY, on `$SPX` and on ES at 400 days: the window stays usable. SPY and ES matter more here, because their gamma results change far more often.

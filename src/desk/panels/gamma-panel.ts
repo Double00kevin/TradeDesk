@@ -145,8 +145,9 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
    */
   function selection() {
     const s = rawSelection();
-    return /^\d{4}-\d{2}-\d{2}$/.test(s.expiries) && s.expiries > nyDateOf(Date.now() + 45 * 86400e3) ? { ...s, expiries: 'near' } : s;
+    return beyondStandardChain(s.expiries) ? { ...s, expiries: 'near' } : s;
   }
+  function beyondStandardChain(expiries: string) { return /^\d{4}-\d{2}-\d{2}$/.test(expiries) && expiries > nyDateOf(Date.now() + 45 * 86400e3); }
   function rawSelection() {
     const [kind, n] = range.value.split(':');
     const [minDte, maxDte] = dteWindow.value.split(':').map(Number);
@@ -217,7 +218,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     expiry.value = prevExp;
     if (expiry.value !== prevExp) { // a date from a wider chain, after going back: the numbers and the chart follow the select
       expiry.value = 'near';
-      if (chainSize.value !== 'standard' && !reply?.wide) { pendingExpiry = prevExp; expiryNote = 'Saved expiry ' + prevExp + ' needs the wider chain, which has not arrived; showing the nearest 2 expiries.'; } // still wanted: it comes back with that chain
+      if (chainSize.value !== 'standard' && !reply?.wide && beyondStandardChain(prevExp)) { pendingExpiry = prevExp; expiryNote = 'Saved expiry ' + prevExp + ' needs the wider chain, which has not arrived; showing the nearest 2 expiries.'; } // still wanted: it comes back with that chain
       else expiryNote = 'Expiry ' + prevExp + ' is not in this chain; showing the nearest 2 expiries.';
       picked = selectChain(chain, viewSelection()); publish();
     }
@@ -320,7 +321,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     emKey = chain.underlying || null;
     const [r, q] = carry.value.split(':').map(Number), model = chain.source === 'schwab' ? 'bs' : 'black76';
     // Only the chain and the selection change these numbers, and a wide selection takes about a second: not on every print.
-    const memoKey = JSON.stringify(viewSelection()) + r + ':' + q + ':' + project(1);
+    const memoKey = JSON.stringify(viewSelection()) + r + ':' + q; // not the ratio: the rows below read the curve, envelopes and expected move, and px() applies the ratio each time
     const held = envMemo;
     let a: any; try { a = held && held.chain === chain && held.key === memoKey ? held.a : optionAnalytics(picked, { spot: chain.spot, model, r, q, project }); envMemo = { chain, key: memoKey, a }; } catch (e) { envTable.replaceChildren(h('tr', { doc }, h('td', { class: 'dim', doc }, (e as Error).message))); return; }
     const px = (x: number) => { const tick = inst ? toTick(inst, project(x)) : null; return inst && tick != null ? formatTick(inst, tick) : project(x).toFixed(2); };
