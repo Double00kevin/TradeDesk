@@ -5,7 +5,7 @@ Kevin: fully use the Schwab REST and streaming market-data APIs, nothing else ([
 ## What you see
 
 - **Instrument dialog (ⓘ on a stock, from the instrument picker or the scanner):** new sections from Schwab: Instrument, Company, Regular session, Extended hours, Quote, Fundamentals, Company fundamentals, ETF indicative value. A section Schwab did not send is left out.
-- **Scanner → Movers:** streamed and refreshed every 5 seconds while the dialog is open. New choices: all-day or the last 1, 5, 10, 30 or 60 minutes; the sort "Avg % volume"; the indexes `INDEX_ALL` and `OTCBB`; and option movers (all, calls, puts). New columns: volume in the window, trades, market share. If the stream has sent nothing, it falls back to the REST list, except "Avg % volume", which exists on the stream only and shows an empty table with the reason. An empty list the stream did send empties the table and hides "Scan these". A line above the table says where the rows came from and when, and says so if the stream stops.
+- **Scanner → Movers:** streamed and refreshed every 5 seconds while the dialog is open. New choices: all-day or the last 1, 5, 10, 30 or 60 minutes; the sort "Avg % volume"; the indexes `INDEX_ALL` and `OTCBB`; and option movers (all, calls, puts). New columns: trades and market share, with Volume over the chosen window. If the stream has sent nothing, it falls back to the REST list, except "Avg % volume", which exists on the stream only and shows an empty table with the reason. An empty list the stream did send empties the table and hides "Scan these". A line above the table says where the rows came from and when, and says so if the stream stops.
 - **Gamma panel → Option book:** one option's level 2 book with its participants, refreshed every 2 seconds while the dialog is open. Choose from the 10 strikes nearest the price on the next 3 expiries that have not expired. Schwab option chains only.
 - **Instrument picker:** a nine-character CUSIP finds its instrument, or runs a name search if it finds nothing. A ticker-like term now searches by symbol and by name, with the exact ticker first. Before, it searched descriptions only, so SPY listed Spyglass Pharma.
 
@@ -21,7 +21,7 @@ The local gate and the review are reported on the PR. `tests/desk-schwab-market-
 
 ## Limits
 
-- **Not yet seen on real Schwab data.** The screener and options-book formats come from Schwab's documentation only. They need a live look after install. The documentation does not say whether the movers' percent change is a percent or a fraction: the checklist compares it with the quote's own percent change. Schwab's account may not include the option book; the dialog then says so or shows no levels.
+- **Seen on real data at install, November 3, 13:07 CT:** parts of the movers turned out wrong, corrected in the [next report](2026-11-03-schwab-movers-real-data.md). The option book works and the account includes it.
 - Nothing here is recorded: these are views of the moment, not history.
 - **Not in this batch:** forex quotes (`LEVELONE_FOREX`), futures quotes and charts through Schwab (`LEVELONE_FUTURES`, `CHART_FUTURES`), other price-history bar sizes, and wider chain requests.
 
