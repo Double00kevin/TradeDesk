@@ -716,7 +716,8 @@ test('a screener key dropped while the stream logs in again is released when the
   await until(() => f.calls.ws.slice(seen).some(r => r.service === 'SCREENER_EQUITY' && r.command === 'UNSUBS'));
   const after = f.calls.ws.slice(seen).filter(r => r.service === 'SCREENER_EQUITY');
   assert.deepEqual(after.filter(r => r.command === 'UNSUBS').map(r => r.parameters.keys), ['$SPX_VOLUME_0']);
-  assert.ok(after.some(r => r.command !== 'UNSUBS' && r.parameters.keys.includes('$DJI_VOLUME_0')));
+  // On the new connection: the wanted key is subscribed, the dropped one is not.
+  assert.deepEqual([...src.stream.subs.get('SCREENER_EQUITY').keys], ['$DJI_VOLUME_0']);
   assert.ok(src.demand.has('SCREENER_EQUITY|$DJI_VOLUME_0'));
   await src.stop(); f.close();
 });
