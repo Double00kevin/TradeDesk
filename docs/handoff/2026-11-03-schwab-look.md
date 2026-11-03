@@ -4,12 +4,12 @@ The first batch was built from Schwab's documentation and real data disproved pa
 
 ## What you see
 
-- **Movers from the REST list:** the line above the table now says the list comes back in the same order whatever sort or window is chosen.
+- **Movers from the REST list:** the line above the table now says the list came back in the same order for every sort and window tried on November 3.
 - **Nothing else.** The new request has no screen.
 
 ## What changed
 
-- `server/desk/schwab.mjs`: `look` reads one raw quote, one search, one stream record (`LEVELONE_FUTURES`, `LEVELONE_FOREX`, `CHART_FUTURES`), the size of a price history, or the size of an option chain. The symbol and every parameter are checked against a fixed list. Stream keys drop 60 seconds after the last ask, like the movers.
+- `server/desk/schwab.mjs`: `look` reads one raw quote, one search, one stream record (`LEVELONE_FUTURES`, `LEVELONE_FOREX`, `CHART_FUTURES`), the size of a price history, or the size of an option chain. The symbol is checked against a pattern, and the stream name and every parameter against fixed lists. Stream keys drop 60 seconds after the last ask, like the movers. A stream look also returns Schwab's answer if it refused the request, and any other key that service sent, so no record can be told from a refusal.
 - `server/desk/service.mjs`: the request `schwab-look`.
 - `src/desk/panels/scanner-panels.ts`: the movers line.
 
@@ -17,12 +17,13 @@ Market data only, through the desk's own connection. Nothing is shown, recorded 
 
 ## Checks
 
-The local gate and the review are reported on the PR. `tests/desk-schwab-market-data.test.mjs` covers each kind of look and the refusals.
+The local gate and the review are reported on the PR. `tests/desk-schwab-market-data.test.mjs` covers each kind of look and the refusals, and that a look produces no line for a market. `tests/desk-schwab-capabilities.test.mjs` runs looks through the real connection and the service, against the test harness's stand-in for Schwab.
 
 ## Limits
 
 - No real replies yet: reading them is the point of installing this.
 - Whether the account gets futures and forex data at all is not known.
+- A symbol with a space goes to Schwab with `+`, as name searches do. Whether `/quotes` takes that for option symbols is not tested.
 
 ## Desk checklist
 

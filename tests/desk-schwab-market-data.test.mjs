@@ -188,7 +188,7 @@ test('movers: the stream first, REST when it has nothing or fails; Avg % volume 
   const avg = await fetchMovers(req({ 'schwab-screener': Error('the Schwab stream is not connected') }), { ...ask, sort: 'AVERAGE_PERCENT_VOLUME' });
   assert.deepEqual(calls, ['schwab-screener']); assert.deepEqual(avg.rows, []);
   assert.equal(moversAsOf(avg), 'Stream: the Schwab stream is not connected');
-  assert.match(moversAsOf(streamed), /^Streamed, as of /); assert.match(moversAsOf(rest), /^Schwab list as of .* \(not streaming; this list comes back in the same order whatever sort or window is chosen\)$/);
+  assert.match(moversAsOf(streamed), /^Streamed, as of /); assert.match(moversAsOf(rest), /^Schwab list as of .* \(not streaming; this list came back in the same order for every sort and window tried on November 3\)$/);
   assert.equal(moversAsOf({ service: 'SCREENER_EQUITY', at: null }), 'Streamed: nothing from Schwab yet');
   // An empty list the stream sent is an answer: no REST call when the dialog opens, and the rows go on a refresh.
   const empty = { service: 'SCREENER_EQUITY', at: Date.parse('2026-11-03T15:01:00Z'), rows: [] };
@@ -231,7 +231,8 @@ test('the Movers dialog: a real row reads in percent with the symbol\'s own volu
 
 test('a look at Schwab: the raw quote; a stream read merged across changed fields and released when idle; history and chain sizes; bad requests refused', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const { s, stream } = source(), asked = [];
+  const { s, stream } = source(), asked = [], lines = [];
+  s.onLine(l => lines.push(l));
   s.api = { quoteDetails: async sym => { asked.push(['quote', sym]); return { [sym]: { assetMainType: 'FUTURE', quote: { lastPrice: 7600.25, tick: 0.25 } } }; },
     search: async (term, projection) => { asked.push(['search', term, projection]); return { instruments: Array.from({ length: 12 }, (_, i) => ({ symbol: 'S' + i })) }; },
     priceHistory: async (sym, params) => { asked.push(['history', sym, params]); return { empty: false, candles: [{ datetime: 1 }, { datetime: 2 }, { datetime: 3 }], previousClose: 9 }; },
@@ -247,6 +248,11 @@ test('a look at Schwab: the raw quote; a stream read merged across changed field
   s.data('LEVELONE_FUTURES', 2000, [{ key: '/ESZ26', 1: 7601 }]);
   const later = await s.look('stream', { symbol: '/ESZ26', service: 'LEVELONE_FUTURES' }); assert.deepEqual([later.at, later.record[1], later.record[25]], [2000, 7601, 0.25]);
   t.mock.timers.tick(60000); assert.deepEqual(stream.unsubs.at(-1), ['LEVELONE_FUTURES', '/ESZ26']);
+  // A record under a key nobody asked for is named, in case Schwab answers a root under its contract.
+  s.data('LEVELONE_FUTURES', 3000, [{ key: '/ESH27', 1: 7700 }]);
+  const quiet = s.look('stream', { symbol: '/ES', service: 'LEVELONE_FUTURES' }); await Promise.resolve(); t.mock.timers.tick(5000);
+  const named = await quiet; assert.deepEqual([named.record, named.answer, named.otherKey], [null, null, '/ESH27']);
+  t.mock.timers.tick(60000);
   // A pair and a chart key reach their own services.
   void s.look('stream', { symbol: 'EUR/USD', service: 'LEVELONE_FOREX' }); void s.look('stream', { symbol: '/ESZ26', service: 'CHART_FUTURES' }); await Promise.resolve();
   assert.deepEqual(stream.subs.slice(-2).map(x => [x[0], x[1], x[2].split(',').length]), [['LEVELONE_FOREX', 'EUR/USD', 30], ['CHART_FUTURES', '/ESZ26', 7]]);
@@ -263,11 +269,18 @@ test('a look at Schwab: the raw quote; a stream read merged across changed field
   await assert.rejects(s.look('quote', { symbol: 'SPY&x=1' }), /invalid look symbol/);
   await assert.rejects(s.look('quote', { symbol: '/ES.*' }), /invalid look symbol/);
   await assert.rejects(s.look('search', { symbol: 'SPY&x=1' }), /invalid look symbol/);
-  await assert.rejects(s.look('stream', { symbol: 'SPY', service: 'ACCT_ACTIVITY' }), /invalid look service/);
+  for (const service of ['ACCT_ACTIVITY', 'constructor', '__proto__', 'toString', 'hasOwnProperty', ['LEVELONE_FOREX'], null]) await assert.rejects(s.look('stream', { symbol: 'SPY', service }), /invalid look service/);
+  for (const name of ['constructor', 'toString']) await assert.rejects(s.look('history', { symbol: 'SPY', params: { [name]: 1 } }), /invalid look parameter/);
+  assert.equal(stream.subs.filter(x => !['LEVELONE_FUTURES', 'LEVELONE_FOREX', 'CHART_FUTURES'].includes(x[0])).length, 0, 'nothing else subscribed');
   await assert.rejects(s.look('history', { symbol: 'SPY', params: { accountNumber: 1 } }), /invalid look parameter accountNumber/);
   await assert.rejects(s.look('chain', { symbol: 'SPY', params: { strategy: 'VERTICAL' } }), /invalid look parameter strategy/);
   await assert.rejects(s.look('orders', { symbol: 'SPY' }), /invalid look kind/);
   assert.equal(asked.length, before);
+  // A look feeds nothing: a record on a symbol the desk is watching produces no line for its market.
+  s.subs.add('SPY'); const sameKey = s.look('stream', { symbol: 'SPY', service: 'LEVELONE_FUTURES' }); await Promise.resolve();
+  s.data('LEVELONE_FUTURES', 4000, [{ key: 'SPY', 1: 1, 2: 2, 3: 3 }]); await sameKey;
+  assert.deepEqual(lines, []); assert.equal(s.quote.has('SPY'), false);
+  t.mock.timers.tick(60000);
 });
 
 test('a chain summary of nothing is empty, not an error', () => {

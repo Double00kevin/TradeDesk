@@ -540,10 +540,15 @@ test('service keeps the Schwab facts on the source status and answers movers/hou
   await svc.clientMessage(client, JSON.stringify({ op: 'schwab-expirations', rid: 2, symbol: 'qqq' }));
   await svc.clientMessage(client, JSON.stringify({ op: 'schwab-hours', rid: 3 }));
   await svc.clientMessage(client, JSON.stringify({ op: 'schwab-expirations', rid: 4, symbol: 'bad symbol' }));
+  await svc.clientMessage(client, JSON.stringify({ op: 'schwab-look', rid: 5, kind: 'quote', symbol: 'eur/usd' }));
+  await svc.clientMessage(client, JSON.stringify({ op: 'schwab-look', rid: 6, kind: 'stream', symbol: 'SPY', service: 'constructor' }));
   assert.deepEqual(replies[0].rows.map(r => r.symbol), ['NVDA']);
   assert.deepEqual(replies[1].expirations.map(x => x.date), ['2026-10-23']);
   assert.equal(replies[2].hours.source, 'configured'); assert.match(replies[2].hours.reason, /http-404/);
   assert.equal(replies[3].ok, false);
+  assert.equal(replies[4].ok, true); assert.equal(replies[4].reply['EUR/USD'].quote.lastPrice, 100.01);
+  assert.ok(f.calls.api.includes('/marketdata/v1/quotes?symbols=EUR%2FUSD&indicative=true'));
+  assert.equal(replies[5].ok, false); assert.match(replies[5].error, /invalid look service/);
   await svc.stop(); f.close(); rmSync(dir, { recursive: true });
 });
 
@@ -719,5 +724,29 @@ test('a screener key dropped while the stream logs in again is released when the
   // On the new connection: the wanted key is subscribed, the dropped one is not.
   assert.deepEqual([...src.stream.subs.get('SCREENER_EQUITY').keys], ['$DJI_VOLUME_0']);
   assert.ok(src.demand.has('SCREENER_EQUITY|$DJI_VOLUME_0'));
+  await src.stop(); f.close();
+});
+
+test('a look over the real connection: the URLs Schwab gets, and a refused stream request told from a quiet one', async () => {
+  const f = await fakeSchwab({ routes: {
+    '/marketdata/v1/pricehistory': () => [200, { empty: false, previousClose: 7, candles: [{ datetime: 1 }, { datetime: 2 }] }],
+    '/marketdata/v1/chains': () => [200, { status: 'SUCCESS', callExpDateMap: { '2026-11-06:3': { '750.0': [{ putCall: 'CALL' }] } } }],
+  } });
+  const { src, lines } = await startSource(f);
+  await until(() => src.stream?.open);
+  const h = await src.look('history', { symbol: '/esz26', params: { periodType: 'day', frequencyType: 'minute', frequency: 5, needPreviousClose: true } });
+  assert.deepEqual([h.count, h.previousClose], [2, 7]);
+  assert.ok(f.calls.api.includes('/marketdata/v1/pricehistory?symbol=%2FESZ26&periodType=day&frequencyType=minute&frequency=5&needPreviousClose=true'));
+  const c = await src.look('chain', { symbol: '$SPX', params: { strikeCount: 200, toDate: '2027-01-15' } }); assert.equal(c.contracts, 1);
+  assert.ok(f.calls.api.includes('/marketdata/v1/chains?symbol=%24SPX&strikeCount=200&toDate=2027-01-15'));
+  // Futures refused with code 11; forex never answered at all.
+  const seen = lines.length, refused = src.look('stream', { symbol: '/ESZ26', service: 'LEVELONE_FUTURES' }), quiet = src.look('stream', { symbol: 'EUR/USD', service: 'LEVELONE_FOREX' });
+  await until(() => f.calls.ws.some(r => r.service === 'LEVELONE_FUTURES') && f.calls.ws.some(r => r.service === 'LEVELONE_FOREX'));
+  const req = f.calls.ws.find(r => r.service === 'LEVELONE_FUTURES');
+  f.push({ response: [{ service: 'LEVELONE_FUTURES', command: 'ADD', requestid: req.requestid, content: { code: 11, msg: 'Service not available' } }] });
+  const [a, b] = await Promise.all([refused, quiet]);
+  assert.deepEqual([a.record, a.answer], [null, { code: 11, message: 'Service not available' }]);
+  assert.deepEqual([b.record, b.answer], [null, null]);
+  assert.equal(lines.slice(seen).filter(l => l[0] !== 'SCAP').length, 0);
   await src.stop(); f.close();
 });
