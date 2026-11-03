@@ -92,6 +92,8 @@ export async function readWhole(path) {
 }
 /** Instruments whose position's segment is seek-indexed at once (DeskService.indexSegmentsFor). */
 const SEGMENT_INDEX_LANES = 3;
+/** A short Alpaca minute (DeskService.repairShortMinute): how long after its bar it is fetched back, when a partial answer is asked again, the request's time limit, how many repairs one market gets per session, and how many delays it waits for a disconnected source (an hour). */
+const SHORT_MINUTE_DELAY_MS = 5000, SHORT_MINUTE_RETRY_MS = 30000, SHORT_MINUTE_TIMEOUT_MS = 60000, SHORT_MINUTE_MAX = 60, SHORT_MINUTE_WAITS = 720;
 export async function stepped(steps, sliceMs = STEP_SLICE_MS) {
   let r, start = performance.now();
   while (!(r = steps.next()).done) if (performance.now() - start >= sliceMs) { await fairTurn(); start = performance.now(); }
@@ -404,6 +406,7 @@ export class DeskService {
     if ((type === 'T' || type === 'TC' || type === 'HTE') && this.tickHistory.open.size && this.tickHistory.take(name, line)) return; // a tick-history request's rows (DEFINITIONS #tick-history)
     // Schwab entitlement and data-state facts (LOGIN status, offers, real-time/delayed per symbol, hours, streamer notices).
     if (type === 'SCAP') { this.sourceStatus[name].facts = line[1] && typeof line[1] === 'object' ? line[1] : null; return; }
+    if (type === 'TS') { const market = this.markets.get(name + '|' + line[1]); if (market) this.repairShortMinute(name, market, line[2], line[3]); return; }
     // Request/response messages.
     const request = typeof line[1] === 'number' && line[1] > 0 ? this.requests.get(name + ':' + line[1]) : null;
     switch (type) {
@@ -663,6 +666,58 @@ export class DeskService {
     const { exchange, symbol } = splitKey(market.key), refillId = this.nextRequest++, start = Math.floor(sessionUs / 1e6);
     this.openHistoryWindow(name, market, 'refill', start, refillId);
     this.request(name, { op: 'trades', ex: exchange, sym: symbol, start, end: 0 }, 300000, refillId).catch(e => this.abandonHistory(name, market, refillId, e));
+  }
+  /**
+   * Alpaca only: a minute whose provider bar counts prints the stream did not deliver (the source's 'TS' line; on November 2, 2026
+   * this happened while delivery ran about a second or more late, docs/ALPACA_MARKET_DATA_REFERENCE.md#bar-cross-check) is fetched back a few seconds
+   * later, in its own history window: the merge inserts only what the tape lacks, a row whose trade id the tape holds is dropped, and
+   * the window's lines are recorded, so a replay merges at the same place. One request at a time per market (minutes that fell short
+   * meanwhile go together), SHORT_MINUTE_MAX per session. The minutes wait through a reconnect (its seam window starts at the last tape
+   * time, after the hole); an answer with fewer rows than the bar said, or none in time, is asked once more. A failed or timed-out request is logged and
+   * leaves the market's history state as it was.
+   */
+  repairShortMinute(name, market, minuteUs, short = 1, tries = 0) {
+    if (name !== 'alpaca' || String(market.id).startsWith('replay-') || market.replayClock) return;
+    const r = (market.shortMinutes ||= { pending: new Map(), timer: null, running: false, sessionUs: 0, used: 0, capped: false, waits: 0 });
+    const sessionUs = sessionStart(sessionKey(market.inst.exchange, market.inst.root || market.inst.symbol)) * 1000;
+    if (r.sessionUs !== sessionUs) { r.sessionUs = sessionUs; r.used = 0; r.capped = false; }
+    r.pending.set(minuteUs, { short, tries: Math.max(tries, r.pending.get(minuteUs)?.tries ?? 0) });
+    this.scheduleShortMinutes(name, market);
+  }
+  scheduleShortMinutes(name, market) {
+    const r = market.shortMinutes; if (r.timer || r.running || !r.pending.size) return;
+    r.timer = setTimeout(() => { r.timer = null; void this.runShortMinutes(name, market); }, this.shortMinuteDelayMs ?? SHORT_MINUTE_DELAY_MS); r.timer.unref?.();
+  }
+  async runShortMinutes(name, market) {
+    const r = market.shortMinutes, entries = [...r.pending].sort((a, b) => a[0] - b[0]), minutes = entries.map(e => e[0]), label = '[desk] alpaca short minute ' + market.key + ' ' + new Date(minutes[0] / 1000).toISOString().slice(11, 16) + 'Z' + (minutes.length > 1 ? ' (+' + (minutes.length - 1) + ')' : '') + ': ';
+    const state = this.sourceStatus[name]?.state;
+    if (this.stopping || this.markets.get(market.id) !== market) { r.pending.clear(); return; } // removed, or the desk is going down
+    if (!(state === 'connected' || state === 'degraded') || !market.subscribed) { // a reconnect clears `subscribed` until the source is back
+      if (++r.waits < SHORT_MINUTE_WAITS) this.scheduleShortMinutes(name, market); else { r.pending.clear(); r.waits = 0; console.log(label + 'not fetched (source ' + state + ')'); }
+      return;
+    }
+    r.waits = 0; r.pending.clear();
+    if (r.used >= SHORT_MINUTE_MAX) { if (!r.capped) { r.capped = true; console.log(label + 'not fetched: ' + SHORT_MINUTE_MAX + ' repairs this session, no more until the next'); } return; }
+    r.used++; r.running = true;
+    const { exchange, symbol } = splitKey(market.key), id = this.nextRequest++, start = minutes[0] / 1e6, end = (minutes[minutes.length - 1] + 60e6) / 1e6;
+    const want = entries.reduce((t, e) => t + e[1].short, 0), failedBefore = market.historyState === 'failed';
+    const askAgain = () => { const again = entries.filter(e => !e[1].tries); if (!again.length) return; const t = setTimeout(() => { for (const [minute, e] of again) this.repairShortMinute(name, market, minute, e.short, 1); }, this.shortMinuteRetryMs ?? SHORT_MINUTE_RETRY_MS); t.unref?.(); };
+    this.openHistoryWindow(name, market, 'short-minute', start, id);
+    try {
+      await this.request(name, { op: 'trades', ex: exchange, sym: symbol, start, end, repair: true }, this.shortMinuteTimeoutMs ?? SHORT_MINUTE_TIMEOUT_MS, id);
+      while (market.mergeQueue) await (market.merging || backgroundTurn()); // this request's HTE may wait behind a running merge
+      const last = market.historyLast, inserted = last?.request === id ? last.inserted : null;
+      console.log(label + (inserted == null ? 'fetched' : 'the bar said ' + want + ' missing, inserted ' + inserted));
+      if (inserted != null && inserted < want) askAgain(); // the provider's history may not hold the newest prints yet
+    } catch (e) { // closed as an empty answer, recorded the same, so the market's history state is not marked failed by one minute's repair
+      const line = ['HTE', id, market.key, 7]; this.recorder?.write(name, line);
+      if (market.mergeQueue) market.mergeQueue.push({ name, line }); else this.mergeLive(name, market, id, 7);
+      console.log(label + 'not completed (' + String(e?.message || e) + ')'); askAgain();
+    } finally {
+      while (market.mergeQueue) await (market.merging || backgroundTurn()); // the window's close may still be waiting or running in pieces
+      if (failedBefore && market.historyState === 'merged') { market.historyState = 'failed'; this.resnapshot(market); } // a repaired minute does not make a failed session whole
+      r.running = false; this.scheduleShortMinutes(name, market);
+    }
   }
   async recover(name, market) {
     const { exchange, symbol } = splitKey(market.key);
