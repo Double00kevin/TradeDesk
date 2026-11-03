@@ -7,7 +7,7 @@
 import { h, dialog, toast } from '../ui';
 import { theme, rgba } from '../theme';
 import { formatTick, toTick } from '../../core/instrument.mjs';
-import { optionBookChoices, selectChain, describeSelection, optionProfile, activityLevels, unpackChain, anchorChain, optionAnalytics, PROFILE_WEIGHTS, EXPOSURE_UNITS, SIGN_MODELS, PROFILE_SOURCE_NOTE } from '../../core/gex.mjs';
+import { nyDateOf, optionBookChoices, selectChain, describeSelection, optionProfile, activityLevels, unpackChain, anchorChain, optionAnalytics, PROFILE_WEIGHTS, EXPOSURE_UNITS, SIGN_MODELS, PROFILE_SOURCE_NOTE } from '../../core/gex.mjs';
 import { hedgingProfile, hedgingCaption, HEDGING_VERSION } from '../../core/hedging.mjs';
 import { heatScale, GEX_HEATMAP_VERSION } from '../../core/gex-heatmap.mjs';
 import { marketBinding, frameLoop } from './market-panel';
@@ -49,6 +49,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   const sign = sel(doc, 'Position (sign) model', [['classic', '+calls / −puts'], ['gross', 'Gross (no sign)']], state.sign || 'classic');
   const asOf = sel(doc, 'As-of time (captured chains)', [['live', 'Live / current']], 'live');
   // Only this panel's view: the levels, the chart, alerts and the captures keep the standard chain.
+  let askedSize: string | null = null;
   const chainSize = sel(doc, 'Chain size for this panel: Schwab option chains, live only', [['standard', 'Chain: 80 strikes, 45 days'], ['days120', 'Chain: 80 strikes, 120 days'], ['days400', 'Chain: 80 strikes, 400 days'], ['allStrikes', 'Chain: all strikes, 45 days']], state.chainSize || 'standard');
   // Step 11c (docs/DEFINITIONS.md#options): what the canvas shows.
   const view = sel(doc, 'Canvas view', [['profile', 'Strike profile'], ['hedging', 'TD Hedging Profile (classic)'], ['heatmap', 'TD GEX Heatmap (classic)']], state.view || 'profile');
@@ -88,7 +89,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   for (const [el, key] of [[weight, 'weight'], [split, 'split'], [expiry, 'expiry'], [dteWindow, 'window'], [range, 'range'], [units, 'units'], [sign, 'sign'], [carry, 'carry']] as [HTMLSelectElement, string][]) el.addEventListener('change', () => { state[key] = el.value; seen = ''; publish(); });
   asOf.addEventListener('change', () => { chainKey = ''; void loadChain(); });
   chainSize.addEventListener('change', () => { state.chainSize = chainSize.value; chainKey = ''; void loadChain(); });
-  view.addEventListener('change', () => { state.view = view.value; seen = ''; heatKey = ''; });
+  view.addEventListener('change', () => { state.view = view.value; seen = ''; heatKey = ''; chainKey = ''; });
   canvas.addEventListener('mousemove', e => { const r = canvas.getBoundingClientRect(); hover = { x: e.clientX - r.left, y: e.clientY - r.top }; if (view.value === 'heatmap') seen = ''; });
   canvas.addEventListener('mouseleave', () => { hover = null; if (view.value === 'heatmap') seen = ''; });
   /** E28: buckets of the shown day from the server (replay: capped at the replay clock there and here). */
@@ -106,9 +107,12 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   async function loadChain() {
     if (!marketId) return;
     const id = marketId, at = asOf.value === 'live' ? null : Number(asOf.value), n = ++loading;
+    // The heatmap draws the standard captures, so that view keeps the standard chain and its labels.
+    const size = at == null && chainSize.value !== 'standard' && view.value !== 'heatmap' ? chainSize.value : null;
     try {
-      const r = await ctx.stores.requestChain(id, at, at == null && chainSize.value !== 'standard' ? chainSize.value : null);
+      const r = await ctx.stores.requestChain(id, at, size);
       if (n !== loading || id !== marketId) return;
+      askedSize = size;
       reply = r; if (r.chain) r.chain = anchorChain(unpackChain(r.chain)); // the same anchor price as the server's levels (docs/OPTIONS.md §7)
       fillCaptures(r);
     } catch (e) { if (n === loading) reply = { underlying: null, chain: null, ratio: null, ratioBasis: null, captures: [], asOf: at, note: (e as Error).message, captureError: null }; }
@@ -133,14 +137,21 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     if (key === seen) return; seen = key;
     render(g || null, s);
   });
+  /**
+   * What the chart and the heatmap read (publish, gex-heatmap): both use the standard chain, so an expiry only a wider chain has counts as nearest 2.
+   */
   function selection() {
+    const s = rawSelection();
+    return /^\d{4}-\d{2}-\d{2}$/.test(s.expiries) && s.expiries > nyDateOf(Date.now() + 45 * 86400e3) ? { ...s, expiries: 'near' } : s;
+  }
+  function rawSelection() {
     const [kind, n] = range.value.split(':');
     const [minDte, maxDte] = dteWindow.value.split(':').map(Number);
     return { expiries: pendingExpiry ?? expiry.value, strikes: kind, count: kind === 'count' ? Number(n) : 40, pct: kind === 'pct' ? Number(n) : 5, minDte, maxDte };
   }
-  /** What this panel's own view selects: a longer chain's days replace the 45-day edge. selection() stays standard, since the chart and the heatmap read it. */
+  /** What this panel's own view selects: a longer chain's days replace the 45-day edge, and its farther dates can be chosen. */
   function viewSelection() {
-    const s = selection(), days = reply?.wide?.days ?? 45;
+    const s = rawSelection(), days = reply?.wide?.days ?? 45;
     return days > 45 ? { ...s, days, maxDte: s.maxDte === 45 ? days : s.maxDte } : s;
   }
   function render(g: GexResult | null, s: MarketStore | null) {
@@ -166,7 +177,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     if (chain) lines.push(h('div', { doc, title: spotTitle }, h('b', { doc }, asOf.value === 'live' && !replay ? 'Chain ' : 'AS-OF '), `${chain.underlying} ${chain.source} chain ${NY_TIME.format(new Date(chain.capturedAt))} · spot ${chain.spot}${spotNote}` + (chain.delayed ? ' · delayed' : '') + (reply?.ratio && reply.ratio !== 1 ? ` · ×${reply.ratio.toFixed(4)} to ${s?.inst?.symbol ?? 'chart'}` : '')));
     if (reply?.note) lines.push(h('div', { class: 'dim', doc }, reply.note));
     if (reply?.wide) lines.push(h('div', { class: 'gamma-wide-note', doc, style: reply.wide.truncated ? { color: t.warn } : {} }, 'This panel shows a wider chain: ' + reply.wide.label + ', fetched at most every 5 minutes and not recorded. The GEX levels, the chart and alerts keep the standard chain.' + (reply.wide.truncated ? ' Schwab says it cut this chain short, so strikes or expiries may be missing.' : '')));
-    else if (chainSize.value !== 'standard' && !reply?.note) lines.push(h('div', { class: 'dim gamma-wide-note', doc }, 'Wider chains are for live Schwab option chains. This view uses the standard size.'));
+    else if (chainSize.value !== 'standard' && !reply?.note && (askedSize === chainSize.value || view.value === 'heatmap')) lines.push(h('div', { class: 'dim gamma-wide-note', doc }, 'This view uses the standard size: wider chains are for live Schwab option chains, once the panel has its first gamma result, and not for the heatmap.'));
     if (reply?.live?.symbols && asOf.value === 'live' && !replay) lines.push(h('div', { class: 'dim', doc }, `Live level 1 (LEVELONE_OPTIONS): ${reply.live.symbols} near-ATM contracts${reply.live.at ? ' · latest ' + NY_TIME.format(new Date(reply.live.at)) : ' · waiting'} — the GEX levels and the chart follow them between chain polls; zero gamma, major and minor gamma, expected moves, the profile view, activity levels and coverage follow the chain`));
     if (reply?.captureError) lines.push(h('div', { doc, style: { color: t.warn } }, reply.captureError));
     info.replaceChildren(...lines);
@@ -186,7 +197,10 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     let picked = selectChain(chain, viewSelection());
     // A saved expiry date (reopen; docs/OPTIONS.md#expiry-reopen) is chosen once the chain shows it; else say so and fall back.
     let restored: string | null = null;
-    if (pendingExpiry) {
+    if (pendingExpiry && !reply?.wide && chainSize.value !== 'standard' && selection().expiries !== pendingExpiry) {
+      // A saved date only the wider chain has: it stays saved while that chain is away (a refused request is not a changed choice).
+      expiryNote = 'Saved expiry ' + pendingExpiry + ' needs the wider chain, which has not arrived; showing the nearest 2 expiries.'; restored = 'near'; picked = selectChain(chain, { ...viewSelection(), expiries: 'near' });
+    } else if (pendingExpiry) {
       const want = pendingExpiry; pendingExpiry = null;
       if ((picked.expirations as string[]).includes(want)) { restored = want; expiryNote = ''; }
       else { expiryNote = 'Saved expiry ' + want + ' is not in this chain (expired or outside the days-to-expiry window); showing the nearest 2 expiries.'; restored = 'near'; picked = selectChain(chain, { ...viewSelection(), expiries: 'near' }); }
@@ -196,7 +210,11 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     const xinfo = new Map<string, any>((reply?.expirations || []).map((x: any) => [x.date, x]));
     const expLabel = (d: string) => { const x = xinfo.get(d); return x ? d + ' · ' + (x.type || '?') + (x.settlement ? ' ' + x.settlement : '') + (x.standard === false ? ' · non-standard' : '') : d; };
     expiry.replaceChildren(...EXPIRY_CHOICES.map(([v, l]) => opt(doc, v, v === 'all' ? 'All ≤ ' + days + ' days' : l)), ...dates.map(d => opt(doc, d, expLabel(d))));
-    expiry.value = prevExp; if (expiry.value !== prevExp) expiry.value = 'near';
+    expiry.value = prevExp;
+    if (expiry.value !== prevExp) { // a date from a wider chain, after going back: the numbers and the chart follow the select
+      expiry.value = 'near'; expiryNote = 'Expiry ' + prevExp + ' is not in this chain; showing the nearest 2 expiries.';
+      picked = selectChain(chain, viewSelection()); publish();
+    }
     const p = optionProfile(picked, { weight: weight.value, units: units.value, sign: sign.value, spot: chain.spot, underlyingPointValue: chain.underlyingPointValue ?? 1, project });
     const c = picked.coverage;
     coverage.replaceChildren(
@@ -291,10 +309,13 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     const last = filled[filled.length - 1]; root.dataset.heatmap = JSON.stringify({ v: GEX_HEATMAP_VERSION, buckets: hm.buckets.length, filled: filled.length, scale: max, last: last.capturedAt, provisional: !last.final }); // inspection hook
   }
   /** E24 / E26 for the panel's selection and carry (docs/OPTIONS.md §11–13): zero gamma, regime, major/minor envelopes, expected moves. */
+  let envMemo: { chain: any; key: string; a: any } | null = null;
   function renderEnvelopes(picked: any, chain: any, project: (x: number) => number, inst: any) {
     emKey = chain.underlying || null;
     const [r, q] = carry.value.split(':').map(Number), model = chain.source === 'schwab' ? 'bs' : 'black76';
-    let a: any; try { a = optionAnalytics(picked, { spot: chain.spot, model, r, q, project }); } catch (e) { envTable.replaceChildren(h('tr', { doc }, h('td', { class: 'dim', doc }, (e as Error).message))); return; }
+    // Only the chain and the selection change these numbers, and a wide selection takes about a second: not on every print.
+    const memoKey = JSON.stringify(viewSelection()) + r + ':' + q + ':' + project(1);
+    let a: any; try { a = envMemo?.chain === chain && envMemo.key === memoKey ? envMemo.a : optionAnalytics(picked, { spot: chain.spot, model, r, q, project }); envMemo = { chain, key: memoKey, a }; } catch (e) { envTable.replaceChildren(h('tr', { doc }, h('td', { class: 'dim', doc }, (e as Error).message))); return; }
     const px = (x: number) => { const tick = inst ? toTick(inst, project(x)) : null; return inst && tick != null ? formatTick(inst, tick) : project(x).toFixed(2); };
     const rows: [string, string, string][] = [];
     rows.push(['Regime at spot (spot-repriced)', a.curve.regime + ' gamma', fmtBig(a.curve.atSpot) + ' $/1%']);

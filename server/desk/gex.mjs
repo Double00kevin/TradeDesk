@@ -276,6 +276,7 @@ export class GexService {
     this.service = service; this.boards = new Map(); this.watch = new Map(); this.results = new Map(); this.rate = rate;
     this.chains = new Map(); this.chainMaxAge = chainMaxAgeMs; this.ratios = new Map();
     this.wideChains = new Map(); // symbol|size → { packed, at, truncated } or { pending } or { error, errorAt } (the gamma panel's own view: no levels, no captures)
+    this.wideWaitMs = 20e3; // the panel's request gives up at 30 s and would lose the standard chain too
     this.captures = service.runtime ? new ChainStore(join(service.runtime, 'options-chains')) : null; this.captureError = null;
     this.fopBoards = new Map(); this.series = new Map(); // series key → { date, rows, volumes, lastT }
     this.indexCaps = new Map(); // index → { date, state: 'works' | 'failed', reason } (capability check; a failure stands for INDEX_RETRY_MS)
@@ -577,7 +578,7 @@ export class GexService {
       return { packed, at: received, truncated: chain.truncated };
     })();
     this.wideChains.set(key, { pending });
-    // One held per symbol and size, dropped when nobody has asked for it lately, since these are the largest replies the desk keeps.
+    // One held per symbol and size, and old ones go at the next wider fetch, since these are the largest replies the desk keeps.
     for (const [k, e] of this.wideChains) if (e.at && now - e.at > 3 * WIDE_CHAIN_MAX_AGE_MS) this.wideChains.delete(k);
     try { const entry = await pending; this.wideChains.set(key, entry); return entry; }
     catch (e) { this.wideChains.set(key, { error: String(e.message || e), errorAt: now }); throw e; }
@@ -700,10 +701,15 @@ export class GexService {
       else if (etf) {
         const sym = result?.source === 'schwab' && result.chainSymbol ? result.chainSymbol : etf, e = this.chains.get(sym);
         out.underlying = sym; out.chain = e?.packed ?? null; out.ratio = result?.source === 'schwab' ? result.ratio ?? 1 : futures ? null : 1; out.ratioBasis = result?.reason ?? null; if (!out.chain) out.note = result?.reason || 'no chain fetched yet';
-        if (size) {
-          const spec = CHAIN_SIZES[size];
-          try { const w = await this.wideChain(sym, size); out.chain = w.packed; out.wide = { size, label: spec.label, days: spec.days, at: w.at, truncated: w.truncated }; out.note = ''; }
-          catch (e) { out.note = 'Schwab did not answer ' + sym + ' with ' + spec.label + ' (' + String(e.message || e) + '); showing the standard chain.'; }
+        // Only on a live market already on a Schwab chain: a replay must not get today's chain, and before a result the route and the ratio are not known.
+        if (size && !replay && result?.source === 'schwab' && result.status !== 'unavailable' && this.schwabReady()) {
+          const spec = CHAIN_SIZES[size]; let timer = null;
+          try {
+            const asked = this.wideChain(sym, size); asked.catch(() => {}); // a late failure is kept in wideChains
+            const w = await Promise.race([asked, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('no answer yet')), this.wideWaitMs); timer.unref?.(); })]);
+            out.chain = w.packed; out.wide = { size, label: spec.label, days: spec.days, at: w.at, truncated: w.truncated }; out.note = '';
+          } catch (e) { out.note = 'Schwab did not answer ' + sym + ' with ' + spec.label + ' (' + String(e.message || e) + ')' + (out.chain ? '; showing the standard chain.' : '; no standard chain yet.'); }
+          finally { clearTimeout(timer); }
         }
         out.live = this.liveRows(sym);
         const x = this.expiryLists.get(sym); out.expirations = x?.list ?? null; if (x?.error) out.expirationsNote = 'expiration chain unavailable: ' + x.error;
