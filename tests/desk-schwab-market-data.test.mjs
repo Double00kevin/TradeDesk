@@ -257,6 +257,13 @@ test('a look at Schwab: the raw quote; a stream read merged across changed field
   s.data('LEVELONE_FUTURES', 3100, [{ key: '/ES', 1: 7702 }]);
   const next = s.look('stream', { symbol: '/NQ', service: 'LEVELONE_FUTURES' }); await Promise.resolve(); t.mock.timers.tick(5000);
   assert.equal((await next).otherKey, null);
+  // A look that has returned is no longer waiting, though its key is held for 60 seconds: what arrives then, or was seen earlier, is not for the next look.
+  const held = s.look('stream', { symbol: '/CL', service: 'LEVELONE_FUTURES' }); await Promise.resolve();
+  s.data('LEVELONE_FUTURES', 3200, [{ key: '/CLZ26', 1: 60 }]); t.mock.timers.tick(5000);
+  assert.equal((await held).otherKey, '/CLZ26'); assert.equal(s.lookWaiting('LEVELONE_FUTURES'), false);
+  s.data('LEVELONE_FUTURES', 3300, [{ key: '/GCZ26', 1: 4000 }]);
+  const after = s.look('stream', { symbol: '/YM', service: 'LEVELONE_FUTURES' }); await Promise.resolve(); t.mock.timers.tick(5000);
+  assert.equal((await after).otherKey, null);
   t.mock.timers.tick(60000);
   // A pair and a chart key reach their own services.
   void s.look('stream', { symbol: 'EUR/USD', service: 'LEVELONE_FOREX' }); void s.look('stream', { symbol: '/ESZ26', service: 'CHART_FUTURES' }); await Promise.resolve();

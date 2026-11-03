@@ -1122,7 +1122,7 @@ export class SchwabSource {
     const id = service + '|' + key; let e = this.demand.get(id);
     if (!e) { e = { service, key, fields, parse, latest: null, at: 0, waiters: [], idle: null }; this.demand.set(id, e); this.stream.subscribe(service, key, fields); }
     clearTimeout(e.idle); e.idle = setTimeout(() => { this.demand.delete(id); this.stream?.unsubscribe(service, key); for (const fn of e.waiters.splice(0)) fn(); }, ON_DEMAND_IDLE_MS); e.idle.unref?.();
-    if (!e.latest) await new Promise(resolve => { const t = setTimeout(resolve, waitMs); t.unref?.(); e.waiters.push(() => { clearTimeout(t); resolve(); }); });
+    if (!e.latest) await new Promise(resolve => { const w = () => { clearTimeout(t); resolve(); }, t = setTimeout(() => { e.waiters.splice(e.waiters.indexOf(w), 1); resolve(); }, waitMs); t.unref?.(); e.waiters.push(w); });
     return { key, at: e.at || null, latest: e.latest };
   }
   /** Streamed movers (SCREENER_EQUITY, SCREENER_OPTION). */
