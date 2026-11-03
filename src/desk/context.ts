@@ -6,7 +6,7 @@ import { Stores } from './store';
 import { h, dialog, toast } from './ui';
 import { PRODUCTS } from '../core/instrument.mjs';
 import { SERIES, KNOWN_EXCHANGES, listContracts, annotateResults, decideTyped } from '../core/reference.mjs';
-import { showInstrumentInfo } from './instrument-info';
+import { quoteOnlyRow, showInstrumentInfo } from './instrument-info';
 
 export const LINK_COLORS: Record<string, string> = { none: 'transparent', red: '#ff4d4d', green: '#2ecc40', blue: '#3d8bff', yellow: '#ffd200', purple: '#b061ff', orange: '#ff8c1a' };
 
@@ -149,8 +149,9 @@ export class DeskContext {
     }
     const browseSel = h('select', { doc, title: 'Browse the contract months of a product' }, h('option', { value: '', doc }, 'Contracts…'), ...Object.keys(SERIES).map(r => h('option', { value: r, doc }, r + ' — ' + (PRODUCTS as any)[r].name))) as HTMLSelectElement;
     browseSel.addEventListener('change', () => { if (browseSel.value) browse(browseSel.value); });
-    const contractRow = (row: any, label: string, extra: string, badges: string[]) => h('div', { class: 'pick-row ref' + (row.expired ? ' expired' : ''), doc, onclick: () => choose(source.value + '|' + row.exchange + ':' + row.symbol) },
-      h('b', { doc }, row.symbol), h('span', { doc }, label), h('span', { class: 'dim', doc }, extra + (badges.length ? ' · ' + badges.join(' · ') : '')), info(row));
+    // A future or a pair from Schwab: a click shows its details, since it can't go on a chart yet.
+    const contractRow = (row: any, label: string, extra: string, badges: string[]) => h('div', { class: 'pick-row ref' + (row.expired ? ' expired' : ''), doc, onclick: () => { if (quoteOnlyRow(row)) void showInstrumentInfo({ row, source: source.value }, this.stores.status, doc, (op, args, ms) => this.conn.request(op, args, ms)); else choose(source.value + '|' + row.exchange + ':' + row.symbol); } },
+      h('b', { doc }, row.symbol), h('span', { doc }, label), h('span', { class: 'dim', doc }, extra + (quoteOnlyRow(row) ? ' · details only for now' : '') + (badges.length ? ' · ' + badges.join(' · ') : '')), info(row));
     const browse = (root: string) => {
       const p = (PRODUCTS as any)[root]; exchange.value = p.exchange; browseSel.value = root;
       const list = listContracts(root, { count: 8 });
@@ -170,6 +171,7 @@ export class DeskContext {
     };
     // The row for what was typed: its classification, never a silent guess.
     const typedRow = (text: string) => {
+      if (quoteOnlyRow({ symbol: text })) return null;
       const d: any = decideTyped(text, exchange.value, lastRows);
       if (d.status === 'resolved') return h('div', { class: 'pick-row ref typed', doc, onclick: () => choose(source.value + '|' + d.exchange + ':' + d.symbol) }, h('b', { doc }, d.symbol), h('span', { doc }, d.reason), h('span', { class: 'dim', doc }, (d.info.kind === 'stock' ? 'Stock/ETF' : 'Future') + ' · ' + d.exchange + ' (exact)'), info({ exchange: d.exchange, symbol: d.symbol, type: d.info.kind === 'stock' ? 'Stock' : 'Future' }));
       if (d.info?.kind === 'future' && d.status === 'ambiguous') return h('div', { class: 'pick-row ref typed warn', doc, title: 'Look up the reference data to settle the year', onclick: () => void settle(text.toUpperCase()) }, h('b', { doc }, text.toUpperCase()), h('span', { doc }, d.reason), h('span', { class: 'dim', doc }, 'click: look up reference data'), h('span', { doc }));
@@ -202,7 +204,8 @@ export class DeskContext {
     const body = h('div', { class: 'pick', doc }, h('div', { class: 'pick-top', doc }, source, exchange, query, browseSel), ...(linkedNote ? [h('div', { class: 'dim pick-note pick-linked-note', doc }, linkedNote)] : []), quick, usNote, results);
     showQuick();
     const button = await dialog('Select instrument', body, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'ok', label: 'Select', kind: 'primary' }], doc);
-    if (button === 'ok' && !chosen && query.value.trim()) {
+    if (button === 'ok' && !chosen && quoteOnlyRow({ symbol: query.value })) toast('Not selected — futures and currency pairs through Schwab show their details only for now.', 'warn', doc);
+    else if (button === 'ok' && !chosen && query.value.trim()) {
       const d: any = decideTyped(query.value, exchange.value, lastRows);
       if (d.status === 'resolved') chosen = source.value + '|' + d.exchange + ':' + d.symbol;
       else toast('Not selected — ' + d.reason, 'warn', doc);

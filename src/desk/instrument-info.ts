@@ -97,12 +97,16 @@ export function detailValue(key: string, v: any) {
 /** Schwab's quote nodes and company fundamentals for a stock (schwab-details), one table per node; a node Schwab did not send is left out. */
 export function schwabDetails(d: any, doc: Document = document): HTMLElement {
   const node = (title: string, o: any) => { const keys = Object.keys(o || {}); return keys.length ? [h('h4', { doc }, title), h('table', { class: 'grid info-grid', doc }, ...keys.map(k => h('tr', { doc }, h('td', { doc }, detailLabel(k)), h('td', { doc }, detailValue(k, o[k])))))] : []; };
+  // Forex: Schwab's 52-week figures equal the day's high and low (seen November 3 on three pairs), so they are not shown as 52 weeks.
+  const quote = d.assetMainType === 'FOREX' ? Object.fromEntries(Object.entries(d.quote || {}).filter(([k]) => !/^52Week/.test(k))) : d.quote;
   return h('div', { class: 'schwab-details', doc },
     ...node('Instrument', Object.fromEntries(Object.entries({ assetMainType: d.assetMainType, assetSubType: d.assetSubType, quoteType: d.quoteType, realtime: d.realtime }).filter(([, v]) => v != null && v !== ''))),
-    ...node('Company', d.reference), ...node('Regular session', d.regular), ...node('Extended hours', d.extended), ...node('Quote', d.quote),
+    ...node(['FUTURE', 'FOREX'].includes(d.assetMainType) ? 'Reference' : 'Company', d.reference), ...node('Regular session', d.regular), ...node('Extended hours', d.extended), ...node('Quote', quote),
     ...node('Fundamentals', d.fundamental), ...node('Company fundamentals', d.company), ...node('ETF indicative value', d.indicative));
 }
 
+/** A search row for a future or a currency pair: Schwab's details only, since it can't go on a chart or a watchlist yet. */
+export const quoteOnlyRow = (row: any) => String(row?.symbol ?? '').includes('/');
 /** Open the details dialog for a market id or a search row. `request`: the desk connection, for Schwab's details on a stock. */
 export async function showInstrumentInfo(target: { id?: string; row?: any; source?: string }, status: any, doc: Document = document, request?: (op: string, args: any, ms?: number) => Promise<any>) {
   let inst: any, source: string, recordedFrom: string | null = null, observed: any = {};
@@ -111,6 +115,11 @@ export async function showInstrumentInfo(target: { id?: string; row?: any; sourc
     inst = makeInstrument(key.slice(0, i), key.slice(i + 1), m ? { description: m.description, expiration: m.expiration } as any : {});
     if (m) Object.assign(inst, { tickSize: m.tickSize, priceDecimals: m.priceDecimals, display: m.display });
     ({ source, recordedFrom } = sourceOf(target.id, status)); observed = observedFor(target.id, status);
+  } else if (quoteOnlyRow(target.row)) {
+    const note = h('div', { class: 'dim', doc }, 'Details from Schwab. This can\'t go on a chart or a watchlist yet.'), more = h('div', { class: 'dim', doc }, 'Loading Schwab details…'), body = h('div', { doc }, note, more);
+    if (request) void request('schwab-details', { symbol: target.row.symbol }, 20000).then((r: any) => body.replaceChildren(note, schwabDetails(r.details, doc))).catch((e: any) => { more.textContent = 'Schwab details: ' + String(e?.message || e); });
+    await dialog('Instrument — ' + target.row.symbol, body, [{ id: 'close', label: 'Close' }], doc);
+    return;
   } else { inst = instFromRow(target.row); source = target.source || 'rithmic'; }
   const body = instrumentDetails(inst, source, { recordedFrom, observed, doc });
   if (request && source === 'schwab' && inst.exchange === 'US') {

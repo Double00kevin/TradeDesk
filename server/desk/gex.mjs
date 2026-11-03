@@ -249,7 +249,7 @@ export function schwabResult(marketId, chain, selected, { ratio = 1, basis = '',
   const project = x => x * ratio, ageMin = (now - chain.capturedAt) / 60e3;
   const extraLevels = (extra?.levels ?? []).map(l => ({ ...l, price: project(l.source) }));
   return { market: marketId, source: 'schwab', status: ageMin > 5 ? 'stale' : 'ok', label: chain.underlying + ' options (Schwab)' + (projectedTo ? ' → ' + projectedTo : ''),
-    reason: `chain ${new Date(chain.capturedAt).toISOString().slice(11, 19)} UTC · ${selected.expirations.join(', ')} · ${basis}` + (chain.delayed ? ' · Schwab marks this chain delayed' : '') + (ageMin > 5 ? ` · ${Math.round(ageMin)} min old` : '')
+    reason: `chain ${new Date(chain.capturedAt).toISOString().slice(11, 19)} UTC · ${selected.expirations.join(', ')} · ${basis}` + (chain.delayed ? ' · Schwab marks this chain delayed' : '') + (chain.truncated ? ' · Schwab says it cut this chain short, so strikes or expiries may be missing' : '') + (ageMin > 5 ? ` · ${Math.round(ageMin)} min old` : '')
       + (selected.replaced ? ` · ${selected.replaced} impossible gamma value${selected.replaced === 1 ? '' : 's'} from the chain replaced by the model` : '')
       + (live?.updated ? ` · live level 1 on ${live.symbols} near-ATM contracts (latest ${new Date(live.at).toISOString().slice(11, 19)} UTC)` : ''),
     computedAt: now, stamp: chain.capturedAt + ':' + ratio.toFixed(4) + (live?.updated ? ':' + live.at + ':' + live.seq : ''), capturedAt: chain.capturedAt, underlying: chain.underlying, spot: chain.spot, spotBasis: chain.anchor?.basis ?? null, anchor: chain.anchor ?? null, ratio, projectedTo: projectedTo || chain.underlying, chainSymbol: chainSymbol || chain.underlying,

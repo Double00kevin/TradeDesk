@@ -294,7 +294,8 @@ const plainFields = o => Object.fromEntries(Object.entries(o && typeof o === 'ob
  * node, each with Schwab's own field names and only plain values. A node Schwab did not send is an empty object.
  */
 export function normaliseDetails(symbol, quotes, instruments) {
-  const row = quotes?.[symbol] ?? {}, iv = quotes?.['$' + symbol + '.IV'], list = Array.isArray(instruments?.instruments) ? instruments.instruments : Array.isArray(instruments) ? instruments : [];
+  // A future's root answers under its front contract (/ES as /ESZ26, seen November 3).
+  const row = quotes?.[symbol] ?? (symbol.startsWith('/') ? Object.values(quotes ?? {}).find(x => x?.assetMainType === 'FUTURE') : null) ?? {}, iv = quotes?.['$' + symbol + '.IV'], list = Array.isArray(instruments?.instruments) ? instruments.instruments : Array.isArray(instruments) ? instruments : [];
   const inst = list.find(x => String(x?.symbol || '').toUpperCase() === symbol) ?? null;
   return { symbol, assetMainType: row.assetMainType ?? null, assetSubType: row.assetSubType ?? null, quoteType: row.quoteType ?? null, realtime: typeof row.realtime === 'boolean' ? row.realtime : null,
     reference: plainFields(row.reference), quote: plainFields(row.quote), regular: plainFields(row.regular), extended: plainFields(row.extended), fundamental: plainFields(row.fundamental),
@@ -468,7 +469,7 @@ export function normaliseChain(payload, symbol, receivedMs) {
   }
   // The chain's quote time: the underlying's quoteTime (ms) when Schwab sends it, else the newest contract quote time; null when neither.
   const uq = Number(payload.underlying?.quoteTime), cq = contracts.reduce((m, c) => (c.quote_time > m ? c.quote_time : m), 0);
-  return { underlying: symbol, spot, last: Number(payload.underlying?.last) || null, capturedAt: receivedMs, quoteTime: uq > 0 ? uq : cq > 0 ? cq : null, quoteTimeBasis: uq > 0 ? 'underlying quoteTime' : cq > 0 ? 'newest contract quoteTimeInLong' : null, realtime: payload.isChainRealtime ?? null, delayed: payload.isDelayed ?? null, isIndex: payload.isIndex ?? null, contracts };
+  return { underlying: symbol, truncated: payload.isChainTruncated === true, spot, last: Number(payload.underlying?.last) || null, capturedAt: receivedMs, quoteTime: uq > 0 ? uq : cq > 0 ? cq : null, quoteTimeBasis: uq > 0 ? 'underlying quoteTime' : cq > 0 ? 'newest contract quoteTimeInLong' : null, realtime: payload.isChainRealtime ?? null, delayed: payload.isDelayed ?? null, isIndex: payload.isIndex ?? null, contracts };
 }
 
 // ---- streamer ---------------------------------------------------------------------------------
@@ -559,7 +560,7 @@ export function chainSummary(c) {
   const sides = [c?.callExpDateMap, c?.putExpDateMap].filter(m => m && typeof m === 'object');
   const expiries = [...new Set(sides.flatMap(m => Object.keys(m)))].sort(), strikes = sides.flatMap(m => Object.values(m).flatMap(e => Object.keys(e).map(Number))).filter(Number.isFinite);
   const contracts = sides.flatMap(m => Object.values(m).flatMap(e => Object.values(e).flat()));
-  return { status: c?.status ?? null, strategy: c?.strategy ?? null, isDelayed: c?.isDelayed ?? null, numberOfContracts: c?.numberOfContracts ?? null, underlyingPrice: c?.underlyingPrice ?? null, expiries: expiries.length, firstExpiry: expiries[0] ?? null, lastExpiry: expiries.at(-1) ?? null,
+  return { status: c?.status ?? null, strategy: c?.strategy ?? null, isDelayed: c?.isDelayed ?? null, isChainTruncated: c?.isChainTruncated ?? null, numberOfContracts: c?.numberOfContracts ?? null, underlyingPrice: c?.underlyingPrice ?? null, expiries: expiries.length, firstExpiry: expiries[0] ?? null, lastExpiry: expiries.at(-1) ?? null,
     contracts: contracts.length, lowestStrike: strikes.length ? strikes.reduce((a, b) => Math.min(a, b)) : null, highestStrike: strikes.length ? strikes.reduce((a, b) => Math.max(a, b)) : null, topLevel: Object.keys(c || {}).filter(k => !k.endsWith('ExpDateMap')), contractFields: contracts[0] ? Object.keys(contracts[0]) : [] };
 }
 /** Venue code per BOOK service (the SIP participant letters: Q Nasdaq, N NYSE), as written into 'QI' maker rows and the venue field. */
@@ -713,6 +714,12 @@ export class SchwabStream {
 
 // ---- desk source ------------------------------------------------------------------------------
 const SYMBOL = /^[A-Z$/][A-Z0-9.\-]{0,11}$/;
+const SEARCH_TYPES = { ETF: 'ETF', INDEX: 'Index', FUTURE: 'Future', FOREX: 'Forex' };
+/** A future, a currency pair or the like: details and quotes through Schwab, not yet a market on the desk. */
+export const quoteOnlySymbol = sym => String(sym).includes('/');
+/** Sort key of a future's symbol by its expiry; anything else sorts last in its given order. */
+const FUTURE_MONTHS = 'FGHJKMNQUVXZ';
+const contractOrder = sym => { const m = /^\/[A-Z0-9]+([FGHJKMNQUVXZ])(\d{2})$/.exec(sym); return m ? Number(m[2]) * 12 + FUTURE_MONTHS.indexOf(m[1]) : Infinity; };
 const LOGIN_EXPIRED = 'Schwab login expired — run TradeDesk.cmd schwab-login';
 
 /**
@@ -1094,10 +1101,12 @@ export class SchwabSource {
   /**
    * The picker's search. Nine characters with a digit may be a CUSIP (GET /instruments/{cusip}, a single object in the docs; the list
    * shape is accepted too), and a name search when it finds nothing. A ticker-like term asks both by symbol and by name, the exact
-   * ticker first, then symbols, then names (a search for SPY listed Spyglass Pharma first). Anything else is a name search.
+   * ticker first, then symbols, then names (a search for SPY listed Spyglass Pharma first). A term with a slash is a future or a currency pair,
+   * which only a symbol search finds (futures come as /ESZ31:XCME, nearest contract first here). Anything else is a name search.
    */
   async findInstruments(term) {
     const rows = r => Array.isArray(r?.instruments) ? r.instruments : Array.isArray(r) ? r : r?.symbol ? [r] : [];
+    if (quoteOnlySymbol(term)) return rows(await this.api.search(term + '.*', 'symbol-regex')).map(x => ({ ...x, symbol: String(x.symbol ?? '').split(':')[0] })).sort((a, b) => contractOrder(a.symbol) - contractOrder(b.symbol));
     if (/^(?=.*\d)[0-9A-Z]{9}$/.test(term)) { const found = rows(await this.api.instrumentByCusip(term).catch(() => null)); if (found.length) return found; }
     if (!/^[A-Z.\-]{1,10}$/.test(term)) return rows(await this.api.search(term));
     const [bySymbol, byName] = await Promise.all([this.api.search(term + '.*', 'symbol-regex').catch(() => null), this.api.search(term + '.*').catch(() => null)]);
@@ -1107,7 +1116,7 @@ export class SchwabSource {
   }
   /** Quote nodes and company fundamentals for the instrument dialog. Fundamentals missing (an index, a fund) leaves that node empty. */
   async details(symbol) {
-    const [quotes, instruments] = await Promise.all([this.api.quoteDetails(symbol), this.api.instrumentFundamental(symbol).catch(() => null)]);
+    const [quotes, instruments] = await Promise.all([this.api.quoteDetails(symbol), quoteOnlySymbol(symbol) ? null : this.api.instrumentFundamental(symbol).catch(() => null)]);
     const d = normaliseDetails(symbol, quotes, instruments);
     // `indicative=true` did not bring $SPY.IV back on November 3, as the docs say it should; asked for by name it answers.
     if (d.assetSubType === 'ETF' && !d.indicative) { const iv = '$' + symbol + '.IV', q = await this.api.quoteDetails(iv).catch(() => null); if (q?.[iv]?.quote) d.indicative = plainFields(q[iv].quote); }
@@ -1167,7 +1176,7 @@ export class SchwabSource {
     const sym = String(c.sym || '').toUpperCase(), key = 'US:' + sym;
     switch (c.op) {
       case 'sub':
-        if (c.ex !== 'US' || !SYMBOL.test(sym)) { ack(false, 'equities and ETFs only (exchange US)'); return true; }
+        if (c.ex !== 'US' || !SYMBOL.test(sym) || quoteOnlySymbol(sym)) { ack(false, 'equities and ETFs only (exchange US)'); return true; }
         this.subs.add(sym);
         if (this.stream) { this.stream.subscribe('LEVELONE_EQUITIES', sym, EQUITY_QUOTE_FIELDS); this.stream.subscribe('CHART_EQUITY', sym, EQUITY_CHART_FIELDS); this.subscribeBooks(sym); }
         ack(true); this.emit(['REF', c.id || 0, 0, this.refRow(sym)]);
@@ -1184,7 +1193,7 @@ export class SchwabSource {
       case 'ref': ack(true); void this.api.quotes([sym]).then(r => this.emit(['REF', c.id, r?.[sym] ? 0 : 7, this.refRow(sym, r?.[sym]?.reference?.description)])).catch(() => this.emit(['REF', c.id, 7, this.refRow(sym)])); return true;
       case 'search': {
         ack(true); const term = String(c.terms?.[0]?.term || '').toUpperCase();
-        void this.findInstruments(term).then(found => this.emit(['SR', c.id, 'US', 0, found.filter(x => ['EQUITY', 'ETF', 'INDEX'].includes(x.assetType)).slice(0, 100).map(x => { const row = this.refRow(x.symbol, x.description); row[4] = x.assetType === 'ETF' ? 'ETF' : x.assetType === 'INDEX' ? 'Index' : 'Stock'; return row; })]))
+        void this.findInstruments(term).then(found => this.emit(['SR', c.id, 'US', 0, found.filter(x => ['EQUITY', 'ETF', 'INDEX', 'FUTURE', 'FOREX'].includes(x.assetType)).slice(0, 100).map(x => { const row = this.refRow(String(x.symbol ?? '').split(':')[0], x.description); row[4] = SEARCH_TYPES[x.assetType] ?? 'Stock'; return row; })]))
           .catch(() => this.emit(['SR', c.id, 'US', 7, []]));
         return true;
       }
