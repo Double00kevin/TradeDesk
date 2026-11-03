@@ -326,7 +326,8 @@ test('live option subset: released when the last gamma view on its symbol closes
   const watched = new Set(), released = [];
   const schwab = { streaming: () => true, watchOptions(ks) { for (const k of ks) watched.add(k); return sub => { for (const k of sub) { watched.delete(k); released.push(k); } }; } };
   const service = { settings: { schwab: { optionStream: { strikes: 1 } } }, sources: new Map([['schwab', schwab]]), sourceStatus: { schwab: { state: 'connected' } }, markets: new Map() };
-  const gex = new GexService(service), now = Date.now(), exp = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date(now));
+  // A few days out: today's expiry has expired after 16:00 New York, and the subset skips expired contracts.
+  const gex = new GexService(service), now = Date.now(), exp = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date(now + 3 * 86400e3));
   const sym = pc => 'SPY   ' + exp.slice(2).replace(/-/g, '') + pc + '00580000';
   const chain = { underlying: 'SPY', spot: 580, contracts: ['C', 'P'].map(pc => ({ symbol: sym(pc), expiration_date: exp, put_call: pc === 'C' ? 'CALL' : 'PUT', strike: 580, multiplier: 100 })) };
   gex.chains.set('SPY', { chain, at: now, selected: { contracts: [] } });

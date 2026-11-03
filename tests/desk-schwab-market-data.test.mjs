@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import './helpers/ts.mjs';
 import { installFakeDom, FakeElement } from './helpers/fake-dom.mjs';
 import { MemoryCredStore } from '../server/desk/credstore.mjs';
-import { SchwabSource, chainSummary, normaliseDetails, normaliseMovers, screenerKey, screenerRecord } from '../server/desk/schwab.mjs';
+import { anchorChain } from '../src/core/gex.mjs';
+import { SchwabSource, chainSummary, normaliseChain, normaliseDetails, normaliseMovers, quoteOnlySymbol, screenerKey, screenerRecord } from '../server/desk/schwab.mjs';
 
 const source = () => {
   const s = new SchwabSource({ store: new MemoryCredStore(), fetch: async () => { throw Error('no network in this test'); }, WebSocketImpl: null, log: () => {} });
@@ -299,4 +300,134 @@ test('a chain summary of nothing is empty, not an error', () => {
   const none = chainSummary({ status: 'FAILED' });
   assert.deepEqual([none.status, none.expiries, none.contracts, none.lowestStrike, none.highestStrike, none.contractFields], ['FAILED', 0, 0, null, null, []]);
   assert.equal(chainSummary(null).contracts, 0);
+});
+
+test('a chain Schwab says it cut short says so in the gamma reason; one that it did not stays silent', async () => {
+  const { schwabResult } = await import('../server/desk/gex.mjs');
+  const contract = { putCall: 'CALL', symbol: 'SPY   261106C00750000', strikePrice: 750, expirationDate: '2026-11-06T21:00:00.000+00:00', gamma: 0.01, openInterest: 10, multiplier: 100, delta: 0.5, volatility: 20, bid: 1, ask: 1.1, last: 1, daysToExpiration: 3 };
+  const reply = extra => ({ symbol: 'SPY', underlyingPrice: 750, callExpDateMap: { '2026-11-06:3': { '750.0': [contract] } }, putExpDateMap: {}, ...extra });
+  const at = 1793737920000;
+  assert.equal(normaliseChain(reply({ isChainTruncated: true }), 'SPY', at).truncated, true);
+  assert.equal(normaliseChain(reply({ isChainTruncated: false }), 'SPY', at).truncated, false);
+  assert.equal(normaliseChain(reply({}), 'SPY', at).truncated, false);
+  const reason = chain => schwabResult('schwab|US:SPY', { ...chain, spot: 750 }, { contracts: [{ putCall: 'CALL', strike: 750, gamma: 0.01, openInterest: 10, multiplier: 100, dte: 3 }], expirations: ['2026-11-06'] }, { now: at }).reason;
+  assert.match(reason(anchorChain(normaliseChain(reply({ isChainTruncated: true }), 'SPY', at))), /Schwab says it cut this chain short, so strikes or expiries may be missing/);
+  assert.doesNotMatch(reason(normaliseChain(reply({ isChainTruncated: false }), 'SPY', at)), /cut this chain short/);
+  assert.equal(chainSummary({ isChainTruncated: false }).isChainTruncated, false); assert.equal(chainSummary({}).isChainTruncated, null);
+});
+
+test('details: a root answers under its contract; a future asks for no company fundamentals; the row is not a market', async () => {
+  const { s, stream } = source(), asked = [], lines = [];
+  s.onLine(l => lines.push(l));
+  s.api = { instrumentFundamental: async sym => { asked.push(['fundamental', sym]); return null; }, quoteDetails: async sym => { asked.push(['quote', sym]); return sym === '/ES' ? { '/ESZ26': { assetMainType: 'FUTURE', symbol: '/ESZ26', quote: { lastPrice: 7594.25, tick: 0.25 }, reference: { futureMultiplier: 50, product: '/ES' } } } : { [sym]: { assetMainType: 'FOREX', quote: { lastPrice: 1.1192, '52WeekHigh': 1.12 } } }; } };
+  const es = await s.details('/ES'); assert.equal(es.assetMainType, 'FUTURE'); assert.deepEqual(es.quote, { lastPrice: 7594.25, tick: 0.25 }); assert.equal(es.reference.futureMultiplier, 50);
+  const fx = await s.details('EUR/USD'); assert.equal(fx.assetMainType, 'FOREX');
+  assert.deepEqual(asked, [['quote', '/ES'], ['quote', 'EUR/USD'], ['fundamental', 'EUR/USD']]); // a class share such as BRK/B has fundamentals, and its symbol looks like a pair's
+  for (const sym of ['/ESZ26', 'EUR/USD', '$BTC/USD']) assert.equal(quoteOnlySymbol(sym), true);
+  for (const sym of ['SPY', '$SPX', 'BRK.B']) assert.equal(quoteOnlySymbol(sym), false);
+  // Refused as a market, so it can't be streamed as a stock by accident.
+  s.send({ op: 'sub', id: 9, ex: 'US', sym: '/ESZ26' }); assert.deepEqual(lines.find(l => l[0] === 'ACK').slice(1, 4), [9, 'sub', false]); assert.equal(s.subs.size, 0); assert.deepEqual(stream.subs, []);
+});
+
+test('search: a term with a slash asks by symbol, nearest contract first without the venue; those rows carry their type', async () => {
+  const { s } = source(), calls = [], lines = [];
+  s.onLine(l => lines.push(l));
+  s.api = { search: async (t, p) => { calls.push([p, t]); return { instruments: t.startsWith('/') ? [{ symbol: '/ESZ31:XCME', assetType: 'FUTURE', description: 'E-mini Dec-2031' }, { symbol: '/ESH27:XCME', assetType: 'FUTURE', description: 'E-mini Mar-2027' }, { symbol: '/ESZ26:XCME', assetType: 'FUTURE', description: 'E-mini Dec-2026' }] : [{ symbol: 'EUR/USD', assetType: 'FOREX', description: 'Euro/USDollar Spot' }] }; } };
+  const ask = async term => { lines.length = 0; s.send({ op: 'search', id: 1, terms: [{ term }] }); await new Promise(r => setTimeout(r, 5)); return lines.find(l => l[0] === 'SR')[4]; };
+  assert.deepEqual((await ask('/ES')).map(r => [r[1], r[4], r[2]]), [['/ESZ26', 'Future', 'E-mini Dec-2026'], ['/ESH27', 'Future', 'E-mini Mar-2027'], ['/ESZ31', 'Future', 'E-mini Dec-2031']]);
+  assert.deepEqual((await ask('EUR/USD')).map(r => [r[1], r[4]]), [['EUR/USD', 'Forex']]);
+  assert.deepEqual(calls, [['symbol-regex', '/ES.*'], ['symbol-regex', 'EUR/USD.*']]);
+});
+
+test('search: only a term with a slash lists futures and pairs; a stock search is as before; what is typed is taken literally', async () => {
+  const { s } = source(), calls = [], lines = [];
+  s.onLine(l => lines.push(l));
+  let reply = () => ({ instruments: [] });
+  s.api = { search: async (t, p = 'desc-regex') => { calls.push([p, t]); return reply(t, p); }, instrumentByCusip: async () => null };
+  const ask = async term => { lines.length = 0; calls.length = 0; s.send({ op: 'search', id: 1, terms: [{ term }] }); await new Promise(r => setTimeout(r, 5)); return lines.find(l => l[0] === 'SR')[4]; };
+  // A name search that also returns a future with no slash and a pair: only the stock comes through, so nothing else can be picked as a stock.
+  const many = [...Array.from({ length: 120 }, (_, i) => ({ symbol: 'F' + i, assetType: 'FUTURE', description: 'future' })), { symbol: 'ESZ26', assetType: 'FUTURE', description: 'E-mini' }, { symbol: 'XAUUSD', assetType: 'FOREX', description: 'Gold' }, { symbol: 'GLD', assetType: 'ETF', description: 'SPDR Gold' }];
+  reply = () => ({ instruments: many });
+  assert.deepEqual((await ask('GOLD TRUST')).map(r => r[1]), ['GLD']);
+  // Another listing's venue stays on its symbol, so it is not taken for the US one.
+  reply = () => ({ instruments: [{ symbol: 'TD:CA', assetType: 'EQUITY', description: 'Toronto Dominion Canada' }] });
+  assert.deepEqual((await ask('TORONTO DOMINION')).map(r => r[1]), ['TD:CA']);
+  // A name with a slash and no such symbol: the name search still finds it.
+  reply = (t, p) => ({ instruments: p === 'desc-regex' ? [{ symbol: 'NVO', assetType: 'EQUITY', description: 'NOVO NORDISK A/S' }] : [] });
+  assert.deepEqual((await ask('A/S')).map(r => r[1]), ['NVO']); assert.deepEqual(calls, [['symbol-regex', 'A/S.*'], ['desc-regex', 'A/S']]);
+  assert.deepEqual((await ask('NOVO NORDISK A/S')).map(r => r[1]), ['NVO']); assert.deepEqual(calls, [['desc-regex', 'NOVO NORDISK A/S']]);
+  // Regex characters are literal; a row with no symbol is left out; a symbol search failing is not the end.
+  reply = (t, p) => ({ instruments: p === 'symbol-regex' ? [{ symbol: '$BTC/USD', assetType: 'INDEX', description: 'Bitcoin' }, { assetType: 'INDEX' }] : [] });
+  assert.deepEqual((await ask('$BTC/USD')).map(r => r[1]), ['$BTC/USD']); assert.deepEqual(calls[0], ['symbol-regex', '\\$BTC/USD.*']);
+  await ask('/ES|'); assert.deepEqual(calls[0], ['symbol-regex', '/ES\\|.*']);
+  reply = (t, p) => { if (p === 'symbol-regex') throw Error('http-500'); return { instruments: [{ symbol: 'NVO', assetType: 'EQUITY' }] }; };
+  assert.deepEqual((await ask('A/S')).map(r => r[1]), ['NVO']);
+  // Both finding nothing with the symbol search failed: that failure is the answer, not "nothing found".
+  reply = (t, p) => { if (p === 'symbol-regex') throw Error('http-500'); return { instruments: [] }; };
+  lines.length = 0; s.send({ op: 'search', id: 1, terms: [{ term: '/ES' }] }); await new Promise(r => setTimeout(r, 5)); assert.equal(lines.find(l => l[0] === 'SR')[3], 7);
+  // A future found by name loses its venue too, so its details can be asked for.
+  reply = (t, p) => ({ instruments: p === 'desc-regex' ? [{ symbol: '/ESZ26:XCME', assetType: 'FUTURE', description: 'A/S' }] : [] });
+  assert.deepEqual((await ask('A/S')).map(r => r[1]), ['/ESZ26']);
+});
+
+test('the picker shows a future as details only: a click opens Schwab\'s details, Select adds nothing; a stock row still chooses', async () => {
+  const { doc } = installFakeDom(); doc.addEventListener = () => {}; doc.removeEventListener = () => {};
+  const { DeskContext } = await import('../src/desk/context.ts');
+  const settle = (ms = 15) => new Promise(r => setTimeout(r, ms)), calls = [];
+  const conn = { request: async (op, args) => { calls.push([op, args]); if (op === 'search') return { results: args.text.includes('/') ? [{ exchange: 'US', symbol: '/ESZ26', description: 'E-mini Dec-2026', type: 'Future' }] : [{ exchange: 'US', symbol: 'SPY', description: 'SPDR', type: 'ETF' }, { exchange: 'US', symbol: 'SPYG', description: 'SPDR Growth', type: 'ETF' }] }; if (op === 'schwab-details') return { details: { assetMainType: 'FUTURE', quote: { lastPrice: 7594.25 }, reference: { futureMultiplier: 50 } } }; return {}; }, send() {} };
+  const ctx = new DeskContext(conn, { status: { sources: { schwab: { state: 'connected' } } }, stores: new Map() });
+  const pending = ctx.pickInstrument(doc, undefined, {}); await settle();
+  const modal = doc.body.querySelector('.modal'), [source] = modal.querySelectorAll('select'), query = modal.querySelector('input');
+  source.value = 'schwab'; source.dispatchEvent({ type: 'change' });
+  query.value = '/ES'; query.dispatchEvent({ type: 'input' }); await settle(350); await settle();
+  const results = modal.querySelector('.pick-results'), row = results.querySelector('.pick-row');
+  assert.match(row.textContent, /\/ESZ26/); assert.match(row.textContent, /details only for now/); assert.equal(results.querySelector('.pick-row.typed'), null);
+  row.click(); await settle();
+  assert.deepEqual(calls.at(-1), ['schwab-details', { symbol: '/ESZ26' }]);
+  const dialogs = doc.body.querySelectorAll('.modal'), details = dialogs.at(-1);
+  assert.match(details.textContent, /can't go on a chart or a watchlist yet/); assert.match(details.textContent, /ReferenceFuture Multiplier50/); assert.doesNotMatch(details.textContent, /Company|Asset\s*stock/);
+  doc.body.querySelectorAll('.modal-shade').at(-1).querySelectorAll('button').find(b => b.textContent === 'Close').click(); await settle();
+  // Select with the slash still typed: nothing is chosen.
+  doc.querySelector('.modal-shade .btn.primary').click();
+  assert.equal(await pending, null);
+  // A stock is unchanged.
+  const again = ctx.pickInstrument(doc, undefined, {}); await settle();
+  const modal2 = doc.body.querySelector('.modal'), [source2] = modal2.querySelectorAll('select'), query2 = modal2.querySelector('input');
+  source2.value = 'schwab'; source2.dispatchEvent({ type: 'change' });
+  query2.value = 'SPY'; query2.dispatchEvent({ type: 'input' }); await settle(350); await settle();
+  modal2.querySelector('.pick-results').querySelectorAll('.pick-row').find(r => r.textContent.includes('SPYG')).click();
+  assert.equal(await again, 'schwab|US:SPYG');
+});
+
+test('details only is Schwab only: the same row on another source still chooses, and a future there keeps its own path', async () => {
+  const { quoteOnlyRow } = await import('../src/desk/instrument-info.ts');
+  assert.equal(quoteOnlyRow({ symbol: '/ESZ26', type: 'Future' }, 'schwab'), true);
+  assert.equal(quoteOnlyRow({ exchange: 'US', symbol: 'ESZ26', type: 'Future' }, 'schwab'), true);
+  assert.equal(quoteOnlyRow({ exchange: 'US', symbol: 'EURUSD', type: 'Forex' }, 'schwab'), true);
+  assert.equal(quoteOnlyRow({ exchange: 'CME', symbol: 'ESZ6', type: 'Future' }, 'schwab'), false, 'the desk\'s own contract list keeps its table');
+  assert.equal(quoteOnlyRow({ symbol: 'SPY', type: 'ETF' }, 'schwab'), false);
+  assert.equal(quoteOnlyRow({ symbol: 'ESZ6', type: 'Future' }, 'rithmic'), false);
+  assert.equal(quoteOnlyRow({ symbol: 'ES/NQ', type: 'Spread' }, 'rithmic'), false);
+});
+
+test('details: a symbol Schwab has no quote for says so; a future\'s expiry reads as a date', async () => {
+  const { doc } = installFakeDom(); doc.addEventListener = () => {}; doc.removeEventListener = () => {};
+  const { showInstrumentInfo, detailValue } = await import('../src/desk/instrument-info.ts');
+  const settle = () => new Promise(r => setTimeout(r, 15));
+  const pending = showInstrumentInfo({ row: { symbol: 'EUR/MXN#', type: 'Forex' }, source: 'schwab' }, {}, doc, async () => ({ details: { assetMainType: null, quote: {}, reference: {}, regular: {}, extended: {}, fundamental: {}, company: {}, indicative: null } }));
+  await settle();
+  assert.match(doc.body.querySelector('.modal').textContent, /Schwab has no quote for EUR\/MXN#\./);
+  doc.body.querySelector('.modal-shade').querySelectorAll('button').find(b => b.textContent === 'Close').click(); await pending;
+  assert.match(detailValue('futureExpirationDate', 1797570000000), /New York$/);
+  assert.equal(detailValue('dividendDate', '2026-12-19'), '2026-12-19');
+});
+
+test('forex details leave out the 52-week figures, which equal the day\'s; stocks keep them', async () => {
+  const { doc } = installFakeDom();
+  const { schwabDetails } = await import('../src/desk/instrument-info.ts');
+  const empty = { regular: {}, extended: {}, fundamental: {}, company: {}, indicative: null };
+  const fx = schwabDetails({ ...empty, assetMainType: 'FOREX', reference: { description: 'Euro' }, quote: { lastPrice: 1.1192, '52WeekHigh': 1.12, '52WeekLow': 1.11 } }, doc);
+  assert.doesNotMatch(fx.textContent, /52-week/); assert.match(fx.textContent, /Last Price1\.1192/); assert.match(fx.textContent, /^InstrumentAsset Main TypeFOREXReference/);
+  const st = schwabDetails({ ...empty, assetMainType: 'EQUITY', reference: { description: 'SPDR' }, quote: { '52WeekHigh': 780 } }, doc);
+  assert.match(st.textContent, /52-week high780/); assert.match(st.textContent, /Company/);
 });

@@ -17,6 +17,8 @@
 A row can appear in more than one group.
 
 **In progress (Claude):**
+- **Chains cut short, futures and pairs in the picker (November 3, `feat/schwab-next`; [report](docs/handoff/2026-11-03-schwab-next.md), [samples](docs/handoff/2026-11-03-schwab-samples.md)):** the gamma reason says if Schwab cut a chain short; the picker finds futures and pairs with their details, not selectable yet. Next: deeper history, wider chains, futures and forex as markets.
+
 - **A look at what Schwab really sends (November 3, `feat/schwab-look`; [report](docs/handoff/2026-11-03-schwab-look.md)):** a read-only request so forex, futures, bar sizes and chains are built from real replies; the movers line says the REST list came back the same for every sort and window tried.
 
 - **Movers corrected from real Schwab data (November 3, `fix/schwab-movers-real-data`; [report](docs/handoff/2026-11-03-schwab-movers-real-data.md)):** Change % reads as a percent, Volume is the symbol's own, filler rows are gone, the ETF indicative value appears. "Avg % volume" got nothing from Schwab.
