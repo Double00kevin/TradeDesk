@@ -819,6 +819,10 @@ export class DeskService {
           if (this.sourceStatus.schwab?.state !== 'connected') throw Error('Schwab is not connected');
           return reply({ ok: true, ...(await this.sources.get('schwab').optionBook(String(m.symbol || '').toUpperCase())) });
         }
+        case 'schwab-look': { // what Schwab really sends, for building screens from it; shown, recorded and fed nowhere
+          if (this.sourceStatus.schwab?.state !== 'connected') throw Error('Schwab is not connected');
+          return reply({ ok: true, ...(await this.sources.get('schwab').look(String(m.kind || ''), m)) });
+        }
         case 'schwab-hours': return reply({ ok: true, hours: this.sourceStatus.schwab?.state === 'connected' ? await this.sources.get('schwab').refreshHours() : null });
         case 'schwab-expirations': {
           if (this.sourceStatus.schwab?.state !== 'connected') throw Error('Schwab is not connected');

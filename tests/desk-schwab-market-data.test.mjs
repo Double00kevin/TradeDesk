@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import './helpers/ts.mjs';
 import { installFakeDom, FakeElement } from './helpers/fake-dom.mjs';
 import { MemoryCredStore } from '../server/desk/credstore.mjs';
-import { SchwabSource, normaliseDetails, normaliseMovers, screenerKey, screenerRecord } from '../server/desk/schwab.mjs';
+import { SchwabSource, chainSummary, normaliseDetails, normaliseMovers, screenerKey, screenerRecord } from '../server/desk/schwab.mjs';
 
 const source = () => {
   const s = new SchwabSource({ store: new MemoryCredStore(), fetch: async () => { throw Error('no network in this test'); }, WebSocketImpl: null, log: () => {} });
@@ -188,7 +188,7 @@ test('movers: the stream first, REST when it has nothing or fails; Avg % volume 
   const avg = await fetchMovers(req({ 'schwab-screener': Error('the Schwab stream is not connected') }), { ...ask, sort: 'AVERAGE_PERCENT_VOLUME' });
   assert.deepEqual(calls, ['schwab-screener']); assert.deepEqual(avg.rows, []);
   assert.equal(moversAsOf(avg), 'Stream: the Schwab stream is not connected');
-  assert.match(moversAsOf(streamed), /^Streamed, as of /); assert.match(moversAsOf(rest), /^Schwab list as of .* \(not streaming\)$/);
+  assert.match(moversAsOf(streamed), /^Streamed, as of /); assert.match(moversAsOf(rest), /^Schwab list as of .* \(not streaming; this list came back in the same order for every sort and window tried on November 3\)$/);
   assert.equal(moversAsOf({ service: 'SCREENER_EQUITY', at: null }), 'Streamed: nothing from Schwab yet');
   // An empty list the stream sent is an answer: no REST call when the dialog opens, and the rows go on a refresh.
   const empty = { service: 'SCREENER_EQUITY', at: Date.parse('2026-11-03T15:01:00Z'), rows: [] };
@@ -227,4 +227,76 @@ test('the Movers dialog: a real row reads in percent with the symbol\'s own volu
   panel.element.querySelectorAll('button').find(b => b.textContent === 'Movers').click(); await settle();
   assert.deepEqual(cells(), ['Schwab returned no movers.']); assert.equal(scan(), 'none'); assert.equal(answers.length, 0);
   doc.querySelector('.modal-shade .btn.primary').click(); await settle(); panel.dispose();
+});
+
+test('a look at Schwab: the raw quote; a stream read merged across changed fields and released when idle; history and chain sizes; bad requests refused', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { s, stream } = source(), asked = [], lines = [];
+  s.onLine(l => lines.push(l));
+  s.api = { quoteDetails: async sym => { asked.push(['quote', sym]); return { [sym]: { assetMainType: 'FUTURE', quote: { lastPrice: 7600.25, tick: 0.25 } } }; },
+    search: async (term, projection) => { asked.push(['search', term, projection]); return { instruments: Array.from({ length: 12 }, (_, i) => ({ symbol: 'S' + i })) }; },
+    priceHistory: async (sym, params) => { asked.push(['history', sym, params]); return { empty: false, candles: [{ datetime: 1 }, { datetime: 2 }, { datetime: 3 }], previousClose: 9 }; },
+    chainLook: async (sym, params) => { asked.push(['chain', sym, params]); return { status: 'SUCCESS', strategy: 'SINGLE', numberOfContracts: 3, callExpDateMap: { '2026-11-06:3': { '750.0': [{ putCall: 'CALL', gamma: 0.01 }], '760.0': [{ putCall: 'CALL', gamma: 0.02 }] } }, putExpDateMap: { '2027-01-15:73': { '700.0': [{ putCall: 'PUT' }] } } }; } };
+  assert.deepEqual(await s.look('quote', { symbol: 'eur/usd' }), { symbol: 'EUR/USD', reply: { 'EUR/USD': { assetMainType: 'FUTURE', quote: { lastPrice: 7600.25, tick: 0.25 } } } });
+  const found = await s.look('search', { symbol: '/ES.*', projection: 'symbol-regex' }); assert.deepEqual([found.found, found.rows.length], [12, 10]); assert.deepEqual(asked.at(-1), ['search', '/ES.*', 'symbol-regex']);
+  // A stream: the first ask subscribes every field and waits; a later record with only changed fields keeps the others.
+  const first = s.look('stream', { symbol: '/esz26', service: 'LEVELONE_FUTURES' });
+  await Promise.resolve();
+  assert.equal(stream.subs.at(-1)[0], 'LEVELONE_FUTURES'); assert.equal(stream.subs.at(-1)[1], '/ESZ26'); assert.equal(stream.subs.at(-1)[2].split(',').length, 41);
+  s.data('LEVELONE_FUTURES', 1000, [{ key: '/ESZ26', 1: 7600, 25: 0.25 }]);
+  assert.deepEqual((await first).record, { key: '/ESZ26', 1: 7600, 25: 0.25 });
+  s.data('LEVELONE_FUTURES', 2000, [{ key: '/ESZ26', 1: 7601 }]);
+  const later = await s.look('stream', { symbol: '/ESZ26', service: 'LEVELONE_FUTURES' }); assert.deepEqual([later.at, later.record[1], later.record[25]], [2000, 7601, 0.25]);
+  t.mock.timers.tick(60000); assert.deepEqual(stream.unsubs.at(-1), ['LEVELONE_FUTURES', '/ESZ26']);
+  // A record under a key nobody asked for, while a look waits, is named, in case Schwab answers a root under its contract.
+  const quiet = s.look('stream', { symbol: '/ES', service: 'LEVELONE_FUTURES' }); await Promise.resolve();
+  s.data('LEVELONE_FUTURES', 3000, [{ key: '/ESH27', 1: 7700 }, { 1: 7701 }]); t.mock.timers.tick(5000);
+  const named = await quiet; assert.deepEqual([named.record, named.answer, named.otherKey], [null, null, '/ESH27']);
+  t.mock.timers.tick(60000);
+  // One arriving with no look waiting, such as a late record after a release, says nothing about the next look.
+  s.data('LEVELONE_FUTURES', 3100, [{ key: '/ES', 1: 7702 }]);
+  const next = s.look('stream', { symbol: '/NQ', service: 'LEVELONE_FUTURES' }); await Promise.resolve(); t.mock.timers.tick(5000);
+  assert.equal((await next).otherKey, null);
+  // A look that has returned is no longer waiting, though its key is held for 60 seconds: what arrives then, or was seen earlier, is not for the next look.
+  const held = s.look('stream', { symbol: '/CL', service: 'LEVELONE_FUTURES' }); await Promise.resolve();
+  s.data('LEVELONE_FUTURES', 3200, [{ key: '/CLZ26', 1: 60 }]); t.mock.timers.tick(5000);
+  assert.equal((await held).otherKey, '/CLZ26'); assert.equal(s.lookWaiting('LEVELONE_FUTURES'), false);
+  s.data('LEVELONE_FUTURES', 3300, [{ key: '/GCZ26', 1: 4000 }]);
+  const after = s.look('stream', { symbol: '/YM', service: 'LEVELONE_FUTURES' }); await Promise.resolve(); t.mock.timers.tick(5000);
+  assert.equal((await after).otherKey, null);
+  t.mock.timers.tick(60000);
+  // A pair and a chart key reach their own services.
+  void s.look('stream', { symbol: 'EUR/USD', service: 'LEVELONE_FOREX' }); void s.look('stream', { symbol: '/ESZ26', service: 'CHART_FUTURES' }); await Promise.resolve();
+  assert.deepEqual(stream.subs.slice(-2).map(x => [x[0], x[1], x[2].split(',').length]), [['LEVELONE_FOREX', 'EUR/USD', 30], ['CHART_FUTURES', '/ESZ26', 7]]);
+  t.mock.timers.tick(5000);
+  // Sizes, not the whole reply; numbers go to Schwab as sent.
+  const h = await s.look('history', { symbol: 'SPY', params: { periodType: 'day', frequencyType: 'minute', frequency: 5, needExtendedHoursData: true } });
+  assert.deepEqual(h, { symbol: 'SPY', empty: false, count: 3, first: { datetime: 1 }, last: { datetime: 3 }, previousClose: 9 });
+  assert.deepEqual(asked.at(-1), ['history', 'SPY', { periodType: 'day', frequencyType: 'minute', frequency: '5', needExtendedHoursData: 'true' }]);
+  const c = await s.look('chain', { symbol: 'SPY', params: { strikeCount: 200, toDate: '2027-01-15' } });
+  assert.deepEqual([c.expiries, c.firstExpiry, c.lastExpiry, c.contracts, c.lowestStrike, c.highestStrike], [2, '2026-11-06:3', '2027-01-15:73', 3, 700, 760]);
+  assert.deepEqual(c.contractFields, ['putCall', 'gamma']); assert.deepEqual(c.topLevel, ['status', 'strategy', 'numberOfContracts']);
+  // Only what the list allows reaches Schwab.
+  const before = asked.length;
+  await assert.rejects(s.look('quote', { symbol: 'SPY&x=1' }), /invalid look symbol/);
+  await assert.rejects(s.look('quote', { symbol: '/ES.*' }), /invalid look symbol/);
+  await assert.rejects(s.look('search', { symbol: 'SPY&x=1' }), /invalid look symbol/);
+  for (const service of ['ACCT_ACTIVITY', 'constructor', '__proto__', 'toString', 'hasOwnProperty', ['LEVELONE_FOREX'], null]) await assert.rejects(s.look('stream', { symbol: 'SPY', service }), /invalid look service/);
+  for (const name of ['constructor', 'toString']) await assert.rejects(s.look('history', { symbol: 'SPY', params: { [name]: 1 } }), /invalid look parameter/);
+  assert.equal(stream.subs.filter(x => !['LEVELONE_FUTURES', 'LEVELONE_FOREX', 'CHART_FUTURES'].includes(x[0])).length, 0, 'nothing else subscribed');
+  await assert.rejects(s.look('history', { symbol: 'SPY', params: { accountNumber: 1 } }), /invalid look parameter accountNumber/);
+  await assert.rejects(s.look('chain', { symbol: 'SPY', params: { strategy: 'VERTICAL' } }), /invalid look parameter strategy/);
+  await assert.rejects(s.look('orders', { symbol: 'SPY' }), /invalid look kind/);
+  assert.equal(asked.length, before);
+  // A look feeds nothing: a record on a symbol the desk is watching produces no line for its market.
+  s.subs.add('SPY'); const sameKey = s.look('stream', { symbol: 'SPY', service: 'LEVELONE_FUTURES' }); await Promise.resolve();
+  s.data('LEVELONE_FUTURES', 4000, [{ key: 'SPY', 1: 1, 2: 2, 3: 3 }]); await sameKey;
+  assert.deepEqual(lines, []); assert.equal(s.quote.has('SPY'), false);
+  t.mock.timers.tick(60000);
+});
+
+test('a chain summary of nothing is empty, not an error', () => {
+  const none = chainSummary({ status: 'FAILED' });
+  assert.deepEqual([none.status, none.expiries, none.contracts, none.lowestStrike, none.highestStrike, none.contractFields], ['FAILED', 0, 0, null, null, []]);
+  assert.equal(chainSummary(null).contracts, 0);
 });

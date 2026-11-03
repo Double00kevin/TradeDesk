@@ -17,6 +17,8 @@
 A row can appear in more than one group.
 
 **In progress (Claude):**
+- **A look at what Schwab really sends (November 3, `feat/schwab-look`; [report](docs/handoff/2026-11-03-schwab-look.md)):** a read-only request so forex, futures, bar sizes and chains are built from real replies; the movers line says the REST list came back the same for every sort and window tried.
+
 - **Movers corrected from real Schwab data (November 3, `fix/schwab-movers-real-data`; [report](docs/handoff/2026-11-03-schwab-movers-real-data.md)):** Change % reads as a percent, Volume is the symbol's own, filler rows are gone, the ETF indicative value appears. "Avg % volume" got nothing from Schwab.
 
 - **Schwab market data, first batch (November 3, `feat/schwab-capabilities-1`; [report](docs/handoff/2026-11-03-schwab-capabilities-1.md)):** every quote node and company fundamentals in the instrument dialog, streamed movers with their new choices, an option's level 2 book, CUSIP lookup. Next: forex and futures through Schwab, other bar sizes, wider chains.

@@ -46,6 +46,12 @@ The local gate and the review are reported on the PR. `tests/desk-schwab-market-
 
 1. Movers on `$SPX`: Change % for a symbol equals Net Percent Change in that symbol's ⓘ Quote section, within the seconds between them.
 2. Movers all day: a symbol's Volume equals Total Volume in its ⓘ Quote section, within the seconds between them.
-3. ⓘ on SPY and QQQ shows the ETF indicative value.
+3. ⓘ on SPY shows the ETF indicative value. QQQ has none: Schwab has no quote for `$QQQ.IV`.
 4. Movers on `OPTION_ALL` by % down shows real symbols or says no movers, never `N/A`.
 5. The REST list, asked for directly (`schwab-movers`, since the dialog uses it only when the stream is silent): Volume differs by row and matches each symbol's Total Volume, and Change % matches its Net Percent Change.
+
+## Checked live after install (13:27 CT)
+
+Items 1 to 5 passed on the volume sort, all day. Differences between a mover and its quote followed the price moving in the seconds between them; PLTR, at one price in both, read -2.285 in both. `OPTION_ALL` by % down came back as an empty list.
+
+Found by that check: the REST list came back in the same order for every sort and window tried on six indexes, so a dialog using it could be titled "% up" over a list in volume order. The [next batch](2026-11-03-schwab-look.md) says so in the dialog.

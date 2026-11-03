@@ -172,6 +172,10 @@ export class SchwabApi {
   expirationChain(symbol) { return this.get('/marketdata/v1/expirationchain', { symbol }); }
   /** Market hours for `markets` (equity, option, future, …) on `date` (YYYY-MM-DD; Schwab: today to one year ahead). */
   marketHours(markets, date) { return this.get('/marketdata/v1/markets', { markets: markets.join(','), date }); }
+  /** One price history request, as `look` passes it. */
+  priceHistory(symbol, params) { return this.get('/marketdata/v1/pricehistory', { symbol, ...params }); }
+  /** One option chain request, as `look` passes it. */
+  chainLook(symbol, params) { return this.get('/marketdata/v1/chains', { symbol, ...params }); }
   /** Top 10 movers for an index or exchange ($DJI, $COMPX, $SPX, NYSE, NASDAQ, …). */
   movers(index, { sort = 'VOLUME', frequency = 0 } = {}) {
     if (!MOVER_INDEXES.includes(index)) throw Error('unknown movers index ' + index);
@@ -540,8 +544,24 @@ export const OPTION_SYMBOL = /^[A-Z.]{1,6} {0,5}\d{6}[CP]\d{8}$/;
 export const BOOK_FIELDS = '0,1,2,3';
 export const BOOK_SERVICES = ['NASDAQ_BOOK', 'NYSE_BOOK'];
 /** Streamed only while someone asks for them: a key nobody asked for in ON_DEMAND_IDLE_MS is unsubscribed. */
-const ON_DEMAND_SERVICES = ['SCREENER_EQUITY', 'SCREENER_OPTION', 'OPTIONS_BOOK'];
+const ON_DEMAND_SERVICES = ['SCREENER_EQUITY', 'SCREENER_OPTION', 'OPTIONS_BOOK', 'LEVELONE_FUTURES', 'LEVELONE_FOREX', 'CHART_FUTURES'];
 const ON_DEMAND_IDLE_MS = 60000, ON_DEMAND_WAIT_MS = 5000;
+/** Every field of the services `look` can read (§11.10, §11.12, §11.15). */
+const fieldRange = n => Array.from({ length: n + 1 }, (_, i) => i).join(',');
+const LOOK_STREAMS = { LEVELONE_FUTURES: fieldRange(40), LEVELONE_FOREX: fieldRange(29), CHART_FUTURES: fieldRange(6) };
+const LOOK_SYMBOL = /^[A-Z0-9$/.\- ]{1,30}$/, LOOK_SEARCH = /^[A-Z0-9$/.\-* ]{1,30}$/;
+const LOOK_HISTORY = { periodType: /^(day|month|year|ytd)$/, period: /^\d{1,2}$/, frequencyType: /^(minute|daily|weekly|monthly)$/, frequency: /^\d{1,2}$/, startDate: /^\d{1,14}$/, endDate: /^\d{1,14}$/, needExtendedHoursData: /^(true|false)$/, needPreviousClose: /^(true|false)$/ };
+const LOOK_CHAIN = { strikeCount: /^\d{1,3}$/, range: /^(ITM|NTM|OTM|SAK|SBK|SNK|ALL)$/, fromDate: /^\d{4}-\d{2}-\d{2}$/, toDate: /^\d{4}-\d{2}-\d{2}$/, contractType: /^(CALL|PUT|ALL)$/, strategy: /^(SINGLE|ANALYTICAL)$/, expMonth: /^(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|ALL)$/ };
+/** The allowed parameters of a look request, each as Schwab's text; anything else is refused. */
+const lookParams = (allowed, given) => Object.fromEntries(Object.entries(given || {}).map(([k, v]) => { if (!Object.hasOwn(allowed, k) || !allowed[k].test(String(v))) throw Error('invalid look parameter ' + k); return [k, String(v)]; }));
+/** GET /chains → its size: how far a request reaches, and the names of one contract's fields. */
+export function chainSummary(c) {
+  const sides = [c?.callExpDateMap, c?.putExpDateMap].filter(m => m && typeof m === 'object');
+  const expiries = [...new Set(sides.flatMap(m => Object.keys(m)))].sort(), strikes = sides.flatMap(m => Object.values(m).flatMap(e => Object.keys(e).map(Number))).filter(Number.isFinite);
+  const contracts = sides.flatMap(m => Object.values(m).flatMap(e => Object.values(e).flat()));
+  return { status: c?.status ?? null, strategy: c?.strategy ?? null, isDelayed: c?.isDelayed ?? null, numberOfContracts: c?.numberOfContracts ?? null, underlyingPrice: c?.underlyingPrice ?? null, expiries: expiries.length, firstExpiry: expiries[0] ?? null, lastExpiry: expiries.at(-1) ?? null,
+    contracts: contracts.length, lowestStrike: strikes.length ? strikes.reduce((a, b) => Math.min(a, b)) : null, highestStrike: strikes.length ? strikes.reduce((a, b) => Math.max(a, b)) : null, topLevel: Object.keys(c || {}).filter(k => !k.endsWith('ExpDateMap')), contractFields: contracts[0] ? Object.keys(contracts[0]) : [] };
+}
 /** Venue code per BOOK service (the SIP participant letters: Q Nasdaq, N NYSE), as written into 'QI' maker rows and the venue field. */
 export const BOOK_VENUES = { NASDAQ_BOOK: 'Q', NYSE_BOOK: 'N' };
 export const BOOK_VENUE_NAMES = { Q: 'Nasdaq', N: 'NYSE' };
@@ -631,6 +651,7 @@ export class SchwabStream {
     this.api = api; this.auth = auth; this.WS = WebSocketImpl; this.onData = onData; this.onClose = onClose; this.onNotice = onNotice;
     this.ws = null; this.info = null; this.requestId = 1; this.subs = new Map(); this.open = false;
     this.pref = null; this.login = null; this.closeCode = null; this.sent = new Map(); // requestid → { service, keys } (ADD/SUBS, for code 19)
+    this.answers = new Map(); // service|key → Schwab's last answer to an ADD/SUBS for that key: { code, message } (a refusal is not a quiet market)
   }
   async connect() {
     const pref = await this.api.userPreference();
@@ -662,6 +683,8 @@ export class SchwabStream {
             const req = this.sent.get(String(r.requestid));
             this.onNotice({ code, service: r.service ?? req?.service, keys: req?.keys ?? [], message: String(msg ?? '') });
           } else if (r.command === 'LOGOUT') { try { ws.close(); } catch { /* closing */ } }
+          const asked = r.requestid != null ? this.sent.get(String(r.requestid)) : null;
+          if (asked && code != null) for (const k of asked.keys) { this.answers.set(asked.service + '|' + k, { code, message: String(msg ?? '') }); if (this.answers.size > 500) this.answers.delete(this.answers.keys().next().value); }
           if (r.requestid != null) this.sent.delete(String(r.requestid));
         }
         for (const block of m.data || []) this.onData(block.service, Number(block.timestamp) || Date.now(), block.content || []);
@@ -714,6 +737,7 @@ export class SchwabSource {
     this.fop = new Map(); // futures option key → Set of record listeners (LEVELONE_FUTURES_OPTIONS; streamer only)
     this.opt = new Map(); // option key → Set of record listeners (LEVELONE_OPTIONS; streamer only)
     this.demand = new Map(); // service|key → { service, key, fields, parse, latest, at, waiters, idle } (screeners and option books, while asked for)
+    this.lookOtherKey = new Map(); // service → a key that service sent nobody asked for, while a look waited on it (Schwab may answer /ES under a contract)
     this.log = log; this.chartLayout = CHART_EQUITY_LAYOUTS[chartEquityLayout] ? chartEquityLayout : 'legacy'; this.layoutPinned = Boolean(CHART_EQUITY_LAYOUTS[chartEquityLayout]); this.layoutCheck = { state: 'waiting', frames: 0 };
     this.calendar = new MarketCalendar(this.api, { now });
     // Live hours for the exchange calendar (installed by the desk while Schwab is connected; DeskService.useSchwabHours).
@@ -864,7 +888,7 @@ export class SchwabSource {
   /** Streamer data blocks → desk lines. Fields arrive only when they change. */
   data(service, ts, content) {
     if (ON_DEMAND_SERVICES.includes(service)) {
-      for (const r of content) { const e = this.demand.get(service + '|' + String(r.key || '').toUpperCase()); if (!e) continue; const parsed = e.parse(r); if (!parsed) continue; e.latest = parsed; e.at = ts; for (const fn of e.waiters.splice(0)) fn(); }
+      for (const r of content) { const e = this.demand.get(service + '|' + String(r.key || '').toUpperCase()); if (!e) { if (r.key && Object.hasOwn(LOOK_STREAMS, service) && this.lookWaiting(service)) this.lookOtherKey.set(service, String(r.key)); continue; } const parsed = e.parse(r); if (!parsed) continue; e.latest = parsed; e.at = ts; for (const fn of e.waiters.splice(0)) fn(); }
       return;
     }
     if (service === 'LEVELONE_FUTURES_OPTIONS' || service === 'LEVELONE_OPTIONS') {
@@ -1098,7 +1122,7 @@ export class SchwabSource {
     const id = service + '|' + key; let e = this.demand.get(id);
     if (!e) { e = { service, key, fields, parse, latest: null, at: 0, waiters: [], idle: null }; this.demand.set(id, e); this.stream.subscribe(service, key, fields); }
     clearTimeout(e.idle); e.idle = setTimeout(() => { this.demand.delete(id); this.stream?.unsubscribe(service, key); for (const fn of e.waiters.splice(0)) fn(); }, ON_DEMAND_IDLE_MS); e.idle.unref?.();
-    if (!e.latest) await new Promise(resolve => { const t = setTimeout(resolve, waitMs); t.unref?.(); e.waiters.push(() => { clearTimeout(t); resolve(); }); });
+    if (!e.latest) await new Promise(resolve => { const w = () => { clearTimeout(t); resolve(); }, t = setTimeout(() => { e.waiters.splice(e.waiters.indexOf(w), 1); resolve(); }, waitMs); t.unref?.(); e.waiters.push(w); });
     return { key, at: e.at || null, latest: e.latest };
   }
   /** Streamed movers (SCREENER_EQUITY, SCREENER_OPTION). */
@@ -1114,6 +1138,29 @@ export class SchwabSource {
     const r = await this.onDemand('OPTIONS_BOOK', symbol, BOOK_FIELDS, bookSnapshot);
     return { symbol, at: r.at, time: r.latest?.time ?? null, bids: r.latest?.bids ?? [], asks: r.latest?.asks ?? [] };
   }
+  /**
+   * A read-only look at what Schwab really sends for a service the desk has no screen for yet, so the screen can be built from it (the
+   * documentation was wrong or silent several times on November 3). Nothing here is shown, recorded or fed to a market.
+   */
+  async look(kind, { symbol, service, params, projection } = {}) {
+    const sym = String(symbol ?? '').toUpperCase(); if (!(kind === 'search' ? LOOK_SEARCH : LOOK_SYMBOL).test(sym)) throw Error('invalid look symbol');
+    if (kind === 'quote') return { symbol: sym, reply: await this.api.quoteDetails(sym) };
+    if (kind === 'search') { const r = await this.api.search(sym, projection === 'symbol-regex' ? projection : 'desc-regex'); return { symbol: sym, found: (r?.instruments ?? []).length, rows: (r?.instruments ?? []).slice(0, 10) }; }
+    if (kind === 'stream') {
+      if (typeof service !== 'string' || !Object.hasOwn(LOOK_STREAMS, service)) throw Error('invalid look service');
+      if (!this.lookWaiting(service)) this.lookOtherKey.delete(service);
+      const seen = {}, r = await this.onDemand(service, sym, LOOK_STREAMS[service], x => Object.assign(seen, x)); // Change delivery: only changed fields after the first
+      // No record could be a quiet market, a refusal or a record under another key. An answer of 0 or 26 to 29 means Schwab accepted the request (§11.5).
+      return { symbol: sym, service, at: r.at, record: r.latest, answer: this.stream?.answers?.get(service + '|' + sym) ?? null, otherKey: this.lookOtherKey.get(service) ?? null };
+    }
+    if (kind === 'history') {
+      const r = await this.api.priceHistory(sym, lookParams(LOOK_HISTORY, params)), candles = Array.isArray(r?.candles) ? r.candles : [];
+      return { symbol: sym, empty: r?.empty ?? null, count: candles.length, first: candles[0] ?? null, last: candles.at(-1) ?? null, previousClose: r?.previousClose ?? null };
+    }
+    if (kind === 'chain') return { symbol: sym, ...chainSummary(await this.api.chainLook(sym, lookParams(LOOK_CHAIN, params))) };
+    throw Error('invalid look kind');
+  }
+  lookWaiting(service) { for (const e of this.demand.values()) if (e.service === service && e.waiters.length) return true; return false; }
   /** Source command interface (same objects the Rithmic bridge accepts). */
   send(c) {
     const ack = (ok, error = '') => this.emit(['ACK', c.id || 0, c.op, ok, error]);
