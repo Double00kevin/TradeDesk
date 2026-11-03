@@ -33,7 +33,7 @@ The autostart handoff says the cold start was untested. It has run: `runtime\des
 
 ## Removed
 
-- **GitHub:** 183 branches whose commit was on `origin/main`; none had an open PR. After the two below and this branch itself (merged, so within Kevin's word), `main` is the only branch left. Names and commits: `runtime\claude-evidence\worktree-runtime-20261102\deleted-github-branches.txt` (desk PC, not in git).
+- **GitHub:** 183 branches whose commit was on `origin/main`; none had an open PR. After the two below and this branch itself (Claude's reading of "delete the merged branches on GitHub", reported to Kevin), `main` is the only branch left. Names and commits: `runtime\claude-evidence\worktree-runtime-20261102\deleted-github-branches.txt` (desk PC, not in git).
 - **This PC:** `codex/deploy-pr102-20261030`, `codex/traderbot-snapshot-spec` and its worktree.
 - **After this PR merges:** PRs #100 and #103 closed with a comment, `codex/desk-autostart` and `codex/claude-code-takeover` deleted here and on GitHub, their worktrees removed with `runtime\` evidence kept. A closed PR keeps its commits on GitHub, reachable from the PR page.
 
