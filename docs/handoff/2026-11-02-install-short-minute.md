@@ -20,11 +20,11 @@ Script `runtime\claude-evidence\deploy-main-20261102b\install.ps1`: the 13:14 CT
 | Hub healthy (pid 31984; Rithmic, Schwab, Alpaca connected; recorder 0 failures) | 20:28:01.1 |
 | Stop → healthy | **8.7 s** (desk down 5.6 s) |
 
-Recording interruption on the 12 measured CME futures, from the live store (`restart-gap.json`): 8.7 s to 12.1 s (ES 10.0 s, NQ, MES and MNQ 8.7 s; 12.1 s on 6S, a quiet market). The stocks recorded no line near the stop: market closed, nothing to lose. Trades are back-filled after a reconnect; the book is not.
+Recording interruption on the 13 measured CME futures, from the live store (`restart-gap.json`): 8.7 s to 12.1 s (ES 10.0 s; NQ, MES and MNQ 8.7 s; 12.1 s on ESH7, a quiet back month). The stocks recorded no line near the stop: market closed, nothing to lose. Trades are back-filled after a reconnect; the book is not.
 
 ## Checks actually run after the install
 
-- `state.json`: state `installed`, no error. `TradeDesk.cmd`'s hub is pid 31984, bridge 41968, R|Trader Pro 26796 unchanged, `desk-autostart` Ready.
+- `state.json`: state `installed`, no error. Hub pid 31984, bridge 41968, R|Trader Pro 26796 unchanged, `desk-autostart` Ready.
 - `/api/desk/observability` at 20:28 and 20:30 CT: three sources connected, Alpaca on `iex`, recorder growing with 0 failures, 0 stalls, 22 markets, `server.err.log` empty.
 - HEAD = origin/main at install = c65f6d2, clean, on main.
 
