@@ -688,3 +688,36 @@ test('index check: a failure stands for 15 minutes, then the index is asked agai
   gex.indexCaps.set('$SPX', { date: '2026-11-07', state: 'failed', reason: 's', at: Date.parse('2026-11-07T15:00:00Z') });
   assert.equal((await gex.fromIndex('m', 'ESZ6', '$SPX', Date.parse('2026-11-07T16:00:00Z'))).reason, 's'); assert.equal(quotes, q0);
 });
+
+test('streamed movers over the real stream: asked for, delivered, and subscribed again after the connection drops', async () => {
+  const f = await fakeSchwab(), { src } = await startSource(f, { retryDelays: [0.01] });
+  await until(() => src.stream?.open);
+  const ask = src.screener('$SPX', 'VOLUME', 0);
+  const adds = () => f.calls.ws.filter(r => r.service === 'SCREENER_EQUITY' && (r.command === 'ADD' || r.command === 'SUBS'));
+  await until(() => adds().length === 1);
+  assert.equal(adds()[0].parameters.keys, '$SPX_VOLUME_0'); assert.equal(adds()[0].parameters.fields, '0,1,2,3,4');
+  f.push({ data: [{ service: 'SCREENER_EQUITY', timestamp: 1000, command: 'SUBS', content: [{ key: '$SPX_VOLUME_0', 1: 1000, 2: 'VOLUME', 3: 0, 4: [{ symbol: 'SPY', lastPrice: 755.5, totalVolume: 10 }] }] }] });
+  const r = await ask; assert.deepEqual(r.rows.map(x => [x.symbol, x.last, x.volume]), [['SPY', 755.5, 10]]);
+  const stream = src.stream; stream.ws.close();
+  await until(() => src.stream && src.stream !== stream && src.stream.open && adds().length === 2, 6000);
+  assert.equal(adds()[1].parameters.keys, '$SPX_VOLUME_0');
+  await src.stop(); f.close();
+});
+
+test('a screener key dropped while the stream logs in again is released when the login completes; a wanted one stays', async () => {
+  const f = await fakeSchwab(), { src } = await startSource(f, { retryDelays: [0.01] });
+  await until(() => src.stream?.open);
+  void src.screener('$SPX', 'VOLUME', 0); void src.screener('$DJI', 'VOLUME', 0);
+  const pref = src.api.userPreference.bind(src.api);
+  // The idle time running out in the login window: the entry goes while no stream exists to unsubscribe it.
+  src.api.userPreference = async () => { const id = 'SCREENER_EQUITY|$SPX_VOLUME_0', e = src.demand.get(id); if (e) { clearTimeout(e.idle); src.demand.delete(id); } return pref(); };
+  const seen = f.calls.ws.length, stream = src.stream; stream.ws.close();
+  await until(() => src.stream && src.stream !== stream && src.stream.open, 6000);
+  await until(() => f.calls.ws.slice(seen).some(r => r.service === 'SCREENER_EQUITY' && r.command === 'UNSUBS'));
+  const after = f.calls.ws.slice(seen).filter(r => r.service === 'SCREENER_EQUITY');
+  assert.deepEqual(after.filter(r => r.command === 'UNSUBS').map(r => r.parameters.keys), ['$SPX_VOLUME_0']);
+  // On the new connection: the wanted key is subscribed, the dropped one is not.
+  assert.deepEqual([...src.stream.subs.get('SCREENER_EQUITY').keys], ['$DJI_VOLUME_0']);
+  assert.ok(src.demand.has('SCREENER_EQUITY|$DJI_VOLUME_0'));
+  await src.stop(); f.close();
+});

@@ -18,6 +18,29 @@ import { toTick } from '../../core/instrument.mjs';
 import { correlationMatrix, MISSING_MODES, RETURN_KINDS } from '../../core/correlation.mjs';
 export { daysToExpiry };
 
+/**
+ * Movers: the stream first, the REST list when the stream has sent nothing (outside Schwab's hours, no stream). A list the stream
+ * did send counts even when it is empty. "Avg % volume" exists on the stream only: without it the answer is empty, with the reason in `error`.
+ */
+export async function fetchMovers(request: (op: string, args: any, ms?: number) => Promise<any>, ask: { index: string; sort: string; frequency: number }) {
+  let error: string | null = null;
+  const s: any = await request('schwab-screener', ask, 20000).catch((e: any) => { error = String(e?.message || e); return null; });
+  if (s?.rows?.length || s?.at) return s;
+  if (ask.sort === 'AVERAGE_PERCENT_VOLUME') return { ...(s || {}), rows: [], at: s?.at ?? null, index: ask.index, error };
+  return request('schwab-movers', ask, 20000);
+}
+/** The line above the movers table: where the rows came from and when. */
+export function moversAsOf(r: any) {
+  if (r?.error) return 'Stream: ' + r.error;
+  const at = r?.at ? new Date(r.at).toLocaleTimeString() : null;
+  return r?.service ? (at ? 'Streamed, as of ' + at : 'Streamed: nothing from Schwab yet') : at ? 'Schwab list as of ' + at + ' (not streaming)' : '';
+}
+/** One refresh of the open dialog: a list the stream sent replaces the rows, even an empty one; no list yet keeps them (`rows` null). */
+export function moversRefresh(s: any, shown: number, latest: any): { rows: any[] | null; line: string } {
+  if (s?.rows?.length || s?.at) return { rows: s.rows || [], line: moversAsOf(s) };
+  return { rows: null, line: shown ? 'The stream has sent nothing new. ' + moversAsOf(latest) : moversAsOf(s) };
+}
+
 export function createScannerPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
   title('Scanner');
   const root = h('div', { class: 'panel scanner-panel', doc });
@@ -28,20 +51,30 @@ export function createScannerPanel(ctx: DeskContext, state: any, doc: Document, 
   const compare = (ids: string[]) => { if (!ids.length) return; if (!ctx.sendCompare(group.value, ids)) ctx.openPanel?.('correlation', { ids: ids.slice(0, 6), link: group.value }); };
   const compareTop = h('button', { class: 'btn small outline', title: 'Compare the top six rows (as sorted) in a correlation panel of this link group', doc, onclick: () => compare((ctx.discovery.get(group.value) || []).slice(0, 6)) }, 'Compare top 6');
   // Discovery from Schwab movers (F17.05): the top 10 for an index/exchange; choosing a row drives this link group.
-  const moversIndex = h('select', { doc, title: 'Schwab movers: index or exchange' }, ...['$SPX', '$COMPX', '$DJI', 'NYSE', 'NASDAQ', 'EQUITY_ALL'].map(v => h('option', { value: v, doc }, v))) as HTMLSelectElement; moversIndex.value = state.moversIndex || '$SPX';
-  const moversSort = h('select', { doc, title: 'Schwab movers: sort' }, ...[['VOLUME', 'Volume'], ['TRADES', 'Trades'], ['PERCENT_CHANGE_UP', '% up'], ['PERCENT_CHANGE_DOWN', '% down']].map(([v, l]) => h('option', { value: v, doc }, l))) as HTMLSelectElement; moversSort.value = state.moversSort || 'VOLUME';
-  const movers = h('button', { class: 'btn small outline', title: 'Top 10 movers from Schwab (needs the Schwab connection); choose one to show it in this link group', doc, onclick: () => void showMovers() }, 'Movers');
+  const moversIndex = h('select', { doc, title: 'Schwab movers: index or exchange' }, ...['$SPX', '$COMPX', '$DJI', 'INDEX_ALL', 'NYSE', 'NASDAQ', 'OTCBB', 'EQUITY_ALL', 'OPTION_ALL', 'OPTION_CALL', 'OPTION_PUT'].map(v => h('option', { value: v, doc }, v))) as HTMLSelectElement; moversIndex.value = state.moversIndex || '$SPX';
+  const moversSort = h('select', { doc, title: 'Schwab movers: sort' }, ...[['VOLUME', 'Volume'], ['TRADES', 'Trades'], ['PERCENT_CHANGE_UP', '% up'], ['PERCENT_CHANGE_DOWN', '% down'], ['AVERAGE_PERCENT_VOLUME', 'Avg % volume']].map(([v, l]) => h('option', { value: v, doc }, l))) as HTMLSelectElement; moversSort.value = state.moversSort || 'VOLUME';
+  const moversFrequency = h('select', { doc, title: 'Schwab movers: over the whole day or the last minutes' }, ...[['0', 'All day'], ['1', '1 min'], ['5', '5 min'], ['10', '10 min'], ['30', '30 min'], ['60', '60 min']].map(([v, l]) => h('option', { value: v, doc }, l))) as HTMLSelectElement; moversFrequency.value = String(state.moversFrequency ?? 0);
+  const movers = h('button', { class: 'btn small outline', title: 'Movers from Schwab, streamed while this is open (needs the Schwab connection); choose one to show it in this link group', doc, onclick: () => void showMovers() }, 'Movers');
   async function showMovers() {
-    Object.assign(state, { moversIndex: moversIndex.value, moversSort: moversSort.value });
-    let r: any; try { r = await ctx.conn.request('schwab-movers', { index: moversIndex.value, sort: moversSort.value }, 20000); } catch (e: any) { toast('Movers: ' + String(e?.message || e), 'warn', doc); return; }
-    const list = h('table', { class: 'grid', doc }, h('tr', { doc }, ...['Symbol', 'Description', 'Last', 'Change', 'Volume', ''].map(t => h('th', { doc }, t))),
-      ...(r.rows || []).map((x: any) => h('tr', { doc }, h('td', { doc }, x.symbol), h('td', { class: 'dim', doc }, x.description), h('td', { doc }, x.last == null ? '—' : String(x.last)),
-        h('td', { doc }, x.change == null ? '—' : (x.change > 0 ? '+' : '') + x.change.toFixed(2)), h('td', { doc }, x.volume == null ? '—' : formatVolume(x.volume)),
-        h('td', { doc }, /^[A-Z][A-Z0-9.\-]{0,9}$/.test(x.symbol) ? h('button', { class: 'btn small', doc, onclick: () => { ctx.setLinked(group.value, 'schwab|US:' + x.symbol); (doc.querySelector('.modal-shade .btn.primary') as HTMLButtonElement | null)?.click(); } }, 'Show') : ''))));
-    if (!(r.rows || []).length) list.append(h('tr', { doc }, h('td', { colSpan: 6, class: 'dim', doc }, 'Schwab returned no movers.')));
-    const moverIds = (r.rows || []).map((x: any) => x.symbol).filter((x: string) => /^[A-Z][A-Z0-9.\-]{0,9}$/.test(x)).map((x: string) => 'schwab|US:' + x);
-    if (moverIds.length) list.append(h('tr', { doc }, h('td', { colSpan: 6, doc }, h('button', { class: 'btn small outline scan-movers-list', doc, title: 'Replace "my list" with these movers and scan them', onclick: () => { setList(moverIds); (doc.querySelector('.modal-shade .btn.primary') as HTMLButtonElement | null)?.click(); } }, 'Scan these'))));
-    await dialog('Schwab movers — ' + r.index + ' · ' + moversSort.selectedOptions[0]?.textContent + ' (top 10, ' + new Date(r.at).toLocaleTimeString() + ')', list, [{ id: 'close', label: 'Close', kind: 'primary' }], doc);
+    const frequency = Number(moversFrequency.value), ask = { index: moversIndex.value, sort: moversSort.value, frequency };
+    Object.assign(state, { moversIndex: ask.index, moversSort: ask.sort, moversFrequency: frequency });
+    let r: any; try { r = await fetchMovers((op, a, ms) => ctx.conn.request(op, a, ms), ask); } catch (e: any) { toast('Movers: ' + String(e?.message || e), 'warn', doc); return; }
+    const volume = (v: any) => v == null ? '—' : formatVolume(v);
+    const moverRow = (x: any) => h('tr', { doc }, h('td', { doc }, x.symbol), h('td', { class: 'dim', doc }, x.description), h('td', { doc }, x.last == null ? '—' : String(x.last)),
+        h('td', { doc }, x.change == null ? '—' : (x.change > 0 ? '+' : '') + x.change.toFixed(2)), h('td', { doc }, volume(x.volume)), h('td', { doc }, volume(x.windowVolume)), h('td', { doc }, x.trades == null ? '—' : String(x.trades)), h('td', { doc }, x.share == null ? '—' : x.share.toFixed(2)),
+        h('td', { doc }, /^[A-Z][A-Z0-9.\-]{0,9}$/.test(x.symbol) ? h('button', { class: 'btn small', doc, onclick: () => { ctx.setLinked(group.value, 'schwab|US:' + x.symbol); (doc.querySelector('.modal-shade .btn.primary') as HTMLButtonElement | null)?.click(); } }, 'Show') : ''));
+    const body = h('tbody', { doc }), list = h('table', { class: 'grid', doc }, h('tr', { doc }, ...['Symbol', 'Description', 'Last', 'Change %', 'Volume', 'In window', 'Trades', 'Share %', ''].map(t => h('th', { doc }, t))), body);
+    const asOf = h('div', { class: 'dim scan-movers-asof', doc }), wrap = h('div', { doc }, asOf, list); let shown: any[] = [], latest = r, showScan = () => {};
+    const scanIds = () => shown.map((x: any) => x.symbol).filter((x: string) => /^[A-Z][A-Z0-9.\-]{0,9}$/.test(x)).map((x: string) => 'schwab|US:' + x);
+    const paint = (rows: any[]) => { shown = rows; showScan(); body.replaceChildren(...(rows.length ? rows.map(moverRow) : [h('tr', { doc }, h('td', { colSpan: 9, class: 'dim', doc }, 'Schwab returned no movers.'))])); };
+    paint(r.rows || []); asOf.textContent = moversAsOf(r);
+    // Only with rows to scan: an empty table would replace "my list" with nothing.
+    const scanRow = h('div', { doc }, h('button', { class: 'btn small outline scan-movers-list', doc, title: 'Replace "my list" with these movers and scan them', onclick: () => { const ids = scanIds(); if (!ids.length) return; setList(ids); (doc.querySelector('.modal-shade .btn.primary') as HTMLButtonElement | null)?.click(); } }, 'Scan these'));
+    showScan = () => { scanRow.style.display = scanIds().length ? '' : 'none'; }; showScan();
+    if (!ask.index.startsWith('OPTION_')) wrap.append(scanRow);
+    const timer = setInterval(() => { void ctx.conn.request('schwab-screener', ask, 20000).then((s: any) => { const u = moversRefresh(s, shown.length, latest); if (u.rows) { latest = s; paint(u.rows); } asOf.textContent = u.line; }, (e: any) => { asOf.textContent = 'Stream: ' + String(e?.message || e) + (shown.length ? '. These rows may be old. ' + moversAsOf(latest) : ''); }); }, 5000);
+    try { await dialog('Schwab movers — ' + ask.index + ' · ' + moversSort.selectedOptions[0]?.textContent + ' · ' + moversFrequency.selectedOptions[0]?.textContent, wrap, [{ id: 'close', label: 'Close', kind: 'primary' }], doc); }
+    finally { clearInterval(timer); }
   }
   // Universe and filters (docs/SCANNER.md#universe, #filters), saved with the panel; an older scanner reads as 'desk', no filters.
   const scan: ScanOptions = readScan(state);
@@ -49,7 +82,7 @@ export function createScannerPanel(ctx: DeskContext, state: any, doc: Document, 
   const listBtn = h('button', { class: 'btn small outline scan-list', doc, title: 'Edit the instruments of "my list"', onclick: () => void editList() }, 'List…');
   const filtersBtn = h('button', { class: 'btn small outline scan-filters', doc, title: 'Metric conditions, sources, required data and quality', onclick: () => void editFilters() }, 'Filters…');
   const summary = h('span', { class: 'dim scan-summary', doc });
-  root.append(h('div', { class: 'panel-toolbar', doc }, filter, compareTop, moversIndex, moversSort, movers, h('span', { class: 'tb-spacer', doc }), group),
+  root.append(h('div', { class: 'panel-toolbar', doc }, filter, compareTop, moversIndex, moversSort, moversFrequency, movers, h('span', { class: 'tb-spacer', doc }), group),
     h('div', { class: 'panel-toolbar scan-toolbar', doc }, universe, listBtn, filtersBtn, summary), h('div', { class: 'grid-wrap', doc }, table));
   // "My list" instruments are watched by the scanner itself (opened on the desk when needed), released when removed.
   const listWatches = new Map<string, { release: () => void }>();
@@ -153,7 +186,7 @@ export function createScannerPanel(ctx: DeskContext, state: any, doc: Document, 
     table.replaceChildren(h('tr', { doc }, ...cols.map(c => h('th', { class: 'sortable' + (c.key === sortKey ? ' sorted' : ''), title: c.title || '', doc, onclick: () => { if (sortKey === c.key) sortDir = -sortDir; else { sortKey = c.key; sortDir = -1; } Object.assign(state, { sort: sortKey, dir: sortDir }); render(last); } }, c.label + (c.key === sortKey ? (sortDir > 0 ? ' ▲' : ' ▼') : ''))), h('th', { doc }, '')),
       ...rows.map((m: any) => h('tr', { class: 'clickable', title: m.description, doc, onclick: () => ctx.setLinked(group.value, m.id) }, ...cols.map(c => { const v = c.value(m); return h('td', { doc, title: c.key === 'data' ? capsOf(m).title : c.key === 'contract' ? contractOf(m).title : c.key === 'conf' ? (m.confluence ? m.confluence.members.join(', ') + (m.confluence.confirmed ? '' : ' (provisional)') : 'No level cluster of ≥ 3 source types within 4 ticks') : undefined, style: { color: c.color?.(v) || '' } }, c.fmt ? c.fmt(v, m) : String(v ?? '—')); }),
         h('td', { class: 'row-actions', doc }, h('button', { class: 'icon-button', title: 'Compare in the correlation panel of this link group', doc, onclick: (e: Event) => { e.stopPropagation?.(); compare([m.id]); } }, '⇄'),
-          h('button', { class: 'icon-button', title: 'Instrument details: contract, tick table, capabilities', doc, onclick: (e: Event) => { e.stopPropagation?.(); void showInstrumentInfo({ id: m.id }, last, doc); } }, 'ⓘ')))));
+          h('button', { class: 'icon-button', title: 'Instrument details: contract, tick table, capabilities', doc, onclick: (e: Event) => { e.stopPropagation?.(); void showInstrumentInfo({ id: m.id }, last, doc, (op, args, ms) => ctx.conn.request(op, args, ms)); } }, 'ⓘ')))));
     ctx.setDiscovery(group.value, rows.map((m: any) => m.id));
     if (!rows.length) table.append(h('tr', { doc }, h('td', { colSpan: cols.length + 1, class: 'dim', doc }, scan.universe === 'list' && !scan.list.length ? 'My list is empty: choose List… to add instruments.' : 'No instruments match. Add instruments from the watchlist or any chart, or change the filters.')));
   };

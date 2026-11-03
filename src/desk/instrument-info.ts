@@ -85,8 +85,26 @@ export function instrumentDetails(inst: any, source: string, opts: { recordedFro
     policy ? h('h4', { doc }, 'Option contract policy') : null, policy, h('h4', { doc }, 'Data capabilities'), caps, h('h4', { doc }, 'What the desk can show'), feats);
 }
 
-/** Open the details dialog for a market id or a search row. */
-export async function showInstrumentInfo(target: { id?: string; row?: any; source?: string }, status: any, doc: Document = document) {
+const LABEL_WORDS: Record<string, string> = { peRatio: 'P/E', pegRatio: 'PEG', pbRatio: 'P/B', prRatio: 'P/S', pcfRatio: 'P/CF', eps: 'EPS', epsTTM: 'EPS (trailing 12 months)', divYield: 'Dividend yield', divAmount: 'Dividend', '52WeekHigh': '52-week high', '52WeekLow': '52-week low', nAV: 'NAV' };
+/** Schwab's field name in plain words: peRatio → P/E, dividendAmount → Dividend Amount. */
+export function detailLabel(key: string) { return LABEL_WORDS[key] || key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase()); }
+/** A value as shown: times (…Time, in ms since 1970) in New York; numbers as sent; yes / no. */
+export function detailValue(key: string, v: any) {
+  if (typeof v === 'boolean') return v ? 'yes' : 'no';
+  if (typeof v === 'number' && /Time$/.test(key) && v > 1e11) return new Date(v).toLocaleString('en-US', { timeZone: 'America/New_York', hour12: false }) + ' New York';
+  return String(v);
+}
+/** Schwab's quote nodes and company fundamentals for a stock (schwab-details), one table per node; a node Schwab did not send is left out. */
+export function schwabDetails(d: any, doc: Document = document): HTMLElement {
+  const node = (title: string, o: any) => { const keys = Object.keys(o || {}); return keys.length ? [h('h4', { doc }, title), h('table', { class: 'grid info-grid', doc }, ...keys.map(k => h('tr', { doc }, h('td', { doc }, detailLabel(k)), h('td', { doc }, detailValue(k, o[k])))))] : []; };
+  return h('div', { class: 'schwab-details', doc },
+    ...node('Instrument', Object.fromEntries(Object.entries({ assetMainType: d.assetMainType, assetSubType: d.assetSubType, quoteType: d.quoteType, realtime: d.realtime }).filter(([, v]) => v != null && v !== ''))),
+    ...node('Company', d.reference), ...node('Regular session', d.regular), ...node('Extended hours', d.extended), ...node('Quote', d.quote),
+    ...node('Fundamentals', d.fundamental), ...node('Company fundamentals', d.company), ...node('ETF indicative value', d.indicative));
+}
+
+/** Open the details dialog for a market id or a search row. `request`: the desk connection, for Schwab's details on a stock. */
+export async function showInstrumentInfo(target: { id?: string; row?: any; source?: string }, status: any, doc: Document = document, request?: (op: string, args: any, ms?: number) => Promise<any>) {
   let inst: any, source: string, recordedFrom: string | null = null, observed: any = {};
   if (target.id) {
     const key = target.id.split('|')[1], i = key.indexOf(':'), m = (status?.markets || []).find((x: any) => x.id === target.id);
@@ -94,7 +112,12 @@ export async function showInstrumentInfo(target: { id?: string; row?: any; sourc
     if (m) Object.assign(inst, { tickSize: m.tickSize, priceDecimals: m.priceDecimals, display: m.display });
     ({ source, recordedFrom } = sourceOf(target.id, status)); observed = observedFor(target.id, status);
   } else { inst = instFromRow(target.row); source = target.source || 'rithmic'; }
-  await dialog('Instrument — ' + inst.symbol, instrumentDetails(inst, source, { recordedFrom, observed, doc }), [{ id: 'close', label: 'Close' }], doc);
+  const body = instrumentDetails(inst, source, { recordedFrom, observed, doc });
+  if (request && source === 'schwab' && inst.exchange === 'US') {
+    const more = h('div', { class: 'dim', doc }, 'Loading Schwab details…'); body.append(more);
+    void request('schwab-details', { symbol: inst.symbol }, 20000).then((r: any) => more.replaceWith(schwabDetails(r.details, doc))).catch((e: any) => { more.textContent = 'Schwab details: ' + String(e?.message || e); });
+  }
+  await dialog('Instrument — ' + inst.symbol, body, [{ id: 'close', label: 'Close' }], doc);
 }
 /** One-line contract label for lists: "Dec 2026 · last trade 2026-12-18 (est.)". */
 export function contractLine(symbol: string, exchange: string, expiration?: string | null) {

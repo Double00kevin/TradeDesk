@@ -17,6 +17,8 @@
 A row can appear in more than one group.
 
 **In progress (Claude):**
+- **Schwab market data, first batch (November 3, `feat/schwab-capabilities-1`; [report](docs/handoff/2026-11-03-schwab-capabilities-1.md)):** every quote node and company fundamentals in the instrument dialog, streamed movers with their new choices, an option's level 2 book, CUSIP lookup. Next: forex and futures through Schwab, other bar sizes, wider chains.
+- **Installed November 3, 11:26 CT:** PR #138 (e4725e2), on Kevin's "Yes, install now"; streamed values seen reaching the QQQ levels.
 - **Five Schwab defects fixed (November 3, `fix/schwab-defects`; high-risk class; [report](docs/handoff/2026-11-03-fix-schwab-defects.md)):** impossible gamma values replaced, expired contracts out of the levels, live option updates reach the levels, exact duplicate book quotes counted once, the index check retried after 15 minutes in market hours (ES / NQ can now use index strikes for much of the day), the hover time and book labels corrected.
 - **Installed November 3, 10:24 CT:** PR #137 (f08a3b1), on Kevin's "Yes, install now"; desk down about 10 s; Rithmic and Schwab connected, recorder 0 failures; ES and SPY checked on screen; that source's recordings are in the Recycle Bin.
 - **Second stock feed removed (November 3, `chore/remove-second-stock-feed`; [report](docs/handoff/2026-11-03-remove-second-stock-feed.md)):** its code, tests, settings, install command and documents are gone; 221 rows; not installed until Kevin says.

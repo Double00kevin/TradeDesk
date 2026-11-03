@@ -806,6 +806,19 @@ export class DeskService {
           const sw = this.sources.get('schwab'); if (this.sourceStatus.schwab?.state !== 'connected') throw Error('Schwab is not connected');
           return reply({ ok: true, ...(await sw.movers(String(m.index || '$SPX'), { sort: String(m.sort || 'VOLUME'), frequency: Number.isInteger(m.frequency) ? m.frequency : 0 })) });
         }
+        case 'schwab-details': { // quote nodes and company fundamentals for the instrument dialog
+          if (this.sourceStatus.schwab?.state !== 'connected') throw Error('Schwab is not connected');
+          const sym = String(m.symbol || '').toUpperCase(); if (!/^\$?[A-Z][A-Z0-9.\-]{0,9}$/.test(sym)) throw Error('Invalid symbol');
+          return reply({ ok: true, details: await this.sources.get('schwab').details(sym) });
+        }
+        case 'schwab-screener': { // streamed movers (SCREENER_EQUITY, SCREENER_OPTION); the stream key stays up while it is asked for
+          if (this.sourceStatus.schwab?.state !== 'connected') throw Error('Schwab is not connected');
+          return reply({ ok: true, ...(await this.sources.get('schwab').screener(String(m.index || '$SPX'), String(m.sort || 'VOLUME'), Number.isInteger(m.frequency) ? m.frequency : 0)) });
+        }
+        case 'schwab-option-book': { // one option's level 2 book (OPTIONS_BOOK)
+          if (this.sourceStatus.schwab?.state !== 'connected') throw Error('Schwab is not connected');
+          return reply({ ok: true, ...(await this.sources.get('schwab').optionBook(String(m.symbol || '').toUpperCase())) });
+        }
         case 'schwab-hours': return reply({ ok: true, hours: this.sourceStatus.schwab?.state === 'connected' ? await this.sources.get('schwab').refreshHours() : null });
         case 'schwab-expirations': {
           if (this.sourceStatus.schwab?.state !== 'connected') throw Error('Schwab is not connected');

@@ -130,7 +130,7 @@ export class DeskContext {
     const results = h('div', { class: 'pick-results', doc });
     let chosen: string | null = null, lastRows: any[] = [];
     const choose = (id: string) => { chosen = id; (doc.querySelector('.modal-shade .btn.primary') as HTMLButtonElement | null)?.click(); };
-    const info = (row: any) => h('button', { class: 'icon-button pick-info', title: 'Details: contract, tick table, capabilities', doc, onclick: (e: Event) => { e.stopPropagation?.(); void showInstrumentInfo({ row, source: source.value }, this.stores.status, doc); } }, 'ⓘ');
+    const info = (row: any) => h('button', { class: 'icon-button pick-info', title: 'Details: contract, tick table, capabilities', doc, onclick: (e: Event) => { e.stopPropagation?.(); void showInstrumentInfo({ row, source: source.value }, this.stores.status, doc, (op, args, ms) => this.conn.request(op, args, ms)); } }, 'ⓘ');
     const quick = h('div', { class: 'pick-quick', doc });
     // The CME product buttons mean nothing on US equities or the stock sources (item 8): hidden there, with one line saying what to type.
     const usNote = h('div', { class: 'dim pick-note pick-us-note', doc }, US_EQUITIES_NOTE);

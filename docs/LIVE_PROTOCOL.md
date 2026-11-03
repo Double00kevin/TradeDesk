@@ -150,6 +150,8 @@ Added October 31, 2026 (`feat/schwab-book-merge`; [research](handoff/2026-10-31-
 
 ## Schwab (stocks, ETFs, option chains)
 
+**On demand (November 3, 2026):** `schwab-screener` (SCREENER_EQUITY, SCREENER_OPTION) and `schwab-option-book` (OPTIONS_BOOK) subscribe a stream key when asked for and drop it 60 s after the last ask; a reconnect subscribes it again. `schwab-details` reads every quote node and company fundamentals over REST. None of these is recorded.
+
 TradeDesk's own Schwab connection (`server/desk/schwab.mjs`). Login: `TradeDesk.cmd schwab-login` (browser login, paste the returned address); the launcher offers it when needed. The token lives only in Windows Credential Manager (`com.tradedesk.local.schwab/oauth_token`, the same entry TradeDesk's Python tools use), read and written through `runtime\desk\bin\TradeDesk.CredStore.exe`. Schwab rules: the access token lasts 30 minutes and the desk renews it automatically (before expiry and on any 401); the refresh token lasts 7 days, after which Schwab requires the browser login again.
 
 Data: streamer (LEVELONE_EQUITIES bid/ask/last/sizes/volume and CHART_EQUITY one-minute bars) using the address from `userPreference`; if the streamer is not available the desk polls quotes every 2 s.
