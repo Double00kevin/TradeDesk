@@ -35,8 +35,8 @@ The local gate and the review are reported on the PR. Tests walk every size from
 ## Limits
 
 - A saved chart's history on these sizes changes when it reloads, because it was wrong before. Anything worked out from those bars earlier, such as notes or backtests, may differ.
-- **A replay can still be off.** A fresh replay holds its first recorded event as its session start until the first print, and if history arrives before that print, its bars count from that time, seconds included. Simulated with a 17:03:27 seed: 2 to 3% of volume in the wrong bar. This is older than this change.
-- **A chart left open across a session roll can count some volume twice.** On sizes that do not divide a day, the last history bar can overlap the first live bar. Modelled, not seen on the desk: 818 extra on about 178,000 at 75 minutes, down from 3,821. Older than this change, and not fixed here.
+- **A replay can still be off.** A fresh replay holds its first recorded event as its session start until the first print, and if history arrives before that print, its bars count from that time, seconds included. Simulated with first events at 17:00:27 and 17:03:27: at most about 3.6% of volume in the wrong bar at 45 to 240 minutes, and up to about 7% on small sizes such as 8 minutes. This is older than this change. The request takes the open from its own end time, so a replay asks for the same bars as a live chart.
+- **A chart left open across a session roll can count some volume twice.** On sizes that do not divide a day, the last history bar can overlap the first live bar. Modelled, not seen on the desk: on about 178,000 in total, 818 extra at 75 minutes, down from 3,821, and 2,201 at 50 and 100 minutes. Older than this change, and not fixed here.
 - **Failures are quiet.** If a large history request times out after 5 minutes, the chart shows no history and no message; if the feed ends early, it shows fewer bars.
 - The window's pause at 60, 120 and 250 days was measured on one 5-minute footprint chart: about 2, 4 and 16 seconds, once. Zooming across that many bars and reopening a saved layout at 250 days are not tested.
 
