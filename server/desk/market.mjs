@@ -103,7 +103,7 @@ export class Market {
     // moves only the ids at or after its first position instead of every id of the day (see mergeSteps).
     this.tradeIdIndex = []; this.tradeIdKeys = [];
     this.correctionSupport = 'not supplied'; // set by the desk per source (what the source is known to send)
-    this.sideBasis = 'unknown'; // set by the desk per source: exchange-stated | inferred-quote-rule | none | synthetic (DeskService.SIDE_BASIS)
+    this.sideBasis = 'unknown'; // set by the desk per source: exchange-stated | none | synthetic (DeskService.SIDE_BASIS)
     this.newLate = []; // late prints not yet flushed to clients: [index, source µs]
     this.newMeta = []; // prints whose source fields (tape.meta) are not yet flushed to clients: index
     // Order-flow signals (our implementation; see signals.mjs) and book update rate.
@@ -357,7 +357,7 @@ export class Market {
         // The tape holds this print already (live, or an earlier back-fill): the same id is the same print, whatever its corrected values.
         // The row is not added, and the print it names is claimed: the merge does not count that print as held against the window's other
         // rows (a sibling at the same time, price and side would otherwise never be inserted). Ids match only when the held print and the
-        // row fall in the same exchange-calendar session (whether Alpaca's per-exchange ids repeat across days is not documented): a print
+        // row fall in the same exchange-calendar session (a provider may reuse ids across days): a print
         // of another session with the same id does not claim, and the row is a new print.
         const held = historyId && time > 0 ? this.tradeIds.get(historyId) : undefined;
         if (held != null) { // the session by the exchange calendar (not the market's seed: a replay market is seeded at its first recorded line)
@@ -367,7 +367,7 @@ export class Market {
         const flags = 1 | (condition ? 2 : 0), r = window.rows, at = r.length;
         if (r instanceof HistoryRows && HistoryRows.plain(time, tick, m[5], side, flags)) r.push(time, tick, m[5], side, flags);
         else { if (r instanceof HistoryRows) window.rows = r.toArray(); window.rows.push([time, tick, m[5], side, flags]); } // anything else: the earlier rows (merged by the earlier code)
-        // The source's trade id of a history row (Alpaca; the Rithmic bridge sends none) is kept by its row index and registered
+        // The source's trade id of a history row (the Rithmic bridge sends none) is kept by its row index and registered
         // at the row's tape index when the merge inserts it, so a later correction or cancel of a back-filled print is applied.
         if (historyId) (window.ids ||= new Map()).set(at, historyId);
       } else this.historyDropped++;

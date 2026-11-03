@@ -1,6 +1,6 @@
 // Monday November 2, 2026 fix batch, Phase A (branch monday-a-wording): what the screen says. Items 1, 2, 5, 8, 9, 10, 12 and 15 of
 // docs/handoff/2026-11-02-monday-findings.md — the gamma warning judged with the gamma service's answer, the instrument dialog's
-// wording (name search on Alpaca, the CME product buttons on US equities, the link-group note), the gamma panel's distance
+// wording (name search on Schwab, the CME product buttons on US equities, the link-group note), the gamma panel's distance
 // column, the chart's disabled lines for volume / profile on a price-only source, the heatmap's "not fed" reason and the
 // sub-minute chart's previous-close reference. Expected sentences and numbers are written here by hand from the findings
 // file — never read from the code under test. Synthetic fixtures only: not acceptance.
@@ -10,7 +10,15 @@ import './helpers/ts.mjs';
 import { installFakeDom } from './helpers/fake-dom.mjs';
 import { Tape } from '../src/core/tape.mjs';
 import { segmentStart } from '../src/core/session.mjs';
-import { capabilityMatrix, featureState, gammaFeatureState, regimeUnavailableText, FEATURES } from '../src/core/capabilities.mjs';
+import { capabilityMatrix, declareSourceCapabilities, featureState, gammaFeatureState, regimeUnavailableText, FEATURES } from '../src/core/capabilities.mjs';
+
+// A source that sends trades but no depth and no option data (an adapter could): declared here, since no built-in source is like this.
+declareSourceCapabilities('tradeonly', {
+  trades: ['yes', 'Every print.'], side: ['conditional', 'Inferred.'], quotes: ['yes', 'Best bid and ask.'],
+  depth: ['no', 'This source has no market by price: no DOM, heatmap or absorption signal on this source.'], mbo: ['no', 'No market by order.'], orderIds: ['no', 'No order ids.'],
+  sequence: ['conditional', 'Trade ids only.'], tradeHistory: ['yes', 'Historical trades.'], barHistory: ['yes', 'Minute bars.'], greeksOI: ['no', 'Not used.'],
+  conditions: ['yes', 'Trade conditions.'], corrections: ['yes', 'Corrections.'], realtime: ['conditional', 'Real time.'], entitlement: ['entitlement', 'The plan.'], session: ['conditional', 'Configured table.'],
+});
 
 const us = iso => Date.parse(iso) * 1000;
 const ES = { key: 'CME:ESZ6', exchange: 'CME', symbol: 'ESZ6', tickSize: 0.25, priceDecimals: 2, pointValue: 50, currency: 'USD' };
@@ -41,11 +49,11 @@ const drawn = c => c.calls.filter(x => x[0] === 'text').map(x => x[1]);
 const features = c => c.canvas.dataset.features ? JSON.parse(c.canvas.dataset.features) : [];
 
 // ---- Item 1: the gamma warning is judged with the gamma service's answer ----------------------------------------------------
-// Kevin's screen: an SPCX chart on the Alpaca source wrote "Disabled — Gamma / options needs option greeks / open interest …" while
+// Kevin's screen: an SPCX chart on a trade-only source wrote "Disabled — Gamma / options needs option greeks / open interest …" while
 // the Schwab levels were drawn under it. The trade source's row says greeksOI no; the gamma service had resolved the Schwab chain.
 
-test('item 1: an Alpaca matrix (greeksOI no) with a resolved gamma result (status ok, source schwab) gives enabled; without one, disabled in plain words', () => {
-  const m = capabilityMatrix('alpaca', SPCX, {});
+test('item 1: a trade-only matrix (greeksOI no) with a resolved gamma result (status ok, source schwab) gives enabled; without one, disabled in plain words', () => {
+  const m = capabilityMatrix('tradeonly', SPCX, {});
   assert.equal(m.get('greeksOI').state, 'no'); assert.equal(featureState(m, 'gamma').state, 'disabled'); // the row alone still says no
   const ok = gammaFeatureState(m, { status: 'ok', source: 'schwab', label: 'SPCX options (Schwab)', reason: '266 contracts' });
   assert.equal(ok.state, 'enabled'); assert.equal(ok.reason, 'Gamma / options available: levels from SPCX options (Schwab).');
@@ -72,9 +80,9 @@ test('item 1: an Alpaca matrix (greeksOI no) with a resolved gamma result (statu
 });
 
 test('item 1 on the chart: a resolved result writes nothing, a pending answer writes nothing (loading), "unavailable" writes the plain-words warning', async () => {
-  const m = capabilityMatrix('alpaca', SPCX, {});
-  let gex = { market: 'alpaca|US:SPCX', source: 'schwab', status: 'ok', label: 'SPCX options (Schwab)', reason: '266 contracts', levels: [], profile: [] }, pending = true;
-  const { c } = await chartWith({ inst: SPCX, id: 'alpaca|US:SPCX', trades: [[1, 14066, 100, 1]], config: { gex: { enabled: true, mode: 'auto' } }, host: { capabilities: () => m, gex: () => gex, gexPending: () => pending } });
+  const m = capabilityMatrix('tradeonly', SPCX, {});
+  let gex = { market: 'tradeonly|US:SPCX', source: 'schwab', status: 'ok', label: 'SPCX options (Schwab)', reason: '266 contracts', levels: [], profile: [] }, pending = true;
+  const { c } = await chartWith({ inst: SPCX, id: 'tradeonly|US:SPCX', trades: [[1, 14066, 100, 1]], config: { gex: { enabled: true, mode: 'auto' } }, host: { capabilities: () => m, gex: () => gex, gexPending: () => pending } });
   redraw(c);
   assert.ok(!features(c).some(x => x.feature === 'gamma'), 'gamma is not disabled or limited with a resolved result');
   assert.ok(!drawn(c).some(t => t.startsWith('Disabled — Gamma')), 'no gamma warning on the plot');
@@ -83,7 +91,7 @@ test('item 1 on the chart: a resolved result writes nothing, a pending answer wr
   assert.equal(features(c).find(x => x.feature === 'gamma')?.state, 'limited');
   assert.ok(!drawn(c).some(t => t.startsWith('Disabled — Gamma')), 'no flash of the warning while loading');
   // The service found no option source: the warning, in plain words.
-  gex = { market: 'alpaca|US:SPCX', source: 'none', status: 'unavailable', reason: 'no Schwab chain for SPCX', levels: [], profile: [] }; redraw(c);
+  gex = { market: 'tradeonly|US:SPCX', source: 'none', status: 'unavailable', reason: 'no Schwab chain for SPCX', levels: [], profile: [] }; redraw(c);
   assert.equal(features(c).find(x => x.feature === 'gamma')?.state, 'disabled');
   assert.ok(drawn(c).some(t => t === 'Disabled — Gamma / options: not available for this market — no Schwab chain for SPCX.'), drawn(c).join('\n'));
   // Not watched at all: the source's own row, as before this change.
@@ -93,29 +101,26 @@ test('item 1 on the chart: a resolved result writes nothing, a pending answer wr
 
 // ---- Items 2, 8, 9: the Select instrument dialog ---------------------------------------------------------------------------
 
-test('item 2: "Search unavailable: unsupported-on-alpaca" becomes a plain sentence; other failures keep their message', async () => {
+test('item 2: "Search unavailable: unsupported-on-schwab" becomes a plain sentence; other failures keep their message', async () => {
   const { searchUnavailableText } = await import('../src/desk/context.ts');
-  assert.equal(searchUnavailableText('unsupported-on-alpaca', 'alpaca', true), 'Name search is not available on the Alpaca source: it looks up exact tickers only. The exact ticker shown above can be selected.');
-  assert.equal(searchUnavailableText('unsupported-on-alpaca', 'alpaca', false), 'Name search is not available on the Alpaca source: it looks up exact tickers only. Type the exact ticker (for example SPY).');
+  assert.equal(searchUnavailableText('unsupported-on-schwab', 'schwab', false), 'Name search is not available on the Schwab source: it looks up exact tickers only. Type the exact ticker (for example SPY).');
   assert.equal(searchUnavailableText('unsupported-on-schwab', 'schwab', true), 'Name search is not available on the Schwab source: it looks up exact tickers only. The exact ticker shown above can be selected.');
   assert.equal(searchUnavailableText('timeout after 25000 ms', 'rithmic', false), 'Search unavailable: timeout after 25000 ms');
 });
-
 test('items 8 and 9: the CME product buttons apply to the futures exchanges only; the link note names the group', async () => {
   const { quickProductsShown, linkedNoteText, US_EQUITIES_NOTE } = await import('../src/desk/context.ts');
-  assert.deepEqual([quickProductsShown('rithmic', 'CME'), quickProductsShown('sim', 'CBOT'), quickProductsShown('rithmic', 'US'), quickProductsShown('schwab', 'US'), quickProductsShown('alpaca', 'US'), quickProductsShown('schwab', 'CME')], [true, true, false, false, false, false]);
+  assert.deepEqual([quickProductsShown('rithmic', 'CME'), quickProductsShown('sim', 'CBOT'), quickProductsShown('rithmic', 'US'), quickProductsShown('schwab', 'US'), quickProductsShown('schwab', 'CME')], [true, true, false, false, false]);
   assert.equal(US_EQUITIES_NOTE, 'US stocks and ETFs: type the exact ticker (for example SPY or SPCX). The futures product buttons apply to the CME exchanges.');
   assert.equal(linkedNoteText('green'), 'Selecting changes every linked panel (link group green): the other charts, the DOM, heatmap and gamma panels in that group switch to the same instrument.');
   assert.equal(linkedNoteText('none'), null); assert.equal(linkedNoteText(null), null); assert.equal(linkedNoteText(undefined), null);
 });
-
-test('items 2, 8, 9 in the dialog itself: Alpaca source → buttons hidden, US note shown, link note present, name search explained, exact ticker row kept', async () => {
+test('items 2, 8, 9 in the dialog itself: Schwab source → buttons hidden, US note shown, link note present, name search explained, exact ticker row kept', async () => {
   const { doc } = installFakeDom();
   doc.addEventListener = () => {}; doc.removeEventListener = () => {};
   const { DeskContext } = await import('../src/desk/context.ts');
   const calls = [];
-  const conn = { request: async (op, args) => { calls.push([op, args]); if (op === 'search') throw Error('unsupported-on-alpaca'); return {}; }, send() {} };
-  const stores = { status: { sources: { alpaca: { state: 'connected', adapter: { label: 'Stocks / ETFs (Alpaca)' } } } }, stores: new Map() };
+  const conn = { request: async (op, args) => { calls.push([op, args]); if (op === 'search') throw Error('unsupported-on-schwab'); return {}; }, send() {} };
+  const stores = { status: { sources: { schwab: { state: 'connected', adapter: { label: 'Stocks / ETFs (Schwab)' } } } }, stores: new Map() };
   const ctx = new DeskContext(conn, stores);
   const pending = ctx.pickInstrument(doc, undefined, { linked: 'green' });
   await settle();
@@ -124,22 +129,22 @@ test('items 2, 8, 9 in the dialog itself: Alpaca source → buttons hidden, US n
   // Default source (the simulator here: Rithmic is not connected) on CME: the product buttons show, the US note does not.
   assert.equal(source.value, 'sim'); assert.equal(quick.style.display, ''); assert.equal(usNote.style.display, 'none');
   assert.equal(modal.querySelector('.pick-linked-note').textContent, 'Selecting changes every linked panel (link group green): the other charts, the DOM, heatmap and gamma panels in that group switch to the same instrument.');
-  // Alpaca chosen: exchange US, buttons hidden, note shown.
-  source.value = 'alpaca'; source.dispatchEvent({ type: 'change' });
+  // Schwab chosen: exchange US, buttons hidden, note shown.
+  source.value = 'schwab'; source.dispatchEvent({ type: 'change' });
   const exchange = modal.querySelectorAll('select')[1];
   assert.equal(exchange.value, 'US'); assert.equal(quick.style.display, 'none'); assert.equal(usNote.style.display, '');
   assert.equal(usNote.textContent, 'US stocks and ETFs: type the exact ticker (for example SPY or SPCX). The futures product buttons apply to the CME exchanges.');
-  // Typing SPY: the exact-ticker row is shown and selectable; the failed name search is explained, not "Search unavailable: unsupported-on-alpaca".
+  // Typing SPY: the exact-ticker row is shown and selectable; the failed name search is explained, not "Search unavailable: unsupported-on-schwab".
   const query = modal.querySelector('input'); query.value = 'SPY'; query.dispatchEvent({ type: 'input' });
   await settle(350); await settle();
   assert.deepEqual(calls.map(x => x[0]), ['search']);
   const results = modal.querySelector('.pick-results');
   assert.equal(results.querySelector('.pick-row.typed b').textContent, 'SPY');
-  assert.equal(results.querySelector('.pick-search-unavailable').textContent, 'Name search is not available on the Alpaca source: it looks up exact tickers only. The exact ticker shown above can be selected.');
-  assert.ok(!results.textContent.includes('unsupported-on-alpaca'));
-  // Selecting the exact row chooses alpaca|US:SPY.
+  assert.equal(results.querySelector('.pick-search-unavailable').textContent, 'Name search is not available on the Schwab source: it looks up exact tickers only. The exact ticker shown above can be selected.');
+  assert.ok(!results.textContent.includes('unsupported-on-schwab'));
+  // Selecting the exact row chooses schwab|US:SPY.
   results.querySelector('.pick-row.typed').click();
-  assert.equal(await pending, 'alpaca|US:SPY');
+  assert.equal(await pending, 'schwab|US:SPY');
   // Without a link group the dialog carries no link note.
   const again = ctx.pickInstrument(doc); await settle();
   const m2 = doc.body.querySelector('.modal'); assert.equal(m2.querySelector('.pick-linked-note'), null);
@@ -157,7 +162,7 @@ test('item 5: the levels table header reads "From live print" and its hover says
   if (!proto.__lists) { proto.__lists = true; proto.querySelector = function (sel) { return sel.includes(',') ? sel.split(',').map(x => qs.call(this, x.trim())).find(Boolean) || null : qs.call(this, sel); }; }
   const { DeskContext } = await import('../src/desk/context.ts');
   const { createGammaPanel, FROM_LIVE_PRINT, FROM_LIVE_PRINT_TITLE } = await import('../src/desk/panels/gamma-panel.ts');
-  const id = 'alpaca|US:SPCX';
+  const id = 'tradeonly|US:SPCX';
   const store = { id, ready: true, inst: { symbol: 'SPCX', tickSize: 0.01, priceDecimals: 2, display: 'decimal', exchange: 'US' }, tape: new Tape(4), last: 14096 }; // live print 140.96
   const g = { market: id, source: 'schwab', status: 'ok', label: 'SPCX options (Schwab)', reason: '266 contracts', computedAt: 1, stamp: '1', underlying: 'SPCX', projectedTo: 'SPCX', spot: 140.7, ratio: 1,
     levels: [{ kind: 'callWall', label: 'Call wall', price: 144, source: 144 }], profile: [] };
@@ -178,24 +183,24 @@ test('item 5: the levels table header reads "From live print" and its hover says
 
 // ---- Item 10: a price-only source (Schwab level 1) says why the volume pane and the session profile are empty -------------
 
-test('item 10: on a Schwab chart the volume pane and session profile are disabled with the DOM\'s sentence, which now says where prints come from', async () => {
+test('item 10: on a Schwab chart the volume pane and session profile are disabled with the DOM\'s sentence', async () => {
   assert.deepEqual(FEATURES.volume, { label: 'Volume', need: ['trades'] });
   const m = capabilityMatrix('schwab', SPY, {});
-  const why = 'Schwab level 1 carries no individual trades: volume is the cumulative total. Prints for US stocks come from the Alpaca source.';
+  const why = 'Schwab level 1 carries no individual trades: volume is the cumulative total.';
   assert.equal(m.get('trades').reason, why);
   const { c } = await chartWith({ inst: SPY, id: 'schwab|US:SPY', trades: [[1, 76265, 0, 0]], config: { panes: [{ study: 'volume', height: 0.16 }], profiles: [{ column: 'session', width: 90 }] }, host: { capabilities: () => m } });
   redraw(c);
   const f = features(c);
   assert.deepEqual(f.map(x => [x.feature, x.state, x.reason]).sort(), [['profile', 'disabled', 'Volume profile needs individual trades. Individual trades: ' + why], ['volume', 'disabled', 'Volume needs individual trades. Individual trades: ' + why]]);
-  // On the plot each sentence may take two lines (this fixture's plot — 900 px less the axis and the 90 px profile column — holds about 120 characters a line); the Alpaca part is on the screen, not cut.
+  // On the plot each sentence may take two lines (this fixture's plot — 900 px less the axis and the 90 px profile column — holds about 120 characters a line); nothing is cut.
   const texts = c.calls.filter(x => x[0] === 'text' && (x[1].startsWith('Disabled — ') || /^[a-z(]/.test(x[1]))).map(x => [x[1], x[3]]);
   const lines = texts.map(x => x[0]);
   assert.equal(lines.filter(t => t.startsWith('Disabled — ')).length, 2);
   assert.equal(lines[0], 'Disabled — Volume needs individual trades. Individual trades: Schwab level 1 carries no individual trades: volume is the'); // the first line ends at the last whole word that fits
-  assert.equal(lines[1], 'cumulative total. Prints for US stocks come from the Alpaca source.'); // the rest, whole, on line 2
+  assert.equal(lines[1], 'cumulative total.'); // the rest, whole, on line 2
   assert.ok(lines.some(t => t.startsWith('Disabled — Volume profile needs individual trades. Individual trades: Schwab level 1 carries no individual trades')), lines.join('\n'));
   assert.deepEqual(texts.map(x => x[1]), texts.map((_, i) => 58 + 14 * i), 'one line under the other, 14 px apart');
-  // A Schwab index has no prints anywhere: its row does not send Kevin to Alpaca.
+  // A Schwab index has no prints anywhere: its row says so.
   assert.equal(capabilityMatrix('schwab', { key: 'US:$SPX', exchange: 'US', symbol: '$SPX', tickSize: 0.01, priceDecimals: 2, type: 'Index' }, {}).get('trades').reason, 'An index has no trades: Schwab sends its value (level 1) only.');
   // The same chart on a source with trades (simulator) writes nothing.
   const { c: d } = await chartWith({ trades: [[1, 100, 1, 1]], config: { panes: [{ study: 'volume', height: 0.16 }], profiles: [{ column: 'session', width: 90 }] }, host: { capabilities: () => capabilityMatrix('sim', ES, {}) } });
@@ -223,7 +228,7 @@ test('item 12: the depth row decides the sentence — Schwab snapshot books: the
   const schwabBooks = capabilityMatrix('schwab', SPY, { level2: true, book: 'ready', books: { Q: { state: 'live', snapshots: 10, gapMs: 1000, levels: [8, 9] } } });
   assert.equal(schwabBooks.get('depth').state, 'conditional');
   assert.equal(regimeUnavailableText(schwabBooks), 'TD Regime: not available on Schwab books — every one-second snapshot replaces the whole book, and the regime starts over at each replacement; the heatmap still draws the snapshots.');
-  assert.equal(regimeUnavailableText(capabilityMatrix('alpaca', SPCX, {})), 'Heatmap: not fed on this source — Alpaca\'s stock stream has no market by price: no DOM, heatmap or absorption signal on this source.');
+  assert.equal(regimeUnavailableText(capabilityMatrix('tradeonly', SPCX, {})), 'Heatmap: not fed on this source — This source has no market by price: no DOM, heatmap or absorption signal on this source.');
   assert.equal(regimeUnavailableText(capabilityMatrix('rithmic', ES, {})), null); // entitlement: the book may arrive
   assert.equal(regimeUnavailableText(capabilityMatrix('rithmic', ES, { book: 'ready' })), null);
   assert.equal(regimeUnavailableText(capabilityMatrix('sim', ES, {})), null);
@@ -255,24 +260,24 @@ test('item 12 on the heatmap chart: Schwab SPY with one image column a second re
   for (let i = 0; i < 4; i++) redraw(n);
   assert.notEqual(n.regimeNow().ds.state, 'NO DATA'); assert.match(n.regimeNow().label, /^Regime/);
   // No columns at all: the regime still classifies from the prints (range-only), and that label stands — on a Schwab market
-  // before its first snapshot, and on Alpaca, which never has depth (Codex thread on PR #129: the range-only readout is kept).
+  // before its first snapshot, and on a trade-only source, which never has depth (Codex thread on PR #129: the range-only readout is kept).
   const { c: e } = await chartWith({ inst: SPY, id: 'schwab|US:SPY', trades: [[1, 76265, 0, 0]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => m } });
   redraw(e); assert.notEqual(e.regimeNow().ds.state, 'NO DATA'); assert.match(e.regimeNow().label, /^Regime: stale — no prints for over 1 min · range only \(no book\)$/); // one print long ago: the range-only stale label, not the sentence
-  // Alpaca at 10:00 CDT (US market open): 14 minutes of prints every 10 s form a range-only regime at a data clock 2 s after the last print.
-  const am = capabilityMatrix('alpaca', SPCX, {}), T1 = us('2026-10-07T15:00:00Z'), prints = []; for (let sec = 0; sec <= 840; sec += 10) prints.push([sec, 14066 + (sec % 3), 100, sec % 20 ? 1 : -1]);
+  // A trade-only source at 10:00 CDT (US market open): 14 minutes of prints every 10 s form a range-only regime at a data clock 2 s after the last print.
+  const am = capabilityMatrix('tradeonly', SPCX, {}), T1 = us('2026-10-07T15:00:00Z'), prints = []; for (let sec = 0; sec <= 840; sec += 10) prints.push([sec, 14066 + (sec % 3), 100, sec % 20 ? 1 : -1]);
   const heatCfg = { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat };
-  const { c: al } = await chartWith({ inst: SPCX, id: 'alpaca|US:SPCX', t0: T1, trades: prints, config: heatCfg, host: { capabilities: () => am, dataClockUs: () => T1 + 842e6 } });
+  const { c: al } = await chartWith({ inst: SPCX, id: 'tradeonly|US:SPCX', t0: T1, trades: prints, config: heatCfg, host: { capabilities: () => am, dataClockUs: () => T1 + 842e6 } });
   for (let i = 0; i < 4; i++) redraw(al);
   assert.equal(al.regimeNow().ds.state, 'CURRENT'); assert.match(al.regimeNow().label, /^Regime \w+ · range only \(no book\)$/); assert.ok(!/not fed/.test(al.regimeNow().label));
   // A thin ticker: prints in minutes 0–4, none in minute 5, one print at 6:10 → the regime's own "no data (gap)" label, not the heatmap sentence (a print-less minute is not a feed problem).
   const thin = []; for (let sec = 0; sec < 300; sec += 10) thin.push([sec, 14066, 100, 1]); thin.push([370, 14068, 100, 1]);
-  const { c: th } = await chartWith({ inst: SPCX, id: 'alpaca|US:SPCX', t0: T1, trades: thin, config: heatCfg, host: { capabilities: () => am, dataClockUs: () => T1 + 372e6 } });
+  const { c: th } = await chartWith({ inst: SPCX, id: 'tradeonly|US:SPCX', t0: T1, trades: thin, config: heatCfg, host: { capabilities: () => am, dataClockUs: () => T1 + 372e6 } });
   for (let i = 0; i < 4; i++) redraw(th);
   assert.equal(th.regimeNow().ds.state, 'NO DATA'); assert.equal(th.regimeNow().label, 'Regime: no data (gap) · range only (no book)');
-  // Alpaca with no print at all: the regime genuinely has no data → the reason (no market by price on this source).
-  const { c: a0 } = await chartWith({ inst: SPCX, id: 'alpaca|US:SPCX', trades: [], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => am } });
+  // A trade-only source with no print at all: the regime genuinely has no data → the reason (no market by price on this source).
+  const { c: a0 } = await chartWith({ inst: SPCX, id: 'tradeonly|US:SPCX', trades: [], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => am } });
   redraw(a0); assert.equal(a0.regimeNow().ds.state, 'NO DATA');
-  assert.equal(a0.regimeNow().label, 'Heatmap: not fed on this source — Alpaca\'s stock stream has no market by price: no DOM, heatmap or absorption signal on this source.');
+  assert.equal(a0.regimeNow().label, 'Heatmap: not fed on this source — This source has no market by price: no DOM, heatmap or absorption signal on this source.');
   const { c: d } = await chartWith({ trades: [[1, 100, 1, 1]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => capabilityMatrix('sim', ES, {}) } });
   redraw(d); assert.match(d.regimeNow().label, /^Regime/);
   // A replay recorded from Schwab: with the recorded snapshot columns the sentence; with no column at all (a recording from before the
@@ -325,8 +330,8 @@ test('item 15: a 15-second chart asks for the 1-minute history (same window), dr
   const xrow = (iso, px) => ['BAR', 'x', 'k', 'minute', us(iso), us(iso) + 60e6, px, px, px, px, 10, 5, 4, 6, px, null, iso.slice(0, 10).replace(/-/g, ''), null];
   const xrows = [xrow('2026-08-31T19:58:00Z', 199.5), xrow('2026-08-31T19:59:00Z', 200)], split = [{ type: 'split', symbol: 'XYZ', exDate: '2026-09-01', ratio: 2 }];
   const xhost = { requestHistory: async () => xrows, corporateActions: () => split };
-  const { c: x15 } = await chartWith({ inst: XYZ, id: 'alpaca|US:XYZ', t0: TX, trades: [[1, 10100, 1, 1]], config: { spec: { kind: 'time', seconds: 15 }, historyDays: 3 }, host: xhost });
-  const { c: x5 } = await chartWith({ inst: XYZ, id: 'alpaca|US:XYZ', t0: TX, trades: [[1, 10100, 1, 1]], config: { spec: { kind: 'time', seconds: 300 }, historyDays: 3 }, host: xhost });
+  const { c: x15 } = await chartWith({ inst: XYZ, id: 'tradeonly|US:XYZ', t0: TX, trades: [[1, 10100, 1, 1]], config: { spec: { kind: 'time', seconds: 15 }, historyDays: 3 }, host: xhost });
+  const { c: x5 } = await chartWith({ inst: XYZ, id: 'tradeonly|US:XYZ', t0: TX, trades: [[1, 10100, 1, 1]], config: { spec: { kind: 'time', seconds: 300 }, historyDays: 3 }, host: xhost });
   await settle(); redraw(x15); redraw(x5);
   const px15 = x15.markerSpans(x15.bars.length - 1).find(([k]) => k === 'dim chart-prevclose')[1], px5 = x5.markerSpans(x5.bars.length - 1).find(([k]) => k === 'dim chart-prevclose')[1];
   assert.equal(px15, 'vs prev close 100.00 (08-31): +1.00 (+1.00%)'); assert.equal(px5, px15);

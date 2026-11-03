@@ -37,7 +37,7 @@ export function createWatchlistPanel(ctx: DeskContext, state: any, doc: Document
       const chg = m.last != null && m.open != null ? m.last - m.open : null, source = m.id.split('|')[0];
       const tr = h('tr', { class: 'clickable', doc, onclick: () => ctx.setLinked(groupSel.value, m.id) },
         h('td', { doc, title: m.description }, h('b', { doc }, m.symbol), ' ', h('span', { class: 'dim', doc }, m.exchange)),
-        h('td', { doc }, h('span', { class: 'source-badge ' + (source === 'sim' ? 'sim' : 'live'), doc }, source === 'rithmic' ? 'LIVE' : source === 'schwab' ? 'L1' : source === 'alpaca' ? 'ALPACA' : 'SIM')),
+        h('td', { doc }, h('span', { class: 'source-badge ' + (source === 'sim' ? 'sim' : 'live'), doc }, source === 'rithmic' ? 'LIVE' : source === 'schwab' ? 'L1' : 'SIM')),
         h('td', { doc }, fmtPrice(m, m.last)),
         h('td', { doc, style: { color: chg == null ? '' : chg >= 0 ? t.candleUp : t.candleDown } }, chg == null ? '—' : (chg >= 0 ? '+' : '') + (chg * m.tickSize).toFixed(m.priceDecimals)),
         h('td', { doc }, fmtPrice(m, m.high)), h('td', { doc }, fmtPrice(m, m.low)), h('td', { doc }, formatVolume(m.volume)),
@@ -101,8 +101,8 @@ export function createStatsPanel(ctx: DeskContext, state: any, doc: Document, ti
       // Exchange values are shown only when their own timestamp places them in the current session
       // (server: Market.publishStats); otherwise the value from this session's prints is shown and labelled.
       ['Last', f(s.last)], ['Open', sessionField('open', ss.open)], ['High', sessionField('high', ss.high)], ['Low', sessionField('low', ss.low)], ['Settlement', s.stats.settle != null ? f(s.stats.settle) + (s.stats.settleDate ? ' (' + s.stats.settleDate + ')' : '') : '—'],
-      ['Volume', formatVolume(ss.volume)], ['Exchange volume', s.stats.exchangeVolume != null ? formatVolume(s.stats.exchangeVolume) + (s.stats.exchangeVolumeSource === 'minute bars' ? (s.source === 'alpaca' ? ' (Alpaca minute bars, ' + (ctx.stores.status?.sources?.alpaca?.facts?.feed === 'sip' ? 'consolidated' : 'IEX exchange only') + ')' : ' (minute bars)') : '') : (s.stats.notCurrent || []).includes('exchangeVolume') ? '— (last value is from an earlier session)' : '—'], ['Buy volume', formatVolume(ss.buy), t.candleUp], ['Sell volume', formatVolume(ss.sell), t.candleDown],
-      [s.sideBasis === 'inferred-quote-rule' ? 'Side not inferred' : 'No aggressor reported', formatVolume(ss.unknown)], ['Aggressor side', sideBasisText(s.sideBasis)], ['Auction prints (TradeDesk rule)', auctionText],
+      ['Volume', formatVolume(ss.volume)], ['Exchange volume', s.stats.exchangeVolume != null ? formatVolume(s.stats.exchangeVolume) + (s.stats.exchangeVolumeSource === 'minute bars' ? ' (minute bars)' : '') : (s.stats.notCurrent || []).includes('exchangeVolume') ? '— (last value is from an earlier session)' : '—'], ['Buy volume', formatVolume(ss.buy), t.candleUp], ['Sell volume', formatVolume(ss.sell), t.candleDown],
+      ['No aggressor reported', formatVolume(ss.unknown)], ['Aggressor side', sideBasisText(s.sideBasis)], ['Auction prints (TradeDesk rule)', auctionText],
       ['Delta', (delta >= 0 ? '+' : '') + formatVolume(delta), delta >= 0 ? t.candleUp : t.candleDown], ['Trades', formatVolume(ss.trades)], ['Average trade', ss.trades ? (ss.volume / ss.trades).toFixed(2) : '—'], ['Largest print', formatVolume(ss.largest)],
       ['VWAP', ss.volume ? formatTick(inst, Math.round(ss.pv / ss.volume)) : '—'], ['POC', f(prof.poc)], ['Value area', prof.vah != null ? f(prof.val) + ' – ' + f(prof.vah) : '—'],
       ['Spread', s.bbo.bid != null && s.bbo.ask != null && s.bbo.ask >= s.bbo.bid ? (s.bbo.ask - s.bbo.bid) + ' tick(s) · ' + f(s.bbo.bid) + ' × ' + f(s.bbo.ask) : '— (bid or ask missing)'],
@@ -125,23 +125,21 @@ export const DISCONNECT_LABEL = 'Disconnect Rithmic';
 const RUNNING = new Set(['connected', 'connecting', 'reconnecting', 'degraded']);
 /**
  * The sources a dialog choice stops. "Disconnect Rithmic" stops Rithmic. Every button saves the settings first, and a
- * Schwab or Alpaca toggle switched off stops that source (DeskService, the `settings` case): the only click in this
- * dialog that stops Alpaca or Schwab (the 07:08 CT Alpaca stop on November 2, 2026 reads that way in the hub log, "operator
- * stop"). `settings`: the hub's current settings (ctx.conn.hello.settings); a toggle that already matches them stops nothing.
+ * Schwab toggle switched off stops that source (DeskService, the `settings` case): the only click in this
+ * dialog that stops Schwab. `settings`: the hub's current settings (ctx.conn.hello.settings); a toggle that already matches them stops nothing.
  */
-export function sourcesStopped(choice: string, form: { schwab?: boolean; alpaca?: boolean }, settings: any): string[] {
+export function sourcesStopped(choice: string, form: { schwab?: boolean }, settings: any): string[] {
   const out: string[] = [];
   if (choice === 'disconnect') out.push('rithmic');
   if (choice === 'save' || choice === 'connect' || choice === 'disconnect') {
     if (form.schwab === false && (settings?.schwab?.enabled ?? true)) out.push('schwab');
-    if (form.alpaca === false && (settings?.alpaca?.enabled ?? true)) out.push('alpaca');
   }
   return out;
 }
 /**
  * The one question asked before a stop, or null when none is needed. Asked only for a source that is running (connected,
  * connecting, reconnecting or degraded) while its market is open by the exchange calendar — CME for Rithmic, US equities
- * for Schwab and Alpaca, in any phase (overnight, pre-market and post-market included: the feed and the recording are
+ * for Schwab, in any phase (overnight, pre-market and post-market included: the feed and the recording are
  * live then too; a day the calendar does not know counts as open — asking is the harmless mistake). A source already
  * stopped, or a stop outside market hours, asks nothing. `title` names the dialog, `action` its stop button, `text` the question.
  */
@@ -155,12 +153,12 @@ export function stopQuestion(stops: string[], sources: any, marketOpen: (exchang
 export const marketOpenAt = (exchange: 'CME' | 'US', ms: number) => ['open', 'unknown'].includes(deskCalendar.marketState(exchange, null, ms).state);
 const marketOpenNow = (exchange: 'CME' | 'US') => marketOpenAt(exchange, Date.now());
 /**
- * The dialog's status lines, one per source the hub reports (Rithmic always; Schwab and Alpaca once the hub registered
- * them): the same facts as the top bar's chips, in the shared wording (sourceStatusText), the provider's own message apart.
+ * The dialog's status lines, one per source the hub reports (Rithmic always; Schwab once the hub registered
+ * it): the same facts as the top bar's chips, in the shared wording (sourceStatusText), the provider's own message apart.
  */
 export function sourceStatusLines(sources: any): { source: string; label: string; status: string; alert: string }[] {
   const out: { source: string; label: string; status: string; alert: string }[] = [];
-  for (const name of ['rithmic', 'schwab', 'alpaca'] as const) {
+  for (const name of ['rithmic', 'schwab'] as const) {
     const s = sources?.[name]; if (!s && name !== 'rithmic') continue;
     out.push({ source: name, label: SOURCE_LABELS[name], status: sourceStatusText(s ? { ...s, message: null, code: null } : null, name), alert: sourceAlertText(s, name) });
   }
@@ -174,7 +172,7 @@ export async function connectionDialog(ctx: DeskContext, doc: Document = documen
     h('p', { doc }, h('b', { doc }, 'Live data: '), 'Rithmic through your running R|Trader Pro (Allow Plug-ins on). TradeDesk joins as a plug-in on this computer; your R|Trader Pro session stays logged in.'),
     // One line per source: the cause of a stop in words (operator stop, hub heartbeat lost, login rejected, …) with the exit code (LIVE_PROTOCOL bridge supervision); a provider's own message on its own line.
     ...sourceStatusLines(sources).flatMap(l => [h('p', { doc }, l.label + ' status: ', h('b', { doc }, l.status)), l.alert ? h('p', { doc }, l.label + ' provider message: ', h('b', { doc }, l.alert)) : '']),
-    h('p', { class: 'form-hint', doc }, '"' + DISCONNECT_LABEL + '" stops Rithmic only. The Schwab and Alpaca toggles below stop or start those sources when you click Save settings, Connect Rithmic or Disconnect Rithmic (each of those saves the settings first). While a source is running during market hours the desk asks once before stopping it.'),
+    h('p', { class: 'form-hint', doc }, '"' + DISCONNECT_LABEL + '" stops Rithmic only. The Schwab toggle below stops or starts that source when you click Save settings, Connect Rithmic or Disconnect Rithmic (each of those saves the settings first). While a source is running during market hours the desk asks once before stopping it.'),
     h('p', { class: 'form-hint', doc }, 'The R|Trader Pro login used by the bridge is stored only in Windows Credential Manager (saved once by the TradeDesk launcher). It never passes through this page.'));
   const f = form([
     { key: 'autoConnect', label: 'Connect to Rithmic automatically when the desk starts', type: 'toggle' },
@@ -183,9 +181,7 @@ export async function connectionDialog(ctx: DeskContext, doc: Document = documen
     { key: 'maxGB', label: 'Recording disk cap (GB) — oldest days pruned first', type: 'number', min: 1, step: 1 },
     { key: 'includeConditionTrades', label: 'Include condition trades (e.g. spread legs) in volume', type: 'toggle' },
     { key: 'schwab', label: 'Schwab: stocks/ETFs and options gamma (log in with TradeDesk.cmd schwab-login; Schwab asks every 7 days)', type: 'toggle' },
-    { key: 'alpaca', label: 'Alpaca: stock trades, quotes and bars (store your keys with TradeDesk.cmd alpaca-keys); the aggressor side is inferred by the quote rule', type: 'toggle' },
-    { key: 'alpacaFeed', label: 'Alpaca feed: iex = Basic plan (IEX exchange only, 30 symbols), sip = Algo Trader Plus (every US exchange)', type: 'select', options: [['iex', 'iex (Basic)'], ['sip', 'sip (Algo Trader Plus)']] },
-  ], edited || { schwab: ctx.conn.hello?.settings?.schwab?.enabled ?? true, alpaca: ctx.conn.hello?.settings?.alpaca?.enabled ?? true, alpacaFeed: ctx.conn.hello?.settings?.alpaca?.feed ?? 'iex', autoConnect: ctx.conn.hello?.settings?.autoConnect ?? true, recorderEnabled: rec.enabled ?? true, retentionDays: rec.retentionDays ?? 30, maxGB: rec.maxGB ?? 50, includeConditionTrades: ctx.conn.hello?.settings?.includeConditionTrades ?? true }, doc);
+  ], edited || { schwab: ctx.conn.hello?.settings?.schwab?.enabled ?? true, autoConnect: ctx.conn.hello?.settings?.autoConnect ?? true, recorderEnabled: rec.enabled ?? true, retentionDays: rec.retentionDays ?? 30, maxGB: rec.maxGB ?? 50, includeConditionTrades: ctx.conn.hello?.settings?.includeConditionTrades ?? true }, doc);
   const body = h('div', { doc }, info, f.el);
   const choice = await dialog('Connection & recording', body, [
     { id: 'signals', label: 'Signal detection…', kind: 'outline' }, { id: 'connect', label: 'Connect Rithmic', kind: 'primary' }, { id: 'disconnect', label: DISCONNECT_LABEL, kind: 'outline' }, { id: 'save', label: 'Save settings', kind: 'primary' }], doc);
@@ -198,7 +194,7 @@ export async function connectionDialog(ctx: DeskContext, doc: Document = documen
     if (answer !== 'stop') return connectionDialog(ctx, doc, v);
   }
   if (choice === 'save' || choice === 'connect' || choice === 'disconnect') {
-    await ctx.conn.request('settings', { patch: { autoConnect: v.autoConnect, includeConditionTrades: v.includeConditionTrades, recorder: { enabled: v.recorderEnabled, retentionDays: v.retentionDays, maxGB: v.maxGB }, schwab: { enabled: v.schwab }, alpaca: { enabled: v.alpaca, feed: v.alpacaFeed } } })
+    await ctx.conn.request('settings', { patch: { autoConnect: v.autoConnect, includeConditionTrades: v.includeConditionTrades, recorder: { enabled: v.recorderEnabled, retentionDays: v.retentionDays, maxGB: v.maxGB }, schwab: { enabled: v.schwab } } })
       .then((r: any) => { if (ctx.conn.hello && r?.settings) ctx.conn.hello.settings = r.settings; }).catch(e => toast((e as Error).message, 'error', doc));
   }
   if (choice === 'signals') await signalSettingsDialog(ctx, doc);

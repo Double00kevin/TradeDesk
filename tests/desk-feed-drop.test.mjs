@@ -98,7 +98,7 @@ test('stop causes in words: chip, connection dialog line and server.log line', (
   assert.equal(sourceStopLine('rithmic', lost), '[desk] rithmic reconnecting — hub heartbeat lost — restarting (reason server-heartbeat-lost, exit code 0, restart in 5s)');
   const op = { state: 'stopped', reason: 'operator-stop', detail: null, exit: 0 };
   assert.equal(sourceChipText(op), 'stopped — operator stop');
-  assert.equal(sourceStatusText(op), 'stopped — operator stop (Disconnect Rithmic, a Schwab or Alpaca toggle switched off, or desk stop) (exit code 0)');
+  assert.equal(sourceStatusText(op), 'stopped — operator stop (Disconnect Rithmic, the Schwab toggle switched off, or desk stop) (exit code 0)');
   assert.equal(sourceStatusText({ state: 'error', reason: 'login-rejected', detail: null, exit: 5 }), 'error — login rejected (exit code 5)');
   assert.equal(sourceStatusText({ state: 'stopped', reason: 'stopped', detail: null, exit: 0 }), 'stopped — bridge exited without a reason (exit code 0)');
   assert.equal(sourceStatusText({ state: 'error', reason: 'exit-null', detail: null, exit: null }), 'error — bridge exited with code null (no exit code)');

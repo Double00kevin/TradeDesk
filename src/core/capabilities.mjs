@@ -14,7 +14,7 @@ export const CAPS = [
 ];
 const USABLE = new Set(['yes', 'entitlement', 'conditional', 'synthetic', 'recorded']);
 
-/** Provider facts (sources: docs/LIVE_PROTOCOL.md, docs/PROVIDER_ADAPTERS.md, docs/SCHWAB_TRADER_API_REFERENCE.md, docs/ALPACA_MARKET_DATA_REFERENCE.md, server/desk/service.mjs). */
+/** Provider facts (sources: docs/LIVE_PROTOCOL.md, docs/PROVIDER_ADAPTERS.md, docs/SCHWAB_TRADER_API_REFERENCE.md, server/desk/service.mjs). */
 const RITHMIC_FUTURE = {
   trades: ['yes', 'Rithmic trade prints (T/TC lines).'],
   side: ['yes', 'Exchange aggressor field; a blank side stays unknown, never guessed.'],
@@ -38,7 +38,7 @@ const RITHMIC_OPTION = {
   greeksOI: ['entitlement', 'Quotes and open interest need the CME options entitlement; Greeks are modelled (Black-76 from the quote), not provider values.'],
 };
 const SCHWAB_EQUITY = {
-  trades: ['no', 'Schwab level 1 carries no individual trades: volume is the cumulative total. Prints for US stocks come from the Alpaca source.'],
+  trades: ['no', 'Schwab level 1 carries no individual trades: volume is the cumulative total.'],
   side: ['no', 'No aggressor side in Schwab level 1.'],
   quotes: ['yes', 'Level 1 quotes (LEVELONE_EQUITIES, or 2 s REST polling when the streamer is unavailable).'],
   depth: ['unknown', 'Schwab streams level 2 (the NYSE and Nasdaq books, NYSE_BOOK and NASDAQ_BOOK, added together by the desk — not the whole market) only with level2Permissions; TradeDesk does not subscribe them until userPreference shows that permission (not known yet).'],
@@ -61,45 +61,6 @@ const SCHWAB_INDEX = {
   barHistory: ['yes', 'Minute/daily index history (no volume).'],
   greeksOI: ['yes', 'Index option chains (e.g. SPX) with provider Greeks and open interest.'],
 };
-/**
- * Alpaca Market Data (server/desk/alpaca.mjs; facts: docs/ALPACA_MARKET_DATA_REFERENCE.md). The US consolidated tape carries
- * no aggressor side: the side is INFERRED by the quote rule and labelled so — never mixed with Rithmic's exchange-stated side.
- * The feed is one setting: iex (Basic plan: IEX only, 30 symbols) or sip (Algo Trader Plus: every US exchange).
- */
-export const ALPACA_EQUITY = Object.freeze({
-  trades: ['yes', 'Alpaca stock stream trades (every print with price, size, exchange, conditions and trade id; T/TC lines).'],
-  side: ['conditional', 'Inferred by the quote rule (trade at or above the ask = buy, at or below the bid = sell, inside the spread = unknown) from the latest quote at or before the trade; the US consolidated tape states no side. Labelled "inferred" everywhere; never mixed with Rithmic\'s exchange-stated side.'],
-  quotes: ['yes', 'Best bid/ask (NBBO on sip; IEX\'s own quote on iex) with sizes in round lots (shown as shares).'],
-  depth: ['no', 'Alpaca\'s stock stream has no market by price: no DOM, heatmap or absorption signal on this source.'],
-  mbo: ['no', 'No market by order on Alpaca: the iceberg signal needs market-by-order data and order ids.'],
-  orderIds: ['no', 'No order ids on US stock trades (only a per-exchange trade id for corrections and cancels).'],
-  sequence: ['conditional', 'Per-exchange trade ids name each print for corrections and cancels; there is no sequence number or gap contract, so the desk back-fills from the historical trades endpoint after a reconnect.'],
-  tradeHistory: ['yes', 'Historical trades (GET /v2/stocks/trades) for the session on every subscription and reconnect; on iex the IEX prints only; recent sip history needs Algo Trader Plus.'],
-  barHistory: ['yes', 'Minute/daily bars (GET /v2/stocks/bars) and live minute bars, used as a cross-check of the desk\'s own bars.'],
-  greeksOI: ['no', 'Not used: option chains, Greeks and open interest come from Schwab (gamma).'],
-  conditions: ['yes', 'SIP trade conditions on every print; prints whose conditions do not update the price are condition trades (TC), prints that update neither price nor volume are counted in the source facts, not on the tape.'],
-  corrections: ['yes', 'Trade corrections and cancels/errors (stream c and x messages, automatic with the trades subscription) → TR / TX by trade id.'],
-  realtime: ['conditional', 'Real time on the chosen feed: iex (Basic) is the IEX exchange only, about 2.5 % of US volume; sip (Algo Trader Plus) is the consolidated tape.'],
-  entitlement: ['entitlement', 'The plan behind the feed setting: Basic (free: iex, 30 streamed symbols, 200 REST requests a minute) or Algo Trader Plus (sip, unlimited symbols). A refused feed (409) or symbol (405) is shown here.'],
-  session: ['conditional', 'Configured US table (04:00 day start, 09:30–16:00 regular); Schwab market hours when Schwab is connected.'],
-});
-/**
- * Alpaca facts observed by the desk (server/desk/alpaca.mjs 'SCAP'): observed.feed, observed.plan { name, coverage, symbolLimit },
- * observed.refused { code, message } for this symbol, observed.symbolLimit, observed.side { maxAgeS }, observed.sideStats for this symbol.
- */
-function alpacaObserved(key, o, set) {
-  const feed = o.feed, plan = o.plan;
-  if (key === 'realtime' && feed && plan) set([plan.delayed ? 'conditional' : feed === 'sip' ? 'yes' : 'conditional', 'Feed ' + feed + ' (' + plan.name + ' plan): ' + plan.coverage + '.']);
-  if (key === 'entitlement' && plan) {
-    if (o.refused?.code === 405) set(['no', 'Alpaca symbol limit exceeded (405) on the ' + plan.name + ' plan (' + (plan.symbolLimit ?? 'unlimited') + ' symbols): this symbol is not subscribed. Unwatch another Alpaca symbol or move to Algo Trader Plus.']);
-    else if (o.refused) set(['no', 'Alpaca refused this symbol (' + o.refused.code + (o.refused.message ? ': ' + o.refused.message : '') + ').']);
-    else set(['yes', plan.name + ' plan on feed ' + feed + (plan.symbolLimit ? ' (' + plan.symbolLimit + ' streamed symbols, ' : ' (unlimited symbols, ') + plan.restPerMinute + ' REST requests a minute).']);
-  }
-  if (key === 'side' && o.sideStats) {
-    const s = o.sideStats, known = (s.B || 0) + (s.S || 0), unknown = Object.entries(s).filter(([k]) => k !== 'B' && k !== 'S').reduce((n, [, v]) => n + (v || 0), 0);
-    set(['conditional', 'Inferred by the quote rule (at or above the ask = buy, at or below the bid = sell, inside the spread = unknown; quotes older than ' + (o.side?.maxAgeS ?? 30) + ' s do not count): ' + known + ' prints with an inferred side, ' + unknown + ' unknown (inside the spread ' + (s['inside-spread'] || 0) + ', no usable quote ' + (unknown - (s['inside-spread'] || 0)) + ') since the source started. Never mixed with Rithmic\'s exchange-stated side.']);
-  }
-}
 const SIM = Object.fromEntries(CAPS.map(([k]) => [k, ['synthetic', 'Simulated offline data: not market behaviour.']]));
 SIM.sequence = ['no', 'The simulator has no sequence contract.'];
 SIM.entitlement = ['synthetic', 'Simulated offline data: no entitlement applies.'];
@@ -150,7 +111,7 @@ const DECLARED_STATES = new Set(['yes', 'entitlement', 'conditional', 'not-imple
  * @param {string} source @param {any} table
  */
 export function declareSourceCapabilities(source, table) {
-  if (['sim', 'rithmic', 'schwab', 'alpaca'].includes(source) || String(source).startsWith('replay-') || !table || typeof table !== 'object') return false;
+  if (['sim', 'rithmic', 'schwab'].includes(source) || String(source).startsWith('replay-') || !table || typeof table !== 'object') return false;
   if (!CAPS.every(([k]) => Array.isArray(table[k]) && DECLARED_STATES.has(table[k][0]) && typeof table[k][1] === 'string')) return false;
   DECLARED.set(source, Object.fromEntries(CAPS.map(([k]) => [k, [table[k][0], table[k][1]]]))); return true;
 }
@@ -179,7 +140,6 @@ export function capabilityMatrix(source, inst, observed = {}, recordedFrom = nul
   if (base === 'sim') table = SIM;
   else if (base === 'rithmic') table = asset === 'option' ? RITHMIC_OPTION : RITHMIC_FUTURE;
   else if (base === 'schwab') table = asset === 'index' ? SCHWAB_INDEX : SCHWAB_EQUITY;
-  else if (base === 'alpaca') table = ALPACA_EQUITY;
   else table = DECLARED.get(base) || null; // an adapter's own declaration, else unknown
   const rows = CAPS.map(([key, label]) => {
     let [state, reason] = table?.[key] || ['unknown', 'Unknown source: no capability is assumed.'];
@@ -197,7 +157,6 @@ export function capabilityMatrix(source, inst, observed = {}, recordedFrom = nul
       state = observed.delayed ? 'conditional' : 'yes'; reason = observed.delayed ? 'Schwab marks these quotes delayed/NFL (not the consolidated feed).' : 'Schwab marks these quotes SIP (consolidated, real time).';
     }
     if (!replay && base === 'schwab') schwabObserved(key, observed, asset, r => { state = r[0]; reason = r[1]; });
-    if (!replay && base === 'alpaca') alpacaObserved(key, observed, r => { state = r[0]; reason = r[1]; });
     if (inst?.exchange && !['CME', 'CBOT', 'NYMEX', 'COMEX', 'EUREX', 'ICE', 'CFE', 'US'].includes(inst.exchange) && state === 'yes') { state = 'conditional'; reason = 'Unknown exchange ' + inst.exchange + ': ' + reason; }
     return { key, label, state, reason };
   });
@@ -242,9 +201,9 @@ export function featureState(matrix, feature) {
 }
 /**
  * The chart's gamma feature with the gamma service's answer (Monday November 2 item 1). The gamma service finds the option
- * chain by ticker whatever the trade source is (an Alpaca stock chart draws the Schwab chain's levels), so a resolved result
+ * chain by ticker whatever the trade source is (any stock chart draws the Schwab chain's levels), so a resolved result
  * (status ok, any source) means the levels are drawn and the feature is enabled even when the trade source's own row says
- * no option data (Alpaca: greeksOI no). A stale or loading result limits it; without a result the matrix decides, and a
+ * no option data (greeksOI no). A stale or loading result limits it; without a result the matrix decides, and a
  * disabled feature says in plain words that no option source could be found.
  * @param {ReturnType<typeof capabilityMatrix>} matrix @param {{ status?: string, source?: string, label?: string, reason?: string } | null} [gex]
  */

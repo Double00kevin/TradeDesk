@@ -44,7 +44,7 @@ export const FINE_KEEP = 7200, FINE_KEEP_MAX = 8000, COARSE_KEEP = 43200, COARSE
 export class MarketStore {
   inst!: Inst;
   source = '';
-  /** Where the aggressor side comes from (DeskService.SIDE_BASIS): exchange-stated | inferred-quote-rule | none | synthetic | unknown. */
+  /** Where the aggressor side comes from (DeskService.SIDE_BASIS): exchange-stated | none | synthetic | unknown. */
   sideBasis = 'unknown';
   tape = new Tape(1 << 14);
   bids = new Map<number, number>(); asks = new Map<number, number>();

@@ -29,19 +29,19 @@ Every row shows symbol, description, asset (future, option on future, option, st
 <a id="capabilities"></a>
 ## Capability and rights matrix (F17.03)
 
-Per source and asset, each capability is yes · if entitled · conditional · not used (offered by the provider, not by TradeDesk) · no · synthetic · as recorded · unknown, with its reason. Provider facts (from LIVE_PROTOCOL, PROVIDER_ADAPTERS, SCHWAB_TRADER_API_REFERENCE, ALPACA_MARKET_DATA_REFERENCE):
+Per source and asset, each capability is yes · if entitled · conditional · not used (offered by the provider, not by TradeDesk) · no · synthetic · as recorded · unknown, with its reason. Provider facts (from LIVE_PROTOCOL, PROVIDER_ADAPTERS, SCHWAB_TRADER_API_REFERENCE):
 
-| | Rithmic futures | Schwab stocks/ETFs | Alpaca stocks/ETFs (October 30) | Simulator |
-|---|---|---|---|---|
-| Trades / aggressor | yes / yes (blank side stays unknown) | no (level 1: cumulative volume only) | yes / **inferred** by the quote rule (conditional; labelled, never mixed with an exchange-stated side) | synthetic |
-| Level 1 quotes | yes | yes | yes (NBBO on sip, IEX's quote on iex) | synthetic |
-| Market by price (level 2) | if entitled (refusal shown as rp) | with `level2Permissions` (the account has it): NYSE_BOOK and NASDAQ_BOOK added together per price, one snapshot a second per exchange, up to 15 levels each, with each level's market makers — two exchanges' displayed books, not the whole market ([LIVE_PROTOCOL](LIVE_PROTOCOL.md#schwab-books)) | no | synthetic |
-| Market by order, order ids | conditional: only when R\|Trader Pro is not an aggregator (`AGG`), and entitled | no | no (iceberg and absorption stay off) | synthetic |
-| Sequence / gap contract | no (desk detects gaps) | no | conditional: per-exchange trade ids, no sequence (back-fill after a reconnect) | no |
-| History | trade back-fill, minute/daily bars | minute/daily bars, no trades | trades (IEX prints on iex; recent sip needs Algo Trader Plus), minute/daily bars | synthetic |
-| Greeks / OI | OI from stats; options on the future need the CME options entitlement (Greeks modelled) | chains with provider Greeks/OI | not used (Schwab chains) | synthetic |
-| Corrections | not supplied | not applicable | yes (stream corrections and cancels by trade id) | synthetic |
-| Real time | yes | SIP when entitled, otherwise NFL (delayed or exchange subset; quote field `delayed`) | per feed: iex (one exchange), sip (consolidated), delayed_sip | — |
+| | Rithmic futures | Schwab stocks/ETFs | Simulator |
+|---|---|---|---|
+| Trades / aggressor | yes / yes (blank side stays unknown) | no (level 1: cumulative volume only) | synthetic |
+| Level 1 quotes | yes | yes | synthetic |
+| Market by price (level 2) | if entitled (refusal shown as rp) | with `level2Permissions` (the account has it): NYSE_BOOK and NASDAQ_BOOK added together per price, one snapshot a second per exchange, up to 15 levels each, with each level's market makers — two exchanges' displayed books, not the whole market ([LIVE_PROTOCOL](LIVE_PROTOCOL.md#schwab-books)) | synthetic |
+| Market by order, order ids | conditional: only when R\|Trader Pro is not an aggregator (`AGG`), and entitled | no | synthetic |
+| Sequence / gap contract | no (desk detects gaps) | no | no |
+| History | trade back-fill, minute/daily bars | minute/daily bars, no trades | synthetic |
+| Greeks / OI | OI from stats; options on the future need the CME options entitlement (Greeks modelled) | chains with provider Greeks/OI | synthetic |
+| Corrections | not supplied | not applicable | synthetic |
+| Real time | yes | SIP when entitled, otherwise NFL (delayed or exchange subset; quote field `delayed`) | — |
 
 Observed facts override the table: an aggregated route turns MBO off, a market's MBO/book seen ready turns it on, a refused price book turns depth off. A replay is "as recorded" for everything the source could send. Desk features list what they need (footprint: trades + side; DOM/heatmap: depth; iceberg: MBO + order ids + trades; gamma: Greeks/OI; candles/VWAP: trades or bar history …) and are **enabled**, **limited** (depends on an entitlement/route, synthetic or recorded) or **disabled** with the missing capabilities and their reasons. Shown in the instrument details and as the scanner's Data column (`T S Q D M H G`, lower case = conditional, `·` = not available; hover for the reasons). DOM/chart panels are other lanes; they can call `featureState` (not wired in this batch).
 
