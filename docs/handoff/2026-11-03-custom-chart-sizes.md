@@ -28,7 +28,7 @@ On Schwab markets, the menu's 120 and 250 days say the window pauses while they 
 
 The local gate and the review are reported on the PR. Tests walk every size from 1 to 1,439 minutes: the period divides the size and the hour, and Schwab's bar divides the size. Bars built from clock-aligned rows are compared with the true answer in open, high, low, close and volume, at 45 and 75 minutes from CME's open and at 45, 75, 90 and 120 from Eurex's. No test covers the continuous-series path.
 
-**Compared on real data before building, Rithmic ES over 4 days, against the sum of its 1-minute rows:** at 2, 3, 4, 5, 6, 10, 12, 15, 20, 30 and 60 minutes, price, volume and buy and sell sides all matched, in every one of 4,953 bars, with every row on the clock grid. Those are all the sizes this asks Rithmic for on CME's open. Eurex was not compared: this desk has no Eurex feed to compare on, and its sizes rest on the rule and the tests.
+**Compared on real data before building, Rithmic ES over 4 days, against the sum of its 1-minute rows:** at 2, 3, 4, 5, 6, 10, 12, 15, 20, 30 and 60 minutes, price, volume and buy and sell sides all matched, in every one of 4,953 bars, with every row on the clock grid. Those are all the sizes this asks Rithmic for on CME's open. Eurex was not compared: Rithmic lists its contracts, but asked for bars on `FDAX1226`, `FDAXZ6`, `FESXZ6` and `FGBLZ6` it returned none, so Eurex sizes rest on the rule and the tests.
 
 **Schwab, over 8 days:** prices identical in 5,986 bars; volume a few shares higher in 508 of them, at most 7 shares or 0.0014% where measured, and never lower.
 
