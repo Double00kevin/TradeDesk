@@ -968,7 +968,7 @@ test('desk: a short minute waits through a real reconnect; a partial answer is a
   const runtime = await mkdtemp(join(tmpdir(), 'td-alpaca-short2-'));
   const { DeskService } = await import('../server/desk/service.mjs');
   const base = Math.floor((Date.now() * 1000 - 900e6) / 60e6) * 60e6, minuteAt = k => base + k * 60e6, row = (k, i, s) => ({ t: iso(minuteAt(k) + 1e6 * (1 + (i % 50))), x: 'V', p: 500.02, s, c: ['@'], i: 1000 * (k + 1) + i, z: 'B' });
-  const tape = new Map(); for (let k = 0; k < 6; k++) tape.set(k, [row(k, 1, 10), row(k, 2, 20), row(k, 3, 30)]);
+  const tape = new Map(); for (let k = 0; k < 8; k++) tape.set(k, [row(k, 1, 10), row(k, 2, 20), row(k, 3, 30)]);
   let answer = rows => rows, armed = false, hang = null;
   const f = await fakeAlpaca({ rest: async (path, url) => {
     if (path === '/v2/stocks/quotes') return [200, { quotes: { SPY: [] }, next_page_token: null }];
@@ -981,8 +981,8 @@ test('desk: a short minute waits through a real reconnect; a partial answer is a
     return [200, { trades: { SPY: answer(rows) }, next_page_token: null }];
   } });
   const autoconnect = process.env.TRADEDESK_DESK_AUTOCONNECT; delete process.env.TRADEDESK_DESK_AUTOCONNECT; process.env.TRADEDESK_DAY_KEYFRAMES = '0';
-  const desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none', simulatorOptions: { historyHours: 0.05 }, alpacaOptions: { store: new MemoryCredStore({ [ALPACA_TARGET]: bundleText() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, retryDelays: [0.05], factsDelayMs: 5, log: () => {} } });
-  desk.shortMinuteDelayMs = 60; desk.shortMinuteRetryMs = 60; desk.shortMinuteTimeoutMs = 200;
+  const desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none', simulatorOptions: { historyHours: 0.05 }, alpacaOptions: { store: new MemoryCredStore({ [ALPACA_TARGET]: bundleText() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, retryDelays: [0.5], factsDelayMs: 5, log: () => {} } });
+  desk.shortMinuteDelayMs = 60; desk.shortMinuteRetryMs = 60; desk.shortMinuteTimeoutMs = 5000;
   const printed = []; const log = console.log; console.log = (...a) => { if (/short minute/.test(String(a[0]))) printed.push(a[0]); else log(...a); };
   const asked = k => f.calls.api.filter(c => c.path === '/v2/stocks/trades' && c.params.start === iso(minuteAt(k)) && c.params.end === iso(minuteAt(k) + 60e6 - 1)).length;
   const short = k => [{ T: 't', S: 'SPY', ...tape.get(k)[0] }, { T: 'b', S: 'SPY', o: 500, h: 500, l: 500, c: 500, v: 60, n: 3, vw: null, t: iso(minuteAt(k)) }];
@@ -992,30 +992,36 @@ test('desk: a short minute waits through a real reconnect; a partial answer is a
     await until(() => m.subscription.state === 'subscribed' && m.historyState === 'merged');
     m.sessionStart = Math.min(m.sessionStart, base); armed = true;
     // The stream drops inside the delay: the minute waits and is fetched after the reconnect, with the two missing prints.
-    desk.shortMinuteDelayMs = 400;
+    desk.shortMinuteDelayMs = 150;
     f.push(short(0)); await until(() => m.shortMinutes?.pending.size === 1);
-    f.dropAll(); await until(() => m.tape.length === 3, 6000);
-    assert.equal(asked(0), 1); assert.deepEqual([...m.tape.size.subarray(0, 3)], [10, 20, 30]);
+    f.dropAll(); await until(() => m.shortMinutes.waits > 0, 6000); // the timer fired while the source was down: nothing asked, nothing forgotten
+    assert.equal(asked(0), 0);
+    await until(() => m.tape.length === 3, 6000);
+    assert.equal(asked(0), 1); assert.deepEqual([...m.tape.size.subarray(0, 3)], [10, 20, 30]); assert.equal(m.shortMinutes.waits, 0);
     desk.shortMinuteDelayMs = 60; await until(() => m.historyState === 'merged');
     // A partial answer (the provider's history not yet holding the newest prints): asked once more, then whole. Asked no third time.
     let calls = 0; answer = rows => (++calls === 1 ? rows.slice(0, 2) : rows);
     f.push(short(1)); await until(() => m.tape.length === 6, 6000); await pause(250);
     assert.equal(asked(1), 2); answer = rows => rows;
     // A request that never answers: closed at its time limit; the history is not failed and no refill from the session start follows.
-    let release; hang = new Promise(r => { release = r; }); const before = f.calls.api.filter(c => c.path === '/v2/stocks/trades').length;
-    f.push(short(2)); await until(() => printed.some(p => /not completed/.test(p)), 6000); await until(() => m.historyWindows.size === 0);
-    assert.deepEqual([m.tape.length, m.historyState], [7, 'merged']);
-    hang = null; release(); await pause(120);
+    let release; hang = new Promise(r => { release = r; }); const before = f.calls.api.filter(c => c.path === '/v2/stocks/trades').length; desk.shortMinuteTimeoutMs = 200;
+    f.push(short(2)); await until(() => printed.filter(p => /not completed/.test(p)).length === 2, 6000); await until(() => m.historyWindows.size === 0); // asked once more, then given up
+    assert.deepEqual([m.tape.length, m.historyState, asked(2)], [7, 'merged', 2]);
+    hang = null; release(); await pause(120); desk.shortMinuteTimeoutMs = 5000;
     assert.deepEqual([m.tape.length, m.historyState], [7, 'merged'], 'the late answer changes nothing');
-    assert.equal(f.calls.api.filter(c => c.path === '/v2/stocks/trades').length - before, 1 + (asked(2) > 1 ? asked(2) - 1 : 0), 'no refill');
+    assert.equal(f.calls.api.filter(c => c.path === '/v2/stocks/trades').length - before, 2, 'no refill');
     // A failed session stays failed although a minute was repaired.
     m.historyState = 'failed';
     f.push(short(3)); await until(() => m.tape.length === 10, 6000); await until(() => !m.shortMinutes.running);
-    assert.equal(m.historyState, 'failed'); m.historyState = 'merged';
+    assert.equal(m.historyState, 'failed');
+    // The same when the merge runs in pieces and the request times out (the production path of a large tape).
+    desk.mergePiecesFrom = 1; hang = new Promise(r => { release = r; }); desk.shortMinuteTimeoutMs = 200; const n0 = printed.filter(p => /not completed/.test(p)).length;
+    f.push(short(5)); await until(() => printed.filter(p => /not completed/.test(p)).length === n0 + 2 && !m.shortMinutes.running, 6000); await until(() => m.historyWindows.size === 0 && !m.merging);
+    assert.equal(m.historyState, 'failed', 'a timed-out repair merged in pieces does not clear it'); hang = null; release(); await pause(60); desk.mergePiecesFrom = undefined; desk.shortMinuteTimeoutMs = 5000; m.historyState = 'merged';
     // A market removed inside the delay is not fetched and leaves no window in the recording.
-    desk.shortMinuteDelayMs = 150; f.push(short(4)); await until(() => m.shortMinutes.pending.size === 1);
+    desk.shortMinuteDelayMs = 150; f.push(short(6)); await until(() => m.shortMinutes.pending.size === 1);
     await desk.removeInstrument('alpaca|US:SPY'); await pause(300);
-    assert.equal(asked(4), 0);
+    assert.equal(asked(6), 0);
   } finally { console.log = log; await desk.stop().catch(() => {}); f.close(); await rm(runtime, { recursive: true, force: true }); if (autoconnect !== undefined) process.env.TRADEDESK_DESK_AUTOCONNECT = autoconnect; }
 });
 

@@ -406,7 +406,7 @@ export class DeskService {
     if ((type === 'T' || type === 'TC' || type === 'HTE') && this.tickHistory.open.size && this.tickHistory.take(name, line)) return; // a tick-history request's rows (DEFINITIONS #tick-history)
     // Schwab entitlement and data-state facts (LOGIN status, offers, real-time/delayed per symbol, hours, streamer notices).
     if (type === 'SCAP') { this.sourceStatus[name].facts = line[1] && typeof line[1] === 'object' ? line[1] : null; return; }
-    if (type === 'TS') { const market = this.markets.get(name + '|' + line[1]); if (market) this.repairShortMinute(name, market, line[2], line[3]); return; }
+    if (type === 'TS') { const market = this.markets.get(name + '|' + line[1]); if (market) this.repairShortMinute(name, market, line[2], line[3], line[4] ? 1 : 0); return; }
     // Request/response messages.
     const request = typeof line[1] === 'number' && line[1] > 0 ? this.requests.get(name + ':' + line[1]) : null;
     switch (type) {
@@ -673,8 +673,8 @@ export class DeskService {
    * later, in its own history window: the merge inserts only what the tape lacks, a row whose trade id the tape holds is dropped, and
    * the window's lines are recorded, so a replay merges at the same place. One request at a time per market (minutes that fell short
    * meanwhile go together), SHORT_MINUTE_MAX per session. The minutes wait through a reconnect (its seam window starts at the last tape
-   * time, after the hole); an answer with fewer rows than the bar said is asked once more. A failed or timed-out request is logged and
-   * leaves the market's history state as it was.
+   * time, after the hole); an answer with fewer rows than the bar said, or none in time, is asked once more (not after a subscription inside the minute, whose
+   * back-fill normally holds them already). A failed or timed-out request is logged and leaves the market's history state as it was.
    */
   repairShortMinute(name, market, minuteUs, short = 1, tries = 0) {
     if (name !== 'alpaca' || String(market.id).startsWith('replay-') || market.replayClock) return;
@@ -700,21 +700,21 @@ export class DeskService {
     if (r.used >= SHORT_MINUTE_MAX) { if (!r.capped) { r.capped = true; console.log(label + 'not fetched: ' + SHORT_MINUTE_MAX + ' repairs this session, no more until the next'); } return; }
     r.used++; r.running = true;
     const { exchange, symbol } = splitKey(market.key), id = this.nextRequest++, start = minutes[0] / 1e6, end = (minutes[minutes.length - 1] + 60e6) / 1e6;
-    const want = entries.reduce((t, e) => t + e[1].short, 0), tried = entries.some(e => e[1].tries > 0), failedBefore = market.historyState === 'failed';
+    const want = entries.reduce((t, e) => t + e[1].short, 0), failedBefore = market.historyState === 'failed';
+    const askAgain = () => { const again = entries.filter(e => !e[1].tries); if (!again.length) return; const t = setTimeout(() => { for (const [minute, e] of again) this.repairShortMinute(name, market, minute, e.short, 1); }, this.shortMinuteRetryMs ?? SHORT_MINUTE_RETRY_MS); t.unref?.(); };
     this.openHistoryWindow(name, market, 'short-minute', start, id);
     try {
       await this.request(name, { op: 'trades', ex: exchange, sym: symbol, start, end, repair: true }, this.shortMinuteTimeoutMs ?? SHORT_MINUTE_TIMEOUT_MS, id);
       while (market.merging) await market.merging;
       const last = market.historyLast, inserted = last?.request === id ? last.inserted : null;
       console.log(label + (inserted == null ? 'fetched' : 'the bar said ' + want + ' missing, inserted ' + inserted));
-      if (inserted != null && inserted < want && !tried) { // the provider's history may not hold the newest prints yet
-        const t = setTimeout(() => { for (const [minute, e] of entries) this.repairShortMinute(name, market, minute, e.short, 1); }, this.shortMinuteRetryMs ?? SHORT_MINUTE_RETRY_MS); t.unref?.();
-      }
+      if (inserted != null && inserted < want) askAgain(); // the provider's history may not hold the newest prints yet
     } catch (e) { // closed as an empty answer, recorded the same, so the market's history state is not marked failed by one minute's repair
       const line = ['HTE', id, market.key, 7]; this.recorder?.write(name, line);
       if (market.mergeQueue) market.mergeQueue.push({ name, line }); else this.mergeLive(name, market, id, 7);
-      console.log(label + 'not completed (' + String(e?.message || e) + ')');
+      console.log(label + 'not completed (' + String(e?.message || e) + ')'); askAgain();
     } finally {
+      while (market.merging) await market.merging; // the window's close may still be running in pieces
       if (failedBefore && market.historyState === 'merged') { market.historyState = 'failed'; this.resnapshot(market); } // a repaired minute does not make a failed session whole
       r.running = false; this.scheduleShortMinutes(name, market);
     }

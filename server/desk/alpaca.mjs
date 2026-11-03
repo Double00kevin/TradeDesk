@@ -33,6 +33,8 @@ export const FEEDS = Object.freeze({
 });
 export const DEFAULT_FEED = 'iex';
 export const SYMBOL = /^[A-Z][A-Z0-9.\-]{0,11}$/;
+/** A repair's own limit, under the desk's 60 s for the request: no row of a closed window is sent. */
+const REPAIR_DEADLINE_MS = 45000;
 /** HTE / BARE result codes as the desk reads them (server/desk/market.mjs mergeHistory, service.mjs finish): 0 done, 7 no data in the range (not a failure), anything else a failure. */
 export const RP = Object.freeze({ ok: 0, empty: 7, failed: 1 });
 const KEYS_NEEDED = 'Alpaca keys needed — run TradeDesk.cmd alpaca-keys';
@@ -504,8 +506,8 @@ export class AlpacaSource {
     this.emit(['MB', key, b.time, b.open, b.high, b.low, b.close, b.volume]);
     // The bar counts prints the stream did not deliver (a whole minute lost has no record at all): the desk fetches that minute back
     // (DeskService.repairShortMinute), also after a subscription inside the minute: a reconnect's seam window starts at the last tape print, after any hole. The merge drops what the tape holds.
-    const held = agg ? agg.n + (agg.x || 0) : 0, subscribed = agg || (subUs != null && subUs < b.time);
-    if (b.trades > held && subscribed) this.emit(['TS', key, b.time, b.trades - held]);
+    const held = agg ? agg.n : 0, subscribed = agg || (subUs != null && subUs < b.time);
+    if (b.trades > held && subscribed) this.emit(['TS', key, b.time, b.trades - held, subscribedInside ? 1 : 0]);
   }
   /**
    * Trade correction → 'TR' naming the original trade (the corrected id is remembered for a later cancel). A correction
@@ -602,7 +604,7 @@ export class AlpacaSource {
     // one refill per session). The desk abandons a request after 300 s: past the source's own deadline the rows fetched so far are
     // ended as failed rather than fetched for nothing.
     const alive = () => this.wanted && gen === this.restGen && this.subs.has(sym);
-    const live = (deadline = true) => { if (!this.wanted || gen !== this.restGen || !this.subs.has(sym)) throw Error('stopped'); if (deadline && this.now() - began > this.historyDeadlineMs) throw Error('deadline ' + Math.round(this.historyDeadlineMs / 1000) + ' s'); }; // the deadline is checked before a request, never after a fetched page (its rows are always emitted)
+    const live = (deadline = true) => { if (!this.wanted || gen !== this.restGen || !this.subs.has(sym)) throw Error('stopped'); if ((deadline || c.repair) && this.now() - began > (c.repair ? Math.min(REPAIR_DEADLINE_MS, this.historyDeadlineMs) : this.historyDeadlineMs)) throw Error('deadline ' + Math.round(this.historyDeadlineMs / 1000) + ' s'); }; // the deadline is checked before a request, never after a fetched page (its rows are always emitted)
     try {
       if (!(endUs > startUs)) { h.result = 'empty'; this.emit(['HTE', c.id, key, RP.empty]); this.noteFacts(); return; }
       const ring = new QuoteRing(Infinity);

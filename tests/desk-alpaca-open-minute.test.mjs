@@ -58,7 +58,7 @@ const missing = JSON.parse(readFileSync(new URL('./fixtures/alpaca-open-minute-m
 const restRow = ([t, p, size, codes, x, z, id]) => ({ t: isoUs(t), p, s: size, c: codes ? codes.split(',') : [], x, z, i: id.slice(id.indexOf(':') + 1) });
 const liveLines = (sym, s, key) => s.prints.map(r => { const row = restRow(r); return tradeLine(key, row, { cb: 'U', receiveUs: r[0] }); });
 
-test('the source asks for the short minute back: the recorded opening minute says how many prints; an agreeing bar, a desk with more and excluded prints do not ask', () => {
+test('the source asks for the short minute back: the recorded opening minute says how many prints; an agreeing bar and a desk with more do not ask', () => {
   for (const [sym, want] of Object.entries(LOGGED)) {
     const s = fx.symbols[sym], lines = [], src = new AlpacaSource({ log: () => {}, now: () => s.bar.t / 1000 + 61e3 });
     src.emit = l => lines.push(l);
@@ -66,7 +66,7 @@ test('the source asks for the short minute back: the recorded opening minute say
       src.subs.add(sym); src.subAt.set(sym, s.bar.t - 3600e6);
       src.data(s.prints.map(r => ({ T: 't', S: sym, ...restRow(r) })));
       src.data([{ T: 'b', S: sym, o: s.bar.o, h: s.bar.h, l: s.bar.l, c: s.bar.c, v: s.bar.v, n: s.bar.n, vw: null, t: isoUs(s.bar.t) }]);
-      assert.deepEqual(lines.filter(l => l[0] === 'TS'), [['TS', 'US:' + sym, s.bar.t, want.n - want.deskN]], sym);
+      assert.deepEqual(lines.filter(l => l[0] === 'TS'), [['TS', 'US:' + sym, s.bar.t, want.n - want.deskN, 0]], sym);
     } finally { clearTimeout(src.factsTimer); }
   }
   const t0 = Date.UTC(2026, 10, 2, 19, 27) * 1000, bar = (v, n, t = t0) => ({ T: 'b', S: 'SPY', o: 1, h: 1, l: 1, c: 1, v, n, vw: null, t: isoUs(t) });
@@ -75,7 +75,7 @@ test('the source asks for the short minute back: the recorded opening minute say
   assert.deepEqual(run(before, [print(1), print(2), bar(200, 2)]), [], 'the bar agrees');
   assert.deepEqual(run(before, [print(1), print(2), bar(100, 1)]), [], 'the desk holds more than the bar');
   assert.deepEqual(run(t0 + 30e6, [print(1), bar(300, 3)]), [2], 'subscribed inside the minute: a reconnect seam starts after any hole, so it asks too; the merge drops what the tape holds');
-  assert.deepEqual(run(before, [print(1), { ...print(2), c: ['M'] }, bar(100, 2)]), [], 'the second print was excluded by the condition rule, not missing');
+  assert.deepEqual(run(before, [print(1), { ...print(2), c: ['M'] }, bar(100, 2)]), [1], 'the bar counts one more than the tape holds, as the bar check itself compares; a print the condition rule excludes stays out of the merge');
   assert.deepEqual(run(before, [print(1), print(2), bar(500, 5)]), [3], 'three prints short');
   assert.deepEqual(run(before, [bar(500, 5)]), [5], 'a whole minute lost: no record of it, the bar still names it');
   assert.deepEqual(run(null, [bar(500, 5)]), [], 'a bar with no record and no subscription time says nothing');
