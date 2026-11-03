@@ -327,6 +327,12 @@ test('the gamma panel\'s chain size: a wider chain reaches only this panel, its 
   expiry.value = farDate; expiry.dispatchEvent({ type: 'change' }); await settle(); await turn();
   assert.match(p.element.textContent, /expiries 2027-06-18/);
   assert.equal(ctx.gammaChoice(id).sel.expiries, 'near', 'the chart is not given a date it does not have');
+  // A refused refresh in a running panel: the date stays wanted and returns with the wider chain, and no label names a date the numbers are not from.
+  refuse = true; size.dispatchEvent({ type: 'change' }); await settle(); await turn();
+  assert.equal(p.state().expiry, farDate); assert.equal(expiry.value, 'near'); assert.match(p.element.querySelector('.gamma-expiry-note').textContent, /needs the wider chain, which has not arrived/);
+  assert.match(p.element.textContent, /expiries 2026-10-23, 2026-10-30/); assert.doesNotMatch(p.element.textContent, /expiry 2027-06-18 ×/);
+  refuse = false; size.dispatchEvent({ type: 'change' }); await settle(); await turn();
+  assert.equal(expiry.value, farDate); assert.equal(p.state().expiry, farDate); assert.match(p.element.textContent, /expiries 2027-06-18/); assert.equal(p.element.querySelector('.gamma-expiry-note'), null);
   // Back to the standard size: the select, the numbers and the chart all follow, at once.
   size.value = 'standard'; size.dispatchEvent({ type: 'change' }); await settle(); await turn();
   assert.equal(asked.at(-1), null); assert.equal(expiry.value, 'near'); assert.equal(ctx.gammaChoice(id).sel.expiries, 'near');

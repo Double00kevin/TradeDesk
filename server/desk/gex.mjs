@@ -577,7 +577,7 @@ export class GexService {
       const packed = this.timed(label + ' pack', () => packChain({ source: 'schwab', underlying: symbol, spot: chain.anchor.underlyingPrice, last: chain.last, capturedAt: received, quoteTime: chain.quoteTime, delayed: chain.delayed, gammaFrom: 'provider (Schwab chain)', contracts: chainContracts(chain) }));
       return { packed, at: received, truncated: chain.truncated };
     })();
-    this.wideChains.set(key, { pending });
+    this.wideChains.set(key, { pending, startedAt: now });
     // One held per symbol and size, and old ones go at the next wider fetch, since these are the largest replies the desk keeps.
     for (const [k, e] of this.wideChains) if (e.at && now - e.at > 3 * WIDE_CHAIN_MAX_AGE_MS) this.wideChains.delete(k);
     try { const entry = await pending; this.wideChains.set(key, entry); return entry; }
@@ -706,7 +706,9 @@ export class GexService {
           const spec = CHAIN_SIZES[size]; let timer = null;
           try {
             const asked = this.wideChain(sym, size); asked.catch(() => {}); // a late failure is kept in wideChains
-            const w = await Promise.race([asked, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('no answer yet')), this.wideWaitMs); })]);
+            // The wait runs from when the request started, not from each ask: a panel asks again on every new gamma result and keeps only the newest reply.
+            const started = this.wideChains.get(sym + '|' + size)?.startedAt ?? this.clock(), left = Math.max(0, this.wideWaitMs - (this.clock() - started));
+            const w = await Promise.race([asked, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('no answer yet')), left); })]);
             out.chain = w.packed; out.wide = { size, label: spec.label, days: spec.days, at: w.at, truncated: w.truncated }; out.note = '';
           } catch (e) { out.note = 'Schwab did not answer ' + sym + ' with ' + spec.label + ' (' + String(e.message || e) + ')' + (out.chain ? '; showing the standard chain.' : '; no standard chain yet.'); }
           finally { clearTimeout(timer); }

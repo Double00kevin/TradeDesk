@@ -10,7 +10,7 @@ A wider choice fills this panel's own profile, activity levels, coverage, zero g
 
 **Nothing else moves.** The GEX levels, the chart, alerts, the heatmap and the recorded chains keep the standard chain. The panel's level table is still the standard chain's. If you pick an expiry only the wider chain has, the chart reads nearest 2 for its hedging column and overlay. A wider chain is fetched at most every 5 minutes per symbol and size, and it is not recorded.
 
-If Schwab refuses a size or has not answered in 20 seconds, the panel says so and shows the standard chain. All strikes failed on `$SPX` and `$NDX` when tried. A saved far expiry stays saved while the wider chain is away. A wider chain is asked for only on a live market already on a Schwab chain with Schwab connected: never on a replay, where today's chain would be future data.
+If Schwab refuses a size or has not answered 20 seconds after the request started, the panel says so and shows the standard chain. All strikes failed on `$SPX` and `$NDX` when tried. A far expiry you chose stays chosen while the wider chain is away, and comes back with it, including after the heatmap view. A wider chain is asked for only on a live market already on a Schwab chain with Schwab connected: never on a replay, where today's chain would be future data.
 
 ## What changed
 
@@ -21,7 +21,7 @@ If Schwab refuses a size or has not answered in 20 seconds, the panel says so an
 
 ## Checks
 
-The local gate and the review are reported on the PR. Tests cover the request Schwab gets, the 5-minute limit, a refusal falling back, no level or capture being touched, and the real panel under the fake browser.
+The local gate and the review are reported on the PR. Tests cover the request Schwab gets, the 5-minute limit, a refusal falling back, a slow answer, no capture, series or standard chain being touched, and the real panel under the fake browser.
 
 **Measured on real data, in market hours and after the close, November 3:**
 
@@ -40,7 +40,7 @@ Contracts per chain, each answered in 1 to 4.5 seconds. None read as cut short. 
 - **The farther dates are not seen on the desk yet**, nor how the panel draws 8,134 contracts. The live check does that.
 - **A wider chain is up to 5 minutes old**, while the levels above it follow the standard chain.
 - Live option updates reach the standard chain only.
-- **A wide selection is heavy.** "All" on 8,160 contracts took about 1.25 seconds to work out the envelopes and 0.47 for the hedging view, on synthetic data. The envelopes now run only when the chain or selection changes. The hedging view still reruns on every print, so with that view and "All" on a wide chain the desk window can lag.
+- **A wide selection is heavy.** "All" on 8,160 contracts took about 1.25 seconds to work out the envelopes and 0.47 for the hedging view, on synthetic data. The envelopes now run only when the chain or selection changes, including across the panel's repeated asks for the same held chain. The hedging view still reruns on every print, so with that view and "All" on a wide chain the desk window can lag.
 - An all-strikes request is refused on indexes as measured; another day may differ.
 - As-of views and replays use the recorded standard chains, and futures options have no wider size.
 
@@ -51,4 +51,4 @@ Contracts per chain, each answered in 1 to 4.5 seconds. None read as cut short. 
 3. Back to the standard size: the same numbers as before.
 4. The chart's gamma levels do not change while the panel's choice changes.
 5. Picking a date in 2027: the chart's options views stay filled.
-6. "All" on `$SPX` at 400 days: the window stays usable.
+6. "All" on SPY and on `$SPX` at 400 days: the window stays usable. SPY matters more here, because its gamma result changes far more often.

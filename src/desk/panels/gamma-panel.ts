@@ -88,7 +88,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   expiry.addEventListener('change', () => { pendingExpiry = null; expiryNote = ''; });
   for (const [el, key] of [[weight, 'weight'], [split, 'split'], [expiry, 'expiry'], [dteWindow, 'window'], [range, 'range'], [units, 'units'], [sign, 'sign'], [carry, 'carry']] as [HTMLSelectElement, string][]) el.addEventListener('change', () => { state[key] = el.value; seen = ''; publish(); });
   asOf.addEventListener('change', () => { chainKey = ''; void loadChain(); });
-  chainSize.addEventListener('change', () => { state.chainSize = chainSize.value; chainKey = ''; void loadChain(); });
+  chainSize.addEventListener('change', () => { state.chainSize = chainSize.value; chainKey = ''; expiryNote = ''; void loadChain(); });
   view.addEventListener('change', () => { state.view = view.value; seen = ''; heatKey = ''; chainKey = ''; });
   canvas.addEventListener('mousemove', e => { const r = canvas.getBoundingClientRect(); hover = { x: e.clientX - r.left, y: e.clientY - r.top }; if (view.value === 'heatmap') seen = ''; });
   canvas.addEventListener('mouseleave', () => { hover = null; if (view.value === 'heatmap') seen = ''; });
@@ -113,7 +113,10 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
       const r = await ctx.stores.requestChain(id, at, size);
       if (n !== loading || id !== marketId) return;
       askedSize = size;
-      reply = r; if (r.chain) r.chain = anchorChain(unpackChain(r.chain)); // the same anchor price as the server's levels (docs/OPTIONS.md §7)
+      // The same wider chain again (it is held 5 minutes, and the panel asks on every new gamma result): the object is kept, so what it took to work out stays worked out.
+      const same = r.wide && reply?.wide?.size === r.wide.size && r.chain && reply?.chain && r.chain.capturedAt === reply.chain.capturedAt && r.chain.underlying === reply.chain.underlying;
+      const held = same ? reply!.chain : null;
+      reply = r; if (held) r.chain = held; else if (r.chain) r.chain = anchorChain(unpackChain(r.chain)); // the same anchor price as the server's levels (docs/OPTIONS.md §7)
       fillCaptures(r);
     } catch (e) { if (n === loading) reply = { underlying: null, chain: null, ratio: null, ratioBasis: null, captures: [], asOf: at, note: (e as Error).message, captureError: null }; }
     seen = '';
@@ -149,9 +152,11 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     const [minDte, maxDte] = dteWindow.value.split(':').map(Number);
     return { expiries: pendingExpiry ?? expiry.value, strikes: kind, count: kind === 'count' ? Number(n) : 40, pct: kind === 'pct' ? Number(n) : 5, minDte, maxDte };
   }
+  /** A date only the wider chain has, while that chain is away: it stays saved, and the view shows nearest 2 meanwhile (a refused or slow request is not a changed choice). */
+  function holdingExpiry() { return Boolean(pendingExpiry && !reply?.wide && chainSize.value !== 'standard' && selection().expiries !== pendingExpiry); }
   /** What this panel's own view selects: a longer chain's days replace the 45-day edge, and its farther dates can be chosen. */
   function viewSelection() {
-    const s = rawSelection(), days = reply?.wide?.days ?? 45;
+    const raw = rawSelection(), s = holdingExpiry() ? { ...raw, expiries: 'near' } : raw, days = reply?.wide?.days ?? 45;
     return days > 45 ? { ...s, days, maxDte: s.maxDte === 45 ? days : s.maxDte } : s;
   }
   function render(g: GexResult | null, s: MarketStore | null) {
@@ -197,9 +202,8 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     let picked = selectChain(chain, viewSelection());
     // A saved expiry date (reopen; docs/OPTIONS.md#expiry-reopen) is chosen once the chain shows it; else say so and fall back.
     let restored: string | null = null;
-    if (pendingExpiry && !reply?.wide && chainSize.value !== 'standard' && selection().expiries !== pendingExpiry) {
-      // A saved date only the wider chain has: it stays saved while that chain is away (a refused request is not a changed choice).
-      expiryNote = 'Saved expiry ' + pendingExpiry + ' needs the wider chain, which has not arrived; showing the nearest 2 expiries.'; restored = 'near'; picked = selectChain(chain, { ...viewSelection(), expiries: 'near' });
+    if (holdingExpiry()) {
+      expiryNote = 'Saved expiry ' + pendingExpiry + ' needs the wider chain, which has not arrived; showing the nearest 2 expiries.'; restored = 'near';
     } else if (pendingExpiry) {
       const want = pendingExpiry; pendingExpiry = null;
       if ((picked.expirations as string[]).includes(want)) { restored = want; expiryNote = ''; }
@@ -212,7 +216,9 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
     expiry.replaceChildren(...EXPIRY_CHOICES.map(([v, l]) => opt(doc, v, v === 'all' ? 'All ≤ ' + days + ' days' : l)), ...dates.map(d => opt(doc, d, expLabel(d))));
     expiry.value = prevExp;
     if (expiry.value !== prevExp) { // a date from a wider chain, after going back: the numbers and the chart follow the select
-      expiry.value = 'near'; expiryNote = 'Expiry ' + prevExp + ' is not in this chain; showing the nearest 2 expiries.';
+      expiry.value = 'near';
+      if (chainSize.value !== 'standard' && !reply?.wide) { pendingExpiry = prevExp; expiryNote = 'Saved expiry ' + prevExp + ' needs the wider chain, which has not arrived; showing the nearest 2 expiries.'; } // still wanted: it comes back with that chain
+      else expiryNote = 'Expiry ' + prevExp + ' is not in this chain; showing the nearest 2 expiries.';
       picked = selectChain(chain, viewSelection()); publish();
     }
     const p = optionProfile(picked, { weight: weight.value, units: units.value, sign: sign.value, spot: chain.spot, underlyingPointValue: chain.underlyingPointValue ?? 1, project });
