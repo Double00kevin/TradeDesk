@@ -35,6 +35,6 @@ Not seen: a short minute repaired on the live stream, a late print dropped, a re
 ## Desk checklist (Claude, Tuesday November 3 during market hours)
 
 1. `runtime\desk\server.log`: after an `alpaca bar check` line saying the desk fetches that minute back, a line `alpaca short minute … the bar said N missing, inserted N` about five seconds later. The first minute after a desk start asks too; inserting little there is normal.
-2. At the close, re-run the day's comparison (`runtime\claude-evidence\alpaca-gap-20261102\gap-scan.mjs` with the new date): live plus fetched against Alpaca's bars, minute by minute.
+2. At the close, re-run the day's comparison (`runtime\claude-evidence\alpaca-gap-20261102\gap-scan.mjs` takes the day and symbol): add its `live` and `hist` columns and compare with Alpaca's bars, minute by minute.
 3. No "history failed" on a stock chart because of a repair.
-4. The one-a-second ping of the router and a public address, lined up with the late seconds, to settle line against Alpaca (`gap-sec.mjs`).
+4. Before the open, start a one-a-second ping of the router and a public address, written to a log (not built yet). At the close, line it up with the late seconds, to settle line against Alpaca (a copy of `gap-sec.mjs`, whose date is fixed in the script).
