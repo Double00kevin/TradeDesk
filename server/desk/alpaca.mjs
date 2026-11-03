@@ -488,16 +488,21 @@ export class AlpacaSource {
   bar(sym, key, m) {
     const b = barOf(m); if (!b) return;
     const agg = this.minute.get(sym)?.get(b.time), check = this.facts.barChecks[sym] ||= { agreed: 0, disagreed: 0, last: null };
+    const subUs = this.subAt.get(sym), subscribedInside = subUs != null && subUs >= b.time && subUs < b.time + 60e6;
     if (agg) {
       const same = agg.v === b.volume && agg.n === b.trades;
       if (same) check.agreed++; else {
-        const subUs = this.subAt.get(sym), why = barCheckReason(b, agg, subUs != null && subUs >= b.time && subUs < b.time + 60e6);
+        const why = barCheckReason(b, agg, subscribedInside);
         check.disagreed++; check.last = { minute: b.time, provider: { volume: b.volume, trades: b.trades }, desk: { volume: agg.v, trades: agg.n, excluded: agg.x }, why };
         if (!this.loggedBars.has(sym + b.time)) { this.loggedBars.add(sym + b.time); if (this.loggedBars.size > 2000) this.loggedBars.clear(); this.log('[desk] alpaca bar check ' + sym + ' ' + new Date(b.time / 1000).toISOString().slice(11, 16) + 'Z: provider volume ' + b.volume + ' / ' + b.trades + ' trades, the desk\'s own prints ' + agg.v + ' / ' + agg.n + ' — ' + why + '; the desk\'s own bars are used'); }
       }
       this.noteFacts();
     }
     this.emit(['MB', key, b.time, b.open, b.high, b.low, b.close, b.volume]);
+    // The bar counts prints the stream did not deliver (a whole minute lost has no record at all): the desk fetches that minute back
+    // (DeskService.repairShortMinute). A subscription inside the minute is covered by its own back-fill.
+    const held = agg ? agg.n + (agg.x || 0) : 0, subscribed = agg ? !subscribedInside : subUs != null && subUs < b.time;
+    if (b.trades > held && subscribed) this.emit(['TS', key, b.time, b.trades - held]);
   }
   /**
    * Trade correction → 'TR' naming the original trade (the corrected id is remembered for a later cancel). A correction
@@ -586,9 +591,9 @@ export class AlpacaSource {
    * the history failed); a stop or a feed change aborts it (HTE 1).
    */
   async history(c, key, sym) {
-    const nowUs = this.now() * 1000, endUs = Math.min(nowUs, (c.end > 0 ? c.end : Infinity) * 1e6), startUs = Math.max(0, (c.start || 0) * 1e6), gen = this.restGen, began = this.now();
-    const running = this.facts.history[sym]; if (running?.result === 'loading') { for (const k of Object.keys(this.facts.history)) if (k.startsWith(sym + ' #')) delete this.facts.history[k]; this.facts.history[sym + ' #' + running.request] = running; } // a reconnect back-fill while the session one still runs: both stay visible (one archived entry per symbol)
-    const h = this.facts.history[sym] = { request: c.id, rows: 0, pages: 0, quotePages: 0, quotes: 0, quoteWindowsCut: 0, sideInferred: 0, sideFromLive: 0, sideUnknown: 0, notCounted: 0, droppedAfterEnd: 0, startUs, endUs, result: 'loading' };
+    const nowUs = this.now() * 1000, endUs = Math.min(nowUs, (c.end > 0 ? c.end : Infinity) * 1e6 - (c.repair ? 1 : 0)), startUs = Math.max(0, (c.start || 0) * 1e6), gen = this.restGen, began = this.now(); // a repair's end is the next minute's first microsecond, not part of the window
+    const running = c.repair ? null : this.facts.history[sym]; if (running?.result === 'loading') { for (const k of Object.keys(this.facts.history)) if (k.startsWith(sym + ' #')) delete this.facts.history[k]; this.facts.history[sym + ' #' + running.request] = running; } // a reconnect back-fill while the session one still runs: both stay visible (one archived entry per symbol)
+    const h = this.facts.history[c.repair ? sym + ' #short-minute' : sym] = { request: c.id, rows: 0, pages: 0, quotePages: 0, quotes: 0, quoteWindowsCut: 0, sideInferred: 0, sideFromLive: 0, sideUnknown: 0, notCounted: 0, droppedAfterEnd: 0, startUs, endUs, result: 'loading' };
     // A stop, a feed change or an unsubscribe aborts; a stream reconnect does not (the REST back-fill does not depend on the stream). An
     // aborted window reads failed, and the desk asks for it once more from the session start on the next reconnect (DeskService.subscribe,
     // one refill per session). The desk abandons a request after 300 s: past the source's own deadline the rows fetched so far are
@@ -628,7 +633,7 @@ export class AlpacaSource {
       } while (token);
       h.result = h.rows ? 'ok' : 'empty'; this.emit(['HTE', c.id, key, h.rows ? RP.ok : RP.empty]);
     } catch (e) {
-      h.result = 'failed: ' + String(e.message || e); this.emit(['HTE', c.id, key, RP.failed]);
+      h.result = 'failed: ' + String(e.message || e); this.emit(['HTE', c.id, key, c.repair ? RP.empty : RP.failed]); // a failed repair of one minute does not mark the market's history failed: the log and the facts say so
       if (e.message !== 'stopped') this.log('[desk] alpaca ' + sym + ' back-fill failed after ' + h.rows + ' rows (' + h.pages + ' trade pages): ' + String(e.message || e));
       if (e.message === 'keys-rejected') { this.status('stopped', 'keys-rejected', 'Alpaca refused the saved keys on a REST request — run TradeDesk.cmd alpaca-keys'); void this.stop(true); }
     } finally { this.noteFacts(); }
@@ -661,7 +666,7 @@ export class AlpacaSource {
 export function barCheckReason(b, agg, subscribedInside = false) {
   const short = b.trades - agg.n, shortV = b.volume - agg.v, excluded = agg.x || 0, n = (k, w) => k + ' ' + w + (k === 1 ? '' : 's'), was = k => (k === 1 ? 'was' : 'were');
   if (short > 0 && subscribedInside) return 'the desk subscribed to the stream inside this minute, so ' + n(short, 'print') + ' / ' + n(shortV, 'share') + ' before that were not streamed (the back-fill fetches them)' + (excluded ? '; ' + n(excluded, 'print') + ' excluded by the condition rule' : '');
-  if (short > 0 && !excluded) return n(short, 'print') + ' / ' + n(shortV, 'share') + ' were not delivered by the live stream (none excluded by the condition rule): a delivery gap, usually the opening burst; the tape holds them only if a back-fill fetched them';
+  if (short > 0 && !excluded) return n(short, 'print') + ' / ' + n(shortV, 'share') + ' were not delivered by the live stream (none excluded by the condition rule): a delivery gap while the stream ran late; the desk fetches that minute back';
   if (short > 0) return 'the provider\'s bar counts ' + n(short, 'print') + ' / ' + n(shortV, 'share') + ' more; ' + n(excluded, 'print') + ' of the minute ' + was(excluded) + ' excluded by the condition rule' + (short > excluded ? ' and at least ' + n(short - excluded, 'print') + ' ' + was(short - excluded) + ' not delivered by the stream' : '');
   return 'the desk holds ' + (short < 0 ? n(-short, 'print') + ' more' : 'the same prints') + ' and ' + (shortV < 0 ? n(-shortV, 'share') + ' more' : shortV > 0 ? n(shortV, 'share') + ' fewer' : 'the same shares') + ' than the provider\'s bar' + (excluded ? ' (' + n(excluded, 'print') + ' excluded by the condition rule)' : '');
 }

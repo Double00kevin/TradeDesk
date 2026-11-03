@@ -9,7 +9,8 @@ export const ADAPTER_API = 1;
 export const RESERVED_SOURCES = ['rithmic', 'sim', 'schwab', 'alpaca'];
 export const CAP_STATES = ['yes', 'entitlement', 'conditional', 'not-implemented', 'no', 'synthetic', 'unknown'];
 // 'LP' (level-1 last price) and 'MB' (provider minute bar) are the desk's own lines from level-1 sources (server/desk/schwab.mjs, alpaca.mjs).
-export const LINE_TYPES = new Set(['S', 'T', 'TC', 'TX', 'TR', 'BB', 'QI', 'Q', 'QE', 'D', 'DE', 'HI', 'LO', 'OP', 'CL', 'SP', 'OI', 'TV', 'MM', 'LP', 'MB',
+// 'TS' (tape short): a minute's provider bar counts prints the source did not deliver; the desk fetches that minute back (not recorded: the back-fill's own lines are).
+export const LINE_TYPES = new Set(['S', 'T', 'TC', 'TX', 'TR', 'BB', 'QI', 'Q', 'QE', 'D', 'DE', 'HI', 'LO', 'OP', 'CL', 'SP', 'OI', 'TV', 'MM', 'LP', 'MB', 'TS',
   'BAR', 'BARE', 'REF', 'INC', 'SR', 'EX', 'OL', 'IU', 'VAP', 'HTE', 'ACK', 'AGG', 'GAP', 'SCAP', 'SE']);
 const SOURCE_STATES = ['connecting', 'connected', 'reconnecting', 'degraded', 'stopped', 'error', 'unavailable'];
 

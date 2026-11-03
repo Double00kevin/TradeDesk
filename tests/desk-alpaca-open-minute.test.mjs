@@ -6,7 +6,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { AlpacaSource, isoUs, barCheckReason } from '../server/desk/alpaca.mjs';
+import { AlpacaSource, isoUs, barCheckReason, tradeLine } from '../server/desk/alpaca.mjs';
+import { Market } from '../server/desk/market.mjs';
+import { applyReplayLine } from '../server/desk/replay-apply.mjs';
 
 const fx = JSON.parse(readFileSync(new URL('./fixtures/alpaca-open-minute-2026-11-02.json', import.meta.url), 'utf8'));
 const LOGGED = { SPCX: { v: 110480, n: 806, deskV: 102203, deskN: 733 }, SPY: { v: 6492, n: 156, deskV: 5620, deskN: 133 } }; // the hub log, November 2, 2026, 09:50 CT
@@ -42,12 +44,59 @@ test('the real cross-check on the recorded minute (trade → minute record → b
       const trades = s.prints.map(([t, p, size, codes, x, z, id]) => ({ T: 't', S: sym, i: id.slice(id.indexOf(':') + 1), x, p, s: size, t: isoUs(t), c: codes ? codes.split(',') : [], z }));
       for (let i = 0; i < trades.length; i += 50) src.data(trades.slice(i, i + 50)); // as the stream delivers: several data points per message
       src.data([{ T: 'b', S: sym, o: s.bar.o, h: s.bar.h, l: s.bar.l, c: s.bar.c, v: s.bar.v, n: s.bar.n, vw: null, t: isoUs(s.bar.t) }]);
-      const short = want.n - want.deskN, shortV = want.v - want.deskV, why = short + ' prints / ' + shortV + ' shares were not delivered by the live stream (none excluded by the condition rule): a delivery gap, usually the opening burst; the tape holds them only if a back-fill fetched them';
+      const short = want.n - want.deskN, shortV = want.v - want.deskV, why = short + ' prints / ' + shortV + ' shares were not delivered by the live stream (none excluded by the condition rule): a delivery gap while the stream ran late; the desk fetches that minute back';
       assert.deepEqual(src.facts.barChecks[sym], { agreed: 0, disagreed: 1, last: { minute: s.bar.t, provider: { volume: want.v, trades: want.n }, desk: { volume: want.deskV, trades: want.deskN, excluded: 0 }, why } }, sym);
       assert.deepEqual(src.facts.summaryPrints[sym], undefined, sym + ': no print of the minute was excluded by the condition rule');
       assert.equal(logs.filter(l => /bar check/.test(l)).length, 1);
       assert.equal(logs.find(l => /bar check/.test(l)), '[desk] alpaca bar check ' + sym + ' 14:30Z: provider volume ' + want.v + ' / ' + want.n + ' trades, the desk\'s own prints ' + want.deskV + ' / ' + want.deskN + ' — ' + why + '; the desk\'s own bars are used');
     } finally { clearTimeout(src.factsTimer); }
+  }
+});
+
+// The prints the stream did not deliver are the recording's own history rows of that minute (the 13:14 CT restart back-filled them); expected totals are the provider's bar and the hub log.
+const missing = JSON.parse(readFileSync(new URL('./fixtures/alpaca-open-minute-missing-2026-11-02.json', import.meta.url), 'utf8'));
+const restRow = ([t, p, size, codes, x, z, id]) => ({ t: isoUs(t), p, s: size, c: codes ? codes.split(',') : [], x, z, i: id.slice(id.indexOf(':') + 1) });
+const liveLines = (sym, s, key) => s.prints.map(r => { const row = restRow(r); return tradeLine(key, row, { cb: 'U', receiveUs: r[0] }); });
+
+test('the source asks for the short minute back: the recorded opening minute says how many prints; an agreeing bar, a desk with more, excluded prints and a subscription inside the minute do not ask', () => {
+  for (const [sym, want] of Object.entries(LOGGED)) {
+    const s = fx.symbols[sym], lines = [], src = new AlpacaSource({ log: () => {}, now: () => s.bar.t / 1000 + 61e3 });
+    src.emit = l => lines.push(l);
+    try {
+      src.subs.add(sym); src.subAt.set(sym, s.bar.t - 3600e6);
+      src.data(s.prints.map(r => ({ T: 't', S: sym, ...restRow(r) })));
+      src.data([{ T: 'b', S: sym, o: s.bar.o, h: s.bar.h, l: s.bar.l, c: s.bar.c, v: s.bar.v, n: s.bar.n, vw: null, t: isoUs(s.bar.t) }]);
+      assert.deepEqual(lines.filter(l => l[0] === 'TS'), [['TS', 'US:' + sym, s.bar.t, want.n - want.deskN]], sym);
+    } finally { clearTimeout(src.factsTimer); }
+  }
+  const t0 = Date.UTC(2026, 10, 2, 19, 27) * 1000, bar = (v, n, t = t0) => ({ T: 'b', S: 'SPY', o: 1, h: 1, l: 1, c: 1, v, n, vw: null, t: isoUs(t) });
+  const print = (i, t = t0 + 1e6) => ({ T: 't', S: 'SPY', i, x: 'V', p: 1, s: 100, c: ['@'], t: isoUs(t), z: 'B' }), run = (subUs, list) => { const lines = [], src = new AlpacaSource({ log: () => {}, now: () => t0 / 1000 + 61e3 }); src.emit = l => lines.push(l); src.subs.add('SPY'); if (subUs != null) src.subAt.set('SPY', subUs); src.data(list); clearTimeout(src.factsTimer); return lines.filter(l => l[0] === 'TS').map(l => l[3]); };
+  const before = t0 - 3600e6;
+  assert.deepEqual(run(before, [print(1), print(2), bar(200, 2)]), [], 'the bar agrees');
+  assert.deepEqual(run(before, [print(1), print(2), bar(100, 1)]), [], 'the desk holds more than the bar');
+  assert.deepEqual(run(t0 + 30e6, [print(1), bar(300, 3)]), [], 'subscribed inside the minute: its own back-fill covers it');
+  assert.deepEqual(run(before, [print(1), { ...print(2), c: ['M'] }, bar(100, 2)]), [], 'the second print was excluded by the condition rule, not missing');
+  assert.deepEqual(run(before, [print(1), print(2), bar(500, 5)]), [3], 'three prints short');
+  assert.deepEqual(run(before, [bar(500, 5)]), [5], 'a whole minute lost: no record of it, the bar still names it');
+  assert.deepEqual(run(null, [bar(500, 5)]), [], 'a bar with no record and no subscription time says nothing');
+  assert.deepEqual(run(t0 + 30e6, [bar(500, 5)]), [], 'no record, and subscribed inside the minute');
+});
+
+test('the repair on the real minute: live prints plus the whole minute fetched by id give exactly the provider bar, in time order, no print twice; a replay of the same lines gives the same tape', async () => {
+  for (const [sym, want] of Object.entries(LOGGED)) {
+    const s = fx.symbols[sym], key = 'US:' + sym, id = 77, live = liveLines(sym, s, key).filter(Boolean);
+    assert.equal(live.length, want.deskN, sym);
+    const rest = [...s.prints, ...missing.symbols[sym].rows].sort((a, b) => a[0] - b[0]).map(r => tradeLine(key, restRow(r), { cb: 'H', receiveUs: r[0], requestId: id })).filter(Boolean);
+    assert.equal(rest.length, want.n, sym + ': the fetched minute is the provider trade count');
+    const run = (apply, open, close) => { const m = new Market(key, { depth: false, mbo: false }); m.sessionStart = s.bar.t; for (const l of live) apply(m, l); open(m); for (const l of rest) apply(m, l); close(m); return m; };
+    const a = run((m, l) => m.apply(l), m => m.openHistoryWindow(m.tape.length, id), m => m.mergeHistory(id, 0));
+    assert.deepEqual([a.tape.length, a.tape.volume, a.historyState], [want.n, want.v, 'merged'], sym);
+    assert.equal(a.historyKnownIds, want.deskN, sym + ': every live print is recognised by its id and not counted again');
+    for (let i = 1; i < a.tape.length; i++) assert.ok(a.tape.time[i] >= a.tape.time[i - 1], sym + ': time order at ' + i);
+    const b = run((m, l) => applyReplayLine(m, l, () => {}), m => applyReplayLine(m, ['HTO', key, 'short-minute', s.bar.t / 1e6, id], () => {}), m => applyReplayLine(m, ['HTE', id, key, 0], () => {}));
+    assert.deepEqual([b.tape.length, b.tape.volume], [want.n, want.v], sym + ' replay');
+    assert.deepEqual([...b.tape.size.subarray(0, b.tape.length)], [...a.tape.size.subarray(0, a.tape.length)], sym + ' replay sizes');
+    assert.deepEqual([...b.tape.time.subarray(0, b.tape.length)], [...a.tape.time.subarray(0, a.tape.length)], sym + ' replay times');
   }
 });
 

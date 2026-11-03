@@ -89,5 +89,7 @@ Found while doing it (next batch):
 20. **The Select instrument dialog opens on Rithmic / CME even when the chart is on Schwab or Alpaca.** Cosmetic, but every stock change takes two extra picks. Open it on the chart's own source and exchange.
 21. **The disabled lines cover the chart.** On a Schwab chart three reasons take about six lines over the top of the candles, and on the heatmap of an Alpaca chart they print on top of the heatmap's own legend. Shorten them to one line with the full reason on hover, and stop the overlap.
 
+**Item 19, measured the same evening:** 8 of SPCX's 389 minutes and 10 of SPY's, 0.5 % and 0.3 % of the shares; prints go missing only while Alpaca runs late; the desk program is ruled out; line against Alpaca not settled. The repair is on `fix/alpaca-short-minute` ([handoff](2026-11-02-fix-alpaca-short-minute.md)).
+
 ## Still to look at today
 - After Kevin buys Algo Trader Plus and switches `iex` → `sip`: the volume column jump on SPCX / SPY, and the bar cross-check line in the log for the next minute.
