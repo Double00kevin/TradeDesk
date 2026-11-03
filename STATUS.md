@@ -17,6 +17,8 @@
 A row can appear in more than one group.
 
 **In progress (Claude):**
+- **Movers corrected from real Schwab data (November 3, `fix/schwab-movers-real-data`; [report](docs/handoff/2026-11-03-schwab-movers-real-data.md)):** Change % reads as a percent, Volume is the symbol's own, filler rows are gone, the ETF indicative value appears. "Avg % volume" got nothing from Schwab.
+
 - **Schwab market data, first batch (November 3, `feat/schwab-capabilities-1`; [report](docs/handoff/2026-11-03-schwab-capabilities-1.md)):** every quote node and company fundamentals in the instrument dialog, streamed movers with their new choices, an option's level 2 book, CUSIP lookup. Next: forex and futures through Schwab, other bar sizes, wider chains.
 - **Installed November 3, 11:26 CT:** PR #138 (e4725e2), on Kevin's "Yes, install now"; streamed values seen reaching the QQQ levels.
 - **Five Schwab defects fixed (November 3, `fix/schwab-defects`; high-risk class; [report](docs/handoff/2026-11-03-fix-schwab-defects.md)):** impossible gamma values replaced, expired contracts out of the levels, live option updates reach the levels, exact duplicate book quotes counted once, the index check retried after 15 minutes in market hours (ES / NQ can now use index strikes for much of the day), the hover time and book labels corrected.

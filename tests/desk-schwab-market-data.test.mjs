@@ -3,9 +3,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import './helpers/ts.mjs';
-import { installFakeDom } from './helpers/fake-dom.mjs';
+import { installFakeDom, FakeElement } from './helpers/fake-dom.mjs';
 import { MemoryCredStore } from '../server/desk/credstore.mjs';
-import { SchwabSource, normaliseDetails, screenerKey, screenerRecord } from '../server/desk/schwab.mjs';
+import { SchwabSource, normaliseDetails, normaliseMovers, screenerKey, screenerRecord } from '../server/desk/schwab.mjs';
 
 const source = () => {
   const s = new SchwabSource({ store: new MemoryCredStore(), fetch: async () => { throw Error('no network in this test'); }, WebSocketImpl: null, log: () => {} });
@@ -69,9 +69,28 @@ test('screener keys: (PREFIX)_(SORTFIELD)_(FREQUENCY), the option prefixes on th
   assert.equal(screenerKey('$RUT', 'VOLUME', 0), null); assert.equal(screenerKey('$SPX', 'PRICE', 0), null); assert.equal(screenerKey('$SPX', 'VOLUME', 2), null);
 });
 
-test('screener record: the items in the desk\'s names; a broken item is left out', () => {
-  assert.deepEqual(screenerRecord({ key: '$SPX_VOLUME_5', 1: 1793731200000, 2: 'VOLUME', 3: 5, 4: [{ symbol: 'nvda', description: 'NVIDIA', lastPrice: 201.5, netChange: -1.25, netPercentChange: -0.6165, totalVolume: 9000000, volume: 120000, trades: 450, marketShare: 3.25 }, { description: 'no symbol' }] }),
-    { time: 1793731200000, sort: 'VOLUME', frequency: 5, rows: [{ symbol: 'NVDA', description: 'NVIDIA', last: 201.5, netChange: -1.25, change: -0.6165, volume: 9000000, windowVolume: 120000, trades: 450, share: 3.25 }] });
+test('screener record: a row as Schwab sent it on November 3; the change is a percent, the volume the symbol\'s own; a broken row and the "N/A" filler are left out', () => {
+  // INTC last 60.275, up 0.305: 0.305 / (60.275 - 0.305) = 0.5086%, sent as 0.005086. totalVolume was the same on every row of this list; 811157 / 24009993 = 3.3784% is the share.
+  assert.deepEqual(screenerRecord({ key: '$SPX_VOLUME_5', 1: 1793732790909, 2: 'VOLUME', 3: 5, 4: [{ symbol: 'intc', description: 'INTEL CORP', lastPrice: 60.275, netChange: 0.305, netPercentChange: 0.005086, totalVolume: 24009993, volume: 811157, trades: 6771, marketShare: 3.378414 }, { description: 'no symbol' }, { symbol: 'N/A', description: 'N/A', lastPrice: 0, netChange: 0, netPercentChange: 0, totalVolume: 0, volume: 0, trades: 0, marketShare: 0 }] }),
+    { time: 1793732790909, sort: 'VOLUME', frequency: 5, rows: [{ symbol: 'INTC', description: 'INTEL CORP', last: 60.275, netChange: 0.305, change: 0.5086, volume: 811157, trades: 6771, share: 3.378414 }] });
+});
+
+test('movers REST: real replies carry the stream\'s fields, the documented shape still reads', () => {
+  assert.deepEqual(normaliseMovers({ screeners: [{ symbol: 'intc', description: 'INTEL CORP', lastPrice: 60.27, netChange: 0.3, netPercentChange: 0.0049, totalVolume: 1529164007, volume: 91181201, trades: 685725, marketShare: 5.96 }, { symbol: 'N/A' }] }),
+    [{ symbol: 'INTC', description: 'INTEL CORP', last: 60.27, netChange: 0.3, change: 0.49, direction: null, volume: 91181201, trades: 685725, share: 5.96 }]);
+  assert.deepEqual(normaliseMovers({ screeners: [{ symbol: 'DJI', description: 'Dow', direction: 'up', last: 100, change: 10, totalVolume: 100 }] }),
+    [{ symbol: 'DJI', description: 'Dow', last: 100, netChange: null, change: 10, direction: 'up', volume: 100, trades: null, share: null }]);
+});
+
+test('details: an ETF without its indicative value in the reply asks for it by name; anything else does not', async () => {
+  const { s } = source(), asked = [];
+  s.api = { instrumentFundamental: async () => null, quoteDetails: async sym => { asked.push(sym); return sym === '$SPY.IV' ? { [sym]: { assetMainType: 'INDEX', quote: { lastPrice: 755.962 } } } : sym === '$QQQ.IV' ? {} : { [sym]: { assetMainType: 'EQUITY', assetSubType: sym === 'META' ? 'COE' : 'ETF', quote: { lastPrice: 1 } } }; } };
+  assert.deepEqual((await s.details('SPY')).indicative, { lastPrice: 755.962 }); assert.deepEqual(asked.splice(0), ['SPY', '$SPY.IV']);
+  assert.equal((await s.details('META')).indicative, null); assert.deepEqual(asked.splice(0), ['META']);
+  // The second ask failing or finding nothing costs only that section.
+  assert.equal((await s.details('QQQ')).indicative, null); assert.deepEqual(asked.splice(0), ['QQQ', '$QQQ.IV']);
+  const quote = s.api.quoteDetails; s.api.quoteDetails = async sym => { if (sym.startsWith('$')) throw Error('http-400'); return quote(sym); };
+  const d = await s.details('SPY'); assert.equal(d.indicative, null); assert.equal(d.quote.lastPrice, 1);
 });
 
 test('on demand: the first ask subscribes once and waits for the first record; the stream keeps it fresh; idle unsubscribes', async t => {
@@ -177,4 +196,26 @@ test('movers: the stream first, REST when it has nothing or fails; Avg % volume 
   assert.equal(kept.rows, null); assert.match(kept.line, /^The stream has sent nothing new\. Streamed, as of /);
   assert.deepEqual(moversRefresh(nothing, 0, streamed), { rows: null, line: 'Streamed: nothing from Schwab yet' });
   assert.equal(moversRefresh(streamed, 3, rest).rows, streamed.rows);
+});
+
+test('the Movers dialog: a real row reads in percent with the symbol\'s own volume; an empty list empties the table and hides "Scan these"', async t => {
+  const { doc } = installFakeDom(); doc.addEventListener = () => {}; doc.removeEventListener = () => {};
+  Object.defineProperty(FakeElement.prototype, 'selectedOptions', { configurable: true, get() { return [this.options.find(o => o.value === this.value) ?? this.options[0]]; } });
+  t.after(() => { delete FakeElement.prototype.selectedOptions; });
+  const { DeskContext } = await import('../src/desk/context.ts'), { createScannerPanel } = await import('../src/desk/panels/scanner-panels.ts');
+  const realInterval = globalThis.setInterval; let tick = null;
+  globalThis.setInterval = (fn, ms) => { if (ms === 5000) { tick = fn; return 777; } return realInterval(fn, ms); };
+  t.after(() => { globalThis.setInterval = realInterval; });
+  const settle = () => new Promise(r => setTimeout(r, 15));
+  const full = screenerRecord({ 1: 1793732790909, 4: [{ symbol: 'INTC', description: 'INTEL CORP', lastPrice: 60.275, netChange: 0.305, netPercentChange: 0.005086, totalVolume: 24009993, volume: 811157, trades: 6771, marketShare: 3.378414 }] });
+  const answers = [{ service: 'SCREENER_EQUITY', at: 1793732791000, rows: full.rows }, { service: 'SCREENER_EQUITY', at: 1793732796000, rows: [] }];
+  const ctx = new DeskContext({ request: async () => answers.shift() }, { status: { sources: {}, replays: [], markets: [] }, onStatus: () => () => {} });
+  const panel = createScannerPanel(ctx, {}, doc, () => {}); doc.body.append(panel.element);
+  panel.element.querySelectorAll('button').find(b => b.textContent === 'Movers').click(); await settle();
+  const cells = () => doc.querySelectorAll('.modal-shade td').map(c => c.textContent), scan = () => doc.querySelector('.scan-movers-list').parentNode.style.display;
+  assert.deepEqual(doc.querySelectorAll('.modal-shade th').map(c => c.textContent), ['Symbol', 'Description', 'Last', 'Change %', 'Volume', 'Trades', 'Share %', '']);
+  assert.deepEqual(cells(), ['INTC', 'INTEL CORP', '60.275', '+0.51', '811.2K', '6771', '3.38', 'Show']); assert.equal(scan(), '');
+  tick(); await settle();
+  assert.deepEqual(cells(), ['Schwab returned no movers.']); assert.equal(scan(), 'none');
+  doc.querySelector('.modal-shade .btn.primary').click(); await settle(); panel.dispose();
 });

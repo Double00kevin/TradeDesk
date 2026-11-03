@@ -393,11 +393,11 @@ test('price history asks needPreviousClose and gives the previous close; movers 
   assert.deepEqual(lines.find(l => l[0] === 'SP' && l[3] === 'previous-close' && l[4]), ['SP', 'US:SPY', 579.12, 'previous-close', prev, pcDate * 1000, 'H']);
   const m = new Market('US:SPY'); m.apply(lines.find(l => l[0] === 'SP' && l[4])); assert.equal(m.stats.settle, 57912); assert.equal(m.stats.settleDate, prev);
   const mv = await src.movers('$SPX', { sort: 'PERCENT_CHANGE_UP' });
-  assert.equal(mv.rows.length, 10); assert.deepEqual(mv.rows[0], { symbol: 'S0', description: 'Name 0', last: 10, change: 1.5, direction: 'up', volume: 12000 });
+  assert.equal(mv.rows.length, 10); assert.deepEqual(mv.rows[0], { symbol: 'S0', description: 'Name 0', last: 10, netChange: null, change: 1.5, direction: 'up', volume: 12000, trades: null, share: null });
   assert.ok(f.calls.api.some(c => c === '/marketdata/v1/movers/%24SPX?sort=PERCENT_CHANGE_UP&frequency=0'));
   await assert.rejects(src.movers('$NOPE'), /unknown movers index/);
   await assert.rejects(src.movers('$SPX', { frequency: 7 }), /invalid movers request/);
-  assert.deepEqual(normaliseMovers({ screeners: [{ symbol: 'x', lastPrice: 2, netPercentChange: -1, volume: 5 }] })[0], { symbol: 'X', description: '', last: 2, change: -1, direction: null, volume: 5 });
+  assert.deepEqual(normaliseMovers({ screeners: [{ symbol: 'x', lastPrice: 2, netPercentChange: -0.01, volume: 5 }] })[0], { symbol: 'X', description: '', last: 2, netChange: null, change: -1, direction: null, volume: 5, trades: null, share: null });
   await src.stop(); f.close();
 });
 
@@ -696,7 +696,7 @@ test('streamed movers over the real stream: asked for, delivered, and subscribed
   const adds = () => f.calls.ws.filter(r => r.service === 'SCREENER_EQUITY' && (r.command === 'ADD' || r.command === 'SUBS'));
   await until(() => adds().length === 1);
   assert.equal(adds()[0].parameters.keys, '$SPX_VOLUME_0'); assert.equal(adds()[0].parameters.fields, '0,1,2,3,4');
-  f.push({ data: [{ service: 'SCREENER_EQUITY', timestamp: 1000, command: 'SUBS', content: [{ key: '$SPX_VOLUME_0', 1: 1000, 2: 'VOLUME', 3: 0, 4: [{ symbol: 'SPY', lastPrice: 755.5, totalVolume: 10 }] }] }] });
+  f.push({ data: [{ service: 'SCREENER_EQUITY', timestamp: 1000, command: 'SUBS', content: [{ key: '$SPX_VOLUME_0', 1: 1000, 2: 'VOLUME', 3: 0, 4: [{ symbol: 'SPY', lastPrice: 755.5, totalVolume: 99, volume: 10 }] }] }] });
   const r = await ask; assert.deepEqual(r.rows.map(x => [x.symbol, x.last, x.volume]), [['SPY', 755.5, 10]]);
   const stream = src.stream; stream.ws.close();
   await until(() => src.stream && src.stream !== stream && src.stream.open && adds().length === 2, 6000);

@@ -301,18 +301,26 @@ export function screenerKey(index, sort, frequency) {
   if (!MOVER_INDEXES.includes(index) || !SCREENER_SORTS.includes(sort) || !MOVER_FREQUENCIES.includes(frequency)) return null;
   return { service: index.startsWith('OPTION_') ? 'SCREENER_OPTION' : 'SCREENER_EQUITY', key: index + '_' + sort + '_' + frequency };
 }
-/** One SCREENER record (§11.16) → { time, sort, frequency, rows: { symbol, description, last, netChange, change (percent), volume (the day), windowVolume, trades, share } }; null when it carries no list, which is not the same as an empty list. */
+/** A movers `netPercentChange` is a fraction on the stream and on REST (seen November 3: INTC up 0.305 from 59.97 came as 0.005086); the desk's `change` is a percent. */
+const fractionToPercent = v => { const f = finite(v); return f == null ? null : +(f * 100).toFixed(6); };
+/** A movers row Schwab really filled: option lists also carry rows with the symbol "N/A" and zeros (seen November 3). */
+const realMover = x => x && typeof x.symbol === 'string' && x.symbol && x.symbol !== 'N/A';
+/**
+ * One SCREENER record (§11.16) → { time, sort, frequency, rows: { symbol, description, last, netChange, change (percent), volume and trades (the symbol's own, in the frequency window), share } };
+ * null when it carries no list, which is not the same as an empty list. `totalVolume` is not the symbol's: on the volume and trades sorts it is the same total on every row (seen November 3).
+ */
 export function screenerRecord(r) {
   const items = r?.['4'];
   if (!Array.isArray(items)) return null;
-  return { time: finite(r?.['1']), sort: r?.['2'] ?? null, frequency: finite(r?.['3']), rows: items.filter(x => x && typeof x.symbol === 'string' && x.symbol).map(x => ({ symbol: x.symbol.toUpperCase(), description: String(x.description || ''),
-    last: finite(x.lastPrice), netChange: finite(x.netChange), change: finite(x.netPercentChange), volume: finite(x.totalVolume), windowVolume: finite(x.volume), trades: finite(x.trades), share: finite(x.marketShare) })) };
+  return { time: finite(r?.['1']), sort: r?.['2'] ?? null, frequency: finite(r?.['3']), rows: items.filter(realMover).map(x => ({ symbol: x.symbol.toUpperCase(), description: String(x.description || ''),
+    last: finite(x.lastPrice), netChange: finite(x.netChange), change: fractionToPercent(x.netPercentChange), volume: finite(x.volume), trades: finite(x.trades), share: finite(x.marketShare) })) };
 }
-/** GET /movers → the top 10 rows: { symbol, description, last, change, direction, volume }. */
+/** GET /movers → the top 10 rows: { symbol, description, last, netChange, change (percent), direction, volume, trades, share }. Real replies carry the stream's item fields; the documented `change` and `totalVolume` are the fallback. */
 export function normaliseMovers(payload) {
   const rows = Array.isArray(payload?.screeners) ? payload.screeners : Array.isArray(payload) ? payload : [];
-  return rows.filter(r => r && typeof r.symbol === 'string' && r.symbol).slice(0, 10).map(r => ({ symbol: r.symbol.toUpperCase(), description: String(r.description || ''),
-    last: finite(r.last ?? r.lastPrice), change: finite(r.change ?? r.netPercentChange), direction: r.direction === 'up' || r.direction === 'down' ? r.direction : null, volume: finite(r.totalVolume ?? r.volume) }));
+  return rows.filter(realMover).slice(0, 10).map(r => ({ symbol: r.symbol.toUpperCase(), description: String(r.description || ''),
+    last: finite(r.last ?? r.lastPrice), netChange: finite(r.netChange), change: r.netPercentChange != null ? fractionToPercent(r.netPercentChange) : finite(r.change), direction: r.direction === 'up' || r.direction === 'down' ? r.direction : null,
+    volume: finite(r.volume ?? r.totalVolume), trades: finite(r.trades), share: finite(r.marketShare) }));
 }
 
 /**
@@ -1076,7 +1084,10 @@ export class SchwabSource {
   /** Quote nodes and company fundamentals for the instrument dialog. Fundamentals missing (an index, a fund) leaves that node empty. */
   async details(symbol) {
     const [quotes, instruments] = await Promise.all([this.api.quoteDetails(symbol), this.api.instrumentFundamental(symbol).catch(() => null)]);
-    return normaliseDetails(symbol, quotes, instruments);
+    const d = normaliseDetails(symbol, quotes, instruments);
+    // `indicative=true` did not bring $SPY.IV back on November 3, as the docs say it should; asked for by name it answers.
+    if (d.assetSubType === 'ETF' && !d.indicative) { const iv = '$' + symbol + '.IV', q = await this.api.quoteDetails(iv).catch(() => null); if (q?.[iv]?.quote) d.indicative = plainFields(q[iv].quote); }
+    return d;
   }
   /**
    * The latest record of an on-demand stream key. The first ask subscribes and waits up to ON_DEMAND_WAIT_MS for the first record

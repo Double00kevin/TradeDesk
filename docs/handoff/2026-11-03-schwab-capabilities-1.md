@@ -21,7 +21,7 @@ The local gate and the review are reported on the PR. `tests/desk-schwab-market-
 
 ## Limits
 
-- **Not yet seen on real Schwab data.** The screener and options-book formats come from Schwab's documentation only. They need a live look after install. The documentation does not say whether the movers' percent change is a percent or a fraction: the checklist compares it with the quote's own percent change. Schwab's account may not include the option book; the dialog then says so or shows no levels.
+- **Seen on real data at install, November 3, 13:07 CT:** parts of the movers turned out wrong, corrected in the [next report](2026-11-03-schwab-movers-real-data.md). The option book works and the account includes it.
 - Nothing here is recorded: these are views of the moment, not history.
 - **Not in this batch:** forex quotes (`LEVELONE_FOREX`), futures quotes and charts through Schwab (`LEVELONE_FUTURES`, `CHART_FUTURES`), other price-history bar sizes, and wider chain requests.
 
