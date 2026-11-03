@@ -6,7 +6,7 @@ import './helpers/ts.mjs';
 import { installFakeDom, FakeElement } from './helpers/fake-dom.mjs';
 import { MemoryCredStore } from '../server/desk/credstore.mjs';
 import { anchorChain } from '../src/core/gex.mjs';
-import { SchwabSource, chainSummary, normaliseChain, normaliseDetails, normaliseMovers, quoteOnlySymbol, screenerKey, screenerRecord } from '../server/desk/schwab.mjs';
+import { SchwabApi, SchwabSource, chainSummary, normaliseChain, normaliseDetails, normaliseMovers, quoteOnlySymbol, historyFrequency, screenerKey, screenerRecord } from '../server/desk/schwab.mjs';
 
 const source = () => {
   const s = new SchwabSource({ store: new MemoryCredStore(), fetch: async () => { throw Error('no network in this test'); }, WebSocketImpl: null, log: () => {} });
@@ -337,6 +337,9 @@ test('search: a term with a slash asks by symbol, nearest contract first without
   assert.deepEqual((await ask('/ES')).map(r => [r[1], r[4], r[2]]), [['/ESZ26', 'Future', 'E-mini Dec-2026'], ['/ESH27', 'Future', 'E-mini Mar-2027'], ['/ESZ31', 'Future', 'E-mini Dec-2031']]);
   assert.deepEqual((await ask('EUR/USD')).map(r => [r[1], r[4]]), [['EUR/USD', 'Forex']]);
   assert.deepEqual(calls, [['symbol-regex', '/ES.*'], ['symbol-regex', 'EUR/USD.*']]);
+  // As seen on November 3: another product with the same start, and one contract listed twice.
+  s.api.search = async () => ({ instruments: [{ symbol: '/ESKZ26:XCME', assetType: 'FUTURE', description: 'Euro/Swedish Krona' }, { symbol: '/ESZ26:XCME', assetType: 'FUTURE', description: 'E-mini' }, { symbol: '/ESZ26:XCME', assetType: 'FUTURE', description: 'E-mini' }, { symbol: '/ESH27:XCME', assetType: 'FUTURE', description: 'E-mini' }, { symbol: '/ESKH27:XCME', assetType: 'FUTURE', description: 'Euro/Swedish Krona' }] });
+  assert.deepEqual((await ask('/ES')).map(r => r[1]), ['/ESZ26', '/ESH27', '/ESKZ26', '/ESKH27']);
 });
 
 test('search: only a term with a slash lists futures and pairs; a stock search is as before; what is typed is taken literally', async () => {
@@ -430,4 +433,41 @@ test('forex details leave out the 52-week figures, which equal the day\'s; stock
   assert.doesNotMatch(fx.textContent, /52-week/); assert.match(fx.textContent, /Last Price1\.1192/); assert.match(fx.textContent, /^InstrumentAsset Main TypeFOREXReference/);
   const st = schwabDetails({ ...empty, assetMainType: 'EQUITY', reference: { description: 'SPDR' }, quote: { '52WeekHigh': 780 } }, doc);
   assert.match(st.textContent, /52-week high780/); assert.match(st.textContent, /Company/);
+});
+
+test('history: a chart asks Schwab for the largest bar that fits its size, and rows say how long they are; a daily or 1-minute request is as before', async () => {
+  assert.deepEqual([1, 2, 3, 5, 7, 10, 15, 20, 30, 45, 60].map(historyFrequency), [1, 1, 1, 5, 1, 10, 15, 10, 30, 15, 30]);
+  assert.equal(historyFrequency(undefined), 1); assert.equal(historyFrequency(1.5), 1);
+  const { s } = source(), asked = [], lines = [];
+  s.onLine(l => lines.push(l));
+  const at = 1793581200000;
+  s.api = { history: async (...a) => { asked.push(a); return { candles: [{ datetime: at, open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }] }; } };
+  const bars = async c => { lines.length = 0; await s.bars({ id: 3, start: 100, end: 200, ...c }, 'US:SPY', 'SPY'); return lines.find(l => l[0] === 'BAR'); };
+  const five = await bars({ type: 'minute', period: 5 });
+  assert.deepEqual(asked.at(-1), ['SPY', 'minute', 100000, 200000, 5]);
+  assert.deepEqual([five[3], five[4], five[5]], ['minute', at * 1000, (at + 5 * 60e3) * 1000]);
+  const hour = await bars({ type: 'minute', period: 60 }); assert.equal(asked.at(-1)[4], 30); assert.equal(hour[5], (at + 30 * 60e3) * 1000);
+  const one = await bars({ type: 'minute', period: 1 }); assert.equal(asked.at(-1)[4], 1); assert.equal(one[5], (at + 60e3) * 1000);
+  const none = await bars({ type: 'minute' }); assert.equal(asked.at(-1)[4], 1); assert.equal(none[5], (at + 60e3) * 1000);
+  const day = await bars({ type: 'daily', period: 1 }); assert.deepEqual(asked.at(-1).slice(1, 2), ['daily']); assert.equal(day[5], (at + 86400e3) * 1000);
+});
+
+test('history reaches the real request: the frequency goes to Schwab; a 5-minute row builds one 5-minute chart bar, and a 60-minute bar from 30s adds up', async () => {
+  const urls = [], api = new SchwabApi({ accessToken: async () => 'T' }, { fetch: async url => { urls.push(String(url)); return { ok: true, status: 200, json: async () => ({ candles: [] }) }; } });
+  await api.history('SPY', 'minute', 1000, 2000, 5);
+  assert.match(urls[0], /frequencyType=minute&frequency=5&startDate=1000&endDate=2000/);
+  await api.history('SPY', 'minute', 1000, 2000); assert.match(urls[1], /frequency=1&/);
+  const { historyBars } = await import('../src/desk/bars.ts');
+  const start = 1793581200000 - (1793581200000 % 3600000), row = (t, step, o, h, l, c, v) => ['BAR', 3, 'US:SPY', 'minute', t * 1000, (t + step) * 1000, o, h, l, c, v, 0, -1, -1, null, null, '', null].slice(0);
+  const [five] = historyBars([row(start, 300e3, 10, 12, 9, 11, 100)], 0.01, 300, 0);
+  assert.deepEqual([five.start, five.open, five.high, five.low, five.close, five.volume], [start * 1000, 1000, 1200, 900, 1100, 100]);
+  const hourly = historyBars([row(start, 1800e3, 10, 12, 9, 11, 100), row(start + 1800e3, 1800e3, 11, 15, 10, 14, 50)], 0.01, 3600, 0);
+  assert.equal(hourly.length, 1); assert.deepEqual([hourly[0].open, hourly[0].high, hourly[0].low, hourly[0].close, hourly[0].volume], [1000, 1500, 900, 1400, 150]);
+});
+
+test('intraday days: Schwab may ask far back, any other feed stays at 60', async () => {
+  installFakeDom();
+  const { intradayHistoryDays } = await import('../src/desk/panels/chart-panel.ts');
+  assert.equal(intradayHistoryDays('schwab|US:SPY', 250), 250); assert.equal(intradayHistoryDays('schwab|US:SPY', 900), 260);
+  assert.equal(intradayHistoryDays('rithmic|CME:ESZ6', 250), 60); assert.equal(intradayHistoryDays('rithmic|CME:ESZ6', 3), 3); assert.equal(intradayHistoryDays('replay-1|US:SPY', 250), 60);
 });

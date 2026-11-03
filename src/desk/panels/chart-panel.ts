@@ -105,6 +105,10 @@ function toggleColumn(c: ChartConfig, column: any, on: boolean) {
   return on ? [...others, { column, width: column === 'book' || column === 'hedging' ? 110 : column === 'tpo' ? 130 : column === 'layouts' ? 160 : 90 }] : others;
 }
 
+/** Intraday days a chart may ask for: Schwab's bigger bars reach about 250 days, while 60 stays the limit elsewhere, so a chart set long and moved to another feed is not a huge request. */
+const SCHWAB_HISTORY_DAYS = 260;
+export function intradayHistoryDays(id: string, wanted: number) { return Math.min(wanted, String(id).startsWith('schwab|') ? SCHWAB_HISTORY_DAYS : 60); }
+
 export function createChartPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
   const config: ChartConfig = { ...defaultChartConfig(), ...(state.config || {}) };
   config.gex = { ...defaultChartConfig().gex, ...(config.gex || {}) }; config.signals = { ...defaultChartConfig().signals, ...(config.signals || {}) };
@@ -159,8 +163,8 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
 
   const chart = new Chart(area, config, {
     drawingStyle: type => defaultStyleFor(type),
-    requestHistory: async (store, days, seconds, end, opts) => {
-      const start = end - days * 86400;
+    requestHistory: async (store, wanted, seconds, end, opts) => {
+      const days = seconds >= 86400 ? wanted : intradayHistoryDays(store.id, wanted), start = end - days * 86400;
       const type = seconds >= 86400 ? 'daily' : 'minute';
       const r: any = await ctx.conn.request('bars', { id: store.id, type, period: type === 'minute' ? Math.min(60, seconds / 60) : 1, start, end, profile: opts?.profile ?? type === 'minute', startDate: ymd(start), endDate: ymd(end) }, 300000);
       return r.rows || [];
@@ -173,8 +177,8 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       capMemo = { status: st, key, m }; return m;
     },
     requestTickHistory: async (store, sessions) => { const r: any = await ctx.conn.request('tick-history', { id: store.id, sessions }, 1600000); return r; },
-    requestSymbolHistory: async (store, symbol, days, seconds, end) => {
-      const start = end - days * 86400, type = seconds >= 86400 ? 'daily' : 'minute', id = store.id.split('|')[0] + '|' + store.inst.exchange + ':' + symbol;
+    requestSymbolHistory: async (store, symbol, wanted, seconds, end) => {
+      const days = seconds >= 86400 ? wanted : intradayHistoryDays(store.id, wanted), start = end - days * 86400, type = seconds >= 86400 ? 'daily' : 'minute', id = store.id.split('|')[0] + '|' + store.inst.exchange + ':' + symbol;
       const r: any = await ctx.conn.request('bars', { id, type, period: type === 'minute' ? Math.min(60, seconds / 60) : 1, start, end, profile: type === 'minute', startDate: ymd(start), endDate: ymd(end) }, 300000);
       return r.rows || [];
     },
@@ -469,6 +473,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
         ...[1, 2, 3, 5].map(n => ({ label: 'Tick data with ' + n + ' earlier session' + (n > 1 ? 's' : '') + ' of tick history (provider trades; ≤ 1,000,000 prints)', checked: c.historyPrecision === 'tick' && c.tickSessions === n, action: () => apply({ historyPrecision: 'tick', tickSessions: n }) })),
         { separator: true },
         ...[1, 3, 5, 10, 20, 60].map(d => ({ label: 'Intraday history: ' + d + ' day' + (d > 1 ? 's' : ''), checked: c.historyDays === d, action: () => apply({ historyDays: d }) })),
+        ...(marketId?.startsWith('schwab|') ? [120, 250].map(d => ({ label: 'Intraday history: ' + d + ' days (Schwab, on ' + (d === 120 ? '5' : '10') + '-minute bars or larger)', checked: c.historyDays === d, action: () => apply({ historyDays: d }) })) : []),
         { separator: true },
         ...[90, 365, 730, 1825, 3650].map(d => ({ label: 'Day / week / month history: ' + (d >= 365 ? d / 365 + ' year' + (d > 365 ? 's' : '') : d + ' days'), checked: c.periodDays === d, action: () => apply({ periodDays: d }) })),
         { separator: true },
@@ -813,7 +818,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       { key: 'heatContrast', label: 'Heatmap contrast', type: 'number', min: 0.1, max: 10, step: 0.1 }, { key: 'heatOpacity', label: 'Heatmap opacity', type: 'number', min: 0.1, max: 1, step: 0.05 },
       ...STAT_ROWS.map(([k, label]) => ({ key: 'stat_' + k, label: 'Stats grid row: ' + label, type: 'toggle' as const })),
       { key: 'cotFrom', label: 'Close of trade from', type: 'select', options: [['first', 'The first print at the high / low'], ['last', 'The last print at the high / low']] },
-      { key: 'historyDays', label: 'History days to load (time bars)', type: 'number', min: 0, max: 60, step: 1 },
+      { key: 'historyDays', label: 'History days to load (time bars)' + (marketId?.startsWith('schwab|') ? '; Schwab keeps about 6 weeks of 1-minute bars, 7 months of 5-minute, 8 of 10 to 30-minute' : ''), type: 'number', min: 0, max: marketId?.startsWith('schwab|') ? SCHWAB_HISTORY_DAYS : 60, step: 1 },
       { key: 'rightMargin', label: 'Right margin (pixels)', type: 'number', min: 0, max: 800, step: 10 },
     ], { rowTicks: fp.rowTicks === 'auto' ? 0 : fp.rowTicks, mode: fp.mode, colorBy: fp.colorBy, imbalanceRatio: fp.imbalanceRatio, imbalanceMin: fp.imbalanceMin, stacked: fp.stacked, showPoc: fp.showPoc, showImbalance: fp.showImbalance, showCandle: fp.showCandle,
       display: fp.display, minSize: fp.minSize, filterUnit: fp.filterUnit, numbers: fp.numbers, zeros: fp.zeros, textBy: fp.textBy, highlight: fp.highlight, compare: fp.compare, zeroPolicy: fp.zeroPolicy, cotFrom: c.stats.cotFrom ?? 'first',
