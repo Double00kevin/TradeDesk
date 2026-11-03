@@ -66,7 +66,7 @@ test('the source asks for the short minute back: the recorded opening minute say
       src.subs.add(sym); src.subAt.set(sym, s.bar.t - 3600e6);
       src.data(s.prints.map(r => ({ T: 't', S: sym, ...restRow(r) })));
       src.data([{ T: 'b', S: sym, o: s.bar.o, h: s.bar.h, l: s.bar.l, c: s.bar.c, v: s.bar.v, n: s.bar.n, vw: null, t: isoUs(s.bar.t) }]);
-      assert.deepEqual(lines.filter(l => l[0] === 'TS'), [['TS', 'US:' + sym, s.bar.t, want.n - want.deskN, 0]], sym);
+      assert.deepEqual(lines.filter(l => l[0] === 'TS'), [['TS', 'US:' + sym, s.bar.t, want.n - want.deskN]], sym);
     } finally { clearTimeout(src.factsTimer); }
   }
   const t0 = Date.UTC(2026, 10, 2, 19, 27) * 1000, bar = (v, n, t = t0) => ({ T: 'b', S: 'SPY', o: 1, h: 1, l: 1, c: 1, v, n, vw: null, t: isoUs(t) });

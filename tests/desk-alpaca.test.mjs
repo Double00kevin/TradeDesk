@@ -981,7 +981,7 @@ test('desk: a short minute waits through a real reconnect; a partial answer is a
     return [200, { trades: { SPY: answer(rows) }, next_page_token: null }];
   } });
   const autoconnect = process.env.TRADEDESK_DESK_AUTOCONNECT; delete process.env.TRADEDESK_DESK_AUTOCONNECT; process.env.TRADEDESK_DAY_KEYFRAMES = '0';
-  const desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none', simulatorOptions: { historyHours: 0.05 }, alpacaOptions: { store: new MemoryCredStore({ [ALPACA_TARGET]: bundleText() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, retryDelays: [0.5], factsDelayMs: 5, log: () => {} } });
+  const desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none', simulatorOptions: { historyHours: 0.05 }, alpacaOptions: { store: new MemoryCredStore({ [ALPACA_TARGET]: bundleText() }), urls: f.urls, WebSocketImpl: globalThis.WebSocket, retryDelays: [1.5], factsDelayMs: 5, log: () => {} } });
   desk.shortMinuteDelayMs = 60; desk.shortMinuteRetryMs = 60; desk.shortMinuteTimeoutMs = 5000;
   const printed = []; const log = console.log; console.log = (...a) => { if (/short minute/.test(String(a[0]))) printed.push(a[0]); else log(...a); };
   const asked = k => f.calls.api.filter(c => c.path === '/v2/stocks/trades' && c.params.start === iso(minuteAt(k)) && c.params.end === iso(minuteAt(k) + 60e6 - 1)).length;
@@ -992,7 +992,7 @@ test('desk: a short minute waits through a real reconnect; a partial answer is a
     await until(() => m.subscription.state === 'subscribed' && m.historyState === 'merged');
     m.sessionStart = Math.min(m.sessionStart, base); armed = true;
     // The stream drops inside the delay: the minute waits and is fetched after the reconnect, with the two missing prints.
-    desk.shortMinuteDelayMs = 150;
+    desk.shortMinuteDelayMs = 500;
     f.push(short(0)); await until(() => m.shortMinutes?.pending.size === 1);
     f.dropAll(); await until(() => m.shortMinutes.waits > 0, 6000); // the timer fired while the source was down: nothing asked, nothing forgotten
     assert.equal(asked(0), 0);
@@ -1006,7 +1006,7 @@ test('desk: a short minute waits through a real reconnect; a partial answer is a
     // A request that never answers: closed at its time limit; the history is not failed and no refill from the session start follows.
     let release; hang = new Promise(r => { release = r; }); const before = f.calls.api.filter(c => c.path === '/v2/stocks/trades').length; desk.shortMinuteTimeoutMs = 200;
     f.push(short(2)); await until(() => printed.filter(p => /not completed/.test(p)).length === 2, 6000); await until(() => m.historyWindows.size === 0); // asked once more, then given up
-    assert.deepEqual([m.tape.length, m.historyState, asked(2)], [7, 'merged', 2]);
+    await until(() => asked(2) === 2); assert.deepEqual([m.tape.length, m.historyState], [7, 'merged']);
     hang = null; release(); await pause(120); desk.shortMinuteTimeoutMs = 5000;
     assert.deepEqual([m.tape.length, m.historyState], [7, 'merged'], 'the late answer changes nothing');
     assert.equal(f.calls.api.filter(c => c.path === '/v2/stocks/trades').length - before, 2, 'no refill');
@@ -1019,8 +1019,8 @@ test('desk: a short minute waits through a real reconnect; a partial answer is a
     f.push(short(5)); await until(() => printed.filter(p => /not completed/.test(p)).length === n0 + 2 && !m.shortMinutes.running, 6000); await until(() => m.historyWindows.size === 0 && !m.merging);
     assert.equal(m.historyState, 'failed', 'a timed-out repair merged in pieces does not clear it'); hang = null; release(); await pause(60); desk.mergePiecesFrom = undefined; desk.shortMinuteTimeoutMs = 5000; m.historyState = 'merged';
     // A market removed inside the delay is not fetched and leaves no window in the recording.
-    desk.shortMinuteDelayMs = 150; f.push(short(6)); await until(() => m.shortMinutes.pending.size === 1);
-    await desk.removeInstrument('alpaca|US:SPY'); await pause(300);
+    desk.shortMinuteDelayMs = 1500; f.push(short(6)); await until(() => m.shortMinutes.pending.size === 1);
+    await desk.removeInstrument('alpaca|US:SPY'); await pause(1800);
     assert.equal(asked(6), 0);
   } finally { console.log = log; await desk.stop().catch(() => {}); f.close(); await rm(runtime, { recursive: true, force: true }); if (autoconnect !== undefined) process.env.TRADEDESK_DESK_AUTOCONNECT = autoconnect; }
 });

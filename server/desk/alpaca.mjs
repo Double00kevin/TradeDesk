@@ -507,7 +507,7 @@ export class AlpacaSource {
     // The bar counts prints the stream did not deliver (a whole minute lost has no record at all): the desk fetches that minute back
     // (DeskService.repairShortMinute), also after a subscription inside the minute: a reconnect's seam window starts at the last tape print, after any hole. The merge drops what the tape holds.
     const held = agg ? agg.n : 0, subscribed = agg || (subUs != null && subUs < b.time);
-    if (b.trades > held && subscribed) this.emit(['TS', key, b.time, b.trades - held, subscribedInside ? 1 : 0]);
+    if (b.trades > held && subscribed) this.emit(['TS', key, b.time, b.trades - held]);
   }
   /**
    * Trade correction → 'TR' naming the original trade (the corrected id is remembered for a later cancel). A correction
@@ -604,7 +604,7 @@ export class AlpacaSource {
     // one refill per session). The desk abandons a request after 300 s: past the source's own deadline the rows fetched so far are
     // ended as failed rather than fetched for nothing.
     const alive = () => this.wanted && gen === this.restGen && this.subs.has(sym);
-    const live = (deadline = true) => { if (!this.wanted || gen !== this.restGen || !this.subs.has(sym)) throw Error('stopped'); if ((deadline || c.repair) && this.now() - began > (c.repair ? Math.min(REPAIR_DEADLINE_MS, this.historyDeadlineMs) : this.historyDeadlineMs)) throw Error('deadline ' + Math.round(this.historyDeadlineMs / 1000) + ' s'); }; // the deadline is checked before a request, never after a fetched page (its rows are always emitted)
+    const live = (deadline = true) => { if (!this.wanted || gen !== this.restGen || !this.subs.has(sym)) throw Error('stopped'); if ((deadline || c.repair) && this.now() - began > (c.repair ? Math.min(REPAIR_DEADLINE_MS, this.historyDeadlineMs) : this.historyDeadlineMs)) throw Error('deadline ' + Math.round((c.repair ? Math.min(REPAIR_DEADLINE_MS, this.historyDeadlineMs) : this.historyDeadlineMs) / 1000) + ' s'); }; // the deadline is checked before a request, never after a fetched page (its rows are always emitted), except a repair, whose rows stop at its own limit
     try {
       if (!(endUs > startUs)) { h.result = 'empty'; this.emit(['HTE', c.id, key, RP.empty]); this.noteFacts(); return; }
       const ring = new QuoteRing(Infinity);
@@ -631,7 +631,7 @@ export class AlpacaSource {
             if (!line) { h.notCounted++; continue; }
             if (known != null) h.sideFromLive++; else if (line[6]) h.sideInferred++; else h.sideUnknown++;
             if (known == null) this.rememberSide(sym, line[14], line[6], this.historySides); // a later correction of this recovered print keeps its side
-            if (c.repair && known == null) { const k = sym + '|' + line[14]; this.repaired.delete(k); this.repaired.set(k, t); if (this.repaired.size > 20000) this.repaired.delete(this.repaired.keys().next().value); }
+            if (c.repair) { const k = sym + '|' + line[14]; this.repaired.delete(k); this.repaired.set(k, t); if (this.repaired.size > 20000) this.repaired.delete(this.repaired.keys().next().value); }
             h.rows++; this.emit(line);
           }
         }
