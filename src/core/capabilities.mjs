@@ -67,8 +67,8 @@ SIM.entitlement = ['synthetic', 'Simulated offline data: no entitlement applies.
 
 const LOGIN_TEXT = { PN: 'Non-Paying Professional', NP: 'Non-Professional', PP: 'Paying Professional' };
 /** What a Schwab stock's book is, in one sentence (the DOM footer, the chart badge hover, the capability row say it the same way). */
-export const SCHWAB_BOOK_LABEL = 'Schwab books, NYSE + Nasdaq combined, one snapshot a second, up to 15 levels per exchange observed';
-export const SCHWAB_BOOK_VENUES = { Q: 'Nasdaq', N: 'NYSE' };
+export const SCHWAB_BOOK_LABEL = 'Schwab NYSE and Nasdaq book services combined: participant quotes, shown at most once a second';
+export const SCHWAB_BOOK_VENUES = { Q: 'Nasdaq book', N: 'NYSE book' };
 /**
  * The venues' delivery for one symbol from the Schwab facts (observed.books[symbol] = { Q: { state, snapshots, gapMs, levels }, N }):
  * "Nasdaq delivering (8+9 levels, one every 1.0 s) · NYSE stale (15+15 levels, 2,000 snapshots)"; '' when no venue has delivered.

@@ -16,7 +16,7 @@ import {
 import { bookEventCode } from '../server/desk/book-events.mjs';
 import { lineChecker } from '../server/desk/adapters.mjs';
 import { canonical } from '../server/desk/market.mjs';
-import { GexService, liveOptionKeys, INDEX_FOR_FUTURE } from '../server/desk/gex.mjs';
+import { GexService, liveOptionKeys, INDEX_FOR_FUTURE, schwabResult } from '../server/desk/gex.mjs';
 import { capabilityMatrix, featureState } from '../src/core/capabilities.mjs';
 import { makeInstrument } from '../src/core/instrument.mjs';
 import { Market } from '../server/desk/market.mjs';
@@ -272,7 +272,7 @@ test('LEVELONE_OPTIONS: small near-ATM subset, live IV/Greeks/OI/volume between 
   for (const exp of [today, next]) for (let k = 570; k <= 590; k++) for (const pc of ['C', 'P'])
     contracts.push({ symbol: sym(exp, pc, k), expiration_date: exp, put_call: pc === 'C' ? 'CALL' : 'PUT', strike: k, multiplier: 100, delta: 0.5, gamma: 0.01, theta: -0.1, vega: 0.1, rho: 0.01, open_interest: 100, volume: 10, iv: 0.2, non_standard: false });
   contracts.push({ symbol: 'SPY 2026-10-22C580', expiration_date: today, put_call: 'CALL', strike: 580, multiplier: 100 }); // not a Schwab option symbol: never subscribed
-  const chain = { underlying: 'SPY', spot: 580.3, contracts };
+  const chain = { underlying: 'SPY', spot: 580.3, capturedAt: now - 1000, contracts };
   const keys = liveOptionKeys(chain, { strikes: 3, expirations: 1, now });
   assert.deepEqual(keys.sort(), [579, 580, 581].flatMap(k => [sym(today, 'C', k), sym(today, 'P', k)]).sort()); // 0DTE, 3 strikes nearest 580.3, calls and puts
   assert.equal(liveOptionKeys(chain, { strikes: 2, expirations: 2, now }).length, 8);
@@ -346,14 +346,14 @@ test('ES/NQ gamma: $SPX/$NDX index chains used when the capability check passes 
   const wall = r.levels.find(l => l.kind === 'call_wall'); assert.equal(wall.price, wall.source); // no projection
   assert.equal(svc.gex.indexCaps.get('$SPX').state, 'works');
   const ch = await svc.gex.chainFor(es.id); assert.equal(ch.underlying, '$SPX'); assert.ok(ch.chain); assert.equal(ch.ratio, 1);
-  // NQ: the $NDX chain is refused → failed for the day, stated; the QQQ route answers (here: no QQQ chain → unavailable, with both reasons).
+  // NQ: the $NDX chain is refused → failed for INDEX_RETRY_MS, stated; the QQQ route answers (here: no QQQ chain → unavailable, with both reasons).
   const nq = new Market('CME:NQZ6'); nq.id = 'rithmic|CME:NQZ6'; nq.source = 'rithmic'; svc.markets.set(nq.id, nq);
   nq.apply(['T', 'CME:NQZ6', 'U', Date.now() * 1000, 20600, 1, 'B', '', '', '', 0, 0, 0, 0]);
   const n = await svc.gex.refresh(nq.id, 'schwab');
   assert.equal(n.status, 'unavailable'); assert.match(n.reason, /QQQ chain: http-404 · \$NDX chain not used: \$NDX chain: http-400/);
   assert.equal(svc.gex.indexCaps.get('$NDX').state, 'failed');
   const before = f.calls.api.filter(c => c.includes('symbol=%24NDX')).length;
-  await svc.gex.refresh(nq.id, 'schwab'); // the failure holds for the day: no new $NDX request
+  await svc.gex.refresh(nq.id, 'schwab'); // the failure holds for now: no new $NDX request
   assert.equal(f.calls.api.filter(c => c.includes('symbol=%24NDX')).length, before);
   // An index far from the future fails the check before any chain request (e.g. a wrong mapping or a bad quote).
   svc.gex.indexCaps.clear(); svc.gex.chains.clear(); spxPrice = 3000;
@@ -479,7 +479,7 @@ test('NASDAQ_BOOK + NYSE_BOOK only with level2Permissions: the merged image with
   // Capability text: the combined-books sentence, never the whole market, with the venues' delivery from the facts.
   const cm = capabilityMatrix('schwab', makeInstrument('US', 'AAPL', { type: 'Stock' }), { level2: true, book: 'ready', books: s.facts().books.AAPL });
   assert.equal(cm.get('depth').state, 'conditional');
-  assert.equal(cm.get('depth').reason, 'Schwab books, NYSE + Nasdaq combined, one snapshot a second, up to 15 levels per exchange observed — not the whole market; throttled aggregated snapshots by price, not event-by-event: Nasdaq delivering (2+2 levels, 2 snapshots) · NYSE stale (2+1 levels, 1 snapshot).');
+  assert.equal(cm.get('depth').reason, 'Schwab NYSE and Nasdaq book services combined: participant quotes, shown at most once a second — not the whole market; throttled aggregated snapshots by price, not event-by-event: Nasdaq book delivering (2+2 levels, 2 snapshots) · NYSE book stale (2+1 levels, 1 snapshot).');
   assert.match(capabilityMatrix('schwab', makeInstrument('US', 'AAPL', { type: 'Stock' }), { level2: true, book: 'ready' }).get('depth').reason, /combined.*not the whole market.*\(no venue has delivered on this connection yet\)\.$/);
   assert.equal(featureState(cm, 'dom').state, 'limited');
   // Coalescing: NYSE arrives 100 ms after the image just sent and Nasdaq again 50 ms later (183.75 = 400 in 2: NSDQ 300, EDGX 100): one image at the window's end with both latest snapshots —
@@ -549,4 +549,103 @@ test('the credential helper allows exactly the Schwab token: anything else is re
   const { SCHWAB_TARGET } = await import('../server/desk/schwab.mjs');
   const cs = await readFile(new URL('../scripts/desk/CredStore.cs', import.meta.url), 'utf8');
   assert.deepEqual([...cs.match(/Allowed = \{([^}]*)\}/)[1].matchAll(/"([^"]+)"/g)].map(m => m[1]), [SCHWAB_TARGET]);
+});
+
+// ---- November 3, 2026: the audit's defects, on the real call paths --------------------------------------------------------------
+
+test('gamma outliers: the QQQ 710 put of November 2 (6.814, the call 0.005) is replaced by the model; a real near-expiry pair the model misses stays', async () => {
+  const { selectNear, selectChain, computeGex, gexLevels, bsGamma } = await import('../src/core/gex.mjs');
+  // Recorded at 2026-11-02T19:29:39.238Z: spot 686.12. T for the Nov 3 16:00 New York close = 25h 30m 21s of a 365-day year.
+  const capturedAt = Date.parse('2026-11-02T19:29:39.238Z'), spot = 686.12, exp = '2026-11-03';
+  const row = (k, pc, gamma, oi, iv) => ({ symbol: 'Q' + k + pc, expiration_date: exp, put_call: pc, strike: k, multiplier: 100, delta: pc === 'CALL' ? 0.5 : -0.5, theta: -1, vega: 1, rho: 0.1, gamma, open_interest: oi, iv, days_to_expiration: 1, settlement_type: 'P' });
+  const contracts = [row(710, 'PUT', 6.814, 1929, 0.32433), row(710, 'CALL', 0.005, 5346, 0.32433), row(690, 'PUT', 0.03, 5000, 0.3), row(690, 'CALL', 0.03, 9000, 0.3), row(680, 'PUT', 0.026, 9268, 0.37), row(680, 'CALL', 0.026, 100, 0.37)];
+  const near = selectNear({ capturedAt, spot, contracts });
+  assert.equal(near.replaced, 1);
+  const T = (Date.parse('2026-11-03T21:00:00Z') - capturedAt) / (365 * 86400e3), d1 = (Math.log(spot / 710) + 0.5 * 0.32433 * 0.32433 * T) / (0.32433 * Math.sqrt(T)), want = Math.exp(-0.5 * d1 * d1) / Math.sqrt(2 * Math.PI) / (spot * 0.32433 * Math.sqrt(T));
+  const fixed = near.contracts.find(c => c.strike === 710 && c.putCall === 'PUT');
+  assert.ok(Math.abs(fixed.gamma - want) < 1e-12, 'independent gamma ' + want + ', got ' + fixed.gamma);
+  assert.equal(fixed.gamma, bsGamma(spot, 710, T, 0.32433));
+  assert.equal(near.contracts.find(c => c.strike === 710 && c.putCall === 'CALL').gamma, 0.005, 'the other side is untouched');
+  const levels = gexLevels(computeGex(near.contracts, spot)), peak = levels.find(l => l.kind === 'peak');
+  assert.notEqual(peak.price, 710, 'the bad value no longer makes 710 the peak');
+  // Raw values stay on the chain as Schwab sent them (the capture keeps them).
+  assert.equal(contracts[0].gamma, 6.814);
+  // The panels' selection reads the same way and says it did.
+  const packed = contracts.map(c => ({ symbol: c.symbol, expiration: exp, settlement: 'P', putCall: c.put_call, strike: c.strike, multiplier: 100, nonStandard: false, gamma: c.gamma, iv: c.iv, openInterest: c.open_interest, volume: 0 }));
+  const sel = selectChain({ capturedAt, spot, standardMultiplier: 100, contracts: packed });
+  assert.equal(sel.coverage.gammaReplaced, 1);
+  const inPanel = sel.contracts.find(c => c.strike === 710 && c.putCall === 'PUT');
+  assert.equal(inPanel.gammaSource, 'modelled'); assert.equal(inPanel.gamma, fixed.gamma);
+  // Recorded October 30, 19:51 UTC, nine minutes before the close: call and put 759 both 0.061, the model 0.0112. They agree: kept.
+  const close = Date.parse('2026-10-30T19:51:00Z'), real = selectNear({ capturedAt: close, spot: 755.89, contracts: ['CALL', 'PUT'].map(pc => ({ ...row(759, pc, 0.061, 1195, 0.4), expiration_date: '2026-10-30' })) });
+  assert.equal(real.replaced, 0); assert.deepEqual(real.contracts.map(c => c.gamma), [0.061, 0.061]);
+  // No volatility: nothing to check against, the value stays.
+  assert.equal(selectNear({ capturedAt, spot, contracts: [row(710, 'PUT', 6.814, 1, null)] }).replaced, 0);
+});
+
+test('a streamed gamma reaches the levels and profile before the next chain request, and the result says what follows it', async () => {
+  const now = Date.now(), today = nyDate(now), yymmdd = d => d.slice(2).replace(/-/g, '');
+  const sym = (pc, k) => 'SPY   ' + yymmdd(today) + pc + String(k * 1000).padStart(8, '0');
+  const contracts = []; for (const k of [579, 580, 581]) for (const pc of ['C', 'P']) contracts.push({ symbol: sym(pc, k), expiration_date: today, put_call: pc === 'C' ? 'CALL' : 'PUT', strike: k, multiplier: 100, delta: 0.5, gamma: 0.01, theta: -0.1, vega: 0.1, rho: 0.01, open_interest: 1000, volume: 0, days_to_expiration: 0, iv: 0.2, settlement_type: 'P' });
+  const chain = { underlying: 'SPY', spot: 580.3, capturedAt: now - 1000, contracts };
+  const { selectNear } = await import('../src/core/gex.mjs');
+  const watched = new Map(), schwab = { streaming: () => true, watchOptions(ks, fn) { for (const k of ks) watched.set(k, fn); return () => {}; } };
+  const service = { settings: { schwab: { optionStream: { strikes: 3 } } }, sources: new Map([['schwab', schwab]]), sourceStatus: { schwab: { state: 'connected' } }, markets: new Map() };
+  const gex = new GexService(service), entry = { chain, selected: selectNear(chain), at: now - 1000 };
+  gex.liveOptions('SPY', entry);
+  // The order GexService.fromSchwab uses: fold the live records in, then compute from the selection.
+  const result = () => { const live = gex.applyLive('SPY', entry); return schwabResult('schwab|US:SPY', entry.chain, entry.selected, { basis: 'x', live }); };
+  const profile = () => result().profile.find(p => p.strike === 580);
+  // Before any record: 0.01 × (1000 calls − 1000 puts) nets to zero at 580.
+  assert.equal(profile().net ?? 0, 0);
+  // The 580 call's gamma goes to 0.03 on the stream. Independent expected net at 580: (0.03 − 0.01) × 1000 × 100 × 580.3² = 673,496,180.
+  const expected = (0.03 - 0.01) * 1000 * 100 * 580.3 * 580.3;
+  watched.get(sym('C', 580))({ key: sym('C', 580), putCall: 'CALL', gamma: 0.03 }, now);
+  const p = profile();
+  assert.ok(Math.abs(p.net - expected) < 1e-3, 'net ' + p.net + ', expected ' + expected);
+  const r = result();
+  assert.match(r.method.greeks, /the levels and profile follow them, the zero-gamma curve and expected moves follow the chain/);
+  // Same record again: the selection is not rebuilt.
+  const kept = entry.selected; gex.applyLive('SPY', entry); assert.equal(entry.selected, kept);
+});
+
+test('mergeBooks: the same firm, size and quote time in both services counts once, tagged with both; anything else stays two quotes', () => {
+  // SPY, November 2, 2026, 15:00:05 UTC, ask 760.31: NSDQ 40 at 36004176 ms in both N and Q was shown as 80 shares in 2 quotes.
+  const t = 36004176;
+  const N = { snap: { time: 1, bids: [], asks: [[760.31, 40, 1, [['NSDQ', 40, t]]], [760.32, 100, 2, [['NSDQ', 60, t], ['ARCX', 40, t]]], [760.33, 40, 1, [['nsdq', 40, 0]]]] }, recvMs: 1 };
+  const Q = { snap: { time: 1, bids: [], asks: [[760.31, 40, 1, [['NSDQ', 40, t]]], [760.32, 60, 1, [['nsdq', 60, t]]], [760.33, 40, 1, [['NSDQ', 40, 0]]], [760.34, 50, 1, [['NSDQ', 50, t]]]] }, recvMs: 1 };
+  const { asks } = mergeBooks({ N, Q }, 2);
+  assert.deepEqual(asks[0], [760.31, 40, 1, [['N+Q', 'NSDQ', 40, t]]], 'one quote, 40 shares');
+  assert.deepEqual(asks[1], [760.32, 100, 2, [['N+Q', 'NSDQ', 60, t], ['N', 'ARCX', 40, t]]], 'matched ignoring the id case; the other firm stays');
+  assert.deepEqual(asks[2], [760.33, 80, 2, [['N', 'nsdq', 40, 0], ['Q', 'NSDQ', 40, 0]]], 'no quote time: nothing proves they are one quote');
+  assert.deepEqual(asks[3], [760.34, 50, 1, [['Q', 'NSDQ', 50, t]]]);
+  // A different size or time at the same price stays two quotes.
+  const a = { snap: { time: 1, bids: [[1, 40, 1, [['G', 40, 5]]]], asks: [] }, recvMs: 1 }, b = { snap: { time: 1, bids: [[1, 41, 1, [['G', 41, 5]]]], asks: [] }, recvMs: 1 }, c = { snap: { time: 1, bids: [[1, 40, 1, [['G', 40, 6]]]], asks: [] }, recvMs: 1 };
+  assert.equal(mergeBooks({ N: a, Q: b }, 2).bids[0][1], 81);
+  assert.equal(mergeBooks({ N: a, Q: c }, 2).bids[0][1], 80);
+});
+
+test('index check: a failure stands for 15 minutes, then the index is asked again and can recover the same day', async () => {
+  const { INDEX_RETRY_MS, GexService: G } = await import('../server/desk/gex.mjs');
+  assert.equal(INDEX_RETRY_MS, 900000);
+  let quotes = 0, chains = 0, withOi = 0;
+  const contracts = () => { const out = []; const d = nyDate(Date.now()); for (const k of [5800, 5810]) for (const pc of ['CALL', 'PUT']) out.push({ symbol: pc + k, expiration_date: d, put_call: pc, strike: k, multiplier: 100, delta: 0.5, gamma: 0.001, theta: -1, vega: 1, rho: 0.1, open_interest: withOi, days_to_expiration: 0, settlement_type: 'P' }); return out; };
+  const schwab = { api: { quotes: async () => { quotes++; return { $SPX: { quote: { lastPrice: 5805 } } }; } } };
+  const market = { lastTick: 23240, inst: { tickSize: 0.25, priceDecimals: 2 } };
+  const service = { settings: {}, sources: new Map([['schwab', schwab]]), sourceStatus: { schwab: { state: 'connected' } }, markets: new Map([['m', market]]) };
+  const gex = new G(service);
+  gex.chain = async () => { chains++; return { chain: { underlying: '$SPX', spot: 5805, capturedAt: Date.now(), contracts: contracts() }, selected: { contracts: contracts().map(c => ({ putCall: c.put_call, strike: c.strike, gamma: c.gamma, openInterest: c.open_interest, multiplier: 100, dte: 0 })), expirations: [] }, at: Date.now() }; };
+  const t0 = Date.parse(nyDate(Date.now()) + 'T15:00:00Z');
+  const first = await gex.fromIndex('m', 'ESZ6', '$SPX', t0);
+  assert.match(first.reason, /open interest on only 0 of 4/);
+  assert.deepEqual([quotes, chains], [1, 1]);
+  await gex.fromIndex('m', 'ESZ6', '$SPX', t0 + INDEX_RETRY_MS - 1); // still inside the window: no request
+  assert.deepEqual([quotes, chains], [1, 1]);
+  withOi = 500; // regular hours: the chain has open interest now
+  const later = await gex.fromIndex('m', 'ESZ6', '$SPX', t0 + INDEX_RETRY_MS);
+  assert.deepEqual([quotes, chains], [2, 2]);
+  assert.ok(later.result, later.reason); assert.equal(gex.indexCaps.get('$SPX').state, 'works');
+  // A check that works stands for the day: no second quote.
+  await gex.fromIndex('m', 'ESZ6', '$SPX', t0 + 2 * INDEX_RETRY_MS);
+  assert.equal(quotes, 2);
 });

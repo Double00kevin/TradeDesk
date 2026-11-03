@@ -35,7 +35,7 @@ Per source and asset, each capability is yes · if entitled · conditional · no
 |---|---|---|---|
 | Trades / aggressor | yes / yes (blank side stays unknown) | no (level 1: cumulative volume only) | synthetic |
 | Level 1 quotes | yes | yes | synthetic |
-| Market by price (level 2) | if entitled (refusal shown as rp) | with `level2Permissions` (the account has it): NYSE_BOOK and NASDAQ_BOOK added together per price, one snapshot a second per exchange, up to 15 levels each, with each level's market makers — two exchanges' displayed books, not the whole market ([LIVE_PROTOCOL](LIVE_PROTOCOL.md#schwab-books)) | synthetic |
+| Market by price (level 2) | if entitled (refusal shown as rp) | with `level2Permissions` (the account has it): NYSE_BOOK and NASDAQ_BOOK added together per price (an exact duplicate quote counted once), shown at most once a second, with each level's market makers — two exchanges' displayed books, not the whole market ([LIVE_PROTOCOL](LIVE_PROTOCOL.md#schwab-books)) | synthetic |
 | Market by order, order ids | conditional: only when R\|Trader Pro is not an aggregator (`AGG`), and entitled | no | synthetic |
 | Sequence / gap contract | no (desk detects gaps) | no | no |
 | History | trade back-fill, minute/daily bars | minute/daily bars, no trades | synthetic |

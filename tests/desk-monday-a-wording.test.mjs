@@ -1,6 +1,6 @@
 // Monday November 2, 2026 fix batch, Phase A (branch monday-a-wording): what the screen says. Items 1, 2, 5, 8, 9, 10, 12 and 15 of
 // docs/handoff/2026-11-02-monday-findings.md — the gamma warning judged with the gamma service's answer, the instrument dialog's
-// wording (name search on Schwab, the CME product buttons on US equities, the link-group note), the gamma panel's distance
+// wording (name search on an adapter without it, the CME product buttons on US equities, the link-group note), the gamma panel's distance
 // column, the chart's disabled lines for volume / profile on a price-only source, the heatmap's "not fed" reason and the
 // sub-minute chart's previous-close reference. Expected sentences and numbers are written here by hand from the findings
 // file — never read from the code under test. Synthetic fixtures only: not acceptance.
@@ -101,10 +101,10 @@ test('item 1 on the chart: a resolved result writes nothing, a pending answer wr
 
 // ---- Items 2, 8, 9: the Select instrument dialog ---------------------------------------------------------------------------
 
-test('item 2: "Search unavailable: unsupported-on-schwab" becomes a plain sentence; other failures keep their message', async () => {
+test('item 2: "Search unavailable: unsupported-on-tradeonly" becomes a plain sentence; other failures keep their message', async () => {
   const { searchUnavailableText } = await import('../src/desk/context.ts');
-  assert.equal(searchUnavailableText('unsupported-on-schwab', 'schwab', false), 'Name search is not available on the Schwab source: it looks up exact tickers only. Type the exact ticker (for example SPY).');
-  assert.equal(searchUnavailableText('unsupported-on-schwab', 'schwab', true), 'Name search is not available on the Schwab source: it looks up exact tickers only. The exact ticker shown above can be selected.');
+  assert.equal(searchUnavailableText('unsupported-on-tradeonly', 'tradeonly', false), 'Name search is not available on tradeonly: it looks up exact tickers only. Type the exact ticker (for example SPY).');
+  assert.equal(searchUnavailableText('unsupported-on-tradeonly', 'tradeonly', true), 'Name search is not available on tradeonly: it looks up exact tickers only. The exact ticker shown above can be selected.');
   assert.equal(searchUnavailableText('timeout after 25000 ms', 'rithmic', false), 'Search unavailable: timeout after 25000 ms');
 });
 test('items 8 and 9: the CME product buttons apply to the futures exchanges only; the link note names the group', async () => {

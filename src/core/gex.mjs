@@ -194,7 +194,9 @@ export function selectNear(chain, { expirations = 2, strikes = 40, days = 45 } =
     const nearest = [...byStrike.keys()].sort((a, b) => Math.abs(a - chain.spot) - Math.abs(b - chain.spot) || a - b).slice(0, strikes);
     for (const k of nearest) out.push(...byStrike.get(k));
   }
-  return { contracts: out.map(c => ({ putCall: c.put_call, strike: c.strike, gamma: c.gamma, openInterest: c.open_interest, dte: c.days_to_expiration, multiplier: c.multiplier })), excluded, expirations: [...groups.keys()].sort().slice(0, expirations) };
+  const rows = out.map(c => ({ c, key: c.expiration_date.slice(0, 10) + '|' + c.strike, side: c.put_call, gamma: c.gamma, strike: c.strike, iv: c.iv, T: (optionExpiryMs(c.expiration_date.slice(0, 10), c.settlement_type === 'A' ? 'A' : 'P') - chain.capturedAt) / YEAR_365_MS }));
+  const outliers = gammaOutliers(rows, chain.spot);
+  return { contracts: rows.map(r => ({ putCall: r.c.put_call, strike: r.c.strike, gamma: outliers.get(r) ?? r.c.gamma, openInterest: r.c.open_interest, dte: r.c.days_to_expiration, multiplier: r.c.multiplier })), excluded, replaced: outliers.size, expirations: [...groups.keys()].sort().slice(0, expirations) };
 }
 
 // ---- Option profiles, activity levels and exposure conventions (docs/OPTIONS.md) -------------
@@ -343,10 +345,14 @@ export function selectChain(chain, sel = {}) {
     for (const c of list) { if (keep.has(c.strike)) out.push(c); else cov.outsideRange++; }
   }
   cov.outsideExpiry = live.length - out.length - cov.outsideRange;
+  const checked = out.map(c => ({ c, key: c.expiration + '|' + c.strike, side: c.putCall, gamma: c.gamma, strike: c.strike, iv: c.iv, T: (c.expMs - asOf) / YEAR_365_MS }));
+  const outliers = new Map([...gammaOutliers(checked, S)].map(([r, m]) => [r.c, m]));
+  cov.gammaReplaced = outliers.size;
   const contracts = out.map(c => {
     const T = (c.expMs - asOf) / YEAR_365_MS;
     let gamma = null, gammaSource = 'none';
-    if (Number.isFinite(c.gamma) && c.gamma >= 0) { gamma = c.gamma; gammaSource = 'provider'; cov.gammaProvider++; }
+    if (outliers.has(c)) { gamma = outliers.get(c); gammaSource = 'modelled'; cov.gammaModelled++; }
+    else if (Number.isFinite(c.gamma) && c.gamma >= 0) { gamma = c.gamma; gammaSource = 'provider'; cov.gammaProvider++; }
     else if (c.iv > 0 && T > 0) { gamma = black76Gamma(S, c.strike, T, c.iv, 0); gammaSource = 'modelled'; cov.gammaModelled++; }
     else cov.noGamma++;
     const openInterest = validCount(c.openInterest) ? c.openInterest : null, volume = validCount(c.volume) ? c.volume : null;
@@ -430,6 +436,22 @@ export function bsGamma(S, K, T, vol, r = 0, q = 0) {
   if (!(S > 0) || !(K > 0) || !(T > 0) || !(vol > 0)) return 0;
   const s = vol * Math.sqrt(T), d1 = (Math.log(S / K) + (r - q + 0.5 * vol * vol) * T) / s;
   return Math.exp(-q * T) * normPdf(d1) / (S * s);
+}
+/**
+ * Schwab's chain sometimes carries an impossible gamma on one contract (QQQ 710 put, November 2, 2026: 6.814, with the call at the
+ * same strike 0.005). A gamma counts as an outlier when it is above 0.05, at least 5 times the model's from the contract's own IV,
+ * and at least 5 times the other side's at the same strike and expiry: a call and a put there have the same gamma, which keeps the
+ * real near-expiry values the model misses. Returns Map row → the model's gamma, for rows { key, side, gamma, strike, T, iv }.
+ */
+export function gammaOutliers(rows, S) {
+  const sides = new Map(), out = new Map();
+  for (const r of rows) sides.set(r.key + '|' + r.side, r.gamma);
+  for (const r of rows) {
+    if (!(r.gamma > 0.05) || !(r.iv > 0) || !(r.T > 0)) continue;
+    const model = bsGamma(S, r.strike, r.T, r.iv), other = sides.get(r.key + '|' + (r.side === 'CALL' ? 'PUT' : 'CALL'));
+    if (r.gamma > 5 * model && !(Number.isFinite(other) && r.gamma <= 5 * other)) out.set(r, model);
+  }
+  return out;
 }
 /** Gamma of one contract at a hypothetical underlying price X: 'black76' (options on futures) or 'bs' (stocks/ETFs/indexes). */
 export function gammaAt(model, X, K, T, vol, r = 0, q = 0) { return model === 'black76' ? black76Gamma(X, K, T, vol, r) : bsGamma(X, K, T, vol, r, q); }
