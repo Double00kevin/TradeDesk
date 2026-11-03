@@ -6,6 +6,7 @@ Windows PowerShell 5.1 or a double-click; no administrator rights.
 | Action | Command (from `C:\Users\doubl\Projects\TradeDesk`) |
 |---|---|
 | Start / reopen the window | `TradeDesk.cmd` |
+| Automatic start | Windows task `\TradeDesk\desk-autostart`, enabled: 30 s after Kevin signs in to Windows, as his normal user; leaves a running desk alone; declines every provider login prompt; nothing before sign-in. Outcome and logs: `runtime\desk\autostart\`. The cold start worked after the restart of November 1, 20:40 CT (`last-run.json`: started, hub 3640). Off switch: `Disable-ScheduledTask -TaskPath '\TradeDesk\' -TaskName 'desk-autostart'`. [Record](docs/handoff/2026-10-29-desk-autostart.md). |
 | Stop | `TradeDesk.cmd stop`. Current production prints "recordings flushed, bridge logged out" once the desk is gone, without checking. Pending (staged, FIX9): it reports the desk's own recorded shutdown outcome (`runtime\desk\shutdown-result.json`, matched to that stop's request id and the desk's pid): stopped cleanly, stopped WITH ERRORS (each listed), or outcome unknown; only a clean stop with the bridge's own logout report counts as flushed recordings and bridge logout. Exit code 2 for errors or unknown. |
 | Is it running? | `TradeDesk.cmd status` — also lists automatic restarts (time, exit code, last heap/RSS, crash report) and says plainly when restarts stopped. |
 | Save / replace the R\|Trader Pro login | `TradeDesk.cmd login` |
@@ -902,6 +903,8 @@ Provider schema acceptance: `py -B scripts/provider_provenance.py --v2 <referenc
 ## Logical ownership registry (single registry)
 
 Observed/verified 2026-10-03 16:33:20 UTC by the separate sole shutdown operator. All nine exact V2 tasks under `\TradeDesk\` have Enabled=false / State=Disabled; no attributable V2/V3 operational processes or listeners on 8765/8766/8730 remained. Two zero-owner observations, including 45 seconds beyond the documented 15/30-second keepalives, support quiescence within the verified ownership scope. No V3 task or active owner was found. This implementation performed no process/task controls.
+
+**Later tasks under `\TradeDesk\`:** `desk-autostart` is enabled (start table above). `tradedesk-deploy-pr102-20261030` is disabled, cancelled by Kevin on October 29 before it ever ran, and kept for evidence: never re-enable it ([record](docs/handoff/2026-10-29-deploy-pr102.md)).
 
 | Logical job / purpose | Verified owner / scheduler | Timezone | Inputs -> outputs / dependency | Disposition / successor / restore boundary |
 |---|---|---|---|---|
