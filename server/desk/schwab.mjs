@@ -715,7 +715,7 @@ export class SchwabStream {
 // ---- desk source ------------------------------------------------------------------------------
 const SYMBOL = /^[A-Z$/][A-Z0-9.\-]{0,11}$/;
 /**
- * The largest bar Schwab has that fits a chart's bar size evenly: a 5-minute chart asks for 5-minute bars, a 60-minute one for 30. Bigger
+ * The largest bar Schwab has that divides a chart's bar size evenly: a 5-minute chart asks for 5-minute bars, a 60-minute one for 30, a 75-minute one for 15. A bar that does not divide it would land whole in one chart bar. Bigger
  * bars reach further back (1 minute about six weeks, 5 about seven months, 10 to 30 about eight and a half), and on November 3 they
  * equalled the sum of Schwab's own 1-minute bars in price and volume, 32 of 32 compared.
  */
@@ -1224,7 +1224,7 @@ export class SchwabSource {
   async bars(c, key, sym) {
     try {
       const daily = c.type === 'daily', end = (c.end || Math.floor(this.now() / 1000)) * 1000, start = (c.start || (end / 1000 - 5 * 86400)) * 1000;
-      const frequency = daily ? 1 : historyFrequency(c.period);
+      const frequency = daily ? 1 : historyFrequency(c.chartMinutes ?? c.period); // the chart's real size: its period is capped at 60
       const r = await this.api.history(sym, daily ? 'daily' : 'minute', start, end, frequency);
       const step = daily ? 86400e6 : frequency * 60e6;
       for (const k of r?.candles || []) this.emit(['BAR', c.id, key, daily ? 'daily' : 'minute', k.datetime * 1000, k.datetime * 1000 + step, k.open, k.high, k.low, k.close, k.volume ?? 0, 0, -1, -1, null, null, '', null]);

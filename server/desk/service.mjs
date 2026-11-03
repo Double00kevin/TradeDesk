@@ -745,11 +745,12 @@ export class DeskService {
             // replay's first event: data after the replay clock must not reach the chart.
             if (!replay) throw Error('Unknown replay');
             const capS = Math.floor(replay.session.firstUs / 1e6);
-            const rows = await this.request(replay.session.source === 'schwab' ? 'schwab' : replay.session.source, { op: 'bars', ex: exchange, sym: symbol, type: m.type, period: m.period || 1, start: Math.min(m.start, capS), end: Math.min(m.end, capS), profile: m.profile, startDate: m.startDate, endDate: m.endDate }, 300000)
+            const rows = await this.request(replay.session.source === 'schwab' ? 'schwab' : replay.session.source, { op: 'bars', ex: exchange, sym: symbol, type: m.type, period: m.period || 1, ...(replay.session.source === 'schwab' ? { chartMinutes: m.chartMinutes } : {}), start: Math.min(m.start, capS), end: Math.min(m.end, capS), profile: m.profile, startDate: m.startDate, endDate: m.endDate }, 300000)
               .catch(e => { throw Error('History for replay: ' + e.message); });
             return reply({ ok: true, rows: clampReplayBars(rows, replay.session.firstUs) });
           }
-          const rows = await this.request(this.sources.has(source) ? source : exchange === 'US' ? 'schwab' : 'rithmic', { op: 'bars', ex: exchange, sym: symbol, type: m.type, period: m.period || 1, start: m.start || 0, end: m.end || 0, startDate: m.startDate, endDate: m.endDate, profile: Boolean(m.profile), range: m.range }, 300000);
+          const target = this.sources.has(source) ? source : exchange === 'US' ? 'schwab' : 'rithmic';
+          const rows = await this.request(target, { op: 'bars', ex: exchange, sym: symbol, type: m.type, period: m.period || 1, ...(target === 'schwab' ? { chartMinutes: m.chartMinutes } : {}), start: m.start || 0, end: m.end || 0, startDate: m.startDate, endDate: m.endDate, profile: Boolean(m.profile), range: m.range }, 300000);
           return reply({ ok: true, rows });
         }
         case 'tick-history': return reply(await tickHistoryRequest(this, m)); // F06.04 (DEFINITIONS #tick-history)

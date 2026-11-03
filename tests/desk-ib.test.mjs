@@ -222,5 +222,5 @@ test('coverage origin is the first loaded observation, not a rounded chart bucke
   assert.deepEqual(d.highAt, { kind: 'interval', fromUs: hiRow[4], toUs: hiRow[5], source: 'history row' }); // 09:12–09:13, not the 09:10 bucket start
   assert.deepEqual(d.lowAt, { kind: 'interval', fromUs: loRow[4], toUs: loRow[5], source: 'history row' });
   assert.deepEqual([d.highUs, d.lowUs], [null, null]);
-  assert.ok(d.notes.includes('info: from history, only the source interval is known for the high and low (14:12–14:13 history minute), not the exact time'));
+  assert.ok(d.notes.includes('info: from history, only the source interval is known for the high and low (14:12–14:13 history row), not the exact time'));
 });
