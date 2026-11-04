@@ -106,9 +106,9 @@ export function schwabDetails(d: any, doc: Document = document): HTMLElement {
 }
 
 /**
- * A row from Schwab's search that can't go on a chart or a watchlist yet, so it shows Schwab's details only: a symbol with a slash that is
- * not a stock (a future, a pair), or a future or pair whatever its symbol. A stock or ETF written with a slash (BRK/B) is a market like any
- * other. Schwab's search rows say US; the desk's own contract list on another exchange (ES on CME) keeps the desk's contract table.
+ * A row from Schwab's search that can't go on a chart or a watchlist yet, so it shows Schwab's details only: a pair, or text with a slash that
+ * is not a stock or a contract's row. A stock or ETF written with a slash (BRK/B) is a market like any other, and so is a future's row, which
+ * carries its exchange and the desk's name (CME, ESZ6).
  */
 export const quoteOnlyRow = (row: any, source: string | undefined) => source === 'schwab' && ((String(row?.symbol ?? '').includes('/') && row?.type !== 'Stock' && row?.type !== 'ETF') || (row?.exchange === 'US' && (row?.type === 'Future' || row?.type === 'Forex')));
 /** Open the details dialog for a market id or a search row. `request`: the desk connection, for Schwab's details on a stock. */
@@ -126,9 +126,9 @@ export async function showInstrumentInfo(target: { id?: string; row?: any; sourc
     return;
   } else { inst = instFromRow(target.row); source = target.source || 'rithmic'; }
   const body = instrumentDetails(inst, source, { recordedFrom, observed, doc });
-  if (request && source === 'schwab' && inst.exchange === 'US') {
+  if (request && source === 'schwab' && (inst.exchange === 'US' || assetClass(inst) === 'future')) {
     const more = h('div', { class: 'dim', doc }, 'Loading Schwab details…'); body.append(more);
-    void request('schwab-details', { symbol: inst.symbol }, 20000).then((r: any) => more.replaceWith(schwabDetails(r.details, doc))).catch((e: any) => { more.textContent = 'Schwab details: ' + String(e?.message || e); });
+    void request('schwab-details', inst.exchange === 'US' ? { symbol: inst.symbol } : { symbol: inst.symbol, exchange: inst.exchange }, 20000).then((r: any) => more.replaceWith(schwabDetails(r.details, doc))).catch((e: any) => { more.textContent = 'Schwab details: ' + String(e?.message || e); });
   }
   await dialog('Instrument — ' + inst.symbol, body, [{ id: 'close', label: 'Close' }], doc);
 }

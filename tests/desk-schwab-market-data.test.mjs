@@ -241,35 +241,33 @@ test('a look at Schwab: the raw quote; a stream read merged across changed field
   assert.deepEqual(await s.look('quote', { symbol: 'eur/usd' }), { symbol: 'EUR/USD', reply: { 'EUR/USD': { assetMainType: 'FUTURE', quote: { lastPrice: 7600.25, tick: 0.25 } } } });
   const found = await s.look('search', { symbol: '/ES.*', projection: 'symbol-regex' }); assert.deepEqual([found.found, found.rows.length], [12, 10]); assert.deepEqual(asked.at(-1), ['search', '/ES.*', 'symbol-regex']);
   // A stream: the first ask subscribes every field and waits; a later record with only changed fields keeps the others.
-  const first = s.look('stream', { symbol: '/esz26', service: 'LEVELONE_FUTURES' });
+  const first = s.look('stream', { symbol: 'eur/usd', service: 'LEVELONE_FOREX' });
   await Promise.resolve();
-  assert.equal(stream.subs.at(-1)[0], 'LEVELONE_FUTURES'); assert.equal(stream.subs.at(-1)[1], '/ESZ26'); assert.equal(stream.subs.at(-1)[2].split(',').length, 41);
-  s.data('LEVELONE_FUTURES', 1000, [{ key: '/ESZ26', 1: 7600, 25: 0.25 }]);
-  assert.deepEqual((await first).record, { key: '/ESZ26', 1: 7600, 25: 0.25 });
-  s.data('LEVELONE_FUTURES', 2000, [{ key: '/ESZ26', 1: 7601 }]);
-  const later = await s.look('stream', { symbol: '/ESZ26', service: 'LEVELONE_FUTURES' }); assert.deepEqual([later.at, later.record[1], later.record[25]], [2000, 7601, 0.25]);
-  t.mock.timers.tick(60000); assert.deepEqual(stream.unsubs.at(-1), ['LEVELONE_FUTURES', '/ESZ26']);
-  // A record under a key nobody asked for, while a look waits, is named, in case Schwab answers a root under its contract.
-  const quiet = s.look('stream', { symbol: '/ES', service: 'LEVELONE_FUTURES' }); await Promise.resolve();
-  s.data('LEVELONE_FUTURES', 3000, [{ key: '/ESH27', 1: 7700 }, { 1: 7701 }]); t.mock.timers.tick(5000);
-  const named = await quiet; assert.deepEqual([named.record, named.answer, named.otherKey], [null, null, '/ESH27']);
+  assert.equal(stream.subs.at(-1)[0], 'LEVELONE_FOREX'); assert.equal(stream.subs.at(-1)[1], 'EUR/USD'); assert.equal(stream.subs.at(-1)[2].split(',').length, 30);
+  s.data('LEVELONE_FOREX', 1000, [{ key: 'EUR/USD', 1: 7600, 25: 0.25 }]);
+  assert.deepEqual((await first).record, { key: 'EUR/USD', 1: 7600, 25: 0.25 });
+  s.data('LEVELONE_FOREX', 2000, [{ key: 'EUR/USD', 1: 7601 }]);
+  const later = await s.look('stream', { symbol: 'EUR/USD', service: 'LEVELONE_FOREX' }); assert.deepEqual([later.at, later.record[1], later.record[25]], [2000, 7601, 0.25]);
+  t.mock.timers.tick(60000); assert.deepEqual(stream.unsubs.at(-1), ['LEVELONE_FOREX', 'EUR/USD']);
+  // A record under a key nobody asked for, while a look waits, is named, in case Schwab answers a name under another.
+  const quiet = s.look('stream', { symbol: 'GBP/USD', service: 'LEVELONE_FOREX' }); await Promise.resolve();
+  s.data('LEVELONE_FOREX', 3000, [{ key: 'AUD/USD', 1: 7700 }, { 1: 7701 }]); t.mock.timers.tick(5000);
+  const named = await quiet; assert.deepEqual([named.record, named.answer, named.otherKey], [null, null, 'AUD/USD']);
   t.mock.timers.tick(60000);
   // One arriving with no look waiting, such as a late record after a release, says nothing about the next look.
-  s.data('LEVELONE_FUTURES', 3100, [{ key: '/ES', 1: 7702 }]);
-  const next = s.look('stream', { symbol: '/NQ', service: 'LEVELONE_FUTURES' }); await Promise.resolve(); t.mock.timers.tick(5000);
+  s.data('LEVELONE_FOREX', 3100, [{ key: 'GBP/USD', 1: 7702 }]);
+  const next = s.look('stream', { symbol: 'USD/JPY', service: 'LEVELONE_FOREX' }); await Promise.resolve(); t.mock.timers.tick(5000);
   assert.equal((await next).otherKey, null);
   // A look that has returned is no longer waiting, though its key is held for 60 seconds: what arrives then, or was seen earlier, is not for the next look.
-  const held = s.look('stream', { symbol: '/CL', service: 'LEVELONE_FUTURES' }); await Promise.resolve();
-  s.data('LEVELONE_FUTURES', 3200, [{ key: '/CLZ26', 1: 60 }]); t.mock.timers.tick(5000);
-  assert.equal((await held).otherKey, '/CLZ26'); assert.equal(s.lookWaiting('LEVELONE_FUTURES'), false);
-  s.data('LEVELONE_FUTURES', 3300, [{ key: '/GCZ26', 1: 4000 }]);
-  const after = s.look('stream', { symbol: '/YM', service: 'LEVELONE_FUTURES' }); await Promise.resolve(); t.mock.timers.tick(5000);
+  const held = s.look('stream', { symbol: 'USD/CAD', service: 'LEVELONE_FOREX' }); await Promise.resolve();
+  s.data('LEVELONE_FOREX', 3200, [{ key: 'NZD/USD', 1: 60 }]); t.mock.timers.tick(5000);
+  assert.equal((await held).otherKey, 'NZD/USD'); assert.equal(s.lookWaiting('LEVELONE_FOREX'), false);
+  s.data('LEVELONE_FOREX', 3300, [{ key: 'EUR/GBP', 1: 4000 }]);
+  const after = s.look('stream', { symbol: 'USD/CHF', service: 'LEVELONE_FOREX' }); await Promise.resolve(); t.mock.timers.tick(5000);
   assert.equal((await after).otherKey, null);
   t.mock.timers.tick(60000);
-  // A pair and a chart key reach their own services.
-  void s.look('stream', { symbol: 'EUR/USD', service: 'LEVELONE_FOREX' }); void s.look('stream', { symbol: '/ESZ26', service: 'CHART_FUTURES' }); await Promise.resolve();
-  assert.deepEqual(stream.subs.slice(-2).map(x => [x[0], x[1], x[2].split(',').length]), [['LEVELONE_FOREX', 'EUR/USD', 30], ['CHART_FUTURES', '/ESZ26', 7]]);
-  t.mock.timers.tick(5000);
+  // The futures services are not for looking at any more: they feed live markets, and a look's idle drop would unsubscribe one.
+  for (const service of ['LEVELONE_FUTURES', 'CHART_FUTURES']) await assert.rejects(s.look('stream', { symbol: '/ESZ26', service }), /invalid look service/);
   // Sizes, not the whole reply; numbers go to Schwab as sent.
   const h = await s.look('history', { symbol: 'SPY', params: { periodType: 'day', frequencyType: 'minute', frequency: 5, needExtendedHoursData: true } });
   assert.deepEqual(h, { symbol: 'SPY', empty: false, count: 3, first: { datetime: 1 }, last: { datetime: 3 }, previousClose: 9 });
@@ -290,8 +288,8 @@ test('a look at Schwab: the raw quote; a stream read merged across changed field
   await assert.rejects(s.look('orders', { symbol: 'SPY' }), /invalid look kind/);
   assert.equal(asked.length, before);
   // A look feeds nothing: a record on a symbol the desk is watching produces no line for its market.
-  s.subs.add('SPY'); const sameKey = s.look('stream', { symbol: 'SPY', service: 'LEVELONE_FUTURES' }); await Promise.resolve();
-  s.data('LEVELONE_FUTURES', 4000, [{ key: 'SPY', 1: 1, 2: 2, 3: 3 }]); await sameKey;
+  s.subs.add('SPY'); const sameKey = s.look('stream', { symbol: 'SPY', service: 'LEVELONE_FOREX' }); await Promise.resolve();
+  s.data('LEVELONE_FOREX', 4000, [{ key: 'SPY', 1: 1, 2: 2, 3: 3 }]); await sameKey;
   assert.deepEqual(lines, []); assert.equal(s.quote.has('SPY'), false);
   t.mock.timers.tick(60000);
 });
@@ -330,17 +328,17 @@ test('details: a root answers under its contract; a future asks for no company f
   assert.equal(s.subs.size, 0); assert.deepEqual(stream.subs, []);
 });
 
-test('search: a term with a slash asks by symbol, nearest contract first without the venue; those rows carry their type', async () => {
+test('search: a term with a slash asks by symbol, nearest contract first, as the desk\'s contract on its exchange; those rows carry their type', async () => {
   const { s } = source(), calls = [], lines = [];
   s.onLine(l => lines.push(l));
   s.api = { search: async (t, p) => { calls.push([p, t]); return { instruments: t.startsWith('/') ? [{ symbol: '/ESZ31:XCME', assetType: 'FUTURE', description: 'E-mini Dec-2031' }, { symbol: '/ESH27:XCME', assetType: 'FUTURE', description: 'E-mini Mar-2027' }, { symbol: '/ESZ26:XCME', assetType: 'FUTURE', description: 'E-mini Dec-2026' }] : [{ symbol: 'EUR/USD', assetType: 'FOREX', description: 'Euro/USDollar Spot' }] }; } };
   const ask = async term => { lines.length = 0; s.send({ op: 'search', id: 1, terms: [{ term }] }); await new Promise(r => setTimeout(r, 5)); return lines.find(l => l[0] === 'SR')[4]; };
-  assert.deepEqual((await ask('/ES')).map(r => [r[1], r[4], r[2]]), [['/ESZ26', 'Future', 'E-mini Dec-2026'], ['/ESH27', 'Future', 'E-mini Mar-2027'], ['/ESZ31', 'Future', 'E-mini Dec-2031']]);
+  assert.deepEqual((await ask('/ES')).map(r => [r[1], r[4], r[2]]), [['ESZ6', 'Future', 'E-mini Dec-2026'], ['ESH7', 'Future', 'E-mini Mar-2027'], ['ESZ1', 'Future', 'E-mini Dec-2031']]);
   assert.deepEqual((await ask('EUR/USD')).map(r => [r[1], r[4]]), [['EUR/USD', 'Forex']]);
   assert.deepEqual(calls, [['symbol-regex', '/ES.*'], ['symbol-regex', 'EUR/USD.*']]);
   // As seen on November 3: another product with the same start, and one contract listed twice.
   s.api.search = async () => ({ instruments: [{ symbol: '/ESKZ26:XCME', assetType: 'FUTURE', description: 'Euro/Swedish Krona' }, { symbol: '/ESZ26:XCME', assetType: 'FUTURE', description: 'E-mini' }, { symbol: '/ESZ26:XCME', assetType: 'FUTURE', description: 'E-mini' }, { symbol: '/ESH27:XCME', assetType: 'FUTURE', description: 'E-mini' }, { symbol: '/ESKH27:XCME', assetType: 'FUTURE', description: 'Euro/Swedish Krona' }] });
-  assert.deepEqual((await ask('/ES')).map(r => r[1]), ['/ESZ26', '/ESH27', '/ESKZ26', '/ESKH27']);
+  assert.deepEqual((await ask('/ES')).map(r => r[1]), ['ESZ6', 'ESH7', 'ESKZ6', 'ESKH7']);
 });
 
 test('search: only a term with a slash lists futures and pairs; a stock search is as before; what is typed is taken literally', async () => {
@@ -369,25 +367,25 @@ test('search: only a term with a slash lists futures and pairs; a stock search i
   // Both finding nothing with the symbol search failed: that failure is the answer, not "nothing found".
   reply = (t, p) => { if (p === 'symbol-regex') throw Error('http-500'); return { instruments: [] }; };
   lines.length = 0; s.send({ op: 'search', id: 1, terms: [{ term: '/ES' }] }); await new Promise(r => setTimeout(r, 5)); assert.equal(lines.find(l => l[0] === 'SR')[3], 7);
-  // A future found by name loses its venue too, so its details can be asked for.
+  // A future found by name is the desk's contract too.
   reply = (t, p) => ({ instruments: p === 'desc-regex' ? [{ symbol: '/ESZ26:XCME', assetType: 'FUTURE', description: 'A/S' }] : [] });
-  assert.deepEqual((await ask('A/S')).map(r => r[1]), ['/ESZ26']);
+  assert.deepEqual((await ask('A/S')).map(r => r.slice(0, 2)), [['CME', 'ESZ6']]);
 });
 
-test('the picker shows a future as details only: a click opens Schwab\'s details, Select adds nothing; a stock row still chooses', async () => {
+test('the picker shows a pair as details only: a click opens Schwab\'s details, Select adds nothing; a stock row still chooses', async () => {
   const { doc } = installFakeDom(); doc.addEventListener = () => {}; doc.removeEventListener = () => {};
   const { DeskContext } = await import('../src/desk/context.ts');
   const settle = (ms = 15) => new Promise(r => setTimeout(r, ms)), calls = [];
-  const conn = { request: async (op, args) => { calls.push([op, args]); if (op === 'search') return { results: args.text.includes('/') ? [{ exchange: 'US', symbol: '/ESZ26', description: 'E-mini Dec-2026', type: 'Future' }] : [{ exchange: 'US', symbol: 'SPY', description: 'SPDR', type: 'ETF' }, { exchange: 'US', symbol: 'SPYG', description: 'SPDR Growth', type: 'ETF' }] }; if (op === 'schwab-details') return { details: { assetMainType: 'FUTURE', quote: { lastPrice: 7594.25 }, reference: { futureMultiplier: 50 } } }; return {}; }, send() {} };
+  const conn = { request: async (op, args) => { calls.push([op, args]); if (op === 'search') return { results: args.text.includes('/') ? [{ exchange: 'US', symbol: 'EUR/USD', description: 'Euro/USD Spot', type: 'Forex' }] : [{ exchange: 'US', symbol: 'SPY', description: 'SPDR', type: 'ETF' }, { exchange: 'US', symbol: 'SPYG', description: 'SPDR Growth', type: 'ETF' }] }; if (op === 'schwab-details') return { details: { assetMainType: 'FUTURE', quote: { lastPrice: 7594.25 }, reference: { futureMultiplier: 50 } } }; return {}; }, send() {} };
   const ctx = new DeskContext(conn, { status: { sources: { schwab: { state: 'connected' } } }, stores: new Map() });
   const pending = ctx.pickInstrument(doc, undefined, {}); await settle();
   const modal = doc.body.querySelector('.modal'), [source] = modal.querySelectorAll('select'), query = modal.querySelector('input');
   source.value = 'schwab'; source.dispatchEvent({ type: 'change' });
-  query.value = '/ES'; query.dispatchEvent({ type: 'input' }); await settle(350); await settle();
+  query.value = 'EUR/USD'; query.dispatchEvent({ type: 'input' }); await settle(350); await settle();
   const results = modal.querySelector('.pick-results'), row = results.querySelector('.pick-row');
-  assert.match(row.textContent, /\/ESZ26/); assert.match(row.textContent, /details only for now/); assert.equal(results.querySelector('.pick-row.typed'), null);
+  assert.match(row.textContent, /EUR\/USD/); assert.match(row.textContent, /details only for now/); assert.equal(results.querySelector('.pick-row.typed'), null);
   row.click(); await settle();
-  assert.deepEqual(calls.at(-1), ['schwab-details', { symbol: '/ESZ26' }]);
+  assert.deepEqual(calls.at(-1), ['schwab-details', { symbol: 'EUR/USD' }]);
   const dialogs = doc.body.querySelectorAll('.modal'), details = dialogs.at(-1);
   assert.match(details.textContent, /can't go on a chart or a watchlist yet/); assert.match(details.textContent, /ReferenceFuture Multiplier50/); assert.doesNotMatch(details.textContent, /Company|Asset\s*stock/);
   doc.body.querySelectorAll('.modal-shade').at(-1).querySelectorAll('button').find(b => b.textContent === 'Close').click(); await settle();

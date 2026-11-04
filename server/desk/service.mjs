@@ -25,7 +25,7 @@ import { keyframeContext, marketSettings, writeKeyframe, keyframeExists, keyfram
 import { DayKeyframes, seedServes, isDayKeyframe } from './day-keyframes.mjs';
 import { derivedRoot, readSeekIndex, writeSeekIndex, readPieceIndex, writePieceIndex } from './seek-index.mjs';
 import { RECOVERY_VERSION } from './recovery.mjs';
-import { refFields, applyReplayLine } from './replay-apply.mjs';
+import { refFields, applyReplayLine, seedInstrument } from './replay-apply.mjs';
 import { warmUpBooks, verifyWarmups } from './book-warmup.mjs';
 import { parallelReplay, workerCount, keyframeDue } from './replay-worker.mjs';
 import { judge, seekKind, missLine, memoryReport, HEAP_BUDGET_BYTES, HEAP_PRESSURE, CHECKPOINT_ROOM, seekWorkersFor } from './replay-budgets.mjs';
@@ -396,7 +396,7 @@ export class DeskService {
       case 'REF': {
         const ref = refFields(line[3]);
         const market = this.markets.get(name + '|' + ref.exchange + ':' + ref.symbol);
-        if (market && line[2] === 0) market.setReference({ ...ref, tick: market.inst.tickSize });
+        if (market && line[2] === 0) { market.setReference({ ...ref, tick: market.inst.tickSize }); if (this.settings.futureReferences?.[market.key]) this.rememberReference(name, market.key, { ref: line[3] }); }
         if (request) { request.rows.push(ref); if (request.kind === 'ref') this.finish(name, line[1], line[2] === 0 ? ref : null, line[2]); }
         // Recorded under the market's key (the bridge's field 1 is a request id, which the recorder cannot
         // route): ['REF', key, rp, fields]. Only for desk markets — lookups of other symbols are not recorded.
@@ -409,6 +409,7 @@ export class DeskService {
         if (market && line[3] === 0 && rows.length) {
           const tick = priceGrid(rows).tick; // the smallest increment unless the bands need a finer common grid (variable ticks)
           if (market.setIncrements(rows, Math.max(decimalsFor(tick), rows[0][5] ?? 0))) this.resnapshot(market);
+          this.rememberReference(name, market.key, { inc: rows });
         }
         this.recorder?.write(name, line);
         return;
@@ -433,6 +434,16 @@ export class DeskService {
     if (market.mergeQueue) market.mergeQueue.push({ name, line }); // a history merge is running in pieces: applied after it, in order
     else this.applyLine(name, market, line);
     this.recorder?.write(name, line);
+  }
+  /**
+   * What Schwab said about a future outside the desk's table (its only INC comes at subscribe): kept, so the market is on the right price grid from its
+   * first line after a restart and in a replay of any later range. Only Schwab: a Rithmic market gets its INC on every subscription, and stays as it was.
+   */
+  rememberReference(name, key, kept) {
+    if (name !== 'schwab') return;
+    const all = this.settings.futureReferences ||= {}, next = { ...all[key], ...kept };
+    if (JSON.stringify(next) === JSON.stringify(all[key])) return;
+    all[key] = next; this.saveSettings().catch(e => console.log('[desk] settings not saved: ' + e.message)); // the market already has it; the next change saves it again
   }
   /** A source line for one live market (handle). */
   applyLine(name, market, line) {
@@ -600,6 +611,7 @@ export class DeskService {
       const [source, key] = id.split('|');
       market = new Market(key, { depth: options.depth !== false, mbo: options.mbo !== false, includeConditionTrades: this.settings.includeConditionTrades, heatHalfWindow: this.settings.heatHalfWindow, signals: signalOptions(this.settings.signals) });
       market.source = source; market.id = id; market.correctionSupport = CORRECTION_SUPPORT[source] || 'not supplied'; market.sideBasis = sideBasisOf(source);
+      if (source === 'schwab') seedInstrument(market, this.settings.futureReferences?.[key]);
       market.sessionStart = sessionStart(sessionKey(market.inst.exchange, market.inst.root || market.inst.symbol)) * 1000; // grains / YM: their own session group
       this.markets.set(id, market);
     }
@@ -808,7 +820,10 @@ export class DeskService {
         }
         case 'schwab-details': { // quote nodes and company fundamentals for the instrument dialog
           if (this.sourceStatus.schwab?.state !== 'connected') throw Error('Schwab is not connected');
-          const sym = String(m.symbol || '').toUpperCase(); if (!/^(\$?[A-Z][A-Z0-9.\-]{0,9}|\/[A-Z0-9]{1,8}|\$?[A-Z]{1,6}\/[A-Z]{1,6}#?)$/.test(sym)) throw Error('Invalid symbol');
+          const asked = String(m.symbol || '').toUpperCase(), exchange = m.exchange && m.exchange !== 'US' ? String(m.exchange) : null;
+          const sym = exchange ? this.sources.get('schwab').futureName(exchange, asked) : asked; // a future's market id holds the desk's name
+          if (!sym) throw Error(exchange + ' ' + asked + ' is not a future Schwab carries');
+          if (!/^(\$?[A-Z][A-Z0-9.\-]{0,9}|\/[A-Z0-9]{1,8}|\$?[A-Z]{1,6}\/[A-Z]{1,6}#?)$/.test(sym)) throw Error('Invalid symbol');
           return reply({ ok: true, details: await this.sources.get('schwab').details(sym) });
         }
         case 'schwab-screener': { // streamed movers (SCREENER_EQUITY, SCREENER_OPTION); the stream key stays up while it is asked for
@@ -1172,8 +1187,12 @@ export class DeskService {
    */
   async buildReplay(r, speed, from = null, { warm = true } = {}) {
     const session = await this.openReplaySession(r, speed, from);
-    const markets = r.opts.keys.map((key, i) => from ? (from.fresh ? Market.adopt(from.states[i]) : Market.restore(from.states[i]))
-      : new Market(key, { depth: true, mbo: true, includeConditionTrades: this.settings.includeConditionTrades, heatHalfWindow: this.settings.heatHalfWindow, signals: r.opts.signals || signalOptions(null) }));
+    const markets = r.opts.keys.map((key, i) => {
+      if (from) return from.fresh ? Market.adopt(from.states[i]) : Market.restore(from.states[i]);
+      const market = new Market(key, { depth: true, mbo: true, includeConditionTrades: this.settings.includeConditionTrades, heatHalfWindow: this.settings.heatHalfWindow, signals: r.opts.signals || signalOptions(null) });
+      market.source = r.opts.source; seedInstrument(market, this.recordedReference(r.opts.source, key));
+      return market;
+    });
     // Markets at the range start warm their books up from the latest images before it (book-warmup.mjs; warm: false only for a
     // replay a parallel seek replaces at once — its workers warm their own markets).
     if (!from && warm) {
@@ -1181,6 +1200,8 @@ export class DeskService {
     }
     this.installReplay(r, session, markets, !from);
   }
+  /** What a replay's new market starts from (seedInstrument): only for a recording of the source it was kept from. */
+  recordedReference(source, key) { return source === 'schwab' ? this.settings.futureReferences?.[key] ?? null : null; }
   /**
    * The book warm-up of a replay's fresh markets (book-warmup.mjs; docs/LIVE_PROTOCOL.md#replay-book-warmup): the instruments at
    * once (their reads overlap on the threadpool), each in pieces between event-loop turns. The reads join the session's read
@@ -1833,6 +1854,7 @@ export class DeskService {
         const ctx = kfOn ? this.keyframeContextFor(r, key) : null;
         jobs.push({ root: store, source: r.opts.source, key, id: r.ids[i], fromUs: r.opts.fromUs, toUs: r.opts.toUs, gridUs, firstUs: s.firstUs, targetUs: target, checkpointUs: CHECKPOINT_BASE_US,
           options: { includeConditionTrades: this.settings.includeConditionTrades, heatHalfWindow: this.settings.heatHalfWindow, signals: r.opts.signals || signalOptions(null) },
+          reference: this.recordedReference(r.opts.source, key),
           correctionSupport: 'replay of ' + r.opts.source + ': ' + (CORRECTION_SUPPORT[r.opts.source] || 'not supplied'), sideBasis: sideBasisOf(r.opts.source),
           start: st, keyframes: kfOn ? { store, ctx, ...WORKER_KEYFRAMES, existing: await keyframeTimes(store, ctx) } : null, cost: est.byKey[i] + gridCost,
           chain: kfOn && start.kind === 'fresh' ? { verified: this.verifiedFor(r.opts.source, key) } : null }); // a fresh start's book warm-up may carry a chain (book-warmup.mjs)

@@ -17,6 +17,8 @@
 A row can appear in more than one group.
 
 **In progress (Claude):**
+- **Futures through Schwab as desk markets (November 3, `feat/schwab-futures`; high-risk class; [report](docs/handoff/2026-11-03-schwab-futures.md)):** `schwab|CME:ESZ6` beside the Rithmic market, on level 1 and minute bars; no trades, sides or book. Not installed until Kevin says. Next: forex.
+
 - **Class shares and preferreds as desk markets (November 3, `feat/class-shares`; [report](docs/handoff/2026-11-03-class-shares.md)):** `BRK/B`, `BF/B` and `JPM/PRJ` work like any stock; typing `BRK.B` finds `BRK/B`. Next: futures, then forex.
 
 - **Wider option chains in the gamma panel (November 3, `feat/wider-chains`; [report](docs/handoff/2026-11-03-wider-chains.md)):** a choice of 120 or 400 days or all strikes, in that panel only; levels, chart, alerts and recordings keep the standard chain. Next: futures, forex and class shares as markets.

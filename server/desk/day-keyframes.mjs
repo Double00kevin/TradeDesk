@@ -181,7 +181,7 @@ export async function buildDayInstrument(job, { control = () => false, post = ()
   const targetUs = Math.min(toUs, Math.floor((lastUs ?? toUs) / everyUs) * everyUs + everyUs);
   const wanted = dayTimes(Math.ceil(seedUs / GRID_US) * GRID_US, targetUs, everyUs);
   // chain: a book without an image in the 24 h before the day may be carried over from the previous recorded day's set (book-warmup.mjs).
-  const options = job.options, base = { root, source, key, id: 'day|' + key, fromUs, toUs, gridUs: GRID_US, options, correctionSupport: job.correctionSupport, chain: { verified: job.verified || [] } };
+  const options = job.options, base = { root, source, key, id: 'day|' + key, fromUs, toUs, gridUs: GRID_US, options, reference: job.reference, correctionSupport: job.correctionSupport, chain: { verified: job.verified || [] } };
   // Day keyframes on disk with this seed, oldest first: the build resumes after the last one of an unbroken run from the first.
   const headers = new Map();
   for (const g of await keyframeTimes(root, ctx)) { const h = await readKeyframeHeader(root, ctx, g); if (h) headers.set(g, h); }
@@ -486,7 +486,7 @@ export class DayKeyframes {
   item(day, source, x, firsts, fromUs, toUs) {
     const signals = this.desk.replaySignalOptions(), id = day + '|' + source + '|' + x.key + '|' + x.ctx.engine;
     return { id, day, source, key: x.key, estimateBytes: WORKER_BASE_BYTES + WORKER_BYTES_PER_LINE * x.lines, job: { root: this.store, source, key: x.key, day, fromUs, toUs, everyUs: this.everyUs, ctx: x.ctx, seeds: firsts,
-      options: { includeConditionTrades: this.desk.settings.includeConditionTrades, heatHalfWindow: this.desk.settings.heatHalfWindow, signals }, correctionSupport: this.desk.replayCorrectionSupport(source),
+      options: { includeConditionTrades: this.desk.settings.includeConditionTrades, heatHalfWindow: this.desk.settings.heatHalfWindow, signals }, reference: this.desk.recordedReference?.(source, x.key) ?? null, correctionSupport: this.desk.replayCorrectionSupport(source),
       chainWait: !this.gaveUp.has(id), verified: this.desk.verifiedFor?.(source, x.key) || [] } };
   }
   /**

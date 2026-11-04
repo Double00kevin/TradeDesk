@@ -31,17 +31,17 @@ Every row shows symbol, description, asset (future, option on future, option, st
 
 Per source and asset, each capability is yes · if entitled · conditional · not used (offered by the provider, not by TradeDesk) · no · synthetic · as recorded · unknown, with its reason. Provider facts (from LIVE_PROTOCOL, PROVIDER_ADAPTERS, SCHWAB_TRADER_API_REFERENCE):
 
-| | Rithmic futures | Schwab stocks/ETFs | Simulator |
-|---|---|---|---|
-| Trades / aggressor | yes / yes (blank side stays unknown) | no (level 1: cumulative volume only) | synthetic |
-| Level 1 quotes | yes | yes | synthetic |
-| Market by price (level 2) | if entitled (refusal shown as rp) | with `level2Permissions` (the account has it): NYSE_BOOK and NASDAQ_BOOK added together per price (an exact duplicate quote counted once), shown at most once a second, with each level's market makers — two exchanges' displayed books, not the whole market ([LIVE_PROTOCOL](LIVE_PROTOCOL.md#schwab-books)) | synthetic |
-| Market by order, order ids | conditional: only when R\|Trader Pro is not an aggregator (`AGG`), and entitled | no | synthetic |
-| Sequence / gap contract | no (desk detects gaps) | no | no |
-| History | trade back-fill, minute/daily bars | minute/daily bars, no trades | synthetic |
-| Greeks / OI | OI from stats; options on the future need the CME options entitlement (Greeks modelled) | chains with provider Greeks/OI | synthetic |
-| Corrections | not supplied | not applicable | synthetic |
-| Real time | yes | SIP when entitled, otherwise NFL (delayed or exchange subset; quote field `delayed`) | — |
+| | Rithmic futures | Schwab stocks/ETFs | Schwab futures | Simulator |
+|---|---|---|---|---|
+| Trades / aggressor | yes / yes (blank side stays unknown) | no (level 1: cumulative volume only) | no (level 1: cumulative volume only) | synthetic |
+| Level 1 quotes | yes | yes | yes | synthetic |
+| Market by price (level 2) | if entitled (refusal shown as rp) | with `level2Permissions` (the account has it): NYSE_BOOK and NASDAQ_BOOK added together per price (an exact duplicate quote counted once), shown at most once a second, with each level's market makers — two exchanges' displayed books, not the whole market ([LIVE_PROTOCOL](LIVE_PROTOCOL.md#schwab-books)) | no (Schwab has no book for futures) | synthetic |
+| Market by order, order ids | conditional: only when R\|Trader Pro is not an aggregator (`AGG`), and entitled | no | no | synthetic |
+| Sequence / gap contract | no (desk detects gaps) | no | no | no |
+| History | trade back-fill, minute/daily bars | minute/daily bars, no trades | minute/daily bars, no trades | synthetic |
+| Greeks / OI | OI from stats; options on the future need the CME options entitlement (Greeks modelled) | chains with provider Greeks/OI | OI from level 1; options on the future from Schwab's stream (a gamma panel source) | synthetic |
+| Corrections | not supplied | not applicable | not applicable | synthetic |
+| Real time | yes | SIP when entitled, otherwise NFL (delayed or exchange subset; quote field `delayed`) | as the quote says (`delayed`); real time when sampled | — |
 
 Observed facts override the table: an aggregated route turns MBO off, a market's MBO/book seen ready turns it on, a refused price book turns depth off. A replay is "as recorded" for everything the source could send. Desk features list what they need (footprint: trades + side; DOM/heatmap: depth; iceberg: MBO + order ids + trades; gamma: Greeks/OI; candles/VWAP: trades or bar history …) and are **enabled**, **limited** (depends on an entitlement/route, synthetic or recorded) or **disabled** with the missing capabilities and their reasons. Shown in the instrument details and as the scanner's Data column (`T S Q D M H G`, lower case = conditional, `·` = not available; hover for the reasons). DOM/chart panels are other lanes; they can call `featureState` (not wired in this batch).
 
