@@ -11,7 +11,7 @@ import { decimal, rational, compare, add, multiply, exactText } from '../instrum
 
 export const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 /** Exchanges the built-in table knows. Anything else is an unknown exchange: reference data only, never mapped. */
-export const KNOWN_EXCHANGES = ['CME', 'CBOT', 'NYMEX', 'COMEX', 'EUREX', 'ICE', 'CFE', 'US'];
+export const KNOWN_EXCHANGES = ['CME', 'CBOT', 'NYMEX', 'COMEX', 'EUREX', 'ICE', 'CFE', 'US', 'FX'];
 const ALL = MONTHS;
 
 /**
@@ -142,6 +142,7 @@ export function contractInfo(symbol, { exchange = null, ref = null, today = new 
   const sym = String(symbol || '').trim().toUpperCase(), warnings = [];
   if (exchange && !KNOWN_EXCHANGES.includes(exchange)) warnings.push('Unknown exchange ' + exchange + ': no built-in specification or calendar; reference data only, nothing is mapped.');
   if (exchange === 'US') return /^[A-Z][A-Z0-9.\-/]{0,9}$/.test(sym) ? { kind: 'stock', status: 'resolved', label: sym, warnings } : { kind: 'unknown', status: 'unknown', warnings: [...warnings, 'Not a US equity ticker.'] };
+  if (exchange === 'FX') return /^[A-Z]{3}\/[A-Z]{3}$/.test(sym) ? { kind: 'pair', status: 'resolved', label: sym, warnings } : { kind: 'unknown', status: 'unknown', warnings: [...warnings, 'Not a currency pair: write it as EUR/USD.'] };
   const p = parseFutureSymbol(sym);
   if (!p) {
     if (PRODUCTS[sym]) return { kind: 'product', status: 'ambiguous', root: sym, warnings: [...warnings, sym + ' is a product code, not a contract: choose a contract month (the product button resolves the active one).'] };
@@ -334,6 +335,7 @@ export function notional(inst, price, quantity) { return multiply(multiply(exact
 /** Quantity unit and lot of an instrument: contracts for futures/options, shares (round lot 100) for stocks/ETFs. */
 export function quantityUnit(inst) {
   const t = String(inst?.type || '');
+  if (inst?.exchange === 'FX' || /forex/i.test(t)) return { unit: 'none', lot: null, note: 'Schwab gives a currency pair no volume' };
   if (inst?.putCall || /option/i.test(t)) return { unit: 'contracts', lot: 1, note: 'option contracts; deliverable per contract policy' };
   if (inst?.exchange === 'US' || /stock|etf|equity/i.test(t)) return /index/i.test(t) ? { unit: 'none', lot: null, note: 'an index has no tradable quantity' } : { unit: 'shares', lot: 1, roundLot: 100, note: 'volume in shares' };
   if (/index/i.test(t)) return { unit: 'none', lot: null, note: 'an index has no tradable quantity' };
@@ -403,10 +405,10 @@ export function instrumentSpec(inst, { bands = null, today = new Date() } = {}) 
   const tv = tickValue(inst, null, bands);
   return {
     key: inst.key, symbol: inst.symbol, exchange: inst.exchange, root: inst.root, description: inst.description, type: inst.type, group: inst.group,
-    currency: inst.currency, pointValue: inst.pointValue, priceUnit: series?.priceUnit || (inst.exchange === 'US' ? inst.currency + ' per share' : null),
+    currency: inst.currency, pointValue: inst.pointValue, priceUnit: series?.priceUnit || (inst.exchange === 'US' ? inst.currency + ' per share' : inst.exchange === 'FX' ? inst.currency + ' per ' + String(inst.symbol).split('/')[0] : null),
     tickTable: table.map(b => ({ from: b.from ? exactText(b.from) : null, to: b.to ? exactText(b.to) : null, tick: exactText(b.tick) })),
     variableTick: table.length > 1, tickValue: tv ? exactText(tv) : null, tickValueText: tv ? formatMoney(tv, inst.currency) + (table.length > 1 ? ' (first band)' : '') : null,
     display: inst.display, fraction: series?.fraction || null, quantity: q,
-    contract: info, basis: inst.source === 'builtin' ? 'built-in table (not source-verified)' : inst.source === 'default' ? 'no reference data yet: defaults (tick 0.01, point value 1) — not market truth' : 'reference data (' + inst.source + ')',
+    contract: info, basis: inst.source === 'builtin' ? 'built-in table (not source-verified)' : inst.source === 'default' ? (inst.exchange === 'FX' ? 'TradeDesk\'s rule for a currency pair: half of Schwab\'s quoted step, Schwab gives no usable tick' : 'no reference data yet: defaults (tick 0.01, point value 1) — not market truth') : 'reference data (' + inst.source + ')',
   };
 }

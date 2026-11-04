@@ -93,7 +93,7 @@ test('a market: Schwab\'s real records become lines under the desk\'s own name, 
 
 test('lines reach the real market on the right grid: a treasury in 64ths, the yen, and minute volume', () => {
   const zn = new Market('CBOT:ZNZ6', {}), j6 = new Market('CME:6JZ6', {});
-  const x = source(); x.s.futures.set('/ZNZ26', { key: 'CBOT:ZNZ6', exchange: 'CBOT', symbol: 'ZNZ6', root: 'ZN' }); x.s.futures.set('/6JZ26', { key: 'CME:6JZ6', exchange: 'CME', symbol: '6JZ6', root: '6J' }); x.s.subs.add('/ZNZ26'); x.s.subs.add('/6JZ26');
+  const x = source(); x.s.named.set('/ZNZ26', { key: 'CBOT:ZNZ6', exchange: 'CBOT', symbol: 'ZNZ6', root: 'ZN' }); x.s.named.set('/6JZ26', { key: 'CME:6JZ6', exchange: 'CME', symbol: '6JZ6', root: '6J' }); x.s.subs.add('/ZNZ26'); x.s.subs.add('/6JZ26');
   x.s.data('LEVELONE_FUTURES', 1793755880000, [ZN_L1, J6_L1]); x.s.data('CHART_FUTURES', 1793755880000, [ZN_CHART]);
   for (const l of x.lines) (l[1] === 'CBOT:ZNZ6' ? zn : j6).apply(l);
   // 106.8125 is 106 and 52/64 = 6836 ticks of 1/64; 106.828125 one tick above. 0.0063495 is 12699 ticks of 0.0000005.
@@ -200,7 +200,7 @@ test('a closed day\'s saved snapshots keep the tick too: a replay stays right af
 });
 
 test('refused, each with its reason shown on the market', async () => {
-  const reason = async (ex, sym, rows) => { const x = source(rows ? { rows } : {}); await sub(x, ex, sym); return [of(x.lines, 'ACK').at(-1).slice(3), x.stream.subs.length, x.s.futures.size, x.s.subs.size]; };
+  const reason = async (ex, sym, rows) => { const x = source(rows ? { rows } : {}); await sub(x, ex, sym); return [of(x.lines, 'ACK').at(-1).slice(3), x.stream.subs.length, x.s.named.size, x.s.subs.size]; };
   assert.deepEqual(await reason('EUREX', 'FDAXZ6'), [[false, 'Schwab has no EUREX futures: it carries CME, CBOT, NYMEX and COMEX'], 0, 0, 0]);
   assert.deepEqual(await reason('ICE', 'BRNF7'), [[false, 'Schwab has no ICE futures: it carries CME, CBOT, NYMEX and COMEX'], 0, 0, 0]);
   assert.deepEqual(await reason('CME', 'ES'), [[false, 'ES is not a futures contract'], 0, 0, 0]);
@@ -216,7 +216,7 @@ test('refused, each with its reason shown on the market', async () => {
   assert.equal(x.stream.subs.length, 2);
   await sub(x, 'NYMEX', 'PLF7', 6);
   assert.deepEqual(of(x.lines, 'ACK').at(-1).slice(3), [false, 'Schwab did not answer for /PLF27, and its tick size is not in the desk\'s table']);
-  assert.equal(x.stream.subs.length, 2); assert.equal(x.s.futures.has('/PLF27'), false);
+  assert.equal(x.stream.subs.length, 2); assert.equal(x.s.named.has('/PLF27'), false);
   // The same contract under two names has one stream key: the second is refused, and leaves the first alone.
   const y = source(); await sub(y, 'CME', 'ESZ6'); await sub(y, 'CME', 'ESZ26', 7);
   assert.deepEqual(of(y.lines, 'ACK').at(-1).slice(3), [false, 'already on the desk as ESZ6']);
@@ -230,16 +230,16 @@ test('removed: the stream keys go, stocks are untouched, and a removal during Sc
   x.s.data('LEVELONE_FUTURES', 1793755882100, [ES_L1]);
   x.s.send({ op: 'unsub', id: 9, ex: 'CME', sym: 'ESZ6' });
   assert.deepEqual(x.stream.unsubs, [['LEVELONE_FUTURES', '/ESZ26'], ['CHART_FUTURES', '/ESZ26']]);
-  assert.equal(x.s.subs.has('/ESZ26'), false); assert.equal(x.s.futures.size, 0); assert.equal(x.s.subs.has('SPY'), true);
+  assert.equal(x.s.subs.has('/ESZ26'), false); assert.equal(x.s.named.size, 0); assert.equal(x.s.subs.has('SPY'), true);
   assert.equal('ESZ6' in x.s.facts.delayed, false);
   x.lines.length = 0; x.s.data('LEVELONE_FUTURES', 1793755882200, [{ key: '/ESZ26', 3: 7600 }]); assert.deepEqual(x.lines, [], 'a late record goes nowhere');
   // A stock on the same connection still subscribes its own services, books as well.
   assert.deepEqual(x.stream.subs.filter(r => r[1] === 'SPY').map(r => r[0]), ['LEVELONE_EQUITIES', 'CHART_EQUITY']);
   const quick = source(); quick.s.send({ op: 'sub', id: 5, ex: 'CME', sym: 'ESZ6' }); quick.s.send({ op: 'unsub', id: 6, ex: 'CME', sym: 'ESZ6' }); await settle();
-  assert.deepEqual(quick.stream.subs, []); assert.equal(quick.s.subs.size, 0); assert.equal(quick.s.futures.size, 0);
+  assert.deepEqual(quick.stream.subs, []); assert.equal(quick.s.subs.size, 0); assert.equal(quick.s.named.size, 0);
   // Asked again while Schwab answers (a reconnect): one subscription, and the market stays.
   const twice = source(); twice.s.send({ op: 'sub', id: 5, ex: 'CME', sym: 'ESZ6' }); twice.s.send({ op: 'sub', id: 6, ex: 'CME', sym: 'ESZ6' }); await settle();
-  assert.equal(twice.s.subs.has('/ESZ26'), true); assert.equal(twice.s.futures.size, 1); assert.equal(of(twice.lines, 'ACK').filter(l => l[3] === false).length, 0);
+  assert.equal(twice.s.subs.has('/ESZ26'), true); assert.equal(twice.s.named.size, 1); assert.equal(of(twice.lines, 'ACK').filter(l => l[3] === false).length, 0);
   // Books never go to a future, when the account's level 2 arrives later too.
   twice.s.facts.level2 = true; twice.s.subscribeBooks('/ESZ26');
   assert.equal(twice.stream.subs.some(r => /BOOK/.test(r[0])), false);
@@ -267,7 +267,7 @@ test('a poll that answers after the market was removed feeds nothing, and leaves
 });
 
 test('reconnect: the new connection asks for the future under the futures services', () => {
-  const x = source(); x.s.futures.set('/ESZ26', { key: 'CME:ESZ6', exchange: 'CME', symbol: 'ESZ6', root: 'ES' }); x.s.subs.add('/ESZ26'); x.s.subs.add('SPY');
+  const x = source(); x.s.named.set('/ESZ26', { key: 'CME:ESZ6', exchange: 'CME', symbol: 'ESZ6', root: 'ES' }); x.s.subs.add('/ESZ26'); x.s.subs.add('SPY');
   const fresh = { asked: [], subscribe(service, key) { this.asked.push([service, key]); } };
   for (const sym of x.s.subs) x.s.subscribeLive(fresh, sym);
   assert.deepEqual(fresh.asked, [['LEVELONE_FUTURES', '/ESZ26'], ['CHART_FUTURES', '/ESZ26'], ['LEVELONE_EQUITIES', 'SPY'], ['CHART_EQUITY', 'SPY']]);
@@ -369,7 +369,7 @@ test('search: contracts on an exchange, nearest first, without another product t
   x.s.api.search = async () => { throw Error('http-500'); }; x.lines.length = 0; x.s.send({ op: 'search', id: 32, ex: 'COMEX', terms: [{ term: 'GC' }] }); await settle();
   assert.deepEqual(of(x.lines, 'SR')[0], ['SR', 32, 'COMEX', 7, []]);
   // The exchanges Schwab carries.
-  x.lines.length = 0; x.s.send({ op: 'exchanges', id: 33 }); assert.deepEqual(of(x.lines, 'EX')[0][3], ['US', 'CME', 'CBOT', 'NYMEX', 'COMEX']);
+  x.lines.length = 0; x.s.send({ op: 'exchanges', id: 33 }); assert.deepEqual(of(x.lines, 'EX')[0][3], ['US', 'CME', 'CBOT', 'NYMEX', 'COMEX', 'FX']);
 });
 
 test('search under US equities: a future\'s row is the desk\'s contract; a stock search is unchanged', async () => {

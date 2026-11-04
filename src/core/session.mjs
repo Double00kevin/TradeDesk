@@ -12,6 +12,8 @@ export const SESSIONS = {
   // US stocks/ETFs (Schwab): the trading day starts with pre-market at 04:00 New York time;
   // regular hours 09:30–16:00; post-market runs to 20:00 (19:00 Central).
   US: { zone: 'America/New_York', openHour: 4, openMinute: 0, rthOpen: [9, 30], rthClose: [16, 0] },
+  // Currency pairs (Schwab): the market's day runs from 17:00 New York, Sunday to Friday (TradeDesk's own table: no holidays). The regular hours are the ones Schwab's own record names, 08:30–16:00.
+  FX: { zone: 'America/New_York', openHour: 17, openMinute: 0, rthOpen: [8, 30], rthClose: [16, 0] },
 };
 /**
  * Session groups (residuals-hub2, F18.01; docs/SESSIONS.md#groups): products of an exchange whose hours or calendar group

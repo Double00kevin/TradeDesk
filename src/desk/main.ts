@@ -99,7 +99,7 @@ function renderFeed() {
     h('button', { class: 'feed-chip', title: 'Rithmic (R|Trader Pro plug-in): ' + sourceStatusText(r, 'rithmic') + '. Click for connection settings.', onclick: () => void connectionDialog(ctx) },
       h('i', { class: 'dot ' + dot(r.state) }), 'Rithmic ', h('span', { class: 'dim' }, sourceChipText(r, 'rithmic'))),
     sim.state === 'connected' ? h('span', { class: 'feed-chip', title: 'Simulated feed is running (offline data, labelled SIMULATED)' }, h('i', { class: 'dot sim' }), 'Simulator') : '',
-    s.schwab ? h('button', { class: 'feed-chip', title: 'Schwab (stocks/ETFs, futures, options gamma): ' + sourceStatusText(s.schwab, 'schwab') + '. Click for connection settings.', onclick: () => void connectionDialog(ctx) }, h('i', { class: 'dot ' + (s.schwab.reason === 'login-needed' ? 'bad' : dot(s.schwab.state)) }), 'Schwab ', h('span', { class: 'dim' }, s.schwab.reason === 'login-needed' ? 'login needed' : s.schwab.state)) : '',
+    s.schwab ? h('button', { class: 'feed-chip', title: 'Schwab (stocks/ETFs, futures, currency pairs, options gamma): ' + sourceStatusText(s.schwab, 'schwab') + '. Click for connection settings.', onclick: () => void connectionDialog(ctx) }, h('i', { class: 'dot ' + (s.schwab.reason === 'login-needed' ? 'bad' : dot(s.schwab.state)) }), 'Schwab ', h('span', { class: 'dim' }, s.schwab.reason === 'login-needed' ? 'login needed' : s.schwab.state)) : '',
     h('span', { class: 'feed-chip', title: 'Server link' }, h('i', { class: 'dot ' + (conn.state === 'open' ? 'ok' : 'bad') }), conn.state === 'open' ? 'Desk' : 'Desk offline'));
   const rec = stores.status?.recorder;
   const markets = stores.status?.markets || [];

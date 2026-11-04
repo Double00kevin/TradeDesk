@@ -674,6 +674,7 @@ export class DeskService {
   }
   async addInstrument(id, options = {}) {
     if (!/^[a-z][a-z0-9-]{1,31}\|[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(id) || id.startsWith('replay-') || !this.sources.has(id.split('|')[0])) throw Error('Invalid instrument id'); // any registered source (docs/ADAPTERS.md)
+    if (id.split('|')[1].startsWith('FX:') && !id.startsWith('schwab|')) throw Error('Only Schwab has currency pairs'); // nothing else could feed it, and it would be saved in the settings
     if (!this.settings.instruments.some(e => e.id === id)) { this.settings.instruments.push({ id, depth: options.depth !== false, mbo: options.mbo !== false }); await this.saveSettings(); }
     const name = id.split('|')[0], status = this.sourceStatus[name];
     if (this.adapters.get(name)?.connectOnWatch && status.state !== 'connected') await this.connect(name); // the simulator, and adapters that ask for it
@@ -821,7 +822,7 @@ export class DeskService {
         case 'schwab-details': { // quote nodes and company fundamentals for the instrument dialog
           if (this.sourceStatus.schwab?.state !== 'connected') throw Error('Schwab is not connected');
           const asked = String(m.symbol || '').toUpperCase(), exchange = m.exchange && m.exchange !== 'US' ? String(m.exchange) : null;
-          const sym = exchange ? this.sources.get('schwab').futureName(exchange, asked) : asked; // a future's market id holds the desk's name
+          const sym = exchange && exchange !== 'FX' ? this.sources.get('schwab').futureName(exchange, asked) : asked; // a future's market id holds the desk's name
           if (!sym) throw Error(exchange + ' ' + asked + ' is not a future Schwab carries');
           if (!/^(\$?[A-Z][A-Z0-9.\-]{0,9}|\/[A-Z0-9]{1,8}|\$?[A-Z]{1,6}\/[A-Z]{1,6}#?)$/.test(sym)) throw Error('Invalid symbol');
           return reply({ ok: true, details: await this.sources.get('schwab').details(sym) });

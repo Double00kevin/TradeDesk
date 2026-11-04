@@ -24,7 +24,7 @@ import { derivedRoot } from './seek-index.mjs';
  * engine changes can never resume from state built by older code. tests/desk-replay-engine-lock.test.mjs fails when a
  * replay-state source changes without a new entry here: add the new version and its fingerprint (the test prints it).
  */
-export const REPLAY_ENGINE_VERSION = 21;
+export const REPLAY_ENGINE_VERSION = 22;
 export const REPLAY_ENGINE_HISTORY = {
   1: 'a868ac06640e3592972e03f266b803155becf22675e850fd59c7f18bd40b95eb', // Oct 16: replay signals on recorded receive time (item 2), per-instrument positions (item 4)
   2: '35b0a1406ee03ba0f014e2db9a39eaead31c692aea52235666cf14ad931d1408', // Oct 16: heat sampling skips MBO levels inside the MBP range (item 5; digest-identical)
@@ -46,6 +46,7 @@ export const REPLAY_ENGINE_HISTORY = {
   19: '02bb207e27001d367e03c48d6a7378960a36867e4d15f0db7d7185d81492644d', // Oct 30 (PR #109): a history row that carries a trade id (Rithmic rows carry none) is registered at its tape index by the merge, so corrections and cancels of back-filled prints apply; a row whose id the tape already holds in the current session is not added and the print it names is taken out of the planner's held accounting; the state digest carries open windows' ids. Recordings without ids on history rows replay exactly as before.
   20: '929b60e5e020fa510d3dc4815bcf4234d7ee87714dd61a2f8863b5dd674f1801', // Nov 3 (chore/remove-second-stock-feed): source comments only; same replay results
   21: '03b734e412d320a4eeebbfc1e6d2832a3ef05f2c2ddb49536daa7ceda59bcdc5', // Nov 3 (feat/schwab-futures): a fresh replay market of a Schwab future outside the desk's table starts from the tick and point value the desk kept (seedInstrument); same replay results for everything else
+  22: 'cb0f259ab23fd30f0d9b2bbcd6badac716eac8e3157eb5789c279120b3417eda', // Nov 4 (feat/schwab-forex): currency pairs: an FX session table and a price grid by rule; same replay results for everything else
   18: '773a005538b204ebdfe9e231aabdd6c3517718af36ff7f000d1eea665b02dfef', // Oct 24 (fix/book-warmup-chain): the books at a fresh replay market's range start are those a replay run through from the latest image would hold — carried over from the day keyframes whenever one serves (the latest day keyframe before the range start of its own UTC day or of the instrument's previous recorded day, ≤ 3 days back; proven seed, warm books, unchanged recording, same price grid) plus the book lines from there (book-warmup.mjs; docs/LIVE_PROTOCOL.md#book-warmup-chain), else from the latest image in the 24 h window (v17), else cold. Results change where v17 was cold (now ready) and, with a day keyframe at hand, where an order rested across a resubscription image (it keeps its first-seen time / largest size, as run through); levels, orders and sizes are those v17 gave wherever v17 had an image. Every warm-up notes its outcome in the read identity (derived entries; a warm-up that found no day keyframe is refused once one appears where it looked); checkpoint.mjs decodeFields (only the books' parts of a keyframe)
 };
 /** Files (and DeskService methods) that define replay state, fingerprinted by the lock test. */

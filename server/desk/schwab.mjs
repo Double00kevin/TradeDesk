@@ -14,7 +14,7 @@
 
 import { createHash } from 'node:crypto';
 import { sessionStart, tradingDate, sessionKey, rthWindow } from '../../src/core/session.mjs';
-import { PRODUCTS, parseFutureSymbol, decimalsFor } from '../../src/core/instrument.mjs';
+import { PRODUCTS, parseFutureSymbol, decimalsFor, makeInstrument } from '../../src/core/instrument.mjs';
 import { contractInfo } from '../../src/core/reference.mjs';
 
 export const SCHWAB_TARGET = 'com.tradedesk.local.schwab/oauth_token';
@@ -533,6 +533,14 @@ export function futureChartBar(r) {
   const time = finite(r?.[1]); if (!(time > 0)) return null;
   return { time, open: finite(r[2]), high: finite(r[3]), low: finite(r[4]), close: finite(r[5]), volume: finite(r[6]) ?? 0 };
 }
+/** LEVELONE_FOREX: bid, ask, last (their midpoint), times, the day's high and low, mark. Sizes are always 1,000,000 and volume always 0: not market data, so not read. */
+export function forexFields(r) {
+  const map = { 1: 'bid', 2: 'ask', 3: 'last', 8: 'quoteTime', 9: 'tradeTime', 10: 'high', 11: 'low', 29: 'mark' };
+  const out = {};
+  for (const [f, name] of Object.entries(map)) if (f in r) { const v = finite(r[f]); if (v != null) out[name] = v; }
+  if (typeof r.delayed === 'boolean') out.delayed = r.delayed;
+  return out;
+}
 export function equityFields(r) {
   const map = { 1: 'bid', 2: 'ask', 3: 'last', 4: 'bidSize', 5: 'askSize', 8: 'volume', 9: 'lastSize', 10: 'high', 11: 'low', 12: 'close', 17: 'open', 18: 'netChange', 33: 'mark', 34: 'quoteTime', 35: 'tradeTime' };
   const out = {};
@@ -565,11 +573,8 @@ export const OPTION_SYMBOL = /^[A-Z./]{1,6} {0,5}\d{6}[CP]\d{8}$/;
 export const BOOK_FIELDS = '0,1,2,3';
 export const BOOK_SERVICES = ['NASDAQ_BOOK', 'NYSE_BOOK'];
 /** Streamed only while someone asks for them: a key nobody asked for in ON_DEMAND_IDLE_MS is unsubscribed. */
-const ON_DEMAND_SERVICES = ['SCREENER_EQUITY', 'SCREENER_OPTION', 'OPTIONS_BOOK', 'LEVELONE_FOREX'];
+const ON_DEMAND_SERVICES = ['SCREENER_EQUITY', 'SCREENER_OPTION', 'OPTIONS_BOOK'];
 const ON_DEMAND_IDLE_MS = 60000, ON_DEMAND_WAIT_MS = 5000;
-/** Every field of the services `look` can read (§11.10, §11.12, §11.15). */
-const fieldRange = n => Array.from({ length: n + 1 }, (_, i) => i).join(',');
-const LOOK_STREAMS = { LEVELONE_FOREX: fieldRange(29) }; // not the futures services: they feed live markets now, and a look's idle drop would unsubscribe one
 const LOOK_SYMBOL = /^[A-Z0-9$/.\- ]{1,30}$/, LOOK_SEARCH = /^[A-Z0-9$/.\-* ]{1,30}$/;
 const LOOK_HISTORY = { periodType: /^(day|month|year|ytd)$/, period: /^\d{1,2}$/, frequencyType: /^(minute|daily|weekly|monthly)$/, frequency: /^\d{1,2}$/, startDate: /^\d{1,14}$/, endDate: /^\d{1,14}$/, needExtendedHoursData: /^(true|false)$/, needPreviousClose: /^(true|false)$/ };
 const LOOK_CHAIN = { strikeCount: /^\d{1,3}$/, range: /^(ITM|NTM|OTM|SAK|SBK|SNK|ALL)$/, fromDate: /^\d{4}-\d{2}-\d{2}$/, toDate: /^\d{4}-\d{2}-\d{2}$/, contractType: /^(CALL|PUT|ALL)$/, strategy: /^(SINGLE|ANALYTICAL)$/, expMonth: /^(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|ALL)$/ };
@@ -765,6 +770,13 @@ const FUTURE_EXCHANGES = new Set(Object.values(FUTURE_VENUES));
 /** LEVELONE_FUTURES and CHART_FUTURES fields the desk reads: see futureFields and futureChartBar. */
 const FUTURE_QUOTE_FIELDS = '0,1,2,3,4,5,8,9,10,11,12,13,14,18,19,22,23,24';
 const FUTURE_CHART_FIELDS = '0,1,2,3,4,5,6';
+/**
+ * Currency pairs (real replies, November 4, 2026). A market is schwab|FX:EUR/USD. LEVELONE_FOREX fields the desk reads: see forexFields. The stream's close
+ * (field 12) is wrong (EUR/USD 1.1599 with the real close 1.11847), so are its net changes, its tick (0 for USD/HKD) and its digits (always 2); its open
+ * differs from REST's. So the open and close come from REST (pollPairs), and the price grid is the desk's own rule (src/core/instrument.mjs).
+ */
+const FOREX_QUOTE_FIELDS = '0,1,2,3,8,9,10,11,29';
+const PAIR = /^[A-Z]{3}\/[A-Z]{3}$/;
 const yearOf = nowMs => Number(nyDate(nowMs).slice(0, 4));
 /** The desk's contract name as Schwab writes it: ESZ6 is /ESZ26, in the same years the desk's table reads for a one-digit year. Null for anything else. */
 export function schwabFutureName(symbol, nowMs) {
@@ -809,11 +821,10 @@ export class SchwabSource {
     this.quote = new Map(); this.timers = []; this.retryTimer = null; this.attempt = 0; this.store = store;
     this.minutePollMs = minutePollMs; this.lastMinute = new Map(); // symbol → start (ms) of the newest minute bar emitted while polling
     this.pc = new Map(); this.pcToday = ''; // symbol → { history, dailyBars, quote, sent }: the previous-close inputs (resolvePreviousClose) and the last 'SP' sent; pcToday: the trading date the lines were last resolved for
-    this.futures = new Map(); // Schwab's contract name → { key, exchange, symbol, root }: the desk market it feeds
+    this.named = new Map(); // Schwab's contract name → { key, exchange, symbol, root }: the desk market it feeds
     this.fop = new Map(); // futures option key → Set of record listeners (LEVELONE_FUTURES_OPTIONS; streamer only)
     this.opt = new Map(); // option key → Set of record listeners (LEVELONE_OPTIONS; streamer only)
     this.demand = new Map(); // service|key → { service, key, fields, parse, latest, at, waiters, idle } (screeners and option books, while asked for)
-    this.lookOtherKey = new Map(); // service → a key that service sent nobody asked for, while a look waited on it (Schwab may answer /ES under a contract)
     this.log = log; this.chartLayout = CHART_EQUITY_LAYOUTS[chartEquityLayout] ? chartEquityLayout : 'legacy'; this.layoutPinned = Boolean(CHART_EQUITY_LAYOUTS[chartEquityLayout]); this.layoutCheck = { state: 'waiting', frames: 0 };
     this.calendar = new MarketCalendar(this.api, { now });
     // Live hours for the exchange calendar (installed by the desk while Schwab is connected; DeskService.useSchwabHours).
@@ -875,7 +886,7 @@ export class SchwabSource {
     // Without the streamer, minute bars (volume per minute) come from price history once a minute.
     this.timers.push(setInterval(() => { if (this.wanted && !this.stream?.open) void this.pollMinutes(); }, this.minutePollMs));
     // Market hours (today's, cached per day) and the open/closed phase, refreshed each minute.
-    this.timers.push(setInterval(() => { if (this.wanted) { void this.refreshHours(); this.pcDayRoll(); } }, 60e3));
+    this.timers.push(setInterval(() => { if (this.wanted) { void this.refreshHours(); this.pcDayRoll(); void this.pollPairs(); } }, 60e3));
     // Books: a venue that fell silent goes stale without an arrival to notice it — the tick expires an image whose every venue is
     // stale and refreshes the venue facts (states at once, the rates every bookFactsMs).
     this.timers.push(setInterval(() => { if (this.wanted && this.books.size) this.bookTick(); }, this.bookTickMs));
@@ -908,7 +919,7 @@ export class SchwabSource {
       if (!this.wanted) { stream.close(); return; }
       this.stream = stream; this.attempt = 0;
       // A market added while this connection was logging in wasn't in its list.
-      for (const sym of this.subs) if (!stream.subs.get(this.futures.has(sym) ? 'LEVELONE_FUTURES' : 'LEVELONE_EQUITIES')?.keys.has(sym)) this.subscribeLive(stream, sym);
+      for (const sym of this.subs) if (!stream.subs.get(this.liveService(sym))?.keys.has(sym)) this.subscribeLive(stream, sym);
       if (this.facts.level2) for (const sym of this.subs) this.subscribeBooks(sym); // level 2 only when entitled
       this.status('connected', 'login-complete', 'schwab-stream');
     } catch (e) {
@@ -964,24 +975,29 @@ export class SchwabSource {
   }
   /** A market's level 1 and minute bars on a stream connection. */
   subscribeLive(stream, sym) {
-    if (this.futures.has(sym)) { stream.subscribe('LEVELONE_FUTURES', sym, FUTURE_QUOTE_FIELDS); stream.subscribe('CHART_FUTURES', sym, FUTURE_CHART_FIELDS); return; }
+    if (this.isPair(sym)) { stream.subscribe('LEVELONE_FOREX', sym, FOREX_QUOTE_FIELDS); return; }
+    if (this.named.has(sym)) { stream.subscribe('LEVELONE_FUTURES', sym, FUTURE_QUOTE_FIELDS); stream.subscribe('CHART_FUTURES', sym, FUTURE_CHART_FIELDS); return; }
     stream.subscribe('LEVELONE_EQUITIES', sym, EQUITY_QUOTE_FIELDS); stream.subscribe('CHART_EQUITY', sym, EQUITY_CHART_FIELDS);
   }
   unsubscribeLive(stream, sym) {
-    if (this.futures.has(sym)) { stream.unsubscribe('LEVELONE_FUTURES', sym); stream.unsubscribe('CHART_FUTURES', sym); return; }
+    if (this.isPair(sym)) { stream.unsubscribe('LEVELONE_FOREX', sym); return; }
+    if (this.named.has(sym)) { stream.unsubscribe('LEVELONE_FUTURES', sym); stream.unsubscribe('CHART_FUTURES', sym); return; }
     stream.unsubscribe('LEVELONE_EQUITIES', sym); stream.unsubscribe('CHART_EQUITY', sym); for (const s of BOOK_SERVICES) stream.unsubscribe(s, sym);
   }
+  isPair(sym) { return this.named.get(sym)?.exchange === 'FX'; }
+  /** The stream service holding a market's quotes. */
+  liveService(sym) { return this.isPair(sym) ? 'LEVELONE_FOREX' : this.named.has(sym) ? 'LEVELONE_FUTURES' : 'LEVELONE_EQUITIES'; }
   /** The desk market a Schwab symbol feeds, and the name its facts are kept under: what the page looks up from a market id. */
-  keyOf(sym) { return this.futures.get(sym)?.key ?? 'US:' + sym; }
-  factKey(sym) { return this.futures.get(sym)?.symbol ?? sym; }
-  sessionOf(sym) { const f = this.futures.get(sym); return f ? sessionKey(f.exchange, f.root) : 'US'; }
+  keyOf(sym) { return this.named.get(sym)?.key ?? 'US:' + sym; }
+  factKey(sym) { return this.named.get(sym)?.symbol ?? sym; }
+  sessionOf(sym) { const f = this.named.get(sym); return f ? sessionKey(f.exchange, f.root) : 'US'; }
   /** Schwab's name for a desk future; null on an exchange Schwab does not carry. */
   futureName(exchange, symbol) { return FUTURE_EXCHANGES.has(exchange) ? schwabFutureName(symbol, this.now()) : null; }
-  subscribeBooks(sym) { if (this.futures.has(sym)) return; if (this.stream && this.facts.level2 === true) for (const s of BOOK_SERVICES) this.stream.subscribe(s, sym, BOOK_FIELDS); }
+  subscribeBooks(sym) { if (this.named.has(sym)) return; if (this.stream && this.facts.level2 === true) for (const s of BOOK_SERVICES) this.stream.subscribe(s, sym, BOOK_FIELDS); }
   /** Streamer data blocks → desk lines. Fields arrive only when they change. */
   data(service, ts, content) {
     if (ON_DEMAND_SERVICES.includes(service)) {
-      for (const r of content) { const e = this.demand.get(service + '|' + String(r.key || '').toUpperCase()); if (!e) { if (r.key && Object.hasOwn(LOOK_STREAMS, service) && this.lookWaiting(service)) this.lookOtherKey.set(service, String(r.key)); continue; } const parsed = e.parse(r); if (!parsed) continue; e.latest = parsed; e.at = ts; for (const fn of e.waiters.splice(0)) fn(); }
+      for (const r of content) { const e = this.demand.get(service + '|' + String(r.key || '').toUpperCase()); if (!e) continue; const parsed = e.parse(r); if (!parsed) continue; e.latest = parsed; e.at = ts; for (const fn of e.waiters.splice(0)) fn(); }
       return;
     }
     if (service === 'LEVELONE_FUTURES_OPTIONS' || service === 'LEVELONE_OPTIONS') {
@@ -993,6 +1009,7 @@ export class SchwabSource {
       const sym = String(r.key || '').toUpperCase(); if (!sym || !this.subs.has(sym)) continue;
       if (service === 'LEVELONE_EQUITIES') this.level1(sym, equityFields(r), ts);
       else if (service === 'LEVELONE_FUTURES') this.level1(sym, futureFields(r), ts);
+      else if (service === 'LEVELONE_FOREX') this.level1(sym, forexFields(r), ts);
       else if (service === 'CHART_EQUITY') this.chartBar(sym, r, ts);
       else if (service === 'CHART_FUTURES') { const b = futureChartBar(r); if (b) this.emit(['MB', this.keyOf(sym), b.time * 1000, b.open, b.high, b.low, b.close, b.volume]); }
       else if (BOOK_SERVICES.includes(service)) this.book(service, sym, r, ts);
@@ -1091,7 +1108,7 @@ export class SchwabSource {
     if (Object.keys(this.facts.books).length) { this.facts.books = {}; this.noteFacts(); }
   }
   level1(sym, q, ts) {
-    const key = this.keyOf(sym), fact = this.factKey(sym), future = this.futures.get(sym), prev = this.quote.get(sym) || {}, cur = { ...prev };
+    const key = this.keyOf(sym), fact = this.factKey(sym), future = this.named.get(sym), prev = this.quote.get(sym) || {}, cur = { ...prev };
     for (const [k, v] of Object.entries(q)) if (k !== 'delayed' && k !== 'status' && v != null && Number.isFinite(Number(v))) cur[k] = Number(v);
     this.quote.set(sym, cur);
     const t = (cur.quoteTime || ts) * 1000;
@@ -1125,6 +1142,7 @@ export class SchwabSource {
       const res = await this.api.quotes([...this.subs]);
       for (const [sym, row] of Object.entries(res || {})) {
         const q = row?.quote; if (!q || !this.subs.has(sym.toUpperCase())) continue; // removed while this was asked
+        if (this.isPair(sym.toUpperCase())) { this.level1(sym.toUpperCase(), { bid: q.bidPrice, ask: q.askPrice, last: q.lastPrice, quoteTime: q.quoteTime, tradeTime: q.tradeTime, high: q.highPrice, low: q.lowPrice, open: q.openPrice, close: q.closePrice, mark: q.mark, netChange: q.netChange, delayed: typeof row.realtime === 'boolean' ? !row.realtime : undefined }, Date.now()); continue; }
         const status = typeof q.securityStatus === 'string' ? q.securityStatus : undefined;
         // REST quotes carry `realtime` (true = real time); the stream's `delayed` flag is its opposite.
         this.level1(sym.toUpperCase(), { bid: q.bidPrice, ask: q.askPrice, last: q.lastPrice, bidSize: q.bidSize, askSize: q.askSize, volume: q.totalVolume, quoteTime: q.quoteTime, tradeTime: q.tradeTime,
@@ -1132,6 +1150,14 @@ export class SchwabSource {
       }
     } catch (e) { if (e.message === 'login-needed') { this.status('stopped', 'login-needed', LOGIN_EXPIRED); void this.stop(true); } }
     finally { this.polling = false; }
+  }
+  /** While streaming: the open and close of the pairs from REST, once a minute. The stream's are not the real ones. */
+  async pollPairs() {
+    const pairs = [...this.subs].filter(sym => this.isPair(sym)); if (!pairs.length || !this.stream || this.pollingPairs) return; this.pollingPairs = true;
+    try {
+      const res = await this.api.quotes(pairs);
+      for (const [sym, row] of Object.entries(res || {})) { const q = row?.quote, s = sym.toUpperCase(); if (q && this.subs.has(s) && this.isPair(s)) this.level1(s, { open: q.openPrice, close: q.closePrice, quoteTime: Math.max(this.quote.get(s)?.quoteTime ?? 0, finite(q.quoteTime) ?? 0) || undefined }, Date.now()); } // at the later of REST's time and the stream's: the stream's last quote can be yesterday's session, and REST can be seconds behind it
+    } catch { /* the next minute asks again */ } finally { this.pollingPairs = false; }
   }
   /**
    * Polling mode's minute bars: today's 1-minute price history (from the 04:00 New York
@@ -1143,6 +1169,7 @@ export class SchwabSource {
     try {
       const now = this.now();
       for (const sym of [...this.subs]) {
+        if (this.isPair(sym)) continue; // Schwab has no history for a pair
         const open = sessionStart(this.sessionOf(sym), now), from = Math.max(open, this.lastMinute.get(sym) ?? open);
         const r = await this.api.history(sym, 'minute', from, now);
         if (!this.subs.has(sym)) continue; // removed while this was asked
@@ -1151,7 +1178,7 @@ export class SchwabSource {
           this.emit(['MB', this.keyOf(sym), k.datetime * 1000, k.open, k.high, k.low, k.close, k.volume ?? 0]);
           this.lastMinute.set(sym, Math.max(this.lastMinute.get(sym) ?? 0, k.datetime));
         }
-        if (!this.futures.has(sym)) this.previousClose('US:' + sym, r);
+        if (!this.named.has(sym)) this.previousClose('US:' + sym, r);
       }
     } catch (e) { if (e.message === 'login-needed') { this.status('stopped', 'login-needed', LOGIN_EXPIRED); void this.stop(true); } }
     finally { this.pollingMinutes = false; }
@@ -1204,14 +1231,14 @@ export class SchwabSource {
   async subFuture(c, ack, exchange, symbol, name, key) {
     if (!FUTURE_EXCHANGES.has(exchange)) { ack(false, 'Schwab has no ' + exchange + ' futures: it carries CME, CBOT, NYMEX and COMEX'); return; }
     if (!name) { ack(false, symbol + ' is not a futures contract'); return; }
-    const root = parseFutureSymbol(symbol).root, known = PRODUCTS[root], held = this.futures.get(name);
+    const root = parseFutureSymbol(symbol).root, known = PRODUCTS[root], held = this.named.get(name);
     if (known && known.exchange !== exchange) { ack(false, root + ' trades on ' + known.exchange + ', not ' + exchange); return; }
     if (held && held.key !== key) { ack(false, 'already on the desk as ' + held.symbol); return; }
-    const entry = { key, exchange, symbol, root }; this.futures.set(name, entry);
-    const drop = why => { if (this.futures.get(name) === entry && !this.subs.has(name)) this.futures.delete(name); ack(false, why); };
+    const entry = { key, exchange, symbol, root }; this.named.set(name, entry);
+    const drop = why => { if (this.named.get(name) === entry && !this.subs.has(name)) this.named.delete(name); ack(false, why); };
     let row = null, failed = false;
     try { row = futureRowOf(await this.api.quotes([name])); } catch { failed = true; }
-    if (this.futures.get(name) !== entry) { ack(this.futures.has(name), this.futures.has(name) ? '' : 'removed'); return; } // removed, or asked again, while Schwab answered
+    if (this.named.get(name) !== entry) { ack(this.named.has(name), this.named.has(name) ? '' : 'removed'); return; } // removed, or asked again, while Schwab answered
     if (!row && !failed) { drop('Schwab has no contract ' + name + ': it may have expired'); return; }
     if (!row && !known) { drop('Schwab did not answer for ' + name + ', and its tick size is not in the desk\'s table'); return; }
     const venue = row ? FUTURE_VENUES[row.reference?.exchangeName] : exchange;
@@ -1273,8 +1300,47 @@ export class SchwabSource {
     });
     return found.sort((a, b) => contractOrder(String(a.symbol).split(':')[0]) - contractOrder(String(b.symbol).split(':')[0])).map(x => this.futureSearchRow(x)).filter(row => row?.[0] === exchange).slice(0, 100);
   }
+  /** A pair's reference row. Its grid and currency are the desk's own rule (makeInstrument); a row with a # has no quote and stays out of here. */
+  pairRow(sym, description = '') { return ['FX', sym, description || sym, sym, 'Forex', '', '', sym.split('/')[1], 1, '', '', null, 'false', 'FX', sym, 1, 1, '', '', null, null, null]; }
+  /** A pair becomes a market once Schwab has answered for it. A pair Schwab has no quote for today (USD/TRY, USD/INR answered zeros) goes on, and says so: it may start later. */
+  async subPair(c, ack, raw, sym, key) {
+    if (!sym) { ack(false, raw + ' is not a currency pair: write it as EUR/USD'); return; }
+    const entry = { key, exchange: 'FX', symbol: sym, root: sym }; this.named.set(sym, entry);
+    let row = null, failed = false;
+    try { row = Object.values(await this.api.quotes([sym]) ?? {}).find(x => x?.assetMainType === 'FOREX') ?? null; } catch { failed = true; }
+    if (this.named.get(sym) !== entry) { ack(this.named.has(sym), this.named.has(sym) ? '' : 'removed'); return; }
+    if (!row && !failed) { if (!this.subs.has(sym)) this.named.delete(sym); ack(false, 'Schwab has no pair ' + sym); return; }
+    // The tape holds prices as 32-bit tick counts: a price too large for the grid would wrap to nonsense, so it is refused. None of Schwab's pairs was near this on November 4.
+    const top = Math.max(0, ...[row?.quote?.bidPrice, row?.quote?.askPrice, row?.quote?.lastPrice, row?.quote?.closePrice].map(v => finite(v) ?? 0));
+    if (top / makeInstrument('FX', sym).tickSize >= 2 ** 31) { if (!this.subs.has(sym)) this.named.delete(sym); ack(false, sym + ' at ' + top + ' is beyond the desk\'s price grid'); return; }
+    const silent = row && !(row.quote?.bidPrice > 0) && !(row.quote?.askPrice > 0) && !(row.quote?.lastPrice > 0);
+    ack(true, silent ? 'Schwab had no live price for ' + sym + ' when this was added' : '');
+    this.emit(['REF', c.id || 0, 0, this.pairRow(sym, row?.reference?.description)]);
+    this.subs.add(sym);
+    if (this.stream) this.subscribeLive(this.stream, sym);
+    void this.poll();
+  }
+  async pairRef(c, raw, sym) {
+    const none = () => this.emit(['REF', c.id, 7, this.pairRow(sym ?? raw)]);
+    if (!sym) { none(); return; }
+    try { const row = Object.values(await this.api.quotes([sym]) ?? {}).find(x => x?.assetMainType === 'FOREX'); if (row) this.emit(['REF', c.id, 0, this.pairRow(sym, row.reference?.description)]); else none(); } catch { none(); }
+  }
+  /**
+   * The pairs for what was typed: the start of a pair (EUR/U), or a currency code on either side (EUR). Schwab's symbol search takes a pattern, and a name
+   * search does not find pairs. Pairs with a # (the "(Commission)" ones) answer no quote, so they are left out.
+   */
+  async pairSearchRows(term) {
+    const letters = term.replace(/[^A-Z/]/g, ''), t = /^[A-Z]{6}$/.test(letters) ? letters.slice(0, 3) + '/' + letters.slice(3) : letters; if (t.length < 2) return [];
+    const asks = t.includes('/') ? [t + '.*'] : t.length === 3 ? [t + '/.*', '.*/' + t] : [t + '.*/.*'];
+    const replies = await Promise.allSettled(asks.map(a => this.api.search(a, 'symbol-regex')));
+    if (replies.every(r => r.status === 'rejected')) throw replies[0].reason;
+    const seen = new Set(), rows = [];
+    for (const r of replies) for (const x of r.value?.instruments ?? []) if (x?.assetType === 'FOREX' && PAIR.test(x.symbol) && !seen.has(x.symbol) && seen.add(x.symbol)) rows.push(x);
+    return rows.sort((a, b) => (a.symbol < b.symbol ? -1 : 1)).slice(0, 100).map(x => this.pairRow(x.symbol, x.description));
+  }
   /** The picker's rows for one exchange: stocks and whatever else Schwab finds on US, contracts on a futures exchange. */
   async searchRows(term, exchange) {
+    if (exchange === 'FX') return this.pairSearchRows(term);
     if (exchange !== 'US') return this.futureSearchRows(term, exchange);
     // A ticker with a digit goes to the name search only: if it has a contract's shape, its own row must be found, or the picker can't tell QQQ3 from an expired contract.
     const shaped = schwabFutureName(term, this.now()) != null;
@@ -1283,6 +1349,7 @@ export class SchwabSource {
     const types = quoteOnlyTerm(term) ? ['EQUITY', 'ETF', 'INDEX', 'FUTURE', 'FOREX'] : ['EQUITY', 'ETF', 'INDEX'];
     const rows = found.filter(x => types.includes(x.assetType)).slice(0, 100).map(x => {
       if (x.assetType === 'FUTURE') return this.futureSearchRow(x);
+      if (x.assetType === 'FOREX' && PAIR.test(x.symbol)) return this.pairRow(x.symbol, x.description);
       const row = this.refRow(x.symbol, x.description); row[4] = SEARCH_TYPES[x.assetType] ?? 'Stock'; return row;
     }).filter(Boolean);
     return contract ? [contract, ...rows] : rows;
@@ -1362,13 +1429,6 @@ export class SchwabSource {
     const sym = String(symbol ?? '').toUpperCase(); if (!(kind === 'search' ? LOOK_SEARCH : LOOK_SYMBOL).test(sym)) throw Error('invalid look symbol');
     if (kind === 'quote') return { symbol: sym, reply: await this.api.quoteDetails(sym) };
     if (kind === 'search') { const r = await this.api.search(sym, projection === 'symbol-regex' ? projection : 'desc-regex'); return { symbol: sym, found: (r?.instruments ?? []).length, rows: (r?.instruments ?? []).slice(0, 10) }; }
-    if (kind === 'stream') {
-      if (typeof service !== 'string' || !Object.hasOwn(LOOK_STREAMS, service)) throw Error('invalid look service');
-      if (!this.lookWaiting(service)) this.lookOtherKey.delete(service);
-      const seen = {}, r = await this.onDemand(service, sym, LOOK_STREAMS[service], x => Object.assign(seen, x)); // Change delivery: only changed fields after the first
-      // No record could be a quiet market, a refusal or a record under another key. An answer of 0 or 26 to 29 means Schwab accepted the request (§11.5).
-      return { symbol: sym, service, at: r.at, record: r.latest, answer: this.stream?.answers?.get(service + '|' + sym) ?? null, otherKey: this.lookOtherKey.get(service) ?? null };
-    }
     if (kind === 'history') {
       const r = await this.api.priceHistory(sym, lookParams(LOOK_HISTORY, params)), candles = Array.isArray(r?.candles) ? r.candles : [];
       return { symbol: sym, empty: r?.empty ?? null, count: candles.length, first: candles[0] ?? null, last: candles.at(-1) ?? null, previousClose: r?.previousClose ?? null };
@@ -1376,14 +1436,14 @@ export class SchwabSource {
     if (kind === 'chain') return { symbol: sym, ...chainSummary(await this.api.chainLook(sym, lookParams(LOOK_CHAIN, params))) };
     throw Error('invalid look kind');
   }
-  lookWaiting(service) { for (const e of this.demand.values()) if (e.service === service && e.waiters.length) return true; return false; }
   /** Source command interface (same objects the Rithmic bridge accepts). */
   send(c) {
     const ack = (ok, error = '') => this.emit(['ACK', c.id || 0, c.op, ok, error]);
-    const raw = String(c.sym || '').toUpperCase(), exchange = c.ex && c.ex !== 'US' ? String(c.ex) : 'US', isFuture = exchange !== 'US';
-    const sym = isFuture ? this.futureName(exchange, raw) : raw, key = exchange + ':' + raw;
+    const raw = String(c.sym || '').toUpperCase(), exchange = c.ex && c.ex !== 'US' ? String(c.ex) : 'US', isPair = exchange === 'FX', isFuture = exchange !== 'US' && !isPair;
+    const sym = isPair ? (PAIR.test(raw) ? raw : null) : isFuture ? this.futureName(exchange, raw) : raw, key = exchange + ':' + raw;
     switch (c.op) {
       case 'sub':
+        if (isPair) { void this.subPair(c, ack, raw, sym, key); return true; }
         if (isFuture) { void this.subFuture(c, ack, exchange, raw, sym, key); return true; }
         if (c.ex !== 'US' || !(SYMBOL.test(sym) || slashedStock(sym)) || quoteOnlySymbol(sym)) { ack(false, 'equities and ETFs only (exchange US)'); return true; }
         this.subs.add(sym);
@@ -1393,23 +1453,23 @@ export class SchwabSource {
         if (!this.stream) void this.pollMinutes(); // and today's minute bars when not streaming
         return true;
       case 'unsub': {
-        if (isFuture && this.futures.get(sym)?.key !== key) { ack(true); return true; } // not this market's: nothing of it is held
+        if ((isFuture || isPair) && this.named.get(sym)?.key !== key) { ack(true); return true; } // not this market's: nothing of it is held
         const fact = this.factKey(sym);
         this.subs.delete(sym); this.quote.delete(sym); this.lastMinute.delete(sym); this.pc.delete(sym); this.books.delete(sym); this.bookSeen.delete(sym); this.bookEmpty.delete(sym); clearTimeout(this.bookPending.get(sym)); this.bookPending.delete(sym); this.bookLastEmit.delete(sym);
         if (fact in this.facts.delayed || fact in this.facts.quotes || fact in this.facts.books) { delete this.facts.delayed[fact]; delete this.facts.quotes[fact]; delete this.facts.books[fact]; this.noteFacts(); }
         if (this.stream) this.unsubscribeLive(this.stream, sym);
-        this.futures.delete(sym);
+        this.named.delete(sym);
         ack(true); return true;
       }
       case 'trades': ack(true); this.emit(['HTE', c.id, key, 0]); return true; // Schwab has no tick history
-      case 'bars': ack(true); if (!sym) this.emit(['BARE', c.id, key, 7]); else void this.bars(c, key, sym); return true;
-      case 'ref': ack(true); if (isFuture) { void this.futureRef(c, exchange, raw); return true; } void this.api.quotes([sym]).then(r => this.emit(['REF', c.id, r?.[sym] ? 0 : 7, this.refRow(sym, r?.[sym]?.reference?.description)])).catch(() => this.emit(['REF', c.id, 7, this.refRow(sym)])); return true;
+      case 'bars': ack(true); if (isPair && sym) this.emit(['BARE', c.id, key, 0]); /* Schwab answers nothing for a pair */ else if (!sym) this.emit(['BARE', c.id, key, 7]); else void this.bars(c, key, sym); return true;
+      case 'ref': ack(true); if (isPair) { void this.pairRef(c, raw, sym); return true; } if (isFuture) { void this.futureRef(c, exchange, raw); return true; } void this.api.quotes([sym]).then(r => this.emit(['REF', c.id, r?.[sym] ? 0 : 7, this.refRow(sym, r?.[sym]?.reference?.description)])).catch(() => this.emit(['REF', c.id, 7, this.refRow(sym)])); return true;
       case 'search': {
         ack(true); const term = String(c.terms?.[0]?.term || '').toUpperCase();
         void this.searchRows(term, exchange).then(rows => this.emit(['SR', c.id, exchange, 0, rows])).catch(() => this.emit(['SR', c.id, exchange, 7, []]));
         return true;
       }
-      case 'exchanges': ack(true); this.emit(['EX', c.id, 0, ['US', ...FUTURE_EXCHANGES]]); return true;
+      case 'exchanges': ack(true); this.emit(['EX', c.id, 0, ['US', ...FUTURE_EXCHANGES, 'FX']]); return true;
       default: ack(false, 'unsupported-on-schwab'); return true;
     }
   }
@@ -1421,13 +1481,13 @@ export class SchwabSource {
       const step = daily ? 86400e6 : frequency * 60e6;
       for (const k of r?.candles || []) this.emit(['BAR', c.id, key, daily ? 'daily' : 'minute', k.datetime * 1000, k.datetime * 1000 + step, k.open, k.high, k.low, k.close, k.volume ?? 0, 0, -1, -1, null, null, '', null]);
       this.emit(['BARE', c.id, key, 0]);
-      if (daily && this.subs.has(sym) && !this.futures.has(sym)) { // the newest five daily bars held and answered, merged by date (a request for an older window, or a replay's routed through this source, adds nothing newer)
+      if (daily && this.subs.has(sym) && !this.named.has(sym)) { // the newest five daily bars held and answered, merged by date (a request for an older window, or a replay's routed through this source, adds nothing newer)
         const s = this.pcState(sym), byDate = new Map(s.dailyBars.map(b => [b.date, b])), now = this.now();
         const forming = now - sessionStart('US', now) < 16 * 3600e3 ? tradingDate('US', now) : null; // today's candle while its session runs: its close is the last print so far, not a close
         for (const k of r?.candles || []) if (finite(k.close) > 0 && nyDate(k.datetime) !== forming) byDate.set(nyDate(k.datetime), { value: Number(k.close), date: nyDate(k.datetime) });
         s.dailyBars = [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)).slice(-5);
       }
-      if (this.subs.has(sym) && !this.futures.has(sym)) this.previousClose(key, r);
+      if (this.subs.has(sym) && !this.named.has(sym)) this.previousClose(key, r);
     } catch { this.emit(['BARE', c.id, key, 7]); }
   }
 }

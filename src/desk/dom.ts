@@ -100,7 +100,7 @@ export function coverage(b: BookMaps, src: Source, inst: { exchange: string; tic
   const parts = [inst.exchange + ' via ' + (source || 'unknown source'), 'tick ' + inst.tickSize];
   if (src.mbp) parts.push('MBP ' + b.bids.size + '×' + b.asks.size + ' levels' + (r.lowBid != null || r.highAsk != null ? ' (' + (r.lowBid != null ? fmt(r.lowBid) : '—') + '–' + (r.highAsk != null ? fmt(r.highAsk) : '—') + ')' : ''));
   parts.push(!src.mbo ? (src.mbp ? 'beyond: not covered' : '') : src.mbp ? 'MBO beyond ' + beyond + ' levels' : 'MBO ' + (b.mboBid.size + b.mboAsk.size) + ' levels (implied excluded)');
-  if (source === 'schwab' && src.mbp) parts.push(schwabBookText(venues, replay)); // what this MBP is: exchanges' displayed books, never the whole market
+  if (source === 'schwab' && inst.exchange === 'US' && src.mbp) parts.push(schwabBookText(venues, replay)); // what this MBP is: exchanges' displayed books, never the whole market
   if (src.fallback) parts.push(src.fallback);
   return { ...r, mbpBid: b.bids.size, mbpAsk: b.asks.size, mboBeyond: beyond, text: parts.filter(Boolean).join(' · ') };
 }
@@ -231,7 +231,7 @@ export class DomNav {
  * Session length (minutes from the session open) per exchange family; the market is open inside it. With the exchange
  * calendar installed (desk pages), its market state instead (holidays, holiday halts, early closes), reused per second.
  */
-const SESSION_MINUTES: Record<string, number> = { EUREX: 20 * 60 + 50, US: 16 * 60 };
+const SESSION_MINUTES: Record<string, number> = { EUREX: 20 * 60 + 50, US: 16 * 60, FX: 24 * 60 };
 const openCache = new Map<string, [number, boolean]>();
 export function marketOpen(exchange: string, ms: number) {
   const cal: any = sessionCalendar();
