@@ -533,6 +533,11 @@ export function futureChartBar(r) {
   const time = finite(r?.[1]); if (!(time > 0)) return null;
   return { time, open: finite(r[2]), high: finite(r[3]), low: finite(r[4]), close: finite(r[5]), volume: finite(r[6]) ?? 0 };
 }
+/** A pair's REST quote as level1 reads it. */
+export function pairQuote(row) {
+  const q = row.quote;
+  return { bid: q.bidPrice, ask: q.askPrice, last: q.lastPrice, quoteTime: q.quoteTime, tradeTime: q.tradeTime, high: q.highPrice, low: q.lowPrice, open: q.openPrice, close: q.closePrice, mark: q.mark, netChange: q.netChange, delayed: typeof row.realtime === 'boolean' ? !row.realtime : undefined };
+}
 /** LEVELONE_FOREX: bid, ask, last (their midpoint), times, the day's high and low, mark. Sizes are always 1,000,000 and volume always 0: not market data, so not read. */
 export function forexFields(r) {
   const map = { 1: 'bid', 2: 'ask', 3: 'last', 8: 'quoteTime', 9: 'tradeTime', 10: 'high', 11: 'low', 29: 'mark' };
@@ -1142,7 +1147,7 @@ export class SchwabSource {
       const res = await this.api.quotes([...this.subs]);
       for (const [sym, row] of Object.entries(res || {})) {
         const q = row?.quote; if (!q || !this.subs.has(sym.toUpperCase())) continue; // removed while this was asked
-        if (this.isPair(sym.toUpperCase())) { this.level1(sym.toUpperCase(), { bid: q.bidPrice, ask: q.askPrice, last: q.lastPrice, quoteTime: q.quoteTime, tradeTime: q.tradeTime, high: q.highPrice, low: q.lowPrice, open: q.openPrice, close: q.closePrice, mark: q.mark, netChange: q.netChange, delayed: typeof row.realtime === 'boolean' ? !row.realtime : undefined }, Date.now()); continue; }
+        if (this.isPair(sym.toUpperCase())) { this.level1(sym.toUpperCase(), pairQuote(row), Date.now()); continue; }
         const status = typeof q.securityStatus === 'string' ? q.securityStatus : undefined;
         // REST quotes carry `realtime` (true = real time); the stream's `delayed` flag is its opposite.
         this.level1(sym.toUpperCase(), { bid: q.bidPrice, ask: q.askPrice, last: q.lastPrice, bidSize: q.bidSize, askSize: q.askSize, volume: q.totalVolume, quoteTime: q.quoteTime, tradeTime: q.tradeTime,
@@ -1318,7 +1323,8 @@ export class SchwabSource {
     this.emit(['REF', c.id || 0, 0, this.pairRow(sym, row?.reference?.description)]);
     this.subs.add(sym);
     if (this.stream) this.subscribeLive(this.stream, sym);
-    void this.poll();
+    // Schwab's answer is the first quote: the open and close are in it. A poll may already be running, and would then not ask for this pair until the next one.
+    if (row?.quote) this.level1(sym, pairQuote(row), Date.now()); else void this.poll();
   }
   async pairRef(c, raw, sym) {
     const none = () => this.emit(['REF', c.id, 7, this.pairRow(sym ?? raw)]);

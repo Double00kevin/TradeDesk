@@ -94,6 +94,22 @@ test('a market: real records become lines under FX:EUR/USD; the wrong close, the
   assert.equal(x.s.facts.delayed['EUR/USD'], false); assert.equal(x.s.facts.quotes['EUR/USD'].status, undefined, 'Schwab always says Unknown');
 });
 
+test('a pair added while a poll is running has its open and close at once, and asks Schwab only once', async () => {
+  const x = source(); await sub(x, 'USD/JPY'); x.lines.length = 0; x.asked.length = 0;
+  x.s.polling = true; // another market's poll is out
+  await sub(x, 'EUR/USD', 6);
+  assert.deepEqual(x.asked, [['EUR/USD']]);
+  const key = 'FX:EUR/USD', mine = t => x.lines.filter(l => l[0] === t && l[1] === key);
+  assert.deepEqual(mine('OP').map(l => l[2]), [1.118795]); assert.deepEqual(mine('SP').map(l => [l[2], l[4]]), [[1.11847, '2026-11-03']]);
+  assert.deepEqual([mine('HI')[0][2], mine('LO')[0][2], mine('LP')[0][2]], [1.127295, 1.118655, 1.12577]);
+  // REF first, then prices.
+  const order = x.lines.map(l => l[0]); assert.ok(order.indexOf('REF') < order.indexOf('OP'), order.join());
+  // The market reads the real open and close on that first quote.
+  const m = new Market(key, {}); for (const l of x.lines) if (l[1] === key) m.apply(l); assert.equal(m.stats.settle, 223694); assert.equal(m.stats.settleDate, '2026-11-03');
+  // Schwab not answering: the ordinary poll is still asked for, once one is free.
+  const y = source({ rows: { 'EUR/USD': 'fail' } }); let polls = 0; y.s.poll = async () => { polls++; }; await sub(y, 'EUR/USD'); assert.equal(polls, 1); assert.equal(y.lines.some(l => l[0] === 'OP'), false);
+});
+
 test('lines reach the real market on the right grid, with no size and no side invented', () => {
   const eur = new Market('FX:EUR/USD', {}), jpy = new Market('FX:USD/JPY', {}), x = source();
   x.s.named.set('EUR/USD', { key: 'FX:EUR/USD', exchange: 'FX', symbol: 'EUR/USD', root: 'EUR/USD' }); x.s.named.set('USD/JPY', { key: 'FX:USD/JPY', exchange: 'FX', symbol: 'USD/JPY', root: 'USD/JPY' }); x.s.subs.add('EUR/USD'); x.s.subs.add('USD/JPY');

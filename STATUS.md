@@ -17,6 +17,8 @@
 A row can appear in more than one group.
 
 **In progress (Claude):**
+- **A pair's open and close at once (November 4, `fix/schwab-pair-first-quote`; [report](docs/handoff/2026-11-04-schwab-pair-first-quote.md)):** no blank first minute after adding a pair or a restart. Not installed until Kevin says.
+
 - **Currency pairs through Schwab as desk markets (November 4, `feat/schwab-forex`; high-risk class; [report](docs/handoff/2026-11-04-schwab-forex.md)):** `schwab|FX:EUR/USD` on live prices only; Schwab keeps no history of pairs. Not installed until Kevin says.
 
 - **Futures through Schwab as desk markets (November 3, `feat/schwab-futures`; high-risk class; [report](docs/handoff/2026-11-03-schwab-futures.md)):** `schwab|CME:ESZ6` beside the Rithmic market, on level 1 and minute bars; no trades, sides or book. Not installed until Kevin says. Next: forex.
