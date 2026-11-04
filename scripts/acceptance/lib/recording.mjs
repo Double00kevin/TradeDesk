@@ -7,7 +7,6 @@
 // Layout: <store>/<YYYY-MM-DD of receive time, UTC>/<source>/<KEY with ':' → '_'>/<HH>.ndjson.gz, then <HH>.p001.ndjson.gz …
 // Each line is one JSON array [receiveUs, TYPE, …fields of the bridge line]. Segments of one hour are read in part order;
 // a segment that does not decode to its end is read up to its last complete line and the rest is reported (never guessed).
-import { recordingKey } from '../../../server/desk/recorder.mjs';
 import { readdir, stat } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
@@ -16,6 +15,15 @@ import { Readable } from 'node:stream';
 import { pushAll } from './arrays.mjs';
 
 const SEGMENT = /^(\d{2})(?:\.p(\d{3}))?\.ndjson\.gz$/;
+/**
+ * A recording folder's market key, read from the folder format itself: the first _ stands for the colon. In a US folder the other _ stand for
+ * a slash (US_BRK_B is US:BRK/B), and a leading _ stays (US__SPX is US:_SPX).
+ */
+export function folderKey(folder) {
+  const i = folder.indexOf('_'); if (i < 0) return folder;
+  const exchange = folder.slice(0, i), symbol = folder.slice(i + 1);
+  return exchange + ':' + (exchange === 'US' && symbol[0] !== '_' ? symbol.split('_').join('/') : symbol);
+}
 export const folderOf = key => String(key).replace(/[^A-Za-z0-9._-]/g, '_');
 
 /** Segment names of a folder in recorded order (hour, then part). */
@@ -98,10 +106,10 @@ export async function forEachRecord(store, { source, key, fromUs, toUs, types = 
 /** Instruments recorded for a UTC day and source: ['CME:ESZ6', …] (folder names back to keys). */
 export async function recordedKeys(store, day, source, { busiestFirst = false } = {}) {
   let names = []; try { names = await readdir(join(store, day, source)); } catch { return []; }
-  if (!busiestFirst) return names.map(recordingKey).sort();
+  if (!busiestFirst) return names.map(folderKey).sort();
   // Busiest first (recorded bytes that day), so a default run picks instruments with data rather than idle aliases.
   const sized = [];
-  for (const n of names) { let bytes = 0; try { for (const f of await readdir(join(store, day, source, n))) { if (SEGMENT.test(f)) bytes += (await stat(join(store, day, source, n, f))).size; } } catch {} sized.push({ key: recordingKey(n), bytes }); }
+  for (const n of names) { let bytes = 0; try { for (const f of await readdir(join(store, day, source, n))) { if (SEGMENT.test(f)) bytes += (await stat(join(store, day, source, n, f))).size; } } catch {} sized.push({ key: folderKey(n), bytes }); }
   return sized.sort((a, b) => b.bytes - a.bytes || (a.key < b.key ? -1 : 1)).map(x => x.key);
 }
 

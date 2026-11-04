@@ -537,6 +537,9 @@ test('search: BRK.B finds BRK/B, which is how Schwab writes it; a stock with a s
   s.api = { search: async (t, p = 'desc-regex') => { calls.push([p, t]); return { instruments: p === 'symbol-regex' ? [{ symbol: 'BRK/B', assetType: 'EQUITY', description: 'BERKSHIRE HATHAWAY Class B' }] : [] }; } };
   const ask = async term => { lines.length = 0; calls.length = 0; s.send({ op: 'search', id: 1, terms: [{ term }] }); await new Promise(r => setTimeout(r, 5)); return lines.find(l => l[0] === 'SR')[4]; };
   for (const term of ['BRK.B', 'BRK/B']) { const rows = await ask(term); assert.deepEqual(calls[0], ['symbol-regex', 'BRK/B.*'], term); assert.deepEqual(rows.map(r => [r[1], r[4]]), [['BRK/B', 'Stock']], term); }
+  // A pair found that way is not the stock asked for: the name search still runs.
+  s.api.search = async (t, p = 'desc-regex') => { calls.push([p, t]); return { instruments: p === 'symbol-regex' ? [{ symbol: 'EUR/USD', assetType: 'FOREX' }] : [] }; };
+  await ask('EUR.U'); assert.deepEqual(calls[0], ['symbol-regex', 'EUR/U.*']); assert.equal(calls.length, 3);
   // A dotted term with no such stock is a name, as typed.
   s.api.search = async (t, p = 'desc-regex') => { calls.push([p, t]); return { instruments: p === 'desc-regex' && t === 'A.O.*' ? [{ symbol: 'AOS', assetType: 'EQUITY', description: 'A.O. SMITH' }] : [] }; };
   assert.deepEqual((await ask('A.O')).map(r => r[1]), ['AOS']); assert.deepEqual(calls, [['symbol-regex', 'A/O.*'], ['symbol-regex', 'A.O.*'], ['desc-regex', 'A.O.*']]);

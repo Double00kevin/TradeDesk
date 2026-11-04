@@ -828,5 +828,6 @@ test('a chain capture for a stock with a slash lands in one folder, reads back a
   assert.deepEqual(await store.dates('BRK/B'), ['2026-11-03']);
   rmSync(dir, { recursive: true });
   // The folder a recording goes in, and the market it comes back as.
-  for (const [folder, key] of [['US_BRK_B', 'US:BRK/B'], ['US_JPM_PRJ', 'US:JPM/PRJ'], ['US_SPY', 'US:SPY'], ['US__SPX', 'US:$SPX'], ['CME_ESZ6', 'CME:ESZ6'], ['CME_ES_Z6', 'CME:ES_Z6'], ['plain', 'plain']]) assert.equal(recordingKey(folder), key, folder);
+  const { folderKey } = await import('../scripts/acceptance/lib/recording.mjs');
+  for (const [folder, key] of [['US_BRK_B', 'US:BRK/B'], ['US_JPM_PRJ', 'US:JPM/PRJ'], ['US_SPY', 'US:SPY'], ['US__SPX', 'US:_SPX'], ['CME_ESZ6', 'CME:ESZ6'], ['CME_ES_Z6', 'CME:ES_Z6'], ['plain', 'plain']]) { assert.equal(recordingKey(folder), key, folder); assert.equal(folderKey(folder), key, 'acceptance ' + folder); }
 });

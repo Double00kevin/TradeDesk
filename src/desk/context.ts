@@ -179,6 +179,7 @@ export class DeskContext {
     };
     // A dotted or slashed name on Schwab can't be judged until its search has answered: BRK.B alone would add a market Schwab calls invalid.
     let searchedText: string | null = null;
+    source.addEventListener('change', () => { searchedText = null; lastRows = []; });
     const awaitingSchwab = (text: string) => { const t = text.trim(); return source.value === 'schwab' && (/^[A-Za-z]{1,6}\.[A-Za-z]{1,2}$/.test(t) || t.includes('/')) && searchedText !== t; };
     const typedRow = (text: string) => {
       const stock = slashedStockRow(text);
@@ -218,7 +219,7 @@ export class DeskContext {
     const button = await dialog('Select instrument', body, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'ok', label: 'Select', kind: 'primary' }], doc);
     const stockRow = button === 'ok' && !chosen ? slashedStockRow(query.value) : null;
     if (stockRow) chosen = 'schwab|US:' + stockRow.symbol;
-    else if (button === 'ok' && !chosen && awaitingSchwab(query.value)) toast('Not selected — still looking that up at Schwab. Try again in a moment.', 'warn', doc);
+    else if (button === 'ok' && !chosen && awaitingSchwab(query.value)) toast('Not selected — Schwab has not found that name. Search again, and pick it from the list.', 'warn', doc);
     else if (button === 'ok' && !chosen && quoteOnlyRow({ symbol: query.value }, source.value)) toast('Not selected — through Schwab, a symbol with a slash shows its details only for now.', 'warn', doc);
     else if (button === 'ok' && !chosen && query.value.trim()) {
       const d: any = decideTyped(query.value, exchange.value, lastRows);

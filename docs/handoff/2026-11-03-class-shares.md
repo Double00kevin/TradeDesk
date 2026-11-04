@@ -6,16 +6,16 @@ Schwab writes these stocks with a slash: `BRK/B`, `BF/B`, `JPM/PRJ`. The desk's 
 
 ## What you see
 
-- **Instrument picker, Schwab:** `BRK/B` is an ordinary row you can pick. Typing `BRK.B` finds it and offers `BRK/B`, and pressing Select with it typed picks `BRK/B`. Until the search has answered, Select adds nothing and says so. A dotted term that is no such stock, such as `A.O`, is searched as a name.
+- **Instrument picker, Schwab:** `BRK/B` is an ordinary row you can pick. Typing `BRK.B` finds it and offers `BRK/B`, and pressing Select with it typed picks `BRK/B`. Until the search has found it, Select adds nothing and says so. A dotted term that is no such stock, such as `A.O`, is searched as a name.
 - **Charts, DOM, watchlist, scanner lists and movers:** these stocks work like any other.
-- **Recordings and replays:** a recording comes back under its real name, `BRK/B`, and `$SPX` recordings now read as `$SPX` too, where they read `_SPX` before.
+- **Recordings and replays:** a recording comes back under its real name, `BRK/B`.
 - **Currency pairs and futures** still show details only. They are the next two parts.
 
 ## What changed
 
 - `server/desk/schwab.mjs`: `slashedStock` tells a stock from a pair by a list of currency codes, since `JPM/PRJ` and `EUR/USD` have the same shape. `sub` accepts these stocks, and search turns a dotted name into its slashed one.
 - `server/desk/gex.mjs`: chain captures for such a stock go in a folder named `BRK~B`, and retention cleans it. `server/desk/em-calibration.mjs` reads that folder.
-- `server/desk/recorder.mjs`: `recordingKey` is the one way back from a folder name to a market, used by the recording list, day keyframes and provenance. `scripts/acceptance` uses it too.
+- `server/desk/recorder.mjs`: `recordingKey` is the one way back from a folder name to a market, used by the recording list, day keyframes and provenance. The acceptance scripts keep their own reading of the folder format, since they are the expected side.
 - `server/desk/service.mjs`: `schwab-expirations` accepts the name.
 - `src/desk/context.ts`, `src/desk/instrument-info.ts`, `src/desk/panels/scanner-panels.ts`, `src/desk/scanner-filter.ts`: the picker and the lists.
 
@@ -31,6 +31,7 @@ The local gate and the review are reported on the PR.
 - **A slashed name outside the currency list is treated as a stock.** A pair using a code not on the list would be accepted as a stock and stay empty. The list has the 28 codes most likely to appear.
 - **A saved `BRK.B` market stays as it is:** remove it and add `BRK/B`.
 - **Option symbols on these stocks have not been seen.** The option book accepts a slash. The live option subset is only for the symbols in its setting, so these stocks are not in it. Whether Schwab names the chain `BRK/B`, which the desk requires, is checklist item 2.
+- **A name Schwab does not have still offers its exact row:** `AAPL.B` found nothing, as with any mistyped ticker, and adding it gives an empty market.
 - **File names from a symbol:** a chart export named after `BRK/B` relies on the browser replacing the slash. Not tried.
 - A stock row with a digit in its suffix is pickable and then refused, with the refusal on screen. None has been seen.
 
