@@ -1145,6 +1145,7 @@ export class SchwabSource {
       for (const sym of [...this.subs]) {
         const open = sessionStart(this.sessionOf(sym), now), from = Math.max(open, this.lastMinute.get(sym) ?? open);
         const r = await this.api.history(sym, 'minute', from, now);
+        if (!this.subs.has(sym)) continue; // removed while this was asked
         for (const k of r?.candles || []) {
           if (!(k.datetime >= from)) continue;
           this.emit(['MB', this.keyOf(sym), k.datetime * 1000, k.open, k.high, k.low, k.close, k.volume ?? 0]);
@@ -1275,7 +1276,10 @@ export class SchwabSource {
   /** The picker's rows for one exchange: stocks and whatever else Schwab finds on US, contracts on a futures exchange. */
   async searchRows(term, exchange) {
     if (exchange !== 'US') return this.futureSearchRows(term, exchange);
-    const [found, contract] = await Promise.all([this.findInstruments(term), this.typedContract(term)]);
+    // A ticker with a digit goes to the name search only: if it has a contract's shape, its own row must be found, or the picker can't tell QQQ3 from an expired contract.
+    const shaped = schwabFutureName(term, this.now()) != null;
+    const [found, contract, own] = await Promise.all([this.findInstruments(term), this.typedContract(term), shaped ? this.api.search(term, 'symbol-regex').catch(() => null) : null]);
+    for (const x of own?.instruments ?? []) if (x?.symbol === term && !found.some(y => y?.symbol === term)) found.unshift(x);
     const types = quoteOnlyTerm(term) ? ['EQUITY', 'ETF', 'INDEX', 'FUTURE', 'FOREX'] : ['EQUITY', 'ETF', 'INDEX'];
     const rows = found.filter(x => types.includes(x.assetType)).slice(0, 100).map(x => {
       if (x.assetType === 'FUTURE') return this.futureSearchRow(x);

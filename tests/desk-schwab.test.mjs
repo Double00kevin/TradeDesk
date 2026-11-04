@@ -128,7 +128,7 @@ test('Schwab source: stream login, level-1 quotes and minute bars become desk li
   await until(() => lines.some(l => l[0] === 'BARE' && l[1] === 9));
   const bars = lines.filter(l => l[0] === 'BAR' && l[1] === 9);
   assert.deepEqual(bars.map(b => [b[4], b[6], b[9], b[10]]), [[1791000000000000, 1, 1.5, 10], [1791000060000000, 1.5, 2, 20]]);
-  src.send({ op: 'sub', id: 6, ex: 'CME', sym: 'NQZ6' });
+  src.send({ op: 'sub', id: 6, ex: 'EUREX', sym: 'FDAXZ6' }); // an exchange Schwab does not carry; a future it does is in desk-schwab-futures.test.mjs
   assert.ok(lines.some(l => l[0] === 'ACK' && l[1] === 6 && l[3] === false));
   await src.stop(); f.close();
 });

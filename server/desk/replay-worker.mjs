@@ -58,7 +58,7 @@ export async function replayInstrument(job, { cancelled = () => false } = {}) {
     market = Market.adopt(kf.state); consumed = kf.position.consumed; lastUs = kf.position.lastUs; nextGridUs = kf.position.nextGridUs; inherited = kf.identity;
   } else {
     market = new Market(key, { depth: true, mbo: true, includeConditionTrades: job.options.includeConditionTrades, heatHalfWindow: job.options.heatHalfWindow, signals: job.options.signals });
-    seedInstrument(market, job.reference); // as DeskService.buildReplay does
+    market.source = source; seedInstrument(market, job.reference); // as DeskService.buildReplay does
     market.sessionStart = firstUs; nextGridUs = start.nextGridUs;
   }
   Object.assign(market, { id: job.id, source, correctionSupport: job.correctionSupport }); // as DeskService.buildReplay sets them

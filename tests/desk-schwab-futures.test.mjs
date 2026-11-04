@@ -6,12 +6,15 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import './helpers/ts.mjs';
+import { temp, deskFor, shutdown } from './helpers/replay-fixtures.mjs';
 import { installFakeDom } from './helpers/fake-dom.mjs';
 import { MemoryCredStore } from '../server/desk/credstore.mjs';
 import { Market } from '../server/desk/market.mjs';
 import { DeskService } from '../server/desk/service.mjs';
 import { GexService } from '../server/desk/gex.mjs';
 import { Recorder } from '../server/desk/recorder.mjs';
+import { DayKeyframes, dayRange, dayContext } from '../server/desk/day-keyframes.mjs';
+import { readKeyframe, readDayManifest } from '../server/desk/keyframes.mjs';
 import { replayInstrument } from '../server/desk/replay-worker.mjs';
 import { decodeState } from '../server/desk/checkpoint.mjs';
 import { applyReplayLine, seedInstrument } from '../server/desk/replay-apply.mjs';
@@ -158,7 +161,7 @@ test('a real recording of a later day, with no tick in it, replays on the right 
     const o = await desk.openReplay({ day: DAY, source: 'schwab', key });
     await desk.controlReplay({ id: o.id, action: 'seek', value: at + 3e6 });
     const m = desk.markets.get(o.id);
-    assert.deepEqual([m.inst.tickSize, m.inst.priceDecimals, m.inst.pointValue], [0.1, 1, 50]);
+    assert.deepEqual([m.inst.tickSize, m.inst.priceDecimals, m.inst.pointValue, m.inst.source], [0.1, 1, 50, 'schwab']);
     assert.deepEqual(Array.from({ length: m.tape.length }, (_, i) => m.tape.tick[i]), [14281, 14282]); assert.equal(m.bbo.bid, 14281);
     for (const r of desk.replays.values()) { clearTimeout(r.durableTimer); await r.durableWrite; await r.keyframeWrite; r.session.close(); }
     await desk.replayWrites;
@@ -169,6 +172,31 @@ test('a real recording of a later day, with no tick in it, replays on the right 
     // Without what the desk kept, this is the defect: 1428.1 on a grid of 0.01.
     const without = Market.adopt(decodeState((await replayInstrument({ ...job, reference: null })).raw)); assert.equal(without.tape.tick[0], 142810);
   } finally { await rm(runtime, { recursive: true, force: true }); }
+});
+
+test('a closed day\'s saved snapshots keep the tick too: a replay stays right after a seek, the one path that starts from them', async () => {
+  const key = 'NYMEX:HEZ6', DAY = '2026-11-02', at = Date.parse(DAY + 'T15:00:00Z') * 1000, MIN = 60e6, tick = 0.025;
+  const row = ['NYMEX', 'HEZ6', 'Lean Hog Futures', 'HE', 'Future', '20261214', '', 'USD', 400, '', '', null, 'false', 'NYMEX', 'HEZ6', 1, 1, '', '', null, null, null];
+  const kept = { inc: [[null, '', null, '', tick, 3]], ref: row }, ticks = i => 3413 + (i % 40), price = i => ticks(i) * tick; // 85.325 and up, finer than 0.01
+  const runtime = await temp(), store = join(runtime, 'live-store');
+  try {
+    const rec = new Recorder(store);
+    for (let i = 0; i < 50 * 60; i++) { const t = at + i * 1e6; rec.write('schwab', ['LP', key, price(i), t], t); }
+    await rec.close();
+    const { fromUs, toUs } = dayRange(DAY), d = deskFor(runtime); d.saveSettings = async () => {}; d.settings.futureReferences = { [key]: kept };
+    d.dayKeyframes = new DayKeyframes(d, { startDelayMs: 0, quietMs: 0 }); await d.dayKeyframes.idle();
+    const manifest = await readDayManifest(store, dayContext({ source: 'schwab', key, fromUs, toUs, settings: d.settings, signals: d.replaySignalOptions() }));
+    assert.ok(manifest?.times?.length, 'the job built the day set');
+    const saved = Market.adopt((await readKeyframe(store, manifest.context, manifest.times[0])).state);
+    assert.deepEqual([saved.inst.tickSize, saved.inst.pointValue, saved.inst.source], [tick, 400, 'schwab']);
+    const o = await d.openReplay({ source: 'schwab', keys: [key], fromUs, toUs }), r = d.replays.get(o.group);
+    await d.controlReplay({ id: r.ids[0], action: 'seek', value: at + 45 * MIN });
+    const m = d.markets.get(r.ids[0]);
+    assert.deepEqual([m.inst.tickSize, m.inst.pointValue], [tick, 400]);
+    assert.equal(m.lastTick, ticks(45 * 60), 'the price at 45 minutes, on the grid of 0.025');
+    assert.deepEqual([m.lastTick * m.inst.tickSize], [price(45 * 60)]);
+    await shutdown(d);
+  } finally { await rm(runtime, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test('refused, each with its reason shown on the market', async () => {
@@ -227,6 +255,15 @@ test('a poll that answers after the market was removed feeds nothing, and leaves
   // Added back: the session values come again.
   x.s.api.quotes = async () => ({ '/ESZ26': ES }); await sub(x, 'CME', 'ESZ6', 10);
   assert.ok(of(x.lines, 'SP').length === 1 && of(x.lines, 'OP').length === 1 && of(x.lines, 'HI').length === 1, x.lines.map(l => l[0]).join());
+  x.s.send({ op: 'unsub', id: 13, ex: 'CME', sym: 'ESZ6' });
+  // The same for minute bars, when the stream is down.
+  await sub(x, 'CME', 'ESZ6', 11); x.s.stream = null; x.lines.length = 0;
+  let bars; x.s.api.history = () => new Promise(r => { bars = r; });
+  const minutes = x.s.pollMinutes(); await settle();
+  x.s.send({ op: 'unsub', id: 12, ex: 'CME', sym: 'ESZ6' }); x.lines.length = 0;
+  bars({ candles: [{ datetime: Date.now(), open: 1, high: 1, low: 1, close: 1, volume: 1 }] }); await minutes;
+  assert.deepEqual(x.lines, []); assert.equal(x.s.lastMinute.has('/ESZ26'), false);
+  x.s.stream = x.stream; x.s.api.history = async () => ({ candles: [] });
 });
 
 test('reconnect: the new connection asks for the future under the futures services', () => {
@@ -341,6 +378,10 @@ test('search under US equities: a future\'s row is the desk\'s contract; a stock
   assert.deepEqual((await ask('/ES')).map(r => r.slice(0, 5)), [['CME', 'ESZ6', 'E-mini Dec-2026', 'ES', 'Future']]);
   // A contract typed under US equities is found on its exchange, so the picker does not make it a stock.
   assert.deepEqual((await ask('ESZ6')).map(r => r.slice(0, 2)), [['CME', 'ESZ6']]);
+  // A real ticker with a contract's shape: its own row comes back, and only that one.
+  const search = x.s.api.search; x.s.api.search = async (term, projection) => (projection === 'symbol-regex' ? { instruments: [{ symbol: 'QQQ3', assetType: 'ETF', description: 'A fund' }, { symbol: 'QQQ30', assetType: 'ETF' }] } : { instruments: [] });
+  assert.deepEqual((await ask('QQQ3')).map(r => r.slice(0, 2)), [['US', 'QQQ3']]);
+  x.s.api.search = search;
   x.asked.length = 0;
   assert.deepEqual((await ask('SPY')).map(r => r.slice(0, 5)), [['US', 'SPY', 'SPDR', 'SPY', 'ETF']]);
   assert.deepEqual(x.asked, [], 'a stock\'s search asks for no contract');

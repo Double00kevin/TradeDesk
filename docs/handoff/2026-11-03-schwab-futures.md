@@ -6,7 +6,7 @@ Part 2 of 3 of step 4 of the Schwab work: class shares (done), futures, then for
 
 - **Instrument picker, Schwab:** the source now reads "Schwab (stocks, ETFs, futures)". Choose CME, CBOT, NYMEX or COMEX and the product buttons appear, except the three Eurex ones Schwab doesn't carry. `ES` picks Schwab's active contract. Typing `/ES` lists the contracts, nearest first. Typing `ESZ6` finds it on CME even with US equities still selected. Typing part of a product's name, such as "gold", works on its exchange.
 - **A chart, DOM or watchlist on it:** `ESZ6 · CME` with the badge `LIVE L1 · SCHWAB`, next to your Rithmic `ESZ6`, which is untouched. The two are separate markets and recordings.
-- **Products outside the desk's list** also work: `PL`, `PA`, `LE`, `HE`, `ZM`, `ZL`, `EMD`, `NKD`, `TN`, `BZ` and others, found by typing a slash. Tick and point value come from Schwab, and the desk keeps them (`settings.futureReferences`), so a restart or a replay of a later day stays on the right prices.
+- **Products outside the desk's list** also work: `PL`, `PA`, `LE`, `HE`, `ZM`, `ZL`, `EMD`, `NKD`, `TN`, `BZ` and others, found by typing a slash. Tick and point value come from Schwab, and the desk keeps them (`settings.futureReferences`), so a restart, a replay of a later day and a seek in that replay stay on the right prices.
 - **A contract Schwab doesn't have** says so on the market: "Schwab has no contract /ESU26: it may have expired". So does the wrong exchange: "GC trades on COMEX, not CME".
 - **Gamma:** ES and NQ on Schwab project QQQ and SPY the same way they do on Rithmic. Anything else says to choose "Schwab futures options" in the gamma panel.
 - **What Schwab doesn't give for futures, in the instrument dialog too:** individual trades, buyer or seller side, a book. So footprint, delta and heatmap are not available on a Schwab future; those stay on Rithmic.
@@ -14,7 +14,7 @@ Part 2 of 3 of step 4 of the Schwab work: class shares (done), futures, then for
 ## What changed
 
 - `server/desk/schwab.mjs`: `schwabFutureName` and `deskFutureSymbol` translate names. `subFuture` asks Schwab first, then subscribes `LEVELONE_FUTURES` and `CHART_FUTURES`. `futureRef`, `futureSearchRows` and `searchRows` answer the picker. `futureCloseDate` dates the close. `keyOf`, `factKey` and `sessionOf` replace the fixed `US:` in the quote and minute paths. `schwab-look` no longer streams the futures services, since its idle drop would unsubscribe a live market.
-- `server/desk/service.mjs`, `server/desk/replay-apply.mjs`, `server/desk/replay-worker.mjs`: `schwab-details` takes an exchange. `rememberReference` keeps what Schwab said about a product outside the table, and `seedInstrument` gives it to a new market before any price, live or in a replay.
+- `server/desk/service.mjs`, `server/desk/replay-apply.mjs`, `server/desk/replay-worker.mjs`: `schwab-details` takes an exchange. `rememberReference` keeps what Schwab said about a product outside the table, and `seedInstrument` gives it to a new market before any price: live, in a replay, in the seek worker and in the closed days' saved snapshots (`server/desk/day-keyframes.mjs`). The replay engine goes to version 21 (`server/desk/keyframes.mjs`), so the desk builds its saved seek points again after this install, and seeks are slower until it has.
 - `src/desk/chart/chart.ts`: a chart reads its history again if the tick changes after it asked.
 - `server/desk/gex.mjs`: the automatic gamma source covers a Schwab future.
 - `src/core/capabilities.mjs`: a table for a Schwab future; the stocks' book and hours facts don't apply to it.
@@ -35,11 +35,13 @@ The local gate and the review are reported on the PR. `tests/desk-schwab-futures
 - **The close's date is a rule, not a fact from Schwab.** Schwab sends the close without a date, and I have not yet watched it change across an evening. If it changes after the evening reopen, the settlement can carry the new date on the old value until it does. If it changes at settlement time, before the desk's regular close (`ZN` settles around 14:00 CT, the table closes at 15:00), that day's settlement reads as the day before's until the evening. A value first seen between the close and the reopen is undated until the reopen, then dated by the same rule.
 - **A chart added mid-session has a blank stretch, and it is long on a future.** History ends at the session's open, and Schwab has no back-fill of the tape, so a Schwab `ES` chart added at 10:00 CT is blank back to 17:00 the evening before. Stocks have the same gap, from 04:00. Nothing wrong is drawn, and a chart left running fills in as it goes. Rithmic back-fills. Not fixed here.
 - **Outside the table, if Schwab doesn't answer at the moment it is added,** the market says so and stays refused until it is added again. A product in the table goes on.
-- **The picker's details for a search row outside the table** show point value 1 and tick 0.01 above Schwab's real figures, until the market is added.
+- **The picker's details for a search row outside the table** show point value 1 and tick 0.01 above Schwab's real figures, until the market is added. A product outside the table is taken to be priced in US dollars.
+- **What the desk keeps about a product outside the table** is one set of figures per contract, in `settings.json`. If that file is lost, replays of those products go back to a tick of 0.01. If Schwab ever changed a contract's tick, older replays would use the newest one, and prices already held would read wrong until a restart.
+- **Rare states:** if Schwab refuses a contract already on the desk when asked again, the market reads refused while its feed keeps coming. A source stopped while Schwab was answering can read subscribed until the next connect. A chart's reference history and overlays can hold the old grid if their reply beats a product's first answer from Schwab.
 - **Session hours** come from the desk's exchange table. Products that keep shorter hours, such as cattle and hogs, use their exchange's table for the regular session.
 - **Contracts far out** have a last price of 0 at Schwab, so they show bid, ask and nothing else until they trade.
 - **Exchanges:** nothing on ICE, CFE or Eurex through Schwab. Asked for 5 ICE, 1 CFE and 3 Eurex products, it answered nothing.
-- **A contract under two names:** `ESZ6` and `ESZ26` are one contract, and the second is refused while the first is on the desk.
+- **A contract under two names:** `ESZ6` and `ESZ26` are one contract, and the second is refused while the first is on the desk. Typing `/ESZ26` on CME names it `ESZ26`, where `/ES` gives `ESZ6`, so one contract can have recordings in two folders on different days.
 - **Unchanged and still open from before:** a chart left open across a session roll can count some volume twice (modelled).
 
 ## Desk checklist
@@ -52,5 +54,5 @@ The local gate and the review are reported on the PR. `tests/desk-schwab-futures
 6. `PL` from a slash search, with its tick and point value.
 7. An expired contract and a wrong exchange: the message on the market.
 8. Remove each one; Rithmic's `ESZ6` keeps running.
-9. A recording in `schwab/CME_ESZ6`, and its replay; a replay of `PL` from a later hour, with its prices against the live ones.
+9. A recording in `schwab/CME_ESZ6`, and its replay; a replay of `PL` from a later hour, with its prices against the live ones, and a seek in it on a closed day.
 10. Across an evening reopen, and for `ZN` and `6E` around their settlement, when the settlement changes and what date it carries; a desk started at a weekend.

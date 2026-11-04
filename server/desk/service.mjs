@@ -1190,7 +1190,7 @@ export class DeskService {
     const markets = r.opts.keys.map((key, i) => {
       if (from) return from.fresh ? Market.adopt(from.states[i]) : Market.restore(from.states[i]);
       const market = new Market(key, { depth: true, mbo: true, includeConditionTrades: this.settings.includeConditionTrades, heatHalfWindow: this.settings.heatHalfWindow, signals: r.opts.signals || signalOptions(null) });
-      seedInstrument(market, this.recordedReference(r.opts.source, key));
+      market.source = r.opts.source; seedInstrument(market, this.recordedReference(r.opts.source, key));
       return market;
     });
     // Markets at the range start warm their books up from the latest images before it (book-warmup.mjs; warm: false only for a
