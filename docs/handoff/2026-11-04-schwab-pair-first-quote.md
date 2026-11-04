@@ -14,7 +14,7 @@ A currency pair has its real open and previous close the moment it is added, or 
 
 The local gate and the review are reported on the PR. `tests/desk-schwab-forex.test.mjs` adds a pair with a poll out and checks the lines, the market and that Schwab is asked once.
 
-**Seen on the desk before the fix:** `EUR/USD` and `GBP/USD`, added with others at 09:31 CT, had no close for up to a minute, and their open read the first price. `USD/JPY`, on the same request as no other, had both.
+**Seen on the desk before the fix:** `EUR/USD` and `GBP/USD`, added with others at 09:31 CT, had no close for up to a minute, and their open read the first price. `USD/JPY`, added at the same time, had both, so it came down to timing.
 
 ## Settlement dates: what the recordings show so far
 
