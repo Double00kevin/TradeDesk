@@ -40,6 +40,7 @@ Each contract keeps: option symbol, underlying, expiry date, settlement style (P
 
 - **Source:** automatic, Schwab, or options on this future (existing selector).
 - **Expirations:** nearest *N* (default 2, TTD-V2), 0DTE only, all within 45 days, or one listed date. Expired contracts never count.
+- **Chain size (the gamma panel's own view, live Schwab chains):** the panel can ask for 80 strikes over 120 or 400 days, or all strikes over 45 days. Its 45-day edges then read as the longer days. Everything else in this document uses the standard chain: levels, the chart, alerts, the heatmap, captures and series. A date only a wider chain has reaches the chart as nearest 2. Fetched at most every 5 minutes per symbol and size, not recorded.
 - **Strike range** per expiration: nearest *N* strikes to spot (ties → lower strike; default 40, TTD-V2), within ± *p* % of spot, or all fetched strikes.
 - The chart's gamma levels and GEX column keep TTD-V2's near2_40 selection; the panel's choices apply to the panel's profiles and activity levels.
 - <a id="expiry-reopen"></a>**Chosen expiry kept on reopen (October 22).** The panel saves the chosen Expirations value; a listed date

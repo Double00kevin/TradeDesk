@@ -259,11 +259,24 @@ export function schwabResult(marketId, chain, selected, { ratio = 1, basis = '',
     liveOptions: live ? { symbols: live.symbols, at: live.at, updated: live.updated, flow: live.flow } : null };
 }
 
+/**
+ * Chain sizes the gamma panel can ask for, besides the standard 80 strikes over 45 days the levels are computed from. Measured November 3 on
+ * SPY, QQQ, $SPX, $NDX and META: 80 strikes answered at 120 and 400 days in 1 to 4.5 seconds (up to 8,134 contracts on $SPX). All strikes
+ * answered on SPY, QQQ and META, and Schwab failed it (http-502) on $SPX and $NDX, which the panel then says.
+ */
+export const CHAIN_SIZES = Object.freeze({
+  days120: { label: '80 strikes, 120 days', strikeCount: 80, days: 120 },
+  days400: { label: '80 strikes, 400 days', strikeCount: 80, days: 400 },
+  allStrikes: { label: 'all strikes, 45 days', range: 'ALL', days: 45 },
+});
+const WIDE_CHAIN_MAX_AGE_MS = 5 * 60e3, WIDE_CHAIN_ERROR_MS = 60e3;
 /** Picks and refreshes the gamma source for each watched market. mode: 'auto' | 'schwab' | 'cme'. */
 export class GexService {
   constructor(service, { rate = 0, chainMaxAgeMs = 60e3 } = {}) {
     this.service = service; this.boards = new Map(); this.watch = new Map(); this.results = new Map(); this.rate = rate;
     this.chains = new Map(); this.chainMaxAge = chainMaxAgeMs; this.ratios = new Map();
+    this.wideChains = new Map(); // symbol|size → { packed, at, truncated } or { pending } or { error, errorAt } (the gamma panel's own view: no levels, no captures)
+    this.wideWaitMs = 20e3; // the panel's request gives up at 30 s and would lose the standard chain too
     this.captures = service.runtime ? new ChainStore(join(service.runtime, 'options-chains')) : null; this.captureError = null;
     this.fopBoards = new Map(); this.series = new Map(); // series key → { date, rows, volumes, lastT }
     this.indexCaps = new Map(); // index → { date, state: 'works' | 'failed', reason } (capability check; a failure stands for INDEX_RETRY_MS)
@@ -550,6 +563,26 @@ export class GexService {
     try { return await pending; } catch (e) { this.chains.set(symbol, { ...(c || {}), pending: null, error: String(e.message || e), errorAt: now }); throw e; }
     finally { const now = this.chains.get(symbol); if (now?.pending === pending) now.pending = null; }
   }
+  /** A chain of another size for the gamma panel's own view, at most one request per symbol and size in 5 minutes. It feeds no level, capture or series. */
+  async wideChain(symbol, size) {
+    const spec = CHAIN_SIZES[size], key = symbol + '|' + size, c = this.wideChains.get(key), now = this.clock();
+    if (c?.pending) return c.pending;
+    if (c?.packed && now - c.at < WIDE_CHAIN_MAX_AGE_MS) return c;
+    if (c?.error && now - c.errorAt < WIDE_CHAIN_ERROR_MS) throw Error(c.error);
+    const label = 'wide chain ' + key, pending = (async () => {
+      const raw = await this.schwab.api.chainSized(symbol, spec), received = this.clock();
+      await this.turn();
+      const chain = this.timed(label + ' normalise', () => anchorChain(normaliseChain(raw, symbol, received)));
+      await this.turn();
+      const packed = this.timed(label + ' pack', () => packChain({ source: 'schwab', underlying: symbol, spot: chain.anchor.underlyingPrice, last: chain.last, capturedAt: received, quoteTime: chain.quoteTime, delayed: chain.delayed, gammaFrom: 'provider (Schwab chain)', contracts: chainContracts(chain) }));
+      return { packed, at: received, truncated: chain.truncated };
+    })();
+    this.wideChains.set(key, { pending, startedAt: now });
+    // One held per symbol and size, and old ones go at the next wider fetch, since these are the largest replies the desk keeps.
+    for (const [k, e] of this.wideChains) if (e.at && now - e.at > 3 * WIDE_CHAIN_MAX_AGE_MS) this.wideChains.delete(k);
+    try { const entry = await pending; this.wideChains.set(key, entry); return entry; }
+    catch (e) { this.wideChains.set(key, { error: String(e.message || e), errorAt: now }); throw e; }
+  }
   unavailable(marketId, source, reason) { return { market: marketId, source, status: 'unavailable', reason, levels: [], profile: [] }; }
   async refresh(marketId, mode = 'auto') {
     const [source, key] = marketId.split('|'), { exchange, symbol } = splitKey(key), root = makeInstrument(exchange, symbol).root;
@@ -657,7 +690,7 @@ export class GexService {
    * current result (a replayed market: the capture at or before its last trade time); at = ms →
    * the latest stored capture at or before `at` (never a later one). Also lists recent captures.
    */
-  async chainFor(marketId, at = null) {
+  async chainFor(marketId, at = null, size = null) {
     const { etf, root, futures } = this.underlyingOf(marketId), replay = marketId.startsWith('replay');
     const out = { underlying: etf, chain: null, ratio: null, ratioBasis: null, captures: [], asOf: at, note: '', captureError: this.captureError }; let store = null;
     if (at == null && replay) { const t = this.replayCap(marketId); if (t > 0) { at = t; out.asOf = at; } else out.note = 'replay position unknown — choose a captured time'; }
@@ -668,6 +701,18 @@ export class GexService {
       else if (etf) {
         const sym = result?.source === 'schwab' && result.chainSymbol ? result.chainSymbol : etf, e = this.chains.get(sym);
         out.underlying = sym; out.chain = e?.packed ?? null; out.ratio = result?.source === 'schwab' ? result.ratio ?? 1 : futures ? null : 1; out.ratioBasis = result?.reason ?? null; if (!out.chain) out.note = result?.reason || 'no chain fetched yet';
+        // Only on a live market already on a Schwab chain: a replay must not get today's chain, and before a result the route and the ratio are not known.
+        if (size && !replay && result?.source === 'schwab' && result.status !== 'unavailable' && this.schwabReady()) {
+          const spec = CHAIN_SIZES[size]; let timer = null;
+          try {
+            const asked = this.wideChain(sym, size); asked.catch(() => {}); // a late failure is kept in wideChains
+            // The wait runs from when the request started, not from each ask: a panel asks again on every new gamma result and keeps only the newest reply.
+            const started = this.wideChains.get(sym + '|' + size)?.startedAt ?? this.clock(), left = Math.max(0, this.wideWaitMs - (this.clock() - started));
+            const w = await Promise.race([asked, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('no answer yet')), left); })]);
+            out.chain = w.packed; out.wide = { size, label: spec.label, days: spec.days, at: w.at, truncated: w.truncated }; out.note = '';
+          } catch (e) { out.note = 'Schwab did not answer ' + sym + ' with ' + spec.label + ' (' + String(e.message || e) + ')' + (out.chain ? '; showing the standard chain.' : '; no standard chain yet.'); }
+          finally { clearTimeout(timer); }
+        }
         out.live = this.liveRows(sym);
         const x = this.expiryLists.get(sym); out.expirations = x?.list ?? null; if (x?.error) out.expirationsNote = 'expiration chain unavailable: ' + x.error;
       }

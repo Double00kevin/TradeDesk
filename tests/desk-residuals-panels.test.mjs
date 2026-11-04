@@ -294,3 +294,69 @@ test('gamma panel: a saved expiry date is selected once the chain lists it; a mi
   const z = createGammaPanel(new DeskContext({ request: async () => ({}) }, stores2), { marketId: id, link: 'none', expiry: '2026-11-06' }, doc, () => {});
   assert.equal(z.state().expiry, '2026-11-06'); z.dispose();
 });
+
+test('the gamma panel\'s chain size: a wider chain reaches only this panel, its days replace the 45-day edge, and the standard view is as before', async t => {
+  const { doc, win } = installFakeDom(); allowSelectorLists(doc); realSelects(doc);
+  win.performance = globalThis.performance;
+  const proto = Object.getPrototypeOf(doc.body);
+  proto.after ??= function (...nodes) { const p = this.parentNode; if (!p) return; const i = p.children.indexOf(this); for (const n of nodes) n.parentNode?.removeChild?.(n); p.children.splice(i + 1, 0, ...nodes); for (const n of nodes) n.parentNode = p; };
+  const { DeskContext } = await import('../src/desk/context.ts'), { createGammaPanel } = await import('../src/desk/panels/gamma-panel.ts');
+  const fields = ['symbol', 'expiration', 'settlement', 'putCall', 'strike', 'multiplier', 'nonStandard', 'gamma', 'iv', 'openInterest', 'volume'];
+  const packed = (dates, at) => { const rows = []; for (const exp of dates) for (const pc of ['CALL', 'PUT']) rows.push([pc[0] + exp, exp, 'P', pc, 600, 100, false, 0.05, 0.2, 100, 10]); return { v: 1, fields, rows, capturedAt: at, spot: 600, underlying: 'SPY', source: 'schwab' }; };
+  const at = ms('2026-10-22T15:00:00Z'), near = ['2026-10-23', '2026-10-30', '2026-11-06'], far = [...near, '2027-01-15', '2027-06-18'], id = 'schwab|US:SPY', asked = [];
+  t.mock.timers.enable({ apis: ['Date'], now: at }); // far dates are far from the panel's clock, whenever this runs
+  const store = { id, ready: true, inst: { symbol: 'SPY', tickSize: 0.01, priceDecimals: 2, display: 'decimal', exchange: 'US' }, tape: new Tape(4), last: 60000 };
+  const stores = { ...fakeStores({ markets: [] }, new Map([[id, store]])), gex: new Map(), conn: { request: async () => ({ buckets: [] }) }, watchGex: () => () => {}, onGex: () => () => {},
+    requestChain: async (i, when, size) => { asked.push(size); const wide = size === 'days400' && !refuse; return { underlying: 'SPY', chain: packed(wide ? far : near, at), ratio: 1, ratioBasis: null, captures: [], asOf: null, note: '', captureError: null, ...(wide ? { wide: { size, label: '80 strikes, 400 days', days: 400, at, truncated: true } } : {}) }; } };
+  let refuse = false;
+  const ctx = new DeskContext({ request: async () => ({}) }, stores);
+  const p = createGammaPanel(ctx, { marketId: id, link: 'none', expiry: 'all' }, doc, () => {}); doc.body.append(p.element);
+  const turn = async () => { for (let i = 0; i < 4; i++) { win.runFrames(performance.now()); await settle(); } };
+  await turn();
+  const selects = p.element.querySelectorAll('select'), size = selects.find(s => s.getAttribute('title')?.startsWith('Chain size')), expiry = selects.find(s => s.getAttribute('title') === 'Expirations'), window_ = selects.find(s => s.getAttribute('title')?.startsWith('Days to expiry'));
+  assert.equal(size.value, 'standard'); assert.equal(asked[0], null); assert.match(p.element.textContent, /expiries 2026-10-23, 2026-10-30, 2026-11-06/); assert.doesNotMatch(p.element.textContent, /wider chain/);
+  assert.equal(expiry.options.find(o => o.value === 'all').textContent, 'All ≤ 45 days'); assert.equal(window_.options.find(o => o.value === '0:45').textContent, 'DTE 0–45');
+  // The farther expiries appear only with the wider chain, and only in this panel's own selection.
+  size.value = 'days400'; size.dispatchEvent({ type: 'change' }); await settle(); await turn();
+  assert.equal(asked.at(-1), 'days400'); assert.equal(p.state().chainSize, 'days400');
+  assert.match(p.element.textContent, /expiries 2026-10-23, 2026-10-30, 2026-11-06, 2027-01-15, 2027-06-18/);
+  assert.match(p.element.querySelector('.gamma-wide-note').textContent, /This panel shows a wider chain: 80 strikes, 400 days.*The GEX levels, the chart and alerts keep the standard chain\. Schwab says it cut this chain short/);
+  assert.equal(expiry.options.find(o => o.value === 'all').textContent, 'All ≤ 400 days'); assert.equal(window_.options.find(o => o.value === '0:45').textContent, 'DTE 0–400'); assert.equal(window_.options.find(o => o.value === '8:45').textContent, 'DTE 8–400');
+  // A date only the wider chain has: this panel shows it, while the chart, which has the standard chain, reads nearest 2.
+  const farDate = '2027-06-18';
+  expiry.value = farDate; expiry.dispatchEvent({ type: 'change' }); await settle(); await turn();
+  assert.match(p.element.textContent, /expiries 2027-06-18/);
+  assert.equal(ctx.gammaChoice(id).sel.expiries, 'near', 'the chart is not given a date it does not have');
+  // A refused refresh in a running panel: the date stays wanted and returns with the wider chain, and no label names a date the numbers are not from.
+  refuse = true; size.dispatchEvent({ type: 'change' }); await settle(); await turn();
+  assert.equal(p.state().expiry, farDate); assert.equal(expiry.value, 'near'); assert.match(p.element.querySelector('.gamma-expiry-note').textContent, /needs the wider chain, which has not arrived/);
+  assert.match(p.element.textContent, /expiries 2026-10-23, 2026-10-30/); assert.doesNotMatch(p.element.textContent, /expiry 2027-06-18 ×/);
+  refuse = false; size.dispatchEvent({ type: 'change' }); await settle(); await turn();
+  assert.equal(expiry.value, farDate); assert.equal(p.state().expiry, farDate); assert.match(p.element.textContent, /expiries 2027-06-18/); assert.equal(p.element.querySelector('.gamma-expiry-note'), null);
+  // Back to the standard size: the select, the numbers and the chart all follow, at once.
+  size.value = 'standard'; size.dispatchEvent({ type: 'change' }); await settle(); await turn();
+  assert.equal(asked.at(-1), null); assert.equal(expiry.value, 'near'); assert.equal(ctx.gammaChoice(id).sel.expiries, 'near');
+  assert.match(p.element.textContent, /expiries 2026-10-23, 2026-10-30/); assert.doesNotMatch(p.element.textContent, /2027-01-15/); assert.match(p.element.querySelector('.gamma-expiry-note').textContent, /is not in this chain; showing the nearest 2 expiries/);
+  expiry.value = 'all'; expiry.dispatchEvent({ type: 'change' }); await settle(); await turn();
+  assert.match(p.element.textContent, /expiries 2026-10-23, 2026-10-30, 2026-11-06/); assert.equal(expiry.options.find(o => o.value === 'all').textContent, 'All ≤ 45 days');
+  p.dispose();
+  // Reopened with a saved far date while Schwab refuses the wider chain: the date stays saved, and the chart still reads nearest 2.
+  refuse = true;
+  const q = createGammaPanel(ctx, { marketId: id, link: 'none', chainSize: 'days400', expiry: farDate }, doc, () => {}); doc.body.append(q.element); await turn();
+  assert.equal(asked.at(-1), 'days400'); assert.equal(q.state().expiry, farDate); assert.equal(ctx.gammaChoice(id).sel.expiries, 'near');
+  assert.match(q.element.querySelector('.gamma-expiry-note').textContent, /needs the wider chain, which has not arrived/);
+  assert.match(q.element.textContent, /expiries 2026-10-23, 2026-10-30/);
+  // It comes back: the saved date is chosen.
+  refuse = false; const qs = q.element.querySelectorAll('select').find(s => s.getAttribute('title')?.startsWith('Chain size')); qs.value = 'days400'; qs.dispatchEvent({ type: 'change' }); await settle(); await turn();
+  assert.equal(q.state().expiry, farDate); assert.equal(q.element.querySelectorAll('select').find(s => s.getAttribute('title') === 'Expirations').value, farDate);
+  q.dispose();
+  // A date the standard chain has, hidden by a narrow window while the wider chain is away: not "waiting for the wider chain". The panel and the chart both go to nearest 2 at once.
+  refuse = true;
+  const w = createGammaPanel(ctx, { marketId: id, link: 'none', chainSize: 'days400', expiry: '2026-11-06' }, doc, () => {}); doc.body.append(w.element); await turn();
+  const wSel = title => w.element.querySelectorAll('select').find(s => s.getAttribute('title')?.startsWith(title));
+  assert.equal(wSel('Expirations').value, '2026-11-06');
+  wSel('Days to expiry').value = '0:7'; wSel('Days to expiry').dispatchEvent({ type: 'change' }); await settle(); await turn();
+  assert.equal(wSel('Expirations').value, 'near'); assert.equal(ctx.gammaChoice(id).sel.expiries, 'near'); assert.match(w.element.textContent, /expiries 2026-10-23/); assert.doesNotMatch(w.element.textContent, /0 contracts used/);
+  assert.doesNotMatch(w.element.querySelector('.gamma-expiry-note').textContent, /needs the wider chain/);
+  w.dispose();
+});

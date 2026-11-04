@@ -756,3 +756,59 @@ test('a look over the real connection: the URLs Schwab gets, and a refused strea
   assert.deepEqual([c2.record, c2.answer], [null, { code: 0, message: 'ADD command succeeded' }]);
   await src.stop(); f.close();
 });
+
+test('a wider chain: the request Schwab gets, one fetch per symbol and size in 5 minutes, no level or capture touched, and a refusal falls back to the standard chain', async () => {
+  const { GexService, CHAIN_SIZES } = await import('../server/desk/gex.mjs');
+  const urls = [], day = new Date(Date.now() + 2 * 86400e3).toISOString().slice(0, 10);
+  const api = new SchwabApi({ accessToken: async () => 'T' }, { fetch: async url => { urls.push(String(url)); return { ok: true, status: 200, json: async () => ({}) }; } });
+  await api.chainSized('SPY', CHAIN_SIZES.days400, Date.parse('2026-11-03T15:00:00Z'));
+  assert.match(urls[0], /\/marketdata\/v1\/chains\?symbol=SPY&strikeCount=80&fromDate=2026-11-03&toDate=2027-12-08&includeUnderlyingQuote=true$/);
+  await api.chainSized('SPY', CHAIN_SIZES.allStrikes, Date.parse('2026-11-03T15:00:00Z'));
+  assert.match(urls[1], /symbol=SPY&range=ALL&fromDate=2026-11-03&toDate=2026-12-18&/); assert.doesNotMatch(urls[1], /strikeCount/);
+  const contract = strike => ({ putCall: 'CALL', symbol: 'SPY   ' + day.slice(2).replace(/-/g, '') + 'C00' + strike + '000', strikePrice: strike, expirationDate: day + 'T21:00:00.000+00:00', gamma: 0.01, openInterest: 10, multiplier: 100, volatility: 20, bid: 1, ask: 1.1, last: 1, daysToExpiration: 2 });
+  const asked = []; let fail = null, truncated = false;
+  const reply = n => ({ symbol: 'SPY', underlyingPrice: 750, isChainTruncated: truncated, callExpDateMap: { [day + ':2']: Object.fromEntries(Array.from({ length: n }, (_, i) => [(700 + i) + '.0', [contract(700 + i)]])) }, putExpDateMap: {} });
+  const schwab = { streaming: () => false, api: { chainSized: async (sym, spec) => { asked.push([sym, spec.label]); if (fail) throw Error(fail); return reply(spec.days === 400 ? 30 : 20); } } };
+  const service = { settings: {}, sources: new Map([['schwab', schwab]]), sourceStatus: { schwab: { state: 'connected' } }, markets: new Map() };
+  const gex = new GexService(service); let t = Date.now(); gex.clock = () => t;
+  const id = 'schwab|US:SPY';
+  let saves = 0; gex.captures = { save() { saves++; }, recent: async () => [] };
+  // Not before the market is on a Schwab chain: nothing is asked for, and the ratio is not guessed.
+  assert.equal((await gex.chainFor(id, null, 'days400')).wide, undefined); assert.deepEqual(asked, []);
+  gex.results.set('rithmic|CME:ESZ6', { source: 'cme', status: 'ok' }); assert.equal((await gex.chainFor('rithmic|CME:ESZ6', null, 'days400')).wide, undefined); assert.deepEqual(asked, []);
+  // Never on a replay: today's chain would be future data there.
+  gex.results.set('replay-1|US:SPY', { source: 'schwab', status: 'ok', ratio: 1 });
+  gex.replayCap = () => 0; const onReplay = await gex.chainFor('replay-1|US:SPY', null, 'days400'); assert.equal(onReplay.wide, undefined); assert.deepEqual(asked, []);
+  gex.results.set(id, { source: 'schwab', status: 'ok', ratio: 1 });
+  // Nor while Schwab is not connected.
+  service.sourceStatus.schwab.state = 'disconnected'; assert.equal((await gex.chainFor(id, null, 'days400')).wide, undefined); assert.deepEqual(asked, []); service.sourceStatus.schwab.state = 'connected';
+  const a = await gex.chainFor(id, null, 'days400');
+  assert.deepEqual(asked, [['SPY', '80 strikes, 400 days']]); assert.equal(a.chain.rows.length, 30); assert.deepEqual([a.wide.size, a.wide.days, a.wide.truncated], ['days400', 400, false]); assert.equal(a.note, '');
+  // The same size again within 5 minutes is the same chain; another size or symbol is its own, and the 5 minutes end.
+  await gex.chainFor(id, null, 'days400'); assert.equal(asked.length, 1);
+  assert.equal((await gex.chainFor(id, null, 'days120')).chain.rows.length, 20); assert.equal(asked.length, 2);
+  t += 5 * 60e3; truncated = true; const later = await gex.chainFor(id, null, 'days400'); assert.equal(asked.length, 3); assert.equal(later.wide.truncated, true);
+  // Nothing else moves: no capture, standard chain, series or live subset, and the level results are only the ones this test set.
+  assert.equal(saves, 0); assert.equal(gex.captureError, null); assert.equal(gex.chains.size, 0); assert.equal(gex.series.size, 0); assert.equal(gex.live.size, 0); assert.equal(gex.results.size, 3);
+  // Without a size there is no wider chain.
+  const standard = await gex.chainFor(id); assert.equal(standard.wide, undefined); assert.equal(asked.length, 3);
+  // Refused, as $SPX with all strikes was: the panel is told, the standard chain stands, and it is not asked again at once.
+  fail = 'http-502'; const stdPacked = { v: 1 }; gex.chains.set('SPY', { packed: stdPacked, at: t });
+  const refused = await gex.chainFor(id, null, 'allStrikes');
+  assert.equal(refused.chain, stdPacked); assert.equal(refused.wide, undefined); assert.match(refused.note, /Schwab did not answer SPY with all strikes, 45 days \(http-502\); showing the standard chain\./);
+  const n = asked.length; await gex.chainFor(id, null, 'allStrikes'); assert.equal(asked.length, n);
+  t += 60e3; await gex.chainFor(id, null, 'allStrikes'); assert.equal(asked.length, n + 1);
+  // No standard chain yet: the note does not claim one.
+  t += 60e3; gex.chains.clear(); assert.match((await gex.chainFor(id, null, 'allStrikes')).note, /\(http-502\); no standard chain yet\./);
+  // Two asks at once share one request.
+  fail = null; t += 5 * 60e3; const before = asked.length; await Promise.all([gex.chainFor(id, null, 'days120'), gex.chainFor(id, null, 'days120')]); assert.equal(asked.length, before + 1);
+  // A slow answer: the panel gets the standard chain in time, and the wider one when it has come.
+  t += 5 * 60e3; let release; const slow = schwab.api.chainSized; schwab.api.chainSized = (sym, spec) => new Promise(res => { release = () => res(reply(30)); });
+  gex.wideWaitMs = 5; gex.chains.set('SPY', { packed: stdPacked, at: t }); const waited = await gex.chainFor(id, null, 'days400');
+  assert.equal(waited.chain, stdPacked); assert.match(waited.note, /no answer yet\); showing the standard chain\./);
+  // The wait runs from when the request started: asked again later, the same request answers at once, however often it is asked.
+  t += 1000; gex.wideWaitMs = 60000; t += 60000; const t0 = performance.now(); const again = await gex.chainFor(id, null, 'days400'); assert.equal(again.chain, stdPacked); assert.ok(performance.now() - t0 < 1000); gex.wideWaitMs = 5;
+  release(); await new Promise(r => setTimeout(r, 5)); gex.wideWaitMs = 20e3; schwab.api.chainSized = slow;
+  assert.equal((await gex.chainFor(id, null, 'days400')).chain.rows.length, 30);
+  gex.closed = true;
+});
