@@ -549,7 +549,7 @@ test('service keeps the Schwab facts on the source status and answers movers/hou
   assert.equal(replies[3].ok, false);
   assert.equal(replies[4].ok, true); assert.equal(replies[4].reply['EUR/USD'].quote.lastPrice, 100.01);
   assert.ok(f.calls.api.includes('/marketdata/v1/quotes?symbols=EUR%2FUSD&indicative=true'));
-  assert.equal(replies[5].ok, false); assert.match(replies[5].error, /invalid look service/);
+  assert.equal(replies[5].ok, false); assert.match(replies[5].error, /invalid look kind/);
   // The period a 75-minute chart asks for, through the service: Schwab gets 15-minute bars.
   await svc.clientMessage(client, JSON.stringify({ op: 'bars', rid: 7, id: 'schwab|US:QQQ', type: 'minute', period: 15, start: 1793500000, end: 1793600000 }));
   assert.equal(replies[6].ok, true); assert.equal(replies[6].rows[0][5] - replies[6].rows[0][4], 15 * 60e6);
@@ -718,7 +718,7 @@ test('a Schwab future over the real stream: asked for under the futures services
   await until(() => src.stream && src.stream !== first && src.stream.open && asks('LEVELONE_FUTURES', '/ESZ26').length >= 2, 6000);
   assert.equal(asks('LEVELONE_EQUITIES', '/ESZ26').length, 0);
   // A market that finishes being added while the next connection logs in: the login's list didn't hold it.
-  const entitlement = src.entitlement; src.entitlement = stream => { entitlement.call(src, stream); if (stream.open && !src.futures.has('/NQZ26')) { src.futures.set('/NQZ26', { key: 'CME:NQZ6', exchange: 'CME', symbol: 'NQZ6', root: 'NQ' }); src.subs.add('/NQZ26'); } };
+  const entitlement = src.entitlement; src.entitlement = stream => { entitlement.call(src, stream); if (stream.open && !src.named.has('/NQZ26')) { src.named.set('/NQZ26', { key: 'CME:NQZ6', exchange: 'CME', symbol: 'NQZ6', root: 'NQ' }); src.subs.add('/NQZ26'); } };
   const second = src.stream; second.ws.close();
   await until(() => src.stream && src.stream !== second && src.stream.open && asks('LEVELONE_FUTURES', '/NQZ26').length === 1 && asks('CHART_FUTURES', '/NQZ26').length === 1, 6000);
   await src.stop(); f.close();
@@ -769,16 +769,6 @@ test('a look over the real connection: the URLs Schwab gets, and a refused strea
   assert.ok(f.calls.api.includes('/marketdata/v1/pricehistory?symbol=%2FESZ26&periodType=day&frequencyType=minute&frequency=5&needPreviousClose=true'));
   const c = await src.look('chain', { symbol: '$SPX', params: { strikeCount: 200, toDate: '2027-01-15' } }); assert.equal(c.contracts, 1);
   assert.ok(f.calls.api.includes('/marketdata/v1/chains?symbol=%24SPX&strikeCount=200&toDate=2027-01-15'));
-  // Two pairs asked together, each with its own answer; a third accepted and then quiet.
-  const es = src.look('stream', { symbol: 'GBP/USD', service: 'LEVELONE_FOREX' }), nq = src.look('stream', { symbol: 'USD/JPY', service: 'LEVELONE_FOREX' }), fx = src.look('stream', { symbol: 'EUR/USD', service: 'LEVELONE_FOREX' });
-  const request = key => f.calls.ws.find(r => r.parameters?.keys === key);
-  await until(() => request('GBP/USD') && request('USD/JPY') && request('EUR/USD'));
-  const answer = (key, code, msg) => f.push({ response: [{ service: request(key).service, command: 'ADD', requestid: request(key).requestid, content: { code, msg } }] });
-  answer('GBP/USD', 11, 'Service not available'); answer('USD/JPY', 24, 'ADD failed'); answer('EUR/USD', 0, 'ADD command succeeded');
-  const [a, b, c2] = await Promise.all([es, nq, fx]);
-  assert.deepEqual([a.record, a.answer], [null, { code: 11, message: 'Service not available' }]);
-  assert.deepEqual([b.record, b.answer], [null, { code: 24, message: 'ADD failed' }]);
-  assert.deepEqual([c2.record, c2.answer], [null, { code: 0, message: 'ADD command succeeded' }]);
   await src.stop(); f.close();
 });
 

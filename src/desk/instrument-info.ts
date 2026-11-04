@@ -106,11 +106,11 @@ export function schwabDetails(d: any, doc: Document = document): HTMLElement {
 }
 
 /**
- * A row from Schwab's search that can't go on a chart or a watchlist yet, so it shows Schwab's details only: a pair, or text with a slash that
- * is not a stock or a contract's row. A stock or ETF written with a slash (BRK/B) is a market like any other, and so is a future's row, which
- * carries its exchange and the desk's name (CME, ESZ6).
+ * A row from Schwab's search that can't go on a chart or a watchlist, so it shows Schwab's details only: a pair with a # (no quote), or text with a slash that
+ * is not a stock or a market's row. A stock or ETF written with a slash (BRK/B) is a market like any other, and so are a future's row and a pair's, which
+ * carry their exchange and the desk's name (CME, ESZ6; FX, EUR/USD).
  */
-export const quoteOnlyRow = (row: any, source: string | undefined) => source === 'schwab' && ((String(row?.symbol ?? '').includes('/') && row?.type !== 'Stock' && row?.type !== 'ETF') || (row?.exchange === 'US' && (row?.type === 'Future' || row?.type === 'Forex')));
+export const quoteOnlyRow = (row: any, source: string | undefined) => source === 'schwab' && ((String(row?.symbol ?? '').includes('/') && row?.type !== 'Stock' && row?.type !== 'ETF' && row?.exchange !== 'FX') || (row?.exchange === 'US' && (row?.type === 'Future' || row?.type === 'Forex')));
 /** Open the details dialog for a market id or a search row. `request`: the desk connection, for Schwab's details on a stock. */
 export async function showInstrumentInfo(target: { id?: string; row?: any; source?: string }, status: any, doc: Document = document, request?: (op: string, args: any, ms?: number) => Promise<any>) {
   let inst: any, source: string, recordedFrom: string | null = null, observed: any = {};
@@ -126,9 +126,9 @@ export async function showInstrumentInfo(target: { id?: string; row?: any; sourc
     return;
   } else { inst = instFromRow(target.row); source = target.source || 'rithmic'; }
   const body = instrumentDetails(inst, source, { recordedFrom, observed, doc });
-  if (request && source === 'schwab' && (inst.exchange === 'US' || assetClass(inst) === 'future')) {
+  if (request && source === 'schwab' && (inst.exchange === 'US' || assetClass(inst) === 'future' || assetClass(inst) === 'forex')) {
     const more = h('div', { class: 'dim', doc }, 'Loading Schwab details…'); body.append(more);
-    void request('schwab-details', inst.exchange === 'US' ? { symbol: inst.symbol } : { symbol: inst.symbol, exchange: inst.exchange }, 20000).then((r: any) => more.replaceWith(schwabDetails(r.details, doc))).catch((e: any) => { more.textContent = 'Schwab details: ' + String(e?.message || e); });
+    void request('schwab-details', inst.exchange === 'US' || inst.exchange === 'FX' ? { symbol: inst.symbol } : { symbol: inst.symbol, exchange: inst.exchange }, 20000).then((r: any) => more.replaceWith(schwabDetails(r.details, doc))).catch((e: any) => { more.textContent = 'Schwab details: ' + String(e?.message || e); });
   }
   await dialog('Instrument — ' + inst.symbol, body, [{ id: 'close', label: 'Close' }], doc);
 }

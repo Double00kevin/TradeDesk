@@ -821,7 +821,7 @@ export class DeskService {
         case 'schwab-details': { // quote nodes and company fundamentals for the instrument dialog
           if (this.sourceStatus.schwab?.state !== 'connected') throw Error('Schwab is not connected');
           const asked = String(m.symbol || '').toUpperCase(), exchange = m.exchange && m.exchange !== 'US' ? String(m.exchange) : null;
-          const sym = exchange ? this.sources.get('schwab').futureName(exchange, asked) : asked; // a future's market id holds the desk's name
+          const sym = exchange && exchange !== 'FX' ? this.sources.get('schwab').futureName(exchange, asked) : asked; // a future's market id holds the desk's name
           if (!sym) throw Error(exchange + ' ' + asked + ' is not a future Schwab carries');
           if (!/^(\$?[A-Z][A-Z0-9.\-]{0,9}|\/[A-Z0-9]{1,8}|\$?[A-Z]{1,6}\/[A-Z]{1,6}#?)$/.test(sym)) throw Error('Invalid symbol');
           return reply({ ok: true, details: await this.sources.get('schwab').details(sym) });

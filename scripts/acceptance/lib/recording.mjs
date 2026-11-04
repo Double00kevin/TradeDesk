@@ -16,13 +16,13 @@ import { pushAll } from './arrays.mjs';
 
 const SEGMENT = /^(\d{2})(?:\.p(\d{3}))?\.ndjson\.gz$/;
 /**
- * A recording folder's market key, read from the folder format itself: the first _ stands for the colon. In a US folder the other _ stand for
- * a slash (US_BRK_B is US:BRK/B), and a leading _ stays (US__SPX is US:_SPX).
+ * A recording folder's market key, read from the folder format itself: the first _ stands for the colon. In a US or FX folder the other _ stand for
+ * a slash (US_BRK_B is US:BRK/B, FX_EUR_USD is FX:EUR/USD), and a leading _ stays (US__SPX is US:_SPX).
  */
 export function folderKey(folder) {
   const i = folder.indexOf('_'); if (i < 0) return folder;
   const exchange = folder.slice(0, i), symbol = folder.slice(i + 1);
-  return exchange + ':' + (exchange === 'US' && symbol[0] !== '_' ? symbol.split('_').join('/') : symbol);
+  return exchange + ':' + ((exchange === 'US' || exchange === 'FX') && symbol[0] !== '_' ? symbol.split('_').join('/') : symbol);
 }
 export const folderOf = key => String(key).replace(/[^A-Za-z0-9._-]/g, '_');
 

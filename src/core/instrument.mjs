@@ -48,6 +48,14 @@ export const PRODUCTS = {
   FGBL: { exchange: 'EUREX', name: 'Euro-Bund', tick: 0.01, pointValue: 1000, currency: 'EUR', group: 'Rates' },
 };
 
+/**
+ * The price grid of a currency pair (exchange FX). Schwab's tick is not usable (0 for USD/HKD, 0 in every REST quote), and its "last" is the midpoint of bid and
+ * ask, half a step off their grid: EUR/USD 1.125755, USD/JPY 158.4285, a close of 1.340879 (November 4, 2026). So a fixed rule, the same after a restart and in a
+ * replay: six decimals, or four where a unit of the quote currency is small and a price of thousands would not fit the tape's tick counts.
+ */
+const FOUR_DECIMAL_QUOTES = ['JPY', 'HUF', 'KRW', 'IDR', 'VND', 'CLP', 'COP', 'ISK'];
+const pairTick = symbol => (FOUR_DECIMAL_QUOTES.includes(String(symbol).split('/')[1]) ? 0.0001 : 0.000001);
+
 /** Count of decimal places needed to show a tick size exactly (up to 10). */
 export function decimalsFor(tick) {
   for (let d = 0; d <= 10; d++) {
@@ -74,19 +82,19 @@ export function splitKey(key) { const i = key.indexOf(':'); return { exchange: k
 export function makeInstrument(exchange, symbol, ref = {}) {
   const parsed = parseFutureSymbol(symbol);
   const root = ref.product || parsed?.root || symbol;
-  const product = PRODUCTS[root] || {};
-  const tick = Number.isFinite(ref.tick) && ref.tick > 0 ? ref.tick : product.tick || 0.01;
+  const product = PRODUCTS[root] || {}, pair = exchange === 'FX';
+  const tick = Number.isFinite(ref.tick) && ref.tick > 0 ? ref.tick : pair ? pairTick(symbol) : product.tick || 0.01;
   return {
     key: instrumentKey(exchange, symbol), exchange, symbol, root,
     description: ref.description || (product.name ? product.name + (parsed ? ' ' + parsed.month + parsed.year : '') : symbol),
-    type: ref.type || (exchange === 'US' ? 'Stock' : parsed ? 'Future' : 'Unknown'),
+    type: ref.type || (exchange === 'US' ? 'Stock' : pair ? 'Forex' : parsed ? 'Future' : 'Unknown'),
     expiration: ref.expiration || null,
-    currency: ref.currency || product.currency || 'USD',
+    currency: ref.currency || product.currency || (pair && String(symbol).split('/')[1]) || 'USD',
     pointValue: Number.isFinite(ref.pointValue) && ref.pointValue > 0 ? ref.pointValue : product.pointValue || 1,
     tickSize: tick,
     priceDecimals: decimalsFor(tick),
     display: product.display || 'decimal',
-    group: product.group || ref.type || 'Other',
+    group: product.group || ref.type || (pair ? 'Forex' : 'Other'),
     underlying: ref.underlying || null, putCall: ref.putCall || null, strike: ref.strike ?? null,
     source: ref.source || (PRODUCTS[root] ? 'builtin' : 'default'),
   };

@@ -25,7 +25,7 @@ export function searchUnavailableText(message: string, source: string, exactShow
 }
 /** Whether the CME product buttons (ES, MES, NQ … BTC, MBT) apply: not on US equities, nor on the stock sources (item 8). */
 export function quickProductsShown(source: string, exchange: string): boolean {
-  return exchange !== 'US';
+  return exchange !== 'US' && exchange !== 'FX';
 }
 /** The one-line note shown instead of the product buttons on US equities (item 8). */
 export const US_EQUITIES_NOTE = 'US stocks and ETFs: type the exact ticker (for example SPY or SPCX). The futures product buttons apply to the CME exchanges.';
@@ -119,13 +119,13 @@ export class DeskContext {
    * caller's link group when its choice changes every panel of that group (the dialog says so; item 9).
    */
   async pickInstrument(doc: Document = document, current?: string, opts: { linked?: string | null } = {}): Promise<string | null> {
-    const source = h('select', { doc }, h('option', { value: 'rithmic', doc }, 'Live (Rithmic via R|Trader Pro)'), h('option', { value: 'schwab', doc }, 'Schwab (stocks, ETFs, futures)'), h('option', { value: 'sim', doc }, 'Simulated (offline)'),
+    const source = h('select', { doc }, h('option', { value: 'rithmic', doc }, 'Live (Rithmic via R|Trader Pro)'), h('option', { value: 'schwab', doc }, 'Schwab (stocks, ETFs, futures, currency pairs)'), h('option', { value: 'sim', doc }, 'Simulated (offline)'),
       // Sources added through an asset adapter (docs/ADAPTERS.md#register), by their declared label.
       ...Object.entries<any>(this.stores.status?.sources || {}).filter(([, s]) => s?.adapter?.label).map(([id, s]) => h('option', { value: id, doc }, String(s.adapter.label))));
     const currentSource = current?.split('|')[0];
     source.value = currentSource === 'sim' || (currentSource && this.stores.status?.sources?.[currentSource]?.adapter) ? currentSource! : this.defaultSource();
-    const exchange = h('select', { doc }, ...KNOWN_EXCHANGES.map(e => h('option', { value: e, doc }, e === 'US' ? 'US equities' : e)));
-    source.addEventListener('change', () => { if (source.value === 'schwab') exchange.value = 'US'; else if (exchange.value === 'US') exchange.value = 'CME'; showQuick(); });
+    const exchange = h('select', { doc }, ...KNOWN_EXCHANGES.map(e => h('option', { value: e, doc }, e === 'US' ? 'US equities' : e === 'FX' ? 'Currency pairs' : e)));
+    source.addEventListener('change', () => { if (source.value === 'schwab') exchange.value = 'US'; else if (exchange.value === 'US' || exchange.value === 'FX') exchange.value = 'CME'; showQuick(); });
     const query = h('input', { type: 'search', placeholder: 'Exact contract, product code or description (e.g. ESZ6, NQ, crude)', doc });
     const results = h('div', { class: 'pick-results', doc });
     let chosen: string | null = null, lastRows: any[] = [];
@@ -134,8 +134,8 @@ export class DeskContext {
     const quick = h('div', { class: 'pick-quick', doc });
     // The CME product buttons mean nothing on US equities or the stock sources (item 8): hidden there, with one line saying what to type.
     const usNote = h('div', { class: 'dim pick-note pick-us-note', doc }, US_EQUITIES_NOTE);
-    const schwabNote = h('div', { class: 'dim pick-note pick-schwab-note', doc }, 'Class shares and preferreds are written with a slash (BRK/B). Futures: choose CME, CBOT, NYMEX or COMEX for the product buttons, or type a slash (/ES) and pick a contract. Currency pairs: type a slash (EUR/USD) to see their Schwab details.');
-    const showQuick = () => { const on = quickProductsShown(source.value, exchange.value); quick.style.display = on ? '' : 'none'; usNote.style.display = on ? 'none' : ''; schwabNote.style.display = source.value === 'schwab' ? '' : 'none';
+    const schwabNote = h('div', { class: 'dim pick-note pick-schwab-note', doc }, 'Class shares and preferreds are written with a slash (BRK/B). Futures: choose CME, CBOT, NYMEX or COMEX for the product buttons, or type a slash (/ES) and pick a contract. Currency pairs: choose Currency pairs and type a code (EUR) or a pair (EUR/USD). A pair has live prices only: Schwab keeps no history of it.');
+    const showQuick = () => { const on = quickProductsShown(source.value, exchange.value); quick.style.display = on ? '' : 'none'; usNote.style.display = exchange.value === 'US' ? '' : 'none'; schwabNote.style.display = source.value === 'schwab' ? '' : 'none';
       // Schwab carries no Eurex futures: their buttons would only fail.
       for (const chip of Array.from(quick.querySelectorAll('.chip')) as HTMLElement[]) chip.style.display = source.value === 'schwab' && (PRODUCTS as any)[chip.textContent || '']?.exchange === 'EUREX' ? 'none' : ''; };
     exchange.addEventListener('change', () => { showQuick(); searchedText = null; lastRows = []; }); // what was found was found on the other exchange
@@ -152,7 +152,7 @@ export class DeskContext {
     }
     const browseSel = h('select', { doc, title: 'Browse the contract months of a product' }, h('option', { value: '', doc }, 'Contracts…'), ...Object.keys(SERIES).map(r => h('option', { value: r, doc }, r + ' — ' + (PRODUCTS as any)[r].name))) as HTMLSelectElement;
     browseSel.addEventListener('change', () => { if (browseSel.value) browse(browseSel.value); });
-    // A pair from Schwab: a click shows its details, since it can't go on a chart yet.
+    // A row with no quote at Schwab (a pair with a #): a click shows its details.
     const contractRow = (row: any, label: string, extra: string, badges: string[]) => h('div', { class: 'pick-row ref' + (row.expired ? ' expired' : ''), doc, onclick: () => { if (quoteOnlyRow(row, source.value)) void showInstrumentInfo({ row, source: source.value }, this.stores.status, doc, (op, args, ms) => this.conn.request(op, args, ms)); else choose(source.value + '|' + row.exchange + ':' + row.symbol); } },
       h('b', { doc }, row.symbol), h('span', { doc }, label), h('span', { class: 'dim', doc }, extra + (quoteOnlyRow(row, source.value) ? ' · details only for now' : '') + (badges.length ? ' · ' + badges.join(' · ') : '')), info(row));
     const browse = (root: string) => {
@@ -187,7 +187,7 @@ export class DeskContext {
     const awaitingSchwab = (text: string) => { const t = text.trim(); return source.value === 'schwab' && (/^[A-Za-z]{1,6}\.[A-Za-z]{1,2}$/.test(t) || t.includes('/')) && searchedText !== t || contractUnderUs(t); };
     const typedRow = (text: string) => {
       const stock = slashedStockRow(text);
-      if (stock) return h('div', { class: 'pick-row ref typed', doc, onclick: () => choose('schwab|US:' + stock.symbol) }, h('b', { doc }, stock.symbol), h('span', { doc }, stock.description || ''), h('span', { class: 'dim', doc }, stock.symbol === text.trim().toUpperCase() ? 'US ticker' : 'Schwab writes it with a slash'));
+      if (stock) return h('div', { class: 'pick-row ref typed', doc, onclick: () => choose('schwab|' + (stock.exchange || 'US') + ':' + stock.symbol) }, h('b', { doc }, stock.symbol), h('span', { doc }, stock.description || ''), h('span', { class: 'dim', doc }, stock.symbol === text.trim().toUpperCase() ? 'US ticker' : 'Schwab writes it with a slash'));
       if (awaitingSchwab(text) || quoteOnlyRow({ symbol: text }, source.value)) return null;
       const d: any = decideTyped(text, exchange.value, lastRows);
       if (d.status === 'resolved') return h('div', { class: 'pick-row ref typed', doc, onclick: () => choose(source.value + '|' + d.exchange + ':' + d.symbol) }, h('b', { doc }, d.symbol), h('span', { doc }, d.reason), h('span', { class: 'dim', doc }, (d.info.kind === 'stock' ? 'Stock/ETF' : 'Future') + ' · ' + d.exchange + ' (exact)'), info({ exchange: d.exchange, symbol: d.symbol, type: d.info.kind === 'stock' ? 'Stock' : 'Future' }));
@@ -222,9 +222,9 @@ export class DeskContext {
     showQuick();
     const button = await dialog('Select instrument', body, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'ok', label: 'Select', kind: 'primary' }], doc);
     const stockRow = button === 'ok' && !chosen ? slashedStockRow(query.value) : null;
-    if (stockRow) chosen = 'schwab|US:' + stockRow.symbol;
+    if (stockRow) chosen = 'schwab|' + (stockRow.exchange || 'US') + ':' + stockRow.symbol;
     else if (button === 'ok' && !chosen && awaitingSchwab(query.value)) toast('Not selected — Schwab has not found that name. Search again, and pick it from the list.', 'warn', doc);
-    else if (button === 'ok' && !chosen && quoteOnlyRow({ symbol: query.value }, source.value)) toast(query.value.trim().startsWith('/') ? 'Not selected — pick the contract from the list.' : 'Not selected — through Schwab, a currency pair shows its details only for now.', 'warn', doc);
+    else if (button === 'ok' && !chosen && quoteOnlyRow({ symbol: query.value }, source.value)) toast(query.value.trim().startsWith('/') ? 'Not selected — pick the contract from the list.' : 'Not selected — pick it from the list.', 'warn', doc);
     else if (button === 'ok' && !chosen && query.value.trim()) {
       const d: any = decideTyped(query.value, exchange.value, lastRows);
       if (d.status === 'resolved') chosen = source.value + '|' + d.exchange + ':' + d.symbol;

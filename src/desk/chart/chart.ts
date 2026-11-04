@@ -468,6 +468,7 @@ export class Chart {
       else if (r.notes.length) notes.push(r.notes.join('; '));
     }
     notes.push(...this.joinNotes);
+    if (!rows.length && String(s.inst.exchange) === 'FX') notes.push('Schwab has no price history for currency pairs: this chart holds what the desk has seen since it last started');
     if (this.continuousInfo) notes.push(this.continuousInfo.error ? 'continuous series refused: ' + this.continuousInfo.error + ' — the contract\'s own history is shown' : this.continuousInfo.label + '');
     this.historyNotes = notes;
     this.history = spec.kind === 'period' ? periodHistoryBars(rows, s.inst.tickSize, spec.unit, spec.count, this.sessKey())

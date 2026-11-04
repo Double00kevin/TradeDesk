@@ -33,12 +33,12 @@ export function messageKey(m) {
 }
 const safe = key => key.replace(/[^A-Za-z0-9._-]/g, '_');
 /**
- * A recording folder's market key: the first _ is the colon. A US symbol has no _ of its own, so the others are the slash the folder name replaced (US_BRK_B is BRK/B). A leading _ stays: replays open US:_SPX from that folder, and refuse a $.
+ * A recording folder's market key: the first _ is the colon. A US symbol or a pair has no _ of its own, so the others are the slash the folder name replaced (US_BRK_B is BRK/B, FX_EUR_USD is EUR/USD). A leading _ stays: replays open US:_SPX from that folder, and refuse a $.
  */
 export function recordingKey(folder) {
   const i = folder.indexOf('_'); if (i < 0) return folder;
   const exchange = folder.slice(0, i), symbol = folder.slice(i + 1);
-  return exchange + ':' + (exchange === 'US' && !symbol.startsWith('_') ? symbol.replace(/_/g, '/') : symbol);
+  return exchange + ':' + ((exchange === 'US' || exchange === 'FX') && !symbol.startsWith('_') ? symbol.replace(/_/g, '/') : symbol);
 }
 
 /** Recording segment file names: part 0 is <HH>.ndjson.gz, part n is <HH>.p<nnn>.ndjson.gz. */

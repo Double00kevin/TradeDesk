@@ -591,7 +591,7 @@ export class GexService {
       return this.publish(marketId, { ...this.unavailable(marketId, 'none', 'no gamma source for replayed data · ' + rs.note), series: rs.series, ...(rs.stamp ? { stamp: rs.stamp } : {}) });
     }
     if (mode === 'schwab-fop') { // CME options on this future from Schwab's streamer (docs/OPTIONS.md §14)
-      if (exchange === 'US') return this.publish(marketId, this.unavailable(marketId, 'schwab-fop', 'Schwab futures options apply to futures charts'));
+      if (exchange === 'US' || exchange === 'FX') return this.publish(marketId, this.unavailable(marketId, 'schwab-fop', 'Schwab futures options apply to futures charts'));
       if (this.boards.has(marketId)) this.stopBoards(marketId, 'schwab-fop', 'the gamma source changed to Schwab futures options'); // source changed away
       let board = this.fopBoards.get(marketId);
       if (!board) { board = new SchwabFuturesOptionsBoard(this, marketId, { rate: this.rate }); this.fopBoards.set(marketId, board); }
@@ -612,7 +612,7 @@ export class GexService {
         return this.publish(marketId, this.noteKept(marketId, schwabResultOrError));
       }
     }
-    if (exchange === 'US' || !(source === 'rithmic' || source === 'sim')) return this.publish(marketId, schwabResultOrError || this.unavailable(marketId, 'none', source === 'schwab' ? 'no automatic gamma source for ' + symbol + ': choose "Schwab futures options" in the gamma panel' : 'no gamma source for this market'));
+    if (exchange === 'US' || !(source === 'rithmic' || source === 'sim')) return this.publish(marketId, schwabResultOrError || this.unavailable(marketId, 'none', exchange === 'FX' ? 'a currency pair has no options at Schwab' : source === 'schwab' ? 'no automatic gamma source for ' + symbol + ': choose "Schwab futures options" in the gamma panel' : 'no gamma source for this market'));
     // Options on the future itself (live feed or simulator).
     let board = this.boards.get(marketId);
     if (!board) {
