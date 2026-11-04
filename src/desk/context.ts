@@ -159,7 +159,9 @@ export class DeskContext {
     // A row with no quote at Schwab (a pair with a #): a click shows its details.
     const contractRow = (row: any, label: string, extra: string, badges: string[]) => h('div', { class: 'pick-row ref' + (row.expired ? ' expired' : ''), doc, onclick: () => { if (quoteOnlyRow(row, source.value)) void showInstrumentInfo({ row, source: source.value }, this.stores.status, doc, (op, args, ms) => this.conn.request(op, args, ms)); else choose(source.value + '|' + row.exchange + ':' + row.symbol); } },
       h('b', { doc }, row.symbol), h('span', { doc }, label), h('span', { class: 'dim', doc }, extra + (quoteOnlyRow(row, source.value) ? ' · details only for now' : '') + (badges.length ? ' · ' + badges.join(' · ') : '')), info(row));
+    let timer = 0, searchTicket = 0;
     const browse = (root: string) => {
+      searchTicket++; clearTimeout(timer); // a search still out would replace this list
       const p = (PRODUCTS as any)[root]; exchange.value = p.exchange; browseSel.value = root;
       const list = listContracts(root, { count: 8 });
       const lookup = h('button', { class: 'btn small outline', doc, onclick: () => void listed(root) }, 'Listed contracts from ' + source.value);
@@ -207,7 +209,6 @@ export class DeskContext {
       } catch (e) { toast('No reference data for ' + sym + ': ' + (e as Error).message + '. Type the two-digit year (e.g. CLZ25) to choose.', 'warn', doc); }
     };
     // The rows belong to one source and exchange: changing either clears them and asks again, and a reply overtaken by a later search is dropped.
-    let timer = 0, searchTicket = 0;
     const runSearch = () => {
       const ticket = ++searchTicket;
       clearTimeout(timer); timer = window.setTimeout(async () => {
@@ -225,11 +226,12 @@ export class DeskContext {
       }, 300);
     };
     query.addEventListener('input', runSearch);
-    for (const select of [source, exchange]) select.addEventListener('change', () => { results.replaceChildren(); runSearch(); });
+    for (const select of [source, exchange]) select.addEventListener('change', () => { results.replaceChildren(); browseSel.value = ''; runSearch(); });
     const linkedNote = linkedNoteText(opts.linked);
     const body = h('div', { class: 'pick', doc }, h('div', { class: 'pick-top', doc }, source, exchange, query, browseSel), ...(linkedNote ? [h('div', { class: 'dim pick-note pick-linked-note', doc }, linkedNote)] : []), quick, usNote, schwabNote, results);
     showQuick();
     const button = await dialog('Select instrument', body, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'ok', label: 'Select', kind: 'primary' }], doc);
+    clearTimeout(timer); searchTicket++; // the dialog is closed: no search goes out for it
     const stockRow = button === 'ok' && !chosen ? slashedStockRow(query.value) : null;
     if (stockRow) chosen = 'schwab|' + (stockRow.exchange || 'US') + ':' + stockRow.symbol;
     else if (button === 'ok' && !chosen && awaitingSchwab(query.value)) toast('Not selected — Schwab has not found that name. Search again, and pick it from the list.', 'warn', doc);

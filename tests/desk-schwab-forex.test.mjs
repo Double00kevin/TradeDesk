@@ -318,6 +318,14 @@ test('the picker: Currency pairs lists them; a typed pair selects its own market
   const slow = conn.request; let release; conn.request = (op, args) => (op === 'search' && args.source === 'schwab' ? new Promise(r => { release = () => r({ results: [pair] }); }) : slow(op, args));
   const late = await open('FX', 'EUR/USD'); const [lSource] = late.m.querySelectorAll('select'); lSource.value = 'rithmic'; lSource.dispatchEvent({ type: 'change' }); release(); await wait(350); await wait();
   assert.equal(late.m.querySelector('.pick-results').querySelectorAll('.pick-row').length, 0); doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await late.pending, null); conn.request = slow;
+  // The Contracts list: changing the exchange clears it and its choice, so the same product can be chosen again; a search still out does not replace it; closing sends nothing.
+  const browsing = await open('CME'); const browseSel = browsing.m.querySelectorAll('select')[2], [, bEx] = browsing.m.querySelectorAll('select');
+  browseSel.value = 'ES'; browseSel.dispatchEvent({ type: 'change' }); assert.ok(browsing.m.querySelector('.pick-results').querySelectorAll('.pick-row').length > 0);
+  bEx.value = 'CBOT'; bEx.dispatchEvent({ type: 'change' }); assert.equal(browseSel.value, ''); assert.equal(browsing.m.querySelector('.pick-results').querySelectorAll('.pick-row').length, 0);
+  const q = browsing.m.querySelector('input'); let searches = 0; const counted = conn.request; conn.request = (op, args) => { if (op === 'search') searches++; return counted(op, args); };
+  q.value = 'EUR'; q.dispatchEvent({ type: 'input' }); browseSel.value = 'NQ'; browseSel.dispatchEvent({ type: 'change' }); const shown = browsing.m.querySelector('.pick-results').querySelectorAll('.pick-row').length; await wait(350); await wait();
+  assert.ok(shown > 0); assert.equal(searches, 0, 'the list stands'); assert.equal(browsing.m.querySelector('.pick-results').querySelectorAll('.pick-row').length, shown);
+  q.value = 'EUR/USD'; q.dispatchEvent({ type: 'input' }); doc.querySelector('.modal-shade').querySelectorAll('button').find(x => x.textContent === 'Cancel').click(); await browsing.pending; await wait(350); assert.equal(searches, 0, 'nothing goes out after closing'); conn.request = counted;
   // Back on Rithmic, the exchange goes back to one it has, and Currency pairs is not offered: nothing there could feed one.
   const back = await open('FX'); const [source, exchange] = back.m.querySelectorAll('select'), fx = exchange.querySelectorAll('option').find(o => o.textContent === 'Currency pairs');
   assert.equal(fx.hidden, false); source.value = 'rithmic'; source.dispatchEvent({ type: 'change' }); assert.equal(exchange.value, 'CME'); assert.equal(fx.hidden, true);

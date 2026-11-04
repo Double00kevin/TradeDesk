@@ -23,7 +23,8 @@ Part 3 of 3 of step 4 of the Schwab work: class shares and futures are done, and
 - `src/core/instrument.mjs`: the grid rule for a pair. `src/core/session.mjs`, `src/core/calendar.mjs`: the `FX` table and its 17:00 close. `src/core/reference.mjs`, `src/core/capabilities.mjs`: a pair's contract, unit and capability rows.
 - `server/desk/recorder.mjs`, `scripts/acceptance/lib/recording.mjs`: `FX_EUR_USD` reads back as `FX:EUR/USD`.
 - `server/desk/keyframes.mjs`: the replay engine goes to version 22, since the session and instrument files changed. Results for existing markets are the same, but the desk rebuilds its saved seek points after this install, and seeks are slower until it has.
-- `server/desk/gex.mjs`, `server/desk/service.mjs`, `src/desk/context.ts`, `src/desk/instrument-info.ts`, `src/desk/dom.ts`, `src/desk/chart/chart.ts`, `src/desk/main.ts`: gamma's reason, the details dialog, the picker, the footer, the chart's note, the tooltip.
+- `server/desk/service.mjs`: refuses a pair on any source but Schwab.
+- `server/desk/gex.mjs`, `src/desk/context.ts`, `src/desk/instrument-info.ts`, `src/desk/dom.ts`, `src/desk/chart/chart.ts`, `src/desk/main.ts`: gamma's reason, the details dialog, the picker, the footer, the chart's note, the tooltip.
 
 ## Checks
 
@@ -49,6 +50,7 @@ The local gate and the review are reported on the PR. `tests/desk-schwab-forex.t
 
 ## Desk checklist
 
+0. Open the picker on Rithmic: Currency pairs is not offered.
 1. Add `EUR/USD` and `USD/JPY`; compare with `6E` and `6J` for direction and size of moves.
 2. Bid, ask, last, high, low and open against Schwab's own REST quote.
 3. A chart's candles build; the note about no history shows.
