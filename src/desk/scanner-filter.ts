@@ -55,7 +55,7 @@ export function readScan(state: any): ScanOptions {
   const num = (v: any) => v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v);
   return {
     universe: ['desk', 'list', 'replay'].includes(state?.universe) ? state.universe : 'desk',
-    list: Array.isArray(state?.list) ? state.list.filter((x: any) => typeof x === 'string' && /^[a-z0-9-]+\|[A-Z0-9]+:[A-Z0-9.\-]+$/i.test(x)).slice(0, 60) : [],
+    list: Array.isArray(state?.list) ? state.list.filter((x: any) => typeof x === 'string' && /^[a-z0-9-]+\|[A-Z0-9]+:[A-Z0-9.\-/]+$/i.test(x)).slice(0, 60) : [],
     conditions: Array.isArray(state?.conditions) ? state.conditions.filter((c: any) => c && METRICS[c.key]).slice(0, 8).map((c: any) => ({ key: c.key, min: num(c.min), max: num(c.max) })) : [],
     sources: Array.isArray(state?.sources) ? state.sources.filter((s: any) => SOURCES.includes(s)) : [],
     needs: String(state?.needs || '').toUpperCase().split('').filter((c, i, a) => CAP_LETTERS.includes(c) && a.indexOf(c) === i).join(''),

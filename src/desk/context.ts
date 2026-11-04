@@ -134,7 +134,7 @@ export class DeskContext {
     const quick = h('div', { class: 'pick-quick', doc });
     // The CME product buttons mean nothing on US equities or the stock sources (item 8): hidden there, with one line saying what to type.
     const usNote = h('div', { class: 'dim pick-note pick-us-note', doc }, US_EQUITIES_NOTE);
-    const schwabNote = h('div', { class: 'dim pick-note pick-schwab-note', doc }, 'Futures, currency pairs and class shares: type a slash (/ES, EUR/USD, BRK/B) to see their Schwab details.');
+    const schwabNote = h('div', { class: 'dim pick-note pick-schwab-note', doc }, 'Class shares and preferreds are written with a slash (BRK/B). Futures and currency pairs: type a slash (/ES, EUR/USD) to see their Schwab details.');
     const showQuick = () => { const on = quickProductsShown(source.value, exchange.value); quick.style.display = on ? '' : 'none'; usNote.style.display = on ? 'none' : ''; schwabNote.style.display = source.value === 'schwab' ? '' : 'none'; };
     exchange.addEventListener('change', showQuick);
     const groups = new Map<string, string[]>(); for (const [root, p] of Object.entries(PRODUCTS)) { const g = (p as any).group; if (!groups.has(g)) groups.set(g, []); groups.get(g)!.push(root); }
@@ -171,7 +171,15 @@ export class DeskContext {
       } catch (e) { results.replaceChildren(h('div', { class: 'warn', doc }, 'Lookup unavailable: ' + (e as Error).message)); }
     };
     // The row for what was typed: its classification, never a silent guess.
+    // A stock Schwab writes with a slash, once its search has found it: BRK/B as typed, or BRK.B, which Schwab does not know.
+    const slashedStockRow = (text: string) => {
+      if (source.value !== 'schwab') return null;
+      const u = text.trim().toUpperCase(), dotted = /^([A-Z]{1,6})\.([A-Z]{1,2})$/.exec(u), s = dotted ? dotted[1] + '/' + dotted[2] : u;
+      return s.includes('/') ? lastRows.find((r: any) => String(r.symbol).toUpperCase() === s && !quoteOnlyRow(r, 'schwab')) ?? null : null;
+    };
     const typedRow = (text: string) => {
+      const stock = slashedStockRow(text);
+      if (stock) return h('div', { class: 'pick-row ref typed', doc, onclick: () => choose('schwab|US:' + stock.symbol) }, h('b', { doc }, stock.symbol), h('span', { doc }, stock.description || ''), h('span', { class: 'dim', doc }, stock.symbol === text.trim().toUpperCase() ? 'US ticker' : 'Schwab writes it with a slash'));
       if (quoteOnlyRow({ symbol: text }, source.value)) return null;
       const d: any = decideTyped(text, exchange.value, lastRows);
       if (d.status === 'resolved') return h('div', { class: 'pick-row ref typed', doc, onclick: () => choose(source.value + '|' + d.exchange + ':' + d.symbol) }, h('b', { doc }, d.symbol), h('span', { doc }, d.reason), h('span', { class: 'dim', doc }, (d.info.kind === 'stock' ? 'Stock/ETF' : 'Future') + ' · ' + d.exchange + ' (exact)'), info({ exchange: d.exchange, symbol: d.symbol, type: d.info.kind === 'stock' ? 'Stock' : 'Future' }));
@@ -205,7 +213,9 @@ export class DeskContext {
     const body = h('div', { class: 'pick', doc }, h('div', { class: 'pick-top', doc }, source, exchange, query, browseSel), ...(linkedNote ? [h('div', { class: 'dim pick-note pick-linked-note', doc }, linkedNote)] : []), quick, usNote, schwabNote, results);
     showQuick();
     const button = await dialog('Select instrument', body, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'ok', label: 'Select', kind: 'primary' }], doc);
-    if (button === 'ok' && !chosen && quoteOnlyRow({ symbol: query.value }, source.value)) toast('Not selected — through Schwab, a symbol with a slash shows its details only for now.', 'warn', doc);
+    const stockRow = button === 'ok' && !chosen ? slashedStockRow(query.value) : null;
+    if (stockRow) chosen = 'schwab|US:' + stockRow.symbol;
+    else if (button === 'ok' && !chosen && quoteOnlyRow({ symbol: query.value }, source.value)) toast('Not selected — through Schwab, a symbol with a slash shows its details only for now.', 'warn', doc);
     else if (button === 'ok' && !chosen && query.value.trim()) {
       const d: any = decideTyped(query.value, exchange.value, lastRows);
       if (d.status === 'resolved') chosen = source.value + '|' + d.exchange + ':' + d.symbol;

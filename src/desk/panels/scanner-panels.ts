@@ -62,10 +62,10 @@ export function createScannerPanel(ctx: DeskContext, state: any, doc: Document, 
     const volume = (v: any) => v == null ? '—' : formatVolume(v);
     const moverRow = (x: any) => h('tr', { doc }, h('td', { doc }, x.symbol), h('td', { class: 'dim', doc }, x.description), h('td', { doc }, x.last == null ? '—' : String(x.last)),
         h('td', { doc }, x.change == null ? '—' : (x.change > 0 ? '+' : '') + x.change.toFixed(2)), h('td', { doc }, volume(x.volume)), h('td', { doc }, x.trades == null ? '—' : String(x.trades)), h('td', { doc }, x.share == null ? '—' : x.share.toFixed(2)),
-        h('td', { doc }, /^[A-Z][A-Z0-9.\-]{0,9}$/.test(x.symbol) ? h('button', { class: 'btn small', doc, onclick: () => { ctx.setLinked(group.value, 'schwab|US:' + x.symbol); (doc.querySelector('.modal-shade .btn.primary') as HTMLButtonElement | null)?.click(); } }, 'Show') : ''));
+        h('td', { doc }, /^[A-Z][A-Z0-9.\-/]{0,9}$/.test(x.symbol) ? h('button', { class: 'btn small', doc, onclick: () => { ctx.setLinked(group.value, 'schwab|US:' + x.symbol); (doc.querySelector('.modal-shade .btn.primary') as HTMLButtonElement | null)?.click(); } }, 'Show') : ''));
     const body = h('tbody', { doc }), list = h('table', { class: 'grid', doc }, h('tr', { doc }, ...['Symbol', 'Description', 'Last', 'Change %', 'Volume', 'Trades', 'Share %', ''].map(t => h('th', { doc }, t))), body);
     const asOf = h('div', { class: 'dim scan-movers-asof', doc }), wrap = h('div', { doc }, asOf, list); let shown: any[] = [], latest = r, showScan = () => {};
-    const scanIds = () => shown.map((x: any) => x.symbol).filter((x: string) => /^[A-Z][A-Z0-9.\-]{0,9}$/.test(x)).map((x: string) => 'schwab|US:' + x);
+    const scanIds = () => shown.map((x: any) => x.symbol).filter((x: string) => /^[A-Z][A-Z0-9.\-/]{0,9}$/.test(x)).map((x: string) => 'schwab|US:' + x);
     const paint = (rows: any[]) => { shown = rows; showScan(); body.replaceChildren(...(rows.length ? rows.map(moverRow) : [h('tr', { doc }, h('td', { colSpan: 8, class: 'dim', doc }, 'Schwab returned no movers.'))])); };
     paint(r.rows || []); asOf.textContent = moversAsOf(r);
     // Only with rows to scan: an empty table would replace "my list" with nothing.

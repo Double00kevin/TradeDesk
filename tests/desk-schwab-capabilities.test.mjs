@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { acceptUpgrade } from '../server/desk/ws.mjs';
@@ -811,4 +811,17 @@ test('a wider chain: the request Schwab gets, one fetch per symbol and size in 5
   release(); await new Promise(r => setTimeout(r, 5)); gex.wideWaitMs = 20e3; schwab.api.chainSized = slow;
   assert.equal((await gex.chainFor(id, null, 'days400')).chain.rows.length, 30);
   gex.closed = true;
+});
+
+test('a chain capture for a stock with a slash lands in one folder and reads back; the safety check still refuses a path', async () => {
+  const { GexService, ChainStore } = await import('../server/desk/gex.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'chains-')), store = new ChainStore(dir);
+  const packed = { v: 1, underlying: 'BRK/B', capturedAt: Date.parse('2026-11-03T15:00:00Z'), spot: 557, fields: ['strike'], rows: [[550]] };
+  await store.save(packed);
+  assert.deepEqual(readdirSync(dir), ['BRK~B']);
+  assert.deepEqual(await store.times('BRK/B', '2026-11-03'), [packed.capturedAt]);
+  assert.equal((await store.at('BRK/B', packed.capturedAt + 1)).underlying, 'BRK/B');
+  assert.equal((await store.recent('BRK/B', packed.capturedAt + 1)).length, 1);
+  for (const bad of ['../x', 'A/B/C', 'A/../B', 'a/b']) assert.throws(() => store.dir(bad, '2026-11-03'), /bad symbol/, bad);
+  rmSync(dir, { recursive: true }); assert.ok(GexService);
 });

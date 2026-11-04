@@ -1032,7 +1032,9 @@ export function heatmapSelection(sel) {
 }
 
 const gzipAsync = promisify(gzip), gunzipAsync = promisify(gunzip);
-const SAFE = /^[A-Z0-9$.\-]{1,16}$/;
+const SAFE = /^[A-Z0-9$.\-]{1,16}(\/[A-Z]{1,4})?$/;
+/** A symbol's folder: BRK/B goes in one folder, BRK~B. */
+const captureFolder = symbol => String(symbol).replace('/', '~');
 /** Capture-store key of a futures-option chain: 'CME-<future>' (feed quotes, Black-76) or 'SFOP-<future>' (Schwab stream). */
 export const fopCaptureKey = (source, futuresSymbol) => (source === 'cme' ? 'CME-' : 'SFOP-') + futuresSymbol;
 /**
@@ -1042,7 +1044,7 @@ export const fopCaptureKey = (source, futuresSymbol) => (source === 'cme' ? 'CME
  */
 export class ChainStore {
   constructor(root, { retentionDays = 30 } = {}) { this.root = root; this.retentionDays = retentionDays; this.pruned = new Map(); this.inflight = new Set(); }
-  dir(symbol, date) { if (!SAFE.test(symbol)) throw Error('bad symbol'); return join(this.root, symbol, date); }
+  dir(symbol, date) { if (!SAFE.test(symbol)) throw Error('bad symbol'); return join(this.root, captureFolder(symbol), date); }
   /** Resolves when every save started so far has finished (written or failed). For tests: the live capture saves are fire-and-forget. */
   flush() { return Promise.allSettled([...this.inflight]); }
   save(packed, key = packed.underlying) {
@@ -1058,7 +1060,7 @@ export class ChainStore {
     if (this.pruned.get(key) !== date) { this.pruned.set(key, date); await this.prune(key, date); }
     return file;
   }
-  async dates(symbol) { try { return (await readdir(join(this.root, symbol))).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort(); } catch { return []; } }
+  async dates(symbol) { try { return (await readdir(join(this.root, captureFolder(symbol)))).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort(); } catch { return []; } }
   async times(symbol, date) { try { return (await readdir(this.dir(symbol, date))).map(f => /^(\d+)\.json\.gz$/.exec(f)?.[1]).filter(Boolean).map(Number).sort((a, b) => a - b); } catch { return []; } }
   /** Latest capture at or before `at` (no future data), or null. */
   async at(symbol, at) {
