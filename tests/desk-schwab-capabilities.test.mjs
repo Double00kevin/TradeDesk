@@ -744,12 +744,12 @@ test('a look over the real connection: the URLs Schwab gets, and a refused strea
   assert.ok(f.calls.api.includes('/marketdata/v1/pricehistory?symbol=%2FESZ26&periodType=day&frequencyType=minute&frequency=5&needPreviousClose=true'));
   const c = await src.look('chain', { symbol: '$SPX', params: { strikeCount: 200, toDate: '2027-01-15' } }); assert.equal(c.contracts, 1);
   assert.ok(f.calls.api.includes('/marketdata/v1/chains?symbol=%24SPX&strikeCount=200&toDate=2027-01-15'));
-  // Two contracts asked together, each with its own answer; a pair accepted and then quiet.
-  const es = src.look('stream', { symbol: '/ESZ26', service: 'LEVELONE_FUTURES' }), nq = src.look('stream', { symbol: '/NQZ26', service: 'LEVELONE_FUTURES' }), fx = src.look('stream', { symbol: 'EUR/USD', service: 'LEVELONE_FOREX' });
+  // Two pairs asked together, each with its own answer; a third accepted and then quiet.
+  const es = src.look('stream', { symbol: 'GBP/USD', service: 'LEVELONE_FOREX' }), nq = src.look('stream', { symbol: 'USD/JPY', service: 'LEVELONE_FOREX' }), fx = src.look('stream', { symbol: 'EUR/USD', service: 'LEVELONE_FOREX' });
   const request = key => f.calls.ws.find(r => r.parameters?.keys === key);
-  await until(() => request('/ESZ26') && request('/NQZ26') && request('EUR/USD'));
+  await until(() => request('GBP/USD') && request('USD/JPY') && request('EUR/USD'));
   const answer = (key, code, msg) => f.push({ response: [{ service: request(key).service, command: 'ADD', requestid: request(key).requestid, content: { code, msg } }] });
-  answer('/ESZ26', 11, 'Service not available'); answer('/NQZ26', 24, 'ADD failed'); answer('EUR/USD', 0, 'ADD command succeeded');
+  answer('GBP/USD', 11, 'Service not available'); answer('USD/JPY', 24, 'ADD failed'); answer('EUR/USD', 0, 'ADD command succeeded');
   const [a, b, c2] = await Promise.all([es, nq, fx]);
   assert.deepEqual([a.record, a.answer], [null, { code: 11, message: 'Service not available' }]);
   assert.deepEqual([b.record, b.answer], [null, { code: 24, message: 'ADD failed' }]);

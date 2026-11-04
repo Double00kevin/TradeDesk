@@ -61,6 +61,17 @@ const SCHWAB_INDEX = {
   barHistory: ['yes', 'Minute/daily index history (no volume).'],
   greeksOI: ['yes', 'Index option chains (e.g. SPX) with provider Greeks and open interest.'],
 };
+/** A future through Schwab: level 1 and one-minute bars (real records, November 3, 2026). Schwab's books are for stocks and options. */
+const SCHWAB_FUTURE = {
+  ...SCHWAB_EQUITY,
+  quotes: ['yes', 'Level 1 quotes (LEVELONE_FUTURES, or 2 s REST polling when the streamer is unavailable).'],
+  depth: ['no', 'Schwab offers no book for futures: its book services cover stocks and options.'],
+  barHistory: ['yes', 'Minute/daily price history and live one-minute bars (CHART_FUTURES).'],
+  greeksOI: ['conditional', 'Open interest from level 1. Options on the future: the gamma panel\'s "Schwab futures options" source; ES and NQ can also project QQQ and SPY.'],
+  realtime: ['conditional', 'Real time when the quote says so (quote field "delayed").'],
+  entitlement: ['entitlement', 'Schwab decides what the account receives; not known until Schwab connects.'],
+  session: ['conditional', 'Configured exchange session table (src/core/session.mjs); exchange holidays/early closes are not known.'],
+};
 const SIM = Object.fromEntries(CAPS.map(([k]) => [k, ['synthetic', 'Simulated offline data: not market behaviour.']]));
 SIM.sequence = ['no', 'The simulator has no sequence contract.'];
 SIM.entitlement = ['synthetic', 'Simulated offline data: no entitlement applies.'];
@@ -85,7 +96,7 @@ export function schwabBookVenueText(books) {
  * observed.securityStatus (Normal/Halted/Closed).
  */
 function schwabObserved(key, o, asset, set) {
-  if (key === 'depth' && asset !== 'index') {
+  if (key === 'depth' && asset !== 'index' && asset !== 'future') {
     const venues = schwabBookVenueText(o.books);
     if (o.level2 === true) set(['conditional', SCHWAB_BOOK_LABEL + ' — not the whole market; throttled aggregated snapshots by price, not event-by-event' + (venues ? ': ' + venues + '.' : o.book === 'ready' ? ' (no venue has delivered on this connection yet).' : '.')]);
     else if (o.level2 === false) set(['no', 'Schwab userPreference offers level2Permissions false: no level 2 (NASDAQ_BOOK / NYSE_BOOK) for this account.']);
@@ -95,7 +106,7 @@ function schwabObserved(key, o, asset, set) {
       o.mktData ? 'mktDataPermission ' + o.mktData : null, o.level2 != null ? 'level2Permissions ' + o.level2 : null].filter(Boolean);
     set([st ? 'yes' : 'conditional', parts.join(' · ') + '.']);
   }
-  if (key === 'session' && o.hours) {
+  if (key === 'session' && o.hours && asset !== 'future') { // these are Schwab's hours for stocks
     const h = o.hours, halted = o.securityStatus && o.securityStatus !== 'Normal' ? ' · security status ' + o.securityStatus : '';
     set(h.source === 'schwab' ? ['yes', 'Schwab market hours for ' + h.date + (h.name ? ' (' + h.name + ')' : '') + ': ' + (h.phase === 'closed' ? 'closed' : h.phase + ' session') + halted + '.']
       : ['conditional', 'Configured US table (' + (h.reason || 'Schwab hours not fetched') + ')' + halted + '.']);
@@ -139,7 +150,7 @@ export function capabilityMatrix(source, inst, observed = {}, recordedFrom = nul
   let table;
   if (base === 'sim') table = SIM;
   else if (base === 'rithmic') table = asset === 'option' ? RITHMIC_OPTION : RITHMIC_FUTURE;
-  else if (base === 'schwab') table = asset === 'index' ? SCHWAB_INDEX : SCHWAB_EQUITY;
+  else if (base === 'schwab') table = asset === 'index' ? SCHWAB_INDEX : asset === 'future' ? SCHWAB_FUTURE : SCHWAB_EQUITY;
   else table = DECLARED.get(base) || null; // an adapter's own declaration, else unknown
   const rows = CAPS.map(([key, label]) => {
     let [state, reason] = table?.[key] || ['unknown', 'Unknown source: no capability is assumed.'];
@@ -154,7 +165,7 @@ export function capabilityMatrix(source, inst, observed = {}, recordedFrom = nul
       else if (key === 'depth' && observed.book === 'ready') { state = 'yes'; reason = 'Market by price observed on this instrument.'; }
     }
     if (!replay && base === 'schwab' && key === 'realtime' && typeof observed.delayed === 'boolean') {
-      state = observed.delayed ? 'conditional' : 'yes'; reason = observed.delayed ? 'Schwab marks these quotes delayed/NFL (not the consolidated feed).' : 'Schwab marks these quotes SIP (consolidated, real time).';
+      state = observed.delayed ? 'conditional' : 'yes'; reason = asset === 'future' ? (observed.delayed ? 'Schwab marks these quotes delayed.' : 'Schwab marks these quotes real time.') : observed.delayed ? 'Schwab marks these quotes delayed/NFL (not the consolidated feed).' : 'Schwab marks these quotes SIP (consolidated, real time).';
     }
     if (!replay && base === 'schwab') schwabObserved(key, observed, asset, r => { state = r[0]; reason = r[1]; });
     if (inst?.exchange && !['CME', 'CBOT', 'NYMEX', 'COMEX', 'EUREX', 'ICE', 'CFE', 'US'].includes(inst.exchange) && state === 'yes') { state = 'conditional'; reason = 'Unknown exchange ' + inst.exchange + ': ' + reason; }
@@ -229,7 +240,7 @@ export function gammaFeatureState(matrix, gex = null) {
 export function regimeUnavailableText(matrix) {
   const d = matrix?.get?.('depth'); if (!d) return null;
   const schwabBooks = 'TD Regime: not available on Schwab books — every one-second snapshot replaces the whole book, and the regime starts over at each replacement; the heatmap still draws the snapshots.';
-  if (matrix.recordedFrom === 'schwab' && matrix.asset !== 'index') return schwabBooks; // a Schwab recording holds the same snapshots (QI lines): the same restarts on replay
+  if (matrix.recordedFrom === 'schwab' && matrix.asset !== 'index' && matrix.asset !== 'future') return schwabBooks; // a Schwab recording holds the same snapshots (QI lines): the same restarts on replay
   if (matrix.recordedFrom || String(matrix.source || '').startsWith('replay-')) return null;
   if (d.state === 'conditional' && d.reason.startsWith(SCHWAB_BOOK_LABEL)) return schwabBooks;
   if (d.state === 'no') return 'Heatmap: not fed on this source — ' + d.reason;

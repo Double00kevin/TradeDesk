@@ -109,7 +109,7 @@ test('item 2: "Search unavailable: unsupported-on-tradeonly" becomes a plain sen
 });
 test('items 8 and 9: the CME product buttons apply to the futures exchanges only; the link note names the group', async () => {
   const { quickProductsShown, linkedNoteText, US_EQUITIES_NOTE } = await import('../src/desk/context.ts');
-  assert.deepEqual([quickProductsShown('rithmic', 'CME'), quickProductsShown('sim', 'CBOT'), quickProductsShown('rithmic', 'US'), quickProductsShown('schwab', 'US'), quickProductsShown('schwab', 'CME')], [true, true, false, false, false]);
+  assert.deepEqual([quickProductsShown('rithmic', 'CME'), quickProductsShown('sim', 'CBOT'), quickProductsShown('rithmic', 'US'), quickProductsShown('schwab', 'US'), quickProductsShown('schwab', 'CME')], [true, true, false, false, true]);
   assert.equal(US_EQUITIES_NOTE, 'US stocks and ETFs: type the exact ticker (for example SPY or SPCX). The futures product buttons apply to the CME exchanges.');
   assert.equal(linkedNoteText('green'), 'Selecting changes every linked panel (link group green): the other charts, the DOM, heatmap and gamma panels in that group switch to the same instrument.');
   assert.equal(linkedNoteText('none'), null); assert.equal(linkedNoteText(null), null); assert.equal(linkedNoteText(undefined), null);

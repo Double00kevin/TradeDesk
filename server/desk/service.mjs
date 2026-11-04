@@ -808,7 +808,10 @@ export class DeskService {
         }
         case 'schwab-details': { // quote nodes and company fundamentals for the instrument dialog
           if (this.sourceStatus.schwab?.state !== 'connected') throw Error('Schwab is not connected');
-          const sym = String(m.symbol || '').toUpperCase(); if (!/^(\$?[A-Z][A-Z0-9.\-]{0,9}|\/[A-Z0-9]{1,8}|\$?[A-Z]{1,6}\/[A-Z]{1,6}#?)$/.test(sym)) throw Error('Invalid symbol');
+          const asked = String(m.symbol || '').toUpperCase(), exchange = m.exchange && m.exchange !== 'US' ? String(m.exchange) : null;
+          const sym = exchange ? this.sources.get('schwab').futureName(exchange, asked) : asked; // a future's market id holds the desk's name
+          if (!sym) throw Error(exchange + ' ' + asked + ' is not a future Schwab carries');
+          if (!/^(\$?[A-Z][A-Z0-9.\-]{0,9}|\/[A-Z0-9]{1,8}|\$?[A-Z]{1,6}\/[A-Z]{1,6}#?)$/.test(sym)) throw Error('Invalid symbol');
           return reply({ ok: true, details: await this.sources.get('schwab').details(sym) });
         }
         case 'schwab-screener': { // streamed movers (SCREENER_EQUITY, SCREENER_OPTION); the stream key stays up while it is asked for

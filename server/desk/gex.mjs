@@ -601,7 +601,7 @@ export class GexService {
     }
     if (this.fopBoards.has(marketId)) this.stopBoards(marketId, 'cme', 'the gamma source changed away from Schwab futures options'); // source changed away
     const etf = exchange === 'US' ? symbol : ETF_FOR_FUTURE[root];
-    const schwabFirst = mode === 'schwab' || (mode === 'auto' && etf && (exchange === 'US' || source === 'rithmic'));
+    const schwabFirst = mode === 'schwab' || (mode === 'auto' && etf && (exchange === 'US' || source === 'rithmic' || source === 'schwab'));
     let schwabResultOrError = null;
     if (schwabFirst) {
       schwabResultOrError = await this.fromSchwab(marketId, exchange === 'US' ? null : symbol, etf);
@@ -612,7 +612,7 @@ export class GexService {
         return this.publish(marketId, this.noteKept(marketId, schwabResultOrError));
       }
     }
-    if (exchange === 'US' || !(source === 'rithmic' || source === 'sim')) return this.publish(marketId, schwabResultOrError || this.unavailable(marketId, 'none', 'no gamma source for this market'));
+    if (exchange === 'US' || !(source === 'rithmic' || source === 'sim')) return this.publish(marketId, schwabResultOrError || this.unavailable(marketId, 'none', source === 'schwab' ? 'no automatic gamma source for ' + symbol + ': choose "Schwab futures options" in the gamma panel' : 'no gamma source for this market'));
     // Options on the future itself (live feed or simulator).
     let board = this.boards.get(marketId);
     if (!board) {
