@@ -674,6 +674,7 @@ export class DeskService {
   }
   async addInstrument(id, options = {}) {
     if (!/^[a-z][a-z0-9-]{1,31}\|[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(id) || id.startsWith('replay-') || !this.sources.has(id.split('|')[0])) throw Error('Invalid instrument id'); // any registered source (docs/ADAPTERS.md)
+    if (id.split('|')[1].startsWith('FX:') && !id.startsWith('schwab|')) throw Error('Only Schwab has currency pairs'); // nothing else could feed it, and it would be saved in the settings
     if (!this.settings.instruments.some(e => e.id === id)) { this.settings.instruments.push({ id, depth: options.depth !== false, mbo: options.mbo !== false }); await this.saveSettings(); }
     const name = id.split('|')[0], status = this.sourceStatus[name];
     if (this.adapters.get(name)?.connectOnWatch && status.state !== 'connected') await this.connect(name); // the simulator, and adapters that ask for it

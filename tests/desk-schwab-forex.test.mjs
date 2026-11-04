@@ -113,6 +113,9 @@ test('while streaming, the open and close come from REST once a minute, dated by
   assert.deepEqual(of(x.lines, 'SP').map(l => [l[2], l[4]]), [[1.1201, '2026-11-03']]); assert.deepEqual(of(x.lines, 'OP').map(l => l[2]), [1.1205]);
   assert.equal(of(x.lines, 'BB').length, 0, 'the prices stay the stream\'s');
   // A value polled before the new session's first stream quote carries REST's time, not the stream's yesterday, so the market keeps it after it rolls.
+  const back = source({ now: at(4, 9) }); await sub(back, 'EUR/USD'); back.s.data('LEVELONE_FOREX', at(4, 9), [{ key: 'EUR/USD', 8: at(4, 9), 9: at(4, 9) }]);
+  back.s.api.quotes = async () => ({ 'EUR/USD': { ...EUR, quote: { ...EUR.quote, openPrice: 1.2, quoteTime: at(4, 9) - 5000 } } }); back.lines.length = 0; await back.s.pollPairs();
+  assert.equal(of(back.lines, 'OP')[0][3], at(4, 9) * 1000, 'REST seconds behind the stream does not move the time back'); assert.equal(back.s.quote.get('EUR/USD').quoteTime, at(4, 9));
   const r = source({ now: at(4, 16, 59) }), market = new Market('FX:EUR/USD', {}); r.s.onLine(l => { if (l[1] === 'FX:EUR/USD') market.apply(l); }); await sub(r, 'EUR/USD');
   r.s.data('LEVELONE_FOREX', at(4, 16, 59), [{ key: 'EUR/USD', 3: 1.1258, 8: at(4, 16, 59), 9: at(4, 16, 59) }]); r.lines.length = 0;
   r.s.now = () => at(4, 17, 1); r.s.api.quotes = async () => ({ 'EUR/USD': { ...EUR, quote: { ...EUR.quote, openPrice: 1.13, quoteTime: at(4, 17, 1) } } }); await r.s.pollPairs();
@@ -212,15 +215,24 @@ test('market state: open through to 17:00 New York, closed for the weekend, on t
   }
 });
 
-test('chart scaling: a chart fitted wider than the usual floor does not jump when the axis is wheeled, and can come back', async () => {
+test('chart scaling: on a pair the axis wheel goes out and back past the usual floor; on any market the price under the cursor stays put and the scale is saved', async () => {
   const { doc } = installFakeDom(); const { Chart } = await import('../src/desk/chart/chart.ts'), { defaultChartConfig } = await import('../src/desk/chart/types.ts'), { MarketStore } = await import('../src/desk/store.ts');
   const root = doc.createElement('div'); root.clientWidth = 900; root.clientHeight = 500; doc.body.append(root);
   const c = new Chart(root, { ...defaultChartConfig(), historyDays: 0, panes: [], profiles: [], studies: [] }, { requestHistory: async () => [], onConfig() {} });
   const store = new MarketStore('schwab|FX:USD/MXN'); Object.assign(store, { inst: makeInstrument('FX', 'USD/MXN'), sessionStart: sessionStart('FX') * 1000, ready: true, version: 1 }); c.setStore(store); c.frame();
-  const wheel = deltaY => c.wheel({ ctrlKey: true, deltaY, offsetX: 100, offsetY: 100, preventDefault() {}, shiftKey: false });
-  c.view.tickPx = 0.0029; wheel(1); assert.ok(c.view.tickPx <= 0.0029, 'no jump to 0.05: ' + c.view.tickPx); wheel(-400); assert.ok(c.view.tickPx > 0.0029);
-  c.view.tickPx = 1; wheel(4000); assert.equal(c.view.tickPx, 0.05, 'an ordinary chart keeps its floor');
+  const wheel = (chart, deltaY) => chart.wheel({ ctrlKey: true, deltaY, offsetX: 100, offsetY: 100, preventDefault() {}, shiftKey: false });
+  c.view.tickPx = 0.0167; wheel(c, -200); const inward = c.view.tickPx; assert.ok(inward > 0.0167); wheel(c, 200); assert.ok(Math.abs(c.view.tickPx - 0.0167) < 1e-9, 'and back: ' + c.view.tickPx);
+  wheel(c, 40000); assert.equal(c.view.tickPx, 0.0005);
   c.destroy?.();
+  // An ordinary market: its floor as before, and the zoom pivots on the cursor and is remembered.
+  const root2 = doc.createElement('div'); root2.clientWidth = 900; root2.clientHeight = 500; doc.body.append(root2);
+  const es = new Chart(root2, { ...defaultChartConfig(), historyDays: 0, panes: [], profiles: [], studies: [] }, { requestHistory: async () => [], onConfig() {} });
+  const esStore = new MarketStore('rithmic|CME:ESZ6'); Object.assign(esStore, { inst: makeInstrument('CME', 'ESZ6'), sessionStart: sessionStart('CME') * 1000, ready: true, version: 1 }); es.setStore(esStore); es.frame();
+  es.view.top = 24000; es.view.tickPx = 4; const under = es.tickAt(100); wheel(es, -200);
+  assert.ok(es.view.tickPx > 4); assert.ok(Math.abs(es.tickAt(100) - under) < 1e-6, 'the price under the cursor: ' + under + ' then ' + es.tickAt(100));
+  assert.equal(es.config.autoScale, false); assert.ok(es.config.scaleView, 'the scale is saved');
+  wheel(es, 40000); assert.equal(es.view.tickPx, 0.05);
+  es.destroy?.();
 });
 
 test('a recording comes back under its own name and replays on the right prices, with nothing kept but the rule', async () => {
@@ -253,6 +265,12 @@ test('a desk market: the Schwab pair with its own session; gamma says a pair has
   assert.deepEqual(sent, []); gex.close();
 });
 
+test('the desk refuses a pair on any source but Schwab, and saves nothing', async () => {
+  const desk = new DeskService({ runtime: join(tmpdir(), 'td-unused-' + process.pid), bridgeExe: 'none', bridgeConfig: 'none' }); let saves = 0; desk.saveSettings = async () => { saves++; };
+  for (const id of ['rithmic|FX:EUR/USD', 'sim|FX:EUR/USD']) await assert.rejects(desk.addInstrument(id), /Only Schwab has currency pairs/);
+  assert.equal(saves, 0); assert.equal(desk.settings.instruments.length, 0); assert.equal(desk.markets.size, 0);
+});
+
 test('a chart says why a pair has no history', async () => {
   const { doc } = installFakeDom(); const { Chart } = await import('../src/desk/chart/chart.ts'), { defaultChartConfig } = await import('../src/desk/chart/types.ts'), { MarketStore } = await import('../src/desk/store.ts');
   const root = doc.createElement('div'); root.clientWidth = 900; root.clientHeight = 500; doc.body.append(root);
@@ -268,7 +286,7 @@ test('the picker: Currency pairs lists them; a typed pair selects its own market
   const { doc } = installFakeDom(); doc.addEventListener = () => {}; doc.removeEventListener = () => {};
   const { DeskContext, quickProductsShown } = await import('../src/desk/context.ts'), { quoteOnlyRow } = await import('../src/desk/instrument-info.ts');
   const wait = (ms = 15) => new Promise(r => setTimeout(r, ms)), pair = { exchange: 'FX', symbol: 'EUR/USD', description: 'Euro/USDollar Spot', product: 'EUR/USD', type: 'Forex', currency: 'USD', pointValue: 1 };
-  const conn = { request: async (op, args) => (op === 'search' ? { results: /EUR/.test(args.text) ? [pair, { exchange: 'US', symbol: 'EUR/MXN#', description: '(Commission)', type: 'Forex' }] : [] } : {}) };
+  const conn = { request: async (op, args) => (op === 'search' ? { results: /EUR/.test(args.text) && args.source === 'schwab' ? [pair, { exchange: 'US', symbol: 'EUR/MXN#', description: '(Commission)', type: 'Forex' }] : [] } : {}) };
   const ctx = new DeskContext(conn, { status: { sources: { schwab: { state: 'connected' } } }, stores: new Map() });
   const open = async (exchangeName, text) => {
     const pending = ctx.pickInstrument(doc, undefined, {}); await wait();
@@ -293,6 +311,13 @@ test('the picker: Currency pairs lists them; a typed pair selects its own market
   // Not found: nothing, whichever exchange.
   const none = await open('FX', 'XAU/USD'); doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await none.pending, null);
   const bad = await open(null, 'XAU/USD'); doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await bad.pending, null);
+  // Rows from Schwab don't stay on the screen under another source, and a late reply is not taken for that source's.
+  const moved = await open('FX', 'EUR'); const [mSource] = moved.m.querySelectorAll('select'); mSource.value = 'rithmic'; mSource.dispatchEvent({ type: 'change' });
+  assert.equal(moved.m.querySelector('.pick-results').querySelectorAll('.pick-row').length, 0); await wait(350); await wait();
+  doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await moved.pending, null);
+  const slow = conn.request; let release; conn.request = (op, args) => (op === 'search' && args.source === 'schwab' ? new Promise(r => { release = () => r({ results: [pair] }); }) : slow(op, args));
+  const late = await open('FX', 'EUR/USD'); const [lSource] = late.m.querySelectorAll('select'); lSource.value = 'rithmic'; lSource.dispatchEvent({ type: 'change' }); release(); await wait(350); await wait();
+  assert.equal(late.m.querySelector('.pick-results').querySelectorAll('.pick-row').length, 0); doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await late.pending, null); conn.request = slow;
   // Back on Rithmic, the exchange goes back to one it has, and Currency pairs is not offered: nothing there could feed one.
   const back = await open('FX'); const [source, exchange] = back.m.querySelectorAll('select'), fx = exchange.querySelectorAll('option').find(o => o.textContent === 'Currency pairs');
   assert.equal(fx.hidden, false); source.value = 'rithmic'; source.dispatchEvent({ type: 'change' }); assert.equal(exchange.value, 'CME'); assert.equal(fx.hidden, true);

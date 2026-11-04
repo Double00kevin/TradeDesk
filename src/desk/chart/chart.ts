@@ -3827,7 +3827,7 @@ export class Chart {
         if (!this.config.autoScale) { this.view.top = d.top + dy / this.view.tickPx; this.rememberScale(); }
       } else if (d.kind === 'price') {
         const factor = Math.exp(-dy / 200); this.config.autoScale = false;
-        const center = d.top - (this.layout.plot.h / 2) / d.tickPx; this.view.tickPx = Math.max(Math.min(0.05, d.tickPx), d.tickPx * factor); this.view.top = center + (this.layout.plot.h / 2) / this.view.tickPx; this.rememberScale();
+        const center = d.top - (this.layout.plot.h / 2) / d.tickPx; this.view.tickPx = Math.max(this.scaleFloor(), d.tickPx * factor); this.view.top = center + (this.layout.plot.h / 2) / this.view.tickPx; this.rememberScale();
       } else if (d.kind === 'time') { this.view.spacing = Math.max(1, Math.min(400, d.spacing * Math.exp(dx / 200))); }
       else if (d.kind === 'draft' && this.draft) { this.draft.points[1] = this.anchorAt(e.offsetX, e.offsetY); }
       else if (d.kind === 'colResize') { this.config.profiles = this.config.profiles.map((p, k) => k === d.k ? { ...p, width: Math.round(Math.max(40, Math.min(400, d.w0 - dx))) } : p); this.layoutStale = true; }
@@ -3937,7 +3937,7 @@ export class Chart {
     this.view.spacing = Math.max(1, Math.min(400, W / count)); this.view.rightIndex = right - this.view.spacing / 2 / this.view.spacing; this.view.follow = false; this.userView();
     if (Math.abs(box.y1 - box.y0) >= 8) {
       const hi = this.tickAt(Math.min(box.y0, box.y1)), lo = this.tickAt(Math.max(box.y0, box.y1));
-      this.manualScale(); this.view.tickPx = Math.max(0.0005, Math.min(200, this.layout.plot.h / Math.max(1e-9, hi - lo))); this.view.top = hi; this.rememberScale(); this.host.onConfig(this.config);
+      this.manualScale(); this.view.tickPx = Math.max(this.scaleFloor(), Math.min(200, this.layout.plot.h / Math.max(1e-9, hi - lo))); this.view.top = hi; this.rememberScale(); this.host.onConfig(this.config);
     }
     this.dirty = true;
   }
@@ -3974,6 +3974,8 @@ export class Chart {
     }
     return null;
   }
+  /** The smallest manual price scale, in pixels per tick. A currency pair's grid is fine enough for a real day to run to tens of thousands of steps (USD/MXN), which 0.05 could not show. */
+  private scaleFloor() { return String(this.store?.inst?.exchange) === 'FX' ? 0.0005 : 0.05; }
   private wheel(e: WheelEvent) {
     this.anchor = null; // the user moves the view: a pending same-instrument anchor no longer applies
     e.preventDefault();
@@ -3993,7 +3995,7 @@ export class Chart {
     const region = this.region(e.offsetX, e.offsetY);
     if (e.ctrlKey || region === 'axis') {
       this.config.autoScale = false; const anchor = this.tickAt(e.offsetY), factor = Math.exp(-e.deltaY / 400);
-      this.view.tickPx = Math.max(Math.min(0.05, this.view.tickPx), Math.min(200, this.view.tickPx * factor)); // already finer than the usual floor (a wide day on a currency pair): no jump this.view.top = anchor + e.offsetY / this.view.tickPx; this.rememberScale();
+      this.view.tickPx = Math.max(this.scaleFloor(), Math.min(200, this.view.tickPx * factor)); this.view.top = anchor + e.offsetY / this.view.tickPx; this.rememberScale();
     } else if (e.shiftKey) { this.view.rightIndex += e.deltaY / this.view.spacing * 0.5; this.view.follow = false; this.userView(); }
     else {
       const anchorIndex = this.view.rightIndex - (this.layout.plot.w - this.view.spacing / 2 - e.offsetX) / this.view.spacing;

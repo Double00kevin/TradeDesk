@@ -206,21 +206,26 @@ export class DeskContext {
         if (d.status === 'resolved') choose(source.value + '|' + d.exchange + ':' + d.symbol); else toast(d.reason, 'warn', doc);
       } catch (e) { toast('No reference data for ' + sym + ': ' + (e as Error).message + '. Type the two-digit year (e.g. CLZ25) to choose.', 'warn', doc); }
     };
-    let timer = 0;
-    query.addEventListener('input', () => {
+    // The rows belong to one source and exchange: changing either clears them and asks again, and a reply overtaken by a later search is dropped.
+    let timer = 0, searchTicket = 0;
+    const runSearch = () => {
+      const ticket = ++searchTicket;
       clearTimeout(timer); timer = window.setTimeout(async () => {
         const text = query.value.trim(); if (text.length < 2) { results.replaceChildren(); return; }
         lastRows = []; searchedText = null; const direct = typedRow(text);
         results.replaceChildren(...(direct ? [direct] : []), h('div', { class: 'dim', doc }, 'Searching…'));
         try {
           const r: any = await this.conn.request('search', { source: source.value, exchange: exchange.value, text }, 25000);
+          if (ticket !== searchTicket) return;
           lastRows = r.results || []; searchedText = text;
           const rows = annotateResults(lastRows, text).slice(0, 200), again = typedRow(text);
           results.replaceChildren(...(again ? [again] : []), ...rows.map((x: any) => contractRow(x, x.description || '', [x.asset, x.venue, x.contract].filter(Boolean).join(' · '), [x.exact ? 'exact' : '', x.expired ? 'expired' : '', x.ambiguous ? 'several venues' : ''].filter(Boolean))));
           if (!rows.length && !again) results.replaceChildren(h('div', { class: 'dim', doc }, 'No instruments found on ' + exchange.value + '.'));
-        } catch (e) { results.replaceChildren(...(direct ? [direct] : []), h('div', { class: 'warn pick-search-unavailable', doc }, searchUnavailableText((e as Error).message, source.value, direct != null))); }
+        } catch (e) { if (ticket === searchTicket) results.replaceChildren(...(direct ? [direct] : []), h('div', { class: 'warn pick-search-unavailable', doc }, searchUnavailableText((e as Error).message, source.value, direct != null))); }
       }, 300);
-    });
+    };
+    query.addEventListener('input', runSearch);
+    for (const select of [source, exchange]) select.addEventListener('change', () => { results.replaceChildren(); runSearch(); });
     const linkedNote = linkedNoteText(opts.linked);
     const body = h('div', { class: 'pick', doc }, h('div', { class: 'pick-top', doc }, source, exchange, query, browseSel), ...(linkedNote ? [h('div', { class: 'dim pick-note pick-linked-note', doc }, linkedNote)] : []), quick, usNote, schwabNote, results);
     showQuick();

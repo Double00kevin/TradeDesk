@@ -1156,7 +1156,7 @@ export class SchwabSource {
     const pairs = [...this.subs].filter(sym => this.isPair(sym)); if (!pairs.length || !this.stream || this.pollingPairs) return; this.pollingPairs = true;
     try {
       const res = await this.api.quotes(pairs);
-      for (const [sym, row] of Object.entries(res || {})) { const q = row?.quote, s = sym.toUpperCase(); if (q && this.subs.has(s) && this.isPair(s)) this.level1(s, { open: q.openPrice, close: q.closePrice, quoteTime: q.quoteTime }, Date.now()); } // with their own time: the stream's last quote can be yesterday's session
+      for (const [sym, row] of Object.entries(res || {})) { const q = row?.quote, s = sym.toUpperCase(); if (q && this.subs.has(s) && this.isPair(s)) this.level1(s, { open: q.openPrice, close: q.closePrice, quoteTime: Math.max(this.quote.get(s)?.quoteTime ?? 0, finite(q.quoteTime) ?? 0) || undefined }, Date.now()); } // at the later of REST's time and the stream's: the stream's last quote can be yesterday's session, and REST can be seconds behind it
     } catch { /* the next minute asks again */ } finally { this.pollingPairs = false; }
   }
   /**
