@@ -1032,7 +1032,7 @@ export function heatmapSelection(sel) {
 }
 
 const gzipAsync = promisify(gzip), gunzipAsync = promisify(gunzip);
-const SAFE = /^[A-Z0-9$.\-]{1,16}(\/[A-Z]{1,4})?$/;
+const SAFE = /^(?!\.)[A-Z0-9$.\-]{1,16}(\/[A-Z]{1,4})?$/;
 /** A symbol's folder: BRK/B goes in one folder, BRK~B. */
 const captureFolder = symbol => String(symbol).replace('/', '~');
 /** Capture-store key of a futures-option chain: 'CME-<future>' (feed quotes, Black-76) or 'SFOP-<future>' (Schwab stream). */
@@ -1095,6 +1095,6 @@ export class ChainStore {
   }
   async prune(symbol, today) {
     const cutoff = nyDateOf(Date.parse(today + 'T12:00:00Z') - this.retentionDays * 86400e3);
-    for (const date of await this.dates(symbol)) if (date < cutoff) await rm(join(this.root, symbol, date), { recursive: true, force: true });
+    for (const date of await this.dates(symbol)) if (date < cutoff) await rm(join(this.root, captureFolder(symbol), date), { recursive: true, force: true });
   }
 }

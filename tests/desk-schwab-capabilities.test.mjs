@@ -813,8 +813,8 @@ test('a wider chain: the request Schwab gets, one fetch per symbol and size in 5
   gex.closed = true;
 });
 
-test('a chain capture for a stock with a slash lands in one folder and reads back; the safety check still refuses a path', async () => {
-  const { GexService, ChainStore } = await import('../server/desk/gex.mjs');
+test('a chain capture for a stock with a slash lands in one folder, reads back and is pruned; the safety check refuses a path; the recording name comes back right', async () => {
+  const { ChainStore } = await import('../server/desk/gex.mjs'), { recordingKey } = await import('../server/desk/recorder.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'chains-')), store = new ChainStore(dir);
   const packed = { v: 1, underlying: 'BRK/B', capturedAt: Date.parse('2026-11-03T15:00:00Z'), spot: 557, fields: ['strike'], rows: [[550]] };
   await store.save(packed);
@@ -822,6 +822,11 @@ test('a chain capture for a stock with a slash lands in one folder and reads bac
   assert.deepEqual(await store.times('BRK/B', '2026-11-03'), [packed.capturedAt]);
   assert.equal((await store.at('BRK/B', packed.capturedAt + 1)).underlying, 'BRK/B');
   assert.equal((await store.recent('BRK/B', packed.capturedAt + 1)).length, 1);
-  for (const bad of ['../x', 'A/B/C', 'A/../B', 'a/b']) assert.throws(() => store.dir(bad, '2026-11-03'), /bad symbol/, bad);
-  rmSync(dir, { recursive: true }); assert.ok(GexService);
+  for (const bad of ['../x', '../X', '..', 'A/B/C', 'A/../B', 'a/b']) assert.throws(() => store.dir(bad, '2026-11-03'), /bad symbol/, bad);
+  // Retention reaches the same folder: an old date goes, today's stays.
+  const old = { ...packed, capturedAt: Date.parse('2026-08-01T15:00:00Z') }; await store.save(old); await store.prune('BRK/B', '2026-11-03');
+  assert.deepEqual(await store.dates('BRK/B'), ['2026-11-03']);
+  rmSync(dir, { recursive: true });
+  // The folder a recording goes in, and the market it comes back as.
+  for (const [folder, key] of [['US_BRK_B', 'US:BRK/B'], ['US_JPM_PRJ', 'US:JPM/PRJ'], ['US_SPY', 'US:SPY'], ['US__SPX', 'US:$SPX'], ['CME_ESZ6', 'CME:ESZ6'], ['CME_ES_Z6', 'CME:ES_Z6'], ['plain', 'plain']]) assert.equal(recordingKey(folder), key, folder);
 });

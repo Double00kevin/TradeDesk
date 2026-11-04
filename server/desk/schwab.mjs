@@ -1121,9 +1121,11 @@ export class SchwabSource {
    * ticker first, then symbols, then names (a search for SPY listed Spyglass Pharma first). A term with a slash is a future or a currency pair,
    * which only a symbol search finds (futures come as /ESZ31:XCME, nearest contract first here). Anything else is a name search.
    */
-  async findInstruments(asked) {
-    const dotted = /^([A-Z]{1,6})\.([A-Z]{1,2})$/.exec(asked), term = dotted ? dotted[1] + '/' + dotted[2] : asked; // BRK.B is BRK/B at Schwab
+  async findInstruments(term) {
     const rows = r => Array.isArray(r?.instruments) ? r.instruments : Array.isArray(r) ? r : r?.symbol ? [r] : [];
+    // BRK.B is BRK/B at Schwab. If that finds nothing the dots are part of a name, such as A.O SMITH, and the term goes on as typed.
+    const dotted = /^([A-Z]{1,6})\.([A-Z]{1,2})$/.exec(term);
+    if (dotted) { const found = rows(await this.api.search(dotted[1] + '/' + dotted[2] + '.*', 'symbol-regex').catch(() => null)).filter(x => x?.symbol); if (found.length) return found; }
     if (quoteOnlyTerm(term)) {
       const asRegex = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '.*'; // what was typed is the symbol's start, $ included
       // Each symbol once (Schwab listed /ESZ26 twice); the product typed first, so /ES lists the E-mini before /ESK, nearest contract first.

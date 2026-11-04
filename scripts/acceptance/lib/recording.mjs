@@ -7,6 +7,7 @@
 // Layout: <store>/<YYYY-MM-DD of receive time, UTC>/<source>/<KEY with ':' → '_'>/<HH>.ndjson.gz, then <HH>.p001.ndjson.gz …
 // Each line is one JSON array [receiveUs, TYPE, …fields of the bridge line]. Segments of one hour are read in part order;
 // a segment that does not decode to its end is read up to its last complete line and the rest is reported (never guessed).
+import { recordingKey } from '../../../server/desk/recorder.mjs';
 import { readdir, stat } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
@@ -97,10 +98,10 @@ export async function forEachRecord(store, { source, key, fromUs, toUs, types = 
 /** Instruments recorded for a UTC day and source: ['CME:ESZ6', …] (folder names back to keys). */
 export async function recordedKeys(store, day, source, { busiestFirst = false } = {}) {
   let names = []; try { names = await readdir(join(store, day, source)); } catch { return []; }
-  if (!busiestFirst) return names.map(n => n.replace('_', ':')).sort();
+  if (!busiestFirst) return names.map(recordingKey).sort();
   // Busiest first (recorded bytes that day), so a default run picks instruments with data rather than idle aliases.
   const sized = [];
-  for (const n of names) { let bytes = 0; try { for (const f of await readdir(join(store, day, source, n))) { if (SEGMENT.test(f)) bytes += (await stat(join(store, day, source, n, f))).size; } } catch {} sized.push({ key: n.replace('_', ':'), bytes }); }
+  for (const n of names) { let bytes = 0; try { for (const f of await readdir(join(store, day, source, n))) { if (SEGMENT.test(f)) bytes += (await stat(join(store, day, source, n, f))).size; } } catch {} sized.push({ key: recordingKey(n), bytes }); }
   return sized.sort((a, b) => b.bytes - a.bytes || (a.key < b.key ? -1 : 1)).map(x => x.key);
 }
 

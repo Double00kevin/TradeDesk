@@ -537,6 +537,9 @@ test('search: BRK.B finds BRK/B, which is how Schwab writes it; a stock with a s
   s.api = { search: async (t, p = 'desc-regex') => { calls.push([p, t]); return { instruments: p === 'symbol-regex' ? [{ symbol: 'BRK/B', assetType: 'EQUITY', description: 'BERKSHIRE HATHAWAY Class B' }] : [] }; } };
   const ask = async term => { lines.length = 0; calls.length = 0; s.send({ op: 'search', id: 1, terms: [{ term }] }); await new Promise(r => setTimeout(r, 5)); return lines.find(l => l[0] === 'SR')[4]; };
   for (const term of ['BRK.B', 'BRK/B']) { const rows = await ask(term); assert.deepEqual(calls[0], ['symbol-regex', 'BRK/B.*'], term); assert.deepEqual(rows.map(r => [r[1], r[4]]), [['BRK/B', 'Stock']], term); }
+  // A dotted term with no such stock is a name, as typed.
+  s.api.search = async (t, p = 'desc-regex') => { calls.push([p, t]); return { instruments: p === 'desc-regex' && t === 'A.O.*' ? [{ symbol: 'AOS', assetType: 'EQUITY', description: 'A.O. SMITH' }] : [] }; };
+  assert.deepEqual((await ask('A.O')).map(r => r[1]), ['AOS']); assert.deepEqual(calls, [['symbol-regex', 'A/O.*'], ['symbol-regex', 'A.O.*'], ['desc-regex', 'A.O.*']]);
 });
 
 test('the picker: a stock with a slash can be chosen from its row, as typed and by its dotted name; a pair still can\'t', async () => {
@@ -554,6 +557,12 @@ test('the picker: a stock with a slash can be chosen from its row, as typed and 
   dotted.m.querySelector('.pick-row.typed').click(); assert.equal(await dotted.pending, 'schwab|US:BRK/B');
   const select = await open('BRK.B');
   doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await select.pending, 'schwab|US:BRK/B');
+  // Before the search answers: no row for the dotted name, and Select adds nothing rather than a market Schwab calls invalid.
+  let answer; const slow = conn.request; conn.request = (op, args) => (op === 'search' ? new Promise(res => { answer = () => res({ results: [] }); }) : slow(op, args));
+  const early = await open('BRK.B');
+  assert.equal(early.m.querySelector('.pick-row.typed'), null);
+  doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await early.pending, null);
+  answer(); await settle(); conn.request = slow;
   const pair = await open('EUR/USD');
   assert.match(pair.m.querySelector('.pick-results').textContent, /details only/);
   doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await pair.pending, null);

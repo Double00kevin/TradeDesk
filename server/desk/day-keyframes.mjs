@@ -31,7 +31,7 @@ import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { keyframeContext, keyframeTimes, readKeyframeHeader, keyframeDir, readDayManifest, DAY_MANIFEST, REPLAY_ENGINE_VERSION,
   removeOtherEngineKeyframes, dayKeyframeSets, removeKeyframeDir, enforceDerivedBudget } from './keyframes.mjs';
-import { readRangeBatches, orderSegments, hourIndex } from './recorder.mjs';
+import { readRangeBatches, orderSegments, hourIndex, recordingKey } from './recorder.mjs';
 import { derivedRoot, readSeekIndex, writeSeekIndex, readPieceIndex, writePieceIndex } from './seek-index.mjs';
 import { RECOVERY_VERSION } from './recovery.mjs';
 import { calendarIdentity, calendarGroupsFor } from './exchange-calendar.mjs';
@@ -463,7 +463,7 @@ export class DayKeyframes {
   async instruments(day, source) {
     const store = this.store, { fromUs, toUs } = dayRange(day), signals = this.desk.replaySignalOptions(), insts = [];
     for (const name of await readdir(join(store, day, source)).catch(() => [])) {
-      const key = name.replace('_', ':');
+      const key = recordingKey(name);
       if (!/^[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/.test(key)) continue;
       const ctx = dayContext({ source, key, fromUs, toUs, settings: this.desk.settings, signals });
       if (ctx.calendar?.live != null) continue; // depends on live market hours: replayed on the desk thread, never from workers' keyframes

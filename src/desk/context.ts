@@ -177,10 +177,13 @@ export class DeskContext {
       const u = text.trim().toUpperCase(), dotted = /^([A-Z]{1,6})\.([A-Z]{1,2})$/.exec(u), s = dotted ? dotted[1] + '/' + dotted[2] : u;
       return s.includes('/') ? lastRows.find((r: any) => String(r.symbol).toUpperCase() === s && !quoteOnlyRow(r, 'schwab')) ?? null : null;
     };
+    // A dotted or slashed name on Schwab can't be judged until its search has answered: BRK.B alone would add a market Schwab calls invalid.
+    let searchedText: string | null = null;
+    const awaitingSchwab = (text: string) => { const t = text.trim(); return source.value === 'schwab' && (/^[A-Za-z]{1,6}\.[A-Za-z]{1,2}$/.test(t) || t.includes('/')) && searchedText !== t; };
     const typedRow = (text: string) => {
       const stock = slashedStockRow(text);
       if (stock) return h('div', { class: 'pick-row ref typed', doc, onclick: () => choose('schwab|US:' + stock.symbol) }, h('b', { doc }, stock.symbol), h('span', { doc }, stock.description || ''), h('span', { class: 'dim', doc }, stock.symbol === text.trim().toUpperCase() ? 'US ticker' : 'Schwab writes it with a slash'));
-      if (quoteOnlyRow({ symbol: text }, source.value)) return null;
+      if (awaitingSchwab(text) || quoteOnlyRow({ symbol: text }, source.value)) return null;
       const d: any = decideTyped(text, exchange.value, lastRows);
       if (d.status === 'resolved') return h('div', { class: 'pick-row ref typed', doc, onclick: () => choose(source.value + '|' + d.exchange + ':' + d.symbol) }, h('b', { doc }, d.symbol), h('span', { doc }, d.reason), h('span', { class: 'dim', doc }, (d.info.kind === 'stock' ? 'Stock/ETF' : 'Future') + ' · ' + d.exchange + ' (exact)'), info({ exchange: d.exchange, symbol: d.symbol, type: d.info.kind === 'stock' ? 'Stock' : 'Future' }));
       if (d.info?.kind === 'future' && d.status === 'ambiguous') return h('div', { class: 'pick-row ref typed warn', doc, title: 'Look up the reference data to settle the year', onclick: () => void settle(text.toUpperCase()) }, h('b', { doc }, text.toUpperCase()), h('span', { doc }, d.reason), h('span', { class: 'dim', doc }, 'click: look up reference data'), h('span', { doc }));
@@ -198,11 +201,11 @@ export class DeskContext {
     query.addEventListener('input', () => {
       clearTimeout(timer); timer = window.setTimeout(async () => {
         const text = query.value.trim(); if (text.length < 2) { results.replaceChildren(); return; }
-        lastRows = []; const direct = typedRow(text);
+        lastRows = []; searchedText = null; const direct = typedRow(text);
         results.replaceChildren(...(direct ? [direct] : []), h('div', { class: 'dim', doc }, 'Searching…'));
         try {
           const r: any = await this.conn.request('search', { source: source.value, exchange: exchange.value, text }, 25000);
-          lastRows = r.results || [];
+          lastRows = r.results || []; searchedText = text;
           const rows = annotateResults(lastRows, text).slice(0, 200), again = typedRow(text);
           results.replaceChildren(...(again ? [again] : []), ...rows.map((x: any) => contractRow(x, x.description || '', [x.asset, x.venue, x.contract].filter(Boolean).join(' · '), [x.exact ? 'exact' : '', x.expired ? 'expired' : '', x.ambiguous ? 'several venues' : ''].filter(Boolean))));
           if (!rows.length && !again) results.replaceChildren(h('div', { class: 'dim', doc }, 'No instruments found on ' + exchange.value + '.'));
@@ -215,6 +218,7 @@ export class DeskContext {
     const button = await dialog('Select instrument', body, [{ id: 'cancel', label: 'Cancel', kind: 'outline' }, { id: 'ok', label: 'Select', kind: 'primary' }], doc);
     const stockRow = button === 'ok' && !chosen ? slashedStockRow(query.value) : null;
     if (stockRow) chosen = 'schwab|US:' + stockRow.symbol;
+    else if (button === 'ok' && !chosen && awaitingSchwab(query.value)) toast('Not selected — still looking that up at Schwab. Try again in a moment.', 'warn', doc);
     else if (button === 'ok' && !chosen && quoteOnlyRow({ symbol: query.value }, source.value)) toast('Not selected — through Schwab, a symbol with a slash shows its details only for now.', 'warn', doc);
     else if (button === 'ok' && !chosen && query.value.trim()) {
       const d: any = decideTyped(query.value, exchange.value, lastRows);
