@@ -138,7 +138,7 @@ export class DeskContext {
     const showQuick = () => { const on = quickProductsShown(source.value, exchange.value); quick.style.display = on ? '' : 'none'; usNote.style.display = on ? 'none' : ''; schwabNote.style.display = source.value === 'schwab' ? '' : 'none';
       // Schwab carries no Eurex futures: their buttons would only fail.
       for (const chip of Array.from(quick.querySelectorAll('.chip')) as HTMLElement[]) chip.style.display = source.value === 'schwab' && (PRODUCTS as any)[chip.textContent || '']?.exchange === 'EUREX' ? 'none' : ''; };
-    exchange.addEventListener('change', showQuick);
+    exchange.addEventListener('change', () => { showQuick(); searchedText = null; lastRows = []; }); // what was found was found on the other exchange
     const groups = new Map<string, string[]>(); for (const [root, p] of Object.entries(PRODUCTS)) { const g = (p as any).group; if (!groups.has(g)) groups.set(g, []); groups.get(g)!.push(root); }
     for (const [group, roots] of groups) {
       quick.append(h('div', { class: 'pick-group', doc }, h('span', { class: 'pick-group-label', doc }, group), ...roots.map(root => h('button', { class: 'chip', title: 'Active contract of ' + root + ' (shift-click: browse its contracts)', doc, onclick: async (e: MouseEvent) => {
@@ -182,7 +182,9 @@ export class DeskContext {
     // A dotted or slashed name on Schwab can't be judged until its search has answered: BRK.B alone would add a market Schwab calls invalid. Nor can a contract typed under US equities: ESZ6 is on CME.
     let searchedText: string | null = null;
     source.addEventListener('change', () => { searchedText = null; lastRows = []; });
-    const awaitingSchwab = (text: string) => { const t = text.trim(); return source.value === 'schwab' && (/^[A-Za-z]{1,6}\.[A-Za-z]{1,2}$/.test(t) || t.includes('/') || (exchange.value === 'US' && parseFutureSymbol(t.toUpperCase()) != null)) && searchedText !== t; };
+    // A contract typed under US equities is a contract only Schwab's answer can place; found nowhere, it is not offered as a stock called ESU6. A stock with that shape has its own row.
+    const contractUnderUs = (t: string) => source.value === 'schwab' && exchange.value === 'US' && parseFutureSymbol(t.toUpperCase()) != null && !(searchedText === t && lastRows.some((r: any) => String(r.symbol).toUpperCase() === t.toUpperCase()));
+    const awaitingSchwab = (text: string) => { const t = text.trim(); return source.value === 'schwab' && (/^[A-Za-z]{1,6}\.[A-Za-z]{1,2}$/.test(t) || t.includes('/')) && searchedText !== t || contractUnderUs(t); };
     const typedRow = (text: string) => {
       const stock = slashedStockRow(text);
       if (stock) return h('div', { class: 'pick-row ref typed', doc, onclick: () => choose('schwab|US:' + stock.symbol) }, h('b', { doc }, stock.symbol), h('span', { doc }, stock.description || ''), h('span', { class: 'dim', doc }, stock.symbol === text.trim().toUpperCase() ? 'US ticker' : 'Schwab writes it with a slash'));

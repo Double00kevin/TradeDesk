@@ -42,6 +42,21 @@ async function chartWith({ trades = [], config = {}, host = {}, inst = ES, id = 
 }
 const redraw = c => { c.calls = []; c.invalidate(); c.frame(); };
 
+test('a tick that arrives after the chart asked: its history is read again, on the new grid', async () => {
+  const PL = { key: 'NYMEX:PLF7', exchange: 'NYMEX', symbol: 'PLF7', tickSize: 0.01, priceDecimals: 2, pointValue: 1, currency: 'USD' }; let asks = 0;
+  const { c, store } = await chartWith({ inst: PL, id: 'schwab|NYMEX:PLF7', trades: [], config: { spec: { kind: 'time', seconds: 60 }, historyDays: 1, historyPrecision: 'minute' },
+    host: { requestHistory: async s => { asks++; const at = s.sessionStart - 3600e6; return [['BAR', 'x', 'NYMEX:PLF7', 'minute', at, at + 60e6, 1428, 1428.5, 1427.5, 1428, 100, 0, -1, -1, null, null, '', null]]; } } });
+  try {
+    await new Promise(r => setTimeout(r, 10)); redraw(c);
+    assert.equal(asks, 1); assert.equal(c.history[0].close, 142800, '1428 in ticks of 0.01');
+    store.inst = { ...PL, tickSize: 0.1, priceDecimals: 1 }; store.resets++; store.version++;
+    c.frame(); await new Promise(r => setTimeout(r, 10)); redraw(c);
+    assert.equal(asks, 2); assert.equal(c.history[0].close, 14280, '1428 in ticks of 0.1');
+    store.resets++; store.version++; c.frame(); await new Promise(r => setTimeout(r, 10));
+    assert.equal(asks, 2, 'the same tick does not ask again');
+  } finally { c.destroy?.(); }
+});
+
 // ---- F06.03 point and figure, close method ---------------------------------------------------------------------------
 
 // Box 2 ticks, reversal 2 boxes, boxes from 1-minute closes. Trades (s, tick): minute 0: 10, 14, 11 (close 11); minute 1: 12, 15

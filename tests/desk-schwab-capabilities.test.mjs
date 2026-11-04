@@ -699,6 +699,31 @@ test('index check: a failure stands for 15 minutes, then the index is asked agai
   assert.equal((await gex.fromIndex('m', 'ESZ6', '$SPX', Date.parse('2026-11-07T16:00:00Z'))).reason, 's'); assert.equal(quotes, q0);
 });
 
+test('a Schwab future over the real stream: asked for under the futures services, again after the connection drops, and when added during the login', async () => {
+  const row = { assetMainType: 'FUTURE', symbol: '/ESZ26', realtime: true, quote: { lastPrice: 7541.5, bidPrice: 7541.25, askPrice: 7541.75, tick: 0.25, closePrice: 7596.75 }, reference: { description: 'E-mini', exchangeName: 'XCME', futureMultiplier: 50, product: '/ES' } };
+  const nq = { ...row, symbol: '/NQZ26', reference: { ...row.reference, product: '/NQ', futureMultiplier: 20 } };
+  const f = await fakeSchwab({ routes: { '/marketdata/v1/quotes': url => [200, Object.fromEntries(url.searchParams.get('symbols').split(',').map(s => [s, s === '/NQZ26' ? nq : row]))] } });
+  const { src, lines } = await startSource(f, { retryDelays: [0.01] });
+  await until(() => src.stream?.open);
+  src.send({ op: 'sub', id: 5, ex: 'CME', sym: 'ESZ6' });
+  const asks = (service, key) => f.calls.ws.filter(r => r.service === service && r.parameters?.keys?.split(',').includes(key) && (r.command === 'ADD' || r.command === 'SUBS'));
+  await until(() => asks('LEVELONE_FUTURES', '/ESZ26').length === 1 && asks('CHART_FUTURES', '/ESZ26').length === 1);
+  f.push({ data: [{ service: 'LEVELONE_FUTURES', timestamp: 1793755882100, content: [{ key: '/ESZ26', 3: 7541, 11: 1793755881777, delayed: false }] }] });
+  await until(() => lines.some(l => l[0] === 'LP' && l[1] === 'CME:ESZ6' && l[2] === 7541));
+  f.push({ data: [{ service: 'CHART_FUTURES', timestamp: 1793755882100, content: [{ key: '/ESZ26', seq: 1, 1: 1793755800000, 2: 7540, 3: 7542, 4: 7539, 5: 7541, 6: 500 }] }] });
+  await until(() => lines.some(l => l[0] === 'MB' && l[1] === 'CME:ESZ6' && l[7] === 500));
+  assert.equal(asks('LEVELONE_EQUITIES', '/ESZ26').length, 0);
+  // The connection drops: the new one asks for it again, and not as a stock.
+  const first = src.stream; first.ws.close();
+  await until(() => src.stream && src.stream !== first && src.stream.open && asks('LEVELONE_FUTURES', '/ESZ26').length >= 2, 6000);
+  assert.equal(asks('LEVELONE_EQUITIES', '/ESZ26').length, 0);
+  // A market that finishes being added while the next connection logs in: the login's list didn't hold it.
+  const entitlement = src.entitlement; src.entitlement = stream => { entitlement.call(src, stream); if (stream.open && !src.futures.has('/NQZ26')) { src.futures.set('/NQZ26', { key: 'CME:NQZ6', exchange: 'CME', symbol: 'NQZ6', root: 'NQ' }); src.subs.add('/NQZ26'); } };
+  const second = src.stream; second.ws.close();
+  await until(() => src.stream && src.stream !== second && src.stream.open && asks('LEVELONE_FUTURES', '/NQZ26').length === 1 && asks('CHART_FUTURES', '/NQZ26').length === 1, 6000);
+  await src.stop(); f.close();
+});
+
 test('streamed movers over the real stream: asked for, delivered, and subscribed again after the connection drops', async () => {
   const f = await fakeSchwab(), { src } = await startSource(f, { retryDelays: [0.01] });
   await until(() => src.stream?.open);

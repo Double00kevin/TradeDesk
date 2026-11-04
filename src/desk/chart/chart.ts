@@ -495,7 +495,7 @@ export class Chart {
     const endS = historyEndS(this.sessKey(), s.sessionStart), cont = this.continuousMode();
     // Symbol changes / mergers into a stock (F18.04): the older symbols' rows of the same window are joined before it (adjust.ts joinSymbolRows).
     const joins = cont === 'off' ? this.joins() : [], jk = JSON.stringify(joins);
-    const rule = this.config.rollRule ?? 'default', key = s.id + '|' + JSON.stringify(spec) + '|' + days + '|' + endS + '|' + cont + (cont !== 'off' ? '|' + rule : '') + (joins.length ? '|' + jk : ''); if (key === this.historyKey) return; this.historyKey = key; this.historySettled = false;
+    const rule = this.config.rollRule ?? 'default', key = s.id + '|' + s.inst.tickSize + '|' + JSON.stringify(spec) + '|' + days + '|' + endS + '|' + cont + (cont !== 'off' ? '|' + rule : '') + (joins.length ? '|' + jk : ''); if (key === this.historyKey) return; this.historyKey = key; this.historySettled = false;
     // A continuous series (day / week / month of a future): the host builds it from the contracts' daily rows; refused → the contract's own history.
     const own = () => this.host.requestHistory(s, days, seconds, endS);
     const loadOwn = !joins.length ? own : () => Promise.all([own(), ...joins.map(j => this.host.requestSymbolHistory!(s, j.oldSymbol, days, seconds, endS).catch(() => [] as any[]))]).then(([mine, ...olds]) => {

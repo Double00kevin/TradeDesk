@@ -2,12 +2,19 @@
 // (docs/handoff/2026-11-03-schwab-samples.md); the expected desk lines are worked out from them by hand, not from the code.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import './helpers/ts.mjs';
 import { installFakeDom } from './helpers/fake-dom.mjs';
 import { MemoryCredStore } from '../server/desk/credstore.mjs';
 import { Market } from '../server/desk/market.mjs';
 import { DeskService } from '../server/desk/service.mjs';
 import { GexService } from '../server/desk/gex.mjs';
+import { Recorder } from '../server/desk/recorder.mjs';
+import { replayInstrument } from '../server/desk/replay-worker.mjs';
+import { decodeState } from '../server/desk/checkpoint.mjs';
+import { applyReplayLine, seedInstrument } from '../server/desk/replay-apply.mjs';
 import { SchwabSource, schwabFutureName, deskFutureSymbol, futureCloseDate, futureFields, futureChartBar } from '../server/desk/schwab.mjs';
 import { capabilityMatrix, regimeUnavailableText } from '../src/core/capabilities.mjs';
 import { contractInfo } from '../src/core/reference.mjs';
@@ -104,11 +111,64 @@ test('a product outside the desk\'s table: the tick from Schwab comes before any
   assert.ok(order.indexOf('LP') < 0 || order.indexOf('INC') < order.indexOf('LP'), order.join());
   assert.deepEqual(of(x.lines, 'INC')[0], ['INC', 5, 'NYMEX:PLF7', 0, [[null, '', null, '', 0.1, 1]]]);
   // Through the service's own handling: the tick, the decimals and the point value.
-  const desk = new DeskService({ runtime: '/nonexistent-unused', bridgeExe: 'none', bridgeConfig: 'none' });
+  const desk = new DeskService({ runtime: '/nonexistent-unused', bridgeExe: 'none', bridgeConfig: 'none' }); desk.saveSettings = async () => {};
   const market = desk.marketFor('schwab|NYMEX:PLF7'); market.subscribed = true;
   for (const l of x.lines) desk.handle('schwab', l);
   assert.equal(market.inst.tickSize, 0.1); assert.equal(market.inst.priceDecimals, 1); assert.equal(market.inst.pointValue, 50);
   assert.equal(market.tape.tick[market.tape.length - 1], 14280);
+});
+
+test('what Schwab said about a product outside the table is kept: after a restart, and in a replay that never sees those lines', async () => {
+  const x = source(); await sub(x, 'NYMEX', 'PLF7');
+  const desk = new DeskService({ runtime: '/nonexistent-unused', bridgeExe: 'none', bridgeConfig: 'none' }); let saves = 0; desk.saveSettings = async () => { saves++; };
+  desk.marketFor('schwab|NYMEX:PLF7');
+  for (const l of x.lines) desk.handle('schwab', l);
+  const kept = desk.settings.futureReferences['NYMEX:PLF7'];
+  assert.deepEqual(kept.inc, [[null, '', null, '', 0.1, 1]]); assert.equal(kept.ref[8], 50); assert.equal(kept.ref[3], 'PL');
+  assert.equal(saves, 2);
+  for (const l of x.lines) desk.handle('schwab', l); assert.equal(saves, 2, 'nothing new, nothing saved');
+  // A restart: the settings, no lines yet. On the right grid at once.
+  const later = new DeskService({ runtime: '/nonexistent-unused', bridgeExe: 'none', bridgeConfig: 'none' }); later.settings.futureReferences = JSON.parse(JSON.stringify(desk.settings.futureReferences));
+  const market = later.marketFor('schwab|NYMEX:PLF7');
+  assert.deepEqual([market.inst.tickSize, market.inst.priceDecimals, market.inst.pointValue, market.inst.root], [0.1, 1, 50, 'PL']);
+  // A later day's replay: no INC and no REF in range. 1428.1 is 14281 ticks of 0.1, and reads back as 1428.1.
+  const replayed = new Market('NYMEX:PLF7', {}); seedInstrument(replayed, later.recordedReference('schwab', 'NYMEX:PLF7'));
+  const t = Date.UTC(2026, 10, 5, 15) * 1000; applyReplayLine(replayed, ['LP', 'NYMEX:PLF7', 1428.1, t], () => {});
+  assert.equal(replayed.tape.tick[0], 14281); assert.equal(replayed.tape.tick[0] * replayed.inst.tickSize, 1428.1000000000001);
+  // A range that crosses a restart: the INC again, after prices. Nothing moves, so no spike.
+  applyReplayLine(replayed, x.lines.find(l => l[0] === 'INC'), () => {}); applyReplayLine(replayed, ['LP', 'NYMEX:PLF7', 1428.2, t + 1e6], () => {});
+  assert.deepEqual([replayed.tape.tick[0], replayed.tape.tick[1]], [14281, 14282]);
+  // Only a recording from Schwab, and other sources are as they were: Rithmic's own market on the same name, and a product in the table.
+  assert.equal(later.recordedReference('rithmic', 'NYMEX:PLF7'), null);
+  assert.equal(later.marketFor('rithmic|NYMEX:PLF7').inst.tickSize, 0.01);
+  desk.handle('rithmic', ['INC', 1, 'NYMEX:PLF7', 0, [[null, '', null, '', 0.1, 1]]]); assert.equal(saves, 2);
+  const y = source(); await sub(y, 'CME', 'ESZ6'); desk.marketFor('schwab|CME:ESZ6'); for (const l of y.lines) desk.handle('schwab', l);
+  assert.equal(desk.settings.futureReferences['CME:ESZ6'], undefined, 'the table has it');
+});
+
+test('a real recording of a later day, with no tick in it, replays on the right prices: the desk\'s replay and the seek worker', async () => {
+  const runtime = await mkdtemp(join(tmpdir(), 'td-schwab-future-')), root = join(runtime, 'live-store'), key = 'NYMEX:PLF7', DAY = '2026-11-05', at = Date.parse(DAY + 'T15:00:00Z') * 1000;
+  try {
+    const rec = new Recorder(root);
+    rec.write('schwab', ['LP', key, 1428.1, at], at); rec.write('schwab', ['LP', key, 1428.2, at + 1e6], at + 1e6); rec.write('schwab', ['BB', key, 'B', 1428.1, 3, 0, 0, at + 2e6, 'U'], at + 2e6);
+    await rec.flush(); await rec.close?.();
+    const desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none' }); desk.settings.replayKeyframes = false; desk.saveSettings = async () => {};
+    const x = source(); await sub(x, 'NYMEX', 'PLF7'); desk.marketFor('schwab|' + key); for (const l of x.lines.filter(l => l[0] === 'INC' || l[0] === 'REF')) desk.handle('schwab', l);
+    desk.markets.delete('schwab|' + key);
+    const o = await desk.openReplay({ day: DAY, source: 'schwab', key });
+    await desk.controlReplay({ id: o.id, action: 'seek', value: at + 3e6 });
+    const m = desk.markets.get(o.id);
+    assert.deepEqual([m.inst.tickSize, m.inst.priceDecimals, m.inst.pointValue], [0.1, 1, 50]);
+    assert.deepEqual(Array.from({ length: m.tape.length }, (_, i) => m.tape.tick[i]), [14281, 14282]); assert.equal(m.bbo.bid, 14281);
+    for (const r of desk.replays.values()) { clearTimeout(r.durableTimer); await r.durableWrite; await r.keyframeWrite; r.session.close(); }
+    await desk.replayWrites;
+    // The seek worker builds its own market, from the job.
+    const job = { root, source: 'schwab', key, id: o.id, fromUs: at - 1e6, toUs: at + 3600e6, gridUs: 3600e6, firstUs: at, targetUs: at + 3e6, options: { includeConditionTrades: true, heatHalfWindow: 400, signals: { corrections: false } }, reference: desk.recordedReference('schwab', key), correctionSupport: 'x', sideBasis: 'x', start: { kind: 'fresh', nextGridUs: at + 3600e6 }, keyframes: null, chain: null };
+    const done = await replayInstrument(job), state = Market.adopt(decodeState(done.raw));
+    assert.equal(state.inst.tickSize, 0.1); assert.deepEqual(Array.from({ length: state.tape.length }, (_, i) => state.tape.tick[i]), [14281, 14282]);
+    // Without what the desk kept, this is the defect: 1428.1 on a grid of 0.01.
+    const without = Market.adopt(decodeState((await replayInstrument({ ...job, reference: null })).raw)); assert.equal(without.tape.tick[0], 142810);
+  } finally { await rm(runtime, { recursive: true, force: true }); }
 });
 
 test('refused, each with its reason shown on the market', async () => {
@@ -155,6 +215,18 @@ test('removed: the stream keys go, stocks are untouched, and a removal during Sc
   // Books never go to a future, when the account's level 2 arrives later too.
   twice.s.facts.level2 = true; twice.s.subscribeBooks('/ESZ26');
   assert.equal(twice.stream.subs.some(r => /BOOK/.test(r[0])), false);
+});
+
+test('a poll that answers after the market was removed feeds nothing, and leaves nothing to block adding it back', async () => {
+  const x = source(); await sub(x, 'CME', 'ESZ6'); await settle(); x.lines.length = 0;
+  let answer; x.s.api.quotes = () => new Promise(r => { answer = r; });
+  x.s.polling = false; const polling = x.s.poll();
+  x.s.send({ op: 'unsub', id: 9, ex: 'CME', sym: 'ESZ6' }); x.lines.length = 0;
+  answer({ '/ESZ26': ES }); await polling;
+  assert.deepEqual(x.lines, []); assert.equal(x.s.quote.has('/ESZ26'), false); assert.equal('/ESZ26' in x.s.facts.quotes, false);
+  // Added back: the session values come again.
+  x.s.api.quotes = async () => ({ '/ESZ26': ES }); await sub(x, 'CME', 'ESZ6', 10);
+  assert.ok(of(x.lines, 'SP').length === 1 && of(x.lines, 'OP').length === 1 && of(x.lines, 'HI').length === 1, x.lines.map(l => l[0]).join());
 });
 
 test('reconnect: the new connection asks for the future under the futures services', () => {
@@ -205,6 +277,13 @@ test('the close is dated by the future\'s own session', async () => {
   assert.equal(d('CME', at(19, 30), 7500, 7596.75), '2026-11-03');
   // Grains have their own hours: their regular session ends at 13:20 CT.
   assert.equal(d('CBOT:ZC', at(13, 0), null, 441), '2026-11-02'); assert.equal(d('CBOT:ZC', at(13, 30), 440, 441), '2026-11-03');
+  // First seen between the close and the reopen: undated then; the same value in the next session gets its date, once.
+  const y = source({ now: at(16) }); await sub(y, 'CME', 'ESZ6');
+  assert.deepEqual(of(y.lines, 'SP').map(l => [l[2], l[4]]), [[7596.75, '']]);
+  y.s.data('LEVELONE_FUTURES', at(16, 5), [ES_L1]); assert.equal(of(y.lines, 'SP').length, 1, 'still undated before the reopen');
+  y.s.now = () => at(18); y.s.data('LEVELONE_FUTURES', at(18), [{ key: '/ESZ26', 3: 7600 }]);
+  assert.deepEqual(of(y.lines, 'SP').map(l => [l[2], l[4]]), [[7596.75, ''], [7596.75, '2026-11-03']]);
+  y.s.data('LEVELONE_FUTURES', at(18, 1), [{ key: '/ESZ26', 3: 7601 }]); assert.equal(of(y.lines, 'SP').length, 2);
   // On the line, and a repeat of the value says nothing new.
   const x = source({ now: at(19, 30) }); await sub(x, 'CME', 'ESZ6');
   assert.deepEqual(of(x.lines, 'SP').map(l => [l[1], l[2], l[3], l[4]]), [['CME:ESZ6', 7596.75, 'previous-close', '2026-11-03']]);
@@ -344,6 +423,14 @@ test('the picker: a Schwab product button and a typed contract make a futures ma
   assert.equal(early.m.querySelector('.pick-row.typed'), null);
   doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await early.pending, null);
   answer(); await wait(); conn.request = slow;
+  // A contract Schwab doesn't have, typed under US equities, does not become a stock called ESU6.
+  const missing = await open(null, 'CLU6');
+  assert.equal(missing.m.querySelector('.pick-row.typed'), null);
+  doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await missing.pending, null);
+  // Found on CME (no row for it there in this fake), then switched to US equities: what was found was for the other exchange.
+  const switched = await open('CME', 'CLU6');
+  const [, ex2] = switched.m.querySelectorAll('select'); ex2.value = 'US'; ex2.dispatchEvent({ type: 'change' });
+  doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await switched.pending, null);
   // Select with a slash still typed: nothing, and it says what to do.
   const unpicked = await open(null, '/ES');
   doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await unpicked.pending, null);

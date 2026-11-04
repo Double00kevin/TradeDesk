@@ -9,6 +9,16 @@ export function refFields(r) {
 }
 
 /**
+ * Give a new market what the desk has kept about its instrument (DeskService.rememberReference), before any price: the market stores prices as tick
+ * counts, and a replay of a later day, or of a range that starts after the subscription, never sees the lines that said the tick.
+ * @param {{ inc?: any[][], ref?: any[] } | null | undefined} kept
+ */
+export function seedInstrument(market, kept) {
+  if (kept?.inc?.length) market.setIncrements(kept.inc);
+  if (kept?.ref) market.setReference({ ...refFields(kept.ref), tick: market.inst.tickSize });
+}
+
+/**
  * Apply one recorded message (without its receive time) to a replay market. `resnapshot(market)`: watching windows need a
  * fresh snapshot (a history insert shifts tape positions, a correction changes rows clients already hold). Returns a promise
  * while a large history merge runs in pieces (the replay waits for it), else undefined.

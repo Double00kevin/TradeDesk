@@ -907,6 +907,8 @@ export class SchwabSource {
       this.entitlement(stream);
       if (!this.wanted) { stream.close(); return; }
       this.stream = stream; this.attempt = 0;
+      // A market added while this connection was logging in wasn't in its list.
+      for (const sym of this.subs) if (!stream.subs.get(this.futures.has(sym) ? 'LEVELONE_FUTURES' : 'LEVELONE_EQUITIES')?.keys.has(sym)) this.subscribeLive(stream, sym);
       if (this.facts.level2) for (const sym of this.subs) this.subscribeBooks(sym); // level 2 only when entitled
       this.status('connected', 'login-complete', 'schwab-stream');
     } catch (e) {
@@ -1100,7 +1102,12 @@ export class SchwabSource {
     // Regular-session high/low/open (0 = none yet); the previous close (Schwab field 12 / closePrice, undated) is one input of the 'SP' line.
     for (const [f, line] of [['high', 'HI'], ['low', 'LO'], ['open', 'OP']]) if (cur[f] > 0 && cur[f] !== prev[f]) this.emit([line, key, cur[f], t, 'U']);
     if (future) {
-      if (cur.close > 0 && cur.close !== prev.close) this.emit(['SP', key, cur.close, 'previous-close', futureCloseDate(this.sessionOf(sym), this.now(), prev.close ?? null, cur.close), t, 'U']);
+      // A close that couldn't be dated gets its date once it can be: first seen after the regular close, with the same value in the next session.
+      const changed = cur.close > 0 && cur.close !== prev.close;
+      if (changed || (cur.close > 0 && prev.closeDate === '')) {
+        cur.closeDate = futureCloseDate(this.sessionOf(sym), this.now(), changed ? prev.close ?? null : null, cur.close);
+        if (changed || cur.closeDate) this.emit(['SP', key, cur.close, 'previous-close', cur.closeDate, t, 'U']);
+      }
       if (cur.openInterest >= 0 && cur.openInterest !== prev.openInterest) this.emit(['OI', key, cur.openInterest, t]);
     } else if (cur.close > 0 && cur.close !== prev.close) { this.pcState(sym).quote = { value: cur.close, date: quoteCloseDate(this.now(), prev.close ?? null, cur.close) }; this.emitPreviousClose(sym, t); }
     else this.pcDayRoll();
@@ -1117,7 +1124,7 @@ export class SchwabSource {
     try {
       const res = await this.api.quotes([...this.subs]);
       for (const [sym, row] of Object.entries(res || {})) {
-        const q = row?.quote; if (!q) continue;
+        const q = row?.quote; if (!q || !this.subs.has(sym.toUpperCase())) continue; // removed while this was asked
         const status = typeof q.securityStatus === 'string' ? q.securityStatus : undefined;
         // REST quotes carry `realtime` (true = real time); the stream's `delayed` flag is its opposite.
         this.level1(sym.toUpperCase(), { bid: q.bidPrice, ask: q.askPrice, last: q.lastPrice, bidSize: q.bidSize, askSize: q.askSize, volume: q.totalVolume, quoteTime: q.quoteTime, tradeTime: q.tradeTime,
