@@ -248,7 +248,7 @@ export class Calendar {
 /** (exchange, root) from a session key given as the exchange ('CBOT:ZC', null → 'CBOT', 'ZC'). */
 function splitKey(exchange, root) { if (exchange && exchange.includes(':')) { const k = resolveSession(exchange); return { exchange: k.exchange, root: root ?? k.root }; } return { exchange, root }; }
 /** Daily close for exchanges without a calendar group (TradeDesk's assumption, stated). */
-const FALLBACK_CLOSE = { EUREX: '22:00' };
+const FALLBACK_CLOSE = { EUREX: '22:00', FX: '17:00' };
 function exchangeClockZone(ms, zone) {
   const f = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit' });
   const o = {}; for (const p of f.formatToParts(new Date(ms))) o[p.type] = p.value; return { year: +o.year, month: +o.month, day: +o.day };

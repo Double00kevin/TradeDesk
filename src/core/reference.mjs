@@ -409,6 +409,6 @@ export function instrumentSpec(inst, { bands = null, today = new Date() } = {}) 
     tickTable: table.map(b => ({ from: b.from ? exactText(b.from) : null, to: b.to ? exactText(b.to) : null, tick: exactText(b.tick) })),
     variableTick: table.length > 1, tickValue: tv ? exactText(tv) : null, tickValueText: tv ? formatMoney(tv, inst.currency) + (table.length > 1 ? ' (first band)' : '') : null,
     display: inst.display, fraction: series?.fraction || null, quantity: q,
-    contract: info, basis: inst.source === 'builtin' ? 'built-in table (not source-verified)' : inst.source === 'default' ? 'no reference data yet: defaults (tick 0.01, point value 1) — not market truth' : 'reference data (' + inst.source + ')',
+    contract: info, basis: inst.source === 'builtin' ? 'built-in table (not source-verified)' : inst.source === 'default' ? (inst.exchange === 'FX' ? 'TradeDesk\'s rule for a currency pair: half of Schwab\'s quoted step, Schwab gives no usable tick' : 'no reference data yet: defaults (tick 0.01, point value 1) — not market truth') : 'reference data (' + inst.source + ')',
   };
 }

@@ -50,11 +50,12 @@ export const PRODUCTS = {
 
 /**
  * The price grid of a currency pair (exchange FX). Schwab's tick is not usable (0 for USD/HKD, 0 in every REST quote), and its "last" is the midpoint of bid and
- * ask, half a step off their grid: EUR/USD 1.125755, USD/JPY 158.4285, a close of 1.340879 (November 4, 2026). So a fixed rule, the same after a restart and in a
- * replay: six decimals, or four where a unit of the quote currency is small and a price of thousands would not fit the tape's tick counts.
+ * ask, half a step off their grid: EUR/USD 1.125755, USD/JPY 158.4285 (November 4, 2026). So a fixed rule, the same after a restart and in a replay: half of
+ * Schwab's quoted step, which holds every live price exactly. Quotes have five decimals, or three where a unit of the quote currency is small, so 0.000005 or
+ * 0.0005. Finer than that a normal spread would be 100 steps wide: more than a DOM ladder shows, and more than manual chart scaling allows for.
  */
-const FOUR_DECIMAL_QUOTES = ['JPY', 'HUF', 'KRW', 'IDR', 'VND', 'CLP', 'COP', 'ISK'];
-const pairTick = symbol => (FOUR_DECIMAL_QUOTES.includes(String(symbol).split('/')[1]) ? 0.0001 : 0.000001);
+const SMALL_UNIT_QUOTES = ['JPY', 'HUF', 'KRW', 'IDR', 'VND', 'CLP', 'COP', 'ISK'];
+const pairTick = symbol => (SMALL_UNIT_QUOTES.includes(String(symbol).split('/')[1]) ? 0.0005 : 0.000005);
 
 /** Count of decimal places needed to show a tick size exactly (up to 10). */
 export function decimalsFor(tick) {

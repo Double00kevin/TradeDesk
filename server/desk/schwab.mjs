@@ -14,7 +14,7 @@
 
 import { createHash } from 'node:crypto';
 import { sessionStart, tradingDate, sessionKey, rthWindow } from '../../src/core/session.mjs';
-import { PRODUCTS, parseFutureSymbol, decimalsFor } from '../../src/core/instrument.mjs';
+import { PRODUCTS, parseFutureSymbol, decimalsFor, makeInstrument } from '../../src/core/instrument.mjs';
 import { contractInfo } from '../../src/core/reference.mjs';
 
 export const SCHWAB_TARGET = 'com.tradedesk.local.schwab/oauth_token';
@@ -1156,7 +1156,7 @@ export class SchwabSource {
     const pairs = [...this.subs].filter(sym => this.isPair(sym)); if (!pairs.length || !this.stream || this.pollingPairs) return; this.pollingPairs = true;
     try {
       const res = await this.api.quotes(pairs);
-      for (const [sym, row] of Object.entries(res || {})) { const q = row?.quote, s = sym.toUpperCase(); if (q && this.subs.has(s) && this.isPair(s)) this.level1(s, { open: q.openPrice, close: q.closePrice }, Date.now()); }
+      for (const [sym, row] of Object.entries(res || {})) { const q = row?.quote, s = sym.toUpperCase(); if (q && this.subs.has(s) && this.isPair(s)) this.level1(s, { open: q.openPrice, close: q.closePrice, quoteTime: q.quoteTime }, Date.now()); } // with their own time: the stream's last quote can be yesterday's session
     } catch { /* the next minute asks again */ } finally { this.pollingPairs = false; }
   }
   /**
@@ -1310,8 +1310,11 @@ export class SchwabSource {
     try { row = Object.values(await this.api.quotes([sym]) ?? {}).find(x => x?.assetMainType === 'FOREX') ?? null; } catch { failed = true; }
     if (this.named.get(sym) !== entry) { ack(this.named.has(sym), this.named.has(sym) ? '' : 'removed'); return; }
     if (!row && !failed) { if (!this.subs.has(sym)) this.named.delete(sym); ack(false, 'Schwab has no pair ' + sym); return; }
+    // The tape holds prices as 32-bit tick counts: a price too large for the grid would wrap to nonsense, so it is refused. None of Schwab's pairs was near this on November 4.
+    const top = Math.max(0, ...[row?.quote?.bidPrice, row?.quote?.askPrice, row?.quote?.lastPrice, row?.quote?.closePrice].map(v => finite(v) ?? 0));
+    if (top / makeInstrument('FX', sym).tickSize >= 2 ** 31) { if (!this.subs.has(sym)) this.named.delete(sym); ack(false, sym + ' at ' + top + ' is beyond the desk\'s price grid'); return; }
     const silent = row && !(row.quote?.bidPrice > 0) && !(row.quote?.askPrice > 0) && !(row.quote?.lastPrice > 0);
-    ack(true, silent ? 'Schwab sends no live price for ' + sym + ' at the moment' : '');
+    ack(true, silent ? 'Schwab had no live price for ' + sym + ' when this was added' : '');
     this.emit(['REF', c.id || 0, 0, this.pairRow(sym, row?.reference?.description)]);
     this.subs.add(sym);
     if (this.stream) this.subscribeLive(this.stream, sym);
@@ -1327,7 +1330,7 @@ export class SchwabSource {
    * search does not find pairs. Pairs with a # (the "(Commission)" ones) answer no quote, so they are left out.
    */
   async pairSearchRows(term) {
-    const t = term.replace(/[^A-Z/]/g, ''); if (t.length < 2) return [];
+    const letters = term.replace(/[^A-Z/]/g, ''), t = /^[A-Z]{6}$/.test(letters) ? letters.slice(0, 3) + '/' + letters.slice(3) : letters; if (t.length < 2) return [];
     const asks = t.includes('/') ? [t + '.*'] : t.length === 3 ? [t + '/.*', '.*/' + t] : [t + '.*/.*'];
     const replies = await Promise.allSettled(asks.map(a => this.api.search(a, 'symbol-regex')));
     if (replies.every(r => r.status === 'rejected')) throw replies[0].reason;

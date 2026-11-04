@@ -124,7 +124,11 @@ export class DeskContext {
       ...Object.entries<any>(this.stores.status?.sources || {}).filter(([, s]) => s?.adapter?.label).map(([id, s]) => h('option', { value: id, doc }, String(s.adapter.label))));
     const currentSource = current?.split('|')[0];
     source.value = currentSource === 'sim' || (currentSource && this.stores.status?.sources?.[currentSource]?.adapter) ? currentSource! : this.defaultSource();
-    const exchange = h('select', { doc }, ...KNOWN_EXCHANGES.map(e => h('option', { value: e, doc }, e === 'US' ? 'US equities' : e === 'FX' ? 'Currency pairs' : e)));
+    // Only Schwab has currency pairs: on another source a pair would be a market nothing can feed.
+    const fxOption: any = h('option', { value: 'FX', doc }, 'Currency pairs');
+    const exchange = h('select', { doc }, ...KNOWN_EXCHANGES.filter(e => e !== 'FX').map(e => h('option', { value: e, doc }, e === 'US' ? 'US equities' : e)), fxOption);
+    const showFx = () => { fxOption.hidden = fxOption.disabled = source.value !== 'schwab'; };
+    showFx(); source.addEventListener('change', showFx);
     source.addEventListener('change', () => { if (source.value === 'schwab') exchange.value = 'US'; else if (exchange.value === 'US' || exchange.value === 'FX') exchange.value = 'CME'; showQuick(); });
     const query = h('input', { type: 'search', placeholder: 'Exact contract, product code or description (e.g. ESZ6, NQ, crude)', doc });
     const results = h('div', { class: 'pick-results', doc });
@@ -187,7 +191,7 @@ export class DeskContext {
     const awaitingSchwab = (text: string) => { const t = text.trim(); return source.value === 'schwab' && (/^[A-Za-z]{1,6}\.[A-Za-z]{1,2}$/.test(t) || t.includes('/')) && searchedText !== t || contractUnderUs(t); };
     const typedRow = (text: string) => {
       const stock = slashedStockRow(text);
-      if (stock) return h('div', { class: 'pick-row ref typed', doc, onclick: () => choose('schwab|' + (stock.exchange || 'US') + ':' + stock.symbol) }, h('b', { doc }, stock.symbol), h('span', { doc }, stock.description || ''), h('span', { class: 'dim', doc }, stock.symbol === text.trim().toUpperCase() ? 'US ticker' : 'Schwab writes it with a slash'));
+      if (stock) return h('div', { class: 'pick-row ref typed', doc, onclick: () => choose('schwab|' + (stock.exchange || 'US') + ':' + stock.symbol) }, h('b', { doc }, stock.symbol), h('span', { doc }, stock.description || ''), h('span', { class: 'dim', doc }, stock.exchange === 'FX' ? 'Currency pair' : stock.symbol === text.trim().toUpperCase() ? 'US ticker' : 'Schwab writes it with a slash'));
       if (awaitingSchwab(text) || quoteOnlyRow({ symbol: text }, source.value)) return null;
       const d: any = decideTyped(text, exchange.value, lastRows);
       if (d.status === 'resolved') return h('div', { class: 'pick-row ref typed', doc, onclick: () => choose(source.value + '|' + d.exchange + ':' + d.symbol) }, h('b', { doc }, d.symbol), h('span', { doc }, d.reason), h('span', { class: 'dim', doc }, (d.info.kind === 'stock' ? 'Stock/ETF' : 'Future') + ' · ' + d.exchange + ' (exact)'), info({ exchange: d.exchange, symbol: d.symbol, type: d.info.kind === 'stock' ? 'Stock' : 'Future' }));

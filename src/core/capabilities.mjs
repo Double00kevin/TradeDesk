@@ -78,7 +78,7 @@ const SCHWAB_FOREX = {
   trades: ['no', 'Schwab sends no trades for a currency pair: its last price is the midpoint of bid and ask, and its volume is always 0.'],
   quotes: ['yes', 'Bid, ask and their midpoint (LEVELONE_FOREX, or 2 s REST polling when the streamer is unavailable). Schwab says 1,000,000 for every size, so no size is shown.'],
   depth: ['no', 'Schwab offers no book for currency pairs.'],
-  barHistory: ['conditional', 'Schwab answers no price history for a currency pair: a chart is built from the prices the desk has seen since it last started.'],
+  barHistory: ['conditional', 'Schwab answers no price history for a currency pair: a chart is built only from the prices the desk has seen.'],
   greeksOI: ['no', 'Schwab has no options or open interest for a currency pair.'],
   session: ['conditional', 'TradeDesk\'s own table: from 17:00 New York, Sunday to Friday, no holidays (src/core/session.mjs).'],
 };

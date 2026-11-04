@@ -41,11 +41,14 @@ const sub = async (x, sym, id = 5) => { x.s.send({ op: 'sub', id, ex: 'FX', sym 
 
 test('the instrument: the desk\'s own rule, so every price Schwab sends sits on the grid, after a restart and in a replay too', () => {
   const eur = makeInstrument('FX', 'EUR/USD'), jpy = makeInstrument('FX', 'USD/JPY'), gbpJpy = makeInstrument('FX', 'GBP/JPY'), huf = makeInstrument('FX', 'USD/HUF');
-  assert.deepEqual([eur.tickSize, eur.priceDecimals, eur.type, eur.currency, eur.pointValue, eur.display, eur.group], [0.000001, 6, 'Forex', 'USD', 1, 'decimal', 'Forex']);
-  assert.deepEqual([jpy.tickSize, jpy.priceDecimals, jpy.currency], [0.0001, 4, 'JPY']);
-  assert.equal(gbpJpy.tickSize, 0.0001); assert.equal(huf.tickSize, 0.0001);
-  // Real prices, each on its grid, read back exactly: 1.125755 is 1125755 millionths; 158.4285 is 1584285 ten-thousandths.
-  for (const [inst, price, ticks] of [[eur, 1.125755, 1125755], [eur, 1.340879, 1340879], [eur, 1.127295, 1127295], [jpy, 158.4285, 1584285], [jpy, 158.7435, 1587435], [huf, 322.4965, 3224965]]) assert.equal(Math.round(price / inst.tickSize), ticks, inst.symbol + ' ' + price);
+  assert.deepEqual([eur.tickSize, eur.priceDecimals, eur.type, eur.currency, eur.pointValue, eur.display, eur.group], [0.000005, 6, 'Forex', 'USD', 1, 'decimal', 'Forex']);
+  assert.deepEqual([jpy.tickSize, jpy.priceDecimals, jpy.currency], [0.0005, 4, 'JPY']);
+  assert.equal(gbpJpy.tickSize, 0.0005); assert.equal(huf.tickSize, 0.0005);
+  // Real live prices, each on its grid and read back exactly: 1.125755 / 0.000005 = 225151; 158.4285 / 0.0005 = 316857. A real close of 1.340879 is the one that rounds, to 1.34088.
+  for (const [inst, price, ticks] of [[eur, 1.125755, 225151], [eur, 1.127295, 225459], [jpy, 158.4285, 316857], [jpy, 158.7435, 317487], [huf, 322.4965, 644993]]) { assert.equal(Math.round(price / inst.tickSize), ticks, inst.symbol + ' ' + price); assert.equal((ticks * inst.tickSize).toFixed(inst.priceDecimals), price.toFixed(inst.priceDecimals)); }
+  assert.equal(Math.round(1.340879 / eur.tickSize), 268176);
+  // A real spread is a few dozen steps: EUR/USD 1.12571 to 1.12583 is 24, USD/JPY 158.422 to 158.435 is 26.
+  assert.equal(Math.round((1.12583 - 1.12571) / eur.tickSize), 24); assert.equal(Math.round((158.435 - 158.422) / jpy.tickSize), 26);
   // Every tick count fits the tape's 32 bits for a price well beyond any real one.
   assert.ok(Math.round(20 / makeInstrument('FX', 'USD/MXN').tickSize) < 2 ** 31 && Math.round(20000 / makeInstrument('FX', 'USD/IDR').tickSize) < 2 ** 31);
   // Other exchanges are as they were.
@@ -96,8 +99,8 @@ test('lines reach the real market on the right grid, with no size and no side in
   x.s.named.set('EUR/USD', { key: 'FX:EUR/USD', exchange: 'FX', symbol: 'EUR/USD', root: 'EUR/USD' }); x.s.named.set('USD/JPY', { key: 'FX:USD/JPY', exchange: 'FX', symbol: 'USD/JPY', root: 'USD/JPY' }); x.s.subs.add('EUR/USD'); x.s.subs.add('USD/JPY');
   x.s.data('LEVELONE_FOREX', 1793801468500, [EUR_L1, { key: 'USD/JPY', 1: 158.422, 2: 158.435, 3: 158.4285, 8: 1793801469460, 9: 1793801469460, 10: 158.7435, 11: 157.3835 }]);
   for (const l of x.lines) (l[1] === 'FX:EUR/USD' ? eur : jpy).apply(l);
-  assert.equal(eur.tape.tick[0], 1125815); assert.equal(eur.bbo.bid, 1125750); assert.equal(eur.bbo.ask, 1125880); assert.equal(eur.tape.size[0], 0); assert.equal(eur.tape.flags[0], 4);
-  assert.equal(jpy.tape.tick[0], 1584285); assert.equal(jpy.bbo.bid, 1584220);
+  assert.equal(eur.tape.tick[0], 225163); assert.equal(eur.bbo.bid, 225150); assert.equal(eur.bbo.ask, 225176); assert.equal(eur.tape.size[0], 0); assert.equal(eur.tape.flags[0], 4);
+  assert.equal(jpy.tape.tick[0], 316857); assert.equal(jpy.bbo.bid, 316844);
   assert.equal(eur.stats.exchangeVolume ?? null, null);
 });
 
@@ -109,6 +112,11 @@ test('while streaming, the open and close come from REST once a minute, dated by
   await x.s.pollPairs();
   assert.deepEqual(of(x.lines, 'SP').map(l => [l[2], l[4]]), [[1.1201, '2026-11-03']]); assert.deepEqual(of(x.lines, 'OP').map(l => l[2]), [1.1205]);
   assert.equal(of(x.lines, 'BB').length, 0, 'the prices stay the stream\'s');
+  // A value polled before the new session's first stream quote carries REST's time, not the stream's yesterday, so the market keeps it after it rolls.
+  const r = source({ now: at(4, 16, 59) }), market = new Market('FX:EUR/USD', {}); r.s.onLine(l => { if (l[1] === 'FX:EUR/USD') market.apply(l); }); await sub(r, 'EUR/USD');
+  r.s.data('LEVELONE_FOREX', at(4, 16, 59), [{ key: 'EUR/USD', 3: 1.1258, 8: at(4, 16, 59), 9: at(4, 16, 59) }]); r.lines.length = 0;
+  r.s.now = () => at(4, 17, 1); r.s.api.quotes = async () => ({ 'EUR/USD': { ...EUR, quote: { ...EUR.quote, openPrice: 1.13, quoteTime: at(4, 17, 1) } } }); await r.s.pollPairs();
+  assert.deepEqual(of(r.lines, 'OP').map(l => [l[2], l[3]]), [[1.13, at(4, 17, 1) * 1000]]);
   // First seen between the end of the regular hours and the new day: undated, then dated when the new day's quote comes.
   const y = source({ now: at(4, 16, 30) }); await sub(y, 'EUR/USD');
   assert.deepEqual(of(y.lines, 'SP').map(l => [l[2], l[4]]), [[1.11847, '']]);
@@ -132,9 +140,12 @@ test('refused or quiet, each with its reason; removing a pair leaves the rest al
   const b = source(); await sub(b, 'EUR/MXN#'); assert.deepEqual(ack(b), [false, 'EUR/MXN# is not a currency pair: write it as EUR/USD']);
   const c = source(); await sub(c, 'XAU/USD'); assert.deepEqual(ack(c), [false, 'Schwab has no pair XAU/USD']); assert.equal(c.s.named.size, 0); assert.deepEqual(c.stream.subs, []);
   // A pair with zeros today can come alive: on the desk, and saying so.
-  const d = source(); await sub(d, 'USD/TRY'); assert.deepEqual(ack(d), [true, 'Schwab sends no live price for USD/TRY at the moment']); assert.equal(of(d.lines, 'BB').every(l => l[3] === null), true); assert.equal(of(d.lines, 'LP').length, 0); assert.equal(d.stream.subs.length, 1);
+  const d = source(); await sub(d, 'USD/TRY'); assert.deepEqual(ack(d), [true, 'Schwab had no live price for USD/TRY when this was added']); assert.equal(of(d.lines, 'BB').every(l => l[3] === null), true); assert.equal(of(d.lines, 'LP').length, 0); assert.equal(d.stream.subs.length, 1);
   // Schwab not answering: the grid is the desk's own, so it goes on.
   const e = source({ rows: { 'EUR/USD': 'fail' } }); await sub(e, 'EUR/USD'); assert.deepEqual(ack(e), [true, '']); assert.deepEqual(of(e.lines, 'REF')[0][3].slice(0, 2), ['FX', 'EUR/USD']); assert.equal(e.stream.subs.length, 1);
+  // A price too large for the grid is refused, not wrapped to nonsense: 0.000005 × 2^31 is about 10,737.
+  const big = source({ rows: { 'USD/XXX': { assetMainType: 'FOREX', symbol: 'USD/XXX', quote: { bidPrice: 89500, askPrice: 89510, lastPrice: 89505 }, reference: {} } } }); await sub(big, 'USD/XXX');
+  assert.deepEqual(ack(big), [false, 'USD/XXX at 89510 is beyond the desk\'s price grid']); assert.equal(big.s.named.size, 0); assert.deepEqual(big.stream.subs, []);
   // Removed: its key goes, late records go nowhere, and a stock on the same connection is untouched.
   const f = source(); await sub(f, 'EUR/USD'); f.s.send({ op: 'sub', id: 6, ex: 'US', sym: 'SPY' }); await settle(); f.s.data('LEVELONE_FOREX', 1, [EUR_L1]);
   f.s.send({ op: 'unsub', id: 7, ex: 'FX', sym: 'EUR/USD' });
@@ -165,6 +176,7 @@ test('search: by code on either side, by the start of a pair; no # rows; under U
   assert.deepEqual((await ask('FX', 'JPY')).map(r => r[1]), ['CHF/JPY', 'USD/JPY']);
   assert.deepEqual((await ask('FX', 'EUR/U')).map(r => r[1]), ['EUR/USD']);
   assert.deepEqual((await ask('FX', 'EU')).map(r => r[1]), ['EUR/CAD', 'EUR/USD']);
+  assert.deepEqual((await ask('FX', 'EURUSD')).map(r => r[1]), ['EUR/USD']);
   assert.deepEqual(await ask('FX', 'E'), []); assert.deepEqual(said, []);
   assert.deepEqual((await ask('US', 'EUR/')).map(r => [r[0], r[1], r[4]]), [['FX', 'EUR/USD', 'Forex'], ['US', 'EUR/MXN#', 'Forex'], ['FX', 'EUR/CAD', 'Forex']], 'a # row stays Schwab\'s, details only');
   x.s.api.search = async () => { throw Error('http-500'); }; x.lines.length = 0; x.s.send({ op: 'search', id: 32, ex: 'FX', terms: [{ term: 'EUR' }] }); await settle(); assert.deepEqual(of(x.lines, 'SR')[0], ['SR', 32, 'FX', 7, []]);
@@ -190,6 +202,27 @@ test('the DOM footer speaks of the stock books on a stock only', async () => {
   for (const exchange of ['CME', 'FX']) assert.doesNotMatch(coverage(b, src, { exchange, tickSize: 0.25 }, 'schwab', fmt).text, /NYSE|Nasdaq/, exchange);
 });
 
+test('market state: open through to 17:00 New York, closed for the weekend, on the calendar and on the DOM alike', async () => {
+  installFakeDom();
+  const { deskCalendar } = await import('../src/desk/calendar-install.ts'), { marketOpen } = await import('../src/desk/dom.ts');
+  const at = (d, h, m = 0) => Date.UTC(2026, 10, d, h + 5, m); // New York, November. The 4th is a Wednesday, the 6th a Friday, the 8th a Sunday.
+  for (const [t, state] of [[at(4, 9), 'open'], [at(4, 16, 30), 'open'], [at(4, 18), 'open'], [at(6, 16, 30), 'open'], [at(6, 17, 30), 'closed'], [at(7, 12), 'closed'], [at(8, 16), 'closed'], [at(8, 17, 30), 'open']]) {
+    assert.equal(deskCalendar.marketState('FX', 'EUR/USD', t).state, state, new Date(t).toISOString());
+    assert.equal(marketOpen('FX', t), state === 'open', 'DOM ' + new Date(t).toISOString());
+  }
+});
+
+test('chart scaling: a chart fitted wider than the usual floor does not jump when the axis is wheeled, and can come back', async () => {
+  const { doc } = installFakeDom(); const { Chart } = await import('../src/desk/chart/chart.ts'), { defaultChartConfig } = await import('../src/desk/chart/types.ts'), { MarketStore } = await import('../src/desk/store.ts');
+  const root = doc.createElement('div'); root.clientWidth = 900; root.clientHeight = 500; doc.body.append(root);
+  const c = new Chart(root, { ...defaultChartConfig(), historyDays: 0, panes: [], profiles: [], studies: [] }, { requestHistory: async () => [], onConfig() {} });
+  const store = new MarketStore('schwab|FX:USD/MXN'); Object.assign(store, { inst: makeInstrument('FX', 'USD/MXN'), sessionStart: sessionStart('FX') * 1000, ready: true, version: 1 }); c.setStore(store); c.frame();
+  const wheel = deltaY => c.wheel({ ctrlKey: true, deltaY, offsetX: 100, offsetY: 100, preventDefault() {}, shiftKey: false });
+  c.view.tickPx = 0.0029; wheel(1); assert.ok(c.view.tickPx <= 0.0029, 'no jump to 0.05: ' + c.view.tickPx); wheel(-400); assert.ok(c.view.tickPx > 0.0029);
+  c.view.tickPx = 1; wheel(4000); assert.equal(c.view.tickPx, 0.05, 'an ordinary chart keeps its floor');
+  c.destroy?.();
+});
+
 test('a recording comes back under its own name and replays on the right prices, with nothing kept but the rule', async () => {
   for (const f of [recordingKey, folderKey]) { assert.equal(f('FX_EUR_USD'), 'FX:EUR/USD'); assert.equal(f('US_BRK_B'), 'US:BRK/B'); assert.equal(f('CME_ESZ6'), 'CME:ESZ6'); }
   const runtime = await mkdtemp(join(tmpdir(), 'td-schwab-pair-')), root = join(runtime, 'live-store'), key = 'FX:EUR/USD', DAY = '2026-11-05', at = Date.parse(DAY + 'T15:00:00Z') * 1000;
@@ -202,8 +235,8 @@ test('a recording comes back under its own name and replays on the right prices,
     const o = await desk.openReplay({ day: DAY, source: 'schwab', key });
     await desk.controlReplay({ id: o.id, action: 'seek', value: at + 3e6 });
     const m = desk.markets.get(o.id);
-    assert.deepEqual([m.inst.tickSize, m.inst.priceDecimals, m.inst.type], [0.000001, 6, 'Forex']);
-    assert.deepEqual(Array.from({ length: m.tape.length }, (_, i) => m.tape.tick[i]), [1125755, 1125815]); assert.equal(m.bbo.bid, 1125750);
+    assert.deepEqual([m.inst.tickSize, m.inst.priceDecimals, m.inst.type], [0.000005, 6, 'Forex']);
+    assert.deepEqual(Array.from({ length: m.tape.length }, (_, i) => m.tape.tick[i]), [225151, 225163]); assert.equal(m.bbo.bid, 225150);
     for (const r of desk.replays.values()) { clearTimeout(r.durableTimer); await r.durableWrite; await r.keyframeWrite; r.session.close(); }
     await desk.replayWrites;
   } finally { await rm(runtime, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
@@ -212,8 +245,8 @@ test('a recording comes back under its own name and replays on the right prices,
 test('a desk market: the Schwab pair with its own session; gamma says a pair has no options', async () => {
   const desk = new DeskService({ runtime: join(tmpdir(), 'td-unused-' + process.pid), bridgeExe: 'none', bridgeConfig: 'none' }); desk.saveSettings = async () => {};
   const m = desk.marketFor('schwab|FX:EUR/USD');
-  assert.equal(m.inst.tickSize, 0.000001); assert.equal(m.sessionStart, sessionStart('FX') * 1000);
-  const sent = [], service = { markets: new Map([['schwab|FX:EUR/USD', { inst: makeInstrument('FX', 'EUR/USD'), lastTick: 1125755, center: () => null, stats: {} }]]), sources: new Map([['schwab', { send: c => sent.push(c) }]]), sent, nextRequest: 1, sourceStatus: { schwab: { state: 'connected' } }, request: async () => ({ instruments: [] }), settings: { schwab: { chainSchedule: { enabled: true, maxSymbols: 6 } } } };
+  assert.equal(m.inst.tickSize, 0.000005); assert.equal(m.sessionStart, sessionStart('FX') * 1000);
+  const sent = [], service = { markets: new Map([['schwab|FX:EUR/USD', { inst: makeInstrument('FX', 'EUR/USD'), lastTick: 225151, center: () => null, stats: {} }]]), sources: new Map([['schwab', { send: c => sent.push(c) }]]), sent, nextRequest: 1, sourceStatus: { schwab: { state: 'connected' } }, request: async () => ({ instruments: [] }), settings: { schwab: { chainSchedule: { enabled: true, maxSymbols: 6 } } } };
   const gex = new GexService(service); gex.log = () => {};
   for (const mode of ['auto', 'cme', 'schwab-fop']) { const r = await gex.refresh('schwab|FX:EUR/USD', mode); assert.equal(r.status, 'unavailable', mode); assert.equal(gex.boards.has('schwab|FX:EUR/USD') || gex.fopBoards.has('schwab|FX:EUR/USD'), false, mode); }
   assert.match((await gex.refresh('schwab|FX:EUR/USD', 'auto')).reason, /a currency pair has no options/);
@@ -256,10 +289,12 @@ test('the picker: Currency pairs lists them; a typed pair selects its own market
   assert.equal(await listed.pending, 'schwab|FX:EUR/USD');
   // Typed in full and selected, under either exchange.
   for (const ex of ['FX', null]) { const typed = await open(ex, 'EUR/USD'); doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await typed.pending, 'schwab|FX:EUR/USD', String(ex)); }
+  const label = await open('FX', 'EUR/USD'); assert.match(label.m.querySelector('.pick-row.typed').textContent, /Currency pair/); assert.doesNotMatch(label.m.querySelector('.pick-row.typed').textContent, /US ticker/); label.m.querySelector('.pick-row.typed').click(); assert.equal(await label.pending, 'schwab|FX:EUR/USD');
   // Not found: nothing, whichever exchange.
   const none = await open('FX', 'XAU/USD'); doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await none.pending, null);
   const bad = await open(null, 'XAU/USD'); doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await bad.pending, null);
-  // Back on Rithmic, the exchange goes back to one it has.
-  const back = await open('FX'); const [source, exchange] = back.m.querySelectorAll('select'); source.value = 'rithmic'; source.dispatchEvent({ type: 'change' }); assert.equal(exchange.value, 'CME');
+  // Back on Rithmic, the exchange goes back to one it has, and Currency pairs is not offered: nothing there could feed one.
+  const back = await open('FX'); const [source, exchange] = back.m.querySelectorAll('select'), fx = exchange.querySelectorAll('option').find(o => o.textContent === 'Currency pairs');
+  assert.equal(fx.hidden, false); source.value = 'rithmic'; source.dispatchEvent({ type: 'change' }); assert.equal(exchange.value, 'CME'); assert.equal(fx.hidden, true);
   doc.querySelector('.modal-shade .btn.outline').click(); await back.pending;
 });

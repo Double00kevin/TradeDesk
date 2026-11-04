@@ -4,22 +4,23 @@ Part 3 of 3 of step 4 of the Schwab work: class shares and futures are done, and
 
 ## What you see
 
-- **Instrument picker, Schwab:** choose "Currency pairs" and type a code (`EUR` lists every pair with the euro on either side) or the start of a pair (`EUR/U`). Typing `EUR/USD` and pressing Select works under US equities too.
-- **A chart on it:** `EUR/USD · FX` with the badge `LIVE L1 · SCHWAB`, candles built from the prices Schwab sends. Six decimals, or four for yen pairs: `1.125755`, `158.4285`.
+- **Instrument picker, Schwab:** choose "Currency pairs" and type a code (`EUR` lists every pair with the euro on either side) or the start of a pair (`EUR/U`). Typing `EUR/USD` and pressing Select works under US equities too, and `EURUSD` finds it under Currency pairs. Only the Schwab source offers Currency pairs.
+- **A chart on it:** `EUR/USD · FX` with the badge `LIVE L1 · SCHWAB`, candles built from the prices Schwab sends. Six decimals, or four for yen pairs: `1.125755`, `158.4285`, on a grid of half Schwab's quoted step, so a normal spread is about 26 steps.
 - **A chart starts empty and stays what the desk has seen.** Schwab keeps no history for pairs, at any bar size. The chart says so. After a desk restart it starts empty again; the recording keeps the prices, and a replay shows them.
 - **What Schwab doesn't give for pairs, in the instrument dialog too:** trades, sides, sizes, volume, a book, options. Its "last" is the midpoint of bid and ask, not a trade.
-- **Pairs with no price today**, such as `USD/TRY` and `USD/INR`, go on the desk and say "Schwab sends no live price". Pairs with a `#` have no quote and show details only.
+- **Pairs with no price today**, such as `USD/TRY` and `USD/INR`, go on the desk empty, and the Session stats panel says "Schwab had no live price when this was added". Pairs with a `#` have no quote and show details only.
 
 ## Also in this batch
 
 - **The DOM footer** no longer mentions the NYSE and Nasdaq books on a future or a pair.
 - **The futures report and protocol** are corrected: a Schwab chart added mid-session is not blank, and a contract's history before a roll is the front contract's.
 - **`schwab-look`** no longer reads streams, since all its services feed live markets now.
+- **Chart scaling:** dragging or wheeling the price axis no longer jumps when the chart is already fitted to a range wider than the usual limit, and the fit-to-range action reaches wider ranges. On any market.
 
 ## What changed
 
 - `server/desk/schwab.mjs`: `forexFields`, `subPair`, `pairRef`, `pairRow`, `pairSearchRows`, `pollPairs`. The map of named markets (`futures`) is now `named`, and holds both.
-- `src/core/instrument.mjs`: the grid rule for a pair. `src/core/session.mjs`: the `FX` table. `src/core/reference.mjs`, `src/core/capabilities.mjs`: a pair's contract, unit and capability rows.
+- `src/core/instrument.mjs`: the grid rule for a pair. `src/core/session.mjs`, `src/core/calendar.mjs`: the `FX` table and its 17:00 close. `src/core/reference.mjs`, `src/core/capabilities.mjs`: a pair's contract, unit and capability rows.
 - `server/desk/recorder.mjs`, `scripts/acceptance/lib/recording.mjs`: `FX_EUR_USD` reads back as `FX:EUR/USD`.
 - `server/desk/keyframes.mjs`: the replay engine goes to version 22, since the session and instrument files changed. Results for existing markets are the same, but the desk rebuilds its saved seek points after this install, and seeks are slower until it has.
 - `server/desk/gex.mjs`, `server/desk/service.mjs`, `src/desk/context.ts`, `src/desk/instrument-info.ts`, `src/desk/dom.ts`, `src/desk/chart/chart.ts`, `src/desk/main.ts`: gamma's reason, the details dialog, the picker, the footer, the chart's note, the tooltip.
@@ -39,7 +40,12 @@ The local gate and the review are reported on the PR. `tests/desk-schwab-forex.t
 - **The session is TradeDesk's own table:** no holidays and no early closes.
 - **Search is by code or pair, not by name.** Schwab's name search does not find pairs.
 - **VWAP and volume-based studies have nothing to work on.** Schwab gives no volume for a pair.
-- **A price with more decimals than the grid rounds** to it. None was seen on a live price.
+- **A price with more decimals than the grid rounds** to it. None was seen on a live price; a close such as `1.340879` reads `1.34088`, off by at most 0.0000025.
+- **A pair priced too high for the grid is refused with the reason.** None was near it on November 4: of 54 quote currencies searched, Schwab lists none priced high enough to reach it (no IDR, VND, TZS, UGX or LBP pairs).
+- **The DOM ladder has no book for a pair,** so it shows only the bid, ask and last rows. The chart's bid and ask tags need a chart zoomed in far enough to separate them, as on any market.
+- **"Trades" in Session stats counts price updates for a pair,** as it does for a Schwab stock. They are not trades. Not changed here.
+- **The "no live price" note says what was true when the pair was added,** and does not follow it afterwards. A pair that goes quiet later says nothing.
+- **A pair typed under a futures exchange** ends with "pick it from the list" over an empty list. Choose Currency pairs instead.
 
 ## Desk checklist
 

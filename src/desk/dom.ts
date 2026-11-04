@@ -231,7 +231,7 @@ export class DomNav {
  * Session length (minutes from the session open) per exchange family; the market is open inside it. With the exchange
  * calendar installed (desk pages), its market state instead (holidays, holiday halts, early closes), reused per second.
  */
-const SESSION_MINUTES: Record<string, number> = { EUREX: 20 * 60 + 50, US: 16 * 60 };
+const SESSION_MINUTES: Record<string, number> = { EUREX: 20 * 60 + 50, US: 16 * 60, FX: 24 * 60 };
 const openCache = new Map<string, [number, boolean]>();
 export function marketOpen(exchange: string, ms: number) {
   const cal: any = sessionCalendar();
