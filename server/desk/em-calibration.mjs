@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { unpackChain, anchorChain } from '../../src/core/gex.mjs';
 import { EM_CALIBRATION_VERSION, planObservations, observe, calibrationReport } from '../../src/core/em-calibration.mjs';
 
-const gunzipAsync = promisify(gunzip), SAFE = /^[A-Za-z0-9$._-]{1,40}$/;
+const gunzipAsync = promisify(gunzip), SAFE = /^[A-Za-z0-9$._~-]{1,40}$/;
 export const ledgerPath = runtime => join(runtime, 'desk', 'em-calibration.json');
 
 async function loadLedger(runtime) {

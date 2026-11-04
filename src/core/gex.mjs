@@ -373,7 +373,7 @@ export function selectChain(chain, sel = {}) {
  * the `strikes` strikes nearest the price, calls and puts. Oldest expiry first, then nearest the price.
  */
 export function optionBookChoices(chain, nowMs, { expiries = 3, strikes = 10 } = {}) {
-  const spot = chain?.spot, live = (chain?.contracts || []).filter(c => /^[A-Z.]{1,6} {0,5}\d{6}[CP]\d{8}$/.test(c.symbol || '') && /^\d{4}-\d{2}-\d{2}$/.test(c.expiration || '') && nowMs < optionExpiryMs(c.expiration, c.settlement));
+  const spot = chain?.spot, live = (chain?.contracts || []).filter(c => /^[A-Z./]{1,6} {0,5}\d{6}[CP]\d{8}$/.test(c.symbol || '') && /^\d{4}-\d{2}-\d{2}$/.test(c.expiration || '') && nowMs < optionExpiryMs(c.expiration, c.settlement));
   const dist = c => Math.abs(c.strike - spot), out = [];
   for (const exp of [...new Set(live.map(c => c.expiration))].sort().slice(0, expiries)) {
     const list = live.filter(c => c.expiration === exp), keep = new Set([...new Set(list.map(c => c.strike))].sort((a, b) => Math.abs(a - spot) - Math.abs(b - spot) || a - b).slice(0, strikes));

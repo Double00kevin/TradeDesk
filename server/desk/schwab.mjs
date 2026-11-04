@@ -540,11 +540,11 @@ export function optionFields(r) {
   if ('volume' in out) out.volume = Math.round(out.volume);
   if ('oi' in out) out.oi = Math.round(out.oi);
   if (typeof r.delayed === 'boolean') out.delayed = r.delayed;
-  const pc = /^[A-Z.]{1,6} *\d{6}([CP])\d{8}$/.exec(out.key)?.[1]; if (pc) out.putCall = pc === 'C' ? 'CALL' : 'PUT';
+  const pc = /^[A-Z./]{1,6} *\d{6}([CP])\d{8}$/.exec(out.key)?.[1]; if (pc) out.putCall = pc === 'C' ? 'CALL' : 'PUT';
   return out;
 }
 /** Schwab option symbol: root padded to 6, YYMMDD, C/P, strike × 1000 in 8 digits (`SPY   261023C00580000`). */
-export const OPTION_SYMBOL = /^[A-Z.]{1,6} {0,5}\d{6}[CP]\d{8}$/;
+export const OPTION_SYMBOL = /^[A-Z./]{1,6} {0,5}\d{6}[CP]\d{8}$/;
 /** Level-2 BOOK fields (NASDAQ_BOOK / NYSE_BOOK, delivery Whole: throttled aggregated snapshots by price). */
 export const BOOK_FIELDS = '0,1,2,3';
 export const BOOK_SERVICES = ['NASDAQ_BOOK', 'NYSE_BOOK'];
@@ -725,10 +725,14 @@ const SYMBOL = /^[A-Z$/][A-Z0-9.\-]{0,11}$/;
  */
 export const historyFrequency = period => [30, 15, 10, 5].find(f => Number.isInteger(period) && period % f === 0) ?? 1;
 const SEARCH_TYPES = { ETF: 'ETF', INDEX: 'Index', FUTURE: 'Future', FOREX: 'Forex' };
+/** Currency codes, to tell a pair from a preferred share: EUR/USD against JPM/PRJ have the same shape. */
+const CURRENCIES = new Set(['USD', 'EUR', 'JPY', 'GBP', 'AUD', 'CAD', 'CHF', 'NZD', 'HKD', 'SGD', 'SEK', 'NOK', 'DKK', 'MXN', 'ZAR', 'TRY', 'PLN', 'CZK', 'HUF', 'CNH', 'CNY', 'THB', 'ILS', 'RON', 'RUB', 'INR', 'KRW', 'BRL']);
+/** A stock Schwab writes with a slash: class shares and preferreds (BRK/B, BF/B, JPM/PRJ). Seen as EQUITY November 3, where BRK.B is an invalid symbol. */
+export const slashedStock = sym => { const m = /^([A-Z][A-Z0-9]{0,5})\/([A-Z]{1,4})$/.exec(String(sym)); return Boolean(m) && !(CURRENCIES.has(m[1]) && CURRENCIES.has(m[2])); };
 /** A future, a currency pair or the like: details and quotes through Schwab, not yet a market on the desk. */
-export const quoteOnlySymbol = sym => String(sym).includes('/');
-/** A search term that names one of those: a slash and no spaces. Only such a term lists futures and pairs, so a stock search is not crowded by them. */
-const quoteOnlyTerm = term => quoteOnlySymbol(term) && !/\s/.test(term);
+export const quoteOnlySymbol = sym => String(sym).includes('/') && !slashedStock(sym);
+/** A search term with a slash and no spaces names a future, a pair or a slashed stock. Only such a term lists futures and pairs, so a stock search is not crowded by them. */
+const quoteOnlyTerm = term => String(term).includes('/') && !/\s/.test(term);
 /** Sort key of a future's symbol by its expiry; anything else sorts last in its given order. */
 const FUTURE_MONTHS = 'FGHJKMNQUVXZ';
 const futureRoot = sym => /^(\/[A-Z0-9]+?)[FGHJKMNQUVXZ]\d{2}$/.exec(sym)?.[1] ?? null;
@@ -1119,6 +1123,9 @@ export class SchwabSource {
    */
   async findInstruments(term) {
     const rows = r => Array.isArray(r?.instruments) ? r.instruments : Array.isArray(r) ? r : r?.symbol ? [r] : [];
+    // BRK.B is BRK/B at Schwab. If that finds nothing the dots are part of a name, such as A.O SMITH, and the term goes on as typed.
+    const dotted = /^([A-Z]{1,6})\.([A-Z]{1,2})$/.exec(term);
+    if (dotted) { const found = rows(await this.api.search(dotted[1] + '/' + dotted[2] + '.*', 'symbol-regex').catch(() => null)).filter(x => x?.symbol && (x.assetType === 'EQUITY' || x.assetType === 'ETF')); if (found.length) return found; }
     if (quoteOnlyTerm(term)) {
       const asRegex = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '.*'; // what was typed is the symbol's start, $ included
       // Each symbol once (Schwab listed /ESZ26 twice); the product typed first, so /ES lists the E-mini before /ESK, nearest contract first.
@@ -1200,7 +1207,7 @@ export class SchwabSource {
     const sym = String(c.sym || '').toUpperCase(), key = 'US:' + sym;
     switch (c.op) {
       case 'sub':
-        if (c.ex !== 'US' || !SYMBOL.test(sym) || quoteOnlySymbol(sym)) { ack(false, 'equities and ETFs only (exchange US)'); return true; }
+        if (c.ex !== 'US' || !(SYMBOL.test(sym) || slashedStock(sym)) || quoteOnlySymbol(sym)) { ack(false, 'equities and ETFs only (exchange US)'); return true; }
         this.subs.add(sym);
         if (this.stream) { this.stream.subscribe('LEVELONE_EQUITIES', sym, EQUITY_QUOTE_FIELDS); this.stream.subscribe('CHART_EQUITY', sym, EQUITY_CHART_FIELDS); this.subscribeBooks(sym); }
         ack(true); this.emit(['REF', c.id || 0, 0, this.refRow(sym)]);

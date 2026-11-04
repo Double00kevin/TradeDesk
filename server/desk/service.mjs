@@ -826,7 +826,7 @@ export class DeskService {
         case 'schwab-hours': return reply({ ok: true, hours: this.sourceStatus.schwab?.state === 'connected' ? await this.sources.get('schwab').refreshHours() : null });
         case 'schwab-expirations': {
           if (this.sourceStatus.schwab?.state !== 'connected') throw Error('Schwab is not connected');
-          const sym = String(m.symbol || '').toUpperCase(); if (!/^\$?[A-Z]{1,6}$/.test(sym)) throw Error('Invalid symbol');
+          const sym = String(m.symbol || '').toUpperCase(); if (!/^\$?[A-Z]{1,6}(\/[A-Z]{1,4})?$/.test(sym)) throw Error('Invalid symbol');
           return reply({ ok: true, symbol: sym, expirations: await this.sources.get('schwab').expirations(sym) });
         }
         case 'gex-chain': { // option chain for the gamma panel's profiles; at = null (current) or a captured time (ms)

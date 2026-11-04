@@ -14,6 +14,7 @@
 //                  sufficiency rule (insufficient sessions until 20 daily pairs / 10 sessions + 100 windows).
 // Expected values come from the files and the documents only: nothing here imports server/ or src/ code (backup.mjs is the
 // desk's command under test, run as a separate process). Container / fixture results are never acceptance.
+import { folderKey } from '../lib/recording.mjs';
 import { readdir, readFile, rm, mkdtemp, stat, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { createReadStream, readFileSync } from 'node:fs';
@@ -161,7 +162,7 @@ async function provenanceCheck(page, { store, deskRuntime, day, perturb }) {
   }
   for (const p of want.keys()) if (!m.files.some(f => f.path === p)) problems.push('recording file missing from the manifest: ' + p);
   for (const i of exp.instruments) {
-    const g = m.instruments.find(x => x.source === i.source && x.instrument === i.folder.replace('_', ':'));
+    const g = m.instruments.find(x => x.source === i.source && x.instrument === folderKey(i.folder));
     if (!g) { problems.push('instrument missing: ' + i.source + ' ' + i.folder); continue; }
     if (JSON.stringify(g.missingHours) !== JSON.stringify(i.missingHours)) problems.push(i.folder + ' missing hours ' + JSON.stringify(g.missingHours) + ' ≠ ' + JSON.stringify(i.missingHours));
     if (g.gaps !== i.gaps) problems.push(i.folder + ' GAP ' + g.gaps + ' ≠ ' + i.gaps);

@@ -32,6 +32,14 @@ export function messageKey(m) {
   return typeof v === 'string' && v.includes(':') ? v : null;
 }
 const safe = key => key.replace(/[^A-Za-z0-9._-]/g, '_');
+/**
+ * A recording folder's market key: the first _ is the colon. A US symbol has no _ of its own, so the others are the slash the folder name replaced (US_BRK_B is BRK/B). A leading _ stays: replays open US:_SPX from that folder, and refuse a $.
+ */
+export function recordingKey(folder) {
+  const i = folder.indexOf('_'); if (i < 0) return folder;
+  const exchange = folder.slice(0, i), symbol = folder.slice(i + 1);
+  return exchange + ':' + (exchange === 'US' && !symbol.startsWith('_') ? symbol.replace(/_/g, '/') : symbol);
+}
 
 /** Recording segment file names: part 0 is <HH>.ndjson.gz, part n is <HH>.p<nnn>.ndjson.gz. */
 const SEGMENT = /^(\d{2})(?:\.p(\d{3,}))?\.ndjson\.gz$/;
@@ -190,7 +198,7 @@ export class Recorder {
           const info = {}; let idx;
           try { idx = await hourIndex(file, { info, turn }); } catch (e) { this.fail('recover', file, e); continue; }
           if (!idx || !info.scanned || !idx.damaged) continue;
-          const item = { time: Date.now(), day, source, key: inst.replace('_', ':'), name: x.name, hour: x.hour, part: x.part, lines: idx.lines, firstUs: idx.firstUs, lastUs: idx.lastUs, bytes: idx.size,
+          const item = { time: Date.now(), day, source, key: recordingKey(inst), name: x.name, hour: x.hour, part: x.part, lines: idx.lines, firstUs: idx.firstUs, lastUs: idx.lastUs, bytes: idx.size,
             truncated: Boolean(idx.truncated), torn: idx.torn || 0, unparsable: idx.unparsable || 0, cuts: (idx.cuts || []).length, holes: (idx.holes || []).length, unreadBytes: idx.unreadBytes || 0,
             zeroBytes: idx.zeroBytes || 0, droppedRecords: idx.droppedRecords || 0, recoveredLines: idx.recoveredLines || 0, altered: (idx.altered || []).length };
           found.push(item); this.recovered.push(item); if (this.recovered.length > 200) this.recovered.shift();
@@ -208,7 +216,7 @@ export class Recorder {
       for (const inst of await readdir(join(this.root, day, source)).catch(() => [])) {
         const segments = orderSegments(await readdir(join(this.root, day, source, inst)).catch(() => []));
         let bytes = 0; for (const x of segments) bytes += (await stat(join(this.root, day, source, inst, x.name))).size;
-        out.push({ day, source, instrument: inst.replace('_', ':'), hours: [...new Set(segments.map(x => x.name.slice(0, 2)))], segments: segments.length, bytes });
+        out.push({ day, source, instrument: recordingKey(inst), hours: [...new Set(segments.map(x => x.name.slice(0, 2)))], segments: segments.length, bytes });
       }
     }
     return out;

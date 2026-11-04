@@ -323,10 +323,11 @@ test('details: a root answers under its contract; a future asks for no company f
   const es = await s.details('/ES'); assert.equal(es.assetMainType, 'FUTURE'); assert.deepEqual(es.quote, { lastPrice: 7594.25, tick: 0.25 }); assert.equal(es.reference.futureMultiplier, 50);
   const fx = await s.details('EUR/USD'); assert.equal(fx.assetMainType, 'FOREX');
   assert.deepEqual(asked, [['quote', '/ES'], ['quote', 'EUR/USD'], ['fundamental', 'EUR/USD']]); // a class share such as BRK/B has fundamentals, and its symbol looks like a pair's
-  for (const sym of ['/ESZ26', 'EUR/USD', '$BTC/USD']) assert.equal(quoteOnlySymbol(sym), true);
-  for (const sym of ['SPY', '$SPX', 'BRK.B']) assert.equal(quoteOnlySymbol(sym), false);
+  for (const sym of ['/ESZ26', 'EUR/USD', 'USD/JPY', 'EUR/MXN#', '$BTC/USD']) assert.equal(quoteOnlySymbol(sym), true, sym);
+  for (const sym of ['SPY', '$SPX', 'BRK.B', 'BRK/B', 'BF/B', 'JPM/PRJ']) assert.equal(quoteOnlySymbol(sym), false, sym);
   // Refused as a market, so it can't be streamed as a stock by accident.
-  s.send({ op: 'sub', id: 9, ex: 'US', sym: '/ESZ26' }); assert.deepEqual(lines.find(l => l[0] === 'ACK').slice(1, 4), [9, 'sub', false]); assert.equal(s.subs.size, 0); assert.deepEqual(stream.subs, []);
+  for (const sym of ['/ESZ26', 'EUR/USD', '$BTC/USD']) { lines.length = 0; s.send({ op: 'sub', id: 9, ex: 'US', sym }); assert.deepEqual(lines.find(l => l[0] === 'ACK').slice(1, 4), [9, 'sub', false], sym); }
+  assert.equal(s.subs.size, 0); assert.deepEqual(stream.subs, []);
 });
 
 test('search: a term with a slash asks by symbol, nearest contract first without the venue; those rows carry their type', async () => {
@@ -512,4 +513,60 @@ test('intraday days: Schwab may ask far back, any other feed stays at 60', async
   const { intradayHistoryDays } = await import('../src/desk/panels/chart-panel.ts');
   assert.equal(intradayHistoryDays('schwab|US:SPY', 250), 250); assert.equal(intradayHistoryDays('schwab|US:SPY', 900), 260);
   assert.equal(intradayHistoryDays('rithmic|CME:ESZ6', 250), 60); assert.equal(intradayHistoryDays('rithmic|CME:ESZ6', 3), 3); assert.equal(intradayHistoryDays('replay-1|US:SPY', 250), 60);
+});
+
+test('a stock written with a slash is a market like any other: it subscribes, its lines carry its name, and a preferred is not taken for a pair', async () => {
+  const { s, stream } = source(), lines = [];
+  s.onLine(l => lines.push(l)); s.facts.level2 = true;
+  s.api = { quotes: async syms => Object.fromEntries(syms.map(x => [x, { quote: { lastPrice: 557.07, bidPrice: 557, askPrice: 557.1, totalVolume: 1000 } }])), history: async () => ({ candles: [] }) };
+  s.send({ op: 'sub', id: 1, ex: 'US', sym: 'BRK/B' }); s.send({ op: 'sub', id: 2, ex: 'US', sym: 'jpm/prj' });
+  assert.deepEqual(lines.filter(l => l[0] === 'ACK').map(l => l.slice(1, 4)), [[1, 'sub', true], [2, 'sub', true]]);
+  assert.deepEqual(stream.subs.filter(x => x[1] === 'BRK/B').map(x => x[0]), ['LEVELONE_EQUITIES', 'CHART_EQUITY', 'NASDAQ_BOOK', 'NYSE_BOOK']);
+  assert.ok(s.subs.has('JPM/PRJ'));
+  // The stream's record reaches the market by the same name.
+  s.data('LEVELONE_EQUITIES', 1793700000000, [{ key: 'BRK/B', 3: 557.25, 34: 1793700000000, 35: 1793700000000 }]);
+  assert.ok(lines.some(l => l[0] === 'LP' && l[1] === 'US:BRK/B' && l[2] === 557.25));
+  // Its history and its removal.
+  lines.length = 0; await s.bars({ id: 5, type: 'minute', period: 5, start: 100, end: 200 }, 'US:BRK/B', 'BRK/B'); assert.deepEqual(lines.at(-1), ['BARE', 5, 'US:BRK/B', 0]);
+  s.send({ op: 'unsub', id: 6, sym: 'BRK/B' }); assert.equal(s.subs.has('BRK/B'), false); assert.ok(stream.unsubs.some(x => x[0] === 'LEVELONE_EQUITIES' && x[1] === 'BRK/B'));
+});
+
+test('search: BRK.B finds BRK/B, which is how Schwab writes it; a stock with a slash comes back as a stock', async () => {
+  const { s } = source(), calls = [], lines = [];
+  s.onLine(l => lines.push(l));
+  s.api = { search: async (t, p = 'desc-regex') => { calls.push([p, t]); return { instruments: p === 'symbol-regex' ? [{ symbol: 'BRK/B', assetType: 'EQUITY', description: 'BERKSHIRE HATHAWAY Class B' }] : [] }; } };
+  const ask = async term => { lines.length = 0; calls.length = 0; s.send({ op: 'search', id: 1, terms: [{ term }] }); await new Promise(r => setTimeout(r, 5)); return lines.find(l => l[0] === 'SR')[4]; };
+  for (const term of ['BRK.B', 'BRK/B']) { const rows = await ask(term); assert.deepEqual(calls[0], ['symbol-regex', 'BRK/B.*'], term); assert.deepEqual(rows.map(r => [r[1], r[4]]), [['BRK/B', 'Stock']], term); }
+  // A pair found that way is not the stock asked for: the name search still runs.
+  s.api.search = async (t, p = 'desc-regex') => { calls.push([p, t]); return { instruments: p === 'symbol-regex' ? [{ symbol: 'EUR/USD', assetType: 'FOREX' }] : [] }; };
+  await ask('EUR.U'); assert.deepEqual(calls[0], ['symbol-regex', 'EUR/U.*']); assert.equal(calls.length, 3);
+  // A dotted term with no such stock is a name, as typed.
+  s.api.search = async (t, p = 'desc-regex') => { calls.push([p, t]); return { instruments: p === 'desc-regex' && t === 'A.O.*' ? [{ symbol: 'AOS', assetType: 'EQUITY', description: 'A.O. SMITH' }] : [] }; };
+  assert.deepEqual((await ask('A.O')).map(r => r[1]), ['AOS']); assert.deepEqual(calls, [['symbol-regex', 'A/O.*'], ['symbol-regex', 'A.O.*'], ['desc-regex', 'A.O.*']]);
+});
+
+test('the picker: a stock with a slash can be chosen from its row, as typed and by its dotted name; a pair still can\'t', async () => {
+  const { doc } = installFakeDom(); doc.addEventListener = () => {}; doc.removeEventListener = () => {};
+  const { DeskContext } = await import('../src/desk/context.ts');
+  const settle = (ms = 15) => new Promise(r => setTimeout(r, ms));
+  const conn = { request: async (op, args) => (op === 'search' ? { results: /BRK/.test(args.text) ? [{ exchange: 'US', symbol: 'BRK/B', description: 'BERKSHIRE HATHAWAY Class B', type: 'Stock' }] : [{ exchange: 'US', symbol: 'EUR/USD', description: 'Euro', type: 'Forex' }] } : {}), send() {} };
+  const ctx = new DeskContext(conn, { status: { sources: { schwab: { state: 'connected' } } }, stores: new Map() });
+  const open = async text => { const pending = ctx.pickInstrument(doc, undefined, {}); await settle(); const m = doc.body.querySelector('.modal'), [source] = m.querySelectorAll('select'), query = m.querySelector('input'); source.value = 'schwab'; source.dispatchEvent({ type: 'change' }); query.value = text; query.dispatchEvent({ type: 'input' }); await settle(350); await settle(); return { pending, m }; };
+  const row = await open('BRK/B');
+  assert.doesNotMatch(row.m.querySelector('.pick-results').textContent, /details only/);
+  row.m.querySelector('.pick-results').querySelector('.pick-row').click(); assert.equal(await row.pending, 'schwab|US:BRK/B');
+  const dotted = await open('BRK.B');
+  assert.match(dotted.m.querySelector('.pick-row.typed').textContent, /BRK\/B.*Schwab writes it with a slash/);
+  dotted.m.querySelector('.pick-row.typed').click(); assert.equal(await dotted.pending, 'schwab|US:BRK/B');
+  const select = await open('BRK.B');
+  doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await select.pending, 'schwab|US:BRK/B');
+  // Before the search answers: no row for the dotted name, and Select adds nothing rather than a market Schwab calls invalid.
+  let answer; const slow = conn.request; conn.request = (op, args) => (op === 'search' ? new Promise(res => { answer = () => res({ results: [] }); }) : slow(op, args));
+  const early = await open('BRK.B');
+  assert.equal(early.m.querySelector('.pick-row.typed'), null);
+  doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await early.pending, null);
+  answer(); await settle(); conn.request = slow;
+  const pair = await open('EUR/USD');
+  assert.match(pair.m.querySelector('.pick-results').textContent, /details only/);
+  doc.querySelector('.modal-shade .btn.primary').click(); assert.equal(await pair.pending, null);
 });

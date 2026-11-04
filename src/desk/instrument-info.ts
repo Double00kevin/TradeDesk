@@ -106,11 +106,11 @@ export function schwabDetails(d: any, doc: Document = document): HTMLElement {
 }
 
 /**
- * A row from Schwab's search that can't go on a chart or a watchlist yet, so it shows Schwab's details only: a symbol with a slash (a
- * future, a pair, a class share such as BRK/B), or a future or pair whatever its symbol. Schwab's search rows say US; the desk's own
- * contract list on another exchange (ES on CME) keeps the desk's contract table.
+ * A row from Schwab's search that can't go on a chart or a watchlist yet, so it shows Schwab's details only: a symbol with a slash that is
+ * not a stock (a future, a pair), or a future or pair whatever its symbol. A stock or ETF written with a slash (BRK/B) is a market like any
+ * other. Schwab's search rows say US; the desk's own contract list on another exchange (ES on CME) keeps the desk's contract table.
  */
-export const quoteOnlyRow = (row: any, source: string | undefined) => source === 'schwab' && (String(row?.symbol ?? '').includes('/') || (row?.exchange === 'US' && (row?.type === 'Future' || row?.type === 'Forex')));
+export const quoteOnlyRow = (row: any, source: string | undefined) => source === 'schwab' && ((String(row?.symbol ?? '').includes('/') && row?.type !== 'Stock' && row?.type !== 'ETF') || (row?.exchange === 'US' && (row?.type === 'Future' || row?.type === 'Forex')));
 /** Open the details dialog for a market id or a search row. `request`: the desk connection, for Schwab's details on a stock. */
 export async function showInstrumentInfo(target: { id?: string; row?: any; source?: string }, status: any, doc: Document = document, request?: (op: string, args: any, ms?: number) => Promise<any>) {
   let inst: any, source: string, recordedFrom: string | null = null, observed: any = {};

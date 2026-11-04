@@ -12,7 +12,7 @@ import { createReadStream } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { join, dirname, resolve, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { orderSegments, hourIndex, INDEX_VERSION } from './recorder.mjs';
+import { orderSegments, hourIndex, INDEX_VERSION, recordingKey } from './recorder.mjs';
 
 export const PROVENANCE_FORMAT = 1;
 export const RECORDER_FORMAT = 'segments ndjson.gz, index v' + INDEX_VERSION;
@@ -104,7 +104,7 @@ export async function buildDayManifest(runtime, day, { now = Date.now(), rehash 
         else hash = await sha256File(file);
         let idx = null, indexError = null; try { idx = await hourIndex(file, { write: false }); } catch (e) { indexError = String(e?.message || e); }
         const w = writers.get(path);
-        const entry = { path, source, instrument: inst.replace('_', ':'), name: x.name, hour: x.hour, part: x.part, bytes: hash.bytes, mtimeMs: st.mtimeMs, sha256: hash.sha256, hashFrom,
+        const entry = { path, source, instrument: recordingKey(inst), name: x.name, hour: x.hour, part: x.part, bytes: hash.bytes, mtimeMs: st.mtimeMs, sha256: hash.sha256, hashFrom,
           records: idx?.lines ?? null, firstUs: idx?.firstUs ?? null, lastUs: idx?.lastUs ?? null, gaps: idx?.gaps?.length ?? 0, gapTimesUs: (idx?.gaps || []).slice(0, 50), quiet: idx?.quiet || [],
           damaged: Boolean(idx?.damaged), ...(idx?.damaged || idx?.unparsable ? { recovery: { truncated: Boolean(idx.truncated), torn: idx.torn || 0, unparsable: idx.unparsable || 0, holes: (idx.holes || []).length, unreadBytes: idx.unreadBytes || 0, droppedRecords: idx.droppedRecords || 0 } } : {}),
           ...(indexError ? { indexError } : {}),
@@ -114,7 +114,7 @@ export async function buildDayManifest(runtime, day, { now = Date.now(), rehash 
       if (!mine.length) continue;
       const hours = [...new Set(mine.map(f => f.hour))].sort((a, b) => a - b), missing = [];
       for (let hh = hours[0]; hh <= hours.at(-1); hh++) if (!hours.includes(hh)) missing.push(hh);
-      instruments.push({ source, instrument: inst.replace('_', ':'), segments: mine.length, bytes: mine.reduce((a, f) => a + f.bytes, 0), records: mine.reduce((a, f) => a + (f.records || 0), 0),
+      instruments.push({ source, instrument: recordingKey(inst), segments: mine.length, bytes: mine.reduce((a, f) => a + f.bytes, 0), records: mine.reduce((a, f) => a + (f.records || 0), 0),
         hours, missingHours: missing, gaps: mine.reduce((a, f) => a + f.gaps, 0), quiet: mine.flatMap(f => f.quiet), damaged: mine.filter(f => f.damaged).map(f => f.name) });
     }
   }
