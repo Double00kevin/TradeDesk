@@ -26,9 +26,17 @@ With `ES` on `$SPX` options, "Chain: all strikes, 45 days" in the gamma panel sh
 
 Sent at the same moment, as the code does, calls and puts answered 4 times out of 4 at about 10:16 CT, in 3.5 to 4.6 seconds for both.
 
+The new code also splits the symbols that already work as one request, so those were tried too, at about 10:26 CT. Each side counts exactly half the whole chain, on the same dates:
+
+| All strikes, 45 days | `SPY` | `QQQ` | `META` |
+|---|---|---|---|
+| Whole chain | 5,532 | 5,270 | 3,714 |
+| Calls, and puts | 2,766 each | 2,635 each | 1,857 each |
+| Both, sent together | 1.6 s | 1.7 s | 1.3 s |
+
 ## The gamma panel with option quotes moving
 
-Run from 10:00:50 to 10:03:16 CT with the browser pane showing, on all dates and all strikes, at 86 to 155 frames a second. This is the check [left open on November 4](2026-11-04-schwab-settlement-date.md#the-gamma-panel-that-night), and it was run on the code before this fix.
+Run from 10:00:50 to 10:03:16 CT with the browser pane showing, on all dates and all strikes, at 86 to 155 frames a second. Each setting had about 12 seconds, so these are short samples. This is the check [left open on November 4](2026-11-04-schwab-settlement-date.md#the-gamma-panel-that-night), and it was run on the code before this fix.
 
 | Chain size | `ES`, on `$SPX` | `NQ`, on `QQQ` | `SPY` |
 |---|---|---|---|
@@ -46,12 +54,13 @@ The milliseconds are the longest freeze. `SPY`'s live option quotes kept arrivin
 
 ## Limits
 
-- **How heavy it is, not seen on the desk yet.** The panel redraws on every price change, in the same process as the rest of the desk window. Real timing today on `$SPX`'s 400-day chain, 8,192 contracts in use, with the timer started before the setting changed: the chain arriving froze the window for 109 ms at worst, and the hedging view for 68 ms at a time, about 14% of the time. All strikes has 1.8 times as many contracts, so about 200 ms and 120 ms if the cost grows in step. That is an estimate. A made-up chain with data on every contract took far longer in the reviewer's run, while tests were running: 0.74 s per price change in the hedging view and 1.95 s when the chain arrives. The live check after install settles it. The setting is saved, so it comes back when the panel reopens, and changing it undoes the load.
-- **One day's measurement.** Schwab's refusal and its answers were measured today only. If it ever refuses a side, the panel reads as it did before.
-- **Two moments.** Calls and puts are a few seconds apart, and each side is then up to 5 minutes old, like every wider chain.
+- **How heavy it is, not seen on the desk yet.** The panel redraws on every price change, in the same process as the rest of the desk window. Real timing in a second run today on `$SPX`'s 400-day chain, 8,192 contracts in use, with the timer started before the setting changed: the chain arriving froze the window for 109 ms at worst, and the hedging view for 68 ms at a time, about 14% of the time. The table above read 140 ms on the same chain. All strikes has 1.8 times as many contracts, so about 200 to 250 ms and 120 ms if the cost grows in step. That is an estimate. A made-up chain with data on every contract took far longer in the reviewer's run, while tests were running: 0.74 s per price change in the hedging view and 1.95 s when the chain arrives. The live check after install settles it. The setting is saved, so it comes back when the panel reopens, and changing it undoes the load.
+- **One day's measurement.** Schwab's refusal and its answers were measured today only. If it ever refuses a side, the panel falls back to the standard chain with the same message, and that now applies to `SPY`, `QQQ` and `META` too, which used to take one request.
+- **Two replies.** Calls and puts are asked for at the same moment, but how far apart Schwab priced them was not measured. The chain is then up to 5 minutes old, like every wider chain.
 - **The replies' other side was not read directly.** The look request returns only counts. A one-sided reply counts half the chain, and the join takes only the asked-for side from each.
 
 ## Desk checklist
 
-1. Put `ES` in the gamma panel on All dates, All strikes and "Chain: all strikes, 45 days". It should show about 14,500 contracts with no refusal message.
+1. In market hours, with `ES` showing `$SPX`, put the gamma panel on All dates, All strikes and "Chain: all strikes, 45 days". It should show about 14,500 contracts with no refusal message.
 2. Time the moment that chain arrives, then the hedging view while `ES` is moving. The window should stay usable.
+3. Put `SPY` on the same settings. It should show about 5,500 contracts with no refusal message, as it did before.

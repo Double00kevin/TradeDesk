@@ -775,13 +775,13 @@ test('a look over the real connection: the URLs Schwab gets, and a refused strea
 test('a wider chain: the request Schwab gets, one fetch per symbol and size in 5 minutes, no level or capture touched, and a refusal falls back to the standard chain', async () => {
   const { GexService, CHAIN_SIZES } = await import('../server/desk/gex.mjs');
   const urls = [], day = new Date(Date.now() + 2 * 86400e3).toISOString().slice(0, 10);
-  const api = new SchwabApi({ accessToken: async () => 'T' }, { fetch: async url => { urls.push(String(url)); return { ok: true, status: 200, json: async () => ({ callExpDateMap: { d: {} }, putExpDateMap: { d: {} } }) }; } });
+  const api = new SchwabApi({ accessToken: async () => 'T' }, { fetch: async url => { urls.push(String(url)); return { ok: true, status: 200, json: async () => ({ callExpDateMap: { d: { '1.0': [{}] } }, putExpDateMap: { d: { '1.0': [{}] } } }) }; } });
   await api.chainSized('SPY', CHAIN_SIZES.days400, Date.parse('2026-11-03T15:00:00Z'));
   assert.match(urls[0], /\/marketdata\/v1\/chains\?symbol=SPY&strikeCount=80&fromDate=2026-11-03&toDate=2027-12-08&includeUnderlyingQuote=true$/);
   await api.chainSized('SPY', CHAIN_SIZES.allStrikes, Date.parse('2026-11-03T15:00:00Z'));
   assert.doesNotMatch(urls[0], /contractType/);
   assert.equal(urls.length, 3, 'all strikes is two requests');
-  assert.match(urls[1], /symbol=SPY&range=ALL&contractType=CALL&fromDate=2026-11-03&toDate=2026-12-18&/); assert.match(urls[2], /symbol=SPY&range=ALL&contractType=PUT&fromDate=2026-11-03&toDate=2026-12-18&/); assert.doesNotMatch(urls[1], /strikeCount/);
+  assert.match(urls[1], /symbol=SPY&range=ALL&contractType=CALL&fromDate=2026-11-03&toDate=2026-12-18&includeUnderlyingQuote=true$/); assert.match(urls[2], /symbol=SPY&range=ALL&contractType=PUT&fromDate=2026-11-03&toDate=2026-12-18&includeUnderlyingQuote=true$/); assert.doesNotMatch(urls[1], /strikeCount/);
   const contract = strike => ({ putCall: 'CALL', symbol: 'SPY   ' + day.slice(2).replace(/-/g, '') + 'C00' + strike + '000', strikePrice: strike, expirationDate: day + 'T21:00:00.000+00:00', gamma: 0.01, openInterest: 10, multiplier: 100, volatility: 20, bid: 1, ask: 1.1, last: 1, daysToExpiration: 2 });
   const asked = []; let fail = null, truncated = false;
   const reply = n => ({ symbol: 'SPY', underlyingPrice: 750, isChainTruncated: truncated, callExpDateMap: { [day + ':2']: Object.fromEntries(Array.from({ length: n }, (_, i) => [(700 + i) + '.0', [contract(700 + i)]])) }, putExpDateMap: {} });
@@ -886,6 +886,10 @@ test('all strikes on an index: Schwab refuses the whole chain and answers calls 
   assert.equal(mergeChainSides({ ...side('CALL'), isDelayed: true }, side('PUT')).isDelayed, true);
   assert.equal(mergeChainSides(side('CALL'), side('PUT')).isChainTruncated, false);
   assert.throws(() => mergeChainSides({ ...side('CALL'), callExpDateMap: {} }, { ...side('PUT'), putExpDateMap: {} }), /chain-side-empty/);
+  assert.throws(() => mergeChainSides({ ...side('CALL'), callExpDateMap: {} }, side('PUT')), /chain-side-empty/, 'calls empty');
+  // A date with no strikes, or a strike with no contracts, is still no contracts.
+  assert.throws(() => mergeChainSides(side('CALL'), { ...side('PUT'), putExpDateMap: { [day + ':2']: {} } }), /chain-side-empty/);
+  assert.throws(() => mergeChainSides({ ...side('CALL'), callExpDateMap: { [day + ':2']: { '7300.0': [] } } }, side('PUT')), /chain-side-empty/);
   // Each side is taken only from the reply that asked for it: a stray map on the other reply does not double the chain or replace it.
   const stray = mergeChainSides({ ...side('CALL'), putExpDateMap: { other: { '1.0': [contract('PUT', 1)] } } }, { ...side('PUT'), callExpDateMap: { other: { '1.0': [contract('CALL', 1)] } } });
   assert.deepEqual(normaliseChain(stray, '$SPX', Date.now()).contracts.map(c => [c.put_call, c.strike]), [...strikes.map(s => ['CALL', s]), ...strikes.map(s => ['PUT', s])]);

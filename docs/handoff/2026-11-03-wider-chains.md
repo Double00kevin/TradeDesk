@@ -47,7 +47,7 @@ Contracts per chain, each answered in 1 to 4.5 seconds. None read as cut short. 
 ## Desk checklist
 
 1. Gamma panel on SPY, 80 strikes over 400 days: the expiry list reaches into 2027, and the coverage counts the contracts.
-2. On `$SPX`, all strikes: the panel says Schwab did not answer and shows the standard chain.
+2. On `$SPX`, all strikes: the panel says Schwab did not answer and shows the standard chain. This changes with the [later fix](2026-11-05-schwab-all-strikes.md).
 3. Back to the standard size: the same numbers as before.
 4. The chart's gamma levels do not change while the panel's choice changes.
 5. Picking a date in 2027: the chart's options views stay filled.

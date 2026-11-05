@@ -486,7 +486,7 @@ export function normaliseChain(payload, symbol, receivedMs) {
 
 /** Calls and puts asked for separately → one chain reply. One side alone would give a wrong net gamma and no sides would replace the standard chain with nothing, so a side with no contracts is a failure. */
 export function mergeChainSides(calls, puts) {
-  const has = map => Object.keys(map || {}).length > 0;
+  const has = map => Object.values(map || {}).some(strikes => Object.values(strikes || {}).some(list => [].concat(list).length > 0));
   if (!has(calls?.callExpDateMap) || !has(puts?.putExpDateMap)) throw Error('chain-side-empty');
   return { ...calls, callExpDateMap: calls?.callExpDateMap ?? {}, putExpDateMap: puts?.putExpDateMap ?? {}, numberOfContracts: (calls?.numberOfContracts || 0) + (puts?.numberOfContracts || 0),
     isChainTruncated: calls?.isChainTruncated === true || puts?.isChainTruncated === true, isDelayed: calls?.isDelayed || puts?.isDelayed };
