@@ -319,9 +319,13 @@ test('the close is dated by the future\'s own session', async () => {
   assert.equal(d('CME', night(18, 20), 7596.75, 7720.5), '2026-11-04', 'the change itself');
   assert.equal(d('CME', night(19), null, 7720.5), '', 'first seen after the change: right value, but the desk can not tell');
   assert.equal(d('CME', night(19, 59), null, 7720.5), '');
-  // A pair: its session rolls at 16:00 CT and Schwab held yesterday's close through the pause to 17:00 CT (recorded November 4: 1.11847 until 17:00:35).
+  // A pair: its session rolls at 16:00 CT and Schwab held yesterday's close through the pause to 17:00 CT (recorded November 4: prices back at 17:00:06,
+  // the new close first seen on the 17:00:35 poll, so the window runs 5 minutes past the pause).
   assert.equal(d('FX', night(16, 30), null, 1.11847), '', 'first seen in the pause');
   assert.equal(d('FX', night(16, 59), null, 1.11847), '');
+  assert.equal(d('FX', night(17, 0, 6), null, 1.11847), '', 'prices are back, the new close not yet read');
+  assert.equal(d('FX', night(17, 4, 59), null, 1.11847), '');
+  assert.equal(d('FX', night(17, 5), null, 1.12286), '2026-11-04', 'the window ends');
   assert.equal(d('FX', night(17, 0, 35), 1.11847, 1.12286), '2026-11-04', 'the change at the end of the pause');
   assert.equal(d('FX', night(17, 30), null, 1.12286), '2026-11-04', 'first seen after the pause');
   assert.equal(d('CME', night(20), null, 7720.5), '2026-11-04', 'three hours after the reopen');

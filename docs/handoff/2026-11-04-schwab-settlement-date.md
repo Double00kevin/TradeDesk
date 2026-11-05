@@ -4,11 +4,11 @@ Found on the [evening checks](2026-11-04-schwab-evening-checks.md). High-risk cl
 
 ## What you see
 
-A Schwab future added, or a desk restarted, in the evening no longer shows yesterday's settlement under today's date. Its value has no date until Schwab changes it or 3 hours after the reopen, then has the right date. While it has no date, the DOM footer reads "prior close —" and the classified change is blank, since the desk does not use a settlement it can't date. A currency pair added in Schwab's hour-long pause after the roll gets the same treatment for that hour. Rithmic, and a future the desk already holds, are unchanged.
+A Schwab future added, or a desk restarted, in the evening no longer shows yesterday's settlement under today's date. Its value has no date until Schwab changes it or 3 hours after the reopen, then has the right date. While it has no date, the DOM's change from the close is blank, since the desk does not use a settlement it can't date; its footer can read "prior close —", or the previous session's last trade if those prints are loaded. A currency pair added from 16:00 New York until 5 minutes after Schwab's hour-long pause gets the same treatment. Rithmic, and a future the desk already holds, are unchanged.
 
 ## What changed
 
-`server/desk/schwab.mjs`, `futureCloseDate`: a value first seen in the 3 hours after a future's session reopens, or the hour after a pair's, stays undated unless it changes. Schwab sends no date, and the desk can't tell whether the value is from before or after Schwab's change. Dating needs a quote to arrive, so a market with no quotes stays undated until one does.
+`server/desk/schwab.mjs`, `futureCloseDate`: a value first seen in the 3 hours after a future's session reopens stays undated unless it changes, or the same for a pair up to 65 minutes after the roll. Schwab sends no date, and the desk can't tell whether the value is from before or after Schwab's change. Dating needs a quote to arrive, so a market with no quotes stays undated until one does.
 
 **Why 3 hours.** Schwab moved within a second of Rithmic's final settlement on November 4, the one evening watched. Rithmic's final for `ES` came at these times, every weeknight recorded from October 12 to November 4:
 
@@ -37,7 +37,7 @@ The local gate and the review are reported on the PR. `tests/desk-schwab-futures
 - **A very late settlement.** If Schwab changes the value after those 3 hours, the old value carries the wrong date until it does. No final on record came that late, but that is eight nights, with about 35 minutes to spare on the latest.
 - **Other products.** The final's time was read on `ES` and `6E`, and Schwab's change on `ES`, `6E` and `ZN`. The 3 hours count from each product's own reopen.
 - **The scanner** still uses the value whatever its date, so its change and prior settle read Schwab's older figure until Schwab changes it, the same as a running desk.
-- **A pair's hour rests on one day:** Schwab's pause was seen on November 4 only.
+- **A pair's window rests on one day.** Schwab's pause was seen on November 4 only, not on a Sunday or Friday, and not across a clock change. Its new close was first seen 35 seconds after the pause, on the desk's once-a-minute poll, so the window runs 5 minutes past the pause. If Schwab took longer, the old close would carry today's date until it changes.
 
 <a id="the-gamma-panel-that-night"></a>
 ## The gamma panel that night

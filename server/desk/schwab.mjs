@@ -800,9 +800,10 @@ export function deskFutureSymbol(name, nowMs) {
 const futureRowOf = reply => Object.values(reply ?? {}).find(x => x?.assetMainType === 'FUTURE') ?? null;
 /**
  * How long after a session reopens an unchanged close the desk has only just seen stays undated. A future: the latest final settlement recorded
- * was about 2 h 25 m after a 17:00 CT reopen. A pair: Schwab holds yesterday's close through the hour's pause after the roll.
+ * was about 2 h 25 m after a 17:00 CT reopen. A pair: Schwab holds yesterday's close through the hour's pause after the roll, and the desk reads the
+ * new one on its once-a-minute poll (first seen 60 m 35 s after the roll on November 4), so this leaves a few minutes beyond the pause.
  */
-const CLOSE_UNCERTAIN_MS = 3 * 3600e3, PAIR_CLOSE_UNCERTAIN_MS = 3600e3;
+const CLOSE_UNCERTAIN_MS = 3 * 3600e3, PAIR_CLOSE_UNCERTAIN_MS = 65 * 60e3;
 /**
  * The date of a future's close (LEVELONE_FUTURES field 14, closePrice), which Schwab sends undated: before this session's regular close it
  * is the previous trading date's. A change after that close is today's. A value first seen then can't be dated, as with a stock (quoteCloseDate).

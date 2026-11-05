@@ -137,12 +137,14 @@ test('while streaming, the open and close come from REST once a minute, dated by
   r.s.now = () => at(4, 17, 1); r.s.api.quotes = async () => ({ 'EUR/USD': { ...EUR, quote: { ...EUR.quote, openPrice: 1.13, quoteTime: at(4, 17, 1) } } }); await r.s.pollPairs();
   assert.deepEqual(of(r.lines, 'OP').map(l => [l[2], l[3]]), [[1.13, at(4, 17, 1) * 1000]]);
   // First seen between the end of the regular hours and the new day: undated, and still undated through Schwab's pause after the roll, when its
-  // close is still yesterday's (recorded November 4: no prices from 17:00 to 18:00 New York, the close unchanged until 18:00:35). Dated once that ends.
+  // close is still yesterday's (recorded November 4: no prices from 17:00 to 18:00 New York, the new close first seen on the 18:00:35 poll). Dated 5 minutes past the pause.
   const y = source({ now: at(4, 16, 30) }); await sub(y, 'EUR/USD');
   assert.deepEqual(of(y.lines, 'SP').map(l => [l[2], l[4]]), [[1.11847, '']]);
   y.s.now = () => at(4, 17, 5); y.s.data('LEVELONE_FOREX', at(4, 17, 5), [{ key: 'EUR/USD', 3: 1.1258 }]);
   assert.deepEqual(of(y.lines, 'SP').map(l => [l[2], l[4]]), [[1.11847, '']], 'in the pause');
-  y.s.now = () => at(4, 18, 1); y.s.data('LEVELONE_FOREX', at(4, 18, 1), [{ key: 'EUR/USD', 3: 1.1259 }]);
+  y.s.now = () => at(4, 18, 1); y.s.data('LEVELONE_FOREX', at(4, 18, 1), [{ key: 'EUR/USD', 3: 1.12595 }]);
+  assert.deepEqual(of(y.lines, 'SP').map(l => [l[2], l[4]]), [[1.11847, '']], 'prices are back, the new close not yet read');
+  y.s.now = () => at(4, 18, 5); y.s.data('LEVELONE_FOREX', at(4, 18, 5), [{ key: 'EUR/USD', 3: 1.1259 }]);
   assert.deepEqual(of(y.lines, 'SP').map(l => [l[2], l[4]]), [[1.11847, ''], [1.11847, '2026-11-04']]);
   // First seen in the pause, then Schwab's new close arrives: that change is dated, not left blank.
   const p = source({ now: at(4, 17, 30) }); await sub(p, 'EUR/USD');

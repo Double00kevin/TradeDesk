@@ -23,7 +23,7 @@ A row can appear in more than one group.
 
 - **Rithmic down until 17:35 CT, November 4 ([report](docs/handoff/2026-11-04-schwab-evening-checks.md)):** R|Trader Pro lost its connection in the evening break, at about 16:25 CT by estimate, and Kevin signed it back in. Trades came back, at most one contract short on the 11 markets checked; the order book from about 16:45 to 17:35 CT is lost. Cause unknown; check after about 16:45 CT on November 5.
 
-- **Schwab checks at the close and through the evening (November 4; same report):** Schwab's settlement changed with Rithmic's final, about 18:20 CT that night, with the right date on a running desk; one date limit found and fixed separately. Pairs came back after their hour's pause, though Schwab's close for a pair is not a fixed figure. Seeks on `PL` and both pairs match the recording. Wider chains measured; the test markets are removed.
+- **Schwab checks at the close and through the evening (November 4; same report):** Schwab's settlement changed with Rithmic's final, about 18:20 CT that night, with the right date on a running desk; one date limit found, with its fix in the bullet above. Pairs came back after their hour's pause, though Schwab's close for a pair is not a fixed figure. Seeks on `PL` and both pairs match the recording. Wider chains measured; the test markets are removed.
 
 - **A pair's open and close at once (November 4, `fix/schwab-pair-first-quote`; [report](docs/handoff/2026-11-04-schwab-pair-first-quote.md)):** no blank first minute after adding a pair or a restart. Installed November 4, 12:16 CT.
 
