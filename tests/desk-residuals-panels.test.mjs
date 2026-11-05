@@ -361,8 +361,8 @@ test('the gamma panel\'s chain size: a wider chain reaches only this panel, its 
   w.dispose();
 });
 
-// ---- 5. Gamma panel: the hedging view is worked out once per chain, not on every price change (November 5) ---------------------
-test('hedging view: a price change only moves the line; the chain, selection, carry, ratio and point value each give the same numbers as a fresh calculation', async t => {
+// ---- 5. Gamma panel: the hedging view is not worked out again on every price change (November 5) ---------------------
+test('hedging view: a price change only moves the line; the chain, selection, carry, ratio, point value and market each give the same numbers as a fresh calculation', async t => {
   const { doc, win } = installFakeDom(); allowSelectorLists(doc); realSelects(doc);
   win.performance = globalThis.performance;
   const proto = Object.getPrototypeOf(doc.body);
@@ -373,24 +373,25 @@ test('hedging view: a price change only moves the line; the chain, selection, ca
   const dates = ['2026-10-23', '2026-10-30', '2026-11-06'], at0 = ms('2026-10-22T15:00:00Z'), at1 = at0 + 300000;
   // Calls open above the money and puts below it, so dealer gamma changes sign inside the grid and there is a neutral crossing to project.
   const packed = (at, oi) => { const rows = []; for (const exp of dates) for (let k = 560; k <= 640; k += 5) for (const pc of ['CALL', 'PUT']) rows.push([pc[0] + exp + k, exp, 'P', pc, k, 100, false, 0.05, 0.18 + (k - 560) / 2000, (pc === 'CALL') === (k >= 600) ? oi : 10, 10]); return { v: 1, fields, rows, capturedAt: at, spot: 600, underlying: 'SPY', source: 'schwab' }; };
-  const id = 'rithmic|CME:ESZ6', inst = { symbol: 'ESZ6', tickSize: 0.25, priceDecimals: 2, display: 'decimal', exchange: 'CME', pointValue: 50 };
-  const store = { id, ready: true, inst, tape: new Tape(4), last: 24048 };
+  const id = 'rithmic|CME:ESZ6', id2 = 'rithmic|CME:ESH7', inst = { symbol: 'ESZ6', tickSize: 0.25, priceDecimals: 2, display: 'decimal', exchange: 'CME', pointValue: 50 };
+  const store = { id, ready: true, inst, tape: new Tape(4), last: 24048 }, store2 = { id: id2, ready: true, inst: { ...inst, symbol: 'ESH7' }, tape: new Tape(4), last: 24048 };
   let served = { at: at0, oi: 1000, ratio: 10.02 };
-  const stores = { ...fakeStores({ markets: [] }, new Map([[id, store]])), gex: new Map(), conn: { request: async () => ({ buckets: [] }) }, watchGex: () => () => {}, onGex: () => () => {},
-    requestChain: async (i, when, size) => ({ underlying: 'SPY', chain: packed(served.at, served.oi), ratio: served.ratio, ratioBasis: null, captures: [], asOf: null, note: '', captureError: null, ...(size ? { wide: { size, label: '80 strikes, 400 days', days: 400, at: served.at, truncated: false } } : {}) }) };
+  const stores = { ...fakeStores({ markets: [] }, new Map([[id, store], [id2, store2]])), gex: new Map(), conn: { request: async () => ({ buckets: [] }) }, watchGex: () => () => {}, onGex: () => () => {},
+    requestChain: async (i, when, size) => ({ underlying: 'SPY', chain: packed(served.at, i === id2 ? served.oi * 3 : served.oi), ratio: served.ratio, ratioBasis: null, captures: [], asOf: null, note: '', captureError: null, ...(size ? { wide: { size, label: '80 strikes, 400 days', days: 400, at: served.at, truncated: false } } : {}) }) };
   const p = createGammaPanel(new DeskContext({ request: async () => ({}) }, stores), { marketId: id, link: 'none', expiry: 'all', view: 'hedging' }, doc, () => {}); doc.body.append(p.element);
   // The canvas has a size here, and its drawing is written down, to see where the last-price line goes.
   const canvas = p.element.querySelector('canvas'); canvas.clientWidth = 400; canvas.clientHeight = 300;
   let dash = [], lines = [];
   canvas.getContext = () => new Proxy({}, { get: (o, k) => k === 'setLineDash' ? d => { dash = d; } : k === 'moveTo' ? (x, y) => { lines.push({ y, dash }); } : k === 'measureText' ? () => ({ width: 0 }) : k in o ? o[k] : () => {}, set: (o, k, v) => { o[k] = v; return true; } });
-  // The profile prices every contract at every grid point, so counting Math.log shows whether it ran, without changing the panel.
+  // The profile takes logarithms for every contract at every grid point, so a low Math.log count shows it did not run. A high one alone does not show it did:
+  // the envelope table also takes them when the chain or carry changes. Only where that table is held (a new ratio, or back to this view on a kept chain) does a high count mean the profile.
   const realLog = Math.log; let logs = 0; Math.log = x => { logs++; return realLog(x); }; t.after(() => { Math.log = realLog; });
   const turn = async () => { logs = 0; lines = []; for (let i = 0; i < 4; i++) { win.runFrames(performance.now()); await settle(); } };
   const pick = title => p.element.querySelectorAll('select').find(s => s.getAttribute('title')?.startsWith(title));
   const change = async (title, value) => { const s = pick(title); if (value != null) s.value = value; s.dispatchEvent({ type: 'change' }); await settle(); await turn(); };
   const shown = () => JSON.parse(p.element.dataset.hedging), info = () => p.element.querySelector('.gamma-view-info').textContent;
-  const fresh = ({ days = 45, expiries = 'all', strikes = 'count', count = 40, pct = 5, r = 0, q = 0, at = served.at, oi = served.oi, ratio = served.ratio, pointValue = 50 } = {}) => {
-    const picked = selectChain(anchorChain(unpackChain(packed(at, oi))), { expiries, strikes, count, pct, minDte: 0, maxDte: days, ...(days > 45 ? { days } : {}) });
+  const fresh = ({ days = 45, maxDte = days, expiries = 'all', strikes = 'count', count = 40, pct = 5, r = 0, q = 0, at = served.at, oi = served.oi, ratio = served.ratio, pointValue = 50 } = {}) => {
+    const picked = selectChain(anchorChain(unpackChain(packed(at, oi))), { expiries, strikes, count, pct, minDte: 0, maxDte, ...(days > 45 ? { days } : {}) });
     return hedgingProfile(picked.contracts, { spot: 600, asOf: at, model: 'bs', r, q, project: x => x * ratio, futures: { ratio, pointValue } });
   };
   const same = (want, label) => { const got = shown(); assert.equal(got.used, want.used, label + ': contracts'); close(got.D, want.atSpot.D, 1e-6); close(got.G, want.atSpot.G, 1e-6); assert.equal(got.asOf, want.asOf, label + ': as-of'); assert.equal(got.crossings.length, want.crossings.length, label + ': crossings'); got.crossings.forEach((c, i) => close(c, want.crossings[i].price, 1e-9)); };
@@ -398,11 +399,10 @@ test('hedging view: a price change only moves the line; the chain, selection, ca
   const big = v => { const a = Math.abs(v); return (v < 0 ? '−' : '') + (a >= 1e6 ? (a / 1e6).toFixed(2) + 'M' : a >= 1e3 ? (a / 1e3).toFixed(1) + 'K' : a.toFixed(a >= 10 ? 0 : 2)); };
   const futures = want => big(want.grid[21].changeFutures) + ' futures)';
 
-  // The first calculation is seen by the count: both delta and gamma take a logarithm per contract per grid point.
   await turn();
   const base = fresh(), grid = base.used * 41;
   assert.ok(base.used > 50 && base.crossings.length >= 1, 'the example has contracts and a neutral crossing');
-  assert.ok(logs >= grid, 'the first calculation ran: ' + logs); same(base, 'first');
+  same(base, 'first');
   assert.ok(info().includes(futures(base)), 'the futures figure: ' + info());
 
   // A price change, on the standard chain: nothing recalculated, the same numbers, the line moved to exactly the new price.
@@ -416,27 +416,41 @@ test('hedging view: a price change only moves the line; the chain, selection, ca
 
   // A wider chain is a new chain; price changes then cost nothing on it too.
   await change('Chain size', 'days400');
-  const wide = fresh({ days: 400 }); assert.ok(logs >= grid, 'the wider chain ran'); same(wide, 'wider chain');
+  const wide = fresh({ days: 400 }); same(wide, 'wider chain');
   store.last = 24040; await turn(); assert.ok(logs < base.used, 'a price change on the wider chain: ' + logs); same(wide, 'wider chain, price change');
   // Asked again with the same capture: the panel keeps its chain, and with nothing changed nothing is recalculated.
   await change('Chain size'); assert.ok(logs < base.used, 'the same capture again: ' + logs); same(wide, 'the same capture');
 
   // Each thing the numbers read gives what a fresh calculation gives.
   await change('Repricer carry', '0.05:0');
-  const carried = fresh({ days: 400, r: 0.05 }); assert.ok(logs >= grid, 'carry ran'); same(carried, 'carry');
+  const carried = fresh({ days: 400, r: 0.05 }); same(carried, 'carry');
   assert.notEqual(carried.atSpot.D, wide.atSpot.D, 'carry changes the example');
   await change('Repricer carry', '0.04:0'); same(fresh({ days: 400, r: 0.04 }), 'only r changed');
   await change('Repricer carry', '0.04:0.013'); same(fresh({ days: 400, r: 0.04, q: 0.013 }), 'only q changed');
   await change('Repricer carry', '0:0'); same(wide, 'carry back');
   await change('Expirations', '2026-10-30');
-  const oneDate = fresh({ days: 400, expiries: '2026-10-30' }); assert.ok(logs >= base.used * 13, 'the expiry ran: ' + logs); same(oneDate, 'one expiry');
+  const oneDate = fresh({ days: 400, expiries: '2026-10-30' }); same(oneDate, 'one expiry');
   assert.equal(oneDate.used, wide.used / 3, 'one of the three dates');
   await change('Expirations', 'all'); same(wide, 'all dates back');
   await change('Strike range', 'pct:2');
   const narrow = fresh({ days: 400, strikes: 'pct', pct: 2 }); assert.ok(narrow.used < wide.used, 'the range changes the example'); same(narrow, 'strike range');
   await change('Strike range', 'count:40'); same(wide, 'strike range back');
-  // A new ratio on the same capture: the same chain object, so only the ratio can tell. The crossing and the futures figure both read it.
-  served = { ...served, ratio: 10.1 }; await change('Chain size');
+  await change('Days to expiry', '0:7');
+  const week = fresh({ days: 400, maxDte: 7 }); assert.equal(week.used, wide.used / 3, 'one of the three dates is within 7 days'); same(week, 'days-to-expiry window');
+  await change('Days to expiry', '0:45'); same(wide, 'window back');
+  // Leaving this view lets go of the result: back on the kept chain the table is held, so a high count here is the profile alone.
+  await change('Canvas view', 'profile'); await change('Canvas view', 'hedging');
+  assert.ok(logs >= grid, 'worked out again: ' + logs); same(wide, 'back to this view');
+  // A market with the same capture time, selection and ratio: only the chain differs.
+  p.setMarket(id2); await turn(); await turn(); same(fresh({ days: 400, oi: served.oi * 3 }), 'another market');
+  assert.notEqual(fresh({ days: 400, oi: served.oi * 3 }).atSpot.D, wide.atSpot.D, 'its chain changes the example');
+  p.setMarket(id); await turn(); await turn(); same(wide, 'that market again');
+  // A gamma result, as the desk sends about every 2 s: the same capture and ratio cost nothing on a kept chain.
+  const result = stamp => { stores.gex.set(id, { status: 'ok', reason: '', label: '', stamp, computedAt: at0, capturedAt: at0, source: 'schwab', levels: [], profile: [], underlying: 'SPY', projectedTo: 'ESZ6' }); };
+  result('a'); await turn(); result('b'); await turn(); assert.ok(logs < base.used, 'a gamma result with nothing changed: ' + logs); same(wide, 'gamma result');
+  // A new ratio on the same capture, which on this route follows both prices: the same chain object, so only the ratio can tell. The table is held, so the count is the profile alone. The crossing and the futures figure both read it.
+  served = { ...served, ratio: 10.1 }; result('c'); await turn();
+  assert.ok(logs >= grid, 'a new ratio works the profile out again: ' + logs);
   const moved = fresh({ days: 400 }); assert.notEqual(moved.crossings[0].price, wide.crossings[0].price); same(moved, 'new ratio');
   assert.ok(info().includes(futures(moved)), 'the futures figure follows the ratio: ' + info());
   // The future's point value arriving or changing, with the chain untouched.
@@ -445,6 +459,6 @@ test('hedging view: a price change only moves the line; the chain, selection, ca
   inst.pointValue = 50; store.last = 24048; await turn();
   // A new capture.
   served = { ...served, at: at1, oi: 2500 }; await change('Chain size');
-  const next = fresh({ days: 400 }); assert.notEqual(next.atSpot.D, moved.atSpot.D, 'the capture changes the example'); assert.ok(logs >= grid, 'the new capture ran'); same(next, 'new capture');
+  const next = fresh({ days: 400 }); assert.notEqual(next.atSpot.D, moved.atSpot.D, 'the capture changes the example'); same(next, 'new capture');
   p.dispose();
 });

@@ -72,6 +72,7 @@ Checked on the desk with the browser pane showing:
 | All dates, all strikes | `ES`, 14,488 contracts | `SPY`, 5,532 contracts |
 |---|---|---|
 | Chain arriving, longest freeze | 187 ms | 82 ms |
+| Normal view, other freezes over 50 ms, in 15 s | none | none |
 | Hedging view, longest freeze, in 15 s | 239 ms | 73 ms |
 | Hedging view, share of the time busy | 59% | 4% |
 
