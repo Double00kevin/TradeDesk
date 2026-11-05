@@ -16,11 +16,11 @@ The local gate and the review are reported on the PR. `tests/desk-schwab-forex.t
 
 **Seen on the desk before the fix:** `EUR/USD` and `GBP/USD`, added with others at 09:31 CT, had no close for up to a minute, and their open read the first price. `USD/JPY`, added at the same time, had both, so it came down to timing.
 
-## Settlement dates: what the recordings show so far
+## Settlement dates
 
 Read at 12:05 CT on November 4. Schwab's `ES` carried 7596.75 and `6E` carried 1.1209, both dated November 3, the same value and date as Rithmic's preliminary settlement of that day. So the value and date are right during a session.
 
-**Not yet known: when Schwab changes it.** The desk's Schwab futures were added around 21:15 CT on November 3, after that day's change. Rithmic's preliminary settlements came at 15:00:22 CT for `ES` and 14:00:16 CT for `6E`, and the desk's regular close for both is 15:00 CT. So `ES` looks safe. If Schwab changes `6E` at 14:00, the desk would date November 4's settlement November 3, and keep that date until the value next changes, about a day: a date is only worked out again when the value changes or the date is blank. Today's recording answers this after about 16:00 CT, and any code change belongs to that check, not this batch.
+**Answered that evening: Schwab changed it at about 18:20 CT, not at settlement time,** so the wrong date this report feared did not happen. Value and date then matched Rithmic's. One smaller limit remains: a restart between 17:00 CT and that change dates the old value a day too new, until the change. See the [evening checks](2026-11-04-schwab-evening-checks.md).
 
 ## Limits
 
