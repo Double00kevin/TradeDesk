@@ -1,10 +1,10 @@
 # November 5, 2026 — All strikes on `$SPX` and `$NDX` (`fix/schwab-all-strikes`)
 
-Found on the [gamma panel check](#the-gamma-panel-with-option-quotes-moving) below. High-risk class because it touches the provider connection: it installs on Kevin's decision.
+Found on the [gamma panel check](#the-gamma-panel-with-option-quotes-moving) below. High-risk class because it touches the provider connection. Kevin said to install it, and it [went in at 11:05 CT](#after-the-install).
 
 ## What you see
 
-With `ES` on `$SPX` options, "Chain: all strikes, 45 days" in the gamma panel should now show the whole chain, where it used to read "Schwab did not answer $SPX with all strikes, 45 days (http-502); showing the standard chain." The same goes for `$NDX`. `NQ` stays on `QQQ` until `$NDX` passes the open-interest rule, as designed. Nothing else on the desk changes: levels, the chart, alerts and recordings keep the standard chain.
+With `ES` on `$SPX` options, "Chain: all strikes, 45 days" in the gamma panel now shows the whole chain, where it used to read "Schwab did not answer $SPX with all strikes, 45 days (http-502); showing the standard chain." The same should go for `$NDX`, not seen yet because `NQ` stays on `QQQ` until `$NDX` passes the open-interest rule, as designed. Nothing else on the desk changes: levels, the chart, alerts and recordings keep the standard chain.
 
 ## What changed
 
@@ -50,17 +50,32 @@ The milliseconds are the longest freeze. `SPY`'s live option quotes kept arrivin
 ## Checks run
 
 - **Focused tests:** `tests/desk-schwab-capabilities.test.mjs`, including a new test where a fake Schwab refuses the whole chain and answers each side, through the panel's real request path. It fails on the previous code.
-- **Real replies:** the counts above, through the desk's own read-only request. They were not run through the new code, since the desk has not been restarted with it. That read-only request also leaves out the underlying quote, which the new code asks for on both sides, so that exact request has not been seen answered.
+- **Real replies:** the counts above, through the desk's own read-only request, before the install. The new code's exact request, with the underlying quote, was seen answered after it.
 
 ## Limits
 
-- **How heavy it is, not seen on the desk yet.** The panel redraws on every price change, in the same process as the rest of the desk window. Real timing in a second run today on `$SPX`'s 400-day chain, 8,192 contracts in use, with the timer started before the setting changed: the chain arriving froze the window for 109 ms at worst, and the hedging view for 68 ms at a time, about 14% of the time. The table above read 140 ms on the same chain. All strikes has 1.8 times as many contracts, so about 200 to 250 ms and 120 ms if the cost grows in step. That is an estimate. A made-up chain with data on every contract took far longer in the reviewer's run, while tests were running: 0.74 s per price change in the hedging view and 1.95 s when the chain arrives. The live check after install settles it. The setting is saved, so it comes back when the panel reopens, and changing it undoes the load.
+- **`$NDX` not seen on this code.** `NQ` stays on `QQQ` until `$NDX` passes the open-interest rule. Its calls and puts were seen answered separately, 6,520 contracts each.
 - **One day's measurement.** Schwab's refusal and its answers were measured today only. If it ever refuses a side, the panel falls back to the standard chain with the same message, and that now applies to `SPY`, `QQQ` and `META` too, which used to take one request.
 - **Two replies.** Calls and puts are asked for at the same moment, but how far apart Schwab priced them was not measured. The chain is then up to 5 minutes old, like every wider chain.
 - **The replies' other side was not read directly.** The look request returns only counts. A one-sided reply counts half the chain, and the join takes only the asked-for side from each.
 
-## Desk checklist
+## After the install
 
-1. In market hours, with `ES` showing `$SPX`, put the gamma panel on All dates, All strikes and "Chain: all strikes, 45 days". It should show about 14,500 contracts with no refusal message.
-2. Time the moment that chain arrives, then the hedging view while `ES` is moving. The window should stay usable.
-3. Put `SPY` on the same settings. It should show about 5,500 contracts with no refusal message, as it did before.
+Installed November 5 at 11:05 CT, during the session, merge `1285810`. `ES`'s recording has a hole of 8.8 s, 17:05:41.836 to 17:05:50.632 UTC. `Rithmic` and `Schwab` reconnected, and the recorder shows 0 failures. Whether that hole's trades were back-filled was not checked.
+
+Checked on the desk with the browser pane showing:
+
+- **`ES` on `$SPX`:** 14,488 contracts in use, 7,244 a side, on 29 dates, with no refusal message and the wider-chain note showing.
+- **A separate calculation from the raw chain** (gamma × open interest × multiplier × spot² × 0.01, calls plus, puts minus, spot 7424.33) matched the panel: calls +78.62B, puts −170.13B, net −91.52B.
+- **`SPY`:** 5,532 contracts, no refusal.
+
+| All dates, all strikes | `ES`, 14,488 contracts | `SPY`, 5,532 contracts |
+|---|---|---|
+| Chain arriving, longest freeze | 187 ms | 82 ms |
+| Normal view, other freezes over 50 ms, in 15 s | none | none |
+| Hedging view, longest freeze, in 15 s | 239 ms | 73 ms |
+| Hedging view, share of the time busy | 59% | 4% |
+
+My estimate before the install, 120 ms at a time in the hedging view, was too low: it averaged about 155 ms. The [next fix](2026-11-05-gamma-hedging-held.md) addresses that.
+
+Seen but not explained: after the restart `ES`'s panel read "Loading gamma…" for between 23 and 38 seconds.
