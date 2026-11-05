@@ -1,6 +1,6 @@
 # November 4, 2026 — A Schwab future's settlement date (`fix/schwab-settlement-date`)
 
-Found on the [evening checks](2026-11-04-schwab-evening-checks.md). High-risk class because it touches the provider connection: it installs on Kevin's decision.
+Found on the [evening checks](2026-11-04-schwab-evening-checks.md). High-risk class because it touches the provider connection: it installs on Kevin's decision. Installed November 4 at 21:56 CT.
 
 ## What you see
 
@@ -54,6 +54,10 @@ Run at about 20:54 CT with the browser pane showing, on all dates and all strike
 The milliseconds are the longest freeze. `ES`'s price was moving and `SPY`'s was not. An earlier run with the pane hidden showed stalls of up to 36 seconds with no slow work recorded, most likely the browser slowing a hidden page, so it was thrown out.
 
 **Not covered:** option quotes moving, since the options market had closed; and the "Schwab did not answer" message on screen, since `ES` was on `SPY`.
+
+## After the install
+
+Installed November 4 at 21:56 CT, with about 9 seconds of downtime. On real data, `ZC` was added at 21:57:06 CT, inside its window, and showed its settlement of 444.25 with no date. The first quote after the window ended, at 22:00:03 CT, dated it November 4. `ES` was added at 21:57:07 CT, past its window, and showed 7720.50 dated November 4 at once. Schwab's evening change itself has not been watched on this code.
 
 ## Desk checklist
 
