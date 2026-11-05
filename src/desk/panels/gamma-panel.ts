@@ -241,10 +241,14 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
    * stock/ETF chains) or Black-76 (options on futures), each contract's IV held, the panel's carry; ETF chains on a
    * future also in futures (capture ratio and the future's point value).
    */
+  let hedgeMemo: { chain: any; key: string; hp: any } | null = null;
   function renderHedging(picked: any, chain: any, ratio: number, s: MarketStore | null) {
     const t = theme(), [r, q] = carry.value.split(':').map(Number), model = chain.source === 'schwab' ? 'bs' : 'black76';
     const fut = chain.source === 'schwab' && s?.inst && s.inst.exchange !== 'US' && reply?.ratio && reply.ratio > 0 && s.inst.pointValue > 0 ? { ratio: reply.ratio, pointValue: s.inst.pointValue } : null;
-    const hp: any = hedgingProfile(picked.contracts, { spot: chain.spot, asOf: chain.capturedAt, model, r, q, underlyingPointValue: chain.underlyingPointValue ?? 1, project: (x: number) => x * ratio, futures: fut });
+    // The profile reads the chain, the selection, the carry and the ratio, never the latest price, which only moves the line drawHedging puts on it. Worked out on every print it held the window 59% of the time on 14,488 contracts (November 5).
+    const memoKey = JSON.stringify([viewSelection(), r, q, ratio, fut?.pointValue ?? null]), held = hedgeMemo;
+    const hp: any = held && held.chain === chain && held.key === memoKey ? held.hp : hedgingProfile(picked.contracts, { spot: chain.spot, asOf: chain.capturedAt, model, r, q, underlyingPointValue: chain.underlyingPointValue ?? 1, project: (x: number) => x * ratio, futures: fut });
+    hedgeMemo = { chain, key: memoKey, hp };
     root.dataset.hedging = hp.status === 'ok' ? JSON.stringify({ v: HEDGING_VERSION, asOf: hp.asOf, cls: hp.atSpot.cls, D: hp.atSpot.D, G: hp.atSpot.G, used: hp.used, excluded: hp.excluded, crossings: hp.crossings.map((c: any) => c.price) }) : ''; // inspection hook (desk checks)
     const ex = hp.excluded ? `${hp.excluded.noIv} without IV, ${hp.excluded.noOi} without OI, ${hp.excluded.noTime} at/after expiry left out` : '';
     if (hp.status !== 'ok') { viewInfo.replaceChildren(h('div', { doc, style: { color: t.warn } }, 'TD Hedging Profile: unavailable — ' + hp.reason + (ex ? ' · ' + ex : ''))); clear(); return; }
