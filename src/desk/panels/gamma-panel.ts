@@ -245,7 +245,7 @@ export function createGammaPanel(ctx: DeskContext, state: any, doc: Document, ti
   function renderHedging(picked: any, chain: any, ratio: number, s: MarketStore | null) {
     const t = theme(), [r, q] = carry.value.split(':').map(Number), model = chain.source === 'schwab' ? 'bs' : 'black76';
     const fut = chain.source === 'schwab' && s?.inst && s.inst.exchange !== 'US' && reply?.ratio && reply.ratio > 0 && s.inst.pointValue > 0 ? { ratio: reply.ratio, pointValue: s.inst.pointValue } : null;
-    // The profile reads the chain, the selection, the carry, the ratio and the point value. A print alone changes none of them and only moves the line drawHedging puts on it; worked out on every print it held the window 59% of the time on 14,488 contracts (November 5). A future on an ETF chain still recalculates when the ratio moves, at most on each gamma result.
+    // The profile reads the chain, the selection, the carry, the ratio and the point value. A print alone changes none of them and only moves the line drawHedging puts on it; worked out on every print, the redraw in this view held the window 59% of the time on 14,488 contracts (November 5). A future on an ETF chain still recalculates when the ratio moves, at most on each gamma result.
     const memoKey = JSON.stringify([viewSelection(), r, q, ratio, fut?.pointValue ?? null]), held = hedgeMemo;
     const hp: any = held && held.chain === chain && held.key === memoKey ? held.hp : hedgingProfile(picked.contracts, { spot: chain.spot, asOf: chain.capturedAt, model, r, q, underlyingPointValue: chain.underlyingPointValue ?? 1, project: (x: number) => x * ratio, futures: fut });
     hedgeMemo = { chain, key: memoKey, hp };
