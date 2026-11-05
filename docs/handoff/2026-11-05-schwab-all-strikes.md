@@ -37,7 +37,7 @@ Run from 10:00:50 to 10:03:16 CT with the browser pane showing, on all dates and
 | All strikes | 64 ms, refused, standard chain shown | 88 ms, net −5.61B | 104 ms, net −14.50B |
 | All strikes, hedging view | 78 ms, refused, standard chain shown | 61 ms | 101 ms |
 
-The milliseconds are the longest freeze, and it is the only timing here that used the panel's real settings on real data. `SPY`'s live option quotes kept arriving through the run, by their timestamps. The refusal message was read on screen for `ES`, about 14 seconds after choosing the setting. `NQ`'s panel read "$NDX chain has open interest on only 66 of 160 selected contracts", which is why it stayed on `QQQ`.
+The milliseconds are the longest freeze. `SPY`'s live option quotes kept arriving through the run, by their timestamps. The refusal message was read on screen for `ES`, about 14 seconds after choosing the setting. `NQ`'s panel read "$NDX chain has open interest on only 66 of 160 selected contracts", which is why it stayed on `QQQ`.
 
 ## Checks run
 
