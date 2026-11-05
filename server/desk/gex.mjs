@@ -262,7 +262,8 @@ export function schwabResult(marketId, chain, selected, { ratio = 1, basis = '',
 /**
  * Chain sizes the gamma panel can ask for, besides the standard 80 strikes over 45 days the levels are computed from. Measured November 3 on
  * SPY, QQQ, $SPX, $NDX and META: 80 strikes answered at 120 and 400 days in 1 to 4.5 seconds (up to 8,134 contracts on $SPX). All strikes
- * answered on SPY, QQQ and META, and Schwab failed it (http-502) on $SPX and $NDX, which the panel then says.
+ * answered on SPY, QQQ and META, and Schwab failed it (http-502) on $SPX and $NDX. Measured November 5: all strikes answers there when calls and puts are asked for separately,
+ * as SchwabApi.chainSized does; if a side fails, the panel says so.
  */
 export const CHAIN_SIZES = Object.freeze({
   days120: { label: '80 strikes, 120 days', strikeCount: 80, days: 120 },

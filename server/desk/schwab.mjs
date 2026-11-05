@@ -484,10 +484,10 @@ export function normaliseChain(payload, symbol, receivedMs) {
   return { underlying: symbol, truncated: payload.isChainTruncated === true, spot, last: Number(payload.underlying?.last) || null, capturedAt: receivedMs, quoteTime: uq > 0 ? uq : cq > 0 ? cq : null, quoteTimeBasis: uq > 0 ? 'underlying quoteTime' : cq > 0 ? 'newest contract quoteTimeInLong' : null, realtime: payload.isChainRealtime ?? null, delayed: payload.isDelayed ?? null, isIndex: payload.isIndex ?? null, contracts };
 }
 
-/** Calls and puts asked for separately → one chain reply. One side alone would give a wrong net gamma, so a side that came back empty while the other did not is a failure. */
+/** Calls and puts asked for separately → one chain reply. One side alone would give a wrong net gamma and no sides would replace the standard chain with nothing, so a side with no contracts is a failure. */
 export function mergeChainSides(calls, puts) {
   const has = map => Object.keys(map || {}).length > 0;
-  if (has(calls?.callExpDateMap) !== has(puts?.putExpDateMap)) throw Error('chain-one-side-empty');
+  if (!has(calls?.callExpDateMap) || !has(puts?.putExpDateMap)) throw Error('chain-side-empty');
   return { ...calls, callExpDateMap: calls?.callExpDateMap ?? {}, putExpDateMap: puts?.putExpDateMap ?? {}, numberOfContracts: (calls?.numberOfContracts || 0) + (puts?.numberOfContracts || 0),
     isChainTruncated: calls?.isChainTruncated === true || puts?.isChainTruncated === true, isDelayed: calls?.isDelayed || puts?.isDelayed };
 }
