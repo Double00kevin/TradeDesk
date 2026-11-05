@@ -56,5 +56,5 @@ The local gate and the review are reported on the PR. `tests/desk-schwab-forex.t
 3. A chart's candles build; the note about no history shows.
 4. `USD/TRY`: on the desk, saying no live price. `XAU/USD`: refused with the reason.
 5. A recording in `schwab/FX_EUR_USD`, its replay and a seek in it.
-6. Across 17:00 New York: the new session, the open, the close and its date.
+6. Across 17:00 New York: the new session, the open, the close and its date. Checked November 4: session, open and date right; the close is Schwab's figure and moved again that evening ([evening checks](2026-11-04-schwab-evening-checks.md)).
 7. Remove each; everything else keeps running.
