@@ -47,7 +47,7 @@ The one `ES` contract is not traced. The desk's session start read 17:00 CT Nove
 
 **Schwab's `settleTime` cannot be used to date it.** At 16:03 CT it already read the new day's settlement time while the price was still the old one.
 
-**A limit, fixed the same night ([settlement date](2026-11-04-schwab-settlement-date.md)).** As first measured, the desk dated the old value with the previous trading date, once the session reopens, when it first sees a Schwab future any time from that product's regular close (15:00 CT for `ES`, 13:30 CT for `CL`, 12:30 CT for `GC`) until Schwab's change. That covers a desk start or restart, and also adding or re-adding the future on a running desk, which is ordinary use in the evening. For `ES`, 7596.75 would read November 4 when it is November 3's. It corrects itself when the value changes: about 80 minutes after the reopen on November 4's timing, and about 2 hours 20 minutes if Schwab moved with Rithmic's final on November 3. Only Schwab's futures are affected. This was run for `ES` through the real `futureCloseDate`, and the review repeated it through the real `level1` with a future added on a running desk:
+**A limit, addressed by a [later fix](2026-11-04-schwab-settlement-date.md).** As first measured, the desk dated the old value with the previous trading date, once the session reopens, when it first sees a Schwab future any time from that product's regular close (15:00 CT for `ES`, 13:30 CT for `CL`, 12:30 CT for `GC`) until Schwab's change. That covers a desk start or restart, and also adding or re-adding the future on a running desk, which is ordinary use in the evening. For `ES`, 7596.75 would read November 4 when it is November 3's. It corrects itself when the value changes: about 80 minutes after the reopen on November 4's timing, and about 2 hours 20 minutes if Schwab moved with Rithmic's final on November 3. Only Schwab's futures are affected. This was run for `ES` through the real `futureCloseDate`, and the review repeated it through the real `level1` with a future added on a running desk:
 
 | Value first seen | Date given | Right? |
 |---|---|---|
@@ -97,7 +97,7 @@ Contracts, with the time each choice took:
 ## What these checks did not cover
 
 - The window's behaviour under "All" with option quotes moving; the options market had closed. Run with `ES` prices moving, it held up ([settlement date report](2026-11-04-schwab-settlement-date.md#the-gamma-panel-that-night)).
-- The "Schwab did not answer" message on screen, which needs `ES` on `$SPX`. The desk's reply carried that wording at 15:50 CT, and an automated test covers the panel.
+- The "Schwab did not answer" message on screen, which needs `ES` on `$SPX`. The desk's reply carried that wording at 15:50 CT, and an automated test checks the reply's note; nothing has checked it on screen.
 
 ## After the checks
 

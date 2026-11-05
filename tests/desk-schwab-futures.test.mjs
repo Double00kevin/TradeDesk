@@ -314,12 +314,16 @@ test('the close is dated by the future\'s own session', async () => {
   assert.equal(d('CME', at(19, 30), 7500, 7596.75), '2026-11-03');
   // The night of November 4, as recorded: Schwab held November 3's 7596.75 until 18:20:36 CT, then 7720.5. First seen before that
   // change the old value must not read November 4; so it stays undated for 3 hours after the 17:00 reopen, then takes the previous trading date.
-  const night = (h, m = 0) => at(h, m, 4);
+  const night = (h, m = 0, s = 0) => at(h, m, 4) + s * 1000;
   assert.equal(d('CME', night(17, 30), null, 7596.75), '', 'first seen after the reopen, before the change');
   assert.equal(d('CME', night(18, 20), 7596.75, 7720.5), '2026-11-04', 'the change itself');
   assert.equal(d('CME', night(19), null, 7720.5), '', 'first seen after the change: right value, but the desk can not tell');
   assert.equal(d('CME', night(19, 59), null, 7720.5), '');
-  assert.equal(d('FX', night(17, 30), null, 1.12286), '2026-11-04', 'a pair has no settlement to wait for');
+  // A pair: its session rolls at 16:00 CT and Schwab held yesterday's close through the pause to 17:00 CT (recorded November 4: 1.11847 until 17:00:35).
+  assert.equal(d('FX', night(16, 30), null, 1.11847), '', 'first seen in the pause');
+  assert.equal(d('FX', night(16, 59), null, 1.11847), '');
+  assert.equal(d('FX', night(17, 0, 35), 1.11847, 1.12286), '2026-11-04', 'the change at the end of the pause');
+  assert.equal(d('FX', night(17, 30), null, 1.12286), '2026-11-04', 'first seen after the pause');
   assert.equal(d('CME', night(20), null, 7720.5), '2026-11-04', 'three hours after the reopen');
   assert.equal(d('CME', Date.UTC(2026, 10, 5, 15), null, 7720.5), '2026-11-04', 'in the morning, as before');
   // Grains have their own hours: their regular session ends at 13:20 CT.

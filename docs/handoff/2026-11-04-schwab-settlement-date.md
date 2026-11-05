@@ -4,13 +4,26 @@ Found on the [evening checks](2026-11-04-schwab-evening-checks.md). High-risk cl
 
 ## What you see
 
-A Schwab future added, or a desk restarted, in the evening no longer shows yesterday's settlement under today's date. Its value shows with no date until Schwab changes it or 3 hours after the reopen, then with the right date. Rithmic, currency pairs and a future the desk already holds are unchanged.
+A Schwab future added, or a desk restarted, in the evening no longer shows yesterday's settlement under today's date. Its value has no date until Schwab changes it or 3 hours after the reopen, then has the right date. While it has no date, the DOM footer reads "prior close —" and the classified change is blank, since the desk does not use a settlement it can't date. A currency pair added in Schwab's hour-long pause after the roll gets the same treatment for that hour. Rithmic, and a future the desk already holds, are unchanged.
 
 ## What changed
 
-`server/desk/schwab.mjs`, `futureCloseDate`: a value first seen in the 3 hours after the session reopens stays undated, unless it changes. Schwab sends no date, and the desk can't tell whether the value is from before or after Schwab's change.
+`server/desk/schwab.mjs`, `futureCloseDate`: a value first seen in the 3 hours after a future's session reopens, or the hour after a pair's, stays undated unless it changes. Schwab sends no date, and the desk can't tell whether the value is from before or after Schwab's change. Dating needs a quote to arrive, so a market with no quotes stays undated until one does.
 
-**Why 3 hours.** Rithmic's final settlement for `ES` came at 18:52, 19:23 and 18:20 CT on November 2, 3 and 4, and Schwab moved within a second of it on November 4. The latest of those is 2 h 23 m after a 17:00 CT reopen.
+**Why 3 hours.** Schwab moved within a second of Rithmic's final settlement on November 4, the one evening watched. Rithmic's final for `ES` came at these times, every weeknight recorded from October 12 to November 4:
+
+| Night | Final for `ES`, CT |
+|---|---|
+| October 21 | 18:13:42 |
+| October 22 | 18:10:38 |
+| October 26 | 18:07:26 |
+| October 27 | 18:30:50 |
+| October 29 | 18:13:30 |
+| November 2 | 18:52:09 |
+| November 3 | 19:22:59 |
+| November 4 | 18:20:36 |
+
+`6E` followed within about 2 minutes, reaching 19:24:49 CT, about 2 h 25 m after a 17:00 CT reopen. So 3 hours leaves about 35 minutes to spare. Nights with recording gaps can't be counted, and on the three Fridays recorded no final came that evening: it first appeared on the Sunday. Schwab's own Friday change has not been watched.
 
 No replay code changes, so saved seek points are kept.
 
@@ -20,9 +33,11 @@ The local gate and the review are reported on the PR. `tests/desk-schwab-futures
 
 ## Limits
 
-- **A right value can be undated for up to about an hour.** A future first seen after Schwab's change, say at 19:00 CT, has the right value and no date until 20:00 CT. Blank was chosen over a date that might be wrong.
-- **A very late settlement.** If Schwab changes the value after those 3 hours, the old value carries the wrong date until it does. None of the three nights recorded came close, but that is only three nights.
+- **A right value can be undated for up to 3 hours.** A future first seen after Schwab's change has the right value and no date until 3 hours after the reopen: from 19:00 CT that is 1 hour, and at the Sunday 17:00 CT open, when no final is pending, the full 3. Grains reopen at 19:00 CT, so theirs ends at 22:00 CT. Blank was chosen over a date that might be wrong.
+- **A very late settlement.** If Schwab changes the value after those 3 hours, the old value carries the wrong date until it does. No final on record came that late, but that is eight nights, with about 35 minutes to spare on the latest.
 - **Other products.** The final's time was read on `ES` and `6E`, and Schwab's change on `ES`, `6E` and `ZN`. The 3 hours count from each product's own reopen.
+- **The scanner** still uses the value whatever its date, so its change and prior settle read Schwab's older figure until Schwab changes it, the same as a running desk.
+- **A pair's hour rests on one day:** Schwab's pause was seen on November 4 only.
 
 <a id="the-gamma-panel-that-night"></a>
 ## The gamma panel that night
@@ -36,7 +51,7 @@ Run at about 20:54 CT with the browser pane showing, on all dates and all strike
 | All strikes | 65 ms | 60 ms | −1.47B |
 | All strikes, hedging view | 54 ms | 62 ms | −1.47B |
 
-The milliseconds are the longest freeze. `ES`'s price was moving and `SPY`'s was not. An earlier run with the pane hidden showed stalls of up to 36 seconds with no slow work recorded; that was the browser slowing a hidden page, so it was thrown out.
+The milliseconds are the longest freeze. `ES`'s price was moving and `SPY`'s was not. An earlier run with the pane hidden showed stalls of up to 36 seconds with no slow work recorded, most likely the browser slowing a hidden page, so it was thrown out.
 
 **Not covered:** option quotes moving, since the options market had closed; and the "Schwab did not answer" message on screen, since `ES` was on `SPY`.
 
