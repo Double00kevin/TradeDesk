@@ -47,7 +47,7 @@ The one `ES` contract is not traced. The desk's session start read 17:00 CT Nove
 
 **Schwab's `settleTime` cannot be used to date it.** At 16:03 CT it already read the new day's settlement time while the price was still the old one.
 
-**A limit, recorded and not fixed.** The desk dates the old value with the previous trading date, once the session reopens, when it first sees a Schwab future any time from that product's regular close (15:00 CT for `ES`, 13:30 CT for `CL`, 12:30 CT for `GC`) until Schwab's change. That covers a desk start or restart, and also adding or re-adding the future on a running desk, which is ordinary use in the evening. For `ES`, 7596.75 would read November 4 when it is November 3's. It corrects itself when the value changes: about 80 minutes after the reopen on November 4's timing, and about 2 hours 20 minutes if Schwab moved with Rithmic's final on November 3. Only Schwab's futures are affected. This was run for `ES` through the real `futureCloseDate`, and the review repeated it through the real `level1` with a future added on a running desk:
+**A limit, with a [fix in a later PR](2026-11-04-schwab-settlement-date.md); that report says whether it is installed.** As first measured, the desk dated the old value with the previous trading date, once the session reopens, when it first sees a Schwab future any time from that product's regular close (15:00 CT for `ES`, 13:30 CT for `CL`, 12:30 CT for `GC`) until Schwab's change. That covers a desk start or restart, and also adding or re-adding the future on a running desk, which is ordinary use in the evening. For `ES`, 7596.75 would read November 4 when it is November 3's. It corrects itself when the value changes: about 80 minutes after the reopen on November 4's timing, and about 2 hours 20 minutes if Schwab moved with Rithmic's final on November 3. Only Schwab's futures are affected. This was run for `ES` through the real `futureCloseDate`, and the review repeated it through the real `level1` with a future added on a running desk:
 
 | Value first seen | Date given | Right? |
 |---|---|---|
@@ -92,11 +92,12 @@ Contracts, with the time each choice took:
 
 - **The refusal reads:** "Schwab did not answer $SPX with all strikes, 45 days (http-502); showing the standard chain."
 - **Levels do not move** with the choice: `SPY` call wall 770, put wall 750, flip 767.9; `ES` 7775, 7600, 7689.12.
-- **`ES` is on `$SPX` again.** Last night it was on `SPY` because `$SPX` showed no open interest.
+- **`ES` was on `$SPX` at 15:50 CT.** It was on `SPY` the night before and again at 20:39 CT that night, because `$SPX` failed the open-interest rule, as designed ([rule](2026-11-03-fix-schwab-defects.md)).
 
 ## What these checks did not cover
 
-- The window's behaviour under "All" during a session (the stock session had closed), and the panel's wording on screen.
+- The window's behaviour under "All" with option quotes moving; the options market had closed. Run with `ES` prices moving, it held up ([settlement date report](2026-11-04-schwab-settlement-date.md#the-gamma-panel-that-night)).
+- The "Schwab did not answer" message on screen, which needs `ES` on `$SPX`. The desk's reply carried that wording at 15:50 CT, and an automated test checks the reply's note; nothing has checked it on screen.
 
 ## After the checks
 
@@ -105,4 +106,4 @@ The five test markets were removed at 19:37 CT (`schwab|CME:ESZ6`, `schwab|CBOT:
 ## Desk checklist
 
 1. After about 16:45 CT on November 5: is Rithmic still connected, and did `ES` record its pre-open line at 16:45 CT?
-2. During market hours: the gamma panel on `SPY` and `ES` under "All", and its wording.
+2. During market hours: the gamma panel on `SPY` and `ES` under "All", and its wording when `ES` is on `$SPX`.

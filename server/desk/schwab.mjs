@@ -799,12 +799,24 @@ export function deskFutureSymbol(name, nowMs) {
 /** The future in a /quotes reply: a root (/ES) comes back under its contract (/ESZ26); an unknown or expired contract comes back as errors.invalidSymbols. */
 const futureRowOf = reply => Object.values(reply ?? {}).find(x => x?.assetMainType === 'FUTURE') ?? null;
 /**
+ * How long after a session reopens an unchanged close the desk has only just seen stays undated. A future: the latest final settlement recorded
+ * was about 2 h 25 m after a 17:00 CT reopen. A pair: Schwab holds yesterday's close through the hour's pause after the roll, and the desk reads the
+ * new one on its once-a-minute poll (first seen 60 m 35 s after the roll on November 4), so this leaves a few minutes beyond the pause.
+ */
+const CLOSE_UNCERTAIN_MS = 3 * 3600e3, PAIR_CLOSE_UNCERTAIN_MS = 65 * 60e3;
+/**
  * The date of a future's close (LEVELONE_FUTURES field 14, closePrice), which Schwab sends undated: before this session's regular close it
  * is the previous trading date's. A change after that close is today's. A value first seen then can't be dated, as with a stock (quoteCloseDate).
+ * Nor can one first seen in the hours after the session reopens: Schwab changes the value with the final settlement, which came about 1 to 2.5 hours
+ * after a 17:00 CT reopen on the weeknights recorded, so until then it may still be the day before's (docs/LIVE_PROTOCOL.md#schwab-futures).
  */
 export function futureCloseDate(session, tMs, previousValue, value) {
-  if (tMs < rthWindow(session, tMs)[1]) return tradingDate(session, sessionStart(session, tMs) - 1);
-  return previousValue > 0 && previousValue !== value ? tradingDate(session, tMs) : '';
+  const changed = previousValue > 0 && previousValue !== value;
+  if (tMs < rthWindow(session, tMs)[1]) {
+    const open = sessionStart(session, tMs);
+    return changed || tMs >= open + (session === 'FX' ? PAIR_CLOSE_UNCERTAIN_MS : CLOSE_UNCERTAIN_MS) ? tradingDate(session, open - 1) : '';
+  }
+  return changed ? tradingDate(session, tMs) : '';
 }
 
 /**
@@ -1124,7 +1136,7 @@ export class SchwabSource {
     // Regular-session high/low/open (0 = none yet); the previous close (Schwab field 12 / closePrice, undated) is one input of the 'SP' line.
     for (const [f, line] of [['high', 'HI'], ['low', 'LO'], ['open', 'OP']]) if (cur[f] > 0 && cur[f] !== prev[f]) this.emit([line, key, cur[f], t, 'U']);
     if (future) {
-      // A close that couldn't be dated gets its date once it can be: first seen after the regular close, with the same value in the next session.
+      // A close that couldn't be dated gets its date once it can be (futureCloseDate): the next quote after the uncertain time ends.
       const changed = cur.close > 0 && cur.close !== prev.close;
       if (changed || (cur.close > 0 && prev.closeDate === '')) {
         cur.closeDate = futureCloseDate(this.sessionOf(sym), this.now(), changed ? prev.close ?? null : null, cur.close);
