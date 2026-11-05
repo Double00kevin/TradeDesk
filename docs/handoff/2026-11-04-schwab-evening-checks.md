@@ -9,7 +9,7 @@ Docs only: no code changed and nothing to install. This records what the Schwab 
 **When it dropped is not known exactly.**
 - The recordings do not date it. The last Rithmic lines are at 16:00:00 CT, but the feed is normally silent after that: on November 2 and 3, `ES` had nothing from 16:00:00 until a settlement line at about 16:39 CT.
 - That line never came on November 4, so the drop was between 16:00:00 and about 16:39 CT.
-- Counting the retries back from 17:35:42 CT gives roughly 16:25 to 16:35 CT. `server.log` has no timestamps, so this is an estimate.
+- Adding up the desk's retries, pauses and 3-minute wait back from 17:35:42 CT puts it at about 16:25 CT, and no later than about 16:28 CT. `server.log` has no timestamps, so this is an estimate.
 
 **What it cost.** The order book on every Rithmic market from about 16:45 CT, when it normally restarts for the pre-open, to 17:35:42 CT. No trading was missed before 17:00 CT.
 
@@ -21,12 +21,12 @@ Docs only: no code changed and nothing to install. This records what the Schwab 
 | `NQ` | 4,283 | 4,283 |
 | `6E` | 452 | 452 |
 
-The one `ES` contract is not traced. The desk's session start read 17:00 CT November 4 afterwards. Only these three of the 13 Rithmic markets running were added up. This outage began while the market was shut, so a drop in the middle of a session is not covered by it.
+The one `ES` contract is not traced. The desk's session start read 17:00 CT November 4 afterwards. The review read eight of the other ten markets running: six match, and `6S` (224 of 225) and `ESH7` (2 of 3) are also one short. `MES` and `MNQ` were not added up. This outage began while the market was shut, so a drop in the middle of a session is not covered by it.
 
 **Not known.** Why it dropped. It had run since November 1, and no other server log on disk shows this failure, back to October 31. To see whether it repeats, check after about 16:45 CT on November 5. A check at 16:00 CT would read connected and prove nothing.
 
 **Noticed.**
-- The desk gave no message that said R|Trader Pro needed signing in. Its source read "reconnecting, login timed out", and nothing told Kevin for over an hour. Not changed: he said no extras, so it is his call.
+- The desk gave no message that said R|Trader Pro needed signing in. Its source read "reconnecting, login timed out", and Kevin heard only because this check happened to look at 17:11 CT. Not changed: he said no extras, so it is his call.
 - The desk's history request reads 17:00 CT on November 3, a day too early, apparently because the market still held the old session when it subscribed. Rithmic sent nothing older than 17:00 CT on November 4. That is one sighting, relevant to the open question of how far back Rithmic's history reaches, and it does not settle it.
 
 ## Schwab's settlement: when it changes
@@ -47,16 +47,16 @@ The one `ES` contract is not traced. The desk's session start read 17:00 CT Nove
 
 **Schwab's `settleTime` cannot be used to date it.** At 16:03 CT it already read the new day's settlement time while the price was still the old one.
 
-**A limit, recorded and not fixed.** A desk started or restarted any time from the 15:00 CT close until Schwab's change dates the old value with the previous trading date once the session reopens: 7596.75 would read November 4 when it is November 3's. It corrects itself when the value changes: about 80 minutes after the reopen on November 4's timing, and about 2.5 hours on November 3's. Only Schwab's futures are affected, and only after such a restart. This was run through the real `futureCloseDate`:
+**A limit, recorded and not fixed.** The desk dates the old value with the previous trading date, once the session reopens, when it first sees a Schwab future any time from that product's regular close (15:00 CT for `ES`, 13:30 CT for `CL`, 12:30 CT for `GC`) until Schwab's change. That covers a desk start or restart, and also adding or re-adding the future on a running desk, which is ordinary use in the evening. For `ES`, 7596.75 would read November 4 when it is November 3's. It corrects itself when the value changes: about 80 minutes after the reopen on November 4's timing, and about 2 hours 20 minutes if Schwab moved with Rithmic's final on November 3. Only Schwab's futures are affected. This was run for `ES` through the real `futureCloseDate`, and the review repeated it through the real `level1` with a future added on a running desk:
 
 | Value first seen | Date given | Right? |
 |---|---|---|
-| Restart at 12:00 CT | November 3 | Yes |
-| Restart at 15:30 CT, until the reopen | Blank | Yes, undated |
+| Started or added at 12:00 CT | November 3 | Yes |
+| Started or added at 15:30 CT, until the reopen | Blank | Yes, undated |
 | The same desk after the 17:00 CT reopen, before the change | November 4 | **No, it is November 3's value** |
-| Restart at 17:30 CT, before the change | November 4 | **No, it is November 3's value** |
+| Started or added at 17:30 CT, before the change | November 4 | **No, it is November 3's value** |
 | The change at 18:20 CT, desk running | November 4 | Yes |
-| Restart at 19:00 CT, after the change | November 4 | Yes |
+| Started or added at 19:00 CT, after the change | November 4 | Yes |
 
 ## Currency pairs across 17:00 New York
 
