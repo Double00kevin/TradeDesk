@@ -42,26 +42,29 @@ Merged as PR #153 (`8b73b7041eb1bc3d19118d4109d9b7f0c6b4168f`) and installed at 
 
 Timed live on `ES` with all 14,488 contracts, in the hedging view, with the browser pane showing (151 to 180 frames a second):
 
-| Window | Freezes over 50 ms | Longest |
-|---|---|---|
-| Before the fix (11:07 CT), 15 s | 57, busy 59% of the time | 239 ms |
-| Settled hedging view, 15 s | 0 | — |
-| Settled hedging view, 75 s | 1 | 67 ms |
-| The same capture arriving again during that run | 0 | — |
-| Switching back to the hedging view (the one full calculation) | 1 | 127 ms |
-| A new chain arriving | 1 | 232 ms |
-| Normal (profile) view, 15 s | 2 | 52 ms |
+"Busy" is the time spent in freezes over 50 ms, as a share of the window, measured the same way as before the fix.
+
+| Window | Freezes over 50 ms | Longest | Busy |
+|---|---|---|---|
+| Before the fix (11:07 CT), 15 s | 57 | 239 ms | 59% |
+| First hedging window after the chain first arrived, 15 s | 3 | 566 ms | 887 ms, about 6% |
+| Settled hedging view, 15 s | 0 | — | 0% |
+| Settled hedging view, 75 s | 1 | 67 ms | about 0.1% |
+| The same capture arriving again during that run | 0 | — | — |
+| Switching back to the hedging view (the one full calculation) | 1 | 127 ms | — |
+| A new chain arriving | 1 | 232 ms | — |
+| Normal (profile) view, 15 s | 2 | 52 ms | 103 ms, under 1% |
 
 The numbers on screen were unchanged between price changes, and the panel redrew 54 to 62 times in 15 s, so the line still follows the price.
 
 Not explained:
 
-- **One 566 ms freeze, with 887 ms busy, in the first 15 s window after the chain first arrived.** It did not repeat in the 75 s run. The page also had a click or key press in it around then, so the cause is not known.
+- **The 566 ms freeze in the first 15 s window after the chain first arrived.** It did not repeat in the 75 s run. The page also had a click or key press in it around then, so the cause is not known.
 - **Switching the test window's market to `ES` froze for 349, 181 and 328 ms.** This is not from this change: the same switch froze for 590 and 718 ms earlier on November 5. It is the market switch loading the big chain, and is left open.
 
 ## Desk checklist
 
 Time each check from after the first redraw: switching to the hedging view, and each new chain arriving, still does the full calculation once.
 
-1. In market hours, put `ES` on all dates, all strikes and "Chain: all strikes, 45 days", in the hedging view. The longest freeze and the busy share should both stay well below the 239 ms and 59% measured before, with the last-price line still moving. Done November 5 (see above).
+1. In market hours, put `ES` on all dates, all strikes and "Chain: all strikes, 45 days", in the hedging view. The longest freeze and the busy share should both stay well below the 239 ms and 59% measured before, with the last-price line still moving. Done November 5 for the settled view (see above); the first window after the chain arrived is the open point.
 2. Change the carry and the strike range. The numbers should change at once.
