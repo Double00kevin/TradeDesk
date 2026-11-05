@@ -310,21 +310,37 @@ test('the close is dated by the future\'s own session', async () => {
   assert.equal(d('CME', at(10), null, 7596.75), '2026-11-02');
   // After 15:00 CT a change is today's; a value first seen then can't be dated.
   assert.equal(d('CME', at(16), 7500, 7596.75), '2026-11-03'); assert.equal(d('CME', at(16), null, 7596.75), '');
-  // After the evening reopen it is the new trading date's session, 04 November, and the close is Tuesday's.
+  // After the evening reopen it is the new trading date's session, 04 November: a change is Tuesday's close.
   assert.equal(d('CME', at(19, 30), 7500, 7596.75), '2026-11-03');
+  // The night of November 4, as recorded: Schwab held November 3's 7596.75 until 18:20:36 CT, then 7720.5. First seen before that
+  // change the old value must not read November 4; so it stays undated for 3 hours after the 17:00 reopen, then takes the previous trading date.
+  const night = (h, m = 0) => at(h, m, 4);
+  assert.equal(d('CME', night(17, 30), null, 7596.75), '', 'first seen after the reopen, before the change');
+  assert.equal(d('CME', night(18, 20), 7596.75, 7720.5), '2026-11-04', 'the change itself');
+  assert.equal(d('CME', night(19), null, 7720.5), '', 'first seen after the change: right value, but the desk can not tell');
+  assert.equal(d('CME', night(19, 59), null, 7720.5), '');
+  assert.equal(d('FX', night(17, 30), null, 1.12286), '2026-11-04', 'a pair has no settlement to wait for');
+  assert.equal(d('CME', night(20), null, 7720.5), '2026-11-04', 'three hours after the reopen');
+  assert.equal(d('CME', Date.UTC(2026, 10, 5, 15), null, 7720.5), '2026-11-04', 'in the morning, as before');
   // Grains have their own hours: their regular session ends at 13:20 CT.
   assert.equal(d('CBOT:ZC', at(13, 0), null, 441), '2026-11-02'); assert.equal(d('CBOT:ZC', at(13, 30), 440, 441), '2026-11-03');
-  // First seen between the close and the reopen: undated then; the same value in the next session gets its date, once.
+  // First seen between the close and the reopen: undated then and for 3 hours after the reopen; the same value then gets its date, once.
   const y = source({ now: at(16) }); await sub(y, 'CME', 'ESZ6');
   assert.deepEqual(of(y.lines, 'SP').map(l => [l[2], l[4]]), [[7596.75, '']]);
   y.s.data('LEVELONE_FUTURES', at(16, 5), [ES_L1]); assert.equal(of(y.lines, 'SP').length, 1, 'still undated before the reopen');
-  y.s.now = () => at(18); y.s.data('LEVELONE_FUTURES', at(18), [{ key: '/ESZ26', 3: 7600 }]);
+  y.s.now = () => at(18); y.s.data('LEVELONE_FUTURES', at(18), [{ key: '/ESZ26', 3: 7600 }]); assert.equal(of(y.lines, 'SP').length, 1, 'still undated after the reopen');
+  y.s.now = () => at(20); y.s.data('LEVELONE_FUTURES', at(20), [{ key: '/ESZ26', 3: 7600.25 }]);
   assert.deepEqual(of(y.lines, 'SP').map(l => [l[2], l[4]]), [[7596.75, ''], [7596.75, '2026-11-03']]);
-  y.s.data('LEVELONE_FUTURES', at(18, 1), [{ key: '/ESZ26', 3: 7601 }]); assert.equal(of(y.lines, 'SP').length, 2);
+  y.s.data('LEVELONE_FUTURES', at(20, 1), [{ key: '/ESZ26', 3: 7601 }]); assert.equal(of(y.lines, 'SP').length, 2);
+  // A future added to a running desk before Schwab's change: undated, and the change brings the right value and date.
+  const z = source({ now: at(17, 30, 4) }); await sub(z, 'CME', 'ESZ6');
+  assert.deepEqual(of(z.lines, 'SP').map(l => [l[2], l[4]]), [[7596.75, '']]);
+  z.s.now = () => at(18, 20, 4); z.s.data('LEVELONE_FUTURES', at(18, 20, 4), [{ key: '/ESZ26', 14: 7720.5 }]);
+  assert.deepEqual(of(z.lines, 'SP').map(l => [l[2], l[4]]), [[7596.75, ''], [7720.5, '2026-11-04']]);
   // On the line, and a repeat of the value says nothing new.
-  const x = source({ now: at(19, 30) }); await sub(x, 'CME', 'ESZ6');
+  const x = source({ now: at(20, 30) }); await sub(x, 'CME', 'ESZ6');
   assert.deepEqual(of(x.lines, 'SP').map(l => [l[1], l[2], l[3], l[4]]), [['CME:ESZ6', 7596.75, 'previous-close', '2026-11-03']]);
-  x.s.data('LEVELONE_FUTURES', at(19, 31), [ES_L1]);
+  x.s.data('LEVELONE_FUTURES', at(20, 31), [ES_L1]);
   assert.equal(of(x.lines, 'SP').length, 1);
 });
 

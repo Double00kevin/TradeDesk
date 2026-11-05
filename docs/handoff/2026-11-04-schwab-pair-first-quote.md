@@ -20,7 +20,7 @@ The local gate and the review are reported on the PR. `tests/desk-schwab-forex.t
 
 Read at 12:05 CT on November 4. Schwab's `ES` carried 7596.75 and `6E` carried 1.1209, both dated November 3, the same value and date as Rithmic's preliminary settlement of that day. So the value and date are right during a session.
 
-**Answered that evening: Schwab changed it at about 18:20 CT, within a second of Rithmic's final settlement, not at settlement time,** so the wrong date this report feared did not happen. Value and date then matched Rithmic's. One smaller limit remains: a future first seen from its regular close until that change, by a restart or by adding it, has the old value dated a day too new, from the reopen until the change. See the [evening checks](2026-11-04-schwab-evening-checks.md).
+**Answered that evening: Schwab changed it at about 18:20 CT, within a second of Rithmic's final settlement, not at settlement time,** so the wrong date this report feared did not happen. Value and date then matched Rithmic's. A smaller limit that came out of it was [fixed the same night](2026-11-04-schwab-settlement-date.md). See the [evening checks](2026-11-04-schwab-evening-checks.md).
 
 ## Limits
 

@@ -798,13 +798,22 @@ export function deskFutureSymbol(name, nowMs) {
 }
 /** The future in a /quotes reply: a root (/ES) comes back under its contract (/ESZ26); an unknown or expired contract comes back as errors.invalidSymbols. */
 const futureRowOf = reply => Object.values(reply ?? {}).find(x => x?.assetMainType === 'FUTURE') ?? null;
+/** How long after a future's session reopens an unchanged close that the desk has only just seen stays undated: the latest final settlement recorded was 2 h 23 m after the reopen. */
+const CLOSE_UNCERTAIN_MS = 3 * 3600e3;
 /**
  * The date of a future's close (LEVELONE_FUTURES field 14, closePrice), which Schwab sends undated: before this session's regular close it
  * is the previous trading date's. A change after that close is today's. A value first seen then can't be dated, as with a stock (quoteCloseDate).
+ * Nor can one first seen in the hours after the session reopens: Schwab changes the value with the final settlement, which came 80 minutes to
+ * about 2.5 hours after a 17:00 CT reopen on the nights recorded, so until then it may still be the day before's (docs/LIVE_PROTOCOL.md#schwab-futures).
  */
 export function futureCloseDate(session, tMs, previousValue, value) {
-  if (tMs < rthWindow(session, tMs)[1]) return tradingDate(session, sessionStart(session, tMs) - 1);
-  return previousValue > 0 && previousValue !== value ? tradingDate(session, tMs) : '';
+  const changed = previousValue > 0 && previousValue !== value;
+  if (tMs < rthWindow(session, tMs)[1]) {
+    const open = sessionStart(session, tMs);
+    // A currency pair has no settlement to wait for: its close comes from REST at the roll (pollPairs).
+    return changed || session === 'FX' || tMs >= open + CLOSE_UNCERTAIN_MS ? tradingDate(session, open - 1) : '';
+  }
+  return changed ? tradingDate(session, tMs) : '';
 }
 
 /**
