@@ -779,7 +779,9 @@ test('a wider chain: the request Schwab gets, one fetch per symbol and size in 5
   await api.chainSized('SPY', CHAIN_SIZES.days400, Date.parse('2026-11-03T15:00:00Z'));
   assert.match(urls[0], /\/marketdata\/v1\/chains\?symbol=SPY&strikeCount=80&fromDate=2026-11-03&toDate=2027-12-08&includeUnderlyingQuote=true$/);
   await api.chainSized('SPY', CHAIN_SIZES.allStrikes, Date.parse('2026-11-03T15:00:00Z'));
-  assert.match(urls[1], /symbol=SPY&range=ALL&fromDate=2026-11-03&toDate=2026-12-18&/); assert.doesNotMatch(urls[1], /strikeCount/);
+  assert.doesNotMatch(urls[0], /contractType/);
+  assert.equal(urls.length, 3, 'all strikes is two requests');
+  assert.match(urls[1], /symbol=SPY&range=ALL&contractType=CALL&fromDate=2026-11-03&toDate=2026-12-18&/); assert.match(urls[2], /symbol=SPY&range=ALL&contractType=PUT&fromDate=2026-11-03&toDate=2026-12-18&/); assert.doesNotMatch(urls[1], /strikeCount/);
   const contract = strike => ({ putCall: 'CALL', symbol: 'SPY   ' + day.slice(2).replace(/-/g, '') + 'C00' + strike + '000', strikePrice: strike, expirationDate: day + 'T21:00:00.000+00:00', gamma: 0.01, openInterest: 10, multiplier: 100, volatility: 20, bid: 1, ask: 1.1, last: 1, daysToExpiration: 2 });
   const asked = []; let fail = null, truncated = false;
   const reply = n => ({ symbol: 'SPY', underlyingPrice: 750, isChainTruncated: truncated, callExpDateMap: { [day + ':2']: Object.fromEntries(Array.from({ length: n }, (_, i) => [(700 + i) + '.0', [contract(700 + i)]])) }, putExpDateMap: {} });
@@ -845,4 +847,42 @@ test('a chain capture for a stock with a slash lands in one folder, reads back a
   // The folder a recording goes in, and the market it comes back as.
   const { folderKey } = await import('../scripts/acceptance/lib/recording.mjs');
   for (const [folder, key] of [['US_BRK_B', 'US:BRK/B'], ['US_JPM_PRJ', 'US:JPM/PRJ'], ['US_SPY', 'US:SPY'], ['US__SPX', 'US:_SPX'], ['CME_ESZ6', 'CME:ESZ6'], ['CME_ES_Z6', 'CME:ES_Z6'], ['plain', 'plain']]) { assert.equal(recordingKey(folder), key, folder); assert.equal(folderKey(folder), key, 'acceptance ' + folder); }
+});
+
+test('all strikes on an index: Schwab refuses the whole chain and answers calls and puts apart, as measured on $SPX on November 5; a failed or empty side never leaves half a chain', async () => {
+  const { GexService, CHAIN_SIZES } = await import('../server/desk/gex.mjs');
+  const { mergeChainSides, normaliseChain } = await import('../server/desk/schwab.mjs');
+  const day = new Date(Date.now() + 2 * 86400e3).toISOString().slice(0, 10), strikes = [7300, 7400, 7500];
+  const contract = (side, strike) => ({ putCall: side, symbol: 'SPXW  ' + day.slice(2).replace(/-/g, '') + side[0] + '0' + strike + '000', strikePrice: strike, expirationDate: day + 'T20:00:00.000+00:00', gamma: 0.001, openInterest: 100, multiplier: 100, volatility: 20, bid: 1, ask: 1.1, last: 1, daysToExpiration: 2 });
+  const map = side => ({ [day + ':2']: Object.fromEntries(strikes.map(s => [s + '.0', [contract(side, s)]])) });
+  // A one-sided request: the other side has no contracts (counted on the real replies on November 5, which show only half the chain each).
+  const side = type => ({ symbol: '$SPX', status: 'SUCCESS', underlyingPrice: 7425, isDelayed: false, isChainTruncated: false, numberOfContracts: strikes.length, callExpDateMap: type === 'CALL' ? map('CALL') : {}, putExpDateMap: type === 'PUT' ? map('PUT') : {} });
+  let urls = [], refuse = null, answer = side;
+  const api = new SchwabApi({ accessToken: async () => 'T' }, { fetch: async url => {
+    urls.push(String(url)); const type = new URL(url).searchParams.get('contractType');
+    if (!type || type === refuse) return { ok: false, status: 502, json: async () => ({}) };
+    return { ok: true, status: 200, json: async () => answer(type) };
+  } });
+  // The whole chain against the same fake Schwab is refused, as the real one does, so the request below only works because it is two.
+  await assert.rejects(api.chainLook('$SPX', { range: 'ALL' }), /http-502/); urls = [];
+  const merged = await api.chainSized('$SPX', CHAIN_SIZES.allStrikes);
+  assert.equal(urls.length, 2); assert.equal(merged.numberOfContracts, 6);
+  const contracts = normaliseChain(merged, '$SPX', Date.now()).contracts;
+  assert.deepEqual(contracts.map(c => [c.put_call, c.strike]), [...strikes.map(s => ['CALL', s]), ...strikes.map(s => ['PUT', s])]);
+  // Through the panel's real path.
+  const gex = new GexService({ settings: {}, sources: new Map([['schwab', { streaming: () => false, api }]]), sourceStatus: { schwab: { state: 'connected' } }, markets: new Map() });
+  let t = Date.now(); gex.clock = () => t; gex.captures = { save() {}, recent: async () => [] };
+  assert.equal((await gex.wideChain('$SPX', 'allStrikes')).packed.rows.length, 6);
+  // One side refused: the whole answer fails, and the panel's note names it.
+  t += 6 * 60e3; refuse = 'PUT'; await assert.rejects(gex.wideChain('$SPX', 'allStrikes'), /http-502/); refuse = null;
+  // One side empty, as if Schwab said FAILED for it: never half a chain.
+  t += 6 * 60e3; answer = type => (type === 'PUT' ? { ...side('PUT'), putExpDateMap: {} } : side(type)); await assert.rejects(gex.wideChain('$SPX', 'allStrikes'), /chain-one-side-empty/); answer = side;
+  // Either side cut short or delayed marks the chain.
+  assert.equal(mergeChainSides({ ...side('CALL'), isChainTruncated: true }, side('PUT')).isChainTruncated, true);
+  assert.equal(mergeChainSides(side('CALL'), { ...side('PUT'), isChainTruncated: true }).isChainTruncated, true);
+  assert.equal(mergeChainSides(side('CALL'), { ...side('PUT'), isDelayed: true }).isDelayed, true);
+  assert.equal(mergeChainSides(side('CALL'), side('PUT')).isChainTruncated, false);
+  // No contracts on either side is not a half chain: the caller's own checks read it as before.
+  assert.deepEqual(mergeChainSides({}, {}).callExpDateMap, {});
+  gex.closed = true;
 });

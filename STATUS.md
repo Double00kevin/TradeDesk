@@ -1,5 +1,5 @@
 <a id="oct10-resume"></a>
-## Current status — November 4, 2026
+## Current status — November 5, 2026
 
 **Goal:** the PROJECT.md Complete scope, i.e. all 221 rows of [ACCEPTANCE](docs/ACCEPTANCE.md) accepted on the desk, in the order of the three [product outcomes](PROJECT.md#product-outcomes) (Kevin, October 26): Foundation (V1) first; after it, the Capabilities work and the committed Differentiation milestones G1–G3 / A1–A3 (custom GEX analytics, embedded AI; [PROJECT](PROJECT.md#differentiation-milestones), outside the 221 count until their acceptance contracts exist, not yet authorized for implementation) prioritized together by analytical value, dependencies and practical importance. TradeDesk is Kevin's own platform; the DeepCharts products are references ([vision](PROJECT.md#product-vision)). Analysis only, any instrument, on live Rithmic (R|Trader Pro, Allow Plug-ins) plus Schwab. **Commits and install history:** `git log` and the handoffs.
 
@@ -17,9 +17,11 @@
 A row can appear in more than one group.
 
 **In progress (Claude):**
-- **The approved Schwab list is built and installed (November 4):** chains and picker, deeper history, wider chains, class shares, futures, currency pairs. Left to check: the gamma panel with option quotes moving. Not started without Kevin: Schwab market hours for futures and pairs.
+- **The approved Schwab list is built and installed (November 4):** chains and picker, deeper history, wider chains, class shares, futures, currency pairs. The gamma panel was checked with option quotes moving on November 5. Not started without Kevin: Schwab market hours for futures and pairs.
 
-- **A Schwab future's settlement date (November 4, `fix/schwab-settlement-date`; high-risk class; [report](docs/handoff/2026-11-04-schwab-settlement-date.md)):** a future added or restarted in the evening, or a pair in Schwab's hour-long pause, no longer shows yesterday's figure under today's date. Gamma panel timed on the heaviest setting: worst freeze 65 ms. Not installed until Kevin says.
+- **All strikes on `$SPX` and `$NDX` (November 5, `fix/schwab-all-strikes`; high-risk class; [report](docs/handoff/2026-11-05-schwab-all-strikes.md)):** Schwab refuses them as one request, so the desk now asks for calls and puts separately, about 14,500 and 13,000 contracts. Gamma panel with option quotes moving: worst freeze 140 ms. Not installed until Kevin says.
+
+- **A Schwab future's settlement date (November 4, `fix/schwab-settlement-date`; high-risk class; [report](docs/handoff/2026-11-04-schwab-settlement-date.md)):** a future added or restarted in the evening, or a pair in Schwab's hour-long pause, no longer shows yesterday's figure under today's date. Gamma panel timed on the heaviest setting: worst freeze 65 ms. Installed November 4, 21:56 CT: `ZC` stayed blank in its window and got its date at 22:00:03 CT on real data.
 
 - **Rithmic down until 17:35 CT, November 4 ([report](docs/handoff/2026-11-04-schwab-evening-checks.md)):** R|Trader Pro lost its connection in the evening break, at about 16:25 CT by estimate, and Kevin signed it back in. Trades came back, at most one contract short on the 11 markets checked; the order book from about 16:45 to 17:35 CT is lost. Cause unknown; check after about 16:45 CT on November 5.
 

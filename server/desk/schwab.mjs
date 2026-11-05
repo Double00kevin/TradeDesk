@@ -189,9 +189,15 @@ export class SchwabApi {
     const day = nyDate(nowMs), to = nyDate(nowMs + 45 * DAY);
     return this.get('/marketdata/v1/chains', { symbol, strikeCount: 80, fromDate: day, toDate: to, includeUnderlyingQuote: 'true' });
   }
-  /** A chain of another size, for the gamma panel's own view (GexService.wideChain). */
-  chainSized(symbol, { strikeCount, range, days }, nowMs = this.now()) {
-    return this.get('/marketdata/v1/chains', { symbol, ...(strikeCount ? { strikeCount } : {}), ...(range ? { range } : {}), fromDate: nyDate(nowMs), toDate: nyDate(nowMs + days * DAY), includeUnderlyingQuote: 'true' });
+  /**
+   * A chain of another size, for the gamma panel's own view (GexService.wideChain). All strikes takes two requests, calls and puts: Schwab refuses $SPX and $NDX
+   * as one (http-502, November 3 and 5) and answers each side (November 5: $SPX 7,244 + 7,244 contracts, the same total as four date ranges added up).
+   */
+  async chainSized(symbol, { strikeCount, range, days }, nowMs = this.now()) {
+    const ask = side => this.get('/marketdata/v1/chains', { symbol, ...(strikeCount ? { strikeCount } : {}), ...(range ? { range } : {}), ...side, fromDate: nyDate(nowMs), toDate: nyDate(nowMs + days * DAY), includeUnderlyingQuote: 'true' });
+    if (range !== 'ALL') return ask({});
+    const [calls, puts] = await Promise.all([ask({ contractType: 'CALL' }), ask({ contractType: 'PUT' })]);
+    return mergeChainSides(calls, puts);
   }
   /** Every root node of one symbol's quote (quote, reference, fundamental, extended, regular), and the ETF's indicative value if this reply carries it (`details` asks by name otherwise). */
   quoteDetails(symbol) { return this.get('/marketdata/v1/quotes', { symbols: symbol, indicative: 'true' }); }
@@ -476,6 +482,14 @@ export function normaliseChain(payload, symbol, receivedMs) {
   // The chain's quote time: the underlying's quoteTime (ms) when Schwab sends it, else the newest contract quote time; null when neither.
   const uq = Number(payload.underlying?.quoteTime), cq = contracts.reduce((m, c) => (c.quote_time > m ? c.quote_time : m), 0);
   return { underlying: symbol, truncated: payload.isChainTruncated === true, spot, last: Number(payload.underlying?.last) || null, capturedAt: receivedMs, quoteTime: uq > 0 ? uq : cq > 0 ? cq : null, quoteTimeBasis: uq > 0 ? 'underlying quoteTime' : cq > 0 ? 'newest contract quoteTimeInLong' : null, realtime: payload.isChainRealtime ?? null, delayed: payload.isDelayed ?? null, isIndex: payload.isIndex ?? null, contracts };
+}
+
+/** Calls and puts asked for separately → one chain reply. One side alone would give a wrong net gamma, so a side that came back empty while the other did not is a failure. */
+export function mergeChainSides(calls, puts) {
+  const has = map => Object.keys(map || {}).length > 0;
+  if (has(calls?.callExpDateMap) !== has(puts?.putExpDateMap)) throw Error('chain-one-side-empty');
+  return { ...calls, callExpDateMap: calls?.callExpDateMap ?? {}, putExpDateMap: puts?.putExpDateMap ?? {}, numberOfContracts: (calls?.numberOfContracts || 0) + (puts?.numberOfContracts || 0),
+    isChainTruncated: calls?.isChainTruncated === true || puts?.isChainTruncated === true, isDelayed: calls?.isDelayed || puts?.isDelayed };
 }
 
 // ---- streamer ---------------------------------------------------------------------------------

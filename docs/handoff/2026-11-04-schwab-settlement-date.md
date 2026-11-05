@@ -1,6 +1,6 @@
 # November 4, 2026 — A Schwab future's settlement date (`fix/schwab-settlement-date`)
 
-Found on the [evening checks](2026-11-04-schwab-evening-checks.md). High-risk class because it touches the provider connection: it installs on Kevin's decision.
+Found on the [evening checks](2026-11-04-schwab-evening-checks.md). High-risk class because it touches the provider connection: it installs on Kevin's decision. Installed November 4 at 21:56 CT.
 
 ## What you see
 

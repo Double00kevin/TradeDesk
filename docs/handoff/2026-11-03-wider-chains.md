@@ -41,7 +41,7 @@ Contracts per chain, each answered in 1 to 4.5 seconds. None read as cut short. 
 - **A wider chain is up to 5 minutes old**, while the levels above it follow the standard chain.
 - Live option updates reach the standard chain only.
 - **A wide selection is heavy.** "All" on 8,160 contracts took about 1.25 seconds to work out the envelopes and 0.47 for the hedging view, on synthetic data. The envelopes now run only when the chain or selection changes, including across the panel's repeated asks for the same held chain. The hedging view still reruns on every print, so with that view and "All" on a wide chain the desk window can lag.
-- An all-strikes request is refused on indexes as measured; another day may differ.
+- An all-strikes request is refused on indexes as measured; another day may differ. [Fix in a later PR](2026-11-05-schwab-all-strikes.md): calls and puts asked for separately.
 - As-of views and replays use the recorded standard chains, and futures options have no wider size.
 
 ## Desk checklist
