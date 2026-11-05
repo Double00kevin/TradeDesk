@@ -21,7 +21,7 @@ Docs only: no code changed and nothing to install. This records what the Schwab 
 | `NQ` | 4,283 | 4,283 |
 | `6E` | 452 | 452 |
 
-The one `ES` contract is not traced. The desk's session start read 17:00 CT November 4 afterwards. Only these three of the 19 Rithmic markets recorded that day were added up. This outage began while the market was shut, so a drop in the middle of a session is not covered by it.
+The one `ES` contract is not traced. The desk's session start read 17:00 CT November 4 afterwards. Only these three of the 13 Rithmic markets running were added up. This outage began while the market was shut, so a drop in the middle of a session is not covered by it.
 
 **Not known.** Why it dropped. It had run since November 1, and no other server log on disk shows this failure, back to October 31. To see whether it repeats, check after about 16:45 CT on November 5. A check at 16:00 CT would read connected and prove nothing.
 
@@ -39,7 +39,7 @@ The one `ES` contract is not traced. The desk's session start read 17:00 CT Nove
 
 **Schwab appears to carry only the final settlement.** It moved within a second of Rithmic's final on both markets that can be compared. That is one evening.
 
-**The time moves from night to night.** Rithmic's final for `ES` was first recorded at 18:52 CT on November 2, though that was a desk start and it may have come earlier. It came at 19:22:59 CT on November 3 and 18:20:36 CT on November 4. So Schwab's change should not be read as a fixed 18:20 CT.
+**The time moves from night to night.** Rithmic's final for `ES` came at 18:52:09 CT on November 2, 19:22:59 CT on November 3 and 18:20:36 CT on November 4. So Schwab's change should not be read as a fixed 18:20 CT. Schwab's own change was only watched on November 4.
 
 **A running desk gets it right.** The value and date match Rithmic's. The worry in the first-quote report, that `6E` would change at 14:00 and carry the wrong date for a day, did not happen.
 
