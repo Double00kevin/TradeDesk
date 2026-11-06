@@ -53,7 +53,18 @@ export async function recordSimulated(root, { corrections = 0 } = {}) {
 
 export async function allLines(root, key, fromUs, toUs) { const out = []; for await (const l of readRange(root, 'sim', key, fromUs, toUs)) out.push(l); return out; }
 
-export function deskFor(runtime) { return new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none' }); }
+/**
+ * A test desk over a fixture runtime. Its recording retention is the longest the settings allow (3,650 days): the fixtures
+ * are recorded on fixed dates (H13 = 2026-10-06), and a desk start prunes days beyond the retention window (30 days by
+ * default), so from 2026-11-06 a started desk deleted the fixture before the test read it. The retention rule itself is
+ * tested on the Recorder with an explicit clock (desk-core, desk-replay-keyframes).
+ */
+export const FIXTURE_RETENTION_DAYS = 3650;
+export function deskFor(runtime) {
+  const d = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none' });
+  d.settings.recorder.retentionDays = FIXTURE_RETENTION_DAYS;
+  return d;
+}
 /** A test desk that never writes or uses persisted keyframes (for tests of the in-memory and per-replay checkpoint paths themselves). */
 export function deskWithoutKeyframes(runtime) { const d = deskFor(runtime); d.settings.replayKeyframes = false; return d; }
 /** Close a test desk's replays and wait for its pending saved-replay writes (before deleting its folder). */
