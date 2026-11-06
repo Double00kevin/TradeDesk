@@ -133,10 +133,14 @@ A fourth fresh reviewer found nothing blocking: no volume counted twice or lost,
 - **Day, week and month charts on Rithmic after the roll** depend on Rithmic sending the closed day's daily row (not verified live). The tests cover both: with it, the day is the tape's; without it, there is nothing to count twice.
 - **Schwab intraday charts after the roll** show the closed session's bars from the price-only tape, with no volume. That is as on `main`, which dropped those history bars the same way. Keeping Schwab's minute rows there in place of the tape belongs to the Schwab work.
 - **A daily-row shortfall note on sessions that open after 00:00 UTC** (CBOT grains at 19:00 CT; Eurex) is measured once when the reply arrives. It can stay while a back-fill is still loading. On `main` that row was counted twice.
-- **Rithmic's minute-row end time is not established.** The seam keeps a history row only when its end time is at or before the first loaded trade, which is exact only if the end is the start of the next minute (exclusive). Rithmic's SDK text is ambiguous (PROVIDER_ADAPTERS), no real row was ever saved, and the November 6 read through the desk timed out (see "Endpoint check" below).
-  - **If the end were the row's last second,** the trades in that last second could be counted twice when the first loaded trade falls inside it.
-  - **If it were the row's own start,** up to a whole row of trades at the join could be counted twice. For 1-minute rows that is a minute of trades; larger history rows hold more.
-  - The earlier wording, "at most one print", was not supported by any evidence and is withdrawn.
+- **Rithmic's minute-row end time: measured for 2–60-minute rows, inferred for 1-minute rows, never checked against trades.** The seam keeps a history row only when its end time is at or before the first loaded trade. That is exact when the end is the next row's start. See "Endpoint evidence" below.
+  - **Measured on November 3:** for Rithmic ES rows of 2, 3, 4, 5, 6, 10, 12, 15, 20, 30 and 60 minutes, end minus start equalled the row length in every row returned. That excludes an end on the row's last second (one second short) or on its own start (zero) for those lengths.
+  - **Inferred, not measured, for 1-minute rows:** their own end minus start was not printed. They summed exactly into the longer rows when grouped by their start times, which fits the same rule.
+  - **Not established:**
+    - whether a row's time span holds exactly the trades printed in it, because no row was compared with recorded trades;
+    - Rithmic's documented meaning, because the SDK text is ambiguous (PROVIDER_ADAPTERS).
+    - If a row were stamped earlier than its trades, a whole row of trades at the join could be counted twice. Nothing seen suggests that.
+  - The earlier wording, "at most one print", had no evidence behind it and is withdrawn.
 - **A spanning history row is left out.** What it holds beyond the loaded trades inside it is not shown, and the readout says how much. Its prices are not placed: a row can't be split.
 - **Schwab reports every history failure as "no data"** (rp 7, `server/desk/schwab.mjs`), so the chart says "no minute history returned" rather than a refusal. Changing the adapter is outside this batch.
 - **A refusal is not carried** for the contracts of a continuous series or for a joined older symbol. Only the chart's own rows carry it.
@@ -145,23 +149,43 @@ A fourth fresh reviewer found nothing blocking: no volume counted twice or lost,
 - **A 4-day slack** hides a reply that is short by up to 4 days at either end of the window.
 - **Earlier sessions on one grid** (described in CHART) is kept as the rule. It is documented, not changed.
 
-## Endpoint check, November 6 (Kevin: one further bounded read through the desk's own history path; no deployment)
+## Endpoint evidence
 
-- **Saved data:** none. No real Rithmic minute row is saved anywhere. The October 5 probe saved counts only ("no raw bar files"), the recorder never writes history replies, the hub keeps no history cache, and the rows in the October 14–15 TPO probes are synthetic.
-- **First read** (11:19 CT): its outcome is not recoverable. My client stopped waiting after 60 s, so whatever the hub answered went to a closed connection, and the hub does not log `bars` replies.
-- **Second read** (the one further read authorized):
-  - **The protocol** was first verified with a local-only request: `{ op: "alerts", rid: 910001 }`, sent 17:28:53.147Z and answered `{ t: "reply", rid: 910001, ok: true }` at 17:28:53.148Z.
-  - **The request** then sent at 17:28:53.148Z: `{ op: "bars", rid: 910002, id: "rithmic|CME:ESZ6", type: "minute", period: 1, start: 1793975400, end: 1793977200, profile: false, startDate: "20261106", endDate: "20261106" }`. That is 30 one-minute ES rows, 08:30–09:00 CT, the shape a chart sends.
-  - **Reply:** at 17:33:53.149Z, `{ t: "reply", rid: 910002, ok: false, error: "timeout" }`. That is the hub's own 300-second limit (`server/desk/service.mjs` `request`), and it was the only reply with that ID.
-- **What that shows:**
-  - The client and protocol worked: the hub received the request and answered it.
-  - The desk's history request to the Rithmic source got no answer in 300 s. The records can't say whether the desk's bridge or Rithmic's history service stopped answering: the bridge keeps no log, and the hub logs neither these requests nor re-logins.
-  - Nothing is inferred from streaming connectivity.
-- **Seen at the same time** in the desk's read-only snapshot (`/api/desk/snapshot`, 17:34:41Z):
-  - all 13 Rithmic markets: book "empty", order data "rebuilding", back-fill "merged", trades arriving within seconds;
-  - all Schwab books "ready";
-  - Rithmic feed state "connected · relogin" since 05:14:05Z (00:14 CT).
-- **So the endpoint is still unknown.** The candidate's cut-off is exact only if the end is exclusive.
+**Raw data.**
+- No raw Rithmic history row has been saved anywhere:
+  - the October 5 probe kept counts only;
+  - the recorder never writes history replies;
+  - the hub keeps no history cache;
+  - the rows in the October 14–15 TPO probes and the November 3 `probe*.mjs` files are synthetic.
+- The November 3 measurement survives only as its scripts and their printed summaries, in that session's record. An extract is kept on the desk PC: `runtime\claude-evidence\nov3-rithmic-bars-transcript-extract.txt`, not in git.
+
+**November 3, measured** (`docs/handoff/2026-11-03-custom-chart-sizes.md`, PR #144). The runs came from the desk page in the browser pane, through the desk's own `bars` request, `rithmic|CME:ESZ6`, covering the 4 days to "now".
+- **The rows that came back:**
+  - 2,751 one-minute rows, the first at 23:00Z on November 1.
+  - For each of 2, 3, 4, 5, 6, 10, 12, 15, 20, 30 and 60 minutes, the distinct values of end minus start were exactly that length, in every row.
+  - No row's start was off the clock grid.
+- **Against the sum of the 1-minute rows** grouped by start time: 4,953 bars (1,737 + 3,216), with no difference in open, high, low, close, volume or sides, and none missing.
+- **The bridge passes the SDK's own start and end times through unchanged** (`scripts/rithmic_bridge/Worker.cs` `Bar`: `StartSsboe/StartUsecs`, `EndSsboe/EndUsecs` into fields 4 and 5).
+
+**November 6 reads**
+- **First read** (11:19 CT): its outcome is not recoverable. My client stopped waiting after 60 s, and the hub does not log `bars` replies.
+- **Second read:**
+  - The protocol was checked first: `{ op: "alerts", rid: 910001 }` was answered ok in 1 ms.
+  - Then `{ op: "bars", rid: 910002, id: "rithmic|CME:ESZ6", type: "minute", period: 1, start: 1793975400, end: 1793977200, profile: false, startDate: "20261106", endDate: "20261106" }` (30 one-minute rows, 08:30–09:00 CT) was sent at 17:28:53.148Z.
+  - It got `{ ok: false, error: "timeout" }` at 17:33:53.149Z, the hub's own 300-second limit.
+  - The hub received the request and answered. The bridge or Rithmic's history service did not answer within the limit, and the records can't say which.
+  - At the time, all 13 Rithmic books were empty after the 00:14 CT re-login. That is a separate open defect: `docs/handoff/2026-11-06-rithmic-relogin-books-defect.md`, PR #159.
+- **Third read**, after Kevin's Rithmic reconnect and once every trade catch-up had ended:
+  - The same request, `rid: 910004`, sent at 20:21:40.559Z.
+  - It got `{ ok: true, rows: [] }` 31 ms later.
+  - The installed hub drops the reply's return code (this branch carries it), so "no data" can't be told from a refusal.
+  - On November 3, Eurex contracts answered the same way. The November 3 ES requests that returned rows ran up to "now"; this one asked for a closed window.
+
+**What this means for the cut-off.**
+- *Measured:* end equals start plus the length for 2–60-minute rows.
+- *Inferred:* the same holds for 1-minute rows, and the end is the next row's start, which is the meaning the seam assumes.
+- *Not established:* whether a row's span holds exactly the trades printed in it.
+- No code change follows from this. Desk checklist item 5 compares one real 1-minute row with the recorded trades of its minute.
 
 ## Desk checklist (after an install, on Kevin's deployment decision)
 
@@ -169,5 +193,5 @@ A fourth fresh reviewer found nothing blocking: no volume counted twice or lost,
 2. **Fresh replay from a session start, 75-minute and 4-hour charts:** bars start on 17:00 CT plus whole bars, not a few seconds after.
 3. **Replay opened at 08:30 CT:** the readout says "nothing loaded from … to 08:30".
 4. **A 5-minute and a 15-minute chart:** unchanged.
-5. **One real Rithmic minute row** (before or at the first look; from a desk history request, no extra provider action): its end time is the next minute's start, as the seam assumes.
+5. **One real Rithmic 1-minute row against the recording** (from a desk history request during the first look, no extra provider action): its end is its start plus 60 s, and its volume equals the recorded trades in [start, end). This is the one part of the endpoint not yet measured.
 6. **After one evening roll, a Rithmic day chart:** the closed day's daily row against the tape's volume for that date. A daily-row note there means the provider's daily volume and the tick stream differ (or the back-fill was short); the day's volume is the row's either way.
