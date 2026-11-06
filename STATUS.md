@@ -102,6 +102,14 @@ A row can appear in more than one group.
 - **EM calibration:** needs weeks of captures.
 - **Recordings and calendar:** F07.03 needs ESH7 recorded beside ESZ6; F17.05 needs a market in another currency; F18.02 needs a holiday (Thanksgiving, 2026-11-26).
 
+**Open defects (recorded, cause not resolved):**
+- **Rithmic books not restored after a re-login (November 6; separate from PR #158; [handoff](docs/handoff/2026-11-06-rithmic-relogin-books-defect.md)).** After a Rithmic market-data re-login inside the same bridge process, the books are not fully restored. Trades and the recording are unaffected.
+  - November 6, 00:14–13:38 CT: the bridge never re-subscribed, so the price books stayed empty and the order data "rebuilding" on all 13 markets. Probably also about an hour of ES on November 5 from 08:30 CT.
+  - November 6, 13:38–14:17 CT, after a re-subscribe: the price books came back, but the order data stayed "rebuilding". Seen on November 5 too.
+  - Kevin's Rithmic-only Disconnect → Connect at 14:17 CT (a new bridge process, the desk not restarted) restored both books on all 13 markets within 0.6 s.
+  - Why the bridge missed the outage, and why a same-process re-subscribe brings no order-book snapshot, is not resolved. A fix is a high-risk bridge / hub change.
+  - Evidence: `runtime\claude-evidence\rithmic-books-and-history-20261106.md` on the desk PC.
+
 **Needs Kevin** (batched; only decisions, spending, logins and physical checks — engineering problems stay with Claude):
 - **Ongoing:**
   - Keep R|Trader Pro logged in (Allow Plug-ins).
