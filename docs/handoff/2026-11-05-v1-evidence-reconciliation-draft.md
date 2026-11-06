@@ -6,7 +6,7 @@
   - The local gate on 619d9bd failed on a test whose fixed sample date fell out of the 30-day recording retention on November 6, not on this report ([result](https://github.com/Double00kevin/TradeDesk/pull/155#issuecomment-6686326761)).
   - That test was fixed in PR [#157](https://github.com/Double00kevin/TradeDesk/pull/157) (f3e799c).
   - #155 was then brought up to date with `main` and merged, pinned to 35602ba: its gate passed and a fresh review found nothing. Its documents are identical to 619d9bd.
-- **Section 7** (the open questions answered) and the matching ACCEPTANCE and STATUS corrections came in the follow-up PR [#156](https://github.com/Double00kevin/TradeDesk/pull/156), with its own gate and review.
+- **Section 7** (the open questions answered) and the matching ACCEPTANCE and STATUS corrections are in the follow-up PR [#156](https://github.com/Double00kevin/TradeDesk/pull/156), which merges only after its own local gate and independent review.
 
 This report changes no acceptance state, count or approved scope in PROJECT.md. Nothing in the closure list (section 3) is authorized for execution by this report.
 
@@ -191,7 +191,7 @@ Work that doesn't need RTH can run after 15:00 on the endurance day, once the ru
 1. **PR #144's two bar-grid problems and the silent history failure:**
    - **Confirmed defects.** On sizes that don't divide the hour (4 hours in the menu, and custom sizes), the grid problems are wrong numbers. The history failure is a missing message on every size.
    - **They don't reach the accepted standard-size evidence.**
-   - **Fix:** the next engineering batch ([7A](#a-replay-and-history-correctness)). After it is installed, one new look on a 75-minute and a 4-hour chart.
+   - **Fix:** the next engineering batch ([7A](#a-replay-and-history-correctness)). After it is installed, one new look: a 75-minute chart in a fresh replay and across an evening roll, and a 4-hour chart in a fresh replay.
 2. **Session windows:**
    - **Settled from the records.** F06.01, F06.04, F17.01, F17.03, F18.02 (market state) and F18.03 can be observed in any live session (Globex or RTH).
    - **What still needs RTH:** the endurance run, the live budgets, watchlist, scanner, add-instrument and the live DOM / tape steps.
@@ -378,7 +378,7 @@ It touches chart market-data correctness, so it is handled as high-risk: an inde
 ### B. History-check session windows
 
 **The records:**
-- **[ACCEPTANCE](../ACCEPTANCE.md)** came with the harness (October 22, 715f274). It defined *live RTH* as a data source and listed F06.04, F17.01, F17.03, F18.02 and F18.03 under it; F06.01 joined them on October 23 (dd4ce85).
+- **[ACCEPTANCE](../ACCEPTANCE.md)** came with the harness (October 22, 715f274). It defined *live RTH* as a data source and listed F06.04, F17.01, F17.03, F18.02 and F18.03 under it; F06.01 joined them on October 22 (dd4ce85, 21:11 CT).
 - **The [acceptance status](2026-10-24-acceptance-status.md)** (October 24, 1240eae) split them:
   - platform-live search, capabilities and market state, and the Rithmic minute and tick history, "work on any live session";
   - watchlist, scanner, add-instrument, the live DOM / tape steps and the live budgets need RTH.
@@ -427,11 +427,11 @@ It touches chart market-data correctness, so it is handled as high-risk: an inde
 ### E. Schwab previous-close labels
 
 **What the numbers are** ([LIVE_PROTOCOL](../LIVE_PROTOCOL.md#schwab-previous-close); `server/desk/schwab.mjs` `resolvePreviousClose`; `src/desk/dom.ts:182`; `src/desk/chart/series.ts` `prevSessionCloseFrom`; `chart.ts:3762`):
-- **The DOM** shows Schwab's official regular-session close.
+- **The DOM** shows the first value dated the previous trading day, in this order: Schwab's previous close from price history, the quote's close (both Schwab's official close), then the daily bar's close (which can include after-hours trading). With none dated that day it falls back to the last trade of the previous session in the loaded trades (`resolvePreviousClose`, `server/desk/schwab.mjs:225-231`; `instrumentContext`, `src/desk/dom.ts`). Usually it is the official close (755.72 on November 2).
 - **The chart** shows the last bar of the previous session. For a US stock that session runs to 20:00 ET, so the number is the after-hours last trade. On November 2: 755.72 and 757.12.
 
 **What the labels say:**
-- **The DOM says "prior settlement <date>".** "Settlement" is a futures word, and the label doesn't say the number is the official close.
+- **The DOM says "prior settlement <date>".** "Settlement" is a futures word, and the label doesn't say which of the three closes it is.
 - **The chart says "vs prev close 757.12 (10-30)".** On a stock, "previous close" normally means the official close, which this number isn't.
 - **The DOM's "Chg cls" column** says "prior settlement or the previous session's last trade".
 - **On futures both labels are accurate:** settlement against last trade.
@@ -441,7 +441,7 @@ It touches chart market-data correctness, so it is handled as high-risk: an inde
 - **Class:** a labelling inaccuracy (honest labels).
 - **Scope:** it isn't part of F20.06, and V1's F11.05 check is on Rithmic. It belongs to the current Schwab work (Kevin, November 3: the Schwab APIs fully used, starting with confirmed defects) as a small fix. It is not a V1 blocker and not a stock enhancement.
 - **Kevin's choice:** labels only, or the chart's stock reference switched to the official close too, as the November 2 findings (item 16) proposed. Switching is a behaviour change, so it is his call.
-- **Smallest fix (labels only):** on US stocks, the DOM says "official close <date> (Schwab)", and the chart says "vs previous session's last <price> (<date>, incl. after-hours)".
+- **Smallest fix (labels only):** on US stocks, the DOM's label follows the value's source: "official close <date> (Schwab)" for the history or quote close, "daily bar close <date>" for the daily bar, and "last trade of the previous session" for the fallback. The chart says "vs previous session's last <price> (<date>, incl. after-hours)".
 
 ### Summary
 
@@ -469,5 +469,5 @@ The standing items (backup folder, endurance day with Codex closed, logins) are 
 
 **Remaining acceptance work, completed checks credited:**
 - **The closure list stands as section 3 D,** with D3's history steps on any live session.
-- **New, only because the fix changes behaviour:** after the chart fix batch is installed, one look at a 75-minute and a 4-hour chart in a fresh replay and across an evening roll.
+- **New, only because the fix changes behaviour:** after the chart fix batch is installed, one look at a 75-minute and a 4-hour chart in a fresh replay, and at the 75-minute chart across an evening roll. A 4-hour chart is on the same grid at a weekday roll; only a daylight-saving weekend tests it there, so the fix's tests cover that case.
 - **Standard-size acceptance stands:** those sizes can't be affected.
