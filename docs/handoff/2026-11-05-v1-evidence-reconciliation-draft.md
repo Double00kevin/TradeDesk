@@ -1,18 +1,21 @@
 # V1 evidence reconciliation — corrected draft (November 5, 2026)
 
-**Status (November 6, 2026): not on `main`.**
-- **Sections 1–6** are PR [#155](https://github.com/Double00kevin/TradeDesk/pull/155) at 619d9bd. Gatekeeper reviewed that exact commit and found nothing further.
-- **The local gate on 619d9bd failed.** One unexpected test failure, caused by a test whose fixed sample date fell out of the 30-day recording retention on November 6, not by this report ([gate result](https://github.com/Double00kevin/TradeDesk/pull/155#issuecomment-6686326761); section 7). So #155 is not merged.
-- **Section 7** (the open questions answered) and the matching ACCEPTANCE and STATUS corrections are on the follow-up branch `docs/v1-open-questions`, built on 619d9bd. They need their own review and gate.
+**Status (November 6, 2026):**
+- **Sections 1–6** came in PR [#155](https://github.com/Double00kevin/TradeDesk/pull/155), merged into `main` as e993162.
+  - Gatekeeper reviewed 619d9bd and found nothing further.
+  - The local gate on 619d9bd failed on a test whose fixed sample date fell out of the 30-day recording retention on November 6, not on this report ([result](https://github.com/Double00kevin/TradeDesk/pull/155#issuecomment-6686326761)).
+  - That test was fixed in PR [#157](https://github.com/Double00kevin/TradeDesk/pull/157) (f3e799c).
+  - #155 was then brought up to date with `main` and merged, pinned to 35602ba: its gate passed and a fresh review found nothing. Its documents are identical to 619d9bd.
+- **Section 7** (the open questions answered) and the matching ACCEPTANCE and STATUS corrections came in the follow-up PR [#156](https://github.com/Double00kevin/TradeDesk/pull/156), with its own gate and review.
 
 This report changes no acceptance state, count or approved scope in PROJECT.md. Nothing in the closure list (section 3) is authorized for execution by this report.
 
-- **Branch:** `docs/v1-evidence-reconciliation`, from `main` ce54458. PR [#155](https://github.com/Double00kevin/TradeDesk/pull/155). Follow-up: `docs/v1-open-questions`.
+- **Branch:** `docs/v1-evidence-reconciliation`, from `main` ce54458. PR [#155](https://github.com/Double00kevin/TradeDesk/pull/155). Follow-up: `docs/v1-open-questions`, PR [#156](https://github.com/Double00kevin/TradeDesk/pull/156).
 - **Sources:**
   - instructions and scope: [AGENTS](../../AGENTS.md#oct10-reconciled-instructions), [STATUS](../../STATUS.md#oct10-resume), the [V1 milestone](../../PROJECT.md#v1-milestone), [ACCEPTANCE](../ACCEPTANCE.md), the [acceptance status of October 24](2026-10-24-acceptance-status.md) and the handoffs since October 22;
   - the desk PC's saved records (not in git): `runtime\acceptance\`, `runtime\claude-evidence\`, `runtime\desk\server*.log`.
 - **Scope:** Rithmic and Schwab only (Kevin, November 3).
-- **Last verified install record:** 8b73b70, installed November 5 at 12:49 CT (`runtime\claude-evidence\deploy-main-20261105b\state.json`). This was read from the record, not from a fresh look at the running desk. `main` has since moved to ce54458 (PR #154: docs and a one-line gamma panel change, not installed).
+- **Last verified install record:** 8b73b70, installed November 5 at 12:49 CT (`runtime\claude-evidence\deploy-main-20261105b\state.json`). This was read from the record, not from a fresh look at the running desk. On November 5 `main` had moved to ce54458 (PR #154: docs and a one-line gamma panel change, not installed). On November 6 it gained the test-only fix #157 and this report, neither of which needs an install.
 
 **Who does what ([role split](../../AGENTS.md#role-split)).** Claude handles engineering and maintains the authoritative documents. Gatekeeper (Codex / ChatGPT) gives advice, verifies evidence and reviews commits independently. Kevin makes the scope and deployment decisions, does every provider login and does the physical checks.
 
@@ -212,10 +215,8 @@ Work that doesn't need RTH can run after 15:00 on the endurance day, once the ru
   - the deployment decision for the chart fix batch (7A) when it is ready;
   - for the Schwab close (7E): labels only, or the official close on the chart too.
 - **Next proposed action (November 6):**
-  1. Fix the date-driven test that fails every gate from November 6, on its own branch with its own gate and review.
-  2. Bring #155 up to date with `main`, then run a fresh review and the gate on its new head, and merge it.
-  3. Then review and merge this follow-up the same way.
-  4. Then build the 7A chart fix batch.
+  1. Done: the date-driven test was fixed in #157, and #155 merged after a passing gate and a fresh review. This follow-up goes through its own gate and review.
+  2. Next: build the 7A chart fix batch.
 
   Kevin chooses the day for D1. Nothing in section 3 is authorized by this report.
 
@@ -278,7 +279,7 @@ Applied throughout sections 1–4, not appended alongside the old text:
 
 **Gatekeeper's second review (of d34ebdf).** The main corrections were confirmed. One omission was fixed: the closure list now names the manual look at PR #90's changed confluence band hover and member list (section 2a, Watchlist and confluence; section 3 D5). PLL-WATCHLIST doesn't cover it, the earlier confluence passes stand, and the look is limited to the changed behaviour.
 
-**Gatekeeper's third review (of 619d9bd).** There were no further material findings. That review does not replace test evidence, and the local gate on 619d9bd failed (section 7, "Gate result").
+**Gatekeeper's third review (of 619d9bd).** There were no further material findings. That review does not replace test evidence, and the local gate on 619d9bd failed (section 7, "Gate result"). After the test fix (#157), #155 merged pinned to 35602ba, with a passing gate and a fresh review of that commit.
 
 ## 7. Open questions answered (November 6, 2026)
 
@@ -291,7 +292,7 @@ Applied throughout sections 1–4, not appended alongside the old text:
   - **modelled**: PR #144's simulated numbers;
   - **unknown**.
 
-### Gate result on 619d9bd (why #155 is not merged)
+### Gate result on 619d9bd (fixed in #157)
 
 **What failed.** One test: `tests/desk-reopen-at-start.test.mjs:106`, "the verified-read cache is kept across a desk restart". It records its sample on the fixed date October 6, 2026 (`tests/helpers/replay-fixtures.mjs:12`), then starts a real desk.
 
@@ -299,9 +300,14 @@ Applied throughout sections 1–4, not appended alongside the old text:
 
 **What it means:**
 - It is a test defect, not an application defect, and it has nothing to do with #155's two Markdown files.
-- It fails every branch's gate from November 6 until the test is fixed.
-- Four other tests also start a desk on fixed-date samples: `desk-feed-drop`, `desk-history-merge`, `desk-rules-inputs-final` and `desk-start-budgets`. They passed on November 6, but the same start-up deletion runs in them, so the fix should cover them too.
+- It failed every branch's gate from November 6 until the fix.
 - Nothing was added to the known-failures list.
+
+**The fix: PR [#157](https://github.com/Double00kevin/TradeDesk/pull/157), merged as f3e799c, test and benchmark code only.**
+- The shared test desk (`deskFor`) keeps recordings for 3,650 days.
+- Two benchmark scripts, `reopen-at-start` and `seek-budgets`, keep their fixed-date recordings the same way.
+- Its two independent reviews found no other test that starts a desk over fixed-date recordings. That corrects an earlier guess here about four other tests: they either never start a desk or record at the current time.
+- One later fix is noted on #157: the offline harness's sample data (`scripts/acceptance/make-fixture.mjs`) is on fixed dates too, and would be deleted only if a desk were started on it.
 
 ### A. Replay and history correctness
 
@@ -445,7 +451,7 @@ It touches chart market-data correctness, so it is handled as high-risk: an inde
 | C | Documentation inconsistency | Fixed on this branch (STATUS) |
 | D | Not a requirement | Nothing to do |
 | E | Labelling inaccuracy | Schwab work, after Kevin's choice |
-| Gate failure | Test defect (date-driven) | Its own test-only branch, first |
+| Gate failure | Test defect (date-driven) | Fixed in #157 |
 
 **Decisions only Kevin can make:**
 - the deployment decision for the chart fix batch;
@@ -454,10 +460,9 @@ It touches chart market-data correctness, so it is handled as high-risk: an inde
 The standing items (backup folder, endurance day with Codex closed, logins) are unchanged. None of A–D needs a scope decision from Kevin.
 
 **Smallest next engineering work, in order:**
-1. **The date-driven test** (test-only). It unblocks every merge.
-2. **#155 brought up to date with `main`,** a fresh review and gate on its new head, and its merge. Then this follow-up, the same way.
-3. **The chart fix batch** (7A).
-4. **The E label fix,** after Kevin's choice.
+1. **Done:** the date-driven test (#157), then #155's merge.
+2. **The chart fix batch** (7A).
+3. **The E label fix,** after Kevin's choice.
 
 **Remaining acceptance work, completed checks credited:**
 - **The closure list stands as section 3 D,** with D3's history steps on any live session.
