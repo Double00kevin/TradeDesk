@@ -32,11 +32,11 @@ The three problems are described in the [V1 reconciliation, section 7A](2026-11-
 | `src/desk/panels/chart-panel.ts` | Passes the hub's `refused` code along with the rows. |
 | `server/desk/service.mjs` | The `BARE` line's reply code travels with the rows when it is a refusal (not 0, not 7); the `bars` reply carries `refused`. Live and replay history. |
 | `docs/CHART.md` | Time bars: which open, the single grid, the rebuild at a session change. History precision: where history meets the tape, the notes. |
-| `tests/desk-chart-session-anchor.test.mjs` (new) | Seventeen tests, below. |
+| `tests/desk-chart-session-anchor.test.mjs` (new) | Eighteen tests, below. |
 
 ## Checks actually run
 
-**New tests** (`tests/desk-chart-session-anchor.test.mjs`, 17 of 17 pass). Expected bars come from `expectBars`, which applies the documented rule straight to the raw rows and prints. It never calls the desk's bar code.
+**New tests** (`tests/desk-chart-session-anchor.test.mjs`, 18 of 18 pass). Expected bars come from `expectBars`, which applies the documented rule straight to the raw rows and prints. It never calls the desk's bar code.
 - **A1 (fresh replay), 75 minutes and 4 hours:** history arrives while the store still holds the first recorded event (27 s after the open), then the first prints. Bars equal the documented bars from the open. Every row and print is counted once (465 + 14), and history is not asked for again.
 - **A2 (evening roll), 75 minutes:** Monday's tape starts at 13:05; history is asked again to Tuesday's open and includes Monday's rows.
   - After the roll the bars equal the documented bars from the new open, with a total of 465 + 410 + 24.
@@ -111,6 +111,15 @@ A third fresh reviewer found nothing blocking. It traced and reproduced, on Rith
 - **A symbol join lost the window asked:** it now keeps it.
 
 **Stated as limits** (below): Schwab intraday volume after the roll; a daily-row note that can go stale on sessions opening after 00:00 UTC; Rithmic's row end time.
+
+## Fourth independent review (of 2003821), and what changed
+
+A fourth fresh reviewer found nothing blocking: no volume counted twice or lost, and no false note in normal use. It checked a failed older request racing a newer one, an unreadable first reply, and a failed request after the roll. Its low findings are all fixed:
+- **L1: day prices on a partly loaded first date.** When the tape for the first loaded date started mid-session (a back-fill not done), that date's daily row was dropped, so the day bar showed only the partial tape's open, high and low. `main` showed the right prices but counted the volume twice. Now that row stays for the day's open, high and low, and adds only the volume the tape doesn't hold, with buy and sell unknown. The day bar then has the row's prices and its total volume. New test: 1,200 contracts with open 7700, high 7900, low 7600.
+- **L2: a failed request rebuilt the earlier history without its own settings.** The symbol-join notes, joined symbols and continuous series were cleared when the request went out. A reply's state is now taken only when it is accepted, so a failure keeps the earlier load exactly as it was built.
+- **L3: an error after a reply was taken** now settles the view without a failed-request note.
+- **L4:** when even the earlier load can't be rebuilt, the note says "none is shown".
+- **L5: plain words.** An unreadable reply says "could not be read (the reply was malformed)"; the raw error goes to the console. A refusal says "code N", not "rp N". The window notes read "the minute history that came back starts …".
 
 ## Limits
 

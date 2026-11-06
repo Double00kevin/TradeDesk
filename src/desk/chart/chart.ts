@@ -542,33 +542,45 @@ export class Chart {
     const rule = this.config.rollRule ?? 'default', key = s.id + '|' + s.inst.tickSize + '|' + JSON.stringify(spec) + '|' + days + '|' + endS + '|' + cont + (cont !== 'off' ? '|' + rule : '') + (joins.length ? '|' + jk : ''); if (key === this.historyKey) return; this.historyKey = key; this.historySettled = false;
     // A continuous series (day / week / month of a future): the host builds it from the contracts' daily rows; refused → the contract's own history.
     const own = () => this.host.requestHistory(s, days, seconds, endS);
-    const loadOwn = !joins.length ? own : () => Promise.all([own(), ...joins.map(j => this.host.requestSymbolHistory!(s, j.oldSymbol, days, seconds, endS).catch(() => [] as any[]))]).then(([mine, ...olds]) => {
+    // A reply's own state — its rows, the symbol-join notes and joined symbols, the continuous series — is taken only when the
+    // reply is accepted, so a failed or unreadable reply keeps the earlier load with the state it was built with (review of
+    // 2003821, L2: the join state was cleared when the request went out and a failure rebuilt the earlier rows without it).
+    type Reply = { rows: any[]; joinNotes: string[]; joinedSymbols: string[]; continuousInfo: any };
+    const plain = (rows: any[], continuousInfo: any = null): Reply => ({ rows, joinNotes: [], joinedSymbols: [], continuousInfo });
+    const loadOwn = (): Promise<Reply> => !joins.length ? own().then(rows => plain(rows)) : Promise.all([own(), ...joins.map(j => this.host.requestSymbolHistory!(s, j.oldSymbol, days, seconds, endS).catch(() => [] as any[]))]).then(([mine, ...olds]) => {
       const by: Record<string, any[][]> = { [String(s.inst.symbol).toUpperCase()]: mine }; joins.forEach((j, k) => { by[j.oldSymbol] = olds[k]; });
-      const r = joinSymbolRows(by, String(s.inst.symbol), joins, String(s.inst.exchange)); this.joinNotes = r.notes; this.joinedSymbols = r.joined.map(x => x.oldSymbol); const out: any = r.rows; if ((mine as any).refused != null) out.refused = (mine as any).refused; if ((mine as any).askedDays != null) out.askedDays = (mine as any).askedDays; return out;
+      const r = joinSymbolRows(by, String(s.inst.symbol), joins, String(s.inst.exchange)), out: any = r.rows;
+      if ((mine as any).refused != null) out.refused = (mine as any).refused; if ((mine as any).askedDays != null) out.askedDays = (mine as any).askedDays;
+      return { rows: out, joinNotes: r.notes, joinedSymbols: r.joined.map(x => x.oldSymbol), continuousInfo: null };
     });
-    this.historyJoins = jk; this.joinNotes = []; this.joinedSymbols = [];
-    const load = cont === 'off' ? (this.continuousInfo = null, loadOwn())
-      : this.host.continuousHistory!(s, cont, days, endS, { seconds: spec.kind === 'time' ? seconds : undefined, rule }).then(r => { if ('error' in r) { this.continuousInfo = { label: '', notes: [], rolls: [], error: r.error }; return this.host.requestHistory(s, days, seconds, endS); } this.continuousInfo = r; return r.rows; });
+    const load: Promise<Reply> = cont === 'off' ? loadOwn()
+      : this.host.continuousHistory!(s, cont, days, endS, { seconds: spec.kind === 'time' ? seconds : undefined, rule }).then(r => 'error' in r
+        ? this.host.requestHistory(s, days, seconds, endS).then(rows => plain(rows, { label: '', notes: [], rolls: [], error: r.error }))
+        : plain(r.rows, r));
     const what = spec.kind === 'period' ? 'daily history' : 'minute history';
+    const kept = () => ({ rows: this.historyRows, joins: this.historyJoins, joinNotes: this.joinNotes, joinedSymbols: this.joinedSymbols, continuousInfo: this.continuousInfo });
     // History stays optional, but a failed request — or a reply that cannot be read — is said on the chart, and the rows shown
     // before it stay (V1 reconciliation 7A3: a timeout after 300 s, a refused or lost connection left the chart without history
     // and without a word). A reply is kept only once its notes and bars are built, so a malformed one cannot fail every frame.
-    const fail = (text: string, earlier: any[] | null) => {
-      this.historyRows = earlier; this.fetchNotes = [what + ' ' + text + (earlier ? ' — an earlier load is shown' : ' — none is shown')];
-      if (earlier) { try { this.buildHistory(); } catch { this.historyRows = null; this.history = []; this.historyNotes = [...this.fetchNotes]; } } else { this.history = []; this.historyNotes = [...this.fetchNotes]; }
+    const fail = (text: string, earlier: ReturnType<typeof kept>) => {
+      this.historyRows = earlier.rows; this.historyJoins = earlier.joins; this.joinNotes = earlier.joinNotes; this.joinedSymbols = earlier.joinedSymbols; this.continuousInfo = earlier.continuousInfo;
+      const none = () => { this.historyRows = null; this.fetchNotes = [what + ' ' + text + ' — none is shown']; this.history = []; this.historyNotes = [...this.fetchNotes]; };
+      if (this.historyRows) { this.fetchNotes = [what + ' ' + text + ' — an earlier load is shown']; try { this.buildHistory(); } catch (e) { console.warn('[chart] earlier history could not be rebuilt', e); none(); } } else none();
       this.historyCut = this.historyCutNow(); this.combine(); this.historySettled = true; this.placeView();
     };
-    void load.then(rows => {
+    void load.then(reply => {
       if (this.historyKey !== key || !this.store) return;
-      const earlier = this.historyRows;
+      const earlier = kept();
       try {
-        this.fetchNotes = historyFetchNotes(rows, { what, days: (rows as any).askedDays ?? days, endS, exchange: String(s.inst.exchange), day: us => this.timeLabel(us, 86400), window: cont === 'off' });
-        this.historyRows = rows; this.buildHistory();
-      } catch (e: any) { fail('could not be read: ' + String(e?.message || e), earlier); return; }
+        this.fetchNotes = historyFetchNotes(reply.rows, { what, days: (reply.rows as any).askedDays ?? days, endS, exchange: String(s.inst.exchange), day: us => this.timeLabel(us, 86400), window: cont === 'off' });
+        this.historyRows = reply.rows; this.historyJoins = jk; this.joinNotes = reply.joinNotes; this.joinedSymbols = reply.joinedSymbols; this.continuousInfo = reply.continuousInfo;
+        this.buildHistory();
+      } catch (e) { console.warn('[chart] history reply could not be read', e); fail('could not be read (the reply was malformed)', earlier); return; }
       // Following: the newest bar at the right margin; otherwise the time at the right edge stays there (October 21 fixes 2
       // and 8 — before, the view moved by the change in the bar count, past the data or towards the newest bars).
       this.holdView(); this.combine(); this.historySettled = true; this.placeView();
-    }, e => { if (this.historyKey === key) fail('failed: ' + String(e?.message || e), this.historyRows); });
+    }, e => { if (this.historyKey === key) fail('failed: ' + String(e?.message || e), kept()); })
+      .catch(e => { console.warn('[chart] history', e); if (this.historyKey === key) { this.historySettled = true; this.placeView(); } }); // after the reply was taken: no failed-request note
   }
   /** Notes about the last history reply itself (refused, empty, shorter than asked); kept across rebuilds of its bars. */
   private fetchNotes: string[] = [];
@@ -596,7 +608,12 @@ export class Chart {
     for (const r of rows) {
       const d = rowDate(r);
       if (d < cutDate) { kept.push(r); continue; }
-      if (d === cutDate && (r[10] || 0) > t.volume) notes.push('daily history row ' + d + ' holds the first loaded trade\'s trading date: ' + formatVolume((r[10] || 0) - t.volume) + ' of its volume is not in the loaded trades and is not shown (the day is drawn from the trades)');
+      if (d === cutDate && (r[10] || 0) > t.volume) {
+        // The tape holds only part of that date: the row gives the day's open, high and low, and only the volume the tape does
+        // not hold, sides unknown, so the day bar (history + tape) has the row's prices and its total volume (review of 2003821, L1).
+        const missing = (r[10] || 0) - t.volume; kept.push([...r.slice(0, 10), missing, 0, -1, -1, ...r.slice(14)]);
+        notes.push('daily history row ' + d + ': the loaded trades hold only part of that date — the day bar takes the row\'s open, high and low and adds the ' + formatVolume(missing) + ' they do not hold (buy / sell unknown)');
+      }
     }
     return kept;
   }

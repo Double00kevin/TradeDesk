@@ -23,7 +23,7 @@ export const HISTORY_SLACK_DAYS = 4;
  */
 export function historyFetchNotes(rows: any[] & { refused?: number | null }, o: { what: string; days: number; endS: number; exchange: string; day: (us: number) => string; window?: boolean }): string[] {
   const out: string[] = [];
-  if (rows.refused != null) out.push(o.what + ': the provider refused the request (rp ' + rows.refused + ') after ' + rows.length + ' row(s)');
+  if (rows.refused != null) out.push(o.what + ': the provider refused the request (code ' + rows.refused + ') after ' + rows.length + ' row(s)');
   if (!rows.length) { if (o.exchange !== 'FX') out.push('no ' + o.what + ' returned for the ' + o.days + ' day(s) asked' + (o.days <= HISTORY_SLACK_DAYS ? ' (a window without trading, such as a weekend or a holiday, has none)' : '')); return out; }
   if (o.window === false) return out; // rows built from several sources (a continuous series): no single window to check
   let first = Infinity, last = -Infinity;
@@ -31,7 +31,7 @@ export function historyFetchNotes(rows: any[] & { refused?: number | null }, o: 
   const fromUs = (o.endS - o.days * 86400) * 1e6, toUs = o.endS * 1e6, slack = HISTORY_SLACK_DAYS * 86400e6;
   // Worded by what was returned, not as a fault: a young contract or a provider's own depth (Schwab keeps about six weeks of
   // minutes) is a normal reason for a later start.
-  if (first > fromUs + slack) out.push(o.what + ' returned starts ' + o.day(first) + '; the ' + o.days + '-day window asked began ' + o.day(fromUs) + ' (nothing earlier came back)');
-  if (last < toUs - slack) out.push(o.what + ' returned ends ' + o.day(last) + '; the window asked ended ' + o.day(toUs) + ' (nothing later came back)');
+  if (first > fromUs + slack) out.push('the ' + o.what + ' that came back starts ' + o.day(first) + '; the ' + o.days + '-day window asked began ' + o.day(fromUs) + ' (nothing earlier came back)');
+  if (last < toUs - slack) out.push('the ' + o.what + ' that came back ends ' + o.day(last) + '; the window asked ended ' + o.day(toUs) + ' (nothing later came back)');
   return out;
 }

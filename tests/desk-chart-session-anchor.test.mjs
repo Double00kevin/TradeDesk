@@ -186,7 +186,7 @@ test('tick history: its bars are on the live grid and stop at the first loaded t
 test('A3: a failed, refused, empty or short history reply is said on the chart', async () => {
   const cases = [
     [async () => { throw Error('timeout'); }, /^minute history failed: timeout — none is shown$/],
-    [async () => Object.assign(FRI.slice(0, 4), { refused: 3 }), /^minute history: the provider refused the request \(rp 3\) after 4 row\(s\)$/],
+    [async () => Object.assign(FRI.slice(0, 4), { refused: 3 }), /^minute history: the provider refused the request \(code 3\) after 4 row\(s\)$/],
     [async () => [], /^no minute history returned for the 3 day\(s\) asked \(a window without trading, such as a weekend or a holiday, has none\)$/],
   ];
   { let n = 0; const c = chartOf(storeOf(A, tapeOf([[A + MIN, 7850, 1, 1]])), { spec: { kind: 'time', seconds: 300 }, historyDays: 3 }, { requestHistory: async () => { if (n++ === 0) throw Error('timeout'); return FRI; } });
@@ -317,11 +317,28 @@ test('review 3: a reply that cannot be read is said, the earlier load stays, and
   try {
     await settle(); c.frame(); assert.equal(total(barsOf(c)), 465 + 1);
     await advance(c, store, { sessionStart: B }); await settle(); c.frame(); // the next session: history asked again; a malformed reply (a missing row)
-    assert.ok(c.historyNotes.some(x => /^minute history could not be read: .* — an earlier load is shown$/.test(x)), JSON.stringify(c.historyNotes));
+    assert.ok(c.historyNotes.some(x => /^minute history could not be read \(the reply was malformed\) — an earlier load is shown$/.test(x)), JSON.stringify(c.historyNotes));
     for (let k = 2; k < 6; k++) await advance(c, store, { tape: tapeOf([[A + MIN, 7850, 1, 1], [A + k * MIN, 7850, 1, 1]]) }); // frames go on
     assert.equal(total(barsOf(c)), 465 + 2, 'the earlier load is still shown');
     await settle(); assert.deepEqual(unhandled, []);
   } finally { process.off('unhandledRejection', onU); c.dispose(); }
+});
+
+test('review 4 L1: a day chart whose tape holds only part of the first loaded date keeps the row\'s prices and its total volume', async () => {
+  // Monday's tape starts at 13:05 (back-fill not done): 150 contracts. Monday's daily row: 1,200, O 7700 H 7900 L 7600 C 7805.
+  const daily = (date, startIso, v, o, h, l, c) => ['BAR', 1, 'CME:ESZ6', 'daily', us(startIso), us(startIso) + 23 * 3600e6, o, h, l, c, v, 1, 0, 0, 0, 0, date.replace(/-/g, ''), null];
+  const rowsD = [daily('2026-10-09', '2026-10-08T22:00:00Z', 900, 7800, 7810, 7790, 7805), daily('2026-10-12', '2026-10-11T22:00:00Z', 1200, 7700, 7900, 7600, 7805)];
+  const mon = [[us('2026-10-12T13:05:00Z'), 7850, 100, 1], [us('2026-10-12T15:00:00Z'), 7851, 50, -1]], tue = [[B + 2e6, 7852, 9, 1]];
+  const store = storeOf(A, tapeOf(mon)), host = { requestHistory: async (s, days, seconds, end) => rowsD.filter(r => r[4] < end * 1e6) };
+  const c = chartOf(store, { spec: { kind: 'period', unit: 'day', count: 1 }, periodDays: 10 }, host);
+  try {
+    await settle(); c.frame();
+    await advance(c, store, { tape: tapeOf([...mon, ...tue]), sessionStart: B }); await settle(); c.frame();
+    const d = c.bars.find(b => new Date(b.start / 1000).toISOString().startsWith('2026-10-12'));
+    // Volume 1,200 (1,050 from the row + 150 from the tape); open 7700 and low 7600 from the row, high 7900; close the tape's 7851.
+    assert.deepEqual([d.volume, d.open * 0.25, d.high * 0.25, d.low * 0.25, d.close * 0.25, d.mixed], [1200, 7700, 7900, 7600, 7851, true]);
+    assert.ok(c.historyNotes.some(n => n === 'daily history row 2026-10-12: the loaded trades hold only part of that date — the day bar takes the row\'s open, high and low and adds the 1050 they do not hold (buy / sell unknown)'), JSON.stringify(c.historyNotes));
+  } finally { c.dispose(); }
 });
 
 test('historyFetchNotes: refused, empty, starting late or ending early beyond 4 days of slack (hand-worked windows)', () => {
@@ -329,11 +346,11 @@ test('historyFetchNotes: refused, empty, starting late or ending early beyond 4 
   // Window asked: [A − 10 days, A) = 2026-10-01 22:00Z … 2026-10-11 22:00Z.
   const r = (fromIso, toIso) => [row(us(fromIso), 1, 1), row(us(toIso) - MIN, 1, 1)];
   assert.deepEqual(historyFetchNotes(r('2026-10-05T13:30:00Z', '2026-10-09T21:00:00Z'), o), []); // starts 3.6 days late, ends 2 days early: within slack
-  assert.deepEqual(historyFetchNotes(r('2026-10-06T13:30:00Z', '2026-10-09T21:00:00Z'), o), ['minute history returned starts 2026-10-06; the 10-day window asked began 2026-10-01 (nothing earlier came back)']);
-  assert.deepEqual(historyFetchNotes(r('2026-10-02T13:30:00Z', '2026-10-07T21:00:00Z'), o), ['minute history returned ends 2026-10-07; the window asked ended 2026-10-11 (nothing later came back)']);
+  assert.deepEqual(historyFetchNotes(r('2026-10-06T13:30:00Z', '2026-10-09T21:00:00Z'), o), ['the minute history that came back starts 2026-10-06; the 10-day window asked began 2026-10-01 (nothing earlier came back)']);
+  assert.deepEqual(historyFetchNotes(r('2026-10-02T13:30:00Z', '2026-10-07T21:00:00Z'), o), ['the minute history that came back ends 2026-10-07; the window asked ended 2026-10-11 (nothing later came back)']);
   assert.deepEqual(historyFetchNotes([], o), ['no minute history returned for the 10 day(s) asked']);
   assert.deepEqual(historyFetchNotes([], { ...o, exchange: 'FX' }), [], 'currency pairs have their own note');
-  assert.deepEqual(historyFetchNotes(Object.assign([], { refused: 5 }), o), ['minute history: the provider refused the request (rp 5) after 0 row(s)', 'no minute history returned for the 10 day(s) asked']);
+  assert.deepEqual(historyFetchNotes(Object.assign([], { refused: 5 }), o), ['minute history: the provider refused the request (code 5) after 0 row(s)', 'no minute history returned for the 10 day(s) asked']);
 });
 
 test('hub: a refused bars request (rp other than 0 and 7) reaches the chart with its rows and code; rp 7 (no data) and rp 0 do not', async () => {
