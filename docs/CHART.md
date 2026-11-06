@@ -12,7 +12,13 @@ as corrected; bars keep the trades' tape indexes (`first`, `last`). Bars are reb
 (corrections, history inserts), never patched.
 
 - **Time bars (seconds, minutes, hours).** Half-open `[start, start + period)`; aligned to UTC when the period divides an hour,
-  otherwise to the session open (unchanged). **An empty period has no bar**: the time axis is a bar axis and nothing is
+  otherwise to the open of the chart's current session. All loaded bars, earlier sessions' included, are on that one grid,
+  so on a size that does not divide a day (75 minutes), or that divides the day but not the hour across a daylight-saving
+  change (45 minutes, 4 hours), an earlier session's first bar need not start at its own open (each bar's contents are exact
+  for its window; per-session studies report a history bar that crosses an open). When the session changes — the evening
+  roll, or a replay's first print replacing its first recorded event as the start — such a chart counts its bars again from
+  the new open, live bars and kept history alike, as a chart opened then would (V1 reconciliation 7A, November 6, 2026).
+  **An empty period has no bar**: the time axis is a bar axis and nothing is
   invented for a period without trades (no flat bar, no volume).
 - **Day, week and month bars** (`{ kind: 'period', unit, count }`, labels `1D`, `1W`, `1Mo`). A trade belongs to the
   *trading date* of its session (`core/session.mjs tradingDate`: evening-open sessions count toward the next day; DST from the
@@ -84,6 +90,16 @@ as corrected; bars keep the trades' tape indexes (`first`, `last`). Bars are reb
   are drawn on a shaded band with the label "minute history" at their boundary; their footprint is minute-profile volume
   (no intrabar order, no trade sizes), so: statistics that need prints are unknown ("—"), the size filter shows "no trade
   sizes", COT anchors are minute-level. Non-time bar types never use minute history (unchanged).
+  **Where history meets the tape** (V1 reconciliation 7A, November 6, 2026): intraday history — minute rows, or the earlier
+  sessions' prints of tick precision — is kept only before the first loaded trade; from it on the tape counts every print.
+  A history row that spans that trade holds prints the tape also has and cannot be split, so it is left out and the readout
+  says so ("N history row(s) span the first loaded trade …"). History and the tape sharing the first live bar's period are
+  one bar ("history + tape"), each print counted once. When nothing is loaded for 5 minutes or more between the history (or
+  the session start) and the first loaded trade, the readout says "nothing loaded from … to …".
+  **History replies are stated** in the readout: a failed request ("minute history failed: timeout — none is shown"), a
+  refusal ("the provider refused the request (rp N) after K row(s)"; rp 7, no data, is not one), no rows ("no minute history
+  returned for the D day(s) asked"), and a reply starting later or ending earlier than the window asked by more than 4 days
+  (a weekend and a holiday). The same applies to daily history ("daily history …").
 
 <a id="series"></a>
 ## Price series (F06.05; `src/desk/chart/series.ts`)

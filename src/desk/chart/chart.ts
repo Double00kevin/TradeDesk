@@ -17,7 +17,7 @@ import { formatTick, formatVolume, toTick, gridBands } from '../../core/instrume
 import { bandOrdinal, ordinalIndex, snapToBand, bandStepLcm } from '../../core/band-grid.mjs';
 import { bandSpreadFor } from './band-spread';
 import { segmentStart, exchangeClock, tradingDate, rthWindow, sessionKey } from '../../core/session.mjs';
-import { historyEndS } from './history';
+import { historyEndS, historyFetchNotes, HISTORY_GAP_US } from './history';
 import { vwapConfig, anchorToUs, anchorText, vwapCoverage } from '../../core/vwap.mjs';
 import { theme, rgba, rangeColor, heatLut, onTheme } from '../theme';
 import { BigTradeTracker, bubbleRadius, readBubbleSettings, signalShown } from '../../core/tapeflow.mjs';
@@ -128,6 +128,9 @@ type TpoGeom = {
   combined: null | { x: number; w: number };
   units: { x: number; w: number; i: number; split: TpoGeom['split']; combined: TpoGeom['combined'] }[];
 };
+/** The first n prints of a tape, as the bar builder reads them (length and the column arrays; nothing copied). */
+function sliceTape(t: any, n: number): any { return { length: n, time: t.time, tick: t.tick, size: t.size, side: t.side, flags: t.flags }; }
+
 export class Chart {
   readonly canvas = document.createElement('canvas');
   readonly overlay = document.createElement('canvas');
@@ -332,7 +335,7 @@ export class Chart {
     this.anchor = !keep ? null : this.anchor ?? this.wanted ?? (!this.view.follow && this.bars.length ? this.timeAnchor() : null);
     if (!keep) this.wanted = null;
     if (!keep || this.store?.id !== store?.id) { this.revSnaps.clear(); this.revs.clear(); } // corrections are tracked per market
-    this.store = store; this.scaleReady = false; this.seenResets = -1; this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = '';
+    this.store = store; this.scaleReady = false; this.seenResets = -1; this.history = []; this.historyRows = null; this.historyNotes = []; this.fetchNotes = []; this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = '';
     if (!keep) { this.view.follow = true; this.tpoMultiOffset = 0; }
     // A horizontal view saved with the workspace (F19.01; restoreView): applied to the first market the chart gets.
     const pv = this.pendingView; if (pv && store) { this.pendingView = null; this.view.spacing = pv.spacing; this.keepSpacing = true; this.view.follow = pv.follow; this.anchor = pv.follow ? null : pv.right; this.wanted = null; }
@@ -376,7 +379,7 @@ export class Chart {
     this.config = { ...this.config, ...patch }; readChartView(this.config);
     // Another history window (docs/CHART.md#navigation "History arriving or replaced"): requested once; the view keeps
     // following, or keeps the time at its right edge while the bars are replaced.
-    if ((historyChanged || continuousChanged) && !specChanged) { this.holdView(); this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = ''; this.combine(); this.requestHistory(); this.placeView(); }
+    if ((historyChanged || continuousChanged) && !specChanged) { this.holdView(); this.history = []; this.historyRows = null; this.historyNotes = []; this.fetchNotes = []; this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = ''; this.combine(); this.requestHistory(); this.placeView(); }
     if (corporateChanged && !specChanged && !continuousChanged) { this.holdView(); this.buildHistory(); this.buildReference(); this.combine(); this.placeView(); } // the kept rows, adjusted again (no new request)
     if (patch.tpo) this.config.tpo = readTpoSettings(patch.tpo).settings; // a template or caller may carry an older/malformed value
     if (patch.footprint) this.config.footprint = readFootprintSettings(patch.footprint).settings; // likewise: older templates lack the newer footprint fields
@@ -385,7 +388,7 @@ export class Chart {
     if (patch.autoScale === true) this.config.scaleView = undefined;
     // Another bar type: rebuilt from the tape, following, and its history requested again (docs/CHART.md#bars, October 21
     // fix 1 — before, the history of the new bar type was only requested on a store reset or a new session).
-    if (specChanged) { this.history = []; this.historyRows = null; this.historyNotes = []; this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = ''; this.rebuild(); this.view.follow = true; this.userView(); this.requestHistory(); }
+    if (specChanged) { this.history = []; this.historyRows = null; this.historyNotes = []; this.fetchNotes = []; this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = ''; this.rebuild(); this.view.follow = true; this.userView(); this.requestHistory(); }
     // Panes, profile columns and the stats grid change the layout even when the size does not.
     if (patch.studies) this.config.panes = syncStudyPanes(this.config.panes, this.config.studies); // a study-library study shown in a pane gets its own pane
     // A removed or turned-off instance's resumable state goes with it (docs/STUDIES.md#instances).
@@ -410,12 +413,20 @@ export class Chart {
       this.keepSpacing = false;
     }
     if (this.builder.bands !== this.bandsNow()) this.rebuild(); // the instrument's tick bands arrived or changed (INC): box sizes are band ticks
-    if (s.sessionStart !== this.seenSession) { this.seenSession = s.sessionStart; this.requestHistory(); } // same session open: same key, no request
+    if (s.sessionStart !== this.seenSession) {
+      this.seenSession = s.sessionStart;
+      // A size that counts from the session start (not dividing the hour) gets its bars again from the new start — the live bars
+      // and the kept history rows — as a chart opened now would (V1 reconciliation 7A, November 6, 2026: a fresh replay's chart
+      // kept its first recorded event as the start after the first print, and a chart left open across the roll kept the old
+      // grid, its last history bar overlapping its first live bar).
+      if (this.countsFromSession()) { this.holdView(); if (this.historyRows) this.buildHistory(); this.rebuild(); this.placeView(); }
+      this.requestHistory(); // same session open: same key, no request
+    }
     if (s.version === this.seenVersion) return s.heatVersion !== this.seenHeat;
     this.seenVersion = s.version;
     const before = this.bars.length;
     const changed = this.builder.update(s.tape);
-    if (changed || this.bars.length === 0) this.combine();
+    if (changed || this.bars.length === 0) { if (this.historyRows && this.tapeStartUs() !== this.historyCut) this.buildHistory(); this.combine(); }
     if (this.view.follow && this.bars.length !== before) this.view.rightIndex = this.bars.length - 1 + this.marginBars();
     else if (this.anchor) this.placeAnchor(this.historyKey !== '' && !this.historySettled);
     return true;
@@ -424,7 +435,11 @@ export class Chart {
     const live = this.builder.bars, first = live.length ? live[0].start : Infinity;
     const hist = this.config.historyPrecision === 'tick' ? this.tickBars() : this.history;
     // Day / week / month: the current period's earlier days (history) and today's trades (tape) are one bar (docs/CHART.md#bars).
-    const join = this.config.spec.kind === 'period' && live.length ? hist.find(b => b.start === first) : undefined;
+    // Time bars: history is kept only before the first loaded trade (buildHistory / tickBars cut it there, on the live bars'
+    // grid), so a history bar can share only the first live bar's period — its part before that trade; they are one bar
+    // (history + tape), the volume counted once (V1 reconciliation 7A; before, that history bar was dropped unreported, or —
+    // on another grid — kept beside an overlapping live bar and counted twice).
+    const join = live.length ? hist.find(b => b.start === first) : undefined;
     this.bars = join ? hist.filter(b => b.start < first).concat([joinPeriodBars(join, live[0])], live.slice(1)) : hist.filter(b => b.start < first).concat(live);
     this.cache.sessionProfile = undefined; this.cache.studies = undefined; this.cache.sessionStats = undefined; this.cache.resetProfile = undefined;
   }
@@ -470,6 +485,22 @@ export class Chart {
     notes.push(...this.joinNotes);
     if (!rows.length && String(s.inst.exchange) === 'FX') notes.push('Schwab has no price history for currency pairs: this chart holds only the prices the desk has seen');
     if (this.continuousInfo) notes.push(this.continuousInfo.error ? 'continuous series refused: ' + this.continuousInfo.error + ' — the contract\'s own history is shown' : this.continuousInfo.label + '');
+    notes.push(...this.fetchNotes);
+    // Intraday history is kept only before the first loaded trade: from it on, the tape counts every print. A row that ends
+    // after that trade but starts before it holds prints the tape also has, and its own prints before that trade cannot be
+    // told apart from them: it is left out and reported (V1 reconciliation 7A; before, the history bar holding the first
+    // trade's period was dropped unreported, and a history bar on another grid could overlap the first live bar).
+    const cut = this.historyCut = spec.kind === 'time' && (spec as any).seconds < 86400 ? this.tapeStartUs() : Infinity;
+    if (cut !== Infinity) {
+      const kept: any[] = []; let across = 0, acrossVol = 0, lastEnd = -Infinity;
+      for (const r of rows) { if (r[5] <= cut) { kept.push(r); if (r[5] > lastEnd) lastEnd = r[5]; } else if (r[4] < cut) { across++; acrossVol += r[10] || 0; } }
+      rows = kept;
+      const when = (us: number) => this.timeLabel(us, 86400) + ' ' + this.timeLabel(us, 1);
+      if (across) notes.push(across + ' history row(s) span the first loaded trade (' + when(cut) + '; volume ' + formatVolume(acrossVol) + ' including its prints from then on): left out, so the history before ' + when(cut) + ' in that row is not shown');
+      // Nothing between the history (or the session start) and the first loaded trade: the tape starts late in its session.
+      const from = Math.max(lastEnd, s.sessionStart || -Infinity);
+      if (Number.isFinite(from) && cut - from >= HISTORY_GAP_US) notes.push('nothing loaded from ' + when(from) + ' to ' + when(cut) + ' (between the end of the history, or the session start, and the first loaded trade)');
+    }
     this.historyNotes = notes;
     this.history = spec.kind === 'period' ? periodHistoryBars(rows, s.inst.tickSize, spec.unit, spec.count, this.sessKey())
       : historyBars(rows, s.inst.tickSize, (spec as any).seconds, s.sessionStart);
@@ -506,14 +537,30 @@ export class Chart {
     this.historyJoins = jk; this.joinNotes = []; this.joinedSymbols = [];
     const load = cont === 'off' ? (this.continuousInfo = null, loadOwn())
       : this.host.continuousHistory!(s, cont, days, endS, { seconds: spec.kind === 'time' ? seconds : undefined, rule }).then(r => { if ('error' in r) { this.continuousInfo = { label: '', notes: [], rolls: [], error: r.error }; return this.host.requestHistory(s, days, seconds, endS); } this.continuousInfo = r; return r.rows; });
+    const what = spec.kind === 'period' ? 'daily history' : 'minute history';
     void load.then(rows => {
       if (this.historyKey !== key || !this.store) return;
-      this.historyRows = rows; this.buildHistory();
+      this.historyRows = rows; this.fetchNotes = historyFetchNotes(rows, { what, days, endS, exchange: String(s.inst.exchange), day: us => this.timeLabel(us, 86400) }); this.buildHistory();
       // Following: the newest bar at the right margin; otherwise the time at the right edge stays there (October 21 fixes 2
       // and 8 — before, the view moved by the change in the bar count, past the data or towards the newest bars).
       this.holdView(); this.combine(); this.historySettled = true; this.placeView();
-    }).catch(() => { if (this.historyKey === key) { this.historySettled = true; this.placeView(); } /* history optional */ });
+    }).catch(e => {
+      if (this.historyKey !== key) return;
+      // History stays optional, but a failed request is said on the chart (V1 reconciliation 7A3: a timeout after 300 s, a
+      // refused or lost connection left the chart without history and without a word).
+      this.fetchNotes = [what + ' failed: ' + String(e?.message || e) + (this.historyRows ? ' — an earlier load is shown' : ' — none is shown')];
+      if (this.historyRows) this.buildHistory(); else this.historyNotes = [...this.fetchNotes];
+      this.historySettled = true; this.placeView();
+    });
   }
+  /** Notes about the last history reply itself (refused, empty, shorter than asked); kept across rebuilds of its bars. */
+  private fetchNotes: string[] = [];
+  /** The first loaded trade's time (µs), Infinity with none: intraday history is kept only before it (buildHistory). */
+  private tapeStartUs() { const t = this.store?.tape; return t && t.length ? t.time[0] : Infinity; }
+  /** The cut the kept history bars were built with (tapeStartUs then). */
+  private historyCut = Infinity;
+  /** Time bars of a size that does not divide the hour: they count from the session start (bars.ts bucket). */
+  private countsFromSession() { const sp = this.config.spec; return sp.kind === 'time' && 3600 % sp.seconds !== 0; }
   /**
    * The previous-close reference of a sub-minute chart (Monday November 2 item 15: a 15-second chart said "prev close: not
    * loaded" while the 5-minute chart of the same instrument showed "vs prev close 7614.50"). A minute row cannot be split
@@ -543,9 +590,15 @@ export class Chart {
   private tickBars(): Bar[] {
     const th = this.tickHist, n = Math.max(0, Math.min(5, Math.floor(Number(this.config.tickSessions) || 0)));
     if (!th || !n || !this.store || th.key !== this.tickKey) return [];
-    const spec = JSON.stringify(this.config.spec);
+    // On the live bars' grid (the store's session start, as the bar builder) and only the prints before the first loaded trade,
+    // so a tick-history bar can share only the first live bar's period and is joined to it (combine; V1 reconciliation 7A —
+    // before, these bars counted from the oldest loaded session's open and kept every print, so on a size that does not
+    // divide a day the last one could overlap the first live bar).
+    const anchor = this.store.sessionStart || th.from, cut = this.tapeStartUs(), spec = JSON.stringify(this.config.spec) + '|' + anchor + '|' + cut;
     if (!th.bars || th.spec !== spec) {
-      const b = new BarBuilder(this.config.spec, th.from, this.sessKey()); b.update(th.tape);
+      const b = new BarBuilder(this.config.spec, anchor, this.sessKey()), src = th.tape;
+      const n = cut === Infinity ? src.length : src.lowerBound(cut);
+      b.update(n === src.length ? src : sliceTape(src, n));
       // Their prints are in their own tape: no row of the store's tape (auction / VWAP skips and tape readers leave them alone).
       for (const bar of b.bars) { bar.first = -1; bar.last = -1; (bar as any).tickHistory = true; }
       th.bars = b.bars; th.spec = spec;

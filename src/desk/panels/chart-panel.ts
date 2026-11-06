@@ -181,7 +181,8 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
     drawingStyle: type => defaultStyleFor(type),
     requestHistory: async (store, wanted, seconds, end, opts) => {
       const r: any = await ctx.conn.request('bars', chartBarsRequest(store.id, wanted, seconds, end, opts?.profile ?? seconds < 86400), 300000);
-      return r.rows || [];
+      const rows: any = r.rows || []; if (r.refused != null) rows.refused = r.refused; // the provider refused (chart history notes)
+      return rows;
     },
     capabilities: () => {
       if (!marketId || !watch) return null;

@@ -1,0 +1,216 @@
+// V1 reconciliation 7A (November 6, 2026; docs/handoff/2026-11-05-v1-evidence-reconciliation-draft.md#a-replay-and-history-correctness):
+// time bars of a size that does not divide the hour count from the session start (docs/CHART.md#bars), so
+//   A1 — a chart open on a fresh replay before its first print counted every bar from the replay's first recorded event;
+//   A2 — a chart left open across a session roll kept the old grid, and its last history bar could overlap its first live bar
+//        (that volume counted twice);
+//   A3 — a failed, refused, empty or short history reply was not said on the chart.
+// Expected bars come from expectBars below: the documented rule applied to the raw rows and prints (never the desk's bar code).
+// Seam rule (docs/CHART.md "History precision"): intraday history is kept only before the first loaded trade; a row spanning it
+// is left out and reported; history and tape sharing a period are one bar (history + tape), each print counted once.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import './helpers/ts.mjs';
+import { installFakeDom } from './helpers/fake-dom.mjs';
+import { Tape } from '../src/core/tape.mjs';
+import { DeskService } from '../server/desk/service.mjs';
+import { client } from './helpers/replay-fixtures.mjs';
+
+const { doc } = installFakeDom();
+doc.addEventListener ??= () => {}; doc.removeEventListener ??= () => {};
+const { Chart } = await import('../src/desk/chart/chart.ts');
+const { defaultChartConfig } = await import('../src/desk/chart/types.ts');
+const { MarketStore } = await import('../src/desk/store.ts');
+const { historyFetchNotes } = await import('../src/desk/chart/history.ts');
+
+process.env.TRADEDESK_DESK_AUTOCONNECT = '0';
+const us = iso => Date.parse(iso) * 1000;
+const MIN = 60e6;
+const ES = { key: 'CME:ESZ6', symbol: 'ESZ6', exchange: 'CME', tickSize: 0.25, priceDecimals: 2, pointValue: 50, currency: 'USD' };
+const P = price => price / 0.25;
+const settle = () => new Promise(r => setTimeout(r, 0));
+/** prints: [timeUs, price, size, side] */
+const tapeOf = prints => { const t = new Tape(4); for (const [time, price, size, side] of prints) t.push(time, P(price), size, side, 0); return t; };
+/** A provider minute-history row (Rithmic shape) of `minutes` from startUs with volume v (all buys). */
+const row = (startUs, minutes, v) => ['BAR', 1, 'CME:ESZ6', 'minute', startUs, startUs + minutes * MIN, 7850, 7851, 7849, 7850, v, v, v, 0, 0, 0, '', null];
+/** 15-minute rows over [fromIso, toIso), volumes base, base + 1, … */
+const rows15 = (fromIso, toIso, base) => { const out = []; for (let t = us(fromIso), k = 0; t < us(toIso); t += 15 * MIN, k++) out.push(row(t, 15, base + k)); return out; };
+
+/**
+ * The documented bars: [start, start + size) with start = anchor + ⌊(t − anchor) / size⌋ × size, anchor 0 when the size
+ * divides the hour, else the session start; history rows only when they end at or before the first loaded trade (cut);
+ * a period with both history and prints is one 'mixed' bar. Returns [start ISO, volume, source] per bar, oldest first.
+ */
+function expectBars(rows, prints, anchorUs, sizeUs, cutUs) {
+  const a = 3600e6 % sizeUs === 0 ? 0 : anchorUs, bucket = t => a + Math.floor((t - a) / sizeUs) * sizeUs, m = new Map();
+  const add = (t, v, src) => { const k = bucket(t); const e = m.get(k) ?? { k, v: 0, hist: false, tape: false }; e.v += v; e[src] = true; m.set(k, e); };
+  for (const r of rows) if (r[5] <= cutUs) add(r[4], r[10], 'hist');
+  for (const [t, , size] of prints) add(t, size, 'tape');
+  return [...m.values()].sort((x, y) => x.k - y.k).map(e => [new Date(e.k / 1000).toISOString(), e.v, e.hist && e.tape ? 'mixed' : e.tape ? 'tape' : 'history']);
+}
+const barsOf = c => c.bars.map(b => [new Date(b.start / 1000).toISOString(), b.volume, b.mixed ? 'mixed' : b.history ? 'history' : 'tape']);
+const total = list => list.reduce((s, x) => s + x[1], 0);
+
+function chartOf(store, extra, host) {
+  const root = doc.createElement('div'); root.clientWidth = 900; root.clientHeight = 500; doc.body.append(root);
+  const c = new Chart(root, { ...defaultChartConfig(), panes: [], profiles: [], studies: [], autoScale: false, scaleView: { top: P(7900), tickPx: 2 }, ...extra }, { onConfig() {}, ...host });
+  c.setStore(store); c.frame();
+  return c;
+}
+const storeOf = (sessionStart, tape) => { const s = new MarketStore('sim|CME:ESZ6'); Object.assign(s, { inst: ES, sessionStart, tape, ready: true, version: 1 }); return s; };
+/** The host's history: rows inside [end − days, end) (as a provider answers the chart's window). */
+const hostOf = (all, requests = []) => ({ requestHistory: async (s, days, seconds, end) => { requests.push([days, seconds, end]); return all.filter(r => r[4] >= (end - days * 86400) * 1e6 && r[5] <= end * 1e6); } });
+/** The store changes as the hub's messages would change it, then the chart draws. */
+async function advance(c, store, patch) { Object.assign(store, patch); store.version++; c.frame(); await settle(); c.frame(); }
+
+// Monday 2026-10-12's session opened Sunday 10-11 17:00 CDT = 22:00Z (A); Tuesday's at 10-12 22:00Z (B).
+const A = us('2026-10-11T22:00:00Z'), B = us('2026-10-12T22:00:00Z');
+const FRI = rows15('2026-10-09T13:30:00Z', '2026-10-09T21:00:00Z', 1); // 30 rows, volumes 1 … 30
+
+test('A1: a chart open on a fresh replay before its first print counts its bars and history from the session open, not the first recorded event (75 min and 4 h)', async () => {
+  for (const size of [4500, 14400]) {
+    // The replay's first recorded event, 27 s after the open, is the store's seed until the first print (service.mjs:1275).
+    const store = storeOf(A + 27e6, new Tape(4)), requests = [];
+    const c = chartOf(store, { spec: { kind: 'time', seconds: size }, historyDays: 3 }, hostOf(FRI, requests));
+    try {
+      await settle(); c.frame(); // history arrives before the first print
+      assert.equal(c.bars.length > 0, true);
+      const prints = [[us('2026-10-11T22:00:05Z'), 7850, 3, 1], [us('2026-10-11T23:15:10Z'), 7851, 2, -1], [us('2026-10-12T00:30:20Z'), 7852, 4, 1], [us('2026-10-12T02:05:00Z'), 7853, 5, 1]];
+      await advance(c, store, { tape: tapeOf(prints), sessionStart: A }); // the first print establishes the session (store.ts:128)
+      const want = expectBars(FRI, prints, A, size * 1e6, prints[0][0]);
+      assert.deepEqual(barsOf(c), want, size + ' s');
+      assert.equal(total(barsOf(c)), 465 + 14, 'every row and print counted once');
+      assert.equal(requests.length, 1, 'same session open: the history is not asked again, only re-counted');
+    } finally { c.dispose(); }
+  }
+});
+
+test('A2: a 75-minute chart left open across the evening roll — no volume counted twice, bars on the new grid, equal to a chart opened afterwards', async () => {
+  // Monday's prints from 13:05 (the tape's first), history rows to Tuesday's open; after the roll, Tuesday's first prints.
+  const MON = rows15('2026-10-12T12:00:00Z', '2026-10-12T21:00:00Z', 101); // 12:00 … 20:45, volumes 101 … 136
+  const all = [...FRI, ...MON];
+  const monPrints = [[us('2026-10-12T13:05:00Z'), 7850, 5, 1], [us('2026-10-12T13:10:00Z'), 7851, 3, -1], [us('2026-10-12T14:10:00Z'), 7852, 3, 1], [us('2026-10-12T16:47:00Z'), 7853, 2, -1], [us('2026-10-12T20:59:00Z'), 7854, 4, 1]];
+  const tuePrints = [[us('2026-10-12T22:00:02Z'), 7855, 6, 1], [us('2026-10-12T23:20:00Z'), 7856, 1, -1]];
+  const store = storeOf(A, tapeOf(monPrints)), requests = [];
+  const c = chartOf(store, { spec: { kind: 'time', seconds: 4500 }, historyDays: 5 }, hostOf(all, requests));
+  try {
+    await settle(); c.frame();
+    assert.deepEqual(barsOf(c), expectBars(all.filter(r => r[5] <= A), monPrints, A, 4500e6, monPrints[0][0]), 'before the roll');
+    await advance(c, store, { tape: tapeOf([...monPrints, ...tuePrints]), sessionStart: B });
+    assert.deepEqual(requests.map(r => r[2] * 1e6), [A, B], 'history asked again to the new open');
+    const prints = [...monPrints, ...tuePrints], want = expectBars(all, prints, B, 4500e6, monPrints[0][0]);
+    assert.deepEqual(barsOf(c), want);
+    // Every history row ending by the first loaded trade (13:05) and every print, once: FRI 465 + MON 12:00–12:45 (101 + 102 +
+    // 103 + 104 = 410) + prints 24. The 13:00–13:15 row (105) spans 13:05 and is left out; later rows are the tape's.
+    assert.equal(total(barsOf(c)), 465 + 410 + 24);
+    assert.ok(c.historyNotes.some(n => /^1 history row\(s\) span the first loaded trade \(.*; volume 105 including its prints from then on\)/.test(n)), JSON.stringify(c.historyNotes));
+    // The same store opened now draws the same bars.
+    const fresh = chartOf(storeOf(B, tapeOf(prints)), { spec: { kind: 'time', seconds: 4500 }, historyDays: 5 }, hostOf(all));
+    try { await settle(); fresh.frame(); assert.deepEqual(barsOf(fresh), barsOf(c)); } finally { fresh.dispose(); }
+  } finally { c.dispose(); }
+});
+
+test('A2: a 45-minute chart across a weekend that ends daylight saving (73 h between opens) moves to the new grid; a weekday 4-hour roll gives the same bars as before', async () => {
+  // Friday 10-30's session opened Thu 10-29 22:00Z (CDT); the next opens Sun 11-01 17:00 CST = 23:00Z.
+  const A2 = us('2026-10-29T22:00:00Z'), B2 = us('2026-11-01T23:00:00Z');
+  const fri = [[us('2026-10-30T13:30:00Z'), 7850, 2, 1], [us('2026-10-30T14:20:00Z'), 7851, 3, -1], [us('2026-10-30T19:59:00Z'), 7852, 1, 1]];
+  const sun = [[us('2026-11-01T23:00:03Z'), 7853, 4, 1], [us('2026-11-01T23:50:00Z'), 7854, 2, -1]];
+  const store = storeOf(A2, tapeOf(fri));
+  const c = chartOf(store, { spec: { kind: 'time', seconds: 2700 }, historyDays: 0 }, hostOf([]));
+  try {
+    assert.deepEqual(barsOf(c), expectBars([], fri, A2, 2700e6, Infinity));
+    await advance(c, store, { tape: tapeOf([...fri, ...sun]), sessionStart: B2 });
+    // New grid: 13:30Z Friday is 207,000 s before B2 = 76.67 bars → its bar starts at B2 − 77 × 2,700 s = 13:15Z.
+    assert.deepEqual(barsOf(c), expectBars([], [...fri, ...sun], B2, 2700e6, Infinity));
+    assert.equal(barsOf(c)[0][0], '2026-10-30T13:15:00.000Z');
+    assert.equal(barsOf(c).at(-2)[0], '2026-11-01T23:00:00.000Z', 'the new session\'s first bar starts at its open');
+  } finally { c.dispose(); }
+  // 4 hours across a weekday roll: 24 h is six bars, so the grid is the same before and after.
+  const mon = [[us('2026-10-12T13:30:00Z'), 7850, 2, 1], [us('2026-10-12T20:00:00Z'), 7851, 3, -1]], tue = [[us('2026-10-12T22:10:00Z'), 7852, 4, 1]];
+  const s4 = storeOf(A, tapeOf(mon)), c4 = chartOf(s4, { spec: { kind: 'time', seconds: 14400 }, historyDays: 0 }, hostOf([]));
+  try {
+    await advance(c4, s4, { tape: tapeOf([...mon, ...tue]), sessionStart: B });
+    assert.deepEqual(barsOf(c4), expectBars([], [...mon, ...tue], A, 14400e6, Infinity));
+    assert.deepEqual(barsOf(c4), expectBars([], [...mon, ...tue], B, 14400e6, Infinity));
+  } finally { c4.dispose(); }
+});
+
+test('seam: history and the first loaded trade sharing a 5-minute period are one bar (history + tape); the spanning row is left out and said; standard sizes keep their bars across a session-start change', async () => {
+  const rows = []; for (let k = 0; k < 15; k++) rows.push(row(us('2026-10-12T13:30:00Z') + k * MIN, 1, k + 1)); // 13:30 … 13:44, volumes 1 … 15
+  const prints = [[us('2026-10-12T13:37:30Z'), 7850, 4, 1], [us('2026-10-12T13:39:00Z'), 7851, 2, -1], [us('2026-10-12T13:41:00Z'), 7852, 3, 1]];
+  const store = storeOf(A, tapeOf(prints));
+  const c = chartOf(store, { spec: { kind: 'time', seconds: 300 }, historyDays: 3 }, { requestHistory: async () => rows });
+  try {
+    await settle(); c.frame();
+    // 13:30 bar: rows 13:30–13:34 = 1+2+3+4+5 = 15 (history). 13:35 bar: rows 13:35, 13:36 (6 + 7) + prints 4 + 2 = 19 (mixed).
+    // 13:40 bar: print 3. Row 13:37–13:38 (8) spans 13:37:30: left out. Rows from 13:38 on are the tape's.
+    assert.deepEqual(barsOf(c), [['2026-10-12T13:30:00.000Z', 15, 'history'], ['2026-10-12T13:35:00.000Z', 19, 'mixed'], ['2026-10-12T13:40:00.000Z', 3, 'tape']]);
+    assert.deepEqual(barsOf(c), expectBars(rows, prints, A, 300e6, prints[0][0]));
+    assert.ok(c.historyNotes.some(n => /^1 history row\(s\) span the first loaded trade \(.*; volume 8 including its prints from then on\): left out/.test(n)), JSON.stringify(c.historyNotes));
+    // A 5-minute chart counts from the clock: a new session start rebuilds nothing.
+    const builder = c.builder;
+    await advance(c, store, { sessionStart: B });
+    assert.equal(c.builder, builder, 'the live bars are not rebuilt');
+    assert.deepEqual(barsOf(c), expectBars(rows, prints, A, 300e6, prints[0][0]));
+  } finally { c.dispose(); }
+});
+
+test('seam: a replay opened mid-session says that nothing is loaded between the session start and its first trade; a first trade minutes after the open says nothing', async () => {
+  const late = [[us('2026-10-12T13:30:00Z'), 7850, 1, 1]], early = [[A + 2 * MIN, 7850, 1, 1]];
+  const c = chartOf(storeOf(A, tapeOf(late)), { spec: { kind: 'time', seconds: 300 }, historyDays: 3 }, hostOf(FRI));
+  const c2 = chartOf(storeOf(A, tapeOf(early)), { spec: { kind: 'time', seconds: 300 }, historyDays: 3 }, hostOf(FRI));
+  try {
+    await settle(); c.frame(); c2.frame();
+    assert.ok(c.historyNotes.some(n => /^nothing loaded from .* to .* \(between the end of the history, or the session start, and the first loaded trade\)$/.test(n)), JSON.stringify(c.historyNotes));
+    assert.equal(c2.historyNotes.some(n => n.startsWith('nothing loaded')), false, JSON.stringify(c2.historyNotes));
+    assert.equal(total(barsOf(c)), 465 + 1);
+  } finally { c.dispose(); c2.dispose(); }
+});
+
+test('tick history: its bars are on the live grid and stop at the first loaded trade; the shared period is one bar, each print once', async () => {
+  const fromUs = us('2026-10-09T22:00:00Z'); // the earlier session the provider sent (another grid on 75 minutes)
+  const th = [[us('2026-10-12T12:10:00Z'), 7850, 2, 1], [us('2026-10-12T13:01:00Z'), 7851, 3, -1], [us('2026-10-12T13:20:00Z'), 7852, 7, 1]];
+  const prints = [[us('2026-10-12T13:05:00Z'), 7853, 1, 1], [us('2026-10-12T13:20:00Z'), 7852, 7, 1], [us('2026-10-12T14:00:00Z'), 7854, 2, -1]];
+  const session = { status: 'ok', fromUs, time: th.map(x => x[0]), tick: th.map(x => P(x[1])), size: th.map(x => x[2]), side: th.map(x => x[3]), prints: th.length, condition: 0 };
+  const c = chartOf(storeOf(A, tapeOf(prints)), { spec: { kind: 'time', seconds: 4500 }, historyPrecision: 'tick', tickSessions: 1 }, { requestTickHistory: async () => ({ sessions: [session], total: th.length }) });
+  try {
+    await settle(); c.frame();
+    // Tick-history prints before 13:05 (12:10 ×2, 13:01 ×3) plus every tape print, on the grid from A (13:00Z is A + 15 h =
+    // 12 bars): bars 11:45 (2) and 13:00 to 14:15 (3 from tick history + 1 + 7 + 2 from the tape = 13).
+    assert.deepEqual(barsOf(c).map(([s, v]) => [s, v]), [['2026-10-12T11:45:00.000Z', 2], ['2026-10-12T13:00:00.000Z', 13]]);
+    assert.deepEqual(barsOf(c).map(([s, v]) => [s, v]), expectBars([], [...th.filter(x => x[0] < prints[0][0]), ...prints], A, 4500e6, Infinity).map(([s, v]) => [s, v]));
+  } finally { c.dispose(); }
+});
+
+test('A3: a failed, refused, empty or short history reply is said on the chart', async () => {
+  const cases = [
+    [async () => { throw Error('timeout'); }, /^minute history failed: timeout — none is shown$/],
+    [async () => Object.assign(FRI.slice(0, 4), { refused: 3 }), /^minute history: the provider refused the request \(rp 3\) after 4 row\(s\)$/],
+    [async () => [], /^no minute history returned for the 3 day\(s\) asked$/],
+  ];
+  for (const [requestHistory, want] of cases) {
+    const c = chartOf(storeOf(A, tapeOf([[A + MIN, 7850, 1, 1]])), { spec: { kind: 'time', seconds: 300 }, historyDays: 3 }, { requestHistory });
+    try { await settle(); c.frame(); assert.ok(c.historyNotes.some(n => want.test(n)), want + ' in ' + JSON.stringify(c.historyNotes)); assert.ok(c.markerSpans(c.bars.length - 1).some(([, t]) => want.test(t)), 'shown in the readout'); }
+    finally { c.dispose(); }
+  }
+});
+
+test('historyFetchNotes: refused, empty, starting late or ending early beyond 4 days of slack (hand-worked windows)', () => {
+  const day = u => new Date(u / 1000).toISOString().slice(0, 10), o = { what: 'minute history', days: 10, endS: A / 1e6, exchange: 'CME', day };
+  // Window asked: [A − 10 days, A) = 2026-10-01 22:00Z … 2026-10-11 22:00Z.
+  const r = (fromIso, toIso) => [row(us(fromIso), 1, 1), row(us(toIso) - MIN, 1, 1)];
+  assert.deepEqual(historyFetchNotes(r('2026-10-05T13:30:00Z', '2026-10-09T21:00:00Z'), o), []); // starts 3.6 days late, ends 2 days early: within slack
+  assert.deepEqual(historyFetchNotes(r('2026-10-06T13:30:00Z', '2026-10-09T21:00:00Z'), o), ['minute history starts 2026-10-06, later than the 2026-10-01 asked (10 day(s))']);
+  assert.deepEqual(historyFetchNotes(r('2026-10-02T13:30:00Z', '2026-10-07T21:00:00Z'), o), ['minute history ends 2026-10-07, before the 2026-10-11 asked']);
+  assert.deepEqual(historyFetchNotes([], o), ['no minute history returned for the 10 day(s) asked']);
+  assert.deepEqual(historyFetchNotes([], { ...o, exchange: 'FX' }), [], 'currency pairs have their own note');
+  assert.deepEqual(historyFetchNotes(Object.assign([], { refused: 5 }), o), ['minute history: the provider refused the request (rp 5) after 0 row(s)', 'no minute history returned for the 10 day(s) asked']);
+});
+
+test('hub: a refused bars request (rp other than 0 and 7) reaches the chart with its rows and code; rp 7 (no data) and rp 0 do not', async () => {
+  const d = new DeskService({ runtime: '/nonexistent-unused', bridgeExe: 'none', bridgeConfig: 'none' });
+  for (const [rp, refused] of [[3, 3], [7, undefined], [0, undefined]]) {
+    d.sources.set('rithmic', { send(cmd) { queueMicrotask(() => { d.handle('rithmic', ['BAR', cmd.id, 'CME:ESZ6', 'minute', A - MIN, A, 7850, 7851, 7849, 7850, 4, 2, 2, 2, 0, 0, '', null]); d.handle('rithmic', ['BARE', cmd.id, 'CME:ESZ6', rp]); }); return true; } });
+    const reply = await client(d).call('bars', { id: 'rithmic|CME:ESZ6', type: 'minute', period: 1, start: A / 1e6 - 86400, end: A / 1e6 });
+    assert.equal(reply.ok, true); assert.equal(reply.rows.length, 1); assert.equal(reply.refused, refused, 'rp ' + rp);
+  }
+});
