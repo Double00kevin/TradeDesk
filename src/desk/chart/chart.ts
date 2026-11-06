@@ -337,7 +337,7 @@ export class Chart {
     this.anchor = !keep ? null : this.anchor ?? this.wanted ?? (!this.view.follow && this.bars.length ? this.timeAnchor() : null);
     if (!keep) this.wanted = null;
     if (!keep || this.store?.id !== store?.id) { this.revSnaps.clear(); this.revs.clear(); } // corrections are tracked per market
-    this.store = store; this.scaleReady = false; this.seenResets = -1; this.history = []; this.historyRows = null; this.historyNotes = []; this.fetchNotes = []; this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = '';
+    this.store = store; this.scaleReady = false; this.seenResets = -1; this.history = []; this.historyRows = null; this.historyNotes = []; this.fetchNotes = []; this.clearReplyState(); this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = '';
     if (!keep) { this.view.follow = true; this.tpoMultiOffset = 0; }
     // A horizontal view saved with the workspace (F19.01; restoreView): applied to the first market the chart gets.
     const pv = this.pendingView; if (pv && store) { this.pendingView = null; this.view.spacing = pv.spacing; this.keepSpacing = true; this.view.follow = pv.follow; this.anchor = pv.follow ? null : pv.right; this.wanted = null; }
@@ -381,7 +381,7 @@ export class Chart {
     this.config = { ...this.config, ...patch }; readChartView(this.config);
     // Another history window (docs/CHART.md#navigation "History arriving or replaced"): requested once; the view keeps
     // following, or keeps the time at its right edge while the bars are replaced.
-    if ((historyChanged || continuousChanged) && !specChanged) { this.holdView(); this.history = []; this.historyRows = null; this.historyNotes = []; this.fetchNotes = []; this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = ''; this.combine(); this.requestHistory(); this.placeView(); }
+    if ((historyChanged || continuousChanged) && !specChanged) { this.holdView(); this.history = []; this.historyRows = null; this.historyNotes = []; this.fetchNotes = []; this.clearReplyState(); this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = ''; this.combine(); this.requestHistory(); this.placeView(); }
     if (corporateChanged && !specChanged && !continuousChanged) { this.holdView(); this.buildHistory(); this.buildReference(); this.combine(); this.placeView(); } // the kept rows, adjusted again (no new request)
     if (patch.tpo) this.config.tpo = readTpoSettings(patch.tpo).settings; // a template or caller may carry an older/malformed value
     if (patch.footprint) this.config.footprint = readFootprintSettings(patch.footprint).settings; // likewise: older templates lack the newer footprint fields
@@ -390,7 +390,7 @@ export class Chart {
     if (patch.autoScale === true) this.config.scaleView = undefined;
     // Another bar type: rebuilt from the tape, following, and its history requested again (docs/CHART.md#bars, October 21
     // fix 1 — before, the history of the new bar type was only requested on a store reset or a new session).
-    if (specChanged) { this.history = []; this.historyRows = null; this.historyNotes = []; this.fetchNotes = []; this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = ''; this.rebuild(); this.view.follow = true; this.userView(); this.requestHistory(); }
+    if (specChanged) { this.history = []; this.historyRows = null; this.historyNotes = []; this.fetchNotes = []; this.clearReplyState(); this.historyKey = ''; this.refHistory = []; this.refRows = null; this.refKey = ''; this.rebuild(); this.view.follow = true; this.userView(); this.requestHistory(); }
     // Panes, profile columns and the stats grid change the layout even when the size does not.
     if (patch.studies) this.config.panes = syncStudyPanes(this.config.panes, this.config.studies); // a study-library study shown in a pane gets its own pane
     // A removed or turned-off instance's resumable state goes with it (docs/STUDIES.md#instances).
@@ -472,6 +472,11 @@ export class Chart {
   private joinsKey() { return JSON.stringify(this.joins()); }
   /** The joins the kept rows were loaded with, and their notes. */
   private historyJoins = '[]'; private joinNotes: string[] = []; private joinedSymbols: string[] = [];
+  /** The joins of the history request that is out (null with none): the once-a-second corporate check compares with them, so a
+   *  pending request is not sent again every second (review of 6415955, B1). */
+  private requestedJoins: string | null = null;
+  /** The state that describes the kept rows (joins, continuous series), cleared with them. */
+  private clearReplyState() { this.continuousInfo = null; this.historyJoins = '[]'; this.joinNotes = []; this.joinedSymbols = []; }
   /** Bars from the kept history rows: corporate actions applied (US), then the bar type's history bars. */
   private buildHistory() {
     const s = this.store, spec = this.config.spec, rows0 = this.historyRows; if (!s || !rows0) { this.history = []; return; }
@@ -558,13 +563,15 @@ export class Chart {
         ? this.host.requestHistory(s, days, seconds, endS).then(rows => plain(rows, { label: '', notes: [], rolls: [], error: r.error }))
         : plain(r.rows, r));
     const what = spec.kind === 'period' ? 'daily history' : 'minute history';
+    this.requestedJoins = jk;
     const kept = () => ({ rows: this.historyRows, joins: this.historyJoins, joinNotes: this.joinNotes, joinedSymbols: this.joinedSymbols, continuousInfo: this.continuousInfo });
     // History stays optional, but a failed request — or a reply that cannot be read — is said on the chart, and the rows shown
     // before it stay (V1 reconciliation 7A3: a timeout after 300 s, a refused or lost connection left the chart without history
     // and without a word). A reply is kept only once its notes and bars are built, so a malformed one cannot fail every frame.
     const fail = (text: string, earlier: ReturnType<typeof kept>) => {
       this.historyRows = earlier.rows; this.historyJoins = earlier.joins; this.joinNotes = earlier.joinNotes; this.joinedSymbols = earlier.joinedSymbols; this.continuousInfo = earlier.continuousInfo;
-      const none = () => { this.historyRows = null; this.fetchNotes = [what + ' ' + text + ' — none is shown']; this.history = []; this.historyNotes = [...this.fetchNotes]; };
+      this.requestedJoins = null;
+      const none = () => { this.historyRows = null; this.clearReplyState(); this.fetchNotes = [what + ' ' + text + ' — none is shown']; this.history = []; this.historyNotes = [...this.fetchNotes]; };
       if (this.historyRows) { this.fetchNotes = [what + ' ' + text + ' — an earlier load is shown']; try { this.buildHistory(); } catch (e) { console.warn('[chart] earlier history could not be rebuilt', e); none(); } } else none();
       this.historyCut = this.historyCutNow(); this.combine(); this.historySettled = true; this.placeView();
     };
@@ -573,7 +580,7 @@ export class Chart {
       const earlier = kept();
       try {
         this.fetchNotes = historyFetchNotes(reply.rows, { what, days: (reply.rows as any).askedDays ?? days, endS, exchange: String(s.inst.exchange), day: us => this.timeLabel(us, 86400), window: cont === 'off' });
-        this.historyRows = reply.rows; this.historyJoins = jk; this.joinNotes = reply.joinNotes; this.joinedSymbols = reply.joinedSymbols; this.continuousInfo = reply.continuousInfo;
+        this.requestedJoins = null; this.historyRows = reply.rows; this.historyJoins = jk; this.joinNotes = reply.joinNotes; this.joinedSymbols = reply.joinedSymbols; this.continuousInfo = reply.continuousInfo;
         this.buildHistory();
       } catch (e) { console.warn('[chart] history reply could not be read', e); fail('could not be read (the reply was malformed)', earlier); return; }
       // Following: the newest bar at the right margin; otherwise the time at the right edge stays there (October 21 fixes 2
@@ -612,7 +619,7 @@ export class Chart {
         // The tape holds only part of that date: the row gives the day's open, high and low, and only the volume the tape does
         // not hold, sides unknown, so the day bar (history + tape) has the row's prices and its total volume (review of 2003821, L1).
         const missing = (r[10] || 0) - t.volume; kept.push([...r.slice(0, 10), missing, 0, -1, -1, ...r.slice(14)]);
-        notes.push('daily history row ' + d + ': the loaded trades hold only part of that date — the day bar takes the row\'s open, high and low and adds the ' + formatVolume(missing) + ' they do not hold (buy / sell unknown)');
+        notes.push('daily history row ' + d + ': ' + formatVolume(missing) + ' of its volume is not in the loaded trades — added to the day bar (buy / sell unknown); its open, high and low are the row\'s');
       }
     }
     return kept;
@@ -781,7 +788,7 @@ export class Chart {
     }
     if (this.syncData()) this.dirty = true;
     // Corporate actions edited in the Sessions panel, or the data clock passing an ex-date: the kept rows are adjusted again (checked once a second).
-    if (this.historyRows && (this.corporateKey !== 'off' || this.corporateMode() !== 'off')) { const now = Date.now(); if (now - this.corporateCheck >= 1000) { this.corporateCheck = now; if (this.corporateDigest() !== this.corporateKey) { if (this.joinsKey() !== this.historyJoins) { this.historyKey = ''; this.requestHistory(); } else { this.holdView(); this.buildHistory(); this.combine(); this.placeView(); } } } }
+    if (this.historyRows && (this.corporateKey !== 'off' || this.corporateMode() !== 'off')) { const now = Date.now(); if (now - this.corporateCheck >= 1000) { this.corporateCheck = now; if (this.corporateDigest() !== this.corporateKey) { if (this.joinsKey() !== (this.requestedJoins ?? this.historyJoins)) { this.historyKey = ''; this.requestHistory(); } else { this.holdView(); this.buildHistory(); this.combine(); this.placeView(); } } } }
     // A sub-minute chart keeps no drawn rows; its reference follows the same actions (once a second at most).
     else if (this.refRows && this.corporateMode() !== 'off') { const now = Date.now(); if (now - this.corporateCheck >= 1000) { this.corporateCheck = now; const d = this.corporateDigest(); if (d !== this.corporateKey) { this.corporateKey = d; this.buildReference(); this.dirty = true; } } }
     // Time bars: the countdown moves with the clock (once a second; docs/CHART.md#markers).

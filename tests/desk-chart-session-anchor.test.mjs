@@ -14,6 +14,7 @@ import { installFakeDom } from './helpers/fake-dom.mjs';
 import { Tape } from '../src/core/tape.mjs';
 import { DeskService } from '../server/desk/service.mjs';
 import { client } from './helpers/replay-fixtures.mjs';
+import { segmentStart } from '../src/core/session.mjs';
 
 const { doc } = installFakeDom();
 doc.addEventListener ??= () => {}; doc.removeEventListener ??= () => {};
@@ -337,7 +338,28 @@ test('review 4 L1: a day chart whose tape holds only part of the first loaded da
     const d = c.bars.find(b => new Date(b.start / 1000).toISOString().startsWith('2026-10-12'));
     // Volume 1,200 (1,050 from the row + 150 from the tape); open 7700 and low 7600 from the row, high 7900; close the tape's 7851.
     assert.deepEqual([d.volume, d.open * 0.25, d.high * 0.25, d.low * 0.25, d.close * 0.25, d.mixed], [1200, 7700, 7900, 7600, 7851, true]);
-    assert.ok(c.historyNotes.some(n => n === 'daily history row 2026-10-12: the loaded trades hold only part of that date — the day bar takes the row\'s open, high and low and adds the 1050 they do not hold (buy / sell unknown)'), JSON.stringify(c.historyNotes));
+    assert.ok(c.historyNotes.some(n => n === 'daily history row 2026-10-12: 1050 of its volume is not in the loaded trades — added to the day bar (buy / sell unknown); its open, high and low are the row\'s'), JSON.stringify(c.historyNotes));
+  } finally { c.dispose(); }
+});
+
+test('review 5 B1: a symbol join entered while its history is pending asks once, not every second; no stale failure note', async () => {
+  const XYZ = { key: 'US:XYZ', exchange: 'US', symbol: 'XYZ', tickSize: 0.01, priceDecimals: 2, pointValue: 1, currency: 'USD' };
+  const day = d => Date.parse(d + 'T13:30:00Z') * 1000;
+  const drow = (d, c, v) => ['BAR', 'x', 'k', 'daily', day(d), day(d) + 23400e6, c, c, c, c, v, 5, 10, 20, c, null, d.replace(/-/g, ''), null];
+  const rows = [drow('2026-08-27', 100, 900), drow('2026-08-28', 200, 1000)], oldRows = [drow('2026-08-20', 90, 500)];
+  const t0 = us('2026-09-01T14:00:00Z'); let actions = [], calls = 0, symCalls = 0; const pending = [];
+  const host = { requestHistory: async () => { calls++; return calls === 1 ? rows : new Promise(r => pending.push(() => r(rows))); }, requestSymbolHistory: async () => { symCalls++; return oldRows; }, corporateActions: () => actions };
+  const store = new MarketStore('schwab|US:XYZ'), t = new Tape(4); t.push(t0, 10100, 1, 1, 0);
+  Object.assign(store, { inst: XYZ, sessionStart: segmentStart('US', t0 / 1000) * 1000, tape: t, ready: true, version: 1 });
+  const c = chartOf(store, { spec: { kind: 'period', unit: 'day', count: 1 }, periodDays: 30 }, host);
+  try {
+    await settle(); c.frame(); assert.equal(calls, 1);
+    actions = [{ type: 'symbol', oldSymbol: 'OLD', newSymbol: 'XYZ', exDate: '2026-08-25' }]; // entered in the Sessions panel
+    for (let k = 0; k < 10; k++) { c.corporateCheck = 0; c.frame(); await settle(); } // ten one-second checks, the reply still due
+    assert.deepEqual([calls - 1, symCalls], [1, 1], 'one request for the chart and one for OLD');
+    pending.forEach(f => f()); await settle(); c.frame();
+    assert.equal(c.historyNotes.some(n => n.includes('failed')), false, JSON.stringify(c.historyNotes));
+    assert.ok(c.historyNotes.some(n => n.includes('OLD')), 'the join is said: ' + JSON.stringify(c.historyNotes));
   } finally { c.dispose(); }
 });
 

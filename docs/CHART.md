@@ -98,8 +98,8 @@ as corrected; bars keep the trades' tape indexes (`first`, `last`). Bars are reb
   tape back-filled from the session open usually holds the whole row, and nothing is said; a tape without trade sizes
   (Schwab's level-1 last prices) cannot be compared, and nothing is said either. **Day, week and month charts** use the
   same rule by trading date: daily rows are kept for dates before the first loaded trade's, that date and later are the
-  tape's — when the tape holds only part of that date, its row still gives the day's open, high and low and the volume the
-  tape does not hold (said) — so after the evening roll the closed session is not counted twice; on a
+  tape's — when that date's row holds more volume than the loaded trades, the row still gives the day's open, high and low
+  and the volume they do not hold (said) — so after the evening roll the closed session is not counted twice; on a
   tape without trade sizes the daily rows are all kept, as before. History and the tape sharing the first live bar's period are
   one bar ("history + tape"), each print counted once. When nothing is loaded for 5 minutes or more between the history (or
   the session start) and the first loaded trade, the readout says "nothing loaded from … to …".

@@ -32,11 +32,11 @@ The three problems are described in the [V1 reconciliation, section 7A](2026-11-
 | `src/desk/panels/chart-panel.ts` | Passes the hub's `refused` code along with the rows. |
 | `server/desk/service.mjs` | The `BARE` line's reply code travels with the rows when it is a refusal (not 0, not 7); the `bars` reply carries `refused`. Live and replay history. |
 | `docs/CHART.md` | Time bars: which open, the single grid, the rebuild at a session change. History precision: where history meets the tape, the notes. |
-| `tests/desk-chart-session-anchor.test.mjs` (new) | Eighteen tests, below. |
+| `tests/desk-chart-session-anchor.test.mjs` (new) | Nineteen tests, below. |
 
 ## Checks actually run
 
-**New tests** (`tests/desk-chart-session-anchor.test.mjs`, 18 of 18 pass). Expected bars come from `expectBars`, which applies the documented rule straight to the raw rows and prints. It never calls the desk's bar code.
+**New tests** (`tests/desk-chart-session-anchor.test.mjs`, 19 of 19 pass). Expected bars come from `expectBars`, which applies the documented rule straight to the raw rows and prints. It never calls the desk's bar code.
 - **A1 (fresh replay), 75 minutes and 4 hours:** history arrives while the store still holds the first recorded event (27 s after the open), then the first prints. Bars equal the documented bars from the open. Every row and print is counted once (465 + 14), and history is not asked for again.
 - **A2 (evening roll), 75 minutes:** Monday's tape starts at 13:05; history is asked again to Tuesday's open and includes Monday's rows.
   - After the roll the bars equal the documented bars from the new open, with a total of 465 + 410 + 24.
@@ -121,6 +121,12 @@ A fourth fresh reviewer found nothing blocking: no volume counted twice or lost,
 - **L4:** when even the earlier load can't be rebuilt, the note says "none is shown".
 - **L5: plain words.** An unreadable reply says "could not be read (the reply was malformed)"; the raw error goes to the console. A refusal says "code N", not "rp N". The window notes read "the minute history that came back starts …".
 
+## Fifth independent review (of 6415955), and what changed
+
+- **Blocking, fixed: a pending request was re-sent every second (a regression from the fourth round).** After a reply's join state moved to "taken on acceptance", the once-a-second corporate-actions check saw the new symbol join as not yet loaded while its request was still out. It asked again every second, for the chart and every joined symbol, and a late failing duplicate could put a false "failed" note over good history. The check now compares with the joins of the request that is out. A new test: a join entered while the reply is pending gives one request for the chart and one for the old symbol over ten checks, and no failure note. The reviewer measured 10 and 10 on 6415955, against 1 and 1 on 2003821.
+- **Low, fixed: stale state with cleared rows.** The continuous-series and join state is now cleared wherever the history rows are, and when a failure leaves none, so an old series can't draw roll marks.
+- **Low, fixed: the daily-row note's wording.** It now says what is measured ("N of its volume is not in the loaded trades — added to the day bar …") rather than a cause. Desk checklist item 6 compares a real Rithmic daily row with the tape after a roll.
+
 ## Limits
 
 - **Offline only.** Not run in a browser, on the desk or on real recordings. The desk checklist below covers that after an install.
@@ -143,3 +149,4 @@ A fourth fresh reviewer found nothing blocking: no volume counted twice or lost,
 3. **Replay opened at 08:30 CT:** the readout says "nothing loaded from … to 08:30".
 4. **A 5-minute and a 15-minute chart:** unchanged.
 5. **One real Rithmic minute row** (before or at the first look; from a desk history request, no extra provider action): its end time is the next minute's start, as the seam assumes.
+6. **After one evening roll, a Rithmic day chart:** the closed day's daily row against the tape's volume for that date. A daily-row note there means the provider's daily volume and the tick stream differ (or the back-fill was short); the day's volume is the row's either way.
