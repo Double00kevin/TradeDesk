@@ -323,7 +323,7 @@ Applied throughout sections 1–4, not appended alongside the old text:
 **A1. A fresh replay counts its bars from its first recorded event (code).**
 - **How it happens:**
   - A fresh replay's market takes its first recorded event as its session start (`server/desk/service.mjs:1275`, `server/desk/replay-worker.mjs:62`). The first print then sets the real session open (`server/desk/market.mjs` `rollSession`).
-  - The chart builds its bar builder from the current session start only in three cases (`src/desk/chart/chart.ts:398`): its market data is reset (a new snapshot, `:408`), its bar type changes (`:388`, which also asks for history again), or the instrument's tick bands change (`:412`).
+  - The chart builds its bar builder from the current session start only in these cases (`src/desk/chart/chart.ts:398`): it is given a new market (`:339`, followed at once by the reset path), its market data is reset (a new snapshot, `:408`), its bar type changes (`:388`, which also asks for history again), or the instrument's tick bands change (`:412`).
   - When the first print changes the session start, the chart only asks for history again (`:413`). That request is skipped, because its key holds the history end, the session open, which hasn't changed (`:496-499`).
   - The seed reaches the chart only when the chart's snapshot comes with no trades yet (`src/desk/store.ts:157`); otherwise the store's own tracker sets the real open from the trades (`:128`). That is the case for a chart open on a fresh replay opened at the start of its range, before its first print.
 - **What you see:** on affected sizes, every bar of a chart open on a fresh replay before its first print counts from the first recorded event, not the session open. The offset is (first event − session open) modulo the bar size: seconds for a replay opened at the session start, up to a whole bar for one opened mid-session.
@@ -359,7 +359,7 @@ Applied throughout sections 1–4, not appended alongside the old text:
   - It isn't a wrong number by itself. But readings over several days then rest on less data without saying so: the previous-close line does say "not loaded", and composite profiles say where the loaded data starts.
   - F06.01's own live step (5 days load) would show it.
 
-**Not a defect, but the documentation should say it.** Earlier sessions' bars follow one grid counted from the current session's start. On sizes that don't divide a day, and on sizes that divide the day but not the hour (4 hours, 45 and 90 minutes) for sessions before a daylight-saving change, an earlier session's first bar may therefore not start at its own open. Each bar's contents are exact for its window, and the per-session studies already report a history bar that crosses an open. [CHART](../CHART.md) says "aligned to the session open" without saying which open. One sentence in the fix batch.
+**Not a defect, but the documentation should say it.** Earlier sessions' bars follow one grid counted from the current session's start. On sizes that don't divide a day, and on sizes that divide the day but not the hour (for example 40, 45, 90 or 120 minutes, or 4 hours) for sessions before a daylight-saving change, an earlier session's first bar may therefore not start at its own open. Each bar's contents are exact for its window, and the per-session studies already report a history bar that crosses an open. [CHART](../CHART.md) says "aligned to the session open" without saying which open. One sentence in the fix batch.
 
 **Smallest justified fix (one batch, not built):**
 1. **Rebuild on a new session start.** When a chart's session start changes, rebuild the live bars and re-bucket the kept history rows from the new start (`chart.ts` `syncData`), only for sizes that count from the session start. This fixes A1 and both parts of A2, and a chart left open then matches a freshly opened one.
@@ -441,7 +441,7 @@ It touches chart market-data correctness, so it is handled as high-risk: an inde
 - **Class:** a labelling inaccuracy (honest labels).
 - **Scope:** it isn't part of F20.06, and V1's F11.05 check is on Rithmic. It belongs to the current Schwab work (Kevin, November 3: the Schwab APIs fully used, starting with confirmed defects) as a small fix. It is not a V1 blocker and not a stock enhancement.
 - **Kevin's choice:** labels only, or the chart's stock reference switched to the official close too, as the November 2 findings (item 16) proposed. Switching is a behaviour change, so it is his call.
-- **Smallest fix (labels only):** on US stocks, the DOM's label follows the value's source: "official close <date> (Schwab)" for the history or quote close, "daily bar close <date>" for the daily bar, and "last trade of the previous session" for the fallback. The chart says "vs previous session's last <price> (<date>, incl. after-hours)". This is not text alone: today the history close and the daily-bar close reach the hub with the same flag (`server/desk/schwab.mjs:1249`, only the quote's close is marked differently), and the hub keeps only the value and its date (`server/desk/market.mjs:194`). So the value's source has to be carried on the `SP` line and through the hub's stats to the DOM. Still a small change, in three files.
+- **Smallest fix (labels only):** on US stocks, the DOM's label follows the value's source: "official close <date> (Schwab)" for the history or quote close, "daily bar close <date>" for the daily bar, and "last trade of the previous session" for the fallback. The chart says "vs previous session's last <price> (<date>, incl. after-hours)". This is not text alone: today the history close and the daily-bar close reach the hub with the same flag (`server/desk/schwab.mjs:1249`, only the quote's close is marked differently), and the hub keeps only the value and its date (`server/desk/market.mjs:194`). So the value's source has to be carried on the `SP` line and through the hub's stats to the DOM. Still a small change: three files carry the source (`schwab.mjs`, `market.mjs`, `dom.ts`), and the chart's label is reworded in a fourth (`src/desk/chart/chart.ts:3762`).
 
 ### Summary
 
@@ -449,7 +449,7 @@ It touches chart market-data correctness, so it is handled as high-risk: an inde
 |---|---|---|
 | A1, A2 (affected sizes) | Confirmed defect: wrong numbers | Chart fix batch (high-risk) |
 | A3 (every size) | Confirmed defect: no message when history fails | The same batch |
-| Earlier sessions' grid (sizes that don't divide a day; others across a daylight-saving change) | Documentation clarification | The same batch (one sentence in CHART) |
+| Earlier sessions' grid (sizes that don't divide a day; sizes that divide a day but not the hour, across a daylight-saving change) | Documentation clarification | The same batch (one sentence in CHART) |
 | B | Documentation inconsistency | Fixed on this branch (ACCEPTANCE) |
 | C | Documentation inconsistency | Fixed on this branch (STATUS) |
 | D | Not a requirement | Nothing to do |
