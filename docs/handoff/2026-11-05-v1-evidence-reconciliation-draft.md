@@ -1,8 +1,13 @@
 # V1 evidence reconciliation — corrected draft (November 5, 2026)
 
-**Status: corrected after Gatekeeper's reviews of f5694b0 and d34ebdf; unmerged, awaiting independent review of this head and merge.** This report changes no acceptance state, count or approved scope in PROJECT.md. No new checks were run to write it. Nothing in the closure list (section 3) is authorized for execution by this report.
+**Status (November 6, 2026): not on `main`.**
+- **Sections 1–6** are PR [#155](https://github.com/Double00kevin/TradeDesk/pull/155) at 619d9bd. Gatekeeper reviewed that exact commit and found nothing further.
+- **The local gate on 619d9bd failed.** One unexpected test failure, caused by a test whose fixed sample date fell out of the 30-day recording retention on November 6, not by this report ([gate result](https://github.com/Double00kevin/TradeDesk/pull/155#issuecomment-6686326761); section 7). So #155 is not merged.
+- **Section 7** (the open questions answered) and the matching ACCEPTANCE and STATUS corrections are on the follow-up branch `docs/v1-open-questions`, built on 619d9bd. They need their own review and gate.
 
-- **Branch:** `docs/v1-evidence-reconciliation`, from `main` ce54458. PR [#155](https://github.com/Double00kevin/TradeDesk/pull/155).
+This report changes no acceptance state, count or approved scope in PROJECT.md. Nothing in the closure list (section 3) is authorized for execution by this report.
+
+- **Branch:** `docs/v1-evidence-reconciliation`, from `main` ce54458. PR [#155](https://github.com/Double00kevin/TradeDesk/pull/155). Follow-up: `docs/v1-open-questions`.
 - **Sources:**
   - instructions and scope: [AGENTS](../../AGENTS.md#oct10-reconciled-instructions), [STATUS](../../STATUS.md#oct10-resume), the [V1 milestone](../../PROJECT.md#v1-milestone), [ACCEPTANCE](../ACCEPTANCE.md), the [acceptance status of October 24](2026-10-24-acceptance-status.md) and the handoffs since October 22;
   - the desk PC's saved records (not in git): `runtime\acceptance\`, `runtime\claude-evidence\`, `runtime\desk\server*.log`.
@@ -29,6 +34,10 @@
   - a chart left open across the session roll can count some volume twice.
 
   Both are modelled or simulated, not seen live. Section 2f covers their relevance to V1 and the other open questions.
+- **November 6 (section 7):**
+  - **Confirmed in the code:** both risks above, plus the silent history failure. They are confirmed in the code, while their sizes are still the modelled ones.
+  - **Which charts:** the two bar-grid problems only affect bar sizes that don't divide the hour. In the chart's menu that is only 4 hours; custom sizes such as 7, 45, 50, 75 and 100 minutes are affected too.
+  - **The other questions** (session windows, the pop-out, the snapshot API, the Schwab close labels) are settled from the records.
 
 ## 2. Evidence for each V1 requirement
 
@@ -130,7 +139,13 @@ No defect is confirmed open that breaks real use on the chart sizes and paths th
    - A history request that times out after 5 minutes leaves the chart without history and shows no message.
 
    **Relevance to V1's "no wrong numbers" rule:** the live path on the sizes 2–60 minutes matched real data exactly, and the replay checks on the October 12 recording passed on standard sizes. The existing evidence doesn't settle whether the replay misalignment can reach the standard sizes, or whether the silent history failure matters for daily use. This is open for Gatekeeper and Kevin to classify. It is not waived.
-2. **Schwab previous close.** The DOM shows Schwab's official close (755.72); the chart shows the daily bar's close (757.12), which can differ by after-hours trading. This is the [documented rule](../LIVE_PROTOCOL.md#schwab-previous-close), so the different numbers are not in themselves wrong. The open question is whether the chart's "prev close" label should say it is the daily bar's close. That would be a labelling question; no calculation defect has been identified.
+
+   **Settled November 6 ([section 7A](#a-replay-and-history-correctness)):**
+   - The two bar-grid problems are confirmed in the code. They can't reach sizes that divide the hour, which is every menu size except 4 hours.
+   - On the affected sizes they are wrong numbers.
+   - The silent history failure is an honest-status gap on every size.
+   - All three go into the next engineering batch.
+2. **Schwab previous close.** The DOM shows Schwab's official close (755.72); the chart shows the daily bar's close (757.12), which can differ by after-hours trading. This is the [documented rule](../LIVE_PROTOCOL.md#schwab-previous-close), so the different numbers are not in themselves wrong. The open question is whether the chart's "prev close" label should say it is the daily bar's close. That would be a labelling question; no calculation defect has been identified. **Settled November 6 ([section 7E](#e-schwab-previous-close-labels)):** the numbers are right by their definitions, but on a stock both labels mislead. A labelling fix in the Schwab work, not V1.
 3. **The November 4 evening Rithmic drop** ([report](2026-11-04-schwab-evening-checks.md)). The desk's source state was recorded as "reconnecting, login timed out" (report and hub log), which matches what was happening. The rendered status chip was not observed separately. The report also records that no message told Kevin that R\|Trader Pro needed signing in; Kevin left that unchanged ("no extras"). Trades were back-filled to within one contract on the 11 markets checked; the order book for that window was lost.
 
 ## 3. Smallest remaining V1 closure list (proposed; not authorized for execution)
@@ -159,7 +174,7 @@ No defect is confirmed open that breaks real use on the chart sizes and paths th
    - No other workload runs during it. There is no reason for a separate short budget run.
 2. **One platform-live run in RTH** on a different day, since the endurance run covers all of RTH: PLL-WATCHLIST, PLL-SCANNER and PLL-ADD. PLL-SEARCH, PLL-CAPS and PLL-MARKET-STATE run in the same suite at no extra cost.
 3. **Live manual steps:**
-   - history and continuous chart: F06.01, F06.04, F18.03;
+   - history and continuous chart: F06.01, F06.04, F18.03 (any live session, Globex or RTH: [section 7B](#b-history-check-session-windows));
    - DOM filter and health: F11.02 (minimum order size), F11.06 (stale; rebuilding when a gap occurs);
    - fractional precision: F01 (ZN's 32nds; ZN coverage unconfirmed).
 4. **F20.06 presentation:** the MMs column and hover list (including "N+Q") and the capability information, live in market hours.
@@ -169,27 +184,40 @@ No defect is confirmed open that breaks real use on the chart sizes and paths th
 
 Work that doesn't need RTH can run after 15:00 on the endurance day, once the run has finished.
 
-**E. Unresolved correctness or scope questions.**
-1. **PR #144's replay misalignment and session-roll double counting, and the silent history timeout.** Do they block V1 for the sizes Kevin uses (section 2f.1)?
-2. **The session windows contradict each other.**
-   - The [acceptance status](2026-10-24-acceptance-status.md) (group 1) allows any live session for PLL-SEARCH, PLL-CAPS, PLL-MARKET-STATE and the Rithmic minute and tick history steps.
-   - [ACCEPTANCE](../ACCEPTANCE.md) marks F06.01 and F06.04 as "Live RTH", and lists F18.03, F17.01 and F17.03 as "live RTH" data.
-
-   The platform-live checks have already been credited on Globex evidence (STATUS, October 25). The history steps (F06.01, F06.04, F18.03) need the two documents reconciled. That is a documentation contradiction to resolve, not a new permission.
-3. **The second-monitor pop-out.** PROJECT, the scope authority, names only F19.08's budget and END-RUN parts for V1. STATUS lists a pop-out on the second monitor among "V1 physical checks". This report doesn't add or remove scope; the classification stays open until Kevin or Gatekeeper settles which document changes.
-4. **The F20.06 snapshot API response** (section 2d): is it required for acceptance?
-5. **Schwab stock requirements beyond F20.06** (for example how the previous close is labelled; section 2f.2) are a separate scope question. F20.06 itself is already in Foundation.
+**E. Correctness and scope questions — answered November 6 ([section 7](#7-open-questions-answered-november-6-2026)).** The November 5 wording of each question is kept in git history at 619d9bd.
+1. **PR #144's two bar-grid problems and the silent history failure:**
+   - **Confirmed defects.** On sizes that don't divide the hour (4 hours in the menu, and custom sizes), the grid problems are wrong numbers. The history failure is a missing message on every size.
+   - **They don't reach the accepted standard-size evidence.**
+   - **Fix:** the next engineering batch ([7A](#a-replay-and-history-correctness)). After it is installed, one new look on a 75-minute and a 4-hour chart.
+2. **Session windows:**
+   - **Settled from the records.** F06.01, F06.04, F17.01, F17.03, F18.02 (market state) and F18.03 can be observed in any live session (Globex or RTH).
+   - **What still needs RTH:** the endurance run, the live budgets, watchlist, scanner, add-instrument and the live DOM / tape steps.
+   - **Applied here:** ACCEPTANCE now says this ([7B](#b-history-check-session-windows)).
+3. **Second-monitor pop-out:**
+   - **Not a V1 item.** PROJECT is the scope authority, and STATUS was out of line with it. The pop-out stays a physical check of F19.05 and F19.08, outside their V1 parts.
+   - **Applied here:** STATUS is corrected ([7C](#c-second-monitor-pop-out)).
+4. **F20.06 snapshot API:** an implementation checklist item covered by tests, not an acceptance requirement ([7D](#d-f2006-snapshot-api)).
+5. **Schwab previous-close labels:**
+   - **A labelling inaccuracy on stocks, not a calculation error.** It belongs to the current Schwab work as a small fix, outside V1 and outside F20.06.
+   - **Kevin chooses between** labels only, or the official close on the chart too ([7E](#e-schwab-previous-close-labels)).
 
 ## 4. Known, unresolved, awaiting Kevin, next proposed action
 
-- **Known:** sections 2 and 3 A–C.
-- **Unresolved:** section 3 E.
+- **Known:** sections 2 and 3 A–C; section 3 E answered in section 7.
+- **Unresolved:** nothing that the records can't settle. Kevin's decisions are listed below.
 - **Awaiting Kevin:**
   - the folder for the backup;
   - a trading day with Codex computer-use closed for the endurance run;
   - R\|Trader Pro signed in (Allow Plug-ins) and Schwab logged in; logins stay his;
-  - his view on E1 and E3.
-- **Next proposed action:** Gatekeeper's independent review of this exact head, then the local test gate and merge under the [operating policy](../../AGENTS.md#operating-policy). After that, Kevin chooses the day for D1. Nothing in section 3 is authorized by this report.
+  - the deployment decision for the chart fix batch (7A) when it is ready;
+  - for the Schwab close (7E): labels only, or the official close on the chart too.
+- **Next proposed action (November 6):**
+  1. Fix the date-driven test that fails every gate from November 6, on its own branch with its own gate and review.
+  2. Bring #155 up to date with `main`, then run a fresh review and the gate on its new head, and merge it.
+  3. Then review and merge this follow-up the same way.
+  4. Then build the 7A chart fix batch.
+
+  Kevin chooses the day for D1. Nothing in section 3 is authorized by this report.
 
 ## 5. Checks actually run
 
@@ -199,6 +227,15 @@ None. This was read-only:
 - the desk PC's saved reports, evidence and logs.
 
 There were no tests, no local gate, no acceptance checks, no runtime API calls, no provider calls, no scheduling, no installs or restarts, and no live desk changes. Gatekeeper's file inspections (the October 30 logs and the November 4 SPY recording) are credited to Gatekeeper.
+
+**November 6:**
+- **The local gate on 619d9bd**, from its own worktree, at 07:45 CT before the open, with no acceptance, endurance or other heavy job running:
+  - doc links, typecheck and build passed;
+  - 1,732 test cases: 10 failed (the 9 known plus 1 unexpected), 1 skipped;
+  - **result: FAIL**; the cause is in section 7.
+- **For section 7:** source reads at 619d9bd, which is the installed 8b73b70 plus PR #154's one-line gamma change and these documents.
+
+There were no other tests, no reproduction run, no runtime API or provider calls, no browser, no scheduling, no installs or restarts, and no live desk changes.
 
 ## 6. Gatekeeper's corrections applied (review of f5694b0, based on ce54458)
 
@@ -240,3 +277,189 @@ Applied throughout sections 1–4, not appended alongside the old text:
    - The role split, the open items and the next action are stated.
 
 **Gatekeeper's second review (of d34ebdf).** The main corrections were confirmed. One omission was fixed: the closure list now names the manual look at PR #90's changed confluence band hover and member list (section 2a, Watchlist and confluence; section 3 D5). PLL-WATCHLIST doesn't cover it, the earlier confluence passes stand, and the look is limited to the changed behaviour.
+
+**Gatekeeper's third review (of 619d9bd).** There were no further material findings. That review does not replace test evidence, and the local gate on 619d9bd failed (section 7, "Gate result").
+
+## 7. Open questions answered (November 6, 2026)
+
+**About this section:**
+- **Branch:** `docs/v1-open-questions`, from 619d9bd.
+- **Method:** read-only, from the code at 619d9bd and the records named below. No reproduction run was needed: the code shows each path, and PR #144 had already simulated the sizes.
+- **Evidence labels:**
+  - **code**: read in the source;
+  - **recorded**: seen on the desk;
+  - **modelled**: PR #144's simulated numbers;
+  - **unknown**.
+
+### Gate result on 619d9bd (why #155 is not merged)
+
+**What failed.** One test: `tests/desk-reopen-at-start.test.mjs:106`, "the verified-read cache is kept across a desk restart". It records its sample on the fixed date October 6, 2026 (`tests/helpers/replay-fixtures.mjs:12`), then starts a real desk.
+
+**Why.** On start, the desk deletes recording days older than its 30-day retention (`server/desk/service.mjs:259`, `server/desk/recorder.mjs:229-230`). From November 6 the oldest kept day is October 7, so the sample is deleted before the test opens it: "No recorded data for CME:ESZ6, CME:NQZ6 in the requested range". On November 5 it was kept.
+
+**What it means:**
+- It is a test defect, not an application defect, and it has nothing to do with #155's two Markdown files.
+- It fails every branch's gate from November 6 until the test is fixed.
+- Four other tests also start a desk on fixed-date samples: `desk-feed-drop`, `desk-history-merge`, `desk-rules-inputs-final` and `desk-start-budgets`. They passed on November 6, but the same start-up deletion runs in them, so the fix should cover them too.
+- Nothing was added to the known-failures list.
+
+### A. Replay and history correctness
+
+**The bar rule** ([CHART](../CHART.md) "Time bars"; `src/desk/bars.ts` `bucket` and `historyBars`; `src/core/timebars.mjs`):
+- A time bar is aligned to the clock when its size divides the hour.
+- Otherwise it counts from the session start the chart was given.
+
+**Which sizes the first two problems can reach:**
+- **Never affected:** sizes that divide the hour. That is every size in the chart's menu (`src/desk/panels/chart-panel.ts:58`: 5, 15 and 30 seconds; 1, 2, 3, 5, 10, 15 and 30 minutes; 1 hour) except 4 hours.
+- **Affected:** 4 hours, and custom sizes that don't divide the hour (7, 25, 40, 45, 50, 65, 75, 90, 100, 120 minutes…).
+- **Accepted evidence is untouched.** The replay acceptance of time bars (CH-TIMEBARS) uses 5-minute bars, which are clock-aligned.
+
+**A1. A fresh replay counts its bars from its first recorded event (code).**
+- **How it happens:**
+  - A fresh replay's market takes its first recorded event as its session start (`server/desk/service.mjs:1275`, `server/desk/replay-worker.mjs:62`). The first print then sets the real session open (`server/desk/market.mjs` `rollSession`).
+  - The chart builds its bar builder from the session start only when its market data is reset (`src/desk/chart/chart.ts:398`, `:408`). When the first print changes the session start, the chart only asks for history again (`:413`). That request is skipped, because its key holds the history end, the session open, which hasn't changed (`:496-499`).
+- **What you see:** on affected sizes, every bar of a fresh replay counts from the first recorded event, not the session open. The offset is (first event − session open) modulo the bar size: seconds for a replay opened at the session start, up to a whole bar for one opened mid-session.
+- **Trades are split by their own times** (code), so each bar's volume is exact for the window drawn. But the windows aren't the documented ones, so a fresh replay chart differs from the live chart and from a reopened replay at the same moment.
+- **If history arrives before the first print** (code), it is bucketed from the same first-event time (`buildHistory` → `historyBars`). Whole history rows then land in the wrong bar. Modelled in PR #144: up to about 3.6 % of volume at 45–240 minutes, and about 7 % at 8 minutes.
+- **Unknown:** whether a seek or reopen fully corrects it. The new snapshot rebuilds the live bars, but history bars built from the first-event time are not rebuilt, because the same request is skipped. Not reproduced: the fix below makes the answer unnecessary.
+- **Recorded:** none.
+- **Class:** confirmed defect. Wrong bar contents against the documented rule on affected sizes, which counts as wrong numbers under V1.
+
+**A2. A chart left open across the session roll (code).**
+- **How it happens:**
+  - At the roll the hub keeps the market's trades and only moves the session start (`server/desk/market.mjs:333-336`). The browser takes the new start without a reset (`src/desk/store.ts:226`, and its own session tracker at `:128`).
+  - The chart asks for history again, ending at the new open, and buckets it from the new start. Its live bars keep the old start.
+  - `combine` keeps the history bars that start before the first live bar (`chart.ts:428`). When the two grids differ, the last kept history bar overlaps the first live bar, and the overlap is counted twice.
+  - The new session's live bars also stay on the old grid until the chart is reloaded, so a chart left open doesn't match a freshly opened one.
+- **When the grids differ:**
+  - On sizes that don't divide a day (7, 25, 50, 65, 75, 100 minutes…): at every roll.
+  - On sizes that divide a day (45, 90 minutes, 4 hours…): only when the time between two session opens isn't a whole number of days. An example is a weekend that crosses a daylight-saving change (a 23- or 25-hour day). This case comes from reading the code; it was not modelled.
+- **Modelled in PR #144:** 818 extra contracts of about 178,000 at 75 minutes, and 2,201 at 50 and 100 minutes.
+- **Recorded:** none.
+- **How often:** the desk runs for days and Kevin's charts stay open through the 17:00 CT roll, so on the affected sizes it happens every evening.
+- **Class:** confirmed defect (one bar's volume counted twice; bar windows that don't match a fresh chart) on the affected sizes.
+
+**A3. A failed history request says nothing (code).**
+- **The timeout:** a chart's history request has a 300-second limit (`src/desk/panels/chart-panel.ts:183`), and the hub's has the same (`server/desk/service.mjs:765`).
+- **On a timeout or any error,** the chart only marks history as settled ("history optional", `chart.ts:515`). It shows no message, while tick history in the same file does ("tick history unavailable: …", `:573`).
+- **A provider refusal** on a bars request is passed on as a normal reply with whatever rows came (`server/desk/service.mjs:525` resolves `bars` even with a non-zero rp).
+- **A short reply** is never compared with the window asked for.
+- **Scope:** every size, both feeds.
+- **How often a request reaches 300 seconds:** not measured. PR #144 notes that a 7-minute Rithmic chart at 60 days asks for the same 1-minute rows as a 1-minute chart.
+- **Recorded:** none in the reports read.
+- **Class:** honest-status defect: the chart can't tell "no history" from "history failed".
+  - It isn't a wrong number by itself. But readings over several days then rest on less data without saying so: the previous-close line does say "not loaded", and composite profiles say where the loaded data starts.
+  - F06.01's own live step (5 days load) would show it.
+
+**Not a defect, but the documentation should say it.** On sizes that don't divide a day, earlier sessions' bars follow one grid counted from the current session's start, so an earlier session's first bar may not start at its own open. Each bar's contents are exact for its window, and the per-session studies already report a history bar that crosses an open. [CHART](../CHART.md) says "aligned to the session open" without saying which open. One sentence in the fix batch.
+
+**Smallest justified fix (one batch, not built):**
+1. **Rebuild on a new session start.** When a chart's session start changes, rebuild the live bars and re-bucket the kept history rows from the new start (`chart.ts` `syncData`), only for sizes that count from the session start. This fixes A1 and both parts of A2, and a chart left open then matches a freshly opened one.
+2. **No overlap at the seam.** `combine` keeps only history bars that end at or before the first live bar's start.
+3. **Say when history failed.**
+   - A note on the chart when history fails ("minute history failed: timeout after 300 s"), is refused ("refused (rp N)"), or starts later than asked.
+   - The hub passes the rp along with the rows.
+4. **Tests:** independent expected bars for 75 minutes and 4 hours:
+   - a fresh replay whose first event is at 17:00:27, with history arriving before and after the first print;
+   - a weekday roll and a daylight-saving weekend roll;
+   - the three notes;
+   - sizes that divide the hour unchanged.
+
+It touches chart market-data correctness, so it is handled as high-risk: an independent review, then Kevin's wave-level deployment decision.
+
+### B. History-check session windows
+
+**The records:**
+- **[ACCEPTANCE](../ACCEPTANCE.md)** came with the harness (October 22, 715f274). It defined *live RTH* as a data source and listed F06.01, F06.04, F17.01, F17.03, F18.02 and F18.03 under it.
+- **The [acceptance status](2026-10-24-acceptance-status.md)** (October 24, 1240eae) split them:
+  - platform-live search, capabilities and market state, and the Rithmic minute and tick history, "work on any live session";
+  - watchlist, scanner, add-instrument, the live DOM / tape steps and the live budgets need RTH.
+- **STATUS (October 25)** credited PLL-SEARCH, PLL-CAPS and PLL-MARKET-STATE on Globex evidence. This reconciliation and Gatekeeper's reviews kept that credit.
+- **Neither wording is a decision of Kevin's.** PROJECT, the scope authority, sets no hours for these rows. V1 asks for them "accepted on the current build", and asks for RTH only for END-RUN and END-LOSS ("on a full RTH session").
+
+**Conclusion (no escalation needed):**
+- **Any live session, Globex or RTH:**
+  - F06.01: 5 days of history. The request ends at the session open and returns whole past sessions, the same at any hour.
+  - F06.04: the minute-history band before the trades needs only prints arriving; tick history covers earlier sessions.
+  - F18.03: the continuous chart's daily rows.
+  - F17.01 and F17.03: contract search and capability reasons.
+  - F18.02: PLL-MARKET-STATE, already credited.
+- **Needs RTH, and why:**
+  - END-RUN, END-LOSS and the live budgets: V1 names a full RTH session, and the budgets are written for RTH load.
+  - PLL-WATCHLIST, PLL-SCANNER and PLL-ADD: the harness is written for RTH (`scripts/acceptance/checks/platform.mjs` header). The October 25 overnight run failed watchlist and scanner, and its add-instrument pass is only diagnostic.
+  - The live DOM / tape steps of F10.01, F11.01, F11.02 and F11.06: ACCEPTANCE says "Live RTH only", because they judge behaviour under RTH activity.
+  - F11.05's dated settlement: already observed in RTH on November 2.
+
+**Applied on this branch:**
+- In [ACCEPTANCE](../ACCEPTANCE.md), *live session* is defined beside *live RTH*. F06.01, F06.04, F17.01, F17.03, F18.02 and F18.03 now name it in their data column, and F06.01 and F06.04 in their manual steps.
+- No step that needs RTH changed, and no acceptance state changed.
+- Closure item D3's history steps can therefore run in an evening Globex session.
+
+### C. Second-monitor pop-out
+
+- **PROJECT's [V1 milestone](../../PROJECT.md#v1-milestone)** (October 25, c53915a) names only F19.08's budget and END-RUN parts. F19.05 isn't in V1's list.
+- **STATUS didn't match it.** The same commit wrote STATUS's "V1 physical checks: … one pop-out on the second monitor (F19.05, F19.08)" and "Kevin's two V1 physical items".
+- **PROJECT is the authority** ([AGENTS](../../AGENTS.md#oct10-reconciled-instructions)). The pop-out remains a requirement of rows F19.05 and F19.08, outside their V1 parts, and stays a physical check of Kevin's. It is kept in scope, just not counted as a V1 item.
+- **The endurance workload** already includes three pop-out windows. Which monitor they sit on is not one of its budgets.
+- **Applied on this branch:** STATUS now names one V1 physical item (the backup folder) and lists the pop-out under those rows' remaining physical checks. No scope is added or removed.
+
+### D. F20.06 snapshot API
+
+- **F20.06's acceptance contract has two parts:**
+  - PROJECT's row: the sums equal the per-exchange snapshots; old recordings replay unchanged; the label never implies the whole market; the recording cost is stated before install;
+  - ACCEPTANCE's F20.06 line: Schwab, RTH; the SPY DOM sums both books; makers on hover; the information names both book services; an exact duplicate quote counts once; makers recorded; honest label.
+- **The snapshot API's makers and venues** appear only in the build's handoff ([what changed and its checklist](2026-10-31-feat-schwab-book-merge.md)). That is a check that the build works, covered by `tests/desk-schwab-book-makers.test.mjs`. **It is not an acceptance requirement, and this report doesn't make it one.**
+- **The rest of the contract:**
+  - recording cost: stated before the October 31 install (about 1.5 GB a month);
+  - recording format: closed (section 2d);
+  - old recordings unchanged: rests on the engine-lock test and the replay checks (section 2e).
+- **What remains for F20.06** is closure item D4 alone.
+
+### E. Schwab previous-close labels
+
+**What the numbers are** ([LIVE_PROTOCOL](../LIVE_PROTOCOL.md#schwab-previous-close); `server/desk/schwab.mjs` `resolvePreviousClose`; `src/desk/dom.ts:182`; `src/desk/chart/series.ts` `prevSessionCloseFrom`; `chart.ts:3762`):
+- **The DOM** shows Schwab's official regular-session close.
+- **The chart** shows the last bar of the previous session. For a US stock that session runs to 20:00 ET, so the number is the after-hours last trade. On November 2: 755.72 and 757.12.
+
+**What the labels say:**
+- **The DOM says "prior settlement <date>".** "Settlement" is a futures word, and the label doesn't say the number is the official close.
+- **The chart says "vs prev close 757.12 (10-30)".** On a stock, "previous close" normally means the official close, which this number isn't.
+- **The DOM's "Chg cls" column** says "prior settlement or the previous session's last trade".
+- **On futures both labels are accurate:** settlement against last trade.
+
+**Conclusion:**
+- **Not a calculation error.** Each number is right by its documented definition, but on stocks the labels don't tell the two apart.
+- **Class:** a labelling inaccuracy (honest labels).
+- **Scope:** it isn't part of F20.06, and V1's F11.05 check is on Rithmic. It belongs to the current Schwab work (Kevin, November 3: the Schwab APIs fully used, starting with confirmed defects) as a small fix. It is not a V1 blocker and not a stock enhancement.
+- **Kevin's choice:** labels only, or the chart's stock reference switched to the official close too, as the November 2 findings (item 16) proposed. Switching is a behaviour change, so it is his call.
+- **Smallest fix (labels only):** on US stocks, the DOM says "official close <date> (Schwab)", and the chart says "vs previous session's last <price> (<date>, incl. after-hours)".
+
+### Summary
+
+| Item | Class | Where it goes |
+|---|---|---|
+| A1, A2 (affected sizes) | Confirmed defect: wrong numbers | Chart fix batch (high-risk) |
+| A3 (every size) | Confirmed defect: no message when history fails | The same batch |
+| Earlier sessions' grid on sizes that don't divide a day | Documentation clarification | The same batch (one sentence in CHART) |
+| B | Documentation inconsistency | Fixed on this branch (ACCEPTANCE) |
+| C | Documentation inconsistency | Fixed on this branch (STATUS) |
+| D | Not a requirement | Nothing to do |
+| E | Labelling inaccuracy | Schwab work, after Kevin's choice |
+| Gate failure | Test defect (date-driven) | Its own test-only branch, first |
+
+**Decisions only Kevin can make:**
+- the deployment decision for the chart fix batch;
+- E: labels only, or the official close on the chart too.
+
+The standing items (backup folder, endurance day with Codex closed, logins) are unchanged. None of A–D needs a scope decision from Kevin.
+
+**Smallest next engineering work, in order:**
+1. **The date-driven test** (test-only). It unblocks every merge.
+2. **#155 brought up to date with `main`,** a fresh review and gate on its new head, and its merge. Then this follow-up, the same way.
+3. **The chart fix batch** (7A).
+4. **The E label fix,** after Kevin's choice.
+
+**Remaining acceptance work, completed checks credited:**
+- **The closure list stands as section 3 D,** with D3's history steps on any live session.
+- **New, only because the fix changes behaviour:** after the chart fix batch is installed, one look at a 75-minute and a 4-hour chart in a fresh replay and across an evening roll.
+- **Standard-size acceptance stands:** those sizes can't be affected.
