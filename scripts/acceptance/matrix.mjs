@@ -127,13 +127,13 @@ export const CHECKS = {
   ...CHARTS2_CHECKS, // run.mjs --suite charts, second batch (scripts/acceptance/checks/charts2.mjs)
 };
 
-const R = 'rec 2026-10-12', L = 'live RTH', S = 'Schwab', N = 'none';
+const R = 'rec 2026-10-12', L = 'live RTH', LS = 'live session', S = 'Schwab', N = 'none'; // LS: values that do not depend on the time of day (November 6, 2026)
 // [id, short title, data, automated checks, manual step (≤ 1 line), pass criteria]
 export const ROWS = [
-  ['F06.01', 'Second … monthly bars; history window', [R, L], ['CH-TIMEBARS', 'CH-PERIODBARS', 'CH-HISTWINDOW'], 'Live RTH: Intraday history 5 days on a minute-history chart loads 5 days (the band reaches 5 sessions back).', 'Bars equal independent values; empty periods have no bar.'],
+  ['F06.01', 'Second … monthly bars; history window', [R, LS], ['CH-TIMEBARS', 'CH-PERIODBARS', 'CH-HISTWINDOW'], 'Live session: Intraday history 5 days on a minute-history chart loads 5 days (the band reaches 5 sessions back).', 'Bars equal independent values; empty periods have no bar.'],
   ['F06.02', 'Trade-count, volume, absolute-delta bars', [R], ['CH-TICKBARS', 'CH-VOLBARS', 'CH-DELTABARS'], 'None beyond CH-DELTABARS (the no-side note shows only where a bar has prints without a side).', 'No trade split; volumes sum to the tape.'],
   ['F06.03', 'Range, Renko, Vol Bars, P&F', [R], ['CH-RANGE', 'CH-RENKO', 'CH-VOLBAR', 'CH-PNF', 'LOOK-RENKO-PNF'], 'None beyond LOOK-RENKO-PNF (pixels); screens/charts2-renko.png and charts2-pnf.png for the record.', 'OHLC / rows equal the rules in docs/CHART.md#bars.'],
-  ['F06.04', 'Tick vs minute history precision', [R, L], ['CH-PRECISION'], 'Live RTH chart: minute history before the tape shaded and labelled "minute history"; hover a band bar: source minute history.', 'Band and source shown; tape bars unchanged.'],
+  ['F06.04', 'Tick vs minute history precision', [R, LS], ['CH-PRECISION'], 'Live session chart: minute history before the tape shaded and labelled "minute history"; hover a band bar: source minute history.', 'Band and source shown; tape bars unchanged.'],
   ['F06.05', 'Series modes, delta colour, volume width', [R], ['CH-SERIES', 'CH-VOLUME-PANE', 'LOOK-SERIES'], 'None beyond LOOK-SERIES (pixels per mode); screens/charts-series-1…7.png for the record.', 'Studies identical across modes; drawn as named.'],
   ['F06.06', 'Price line, countdown, prev-close change, session markers', [R], ['CH-MARKERS', 'CH-PREVCLOSE', 'STUDY-SESSIONLEVELS', 'CH-SESSMARK'], 'Two-session checks SKIP without the previous session recorded: then re-run with --two-at on a day that has it.', 'Values equal the recording / history.'],
   ['F06.07', 'Pan, scale, fit, return-to-latest, follow', [R], ['BUD-INPUT', 'CH-NAV'], 'None beyond CH-NAV and the input-latency budget.', 'Navigation local to the chart; input latency in budget.'],
@@ -200,14 +200,14 @@ export const ROWS = [
   ['F16.03', 'Results, commissions, FX, drawdown', ['user CSV'], ['PL-JOURNAL-LEDGER'], 'Kevin\'s trades: FIFO and average totals equal his platform statement (commissions included).', 'Totals equal hand sums.'],
   ['F16.04', 'Hypothetical scenarios, backtest import', [R], ['PL-JOURNAL-HYPO', 'JRNL-RR-SCENARIO'], 'None beyond PL-JOURNAL-HYPO and JRNL-RR-SCENARIO.', 'Labelled hypothetical; separate book.'],
   ['F16.05', 'Export, retention, privacy', ['user CSV'], ['PL-JOURNAL-EXPORT'], 'Export Kevin\'s journal (JSON, trades CSV) and keep the files; never delete his data in acceptance.', 'Export complete; deletion confirmed.'],
-  ['F17.01', 'Search / browse exact contracts', [L], ['PL-PICKER', 'PLL-SEARCH'], 'None beyond PL-PICKER and PLL-SEARCH (live listed contracts).', 'Exact venue / expiry shown.'],
+  ['F17.01', 'Search / browse exact contracts', [LS], ['PL-PICKER', 'PLL-SEARCH'], 'None beyond PL-PICKER and PLL-SEARCH (live listed contracts).', 'Exact venue / expiry shown.'],
   ['F17.02', 'Registry fields', [L], ['PL-REGISTRY'], 'None beyond PL-REGISTRY (ZN, 6J, ES against CME specifications).', 'Equal the exchange specification.'],
-  ['F17.03', 'Capability matrix', [L, S], ['PLL-CAPS', 'FL-DOM-FEATURES'], 'With Schwab connected and a stock watched, PLL-CAPS lists the Schwab row; reasons read sensibly.', 'Disabled features give reasons.'],
+  ['F17.03', 'Capability matrix', [LS, S], ['PLL-CAPS', 'FL-DOM-FEATURES'], 'With Schwab connected and a stock watched, PLL-CAPS lists the Schwab row; reasons read sensibly.', 'Disabled features give reasons.'],
   ['F17.04', 'No fixed instrument allowlist', [L], ['PLL-ADD'], 'None beyond PLL-ADD (NKDZ6 chart + DOM during RTH).', 'Works without host changes.'],
   ['F17.05', 'Compare / overlay scales', [R, L], ['PL-OVERLAY', 'CH-OVERLAY-FX'], 'The mapped FX case needs a market in another currency in the replay or live (e.g. EUREX FDAX).', 'Mapping stated; values correct.'],
   ['F18.01', 'Calendars, trading dates, RTH / ETH / custom', [R], ['PL-SESSIONS'], 'None beyond PL-SESSIONS (2026-10-12: 17:00 → 16:00 CT, RTH 08:30–15:00, CDT).', 'Equal the checked-in calendar.'],
-  ['F18.02', 'Auction, halt / price-limit context', [L], ['PL-MARKET-STATE', 'PLL-MARKET-STATE'], 'On a holiday or halt day the chip shows closed / halted with the reason from the calendar table.', 'State equals the calendar.'],
-  ['F18.03', 'Rollover vs continuous series', [L], ['PL-ROLLS'], 'Continuous ES chart (daily, live history): roll marks at 2026-09-10 and 2026-12-10 with back / ratio labels.', 'Roll per the roll calendar.'],
+  ['F18.02', 'Auction, halt / price-limit context', [LS], ['PL-MARKET-STATE', 'PLL-MARKET-STATE'], 'On a holiday or halt day the chip shows closed / halted with the reason from the calendar table.', 'State equals the calendar.'],
+  ['F18.03', 'Rollover vs continuous series', [LS], ['PL-ROLLS'], 'Continuous ES chart (daily, live history): roll marks at 2026-09-10 and 2026-12-10 with back / ratio labels.', 'Roll per the roll calendar.'],
   ['F18.04', 'Corporate actions, symbol changes', [S], [], 'Sessions panel actions [AAPL split 2020-08-31 ratio 4]: adjusted closes before 08-31 = close ÷ 4 (Schwab daily bars).', 'Adjustment stated and applied.'],
   ['F18.05', 'Option exercise style, expiry, multiplier', [S], [], 'Instrument info of an SPX option (Schwab): European, cash-settled, multiplier 100 (SPXW PM, SPX AM).', 'Equal the contract specification.'],
   ['F19.01', 'Tabs, docking, pop-outs, saved arrangement', [R], ['WS-POPOUT', 'PL-WORKSPACE', 'PL-POPOUT-SIZE', 'PL-RESTART'], 'None beyond PL-RESTART (run.mjs --suite platform --with-restart, the PM on the desk: stop / start between Save and Open workspace).', 'Stable panel ids; pop-outs redraw at their size.'],
@@ -283,7 +283,7 @@ export function acceptanceDoc() {
   out.push('');
   out.push('**Results produced in the container or from the synthetic fixture are harness checks, never acceptance.** Acceptance is a run on Kevin\'s desk against the 2026-10-12 recording, a live RTH session and Schwab, each report labelled `desk`.');
   out.push('');
-  out.push('Data: *rec 2026-10-12* = replay of the 12-instrument recording (default target 11:58:00 CT); *live RTH* = live Rithmic 08:30–15:00 CT with recording on; *Schwab* = TradeDesk\'s own Schwab connection (stocks / ETFs, chains); *user CSV / files* = Kevin\'s own files; *none* = no market data.');
+  out.push('Data: *rec 2026-10-12* = replay of the 12-instrument recording (default target 11:58:00 CT); *live RTH* = live Rithmic 08:30–15:00 CT with recording on; *live session* = live Rithmic in any trading session, Globex (from 17:00 CT) or RTH, with recording on — for steps whose values do not depend on the time of day (November 6, 2026: [V1 reconciliation, section 7](handoff/2026-11-05-v1-evidence-reconciliation-draft.md#b-history-check-session-windows)); *Schwab* = TradeDesk\'s own Schwab connection (stocks / ETFs, chains); *user CSV / files* = Kevin\'s own files; *none* = no market data.');
   out.push('');
   out.push('## Automated checks');
   out.push('');

@@ -397,6 +397,7 @@ It touches chart market-data correctness, so it is handled as high-risk: an inde
   - F11.05's dated settlement: already observed in RTH on November 2.
 
 **Applied on this branch:**
+- The change is made in `scripts/acceptance/matrix.mjs`, the single source of ACCEPTANCE, and the document is regenerated from it (`node scripts/acceptance/matrix.mjs --write`). Only the data labels and two manual-step openings change; no check, ID or pass rule changes.
 - In [ACCEPTANCE](../ACCEPTANCE.md), *live session* is defined beside *live RTH*. F06.01, F06.04, F17.01, F17.03, F18.02 and F18.03 now name it in their data column, and F06.01 and F06.04 in their manual steps.
 - No step that needs RTH changed, and no acceptance state changed.
 - Closure item D3's history steps can therefore run in an evening Globex session.
