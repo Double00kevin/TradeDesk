@@ -17,7 +17,7 @@
 A row can appear in more than one group.
 
 **In progress (Claude):**
-- **V1 evidence reconciliation (November 5, `docs/v1-evidence-reconciliation`, [PR #155](https://github.com/Double00kevin/TradeDesk/pull/155); [report](docs/handoff/2026-11-05-v1-evidence-reconciliation-draft.md)):** corrected after Gatekeeper's review and awaiting independent review and merge; no new checks were run, and no row state or count changes. What remains for V1: one full RTH endurance run, one RTH platform-live run, live steps F06.01 / F06.04 / F18.03 / F11.02 / F11.06 / F01, the F20.06 hover, and the backup into Kevin's folder, plus five open questions.
+- **V1 evidence reconciliation (November 5, `docs/v1-evidence-reconciliation`, [PR #155](https://github.com/Double00kevin/TradeDesk/pull/155); [report](docs/handoff/2026-11-05-v1-evidence-reconciliation-draft.md)):** corrected after Gatekeeper's review and awaiting independent review and merge; no new checks were run, and no row state or count changes. What remains for V1: one full RTH endurance run, one RTH platform-live run, live steps F06.01 / F06.04 / F18.03 / F11.02 / F11.06 / F01, the F20.06 hover, a look at the confluence band hover PR #90 changed, and the backup into Kevin's folder, plus five open questions.
 
 - **The approved Schwab list is built and installed (November 4):** chains and picker, deeper history, wider chains, class shares, futures, currency pairs. The gamma panel was checked with option quotes moving on November 5. Not started without Kevin: Schwab market hours for futures and pairs.
 

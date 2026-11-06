@@ -1,6 +1,6 @@
 # V1 evidence reconciliation — corrected draft (November 5, 2026)
 
-**Status: corrected after Gatekeeper's review of f5694b0; awaiting independent review and merge.** This report changes no acceptance state, count or approved scope in PROJECT.md. No new checks were run to write it. Nothing in the closure list (section 3) is authorized for execution by this report.
+**Status: corrected after Gatekeeper's reviews of f5694b0 and d34ebdf; unmerged, awaiting independent review of this head and merge.** This report changes no acceptance state, count or approved scope in PROJECT.md. No new checks were run to write it. Nothing in the closure list (section 3) is authorized for execution by this report.
 
 - **Branch:** `docs/v1-evidence-reconciliation`, from `main` ce54458. PR [#155](https://github.com/Double00kevin/TradeDesk/pull/155).
 - **Sources:**
@@ -59,7 +59,7 @@ Each row's class matches the closure list in section 3:
 | F17.04 | D (RTH run) | PLL-ADD passed with CME:NKDZ6 on October 25 in Globex (diagnostic only, because this check needs RTH). CME:ESH7 was added through the desk's own contract on October 27 at 22:16 CT (b6e9b16) and passed. The COMEX:HGZ6 refusal path passed on October 27 at 21:24 CT. Schwab futures, pairs and class shares were added as desk markets on November 3–4. | PLL-ADD in RTH. | — |
 | F18.02 (live part) | A | PL-MARKET-STATE passed on the replay. PLL-MARKET-STATE passed October 25 ("ESZ6 open · overnight") in Globex, which the acceptance status allows. | Nothing for V1. The holiday state is outside V1 (Thanksgiving, 2026-11-26). It runs again inside the same suite with no separate requirement. | The only calendar change adds an FX close. |
 | F18.03 | D (live step) | PL-ROLLS passed. | The live continuous-chart observation: a continuous ES daily chart with roll marks at 2026-09-10 and 2026-12-10, with back / ratio labels. | — |
-| Watchlist and confluence | D (RTH run) | The confluence look passed in round 4 (October 24, b686d8a). PLL-WATCHLIST **failed** October 25 outside RTH because the harness's expected values were wrong (decimals by tick size, FX expiry, a price race). PR #87 fixed those (installed October 26), but the check was never re-run. No later pass found. | PLL-WATCHLIST in RTH. | PR #90 changed the confluence band hover. |
+| Watchlist and confluence | D (RTH run) | The confluence look passed in round 4 (October 24, b686d8a). PLL-WATCHLIST **failed** October 25 outside RTH because the harness's expected values were wrong (decimals by tick size, FX expiry, a price race). PR #87 fixed those (installed October 26), but the check was never re-run. No later pass found. | PLL-WATCHLIST in RTH. Separately, one manual look at the behaviour PR #90 changed. PLL-WATCHLIST doesn't cover it: `scripts/acceptance/checks/platform.mjs` leaves the Confluence Identifier as a manual look. The look: with the pointer on a Confluence band, the hover names the band and its members by price, first in the bar's tooltip inside the bar's range and alone beside it ([handoff](2026-10-27-fix-confluence-band-hover.md)). The earlier confluence passes stand; only this changed hover is new. | PR #90 (October 27) changed the confluence band hover and its member list. No study value changed. |
 | Scanner | D (RTH run) | PL-SCANNER passed on the replay. PLL-SCANNER **failed** October 25 on live-volume races of 1–5 contracts (harness fixed in PR #87; never re-run). | PLL-SCANNER in RTH. | The scanner's Schwab movers were reworked on November 3: they now stream, there are new index, sort and time-window choices, and they were corrected from real data. The scanner's own list handling and status line also changed ("Scan these" never empties the list). The RTH run covers the Rithmic rows. |
 
 ### 2b. Stability: budgets, END-RUN and END-LOSS
@@ -163,8 +163,9 @@ No defect is confirmed open that breaks real use on the chart sizes and paths th
    - DOM filter and health: F11.02 (minimum order size), F11.06 (stale; rebuilding when a gap occurs);
    - fractional precision: F01 (ZN's 32nds; ZN coverage unconfirmed).
 4. **F20.06 presentation:** the MMs column and hover list (including "N+Q") and the capability information, live in market hours.
-5. **Backup into Kevin's chosen folder,** once he names it.
-6. **Advisable:** a targeted seek-timing update on engine v22 (no restart, not on the endurance day), with the exact-reopen measurement on the next install that is needed anyway.
+5. **Confluence band hover (Watchlist and confluence row; PR #90):** one manual look at the changed hover and member list on a chart with a Confluence band. This is limited to the changed behaviour; the round-4 confluence look and the replay checks stand. The installed build carries PR #90. It isn't recorded which session the look needs, so it needs only a chart where a band is drawn.
+6. **Backup into Kevin's chosen folder,** once he names it.
+7. **Advisable:** a targeted seek-timing update on engine v22 (no restart, not on the endurance day), with the exact-reopen measurement on the next install that is needed anyway.
 
 Work that doesn't need RTH can run after 15:00 on the endurance day, once the run has finished.
 
@@ -237,3 +238,5 @@ Applied throughout sections 1–4, not appended alongside the old text:
    - The installed build is corrected from the last install record.
    - Historical counts are kept as history.
    - The role split, the open items and the next action are stated.
+
+**Gatekeeper's second review (of d34ebdf).** The main corrections were confirmed. One omission was fixed: the closure list now names the manual look at PR #90's changed confluence band hover and member list (section 2a, Watchlist and confluence; section 3 D5). PLL-WATCHLIST doesn't cover it, the earlier confluence passes stand, and the look is limited to the changed behaviour.
