@@ -14,7 +14,7 @@
 // The desk is started as the hub starts it (desk.start(): recorder, recovery scan, timers; no provider: AUTOCONNECT=0).
 // Reported: budgets.lastOpen (ms, phases) of each reopen, the recovery scan's progress, threadpool wait (a trivial fs job
 // every 50 ms) and event-loop delay. Offline only.
-import { rm, cp, readdir, link, mkdir, access, readFile } from 'node:fs/promises';
+import { rm, cp, readdir, link, mkdir, access, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { DeskService } from '../../server/desk/service.mjs';
@@ -48,6 +48,15 @@ const brief = w => w && { ms: w.ms, readerMax: Math.max(0, ...Object.values(w.re
 const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s.length ? Math.round(s[Math.min(s.length - 1, Math.floor(p * s.length))]) : null; };
 
 const desk = new DeskService({ runtime, bridgeExe: 'none', bridgeConfig: 'none' });
+// The recordings are on fixed dates (2026-10-12): a started desk prunes recording days beyond its retention (30 days by
+// default), which would delete them from this runtime. start() takes its settings from the snapshot's desk/settings.json
+// when there is one, so the retention is set there (the recorder's other settings kept, the defaults filling gaps).
+{
+  const file = join(runtime, 'desk', 'settings.json');
+  let saved = null; try { saved = JSON.parse(await readFile(file, 'utf8')); } catch { /* none: the desk's own settings */ }
+  if (saved) { saved.recorder = { ...desk.settings.recorder, ...(saved.recorder || {}), retentionDays: 3650 }; await writeFile(file, JSON.stringify(saved, null, 2)); }
+  else desk.settings.recorder.retentionDays = 3650;
+}
 const t0 = performance.now(); await desk.start(); loop.enable();
 log('desk started in', Math.round(performance.now() - t0), 'ms; unindexed days', unindexed, '; backfill', backfill || 'none');
 let scanDone = null; void desk.recoveryScan.then(() => { scanDone = Math.round(performance.now() - t0); log('   recovery scan finished at', scanDone, 'ms'); });

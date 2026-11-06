@@ -57,7 +57,9 @@ export async function allLines(root, key, fromUs, toUs) { const out = []; for aw
  * A test desk over a fixture runtime. Its recording retention is the longest the settings allow (3,650 days): the fixtures
  * are recorded on fixed dates (H13 = 2026-10-06), and a desk start prunes days beyond the retention window (30 days by
  * default), so from 2026-11-06 a started desk deleted the fixture before the test read it. The retention rule itself is
- * tested on the Recorder with an explicit clock (desk-core, desk-replay-keyframes).
+ * tested on the Recorder with an explicit clock (desk-core, desk-replay-keyframes). The override holds only while the runtime
+ * has no desk/settings.json: start() replaces the settings with that file's when one exists (as for replayKeyframes), so a
+ * test that writes one must put the retention in it.
  */
 export const FIXTURE_RETENTION_DAYS = 3650;
 export function deskFor(runtime) {
