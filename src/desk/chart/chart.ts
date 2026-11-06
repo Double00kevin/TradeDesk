@@ -419,14 +419,14 @@ export class Chart {
       // and the kept history rows — as a chart opened now would (V1 reconciliation 7A, November 6, 2026: a fresh replay's chart
       // kept its first recorded event as the start after the first print, and a chart left open across the roll kept the old
       // grid, its last history bar overlapping its first live bar).
-      if (this.countsFromSession()) { this.holdView(); if (this.historyRows) this.buildHistory(); this.rebuild(); this.placeView(); }
+      if (this.countsFromSession()) { this.holdView(); if (this.historyRows) this.buildHistory(); this.rebuild(); } // the update below reads the tape and places a kept view (placeAnchor)
       this.requestHistory(); // same session open: same key, no request
     }
     if (s.version === this.seenVersion) return s.heatVersion !== this.seenHeat;
     this.seenVersion = s.version;
     const before = this.bars.length;
     const changed = this.builder.update(s.tape);
-    if (changed || this.bars.length === 0) { if (this.historyRows && this.tapeStartUs() !== this.historyCut) this.buildHistory(); this.combine(); }
+    if (changed || this.bars.length === 0) { if (this.historyRows && this.historyCutNow() !== this.historyCut) this.buildHistory(); this.combine(); }
     if (this.view.follow && this.bars.length !== before) this.view.rightIndex = this.bars.length - 1 + this.marginBars();
     else if (this.anchor) this.placeAnchor(this.historyKey !== '' && !this.historySettled);
     return true;
@@ -439,7 +439,7 @@ export class Chart {
     // grid), so a history bar can share only the first live bar's period — its part before that trade; they are one bar
     // (history + tape), the volume counted once (V1 reconciliation 7A; before, that history bar was dropped unreported, or —
     // on another grid — kept beside an overlapping live bar and counted twice).
-    const join = live.length ? hist.find(b => b.start === first) : undefined;
+    const join = live.length && (this.config.spec.kind === 'period' || this.historyCutNow() !== Infinity || this.config.historyPrecision === 'tick') ? hist.find(b => b.start === first) : undefined;
     this.bars = join ? hist.filter(b => b.start < first).concat([joinPeriodBars(join, live[0])], live.slice(1)) : hist.filter(b => b.start < first).concat(live);
     this.cache.sessionProfile = undefined; this.cache.studies = undefined; this.cache.sessionStats = undefined; this.cache.resetProfile = undefined;
   }
@@ -490,13 +490,19 @@ export class Chart {
     // after that trade but starts before it holds prints the tape also has, and its own prints before that trade cannot be
     // told apart from them: it is left out and reported (V1 reconciliation 7A; before, the history bar holding the first
     // trade's period was dropped unreported, and a history bar on another grid could overlap the first live bar).
-    const cut = this.historyCut = spec.kind === 'time' && (spec as any).seconds < 86400 ? this.tapeStartUs() : Infinity;
+    const cut = this.historyCut = this.historyCutNow();
     if (cut !== Infinity) {
-      const kept: any[] = []; let across = 0, acrossVol = 0, lastEnd = -Infinity;
-      for (const r of rows) { if (r[5] <= cut) { kept.push(r); if (r[5] > lastEnd) lastEnd = r[5]; } else if (r[4] < cut) { across++; acrossVol += r[10] || 0; } }
+      const kept: any[] = []; let lastEnd = -Infinity; const tape = s.tape, when = (us: number) => this.timeLabel(us, 86400) + ' ' + this.timeLabel(us, 1);
+      for (const r of rows) {
+        if (r[5] <= cut) { kept.push(r); if (r[5] > lastEnd) lastEnd = r[5]; continue; }
+        if (!(r[4] < cut)) continue; // after the first loaded trade: the tape's
+        // Spanning the first loaded trade: the tape holds this row's prints from that trade on. Only what the row holds beyond
+        // them traded before that trade and is not shown (a tape back-filled from the session open usually holds all of it).
+        let inTape = 0; for (let i = tape.lowerBound(cut), e = tape.lowerBound(r[5]); i < e; i++) if (!(tape.flags[i] & FLAG.CANCELLED)) inTape += tape.size[i];
+        const missing = (r[10] || 0) - inTape;
+        if (missing > 0) notes.push('history row ' + when(r[4]) + '–' + this.timeLabel(r[5], 1) + ' spans the first loaded trade (' + when(cut) + '): it holds ' + formatVolume(missing) + ' more than the loaded trades in it, traded before ' + this.timeLabel(cut, 1) + ' and not shown (the row cannot be split)');
+      }
       rows = kept;
-      const when = (us: number) => this.timeLabel(us, 86400) + ' ' + this.timeLabel(us, 1);
-      if (across) notes.push(across + ' history row(s) span the first loaded trade (' + when(cut) + '; volume ' + formatVolume(acrossVol) + ' including its prints from then on): left out, so the history before ' + when(cut) + ' in that row is not shown');
       // Nothing between the history (or the session start) and the first loaded trade: the tape starts late in its session.
       const from = Math.max(lastEnd, s.sessionStart || -Infinity);
       if (Number.isFinite(from) && cut - from >= HISTORY_GAP_US) notes.push('nothing loaded from ' + when(from) + ' to ' + when(cut) + ' (between the end of the history, or the session start, and the first loaded trade)');
@@ -532,7 +538,7 @@ export class Chart {
     const own = () => this.host.requestHistory(s, days, seconds, endS);
     const loadOwn = !joins.length ? own : () => Promise.all([own(), ...joins.map(j => this.host.requestSymbolHistory!(s, j.oldSymbol, days, seconds, endS).catch(() => [] as any[]))]).then(([mine, ...olds]) => {
       const by: Record<string, any[][]> = { [String(s.inst.symbol).toUpperCase()]: mine }; joins.forEach((j, k) => { by[j.oldSymbol] = olds[k]; });
-      const r = joinSymbolRows(by, String(s.inst.symbol), joins, String(s.inst.exchange)); this.joinNotes = r.notes; this.joinedSymbols = r.joined.map(x => x.oldSymbol); return r.rows;
+      const r = joinSymbolRows(by, String(s.inst.symbol), joins, String(s.inst.exchange)); this.joinNotes = r.notes; this.joinedSymbols = r.joined.map(x => x.oldSymbol); const out: any = r.rows; if ((mine as any).refused != null) out.refused = (mine as any).refused; return out;
     });
     this.historyJoins = jk; this.joinNotes = []; this.joinedSymbols = [];
     const load = cont === 'off' ? (this.continuousInfo = null, loadOwn())
@@ -557,6 +563,8 @@ export class Chart {
   private fetchNotes: string[] = [];
   /** The first loaded trade's time (µs), Infinity with none: intraday history is kept only before it (buildHistory). */
   private tapeStartUs() { const t = this.store?.tape; return t && t.length ? t.time[0] : Infinity; }
+  /** The cut buildHistory uses: the first loaded trade for intraday time bars, none (Infinity) for day-plus sizes and day / week / month bars. */
+  private historyCutNow() { const sp = this.config.spec; return sp.kind === 'time' && sp.seconds < 86400 ? this.tapeStartUs() : Infinity; }
   /** The cut the kept history bars were built with (tapeStartUs then). */
   private historyCut = Infinity;
   /** Time bars of a size that does not divide the hour: they count from the session start (bars.ts bucket). */

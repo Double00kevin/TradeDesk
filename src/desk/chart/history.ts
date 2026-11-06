@@ -24,7 +24,7 @@ export const HISTORY_SLACK_DAYS = 4;
 export function historyFetchNotes(rows: any[] & { refused?: number | null }, o: { what: string; days: number; endS: number; exchange: string; day: (us: number) => string }): string[] {
   const out: string[] = [];
   if (rows.refused != null) out.push(o.what + ': the provider refused the request (rp ' + rows.refused + ') after ' + rows.length + ' row(s)');
-  if (!rows.length) { if (o.exchange !== 'FX') out.push('no ' + o.what + ' returned for the ' + o.days + ' day(s) asked'); return out; }
+  if (!rows.length) { if (o.exchange !== 'FX') out.push('no ' + o.what + ' returned for the ' + o.days + ' day(s) asked' + (o.days <= HISTORY_SLACK_DAYS ? ' (a window without trading, such as a weekend or a holiday, has none)' : '')); return out; }
   let first = Infinity, last = -Infinity;
   for (const r of rows) { if (r[4] < first) first = r[4]; if (r[5] > last) last = r[5]; }
   const fromUs = (o.endS - o.days * 86400) * 1e6, toUs = o.endS * 1e6, slack = HISTORY_SLACK_DAYS * 86400e6;

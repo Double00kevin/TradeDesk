@@ -14,7 +14,7 @@ The three problems are described in the [V1 reconciliation, section 7A](2026-11-
 **Where history meets the tape** (every size):
 - **History is used only before the first loaded trade.** From that trade on, the tape counts every print.
 - **One combined bar:** history and the tape that share the first live bar's period are one bar, labelled "history + tape". Before, that period's history was dropped without a word.
-- **A history row that spans the first loaded trade** can't be split, so it is left out. The readout says so, with its volume.
+- **A history row that spans the first loaded trade** can't be split, so it is left out. The tape holds its prints from that trade on. Only what the row holds beyond them traded earlier, and when that is more than nothing the readout says exactly how much. A desk that back-filled its tape from the session open usually holds the whole row, so nothing is said after the evening roll.
 - **A gap at the start:** when nothing is loaded for 5 minutes or more between the history (or the session start) and the first loaded trade, the readout says "nothing loaded from … to …". For example, a replay opened at 08:30 says nothing is loaded since the 17:00 open.
 
 **History problems are said** in the readout, for minute and daily history:
@@ -27,45 +27,67 @@ The three problems are described in the [V1 reconciliation, section 7A](2026-11-
 
 | File | Change |
 |---|---|
-| `src/desk/chart/chart.ts` | **Session start changes:** on a size that counts from the session start, the live bars are rebuilt and the kept history rows re-bucketed from the new start (`syncData`, `countsFromSession`). **History before the first loaded trade only:** `buildHistory` cuts rows at the first loaded trade (`tapeStartUs`), reports a spanning row and a 5-minute-plus gap, and is rebuilt when that trade changes. **Tick-history bars** are on the live grid (the store's session start) and use only prints before the first loaded trade (`tickBars`, `sliceTape`). **One bar where history and tape share a period:** `combine` joins them for time bars as it already did for day bars (`joinPeriodBars`). **Failures:** `requestHistory` keeps reply notes (`fetchNotes`) and says a failure. |
+| `src/desk/chart/chart.ts` | **Session start changes:** on a size that counts from the session start, the live bars are rebuilt and the kept history rows re-bucketed from the new start (`syncData`, `countsFromSession`). **History before the first loaded trade only:** `buildHistory` cuts rows at the first loaded trade (`tapeStartUs`), reports a spanning row and a 5-minute-plus gap, and is rebuilt when that trade changes. **Tick-history bars** are on the live grid (the store's session start) and use only prints before the first loaded trade (`tickBars`, `sliceTape`). **One bar where history and tape share a period:** `combine` joins them for time bars as it already did for day bars (`joinPeriodBars`). **Failures:** `requestHistory` keeps reply notes (`fetchNotes`) and says a failure. The history is rebuilt only when the cut it uses moves (`historyCutNow`), never per print on day, week or month charts. A refusal of the chart's own rows survives a symbol join. |
 | `src/desk/chart/history.ts` | `historyFetchNotes` (refused, empty, late start, early end), `HISTORY_GAP_US` (5 minutes), `HISTORY_SLACK_DAYS` (4). |
 | `src/desk/panels/chart-panel.ts` | Passes the hub's `refused` code along with the rows. |
 | `server/desk/service.mjs` | The `BARE` line's reply code travels with the rows when it is a refusal (not 0, not 7); the `bars` reply carries `refused`. Live and replay history. |
 | `docs/CHART.md` | Time bars: which open, the single grid, the rebuild at a session change. History precision: where history meets the tape, the notes. |
-| `tests/desk-chart-session-anchor.test.mjs` (new) | Nine tests, below. |
+| `tests/desk-chart-session-anchor.test.mjs` (new) | Twelve tests, below. |
 
 ## Checks actually run
 
-**New tests** (`tests/desk-chart-session-anchor.test.mjs`, 9 of 9 pass). Expected bars come from `expectBars`, which applies the documented rule straight to the raw rows and prints. It never calls the desk's bar code.
+**New tests** (`tests/desk-chart-session-anchor.test.mjs`, 12 of 12 pass). Expected bars come from `expectBars`, which applies the documented rule straight to the raw rows and prints. It never calls the desk's bar code.
 - **A1 (fresh replay), 75 minutes and 4 hours:** history arrives while the store still holds the first recorded event (27 s after the open), then the first prints. Bars equal the documented bars from the open. Every row and print is counted once (465 + 14), and history is not asked for again.
 - **A2 (evening roll), 75 minutes:** Monday's tape starts at 13:05; history is asked again to Tuesday's open and includes Monday's rows.
   - After the roll the bars equal the documented bars from the new open, with a total of 465 + 410 + 24.
-  - The 13:00–13:15 row (105) spans 13:05; it is left out and said.
+  - The 13:00–13:15 row (105) spans 13:05 and is left out. The tape holds 8 of it, so the readout says 97 traded before 13:05 and is not shown.
   - A chart opened afterwards on the same data draws the same bars.
 - **A2 (daylight saving and 4 hours):** a 45-minute chart across the weekend that ends daylight saving (73 hours between opens) moves to the new grid. Friday's first bar is at 13:15Z and Sunday's first at its 23:00Z open. A 4-hour chart across a weekday roll keeps the same bars.
 - **Seam, 5 minutes:**
   - Rows 13:30–13:34 make one history bar (15).
   - Rows 13:35–13:36 plus the first prints make one "history + tape" bar (19).
-  - The 13:37 row spanning the first trade at 13:37:30 is left out and said (volume 8).
+  - The 13:37 row spanning the first trade at 13:37:30 is left out. The tape holds 4 of its 8, and the readout says 4 is not shown.
   - A new session start rebuilds nothing on a 5-minute chart.
 - **Gap note:** a first trade 15½ hours after the open says "nothing loaded from … to …"; one 2 minutes after says nothing.
 - **Tick history, 75 minutes:** its bars are on the live grid, stop at the first loaded trade and join the first live bar. Each print is counted once (13 in the shared bar).
-- **A3 on the chart:** a timeout, a refusal (rp 3) and an empty reply each give their note in `historyNotes` and in the readout.
+- **A3 on the chart:** a timeout, a refusal (rp 3) and an empty reply each give their note in `historyNotes` and in the readout. A failed reply followed by a good one drops the failure note and shows the history.
+- **After the review (see below):**
+  - **B2:** a roll on a tape back-filled from the open, first print 4 ms after it. When the history row holds no more than the tape (5 = 2 + 3), nothing is said. When it holds 9, the readout says 4. Totals and bars equal the documented ones either way.
+  - **B1:** on a day chart, history is built once over 51 print updates. On a 5-minute chart it is built once, plus once when the first loaded trade moves.
+  - **L1:** a 75-minute chart that is not following keeps its right-edge time across the roll, within one bar, before the new history arrives.
 - **`historyFetchNotes` by hand:** inside and outside the 4-day slack at both ends of the window, empty, currency pairs, refused.
 - **Hub:** a `BARE` with rp 3 reaches the `bars` reply as `refused: 3`; rp 7 and rp 0 do not.
 
-**The same nine tests on unchanged `main`: 0 of 9 pass.** On the A2 example, `main` totals 1,004 contracts against the documented 899. The 105 extra is the spanning row, counted on top of the tape that also holds those trades.
+**The first nine tests on unchanged `main`: 0 of 9 pass.** On the A2 example, `main` totals 1,004 contracts against the documented 899. The 105 extra is the spanning row, counted on top of the tape that also holds those trades.
 
 **Existing chart and history tests:** 249 of 249 pass, across 24 files (`desk-chart*`, `desk-oct2*`, `desk-bars`, `desk-causal`, `desk-footprint*`, `desk-composite*`, `desk-tpo*`, `desk-replay-causal`, `desk-history*`, `desk-monday*`, `desk-look*`).
 
 **Cost of the rebuild at a session change:** offline, the bar builder over 1 million prints took 15–24 ms and over 3 million prints 55 ms (75-minute bars). It happens only on sizes that don't divide the hour, once per session change.
 
-The local gate and the independent review are reported on the PR.
+The local gate and the independent reviews are reported on the PR.
+
+## Independent review of 484dffc, and what changed
+
+A fresh reviewer that had not seen the author's reasoning found two blocking problems and four low ones. All are fixed or stated here:
+
+**Blocking, fixed**
+- **B1: day, week and month charts rebuilt their history on every print.** The cut those charts use is "none", so it never equalled the first trade's time. Bar numbers were right, but it cost CPU on every frame. Now the history is rebuilt only when the cut it actually uses moves.
+- **B2: a false note after every evening roll.** On a desk whose tape is back-filled from the session open, the first history row after the roll spans the session's first trade. The old note said its history before that trade was not shown, though the tape held all of it. Now the row's volume is compared with the tape's own prints inside it, and only a real shortfall is said, with its size.
+
+**Low, fixed**
+- **L1:** a chart that was not following jumped to the history and tape seam at the roll. The view is now placed after the live bars are read.
+- **L2:** a history bar is joined to the first live bar only where history is cut at the first trade, so sizes of a day or more can't count a period twice.
+- **L3 (in part):** the "no minute history returned" note now says that a window without trading, such as a weekend or a holiday, has none, when the window is 4 days or less.
+- **L4 (in part):** a refusal of the chart's own rows survives a symbol join.
+
+**Low, stated here as limits** (below): the Schwab adapter's reply code, and refusals on continuous series and joined older symbols.
 
 ## Limits
 
 - **Offline only.** Not run in a browser, on the desk or on real recordings. The desk checklist below covers that after an install.
-- **A spanning history row is left out,** so the history before the first loaded trade inside that one row (at most one row's length) is not shown. The readout says so.
+- **A spanning history row is left out.** What it holds beyond the loaded trades inside it is not shown, and the readout says how much. Its prices are not placed: a row can't be split.
+- **Schwab reports every history failure as "no data"** (rp 7, `server/desk/schwab.mjs`), so the chart says "no minute history returned" rather than a refusal. Changing the adapter is outside this batch.
+- **A refusal is not carried** for the contracts of a continuous series or for a joined older symbol. Only the chart's own rows carry it.
 - **The tape is taken as complete from its first print on.** A gap inside the tape is a separate matter.
 - **The gap note says only that nothing is loaded.** A thin market whose first trade comes 5 or more minutes after the open shows it too, which is true.
 - **A 4-day slack** hides a reply that is short by up to 4 days at either end of the window.
