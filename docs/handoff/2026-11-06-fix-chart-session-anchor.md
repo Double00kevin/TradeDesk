@@ -19,7 +19,7 @@ The three problems are described in the [V1 reconciliation, section 7A](2026-11-
 
 **History problems are said** in the readout, for minute and daily history:
 - a failed request ("minute history failed: timeout — none is shown");
-- a refusal by the provider ("refused the request (rp N)"; rp 7, no data, is not a refusal);
+- a refusal by the provider ("refused the request (code N)"; code 7, no data, is not a refusal);
 - no rows at all;
 - a reply that starts later or ends earlier than the window asked, by more than 4 days (a weekend and a holiday).
 
