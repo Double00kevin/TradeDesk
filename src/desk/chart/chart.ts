@@ -544,26 +544,31 @@ export class Chart {
     const own = () => this.host.requestHistory(s, days, seconds, endS);
     const loadOwn = !joins.length ? own : () => Promise.all([own(), ...joins.map(j => this.host.requestSymbolHistory!(s, j.oldSymbol, days, seconds, endS).catch(() => [] as any[]))]).then(([mine, ...olds]) => {
       const by: Record<string, any[][]> = { [String(s.inst.symbol).toUpperCase()]: mine }; joins.forEach((j, k) => { by[j.oldSymbol] = olds[k]; });
-      const r = joinSymbolRows(by, String(s.inst.symbol), joins, String(s.inst.exchange)); this.joinNotes = r.notes; this.joinedSymbols = r.joined.map(x => x.oldSymbol); const out: any = r.rows; if ((mine as any).refused != null) out.refused = (mine as any).refused; return out;
+      const r = joinSymbolRows(by, String(s.inst.symbol), joins, String(s.inst.exchange)); this.joinNotes = r.notes; this.joinedSymbols = r.joined.map(x => x.oldSymbol); const out: any = r.rows; if ((mine as any).refused != null) out.refused = (mine as any).refused; if ((mine as any).askedDays != null) out.askedDays = (mine as any).askedDays; return out;
     });
     this.historyJoins = jk; this.joinNotes = []; this.joinedSymbols = [];
     const load = cont === 'off' ? (this.continuousInfo = null, loadOwn())
       : this.host.continuousHistory!(s, cont, days, endS, { seconds: spec.kind === 'time' ? seconds : undefined, rule }).then(r => { if ('error' in r) { this.continuousInfo = { label: '', notes: [], rolls: [], error: r.error }; return this.host.requestHistory(s, days, seconds, endS); } this.continuousInfo = r; return r.rows; });
     const what = spec.kind === 'period' ? 'daily history' : 'minute history';
+    // History stays optional, but a failed request — or a reply that cannot be read — is said on the chart, and the rows shown
+    // before it stay (V1 reconciliation 7A3: a timeout after 300 s, a refused or lost connection left the chart without history
+    // and without a word). A reply is kept only once its notes and bars are built, so a malformed one cannot fail every frame.
+    const fail = (text: string, earlier: any[] | null) => {
+      this.historyRows = earlier; this.fetchNotes = [what + ' ' + text + (earlier ? ' — an earlier load is shown' : ' — none is shown')];
+      if (earlier) { try { this.buildHistory(); } catch { this.historyRows = null; this.history = []; this.historyNotes = [...this.fetchNotes]; } } else { this.history = []; this.historyNotes = [...this.fetchNotes]; }
+      this.historyCut = this.historyCutNow(); this.combine(); this.historySettled = true; this.placeView();
+    };
     void load.then(rows => {
       if (this.historyKey !== key || !this.store) return;
-      this.historyRows = rows; this.fetchNotes = historyFetchNotes(rows, { what, days: (rows as any).askedDays ?? days, endS, exchange: String(s.inst.exchange), day: us => this.timeLabel(us, 86400), window: cont === 'off' }); this.buildHistory();
+      const earlier = this.historyRows;
+      try {
+        this.fetchNotes = historyFetchNotes(rows, { what, days: (rows as any).askedDays ?? days, endS, exchange: String(s.inst.exchange), day: us => this.timeLabel(us, 86400), window: cont === 'off' });
+        this.historyRows = rows; this.buildHistory();
+      } catch (e: any) { fail('could not be read: ' + String(e?.message || e), earlier); return; }
       // Following: the newest bar at the right margin; otherwise the time at the right edge stays there (October 21 fixes 2
       // and 8 — before, the view moved by the change in the bar count, past the data or towards the newest bars).
       this.holdView(); this.combine(); this.historySettled = true; this.placeView();
-    }, e => {
-      if (this.historyKey !== key) return;
-      // History stays optional, but a failed request is said on the chart (V1 reconciliation 7A3: a timeout after 300 s, a
-      // refused or lost connection left the chart without history and without a word).
-      this.fetchNotes = [what + ' failed: ' + String(e?.message || e) + (this.historyRows ? ' — an earlier load is shown' : ' — none is shown')];
-      if (this.historyRows) { this.buildHistory(); this.combine(); } else this.historyNotes = [...this.fetchNotes];
-      this.historySettled = true; this.placeView();
-    });
+    }, e => { if (this.historyKey === key) fail('failed: ' + String(e?.message || e), this.historyRows); });
   }
   /** Notes about the last history reply itself (refused, empty, shorter than asked); kept across rebuilds of its bars. */
   private fetchNotes: string[] = [];

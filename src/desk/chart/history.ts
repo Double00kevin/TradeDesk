@@ -29,7 +29,9 @@ export function historyFetchNotes(rows: any[] & { refused?: number | null }, o: 
   let first = Infinity, last = -Infinity;
   for (const r of rows) { if (r[4] < first) first = r[4]; if (r[5] > last) last = r[5]; }
   const fromUs = (o.endS - o.days * 86400) * 1e6, toUs = o.endS * 1e6, slack = HISTORY_SLACK_DAYS * 86400e6;
-  if (first > fromUs + slack) out.push(o.what + ' starts ' + o.day(first) + ', later than the ' + o.day(fromUs) + ' asked (' + o.days + ' day(s))');
-  if (last < toUs - slack) out.push(o.what + ' ends ' + o.day(last) + ', before the ' + o.day(toUs) + ' asked');
+  // Worded by what was returned, not as a fault: a young contract or a provider's own depth (Schwab keeps about six weeks of
+  // minutes) is a normal reason for a later start.
+  if (first > fromUs + slack) out.push(o.what + ' returned starts ' + o.day(first) + '; the ' + o.days + '-day window asked began ' + o.day(fromUs) + ' (nothing earlier came back)');
+  if (last < toUs - slack) out.push(o.what + ' returned ends ' + o.day(last) + '; the window asked ended ' + o.day(toUs) + ' (nothing later came back)');
   return out;
 }

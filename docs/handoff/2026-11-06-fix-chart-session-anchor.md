@@ -32,11 +32,11 @@ The three problems are described in the [V1 reconciliation, section 7A](2026-11-
 | `src/desk/panels/chart-panel.ts` | Passes the hub's `refused` code along with the rows. |
 | `server/desk/service.mjs` | The `BARE` line's reply code travels with the rows when it is a refusal (not 0, not 7); the `bars` reply carries `refused`. Live and replay history. |
 | `docs/CHART.md` | Time bars: which open, the single grid, the rebuild at a session change. History precision: where history meets the tape, the notes. |
-| `tests/desk-chart-session-anchor.test.mjs` (new) | Sixteen tests, below. |
+| `tests/desk-chart-session-anchor.test.mjs` (new) | Seventeen tests, below. |
 
 ## Checks actually run
 
-**New tests** (`tests/desk-chart-session-anchor.test.mjs`, 16 of 16 pass). Expected bars come from `expectBars`, which applies the documented rule straight to the raw rows and prints. It never calls the desk's bar code.
+**New tests** (`tests/desk-chart-session-anchor.test.mjs`, 17 of 17 pass). Expected bars come from `expectBars`, which applies the documented rule straight to the raw rows and prints. It never calls the desk's bar code.
 - **A1 (fresh replay), 75 minutes and 4 hours:** history arrives while the store still holds the first recorded event (27 s after the open), then the first prints. Bars equal the documented bars from the open. Every row and print is counted once (465 + 14), and history is not asked for again.
 - **A2 (evening roll), 75 minutes:** Monday's tape starts at 13:05; history is asked again to Tuesday's open and includes Monday's rows.
   - After the roll the bars equal the documented bars from the new open, with a total of 465 + 410 + 24.
@@ -101,10 +101,24 @@ A second fresh reviewer found two new blocking problems, one blocking-class prob
 - **The gap note** is measured from the first trade's own session, so it survives the roll.
 - **A reset that moves the session start** re-counts the kept history too.
 
+## Third independent review (of 7402c8c), and what changed
+
+A third fresh reviewer found nothing blocking. It traced and reproduced, on Rithmic-sized data, a 75-minute chart across two rolls, a day chart across two rolls, a week chart across the Friday to Sunday roll and a cancelled first print. In each, every print and every history row before the first trade was counted once, and the 75-minute chart equalled one opened afterwards. Its low findings:
+
+**Fixed**
+- **A malformed history reply could fail every frame.** An error while reading it escaped, and the chart tried again at each frame. A reply is now kept only once its notes and bars are built. Otherwise the readout says "could not be read" and the earlier load stays (new test: no unhandled error, frames go on).
+- **The late-start and early-end notes read like a fault.** A young contract or a provider's own depth (Schwab keeps about six weeks of minutes) is normal, so they now say what came back: "minute history returned starts …; the N-day window asked began … (nothing earlier came back)".
+- **A symbol join lost the window asked:** it now keeps it.
+
+**Stated as limits** (below): Schwab intraday volume after the roll; a daily-row note that can go stale on sessions opening after 00:00 UTC; Rithmic's row end time.
+
 ## Limits
 
 - **Offline only.** Not run in a browser, on the desk or on real recordings. The desk checklist below covers that after an install.
 - **Day, week and month charts on Rithmic after the roll** depend on Rithmic sending the closed day's daily row (not verified live). The tests cover both: with it, the day is the tape's; without it, there is nothing to count twice.
+- **Schwab intraday charts after the roll** show the closed session's bars from the price-only tape, with no volume. That is as on `main`, which dropped those history bars the same way. Keeping Schwab's minute rows there in place of the tape belongs to the Schwab work.
+- **A daily-row shortfall note on sessions that open after 00:00 UTC** (CBOT grains at 19:00 CT; Eurex) is measured once when the reply arrives. It can stay while a back-fill is still loading. On `main` that row was counted twice.
+- **Rithmic's minute-row end time** is taken as the start of the next minute (exclusive). The SDK text is ambiguous (PROVIDER_ADAPTERS). If it were the row's last second, a first trade in that second could be counted in both the row and the tape: at most one print. It is on the desk checklist.
 - **A spanning history row is left out.** What it holds beyond the loaded trades inside it is not shown, and the readout says how much. Its prices are not placed: a row can't be split.
 - **Schwab reports every history failure as "no data"** (rp 7, `server/desk/schwab.mjs`), so the chart says "no minute history returned" rather than a refusal. Changing the adapter is outside this batch.
 - **A refusal is not carried** for the contracts of a continuous series or for a joined older symbol. Only the chart's own rows carry it.
@@ -119,3 +133,4 @@ A second fresh reviewer found two new blocking problems, one blocking-class prob
 2. **Fresh replay from a session start, 75-minute and 4-hour charts:** bars start on 17:00 CT plus whole bars, not a few seconds after.
 3. **Replay opened at 08:30 CT:** the readout says "nothing loaded from … to 08:30".
 4. **A 5-minute and a 15-minute chart:** unchanged.
+5. **One real Rithmic minute row** (before or at the first look; from a desk history request, no extra provider action): its end time is the next minute's start, as the seam assumes.

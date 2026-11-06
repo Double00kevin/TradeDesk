@@ -265,7 +265,7 @@ test('review 2 B2: the window the desk asked (after its 60-day cap) is the one c
   // The chart is set to 120 days; the host (chart-panel) asks a non-Schwab id for 60 and says so in askedDays.
   const end = A / 1e6, rows = []; for (let d = 60; d >= 1; d--) rows.push(row((end - d * 86400) * 1e6 + 14 * 3600e6, 1, 1));
   const c = chartOf(storeOf(A, tapeOf([[A + MIN, 7850, 1, 1]])), { spec: { kind: 'time', seconds: 300 }, historyDays: 120 }, { requestHistory: async () => Object.assign(rows.slice(), { askedDays: 60 }) });
-  try { await settle(); c.frame(); assert.deepEqual(c.historyNotes.filter(n => n.includes('later than')), [], JSON.stringify(c.historyNotes)); } finally { c.dispose(); }
+  try { await settle(); c.frame(); assert.deepEqual(c.historyNotes.filter(n => n.includes('window asked began')), [], JSON.stringify(c.historyNotes)); } finally { c.dispose(); }
 });
 
 test('review 2 P1: a day chart across the roll counts the closed session once (its daily row is the tape\'s); a Schwab day chart keeps its rows', async () => {
@@ -310,13 +310,27 @@ test('review 2 L2 and L3: the gap before the first trade is still said after the
   } finally { c3.dispose(); }
 });
 
+test('review 3: a reply that cannot be read is said, the earlier load stays, and later frames do not fail', async () => {
+  let n = 0; const unhandled = []; const onU = e => unhandled.push(e); process.on('unhandledRejection', onU);
+  const store = storeOf(A, tapeOf([[A + MIN, 7850, 1, 1]]));
+  const c = chartOf(store, { spec: { kind: 'time', seconds: 300 }, historyDays: 3 }, { requestHistory: async () => (n++ === 0 ? FRI : [FRI[0], null]) });
+  try {
+    await settle(); c.frame(); assert.equal(total(barsOf(c)), 465 + 1);
+    await advance(c, store, { sessionStart: B }); await settle(); c.frame(); // the next session: history asked again; a malformed reply (a missing row)
+    assert.ok(c.historyNotes.some(x => /^minute history could not be read: .* — an earlier load is shown$/.test(x)), JSON.stringify(c.historyNotes));
+    for (let k = 2; k < 6; k++) await advance(c, store, { tape: tapeOf([[A + MIN, 7850, 1, 1], [A + k * MIN, 7850, 1, 1]]) }); // frames go on
+    assert.equal(total(barsOf(c)), 465 + 2, 'the earlier load is still shown');
+    await settle(); assert.deepEqual(unhandled, []);
+  } finally { process.off('unhandledRejection', onU); c.dispose(); }
+});
+
 test('historyFetchNotes: refused, empty, starting late or ending early beyond 4 days of slack (hand-worked windows)', () => {
   const day = u => new Date(u / 1000).toISOString().slice(0, 10), o = { what: 'minute history', days: 10, endS: A / 1e6, exchange: 'CME', day };
   // Window asked: [A − 10 days, A) = 2026-10-01 22:00Z … 2026-10-11 22:00Z.
   const r = (fromIso, toIso) => [row(us(fromIso), 1, 1), row(us(toIso) - MIN, 1, 1)];
   assert.deepEqual(historyFetchNotes(r('2026-10-05T13:30:00Z', '2026-10-09T21:00:00Z'), o), []); // starts 3.6 days late, ends 2 days early: within slack
-  assert.deepEqual(historyFetchNotes(r('2026-10-06T13:30:00Z', '2026-10-09T21:00:00Z'), o), ['minute history starts 2026-10-06, later than the 2026-10-01 asked (10 day(s))']);
-  assert.deepEqual(historyFetchNotes(r('2026-10-02T13:30:00Z', '2026-10-07T21:00:00Z'), o), ['minute history ends 2026-10-07, before the 2026-10-11 asked']);
+  assert.deepEqual(historyFetchNotes(r('2026-10-06T13:30:00Z', '2026-10-09T21:00:00Z'), o), ['minute history returned starts 2026-10-06; the 10-day window asked began 2026-10-01 (nothing earlier came back)']);
+  assert.deepEqual(historyFetchNotes(r('2026-10-02T13:30:00Z', '2026-10-07T21:00:00Z'), o), ['minute history returned ends 2026-10-07; the window asked ended 2026-10-11 (nothing later came back)']);
   assert.deepEqual(historyFetchNotes([], o), ['no minute history returned for the 10 day(s) asked']);
   assert.deepEqual(historyFetchNotes([], { ...o, exchange: 'FX' }), [], 'currency pairs have their own note');
   assert.deepEqual(historyFetchNotes(Object.assign([], { refused: 5 }), o), ['minute history: the provider refused the request (rp 5) after 0 row(s)', 'no minute history returned for the 10 day(s) asked']);
