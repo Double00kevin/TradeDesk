@@ -16,7 +16,7 @@ import { regimeDisplayText, REGIME_STATES } from '../../core/regime.mjs';
 import { formatTick, formatVolume, toTick, gridBands } from '../../core/instrument.mjs';
 import { bandOrdinal, ordinalIndex, snapToBand, bandStepLcm } from '../../core/band-grid.mjs';
 import { bandSpreadFor } from './band-spread';
-import { segmentStart, exchangeClock, tradingDate, rthWindow, sessionKey } from '../../core/session.mjs';
+import { segmentStart, exchangeClock, tradingDate, rthWindow, sessionKey, sessionStart as sessionOpenOf } from '../../core/session.mjs';
 import { historyEndS, historyFetchNotes, HISTORY_GAP_US } from './history';
 import { vwapConfig, anchorToUs, anchorText, vwapCoverage } from '../../core/vwap.mjs';
 import { theme, rgba, rangeColor, heatLut, onTheme } from '../theme';
@@ -130,6 +130,8 @@ type TpoGeom = {
 };
 /** The first n prints of a tape, as the bar builder reads them (length and the column arrays; nothing copied). */
 function sliceTape(t: any, n: number): any { return { length: n, time: t.time, tick: t.tick, size: t.size, side: t.side, flags: t.flags }; }
+/** The volume of a tape's counted prints in [fromUs, toUs), and whether any of them is price-only (no trade size). */
+function tapeVolume(t: any, fromUs: number, toUs: number) { let volume = 0, priceOnly = false; for (let i = t.lowerBound(fromUs), e = toUs === Infinity ? t.length : t.lowerBound(toUs); i < e; i++) { const f = t.flags[i]; if (f & FLAG.PRICE_ONLY) priceOnly = true; if (!(f & FLAG.CANCELLED)) volume += t.size[i]; } return { volume, priceOnly }; }
 
 export class Chart {
   readonly canvas = document.createElement('canvas');
@@ -408,7 +410,9 @@ export class Chart {
   private syncData() {
     const s = this.store; if (!s?.ready) return false;
     if (s.resets !== this.seenResets) {
-      const first = this.seenResets === -1; this.seenResets = s.resets; this.seenSession = s.sessionStart; this.rebuild(); this.requestHistory();
+      const first = this.seenResets === -1; this.seenResets = s.resets;
+      if (this.historyRows && s.sessionStart !== this.seenSession && this.countsFromSession()) this.buildHistory(); // the kept rows on the new grid
+      this.seenSession = s.sessionStart; this.rebuild(); this.requestHistory();
       if (first && this.config.style === 'footprint' && !this.keepSpacing) this.view.spacing = 96;
       this.keepSpacing = false;
     }
@@ -491,20 +495,22 @@ export class Chart {
     // told apart from them: it is left out and reported (V1 reconciliation 7A; before, the history bar holding the first
     // trade's period was dropped unreported, and a history bar on another grid could overlap the first live bar).
     const cut = this.historyCut = this.historyCutNow();
-    if (cut !== Infinity) {
+    if (cut !== Infinity && spec.kind === 'period') rows = this.cutDailyRows(rows, cut, notes);
+    else if (cut !== Infinity) {
       const kept: any[] = []; let lastEnd = -Infinity; const tape = s.tape, when = (us: number) => this.timeLabel(us, 86400) + ' ' + this.timeLabel(us, 1);
       for (const r of rows) {
         if (r[5] <= cut) { kept.push(r); if (r[5] > lastEnd) lastEnd = r[5]; continue; }
         if (!(r[4] < cut)) continue; // after the first loaded trade: the tape's
         // Spanning the first loaded trade: the tape holds this row's prints from that trade on. Only what the row holds beyond
         // them traded before that trade and is not shown (a tape back-filled from the session open usually holds all of it).
-        let inTape = 0; for (let i = tape.lowerBound(cut), e = tape.lowerBound(r[5]); i < e; i++) if (!(tape.flags[i] & FLAG.CANCELLED)) inTape += tape.size[i];
-        const missing = (r[10] || 0) - inTape;
-        if (missing > 0) notes.push('history row ' + when(r[4]) + '–' + this.timeLabel(r[5], 1) + ' spans the first loaded trade (' + when(cut) + '): it holds ' + formatVolume(missing) + ' more than the loaded trades in it, traded before ' + this.timeLabel(cut, 1) + ' and not shown (the row cannot be split)');
+        // A tape without trade sizes (Schwab's level-1 last prices, flagged price-only) cannot be compared: nothing is said.
+        const t = tapeVolume(tape, cut, r[5]);
+        const missing = (r[10] || 0) - t.volume;
+        if (!t.priceOnly && missing > 0) notes.push('history row ' + when(r[4]) + '–' + this.timeLabel(r[5], 1) + ' spans the first loaded trade (' + when(cut) + '): ' + formatVolume(missing) + ' of its volume is not in the loaded trades and is not shown (the row cannot be split)');
       }
       rows = kept;
       // Nothing between the history (or the session start) and the first loaded trade: the tape starts late in its session.
-      const from = Math.max(lastEnd, s.sessionStart || -Infinity);
+      const from = Math.max(lastEnd, sessionOpenOf(this.sessKey(), cut / 1000) * 1000); // the first trade's own session (after a roll the store's is later)
       if (Number.isFinite(from) && cut - from >= HISTORY_GAP_US) notes.push('nothing loaded from ' + when(from) + ' to ' + when(cut) + ' (between the end of the history, or the session start, and the first loaded trade)');
     }
     this.historyNotes = notes;
@@ -546,16 +552,16 @@ export class Chart {
     const what = spec.kind === 'period' ? 'daily history' : 'minute history';
     void load.then(rows => {
       if (this.historyKey !== key || !this.store) return;
-      this.historyRows = rows; this.fetchNotes = historyFetchNotes(rows, { what, days, endS, exchange: String(s.inst.exchange), day: us => this.timeLabel(us, 86400) }); this.buildHistory();
+      this.historyRows = rows; this.fetchNotes = historyFetchNotes(rows, { what, days: (rows as any).askedDays ?? days, endS, exchange: String(s.inst.exchange), day: us => this.timeLabel(us, 86400), window: cont === 'off' }); this.buildHistory();
       // Following: the newest bar at the right margin; otherwise the time at the right edge stays there (October 21 fixes 2
       // and 8 — before, the view moved by the change in the bar count, past the data or towards the newest bars).
       this.holdView(); this.combine(); this.historySettled = true; this.placeView();
-    }).catch(e => {
+    }, e => {
       if (this.historyKey !== key) return;
       // History stays optional, but a failed request is said on the chart (V1 reconciliation 7A3: a timeout after 300 s, a
       // refused or lost connection left the chart without history and without a word).
       this.fetchNotes = [what + ' failed: ' + String(e?.message || e) + (this.historyRows ? ' — an earlier load is shown' : ' — none is shown')];
-      if (this.historyRows) this.buildHistory(); else this.historyNotes = [...this.fetchNotes];
+      if (this.historyRows) { this.buildHistory(); this.combine(); } else this.historyNotes = [...this.fetchNotes];
       this.historySettled = true; this.placeView();
     });
   }
@@ -564,7 +570,31 @@ export class Chart {
   /** The first loaded trade's time (µs), Infinity with none: intraday history is kept only before it (buildHistory). */
   private tapeStartUs() { const t = this.store?.tape; return t && t.length ? t.time[0] : Infinity; }
   /** The cut buildHistory uses: the first loaded trade for intraday time bars, none (Infinity) for day-plus sizes and day / week / month bars. */
-  private historyCutNow() { const sp = this.config.spec; return sp.kind === 'time' && sp.seconds < 86400 ? this.tapeStartUs() : Infinity; }
+  private historyCutNow() { const sp = this.config.spec; return sp.kind === 'period' || (sp.kind === 'time' && sp.seconds < 86400) ? this.tapeStartUs() : Infinity; }
+  /**
+   * Day / week / month history meets the tape (V1 reconciliation 7A, review of ac4dc1e): the hub keeps the previous session's
+   * trades across the roll while the daily history asked then can hold that whole day, so the day was counted twice. Daily
+   * rows are kept for trading dates before the first loaded trade's; that date's row is the tape's (its shortfall, when the
+   * tape holds less of that date than the row, is said); later rows are the tape's. A tape without trade sizes (Schwab's
+   * level-1 last prices) cannot replace a daily row's volume: its rows are all kept, as before.
+   */
+  private cutDailyRows(rows: any[], cut: number, notes: string[]) {
+    const s = this.store!, tape = s.tape, ex = this.sessKey(), cutDate = tradingDate(ex, cut / 1000);
+    // The trading date of a daily row: its date field (YYYYMMDD), else the date of its start (as bars.ts periodHistoryBars).
+    const rowDate = (r: any[]) => /^\d{8}$/.test(String(r[16] ?? '')) ? String(r[16]).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3') : tradingDate(ex, r[4] / 1000 + 3600e3);
+    // The loaded trades of the cut's trading date: [cut, end of that date), found by bisection (dates rise with time).
+    let lo = tape.lowerBound(cut), hi = tape.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (tradingDate(ex, tape.time[mid] / 1000) === cutDate) lo = mid + 1; else hi = mid; }
+    const t = tapeVolume(tape, cut, lo < tape.length ? tape.time[lo] : Infinity);
+    if (t.priceOnly) return rows;
+    const kept: any[] = [];
+    for (const r of rows) {
+      const d = rowDate(r);
+      if (d < cutDate) { kept.push(r); continue; }
+      if (d === cutDate && (r[10] || 0) > t.volume) notes.push('daily history row ' + d + ' holds the first loaded trade\'s trading date: ' + formatVolume((r[10] || 0) - t.volume) + ' of its volume is not in the loaded trades and is not shown (the day is drawn from the trades)');
+    }
+    return kept;
+  }
   /** The cut the kept history bars were built with (tapeStartUs then). */
   private historyCut = Infinity;
   /** Time bars of a size that does not divide the hour: they count from the session start (bars.ts bucket). */

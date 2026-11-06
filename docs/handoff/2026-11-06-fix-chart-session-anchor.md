@@ -32,11 +32,11 @@ The three problems are described in the [V1 reconciliation, section 7A](2026-11-
 | `src/desk/panels/chart-panel.ts` | Passes the hub's `refused` code along with the rows. |
 | `server/desk/service.mjs` | The `BARE` line's reply code travels with the rows when it is a refusal (not 0, not 7); the `bars` reply carries `refused`. Live and replay history. |
 | `docs/CHART.md` | Time bars: which open, the single grid, the rebuild at a session change. History precision: where history meets the tape, the notes. |
-| `tests/desk-chart-session-anchor.test.mjs` (new) | Twelve tests, below. |
+| `tests/desk-chart-session-anchor.test.mjs` (new) | Sixteen tests, below. |
 
 ## Checks actually run
 
-**New tests** (`tests/desk-chart-session-anchor.test.mjs`, 12 of 12 pass). Expected bars come from `expectBars`, which applies the documented rule straight to the raw rows and prints. It never calls the desk's bar code.
+**New tests** (`tests/desk-chart-session-anchor.test.mjs`, 16 of 16 pass). Expected bars come from `expectBars`, which applies the documented rule straight to the raw rows and prints. It never calls the desk's bar code.
 - **A1 (fresh replay), 75 minutes and 4 hours:** history arrives while the store still holds the first recorded event (27 s after the open), then the first prints. Bars equal the documented bars from the open. Every row and print is counted once (465 + 14), and history is not asked for again.
 - **A2 (evening roll), 75 minutes:** Monday's tape starts at 13:05; history is asked again to Tuesday's open and includes Monday's rows.
   - After the roll the bars equal the documented bars from the new open, with a total of 465 + 410 + 24.
@@ -51,6 +51,7 @@ The three problems are described in the [V1 reconciliation, section 7A](2026-11-
 - **Gap note:** a first trade 15½ hours after the open says "nothing loaded from … to …"; one 2 minutes after says nothing.
 - **Tick history, 75 minutes:** its bars are on the live grid, stop at the first loaded trade and join the first live bar. Each print is counted once (13 in the shared bar).
 - **A3 on the chart:** a timeout, a refusal (rp 3) and an empty reply each give their note in `historyNotes` and in the readout. A failed reply followed by a good one drops the failure note and shows the history.
+- **After the second review (see below):** a Schwab-like tape without sizes says nothing at the roll; a 120-day chart answered with the desk's 60 days says nothing about a late start; a day chart across the roll counts Monday's 1,200 once (this test fails on ac4dc1e; the reviewer measured 2,400 on that code), and a Schwab day chart keeps its daily row; the gap note survives the roll; a reset to a later session start re-counts the history.
 - **After the review (see below):**
   - **B2:** a roll on a tape back-filled from the open, first print 4 ms after it. When the history row holds no more than the tape (5 = 2 + 3), nothing is said. When it holds 9, the readout says 4. Totals and bars equal the documented ones either way.
   - **B1:** on a day chart, history is built once over 51 print updates. On a 5-minute chart it is built once, plus once when the first loaded trade moves.
@@ -82,9 +83,28 @@ A fresh reviewer that had not seen the author's reasoning found two blocking pro
 
 **Low, stated here as limits** (below): the Schwab adapter's reply code, and refusals on continuous series and joined older symbols.
 
+## Second independent review (of ac4dc1e), and what changed
+
+A second fresh reviewer found two new blocking problems, one blocking-class problem that was already on `main`, and three low ones. All are fixed, each with a test that fails on ac4dc1e:
+
+**Blocking, fixed**
+- **A false shortfall note on Schwab charts at the roll.** A Schwab tape is level-1 last prices with no trade sizes, so the whole row looked missing. A tape without trade sizes is no longer compared, and nothing is said. The note's wording now reads "N of its volume is not in the loaded trades and is not shown", which stays true if condition trades are left out of the tape (a setting, on by default).
+- **A false "starts later than asked" note above the desk's own 60-day cap.** For example, a chart set to 120 days that moves from a Schwab stock to ES or to a replay. The panel now passes the window it actually asked, and continuous-series rows are not checked against a single window.
+
+**Already on `main`, fixed here (same kind of problem: history and the tape counting the same trades)**
+- **Day, week and month charts counted the closed session twice after the roll.** The daily history asked then can hold that whole day, and the tape still holds its trades. Daily rows are now kept for trading dates before the first loaded trade's; that date and later are the tape's, and a shortfall is said.
+  - On a tape without trade sizes (Schwab), the daily rows are all kept, as before.
+  - This assumes Rithmic already serves the day's daily row at 17:00 CT, which is not verified live; the rule is correct either way.
+
+**Low, fixed**
+- **Failure path:** a failed reply re-combines the bars at once, and only a failed load counts as a failed request (an error while drawing doesn't).
+- **The gap note** is measured from the first trade's own session, so it survives the roll.
+- **A reset that moves the session start** re-counts the kept history too.
+
 ## Limits
 
 - **Offline only.** Not run in a browser, on the desk or on real recordings. The desk checklist below covers that after an install.
+- **Day, week and month charts on Rithmic after the roll** depend on Rithmic sending the closed day's daily row (not verified live). The tests cover both: with it, the day is the tape's; without it, there is nothing to count twice.
 - **A spanning history row is left out.** What it holds beyond the loaded trades inside it is not shown, and the readout says how much. Its prices are not placed: a row can't be split.
 - **Schwab reports every history failure as "no data"** (rp 7, `server/desk/schwab.mjs`), so the chart says "no minute history returned" rather than a refusal. Changing the adapter is outside this batch.
 - **A refusal is not carried** for the contracts of a continuous series or for a joined older symbol. Only the chart's own rows carry it.

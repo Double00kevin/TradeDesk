@@ -21,10 +21,11 @@ export const HISTORY_SLACK_DAYS = 4;
  * non-zero reply code when it refused the request after sending some or none (rp 7, "no data", is not a refusal).
  * The window asked is [endS − days × 86,400 s, endS). Nothing is said for a reply that covers it within the slack.
  */
-export function historyFetchNotes(rows: any[] & { refused?: number | null }, o: { what: string; days: number; endS: number; exchange: string; day: (us: number) => string }): string[] {
+export function historyFetchNotes(rows: any[] & { refused?: number | null }, o: { what: string; days: number; endS: number; exchange: string; day: (us: number) => string; window?: boolean }): string[] {
   const out: string[] = [];
   if (rows.refused != null) out.push(o.what + ': the provider refused the request (rp ' + rows.refused + ') after ' + rows.length + ' row(s)');
   if (!rows.length) { if (o.exchange !== 'FX') out.push('no ' + o.what + ' returned for the ' + o.days + ' day(s) asked' + (o.days <= HISTORY_SLACK_DAYS ? ' (a window without trading, such as a weekend or a holiday, has none)' : '')); return out; }
+  if (o.window === false) return out; // rows built from several sources (a continuous series): no single window to check
   let first = Infinity, last = -Infinity;
   for (const r of rows) { if (r[4] < first) first = r[4]; if (r[5] > last) last = r[5]; }
   const fromUs = (o.endS - o.days * 86400) * 1e6, toUs = o.endS * 1e6, slack = HISTORY_SLACK_DAYS * 86400e6;

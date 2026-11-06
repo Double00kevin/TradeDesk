@@ -180,8 +180,10 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
   const chart = new Chart(area, config, {
     drawingStyle: type => defaultStyleFor(type),
     requestHistory: async (store, wanted, seconds, end, opts) => {
-      const r: any = await ctx.conn.request('bars', chartBarsRequest(store.id, wanted, seconds, end, opts?.profile ?? seconds < 86400), 300000);
+      const req = chartBarsRequest(store.id, wanted, seconds, end, opts?.profile ?? seconds < 86400);
+      const r: any = await ctx.conn.request('bars', req, 300000);
       const rows: any = r.rows || []; if (r.refused != null) rows.refused = r.refused; // the provider refused (chart history notes)
+      rows.askedDays = (req.end - req.start) / 86400; // the window asked after the desk's own cap (intradayHistoryDays), for the notes
       return rows;
     },
     capabilities: () => {

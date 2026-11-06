@@ -103,7 +103,7 @@ test('A2: a 75-minute chart left open across the evening roll — no volume coun
     // 103 + 104 = 410) + prints 24. The 13:00–13:15 row (105) spans 13:05 and is left out; later rows are the tape's. The
     // tape holds 5 + 3 = 8 of that row's prints (13:05, 13:10): 105 − 8 = 97 traded before 13:05 and is not shown — said.
     assert.equal(total(barsOf(c)), 465 + 410 + 24);
-    assert.ok(c.historyNotes.some(n => /^history row .* spans the first loaded trade \(.*\): it holds 97 more than the loaded trades in it, traded before .* and not shown \(the row cannot be split\)$/.test(n)), JSON.stringify(c.historyNotes));
+    assert.ok(c.historyNotes.some(n => /^history row .* spans the first loaded trade \(.*\): 97 of its volume is not in the loaded trades and is not shown \(the row cannot be split\)$/.test(n)), JSON.stringify(c.historyNotes));
     // The same store opened now draws the same bars.
     const fresh = chartOf(storeOf(B, tapeOf(prints)), { spec: { kind: 'time', seconds: 4500 }, historyDays: 5 }, hostOf(all));
     try { await settle(); fresh.frame(); assert.deepEqual(barsOf(fresh), barsOf(c)); } finally { fresh.dispose(); }
@@ -147,7 +147,7 @@ test('seam: history and the first loaded trade sharing a 5-minute period are one
     // Rows from 13:38 on are the tape's.
     assert.deepEqual(barsOf(c), [['2026-10-12T13:30:00.000Z', 15, 'history'], ['2026-10-12T13:35:00.000Z', 19, 'mixed'], ['2026-10-12T13:40:00.000Z', 3, 'tape']]);
     assert.deepEqual(barsOf(c), expectBars(rows, prints, A, 300e6, prints[0][0]));
-    assert.ok(c.historyNotes.some(n => /^history row .* spans the first loaded trade \(.*\): it holds 4 more than the loaded trades in it/.test(n)), JSON.stringify(c.historyNotes));
+    assert.ok(c.historyNotes.some(n => /^history row .* spans the first loaded trade \(.*\): 4 of its volume is not in the loaded trades/.test(n)), JSON.stringify(c.historyNotes));
     // A 5-minute chart counts from the clock: a new session start rebuilds nothing.
     const builder = c.builder;
     await advance(c, store, { sessionStart: B });
@@ -212,7 +212,7 @@ test('review B2: after the roll, a tape back-filled from the session open holds 
       await advance(c, store, { tape: tapeOf(prints), sessionStart: B });
       const notes = c.historyNotes.filter(n => n.includes('spans the first loaded trade'));
       if (want === null) assert.deepEqual(notes, [], 'the tape holds the whole row (5 = 2 + 3): nothing is missing');
-      else assert.equal(notes.length === 1 && new RegExp('it holds ' + want + ' more than the loaded trades in it').test(notes[0]), true, JSON.stringify(notes));
+      else assert.equal(notes.length === 1 && new RegExp(': ' + want + ' of its volume is not in the loaded trades').test(notes[0]), true, JSON.stringify(notes));
       // Every row is left out after the first trade or held by the tape; each print once: FRI 465 + prints 12.
       assert.equal(total(barsOf(c)), 465 + 12);
       assert.deepEqual(barsOf(c), expectBars(all, prints, B, 300e6, prints[0][0]));
@@ -222,14 +222,14 @@ test('review B2: after the roll, a tape back-filled from the session open holds 
 
 test('review B1: day, week and month charts do not rebuild their history per print; intraday charts only when the first loaded trade moves', async () => {
   const daily = []; for (let k = 0; k < 30; k++) { const d = new Date(Date.UTC(2026, 8, 1 + k)); daily.push(['BAR', 1, 'CME:ESZ6', 'daily', d.getTime() * 1000 - 2 * 3600e6, d.getTime() * 1000 + 22 * 3600e6, 7800, 7810, 7790, 7805, 1000 + k, 1, 0, 0, 0, 0, d.toISOString().slice(0, 10).replace(/-/g, ''), null]); }
-  for (const [extra, rows, wantCalls] of [[{ spec: { kind: 'period', unit: 'day', count: 1 }, periodDays: 40 }, daily, 1], [{ spec: { kind: 'time', seconds: 300 }, historyDays: 3 }, FRI, 2]]) {
+  for (const [extra, rows, wantCalls] of [[{ spec: { kind: 'period', unit: 'day', count: 1 }, periodDays: 40 }, daily, 2], [{ spec: { kind: 'time', seconds: 300 }, historyDays: 3 }, FRI, 2]]) {
     const store = storeOf(A, tapeOf([[A + MIN, 7850, 1, 1]]));
     const c = chartOf(store, extra, { requestHistory: async () => rows });
     let calls = 0; const orig = c.buildHistory.bind(c); c.buildHistory = () => { calls++; orig(); };
     try {
       await settle(); c.frame(); // the history load
       const prints = [[A + MIN, 7850, 1, 1]]; for (let k = 2; k < 52; k++) { prints.push([A + k * MIN, 7850, 1, 1]); await advance(c, store, { tape: tapeOf(prints) }); }
-      // A new first trade (a reset with earlier prints) moves the cut: one more rebuild on the intraday chart only.
+      // A new first trade (a reset with earlier prints) moves the cut: one more rebuild (day charts use the first trade too).
       await advance(c, store, { tape: tapeOf([[A + 30e6, 7849, 1, -1], ...prints]) });
       assert.equal(calls, wantCalls, JSON.stringify(extra.spec));
     } finally { c.dispose(); }
@@ -248,6 +248,66 @@ test('review L1: a chart that is not following keeps the time at its right edge 
     const after = c.bars[Math.floor(c.view.rightIndex)].start;
     assert.ok(Math.abs(after - before) < 4500e6, 'right edge ' + new Date(after / 1000).toISOString() + ' vs ' + new Date(before / 1000).toISOString());
   } finally { c.dispose(); }
+});
+
+test('review 2 B1: a Schwab tape (level-1 last prices, no trade sizes) across the roll says nothing about a spanning row', async () => {
+  const PO = 4; // FLAG.PRICE_ONLY (src/core/tape.mjs)
+  const t = new Tape(4); for (const [time, price] of [[A + 31 * MIN + 17e6, 7850], [A + 40 * MIN, 7851], [B + 1e6, 7852]]) t.push(time, P(price), 0, 0, PO);
+  const mon = [row(A + 30 * MIN, 5, 50000), row(A + 35 * MIN, 5, 40000)], all = [...FRI, ...mon];
+  const store = storeOf(A, t), c = chartOf(store, { spec: { kind: 'time', seconds: 300 }, historyDays: 5 }, hostOf(all));
+  try {
+    await settle(); c.frame(); await advance(c, store, { sessionStart: B, tape: t }); await settle(); c.frame();
+    assert.deepEqual(c.historyNotes.filter(n => n.includes('span')), [], JSON.stringify(c.historyNotes));
+  } finally { c.dispose(); }
+});
+
+test('review 2 B2: the window the desk asked (after its 60-day cap) is the one checked — no "starts later" note for the desk\'s own cap', async () => {
+  // The chart is set to 120 days; the host (chart-panel) asks a non-Schwab id for 60 and says so in askedDays.
+  const end = A / 1e6, rows = []; for (let d = 60; d >= 1; d--) rows.push(row((end - d * 86400) * 1e6 + 14 * 3600e6, 1, 1));
+  const c = chartOf(storeOf(A, tapeOf([[A + MIN, 7850, 1, 1]])), { spec: { kind: 'time', seconds: 300 }, historyDays: 120 }, { requestHistory: async () => Object.assign(rows.slice(), { askedDays: 60 }) });
+  try { await settle(); c.frame(); assert.deepEqual(c.historyNotes.filter(n => n.includes('later than')), [], JSON.stringify(c.historyNotes)); } finally { c.dispose(); }
+});
+
+test('review 2 P1: a day chart across the roll counts the closed session once (its daily row is the tape\'s); a Schwab day chart keeps its rows', async () => {
+  // Monday's session (trading date 10-12) back-filled from its open: 1,200 contracts in the tape. After the roll the daily
+  // history asked to Tuesday's open holds Monday's daily row (1,200) as well.
+  const daily = (date, startIso, v) => ['BAR', 1, 'CME:ESZ6', 'daily', us(startIso), us(startIso) + 23 * 3600e6, 7800, 7810, 7790, 7805, v, 1, 0, 0, 0, 0, date.replace(/-/g, ''), null];
+  const rowsD = [daily('2026-10-09', '2026-10-08T22:00:00Z', 900), daily('2026-10-12', '2026-10-11T22:00:00Z', 1200)];
+  const host = { requestHistory: async (s, days, seconds, end) => rowsD.filter(r => r[5] <= end * 1e6 + 3600e6 || r[16] <= ymdOf(end)) };
+  function ymdOf(endS) { return new Date(endS * 1000).toISOString().slice(0, 10).replace(/-/g, ''); } // the request's endDate (UTC date of the open)
+  const mon = [[A + 4e3, 7850, 700, 1], [A + 3600e6, 7851, 500, -1]], tue = [[B + 2e6, 7852, 9, 1]];
+  const store = storeOf(A, tapeOf(mon)), c = chartOf(store, { spec: { kind: 'period', unit: 'day', count: 1 }, periodDays: 10 }, host);
+  try {
+    await settle(); c.frame();
+    await advance(c, store, { tape: tapeOf([...mon, ...tue]), sessionStart: B }); await settle(); c.frame();
+    const byDay = c.bars.map(b => [new Date(b.start / 1000).toISOString().slice(0, 10), b.volume]);
+    // Trading dates (day bars start at 00:00 CT = 05:00Z): 10-09 history 900; 10-12 the tape 1,200 (not 2,400); 10-13 the tape 9.
+    assert.deepEqual(byDay, [['2026-10-09', 900], ['2026-10-12', 1200], ['2026-10-13', 9]]);
+    assert.deepEqual(c.historyNotes.filter(n => n.startsWith('daily history row')), []);
+  } finally { c.dispose(); }
+  // The same on a price-only (Schwab) tape: the rows stay (the tape has no sizes to replace them).
+  const t = new Tape(4); for (const [time, price] of [[A + 4e3, 7850], [A + 3600e6, 7851], [B + 2e6, 7852]]) t.push(time, P(price), 0, 0, 4);
+  const s2 = storeOf(B, t), c2 = chartOf(s2, { spec: { kind: 'period', unit: 'day', count: 1 }, periodDays: 10 }, host);
+  try { await settle(); c2.frame(); const v = c2.bars.find(b => new Date(b.start / 1000).toISOString().startsWith('2026-10-12')); assert.equal(v?.volume, 1200, 'the daily row\'s volume'); } finally { c2.dispose(); }
+});
+
+test('review 2 L2 and L3: the gap before the first trade is still said after the roll; a reset that moves the session start re-counts the kept history', async () => {
+  const late = [[us('2026-10-12T13:30:00Z'), 7850, 1, 1]], store = storeOf(A, tapeOf(late));
+  const gates = [], c = chartOf(store, { spec: { kind: 'time', seconds: 300 }, historyDays: 3 }, { requestHistory: () => new Promise(r => gates.push(() => r(FRI))) });
+  try {
+    gates.shift()(); await settle(); c.frame();
+    assert.ok(c.historyNotes.some(n => n.startsWith('nothing loaded from')));
+    await advance(c, store, { tape: tapeOf([...late, [B + 1e6, 7851, 1, 1]]), sessionStart: B }); // new history still due
+    assert.ok(c.historyNotes.some(n => n.startsWith('nothing loaded from')), JSON.stringify(c.historyNotes));
+  } finally { c.dispose(); }
+  // L3: a 75-minute chart whose store is reset (a new snapshot) with a later session start.
+  const prints = [[A + 4e3, 7850, 2, 1], [A + 80 * MIN, 7851, 3, -1]], s3 = storeOf(A, tapeOf(prints));
+  const c3 = chartOf(s3, { spec: { kind: 'time', seconds: 4500 }, historyDays: 5 }, hostOf(FRI));
+  try {
+    await settle(); c3.frame();
+    const later = A + 27e6; Object.assign(s3, { sessionStart: later, tape: tapeOf(prints) }); s3.resets++; s3.version++; c3.frame(); await settle(); c3.frame();
+    assert.deepEqual(barsOf(c3), expectBars(FRI, prints, later, 4500e6, prints[0][0]));
+  } finally { c3.dispose(); }
 });
 
 test('historyFetchNotes: refused, empty, starting late or ending early beyond 4 days of slack (hand-worked windows)', () => {

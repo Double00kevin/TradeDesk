@@ -94,8 +94,12 @@ as corrected; bars keep the trades' tape indexes (`first`, `last`). Bars are reb
   sessions' prints of tick precision — is kept only before the first loaded trade; from it on the tape counts every print.
   A history row that spans that trade holds prints the tape also has and cannot be split, so it is left out. Only what it
   holds beyond the loaded trades inside it traded before that trade; when that is more than nothing, the readout says how
-  much ("history row … spans the first loaded trade …: it holds N more than the loaded trades in it …"). A tape back-filled
-  from the session open usually holds the whole row, and nothing is said. History and the tape sharing the first live bar's period are
+  much ("history row … spans the first loaded trade …: N of its volume is not in the loaded trades and is not shown"). A
+  tape back-filled from the session open usually holds the whole row, and nothing is said; a tape without trade sizes
+  (Schwab's level-1 last prices) cannot be compared, and nothing is said either. **Day, week and month charts** use the
+  same rule by trading date: daily rows are kept for dates before the first loaded trade's, that date and later are the
+  tape's (a shortfall of that date's row is said), so after the evening roll the closed session is not counted twice; on a
+  tape without trade sizes the daily rows are all kept, as before. History and the tape sharing the first live bar's period are
   one bar ("history + tape"), each print counted once. When nothing is loaded for 5 minutes or more between the history (or
   the session start) and the first loaded trade, the readout says "nothing loaded from … to …".
   **History replies are stated** in the readout: a failed request ("minute history failed: timeout — none is shown"), a
