@@ -56,6 +56,10 @@ const ms = t => Math.round(performance.now() - t);
 
 async function deskWith(desk) {
   desk.durableDelayMs = 2000;
+  // The busy day is on a fixed date: a started desk prunes recording days beyond its retention (30 days by default), which
+  // would delete it from the bench runtime. The desk folder is removed above, so start() finds no settings.json to replace
+  // this with, or only one the first desk saved with this same value.
+  desk.settings.recorder.retentionDays = 3650;
   if (liveRate) { await desk.start(); live = await startLiveLoad(desk, { rate: liveRate, n: liveN, options: liveOptions, resnapshotMs: liveResnapshot }); log('live load:', live.ids.length, 'instruments, rate', liveRate); await new Promise(r => setTimeout(r, 5000)); }
   desk.stallWatch.thresholdMs = 400; desk.stallWatch.start(); // the desk's own stall log names what was running (logged below)
   const clients = [];
