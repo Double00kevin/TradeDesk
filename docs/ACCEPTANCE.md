@@ -2,7 +2,7 @@
 
 Generated from `scripts/acceptance/matrix.mjs` (`node scripts/acceptance/matrix.mjs --write`); edit that file, not this one. Every Complete row of [PROJECT](../PROJECT.md#full-feature-checklist) outside the [licensed-data appendix](../PROJECT.md#appendix--requires-licensed-data-outside-complete) — F06.01–F19.08, the E records and the additional retained capabilities — with its automated check(s) and/or one manual step, the data it needs and how it passes. Budgets: [DEFINITIONS](DEFINITIONS.md#budgets). Commands: [RUNBOOK](../RUNBOOK.md#final-acceptance).
 
-**Results produced in the container or from the synthetic fixture are harness checks, never acceptance.** Acceptance is a run on Kevin's desk against the 2026-10-12 recording, a live RTH session and Schwab, each report labelled `desk`.
+**Results produced in the container or from the synthetic fixture are harness checks, never acceptance.** Acceptance is a run on Kevin's desk against the 2026-10-12 recording, a live session (RTH where the step needs it) and Schwab, each report labelled `desk`.
 
 Data: *rec 2026-10-12* = replay of the 12-instrument recording (default target 11:58:00 CT); *live RTH* = live Rithmic 08:30–15:00 CT with recording on; *live session* = live Rithmic in any trading session, Globex (from 17:00 CT) or RTH, with recording on — for steps whose values do not depend on the time of day (November 6, 2026: [V1 reconciliation, section 7](handoff/2026-11-05-v1-evidence-reconciliation-draft.md#b-history-check-session-windows)); *Schwab* = TradeDesk's own Schwab connection (stocks / ETFs, chains); *user CSV / files* = Kevin's own files; *none* = no market data.
 

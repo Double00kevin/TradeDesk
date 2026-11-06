@@ -323,11 +323,13 @@ Applied throughout sections 1–4, not appended alongside the old text:
 **A1. A fresh replay counts its bars from its first recorded event (code).**
 - **How it happens:**
   - A fresh replay's market takes its first recorded event as its session start (`server/desk/service.mjs:1275`, `server/desk/replay-worker.mjs:62`). The first print then sets the real session open (`server/desk/market.mjs` `rollSession`).
-  - The chart builds its bar builder from the session start only when its market data is reset (`src/desk/chart/chart.ts:398`, `:408`). When the first print changes the session start, the chart only asks for history again (`:413`). That request is skipped, because its key holds the history end, the session open, which hasn't changed (`:496-499`).
-- **What you see:** on affected sizes, every bar of a fresh replay counts from the first recorded event, not the session open. The offset is (first event − session open) modulo the bar size: seconds for a replay opened at the session start, up to a whole bar for one opened mid-session.
+  - The chart builds its bar builder from the current session start only in three cases (`src/desk/chart/chart.ts:398`): its market data is reset (a new snapshot, `:408`), its bar type changes (`:388`, which also asks for history again), or the instrument's tick bands change (`:412`).
+  - When the first print changes the session start, the chart only asks for history again (`:413`). That request is skipped, because its key holds the history end, the session open, which hasn't changed (`:496-499`).
+  - The seed reaches the chart only when the chart's snapshot comes with no trades yet (`src/desk/store.ts:157`); otherwise the store's own tracker sets the real open from the trades (`:128`). That is the case for a chart open on a fresh replay opened at the start of its range, before its first print.
+- **What you see:** on affected sizes, every bar of a chart open on a fresh replay before its first print counts from the first recorded event, not the session open. The offset is (first event − session open) modulo the bar size: seconds for a replay opened at the session start, up to a whole bar for one opened mid-session.
 - **Trades are split by their own times** (code), so each bar's volume is exact for the window drawn. But the windows aren't the documented ones, so a fresh replay chart differs from the live chart and from a reopened replay at the same moment.
 - **If history arrives before the first print** (code), it is bucketed from the same first-event time (`buildHistory` → `historyBars`). Whole history rows then land in the wrong bar. Modelled in PR #144: up to about 3.6 % of volume at 45–240 minutes, and about 7 % at 8 minutes.
-- **Unknown:** whether a seek or reopen fully corrects it. The new snapshot rebuilds the live bars, but history bars built from the first-event time are not rebuilt, because the same request is skipped. Not reproduced: the fix below makes the answer unnecessary.
+- **After a seek (code):** the seek's snapshot carries trades, so the live bars are rebuilt on the real open. History bars built from the first-event time stay, because the same request is skipped. A bar-type change clears and reloads history, so it corrects both. Not reproduced: the fix below covers every case.
 - **Recorded:** none.
 - **Class:** confirmed defect. Wrong bar contents against the documented rule on affected sizes, which counts as wrong numbers under V1.
 
@@ -336,7 +338,7 @@ Applied throughout sections 1–4, not appended alongside the old text:
   - At the roll the hub keeps the market's trades and only moves the session start (`server/desk/market.mjs:333-336`). The browser takes the new start without a reset (`src/desk/store.ts:226`, and its own session tracker at `:128`).
   - The chart asks for history again, ending at the new open, and buckets it from the new start. Its live bars keep the old start.
   - `combine` keeps the history bars that start before the first live bar (`chart.ts:428`). When the two grids differ, the last kept history bar overlaps the first live bar, and the overlap is counted twice.
-  - The new session's live bars also stay on the old grid until the chart is reloaded, so a chart left open doesn't match a freshly opened one.
+  - The new session's live bars also stay on the old grid until the chart is reloaded, its bar type is changed or its market data is reset, so a chart left open doesn't match a freshly opened one.
 - **When the grids differ:**
   - On sizes that don't divide a day (7, 25, 50, 65, 75, 100 minutes…): at every roll.
   - On sizes that divide a day (45, 90 minutes, 4 hours…): only when the time between two session opens isn't a whole number of days. An example is a weekend that crosses a daylight-saving change (a 23- or 25-hour day). This case comes from reading the code; it was not modelled.
@@ -376,7 +378,7 @@ It touches chart market-data correctness, so it is handled as high-risk: an inde
 ### B. History-check session windows
 
 **The records:**
-- **[ACCEPTANCE](../ACCEPTANCE.md)** came with the harness (October 22, 715f274). It defined *live RTH* as a data source and listed F06.01, F06.04, F17.01, F17.03, F18.02 and F18.03 under it.
+- **[ACCEPTANCE](../ACCEPTANCE.md)** came with the harness (October 22, 715f274). It defined *live RTH* as a data source and listed F06.04, F17.01, F17.03, F18.02 and F18.03 under it; F06.01 joined them on October 23 (dd4ce85).
 - **The [acceptance status](2026-10-24-acceptance-status.md)** (October 24, 1240eae) split them:
   - platform-live search, capabilities and market state, and the Rithmic minute and tick history, "work on any live session";
   - watchlist, scanner, add-instrument, the live DOM / tape steps and the live budgets need RTH.
@@ -415,7 +417,7 @@ It touches chart market-data correctness, so it is handled as high-risk: an inde
 - **F20.06's acceptance contract has two parts:**
   - PROJECT's row: the sums equal the per-exchange snapshots; old recordings replay unchanged; the label never implies the whole market; the recording cost is stated before install;
   - ACCEPTANCE's F20.06 line: Schwab, RTH; the SPY DOM sums both books; makers on hover; the information names both book services; an exact duplicate quote counts once; makers recorded; honest label.
-- **The snapshot API's makers and venues** appear only in the build's handoff ([what changed and its checklist](2026-10-31-feat-schwab-book-merge.md)). That is a check that the build works, covered by `tests/desk-schwab-book-makers.test.mjs`. **It is not an acceptance requirement, and this report doesn't make it one.**
+- **The snapshot API's makers and venues** appear in the build's handoff ([what changed and its checklist](2026-10-31-feat-schwab-book-merge.md)) and in the field reference ([SNAPSHOT_API](../SNAPSHOT_API.md), book section), not in PROJECT's or ACCEPTANCE's acceptance wording. Checking them is a check that the build works, covered by `tests/desk-schwab-book-makers.test.mjs`. **It is not an acceptance requirement, and this report doesn't make it one.**
 - **The rest of the contract:**
   - recording cost: stated before the October 31 install (about 1.5 GB a month);
   - recording format: closed (section 2d);
