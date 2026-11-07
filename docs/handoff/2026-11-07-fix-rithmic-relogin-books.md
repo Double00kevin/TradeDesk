@@ -18,7 +18,7 @@ Every time Rithmic's market-data connection re-logged in inside a running bridge
 | What the bridge did after the re-login | Episodes | Price-book snapshot | Order-book snapshot |
 |---|---|---|---|
 | Nothing: "relogin", never "resubscribed" (November 1, 5 ×3, 6, 7) | 6 | 0 of 78 | 0 of 78 |
-| Re-subscribed 0.00–0.07 s after the re-login | 9 | 117 of 117 | **0 of 117** |
+| Re-subscribed 0.00–0.08 s after the re-login | 9 | 117 of 117 | **0 of 117** |
 | Re-subscribed 0.13–0.15 s after (November 5 15:34Z, November 7 08:01Z) | 2 | 26 of 26 | 22 of 26 (several up to 3 minutes late) |
 
 **A fresh bridge process got both snapshots every time:** every install and Kevin's Disconnect → Connect, Saturdays included.
@@ -33,7 +33,7 @@ A market-data outage makes the hub empty every Rithmic book and wait for new sna
 
 Only the bridge asks for those snapshots (`Resubscribe`), and only if its main loop *sees* the connection down on one of its checks (about every 50 ms). The re-login itself (the SDK's LoginComplete alert) only reported "relogin" and asked for nothing.
 
-Six times the loop never saw the connection down, so no snapshot was asked for and the books stayed empty for hours: on November 6, 00:14–13:38 CT. On November 5 the ES book was probably empty from about 08:30 to 09:34 CT. The loop was running each time: it carried out the trade catch-up one second after the re-login.
+Six times the loop never saw the connection down, so no snapshot was asked for and the books stayed empty for minutes to hours: from November 5, 23:14 CT to November 6, 13:38 CT (05:14–19:38 UTC; daylight saving time ended November 1, so CT is UTC−6). On November 5 the ES book was probably empty from about 08:30 to 09:34 CT. The loop was running each time: it carried out the trade catch-up one second after the re-login.
 
 **Why it didn't see the outage is not known.** The bridge keeps no log, and both possibilities fit the records:
 - the disconnected moment was very short. ES stopped 30 s before the re-login, and the SDK may report the break only when the operating system gives up on the connection, then reconnect to R|Trader Pro on this PC almost at once;
@@ -43,12 +43,12 @@ No "quiet heartbeat" alert appears in any hub log kept on this PC (November 1 on
 
 **The fix does not depend on which.** The re-login itself now sets a flag in the bridge that the loop acts on: one `Resubscribe` per recovery, whether or not a check saw the connection down.
 
-**What to expect after the next re-login, on current evidence:** the new code re-subscribes 0–50 ms after the re-login. In that window the price books came back every time (117 of 117), and the order books never did (0 of 117, item 2). So the price books should now recover by themselves, and the order books will most likely still stay "rebuilding" until Disconnect → Connect.
+**What to expect after the next re-login, on current evidence:** the new code re-subscribes on the loop's next turn after the re-login, normally within 50 ms (longer only if the loop is waiting inside an SDK call). In that window the price books came back every time (117 of 117), and the order books never did (0 of 117, item 2). So the price books should now recover by themselves, and the order books will most likely still stay "rebuilding" until Disconnect → Connect.
 
 ### 2. Order books left "rebuilding" after a same-process re-subscription: not established, not fixed
 
 `Resubscribe` asks for the order-book snapshot (`rebuildDboBook`) the same way a fresh start does. After a re-login inside the same process, it was answered:
-- in 0 of 117 cases where it was sent within 0.07 s of the re-login;
+- in 0 of 117 cases where it was sent within 0.08 s of the re-login;
 - in 22 of 26 where it was sent 0.13–0.15 s after.
 
 No error, no refusal (no `SE` line, no rebuild end with a code) and no log line came back in the other cases. The vendor documentation says nothing about this.
@@ -72,13 +72,14 @@ This path does **not** appear in the six episodes: each had a market-data re-log
 - "relogin" is written before the flag is set, so "resubscribed" always follows it in the hub and in `server.log`.
 - `Resubscribe` itself is unchanged.
 - A history re-login reports `S connected history-relogin history`.
+- Once the bridge is stopping, its own logout no longer reports "disconnect", so `server.log` keeps those lines for real outages.
 
 **Hub (`server/desk/service.mjs`)**
 - `sourceState`: a `reconnecting` status for the history connection, with the bridge process running, no longer empties the books. Once the process is gone, every `reconnecting` still does.
 - `sourceState`: `connected — relogin (market-data)` empties the books too and makes them wait for snapshots, without un-subscribing. A market-data re-login proves updates were lost, even if no market-data "reconnecting" came first, for example after a history-only one. Without this, an order book could have stayed "ready" with orders that are gone (independent review, finding 1).
 - **Diagnostics, narrowly for this defect:**
   - `server.log` now has one line for each recovery step: `[desk] rithmic reconnecting — disconnect (market-data)`, `connected — relogin (market-data)`, `connected — resubscribed (books-rebuilding)`, `connected — history-relogin (history)`. None of these were logged before.
-  - 60 s after a re-subscription (one line for a burst of them) there is one line, for example `[desk] rithmic 60 s after resubscribed: price books ready 13/13; order books ready 0/13 (waiting: CME:ESZ6, …)`. It changes nothing on screen. It is not written once the bridge process has ended or the desk is stopping.
+  - 60 s after a re-subscription (one line for a burst of them) there is one line, for example `[desk] rithmic 60 s after resubscribed: price books ready 13/13; order books ready 0/13 (waiting: CME:ESZ6, …)`. It changes nothing on screen. It is not written once the bridge process has ended or the desk is stopping. A newer market-data outage drops the pending count.
 
 **Not changed:** the hub's market-data reconnect handling, the recorder, the recordings, settings and the UI.
 
@@ -88,15 +89,17 @@ All offline.
 
 **Bridge**
 - Compiled from the branch sources with the Windows .NET Framework `csc.exe` into the session scratchpad. The SDK assembly was read from the live folder after its SHA-256 check; nothing logged in, and the live bridge build was untouched.
-- **`BridgeChecks.exe`: ALL BRIDGE CHECKS PASSED**, including 4 new checks. They feed real SDK `AlertInfo` objects into the callbacks:
+- **`BridgeChecks.exe`: ALL BRIDGE CHECKS PASSED** (38), including 5 new checks. They feed real SDK `AlertInfo` objects into the callbacks:
   - a re-login between two loop checks leads to one `Resubscribe` (the November 6 case);
   - so does an outage a check saw, and two re-logins before a check;
   - nothing is due while the connection is down;
   - a history-only outage asks for none and reports `history-relogin` only while market data is up;
-  - the statuses are otherwise unchanged.
+  - the statuses are otherwise unchanged;
+  - the bridge's own logout while stopping reports no outage.
 
 **Hub**
-- **`tests/desk-rithmic-relogin-books.test.mjs`: 6/6**, run with a fake bridge process:
+- **`tests/desk-rithmic-relogin-books.test.mjs`: 7/7**, run with a fake bridge process:
+  - a newer market-data outage drops a pending 60 s count; a history-only one does not;
   - a market-data re-login after a history-only outage empties the books, so no stale order book is shown "ready";
   - no 60 s line once the bridge process has ended or the desk stop has begun;
   - books emptied at a market-data outage and restored only by the snapshots that follow "resubscribed";
@@ -106,11 +109,14 @@ All offline.
   - with the bridge process gone, "reconnecting" still empties the books;
   - the server.log lines.
 - **The first 4 tests against `main`'s hub: 3 fail**, as expected: the history outage empties the books, and the log lines are missing.
-- **The 10 existing test files that touch source status or the bridge, with the new file:** 87/87 on the first commit, 89/89 after the review fixes.
+- **The 10 existing test files that touch source status or the bridge, with the new file:** 87/87 on the first commit, 90/90 on the final head.
 
 **Independent review** (a fresh reviewer, on `a83aed6`): "ready", no blockers.
 - Findings 1, 2, 3, 6 and 7 are fixed here: the stale-order-book path, the status order, the wording, the check after a stop, and one line per burst.
 - Findings 4 and 5 are recorded under Limits.
+
+**Second independent review** (another fresh reviewer, on `8815622`): "ready", no blocker or should-fix.
+- Fixed: the November 5–6 outage start time (23:14 CT on November 5, not "00:14 CT November 6", also corrected in the November 6 report, STATUS and the PR #158 report), "within 0.08 s", the timing wording, "minutes to hours", the logout not reported as an outage, and a newer outage dropping a pending count.
 
 **Local gate and the review of the final head:** in the PR.
 

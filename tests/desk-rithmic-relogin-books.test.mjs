@@ -156,3 +156,17 @@ test('the 60 s check: none once the bridge process has ended, none after the des
   assert.equal(desk.recoveryChecks.size, 0);
   desk.stopping = false;
 });
+
+test('the 60 s check: a newer market-data outage drops the pending count (it would describe the newer outage)', async t => {
+  const { desk, b, recovery } = await deskWithBridge(t);
+  b.say(['S', 'reconnecting', 'disconnect', 'market-data']); b.say(['S', 'connected', 'relogin', 'market-data']); b.say(['S', 'connected', 'resubscribed', 'books-rebuilding']);
+  await tick(); assert.equal(desk.recoveryChecks.size, 1);
+  b.say(['S', 'reconnecting', 'disconnect', 'market-data']); await tick();
+  assert.equal(desk.recoveryChecks.size, 0, 'dropped at the newer outage');
+  b.say(['S', 'connected', 'relogin', 'market-data']); await tick();
+  for (let i = 0; i < 6; i++) await tick();
+  assert.deepEqual(recovery(), [], 'a relogin without "resubscribed" arms no count');
+  b.say(['S', 'reconnecting', 'disconnect', 'history']); b.say(['S', 'connected', 'resubscribed', 'books-rebuilding']); await tick();
+  b.say(['S', 'reconnecting', 'disconnect', 'history']); await tick();
+  assert.equal(desk.recoveryChecks.size, 1, 'a history-only outage leaves it');
+});

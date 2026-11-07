@@ -196,7 +196,7 @@ Left for a later code batch: the comment at `server/desk/recorder.mjs:110` ("req
   - Then `{ op: "bars", rid: 910002, id: "rithmic|CME:ESZ6", type: "minute", period: 1, start: 1793975400, end: 1793977200, profile: false, startDate: "20261106", endDate: "20261106" }` (asking for 30 one-minute rows, 08:30–09:00 CT) was sent at 17:28:53.148Z.
   - It got `{ ok: false, error: "timeout" }` at 17:33:53.149Z, the hub's own 300-second limit.
   - The hub received the request and answered. The bridge or Rithmic's history service did not answer within the limit, and the records can't say which.
-  - At the time, all 13 Rithmic books were empty after the 00:14 CT re-login. That is a separate open defect: `docs/handoff/2026-11-06-rithmic-relogin-books-defect.md`, on `main` since PR #159.
+  - At the time, all 13 Rithmic books were empty after the 23:14 CT (November 5) re-login. That is a separate open defect: `docs/handoff/2026-11-06-rithmic-relogin-books-defect.md`, on `main` since PR #159.
 - **Third read**, after Kevin's Rithmic reconnect and once every trade catch-up had ended:
   - The same request, `rid: 910004`, sent at 20:21:40.559Z.
   - It got `{ ok: true, rows: [] }` 31 ms later.

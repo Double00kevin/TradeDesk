@@ -79,10 +79,13 @@ namespace TradeDesk.RithmicBridge {
                     // books through one: server/desk/service.mjs sourceState); while market data is down that recovery reports.
                     if (ih) { bool again = IhEverLoggedIn; Ih = true; IhEverLoggedIn = true; if (again && Md) Status("connected", "history-relogin", "history"); }
                     break;
-                case AlertType.ConnectionBroken: case AlertType.ConnectionClosed:
-                    if (md) { Md = false; Interlocked.Exchange(ref LastMdLoss, Stopwatch.GetTimestamp()); Status("reconnecting", "disconnect", "market-data"); }
-                    if (ih) { Ih = false; Status("reconnecting", "disconnect", "history"); }
-                    break;
+                case AlertType.ConnectionBroken: case AlertType.ConnectionClosed: {
+                    // Once the bridge is stopping, its own logout closes the connections: not an outage, so not reported
+                    // as one (the "stopped" status follows); server.log keeps "disconnect" lines for real outages only.
+                    bool stopping = StopReason != null;
+                    if (md) { Md = false; Interlocked.Exchange(ref LastMdLoss, Stopwatch.GetTimestamp()); if (!stopping) Status("reconnecting", "disconnect", "market-data"); }
+                    if (ih) { Ih = false; if (!stopping) Status("reconnecting", "disconnect", "history"); }
+                    break; }
                 case AlertType.QuietHeartbeat: Status("degraded", "quiet-heartbeat", md ? "market-data" : ih ? "history" : "other", x); break;
                 case AlertType.ForcedLogout: Stop("forced-logout"); break;
                 case AlertType.LoginFailed: Stop("login-rejected"); break;

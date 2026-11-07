@@ -11,10 +11,10 @@ Documentation only. Kevin, November 6: record the observed failures as an open r
 
 After Rithmic's market-data connection drops and logs back in within the same bridge process, the desk's books are not fully restored. While the desk waits for a fresh snapshot of a book, it drops the book updates; trades and the recording are not affected.
 
-- **Price books empty and order data "rebuilding" on all 13 Rithmic markets: November 6, 00:14–13:38 CT.**
+- **Price books empty and order data "rebuilding" on all 13 Rithmic markets: November 5, 23:14 CT to November 6, 13:38 CT.** (Corrected November 7: first written as "00:14 CT"; 05:14 UTC is 23:14 CT, standard time since November 1.)
   - After a data stop of about 33 s, the bridge reported "relogin" but never "resubscribed", so no fresh book snapshots were requested.
   - The desk's own re-subscribe got "already-subscribed" from the bridge.
-  - The recorder's hour indexes show one subscription mark at 00:14:05 CT and no price snapshot, order-book snapshot or rebuild end afterwards, for ES, NQ and 6S.
+  - The recorder's hour indexes show one subscription mark at 23:14:05 CT (November 5) and no price snapshot, order-book snapshot or rebuild end afterwards, for ES, NQ and 6S.
   - The same pattern (one mark, no snapshot) appears on November 5 from 08:30:46 CT. The first ES price snapshot after it came at 09:34:24 CT, so the ES book was probably empty for about an hour of regular hours.
 - **Price books back, order data still "rebuilding": November 6, 13:38–14:17 CT.**
   - Kevin signed back into R|Trader Pro. The bridge reported "resubscribed", and price snapshots arrived within 0.25 s.
@@ -32,7 +32,7 @@ Every fresh bridge start seen on November 5 and 6 delivered both snapshots withi
 
 ## Not resolved
 
-- **Why the bridge's main loop missed the outage at 00:14 CT.** It did not notice the market-data connection being down, so it never re-subscribed. The candidates are:
+- **Why the bridge's main loop missed the outage at 23:14 CT on November 5.** It did not notice the market-data connection being down, so it never re-subscribed. The candidates are:
   - it was blocked in an SDK call for the whole outage;
   - the SDK never reported the market-data connection as broken;
   - only the history connection reported a break.

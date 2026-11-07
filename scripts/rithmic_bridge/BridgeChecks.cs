@@ -142,6 +142,12 @@ namespace TradeDesk.RithmicBridge {
                 var bare = new MdRecovery(); bool b0 = bare.Due(false), b1 = bare.Due(true), b2 = bare.Due(true);
                 Check(!b0 && b1 && !b2, "a disconnection a loop turn saw still leads to one Resubscribe (as before)");
             }
+            lines = Run(delegate(Callbacks c) {
+                Fire(c, AlertType.LoginComplete, ConnectionId.MarketData); Fire(c, AlertType.LoginComplete, ConnectionId.History);
+                c.Stop("operator-stop");
+                Fire(c, AlertType.ConnectionClosed, ConnectionId.MarketData); Fire(c, AlertType.ConnectionClosed, ConnectionId.History);
+            }, false);
+            Check(lines.Count == 0, "the bridge's own logout while stopping is not reported as an outage");
             // ---- backpressure: a stalled consumer sheds market data but keeps control lines and reports the gap
             OutputPump.MarketDataLimit = 50;
             var stalled = new Capture(); stalled.Block = true; var p2 = new OutputPump(stalled);

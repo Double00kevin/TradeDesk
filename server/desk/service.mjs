@@ -593,7 +593,8 @@ export class DeskService {
     const mdRelogin = state === 'connected' && reason === 'relogin' && detail === 'market-data';
     const ended = !mdRelogin && (state !== 'reconnecting' || !this.sources.get(name)?.child);
     const gone = ['stopped', 'error', 'unavailable'].includes(state) || (state === 'reconnecting' && !this.sources.get(name)?.child);
-    if (gone && this.recoveryChecks?.has(name)) { clearTimeout(this.recoveryChecks.get(name)); this.recoveryChecks.delete(name); } // its markets are no longer subscribed: no count to give
+    const mdLost = mdRelogin || (state === 'reconnecting' && detail === 'market-data'); // a newer outage: the pending count would describe it, not the re-subscription
+    if ((gone || mdLost) && this.recoveryChecks?.has(name)) { clearTimeout(this.recoveryChecks.get(name)); this.recoveryChecks.delete(name); } // its markets are no longer subscribed: no count to give
     if (mdRelogin || (!historyOnly && (state === 'stopped' || state === 'error' || state === 'reconnecting' || state === 'unavailable'))) {
       // The bridge process has ended (not the bridge's own market-data reconnect, which keeps its
       // subscriptions): its markets need subscribing again when a new process logs in.
