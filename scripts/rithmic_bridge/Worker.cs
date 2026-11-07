@@ -15,14 +15,36 @@ namespace TradeDesk.RithmicBridge {
     }
     sealed class Sub { public string Exchange, Symbol; public bool Depth, Mbo, DepthLive, MboLive; public Ctx Context; }
 
+    // When the market-data session needs its subscriptions re-established and fresh book images requested (Resubscribe).
+    // Driven by the re-login itself: a LoginComplete on the market-data connection after the first one, set from the SDK's
+    // callback thread, consumed by the main loop. Before November 2026 the loop re-subscribed only if it happened to see the
+    // connection down (Md false) on one of its turns; six recorded re-logins (November 1, 5, 6 and 7) were never seen that
+    // way, so no image was requested and the desk's books stayed empty for hours (docs/handoff/2026-11-07-fix-rithmic-relogin-books.md).
+    // A disconnection the loop does see still counts, so nothing that re-subscribed before stops doing so.
+    sealed class MdRecovery {
+        int relogins; bool down;
+        // SDK callback thread: the market-data connection logged in again.
+        public void LoggedInAgain() { Interlocked.Exchange(ref relogins, 1); }
+        // Main loop, once a turn, with the market-data state it read: true once per recovery, when the connection is up
+        // and it logged in again or was seen down since the last Resubscribe. Several re-logins before a turn are one.
+        // Best effort against a new break right after the read: that Resubscribe may fail, and the next re-login asks again.
+        public bool Due(bool md) {
+            if (!md) { down = true; return false; }
+            bool relogin = Interlocked.Exchange(ref relogins, 0) == 1;
+            if (!relogin && !down) return false;
+            down = false; return true;
+        }
+    }
+
     // Market-data only. No account, order, PnL or repository API is referenced:
     // the trading-system connection point is never supplied at login.
     public sealed class Callbacks : RCallbacks {
         internal readonly OutputPump Out;
         internal readonly object Gate = new object();
         internal readonly Dictionary<string, Sub> Subs = new Dictionary<string, Sub>(StringComparer.Ordinal);
-        internal volatile bool Md, Ih, MdEverLoggedIn; internal int? AggregatorCode; internal volatile string StopReason;
+        internal volatile bool Md, Ih, MdEverLoggedIn, IhEverLoggedIn; internal int? AggregatorCode; internal volatile string StopReason;
         internal long LastMdLoss;
+        internal readonly MdRecovery Recovery = new MdRecovery();
         public Callbacks(OutputPump output) { Out = output; }
         static string Key(string exchange, string symbol) { return exchange + ":" + symbol; }
         bool Active(string exchange, string symbol) { lock (Gate) return Subs.ContainsKey(Key(exchange, symbol)); }
@@ -50,13 +72,21 @@ namespace TradeDesk.RithmicBridge {
             bool md = x.ConnectionId == ConnectionId.MarketData, ih = x.ConnectionId == ConnectionId.History;
             switch (x.AlertType) {
                 case AlertType.LoginComplete:
-                    if (md) { bool again = MdEverLoggedIn; Md = true; MdEverLoggedIn = true; if (again) Status("connected", "relogin", "market-data"); }
-                    if (ih) Ih = true;
+                    // "relogin" is written before the loop can see the re-login, so "resubscribed" always follows it.
+                    if (md) { bool again = MdEverLoggedIn; if (again) { Status("connected", "relogin", "market-data"); Recovery.LoggedInAgain(); } Md = true; MdEverLoggedIn = true; }
+                    // The history connection carries no book or live data: its own recovery needs no Resubscribe. It is
+                    // reported so the source does not stay "reconnecting" after a history-only outage (the desk keeps the
+                    // books through one: server/desk/service.mjs sourceState); while market data is down that recovery reports.
+                    if (ih) { bool again = IhEverLoggedIn; Ih = true; IhEverLoggedIn = true; if (again && Md) Status("connected", "history-relogin", "history"); }
                     break;
-                case AlertType.ConnectionBroken: case AlertType.ConnectionClosed:
-                    if (md) { Md = false; Interlocked.Exchange(ref LastMdLoss, Stopwatch.GetTimestamp()); Status("reconnecting", "disconnect", "market-data"); }
-                    if (ih) { Ih = false; Status("reconnecting", "disconnect", "history"); }
-                    break;
+                case AlertType.ConnectionBroken: case AlertType.ConnectionClosed: {
+                    // A stop the desk asked for (Disconnect / desk stop, or the hub gone): the bridge's own logout closes
+                    // the connections, not an outage, so not reported as one ("stopped" follows). A forced logout or any
+                    // other stop is a real loss and is still reported at once (the hub empties the books).
+                    string why = StopReason; bool stopping = why == "operator-stop" || why == "server-heartbeat-lost";
+                    if (md) { Md = false; Interlocked.Exchange(ref LastMdLoss, Stopwatch.GetTimestamp()); if (!stopping) Status("reconnecting", "disconnect", "market-data"); }
+                    if (ih) { Ih = false; if (!stopping) Status("reconnecting", "disconnect", "history"); }
+                    break; }
                 case AlertType.QuietHeartbeat: Status("degraded", "quiet-heartbeat", md ? "market-data" : ih ? "history" : "other", x); break;
                 case AlertType.ForcedLogout: Stop("forced-logout"); break;
                 case AlertType.LoginFailed: Stop("login-rejected"); break;
@@ -277,18 +307,18 @@ namespace TradeDesk.RithmicBridge {
                 bool aggregated;
                 lock (c.Gate) aggregated = c.AggregatorCode == 0;
                 c.Status("connected", "login-complete", aggregated ? "aggregated-feed:mbo-unavailable" : "direct-feed");
-                bool reconnectPending = false;
                 while (c.StopReason == null) {
                     if ((Stopwatch.GetTimestamp() - Interlocked.Read(ref lastHeartbeat)) / (double)Stopwatch.Frequency > HeartbeatSeconds) { c.Stop("server-heartbeat-lost"); break; }
                     if (output.Failure != null) { c.Stop(output.Failure); break; }
-                    if (!c.Md) {
-                        reconnectPending = true;
+                    bool mdUp = c.Md;
+                    if (!mdUp) {
                         long lost = Interlocked.Read(ref c.LastMdLoss);
                         if (lost != 0 && (Stopwatch.GetTimestamp() - lost) / (double)Stopwatch.Frequency > ReloginGraceSeconds) { c.Stop("market-data-unrecovered"); break; }
-                    } else if (reconnectPending) {
+                    }
+                    if (c.Recovery.Due(mdUp)) {
                         // SDK recovered the session: re-establish every subscription and request
                         // fresh book images. The desk server back-fills the trade gap.
-                        reconnectPending = false; Resubscribe(engine, c, aggregated);
+                        Resubscribe(engine, c, aggregated);
                         c.Status("connected", "resubscribed", "books-rebuilding");
                     }
                     Command command;
