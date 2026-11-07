@@ -27,7 +27,7 @@ Every time Rithmic's market-data connection re-logged in inside a running bridge
 
 ## Cause
 
-### 1. Price books left empty: established, fixed
+### 1. Price books left empty: mechanism found, fixed offline, not yet confirmed live
 
 A market-data outage makes the hub empty every Rithmic book and wait for new snapshots. That part is correct: updates were lost.
 
@@ -43,6 +43,8 @@ No "quiet heartbeat" alert appears in any hub log kept on this PC (November 1 on
 
 **The fix does not depend on which.** The re-login itself now sets a flag in the bridge that the loop acts on: one `Resubscribe` per recovery, whether or not a check saw the connection down.
 
+**What to expect after the next re-login, on current evidence:** the new code re-subscribes 0–50 ms after the re-login. In that window the price books came back every time (117 of 117), and the order books never did (0 of 117, item 2). So the price books should now recover by themselves, and the order books will most likely still stay "rebuilding" until Disconnect → Connect.
+
 ### 2. Order books left "rebuilding" after a same-process re-subscription: not established, not fixed
 
 `Resubscribe` asks for the order-book snapshot (`rebuildDboBook`) the same way a fresh start does. After a re-login inside the same process, it was answered:
@@ -53,7 +55,7 @@ No error, no refusal (no `SE` line, no rebuild end with a code) and no log line 
 
 **Possible explanation, unconfirmed:** a request sent while the SDK is still re-sending its own subscriptions is lost. Two episodes cannot establish that, and the bridge records nothing that would.
 
-**So no workaround is built:** no delay, no repeated request. Asking for snapshots again and again is what the vendor's guide warns against. The order book stays honestly marked "rebuilding" (not "ready") until its snapshot and rebuild end arrive. **Disconnect Rithmic → Connect Rithmic** in the Connection dialog still restores it.
+**So no workaround is built:** no delay, no repeated request. Asking for snapshots again and again is what the vendor's guide warns against. The order book stays honestly marked "rebuilding" (not "ready") until its snapshot and rebuild end arrive. **Disconnect Rithmic → Connect Rithmic** in the Connection dialog still restores it. Whether to try a single, slightly delayed order-book request after a re-login is a decision for Kevin, best made after the new log lines have recorded a few re-logins.
 
 ### 3. A history-connection outage emptied the books: a related path, fixed
 
@@ -66,15 +68,17 @@ This path does **not** appear in the six episodes: each had a market-data re-log
 ## What changed
 
 **Bridge (`scripts/rithmic_bridge/Worker.cs`)**
-- `MdRecovery`: a market-data re-login sets a flag on the SDK's thread. The main loop runs `Resubscribe` once per recovery: after a re-login, or after a disconnection a check did see. Several re-logins before one check count as one, and nothing runs while the connection is down.
+- `MdRecovery`: a market-data re-login sets a flag on the SDK's thread. The main loop runs `Resubscribe` once per recovery: after a re-login, or after a disconnection a check did see. Several re-logins before one check count as one. It does not run while a check sees the connection down. A break right after a check can still catch a `Resubscribe`; that one may fail, and the next re-login asks again.
+- "relogin" is written before the flag is set, so "resubscribed" always follows it in the hub and in `server.log`.
 - `Resubscribe` itself is unchanged.
 - A history re-login reports `S connected history-relogin history`.
 
 **Hub (`server/desk/service.mjs`)**
 - `sourceState`: a `reconnecting` status for the history connection, with the bridge process running, no longer empties the books. Once the process is gone, every `reconnecting` still does.
+- `sourceState`: `connected — relogin (market-data)` empties the books too and makes them wait for snapshots, without un-subscribing. A market-data re-login proves updates were lost, even if no market-data "reconnecting" came first, for example after a history-only one. Without this, an order book could have stayed "ready" with orders that are gone (independent review, finding 1).
 - **Diagnostics, narrowly for this defect:**
   - `server.log` now has one line for each recovery step: `[desk] rithmic reconnecting — disconnect (market-data)`, `connected — relogin (market-data)`, `connected — resubscribed (books-rebuilding)`, `connected — history-relogin (history)`. None of these were logged before.
-  - 60 s after each "resubscribed" there is one line, for example `[desk] rithmic 60 s after resubscribed: price books ready 13/13; order books ready 0/13 (waiting: CME:ESZ6, …)`. It changes nothing on screen.
+  - 60 s after a re-subscription (one line for a burst of them) there is one line, for example `[desk] rithmic 60 s after resubscribed: price books ready 13/13; order books ready 0/13 (waiting: CME:ESZ6, …)`. It changes nothing on screen. It is not written once the bridge process has ended or the desk is stopping.
 
 **Not changed:** the hub's market-data reconnect handling, the recorder, the recordings, settings and the UI.
 
@@ -92,17 +96,23 @@ All offline.
   - the statuses are otherwise unchanged.
 
 **Hub**
-- **`tests/desk-rithmic-relogin-books.test.mjs`: 4/4**, run with a fake bridge process:
+- **`tests/desk-rithmic-relogin-books.test.mjs`: 6/6**, run with a fake bridge process:
+  - a market-data re-login after a history-only outage empties the books, so no stale order book is shown "ready";
+  - no 60 s line once the bridge process has ended or the desk stop has begun;
   - books emptied at a market-data outage and restored only by the snapshots that follow "resubscribed";
   - an order book without its snapshot stays "rebuilding" in what windows are sent;
   - three recoveries in a row: one 60 s line for the burst, and a late snapshot still completes the book;
   - a history-only outage keeps both books, re-sends nothing and returns to "connected";
   - with the bridge process gone, "reconnecting" still empties the books;
   - the server.log lines.
-- **The same 4 tests against `main`'s hub: 3 fail**, as expected: the history outage empties the books, and the log lines are missing.
-- **The 10 existing test files that touch source status or the bridge: 87/87 with the new file.**
+- **The first 4 tests against `main`'s hub: 3 fail**, as expected: the history outage empties the books, and the log lines are missing.
+- **The 10 existing test files that touch source status or the bridge, with the new file:** 87/87 on the first commit, 89/89 after the review fixes.
 
-**Local gate and independent review:** in the PR, on the final head.
+**Independent review** (a fresh reviewer, on `a83aed6`): "ready", no blockers.
+- Findings 1, 2, 3, 6 and 7 are fixed here: the stale-order-book path, the status order, the wording, the check after a stop, and one line per burst.
+- Findings 4 and 5 are recorded under Limits.
+
+**Local gate and the review of the final head:** in the PR.
 
 ## What stays unproven until a live re-login
 
@@ -144,4 +154,5 @@ These are offline results, not live acceptance. The confirmation needs a re-logi
 
 - **Item 2 is open:** the order-book snapshot after a same-process re-subscription. The cause stays uncertain.
 - **The reason the bridge's loop missed the six outages is not known.** The fix works either way.
+- **The bridge's main loop itself (`Run`) is checked by reading only.** The offline checks call the recovery flag's logic directly, and the hub tests use a fake bridge for the statuses; `Run` needs a logged-in SDK.
 - Bridge checks and hub tests are offline. Nothing here is live acceptance, and no acceptance count changes (154 of 221).

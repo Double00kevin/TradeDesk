@@ -27,6 +27,7 @@ namespace TradeDesk.RithmicBridge {
         public void LoggedInAgain() { Interlocked.Exchange(ref relogins, 1); }
         // Main loop, once a turn, with the market-data state it read: true once per recovery, when the connection is up
         // and it logged in again or was seen down since the last Resubscribe. Several re-logins before a turn are one.
+        // Best effort against a new break right after the read: that Resubscribe may fail, and the next re-login asks again.
         public bool Due(bool md) {
             if (!md) { down = true; return false; }
             bool relogin = Interlocked.Exchange(ref relogins, 0) == 1;
@@ -71,7 +72,8 @@ namespace TradeDesk.RithmicBridge {
             bool md = x.ConnectionId == ConnectionId.MarketData, ih = x.ConnectionId == ConnectionId.History;
             switch (x.AlertType) {
                 case AlertType.LoginComplete:
-                    if (md) { bool again = MdEverLoggedIn; if (again) Recovery.LoggedInAgain(); Md = true; MdEverLoggedIn = true; if (again) Status("connected", "relogin", "market-data"); }
+                    // "relogin" is written before the loop can see the re-login, so "resubscribed" always follows it.
+                    if (md) { bool again = MdEverLoggedIn; if (again) { Status("connected", "relogin", "market-data"); Recovery.LoggedInAgain(); } Md = true; MdEverLoggedIn = true; }
                     // The history connection carries no book or live data: its own recovery needs no Resubscribe. It is
                     // reported so the source does not stay "reconnecting" after a history-only outage (the desk keeps the
                     // books through one: server/desk/service.mjs sourceState); while market data is down that recovery reports.

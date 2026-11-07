@@ -287,6 +287,7 @@ export class DeskService {
     const closesAtStop = [...this.closingReplays];
     for (const t of this.timers) clearInterval(t);
     for (const t of this.recoveryChecks?.values() || []) clearTimeout(t);
+    this.recoveryChecks?.clear();
     this.stallWatch.stop();
     // Every step runs even when an earlier one fails; the failures are logged and reported together at the end.
     // The report says what each step actually did; it is returned (clean stop) or attached to the error
@@ -586,13 +587,19 @@ export class DeskService {
     // The bridge's own history-connection outage, its process running: history carries no book or live data, so the books
     // stand (before November 2026 every book of the source was emptied and waited for an image nothing would request).
     const historyOnly = state === 'reconnecting' && detail === 'history' && exit === undefined && Boolean(this.sources.get(name)?.child);
-    if (!historyOnly && (state === 'stopped' || state === 'error' || state === 'reconnecting' || state === 'unavailable')) {
+    // A market-data re-login proves its updates were lost while it was down, whether or not a "reconnecting" for it came
+    // first: the books wait for the images the bridge's re-subscription asks for (it writes "relogin" before it can
+    // re-subscribe, so those images always follow this). Nothing is un-subscribed.
+    const mdRelogin = state === 'connected' && reason === 'relogin' && detail === 'market-data';
+    const ended = !mdRelogin && (state !== 'reconnecting' || !this.sources.get(name)?.child);
+    const gone = ['stopped', 'error', 'unavailable'].includes(state) || (state === 'reconnecting' && !this.sources.get(name)?.child);
+    if (gone && this.recoveryChecks?.has(name)) { clearTimeout(this.recoveryChecks.get(name)); this.recoveryChecks.delete(name); } // its markets are no longer subscribed: no count to give
+    if (mdRelogin || (!historyOnly && (state === 'stopped' || state === 'error' || state === 'reconnecting' || state === 'unavailable'))) {
       // The bridge process has ended (not the bridge's own market-data reconnect, which keeps its
       // subscriptions): its markets need subscribing again when a new process logs in.
-      const ended = state !== 'reconnecting' || !this.sources.get(name)?.child;
       for (const m of this.markets.values()) {
         if (m.source !== name || String(m.id).startsWith('replay-')) continue; // replay markets are not this source's live markets
-        m.book.state = 'empty'; m.mbo.state = 'empty'; m.awaitBookImage(name + ' ' + state); if (ended) { m.bookRefused = null; m.sourceAlert = null; } // a new process asks for the book again (its image comes first) and reports a service error again if it recurs
+        m.book.state = 'empty'; m.mbo.state = 'empty'; m.awaitBookImage(name + ' ' + (mdRelogin ? 'relogin' : state)); if (ended) { m.bookRefused = null; m.sourceAlert = null; } // a new process asks for the book again (its image comes first) and reports a service error again if it recurs
         this.bookMakers.clear(m.id); // the maker names belong to the image the source no longer stands behind
         if (ended && m.subscribed) { m.subscribed = false; m.subscription = { state: 'waiting', reason: name + ' ' + state }; }
         this.resnapshot(m);
@@ -608,6 +615,7 @@ export class DeskService {
    * same-process re-subscription). A newer re-subscription replaces a pending check.
    */
   checkRecoveryLater(name) {
+    if (this.stopping) return; // nothing is checked after the desk's stop began
     const checks = this.recoveryChecks ??= new Map();
     clearTimeout(checks.get(name));
     const timer = setTimeout(() => { checks.delete(name); console.log(this.recoveryLine(name)); }, this.recoveryCheckMs ?? RECOVERY_CHECK_MS);

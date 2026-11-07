@@ -129,3 +129,30 @@ test('once the bridge process is gone, a reconnecting status empties the books w
     assert.equal(books(es), 'empty/empty');
   } finally { console.log = log; }
 });
+
+test('a market-data re-login with no market-data outage reported first (after a history-only one) still empties the books: no stale order book shown ready', async t => {
+  const { es, sf, b } = await deskWithBridge(t);
+  b.say(['S', 'reconnecting', 'disconnect', 'history']); await tick();
+  assert.deepEqual([books(es), books(sf)], ['ready/ready', 'ready/ready']);
+  b.say(['S', 'connected', 'relogin', 'market-data']); await tick();
+  assert.deepEqual([books(es), books(sf)], ['empty/empty', 'empty/empty'], 'the re-login proves updates were lost');
+  b.say(['S', 'connected', 'resubscribed', 'books-rebuilding']);
+  b.say(QI('CME:ESZ6', T0 + 2)); b.say(D('CME:ESZ6', 'N', 4, T0 + 3, 'U')); await tick();
+  assert.equal(books(es), 'ready/rebuilding', 'price book from its new image; the order book is not shown ready without its own');
+  assert.equal(books(sf), 'empty/empty');
+});
+
+test('the 60 s check: none once the bridge process has ended, none after the desk stop began', async t => {
+  const { desk, b, recovery } = await deskWithBridge(t);
+  b.say(['S', 'reconnecting', 'disconnect', 'market-data']); b.say(['S', 'connected', 'relogin', 'market-data']); b.say(['S', 'connected', 'resubscribed', 'books-rebuilding']);
+  await tick();
+  assert.equal(desk.recoveryChecks.size, 1);
+  b.emit('exit', 10); await tick(); // the supervisor's own "reconnecting" with an exit code: the process is gone
+  assert.equal(desk.recoveryChecks.size, 0);
+  for (let i = 0; i < 6; i++) await tick();
+  assert.deepEqual(recovery(), []);
+  desk.stopping = true;
+  desk.handle('rithmic', ['S', 'connected', 'resubscribed', 'books-rebuilding']);
+  assert.equal(desk.recoveryChecks.size, 0);
+  desk.stopping = false;
+});
