@@ -419,7 +419,7 @@ export class DeskService {
       case 'OL': case 'IU': if (request) this.finish(name, line[1], { exchanges: line[3], products: line[4], expirations: line[5], instruments: (line[6] || []).map(refFields) }, line[2]); return;
       case 'VAP': if (request) this.finish(name, line[1], { prices: line[4], volumes: line[5] }, line[3]); return;
       case 'BAR': if (request) request.rows.push(line); return;
-      case 'BARE': if (request) this.finish(name, line[1], request.rows, line[3]); return;
+      case 'BARE': if (request) { if (line[3] !== 0 && line[3] !== 7 && line[3] != null) request.rows.refused = line[3]; this.finish(name, line[1], request.rows, line[3]); } return; // a refusal (not rp 7, no data) travels with the rows: the chart says it (V1 reconciliation 7A3)
       case 'HTE': {
         const market = this.markets.get(name + '|' + line[2]);
         if (market) { if (market.mergeQueue) market.mergeQueue.push({ name, line }); else this.mergeLive(name, market, line[1], line[3]); } // that request's window only
@@ -760,10 +760,10 @@ export class DeskService {
             const capS = Math.floor(replay.session.firstUs / 1e6);
             const rows = await this.request(replay.session.source === 'schwab' ? 'schwab' : replay.session.source, { op: 'bars', ex: exchange, sym: symbol, type: m.type, period: m.period || 1, start: Math.min(m.start, capS), end: Math.min(m.end, capS), profile: m.profile, startDate: m.startDate, endDate: m.endDate }, 300000)
               .catch(e => { throw Error('History for replay: ' + e.message); });
-            return reply({ ok: true, rows: clampReplayBars(rows, replay.session.firstUs) });
+            return reply({ ok: true, rows: clampReplayBars(rows, replay.session.firstUs), ...(rows.refused != null ? { refused: rows.refused } : {}) });
           }
           const rows = await this.request(this.sources.has(source) ? source : exchange === 'US' ? 'schwab' : 'rithmic', { op: 'bars', ex: exchange, sym: symbol, type: m.type, period: m.period || 1, start: m.start || 0, end: m.end || 0, startDate: m.startDate, endDate: m.endDate, profile: Boolean(m.profile), range: m.range }, 300000);
-          return reply({ ok: true, rows });
+          return reply({ ok: true, rows, ...(rows.refused != null ? { refused: rows.refused } : {}) });
         }
         case 'tick-history': return reply(await tickHistoryRequest(this, m)); // F06.04 (DEFINITIONS #tick-history)
         case 'level': {
