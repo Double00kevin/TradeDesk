@@ -80,9 +80,10 @@ namespace TradeDesk.RithmicBridge {
                     if (ih) { bool again = IhEverLoggedIn; Ih = true; IhEverLoggedIn = true; if (again && Md) Status("connected", "history-relogin", "history"); }
                     break;
                 case AlertType.ConnectionBroken: case AlertType.ConnectionClosed: {
-                    // Once the bridge is stopping, its own logout closes the connections: not an outage, so not reported
-                    // as one (the "stopped" status follows); server.log keeps "disconnect" lines for real outages only.
-                    bool stopping = StopReason != null;
+                    // A stop the desk asked for (Disconnect / desk stop, or the hub gone): the bridge's own logout closes
+                    // the connections, not an outage, so not reported as one ("stopped" follows). A forced logout or any
+                    // other stop is a real loss and is still reported at once (the hub empties the books).
+                    string why = StopReason; bool stopping = why == "operator-stop" || why == "server-heartbeat-lost";
                     if (md) { Md = false; Interlocked.Exchange(ref LastMdLoss, Stopwatch.GetTimestamp()); if (!stopping) Status("reconnecting", "disconnect", "market-data"); }
                     if (ih) { Ih = false; if (!stopping) Status("reconnecting", "disconnect", "history"); }
                     break; }

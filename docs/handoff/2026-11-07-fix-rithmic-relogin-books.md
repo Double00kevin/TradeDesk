@@ -72,7 +72,7 @@ This path does **not** appear in the six episodes: each had a market-data re-log
 - "relogin" is written before the flag is set, so "resubscribed" always follows it in the hub and in `server.log`.
 - `Resubscribe` itself is unchanged.
 - A history re-login reports `S connected history-relogin history`.
-- Once the bridge is stopping, its own logout no longer reports "disconnect", so `server.log` keeps those lines for real outages.
+- After a stop the desk asked for (Disconnect, desk stop, hub heartbeat lost), the bridge's own logout no longer reports "disconnect", so `server.log` keeps those lines for real outages. A forced logout or any other stop still reports it at once.
 
 **Hub (`server/desk/service.mjs`)**
 - `sourceState`: a `reconnecting` status for the history connection, with the bridge process running, no longer empties the books. Once the process is gone, every `reconnecting` still does.
@@ -89,13 +89,13 @@ All offline.
 
 **Bridge**
 - Compiled from the branch sources with the Windows .NET Framework `csc.exe` into the session scratchpad. The SDK assembly was read from the live folder after its SHA-256 check; nothing logged in, and the live bridge build was untouched.
-- **`BridgeChecks.exe`: ALL BRIDGE CHECKS PASSED** (38), including 5 new checks. They feed real SDK `AlertInfo` objects into the callbacks:
+- **`BridgeChecks.exe`: ALL BRIDGE CHECKS PASSED** (39), including 6 new checks. They feed real SDK `AlertInfo` objects into the callbacks:
   - a re-login between two loop checks leads to one `Resubscribe` (the November 6 case);
   - so does an outage a check saw, and two re-logins before a check;
   - nothing is due while the connection is down;
   - a history-only outage asks for none and reports `history-relogin` only while market data is up;
   - the statuses are otherwise unchanged;
-  - the bridge's own logout while stopping reports no outage.
+  - the bridge's own logout after an operator stop reports no outage; a forced logout's does.
 
 **Hub**
 - **`tests/desk-rithmic-relogin-books.test.mjs`: 7/7**, run with a fake bridge process:
@@ -117,6 +117,10 @@ All offline.
 
 **Second independent review** (another fresh reviewer, on `8815622`): "ready", no blocker or should-fix.
 - Fixed: the November 5–6 outage start time (23:14 CT on November 5, not "00:14 CT November 6", also corrected in the November 6 report, STATUS and the PR #158 report), "within 0.08 s", the timing wording, "minutes to hours", the logout not reported as an outage, and a newer outage dropping a pending count.
+
+**Third independent review** (another fresh reviewer, on `449239a`): "ready", no blocker or should-fix.
+- Fixed: the "disconnect" status is hidden only after a stop the desk asked for, never after a forced logout (finding 1, introduced by the previous fix); the protocol wording; a stale comment.
+- Recorded under Limits: the history/market-data thread nit.
 
 **Local gate and the review of the final head:** in the PR.
 
@@ -161,4 +165,5 @@ These are offline results, not live acceptance. The confirmation needs a re-logi
 - **Item 2 is open:** the order-book snapshot after a same-process re-subscription. The cause stays uncertain.
 - **The reason the bridge's loop missed the six outages is not known.** The fix works either way.
 - **The bridge's main loop itself (`Run`) is checked by reading only.** The offline checks call the recovery flag's logic directly, and the hub tests use a fake bridge for the statuses; `Run` needs a logged-in SDK.
+- If the SDK delivers history and market-data alerts on different threads, a history re-login at the instant market data breaks could show the source "connected" briefly until the market-data re-login. The books are not affected (third review, nit).
 - Bridge checks and hub tests are offline. Nothing here is live acceptance, and no acceptance count changes (154 of 221).

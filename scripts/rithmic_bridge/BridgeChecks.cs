@@ -147,7 +147,13 @@ namespace TradeDesk.RithmicBridge {
                 c.Stop("operator-stop");
                 Fire(c, AlertType.ConnectionClosed, ConnectionId.MarketData); Fire(c, AlertType.ConnectionClosed, ConnectionId.History);
             }, false);
-            Check(lines.Count == 0, "the bridge's own logout while stopping is not reported as an outage");
+            Check(lines.Count == 0, "the bridge's own logout after an operator stop is not reported as an outage");
+            lines = Run(delegate(Callbacks c) {
+                Fire(c, AlertType.LoginComplete, ConnectionId.MarketData); Fire(c, AlertType.LoginComplete, ConnectionId.History);
+                Fire(c, AlertType.ForcedLogout, ConnectionId.MarketData);
+                Fire(c, AlertType.ConnectionClosed, ConnectionId.MarketData);
+            }, false);
+            Check(lines.Count == 1 && (string)lines[0][1] == "reconnecting" && (string)lines[0][3] == "market-data", "a forced logout's closed connection is still reported at once");
             // ---- backpressure: a stalled consumer sheds market data but keeps control lines and reports the gap
             OutputPump.MarketDataLimit = 50;
             var stalled = new Capture(); stalled.Block = true; var p2 = new OutputPump(stalled);

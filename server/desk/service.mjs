@@ -596,8 +596,8 @@ export class DeskService {
     const mdLost = mdRelogin || (state === 'reconnecting' && detail === 'market-data'); // a newer outage: the pending count would describe it, not the re-subscription
     if ((gone || mdLost) && this.recoveryChecks?.has(name)) { clearTimeout(this.recoveryChecks.get(name)); this.recoveryChecks.delete(name); } // its markets are no longer subscribed: no count to give
     if (mdRelogin || (!historyOnly && (state === 'stopped' || state === 'error' || state === 'reconnecting' || state === 'unavailable'))) {
-      // The bridge process has ended (not the bridge's own market-data reconnect, which keeps its
-      // subscriptions): its markets need subscribing again when a new process logs in.
+      // Every book waits for a new image. Only when the bridge process has ended (`ended`; not the bridge's own reconnect
+      // or a market-data relogin, which keep their subscriptions) do its markets need subscribing again by a new process.
       for (const m of this.markets.values()) {
         if (m.source !== name || String(m.id).startsWith('replay-')) continue; // replay markets are not this source's live markets
         m.book.state = 'empty'; m.mbo.state = 'empty'; m.awaitBookImage(name + ' ' + (mdRelogin ? 'relogin' : state)); if (ended) { m.bookRefused = null; m.sourceAlert = null; } // a new process asks for the book again (its image comes first) and reports a service error again if it recurs
