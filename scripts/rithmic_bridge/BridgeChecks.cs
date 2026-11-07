@@ -30,6 +30,7 @@ namespace TradeDesk.RithmicBridge {
     public static class BridgeChecks {
         static int failures;
         static void Check(bool ok, string name) { Console.WriteLine((ok ? "ok   " : "FAIL ") + name); if (!ok) failures++; }
+        static void Fire(Callbacks c, AlertType type, ConnectionId id) { var a = new AlertInfo(); a.AlertType = type; a.ConnectionId = id; c.Alert(a); }
         static List<object[]> Run(Action<Callbacks> act, bool subscribe) {
             var cap = new Capture(); var pump = new OutputPump(cap); var c = new Callbacks(pump);
             if (subscribe) lock (c.Gate) c.Subs["CME:ESZ6"] = new Sub { Exchange = "CME", Symbol = "ESZ6", Depth = true, Mbo = true };
@@ -107,6 +108,40 @@ namespace TradeDesk.RithmicBridge {
             Check(lines.Count == 3 && (string)lines[0][0] == "SE" && (string)lines[0][1] == "COMEX:HGZ6" && (string)lines[0][2] == "market-data" && (string)lines[0][3] == "The subscription to this instrument has been aborted. (mrv error : 13)" && Convert.ToInt64(lines[0][4]) == 13, "service error naming an instrument: SE with key, detail, text and code; no source status");
             Check((string)lines[1][0] == "SE" && (string)lines[1][1] == "CME:ESZ6" && (string)lines[1][2] == "history" && lines[1][3] == null && Convert.ToInt64(lines[1][4]) == 7, "SE on the history connection: no text is null");
             Check((string)lines[2][0] == "S" && (string)lines[2][1] == "degraded" && (string)lines[2][2] == "service-error" && (string)lines[2][3] == "market-data" && (string)lines[2][4] == "<user>: service unavailable" && Convert.ToInt64(lines[2][5]) == 9, "service error naming no instrument still degrades the source");
+            // ---- re-login recovery (November 7, 2026): a market-data re-login asks the main loop for Resubscribe whether or not a
+            // loop turn saw the connection down; a history-only outage asks for none and reports its recovery.
+            {
+                var cap = new Capture(); var pump = new OutputPump(cap); var c = new Callbacks(pump); var due = new List<bool>();
+                Fire(c, AlertType.LoginComplete, ConnectionId.MarketData); Fire(c, AlertType.LoginComplete, ConnectionId.History);
+                due.Add(c.Recovery.Due(c.Md));                                                                       // 0 first login: nothing due
+                Fire(c, AlertType.ConnectionBroken, ConnectionId.MarketData); Fire(c, AlertType.LoginComplete, ConnectionId.MarketData);
+                due.Add(c.Recovery.Due(c.Md)); due.Add(c.Recovery.Due(c.Md));                                        // 1-2 outage between two turns: once
+                Fire(c, AlertType.ConnectionBroken, ConnectionId.MarketData);
+                due.Add(c.Recovery.Due(c.Md)); due.Add(c.Recovery.Due(c.Md));                                        // 3-4 seen down: not yet
+                Fire(c, AlertType.LoginComplete, ConnectionId.MarketData);
+                due.Add(c.Recovery.Due(c.Md)); due.Add(c.Recovery.Due(c.Md));                                        // 5-6 back: once
+                Fire(c, AlertType.ConnectionBroken, ConnectionId.MarketData); Fire(c, AlertType.LoginComplete, ConnectionId.MarketData);
+                Fire(c, AlertType.ConnectionBroken, ConnectionId.MarketData); Fire(c, AlertType.LoginComplete, ConnectionId.MarketData);
+                due.Add(c.Recovery.Due(c.Md)); due.Add(c.Recovery.Due(c.Md));                                        // 7-8 two re-logins before a turn: once
+                Fire(c, AlertType.ConnectionBroken, ConnectionId.MarketData); Fire(c, AlertType.LoginComplete, ConnectionId.MarketData); Fire(c, AlertType.ConnectionBroken, ConnectionId.MarketData);
+                due.Add(c.Recovery.Due(c.Md));                                                                       // 9 re-login then down again: not while down
+                Fire(c, AlertType.LoginComplete, ConnectionId.MarketData);
+                due.Add(c.Recovery.Due(c.Md)); due.Add(c.Recovery.Due(c.Md));                                        // 10-11 then once
+                Fire(c, AlertType.ConnectionBroken, ConnectionId.History); Fire(c, AlertType.LoginComplete, ConnectionId.History);
+                due.Add(c.Recovery.Due(c.Md));                                                                       // 12 history only: nothing due
+                Fire(c, AlertType.ConnectionBroken, ConnectionId.MarketData); Fire(c, AlertType.ConnectionBroken, ConnectionId.History);
+                Fire(c, AlertType.LoginComplete, ConnectionId.History); Fire(c, AlertType.LoginComplete, ConnectionId.MarketData);
+                due.Add(c.Recovery.Due(c.Md));                                                                       // 13 both down, history back first: once, for market data
+                pump.Drain(5000); var all = cap.Lines(); var tail = all.GetRange(all.Count - 5, 5); // the last five statuses: the history steps
+                Check(string.Join(",", due.ConvertAll(b => b ? "1" : "0").ToArray()) == "0,1,0,0,0,1,0,1,0,0,1,0,0,1", "re-login: Resubscribe due once per recovery, seen down or not, never while down or for history");
+                string first = string.Join(" ", all.GetRange(0, 4).ConvertAll(l => (string)l[1] + "/" + (string)l[2] + "/" + (string)l[3]).ToArray());
+                Check(first == "reconnecting/disconnect/market-data connected/relogin/market-data reconnecting/disconnect/market-data connected/relogin/market-data", "re-login: statuses unchanged (reconnecting, then relogin)");
+                string hist = string.Join(" ", tail.ConvertAll(l => (string)l[1] + "/" + (string)l[2] + "/" + (string)l[3]).ToArray());
+                Check(hist == "reconnecting/disconnect/history connected/history-relogin/history reconnecting/disconnect/market-data reconnecting/disconnect/history connected/relogin/market-data",
+                    "history re-login: reported as connected only while market data is up");
+                var bare = new MdRecovery(); bool b0 = bare.Due(false), b1 = bare.Due(true), b2 = bare.Due(true);
+                Check(!b0 && b1 && !b2, "a disconnection a loop turn saw still leads to one Resubscribe (as before)");
+            }
             // ---- backpressure: a stalled consumer sheds market data but keeps control lines and reports the gap
             OutputPump.MarketDataLimit = 50;
             var stalled = new Capture(); stalled.Block = true; var p2 = new OutputPump(stalled);

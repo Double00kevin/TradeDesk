@@ -39,7 +39,7 @@ import { WindowsCredStore } from './credstore.mjs';
 import { sessionStart, sessionKey } from '../../src/core/session.mjs';
 import { journalRequest } from './journal-store.mjs';
 import { splitKey, decimalsFor } from '../../src/core/instrument.mjs';
-import { sourceAlertText, stopCauseText } from '../../src/core/source-status.mjs';
+import { sourceAlertText, sourceStatusText, stopCauseText } from '../../src/core/source-status.mjs';
 import { windowMemoryText, WINDOW_MEMORY_LOG_MS } from '../../src/core/window-memory.mjs';
 import { StallWatch } from './stall-watch.mjs';
 import { loadVerifiedReads, saveVerifiedReads } from './verified-reads.mjs';
@@ -68,6 +68,10 @@ export const WORKER_KEYFRAMES = { everyUs: 3600e6, nearUs: 300e6, nearSpanUs: 36
  */
 export const DURABLE_CHECKPOINT_VERSION = 3;
 const MAX_CLIENT_BACKLOG = 32 * 1024 * 1024;
+// The Rithmic bridge's in-process recovery statuses (Worker.cs): logged one line each (sourceState).
+const RECOVERY_REASONS = new Set(['disconnect', 'relogin', 'resubscribed', 'history-relogin']);
+// How long after "resubscribed" the hub logs which books are ready again (checkRecoveryLater).
+const RECOVERY_CHECK_MS = 60000;
 const gzipAsync = promisify(gzip), gunzipAsync = promisify(gunzip);
 /** Give the event loop one turn (timers, I/O, the bridge heartbeat) between steps of long synchronous work. */
 export const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
@@ -282,6 +286,7 @@ export class DeskService {
     // No Close can start after this point (requests are refused), so the list is bounded by what was in flight.
     const closesAtStop = [...this.closingReplays];
     for (const t of this.timers) clearInterval(t);
+    for (const t of this.recoveryChecks?.values() || []) clearTimeout(t);
     this.stallWatch.stop();
     // Every step runs even when an earlier one fails; the failures are logged and reported together at the end.
     // The report says what each step actually did; it is returned (clean stop) or attached to the error
@@ -561,6 +566,10 @@ export class DeskService {
     // Every stop, error, exit or restart of a source: one server.log line with its cause, reason id and exit code
     // (docs/LIVE_PROTOCOL.md#bridge-supervision).
     else if ((['stopped', 'error', 'unavailable'].includes(state) || exit !== undefined) && !(before?.state === state && before?.reason === reason && before?.detail === detail && before?.exit === exit)) console.log(sourceStopLine(name, this.sourceStatus[name])); // a repeat of the same status is not logged again
+    // The bridge's own connection recovery inside one process (Worker.cs Alert / Run): one line per step, so a re-login
+    // that was not followed by "resubscribed" can be seen afterwards (November 2026: none of these were logged).
+    else if (exit === undefined && RECOVERY_REASONS.has(reason) && !(before?.state === state && before?.reason === reason && before?.detail === detail)) console.log('[desk] ' + name + ' ' + sourceStatusText(this.sourceStatus[name], name));
+    if (state === 'connected' && reason === 'resubscribed') this.checkRecoveryLater(name);
     // The source can take subscriptions while connected or degraded (a service-error alert while logged
     // in). After a relogin every instrument is re-sent (the bridge keeps its own subscriptions and
     // back-fills from the last trade); otherwise instruments not subscribed yet are subscribed now —
@@ -574,7 +583,10 @@ export class DeskService {
         else { const m = this.markets.get(entry.id); if (!m?.subscribed && m?.subscription?.state !== 'refused') void this.subscribe(entry.id, entry, false); } // a refused one waits for the user to watch it again
       }
     }
-    if (state === 'stopped' || state === 'error' || state === 'reconnecting' || state === 'unavailable') {
+    // The bridge's own history-connection outage, its process running: history carries no book or live data, so the books
+    // stand (before November 2026 every book of the source was emptied and waited for an image nothing would request).
+    const historyOnly = state === 'reconnecting' && detail === 'history' && exit === undefined && Boolean(this.sources.get(name)?.child);
+    if (!historyOnly && (state === 'stopped' || state === 'error' || state === 'reconnecting' || state === 'unavailable')) {
       // The bridge process has ended (not the bridge's own market-data reconnect, which keeps its
       // subscriptions): its markets need subscribing again when a new process logs in.
       const ended = state !== 'reconnecting' || !this.sources.get(name)?.child;
@@ -587,6 +599,28 @@ export class DeskService {
       }
     }
     this.broadcastStatus();
+  }
+  /**
+   * RECOVERY_CHECK_MS after the bridge re-subscribed inside its process (status "resubscribed"), one server.log line: how
+   * many of the source's live markets have their price book and their order book ready again, naming those still waiting.
+   * It changes nothing — a book that has not had its image stays "rebuilding" / "empty" on screen — and it is the evidence
+   * for the open question of docs/handoff/2026-11-07-fix-rithmic-relogin-books.md (the order book's image after a
+   * same-process re-subscription). A newer re-subscription replaces a pending check.
+   */
+  checkRecoveryLater(name) {
+    const checks = this.recoveryChecks ??= new Map();
+    clearTimeout(checks.get(name));
+    const timer = setTimeout(() => { checks.delete(name); console.log(this.recoveryLine(name)); }, this.recoveryCheckMs ?? RECOVERY_CHECK_MS);
+    timer.unref?.(); checks.set(name, timer);
+  }
+  recoveryLine(name) {
+    const live = [...this.markets.values()].filter(m => m.source === name && m.subscribed && !String(m.id).startsWith('replay-'));
+    const priced = live.filter(m => m.depth), ordered = this.sourceStatus[name]?.aggregated ? [] : live.filter(m => m.wantMbo);
+    const waiting = list => list.length ? ' (waiting: ' + list.map(m => m.key).join(', ') + ')' : '';
+    const pWait = priced.filter(m => m.book.state !== 'ready'), oWait = ordered.filter(m => m.mbo.state !== 'ready');
+    const seconds = Math.round((this.recoveryCheckMs ?? RECOVERY_CHECK_MS) / 1000);
+    return '[desk] ' + name + ' ' + seconds + ' s after resubscribed: price books ready ' + (priced.length - pWait.length) + '/' + priced.length + waiting(pWait)
+      + '; order books ready ' + (ordered.length - oWait.length) + '/' + ordered.length + waiting(oWait);
   }
 
   /**

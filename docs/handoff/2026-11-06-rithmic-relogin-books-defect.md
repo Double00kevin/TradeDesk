@@ -2,6 +2,11 @@
 
 Documentation only. Kevin, November 6: record the observed failures as an open recovery defect, separate from PR #158. The underlying cause is not resolved, and today's successful recovery does not close it. No code, test, reconnect or restart was part of this change.
 
+**November 7, `fix/rithmic-relogin-books` ([handoff](2026-11-07-fix-rithmic-relogin-books.md)); not merged or installed, waiting for Kevin's decision.**
+- **Empty price books: cause found and fixed.** The bridge asked for fresh snapshots only if its loop happened to see the connection down. Six recorded re-logins were missed that way. A re-login now always leads to the re-subscription.
+- **A history-connection outage no longer empties the books.**
+- **Still open:** order books that stay "rebuilding" after a same-process re-subscription. The cause is not established; Disconnect → Connect remains the recovery.
+
 ## What happens
 
 After Rithmic's market-data connection drops and logs back in within the same bridge process, the desk's books are not fully restored. While the desk waits for a fresh snapshot of a book, it drops the book updates; trades and the recording are not affected.
