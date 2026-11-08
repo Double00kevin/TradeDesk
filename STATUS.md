@@ -123,7 +123,7 @@ A row can appear in more than one group.
   - Evidence: `runtime\claude-evidence\rithmic-books-and-history-20261106.md` on the desk PC.
 
 **Needs Kevin** (batched; only decisions, spending, logins and physical checks — engineering problems stay with Claude):
-- **Ongoing:**
+- **Ongoing (paused during the November 7 freeze until Kevin resumes; none of these apply meanwhile):**
   - Keep R|Trader Pro logged in (Allow Plug-ins).
   - **Schwab login: renewed — connected since 04:11 CT on November 2** (Schwab asks again within 7 days; the desk warns a day ahead at start; then `.\TradeDesk.cmd schwab-login`). History: the 12:40 CT start on October 31 warned "Your Schwab login expires within a day" (Schwab requires a fresh login every 7 days; last renewed October 25). Schwab is connected now, but once the login lapses the desk shows Schwab disconnected (no quotes, no books, no option chains) until you log in again — a login action, Kevin's. Monday's book-merge check depends on it.
   - During any scheduled endurance run: keep the four test windows unminimized and uncovered, the monitor on and the PC unlocked, for well over half the run.
