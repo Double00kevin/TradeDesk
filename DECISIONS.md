@@ -1,5 +1,8 @@
 <a id="oct10-shared-host-decision"></a>
-## Current decisions — November 3, 2026
+## Current decisions — November 7, 2026
+
+<a id="nov7-project-freeze"></a>
+**Project freeze (Kevin, November 7, 2026).** Kevin is taking a break for a few days. Pause all TradeDesk engineering, tests, deployments, acceptance, monitoring and scheduled work until he explicitly resumes the project; no automatic Sunday/Monday resumption. Claude is authorized to preserve the current state, disable TradeDesk startup and jobs reversibly, stop the desk cleanly and verify shutdown. Kevin closes R|Trader Pro and handles all provider logins. Record the actual outcome before claiming the desk is off. Preserve recordings, code, evidence and accepted results; scope and counts do not change. [Checkpoint](docs/handoff/2026-11-07-project-freeze.md).
 
 <a id="nov3-rithmic-and-schwab-only"></a>
 **Rithmic and Schwab only (Kevin, November 3, 2026).** After the November 2 market-data audit: "simplify everything." The second stock feed added on October 30 is removed entirely (code, tests, settings, install command, cached and recorded data, documents); the desk stays on the Rithmic feed as it works now, with stock charts on Schwab; then the Schwab REST and streaming APIs are fully used for market data, starting with the confirmed defects, "nothing else, no extras." No account data ("I dont track account activity"), no orders. Rows F20.01–F20.05 and F20.07 leave the Complete count: 221 rows, 154 accepted, 67 open. The original texts stay in git history.

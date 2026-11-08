@@ -1,6 +1,15 @@
 <a id="oct10-resume"></a>
 ## Current status — November 7, 2026
 
+**Project frozen by Kevin, November 7, until he explicitly resumes it.** No development, deployment, market-open checks, monitoring or automatic restart during the break. **The desk is off:**
+- **Stopped cleanly** at 20:09 CT on November 7, with `TradeDesk.cmd stop`: recorder closed with 0 failures, the Rithmic bridge logged out and exited.
+- **Nothing left running:** no TradeDesk process or listener on 8740.
+- **Automatic start off:** `\TradeDesk\desk-autostart` disabled (the only enabled TradeDesk task).
+- **Installed build unchanged:** still `35c2ab2`.
+- **Recording gap from 20:09 CT is intentional.**
+
+[Freeze checkpoint, evidence and resume boundary](docs/handoff/2026-11-07-project-freeze.md).
+
 **Goal:** the PROJECT.md Complete scope, i.e. all 221 rows of [ACCEPTANCE](docs/ACCEPTANCE.md) accepted on the desk, in the order of the three [product outcomes](PROJECT.md#product-outcomes) (Kevin, October 26): Foundation (V1) first; after it, the Capabilities work and the committed Differentiation milestones G1–G3 / A1–A3 (custom GEX analytics, embedded AI; [PROJECT](PROJECT.md#differentiation-milestones), outside the 221 count until their acceptance contracts exist, not yet authorized for implementation) prioritized together by analytical value, dependencies and practical importance. TradeDesk is Kevin's own platform; the DeepCharts products are references ([vision](PROJECT.md#product-vision)). Analysis only, any instrument, on live Rithmic (R|Trader Pro, Allow Plug-ins) plus Schwab. **Commits and install history:** `git log` and the handoffs.
 
 **Accepted on the desk: 154 of 221.** Features 49/89, E records 17/28, additional capabilities 5/16, study inventory 83/88. Per-row evidence is in the [PROJECT](PROJECT.md) notes ("Accepted on the desk October …"); the list and its sources are in the [acceptance status](docs/handoff/2026-10-24-acceptance-status.md).

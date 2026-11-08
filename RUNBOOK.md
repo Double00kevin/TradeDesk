@@ -1,5 +1,12 @@
 <a id="oct10-launch-stop"></a>
-## Start, stop and live check — October 10, 2026
+## Start, stop and live check — November 7, 2026
+
+**Freeze in effect (Kevin, November 7):** keep TradeDesk stopped and project startup/jobs disabled until Kevin explicitly resumes. Done and verified on November 7:
+- `\TradeDesk\desk-autostart` disabled at 20:08 CT;
+- desk stopped cleanly at 20:09 CT;
+- no TradeDesk process or 8740 listener left.
+
+Results, evidence and how to restore the task are in the [freeze handoff](docs/handoff/2026-11-07-project-freeze.md). The normal start instructions below are for a later authorized resume, not an instruction to start now.
 
 Windows PowerShell 5.1 or a double-click; no administrator rights.
 
@@ -7,7 +14,7 @@ Windows PowerShell 5.1 or a double-click; no administrator rights.
 |---|---|
 | Start / reopen the window | `TradeDesk.cmd` |
 | Automatic start | Windows task `\TradeDesk\desk-autostart`, enabled: 30 s after Kevin signs in to Windows, as his normal user; leaves a running desk alone; declines every provider login prompt; nothing before sign-in. It does not start R\|Trader Pro: after a restart R\|Trader Pro must be running and logged in (Allow Plug-ins; Kevin's step) and Schwab renewed if asked, and a source that is not connected does not record. Outcome and logs: `runtime\desk\autostart\`. The desk's cold start worked after the restart of November 1, 20:40 CT (`last-run.json`: started, hub 3640). Off switch: `Disable-ScheduledTask -TaskPath '\TradeDesk\' -TaskName 'desk-autostart'`. [Record](docs/handoff/2026-10-29-desk-autostart.md). |
-| Stop | `TradeDesk.cmd stop`. Current production prints "recordings flushed, bridge logged out" once the desk is gone, without checking. Pending (staged, FIX9): it reports the desk's own recorded shutdown outcome (`runtime\desk\shutdown-result.json`, matched to that stop's request id and the desk's pid): stopped cleanly, stopped WITH ERRORS (each listed), or outcome unknown; only a clean stop with the bridge's own logout report counts as flushed recordings and bridge logout. Exit code 2 for errors or unknown. |
+| Stop | `TradeDesk.cmd stop`. Verify its outcome against `runtime\desk\shutdown-result.json`, matched to this stop's request id and desk pid: stopped cleanly, stopped WITH ERRORS (each listed), or outcome unknown. Only a clean stop with the bridge's own logout report supports the flushed-recording / bridge-logout claim. Do not infer success merely from absent processes; preserve any error or unknown outcome. |
 | Is it running? | `TradeDesk.cmd status` — also lists automatic restarts (time, exit code, last heap/RSS, crash report) and says plainly when restarts stopped. |
 | Save / replace the R\|Trader Pro login | `TradeDesk.cmd login` |
 | Remove the saved login | `TradeDesk.cmd forget-login` |
