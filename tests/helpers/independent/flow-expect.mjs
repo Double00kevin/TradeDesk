@@ -474,7 +474,7 @@ export function liquidityFlowSteps(samples, rows, { depth = 10, gapMs = 5000, st
   return out;
 }
 
-// ---- acceptance/flow2 (docs/DEFINITIONS.md#acceptance-flow2): DOM catalog strips and columns, VWAP periods, signals ----------
+// ---- acceptance/flow2 (archive/process-2026-11/DEFINITIONS_ACCEPTANCE_RULES.md#acceptance-flow2): DOM catalog strips and columns, VWAP periods, signals ----------
 
 /**
  * Tape rows ({ t, srcT, price, size, side, hist } from ./recording.mjs tapeFrom) with `tick` and the aggressor order id
@@ -555,7 +555,7 @@ export function deltaBarsExp(rows, fromUs, nowUs, seconds, count) {
 }
 
 /**
- * DOM CVD strip with its size filter (DEFINITIONS R7 and #acceptance-flow2): unit 'print' (each print) or 'order' (each
+ * DOM CVD strip with its size filter (DEFINITIONS R7 and archive/process-2026-11/DEFINITIONS_ACCEPTANCE_RULES.md#acceptance-flow2): unit 'print' (each print) or 'order' (each
  * aggressive order of aggressiveOrders, booked at its first row's placement time); a print / order counts when its size
  * is in [min, max] (0 = no bound, both ends inclusive; no-side prints are filtered the same way and go to "(?n)").
  * Cumulative buy − sell from fromUs; points = the cumulative value at the end of each of the last `count` buckets of
@@ -695,7 +695,7 @@ export function tickBars(rows, fromUs, seconds) {
 }
 
 /**
- * Zig Zag swings (docs/STUDIES.md zigzag, DEFINITIONS E04 and #acceptance-flow2; whole bars, ticks). Before the first swing
+ * Zig Zag swings (docs/STUDIES.md zigzag, DEFINITIONS E04 and archive/process-2026-11/DEFINITIONS_ACCEPTANCE_RULES.md#acceptance-flow2; whole bars, ticks). Before the first swing
  * the highest high and lowest low since the first bar are tracked; once they lie on different bars and are ≥ reversal
  * apart, the extreme that came first is the first swing (confirmed at this bar). Then a bar that makes a new extreme of the
  * leg only extends it; otherwise a swing high is confirmed when the bar's low is ≤ the leg high − reversal (the new leg's
@@ -736,7 +736,7 @@ export function volumeSwingExp(bars, reversal, keep = 4) {
 }
 
 /**
- * DOM VWAP column (docs/STUDIES.md#vwap; DEFINITIONS #acceptance-flow2): mid and envelopes in ticks over the rows the period
+ * DOM VWAP column (docs/STUDIES.md#vwap; DEFINITIONS archive/process-2026-11/DEFINITIONS_ACCEPTANCE_RULES.md#acceptance-flow2): mid and envelopes in ticks over the rows the period
  * selects at the data clock: session (t ≥ session start), rth (t ≥ the start of the RTH segment holding now: overnight,
  * regular hours, post-close), week / month (trading date — the day after the session's 17:00 open — in now's Monday–Sunday
  * week / calendar month), anchored (t ≥ anchorUs), seconds / minutes (t in (tLast − W, tLast], tLast = newest row), orders
@@ -766,7 +766,7 @@ export function vwapPeriodExp(rows, { mode, value = 30, anchorUs = null, envelop
 }
 
 /**
- * DOM Signals column (docs/DOM.md catalog; DEFINITIONS #acceptance-flow2): marks per tick for signals with time in
+ * DOM Signals column (docs/DOM.md catalog; DEFINITIONS archive/process-2026-11/DEFINITIONS_ACCEPTANCE_RULES.md#acceptance-flow2): marks per tick for signals with time in
  * (now − lookback, now]: A absorption (at its level), S stop-run sweep / W other sweep (at the sweep's last price), I iceberg
  * (at its level). list: [{ kind: 'A'|'S'|'W'|'I', time, tick }]. Returns Map tick → text ('A', 'A2 W', …: kinds in the
  * order A S W I, a count after the letter when > 1).
