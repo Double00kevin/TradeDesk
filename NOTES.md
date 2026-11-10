@@ -12,6 +12,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 - **Code map.** The desk is `desk.html`, `src/desk/`, `src/core/`, `server/desk/`, `scripts/desk/` and the Rithmic connector in `scripts/rithmic_bridge/`. The files directly in `src/` (including `src/main.ts`, `src/workspace.ts`, `src/desk.ts`) and the pages `index.html`, `workspace*.html`, `proof*.html` are the **older pre-desk app**: never put desk features there. `server/hub.mjs` hosts both.
 - **Left in place on purpose (Kevin):** the pre-desk app (26 test files and the shared server depend on it), the early Rithmic test folders, the benchmark scripts. No code anywhere places orders.
 - **Old wording in feature docs is history, not rules** ("acceptance", checklist rows like F08.06). The only rules are in [CLAUDE.md](CLAUDE.md).
+- **Rule checks (2026-11-10).** `scripts/ci/check-rules.mjs` runs in the full check and for docs-only changes: no order code, server local only, secrets out of git, word caps, no new pages. Its lists are in `scripts/ci/rules.json`; changing a cap, page or exception needs Kevin’s OK. A new feature doc must be added there.
 
 ## Schwab data (live-tested; full findings at the end of [the Schwab reference](docs/SCHWAB_TRADER_API_REFERENCE.md#live-test-findings))
 
@@ -31,11 +32,10 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 
 ## Next (each starts with a planning talk)
 
-1. **Rule checks. Decided (Kevin, 2026-11-10); build waits for his go.** One script in the full and docs-only checks; failure blocks merging. No order code, server local only, secrets out of git, word caps (NOTES 700, CLAUDE 800, VISION 900), top-level pages and `docs/` locked to a list.
-2. **Breadth board. On hold** until Kevin brings his ideas.
-3. **Scanner (optional; worst case Kevin keeps thinkorswim's).** From scratch, in phases. First, free live tests: stocks per Schwab request, how often, and whether it carries average volume, float and premarket volume. Then A: engine plus one simple scan. B: filters and the momo scan. C: premarket gappers, plus premarket high/low chart lines (look unbuilt).
-4. **News, filings, halts and calendars.** Free sources first.
-5. **AI wingman.** Read-only.
+1. **Breadth board. On hold** until Kevin brings his ideas.
+2. **Scanner (optional; worst case Kevin keeps thinkorswim's).** From scratch, in phases. First, free live tests: stocks per Schwab request, how often, and whether it carries average volume, float and premarket volume. Then A: engine plus one simple scan. B: filters and the momo scan. C: premarket gappers, plus premarket high/low chart lines (look unbuilt).
+3. **News, filings, halts and calendars.** Free sources first.
+4. **AI wingman.** Read-only.
 - Later: Kevin's small desk tweaks.
 
 ## Open questions (decide when that module comes up)
