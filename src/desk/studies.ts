@@ -1,5 +1,5 @@
 // Study calculations (our implementations; formulas documented in
-// docs/DASHBOARD_DESIGN.md#proprietary-study-register). Pure functions over bars/tape so
+// archive/process-2026-11/DASHBOARD_DESIGN.md#proprietary-study-register). Pure functions over bars/tape so
 // they are unit-testable and identical live and in replay.
 
 import type { Bar } from './bars';

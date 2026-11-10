@@ -24,7 +24,8 @@ Rewrite this page in place. Keep it under about a page.
   - VIX/VXN history ends at 14:59 CT.
 - Not tested during market hours yet: $ADVNDC, $DECNDC and $TICKQ (zeros after hours), and whether $TICK updates every minute.
 - **No symbol bug in the desk** (checked 2026-11-09): the running desk (`server/desk/schwab.mjs`) already takes `$` and `/` symbols. Asked live through its `schwab-look` command, it returned quotes for $TICK, $ADVN, $VIX, $TNX, /ES and /NQ and 391 one-minute $TICK bars. The refusal was in the old Python probe tool, which the desk never used.
-- **Old Schwab Python tools removed (2026-11-10):** the early probe, capture and login tools and their tests are gone; `server/desk/schwab.mjs` and `scripts/desk/schwab-login.mjs` are the only Schwab code. Check live Schwab numbers through the running desk (`schwab-look`). Their two dated docs are in [archive/process-2026-11](archive/process-2026-11/). Older research docs in `docs/` (DASHBOARD_*, HISTORY_SAMPLE, PROVIDER_ADAPTERS) still mention the removed files; they are history, not instructions.
+- **Old Schwab Python tools removed (2026-11-10):** the early probe, capture and login tools and their tests are gone; `server/desk/schwab.mjs` and `scripts/desk/schwab-login.mjs` are the only Schwab code. Check live Schwab numbers through the running desk (`schwab-look`).
+- **Stale docs archived (2026-11-10):** the old Schwab capture/connection docs, DASHBOARD_DESIGN, DASHBOARD_RESEARCH, PROVIDER_ADAPTERS and HISTORY_SAMPLE are in [archive/process-2026-11](archive/process-2026-11/) (history, not instructions). Everything left in `docs/` is a current feature doc with no dead links. Still old and unused by the desk: the rest of the early Python engine (`engine/`, the `.py` scripts and tests), which the full check does not run.
 
 ## Decisions (Kevin, 2026-11-09)
 
