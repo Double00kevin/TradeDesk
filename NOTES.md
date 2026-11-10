@@ -31,7 +31,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 
 ## Next (each starts with a planning talk)
 
-1. **Rule checks.** Make the hard rules check themselves inside the full check: no order code, server local only, secrets out of git, word caps on CLAUDE.md, NOTES.md and VISION.md, no new planning docs. Kevin picks which rules and the caps.
+1. **Rule checks. Decided (Kevin, 2026-11-10); build waits for his go.** One script in the full and docs-only checks; failure blocks merging. No order code, server local only, secrets out of git, word caps (NOTES 700, CLAUDE 800, VISION 900), top-level pages and `docs/` locked to a list.
 2. **Breadth board. On hold** until Kevin brings his ideas.
 3. **Scanner (optional; worst case Kevin keeps thinkorswim's).** From scratch, in phases. First, free live tests: stocks per Schwab request, how often, and whether it carries average volume, float and premarket volume. Then A: engine plus one simple scan. B: filters and the momo scan. C: premarket gappers, plus premarket high/low chart lines (look unbuilt).
 4. **News, filings, halts and calendars.** Free sources first.
