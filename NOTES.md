@@ -36,7 +36,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 3. **Scanner (optional; worst case Kevin keeps thinkorswim's).** From scratch, in phases. First, free live tests: stocks per Schwab request, how often, and whether it carries average volume, float and premarket volume. Then A: engine plus one simple scan. B: filters and the momo scan. C: premarket gappers, plus premarket high/low chart lines (look unbuilt).
 4. **News, filings, halts and calendars.** Free sources first.
 5. **AI wingman.** Read-only.
-- Later: Kevin's small desk tweaks from his own use.
+- Later: Kevin's small desk tweaks.
 
 ## Open questions (decide when that module comes up)
 
