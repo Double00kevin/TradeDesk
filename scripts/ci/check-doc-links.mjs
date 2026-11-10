@@ -1,4 +1,4 @@
-// CI check: every relative Markdown link in the changed .md files (plus the four governing documents) points at a file
+// CI check: every relative Markdown link in the changed .md files (plus the governing documents) points at a file
 // that exists. External links and in-page anchors are not fetched or resolved. Links into git-ignored local evidence
 // (runtime/, output/ — on the desk PC only, never in Git) are counted separately and not checked.
 //
@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 
 const base = process.argv[2] && !/^0+$/.test(process.argv[2]) ? process.argv[2] : '';
-const files = new Set(['AGENTS.md', 'CLAUDE.md', 'PROJECT.md', 'STATUS.md']);
+const files = new Set(['AGENTS.md', 'CLAUDE.md', 'README.md', 'NOTES.md']);
 if (base) {
   const out = execFileSync('git', ['diff', '--name-only', '--diff-filter=AM', base, 'HEAD'], { encoding: 'utf8' });
   for (const f of out.split('\n').map(s => s.trim()).filter(f => f.endsWith('.md'))) files.add(f);

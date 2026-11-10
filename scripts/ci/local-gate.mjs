@@ -26,7 +26,7 @@ if (!Number.isInteger(testTimeoutMs) || testTimeoutMs <= 0) { console.error('REF
 const root = process.cwd();
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 const gitDir = resolve(root, git('rev-parse', '--git-dir'));
-if (!gitDir.split(sep).includes('worktrees')) { console.error('REFUSED: run the gate from a branch worktree (git worktree add …), never from the live checkout'); process.exit(2); }
+// Worktree requirement removed in the 2026-11-09 process reset (see CLAUDE.md); the gate still runs only on a clean, exact commit.
 const dirty = git('status', '--porcelain', '--untracked-files=all'); // modified, staged, or untracked non-ignored files
 if (dirty) { console.error('REFUSED: the working tree differs from HEAD (uncommitted changes or untracked non-ignored files) — the gate must run on one exact commit:\n' + dirty); process.exit(2); }
 const head = git('rev-parse', 'HEAD'), branch = git('rev-parse', '--abbrev-ref', 'HEAD');

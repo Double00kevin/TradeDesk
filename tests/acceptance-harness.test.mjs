@@ -266,7 +266,7 @@ test('run helpers: end-aligned comparison and matrix status never mark a manual 
 });
 
 test('matrix: every Complete PROJECT row outside the licensed-data appendix, known check ids, one-line manual steps, document current', async () => {
-  const project = await readFile(new URL('../PROJECT.md', import.meta.url), 'utf8');
+  const project = await readFile(new URL('../archive/process-2026-11/PROJECT.md', import.meta.url), 'utf8');
   const body = project.slice(0, project.indexOf('## Appendix — requires licensed data'));
   const ids = new Set();
   for (const line of body.split('\n')) {

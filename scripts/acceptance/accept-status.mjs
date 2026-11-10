@@ -167,7 +167,7 @@ function arg(name, dflt) { const i = process.argv.indexOf(name); return i > 0 ? 
 if (process.argv[1] && /accept-status\.mjs$/.test(process.argv[1].replace(/\\/g, '/'))) {
   const root = arg('--root', '.'), store = arg('--store', join(root, 'runtime', 'acceptance')), since = arg('--since', null);
   const read = f => readFileSync(join(root, f), 'utf8');
-  const r = acceptanceStatus({ acceptance: read('docs/ACCEPTANCE.md'), project: read('PROJECT.md'), status: read('STATUS.md'), store, since });
+  const r = acceptanceStatus({ acceptance: read('docs/ACCEPTANCE.md'), project: read('archive/process-2026-11/PROJECT.md'), status: read('archive/process-2026-11/STATUS.md'), store, since });
   if (process.argv.includes('--json')) console.log(JSON.stringify({ ...r, rows: r.rows }, null, 1)); else console.log(renderStatus(r));
   if (process.argv.includes('--check') && r.problems.length) process.exit(1);
 }
