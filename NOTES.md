@@ -23,7 +23,8 @@ Rewrite this page in place. Keep it under about a page.
   - Breadth symbols come back typed EQUITY/IND.
   - VIX/VXN history ends at 14:59 CT.
 - Not tested during market hours yet: $ADVNDC, $DECNDC and $TICKQ (zeros after hours), and whether $TICK updates every minute.
-- **No symbol bug in the desk** (checked 2026-11-09): the running desk (`server/desk/schwab.mjs`) already takes `$` and `/` symbols. Asked live through its `schwab-look` command, it returned quotes for $TICK, $ADVN, $VIX, $TNX, /ES and /NQ and 391 one-minute $TICK bars. The refusal is only in the old Python probe tool (`engine/schwab_rest.py`), which the desk does not use; its narrow symbol rule is on purpose and is left alone.
+- **No symbol bug in the desk** (checked 2026-11-09): the running desk (`server/desk/schwab.mjs`) already takes `$` and `/` symbols. Asked live through its `schwab-look` command, it returned quotes for $TICK, $ADVN, $VIX, $TNX, /ES and /NQ and 391 one-minute $TICK bars. The refusal was in the old Python probe tool, which the desk never used.
+- **Old Schwab Python tools removed (2026-11-10):** the early probe, capture and login tools and their tests are gone; `server/desk/schwab.mjs` and `scripts/desk/schwab-login.mjs` are the only Schwab code. Check live Schwab numbers through the running desk (`schwab-look`). Their two dated docs are in [archive/process-2026-11](archive/process-2026-11/). Older research docs in `docs/` (DASHBOARD_*, HISTORY_SAMPLE, PROVIDER_ADAPTERS) still mention the removed files; they are history, not instructions.
 
 ## Decisions (Kevin, 2026-11-09)
 
