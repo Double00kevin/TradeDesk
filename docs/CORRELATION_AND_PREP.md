@@ -47,9 +47,9 @@ calculation.
 <a id="prep"></a>
 ## 2. Manual prep and session review (Prep and Review panels)
 
-Reused from the earlier offline prep flow (`engine/prep.py`, `scripts/local_brief.py`): levels only from a **completed**
+Kept from the earlier offline prep flow (the old Python engine, removed on November 10, 2026): levels only from a **completed**
 session, coverage stated, an immutable prep the review refers to, and no macro facts or news (the desk has no cited source
-for them, so none are offered). Not reused: the Python packet files under `runtime/briefs`, the cash-reference RTH calendar
+for them, so none are offered). Not kept: its packet files under `runtime/briefs`, the cash-reference RTH calendar
 (the desk's session functions and calendar are used instead) and the ETF/futures projection inputs.
 
 **Prep (`src/core/prep.mjs`, panel `prep`).**

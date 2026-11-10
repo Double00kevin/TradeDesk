@@ -1,6 +1,6 @@
 // Manual prep and session review (docs/CORRELATION_AND_PREP.md#prep). Pure functions over the desk's own tape and the journal's round
 // trips; storage is passed in (the panels give localStorage). Levels only from COMPLETED sessions; nothing fabricated —
-// no macro facts or news are offered. Reused from engine/prep.py: completed-session-only levels, stated coverage, an
+// no macro facts or news are offered. Kept from the old Python prep flow (removed November 2026): completed-session-only levels, stated coverage, an
 // immutable prep the review refers to.
 
 import { sessionStart, tradingDate, rthWindow } from './session.mjs';
