@@ -12,7 +12,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 - **Code map.** The desk is `desk.html`, `src/desk/`, `src/core/`, `server/desk/`, `scripts/desk/` and the Rithmic connector in `scripts/rithmic_bridge/`. The files directly in `src/` (including `src/main.ts`, `src/workspace.ts`, `src/desk.ts`) and the pages `index.html`, `workspace*.html`, `proof*.html` are the **older pre-desk app**: never put desk features there. `server/hub.mjs` hosts both.
 - **Left in place on purpose (Kevin):** the pre-desk app (26 test files and the shared server depend on it), the early Rithmic test folders, the benchmark scripts. No code anywhere places orders.
 - **Old wording in feature docs is history, not rules** ("acceptance", checklist rows like F08.06). The only rules are in [CLAUDE.md](CLAUDE.md).
-- **Rule checks (2026-11-10).** `scripts/ci/check-rules.mjs` runs in the full check and for docs-only changes: no order code, server local only, secrets out of git, word caps, no new pages. Its lists are in `scripts/ci/rules.json`; changing a cap, page or exception needs Kevin’s OK. A new feature doc must be added there.
+- **Rule checks (2026-11-10).** `scripts/ci/check-rules.mjs` runs in the full check and for docs-only changes: no order code, server local only, secrets out of git, word caps, no new pages. It also runs by itself before every commit and push, and warns loudly when its own lists change. Lists: `scripts/ci/rules.json`; changing one needs Kevin’s OK. A new feature doc or top-level file must be added there.
 
 ## Schwab data (live-tested; full findings at the end of [the Schwab reference](docs/SCHWAB_TRADER_API_REFERENCE.md#live-test-findings))
 

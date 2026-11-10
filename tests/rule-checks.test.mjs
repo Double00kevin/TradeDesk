@@ -72,6 +72,11 @@ test('no new pages: a new page anywhere fails, docs/ and the archive are locked'
   assert.deepEqual(checkPages(base, rules), []);
   for (const p of ['PLAN.md', 'docs/STATUS.md', 'docs/plan.txt', 'scripts/HANDOFF.md', 'src/desk/notes.md'])
     assert.equal(checkPages([...base, file(p)], rules).length, 1, p);
+  // A plan in another file type, with no file type, or as a new top-level file of any kind.
+  for (const p of ['STATUS.txt', 'scripts/handoff-notes.txt', 'server/desk/plan.docx', 'src/TODO', 'tests/review.pdf', 'PLAN', 'roadmap.html', 'scripts/notes.RST'])
+    assert.equal(checkPages([...base, file(p)], rules).length, 1, p);
+  // Ordinary new code and data files are not pages.
+  assert.deepEqual(checkPages([...base, file('src/desk/panels/breadth.ts'), file('server/desk/scan.mjs'), file('tests/fixtures/x.json')], rules), []);
   assert.equal(checkPages([...base, file(rules.pages.archiveFolder + 'new-plan.md')], rules).length, 1);
   assert.equal(checkPages([...base, file('archive/elsewhere/plan.md')], rules).length, 2);
 });
