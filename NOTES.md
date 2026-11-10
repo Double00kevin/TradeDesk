@@ -22,7 +22,9 @@ Rewrite this page in place. Keep it under about a page.
   - /ES and /NQ come back keyed as the front month (/ESZ26).
   - Breadth symbols come back typed EQUITY/IND.
   - VIX/VXN history ends at 14:59 CT.
-- Not tested during market hours yet: $ADVNDC, $DECNDC and $TICKQ (zeros after hours), and whether $TICK updates every minute.
+- **Market-hours check (2026-11-10, 10:50 CT, two quotes 67 s apart):**
+  - $TICK updates live (204 → 194, new timestamp), and so do $ADVN and $DECN. Also live: $TRIN, $UVOL and $DVOL (NYSE up/down volume).
+  - **Nasdaq breadth does not work on Schwab.** $ADVNDC, $DECNDC, $TICKQ, $ADVN/Q, $DECN/Q, $TICK/Q, $TRINQ, $UVOLQ and $DVOLQ are all recognised names but return 0 with no timestamp in an open market. $ADVQ, $DECQ, $ADDQ, $ADVNQ and $DECNQ are invalid.
 - **No symbol bug in the desk** (checked 2026-11-09): the running desk (`server/desk/schwab.mjs`) already takes `$` and `/` symbols. Asked live through its `schwab-look` command, it returned quotes for $TICK, $ADVN, $VIX, $TNX, /ES and /NQ and 391 one-minute $TICK bars. The refusal was in the old Python probe tool, which the desk never used.
 - **Old Schwab Python tools removed (2026-11-10):** the early probe, capture and login tools and their tests are gone; `server/desk/schwab.mjs` and `scripts/desk/schwab-login.mjs` are the only Schwab code. Check live Schwab numbers through the running desk (`schwab-look`).
 - **Stale docs archived (2026-11-10):** the old Schwab capture/connection docs, DASHBOARD_DESIGN, DASHBOARD_RESEARCH, PROVIDER_ADAPTERS and HISTORY_SAMPLE are in [archive/process-2026-11](archive/process-2026-11/) (history, not instructions). Everything left in `docs/` is a current feature doc with no dead links. Still old and unused by the desk: the rest of the early Python engine (`engine/`, the `.py` scripts and tests), which the full check does not run.
@@ -35,9 +37,7 @@ Rewrite this page in place. Keep it under about a page.
 
 ## Next (one module per step; Kevin picks the order; the end goal is in [VISION.md](VISION.md))
 
-**First chance during market hours:** Claude quotes $ADVNDC, $DECNDC, $TICKQ and $TICK twice, a minute apart, and records here whether Nasdaq A/D works and whether $TICK updates each minute.
-
-1. Breadth board: the full list in VISION.md (incl. DIA). Nasdaq A/D only if the market-hours test shows it works.
+1. Breadth board: the full list in VISION.md (incl. DIA). No Nasdaq A/D or Nasdaq TICK from Schwab (see the market-hours check above); what to show for Nasdaq instead is a question for the planning talk.
 2. Stock desk: a stock-focused layout.
 3. Momo scanner and watchlist columns.
 4. Premarket gappers.
