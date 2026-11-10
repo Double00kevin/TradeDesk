@@ -4,12 +4,12 @@ Process reset by Kevin on 2026-11-09. This page replaces the old rules, which ar
 
 ## What this is
 
-Kevin's own local trading analysis desk: charts, studies, drawing tools, footprint, DOM, heatmap, GEX, replay, alerts, scanner, journal. Data comes from Rithmic (through R|Trader Pro with Allow Plug-ins) and the Schwab Trader API. Orders are placed in thinkorswim only, never here. Feature docs are in [docs/](docs/).
+Kevin's own local trading analysis desk: charts, studies, drawing tools, footprint, DOM, heatmap, GEX, replay, alerts, scanner, journal. Data comes from Rithmic (through R|Trader Pro with Allow Plug-ins) and the Schwab Trader API, plus free public sources (SEC EDGAR, Nasdaq halts, FRED). Orders are placed in thinkorswim only, never here. Feature docs are in [docs/](docs/).
 
 ## Hard rules (never break)
 
 - **No orders.** No code that places, routes or automates orders. Analysis only.
-- **Kevin's logins stay Kevin's.** Claude never enters or handles his R|Trader Pro or Schwab credentials or changes provider accounts. Schwab data stays on Kevin's machines and is never pushed to third-party platforms or shared with anyone. The one exception (Kevin, 2026-11-09): the read-only AI wingman may read it for Kevin's personal use.
+- **Kevin's logins stay Kevin's.** Claude never enters or handles his R|Trader Pro or Schwab credentials or changes provider accounts. Schwab data stays on Kevin's machines and is never pushed to third-party platforms or shared with anyone. The one exception (Kevin, 2026-11-09): Claude may read live Schwab market data for Kevin's personal use, both as the read-only AI wingman and in any working session (for example, checking live numbers while fixing a panel). Said plainly: that data goes to Anthropic so Claude can see it, and nowhere else. Reading only; the no-orders rule is unchanged.
 - **No new paid data** without Kevin saying yes first, with the cost stated.
 - **The hub binds to 127.0.0.1.** Secrets, recorded data, runtime files and logs stay out of git.
 

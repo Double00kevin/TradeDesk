@@ -33,7 +33,7 @@ These are the default definitions; Kevin may change them to match his thinkorswi
 | Module | What it shows | Status |
 |---|---|---|
 | Stock desk (main) | One momo name up close: chart with VWAP and premarket high/low, Level 2, tape, studies, drawings | Charts, studies, drawings and Schwab book exist; needs a stock-focused layout and use in real sessions |
-| Breadth board | SPY, RSP, IWM, DIA, QQQ, QQQE, SMH vs VWAP; $TICK + cumulative TICK; ADD (= ADVN − DECN); VIX; VXN; 10-year yield ($TNX ÷ 10); Nasdaq A/D | **To build.** Schwab data proven 2026-11-09 (see NOTES.md) |
+| Breadth board | SPY, RSP, IWM, DIA, QQQ, QQQE, SMH vs VWAP; $TICK + cumulative TICK; ADD (= ADVN − DECN); VIX; VXN; 10-year yield ($TNX ÷ 10); Nasdaq A/D. Also the three checks from Kevin's cheat sheet, each shown green or red: anchors vs VWAP, A/D direction, fear rising or falling. The board shows; the size call stays Kevin's | **To build.** Schwab data proven 2026-11-09 (see NOTES.md) |
 | Momo scanner and watchlist | Price $2–250, % change ≥ 5, pace RVOL ≥ 2, dollar volume ≥ $5M, float under ~100M; columns like gap %, premarket volume, % from HOD, VWAP distance, ATR used | Scanner panel exists (up to 60 listed names, 8 conditions, Schwab movers). Whole-market scan, float and pace RVOL **to build**; float may need a paid source |
 | Premarket prep | Gappers, premarket volume, key levels, Kevin's plan | Prep panel exists (prior-session levels + plan notes); gappers **to build** |
 | Futures desk | ES/NQ footprint, DOM, heatmap, market-by-order, tape, TPO, GEX levels (QQQ → NQ) | Built on Rithmic + Schwab chains; confirm in live use |
@@ -41,9 +41,13 @@ These are the default definitions; Kevin may change them to match his thinkorswi
 | Journal | Trades, P/L, review notes | Built |
 | AI wingman | Claude reads the desk's live data (breadth, scanner hits, levels, the chart Kevin is on) and talks it through | **To build.** Read-only connection from Claude Desktop / Claude Code to the desk; no order tools, ever |
 
+## When a module is done
+
+Kevin says so, after using it in real sessions. Claude asks him after about three sessions.
+
 ## Out of scope
 
 - Placing, routing or automating orders.
-- Pushing Schwab data to third-party platforms. (The read-only wingman reading it for Kevin's personal use is allowed.)
+- Pushing Schwab data to third-party platforms. (Claude reading it for Kevin's personal use is allowed; see the hard rule in [CLAUDE.md](CLAUDE.md).)
 - Paid data without Kevin's OK.
 - Multiple users or a public deployment.

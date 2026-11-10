@@ -29,20 +29,24 @@ Rewrite this page in place. Keep it under about a page.
 
 - Prove the desk **alongside** building: use it in real sessions and fix stability, restart-recovery or live-data problems as they show up. No separate "prove first" phase.
 - Auto-start stays **off**. Kevin starts the desk himself.
-- The wingman may read Schwab data for Kevin's personal use.
-- Claude deletes merged branches on GitHub on its own.
+- Claude reading Schwab data, and cleaning up merged branches: see [CLAUDE.md](CLAUDE.md).
 
-## Next (one at a time; Kevin picks the order; the end goal is in [VISION.md](VISION.md))
+## Next (one module per step; Kevin picks the order; the end goal is in [VISION.md](VISION.md))
+
+**First chance during market hours:** Claude quotes $ADVNDC, $DECNDC, $TICKQ and $TICK twice, a minute apart, and records here whether Nasdaq A/D works and whether $TICK updates each minute.
 
 1. Fix the `$` / `/` symbol bug in `MarketDataRest.request()`.
-2. Breadth board: the full list in VISION.md (incl. DIA). Nasdaq A/D only after it's tested during market hours.
+2. Breadth board: the full list in VISION.md (incl. DIA). Nasdaq A/D only if the market-hours test shows it works.
 3. Stock desk: a stock-focused layout.
 4. Momo scanner and watchlist columns.
-5. AI wingman: read-only connection.
+5. Premarket gappers.
+6. AI wingman: read-only connection.
+7. News, filings, halts and calendars.
 
 ## Open questions (decide when that module comes up)
 
-- Float data: is Schwab's `marketCapFloat` usable, or is a paid source needed (FMP about $19–29/mo)?
-- Real-time headlines: free option, or paid (about $99/mo)?
+- Float data: is Schwab's `marketCapFloat` usable, or is a paid source needed (FMP Starter about $19–29/mo)?
+- Real-time headlines: Alpaca news may be free (unverified), or Benzinga via Massive about $99/mo.
+- Whole-market scan: is Schwab's 60 listed names plus top-10 movers enough, or is a full-market feed needed (Alpaca about $99/mo, Massive about $199/mo)?
 - Gamma levels: SPY → ES as well as QQQ → NQ?
 - Journal: how thinkorswim trades get in (CSV export or Schwab account data, which needs Kevin's OK).
