@@ -51,6 +51,7 @@ const run = (label, cmd, args, extra = {}) => {
 say(`local gate · ${new Date().toISOString()} · branch ${branch} · head ${head}` + (base ? ` · base ${base.slice(0, 7)}` : '') + ` · ${root}`);
 const steps = [];
 steps.push(run('doc links', 'node', ['scripts/ci/check-doc-links.mjs', base]).status === 0);
+steps.push(run('rule checks', 'node', ['scripts/ci/check-rules.mjs']).status === 0); // the hard rules in CLAUDE.md (Kevin, 2026-11-10)
 steps.push(run('typecheck', 'npm', ['run', 'typecheck']).status === 0);
 steps.push(run('build', 'npm', ['run', 'build']).status === 0);
 

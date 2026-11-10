@@ -1,0 +1,69 @@
+{
+  "about": "Lists for scripts/ci/check-rules.mjs, which makes the hard rules in CLAUDE.md check themselves. Changing anything here (a cap, an allowed page, an exception) needs Kevin's OK first.",
+
+  "wordCaps": { "NOTES.md": 700, "CLAUDE.md": 800, "VISION.md": 900 },
+
+  "pages": {
+    "about": "Every .md file, and every file in docs/, must be on this list. A new feature doc is added here by name. archive/ is frozen history: only the folder below, with exactly this many files.",
+    "allowed": [
+      "AGENTS.md", "CLAUDE.md", "NOTES.md", "README.md", "VISION.md",
+      "docs/ADAPTERS.md", "docs/BACKTEST.md", "docs/CHART.md", "docs/CORRELATION_AND_PREP.md", "docs/DEFINITIONS.md",
+      "docs/DOM.md", "docs/HEATMAP.md", "docs/JOURNAL.md", "docs/LIVE_PROTOCOL.md", "docs/OPTIONS.md", "docs/PATTERN.md",
+      "docs/REFERENCE.md", "docs/SCHWAB_TRADER_API_REFERENCE.md", "docs/SESSIONS.md", "docs/SHORTCUTS.md",
+      "docs/SNAPSHOT_API.md", "docs/STUDIES.md", "docs/TAPE.md", "docs/TOOLS.md", "docs/WORKSPACE.md",
+      "docs/WORK_SNAPSHOT.json"
+    ],
+    "archiveFolder": "archive/process-2026-11/",
+    "archiveFileCount": 229
+  },
+
+  "orders": {
+    "about": "Things code needs in order to place, change or cancel an order at Schwab or Rithmic. Checked in every file except .md pages and archive/.",
+    "patterns": [
+      { "name": "Schwab account or order address", "re": "/trader/v1/(?!userPreference\\b)[A-Za-z]" },
+      { "name": "Schwab order address", "re": "accounts/[^\\s'\"`]*/orders\\b" },
+      { "name": "Schwab order body", "re": "\\b(orderLegCollection|orderStrategyType|previewOrder)\\b" },
+      { "name": "order call", "re": "\\b(send|submit|place|modify|cancel|replace)(All)?[A-Za-z]*Orders?(List)?\\b" },
+      { "name": "order call", "re": "\\b(send|submit|place|modify|cancel|replace)_[a-z_]*orders?\\b", "flags": "i" },
+      { "name": "Rithmic order call", "re": "\\bsend(Bracket|Oca|Oco)[A-Za-z]*\\b" },
+      { "name": "Rithmic order message", "re": "\\b(Request)?(New|Bracket|Oco|Oca)[A-Za-z]*Order\\b" },
+      { "name": "Rithmic order settings", "re": "\\b[A-Za-z]*OrderParams\\b" },
+      { "name": "Rithmic order connection", "re": "\\b(ORDER_PLANT|[A-Za-z]*TsCnnctPt)\\b" },
+      { "name": "Rithmic sample order program", "re": "\\bSampleOrder\\b", "flags": "i" }
+    ],
+    "exceptions": [
+      { "file": "scripts/rithmic_baseline/Build-OfficialSampleOrder.ps1", "allow": ["SampleOrder"], "why": "Kevin, 2026-11-10: kept. Early Rithmic test; builds Rithmic's own sample program." },
+      { "file": "scripts/rithmic_baseline/Start-OfficialSampleOrder.ps1", "allow": ["SampleOrder"], "why": "Kevin, 2026-11-10: kept. Runs that program with no login, only to print its usage line." },
+      { "file": "scripts/rithmic_baseline/Build-ConformanceConnection.ps1", "allow": ["SampleOrder"], "why": "Same early Rithmic test folder: borrows a settings file from the sample program's folder for a login-only test." },
+      { "file": "scripts/rithmic_bridge/BridgeChecks.cs", "allow": ["sendOrder"], "why": "A self-test proving the Rithmic connector refuses a command named sendOrder." }
+    ]
+  },
+
+  "localOnly": {
+    "about": "The server answers this PC only. Every .listen( call must name 127.0.0.1, and nothing may open a listener to the network.",
+    "listenMustName": "127.0.0.1",
+    "patterns": [
+      { "name": "listens on every network address", "re": "\\b0\\.0\\.0\\.0\\b" },
+      { "name": "listens on every network address", "re": "\\bIPAddress\\.(Any|IPv6Any)\\b" },
+      { "name": "listens on every network address", "re": "http://[+*]:" },
+      { "name": "web socket server on its own open port", "re": "WebSocketServer\\(\\s*\\{[^}]{0,80}\\bport\\b" },
+      { "name": "dev server opened to the network", "re": "\\bhost:\\s*true\\b|--host(?![\\w-])" }
+    ],
+    "exceptions": []
+  },
+
+  "secrets": {
+    "about": "Files that must never be saved to git, and text shaped like a key, token or password. Checked in every file, pages and archive/ included.",
+    "forbiddenPaths": [
+      "(^|/)\\.env", "^runtime/", "^output/", "^\\.claude/", "\\.log$", "\\.sqlite", "\\.csv$",
+      "\\.(pem|key|pfx|p12)$", "(^|/)[^/]*(token|credential|secret)[^/]*\\.json$"
+    ],
+    "patterns": [
+      { "name": "private key", "re": "-----BEGIN [A-Z ]*PRIVATE KEY-----" },
+      { "name": "bearer token", "re": "\\bBearer\\s+[A-Za-z0-9._~+/-]{30,}" },
+      { "name": "web token", "re": "\\beyJ[A-Za-z0-9_-]{20,}\\.eyJ[A-Za-z0-9_-]{10,}" },
+      { "name": "key, token or password written into a file", "re": "\\b(client_?secret|app_?secret|refresh_?token|access_?token|api_?key|password|passwd)[\"']?\\s*[:=]\\s*[\"'][A-Za-z0-9+/_=.@!-]{16,}[\"']", "flags": "i" }
+    ],
+    "exceptions": []
+  }
+}
