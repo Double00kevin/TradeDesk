@@ -1,5 +1,5 @@
 // Schwab inside TradeDesk: its own OAuth token (Windows Credential Manager target
-// com.tradedesk.local.schwab/oauth_token — the same entry the project's Python engine uses),
+// com.tradedesk.local.schwab/oauth_token; this file is the desk's only Schwab code — the early Python tools were removed 2026-11-10),
 // automatic access-token renewal, market-data REST (quotes, minute/daily history, option
 // chains, instrument search) and the streamer (level-1 quotes and one-minute bars). Market
 // data only: no account, order or trading endpoint is called (userPreference supplies the
@@ -22,7 +22,7 @@ export const SCHWAB_URLS = Object.freeze({ token: 'https://api.schwabapi.com/v1/
 export const REFRESH_DAYS = 7;
 const DAY = 86400e3;
 
-// ---- token bundle (format shared with engine/schwab_oauth.py) ---------------------------------
+// ---- token bundle (the stored format; unchanged since the early Python tools wrote it) --------
 /** Python json.dumps(sort_keys=True, separators=(',',':')) of a flat string dict (ensure_ascii). */
 export function pyJson(obj) {
   const esc = s => JSON.stringify(s).replace(/[\u007f-￿]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
@@ -39,7 +39,7 @@ export function validateConfig(config) {
   if (u.protocol !== 'https:' || u.hostname !== '127.0.0.1' || u.username || u.password || u.search || u.hash || u.port === '0') throw Error('registered-https-loopback-redirect-required');
   return config;
 }
-/** Token response → stored bundle fields (mirrors engine/schwab_oauth.normalized_token). */
+/** Token response → stored bundle fields. */
 export function normaliseToken(response, nowMs, previous = null) {
   const access = response?.access_token, refresh = response?.refresh_token ?? previous?.refresh_token, duration = response?.expires_in;
   if (![access, refresh].every(v => typeof v === 'string' && v && !/\s/.test(v))) throw Error('invalid-token-response');
