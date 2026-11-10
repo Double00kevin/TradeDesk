@@ -14,11 +14,7 @@
     "build:tool": "vite build --config tools/session-summary/vite.config.ts",
     "install:tool": "node scripts/install-tool.mjs session-summary",
     "rollback:tool": "node scripts/install-tool.mjs session-summary --rollback",
-    "backup:fixture": "node scripts/recover-fixture.mjs",
-    "test:phase4": "py -B -m unittest discover -s tests -p test_*.py -v",
-    "recorder:demo": "py -B scripts/offline_recorder.py demo",
-    "recorder:inspect": "py -B scripts/offline_recorder.py inspect",
-    "audit:maps": "py -B scripts/audit_options_maps.py"
+    "backup:fixture": "node scripts/recover-fixture.mjs"
   },
   "dependencies": {
     "dockview-core": "8.4.0",

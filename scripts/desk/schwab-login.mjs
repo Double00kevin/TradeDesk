@@ -1,7 +1,7 @@
 // Schwab login for TradeDesk (run by `TradeDesk.cmd schwab-login`, or offered by the launcher).
 // Schwab requires a fresh browser login every 7 days; between logins the desk renews the
 // 30-minute access token by itself. The login is saved only in Windows Credential Manager
-// (target com.tradedesk.local.schwab/oauth_token, the entry TradeDesk's Python tools also use).
+// (target com.tradedesk.local.schwab/oauth_token).
 //
 //   node scripts/desk/schwab-login.mjs            interactive login
 //   node scripts/desk/schwab-login.mjs --status   prints ok | expiring | login-needed

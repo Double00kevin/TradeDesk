@@ -1,15 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile,writeFile,mkdir} from 'node:fs/promises';import {spawn} from 'node:child_process';import {join,resolve} from 'node:path';
-import {acceptanceRoot,availablePort,launchHub,permissionArgs,seed,runPythonAcceptance} from '../scripts/browser_s00.mjs';
-test('A05 Python parent, child and grandchild refuse protected IO and guard bypasses',async()=>{
- const result=await runPythonAcceptance();assert.equal(result.exitCode,0,result.output);assert.equal(result.sentinelHashesUnchanged,true);
- const proof=JSON.parse(await readFile(join(result.folder,'isolation-results.json'),'utf8'));assert.equal(proof.frames.length,3);assert.equal(new Set(proof.frames.map(f=>f.pid)).size,3);
- for(const frame of proof.frames){assert.equal(frame.marker,result.namespace);assert.equal(frame.tempInsideAcceptance,true);assert.equal(frame.descendantGuardFailureStoppedUserCode,true);assert.equal(frame.deniedSentinelOperations,42);assert.ok(frame.denials>=42);assert.equal(frame.environmentKeys.includes('S00_SYNTHETIC_SECRET'),false);}
- const expected=JSON.parse(await readFile(join(result.folder,'source-manifest.json'),'utf8'));const {createHash}=await import('node:crypto');for(const [name,hash] of Object.entries(expected))assert.equal(createHash('sha256').update(await readFile(resolve(name))).digest('hex'),hash,name);
-});
-test('A05 failed Python sitecustomize cannot fall through into tests or IO probes',async()=>{
- const result=await runPythonAcceptance({brokenGuard:true});assert.notEqual(result.exitCode,0);assert.match(result.output,/Acceptance guard missing: no tests or probes executed/);assert.equal(result.sentinelHashesUnchanged,true);
- await assert.rejects(readFile(join(result.folder,'isolation-results.json')),{code:'ENOENT'});
-});
+import {acceptanceRoot,availablePort,launchHub,permissionArgs,seed} from '../scripts/browser_s00.mjs';
 test('A05 filesystem permissions deny shared runtime reads/writes before hub acceptance',async()=>{
  const {folder}=await acceptanceRoot();const repo=resolve('.'),outside=join(repo,'runtime','design-review','s00-permission-sentinel-'+process.pid+'.json');await writeFile(outside,'isolated test sentinel');
  const code=`import {readFile,writeFile} from 'node:fs/promises';import assert from 'node:assert/strict';const outside=${JSON.stringify(outside)};assert.equal(process.permission.has('fs.read',outside),false);assert.equal(process.permission.has('fs.write',outside),false);await assert.rejects(readFile(outside),{code:'ERR_ACCESS_DENIED'});await assert.rejects(writeFile(outside,'changed'),{code:'ERR_ACCESS_DENIED'});console.log('DENIED both');`;
