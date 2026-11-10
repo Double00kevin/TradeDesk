@@ -556,6 +556,6 @@ Definitions and validation examples: [DEFINITIONS](DEFINITIONS.md#residuals-plat
 
 **F08.03 settings and units** (`src/core/study-labels.mjs`): every conventional setting is named in words with its unit in the chart form (keys, defaults and saved settings unchanged), and the Studies dialog shows "Units: …" for each output at the configured input ([DEFINITIONS](DEFINITIONS.md#study-units)).
 
-## Not in this library (tracked in PROJECT)
+## Not in this library (listed in the archived checklist)
 
 The BLOCKED context studies above, proprietary models (V-Tracker, Effort, Wall, IVB and others) and the profile/TPO families are tracked as their own PROJECT rows.

@@ -3,7 +3,7 @@
 // "Variants and settings"), the context studies (docs/STUDIES.md#context-studies), TradeDesk's own context studies and the
 // register studies (docs/DEFINITIONS.md #register, #residuals-platform2). Written from those documents and the usual
 // public formulas; imports nothing from server/ or src/. Where the documents leave a start-up rule open the suite's pass
-// rule says which bars are compared (docs/DEFINITIONS.md#b2-study-acceptance).
+// rule says which bars are compared (archive/process-2026-11/DEFINITIONS_ACCEPTANCE_RULES.md#b2-study-acceptance).
 //
 // Bars: { start, open, high, low, close (ticks), volume, buy, sell, unknown, trades, orders, cells: Map tick → [sell, buy, none],
 // lastT } — tickBars() turns ./expect.mjs timeBars into these. Every series is an array with one value per bar, null = unknown.
@@ -533,7 +533,7 @@ function slidingMedian(samples, value, lower, upper, min) {
   return out;
 }
 /**
- * The per-second samples after C7 restarts (docs/DEFINITIONS.md C7; B2 reading #b2-study-acceptance P5): `gaps` = [[fromUs,
+ * The per-second samples after C7 restarts (docs/DEFINITIONS.md C7; B2 reading archive/process-2026-11/DEFINITIONS_ACCEPTANCE_RULES.md#b2-study-acceptance P5): `gaps` = [[fromUs,
  * toUs], …] (a recording gap from its last sample to the first after it; a book image or a session start: from = to). A
  * second s has a sample only when its whole window (s − W, s] lies after every gap that began before s (no gap with
  * from < s < to + W); the baselines restart at the first second after each gap's start (`seg` = number of gaps begun before s).
