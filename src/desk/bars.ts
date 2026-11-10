@@ -2,7 +2,7 @@
 // each carrying a full footprint (volume by price split by aggressor side). Builders are
 // incremental: append new trades as they arrive; rebuild when the tape is replaced.
 //
-// Conventions (our implementation, documented in docs/DASHBOARD_DESIGN.md#engineering-defaults):
+// Conventions (our implementation, documented in archive/process-2026-11/DASHBOARD_DESIGN.md#engineering-defaults):
 //  * time bars are half-open [start, start+period), aligned to UTC for periods that divide
 //    an hour and to the session open otherwise;
 //  * volume bars never split a trade (a bar closes once it reaches or exceeds the size);

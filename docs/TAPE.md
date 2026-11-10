@@ -1,6 +1,6 @@
 # Tape, big trades and order-flow signal controls (step 6a)
 
-Rules for F10.01 (time and sales), F10.02/F10.03 (big-trade bubbles: modes, filters, styling, hover; raw versus grouped prints), F10.05 (tape speed, burst context, previous-print placement), the E17 absorption and E18 stop-run controls and the Big Trades tool. Version `TAPEFLOW_VERSION 2` (`src/core/tapeflow.mjs`; 2 = order grouping by aggressor order id, [DEFINITIONS R1](DEFINITIONS.md#td-order-grouping), batch `feat/residuals-tape-dom2`). Conventions are [DEFINITIONS](DEFINITIONS.md#conventions) C2–C8 and the [F10.05 default](DEFINITIONS.md#f10-05); this page states how they apply. Branch report: [handoff](handoff/2026-10-21-tape-step6a.md).
+Rules for F10.01 (time and sales), F10.02/F10.03 (big-trade bubbles: modes, filters, styling, hover; raw versus grouped prints), F10.05 (tape speed, burst context, previous-print placement), the E17 absorption and E18 stop-run controls and the Big Trades tool. Version `TAPEFLOW_VERSION 2` (`src/core/tapeflow.mjs`; 2 = order grouping by aggressor order id, [DEFINITIONS R1](DEFINITIONS.md#td-order-grouping), batch `feat/residuals-tape-dom2`). Conventions are [DEFINITIONS](DEFINITIONS.md#conventions) C2–C8 and the [F10.05 default](DEFINITIONS.md#f10-05); this page states how they apply. Branch report: [handoff](../archive/process-2026-11/docs/handoff/2026-10-21-tape-step6a.md).
 
 <a id="data"></a>
 ## What the browser holds per print

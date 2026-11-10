@@ -2,14 +2,14 @@
 
 A bounded, read-only, whitelisted view of the live desk for a local client such as Kevin's TraderBot. Implementation:
 `server/desk/snapshot.mjs` (route + read model), wired in `server/hub.mjs`; acceptance contract: the
-[approved specification](handoff/2026-10-29-traderbot-snapshot-spec.md) (Kevin, October 29, 2026); delivery report:
-[handoff](handoff/2026-10-29-traderbot-snapshot.md). Tests: `tests/desk-snapshot-read-model.test.mjs`,
+[approved specification](../archive/process-2026-11/docs/handoff/2026-10-29-traderbot-snapshot-spec.md) (Kevin, October 29, 2026); delivery report:
+[handoff](../archive/process-2026-11/docs/handoff/2026-10-29-traderbot-snapshot.md). Tests: `tests/desk-snapshot-read-model.test.mjs`,
 `tests/desk-snapshot-route.test.mjs`. The labelled synthetic sample is
-[`2026-10-29-traderbot-snapshot-sample-synthetic.json`](handoff/2026-10-29-traderbot-snapshot-sample-synthetic.json).
+[`2026-10-29-traderbot-snapshot-sample-synthetic.json`](../archive/process-2026-11/docs/handoff/2026-10-29-traderbot-snapshot-sample-synthetic.json).
 
 ## Commands (plain local PowerShell; no headers, tokens or browser context)
 
-Responses are `application/json; charset=utf-8` (declared since the October 30 charset fix, [handoff](handoff/2026-10-30-fix-json-charset.md)); Windows PowerShell 5.1 decodes the text fields correctly from that build on. On an older build it decodes the undeclared charset as Latin-1 (mojibake in the explanatory strings only — numbers, codes and ids are ASCII): use PowerShell 7, or `[Text.Encoding]::UTF8.GetString((Invoke-WebRequest <url>).RawContentStream.ToArray()) | ConvertFrom-Json`.
+Responses are `application/json; charset=utf-8` (declared since the October 30 charset fix, [handoff](../archive/process-2026-11/docs/handoff/2026-10-30-fix-json-charset.md)); Windows PowerShell 5.1 decodes the text fields correctly from that build on. On an older build it decodes the undeclared charset as Latin-1 (mojibake in the explanatory strings only — numbers, codes and ids are ASCII): use PowerShell 7, or `[Text.Encoding]::UTF8.GetString((Invoke-WebRequest <url>).RawContentStream.ToArray()) | ConvertFrom-Json`.
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8740/api/desk/snapshot

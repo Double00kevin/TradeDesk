@@ -14,7 +14,7 @@ export const CAPS = [
 ];
 const USABLE = new Set(['yes', 'entitlement', 'conditional', 'synthetic', 'recorded']);
 
-/** Provider facts (sources: docs/LIVE_PROTOCOL.md, docs/PROVIDER_ADAPTERS.md, docs/SCHWAB_TRADER_API_REFERENCE.md, server/desk/service.mjs). */
+/** Provider facts (sources: docs/LIVE_PROTOCOL.md, archive/process-2026-11/PROVIDER_ADAPTERS.md, docs/SCHWAB_TRADER_API_REFERENCE.md, server/desk/service.mjs). */
 const RITHMIC_FUTURE = {
   trades: ['yes', 'Rithmic trade prints (T/TC lines).'],
   side: ['yes', 'Exchange aggressor field; a blank side stays unknown, never guessed.'],
