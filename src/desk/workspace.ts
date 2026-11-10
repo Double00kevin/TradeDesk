@@ -19,7 +19,7 @@ import { createReplayPanel } from './panels/replay-panel';
 import { createAlertsPanel, createSignalsPanel } from './panels/alerts-panel';
 import { createBacktestPanel } from './panels/backtest-panel';
 import { createGammaPanel } from './panels/gamma-panel';
-import { createScannerPanel, createCorrelationPanel } from './panels/scanner-panels';
+import { createCorrelationPanel } from './panels/correlation-panel';
 import { createJournalPanel } from './panels/journal-panel';
 import { createCompositePanel } from './panels/composite-panel';
 import { createToolPanel } from './panels/tool-panel';
@@ -46,7 +46,6 @@ export const PANEL_KINDS: Record<string, { label: string; create: (ctx: DeskCont
   signals: { label: 'Order-flow signals', create: createSignalsPanel },
   backtest: { label: 'Pattern backtest', create: createBacktestPanel },
   gamma: { label: 'Options gamma (GEX)', create: createGammaPanel },
-  scanner: { label: 'Scanner', create: createScannerPanel },
   correlation: { label: 'Correlation', create: createCorrelationPanel },
   journal: { label: 'Trade journal', create: createJournalPanel },
   composite: { label: 'Composite volume profile', create: createCompositePanel },

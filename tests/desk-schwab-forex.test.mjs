@@ -13,7 +13,7 @@ import { DeskService } from '../server/desk/service.mjs';
 import { GexService } from '../server/desk/gex.mjs';
 import { Recorder, recordingKey } from '../server/desk/recorder.mjs';
 import { SchwabSource, forexFields } from '../server/desk/schwab.mjs';
-import { folderKey } from '../scripts/acceptance/lib/recording.mjs';
+import { folderKey } from './helpers/independent/recording.mjs';
 import { capabilityMatrix, featureState, regimeUnavailableText } from '../src/core/capabilities.mjs';
 import { contractInfo, instrumentSpec, quantityUnit } from '../src/core/reference.mjs';
 import { makeInstrument } from '../src/core/instrument.mjs';

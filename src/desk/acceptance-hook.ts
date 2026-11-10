@@ -1,4 +1,4 @@
-// Read-only final-acceptance hook (docs/ACCEPTANCE.md; scripts/acceptance/*). Installed ONLY when the desk page is opened
+// Read-only final-acceptance hook (archive/process-2026-11/ACCEPTANCE.md; archive/process-2026-11/acceptance-robot/scripts/*). Installed ONLY when the desk page is opened
 // with the URL flag `?acceptance=1`; otherwise this module does nothing at all. It never changes desk state: it reads the
 // stores, the panels' last draws and their inspection data, and measures the page (frame times per window, long tasks,
 // input latency through the Event Timing API, live data latency from a print's receive time to a completed panel draw,
@@ -18,7 +18,7 @@ type SlowRow = [string, number, number, number];
 const enabled = (() => { try { return new URLSearchParams(location.search).get('acceptance') === '1'; } catch { return false; } })();
 const CAP = 200_000; // samples kept per series (oldest dropped)
 // Live samples above this (source line → draw) are also kept whole (SlowRow), so the harness can take the part before the hub
-// received the line out of them (scripts/acceptance/lib/measure.mjs, from the recording's own receive times).
+// received the line out of them (archive/process-2026-11/acceptance-robot/scripts/lib/measure.mjs, from the recording's own receive times).
 const SLOW_MS = 100;
 const push = (a: number[] | any[], v: any) => { a.push(v); if (a.length > CAP) a.splice(0, a.length - CAP); };
 
@@ -157,7 +157,7 @@ if (enabled) {
       return [...s.stores.values()].map((m: any) => ({ id: m.id, ready: m.ready, source: m.source, symbol: m.inst?.symbol ?? null, exchange: m.inst?.exchange ?? null, tickSize: m.inst?.tickSize ?? null,
         replayAt: m.replayAt, tapeLength: m.tape?.length ?? 0, session: { ...m.session }, sessionStart: m.sessionStart, last: m.last, bbo: { ...m.bbo }, bookState: m.bookState, mboState: m.mboState, history: m.history, version: m.version, gaps: m.gaps }));
     },
-    /** Order-independent digest of the store's tape rows with time ≥ fromUs (cancelled rows left out) — same formula as scripts/acceptance/lib/expect.mjs tapeDigest. */
+    /** Order-independent digest of the store's tape rows with time ≥ fromUs (cancelled rows left out) — same formula as tests/helpers/independent/expect.mjs tapeDigest. */
     tapeDigest: (id: string, fromUs = -Infinity) => {
       const m = td().stores?.stores.get(id); if (!m) return null; const t = m.tape;
       let n = 0, volume = 0, buy = 0, sell = 0, sumT = 0n, sumP = 0n, mix = 0n;

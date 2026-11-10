@@ -1,6 +1,6 @@
 // Residuals batch, panels part (feat/residuals-platform2): scanner universe and filters, correlation window / sampling /
 // missing-data controls, Prep and Review panels, and the gamma panel keeping its chosen expiry on reopen. Rules and the
-// hand-worked values: docs/SCANNER.md, docs/OPTIONS.md#expiry-reopen. Actual desk modules on the minimal fake DOM
+// hand-worked values: docs/CORRELATION_AND_PREP.md, docs/OPTIONS.md#expiry-reopen. Actual desk modules on the minimal fake DOM
 // (tests/helpers/fake-dom.mjs); no browser — layout and the real replay are desk-check items.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -42,60 +42,7 @@ function fakeStores(status, stores = new Map()) {
     get(id) { return stores.get(id); } };
 }
 
-// ---- 1. Scanner universe and filters (docs/SCANNER.md#universe, #filters) ---------------------------------------------------
-test('scanner: universe and filters on the hand-worked rows; old saved scanners read unchanged; list instruments are watched', async () => {
-  const { doc } = installFakeDom(); allowSelectorLists(doc);
-  const { DeskContext } = await import('../src/desk/context.ts');
-  const { createScannerPanel } = await import('../src/desk/panels/scanner-panels.ts');
-  const { readScan, scanRows } = await import('../src/desk/scanner-filter.ts');
-  const status = { sources: { rithmic: { state: 'connected' } }, replays: [], markets: [
-    { id: 'rithmic|CME:ESZ6', symbol: 'ESZ6', exchange: 'CME', description: 'E-mini S&P 500 Z6', tickSize: 0.25, priceDecimals: 2, display: 'decimal', last: 26000, open: 25900, high: 26010, low: 25890, volume: 1000, buy: 600, sell: 400, expiration: '20261218', book: 'ready', mbo: 'empty', signals: {} },
-    { id: 'rithmic|CME:NQZ6', symbol: 'NQZ6', exchange: 'CME', description: 'E-mini Nasdaq Z6', tickSize: 0.25, priceDecimals: 2, display: 'decimal', last: null, open: null, high: null, low: null, volume: 0, buy: 0, sell: 0, expiration: '20261218', signals: {} },
-    { id: 'schwab|US:AAPL', symbol: 'AAPL', exchange: 'US', description: 'Apple', tickSize: 0.01, priceDecimals: 2, display: 'decimal', last: 25000, open: 24900, high: 25100, low: 24800, volume: 5000, buy: 0, sell: 0, expiration: null, signals: {} },
-    { id: 'replay-2|CME:ESZ6', symbol: 'ESZ6', exchange: 'CME', description: 'replay', last: 1, open: 1, volume: 1, buy: 0, sell: 0, signals: {} },
-  ] };
-  // An older saved scanner (no universe keys) = every desk market, no filters (the earlier behaviour).
-  const old = readScan({ sort: 'chg', dir: -1, filter: '' });
-  assert.deepEqual([old.universe, old.list, old.conditions, old.sources, old.needs, old.quality], ['desk', [], [], [], '', 'any']);
-  const caps = m => m.symbol === 'ESZ6' ? 'TSQD·Hg' : m.symbol === 'AAPL' ? '··Q··HG' : 'TSQD·Hg';
-  const ids = o => scanRows(status.markets, { ...old, ...o }, caps, () => '').map(m => m.id);
-  assert.deepEqual(ids({}), ['rithmic|CME:ESZ6', 'rithmic|CME:NQZ6', 'schwab|US:AAPL'], 'replay markets are not in the desk universe');
-  assert.deepEqual(ids({ conditions: [{ key: 'chg', min: 0.39, max: null }] }), ['schwab|US:AAPL'], 'ES 0.3861 % < 0.39; NQ unknown fails');
-  assert.deepEqual(ids({ conditions: [{ key: 'chg', min: null, max: 0.39 }] }), ['rithmic|CME:ESZ6'], 'an unknown value fails a max-only condition too');
-  assert.deepEqual(ids({ conditions: [{ key: 'volume', min: 2000, max: null }] }), ['schwab|US:AAPL']);
-  assert.deepEqual(ids({ sources: ['rithmic'] }), ['rithmic|CME:ESZ6', 'rithmic|CME:NQZ6']);
-  assert.deepEqual(ids({ needs: 'D', sources: [] }).filter(x => x !== 'rithmic|CME:NQZ6'), ['rithmic|CME:ESZ6']);
-  assert.deepEqual(ids({ quality: 'priced' }), ['rithmic|CME:ESZ6', 'schwab|US:AAPL']);
-  assert.deepEqual(ids({ universe: 'replay' }), ['replay-2|CME:ESZ6']);
-  const waiting = scanRows(status.markets, { ...old, universe: 'list', list: ['schwab|US:AAPL', 'schwab|US:MSFT'] }, caps, () => '');
-  assert.deepEqual(waiting.map(m => [m.id, !!m.waiting]), [['schwab|US:AAPL', false], ['schwab|US:MSFT', true]], 'a listed name not reported yet is a waiting row, never dropped');
-
-  // The actual panel: filters applied, saved with the panel, list watched and released.
-  const stores = fakeStores(status);
-  const ctx = new DeskContext({ request: async () => ({}) }, stores);
-  const state = {};
-  const panel = createScannerPanel(ctx, state, doc, () => {});
-  doc.body.append(panel.element);
-  const shown = () => panel.element.querySelectorAll('tr').slice(1).map(tr => tr.querySelectorAll('td')[0]?.textContent).filter(Boolean);
-  assert.deepEqual(shown().sort(), ['AAPL', 'ESZ6', 'NQZ6']);
-  panel.applyFilters({ conditions: [{ key: 'chg', min: 0.39, max: null }] });
-  assert.deepEqual(shown(), ['AAPL']);
-  assert.match(panel.element.querySelector('.scan-summary').textContent, /^1 shown · desk markets · Chg % ≥ 0\.39/);
-  const saved = panel.state();
-  assert.deepEqual(saved.conditions, [{ key: 'chg', min: 0.39, max: null }]);
-  panel.setList(['schwab|US:AAPL', 'schwab|US:MSFT', 'bad id']);
-  assert.equal(stores.watched.get('schwab|US:MSFT'), 1, 'a listed instrument is watched by the scanner');
-  assert.deepEqual(panel.state().list, ['schwab|US:AAPL', 'schwab|US:MSFT']);
-  assert.equal(panel.state().universe, 'list');
-  panel.dispose();
-  assert.equal(stores.watched.get('schwab|US:MSFT'), 0, 'released when the panel closes');
-  // Reopen from the saved settings: the same filters and list.
-  const again = createScannerPanel(ctx, JSON.parse(JSON.stringify(panel.state())), doc, () => {});
-  assert.deepEqual([again.state().universe, again.state().list, again.state().conditions], ['list', ['schwab|US:AAPL', 'schwab|US:MSFT'], [{ key: 'chg', min: 0.39, max: null }]]);
-  again.dispose();
-});
-
-// ---- 2. Correlation (docs/SCANNER.md#correlation) ----------------------------------------------------------------------------
+// ---- 2. Correlation (docs/CORRELATION_AND_PREP.md#correlation) ----------------------------------------------------------------------------
 const A = [100, 110, null, 121, 121, 108.9, 119.79], B = [200, 220, 220, 242, 266.2, 239.58, 263.538], C = [null, 10, 11, 9.9, 10.89, 9.801, 10.7811];
 test('correlation: the hand-worked example under forward-fill, pairwise, complete and a samples window', () => {
   const f = correlationMatrix([A, B], { missing: 'ffill', returns: 'simple' });
@@ -119,7 +66,7 @@ test('correlation: the hand-worked example under forward-fill, pairwise, complet
 test('correlation panel: sampled from the tape (cancelled trades set no price), settings saved, an older panel reads as before', async () => {
   const { doc } = installFakeDom(); allowSelectorLists(doc); realSelects(doc);
   const { DeskContext } = await import('../src/desk/context.ts');
-  const { createCorrelationPanel, sampleSeries } = await import('../src/desk/panels/scanner-panels.ts');
+  const { createCorrelationPanel, sampleSeries } = await import('../src/desk/panels/correlation-panel.ts');
   // Intervals of 60 s from 14:00: A trades at 14:00:30 (100), 14:01:10 (110), 14:01:50 cancelled (999), none in 14:02, …
   const t0 = '2026-10-22T14:0';
   const mk = (prices) => { const rows = []; prices.forEach((p, b) => { if (p != null) rows.push([`2026-10-22T14:0${b}:30Z`, Math.round(p * 1000), 1]); }); return rows; };
@@ -146,7 +93,7 @@ test('correlation panel: sampled from the tape (cancelled trades set no price), 
   p.dispose();
 });
 
-// ---- 3. Prep and Review (docs/SCANNER.md#prep) -----------------------------------------------------------------------------
+// ---- 3. Prep and Review (docs/CORRELATION_AND_PREP.md#prep) -----------------------------------------------------------------------------
 // CME session for trading date 2026-10-20 opens Mon 2026-10-19 17:00 CDT = 22:00 UTC; the next one 2026-10-20 22:00 UTC.
 const S1 = [['2026-10-19T22:00:10Z', 5000, 5], ['2026-10-19T22:01:00Z', 5002, 3], ['2026-10-19T22:02:00Z', 5001, 4], ['2026-10-19T22:03:00Z', 4999, 2]];
 const S2 = [['2026-10-20T22:00:05Z', 5003, 1], ['2026-10-20T22:10:00Z', 5000, 2], ['2026-10-20T22:12:00Z', 5010, 9, 8], ['2026-10-20T22:20:00Z', 5001, 1]];

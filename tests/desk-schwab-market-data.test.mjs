@@ -177,59 +177,6 @@ test('option-book choices: Schwab option symbols not yet expired, the next three
   assert.deepEqual(optionBookChoices(null, 0), []);
 });
 
-test('movers: the stream first, REST when it has nothing or fails; Avg % volume has no REST list and says why', async () => {
-  installFakeDom();
-  const { fetchMovers, moversAsOf, moversRefresh } = await import('../src/desk/panels/scanner-panels.ts');
-  const ask = { index: '$SPX', sort: 'VOLUME', frequency: 5 }, calls = [];
-  const req = answers => (op, a) => { calls.push(op); const x = answers[op]; return x instanceof Error ? Promise.reject(x) : Promise.resolve(x); };
-  const streamed = { service: 'SCREENER_EQUITY', at: Date.parse('2026-11-03T15:00:00Z'), rows: [{ symbol: 'SPY' }] }, rest = { at: 5, rows: [{ symbol: 'QQQ' }] };
-  assert.equal(await fetchMovers(req({ 'schwab-screener': streamed, 'schwab-movers': rest }), ask), streamed); assert.deepEqual(calls.splice(0), ['schwab-screener']);
-  assert.equal(await fetchMovers(req({ 'schwab-screener': { rows: [] }, 'schwab-movers': rest }), ask), rest); assert.deepEqual(calls.splice(0), ['schwab-screener', 'schwab-movers']);
-  assert.equal(await fetchMovers(req({ 'schwab-screener': Error('no stream'), 'schwab-movers': rest }), ask), rest); calls.length = 0;
-  const avg = await fetchMovers(req({ 'schwab-screener': Error('the Schwab stream is not connected') }), { ...ask, sort: 'AVERAGE_PERCENT_VOLUME' });
-  assert.deepEqual(calls, ['schwab-screener']); assert.deepEqual(avg.rows, []);
-  assert.equal(moversAsOf(avg), 'Stream: the Schwab stream is not connected');
-  assert.match(moversAsOf(streamed), /^Streamed, as of /); assert.match(moversAsOf(rest), /^Schwab list as of .* \(not streaming; this list came back in the same order for every sort and window tried on November 3\)$/);
-  assert.equal(moversAsOf({ service: 'SCREENER_EQUITY', at: null }), 'Streamed: nothing from Schwab yet');
-  // An empty list the stream sent is an answer: no REST call when the dialog opens, and the rows go on a refresh.
-  const empty = { service: 'SCREENER_EQUITY', at: Date.parse('2026-11-03T15:01:00Z'), rows: [] };
-  calls.length = 0; assert.equal(await fetchMovers(req({ 'schwab-screener': empty, 'schwab-movers': rest }), ask), empty); assert.deepEqual(calls, ['schwab-screener']);
-  const cleared = moversRefresh(empty, 3, streamed); assert.deepEqual(cleared.rows, []); assert.match(cleared.line, /^Streamed, as of /);
-  // Nothing sent yet: the rows on screen stay and the line says they are not new.
-  const nothing = { service: 'SCREENER_EQUITY', at: null, rows: [] }, kept = moversRefresh(nothing, 3, streamed);
-  assert.equal(kept.rows, null); assert.match(kept.line, /^The stream has sent nothing new\. Streamed, as of /);
-  assert.deepEqual(moversRefresh(nothing, 0, streamed), { rows: null, line: 'Streamed: nothing from Schwab yet' });
-  assert.equal(moversRefresh(streamed, 3, rest).rows, streamed.rows);
-});
-
-test('the Movers dialog: a real row reads in percent with the symbol\'s own volume; an empty list empties the table and hides "Scan these"', async t => {
-  const { doc } = installFakeDom(); doc.addEventListener = () => {}; doc.removeEventListener = () => {};
-  Object.defineProperty(FakeElement.prototype, 'selectedOptions', { configurable: true, get() { return [this.options.find(o => o.value === this.value) ?? this.options[0]]; } });
-  t.after(() => { delete FakeElement.prototype.selectedOptions; });
-  const { DeskContext } = await import('../src/desk/context.ts'), { createScannerPanel } = await import('../src/desk/panels/scanner-panels.ts');
-  const realInterval = globalThis.setInterval; let tick = null;
-  globalThis.setInterval = (fn, ms) => { if (ms === 5000) { tick = fn; return 777; } return realInterval(fn, ms); };
-  t.after(() => { globalThis.setInterval = realInterval; });
-  const settle = () => new Promise(r => setTimeout(r, 15));
-  const full = screenerRecord({ 1: 1793732790909, 4: [{ symbol: 'INTC', description: 'INTEL CORP', lastPrice: 60.275, netChange: 0.305, netPercentChange: 0.005086, totalVolume: 24009993, volume: 811157, trades: 6771, marketShare: 3.378414 }] });
-  const answers = [{ service: 'SCREENER_EQUITY', at: 1793732791000, rows: full.rows }, { service: 'SCREENER_EQUITY', at: 1793732796000, rows: [] }];
-  const ctx = new DeskContext({ request: async () => answers.shift() }, { status: { sources: {}, replays: [], markets: [] }, onStatus: () => () => {} });
-  const panel = createScannerPanel(ctx, {}, doc, () => {}); doc.body.append(panel.element);
-  panel.element.querySelectorAll('button').find(b => b.textContent === 'Movers').click(); await settle();
-  const cells = () => doc.querySelectorAll('.modal-shade td').map(c => c.textContent), scan = () => doc.querySelector('.scan-movers-list').parentNode.style.display;
-  assert.deepEqual(doc.querySelectorAll('.modal-shade th').map(c => c.textContent), ['Symbol', 'Description', 'Last', 'Change %', 'Volume', 'Trades', 'Share %', '']);
-  assert.deepEqual(cells(), ['INTC', 'INTEL CORP', '60.275', '+0.51', '811.2K', '6771', '3.38', 'Show']); assert.equal(scan(), '');
-  tick(); await settle();
-  assert.deepEqual(cells(), ['Schwab returned no movers.']); assert.equal(scan(), 'none');
-  doc.querySelector('.modal-shade .btn.primary').click(); await settle();
-  // Opening on a list of nothing but filler: the same, and no REST request (`answers` holds only this one).
-  const filler = screenerRecord({ 1: 1793732800000, 4: [{ symbol: 'N/A', description: 'N/A', lastPrice: 0 }] });
-  answers.push({ service: 'SCREENER_EQUITY', at: 1793732800000, rows: filler.rows });
-  panel.element.querySelectorAll('button').find(b => b.textContent === 'Movers').click(); await settle();
-  assert.deepEqual(cells(), ['Schwab returned no movers.']); assert.equal(scan(), 'none'); assert.equal(answers.length, 0);
-  doc.querySelector('.modal-shade .btn.primary').click(); await settle(); panel.dispose();
-});
-
 test('a look at Schwab: the raw quote; history and chain sizes; no stream; bad requests refused', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { s, stream } = source(), asked = [], lines = [];

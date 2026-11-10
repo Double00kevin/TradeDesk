@@ -18,11 +18,7 @@
     "test:phase4": "py -B -m unittest discover -s tests -p test_*.py -v",
     "recorder:demo": "py -B scripts/offline_recorder.py demo",
     "recorder:inspect": "py -B scripts/offline_recorder.py inspect",
-    "audit:maps": "py -B scripts/audit_options_maps.py",
-    "acceptance:run": "node scripts/acceptance/run.mjs",
-    "acceptance:budgets": "node scripts/acceptance/budgets.mjs",
-    "acceptance:endurance": "node scripts/acceptance/endurance.mjs",
-    "acceptance:matrix": "node scripts/acceptance/matrix.mjs --write"
+    "audit:maps": "py -B scripts/audit_options_maps.py"
   },
   "dependencies": {
     "dockview-core": "8.4.0",

@@ -258,10 +258,10 @@ test('auction prints out of the DOM executed columns: the masked tape reads by t
   assert.equal(sum(inc), 45); assert.equal(sum(exc) + sc.count().volume, 45, 'kept + excluded = all');
 });
 
-// ---- F6. Watchlist and scanner confluence --------------------------------------------------------------------------------
+// ---- F6. Watchlist confluence ----------------------------------------------------------------------------------------------
 
-test('watchlist / scanner confluence: the cluster rule over the row\'s levels (DEFINITIONS #watchlist-confluence validation)', async () => {
-  const { rowConfluence, METRICS, scanRows, readScan } = await import('../src/desk/scanner-filter.ts');
+test('watchlist confluence: the cluster rule over the row\'s levels (DEFINITIONS #watchlist-confluence validation)', async () => {
+  const { rowConfluence } = await import('../src/desk/confluence.ts');
   const m = { id: 'sim|CME:ESZ6', symbol: 'ESZ6', last: 20012, settle: 20000, open: 20002, vwap: 20003, high: 20040, low: 19960 };
   const c = rowConfluence(m);
   assert.deepEqual([c.price, c.distance, c.score, c.confirmed, c.text], [20002, -10, 3, false, '~−10t ×3']);
@@ -270,8 +270,4 @@ test('watchlist / scanner confluence: the cluster rule over the row\'s levels (D
   const g = rowConfluence({ ...m, vwap: null }, [{ type: 'callWall', name: 'call wall', tick: 20004 }]);
   assert.deepEqual([g.price, g.confirmed, g.text], [20002, true, '−10t ×3']);
   assert.equal(rowConfluence({ ...m, last: null }), null);
-  // The scanner filter metric: |distance|.
-  assert.equal(METRICS.conf.value({ confluence: c }), 10);
-  const rows = scanRows([{ ...m, confluence: c }, { ...m, id: 'sim|CME:NQZ6', symbol: 'NQZ6', confluence: null }], readScan({ conditions: [{ key: 'conf', max: 12 }] }), () => 'TSQDMHG', () => '');
-  assert.deepEqual(rows.map(r => r.symbol), ['ESZ6']);
 });

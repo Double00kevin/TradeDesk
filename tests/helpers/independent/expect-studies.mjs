@@ -1,4 +1,4 @@
-// Independent expected values for the study-inventory suite (scripts/acceptance/checks/studies.mjs, docs/ACCEPTANCE.md
+// Independent expected values for the study-inventory suite (archive/process-2026-11/acceptance-robot/scripts/checks/studies.mjs, archive/process-2026-11/ACCEPTANCE.md
 // "Study inventory"): the 31 conventional studies and their variants (docs/STUDIES.md "Conventional inventory" and
 // "Variants and settings"), the context studies (docs/STUDIES.md#context-studies), TradeDesk's own context studies and the
 // register studies (docs/DEFINITIONS.md #register, #residuals-platform2). Written from those documents and the usual

@@ -4,7 +4,7 @@ Process reset by Kevin on 2026-11-09. This page replaces the old rules, which ar
 
 ## What this is
 
-Kevin's own local trading analysis desk: charts, studies, drawing tools, footprint, DOM, heatmap, GEX, replay, alerts, scanner, journal. Data comes from Rithmic (through R|Trader Pro with Allow Plug-ins) and the Schwab Trader API, plus free public sources (SEC EDGAR, Nasdaq halts, FRED). Orders are placed in thinkorswim only, never here. Feature docs are in [docs/](docs/).
+Kevin's own local trading analysis desk: charts, studies, drawing tools, footprint, DOM, heatmap, GEX, replay, alerts, journal. Data comes from Rithmic (through R|Trader Pro with Allow Plug-ins) and the Schwab Trader API, plus free public sources (SEC EDGAR, Nasdaq halts, FRED). Orders are placed in thinkorswim only, never here. Feature docs are in [docs/](docs/).
 
 ## Hard rules (never break)
 

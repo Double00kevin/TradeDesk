@@ -8,7 +8,9 @@ Rewrite this page in place. Keep it under about a page.
 - **The Nov 7 freeze is lifted** by this reset. **Desk checked live on 2026-11-09 evening:** it starts and runs, ES/NQ stream live from Rithmic, and Schwab connects and delivers quotes. GEX shows "not-cached" until a gamma panel is opened on a market; that's normal, not a fault.
 - **Kevin's recurring chores** (Claude reminds him; it never does them itself): Schwab login every 7 days (`TradeDesk.cmd schwab-login`), and R|Trader Pro running and logged in with Allow Plug-ins for live futures.
 - **Auto-start is off.** The Windows task `\TradeDesk\desk-autostart` is still disabled from the freeze, so the desk won't start by itself after a reboot until Kevin asks for it back.
-- **Already built:** charts on Lightweight Charts 5.2 inside a dockview workspace (panels, popouts, saved layouts); 14 drawing tools (horizontal line/ray, trend, ray, vertical, rectangle, fib retracement and extension, channel, fan, text, measure, volume-profile range, reward/risk); studies (VWAP family, EMA/SMA, IB, developing POC/VA, naked POCs, profiles, Deep Delta, HTF candles, GEX levels); footprint, DOM, heatmap, MBO, tape, TPO; replay/recording, alerts, scanner, backtest, journal.
+- **Already built:** charts on Lightweight Charts 5.2 inside a dockview workspace (panels, popouts, saved layouts); 14 drawing tools (horizontal line/ray, trend, ray, vertical, rectangle, fib retracement and extension, channel, fan, text, measure, volume-profile range, reward/risk); studies (VWAP family, EMA/SMA, IB, developing POC/VA, naked POCs, profiles, Deep Delta, HTF candles, GEX levels); footprint, DOM, heatmap, MBO, tape, TPO; watchlist, correlation, replay/recording, alerts, backtest, journal.
+- **Old scanner panel removed (2026-11-10).** It could only scan markets the desk had fully opened (60 at most) and had no momo columns, so Kevin chose to start a scanner from scratch if one is built; until then he uses thinkorswim's. Kept behind the scenes, unused: the Schwab movers connection (`schwab-movers` and `schwab-screener` in `server/desk/service.mjs`), top 10 per list.
+- **Old acceptance robot retired (2026-11-10).** The click-through checker and its 18 test files are in [archive/process-2026-11/acceptance-robot](archive/process-2026-11/acceptance-robot/) (history; it will not run from there). The everyday full check no longer enforces the old checklist. Five of its independent readers stay as test helpers in `tests/helpers/independent/`. Still in the desk, harmless: the read-only `?acceptance=1` page hook, which Claude uses to look at the desk without disturbing Kevin's screen.
 - **Not yet proven for daily live use** (old "V1"): full-session stability on live Rithmic, live-data correctness checks, recovery after a restart, and the Schwab book merge.
 
 ## Schwab API facts (live tests, 2026-11-09)
@@ -43,9 +45,9 @@ Rewrite this page in place. Keep it under about a page.
 ## Next (one widget per step, each starting with a planning talk; the end goal is in [VISION.md](VISION.md))
 
 1. **Breadth board. On hold (Kevin, 2026-11-10):** he has ideas to discuss first; do not start it until he brings them. The full list in VISION.md (incl. DIA). Nasdaq A/D and Nasdaq TICK are available, with today's 1-minute history only (see the market-hours check above). To settle in its planning talk: whether to test live streaming of `$` names.
-2. **Scanner**, in phases:
-   - Before its planning talk, Claude reads the existing scanner panel and says whether to build on it or replace it.
-   - A: the engine plus one simple scan (for example, biggest % movers on the watchlist) to prove it live.
+2. **Scanner**, from scratch, in phases (worst case Kevin stays with thinkorswim's scanner):
+   - Before its planning talk, free live tests: how many stocks Schwab returns per quote request and how often, and whether the reply carries average volume, float and premarket volume.
+   - A: the engine (a light sweep of a list of stocks, not full market opens) plus one simple scan (for example, biggest % movers on the watchlist) to prove it live.
    - B: the real filters and columns, then the momo scan from Kevin's rules.
    - C: the premarket gapper scan, after a data test on a real premarket morning.
    - Alongside C: premarket high/low lines on the chart. A quick code search (2026-11-10) found no such study, so it looks unbuilt; confirm, then plan it as a small chart study.

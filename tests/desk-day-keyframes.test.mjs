@@ -18,7 +18,6 @@ import { Market } from '../server/desk/market.mjs';
 import { DayKeyframes, dayRange, dayContext, dayTimes, firstRecordUs, seedServes, stateHash, DAY_KEYFRAME_EVERY_US } from '../server/desk/day-keyframes.mjs';
 import { readKeyframe, readDayManifest, keyframeDir, keyframeContext, writeKeyframe, enforceDerivedBudget, REPLAY_ENGINE_VERSION, DAY_MANIFEST } from '../server/desk/keyframes.mjs';
 import { seekWorkersFor, WORKER_BASE_BYTES, WORKER_BYTES_PER_LINE, RSS_BUDGET_BYTES } from '../server/desk/replay-budgets.mjs';
-import { heapRespawnArgs, harnessHeapMb } from '../scripts/acceptance/run.mjs';
 
 const DAY = '2026-10-06', MIN = 60e6;
 /**
@@ -302,17 +301,6 @@ test('a parallel seek sizes its worker pool by memory (RSS budget): fewer worker
       sameState(digests(d, r), want.digests);
     } finally { await shutdown(d); }
   } finally { await rm(runtime, { recursive: true, force: true }); }
-});
-
-test('the acceptance harness re-runs itself with a large heap unless it has one', () => {
-  const big = 32 * 2 ** 30;
-  assert.deepEqual(heapRespawnArgs({ execArgv: [], argv: ['node', 'run.mjs', '--suite', 'platform'], env: {}, limitBytes: 4 * 2 ** 30, totalBytes: big }), ['--max-old-space-size=12288', 'run.mjs', '--suite', 'platform']);
-  assert.equal(heapRespawnArgs({ execArgv: ['--max-old-space-size=8000'], argv: ['n', 'r'], env: {}, limitBytes: 1, totalBytes: big }), null);
-  assert.equal(heapRespawnArgs({ execArgv: [], argv: ['n', 'r'], env: { NODE_OPTIONS: '--max-old-space-size=8000' }, limitBytes: 1, totalBytes: big }), null);
-  assert.equal(heapRespawnArgs({ execArgv: [], argv: ['n', 'r'], env: { TRADEDESK_HARNESS_RESPAWNED: '1' }, limitBytes: 1, totalBytes: big }), null);
-  assert.equal(heapRespawnArgs({ execArgv: [], argv: ['n', 'r'], env: {}, limitBytes: 12288 * 2 ** 20, totalBytes: big }), null);
-  assert.equal(harnessHeapMb({ env: {}, totalBytes: 8 * 2 ** 30 }), Math.floor(0.6 * 8 * 1024));
-  assert.equal(harnessHeapMb({ env: { TRADEDESK_HARNESS_HEAP_MB: '6000' }, totalBytes: big }), 6000);
 });
 
 test('day keyframe spacing: a multiple of the replay checkpoint grid that divides a day', () => {

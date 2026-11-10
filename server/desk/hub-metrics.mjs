@@ -1,4 +1,4 @@
-// Read-only hub metrics for final acceptance (docs/ACCEPTANCE.md; DEFINITIONS "Resource budgets"): served by
+// Read-only hub metrics for final acceptance (archive/process-2026-11/ACCEPTANCE.md; DEFINITIONS "Resource budgets"): served by
 // GET /api/desk/metrics (server/hub.mjs). Observes only: process memory, heap after each garbage collection, event-loop
 // delay and stalls of 1 s or more (the budget's threshold; the desk's own StallWatch logs stalls over 2 s with what was
 // running), Rithmic bridge exits after a lost hub heartbeat, recorder write failures, feed gaps and replay budget timings.

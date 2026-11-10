@@ -1,4 +1,4 @@
-// Prep panel (manual prep; docs/SCANNER.md#prep): the prior completed session's levels from the desk's own tape for the
+// Prep panel (manual prep; docs/CORRELATION_AND_PREP.md#prep): the prior completed session's levels from the desk's own tape for the
 // panel's market, plus Kevin's own plan — bias, key levels and notes — saved in this browser as versions (never rewritten).
 // No macro facts or news are offered: the desk has no cited source for them. Calculation: src/core/prep.mjs.
 
@@ -39,7 +39,7 @@ export function createPrepPanel(ctx: DeskContext, state: any, doc: Document, tit
   const notes = h('textarea', { class: 'prep-notes', doc, rows: 6, placeholder: 'Plan and notes (your own; nothing is filled in for you)', style: { width: '100%' } }) as HTMLTextAreaElement; notes.value = state.notes || '';
   const versions = h('div', { class: 'dim prep-versions', doc });
   root.append(header, info, levelsTable, h('div', { class: 'dim', doc }, 'Key levels'), keyArea, h('div', { class: 'dim', doc }, 'Plan'), notes, versions,
-    h('p', { class: 'form-hint', doc }, 'Levels come from the desk\'s own data for this market (completed sessions only; coverage stated). Saved in this browser only (' + PREP_KEY + '). Rules: docs/SCANNER.md#prep.'));
+    h('p', { class: 'form-hint', doc }, 'Levels come from the desk\'s own data for this market (completed sessions only; coverage stated). Saved in this browser only (' + PREP_KEY + '). Rules: docs/CORRELATION_AND_PREP.md#prep.'));
   let store: MarketStore | null = null, seen = '';
   const binding = marketBinding(ctx, state, doc, header, s => { store = s; seen = ''; refresh(); }, title, 'Prep');
   keyArea.addEventListener('input', () => { state.keys = keyArea.value; });

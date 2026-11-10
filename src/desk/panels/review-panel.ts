@@ -1,4 +1,4 @@
-// Review panel (session review; docs/SCANNER.md#prep): a completed session of the panel's market — the prep written for
+// Review panel (session review; docs/CORRELATION_AND_PREP.md#prep): a completed session of the panel's market — the prep written for
 // it (the version saved before the open), the journal's trades entered in it with replay links (the journal's own
 // replayLink / replay-open path), plan vs outcome from the session's own tape, and a review note saved in this browser.
 
@@ -26,7 +26,7 @@ export function createReviewPanel(ctx: DeskContext, state: any, doc: Document, t
   const note = h('textarea', { class: 'review-note', doc, rows: 4, placeholder: 'Your review of this session', style: { width: '100%' } }) as HTMLTextAreaElement;
   const saveBtn = h('button', { class: 'btn small review-save', doc, onclick: () => save() }, 'Save review');
   root.append(header, info, planBox, h('div', { class: 'dim', doc }, 'Plan vs outcome'), outcome, h('div', { class: 'dim', doc }, 'Trades (journal)'), totalsEl, trades, note, saveBtn,
-    h('p', { class: 'form-hint', doc }, 'Completed sessions only, from the desk\'s own data for this market; trades from the journal (read only). Saved in this browser only. Rules: docs/SCANNER.md#prep.'));
+    h('p', { class: 'form-hint', doc }, 'Completed sessions only, from the desk\'s own data for this market; trades from the journal (read only). Saved in this browser only. Rules: docs/CORRELATION_AND_PREP.md#prep.'));
   let store: MarketStore | null = null, trips: RoundTrip[] = [], journalNote = 'Journal not read yet.', seen = '', current: any = null;
   const binding = marketBinding(ctx, state, doc, header, s => { store = s; seen = ''; refresh(); }, title, 'Review');
   async function loadJournal() {

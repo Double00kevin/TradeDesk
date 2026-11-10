@@ -4,7 +4,7 @@
 // "rebuilding" at 11:58 CT — the range starts at 00:00 UTC, after the recording's image, and an empty book's first message was
 // not one. Expected values come from replays that start at or before the image (a range from before the recording: no warm-up,
 // the classic replay started at the image), from replays with the warm-up removed (everything that is not book state), and
-// from the acceptance harness's own reader (scripts/acceptance/lib/flow-expect.mjs, which imports nothing from server/).
+// from the acceptance harness's own reader (tests/helpers/independent/flow-expect.mjs, which imports nothing from server/).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
@@ -17,7 +17,7 @@ import { readRange } from '../server/desk/recorder.mjs';
 import { findBookImages, warmUpBooks, segmentBookEvents, bookEventsPath, WARMUP_LOOKBACK_US } from '../server/desk/book-warmup.mjs';
 import { DayKeyframes, dayRange, dayContext } from '../server/desk/day-keyframes.mjs';
 import { readKeyframe, keyframeTimes, REPLAY_ENGINE_VERSION } from '../server/desk/keyframes.mjs';
-import { booksAt } from '../scripts/acceptance/lib/flow-expect.mjs';
+import { booksAt } from './helpers/independent/flow-expect.mjs';
 
 const MIN = 60e6, store = runtime => join(runtime, 'live-store');
 

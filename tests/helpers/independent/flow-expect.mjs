@@ -1,5 +1,5 @@
-// Independent expected values for the acceptance/flow suite (scripts/acceptance/checks/flow.mjs): DOM, tape, heatmap,
-// MBO and order-flow rows (docs/ACCEPTANCE.md F10–F13, E rows). Written from the documented rules — docs/LIVE_PROTOCOL.md
+// Independent expected values for the acceptance/flow suite (archive/process-2026-11/acceptance-robot/scripts/checks/flow.mjs): DOM, tape, heatmap,
+// MBO and order-flow rows (archive/process-2026-11/ACCEPTANCE.md F10–F13, E rows). Written from the documented rules — docs/LIVE_PROTOCOL.md
 // (bridge lines), docs/TAPE.md, docs/DOM.md, docs/HEATMAP.md, docs/DEFINITIONS.md — and imports nothing from server/ or
 // src/. The recording is read by ./recording.mjs (segment order, gzip members) and streamed here line by line, so a full
 // day of market-by-order lines never has to be held in memory.

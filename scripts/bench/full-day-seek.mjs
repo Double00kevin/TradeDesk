@@ -4,7 +4,7 @@
 //   node scripts/bench/full-day-seek.mjs <runtime> --day 2026-10-23 [--keys K1,K2,…] [--at <ISO>] [--root <checkout>]
 //        [--schwab-hours] [--step-timeout-min 15] [--only cold] [--json out.json] [--day-keyframes [--day-every-min 30]] [--keep-derived] [--digests]
 //
-// The range is the Replay panel's "whole recorded day (UTC)" button (00:00:00 → 23:59:59), as scripts/acceptance/checks/
+// The range is the Replay panel's "whole recorded day (UTC)" button (00:00:00 → 23:59:59), as archive/process-2026-11/acceptance-robot/scripts/checks/
 // platform.mjs opens it; the target defaults to 11:58 CT. Steps: open A → cold seek to the target → seek 5 min back (the
 // suite's next Go to) → forward to the target → pause (keyframe write-behind) → close → open B → seek to the target (the
 // keyframe seek). --schwab-hours installs a live-hours provider that answers the US equities group, as Schwab's market hours
