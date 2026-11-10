@@ -48,6 +48,7 @@ Rewrite this page in place. Keep it under about a page.
    - A: the engine plus one simple scan (for example, biggest % movers on the watchlist) to prove it live.
    - B: the real filters and columns, then the momo scan from Kevin's rules.
    - C: the premarket gapper scan, after a data test on a real premarket morning.
+   - Alongside C: premarket high/low lines on the chart. A quick code search (2026-11-10) found no such study, so it looks unbuilt; confirm, then plan it as a small chart study.
 3. **News, filings, halts and calendars.** Free sources first.
 4. **AI wingman.** Read-only connection. Could come earlier in a simple form if Kevin wants.
 
