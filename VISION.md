@@ -8,7 +8,7 @@ Kevin is a long-only momentum stock day trader (Schwab IRA) and a part-time ES/N
 
 - **See it on screen.** Every number the wingman talks about is visible to Kevin too, so he learns to read it himself.
 - **One module at a time.** Build it, trade with it in real sessions, then build the next. No big-bang rewrites.
-- **Free data first.** Schwab Trader API and Rithmic before anything paid. A paid feed needs Kevin's OK, with the cost stated.
+- **Free data first.** Schwab Trader API and Rithmic first; free public sources (SEC EDGAR, Nasdaq halts, FRED) are allowed too. This replaces the old Nov 3 "Rithmic and Schwab only" scope. A paid feed needs Kevin's OK, with the cost stated.
 - **Fails safe.** If the desk breaks, thinkorswim still has everything. Trading never depends on TradeDesk.
 - **Kevin's own studies and drawings.** Custom studies and a full drawing toolbox are core, not extras.
 
@@ -20,6 +20,13 @@ Kevin is a long-only momentum stock day trader (Schwab IRA) and a part-time ES/N
 4. **Journal:** review it after the close.
 
 The futures desk runs alongside for ES/NQ.
+
+## Terms
+
+- **Pace RVOL:** today's volume so far ÷ the average volume by the same time of day over recent sessions. 2 = twice the normal pace.
+- **ATR used:** today's high − low as a % of the daily ATR (14 days). 100% = the stock has already moved a typical full day.
+
+These are the default definitions; Kevin may change them to match his thinkorswim studies.
 
 ## Modules
 
@@ -37,6 +44,6 @@ The futures desk runs alongside for ES/NQ.
 ## Out of scope
 
 - Placing, routing or automating orders.
-- Pushing Schwab data to third-party platforms.
+- Pushing Schwab data to third-party platforms. (The read-only wingman reading it for Kevin's personal use is allowed.)
 - Paid data without Kevin's OK.
 - Multiple users or a public deployment.

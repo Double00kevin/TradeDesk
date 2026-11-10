@@ -25,7 +25,24 @@ Rewrite this page in place. Keep it under about a page.
 - Not tested during market hours yet: $ADVNDC, $DECNDC and $TICKQ (zeros after hours), and whether $TICK updates every minute.
 - Known bug: `MarketDataRest.request()` rejects `$` and `/` symbols (the probe went around it with `bounded_get`).
 
-## Next (Kevin decides the order; the end goal is in [VISION.md](VISION.md))
+## Decisions (Kevin, 2026-11-09)
 
-1. Fix the `$` / `/` symbol bug, then add a breadth board panel ($TICK + cumulative TICK, ADD, VIX, VXN, TNX, and the SPY/RSP/IWM/QQQ/QQQE/SMH grid).
-2. Add the stock-side momo scanner and watchlist columns, plus a read-only "wingman" connection so Claude can read the desk's data.
+- Prove the desk **alongside** building: use it in real sessions and fix stability, restart-recovery or live-data problems as they show up. No separate "prove first" phase.
+- Auto-start stays **off**. Kevin starts the desk himself.
+- The wingman may read Schwab data for Kevin's personal use.
+- Claude deletes merged branches on GitHub on its own.
+
+## Next (one at a time; Kevin picks the order; the end goal is in [VISION.md](VISION.md))
+
+1. Fix the `$` / `/` symbol bug in `MarketDataRest.request()`.
+2. Breadth board: the full list in VISION.md (incl. DIA). Nasdaq A/D only after it's tested during market hours.
+3. Stock desk: a stock-focused layout.
+4. Momo scanner and watchlist columns.
+5. AI wingman: read-only connection.
+
+## Open questions (decide when that module comes up)
+
+- Float data: is Schwab's `marketCapFloat` usable, or is a paid source needed (FMP about $19–29/mo)?
+- Real-time headlines: free option, or paid (about $99/mo)?
+- Gamma levels: SPY → ES as well as QQQ → NQ?
+- Journal: how thinkorswim trades get in (CSV export or Schwab account data, which needs Kevin's OK).
