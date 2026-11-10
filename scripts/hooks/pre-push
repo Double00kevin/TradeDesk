@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs the rule checks before every push (Kevin, 2026-11-10): the hard rules in CLAUDE.md check themselves.
+# Never skip this with --no-verify. See scripts/ci/check-rules.mjs.
+exec node scripts/ci/check-rules.mjs

@@ -8,7 +8,11 @@
 //   2. server local only   every listener names 127.0.0.1
 //   3. secrets out of git  no secret-holding file is saved, and no file holds text shaped like a key
 //   4. word caps           CLAUDE.md, NOTES.md and VISION.md stay under their caps
-//   5. no new pages        every .md file and everything in docs/ is on the allowed list; archive/ is frozen
+//   5. no new pages        every written page (any document file type, any file with no type, everything in docs/)
+//                          and every top-level file is on an allowed list; archive/ is frozen
+//
+// It also runs by itself before every commit and push (scripts/hooks), and it prints a warning whenever its own
+// lists or code differ from main on GitHub, because changing those needs Kevin's OK.
 //
 // It looks at every file git would save: tracked files plus new files that are not ignored. Exit 0 = all rules hold,
 // 1 = a rule is broken, 2 = the check itself could not run. The check functions are pure (they take a list of
@@ -80,11 +84,18 @@ export function checkWordCaps(files, rules) {
 
 export function checkPages(files, rules) {
   const { allowed, archiveFolder, archiveFileCount } = rules.pages;
-  const found = [], ok = new Set(allowed);
+  const found = [], ok = new Set(allowed), top = new Set(rules.pages.topLevelAllowed || []);
+  const docTypes = rules.pages.documentTypes || ['.md'];
+  // The file type: '.md' for NOTES.md, '' for a name with no dot in it (PLAN, pre-commit) or only a leading dot.
+  const typeOf = p => { const n = p.split('/').pop(), i = n.lastIndexOf('.'); return i > 0 ? n.slice(i).toLowerCase() : ''; };
   const archive = files.filter(f => f.path.startsWith('archive/'));
   for (const f of files) {
     if (f.path.startsWith('archive/')) continue;
-    if ((f.path.endsWith('.md') || f.path.startsWith('docs/')) && !ok.has(f.path)) found.push({ rule: 'no new pages', file: f.path, line: 0, message: 'not on the allowed list in scripts/ci/rules.json (adding a page needs Kevin\'s OK)' });
+    const type = typeOf(f.path), isTop = !f.path.includes('/');
+    // A written page in any form: a document file type, a file with no type, or anything in docs/.
+    const isPage = docTypes.includes(type) || (type === '' && !isTop) || f.path.startsWith('docs/');
+    if (isTop && rules.pages.topLevelAllowed && !top.has(f.path)) found.push({ rule: 'no new pages', file: f.path, line: 0, message: 'a new file at the top of the project; not on the top-level list in scripts/ci/rules.json (needs Kevin\'s OK)' });
+    else if (isPage && !ok.has(f.path)) found.push({ rule: 'no new pages', file: f.path, line: 0, message: 'not on the allowed list in scripts/ci/rules.json (adding a page needs Kevin\'s OK)' });
   }
   for (const f of archive) if (!f.path.startsWith(archiveFolder)) found.push({ rule: 'no new pages', file: f.path, line: 0, message: `the archive is frozen: only ${archiveFolder} belongs there` });
   if (archive.length !== archiveFileCount) found.push({ rule: 'no new pages', file: 'archive/', line: 0, message: `the archive is frozen at ${archiveFileCount} files; it now has ${archive.length}` });
@@ -107,8 +118,39 @@ export function repoFiles(root) {
   });
 }
 
+// The check's own files. A change to any of them needs Kevin's OK, which no program can verify, so it is made
+// impossible to miss instead: every run that sees a difference from GitHub's main prints what changed.
+const OWN_FILES = [SELF_LIST, 'scripts/ci/check-rules.mjs', 'scripts/hooks'];
+export function ownChanges(root) {
+  const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    const names = git('diff', '--name-only', 'origin/main', '--', ...OWN_FILES).split('\n').filter(Boolean);
+    const fresh = git('ls-files', '--others', '--exclude-standard', '--', ...OWN_FILES).split('\n').filter(Boolean);
+    const lines = git('diff', '--unified=0', 'origin/main', '--', SELF_LIST).split('\n').filter(l => /^[+-](?![+-])/.test(l)).map(l => l.slice(0, 200));
+    return { names: [...new Set([...names, ...fresh])], lines };
+  } catch { return { names: [], lines: [] }; } // no origin/main to compare with (a fresh copy): nothing to report
+}
+
+// The checks run by themselves before every commit and push: git is pointed at the hooks saved in scripts/hooks.
+// Done here so that any copy of the project that has run the check once is covered from then on.
+function installHooks(root) {
+  try {
+    if (!existsSync(join(root, 'scripts', 'hooks', 'pre-commit'))) return;
+    let now = ''; try { now = execFileSync('git', ['config', '--local', '--get', 'core.hooksPath'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* not set */ }
+    if (now !== 'scripts/hooks') { execFileSync('git', ['config', '--local', 'core.hooksPath', 'scripts/hooks'], { cwd: root }); console.log('rule checks: now run automatically before every commit and push in this copy'); }
+  } catch { /* not a git folder, or git is unavailable: the check still runs when called */ }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const root = process.cwd();
+  installHooks(root);
+  const own = ownChanges(root);
+  if (own.names.length) {
+    console.log('WARNING  THE RULE CHECKS THEMSELVES WERE CHANGED (compared with main on GitHub). This needs Kevin\'s OK:');
+    for (const n of own.names) console.log('         changed: ' + n);
+    for (const l of own.lines.slice(0, 40)) console.log('         ' + l);
+    if (own.lines.length > 40) console.log(`         ... and ${own.lines.length - 40} more changed lines in ${SELF_LIST}`);
+  }
   let files, rules;
   try {
     rules = JSON.parse(readFileSync(join(root, SELF_LIST), 'utf8'));
