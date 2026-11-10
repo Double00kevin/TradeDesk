@@ -24,7 +24,9 @@ Rewrite this page in place. Keep it under about a page.
   - VIX/VXN history ends at 14:59 CT.
 - **Market-hours check (2026-11-10, 10:50 CT, two quotes 67 s apart):**
   - $TICK updates live (204 → 194, new timestamp), and so do $ADVN and $DECN. Also live: $TRIN, $UVOL and $DVOL (NYSE up/down volume).
-  - **Nasdaq breadth does not work on Schwab.** $ADVNDC, $DECNDC, $TICKQ, $ADVN/Q, $DECN/Q, $TICK/Q, $TRINQ, $UVOLQ and $DVOLQ are all recognised names but return 0 with no timestamp in an open market. $ADVQ, $DECQ, $ADDQ, $ADVNQ and $DECNQ are invalid.
+  - **Nasdaq breadth works under Schwab.com names, not thinkorswim names** (Kevin's tip, tested live 11:00 CT, two quotes a minute apart, all moving): $TICQE (TICK), $ADVQE (advancers), $DECQE (decliners), $TRIQE (TRIN), $UVOQE (up volume), $DVOQE (down volume), $VOLQE (total volume). Also live: $TICA (AMEX TICK).
+  - Limits: these Nasdaq names have **no 1-minute history** from Schwab (empty reply), so the desk must build their history from live quotes. $TICK history that morning ended at the previous close; whether today's bars arrive during the session is not settled.
+  - Dead names (recognised but 0, or invalid): $ADVNDC, $DECNDC, $TICKQ, $ADVN/Q, $DECN/Q, $TICK/Q, $TRINQ, $UVOLQ, $DVOLQ, $TICT, $TICSE, $ADVT, $ADVQ, $DECQ.
 - **No symbol bug in the desk** (checked 2026-11-09): the running desk (`server/desk/schwab.mjs`) already takes `$` and `/` symbols. Asked live through its `schwab-look` command, it returned quotes for $TICK, $ADVN, $VIX, $TNX, /ES and /NQ and 391 one-minute $TICK bars. The refusal was in the old Python probe tool, which the desk never used.
 - **Old Schwab Python tools removed (2026-11-10):** the early probe, capture and login tools and their tests are gone; `server/desk/schwab.mjs` and `scripts/desk/schwab-login.mjs` are the only Schwab code. Check live Schwab numbers through the running desk (`schwab-look`).
 - **Stale docs archived (2026-11-10):** the old Schwab capture/connection docs, DASHBOARD_DESIGN, DASHBOARD_RESEARCH, PROVIDER_ADAPTERS and HISTORY_SAMPLE are in [archive/process-2026-11](archive/process-2026-11/) (history, not instructions). Everything left in `docs/` is a current feature doc with no dead links. Still old and unused by the desk: the rest of the early Python engine (`engine/`, the `.py` scripts and tests), which the full check does not run.
@@ -37,7 +39,7 @@ Rewrite this page in place. Keep it under about a page.
 
 ## Next (one module per step; Kevin picks the order; the end goal is in [VISION.md](VISION.md))
 
-1. Breadth board: the full list in VISION.md (incl. DIA). No Nasdaq A/D or Nasdaq TICK from Schwab (see the market-hours check above); what to show for Nasdaq instead is a question for the planning talk.
+1. Breadth board: the full list in VISION.md (incl. DIA). Nasdaq A/D and Nasdaq TICK are available as live quotes only, no history (see the market-hours check above).
 2. Stock desk: a stock-focused layout.
 3. Momo scanner and watchlist columns.
 4. Premarket gappers.
