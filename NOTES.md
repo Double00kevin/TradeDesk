@@ -38,15 +38,18 @@ Rewrite this page in place. Keep it under about a page.
 - Prove the desk **alongside** building: use it in real sessions and fix stability, restart-recovery or live-data problems as they show up. No separate "prove first" phase.
 - Auto-start stays **off**. Kevin starts the desk himself.
 - Claude reading Schwab data, and cleaning up merged branches: see [CLAUDE.md](CLAUDE.md).
+- (2026-11-10) Every build is a standalone widget, and the build order is the list below. The stock desk layout is no longer a build: Kevin arranges it from the widgets. Momo and premarket gappers are two scans on one scanner engine. See [VISION.md](VISION.md).
 
-## Next (one module per step; Kevin picks the order; the end goal is in [VISION.md](VISION.md))
+## Next (one widget per step, each starting with a planning talk; the end goal is in [VISION.md](VISION.md))
 
-1. Breadth board: the full list in VISION.md (incl. DIA). Nasdaq A/D and Nasdaq TICK are available, with today's 1-minute history only (see the market-hours check above).
-2. Stock desk: a stock-focused layout.
-3. Momo scanner and watchlist columns.
-4. Premarket gappers.
-5. AI wingman: read-only connection.
-6. News, filings, halts and calendars.
+1. **Breadth board.** The full list in VISION.md (incl. DIA). Nasdaq A/D and Nasdaq TICK are available, with today's 1-minute history only (see the market-hours check above). To settle in its planning talk: whether to test live streaming of `$` names.
+2. **Scanner**, in phases:
+   - Before its planning talk, Claude reads the existing scanner panel and says whether to build on it or replace it.
+   - A: the engine plus one simple scan (for example, biggest % movers on the watchlist) to prove it live.
+   - B: the real filters and columns, then the momo scan from Kevin's rules.
+   - C: the premarket gapper scan, after a data test on a real premarket morning.
+3. **News, filings, halts and calendars.** Free sources first.
+4. **AI wingman.** Read-only connection. Could come earlier in a simple form if Kevin wants.
 
 ## Open questions (decide when that module comes up)
 
