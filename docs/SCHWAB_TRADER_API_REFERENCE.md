@@ -2102,3 +2102,26 @@ Compared on 2026-10-13 against `server/desk/schwab.mjs`, `scripts/desk/schwab-lo
 ---
 
 *End of reference. Re-capture if Schwab changes the portal. Spec versions: Market Data OpenAPI 3.0.3, Accounts and Trading OpenAPI 3.0.1 (each `info.version` 1.0.0).*
+
+<a id="live-test-findings"></a>
+## Live test findings (TradeDesk, 2026-11-09 and 2026-11-10)
+
+What the real API returned when asked through the running desk (`schwab-look`). Where this differs from the documentation above, this is what was observed.
+
+- Real-time quotes work for $TICK, $TRIN, $ADVN, $DECN, $VIX, $VXN, $TNX, $SPX, $COMPX, /ES and /NQ.
+- 2 trading days of 1-minute history work for $TICK, $ADVN, $DECN, $VIX and $VXN.
+- Quirks:
+  - $ADD returns 0, so compute it as ADVN − DECN.
+  - $TNX is the yield × 10.
+  - `:CGI` symbols are invalid.
+  - /ES and /NQ come back keyed as the front month (/ESZ26).
+  - Breadth symbols come back typed EQUITY/IND.
+  - VIX/VXN history ends at 14:59 CT.
+- **Market-hours check (2026-11-10, 10:50 CT, two quotes 67 s apart):**
+  - $TICK updates live (204 → 194, new timestamp), and so do $ADVN and $DECN. Also live: $TRIN, $UVOL and $DVOL (NYSE up/down volume).
+  - **Nasdaq breadth works under Schwab.com names, not thinkorswim names** (Kevin's tip, tested live 11:00 CT, two quotes a minute apart, all moving): $TICQE (TICK), $ADVQE (advancers), $DECQE (decliners), $TRIQE (TRIN), $UVOQE (up volume), $DVOQE (down volume), $VOLQE (total volume). Also live: $TICA (AMEX TICK).
+  - **History needs start and end dates, not a "period"** (tested 11:19 CT). Asked with `startDate`/`endDate`, 1-minute history is current to the minute for every name. Asked with `period`, it stops at the previous close and the Nasdaq names come back empty. The desk's own chart requests already use dates.
+  - How far back, 1-minute: $TICK about 43 days (13,232 bars). The Nasdaq names give **today only**, starting 6:00 CT, however far back is asked, and have no daily bars. Earlier days for Nasdaq must come from the desk's own recording.
+  - Dead names (recognised but 0, or invalid): $ADVNDC, $DECNDC, $TICKQ, $ADVN/Q, $DECN/Q, $TICK/Q, $TRINQ, $UVOLQ, $DVOLQ, $TICT, $TICSE, $ADVT, $ADVQ, $DECQ, and $UNCQE and $ISSQE (on Schwab's old symbol list, but the API says invalid).
+  - Not tested: whether live streaming (`LEVELONE_EQUITIES`) carries the Nasdaq names. The desk refuses to subscribe `$` names today, so testing it is a code change for the breadth board planning talk.
+- **No symbol bug in the desk** (checked 2026-11-09): the running desk (`server/desk/schwab.mjs`) already takes `$` and `/` symbols. Asked live through its `schwab-look` command, it returned quotes for $TICK, $ADVN, $VIX, $TNX, /ES and /NQ and 391 one-minute $TICK bars. The refusal was in the old Python probe tool, which the desk never used.
