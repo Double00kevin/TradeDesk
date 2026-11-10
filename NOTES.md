@@ -42,7 +42,7 @@ Rewrite this page in place. Keep it under about a page.
 
 ## Next (one widget per step, each starting with a planning talk; the end goal is in [VISION.md](VISION.md))
 
-1. **Breadth board.** The full list in VISION.md (incl. DIA). Nasdaq A/D and Nasdaq TICK are available, with today's 1-minute history only (see the market-hours check above). To settle in its planning talk: whether to test live streaming of `$` names.
+1. **Breadth board. On hold (Kevin, 2026-11-10):** he has ideas to discuss first; do not start it until he brings them. The full list in VISION.md (incl. DIA). Nasdaq A/D and Nasdaq TICK are available, with today's 1-minute history only (see the market-hours check above). To settle in its planning talk: whether to test live streaming of `$` names.
 2. **Scanner**, in phases:
    - Before its planning talk, Claude reads the existing scanner panel and says whether to build on it or replace it.
    - A: the engine plus one simple scan (for example, biggest % movers on the watchlist) to prove it live.
