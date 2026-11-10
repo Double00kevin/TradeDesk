@@ -1,4 +1,4 @@
-// Independent expected values for final acceptance (docs/ACCEPTANCE.md), from the documented definitions only
+// Independent expected values for final acceptance (archive/process-2026-11/ACCEPTANCE.md), from the documented definitions only
 // (docs/STUDIES.md, docs/CHART.md, docs/LIVE_PROTOCOL.md). Imports nothing from server/ or src/.
 // Input: trade rows from ./recording.mjs tapeFrom ({ t, price, size, side }, side 1 buy / −1 sell / 0 none).
 

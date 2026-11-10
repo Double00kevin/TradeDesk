@@ -91,8 +91,8 @@ language; it is not acceptance of a real provider (AGENTS: never claim live acce
   watching, back-fill, bars, search and recording work through the same paths as the simulator. The built-in simulator is
   itself created through `simAdapter.create` (same object as before).
 - The browser: the instrument picker lists every source whose status carries `adapter` (its label); the capability matrix of
-  such a source is its declaration (`declareSourceCapabilities`, fed from the status), so the instrument details, scanner
-  Data column and feature states follow it. An unregistered source stays "unknown: no capability is assumed".
+  such a source is its declaration (`declareSourceCapabilities`, fed from the status), so the instrument details
+  and feature states follow it. An unregistered source stays "unknown: no capability is assumed".
 - Alerts, journal analysis records and saved replays take a registered adapter source's market ids; a saved entry of a source not registered now is kept (Reopen says so), and the Replay panel lists every recorded source (DEFINITIONS [B5](DEFINITIONS.md#adapter-sources)).
 - The hub (`server/hub.mjs`) passes no extra adapters today: adding one is a code change that passes it to `DeskService`
   (no runtime loading of server code from `runtime/`).

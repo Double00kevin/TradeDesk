@@ -74,7 +74,7 @@ if (deskEnabled) {
 // TraderBot read-only desk snapshot (GET /api/desk/snapshot; docs/SNAPSHOT_API.md): a bounded whitelisted read model over
 // the live desk state. Discovery on the bare URL, one explicit source-qualified market with ?market=. Never a control.
 const snapshotModel = desk ? new SnapshotReadModel(desk) : null;
-// Read-only acceptance metrics (GET /api/desk/metrics; docs/ACCEPTANCE.md): memory, post-GC heap, event-loop stalls ≥ 1 s,
+// Read-only acceptance metrics (GET /api/desk/metrics; archive/process-2026-11/ACCEPTANCE.md): memory, post-GC heap, event-loop stalls ≥ 1 s,
 // bridge heartbeat exits, recorder failures. Observes only.
 const hubMetrics = new HubMetrics({ desk }).start();
 // Launcher supervision (scripts/desk/supervisor.mjs): IPC to the supervisor, the restart notice, the memory guard's post-GC heap.

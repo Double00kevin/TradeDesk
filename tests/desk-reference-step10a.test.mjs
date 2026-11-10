@@ -239,31 +239,3 @@ test('F18.05 option policy: exercise, expiry instant and zone, settlement, multi
   assert.match(optionPolicy({ kind: 'equity', expiry: '20260231' }).warnings.join(' '), /Impossible expiry date/);
   assert.equal(optionPolicy({}).status, 'unknown');
 });
-
-test('F17.01/F17.03/F17.05 scanner (actual panel code): contract and data columns, details, compare to the link group', async () => {
-  const { win, doc } = installFakeDom(); allowSelectorLists(doc);
-  const { DeskContext } = await import('../src/desk/context.ts');
-  const { createScannerPanel } = await import('../src/desk/panels/scanner-panels.ts');
-  let onStatus = null;
-  const status = { sources: { rithmic: { state: 'connected', aggregated: true } }, replays: [], markets: [
-    { id: 'rithmic|CME:ESZ6', symbol: 'ESZ6', exchange: 'CME', description: 'E-mini S&P 500 Z6', tickSize: 0.25, priceDecimals: 2, display: 'decimal', last: 26000, open: 25900, high: 26010, low: 25890, volume: 1000, buy: 600, sell: 400, expiration: '20261218', book: 'ready', mbo: 'empty', signals: {} },
-    { id: 'schwab|US:AAPL', symbol: 'AAPL', exchange: 'US', description: 'Apple', tickSize: 0.01, priceDecimals: 2, display: 'decimal', last: 25000, open: 24900, high: 25100, low: 24800, volume: 5000, buy: 0, sell: 0, expiration: null, signals: {} },
-  ] };
-  const ctx = new DeskContext({ request: async () => ({}) }, { status, onStatus: fn => { onStatus = fn; return () => {}; } });
-  const got = []; ctx.joinCompare('green', ids => got.push(ids));
-  const panel = createScannerPanel(ctx, {}, doc, () => {});
-  doc.body.append(panel.element); onStatus(status);
-  const head = panel.element.querySelectorAll('th').map(t => t.textContent);
-  const ci = head.findIndex(t => t.startsWith('Contract')), di = head.findIndex(t => t.startsWith('Data'));
-  const rows = panel.element.querySelectorAll('tr').slice(1).map(tr => tr.querySelectorAll('td'));
-  const es = rows.find(r => r[0].textContent.startsWith('ESZ6')), aapl = rows.find(r => r[0].textContent.startsWith('AAPL'));
-  assert.equal(es[ci].textContent, 'Dec 2026'); assert.match(es[ci].getAttribute('title'), /Last trade 2026-12-18 — reference data/);
-  assert.equal(es[di].textContent, 'TSQD·Hg'); // book observed ready; aggregated → no MBO
-  assert.match(es[di].getAttribute('title'), /aggregator/);
-  assert.equal(aapl[ci].textContent, 'stock'); assert.equal(aapl[di].textContent, '··Q··HG'); assert.match(aapl[di].getAttribute('title'), /Footprint needs/);
-  // ⇄ sends the row to the correlation panels of the scanner's group; "Compare top 6" sends the sorted visible rows.
-  es[es.length - 1].querySelectorAll('button')[0].click(); assert.deepEqual(got.at(-1), ['rithmic|CME:ESZ6']);
-  panel.element.querySelectorAll('.panel-toolbar button')[0].click(); assert.equal(got.at(-1).length, 2);
-  assert.deepEqual(ctx.discovery.get('green').sort(), ['rithmic|CME:ESZ6', 'schwab|US:AAPL']);
-  void win; panel.dispose();
-});

@@ -10,7 +10,7 @@ import { Tape } from '../src/core/tape.mjs';
 import { OrderMirror } from '../src/core/orderfeed.mjs';
 import { WallTracker, wallThreshold, BOOK_STUDIES_VERSION } from '../src/core/bookstudies.mjs';
 import { computeStudy } from '../src/core/studylib.mjs';
-import { WallReading, wallThreshold as harnessThreshold } from '../scripts/acceptance/lib/expect-studies.mjs';
+import { WallReading, wallThreshold as harnessThreshold } from './helpers/independent/expect-studies.mjs';
 
 const S = 1e6, T = 36000 * S, Tms = T / 1000;
 const keyframe = (t, levels) => { const r = []; for (const [k, b, a] of levels) r.push(k, b, a); return { t, k: 1, r, e: 10 }; };

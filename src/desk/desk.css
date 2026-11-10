@@ -262,7 +262,7 @@ body.popout { background: var(--appBg); }
 .gamma-body .grid-wrap { flex: 1 1 55%; }
 .gamma-profile { flex: 1 1 45%; min-width: 160px; height: 100%; border-left: 1px solid var(--panelBorder); }
 
-/* Scanner / correlation */
+/* Sortable tables / correlation */
 th.sortable { cursor: pointer; user-select: none; }
 th.sorted { color: var(--text); }
 .corr-picks { display: flex; gap: 4px; flex-wrap: wrap; margin-left: 6px; }

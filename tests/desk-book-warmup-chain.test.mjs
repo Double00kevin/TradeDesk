@@ -15,7 +15,7 @@ import { Recorder, hourSegments } from '../server/desk/recorder.mjs';
 import { DayKeyframes, dayRange, dayContext } from '../server/desk/day-keyframes.mjs';
 import { readDayManifest, keyframeDir, keyframeTimes, contextHash } from '../server/desk/keyframes.mjs';
 import { findBookImages, findChainAnchor } from '../server/desk/book-warmup.mjs';
-import { booksAt } from '../scripts/acceptance/lib/flow-expect.mjs';
+import { booksAt } from './helpers/independent/flow-expect.mjs';
 
 const MIN = 60e6, HOUR = 3600e6, DAY_US = 86400e6;
 const D = ['2026-10-06', '2026-10-07', '2026-10-08', '2026-10-09'], D5 = '2026-10-10';

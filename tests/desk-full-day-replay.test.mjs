@@ -227,36 +227,6 @@ test('a closed replay\'s markets are freed while its queued seek-index builds st
   } finally { await rm(runtime, { recursive: true, force: true }); }
 });
 
-test('platform harness: the expected tape of a day with BB lines kept as times equals the reading that kept every record (also across a receive-time step back)', async () => {
-  const { Expected } = await import('../scripts/acceptance/checks/platform.mjs');
-  const { forEachRecord, tapeFrom } = await import('../scripts/acceptance/lib/recording.mjs');
-  const { recordLines, temp } = await import('./helpers/replay-fixtures.mjs');
-  const { rm } = await import('node:fs/promises'); const { join } = await import('node:path');
-  const day = '2026-10-23', d0 = Date.parse(day + 'T00:00:00Z') * 1000, key = 'CME:MNQZ6';
-  for (const stepBack of [false, true]) {
-    const runtime = await temp(), store = join(runtime, 'live-store');
-    try {
-      const lines = []; let t = d0 + 1e6;
-      for (let i = 0; i < 3000; i++) {
-        t += 1000 + (i % 7) * 300;
-        if (i % 5 === 0) lines.push([t, ['T', key, 'U', t - 200, 29000 + (i % 9) * 0.25, 1 + (i % 3), i % 2 ? 'B' : 'S', '', '', '', t - 100, 0, 0, 0]]);
-        else lines.push([t, ['BB', key, i % 2 ? 'B' : 'A', 29000, 3, 1, 0, t - 50, 'U']]);
-        if (stepBack && i === 1500) lines.push([t - 5000, ['BB', key, 'B', 29000, 2, 1, 0, t - 5000, 'U']]);
-      }
-      await recordLines(store, lines, 'rithmic');
-      // The earlier reading: every record kept ([receiveUs, TYPE] for BB), then tapeFrom.
-      const TYPES = ['T', 'TC', 'HTO', 'HTE', 'HTF', 'TX', 'TR', 'BB'], all = [];
-      await forEachRecord(store, { source: 'rithmic', key, fromUs: d0, toUs: t + 1e6, types: TYPES }, r => { all.push(['T', 'TC', 'HTO', 'HTE', 'HTF'].includes(r[1]) ? r : [r[0], r[1]]); });
-      const exp = new Expected(store, 'rithmic', day);
-      for (const at of [d0, d0 + 1e6 + 5000, lines[777][0], lines[1500][0] - 1, lines[1501][0], lines[2999][0], t + 1e6]) {
-        const want = tapeFrom(all.filter(r => r[0] <= t + 1e6), at, { source: 'rithmic' }), got = await exp.tape(key, t + 1e6).then(() => exp.tape(key, at));
-        assert.deepEqual(got, want, (stepBack ? 'step back, ' : '') + 'at ' + at);
-      }
-      assert.equal(Boolean((await exp.records(key, t + 1e6)).bb), !stepBack, 'BB times kept apart only without a step back');
-    } finally { await rm(runtime, { recursive: true, force: true }); }
-  }
-});
-
 test('kept checkpoints use only the heap below half the budget that the rest of the hub leaves; the replay state is the same', async () => {
   const { H13, A, B, MIN = 60e6, temp, deskWithoutKeyframes, shutdown, digests, sameState, recordSimulated } = await import('./helpers/replay-fixtures.mjs');
   const { HEAP_BUDGET_BYTES, CHECKPOINT_ROOM } = await import('../server/desk/replay-budgets.mjs');

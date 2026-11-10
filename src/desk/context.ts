@@ -243,17 +243,4 @@ export class DeskContext {
     }
     return button === 'ok' || chosen ? chosen : null;
   }
-
-  // ---- coordinated discovery (F17.05): scanner ⇄ correlation in the same link group ----------------------------------
-  /** Instruments sent to compare, per link group (the scanner's Compare action; the correlation panel listens). */
-  compareListeners = new Map<string, Set<(ids: string[]) => void>>();
-  /** The scanner's current visible order per link group, so a correlation panel can take its top rows. */
-  discovery = new Map<string, string[]>();
-  joinCompare(group: string, fn: (ids: string[]) => void) {
-    let set = this.compareListeners.get(group); if (!set) this.compareListeners.set(group, set = new Set()); set.add(fn);
-    return () => { set!.delete(fn); };
-  }
-  /** Send instruments to every correlation panel of the group; false when none is open. */
-  sendCompare(group: string, ids: string[]) { const set = this.compareListeners.get(group); for (const fn of set || []) fn(ids); return Boolean(set?.size); }
-  setDiscovery(group: string, ids: string[]) { this.discovery.set(group, ids); }
 }

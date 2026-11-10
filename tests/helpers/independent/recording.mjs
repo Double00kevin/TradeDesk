@@ -1,4 +1,4 @@
-// Independent reader of TradeDesk recordings (runtime/live-store) for final acceptance (docs/ACCEPTANCE.md).
+// Independent reader of TradeDesk recordings (runtime/live-store) for final acceptance (archive/process-2026-11/ACCEPTANCE.md).
 //
 // Written from the documented format (docs/LIVE_PROTOCOL.md "Bridge lines", "Recorder and replay", "Five different times")
 // and NOT from the desk's reader: it imports nothing from server/ or src/. It is the EXPECTED side of every automated

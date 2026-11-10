@@ -18,7 +18,7 @@ import { SERIES_FIELDS } from '../src/core/gex.mjs';
 import { tdSpeedStudy, tdPaceStudy, auctionMaskedTape } from '../src/core/ownflow.mjs';
 import { studyParams } from '../src/core/studylib.mjs';
 import { AuctionPrints } from '../src/core/auctions.mjs';
-import { tapeFrom } from '../scripts/acceptance/lib/recording.mjs';
+import { tapeFrom } from './helpers/independent/recording.mjs';
 import { PatternStore } from '../server/desk/patterns.mjs';
 import { AlertEngine, normaliseRule, capOptionSeries } from '../server/desk/alerts.mjs';
 import { GexService } from '../server/desk/gex.mjs';

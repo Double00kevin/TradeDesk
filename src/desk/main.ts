@@ -15,7 +15,7 @@ import { exchangeClock } from '../core/session.mjs';
 import { sourceStatusText, sourceChipText } from '../core/source-status.mjs';
 import { originals, originalName } from './workspace-file';
 import { marketStateOf, stateText, stateChip, STATE_CLASS } from './market-state';
-import './acceptance-hook'; // read-only final-acceptance hook: does nothing unless the page is opened with ?acceptance=1 (docs/ACCEPTANCE.md)
+import './acceptance-hook'; // read-only final-acceptance hook: does nothing unless the page is opened with ?acceptance=1 (archive/process-2026-11/ACCEPTANCE.md)
 import { startStudyModules } from './tool-studies';
 import { openToolManager } from './tools-manage';
 
@@ -131,7 +131,7 @@ function newMenu(anchor: HTMLElement) {
     { label: 'Footprint chart', action: () => workspace.open('chart', { preset: 'footprint' }) },
     { label: 'Heatmap chart (liquidity + big trades)', action: () => workspace.open('chart', { preset: 'heatmap' }) },
     { separator: true },
-    ...(['dom', 'tape', 'mbo', 'stats', 'watchlist', 'scanner', 'correlation', 'signals', 'gamma', 'alerts', 'backtest', 'composite', 'journal', 'replay', 'sessions'] as const).map(k => ({ label: PANEL_KINDS[k].label, action: () => workspace.open(k, {}) })),
+    ...(['dom', 'tape', 'mbo', 'stats', 'watchlist', 'correlation', 'signals', 'gamma', 'alerts', 'backtest', 'composite', 'journal', 'replay', 'sessions'] as const).map(k => ({ label: PANEL_KINDS[k].label, action: () => workspace.open(k, {}) })),
     { label: PANEL_KINDS.prep.label, action: () => workspace.open('prep', {}) },
     { label: PANEL_KINDS.review.label, action: () => workspace.open('review', {}) },
     { separator: true },

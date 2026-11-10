@@ -262,18 +262,6 @@ test('B5: alerts, journal analysis records and saved replays accept registered a
   } finally { await bare.stop(); await rm(runtime, { recursive: true, force: true }); }
 });
 
-// ---- acceptance harness: PL-PATTERN-INPUTS' own expected values (scripts/acceptance, never desk code) -----------------------
-test('harness dpocExpect: developing POC per session from the prints, ties to the lower price, hits and exit-pending by hand', async () => {
-  const { dpocExpect } = await import('../scripts/acceptance/checks/platform.mjs');
-  const B = Date.UTC(2026, 9, 12, 15, 0) * 1000, F = 300e6, row = (k, s, price, size) => ({ t: B + k * F + s * 1e6, price, size, side: 1 });
-  // Bars (5 min): 0: 100×5 then 101×5 (tie → POC 100; close 101 > 100 hit) · 1: 101×1 (POC 101; close 101 not >) · 2: 102×1 (POC 101; hit)
-  // · 3: 99×20 (POC 99; close 99 not >) · 4: 100×1 (POC 99; hit) · 5: forming. Horizon 1: hits at 0 (101→101: 0), 2 (102→99: −3); 4 pending.
-  const rows = [row(0, 1, 100, 5), row(0, 2, 101, 5), row(1, 1, 101, 1), row(2, 1, 102, 1), row(3, 1, 99, 20), row(4, 1, 100, 1), row(5, 1, 100, 1)];
-  const r = dpocExpect(rows, 1, { horizon: 1, sessionOf: () => 0 });
-  assert.deepEqual(r.poc, [100, 101, 101, 99, 99]);
-  assert.deepEqual(r.hits.map(h => h.ticks), [0, -3]); assert.equal(r.exitPending, 1); assert.equal(r.completeBars, 5);
-});
-
 test('B5: a recording of an adapter source is replayed, saved and reopened after a desk restart (adapter-source replays restored)', async () => {
   const { temp: rtemp, recordLines, shutdown, H13 } = await import('./helpers/replay-fixtures.mjs');
   const root = await rtemp(), K = 'XTST:WIDGET', t0 = H13 + 600e6;

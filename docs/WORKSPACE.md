@@ -94,7 +94,7 @@ Chart templates, indicator configurations, drawing styles, presets and shortcuts
 - **DPI change.** A change of `devicePixelRatio` in the main window or a pop-out (a `matchMedia('(resolution: Xdppx)')`
   change: moved to a monitor with another scale, or the scale changed) re-lays out the workspace (Dockview layout at its
   current size) and sends a `resize` event to that window, so panels that size their canvases from the pixel ratio redraw
-  at the new one (chart, DOM, gamma, scanner, composite, journal, backtest read it each frame). Logged and counted in
+  at the new one (chart, DOM, gamma, composite, journal, backtest read it each frame). Logged and counted in
   Diagnostics. Time & Sales redraws at the new ratio on its next data or size change (its redraw key is in another lane).
 
 ## 4. Replay panel late status
@@ -120,7 +120,7 @@ hello). One pick-up at a time; the session's latest clock, state and speed are a
   all the time (server-side alerts, recorder and replay do not depend on a browser watch).
 - Applies to every panel bound through the shared market binding (DOM, Time & Sales, MBO, Session stats, Signals, Gamma,
   Composite, Backtest, Sessions, Prep, Review) and to charts (market and GEX watches). **Exempt:** runtime tool panels (a tool
-  may need continuous data; the tool host decides), Scanner / Correlation lists (their own watches), Alerts, Journal, Replay
+  may need continuous data; the tool host decides), Correlation lists (their own watches), Alerts, Journal, Replay
   and Diagnostics (no market watch).
 - A hidden or minimized pop-out window's frames pause in the browser; the watchdog does not override that.
 - The Inspector opened from a chart in a background tab: the chart brings its bars up to date without drawing, so the

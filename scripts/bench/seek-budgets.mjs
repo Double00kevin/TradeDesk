@@ -1,5 +1,5 @@
 // Replay seek budgets at the real day's scale, headless (perf/replay-seek-budgets). Reproduces the final-acceptance seek
-// phase (scripts/acceptance/budgets.mjs --phase seeks / reopen) inside one process on a recording made by busy-day.mjs:
+// phase (archive/process-2026-11/acceptance-robot/scripts/budgets.mjs --phase seeks / reopen) inside one process on a recording made by busy-day.mjs:
 //
 //   node scripts/bench/busy-day.mjs <runtime>                 # once: the synthetic day (≈ 36 M lines, ≈ 0.9 GB)
 //   node scripts/bench/seek-budgets.mjs <runtime> [--keys K1,K2,…] [--at <µs>] [--back-minutes 30] [--json out.json]

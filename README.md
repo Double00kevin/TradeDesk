@@ -1,6 +1,6 @@
 # TradeDesk
 
-Kevin's local, analysis-only trading desk: charts with studies and drawing tools, footprint, DOM, heatmap, market-by-order, tape, TPO, options gamma (GEX), replay and recording, alerts, scanner, backtest and journal. It runs on Rithmic (ES/NQ and other CME futures) and the Schwab Trader API (stocks, ETFs, options chains). Execution stays in thinkorswim.
+Kevin's local, analysis-only trading desk: charts with studies and drawing tools, footprint, DOM, heatmap, market-by-order, tape, TPO, options gamma (GEX), replay and recording, alerts, backtest and journal. It runs on Rithmic (ES/NQ and other CME futures) and the Schwab Trader API (stocks, ETFs, options chains). Execution stays in thinkorswim.
 
 Rules for AI assistants: [CLAUDE.md](CLAUDE.md) · Current state and next work: [NOTES.md](NOTES.md) · Feature docs: [docs/](docs/)
 

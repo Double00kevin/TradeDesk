@@ -386,7 +386,7 @@ Workload: 12 instruments, 6 charts, 3 child windows (D06), live Rithmic with rec
 | Cold first seek / cold reopen, full day | ≤ 60 s to state and ≤ 90 s including browser delivery | 56.8 s headless; 70–95 s desk |
 | Forward seek with delivery to 12/6/3 windows (warmed) | ≤ 20 s | 15.4–15.9 s warmed, 63.5 s cold |
 
-Visible means visible: a window's minute in which it was hidden for over 10 % (minimised, or fully covered — Chrome reports an occluded window as hidden) or drew under 60 % of its median frames per minute (Chrome throttles covered, background or display-off windows without always reporting them) is left out of the frame-time and input-latency figures and reported as throttled minutes; a minute in which every window was throttled is left out of live data latency. A window measured for under half the run gets no frame verdict (`scripts/acceptance/lib/measure.mjs` `throttledWindows`, October 23).
+Visible means visible: a window's minute in which it was hidden for over 10 % (minimised, or fully covered — Chrome reports an occluded window as hidden) or drew under 60 % of its median frames per minute (Chrome throttles covered, background or display-off windows without always reporting them) is left out of the frame-time and input-latency figures and reported as throttled minutes; a minute in which every window was throttled is left out of live data latency. A window measured for under half the run gets no frame verdict (`archive/process-2026-11/acceptance-robot/scripts/lib/measure.mjs` `throttledWindows`, October 23).
 
 A budget miss is a defect for the final acceptance wave, not a reason to change the budget without Kevin.
 
@@ -834,9 +834,9 @@ TradeDesk's own definitions (Claude, delegated by Kevin on October 21; Kevin may
 - **Validation.** H5's prints (17:00:00.200 none 40 at 5000 = auction, 17:00:00.500 buy 3 at 5000, 17:00:01.400 none 2 at 5000.25): VWAP include (40·5000 + 3·5000 + 2·5000.25) ÷ 45 = 5000.0111; exclude (3·5000 + 2·5000.25) ÷ 5 = 5000.10. DOM VP at 5000: include 43, exclude 3; No side at 5000: 40 → 0; kept 5 + excluded 40 = 45 (volume conserved).
 
 <a id="watchlist-confluence"></a>
-### F6. Watchlist and scanner confluence (Watchlist and confluence)
+### F6. Watchlist confluence (Watchlist and confluence)
 
-- **Rule.** Each watchlist and scanner row applies the Confluence Identifier's cluster rule (tolerance 4 ticks, ≥ 3 distinct source types; [Confluence Identifier](#confluence-identifier)) to the levels the row knows: prior settlement (or the previous close as the source gives it), session open, session high, session low, session VWAP and — when the desk holds a gamma result for that market — its call wall, put wall and zero-gamma levels. Column *Conf*: the cluster nearest the last price — signed distance in ticks (cluster price − last) and score, e.g. "−10t ×3"; "~" marks a provisional cluster (a member is developing: high, low, VWAP); hover lists the members; "—" when none. Scanner filter metric "Confluence distance (ticks)" = |distance|. The chart study has more sources (previous high / low / POC, IB, opening-range projections); this column is its row-level reduction.
+- **Rule.** Each watchlist row applies the Confluence Identifier's cluster rule (tolerance 4 ticks, ≥ 3 distinct source types; [Confluence Identifier](#confluence-identifier)) to the levels the row knows: prior settlement (or the previous close as the source gives it), session open, session high, session low, session VWAP and — when the desk holds a gamma result for that market — its call wall, put wall and zero-gamma levels. Column *Conf*: the cluster nearest the last price — signed distance in ticks (cluster price − last) and score, e.g. "−10t ×3"; "~" marks a provisional cluster (a member is developing: high, low, VWAP); hover lists the members; "—" when none. Scanner filter metric "Confluence distance (ticks)" = |distance|. The chart study has more sources (previous high / low / POC, IB, opening-range projections); this column is its row-level reduction.
 - **Validation.** Tick 0.25: settle 5000.00, open 5000.50, VWAP 5000.75, high 5010.00, low 4990.00, last 5003.00 → cluster {5000.00, 5000.50, 5000.75}, score 3, price 5000.50, distance −10 ticks, provisional. Without VWAP: none. Without VWAP but a call wall at 5001.00: cluster {settle, open, call wall}, price 5000.50, confirmed.
 
 <a id="dom-reference-final"></a>
@@ -967,7 +967,7 @@ A replay of the primary (CME equity-index future) from 00:00 UTC of the day to 1
 unavailable (no completed session; nothing guessed). Two key levels are typed (the session high so far, and that price + 200
 ticks) and Save prep makes version 1 for the session's trade date. At 5 min after the 17:00 CT open the Prep panel's prior-session
 row = the harness's own ETH levels of the completed session from the recording (open = first trade, high, low, close = last
-trade, volume, trades, POC / VAH / VAL by docs/SCANNER.md#prep's 70 % pairs rule with the lower-price POC tie; cancelled trades
+trade, volume, trades, POC / VAH / VAL by docs/CORRELATION_AND_PREP.md#prep's 70 % pairs rule with the lower-price POC tie; cancelled trades
 left out) with coverage "partial (data starts n min after the session open)" when the first trade is more than 60 s after the
 17:00 CT open. The Review panel for that session shows its O / H / L / C / volume, the saved prep labelled "written after the
 open", and for each key level "first at hh:mm:ss UTC" of the first trade at that tick in the session (or "not touched") = the
@@ -976,7 +976,7 @@ recording. Prep and review live in the harness's own browser profile (deleted at
 <a id="acceptance-flow2"></a>
 ## Acceptance pass rules — flow 2 (October 23, `acceptance/flow2`)
 
-TradeDesk's own pass rules (Claude, delegated October 21; Kevin may change them) for the `run.mjs --suite flow` checks of [ACCEPTANCE](ACCEPTANCE.md) where the rules above leave a detail open. The harness re-derives every expected value from the recording (`scripts/acceptance/lib/flow-expect.mjs`), never from desk code; its examples are `tests/acceptance-flow2.test.mjs`. Times are placement times (the tape's bar coordinate) unless stated.
+TradeDesk's own pass rules (Claude, delegated October 21; Kevin may change them) for the `run.mjs --suite flow` checks of [ACCEPTANCE](../archive/process-2026-11/ACCEPTANCE.md) where the rules above leave a detail open. The harness re-derives every expected value from the recording (`tests/helpers/independent/flow-expect.mjs`), never from desk code; its examples are `tests/acceptance-flow2.test.mjs`. Times are placement times (the tape's bar coordinate) unless stated.
 
 - **P1 Aggressive orders and Big Trades.** Orders by [R1](#td-order-grouping); the browser keeps aggressor ids only for its newest 50,000 live prints (history rows neither carry nor count), older prints group by source time + side. An order's price is its volume-weighted tick rounded to the nearest tick (halves up). A Big Trades cell is "count · largest": orders of every side, largest = the first order of the largest size. Example: R1's orders A 5 @400 + 3 @401 → 400.375 → 400; C 6 @399 + 2 @398 → 399; minimum 8 → 400: "1 · 8", 399: "1 · 8", the no-side print 9 @398: "1 · 9".
 - **P2 Signals column (E17 on the DOM).** A signal is marked when its time (the first print of its flow / order) is in (now − lookback, now]: A at the absorption level, S (stop-run sweep) and W (other sweep) at the sweep's **last** price, I at the iceberg's level; text = the letters in the order A S W I, each followed by its count when > 1 ("A2 W").
@@ -991,7 +991,7 @@ TradeDesk's own pass rules (Claude, delegated October 21; Kevin may change them)
 <a id="b2-study-acceptance"></a>
 ## Study inventory acceptance — pass rules (batch B2 `acceptance/studies`, October 23)
 
-**TradeDesk's own pass rules (Claude, October 23, 2026; Kevin may change them).** They decide `node scripts/acceptance/run.mjs --suite studies` (`scripts/acceptance/checks/studies.mjs`, matrix rows in [ACCEPTANCE](ACCEPTANCE.md#study-inventory)). Expected values come from the recording files and the definitions here and in [STUDIES](STUDIES.md) (`scripts/acceptance/lib/expect-studies.mjs`), never from desk code.
+**TradeDesk's own pass rules (Claude, October 23, 2026; Kevin may change them).** They decide `node archive/process-2026-11/acceptance-robot/scripts/run.mjs --suite studies` (`archive/process-2026-11/acceptance-robot/scripts/checks/studies.mjs`, matrix rows in [ACCEPTANCE](../archive/process-2026-11/ACCEPTANCE.md#study-inventory)). Expected values come from the recording files and the definitions here and in [STUDIES](STUDIES.md) (`tests/helpers/independent/expect-studies.mjs`), never from desk code.
 
 - **P1 What is compared.** Each study is added through the chart's Studies dialog (its own fields, an instance name, Hidden — computed, values in the hover details) on a one-minute, tape-only chart of the replay's primary at the target. The newest W bars (default 40, `--studies-bars`) are read with the keyboard bar cursor from the bar inspection record (what hover details and the Inspector show); every output of every instance on every walked bar is compared, so a signal on a wrong bar, a value where the definition gives none (null) or a missing output fails. The chart's bar count must equal the independent bars first. Built-in chart studies (Dynamic POC, session volume profiles) show ticks; library studies show levels and distances × tick size.
 - **P2 Tolerance.** |shown − expected| ≤ 1e-7 × max(1, |expected|) in the shown unit; null only equals null. Chained EMAs (DEMA, TEMA, T3): STUDIES' convergence rule — compared from bar 150 of the series at 1e-6 (the seeding of the chained averages is not specified). Liquidity Scan: 1e-6, and only at bars whose last sample follows the last restart (C7) by ≥ 200 samples (50 s), so the EMA seed is spent.
@@ -1012,7 +1012,7 @@ TradeDesk's own pass rules (Claude, delegated October 21; Kevin may change them)
 <a id="charts2-acceptance"></a>
 ## Chart acceptance pass rules (October 23, `acceptance/charts2`)
 
-TradeDesk's own pass rules for the chart checks of `run.mjs --suite charts` that needed one (Claude; Kevin may change any). The expected side is always re-derived from the recording files and these documents (`scripts/acceptance/lib/expect-charts2.mjs`), never from desk code.
+TradeDesk's own pass rules for the chart checks of `run.mjs --suite charts` that needed one (Claude; Kevin may change any). The expected side is always re-derived from the recording files and these documents (`archive/process-2026-11/acceptance-robot/scripts/lib/expect-charts2.mjs`), never from desk code.
 
 <a id="td-pace-acceptance"></a>
 ### P1. TD Pace & Pressure events on a replay (F08.06, `STUDY-PACE-EVENTS`)

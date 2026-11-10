@@ -1,4 +1,4 @@
-// Correlation viewer calculation (docs/SCANNER.md#correlation): sampling, window, returns and missing-data modes.
+// Correlation viewer calculation (docs/CORRELATION_AND_PREP.md#correlation): sampling, window, returns and missing-data modes.
 // Pure; the hand-worked example in the doc is tests/desk-residuals-panels.test.mjs.
 
 export const MISSING_MODES = [['ffill', 'Forward-fill gaps'], ['pairwise', 'Pairwise (drop gaps per pair)'], ['complete', 'Complete samples only (all instruments)']];
