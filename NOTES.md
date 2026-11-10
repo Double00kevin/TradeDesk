@@ -23,7 +23,7 @@ Rewrite this page in place. Keep it under about a page.
   - Breadth symbols come back typed EQUITY/IND.
   - VIX/VXN history ends at 14:59 CT.
 - Not tested during market hours yet: $ADVNDC, $DECNDC and $TICKQ (zeros after hours), and whether $TICK updates every minute.
-- Known bug: `MarketDataRest.request()` rejects `$` and `/` symbols (the probe went around it with `bounded_get`).
+- **No symbol bug in the desk** (checked 2026-11-09): the running desk (`server/desk/schwab.mjs`) already takes `$` and `/` symbols. Asked live through its `schwab-look` command, it returned quotes for $TICK, $ADVN, $VIX, $TNX, /ES and /NQ and 391 one-minute $TICK bars. The refusal is only in the old Python probe tool (`engine/schwab_rest.py`), which the desk does not use; its narrow symbol rule is on purpose and is left alone.
 
 ## Decisions (Kevin, 2026-11-09)
 
@@ -35,13 +35,12 @@ Rewrite this page in place. Keep it under about a page.
 
 **First chance during market hours:** Claude quotes $ADVNDC, $DECNDC, $TICKQ and $TICK twice, a minute apart, and records here whether Nasdaq A/D works and whether $TICK updates each minute.
 
-1. Fix the `$` / `/` symbol bug in `MarketDataRest.request()`.
-2. Breadth board: the full list in VISION.md (incl. DIA). Nasdaq A/D only if the market-hours test shows it works.
-3. Stock desk: a stock-focused layout.
-4. Momo scanner and watchlist columns.
-5. Premarket gappers.
-6. AI wingman: read-only connection.
-7. News, filings, halts and calendars.
+1. Breadth board: the full list in VISION.md (incl. DIA). Nasdaq A/D only if the market-hours test shows it works.
+2. Stock desk: a stock-focused layout.
+3. Momo scanner and watchlist columns.
+4. Premarket gappers.
+5. AI wingman: read-only connection.
+6. News, filings, halts and calendars.
 
 ## Open questions (decide when that module comes up)
 
