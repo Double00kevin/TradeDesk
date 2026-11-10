@@ -23,7 +23,7 @@ Rewrite this page in place. Keep it under about a page.
 - Not tested during market hours yet: $ADVNDC, $DECNDC and $TICKQ (zeros after hours), and whether $TICK updates every minute.
 - Known bug: `MarketDataRest.request()` rejects `$` and `/` symbols (the probe went around it with `bounded_get`).
 
-## Next (Kevin decides the order)
+## Next (Kevin decides the order; the end goal is in [VISION.md](VISION.md))
 
 1. Run the desk again and confirm it still works on live Rithmic and Schwab data.
 2. Fix the `$` / `/` symbol bug, then add a breadth board panel ($TICK + cumulative TICK, ADD, VIX, VXN, TNX, and the SPY/RSP/IWM/QQQ/QQQE/SMH grid).
