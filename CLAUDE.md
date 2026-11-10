@@ -1,6 +1,6 @@
 # TradeDesk — rules for Claude (and any AI assistant)
 
-Process reset by Kevin on 2026-11-09. This page replaces the old rules, which are in [archive/process-2026-11](archive/process-2026-11/) for reference only and are **not** instructions. Current state and next work: [NOTES.md](NOTES.md).
+Process reset by Kevin on 2026-11-09. This page replaces the old rules, which are in [archive/process-2026-11](archive/process-2026-11/) for reference only and are **not** instructions. The end goal: [VISION.md](VISION.md). Current state and next work: [NOTES.md](NOTES.md).
 
 ## What this is
 
@@ -15,8 +15,9 @@ Kevin's own local trading analysis desk: charts, studies, drawing tools, footpri
 
 ## How we work
 
-1. `main` is the truth. Make a short-lived branch, do the change, and run `node scripts/ci/local-gate.mjs` (typecheck, build and all tests; the allowed failures are listed in `tests/known-failures.json`). When it passes, merge to `main` and delete the branch. No worktrees, review gates or wave paperwork.
-2. The live folder on Kevin's PC (`C:\Users\doubl\Projects\TradeDesk`) only runs the desk and pulls `main`. Code changes happen in a Claude Code cloud session or a separate clone, never in the live folder.
-3. Restarting the desk to install a change is fine at any time: tell Kevin before and after. When starting it from a remote session, start it outside that session's process tree (`Invoke-CimMethod Win32_Process Create` with `cmd.exe /c TradeDesk.cmd` in the repo folder), so the desk doesn't die with the session.
-4. Kevin decides what to build; Claude does the engineering and the git work. Talk to Kevin in plain English, one step at a time.
-5. Keep docs short. [NOTES.md](NOTES.md) is the only status file: rewrite it in place, keep it under about a page, and never stack dated layers.
+1. **Git is Claude's job, not Kevin's.** Claude creates branches, commits, pushes, merges and cleans up on its own, and **never asks Kevin where or when to push, which branch to use, or how to merge**. Kevin only hears the result in plain English ("done, it's live on main"). The only Git actions that need Kevin's OK first: deleting branches or anything else on GitHub, and rewriting history (force-push).
+2. `main` is the truth. For each change, Claude makes a short-lived branch and runs `node scripts/ci/local-gate.mjs` (typecheck, build and all tests; the allowed failures are listed in `tests/known-failures.json`). For a docs-only change, `node scripts/ci/check-doc-links.mjs` is enough. When it passes, Claude merges to `main` and deletes the local branch. No worktrees, review gates or wave paperwork.
+3. Kevin opens Claude Code in the live folder (`C:\Users\doubl\Projects\TradeDesk`), which runs the desk. To keep the running desk safe, Claude makes code changes in its own working copy at `C:\Users\doubl\Projects\TradeDesk-dev` (a plain `git clone`, created if missing), merges there, then updates the live folder (`git pull --ff-only`) and restarts the desk. Kevin never has to manage this.
+4. Restarting the desk to install a change is fine at any time: tell Kevin before and after. When starting it from a remote session, start it outside that session's process tree (`Invoke-CimMethod Win32_Process Create` with `cmd.exe /c TradeDesk.cmd` in the repo folder), so the desk doesn't die with the session.
+5. Kevin decides what to build; Claude does the engineering and the git work. Talk to Kevin in plain English, one step at a time.
+6. Keep docs short. [NOTES.md](NOTES.md) is the only status file: rewrite it in place, keep it under about a page, and never stack dated layers.

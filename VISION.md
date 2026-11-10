@@ -1,0 +1,42 @@
+# TradeDesk vision — the end goal
+
+Kevin's one place for day trading: a self-hosted trading terminal for "all things stock market", built as modules inside TradeDesk's existing workspace (panels, popouts, saved layouts). Kevin sees everything on screen, and Claude sees the same data as his wingman. Orders stay in thinkorswim.
+
+Kevin is a long-only momentum stock day trader (Schwab IRA) and a part-time ES/NQ futures trader. Stocks come first.
+
+## Principles
+
+- **See it on screen.** Every number the wingman talks about is visible to Kevin too, so he learns to read it himself.
+- **One module at a time.** Build it, trade with it in real sessions, then build the next. No big-bang rewrites.
+- **Free data first.** Schwab Trader API and Rithmic before anything paid. A paid feed needs Kevin's OK, with the cost stated.
+- **Fails safe.** If the desk breaks, thinkorswim still has everything. Trading never depends on TradeDesk.
+- **Kevin's own studies and drawings.** Custom studies and a full drawing toolbox are core, not extras.
+
+## How a session flows
+
+1. **Breadth:** is the market tradable, and how big? (Full size, half size, or stand aside.)
+2. **Premarket prep and scanner:** what's moving, and is it worth working?
+3. **Stock desk:** work the trade. Orders go through thinkorswim.
+4. **Journal:** review it after the close.
+
+The futures desk runs alongside for ES/NQ.
+
+## Modules
+
+| Module | What it shows | Status |
+|---|---|---|
+| Stock desk (main) | One momo name up close: chart with VWAP and premarket high/low, Level 2, tape, studies, drawings | Charts, studies, drawings and Schwab book exist; needs a stock-focused layout and use in real sessions |
+| Breadth board | SPY, RSP, IWM, DIA, QQQ, QQQE, SMH vs VWAP; $TICK + cumulative TICK; ADD (= ADVN − DECN); VIX; VXN; 10-year yield ($TNX ÷ 10); Nasdaq A/D | **To build.** Schwab data proven 2026-11-09 (see NOTES.md) |
+| Momo scanner and watchlist | Price $2–250, % change ≥ 5, pace RVOL ≥ 2, dollar volume ≥ $5M, float under ~100M; columns like gap %, premarket volume, % from HOD, VWAP distance, ATR used | Scanner panel exists (up to 60 listed names, 8 conditions, Schwab movers). Whole-market scan, float and pace RVOL **to build**; float may need a paid source |
+| Premarket prep | Gappers, premarket volume, key levels, Kevin's plan | Prep panel exists (prior-session levels + plan notes); gappers **to build** |
+| Futures desk | ES/NQ footprint, DOM, heatmap, market-by-order, tape, TPO, GEX levels (QQQ → NQ) | Built on Rithmic + Schwab chains; confirm in live use |
+| News, filings, calendars | Headlines, SEC filings, halts, economic and earnings calendars | **To build.** SEC EDGAR, Nasdaq halts and FRED are free; real-time headlines may cost money |
+| Journal | Trades, P/L, review notes | Built |
+| AI wingman | Claude reads the desk's live data (breadth, scanner hits, levels, the chart Kevin is on) and talks it through | **To build.** Read-only connection from Claude Desktop / Claude Code to the desk; no order tools, ever |
+
+## Out of scope
+
+- Placing, routing or automating orders.
+- Pushing Schwab data to third-party platforms.
+- Paid data without Kevin's OK.
+- Multiple users or a public deployment.
