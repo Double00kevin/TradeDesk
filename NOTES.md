@@ -38,7 +38,7 @@ Rewrite this page in place. Keep it under about a page.
 - Prove the desk **alongside** building: use it in real sessions and fix stability, restart-recovery or live-data problems as they show up. No separate "prove first" phase.
 - Auto-start stays **off**. Kevin starts the desk himself.
 - Claude reading Schwab data, and cleaning up merged branches: see [CLAUDE.md](CLAUDE.md).
-- (2026-11-10) Every build is a standalone widget, and the build order is the list below. The stock desk layout is no longer a build: Kevin arranges it from the widgets. Momo and premarket gappers are two scans on one scanner engine. See [VISION.md](VISION.md).
+- (2026-11-10) Every build is a standalone widget, and the build order is the list below. There is no "stock desk" or "futures desk" to build: the first layout is named Default, and Kevin creates and names others from the widgets. Momo and premarket gappers are two scans on one scanner engine. See [VISION.md](VISION.md).
 
 ## Next (one widget per step, each starting with a planning talk; the end goal is in [VISION.md](VISION.md))
 
