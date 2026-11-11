@@ -2,7 +2,7 @@
 
 Rewrite this page in place. Keep it under 700 words. Claude trims it at the end of every working session.
 
-## Where things stand (2026-11-10)
+## Where things stand (2026-11-11)
 
 - **Process reset (Kevin, 2026-11-09).** All the code was kept. The old process docs are in [archive/process-2026-11](archive/process-2026-11/): history, not instructions. The old 221-row checklist is [PROJECT.md](archive/process-2026-11/PROJECT.md), reference only.
 - **The desk runs live.** Rithmic (ES/NQ) and Schwab both connect. Not yet proven for daily use: a full session without trouble, live-data correctness, recovery after a restart, and the Schwab book merge.
@@ -32,7 +32,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 
 ## Next (each starts with a planning talk)
 
-1. **Breadth board. On hold** until Kevin brings his ideas.
+1. **Watch panels, breadth first** (Regime, Anchors, Internals, Fear). Planned 2026-11-11; defaults in VISION.md. Waiting for Kevin's go.
 2. **Scanner (optional; worst case Kevin keeps thinkorswim's).** From scratch, in phases. First, free live tests: stocks per Schwab request, how often, and whether it carries average volume, float and premarket volume. Then A: engine plus one simple scan. B: filters and the momo scan. C: premarket gappers, plus premarket high/low chart lines (look unbuilt).
 3. **News, filings, halts and calendars.** Free sources first.
 4. **AI wingman.** Read-only.

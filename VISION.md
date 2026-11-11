@@ -22,6 +22,22 @@ Kevin day trades stocks (long-only momentum, Schwab IRA) and ES/NQ futures equal
 
 The same flow serves stocks and ES/NQ futures equally.
 
+## Three areas (Kevin, 2026-11-11)
+
+**Watch:** what is the market doing? **Research:** why, and what is the story on this name? **Trade:** work it up close.
+
+## Breadth defaults (Kevin, 2026-11-11)
+
+Starting values, changeable in each panel's settings.
+
+- **Regime, daily:** SPY and QQQ above the 20-day average and yesterday's high = bullish; below the average and yesterday's low = bearish; otherwise, or if they disagree, mixed.
+- **Regime, intraday:** above VWAP and the opening range (8:30–8:45 CT) high = bullish; below both = bearish. Bullish daily with bearish intraday is a dip-buy day, not a chase day.
+- **Anchors:** ES read: green at 5+ of 7 above VWAP, red at 2 or fewer. NQ read counts QQQ and SMH twice: green at 6+ of 9, red at 3 or fewer.
+- **A/D:** green = higher than 15 minutes ago and positive; red = lower and negative. NYSE drives the ES read, Nasdaq the NQ read.
+- **Fear:** green = VIX below today's open and lower than 15 minutes ago; red = above and higher. Term structure shows contango or backwardation (VIX against VIX3M).
+
+Anything between green and red is yellow.
+
 ## Layouts
 
 TradeDesk holds widgets; a layout is a saved arrangement of them. The first layout is named **Default**. Kevin creates and names more (for stocks, futures or anything else) as he sees fit. There is no built-in "stock desk" or "futures desk".

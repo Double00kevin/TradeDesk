@@ -2124,4 +2124,12 @@ What the real API returned when asked through the running desk (`schwab-look`). 
   - How far back, 1-minute: $TICK about 43 days (13,232 bars). The Nasdaq names give **today only**, starting 6:00 CT, however far back is asked, and have no daily bars. Earlier days for Nasdaq must come from the desk's own recording.
   - Dead names (recognised but 0, or invalid): $ADVNDC, $DECNDC, $TICKQ, $ADVN/Q, $DECN/Q, $TICK/Q, $TRINQ, $UVOLQ, $DVOLQ, $TICT, $TICSE, $ADVT, $ADVQ, $DECQ, and $UNCQE and $ISSQE (on Schwab's old symbol list, but the API says invalid).
   - Not tested: whether live streaming (`LEVELONE_EQUITIES`) carries the Nasdaq names. The desk refuses to subscribe `$` names today, so testing it is a code change for the breadth board planning talk.
+- **Breadth panel samples (2026-11-11, 15:09 CT, nine minutes after the close):**
+  - $VOLD returns 0: compute it as $UVOL − $DVOL. $TRIN and $TRIQE answer.
+  - $UVOQE returned 92233720368.54776 (a number-overflow value, not a real volume) while $DVOQE looked normal. Recheck in market hours; the reader must reject that value.
+  - VIX futures are not available (/VX and /VXM are invalid). The indexes $VIX9D, $VIX, $VIX3M, $VIX6M and $VIX1D all answer with last, open and previous close, so term structure is $VIX against $VIX3M.
+  - Quotes carry no VWAP field. Compute VWAP from today's 1-minute bars, which carry volume (SPY: 390 bars a day, regular hours).
+  - Daily history gives 33 bars for a 45-day ask, enough for a 20-day average. Today's bar is included and is dated the evening before in CT.
+  - 1-minute history for $VIX, $ADVN and $ADVQE is current to the last minute, so the 15-minute look-backs can refill after a restart.
+  - QQQE trades thinly: its last trade was 5 minutes old at the sample.
 - **No symbol bug in the desk** (checked 2026-11-09): the running desk (`server/desk/schwab.mjs`) already takes `$` and `/` symbols. Asked live through its `schwab-look` command, it returned quotes for $TICK, $ADVN, $VIX, $TNX, /ES and /NQ and 391 one-minute $TICK bars. The refusal was in the old Python probe tool, which the desk never used.
