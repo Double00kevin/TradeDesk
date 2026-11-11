@@ -308,3 +308,33 @@ td.row-actions .icon-button { padding: 0 3px; }
 :root.compact .btn.small { padding: 1px 4px; font-size: 10px; height: 20px; }
 :root.compact .tb-symbol, :root.compact .tb-select { padding: 1px 6px; }
 .diag-log { white-space: pre-wrap; font: 10px/1.35 Consolas, "Cascadia Mono", monospace; max-height: 260px; overflow: auto; margin: 4px 6px; }
+
+/* Watch panels (Regime, Anchors, Internals, Fear): breadth-panels.ts */
+.breadth-panel { font-size: 12px; }
+.breadth-title { font-weight: 600; }
+.breadth-body { flex: 1; overflow: auto; padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; }
+.breadth-foot { padding: 3px 8px; font-size: 11px; color: var(--textDim); border-top: 1px solid var(--panelBorder); background: var(--headerBg); }
+.breadth-foot.warn { color: var(--warn); font-weight: 600; }
+.breadth-old .breadth-body { opacity: 0.55; }
+.breadth-wait { padding: 12px 4px; }
+.breadth-table { border-collapse: collapse; width: 100%; }
+.breadth-table th { text-align: left; font-weight: 400; color: var(--textDim); padding: 2px 8px 2px 0; white-space: nowrap; }
+.breadth-table td { padding: 2px 8px 2px 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.breadth-num.stale { text-decoration: line-through; color: var(--textDim); }
+.breadth-tag { margin-left: 5px; font-size: 10px; color: var(--warn); }
+.breadth-up { color: var(--accent); } .breadth-down { color: var(--danger); }
+.breadth-check { display: inline-flex; align-items: center; gap: 5px; margin-right: 12px; }
+.breadth-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: transparent; border: 1px solid var(--textDim); }
+.breadth-dot.green { background: var(--accent); border-color: var(--accent); }
+.breadth-dot.yellow { background: var(--warn); border-color: var(--warn); }
+.breadth-dot.red { background: var(--danger); border-color: var(--danger); }
+.breadth-read { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+.breadth-read > .dim { min-width: 58px; }
+.breadth-badge { padding: 1px 8px; border-radius: 3px; border: 1px solid var(--panelBorder); font-weight: 600; }
+.breadth-badge.green { color: var(--accent); border-color: var(--accent); }
+.breadth-badge.yellow { color: var(--warn); border-color: var(--warn); }
+.breadth-badge.red { color: var(--danger); border-color: var(--danger); }
+.breadth-detail { font-size: 11px; }
+.breadth-note { margin-top: 4px; padding: 3px 6px; border-left: 2px solid var(--warn); }
+.breadth-session { font-size: 11px; color: var(--textDim); padding-bottom: 2px; }
+.breadth-reads { display: flex; flex-wrap: wrap; gap: 4px 0; margin-top: 4px; }

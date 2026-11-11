@@ -27,6 +27,7 @@ import { createDiagnosticsPanel } from './panels/misc-panels';
 import { createSessionsPanel } from './panels/sessions-panel';
 import { createPrepPanel } from './panels/prep-panel';
 import { createReviewPanel } from './panels/review-panel';
+import { createRegimePanel, createAnchorsPanel, createInternalsPanel, createFearPanel } from './panels/breadth-panels';
 import { PanelHost, accessibleSource, STALL_MS } from './panel-host';
 import { setHidden } from './frame';
 import { studyModulesReport } from './tool-studies';
@@ -55,6 +56,10 @@ export const PANEL_KINDS: Record<string, { label: string; create: (ctx: DeskCont
   sessions: { label: 'Sessions, calendar & rolls', create: createSessionsPanel },
   prep: { label: 'Prep (prior-session levels and your plan)', create: createPrepPanel },
   review: { label: 'Session review (journal trades, replay, plan vs outcome)', create: createReviewPanel },
+  regime: { label: 'Watch: Regime (daily and intraday read, three checks)', create: createRegimePanel },
+  anchors: { label: 'Watch: Anchors vs VWAP', create: createAnchorsPanel },
+  internals: { label: 'Watch: Internals (TICK, ADD, VOLD, TRIN)', create: createInternalsPanel },
+  fear: { label: 'Watch: Fear (VIX, VXN, term structure)', create: createFearPanel },
 };
 /** Automatic rebuilds of a panel found not drawing: at most this many per panel in REBUILD_WINDOW_MS (then reported only). */
 export const MAX_AUTO_REBUILDS = 3, REBUILD_WINDOW_MS = 10 * 60e3, HEALTH_EVERY_MS = 5000, RECHECK_MS = 500;

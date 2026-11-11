@@ -135,6 +135,8 @@ function newMenu(anchor: HTMLElement) {
     { label: PANEL_KINDS.prep.label, action: () => workspace.open('prep', {}) },
     { label: PANEL_KINDS.review.label, action: () => workspace.open('review', {}) },
     { separator: true },
+    ...(['regime', 'anchors', 'internals', 'fear'] as const).map(k => ({ label: PANEL_KINDS[k].label, action: () => workspace.open(k, {}) })),
+    { separator: true },
     { label: PANEL_KINDS.tool.label, action: () => workspace.open('tool', {}) },
     { label: PANEL_KINDS.diagnostics.label, action: () => workspace.open('diagnostics', {}) },
   ]);

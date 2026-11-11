@@ -1,0 +1,132 @@
+// Watch panels: Regime, Anchors vs VWAP, Internals and Fear. Each is its own panel and works alone; all four read the one
+// breadth feed (breadth-feed.ts) and share one set of rule numbers, changed from any panel's settings button and saved by
+// the desk server. The rules and their starting values are Kevin's (VISION.md, "Breadth defaults"). The panels show reads
+// in coaching words; they never say what to do or what size to trade.
+
+import { h, ICONS, dialog, form, toast, type Field } from '../ui';
+import { subscribeBreadth, type BreadthSnapshot } from '../breadth-feed';
+import type { DeskContext } from '../context';
+import type { Panel } from './panel';
+
+const CT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+export const ctTime = (ms: number | null | undefined) => ms ? CT.format(new Date(ms)) + ' CT' : 'no time';
+const signed = (v: number, digits = 0) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+/** Share volume in plain units: +13.97B, −820.4M. */
+export function volumeText(v: number) { const a = Math.abs(v), sign = v > 0 ? '+' : v < 0 ? '−' : ''; return sign + (a >= 1e9 ? (a / 1e9).toFixed(2) + 'B' : a >= 1e6 ? (a / 1e6).toFixed(1) + 'M' : a.toLocaleString('en-US')); }
+export const COLOUR_WORD: Record<string, string> = { green: 'green', yellow: 'yellow', red: 'red', unknown: 'not known yet' };
+export const READ_WORD: Record<string, string> = { bullish: 'Bullish', bearish: 'Bearish', mixed: 'Mixed', forming: 'Opening range forming', unknown: 'Not known yet' };
+const READ_COLOUR: Record<string, string> = { bullish: 'green', bearish: 'red', mixed: 'yellow', forming: 'unknown', unknown: 'unknown' };
+
+export const BREADTH_FIELDS: Field[] = [
+  { key: 'smaDays', label: 'Daily regime: average (days)', type: 'number', min: 2, max: 30, step: 1 },
+  { key: 'openingRangeMinutes', label: 'Opening range (minutes from 8:30 CT)', type: 'number', min: 1, max: 120, step: 1 },
+  { key: 'anchorsGreen', label: 'Anchors, ES read: green at (of 7) or more', type: 'number', min: 1, max: 7, step: 1 },
+  { key: 'anchorsRed', label: 'Anchors, ES read: red at or fewer', type: 'number', min: 0, max: 6, step: 1 },
+  { key: 'nqWeight', label: 'NQ read: QQQ and SMH count this many times', type: 'number', min: 1, max: 5, step: 1 },
+  { key: 'nqGreen', label: 'Anchors, NQ read: green at or more', type: 'number', min: 1, max: 17, step: 1 },
+  { key: 'nqRed', label: 'Anchors, NQ read: red at or fewer', type: 'number', min: 0, max: 16, step: 1 },
+  { key: 'lookbackMinutes', label: 'A/D and fear: compare with (minutes ago)', type: 'number', min: 1, max: 30, step: 1 },
+  { key: 'staleSeconds', label: 'Show a number as stale after (seconds)', type: 'number', min: 5, max: 600, step: 1 },
+];
+
+type Draw = (s: BreadthSnapshot, doc: Document) => (Node | string | null)[];
+
+/** A number with its source and time on hover; struck through and tagged when stale, flagged when Schwab sent a bad value. */
+function value(doc: Document, s: BreadthSnapshot, cell: { value: number | null; time?: number | null; stale?: boolean; bad?: boolean } | null, text: (v: number) => string) {
+  if (!cell || cell.value == null) return h('span', { class: 'breadth-num dim', doc, title: cell?.bad ? 'Schwab sent a value that is not a real number for this; it is not shown' : 'No value from Schwab yet' }, cell?.bad ? 'bad data' : '—');
+  const age = cell.time ? Math.max(0, Math.round((s.at - cell.time) / 1000)) : null;
+  const el = h('span', { class: 'breadth-num' + (cell.stale ? ' stale' : ''), doc, title: 'Schwab · ' + ctTime(cell.time) }, text(cell.value));
+  return cell.stale && s.state === 'open' ? h('span', { doc }, el, h('span', { class: 'breadth-tag', doc }, 'stale' + (age != null ? ' ' + age + 's' : ''))) : el;
+}
+const plain = (doc: Document, v: number | null, text: (v: number) => string) => h('span', { class: 'breadth-num', doc }, v == null ? '—' : text(v));
+const dot = (doc: Document, colour: string, label: string) => h('span', { class: 'breadth-check', doc, title: label + ': ' + (COLOUR_WORD[colour] || colour) }, h('span', { class: 'breadth-dot ' + colour, doc }), label);
+const row = (doc: Document, ...cells: (Node | string | null)[]) => h('tr', { doc }, ...cells.map((c, i) => h(i ? 'td' : 'th', { doc }, c)));
+const px = (v: number) => v.toFixed(2);
+
+async function openSettings(ctx: DeskContext, s: BreadthSnapshot | null, doc: Document) {
+  if (!s?.settings) { toast('Settings open once the first numbers have arrived.', 'warn', doc); return; }
+  const f = form(BREADTH_FIELDS, s.settings, doc);
+  const body = h('div', { doc }, f.el, h('p', { class: 'form-hint', doc }, 'These numbers are shared by the four watch panels (Regime, Anchors, Internals, Fear) and saved by the desk. VWAP always starts at the 8:30 CT open (regular hours).'));
+  const choice = await dialog('Watch panel settings', body, [{ id: 'save', label: 'Save', kind: 'primary' }, { id: 'reset', label: 'Reset to defaults', kind: 'outline' }, { id: 'close', label: 'Cancel' }], doc);
+  if (choice === 'close') return;
+  try { await ctx.conn.request('breadth-settings', choice === 'reset' ? { reset: true } : { settings: f.get() }); toast(choice === 'reset' ? 'Back to the default settings.' : 'Settings saved.', 'info', doc); }
+  catch (e) { toast('Settings not saved: ' + (e as Error).message, 'error', doc); }
+}
+
+function watchPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void, kind: string, name: string, draw: Draw): Panel {
+  const root = h('div', { class: 'panel breadth-panel', doc }), body = h('div', { class: 'breadth-body', doc }), foot = h('div', { class: 'breadth-foot', doc });
+  let last: BreadthSnapshot | null = null;
+  const gear = h('button', { class: 'icon-button', html: ICONS.settings, title: 'Settings: the rule numbers (shared by the four watch panels)', doc, onclick: () => void openSettings(ctx, last, doc) });
+  root.append(h('div', { class: 'panel-toolbar', doc }, h('span', { class: 'breadth-title', doc }, name), h('span', { class: 'tb-spacer', doc }), gear), body, foot);
+  const paint = () => {
+    if (!last) { body.replaceChildren(h('div', { class: 'dim breadth-wait', doc }, 'Waiting for the first numbers from Schwab…')); foot.textContent = ''; return; }
+    const quiet = Date.now() - last.at > 5000; // the desk has stopped sending: every number on the panel is old
+    root.classList.toggle('breadth-old', quiet || Boolean(last.error));
+    body.replaceChildren(...draw(last, doc).filter(Boolean) as Node[]);
+    const where = last.state === 'open' ? 'market open' : 'market closed' + (last.session ? ': numbers from the ' + last.session + ' session' : '');
+    foot.textContent = last.error ? 'NOT UPDATING: ' + last.error + '. Last numbers: ' + ctTime(last.at) : quiet ? 'NOT UPDATING: nothing from the desk for ' + Math.round((Date.now() - last.at) / 1000) + ' s' : 'Schwab · ' + ctTime(last.at) + ' · ' + where;
+    foot.classList.toggle('warn', quiet || Boolean(last.error));
+  };
+  const off = subscribeBreadth(ctx, s => { last = s; paint(); });
+  const win = doc.defaultView || window, timer = win.setInterval(paint, 2000);
+  title(name); paint();
+  return { element: root, kind, state: () => ({ ...state }), dispose: () => { off(); win.clearInterval(timer); } };
+}
+
+export function createRegimePanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
+  return watchPanel(ctx, state, doc, title, 'regime', 'Regime', (s, d) => {
+    const r = s.regime, read = (label: string, x: any) => h('div', { class: 'breadth-read', doc: d }, h('span', { class: 'dim', doc: d }, label), h('span', { class: 'breadth-badge ' + READ_COLOUR[x.read], doc: d }, READ_WORD[x.read] || x.read));
+    const daily = r.daily.parts.map((p: any) => h('div', { class: 'dim breadth-detail', doc: d }, p.symbol + ' ' + (p.last == null ? '—' : px(p.last)) + ' · ' + s.settings.smaDays + '-day average ' + (p.average == null ? '—' : px(p.average)) + ' · yesterday ' + (p.prevLow == null ? '—' : px(p.prevLow) + ' to ' + px(p.prevHigh)) + ' · ' + (READ_WORD[p.read] || p.read).toLowerCase()));
+    const intra = r.intraday.parts.map((p: any) => h('div', { class: 'dim breadth-detail', doc: d }, p.symbol + ' ' + (p.last == null ? '—' : px(p.last)) + ' · VWAP ' + (p.vwap == null ? '—' : px(p.vwap)) + ' · opening range ' + (p.rangeLow == null ? '—' : px(p.rangeLow) + ' to ' + px(p.rangeHigh)) + ' · ' + (READ_WORD[p.read] || p.read).toLowerCase()));
+    const c = r.checks;
+    return [read('Daily', r.daily), ...daily, read('Intraday', r.intraday), ...intra,
+      r.note ? h('div', { class: 'breadth-note', doc: d }, r.note) : null,
+      h('div', { class: 'panel-subhead', doc: d }, 'Three checks'),
+      h('table', { class: 'breadth-table', doc: d },
+        row(d, 'Anchors vs VWAP', dot(d, c.anchors.es, 'ES'), dot(d, c.anchors.nq, 'NQ')),
+        row(d, 'A/D direction', dot(d, c.ad.es, 'ES'), dot(d, c.ad.nq, 'NQ')),
+        row(d, 'Fear', dot(d, c.fear, c.fear === 'green' ? 'falling' : c.fear === 'red' ? 'rising' : c.fear === 'yellow' ? 'no clear direction' : 'not known yet'), ''))];
+  });
+}
+
+export function createAnchorsPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
+  return watchPanel(ctx, state, doc, title, 'anchors', 'Anchors vs VWAP', (s, d) => {
+    const a = s.anchors, table = h('table', { class: 'breadth-table', doc: d }, h('tr', { doc: d }, ...['', 'Last', 'VWAP', 'vs VWAP'].map(x => h('th', { doc: d }, x))));
+    for (const r of a.rows) {
+      const pct = r.last != null && r.vwap ? (r.last - r.vwap) / r.vwap * 100 : null;
+      table.append(h('tr', { doc: d }, h('th', { doc: d }, r.symbol), h('td', { doc: d }, value(d, s, { value: r.last, time: r.time, stale: r.stale }, px)), h('td', { doc: d }, plain(d, r.vwap, px)),
+        h('td', { class: r.above == null ? 'dim' : r.above ? 'breadth-up' : 'breadth-down', doc: d }, r.above == null ? '—' : (r.above ? '▲ above ' : '▼ below ') + (pct == null ? '' : signed(pct, 2) + '%'))));
+    }
+    return [h('div', { class: 'breadth-session', doc: d }, s.vwapFrom ? 'VWAP from the ' + ctTime(s.vwapFrom).replace(/:00 CT$/, ' CT') + ' open, regular hours only (session ' + s.session + ')' : 'VWAP starts at the 8:30 CT open (regular hours); waiting for the first minute of the session'), table,
+      h('div', { class: 'breadth-reads', doc: d }, dot(d, a.reads.es.colour, 'ES read: ' + a.reads.es.count + ' of ' + a.reads.es.of + ' above'), dot(d, a.reads.nq.colour, 'NQ read: ' + a.reads.nq.count + ' of ' + a.reads.nq.of + ' (QQQ and SMH count ' + s.settings.nqWeight + '×)'))];
+  });
+}
+
+export function createInternalsPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
+  return watchPanel(ctx, state, doc, title, 'internals', 'Internals', (s, d) => {
+    const i = s.internals, whole = (v: number) => signed(Math.round(v)), mins = s.settings.lookbackMinutes;
+    return [h('table', { class: 'breadth-table', doc: d }, h('tr', { doc: d }, ...['', 'NYSE', 'Nasdaq'].map(x => h('th', { doc: d }, x))),
+      row(d, 'TICK', value(d, s, i.tick, whole), value(d, s, i.tickQ, whole)),
+      row(d, 'Cumulative TICK', plain(d, i.tickCum, whole), h('span', { class: 'dim', doc: d, title: 'Schwab gives Nasdaq TICK history for today only; not added up here yet' }, '—')),
+      row(d, 'ADD (advancers − decliners)', value(d, s, i.addN, whole), value(d, s, i.addQ, whole)),
+      row(d, 'ADD ' + mins + ' min ago', plain(d, i.ad.es.ago, whole), plain(d, i.ad.nq.ago, whole)),
+      row(d, 'VOLD (up − down volume)', value(d, s, i.voldN, volumeText), value(d, s, i.voldQ, volumeText)),
+      row(d, 'TRIN', value(d, s, i.trinN, px), value(d, s, i.trinQ, px))),
+    h('div', { class: 'breadth-reads', doc: d }, dot(d, i.ad.es.colour, 'A/D for ES (NYSE)'), dot(d, i.ad.nq.colour, 'A/D for NQ (Nasdaq)')),
+    h('div', { class: 'dim breadth-detail', doc: d }, 'Cumulative TICK adds each minute\'s closing TICK since the 8:30 CT open.')];
+  });
+}
+
+export function createFearPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
+  return watchPanel(ctx, state, doc, title, 'fear', 'Fear', (s, d) => {
+    const f = s.fear, t = f.term, mins = s.settings.lookbackMinutes;
+    const termEl = !t ? h('span', { class: 'dim', doc: d }, '—') : h('span', { class: t.state === 'contango' ? 'breadth-up' : t.state === 'backwardation' ? 'breadth-down' : '', doc: d, title: 'Contango: the 3-month VIX is above the 30-day VIX (the usual calm state). Backwardation: it is below (stress now).' }, t.state + ' ' + signed(t.gap, 2));
+    return [h('table', { class: 'breadth-table', doc: d },
+      row(d, 'VIX', value(d, s, f.vix, px), dot(d, f.colour, f.colour === 'green' ? 'falling' : f.colour === 'red' ? 'rising' : f.colour === 'yellow' ? 'no clear direction' : 'not known yet')),
+      row(d, 'VIX today\'s open', plain(d, f.vixOpen, px), ''),
+      row(d, 'VIX ' + mins + ' min ago', plain(d, f.vixAgo, px), ''),
+      row(d, 'VXN (Nasdaq)', value(d, s, f.vxn, px), ''),
+      row(d, 'Term structure', termEl, h('span', { class: 'dim', doc: d }, 'VIX against VIX3M')),
+      row(d, 'VIX9D · VIX3M', h('span', { doc: d }, value(d, s, f.vix9d, px), ' · ', value(d, s, f.vix3m, px)), ''))];
+  });
+}

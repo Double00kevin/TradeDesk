@@ -32,7 +32,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 
 ## Next (each starts with a planning talk)
 
-1. **Watch panels, breadth first** (Regime, Anchors, Internals, Fear). Planned 2026-11-11; defaults in VISION.md. Waiting for Kevin's go.
+1. **Watch panels, breadth first** (Regime, Anchors, Internals, Fear). Built 2026-11-11; defaults in VISION.md. In real-session trial; futures board next.
 2. **Scanner (optional; worst case Kevin keeps thinkorswim's).** From scratch, in phases. First, free live tests: stocks per Schwab request, how often, and whether it carries average volume, float and premarket volume. Then A: engine plus one simple scan. B: filters and the momo scan. C: premarket gappers, plus premarket high/low chart lines (look unbuilt).
 3. **News, filings, halts and calendars.** Free sources first.
 4. **AI wingman.** Read-only.

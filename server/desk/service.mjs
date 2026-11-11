@@ -21,6 +21,8 @@ import { watchOpen } from './open-watch.mjs';
 import { toPortable, fromPortable, decodeSteps, compressBody, decompressBody, BIG_CHUNK } from './checkpoint.mjs';
 import { ReplaySession, checkSpeed, checkStep, GRID_MS } from './replay.mjs';
 import { normaliseSignalSettings, signalOptions } from './signal-settings.mjs';
+import { BreadthReader } from './breadth.mjs';
+import { BREADTH_DEFAULTS, normaliseBreadthSettings } from '../../src/core/breadth.mjs';
 import { keyframeContext, marketSettings, writeKeyframe, keyframeExists, keyframeTimes, readKeyframe, readKeyframeRaw, readKeyframeHeader, removeKeyframe, identityFor, joinIdentities, enforceDerivedBudget, readDayManifest } from './keyframes.mjs';
 import { DayKeyframes, seedServes, isDayKeyframe } from './day-keyframes.mjs';
 import { derivedRoot, readSeekIndex, writeSeekIndex, readPieceIndex, writePieceIndex } from './seek-index.mjs';
@@ -212,6 +214,8 @@ export class DeskService {
     // arrives later only clears the session rules' per-minute cache.
     const schwab = this.sources.get('schwab'); if (schwab?.hours) schwab.onHours = () => serverCalendar().calendar?.liveChanged();
     this.gex = new GexService(this);
+    // Watch panels (Regime, Anchors, Internals, Fear): one Schwab reader shared by every open breadth panel (breadth.mjs).
+    this.breadth = new BreadthReader({ api: () => this.sources.get('schwab').api, connected: () => this.sourceStatus.schwab?.state === 'connected', settings: () => this.settings.breadth });
     this.bookMakers = new BookMakers(); // per live market, the maker lists of its latest book image (Schwab books; DOM and snapshot API detail, never engine state)
     this.patterns = new PatternStore(runtime);
     this.isSource = sourceChecker(this); // built-in and registered adapter sources (DEFINITIONS B5)
@@ -301,6 +305,7 @@ export class DeskService {
     await step('running replay close', async () => { report.closes = await this.drainReplayCloses(closesAtStop); });
     for (const r of this.replays.values()) await step('replay ' + r.group + ' close', () => r.session.close());
     await step('GEX close', () => this.gex.close());
+    await step('breadth reader stop', () => this.breadth.stop());
     await step('verified reads save', () => this.saveVerifiedReads());
     for (const [name, s] of this.sources) {
       await step('source ' + name + ' stop', async () => {
@@ -745,7 +750,7 @@ export class DeskService {
     this.clientSeq = (this.clientSeq || 0) + 1; client.label = 'client #' + this.clientSeq + ' (connected ' + new Date().toISOString().slice(11, 19) + ' UTC)'; // names the client in log lines (which browser page started a futures-option board)
     this.clients.add(client);
     ws.onmessage = text => { void this.clientMessage(client, text); };
-    ws.onclose = () => { this.clients.delete(client); for (const id of client.watching) this.watchers.get(id)?.delete(client); for (const id of client.orders || []) this.orderUnwatch(client, id); this.gex.dropClient(client); };
+    ws.onclose = () => { this.clients.delete(client); for (const id of client.watching) this.watchers.get(id)?.delete(client); for (const id of client.orders || []) this.orderUnwatch(client, id); this.gex.dropClient(client); this.breadth.remove(client); };
     client.send({ t: 'hello', version: 2, platform: process.platform, status: this.status(), settings: this.publicSettings(), alerts: { rules: this.alerts.rules, log: this.alerts.log.slice(-50) }, browserRestore: this.browserState.pending });
     return client;
   }
@@ -856,6 +861,14 @@ export class DeskService {
           return reply({ ok: true, result: await this.gex.refresh(m.id, mode) });
         }
         case 'gex-unwatch': this.gex.remove(client, m.id); return reply({ ok: true });
+        // Watch panels: a window with a breadth panel open gets a { t: 'breadth' } snapshot every second (breadth.mjs).
+        case 'breadth-watch': return reply({ ok: true, snapshot: this.breadth.add(client), defaults: BREADTH_DEFAULTS });
+        case 'breadth-unwatch': this.breadth.remove(client); return reply({ ok: true });
+        case 'breadth-settings': { // Kevin's rule numbers, changed from a panel; reset = back to his defaults
+          this.settings.breadth = m.reset ? { ...BREADTH_DEFAULTS } : normaliseBreadthSettings({ ...this.settings.breadth, ...(m.settings && typeof m.settings === 'object' ? m.settings : {}) });
+          await this.saveSettings(); this.breadth.publish();
+          return reply({ ok: true, settings: this.settings.breadth });
+        }
         // Schwab market data for discovery and calendars (docs/SCHWAB_TRADER_API_REFERENCE.md §9): top 10 movers (F17.05),
         // today's market hours (F18.01/F18.02) and an underlying's option expirations.
         case 'schwab-movers': {
