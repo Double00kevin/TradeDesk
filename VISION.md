@@ -2,7 +2,7 @@
 
 Kevin's one place for day trading: a self-hosted trading terminal for "all things stock market", built as modules inside TradeDesk's existing workspace (panels, popouts, saved layouts). Kevin sees everything on screen, and Claude sees the same data as his wingman. Orders stay in thinkorswim.
 
-Kevin is a long-only momentum stock day trader (Schwab IRA) and a part-time ES/NQ futures trader. Stocks come first.
+Kevin day trades stocks (long-only momentum, Schwab IRA) and ES/NQ futures equally. Neither comes first: the terminal serves both.
 
 ## Principles
 
@@ -20,7 +20,7 @@ Kevin is a long-only momentum stock day trader (Schwab IRA) and a part-time ES/N
 3. **Work the trade:** one name up close. Orders go through thinkorswim.
 4. **Journal:** review it after the close.
 
-ES/NQ futures run alongside.
+The same flow serves stocks and ES/NQ futures equally.
 
 ## Layouts
 
