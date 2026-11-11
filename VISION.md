@@ -34,9 +34,9 @@ Starting values, changeable in each panel's settings.
 - **Regime, intraday:** above VWAP and the opening range (8:30–8:45 CT) high = bullish; below both = bearish. Bullish daily with bearish intraday is a dip-buy day, not a chase day.
 - **Anchors:** ES read: green at 5+ of 7 above VWAP, red at 2 or fewer. NQ read counts QQQ and SMH twice: green at 6+ of 9, red at 3 or fewer.
 - **A/D:** green = higher than 15 minutes ago and positive; red = lower and negative. NYSE drives the ES read, Nasdaq the NQ read.
-- **Fear:** green = VIX below today's open and lower than 15 minutes ago; red = above and higher. Term structure shows contango or backwardation (VIX against VIX3M).
+- **Fear:** green = VIX below today's open and lower than 15 minutes ago; red = above and higher. Term structure: VIX against VIX3M.
 
-Anything between green and red is yellow.
+Otherwise yellow. Outside regular hours, prices are the session close.
 
 ## Layouts
 
