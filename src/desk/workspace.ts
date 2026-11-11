@@ -35,7 +35,8 @@ import { recoverWindow, watchPixelRatio, applyDensity, compactSaved, type Recove
 import { hiddenReleaseReport } from './hidden-release';
 import { readWorkspace, workspaceFile, keepOriginal, originals, LOCAL_KEY, LOCAL_KEY_V2, type WorkspaceFile } from './workspace-file';
 
-export const PANEL_KINDS: Record<string, { label: string; create: (ctx: DeskContext, state: any, doc: Document, title: (t: string) => void) => Panel }> = {
+/** label: the name in the New menu. tab: a shorter name for the panel's tab (the label when absent). */
+export const PANEL_KINDS: Record<string, { label: string; tab?: string; create: (ctx: DeskContext, state: any, doc: Document, title: (t: string) => void) => Panel }> = {
   chart: { label: 'Chart', create: createChartPanel },
   dom: { label: 'DOM (depth of market)', create: createDomPanel },
   tape: { label: 'Time & Sales', create: createTapePanel },
@@ -56,10 +57,10 @@ export const PANEL_KINDS: Record<string, { label: string; create: (ctx: DeskCont
   sessions: { label: 'Sessions, calendar & rolls', create: createSessionsPanel },
   prep: { label: 'Prep (prior-session levels and your plan)', create: createPrepPanel },
   review: { label: 'Session review (journal trades, replay, plan vs outcome)', create: createReviewPanel },
-  regime: { label: 'Watch: Regime (daily and intraday read, three checks)', create: createRegimePanel },
-  anchors: { label: 'Watch: Anchors vs VWAP', create: createAnchorsPanel },
-  internals: { label: 'Watch: Internals (TICK, ADD, VOLD, TRIN)', create: createInternalsPanel },
-  fear: { label: 'Watch: Fear (VIX, VXN, term structure)', create: createFearPanel },
+  regime: { label: 'Watch: Regime (daily and intraday read, three checks)', tab: 'Regime', create: createRegimePanel },
+  anchors: { label: 'Watch: Anchors vs VWAP', tab: 'Anchors', create: createAnchorsPanel },
+  internals: { label: 'Watch: Internals (TICK, ADD, VOLD, TRIN)', tab: 'Internals', create: createInternalsPanel },
+  fear: { label: 'Watch: Fear (VIX, VXN, term structure)', tab: 'Fear', create: createFearPanel },
 };
 /** Automatic rebuilds of a panel found not drawing: at most this many per panel in REBUILD_WINDOW_MS (then reported only). */
 export const MAX_AUTO_REBUILDS = 3, REBUILD_WINDOW_MS = 10 * 60e3, HEALTH_EVERY_MS = 5000, RECHECK_MS = 500;
@@ -288,7 +289,7 @@ export class Workspace {
   add(kind: string, state: any = {}, position?: any, width?: number) {
     const id = 'p-' + kind + '-' + Date.now().toString(36) + '-' + (this.seq++);
     this.states.set(id, state);
-    this.api.addPanel({ id, component: kind, title: PANEL_KINDS[kind]?.label || kind, params: { kind, state }, position, initialWidth: width });
+    this.api.addPanel({ id, component: kind, title: PANEL_KINDS[kind]?.tab || PANEL_KINDS[kind]?.label || kind, params: { kind, state }, position, initialWidth: width });
     this.scheduleSave();
     return id;
   }

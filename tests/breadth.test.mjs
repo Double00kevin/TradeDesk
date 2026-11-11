@@ -137,6 +137,25 @@ test('stale numbers are flagged in market hours; old bars are never used as toda
   assert.equal(s.state, 'closed'); assert.equal(s.anchors.rows[0].stale, false); assert.equal(s.vwapFrom, OPEN); assert.equal(s.fear.vixAgo, 17.9);
 });
 
+test('outside regular hours the price is the session close, not an after-hours or premarket trade', () => {
+  // After the close: quotes drift (105 after hours), the session closed at 100.5 against a VWAP of 100.
+  const after = fullInput(OPEN + 8 * 3600e3, 'closed');
+  for (const sym of ANCHORS) after.minute[sym] = [...flat(389, 100), bar(389, 100.5)];
+  after.quotes.SPY = { ...after.quotes.SPY, last: 99 }; // an after-hours trade below VWAP changes nothing
+  let s = breadthSnapshot(after);
+  assert.equal(s.closedAsOf, OPEN + 390 * MIN, 'as of 3:00 PM CT');
+  assert.deepEqual([s.anchors.rows[0].last, s.anchors.rows[0].above, s.anchors.rows[0].time, s.anchors.rows[0].stale], [100.5, true, OPEN + 390 * MIN, false]);
+  assert.equal(s.anchors.reads.es.count, 7); assert.equal(s.regime.intraday.parts[0].last, 100.5); assert.equal(s.regime.daily.parts[0].last, 100.5);
+  // Premarket the next morning: still yesterday's closing picture, and "yesterday" stays the day before that session.
+  const pre = fullInput(OPEN + DAY - 3600e3, 'closed'); pre.minute = after.minute;
+  pre.daily.SPY = [...pre.daily.SPY, { datetime: OPEN, open: 100, high: 500, low: 99, close: 100.5, volume: 1 }]; // the session's own daily bar is now complete
+  s = breadthSnapshot(pre);
+  assert.deepEqual([s.session, s.closedAsOf, s.anchors.rows[0].last], ['2026-11-11', OPEN + 390 * MIN, 100.5]);
+  assert.equal(s.regime.daily.parts[0].prevHigh, 95, 'not the session\'s own high');
+  // In market hours the live quote is used and there is no closed tag.
+  s = breadthSnapshot(fullInput(OPEN + 60 * MIN)); assert.equal(s.closedAsOf, null); assert.equal(s.anchors.rows[0].last, 105);
+});
+
 test('reader: one quote request a tick for every symbol, history through the same api, a snapshot to each open panel', async () => {
   let now = OPEN + 60 * MIN; const calls = [];
   const quoteReply = Object.fromEntries(BREADTH_QUOTES.map(s => [s, { quote: { lastPrice: s === '$VIX' ? 17 : 105, openPrice: 18, closePrice: 104, tradeTime: now - 1000, quoteTime: now - 500 } }]));

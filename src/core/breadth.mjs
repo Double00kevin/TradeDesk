@@ -130,17 +130,22 @@ export function breadthSnapshot({ now, state, quotes = {}, minute = {}, daily = 
   // The session the minute bars belong to. In market hours, bars left over from an earlier day are not today's session.
   const session = sym => { const bars = minute[sym] || []; const open = bars[0]?.datetime ?? null; return open && !(state === 'open' && nyDay(open) !== nyDay(now)) ? { bars, open } : { bars: [], open: null }; };
   const spy = session('SPY'), asOf = state === 'open' ? now : Infinity;
+  // Outside regular hours a price is the session's closing price (its last regular-hours minute), never an after-hours or
+  // premarket trade: the panels then show the picture as of the close, unchanged until the next 8:30 CT open (Kevin, 2026-11-11).
+  const closed = state !== 'open', sessionDay = spy.open ? nyDay(spy.open) : nyDay(now);
+  const price = sym => { const b = closed ? session(sym).bars.at(-1) : null; return b ? { value: b.close, time: b.datetime + 60e3, bad: false, stale: false } : cell(sym); };
 
-  const anchors = ANCHORS.map(sym => { const c = cell(sym), ses = session(sym), vwap = sessionVwap(ses.bars); return { symbol: sym, last: c.value, vwap, above: c.value != null && vwap != null ? c.value > vwap : null, time: c.time, stale: c.stale }; });
+  const anchors = ANCHORS.map(sym => { const c = price(sym), ses = session(sym), vwap = sessionVwap(ses.bars); return { symbol: sym, last: c.value, vwap, above: c.value != null && vwap != null ? c.value > vwap : null, time: c.time, stale: c.stale }; });
   const anchorReads = anchorsRead(Object.fromEntries(anchors.map(a => [a.symbol, a.above])), s);
 
   const dailyParts = REGIME_SYMBOLS.map(sym => {
-    const done = daily[sym] || [], prev = done.at(-1), closes = done.slice(-s.smaDays).map(b => b.close);
-    const average = done.length >= s.smaDays ? closes.reduce((a, b) => a + b, 0) / closes.length : null, last = cell(sym).value;
+    // "Yesterday" is the day before the session shown: before the open, that session is the previous trading day.
+    const done = (daily[sym] || []).filter(b => nyDay(b.datetime) < sessionDay), prev = done.at(-1), closes = done.slice(-s.smaDays).map(b => b.close);
+    const average = done.length >= s.smaDays ? closes.reduce((a, b) => a + b, 0) / closes.length : null, last = price(sym).value;
     return { symbol: sym, last, average, prevHigh: prev?.high ?? null, prevLow: prev?.low ?? null, read: dailyRead({ last, average, prevHigh: prev?.high, prevLow: prev?.low }) };
   });
   const intradayParts = REGIME_SYMBOLS.map(sym => {
-    const ses = session(sym), vwap = sessionVwap(ses.bars), range = openingRange(ses.bars, s.openingRangeMinutes, asOf), last = cell(sym).value;
+    const ses = session(sym), vwap = sessionVwap(ses.bars), range = openingRange(ses.bars, s.openingRangeMinutes, asOf), last = price(sym).value;
     return { symbol: sym, last, vwap, rangeHigh: range?.high ?? null, rangeLow: range?.low ?? null, read: intradayRead({ last, vwap, range }) };
   });
   const dailyAll = combineReads(dailyParts.map(p => p.read)), intradayAll = combineReads(intradayParts.map(p => p.read));
@@ -156,7 +161,7 @@ export function breadthSnapshot({ now, state, quotes = {}, minute = {}, daily = 
 
   return {
     at: now, state, source: 'Schwab', error: error || null, feedStale, settings: s,
-    session: spy.open ? nyDay(spy.open) : null, vwapFrom: spy.open,
+    session: spy.open ? nyDay(spy.open) : null, vwapFrom: spy.open, closedAsOf: closed && spy.bars.length ? spy.bars.at(-1).datetime + 60e3 : null,
     regime: { daily: { read: dailyAll, parts: dailyParts }, intraday: { read: intradayAll, parts: intradayParts },
       note: dailyAll === 'bullish' && intradayAll === 'bearish' ? 'Bullish daily, bearish intraday: a dip-buy day, not a chase day.' : null,
       checks: { anchors: { es: anchorReads.es.colour, nq: anchorReads.nq.colour }, ad: { es: adN.colour, nq: adQ.colour }, fear: fearColour } },

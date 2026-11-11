@@ -10,6 +10,9 @@ import type { Panel } from './panel';
 
 const CT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 export const ctTime = (ms: number | null | undefined) => ms ? CT.format(new Date(ms)) + ' CT' : 'no time';
+const CT_SHORT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit', hour12: true });
+/** Outside regular hours the prices are the session's close: "Closed · as of 3:00 PM CT (2026-11-11 session)". */
+export const closedTag = (s: { closedAsOf?: number | null; session?: string | null }) => 'Closed' + (s.closedAsOf ? ' · as of ' + CT_SHORT.format(new Date(s.closedAsOf)) + ' CT' : '') + (s.session ? ' (' + s.session + ' session)' : '');
 const signed = (v: number, digits = 0) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 /** Share volume in plain units: +13.97B, −820.4M. */
 export function volumeText(v: number) { const a = Math.abs(v), sign = v > 0 ? '+' : v < 0 ? '−' : ''; return sign + (a >= 1e9 ? (a / 1e9).toFixed(2) + 'B' : a >= 1e6 ? (a / 1e6).toFixed(1) + 'M' : a.toLocaleString('en-US')); }
@@ -63,7 +66,7 @@ function watchPanel(ctx: DeskContext, state: any, doc: Document, title: (t: stri
     const quiet = Date.now() - last.at > 5000; // the desk has stopped sending: every number on the panel is old
     root.classList.toggle('breadth-old', quiet || Boolean(last.error));
     body.replaceChildren(...draw(last, doc).filter(Boolean) as Node[]);
-    const where = last.state === 'open' ? 'market open' : 'market closed' + (last.session ? ': numbers from the ' + last.session + ' session' : '');
+    const where = last.state === 'open' ? 'market open' : closedTag(last);
     foot.textContent = last.error ? 'NOT UPDATING: ' + last.error + '. Last numbers: ' + ctTime(last.at) : quiet ? 'NOT UPDATING: nothing from the desk for ' + Math.round((Date.now() - last.at) / 1000) + ' s' : 'Schwab · ' + ctTime(last.at) + ' · ' + where;
     foot.classList.toggle('warn', quiet || Boolean(last.error));
   };
@@ -90,8 +93,8 @@ export function createRegimePanel(ctx: DeskContext, state: any, doc: Document, t
 }
 
 export function createAnchorsPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
-  return watchPanel(ctx, state, doc, title, 'anchors', 'Anchors vs VWAP', (s, d) => {
-    const a = s.anchors, table = h('table', { class: 'breadth-table', doc: d }, h('tr', { doc: d }, ...['', 'Last', 'VWAP', 'vs VWAP'].map(x => h('th', { doc: d }, x))));
+  return watchPanel(ctx, state, doc, title, 'anchors', 'Anchors', (s, d) => {
+    const a = s.anchors, table = h('table', { class: 'breadth-table', doc: d }, h('tr', { doc: d }, ...['', s.state === 'open' ? 'Last' : 'Close', 'VWAP', 'vs VWAP'].map(x => h('th', { doc: d }, x))));
     for (const r of a.rows) {
       const pct = r.last != null && r.vwap ? (r.last - r.vwap) / r.vwap * 100 : null;
       table.append(h('tr', { doc: d }, h('th', { doc: d }, r.symbol), h('td', { doc: d }, value(d, s, { value: r.last, time: r.time, stale: r.stale }, px)), h('td', { doc: d }, plain(d, r.vwap, px)),

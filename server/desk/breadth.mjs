@@ -95,7 +95,9 @@ export class BreadthReader {
         this.seeded = true;
       }
       if (minuteDue) {
-        const from = this.minute.SPY ? now - 20 * 3600e3 : now - 5 * DAY;
+        // In market hours 20 hours back is enough for today's bars. Outside them the whole last session is needed (its open
+        // for VWAP, its last minute for the close), which can be days back over a weekend or holiday.
+        const from = open && this.minute.SPY ? now - 20 * 3600e3 : now - 5 * DAY;
         for (const sym of [...ANCHORS, '$TICK']) { const b = await bars(sym, from); if (b.length) this.minute[sym] = b; }
         this.minuteAt = now;
       }
