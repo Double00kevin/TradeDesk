@@ -10,11 +10,15 @@
 //   at the start    the last hour of 1-minute history for VIX and advancers/decliners, and 90 minutes for the four
 //                   futures, so the look-back checks have their history at once, also after a desk restart
 //   once per close  outside regular hours, NQ and ES in the minute of the last close: the frozen ratios (close-ratio.mjs)
+//   every 3 seconds at most, one history request for the Sectors and Themes funds (their quotes ride in the one quote
+//                   request): each fund's 1-minute bars every 5 minutes (30 outside market hours) and its daily bars once
+//                   a day. About 8 requests a minute once filled; the first fill of 37 funds takes about 4 minutes.
 // All of it goes through the desk's own Schwab request limiter (SchwabApi.slot).
 
 import { rthWindow } from '../../src/core/session.mjs';
 import { ANCHORS, REGIME_SYMBOLS, breadthSnapshot, lastSession, normaliseBreadthSettings, nyDay, usable } from '../../src/core/breadth.mjs';
 import { FUTURES, FUTURE_QUOTES, RATIO_PAIRS, contractOf, futuresBoard } from '../../src/core/futures-board.mjs';
+import { SECTOR_BENCHMARK, SECTOR_DEFAULTS, THEME_BENCHMARK, THEME_DEFAULTS, normaliseFunds, rotationBoard } from '../../src/core/rotation.mjs';
 import { closeRatio } from './close-ratio.mjs';
 
 export const BREADTH_QUOTES = [...ANCHORS, '$TICK', '$TICQE', '$ADVN', '$DECN', '$ADVQE', '$DECQE', '$UVOL', '$DVOL', '$UVOQE', '$DVOQE', '$TRIN', '$TRIQE', '$VIX', '$VXN', '$VIX9D', '$VIX3M', ...FUTURE_QUOTES];
@@ -56,6 +60,38 @@ export class BreadthReader {
     this.futSamples = Object.fromEntries(FUTURES.map(r => [r, []])); this.futSeeded = false;
     this.frozen = {}; this.frozenFor = null; this.frozenTryAt = 0;
     this.settle = {}; this.contracts = {}; this.rolled = {};
+    // Sectors and Themes: each fund's session minute bars and daily bars, and when each was last asked for.
+    this.fundBars = {}; this.fundDaily = {}; this.fundAt = {}; this.fundDailyDay = {}; this.fundBusy = false; this.fundTryAt = 0;
+  }
+  /** The two fund lists, from the saved settings (Kevin's lists when none are saved). */
+  funds() { const s = this.settings() || {}; return { sectors: normaliseFunds(s.sectors, SECTOR_DEFAULTS), themes: normaliseFunds(s.themes, THEME_DEFAULTS) }; }
+  fundSymbols() { const f = this.funds(); return [...new Set([...f.sectors, ...f.themes].map(x => x.symbol))]; }
+  /**
+   * One history request for the funds, at most every 3 seconds, never awaited by the 1-second quote: first a fund with no
+   * minute bars yet, then one whose daily bars are not today's, then the fund whose minute bars are oldest and due.
+   * The anchors' minute bars and SPY/QQQ's daily bars are already read by slow().
+   */
+  async rotate() {
+    const now = this.now(); if (this.fundBusy || now - this.fundTryAt < 3000) return;
+    const open = this.state(now) === 'open', day = nyDay(now), every = open ? 300e3 : 1800e3;
+    const syms = this.fundSymbols(), needMinute = syms.filter(s => !ANCHORS.includes(s)), needDaily = syms.filter(s => !REGIME_SYMBOLS.includes(s));
+    const oldest = needMinute.filter(s => now - (this.fundAt[s] || 0) >= every).sort((a, b) => (this.fundAt[a] || 0) - (this.fundAt[b] || 0))[0];
+    const job = needMinute.find(s => !this.fundAt[s]) ? ['minute', needMinute.find(s => !this.fundAt[s])] : needDaily.find(s => this.fundDailyDay[s] !== day) ? ['daily', needDaily.find(s => this.fundDailyDay[s] !== day)] : oldest ? ['minute', oldest] : null;
+    if (!job) return;
+    this.fundBusy = true; this.fundTryAt = now; const [kind, sym] = job, api = this.api();
+    try {
+      if (kind === 'daily') {
+        const r = await api.history(sym, 'daily', now - 10 * DAY, now);
+        this.fundDaily[sym] = (r?.candles || []).filter(b => nyDay(b.datetime) < day).sort((a, b) => a.datetime - b.datetime); this.fundDailyDay[sym] = day;
+      } else {
+        const from = open && this.fundBars[sym] ? now - 20 * 3600e3 : now - 5 * DAY;
+        const b = lastSession((await api.priceHistory(sym, { ...MINUTE_PARAMS, startDate: String(from), endDate: String(now) }))?.candles);
+        if (b.length) this.fundBars[sym] = b; this.fundAt[sym] = now;
+      }
+    } catch (e) { // not asked again for 30 seconds; the other funds carry on
+      if (kind === 'daily') this.fundDailyDay[sym] = null; else this.fundAt[sym] = now - every + 30e3;
+      this.fundTryAt = now + 12e3; this.log('[breadth] ' + sym + ' ' + kind + ' history not read: ' + e.message);
+    } finally { this.fundBusy = false; }
   }
   add(client) { this.watchers.add(client); if (!this.timer) { this.timer = setInterval(() => void this.tick(), this.pollMs); void this.tick(); } return this.last; }
   remove(client) { this.watchers.delete(client); if (!this.watchers.size) this.stop(); }
@@ -67,10 +103,10 @@ export class BreadthReader {
     try {
       if (!this.connected()) this.error = 'Schwab is not connected';
       else {
-        this.quotes = readQuotes(await this.api().quotes(BREADTH_QUOTES)); this.quotesAt = this.now(); this.error = null;
+        this.quotes = readQuotes(await this.api().quotes([...new Set([...BREADTH_QUOTES, ...this.fundSymbols()])])); this.quotesAt = this.now(); this.error = null;
         this.noteFutures(this.quotesAt);
         this.sample(this.quotesAt);
-        void this.slow();
+        void this.slow(); void this.rotate();
       }
     } catch (e) { this.error = PLAIN[e.message] || 'Schwab did not answer (' + e.message + ')'; }
     finally { this.busy = false; }
@@ -156,7 +192,9 @@ export class BreadthReader {
     const now = this.now(), state = this.state(now), settings = normaliseBreadthSettings(this.settings());
     const s = breadthSnapshot({ now, state, quotes: this.quotes, minute: this.minute, daily: this.daily, samples: this.samples, settings, quotesAt: this.quotesAt, error: this.error });
     const settleChangedAt = Object.fromEntries(FUTURES.map(r => [r, this.settle[r]?.at ?? null]));
-    return { ...s, futures: futuresBoard({ now, rth: state === 'open', quotes: this.quotes, samples: this.futSamples, frozen: this.frozen, settleChangedAt, rolled: this.rolled, minutes: s.settings.futuresMinutes, staleSeconds: s.settings.staleSeconds, feedStale: s.feedStale }) };
+    const funds = this.funds(), minute = { ...this.fundBars, ...this.minute }, daily = { ...this.fundDaily, ...this.daily };
+    const board = (list, benchmark) => ({ ...rotationBoard({ now, open: state === 'open', funds: list, benchmark, quotes: this.quotes, minute, daily, minutes: s.settings.rotationMinutes, staleSeconds: s.settings.staleSeconds, feedStale: s.feedStale }), funds: list });
+    return { ...s, rotation: { sectors: board(funds.sectors, SECTOR_BENCHMARK), themes: board(funds.themes, THEME_BENCHMARK) }, futures: futuresBoard({ now, rth: state === 'open', quotes: this.quotes, samples: this.futSamples, frozen: this.frozen, settleChangedAt, rolled: this.rolled, minutes: s.settings.futuresMinutes, staleSeconds: s.settings.staleSeconds, feedStale: s.feedStale }) };
   }
   publish() {
     this.last = { t: 'breadth', ...this.snapshot() };

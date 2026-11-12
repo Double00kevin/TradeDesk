@@ -7,6 +7,7 @@ import { h, ICONS, dialog, form, toast, type Field } from '../ui';
 import { subscribeBreadth, type BreadthSnapshot } from '../breadth-feed';
 import type { DeskContext } from '../context';
 import type { Panel } from './panel';
+import { fundsFromText, fundsToText } from '../../core/rotation.mjs';
 
 const CT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 export const ctTime = (ms: number | null | undefined) => ms ? CT.format(new Date(ms)) + ' CT' : 'no time';
@@ -32,7 +33,7 @@ export const BREADTH_FIELDS: Field[] = [
   { key: 'staleSeconds', label: 'Show a number as stale after (seconds)', type: 'number', min: 5, max: 600, step: 1 },
 ];
 
-type Draw = (s: BreadthSnapshot, doc: Document) => (Node | string | null)[];
+type Draw = (s: BreadthSnapshot, doc: Document, repaint: () => void) => (Node | string | null)[];
 
 /** A number with its source and time on hover; struck through and tagged when stale, flagged when Schwab sent a bad value. */
 function value(doc: Document, s: BreadthSnapshot, cell: { value: number | null; time?: number | null; stale?: boolean; bad?: boolean } | null, text: (v: number) => string) {
@@ -81,7 +82,9 @@ function watchPanel(ctx: DeskContext, state: any, doc: Document, title: (t: stri
     if (!last) { body.replaceChildren(h('div', { class: 'dim breadth-wait', doc }, 'Waiting for the first numbers from Schwab…')); foot.textContent = ''; return; }
     const quiet = Date.now() - last.at > 5000; // the desk has stopped sending: every number on the panel is old
     root.classList.toggle('breadth-old', quiet || Boolean(last.error));
-    body.replaceChildren(...draw(last, doc).filter(Boolean) as Node[]);
+    const top = body.scrollTop;
+    body.replaceChildren(...draw(last, doc, paint).filter(Boolean) as Node[]);
+    body.scrollTop = top;
     const where = extra.where ? extra.where(last) : last.state === 'open' ? 'market open' : closedTag(last);
     foot.textContent = last.error ? 'NOT UPDATING: ' + last.error + '. Last numbers: ' + ctTime(last.at) : quiet ? 'NOT UPDATING: nothing from the desk for ' + Math.round((Date.now() - last.at) / 1000) + ' s' : 'Schwab · ' + ctTime(last.at) + ' · ' + where;
     foot.classList.toggle('warn', quiet || Boolean(last.error));
@@ -187,3 +190,57 @@ export function createFuturesPanel(ctx: DeskContext, state: any, doc: Document, 
   }, { settings: openFuturesSettings, gearTitle: 'Settings: the Futures panel\'s numbers',
     where: s => (s.futures?.trading ? 'futures trading' : 'futures not trading') + ' · ' + (s.state === 'open' ? 'stock market open: ratios live' : 'stock market closed: ratios frozen at the close') });
 }
+
+// Sectors and Themes: one fund per sector or theme, ranked by today's change. Rules: src/core/rotation.mjs.
+type Board = 'sectors' | 'themes';
+const BOARD_NAME: Record<Board, string> = { sectors: 'Sectors', themes: 'Themes' };
+const THEME_VIEWS: [string, string][] = [['short', 'Top and bottom 5'], ['all', 'All, ranked'], ['groups', 'By group']];
+
+async function openRotationSettings(which: Board, ctx: DeskContext, s: BreadthSnapshot | null, doc: Document) {
+  const b = s?.rotation?.[which]; if (!s?.settings || !b) { toast('Settings open once the first numbers have arrived.', 'warn', doc); return; }
+  const f = form([{ key: 'rotationMinutes', label: 'Gaining or fading: move over the last (minutes)', type: 'number', min: 1, max: 30, step: 1 }], s.settings, doc);
+  const box = h('textarea', { class: 'breadth-funds', rows: Math.min(18, b.funds.length + 2), spellcheck: 'false', doc }) as HTMLTextAreaElement; box.value = fundsToText(b.funds);
+  const body = h('div', { doc }, f.el, h('div', { class: 'form-label', doc }, 'The funds, one per line: SYMBOL | Name' + (which === 'themes' ? ' | Group' : '')), box,
+    h('p', { class: 'form-hint', doc }, 'Stock and ETF symbols only, up to 40. A line the desk cannot read is left out. The minutes setting is shared by Sectors and Themes. Measured against ' + b.benchmark.symbol + '.'));
+  const choice = await dialog(BOARD_NAME[which] + ' panel settings', body, [{ id: 'save', label: 'Save', kind: 'primary' }, { id: 'reset', label: 'Reset to the starting list', kind: 'outline' }, { id: 'close', label: 'Cancel' }], doc);
+  if (choice === 'close') return;
+  try {
+    await ctx.conn.request('breadth-settings', { settings: choice === 'reset' ? { rotationMinutes: 15, [which]: null } : { ...f.get(), [which]: fundsFromText(box.value) } });
+    toast(choice === 'reset' ? 'Back to the starting list.' : 'Settings saved. A new fund fills in over the next minute.', 'info', doc);
+  } catch (e) { toast('Settings not saved: ' + (e as Error).message, 'error', doc); }
+}
+
+function rotationPanel(which: Board, ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
+  return watchPanel(ctx, state, doc, title, which, BOARD_NAME[which], (s, d, repaint) => {
+    const b = s.rotation?.[which]; if (!b) return [h('div', { class: 'dim breadth-wait', doc: d }, 'Waiting for the first numbers from Schwab…')];
+    const bench = b.benchmark.symbol, view = which === 'themes' ? (THEME_VIEWS.some(v => v[0] === state.view) ? state.view : 'short') : 'all';
+    // Rounded first, so a move too small to show reads 0.00%, not −0.00%.
+    const pct = (raw: number | null) => { if (raw == null) return h('span', { class: 'dim', doc: d }, '—'); const v = Math.round(raw * 100) / 100 || 0; return h('span', { class: v > 0 ? 'breadth-up' : v < 0 ? 'breadth-down' : '', doc: d }, signed(v, 2) + '%'); };
+    const table = h('table', { class: 'breadth-table breadth-rank', doc: d }, h('tr', { doc: d }, ...['', s.state === 'open' ? 'Last' : 'Close', 'Today', 'vs ' + bench, 'vs VWAP', b.minutes + ' min'].map(x => h('th', { doc: d }, x))));
+    const line = (r: any) => h('tr', { doc: d },
+      h('th', { doc: d, title: r.symbol + (r.prev == null ? '' : ' · close before: ' + px(r.prev)) }, h('span', { class: 'breadth-fund', doc: d }, r.label), h('span', { class: 'dim breadth-sym', doc: d }, r.symbol),
+        r.thin ? h('span', { class: 'breadth-tag', doc: d, title: 'Thinly traded: minutes pass without a trade, so the VWAP and ' + b.minutes + '-minute numbers jump around. Trust the day number more.' }, 'thin') : null),
+      h('td', { doc: d }, value(d, s, { value: r.last, time: r.time, stale: r.stale }, px)),
+      h('td', { doc: d }, pct(r.pct)), h('td', { doc: d }, pct(r.rel)),
+      h('td', { class: r.above == null ? 'dim' : r.above ? 'breadth-up' : 'breadth-down', doc: d, title: r.vwap == null ? 'VWAP not read yet' : 'VWAP ' + px(r.vwap) }, r.above == null ? '—' : (r.above ? '▲ ' : '▼ ') + (r.vsVwap == null ? '' : signed(Math.round(r.vsVwap * 100) / 100 || 0, 2) + '%')),
+      h('td', { doc: d, title: r.ago == null ? 'No price from ' + b.minutes + ' minutes ago yet' : b.minutes + ' minutes ago: ' + px(r.ago) }, pct(r.pctRecent)));
+    const gap = (text: string) => h('tr', { class: 'breadth-gap', doc: d }, h('td', { colspan: '6', doc: d }, text));
+    const rows: any[] = b.rows;
+    if (view === 'groups') {
+      for (const g of b.groups) {
+        table.append(h('tr', { class: 'breadth-group', doc: d }, h('th', { doc: d }, g.name), h('td', { doc: d }, ''), h('td', { doc: d }, pct(g.pct)), h('td', { doc: d }, pct(g.rel)), h('td', { colspan: '2', class: 'dim', doc: d }, 'average of ' + g.symbols.length)));
+        for (const r of rows.filter(x => x.group === g.name)) table.append(line(r));
+      }
+      const loose = rows.filter(x => !x.group); if (loose.length) { table.append(gap('No group')); for (const r of loose) table.append(line(r)); }
+    } else {
+      const ranked = rows.filter(r => r.rank != null);
+      if (view === 'short' && ranked.length > 10) { for (const r of ranked.slice(0, 5)) table.append(line(r)); table.append(gap('… ' + (rows.length - 10) + ' more in between …')); for (const r of ranked.slice(-5)) table.append(line(r)); }
+      else for (const r of rows) table.append(line(r));
+    }
+    const views = which === 'themes' ? h('div', { class: 'breadth-views', doc: d }, ...THEME_VIEWS.map(([id, label]) => h('button', { class: 'breadth-view' + (id === view ? ' on' : ''), doc: d, onclick: () => { state.view = id; repaint(); } }, label))) : null;
+    return [views, ...b.words.map((w: string) => h('div', { class: 'breadth-note', doc: d }, w)),
+      h('div', { class: 'breadth-session', doc: d }, bench + ' ', pct(b.benchmark.pct), ' today · VWAP from the 8:30 CT open, regular hours only'), table];
+  }, { settings: (c, s, d) => openRotationSettings(which, c, s, d), gearTitle: 'Settings: the ' + BOARD_NAME[which] + ' fund list' });
+}
+export const createSectorsPanel = (ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel => rotationPanel('sectors', ctx, state, doc, title);
+export const createThemesPanel = (ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel => rotationPanel('themes', ctx, state, doc, title);

@@ -1,6 +1,6 @@
 # TradeDesk vision — the end goal
 
-Kevin's one place for day trading: a self-hosted trading terminal for "all things stock market", built as modules inside TradeDesk's existing workspace (panels, popouts, saved layouts). Kevin sees everything on screen, and Claude sees the same data as his wingman. Orders stay in thinkorswim.
+Kevin's one place for day trading: a self-hosted trading terminal, built as modules inside TradeDesk's existing workspace (panels, popouts, saved layouts). Kevin sees everything on screen, and Claude sees the same data as his wingman. Orders stay in thinkorswim.
 
 Kevin day trades stocks (long-only momentum, Schwab IRA) and ES/NQ futures equally. Neither comes first: the terminal serves both.
 
@@ -36,7 +36,7 @@ Starting values, changeable in each panel's settings.
 
 Otherwise yellow. Outside regular hours, prices are the session close, as are the futures ratios (NQ ÷ QQQ, ES ÷ SPY) everywhere.
 
-**Futures board:** change from prior settlement; strength: day rank plus last 15 minutes.
+**Futures board:** change from prior settlement; strength: day rank plus last 15 minutes. **Sectors and Themes:** ranked by today’s change; lists editable.
 
 ## Layouts
 
@@ -53,7 +53,7 @@ These are the default definitions; Kevin may change them to match his thinkorswi
 
 | Module | What it shows | Status |
 |---|---|---|
-| Watch panels | Regime; Anchors (SPY, RSP, IWM, DIA, QQQ, QQQE, SMH vs VWAP); Internals ($TICK, cumulative TICK, ADD, VOLD, TRIN); Fear (VIX, VXN, term structure); Futures (ES, NQ, RTY, YM, ETF ratios). Kevin's three checks show green, yellow or red. The panels show; the size call stays Kevin's | **Built 2026-11-11**; in real-session trial. To build: 10-year yield and the rest of the macro strip, mega-caps, sectors, themes |
+| Watch panels | Regime; Anchors (SPY, RSP, IWM, DIA, QQQ, QQQE, SMH vs VWAP); Internals ($TICK, cumulative TICK, ADD, VOLD, TRIN); Fear (VIX, VXN, term structure); Futures (ES, NQ, RTY, YM, ETF ratios); Sectors (11 funds vs SPY); Themes (one fund each, vs QQQ). Kevin's three checks show green, yellow or red. The panels show; the size call stays Kevin's | **Built 2026-11-11**; in real-session trial. To build: macro strip (10-year yield first), mega-caps |
 | Scanner and watchlist | One scan engine (keeps a list of stocks fresh, filters and sorts it); each scan is a saved set of filters on it. Momo scan: price $2–250, % change ≥ 5, pace RVOL ≥ 2, dollar volume ≥ $5M, float under ~100M; columns like gap %, premarket volume, % from HOD, VWAP distance, ATR used | **To build from scratch.** Whole-market scan and float may need a paid source |
 | Premarket prep | Gappers, premarket volume, key levels, Kevin's plan | Prep panel exists (prior-session levels + plan notes); gappers **to build** as a scan on the scanner engine, not a separate build |
 | News, filings, calendars | Headlines, SEC filings, halts, economic and earnings calendars | **To build.** SEC EDGAR, Nasdaq halts and FRED are free; real-time headlines may cost money |

@@ -10,7 +10,7 @@ const flat = (n, close, volume = 1000) => Array.from({ length: n }, (_, i) => ba
 const S = BREADTH_DEFAULTS;
 
 test('defaults are Kevin\'s numbers, and settings outside their limits fall back to them', () => {
-  assert.deepEqual({ ...S }, { smaDays: 20, openingRangeMinutes: 15, anchorsGreen: 5, anchorsRed: 2, nqWeight: 2, nqGreen: 6, nqRed: 3, lookbackMinutes: 15, staleSeconds: 20, futuresMinutes: 15 });
+  assert.deepEqual({ ...S }, { smaDays: 20, openingRangeMinutes: 15, anchorsGreen: 5, anchorsRed: 2, nqWeight: 2, nqGreen: 6, nqRed: 3, lookbackMinutes: 15, staleSeconds: 20, futuresMinutes: 15, rotationMinutes: 15 });
   assert.deepEqual(normaliseBreadthSettings(null), { ...S });
   assert.equal(normaliseBreadthSettings({ lookbackMinutes: 5 }).lookbackMinutes, 5);
   assert.equal(normaliseBreadthSettings({ lookbackMinutes: 500 }).lookbackMinutes, 15);
@@ -169,7 +169,8 @@ test('reader: one quote request a tick for every symbol, history through the sam
   assert.equal(readQuotes(quoteReply).$VIX.t, now - 500);
   reader.add(client);
   await new Promise(r => setTimeout(r, 30));
-  assert.deepEqual(calls[0], ['quotes', BREADTH_QUOTES.length]);
+  // The 37 Sectors and Themes funds ride in the same request; SMH is already an anchor.
+  assert.deepEqual(calls[0], ['quotes', BREADTH_QUOTES.length + 36]);
   assert.deepEqual(calls.filter(c => c[0] === 'daily').map(c => c[1]), ['SPY', 'QQQ']);
   const minuteSyms = calls.filter(c => c[0] === 'minute' && !c[1].startsWith('/')); assert.equal(minuteSyms.every(c => c[2] === 'false'), true, 'regular hours only');
   assert.deepEqual(calls.filter(c => c[0] === 'minute' && c[1].startsWith('/')), [['minute', '/ES', 'true'], ['minute', '/NQ', 'true'], ['minute', '/RTY', 'true'], ['minute', '/YM', 'true']], 'the four futures: every hour counts');
@@ -180,7 +181,7 @@ test('reader: one quote request a tick for every symbol, history through the sam
   assert.equal(s.fear.vixAgo, 17.5, 'the look-back is filled from history, with no 15-minute wait after a restart');
   assert.equal(s.fear.colour, 'green'); assert.equal(s.regime.daily.read, 'bullish');
   const before = calls.length; now += 1000; await reader.tick(); await new Promise(r => setTimeout(r, 10));
-  assert.deepEqual(calls.slice(before), [['quotes', BREADTH_QUOTES.length]], 'a second later: the quote only, no history again');
+  assert.deepEqual(calls.slice(before), [['quotes', BREADTH_QUOTES.length + 36]], 'a second later: the quote only, no history again');
   connected = false; await reader.tick(); assert.equal(sent.at(-1).error, 'Schwab is not connected'); assert.equal(sent.at(-1).feedStale, true);
   reader.remove(client); assert.equal(reader.timer, null, 'no panel open: the reader stops asking Schwab');
 });
