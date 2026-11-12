@@ -1,29 +1,38 @@
-// Breadth reader for the watch panels (Regime, Anchors, Internals, Fear). It asks Schwab for the numbers the panels need,
-// applies Kevin's rules (src/core/breadth.mjs) and sends one snapshot to every window that has a breadth panel open.
-// Read-only market data: nothing here is recorded, and nothing is fed to the charts or the engine.
+// Breadth reader for the watch panels (Regime, Anchors, Internals, Fear, Futures). It asks Schwab for the numbers the panels
+// need, applies Kevin's rules (src/core/breadth.mjs, src/core/futures-board.mjs) and sends one snapshot to every window that
+// has a watch panel open. Read-only market data: nothing here is recorded, and nothing is fed to the charts or the engine.
 //
 // What it asks, while at least one panel is open and Schwab is connected:
-//   every second    one quote request for all the symbols below
+//   every second    one quote request for all the symbols below (the four futures ride in the same request)
 //   every minute    today's regular-hours 1-minute bars of the seven anchors (VWAP from the 8:30 CT open, opening range)
 //                   and of $TICK (cumulative TICK); every 10 minutes outside market hours
 //   once a day      daily bars of SPY and QQQ (the 20-day average, yesterday's high and low)
-//   at the start    the last hour of 1-minute history for VIX and advancers/decliners, so the 15-minute look-back checks
-//                   have their history at once, also after a desk restart
+//   at the start    the last hour of 1-minute history for VIX and advancers/decliners, and 90 minutes for the four
+//                   futures, so the look-back checks have their history at once, also after a desk restart
+//   once per close  outside regular hours, NQ and ES in the minute of the last close: the frozen ratios (close-ratio.mjs)
 // All of it goes through the desk's own Schwab request limiter (SchwabApi.slot).
 
 import { rthWindow } from '../../src/core/session.mjs';
 import { ANCHORS, REGIME_SYMBOLS, breadthSnapshot, lastSession, normaliseBreadthSettings, nyDay, usable } from '../../src/core/breadth.mjs';
+import { FUTURES, FUTURE_QUOTES, RATIO_PAIRS, contractOf, futuresBoard } from '../../src/core/futures-board.mjs';
+import { closeRatio } from './close-ratio.mjs';
 
-export const BREADTH_QUOTES = [...ANCHORS, '$TICK', '$TICQE', '$ADVN', '$DECN', '$ADVQE', '$DECQE', '$UVOL', '$DVOL', '$UVOQE', '$DVOQE', '$TRIN', '$TRIQE', '$VIX', '$VXN', '$VIX9D', '$VIX3M'];
+export const BREADTH_QUOTES = [...ANCHORS, '$TICK', '$TICQE', '$ADVN', '$DECN', '$ADVQE', '$DECQE', '$UVOL', '$DVOL', '$UVOQE', '$DVOQE', '$TRIN', '$TRIQE', '$VIX', '$VXN', '$VIX9D', '$VIX3M', ...FUTURE_QUOTES];
 const DAY = 86400e3, MINUTE_PARAMS = { periodType: 'day', frequencyType: 'minute', frequency: '1', needExtendedHoursData: 'false' };
 const PLAIN = { 'login-needed': 'Schwab login has expired', throttle: 'Schwab asked the desk to slow down' };
 
-/** Schwab's quote reply → { symbol: { last, open, prevClose, t } }; t is the newer of the trade and quote times. */
+/**
+ * Schwab's quote reply → { symbol: { last, open, prevClose, t } }; t is the newer of the trade and quote times. A future
+ * comes back keyed by its front contract (/ESZ26): it is filed under the name asked (/ES) with the desk's contract name
+ * (ESZ6) and its expiry. For a future, prevClose is the prior settlement.
+ */
 export function readQuotes(reply) {
   const out = {};
   for (const [sym, d] of Object.entries(reply || {})) {
     const q = d?.quote; if (!q) continue;
-    out[sym] = { last: q.lastPrice ?? null, open: q.openPrice ?? null, prevClose: q.closePrice ?? null, t: Math.max(Number(q.tradeTime) || 0, Number(q.quoteTime) || 0) || null };
+    const fut = contractOf(sym), row = { last: q.lastPrice ?? null, open: q.openPrice ?? null, prevClose: q.closePrice ?? null, t: Math.max(Number(q.tradeTime) || 0, Number(q.quoteTime) || 0) || null };
+    if (fut) out['/' + fut.root] = { ...row, contract: fut.contract, expiry: Number(d.reference?.futureExpirationDate) || null };
+    else out[sym] = row;
   }
   return out;
 }
@@ -43,6 +52,10 @@ export class BreadthReader {
     this.watchers = new Set(); this.timer = null; this.busy = false; this.slowBusy = false;
     this.quotes = {}; this.quotesAt = null; this.error = null; this.last = null;
     this.minute = {}; this.minuteAt = 0; this.daily = {}; this.dailyDay = ''; this.samples = { vix: [], adN: [], adQ: [] }; this.seeded = false;
+    // Futures board: each future's recent prices, the ratios at the last close, and what the reader saw change.
+    this.futSamples = Object.fromEntries(FUTURES.map(r => [r, []])); this.futSeeded = false;
+    this.frozen = {}; this.frozenFor = null; this.frozenTryAt = 0;
+    this.settle = {}; this.contracts = {}; this.rolled = {};
   }
   add(client) { this.watchers.add(client); if (!this.timer) { this.timer = setInterval(() => void this.tick(), this.pollMs); void this.tick(); } return this.last; }
   remove(client) { this.watchers.delete(client); if (!this.watchers.size) this.stop(); }
@@ -55,12 +68,27 @@ export class BreadthReader {
       if (!this.connected()) this.error = 'Schwab is not connected';
       else {
         this.quotes = readQuotes(await this.api().quotes(BREADTH_QUOTES)); this.quotesAt = this.now(); this.error = null;
+        this.noteFutures(this.quotesAt);
         this.sample(this.quotesAt);
         void this.slow();
       }
     } catch (e) { this.error = PLAIN[e.message] || 'Schwab did not answer (' + e.message + ')'; }
     finally { this.busy = false; }
     this.publish();
+  }
+  /** Futures: one price sample every 10 seconds at any hour, and what changed since the last quote (settlement, contract). */
+  noteFutures(now) {
+    for (const root of FUTURES) {
+      const q = this.quotes['/' + root]; if (!q) continue;
+      const list = this.futSamples[root], lastT = list.at(-1)?.t ?? 0;
+      if (lastT && now - lastT > 180e3) this.futSeeded = false;
+      if (usable(q.last) && now - lastT >= 10e3) list.push({ t: now, v: q.last });
+      while (list.length && now - list[0].t > 45 * 60e3) list.shift();
+      // The first settlement seen says nothing about when it changed; a later different one was seen changing now.
+      if (usable(q.prevClose)) { const s = this.settle[root]; if (!s) this.settle[root] = { v: q.prevClose, at: null }; else if (s.v !== q.prevClose) this.settle[root] = { v: q.prevClose, at: now }; }
+      if (q.contract) { const c = this.contracts[root]; if (c && c !== q.contract) this.rolled[root] = { from: c, to: q.contract, at: now }; this.contracts[root] = q.contract; }
+      if (this.rolled[root] && now - this.rolled[root].at > DAY) delete this.rolled[root];
+    }
   }
   /** One look-back sample every 10 seconds in market hours; 45 minutes are kept. A gap of 3 minutes asks for the history again. */
   sample(now) {
@@ -74,12 +102,17 @@ export class BreadthReader {
       while (list.length && now - list[0].t > 45 * 60e3) list.shift();
     }
   }
+  /** Outside regular hours: the last session close the frozen ratios belong to, when they have not been read for it yet. */
+  closeDue(now, open) {
+    const bar = open ? null : this.minute.SPY?.at(-1);
+    return bar && this.frozenFor !== bar.datetime && now - this.frozenTryAt >= 15e3 ? bar.datetime : null;
+  }
   /** The history requests: one run at a time, never awaited by the 1-second quote. */
   async slow() {
     if (this.slowBusy) return;
     const now = this.now(), open = this.state(now) === 'open', day = nyDay(now);
     const minuteDue = now - this.minuteAt >= (open ? 60e3 : 600e3);
-    if (!minuteDue && this.dailyDay === day && this.seeded) return;
+    if (!minuteDue && this.dailyDay === day && this.seeded && this.futSeeded && !this.closeDue(now, open)) return;
     this.slowBusy = true;
     try {
       const api = this.api();
@@ -88,11 +121,19 @@ export class BreadthReader {
         this.dailyDay = day;
       }
       const bars = async (sym, from) => lastSession((await api.priceHistory(sym, { ...MINUTE_PARAMS, startDate: String(from), endDate: String(now) }))?.candles);
+      const merge = (lists, key, seeds) => { const first = seeds[0]?.t ?? Infinity, last = seeds.at(-1)?.t ?? -Infinity; lists[key] = [...seeds, ...lists[key].filter(x => x.t < first || x.t > last)].sort((a, b) => a.t - b.t).filter(x => x.t > (seeds.at(-1)?.t ?? now) - 60 * 60e3); };
       if (!this.seeded) {
         const from = now - 5 * DAY, [vix, an, dn, aq, dq] = [await bars('$VIX', from), await bars('$ADVN', from), await bars('$DECN', from), await bars('$ADVQE', from), await bars('$DECQE', from)];
-        const merge = (key, seeds) => { const first = seeds[0]?.t ?? Infinity, last = seeds.at(-1)?.t ?? -Infinity; this.samples[key] = [...seeds, ...this.samples[key].filter(x => x.t < first || x.t > last)].sort((a, b) => a.t - b.t).filter(x => x.t > (seeds.at(-1)?.t ?? now) - 60 * 60e3); };
-        merge('vix', samplesOf(vix, b => b.close)); merge('adN', netSamples(an, dn)); merge('adQ', netSamples(aq, dq));
+        merge(this.samples, 'vix', samplesOf(vix, b => b.close)); merge(this.samples, 'adN', netSamples(an, dn)); merge(this.samples, 'adQ', netSamples(aq, dq));
         this.seeded = true;
+      }
+      if (!this.futSeeded) {
+        // Futures trade nearly all day: every hour's bars count, not one stock session's.
+        for (const root of FUTURES) {
+          const r = await api.priceHistory('/' + root, { ...MINUTE_PARAMS, needExtendedHoursData: 'true', startDate: String(now - 90 * 60e3), endDate: String(now) });
+          merge(this.futSamples, root, samplesOf((r?.candles || []).filter(b => b?.datetime > 0).sort((a, b) => a.datetime - b.datetime), b => b.close));
+        }
+        this.futSeeded = true;
       }
       if (minuteDue) {
         // In market hours 20 hours back is enough for today's bars. Outside them the whole last session is needed (its open
@@ -101,12 +142,21 @@ export class BreadthReader {
         for (const sym of [...ANCHORS, '$TICK']) { const b = await bars(sym, from); if (b.length) this.minute[sym] = b; }
         this.minuteAt = now;
       }
-    } catch (e) { this.minuteAt = now - (open ? 60e3 : 600e3) + 15e3; this.log('[breadth] history not read: ' + e.message + ' (tried again in 15 s)'); }
+      const closeAt = this.closeDue(now, open);
+      if (closeAt) {
+        this.frozenTryAt = now; const next = {};
+        for (const { future, etf } of RATIO_PAIRS) { const bar = this.minute[etf]?.at(-1); if (bar?.datetime === closeAt) next[future] = await closeRatio(api, '/' + future, etf, now, bar); }
+        this.frozen = next;
+        if (RATIO_PAIRS.every(p => next[p.future])) this.frozenFor = closeAt; // a missing one is asked again in 15 s
+      }
+    } catch (e) { this.minuteAt = now - (open ? 60e3 : 600e3) + 15e3; this.frozenTryAt = now; this.log('[breadth] history not read: ' + e.message + ' (tried again in 15 s)'); }
     finally { this.slowBusy = false; }
   }
   snapshot() {
-    const now = this.now();
-    return breadthSnapshot({ now, state: this.state(now), quotes: this.quotes, minute: this.minute, daily: this.daily, samples: this.samples, settings: normaliseBreadthSettings(this.settings()), quotesAt: this.quotesAt, error: this.error });
+    const now = this.now(), state = this.state(now), settings = normaliseBreadthSettings(this.settings());
+    const s = breadthSnapshot({ now, state, quotes: this.quotes, minute: this.minute, daily: this.daily, samples: this.samples, settings, quotesAt: this.quotesAt, error: this.error });
+    const settleChangedAt = Object.fromEntries(FUTURES.map(r => [r, this.settle[r]?.at ?? null]));
+    return { ...s, futures: futuresBoard({ now, rth: state === 'open', quotes: this.quotes, samples: this.futSamples, frozen: this.frozen, settleChangedAt, rolled: this.rolled, minutes: s.settings.futuresMinutes, staleSeconds: s.settings.staleSeconds, feedStale: s.feedStale }) };
   }
   publish() {
     this.last = { t: 'breadth', ...this.snapshot() };

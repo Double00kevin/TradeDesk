@@ -2132,4 +2132,10 @@ What the real API returned when asked through the running desk (`schwab-look`). 
   - Daily history gives 33 bars for a 45-day ask, enough for a 20-day average. Today's bar is included and is dated the evening before in CT.
   - 1-minute history for $VIX, $ADVN and $ADVQE is current to the last minute, so the 15-minute look-backs can refill after a restart.
   - QQQE trades thinly: its last trade was 5 minutes old at the sample.
+- **Futures board samples (2026-11-11, 17:11 CT, eleven minutes after the reopen):**
+  - /RTY and /YM answer in real time like /ES and /NQ, keyed by the front contract (/RTYZ26, /YMZ26). 1-minute history works for both (5 days asked, about 4,100 bars) and honours the start date.
+  - A future's `closePrice` is the prior settlement and `netChange` is last − that. `openPrice` is the 17:00 CT open (it equalled the open of the 17:00 minute bar).
+  - After the 17:00 CT reopen `closePrice` was still the day-before's settlement (ES 7544.25 against a 15:00 CT price near 7639). It changes when the final settlement arrives, later in the evening.
+  - QQQ and SPY `lastPrice` follows after-hours trades (QQQ 683.44 against a regular close of 690.38); the regular close is the last regular-hours 1-minute bar (14:59 CT).
+  - After the close both $UVOQE and $DVOQE returned the overflow value. Their 1-minute history held real numbers to 14:59 CT (up 12.26 billion, down 3.87 billion).
 - **No symbol bug in the desk** (checked 2026-11-09): the running desk (`server/desk/schwab.mjs`) already takes `$` and `/` symbols. Asked live through its `schwab-look` command, it returned quotes for $TICK, $ADVN, $VIX, $TNX, /ES and /NQ and 391 one-minute $TICK bars. The refusal was in the old Python probe tool, which the desk never used.

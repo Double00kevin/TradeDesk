@@ -56,17 +56,33 @@ async function openSettings(ctx: DeskContext, s: BreadthSnapshot | null, doc: Do
   catch (e) { toast('Settings not saved: ' + (e as Error).message, 'error', doc); }
 }
 
-function watchPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void, kind: string, name: string, draw: Draw): Panel {
+/** The Futures panel's own settings: its two numbers only; reset puts just those two back. */
+export const FUTURES_FIELDS: Field[] = [
+  { key: 'futuresMinutes', label: 'Who is leading: move over the last (minutes)', type: 'number', min: 1, max: 30, step: 1 },
+  { key: 'staleSeconds', label: 'Show a number as stale after (seconds)', type: 'number', min: 5, max: 600, step: 1 },
+];
+async function openFuturesSettings(ctx: DeskContext, s: BreadthSnapshot | null, doc: Document) {
+  if (!s?.settings) { toast('Settings open once the first numbers have arrived.', 'warn', doc); return; }
+  const f = form(FUTURES_FIELDS, s.settings, doc);
+  const body = h('div', { doc }, f.el, h('p', { class: 'form-hint', doc }, 'Change is always measured from the prior settlement. The stale setting is shared with the other watch panels.'));
+  const choice = await dialog('Futures panel settings', body, [{ id: 'save', label: 'Save', kind: 'primary' }, { id: 'reset', label: 'Reset to defaults', kind: 'outline' }, { id: 'close', label: 'Cancel' }], doc);
+  if (choice === 'close') return;
+  try { await ctx.conn.request('breadth-settings', { settings: choice === 'reset' ? { futuresMinutes: 15, staleSeconds: 20 } : f.get() }); toast(choice === 'reset' ? 'Back to the default settings.' : 'Settings saved.', 'info', doc); }
+  catch (e) { toast('Settings not saved: ' + (e as Error).message, 'error', doc); }
+}
+
+type Extra = { settings?: (ctx: DeskContext, s: BreadthSnapshot | null, doc: Document) => Promise<void>; gearTitle?: string; where?: (s: BreadthSnapshot) => string };
+function watchPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void, kind: string, name: string, draw: Draw, extra: Extra = {}): Panel {
   const root = h('div', { class: 'panel breadth-panel', doc }), body = h('div', { class: 'breadth-body', doc }), foot = h('div', { class: 'breadth-foot', doc });
   let last: BreadthSnapshot | null = null;
-  const gear = h('button', { class: 'icon-button', html: ICONS.settings, title: 'Settings: the rule numbers (shared by the four watch panels)', doc, onclick: () => void openSettings(ctx, last, doc) });
+  const gear = h('button', { class: 'icon-button', html: ICONS.settings, title: extra.gearTitle || 'Settings: the rule numbers (shared by the four watch panels)', doc, onclick: () => void (extra.settings || openSettings)(ctx, last, doc) });
   root.append(h('div', { class: 'panel-toolbar', doc }, h('span', { class: 'breadth-title', doc }, name), h('span', { class: 'tb-spacer', doc }), gear), body, foot);
   const paint = () => {
     if (!last) { body.replaceChildren(h('div', { class: 'dim breadth-wait', doc }, 'Waiting for the first numbers from Schwab…')); foot.textContent = ''; return; }
     const quiet = Date.now() - last.at > 5000; // the desk has stopped sending: every number on the panel is old
     root.classList.toggle('breadth-old', quiet || Boolean(last.error));
     body.replaceChildren(...draw(last, doc).filter(Boolean) as Node[]);
-    const where = last.state === 'open' ? 'market open' : closedTag(last);
+    const where = extra.where ? extra.where(last) : last.state === 'open' ? 'market open' : closedTag(last);
     foot.textContent = last.error ? 'NOT UPDATING: ' + last.error + '. Last numbers: ' + ctTime(last.at) : quiet ? 'NOT UPDATING: nothing from the desk for ' + Math.round((Date.now() - last.at) / 1000) + ' s' : 'Schwab · ' + ctTime(last.at) + ' · ' + where;
     foot.classList.toggle('warn', quiet || Boolean(last.error));
   };
@@ -132,4 +148,41 @@ export function createFearPanel(ctx: DeskContext, state: any, doc: Document, tit
       row(d, 'Term structure', termEl, h('span', { class: 'dim', doc: d }, 'VIX against VIX3M')),
       row(d, 'VIX9D · VIX3M', h('span', { doc: d }, value(d, s, f.vix9d, px), ' · ', value(d, s, f.vix3m, px)), ''))];
   });
+}
+
+const FUT_DIGITS: Record<string, number> = { ES: 2, NQ: 2, RTY: 1, YM: 0 };
+const futPrice = (root: string, v: number) => v.toLocaleString('en-US', { minimumFractionDigits: FUT_DIGITS[root] ?? 2, maximumFractionDigits: FUT_DIGITS[root] ?? 2 });
+/** How a ratio is labelled: live in regular hours, else the close it was frozen at. */
+export function ratioTag(r: { mode: string; at?: number | null; session?: string | null }) {
+  return r.mode === 'live' ? 'live' : r.mode === 'close' ? 'as of the ' + (r.at ? CT_SHORT.format(new Date(r.at)) + ' CT' : '') + ' close' + (r.session ? ' (' + r.session + ' session)' : '') : 'waiting for the close prices';
+}
+
+export function createFuturesPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
+  return watchPanel(ctx, state, doc, title, 'futures', 'Futures', (s, d) => {
+    const f = s.futures; if (!f) return [h('div', { class: 'dim breadth-wait', doc: d }, 'Waiting for the futures numbers from Schwab…')];
+    const mark = (text: string, cls: string) => h('span', { class: 'breadth-mark ' + cls, doc: d }, text);
+    const pct = (v: number | null) => v == null ? h('span', { class: 'dim', doc: d }, '—') : h('span', { class: v > 0 ? 'breadth-up' : v < 0 ? 'breadth-down' : '', doc: d }, signed(v, 2) + '%');
+    const table = h('table', { class: 'breadth-table', doc: d }, h('tr', { doc: d }, ...['', 'Last', 'Change', '%', 'Day rank', f.minutes + ' min'].map(x => h('th', { doc: d }, x))));
+    for (const r of f.rows) {
+      table.append(h('tr', { doc: d },
+        h('th', { doc: d, title: r.settle == null ? 'No prior settlement from Schwab yet' : 'Prior settlement ' + futPrice(r.root, r.settle) }, r.contract || r.root),
+        h('td', { doc: d }, value(d, { ...s, state: f.trading ? 'open' : 'closed' }, { value: r.last, time: r.time, stale: r.stale }, v => futPrice(r.root, v))),
+        h('td', { class: r.change == null ? 'dim' : r.change > 0 ? 'breadth-up' : r.change < 0 ? 'breadth-down' : '', doc: d }, r.change == null ? '—' : signed(r.change, FUT_DIGITS[r.root] ?? 2)),
+        h('td', { doc: d }, pct(r.pct)),
+        h('td', { doc: d }, r.rank == null ? '—' : String(r.rank), r.root === f.strongest ? mark('strongest', 'up') : r.root === f.weakest ? mark('weakest', 'down') : null),
+        h('td', { doc: d, title: r.ago == null ? 'No price from ' + f.minutes + ' minutes ago yet' : f.minutes + ' minutes ago: ' + futPrice(r.root, r.ago) }, pct(r.pctRecent), r.root === f.leading ? mark('leading', 'up') : r.root === f.lagging ? mark('lagging', 'down') : null)));
+    }
+    const ratios = h('table', { class: 'breadth-table', doc: d });
+    for (const r of f.ratios) {
+      ratios.append(h('tr', { doc: d }, h('th', { doc: d }, r.future + ' ÷ ' + r.etf),
+        h('td', { doc: d }, value(d, s, { value: r.ratio, time: r.at, stale: r.stale }, v => v.toFixed(4))),
+        h('td', { class: 'dim', doc: d }, r.ratio == null ? '' : futPrice(r.future, r.futurePrice) + ' ÷ ' + px(r.etfPrice)),
+        h('td', { class: 'dim', doc: d }, ratioTag(r))));
+    }
+    return [h('div', { class: 'breadth-session', doc: d }, 'Change from the prior settlement' + (f.settlement === 'pending' ? ' (new settlement not in yet)' : '')), table,
+      h('div', { class: 'panel-subhead', doc: d }, 'Conversion ratios'), ratios,
+      ...f.words.map((w: string) => h('div', { class: 'breadth-note', doc: d }, w)),
+      ...f.notes.map((n: string) => h('div', { class: 'dim breadth-detail', doc: d }, n))];
+  }, { settings: openFuturesSettings, gearTitle: 'Settings: the Futures panel\'s numbers',
+    where: s => (s.futures?.trading ? 'futures trading' : 'futures not trading') + ' · ' + (s.state === 'open' ? 'stock market open: ratios live' : 'stock market closed: ratios frozen at the close') });
 }

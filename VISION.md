@@ -53,7 +53,7 @@ These are the default definitions; Kevin may change them to match his thinkorswi
 
 | Module | What it shows | Status |
 |---|---|---|
-| Breadth board | SPY, RSP, IWM, DIA, QQQ, QQQE, SMH vs VWAP; $TICK + cumulative TICK; ADD (= ADVN − DECN); VIX; VXN; 10-year yield ($TNX ÷ 10); Nasdaq A/D. Also the three checks from Kevin's cheat sheet, each shown green or red: anchors vs VWAP, A/D direction, fear rising or falling. The board shows; the size call stays Kevin's | **Built 2026-11-11** as four panels; in real-session trial |
+| Breadth board | SPY, RSP, IWM, DIA, QQQ, QQQE, SMH vs VWAP; $TICK + cumulative TICK; ADD (= ADVN − DECN); VIX; VXN; 10-year yield ($TNX ÷ 10); Nasdaq A/D. Also Kevin's three checks, green or red: anchors vs VWAP, A/D direction, fear. The board shows; the size call stays Kevin's | **Built 2026-11-11** as four panels plus Futures (ES, NQ, RTY, YM, ETF ratios); in real-session trial |
 | Scanner and watchlist | One scan engine (keeps a list of stocks fresh, filters and sorts it); each scan is a saved set of filters on it. Momo scan: price $2–250, % change ≥ 5, pace RVOL ≥ 2, dollar volume ≥ $5M, float under ~100M; columns like gap %, premarket volume, % from HOD, VWAP distance, ATR used | **To build from scratch** (the old scanner panel was removed 2026-11-10). Whole-market scan and float may need a paid source |
 | Premarket prep | Gappers, premarket volume, key levels, Kevin's plan | Prep panel exists (prior-session levels + plan notes); gappers **to build** as a scan on the scanner engine, not a separate build |
 | News, filings, calendars | Headlines, SEC filings, halts, economic and earnings calendars | **To build.** SEC EDGAR, Nasdaq halts and FRED are free; real-time headlines may cost money |

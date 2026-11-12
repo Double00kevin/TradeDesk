@@ -19,8 +19,9 @@ export const BREADTH_DEFAULTS = Object.freeze({
   nqRed: 3,                // NQ read: red at this many, or fewer
   lookbackMinutes: 15,     // A/D and fear checks: compared with the value this many minutes ago
   staleSeconds: 20,        // a number older than this in market hours is shown as stale
+  futuresMinutes: 15,      // Futures board: each future's move over this many minutes (who is leading now)
 });
-const LIMITS = { smaDays: [2, 30], openingRangeMinutes: [1, 120], anchorsGreen: [1, 7], anchorsRed: [0, 6], nqWeight: [1, 5], nqGreen: [1, 17], nqRed: [0, 16], lookbackMinutes: [1, 30], staleSeconds: [5, 600] };
+const LIMITS = { futuresMinutes: [1, 30], smaDays: [2, 30], openingRangeMinutes: [1, 120], anchorsGreen: [1, 7], anchorsRed: [0, 6], nqWeight: [1, 5], nqGreen: [1, 17], nqRed: [0, 16], lookbackMinutes: [1, 30], staleSeconds: [5, 600] };
 /** Settings as whole numbers inside their limits; anything missing, unknown or out of range falls back to the default. */
 export function normaliseBreadthSettings(input) {
   const out = { ...BREADTH_DEFAULTS };

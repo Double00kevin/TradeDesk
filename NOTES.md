@@ -16,11 +16,11 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 
 ## Schwab data (live-tested; full findings at the end of [the Schwab reference](docs/SCHWAB_TRADER_API_REFERENCE.md#live-test-findings))
 
-- Quotes and 1-minute history work for $TICK, $TRIN, $ADVN, $DECN, $VIX, $VXN, $TNX, /ES and /NQ.
+- Quotes and 1-minute history work for $TICK, $TRIN, $ADVN, $DECN, $VIX, $VXN, $TNX, /ES, /NQ, /RTY and /YM.
 - Nasdaq breadth uses Schwab.com names, not thinkorswim names: $TICQE, $ADVQE, $DECQE, $TRIQE, $UVOQE, $DVOQE, $VOLQE. Their history is today only.
 - Ask for history with start and end dates, never a "period".
 - $ADD returns 0 (use ADVN − DECN); $TNX is the yield × 10.
-- Not tested: live streaming of `$` names (needs a code change).
+- Not tested: live streaming of `$` names.
 - Check live numbers through the running desk (`schwab-look`).
 
 ## Decisions (Kevin)
@@ -33,7 +33,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 
 ## Next (each starts with a planning talk)
 
-1. **Watch panels, breadth first** (Regime, Anchors, Internals, Fear). Built 2026-11-11; defaults in VISION.md. In real-session trial; futures board next.
+1. **Watch panels** (five, Futures included). Built 2026-11-11, in real-session trial; defaults in VISION.md. Check in market hours: Nasdaq VOLD, Futures live ratio.
 2. **Scanner (optional; worst case Kevin keeps thinkorswim's).** From scratch, in phases. First, free live tests: stocks per Schwab request, how often, and whether it carries average volume, float and premarket volume. Then A: engine plus one simple scan. B: filters and the momo scan. C: premarket gappers, plus premarket high/low chart lines (look unbuilt).
 3. **News, filings, halts and calendars.** Free sources first.
 4. **AI wingman.** Read-only.

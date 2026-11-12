@@ -10,7 +10,7 @@ const flat = (n, close, volume = 1000) => Array.from({ length: n }, (_, i) => ba
 const S = BREADTH_DEFAULTS;
 
 test('defaults are Kevin\'s numbers, and settings outside their limits fall back to them', () => {
-  assert.deepEqual({ ...S }, { smaDays: 20, openingRangeMinutes: 15, anchorsGreen: 5, anchorsRed: 2, nqWeight: 2, nqGreen: 6, nqRed: 3, lookbackMinutes: 15, staleSeconds: 20 });
+  assert.deepEqual({ ...S }, { smaDays: 20, openingRangeMinutes: 15, anchorsGreen: 5, anchorsRed: 2, nqWeight: 2, nqGreen: 6, nqRed: 3, lookbackMinutes: 15, staleSeconds: 20, futuresMinutes: 15 });
   assert.deepEqual(normaliseBreadthSettings(null), { ...S });
   assert.equal(normaliseBreadthSettings({ lookbackMinutes: 5 }).lookbackMinutes, 5);
   assert.equal(normaliseBreadthSettings({ lookbackMinutes: 500 }).lookbackMinutes, 15);
@@ -171,7 +171,8 @@ test('reader: one quote request a tick for every symbol, history through the sam
   await new Promise(r => setTimeout(r, 30));
   assert.deepEqual(calls[0], ['quotes', BREADTH_QUOTES.length]);
   assert.deepEqual(calls.filter(c => c[0] === 'daily').map(c => c[1]), ['SPY', 'QQQ']);
-  const minuteSyms = calls.filter(c => c[0] === 'minute'); assert.equal(minuteSyms.every(c => c[2] === 'false'), true, 'regular hours only');
+  const minuteSyms = calls.filter(c => c[0] === 'minute' && !c[1].startsWith('/')); assert.equal(minuteSyms.every(c => c[2] === 'false'), true, 'regular hours only');
+  assert.deepEqual(calls.filter(c => c[0] === 'minute' && c[1].startsWith('/')), [['minute', '/ES', 'true'], ['minute', '/NQ', 'true'], ['minute', '/RTY', 'true'], ['minute', '/YM', 'true']], 'the four futures: every hour counts');
   for (const sym of [...ANCHORS, '$TICK', '$VIX', '$ADVN', '$DECN', '$ADVQE', '$DECQE']) assert.ok(minuteSyms.some(c => c[1] === sym), sym);
   await reader.tick(); // the history has arrived: the next snapshot has it
   const s = sent.at(-1);

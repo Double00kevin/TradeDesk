@@ -17,10 +17,12 @@ import { optionExpiryMs, computeGex, gexLevels, black76ImpliedVol, black76Gamma,
   futuresOptionCandidates, futureMonth, priceFuturesOptions, FOP_ROOT_FOR, FOP_PRODUCTS, zonedTimeMs } from '../../src/core/gex.mjs';
 import { GEX_HEATMAP_VERSION, HEATMAP_BUCKET_MS, heatmapBuckets, captureTiles } from '../../src/core/gex-heatmap.mjs';
 import { splitKey, makeInstrument, PRODUCTS } from '../../src/core/instrument.mjs';
-import { tradingDate } from '../../src/core/session.mjs';
+import { tradingDate, rthWindow } from '../../src/core/session.mjs';
+import { closeRatio } from './close-ratio.mjs';
 import { normaliseChain, OPTION_SYMBOL } from './schwab.mjs';
 import { backgroundTurn } from './turns.mjs';
 
+const CT_CLOSE = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit', hour12: true });
 /** Futures charted with ETF options (TTD-V2 profiles NQ_FUTURES / ES_FUTURES). */
 export const ETF_FOR_FUTURE = { NQ: 'QQQ', MNQ: 'QQQ', ES: 'SPY', MES: 'SPY' };
 /**
@@ -277,7 +279,7 @@ const WIDE_CHAIN_MAX_AGE_MS = 5 * 60e3, WIDE_CHAIN_ERROR_MS = 60e3;
 export class GexService {
   constructor(service, { rate = 0, chainMaxAgeMs = 60e3 } = {}) {
     this.service = service; this.boards = new Map(); this.watch = new Map(); this.results = new Map(); this.rate = rate;
-    this.chains = new Map(); this.chainMaxAge = chainMaxAgeMs; this.ratios = new Map();
+    this.chains = new Map(); this.chainMaxAge = chainMaxAgeMs; this.ratios = new Map(); this.closeRatios = new Map(); // futures|etf → { value, at, pending } (frozenRatio)
     this.wideChains = new Map(); // symbol|size → { packed, at, truncated } or { pending } or { error, errorAt } (the gamma panel's own view: no levels, no captures)
     this.wideWaitMs = 20e3; // the panel's request gives up at 30 s and would lose the standard chain too
     this.captures = service.runtime ? new ChainStore(join(service.runtime, 'options-chains')) : null; this.captureError = null;
@@ -795,11 +797,33 @@ export class GexService {
     return out;
   }
   /**
+   * The futures ÷ ETF ratio at the last regular-hours close (close-ratio.mjs), or null in regular hours and until Schwab's
+   * history has answered (the live ratio below is used meanwhile). Asked once per closed period per chart contract, again
+   * after 3 hours, and after a minute when it failed. In regular hours what is held is dropped.
+   */
+  frozenRatio(futuresId, etf, now = Date.now()) {
+    if (!futuresId.startsWith('rithmic|') && !futuresId.startsWith('schwab|')) return null; // a replay or the simulator has its own prices and clock
+    const [open, close] = rthWindow('US', now);
+    if (now >= open && now < close) { this.closeRatios.clear(); return null; }
+    const key = futuresId + '|' + etf, held = this.closeRatios.get(key), fresh = held?.value && now - held.at < 3 * 3600e3;
+    if (!fresh && !held?.pending && (!held || held.value || now - held.at >= 60e3) && this.schwab?.api?.priceHistory && this.schwabReady()) {
+      const [exchange, symbol] = String(futuresId.split('|')[1] || '').split(':'), name = this.schwab.futureName?.(exchange, symbol);
+      if (name) {
+        const entry = { value: held?.value ?? null, at: held?.at ?? now, pending: true }; this.closeRatios.set(key, entry);
+        void closeRatio(this.schwab.api, name, etf, now).then(v => v, () => null).then(v => { if (this.closeRatios.get(key) === entry) this.closeRatios.set(key, { value: v, at: Date.now(), pending: false }); });
+      }
+    }
+    return fresh ? held.value : null;
+  }
+  /**
    * Futures/ETF ratio. Live when both last prices are fresh (≤ 15 s apart, ≤ 2 min old); else
    * the chain's underlying last with the futures last seen within 2 minutes of the chain; else
    * the last good ratio, labelled with its time.
    */
   projection(futuresId, etf, chain) {
+    // Outside regular hours the ratio is the one at the last session close (Kevin, 2026-11-11), the same as the Futures panel shows.
+    const frozen = this.frozenRatio(futuresId, etf);
+    if (frozen) return { ratio: frozen.ratio, basis: 'ratio ' + frozen.ratio.toFixed(4) + ' = ' + frozen.future + ' / ' + etf + ' ' + frozen.etf + ' at the ' + CT_CLOSE.format(new Date(frozen.at)) + ' CT close (' + frozen.session + ' session; frozen outside regular hours)' };
     const markets = this.service.markets, fut = markets.get(futuresId), etfId = 'schwab|US:' + etf, e = markets.get(etfId);
     if (!e && this.schwabReady() && !this.adding?.has(etfId)) { (this.adding ||= new Set()).add(etfId); void this.service.addInstrument(etfId).catch(() => {}); }
     const price = m => Number((m.lastTick * m.inst.tickSize).toFixed(m.inst.priceDecimals)), nowUs = Date.now() * 1000, key = futuresId + '|' + etf;
