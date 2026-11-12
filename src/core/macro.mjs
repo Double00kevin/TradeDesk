@@ -28,7 +28,9 @@ export function macroContractOf(key) {
   return m ? { root: m[1], contract: m[2] ? m[1] + m[2] + m[3] : null } : null;
 }
 
-const sign = v => v == null ? null : v > 0 ? 1 : v < 0 ? -1 : 0, flip = v => v == null ? null : -v || 0;
+/** A direction is read from the number as the panel shows it: yields to a tenth of a hundredth, % moves to two decimals. A move too small to show is flat. */
+const shown = (v, digits) => v == null ? null : Math.round(v * 10 ** digits) / 10 ** digits || 0;
+const dir = (v, digits = 2) => { const x = shown(v, digits); return x == null ? null : x > 0 ? 1 : x < 0 ? -1 : 0; }, flip = v => v == null ? null : -v || 0;
 const DAY_WORD = { 1: 'up today', '-1': 'down today', 0: 'flat today' }, NOW_WORD = { 1: 'rising', '-1': 'falling', 0: 'flat' };
 
 /**
@@ -44,7 +46,8 @@ const DAY_WORD = { 1: 'up today', '-1': 'down today', 0: 'flat today' }, NOW_WOR
  *           'close'   its last close (stock market closed, or a yield index after its 2:00 PM CT stop)
  *           'future'  read from a future, flipped: value is null, change and recent are the future's own % moves
  *   unit    'yield': value in %, change and recent in hundredths of a percent (+11 = the yield rose 0.11). 'price': change and recent in %
- *   day, now   the row's direction today and over the last minutes: 1 up, −1 down, 0 flat, null not known (already flipped for 'future')
+ *   day, now   the row's direction today and over the last minutes: 1 up, −1 down, 0 flat, null not known (already flipped for 'future').
+ *              Taken from the number as shown, so a move that shows as 0.00% is flat
  */
 export function macroBoard({ now, open, quotes = {}, minute = {}, daily = {}, samples = {}, settleChangedAt = {}, minutes = 15, creditHygPct = 0.1, creditQqqPct = 0.1, staleSeconds = 20, feedStale = false }) {
   const quiet = Math.max(staleSeconds * 1000, FUND_QUIET_MS);
@@ -65,22 +68,22 @@ export function macroBoard({ now, open, quotes = {}, minute = {}, daily = {}, sa
     if (!live && stand) return stand(open ? 'the yield index is not updating' : null);
     const change = f.last != null && f.prev != null ? (f.last - f.prev) * 10 : null, recent = live && f.ago != null ? (f.last - f.ago) * 10 : null;
     return { key, label, source: sym, mode: live ? 'live' : 'close', tag: live ? null : open ? 'not updating' : 'closed', unit: 'yield', value: f.last != null ? f.last / 10 : null, base: f.prev != null ? f.prev / 10 : null,
-      change, recent, day: sign(change), now: sign(recent), time: f.time, stale: live ? f.stale : false };
+      change, recent, day: dir(change, 1), now: dir(recent, 1), time: f.time, stale: live ? f.stale : false };
   };
   const priceRow = (key, label, sym, stand) => {
     const f = fund(sym);
     if (!open && stand) return stand(null);
-    return { key, label, source: sym, mode: open ? 'live' : 'close', tag: open ? null : 'closed', unit: 'price', value: f.last, base: f.prev, change: f.pct, recent: open ? f.pctRecent : null, day: sign(f.pct), now: open ? sign(f.pctRecent) : null, time: f.time, stale: f.stale };
+    return { key, label, source: sym, mode: open ? 'live' : 'close', tag: open ? null : 'closed', unit: 'price', value: f.last, base: f.prev, change: f.pct, recent: open ? f.pctRecent : null, day: dir(f.pct), now: open ? dir(f.pctRecent) : null, time: f.time, stale: f.stale };
   };
   const futureRow = (key, label, root) => {
     const f = futures[root];
-    return { key, label, source: f.contract ? '/' + f.contract : '/' + root, mode: 'live', tag: f.trading ? null : 'not trading now', unit: 'price', value: f.last, base: f.settle, change: f.pct, recent: f.pctRecent, day: sign(f.pct), now: sign(f.pctRecent), time: f.time, stale: f.stale };
+    return { key, label, source: f.contract ? '/' + f.contract : '/' + root, mode: 'live', tag: f.trading ? null : 'not trading now', unit: 'price', value: f.last, base: f.settle, change: f.pct, recent: f.pctRecent, day: dir(f.pct), now: dir(f.pctRecent), time: f.time, stale: f.stale };
   };
   /** A row read from a future, flipped. `why` is added to the tag when this happens inside stock hours. */
   const standIn = (key, label, root, words) => why => {
     const f = futures[root];
     return { key, label, source: f.contract ? '/' + f.contract : '/' + root, mode: 'future', tag: 'from the ' + words + (why ? ' (' + why + ')' : ''), unit: 'price', value: null, base: f.settle, change: f.pct, recent: f.pctRecent,
-      day: flip(sign(f.pct)), now: flip(sign(f.pctRecent)), time: f.time, stale: f.stale, trading: f.trading };
+      day: flip(dir(f.pct)), now: flip(dir(f.pctRecent)), time: f.time, stale: f.stale, trading: f.trading };
   };
 
   const rows = [

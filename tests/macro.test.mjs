@@ -71,6 +71,9 @@ test('the read: headwind, tailwind or mixed from the 10-year yield and the dolla
   // Ten minutes after the open there is no "15 minutes ago" yet: no read, never a guess.
   const early = macroBoard(market(OPEN + 10 * MIN)); assert.equal(early.read.state, 'unknown'); assert.equal(row(early, 'yield10').recent, null); assert.match(early.words[0], /^No read yet: waiting/);
   assert.equal(macroBoard({ ...market(now), minutes: 5 }).minutes, 5);
+  // A move too small to show (0.00%) is flat, not rising: the dollar up 0.003% over 15 minutes does not make a headwind.
+  const tiny = market(now); tiny.minute.UUP = bars(OPEN, 60, 29.4291); const t = macroBoard(tiny);
+  assert.equal(row(t, 'dollar').now, 0); assert.equal(t.read.state, 'mixed'); assert.equal(t.words[0], 'Mixed: the 10-year yield is up today and rising over the last 15 minutes; the dollar is up today and flat.');
 });
 
 test('credit not confirming: HYG down 0.10% or more while QQQ is up 0.10% or more, regular hours only; both numbers are settings', () => {
