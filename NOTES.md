@@ -29,6 +29,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 - Every build is a standalone widget. The first layout is Default; Kevin names others. Momo and premarket gappers are two scans on one engine. See [VISION.md](VISION.md).
 - Working habits (2026-11-10): one job per thread. For every change Claude says what changed, why, what it affects, and what was and was not checked.
 - No project restart: the code stays; the process was what needed replacing.
+- Chart gamma levels (2026-11-11): NQ from QQQ, ES from SPY, always; NDX/SPX route off.
 
 ## Next (each starts with a planning talk)
 
@@ -43,5 +44,4 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 - Float: is Schwab's `marketCapFloat` usable, or is a paid source needed (about $19–29/mo)?
 - Real-time headlines: free option unverified; paid about $99/mo.
 - Whole-market scan: is Schwab enough, or is a paid feed needed (about $99–199/mo)?
-- Gamma levels: SPY → ES as well as QQQ → NQ?
 - Journal: how thinkorswim trades get in (CSV export, or Schwab account data with Kevin's OK).

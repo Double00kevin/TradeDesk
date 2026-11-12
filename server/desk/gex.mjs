@@ -24,7 +24,9 @@ import { backgroundTurn } from './turns.mjs';
 /** Futures charted with ETF options (TTD-V2 profiles NQ_FUTURES / ES_FUTURES). */
 export const ETF_FOR_FUTURE = { NQ: 'QQQ', MNQ: 'QQQ', ES: 'SPY', MES: 'SPY' };
 /**
- * Index option chains tried first for ES/NQ (settings.schwab.indexChains, default on): used when the capability check
+ * Index option chains for ES/NQ: off unless settings.schwab.indexChains is true (Kevin, 2026-11-11: NQ converts from QQQ
+ * and ES from SPY, always; before that the index chain was tried first, so the levels switched between index strikes with
+ * no conversion and ETF strikes × the ratio). When turned on: tried first and used when the capability check
  * passes (an index quote within 5 % of the future, then a chain with usable contracts) — levels at index strikes, no ETF
  * ratio; otherwise the ETF route above, with the reason stated. A check that works stands for the New York date until the chain stops passing it; one that fails stands for INDEX_RETRY_MS.
  */
@@ -305,7 +307,7 @@ export class GexService {
     return { enabled: s.enabled !== false, symbols: Array.isArray(s.symbols) ? s.symbols.filter(x => typeof x === 'string' && /^[A-Z]{1,5}$/.test(x)).slice(0, 4) : ['SPY', 'QQQ'],
       strikes: clampInt(s.strikes, 1, 10, 5), expirations: clampInt(s.expirations, 1, 2, 1) };
   }
-  indexChainsEnabled() { return this.service.settings?.schwab?.indexChains !== false; }
+  indexChainsEnabled() { return this.service.settings?.schwab?.indexChains === true; }
   /** Expirations of `symbol` from GET /expirationchain (dates, W/M/Q/S type, AM/PM settlement), cached per New York date. */
   async expiryList(symbol, now = Date.now()) {
     const date = nyDateOf(now), hit = this.expiryLists.get(symbol);
@@ -462,12 +464,12 @@ export class GexService {
     }
     return e.rows.filter(r => r[0] <= cap);
   }
-  /** Capture key whose series a market reads on `date` (≤ cap): the live source's; else index chain, ETF/stock, SFOP-, CME- with a capture that day. */
+  /** Capture key whose series a market reads on `date` (≤ cap): the live source's; else index chain (only when index chains are turned on), ETF/stock, SFOP-, CME- with a capture that day. */
   async seriesCaptureKey(marketId, date, cap) {
     const { etf, root, futures } = this.underlyingOf(marketId), r = marketId.startsWith('replay') ? null : this.results.get(marketId);
     if (r?.source === 'schwab') return r.chainSymbol || etf;
     if (futures && (r?.source === 'cme' || r?.source === 'schwab-fop')) return fopCaptureKey(r.source, futures);
-    const list = [futures && INDEX_FOR_FUTURE[root], etf, futures && fopCaptureKey('schwab-fop', futures), futures && fopCaptureKey('cme', futures)].filter(k => k && SAFE.test(k));
+    const list = [futures && this.indexChainsEnabled() && INDEX_FOR_FUTURE[root], etf, futures && fopCaptureKey('schwab-fop', futures), futures && fopCaptureKey('cme', futures)].filter(k => k && SAFE.test(k));
     for (const k of list) if ((await this.captures.times(k, date)).some(t => t <= cap)) return k;
     return null;
   }

@@ -173,6 +173,8 @@ test('capture schedule: symbol cap and order, index chain when today\'s check pa
     assert.deepEqual(d.gex.scheduledSymbols(6), ['AAPL', 'SPY']);
     await d.gex.captureTick(); assert.deepEqual(d.calls.map(c => c[0]), ['AAPL']);
     d.gex.indexCaps.set('$SPX', { date: '2026-10-15', state: 'works' });
+    assert.deepEqual(d.gex.scheduledSymbols(6), ['AAPL', 'SPY'], 'as installed, index chains are off: ES stays on SPY');
+    d.service.settings.schwab.indexChains = true;
     assert.deepEqual(d.gex.scheduledSymbols(6), ['AAPL', '$SPX', 'SPY']);
     d.service.settings.schwab = { chainSchedule: { enabled: false } }; d.setNow(d.now() + 120e3); await d.gex.captureTick(); assert.equal(d.calls.length, 1);
     d.service.settings.schwab = { chainSchedule: { maxSymbols: 0 } }; await d.gex.captureTick(); assert.equal(d.calls.length, 1);

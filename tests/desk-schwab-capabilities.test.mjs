@@ -326,7 +326,7 @@ function indexChain(symbol, spot) {
   };
   return { symbol, underlyingPrice: spot, isIndex: true, isDelayed: false, underlying: { last: spot }, callExpDateMap: map('CALL'), putExpDateMap: map('PUT') };
 }
-test('ES/NQ gamma: $SPX/$NDX index chains used when the capability check passes (no ETF ratio); otherwise stated and the ETF route used', async () => {
+test('ES/NQ gamma: SPY/QQQ only as installed; with index chains turned on, $SPX/$NDX used when the capability check passes (no ETF ratio), otherwise stated and the ETF route used', async () => {
   assert.deepEqual(INDEX_FOR_FUTURE, { ES: '$SPX', MES: '$SPX', NQ: '$NDX', MNQ: '$NDX' });
   let spxPrice = 5800, spxOiZero = false;
   const zeroOi = ch => { for (const m of [ch.callExpDateMap, ch.putExpDateMap]) for (const e of Object.values(m)) for (const rows of Object.values(e)) for (const c of rows) c.openInterest = 0; return ch; };
@@ -342,6 +342,12 @@ test('ES/NQ gamma: $SPX/$NDX index chains used when the capability check passes 
   await svc.start(); await svc.connect('schwab');
   const es = new Market('CME:ESZ6'); es.id = 'rithmic|CME:ESZ6'; es.source = 'rithmic'; svc.markets.set(es.id, es);
   es.apply(['T', 'CME:ESZ6', 'U', Date.now() * 1000, 5830, 1, 'B', '', '', '', 0, 0, 0, 0]);
+  // As installed (Kevin, 2026-11-11): ES converts from SPY and NQ from QQQ, always. The index chain is never asked.
+  const asInstalled = await svc.gex.refresh(es.id, 'schwab');
+  assert.match(asInstalled.reason, /SPY chain: http-404/); assert.doesNotMatch(asInstalled.reason, /\$SPX/); assert.equal(svc.gex.indexCaps.size, 0);
+  assert.equal(f.calls.api.filter(c => c.includes('symbol=%24SPX')).length, 0);
+  // Turned on (settings.schwab.indexChains true): the index chain is tried first.
+  svc.settings.schwab.indexChains = true; svc.gex.chains.clear();
   const r = await svc.gex.refresh(es.id, 'schwab');
   assert.equal(r.status, 'ok', r.reason); assert.equal(r.chainSymbol, '$SPX'); assert.equal(r.ratio, 1);
   assert.match(r.reason, /levels at \$SPX strikes \(index options, no ETF ratio; ESZ6 − \$SPX = 30\.00 basis not applied\)/);
@@ -368,7 +374,7 @@ test('ES/NQ gamma: $SPX/$NDX index chains used when the capability check passes 
   const noOi = await svc.gex.fromIndex(es.id, 'ESZ6', '$SPX');
   assert.match(noOi.reason, /\$SPX chain has open interest on only 0 of \d+ selected contracts/); assert.equal(svc.gex.indexCaps.get('$SPX').state, 'failed');
   spxOiZero = false;
-  // settings.schwab.indexChains false: the ETF route only.
+  // Turned off again: the ETF route only.
   svc.settings.schwab.indexChains = false; svc.gex.indexCaps.clear(); spxPrice = 5800;
   const etfOnly = await svc.gex.refresh(es.id, 'schwab'); assert.doesNotMatch(etfOnly.reason, /\$SPX/); assert.equal(svc.gex.indexCaps.size, 0);
   await svc.stop(); f.close(); rmSync(dir, { recursive: true });
