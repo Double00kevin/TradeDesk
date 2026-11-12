@@ -124,10 +124,17 @@ test('holidays, holiday halts and early closes come from the desk\u2019s exchang
     const halt = ct(26, 12, 30), b = futuresBoard({ now: halt, rth: false, quotes: readQuotes(reply(halt - 20 * MIN)) });
     assert.equal(b.trading, false); assert.equal(b.hours, 'calendar'); assert.equal(b.rows.some(r => r.stale), false);
     assert.match(b.notes.at(-1), /Futures are not trading now \(Thanksgiving Day holiday halt, reopens 2026-11-26 17:00 for trade date 2026-11-27, CT\)/);
-    // Past the calendar's end (2027-01-03) holidays are not known: the weekly hours, and the panel says so.
-    const mlk = Date.UTC(2027, 0, 18, 16), after = futuresState(mlk);
-    assert.deepEqual([after.trading, after.source, after.calendarEnds], [true, 'not covered', '2027-01-03']);
-    assert.match(futuresBoard({ now: mlk, rth: true, quotes: readQuotes(reply(mlk)) }).notes.at(-1), /Holidays are not known for this date: the desk calendar ends 2027-01-03/);
+    // 2027 (calendar v4, CME's own 2027 table): Martin Luther King Jr. Day halts at 12:00 CT and reopens at 5:00 PM; Good Friday
+    // and Friday December 24 are shut; Thursday December 23 is a normal day.
+    const jan = (day, h, m = 0) => Date.UTC(2027, 0, day, h + 6, m);
+    assert.deepEqual(state(jan(18, 10)), [true, 'calendar']); assert.deepEqual(state(jan(18, 12, 30)), [false, 'calendar']); assert.deepEqual(state(jan(18, 17, 5)), [true, 'calendar']);
+    assert.match(futuresState(jan(18, 12, 30)).reason, /Martin Luther King Jr\. Day holiday halt/);
+    assert.deepEqual(state(Date.UTC(2027, 2, 26, 15)), [false, 'calendar']);
+    assert.deepEqual(state(Date.UTC(2027, 11, 23, 16)), [true, 'calendar']); assert.deepEqual(state(Date.UTC(2027, 11, 24, 16)), [false, 'calendar']);
+    // Past the calendar's end (2028-01-02) holidays are not known: the weekly hours, and the panel says so.
+    const mlk = Date.UTC(2028, 0, 17, 16), after = futuresState(mlk);
+    assert.deepEqual([after.trading, after.source, after.calendarEnds], [true, 'not covered', '2028-01-02']);
+    assert.match(futuresBoard({ now: mlk, rth: true, quotes: readQuotes(reply(mlk)) }).notes.at(-1), /Holidays are not known for this date: the desk calendar ends 2028-01-02/);
   } finally { setSessionCalendar(null); }
 });
 

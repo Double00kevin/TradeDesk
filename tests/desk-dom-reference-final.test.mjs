@@ -155,7 +155,11 @@ const withCal = fn => { const cal = installCalendar(TABLE); try { return fn(cal)
 const Z = s => Date.parse(s), iso = ms => new Date(ms).toISOString().replace('.000', '');
 
 test('R4 calendar v3: EUREX group from the Eurex Trading Calendar 2026 (holidays, European DST, US holidays open)', () => withCal(cal => {
-  assert.equal(TABLE.version, 3); assert.deepEqual(cal.groupFor('EUREX', 'FDAX'), { id: 'eurex', basis: 'product' });
+  assert.equal(TABLE.version, 4); assert.deepEqual(cal.groupFor('EUREX', 'FDAX'), { id: 'eurex', basis: 'product' });
+  // v4: 2027 from Eurex's own non-trading days table (New Year, Good Friday, Easter Monday, Christmas Eve, New Year's Eve); 1 May 2027 is a Saturday.
+  assert.equal(TABLE.groups.eurex.ends, '2027-12-31');
+  for (const d of ['2027-01-01', '2027-03-26', '2027-03-29', '2027-12-24', '2027-12-31']) { const s = cal.daySchedule('EUREX', 'FDAXH7', d); assert.equal(s.status, 'closed', d); assert.equal(s.entry.basis, 'eurex-non-trading-days-2026-2030'); }
+  assert.equal(cal.daySchedule('EUREX', 'FDAX', '2027-03-30').status, 'normal');
   assert.equal(TABLE.exchangeDefaults.EUREX, 'eurex');
   for (const d of ['2026-01-01', '2026-04-03', '2026-04-06', '2026-05-01', '2026-12-24', '2026-12-25', '2026-12-31']) {
     const s = cal.daySchedule('EUREX', 'FDAXZ6', d); assert.equal(s.status, 'closed', d); assert.equal(s.entry.verified, true);
@@ -176,7 +180,11 @@ test('R4 calendar v3: CME rows stay unconfirmed unless a primary document states
   for (const d of ['2026-10-12', '2026-11-11']) { const e = rates.find(x => x.date === d); assert.equal(e.status, 'open'); assert.equal(e.verified, true); assert.match(e.basis, /^cme-2026-(columbus|veterans)-day$/); }
   const unconfirmed = Object.entries(TABLE.days).filter(([g]) => g.startsWith('cme') || g.startsWith('nymex') || g.startsWith('comex') || g.startsWith('cbot')).flatMap(([, d]) => d).filter(e => !e.verified);
   assert.ok(unconfirmed.length > 0 && unconfirmed.every(e => /still unconfirmed/.test(e.note)));
-  // The desk still labels them: Christmas Eve on ES has an early close note "not confirmed".
-  assert.ok(cal.daySchedule('CME', 'ES', '2026-12-24').notes.some(n => /not confirmed/.test(n)));
-  assert.equal(new Calendar(TABLE).version, 3);
+  // v4: Christmas Eve on ES is confirmed from CME's own holiday table (12:15 CT), so it is no longer labelled. A row CME's
+  // table does not settle is still labelled: Christmas Eve on the cryptocurrency group.
+  const eve = cal.daySchedule('CME', 'ES', '2026-12-24');
+  assert.deepEqual([eve.entry.verified, eve.entry.basis, eve.entry.close, eve.notes.some(n => /not confirmed/.test(n))], [true, 'cme-2026-globex-holiday-table', '12:15', false]);
+  assert.ok(cal.daySchedule('CME', 'BTC', '2026-12-24').notes.some(n => /not confirmed/.test(n)));
+  assert.ok(TABLE.sources.some(s => s.id === 'cme-2027-globex-holiday-table' && /cmegroup\.com/.test(s.url)));
+  assert.equal(new Calendar(TABLE).version, 4);
 }));

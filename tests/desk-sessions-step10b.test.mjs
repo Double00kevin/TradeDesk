@@ -19,9 +19,10 @@ const withCal = fn => { const cal = installCalendar(TABLE); try { return fn(cal)
 
 test('F18.01 the checked-in table is valid, versioned, dated, sourced and has explicit ends; bad tables are refused', () => {
   assert.deepEqual(validateTable(TABLE), []);
-  assert.equal(TABLE.version, 3); assert.equal(TABLE.published, '2026-10-23'); // v3: EUREX group (feat/dom-reference-final)
+  assert.equal(TABLE.version, 4); assert.equal(TABLE.published, '2026-11-12'); // v3: EUREX group; v4: the CME groups and Eurex through 2027
   for (const [id, g] of Object.entries(TABLE.groups)) assert.match(g.ends, /^\d{4}-\d{2}-\d{2}$/, id);
-  assert.equal(TABLE.groups['cme-equity'].ends, '2027-01-03'); assert.equal(TABLE.groups['us-equities'].ends, '2028-12-31');
+  assert.equal(TABLE.groups['cme-equity'].ends, '2028-01-02'); assert.equal(TABLE.groups['us-equities'].ends, '2028-12-31');
+  assert.equal(TABLE.groups['cme-crypto'].ends, '2027-01-03'); // not extended in v4: CME's table shows near round-the-clock hours the session table does not hold
   // Every merged holiday moves its trading to a later date that is itself a trade date.
   for (const [g, days] of Object.entries(TABLE.days)) for (const e of days) if (e.status === 'merged') {
     const into = days.find(x => x.date === e.into); assert.ok(!into || into.status !== 'closed' && into.status !== 'merged', g + ' ' + e.date);
@@ -56,9 +57,14 @@ test('F18.01 Thanksgiving 2026 on CME equity index: one trade date Friday from W
   // Grains are closed on Thanksgiving (their own group, by root), early close 12:05 Friday.
   assert.equal(cal.daySchedule('CBOT', 'ZC', '2026-11-26').status, 'closed');
   assert.equal(iso(cal.daySchedule('CBOT', 'ZC', '2026-11-27').close), '2026-11-27T18:05:00Z');
-  // FX: the Thursday halt time is not confirmed — the day says so instead of guessing.
+  // FX (v4, CME's own table): no early halt on Thursday, it trades to the normal 16:00 CT break; Friday closes 13:45 CT.
   const fx = cal.marketState('CME', '6E', Z('2026-11-26T19:00:00Z'));
-  assert.equal(fx.state, 'open'); assert.ok(fx.notes.some(n => /not confirmed/.test(n)));
+  assert.equal(fx.state, 'open'); assert.equal(fx.notes.some(n => /not confirmed/.test(n)), false);
+  assert.equal(cal.marketState('CME', '6E', Z('2026-11-26T22:10:00Z')).state, 'closed'); assert.equal(tradingDate('CME', Z('2026-11-26T23:30:00Z')), '2026-11-27');
+  assert.equal(iso(cal.daySchedule('CME', '6E', '2026-11-27').close), '2026-11-27T19:45:00Z');
+  // Energy and metals halt at 13:30 CT on Thursday and close 13:45 CT on Friday.
+  assert.equal(cal.marketState('NYMEX', 'CL', Z('2026-11-26T19:00:00Z')).state, 'open'); assert.equal(cal.marketState('NYMEX', 'CL', Z('2026-11-26T19:30:00Z')).state, 'closed');
+  assert.equal(iso(cal.daySchedule('COMEX', 'GC', '2026-11-27').close), '2026-11-27T19:45:00Z');
 }));
 
 test('F18.01 Good Friday 2026: ES abbreviated to 08:15 CT with trade date April 3; rates 10:15; energy, metals and grains closed', () => withCal(cal => {
@@ -99,10 +105,23 @@ test('F18.01 Monday holidays, Juneteenth, Christmas and New Year; US early close
   assert.equal(cal.marketState('US', 'AAPL', Z('2026-11-27T22:30:00Z')).state, 'closed');
   const mlk = cal.marketState('US', 'SPY', Z('2026-01-19T15:00:00Z'));
   assert.equal(mlk.state, 'closed'); assert.equal(mlk.tradeDate, '2026-01-16'); assert.equal(iso(mlk.next), '2026-01-20T09:00:00Z');
-  // Memorial Day 2027: past the CME end (2027-01-03) the weekday table is used and said so; US (to 2028) knows it.
-  assert.equal(tradingDate('CME', Z('2027-05-31T15:00:00Z')), '2027-05-31');
-  assert.ok(cal.marketState('CME', 'ES', Z('2027-05-31T15:00:00Z')).notes.some(n => /after the calendar end \(2027-01-03\): not covered/.test(n)));
+  // Memorial Day 2027 (v4, CME's 2027 table): trading to the 12:00 CDT halt counts for Tuesday 1 June; US stocks are closed.
+  assert.equal(tradingDate('CME', Z('2027-05-31T15:00:00Z')), '2027-06-01');
+  assert.equal(cal.marketState('CME', 'ES', Z('2027-05-31T15:00:00Z')).state, 'open'); assert.equal(cal.marketState('CME', 'ES', Z('2027-05-31T17:30:00Z')).state, 'closed');
+  assert.equal(cal.marketState('NYMEX', 'CL', Z('2027-05-31T17:30:00Z')).state, 'open'); assert.equal(cal.marketState('NYMEX', 'CL', Z('2027-05-31T19:00:00Z')).state, 'closed'); // energy halts 13:30
   assert.equal(cal.marketState('US', 'SPY', Z('2027-05-31T15:00:00Z')).state, 'closed');
+  // 2027 in the CME table: Good Friday closed; Juneteenth (observed) Friday 18 June halts 12:00 and counts for Monday; Independence Day
+  // (observed) Monday 5 July, interest rates halt 13:30 not 12:00; Friday 24 December closed with Thursday a normal day.
+  assert.equal(cal.marketState('CME', 'ES', Z('2027-03-26T15:00:00Z')).state, 'closed'); assert.equal(cal.marketState('CME', 'ES', Z('2027-03-25T20:00:00Z')).state, 'open');
+  assert.equal(tradingDate('CME', Z('2027-06-18T15:00:00Z')), '2027-06-21'); assert.equal(cal.marketState('CME', 'ES', Z('2027-06-18T17:30:00Z')).state, 'closed');
+  assert.equal(cal.marketState('CME', 'ES', Z('2027-07-05T17:30:00Z')).state, 'closed'); assert.equal(cal.marketState('CBOT', 'ZN', Z('2027-07-05T17:30:00Z')).state, 'open'); assert.equal(cal.marketState('CBOT', 'ZN', Z('2027-07-05T19:00:00Z')).state, 'closed');
+  assert.equal(iso(cal.daySchedule('CME', 'ES', '2027-11-26').close), '2027-11-26T18:15:00Z');
+  assert.equal(cal.marketState('CME', 'ES', Z('2027-12-23T21:00:00Z')).state, 'open'); assert.equal(cal.marketState('CME', 'ES', Z('2027-12-24T16:00:00Z')).state, 'closed');
+  assert.equal(cal.marketState('CME', 'ES', Z('2027-12-31T16:00:00Z')).state, 'open'); // 1 January 2028 is a Saturday: Friday is a normal day
+  // Memorial Day 2028: past the CME end (2028-01-02) the weekday table is used and said so; US (to 2028) knows it.
+  assert.equal(tradingDate('CME', Z('2028-05-29T15:00:00Z')), '2028-05-29');
+  assert.ok(cal.marketState('CME', 'ES', Z('2028-05-29T15:00:00Z')).notes.some(n => /after the calendar end \(2028-01-02\): not covered/.test(n)));
+  assert.equal(cal.marketState('US', 'SPY', Z('2028-05-29T15:00:00Z')).state, 'closed');
   // An exchange without a calendar group is stated (EUREX has one since v3: Christmas Eve closed, verified).
   assert.ok(cal.daySchedule('IDEM', null, '2026-12-24').notes.some(n => /no exchange calendar for IDEM/.test(n)));
   assert.equal(cal.daySchedule('EUREX', 'FDAX', '2026-12-24').status, 'closed');
@@ -216,7 +235,7 @@ test('F18.03 / roll calendar: ES quarterly rolls (8 days before the third Friday
   // ESM6: the third Friday, 19 Jun, is Juneteenth (US stocks closed; a merged holiday trade date at CME) → the business day
   // before, Thu 18 Jun → roll 8 days before, Wed 10 Jun (weekdays only it would be 19 Jun / 11 Jun). ESU6 18 Sep → 10 Sep; ESZ6 18 Dec → 10 Dec; ESH7 19 Mar 2027 → 11 Mar 2027.
   assert.deepEqual(es.rows.map(r => [r.from, r.expiry, r.rollDate, r.to]), [['ESM6', '2026-06-18', '2026-06-10', 'ESU6'], ['ESU6', '2026-09-18', '2026-09-10', 'ESZ6'], ['ESZ6', '2026-12-18', '2026-12-10', 'ESH7'], ['ESH7', '2027-03-19', '2027-03-11', 'ESM7']]);
-  assert.deepEqual(es.rows.map(r => r.calendarCovered), [true, true, true, false]); // past the CME calendar end: weekdays only
+  assert.deepEqual(es.rows.map(r => r.calendarCovered), [true, true, true, true]); // v4: the CME calendar covers 2027 (it ended 2027-01-03 before)
   assert.equal(estimateLastTradeDate('ES', 2026, 6), '2026-06-19');
   assert.deepEqual(defaultRollRule('ES'), { kind: 'date', days: 8, unit: 'calendar', from: 'expiry' });
   // ZNZ6: first notice (est.) = last business day of November, Mon 30 Nov; 2 business days before: Fri 27 Nov, then

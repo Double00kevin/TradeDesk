@@ -1,8 +1,8 @@
 {
  "format": "tradedesk-exchange-calendar",
- "version": 3,
- "published": "2026-10-23",
- "author": "TradeDesk (sessions step 10b; v3 dom-reference-final: EUREX group, sources re-checked 2026-10-23), transcribed from the sources below",
+ "version": 4,
+ "published": "2026-11-12",
+ "author": "TradeDesk (sessions step 10b; v3 dom-reference-final: EUREX group; v4 2026-11-12: CME groups and Eurex extended through 2027 from the exchanges' own pages, and the Thanksgiving and Christmas Eve 2026 times confirmed or corrected from CME's table; cme-crypto is not extended), transcribed from the sources below",
  "rules": "Dates are exchange-local calendar dates. status: closed = no session for that trade date; merged = not a trade date: trading halts at haltFrom (exchange time) and everything since the previous open counts for trade date `into`; early-close = the trade date ends at `close`; modified = hours differ but the times are not confirmed (normal times used, stated); open = normal hours (note only). verified false = TradeDesk could not confirm the time from a primary source; the desk labels it. Dates after `ends` are NOT covered: the desk says so and never extends the table. See docs/SESSIONS.md.",
  "groups": {
   "cme-equity": {
@@ -24,7 +24,7 @@
    ],
    "zone": "America/Chicago",
    "starts": "2026-01-01",
-   "ends": "2027-01-03",
+   "ends": "2028-01-02",
    "normalClose": "16:00",
    "preOpenMinutes": 15
   },
@@ -48,7 +48,7 @@
    ],
    "zone": "America/Chicago",
    "starts": "2026-01-01",
-   "ends": "2027-01-03",
+   "ends": "2028-01-02",
    "normalClose": "16:00",
    "preOpenMinutes": 15
   },
@@ -70,7 +70,7 @@
    ],
    "zone": "America/Chicago",
    "starts": "2026-01-01",
-   "ends": "2027-01-03",
+   "ends": "2028-01-02",
    "normalClose": "16:00",
    "preOpenMinutes": 15
   },
@@ -107,7 +107,7 @@
    ],
    "zone": "America/Chicago",
    "starts": "2026-01-01",
-   "ends": "2027-01-03",
+   "ends": "2028-01-02",
    "normalClose": "16:00",
    "preOpenMinutes": 15
   },
@@ -129,7 +129,7 @@
    ],
    "zone": "America/Chicago",
    "starts": "2026-01-01",
-   "ends": "2027-01-03",
+   "ends": "2028-01-02",
    "normalClose": "16:00",
    "preOpenMinutes": 15
   },
@@ -153,7 +153,7 @@
    ],
    "zone": "America/Chicago",
    "starts": "2026-01-01",
-   "ends": "2027-01-03",
+   "ends": "2028-01-02",
    "normalClose": "13:20",
    "preOpenMinutes": 15,
    "note": "Grain hours Sun–Fri 19:00–07:45 CT and Mon–Fri 08:30–13:20 CT (CME Group published hours, unconfirmed: transcribed, not re-checked against the exchange) are the session table's cbot-grains group (src/core/session.mjs SESSION_GROUPS); this group gives the daily close, holiday closures and early closes. Version 2 (2026-10-22): normal close 16:00 → 13:20, roots ZR, XC, XK, XW added."
@@ -175,7 +175,7 @@
    ],
    "zone": "Europe/Berlin",
    "starts": "2026-01-01",
-   "ends": "2026-12-31",
+   "ends": "2027-12-31",
    "normalClose": "22:00",
    "preOpenMinutes": 0,
    "note": "Continuous trading 01:10–22:00 Berlin time (CET/CEST) for FDAX, FDXM, FESX and FGBL/FGBM/FGBS/FGBX: Eurex Trading Calendar 2026 (eurex-2026-trading-calendar, verified 2026-10-23); the 01:10 open is the session table's EUREX row (src/core/session.mjs). Pre-trading start is not stated in that document: no pre-open is assumed (0 minutes). Last-trading-day early ends (FGBL 12:30, FESX 12:00, FDAX 13:00) are contract-expiry rules, not calendar days."
@@ -303,10 +303,10 @@
     "date": "2026-12-24",
     "status": "early-close",
     "name": "Christmas Eve",
-    "basis": "cme-2026-christmas",
-    "verified": false,
+    "basis": "cme-2026-globex-holiday-table",
+    "verified": true,
     "close": "12:15",
-    "note": "CME 2026 settlement 12:00 CT; the 12:15 CT close follows the 15-minute pattern of the Thanksgiving schedules — not confirmed. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
+    "note": "CME 2026 table (read 2026-11-12): closes 12:15 CT; no session for December 25; reopens Sunday December 27"
    },
    {
     "date": "2026-12-25",
@@ -323,6 +323,101 @@
     "basis": "cme-2026-new-years-eve",
     "verified": true,
     "note": "no settlement prices (CME notice); reopens Sunday Jan 3 2027"
+   },
+   {
+    "date": "2027-01-18",
+    "status": "merged",
+    "name": "Martin Luther King Jr. Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-01-19",
+    "haltFrom": "12:00",
+    "note": "CME 2027 table: trades from the previous open to 12:00 CT, reopens at 17:00 CT; all of it counts for trade date 2027-01-19"
+   },
+   {
+    "date": "2027-02-15",
+    "status": "merged",
+    "name": "Presidents' Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-02-16",
+    "haltFrom": "12:00",
+    "note": "CME 2027 table: trades from the previous open to 12:00 CT, reopens at 17:00 CT; all of it counts for trade date 2027-02-16"
+   },
+   {
+    "date": "2027-03-26",
+    "status": "closed",
+    "name": "Good Friday",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: Thursday March 25 closes at the normal 16:00 CT; no session for March 26; reopens Sunday March 28"
+   },
+   {
+    "date": "2027-05-31",
+    "status": "merged",
+    "name": "Memorial Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-06-01",
+    "haltFrom": "12:00",
+    "note": "CME 2027 table: trades from the previous open to 12:00 CT, reopens at 17:00 CT; all of it counts for trade date 2027-06-01"
+   },
+   {
+    "date": "2027-06-18",
+    "status": "merged",
+    "name": "Juneteenth (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-06-21",
+    "haltFrom": "12:00",
+    "note": "CME 2027 table: trades from the Thursday 17:00 CT open to 12:00 CT Friday and does not reopen until Sunday; all of it counts for trade date 2027-06-21"
+   },
+   {
+    "date": "2027-07-05",
+    "status": "merged",
+    "name": "Independence Day (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-07-06",
+    "haltFrom": "12:00",
+    "note": "CME 2027 table: trades from the previous open to 12:00 CT, reopens at 17:00 CT; all of it counts for trade date 2027-07-06"
+   },
+   {
+    "date": "2027-09-06",
+    "status": "merged",
+    "name": "Labor Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-09-07",
+    "haltFrom": "12:00",
+    "note": "CME 2027 table: trades from the previous open to 12:00 CT, reopens at 17:00 CT; all of it counts for trade date 2027-09-07"
+   },
+   {
+    "date": "2027-11-25",
+    "status": "merged",
+    "name": "Thanksgiving Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-11-26",
+    "haltFrom": "12:00",
+    "note": "CME 2027 table: trades from the previous open to 12:00 CT, reopens at 17:00 CT; all of it counts for trade date 2027-11-26"
+   },
+   {
+    "date": "2027-11-26",
+    "status": "early-close",
+    "name": "Day after Thanksgiving",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "close": "12:15",
+    "note": "CME 2027 table: closes 12:15 CT; reopens Sunday"
+   },
+   {
+    "date": "2027-12-24",
+    "status": "closed",
+    "name": "Christmas Day (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: Thursday December 23 is a normal day to 16:00 CT with no evening reopen; no session for December 24; reopens Sunday December 26. January 1 2028 is a Saturday: Friday December 31 2027 is a normal day"
    }
   ],
   "cme-rates": [
@@ -450,10 +545,10 @@
     "date": "2026-12-24",
     "status": "early-close",
     "name": "Christmas Eve",
-    "basis": "cme-2026-christmas",
-    "verified": false,
+    "basis": "cme-2026-globex-holiday-table",
+    "verified": true,
     "close": "12:15",
-    "note": "CME 2026 settlement 12:00 CT; the 12:15 CT close follows the 15-minute pattern of the Thanksgiving schedules — not confirmed. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
+    "note": "CME 2026 table (read 2026-11-12): closes 12:15 CT; no session for December 25; reopens Sunday December 27"
    },
    {
     "date": "2026-12-25",
@@ -478,6 +573,101 @@
     "basis": "cme-2026-new-years-eve",
     "verified": true,
     "note": "no settlement prices (CME notice); reopens Sunday Jan 3 2027"
+   },
+   {
+    "date": "2027-01-18",
+    "status": "merged",
+    "name": "Martin Luther King Jr. Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-01-19",
+    "haltFrom": "12:00",
+    "note": "CME 2027 table: trades from the previous open to 12:00 CT, reopens at 17:00 CT; all of it counts for trade date 2027-01-19"
+   },
+   {
+    "date": "2027-02-15",
+    "status": "merged",
+    "name": "Presidents' Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-02-16",
+    "haltFrom": "12:00",
+    "note": "CME 2027 table: trades from the previous open to 12:00 CT, reopens at 17:00 CT; all of it counts for trade date 2027-02-16"
+   },
+   {
+    "date": "2027-03-26",
+    "status": "closed",
+    "name": "Good Friday",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: Thursday March 25 closes at the normal 16:00 CT; no session for March 26; reopens Sunday March 28"
+   },
+   {
+    "date": "2027-05-31",
+    "status": "merged",
+    "name": "Memorial Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-06-01",
+    "haltFrom": "12:00",
+    "note": "CME 2027 table: trades from the previous open to 12:00 CT, reopens at 17:00 CT; all of it counts for trade date 2027-06-01"
+   },
+   {
+    "date": "2027-06-18",
+    "status": "merged",
+    "name": "Juneteenth (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-06-21",
+    "haltFrom": "12:00",
+    "note": "CME 2027 table: trades from the Thursday 17:00 CT open to 12:00 CT Friday and does not reopen until Sunday; all of it counts for trade date 2027-06-21"
+   },
+   {
+    "date": "2027-07-05",
+    "status": "merged",
+    "name": "Independence Day (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-07-06",
+    "haltFrom": "13:30",
+    "note": "CME 2027 table: trades from the previous open to 13:30 CT, reopens at 17:00 CT; all of it counts for trade date 2027-07-06"
+   },
+   {
+    "date": "2027-09-06",
+    "status": "merged",
+    "name": "Labor Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-09-07",
+    "haltFrom": "12:00",
+    "note": "CME 2027 table: trades from the previous open to 12:00 CT, reopens at 17:00 CT; all of it counts for trade date 2027-09-07"
+   },
+   {
+    "date": "2027-11-25",
+    "status": "merged",
+    "name": "Thanksgiving Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-11-26",
+    "haltFrom": "12:00",
+    "note": "CME 2027 table: trades from the previous open to 12:00 CT, reopens at 17:00 CT; all of it counts for trade date 2027-11-26"
+   },
+   {
+    "date": "2027-11-26",
+    "status": "early-close",
+    "name": "Day after Thanksgiving",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "close": "12:15",
+    "note": "CME 2027 table: closes 12:15 CT; reopens Sunday"
+   },
+   {
+    "date": "2027-12-24",
+    "status": "closed",
+    "name": "Christmas Day (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: Thursday December 23 is a normal day to 16:00 CT with no evening reopen; no session for December 24; reopens Sunday December 26. January 1 2028 is a Saturday: Friday December 31 2027 is a normal day"
    }
   ],
   "cme-fx": [
@@ -562,29 +752,29 @@
     "date": "2026-11-26",
     "status": "merged",
     "name": "Thanksgiving Day",
-    "basis": "cme-2026-thanksgiving",
-    "verified": false,
+    "basis": "cme-2026-globex-holiday-table",
+    "verified": true,
     "into": "2026-11-27",
-    "haltFrom": null,
-    "note": "trades count for trade date Friday; halt time not confirmed by a source TradeDesk holds (CME 2023 schedule and the 2024 broker summary differ). Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
+    "haltFrom": "16:00",
+    "note": "CME 2026 table (read 2026-11-12): trades to 16:00 CT (no early halt for FX), reopens 17:00 CT; counts for trade date Friday"
    },
    {
     "date": "2026-11-27",
     "status": "early-close",
     "name": "Day after Thanksgiving",
-    "basis": "cme-2026-thanksgiving",
+    "basis": "cme-2026-globex-holiday-table",
     "verified": true,
-    "close": "12:15",
-    "note": "CME 2026 settlement 12:00 CT; close 12:15 CT (CME 2023 schedule)"
+    "close": "13:45",
+    "note": "CME 2026 table (read 2026-11-12): closes 13:45 CT (this table said 12:15 before version 4)"
    },
    {
     "date": "2026-12-24",
     "status": "early-close",
     "name": "Christmas Eve",
-    "basis": "cme-2026-christmas",
-    "verified": false,
-    "close": "12:15",
-    "note": "CME 2026 settlement 12:00 CT; the 12:15 CT close follows the 15-minute pattern of the Thanksgiving schedules — not confirmed. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
+    "basis": "cme-2026-globex-holiday-table",
+    "verified": true,
+    "close": "12:45",
+    "note": "CME 2026 table (read 2026-11-12): closes 12:45 CT (this table said 12:15, unconfirmed, before version 4); no session for December 25; reopens Sunday December 27"
    },
    {
     "date": "2026-12-25",
@@ -601,6 +791,101 @@
     "basis": "cme-2026-new-years-eve",
     "verified": true,
     "note": "no settlement prices (CME notice); reopens Sunday Jan 3 2027"
+   },
+   {
+    "date": "2027-01-18",
+    "status": "merged",
+    "name": "Martin Luther King Jr. Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-01-19",
+    "haltFrom": "16:00",
+    "note": "CME 2027 table: trades from the previous open to 16:00 CT, reopens at 17:00 CT; all of it counts for trade date 2027-01-19 (no early halt for FX: the normal 16:00 break)"
+   },
+   {
+    "date": "2027-02-15",
+    "status": "merged",
+    "name": "Presidents' Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-02-16",
+    "haltFrom": "16:00",
+    "note": "CME 2027 table: trades from the previous open to 16:00 CT, reopens at 17:00 CT; all of it counts for trade date 2027-02-16 (no early halt for FX: the normal 16:00 break)"
+   },
+   {
+    "date": "2027-03-26",
+    "status": "closed",
+    "name": "Good Friday",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: Thursday March 25 closes at the normal 16:00 CT; no session for March 26; reopens Sunday March 28"
+   },
+   {
+    "date": "2027-05-31",
+    "status": "merged",
+    "name": "Memorial Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-06-01",
+    "haltFrom": "16:00",
+    "note": "CME 2027 table: trades from the previous open to 16:00 CT, reopens at 17:00 CT; all of it counts for trade date 2027-06-01 (no early halt for FX: the normal 16:00 break)"
+   },
+   {
+    "date": "2027-06-18",
+    "status": "merged",
+    "name": "Juneteenth (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-06-21",
+    "haltFrom": "12:00",
+    "note": "CME 2027 table: trades from the Thursday 17:00 CT open to 12:00 CT Friday and does not reopen until Sunday; all of it counts for trade date 2027-06-21"
+   },
+   {
+    "date": "2027-07-05",
+    "status": "merged",
+    "name": "Independence Day (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-07-06",
+    "haltFrom": "16:00",
+    "note": "CME 2027 table: trades from the previous open to 16:00 CT, reopens at 17:00 CT; all of it counts for trade date 2027-07-06 (no early halt for FX: the normal 16:00 break)"
+   },
+   {
+    "date": "2027-09-06",
+    "status": "merged",
+    "name": "Labor Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-09-07",
+    "haltFrom": "16:00",
+    "note": "CME 2027 table: trades from the previous open to 16:00 CT, reopens at 17:00 CT; all of it counts for trade date 2027-09-07 (no early halt for FX: the normal 16:00 break)"
+   },
+   {
+    "date": "2027-11-25",
+    "status": "merged",
+    "name": "Thanksgiving Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-11-26",
+    "haltFrom": "16:00",
+    "note": "CME 2027 table: trades from the previous open to 16:00 CT, reopens at 17:00 CT; all of it counts for trade date 2027-11-26 (no early halt for FX: the normal 16:00 break)"
+   },
+   {
+    "date": "2027-11-26",
+    "status": "early-close",
+    "name": "Day after Thanksgiving",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "close": "13:45",
+    "note": "CME 2027 table: closes 13:45 CT; reopens Sunday"
+   },
+   {
+    "date": "2027-12-24",
+    "status": "closed",
+    "name": "Christmas Day (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: Thursday December 23 is a normal day to 16:00 CT with no evening reopen; no session for December 24; reopens Sunday December 26. January 1 2028 is a Saturday: Friday December 31 2027 is a normal day"
    }
   ],
   "cme-crypto": [
@@ -804,29 +1089,29 @@
     "date": "2026-11-26",
     "status": "merged",
     "name": "Thanksgiving Day",
-    "basis": "cme-2026-thanksgiving",
-    "verified": false,
+    "basis": "cme-2026-globex-holiday-table",
+    "verified": true,
     "into": "2026-11-27",
-    "haltFrom": null,
-    "note": "trades count for trade date Friday; halt time not confirmed by a source TradeDesk holds (CME 2023 schedule and the 2024 broker summary differ). Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
+    "haltFrom": "13:30",
+    "note": "CME 2026 table (read 2026-11-12): halts 13:30 CT, reopens 17:00 CT; counts for trade date Friday"
    },
    {
     "date": "2026-11-27",
     "status": "early-close",
     "name": "Day after Thanksgiving",
-    "basis": "cme-2023-thanksgiving-hours",
-    "verified": false,
-    "close": "12:45",
-    "note": "12:45 CT from the CME 2023 schedule; the 2024 broker summary says 12:15; CME 2026 lists normal settlement — not confirmed. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
+    "basis": "cme-2026-globex-holiday-table",
+    "verified": true,
+    "close": "13:45",
+    "note": "CME 2026 table (read 2026-11-12): closes 13:45 CT (this table said 12:45, unconfirmed, before version 4)"
    },
    {
     "date": "2026-12-24",
     "status": "early-close",
     "name": "Christmas Eve",
-    "basis": "cme-2026-christmas",
-    "verified": false,
+    "basis": "cme-2026-globex-holiday-table",
+    "verified": true,
     "close": "12:45",
-    "note": "CME 2026 settlement 13:30 ET (12:30 CT); 12:45 CT close not confirmed. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
+    "note": "CME 2026 table (read 2026-11-12): closes 12:45 CT; no session for December 25; reopens Sunday December 27"
    },
    {
     "date": "2026-12-25",
@@ -843,6 +1128,101 @@
     "basis": "cme-2026-new-years-eve",
     "verified": true,
     "note": "no settlement prices (CME notice); reopens Sunday Jan 3 2027"
+   },
+   {
+    "date": "2027-01-18",
+    "status": "merged",
+    "name": "Martin Luther King Jr. Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-01-19",
+    "haltFrom": "13:30",
+    "note": "CME 2027 table: trades from the previous open to 13:30 CT, reopens at 17:00 CT; all of it counts for trade date 2027-01-19"
+   },
+   {
+    "date": "2027-02-15",
+    "status": "merged",
+    "name": "Presidents' Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-02-16",
+    "haltFrom": "13:30",
+    "note": "CME 2027 table: trades from the previous open to 13:30 CT, reopens at 17:00 CT; all of it counts for trade date 2027-02-16"
+   },
+   {
+    "date": "2027-03-26",
+    "status": "closed",
+    "name": "Good Friday",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: Thursday March 25 closes at the normal 16:00 CT; no session for March 26; reopens Sunday March 28"
+   },
+   {
+    "date": "2027-05-31",
+    "status": "merged",
+    "name": "Memorial Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-06-01",
+    "haltFrom": "13:30",
+    "note": "CME 2027 table: trades from the previous open to 13:30 CT, reopens at 17:00 CT; all of it counts for trade date 2027-06-01"
+   },
+   {
+    "date": "2027-06-18",
+    "status": "merged",
+    "name": "Juneteenth (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-06-21",
+    "haltFrom": "12:00",
+    "note": "CME 2027 table: trades from the Thursday 17:00 CT open to 12:00 CT Friday and does not reopen until Sunday; all of it counts for trade date 2027-06-21"
+   },
+   {
+    "date": "2027-07-05",
+    "status": "merged",
+    "name": "Independence Day (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-07-06",
+    "haltFrom": "13:30",
+    "note": "CME 2027 table: trades from the previous open to 13:30 CT, reopens at 17:00 CT; all of it counts for trade date 2027-07-06"
+   },
+   {
+    "date": "2027-09-06",
+    "status": "merged",
+    "name": "Labor Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-09-07",
+    "haltFrom": "13:30",
+    "note": "CME 2027 table: trades from the previous open to 13:30 CT, reopens at 17:00 CT; all of it counts for trade date 2027-09-07"
+   },
+   {
+    "date": "2027-11-25",
+    "status": "merged",
+    "name": "Thanksgiving Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-11-26",
+    "haltFrom": "13:30",
+    "note": "CME 2027 table: trades from the previous open to 13:30 CT, reopens at 17:00 CT; all of it counts for trade date 2027-11-26"
+   },
+   {
+    "date": "2027-11-26",
+    "status": "early-close",
+    "name": "Day after Thanksgiving",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "close": "13:45",
+    "note": "CME 2027 table: closes 13:45 CT; reopens Sunday"
+   },
+   {
+    "date": "2027-12-24",
+    "status": "closed",
+    "name": "Christmas Day (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: Thursday December 23 is a normal day to 16:00 CT with no evening reopen; no session for December 24; reopens Sunday December 26. January 1 2028 is a Saturday: Friday December 31 2027 is a normal day"
    }
   ],
   "comex-metals": [
@@ -926,29 +1306,29 @@
     "date": "2026-11-26",
     "status": "merged",
     "name": "Thanksgiving Day",
-    "basis": "cme-2026-thanksgiving",
-    "verified": false,
+    "basis": "cme-2026-globex-holiday-table",
+    "verified": true,
     "into": "2026-11-27",
-    "haltFrom": null,
-    "note": "trades count for trade date Friday; halt time not confirmed by a source TradeDesk holds (CME 2023 schedule and the 2024 broker summary differ). Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
+    "haltFrom": "13:30",
+    "note": "CME 2026 table (read 2026-11-12): halts 13:30 CT, reopens 17:00 CT; counts for trade date Friday"
    },
    {
     "date": "2026-11-27",
     "status": "early-close",
     "name": "Day after Thanksgiving",
-    "basis": "cme-2023-thanksgiving-hours",
-    "verified": false,
-    "close": "12:45",
-    "note": "12:45 CT from the CME 2023 schedule; the 2024 broker summary says 13:45 — not confirmed. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
+    "basis": "cme-2026-globex-holiday-table",
+    "verified": true,
+    "close": "13:45",
+    "note": "CME 2026 table (read 2026-11-12): closes 13:45 CT (this table said 12:45, unconfirmed, before version 4)"
    },
    {
     "date": "2026-12-24",
     "status": "early-close",
     "name": "Christmas Eve",
-    "basis": "cme-2026-christmas",
-    "verified": false,
+    "basis": "cme-2026-globex-holiday-table",
+    "verified": true,
     "close": "12:45",
-    "note": "CME 2026 gold settlement 12:30 ET; 12:45 CT close not confirmed. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
+    "note": "CME 2026 table (read 2026-11-12): closes 12:45 CT; no session for December 25; reopens Sunday December 27"
    },
    {
     "date": "2026-12-25",
@@ -965,6 +1345,101 @@
     "basis": "cme-2026-new-years-eve",
     "verified": true,
     "note": "no settlement prices (CME notice); reopens Sunday Jan 3 2027"
+   },
+   {
+    "date": "2027-01-18",
+    "status": "merged",
+    "name": "Martin Luther King Jr. Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-01-19",
+    "haltFrom": "13:30",
+    "note": "CME 2027 table: trades from the previous open to 13:30 CT, reopens at 17:00 CT; all of it counts for trade date 2027-01-19"
+   },
+   {
+    "date": "2027-02-15",
+    "status": "merged",
+    "name": "Presidents' Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-02-16",
+    "haltFrom": "13:30",
+    "note": "CME 2027 table: trades from the previous open to 13:30 CT, reopens at 17:00 CT; all of it counts for trade date 2027-02-16"
+   },
+   {
+    "date": "2027-03-26",
+    "status": "closed",
+    "name": "Good Friday",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: Thursday March 25 closes at the normal 16:00 CT; no session for March 26; reopens Sunday March 28"
+   },
+   {
+    "date": "2027-05-31",
+    "status": "merged",
+    "name": "Memorial Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-06-01",
+    "haltFrom": "13:30",
+    "note": "CME 2027 table: trades from the previous open to 13:30 CT, reopens at 17:00 CT; all of it counts for trade date 2027-06-01"
+   },
+   {
+    "date": "2027-06-18",
+    "status": "merged",
+    "name": "Juneteenth (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-06-21",
+    "haltFrom": "12:00",
+    "note": "CME 2027 table: trades from the Thursday 17:00 CT open to 12:00 CT Friday and does not reopen until Sunday; all of it counts for trade date 2027-06-21"
+   },
+   {
+    "date": "2027-07-05",
+    "status": "merged",
+    "name": "Independence Day (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-07-06",
+    "haltFrom": "13:30",
+    "note": "CME 2027 table: trades from the previous open to 13:30 CT, reopens at 17:00 CT; all of it counts for trade date 2027-07-06"
+   },
+   {
+    "date": "2027-09-06",
+    "status": "merged",
+    "name": "Labor Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-09-07",
+    "haltFrom": "13:30",
+    "note": "CME 2027 table: trades from the previous open to 13:30 CT, reopens at 17:00 CT; all of it counts for trade date 2027-09-07"
+   },
+   {
+    "date": "2027-11-25",
+    "status": "merged",
+    "name": "Thanksgiving Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "into": "2027-11-26",
+    "haltFrom": "13:30",
+    "note": "CME 2027 table: trades from the previous open to 13:30 CT, reopens at 17:00 CT; all of it counts for trade date 2027-11-26"
+   },
+   {
+    "date": "2027-11-26",
+    "status": "early-close",
+    "name": "Day after Thanksgiving",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "close": "13:45",
+    "note": "CME 2027 table: closes 13:45 CT; reopens Sunday"
+   },
+   {
+    "date": "2027-12-24",
+    "status": "closed",
+    "name": "Christmas Day (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: Thursday December 23 is a normal day to 16:00 CT with no evening reopen; no session for December 24; reopens Sunday December 26. January 1 2028 is a Saturday: Friday December 31 2027 is a normal day"
    }
   ],
   "cbot-grains": [
@@ -1036,9 +1511,9 @@
     "date": "2026-11-26",
     "status": "closed",
     "name": "Thanksgiving Day",
-    "basis": "cme-2023-thanksgiving-hours",
-    "verified": false,
-    "note": "grains closed Thursday; Friday opens 08:30 CT (2023 schedule pattern). Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
+    "basis": "cme-2026-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2026 table (read 2026-11-12): no Wednesday night or Thursday session; Friday opens 08:30 CT"
    },
    {
     "date": "2026-11-27",
@@ -1053,10 +1528,10 @@
     "date": "2026-12-24",
     "status": "early-close",
     "name": "Christmas Eve",
-    "basis": "cme-2026-christmas",
-    "verified": false,
+    "basis": "cme-2026-globex-holiday-table",
+    "verified": true,
     "close": "12:05",
-    "note": "CME 2026 settlement 12:00 CT; 12:05 CT close not confirmed. Re-checked 2026-10-23: CME publishes the Globex holiday halt / early-close times only in the interactive table on cmegroup.com/trading-hours.html, which TradeDesk could not read; its settlement-time notices give no halt times — still unconfirmed."
+    "note": "CME 2026 table (read 2026-11-12): closes 12:05 CT; no session for December 25; reopens Sunday December 27"
    },
    {
     "date": "2026-12-25",
@@ -1073,6 +1548,95 @@
     "basis": "cme-2026-new-years-eve",
     "verified": true,
     "note": "no settlement prices (CME notice); reopens Sunday Jan 3 2027"
+   },
+   {
+    "date": "2027-01-18",
+    "status": "closed",
+    "name": "Martin Luther King Jr. Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: no Sunday night or Monday day session; reopens Monday 19:00 CT for Tuesday's trade date"
+   },
+   {
+    "date": "2027-02-15",
+    "status": "closed",
+    "name": "Presidents' Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: no Sunday night or Monday day session; reopens Monday 19:00 CT for Tuesday's trade date"
+   },
+   {
+    "date": "2027-03-26",
+    "status": "closed",
+    "name": "Good Friday",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: Thursday March 25 is a normal day; no session for March 26; reopens Sunday March 28"
+   },
+   {
+    "date": "2027-05-31",
+    "status": "closed",
+    "name": "Memorial Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: no Sunday night or Monday day session; reopens Monday 19:00 CT for Tuesday's trade date"
+   },
+   {
+    "date": "2027-06-18",
+    "status": "closed",
+    "name": "Juneteenth (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: Thursday June 17 is a normal day; no session for June 18; reopens Sunday June 20"
+   },
+   {
+    "date": "2027-07-05",
+    "status": "closed",
+    "name": "Independence Day (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: no Sunday night or Monday session"
+   },
+   {
+    "date": "2027-07-06",
+    "status": "modified",
+    "name": "Day after Independence Day (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: no Monday night session; Tuesday opens at 08:30 CT (pre-open 06:00) and closes at the normal time. TradeDesk's session table still starts this trade date at the Monday 19:00 CT open"
+   },
+   {
+    "date": "2027-09-06",
+    "status": "closed",
+    "name": "Labor Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: no Sunday night or Monday day session; reopens Monday 19:00 CT for Tuesday's trade date"
+   },
+   {
+    "date": "2027-11-25",
+    "status": "closed",
+    "name": "Thanksgiving Day",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: Wednesday is a normal day; no Wednesday night or Thursday session"
+   },
+   {
+    "date": "2027-11-26",
+    "status": "early-close",
+    "name": "Day after Thanksgiving",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "close": "12:05",
+    "note": "CME 2027 table: opens 08:30 CT (no night session before it), closes 12:05 CT"
+   },
+   {
+    "date": "2027-12-24",
+    "status": "closed",
+    "name": "Christmas Day (observed)",
+    "basis": "cme-2027-globex-holiday-table",
+    "verified": true,
+    "note": "CME 2027 table: Thursday December 23 is a normal day; no session for December 24; reopens Sunday December 26"
    }
   ],
   "us-equities": [
@@ -1494,6 +2058,46 @@
     "basis": "eurex-2026-trading-calendar",
     "verified": true,
     "note": "Eurex closed for trading in all derivatives (clearing open)"
+   },
+   {
+    "date": "2027-01-01",
+    "status": "closed",
+    "name": "New Year's Day",
+    "basis": "eurex-non-trading-days-2026-2030",
+    "verified": true,
+    "note": "Eurex non-trading day (Non-trading days at Eurex 2026 - 2030). The Trading Calendar 2027 document was not published when this was read"
+   },
+   {
+    "date": "2027-03-26",
+    "status": "closed",
+    "name": "Good Friday",
+    "basis": "eurex-non-trading-days-2026-2030",
+    "verified": true,
+    "note": "Eurex non-trading day (Non-trading days at Eurex 2026 - 2030). The Trading Calendar 2027 document was not published when this was read"
+   },
+   {
+    "date": "2027-03-29",
+    "status": "closed",
+    "name": "Easter Monday",
+    "basis": "eurex-non-trading-days-2026-2030",
+    "verified": true,
+    "note": "Eurex non-trading day (Non-trading days at Eurex 2026 - 2030). The Trading Calendar 2027 document was not published when this was read"
+   },
+   {
+    "date": "2027-12-24",
+    "status": "closed",
+    "name": "Christmas Eve",
+    "basis": "eurex-non-trading-days-2026-2030",
+    "verified": true,
+    "note": "Eurex non-trading day (Non-trading days at Eurex 2026 - 2030): no trading; clearing and settlement open. The Trading Calendar 2027 document was not published when this was read"
+   },
+   {
+    "date": "2027-12-31",
+    "status": "closed",
+    "name": "New Year's Eve",
+    "basis": "eurex-non-trading-days-2026-2030",
+    "verified": true,
+    "note": "Eurex non-trading day (Non-trading days at Eurex 2026 - 2030): no trading; clearing and settlement open. The Trading Calendar 2027 document was not published when this was read"
    }
   ]
  },
@@ -1616,6 +2220,27 @@
    "url": "https://www.cmegroup.com/tools-information/holiday-calendar/files/2026/veterans-day-holiday-settlement-times-2026.pdf",
    "retrieved": "2026-10-23",
    "kind": "exchange (primary; 'All products will settle at their normal times')"
+  },
+  {
+   "id": "cme-2027-globex-holiday-table",
+   "title": "CME Group Holiday and Trading Hours page: Globex holiday table, 2027 holidays and New Year's Day 2028 (one view per holiday, per product group)",
+   "url": "https://www.cmegroup.com/trading-hours.html",
+   "retrieved": "2026-11-12",
+   "kind": "exchange (primary; halt, close and reopen times in CT and the trade date of each session)"
+  },
+  {
+   "id": "cme-2026-globex-holiday-table",
+   "title": "CME Group Holiday and Trading Hours page: Globex holiday table, Thanksgiving 2026 and Christmas 2026 views",
+   "url": "https://www.cmegroup.com/trading-hours.html",
+   "retrieved": "2026-11-12",
+   "kind": "exchange (primary; halt, close and reopen times in CT and the trade date of each session)"
+  },
+  {
+   "id": "eurex-non-trading-days-2026-2030",
+   "title": "Eurex, Holiday regulations: \"Non-trading days at Eurex 2026 - 2030\"",
+   "url": "https://www.eurex.com/ex-en/trade/trading-calendar/holiday-regulations",
+   "retrieved": "2026-11-12",
+   "kind": "exchange (primary; non-trading days. The Trading Calendar 2027 document was not yet published; Eurex calls its 2027 calendars indicative and subject to change)"
   }
  ]
 }
