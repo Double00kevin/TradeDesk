@@ -18,7 +18,8 @@ export async function etfCloseBar(api, etf, now) {
  */
 export async function closeRatio(api, future, etf, now, etfBar = null) {
   const e = etfBar || await etfCloseBar(api, etf, now);
-  if (!(e?.close > 0)) return null;
+  // A close more than 5 days back (or in the future) is not the last session's: no ratio rather than an old one.
+  if (!(e?.close > 0) || !(e.datetime <= now) || now - e.datetime > 5 * 86400e3) return null;
   const r = await api.priceHistory(future, { ...MINUTE, needExtendedHoursData: 'true', startDate: String(e.datetime - 5 * 60e3), endDate: String(e.datetime + 5 * 60e3) });
   let f = null; // the future's bar of the same minute, else the newest one up to 5 minutes before it
   for (const b of r?.candles || []) if (b.datetime <= e.datetime && e.datetime - b.datetime <= 5 * 60e3 && (!f || b.datetime > f.datetime)) f = b;
